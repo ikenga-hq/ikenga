@@ -200,12 +200,12 @@ describe('seatWrapOpts (WP-11 role)', () => {
 	it('seats a Claude terminal as a pane on the catalog pane model', () => {
 		const wrap = seatWrapOpts({ engine: 'claude', prompt: 'hi', cwd: '/w' });
 		expect(wrap.role).toBe('pane');
-		expect(models(buildAgentArgs(wrap))).toEqual(['claude-sonnet-5-5']);
+		expect(models(buildAgentArgs(wrap))).toEqual(['claude-sonnet-5-6']);
 	});
 
 	it('honours an explicit plan role', () => {
 		const wrap = seatWrapOpts({ engine: 'claude', prompt: null, cwd: '/w', role: 'plan' });
-		expect(models(buildAgentArgs(wrap))).toEqual(['claude-opus-5-5']);
+		expect(models(buildAgentArgs(wrap))).toEqual(['claude-opus-5-6']);
 	});
 
 	it('adds no model to a non-Claude seat', () => {

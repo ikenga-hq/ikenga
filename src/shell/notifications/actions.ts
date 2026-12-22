@@ -306,11 +306,15 @@ function viewerBlock(row: NotificationRow, hostReason: string | null): string | 
  * gate times out, or the ask is otherwise over). A row from an older backend
  * without the field falls back to its read state — the gate marks its row
  * read when the ask ends. Either way an ask older than the hold window has
- * expired.
+ * expired. A conversation's ask (`via: 'session'`) names its own deadline.
  */
 export function isPermissionAskLive(row: NotificationRow, now: number = Date.now()): boolean {
 	if (row.resolvedAt != null) return false;
 	if (row.resolvedAt === undefined && row.readAt != null) return false;
+	const action = asKnownNotificationAction(row.action);
+	if (action?.kind === 'permission.decide' && action.via === 'session') {
+		return now < action.expiresAtMs;
+	}
 	return now - row.createdAt < HOOK_GATE_ANSWERABLE_MS;
 }
 
@@ -359,10 +363,11 @@ export function notificationActionButtons(
 		case 'permission.decide': {
 			// Resolved or expired: the decision is over, never offer a dead
 			// Allow / Deny. Fall back to opening the terminal that asked.
-			const open = openTerminalButton(action.terminalId ?? null);
+			const open = openTerminalButton(action.via === 'hooks' ? action.terminalId : null);
 			// Routed to another device (§5.1): no dead Allow / Deny here either.
 			if (!isPermissionAskLive(row, now) || block) return open;
-			const { requestId } = action;
+			// Only the hooks gate has a second way to be answered.
+			const requestId = action.via === 'hooks' ? action.requestId : undefined;
 			return [
 				{
 					id: 'allow',
@@ -379,6 +384,10 @@ export function notificationActionButtons(
 				...open,
 			];
 		}
+		case 'open.session':
+			// A question in a conversation is answered there. The conversation
+			// view (docs/chat/spec.md §12, step 3) adds the button.
+			return [];
 		case 'open.terminal': {
 			const [open] = openTerminalButton(action.terminalId ?? action.sessionId);
 			if (!open) return [];

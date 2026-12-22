@@ -279,6 +279,15 @@ describe('run rows', () => {
 		expect(b.conversation).toEqual({ source: { kind: 'claude', sessionId: 's8' } });
 	});
 
+	it('offers a run to the dispatch bar, but not a session that was never one', () => {
+		const rows = sessionRows(
+			[],
+			[run({ external_id: 's9' }), run({ run_id: 's8', external_id: 's8' })]
+		);
+		expect(rows).toHaveLength(2);
+		expect(dispatchTargets(rows).map((t) => t.key)).toEqual(['run:r1']);
+	});
+
 	it('says a run needs permission', () => {
 		const [r] = sessionRows([], [run({ status: 'awaiting_auth' })]);
 		expect(r).toMatchObject({ detail: 'needs permission', tone: 'warn' });
