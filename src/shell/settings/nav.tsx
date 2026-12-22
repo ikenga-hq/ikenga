@@ -92,6 +92,9 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 		fields: [
 			row('Your name', 'profile', { keywords: 'profile display name user' }),
 			row('App lock', 'app-lock', { keywords: 'pin passcode passphrase lock now idle away' }),
+			row('If you forget the code', 'app-lock-forgotten', {
+				keywords: 'forgotten app lock recover reset pin passphrase',
+			}),
 		],
 	},
 	{

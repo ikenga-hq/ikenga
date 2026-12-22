@@ -396,7 +396,7 @@ for (const mode of ['dark', 'light'] as const) {
 			await expect(profile.getByRole('heading', { name: 'App lock' })).toBeVisible();
 			await expect(profile.getByRole('heading', { name: 'Account' })).toHaveCount(0);
 			// The App lock block, with a host that has the lock commands.
-			await expect(profile.getByRole('switch', { name: 'Lock when idle' })).toBeVisible();
+			await expect(profile.getByRole('switch', { name: 'Lock when you’re away' })).toBeVisible();
 			await expect(profile.getByRole('button', { name: /^Lock now/ })).toBeVisible();
 			// The sidebar shows keyboard focus as a solid outline.
 			const tab = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button').first();
@@ -577,7 +577,7 @@ for (const mode of ['dark', 'light'] as const) {
 			await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
 			await expect(lock.getByRole('heading', { name: 'Locked' })).toBeVisible();
 			// D-05's fine print counts what keeps going, app-wide.
-			await expect(lock).toContainText('2 sessions and 1 run are still going underneath.');
+			await expect(lock).toContainText('2 sessions and 1 run are still going. The lock doesn’t stop them.');
 			const field = lock.getByRole('textbox', { name: 'PIN or passphrase' });
 			await expect(field).toBeFocused();
 			// Unlock is next, and shows where focus is (D-05 `.btn:focus-visible`):
@@ -621,7 +621,7 @@ test.describe('D-05 app lock — behaviour', () => {
 		await setMockResponse(page, 'app_lock_status', MOCK_APP_LOCK_LOCKED);
 		await emitHostEvent(page, 'app-lock://changed', null);
 		await expect(lock).toBeVisible();
-		await expect(lock).toContainText('ned-desktop · locked after 15 min idle');
+		await expect(lock).toContainText('ned-desktop, after 15 minutes away');
 
 		// Back to unlocked, then Lock now from the keyboard, outside any field.
 		await setMockResponse(page, 'app_lock_status', MOCK_APP_LOCK_UNLOCKED);
@@ -631,7 +631,7 @@ test.describe('D-05 app lock — behaviour', () => {
 		await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 		await page.keyboard.press('Control+Shift+L');
 		await expect(lock).toBeVisible();
-		await expect(lock).toContainText('locked with Lock now');
+		await expect(lock).toContainText('with Lock now');
 		expect((await invokedCommands(page)).map((c) => c.cmd)).toContain('app_lock_lock');
 		expect(pageErrors).toEqual([]);
 	});
@@ -657,7 +657,7 @@ test.describe('D-05 app lock — behaviour', () => {
 
 		await field.fill('0000');
 		await field.press('Enter');
-		await expect(lock.getByRole('alert')).toContainText('Wrong PIN');
+		await expect(lock.getByRole('alert')).toContainText('That’s not the code.');
 		await expect(lock).toBeVisible();
 
 		await setMockResponse(page, 'app_lock_unlock', { ok: true, error: null, status: MOCK_APP_LOCK_UNLOCKED });

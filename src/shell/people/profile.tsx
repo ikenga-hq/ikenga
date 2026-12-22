@@ -1,48 +1,34 @@
-// Profile tab — D-05 `profile` (`designs/people.html?state=profile`), WP-72;
-// WP-76 adds the T1 Account block (`profile-account`, G-ACCESS §2.2, G-98).
+// Settings › Profile and app lock: your name here, the computer, and the lock.
+// On a server with accounts, a signed-in browser also has its account.
 //
-// The local profile, which is always there, and the App lock block. On a T1
-// server (a signed-in browser) the Account block sits between them. On the
-// desktop it is descoped (DEC-75, D-3): a T0 shell has no account to show.
-//
-// Display name is the existing onboarding name (`useShellStore().userName`,
-// persisted as `workspace.userName`). "OS user" is what the shipped shell
-// knows about you: the OS username (`os_username`) plus the host and OS that
-// `app_lock_status` reports.
+// The name is the one from first run (`useShellStore().userName`). The rest of
+// "You" is what the operating system says: the user, the host and its system.
 
 import { useEffect, useId, useState } from 'react';
+import { cn } from '@/components/ui/utils';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { osUsername } from '@/lib/tauri-cmd';
 
+import { isBrowserHost } from '@/lib/transport';
 import { isT1Session } from '@/lib/transport/t1-session';
+import { SettingsBody, SettingsCard, SettingsRow } from '@/shell/settings/section';
 
 import { AccountBlock } from './account';
 import { AppLockBlock } from './app-lock-settings';
 import { startAppLockSync, useAppLockStore } from './app-lock-store';
 import { D05_FOCUS } from './focus';
-import { Kv, PeopleBlock, PeopleHeader, PeopleRow } from './frame';
+import { FIELD } from './parts';
 
 export function ProfileTab() {
 	return (
-		<div
-			data-state={isT1Session() ? 'profile-account' : 'profile'}
-			className={`${D05_FOCUS} w-full space-y-4 px-6 pt-2 pb-10`}
-		>
-			<PeopleHeader tab="profile" />
-			<div className="space-y-4">
+		<div data-state={isT1Session() ? 'profile-account' : 'profile'} className={D05_FOCUS}>
+			<SettingsBody>
 				<LocalProfileBlock />
 				{isT1Session() && <AccountBlock />}
 				<AppLockBlock />
-			</div>
+			</SettingsBody>
 		</div>
 	);
-}
-
-/** First letter of the name, for the avatar. */
-export function avatarInitial(name: string, fallback: string): string {
-	const source = name.trim() || fallback.trim();
-	const first = Array.from(source)[0];
-	return first ? first.toUpperCase() : '?';
 }
 
 function LocalProfileBlock() {
@@ -73,54 +59,54 @@ function LocalProfileBlock() {
 		if (draft.trim() !== userName) setUserName(draft);
 	};
 
-	const osLine = [status?.host, status?.os].filter(Boolean).join(' · ');
-
 	return (
-		<PeopleBlock title="You" anchor="profile">
-			<div className="flex items-start gap-3 py-3">
-				<div
-					aria-hidden
-					className="grid h-10 w-10 flex-none place-items-center rounded-full bg-[var(--primary-soft)] font-semibold text-[var(--fg)]"
-					style={{ fontFamily: 'var(--font-display)' }}
-				>
-					{avatarInitial(draft, osUser ?? '')}
-				</div>
-				<div className="min-w-0 flex-1">
-					<PeopleRow
-						label="Display name"
-						htmlFor={nameId}
-						sub="Shown on your own devices. Nothing leaves this machine: there is no account."
-					>
-						<input
-							id={nameId}
-							type="text"
-							value={draft}
-							onChange={(e) => setDraft(e.target.value)}
-							onBlur={commit}
-							onKeyDown={(e) => {
-								if (e.key === 'Enter') {
-									e.preventDefault();
-									commit();
-								} else if (e.key === 'Escape') {
-									e.preventDefault();
-									setDraft(userName);
-								}
-							}}
-							placeholder={osUser ?? 'Your name'}
-							className="h-7 w-[240px] max-w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-sunken)] px-2 text-[length:var(--text-caption,12px)] text-[var(--fg)] outline-none focus:border-[var(--primary)]"
-						/>
-					</PeopleRow>
-					<PeopleRow
-						label="OS user"
-						sub="Read from the operating system. This is all the shell knows about you."
-					>
-						<Kv>
-							<b className="font-medium text-[var(--fg)]">{osUser ?? '—'}</b>
-							{osLine && ` · ${osLine}`}
-						</Kv>
-					</PeopleRow>
-				</div>
-			</div>
-		</PeopleBlock>
+		<SettingsCard title="You" anchor="profile">
+			<SettingsRow
+				label={<label htmlFor={nameId}>Name</label>}
+				desc={
+					isT1Session()
+						? 'What Ikenga calls you here. Other people see your username.'
+						: 'What Ikenga calls you. There’s no account to sign in to here.'
+				}
+			>
+				<input
+					id={nameId}
+					type="text"
+					value={draft}
+					onChange={(e) => setDraft(e.target.value)}
+					onBlur={commit}
+					onKeyDown={(e) => {
+						if (e.key === 'Enter') {
+							e.preventDefault();
+							commit();
+						} else if (e.key === 'Escape') {
+							e.preventDefault();
+							setDraft(userName);
+						}
+					}}
+					placeholder={osUser ?? 'Your name'}
+					className={cn(FIELD, 'sm:w-60')}
+				/>
+			</SettingsRow>
+			<SettingsRow
+				label={isBrowserHost() ? 'The computer Ikenga runs on' : 'This computer'}
+				desc={
+					osUser || status?.host ? (
+						<>
+							{osUser && <span className="font-mono">{osUser}</span>}
+							{status?.host && (
+								<>
+									{osUser && ' on '}
+									<span className="font-mono">{status.host}</span>
+								</>
+							)}
+							{status?.os && `, ${status.os}`}
+						</>
+					) : (
+						'Ikenga couldn’t read its name.'
+					)
+				}
+			/>
+		</SettingsCard>
 	);
 }

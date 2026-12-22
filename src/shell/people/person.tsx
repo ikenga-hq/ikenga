@@ -15,7 +15,7 @@ import { SettingsBody, SettingsCard, SettingsRow } from '@/shell/settings/sectio
 
 import { isLinksAdmin, linksOffered } from './file-link-model';
 import { D05_FOCUS } from './focus';
-import { ends, LINK_BUTTON, RoleMenu, seen, usePersonChanges } from './members';
+import { ends, RoleMenu, seen, usePersonChanges } from './members';
 import {
 	type MemberView,
 	personName,
@@ -24,7 +24,7 @@ import {
 	useMembersList,
 	useTabProject,
 } from './members-model';
-import { EmptyCard, ListLoading, LoadFailed, serverName, whyFailed } from './parts';
+import { EmptyCard, ListLoading, LoadFailed, serverName, whyFailed, LINK_BUTTON } from './parts';
 import { type Loaded, useLoaded } from './use-loaded';
 import { day } from './when';
 

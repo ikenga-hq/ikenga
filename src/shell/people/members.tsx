@@ -72,6 +72,7 @@ import {
 	HINT,
 	Initial,
 	LABEL,
+	LINK_BUTTON,
 	ListLoading,
 	LoadFailed,
 	Note,
@@ -216,9 +217,6 @@ function JustYou() {
 		</div>
 	);
 }
-
-export const LINK_BUTTON =
-	'inline-flex h-8 items-center rounded-[var(--radius-sm)] border border-[var(--edge)] bg-[var(--bg-raised)] px-3 text-[13px] font-medium text-foreground hover:bg-[var(--bg-sunken)]';
 
 // ── a server with accounts ───────────────────────────────────────────────────
 
