@@ -187,6 +187,24 @@ impl Rpc {
         }
     }
 
+    /// A call nobody waits for. Sent now, so two of them keep their order.
+    fn tell(&self, method: &str, params: Value) {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let _ = self.say(&json!({ "id": id, "method": method, "params": params }));
+    }
+
+    /// Say that `thread` waits for something outside Codex, or no longer. A
+    /// script gives up on its call after half a minute otherwise, and the
+    /// model goes on without it, before a person has had time to answer.
+    fn waits(&self, thread: &str, waits: bool) {
+        let method = if waits {
+            "thread/increment_elicitation"
+        } else {
+            "thread/decrement_elicitation"
+        };
+        self.tell(method, json!({ "threadId": thread }));
+    }
+
     fn answer(&self, id: &Value, result: Value) -> Result<(), String> {
         self.say(&json!({ "id": id, "result": result }))
     }
@@ -447,6 +465,8 @@ struct Shared {
     allowed: HashMap<String, Call>,
     /// Calls that came past the gate. One that didn't has got round it.
     passed: HashSet<String>,
+    /// Calls held at the gate → the thread that was told to wait.
+    held: HashMap<String, String>,
     asked: u64,
 }
 
@@ -559,6 +579,7 @@ impl CodexProcess {
             open: HashMap::new(),
             allowed: HashMap::new(),
             passed: HashSet::new(),
+            held: HashMap::new(),
             asked: 0,
         }));
         let gate = Arc::new(gate);
@@ -580,6 +601,7 @@ impl CodexProcess {
             exited,
         };
         let conversation = Conversation {
+            thread: thread.clone(),
             shared,
             gate,
             rpc,
@@ -639,6 +661,7 @@ impl CodexProcess {
 
 /// The side that listens to Codex.
 struct Conversation {
+    thread: String,
     shared: Arc<Mutex<Shared>>,
     gate: Arc<Gate>,
     rpc: Rpc,
@@ -714,6 +737,9 @@ impl Conversation {
             s.open.clear();
             s.allowed.clear();
             s.passed.clear();
+            for (_, thread) in s.held.drain() {
+                self.rpc.waits(&thread, false);
+            }
             s.translator.take_cut_short()
         };
         let Some((calls, threads)) = cut_short else {
@@ -783,6 +809,15 @@ impl Conversation {
                         Out::Event(DriverEvent::Withdrawn { request_id })
                     })
                     .collect());
+            }
+            "hook/completed" => {
+                // It names its run after the call. Not at the answer: the
+                // hook takes a moment to see that, and the call to go on.
+                let run = p["run"]["id"].as_str().unwrap_or_default();
+                let call = s.held.keys().find(|id| run.ends_with(id.as_str()));
+                if let Some(thread) = call.cloned().and_then(|id| s.held.remove(&id)) {
+                    self.rpc.waits(&thread, false);
+                }
             }
             "item/started" if acts(&p["item"]) => {
                 let id = p["item"]["id"].as_str().unwrap_or_default();
@@ -886,6 +921,9 @@ impl Conversation {
             }
             Verdict::Ask => {
                 let thread = w.call["agent_id"].as_str();
+                let waits = thread.unwrap_or(&self.thread).to_string();
+                self.rpc.waits(&waits, true);
+                s.held.insert(call.id.clone(), waits);
                 let open = Open::Gate {
                     ticket: w.ticket,
                     call: call.clone(),

@@ -314,13 +314,21 @@ export async function probeCodex(
 					accept(a);
 				});
 				must(made('late'), 'late approval was not honoured');
+				// A script gives up on a call after 30 s, unless Codex is told
+				// that it waits for something it doesn't know about.
 				answer = async () => {
+					await rpc.call('thread/increment_elicitation', { threadId });
 					await Bun.sleep(holdMs);
 					return 'allow';
 				};
-				await turn('PROBE:shell:touch later.txt');
+				const { from } = await begin('PROBE:shell:touch later.txt');
+				const ran = (m: Json) => m.method === 'hook/completed';
+				await rpc.wire.until('the hook', from, ran, holdMs + 25_000);
+				must(!rpc.wire.since(from).some((m) => m.method === 'turn/completed'), 'it went on');
+				await rpc.call('thread/decrement_elicitation', { threadId });
+				await finish(from);
 				answer = async () => 'allow';
-				must(made('later.txt'), 'the hook did not wait');
+				must(made('later.txt'), 'the call was given up on');
 				return 'late approval honoured, by Codex and by the hook';
 			},
 		],

@@ -134,8 +134,9 @@ class Device {
 		}
 		const end = await this.event('turn_ended', from);
 		await this.until('idle', from, (m) => m.type === 'state' && m.session.state === 'idle');
-		const events = this.got.slice(from).flatMap((m) => (m.event ? [m.event] : []));
-		return { end, said: said(this.got.slice(from)), events };
+		// Up to its end: a waiting prompt starts the next one at once.
+		const own = this.got.slice(from, this.got.findIndex((m) => m.event === end) + 1);
+		return { end, said: said(own), events: own.flatMap((m) => (m.event ? [m.event] : [])) };
 	}
 	seqs() {
 		return this.got.filter((m) => m.type === 'event').map((m) => m.seq as number);
@@ -366,6 +367,12 @@ async function onlyCodex(d: Device) {
 		}
 	};
 
+	// Asked now, answered at the end: scripts give up on a call after 30 s.
+	const slow: string = (await create({ model: engine.model('probe-two') })).id;
+	const s = await Device.open(slow);
+	const waiting = s.prompt('PROBE:shell:touch late-answer.txt');
+	const since = Date.now();
+
 	await check('Codex: says which models it has', async () => {
 		const models: string[] = await rpc('session_models', { engineId: 'codex', cwd: work });
 		must(models.includes(engine.model('probe-two')), JSON.stringify(models));
@@ -541,6 +548,16 @@ async function onlyCodex(d: Device) {
 		must(end.usage.input_tokens === 10 && end.usage.output_tokens === 5, JSON.stringify(end));
 		must(!existsSync(at('never.txt')), 'it ran');
 		return undefined;
+	});
+	await check('Codex: an approval counts however late it comes', async () => {
+		await sleep(Math.max(0, 33_000 - (Date.now() - since)));
+		const ask = await s.event('ask_opened', waiting);
+		must(!s.got.some((m) => m.event?.type === 'turn_ended'), 'the turn went on without it');
+		await decide(ask, 'allow_once');
+		await s.event('turn_ended', waiting);
+		must(existsSync(at('late-answer.txt')), 'not run when allowed');
+		await rpc('session_delete', { sessionId: slow });
+		return `after ${Math.round((Date.now() - since) / 1000)} s`;
 	});
 	await check('Codex: the person’s own settings are as they were', async () => {
 		must(read(settings) === before, read(settings) ?? 'gone');
