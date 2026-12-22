@@ -10,6 +10,7 @@ import {
 	partName,
 	requestOf,
 	shortName,
+	sizeWords,
 	splitPath,
 	summary,
 	takenBy,
@@ -164,6 +165,16 @@ describe('words', () => {
 		]) {
 			expect(failureWords(x).title.toLowerCase()).toContain('nothing was committed');
 		}
+	});
+
+	it('says how much space', () => {
+		expect([512, 3000, 4.2 * 2 ** 20, 300 * 2 ** 20, 1.3 * 2 ** 30].map(sizeWords)).toEqual([
+			'512 B',
+			'3 KB',
+			'4.2 MB',
+			'300 MB',
+			'1.3 GB',
+		]);
 	});
 
 	it('cuts a long name in the middle', () => {

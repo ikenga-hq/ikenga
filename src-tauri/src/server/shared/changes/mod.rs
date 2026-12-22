@@ -25,6 +25,16 @@
 //! * **No branch but the current one, no remote, no `reset`.** The one ref
 //!   write is a compare-and-swap ([`commit::undo`]).
 //!
+//! ## From outside the tab
+//!
+//! * [`last_by`] (`changes_last_by`): who last changed a file, and when, or not
+//!   recorded.
+//! * [`authors::hear`]: tell it about an edit tool's run, before and after.
+//! * [`copies::list`], [`restore`], [`copies::delete`]: any saved copy of the
+//!   project, whoever made it.
+//! * [`copies::save`] then [`copies::seal`]: keep a file before replacing it.
+//!   `seal` records what was left in its place, which [`restore`] checks.
+//!
 //! ## How the awkward cases behave
 //!
 //! | Case | Behaviour |
@@ -184,7 +194,8 @@ pub struct ChangedFile {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangesView {
-    /// `ready` | `untracked` (no git here) | `inside` (part of a larger one).
+    /// `ready` | `untracked` (no git here) | `inside` (part of a larger one) |
+    /// `unsupported` (this system: the sandbox is Unix-only).
     pub state: &'static str,
     pub branch: Option<String>,
     pub detached: bool,
@@ -298,6 +309,16 @@ pub(super) async fn settle(place: &Place, r: Result<Reply, Fail>) -> Result<Repl
     };
     reply.view = view(place).await?;
     Ok(reply)
+}
+
+/// Who last changed the project's file `path`, and when. `None`: not recorded.
+pub async fn last_by(place: &Place, path: &str) -> Result<Option<authors::LastChange>, String> {
+    let Some(pool) = &place.db else {
+        return Ok(None);
+    };
+    let at = disk::inside(&place.root, path)?;
+    (place.check)(&at)?;
+    authors::last_change(pool, &at).await
 }
 
 pub(super) fn hex(bytes: impl AsRef<[u8]>) -> String {

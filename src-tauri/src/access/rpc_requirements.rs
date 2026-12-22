@@ -331,6 +331,9 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("changes_commit_progress", req!(owner[Files])),
     ("changes_commit_stop", req!(owner[Files, Dispatch])),
     ("changes_undo_commit", req!(owner[Files, Dispatch])),
+    ("changes_last_by", req!(shared[Files])),
+    // The copies are what a member's revert can be undone from.
+    ("changes_delete_copies", req!(owner[Files, Dispatch])),
     // ── slice 8 ──
     ("pin_screenshot_write", req!(shared[Files])),
     ("scaffold_agent_config", req!(owner[Settings])),

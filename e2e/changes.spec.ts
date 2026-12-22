@@ -390,6 +390,24 @@ test('an agent committed first: says which files went, and shows the commit', as
 	await expect(page.getByRole('region', { name: TEST.path, exact: true })).toContainText('it()');
 });
 
+test('the status bar leads here', async ({ page }) => {
+	await boot(page, {
+		git_status: {
+			branch: 'main',
+			detached: false,
+			modified: 3,
+			staged: [],
+			unstaged: [],
+			untracked: [],
+			conflicted: [],
+		},
+	});
+	await page.getByRole('main').getByRole('textbox').first().waitFor();
+	await page.evaluate(() => history.pushState(null, '', '/todos'));
+	await page.getByRole('button', { name: '3 modified — show changes' }).click();
+	await expect(tab(page)).toBeVisible();
+});
+
 test('something moved: nothing is done, and it says why', async ({ page }) => {
 	await boot(page);
 	await setMockResponse(page, 'changes_stage', {
@@ -423,6 +441,13 @@ test('nothing to commit, no git, part of a larger project, and a failed read', a
 	await expect(tab(page)).toContainText('part of a larger git project');
 	await expect(page.getByRole('button', { name: 'Start tracking it' })).toHaveCount(0);
 
+	await setMockResponse(page, 'changes_view', {
+		...changes([]),
+		state: 'unsupported',
+		branch: null,
+	});
+	await expect(tab(page)).toContainText('Changes isn’t available on Windows yet');
+
 	// A failed read is not an empty list: what was there stays, with its age.
 	await setMockResponse(page, 'changes_view', FULL);
 	await expect(tab(page)).toContainText('5 files changed');
@@ -450,6 +475,7 @@ test('saved copies can be put back after the toast is gone', async ({ page }, te
 				why: 'revert',
 				who: [LEAD],
 				files: [TEST.path],
+				bytes: 5_200,
 				restoredAt: null,
 			},
 			{
@@ -458,6 +484,7 @@ test('saved copies can be put back after the toast is gone', async ({ page }, te
 				why: 'staged',
 				who: [],
 				files: [ROUND.path],
+				bytes: 3_400_000,
 				restoredAt: Date.now(),
 			},
 		],
@@ -469,6 +496,19 @@ test('saved copies can be put back after the toast is gone', async ({ page }, te
 	await page.getByRole('button', { name: /^Put back 1 file/ }).click();
 	await expect.poll(() => sent(page, 'changes_restore')).toHaveLength(1);
 	expect((await sent(page, 'changes_restore'))[0].copy).toBe('c2');
+	// Deleting asks first, and names what goes.
+	await expect(tab(page)).toContainText('2, 3.2 MB in all');
+	await page.getByRole('button', { name: 'Delete the copy of round.test.ts' }).click();
+	const dialog = page.getByRole('dialog', { name: 'Delete the copy of 1 file?' });
+	await expect(dialog).toContainText('It can’t be undone.');
+	await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+	await page.keyboard.press('Escape');
+	expect(await sent(page, 'changes_delete_copies')).toHaveLength(0);
+	await setMockResponse(page, 'changes_delete_copies', []);
+	await page.getByRole('button', { name: 'Delete all…' }).click();
+	await page.getByRole('button', { name: 'Delete all', exact: true }).click();
+	await expect(tab(page)).toContainText('No saved copies');
+	expect((await sent(page, 'changes_delete_copies'))[0].ids).toEqual(['c2', 'c1']);
 });
 
 test('someone who can only watch gets no ticks and no reverts', async ({ page }, testInfo) => {

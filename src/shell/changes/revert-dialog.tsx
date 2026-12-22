@@ -2,9 +2,7 @@
 // is still writing. One file or part that nobody is working on goes at once,
 // with Undo.
 
-import { useRef } from 'react';
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
-import { PanelButton } from '@/shell/notifications/needs-you-row';
+import { AskDialog } from './ask-dialog';
 import { filesWord, type Row, splitPath } from './model';
 
 export interface RevertAsk {
@@ -30,53 +28,27 @@ export function RevertDialog({
 	onCancel: () => void;
 	onRevert: (ask: RevertAsk) => void;
 }) {
-	const cancel = useRef<HTMLButtonElement>(null);
 	return (
-		<Dialog open={ask !== null} onOpenChange={(open) => !open && onCancel()}>
-			{ask && (
-				<DialogContent
-					showCloseButton={false}
-					data-revert-dialog=""
-					onOpenAutoFocus={(e) => {
-						e.preventDefault();
-						cancel.current?.focus();
-					}}
-					className="max-w-[520px] gap-0 overflow-hidden rounded-[var(--radius-xl)] border-[var(--edge)] bg-[var(--bg-surface)] p-0 sm:max-w-[520px]"
-				>
-					<DialogTitle className="px-5 pt-5 text-xl font-medium leading-tight text-foreground [font-family:var(--font-display)] [overflow-wrap:anywhere]">
-						{titleOf(ask)}
-					</DialogTitle>
-					<DialogDescription asChild>
-						<div className="flex flex-col gap-2 px-5 pb-4 pt-3 text-[13px] text-foreground">
-							{ask.all && <WhatGoes rows={ask.rows} />}
-							{ask.working && (
-								<p className="text-muted-foreground">
-									If you revert {ask.rows.length === 1 ? 'it' : 'this'} now, {ask.working.name} may
-									write the same changes again. Stop {ask.working.name} first to be sure.
-								</p>
-							)}
-							<p className="text-muted-foreground">
-								{stays(ask.rows).length > 0 &&
-									`Other changes in ${stays(ask.rows).join(', ')} stay. `}
-								A copy is kept in Saved copies.
-							</p>
-						</div>
-					</DialogDescription>
-					<div className="flex justify-end gap-2 border-t border-border px-5 py-3">
-						<PanelButton ref={cancel} kind="outline" onClick={onCancel}>
-							Cancel
-						</PanelButton>
-						<button
-							type="button"
-							onClick={() => onRevert(ask)}
-							className="inline-flex h-8 items-center rounded-[var(--radius-sm)] bg-[var(--danger-fill)] px-3 text-[13px] font-medium text-[var(--danger-fg)] outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)]"
-						>
-							{ask.working ? 'Stop and revert' : `Revert ${filesWord(ask.rows.length)}`}
-						</button>
-					</div>
-				</DialogContent>
+		<AskDialog
+			title={ask && titleOf(ask)}
+			act={ask?.working ? 'Stop and revert' : `Revert ${filesWord(ask?.rows.length ?? 0)}`}
+			onAct={() => ask && onRevert(ask)}
+			onCancel={onCancel}
+		>
+			{ask?.all && <WhatGoes rows={ask.rows} />}
+			{ask?.working && (
+				<p className="text-muted-foreground">
+					If you revert {ask.rows.length === 1 ? 'it' : 'this'} now, {ask.working.name} may write
+					the same changes again. Stop {ask.working.name} first to be sure.
+				</p>
 			)}
-		</Dialog>
+			<p className="text-muted-foreground">
+				{ask &&
+					stays(ask.rows).length > 0 &&
+					`Other changes in ${stays(ask.rows).join(', ')} stay. `}
+				A copy is kept in Saved copies.
+			</p>
+		</AskDialog>
 	);
 }
 

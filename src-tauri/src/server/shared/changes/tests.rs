@@ -1314,6 +1314,57 @@ async fn hooks_name_the_session_and_a_revert_takes_only_its_part() {
     assert_eq!(copy.who[0].id, "t1");
 }
 
+#[tokio::test]
+async fn says_who_last_changed_a_file_only_while_it_is_as_they_left_it() {
+    let mut f = Fix::with(&[("a.txt", "a\n")]);
+    let db = crate::db::PaDb::new(f.place.root.parent().unwrap().join("ikenga.db"));
+    assert_eq!(
+        last_by(&f.place, "a.txt").await.unwrap(),
+        None,
+        "no database"
+    );
+    f.place.db = Some(db.ensure_pool().await.unwrap());
+    let input = serde_json::json!({
+        "file_path": f.path("a.txt"), "old_string": "a", "new_string": "A",
+    });
+    authors::hear(&db, "t1", "PreToolUse", "Edit", &input, None).await;
+    assert_eq!(last_by(&f.place, "a.txt").await.unwrap(), None);
+    f.write("a.txt", "A\n");
+    authors::hear(&db, "t1", "PostToolUse", "Edit", &input, None).await;
+    let last = last_by(&f.place, "a.txt").await.unwrap().unwrap();
+    assert_eq!(last.who.id, "t1");
+    assert!(now_ms() - last.at < 60_000);
+    // Someone else, in any way: not recorded, and it stays so.
+    f.write("a.txt", "A\nmine\n");
+    assert_eq!(last_by(&f.place, "a.txt").await.unwrap(), None);
+    authors::hear(&db, "t2", "PreToolUse", "Edit", &input, None).await;
+    assert_eq!(last_by(&f.place, "a.txt").await.unwrap(), None);
+    assert!(last_by(&f.place, "../a.txt").await.is_err());
+}
+
+#[tokio::test]
+async fn saved_copies_say_their_size_and_go_only_when_asked() {
+    let f = Fix::with(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    f.write("a.txt", &"x".repeat(5000));
+    f.write("b.txt", "B\n");
+    let a = done(revert(&f.place, &[f.item("a.txt").await]).await)
+        .copy
+        .unwrap();
+    let b = done(revert(&f.place, &[f.item("b.txt").await]).await)
+        .copy
+        .unwrap();
+    let all = copies::list(&f.place).await.unwrap();
+    assert_eq!(all.iter().map(|c| &c.id).collect::<Vec<_>>(), [&b, &a]);
+    assert!(all[1].bytes > 5000 && all[0].bytes < 5000);
+    let bad = ["../..", "", &"0".repeat(32)].map(String::from);
+    assert_eq!(copies::delete(&f.place, &bad).await.unwrap().len(), 2);
+    let left = copies::delete(&f.place, &[a.clone()]).await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(refused(restore(&f.place, &a).await), "gone");
+    done(restore(&f.place, &b).await);
+    assert_eq!(f.read("b.txt"), "B\n");
+}
+
 // ─── who may ask ─────────────────────────────────────────────────────────────
 
 /// Agents drive the iyke bridge. It may read changes and nothing more, and a
@@ -1339,6 +1390,7 @@ fn nothing_but_the_two_commands_can_write() {
         "changes::revert",
         "changes::restore",
         "changes::start_tracking",
+        "copies::delete",
     ];
     let mut callers = Vec::new();
     for f in files {

@@ -29,7 +29,8 @@ import { PanelButton } from '@/shell/notifications/needs-you-row';
 import { askToFix, interrupt, whoToAsk } from './agents';
 import { Empty, Notice, Output, SmallButton } from './bits';
 import './changes.css';
-import { CommitDetail, CopiesDetail, FileDetail } from './detail';
+import { CopiesDetail } from './copies';
+import { CommitDetail, FileDetail } from './detail';
 import { ChangeList } from './list';
 import {
 	blockedWords,
@@ -241,6 +242,15 @@ function ChangesPage({ root }: { root: string }) {
 			</Page>
 		);
 	}
+	if (view.state === 'unsupported') {
+		return (
+			<Page info="Not available on Windows yet">
+				<Empty title="Changes isn’t available on Windows yet">
+					Ikenga can’t read git safely here so far. Use git in a terminal for now.
+				</Empty>
+			</Page>
+		);
+	}
 	if (view.state !== 'ready') {
 		return (
 			<Page info={view.state === 'inside' ? 'Part of a larger git project' : 'No git here'}>
@@ -427,6 +437,7 @@ function ChangesPage({ root }: { root: string }) {
 							who={who}
 							disabled={stuck}
 							onRestore={may.write ? (c) => void restore(c.id) : null}
+							mayDelete={may.commit}
 							onBack={back}
 							onClose={closeSide}
 						/>
@@ -439,12 +450,10 @@ function ChangesPage({ root }: { root: string }) {
 								who={who}
 								disabled={stuck}
 								onOpen={(p) =>
-									usePaneStore
-										.getState()
-										.addTab(usePaneStore.getState().focusedId, {
-											kind: 'artifact',
-											path: `${root}/${p}`,
-										})
+									usePaneStore.getState().addTab(usePaneStore.getState().focusedId, {
+										kind: 'artifact',
+										path: `${root}/${p}`,
+									})
 								}
 								onBack={back}
 								acts={

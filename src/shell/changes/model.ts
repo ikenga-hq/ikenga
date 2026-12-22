@@ -239,3 +239,14 @@ export function splitPath(path: string): [dir: string, name: string] {
 	const at = path.replace(/\/$/, '').lastIndexOf('/');
 	return [path.slice(0, at + 1), path.slice(at + 1)];
 }
+
+/** "512 B", "3 KB", "4.2 MB", "1.3 GB". */
+export function sizeWords(bytes: number): string {
+	if (bytes < 1024) return `${bytes} B`;
+	let n = bytes / 1024;
+	for (const unit of ['KB', 'MB']) {
+		if (n < 1024) return `${n < 10 && unit !== 'KB' ? n.toFixed(1) : Math.round(n)} ${unit}`;
+		n /= 1024;
+	}
+	return `${n < 10 ? n.toFixed(1) : Math.round(n)} GB`;
+}

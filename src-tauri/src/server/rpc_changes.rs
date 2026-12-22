@@ -10,6 +10,8 @@
 //! * saved copies go to the daemon's `--data-dir`, which no arm can read a file
 //!   out of;
 //! * reading needs `files`; staging and reverting need what `fs_write` needs;
+//! * what a share member ticks, reverts or puts back goes in the audit log, with
+//!   the names of the files;
 //! * committing is owner-class. It runs the project's hooks as this process,
 //!   and a share member who can write files could write the hook: in a share it
 //!   would be `action_exec` under another name.
@@ -24,6 +26,8 @@ use super::rpc_local::{data_dir, pa_db, respond};
 use super::rpc_shell::targ;
 use super::shared::changes::{self, commit, copies, Item, Place};
 use super::AppState;
+use crate::access::audit::child::{changes_note, NoteKind};
+use crate::access::AccessCtx;
 
 async fn place(state: &AppState, args: &Value) -> Result<Place, String> {
     let root: String = targ(args, &["root"])?;
@@ -92,29 +96,49 @@ pub(super) async fn list_copies(state: &AppState, args: &Value) -> RpcResponse {
     respond("changes_copies", r)
 }
 
-pub(super) async fn stage(state: &AppState, args: &Value) -> RpcResponse {
+pub(super) async fn stage(state: &AppState, ctx: Option<&AccessCtx>, args: &Value) -> RpcResponse {
     let r = async {
         let items: Vec<Item> = targ(args, &["items"])?;
         let on: bool = targ(args, &["on"])?;
-        changes::stage(&place(state, args).await?, &items, on).await
+        let r = changes::stage(&place(state, args).await?, &items, on).await?;
+        let kind = if on {
+            NoteKind::Staged
+        } else {
+            NoteKind::Unstaged
+        };
+        audit(ctx, kind, &r, items.iter().map(|i| i.path.as_str()));
+        Ok(r)
     }
     .await;
     respond("changes_stage", r)
 }
 
-pub(super) async fn revert(state: &AppState, args: &Value) -> RpcResponse {
+pub(super) async fn revert(state: &AppState, ctx: Option<&AccessCtx>, args: &Value) -> RpcResponse {
     let r = async {
         let items: Vec<Item> = targ(args, &["items"])?;
-        changes::revert(&place(state, args).await?, &items).await
+        let r = changes::revert(&place(state, args).await?, &items).await?;
+        let paths = items.iter().map(|i| i.path.as_str());
+        audit(ctx, NoteKind::Reverted, &r, paths);
+        Ok(r)
     }
     .await;
     respond("changes_revert", r)
 }
 
-pub(super) async fn restore(state: &AppState, args: &Value) -> RpcResponse {
+pub(super) async fn restore(
+    state: &AppState,
+    ctx: Option<&AccessCtx>,
+    args: &Value,
+) -> RpcResponse {
     let r = async {
         let copy: String = targ(args, &["copy"])?;
-        changes::restore(&place(state, args).await?, &copy).await
+        let place = place(state, args).await?;
+        let files = copies::list(&place).await?;
+        let files = files.into_iter().find(|c| c.id == copy);
+        let files = files.map(|c| c.files).unwrap_or_default();
+        let r = changes::restore(&place, &copy).await?;
+        audit(ctx, NoteKind::PutBack, &r, files.iter().map(String::as_str));
+        Ok(r)
     }
     .await;
     respond("changes_restore", r)
@@ -159,4 +183,41 @@ pub(super) async fn undo_commit(state: &AppState, args: &Value) -> RpcResponse {
     }
     .await;
     respond("changes_undo_commit", r)
+}
+
+pub(super) async fn last_by(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let path: String = targ(args, &["path"])?;
+        changes::last_by(&place(state, args).await?, &path).await
+    }
+    .await;
+    respond("changes_last_by", r)
+}
+
+pub(super) async fn delete_copies(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let ids: Vec<String> = targ(args, &["ids"])?;
+        copies::delete(&place(state, args).await?, &ids).await
+    }
+    .await;
+    respond("changes_delete_copies", r)
+}
+
+/// Report what a share member did to the Owner's files. Nothing for a refusal
+/// (nothing was done) or for the Owner's own work.
+fn audit<'a>(
+    ctx: Option<&AccessCtx>,
+    kind: NoteKind,
+    done: &changes::Reply,
+    paths: impl Iterator<Item = &'a str>,
+) {
+    if done.refused.is_some() {
+        return;
+    }
+    if let (Some(note), Some(outbox)) = (
+        ctx.and_then(|c| changes_note(c, kind, paths)),
+        super::hook_asks::audit_outbox(),
+    ) {
+        outbox.push(note);
+    }
 }

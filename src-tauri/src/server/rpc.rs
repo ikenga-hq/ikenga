@@ -917,13 +917,15 @@ pub async fn rpc_handler(
         "changes_commits_since" => rpc_changes::commits_since(&state, &payload.args).await,
         "changes_show_commit" => rpc_changes::show_commit(&state, &payload.args).await,
         "changes_copies" => rpc_changes::list_copies(&state, &payload.args).await,
-        "changes_stage" => rpc_changes::stage(&state, &payload.args).await,
-        "changes_revert" => rpc_changes::revert(&state, &payload.args).await,
-        "changes_restore" => rpc_changes::restore(&state, &payload.args).await,
+        "changes_stage" => rpc_changes::stage(&state, ctx.as_ref(), &payload.args).await,
+        "changes_revert" => rpc_changes::revert(&state, ctx.as_ref(), &payload.args).await,
+        "changes_restore" => rpc_changes::restore(&state, ctx.as_ref(), &payload.args).await,
         "changes_start_tracking" => rpc_changes::start_tracking(&state, &payload.args).await,
         "changes_commit" => rpc_changes::commit(&state, &payload.args).await,
         "changes_commit_progress" => rpc_changes::commit_progress(&state, &payload.args).await,
         "changes_commit_stop" => rpc_changes::commit_stop(&state, &payload.args).await,
+        "changes_last_by" => rpc_changes::last_by(&state, &payload.args).await,
+        "changes_delete_copies" => rpc_changes::delete_copies(&state, &payload.args).await,
         "changes_undo_commit" => rpc_changes::undo_commit(&state, &payload.args).await,
 
         // --- Pin screenshots, agent-config scaffold, pkg manifest / workspace

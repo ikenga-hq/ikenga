@@ -177,3 +177,24 @@ pub async fn changes_undo_commit(
 ) -> Result<Reply, String> {
     commit::undo(&place(&app, &db, &root).await?, &oid).await
 }
+
+/// Who last changed a file and when; `null`: not recorded.
+#[tauri::command]
+pub async fn changes_last_by(
+    app: AppHandle,
+    db: State<'_, Arc<PaDb>>,
+    root: String,
+    path: String,
+) -> Result<Option<changes::authors::LastChange>, String> {
+    changes::last_by(&place(&app, &db, &root).await?, &path).await
+}
+
+#[tauri::command]
+pub async fn changes_delete_copies(
+    app: AppHandle,
+    db: State<'_, Arc<PaDb>>,
+    root: String,
+    ids: Vec<String>,
+) -> Result<Vec<copies::CopyRow>, String> {
+    copies::delete(&place(&app, &db, &root).await?, &ids).await
+}

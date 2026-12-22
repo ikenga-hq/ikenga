@@ -585,6 +585,9 @@ async fn git_status_under_share_confinement() {
 #[tokio::test]
 async fn changes_under_a_share_follow_the_role() {
     let c = child().await;
+    // What the member does is noted for the Owner's audit log.
+    let notes = Arc::new(crate::access::audit::child::Outbox::new());
+    crate::server::hook_asks::TEST_OUTBOX.with(|t| *t.borrow_mut() = Some(notes.clone()));
     const WRITER: &str = "files,sessions,dispatch,approve";
     let s = |p: &Path| p.to_string_lossy().into_owned();
     let git = |args: &[&str]| {
@@ -621,6 +624,11 @@ async fn changes_under_a_share_follow_the_role() {
     let ok = call_with_caps(&c, Some("operator"), WRITER, "changes_stage", stage).await;
     assert_eq!(ok["ok"], true, "{ok}");
     assert_eq!(ok["data"]["refused"], Value::Null, "{ok}");
+    let sent = notes.take(std::time::Duration::ZERO).await.notes;
+    assert_eq!(sent.len(), 1, "one done, two refused: {sent:?}");
+    assert_eq!(sent[0].kind.unwrap().as_str(), "changes.staged");
+    assert_eq!(sent[0].target.as_deref(), Some("new.txt"));
+    assert!(sent[0].by.as_ref().unwrap().principal_id.is_some());
     let request = json!({
         "message": "m", "head": null, "branch": ok["data"]["view"]["branch"],
         "staged": ok["data"]["view"]["staged"], "files": [],
@@ -629,6 +637,7 @@ async fn changes_under_a_share_follow_the_role() {
         for (cmd, args) in [
             ("changes_commit", json!({ "root": s(&c.project), "request": request })),
             ("changes_commit_stop", json!({ "root": s(&c.project), "id": "x" })),
+            ("changes_delete_copies", json!({ "root": s(&c.project), "ids": [] })),
             ("changes_undo_commit", json!({ "root": s(&c.project), "oid": "x" })),
         ] {
             let no = call_with_caps(&c, Some(role), WRITER, cmd, args).await;

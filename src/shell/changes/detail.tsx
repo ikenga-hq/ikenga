@@ -5,15 +5,9 @@ import { ArrowLeft } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { queryKeys } from '@/lib/query-keys';
 import { formatRelativeTime } from '@/lib/relative-time';
-import {
-	type ChangePart,
-	changesCopies,
-	changesFile,
-	changesShowCommit,
-	type SavedCopy,
-} from '@/lib/tauri-cmd';
+import { type ChangePart, changesFile, changesShowCommit } from '@/lib/tauri-cmd';
 import { Empty, Lines, Notice, SmallButton, Tick } from './bits';
-import { filesWord, lockWords, partName, type Row, splitPath } from './model';
+import { lockWords, partName, type Row, splitPath } from './model';
 import { errorText, type WhoLooks } from './use-changes';
 
 export function DetailHead({ children, onBack }: { children: ReactNode; onBack: () => void }) {
@@ -45,7 +39,7 @@ function PathName({ path }: { path: string }) {
 const lineCount = (added: number | null, removed: number | null) =>
 	[added ? `+${added}` : null, removed ? `−${removed}` : null].filter(Boolean).join(' ');
 
-function Reading() {
+export function Reading() {
 	return (
 		<div role="status" className="flex flex-col gap-2.5 p-4">
 			<span className="sr-only">Reading…</span>
@@ -61,7 +55,15 @@ function Reading() {
 	);
 }
 
-function Failed({ what, error, retry }: { what: string; error: unknown; retry: () => void }) {
+export function Failed({
+	what,
+	error,
+	retry,
+}: {
+	what: string;
+	error: unknown;
+	retry: () => void;
+}) {
 	return (
 		<div className="p-3.5">
 			<Notice
@@ -268,89 +270,6 @@ export function CommitDetail({
 							</p>
 						)}
 					</>
-				)}
-			</div>
-		</>
-	);
-}
-
-export function CopiesDetail({
-	root,
-	who,
-	onRestore,
-	disabled,
-	onBack,
-	onClose,
-}: {
-	root: string;
-	who: WhoLooks;
-	/** Absent for someone who can only look. */
-	onRestore: ((copy: SavedCopy) => void) | null;
-	disabled?: boolean;
-	onBack: () => void;
-	onClose: () => void;
-}) {
-	const q = useQuery({
-		queryKey: queryKeys.changes.copies(root),
-		queryFn: () => changesCopies(root),
-		retry: false,
-	});
-	return (
-		<>
-			<DetailHead onBack={onBack}>
-				<h2 className="font-medium text-foreground">Saved copies</h2>
-				<SmallButton quiet className="ml-auto" onClick={onClose}>
-					Close
-				</SmallButton>
-			</DetailHead>
-			<div className="min-h-0 flex-1 overflow-y-auto border-t border-border">
-				{q.isPending ? (
-					<Reading />
-				) : q.isError ? (
-					<Failed
-						what="Couldn’t read the saved copies"
-						error={q.error}
-						retry={() => void q.refetch()}
-					/>
-				) : q.data.length === 0 ? (
-					<Empty title="No saved copies">
-						When you revert something here, a copy is kept so you can put it back.
-					</Empty>
-				) : (
-					<ul className="divide-y divide-border-soft">
-						{q.data.map((c) => {
-							const names = c.files.map((p) => splitPath(p)[1]);
-							return (
-								<li key={c.id} className="flex items-center gap-3 px-3.5 py-2.5 text-[13px]">
-									<div className="min-w-0 flex-1">
-										<p title={c.files.join('\n')} className="truncate font-mono text-foreground">
-											{names.length > 3
-												? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`
-												: names.join(', ')}
-										</p>
-										<p className="text-xs text-muted-foreground">
-											{c.why === 'staged' ? 'Was ticked, then replaced' : 'Reverted'},{' '}
-											{formatRelativeTime(c.at, Date.now())}
-											{c.who.length > 0 && `, changed by ${who.nameOf(c.who)}`}
-										</p>
-									</div>
-									{c.restoredAt ? (
-										<span className="shrink-0 text-xs text-muted-foreground">Already put back</span>
-									) : (
-										onRestore && (
-											<SmallButton
-												disabled={disabled}
-												aria-label={`Put back ${filesWord(c.files.length)}: ${names.join(', ')}`}
-												onClick={() => onRestore(c)}
-											>
-												Put back
-											</SmallButton>
-										)
-									)}
-								</li>
-							);
-						})}
-					</ul>
 				)}
 			</div>
 		</>

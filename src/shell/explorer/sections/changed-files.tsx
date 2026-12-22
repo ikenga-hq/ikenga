@@ -37,9 +37,11 @@ export function ChangedFiles({ root }: { root: string }) {
 			<p className="px-3 py-2 text-[13px] text-muted-foreground">
 				{view.state === 'ready'
 					? 'Nothing changed since the last commit.'
-					: view.state === 'inside'
-						? 'This folder is part of a larger git project.'
-						: 'This folder isn’t tracked by git.'}
+					: view.state === 'unsupported'
+						? 'Changes isn’t available on Windows yet.'
+						: view.state === 'inside'
+							? 'This folder is part of a larger git project.'
+							: 'This folder isn’t tracked by git.'}
 			</p>
 		);
 	}

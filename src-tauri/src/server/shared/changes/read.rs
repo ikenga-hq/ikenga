@@ -895,6 +895,12 @@ pub async fn view(place: &Place) -> Result<ChangesView, String> {
 }
 
 async fn view_once(place: &Place) -> Result<ChangesView, String> {
+    if cfg!(not(unix)) {
+        return Ok(ChangesView {
+            state: "unsupported",
+            ..Default::default()
+        });
+    }
     let repo = match Repo::open(place).await? {
         Found::Repo(r) => r,
         Found::None => {

@@ -1,4 +1,4 @@
-//! Who changed which lines, from what sessions' hooks reported. Migration 0076.
+//! Who changed which lines, from what sessions' hooks reported. Migration 0077.
 //!
 //! Claude Code's hooks tell the app before and after each edit tool runs. At
 //! each of them the file is read and remembered as one fingerprint per line
@@ -42,6 +42,24 @@ struct Known {
     lines: Vec<(u64, By)>,
     /// Runs of lines an edit took out.
     removed: Vec<(By, Vec<u64>)>,
+    last: Option<Last>,
+}
+
+/// The last reported edit of a file, while the file is as that edit left it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Last {
+    who: Who,
+    at: i64,
+    sha: String,
+}
+
+/// Who last changed a file, and when.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastChange {
+    pub who: Who,
+    /// ms.
+    pub at: i64,
 }
 
 fn print(line: &[u8]) -> u64 {
@@ -171,18 +189,22 @@ impl Known {
     }
 
     /// Take in a finished edit. `had` is whether an earlier look exists.
-    fn edited(&mut self, who: &Who, edit: &Edit, text: &str, had: bool) {
+    fn edited(&mut self, who: &Who, edit: &Edit, text: &str, had: bool) -> bool {
         let now = prints(text.as_bytes());
         let old: Vec<u64> = self.lines.iter().map(|l| l.0).collect();
         let changed = if had { gaps(&old, &now) } else { Vec::new() };
         let mut by = self.carried(&now);
         let me = self.by(who);
         let mut gone: Vec<Vec<u64>> = Vec::new();
+        // The file shows what the report said it did.
+        let mut shown = false;
         match edit {
             // The whole file is as it wrote it. What was there before is
             // needed to say which lines that changed.
             Edit::Whole(content) => {
                 if *content == text {
+                    // Written again as it was: nothing changed.
+                    shown = !had || !changed.is_empty();
                     for g in &changed {
                         by[g.new.clone()].fill(me);
                         gone.push(old[g.old.clone()].to_vec());
@@ -192,6 +214,7 @@ impl Known {
             Edit::Swaps(swaps) => {
                 for s in swaps {
                     for (at, before) in s.found_in(text) {
+                        shown = true;
                         let end = at + s.new.len();
                         let first = text[..at].matches('\n').count();
                         let from = text[..at].rfind('\n').map_or(0, |i| i + 1);
@@ -221,6 +244,7 @@ impl Known {
                         for g in changed.iter().filter(|g| g.new.is_empty()) {
                             let run = &old[g.old.clone()];
                             if took.windows(run.len().max(1)).any(|w| w == run) {
+                                shown = true;
                                 gone.push(run.to_vec());
                             }
                         }
@@ -232,6 +256,7 @@ impl Known {
             self.took_out(me, &run);
         }
         self.lines = now.into_iter().zip(by).collect();
+        shown
     }
 
     /// Who made one run of changed lines, or nobody known.
@@ -307,6 +332,7 @@ impl Known {
         let hexes: Vec<(By, Vec<String>)> = serde_json::from_str(removed).ok()?;
         Some(Known {
             who: serde_json::from_str(who).ok()?,
+            last: None,
             lines: lines
                 .chunks_exact(10)
                 .map(|c| {
@@ -449,7 +475,9 @@ async fn record(pool: &SqlitePool, r: &Report<'_>, edit: Edit) -> Result<(), Str
     let _one = ONE_AT_A_TIME.lock().await;
     let key = path.to_string_lossy().into_owned();
     let read = blocking(move || disk::read(&path, SIZE_MAX)).await?;
-    let text = match read.map_err(|e| e.to_string())? {
+    let read = read.map_err(|e| e.to_string())?;
+    let sha = contents(&read.0);
+    let text = match read {
         (Node::Missing, _) => String::new(),
         (_, Some(b)) => match String::from_utf8(b) {
             Ok(t) => lf(&t),
@@ -467,6 +495,9 @@ async fn record(pool: &SqlitePool, r: &Report<'_>, edit: Edit) -> Result<(), Str
     let mut known = known.unwrap_or_default();
     let known = if r.event == "PreToolUse" {
         known.look(&now);
+        if known.last.as_ref().is_some_and(|l| l.sha != sha) {
+            known.last = None;
+        }
         known
     } else {
         let seat: Option<String> = sqlx::query_scalar(
@@ -481,22 +512,32 @@ async fn record(pool: &SqlitePool, r: &Report<'_>, edit: Edit) -> Result<(), Str
             seat,
         };
         blocking(move || {
-            known.edited(&who, &edit, &text, had);
+            let shown = known.edited(&who, &edit, &text, had);
+            if shown {
+                let at = now_ms();
+                known.last = Some(Last { who, at, sha });
+            } else if known.last.as_ref().is_some_and(|l| l.sha != sha) {
+                known.last = None;
+            }
             known
         })
         .await?
     };
     let (who, lines, removed) = known.pack();
+    let last = known.last.as_ref().map(serde_json::to_string);
+    let last = last.transpose().map_err(|e| e.to_string())?;
     let at = now_ms();
     sqlx::query(
-        "INSERT INTO change_authors (path, who, lines, removed, updated_at) VALUES (?, ?, ?, ?, ?) \
+        "INSERT INTO change_authors (path, who, lines, removed, last, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?) \
          ON CONFLICT(path) DO UPDATE SET who = excluded.who, lines = excluded.lines, \
-         removed = excluded.removed, updated_at = excluded.updated_at",
+         removed = excluded.removed, last = excluded.last, updated_at = excluded.updated_at",
     )
     .bind(&key)
     .bind(who)
     .bind(lines)
     .bind(removed)
+    .bind(last)
     .bind(at)
     .execute(pool)
     .await
@@ -519,13 +560,42 @@ async fn forget(pool: &SqlitePool, key: &str) -> Result<(), String> {
 }
 
 async fn load(pool: &SqlitePool, key: &str) -> Result<Option<Known>, String> {
-    let row: Option<(String, Vec<u8>, String)> =
-        sqlx::query_as("SELECT who, lines, removed FROM change_authors WHERE path = ?")
+    let row: Option<(String, Vec<u8>, String, Option<String>)> =
+        sqlx::query_as("SELECT who, lines, removed, last FROM change_authors WHERE path = ?")
             .bind(key)
             .fetch_optional(pool)
             .await
             .map_err(|e| e.to_string())?;
-    Ok(row.and_then(|(w, l, r)| Known::unpack(&w, &l, &r)))
+    Ok(row.and_then(|(w, l, r, last)| {
+        let mut known = Known::unpack(&w, &l, &r)?;
+        known.last = last.and_then(|l| serde_json::from_str(&l).ok());
+        Some(known)
+    }))
+}
+
+fn contents(node: &Node) -> String {
+    match node {
+        Node::File { print, .. } => print.clone(),
+        _ => String::new(),
+    }
+}
+
+/// Who last changed the file at `path` (absolute, links in its folders
+/// resolved), and when. `None`: not recorded. It is only answered while the
+/// file is exactly as the last reported edit left it; anything after that,
+/// by whoever, makes it not recorded again.
+pub async fn last_change(pool: &SqlitePool, path: &Path) -> Result<Option<LastChange>, String> {
+    let known = load(pool, &path.to_string_lossy()).await?;
+    let Some(last) = known.and_then(|k| k.last) else {
+        return Ok(None);
+    };
+    let path = path.to_path_buf();
+    let now = blocking(move || disk::read(&path, 0)).await?;
+    let now = contents(&now.map_err(|e| e.to_string())?.0);
+    Ok((!now.is_empty() && now == last.sha).then_some(LastChange {
+        who: last.who,
+        at: last.at,
+    }))
 }
 
 /// Who made each run of changed lines of the file at `path`, whose contents

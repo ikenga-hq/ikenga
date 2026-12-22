@@ -6029,7 +6029,7 @@ export interface ChangedFile {
 }
 
 export interface ChangesView {
-	state: 'ready' | 'untracked' | 'inside';
+	state: 'ready' | 'untracked' | 'inside' | 'unsupported';
 	branch: string | null;
 	detached: boolean;
 	head: string | null;
@@ -6112,6 +6112,8 @@ export interface SavedCopy {
 	why: 'revert' | 'staged';
 	who: ChangeWho[];
 	files: string[];
+	/** Space it takes on disk. */
+	bytes: number;
 	restoredAt: number | null;
 }
 
@@ -6138,5 +6140,13 @@ export const changesCommitProgress = (root: string, id: string) =>
 	invoke<CommitProgress | null>('changes_commit_progress', { root, id });
 export const changesCommitStop = (root: string, id: string) =>
 	invoke<boolean>('changes_commit_stop', { root, id });
+/** Deletes saved copies for good; answers what is left. */
+export const changesDeleteCopies = (root: string, ids: string[]) =>
+	invoke<SavedCopy[]>('changes_delete_copies', { root, ids });
+/** Who last changed a file of the project (`path` from its root), and when.
+ *  `null`: not recorded, which is also the answer once anything else has
+ *  changed the file. For any surface, not only the Changes tab. */
+export const changesLastBy = (root: string, path: string) =>
+	invoke<{ who: ChangeWho; at: number } | null>('changes_last_by', { root, path });
 export const changesUndoCommit = (root: string, oid: string) =>
 	invoke<ChangesReply>('changes_undo_commit', { root, oid });

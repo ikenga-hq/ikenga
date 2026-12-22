@@ -76,6 +76,8 @@ pub struct CopyRow {
     pub why: String,
     pub who: Vec<Who>,
     pub files: Vec<String>,
+    /// Space it takes on disk.
+    pub bytes: u64,
     pub restored_at: Option<i64>,
 }
 
@@ -249,9 +251,19 @@ pub async fn list(place: &Place) -> Result<Vec<CopyRow>, String> {
         let mut rows: Vec<CopyRow> = rd
             .flatten()
             .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
-            .filter_map(|e| std::fs::read(e.path().join("copy.json")).ok())
-            .filter_map(|b| serde_json::from_slice::<SavedCopy>(&b).ok())
-            .map(|c| CopyRow {
+            .filter_map(|e| {
+                let b = std::fs::read(e.path().join("copy.json")).ok()?;
+                let bytes = std::fs::read_dir(e.path())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(|f| f.metadata().ok())
+                    .map(|m| m.len())
+                    .sum();
+                Some((serde_json::from_slice::<SavedCopy>(&b).ok()?, bytes))
+            })
+            .map(|(c, bytes)| CopyRow {
+                bytes,
                 id: c.id,
                 at: c.at,
                 why: c.why,
@@ -264,4 +276,22 @@ pub async fn list(place: &Place) -> Result<Vec<CopyRow>, String> {
         rows
     })
     .await
+}
+
+/// Delete saved copies for good, and list what is left. Only ever for a
+/// person's press on Delete; an id that isn't there any more is skipped.
+pub async fn delete(place: &Place, ids: &[String]) -> Result<Vec<CopyRow>, String> {
+    // Not while one of them is being put back.
+    let _one = hold(&place.root).await;
+    for id in ids {
+        let d = match load(place, id) {
+            Ok((_, d)) => d,
+            Err(Fail::Refused(_)) => continue,
+            Err(Fail::Error(e)) => return Err(e),
+        };
+        blocking(move || std::fs::remove_dir_all(d))
+            .await?
+            .map_err(|e| format!("a saved copy could not be deleted: {e}"))?;
+    }
+    list(place).await
 }
