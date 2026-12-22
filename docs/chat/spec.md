@@ -326,7 +326,7 @@ Both paths are resolved first, so a link that leads out of the folder is not a f
 
 **What matches:** every word, anywhere in one message or title, whatever its case. Accents count only when they were typed: "cafe" finds "café", "café" doesn't find "cafe". A message is put together from its streamed pieces first, so a match can span several events. One Latin letter on its own only looks at titles.
 
-**There is no index.** The logs are read each time. Measured with 500 conversations of 961 MB in all, 20 of them near 20 MB, on 4 cores with an optimised build: 1.3 to 2.2 s for everything on one thread, 2.3 s with nothing in the disk cache, 80 ms for the longest log, under 5 MB of memory. A log that isn't copied can't outlive its conversation, get out of date, or be readable by anyone else.
+**There is no index.** The logs are read each time. Measured with 500 conversations of 961 MB in all, 20 of them near 20 MB, on 4 cores with an optimised build: 0.6 to 1.2 s for everything on the two threads used there, 1.3 to 2.3 s on one, and 2.3 s on one with nothing in the disk cache. The longest log takes about 0.1 s, and memory stays under 5 MB. A log that isn't copied can't outlive its conversation, get out of date, or be readable by anyone else.
 
 **One call works for about 150 ms**, on at most half the cores, and finishes the logs it has begun. `next` goes on from there; null is the end. The app asks for the rest until it has 50 conversations, and a newer query simply stops asking for the older one. Conversations are read newest activity first; one that something happens in meanwhile is read at the end, so none is missed. At most two calls read at once for each account.
 
