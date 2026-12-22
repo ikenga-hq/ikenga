@@ -43,6 +43,7 @@ pub(crate) mod download;
 pub mod engine_layout;
 pub mod failure_class;
 pub mod fs;
+pub mod changes;
 pub mod git;
 pub mod hook_settings;
 pub mod identity;

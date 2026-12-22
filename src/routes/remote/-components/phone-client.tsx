@@ -28,9 +28,16 @@ import {
 import { asKnownNotificationAction } from '@/lib/notifications/action-kind';
 import { OPEN_NOTIFICATIONS_EVENT } from '@/lib/pwa/deeplink';
 import { useOnline } from '@/lib/pwa/use-online';
-import { type NotificationRow, notificationsMarkRead, type Project } from '@/lib/tauri-cmd';
+import {
+	type FoundMessage,
+	type NotificationRow,
+	notificationsMarkRead,
+	type Project,
+} from '@/lib/tauri-cmd';
+import { formatRelativeTime } from '@/lib/relative-time';
 import type { SessionRow } from '@/lib/transport/chat-client';
 import { EngineLogo, engineName } from '@/conversation/engine-logo';
+import { sessionStore } from '@/conversation/session-store';
 import { StateMark } from '@/conversation/state-mark';
 import {
 	conversationTitle,
@@ -39,6 +46,7 @@ import {
 	rememberSessionKind,
 	useConversations,
 } from '@/shell/conversations/store';
+import { useConversationSearch } from '@/shell/conversations/search';
 import { useConversationSync } from '@/shell/conversations/sync';
 import { D05_FOCUS } from '@/shell/people/focus';
 import { InstallHint } from '@/shell/pwa/install-hint';
@@ -52,6 +60,7 @@ import { decideErrorCopy, inboxCardReason, needsRoutedDevice } from './inbox-mod
 import { NewRunScreen } from './new-run';
 import {
 	type AskDetail,
+	useAllRuns,
 	useAskDetails,
 	useLatestArtifacts,
 	usePhoneData,
@@ -77,7 +86,13 @@ import {
 	TOOL_FEED_NOTE,
 	useRemoteData,
 } from './remote-client';
-import { type AnnotatedRow, credentialLine, runStatusLabel } from './remote-model';
+import {
+	type AnnotatedRow,
+	credentialLine,
+	runRow,
+	runStatusLabel,
+	type SessionRow as TerminalOrRun,
+} from './remote-model';
 import { type PhoneTab, type RemoteView, useRemoteView } from './use-remote-view';
 
 const ViewerRouter = lazy(() =>
@@ -102,6 +117,8 @@ export default function PhoneClient() {
 	const phone = usePhoneData();
 	const projects = useProjects();
 	const { view, open } = useRemoteView();
+	// Kept here, so coming back from a result comes back to the results.
+	const [query, setQuery] = useState('');
 	useConversationSync(view.kind === 'session' ? view.sessionId : null);
 
 	const openSession = useCallback(
@@ -328,24 +345,16 @@ export default function PhoneClient() {
 						project={home.project}
 						onClearProject={() => showTab('chats')}
 						onSession={openSession}
-						others={
-							others.length > 0 && !home.project ? (
-								<section aria-labelledby="phone-others" className="pt-5">
-									<h2 id="phone-others" className="m-0 pb-1 text-[14px] font-semibold">
-										Terminals and runs
-									</h2>
-									<ul className="-mx-3 m-0 list-none p-0">
-										{others.map((s) => (
-											<SessionItem
-												key={s.id}
-												row={s}
-												touch
-												onOpen={(source) => open({ kind: 'conversation', source, title: s.label })}
-											/>
-										))}
-									</ul>
-								</section>
-							) : null
+						onMessage={(sessionId, seq, words) => {
+							sessionStore(sessionId).goTo(seq, words);
+							openSession(sessionId);
+						}}
+						query={query}
+						onQuery={setQuery}
+						others={home.project ? [] : others}
+						onOther={(s) =>
+							'source' in s.conversation &&
+							open({ kind: 'conversation', source: s.conversation.source, title: s.label })
 						}
 					/>
 				)}
@@ -752,7 +761,11 @@ function ChatsTab({
 	project,
 	onClearProject,
 	onSession,
+	onMessage,
+	query,
+	onQuery,
 	others,
+	onOther,
 }: {
 	rows: readonly SessionRow[];
 	loaded: boolean;
@@ -760,13 +773,19 @@ function ChatsTab({
 	project: string | undefined;
 	onClearProject: () => void;
 	onSession: (id: string) => void;
-	others: ReactNode;
+	onMessage: (id: string, seq: number, words: string) => void;
+	query: string;
+	onQuery: (query: string) => void;
+	/** Terminals and runs. */
+	others: readonly TerminalOrRun[];
+	onOther: (row: TerminalOrRun) => void;
 }) {
-	const [query, setQuery] = useState('');
+	const words = query.trim();
 	const only = project ? projects.find((p) => p.id === project) : undefined;
-	const shown = rows.filter(
+	const here = (r: SessionRow) => !only || inProject(r, only);
+	const listed = rows.filter(
 		(r) =>
-			(!only || inProject(r, only)) &&
+			here(r) &&
 			matchesSearch(
 				[
 					conversationTitle(r),
@@ -777,16 +796,32 @@ function ChatsTab({
 				query
 			)
 	);
+	// The server also knows the archived ones, and what was said.
+	const search = useConversationSearch(query);
+	const has = new Set(listed.map((r) => r.id));
+	const shown = [...listed, ...search.titles.filter((r) => here(r) && !has.has(r.id))];
+	const found = search.found.filter(here);
+	// Terminals and older runs go by their names.
+	const allRuns = useAllRuns(words !== '' && !only);
+	const named = (r: TerminalOrRun) => matchesSearch(`${r.label} ${r.detail}`, query);
+	const known = new Set([...rows.map((r) => `run:${r.id}`), ...others.map((r) => r.id)]);
+	const older = allRuns
+		.filter((r) => !known.has(`run:${r.run_id}`))
+		.filter((r) => matchesSearch(`${r.engine_id} ${r.brief ?? ''}`, query))
+		.map(runRow);
+	const otherRows = words ? [...others.filter(named), ...older.slice(0, 20)] : others;
+	const nothing = shown.length + found.length + (words ? otherRows.length : 0) === 0;
 	return (
 		<>
 			<label className="flex min-h-11 items-center gap-2.5 rounded-[var(--radius-md)] border border-[var(--edge)] bg-[var(--bg-sunken)] px-3 focus-within:outline-2 focus-within:outline-solid focus-within:outline-[var(--fg)]">
 				<Search aria-hidden="true" className="size-4 shrink-0 text-[var(--fg-muted)]" />
-				<span className="sr-only">Search sessions</span>
+				<span className="sr-only">Search sessions and messages</span>
 				<input
 					type="search"
 					value={query}
-					onChange={(e) => setQuery(e.target.value)}
-					placeholder="Search sessions"
+					onChange={(e) => onQuery(e.target.value)}
+					placeholder="Search sessions and messages"
+					maxLength={200}
 					className="min-w-0 flex-1 bg-transparent text-[16px] text-[var(--fg)] !outline-none placeholder:text-[var(--fg-muted)]"
 				/>
 			</label>
@@ -823,7 +858,7 @@ function ChatsTab({
 											: undefined
 									}
 								>
-									{sessionLine(r)}
+									{r.archived_at === null ? sessionLine(r) : 'Archived'}
 								</span>
 								, {projectName(r, projects)}
 							</span>
@@ -831,15 +866,101 @@ function ChatsTab({
 					</li>
 				))}
 			</ul>
-			{shown.length === 0 && loaded && (
+			{found.length > 0 && (
+				<section aria-labelledby="phone-found" className="pt-5">
+					<h2 id="phone-found" className="m-0 pb-1 text-[14px] font-semibold">
+						Messages
+					</h2>
+					<ul className="m-0 list-none p-0">
+						{found.flatMap((r) =>
+							r.matches.map((m) => (
+								<MessageItem
+									key={`${r.id}:${m.seq}`}
+									message={m}
+									session={r}
+									place={projectName(r, projects)}
+									onOpen={() => onMessage(r.id, m.seq, words)}
+								/>
+							))
+						)}
+					</ul>
+				</section>
+			)}
+			{otherRows.length > 0 && (
+				<section aria-labelledby="phone-others" className="pt-5">
+					<h2 id="phone-others" className="m-0 pb-1 text-[14px] font-semibold">
+						Terminals and runs
+					</h2>
+					<ul className="-mx-3 m-0 list-none p-0">
+						{otherRows.map((s) => (
+							<SessionItem key={s.id} row={s} touch onOpen={() => onOther(s)} />
+						))}
+					</ul>
+				</section>
+			)}
+			{search.error && (
+				<div role="alert" className="flex items-center gap-2 pt-3 text-[14px]">
+					<span className="min-w-0 flex-1">Messages couldn’t be searched.</span>
+					<button type="button" className={BUTTON} onClick={search.retry}>
+						Try again
+					</button>
+				</div>
+			)}
+			{words && (search.searching || search.more) && (
+				<p role="status" className="m-0 py-4 text-[14px] text-[var(--fg-muted)]">
+					{search.searching
+						? 'Searching messages…'
+						: 'There are more. Add a word to narrow it down.'}
+				</p>
+			)}
+			{nothing && loaded && !search.searching && !search.error && (
 				<p role="status" className="m-0 py-4 text-[var(--fg-muted)]">
-					{query.trim()
-						? 'No session matches.'
+					{words
+						? 'Nothing matches.'
 						: 'No sessions yet. Start one with New and it keeps working when you close your phone.'}
 				</p>
 			)}
-			{!query.trim() && others}
 		</>
+	);
+}
+
+function MessageItem({
+	message,
+	session,
+	place,
+	onOpen,
+}: {
+	message: FoundMessage;
+	session: SessionRow;
+	place: string;
+	onOpen: () => void;
+}) {
+	const who = message.from === 'person' ? 'You' : engineName(session.engine_id);
+	return (
+		<li className="border-b border-[var(--border-soft)]">
+			<button
+				type="button"
+				onClick={onOpen}
+				className="flex min-h-16 w-full flex-col justify-center gap-0.5 py-2.5 text-left -outline-offset-2"
+			>
+				<span className="line-clamp-2 text-[15px] [overflow-wrap:anywhere]">
+					{message.line.map((p, i) =>
+						p.hit ? (
+							// biome-ignore lint/suspicious/noArrayIndexKey: pieces of one string, in order
+							<strong key={i} className="font-semibold text-[var(--achievement-text)]">
+								{p.text}
+							</strong>
+						) : (
+							p.text
+						)
+					)}
+				</span>
+				<span className="w-full truncate text-[13px] text-[var(--fg-muted)]">
+					{who} in {conversationTitle(session)}, {formatRelativeTime(message.time)}
+					{session.archived_at !== null && ', archived'}, {place}
+				</span>
+			</button>
+		</li>
 	);
 }
 

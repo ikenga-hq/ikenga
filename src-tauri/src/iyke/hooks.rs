@@ -332,6 +332,19 @@ pub async fn post_hook_event(
     // Whatever this event is, it may show that a held request is over.
     release_answered_in_terminal(&payload);
 
+    // Who changed which lines (Changes tab). Before the answer goes out: the
+    // edit must not start until the file was seen as it stood.
+    if let (Some(terminal), Some(event), Some(tool), Some(input), Some(db)) = (
+        payload.ikenga_terminal_id.as_deref(),
+        payload.hook_event_name.as_deref(),
+        payload.tool_name.as_deref(),
+        payload.tool_input.as_ref(),
+        app_db(&app),
+    ) {
+        let cwd = payload.cwd.as_deref();
+        crate::server::shared::changes::authors::hear(&db, terminal, event, tool, input, cwd).await;
+    }
+
     let asks = payload.hook_event_name.as_deref() == Some("PermissionRequest");
     if asks && hook_doc::can_answer(payload.tool_name.as_deref()) && answers_from_ikenga(&app).await
     {

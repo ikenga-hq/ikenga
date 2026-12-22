@@ -287,6 +287,48 @@ describe('dispatch bar', () => {
 		useTerminalStore.setState({ tabs: [] });
 	});
 
+	it('keeps the text when it wasn’t taken, and what was typed meanwhile', async () => {
+		const { useTerminalStore } = await import('@/terminal/session-store');
+		useTerminalStore.setState({
+			tabs: [
+				{
+					id: 'term-a',
+					title: 'bash',
+					spec: { cwd: '/', cmd: ['bash'] },
+					ptyId: 'pty-a',
+					status: 'running',
+					exitCode: null,
+					createdAt: 0,
+					owner: { kind: 'sidepane' },
+				},
+			],
+		});
+		useShellStore.setState({
+			companion: { activeTarget: { kind: 'session', session_id: 'term-a' } },
+		});
+		useCompanionStore.setState({ state: 'expanded' });
+		wrap(<Companion />);
+		const input = screen.getByRole('textbox', {
+			name: 'Dispatch an instruction',
+		}) as HTMLInputElement;
+		ptyWrite.mockRejectedValueOnce(new Error('unknown pty id'));
+		fireEvent.change(input, { target: { value: 'ls' } });
+		fireEvent.keyDown(input, { key: 'Enter' });
+		expect(await screen.findByText(/unknown pty id/)).toBeTruthy();
+		expect(input.value).toBe('ls');
+
+		let taken = () => {};
+		ptyWrite.mockClear();
+		ptyWrite.mockImplementationOnce(() => new Promise<void>((r) => (taken = () => r())));
+		fireEvent.keyDown(input, { key: 'Enter' });
+		fireEvent.keyDown(input, { key: 'Enter' });
+		fireEvent.change(input, { target: { value: 'ls and more' } });
+		await act(async () => taken());
+		expect(ptyWrite).toHaveBeenCalledTimes(1);
+		expect(input.value).toBe('ls and more');
+		useTerminalStore.setState({ tabs: [] });
+	});
+
 	it('⇧Enter starts a new run and ⌥Enter a persistent one', async () => {
 		useCompanionStore.setState({ state: 'expanded' });
 		wrap(<Companion />);
@@ -438,14 +480,17 @@ describe('C3 — permission card (§5.6)', () => {
 		await comesIn({});
 		const card = await screen.findByRole('group', { name: 'Permission request: Bash' });
 		await waitFor(() => expect(card.textContent).toContain('It has several lines.'));
-		expect(within(card).getAllByRole('button').map((b) => b.textContent)).toEqual([
-			'Allow once',
-			'Deny',
-		]);
+		expect(
+			within(card)
+				.getAllByRole('button')
+				.map((b) => b.textContent)
+		).toEqual(['Allow once', 'Deny']);
 	});
 
 	it('a request cut short offers no Always, whatever the rule would be', () => {
-		useCompanionStore.getState().receivePermission({ id: 'r6', kind: 'permission', toolName: 'Bash' });
+		useCompanionStore
+			.getState()
+			.receivePermission({ id: 'r6', kind: 'permission', toolName: 'Bash' });
 		useCompanionStore.getState().setAlways('r6', {
 			why: null,
 			offer: {

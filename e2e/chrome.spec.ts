@@ -16,27 +16,21 @@ import {
 
 const ACTIVE = MOCK_PROJECTS[1]!; // Label Ops — has a root_path, so git applies.
 
-/** What the git pkg's `repo.snapshot` sidecar method prints. */
-const GIT_SNAPSHOT_STDOUT = `${JSON.stringify({
-	jsonrpc: '2.0',
-	id: 1,
-	result: {
-		ok: true,
-		snapshot: {
-			branch: 'feat/frame-chrome',
-			detached: false,
-			headSha: '87ac712aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-			staged: 1,
-			unstaged: 2,
-			untracked: 0,
-			conflicted: 0,
-		},
-	},
-})}\n`;
+/** What the app reads from git itself. */
+const GIT_STATUS = {
+	branch: 'feat/frame-chrome',
+	detached: false,
+	headSha: '87ac712aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+	modified: 3,
+	staged: [{ path: 'a.ts' }],
+	unstaged: [{ path: 'b.ts' }, { path: 'c.ts' }],
+	untracked: [],
+	conflicted: [],
+};
 
 const RESPONSES: MockResponses = {
 	project_get_active: ACTIVE,
-	pkg_sidecar_call: { ok: true, stdout: GIT_SNAPSHOT_STDOUT, stderr: '', code: 0 },
+	git_status: GIT_STATUS,
 	// Two drafts parked at the Outbox's gate: its own queue, never "needs you".
 	pa_actions_list: [{ id: 'draft-1' }, { id: 'draft-2' }],
 	// One recorded permission violation for the demo pkg → "1 violation".

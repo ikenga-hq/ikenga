@@ -18,6 +18,7 @@ import { AskCard } from './ask-card';
 import type { SessionView, TimelineProps, Turn, TurnItem } from './contract';
 import './conversation.css';
 import { engineName } from './engine-logo';
+import { markFound } from './found';
 import { Ending, Item, Prompt, SendingPrompt } from './items';
 import { isBetweenTurns } from './model';
 import { QuestionCard } from './question-card';
@@ -29,7 +30,7 @@ type TimelineRow = Row &
 	(
 		| { kind: 'prompt' | 'end'; turn: Turn }
 		| { kind: TurnItem['type']; item: TurnItem }
-		| { kind: 'earlier' | 'waiting' }
+		| { kind: 'earlier' | 'later' | 'waiting' }
 		| { kind: 'sending'; text: string }
 	);
 
@@ -100,6 +101,8 @@ export function openRequest(view: SessionView): { key: string; id: string } | nu
 /** Why this person can't answer, or `null`. */
 function blockedReason(view: SessionView, kind: 'ask' | 'question', noRow: boolean): string | null {
 	const { can, problem } = view;
+	// Its answer may be in the messages after these.
+	if (view.past) return 'Jump to the latest messages to see whether this was answered.';
 	if (problem) return 'Not connected. You can answer when the connection is back.';
 	if (!can) return 'Still connecting.';
 	if (can.reason === 'share_read_only') return 'Only the owner can answer in a shared project.';
@@ -167,7 +170,15 @@ const Request = memo(function Request({
 	);
 });
 
-function Earlier({ load, failed }: { load: () => void; failed: boolean }) {
+function More({
+	which,
+	load,
+	failed,
+}: {
+	which: 'Earlier' | 'Later';
+	load: () => void;
+	failed: boolean;
+}) {
 	return (
 		<div className="tl-say">
 			<span className="tl-gl">
@@ -179,13 +190,13 @@ function Earlier({ load, failed }: { load: () => void; failed: boolean }) {
 			</span>
 			{failed ? (
 				<>
-					<span>Earlier messages couldn’t be loaded.&nbsp;</span>
+					<span>{which} messages couldn’t be loaded.&nbsp;</span>
 					<button type="button" className="tl-btn" onClick={load}>
 						Try again
 					</button>
 				</>
 			) : (
-				<span>Loading earlier messages</span>
+				<span>Loading {which.toLowerCase()} messages</span>
 			)}
 		</div>
 	);
@@ -212,8 +223,12 @@ export function Timeline({
 	const [place, setPlace] = useState<'end' | 'away' | 'needs'>('end');
 	const [failed, setFailed] = useState(false);
 	const failedNow = useRef(false);
+	const [failedLater, setFailedLater] = useState(false);
+	const failedLaterNow = useRef(false);
 
-	const { turns, sending, hasEarlier } = view;
+	const { sending } = view;
+	const past = view.past ?? null;
+	const { turns, hasEarlier } = past ?? view;
 	const engine = view.session?.engine_id ?? '';
 	const cwd = view.session?.cwd ?? null;
 	const sessionId = view.session?.id ?? '';
@@ -235,26 +250,57 @@ export function Timeline({
 		const all: TimelineRow[] = [];
 		if (hasEarlier) all.push({ key: 'earlier', kind: 'earlier', guess: 42 });
 		for (const turn of turns) all.push(...turnRows(turn));
+		if (past) {
+			all.push({ key: 'later', kind: 'later', guess: 42 });
+			return all;
+		}
 		for (const p of sending) {
 			all.push({ key: `sending:${p.clientId}`, kind: 'sending', guess: 90, text: p.text });
 		}
 		if (waiting) all.push({ key: 'waiting', kind: 'waiting', guess: 34 });
 		return all;
-	}, [turns, sending, hasEarlier, waiting]);
+	}, [turns, sending, hasEarlier, waiting, past]);
 
 	const load = useCallback((again = false) => {
-		if (!latest.current.hasEarlier || (failedNow.current && !again)) return;
+		const shown = latest.current.past ?? latest.current;
+		if (!shown.hasEarlier || (failedNow.current && !again)) return;
 		if (failedNow.current) {
 			failedNow.current = false;
 			setFailed(false);
 		}
-		latest.current.loadEarlier().catch(() => {
+		shown.loadEarlier().catch(() => {
 			failedNow.current = true;
 			setFailed(true);
 		});
 	}, []);
 
+	const loadLater = useCallback((again = false) => {
+		if (failedLaterNow.current && !again) return;
+		failedLaterNow.current = false;
+		setFailedLater(false);
+		latest.current.past?.loadLater().catch(() => {
+			failedLaterNow.current = true;
+			setFailedLater(true);
+		});
+	}, []);
+	const nearEnd = useCallback(() => loadLater(), [loadLater]);
+
+	// Bring what was looked for into view: a long message can start far above it.
+	const onAim = useCallback((el: HTMLElement) => {
+		const words = latest.current.goal?.words ?? '';
+		const row = el.querySelector<HTMLElement>('[data-turn]') ?? el;
+		const box = el.closest('.tl-scroll');
+		const at = markFound(row, words)?.getBoundingClientRect?.();
+		if (!box || !at) return;
+		const { top, height } = box.getBoundingClientRect();
+		if (at.bottom > top + height * 0.7) box.scrollTop += at.top - top - height * 0.3;
+	}, []);
+
 	const onPlace = useCallback((atEnd: boolean) => {
+		if (latest.current.past) {
+			setPlace(openRequest(latest.current) ? 'needs' : 'away');
+			return;
+		}
 		const request = atEnd ? null : openRequest(latest.current);
 		const off = request && list.current?.where(request.key) !== 'here';
 		setPlace(atEnd ? 'end' : off ? 'needs' : 'away');
@@ -263,12 +309,19 @@ export function Timeline({
 	const toRequest = useCallback(() => {
 		const request = openRequest(latest.current);
 		if (!request) return false;
-		list.current?.toRow(request.key, (el) => {
-			// Its first control: the card itself for an approval, a choice for a
-			// question.
-			const first = el.querySelector<HTMLElement>('[tabindex="0"], input, textarea, button');
-			first?.focus({ preventScroll: true });
-		});
+		const go = () =>
+			list.current?.toRow(request.key, (el) => {
+				// Its first control: the card itself for an approval, a choice for a
+				// question.
+				const first = el.querySelector<HTMLElement>('[tabindex="0"], input, textarea, button');
+				first?.focus({ preventScroll: true });
+			});
+		const { past } = latest.current;
+		if (past) {
+			past.leave();
+			// Once the newest rows are there.
+			requestAnimationFrame(go);
+		} else go();
 		return true;
 	}, []);
 
@@ -277,13 +330,14 @@ export function Timeline({
 		() => ({
 			toRequest,
 			turn(step) {
-				const prompts = latest.current.turns.flatMap((t) => (t.prompt ? [`p:${t.id}`] : []));
+				const { turns } = latest.current.past ?? latest.current;
+				const prompts = turns.flatMap((t) => (t.prompt ? [`p:${t.id}`] : []));
 				const key = list.current?.next(prompts, step);
 				if (key) {
 					list.current?.toRow(key, (el) =>
 						el.querySelector<HTMLElement>('[data-turn]')?.focus({ preventScroll: true })
 					);
-				} else if (step > 0) list.current?.toEnd();
+				} else if (step > 0 && !latest.current.past) list.current?.toEnd();
 			},
 			focus: () => list.current?.focus(),
 		}),
@@ -298,7 +352,7 @@ export function Timeline({
 		before.current = sent;
 	}, [sent]);
 
-	const lastTurn = turns.findLast((t) => !isBetweenTurns(t));
+	const lastTurn = past ? null : turns.findLast((t) => !isBetweenTurns(t));
 	const maySend = !!view.can?.send && !view.problem && !sent && view.state !== 'running';
 
 	const onSend = useCallback(
@@ -311,7 +365,9 @@ export function Timeline({
 	const render = (row: TimelineRow) => {
 		switch (row.kind) {
 			case 'earlier':
-				return <Earlier load={() => load(true)} failed={failed} />;
+				return <More which="Earlier" load={() => load(true)} failed={failed} />;
+			case 'later':
+				return <More which="Later" load={() => loadLater(true)} failed={failedLater} />;
 			case 'waiting':
 				return (
 					<div className="tl-say">
@@ -356,6 +412,9 @@ export function Timeline({
 					onNearTop={load}
 					onPlace={onPlace}
 					place={sessionId ? placeIn(sessionId) : undefined}
+					aim={view.goal}
+					onAim={onAim}
+					onNearEnd={past ? nearEnd : undefined}
 				/>
 				{place !== 'end' && (
 					<button
@@ -363,7 +422,9 @@ export function Timeline({
 						className="tl-btn tl-jump"
 						data-needs={place === 'needs' || undefined}
 						onClick={() => {
-							if (place !== 'needs' || !toRequest()) list.current?.toEnd();
+							if (place === 'needs' && toRequest()) return;
+							past?.leave();
+							list.current?.toEnd();
 						}}
 					>
 						{place === 'needs' ? (

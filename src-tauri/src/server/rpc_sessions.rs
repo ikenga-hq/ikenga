@@ -164,6 +164,22 @@ pub(super) async fn list(state: &AppState, args: &Value) -> RpcResponse {
     answer("session_list", r)
 }
 
+/// `{query, next?}` → `{titles, found, next}`, a moment's search at a time
+/// (`session_host::search`). Works whatever the setting says, as reading
+/// does.
+pub(super) async fn search(state: &AppState, ctx: Option<&AccessCtx>, args: &Value) -> RpcResponse {
+    let r = async {
+        let query = req_str(args, &["query"]).map_err(bad)?;
+        let next = opt_str(args, &["next"]).map_err(bad)?;
+        let Ok(host) = host(state) else {
+            return Ok(json!({ "titles": [], "found": [], "next": null }));
+        };
+        host.search(ctx, &query, next.as_deref()).await
+    }
+    .await;
+    answer("session_search", r)
+}
+
 pub(super) async fn rename(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let id = req_str(args, ID).map_err(bad)?;

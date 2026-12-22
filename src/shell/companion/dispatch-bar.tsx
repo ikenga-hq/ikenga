@@ -14,6 +14,7 @@ import { findEntry, labelFor } from '@/lib/keymap/registry';
 import { terminalOf, useNeedsYou } from '@/lib/queries/needs-you';
 import { useSeats } from '@/lib/queries/seats';
 import { type CompanionTarget, useShellStore } from '@/lib/shell/shell-store';
+import { UNCONFIRMED } from '@/terminal/pty-bridge';
 import { useTerminalStore } from '@/terminal/session-store';
 import { useCompanionStore } from './companion-store';
 import { currentDispatchContext, resolveTarget, targetEngineId } from './resolve-target';
@@ -138,6 +139,8 @@ export function DispatchBar({
 	const inputRef = useRef<HTMLInputElement | null>(null);
 	const rootRef = useRef<HTMLDivElement | null>(null);
 	const [busy, setBusy] = useState(false);
+	/** From the first moment; `busy` shows only once it takes a while. */
+	const sending = useRef(false);
 	const [error, setError] = useState<string | null>(null);
 
 	const asking = useAskingTerminal(target, roster);
@@ -166,7 +169,7 @@ export function DispatchBar({
 
 	async function dispatch(mode: 'target' | 'new' | 'persistent') {
 		const text = draft.trim();
-		if (!text || busy) return;
+		if (!text || sending.current) return;
 		const engineId = targetEngineId(target);
 		const effective: CompanionTarget =
 			mode === 'target'
@@ -184,17 +187,20 @@ export function DispatchBar({
 			return;
 		}
 		setError(null);
+		sending.current = true;
 		const timer = setTimeout(() => setBusy(true), LOADING_DELAY_MS);
 		try {
 			// Fire-and-forget by contract: awaited only to know the host took it.
 			await r.send(text, currentDispatchContext());
 			const key = targetKey(effective);
 			recall.set(key, [...(recall.get(key) ?? []), text].slice(-20));
-			setDraft('');
+			// What was typed meanwhile stays.
+			if (useCompanionStore.getState().draft.trim() === text) setDraft('');
 		} catch (e) {
 			setError(e instanceof Error ? e.message : String(e));
 		} finally {
 			clearTimeout(timer);
+			sending.current = false;
 			setBusy(false);
 		}
 	}
@@ -312,7 +318,7 @@ export function DispatchBar({
 				</div>
 				{error ? (
 					<p role="alert" className="pt-1.5 text-xs text-[var(--danger-text)]">
-						Not sent: {error}
+						{error.startsWith(UNCONFIRMED) ? error : `Not sent: ${error}`}
 					</p>
 				) : asking ? (
 					<AnswerFirst terminalId={asking} />

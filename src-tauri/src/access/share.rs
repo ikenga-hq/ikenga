@@ -661,7 +661,12 @@ async fn prehook_inner(
             }
         }
         "project_get_active" => return project_row(state, &share.project_id).await,
-        "git_status" => {
+        c if c == "git_status" || c.starts_with("changes_") => {
+            // One shared file is not the project's history. The path guard
+            // refuses every folder too; this says so before any is looked at.
+            if share.artifact_path.is_some() {
+                return Err(forbidden("this project's changes are not shared with you"));
+            }
             if let Some(pid) = str_arg(args, &["projectId", "project_id"]) {
                 if pid != share.project_id.as_str() {
                     return Err(forbidden(
@@ -1131,6 +1136,13 @@ pub fn filter(_ctx: &AccessCtx, share: &ShareCtx, cmd: &str, data: &mut Value) {
         | "session_list"
         | "studio_thread_list_recent"
         | "comment_list" => retain(data, keep),
+        "session_search" => {
+            for key in ["titles", "found"] {
+                if let Some(rows) = data.get_mut(key) {
+                    retain(rows, &keep);
+                }
+            }
+        }
         "comment_get" | "chi_status" | "session_get" | "session_events" | "studio_thread_get" => {
             if !keep(data) {
                 *data = Value::Null;

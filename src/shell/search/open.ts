@@ -18,7 +18,9 @@ import {
 	showSessionList,
 } from '@/shell/companion/seat-actions';
 import { chiEngineForWrap } from '@/shell/companion/seat-model';
+import { openConversation } from '@/shell/conversations/open';
 import type { AgentEngineKind } from '@/terminal/claude-wrap';
+import { sessionStore } from '@/conversation/session-store';
 import { useTerminalStore } from '@/terminal/session-store';
 import { createClaudeTerminalSession } from '@/terminal/single-terminal';
 
@@ -56,6 +58,23 @@ export function openSession(terminalId: string, seat: SeatView | undefined, besi
 	if (beside && !full) mountTerminalAt(terminalId, focusedId, 'right', null);
 	openSessionInPane(terminalId);
 	if (full) noRoom();
+}
+
+/** Opens a conversation at the message event `seq` is part of. */
+export function openMessage(sessionId: string, seq: number, words: string, beside: boolean): void {
+	if (beside) openBeside({ kind: 'conversation', sessionId });
+	else openConversation(sessionId);
+	sessionStore(sessionId).goTo(seq, words);
+}
+
+/** Resumes a Claude session that ran in a terminal which is gone. */
+export function resumeClaude(sessionId: string, cwd: string, title: string, beside: boolean): void {
+	const id = createClaudeTerminalSession({ cwd }, title);
+	// What its launch resumes from (`terminal/spawn-opts.ts`).
+	useTerminalStore.setState((s) => ({
+		tabs: s.tabs.map((t) => (t.id === id ? { ...t, claudeSessionId: sessionId } : t)),
+	}));
+	(beside ? openBeside : openHere)({ kind: 'terminal', sessionId: id });
 }
 
 /** A seat with no terminal: the Companion and the Chi sidebar show it. */

@@ -48,6 +48,10 @@ async function isInProcess(id: string): Promise<boolean> {
 	}
 }
 
+const SEND_TIMEOUT_MS = 10_000;
+/** The start of an error after which the text may still have arrived. */
+export const UNCONFIRMED = 'That terminal didn’t confirm it.';
+
 export type PtyDataHandler = (bytes: Uint8Array) => void;
 export type PtyExitHandler = (code: number | null) => void;
 
@@ -592,6 +596,35 @@ export class Pty {
 
 	async write(data: string): Promise<void> {
 		await this.writeInput(data);
+	}
+
+	/**
+	 * `write` for a message someone typed elsewhere: it resolves only once the
+	 * terminal has the bytes, and rejects with words for the person when it
+	 * hasn't, so that the caller can keep the text. (A lost keystroke shows by
+	 * itself; `write` lets those go.)
+	 */
+	async send(data: string): Promise<void> {
+		if (this.disposed || this.exited) throw new Error('That terminal has ended.');
+		const daemon = this.mode === 'persistent' ? await getDaemonInfo() : null;
+		if (!daemon?.available) return ptyWrite(this.id, data);
+		let reply: { ok?: boolean; error?: string | null } | null = null;
+		try {
+			const res = await fetch(`${daemon.httpUrl}/api/rpc`, {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					Authorization: `Bearer ${daemon.token}`,
+				},
+				body: JSON.stringify({ cmd: 'pty_write', args: { id: this.id, data } }),
+				signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+			});
+			reply = await res.json();
+		} catch {
+			// It may have arrived with only the answer lost: don't claim either.
+			throw new Error(`${UNCONFIRMED} Look there before you send it again.`);
+		}
+		if (!reply?.ok) throw new Error(reply?.error || 'That terminal refused it.');
 	}
 
 	/**
