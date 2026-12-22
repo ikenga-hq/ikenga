@@ -1,152 +1,282 @@
-import { useQuery } from '@tanstack/react-query';
-import { createFileRoute } from '@tanstack/react-router';
-import { CheckCircle2, KeyRound, XCircle } from 'lucide-react';
+// Settings › Services: everything Ikenga can talk to, what uses it, and
+// whether it is set up. Read from the secrets' names and installed packages.
+
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { createFileRoute, Link } from '@tanstack/react-router';
+import { useMemo, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { StatusChip } from '@/components/ui/status-chip';
-import { vaultKeysQueryOptions, vaultStatusQueryOptions } from '@/lib/queries/secrets';
-
-import { ApiKeysSectionBody } from './-components/api-keys';
-import { ClaudeSummarySectionBody } from './-components/claude-summary';
-import { ConnectorCardsSection } from './-components/connector-cards';
-import { IykeMcpSection } from './-components/iyke-mcp';
+import { findConnector } from '@/lib/onboarding/connectors';
+import { useInstalledManifests } from '@/lib/onboarding/use-installed-manifests';
+import { vaultStatusQueryOptions } from '@/lib/queries/secrets';
+import { type DetectedAgent, detectAgents, secretsListKeys } from '@/lib/tauri-cmd';
+import { useUnlockSheet } from '@/shell/secrets/unlock-sheet';
+import {
+	errorText,
+	SettingsBody,
+	SettingsCard,
+	SettingsFailed,
+	SettingsLoading,
+	SettingsRow,
+	State,
+} from '@/shell/settings/section';
+import { IykeToolsRow } from './-components/iyke-tools-row';
 import { SenderVaultSection } from './-components/sender-vault';
-import { SettingRow } from './-components/setting-row';
+import { ServiceDialog } from './-components/service-dialog';
+import {
+	listNames,
+	type ServiceState,
+	type ServiceView,
+	serviceViews,
+} from './-components/services-model';
 
-function IntegrationsPage() {
-	const status = useQuery(vaultStatusQueryOptions());
-	const keys = useQuery(vaultKeysQueryOptions());
+/** Also what `iyke query-cache` reads the state from. */
+const FACTS_KEY = ['settings', 'services', 'facts'] as const;
 
-	const supabaseUrl = import.meta.env?.VITE_SUPABASE_URL ?? '';
-	const known = new Set(keys.data ?? []);
-	const supabaseAnonPresent = known.has('VITE_SUPABASE_ANON_KEY');
-	const vaultAvailable = status.data?.available === true;
+function useServices() {
+	const installed = useInstalledManifests();
+	const vault = useQuery(vaultStatusQueryOptions());
+	const locked = vault.data?.available === true && vault.data.locked === true;
+	const facts = useQuery({
+		queryKey: [...FACTS_KEY, vault.data?.available ?? null, locked],
+		enabled: !vault.isLoading,
+		staleTime: 15_000,
+		queryFn: async () => {
+			const why = vault.error
+				? errorText(vault.error)
+				: vault.data?.available !== true
+					? (vault.data?.error ?? 'secrets aren’t available here')
+					: locked
+						? 'your secrets are locked'
+						: null;
+			const [keys, supabase] = await Promise.all([
+				why
+					? { value: null, why }
+					: secretsListKeys().then(
+							(value) => ({ value, why: null }),
+							(e) => ({ value: null, why: errorText(e) })
+						),
+				findConnector('supabase')
+					?.status()
+					.then(
+						(value) => ({ value, why: null }),
+						(e) => ({ value: null, why: errorText(e) })
+					) ?? { value: null, why: null },
+			]);
+			return {
+				keys: keys.value,
+				keysWhy: keys.why,
+				supabase: supabase.value,
+				supabaseWhy: supabase.why,
+			};
+		},
+	});
+	const views = useMemo(
+		() =>
+			installed.data && facts.data
+				? serviceViews({ installed: installed.data, ...facts.data })
+				: null,
+		[installed.data, facts.data]
+	);
+	return {
+		views,
+		loading: installed.isLoading || vault.isLoading || facts.isLoading,
+		error: installed.error ?? facts.error,
+		retry: () => {
+			void installed.refetch();
+			void facts.refetch();
+		},
+		locked,
+		readOnly: vault.data?.available === true && vault.data.writable === false,
+	};
+}
 
-	const connected =
-		(vaultAvailable ? 1 : 0) + (supabaseUrl ? 1 : 0) + (supabaseAnonPresent ? 1 : 0);
+const CHIP: Record<ServiceState, { tone: 'live' | 'needs' | 'quiet'; text: string }> = {
+	set_up: { tone: 'live', text: 'Set up' },
+	key_missing: { tone: 'needs', text: 'Key missing' },
+	not_used: { tone: 'quiet', text: 'Not used' },
+	unknown: { tone: 'quiet', text: 'Couldn’t tell' },
+};
+
+function ServicesPage() {
+	const services = useServices();
+	const unlock = useUnlockSheet();
+	const queryClient = useQueryClient();
+	const [open, setOpen] = useState<ServiceView | null>(null);
+	const of = (...states: ServiceState[]) =>
+		(services.views ?? []).filter((v) => states.includes(v.state));
+	const needs = of('key_missing', 'unknown');
+	const ready = of('set_up');
+	const unused = of('not_used');
+	const row = (view: ServiceView) => (
+		<ServiceRow
+			key={view.def.id}
+			view={view}
+			canChange={!services.readOnly && !services.locked}
+			onOpen={() => setOpen(view)}
+		/>
+	);
 
 	return (
-		<div className="mx-auto w-full max-w-[720px] space-y-6 px-6 py-6">
-			<header className="flex items-start justify-between gap-4">
-				<div className="space-y-1">
-					<h2
-						className="text-2xl font-semibold tracking-tight"
-						style={{ fontFamily: 'var(--font-display)' }}
-					>
-						Integrations
-					</h2>
-					<p className="max-w-prose text-sm leading-relaxed text-muted-foreground">
-						External services this workspace talks to. Claude Code drives in-app sessions and skill
-						discovery; Supabase backs the cross-pkg sync layer; the vault feeds every sidecar
-						instead of <code>.env</code> files.
-					</p>
-				</div>
-				<StatusChip tone={connected > 0 ? 'live' : 'muted'} dot>
-					{connected} connected
-				</StatusChip>
-			</header>
-
-			<section className="overflow-hidden rounded-lg border border-[var(--border-soft)] bg-card">
-				<header className="border-b border-[var(--border-soft)] bg-[var(--bg-sunken)] px-4 py-2.5">
-					<h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-						Connectors
-					</h3>
-				</header>
-				<ConnectorCardsSection />
-			</section>
-
-			<SenderVaultSection />
-
-			<section className="overflow-hidden rounded-lg border border-[var(--border-soft)] bg-card">
-				<header className="border-b border-[var(--border-soft)] bg-[var(--bg-sunken)] px-4 py-2.5">
-					<h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-						Claude Code
-					</h3>
-				</header>
-				<ClaudeSummarySectionBody />
-			</section>
-
-			<section className="overflow-hidden rounded-lg border border-[var(--border-soft)] bg-card">
-				<header className="border-b border-[var(--border-soft)] bg-[var(--bg-sunken)] px-4 py-2.5">
-					<h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-						Iyke MCP
-					</h3>
-				</header>
-				<IykeMcpSection />
-			</section>
-
-			<section className="overflow-hidden rounded-lg border border-[var(--border-soft)] bg-card">
-				<header className="border-b border-[var(--border-soft)] bg-[var(--bg-sunken)] px-4 py-2.5">
-					<h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-						Supabase
-					</h3>
-				</header>
-				<div className="divide-y divide-border">
-					<SettingRow
-						label="Project URL"
-						desc="Read from VITE_SUPABASE_URL at build time. Pkgs with the Supabase capability get the URL and key threaded through the AppBridge host context, resolved from the vault."
-					>
-						<Input
-							type="text"
-							value={supabaseUrl || '(not set)'}
-							disabled
-							className="h-8 w-72 font-mono text-xs"
+		<SettingsBody>
+			<div data-setting="services" className="flex flex-col gap-6">
+				{services.loading && (
+					<SettingsCard title="Services">
+						<SettingsLoading label="Reading your services…" />
+					</SettingsCard>
+				)}
+				{!services.loading && !services.views && (
+					<SettingsCard title="Services">
+						<SettingsFailed
+							what="Couldn’t read your installed packages, so what they need can’t be listed"
+							why={services.error ? errorText(services.error) : null}
+							onRetry={services.retry}
 						/>
-					</SettingRow>
-					<SettingRow
-						label="Anon key"
-						desc="Managed in the vault below as VITE_SUPABASE_ANON_KEY — same value, single source."
-					>
-						<StatusChip
-							tone={supabaseAnonPresent ? 'live' : 'danger'}
-							icon={supabaseAnonPresent ? CheckCircle2 : XCircle}
+					</SettingsCard>
+				)}
+				{services.views && services.locked && (
+					<SettingsCard title="Secrets are locked">
+						<SettingsRow
+							label="Some of these can’t be checked"
+							desc="Unlock your secrets to see which keys are saved, and to change them."
 						>
-							{supabaseAnonPresent ? 'In vault' : 'Not set'}
-						</StatusChip>
-					</SettingRow>
-				</div>
-			</section>
+							<Button size="sm" onClick={() => unlock.open('unlock')}>
+								Unlock
+							</Button>
+						</SettingsRow>
+					</SettingsCard>
+				)}
+				{services.views && services.readOnly && (
+					<p className="m-0 text-xs text-muted-foreground">
+						Keys can’t be changed from here. Whoever runs this server sets them.
+					</p>
+				)}
+				{needs.length > 0 && (
+					<SettingsCard title="Needs setup" desc="Something installed is waiting on these.">
+						{needs.map(row)}
+					</SettingsCard>
+				)}
+				{ready.length > 0 && (
+					<SettingsCard
+						title="Set up"
+						desc="Whether each key still works isn’t checked. Keys stay in Secrets."
+						aside={
+							<Button asChild variant="ghost" size="sm">
+								<Link to="/settings/secrets">Open Secrets</Link>
+							</Button>
+						}
+					>
+						{ready.map(row)}
+					</SettingsCard>
+				)}
+				{unused.length > 0 && (
+					<SettingsCard title="Not used" desc="Nothing installed needs these yet.">
+						{unused.map(row)}
+					</SettingsCard>
+				)}
+			</div>
+			<SettingsCard title="Agents" desc="How sessions reach this app, and how it reaches them.">
+				<AgentRows />
+				<IykeToolsRow />
+			</SettingsCard>
+			<SenderVaultSection />
+			{open && (
+				<ServiceDialog
+					view={open}
+					onClose={() => setOpen(null)}
+					onSaved={() => {
+						void queryClient.invalidateQueries({ queryKey: FACTS_KEY });
+						void queryClient.invalidateQueries({ queryKey: ['secrets'] });
+					}}
+				/>
+			)}
+		</SettingsBody>
+	);
+}
 
-			<section className="overflow-hidden rounded-lg border border-[var(--border-soft)] bg-card">
-				<header className="border-b border-[var(--border-soft)] bg-[var(--bg-sunken)] px-4 py-2.5">
-					<h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-						API keys
-					</h3>
-				</header>
-				<ApiKeysSectionBody />
-			</section>
+function ServiceRow({
+	view,
+	canChange,
+	onOpen,
+}: {
+	view: ServiceView;
+	canChange: boolean;
+	onOpen: () => void;
+}) {
+	const { def, state, usedBy } = view;
+	const chip = CHIP[state];
+	const more =
+		state === 'unknown'
+			? `Couldn’t check: ${view.why ?? 'no reason given'}`
+			: state === 'key_missing' && view.saved && view.missing.length > 0
+				? `Still missing: ${listNames(view.missing)}`
+				: null;
+	return (
+		<SettingsRow
+			label={def.name}
+			desc={
+				<span data-service={def.id} data-state={state}>
+					{def.does}
+					{usedBy.length > 0 && ` · used by ${listNames(usedBy)}`}
+					{state === 'set_up' && usedBy.length === 0 && ' · nothing installed uses it'}
+					{more && <span className="block">{more}</span>}
+				</span>
+			}
+		>
+			<div className="flex items-center gap-3">
+				<State tone={chip.tone}>{chip.text}</State>
+				{canChange && (
+					<Button variant="outline" size="sm" onClick={onOpen}>
+						{state === 'set_up' ? 'Manage' : 'Set up'}
+						<span className="sr-only"> {def.name}</span>
+					</Button>
+				)}
+			</div>
+		</SettingsRow>
+	);
+}
 
-			<section className="overflow-hidden rounded-lg border border-[var(--border-soft)] bg-card">
-				<header className="border-b border-[var(--border-soft)] bg-[var(--bg-sunken)] px-4 py-2.5">
-					<h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-						Bridge API keys
-					</h3>
-				</header>
-				<div className="flex items-start gap-3 px-4 py-3 text-xs text-muted-foreground">
-					<KeyRound className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-					<span>
-						Per-key create / scope / revoke is not available yet: the local iyke bridge
-						authenticates with a single bearer token generated fresh each launch and shown to
-						trusted surfaces only. Per-key management arrives with the trust-gating phase.
-					</span>
-				</div>
-				<div className="flex gap-2 border-t border-border px-4 py-3">
-					<Button variant="outline" size="sm" disabled title="The bridge has one per-launch bearer token; per-key management does not exist yet">
-						Create key
-					</Button>
-					<Button variant="outline" size="sm" disabled title="Scoping needs per-key storage, which does not exist yet">
-						Scopes
-					</Button>
-					<Button variant="outline" size="sm" disabled title="Revocation needs per-key storage, which does not exist yet">
-						Revoke
-					</Button>
-				</div>
-			</section>
-		</div>
+function AgentRows() {
+	const agents = useQuery<DetectedAgent[]>({
+		queryKey: ['settings', 'agent', 'detect'],
+		queryFn: detectAgents,
+		refetchOnWindowFocus: false,
+	});
+	if (agents.isLoading) return <SettingsLoading label="Looking for engines…" />;
+	if (agents.isError) {
+		return (
+			<SettingsFailed
+				what="Couldn’t look for engines"
+				why={errorText(agents.error)}
+				onRetry={() => void agents.refetch()}
+			/>
+		);
+	}
+	const found = agents.data ?? [];
+	const text = (a: DetectedAgent) =>
+		a.unavailable
+			? 'couldn’t be checked'
+			: a.authed === true
+				? 'signed in'
+				: a.authed === false
+					? 'nobody is signed in'
+					: 'sign-in unknown';
+	return (
+		<SettingsRow
+			label="Engines"
+			desc={
+				found.length > 0
+					? found.map((a) => `${a.display}: ${text(a)}`).join(' · ')
+					: 'None found on this computer.'
+			}
+		>
+			<Button asChild variant="outline" size="sm">
+				<Link to="/settings/engines">Open Engines</Link>
+			</Button>
+		</SettingsRow>
 	);
 }
 
 export const Route = createFileRoute('/settings/services')({
-	component: IntegrationsPage,
+	component: ServicesPage,
 });
