@@ -1,0 +1,128 @@
+# Conversation view: visual design
+
+**Status:** design for review · **Date:** 2026-12-22 · **Follows:** [`../spec.md`](../spec.md) §9 and [`../adr-conversation-view.md`](../adr-conversation-view.md)
+
+Open [`conversation-view.html`](conversation-view.html) in a browser. The bar at the top switches state, width and theme. Each state has its own address, such as `#approval`. All content is invented and replies are scripted. The page is a drawing of the design, not code to copy into `src/`. Its shell chrome is a simplified backdrop, not a proposal.
+
+## The design in short
+
+A turn is a **record**, not an exchange of bubbles. Your prompt heads it, the work runs down one column in the order it happened, and a closing rule carries the time and cost. Icons for the agent's work hang in the left margin, so prose and work share one text edge.
+
+Two other directions were drawn and rejected. `#directions` shows all three.
+
+| Direction | Why not |
+|---|---|
+| Exchange (bubbles, work tucked under each reply) | One prompt can lead to dozens of actions. They shrink to "Used 9 tools", which breaks product principle 2 |
+| Two columns (talk left, work right) | Breaks the order of events, truncates paths in a split pane, and needs a second design for the phone |
+
+## Decisions
+
+1. **The pane decides the layout, not the window.** One container query at 520 px. Below it, icons move inline, buttons share rows, and the engine label, header cost and "Open in terminal" button leave their places. The engine stays in the header subtitle; the other two are in the session menu.
+2. **The phone uses `data-density="spacious"`.** That gives 16 px text, which also stops iOS zooming into inputs. `spacious` alone is not enough for touch: `--btn-h` is 36 px there, so controls take at least 44 px.
+3. **An approval separates fact from claim.** Ikenga writes the heading from the tool type ("Claude wants to run a command"). The engine's own description comes from the model, so it is quoted as "Claude says".
+4. **The exact command is never shortened.** It wraps, has no "show more", and the buttons come after it. Ligatures are off, because JetBrains Mono otherwise draws `!=` and `===` as different shapes. Set this after any `font:` shorthand, which quietly turns them back on. It applies to diffs and output too.
+5. **"Always" shows the rule it would save** before you press it. Rules are often wider than the command.
+6. **Deny is a plain button, not a red one.** Denying is the safe choice. Red is kept for things that failed.
+7. **A question is sent in two steps:** choose, then "Send answer". The recorded question format allows several questions and multiple choice, which one-tap buttons can't express. It also makes a stray tap harmless.
+8. **Focus never moves to a new approval by itself.** Someone may be typing, and `A` means allow. It is announced, and "Jump to latest" becomes "Claude needs you".
+9. **Stop holds the queue.** Queued messages wait for "Send now" after a stop.
+10. **Stopped and parked are not errors,** so neither is red. Failed and interrupted are.
+11. **State is a shape and a word;** colour only repeats it.
+12. **Missing and blocked are different.** A control the engine lacks is absent. One this person can't use stays, with the reason. Costs a reviewer may not see are left out, with no placeholder.
+13. **Links show their host** in the text, because a phone has no hover.
+14. **Edits, commands, subagents and artifacts end a group.** Only reads and searches fold into "6 steps". A group containing a failure starts open.
+
+## Components
+
+Proposed for `src/conversation/`. Existing components are reused where named.
+
+| Component | Main props | States | Tokens |
+|---|---|---|---|
+| `ConversationView` | `session`, `items`, `access` | loading, new, ready, not connected | `--bg-base`, `--body-size` |
+| `ConversationHeader` | `title`, `engine`, `project`, `state`, `cost?` | one per session state, renaming | `--border-soft`, `--text-h4` |
+| `SessionStateMark` | `state` | needs you, working, ready, failed, interrupted, parked, in a terminal, offline, reconnecting | `--achievement`, `--ember`, `--danger`, `--fg-muted` |
+| `PromptBlock` | `text`, `device`, `at` | sent | `--bg-raised`, `--border`, `--radius-md` |
+| `ReplyText` (`markdown.tsx`) | `content`, `streaming` | streaming, done | `--font-body`, `--ember` for the caret |
+| `ReasoningRow` | `duration`, `text?` | closed, open; no arrow when the engine sends no text | `--fg-muted` |
+| `StepGroup`, `StepRow` | `steps`, `duration` | running, closed, open, failed (starts open) | `--border`, `--font-mono` |
+| `EditCard` | `path`, `hunks` | done, proposed | `--live`, `--danger`, `--bg-sunken` |
+| `CommandCard` | `command`, `tail`, `hiddenLines`, `exit` | running, passed, failed, stopped | `--bg-sunken`, `--font-mono` |
+| `SubagentRow` | `task`, `steps`, `result` | running, closed, open, failed | as `StepGroup` |
+| `ArtifactCard` | `title`, `path` | ready | `--tint-files-bg`, `--tint-files-fg` |
+| `AskCard` | `ask`, `canDecide`, `reason?`, `rule?` | open, sending, read-only, answered here, answered elsewhere, expired | `--achievement`, `--bg-surface`, `--primary` |
+| `QuestionCard` | `questions`, `canAnswer`, `reason?` | open, sending, read-only, answered here, answered elsewhere | as `AskCard` |
+| `TurnEnd` | `reason`, `duration`, `cost?` | finished, stopped | `--chip-carve`, `--border` |
+| `FailureCard` | `title`, `body`, `raw?`, `actions` | failed, interrupted, parked (calm) | `--danger`, `--bg-surface` |
+| `NoticeRow`, `UnknownRow` | `text`; `event` | shown; closed, open | `--fg-muted` |
+| `JumpButton` | `needsYou` | hidden, latest, needs you | `--shadow-2`, `--radius-pill` |
+| `Queue` | `items`, `held` | waiting, held | `--bg-surface` |
+| `Composer` | `draft`, `state`, `caps`, `reason?` | empty, ready, queueing, not connected, closed with a reason | `--bg-surface`, `--radius-lg` |
+| `SessionRow` (`list-row.tsx`) | `session`, `showProject` | one per session state, current | `--tint-sessions-fg` |
+| `NewSession` | `projects`, `engines`, `lastKind` | ready, starting, no engine | `--font-display`, `--text-h1` |
+
+`AskCard` should also replace the card in the phone's inbox, so the two can't drift apart. "Sending" and "starting" are not drawn in the prototype: disable the buttons and keep their labels.
+
+### Colours for words and edges
+
+Several status tokens are too faint to be text. In Dusk Wood, `--danger` is 3.3 to 3.9:1 in dark mode and `--achievement` is 2.4 to 2.9:1 in light mode; text needs 4.5:1. `--fg-faint` is 2.5 to 3.1:1 in both. `--primary` on the dark ground is 2.7:1, so it can't be a focus ring either.
+
+The prototype mixes the token with `--fg`, which works in both modes. If the design is accepted, these belong in `@ikenga/tokens`:
+
+| Name in the prototype | Mix | Use |
+|---|---|---|
+| `--say-danger`, `--say-warn`, `--say-ok` | token 52%, 42%, 62% with `--fg` | words |
+| `--mark-danger`, `--mark-warn` | token 72% with `--fg` | state marks, card edges |
+| `--edge` | `--fg-muted` 78% with `--bg-base` | edges of controls |
+
+Focus is a 2 px `--fg` outline, as on the rail. `StatusChip` puts `--achievement` and `--danger` on text, so this view doesn't use it. That component needs the same fix.
+
+## Keyboard
+
+New bindings go in the keymap registry under a new `conversationFocus` key. None clashes with a current default. On macOS, `Alt+Up` and `Alt+Down` normally move the cursor by paragraph in a text field; the design takes them over in the composer.
+
+| Key | Where | Does |
+|---|---|---|
+| `Enter` / `Shift+Enter` | Composer, desktop | Send or queue / new line. On a phone `Enter` is a new line |
+| `Mod+.` | Conversation | Stop the turn |
+| `Alt+A` | Conversation | Go to the open approval or question |
+| `A` / `D` | Focused approval | Allow once / deny (existing bindings) |
+| `Alt+Up` / `Alt+Down` | Conversation | Previous / next turn |
+| `Escape` | Composer | Move to the messages; the draft stays |
+| `/` / `@` | Composer | Commands / project files. Arrows move, `Enter` picks, `Escape` closes |
+| Arrows | Tabs, menus, choices | Move between items |
+
+"Always for this project" has no key, on purpose.
+
+## Accessibility and motion
+
+- The message list has `role="log"` with its own announcements off. A separate polite region reads finished paragraphs, new approvals and questions, answers and turn ends.
+- With reduced motion, text appears a paragraph at a time, and the pulse and the ember line stop.
+- Scrolling up must stop following at once, before the next piece of text is drawn, or a reader is pulled back to the bottom.
+- When `Enter` closes a field and focus moves to a button, cancel the key press. Otherwise the same press clicks the button. The prototype's rename field had this bug.
+
+**Checked** in Chromium with a script: every state, in three themes, light and dark, at four widths. It found no text under 4.5:1, no control edge or state mark under 3:1, no phone target under 44 px, no desktop target under 24 px and no sideways overflow. The target check skips links inside prose, the contrast check skips disabled buttons, and the edge check skips filled primary buttons, whose labels carry them. Eleven interaction tests passed. Dusk Wood was reviewed by eye on phone and desktop, light and dark, though not every state in every combination.
+
+**Not checked:** a screen reader, a real phone and its on-screen keyboard, Safari or Firefox, 200% text size, or very long sessions.
+
+## Points for the spec
+
+The spec was not changed. These are gaps or tensions the design ran into.
+
+1. **§6.3: who answered.** "Someone else already answered" needs the person, device, decision and time. `ask_resolved` is described as carrying only the notification id.
+2. **§7: the rule behind "Always".** The card needs the exact rule text. Claude sends it in `permission_suggestions`.
+3. **§6.1: the queue after a stop, failure or restart** is undefined. The design holds it.
+4. **§4.2: what Continue sends** is undefined. The design sends a visible "Continue where you left off."
+5. **§9.1: failures start open.** Agents often run a test that fails and then fix it, so long sessions may show many open failures. The design follows the spec. Closing them once a later run passes may read better.
+6. **§9.2: `disabledReason` wording.** "Needs dispatch — this device is View only" uses an internal word. The design adds a plain sentence above it.
+7. **§9.4: the phone header.** The current header shows the person, the server and "Forget this device". The design keeps the first two above the tabs and needs a home for the last.
+
+## Open questions
+
+| # | Question | Recommendation |
+|---|---|---|
+| 1 | Should Stop hold queued messages, or send them? | Hold. Someone who presses Stop wants things to stop |
+| 2 | Is choosing and then sending an answer right, or should one tap answer a single question? | Two steps, everywhere |
+| 3 | Should Deny stop being red in the existing inbox too? | Yes, by sharing `AskCard` |
+| 4 | In Bronze Shrine the shell paints primary buttons in the danger colour, so "Allow once" would be red. Exempt it? | Yes. The prototype already does |
+| 5 | Should a denial be able to carry a reason? Claude accepts one; `permission_decide` has no field for it | Later |
+| 6 | Should starting a conversation get its own shortcut? | Not yet. The palette covers it |
