@@ -240,6 +240,7 @@ export const RPC_REQUIREMENTS: Readonly<Record<string, ArmRequirement>> = {
 	pty_kill: { caps: ['dispatch'], class: 'owner' },
 	pty_list: { caps: ['sessions'], class: 'owner' },
 	pty_resize: { caps: ['dispatch'], class: 'owner' },
+	pty_screen: { caps: ['sessions'], class: 'owner' },
 	pty_spawn: { caps: ['dispatch'], class: 'owner' },
 	pty_terminal_list: { caps: ['sessions'], class: 'owner' },
 	pty_write: { caps: ['dispatch'], class: 'owner' },
@@ -306,6 +307,7 @@ export const RPC_REQUIREMENTS: Readonly<Record<string, ArmRequirement>> = {
 	term_hooks_info: { caps: ['sessions'], class: 'owner' },
 	term_hooks_statusline_snapshot: { caps: ['sessions'], class: 'owner' },
 	terminal_detect_shells: { caps: [], class: 'owner' },
+	terminal_say: { caps: ['dispatch'], class: 'owner' },
 	viewer_serve: { caps: ['files'], class: 'shared' },
 	viewer_stop: { caps: ['files'], class: 'shared' },
 };

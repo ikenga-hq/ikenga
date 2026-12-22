@@ -333,6 +333,14 @@ pub async fn rpc_handler(
                 Err(e) => RpcResponse::error(e.to_string()),
             }
         }
+        "pty_screen" => {
+            let id = payload.args.get("id").and_then(|v| v.as_str());
+            match state.pty_manager.screen_text(id.unwrap_or_default()) {
+                Ok(text) => RpcResponse::success(text),
+                Err(e) => RpcResponse::error(format!("pty_screen: {e}")),
+            }
+        }
+        "terminal_say" => rpc_exec::terminal_say(&state, &payload.args).await,
         "pty_resize" => {
             let id = payload
                 .args

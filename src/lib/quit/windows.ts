@@ -2,6 +2,7 @@
 // window asks them all before the app goes, and has them saved.
 
 import { dirtyKeys, useEditingStore } from '@/lib/editing/editing-store';
+import { isDraftKept } from '@/lib/editing/kept-drafts';
 import { listWindows } from '@/lib/tauri-cmd';
 import { emit, listen } from '@/lib/transport';
 import { windowLabel } from '@/lib/window/window-context';
@@ -27,11 +28,14 @@ interface Answer {
 	label: string;
 	/** Path by path. */
 	unsaved: string[];
+	lost: string[];
 	problems: NotSaved[];
 }
 
 export interface OtherWindows {
 	unsaved: string[];
+	/** Those of them whose draft no restart would bring back. */
+	lost: string[];
 	problems: NotSaved[];
 	/** A window didn't answer: what it holds isn't known. */
 	silent: boolean;
@@ -39,15 +43,22 @@ export interface OtherWindows {
 
 export const fileName = (path: string): string => path.split(/[\\/]/).pop() || path;
 
-export const unsavedHere = (): string[] =>
-	dirtyKeys().map((k) => useEditingStore.getState().sessions[k]?.path ?? '');
+const pathOf = (key: string) => useEditingStore.getState().sessions[key]?.path ?? '';
+
+export const unsavedHere = (): string[] => dirtyKeys().map(pathOf);
+
+/** Those of them that no restart would bring back. */
+export const lostHere = (): string[] =>
+	dirtyKeys()
+		.filter((k) => !isDraftKept(k))
+		.map(pathOf);
 
 /** Save what this window hasn't. What couldn't be is told with its reason. */
 export async function saveHere(): Promise<NotSaved[]> {
 	const { saveSession } = await import('@/viewer/editing/save-session');
 	const problems: NotSaved[] = [];
 	for (const key of dirtyKeys()) {
-		const name = fileName(useEditingStore.getState().sessions[key]?.path ?? '');
+		const name = fileName(pathOf(key));
 		const why = await saveSession(key).catch((e) => (e instanceof Error ? e.message : String(e)));
 		if (why) problems.push({ name, why });
 	}
@@ -62,6 +73,7 @@ export function answerMainWindow(): void {
 			id: payload.id,
 			label: windowLabel(),
 			unsaved: unsavedHere(),
+			lost: lostHere(),
 			problems,
 		};
 		await emit(FROM, answer);
@@ -70,7 +82,7 @@ export function answerMainWindow(): void {
 
 export async function askOtherWindows(save: boolean): Promise<OtherWindows> {
 	const others = (await listWindows()).map((w) => w.label).filter((l) => l !== windowLabel());
-	const out: OtherWindows = { unsaved: [], problems: [], silent: false };
+	const out: OtherWindows = { unsaved: [], lost: [], problems: [], silent: false };
 	if (others.length === 0) return out;
 	const id = crypto.randomUUID();
 	const waiting = new Set(others);
@@ -81,6 +93,7 @@ export async function askOtherWindows(save: boolean): Promise<OtherWindows> {
 	const off = await listen<Answer>(FROM, ({ payload }) => {
 		if (payload.id !== id || !waiting.delete(payload.label)) return;
 		out.unsaved.push(...payload.unsaved);
+		out.lost.push(...payload.lost);
 		out.problems.push(...payload.problems);
 		if (waiting.size === 0) done();
 	});

@@ -202,6 +202,7 @@ export const DEFAULT_RESPONSES: MockResponses = {
 	// stable id so a terminal tab can mount without a host.
 	pty_spawn: 'e2e-pty-1',
 	pty_write: null,
+	terminal_say: { queued: false },
 	pty_resize: null,
 	pty_kill: null,
 	pty_list: [],

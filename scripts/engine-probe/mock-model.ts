@@ -396,7 +396,8 @@ export interface MockModel {
 	stop(): void;
 }
 
-export function startMockModel(): MockModel {
+/** `toolDelay`: how long it works, in ms, before it calls a tool. */
+export function startMockModel(toolDelay = 0): MockModel {
 	const requests: ModelRequest[] = [];
 	const server = Bun.serve({
 		port: 0,
@@ -439,7 +440,9 @@ export function startMockModel(): MockModel {
 					usage: { input_tokens: 10, output_tokens: 5 },
 				});
 			}
-			const gen = { messages: anthropic, chat, responses }[api](plan(r), body.model ?? 'probe');
+			const next = plan(r);
+			if (toolDelay && (next.kind === 'tool' || next.kind === 'free')) await Bun.sleep(toolDelay);
+			const gen = { messages: anthropic, chat, responses }[api](next, body.model ?? 'probe');
 			const enc = new TextEncoder();
 			let live = true;
 			return new Response(

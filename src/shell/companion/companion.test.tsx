@@ -49,11 +49,13 @@ vi.mock('@/lib/access/client', async (orig) => ({
 /** The host's list of what needs you. */
 const notificationsList = vi.fn(async (): Promise<unknown[]> => []);
 const alwaysOffer = vi.fn(async (_r: object): Promise<unknown> => ({ offer: null, why: null }));
-const ptyWrite = vi.fn(async () => {});
+const terminalSay = vi.fn(async () => ({ queued: false }));
+const ptyForeground = vi.fn(async (): Promise<unknown> => null);
 const chiRun = vi.fn(async () => ({ run_id: 'run-1', status: 'queued' }));
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	...(await orig<typeof import('@/lib/tauri-cmd')>()),
-	ptyWrite: (...a: unknown[]) => ptyWrite(...(a as [])),
+	terminalSay: (...a: unknown[]) => terminalSay(...(a as [])),
+	ptyForeground: (...a: unknown[]) => ptyForeground(...(a as [])),
 	chiRun: (...a: unknown[]) => chiRun(...(a as [])),
 	chiResume: vi.fn(async () => ({ run_id: 'x', status: 'running' })),
 	chiList: vi.fn(async () => []),
@@ -142,7 +144,7 @@ beforeEach(() => {
 		focusedId: 'L1',
 	});
 	notificationsList.mockReset().mockResolvedValue([]);
-	ptyWrite.mockClear();
+	terminalSay.mockClear();
 	chiRun.mockClear();
 	iykeFetch.mockClear();
 });
@@ -251,7 +253,7 @@ describe('C7 — ⌘2 / ikenga:companion-focus', () => {
 });
 
 describe('dispatch bar', () => {
-	it('Enter sends to the live terminal target via ptyWrite and clears the input', async () => {
+	it('Enter sends to the live terminal target and clears the input', async () => {
 		const { useTerminalStore } = await import('@/terminal/session-store');
 		useTerminalStore.setState({
 			tabs: [
@@ -275,15 +277,49 @@ describe('dispatch bar', () => {
 		const input = screen.getByRole('textbox', { name: 'Dispatch an instruction' });
 		fireEvent.change(input, { target: { value: 'ls -la' } });
 		fireEvent.keyDown(input, { key: 'Enter' });
-		await waitFor(() => expect(ptyWrite).toHaveBeenCalledTimes(1));
-		const [ptyId, data] = ptyWrite.mock.calls[0] as unknown as [string, string];
-		expect(ptyId).toBe('pty-a');
-		expect(data.endsWith('ls -la\r')).toBe(true);
-		expect(data.startsWith('# ikenga · ')).toBe(true);
+		await waitFor(() => expect(terminalSay).toHaveBeenCalledTimes(1));
+		expect(terminalSay).toHaveBeenCalledWith(
+			'pty-a',
+			expect.objectContaining({
+				text: 'ls -la',
+				context: expect.stringMatching(/^# ikenga · /),
+				person: true,
+			})
+		);
 		await waitFor(() => expect((input as HTMLInputElement).value).toBe(''));
 		// ↑ recalls it.
 		fireEvent.keyDown(input, { key: 'ArrowUp' });
 		expect((input as HTMLInputElement).value).toBe('ls -la');
+		useTerminalStore.setState({ tabs: [] });
+	});
+
+	it('says when it can’t tell whether the agent is asking something', async () => {
+		const { useTerminalStore } = await import('@/terminal/session-store');
+		const { CANT_TELL } = await import('@/terminal/agent-cli');
+		const tab = {
+			id: 'term-a',
+			title: 'bash',
+			spec: { cwd: '/', cmd: ['bash'] },
+			ptyId: 'pty-a',
+			status: 'running' as const,
+			exitCode: null,
+			createdAt: 0,
+			owner: { kind: 'sidepane' as const },
+		};
+		useTerminalStore.setState({ tabs: [tab] });
+		useShellStore.setState({
+			companion: { activeTarget: { kind: 'session', session_id: 'term-a' } },
+		});
+		useCompanionStore.setState({ state: 'expanded' });
+		ptyForeground.mockResolvedValue({ pid: 1, name: 'codex', args: [] });
+		wrap(<Companion />);
+		await waitFor(() => expect(ptyForeground).toHaveBeenCalled());
+		expect(screen.queryByText(CANT_TELL)).toBeNull();
+		cleanup();
+		ptyForeground.mockResolvedValue({ pid: 1, name: 'agy', args: [] });
+		wrap(<Companion />);
+		expect(await screen.findByText(CANT_TELL)).toBeTruthy();
+		ptyForeground.mockResolvedValue(null);
 		useTerminalStore.setState({ tabs: [] });
 	});
 
@@ -311,20 +347,22 @@ describe('dispatch bar', () => {
 		const input = screen.getByRole('textbox', {
 			name: 'Dispatch an instruction',
 		}) as HTMLInputElement;
-		ptyWrite.mockRejectedValueOnce(new Error('unknown pty id'));
+		terminalSay.mockRejectedValueOnce(new Error('unknown pty id'));
 		fireEvent.change(input, { target: { value: 'ls' } });
 		fireEvent.keyDown(input, { key: 'Enter' });
 		expect(await screen.findByText(/unknown pty id/)).toBeTruthy();
 		expect(input.value).toBe('ls');
 
 		let taken = () => {};
-		ptyWrite.mockClear();
-		ptyWrite.mockImplementationOnce(() => new Promise<void>((r) => (taken = () => r())));
+		terminalSay.mockClear();
+		terminalSay.mockImplementationOnce(
+			() => new Promise((r) => (taken = () => r({ queued: false })))
+		);
 		fireEvent.keyDown(input, { key: 'Enter' });
 		fireEvent.keyDown(input, { key: 'Enter' });
 		fireEvent.change(input, { target: { value: 'ls and more' } });
 		await act(async () => taken());
-		expect(ptyWrite).toHaveBeenCalledTimes(1);
+		expect(terminalSay).toHaveBeenCalledTimes(1);
 		expect(input.value).toBe('ls and more');
 		useTerminalStore.setState({ tabs: [] });
 	});
@@ -375,7 +413,7 @@ describe('dispatch bar', () => {
 		expect((input as HTMLInputElement).value).toBe('Look at src/app.ts');
 		await waitFor(() => expect(document.activeElement).toBe(input));
 		expect(chiRun).not.toHaveBeenCalled();
-		expect(ptyWrite).not.toHaveBeenCalled();
+		expect(terminalSay).not.toHaveBeenCalled();
 	});
 });
 

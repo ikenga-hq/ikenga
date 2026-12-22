@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SeatRoute, SeatView } from '@/lib/tauri-cmd';
 
 const m = vi.hoisted(() => ({
-	ptyWrite: vi.fn(async () => {}),
+	terminalSay: vi.fn(async () => ({ queued: false })),
 	chiRun: vi.fn(async () => ({ run_id: 'run-new', status: 'queued' })),
 	chiResume: vi.fn(async () => ({ run_id: 'run-1', status: 'running' })),
 	seatsResolve: vi.fn(),
@@ -30,7 +30,7 @@ vi.mock('@/shell/conversations/open', () => ({
 }));
 
 vi.mock('@/lib/tauri-cmd', () => ({
-	ptyWrite: m.ptyWrite,
+	terminalSay: m.terminalSay,
 	chiRun: m.chiRun,
 	chiResume: m.chiResume,
 	seatsResolve: m.seatsResolve,
@@ -180,7 +180,10 @@ describe('resolveTarget — seat send (route decided at send time)', () => {
 			lease_holder: null,
 		} satisfies SeatRoute);
 		await resolveTarget(target).send('fix the test', { project: '/work/royalti-co' });
-		expect(m.ptyWrite).toHaveBeenCalledWith('pty-7', 'fix the test\r');
+		expect(m.terminalSay).toHaveBeenCalledWith(
+			'pty-7',
+			expect.objectContaining({ text: 'fix the test', launched: 'claude', person: true })
+		);
 	});
 
 	it('chi-resume, not busy → chiResume with the context appended', async () => {

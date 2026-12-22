@@ -18,6 +18,7 @@ const agent = (n: string): AtWork => ({ key: `terminal:${n}`, kind: 'terminal', 
 const around = (p: Partial<Around> = {}): Around => ({
 	running: [],
 	unsaved: [],
+	lost: [],
 	unsure: false,
 	...p,
 });
@@ -33,7 +34,9 @@ beforeEach(() => {
 	for (const f of Object.values(cmd)) f.mockClear();
 	look.lookAround.mockReset().mockResolvedValue(around());
 	win.saveHere.mockReset().mockResolvedValue([]);
-	win.askOtherWindows.mockReset().mockResolvedValue({ unsaved: [], problems: [], silent: false });
+	win.askOtherWindows
+		.mockReset()
+		.mockResolvedValue({ unsaved: [], lost: [], problems: [], silent: false });
 	useLeaveAsk.setState({ ask: null, hosts: 1, reply: () => {} });
 	setInstallOnQuit(null);
 });

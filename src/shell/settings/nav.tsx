@@ -371,8 +371,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 		id: 'audit',
 		label: 'Audit log',
 		Icon: ScrollText,
-		description: 'Who did what on this Ikenga. Nobody can edit or delete an entry, including you.',
-		fields: [row('Audit log', 'audit', { keywords: 'history log export who did what' })],
+		description: 'Who did what on this Ikenga. Ikenga never edits or deletes an entry.',
+		fields: [
+			row('Audit log', 'audit', { keywords: 'history log export who did what' }),
+			row('What isn’t recorded', 'audit-gaps', {
+				keywords: 'missing not recorded app lock history messages',
+			}),
+		],
 	},
 	{
 		id: 'storage',

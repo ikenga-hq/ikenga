@@ -148,7 +148,7 @@ fn ask_without_the_page(app: &AppHandle) {
             .set_description(
                 "Ikenga can’t show what is still running or not saved.\n\n\
                  If you quit now, agents and commands that are running stop, and \
-                 changes you haven’t saved are lost.\n\n\
+                 changes you haven’t saved may be lost.\n\n\
                  Quit anyway?",
             )
             .set_buttons(buttons())
