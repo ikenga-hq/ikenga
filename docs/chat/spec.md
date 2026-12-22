@@ -101,11 +101,11 @@ Migration `0075` extends `chi_cache`:
 
 ### 4.4 What is built
 
-The host is `server::shared::session_host`, with Claude. What is said over a socket is its `socket.rs`, the same for both builds: `ikenga-server` carries it in `server/chat_ws.rs` and `server/rpc_sessions.rs`, the desktop app in `commands/sessions.rs`. It is off unless the personal setting `workspace.conversations` is on.
+The host is `server::shared::session_host`, with Claude (`claude.rs`) and OpenCode (`opencode.rs`, §5.2). What is said over a socket is its `socket.rs`, the same for both builds: `ikenga-server` carries it in `server/chat_ws.rs` and `server/rpc_sessions.rs`, the desktop app in `commands/sessions.rs`. It is off unless the personal setting `workspace.conversations` is on.
 
 The view (§9) is `src/conversation/`: one renderer for the desktop pane and the phone, over `useSession`. Its places in the app are in `src/shell/conversations/`, `src/shell/panes/views/conversation-view.tsx` and `src/routes/remote/`. The looks are in [`design/`](design/README.md).
 
-`bun run scripts/server/verify-sessions.ts` runs the real server and the real `claude` against the scripted model: a reply, an approval, a denial, a question, an interrupt, a model change, a turn that finishes with nobody attached, a killed server and a clean stop; and an attachment read without asking, a picture, a file a command made, and a deleted conversation. `scripts/server/verify-sessions-desktop.ts` does the same for the desktop app in a virtual display, on Linux: its channel, approvals, attachments, a reloaded page, quitting and a crash.
+`bun run scripts/server/verify-sessions.ts` runs the real server and the real `claude`, or `opencode` when it is named, against the scripted model: a reply, an approval, a denial, a question, an interrupt, a model change, a turn that finishes with nobody attached, a killed server and a clean stop; and an attachment read without asking, a picture, a file a command made, and a deleted conversation. For OpenCode it adds what §5.2 promises about permissions. `scripts/server/verify-sessions-desktop.ts` does the same for the desktop app in a virtual display, on Linux: its channel, approvals, attachments, a reloaded page, quitting and a crash.
 
 Files (§6.6) are in `session_host/files.rs`, `server/session_files.rs` and `src/conversation/session-files.ts`.
 
@@ -154,7 +154,7 @@ trait SessionDriver {
 | Engine | Connection | Evidence | Release |
 |---|---|---|---|
 | Claude Code | `claude --print` with stream-json in and out, input kept open | Proven on 2.1.355, questions included | 1 |
-| OpenCode | `opencode serve` (HTTP and server-sent events) | Proven on 1.19.6, questions included. `opencode acp` also works, but can't ask questions | 2 |
+| OpenCode | `opencode serve` (HTTP and server-sent events) | Built, on 1.19.6, questions included. `opencode acp` also works, but can't ask questions | 2 |
 | Codex | `codex app-server` over stdio | Proven on 0.179.0. Questions work only with a feature flag that Codex calls "under development". The command's help marks it experimental | 3 |
 | Pi, Antigravity | One process per turn, resumed by id (today's Chi commands) | Working today, text only | 3 |
 
@@ -170,9 +170,9 @@ trait SessionDriver {
 | Honours an approval given 10 minutes late | yes | yes | yes | yes |
 | Resumes with its history after the process is killed | yes | yes | yes | yes |
 
-**What it doesn't prove:** how a real model behaves, sign-in, usage limits, macOS or Windows, or anything beyond one shell command and one question (no file edits, images, "always allow" or subagents).
+**What it doesn't prove:** how a real model behaves, sign-in, usage limits, macOS or Windows, or "always allow". File edits, images and subagents are covered for OpenCode only, by the probe and `verify-sessions.ts`.
 
-The recordings are in `src-tauri/src/server/shared/testdata/engine-wire/`. The Claude driver's tests replay `claude.ndjson`; the others wait for their drivers.
+The recordings are in `src-tauri/src/server/shared/testdata/engine-wire/`. The drivers' tests replay `claude.ndjson` and `opencode-http.ndjson`; Codex's waits for its driver.
 
 ### 5.1 Claude
 
@@ -192,6 +192,28 @@ The recordings are in `src-tauri/src/server/shared/testdata/engine-wire/`. The C
 - Over HTTP the same setting works: `question.asked` arrives as an event and `POST /question/{id}/reply` answers it.
 
 The server must listen on `127.0.0.1` only, on a random port, with a random `OPENCODE_SERVER_PASSWORD` for each process. Without the password it answers 401. On a multi-user server, other local users can reach that port, so the password is not optional.
+
+**Who answers when it asks.** Left alone, OpenCode asks about almost nothing: its built-in rule allows everything, a project's `opencode.json` can switch off the rest, and rules set on a session don't reach the subagents it starts. So `session_host/opencode/` does this:
+
+- Every process is told to ask about everything (`OPENCODE_PERMISSION`), behind the person's and the project's own rules, where the last match wins. An agent's own rules come later still. After the start, the driver reads every agent's rules; if one could act without asking, it starts again with that agent named, and refuses to run if that doesn't help.
+- `policy.rs` then decides each request by the conversation's mode, so a change of mode counts at once and for subagents too:
+
+| | Ask first | Accept edits | Plan only |
+|---|---|---|---|
+| Read and search in the project, and attachments | yes | yes | yes |
+| Read outside it, or a file that holds keys | asks | asks | asks |
+| Edit in the project | asks | yes | no |
+| Edit outside it, or what decides what runs later (`.git`, `opencode.json`, …) | asks | asks | no |
+| Commands, web pages, MCP tools | asks | asks | asks |
+
+- What the person's own rules *deny* stays denied. What they *allow* is asked about all the same: from the outside, their rules and a project's can't be told apart.
+- OpenCode asks more than once about one call (outside the project, then the edit). The first question shows the whole call, so its answer counts for the rest.
+
+Not covered: a project's plugins and MCP servers start with OpenCode, as they do in a terminal. Approvals a person gave with "always" in OpenCode's own screen are OpenCode's to apply.
+
+**Models.** OpenCode names its own (`provider/model`), so `session_models` runs `opencode models` in the project's folder when somebody opens the menu.
+
+**In WSL** the driver passes its settings through `WSLENV` and reaches the server over WSL's localhost forwarding. This is written, not tested.
 
 A generic ACP driver is still worth having for engines that offer nothing else. It is no longer needed for OpenCode, so it moves out of the first releases. When it is built, use protocol version 1 and the `agent-client-protocol` crate already in the repository (0.11).
 
@@ -265,7 +287,7 @@ An unknown event shows as a collapsed "unsupported event" row. It is never dropp
 
 ### 6.5 Commands
 
-`session_create`, `session_get`, `session_list`, `session_rename`, `session_archive`, `session_delete` (§6.6), `session_events` (older pages), `session_open_terminal`, `session_take_back`.
+`session_create`, `session_models`, `session_get`, `session_list`, `session_rename`, `session_archive`, `session_delete` (§6.6), `session_events` (older pages), `session_open_terminal`, `session_take_back`.
 
 Each one needs the registry entry, permission grant, access requirement, typed wrapper and parity check described in `CLAUDE.md`. Following "CLI, MCP and GUI are equals", `iyke` and the MCP server get the same verbs.
 
@@ -408,7 +430,7 @@ WCAG 2.2 AA, as `PRODUCT.md` requires. Announce finished paragraphs, new asks an
 | **1. Prove the engines** (done 2026-12-22) | A turn with an approval, a denial, a question, an interrupt and a resume, for Claude, OpenCode and Codex | Recordings are checked in and `engine:probe` covers each. §5 has the results |
 | **2. Session host + Claude** (done 2026-12-22, §4.4) | §4, §6, §7, migration, permission fix, keep-alive | A turn started on one device finishes with no device attached, and another device replays all of it |
 | **3. Conversation view** | §9 on desktop and phone, with Claude; files and attachments (§6.6); the host in the desktop app (built 2026-12-22) | The first-release scope in §1 works on a real phone over a real network |
-| **4. OpenCode** | HTTP driver | Same tests as Claude, driven by its recordings |
+| **4. OpenCode** (built 2026-12-22, §5.2) | HTTP driver | Same tests as Claude, driven by its recordings |
 | **5. Codex, turn-based engines** | App-server driver; Pi and Antigravity with reduced controls | As above |
 | **6. Terminal hand-off** | §8 | No test can make both sides controllers |
 | **7. Search** | Search across sessions | |

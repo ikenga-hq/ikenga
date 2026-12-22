@@ -13,6 +13,7 @@ import { cn } from '@/components/ui/utils';
 import { OS_FILE_DROP_EVENT, type OsFileDropDetail } from '@/lib/dnd/os-file-drop';
 import type { DraftFile } from './drafts';
 import { Btn } from './parts';
+import { useSheet } from './use-sheet';
 
 function sizeText(bytes: number): string {
 	if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -68,6 +69,7 @@ export function AttachButton({
 	disabled: boolean;
 	onFiles: (files: File[]) => void;
 }) {
+	const sheet = useSheet(touch);
 	const camera = useRef<HTMLInputElement>(null);
 	const media = useRef<HTMLInputElement>(null);
 	const any = useRef<HTMLInputElement>(null);
@@ -87,8 +89,8 @@ export function AttachButton({
 				<>
 					<input ref={camera} {...input} accept="image/*" capture="environment" />
 					<input ref={media} {...input} accept="image/*,video/*" multiple />
-					<DropdownMenu>
-						<DropdownMenuTrigger asChild disabled={disabled}>
+					<DropdownMenu {...sheet.menu}>
+						<DropdownMenuTrigger asChild disabled={disabled} {...sheet.trigger}>
 							<Btn look="icon" aria-label="Attach files">
 								<Paperclip aria-hidden="true" />
 							</Btn>
