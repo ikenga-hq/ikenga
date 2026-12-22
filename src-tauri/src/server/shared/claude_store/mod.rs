@@ -70,7 +70,10 @@ mod merge;
 
 // Permission rules (Settings › Permissions): `permissions.allow` / `.deny` in
 // the same settings files, spliced into their text.
+mod always;
 mod rules;
+pub(crate) use always::permission_always_offer_in;
+pub use always::AlwaysAnswer;
 pub(crate) use rules::{permission_rule_edit_in, permission_rules_read_in};
 pub use rules::{RuleFile, RuleList, RuleOp, RulesView};
 

@@ -351,7 +351,7 @@ fn list(doc: &Map<String, Value>, which: RuleList) -> Result<Vec<String>, RuleFi
 }
 
 /// A rule as Claude Code writes one: a tool, or a tool with what it applies to.
-fn check_rule(rule: &str) -> Result<(), String> {
+pub(super) fn check_rule(rule: &str) -> Result<(), String> {
     let bad = |why: &str| Err(format!("That isn't a rule: {why}"));
     if rule.is_empty() {
         return bad("it's empty");

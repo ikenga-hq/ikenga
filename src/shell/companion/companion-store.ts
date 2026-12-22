@@ -17,7 +17,7 @@ import { persist } from 'zustand/middleware';
 import type { PaneView } from '@/lib/panes/types';
 import { cachedSeats } from '@/lib/queries/seats';
 import { type CompanionTarget, useShellStore } from '@/lib/shell/shell-store';
-import { fsRead, fsWriteText } from '@/lib/tauri-cmd';
+import { claudePermissionRuleEdit, type PermissionAlwaysOffer } from '@/lib/tauri-cmd';
 import { scopedPersistName } from '@/lib/window/window-context';
 import { decideHookRequest } from '@/shell/notifications/actions';
 
@@ -56,6 +56,12 @@ export interface PermissionCardEntry {
 	prompt?: string;
 	/** `ikenga_terminal_id` of the session that asked, when known. */
 	sessionId?: string;
+	/** The folder it asked from: says which project's file a rule goes in. */
+	cwd?: string;
+	/** The exact rule Always would save, once known. Without it there is no
+	 *  Always, and `alwaysWhy` says why. */
+	always?: PermissionAlwaysOffer;
+	alwaysWhy?: string;
 	arrivedAt: number;
 	/** pending → undoable (decided, inside the 5 s window) → resolved. */
 	status: 'pending' | 'undoable' | 'resolved';
@@ -64,8 +70,8 @@ export interface PermissionCardEntry {
 	/** The engine consumed a decision before ours landed (another surface or
 	 *  the gate timeout) — the Undo control reads "Already applied". */
 	appliedElsewhere?: boolean;
-	/** Settings file an "Always for this project" decision wrote. */
-	ruleFile?: string;
+	/** The rule an "Always for this project" decision saved, and its file. */
+	saved?: { rule: string; path: string };
 	/** The decision was refused (routed to another device, already over, …):
 	 *  the card reads "Not answered here", never as an answer. */
 	refused?: boolean;
@@ -131,6 +137,8 @@ interface CompanionStoreState {
 		}
 	) => void;
 	resolvePermission: (id: string, decision: PermissionDecision) => void;
+	/** What Always would save for `id`, or why it isn't offered. */
+	setAlways: (id: string, found: { offer: PermissionAlwaysOffer | null; why: string | null }) => void;
 	undoPermission: (id: string) => void;
 	/** The hooks bus reported a decision for `id` (ours or anyone's). */
 	permissionDecided: (id: string, decision: string) => void;
@@ -162,30 +170,6 @@ function scopeFor(view: PaneView | undefined): string | null {
 	return view?.kind === 'terminal' ? view.sessionId : null;
 }
 
-/** "Always for this project" — add the tool to `permissions.allow` in
- *  `<project>/.claude/settings.json`. Returns the file written. */
-async function writeProjectAllowRule(toolName: string): Promise<string> {
-	const root = useShellStore.getState().activeProject.root_path;
-	if (!root) throw new Error('No project folder to write a rule into');
-	const sep = root.includes('\\') && !root.includes('/') ? '\\' : '/';
-	const file = `${root.replace(/[\\/]+$/, '')}${sep}.claude${sep}settings.json`;
-	let settings: Record<string, unknown> = {};
-	try {
-		const res = await fsRead(file);
-		const text = new TextDecoder().decode(new Uint8Array(res.bytes));
-		if (text.trim()) settings = JSON.parse(text) as Record<string, unknown>;
-	} catch (e) {
-		// Missing file → start fresh; unparseable file → refuse rather than clobber.
-		if (e instanceof SyntaxError) throw new Error(`${file} is not valid JSON`);
-	}
-	const perms = (settings.permissions ?? {}) as Record<string, unknown>;
-	const allow = Array.isArray(perms.allow) ? (perms.allow as unknown[]) : [];
-	if (!allow.includes(toolName)) allow.push(toolName);
-	settings.permissions = { ...perms, allow };
-	await fsWriteText(file, `${JSON.stringify(settings, null, 2)}\n`);
-	return file;
-}
-
 export const useCompanionStore = create<CompanionStoreState>()(
 	persist(
 		(set, get) => {
@@ -212,11 +196,26 @@ export const useCompanionStore = create<CompanionStoreState>()(
 						patchCard(id, { decision: undefined, refused: true, error: refused });
 						return;
 					}
-					// "Always": the project allow rule is written only once the
-					// decision was taken (review WP78a-R1) — a refused decision
-					// must not leave a rule that answers every later ask (§5.1).
-					if (card.decision === 'always') {
-						patchCard(id, { ruleFile: await writeProjectAllowRule(card.toolName) });
+					// "Always": the rule is written only once the decision was
+					// taken (review WP78a-R1) — a refused decision must not
+					// leave a rule that answers every later ask (§5.1). It is
+					// the rule the card showed, in the file it named.
+					if (card.decision === 'always' && card.always) {
+						const { rule, path, projectId } = card.always;
+						try {
+							await claudePermissionRuleEdit({
+								projectId,
+								file: 'local',
+								list: 'allow',
+								op: 'add',
+								rule,
+							});
+							patchCard(id, { saved: { rule, path } });
+						} catch (e) {
+							// This one time was allowed all the same.
+							const why = e instanceof Error ? e.message : String(e);
+							patchCard(id, { decision: 'allow', error: `The rule wasn’t saved: ${why}` });
+						}
 					}
 				} catch (e) {
 					patchCard(id, { error: e instanceof Error ? e.message : String(e) });
@@ -325,9 +324,13 @@ export const useCompanionStore = create<CompanionStoreState>()(
 							: {}),
 					});
 				},
+				setAlways: (id, { offer, why }) =>
+					patchCard(id, { always: offer ?? undefined, alwaysWhy: offer ? undefined : (why ?? undefined) }),
 				resolvePermission: (id, decision) => {
 					const card = get().permissions.find((p) => p.id === id);
 					if (!card || card.status !== 'pending') return;
+					// Never a wider rule in place of one that can't be written.
+					if (decision === 'always' && !card.always) return;
 					clearCommitTimer(id);
 					patchCard(id, {
 						status: 'undoable',
@@ -355,10 +358,13 @@ export const useCompanionStore = create<CompanionStoreState>()(
 						status: 'resolved',
 						undoUntil: undefined,
 						appliedElsewhere: true,
+						...(card.decision === 'always'
+							? { error: 'It was answered elsewhere first, so the rule wasn’t saved.' }
+							: {}),
 						// `ended`: over with nothing decided, so it is neither.
 						decision:
 							decision === 'approved'
-								? (card.decision ?? 'allow')
+								? 'allow'
 								: decision === 'denied'
 									? 'deny'
 									: undefined,

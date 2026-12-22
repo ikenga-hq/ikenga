@@ -514,6 +514,19 @@ pub(super) async fn claude_permission_rules_read(state: &AppState, args: &Value)
     respond("claude_permission_rules_read", r)
 }
 
+pub(super) async fn claude_permission_always_offer(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let tool_name: String = targ(args, &["toolName", "tool_name"])?;
+        let tool_input: Option<Value> = targ(args, &["toolInput", "tool_input"])?;
+        let cwd: Option<String> = targ(args, &["cwd"])?;
+        let db = pa_db(state)?;
+        daemon_vault!(state, v);
+        claude_store::permission_always_offer_in(&v, db, tool_name, tool_input, cwd).await
+    }
+    .await;
+    respond("claude_permission_always_offer", r)
+}
+
 pub(super) async fn claude_permission_rule_edit(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let project_id: Option<String> = targ(args, &["projectId", "project_id"])?;

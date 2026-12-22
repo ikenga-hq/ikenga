@@ -2170,6 +2170,29 @@ export async function claudePermissionRulesRead(
 	return invoke<PermissionRulesView>('claude_permission_rules_read', { projectId });
 }
 
+/** What "Always for this project" would save for one request. */
+export interface PermissionAlwaysOffer {
+	/** Covers exactly what was asked, or as near as a rule can. */
+	rule: string;
+	/** What it covers beyond this request, when a rule can't be narrower. */
+	covers: string | null;
+	/** The project the request came from, whichever is open. */
+	projectId: string;
+	project: string;
+	/** Your own file for that project. */
+	path: string;
+	git: 'ignored' | 'not_ignored' | 'no_repository' | 'unknown';
+}
+
+/** An offer, or why there is none. Writes nothing. */
+export async function claudePermissionAlwaysOffer(request: {
+	toolName: string;
+	toolInput: Record<string, unknown> | null;
+	cwd: string | null;
+}): Promise<{ offer: PermissionAlwaysOffer | null; why: string | null }> {
+	return invoke('claude_permission_always_offer', request);
+}
+
 /** Adds or removes one rule. The rest of the file stays as it is, and a file
  *  that can't be read is refused, never replaced. */
 export async function claudePermissionRuleEdit(edit: {

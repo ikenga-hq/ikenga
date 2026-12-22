@@ -89,6 +89,7 @@ export const RPC_REQUIREMENTS: Readonly<Record<string, ArmRequirement>> = {
 	claude_config_read_file: { caps: ['files'], class: 'owner' },
 	claude_config_resolve_cascade: { caps: ['files'], class: 'owner' },
 	claude_list_sessions: { caps: ['sessions'], class: 'shared' },
+	claude_permission_always_offer: { caps: ['settings'], class: 'owner' },
 	claude_permission_rule_edit: { caps: ['approve', 'settings'], class: 'owner' },
 	claude_permission_rules_read: { caps: ['settings'], class: 'owner' },
 	claude_primitive_copy: { caps: ['install'], class: 'owner' },
