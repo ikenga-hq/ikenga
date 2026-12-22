@@ -130,6 +130,16 @@ test('typing on the page waits for Save, and an agent’s save doesn’t take it
 	await expect(unsaved(page)).toHaveCount(0);
 });
 
+/** Load the page again, and say yes to its "leave?". Now and then the browser
+ *  closes that question itself, with "stay", some 15 ms after it asked and before
+ *  anyone can answer. The page is still there then, so it is asked again. */
+async function restart(page: Page) {
+	page.on('dialog', (d) => void d.accept().catch(() => {}));
+	await expect(() => page.reload({ waitUntil: 'domcontentloaded', timeout: 5_000 })).toPass({
+		timeout: 40_000,
+	});
+}
+
 test('half-typed text is there after another tab, and after a restart', async ({ page }) => {
 	const { disk, frame, changed } = await boot(page);
 	await textMode(page);
@@ -141,9 +151,7 @@ test('half-typed text is there after another tab, and after a restart', async ({
 	await page.getByRole('tab', { name: /pulse.html/ }).click(BY_NAME);
 	await expect(page.getByText('Your unsaved edits are back.')).toBeVisible();
 
-	// The page can be gone, and its "leave?" with it, before the answer arrives.
-	page.on('dialog', (d) => void d.accept().catch(() => {}));
-	await page.reload({ waitUntil: 'domcontentloaded' });
+	await restart(page);
 	await expect(page.getByText('Your unsaved edits are back.')).toBeVisible({ timeout: 60_000 });
 	expect(disk[PATH]).toBe(html());
 	await save(page);
