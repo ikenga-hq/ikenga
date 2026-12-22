@@ -1356,7 +1356,7 @@ async fn a_held_gate_records_the_desktops_row_and_announces_it() {
         "{expires} vs {now}"
     );
 
-    // Exactly one row for the one ask, and the bell's count includes it.
+    // Exactly one row for the one ask, and the unread count includes it.
     assert_eq!(a.operator.permission_rows().await.len(), 1);
     let count = a.operator.ok("notifications_unread_count", json!({})).await;
     assert_eq!(count["pendingPermissions"], 1);

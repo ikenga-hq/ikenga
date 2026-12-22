@@ -27,6 +27,7 @@ pub fn parse_kinds(kinds: Option<Vec<String>>) -> Result<Option<Vec<Notification
 #[derive(Debug, Default)]
 pub struct ListArgs {
     pub unread_only: Option<bool>,
+    pub needs_you: Option<bool>,
     pub kinds: Option<Vec<String>>,
     pub limit: Option<i64>,
     pub before: Option<i64>,
@@ -49,6 +50,7 @@ pub async fn list(
     };
     let query = ListQuery {
         unread_only: args.unread_only.unwrap_or(false),
+        needs_you: args.needs_you.unwrap_or(false),
         kinds: parse_kinds(args.kinds)?,
         exclude,
         limit: args.limit,

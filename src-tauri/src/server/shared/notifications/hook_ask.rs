@@ -45,6 +45,54 @@ pub fn short_summary_of_input(tool_input: Option<&Value>) -> String {
     "(tap to review)".into()
 }
 
+/// Longest request text a row keeps. Commands are far shorter; a file write
+/// can be any size.
+pub const ASK_TEXT_MAX: usize = 16_000;
+
+/// What the asker wants, whole, for the surfaces that offer Allow / Deny: the
+/// body is one clipped line, and nobody should approve what they can't read.
+///
+/// `text` is the command, or the input's own fields when it isn't one, and
+/// every other field follows as `name: value`, so nothing that changes what
+/// runs is left out. Claude's own description of the call is kept apart in
+/// `says`: it is a claim about the request, not part of it. `clipped` is true
+/// when `text` hit [`ASK_TEXT_MAX`].
+pub fn ask_json(tool_name: Option<&str>, tool_input: Option<&Value>, cwd: Option<&str>) -> Value {
+    let mut parts: Vec<String> = Vec::new();
+    let mut says = None;
+    match tool_input {
+        Some(Value::Object(input)) => {
+            let command = input.get("command").and_then(Value::as_str);
+            if let Some(c) = command {
+                parts.push(c.to_string());
+                says = input.get("description").and_then(Value::as_str);
+            }
+            for (name, value) in input {
+                if command.is_some() && matches!(name.as_str(), "command" | "description") {
+                    continue;
+                }
+                let value = match value {
+                    Value::Null => continue,
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                parts.push(format!("{name}: {value}"));
+            }
+        }
+        Some(Value::Null) | None => {}
+        Some(other) => parts.push(other.to_string()),
+    }
+    let text = parts.join("\n");
+    let clipped = text.chars().count() > ASK_TEXT_MAX;
+    json!({
+        "tool": tool_name.filter(|t| !t.is_empty()),
+        "text": if clipped { text.chars().take(ASK_TEXT_MAX).collect() } else { text },
+        "clipped": clipped,
+        "says": says,
+        "cwd": cwd.filter(|c| !c.is_empty()),
+    })
+}
+
 /// Longest command, path or address an approval row carries whole.
 const TARGET_MAX: usize = 4_000;
 
@@ -89,6 +137,7 @@ pub fn permission_from_hook_gate(
             "via": "hooks",
             "requestId": request_id,
             "terminalId": terminal_id,
+            "ask": ask_json(tool_name, tool_input, cwd),
             "tool": tool,
             "target": target_of_input(tool_input),
         })),
@@ -148,6 +197,40 @@ pub fn attribution(facts: &AskFacts, project: Option<&(String, String)>) -> Attr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ask_keeps_the_whole_command_and_every_other_field() {
+        let long = format!("rm -rf ./build && {}", "echo ok; ".repeat(40));
+        let input = json!({
+            "command": long,
+            "description": "Clean the build folder",
+            "dangerouslyDisableSandbox": true,
+        });
+        let ask = ask_json(Some("Bash"), Some(&input), Some("/work/ikenga"));
+        assert_eq!(
+            ask["text"],
+            format!("{long}\ndangerouslyDisableSandbox: true")
+        );
+        assert_eq!(ask["says"], "Clean the build folder");
+        assert_eq!(ask["clipped"], false);
+        assert_eq!(ask["cwd"], "/work/ikenga");
+        // The one-line body is still clipped: it is a summary.
+        assert!(short_summary_of_input(Some(&input)).ends_with('…'));
+    }
+
+    #[test]
+    fn an_edit_shows_its_change_and_a_huge_one_says_it_was_cut() {
+        let edit = json!({ "file_path": "src/a.rs", "new_string": "b", "old_string": "a" });
+        let ask = ask_json(Some("Edit"), Some(&edit), None);
+        assert_eq!(ask["text"], "file_path: src/a.rs\nnew_string: b\nold_string: a");
+        assert_eq!(ask["says"], Value::Null);
+
+        let write = json!({ "file_path": "a", "content": "é".repeat(ASK_TEXT_MAX) });
+        let ask = ask_json(Some("Write"), Some(&write), None);
+        assert_eq!(ask["clipped"], true);
+        assert_eq!(ask["text"].as_str().unwrap().chars().count(), ASK_TEXT_MAX);
+        assert_eq!(ask_json(None, None, None)["text"], "");
+    }
 
     fn action(input: Value) -> Value {
         permission_from_hook_gate(Some("Bash"), Some(&input), Some("t1"), Some("/w/shop"), "r1")

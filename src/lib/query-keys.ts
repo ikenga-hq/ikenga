@@ -24,6 +24,7 @@ export const queryKeys = {
 			kinds?: readonly string[];
 			limit?: number;
 			includeMuted?: boolean;
+			needsYou?: boolean;
 		} = {}) =>
 			[
 				'notifications',
@@ -32,6 +33,7 @@ export const queryKeys = {
 				[...(filter.kinds ?? [])].sort().join(',') || 'all',
 				filter.limit ?? null,
 				filter.includeMuted ?? false,
+				filter.needsYou ?? false,
 			] as const,
 		unreadCount: () => ['notifications', 'unread-count'] as const,
 		muteState: () => ['notifications', 'mute-state'] as const,

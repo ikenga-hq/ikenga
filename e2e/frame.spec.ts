@@ -657,10 +657,10 @@ test.describe('D-01 conformance (WP-12)', () => {
 		);
 
 		// Budget assertions (D-01 budget: whole window <= 132 resting controls):
-		// Title row: project chip + branch chip, plus WP-46's ≡ menu off macOS
-		// (D-08 native-menu-win).
+		// Title row: project chip, branch chip, search and Needs you, plus
+		// WP-46's ≡ menu off macOS (D-08 native-menu-win).
 		const isMac = await page.evaluate(() => /Mac/i.test(navigator.platform));
-		expect(titleRow).toBe(isMac ? 2 : 3);
+		expect(titleRow).toBe(isMac ? 4 : 5);
 		// Rail has exactly 7 items (Project, Chi, Ngwa, 3 pins, Settings). The
 		// project switcher is the title-row chip only (D-01 v4 #projChip).
 		expect(rail).toBe(7);

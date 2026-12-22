@@ -12,6 +12,7 @@
 //                                  companion.toggle, companion.focus-dispatch
 //   `useCommandPalette()`          palette.*, shortcuts.*
 //   the rail (activity-bar.tsx)    rail.*, ngwa.create
+//   the title row (needs-you.tsx)  needs-you.open
 //   the xterm hook                 terminal.*               (hosted, §4.6)
 //   the dispatch input             companion.send / new-run / persistent-run
 //                                                           (hosted, §4.6)
@@ -287,6 +288,7 @@ export type CommandOwner =
 	| 'workspace'
 	| 'palette'
 	| 'rail'
+	| 'title-row'
 	| 'terminal'
 	| 'dispatch-input'
 	| 'native-menu'
@@ -302,6 +304,7 @@ export function ownerOf(command: string): CommandOwner | null {
 	if (command.startsWith('os.')) return 'os';
 	if (command.startsWith('menu.')) return 'native-menu';
 	if (command.startsWith('rail.') || command === 'ngwa.create') return 'rail';
+	if (command.startsWith('needs-you.')) return 'title-row';
 	if (command.startsWith('palette.') || command.startsWith('shortcuts.')) return 'palette';
 	if (command === 'companion.send' || command === 'companion.new-run' || command === 'companion.persistent-run') {
 		return 'dispatch-input';

@@ -21,6 +21,7 @@ import { Command } from 'cmdk';
 import {
 	CheckSquare,
 	Columns2,
+	Diamond,
 	FileText,
 	FolderOpen,
 	Keyboard,
@@ -217,6 +218,7 @@ const PALETTE_MENU_ICON: Readonly<Record<string, LucideIcon>> = {
 	'pane.reopen': RotateCcw,
 	'explorer.toggle': PanelLeft,
 	'companion.toggle': MessageSquare,
+	'needs-you.open': Diamond,
 	'palette.projects': FolderOpen,
 	'shortcuts.open': Keyboard,
 };

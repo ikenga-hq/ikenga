@@ -390,6 +390,17 @@ async fn an_approval_waits_and_the_first_answer_wins() {
     assert_eq!(ask["notification_id"], rows[0].0);
     let request = ask["request_id"].as_str().unwrap().to_string();
     assert_eq!(rows[0].1, asks::ask_key(&s.id, &request));
+    // The row carries the whole call, for surfaces that offer Allow.
+    let pool = b.db.ensure_pool().await.unwrap();
+    let action: String = sqlx::query_scalar("SELECT action FROM shell_notifications WHERE id = ?")
+        .bind(rows[0].0)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let action: serde_json::Value = serde_json::from_str(&action).unwrap();
+    assert_eq!(action["ask"]["tool"], ask["tool"]);
+    assert!(!action["ask"]["text"].as_str().unwrap().is_empty());
+    assert_eq!(action["ask"]["clipped"], false);
 
     let answer = |allow| s.answer_ask(request.clone(), allow, Actor::default());
     let (x, y) = tokio::join!(answer(true), answer(false));
