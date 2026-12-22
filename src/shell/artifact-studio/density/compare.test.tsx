@@ -1,40 +1,197 @@
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+// Compare: what is different, and taking a version into use without losing
+// anything. The disk is played here, with `fs_rename`'s rule.
 
-vi.mock('@/lib/tauri-cmd', () => ({ fsRename: vi.fn() }));
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+const h = vi.hoisted(() => ({
+	disk: new Map<string, string>(),
+	watch: [] as (() => unknown)[],
+	failRename: 0,
+	show: vi.fn(),
+}));
+const PATHS = ['/p/a.html', '/p/a-v2.html', '/p/a-v3.html'] as const;
+const nameOf = (p: string) => p.slice(p.lastIndexOf('/') + 1);
+vi.mock('@/lib/tauri-cmd', async (orig) => ({
+	...(await orig<typeof import('@/lib/tauri-cmd')>()),
+	fsRead: async (p: string) => {
+		const s = h.disk.get(p);
+		if (s === undefined) throw new Error(`not found: ${p}`);
+		return { bytes: Array.from(new TextEncoder().encode(s)), mime: 'text/html' };
+	},
+	fsList: async (dir: string) =>
+		dir !== '/p'
+			? []
+			: [...h.disk].map(([path, s]) => ({
+					path,
+					name: nameOf(path),
+					isDir: false,
+					size: s.length,
+					modifiedMs: 1,
+				})),
+	fsRename: async (from: string, name: string, dir = '/p') => {
+		const to = `${dir}/${name}`;
+		if (h.failRename > 0 && --h.failRename === 0) throw new Error('disk is full');
+		if (h.disk.has(to)) throw new Error(`destination exists: ${to}`);
+		h.disk.set(to, h.disk.get(from) as string);
+		h.disk.delete(from);
+		return to;
+	},
+	fsWatch: async () => 'w',
+	fsUnwatch: async () => {},
+	fsListenWatch: async (_: string, cb: () => unknown) => {
+		h.watch.push(cb);
+		return () => {};
+	},
+	commentList: async () => [],
+}));
 vi.mock('@/lib/panes/pane-store', () => ({
 	usePaneStore: (pick: (s: unknown) => unknown) =>
-		pick({ replaceActiveViewAndPushHistory: vi.fn() }),
+		pick({ replaceActiveViewAndPushHistory: h.show }),
 }));
-vi.mock('@/shell/artifact-studio/renderers', () => ({
-	pickRenderer: () => ({ Component: () => null }),
+vi.mock('../renderers', () => ({ pickRenderer: () => ({ Component: () => null }) }));
+vi.mock('@/shell/automations/use-access', () => ({ useMayNot: () => () => null }));
+vi.mock('@/shell/companion/seat-roster', () => ({
+	useSeatRoster: () => ({ seats: [], unseated: [] }),
 }));
-vi.mock('@/shell/artifact-studio/right-rail', () => ({
-	RightRail: () => null,
-	useRightRailTab: () => ['terminal', vi.fn()],
-}));
-vi.mock('@/shell/artifact-studio/version-strip', async () => ({
-	versionStem: (s: string) => s.replace(/-v\d+$/, ''),
+vi.mock('@/shell/companion/session-state', () => ({
+	useSessionStates: () => ({ of: () => ({ group: 'quiet' }), now: 0 }),
 }));
 
+import { useEditingStore } from '@/lib/editing/editing-store';
 import { StudioCompare } from './compare';
 
+const user = userEvent.setup();
+const show = (a: string, b: string) =>
+	render(
+		<QueryClientProvider client={new QueryClient()}>
+			<StudioCompare paneId="p1" a={a} b={b} />
+		</QueryClientProvider>
+	);
+const read = (p: string) => h.disk.get(p);
+const useIt = () => screen.findByRole('button', { name: 'Use this version' });
+
+beforeEach(() => {
+	h.disk = new Map(PATHS.map((p) => [p, `<h1>${nameOf(p)}</h1>`]));
+	h.watch = [];
+	h.failRename = 0;
+	h.show.mockReset();
+	useEditingStore.setState({ sessions: {} });
+});
 afterEach(cleanup);
-const promoteButtons = () =>
-	screen.queryAllByRole<HTMLButtonElement>('button', { name: /make main/ });
 
 it.each([
-	['/p/foo.html', '/p/foo-v2.html'],
-	['/p/foo-v2.html', '/p/foo.html'],
-])('offers "make main" only on the side that is not the main version (%s, %s)', (a, b) => {
-	render(<StudioCompare paneId="p1" a={a} b={b} />);
-	expect(promoteButtons()).toHaveLength(1);
-	expect(promoteButtons()[0].disabled).toBe(false);
-	expect(screen.getAllByText(/main version/)).toHaveLength(1);
+	['/p/a.html', '/p/a-v2.html', 'On the right'],
+	['/p/a-v2.html', '/p/a.html', 'On the left'],
+])(
+	'offers "Use this version" only on the version of the page in use (%s, %s)',
+	async (a, b, at) => {
+		show(a, b);
+		expect(within(screen.getByRole('region', { name: at })).getByText('a-v2')).toBeTruthy();
+		expect(
+			await within(screen.getByRole('region', { name: at })).findByRole('button', {
+				name: 'Use this version',
+			})
+		).toBeTruthy();
+		expect(screen.getAllByRole('button', { name: 'Use this version' })).toHaveLength(1);
+	}
+);
+
+it('two numbered versions have no such button', async () => {
+	show('/p/a-v2.html', '/p/a-v3.html');
+	await screen.findByText(/a-v2.html” is/);
+	expect(screen.queryByRole('button', { name: 'Use this version' })).toBeNull();
 });
 
-it('cannot swap two numbered versions, and the button says why', () => {
-	render(<StudioCompare paneId="p1" a="/p/foo-v2.html" b="/p/foo-v3.html" />);
-	expect(promoteButtons().map((b) => b.disabled)).toEqual([true, true]);
-	expect(promoteButtons()[0].title).toMatch(/main version of the same file/);
+it('swaps the two, and Undo swaps them back', async () => {
+	show('/p/a.html', '/p/a-v2.html');
+	await user.click(await useIt());
+	await waitFor(() => expect(read('/p/a.html')).toBe('<h1>a-v2.html</h1>'));
+	expect(read('/p/a-v2.html')).toBe('<h1>a.html</h1>');
+	expect(h.disk.size).toBe(3);
+	await user.click(await screen.findByRole('button', { name: 'Undo' }));
+	await waitFor(() => expect(read('/p/a.html')).toBe('<h1>a.html</h1>'));
+	expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+});
+
+it('Undo does nothing once an agent has written to either, and says which', async () => {
+	show('/p/a.html', '/p/a-v2.html');
+	await user.click(await useIt());
+	await screen.findByRole('button', { name: 'Undo' });
+	h.disk.set('/p/a.html', 'the agent’s');
+	await user.click(screen.getByRole('button', { name: 'Undo' }));
+	expect(await screen.findByText(/Not undone\. a\.html changed since/)).toBeTruthy();
+	expect(read('/p/a.html')).toBe('the agent’s');
+	expect(read('/p/a-v2.html')).toBe('<h1>a.html</h1>');
+});
+
+it('is off while either has unsaved edits, and says which', async () => {
+	show('/p/a.html', '/p/a-v2.html');
+	act(() =>
+		useEditingStore
+			.getState()
+			.upsert('k', { path: '/p/a.html', paneId: 'p9', mounted: true, dirty: true })
+	);
+	expect(await screen.findByText('a has unsaved edits. Save or discard them first.')).toBeTruthy();
+	await user.click(await useIt());
+	expect(read('/p/a.html')).toBe('<h1>a.html</h1>');
+});
+
+it('a swap that fails leaves both names as they were', async () => {
+	show('/p/a.html', '/p/a-v2.html');
+	const button = await useIt();
+	h.failRename = 2;
+	await user.click(button);
+	expect(await screen.findByText(/The names weren’t swapped\. disk is full/)).toBeTruthy();
+	expect([...h.disk.keys()].sort()).toEqual([...PATHS].sort());
+});
+
+it('an interrupted swap is said, and put right without replacing anything', async () => {
+	// After the first rename: nothing is in use.
+	h.disk = new Map([
+		['/p/.a.html.swap-1000', 'main'],
+		['/p/a-v2.html', 'v2'],
+		['/p/a-v3.html', 'v3'],
+	]);
+	show('/p/a-v2.html', '/p/a-v3.html');
+	await user.click(await screen.findByRole('button', { name: 'Put it back as a.html' }));
+	await waitFor(() => expect(read('/p/a.html')).toBe('main'));
+	cleanup();
+
+	// After the second: the version is in use, and the old page is hidden.
+	h.disk = new Map([
+		['/p/.a.html.swap-1000', 'main'],
+		['/p/a.html', 'v2'],
+		['/p/a-v3.html', 'v3'],
+	]);
+	show('/p/a.html', '/p/a-v3.html');
+	await user.click(await screen.findByRole('button', { name: 'Keep it as a version' }));
+	await waitFor(() => expect(read('/p/a-v2.html')).toBe('main'));
+	expect(read('/p/a.html')).toBe('v2');
+	expect(h.disk.size).toBe(3);
+});
+
+it('a swap under way isn’t called interrupted', async () => {
+	h.disk.set(`/p/.a.html.swap-${Date.now()}`, 'main');
+	show('/p/a-v2.html', '/p/a-v3.html');
+	await screen.findByText(/a-v2.html” is/);
+	expect(screen.queryByText(/was interrupted/)).toBeNull();
+});
+
+it('the differences follow the files, and one that can’t be read isn’t "the same"', async () => {
+	show('/p/a.html', '/p/a-v2.html');
+	expect(await screen.findByText(/“a\.html” is “a-v2\.html” in a-v2/)).toBeTruthy();
+	h.disk.set('/p/a.html', '<h1>a-v2.html</h1>');
+	await act(async () => {
+		for (const cb of h.watch) await cb();
+	});
+	expect(await screen.findByText('Nothing. The two files are the same.')).toBeTruthy();
+	h.disk.delete('/p/a.html');
+	await act(async () => {
+		for (const cb of h.watch) await cb();
+	});
+	expect(await screen.findByText(/Couldn’t compare them/)).toBeTruthy();
+	expect(screen.queryByText(/are the same/)).toBeNull();
 });

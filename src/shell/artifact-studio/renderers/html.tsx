@@ -12,7 +12,7 @@ function HtmlRendererComponent({ path, paneId, density, source }: RendererMountP
 			path={path}
 			source={source ?? 'pane'}
 			paneId={paneId}
-			chromeless={density === 'loupe'}
+			chromeless={density !== 'grid'}
 		/>
 	);
 }

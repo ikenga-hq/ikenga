@@ -22,6 +22,7 @@ const BRIDGE = readFileSync('src-tauri/resources/artifact-iframe-bridge.js', 'ut
 const html = (h1 = 'Splits needing review', p = 'Checked at 14:02') =>
 	`<!DOCTYPE html>\n<html><head><title>Pulse</title></head><body style="font:20px sans-serif"><h1>${h1}</h1><p>${p}</p><div id="n"></div><script>document.getElementById('n').textContent = 'Drawn'</script></body></html>\n`;
 
+const V2 = `${DIR}/pulse-v2.html`;
 const LAYOUT = {
 	version: 1,
 	root: {
@@ -60,6 +61,13 @@ async function boot(page: Page, more: MockResponses = {}) {
 	await page.exposeFunction('e2eWrite', (p: string, bytes: number[]) => {
 		disk[p] = Buffer.from(bytes).toString('utf8');
 	});
+	await page.exposeFunction('e2eRename', (from: string, toName: string) => {
+		const to = `${DIR}/${toName}`;
+		if (disk[to] !== undefined) return null;
+		disk[to] = disk[from] as string;
+		delete disk[from];
+		return to;
+	});
 	await page.addInitScript(() => {
 		// biome-ignore lint/suspicious/noExplicitAny: the mock's own seam
 		const w = window as any;
@@ -73,13 +81,21 @@ async function boot(page: Page, more: MockResponses = {}) {
 				return { bytes: Array.from(new TextEncoder().encode(s)), mime: 'text/html' };
 			}
 			if (cmd === 'fs_write') return w.e2eWrite(args.path, args.bytes);
+			if (cmd === 'fs_rename') {
+				const to = await w.e2eRename(args.from, args.toName);
+				if (to === null) throw new Error('destination exists');
+				return to;
+			}
 			return invoke(cmd, args);
 		};
 	});
 	await page.route(`http://localhost:${PORT}/**`, (route) =>
 		route.fulfill({
 			contentType: 'text/html; charset=utf-8',
-			body: disk[PATH]?.replace('<head>', () => `<head><script>${BRIDGE}</script>`),
+			body: disk[`${DIR}/${route.request().url().split('/').pop()}`]?.replace(
+				'<head>',
+				() => `<head><script>${BRIDGE}</script>`
+			),
 		})
 	);
 	await page.goto('/', { waitUntil: 'domcontentloaded' });
@@ -338,5 +354,57 @@ for (const mode of ['dark', 'light'] as const) {
 		await page.getByRole('button', { name: /^Screen size/ }).click();
 		await page.getByRole('menuitemradio', { name: /Phone/ }).click();
 		await shot('studio-details');
+	});
+}
+
+for (const mode of ['dark', 'light'] as const) {
+	test(`compare: two versions, what differs, and using one (${mode})`, async ({ page }, info) => {
+		await page.addInitScript((m) => {
+			localStorage.setItem(
+				'ikenga.theme',
+				JSON.stringify({ state: { theme: 'A', mode: m, density: 'comfortable' }, version: 2 })
+			);
+		}, mode);
+		const entry = (path: string, modifiedMs: number) => ({
+			path,
+			name: path.split('/').pop(),
+			isDir: false,
+			size: 900,
+			modifiedMs,
+		});
+		const { disk } = await boot(page, {
+			comment_list: [],
+			fs_list: {
+				__byArg: {
+					key: 'dir',
+					values: { [DIR]: [entry(PATH, Date.now()), entry(V2, Date.now() - 5_000_000)] },
+					fallback: [],
+				},
+			},
+		});
+		disk[V2] = html('Splits to check', 'Checked at 14:02, in tracks');
+		await page.getByTestId('studio').getByRole('button', { name: 'Compare' }).click();
+		const compare = page.getByTestId('compare');
+		await expect(
+			compare.getByText('“Splits needing review” is “Splits to check” in pulse-v2')
+		).toBeVisible();
+		const frames = page.frameLocator('iframe[data-artifact-frame]');
+		await expect(frames.nth(0).getByRole('heading')).toHaveText('Splits needing review');
+		await expect(frames.nth(1).getByRole('heading')).toHaveText('Splits to check');
+		const dir = process.env.STUDIO_SCREENSHOT_DIR;
+		await page.screenshot({
+			path: dir ? path.join(dir, `compare-${mode}.png`) : info.outputPath(`compare-${mode}.png`),
+		});
+
+		await compare.getByRole('button', { name: 'Use this version' }).click();
+		await expect.poll(() => disk[PATH]).toContain('Splits to check');
+		expect(disk[V2]).toContain('Splits needing review');
+		await compare.getByRole('button', { name: 'Undo' }).click();
+		await expect.poll(() => disk[PATH]).toContain('Splits needing review');
+
+		await page.setViewportSize({ width: 800, height: 700 });
+		expect(await compare.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+		await compare.getByRole('button', { name: 'Close pulse-v2' }).click();
+		await expect(page.getByTestId('studio')).toBeVisible();
 	});
 }
