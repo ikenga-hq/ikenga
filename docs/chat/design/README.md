@@ -22,7 +22,7 @@ Two other directions were drawn and rejected. `#directions` shows all three.
 3. **An approval separates fact from claim.** Ikenga writes the heading from the tool type ("Claude wants to run a command"). The engine's own description comes from the model, so it is quoted as "Claude says".
 4. **The exact command is never shortened.** It wraps, has no "show more", and the buttons come after it. Ligatures are off, because JetBrains Mono otherwise draws `!=` and `===` as different shapes. Set this after any `font:` shorthand, which quietly turns them back on. It applies to diffs and output too.
 5. **"Always" shows the rule it would save** before you press it. Rules are often wider than the command.
-6. **Deny is a plain button, not a red one.** Denying is the safe choice. Red is kept for things that failed.
+6. **Deny is a plain button, not a red one.** Denying is the safe choice. Red is kept for things that failed. The existing phone inbox changes to match. Decided by the user on 2026-12-22.
 7. **A question is sent in two steps:** choose, then "Send answer". The recorded question format allows several questions and multiple choice, which one-tap buttons can't express. It also makes a stray tap harmless. Decided by the user on 2026-12-22.
 8. **Focus never moves to a new approval by itself.** Someone may be typing, and `A` means allow. It is announced, and "Jump to latest" becomes "Claude needs you".
 9. **Stop holds the queue.** Queued messages wait for "Send now" after a stop. Decided by the user on 2026-12-22.
@@ -60,7 +60,7 @@ Proposed for `src/conversation/`. Existing components are reused where named.
 | `SessionRow` (`list-row.tsx`) | `session`, `showProject` | one per session state, current | `--tint-sessions-fg` |
 | `NewSession` | `projects`, `engines`, `lastKind` | ready, starting, no engine | `--font-display`, `--text-h1` |
 
-`AskCard` should also replace the card in the phone's inbox, so the two can't drift apart. "Sending" and "starting" are not drawn in the prototype: disable the buttons and keep their labels.
+`AskCard` also replaces the card in the phone's inbox, so the two can't drift apart. "Sending" and "starting" are not drawn in the prototype: disable the buttons and keep their labels.
 
 ### Colours for words and edges
 
@@ -120,7 +120,6 @@ The spec was not changed. These are gaps or tensions the design ran into.
 
 | # | Question | Recommendation |
 |---|---|---|
-| 1 | Should Deny stop being red in the existing inbox too? | Yes, by sharing `AskCard` |
-| 2 | In Bronze Shrine the shell paints primary buttons in the danger colour, so "Allow once" would be red. Exempt it? | Yes. The prototype already does |
-| 3 | Should a denial be able to carry a reason? Claude accepts one; `permission_decide` has no field for it | Later |
-| 4 | Should starting a conversation get its own shortcut? | Not yet. The palette covers it |
+| 1 | In Bronze Shrine the shell paints primary buttons in the danger colour, so "Allow once" would be red. Exempt it? | Yes. The prototype already does |
+| 2 | Should a denial be able to carry a reason? Claude accepts one; `permission_decide` has no field for it | Later |
+| 3 | Should starting a conversation get its own shortcut? | Not yet. The palette covers it |
