@@ -37,7 +37,7 @@ export const NAV_GROUPS: NavGroup[] = [
 		items: [
 			{ to: '/changes', label: 'Changes', Icon: FileDiff },
 			{ to: '/scratchpads', label: 'Scratchpads', Icon: FileText },
-			{ to: '/todos', label: 'Todos', Icon: CheckSquare },
+			{ to: '/todos', label: 'To-dos', Icon: CheckSquare },
 		],
 	},
 	{

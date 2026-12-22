@@ -1,4 +1,4 @@
-//! Who changed which lines, from what sessions' hooks reported. Migration 0076.
+//! Who changed which lines, from what sessions' hooks reported. Migration 0077.
 //!
 //! Claude Code's hooks tell the app before and after each edit tool runs. At
 //! each of them the file is read and remembered as one fingerprint per line

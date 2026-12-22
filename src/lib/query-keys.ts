@@ -99,7 +99,6 @@ export const queryKeys = {
 		boardsPkgStatus: () => ['home', 'boards', 'pkg-status'] as const,
 		// The new Home (`src/shell/home/today.tsx`).
 		runs: () => ['home', 'runs'] as const,
-		todos: (projectId: string) => ['home', 'todos', projectId] as const,
 	},
 	// WP-P9 in-app server updates (browser sessions only; admins / T0 operator).
 	serverUpdate: {
