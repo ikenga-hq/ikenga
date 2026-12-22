@@ -159,3 +159,20 @@ describe('unsaved-changes guard', () => {
 		});
 	});
 });
+
+it('asks about a page with unsaved edits in the studio', async () => {
+	const pane = setup();
+	usePaneStore
+		.getState()
+		.addTab(pane, { kind: 'artifact-studio', path: '/w/c.html', density: 'loupe' });
+	useEditingStore.getState().upsert(sessionKey('/w/c.html', pane), {
+		path: '/w/c.html',
+		paneId: pane,
+		mounted: true,
+		dirty: true,
+	});
+	confirmMock.mockResolvedValueOnce(false);
+	await guardedCloseTab(pane, 2);
+	expect(confirmMock.mock.calls[0]?.[0]).toMatch(/c\.html has unsaved changes/);
+	expect(tabs(pane)).toHaveLength(3);
+});
