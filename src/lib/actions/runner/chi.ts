@@ -323,7 +323,7 @@ async function sendToSeat(request: ChiSendRequest, seat: SeatAddress, retried = 
 				if (route.agent !== 'live') throw new ChiUnavailableError('no-target', NON_CLAUDE_AGENT_REASON);
 				const inject = resolveTarget({ kind: 'session', session_id: route.terminal_id });
 				if (inject.kind !== 'pty') throw new ChiUnavailableError('no-target', AGENT_NOT_LIVE_REASON);
-				await inject.send(text);
+				await inject.send(text, undefined, { byItself: true });
 				return { runId: null, via: 'pty' };
 			}
 			case 'chi-resume': {
@@ -376,7 +376,7 @@ export async function send(request: ChiSendRequest): Promise<ChiSendResult> {
 			// DEC-55 (module note). The dispatch path's own PTY write (context
 			// line omitted: the action's template is the whole message).
 			const text = guardPtyInject(request, target.kind === 'session' ? target.session_id : null);
-			await resolved.send(text);
+			await resolved.send(text, undefined, { byItself: true });
 			return { runId: null, via: 'pty' };
 		}
 		case 'chi-resume': {

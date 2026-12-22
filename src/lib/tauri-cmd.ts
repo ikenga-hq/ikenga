@@ -110,6 +110,25 @@ export async function ptyWrite(id: string, data: string): Promise<void> {
 	return invoke('pty_write', { id, data });
 }
 
+export interface TerminalMessage {
+	text: string;
+	/** For someone reading a shell; no agent gets it. */
+	context: string | null;
+	/** The agent the terminal was opened with, if any. */
+	launched: string | null;
+	/** A person pressed Send. Nobody else types into a shell. */
+	person: boolean;
+}
+
+/** A message for what runs in a terminal. An agent gets it only when it can take
+ *  it. Rejects, with words for the person, when it wasn't sent. */
+export async function terminalSay(
+	id: string,
+	message: TerminalMessage
+): Promise<{ queued: boolean }> {
+	return invoke('terminal_say', { id, message });
+}
+
 export async function ptyResize(id: string, rows: number, cols: number): Promise<void> {
 	return invoke('pty_resize', { id, rows, cols });
 }

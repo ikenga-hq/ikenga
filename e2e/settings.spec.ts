@@ -354,8 +354,8 @@ test('permissions: answers from Ikenga, and one rule at a time', async ({ page }
 	await expect(never).toContainText('Shared in the repo');
 	await expect(never).toContainText('Only you, in every project');
 	// Nobody answering is not a refusal.
-	await expect(setting(page, 'answers')).toContainText('Nobody answered');
-	await expect(setting(page, 'answers')).toContainText('Denied permission');
+	await expect(setting(page, 'answers')).toContainText('Nobody answered a request in time');
+	await expect(setting(page, 'answers')).toContainText('Didn’t let Claude use Write');
 });
 
 test('a settings file that can’t be read is named, and its rules are not shown as none', async ({

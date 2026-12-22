@@ -199,7 +199,7 @@ describe('the PTY route keeps every DEC-55 guard', () => {
 			via: 'pty',
 		});
 		expect(m.resolveTarget).toHaveBeenCalledWith({ kind: 'session', session_id: 's1' });
-		expect(ptySend).toHaveBeenCalledWith('ls');
+		expect(ptySend).toHaveBeenCalledWith('ls', undefined, { byItself: true });
 	});
 
 	it('a project action never types into a terminal', async () => {

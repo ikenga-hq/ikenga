@@ -286,7 +286,8 @@ function WhoItIsFor() {
 		<>
 			It’s for someone who walks up to this computer while you’re away. It doesn’t stop other people
 			who can sign in to this computer, or programs that run on it. Your files aren’t encrypted, and
-			a paired phone keeps working. Your secrets have their own lock.
+			a paired phone keeps working. Notifications still show their text while Ikenga is locked. Your
+			secrets have their own lock.
 		</>
 	);
 }

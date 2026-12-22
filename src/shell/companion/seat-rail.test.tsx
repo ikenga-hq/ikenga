@@ -412,7 +412,9 @@ describe('roster (D-09 default state)', () => {
 		fireEvent.change(box, { target: { value: 'carry on' } });
 		expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
 		fireEvent.keyDown(box, { key: 'Enter' });
-		expect((await screen.findByRole('alert')).textContent).toBe('Answer its request first');
+		expect((await screen.findByRole('alert')).textContent).toBe(
+			'Not sent: Answer its request first'
+		);
 		expect(m.seatsResolve).not.toHaveBeenCalled();
 		// What was typed is kept for after.
 		expect(box.value).toBe('carry on');
