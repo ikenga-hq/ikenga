@@ -22,7 +22,11 @@ const HOST: MockResponses = {
 	project_artifacts_walk: [],
 	notifications_list: [],
 	git_status: null,
-	pty_attach_begin: { data: b64('› carry on\r\n\r\n  Reading 4 files\r\n'), end_offset: 40, token: 1 },
+	pty_attach_begin: {
+		data: b64('› carry on\r\n\r\n  Reading 4 files\r\n'),
+		end_offset: 40,
+		token: 1,
+	},
 	pty_attach_arm: true,
 	fs_read: { bytes: [...Buffer.from('one\n')], mime: 'text/plain' },
 };
@@ -62,7 +66,11 @@ async function twoTerminals(page: Page) {
 		await more(page, 'Split right');
 		await expect(panes(page)).toHaveCount(n + 1);
 		await unseen(page).click();
-		await page.getByRole('button', { name: /^Open / }).first().click();
+		await page
+			.getByRole('dialog', { name: 'Running, not open here' })
+			.getByRole('button', { name: /^Open / })
+			.first()
+			.click();
 		await expect(terminals(page)).toHaveCount(n);
 	}
 	await expect(unseen(page)).toHaveCount(0);
@@ -135,7 +143,9 @@ test('maximising leaves the hidden terminals exactly as they were', async ({ pag
 	const all = (await calls(page, 'pty_resize')).slice(resized);
 	expect(new Set(all.map((c) => c.id)).size).toBe(1);
 	// Nothing was mounted anew, attached again or ended.
-	expect(await terminals(page).evaluateAll((els) => els.every((el) => (el as any).__same))).toBe(true);
+	expect(await terminals(page).evaluateAll((els) => els.every((el) => (el as any).__same))).toBe(
+		true
+	);
 	expect((await calls(page, 'pty_attach_begin')).length).toBe(attached);
 	expect(await calls(page, 'pty_kill')).toEqual([]);
 });
@@ -189,7 +199,9 @@ test('a request in a hidden pane is still seen', async ({ page }) => {
 		},
 	]);
 	await emitHostEvent(page, 'notifications://changed', {});
-	await expect(page.getByTestId('needs-you-button')).toContainText('1 needs you', { timeout: 20_000 });
+	await expect(page.getByTestId('needs-you-button')).toContainText('1 needs you', {
+		timeout: 20_000,
+	});
 	await expect(inView(page)).toHaveCount(1);
 });
 
@@ -203,6 +215,7 @@ test('a running agent is asked about, kept by default, and found again', async (
 	await page.keyboard.press('Escape');
 	await expect(panes(page)).toHaveCount(3);
 	await more(page, 'Close pane');
+	await expect(ask).toBeVisible();
 	await page.keyboard.press('Enter');
 	await expect(panes(page)).toHaveCount(2);
 	await expect(unseen(page)).toHaveText('1 running, not open');
@@ -210,7 +223,7 @@ test('a running agent is asked about, kept by default, and found again', async (
 
 	// It is in the + menu too, and opens as it was, without a second attach.
 	const attached = (await calls(page, 'pty_attach_begin')).length;
-	await page.locator('[data-focused="true"]').getByRole('button', { name: 'New tab' }).click();
+	await focused(page).getByRole('button', { name: 'New tab' }).click();
 	const list = page.getByRole('group', { name: 'Running, not open here' });
 	await list.getByRole('option').click();
 	await expect(terminals(page)).toHaveCount(1);
@@ -237,18 +250,23 @@ test('one question for a whole pane', async ({ page }, testInfo) => {
 	await more(page, 'Split right');
 	for (let left = 2; left > 0; left--) {
 		await unseen(page).click();
-		await page.getByRole('button', { name: /^Open / }).first().click();
+		await page
+			.getByRole('dialog', { name: 'Running, not open here' })
+			.getByRole('button', { name: /^Open / })
+			.first()
+			.click();
 	}
 	const before = await page.locator('[data-focused="true"]').getByRole('tab').count();
-	expect(before).toBe(3);
+	expect(before).toBe(2);
 	await more(page, 'Close pane');
 	const ask = page.getByRole('dialog');
 	await expect(ask).toContainText('2 of these are still running');
 	await expect(ask.getByRole('listitem')).toHaveCount(2);
 	await shot(page, testInfo, 'panes-closing-many.png');
 	await ask.getByRole('button', { name: 'Cancel' }).click();
-	await expect(page.locator('[data-focused="true"]').getByRole('tab')).toHaveCount(3);
+	await expect(page.locator('[data-focused="true"]').getByRole('tab')).toHaveCount(2);
 	await more(page, 'Close pane');
+	await expect(ask).toBeVisible();
 	await page.keyboard.press('Enter');
 	await expect(panes(page)).toHaveCount(1);
 	await expect(unseen(page)).toHaveText('2 running, not open');
@@ -288,4 +306,26 @@ test('a narrow window shows one pane, and all of them when there is room', async
 	await page.setViewportSize({ width: 860, height: 700 });
 	await expect(inView(page)).toHaveCount(1);
 	expect(await calls(page, 'pty_kill')).toEqual(kills);
+});
+
+test('a menu’s "End session" takes a person’s key or click, not the bridge’s', async ({ page }) => {
+	await boot(page);
+	await page.goto('/chi', { waitUntil: 'domcontentloaded' });
+	const seat = page.getByRole('main').getByText('@lead', { exact: true }).first();
+	await expect(seat).toBeVisible({ timeout: 60_000 });
+	const open = async () => {
+		await seat.click({ button: 'right' });
+		await expect(page.getByRole('menuitem', { name: 'End session' })).toBeVisible();
+	};
+	await open();
+	await emitHostEvent(page, 'iyke://click', { request_id: 'c1', text: 'End session' });
+	await expect.poll(async () => (await calls(page, 'iyke_action_done')).length).toBe(1);
+	expect((await calls(page, 'iyke_action_done'))[0].result).toMatchObject({
+		matched: false,
+		error: expect.stringContaining('Only a person'),
+	});
+	expect(await calls(page, 'pty_kill')).toEqual([]);
+	await page.getByRole('menuitem', { name: 'End session' }).focus();
+	await page.keyboard.press('Enter');
+	await expect.poll(async () => (await calls(page, 'pty_kill')).length).toBe(1);
 });

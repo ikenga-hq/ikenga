@@ -1,6 +1,7 @@
 import { AlertTriangle } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { cn } from '@/components/ui/utils';
+import { personOnly } from '@/lib/person-only';
 
 /** A line under the studio's bar, in the look of the editor's own banners. */
 export function StudioNotice({
@@ -11,7 +12,7 @@ export function StudioNotice({
 }: {
 	state: string;
 	tone?: 'warning' | 'error';
-	actions?: { label: string; run: () => void; disabled?: boolean }[];
+	actions?: { label: string; run: () => void; disabled?: boolean; personOnly?: boolean }[];
 	children: ReactNode;
 }) {
 	return (
@@ -31,6 +32,7 @@ export function StudioNotice({
 				<button
 					key={a.label}
 					type="button"
+					{...(a.personOnly ? personOnly : {})}
 					onClick={a.run}
 					disabled={a.disabled}
 					className="rounded px-1.5 py-0.5 font-medium underline-offset-2 hover:underline disabled:opacity-50"

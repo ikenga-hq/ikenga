@@ -7,7 +7,9 @@
 // are faked — so a regression in either the label text or the capitalize
 // decision shows up here.
 
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/terminal/use-terminal-titles', () => ({
@@ -42,6 +44,10 @@ function labelSpan(text: string) {
 	return screen.getByText(text);
 }
 
+function inApp(ui: ReactElement) {
+	return render(<QueryClientProvider client={new QueryClient()}>{ui}</QueryClientProvider>);
+}
+
 beforeEach(() => {
 	document.body.innerHTML = '';
 });
@@ -49,7 +55,7 @@ beforeEach(() => {
 describe('PaneTabStrip tab labels — pkg/ngwa display names (dotted ids never capitalize)', () => {
 	it('shows the raw dotted id for an unresolved /pkg/<id> route, uncapitalized', () => {
 		const leaf = hydrate(unresolvedPkgRoute, plainRoute);
-		render(<PaneTabStrip leaf={leaf} isFocused />);
+		inApp(<PaneTabStrip leaf={leaf} isFocused />);
 
 		const label = labelSpan('com.ikenga.unknown-pkg');
 		expect(label.className).not.toMatch(/\bcapitalize\b/);
@@ -57,7 +63,7 @@ describe('PaneTabStrip tab labels — pkg/ngwa display names (dotted ids never c
 
 	it('shows the resolved display name for a known /pkg/<id> route, uncapitalized', () => {
 		const leaf = hydrate(resolvedPkgRoute, plainRoute);
-		render(<PaneTabStrip leaf={leaf} isFocused />);
+		inApp(<PaneTabStrip leaf={leaf} isFocused />);
 
 		const label = labelSpan('Studio');
 		expect(label.className).not.toMatch(/\bcapitalize\b/);
@@ -65,7 +71,7 @@ describe('PaneTabStrip tab labels — pkg/ngwa display names (dotted ids never c
 
 	it('still capitalizes an ordinary (non-pkg) route label', () => {
 		const leaf = hydrate(plainRoute, resolvedPkgRoute);
-		render(<PaneTabStrip leaf={leaf} isFocused />);
+		inApp(<PaneTabStrip leaf={leaf} isFocused />);
 
 		const label = labelSpan('secrets');
 		expect(label.className).toMatch(/\bcapitalize\b/);

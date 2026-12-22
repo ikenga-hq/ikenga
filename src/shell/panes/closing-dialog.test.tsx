@@ -3,10 +3,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const person = vi.hoisted(() => ({ is: true }));
-vi.mock('@/lib/by-a-person', () => ({ byAPerson: () => person.is }));
-
 import { askClose, type CloseAnswer, type CloseAsk, useCloseAsk } from '@/lib/panes/ask-close';
+import { installPersonOnly } from '@/lib/person-only';
 import { useTerminalStore } from '@/terminal/session-store';
 import { ClosingDialog } from './closing-dialog';
 
@@ -32,7 +30,6 @@ const terminal = (id: string, title: string) => ({
 });
 
 beforeEach(() => {
-	person.is = true;
 	useTerminalStore.setState({ tabs: [terminal('t1', 'claude'), terminal('t2', 'dev')] });
 	render(
 		<QueryClientProvider client={new QueryClient()}>
@@ -56,11 +53,11 @@ describe('the question before closing', () => {
 	it('ends it only for a person', async () => {
 		const got = ask({ running: ['t1'] });
 		await screen.findByRole('dialog');
-		person.is = false;
+		const off = installPersonOnly();
 		await press('End it');
 		expect(got).not.toHaveBeenCalled();
 		expect(screen.getByRole('dialog')).toBeTruthy();
-		person.is = true;
+		off();
 		await press('End it');
 		expect(got).toHaveBeenCalledWith({ unsaved: 'save', running: 'end' });
 	});
@@ -68,9 +65,10 @@ describe('the question before closing', () => {
 	it('asks about one file by name; a script can’t discard it', async () => {
 		const got = ask({ unsaved: ['round.ts'] });
 		await screen.findByRole('dialog', { name: 'Save round.ts before closing?' });
-		person.is = false;
+		const off = installPersonOnly();
 		await press('Discard');
 		expect(got).not.toHaveBeenCalled();
+		off();
 		await press('Keep editing');
 		expect(got).toHaveBeenCalledWith(null);
 	});
@@ -86,17 +84,19 @@ describe('the question before closing', () => {
 		expect((screen.getByLabelText('Keep them running') as HTMLInputElement).checked).toBe(true);
 		expect((screen.getByLabelText('Save') as HTMLInputElement).checked).toBe(true);
 		fireEvent.click(screen.getByLabelText('End them'));
-		person.is = false;
+		const off = installPersonOnly();
 		await press('Close 4 tabs');
 		expect(got).not.toHaveBeenCalled();
-		person.is = true;
+		off();
 		await press('Close 4 tabs');
 		expect(got).toHaveBeenCalledWith({ unsaved: 'save', running: 'end' });
 	});
 
 	it('says what couldn’t be saved', async () => {
 		ask({ unsaved: ['a.md'], problems: [{ name: 'a.md', why: 'The disk is full.' }] });
-		expect((await screen.findByRole('alert')).textContent).toMatch(/Nothing was closed.*a\.md: The disk is full\./);
+		expect((await screen.findByRole('alert')).textContent).toMatch(
+			/Nothing was closed.*a\.md: The disk is full\./
+		);
 	});
 
 	it('Escape is Cancel, and a second question while one is up is "no"', async () => {

@@ -16,6 +16,7 @@ import {
 import { forgetText, keepText, keptText } from '@/lib/work-lists/kept-text';
 import { invalidateTodos, STATUS_WORD, statusWord, type TodoView } from '@/lib/work-lists/todos';
 import { dayAndTime, errorText, writerName } from '@/lib/work-lists/words';
+import { personOnly } from '@/lib/person-only';
 import { PanelButton } from '@/components/ui/panel-button';
 import { StateMark } from '@/shell/notifications/needs-you-row';
 import { Notice } from '@/shell/work-lists/list';
@@ -158,7 +159,7 @@ function Editor({
 					<PanelButton kind="outline" type="submit" disabled={saving || !draft.title.trim()}>
 						{saving ? 'Saving…' : failed ? 'Try again' : 'Save'}
 					</PanelButton>
-					<PanelButton kind="quiet" disabled={saving} onClick={onClose}>
+					<PanelButton {...personOnly} kind="quiet" disabled={saving} onClick={onClose}>
 						Discard changes
 					</PanelButton>
 				</div>

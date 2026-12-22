@@ -143,6 +143,7 @@ function isViewLive(view: PaneView, liveTerminalIds: Set<string>): boolean {
 		// Scratchpad tabs hydrate on mount via /iyke/scratchpad/read.
 		// If the underlying scratchpad was deleted, the view shows a
 		// "not found" state but the tab itself stays restorable.
+		case 'new':
 		case 'conversation':
 			// One that was deleted closes its own tab once the server says so.
 			return true;

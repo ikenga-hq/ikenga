@@ -1189,26 +1189,32 @@ async fn merges_rebases_and_conflicts_are_view_only() {
 
 #[tokio::test]
 async fn reading_while_someone_commits_never_fails() {
+    use std::sync::atomic::{AtomicU32, Ordering};
     let f = Fix::with(&[("a.txt", "a\n")]);
     f.write("mine.txt", "m\n");
     let root = f.place.root.clone();
+    // Commits go on until enough reads have finished among them, however busy
+    // the machine is.
+    const READS: u32 = 10;
+    let reads = Arc::new(AtomicU32::new(0));
+    let done = reads.clone();
     let agent = std::thread::spawn(move || {
-        for i in 0..60 {
-            std::fs::write(root.join("a.txt"), format!("{i}\n")).unwrap();
-            git(
-                &root,
-                &["commit", "-qm", &format!("{i}"), "--only", "a.txt"],
-            );
+        let mut commits = 0;
+        while commits < 60 || done.load(Ordering::SeqCst) < READS {
+            std::fs::write(root.join("a.txt"), format!("{commits}\n")).unwrap();
+            let message = format!("{commits}");
+            git(&root, &["commit", "-qm", &message, "--only", "a.txt"]);
+            commits += 1;
+            assert!(commits < 20_000, "reading never gets done");
         }
     });
-    let mut reads = 0;
     while !agent.is_finished() {
         let v = view(&f.place).await.unwrap();
         assert!(v.files.iter().any(|f| f.path == "mine.txt"));
-        reads += 1;
+        reads.fetch_add(1, Ordering::SeqCst);
     }
     agent.join().unwrap();
-    assert!(reads > 3, "{reads}");
+    assert!(reads.load(Ordering::SeqCst) >= READS);
 }
 
 /// Git killed once in the middle of a read (SIGBUS is what a file cut short
