@@ -13,32 +13,42 @@ import { guardedCloseTabs } from '@/lib/panes/unsaved-guard';
 import { type TabLook, useTabLook } from './tab-look';
 import { tabUid } from './view-key';
 
-/** How many tabs of the strip in `box` can't be seen whole. */
+/** How many of the tabs don't fit. `button` is the room the list's own button
+ *  takes now: tabs that fit without it need no list. */
+export function cutOff(widths: readonly number[], strip: number, button: number): number {
+	const all = widths.reduce((sum, w) => sum + w, 0);
+	if (widths.length < 2 || all <= strip + button + 1) return 0;
+	let room = strip + 1;
+	let fit = 0;
+	for (const w of widths) {
+		room -= w;
+		if (room < 0) break;
+		fit++;
+	}
+	return widths.length - fit;
+}
+
+/** `cutOff` for the strip in `box`, kept up to date. */
 export function useCutOff(box: RefObject<HTMLElement | null>, count: number): number {
 	const [cut, setCut] = useState(0);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: measured again when a tab comes or goes
 	useEffect(() => {
 		const strip = box.current?.querySelector<HTMLElement>('[role="tablist"]');
 		if (!strip || typeof ResizeObserver === 'undefined') return;
+		const tabs = [...strip.querySelectorAll<HTMLElement>('[role="tab"]')];
 		const measure = () => {
-			// The button itself takes room, so what counts is what fits, not
-			// what happens to be scrolled into view.
-			const widths = [...strip.querySelectorAll<HTMLElement>('[role="tab"]')].map(
-				(t) => t.offsetWidth
+			const button = box.current?.querySelector<HTMLElement>('[data-all-tabs]');
+			setCut(
+				cutOff(
+					tabs.map((t) => t.offsetWidth),
+					strip.clientWidth,
+					button?.offsetWidth ?? 0
+				)
 			);
-			let room = strip.clientWidth;
-			let fit = 0;
-			for (const w of widths) {
-				room -= w;
-				if (room < -1) break;
-				fit++;
-			}
-			setCut(widths.length - fit);
 		};
 		measure();
 		const ro = new ResizeObserver(measure);
-		ro.observe(strip);
-		for (const t of strip.querySelectorAll('[role="tab"]')) ro.observe(t);
+		for (const el of [strip, ...tabs]) ro.observe(el);
 		return () => ro.disconnect();
 	}, [box, count]);
 	return cut;
@@ -52,7 +62,7 @@ interface Entry {
 }
 
 /** What is searched, and what tells two tabs by one name apart. */
-const valueOf = (e: Entry) => `${e.look.label} ${e.look.word ?? ''} ${e.key}`;
+const searchText = (e: Entry) => `${e.look.label} ${e.look.word ?? ''} ${e.key}`;
 const titled = (s: string) => s.replace(/(^|\s)\S/g, (c) => c.toUpperCase());
 const byRank = (a: Entry, b: Entry) => a.look.rank - b.look.rank;
 
@@ -65,7 +75,10 @@ export function AllTabs({ leaf, cut }: { leaf: LeafNode; cut: number }) {
 	if (cut === 0 && elsewhere === 0) return null;
 	return (
 		<Popover open={open} onOpenChange={setOpen}>
-			<PopoverTrigger className="flex h-6 shrink-0 items-center gap-1 self-center whitespace-nowrap rounded-[var(--radius-sm)] px-2 text-[13px] text-muted-foreground outline-none hover:bg-[var(--bg-raised)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-expanded:bg-[var(--bg-raised)] aria-expanded:text-foreground">
+			<PopoverTrigger
+				data-all-tabs
+				className="flex h-6 shrink-0 items-center gap-1 self-center whitespace-nowrap rounded-[var(--radius-sm)] px-2 text-[13px] text-muted-foreground outline-none hover:bg-[var(--bg-raised)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-expanded:bg-[var(--bg-raised)] aria-expanded:text-foreground"
+			>
 				{elsewhere > 0 ? `All ${leaf.tabs.length + elsewhere} tabs` : `${cut} more`}
 				<ChevronDown aria-hidden className="size-3.5" />
 			</PopoverTrigger>
@@ -121,7 +134,7 @@ function List({
 		list.map((e) => (
 			<CommandRow
 				key={e.key}
-				value={valueOf(e)}
+				value={searchText(e)}
 				onSelect={() => show(e)}
 				leading={e.look.glyph}
 				label={e.look.capital ? titled(e.look.label) : e.look.label}
@@ -131,7 +144,7 @@ function List({
 			/>
 		));
 	return (
-		<Command label="All tabs" defaultValue={at && valueOf(at)}>
+		<Command label="All tabs" defaultValue={at && searchText(at)}>
 			<Command.Input
 				autoFocus
 				placeholder="Find a tab"

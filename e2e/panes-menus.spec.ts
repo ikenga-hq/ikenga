@@ -101,7 +101,9 @@ for (const mode of ['dark', 'light'] as const) {
 		await focused(page).getByRole('button', { name: 'Open something' }).click();
 		await expect(menu(page).getByText('Running, not open here')).toBeVisible();
 		await shot(page, info, `menus-new-tab-${mode}.png`);
-		await menu(page).getByRole('option', { name: /STATUS\.md/ }).click();
+		await menu(page)
+			.getByRole('option', { name: /STATUS\.md/ })
+			.click();
 		await dots(page);
 		await shot(page, info, `menus-pane-${mode}.png`);
 	});
@@ -177,7 +179,9 @@ test('the ⋯ menu: what a file offers, with zoom, width and copy folded in', as
 	await expect(page.getByRole('menu')).toHaveCount(0);
 });
 
-test('more tabs than fit, and every tab while one pane fills the window', async ({ page }, info) => {
+test('more tabs than fit, and every tab while one pane fills the window', async ({
+	page,
+}, info) => {
 	await boot(page);
 	await split(page);
 	for (const [words, option] of [
@@ -214,7 +218,9 @@ test('more tabs than fit, and every tab while one pane fills the window', async 
 	await expect(page.locator('[data-pane-id]:not([data-pane-hidden])')).toHaveCount(1);
 });
 
-test('dragging a tab: every zone says what it does, and six is the most', async ({ page }, info) => {
+test('dragging a tab: every zone says what it does, and six is the most', async ({
+	page,
+}, info) => {
 	await boot(page);
 	await openFromMenu(page, 'To-dos', 'To-dos');
 	await split(page);
@@ -243,6 +249,8 @@ test('dragging a tab: every zone says what it does, and six is the most', async 
 		await page.getByRole('menuitem', { name: n % 2 ? 'Split down' : 'Split right' }).click();
 	}
 	await expect(panes(page)).toHaveCount(6);
+	// A lone tab never hides behind a list of itself.
+	await expect(panes(page).nth(3).getByRole('button', { name: /more$/ })).toHaveCount(0);
 	await dragTo(5, 0.5, 0.95);
 	await expect(zone('bottom')).toHaveText('Six panes is the most. Close one to split again.');
 	await expect(zone('top')).toHaveText('Can’t split');

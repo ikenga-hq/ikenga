@@ -7,7 +7,7 @@ import { findLeaf, makeLeaf } from '@/lib/panes/pane-reducer';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import type { LeafNode, PaneView } from '@/lib/panes/types';
 import { useTerminalStore } from '@/terminal/session-store';
-import { AllTabs } from './all-tabs';
+import { AllTabs, cutOff } from './all-tabs';
 
 const store = () => usePaneStore.getState();
 const terminal = (id: string, status: 'running' | 'exited') => ({
@@ -101,5 +101,16 @@ describe('the list of all tabs', () => {
 			</QueryClientProvider>
 		);
 		expect(screen.getByRole('button', { name: '2 more' })).toBeTruthy();
+	});
+});
+
+describe('how many tabs don’t fit', () => {
+	it('counts them, never a lone tab, and not for the button’s own room', () => {
+		expect(cutOff([150, 150, 150], 460, 0)).toBe(0);
+		expect(cutOff([150, 150, 150], 320, 0)).toBe(1);
+		// The button is up and takes 80: without it, all three would fit.
+		expect(cutOff([150, 150, 150], 380, 80)).toBe(0);
+		expect(cutOff([150, 150, 150], 280, 80)).toBe(2);
+		expect(cutOff([150], 40, 0)).toBe(0);
 	});
 });
