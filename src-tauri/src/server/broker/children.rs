@@ -717,6 +717,12 @@ pub(crate) mod tests {
         assert!(loopback_listener_uid_is(port, me));
         assert!(!loopback_listener_uid_is(port, me.wrapping_add(1)));
         drop(listener);
+        // Another test forking just then holds a copy of the socket until its
+        // child execs, so the port can outlive the drop by a moment.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while loopback_listener_uid_is(port, me) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert!(!loopback_listener_uid_is(port, me), "nobody listens now");
     }
 
