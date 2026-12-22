@@ -22,13 +22,16 @@ vi.mock('@tanstack/react-router', async (orig) => ({
 	...(await orig<typeof import('@tanstack/react-router')>()),
 	useNavigate: () => vi.fn(),
 }));
+const stored = vi.hoisted(() => ({ id: 'claude-code' }));
 vi.mock('@/lib/shell/shell-store', () => {
 	const state = {
 		onboarding: {
 			selectedAgentId: 'claude-code',
 			steps: { engine: { payload: { agentId: 'claude-code', authed: true } } },
 		},
-		defaultEngineId: 'claude-code',
+		get defaultEngineId() {
+			return stored.id;
+		},
 		setDefaultEngineId: (id: string) => chosen.push(id),
 		setSelectedAgentId: () => {},
 	};
@@ -40,12 +43,6 @@ vi.mock('@/shell/settings/field', () => ({
 }));
 vi.mock('@/lib/shell-profiles', () => ({ AGENT_ENV_KEY: 'a', AGENT_WSL_DISTRO_KEY: 'b' }));
 vi.mock('@/shell/onboarding/engine-logo', () => ({ EngineLogo: () => null }));
-vi.mock('@/shell/onboarding/engine-body', () => ({
-	SUPPORTED_ENGINES: [
-		{ id: 'claude-code', display: 'Claude Code', docsUrl: 'https://x.test' },
-		{ id: 'gemini', display: 'Gemini CLI', docsUrl: 'https://x.test', installCmd: 'npm i gemini' },
-	],
-}));
 vi.mock('@/lib/settings/client', () => ({ writeSettingsField: vi.fn() }));
 vi.mock('@/terminal/single-terminal', () => ({}));
 vi.mock('@/terminal/claude-wrap', () => ({ buildAgentWrappedCmd: vi.fn() }));
@@ -152,7 +149,7 @@ describe('Settings › Engines', () => {
 		);
 		// First-run setup calls it `gemini`; nothing detected it, so it can be installed.
 		await userEvent.click(screen.getByRole('button', { name: /How to install Gemini CLI/ }));
-		expect(screen.getByText('npm i gemini')).toBeTruthy();
+		expect(screen.getByText('npm install -g @google/gemini-cli')).toBeTruthy();
 	});
 
 	it('changes the engine new sessions use', async () => {
@@ -168,6 +165,35 @@ describe('Settings › Engines', () => {
 		);
 		await userEvent.selectOptions(screen.getByLabelText('Engine for new sessions'), 'codex');
 		expect(chosen).toEqual(['codex']);
+	});
+
+	it('Gemini chosen in first run is the one shown here, and is stored the same way', async () => {
+		stored.id = 'gemini';
+		chosen.length = 0;
+		detectAgents.mockResolvedValue([
+			agent('gemini-cli', 'Gemini CLI', { authed: true }),
+			agent('codex', 'Codex', { authed: true }),
+		]);
+		renderSection();
+		await screen.findAllByText('Signed in');
+		const select = screen.getByLabelText<HTMLSelectElement>('Engine for new sessions');
+		expect(select.selectedOptions[0]?.textContent).toBe('Gemini CLI');
+		expect(document.body.textContent).not.toContain('not found here');
+		stored.id = 'codex';
+		cleanup();
+		renderSection();
+		await screen.findAllByText('Signed in');
+		await userEvent.selectOptions(screen.getByLabelText('Engine for new sessions'), 'gemini-cli');
+		expect(chosen).toEqual(['gemini']);
+	});
+
+	it('a program chosen by its path in first run is not called missing', async () => {
+		stored.id = 'custom';
+		detectAgents.mockResolvedValue([agent('codex', 'Codex', { authed: true })]);
+		renderSection();
+		await screen.findByText('Signed in');
+		const select = screen.getByLabelText<HTMLSelectElement>('Engine for new sessions');
+		expect(select.selectedOptions[0]?.textContent).toBe('Your own program');
 	});
 
 	it('a failed look is not "no engines"', async () => {

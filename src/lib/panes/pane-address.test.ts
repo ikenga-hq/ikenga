@@ -215,3 +215,17 @@ describe('formatPaneAddressForDisplay', () => {
 		).toBeNull();
 	});
 });
+
+describe('an address that ends in a package id', () => {
+	it.each([
+		'/ngwa/item/com.ikenga.git',
+		'/ngwa/item/com.ikenga.git?tab=permissions',
+		'/pkg/com.ikenga.git',
+	])('%s is a page, not a file with an extension', (path) => {
+		expect(parsePaneAddress(path)).toEqual({ kind: 'route', path });
+	});
+
+	it('a real file is still a file', () => {
+		expect(parsePaneAddress('/home/me/com.ikenga.git/notes.html')?.kind).toBe('artifact');
+	});
+});

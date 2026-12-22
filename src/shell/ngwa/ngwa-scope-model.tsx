@@ -17,6 +17,7 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from '@/components/ui/dialog';
+import { PanelButton } from '@/shell/notifications/needs-you-row';
 
 // ─── Shared model (also used by the Health surface) ──────────────────────────
 
@@ -210,7 +211,8 @@ export function scopeMark(
 	if (!it) return 'none';
 	if (conflict && scopeKey === 'personal') return 'conflict';
 	if (row.pkg || row.kind === 'schedule' || row.kind === 'workflow') {
-		return it.state === 'enabled' ? 'on' : 'off';
+		// A package with a newer version ready (`update`) is still on.
+		return it.state === 'disabled' ? 'off' : 'on';
 	}
 	const here = placementsIn(it, scopeKey).filter((p) => p.present);
 	if (here.length === 0) return 'off';
@@ -282,7 +284,7 @@ export interface ResolvedRoot {
 	why?: string;
 }
 
-export const ROOT_UNKNOWN = 'Scope root unknown, so the target path cannot be checked';
+export const ROOT_UNKNOWN = 'This project’s folder isn’t known, so the place can’t be checked';
 
 /** Resolve a scope root the way the backend does, or refuse. A leading `~` is
  *  expanded with the resolved home; anything with a variable (`$`, `%`), a
@@ -294,22 +296,22 @@ export function resolveRoot(raw: string | null | undefined, home: string | null)
 	if (/[$%]/.test(t)) {
 		return {
 			root: null,
-			why: `Root ${t} uses a variable, so it cannot be resolved here exactly as the backend would`,
+			why: `Its folder, ${t}, uses a variable, so the place can’t be checked here`,
 		};
 	}
 	if (t === '~' || t.startsWith('~/') || t.startsWith('~\\')) {
 		if (!home)
-			return { root: null, why: 'Home directory unknown, so the target path cannot be checked' };
+			return { root: null, why: 'Your home folder isn’t known, so the place can’t be checked' };
 		return { root: home.replace(/[\\/]+$/, '') + t.slice(1) };
 	}
 	if (t.startsWith('~')) {
 		return {
 			root: null,
-			why: `Root ${t} names another user's home, so it cannot be resolved here`,
+			why: `Its folder, ${t}, is in someone else’s home, so the place can’t be checked here`,
 		};
 	}
 	if (!/^(\/|[A-Za-z]:[\\/]|\\\\)/.test(t)) {
-		return { root: null, why: `Root ${t} is not an absolute path, so it cannot be resolved here` };
+		return { root: null, why: `Its folder, ${t}, isn’t a full path, so the place can’t be checked here` };
 	}
 	return { root: t };
 }
@@ -324,7 +326,9 @@ export interface ConfirmRequest {
 	title: string;
 	body: ReactNode;
 	confirmLabel: string;
-	/** Defaults to "Cancel" (D-02's Remove confirm says "Keep it"). */
+	/** `danger` for what deletes or overwrites; anything else is a plain yes. */
+	tone?: 'danger' | 'primary';
+	/** Defaults to "Cancel". */
 	cancelLabel?: string;
 	run: () => Promise<unknown>;
 }
@@ -345,20 +349,27 @@ export function NgwaConfirmDialog({
 			}}
 		>
 			{request && (
-				<DialogContent data-ngwa-confirm showCloseButton={false}>
-					<DialogHeader>
-						<DialogTitle>{request.title}</DialogTitle>
+				<DialogContent
+					data-ngwa-confirm
+					showCloseButton={false}
+					className="gap-0 overflow-hidden border-[var(--edge)] bg-[var(--bg-surface)] p-0"
+				>
+					<DialogHeader className="gap-3 px-5 pb-4 pt-5 text-left">
+						<DialogTitle className="text-xl font-medium leading-tight [font-family:var(--font-display)]">
+							{request.title}
+						</DialogTitle>
 						<DialogDescription asChild>
 							<div className="ngwa-confirm-body">{request.body}</div>
 						</DialogDescription>
 					</DialogHeader>
-					<DialogFooter>
-						<button type="button" className="chip" disabled={busy} onClick={() => onClose(null)}>
+					{/* Cancel comes first, so it has the focus when this opens. */}
+					<DialogFooter className="flex-row justify-end gap-2 border-t border-border-soft px-5 py-3">
+						<PanelButton kind="outline" disabled={busy} onClick={() => onClose(null)}>
 							{request.cancelLabel ?? 'Cancel'}
-						</button>
-						<button
-							type="button"
-							className="chip danger"
+						</PanelButton>
+						<PanelButton
+							kind={request.tone === 'danger' ? 'danger' : 'primary'}
+							data-confirm=""
 							disabled={busy}
 							aria-busy={busy || undefined}
 							onClick={async () => {
@@ -374,7 +385,7 @@ export function NgwaConfirmDialog({
 							}}
 						>
 							{request.confirmLabel}
-						</button>
+						</PanelButton>
 					</DialogFooter>
 				</DialogContent>
 			)}
@@ -392,20 +403,20 @@ export function errText(e: unknown): string {
 	}
 }
 
-/** What removing this placement does, as DEC-30 requires. */
+/** What removing this copy does, before it is done. */
 export function PlacementNature({ p, dir }: { p: NgwaPlacement; dir: boolean }) {
 	if (p.mechanism === 'settings-key') {
 		return (
 			<p data-nature="settings">
-				It is a settings entry inside <code>{p.path}</code>. The entry is removed from that file;
-				the rest of the file is kept.
+				It is one entry in this settings file. The entry is deleted at once and you can’t get it
+				back; the rest of the file is kept.
 			</p>
 		);
 	}
 	if (isLink(p)) {
 		return (
 			<p data-nature="link">
-				It is a <b>symlink</b>
+				This copy is a link
 				{p.link_target ? (
 					<>
 						{' '}
@@ -413,18 +424,14 @@ export function PlacementNature({ p, dir }: { p: NgwaPlacement; dir: boolean }) 
 					</>
 				) : null}
 				. Only the link is removed;{' '}
-				{p.in_store ? 'the store copy survives.' : 'whatever it points at is left untouched.'}
+				{p.in_store ? 'Ikenga’s own copy stays.' : 'what it points at is left alone.'}
 			</p>
 		);
 	}
-	return dir ? (
-		<p data-nature="real-dir">
-			It is a <b>real folder</b>, not a link. The folder <b>and everything in it</b> are{' '}
-			<b>deleted permanently</b>.
-		</p>
-	) : (
-		<p data-nature="real-file">
-			It is a <b>real file</b>, not a link. It is <b>deleted permanently</b>.
+	return (
+		<p data-nature={dir ? 'real-dir' : 'real-file'}>
+			This {dir ? 'folder and everything in it are' : 'file is'} deleted at once. You can’t get{' '}
+			{dir ? 'them' : 'it'} back.
 		</p>
 	);
 }

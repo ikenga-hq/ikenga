@@ -115,14 +115,14 @@ describe('remoteUpdateAct', () => {
 		const r = remoteRecordOf(remote(), 'skill', [vault()], catalog(B), []);
 		const act = remoteUpdateAct(r as NonNullable<typeof r>, null, open, gate);
 		expect(act.label).toBe('Update to 8b77f2d');
-		expect(act.title).toBe('3e1a9c0 → 8b77f2d in the signed catalog');
+		expect(act.title).toBe('3e1a9c0 to 8b77f2d, from the Store’s list');
 		expect(act.disabledReason).toBeUndefined();
 		act.run();
 		expect(open).toHaveBeenCalledWith({ sha: B, hash: null });
 
 		const at = remoteRecordOf(remote(), 'skill', [vault()], catalog(A), []);
 		expect(remoteUpdateAct(at as NonNullable<typeof at>, null, open, gate).disabledReason).toBe(
-			"3e1a9c0 is the signed catalog's pinned version"
+			'3e1a9c0 is the newest version in the Store'
 		);
 	});
 
@@ -130,12 +130,12 @@ describe('remoteUpdateAct', () => {
 		const open = vi.fn();
 		const r = rec();
 		expect(remoteUpdateAct(r, null, open, gate).disabledReason).toBe(
-			'Open the item to check the remote'
+			'Select it to check for a newer version'
 		);
 		expect(
 			remoteUpdateAct(r, toRemoteCheck({ status: 'pending', fetchStatus: 'fetching' }), open, gate)
 				.disabledReason
-		).toBe('Checking the remote…');
+		).toBe('Checking for a newer version…');
 		expect(
 			remoteUpdateAct(
 				r,
@@ -143,24 +143,24 @@ describe('remoteUpdateAct', () => {
 				open,
 				gate
 			).disabledReason
-		).toBe("Couldn't check the remote: ls-remote failed");
+		).toBe('Couldn’t check for a newer version: ls-remote failed');
 		const behind = remoteUpdateAct(r, ok(B, true), open, gate);
 		expect(behind.label).toBe('Update to 8b77f2d');
-		expect(behind.title).toBe('3e1a9c0 → 8b77f2d at the remote');
+		expect(behind.title).toBe('3e1a9c0 to 8b77f2d, where it came from');
 		behind.run();
 		expect(open).toHaveBeenCalledWith({ sha: B });
 		expect(remoteUpdateAct(r, ok(A, false), open, gate).disabledReason).toBe(
-			'3e1a9c0 is the newest at the remote · checked just now'
+			'3e1a9c0 is the newest, checked just now'
 		);
 	});
 
 	it('hook and MCP entries cannot be updated in place', () => {
 		const open = vi.fn();
 		expect(remoteUpdateAct(rec({ kind: 'hook' }), ok(B, true), open, gate).disabledReason).toMatch(
-			/hook is merged into settings.json and can't be updated in place/
+			/A hook is part of your settings file/
 		);
 		expect(remoteUpdateAct(rec({ kind: 'mcp' }), ok(B, true), open, gate).disabledReason).toMatch(
-			/MCP entry/
+			/A tool is part of your settings file/
 		);
 	});
 

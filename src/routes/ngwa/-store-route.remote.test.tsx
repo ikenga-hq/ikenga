@@ -158,16 +158,22 @@ afterEach(() => {
 	vi.clearAllMocks();
 });
 
+const openInstall = () =>
+	waitFor(() => {
+		const b = document.querySelector<HTMLButtonElement>('[data-storesheet] [data-open-install]');
+		if (!b) throw new Error('no Install yet');
+		return b;
+	});
+
 const selectCatalogRow = async () => {
 	mountRoutes([{ route: StoreRoute, path: '/ngwa/store' }], '/ngwa/store');
-	const sel = '.srow[data-id="cat:skill:scrollytelling"]';
+	const sel = 'li[data-id="cat:skill:scrollytelling"]';
 	await waitFor(() => expect(document.querySelector(sel)).not.toBeNull());
-	fireEvent.click(document.querySelector(sel) as Element);
-	await waitFor(() => expect(document.querySelector('[data-install]')).not.toBeNull());
-	return document.querySelector('[data-install]') as HTMLButtonElement;
+	fireEvent.click(document.querySelector(`${sel} [data-row]`) as Element);
+	return openInstall();
 };
 
-describe('/ngwa/store — install gate', () => {
+describe('/ngwa/store: what can be installed', () => {
 	it('leaves a catalog primitive installable in a browser session', async () => {
 		remote.on = true;
 		const install = await selectCatalogRow();
@@ -179,10 +185,10 @@ describe('/ngwa/store — install gate', () => {
 		remote.on = true;
 		mountRoutes([{ route: StoreRoute, path: '/ngwa/store' }], '/ngwa/store');
 		await waitFor(() => expect(document.querySelector('[data-id^="cat:"]')).not.toBeNull());
-		fireEvent.click(screen.getByRole('button', { name: /Add from URL/ }));
-		const input = (await screen.findByLabelText('git URL or npx package')) as HTMLInputElement;
+		fireEvent.click(screen.getAllByRole('button', { name: 'Add from URL' })[0] as HTMLElement);
+		const input = (await screen.findByLabelText(/^Git address or npx name/)) as HTMLInputElement;
 		fireEvent.change(input, { target: { value: '/home/me/skills/pdf' } });
-		const resolve = screen.getByRole('button', { name: 'Resolve' }) as HTMLButtonElement;
+		const resolve = screen.getByRole('button', { name: 'Look it up' }) as HTMLButtonElement;
 		expect(resolve.disabled).toBe(true);
 		expect(resolve.title).toBe('Local installs are desktop-only');
 		fireEvent.change(input, { target: { value: 'https://github.com/o/pdf' } });
@@ -199,53 +205,49 @@ describe('/ngwa/store — install gate', () => {
 		remote.on = false;
 		mountRoutes([{ route: StoreRoute, path: '/ngwa/store' }], '/ngwa/store');
 		await waitFor(() => expect(document.querySelector('[data-id^="cat:"]')).not.toBeNull());
-		fireEvent.click(screen.getByRole('button', { name: /Add from URL/ }));
-		const input = (await screen.findByLabelText('git URL or npx package')) as HTMLInputElement;
+		fireEvent.click(screen.getAllByRole('button', { name: 'Add from URL' })[0] as HTMLElement);
+		const input = (await screen.findByLabelText(/^Git address or npx name/)) as HTMLInputElement;
 		fireEvent.change(input, { target: { value: '/home/me/skills/pdf' } });
-		expect((screen.getByRole('button', { name: 'Resolve' }) as HTMLButtonElement).disabled).toBe(
+		expect((screen.getByRole('button', { name: 'Look it up' }) as HTMLButtonElement).disabled).toBe(
 			false
 		);
 	});
 });
 
-describe('/ngwa/store — registry skill / bundle packages in a browser session', () => {
-	const selectRegistryRow = async (id: string) => {
+describe('/ngwa/store: packages in a browser session', () => {
+	const REASON = 'Packages are installed by the server operator';
+	/** Pick a package and wait for what it asks for to be read. */
+	const selectPackage = async (id: string) => {
 		mountRoutes([{ route: StoreRoute, path: '/ngwa/store' }], '/ngwa/store');
-		const sel = `.srow[data-id="${id}"]`;
+		const sel = `li[data-id="${id}"] [data-row]`;
 		await waitFor(() => expect(document.querySelector(sel)).not.toBeNull());
-		const row = document.querySelector(sel) as HTMLElement;
-		fireEvent.click(row);
-		await waitFor(() => expect(document.querySelector('[data-storesheet] .dhead')).not.toBeNull());
-		return row;
+		fireEvent.click(document.querySelector(sel) as Element);
+		const install = await openInstall();
+		await waitFor(() =>
+			expect(document.querySelector('[data-storesheet]')?.textContent).toContain(
+				'It will be able to'
+			)
+		);
+		return install;
 	};
-	const rowInstall = (row: HTMLElement) =>
-		row.querySelector('.rt button.primary') as HTMLButtonElement;
+	const blocked = () =>
+		document.querySelector('[data-storesheet] [data-install-blocked]')?.textContent;
 
-	it('installs a skill pkg with an npx twin through the Ọba handler, at the catalog pin', async () => {
+	it('a skill that npx also has installs from there, at exactly the version the list names', async () => {
 		remote.on = true;
-		const row = await selectRegistryRow('@ikenga/skill-groundwork');
-		// "also: npx" is the twin; the row's Install is live and says where from.
-		expect(row.querySelector('[data-also]')?.textContent).toContain('npx');
-		expect(rowInstall(row).disabled).toBe(false);
-		expect(row.querySelector('[data-oba-route]')?.textContent).toMatch(/npx · pinned/);
-
-		const install = await waitFor(() => {
-			const b = document.querySelector('[data-storesheet] [data-install]') as HTMLButtonElement;
-			expect(b).not.toBeNull();
-			expect(b.disabled).toBe(false);
-			return b;
-		});
-		expect(document.querySelector('[data-oba-note]')?.textContent).toContain(
-			'Installs the skill into your account (npx source)'
+		const install = await selectPackage('@ikenga/skill-groundwork');
+		expect(install.disabled).toBe(false);
+		expect(document.querySelector('[data-oba-note]')?.textContent).toBe(
+			'From a browser this installs the copy on npx, not the package.'
 		);
-		expect(document.querySelector('[data-oba-foot]')?.textContent).toBe(
-			'Installs the skill into your account (npx source)'
-		);
-		// The package's own signature row is not what is installed.
+		// What vouches for it is about that copy, not the package.
 		expect(document.querySelector('[data-oba-trust]')).not.toBeNull();
 		expect(document.querySelector('[data-pinned-version]')?.textContent).toContain(SHA.slice(0, 7));
 
 		fireEvent.click(install);
+		const sheet = screen.getByRole('dialog');
+		expect(sheet.textContent).toContain('unsigned');
+		fireEvent.click(sheet.querySelector('[data-install]') as Element);
 		await waitFor(() => expect(m.obaInstallWithDeps).toHaveBeenCalledTimes(1));
 		const args = m.obaInstallWithDeps.mock.calls[0];
 		expect(args.slice(0, 4)).toEqual(['skill', 'groundwork', 'npx', 'royalti-io/groundwork']);
@@ -258,61 +260,30 @@ describe('/ngwa/store — registry skill / bundle packages in a browser session'
 		);
 	});
 
-	it('disables an APP in the row (with the reason) and in the sheet', async () => {
+	it.each([
+		['an app', '@ikenga/pkg-tasks'],
+		['a skill with nowhere else to get it', '@ikenga/skill-thunderbird'],
+		['a “skill” that turns out to hold a tool', '@ikenga/skill-mcpish'],
+	])('%s can’t be installed here, and says why', async (_what, id) => {
 		remote.on = true;
-		const row = await selectRegistryRow('@ikenga/pkg-tasks');
-		const rowBtn = rowInstall(row);
-		expect(rowBtn.disabled).toBe(true);
-		expect(rowBtn.title).toBe('Packages are installed by the server operator');
-		await waitFor(() => {
-			const b = document.querySelector('[data-storesheet] [data-install]') as HTMLButtonElement;
-			expect(b.disabled).toBe(true);
-			expect(b.title).toBe('Packages are installed by the server operator');
-		});
-		expect(document.querySelector('[data-storesheet] [data-install-blocked]')?.textContent).toBe(
-			'Packages are installed by the server operator'
-		);
-		expect(m.obaInstallWithDeps).not.toHaveBeenCalled();
-	});
-
-	it('keeps a skill pkg with no Ọba source disabled', async () => {
-		remote.on = true;
-		const row = await selectRegistryRow('@ikenga/skill-thunderbird');
-		expect(row.querySelector('[data-also]')).toBeNull();
-		expect(rowInstall(row).disabled).toBe(true);
-		expect(rowInstall(row).title).toBe('Packages are installed by the server operator');
-		await waitFor(() => {
-			const b = document.querySelector('[data-storesheet] [data-install]') as HTMLButtonElement;
-			expect(b.disabled).toBe(true);
-		});
-	});
-
-	it('blocks a "skill" pkg that ships an MCP server once its manifest is read', async () => {
-		remote.on = true;
-		const row = await selectRegistryRow('@ikenga/skill-mcpish');
-		await waitFor(() => {
-			const b = document.querySelector('[data-storesheet] [data-install]') as HTMLButtonElement;
-			expect(b.disabled).toBe(true);
-			expect(b.title).toBe('Packages are installed by the server operator');
-		});
+		const install = await selectPackage(id);
+		await waitFor(() => expect(blocked()).toBe(REASON));
+		expect(install.disabled).toBe(true);
+		expect(install.title).toBe(REASON);
 		expect(document.querySelector('[data-oba-note]')).toBeNull();
+		fireEvent.click(install);
+		expect(screen.queryByRole('dialog')).toBeNull();
 		expect(m.obaInstallWithDeps).not.toHaveBeenCalled();
-		// The cached manifest now also tells the list row.
-		await waitFor(() => expect(rowInstall(row).disabled).toBe(true));
 	});
 
-	it('leaves registry pkgs as pkgs on the desktop', async () => {
-		remote.on = false;
-		const row = await selectRegistryRow('@ikenga/skill-groundwork');
-		expect(rowInstall(row).disabled).toBe(false);
-		expect(row.querySelector('[data-oba-route]')).toBeNull();
-		expect(document.querySelector('[data-oba-note]')).toBeNull();
-		const app = document.querySelector('.srow[data-id="@ikenga/pkg-tasks"] .rt button.primary');
-		expect((app as HTMLButtonElement).disabled).toBe(false);
-		await waitFor(() => {
-			const b = document.querySelector('[data-storesheet] [data-install]') as HTMLButtonElement;
-			expect(b.disabled).toBe(false);
-		});
-		expect(m.obaInstallWithDeps).not.toHaveBeenCalled();
-	});
+	it.each(['@ikenga/skill-groundwork', '@ikenga/pkg-tasks'])(
+		'on the desktop %s installs as the package it is',
+		async (id) => {
+			remote.on = false;
+			const install = await selectPackage(id);
+			expect(install.disabled).toBe(false);
+			expect(document.querySelector('[data-oba-note]')).toBeNull();
+			expect(m.obaInstallWithDeps).not.toHaveBeenCalled();
+		}
+	);
 });

@@ -81,6 +81,7 @@ import {
 	type ConfirmRequest,
 	type NgwaScopeActions,
 	type ScopeColumn,
+	type ScopeConflict,
 } from '@/shell/ngwa/ngwa-scope-model';
 import {
 	BUILTIN_REMOVE_REASON,
@@ -152,7 +153,7 @@ export function useNgwaScopeColumns(): { scopes: ScopeColumn[]; homeDir: string 
 
 	const scopes = useMemo<ScopeColumn[]>(() => {
 		const cols: ScopeColumn[] = [
-			{ key: 'personal', label: 'Personal', sub: '~/.claude', active: false },
+			{ key: 'personal', label: 'Every project', sub: '~/.claude', active: false },
 		];
 		const live = projects
 			.filter((p) => p.archived_at === null && p.root_path)
@@ -285,7 +286,7 @@ export function remoteUpdateAct(
 	if (record.kind === 'hook' || record.kind === 'mcp') {
 		return {
 			label: 'Update',
-			disabledReason: `A ${record.kind === 'mcp' ? 'MCP entry' : 'hook'} is merged into settings.json and can't be updated in place — remove it and install it again`,
+			disabledReason: `A ${record.kind === 'mcp' ? 'tool' : 'hook'} is part of your settings file and can’t be updated there. Remove it and install it again`,
 			run: () => {},
 		};
 	}
@@ -295,13 +296,13 @@ export function remoteUpdateAct(
 		if (!record.catalogBehind) {
 			return {
 				label: 'Update',
-				disabledReason: `${cur} is the signed catalog's pinned version`,
+				disabledReason: `${cur} is the newest version in the Store`,
 				run: () => {},
 			};
 		}
 		return {
 			label: `Update to ${to}`,
-			title: `${cur} → ${to} in the signed catalog`,
+			title: `${cur} to ${to}, from the Store’s list`,
 			disabledReason: gate(undefined),
 			run: () => open({ sha: pin.sha ?? null, hash: pin.hash ?? null }),
 		};
@@ -309,24 +310,24 @@ export function remoteUpdateAct(
 	if (!check || check.status === 'idle') {
 		return {
 			label: 'Update',
-			disabledReason: 'Open the item to check the remote',
+			disabledReason: 'Select it to check for a newer version',
 			run: () => {},
 		};
 	}
 	if (check.status === 'loading') {
-		return { label: 'Update', disabledReason: 'Checking the remote…', run: () => {} };
+		return { label: 'Update', disabledReason: 'Checking for a newer version…', run: () => {} };
 	}
 	if (check.status === 'error') {
 		return {
 			label: 'Update',
-			disabledReason: `Couldn't check the remote: ${check.error ?? 'unknown error'}`,
+			disabledReason: `Couldn’t check for a newer version: ${check.error ?? 'no reason given'}`,
 			run: () => {},
 		};
 	}
 	if (!check.behind || !check.latest) {
 		return {
 			label: 'Update',
-			disabledReason: `${shortSha(check.current ?? record.sha)} is the newest at the remote · checked ${checkedAgo(check.checkedAtMs)}`,
+			disabledReason: `${shortSha(check.current ?? record.sha)} is the newest, checked ${checkedAgo(check.checkedAtMs)}`,
 			run: () => {},
 		};
 	}
@@ -334,7 +335,7 @@ export function remoteUpdateAct(
 	const to = shortSha(latest);
 	return {
 		label: `Update to ${to}`,
-		title: `${shortSha(check.current ?? record.sha)} → ${to} at the remote`,
+		title: `${shortSha(check.current ?? record.sha)} to ${to}, where it came from`,
 		disabledReason: gate(undefined),
 		run: () => open({ sha: latest }),
 	};
@@ -460,7 +461,16 @@ export interface NgwaActionStatus {
 	text: string;
 }
 
+/** What can happen to two copies of one thing. */
+export interface CopyChoices {
+	/** The project's copy replaces the personal one. */
+	useProject: NgwaAct;
+	/** The project's copy goes; it then uses the personal one. */
+	usePersonal: NgwaAct;
+}
+
 export interface UseNgwaItemActions {
+	copyChoices: (c: ScopeConflict) => CopyChoices;
 	actionsFor: (item: NgwaItem) => NgwaItemActionSet;
 	/** The confirm dialog — render once wherever the actions are used. */
 	dialog: ReactNode;
@@ -568,7 +578,7 @@ export function useNgwaItemActions({
 					requestApproval(e.approvals);
 					setStatus({ tone: 'ok', text: e.message });
 				} else {
-					setStatus({ tone: 'err', text: `${label} failed: ${honestRpcError(e)}` });
+					setStatus({ tone: 'err', text: `Not done: ${label}. ${honestRpcError(e)}` });
 				}
 			} finally {
 				setPending(false);
@@ -587,11 +597,11 @@ export function useNgwaItemActions({
 			const sk = row?.storeKind ?? null;
 			const fixed =
 				item.kind === 'schedule'
-					? `Schedules follow their pkg${item.owner_pkg_id ? ` ${item.owner_pkg_id}` : ''}; enable or disable the pkg instead`
+					? `It comes with ${item.owner_pkg_id ?? 'a package'}. Turn that on or off instead`
 					: item.kind === 'workflow'
-						? 'Workflows have no producer yet (Phase 4)'
+						? 'A workflow is part of what it came with'
 						: undefined;
-			const noWriter = !pkg && (!row || !sk) ? 'This kind has no scope writer' : undefined;
+			const noWriter = !pkg && (!row || !sk) ? 'This kind can’t be turned on or off by project' : undefined;
 			/** A writer is blocked while the last change settles (Scopes rule). */
 			const gate = (why: string | undefined) => why ?? (busy ? BUSY_REASON : undefined);
 			const open = (req: ConfirmRequest) => () => setConfirm(req);
@@ -607,16 +617,16 @@ export function useNgwaItemActions({
 			if (pkg) {
 				const on = item.state !== 'disabled';
 				toggle = {
-					label: on ? 'Disable' : 'Enable',
+					label: on ? 'Turn off' : 'Turn on',
 					disabledReason: gate(undefined),
 					run: () =>
-						void exec(`${on ? 'Disabled' : 'Enabled'} ${label}`, () =>
+						void exec(`Turned ${on ? 'off' : 'on'} ${label}`, () =>
 							scopeActions.pkgSetEnabled(item.id, !on)
 						),
 				};
 			} else if (fixed || noWriter || !row || !sk) {
 				toggle = {
-					label: item.state === 'disabled' ? 'Enable' : 'Disable',
+					label: item.state === 'disabled' ? 'Turn on' : 'Turn off',
 					disabledReason: fixed ?? noWriter,
 					run: () => {},
 				};
@@ -626,18 +636,18 @@ export function useNgwaItemActions({
 				const scope = key === 'personal' ? 'workspace' : (key as `project:${string}`);
 				toggle = on
 					? {
-							label: 'Disable',
+							label: 'Turn off',
 							disabledReason: gate(ops.disableBlock(row, key)),
 							run: () =>
-								void exec(`Disabled ${label} in ${where}`, () =>
+								void exec(`Turned off ${label} in ${where}`, () =>
 									scopeActions.disable(sk, row.name, scope)
 								),
 						}
 					: {
-							label: 'Enable',
+							label: 'Turn on',
 							disabledReason: gate(ops.enableBlock(row, key)),
 							run: () =>
-								void exec(`Enabled ${label} in ${where}`, () =>
+								void exec(`Turned on ${label} in ${where}`, () =>
 									scopeActions.enable(sk, row.name, scope)
 								),
 						};
@@ -679,21 +689,21 @@ export function useNgwaItemActions({
 			const moveToProject =
 				item.scope.kind !== 'personal'
 					? {
-							label: 'Move to project',
-							disabledReason: 'Already in a project scope',
+							label: 'Move to this project',
+							disabledReason: 'It is already only in a project',
 							run: () => {},
 						}
 					: !projectKey || !scopes.some((s) => s.key === projectKey)
 						? {
-								label: 'Move to project',
-								disabledReason: pickBlock ?? 'No active project to move into',
+								label: 'Move to this project',
+								disabledReason: pickBlock ?? 'No project is open to move it into',
 								run: () => {},
 							}
-						: asAct('Move to project', moveTo(projectKey));
+						: asAct('Move to this project', moveTo(projectKey));
 			const moveToPersonal =
 				item.scope.kind === 'personal'
-					? { label: 'Move to personal', disabledReason: 'Already personal', run: () => {} }
-					: asAct('Move to personal', moveTo('personal'));
+					? { label: 'Move to Every project', disabledReason: 'It already works in every project', run: () => {} }
+					: asAct('Move to Every project', moveTo('personal'));
 
 			// ── R57: a vault-managed git / npx item ──
 			const record = pkg
@@ -737,8 +747,8 @@ export function useNgwaItemActions({
 					: {
 							label: 'Update',
 							disabledReason: entry
-								? `${item.version ?? entry.version} is the newest published version`
-								: 'Not published in the registry, so there is nothing to update to',
+								? `${item.version ?? entry.version} is the newest version`
+								: 'It isn’t in the Store, so there is nothing to update to',
 							run: () => {},
 						};
 
@@ -756,7 +766,7 @@ export function useNgwaItemActions({
 								),
 						}
 					: { label: 'Open folder', disabledReason: DESKTOP_ONLY_REASON, run: () => {} }
-				: { label: 'Open folder', disabledReason: 'No install path on disk', run: () => {} };
+				: { label: 'Open folder', disabledReason: 'It has no folder on this computer', run: () => {} };
 			const chiPath = item.install_path ?? item.placements[0]?.path ?? item.id;
 			const chi: NgwaAct = { label: 'Hand to Chi', run: () => handToChi(`Look at ${chiPath}`) };
 
@@ -765,30 +775,14 @@ export function useNgwaItemActions({
 				const deps = item.required_by.map((d) => d.name);
 				return {
 					...base,
-					title: `Remove ${label}`,
-					confirmLabel: 'Remove anyway',
-					cancelLabel: 'Keep it',
 					body: (
 						<>
 							{deps.length > 0 ? (
-								<>
-									<p data-remove-deps>
-										<b>{deps.join(', ')}</b> requires this — remove anyway? Removing <b>{label}</b>{' '}
-										leaves the closure above it incomplete until you reinstall.
-									</p>
-									<div className="subhead">Dependents</div>
-									{deps.map((d) => (
-										<div className="drow" key={d}>
-											<span className="k2 mono">{d}</span>
-											<span className="val warn">requires {label}</span>
-										</div>
-									))}
-								</>
-							) : (
-								<p data-remove-deps="none">
-									Nothing lists <b>{label}</b> in <code>requires[]</code>, so no closure breaks.
+								<p data-remove-deps>
+									<b>{deps.join(', ')}</b> {deps.length === 1 ? 'needs' : 'need'} this. Without it,{' '}
+									{deps.length === 1 ? 'it' : 'they'} may stop working until you put it back.
 								</p>
-							)}
+							) : null}
 							{base.body}
 						</>
 					),
@@ -837,13 +831,13 @@ export function useNgwaItemActions({
 			const openManifest: NgwaAct = !pkg
 				? {
 						label: 'Open manifest.json',
-						disabledReason: `A ${item.kind} has no manifest.json`,
+						disabledReason: `This kind has no manifest.json`,
 						run: () => {},
 					}
 				: !item.install_path
 					? {
 							label: 'Open manifest.json',
-							disabledReason: 'No install path on disk',
+							disabledReason: 'It has no folder on this computer',
 							run: () => {},
 						}
 					: {
@@ -858,27 +852,27 @@ export function useNgwaItemActions({
 						};
 			const revealInstallPath: NgwaAct = item.install_path
 				? {
-						label: 'Reveal install path',
+						label: 'Show its folder',
 						run: () => usePaneStore.getState().revealPath(item.install_path as string),
 					}
 				: {
-						label: 'Reveal install path',
-						disabledReason: 'No install path on disk',
+						label: 'Show its folder',
+						disabledReason: 'It has no folder on this computer',
 						run: () => {},
 					};
 
 			const resetSettings = resetAct(item, label);
 			const iyke = iykeItemCommand(item);
 			const copyIyke: NgwaAct = {
-				label: 'Copy as iyke',
+				label: 'Copy its command',
 				run: () =>
 					void writeClipboardText(iyke)
-						.then(() => setStatus({ tone: 'ok', text: `Copied  ${iyke}` }))
+						.then(() => setStatus({ tone: 'ok', text: `Copied ${iyke}` }))
 						.catch((e) => setStatus({ tone: 'err', text: `Copy failed: ${errText(e)}` })),
 			};
 			const briefChi: NgwaAct | null =
 				item.kind === 'skill' || item.kind === 'command'
-					? { label: 'Brief a Chi', run: () => handToChi(`/${item.name} `) }
+					? { label: 'Hand to Chi', run: () => handToChi(`/${item.name} `) }
 					: null;
 
 			return {
@@ -902,11 +896,11 @@ export function useNgwaItemActions({
 			};
 
 			function resetAct(it: NgwaItem, lbl: string): NgwaAct {
-				const name = 'Reset settings to defaults';
+				const name = 'Reset its settings';
 				if (!isPkgItem(it)) {
 					return {
 						label: name,
-						disabledReason: `A ${it.kind} declares intent and has no settings`,
+						disabledReason: 'This kind has no settings',
 						run: () => {},
 					};
 				}
@@ -918,12 +912,12 @@ export function useNgwaItemActions({
 					};
 				}
 				if (settings.isLoading) {
-					return { label: name, disabledReason: 'Reading the settings schema', run: () => {} };
+					return { label: name, disabledReason: 'Reading its settings', run: () => {} };
 				}
 				if (settings.error) {
 					return {
 						label: name,
-						disabledReason: `Settings unreadable: ${errText(settings.error)}`,
+						disabledReason: `Its settings couldn’t be read: ${errText(settings.error)}`,
 						run: () => {},
 					};
 				}
@@ -931,7 +925,7 @@ export function useNgwaItemActions({
 				if (schema.length === 0) {
 					return {
 						label: name,
-						disabledReason: 'This package declares no settings in manifest.json',
+						disabledReason: 'It has no settings',
 						run: () => {},
 					};
 				}
@@ -942,7 +936,7 @@ export function useNgwaItemActions({
 				if (resettable.length === 0) {
 					return {
 						label: name,
-						disabledReason: 'No setting declares a default in manifest.json',
+						disabledReason: 'None of its settings has a default to go back to',
 						run: () => {},
 					};
 				}
@@ -952,17 +946,17 @@ export function useNgwaItemActions({
 					run: open({
 						title: `Reset ${lbl}’s settings?`,
 						confirmLabel: 'Reset',
+						tone: 'danger',
 						body: (
 							<>
 								<p>
-									Every field goes back to the default in <b>manifest.json</b>. Vault keys are not
-									touched — this form never held their values.
+									Every setting goes back to the one it came with. You can’t undo this. Saved keys
+									are not touched.
 								</p>
 								{kept.length > 0 && (
 									<p data-reset-kept>
-										{kept.join(', ')} declare{kept.length === 1 ? 's' : ''} no default and{' '}
-										{kept.length === 1 ? 'is' : 'are'} left as{' '}
-										{kept.length === 1 ? 'it is' : 'they are'}.
+										{kept.join(', ')} {kept.length === 1 ? 'has' : 'have'} no default and{' '}
+										{kept.length === 1 ? 'stays as it is' : 'stay as they are'}.
 									</p>
 								)}
 							</>
@@ -999,6 +993,43 @@ export function useNgwaItemActions({
 		]
 	);
 
+	const copyChoices = useCallback(
+		(c: ScopeConflict): CopyChoices => {
+			const replace = ops.updatePersonalRequest(c);
+			const blocked = busy ? BUSY_REASON : undefined;
+			const project = c.project;
+			const target = project ? ops.claudeTarget(c.row, scopeKeyOf(project.scope)) : null;
+			const target2 = ops.claudeTarget(c.row, 'personal');
+			return {
+				useProject: {
+					label: 'Replace my copy…',
+					disabledReason: replace
+						? blocked
+						: !project
+							? 'The other copy isn’t in a project Ikenga knows'
+							: typeof target2 === 'string'
+								? target2
+								: 'The project’s copy can’t be found',
+					run: () => replace && setConfirm(replace),
+				},
+				usePersonal: {
+					label: 'Remove the project’s copy…',
+					disabledReason: !project
+						? 'The other copy isn’t in a project Ikenga knows'
+						: typeof target === 'string'
+							? target
+							: blocked,
+					run: () => {
+						const sk = c.row.storeKind;
+						if (!project || !sk || !target || typeof target === 'string') return;
+						setConfirm(ops.removeRequest(c.row, sk, scopeKeyOf(project.scope), target));
+					},
+				},
+			};
+		},
+		[ops, busy]
+	);
+
 	const vaultChanged = useCallback(() => {
 		void qc.invalidateQueries({ queryKey: ngwaSnapshotQueryKey });
 		void qc.invalidateQueries({ queryKey: queryKeys.claudeStore.all });
@@ -1019,9 +1050,12 @@ export function useNgwaItemActions({
 				onClose={(result) => {
 					const title = confirm?.title ?? '';
 					setConfirm(null);
-					if (result?.ok) setStatus({ tone: 'ok', text: `${title}: done` });
+					if (result?.ok) setStatus({ tone: 'ok', text: `Done: ${title.replace(/\?$/, '')}` });
 					else if (result && !result.ok)
-						setStatus({ tone: 'err', text: `${title} failed: ${result.error}` });
+						setStatus({
+							tone: 'err',
+							text: `Not done: ${title.replace(/\?$/, '')}. ${result.error}`,
+						});
 				}}
 			/>
 			<RemoteUpdateDialog
@@ -1053,5 +1087,5 @@ export function useNgwaItemActions({
 		</>
 	);
 
-	return { actionsFor, dialog, status };
+	return { actionsFor, copyChoices, dialog, status };
 }

@@ -26,6 +26,9 @@ function focusedRoute(): string | null {
 	return view.path;
 }
 
+/** First run fills the window and is never a pane (`__root.tsx`). */
+const isFirstRun = (path: string) => /^\/onboarding(\/|\?|$)/.test(path);
+
 // The workspace router's current path *including* its query string. Pane paths
 // are stored as `pathname?search` (Ngwa threads `?surface=&scope=&kind=&sys=`,
 // Pkgs threads `?filter=`), so the sync must mirror search too — comparing or
@@ -81,6 +84,7 @@ export function useRouterPaneSync(): void {
 		// the pane scope.
 		const unsubA = router.subscribe('onResolved', () => {
 			const browser = web ? sanitizeRoutePath(browserPath(router)) : browserPath(router);
+			if (isFirstRun(browser)) return;
 			const paneRoute = focusedRoute();
 			if (paneRoute === null) return; // focused pane shows non-route
 			if (paneRoute === browser) return;
@@ -124,6 +128,15 @@ export function useRouterPaneSync(): void {
 			lastSyncedPath = target;
 			void router.navigate(replace ? { to: target, replace: true } : { to: target });
 		});
+
+		// A pane left on first run (opened there, or restored) would send the
+		// window back to it below; once set up that address leads straight out
+		// again, and the two would go round forever. Give it this page instead.
+		const held = focusedRoute();
+		if (held !== null && isFirstRun(held)) {
+			const here = browserPath(router);
+			usePaneStore.getState().navigateFocused(isFirstRun(here) ? '/' : here);
+		}
 
 		// Cold-start overlay: align workspace router with focused pane (if
 		// it's a route view). Tauri starts at '/' on launch, so this only

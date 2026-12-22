@@ -10,6 +10,7 @@
 import { useId, useState } from 'react';
 import type { InstallRun } from '@/lib/ngwa/install-progress';
 import { copyText } from '@/lib/clipboard';
+import { PanelButton } from '@/shell/notifications/needs-you-row';
 
 function runLine(run: InstallRun): string {
 	const parts = [run.cancelRequested ? 'Cancelling' : run.label];
@@ -59,15 +60,14 @@ export function InstallProgressRow({
 					</div>
 				</div>
 				{onCancel && run.cancellable && (
-					<button
-						type="button"
-						className="btn ghost"
-						data-install-cancel
+					<PanelButton
+						kind="quiet"
+						data-install-cancel=""
 						disabled={run.cancelRequested}
 						onClick={onCancel}
 					>
 						{run.cancelRequested ? 'Cancelling…' : 'Cancel'}
-					</button>
+					</PanelButton>
 				)}
 			</div>
 		);
@@ -79,7 +79,7 @@ export function InstallProgressRow({
 		return (
 			<div className="iprog failed" data-install-failed={err.kind}>
 				<div className="iprog-main">
-					<span className={`note ${cancelled ? '' : 'bad'}`} role={cancelled ? 'status' : 'alert'} data-action-error>
+					<span className={cancelled ? 'text-muted-foreground' : 'text-[var(--danger-text)]'} role={cancelled ? 'status' : 'alert'} data-action-error>
 						{err.message}
 					</span>
 					{!compact && !cancelled && err.details && (
@@ -117,9 +117,9 @@ export function InstallProgressRow({
 					)}
 				</div>
 				{onRetry && err.retryable && (
-					<button type="button" className="btn" data-install-retry onClick={onRetry}>
-						Retry
-					</button>
+					<PanelButton kind="outline" data-install-retry="" onClick={onRetry}>
+						Try again
+					</PanelButton>
 				)}
 			</div>
 		);

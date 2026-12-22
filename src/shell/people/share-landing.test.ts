@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+	markLayoutLeft,
 	markLayoutRestored,
 	resetLayoutRestoredForTests,
 	whenLayoutRestored,
@@ -63,6 +64,12 @@ describe('whenLayoutRestored', () => {
 		markLayoutRestored();
 		await expect(p).resolves.toBe(true);
 		await expect(whenLayoutRestored(1)).resolves.toBe(true);
+	});
+
+	it('waits again once the workspace has left the screen', async () => {
+		markLayoutRestored();
+		markLayoutLeft();
+		await expect(whenLayoutRestored(5)).resolves.toBe(false);
 	});
 
 	it('gives up after the bound', async () => {

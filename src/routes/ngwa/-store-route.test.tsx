@@ -79,19 +79,19 @@ afterEach(() => {
 	vi.clearAllMocks();
 });
 
-describe('/ngwa/store — R57', () => {
+describe('/ngwa/store', () => {
 	it('lists the catalog and sweeps catalog auto-updates once, with the pins', async () => {
 		mountRoutes([{ route: StoreRoute, path: '/ngwa/store' }], '/ngwa/store');
 		await waitFor(() =>
-			expect(document.querySelector('.srow[data-id="cat:skill:scrollytelling"]')).not.toBeNull()
+			expect(document.querySelector('li[data-id="cat:skill:scrollytelling"]')).not.toBeNull()
 		);
-		expect(document.querySelector('.srow[data-id="cat:hook:subagent-model-floor"]')).not.toBeNull();
-		expect(screen.getByText(/index \+ catalog signed/)).toBeDefined();
+		expect(document.querySelector('li[data-id="cat:hook:subagent-model-floor"]')).not.toBeNull();
+		expect(document.querySelector('[data-catalog-unavailable]')).toBeNull();
 		await waitFor(() => expect(m.obaAutoUpdateAll).toHaveBeenCalledTimes(1));
 		expect(m.obaAutoUpdateAll).toHaveBeenCalledWith([
 			{ kind: 'skill', name: 'scrollytelling', sha: SHA, hash: HASH },
 		]);
-		expect(screen.getByRole('button', { name: /Add from URL/ })).toBeDefined();
+		expect(screen.getByRole('button', { name: 'Add from URL' })).toBeDefined();
 	});
 
 	it('a catalog that failed to verify is unavailable, and no sweep runs', async () => {
@@ -106,7 +106,7 @@ describe('/ngwa/store — R57', () => {
 		await waitFor(() =>
 			expect(document.querySelector('[data-catalog-unavailable]')).not.toBeNull()
 		);
-		expect(document.querySelector('[data-catalog-row]')).toBeNull();
+		expect(document.querySelector('[data-id^="cat:"]')).toBeNull();
 		expect(m.obaAutoUpdateAll).not.toHaveBeenCalled();
 	});
 
