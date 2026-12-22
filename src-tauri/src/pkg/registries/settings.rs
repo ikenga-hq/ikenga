@@ -27,8 +27,7 @@ use crate::pkg::registry::Registry;
 
 pub struct SettingsRegistry {
     db: Arc<PaDb>,
-    /// `pkg_id` → declared field list (not values). Cleared on uninstall;
-    /// FK cascade on `pkg_installed` drops the value rows.
+    /// `pkg_id` → declared field list (not values).
     schemas: RwLock<HashMap<String, Vec<SettingsField>>>,
 }
 
@@ -69,20 +68,9 @@ impl Registry for SettingsRegistry {
         if let Ok(mut map) = self.schemas.write() {
             map.remove(pkg_id);
         }
-        // Explicit DELETE — SQLite FKs are OFF in this DB so the cascade on
-        // `pkg_installed` won't actually fire. Clearing values here also gives
-        // a clean reinstall (defaults re-seed from scratch).
-        let db = self.db.clone();
-        let id = pkg_id.to_string();
-        let _ = tauri::async_runtime::block_on(async move {
-            let pool = db.ensure_pool().await.map_err(|e| anyhow!(e))?;
-            sqlx::query("DELETE FROM pkg_settings WHERE pkg_id = ?")
-                .bind(&id)
-                .execute(&pool)
-                .await
-                .map_err(|e| anyhow!("delete pkg_settings: {e}"))?;
-            Ok::<_, anyhow::Error>(())
-        });
+        // The values stay. This also runs for an update, for turning the package
+        // off and for leaving its project; an uninstall deletes them
+        // (`kernel::purge_record`).
         Ok(())
     }
 
