@@ -1063,7 +1063,6 @@ pub fn run() {
 
             Ok(())
         })
-        // The command list lives in `commands/registry.rs` (WP-19 final slice A).
         // A page that goes away can't close the conversations it follows.
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
@@ -1079,6 +1078,7 @@ pub fn run() {
                 }
             }
         })
+        // The command list lives in `commands/registry.rs` (WP-19 final slice A).
         .invoke_handler(commands::registry::handler())
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

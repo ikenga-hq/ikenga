@@ -101,19 +101,20 @@ Migration `0075` extends `chi_cache`:
 
 ### 4.4 What is built
 
-Step 2 is in `server::shared::session_host`, `server/chat_ws.rs` and `server/rpc_sessions.rs`, for `ikenga-server` with Claude. It is off unless the personal setting `workspace.conversations` is on; no screen uses it until step 3.
+The host is `server::shared::session_host`, with Claude. What is said over a socket is its `socket.rs`, the same for both builds: `ikenga-server` carries it in `server/chat_ws.rs` and `server/rpc_sessions.rs`, the desktop app in `commands/sessions.rs`. It is off unless the personal setting `workspace.conversations` is on; no screen uses it until step 3.
 
-`bun run scripts/server/verify-sessions.ts` runs the real server and the real `claude` against the scripted model: a reply, an approval, a denial, a question, an interrupt, a model change, a turn that finishes with nobody attached, a killed server and a clean stop.
+`bun run scripts/server/verify-sessions.ts` runs the real server and the real `claude` against the scripted model: a reply, an approval, a denial, a question, an interrupt, a model change, a turn that finishes with nobody attached, a killed server and a clean stop. `scripts/server/verify-sessions-desktop.ts` does the same for the desktop app in a virtual display, on Linux: its channel, approvals, attachments, a reloaded page, quitting and a crash.
 
 Differences from this document, all deliberate:
 
+- **On the desktop**, the person at the computer may do everything, but not choose a looser mode while approvals are set to be answered on another device. Approvals go to paired phones through the relay the desktop's other asks use, for as long as the conversation waits; questions stay in the conversation. If the desktop's daemon restarts, the phone loses the ones open at that moment and the desktop keeps them.
 - **Asks are recorded by the host itself** (`session_host/asks.rs`), not through `record_ask_for_thread`. A session has an owner and a folder, so it needs no per-socket attribution.
 - **At the process limit** an idle session is parked to make room, so for a moment there can be one process more than the limit.
 - **Antigravity can't be reached through `/ws/chat`** until its driver exists (step 5). `chi_run` still runs it.
 
 Not built yet:
 
-- The desktop app: its command and event, and moving `claude/session.rs` onto the host. Until then there are two Claude implementations.
+- Moving the desktop's `claude/session.rs` onto the host. Until then there are two Claude implementations.
 - The same verbs in `iyke` and the MCP server.
 - Trimming a log at 20 MB or 30 days, and rebuilding one from Claude's transcript (`history`). A missing log says so in the conversation, and Claude still has the history.
 - Images, and `session_open_terminal` / `session_take_back`.
