@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde::Serialize;
@@ -101,15 +102,31 @@ impl Procs {
 
     fn read_now() -> Self {
         use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
+        // Exited, and only waiting to be noticed.
+        let over = |s| matches!(s, ProcessStatus::Zombie | ProcessStatus::Dead);
         let mut system = System::new();
         let what = ProcessRefreshKind::nothing()
             .with_cmd(UpdateKind::Always)
             .without_tasks();
         system.refresh_processes_specifics(ProcessesToUpdate::All, true, what);
-        let all = system.processes().iter().filter(|(_, p)| {
-            // Exited, and only waiting to be noticed.
-            !matches!(p.status(), ProcessStatus::Zombie | ProcessStatus::Dead)
-        });
+        // One that is just replacing its program has no command line for an
+        // instant, and would be taken for something else. The kernel's own
+        // never have one; they are in session 0.
+        for _ in 0..10 {
+            let unnamed = system.processes().iter().filter(|(_, p)| {
+                p.cmd().is_empty()
+                    && !over(p.status())
+                    && p.session_id().is_some_and(|s| s.as_u32() != 0)
+            });
+            let unnamed: Vec<_> = unnamed.map(|(pid, _)| *pid).collect();
+            if unnamed.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            system.refresh_processes_specifics(ProcessesToUpdate::Some(&unnamed), true, what);
+        }
+        let all = system.processes().iter();
+        let all = all.filter(|(_, p)| !over(p.status()));
         Self(
             all.map(|(pid, p)| {
                 let cmd = p.cmd().iter().map(|a| a.to_string_lossy().into_owned());
@@ -240,5 +257,27 @@ mod tests {
             assert_eq!(claude_registry(home.path(), "one"), [41]);
         }
         assert!(claude_registry(home.path(), "three").is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_that_is_replacing_its_program_is_still_seen() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let claude = dir.path().join("claude");
+        // It does nothing else, so many looks fall in between.
+        std::fs::write(&claude, "#!/bin/sh\nexec \"$0\" \"$@\"\n").unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let id = format!("ses-{}", uuid::Uuid::new_v4().simple());
+        let mut child = tokio::process::Command::new(&claude)
+            .args(["--resume", &id])
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        for look in 0..300 {
+            let procs = Procs::read().await;
+            assert_eq!(procs.resuming("claude", &id).len(), 1, "look {look}");
+        }
+        child.kill().await.unwrap();
+        assert!(Procs::read().await.resuming("claude", &id).is_empty());
     }
 }
