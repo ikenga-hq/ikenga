@@ -2203,7 +2203,8 @@ pub async fn get_chi_list(
     Query(q): Query<ChiListQuery>,
 ) -> Result<Json<Vec<crate::commands::chi::ChiCacheRow>>, (StatusCode, String)> {
     let db = app.state::<std::sync::Arc<PaDb>>();
-    chi_list(db, q.engine_id, q.limit)
+    let cache = app.state::<ChiCache>();
+    chi_list(db, cache, q.engine_id, q.limit)
         .await
         .map(Json)
         .map_err(|e| (StatusCode::BAD_REQUEST, e))

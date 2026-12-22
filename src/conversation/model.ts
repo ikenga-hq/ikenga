@@ -93,6 +93,7 @@ type Rec =
 interface TurnRecord {
 	id: string;
 	prompt: Turn['prompt'];
+	promptSeq: number | null;
 	startedAt: number;
 	end: Turn['end'];
 	endedAt: number | null;
@@ -303,15 +304,36 @@ export class ConversationModel {
 	/** The time of the event being applied. */
 	private now = 0;
 
-	/** `cwd`: the session's folder, for its requests. */
+	/** `cwd`: the session's folder, for its requests. `past`: these events
+	 *  stop before the newest, so nothing in them is still going on. */
 	constructor(
 		private engine: string,
-		private cwd: string | null = null
+		private cwd: string | null = null,
+		private readonly past = false
 	) {}
 
 	/** The first event held, or `null` with none. */
 	get firstSeq(): number | null {
 		return this.events[0]?.seq ?? null;
+	}
+
+	get lastSeq(): number | null {
+		return this.events.at(-1)?.seq ?? null;
+	}
+
+	/** The events held, oldest first. */
+	held(): readonly SessionEventMessage[] {
+		return this.events;
+	}
+
+	/** The key of the row that shows the message event `seq` is part of. */
+	rowAt(seq: number): string | null {
+		const turn = this.recs.findLast((t) => t.first <= seq);
+		if (!turn) return null;
+		if (turn.promptSeq === seq) return `p:${turn.id}`;
+		const rec = turn.recs.findLast((r) => r.r === 'text' && r.seq <= seq);
+		if (rec) return this.drawRec(rec as Exclude<Rec, StepRecord>, false).key;
+		return turn.promptSeq === null ? null : `p:${turn.id}`;
 	}
 
 	/** Whether the prompt with this `client_id` is among the turns. */
@@ -390,6 +412,7 @@ export class ConversationModel {
 		const turn: TurnRecord = {
 			id,
 			prompt: null,
+			promptSeq: null,
 			startedAt: time,
 			end: ended ? { reason: 'end_turn', error: null, durationMs: null } : null,
 			endedAt: ended ? time : null,
@@ -550,6 +573,7 @@ export class ConversationModel {
 		}
 		const clientId = str(m.event.client_id);
 		if (clientId) this.prompts.add(clientId);
+		turn.promptSeq = m.seq;
 		turn.prompt = {
 			text: texts.join('\n'),
 			attachments,
@@ -886,7 +910,7 @@ export class ConversationModel {
 		return {
 			id: t.id,
 			prompt: t.prompt,
-			items: this.drawItems(t.recs, t.end === null),
+			items: this.drawItems(t.recs, t.end === null && !this.past),
 			startedAt: t.startedAt,
 			end: t.end && { ...t.end },
 		};

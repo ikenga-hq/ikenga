@@ -549,6 +549,7 @@ pub(super) async fn chi_list(state: &AppState, args: &Value) -> RpcResponse {
             limit,
             projects_root.as_deref(),
             super::shared::projects::FsReach::Confined,
+            chi_cache_dir(state).ok().as_deref(),
         )
         .await
     }

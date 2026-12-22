@@ -1,6 +1,6 @@
 # Conversation view: spec
 
-**Status:** accepted; steps 1 to 3 of §11 are built, still to be tried on a real phone, and §4.4 lists what is left out · **Date:** 2026-12-22 · **Decision record:** [`adr-conversation-view.md`](adr-conversation-view.md)
+**Status:** accepted; steps 1 to 4, 6 and 7 of §11 are built, and Codex of step 5, still to be tried on a real phone, and §4.4 lists what is left out · **Date:** 2026-12-22 · **Decision record:** [`adr-conversation-view.md`](adr-conversation-view.md)
 
 Read and continue any agent session, from the desktop or a phone, whichever engine runs it.
 
@@ -110,6 +110,8 @@ The view (§9) is `src/conversation/`: one renderer for the desktop pane and the
 The terminal hand-off (§8) is `session_host/terminal.rs` and `session.rs`, `src/conversation/terminal.tsx` and `src/shell/conversations/`.
 
 Files (§6.6) are in `session_host/files.rs`, `server/session_files.rs` and `src/conversation/session-files.ts`.
+
+Search (§6.7) is `session_host/search.rs`, which decides what is read and for whom, and `session_host/find.rs`, which decides what matches. In the app it is `src/shell/conversations/search.ts`, shown by ⌘K (`src/shell/search/`) and the phone's Chats. Going to a message is `goTo` in `src/conversation/session-store.ts`.
 
 Differences from this document, all deliberate:
 
@@ -327,7 +329,7 @@ An unknown event shows as a collapsed "unsupported event" row. It is never dropp
 
 ### 6.5 Commands
 
-`session_create`, `session_models`, `session_get`, `session_list`, `session_rename`, `session_archive`, `session_delete` (§6.6), `session_events` (older pages), `session_open_terminal`, `session_take_back`, `session_continue` (§8).
+`session_create`, `session_models`, `session_get`, `session_list`, `session_rename`, `session_archive`, `session_delete` (§6.6), `session_events` (older pages), `session_search` (§6.7), `session_open_terminal`, `session_take_back`, `session_continue` (§8).
 
 Each one needs the registry entry, permission grant, access requirement, typed wrapper and parity check described in `CLAUDE.md`. Following "CLI, MCP and GUI are equals", `iyke` and the MCP server get the same verbs.
 
@@ -355,6 +357,24 @@ Both paths are resolved first, so a link that leads out of the folder is not a f
 **Reading:** `GET /api/sessions/<id>/attachments/<attachment-id>[?inline=1]` for attachments, needing `sessions`, with the download route's rules for types and headers. A person in a share may read an attachment of a session they can see. Project files use the existing file routes. Previews show the file as it is now.
 
 **Deleting:** `session_delete` removes the log, the row, the attachments and the session's notifications, after stopping an idle process. It needs `dispatch`, is refused in a share, and answers `busy` while a turn runs. The engine's own transcript stays, because Ikenga doesn't manage it. The view asks first.
+
+### 6.7 Search
+
+`session_search { query, next? }` answers `{ titles, found, next }`. It needs `sessions`, and works whatever `workspace.conversations` says, as reading does. While conversations are off, the app doesn't ask and shows nothing.
+
+**What is searched:** conversation titles, what the person wrote and what the engine answered. Commands and their output, tool input, reasoning, a subagent's own words, questions and their answers, and file names are left out: they are long, and can hold secrets nobody meant to find. Archived conversations are included and marked. Claude sessions that only ran in a terminal are found by name, from `chi_list`, never by content. What was said while a conversation was open in a terminal (§8), or before it was continued from one, isn't in Ikenga's log, so it isn't found either.
+
+**What matches:** every word, anywhere in one message or title, whatever its case. Accents count only when they were typed: "cafe" finds "café", "café" doesn't find "cafe". A message is put together from its streamed pieces first, so a match can span several events. One Latin letter on its own only looks at titles.
+
+**There is no index.** The logs are read each time. Measured with 500 conversations of 961 MB in all, 20 of them near 20 MB, on 4 cores with an optimised build: 0.6 to 1.2 s for everything on the two threads used there, 1.3 to 2.3 s on one, and 2.3 s on one with nothing in the disk cache. The longest log takes about 0.1 s, and memory stays under 5 MB. A log that isn't copied can't outlive its conversation, get out of date, or be readable by anyone else.
+
+**One call works for about 150 ms**, on at most half the cores, and finishes the logs it has begun. `next` goes on from there; null is the end. The app asks for the rest until it has 50 conversations, and a newer query simply stops asking for the older one. Conversations are read newest activity first; one that something happens in meanwhile is read at the end, so none is missed. At most two calls read at once for each account.
+
+**`titles`** are all in the first answer. **`found`** has each conversation with its newest three matching messages: `seq` (where the match starts), `time`, `from` (`person` or `engine`) and `line`, the matching line in pieces with the words marked.
+
+**Who finds what:** exactly what they could open. A share finds only conversations inside its project; the others are left out before anything is read, so neither the answer, the time it takes nor `next` tells that they exist. Each account's server has only its own logs. Nothing is answered while the account is locked. A deleted conversation is gone at once. Claude's own transcript of it stays on disk (§6.6), so its id and the time are kept in `chi-cache/deleted-claude-sessions`, readable by the owner only, and `chi_list` leaves it out. That goes for one that began in a terminal too. If the person goes on with that Claude session afterwards, it is listed again by name: hiding something in use would look like lost work. Going on means a record in the transcript dated more than 5 seconds after the deletion; the file being touched doesn't count. The conversation itself, and what was said in it, don't come back.
+
+**Opening a result** shows the conversation at that message, with the words marked. When it is older than what is loaded, only the 200 events around it are fetched. More come as the person scrolls either way, and that part joins the newest messages when it reaches them. Until then "Jump to latest" goes back, sending a message does too, and a request in that part can't be answered, because its answer may lie further on.
 
 ## 7. Approvals and questions
 
@@ -442,7 +462,7 @@ One renderer, used by the desktop pane and the phone, in `src/conversation/`. It
 
 ### 9.3 Desktop
 
-A new pane view, `{ kind: 'conversation', sessionId }`, so it splits, pops out and restores like a terminal. It opens from a seat, the seat board, the Explorer's Sessions section, the command palette and a run in Automations. New sessions can start as a conversation or a terminal; the last choice is remembered.
+A new pane view, `{ kind: 'conversation', sessionId }`, so it splits, pops out and restores like a terminal. It opens from a seat, the seat board, the Explorer's Sessions section, the command palette (by name, or at a message: §6.7) and a run in Automations. New sessions can start as a conversation or a terminal; the last choice is remembered.
 
 ### 9.4 Phone
 
@@ -468,7 +488,7 @@ A new pane view, `{ kind: 'conversation', sessionId }`, so it splits, pops out a
 ```
 
 - **Needs you:** approvals, questions, failed runs, outbox items. Empty is the good state and says so.
-- **Chats:** every session across projects, newest activity first, with search and "New".
+- **Chats:** every session across projects, newest activity first, with search (§6.7) and "New".
 - **Projects:** for each, running sessions, recent artifacts, recent runs.
 - A notification opens the exact session and card.
 - A paired phone renders `RemoteClient` directly, without the router (`src/boot/primary.tsx`), and any other path is rewritten to `/remote`. The open session therefore lives in the query, `/remote?session=<id>`, and boot must preserve it.
@@ -507,7 +527,7 @@ WCAG 2.2 AA, as `PRODUCT.md` requires. Announce finished paragraphs, new asks an
 | **4. OpenCode** (built 2026-12-22, §5.2) | HTTP driver | Same tests as Claude, driven by its recordings |
 | **5. Codex, turn-based engines** (Codex built 2026-12-22, §5.3) | App-server driver; Pi and Antigravity with reduced controls | As above |
 | **6. Terminal hand-off** (built 2026-12-22, §8) | §8, for Claude, OpenCode and Codex | No test can make both sides controllers |
-| **7. Search** | Search across sessions | |
+| **7. Search** (built 2026-12-22, §6.7) | Search across sessions, by name and by what was said | A message far back is found from ⌘K and from the phone, opens where it was said, and nobody finds what they couldn't open |
 
 Steps 2 and 3 ship behind a setting until step 3 is done.
 
@@ -523,6 +543,7 @@ Steps 2 and 3 ship behind a setting until step 3 is done.
 - The idle timeout never fires during a turn or an open ask.
 - A 10,000-event session opens on a phone without freezing.
 - Recorded Claude partial messages never produce doubled text.
+- A search in a share, or in another account, answers about a conversation it may not see exactly as about one that doesn't exist.
 
 ## 12. Decisions
 

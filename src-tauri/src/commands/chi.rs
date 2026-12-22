@@ -600,6 +600,7 @@ pub async fn chi_status(
 #[tauri::command]
 pub async fn chi_list(
     db: State<'_, Arc<PaDb>>,
+    cache: State<'_, ChiCache>,
     #[allow(non_snake_case)] engineId: Option<String>,
     limit: Option<i64>,
 ) -> Result<Vec<ChiCacheRow>, String> {
@@ -611,6 +612,7 @@ pub async fn chi_list(
         limit,
         crate::claude::projects_root().as_deref(),
         crate::server::shared::projects::FsReach::Follow,
+        Some(&cache.cache_dir()),
     )
     .await
 }

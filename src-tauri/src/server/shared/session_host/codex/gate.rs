@@ -210,7 +210,10 @@ mod tests {
                 .spawn()
                 .unwrap();
             let mut stdin = child.stdin.take().unwrap();
-            stdin.write_all(input.as_bytes()).unwrap();
+            if let Err(e) = stdin.write_all(input.as_bytes()) {
+                // Without its folder it refuses before it reads anything.
+                assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+            }
             child
         }
 

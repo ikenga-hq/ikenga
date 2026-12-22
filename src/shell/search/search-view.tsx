@@ -11,6 +11,7 @@ import { cn } from '@/components/ui/utils';
 import { useFocusTrap } from '@/lib/a11y/focus';
 import { eventMatchesCombo, formatKeyLabel, isMacPlatform } from '@/lib/keymap/platform';
 import type { PaletteActionsOptions } from '@/shell/palette-actions';
+import { useConversationsEnabled } from '@/shell/conversations/store';
 import { type GroupId, marked, readSearchText } from './match';
 import { startSession } from './open';
 import { type Group, type Hit, type Results, useHasFolder, useResults } from './results';
@@ -18,6 +19,7 @@ import { type Group, type Hit, type Results, useHasFolder, useResults } from './
 const NAMES: Readonly<Record<GroupId, readonly [one: string, many: string]>> = {
 	sessions: ['session', 'sessions'],
 	conversations: ['conversation', 'conversations'],
+	messages: ['message', 'messages'],
 	files: ['file', 'files'],
 	artifacts: ['artifact', 'artifacts'],
 	actions: ['action', 'actions'],
@@ -26,12 +28,14 @@ const NAMES: Readonly<Record<GroupId, readonly [one: string, many: string]>> = {
 const LOOKING: Partial<Record<GroupId, string>> = {
 	sessions: 'Reading sessions…',
 	conversations: 'Reading conversations…',
+	messages: 'Searching messages…',
 	files: 'Searching files…',
 	artifacts: 'Reading artifacts…',
 };
 const ORDER: readonly GroupId[] = [
 	'sessions',
 	'conversations',
+	'messages',
 	'files',
 	'artifacts',
 	'actions',
@@ -94,6 +98,20 @@ function Marked({ text, query, phrase }: { text: string; query: string; phrase?:
 	);
 }
 
+/** The line of a message, marked where the server found the words. */
+function Pieces({ pieces }: { pieces: NonNullable<Hit['pieces']> }) {
+	return pieces.map((p, i) =>
+		p.hit ? (
+			// biome-ignore lint/suspicious/noArrayIndexKey: pieces of one string, in order
+			<strong key={i} className="font-semibold text-[var(--achievement-text)]">
+				{p.text}
+			</strong>
+		) : (
+			p.text
+		)
+	);
+}
+
 function Row({ hit, query, mac }: { hit: Hit; query: string; mac: boolean }) {
 	const selected = useCommandState((s) => s.value === hit.id);
 	return (
@@ -107,7 +125,11 @@ function Row({ hit, query, mac }: { hit: Hit; query: string; mac: boolean }) {
 		>
 			<span className="flex w-4 shrink-0 justify-center">{hit.mark}</span>
 			<span className="max-w-[70%] shrink-0 truncate">
-				<Marked text={hit.label} query={query} phrase={hit.phrase} />
+				{hit.pieces ? (
+					<Pieces pieces={hit.pieces} />
+				) : (
+					<Marked text={hit.label} query={query} phrase={hit.phrase} />
+				)}
 			</span>
 			<span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{hit.detail}</span>
 			{hit.shortcut && (
@@ -164,6 +186,7 @@ function Body({ options }: { options: PaletteActionsOptions }) {
 	const results = useResults(search, options);
 	const { pending, troubles } = results;
 	const hasFolder = useHasFolder();
+	const conversationsOn = useConversationsEnabled();
 	const selected = useCommandState((s) => s.value);
 	const mac = isMacPlatform();
 	const inputRef = useRef<HTMLInputElement | null>(null);
@@ -243,13 +266,15 @@ function Body({ options }: { options: PaletteActionsOptions }) {
 					/>
 				</Command.Input>
 				<span className="shrink-0 text-[13px] text-muted-foreground" data-search-status="">
-					{pending[0] ? LOOKING[pending[0]] : 'This project'}
+					{pending[0] ? LOOKING[pending[0]] : text && conversationsOn && (!only || only === 'sessions')
+							? 'This project, every conversation'
+							: 'This project'}
 				</span>
 			</div>
 			<p id={hintId} className="sr-only">
 				Enter opens. {mac ? 'Command' : 'Control'} Enter opens in a new pane beside this one. Shift
 				Enter starts a session with what you typed. Start with a greater-than sign for actions only,
-				an at sign for sessions, or a slash for files.
+				an at sign for sessions and conversations, or a slash for files.
 			</p>
 			<div role="status" className="sr-only" data-testid="search-count">
 				{spoken}

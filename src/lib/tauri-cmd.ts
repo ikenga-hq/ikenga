@@ -5606,6 +5606,29 @@ export async function sessionRename(sessionId: string, title: string): Promise<v
 	await invoke('session_rename', { sessionId, title });
 }
 
+/** A message that was looked for. */
+export interface FoundMessage {
+	/** The event it is in: where to open the conversation. */
+	seq: number;
+	time: number;
+	from: 'person' | 'engine';
+	/** The line that matches, in pieces; `hit` ones are the words. */
+	line: { text: string; hit?: boolean }[];
+}
+
+/** A conversation with such messages: the newest few, newest first. */
+export type FoundSession = SessionRow & { matches: FoundMessage[]; more: boolean };
+
+/** Search names and what was said, archived conversations included. One call
+ *  answers with a moment's work: go on with `next` until it is null. `titles`
+ *  are all in the first answer. */
+export async function sessionSearch(
+	query: string,
+	next?: string | null
+): Promise<{ titles: SessionRow[]; found: FoundSession[]; next: string | null }> {
+	return invoke('session_search', { query, ...(next ? { next } : {}) });
+}
+
 /** Hide one from the lists, or bring it back. */
 export async function sessionArchive(sessionId: string, archived = true): Promise<void> {
 	await invoke('session_archive', { sessionId, archived });

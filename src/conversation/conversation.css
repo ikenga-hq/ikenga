@@ -295,6 +295,32 @@
 	min-width: 0;
 	padding-bottom: 14px;
 }
+/* What someone went to from search: its message until the focus leaves it, and
+   the words in it. */
+.tl .tl-row[data-found],
+.tl .tl-prompt[data-found] {
+	position: relative;
+	outline: none;
+}
+.tl-row[data-found]::before,
+.tl-prompt[data-found]::before {
+	content: "";
+	position: absolute;
+	inset: -6px -6px 5px;
+	border: 2px solid var(--achievement-mark);
+	border-radius: var(--radius-md);
+	pointer-events: none;
+}
+.tl-prompt[data-found]::before {
+	inset: -5px;
+}
+::highlight(tl-found) {
+	background-color: var(--achievement-wash);
+	color: var(--fg);
+	text-decoration: underline;
+	text-decoration-color: var(--achievement-mark);
+	text-decoration-thickness: 2px;
+}
 .tl-row[data-kind="end"] {
 	padding-bottom: 28px;
 }
