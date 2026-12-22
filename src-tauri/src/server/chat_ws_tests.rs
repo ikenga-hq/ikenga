@@ -27,7 +27,6 @@ use crate::server::shared::session_host::tests::{said, stub_claude};
 use crate::server::ServerConfig;
 
 const TOKEN: &str = "chat-ws-test-token";
-const PROJECT: &str = "chat-shared-proj";
 const PIN: &str = "1234";
 const FULL: &str = "files,sessions,dispatch,approve,settings";
 const VIEW: &str = "files,sessions";
@@ -37,6 +36,10 @@ type Ws =
 
 struct Daemon {
     _tmp: tempfile::TempDir,
+    /// The shared project's id. One of its own for each: `access::share`
+    /// keeps a project's folder by id for the whole process, which is one
+    /// account's server, except here.
+    shared: String,
     project: PathBuf,
     other: PathBuf,
     router: Router,
@@ -65,7 +68,7 @@ const REVIEWER: Who = Who {
 };
 
 impl Who {
-    fn headers(self) -> Vec<(&'static str, String)> {
+    fn headers(self, shared: &str) -> Vec<(&'static str, String)> {
         let id = || PrincipalId::new_v7().to_string();
         let mut h = vec![
             ("authorization", format!("Bearer {TOKEN}")),
@@ -75,7 +78,7 @@ impl Who {
         ];
         if let Some(role) = self.share {
             h.extend([
-                ("x-ikenga-share-project", PROJECT.to_string()),
+                ("x-ikenga-share-project", shared.to_string()),
                 ("x-ikenga-share-principal", id()),
                 ("x-ikenga-share-device", "-".to_string()),
                 ("x-ikenga-share-role", role.to_string()),
@@ -96,13 +99,14 @@ async fn daemon() -> Daemon {
     let roots_file = root.join("roots.json");
     let roots = json!({ "roots": [work.to_string_lossy()] });
     std::fs::write(&roots_file, roots.to_string()).unwrap();
+    let shared = format!("shared-{}", uuid::Uuid::new_v4().simple());
     let db = Arc::new(crate::db::PaDb::new(data.join("ikenga.db")));
     let pool = db.ensure_pool().await.unwrap();
     sqlx::query(
         "INSERT INTO projects (id, display_name, root_path, position, is_default, created_at) \
          VALUES (?, 'Shared', ?, 1, 0, 0)",
     )
-    .bind(PROJECT)
+    .bind(&shared)
     .bind(project.to_string_lossy().into_owned())
     .execute(&pool)
     .await
@@ -144,6 +148,7 @@ async fn daemon() -> Daemon {
     });
     Daemon {
         _tmp: tmp,
+        shared,
         project,
         other,
         router,
@@ -157,7 +162,7 @@ impl Daemon {
             .method("POST")
             .uri("/api/rpc")
             .header("content-type", "application/json");
-        for (k, v) in who.headers() {
+        for (k, v) in who.headers(&self.shared) {
             req = req.header(k, v);
         }
         let body = Body::from(json!({ "cmd": cmd, "args": args }).to_string());
@@ -181,7 +186,7 @@ impl Daemon {
         body: impl Into<Body>,
     ) -> (u16, axum::http::HeaderMap, Vec<u8>) {
         let mut req = Request::builder().method(method).uri(uri);
-        for (k, v) in who.headers() {
+        for (k, v) in who.headers(&self.shared) {
             req = req.header(k, v);
         }
         let req = req.body(body.into()).unwrap();
@@ -226,7 +231,7 @@ impl Daemon {
         let mut req = format!("ws://{}/ws/chat/{id}", self.addr)
             .into_client_request()
             .unwrap();
-        for (k, v) in who.headers() {
+        for (k, v) in who.headers(&self.shared) {
             req.headers_mut().insert(k, v.parse().unwrap());
         }
         let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
@@ -608,6 +613,107 @@ async fn a_share_reads_its_project_and_learns_nothing_else() {
     }
     assert_eq!(answers[0], answers[1]);
     assert_eq!(answers[0].0.last().unwrap()["code"], super::CLOSE_NOT_FOUND);
+}
+
+impl Daemon {
+    /// Every answer of a whole search.
+    async fn search(&self, who: Who, query: &str) -> Vec<Value> {
+        let mut out = vec![
+            self.ok(who, "session_search", json!({ "query": query }))
+                .await,
+        ];
+        while let Some(next) = out.last().unwrap()["next"].as_str().map(str::to_string) {
+            let args = json!({ "query": query, "next": next });
+            out.push(self.ok(who, "session_search", args).await);
+        }
+        out
+    }
+
+    /// A conversation in `cwd` that is called, and was told, `text`.
+    async fn talk(&self, cwd: &std::path::Path, text: &str) -> String {
+        let id = self.session(cwd).await;
+        let mut phone = self.attach(PHONE, &id, None).await;
+        phone.prompt("a", text).await;
+        phone.until("idle", state_is("idle")).await;
+        id
+    }
+}
+
+fn found(answers: &[Value]) -> Vec<&str> {
+    let rows = answers.iter().flat_map(|a| {
+        let of = |k: &str| a[k].as_array().unwrap().iter();
+        of("titles").chain(of("found")).collect::<Vec<_>>()
+    });
+    rows.map(|r| r["id"].as_str().unwrap()).collect()
+}
+
+/// docs/chat/spec.md §6.7: a share finds what is inside its project, and an
+/// answer about something outside it is the answer about nothing at all.
+#[tokio::test]
+async fn a_share_finds_only_what_is_in_its_project() {
+    let d = daemon().await;
+    d.enable().await;
+    let nothing = d.search(REVIEWER, "platypus").await;
+    let inside = d.talk(&d.project, "walrus inside").await;
+    let outside = d.talk(&d.other, "walrus platypus outside").await;
+
+    let mut owner = found(&d.search(PHONE, "walrus").await)
+        .into_iter()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    owner.sort();
+    let mut both = vec![inside.clone(), inside.clone(), outside.clone(), outside];
+    both.sort();
+    assert_eq!(owner, both, "by name and by message");
+
+    let theirs = d.search(REVIEWER, "walrus").await;
+    assert_eq!(found(&theirs), [&inside, &inside]);
+    assert!(!json!(theirs).to_string().contains("outside"), "{theirs:?}");
+    // The same as before there was one.
+    assert_eq!(d.search(REVIEWER, "platypus").await, nothing);
+    // A place in the owner's search leads nowhere else.
+    let args = json!({ "query": "platypus", "next": "2999|-|0" });
+    assert_eq!(
+        d.ok(REVIEWER, "session_search", args).await["found"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn nobody_finds_what_is_in_another_account() {
+    // Each account has a server of its own, with its own data.
+    let (ned, ada) = (daemon().await, daemon().await);
+    ned.enable().await;
+    ada.enable().await;
+    let nothing = ada.search(PHONE, "walrus").await;
+    ned.talk(&ned.project, "walrus").await;
+    assert_eq!(found(&ned.search(PHONE, "walrus").await).len(), 2);
+    assert_eq!(ada.search(PHONE, "walrus").await, nothing);
+    assert_eq!(ada.search(REVIEWER, "walrus").await, nothing);
+}
+
+/// As reading is: a view-only device may, whatever the setting says, but not
+/// while the account is locked.
+#[tokio::test]
+async fn searching_needs_what_reading_needs() {
+    let d = daemon().await;
+    d.enable().await;
+    let id = d.talk(&d.project, "walrus").await;
+    let off = json!({ "scope": "personal", "field": "workspace.conversations", "value": false });
+    d.ok(PHONE, "settings_write_field", off).await;
+    assert_eq!(found(&d.search(VIEWER, "walrus").await), [&id, &id]);
+    let nobody = Who {
+        caps: "files",
+        share: None,
+    };
+    let args = json!({ "query": "walrus" });
+    let refused = d.rpc(nobody, "session_search", args.clone()).await;
+    assert_ne!(refused["ok"], true, "{refused}");
+    d.ok(PHONE, "app_lock_set_secret", json!({ "next": PIN }))
+        .await;
+    d.ok(PHONE, "app_lock_lock", json!({})).await;
+    let locked = d.rpc(PHONE, "session_search", args).await;
+    assert_ne!(locked["ok"], true, "{locked}");
 }
 
 /// docs/chat/spec.md §8: every device sees where control is; a share sees

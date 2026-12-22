@@ -13,6 +13,7 @@ import { Inbox, Settings, X } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { cn } from '@/components/ui/utils';
+import { errorText } from '@/lib/work-lists/words';
 import { useFocusTrap } from '@/lib/a11y/focus';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { routeOutcomeLabel, routePin } from '@/lib/artifact/route-pin';
@@ -163,10 +164,10 @@ export function StudioGrid({ path, paneId }: GridPaneProps) {
 	// no-op. Auto-clears so it doesn't read as persistent state.
 	const [routeNote, setRouteNoteRaw] = useState<string | null>(null);
 	const routeNoteTimer = useRef<number | null>(null);
-	const setRouteNote = useCallback((note: string) => {
+	const setRouteNote = useCallback((note: string, forMs = 2600) => {
 		setRouteNoteRaw(note);
 		if (routeNoteTimer.current !== null) window.clearTimeout(routeNoteTimer.current);
-		routeNoteTimer.current = window.setTimeout(() => setRouteNoteRaw(null), 2600);
+		routeNoteTimer.current = window.setTimeout(() => setRouteNoteRaw(null), forMs);
 	}, []);
 	useEffect(
 		() => () => {
@@ -329,7 +330,7 @@ export function StudioGrid({ path, paneId }: GridPaneProps) {
 				qc.invalidateQueries({ queryKey: ['artifact-grid', path, 'pins'] });
 			} catch (e) {
 				console.error('[artifact-grid] route failed', e);
-				setRouteNote('route failed');
+				setRouteNote(`Not sent: ${errorText(e)}`, 12_000);
 			}
 		},
 		[path, qc, effectiveSink, setRouteNote]
@@ -375,7 +376,7 @@ export function StudioGrid({ path, paneId }: GridPaneProps) {
 				qc.invalidateQueries({ queryKey: ['artifact-grid', path, 'pins'] });
 			} catch (e) {
 				console.error('[artifact-grid] route failed', e);
-				setRouteNote('route failed');
+				setRouteNote(`Not sent: ${errorText(e)}`, 12_000);
 			}
 		},
 		[path, qc, effectiveSink, setRouteNote]

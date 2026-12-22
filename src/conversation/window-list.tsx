@@ -40,13 +40,15 @@ const BEYOND = 900;
 /** With fewer rows than this, all of them stay, so the browser's own search
  *  and text selection reach everything. */
 const KEEP_ALL = 80;
-/** Ask for older rows this far from the top. */
+/** Ask for more rows this far from the top, or from an end that isn't one. */
 const NEAR_TOP = 1200;
 
 /** Where someone was reading: a row, and how far into it the screen started.
  *  `null` is the end. */
 export interface ReadingPlace {
 	at: { key: string; into: number } | null;
+	/** The last `aim` that was reached, so a list built anew doesn't go back. */
+	aimed?: number;
 }
 
 interface Props<R extends Row> {
@@ -61,6 +63,12 @@ interface Props<R extends Row> {
 	/** Start where this says, and keep it up to date: the workspace builds a
 	 *  pane anew when the panes around it change. */
 	place?: ReadingPlace;
+	/** Go to this row, once for each `n`; `onAim` gets it when it is there. */
+	aim?: { key: string; n: number } | null;
+	onAim?: (el: HTMLElement) => void;
+	/** There is more after the last row: its end is not a place to stay at.
+	 *  Called when the reader comes near it. */
+	onNearEnd?: () => void;
 }
 
 export function WindowList<R extends Row>({
@@ -71,6 +79,9 @@ export function WindowList<R extends Row>({
 	onNearTop,
 	onPlace,
 	place,
+	aim,
+	onAim,
+	onNearEnd,
 }: Props<R>) {
 	const [, redraw] = useReducer((n: number) => n + 1, 0);
 	const heights = useRef(new Map<string, number>());
@@ -95,8 +106,18 @@ export function WindowList<R extends Row>({
 		then?: (el: HTMLElement) => void;
 	} | null>(back);
 	const focused = useRef(false);
-	const latest = useRef({ rows, onNearTop, onPlace, place });
-	latest.current = { rows, onNearTop, onPlace, place };
+	const latest = useRef({ rows, onNearTop, onPlace, place, onAim, onNearEnd });
+	latest.current = { rows, onNearTop, onPlace, place, onAim, onNearEnd };
+	const aimed = useRef(place?.aimed ?? 0);
+	if (aim && aim.n > aimed.current) {
+		// Before the rows are chosen, so the first ones drawn are around it.
+		aimed.current = aim.n;
+		if (place) place.aimed = aim.n;
+		follow.current = false;
+		const then = (el: HTMLElement) => latest.current.onAim?.(el);
+		target.current = { key: aim.key, then };
+	}
+	if (onNearEnd) follow.current = false;
 
 	// ── which rows to draw ───────────────────────────────────────────────
 	const offsets = new Float64Array(rows.length + 1);
@@ -189,7 +210,9 @@ export function WindowList<R extends Row>({
 		}
 		lastTop.current = box.scrollTop;
 		// Everything fits, or what was open above the end closed again.
-		if (box.scrollHeight - box.clientHeight - box.scrollTop <= 2) follow.current = true;
+		const left = box.scrollHeight - box.clientHeight - box.scrollTop;
+		const { onNearEnd } = latest.current;
+		if (left <= 2 && !onNearEnd) follow.current = true;
 		note();
 		if (focused.current && document.activeElement === document.body) {
 			// The row that had the focus left the page: keep the keyboard here.
@@ -197,6 +220,7 @@ export function WindowList<R extends Row>({
 		}
 		if (changed) check();
 		if (box.scrollTop < NEAR_TOP) latest.current.onNearTop?.();
+		if (left < NEAR_TOP) onNearEnd?.();
 		latest.current.onPlace?.(follow.current);
 	}, []);
 
@@ -291,13 +315,16 @@ export function WindowList<R extends Row>({
 			// When the box above the composer changes size, the browser can move
 			// the text up before `settle` hears of it. Nobody scrolled then.
 			const resized = box.clientHeight !== view.current;
-			if (left <= 2) follow.current = true;
+			const { onNearEnd } = latest.current;
+			if (onNearEnd) follow.current = false;
+			else if (left <= 2) follow.current = true;
 			else if (up && !resized) follow.current = false;
 			else if (left < 40 && top > lastTop.current) follow.current = true;
 			lastTop.current = top;
 			note();
 			check();
 			if (top < NEAR_TOP) latest.current.onNearTop?.();
+			if (left < NEAR_TOP) onNearEnd?.();
 			if (was !== follow.current || !follow.current) latest.current.onPlace?.(follow.current);
 		};
 		const onFocus = () => {

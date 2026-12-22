@@ -249,7 +249,7 @@ test('looking at a session opens it and never changes where instructions go', as
 	await page.keyboard.press('Control+2');
 	await row(page, 'lead').click();
 	await expect(panel(page).getByRole('heading', { name: '@lead' })).toBeVisible();
-	await expect(page.getByRole('main').getByRole('tab', { selected: true })).toContainText('claude');
+	await expect(page.getByRole('main').getByRole('tab', { selected: true })).toContainText('@lead');
 	await expect(page.getByRole('button', { name: /^Dispatch target: New session/ })).toBeVisible();
 	await panel(page).getByRole('button', { name: 'Send to @lead instead' }).click();
 	await row(page, 'docs').click();
@@ -265,7 +265,9 @@ test('a session asking in its terminal gets no text until it is answered', async
 	await expect(box(page)).toHaveAttribute('placeholder', 'Answer its request first');
 	await box(page).fill('carry on');
 	await box(page).press('Enter');
-	await expect(panel(page).getByRole('alert')).toHaveText('Answer its request first');
+	await expect(panel(page).getByRole('alert')).toHaveText(
+		'Not sent: Answer its request first'
+	);
 	await expect(box(page)).toHaveValue('carry on');
 	expect((await invokedCommands(page)).map((c) => c.cmd)).not.toContain('seats_resolve');
 	await expect(panel(page).getByRole('button', { name: 'Send', exact: true })).toBeDisabled();

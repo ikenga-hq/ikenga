@@ -3152,7 +3152,7 @@ dependencies = [
 
 [[package]]
 name = "ikenga-desktop"
-version = "0.32.3"
+version = "0.33.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -3178,6 +3178,7 @@ dependencies = [
  "keyring",
  "libc",
  "log",
+ "memchr",
  "mime_guess",
  "minisign-verify",
  "notify",
@@ -3231,6 +3232,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "trash",
+ "unicode-normalization",
  "ureq 2.12.1",
  "url",
  "uuid",
@@ -3244,7 +3246,7 @@ dependencies = [
 
 [[package]]
 name = "ikenga-server"
-version = "0.32.3"
+version = "0.33.0"
 dependencies = [
  "anyhow",
  "clap",

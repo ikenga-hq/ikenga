@@ -6,6 +6,7 @@
 // on screen (`home/instruction-box.tsx`): one draft, one target, one box.
 
 import { Asterisk, SendHorizontal } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { cn } from '@/components/ui/utils';
 import { focusMarkerProps } from '@/lib/keymap/context-keys';
@@ -14,6 +15,8 @@ import { findEntry, labelFor } from '@/lib/keymap/registry';
 import { terminalOf, useNeedsYou } from '@/lib/queries/needs-you';
 import { useSeats } from '@/lib/queries/seats';
 import { type CompanionTarget, useShellStore } from '@/lib/shell/shell-store';
+import { ptyForeground } from '@/lib/tauri-cmd';
+import { agentCliOf, CANT_TELL, cantTell as isUnreadable } from '@/terminal/agent-cli';
 import { useTerminalStore } from '@/terminal/session-store';
 import { useCompanionStore } from './companion-store';
 import { currentDispatchContext, resolveTarget, targetEngineId } from './resolve-target';
@@ -104,6 +107,30 @@ export function useAskingTerminal(
 	return promptUp && !asks.some((r) => kindOf(r) === 'permission.decide') ? id : null;
 }
 
+/** Without an answer from the terminal, it isn't known. */
+const notSent = (error: string) => (error.includes('confirm it') ? error : `Not sent: ${error}`);
+
+/** Whether the message would go to an agent whose requests Ikenga can't see. */
+function useCantTell(target: CompanionTarget, roster: Pick<SeatRoster, 'seats'>): boolean {
+	const seat = target.kind === 'seat' ? roster.seats.find((s) => s.id === target.seat_id) : null;
+	const id =
+		target.kind === 'session'
+			? target.session_id
+			: seat?.session?.kind === 'terminal'
+				? seat.session.terminal_id
+				: null;
+	const tab = useTerminalStore((s) => s.tabs.find((t) => t.id === id));
+	const running = tab?.status === 'running' ? tab.ptyId : null;
+	const { data } = useQuery({
+		queryKey: ['terminal', 'front', running],
+		queryFn: () => ptyForeground(running as string),
+		enabled: running !== null,
+		refetchInterval: 5_000,
+		retry: false,
+	});
+	return running !== null && isUnreadable(data ? agentCliOf(data) : tab?.spec.wrap?.engine);
+}
+
 export const ANSWER_FIRST = 'Answer its request first';
 
 /** Home's words: what comes next, or — with nothing going on — the whole question. */
@@ -138,9 +165,12 @@ export function DispatchBar({
 	const inputRef = useRef<HTMLInputElement | null>(null);
 	const rootRef = useRef<HTMLDivElement | null>(null);
 	const [busy, setBusy] = useState(false);
+	/** From the first moment; `busy` shows only once it takes a while. */
+	const sending = useRef(false);
 	const [error, setError] = useState<string | null>(null);
 
 	const asking = useAskingTerminal(target, roster);
+	const cantTell = useCantTell(target, roster);
 	const sel = useCompanionStore((s) => s.railSelection);
 	// Looking at one session while writing to another is allowed, and said.
 	const other = sel && !sameTarget(targetFor(sel), target) ? sel : null;
@@ -166,7 +196,7 @@ export function DispatchBar({
 
 	async function dispatch(mode: 'target' | 'new' | 'persistent') {
 		const text = draft.trim();
-		if (!text || busy) return;
+		if (!text || sending.current) return;
 		const engineId = targetEngineId(target);
 		const effective: CompanionTarget =
 			mode === 'target'
@@ -184,17 +214,20 @@ export function DispatchBar({
 			return;
 		}
 		setError(null);
+		sending.current = true;
 		const timer = setTimeout(() => setBusy(true), LOADING_DELAY_MS);
 		try {
 			// Fire-and-forget by contract: awaited only to know the host took it.
 			await r.send(text, currentDispatchContext());
 			const key = targetKey(effective);
 			recall.set(key, [...(recall.get(key) ?? []), text].slice(-20));
-			setDraft('');
+			// What was typed meanwhile stays.
+			if (useCompanionStore.getState().draft.trim() === text) setDraft('');
 		} catch (e) {
 			setError(e instanceof Error ? e.message : String(e));
 		} finally {
 			clearTimeout(timer);
+			sending.current = false;
 			setBusy(false);
 		}
 	}
@@ -312,12 +345,14 @@ export function DispatchBar({
 				</div>
 				{error ? (
 					<p role="alert" className="pt-1.5 text-xs text-[var(--danger-text)]">
-						Not sent: {error}
+						{notSent(error)}
 					</p>
 				) : asking ? (
 					<AnswerFirst terminalId={asking} />
 				) : disabledReason ? (
 					<p className="pt-1.5 text-xs text-muted-foreground">{disabledReason}</p>
+				) : cantTell ? (
+					<p className="pt-1.5 text-xs text-muted-foreground">{CANT_TELL}</p>
 				) : (
 					draft.trim() && (
 						<p className="pt-1.5 text-xs text-muted-foreground" data-send-hint="">
@@ -371,9 +406,12 @@ export function DispatchBar({
 				</button>
 			</div>
 			{asking && !error && <AnswerFirst terminalId={asking} />}
+			{cantTell && !asking && !error && (
+				<p className="pt-1.5 text-xs text-muted-foreground">{CANT_TELL}</p>
+			)}
 			{error && (
 				<p role="alert" className="pt-1.5 text-xs text-[var(--danger-text)]">
-					{error}
+					{notSent(error)}
 				</p>
 			)}
 			<div className="mt-1.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">

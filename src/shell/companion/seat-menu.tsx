@@ -26,6 +26,7 @@ import type { SeatView } from '@/lib/tauri-cmd';
 import { onMakeTargetRequested, onSurfacesReturned, type SurfacesReturned } from '@/lib/window/detached-surfaces';
 import { isDetachedWindow } from '@/lib/window/window-context';
 import { forgetWindowTwoLabel, isWindowTwoLabel, popOutSurface } from '@/lib/window/window-two';
+import { personOnly } from '@/lib/person-only';
 import { attachRunTerminal, isRunAttachCmd, type RunAttachState, runSessionOf } from '@/terminal/attach-run';
 import { type TerminalTab, useTerminalStore } from '@/terminal/session-store';
 import { conversationSurfaceId, openConversation } from '@/shell/conversations/open';
@@ -281,6 +282,8 @@ export type SeatMenuItem =
 			/** Why it is disabled, or what it does. */
 			title?: string;
 			danger?: boolean;
+			/** Ends something for good: no script may press it. */
+			personOnly?: boolean;
 			run: () => void;
 	  };
 
@@ -370,6 +373,7 @@ export function SeatMenu({
 						type="button"
 						role="menuitem"
 						tabIndex={-1}
+						{...(item.personOnly ? personOnly : {})}
 						disabled={item.disabled}
 						title={item.title || undefined}
 						onClick={() => {

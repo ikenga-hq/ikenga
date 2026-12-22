@@ -24,6 +24,7 @@ import {
 	Pin,
 	Plus,
 	RotateCcw,
+	Maximize2,
 	Rows2,
 	Search,
 	Send,
@@ -130,6 +131,7 @@ export const THEME_LABEL: Record<IkengaMode, string> = {
 const PALETTE_MENU_ICON: Readonly<Record<string, LucideIcon>> = {
 	'pane.split-right': Columns2,
 	'pane.split-down': Rows2,
+	'pane.maximise': Maximize2,
 	'pane.reopen': RotateCcw,
 	'explorer.toggle': PanelLeft,
 	'companion.toggle': MessageSquare,

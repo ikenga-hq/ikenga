@@ -20,6 +20,7 @@
 // destroy the orphan it created. We use the same `dropped` flag pattern
 // `PkgIframeHost` uses.
 
+import { usePaneHidden } from '@/lib/panes/pane-store';
 import { isTauri, listen, type UnlistenFn } from '@/lib/transport';
 import { useEffect, useRef, useState } from 'react';
 
@@ -109,7 +110,9 @@ export function PkgWebviewHost({ pkgId, paneId, source, partition }: PkgWebviewH
 	const registerKeepBlocking = usePkgBlockedStore((s) => s.register);
 	// WP-72: the native surface floats above the DOM, so the app-lock overlay
 	// can't cover it. Park it while the app is locked, like a blocked pane.
+	// So it is behind a maximised pane.
 	const appLocked = useAppLocked();
+	const paneHidden = usePaneHidden(paneId);
 
 	// Subscribed before the mount effect's first-frame wait resolves, so a
 	// create-time rejection is caught. Covers both cases: a create that the
@@ -204,7 +207,7 @@ export function PkgWebviewHost({ pkgId, paneId, source, partition }: PkgWebviewH
 	// from the pane ⋯ menu.
 	useEffect(() => {
 		if (!mounted) return;
-		const park = Boolean(blocked) || appLocked;
+		const park = Boolean(blocked) || appLocked || paneHidden;
 		if (park && !parkedRef.current) {
 			parkedRef.current = true;
 			pkgWebviewSetRect(pkgId, paneId, PARKED_RECT).catch((e) => {
@@ -220,7 +223,7 @@ export function PkgWebviewHost({ pkgId, paneId, source, partition }: PkgWebviewH
 				});
 			}
 		}
-	}, [blocked, appLocked, mounted, pkgId, paneId]);
+	}, [blocked, appLocked, paneHidden, mounted, pkgId, paneId]);
 
 	// "Keep blocking" (pane ⋯ menu) — only for a live, parked pane: drops the
 	// state and brings the previous page back.

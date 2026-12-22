@@ -84,11 +84,6 @@ export function closeConversation(sessionId: string): void {
 		if (!at) break;
 		panes.setTabPinned(at.leafId, at.tabIdx, false);
 		panes.closeTab(at.leafId, at.tabIdx);
-		// The last tab of the last pane can't close, so it goes home instead.
-		const still = tabsOf(usePaneStore.getState().root, sessionId)[0];
-		if (still?.leafId === at.leafId && still.tabIdx === at.tabIdx) {
-			panes.replaceTab(at.leafId, at.tabIdx, { kind: 'route', path: '/' });
-		}
 	}
 	// Not something to reopen: there is nothing there.
 	usePaneStore.setState((s) => ({

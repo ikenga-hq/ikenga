@@ -189,6 +189,8 @@ export interface TabProps {
 	ws?: string;
 	/** Leading view glyph (dock/rail). Pane passes none. */
 	glyph?: ReactNode;
+	/** After the label: a mark that is always there. */
+	trailing?: ReactNode;
 	title?: string;
 	pinned?: boolean;
 	/** Show + wire the close button (and Delete/Backspace). */
@@ -232,6 +234,7 @@ export const Tab = forwardRef<HTMLDivElement, TabProps & HTMLAttributes<HTMLDivE
 			label,
 			ws,
 			glyph,
+			trailing,
 			title,
 			pinned = false,
 			closable = false,
@@ -310,6 +313,7 @@ export const Tab = forwardRef<HTMLDivElement, TabProps & HTMLAttributes<HTMLDivE
 				<span className={cn('truncate', variant === 'rail' && 'font-mono', labelClassName)}>
 					{label}
 				</span>
+				{trailing}
 				{onTogglePin && (
 					<button
 						type="button"

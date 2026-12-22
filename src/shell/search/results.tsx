@@ -7,6 +7,7 @@ import {
 	FileText,
 	Folder,
 	type LucideIcon,
+	MessageSquareText,
 	SlidersHorizontal,
 	SquareTerminal,
 } from 'lucide-react';
@@ -19,22 +20,29 @@ import { queryKeys } from '@/lib/query-keys';
 import { formatRelativeTime } from '@/lib/relative-time';
 import { useFilesStore } from '@/lib/shell/files-store';
 import { useShellStore } from '@/lib/shell/shell-store';
-import { type ArtifactRow, fsKind, fsSearch } from '@/lib/tauri-cmd';
+import { type ArtifactRow, chiList, fsKind, fsSearch } from '@/lib/tauri-cmd';
 import { toast } from '@/lib/toast';
 import { currentShare } from '@/lib/transport';
+import type { SessionRow } from '@/lib/transport/chat-client';
 import { useNow } from '@/lib/use-now';
 import { atName, engineShort } from '@/shell/companion/seat-model';
 import { useSeatRoster } from '@/shell/companion/seat-roster';
 import { stateName, useSessionStates } from '@/shell/companion/session-state';
 import { openConversation } from '@/shell/conversations/open';
+import { type ConversationSearch, useConversationSearch } from '@/shell/conversations/search';
 import {
 	conversationTitle,
+	inProject,
 	refreshConversations,
 	STATE_WORD,
 	useConversations,
 } from '@/shell/conversations/store';
-import { useProjectConversations, useProjectSessions } from '@/shell/explorer/sections/sessions';
-import { type OpenSession, useSessions } from '@/shell/home/home-data';
+import {
+	useBelongsToProject,
+	useProjectConversations,
+	useProjectSessions,
+} from '@/shell/explorer/sections/sessions';
+import { type OpenSession, type PastSession, useSessions } from '@/shell/home/home-data';
 import { resumePast } from '@/shell/home/resume';
 import { doingText, pastText } from '@/shell/home/words';
 import { StateMark } from '@/shell/notifications/needs-you-row';
@@ -46,10 +54,19 @@ import {
 import { sharedArtifactEntry } from '@/shell/people/share-landing';
 import { SETTINGS_SECTIONS, settingsRoute } from '@/shell/settings/nav';
 import { notHere, searchSettings, settingsHitPath } from '@/shell/settings/search';
+import { useTerminalStore } from '@/terminal/session-store';
 import { useTerminalTitles } from '@/terminal/use-terminal-titles';
 import { listViewerRecents } from '@/viewer/lib/recents';
 import { fileName, folderIn, type GroupId, orderFiles, rank, type SearchText } from './match';
-import { openBeside, openHere, openPath, openSession, showSeat } from './open';
+import {
+	openBeside,
+	openHere,
+	openMessage,
+	openPath,
+	openSession,
+	resumeClaude,
+	showSeat,
+} from './open';
 
 export interface Hit {
 	id: string;
@@ -66,6 +83,8 @@ export interface Hit {
 	beside?: () => void;
 	/** Marks the typed text as one piece, as the file search matched it. */
 	phrase?: boolean;
+	/** The label already cut where it matches. */
+	pieces?: { text: string; hit?: boolean }[];
 }
 
 export interface Group {
@@ -96,6 +115,7 @@ export interface Results {
 const LIMIT: Readonly<Record<GroupId, number>> = {
 	sessions: 5,
 	conversations: 5,
+	messages: 5,
 	files: 8,
 	artifacts: 5,
 	actions: 8,
@@ -258,12 +278,49 @@ function useSessionHits(close: () => void) {
 			),
 		});
 	}
+	const finished = useFinishedClaude(sessions.past, close, now);
 	return {
 		recent,
-		all: [...recent, ...seats.filter((s) => s.over).map((s) => s.hit)],
+		all: [...recent, ...seats.filter((s) => s.over).map((s) => s.hit), ...finished],
 		sessions,
 		seated,
 	};
+}
+
+/** Claude sessions whose terminal is gone. They are found by the name Claude
+ *  gave them; what was said in them isn't searched. */
+function useFinishedClaude(past: readonly PastSession[], close: () => void, now: number): Hit[] {
+	const isMine = useBelongsToProject(useShellStore((s) => s.activeProjectId));
+	const tabs = useTerminalStore((s) => s.tabs);
+	// The list Home keeps fresh; this only looks at it.
+	const { data: runs } = useQuery({
+		queryKey: queryKeys.home.runs(),
+		queryFn: () => chiList(null, 200),
+		enabled: false,
+	});
+	if (currentShare()) return [];
+	const known = new Set<string | null | undefined>(past.map((p) => p.ref));
+	for (const t of tabs) known.add(t.claudeSessionId).add(t.lastClaudeSessionId);
+	const then = closingFirst(close);
+	return (runs ?? []).flatMap((r) => {
+		const { cwd, brief } = r;
+		// Not a run: its id is Claude's own.
+		const terminal = r.engine_id === 'claude-code' && r.external_id === r.run_id;
+		if (!terminal || !brief || !cwd || known.has(r.run_id) || !isMine(cwd)) return [];
+		const at = Date.parse(r.last_seen_at ?? '');
+		return {
+			id: `claude:${r.run_id}`,
+			label: brief,
+			detail: ['claude in a terminal', Number.isFinite(at) && formatRelativeTime(at, now)]
+				.filter(Boolean)
+				.join(' · '),
+			also: 'session resume',
+			mark: <StateMark kind="done" />,
+			verb: 'Resume',
+			run: then(() => resumeClaude(r.run_id, cwd, brief, false)),
+			beside: then(() => resumeClaude(r.run_id, cwd, brief, true)),
+		};
+	});
 }
 
 // ─── Conversations ──────────────────────────────────────────────────────────
@@ -302,6 +359,63 @@ function useConversationHits(seated: ReadonlySet<string | null>, close: () => vo
 			})
 		);
 	return { hits, pending: !loaded, error: hits.length === 0 ? error : null };
+}
+
+/** What the server found: names the list above doesn't have (archived, or in
+ *  another project), and messages. `each`: how many of one conversation. */
+function useSaidHits(
+	search: ConversationSearch,
+	text: string,
+	listed: ReadonlySet<string>,
+	seated: ReadonlySet<string | null>,
+	each: number,
+	close: () => void
+) {
+	const now = useNow(60_000);
+	const projects = useShellStore((s) => s.projects);
+	const projectId = useShellStore((s) => s.activeProjectId);
+	const then = closingFirst(close);
+	const whereOf = (r: SessionRow) => {
+		const project = projects.find((p) => inProject(r, p));
+		return [
+			project && project.id !== projectId ? project.display_name : null,
+			r.archived_at !== null ? 'archived' : null,
+		];
+	};
+	const names = search.titles
+		.filter((r) => !listed.has(`conversation:${r.id}`) && !seated.has(r.id))
+		.map(
+			(r): Hit => ({
+				id: `conversation:${r.id}`,
+				label: conversationTitle(r),
+				detail: [engineShort(r.engine_id), ...whereOf(r)].filter(Boolean).join(' · '),
+				mark: <StateMark kind={r.state === 'failed' ? 'failed' : 'done'} />,
+				verb: 'Open',
+				run: then(() => openConversation(r.id)),
+				beside: then(() => openBeside({ kind: 'conversation', sessionId: r.id })),
+			})
+		);
+	const messages = search.found.flatMap((r) =>
+		r.matches.slice(0, each).map(
+			(m): Hit => ({
+				id: `message:${r.id}:${m.seq}`,
+				label: m.line.map((p) => p.text).join(''),
+				pieces: m.line,
+				detail: [
+					`${m.from === 'person' ? 'you' : engineShort(r.engine_id)} in ${conversationTitle(r)}`,
+					formatRelativeTime(m.time, now),
+					...whereOf(r),
+				]
+					.filter(Boolean)
+					.join(' · '),
+				mark: <RowIcon icon={MessageSquareText} />,
+				verb: 'Open',
+				run: then(() => openMessage(r.id, m.seq, text, false)),
+				beside: then(() => openMessage(r.id, m.seq, text, true)),
+			})
+		)
+	);
+	return { names, messages };
 }
 
 // ─── Files ──────────────────────────────────────────────────────────────────
@@ -488,11 +602,23 @@ function actionHits(actions: PaletteActions): Hit[] {
 export function useResults({ only, text }: SearchText, options: PaletteActionsOptions): Results {
 	const { close } = options;
 	const wants = (id: GroupId) =>
-		only === null || only === id || (only === 'sessions' && id === 'conversations');
+		only === null ||
+		only === id ||
+		(only === 'sessions' && (id === 'conversations' || id === 'messages'));
 	const limitOf = (id: GroupId) => (only && wants(id) ? LIMIT_ALONE : LIMIT[id]);
 
 	const session = useSessionHits(close);
 	const conversations = useConversationHits(session.seated, close);
+	const search = useConversationSearch(text, wants('messages'));
+	const named = rank(conversations.hits, text);
+	const said = useSaidHits(
+		search,
+		text,
+		new Set(named.map((h) => h.id)),
+		session.seated,
+		only ? 3 : 1,
+		close
+	);
 	const files = useFileHits(text, wants('files'), limitOf('files'), close);
 	const artifacts = useArtifacts(files.root);
 	const actions = usePaletteActions(options);
@@ -510,7 +636,8 @@ export function useResults({ only, text }: SearchText, options: PaletteActionsOp
 		if (only === 'actions') add('actions', 'Actions', actionHits(actions));
 	} else {
 		add('sessions', 'Sessions', rank(session.all, text));
-		add('conversations', 'Conversations', rank(conversations.hits, text));
+		add('conversations', 'Conversations', [...named, ...said.names]);
+		add('messages', 'Messages', said.messages, said.messages.length, search.more);
 		add('files', 'Files', files.hits, files.total, files.atLeast);
 		const found = rank(artifacts.items, text);
 		add(
@@ -549,6 +676,14 @@ export function useResults({ only, text }: SearchText, options: PaletteActionsOp
 			retry: () => void refreshConversations(),
 		});
 	}
+	if (search.error) {
+		troubles.push({
+			group: 'messages',
+			what: "Couldn't search your conversations",
+			why: search.error,
+			retry: search.retry,
+		});
+	}
 	if (files.trouble) troubles.push({ group: 'files', ...files.trouble });
 	if (text !== '' && artifacts.problem) {
 		troubles.push({
@@ -576,6 +711,7 @@ export function useResults({ only, text }: SearchText, options: PaletteActionsOp
 		pending.push('sessions');
 	if (conversations.pending) pending.push('conversations');
 	if (files.pending) pending.push('files');
+	if (search.searching) pending.push('messages');
 	if (text !== '' && artifacts.state === 'loading') pending.push('artifacts');
 
 	return {

@@ -21,6 +21,7 @@ pub mod claude;
 pub mod claude_config;
 pub mod claude_store;
 pub mod comment_route;
+pub mod terminal_say;
 pub mod comments;
 pub mod data_health;
 pub mod db;

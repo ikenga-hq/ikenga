@@ -32,7 +32,7 @@ import { useEffect } from 'react';
 
 import { useDragState } from '@/lib/panes/drag-state';
 import { type PoolSurface, useIframePool } from '@/lib/panes/iframe-pool';
-import { usePaneStore } from '@/lib/panes/pane-store';
+import { isMaximised, usePaneStore } from '@/lib/panes/pane-store';
 import { PkgIframeHostInner } from './pkg-iframe-host';
 
 // Above pane content, below every overlay (all z-50; toasts z-40).
@@ -72,6 +72,8 @@ export function PkgIframeLayer() {
 	// controller's hit-test (`elementsFromPoint`) reaches the pane drop zones
 	// beneath them instead of stopping at an iframe.
 	const dragActive = useDragState((s) => s.active);
+	// They float above the panes, so one behind a maximised pane has to go too.
+	const only = usePaneStore((s) => (isMaximised(s) ? s.focusedId : null));
 
 	// Focus routing. A pooled iframe is `position:fixed` outside the pane's DOM,
 	// so clicking it won't bubble to pane.tsx's `onMouseDownCapture`. When the
@@ -95,7 +97,7 @@ export function PkgIframeLayer() {
 	return (
 		<>
 			{Object.values(surfaces).map((s) => (
-				<PooledIframe key={s.key} surface={s} hidden={!s.claimed || dragActive} />
+				<PooledIframe key={s.key} surface={s} hidden={!s.claimed || dragActive || (only !== null && s.paneId !== only)} />
 			))}
 		</>
 	);

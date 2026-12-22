@@ -115,6 +115,12 @@ pub async fn pty_write(
         .map_err(|e| format!("write failed: {e}"))
 }
 
+/// The text a terminal shows now.
+#[tauri::command]
+pub async fn pty_screen(manager: State<'_, Arc<PtyManager>>, id: String) -> Result<String, String> {
+    manager.screen_text(&id).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn pty_resize(
     manager: State<'_, Arc<PtyManager>>,

@@ -33,7 +33,7 @@ use crate::server::shared::notifications::Notification;
 /// line like `starts` to `terminals`, and leaves when somebody types `exit`
 /// or the terminal closes. The files `no-terminal`, `stays` and `lingers`
 /// make it fail, ignore being told to leave, or leave a process behind that
-/// takes a second to go.
+/// goes when the file does.
 pub(crate) fn stub_claude() -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     static STUB: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -54,7 +54,7 @@ for a in "$@"; do [ "$prev" = "--resume" ] && sid="$a"; prev="$a"; done
 case " $* " in *" --print "*) ;; *)
   if [ -e no-terminal ]; then echo "No conversation found"; exit 1; fi
   if [ -e stays ]; then trap '' HUP TERM; fi
-  if [ -e lingers ]; then (trap '' HUP; exec sh -c 'sleep 1; :' claude "$@") & fi
+  if [ -e lingers ]; then (trap '' HUP; exec sh -c 'echo $$ > lingering; while [ -e lingers ]; do sleep 0.05; done' claude "$@") & fi
   printf '%s %s\n' "$$" "$*" >> terminals
   while IFS= read -r line; do case "$line" in exit*) exit 0 ;; esac; done
   while [ -e stays ]; do sleep 0.05; done
@@ -1119,6 +1119,7 @@ async fn deleting_a_conversation_leaves_nothing_of_it() {
     let told = wait_for(|| async { !b.open_rows(&format!("run:{}", s.id)).await.is_empty() }).await;
     assert!(told);
     let pid = b.pid();
+    let external_id = s.status.borrow().session.external_id.clone();
 
     host.delete(&s.id).await.unwrap();
     assert!(!alive(pid));
@@ -1137,8 +1138,26 @@ async fn deleting_a_conversation_leaves_nothing_of_it() {
     for dir in ["chi-cache", "session-files"] {
         for entry in std::fs::read_dir(b.root.join(dir)).unwrap() {
             let name = entry.unwrap().file_name().into_string().unwrap();
+            if name == store::DELETED {
+                continue;
+            }
             assert!(name.starts_with(&other.id), "left: {dir}/{name}");
         }
+    }
+    // But for Claude's own id for it, and nothing else, so that Claude's
+    // record of it isn't listed either.
+    let note = b.root.join("chi-cache").join(store::DELETED);
+    let text = std::fs::read_to_string(&note).unwrap();
+    let (id, at) = text.trim_end().split_once(' ').unwrap();
+    assert_eq!(id, external_id.unwrap());
+    assert!(
+        (log::now_ms() - at.parse::<i64>().unwrap()).abs() < 60_000,
+        "{at}"
+    );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&note).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
     assert!(kept.path.exists());
     assert!(prompt(&s, "c", "hi").await.is_err());
@@ -1370,6 +1389,9 @@ async fn a_closed_terminal_gives_it_back_only_once_the_engine_has_gone() {
     std::fs::write(b.work.join("lingers"), "").unwrap();
     let t = open(&s).await;
     in_screen(&b, 2).await;
+    // From here on it outlives its terminal. Before, closing that ends it.
+    assert!(wait_for(|| async { !b.lines("lingering").is_empty() }).await);
+    let left: i32 = b.lines("lingering")[0].parse().unwrap();
     let pty_id = t.pty_id.unwrap();
     pty.write(&pty_id, b"exit\n").unwrap();
     pty.wait_for_exit(&pty_id).await;
@@ -1379,6 +1401,8 @@ async fn a_closed_terminal_gives_it_back_only_once_the_engine_has_gone() {
         code(s.take_back(false, who("desk")).await),
         "terminal_running"
     );
+    assert!(alive(left));
+    std::fs::remove_file(b.work.join("lingers")).unwrap();
     reaches(&s, LiveState::Parked).await;
     prompt(&s, "a", "hi").await.unwrap();
     reaches(&s, LiveState::Idle).await;
@@ -1772,4 +1796,67 @@ async fn what_began_in_a_terminal_continues_here_once_it_is_free() {
     reaches(&s, LiveState::Idle).await;
     let args = std::fs::read_to_string(there.join("starts")).unwrap();
     assert!(args.contains(&format!("--resume {external}")));
+}
+
+/// docs/chat/spec.md §6.7: its own name for it is gone with the
+/// conversation, until the person goes on with it in a terminal.
+#[tokio::test]
+async fn what_began_in_a_terminal_is_out_of_the_lists_once_deleted_until_used_again() {
+    use std::io::Write;
+    let b = Bench::new();
+    let (host, _pty) = b.host_with_terminals();
+    let external = uuid::Uuid::new_v4().to_string();
+    let projects = b.work.join(".claude/projects");
+    std::fs::create_dir_all(projects.join("-work")).unwrap();
+    let transcript = projects.join(format!("-work/{external}.jsonl"));
+    let say = |at: i64, text: &str| {
+        let at = chrono::DateTime::from_timestamp_millis(at).unwrap();
+        let line = json!({
+            "type": "user", "sessionId": external, "cwd": b.work, "timestamp": at.to_rfc3339(),
+            "message": { "role": "user", "content": text },
+        });
+        let mut opts = std::fs::OpenOptions::new();
+        let mut file = opts.create(true).append(true).open(&transcript).unwrap();
+        writeln!(file, "{line}").unwrap();
+    };
+    let cache = b.root.join("chi-cache");
+    // (listed, as Claude's own session rather than as a conversation)
+    let listed = || async {
+        let reach = crate::server::shared::projects::FsReach::Follow;
+        let rows = crate::server::shared::chi::list_merged(
+            &b.db,
+            None,
+            None,
+            Some(&projects),
+            reach,
+            Some(&cache),
+        );
+        let rows = rows.await.unwrap();
+        let mine = rows
+            .iter()
+            .filter(|r| r.external_id.as_deref() == Some(&external));
+        mine.map(|r| r.run_id == external).collect::<Vec<_>>()
+    };
+    let found = || async {
+        let v = host.search(None, "login page", None).await.unwrap();
+        v["titles"].as_array().unwrap().len()
+    };
+
+    say(log::now_ms() - 60_000, "Fix the login page");
+    assert_eq!((listed().await, found().await), (vec![true], 0));
+    let adopt = || host.adopt("claude-code", &external, |_| Ok(()));
+    let s = adopt().await.unwrap();
+    assert_eq!((listed().await, found().await), (vec![false], 1));
+
+    host.delete(&s.id).await.unwrap();
+    assert!(transcript.exists(), "Claude's own is Claude's");
+    assert_eq!((listed().await, found().await), (vec![], 0));
+
+    // Used again: theirs once more, and the conversation still gone.
+    say(log::now_ms() + 10_000, "And the logout page");
+    assert_eq!((listed().await, found().await), (vec![true], 0));
+    // It can be continued here again, as a new one.
+    let again = adopt().await.unwrap();
+    assert_ne!(again.id, s.id);
+    assert_eq!((listed().await, found().await), (vec![false], 1));
 }

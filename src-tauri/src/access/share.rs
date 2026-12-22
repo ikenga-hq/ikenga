@@ -1136,6 +1136,13 @@ pub fn filter(_ctx: &AccessCtx, share: &ShareCtx, cmd: &str, data: &mut Value) {
         | "session_list"
         | "studio_thread_list_recent"
         | "comment_list" => retain(data, keep),
+        "session_search" => {
+            for key in ["titles", "found"] {
+                if let Some(rows) = data.get_mut(key) {
+                    retain(rows, &keep);
+                }
+            }
+        }
         "comment_get" | "chi_status" | "session_get" | "session_events" | "studio_thread_get" => {
             if !keep(data) {
                 *data = Value::Null;

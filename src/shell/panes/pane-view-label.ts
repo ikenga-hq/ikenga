@@ -109,6 +109,8 @@ export function viewLabel(
 		}
 		case 'scratchpad':
 			return view.name;
+		case 'new':
+			return 'New tab';
 		case 'conversation':
 			// Callers that draw it subscribe with `useConversations()`.
 			return conversationTabTitle(view.sessionId, useConversationsStore.getState().rows);
@@ -133,7 +135,7 @@ export function shouldCapitalizeLabel(
 	resolveDisplayName?: PaneDisplayNameResolver
 ): boolean {
 	// A conversation's title is the person's own words.
-	if (view.kind === 'terminal' || view.kind === 'conversation') return false;
+	if (view.kind === 'terminal' || view.kind === 'conversation' || view.kind === 'new') return false;
 	if (label.includes('.')) return false;
 	if (view.kind === 'route' && routeLabelInfo(view.path, resolveDisplayName).resolved) return false;
 	return true;
@@ -153,6 +155,8 @@ export function viewSubtitle(view: PaneView, resolveTerminal?: TerminalTitleReso
 			return view.density === 'compare' && view.vs ? `${view.path} ↔ ${view.vs}` : view.path;
 		case 'scratchpad':
 			return view.scope;
+		case 'new':
+			return 'Nothing open here';
 		case 'conversation':
 			return view.sessionId === NEW_CONVERSATION
 				? 'Start a session'

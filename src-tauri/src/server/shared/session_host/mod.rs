@@ -14,6 +14,7 @@
 //! * [`store`] — the session's `chi_cache` row.
 //! * [`asks`] — its approvals and questions in the notification centre.
 //! * [`files`] — what people attach to it, and what the engine makes.
+//! * [`search`] / [`find`] — finding words in all of them.
 //! * [`terminal`] — the conversation in the engine's own screen, and back.
 //! * [`socket`] — one device watching and steering one session.
 
@@ -22,8 +23,10 @@ pub mod claude;
 pub mod codex;
 pub mod driver;
 pub mod files;
+pub mod find;
 pub mod log;
 pub mod opencode;
+pub mod search;
 mod session;
 pub mod socket;
 pub mod store;
@@ -389,6 +392,7 @@ pub struct SessionHost {
     shared: Arc<Shared>,
     open: tokio::sync::Mutex<HashMap<String, Arc<SessionHandle>>>,
     closing: AtomicBool,
+    searching: tokio::sync::Semaphore,
     /// Held while a conversation is taken over from a terminal, so that two
     /// devices asking for the same one get the same one.
     adopting: tokio::sync::Mutex<()>,
@@ -428,6 +432,7 @@ impl SessionHost {
             }),
             open: Default::default(),
             closing: AtomicBool::new(false),
+            searching: tokio::sync::Semaphore::new(search::AT_ONCE),
             adopting: Default::default(),
         }
     }

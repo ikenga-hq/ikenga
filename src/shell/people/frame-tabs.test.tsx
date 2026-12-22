@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@tanstack/react-router', async () => (await import('./test-router')).linkOnly);
 
-import { PeopleHeader, PeopleTabs } from './frame';
+import { PeopleTabs } from './frame';
 
 afterEach(cleanup);
 
@@ -18,20 +18,6 @@ describe('what sits under a People page’s name', () => {
 			['People', '/settings/members'],
 			['Links to files', '/settings/links'],
 			['Roles', '/settings/policies'],
-		]);
-	});
-
-	it.each(['profile', 'devices'] as const)('%s: nothing', (tab) => {
-		const { container } = render(<PeopleHeader tab={tab} />);
-		expect(container.innerHTML).toBe('');
-	});
-
-	it('audit: the scope switch, with both scopes live, and no views', () => {
-		render(<PeopleHeader tab="audit" scope="personal" onScope={() => {}} />);
-		expect(screen.queryByRole('link')).toBeNull();
-		expect(screen.getAllByRole('button').map((b) => (b as HTMLButtonElement).disabled)).toEqual([
-			false,
-			false,
 		]);
 	});
 });

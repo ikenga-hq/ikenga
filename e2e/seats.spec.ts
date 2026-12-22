@@ -471,7 +471,7 @@ for (const mode of ['dark', 'light'] as const) {
 			expect(pageErrors).toEqual([]);
 		});
 
-		test(`audit: the append-only log with filters and export (${mode})`, async ({ page }, testInfo) => {
+		test(`audit: the log in sentences, with filters and export (${mode})`, async ({ page }, testInfo) => {
 			const now = Date.now();
 			const row = (seq: number, over: Record<string, unknown>) => ({
 				seq,
@@ -539,20 +539,17 @@ for (const mode of ['dark', 'light'] as const) {
 			await expect(audit).toBeVisible();
 			await expect(audit).toHaveAttribute('data-audit', 'rows');
 			await expect(page.getByRole('heading', { level: 1, name: 'Audit log' })).toBeVisible();
-			// D-05 `#scopeSw`: both scopes live on Audit (G-ACCESS §11.1).
-			await expect(audit.locator('#scopeSw button[data-scope="project"]')).toBeEnabled();
-			const table = audit.getByRole('table');
-			await expect(table.getByRole('columnheader')).toHaveText(['Who', 'Device', 'Action', 'Target', 'When']);
-			await expect(table.getByRole('row')).toHaveCount(5);
-			await expect(table.getByText('Allowed permission')).toBeVisible();
-			await expect(table.getByText('Vault locked')).toBeVisible();
-			// Kind → Pairing narrows the table.
-			await audit.getByRole('group', { name: 'Kind' }).getByRole('button', { name: /^Pairing/ }).click();
-			await expect(table.getByRole('row')).toHaveCount(2);
-			await audit.getByRole('group', { name: 'Kind' }).getByRole('button', { name: /^All/ }).click();
-			await expect(audit.getByRole('button', { name: /Export/ })).toBeEnabled();
-			await expect(audit.getByText(/^Append-only\. Rows are written by the host/)).toBeVisible();
-			await expect(audit.locator('[data-filebar="access-store"]')).toBeVisible();
+			const table = audit.getByRole('table', { name: 'Today' });
+			await expect(table.getByRole('columnheader')).toHaveText(['What happened', 'Who', 'From', 'Time']);
+			await expect(audit.locator('[data-seq]')).toHaveCount(4);
+			await expect(audit.getByText('Allowed a request')).toBeVisible();
+			await expect(audit.getByText('Locked the secrets')).toBeVisible();
+			// One kind narrows the entries.
+			await audit.getByLabel('What happened').selectOption({ label: 'Devices' });
+			await expect(audit.locator('[data-seq]')).toHaveCount(1);
+			await audit.getByLabel('What happened').selectOption({ label: 'Everything' });
+			await expect(page.getByRole('button', { name: 'Export all' })).toBeEnabled();
+			await expect(page.getByText('Ikenga never edits or deletes an entry.')).toBeVisible();
 			await page.screenshot({ path: shotPath(testInfo, `people-audit-${mode}.png`) });
 			expect(pageErrors).toEqual([]);
 		});

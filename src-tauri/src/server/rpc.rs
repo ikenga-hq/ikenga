@@ -333,6 +333,14 @@ pub async fn rpc_handler(
                 Err(e) => RpcResponse::error(e.to_string()),
             }
         }
+        "pty_screen" => {
+            let id = payload.args.get("id").and_then(|v| v.as_str());
+            match state.pty_manager.screen_text(id.unwrap_or_default()) {
+                Ok(text) => RpcResponse::success(text),
+                Err(e) => RpcResponse::error(format!("pty_screen: {e}")),
+            }
+        }
+        "terminal_say" => rpc_exec::terminal_say(&state, &payload.args).await,
         "pty_resize" => {
             let id = payload
                 .args
@@ -670,6 +678,7 @@ pub async fn rpc_handler(
         "session_rename" => rpc_sessions::rename(&state, &payload.args).await,
         "session_archive" => rpc_sessions::archive(&state, &payload.args).await,
         "session_delete" => rpc_sessions::delete(&state, &payload.args).await,
+        "session_search" => rpc_sessions::search(&state, ctx.as_ref(), &payload.args).await,
         "session_open_terminal" => {
             rpc_sessions::open_terminal(&state, ctx.as_ref(), &payload.args).await
         }
