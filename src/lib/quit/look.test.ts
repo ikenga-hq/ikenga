@@ -26,6 +26,7 @@ const bus = vi.hoisted(() => {
 vi.mock('@/lib/transport', async (real) => ({ ...(await real<object>()), ...bus }));
 
 import { sessionKey, useEditingStore } from '@/lib/editing/editing-store';
+import { followDraft, keepDraft } from '@/lib/editing/kept-drafts';
 import { type TerminalTab, useTerminalStore } from '@/terminal/session-store';
 import { isNoMore, isNothing, lookAround } from './look';
 import { answerMainWindow } from './windows';
@@ -132,6 +133,7 @@ describe('what leaving would end', () => {
 				id,
 				label: 'detached-1',
 				unsaved: ['/w/b.md'],
+				lost: ['/w/b.md'],
 				problems: [],
 			});
 		});
@@ -139,10 +141,31 @@ describe('what leaving would end', () => {
 	});
 });
 
+describe('which unsaved edits a restart brings back', () => {
+	it('is those whose editor keeps them, as typed a moment ago', async () => {
+		const kept = { path: '/w/kept.md', paneId: 'p' };
+		const lost = { path: '/w/lost.md', paneId: 'p' };
+		followDraft(kept.path, kept.paneId);
+		for (const f of [kept, lost]) {
+			useEditingStore.getState().upsert(sessionKey(f.path, f.paneId), { ...f, dirty: true });
+		}
+		keepDraft(kept.path, kept.paneId, {
+			draft: 'new',
+			base: 'old',
+			meta: { eol: '\n', bom: false },
+		});
+		expect(await lookAround()).toMatchObject({
+			unsaved: ['kept.md', 'lost.md'],
+			lost: ['lost.md'],
+		});
+	});
+});
+
 describe('whether there is more than was agreed to', () => {
 	const at = (keys: string[], unsaved: string[] = [], unsure = false) => ({
 		running: keys.map((key) => ({ key, kind: 'run' as const, name: key })),
 		unsaved,
+		lost: [],
 		unsure,
 	});
 	it('less is fine, more is not', () => {

@@ -10,7 +10,7 @@ import {
 	standingOf,
 	terminalName,
 } from '@/terminal/standing';
-import { askOtherWindows, fileName, unsavedHere } from './windows';
+import { askOtherWindows, fileName, lostHere, unsavedHere } from './windows';
 
 export type Kind = 'terminal' | 'conversation' | 'run' | 'schedule';
 
@@ -30,6 +30,8 @@ export interface Around {
 	running: AtWork[];
 	/** File names, one for each edit. */
 	unsaved: string[];
+	/** Those of them that would be gone for good. */
+	lost: string[];
 	/** Something couldn't be read, so there may be more. */
 	unsure: boolean;
 }
@@ -40,16 +42,18 @@ export const isNothing = (a: Around): boolean =>
 /** Whether `now` holds nothing that `then` didn't. */
 export function isNoMore(now: Around, then: Around): boolean {
 	const had = new Set(then.running.map((r) => r.key));
-	const files = [...then.unsaved];
-	const known = (name: string) => {
-		const at = files.indexOf(name);
-		if (at < 0) return false;
-		files.splice(at, 1);
-		return true;
+	const within = (names: string[], of: string[]) => {
+		const left = [...of];
+		return names.every((name) => {
+			const at = left.indexOf(name);
+			if (at >= 0) left.splice(at, 1);
+			return at >= 0;
+		});
 	};
 	return (
 		now.running.every((r) => had.has(r.key)) &&
-		now.unsaved.every(known) &&
+		within(now.unsaved, then.unsaved) &&
+		within(now.lost, then.lost) &&
 		(then.unsure || !now.unsure)
 	);
 }
@@ -116,7 +120,7 @@ export async function lookAround(): Promise<Around> {
 		part(sessionList({ limit: RUNS_READ }), []),
 		part(chiList(null, RUNS_READ), []),
 		part(quitSchedules(), []),
-		part(askOtherWindows(false), { unsaved: [], problems: [], silent: true }),
+		part(askOtherWindows(false), { unsaved: [], lost: [], problems: [], silent: true }),
 	]);
 	if (listed && !listed.whole && !listed.daemonGone) unsure = true;
 	if (others.silent) unsure = true;
@@ -151,6 +155,7 @@ export async function lookAround(): Promise<Around> {
 			),
 		],
 		unsaved: [...unsavedHere(), ...others.unsaved].map(fileName),
+		lost: [...lostHere(), ...others.lost].map(fileName),
 		unsure,
 	};
 }

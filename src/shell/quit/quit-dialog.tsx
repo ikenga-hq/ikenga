@@ -74,6 +74,16 @@ const AFTER: Readonly<Record<Kind, (list: AtWork[]) => string>> = {
 		`${list.length === 1 ? 'It stops unfinished, and runs' : 'They stop unfinished, and run'} again at the next set time that Ikenga is open.`,
 };
 
+/** An editor keeps its draft through a restart, unless it couldn't. */
+function afterFiles(unsaved: string[], lost: string[]): string {
+	if (lost.length === unsaved.length) return 'Without saving, these changes are lost.';
+	const kept =
+		unsaved.length === 1
+			? 'Without saving, your changes stay as a draft, and are there when you open the file again.'
+			: 'Without saving, your changes stay as drafts, and are there when you open the files again.';
+	return lost.length === 0 ? kept : `${kept} Not those in ${lost.join(', ')}: they are lost.`;
+}
+
 const HEAD: Readonly<Record<Kind, (n: number) => string>> = {
 	terminal: (n) => count(n, 'terminal at work', 'terminals at work'),
 	conversation: (n) => count(n, 'conversation at work', 'conversations at work'),
@@ -86,7 +96,7 @@ const ICON = { conversation: MessageSquare, run: Play, schedule: Clock3 };
 
 function Question({ ask, reply }: { ask: LeaveAsk; reply: (a: LeaveAnswer) => void }) {
 	const { how, around, problems, more } = ask;
-	const { running, unsaved, unsure } = around;
+	const { running, unsaved, lost, unsure } = around;
 	const cancel = useRef<HTMLButtonElement>(null);
 	const verb = how === 'restart' ? 'Restart' : 'Quit';
 	// It may be another question than the one the keyboard was in.
@@ -136,7 +146,7 @@ function Question({ ask, reply }: { ask: LeaveAsk; reply: (a: LeaveAnswer) => vo
 					{unsaved.length > 0 && (
 						<Part
 							head={count(unsaved.length, 'file not saved', 'files not saved')}
-							after="Without saving, these changes are lost."
+							after={afterFiles(unsaved, lost)}
 						>
 							{unsaved.map((name, i) => (
 								// biome-ignore lint/suspicious/noArrayIndexKey: two folders can hold one name

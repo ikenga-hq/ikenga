@@ -69,7 +69,12 @@ async function mayLeave(how: Leaving): Promise<boolean> {
 		if (answer === null) return false;
 		problems = answer === 'save' ? await saveAll() : [];
 		// A file that isn't, after Save, is asked about again.
-		agreed = problems.length > 0 ? null : answer === 'save' ? { ...around, unsaved: [] } : around;
+		agreed =
+			problems.length > 0
+				? null
+				: answer === 'save'
+					? { ...around, unsaved: [], lost: [] }
+					: around;
 	}
 }
 

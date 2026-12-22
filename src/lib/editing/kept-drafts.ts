@@ -95,6 +95,14 @@ export function keepDraft(path: string, paneId: string | null, draft: StashedDra
 	waiting.set(key, { value, timer: setTimeout(() => write(key, value), 300) });
 }
 
+/** Whether a restart brings this session's draft back. Writes what waits. */
+export function isDraftKept(key: string): boolean {
+	const next = waiting.get(key);
+	if (next) write(key, next.value);
+	const name = followed.get(key);
+	return !!name && !useNotKept.getState()[key] && isKept(keptText<Kept>(name));
+}
+
 if (typeof window !== 'undefined') {
 	window.addEventListener('pagehide', () => {
 		for (const [key, { value }] of [...waiting]) write(key, value);
