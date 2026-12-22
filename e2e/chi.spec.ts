@@ -145,6 +145,71 @@ for (const mode of ['dark', 'light'] as const) {
 	});
 }
 
+test('Always saves just the request it was pressed on, for the project that asked', async ({
+	page,
+}, testInfo) => {
+	const FILE = '/home/e2e/label-ops/.claude/settings.local.json';
+	const asks = (request_id: string, command: string) =>
+		emitHostEvent(page, 'hooks://event', {
+			ikenga_terminal_id: LEAD,
+			hook_event_name: 'PermissionRequest',
+			request_id,
+			held: true,
+			tool_name: 'Bash',
+			tool_input: { command },
+			cwd: '/home/e2e/label-ops',
+		});
+	await boot(page, {
+		...HOST,
+		// Another project than the one that is open.
+		claude_permission_always_offer: {
+			why: null,
+			offer: {
+				rule: 'Bash(bun run lint)',
+				covers: null,
+				projectId: 'label-ops',
+				project: 'Label Ops',
+				path: FILE,
+				git: 'not_ignored',
+			},
+		},
+		claude_permission_rule_edit: { files: [] },
+	});
+	await page.route('**/iyke/hooks/decision', (r) => r.fulfill({ json: { gated: true } }));
+	await page.keyboard.press('Control+2');
+	await row(page, 'lead').click();
+	await asks('a-1', 'bun run lint');
+	const card = panel(page).locator('[data-permission-card="a-1"]');
+	await expect(card).toContainText('Always saves Bash(bun run lint) for you in Label Ops.');
+	await expect(card).toContainText(FILE);
+	await expect(card).toContainText('Git doesn’t ignore this file');
+	await page.screenshot({ path: shotPath(testInfo, 'chi-always.png') });
+	await card.getByRole('button', { name: 'Always for this project' }).click();
+	await expect(card).toContainText(`Saved Bash(bun run lint) in ${FILE}`);
+	const edits = (await invokedCommands(page)).filter(
+		(c) => c.cmd === 'claude_permission_rule_edit'
+	);
+	expect(edits.map((c) => c.args)).toEqual([
+		{
+			projectId: 'label-ops',
+			file: 'local',
+			list: 'allow',
+			op: 'add',
+			rule: 'Bash(bun run lint)',
+		},
+	]);
+
+	// One a rule would widen: Allow once and Deny, and the reason.
+	await setMockResponse(page, 'claude_permission_always_offer', {
+		offer: null,
+		why: 'Its text has a character that a rule would read as a pattern.',
+	});
+	await asks('a-2', 'rm -rf dist/*');
+	const other = panel(page).locator('[data-permission-card="a-2"]');
+	await expect(other).toContainText('Always isn’t offered. Its text has a character');
+	await expect(other.getByRole('button')).toHaveText(['Allow once', 'Deny']);
+});
+
 test('the list, the board, the strip and Home say the same about a session', async ({ page }) => {
 	await boot(page);
 	// At rest: the strip carries the request on its seat.

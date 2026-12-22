@@ -133,8 +133,8 @@ async function stop(proc: Subprocess): Promise<void> {
  * mounts the iyke bridge) instead of the edge-to-edge onboarding route.
  *
  * A non-null `completedAt` is what `__root.tsx` and `routes/onboarding/route.tsx`
- * check. The shape mirrors a real completed wizard at the current
- * `ONBOARDING_STATE_VERSION` (3, WP-38) so `normalizeOnboarding` keeps it
+ * check. The shape mirrors a real finished first run at the current
+ * `ONBOARDING_STATE_VERSION` (4) so `normalizeOnboarding` keeps it
  * as-is rather than resetting it. Written to both stores the shell reads:
  * the legacy `settings_kv` row and personal `settings.json`, which wins.
  */
@@ -143,11 +143,10 @@ function seedOnboardingComplete(dataHome: string): void {
 	if (!existsSync(db)) fail(`app never created its database at ${db}`);
 	const now = Date.now();
 	const onboarding = {
-		version: 3,
+		version: 4,
 		startedAt: now,
 		completedAt: now,
-		mode: 'edit',
-		activeIndex: 0,
+		mode: 'first_run',
 		steps: {},
 		selectedAgentId: null,
 		loreGlossSeen: [],

@@ -138,10 +138,16 @@ export function parsePaneAddress(input: string): PaneView | null {
 
 const FS_PREFIXES = ['/home/', '/Users/', '/tmp/', '/var/', '/opt/', '/mnt/', '/etc/', '/private/'];
 
+/** Routes that end in a package id (`com.ikenga.git`), which reads like a file
+ *  name with an extension. The id is a name here, never a file. */
+const ID_ROUTES = ['/ngwa/item/', '/pkg/'];
+
 function looksLikeFsPath(raw: string): boolean {
+	if (ID_ROUTES.some((p) => raw.startsWith(p))) return false;
 	if (FS_PREFIXES.some((p) => raw.startsWith(p))) return true;
 	// A trailing file extension on the last segment is a strong signal.
-	const last = raw.split('/').pop() ?? '';
+	// Only of the path: `/settings/appearance?show=appearance.theme` is a route.
+	const last = raw.replace(/\?[\w.-]+=.*$/, '').split('/').pop() ?? '';
 	if (/\.[a-zA-Z0-9]{1,8}$/.test(last)) return true;
 	return false;
 }

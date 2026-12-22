@@ -75,8 +75,11 @@ type PermKey =
 	| 'events';
 
 function perm(manifest: StoreManifest, key: PermKey): string[] {
-	const p = (manifest.permissions ?? {}) as Partial<Record<PermKey, string[]>>;
-	return (p[key] ?? []).filter((s) => typeof s === 'string' && s.length > 0);
+	const p = (manifest.permissions ?? {}) as Partial<Record<PermKey, unknown>>;
+	const v = p[key];
+	// A value of another shape blocks the install (`canListAll`), not the page.
+	if (!Array.isArray(v)) return [];
+	return v.filter((s) => typeof s === 'string' && s.length > 0);
 }
 
 /** `$pkg_data/**` → `$pkg_data`; leaves non-glob paths alone. */

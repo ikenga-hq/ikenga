@@ -9,7 +9,7 @@
 //
 // `createScopeOps` is pure over its input; `useScopeOps` memoises it.
 
-import { useEffect, useMemo, useRef, type CSSProperties, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import type { NgwaItem, NgwaPlacement } from '@ikenga/contract';
 import type { ClaudeStoreKind, EngineId } from '@/lib/tauri-cmd';
 import { fullyDown, notScannedReason, rootNotScanned } from '@/lib/ngwa/scan-coverage';
@@ -54,16 +54,49 @@ export interface PopItem {
 	keepOpen?: boolean;
 }
 
-export const BUSY_REASON = 'Waiting for the last change to finish and the matrix to refresh';
+export const BUSY_REASON = 'Waiting for the last change to finish';
 
 /** Sources whose loss makes primitive cells unknowable (must-fix 2a). */
 export const PRIMITIVE_SOURCES = ['engine_config', 'oba'];
 
 /** Scopes wording for a pkg: it is never copied or moved between scopes. */
-export const PKG_ONE_SCOPE = 'A pkg lives in exactly one scope';
+export const PKG_ONE_SCOPE = 'A package works in one place at a time: one project, or every project';
 /** Scopes wording for Remove on a shell-bundled pkg. */
 export const BUILTIN_REMOVE_REASON =
-	'Shipped with the shell and cannot be uninstalled; disable it instead';
+	'It comes with Ikenga, so it can’t be removed. Turn it off instead';
+
+/** The part of the machine a source stands for. */
+export function sourceWord(source: string): string {
+	return (
+		{
+			kernel: 'installed packages',
+			oba: 'the copies Ikenga keeps',
+			engine_config: 'your engines’ settings',
+			engine_assets: 'what packages added to your engines',
+			trust: 'what you allowed',
+			usage: 'how often things are used',
+		}[source] ?? source
+	);
+}
+
+export function engineName(engine: string): string {
+	return { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini' }[engine] ?? engine;
+}
+
+function FromTo({ from, to }: { from: ReactNode; to: ReactNode }) {
+	return (
+		<dl className="facts stacked">
+			<div>
+				<dt>From</dt>
+				<dd>{from}</dd>
+			</div>
+			<div>
+				<dt>To</dt>
+				<dd>{to}</dd>
+			</div>
+		</dl>
+	);
+}
 
 export interface ScopeOpsInput {
 	items: readonly NgwaItem[];
@@ -99,7 +132,7 @@ export function createScopeOps({
 	);
 	const unknownReason =
 		primitivesDown.length > 0
-			? `State unknown: ${primitivesDown.map((s) => s.source).join(', ')} unreadable`
+			? `We don’t know what is there: ${primitivesDown.map((s) => sourceWord(s.source)).join(' and ')} couldn’t be read`
 			: undefined;
 	// A project column whose root the config scan did not read (on the
 	// daemon: outside the fs allowlist): its state is unknown, not empty.
@@ -136,22 +169,22 @@ export function createScopeOps({
 		const unscanned = notScanned(key);
 		if (unscanned) return unscanned;
 		const sk = row.storeKind;
-		if (!sk) return 'This kind has no scope writer';
+		if (!sk) return 'This kind can’t be turned on or off by project';
 		const settings = sk === 'hook' || sk === 'mcp';
 		const dest = settings ? null : expectedPath('claude', sk, row.name, rootOf(key));
 		const there = dest ? atPath(dest, sk) : null;
 		// place_primitive has no clobber guard: a real file at the target is the
 		// first thing to rule out, and it is named, not folded into "enabled".
 		if (dest && there && !isLink(there)) {
-			return `A real ${isDirKind(sk) ? 'folder' : 'file'} is already at ${dest}; enabling would replace it`;
+			return `A real ${isDirKind(sk) ? 'folder' : 'file'} is already at ${dest}; turning this on would replace it`;
 		}
 		const mark = scopeMark(row, key, conflicts.get(row.key) ?? null);
-		if (mark === 'on' || mark === 'link' || mark === 'conflict') return 'Already enabled here';
+		if (mark === 'on' || mark === 'link' || mark === 'conflict') return 'Already on here';
 		if (!row.storeBacked)
-			return 'Not in the Ọba store, so there is nothing to place; use Copy here';
+			return 'Ikenga keeps no copy of its own to use here. Copy it instead';
 		if (settings) return undefined;
 		if (!dest) return rootWhy(key);
-		if (there) return 'Already enabled here';
+		if (there) return 'Already on here';
 		return undefined;
 	}
 
@@ -175,7 +208,7 @@ export function createScopeOps({
 			const exp = expectedPath('claude', sk, row.name, rootOf(k));
 			if (exp && samePath(placementTarget(cp, sk), exp)) return { key: k, p: cp };
 		}
-		return 'Not placed for claude at a checkable path in any other scope';
+		return 'There is no copy anywhere else to take it from';
 	}
 
 	/** Why Move/Copy into `key` must not run, or undefined. */
@@ -184,12 +217,12 @@ export function createScopeOps({
 		const unscanned = notScanned(key);
 		if (unscanned) return unscanned;
 		const sk = row.storeKind;
-		if (!sk) return 'This kind has no scope writer';
+		if (!sk) return 'This kind can’t be turned on or off by project';
 		const src = moveSource(row, key, from);
 		if (typeof src === 'string') return src;
 		if (sk === 'hook' || sk === 'mcp') {
 			const here = row.byScope.get(key);
-			return here && placementsIn(here, key).length > 0 ? 'Already present here' : undefined;
+			return here && placementsIn(here, key).length > 0 ? 'Already here' : undefined;
 		}
 		const dest = expectedPath('claude', sk, row.name, rootOf(key));
 		if (!dest) return rootWhy(key);
@@ -205,14 +238,14 @@ export function createScopeOps({
 		const sk = row.storeKind;
 		const cp = claudePlacement(row.byScope.get(key), key);
 		if (sk === 'hook' || sk === 'mcp') {
-			return cp && cp.mechanism === 'settings-key' ? cp : 'Nothing placed for claude here';
+			return cp && cp.mechanism === 'settings-key' ? cp : 'There is no copy here';
 		}
 		const dest = expectedPath('claude', sk, row.name, rootOf(key));
 		if (!dest) return rootWhy(key);
 		const there = row.items
 			.flatMap((it) => it.placements)
 			.find((p) => p.engine === 'claude' && samePath(placementTarget(p, sk), dest));
-		return there ?? `Nothing scanned at ${dest}`;
+		return there ?? `Nothing was found at ${dest}`;
 	}
 
 	/** Engine Disable: the placement at the path `disable_for_core` deletes, and a symlink. */
@@ -225,24 +258,24 @@ export function createScopeOps({
 		const mine = row.items
 			.flatMap((it) => it.placements)
 			.filter((p) => p.engine === engine && p.present);
-		if (mine.length === 0) return `Not placed for ${engine}`;
+		if (mine.length === 0) return `${engineName(engine)} doesn’t have it`;
 		if (sk === 'hook' || sk === 'mcp') {
 			if (!row.storeBacked)
-				return 'Not in the Ọba store; the entry cannot be matched to a store fragment';
+				return 'Ikenga didn’t add this entry, so it can’t tell which one it is';
 			const p = mine.find((x) => x.mechanism === 'settings-key');
-			return p ? { p, key: scopeKeyOf(p.scope) } : `Not placed for ${engine}`;
+			return p ? { p, key: scopeKeyOf(p.scope) } : `${engineName(engine)} doesn’t have it`;
 		}
-		let why = `The ${engine} placement is not at the path the disable command deletes`;
+		let why = `${engineName(engine)}’s copy isn’t where Ikenga puts them, so it is left alone`;
 		for (const p of mine) {
 			const key = scopeKeyOf(p.scope);
 			const dest = expectedPath(engine, sk, row.name, rootOf(key));
 			if (!dest) {
-				why = `The ${engine} target path for ${row.kind}s cannot be checked here`;
+				why = `Where ${engineName(engine)} keeps this can’t be checked here`;
 				continue;
 			}
 			if (!samePath(placementTarget(p, sk), dest)) continue;
 			if (!isLink(p)) {
-				why = `A real ${isDirKind(sk) ? 'folder' : 'file'}, not a store link; disabling would delete it`;
+				why = `A real ${isDirKind(sk) ? 'folder' : 'file'}, not a link; turning it off would delete it`;
 				continue;
 			}
 			return { p, key };
@@ -254,21 +287,21 @@ export function createScopeOps({
 	function engineEnableBlock(row: MatrixRow, engine: EngineId): string | undefined {
 		if (unknownReason) return unknownReason;
 		const sk = row.storeKind;
-		if (row.pkg || !sk) return 'Not placed per engine';
-		if (engineMark(row, engine) !== 'none') return `Already placed for ${engine}`;
-		if (!row.storeBacked) return 'Not in the Ọba store, so there is nothing to place';
+		if (row.pkg || !sk) return 'A package sets itself up for your engines';
+		if (engineMark(row, engine) !== 'none') return `${engineName(engine)} already has it`;
+		if (!row.storeBacked) return 'Ikenga keeps no copy of its own to give it';
 		if (sk === 'hook' || sk === 'mcp') return undefined;
 		const dest = expectedPath(engine, sk, row.name, homeDir || null);
 		if (!dest) {
 			return homeDir
-				? `The ${engine} target path for ${row.kind}s cannot be checked here`
-				: 'Home directory unknown, so the target path cannot be checked';
+				? `Where ${engineName(engine)} keeps this can’t be checked here`
+				: 'Your home folder isn’t known, so the place can’t be checked';
 		}
 		const there = atPath(dest, sk);
 		if (there && !isLink(there)) {
-			return `A real ${isDirKind(sk) ? 'folder' : 'file'} is already at ${dest}; enabling would replace it`;
+			return `A real ${isDirKind(sk) ? 'folder' : 'file'} is already at ${dest}; turning this on would replace it`;
 		}
-		if (there) return `Already placed for ${engine}`;
+		if (there) return `${engineName(engine)} already has it`;
 		return undefined;
 	}
 
@@ -276,34 +309,34 @@ export function createScopeOps({
 	 *  checks the Scopes cell popover's Disable runs. */
 	function disableBlock(row: MatrixRow, key: string): string | undefined {
 		const sk = row.storeKind;
-		if (!sk) return 'This kind has no scope writer';
+		if (!sk) return 'This kind can’t be turned on or off by project';
 		const where = scopeLabel(key);
 		const target = claudeTarget(row, key);
 		const settingsKind = sk === 'hook' || sk === 'mcp';
 		return typeof target === 'string'
 			? target
 			: settingsKind && !row.storeBacked
-				? `Not in the Ọba store: Disable would delete your own ${sk === 'mcp' ? 'MCP server' : 'hook'} entry from ${target.path}, including its settings. Use Remove from ${where} to delete it deliberately`
+				? `You added this ${sk === 'mcp' ? 'tool' : 'hook'} to ${target.path} yourself, so turning it off would delete it and its settings. Remove it from ${where} if you mean to`
 				: target.mechanism !== 'settings-key' && !isLink(target)
-					? `A real ${isDirKind(sk) ? 'folder' : 'file'}, not a store link; disabling would delete it. Use Remove from ${where}`
+					? `A real ${isDirKind(sk) ? 'folder' : 'file'}, not a link; turning it off would delete it. Remove it from ${where} if you mean to`
 					: undefined;
 	}
 
-	/** DEC-30 confirm for uninstalling a kernel pkg from `where`. */
+	/** Confirm for uninstalling a package from `where`. */
 	function pkgUninstallRequest(label: string, here: NgwaItem, where: string): ConfirmRequest {
 		return {
-			title: `Uninstall ${label}`,
+			title: `Uninstall ${label}?`,
 			confirmLabel: 'Uninstall',
+			tone: 'danger',
 			body: (
 				<>
 					<p>
-						Uninstalls <code>{here.id}</code> from {where}: it is unregistered and its install
-						record, settings and granted permissions are deleted.
+						It stops working in {where}. Its settings, and what you allowed it to do, are deleted.
+						You can’t undo this.
 					</p>
 					<p>
-						Its files at <code>{here.install_path ?? '—'}</code> are left on disk.
+						Its files stay at <code>{here.install_path ?? '—'}</code>.
 					</p>
-					<p>There is no undo.</p>
 				</>
 			),
 			run: () => actions.pkgUninstall(here.id),
@@ -320,24 +353,19 @@ export function createScopeOps({
 		const from = settings ? src.p.path : placementTarget(src.p, sk);
 		const to = settings ? null : expectedPath('claude', sk, row.name, rootOf(toKey));
 		return {
-			title: `Copy ${row.label} to ${scopeLabel(toKey)}`,
-			confirmLabel: 'Copy',
+			title: `Copy ${row.label} to ${scopeLabel(toKey)}?`,
+			confirmLabel: 'Copy it',
 			body: settings ? (
-				<>
-					<p>
-						Writes the store copy of the entry into {scopeLabel(toKey)}. The source{' '}
-						<code data-copy-source>{from}</code> is left as it is.
-					</p>
-				</>
+				<p>
+					It is added to {scopeLabel(toKey)}’s settings, the way Ikenga keeps it. The one in{' '}
+					<code data-copy-source>{from}</code> stays as it is.
+				</p>
 			) : (
 				<>
+					<FromTo from={<code data-copy-source>{from}</code>} to={<code data-copy-dest>{to}</code>} />
 					<p>
-						Copies <code data-copy-source>{from}</code> to <code data-copy-dest>{to}</code>. The
-						source is left as it is.
-					</p>
-					<p>
-						Nothing is overwritten: if anything already exists at the destination, including a
-						folder this screen cannot see, the copy is refused.
+						The first one stays as it is. Nothing is overwritten: if something is already there, the
+						copy stops.
 					</p>
 				</>
 			),
@@ -354,36 +382,32 @@ export function createScopeOps({
 		const settings = sk === 'hook' || sk === 'mcp';
 		const from = settings ? src.p.path : placementTarget(src.p, sk);
 		const to = settings ? null : expectedPath('claude', sk, row.name, rootOf(toKey));
+		const leaves =
+			src.key === 'personal'
+				? `Only ${scopeLabel(toKey)} can use it after this.`
+				: `${scopeLabel(src.key)} loses its own copy.`;
 		return {
-			title: `Move ${row.label} to ${scopeLabel(toKey)}`,
-			confirmLabel: 'Move',
+			title: `Move ${row.label} to ${scopeLabel(toKey)}?`,
+			confirmLabel: 'Move it',
+			tone: 'danger',
 			body: settings ? (
-				<>
-					<p>
-						Writes the store copy of the entry into {scopeLabel(toKey)}, then removes it from{' '}
-						<code data-move-source>{from}</code>.
-					</p>
-					<p>
-						Any local edits to the entry in that file are lost; the store fragment is what is
-						written.
-					</p>
-				</>
+				<p>
+					{leaves} It is added to {scopeLabel(toKey)}’s settings the way Ikenga keeps it, then removed
+					from <code data-move-source>{from}</code>. Changes you made there by hand are lost.
+				</p>
 			) : (
 				<>
-					<p>
-						Copies <code data-move-source>{from}</code> to <code>{to}</code>, then{' '}
-						<b>deletes the source</b>
-						{isDirKind(sk) ? ' folder and everything in it' : ''}.
-					</p>
-					{isLink(src.p) ? (
+					<p>{leaves}</p>
+					<FromTo from={<code data-move-source>{from}</code>} to={<code>{to}</code>} />
+					{isLink(src.p) && (
 						<p>
-							The source is a store link, so the destination becomes a <b>standalone copy</b> that
-							no longer receives store updates.
+							The first one is a link to Ikenga’s copy. The new one is a copy of its own, so updates
+							no longer reach it.
 						</p>
-					) : null}
+					)}
 					<p>
-						Nothing is overwritten: if anything already exists at the destination, including a
-						folder this screen cannot see, the move is refused and the source is kept.
+						Nothing is overwritten: if something is already there, the move stops and the first one
+						is kept. Once it has moved, the first {isDirKind(sk) ? 'folder' : 'file'} is deleted.
 					</p>
 				</>
 			),
@@ -401,23 +425,23 @@ export function createScopeOps({
 		const dir = isDirKind(sk) && p.mechanism !== 'settings-key';
 		const target = p.mechanism === 'settings-key' ? p.path : placementTarget(p, sk);
 		return {
-			title: `Remove ${row.label} from ${where}`,
-			confirmLabel: 'Remove',
+			title: `Remove ${row.label} from ${where}?`,
+			confirmLabel: 'Remove copy',
+			tone: 'danger',
 			body: (
 				<>
-					<p>
-						This removes {dir ? 'the folder ' : ''}
-						<code data-remove-path>{target}</code>
-						{p.mechanism === 'settings-key' ? ' (one entry)' : ''}.
-					</p>
 					<PlacementNature p={p} dir={dir} />
-					<p>There is no undo.</p>
+					<p>
+						<code data-remove-path>{target}</code>
+					</p>
 				</>
 			),
 			run: () => actions.remove(sk, row.name, wireOf(scopeKey)),
 		};
 	}
 
+	/** Put the project's copy in place of the personal one. The one deliberate
+	 *  overwrite, so it says what is deleted before anything is. */
 	function updatePersonalRequest(c: ScopeConflict): ConfirmRequest | null {
 		const sk = c.row.storeKind;
 		if (!sk || !c.project || unknownReason) return null;
@@ -428,38 +452,55 @@ export function createScopeOps({
 		// The path copy_core reads: resolve_scope_claude(project)/<kind>s/<name>.
 		const from = expectedPath('claude', sk, c.row.name, rootOf(projKey));
 		if (!from) return null;
+		const v = (x: string | null) => (x ? `, ${x}` : '');
+		const link = isLink(personal);
 		return {
-			title: `Update personal ${c.row.label}`,
-			confirmLabel: 'Overwrite personal',
+			title: `Replace your personal ${c.row.label}?`,
+			confirmLabel: 'Replace copy',
+			tone: 'danger',
 			body: (
 				<>
-					<p>
-						Copies the {scopeLabel(projKey)} version from <code data-update-source>{from}</code>{' '}
-						over {dir ? 'the folder ' : ''}
-						<code data-overwrite-path>{placementTarget(personal, sk)}</code>.
-					</p>
-					{isLink(personal) ? (
+					{link ? (
 						<p data-nature="link">
-							The personal copy is a <b>symlink</b>: the link is replaced by a real{' '}
-							{dir ? 'folder' : 'file'} and{' '}
-							{personal.in_store
-								? 'the store copy survives.'
-								: 'whatever it pointed at is left untouched.'}
-						</p>
-					) : dir ? (
-						<p data-nature="real-dir">
-							The personal copy is a <b>real folder</b>: the folder <b>and everything in it</b> are
-							replaced.
+							Your personal copy is a link. The link is replaced by a real {dir ? 'folder' : 'file'}.
+							What it pointed at is left alone, and its updates no longer reach you.
 						</p>
 					) : (
-						<p data-nature="real-file">
-							The personal copy is a <b>real file</b>: its current contents are overwritten.
+						<p data-nature={dir ? 'real-dir' : 'real-file'}>
+							{c.personal.version ? `Version ${c.personal.version}` : 'Your copy'} is deleted at once
+							{dir ? ', with everything in its folder' : ''}. You can’t get it back.
 						</p>
 					)}
-					<p>There is no undo.</p>
+					<dl className="facts">
+						<div>
+							<dt>{link ? 'Replaced' : 'Deleted'}</dt>
+							<dd>Your copy{v(c.personal.version)}</dd>
+						</div>
+						<div>
+							<dt>In its place</dt>
+							<dd>
+								{scopeLabel(projKey)}’s copy{v(c.project.version)}
+							</dd>
+						</div>
+						<div>
+							<dt>{dir ? 'Folder' : 'File'}</dt>
+							<dd>
+								<code data-overwrite-path>{placementTarget(personal, sk)}</code>
+							</dd>
+						</div>
+						<div>
+							<dt>Taken from</dt>
+							<dd>
+								<code data-update-source>{from}</code>
+							</dd>
+						</div>
+					</dl>
+					<p>
+						Every project that uses your copy gets this one from its next session.{' '}
+						{scopeLabel(projKey)} doesn’t change.
+					</p>
 				</>
 			),
-			// DEC-31: the one deliberate overwrite, behind this confirm.
 			run: () => actions.copy(sk, c.row.name, wireOf(projKey), 'workspace', { overwrite: true }),
 		};
 	}
@@ -525,6 +566,13 @@ export function NgwaPopMenu({
 }) {
 	const ref = useRef<HTMLDivElement>(null);
 	useEffect(() => {
+		// A menu opened at the pointer has no button to go back to.
+		const opener = document.activeElement as HTMLElement | null;
+		// Opened low in the window: move up until all of it shows.
+		const box = ref.current?.getBoundingClientRect();
+		if (box && ref.current?.style.top && box.bottom > window.innerHeight - 8) {
+			ref.current.style.top = `${Math.max(8, window.innerHeight - 8 - box.height)}px`;
+		}
 		if (autoFocus) {
 			const first = ref.current?.querySelector<HTMLButtonElement>('button:not([disabled])');
 			first?.focus();
@@ -533,8 +581,15 @@ export function NgwaPopMenu({
 			if (e.key === 'Escape') {
 				e.preventDefault();
 				onClose();
-				anchor?.current?.focus();
+				(anchor?.current ?? opener)?.focus();
+				return;
 			}
+			const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+			if (step === undefined || !ref.current?.contains(document.activeElement)) return;
+			e.preventDefault();
+			const all = [...ref.current.querySelectorAll<HTMLElement>('button:not([disabled])')];
+			const at = all.indexOf(document.activeElement as HTMLElement);
+			all[(at + step + all.length) % all.length]?.focus();
 		}
 		function onDown(e: MouseEvent) {
 			const t = e.target as Node;
@@ -561,11 +616,12 @@ export function NgwaPopMenu({
 			{!hasGroup && <div className="mgroup">{pop.title}</div>}
 			{pop.items.map((it, i) =>
 				it.group ? (
-					<div key={`grp-${i}`} className="mgroup">
+					<div key={`grp-${it.label}`} className="mgroup">
 						{it.label}
 					</div>
 				) : it.sep ? (
-					<div key={`sep-${i}`} className="msep" role="separator" />
+					// biome-ignore lint/suspicious/noArrayIndexKey: a line has no name, only its place
+					<hr key={`sep-${i}`} className="msep" />
 				) : (
 					<button
 						key={it.label}

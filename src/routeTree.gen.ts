@@ -41,13 +41,7 @@ import { Route as NgwaInstalledRouteImport } from './routes/ngwa/installed'
 import { Route as NgwaScopesRouteImport } from './routes/ngwa/scopes'
 import { Route as NgwaStoreRouteImport } from './routes/ngwa/store'
 import { Route as OnboardingIndexRouteImport } from './routes/onboarding/index'
-import { Route as OnboardingDoneRouteImport } from './routes/onboarding/done'
-import { Route as OnboardingEngineRouteImport } from './routes/onboarding/engine'
-import { Route as OnboardingEquipmentRouteImport } from './routes/onboarding/equipment'
-import { Route as OnboardingLookRouteImport } from './routes/onboarding/look'
-import { Route as OnboardingProjectRouteImport } from './routes/onboarding/project'
-import { Route as OnboardingShortcutsRouteImport } from './routes/onboarding/shortcuts'
-import { Route as OnboardingWelcomeRouteImport } from './routes/onboarding/welcome'
+import { Route as OnboardingSplatRouteImport } from './routes/onboarding/$'
 import { Route as OutboxApprovalsRouteImport } from './routes/outbox/approvals'
 import { Route as OutboxEmailRouteImport } from './routes/outbox/email'
 import { Route as OutboxNewsletterRouteImport } from './routes/outbox/newsletter'
@@ -74,17 +68,20 @@ import { Route as SettingsDataHealthRouteImport } from './routes/settings/data-h
 import { Route as SettingsDevicesRouteImport } from './routes/settings/devices'
 import { Route as SettingsEnginesRouteImport } from './routes/settings/engines'
 import { Route as SettingsIntegrationsRouteImport } from './routes/settings/integrations'
+import { Route as SettingsLayoutRouteImport } from './routes/settings/layout'
 import { Route as SettingsMembersRouteImport } from './routes/settings/members'
 import { Route as SettingsNotificationsRouteImport } from './routes/settings/notifications'
 import { Route as SettingsOnboardingRouteImport } from './routes/settings/onboarding'
 import { Route as SettingsPackagesRouteImport } from './routes/settings/packages'
 import { Route as SettingsPeopleRouteImport } from './routes/settings/people'
+import { Route as SettingsPermissionsRouteImport } from './routes/settings/permissions'
 import { Route as SettingsPkgAuditRouteImport } from './routes/settings/pkg-audit'
 import { Route as SettingsPkgHealthRouteImport } from './routes/settings/pkg-health'
 import { Route as SettingsPoliciesRouteImport } from './routes/settings/policies'
 import { Route as SettingsProfileRouteImport } from './routes/settings/profile'
 import { Route as SettingsProjectsRouteImport } from './routes/settings/projects'
 import { Route as SettingsSecretsRouteImport } from './routes/settings/secrets'
+import { Route as SettingsServicesRouteImport } from './routes/settings/services'
 import { Route as SettingsStorageRouteImport } from './routes/settings/storage'
 import { Route as SettingsTerminalRouteImport } from './routes/settings/terminal'
 import { Route as SettingsWorkspaceRouteImport } from './routes/settings/workspace'
@@ -254,39 +251,9 @@ const OnboardingIndexRoute = OnboardingIndexRouteImport.update({
   path: '/',
   getParentRoute: () => OnboardingRouteRoute,
 } as any)
-const OnboardingDoneRoute = OnboardingDoneRouteImport.update({
-  id: '/done',
-  path: '/done',
-  getParentRoute: () => OnboardingRouteRoute,
-} as any)
-const OnboardingEngineRoute = OnboardingEngineRouteImport.update({
-  id: '/engine',
-  path: '/engine',
-  getParentRoute: () => OnboardingRouteRoute,
-} as any)
-const OnboardingEquipmentRoute = OnboardingEquipmentRouteImport.update({
-  id: '/equipment',
-  path: '/equipment',
-  getParentRoute: () => OnboardingRouteRoute,
-} as any)
-const OnboardingLookRoute = OnboardingLookRouteImport.update({
-  id: '/look',
-  path: '/look',
-  getParentRoute: () => OnboardingRouteRoute,
-} as any)
-const OnboardingProjectRoute = OnboardingProjectRouteImport.update({
-  id: '/project',
-  path: '/project',
-  getParentRoute: () => OnboardingRouteRoute,
-} as any)
-const OnboardingShortcutsRoute = OnboardingShortcutsRouteImport.update({
-  id: '/shortcuts',
-  path: '/shortcuts',
-  getParentRoute: () => OnboardingRouteRoute,
-} as any)
-const OnboardingWelcomeRoute = OnboardingWelcomeRouteImport.update({
-  id: '/welcome',
-  path: '/welcome',
+const OnboardingSplatRoute = OnboardingSplatRouteImport.update({
+  id: '/$',
+  path: '/$',
   getParentRoute: () => OnboardingRouteRoute,
 } as any)
 const OutboxApprovalsRoute = OutboxApprovalsRouteImport.update({
@@ -419,6 +386,11 @@ const SettingsIntegrationsRoute = SettingsIntegrationsRouteImport.update({
   path: '/integrations',
   getParentRoute: () => SettingsRouteRoute,
 } as any)
+const SettingsLayoutRoute = SettingsLayoutRouteImport.update({
+  id: '/layout',
+  path: '/layout',
+  getParentRoute: () => SettingsRouteRoute,
+} as any)
 const SettingsMembersRoute = SettingsMembersRouteImport.update({
   id: '/members',
   path: '/members',
@@ -442,6 +414,11 @@ const SettingsPackagesRoute = SettingsPackagesRouteImport.update({
 const SettingsPeopleRoute = SettingsPeopleRouteImport.update({
   id: '/people',
   path: '/people',
+  getParentRoute: () => SettingsRouteRoute,
+} as any)
+const SettingsPermissionsRoute = SettingsPermissionsRouteImport.update({
+  id: '/permissions',
+  path: '/permissions',
   getParentRoute: () => SettingsRouteRoute,
 } as any)
 const SettingsPkgAuditRoute = SettingsPkgAuditRouteImport.update({
@@ -472,6 +449,11 @@ const SettingsProjectsRoute = SettingsProjectsRouteImport.update({
 const SettingsSecretsRoute = SettingsSecretsRouteImport.update({
   id: '/secrets',
   path: '/secrets',
+  getParentRoute: () => SettingsRouteRoute,
+} as any)
+const SettingsServicesRoute = SettingsServicesRouteImport.update({
+  id: '/services',
+  path: '/services',
   getParentRoute: () => SettingsRouteRoute,
 } as any)
 const SettingsStorageRoute = SettingsStorageRouteImport.update({
@@ -546,13 +528,7 @@ export interface FileRoutesByFullPath {
   '/ngwa/installed': typeof NgwaInstalledRoute
   '/ngwa/scopes': typeof NgwaScopesRoute
   '/ngwa/store': typeof NgwaStoreRoute
-  '/onboarding/done': typeof OnboardingDoneRoute
-  '/onboarding/engine': typeof OnboardingEngineRoute
-  '/onboarding/equipment': typeof OnboardingEquipmentRoute
-  '/onboarding/look': typeof OnboardingLookRoute
-  '/onboarding/project': typeof OnboardingProjectRoute
-  '/onboarding/shortcuts': typeof OnboardingShortcutsRoute
-  '/onboarding/welcome': typeof OnboardingWelcomeRoute
+  '/onboarding/$': typeof OnboardingSplatRoute
   '/outbox/approvals': typeof OutboxApprovalsRoute
   '/outbox/email': typeof OutboxEmailRoute
   '/outbox/newsletter': typeof OutboxNewsletterRoute
@@ -575,17 +551,20 @@ export interface FileRoutesByFullPath {
   '/settings/devices': typeof SettingsDevicesRoute
   '/settings/engines': typeof SettingsEnginesRoute
   '/settings/integrations': typeof SettingsIntegrationsRoute
+  '/settings/layout': typeof SettingsLayoutRoute
   '/settings/members': typeof SettingsMembersRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/onboarding': typeof SettingsOnboardingRoute
   '/settings/packages': typeof SettingsPackagesRoute
   '/settings/people': typeof SettingsPeopleRoute
+  '/settings/permissions': typeof SettingsPermissionsRoute
   '/settings/pkg-audit': typeof SettingsPkgAuditRoute
   '/settings/pkg-health': typeof SettingsPkgHealthRoute
   '/settings/policies': typeof SettingsPoliciesRoute
   '/settings/profile': typeof SettingsProfileRoute
   '/settings/projects': typeof SettingsProjectsRoute
   '/settings/secrets': typeof SettingsSecretsRoute
+  '/settings/services': typeof SettingsServicesRoute
   '/settings/storage': typeof SettingsStorageRoute
   '/settings/terminal': typeof SettingsTerminalRoute
   '/settings/workspace': typeof SettingsWorkspaceRoute
@@ -629,13 +608,7 @@ export interface FileRoutesByTo {
   '/ngwa/installed': typeof NgwaInstalledRoute
   '/ngwa/scopes': typeof NgwaScopesRoute
   '/ngwa/store': typeof NgwaStoreRoute
-  '/onboarding/done': typeof OnboardingDoneRoute
-  '/onboarding/engine': typeof OnboardingEngineRoute
-  '/onboarding/equipment': typeof OnboardingEquipmentRoute
-  '/onboarding/look': typeof OnboardingLookRoute
-  '/onboarding/project': typeof OnboardingProjectRoute
-  '/onboarding/shortcuts': typeof OnboardingShortcutsRoute
-  '/onboarding/welcome': typeof OnboardingWelcomeRoute
+  '/onboarding/$': typeof OnboardingSplatRoute
   '/outbox/approvals': typeof OutboxApprovalsRoute
   '/outbox/email': typeof OutboxEmailRoute
   '/outbox/newsletter': typeof OutboxNewsletterRoute
@@ -658,17 +631,20 @@ export interface FileRoutesByTo {
   '/settings/devices': typeof SettingsDevicesRoute
   '/settings/engines': typeof SettingsEnginesRoute
   '/settings/integrations': typeof SettingsIntegrationsRoute
+  '/settings/layout': typeof SettingsLayoutRoute
   '/settings/members': typeof SettingsMembersRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/onboarding': typeof SettingsOnboardingRoute
   '/settings/packages': typeof SettingsPackagesRoute
   '/settings/people': typeof SettingsPeopleRoute
+  '/settings/permissions': typeof SettingsPermissionsRoute
   '/settings/pkg-audit': typeof SettingsPkgAuditRoute
   '/settings/pkg-health': typeof SettingsPkgHealthRoute
   '/settings/policies': typeof SettingsPoliciesRoute
   '/settings/profile': typeof SettingsProfileRoute
   '/settings/projects': typeof SettingsProjectsRoute
   '/settings/secrets': typeof SettingsSecretsRoute
+  '/settings/services': typeof SettingsServicesRoute
   '/settings/storage': typeof SettingsStorageRoute
   '/settings/terminal': typeof SettingsTerminalRoute
   '/settings/workspace': typeof SettingsWorkspaceRoute
@@ -716,13 +692,7 @@ export interface FileRoutesById {
   '/ngwa/installed': typeof NgwaInstalledRoute
   '/ngwa/scopes': typeof NgwaScopesRoute
   '/ngwa/store': typeof NgwaStoreRoute
-  '/onboarding/done': typeof OnboardingDoneRoute
-  '/onboarding/engine': typeof OnboardingEngineRoute
-  '/onboarding/equipment': typeof OnboardingEquipmentRoute
-  '/onboarding/look': typeof OnboardingLookRoute
-  '/onboarding/project': typeof OnboardingProjectRoute
-  '/onboarding/shortcuts': typeof OnboardingShortcutsRoute
-  '/onboarding/welcome': typeof OnboardingWelcomeRoute
+  '/onboarding/$': typeof OnboardingSplatRoute
   '/outbox/approvals': typeof OutboxApprovalsRoute
   '/outbox/email': typeof OutboxEmailRoute
   '/outbox/newsletter': typeof OutboxNewsletterRoute
@@ -745,17 +715,20 @@ export interface FileRoutesById {
   '/settings/devices': typeof SettingsDevicesRoute
   '/settings/engines': typeof SettingsEnginesRoute
   '/settings/integrations': typeof SettingsIntegrationsRoute
+  '/settings/layout': typeof SettingsLayoutRoute
   '/settings/members': typeof SettingsMembersRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/onboarding': typeof SettingsOnboardingRoute
   '/settings/packages': typeof SettingsPackagesRoute
   '/settings/people': typeof SettingsPeopleRoute
+  '/settings/permissions': typeof SettingsPermissionsRoute
   '/settings/pkg-audit': typeof SettingsPkgAuditRoute
   '/settings/pkg-health': typeof SettingsPkgHealthRoute
   '/settings/policies': typeof SettingsPoliciesRoute
   '/settings/profile': typeof SettingsProfileRoute
   '/settings/projects': typeof SettingsProjectsRoute
   '/settings/secrets': typeof SettingsSecretsRoute
+  '/settings/services': typeof SettingsServicesRoute
   '/settings/storage': typeof SettingsStorageRoute
   '/settings/terminal': typeof SettingsTerminalRoute
   '/settings/workspace': typeof SettingsWorkspaceRoute
@@ -804,13 +777,7 @@ export interface FileRouteTypes {
     | '/ngwa/installed'
     | '/ngwa/scopes'
     | '/ngwa/store'
-    | '/onboarding/done'
-    | '/onboarding/engine'
-    | '/onboarding/equipment'
-    | '/onboarding/look'
-    | '/onboarding/project'
-    | '/onboarding/shortcuts'
-    | '/onboarding/welcome'
+    | '/onboarding/$'
     | '/outbox/approvals'
     | '/outbox/email'
     | '/outbox/newsletter'
@@ -833,17 +800,20 @@ export interface FileRouteTypes {
     | '/settings/devices'
     | '/settings/engines'
     | '/settings/integrations'
+    | '/settings/layout'
     | '/settings/members'
     | '/settings/notifications'
     | '/settings/onboarding'
     | '/settings/packages'
     | '/settings/people'
+    | '/settings/permissions'
     | '/settings/pkg-audit'
     | '/settings/pkg-health'
     | '/settings/policies'
     | '/settings/profile'
     | '/settings/projects'
     | '/settings/secrets'
+    | '/settings/services'
     | '/settings/storage'
     | '/settings/terminal'
     | '/settings/workspace'
@@ -887,13 +857,7 @@ export interface FileRouteTypes {
     | '/ngwa/installed'
     | '/ngwa/scopes'
     | '/ngwa/store'
-    | '/onboarding/done'
-    | '/onboarding/engine'
-    | '/onboarding/equipment'
-    | '/onboarding/look'
-    | '/onboarding/project'
-    | '/onboarding/shortcuts'
-    | '/onboarding/welcome'
+    | '/onboarding/$'
     | '/outbox/approvals'
     | '/outbox/email'
     | '/outbox/newsletter'
@@ -916,17 +880,20 @@ export interface FileRouteTypes {
     | '/settings/devices'
     | '/settings/engines'
     | '/settings/integrations'
+    | '/settings/layout'
     | '/settings/members'
     | '/settings/notifications'
     | '/settings/onboarding'
     | '/settings/packages'
     | '/settings/people'
+    | '/settings/permissions'
     | '/settings/pkg-audit'
     | '/settings/pkg-health'
     | '/settings/policies'
     | '/settings/profile'
     | '/settings/projects'
     | '/settings/secrets'
+    | '/settings/services'
     | '/settings/storage'
     | '/settings/terminal'
     | '/settings/workspace'
@@ -973,13 +940,7 @@ export interface FileRouteTypes {
     | '/ngwa/installed'
     | '/ngwa/scopes'
     | '/ngwa/store'
-    | '/onboarding/done'
-    | '/onboarding/engine'
-    | '/onboarding/equipment'
-    | '/onboarding/look'
-    | '/onboarding/project'
-    | '/onboarding/shortcuts'
-    | '/onboarding/welcome'
+    | '/onboarding/$'
     | '/outbox/approvals'
     | '/outbox/email'
     | '/outbox/newsletter'
@@ -1002,17 +963,20 @@ export interface FileRouteTypes {
     | '/settings/devices'
     | '/settings/engines'
     | '/settings/integrations'
+    | '/settings/layout'
     | '/settings/members'
     | '/settings/notifications'
     | '/settings/onboarding'
     | '/settings/packages'
     | '/settings/people'
+    | '/settings/permissions'
     | '/settings/pkg-audit'
     | '/settings/pkg-health'
     | '/settings/policies'
     | '/settings/profile'
     | '/settings/projects'
     | '/settings/secrets'
+    | '/settings/services'
     | '/settings/storage'
     | '/settings/terminal'
     | '/settings/workspace'
@@ -1299,53 +1263,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OnboardingIndexRouteImport
       parentRoute: typeof OnboardingRouteRoute
     }
-    '/onboarding/done': {
-      id: '/onboarding/done'
-      path: '/done'
-      fullPath: '/onboarding/done'
-      preLoaderRoute: typeof OnboardingDoneRouteImport
-      parentRoute: typeof OnboardingRouteRoute
-    }
-    '/onboarding/engine': {
-      id: '/onboarding/engine'
-      path: '/engine'
-      fullPath: '/onboarding/engine'
-      preLoaderRoute: typeof OnboardingEngineRouteImport
-      parentRoute: typeof OnboardingRouteRoute
-    }
-    '/onboarding/equipment': {
-      id: '/onboarding/equipment'
-      path: '/equipment'
-      fullPath: '/onboarding/equipment'
-      preLoaderRoute: typeof OnboardingEquipmentRouteImport
-      parentRoute: typeof OnboardingRouteRoute
-    }
-    '/onboarding/look': {
-      id: '/onboarding/look'
-      path: '/look'
-      fullPath: '/onboarding/look'
-      preLoaderRoute: typeof OnboardingLookRouteImport
-      parentRoute: typeof OnboardingRouteRoute
-    }
-    '/onboarding/project': {
-      id: '/onboarding/project'
-      path: '/project'
-      fullPath: '/onboarding/project'
-      preLoaderRoute: typeof OnboardingProjectRouteImport
-      parentRoute: typeof OnboardingRouteRoute
-    }
-    '/onboarding/shortcuts': {
-      id: '/onboarding/shortcuts'
-      path: '/shortcuts'
-      fullPath: '/onboarding/shortcuts'
-      preLoaderRoute: typeof OnboardingShortcutsRouteImport
-      parentRoute: typeof OnboardingRouteRoute
-    }
-    '/onboarding/welcome': {
-      id: '/onboarding/welcome'
-      path: '/welcome'
-      fullPath: '/onboarding/welcome'
-      preLoaderRoute: typeof OnboardingWelcomeRouteImport
+    '/onboarding/$': {
+      id: '/onboarding/$'
+      path: '/$'
+      fullPath: '/onboarding/$'
+      preLoaderRoute: typeof OnboardingSplatRouteImport
       parentRoute: typeof OnboardingRouteRoute
     }
     '/outbox/approvals': {
@@ -1530,6 +1452,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsIntegrationsRouteImport
       parentRoute: typeof SettingsRouteRoute
     }
+    '/settings/layout': {
+      id: '/settings/layout'
+      path: '/layout'
+      fullPath: '/settings/layout'
+      preLoaderRoute: typeof SettingsLayoutRouteImport
+      parentRoute: typeof SettingsRouteRoute
+    }
     '/settings/members': {
       id: '/settings/members'
       path: '/members'
@@ -1563,6 +1492,13 @@ declare module '@tanstack/react-router' {
       path: '/people'
       fullPath: '/settings/people'
       preLoaderRoute: typeof SettingsPeopleRouteImport
+      parentRoute: typeof SettingsRouteRoute
+    }
+    '/settings/permissions': {
+      id: '/settings/permissions'
+      path: '/permissions'
+      fullPath: '/settings/permissions'
+      preLoaderRoute: typeof SettingsPermissionsRouteImport
       parentRoute: typeof SettingsRouteRoute
     }
     '/settings/pkg-audit': {
@@ -1605,6 +1541,13 @@ declare module '@tanstack/react-router' {
       path: '/secrets'
       fullPath: '/settings/secrets'
       preLoaderRoute: typeof SettingsSecretsRouteImport
+      parentRoute: typeof SettingsRouteRoute
+    }
+    '/settings/services': {
+      id: '/settings/services'
+      path: '/services'
+      fullPath: '/settings/services'
+      preLoaderRoute: typeof SettingsServicesRouteImport
       parentRoute: typeof SettingsRouteRoute
     }
     '/settings/storage': {
@@ -1667,24 +1610,12 @@ declare module '@tanstack/react-router' {
 }
 
 interface OnboardingRouteRouteChildren {
-  OnboardingDoneRoute: typeof OnboardingDoneRoute
-  OnboardingEngineRoute: typeof OnboardingEngineRoute
-  OnboardingEquipmentRoute: typeof OnboardingEquipmentRoute
-  OnboardingLookRoute: typeof OnboardingLookRoute
-  OnboardingProjectRoute: typeof OnboardingProjectRoute
-  OnboardingShortcutsRoute: typeof OnboardingShortcutsRoute
-  OnboardingWelcomeRoute: typeof OnboardingWelcomeRoute
+  OnboardingSplatRoute: typeof OnboardingSplatRoute
   OnboardingIndexRoute: typeof OnboardingIndexRoute
 }
 
 const OnboardingRouteRouteChildren: OnboardingRouteRouteChildren = {
-  OnboardingDoneRoute: OnboardingDoneRoute,
-  OnboardingEngineRoute: OnboardingEngineRoute,
-  OnboardingEquipmentRoute: OnboardingEquipmentRoute,
-  OnboardingLookRoute: OnboardingLookRoute,
-  OnboardingProjectRoute: OnboardingProjectRoute,
-  OnboardingShortcutsRoute: OnboardingShortcutsRoute,
-  OnboardingWelcomeRoute: OnboardingWelcomeRoute,
+  OnboardingSplatRoute: OnboardingSplatRoute,
   OnboardingIndexRoute: OnboardingIndexRoute,
 }
 
@@ -1737,17 +1668,20 @@ interface SettingsRouteRouteChildren {
   SettingsDevicesRoute: typeof SettingsDevicesRoute
   SettingsEnginesRoute: typeof SettingsEnginesRoute
   SettingsIntegrationsRoute: typeof SettingsIntegrationsRoute
+  SettingsLayoutRoute: typeof SettingsLayoutRoute
   SettingsMembersRoute: typeof SettingsMembersRoute
   SettingsNotificationsRoute: typeof SettingsNotificationsRoute
   SettingsOnboardingRoute: typeof SettingsOnboardingRoute
   SettingsPackagesRoute: typeof SettingsPackagesRoute
   SettingsPeopleRoute: typeof SettingsPeopleRoute
+  SettingsPermissionsRoute: typeof SettingsPermissionsRoute
   SettingsPkgAuditRoute: typeof SettingsPkgAuditRoute
   SettingsPkgHealthRoute: typeof SettingsPkgHealthRoute
   SettingsPoliciesRoute: typeof SettingsPoliciesRoute
   SettingsProfileRoute: typeof SettingsProfileRoute
   SettingsProjectsRoute: typeof SettingsProjectsRoute
   SettingsSecretsRoute: typeof SettingsSecretsRoute
+  SettingsServicesRoute: typeof SettingsServicesRoute
   SettingsStorageRoute: typeof SettingsStorageRoute
   SettingsTerminalRoute: typeof SettingsTerminalRoute
   SettingsWorkspaceRoute: typeof SettingsWorkspaceRoute
@@ -1767,17 +1701,20 @@ const SettingsRouteRouteChildren: SettingsRouteRouteChildren = {
   SettingsDevicesRoute: SettingsDevicesRoute,
   SettingsEnginesRoute: SettingsEnginesRoute,
   SettingsIntegrationsRoute: SettingsIntegrationsRoute,
+  SettingsLayoutRoute: SettingsLayoutRoute,
   SettingsMembersRoute: SettingsMembersRoute,
   SettingsNotificationsRoute: SettingsNotificationsRoute,
   SettingsOnboardingRoute: SettingsOnboardingRoute,
   SettingsPackagesRoute: SettingsPackagesRoute,
   SettingsPeopleRoute: SettingsPeopleRoute,
+  SettingsPermissionsRoute: SettingsPermissionsRoute,
   SettingsPkgAuditRoute: SettingsPkgAuditRoute,
   SettingsPkgHealthRoute: SettingsPkgHealthRoute,
   SettingsPoliciesRoute: SettingsPoliciesRoute,
   SettingsProfileRoute: SettingsProfileRoute,
   SettingsProjectsRoute: SettingsProjectsRoute,
   SettingsSecretsRoute: SettingsSecretsRoute,
+  SettingsServicesRoute: SettingsServicesRoute,
   SettingsStorageRoute: SettingsStorageRoute,
   SettingsTerminalRoute: SettingsTerminalRoute,
   SettingsWorkspaceRoute: SettingsWorkspaceRoute,

@@ -72,8 +72,8 @@ export function ServerHealthCard({
 }) {
 	const verdict = assess(health, now());
 	return (
-		<div id="server-health" data-testid="server-health-card">
-			<SettingGroup title="Server health">
+		<div data-testid="server-health-card">
+			<SettingGroup title="Server health" anchor="server-health">
 				<div className="space-y-3 px-4 py-3.5 text-sm">
 					<Summary health={health} verdict={verdict} refreshing={refreshing} now={now()} />
 					<ul className="grid gap-2 sm:grid-cols-2" aria-label="Server health checks">
@@ -111,12 +111,12 @@ function Summary({
 				<Activity aria-hidden className="size-3.5" />
 				{verdict.overall === 'ok' ? 'All checks pass' : LEVEL_COPY[verdict.overall]}
 			</span>
-			<span className="font-mono text-[11px] text-muted-foreground">
+			<span className="font-mono text-xs text-muted-foreground">
 				v{health.version}
 				{health.uptime_secs !== undefined && <> · up {fmtUptime(health.uptime_secs)}</>}
 				{health.cpu_count !== undefined && <> · {health.cpu_count} cores</>}
 			</span>
-			<span className="font-mono text-[11px] text-muted-foreground/80" aria-live="off">
+			<span className="font-mono text-xs text-muted-foreground/80" aria-live="off">
 				{health.stale ? 'last good reading, ' : ''}
 				{refreshing ? 'refreshing…' : `${ageSecs}s ago`}
 			</span>
@@ -136,7 +136,7 @@ function ChipRow({ chip }: { chip: Chip }) {
 				<span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
 					{chip.label}
 				</span>
-				<span className={cn('ml-auto text-[11px] font-medium', LEVEL_TEXT[chip.level])}>
+				<span className={cn('ml-auto text-xs font-medium', LEVEL_TEXT[chip.level])}>
 					{LEVEL_COPY[chip.level]}
 				</span>
 			</div>

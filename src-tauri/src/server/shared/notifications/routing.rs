@@ -609,32 +609,22 @@ impl AskKey {
         }
         AskKey::Other
     }
-
-    /// Whether the engine behind this ask offers "always for this project"
-    /// (§5.5 decision mapping): the ACP round-trip does (`allow_always`), the
-    /// hook gate does not; a relay mirror offers what its desktop ask does.
-    pub fn offers_always(&self) -> bool {
-        match self {
-            AskKey::Acp { .. } => true,
-            AskKey::Relay { key } => AskKey::parse(key).offers_always(),
-            _ => false,
-        }
-    }
 }
 
 /// `permission_decide`'s `decision`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     AllowOnce,
-    AllowAlwaysProject,
     Deny,
 }
 
 impl Decision {
     pub fn parse(s: &str) -> Option<Decision> {
         match s {
-            "allow_once" => Some(Decision::AllowOnce),
-            "allow_always_project" => Some(Decision::AllowAlwaysProject),
+            // `allow_always_project`: "Always" on an engine thread, which older
+            // clients and desktops may still send. It never saved a rule, so it
+            // is the one-time allow it always was, and is recorded as that.
+            "allow_once" | "allow_always_project" => Some(Decision::AllowOnce),
             "deny" => Some(Decision::Deny),
             _ => None,
         }
@@ -643,7 +633,6 @@ impl Decision {
     pub const fn as_str(self) -> &'static str {
         match self {
             Decision::AllowOnce => "allow_once",
-            Decision::AllowAlwaysProject => "allow_always_project",
             Decision::Deny => "deny",
         }
     }
@@ -791,8 +780,6 @@ pub enum Refusal {
     NotInShare,
     /// Steps 3b / 3c.
     OwnerApprovalRequired { secret_material: bool },
-    /// Step 3d.
-    MembersCannotPersist,
 }
 
 impl Refusal {
@@ -815,10 +802,6 @@ impl Refusal {
                     "this project requires the Owner to answer sensitive asks"
                 },
             ),
-            Refusal::MembersCannotPersist => AccessError::new(
-                Code::Forbidden,
-                "class=owner — members can't add an always-allow rule",
-            ),
         }
     }
 
@@ -828,15 +811,15 @@ impl Refusal {
         match self {
             Refusal::RoutingRefused => Some("routing_refused"),
             Refusal::OwnerApprovalRequired { .. } => Some("owner_approval_required"),
-            Refusal::MissingApprove | Refusal::MembersCannotPersist => Some("forbidden"),
+            Refusal::MissingApprove => Some("forbidden"),
             Refusal::AlreadyResolved | Refusal::NotInShare => None,
         }
     }
 }
 
-/// §5.4, normative. `decision` is `None` for the read model (step 3d only
-/// applies to a concrete `allow_always_project`).
-pub fn can_decide(d: &Decider, row: &AskRow, decision: Option<Decision>) -> Result<(), Refusal> {
+/// §5.4, normative, for any decision. (Step 3d, members never persist a rule,
+/// has nothing to apply to: no decision here saves one.)
+pub fn can_decide(d: &Decider, row: &AskRow) -> Result<(), Refusal> {
     // 1. shared{approve}; effective caps already include routing_ok.
     if !d.caps.contains(Cap::Approve) {
         return Err(if d.routing_withheld {
@@ -868,10 +851,6 @@ pub fn can_decide(d: &Decider, row: &AskRow, decision: Option<Decision>) -> Resu
                 secret_material: false,
             });
         }
-        // d.
-        if decision == Some(Decision::AllowAlwaysProject) {
-            return Err(Refusal::MembersCannotPersist);
-        }
     }
     // 4. own workspace: the Owner.
     Ok(())
@@ -891,7 +870,7 @@ pub fn waiting_on(refusal: Refusal) -> Option<WaitingOn> {
         Refusal::RoutingRefused => Some(WaitingOn::Device),
         Refusal::MissingApprove => Some(WaitingOn::Approve),
         Refusal::OwnerApprovalRequired { .. } => Some(WaitingOn::Owner),
-        Refusal::AlreadyResolved | Refusal::NotInShare | Refusal::MembersCannotPersist => None,
+        Refusal::AlreadyResolved | Refusal::NotInShare => None,
     }
 }
 
@@ -1018,7 +997,7 @@ pub async fn decide_with(
     let Some(decision) = Decision::parse(decision) else {
         return DecideReport::err(AccessError::new(
             Code::InvalidRequest,
-            "decision must be allow_once | allow_always_project | deny",
+            "decision must be allow_once | deny",
         ));
     };
     let row = match load_ask(pool, id).await {
@@ -1032,7 +1011,7 @@ pub async fn decide_with(
         row: Some(row.clone()),
         refused: None,
     };
-    if let Err(refusal) = can_decide(d, &row, Some(decision)) {
+    if let Err(refusal) = can_decide(d, &row) {
         report.refused = refusal.audit_reason();
         report.result = Err(refusal.to_error());
         return report;
@@ -1051,13 +1030,6 @@ pub async fn decide_with(
             return report;
         }
         _ => {}
-    }
-    if decision == Decision::AllowAlwaysProject && !key.offers_always() {
-        report.result = Err(AccessError::new(
-            Code::InvalidRequest,
-            "this ask has no \"always for this project\" option",
-        ));
-        return report;
     }
     match claim(pool, row.id, &d.by).await {
         Ok(true) => {}
@@ -1381,7 +1353,6 @@ impl Relay {
             "kind": "permission.decide",
             "via": "relay",
             "key": key,
-            "allowAlways": AskKey::parse(key).offers_always(),
             "expiresAtMs": expires,
         });
         // The whole request (`hook_ask::ask_json`), so the device answering
@@ -2234,7 +2205,7 @@ pub fn annotate_with(ctx: &AccessCtx, rows: &mut Value, relay_live: &dyn Fn(&str
                 | AskKey::Session { .. }
                 | AskKey::Relay { .. }
         );
-        let verdict = can_decide(&d, &row, None);
+        let verdict = can_decide(&d, &row);
         let (can, waiting) = match verdict {
             Ok(()) => (answerable, None),
             Err(r) => (false, waiting_on(r)),
@@ -2245,12 +2216,6 @@ pub fn annotate_with(ctx: &AccessCtx, rows: &mut Value, relay_live: &dyn Fn(&str
                 "waiting_on".into(),
                 waiting.map_or(Value::Null, |w| json!(w)),
             );
-            // "Always for this project" is offered only where the engine has
-            // one and the decider may persist a rule (§5.4 3d, §5.5).
-            let always = can
-                && key.offers_always()
-                && can_decide(&d, &row, Some(Decision::AllowAlwaysProject)).is_ok();
-            map.insert("can_allow_always".into(), Value::Bool(always));
             // The whole request is for whoever may answer it. A share member
             // who may not sees the row's one-line summary, as before.
             if !can && ctx.share.is_some() {
@@ -2724,11 +2689,19 @@ mod tests {
         for broken in ["permission:session:s-1", "permission:session::r"] {
             assert_eq!(AskKey::parse(broken), AskKey::Other, "{broken}");
         }
-        assert!(!AskKey::parse("permission:session:s-1:r").offers_always());
         assert_eq!(AskKey::parse("permission:terminal:abc"), AskKey::Terminal);
         assert_eq!(AskKey::parse("violation:x"), AskKey::Other);
-        assert!(AskKey::parse("permission:relay:permission:acp:t:r").offers_always());
-        assert!(!AskKey::parse("permission:relay:permission:hook:x").offers_always());
+        assert!(matches!(
+            AskKey::parse("permission:relay:permission:acp:t:r"),
+            AskKey::Relay { .. }
+        ));
+    }
+
+    /// Nothing here saves a rule, whatever an older client calls its answer.
+    #[test]
+    fn an_older_clients_always_is_a_one_time_allow() {
+        assert_eq!(Decision::parse("allow_always_project"), Some(Decision::AllowOnce));
+        assert_eq!(Decision::AllowOnce.as_str(), "allow_once");
     }
 
     // ── fixtures ──
@@ -3004,13 +2977,6 @@ mod tests {
             let r = decide_with(&pool, d, secret, "deny", &spy).await;
             assert_eq!(r.result.unwrap_err().code, Code::OwnerApprovalRequired);
         }
-        // Members never persist a rule (3d), even on a plain ask.
-        let r = decide_with(&pool, &op_off, plain, "allow_always_project", &spy).await;
-        let e = r.result.unwrap_err();
-        assert_eq!(
-            (e.code, e.message.starts_with("class=owner")),
-            (Code::Forbidden, true)
-        );
         assert!(
             spy.calls.lock().unwrap().is_empty(),
             "no refusal reaches a resolver"
@@ -3036,8 +3002,8 @@ mod tests {
         let r = decide_with(&pool, &rev, secret, "deny", &spy).await;
         assert_eq!(r.refused, Some("forbidden"));
 
-        // The Owner (own workspace, a session) decides the secret ask, and
-        // may persist a rule.
+        // The Owner (own workspace, a session) decides the secret ask. An older
+        // client's "always" is answered and recorded as the one time it is.
         let owner = Decider {
             by: DecidedBy {
                 principal_id: Some("owner".into()),
@@ -3053,6 +3019,7 @@ mod tests {
         assert!(r.result.is_ok(), "{:?}", r.result);
         let ev = audit_event_for(None, &r).unwrap();
         assert_eq!(ev.kind, "permission.decided");
+        assert_eq!(ev.detail["decision"], "allow_once");
         assert_eq!(ev.detail["sensitive"], 2);
         assert_eq!(ev.detail["requested_by"], "ada");
         // Already decided → conflict (step 2), never a second resolve.
@@ -3153,15 +3120,6 @@ mod tests {
             .unwrap()
             .unwrap()
             .id;
-        // The hook gate has no "always" option.
-        assert_eq!(
-            decide_with(&pool, &host, hook, "allow_always_project", &spy)
-                .await
-                .result
-                .unwrap_err()
-                .code,
-            Code::InvalidRequest
-        );
         assert_eq!(
             decide_with(&pool, &host, hook, "maybe", &spy)
                 .await
@@ -3259,7 +3217,7 @@ mod tests {
             );
         }
 
-        // The listed mirror row offers "always" (ACP) to an approve device.
+        // The listed mirror row is an approve device's to answer, once.
         let mut rows = serde_json::to_value(
             super::super::list(&pool, &Default::default())
                 .await
@@ -3269,10 +3227,11 @@ mod tests {
         let phone = owner_device(Tier::Approve, true);
         annotate(&phone, &mut rows);
         assert_eq!(rows[0]["can_decide"], true);
-        assert_eq!(rows[0]["can_allow_always"], true);
+        assert!(rows[0].get("can_allow_always").is_none());
+        assert!(rows[0]["action"].get("allowAlways").is_none());
         assert_eq!(rows[0]["action"]["via"], "relay");
 
-        // Decided on the phone: queued for the desktop, audited once (by the
+        // Decided on a phone with an older page: queued for the desktop, audited once (by the
         // caller of decide_with — the daemon's `decide`).
         let r = decide_with(
             &pool,
@@ -3288,7 +3247,7 @@ mod tests {
         let taken = relay.take(1000).await;
         assert_eq!(
             taken["decisions"],
-            json!([{"key": "permission:acp:th:r1", "decision": "allow_always_project",
+            json!([{"key": "permission:acp:th:r1", "decision": "allow_once",
                     "decidedVia": "device", "decidedDevice": "phone",
                     "decidedBy": phone.principal_id.to_string()}])
         );
@@ -3629,8 +3588,7 @@ mod tests {
             (json!(false), Value::Null),
             "terminal asks are open-only"
         );
-        assert_eq!(rows[1]["can_allow_always"], true);
-        assert_eq!(rows[0]["can_allow_always"], false);
+        assert!(rows[1].get("can_allow_always").is_none());
 
         let mut rows = base.clone();
         annotate(&owner_device(Tier::Dispatch, true), &mut rows);
@@ -3645,7 +3603,6 @@ mod tests {
         assert_eq!(pick(&rows, 0), (json!(true), Value::Null));
         assert_eq!(pick(&rows, 1), (json!(false), json!("owner")));
         assert_eq!(pick(&rows, 2), (json!(false), json!("owner")));
-        assert_eq!(rows[0]["can_allow_always"], false, "members never persist");
 
         let mut rows = base;
         annotate(&member(Role::Operator, Tier::Approve, false), &mut rows);
@@ -3705,12 +3662,12 @@ mod tests {
             sensitivity: Sensitivity::NONE,
         };
         assert_eq!(
-            can_decide(&Decider::from_ctx(&ctx), &row, None),
+            can_decide(&Decider::from_ctx(&ctx), &row),
             Err(Refusal::MissingApprove)
         );
         ctx.meta.routing_withheld_approve = true;
         assert_eq!(
-            can_decide(&Decider::from_ctx(&ctx), &row, None),
+            can_decide(&Decider::from_ctx(&ctx), &row),
             Err(Refusal::RoutingRefused)
         );
     }

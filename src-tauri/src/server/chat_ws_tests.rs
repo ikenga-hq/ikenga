@@ -460,7 +460,7 @@ async fn the_first_of_two_devices_approves() {
         .find(|r| r["id"] == ask["notification_id"])
         .unwrap_or_else(|| panic!("{rows}"));
     assert_eq!(row["can_decide"], true, "{row}");
-    assert_eq!(row["can_allow_always"], false);
+    assert!(row.get("can_allow_always").is_none(), "{row}");
     assert_eq!(row["action"]["via"], "session");
 
     // Someone who may only watch can't decide it.

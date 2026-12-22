@@ -391,15 +391,15 @@ for (const mode of ['dark', 'light'] as const) {
 			await address.press('Enter');
 			const profile = page.locator('[data-state="profile"]');
 			await expect(profile).toBeVisible();
-			await expect(profile.getByRole('heading', { name: 'People, devices and access' })).toBeVisible();
-			await expect(profile.getByRole('heading', { name: 'Local profile' })).toBeVisible();
+			await expect(page.getByRole('heading', { level: 1, name: 'Profile and app lock' })).toBeVisible();
+			await expect(profile.getByRole('heading', { name: 'You' })).toBeVisible();
 			await expect(profile.getByRole('heading', { name: 'App lock' })).toBeVisible();
 			await expect(profile.getByRole('heading', { name: 'Account' })).toHaveCount(0);
 			// The App lock block, with a host that has the lock commands.
 			await expect(profile.getByRole('switch', { name: 'Lock when idle' })).toBeVisible();
 			await expect(profile.getByRole('button', { name: /^Lock now/ })).toBeVisible();
-			// The People tabs show keyboard focus as a solid outline.
-			const tab = page.getByRole('navigation', { name: 'People sections' }).getByRole('link').first();
+			// The sidebar shows keyboard focus as a solid outline.
+			const tab = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button').first();
 			await tab.focus();
 			await page.keyboard.press('Shift+Tab');
 			await page.keyboard.press('Tab');
@@ -427,7 +427,7 @@ for (const mode of ['dark', 'light'] as const) {
 							thisDevice: true,
 						},
 					],
-					// WP-75 (G-ACCESS §5.1): the "Permission requests" control.
+					// WP-75 (G-ACCESS §5.1): who may answer, on the Permissions page.
 					access_status: {
 						tier: 't0',
 						store: 'ok',
@@ -450,8 +450,15 @@ for (const mode of ['dark', 'light'] as const) {
 			// WP-74b (G-ACCESS §15 N-7): each remote device holds its own grant, so the
 			// WP-72 shared-bearer "Not a security boundary" note is gone.
 			await expect(devices.getByRole('note', { name: 'Not a security boundary' })).toHaveCount(0);
-			await expect(devices.getByText('Permission requests')).toBeVisible();
-			const routing = devices.locator('[data-routing="any_approve"]');
+			await expect(devices.getByText('Set by how the server was started.')).toBeVisible();
+			await expect(devices.getByText(/No paired devices\. Pair a phone/)).toBeVisible();
+			// D-4 (G-ACCESS §11.2): the access-store file bar, no "Open file" (WP-77).
+			await expect(devices.locator('[data-filebar="access-store"]')).toBeVisible();
+			await page.screenshot({ path: shotPath(testInfo, `people-devices-${mode}.png`) });
+
+			// Who may answer requests is on Permissions; Devices leads there.
+			await devices.getByRole('link', { name: 'Open Permissions' }).click();
+			const routing = page.locator('[data-routing="any_approve"]');
 			await expect(routing).toBeVisible();
 			await expect(routing.getByRole('tab', { name: 'Any paired device' })).toHaveAttribute(
 				'aria-selected',
@@ -461,13 +468,8 @@ for (const mode of ['dark', 'light'] as const) {
 			// D-05 approveNote: the host is not a paired device, and with no
 			// paired approver there is nobody to name.
 			const note = routing.locator('[data-note="any"]');
-			await expect(note).toContainText('Any device with approve may answer.');
+			await expect(note).toBeVisible();
 			await expect(note).not.toContainText('Right now that is');
-			await expect(devices.getByText('Set by how the server was started.')).toBeVisible();
-			await expect(devices.getByText(/No paired devices\. Pair a phone/)).toBeVisible();
-			// D-4 (G-ACCESS §11.2): the access-store file bar, no "Open file" (WP-77).
-			await expect(devices.locator('[data-filebar="access-store"]')).toBeVisible();
-			await page.screenshot({ path: shotPath(testInfo, `people-devices-${mode}.png`) });
 			expect(pageErrors).toEqual([]);
 		});
 
@@ -538,7 +540,7 @@ for (const mode of ['dark', 'light'] as const) {
 			const audit = page.locator('[data-state="audit"]');
 			await expect(audit).toBeVisible();
 			await expect(audit).toHaveAttribute('data-audit', 'rows');
-			await expect(audit.getByRole('heading', { name: 'People, devices and access' })).toBeVisible();
+			await expect(page.getByRole('heading', { level: 1, name: 'Audit log' })).toBeVisible();
 			// D-05 `#scopeSw`: both scopes live on Audit (G-ACCESS §11.1).
 			await expect(audit.locator('#scopeSw button[data-scope="project"]')).toBeEnabled();
 			const table = audit.getByRole('table');

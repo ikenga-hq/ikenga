@@ -4,7 +4,7 @@
 //
 // - Remote access and Perimeter stay read-only: exposure is a daemon flag
 //   (§15 N-6, "Set by how the server was started").
-// - Permission requests: `routing-policy.tsx` (a stub here; WP-75 fills it).
+// - Who may answer requests moved to Settings › Permissions; a link stays.
 // - Devices: the access store's rows (`access_devices_list`): last seen,
 //   address, the capability menu (§1.3, `access_device_set_tier`), live
 //   sessions, and Revoke (§3.10: immediate, no Undo — D-5 / P-17).
@@ -12,6 +12,7 @@
 //   remote device holds its own grant (§15 N-7).
 
 import { ChevronDown, Plus, RefreshCw } from 'lucide-react';
+import { Link } from '@tanstack/react-router';
 import { useCallback, useEffect, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
@@ -56,17 +57,13 @@ import { usePairWatch } from './devices-pair-confirm';
 import { PairSheet } from './devices-pair-sheet';
 import { D05_DANGER, D05_FOCUS } from './focus';
 import { CELL_MENU, Kv, PeopleBlock, PeopleFileBar, PeopleHeader, PeopleRow } from './frame';
-import { RoutingPolicy } from './routing-policy';
 
 export function DevicesTab() {
 	const { view, refreshing, refresh } = useDevicesView();
 	const devices = useDevices();
 	const [pairing, setPairing] = useState(false);
 	return (
-		<div
-			data-state="devices"
-			className={`${D05_FOCUS} mx-auto w-full max-w-[960px] space-y-4 px-6 py-6`}
-		>
+		<div data-state="devices" className={`${D05_FOCUS} w-full space-y-4 px-6 pt-2 pb-10`}>
 			<PeopleHeader tab="devices" />
 			<RemoteAccessBlock view={view} refreshing={refreshing} onRefresh={refresh} />
 			<DevicesTableBlock devices={devices} onPair={() => setPairing(true)} />
@@ -167,6 +164,7 @@ function RemoteAccessBlock({
 	const serving = view.run === 'running' && view.address !== null;
 	return (
 		<PeopleBlock
+			anchor="remote-access"
 			title="Remote access"
 			right={
 				<>
@@ -218,8 +216,14 @@ function RemoteAccessBlock({
 					</>
 				)}
 			</PeopleRow>
-			<PeopleRow label="Permission requests" sub="Who may answer Chi's asks." top>
-				<RoutingPolicy />
+			<PeopleRow label="Who may answer requests" sub="This computer, or any paired device.">
+				<Link
+					to="/settings/permissions"
+					search={{ show: 'who-may-answer' }}
+					className="text-[13px] text-[var(--fg)] underline underline-offset-2"
+				>
+					Open Permissions
+				</Link>
 			</PeopleRow>
 			{view.source === 'desktop' && (
 				<PeopleRow label="Process">
@@ -255,6 +259,7 @@ function DevicesTableBlock({ devices, onPair }: { devices: DevicesState; onPair:
 	const rows = devices.rows ?? [];
 	return (
 		<PeopleBlock
+			anchor="devices"
 			title={
 				<>
 					Devices
@@ -274,7 +279,7 @@ function DevicesTableBlock({ devices, onPair }: { devices: DevicesState; onPair:
 				</Button>
 			}
 		>
-			<div className="-mx-3 overflow-x-auto">
+			<div className="-mx-4 overflow-x-auto">
 				<table className="w-full border-collapse text-left text-[length:var(--text-caption,12px)]">
 					<thead>
 						<tr className="border-b border-[var(--border-soft)] text-[length:var(--text-micro)] uppercase tracking-[0.08em] text-[var(--fg-muted)]">
@@ -393,7 +398,7 @@ function TierMenu({ device, onPick }: { device: DeviceView; onPick: (t: Tier) =>
 					{tierChoices().map((t) => (
 						<DropdownMenuRadioItem key={t.id} value={t.id} className="flex-col items-start">
 							<span>{t.label}</span>
-							<span className="text-[11px] text-[var(--fg-muted)]">{t.long}</span>
+							<span className="text-xs text-[var(--fg-muted)]">{t.long}</span>
 						</DropdownMenuRadioItem>
 					))}
 				</DropdownMenuRadioGroup>

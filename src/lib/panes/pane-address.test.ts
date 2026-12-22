@@ -110,6 +110,13 @@ describe('parsePaneAddress', () => {
 		});
 	});
 
+	it('reads a dot in a route’s query as part of the route, not a file', () => {
+		const path = '/settings/appearance?show=appearance.theme';
+		expect(parsePaneAddress(path)).toEqual({ kind: 'route', path });
+		const file = '/srv/what?.md';
+		expect(parsePaneAddress(file)).toEqual({ kind: 'artifact', path: file });
+	});
+
 	it('parses a leading-slash filesystem path with extension as artifact', () => {
 		expect(parsePaneAddress('/home/me/x.html')).toEqual({
 			kind: 'artifact',
@@ -206,5 +213,19 @@ describe('formatPaneAddressForDisplay', () => {
 		expect(
 			formatPaneAddressForDisplay({ kind: 'terminal', sessionId: 'tty1' }, new Map())
 		).toBeNull();
+	});
+});
+
+describe('an address that ends in a package id', () => {
+	it.each([
+		'/ngwa/item/com.ikenga.git',
+		'/ngwa/item/com.ikenga.git?tab=permissions',
+		'/pkg/com.ikenga.git',
+	])('%s is a page, not a file with an extension', (path) => {
+		expect(parsePaneAddress(path)).toEqual({ kind: 'route', path });
+	});
+
+	it('a real file is still a file', () => {
+		expect(parsePaneAddress('/home/me/com.ikenga.git/notes.html')?.kind).toBe('artifact');
 	});
 });

@@ -96,8 +96,8 @@ export async function termHooksStatuslineSnapshot(): Promise<Record<string, unkn
 	return invoke<Record<string, unknown>>('term_hooks_statusline_snapshot');
 }
 
-/** Answer a held `PreToolUse` gate. `gated: false`: nothing was waiting on it
- *  any more (answered already, or it timed out as a deny). */
+/** Answer a held `PermissionRequest`. `gated: false`: nothing was waiting on it
+ *  any more (answered already, or over). */
 export async function termHooksDecide(
 	requestId: string,
 	decision: 'approved' | 'denied'
@@ -748,7 +748,6 @@ export interface NotificationRow {
 	 */
 	can_decide?: boolean;
 	waiting_on?: null | 'owner' | 'device' | 'approve';
-	can_allow_always?: boolean;
 }
 
 export interface NotificationsUnreadCount {
@@ -2145,6 +2144,70 @@ function ngwaMockMutation(
 			: `${scopeRoot}/.claude/settings.json`,
 		linkTarget: fileBased ? store : null,
 	};
+}
+
+// ─── Claude Code's permission rules (Settings › Permissions) ─────────────────
+// Mirrors `server/shared/claude_store/rules.rs`.
+
+/** Whose settings file a rule is in: yours for every project, the repo's, or
+ *  yours for this project only. */
+export type PermissionRuleFile = 'user' | 'shared' | 'local';
+/** `allow` never asks; `deny` is always refused. */
+export type PermissionRuleList = 'allow' | 'deny';
+
+export interface PermissionRuleFileView {
+	file: PermissionRuleFile;
+	path: string;
+	exists: boolean;
+	/** Set when the file can't be read: its rules are then unknown, not none. */
+	problem: { message: string; line: number | null; column: number | null } | null;
+	allow: string[];
+	deny: string[];
+}
+
+export interface PermissionRulesView {
+	files: PermissionRuleFileView[];
+}
+
+export async function claudePermissionRulesRead(
+	projectId: string | null
+): Promise<PermissionRulesView> {
+	return invoke<PermissionRulesView>('claude_permission_rules_read', { projectId });
+}
+
+/** What "Always for this project" would save for one request. */
+export interface PermissionAlwaysOffer {
+	/** Covers exactly what was asked, or as near as a rule can. */
+	rule: string;
+	/** What it covers beyond this request, when a rule can't be narrower. */
+	covers: string | null;
+	/** The project the request came from, whichever is open. */
+	projectId: string;
+	project: string;
+	/** Your own file for that project. */
+	path: string;
+	git: 'ignored' | 'not_ignored' | 'no_repository' | 'unknown';
+}
+
+/** An offer, or why there is none. Writes nothing. */
+export async function claudePermissionAlwaysOffer(request: {
+	toolName: string;
+	toolInput: Record<string, unknown> | null;
+	cwd: string | null;
+}): Promise<{ offer: PermissionAlwaysOffer | null; why: string | null }> {
+	return invoke('claude_permission_always_offer', request);
+}
+
+/** Adds or removes one rule. The rest of the file stays as it is, and a file
+ *  that can't be read is refused, never replaced. */
+export async function claudePermissionRuleEdit(edit: {
+	projectId: string | null;
+	file: PermissionRuleFile;
+	list: PermissionRuleList;
+	op: 'add' | 'remove';
+	rule: string;
+}): Promise<PermissionRulesView> {
+	return invoke<PermissionRulesView>('claude_permission_rule_edit', edit);
 }
 
 /**

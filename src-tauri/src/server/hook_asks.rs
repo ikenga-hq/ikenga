@@ -1,7 +1,7 @@
 //! Daemon asks: the notification row and the audit trail of a held hook gate
 //! (the two gaps `server::term_hooks`'s first cut left).
 //!
-//! On the desktop a held `PreToolUse` writes a `permission` row
+//! On the desktop a held `PermissionRequest` writes a `permission` row
 //! (`notifications::producers::permission_from_hook_gate`) that the Needs you panel, the
 //! Companion cards, the home tile and Web Push all read, and that
 //! `permission_decide` answers through the shared decide core. A daemon
@@ -25,16 +25,17 @@
 //!   `term_hooks_decide` arm goes through the same row when one is open.
 //! * **Every end resolves the row.** Whoever removes a request from the held
 //!   table owns how it ended ([`Outcome`]) and flips the row; a decision, a
-//!   timeout, a dead terminal and a dropped hook connection are each exactly
-//!   one remover. The row is written *after* the request is parked, and the
+//!   timeout, an answer given in the terminal, a dead terminal and a dropped
+//!   hook connection are each exactly one remover. The row is written *after* the request is parked, and the
 //!   end waits for that write ([`AskRecord::wait_written`]), so an ask that
 //!   ends instantly can neither leave a pending row behind nor resolve one
 //!   that does not exist yet.
 //! * **Audit.** A decision is audited by the decide core as every other
 //!   `permission_decide` is (`permission.decided` / `permission.refused`). The
-//!   outcomes with no decider — the gate's own deny on timeout, a table that
-//!   was full, a terminal that ended, a hook that hung up — are audited here
-//!   as the same two kinds with an `outcome`. T0 appends to its access store;
+//!   outcomes with no decider — nobody answered in time, a terminal that
+//!   ended, a hook that hung up — are audited here as `permission.refused`
+//!   with an `outcome`: nothing was decided. An answer given in the terminal
+//!   is Claude Code's own to record, as it is with this off. T0 appends to its access store;
 //!   a T1 child holds none, so it queues a note for the broker, which is the
 //!   chain's one writer (`access::audit::child`).
 //!
@@ -83,10 +84,11 @@ pub(crate) enum Outcome {
     /// decision is audited by whichever door took it, so there is nothing
     /// more to say here than "the row is over".
     Answered,
-    /// Nobody answered inside the hold: the gate denied.
+    /// Someone answered Claude Code's own prompt first.
+    AnsweredInTerminal,
+    /// Nobody answered inside the hold: nothing decided, the terminal still
+    /// asks.
     TimedOut,
-    /// The held table was full: denied without parking (no row exists).
-    TableFull,
     /// The terminal's PTY exited with the ask held.
     TerminalEnded,
     /// The hook's HTTP connection went away with the ask held.
@@ -100,7 +102,7 @@ impl Outcome {
         match self {
             Outcome::Answered => "answered",
             Outcome::TimedOut => "timed_out",
-            Outcome::TableFull => "held_table_full",
+            Outcome::AnsweredInTerminal => "answered",
             Outcome::TerminalEnded => "terminal_ended",
             Outcome::HookDisconnected => "hook_disconnected",
             Outcome::ExpiredRestart => "expired:restart",
@@ -440,35 +442,6 @@ impl HookAsks {
         rt.spawn(async move { me.end(&rec, outcome).await });
     }
 
-    /// The ask never got parked (the table was full): there is no row to
-    /// flip, but the gate denied it, and that is a decision to record.
-    pub(crate) fn refused_unparked(
-        self: &Arc<Self>,
-        tool_name: Option<&str>,
-        tool_input: Option<&Value>,
-        terminal_id: &str,
-        cwd: Option<&str>,
-    ) {
-        let rec = AskRecord::new(
-            "unparked",
-            terminal_id,
-            tool_name,
-            tool_input,
-            cwd,
-            Duration::ZERO,
-        );
-        let Ok(rt) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let me = self.clone();
-        rt.spawn(async move {
-            // Never parked, so never classified by a row write.
-            let level = hook_ask::attribution(&rec.facts, None).sensitivity.level();
-            rec.row.lock().unwrap_or_else(|e| e.into_inner()).sensitive = level;
-            me.audit_outcome(&rec, Outcome::TableFull).await
-        });
-    }
-
     async fn end(&self, rec: &AskRecord, outcome: Outcome) {
         rec.wait_written().await;
         match self.pool().await {
@@ -483,15 +456,12 @@ impl HookAsks {
         self.audit_outcome(rec, outcome).await;
     }
 
-    /// `permission.decided {decision: deny, outcome}` for a deny the gate
-    /// delivered on its own; `permission.refused {reason, outcome}` for an ask
-    /// that ended with no live hook to answer.
+    /// `permission.refused {reason, outcome}` for an ask that ended with
+    /// nobody deciding it.
     async fn audit_outcome(&self, rec: &AskRecord, outcome: Outcome) {
-        let (kind, decision, reason) = match outcome {
-            Outcome::Answered => return,
-            Outcome::TimedOut | Outcome::TableFull => {
-                (NoteKind::Decided, Some("deny".to_string()), None)
-            }
+        let (kind, decision, reason): (_, Option<String>, _) = match outcome {
+            Outcome::Answered | Outcome::AnsweredInTerminal => return,
+            Outcome::TimedOut => (NoteKind::Refused, None, Some("not_applied".to_string())),
             Outcome::TerminalEnded | Outcome::HookDisconnected => (
                 NoteKind::Refused,
                 None,

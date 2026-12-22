@@ -331,12 +331,40 @@ describe('what it lists', () => {
 		expect(screen.getByRole('option', { name: 'Go to Outbox approvals' })).toBeTruthy();
 	});
 
-	it('finds a setting and opens its page', async () => {
+	it('finds a setting and opens its page at the control', async () => {
 		mount().type('density');
-		await userEvent.click(await screen.findByRole('option', { name: 'Density, Appearance' }));
-		await waitFor(() =>
-			expect(tabs()).toMatchObject([{ kind: 'route', path: '/settings/appearance' }])
+		await userEvent.click(
+			await screen.findByRole('option', { name: 'Space between rows, Appearance' })
 		);
+		await waitFor(() =>
+			expect(tabs()).toMatchObject([
+				{ kind: 'route', path: '/settings/appearance?show=appearance.density' },
+			])
+		);
+	});
+
+	it('finds a settings page by name, once, at the address it has now', async () => {
+		const { type } = mount();
+		type('keys, menus');
+		await userEvent.click(
+			await screen.findByRole('option', { name: 'Keys, menus and actions, Settings' })
+		);
+		await waitFor(() =>
+			expect(tabs()).toMatchObject([{ kind: 'route', path: '/settings/actions/keys' }])
+		);
+	});
+
+	it('lists a page named after its one control once', async () => {
+		mount().type('audit log');
+		expect(await screen.findAllByRole('option', { name: /^Audit log,/ })).toHaveLength(1);
+	});
+
+	it('says when a setting is not on this computer, and doesn’t open it', async () => {
+		mount().type('wsl network');
+		const row = await screen.findByRole('option', {
+			name: 'WSL network, Terminal · Only on Windows.',
+		});
+		expect(row.getAttribute('aria-disabled')).toBe('true');
 	});
 });
 
