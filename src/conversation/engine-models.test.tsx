@@ -79,5 +79,8 @@ describe('models of an engine that brings its own', () => {
 			[null, ['plain']],
 		]);
 		expect(modelName('a/b/c')).toBe('b/c');
+		expect(modelName('gpt-5.5')).toBe('GPT-5.5');
+		expect(modelName('gpt-6.1-sol')).toBe('GPT-6.1 Sol');
+		expect(modelName('openai/gpt-5.5')).toBe('gpt-5.5');
 	});
 });

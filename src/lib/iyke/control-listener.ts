@@ -16,8 +16,10 @@
 import { listen, type UnlistenFn } from '@/lib/transport';
 import { useEffect } from 'react';
 
-import { usePaneStore } from '@/lib/panes/pane-store';
+import { findLeaf } from '@/lib/panes/pane-reducer';
+import { lastClose, usePaneStore } from '@/lib/panes/pane-store';
 import type { PaneView } from '@/lib/panes/types';
+import { unsavedIn } from '@/lib/panes/unsaved-guard';
 import { modeForRoute } from '@/lib/shell/mode-routes';
 import {
 	type CoreMode,
@@ -27,6 +29,7 @@ import {
 	useShellStore,
 } from '@/lib/shell/shell-store';
 import { isSessionId } from '@/lib/panes/pane-address';
+import { type IykeCloseResult, iykeCloseDone } from '@/lib/tauri-cmd';
 import { conversationsEnabled, NEW_CONVERSATION } from '@/shell/conversations/store';
 import { createTerminalSession } from '@/terminal/single-terminal';
 
@@ -49,6 +52,7 @@ interface FocusPayload {
 }
 interface ClosePayload {
 	pane_id?: string | null;
+	request_id?: string;
 }
 interface RefreshPayload {
 	pane_id?: string | null;
@@ -176,12 +180,10 @@ export function useIykeControlListener(): void {
 
 		track(
 			listen<ClosePayload>('iyke:close', (e) => {
-				const paneId = e.payload?.pane_id;
-				if (paneId) {
-					usePaneStore.getState().closePane(paneId);
-				} else {
-					usePaneStore.getState().closeFocusedPane();
-				}
+				const { pane_id: paneId, request_id: id } = e.payload ?? {};
+				void closePaneForAgent(paneId ?? null).then((result) => {
+					if (id) return iykeCloseDone(id, result);
+				}, console.error);
 			})
 		);
 
@@ -197,6 +199,43 @@ export function useIykeControlListener(): void {
 			for (const u of unlisteners) u();
 		};
 	}, []);
+}
+
+/**
+ * Close a pane for an agent. It isn't asked anything, and can't end or discard
+ * anything: what runs goes on out of sight, unsaved edits are kept as drafts,
+ * and the answer says so.
+ */
+export async function closePaneForAgent(paneId: string | null): Promise<IykeCloseResult> {
+	const { root, focusedId, closePane } = usePaneStore.getState();
+	const id = paneId ?? focusedId;
+	const leaf = findLeaf(root, id);
+	const none = { still_running: [], ended: [], unsaved: [] };
+	if (!leaf) return { ok: false, error: `No pane ${id}.`, ...none };
+	const unsaved = unsavedIn(id, leaf.tabs);
+	const named = await namesOf(leaf.tabs);
+	closePane(id);
+	if (findLeaf(usePaneStore.getState().root, id)) {
+		return { ok: false, error: 'The last pane can’t be closed.', ...none };
+	}
+	const { running, ended, failed } = await lastClose();
+	return { ok: true, still_running: named([...running, ...failed]), ended: named(ended), unsaved };
+}
+
+/** Names for terminals, read while their tabs are still there. */
+async function namesOf(views: readonly PaneView[]) {
+	const [{ terminalTab, readListed }, { terminalName }] = await Promise.all([
+		import('@/terminal/closing'),
+		import('@/terminal/standing'),
+	]);
+	const listed = views.some((v) => v.kind === 'terminal') ? await readListed() : null;
+	const names = new Map<string, string>();
+	for (const v of views) {
+		const tab = v.kind === 'terminal' ? terminalTab(v.sessionId) : undefined;
+		if (tab) names.set(tab.id, terminalName(tab, listed));
+	}
+	return (ids: readonly string[]) =>
+		ids.map((terminal_id) => ({ terminal_id, name: names.get(terminal_id) ?? terminal_id }));
 }
 
 /**

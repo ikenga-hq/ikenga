@@ -16,6 +16,7 @@ import { cn } from '@/components/ui/utils';
 import { agentOpsUpsertJob } from '@/lib/tauri-cmd';
 import { honestRpcError } from '@/lib/transport/unavailable';
 import { forgetText, keepText, keptText } from '@/lib/work-lists/kept-text';
+import { personOnly } from '@/lib/person-only';
 import { PanelButton } from '@/components/ui/panel-button';
 import { Notice } from '@/shell/work-lists/list';
 import { FIELD } from '@/shell/work-lists/page';
@@ -324,7 +325,7 @@ export function AutomationForm({ job, onClose }: { job: Job | null; onClose: () 
 						)}
 					</div>
 					<DialogFooter>
-						<PanelButton kind="quiet" disabled={saving} onClick={discard}>
+						<PanelButton kind="quiet" {...personOnly} disabled={saving} onClick={discard}>
 							{same(draft, from) ? 'Cancel' : 'Discard'}
 						</PanelButton>
 						<PanelButton

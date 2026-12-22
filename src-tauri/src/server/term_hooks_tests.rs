@@ -23,6 +23,7 @@ use crate::db::PaDb;
 use crate::engines::EngineRegistry;
 use crate::executor::ExecutorTier;
 use crate::pty::PtyManager;
+use crate::server::shared::terminal_asks::{asking, Asking};
 use crate::server::{router_with_home, ServerConfig};
 
 thread_local! {
@@ -602,6 +603,52 @@ async fn a_statusline_posts_a_snapshot_the_hud_can_read_back() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "a snapshot is an object");
 }
 
+/// Changes tab: the two reports around an edit name the session for the lines
+/// it wrote, through the same endpoint Claude Code posts to.
+#[tokio::test]
+async fn an_edit_reported_by_hooks_names_its_session() {
+    use super::super::shared::changes;
+    let d = daemon().await;
+    let secret = live(&d, "t-edit", 31).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    std::fs::write(root.join("a.txt"), "a\nb\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "first"]);
+    let report = |event: &str| {
+        json!({
+            "hook_event_name": event,
+            "tool_name": "Edit",
+            "tool_input": {
+                "file_path": root.join("a.txt"), "old_string": "b", "new_string": "B",
+            },
+        })
+    };
+    post_json(&d.router, EVENT_PATH, "t-edit", &secret, report("PreToolUse")).await;
+    std::fs::write(root.join("a.txt"), "a\nB\n").unwrap();
+    post_json(&d.router, EVENT_PATH, "t-edit", &secret, report("PostToolUse")).await;
+    let db = PaDb::new(d.data.join("ikenga.db"));
+    let view = changes::view(&changes::Place {
+        root: root.clone(),
+        data: root.join("../unused"),
+        check: Arc::new(|_| Ok(())),
+        db: Some(db.ensure_pool().await.unwrap()),
+    })
+    .await
+    .unwrap();
+    assert_eq!(view.files[0].parts[0].who[0].id, "t-edit");
+}
+
 // ─── hook events ─────────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -730,6 +777,7 @@ async fn an_approved_gate_allows_once_and_a_replayed_answer_takes_nothing() {
 
     let call = gated_call(&d, "t-gate", &secret);
     let held = event(&mut ws, "hooks://event").await;
+    assert_eq!(asking("t-gate"), Asking::Yes);
     assert_eq!(held["hook_event_name"], "PermissionRequest");
     assert_eq!(held["held"], true);
     assert_eq!(held["ikenga_terminal_id"], "t-gate");
@@ -751,6 +799,7 @@ async fn an_approved_gate_allows_once_and_a_replayed_answer_takes_nothing() {
     );
 
     let (status, body) = call.await.unwrap();
+    assert_eq!(asking("t-gate"), Asking::No);
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body,
@@ -814,9 +863,12 @@ async fn an_unanswered_gate_decides_nothing() {
 
     let call = gated_call(&d, "t-late", &secret);
     let held = event(&mut ws, "hooks://event").await;
+    assert_eq!(asking("t-late"), Asking::Yes);
     let request_id = held["request_id"].as_str().unwrap().to_string();
 
     let (status, body) = call.await.unwrap();
+    // The terminal still asks: nothing may be typed there.
+    assert_eq!(asking("t-late"), Asking::Yes);
     assert_eq!(status, StatusCode::OK);
     // Never a deny nobody gave: Claude Code's own prompt is still up.
     assert_eq!(body, json!({ "continue": true }));
@@ -846,11 +898,13 @@ async fn a_hook_that_hangs_up_cannot_be_answered() {
 
     let call = gated_call(&d, "t-hup", &secret);
     let held = event(&mut ws, "hooks://event").await;
+    assert_eq!(asking("t-hup"), Asking::Yes);
     let request_id = held["request_id"].as_str().unwrap().to_string();
     call.abort(); // Esc in the terminal: the response future is dropped
     let _ = call.await;
 
     let decided = event(&mut ws, "hooks://decision").await;
+    assert_eq!(asking("t-hup"), Asking::No);
     assert_eq!(decided["decision"], "ended");
     let res = ok(
         &d.router,

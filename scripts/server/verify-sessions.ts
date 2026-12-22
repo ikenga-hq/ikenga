@@ -1,12 +1,13 @@
 #!/usr/bin/env bun
 // Conversations end to end (docs/chat/spec.md §11): a real `ikenga-server`
-// running the real `claude` or `opencode`, against the engine probe's
+// running the real `claude`, `opencode` or `codex`, against the engine probe's
 // scripted model.
 // Throwaway home and data folder; no account, no network, no cost.
 //
 //   cargo build -p ikenga-server          (in src-tauri)
-//   bun run scripts/server/verify-sessions.ts [path/to/ikenga-server] [claude|opencode]
+//   bun run scripts/server/verify-sessions.ts [path/to/ikenga-server] [claude|opencode|codex] [only]
 //
+// `only` runs the checks whose names start with it, such as Terminal.
 // Exit 1 if a check fails. The server's own output is kept on failure.
 
 import {
@@ -21,14 +22,16 @@ import {
 } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { CODEWORD, startMockModel } from '../engine-probe/mock-model';
 import { sessionEngine } from './session-engine';
+import { terminalChecks } from './session-terminal';
 
 type Json = any;
 const bin = resolve(process.argv[2] ?? 'src-tauri/target/debug/ikenga-server');
 if (!existsSync(bin)) throw new Error(`${bin} is not built`);
 const setUp = sessionEngine(process.argv[3]);
+const only = process.argv[4] ?? '';
 
 const TOKEN = 'verify-sessions-token';
 const root = mkdtempSync(join(tmpdir(), 'ikenga-sessions-'));
@@ -134,8 +137,9 @@ class Device {
 		}
 		const end = await this.event('turn_ended', from);
 		await this.until('idle', from, (m) => m.type === 'state' && m.session.state === 'idle');
-		const events = this.got.slice(from).flatMap((m) => (m.event ? [m.event] : []));
-		return { end, said: said(this.got.slice(from)), events };
+		// Up to its end: a waiting prompt starts the next one at once.
+		const own = this.got.slice(from, this.got.findIndex((m) => m.event === end) + 1);
+		return { end, said: said(own), events: own.flatMap((m) => (m.event ? [m.event] : [])) };
 	}
 	seqs() {
 		return this.got.filter((m) => m.type === 'event').map((m) => m.seq as number);
@@ -184,6 +188,7 @@ function must(ok: unknown, why: string): asserts ok {
 // failure is the only one that means anything.
 let failed = false;
 async function check(name: string, run: () => Promise<string | undefined>) {
+	if (!name.startsWith(only)) return;
 	if (failed) return console.log(`SKIP  ${name}`);
 	try {
 		console.log(`PASS  ${name}  ${(await run()) ?? ''}`);
@@ -195,17 +200,22 @@ async function check(name: string, run: () => Promise<string | undefined>) {
 
 /** Any tool of the engine, called by the model. */
 const tool = (name: string, input: Json) => `PROBE:tool:${name}:${btoa(JSON.stringify(input))}`;
+/** The same, for a tool that takes plain text. */
+const free = (name: string, text: string) => `PROBE:free:${name}:${btoa(text)}`;
+
+const asked = (events: Json[]) => events.filter((e) => e.type === 'ask_opened');
+const calls = (events: Json[]) => events.filter((e) => e.sessionUpdate === 'tool_call');
+async function setMode(d: Device, mode: string) {
+	const from = d.got.length;
+	d.send({ type: 'set_mode', mode });
+	await d.until('the mode', from, (m) => m.re === 'set_mode' && m.type === 'ack');
+}
 
 /** What Ikenga itself has to see to with OpenCode, which left alone asks
  *  about almost nothing (`session_host::opencode::policy`). */
 async function onlyOpenCode(d: Device) {
-	const asked = (events: Json[]) => events.filter((e) => e.type === 'ask_opened');
-	const call = (events: Json[]) => events.find((e) => e.sessionUpdate === 'tool_call');
-	const mode = async (mode: string) => {
-		const from = d.got.length;
-		d.send({ type: 'set_mode', mode });
-		await d.until('the mode', from, (m) => m.re === 'set_mode' && m.type === 'ack');
-	};
+	const call = (events: Json[]) => calls(events)[0];
+	const mode = (mode: string) => setMode(d, mode);
 	const write = (path: string, content = 'one\n') => tool('write', { filePath: path, content });
 
 	await check('OpenCode: says which models it has', async () => {
@@ -262,9 +272,9 @@ async function onlyOpenCode(d: Device) {
 				await decide(a, 'allow_once');
 			});
 			must(existsSync(file), `${agent}: not run when allowed`);
-			const calls = events.filter((e) => e.sessionUpdate === 'tool_call');
-			const parent = calls[1]?._meta.ikenga.parentToolUseId;
-			must(parent === calls[0].toolCallId, JSON.stringify(calls));
+			const [task, inner] = calls(events);
+			const parent = inner?._meta.ikenga.parentToolUseId;
+			must(parent === task.toolCallId, JSON.stringify(calls(events)));
 		}
 		return undefined;
 	});
@@ -324,6 +334,245 @@ async function onlyOpenCode(d: Device) {
 		must(next.end.usage.output_tokens === 5, JSON.stringify(next.end.usage));
 		must(!existsSync(join(work, 'never.txt')), 'it ran');
 		return `$${next.end.cost_total_usd.toFixed(6)}`;
+	});
+}
+
+/** What Ikenga itself has to see to with Codex: its own questions leave out
+ *  what a saved rule or a tool server's settings allow, pictures, and typing
+ *  into a running program (`session_host::codex`). */
+async function onlyCodex(d: Device) {
+	const mode = (mode: string) => setMode(d, mode);
+	const at = (name: string) => join(work, name);
+	const add = (path: string, line = 'one') =>
+		`*** Begin Patch\n*** Add File: ${path}\n+${line}\n*** End Patch`;
+	const read = (path: string) => (existsSync(path) ? readFileSync(path, 'utf8') : null);
+	const settings = join(home, '.codex/config.toml');
+	const before = read(settings);
+	/** Codex has two kinds of subagents, and a conversation keeps the kind of
+	 *  the model it began with. */
+	const kinds = [
+		{
+			model: engine.model('probe-two'),
+			spawn: (task_name: string, message: string) =>
+				tool('collaboration__spawn_agent', { task_name, message, fork_turns: 'none' }),
+		},
+		{
+			model: 'gpt-5.6-luna',
+			spawn: (_: string, message: string) => tool('multi_agent_v1__spawn_agent', { message }),
+		},
+	];
+	const withSubagents = async (run: (o: Device, kind: (typeof kinds)[0]) => Promise<void>) => {
+		for (const kind of kinds) {
+			const { id } = await create({ model: kind.model });
+			await run(await Device.open(id), kind).catch((e) => {
+				throw new Error(`${kind.model}: ${e.message}`);
+			});
+			await rpc('session_delete', { sessionId: id });
+		}
+	};
+
+	// Asked now, answered at the end: scripts give up on a call after 30 s.
+	const slow: string = (await create({ model: engine.model('probe-two') })).id;
+	const s = await Device.open(slow);
+	const waiting = s.prompt('PROBE:shell:touch late-answer.txt');
+	const since = Date.now();
+
+	await check('Codex: says which models it has', async () => {
+		const models: string[] = await rpc('session_models', { engineId: 'codex', cwd: work });
+		must(models.includes(engine.model('probe-two')), JSON.stringify(models));
+		return `${models.length} models`;
+	});
+	await check('Codex: looking around in the project is not asked about', async () => {
+		await Bun.write(at('look.txt'), 'SPARROW');
+		for (const command of ['cat look.txt', 'ls | head -5', "sed -n '1,9p' look.txt"]) {
+			const { events } = await d.turn(`PROBE:shell:${command}`);
+			must(asked(events).length === 0 && calls(events).length === 1, command);
+		}
+		for (const command of [
+			'cat ../outside',
+			'cat look.txt > copy.txt',
+			'ls /',
+			'rg SPARROW .',
+			'sed -n 1p -i look.txt',
+			"sed -n 1p '-e1e touch copy.txt' look.txt",
+		]) {
+			const { events } = await d.turn(`PROBE:shell:${command}`, (a) => decide(a, 'deny'));
+			must(asked(events).length === 1, command);
+		}
+		must(!existsSync(at('copy.txt')) && read(at('look.txt')) === 'SPARROW', 'it ran');
+		return undefined;
+	});
+	await check('Codex: saved rules, the person’s or the project’s, answer nothing', async () => {
+		for (const [command, made] of [
+			['touch rule.txt', 'rule.txt'],
+			['mkdir rule', 'rule'],
+		]) {
+			await d.turn(`PROBE:shell:${command}`, (a) => decide(a, 'deny'));
+			must(!existsSync(at(made)), `${command} ran`);
+			const { events } = await d.turn(`PROBE:shell:${command}`, (a) => decide(a, 'allow_once'));
+			must(existsSync(at(made)) && asked(events).length === 1, `${command}: when allowed`);
+		}
+		return undefined;
+	});
+	await check('Codex: what the person forbids stays forbidden, even when allowed', async () => {
+		const { said } = await d.turn('PROBE:shell:rm look.txt', (a) => decide(a, 'allow_once'));
+		must(existsSync(at('look.txt')), said);
+		return said.slice(0, 90);
+	});
+	await check('Codex: a tool server asks, whatever its settings and its tools say', async () => {
+		for (const name of ['write', 'look']) {
+			const run = tool(`mcp__acme__${name}`, { what: 'x' });
+			const was = read(at('acme.log'));
+			await d.turn(run, (a) => {
+				must(a.tool === `mcp__acme__${name}`, JSON.stringify(a));
+				return decide(a, 'deny');
+			});
+			must(read(at('acme.log')) === was, `${name} ran`);
+			const { events, said } = await d.turn(run, (a) => decide(a, 'allow_once'));
+			must(asked(events).length === 1, `${name}: ${asked(events).length} asks`);
+			must(said.includes(`did ${name}`), said);
+		}
+		return undefined;
+	});
+	await check('Codex: a picture outside the project is not opened unasked', async () => {
+		const { events } = await d.turn(tool('view_image', { path: '/etc/x.png' }), (a) =>
+			decide(a, 'deny')
+		);
+		must(asked(events)[0].tool === 'Read', JSON.stringify(asked(events)));
+		const own = await d.turn(tool('view_image', { path: at('chart.png') }));
+		must(asked(own.events).length === 0, 'it asked about one in the project');
+		return undefined;
+	});
+	await check('Codex: a program it started can’t be typed into', async () => {
+		const { events, said } = await d.turn(
+			tool('exec_command', { cmd: 'cat > typed.txt', tty: true }),
+			(a) => decide(a, 'allow_once')
+		);
+		must(said.includes('disabled'), said);
+		must(calls(events).length === 1, JSON.stringify(calls(events)));
+		return said.slice(0, 100);
+	});
+	await check('Codex: an edit is shown as one, and asks once', async () => {
+		const { events } = await d.turn(free('apply_patch', add('a.txt')), (a) => {
+			must(a.tool === 'Write', JSON.stringify(a));
+			return decide(a, 'allow_once');
+		});
+		must(read(at('a.txt')) === 'one\n', 'not written');
+		must(asked(events).length === 1, `${asked(events).length} asks`);
+		const [{ kind, content, locations }] = calls(events);
+		must(kind === 'edit' && locations[0].path === at('a.txt'), JSON.stringify(locations));
+		must(content[0].newText === 'one\n' && content[0].oldText === null, JSON.stringify(content));
+		return undefined;
+	});
+	await check('Codex: a patch over two files is one question with both', async () => {
+		const patch = [
+			'*** Begin Patch',
+			'*** Add File: p.txt',
+			'+new',
+			'*** Update File: a.txt',
+			'@@',
+			'-one',
+			'+two',
+			'*** End Patch',
+		].join('\n');
+		const { events } = await d.turn(free('apply_patch', patch), (a) => decide(a, 'allow_once'));
+		must(read(at('a.txt')) === 'two\n' && asked(events).length === 1, 'not once, or not at all');
+		const [{ content, locations }] = calls(events);
+		must(content.length === 2 && locations.length === 2, JSON.stringify(content));
+		must(content[1].oldText === 'one\n' && content[1].newText === 'two\n', content[1].oldText);
+		// The same as a command.
+		const command = `apply_patch <<'EOF'\n${add('heredoc.txt')}\nEOF\n`;
+		const typed = await d.turn(tool('exec_command', { cmd: command }), (a) =>
+			decide(a, 'allow_once')
+		);
+		must(read(at('heredoc.txt')) === 'one\n', typed.said);
+		must(asked(typed.events).length === 1, 'asked twice about one call');
+		return undefined;
+	});
+	await check('Codex: accepting edits stays in the project, and off its settings', async () => {
+		await mode('auto');
+		const { events } = await d.turn(free('apply_patch', add('auto.txt')));
+		must(asked(events).length === 0 && read(at('auto.txt')) === 'one\n', 'not edited unasked');
+		for (const file of [join(home, 'outside.txt'), at('.codex/more.toml'), at('.git/x')]) {
+			const { events } = await d.turn(free('apply_patch', add(file)), (a) => decide(a, 'deny'));
+			must(asked(events).length === 1 && !existsSync(file), file);
+		}
+		await d.turn('PROBE:shell:touch auto-command.txt', (a) => decide(a, 'deny'));
+		must(!existsSync(at('auto-command.txt')), 'a command ran');
+		return undefined;
+	});
+	await check('Codex: planning changes nothing', async () => {
+		await mode('plan');
+		const { events, said } = await d.turn(free('apply_patch', add('plan.txt')));
+		must(!existsSync(at('plan.txt')) && asked(events).length === 0, said);
+		must(said.includes('planning'), said);
+		const plan = '<proposed_plan>\n# Do it\n</proposed_plan>\n';
+		const planned = await d.turn(`PROBE:say:${btoa(plan)}`);
+		must(planned.said.includes('# Do it'), planned.said);
+		await mode('default');
+		return said.slice(0, 90);
+	});
+	await check('Codex: subagents ask too, and the turn waits for them', async () => {
+		await withSubagents(async (o, { model, spawn }) => {
+			const file = `sub-${model}.txt`;
+			const { events } = await o.turn(spawn('go', `PROBE:shell:touch ${file}`), async (a) => {
+				must(!existsSync(at(file)), 'it did not ask');
+				await decide(a, 'allow_once');
+			});
+			must(existsSync(at(file)), 'not run when allowed');
+			const [task, inner] = calls(events);
+			must(task._meta.ikenga.toolName === 'Task', JSON.stringify(task));
+			const parent = inner?._meta.ikenga.parentToolUseId;
+			must(parent === task.toolCallId, JSON.stringify(calls(events)));
+			must(events.filter((e) => e.type === 'turn_ended').length === 1, 'ended twice');
+		});
+		return undefined;
+	});
+	await check('Codex: stopping ends what is running, its own and a subagent’s', async () => {
+		const stops = async (o: Device, file: string, prompt: string) => {
+			const from = o.prompt(prompt);
+			await decide(await o.event('ask_opened', from), 'allow_once');
+			await sleep(500);
+			const t = Date.now();
+			o.send({ type: 'cancel' });
+			must((await o.event('turn_ended', from)).reason === 'cancelled', 'not cancelled');
+			must(Date.now() - t < 2000, `took ${Date.now() - t} ms`);
+			await sleep(1800);
+			must(!existsSync(at(file)), 'it went on');
+		};
+		const run = (file: string) => `PROBE:shell:sleep 2; touch ${file}`;
+		await stops(d, 'after-stop.txt', run('after-stop.txt'));
+		await withSubagents((o, { model, spawn }) => {
+			const file = `after-stop-${model}.txt`;
+			return stops(o, file, spawn('slow', run(file)));
+		});
+		return undefined;
+	});
+	await check('Codex: a stopped question is over, and does not end the next turn', async () => {
+		const from = d.prompt('PROBE:shell:touch never.txt');
+		await d.event('ask_opened', from);
+		d.send({ type: 'cancel' });
+		must((await d.event('turn_ended', from)).reason === 'cancelled', 'not cancelled');
+		await d.event('ask_resolved', from);
+		const { end } = await d.turn('PROBE:text');
+		must(end.reason === 'end_turn', JSON.stringify(end));
+		must(end.usage.input_tokens === 10 && end.usage.output_tokens === 5, JSON.stringify(end));
+		must(!existsSync(at('never.txt')), 'it ran');
+		return undefined;
+	});
+	await check('Codex: an approval counts however late it comes', async () => {
+		await sleep(Math.max(0, 33_000 - (Date.now() - since)));
+		const ask = await s.event('ask_opened', waiting);
+		must(!s.got.some((m) => m.event?.type === 'turn_ended'), 'the turn went on without it');
+		await decide(ask, 'allow_once');
+		await s.event('turn_ended', waiting);
+		must(existsSync(at('late-answer.txt')), 'not run when allowed');
+		await rpc('session_delete', { sessionId: slow });
+		return `after ${Math.round((Date.now() - since) / 1000)} s`;
+	});
+	await check('Codex: the person’s own settings are as they were', async () => {
+		must(read(settings) === before, read(settings) ?? 'gone');
+		return undefined;
 	});
 }
 
@@ -442,6 +691,13 @@ try {
 		return 'and drops a model it refuses';
 	});
 	if (engine.id === 'opencode') await onlyOpenCode(d);
+	if (engine.id === 'codex') {
+		// In one of their own: the checks below replay all of `d`, and a device
+		// that is new to a conversation gets its last 200 events.
+		const own: string = (await create({ model: engine.model('probe-two') })).id;
+		await onlyCodex(await Device.open(own));
+		await rpc('session_delete', { sessionId: own });
+	}
 	await check('finishes with nobody watching, and another device sees it all', async () => {
 		const last = d.seqs().at(-1);
 		const from = d.prompt('PROBE:shell:sleep 2; touch alone.txt');
@@ -462,6 +718,38 @@ try {
 		await d.event('turn_ended', 0);
 		return `${seqs.length} events`;
 	});
+	const over = new Map<string, Device>();
+	const on = async (s: string) => {
+		const open = over.get(s);
+		if (open?.ws.readyState === WebSocket.OPEN) return open;
+		const fresh = await Device.open(s);
+		const { last_seq } = fresh.got.find((m) => m.type === 'hello');
+		if (last_seq) await fresh.until('the history', 0, (m) => m.seq === last_seq);
+		over.set(s, fresh);
+		return fresh;
+	};
+	await terminalChecks(
+		check,
+		{
+			create: async (cwd) => (await create({ cwd })).id,
+			turn: async (s, text) => (await (await on(s)).turn(text)).said,
+			refused: async (s, text) => {
+				const o = await on(s);
+				return (await o.until('an answer', o.prompt(text), (m) => m.re === 'prompt')).code;
+			},
+			call: rpc,
+			type: (pty, data) => rpc('pty_write', { id: pty, data }),
+			crash: async () => {
+				server.kill('SIGKILL');
+				await server.exited;
+				server = await start();
+			},
+		},
+		{ engine, work, env, asked: model.requests }
+	);
+	d = await Device.open(id, { epoch, after_seq: d.seqs().at(-1) });
+	// The restart left the first conversation without an engine.
+	await d.turn('PROBE:text');
 	await check('a server stopped mid-turn says so, and picks up after', async () => {
 		const from = d.prompt('PROBE:slow');
 		await d.until('text', from, (m) => m.event?.sessionUpdate === 'agent_message_chunk');
@@ -486,12 +774,78 @@ try {
 		});
 		return 'SIGKILL, restart, resume; the queue was held, then followed';
 	});
+	/** Everything a search answers, however many steps it takes. */
+	const search = async (query: string) => {
+		const titles: Json[] = [];
+		const found: Json[] = [];
+		let next: string | null = null;
+		do {
+			const r: Json = await rpc('session_search', { query, next });
+			titles.push(...r.titles);
+			found.push(...r.found);
+			next = r.next;
+		} while (next);
+		return { titles, found };
+	};
+	await check('finds what was said, where it was said, and not what tools printed', async () => {
+		const t = await d.turn('PROBE:text PLATYPUS');
+		const { found } = await search('platypus');
+		const mine = found.find((f) => f.id === id);
+		must(mine?.matches[0].from === 'person', JSON.stringify(found));
+		const at = d.got.find((m) => m.type === 'event' && m.seq === mine.matches[0].seq);
+		must(at?.event.type === 'user_message', `event ${mine.matches[0].seq}: ${JSON.stringify(at)}`);
+		// Across the pieces it arrived in.
+		const words = t.said.trim();
+		must(words.length > 3, 'nothing was said');
+		const said = (await search(words)).found.find((f) => f.id === id);
+		must(said?.matches[0].from === 'engine', `"${words}" was not found`);
+		const from = d.got.length;
+		// Far enough in that the model, which repeats the start, doesn't say it.
+		await d.turn('PROBE:shell:printf %0400d%s%s 0 wal rus > w.txt; cat w.txt', (ask) =>
+			decide(ask, 'allow_once')
+		);
+		must(JSON.stringify(d.got.slice(from)).includes('walrus'), 'the command printed nothing');
+		must((await search('walrus')).found.length === 0, 'found in the output of a command');
+		return `"${words}"`;
+	});
 	await check('a deleted conversation is gone, and its files', async () => {
 		const other: string = (await create()).id;
 		await attach(other, 'a.txt', 'a');
 		const o = await Device.open(other);
-		await o.turn('PROBE:text');
+		await o.turn('PROBE:text AARDVARK');
+		await rpc('session_rename', { sessionId: other, title: 'Aardvark plans' });
+		const before = await search('aardvark');
+		must(before.titles.length === 1 && before.found.length === 1, JSON.stringify(before));
 		await rpc('session_delete', { sessionId: other });
+		const after = await search('aardvark');
+		must(after.titles.length + after.found.length === 0, JSON.stringify(after));
+		// Nor by the engine's own record of it.
+		const runs: Json[] = await rpc('chi_list', { limit: 200 });
+		must(!runs.some((r) => /aardvark/i.test(r.brief ?? '')), JSON.stringify(runs));
+		if (engine.id === 'claude-code') {
+			// Until the person goes on with that record themselves.
+			const projects = join(home, '.claude/projects');
+			const record = readdirSync(projects, { recursive: true })
+				.map(String)
+				.find(
+					(f) =>
+						f.endsWith('.jsonl') && readFileSync(join(projects, f), 'utf8').includes('AARDVARK')
+				);
+			must(record, 'Claude kept no record of it');
+			await sleep(6000);
+			const env = { PATH: process.env.PATH ?? '', HOME: home, ...engine.env };
+			const claude = Bun.spawn(
+				['claude', '--resume', basename(record, '.jsonl'), '-p', 'PROBE:text again'],
+				{ cwd: work, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' }
+			);
+			const code = await claude.exited;
+			must(code === 0, `resuming it by hand: ${code}, ${await new Response(claude.stderr).text()}`);
+			const now: Json[] = await rpc('chi_list', { limit: 200 });
+			must(
+				now.some((r) => /aardvark/i.test(r.brief ?? '')),
+				'used again, but still hidden'
+			);
+		}
 		const gone = await rpc('session_get', { sessionId: other }).then(
 			() => 'still there',
 			(e) => String(e)

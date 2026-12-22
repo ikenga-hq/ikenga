@@ -562,14 +562,15 @@ fn known(tool: &str, input: Value) -> (String, Value) {
     (name.to_string(), Value::Object(input))
 }
 
-struct PatchedFile {
-    path: String,
-    old: Option<String>,
-    new: String,
+pub struct PatchedFile {
+    pub path: String,
+    /// `None`: a new file.
+    pub old: Option<String>,
+    pub new: String,
 }
 
 /// The files of an `apply_patch` patch, with the lines it shows of each.
-fn patched(patch: &str) -> Vec<PatchedFile> {
+pub fn patched(patch: &str) -> Vec<PatchedFile> {
     let mut files: Vec<PatchedFile> = Vec::new();
     for line in patch.lines() {
         let file = |path: &str, old: Option<String>| PatchedFile {
@@ -621,19 +622,30 @@ fn meta(parent: Option<&str>) -> Map<String, Value> {
 }
 
 fn tool_call(id: &str, call: &Call, parent: Option<&str>) -> DriverEvent {
-    let mut input = call.input.clone();
+    called(id, &call.tool, &call.input, diffs(call), parent)
+}
+
+/// A tool call, with the names and fields Claude's have.
+pub fn called(
+    id: &str,
+    tool: &str,
+    input: &Value,
+    diffs: Vec<Value>,
+    parent: Option<&str>,
+) -> DriverEvent {
+    let mut input = input.clone();
     let mut meta = meta(parent);
-    meta.insert("toolName".into(), json!(call.tool));
+    meta.insert("toolName".into(), json!(tool));
     if clip_value(&mut input) {
         meta.insert("truncated".into(), json!(true));
     }
     let mut update = json!({
         "sessionUpdate": "tool_call",
         "toolCallId": id,
-        "title": tool_title(&call.tool, &input),
-        "kind": tool_kind(&call.tool),
+        "title": tool_title(tool, &input),
+        "kind": tool_kind(tool),
         "status": "pending",
-        "content": diffs(call),
+        "content": diffs,
     });
     let paths: Vec<Value> = match (&input["paths"], &input["file_path"]) {
         (Value::Array(many), _) => many.iter().map(|p| json!({ "path": p })).collect(),
@@ -659,6 +671,11 @@ fn tool_result(id: &str, state: &Value, failed: bool, parent: Option<&str>) -> D
             .rsplit_once("\n</task_result>")
             .map_or(report, |r| r.0);
     }
+    returned(id, whole, failed, parent)
+}
+
+/// What a tool call came to.
+pub fn returned(id: &str, whole: &str, failed: bool, parent: Option<&str>) -> DriverEvent {
     let (text, cut) = clip(whole);
     let mut meta = meta(parent);
     if cut {

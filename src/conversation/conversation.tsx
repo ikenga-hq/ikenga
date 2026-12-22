@@ -10,6 +10,7 @@ import {
 	Info,
 	Pencil,
 	RefreshCw,
+	SquareTerminal,
 	Trash2,
 	WifiOff,
 } from 'lucide-react';
@@ -31,6 +32,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { focusMarkerProps } from '@/lib/keymap/context-keys';
 import { installKeyDispatcher } from '@/lib/keymap/dispatcher';
+import { personOnly } from '@/lib/person-only';
 import { Composer } from './composer';
 import type { ConversationProps, SessionView } from './contract';
 import './conversation.css';
@@ -40,6 +42,7 @@ import type { SessionFile } from './files';
 import { useConversationKeys } from './keys';
 import { sessionStore } from './session-store';
 import { markOf, StateMark } from './state-mark';
+import { OpenTerminalDialog, ShowTerminal, terminalOffer } from './terminal';
 import { money, shortPath } from './text';
 import { openRequest, Timeline, type TimelineHandle } from './timeline';
 import { useSession } from './use-session';
@@ -63,13 +66,21 @@ export function Conversation(props: ConversationProps) {
 	return <Opened key={props.sessionId} {...props} />;
 }
 
-function Opened({ sessionId, touch = false, onBack, onOpenFiles, onGone }: ConversationProps) {
+function Opened({
+	sessionId,
+	touch = false,
+	onBack,
+	onOpenFiles,
+	onShowTerminal,
+	onGone,
+}: ConversationProps) {
 	const view = useSession(sessionId);
 	const root = useRef<HTMLElement>(null);
 	const timeline = useRef<TimelineHandle>(null);
 	const [files, setFiles] = useState<{ files: SessionFile[]; index: number } | null>(null);
 	const opener = useRef<HTMLElement | null>(null);
 	const deleting = useRef(false);
+	const [moving, setMoving] = useState(false);
 
 	const { problem, session } = view;
 	const gone = problem?.kind === 'gone';
@@ -146,7 +157,7 @@ function Opened({ sessionId, touch = false, onBack, onOpenFiles, onGone }: Conve
 		body = <Timeline view={view} touch={touch} onOpenFiles={openFiles} handle={timeline} />;
 	}
 
-	return (
+	const conversation = (
 		<section
 			ref={root}
 			className="tl"
@@ -162,6 +173,7 @@ function Opened({ sessionId, touch = false, onBack, onOpenFiles, onGone }: Conve
 					view={view}
 					touch={touch}
 					onBack={onBack}
+					onTerminal={onShowTerminal && (() => setMoving(true))}
 					onDelete={() => {
 						deleting.current = true;
 						void view.actions.remove();
@@ -197,8 +209,17 @@ function Opened({ sessionId, touch = false, onBack, onOpenFiles, onGone }: Conve
 					/>
 				</Suspense>
 			)}
+			{onShowTerminal && (
+				<OpenTerminalDialog
+					view={view}
+					open={moving}
+					onClose={() => setMoving(false)}
+					onOpened={onShowTerminal}
+				/>
+			)}
 		</section>
 	);
+	return <ShowTerminal value={onShowTerminal ?? null}>{conversation}</ShowTerminal>;
 }
 
 // ─── header ──────────────────────────────────────────────────────────────────
@@ -207,17 +228,21 @@ function Header({
 	view,
 	touch,
 	onBack,
+	onTerminal,
 	onDelete,
 }: {
 	view: SessionView;
 	touch: boolean;
 	onBack?: () => void;
+	/** Absent where there are no terminals. */
+	onTerminal?: () => void;
 	onDelete: () => void;
 }) {
 	const { session, state, problem } = view;
 	const [renaming, setRenaming] = useState(false);
 	const menu = useRef<HTMLButtonElement>(null);
 	const cost = totalCost(view);
+	const offer = onTerminal ? terminalOffer(view) : null;
 	const folder = session?.cwd.split(/[\\/]/).filter(Boolean).at(-1);
 	return (
 		<header className="tl-head" data-back={onBack ? '' : undefined}>
@@ -255,6 +280,12 @@ function Header({
 					{money(cost)}
 				</span>
 			)}
+			{offer && !offer.blocked && (
+				<button type="button" className="tl-btn tl-term" onClick={onTerminal}>
+					<SquareTerminal size={14} aria-hidden />
+					Open in terminal
+				</button>
+			)}
 			{session && problem?.kind !== 'gone' && (
 				<Menu
 					trigger={menu}
@@ -262,6 +293,8 @@ function Header({
 					touch={touch}
 					cost={cost}
 					onRename={() => setRenaming(true)}
+					offer={offer}
+					onTerminal={onTerminal}
 					onDelete={onDelete}
 				/>
 			)}
@@ -308,6 +341,8 @@ function Menu({
 	touch,
 	cost,
 	onRename,
+	offer,
+	onTerminal,
 	onDelete,
 }: {
 	trigger: React.RefObject<HTMLButtonElement | null>;
@@ -315,6 +350,8 @@ function Menu({
 	touch: boolean;
 	cost: number | null;
 	onRename: () => void;
+	offer: ReturnType<typeof terminalOffer>;
+	onTerminal?: () => void;
 	onDelete: () => void;
 }) {
 	const [asking, setAsking] = useState(false);
@@ -328,6 +365,7 @@ function Menu({
 			: 'This device can only read'
 		: null;
 	const busy = view.state && BUSY.has(view.state) ? `Available when ${name} finishes` : null;
+	const away = view.state === 'in_terminal' ? 'Take it back from the terminal first' : null;
 	const size = touch ? 18 : 14;
 	return (
 		<>
@@ -371,8 +409,20 @@ function Menu({
 							</span>
 						</DropdownMenuItem>
 					)}
+					{offer && (
+						<DropdownMenuItem disabled={!!offer.blocked} onSelect={() => onTerminal?.()}>
+							<SquareTerminal size={size} aria-hidden />
+							<span>
+								Open in terminal
+								<small>{offer.blocked ?? `Continue in ${name}’s own screen.`}</small>
+							</span>
+						</DropdownMenuItem>
+					)}
 					<DropdownMenuSeparator />
-					<DropdownMenuItem disabled={!!no} onSelect={() => void view.actions.archive(!archived)}>
+					<DropdownMenuItem
+						disabled={!!(no ?? away)}
+						onSelect={() => void view.actions.archive(!archived)}
+					>
 						{archived ? (
 							<ArchiveRestore size={size} aria-hidden />
 						) : (
@@ -382,17 +432,18 @@ function Menu({
 							{archived ? 'Bring back from the archive' : 'Archive'}
 							<small>
 								{no ??
+									away ??
 									(archived
 										? 'Shows it in lists again.'
 										: 'Hides it from lists. Nothing is deleted.')}
 							</small>
 						</span>
 					</DropdownMenuItem>
-					<DropdownMenuItem disabled={!!(no ?? busy)} onSelect={() => setAsking(true)}>
+					<DropdownMenuItem disabled={!!(no ?? busy ?? away)} onSelect={() => setAsking(true)}>
 						<Trash2 size={size} aria-hidden />
 						<span>
 							Delete
-							{(no ?? busy) && <small>{no ?? busy}</small>}
+							{(no ?? busy ?? away) && <small>{no ?? busy ?? away}</small>}
 						</span>
 					</DropdownMenuItem>
 				</DropdownMenuContent>
@@ -415,6 +466,7 @@ function Menu({
 						<button
 							type="button"
 							className="tl-btn bad"
+							{...personOnly}
 							onClick={() => {
 								setAsking(false);
 								onDelete();

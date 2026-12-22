@@ -14,7 +14,7 @@ export function ShortcutChip({ className, children, ...props }: React.ComponentP
 	return (
 		<kbd
 			className={cn(
-				'shrink-0 rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground',
+				'shrink-0 rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground',
 				className
 			)}
 			{...props}
@@ -86,7 +86,7 @@ export function CommandRow({
 				))}
 			<span className="flex-1 truncate">{label}</span>
 			{detail && (
-				<span className="shrink-0 truncate text-[10px] text-muted-foreground">{detail}</span>
+				<span className="shrink-0 truncate text-xs text-muted-foreground">{detail}</span>
 			)}
 			{shortcut && <ShortcutChip aria-hidden="true">{shortcut}</ShortcutChip>}
 			{trailing}

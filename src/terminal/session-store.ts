@@ -42,7 +42,16 @@ export type TerminalOwner =
 export interface TerminalTab {
 	id: string;
 	title: string;
-	spec: { cwd: string; cmd: string[]; env?: Record<string, string>; wrap?: AgentWrapOpts };
+	spec: {
+		cwd: string;
+		cmd: string[];
+		env?: Record<string, string>;
+		wrap?: AgentWrapOpts;
+		/** Set on a terminal that a conversation moved to: its id. The host
+		 *  opened it and decides when there may be another, so this tab only
+		 *  ever attaches (docs/chat/spec.md §8). */
+		conversationId?: string;
+	};
 	/** Claude session id captured from the `SessionStart` hook. Used to resume
 	 *  the conversation after an app restart. */
 	claudeSessionId?: string | null;
@@ -70,6 +79,9 @@ export interface TerminalTab {
 	endedAt?: number;
 	owner: TerminalOwner;
 	wasRunning?: boolean;
+	/** Its last tab was closed. Once its process is over too, the record goes
+	 *  as soon as the tab can no longer be reopened (`terminal/closing.ts`). */
+	closed?: boolean;
 }
 
 export interface RestoreNotice {
@@ -98,8 +110,12 @@ interface TerminalState {
 	resumeSaving: () => Promise<void>;
 
 	add: (spec: TerminalTab['spec'], title?: string, id?: string) => string;
+	/** Show a terminal the host opened, `ptyId`, as tab `id`. */
+	showHosted: (id: string, ptyId: string, spec: TerminalTab['spec'], title: string) => void;
 	setActive: (id: string) => void;
 	remove: (id: string) => void;
+	/** Whether its last tab was closed. */
+	setClosed: (id: string, closed: boolean) => void;
 	rename: (id: string, title: string) => void;
 	setPtyId: (id: string, ptyId: string | null, mode?: 'persistent' | 'ephemeral') => void;
 	setMode: (id: string, mode: 'persistent' | 'ephemeral') => void;
@@ -147,6 +163,7 @@ interface SerializedTab {
 	createdAt: number;
 	endedAt?: number;
 	owner?: TerminalOwner;
+	closed?: boolean;
 }
 
 /** ADR-013 §Addendum Decision 3 — drop credential-shaped env vars before a
@@ -186,6 +203,10 @@ export function canResumeTab(
 	return Boolean(tab.claudeSessionId ?? tab.lastClaudeSessionId);
 }
 
+/** Closed and over: kept only so that reopening its tab can say so. */
+export const isPutAway = (t: Pick<TerminalTab, 'closed' | 'status'>): boolean =>
+	t.closed === true && (t.status === 'exited' || t.status === 'error');
+
 function serialize(tabs: TerminalTab[]): SerializedTab[] {
 	return tabs.map(
 		({
@@ -201,6 +222,7 @@ function serialize(tabs: TerminalTab[]): SerializedTab[] {
 			createdAt,
 			endedAt,
 			owner,
+			closed,
 			wasRunning: prevWasRunning,
 		}) => {
 			const isCurrentlyRunning = status === 'running' || status === 'spawning';
@@ -227,6 +249,7 @@ function serialize(tabs: TerminalTab[]): SerializedTab[] {
 				createdAt,
 				endedAt,
 				owner,
+				closed,
 			};
 		}
 	);
@@ -451,6 +474,8 @@ export function openTabPty(tab: TerminalTab, opts: { forceEphemeral?: boolean } 
 		tab.id,
 		async () => {
 			if (attachId) return Pty.attach(attachId, tab.title);
+			// Starting it again from here could make two of one conversation.
+			if (tab.spec.conversationId) throw new Error('That terminal has closed.');
 			// Prime the per-terminal `--settings` path so claude terminals wire
 			// their hooks to the live bridge. Failure is non-fatal: the session
 			// falls back to running without live telemetry.
@@ -544,6 +569,16 @@ function toRestoredTab(
 			status: 'running',
 			wasRunning: true,
 			exitCode: null,
+			owner: { kind: 'sidepane' },
+		};
+	}
+
+	if (p.spec.conversationId) {
+		return {
+			...p,
+			ptyId: null,
+			status: 'exited',
+			wasRunning: false,
 			owner: { kind: 'sidepane' },
 		};
 	}
@@ -698,6 +733,28 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 			return tabId;
 		},
 
+		showHosted: (id, ptyId, spec, title) => {
+			const had = get().tabs.find((t) => t.id === id);
+			// Already attached, or ended since: that tab knows better.
+			if (had && (had.ptyId === ptyId || had.status === 'exited')) {
+				set({ activeId: id });
+				return;
+			}
+			const tab: TerminalTab = {
+				id,
+				title,
+				spec,
+				ptyId,
+				mode: 'ephemeral',
+				status: 'running',
+				exitCode: null,
+				createdAt: Date.now(),
+				owner: { kind: 'sidepane' },
+			};
+			set((s) => ({ tabs: [...s.tabs.filter((t) => t.id !== id), tab], activeId: id }));
+			persistDebounced();
+		},
+
 		setActive: (id) => {
 			set({ activeId: id });
 		},
@@ -727,6 +784,12 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 				};
 				visit(ps.root);
 			});
+		},
+
+		setClosed: (id, closed) => {
+			if (Boolean(get().tabs.find((t) => t.id === id)?.closed) === closed) return;
+			set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, closed } : t)) }));
+			persistDebounced();
 		},
 
 		rename: (id, title) => {

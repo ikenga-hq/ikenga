@@ -184,6 +184,27 @@ export function runStatusLabel(status: string): string {
 	return status === 'awaiting_auth' ? 'needs permission' : status.replace(/_/g, ' ');
 }
 
+/** A Chi run, or a Claude session that was in a terminal, as a row. */
+export function runRow(r: ChiCacheRow): SessionRow {
+	// `chi_list` also lists Claude sessions that were never a run; their
+	// "run id" is the session id. `chi_status` and `chi_resume` don't know
+	// it, so such a session can be read but not sent to.
+	const isRun = r.external_id !== r.run_id;
+	const label = `${r.engine_id} · ${r.brief?.slice(0, 40) || r.run_id.slice(0, 8)}`;
+	return {
+		id: `run:${r.run_id}`,
+		label,
+		detail: runStatusLabel(r.status),
+		tone: isRunLive(r.status) ? 'warn' : 'muted',
+		target: isRun
+			? { kind: 'chi', key: `run:${r.run_id}`, runId: r.run_id, label: `Chi · ${label}` }
+			: null,
+		conversation: {
+			source: isRun ? { kind: 'run', runId: r.run_id } : { kind: 'claude', sessionId: r.run_id },
+		},
+	};
+}
+
 /**
  * Live terminals first, then recent Chi runs. `foreground` is the served
  * `pty_foreground_snapshot`, keyed by PTY id; a terminal it lacks falls back
@@ -219,25 +240,7 @@ export function sessionRows(
 				conversation: terminalConversation(t.terminal_id, agent, fg, reports),
 			};
 		});
-	for (const r of runs.slice(0, 8)) {
-		// `chi_list` also lists Claude sessions that were never a run; their
-		// "run id" is the session id. `chi_status` and `chi_resume` don't know
-		// it, so such a session can be read but not sent to.
-		const isRun = r.external_id !== r.run_id;
-		const label = `${r.engine_id} · ${r.brief?.slice(0, 40) || r.run_id.slice(0, 8)}`;
-		rows.push({
-			id: `run:${r.run_id}`,
-			label,
-			detail: runStatusLabel(r.status),
-			tone: isRunLive(r.status) ? 'warn' : 'muted',
-			target: isRun
-				? { kind: 'chi', key: `run:${r.run_id}`, runId: r.run_id, label: `Chi · ${label}` }
-				: null,
-			conversation: {
-				source: isRun ? { kind: 'run', runId: r.run_id } : { kind: 'claude', sessionId: r.run_id },
-			},
-		});
-	}
+	rows.push(...runs.slice(0, 8).map(runRow));
 	return rows;
 }
 

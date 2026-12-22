@@ -25,6 +25,7 @@ export function viewWorkspace(view: PaneView): IkengaTint {
 		case 'artifact-studio':
 			return 'files';
 		case 'scratchpad':
+		case 'new':
 			return 'app';
 	}
 }

@@ -4,12 +4,15 @@ import {
 	ArrowUpRight,
 	Camera,
 	Code2,
+	Copy,
 	Download,
 	ExternalLink,
 	FolderOpen,
 	History,
 	Link as LinkIcon,
 	Monitor,
+	Maximize2,
+	Minimize2,
 	MoreHorizontal,
 	Pin as PinIcon,
 	RefreshCw,
@@ -24,7 +27,8 @@ import {
 	ZoomOut,
 } from 'lucide-react';
 import type { PaneId, PaneView } from '@/lib/panes/types';
-import { usePaneStore } from '@/lib/panes/pane-store';
+import { labelFor } from '@/lib/keymap/registry';
+import { isMaximised, usePaneStore } from '@/lib/panes/pane-store';
 import { findLeaf } from '@/lib/panes/pane-reducer';
 import { guardedClosePane } from '@/lib/panes/unsaved-guard';
 import { hasAddressBar } from '@/lib/panes/pane-address';
@@ -43,11 +47,13 @@ import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuItem,
-	DropdownMenuLabel,
 	DropdownMenuRadioGroup,
 	DropdownMenuRadioItem,
 	DropdownMenuSeparator,
 	DropdownMenuShortcut,
+	DropdownMenuSub,
+	DropdownMenuSubContent,
+	DropdownMenuSubTrigger,
 	DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover';
@@ -79,8 +85,10 @@ import { requestShareFile, useCanShareFile } from '@/shell/people/share-file';
 const PANE_MENU_ICONS: Readonly<Record<string, ReactNode>> = {
 	'pane.back': <ArrowLeft className="h-3.5 w-3.5" />,
 	'pane.forward': <ArrowRight className="h-3.5 w-3.5" />,
+	'pane.refresh': <RefreshCw className="h-3.5 w-3.5" />,
 	'pane.split-right': <SplitSquareHorizontal className="h-3.5 w-3.5" />,
 	'pane.split-down': <SplitSquareVertical className="h-3.5 w-3.5" />,
+	'pane.maximise': <Maximize2 className="h-3.5 w-3.5" />,
 	'viewer.open-in-browser': <ExternalLink className="h-3.5 w-3.5" />,
 	'viewer.toggle-source': <Code2 className="h-3.5 w-3.5" />,
 	'reveal-files': <FolderOpen className="h-3.5 w-3.5" />,
@@ -106,7 +114,7 @@ const DEVICE_VALUE: Readonly<Record<string, DeviceWidth>> = {
 	'viewer.device-full': 'full',
 };
 
-const HTML_ONLY_REASON = 'Only HTML artifacts are served over HTTP';
+const HTML_ONLY_REASON = 'Only for web pages';
 
 interface PaneToolbarProps {
 	paneId: PaneId;
@@ -192,14 +200,7 @@ export function PaneTools({ paneId, onRefresh, history, onPinToArtifacts }: Pane
 		>
 			<WebviewSessionControl view={activeTab} paneId={paneId} />
 			<ConversationPopOut view={activeTab} />
-			<IconButton
-				onClick={reload}
-				title="Refresh pane content"
-				aria-label="Refresh pane"
-				className={cn(PANE_TOOLS_HOVER, PANE_TOOLS_FOCUS)}
-			>
-				<RefreshCw className="h-3.5 w-3.5" />
-			</IconButton>
+			<MaximiseButton paneId={paneId} />
 			<DropdownMenu>
 				<DropdownMenuTrigger asChild>
 					<IconButton
@@ -211,7 +212,7 @@ export function PaneTools({ paneId, onRefresh, history, onPinToArtifacts }: Pane
 						<MoreHorizontal className="h-3.5 w-3.5" />
 					</IconButton>
 				</DropdownMenuTrigger>
-				<DropdownMenuContent align="end" className="w-64">
+				<DropdownMenuContent align="end" className="w-72">
 					{/* Mounted only while the menu is open (Radix mounts content
 					    lazily): no menu resolution, pkg kernel-status query or
 					    viewer/pins subscription for a closed menu. */}
@@ -220,6 +221,7 @@ export function PaneTools({ paneId, onRefresh, history, onPinToArtifacts }: Pane
 							{(pkg) => (
 								<PaneMenuBody
 									paneId={paneId}
+									reload={reload}
 									history={history}
 									onPinToArtifacts={onPinToArtifacts}
 									pkg={pkg}
@@ -229,6 +231,7 @@ export function PaneTools({ paneId, onRefresh, history, onPinToArtifacts }: Pane
 					) : (
 						<PaneMenuBody
 							paneId={paneId}
+							reload={reload}
 							history={history}
 							onPinToArtifacts={onPinToArtifacts}
 							pkg={NO_PKG_PANE_MENU}
@@ -240,14 +243,60 @@ export function PaneTools({ paneId, onRefresh, history, onPinToArtifacts }: Pane
 	);
 }
 
+/** One pane, or all of them again. Nothing to do with only one. */
+function MaximiseButton({ paneId }: { paneId: PaneId }) {
+	const toggle = usePaneStore((s) => s.toggleMaximised);
+	const count = usePaneStore((s) => s.leafCount());
+	const maximised = usePaneStore(isMaximised);
+	if (count < 2) return null;
+	const key = labelFor('pane.maximise');
+	if (maximised) {
+		return (
+			<button
+				type="button"
+				onClick={() => toggle(paneId)}
+				title={key}
+				className="flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-xs)] px-2 text-xs text-muted-foreground outline-none hover:bg-[var(--bg-raised)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+			>
+				<Minimize2 aria-hidden className="h-3.5 w-3.5" />
+				Show all {count} panes
+			</button>
+		);
+	}
+	return (
+		<IconButton
+			onClick={() => toggle(paneId)}
+			title={`Maximise this pane (${key})`}
+			aria-label="Maximise this pane"
+			className={cn(PANE_TOOLS_HOVER, PANE_TOOLS_FOCUS)}
+		>
+			<Maximize2 className="h-3.5 w-3.5" />
+		</IconButton>
+	);
+}
+
+interface Submenu {
+	label: string;
+	has: (id: string) => boolean;
+	icon: ReactNode;
+	detail?: string;
+	body?: (rows: RenderableMenuItem[]) => ReactNode;
+}
+
+const COPY_ROWS: ReadonlySet<string> = new Set(['copy-path', 'viewer.copy-url', 'pane.screenshot']);
+
 /** The pane `⋯` menu (G-ACTIONS §1.3 `pane`), resolved from the effective
  *  model while it is open. */
 function PaneMenuBody({
 	paneId,
+	reload,
 	history,
 	onPinToArtifacts,
 	pkg,
-}: Pick<PaneToolbarProps, 'paneId' | 'history' | 'onPinToArtifacts'> & { pkg: PkgPaneMenuData }) {
+}: Pick<PaneToolbarProps, 'paneId' | 'history' | 'onPinToArtifacts'> & {
+	reload: () => void;
+	pkg: PkgPaneMenuData;
+}) {
 	const splitPane = usePaneStore((s) => s.splitPane);
 	const revealPath = usePaneStore((s) => s.revealPath);
 	const canSplit = usePaneStore((s) => s.canSplit());
@@ -257,6 +306,7 @@ function PaneMenuBody({
 		return leaf?.tabs[leaf.activeTabIdx];
 	});
 
+	const maximised = usePaneStore(isMaximised);
 	const splitDisabled = !canSplit;
 	const closeDisabled = leafCount <= 1;
 	const canCopyPath = Boolean(activeTab && hasAddressBar(activeTab));
@@ -282,6 +332,10 @@ function PaneMenuBody({
 		target: { resource: tabPath, paneKind: activeTab?.kind },
 		conditions: {
 			history: Boolean(history),
+			// A package has its own; a terminal and an empty pane have nothing to
+			// read again.
+			reloadable:
+				pkg === NO_PKG_PANE_MENU && activeTab?.kind !== 'terminal' && activeTab?.kind !== 'new',
 			'artifact-tab': isArtifact,
 			shareable: isArtifact && canShare,
 			'artifact-or-route-tab': canCopyPath && tabPath !== undefined,
@@ -295,14 +349,16 @@ function PaneMenuBody({
 					return !history?.canGoForward;
 				case 'pane.split-right':
 				case 'pane.split-down':
-					return splitDisabled ? 'Max 6 panes' : false;
+					return splitDisabled ? 'Six panes is the most. Close one to split again.' : false;
+				case 'pane.maximise':
+					return leafCount < 2 ? 'This is the only pane' : false;
 				case 'viewer.open-in-browser':
 				case 'viewer.copy-url':
 					return isHtmlArtifact ? false : HTML_ONLY_REASON;
 				case 'viewer.pin-to-artifacts':
-					return alreadyPinned ? 'Already pinned' : false;
+					return alreadyPinned ? 'It’s there already' : false;
 				case 'pane.close':
-					return closeDisabled ? 'Cannot close last pane' : false;
+					return closeDisabled ? 'This is the only pane' : false;
 				// `screenshot_pane` is not served to a browser session (gap
 				// audit rank 15).
 				case 'pane.screenshot':
@@ -317,25 +373,37 @@ function PaneMenuBody({
 			'pane.forward': 'Forward',
 			'pane.split-right': 'Split right',
 			'pane.split-down': 'Split down',
-			'copy-path': 'Copy path',
+			'pane.maximise': maximised ? `Show all ${leafCount} panes` : 'Maximise this pane',
+			'pane.refresh': 'Reload',
+			'copy-path': 'Path',
+			'viewer.copy-url': 'Address',
+			'pane.screenshot': 'Picture',
+			'hand-to-chi': 'Hand to a Chi',
+			'viewer.pin-to-artifacts': 'Add to Artifacts',
+			'viewer.open-in-browser': 'Open in browser',
+			'reveal-files': 'Show in Files',
+			'viewer.device-phone': 'Phone, 390 px',
+			'viewer.device-tablet': 'Tablet, 768 px',
+			'viewer.device-full': 'Full width',
 			'files.download': downloadLabel(),
 			'files.share': 'Share…',
-			'viewer.toggle-source': viewerState.variant === 'source' ? 'Close source' : 'Open source',
+			'viewer.toggle-source': viewerState.variant === 'source' ? 'Close source' : 'Show source',
 			'viewer.zoom-in': 'Zoom in',
 			'viewer.zoom-out': 'Zoom out',
 			'viewer.zoom-reset': `Reset zoom (${viewerState.zoom}%)`,
-			'pane.screenshot': 'Screenshot',
-			'viewer.toggle-history': viewerState.variant === 'history' ? 'Close version history' : 'Version history',
+			'viewer.toggle-history': viewerState.variant === 'history' ? 'Close file history' : 'File history',
 			'pane.close': 'Close pane',
 		},
 		icons: { ...PANE_MENU_ICONS, ...pkg.icons },
 		destructive: ['pane.close'],
 		handlers: {
 			'pane.back': () => history?.back(),
+			'pane.refresh': reload,
 			'pane.forward': () => history?.forward(),
 			...pkg.handlers,
 			'pane.split-right': () => splitPane(paneId, 'horizontal'),
 			'pane.split-down': () => splitPane(paneId, 'vertical'),
+			'pane.maximise': () => usePaneStore.getState().toggleMaximised(paneId),
 			'copy-path': () => {
 				if (tabPath !== undefined) void copyText(tabPath);
 			},
@@ -380,64 +448,88 @@ function PaneMenuBody({
 	// Browser sessions: drop the rows that need the desktop's viewer server.
 	const rows = dropRemoteHiddenRows(resolvedRows);
 
-	// Adjacent `viewer.device-*` rows render as one "Device width" radio group
-	// (§1.3 rendering rule); every other row is a plain item.
+	const itemOf = (row: RenderableMenuItem) => (
+		<DropdownMenuItem
+			key={row.id}
+			data-action={row.dataAction}
+			disabled={row.disabled}
+			title={row.disabledReason}
+			variant={row.danger ? 'destructive' : undefined}
+			onSelect={row.run}
+		>
+			{row.icon}
+			<span className="whitespace-nowrap">{row.label}</span>
+			{row.shortcut && <DropdownMenuShortcut>{row.shortcut}</DropdownMenuShortcut>}
+		</DropdownMenuItem>
+	);
+	const widthOf = (group: RenderableMenuItem[]) => (
+		<DropdownMenuRadioGroup
+			value={viewerState.device}
+			onValueChange={(v) => setDevice(paneId, v as DeviceWidth)}
+		>
+			{group.map((item) => (
+				<DropdownMenuRadioItem
+					key={item.id}
+					value={DEVICE_VALUE[item.id] ?? ''}
+					data-action={item.dataAction}
+					disabled={item.disabled}
+				>
+					{item.label}
+				</DropdownMenuRadioItem>
+			))}
+		</DropdownMenuRadioGroup>
+	);
+	const submenus: readonly Submenu[] = [
+		{
+			label: 'Zoom',
+			has: (id) => id.startsWith('viewer.zoom-'),
+			icon: <ZoomIn className="h-3.5 w-3.5" />,
+			detail: `${viewerState.zoom}%`,
+		},
+		{
+			label: 'Width',
+			has: (id) => id in DEVICE_VALUE,
+			icon: <Smartphone className="h-3.5 w-3.5" />,
+			detail: { '390': 'Phone', '768': 'Tablet', full: 'Full' }[viewerState.device],
+			body: widthOf,
+		},
+		{
+			label: 'Copy',
+			has: (id) => COPY_ROWS.has(id),
+			icon: <Copy className="h-3.5 w-3.5" />,
+		},
+	];
+
+	// Neighbours that belong together open from one row. The menu can be
+	// changed by a person or a package, so it is by what is there, not by place.
 	const out: ReactNode[] = [];
 	for (let i = 0; i < rows.length; i++) {
 		const row = rows[i];
+		if (!row) continue;
 		if (row.kind === 'separator') {
 			out.push(<DropdownMenuSeparator key={`sep-${i}`} />);
 			continue;
 		}
-		if (row.display === 'radio' && DEVICE_VALUE[row.id]) {
-			const group: RenderableMenuItem[] = [];
-			while (i < rows.length) {
-				const next = rows[i];
-				if (next.kind !== 'item' || next.display !== 'radio' || !DEVICE_VALUE[next.id]) break;
-				group.push(next);
-				i++;
-			}
-			i--;
-			out.push(
-				<DropdownMenuLabel
-					key={`device-width-label-${group[0].id}`}
-					className="px-2 py-1 text-[10px] uppercase text-muted-foreground"
-				>
-					Device width
-				</DropdownMenuLabel>,
-				<DropdownMenuRadioGroup
-					key={`device-width-group-${group[0].id}`}
-					value={viewerState.device}
-					onValueChange={(v) => setDevice(paneId, v as DeviceWidth)}
-				>
-					{group.map((item) => (
-						<DropdownMenuRadioItem
-							key={item.id}
-							value={DEVICE_VALUE[item.id]}
-							data-action={item.dataAction}
-							disabled={item.disabled}
-						>
-							{item.icon}
-							{item.label}
-						</DropdownMenuRadioItem>
-					))}
-				</DropdownMenuRadioGroup>
-			);
+		const sub = submenus.find((s) => s.has(row.id));
+		const group: RenderableMenuItem[] = [];
+		for (let next = rows[i]; sub && next?.kind === 'item' && sub.has(next.id); next = rows[++i]) {
+			group.push(next);
+		}
+		if (sub) i--;
+		if (!sub || (group.length < 2 && !sub.body)) {
+			// On its own it has to say what it copies.
+			out.push(itemOf(sub?.label === 'Copy' ? { ...row, label: `Copy ${row.label.toLowerCase()}` } : row));
 			continue;
 		}
 		out.push(
-			<DropdownMenuItem
-				key={row.id}
-				data-action={row.dataAction}
-				disabled={row.disabled}
-				title={row.disabledReason}
-				variant={row.danger ? 'destructive' : undefined}
-				onSelect={row.run}
-			>
-				{row.icon}
-				{row.label}
-				{row.shortcut && <DropdownMenuShortcut>{row.shortcut}</DropdownMenuShortcut>}
-			</DropdownMenuItem>
+			<DropdownMenuSub key={`${sub.label}-${row.id}`}>
+				<DropdownMenuSubTrigger>
+					{sub.icon}
+					<span className="flex-1">{sub.label}</span>
+					{sub.detail && <span className="text-xs text-muted-foreground">{sub.detail}</span>}
+				</DropdownMenuSubTrigger>
+				<DropdownMenuSubContent>{sub.body ? sub.body(group) : group.map(itemOf)}</DropdownMenuSubContent>
+			</DropdownMenuSub>
 		);
 	}
 	return <>{out}</>;

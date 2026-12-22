@@ -23,6 +23,7 @@ import {
 } from './pane-reducer';
 import { MAX_CLOSED_HISTORY, type PaneTreeSnapshot } from './pane-persistence';
 import { bootRoutePath, hasTauriGlobals } from './url-sync';
+import type { CloseOutcome } from '@/terminal/closing';
 
 /** Per-pane navigation history. Used by the URL bar in pane-toolbar to
  * provide back/forward across path-bearing view kinds (route, artifact).
@@ -31,6 +32,11 @@ import { bootRoutePath, hasTauriGlobals } from './url-sync';
 export interface PaneHistory {
 	entries: PaneView[];
 	index: number;
+}
+
+export interface CloseOptions {
+	/** Terminals a person asked to end. Any other that runs something goes on. */
+	end?: readonly string[];
 }
 
 interface PaneStoreState {
@@ -51,16 +57,28 @@ interface PaneStoreState {
 	/** Request the Files sidebar to reveal + expand to this path in the workspace tree. */
 	revealPath: (path: string) => void;
 
+	/** Only the focused pane is shown. The others stay as they are, out of
+	 *  sight (`isMaximised` says whether that is so right now). */
+	maximised: boolean;
+	/** There isn't room for the panes side by side. */
+	narrow: boolean;
+	/** Show them all the same. */
+	allInNarrow: boolean;
+	/** One pane, or all of them again. */
+	toggleMaximised: (id?: PaneId) => void;
+	setNarrow: (narrow: boolean) => void;
+
 	splitFocused: (direction: PaneDirection) => void;
 	splitPane: (id: PaneId, direction: PaneDirection) => void;
-	closePane: (id: PaneId) => void;
+	/** Ends nothing that runs, unless `end` names it. */
+	closePane: (id: PaneId, opts?: CloseOptions) => void;
 	closeFocusedPane: () => void;
 	focusPane: (id: PaneId) => void;
 	focusByIndex: (idx: number) => void;
 	addTab: (id: PaneId, view: PaneView) => void;
 	/** Same as addTab but does not switch focus to the new tab. */
 	addTabBackground: (id: PaneId, view: PaneView) => void;
-	closeTab: (id: PaneId, tabIdx: number) => void;
+	closeTab: (id: PaneId, tabIdx: number, opts?: CloseOptions) => void;
 	closeActiveTab: () => void;
 	/** Put `view` where tab `tabIdx` is, keeping its place and pin. Does
 	 *  not switch to it. */
@@ -119,6 +137,19 @@ interface PaneStoreState {
 	focusedView: () => PaneView | null;
 }
 
+/** Asked to see every pane, or made one that has to be seen. */
+const SHOW_ALL = { maximised: false, allInNarrow: true };
+
+type Showing = Pick<PaneStoreState, 'root' | 'maximised' | 'narrow' | 'allInNarrow'>;
+
+/** Whether only the focused pane is in sight. */
+export const isMaximised = (s: Showing): boolean =>
+	(s.maximised || (s.narrow && !s.allInNarrow)) && leafCount(s.root) > 1;
+
+/** Whether this pane is out of sight behind the maximised one. */
+export const usePaneHidden = (id: PaneId): boolean =>
+	usePaneStore((s) => s.focusedId !== id && isMaximised(s));
+
 function initialState(): { root: PaneNode; focusedId: PaneId } {
 	// A browser tab keeps the deep link's query too (sanitised — this runs
 	// before the `?token=` strip); desktop keeps the bare pathname.
@@ -153,6 +184,8 @@ function viewsMatch(a: PaneView, b: PaneView): boolean {
 			const bb = b as Extract<PaneView, { kind: 'scratchpad' }>;
 			return a.scope === bb.scope && a.name === bb.name;
 		}
+		case 'new':
+			return true;
 		case 'conversation':
 			return a.sessionId === (b as Extract<PaneView, { kind: 'conversation' }>).sessionId;
 	}
@@ -191,83 +224,28 @@ function findExistingTabAnywhere(
 }
 
 function pushClosed(stack: PaneView[], views: PaneView[]): PaneView[] {
-	const next = [...stack, ...views];
+	const next = [...stack, ...views.filter((v) => v.kind !== 'new')];
 	return next.length > MAX_CLOSED_HISTORY ? next.slice(next.length - MAX_CLOSED_HISTORY) : next;
 }
 
-/** Every terminal sessionId still referenced by a live view anywhere in the
- *  tree — either a `terminal` tab (its `sessionId`) or an `artifact-studio`
- *  view that has a terminal attached (`attachedTerminalId`). Used to decide
- *  whether a just-closed terminal's PTY can be safely disposed. Mirrors
- *  iframe-pool's `liveTabUids`. */
-function referencedTerminalIds(root: PaneNode): Set<string> {
-	const ids = new Set<string>();
-	const visit = (node: PaneNode): void => {
-		if (node.type === 'leaf') {
-			for (const t of node.tabs) {
-				if (t.kind === 'terminal') ids.add(t.sessionId);
-				else if (t.kind === 'artifact-studio' && t.attachedTerminalId)
-					ids.add(t.attachedTerminalId);
-			}
-		} else {
-			for (const c of node.children) visit(c);
-		}
-	};
-	visit(root);
-	return ids;
-}
+/** How the last close turned out, terminal by terminal. */
+let settled: Promise<CloseOutcome> = Promise.resolve({ running: [], ended: [], failed: [] });
+export const lastClose = (): Promise<CloseOutcome> => settled;
 
-/** Shed the resources tied to the given views when they are GENUINELY CLOSED
- *  (not split/moved/switched — those keep the view alive elsewhere in the
- *  tree). Two concerns:
+/** What is left to do once views are closed for good (not moved or switched
+ *  away from): `terminal/closing.ts` has the rule for what runs in them.
  *
- *  1. `artifact-studio` views with an attached terminal → `detachFromStudio`
- *     so the side pane re-mounts the xterm. Ownership only; the terminal tab
- *     itself survives (it can still be open in the side pane), so its PTY is
- *     NOT touched here.
- *  2. `terminal` views → `remove(sessionId)` drops the tab, which cascades to
- *     `evictXtermCache` via the session-store subscription in xterm-host
- *     (shedding the live WebglAddon — F-3), and `disposePty(sessionId)` kills
- *     the leaked PTY. The PTY is disposed ONLY when no other live view still
- *     references the session (a terminal can be shared: opened in a second
- *     tab, or attached to an `artifact-studio` pane).
- *
- *  Cross-store: imports lazily to dodge cycles and to keep unit tests
- *  mockable. IMPORTANT — every caller runs `releaseAttachments(...)` BEFORE
- *  the `set()` that commits the new tree, but the work below runs in the
- *  dynamic-import microtask, i.e. AFTER `set()`. So the liveness scan reads
- *  the POST-close tree (the closed views are already gone from it) — no need
- *  to exclude them explicitly. */
-function releaseAttachments(views: PaneView[]): void {
-	const studioAttachedIds: string[] = [];
-	const terminalSessionIds: string[] = [];
-	for (const v of views) {
-		if (v.kind === 'artifact-studio' && v.attachedTerminalId) {
-			studioAttachedIds.push(v.attachedTerminalId);
-		} else if (v.kind === 'terminal') {
-			terminalSessionIds.push(v.sessionId);
-		}
-	}
-	if (studioAttachedIds.length === 0 && terminalSessionIds.length === 0) return;
-
-	// Lazy imports: neither module imports pane-store at top level, but we
-	// still avoid the coupling so unit tests can mock cleanly.
-	void Promise.all([import('@/terminal/session-store'), import('@/terminal/pty-registry')]).then(
-		([{ useTerminalStore }, { disposePty }]) => {
-			const st = useTerminalStore.getState();
-			// 1) Studio detach — ownership only, unchanged behavior.
-			for (const id of studioAttachedIds) st.detachFromStudio(id);
-			if (terminalSessionIds.length === 0) return;
-			// 2) Remove each closed terminal tab → cascades evictXtermCache.
-			for (const id of terminalSessionIds) st.remove(id);
-			// 3) Kill the PTY only when nothing live still points at the session.
-			//    Scan reads the post-`set()` tree (see the doc note above).
-			const stillLive = referencedTerminalIds(usePaneStore.getState().root);
-			for (const id of terminalSessionIds) {
-				if (!stillLive.has(id)) disposePty(id);
-			}
-		}
+ *  Every caller runs this BEFORE the `set()` that commits the new tree, and the
+ *  work starts in a later microtask, so it sees the tree without those views.
+ *  Imported lazily to dodge a cycle. */
+function releaseAttachments(views: PaneView[], opts?: CloseOptions): void {
+	const terminals = views.some(
+		(v) => v.kind === 'terminal' || (v.kind === 'artifact-studio' && v.attachedTerminalId)
 	);
+	settled = terminals
+		? import('@/terminal/closing').then((m) => m.settleClosed(views, new Set(opts?.end)))
+		: Promise.resolve({ running: [], ended: [], failed: [] });
+	settled.catch((e) => console.warn('[pane-store] closing terminals failed', e));
 }
 
 export const usePaneStore = create<PaneStoreState>((set, get) => ({
@@ -276,6 +254,20 @@ export const usePaneStore = create<PaneStoreState>((set, get) => ({
 	refreshTicks: {},
 	history: {},
 	revealRequest: null,
+	maximised: false,
+	narrow: false,
+	allInNarrow: false,
+	toggleMaximised: (id) => {
+		const s = get();
+		const other = id !== undefined && id !== s.focusedId && findLeaf(s.root, id);
+		if (isMaximised(s) && !other) set(SHOW_ALL);
+		else if (leafCount(s.root) > 1) {
+			set({ maximised: true, allInNarrow: false, focusedId: other ? id : s.focusedId });
+		}
+	},
+	setNarrow: (narrow) => {
+		if (narrow !== get().narrow) set({ narrow, allInNarrow: false });
+	},
 	revealPath: (path) => {
 		set((s) => ({ revealRequest: { path, nonce: (s.revealRequest?.nonce ?? 0) + 1 } }));
 	},
@@ -284,22 +276,22 @@ export const usePaneStore = create<PaneStoreState>((set, get) => ({
 		const { root, focusedId } = get();
 		const r = splitLeaf(root, focusedId, direction);
 		if (!r.ok || !r.newLeafId) return;
-		set({ root: r.root, focusedId: r.newLeafId });
+		set({ root: r.root, focusedId: r.newLeafId, ...SHOW_ALL });
 	},
 
 	splitPane: (id, direction) => {
 		const { root } = get();
 		const r = splitLeaf(root, id, direction);
 		if (!r.ok || !r.newLeafId) return;
-		set({ root: r.root, focusedId: r.newLeafId });
+		set({ root: r.root, focusedId: r.newLeafId, ...SHOW_ALL });
 	},
 
-	closePane: (id) => {
+	closePane: (id, opts) => {
 		const { root, focusedId, closedHistory } = get();
 		const leaf = findLeaf(root, id);
 		const r = closeLeaf(root, id, focusedId);
 		if (!r.ok) return;
-		if (leaf) releaseAttachments(leaf.tabs);
+		if (leaf) releaseAttachments(leaf.tabs, opts);
 		set({
 			root: r.root,
 			focusedId: r.focusedId,
@@ -383,16 +375,17 @@ export const usePaneStore = create<PaneStoreState>((set, get) => ({
 		const leafBefore = findLeaf(root, id);
 		const prevActive = leafBefore?.activeTabIdx ?? 0;
 		const next = addTab(root, id, view);
-		set({ root: switchTab(next, id, prevActive) });
+		const waiting = leafBefore?.tabs[prevActive]?.kind === 'new';
+		set({ root: waiting ? next : switchTab(next, id, prevActive) });
 	},
 
-	closeTab: (id, tabIdx) => {
+	closeTab: (id, tabIdx, opts) => {
 		const { root, focusedId, closedHistory } = get();
 		const leaf = findLeaf(root, id);
 		const closingView = leaf?.tabs[tabIdx];
 		const r = closeTab(root, id, tabIdx, focusedId);
 		if (!r.ok) return;
-		if (closingView) releaseAttachments([closingView]);
+		if (closingView) releaseAttachments([closingView], opts);
 		set({
 			root: r.root,
 			focusedId: r.focusedId,
@@ -459,7 +452,7 @@ export const usePaneStore = create<PaneStoreState>((set, get) => ({
 		const { root, focusedId } = get();
 		const r = moveTab(root, srcLeafId, srcTabIdx, dstLeafId, mode, focusedId);
 		if (!r.ok) return;
-		set({ root: r.root, focusedId: r.focusedId });
+		set({ root: r.root, focusedId: r.focusedId, ...(mode === 'append' ? {} : SHOW_ALL) });
 	},
 
 	reorderTab: (leafId, fromIdx, toIdx) => {
@@ -492,18 +485,26 @@ export const usePaneStore = create<PaneStoreState>((set, get) => ({
 		const position = mode === 'left' || mode === 'top' ? 'before' : 'after';
 		const r = splitLeafAt(root, dstLeafId, direction, view, position);
 		if (!r.ok || !r.newLeafId) return false;
-		set({ root: r.root, focusedId: r.newLeafId });
+		set({ root: r.root, focusedId: r.newLeafId, ...SHOW_ALL });
 		return true;
 	},
 
 	reopenLastClosed: () => {
-		const { closedHistory, focusedId, root } = get();
-		if (closedHistory.length === 0) return;
+		const { closedHistory, focusedId } = get();
 		const view = closedHistory[closedHistory.length - 1];
-		const remaining = closedHistory.slice(0, -1);
-		set({
-			root: addTab(root, focusedId, view),
-			closedHistory: remaining,
+		if (!view) return;
+		set({ closedHistory: closedHistory.slice(0, -1) });
+		if (view.kind !== 'terminal') {
+			set({ root: addTab(get().root, focusedId, view) });
+			return;
+		}
+		void import('@/terminal/session-store').then(({ useTerminalStore }) => {
+			const { tabs, setClosed } = useTerminalStore.getState();
+			// Nothing is left of it, not even that it has ended.
+			if (!tabs.some((t) => t.id === view.sessionId)) return get().reopenLastClosed();
+			setClosed(view.sessionId, false);
+			// One that is open somewhere is shown there, not twice.
+			get().addTab(get().focusedId, view);
 		});
 	},
 
@@ -512,6 +513,8 @@ export const usePaneStore = create<PaneStoreState>((set, get) => ({
 			root: snapshot.root,
 			focusedId: snapshot.focusedId,
 			closedHistory: snapshot.closedHistory,
+			maximised: snapshot.maximised === true,
+			allInNarrow: false,
 		});
 	},
 

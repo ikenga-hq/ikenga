@@ -345,6 +345,8 @@ function viewLabelShort(
 			return 'Artifact grid';
 		case 'scratchpad':
 			return `Scratchpad ${view.name}`;
+		case 'new':
+			return 'New tab';
 		case 'conversation':
 			return `Conversation · ${viewLabel(view)}`;
 	}
@@ -581,6 +583,8 @@ function iconForView(view: PaneView): LucideIcon {
 			return FolderOpen;
 		case 'scratchpad':
 			return FileText;
+		case 'new':
+			return Plus;
 		case 'conversation':
 			return MessageSquare;
 	}

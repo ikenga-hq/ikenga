@@ -98,6 +98,7 @@ use super::hook_asks::{AskRecord, HookAsks, Outcome};
 use super::rpc::RpcResponse;
 use super::shared::hook_settings::{self as settings_doc, Auth, Wiring, GATE_HOLD_SECS};
 use super::shared::notifications::hook_ask;
+use super::shared::terminal_asks;
 use super::{ct_eq, AppState, ServerConfig};
 
 /// The two routes a terminal's hooks and statusline POST to.
@@ -565,6 +566,11 @@ impl Drop for HeldGuard {
         // Still parked here means this future ended without an answer, a
         // timeout or a revoke taking the request: the hook hung up.
         if let Some(held) = self.hooks.take(&self.request_id) {
+            terminal_asks::settled(
+                Some(&held.terminal_id),
+                held.tool_name.as_deref(),
+                held.tool_input.as_ref(),
+            );
             self.hooks.announce_ended(&self.request_id);
             self.hooks.conclude(held.record, Outcome::HookDisconnected);
         }
@@ -748,8 +754,23 @@ async fn hook_event(
 ) -> Response {
     let hooks = &state.term_hooks;
     let event = h.hook_event_name.as_deref().unwrap_or("");
+    // First of all, before anything here waits: Claude draws its prompt once
+    // this has answered, and nobody may type into it from then on.
+    let call = (h.tool_name.as_deref(), h.tool_input.as_ref());
+    terminal_asks::heard(Some(&terminal), event, call.0, call.1);
     // Whatever this event is, it may show that a held ask is over.
     hooks.release_answered(&terminal, &h);
+
+    // Who changed which lines (Changes tab), before the answer goes out: the
+    // edit must not start until the file was seen as it stood.
+    if let (Some(tool), Some(input), Some(db)) = (
+        h.tool_name.as_deref(),
+        h.tool_input.as_ref(),
+        state.pa_db.as_deref(),
+    ) {
+        let cwd = h.cwd.as_deref();
+        super::shared::changes::authors::hear(db, &terminal, event, tool, input, cwd).await;
+    }
 
     if event == "PermissionRequest"
         && settings_doc::can_answer(h.tool_name.as_deref())
@@ -804,6 +825,9 @@ async fn hook_event(
                 None
             }
         };
+        if allowed.is_some() {
+            terminal_asks::settled(Some(&terminal), call.0, call.1);
+        }
         return Json(settings_doc::request_reply(allowed)).into_response();
     }
 

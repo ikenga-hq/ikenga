@@ -46,6 +46,11 @@ export function SingleTerminal({ sessionId, isFocused, nudgeOnAttach }: SingleTe
 	const setClaudeSessionId = useTerminalStore((s) => s.setClaudeSessionId);
 	const resumeConversation = useTerminalStore((s) => s.resumeConversation);
 
+	const setClosed = useTerminalStore((s) => s.setClosed);
+
+	// It is in view again, whichever way it was opened.
+	useEffect(() => setClosed(sessionId, false), [sessionId, setClosed]);
+
 	const [pty, setPty] = useState<Pty | null>(() => getPty(sessionId) ?? null);
 	const [sessionLost, setSessionLost] = useState(false);
 
@@ -115,6 +120,25 @@ export function SingleTerminal({ sessionId, isFocused, nudgeOnAttach }: SingleTe
 				setSessionLost(false);
 				resumeConversation(sessionId);
 			};
+			const { conversationId } = tab.spec;
+			if (conversationId) {
+				return (
+					<EmptyState
+						data-state="terminal-exited"
+						icon={TerminalSquare}
+						heading="This terminal has closed"
+						body="Its conversation is back in Ikenga, and goes on there."
+						fill
+						action={{
+							label: 'Open the conversation',
+							onClick: () =>
+								void import('@/shell/conversations/open').then((m) =>
+									m.openConversation(conversationId)
+								),
+						}}
+					/>
+				);
+			}
 			// Plain exit (not a lost session, not a spawn failure) is the D-07
 			// `states` "terminal exited" cell — one action: resume the conversation
 			// when there is one, else restart. Starting over is a quiet link, so it
@@ -132,7 +156,7 @@ export function SingleTerminal({ sessionId, isFocused, nudgeOnAttach }: SingleTe
 									<StartFresh onClick={restart} />.
 								</>
 							) : (
-								'The scrollback is kept. Restarting reuses the same working directory and the same engine.'
+								'Restarting uses the same folder and the same engine.'
 							)
 						}
 						fill

@@ -60,6 +60,7 @@ pub mod rpc;
 mod rpc_app_lock;
 mod rpc_backup;
 mod rpc_claude;
+mod rpc_changes;
 mod rpc_exec;
 mod rpc_files;
 mod rpc_fs_roots;
@@ -76,6 +77,7 @@ pub mod supervisor;
 /// Claude terminal hooks + statusline for daemon terminals (gap audit rank
 /// 11): the per-terminal settings file, its authenticated endpoint, and the
 /// permission-gate decision.
+mod session_terminals;
 pub mod term_hooks;
 /// Trusted proxy and client IP resolution (IKENGA_TRUSTED_PROXIES).
 pub mod trusted_proxy;
@@ -1024,7 +1026,14 @@ fn build_router(
 
     let chi = chi.unwrap_or_else(|| Arc::new(rpc_local::DaemonChi::host()));
     if let (Some(db), Some(dir)) = (&pa_db, &config.data_dir) {
-        chi.host_sessions(db.clone(), dir, home.clone(), Default::default());
+        let terminals = session_terminals::ServerTerminals {
+            pty: pty_manager.clone(),
+            hooks: term_hooks.clone(),
+            config: config.clone().into(),
+            grants: Default::default(),
+        };
+        let limits = Default::default();
+        chi.host_sessions(db.clone(), dir, home.clone(), limits, Arc::new(terminals));
     }
 
     let state = Arc::new(AppState {

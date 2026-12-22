@@ -265,6 +265,7 @@ export function useWorkspaceEffects(
 					root: state.root,
 					focusedId: state.focusedId,
 					closedHistory: state.closedHistory,
+					...(state.maximised ? { maximised: true } : {}),
 				});
 			});
 		})();

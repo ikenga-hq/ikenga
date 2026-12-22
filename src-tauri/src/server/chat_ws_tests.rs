@@ -377,8 +377,12 @@ async fn a_dropped_connection_misses_and_repeats_nothing() {
 
     let last = seen.last().unwrap().0;
     let mut phone = d.attach(PHONE, &id, Some((&epoch, last))).await;
+    // The turn may have ended before it was back: then this says so.
+    let hello = phone.until_type("hello").await;
     phone.until_event("turn_ended").await;
-    phone.until("idle", state_is("idle")).await;
+    if hello["session"]["state"] != "idle" {
+        phone.until("idle", state_is("idle")).await;
+    }
     assert!(phone.got.iter().all(|v| v["type"] != "reset"));
     let all: Vec<_> = seen.into_iter().chain(phone.events()).collect();
     let seqs: Vec<u64> = all.iter().map(|(s, _)| *s).collect();
@@ -540,8 +544,11 @@ async fn a_view_only_device_watches_and_nothing_else() {
         "session_rename",
         "session_archive",
         "session_delete",
+        "session_open_terminal",
+        "session_take_back",
+        "session_continue",
     ] {
-        let args = json!({ "sessionId": id, "title": "t" });
+        let args = json!({ "sessionId": id, "title": "t", "externalId": "x" });
         assert_eq!(d.rpc(VIEWER, cmd, args).await["ok"], false, "{cmd}");
     }
     // Watching works.
@@ -601,6 +608,177 @@ async fn a_share_reads_its_project_and_learns_nothing_else() {
     }
     assert_eq!(answers[0], answers[1]);
     assert_eq!(answers[0].0.last().unwrap()["code"], super::CLOSE_NOT_FOUND);
+}
+
+impl Daemon {
+    /// Every answer of a whole search.
+    async fn search(&self, who: Who, query: &str) -> Vec<Value> {
+        let mut out = vec![
+            self.ok(who, "session_search", json!({ "query": query }))
+                .await,
+        ];
+        while let Some(next) = out.last().unwrap()["next"].as_str().map(str::to_string) {
+            let args = json!({ "query": query, "next": next });
+            out.push(self.ok(who, "session_search", args).await);
+        }
+        out
+    }
+
+    /// A conversation in `cwd` that is called, and was told, `text`.
+    async fn talk(&self, cwd: &std::path::Path, text: &str) -> String {
+        let id = self.session(cwd).await;
+        let mut phone = self.attach(PHONE, &id, None).await;
+        phone.prompt("a", text).await;
+        phone.until("idle", state_is("idle")).await;
+        id
+    }
+}
+
+fn found(answers: &[Value]) -> Vec<&str> {
+    let rows = answers.iter().flat_map(|a| {
+        let of = |k: &str| a[k].as_array().unwrap().iter();
+        of("titles").chain(of("found")).collect::<Vec<_>>()
+    });
+    rows.map(|r| r["id"].as_str().unwrap()).collect()
+}
+
+/// docs/chat/spec.md §6.7: a share finds what is inside its project, and an
+/// answer about something outside it is the answer about nothing at all.
+#[tokio::test]
+async fn a_share_finds_only_what_is_in_its_project() {
+    let d = daemon().await;
+    d.enable().await;
+    let nothing = d.search(REVIEWER, "platypus").await;
+    let inside = d.talk(&d.project, "walrus inside").await;
+    let outside = d.talk(&d.other, "walrus platypus outside").await;
+
+    let mut owner = found(&d.search(PHONE, "walrus").await)
+        .into_iter()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    owner.sort();
+    let mut both = vec![inside.clone(), inside.clone(), outside.clone(), outside];
+    both.sort();
+    assert_eq!(owner, both, "by name and by message");
+
+    let theirs = d.search(REVIEWER, "walrus").await;
+    assert_eq!(found(&theirs), [&inside, &inside]);
+    assert!(!json!(theirs).to_string().contains("outside"), "{theirs:?}");
+    // The same as before there was one.
+    assert_eq!(d.search(REVIEWER, "platypus").await, nothing);
+    // A place in the owner's search leads nowhere else.
+    let args = json!({ "query": "platypus", "next": "2999|-|0" });
+    assert_eq!(
+        d.ok(REVIEWER, "session_search", args).await["found"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn nobody_finds_what_is_in_another_account() {
+    // Each account has a server of its own, with its own data.
+    let (ned, ada) = (daemon().await, daemon().await);
+    ned.enable().await;
+    ada.enable().await;
+    let nothing = ada.search(PHONE, "walrus").await;
+    ned.talk(&ned.project, "walrus").await;
+    assert_eq!(found(&ned.search(PHONE, "walrus").await).len(), 2);
+    assert_eq!(ada.search(PHONE, "walrus").await, nothing);
+    assert_eq!(ada.search(REVIEWER, "walrus").await, nothing);
+}
+
+/// As reading is: a view-only device may, whatever the setting says, but not
+/// while the account is locked.
+#[tokio::test]
+async fn searching_needs_what_reading_needs() {
+    let d = daemon().await;
+    d.enable().await;
+    let id = d.talk(&d.project, "walrus").await;
+    let off = json!({ "scope": "personal", "field": "workspace.conversations", "value": false });
+    d.ok(PHONE, "settings_write_field", off).await;
+    assert_eq!(found(&d.search(VIEWER, "walrus").await), [&id, &id]);
+    let nobody = Who {
+        caps: "files",
+        share: None,
+    };
+    let args = json!({ "query": "walrus" });
+    let refused = d.rpc(nobody, "session_search", args.clone()).await;
+    assert_ne!(refused["ok"], true, "{refused}");
+    d.ok(PHONE, "app_lock_set_secret", json!({ "next": PIN }))
+        .await;
+    d.ok(PHONE, "app_lock_lock", json!({})).await;
+    let locked = d.rpc(PHONE, "session_search", args).await;
+    assert_ne!(locked["ok"], true, "{locked}");
+}
+
+/// docs/chat/spec.md §8: every device sees where control is; a share sees
+/// that much and no more, and moves nothing.
+#[tokio::test]
+async fn a_conversation_in_a_terminal_is_read_only_everywhere() {
+    let sender = Who {
+        caps: "sessions,dispatch",
+        share: None,
+    };
+    let d = daemon().await;
+    d.enable().await;
+    let id = d.session(&d.project).await;
+    let session = json!({ "sessionId": id });
+    let r = d.rpc(PHONE, "session_open_terminal", session.clone()).await;
+    let e = r["error"].as_str().unwrap();
+    assert!(e.contains("nothing_to_resume: "), "{e}");
+    let mut phone = d.attach(PHONE, &id, None).await;
+    let hello = phone.until_type("hello").await;
+    assert_eq!(hello["controller"], "conversation");
+    assert_eq!(hello["capabilities"]["open_in_terminal"], true);
+    phone.prompt("a", "hello").await;
+    phone.until("idle", state_is("idle")).await;
+    d.ok(REVIEWER, "session_list", json!({})).await;
+    for cmd in ["session_open_terminal", "session_take_back"] {
+        assert_eq!(d.rpc(REVIEWER, cmd, session.clone()).await["ok"], false);
+    }
+    let r = d.rpc(REVIEWER, "session_continue", json!({ "externalId": "x" }));
+    assert_eq!(r.await["ok"], false);
+
+    let t = d.ok(sender, "session_open_terminal", session.clone()).await;
+    let again = d.ok(LAPTOP, "session_open_terminal", session.clone()).await;
+    assert_eq!(t, again, "the same terminal, from another device");
+    let list = d.ok(LAPTOP, "pty_terminal_list", json!({})).await;
+    let held = list.as_array().unwrap();
+    let held = held.iter().find(|x| x["pty_id"] == t["pty_id"]).unwrap();
+    assert_eq!(held["terminal_id"], t["terminal_id"]);
+    let there = phone.until("in a terminal", state_is("in_terminal")).await;
+    assert_eq!(there["controller"], "terminal");
+    assert_eq!(there["terminal"], t);
+    phone.prompt("b", "hello").await;
+    assert_eq!(phone.until_type("error").await["code"], "in_terminal");
+
+    let mut member = d.attach(REVIEWER, &id, None).await;
+    let hello = member.until_type("hello").await;
+    assert_eq!(hello["controller"], "terminal");
+    assert_eq!(hello.get("terminal"), None);
+    let opened = member.until_event("terminal_opened").await;
+    assert_eq!((opened.get("by"), opened.get("terminal_id")), (None, None));
+    let get = d.ok(REVIEWER, "session_get", session.clone()).await;
+    assert_eq!(get["controller"], "terminal");
+    assert!(!get.to_string().contains(t["pty_id"].as_str().unwrap()));
+
+    // Nobody can start a second one by hand from here either.
+    let cmd: Vec<String> = serde_json::from_value(held["argv"].clone()).unwrap();
+    let spawn = json!({ "cmd": cmd, "cwd": d.project });
+    let r = d.rpc(PHONE, "pty_spawn", spawn).await;
+    let e = r["error"].as_str().unwrap();
+    assert!(e.contains("open_in_conversation"), "{e}");
+
+    let r = d.rpc(PHONE, "session_take_back", session.clone()).await;
+    let e = r["error"].as_str().unwrap();
+    assert!(e.contains("terminal_running: "), "{e}");
+    let end = json!({ "sessionId": id, "end": true });
+    d.ok(sender, "session_take_back", end).await;
+    let back = phone.until("back", state_is("parked")).await;
+    assert_eq!(back["controller"], "conversation");
+    assert_eq!(back["terminal"], Value::Null);
+    phone.prompt("b", "hello").await;
+    phone.until("idle", state_is("idle")).await;
 }
 
 /// WP-C (R4-6a): a prompt sent behind the lock screen never runs, and one

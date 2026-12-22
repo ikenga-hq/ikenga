@@ -5,7 +5,7 @@
 import { findLeaf, getActiveView, getLeafIdsInOrder } from '@/lib/panes/pane-reducer';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import type { PaneId, PaneNode, PaneView } from '@/lib/panes/types';
-import { sessionGet } from '@/lib/tauri-cmd';
+import { sessionContinue, sessionGet } from '@/lib/tauri-cmd';
 import { ChatWebSocketClient } from '@/lib/transport/chat-client';
 import { reclaimSurface, useDetachedSurfaces } from '@/lib/window/detached-surfaces';
 
@@ -68,6 +68,14 @@ export function conversationStarted(sessionId: string): void {
 	void refreshConversations();
 }
 
+/** Continue as a conversation what was said to Claude in a terminal that it
+ *  has left. `claudeSessionId` is what its hooks reported. */
+export async function continueFromTerminal(claudeSessionId: string): Promise<void> {
+	const row = await sessionContinue(claudeSessionId);
+	openConversation(row.id);
+	void refreshConversations();
+}
+
 /** Close every tab of a conversation that no longer exists. */
 export function closeConversation(sessionId: string): void {
 	for (;;) {
@@ -76,11 +84,6 @@ export function closeConversation(sessionId: string): void {
 		if (!at) break;
 		panes.setTabPinned(at.leafId, at.tabIdx, false);
 		panes.closeTab(at.leafId, at.tabIdx);
-		// The last tab of the last pane can't close, so it goes home instead.
-		const still = tabsOf(usePaneStore.getState().root, sessionId)[0];
-		if (still?.leafId === at.leafId && still.tabIdx === at.tabIdx) {
-			panes.replaceTab(at.leafId, at.tabIdx, { kind: 'route', path: '/' });
-		}
 	}
 	// Not something to reopen: there is nothing there.
 	usePaneStore.setState((s) => ({

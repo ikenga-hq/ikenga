@@ -458,6 +458,8 @@ export type MenuItemCondition =
 	| 'pkg-pinned'
 	| 'artifact-tab'
 	| 'artifact-or-route-tab'
+	/** The pane shows something that can be read again. */
+	| 'reloadable'
 	| 'html-in-pane'
 	| 'sectioned-pin'
 	/** The account may create shares and the file is inside the project folder. */

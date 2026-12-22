@@ -435,3 +435,119 @@ test('desktop: nothing of it while conversations are off', async ({ page }) => {
 	);
 	expect(calls).not.toContain('session_list');
 });
+
+const TERMINAL = {
+	terminal_id: 'c1',
+	pty_id: 'e2e-pty-1',
+	since: NOW,
+	by: { via: 'device', name: 'Ned’s laptop' },
+};
+const HANDED_OVER = [
+	{ type: 'turn_started', turn_id: 't1' },
+	{ type: 'user_message', client_id: 'c', content: [{ type: 'text', text: 'Look at this' }] },
+	{ type: 'turn_ended', turn_id: 't1', reason: 'end_turn' },
+];
+
+/** A server whose conversation `s1` is here or in a terminal; `move` tells
+ *  whoever follows it. */
+async function hosted(page: Page, engine: string, inTerminal: boolean) {
+	const socket: { ws?: { send(m: string): void } } = {};
+	const state = (away: boolean) => ({
+		turn_started_at: null,
+		controller: away ? 'terminal' : 'conversation',
+		terminal: away ? TERMINAL : null,
+		session: {
+			...SESSIONS.find((s) => s.id === 's1'),
+			engine_id: engine,
+			state: away ? 'in_terminal' : 'idle',
+		},
+	});
+	await page.routeWebSocket(/\/ws\/chat\//, (ws) => {
+		socket.ws = ws;
+		ws.onMessage((m) => {
+			if (!String(m).includes('attach')) return;
+			ws.send(
+				JSON.stringify({
+					type: 'hello',
+					epoch: 'e',
+					first_seq: 1,
+					last_seq: HANDED_OVER.length,
+					after_seq: 0,
+					...state(inTerminal),
+					capabilities: { modes: ['default'], images: true, open_in_terminal: true },
+					can: { send: true, set_mode: true, reason: null },
+				})
+			);
+			HANDED_OVER.forEach((event, i) =>
+				ws.send(JSON.stringify({ type: 'event', seq: i + 1, time: NOW, event }))
+			);
+		});
+	});
+	return (away: boolean) => socket.ws?.send(JSON.stringify({ type: 'state', ...state(away) }));
+}
+
+test('desktop: a conversation goes to a terminal, after saying whose rules apply', async ({
+	page,
+}) => {
+	const { responses } = desktop(true);
+	const host = await installRemoteMock(page, {
+		tier: 't0',
+		responses: { ...responses, session_open_terminal: TERMINAL, session_take_back: null },
+	});
+	const move = await hosted(page, 'opencode', false);
+	await page.goto('/?token=x', { waitUntil: 'domcontentloaded' });
+	const explorer = page.getByRole('navigation', { name: 'Explorer sidebar' });
+	await explorer.getByRole('button', { name: /Fix login redirect/ }).click({ timeout: 60_000 });
+	const main = page.getByRole('main');
+	await main.getByRole('button', { name: 'Open in terminal' }).click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog).toContainText('without asking');
+	await shot(page, 'terminal-ask');
+	expect(host.calls.some((c) => c.cmd === 'session_open_terminal')).toBe(false);
+	await dialog.getByRole('button', { name: 'Open in terminal' }).click();
+	const tabs = page.getByRole('tab', { name: /Fix login redirect/ });
+	await expect(tabs).toHaveCount(2);
+	await expect(tabs.last()).toContainText('(terminal)');
+	move(true);
+	await tabs.first().click();
+	const note = main.getByRole('note');
+	await expect(note).toContainText('in a terminal');
+	await expect(main.getByRole('combobox', { name: /Message/ })).toHaveCount(0);
+	await shot(page, 'terminal-away');
+	await note.getByRole('button', { name: 'Show terminal' }).click();
+	await expect(tabs).toHaveCount(2);
+	await tabs.first().click();
+	await note.getByRole('button', { name: 'Continue here' }).click();
+	await page.getByRole('button', { name: 'End it and continue here' }).click();
+	await expect
+		.poll(() => host.calls.find((c) => c.cmd === 'session_take_back')?.args)
+		.toMatchObject({ sessionId: 's1', end: true });
+	move(false);
+	await expect(main.getByRole('combobox', { name: /Message/ })).toBeVisible();
+});
+
+test('phone: a conversation in a terminal can be brought back, not sent there', async ({
+	page,
+}) => {
+	const host = await phone(page);
+	host.respond('session_take_back', null);
+	const move = await hosted(page, 'claude-code', true);
+	await page.goto('/remote?session=s1', { waitUntil: 'domcontentloaded' });
+	const note = page.getByRole('note');
+	await expect(note).toContainText('Ned’s laptop', { timeout: 60_000 });
+	await expect(note.getByRole('button', { name: 'Show terminal' })).toHaveCount(0);
+	await expectFits(page);
+	await shot(page, 'phone-terminal');
+	await note.getByRole('button', { name: 'Continue here' }).click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog).toContainText('still running');
+	for (const b of await dialog.getByRole('button').all()) {
+		expect((await b.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+	}
+	await shot(page, 'phone-terminal-end');
+	await page.getByRole('button', { name: 'End it and continue here' }).click();
+	move(false);
+	await expect(page.getByRole('combobox')).toBeVisible();
+	await page.getByRole('button', { name: 'Conversation actions' }).click();
+	await expect(page.getByRole('menuitem', { name: /Open in terminal/ })).toHaveCount(0);
+});

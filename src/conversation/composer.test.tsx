@@ -49,6 +49,7 @@ const view = (over: Partial<SessionView> = {}): SessionView => ({
 	session: row(),
 	state: 'idle',
 	turnStartedAt: null,
+	terminal: null,
 	turns: [],
 	queue: [],
 	held: null,

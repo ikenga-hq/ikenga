@@ -16,6 +16,7 @@
 //! stream tile exactly — no duplicated or dropped bytes at the seam.
 
 pub mod daemon_client;
+pub mod at_prompt;
 pub mod foreground;
 pub mod shell_integration;
 
@@ -265,8 +266,12 @@ pub struct TerminalDescriptor {
     pub cwd: String,
     pub argv: Vec<String>,
     pub status: &'static str,
+    /// The process in front of it right now.
     pub pid: Option<i32>,
     pub foreground_command: Option<foreground::ForegroundProcess>,
+    /// Its shell waits for a command and nothing else runs in it. `None`: that
+    /// can't be told, so something may.
+    pub at_prompt: Option<bool>,
     pub created_at: u64,
     pub exited_at: Option<u64>,
     pub exit_code: Option<i32>,
@@ -322,9 +327,8 @@ struct PtySession {
     screen: Mutex<vt100::Parser>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
-    /// Child process ID if available from the OS. Only read on Windows,
-    /// where teardown shells out to `taskkill /T` to kill the process tree.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// Child process ID if available from the OS. Windows teardown shells
+    /// out to `taskkill /T` with it to kill the process tree.
     pid: Option<u32>,
     /// Used to signal the reader thread to stop.
     killed: Arc<std::sync::atomic::AtomicBool>,
@@ -936,6 +940,10 @@ impl PtyManager {
                     .and_then(|master| master_process_group_leader(&**master))
                     .and_then(foreground::lookup)
             },
+            at_prompt: session
+                .pid
+                .filter(|_| !exited)
+                .and_then(|pid| at_prompt::at_prompt(pid as i32)),
             created_at: session.created_at,
             exited_at: exited.then(|| session.exited_at.load(Ordering::Relaxed)),
             exit_code: exited.then(|| session.exit_code.load(Ordering::Relaxed)),
@@ -1225,6 +1233,12 @@ impl PtyManager {
     pub fn foreground(&self, id: &str) -> Option<foreground::ForegroundProcess> {
         let pid = self.process_group_leader(id)?;
         foreground::lookup(pid)
+    }
+
+    /// Pid of the process this PTY was opened with, whatever is in front of
+    /// it now. `None` when the session is unknown.
+    pub fn child_pid(&self, id: &str) -> Option<u32> {
+        self.sessions.get(id)?.pid
     }
 
     /// True when the foreground command for this PTY is `claude` (or a

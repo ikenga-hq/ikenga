@@ -47,10 +47,16 @@ export function useEngineModels(engine: string, cwd: string | null, wanted: bool
 	return got?.key === key ? got : { models: [], note: wanted ? 'Asking for its models…' : null };
 }
 
-/** What to call a model here: other engines' are `provider/model`. */
+/** What to call a model here: OpenCode's are `provider/model`, and Codex's
+ *  are written the way OpenAI writes them (`gpt-5.1-codex` → GPT-5.1 Codex). */
 export function modelName(id: string): string {
 	const known = findModel(id);
 	if (known) return known.family.replace(/^Claude /, '');
+	const gpt = /^gpt-([^-/]+)((?:-[^-/]+)*)$/.exec(id);
+	if (gpt) {
+		const words = gpt[2].split('-').filter(Boolean);
+		return [`GPT-${gpt[1]}`, ...words.map((w) => w[0].toUpperCase() + w.slice(1))].join(' ');
+	}
 	return id.slice(id.indexOf('/') + 1);
 }
 

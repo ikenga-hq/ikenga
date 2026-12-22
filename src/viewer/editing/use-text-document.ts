@@ -55,6 +55,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type StashedDraft, sessionKey, useEditingStore } from '@/lib/editing/editing-store';
+import { followDraft, keepDraft, useNotKept } from '@/lib/editing/kept-drafts';
 import { fsListenWatch, fsRead, fsUnwatch, fsWatch, fsWriteText } from '@/lib/tauri-cmd';
 import type { UnlistenFn } from '@/lib/transport';
 import {
@@ -64,6 +65,7 @@ import {
 	decodeForView,
 	encodeForSave,
 } from './text-document';
+import { CHANGED_ON_DISK, offerSave } from './save-session';
 import type { ValidationResult, Validator } from './validate';
 
 export type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'error'; message: string };
@@ -74,9 +76,7 @@ export type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'error';
 export type Conflict = { kind: 'changed'; theirs: string } | { kind: 'deleted' };
 
 export type LoadState =
-	| { kind: 'loading' }
-	| { kind: 'ready' }
-	| { kind: 'error'; message: string };
+	{ kind: 'loading' } | { kind: 'ready' } | { kind: 'error'; message: string };
 
 export type ValidationError = Extract<ValidationResult, { ok: false }>;
 
@@ -91,6 +91,8 @@ export interface UseTextDocumentOptions {
 	path: string;
 	paneId?: string | null;
 	validate?: Validator | null;
+	/** Keep unsaved edits through a restart too, not only while the app runs. */
+	keep?: boolean;
 }
 
 export interface TextDocument {
@@ -103,6 +105,8 @@ export interface TextDocument {
 	/** The user's edits (typing). Programmatic changes go through `transform`. */
 	setDraft: (next: string) => void;
 	dirty: boolean;
+	/** Its draft couldn't be kept for a restart (storage is full or off). */
+	notKept?: boolean;
 	mode: 'view' | 'edit';
 	/** Why Edit (and Save) is unavailable — too large, binary, not UTF-8 —
 	 *  or null. Can be set while editing, when the file changes into one of
@@ -189,6 +193,7 @@ export function useTextDocument({
 	path,
 	paneId = null,
 	validate,
+	keep = false,
 }: UseTextDocumentOptions): TextDocument {
 	const [doc, setDoc] = useState<DocState>(INITIAL);
 	// The buffer and the origin it descends from, committed together so the
@@ -213,6 +218,8 @@ export function useTextDocument({
 	const metaRef = useRef<DocumentMeta>(INITIAL.meta);
 	const modeRef = useRef<'view' | 'edit'>('view');
 	const conflictRef = useRef<Conflict | null>(null);
+	/** Why the last save wrote nothing. */
+	const failureRef = useRef<string | null>(null);
 	// The document loaded (ready); operations do nothing before that.
 	const loadedRef = useRef(false);
 	// Mirrors `doc.blocked` for the async paths (watcher, save, Load theirs).
@@ -245,6 +252,7 @@ export function useTextDocument({
 
 	const dirty = doc.load.kind === 'ready' && draft !== doc.base;
 	const key = sessionKey(path, paneId);
+	const notKept = useNotKept((s) => s[key] === true);
 
 	// The editor has rendered `draftState`: its CodeMirror effect (a child,
 	// so it runs first) has synced the text, and a keystroke from here on is
@@ -365,10 +373,24 @@ export function useTextDocument({
 	);
 
 	// ── Session registration (editing store) ────────────────────────────────
+	// Before anything reports on this session: a draft from an earlier run goes
+	// into the store first, where the load below claims it.
+	useEffect(() => {
+		if (keep) followDraft(path, paneId);
+	}, [keep, path, paneId]);
 	const upsert = useEditingStore((s) => s.upsert);
 	useEffect(() => {
 		upsert(key, { path, paneId, mounted: true, editing: mode === 'edit', dirty });
 	}, [upsert, key, path, paneId, mode, dirty]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `doc.base` moves the base of a draft typed on while it was being saved
+	useEffect(() => {
+		if (!keep || mode !== 'edit' || !dirty) return;
+		keepDraft(path, paneId, {
+			draft: draftState.text,
+			base: resolveOrigin(draftState.origin).base,
+			meta: metaRef.current,
+		});
+	}, [keep, path, paneId, mode, dirty, draftState, doc.base]);
 	// Declared before the load effect, so on unmount this runs first, while a
 	// stash the load has not consumed yet is still in `pendingStashRef`.
 	useEffect(() => {
@@ -500,7 +522,12 @@ export function useTextDocument({
 					loadedRef.current = true;
 					return;
 				}
-				if (stash) {
+				if (stash && stash.draft === dec.text) {
+					// The file already says what the draft does: nothing is unsaved.
+					useEditingStore
+						.getState()
+						.upsert(sKey, { path, paneId, mounted: true, dirty: false, stash: undefined });
+				} else if (stash) {
 					// Unsaved edits from before this remount: back into Edit with
 					// them, and raise the conflict choice if the file moved on.
 					restore(stash, dec.text);
@@ -560,6 +587,7 @@ export function useTextDocument({
 				const origin = resolveOrigin(draftOriginRef.current);
 				const base = origin.base;
 				let meta = metaRef.current;
+				failureRef.current = null;
 				if (answered === null && next === baseRef.current) return;
 				setSaveState({ kind: 'saving' });
 				let outcome: SaveState = { kind: 'idle' };
@@ -567,6 +595,7 @@ export function useTextDocument({
 					if (validate) {
 						const v = await validate(next);
 						if (!v.ok) {
+							failureRef.current = v.message;
 							if (op.live()) setValidation(v);
 							return;
 						}
@@ -621,6 +650,7 @@ export function useTextDocument({
 					try {
 						await fsWriteText(path, encodeForSave(next, meta));
 					} catch (err) {
+						failureRef.current = message(err);
 						outcome = { kind: 'error', message: message(err) };
 						return;
 					}
@@ -643,6 +673,18 @@ export function useTextDocument({
 			});
 		},
 		[runOp, path, key, validate, adoptDisk, blockEditing, raiseConflict]
+	);
+
+	// Closing a tab can save it first, and has to know whether that worked.
+	useEffect(
+		() =>
+			offerSave(key, validate ?? null, async () => {
+				await save();
+				if (draftRef.current === baseRef.current) return null;
+				if (conflictRef.current) return CHANGED_ON_DISK;
+				return failureRef.current ?? blockedRef.current ?? 'It couldn’t be saved.';
+			}),
+		[key, save, validate]
 	);
 
 	const keepMine = useCallback(() => save({ force: true }), [save]);
@@ -846,6 +888,7 @@ export function useTextDocument({
 		draft,
 		setDraft,
 		dirty,
+		notKept,
 		mode,
 		blocked,
 		saveState,

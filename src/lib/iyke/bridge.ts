@@ -20,6 +20,7 @@ import { findLeaf, getLeafIdsInOrder } from '@/lib/panes/pane-reducer';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import type { PaneNode } from '@/lib/panes/types';
 import { queryClient } from '@/lib/query-client';
+import { isPersonOnly } from '@/lib/person-only';
 import { readCapture, stripAnsi } from '@/terminal/pty-output-buffer';
 import { getPty } from '@/terminal/pty-registry';
 import { createTerminalSession } from '@/terminal/single-terminal';
@@ -612,6 +613,7 @@ function resolveTarget(
 
 async function handleClick(payload: ClickPayload) {
 	let matched = false;
+	let error: string | undefined;
 	try {
 		const reg = resolveIframeReg(payload.pane);
 		const directDoc = reg ? directDocFor(reg) : null;
@@ -643,6 +645,10 @@ async function handleClick(payload: ClickPayload) {
 			console.warn('[iyke] click target not found:', payload);
 			return;
 		}
+		if (isPersonOnly(el)) {
+			error = 'Only a person can press this: it commits, ends something, or discards work.';
+			return;
+		}
 		matched = true;
 		const id = useIykeActivity.getState().begin({
 			kind: 'click',
@@ -671,7 +677,7 @@ async function handleClick(payload: ClickPayload) {
 		// on a miss — instead of the old blind `ok:true`.
 		await invoke('iyke_action_done', {
 			requestId: payload.request_id,
-			result: { matched },
+			result: { matched, error },
 		}).catch(() => {});
 	}
 }
