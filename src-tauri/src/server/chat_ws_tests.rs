@@ -27,7 +27,6 @@ use crate::server::shared::session_host::tests::{said, stub_claude};
 use crate::server::ServerConfig;
 
 const TOKEN: &str = "chat-ws-test-token";
-const PROJECT: &str = "chat-shared-proj";
 const PIN: &str = "1234";
 const FULL: &str = "files,sessions,dispatch,approve,settings";
 const VIEW: &str = "files,sessions";
@@ -37,6 +36,10 @@ type Ws =
 
 struct Daemon {
     _tmp: tempfile::TempDir,
+    /// The shared project's id. One of its own for each: `access::share`
+    /// keeps a project's folder by id for the whole process, which is one
+    /// account's server, except here.
+    shared: String,
     project: PathBuf,
     other: PathBuf,
     router: Router,
@@ -65,7 +68,7 @@ const REVIEWER: Who = Who {
 };
 
 impl Who {
-    fn headers(self) -> Vec<(&'static str, String)> {
+    fn headers(self, shared: &str) -> Vec<(&'static str, String)> {
         let id = || PrincipalId::new_v7().to_string();
         let mut h = vec![
             ("authorization", format!("Bearer {TOKEN}")),
@@ -75,7 +78,7 @@ impl Who {
         ];
         if let Some(role) = self.share {
             h.extend([
-                ("x-ikenga-share-project", PROJECT.to_string()),
+                ("x-ikenga-share-project", shared.to_string()),
                 ("x-ikenga-share-principal", id()),
                 ("x-ikenga-share-device", "-".to_string()),
                 ("x-ikenga-share-role", role.to_string()),
@@ -96,13 +99,14 @@ async fn daemon() -> Daemon {
     let roots_file = root.join("roots.json");
     let roots = json!({ "roots": [work.to_string_lossy()] });
     std::fs::write(&roots_file, roots.to_string()).unwrap();
+    let shared = format!("shared-{}", uuid::Uuid::new_v4().simple());
     let db = Arc::new(crate::db::PaDb::new(data.join("ikenga.db")));
     let pool = db.ensure_pool().await.unwrap();
     sqlx::query(
         "INSERT INTO projects (id, display_name, root_path, position, is_default, created_at) \
          VALUES (?, 'Shared', ?, 1, 0, 0)",
     )
-    .bind(PROJECT)
+    .bind(&shared)
     .bind(project.to_string_lossy().into_owned())
     .execute(&pool)
     .await
@@ -144,6 +148,7 @@ async fn daemon() -> Daemon {
     });
     Daemon {
         _tmp: tmp,
+        shared,
         project,
         other,
         router,
@@ -157,7 +162,7 @@ impl Daemon {
             .method("POST")
             .uri("/api/rpc")
             .header("content-type", "application/json");
-        for (k, v) in who.headers() {
+        for (k, v) in who.headers(&self.shared) {
             req = req.header(k, v);
         }
         let body = Body::from(json!({ "cmd": cmd, "args": args }).to_string());
@@ -181,7 +186,7 @@ impl Daemon {
         body: impl Into<Body>,
     ) -> (u16, axum::http::HeaderMap, Vec<u8>) {
         let mut req = Request::builder().method(method).uri(uri);
-        for (k, v) in who.headers() {
+        for (k, v) in who.headers(&self.shared) {
             req = req.header(k, v);
         }
         let req = req.body(body.into()).unwrap();
@@ -226,7 +231,7 @@ impl Daemon {
         let mut req = format!("ws://{}/ws/chat/{id}", self.addr)
             .into_client_request()
             .unwrap();
-        for (k, v) in who.headers() {
+        for (k, v) in who.headers(&self.shared) {
             req.headers_mut().insert(k, v.parse().unwrap());
         }
         let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();

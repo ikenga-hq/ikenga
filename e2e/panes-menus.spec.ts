@@ -129,11 +129,14 @@ test('the + menu starts, finds what runs, and lists this project’s recent file
 	// By keyboard, a Codex session.
 	await focused(page).getByRole('button', { name: 'New tab' }).focus();
 	await page.keyboard.press('Enter');
+	// Once it is up: a key pressed before that goes to the button.
+	await expect(m.getByRole('combobox')).toBeFocused();
 	await page.keyboard.type('codex ses');
 	await page.keyboard.press('Enter');
 	await expect.poll(async () => (await calls(page, 'pty_spawn')).length).toBe(1);
 	expect(JSON.stringify((await calls(page, 'pty_spawn'))[0])).toContain('codex');
 	await focused(page).getByRole('button', { name: 'New tab' }).click();
+	await expect(m.getByRole('combobox')).toBeFocused();
 	await page.keyboard.press('Escape');
 	await expect(menu(page)).toHaveCount(0);
 });
