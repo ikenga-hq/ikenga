@@ -308,3 +308,70 @@ async fn a_page_that_goes_away_stops_watching() {
     let session = d.host.get(&id).await.unwrap();
     assert!(wait_for(|| async { session.watchers() == 0 }).await);
 }
+
+fn base64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+impl Desk {
+    async fn attach(&self, id: &str, name: &str, data: String) -> Result<Value, HostError> {
+        attach(&self.host, &self.settings, &self.lock, id, name, None, data).await
+    }
+}
+
+#[tokio::test]
+async fn a_file_is_attached_sent_read_and_deleted_with_the_conversation() {
+    let d = Desk::switched_on().await;
+    let id = d.create(None, here()).await.unwrap().id;
+    let page = d.follow("main", &id, here()).await;
+    d.say(&page, json!({ "type": "attach" }));
+    page.until_type("hello").await;
+    let file = d.attach(&id, "notes.txt", base64(b"hi")).await.unwrap();
+    assert_eq!(
+        (&file["name"], &file["size"]),
+        (&json!("notes.txt"), &json!(2))
+    );
+    let attachment = file["attachmentId"].as_str().unwrap();
+    let read = read_attachment(&d.host, &id, attachment).await.unwrap();
+    assert_eq!(read, b"hi");
+
+    let content = json!([{ "type": "attachment", "id": attachment }]);
+    let m = json!({ "type": "prompt", "client_id": "a", "content": content });
+    d.say(&page, m);
+    page.until("the end", ended).await;
+    let said = page
+        .until("the message", |v| v["event"]["type"] == "user_message")
+        .await;
+    assert_eq!(said["event"]["content"][0]["name"], "notes.txt");
+
+    d.host.delete(&id).await.unwrap();
+    // Its page is told to look again, and then that it is gone.
+    page.until("the close", |v| v["closed"] == CLOSE_ABNORMAL)
+        .await;
+    assert!(!std::path::Path::new(file["path"].as_str().unwrap()).exists());
+    let again = d.follow("main", &id, here()).await;
+    again
+        .until("the close", |v| v["closed"] == socket::CLOSE_NOT_FOUND)
+        .await;
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_kept_is_refused_with_a_reason() {
+    let d = Desk::switched_on().await;
+    let id = d.create(None, here()).await.unwrap().id;
+    let code = |r: Result<Value, HostError>| r.unwrap_err().code;
+    assert_eq!(
+        code(d.attach(&id, "x", "not base64!".into()).await),
+        "invalid_request"
+    );
+    let big = "A".repeat((files::MAX_BYTES as usize / 3 + 2) * 4);
+    assert_eq!(code(d.attach(&id, "x", big).await), "too_large");
+    let missing = read_attachment(&d.host, &id, "no-such-file").await;
+    assert_eq!(missing.unwrap_err().code, "not_found");
+    d.lock.configure(d._tmp.path().join("app-lock.json"));
+    d.lock.set_secret(None, "1234".into()).await.unwrap();
+    d.lock.lock(LockReason::Manual).unwrap();
+    assert_eq!(code(d.attach(&id, "x", base64(b"hi")).await), "locked");
+    d.switch(false).await;
+    assert_eq!(code(d.attach(&id, "x", base64(b"hi")).await), "disabled");
+}

@@ -48,7 +48,11 @@ pub trait AskMirror: Send + Sync {
 
 /// The `AskKey::Session` resolver: tells the conversation that asked
 /// (docs/chat/spec.md §7).
-pub(crate) struct SessionResolvers<'h>(pub Option<&'h Arc<SessionHost>>);
+pub(crate) struct SessionResolvers<'h> {
+    pub host: Option<&'h Arc<SessionHost>>,
+    /// The decider's device, by name.
+    pub device: Option<String>,
+}
 
 impl AskResolvers for SessionResolvers<'_> {
     fn resolve<'a>(
@@ -64,13 +68,15 @@ impl AskResolvers for SessionResolvers<'_> {
         else {
             return None;
         };
-        let host = self.0?;
+        let host = self.host?;
+        let name = self.device.clone();
         Some(Box::pin(async move {
             let over = |e: HostError| AccessError::new(Code::Conflict, e.message);
             let session = host.get(session_id).await.map_err(over)?;
             let by = Actor {
                 via: by.via.to_string(),
                 device_id: by.device_id.clone(),
+                name: name.clone(),
             };
             session
                 .answer_ask(request_id.clone(), decision.allows(), by)
@@ -181,4 +187,18 @@ pub async fn record_question(
 
 pub async fn resolve(db: &PaDb, key: &str) {
     notifications::resolve_key_with_db(db, key).await;
+}
+
+/// Remove every notification of a session: its approvals, its questions and
+/// how its turns ended.
+pub async fn forget(db: &PaDb, session: &str) -> Result<(), String> {
+    let pool = db.ensure_pool().await?;
+    for prefix in [
+        ask_key(session, ""),
+        question_key(session, ""),
+        format!("run:{session}:"),
+    ] {
+        notifications::delete_with_key_prefix(&pool, &prefix).await?;
+    }
+    Ok(())
 }

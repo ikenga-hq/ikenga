@@ -87,6 +87,7 @@ mod routing_desktop {
     use serde_json::{json, Value};
     use tauri::{AppHandle, Manager};
 
+    use crate::access::ctx::HostIdentity;
     use crate::access::{AccessError, Code};
     use crate::commands::db::PaDb;
     use crate::pty::daemon_client::DaemonState;
@@ -172,7 +173,12 @@ mod routing_desktop {
                     let host = self.app.try_state::<Arc<SessionHost>>()?;
                     let host = host.inner().clone();
                     Some(Box::pin(async move {
-                        match SessionResolvers(Some(&host)).resolve(key, decision, by) {
+                        let resolvers = SessionResolvers {
+                            host: Some(&host),
+                            device: device_name(&self.app, by).await,
+                        };
+                        let answered = resolvers.resolve(key, decision, by);
+                        match answered {
                             Some(answered) => answered.await,
                             None => Err(gone()),
                         }
@@ -181,6 +187,25 @@ mod routing_desktop {
                 _ => None,
             }
         }
+    }
+
+    /// What people call the device `by` decided on, for the conversation to
+    /// show. Only the daemon knows a paired one; a slow answer isn't waited
+    /// for.
+    async fn device_name(app: &AppHandle, by: &DecidedBy) -> Option<String> {
+        if by.via == "operator" {
+            return Some(HostIdentity::detect().device_name());
+        }
+        let id = by.device_id.as_deref()?;
+        let listed = daemon_rpc(app, "access_devices_list", json!({}));
+        let listed = tokio::time::timeout(Duration::from_secs(2), listed).await;
+        name_in(&listed.ok()?.ok()?, id)
+    }
+
+    /// `id`'s name in an `access_devices_list` answer.
+    fn name_in(listed: &Value, id: &str) -> Option<String> {
+        let row = listed.as_array()?.iter().find(|d| d["deviceId"] == id)?;
+        row["name"].as_str().map(str::to_string)
     }
 
     /// A conversation's approvals on the paired devices, through the relay

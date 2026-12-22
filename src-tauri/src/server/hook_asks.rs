@@ -683,7 +683,10 @@ async fn decide_row(
             .map_err(AccessError::internal)?,
     };
     let hook = HookResolvers(&state.term_hooks);
-    let sessions = SessionResolvers(state.chi.sessions.get());
+    let sessions = SessionResolvers {
+        host: state.chi.sessions.get(),
+        device: ctx.meta.device_name.clone(),
+    };
     let own = Either(&hook, Some(&sessions));
     let relay_resolvers = relay.map(|rt| RelayResolvers(rt.relay.clone()));
     let resolvers = Either(

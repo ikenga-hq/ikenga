@@ -15,24 +15,26 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use base64::Engine;
 use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde_json::Value;
-use tauri::ipc::Channel;
+use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Manager, State, Webview};
 use tokio::sync::mpsc;
 
+use crate::access::ctx::HostIdentity;
 use crate::access::ws::Frame;
 use crate::access::{AccessCtx, Cap};
 use crate::commands::chi::{ChiCache, ChiRuntime};
 use crate::commands::db::PaDb;
 use crate::notifications::{host_side, RelayMirror};
-use crate::server::shared::app_lock::AppLockState;
+use crate::server::shared::app_lock::{AppLockState, LOCKED_ERROR};
 use crate::server::shared::notifications::routing::HostSide;
 use crate::server::shared::session_host::socket::{self, Incoming, Surroundings, Wire};
 use crate::server::shared::session_host::store::SessionRow;
 use crate::server::shared::session_host::{
-    self, Actor, HostError, NewSession, SessionHandle, SessionHost,
+    self, files, Actor, HostError, NewSession, SessionHandle, SessionHost,
 };
 use crate::settings::SettingsManager;
 
@@ -54,7 +56,10 @@ pub fn install(app: &AppHandle) {
     ));
     app.manage(host.clone());
     app.manage(Sockets::default());
-    tauri::async_runtime::spawn(async move { host.recover().await });
+    tauri::async_runtime::spawn(async move {
+        host.keep_tidy();
+        host.recover().await;
+    });
 }
 
 /// Stop every engine and record the turns cut short. Bounded; the app is
@@ -191,6 +196,102 @@ pub async fn session_events(
     said("session_events", r)
 }
 
+/// For good: the row, the log, the attachments and the notifications. The
+/// engine's own transcript stays. `busy` while a turn runs.
+#[tauri::command]
+pub async fn session_delete(host: Host<'_>, session_id: String) -> Result<(), String> {
+    said("session_delete", host.delete(&session_id).await)
+}
+
+// ─── files ──────────────────────────────────────────────────────────────────
+
+/// Keep a file for a message that is about to be sent. In one piece, base64:
+/// it goes from this page to this process, and is 25 MB at most.
+#[tauri::command]
+pub async fn session_attach(
+    host: Host<'_>,
+    settings: State<'_, Arc<SettingsManager>>,
+    lock: State<'_, AppLockState>,
+    session_id: String,
+    name: String,
+    mime: Option<String>,
+    data: String,
+) -> Result<Value, String> {
+    let r = attach(&host, &settings, &lock, &session_id, &name, mime, data).await;
+    said("session_attach", r)
+}
+
+async fn attach(
+    host: &SessionHost,
+    settings: &SettingsManager,
+    lock: &AppLockState,
+    session_id: &str,
+    name: &str,
+    mime: Option<String>,
+    data: String,
+) -> Result<Value, HostError> {
+    session_host::require_enabled(settings)?;
+    if lock.is_locked() {
+        return Err(HostError::new("locked", LOCKED_ERROR));
+    }
+    let session = host.get(session_id).await?;
+    // Base64 is 4 characters for 3 bytes: refused before it is decoded.
+    if data.len() as u64 / 4 * 3 > files::MAX_BYTES + 3 {
+        return Err(files::too_large());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|_| HostError::new("invalid_request", "The file didn't arrive whole."))?;
+    let mut upload = session
+        .upload(name, mime.as_deref(), Some(bytes.len() as u64))
+        .await?;
+    upload.write(&bytes).await?;
+    Ok(upload.finish(&session).await?.to_session_file())
+}
+
+/// Take back one that no message carries.
+#[tauri::command]
+pub async fn session_attachment_remove(
+    host: Host<'_>,
+    session_id: String,
+    attachment_id: String,
+) -> Result<(), String> {
+    let r = async {
+        let session = host.get(&session_id).await?;
+        session.remove_attachment(&attachment_id).await
+    }
+    .await;
+    said("session_attachment_remove", r)
+}
+
+/// An attachment's bytes, as an `ArrayBuffer`.
+#[tauri::command]
+pub async fn session_attachment_read(
+    host: Host<'_>,
+    session_id: String,
+    attachment_id: String,
+) -> Result<Response, String> {
+    let r = read_attachment(&host, &session_id, &attachment_id).await;
+    said("session_attachment_read", r).map(Response::new)
+}
+
+async fn read_attachment(
+    host: &SessionHost,
+    session_id: &str,
+    attachment_id: &str,
+) -> Result<Vec<u8>, HostError> {
+    let session = host.get(session_id).await?;
+    let file = session.attachment(attachment_id, false)?;
+    tokio::fs::read(&file.path).await.map_err(|e| {
+        let code = if e.kind() == std::io::ErrorKind::NotFound {
+            "not_found"
+        } else {
+            "internal"
+        };
+        HostError::new(code, format!("The file couldn't be read ({e})."))
+    })
+}
+
 // ─── following one ──────────────────────────────────────────────────────────
 
 /// What arrives on the channel: the server's WebSocket messages, and its
@@ -201,6 +302,9 @@ pub enum SocketFrame {
     Message { data: String },
     Close { code: u16, reason: String },
 }
+
+/// What a browser reports for a connection that just ended: reconnect.
+const CLOSE_ABNORMAL: u16 = 1006;
 
 /// A followed conversation, on one page of one window.
 struct Open {
@@ -228,7 +332,7 @@ impl Sockets {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let webview = webview.to_string();
         lock(&self.0).insert(socket_id.clone(), Open { webview, tx });
-        let (all, id) = (self.0.clone(), socket_id.clone());
+        let (all, id, last) = (self.0.clone(), socket_id.clone(), channel.clone());
         tokio::spawn(async move {
             let incoming = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
             socket::serve(
@@ -244,6 +348,10 @@ impl Sockets {
             )
             .await;
             lock(&all).remove(&id);
+            // A WebSocket that goes away tells its page by going away. Here
+            // it has to be said; a page that heard why already ignores it.
+            let (code, reason) = (CLOSE_ABNORMAL, String::new());
+            let _ = last.send(SocketFrame::Close { code, reason });
         });
         socket_id
     }
@@ -316,6 +424,7 @@ impl Surroundings for Around {
         Actor {
             via: "operator".to_string(),
             device_id: None,
+            name: Some(HostIdentity::detect().device_name()),
         }
     }
 }

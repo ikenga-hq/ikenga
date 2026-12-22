@@ -313,9 +313,25 @@ reason = "Sets the output directory for native-window screenshots; part of the s
 tag = "desktop-only-forever"
 reason = "Captures the native app window as PNG; explicit 'screenshots of the native window' category."
 
+[session_attach]
+tag = "desktop-only-forever"
+reason = "A browser uploads to POST /api/sessions/:id/attachments, which streams (docs/chat/spec.md §6.6); the same session_host::files keeps it."
+
+[session_attachment_read]
+tag = "desktop-only-forever"
+reason = "A browser reads GET /api/sessions/:id/attachments/:attachment."
+
+[session_attachment_remove]
+tag = "desktop-only-forever"
+reason = "A browser sends DELETE /api/sessions/:id/attachments/:attachment."
+
 [session_cancel]
 tag = "WP-19"
 reason = "No live FE caller in src/. AppHandle-free itself (cancel_streaming signals the child), but it can only cancel a turn session_send started, and session_send cannot run on the daemon: claude/session.rs emits every ChatEvent through a bare app.emit (emit_events), and the daemon has no AppHandle. Nor does the daemon's /ws/chat/:id have a Claude Code engine (EngineHandle::ClaudeCode is cfg(feature=\"desktop\"), compiled out of ikenga-server). Served alone it would be a permanent no-op. Prerequisite: the on_update callback refactor engines/antigravity_acp already had."
+
+[session_delete]
+tag = "WP-19"
+reason = "The arm comes with the attachment routes (docs/chat/spec.md §6.6, part 1 of docs/chat/build.md); SessionHost::delete is there. Remove this table with it."
 
 [session_destroy]
 tag = "WP-19"

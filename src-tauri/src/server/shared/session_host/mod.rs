@@ -13,10 +13,12 @@
 //! * [`store`] — the session's `chi_cache` row.
 //! * [`asks`] — its approvals and questions in the notification centre.
 //! * [`socket`] — one device watching and steering one session.
+//! * [`files`] — what people attach to it, and what the engine makes.
 
 pub mod asks;
 pub mod claude;
 pub mod driver;
+pub mod files;
 pub mod log;
 mod session;
 pub mod socket;
@@ -26,7 +28,7 @@ pub(crate) mod tests;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,6 +37,7 @@ use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use self::driver::{Driver, DriverCaps};
+use self::files::{Attachment, PromptContent, SessionFiles, Staged};
 use self::log::EventLog;
 use self::session::Command;
 use self::store::SessionRow;
@@ -166,15 +169,33 @@ pub struct Actor {
     pub via: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
+    /// What people call the device ("Ned's phone").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueuedPrompt {
     pub client_id: String,
     pub text: String,
+    #[serde(
+        default,
+        serialize_with = "without_paths",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub attachments: Vec<Attachment>,
     /// In the log only: a share must not learn it from the queue.
     #[serde(default, skip_serializing)]
     pub from: Actor,
+}
+
+/// The queue goes to shares too, which aren't told where files are kept.
+fn without_paths<S: serde::Serializer>(files: &[Attachment], s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(
+        files.iter().map(
+            |a| serde_json::json!({ "id": a.id, "name": a.name, "mime": a.mime, "size": a.size }),
+        ),
+    )
 }
 
 /// What every attached device shows beside the events.
@@ -344,6 +365,7 @@ impl NewSession {
 pub struct SessionHost {
     shared: Arc<Shared>,
     open: tokio::sync::Mutex<HashMap<String, Arc<SessionHandle>>>,
+    closing: AtomicBool,
 }
 
 impl SessionHost {
@@ -367,6 +389,7 @@ impl SessionHost {
                 mirror,
             }),
             open: Default::default(),
+            closing: AtomicBool::new(false),
         }
     }
 
@@ -440,7 +463,12 @@ impl SessionHost {
         }
         let mut open = self.open.lock().await;
         if let Some(h) = open.get(id) {
-            return Ok(h.clone());
+            // Its task ends when it is deleted. After `shutdown` a new one
+            // could start an engine nobody would stop.
+            if !h.tx.is_closed() || self.closing.load(Ordering::SeqCst) {
+                return Ok(h.clone());
+            }
+            open.remove(id);
         }
         let row = store::get(&self.shared.env.db, id)
             .await
@@ -451,6 +479,57 @@ impl SessionHost {
             .map_err(HostError::internal)?;
         open.insert(id.to_string(), handle.clone());
         Ok(handle)
+    }
+
+    /// Remove a session for good: its attachments, log, output and
+    /// notifications, then its row. The engine's own transcript stays.
+    pub async fn delete(&self, id: &str) -> Result<(), HostError> {
+        let session = self.get(id).await?;
+        session.call(|reply| Command::Delete { reply }).await
+    }
+
+    /// Now and every hour, remove attachments that were never sent. Ends
+    /// with the host.
+    pub fn keep_tidy(self: &Arc<Self>) {
+        const EVERY: Duration = Duration::from_secs(60 * 60);
+        // A router built outside a runtime (a test's) has nothing to tidy.
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let host = Arc::downgrade(self);
+        rt.spawn(async move {
+            while let Some(host) = host.upgrade() {
+                host.tidy(log::now_ms()).await;
+                drop(host);
+                tokio::time::sleep(EVERY).await;
+            }
+        });
+    }
+
+    async fn tidy(&self, now: i64) {
+        let cache_dir = &self.shared.env.cache_dir;
+        let Ok(folders) = std::fs::read_dir(files::root_of(cache_dir)) else {
+            return;
+        };
+        for id in folders
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+        {
+            if !log::safe_id(&id) || !SessionFiles::new(cache_dir, &id).has_stale(now) {
+                continue;
+            }
+            match self.get(&id).await {
+                Ok(s) => {
+                    let _ = s.call(|reply| Command::Tidy { now, reply }).await;
+                }
+                // No row (an older database was restored): nobody can send
+                // these any more either.
+                Err(e) if e.code == "not_found" => {
+                    SessionFiles::new(cache_dir, &id).remove_stale(now)
+                }
+                Err(e) => tracing::warn!("session {id}: files not tidied: {e}"),
+            }
+        }
     }
 
     /// Newest activity first.
@@ -466,6 +545,7 @@ impl SessionHost {
 
     /// Stop every engine, recording turns cut short. Bounded.
     pub async fn shutdown(&self) {
+        self.closing.store(true, Ordering::SeqCst);
         let handles: Vec<_> = self.open.lock().await.values().cloned().collect();
         let stops = handles.iter().map(|h| h.shutdown());
         let _ = tokio::time::timeout(
@@ -487,6 +567,7 @@ pub struct SessionHandle {
     /// Changes after each append; the value is the last sequence number.
     pub head: watch::Receiver<u64>,
     pub status: watch::Receiver<Arc<Status>>,
+    files: SessionFiles,
     tx: mpsc::UnboundedSender<Command>,
     devices: Arc<AtomicUsize>,
 }
@@ -554,15 +635,28 @@ impl SessionHandle {
     pub async fn prompt(
         &self,
         client_id: String,
-        text: String,
+        content: impl Into<PromptContent>,
         from: Actor,
     ) -> Result<PromptOutcome, HostError> {
-        let prompt = QueuedPrompt {
+        let content = content.into();
+        self.call(|reply| Command::Prompt {
             client_id,
-            text,
+            content,
             from,
-        };
-        self.call(|reply| Command::Prompt { prompt, reply }).await
+            reply,
+        })
+        .await
+    }
+
+    /// [`files::Upload::finish`].
+    async fn keep_upload(&self, staged: Staged) -> Result<Attachment, HostError> {
+        self.call(|reply| Command::Attach { staged, reply }).await
+    }
+
+    /// Take back an attachment that no message carries.
+    pub async fn remove_attachment(&self, id: &str) -> Result<(), HostError> {
+        let id = id.to_string();
+        self.call(|reply| Command::Detach { id, reply }).await
     }
 
     pub async fn unqueue(&self, client_id: String) -> Result<(), HostError> {
@@ -635,6 +729,13 @@ impl SessionHandle {
     async fn shutdown(&self) {
         let _ = self.call(|reply| Command::Shutdown { reply }).await;
     }
+}
+
+fn archived() -> HostError {
+    HostError::new(
+        "archived",
+        "This conversation is archived. Restore it to continue.",
+    )
 }
 
 // ─── input checks ───────────────────────────────────────────────────────────

@@ -35,10 +35,19 @@ pub(super) async fn require_enabled(state: &AppState) -> Result<(), HostError> {
 /// Who is acting, for the log.
 pub(super) fn actor(ctx: Option<&AccessCtx>) -> Actor {
     match ctx.map(Decider::from_ctx) {
-        Some(d) => Actor {
-            via: d.by.via.to_string(),
-            device_id: d.by.device_id,
-        },
+        Some(d) => {
+            let name = ctx.and_then(|c| c.meta.device_name.clone());
+            Actor {
+                // A child is told a device's name, not its id.
+                via: match (d.by.via, &name) {
+                    ("session", Some(_)) => "device",
+                    (via, _) => via,
+                }
+                .to_string(),
+                device_id: d.by.device_id,
+                name,
+            }
+        }
         None => Actor::default(),
     }
 }

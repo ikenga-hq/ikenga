@@ -9,6 +9,7 @@
 // later phases just fill in the Rust side.
 
 import type { NgwaSnapshot, WindowDescriptor } from '@ikenga/contract';
+import type { SessionFile } from '@/conversation/files';
 import type {
 	SettingsFileResult,
 	SettingsScope,
@@ -5461,6 +5462,31 @@ export async function sessionEvents(
 	opts?: { beforeSeq?: number; limit?: number }
 ): Promise<{ cwd: string; epoch: string; events: SessionEventMessage[] }> {
 	return invoke('session_events', { sessionId, ...opts });
+}
+
+/** Desktop only, as are the next two; a browser uses the server's attachment
+ *  routes. `conversation/session-files.ts` picks. `data` is base64. */
+export async function sessionAttach(
+	sessionId: string,
+	name: string,
+	mime: string | null,
+	data: string
+): Promise<SessionFile> {
+	return invoke<SessionFile>('session_attach', { sessionId, name, mime, data });
+}
+
+export async function sessionAttachmentRemove(
+	sessionId: string,
+	attachmentId: string
+): Promise<void> {
+	await invoke('session_attachment_remove', { sessionId, attachmentId });
+}
+
+export async function sessionAttachmentRead(
+	sessionId: string,
+	attachmentId: string
+): Promise<ArrayBuffer> {
+	return invoke<ArrayBuffer>('session_attachment_read', { sessionId, attachmentId });
 }
 
 /** What a followed conversation says: a message of docs/chat/spec.md §6.2 as

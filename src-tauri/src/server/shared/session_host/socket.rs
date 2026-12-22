@@ -26,6 +26,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tracing::info;
 
+use super::files::PromptContent;
 use super::log::Logged;
 use super::{Actor, HostError, SessionHandle, Status};
 use crate::access::sockets::Close;
@@ -356,7 +357,9 @@ async fn act(
         ClientMessage::Attach { .. } => Ok(json!({})),
         ClientMessage::Prompt { client_id, content } => {
             around.may_start().await?;
-            let outcome = session.prompt(client_id, text_of(&content)?, by).await?;
+            let outcome = session
+                .prompt(client_id, PromptContent::parse(&content)?, by)
+                .await?;
             Ok(json!({ "status": outcome }))
         }
         ClientMessage::Unqueue { client_id } => {
@@ -383,23 +386,6 @@ async fn act(
             session.set_mode(&mode).await.map(|()| json!({}))
         }
     }
-}
-
-/// A prompt's text blocks, joined. Anything else is refused, not left out.
-fn text_of(content: &[Value]) -> Result<String, HostError> {
-    let texts: Option<Vec<&str>> = content
-        .iter()
-        .map(|b| match b["type"].as_str() {
-            Some("text") => b["text"].as_str(),
-            _ => None,
-        })
-        .collect();
-    texts.map(|t| t.join("\n\n")).ok_or_else(|| {
-        HostError::new(
-            "unsupported_content",
-            "Only text can be sent for now, not images or files.",
-        )
-    })
 }
 
 /// What this person may do here, so the view can say so before they try.
