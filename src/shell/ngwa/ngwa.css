@@ -55,12 +55,6 @@
 	background: var(--bg-sunken);
 }
 
-.view-ngwa .ntab .k {
-	font-family: var(--font-mono);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-}
-
 .view-ngwa .ntab.on {
 	background: var(--bg-base);
 	color: var(--fg);
@@ -435,6 +429,8 @@
 }
 
 .view-ngwa .irow .nm {
+	/* The name is what the row is for: it keeps at least this much. */
+	min-width: 12ch;
 	font-weight: 500;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -481,6 +477,55 @@
 
 .view-ngwa .irow .c-state {
 	width: 78px;
+}
+
+/* Narrow list column: drop what the detail pane repeats, secondary columns
+   first, so the item name keeps its room. Sized on the column itself — the
+   detail pane beside it takes a share of the pane leaf's width. */
+.view-ngwa .itemsplit > .listcol {
+	container: ngwa-items / inline-size;
+}
+
+/* The parent label gives way before the row overflows. */
+.view-ngwa .irow > .grpchip {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+@container ngwa-items (max-width: 639px) {
+	.view-ngwa .irow > .meta,
+	.view-ngwa .irow > .dots,
+	.view-ngwa .irow > .grpchip {
+		display: none;
+	}
+}
+
+@container ngwa-items (max-width: 439px) {
+	.view-ngwa .irow .c-usage,
+	.view-ngwa .lhead .c-usage {
+		display: none;
+	}
+	.view-ngwa .lhead .c-state {
+		margin-left: auto;
+	}
+}
+
+/* Narrow pane: list over detail, as the Store split does. */
+@container pane-leaf (max-width: 819px) {
+	.view-ngwa .itemsplit {
+		flex-direction: column;
+	}
+	.view-ngwa .itemsplit > .listcol {
+		min-height: 0;
+	}
+	.view-ngwa .itemsplit > .detailcol {
+		width: auto;
+		min-width: 0;
+		flex: 0 0 48%;
+		border-left: 0;
+		border-top: 1px solid var(--border);
+	}
 }
 
 /* Detail Pane */

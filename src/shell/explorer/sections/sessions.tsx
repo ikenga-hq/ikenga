@@ -1,10 +1,11 @@
-import { useCallback } from 'react';
-import { LayoutGrid, TerminalSquare } from 'lucide-react';
+import { useCallback, useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight, LayoutGrid, TerminalSquare } from 'lucide-react';
 import { ListRow } from '@/components/ui/list-row';
 import { cn } from '@/components/ui/utils';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useShellStore } from '@/lib/shell/shell-store';
-import { useTerminalStore } from '@/terminal/session-store';
+import { type ProjectFolders, projectIdForCwd } from '@/lib/paths/project-root';
+import { type TerminalTab, useTerminalStore } from '@/terminal/session-store';
 import { createTerminalSession } from '@/terminal/single-terminal';
 import { EmptyState } from '@/components/states';
 import { EffectiveContextMenu } from '@/shell/menu/effective-context-menu';
@@ -47,8 +48,43 @@ export function SessionsSeatsLink(_ctx: ExplorerSectionContext) {
 	);
 }
 
-export function SessionsSection(_ctx: ExplorerSectionContext) {
+/**
+ * The open sessions, split into this project's and the rest. A session
+ * belongs to the project whose folder it is in now (its live cwd). One in no
+ * project's folder belongs to a project without a root — that project's
+ * sessions start in the home folder — and to none otherwise.
+ */
+export function useProjectSessions(projectId: string): {
+	mine: TerminalTab[];
+	elsewhere: TerminalTab[];
+} {
 	const tabs = useTerminalStore((s) => s.tabs);
+	const projects = useShellStore((s) => s.projects);
+	const activeProject = useShellStore((s) => s.activeProject);
+	return useMemo(() => {
+		const folders: ProjectFolders[] = (projects ?? [])
+			.filter((p) => p.archived_at == null || p.id === projectId)
+			.map((p) => ({
+				id: p.id,
+				roots: [
+					...(p.root_path ? [p.root_path] : []),
+					...(p.id === activeProject?.id ? activeProject.extra_roots : []),
+				],
+			}));
+		const rootless = !projects?.find((p) => p.id === projectId)?.root_path;
+		const mine: TerminalTab[] = [];
+		const elsewhere: TerminalTab[] = [];
+		for (const tab of tabs) {
+			const owner = projectIdForCwd(tab.spec.cwd, folders);
+			(owner === projectId || (owner === null && rootless) ? mine : elsewhere).push(tab);
+		}
+		return { mine, elsewhere };
+	}, [tabs, projects, activeProject, projectId]);
+}
+
+export function SessionsSection({ projectId }: ExplorerSectionContext) {
+	const { mine, elsewhere } = useProjectSessions(projectId);
+	const [showElsewhere, setShowElsewhere] = useState(false);
 	const restoreError = useTerminalStore((s) => s.restoreError);
 	const dismissRestoreError = useTerminalStore((s) => s.dismissRestoreError);
 
@@ -79,11 +115,13 @@ export function SessionsSection(_ctx: ExplorerSectionContext) {
 		/>
 	) : null;
 
-	if (tabs.length === 0 && restoreRow) {
+	const nothingOpen = mine.length === 0 && elsewhere.length === 0;
+
+	if (nothingOpen && restoreRow) {
 		return <div className="py-1">{restoreRow}</div>;
 	}
 
-	if (tabs.length === 0) {
+	if (nothingOpen) {
 		return (
 			<EmptyState
 				data-state="explorer-sessions-empty"
@@ -95,50 +133,83 @@ export function SessionsSection(_ctx: ExplorerSectionContext) {
 		);
 	}
 
+	const renderSession = (tab: TerminalTab) => {
+		const isRunning = tab.status === 'running';
+		const isSpawning = tab.status === 'spawning';
+		const pulseClass = isRunning
+			? 'bg-emerald-500'
+			: isSpawning
+			? 'bg-amber-500 animate-pulse'
+			: 'bg-muted-foreground/40';
+
+		return (
+			<EffectiveContextMenu
+				key={tab.id}
+				menuId="session"
+				// A-9: `rename` (it needed `window.prompt`; no dialog-shim
+				// prompt exists) and `kill-session` (removing the tab entry
+				// doesn't kill its PTY, and there is no tab→PTY kill API) are
+				// left out until they have real handlers.
+				builtinsNeedHandler
+				handlers={{
+					open: () => openSession(tab.id),
+					'open-to-side': () => openSessionSplit(tab.id),
+					'make-dispatch': () =>
+						useShellStore.getState().setCompanionTarget({ kind: 'session', session_id: tab.id }),
+					'hand-to-chi': () => handToChi(tab.title || tab.id),
+				}}
+			>
+				<ListRow
+					size="sm"
+					onActivate={() => openSession(tab.id)}
+					title={tab.title || tab.id}
+					className="w-full gap-1.5 px-2"
+				>
+					<span className={cn('size-1.5 shrink-0 rounded-full', pulseClass)} aria-hidden="true" />
+					<span className="flex-1 truncate text-xs">{tab.title || `Terminal (${tab.id.slice(0, 6)})`}</span>
+					<span className="text-[10px] text-muted-foreground font-mono">
+						{tab.spec.cmd?.[0] || 'sh'}
+					</span>
+				</ListRow>
+			</EffectiveContextMenu>
+		);
+	};
+
 	return (
 		<div className="py-1">
 			{restoreRow}
-			{tabs.map((tab) => {
-				const isRunning = tab.status === 'running';
-				const isSpawning = tab.status === 'spawning';
-				const pulseClass = isRunning
-					? 'bg-emerald-500'
-					: isSpawning
-					? 'bg-amber-500 animate-pulse'
-					: 'bg-muted-foreground/40';
-
-				return (
-					<EffectiveContextMenu
-						key={tab.id}
-						menuId="session"
-						// A-9: `rename` (it needed `window.prompt`; no dialog-shim
-						// prompt exists) and `kill-session` (removing the tab entry
-						// doesn't kill its PTY, and there is no tab→PTY kill API) are
-						// left out until they have real handlers.
-						builtinsNeedHandler
-						handlers={{
-							open: () => openSession(tab.id),
-							'open-to-side': () => openSessionSplit(tab.id),
-							'make-dispatch': () =>
-								useShellStore.getState().setCompanionTarget({ kind: 'session', session_id: tab.id }),
-							'hand-to-chi': () => handToChi(tab.title || tab.id),
-						}}
+			{mine.map(renderSession)}
+			{mine.length === 0 && (
+				<div className="flex items-center justify-between gap-2 px-2 py-1 text-xs text-muted-foreground">
+					<span>None in this project</span>
+					<button
+						type="button"
+						onClick={handleStartSession}
+						className="rounded px-1.5 py-0.5 text-primary hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 					>
-						<ListRow
-							size="sm"
-							onActivate={() => openSession(tab.id)}
-							title={tab.title || tab.id}
-							className="w-full gap-1.5 px-2"
-						>
-							<span className={cn('size-1.5 shrink-0 rounded-full', pulseClass)} aria-hidden="true" />
-							<span className="flex-1 truncate text-xs">{tab.title || `Terminal (${tab.id.slice(0, 6)})`}</span>
-							<span className="text-[10px] text-muted-foreground font-mono">
-								{tab.spec.cmd?.[0] || 'sh'}
-							</span>
-						</ListRow>
-					</EffectiveContextMenu>
-				);
-			})}
+						Start a session
+					</button>
+				</div>
+			)}
+			{elsewhere.length > 0 && (
+				<>
+					<ListRow
+						size="sm"
+						onActivate={() => setShowElsewhere((v) => !v)}
+						aria-expanded={showElsewhere}
+						className="w-full gap-1.5 px-2"
+						data-testid="explorer-sessions-elsewhere"
+					>
+						{showElsewhere ? (
+							<ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+						) : (
+							<ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+						)}
+						<span className="flex-1 truncate text-xs">{elsewhere.length} in other folders</span>
+					</ListRow>
+					{showElsewhere && elsewhere.map(renderSession)}
+				</>
+			)}
 		</div>
 	);
 }

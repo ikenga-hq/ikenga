@@ -3010,8 +3010,9 @@ export interface IykeKeymapEntry {
 }
 
 /** WP-28: one `GET /iyke/explorer/sections` row — mirrors
- *  `ExplorerSectionInfo` in `src-tauri/src/iyke/handlers.rs`, which is the
- *  store's `ExplorerSectionState` field-for-field. */
+ *  `ExplorerSectionInfo` in `src-tauri/src/iyke/handlers.rs`: the store's
+ *  `ExplorerSectionState` without its optional `hidden`, which the mirror
+ *  doesn't carry. */
 export interface IykeExplorerSection {
 	id: string;
 	source: string;

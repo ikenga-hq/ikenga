@@ -106,7 +106,6 @@ import { useShellStore } from '@/lib/shell/shell-store';
 import {
 	DailyAddress,
 	greetingFor,
-	isUnderProjectRoot,
 	pendingPermissions,
 	projectRecentRuns,
 	summarizeDay,
@@ -316,14 +315,6 @@ describe('waiting on you (pending permissions)', () => {
 });
 
 describe('since you were last here (project-scoped runs)', () => {
-	it('isUnderProjectRoot matches the root and descendants, not prefix siblings', () => {
-		expect(isUnderProjectRoot('/code/app', '/code/app')).toBe(true);
-		expect(isUnderProjectRoot('/code/app/sub', '/code/app/')).toBe(true);
-		expect(isUnderProjectRoot('/code/app2', '/code/app')).toBe(false);
-		expect(isUnderProjectRoot('C:\\code\\app\\x', 'C:/code/app')).toBe(true);
-		expect(isUnderProjectRoot(undefined, '/code/app')).toBe(false);
-	});
-
 	it('projectRecentRuns keeps only runs under the active project root', () => {
 		const rows = [
 			run({ run_id: 'in', cwd: '/code/app/pkg' }),

@@ -34,6 +34,7 @@ export interface SettingsExplorerSection {
 	source: string;
 	order: number;
 	collapsed: boolean;
+	hidden?: boolean;
 }
 
 export interface SettingsFolderOverride {

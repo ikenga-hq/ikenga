@@ -458,6 +458,28 @@ describe('shell-store v16 (G-STATE)', () => {
 		expect(st().explorerSections).toBe(snapshot);
 	});
 
+	it('explorer sections: hide and show; move steps over hidden ones', async () => {
+		const { useShellStore } = await freshStore();
+		const st = () => useShellStore.getState();
+		const ids = () => st().explorerSections.map((x) => x.id);
+		st().setExplorerSectionHidden('artifacts', true);
+		expect(st().explorerSections.find((x) => x.id === 'artifacts')!.hidden).toBe(true);
+
+		// Shown order is files, sessions, …: one move puts sessions above files.
+		st().moveExplorerSection('sessions', -1);
+		expect(ids().slice(0, 3)).toEqual(['sessions', 'artifacts', 'files']);
+
+		// With only hidden sections beyond it, a move is a no-op.
+		st().setExplorerSectionHidden('views', true);
+		const snapshot = st().explorerSections;
+		st().moveExplorerSection('scratchpads', 1);
+		expect(st().explorerSections).toBe(snapshot);
+
+		// Shown again: the flag is gone, not `false`.
+		st().setExplorerSectionHidden('artifacts', false);
+		expect(st().explorerSections.find((x) => x.id === 'artifacts')).not.toHaveProperty('hidden');
+	});
+
 	it('v17 keeps user settings in memory but removes them from the persisted blob', async () => {
 		seedV15(v15State());
 		const { useShellStore } = await freshStore();

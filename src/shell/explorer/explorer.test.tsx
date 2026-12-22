@@ -27,6 +27,12 @@ vi.mock('@/lib/shell/shell-store');
 vi.mock('@/terminal/session-store');
 vi.mock('@/lib/shell/use-git-status');
 vi.mock('@/lib/pkg/use-activity-bar-entries');
+// The project's artifact walk: a project with nothing in it, unless a test
+// says otherwise.
+vi.mock('@/lib/tauri-cmd', async (orig) => ({
+	...(await orig<typeof import('@/lib/tauri-cmd')>()),
+	projectArtifactsWalk: vi.fn(async () => []),
+}));
 vi.mock('@/lib/shell/files-store', () => {
 	const filesState = {
 		hydrated: true,
@@ -278,16 +284,17 @@ describe('WP-04 Explorer DoD and Invariants', () => {
 		expect(hasHandToChi('todos')).toBe(true);
 	});
 
-	it('DoD 6: empty states offer exactly one action with locked copy from designs/system-flows.html?state=states', () => {
+	it('DoD 6: empty states offer exactly one action with locked copy from designs/system-flows.html?state=states', async () => {
 		// Test Artifacts empty state
 		const artDef = builtInSections.find((s) => s.id === 'artifacts');
 		expect(artDef).toBeTruthy();
-		const { getByText: getByTextArt } = render(
+		const { getByText: getByTextArt, findByText: findByTextArt } = render(
 			<QueryClientProvider client={queryClient}>
 				{artDef!.render({ projectId: 'royalti-co' })}
 			</QueryClientProvider>
 		);
-		expect(getByTextArt('Nothing built yet')).toBeTruthy();
+		// Shown once the walk has come back empty, not while it is still looking.
+		expect(await findByTextArt('Nothing built yet')).toBeTruthy();
 		expect(getByTextArt('Ask a Chi to build one')).toBeTruthy();
 
 		// Test Sessions empty state

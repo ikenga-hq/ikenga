@@ -208,6 +208,7 @@ function normalizeExplorerSections(value: unknown): ExplorerSectionState[] {
 			source: record.source,
 			order: record.order,
 			collapsed: record.collapsed,
+			...(record.hidden === true ? { hidden: true } : {}),
 		});
 	}
 	return sections.length > 0 ? sections : createDefaultExplorerSections();
@@ -531,6 +532,8 @@ export interface ExplorerSectionState {
 	/** Integer, ascending; built-ins 0..7 by default. */
 	order: number;
 	collapsed: boolean;
+	/** Hidden from the Explorer. Absent = shown. */
+	hidden?: boolean;
 }
 
 const DEFAULT_EXPLORER_LAYOUT: ReadonlyArray<readonly [BuiltinExplorerSectionId, boolean]> = [
@@ -769,7 +772,9 @@ interface ShellState {
 	explorerSections: ExplorerSectionState[];
 	settingsRecovery: SettingsRecovery | null;
 	setExplorerSectionCollapsed: (id: string, collapsed: boolean) => void;
-	/** Swap with the neighbour above (-1) or below (+1); orders renumbered 0..n-1. */
+	setExplorerSectionHidden: (id: string, hidden: boolean) => void;
+	/** Swap with the next shown section above (-1) or below (+1); orders
+	 *  renumbered 0..n-1. Hidden sections in between are stepped over. */
 	moveExplorerSection: (id: string, delta: -1 | 1) => void;
 
 	// ─── Companion (G-STATE) ─────────────────────────────────────────────
@@ -1241,12 +1246,25 @@ export const useShellStore = create<ShellState>()(
 					if (get().explorerSections === next) set({ explorerSections: previous });
 				});
 			},
+			setExplorerSectionHidden: (id, hidden) => {
+				const previous = get().explorerSections;
+				const next = previous.map((sec) => {
+					if (sec.id !== id || (sec.hidden === true) === hidden) return sec;
+					const { hidden: _was, ...shown } = sec;
+					return hidden ? { ...shown, hidden: true } : shown;
+				});
+				set({ explorerSections: next });
+				persistWorkspaceField('workspace.explorerSections', next, () => {
+					if (get().explorerSections === next) set({ explorerSections: previous });
+				});
+			},
 			moveExplorerSection: (id, delta) => {
 				const current = get();
 				const previous = current.explorerSections;
 				const sorted = [...previous].sort((a, b) => a.order - b.order);
 				const idx = sorted.findIndex((sec) => sec.id === id);
-				const target = idx + delta;
+				let target = idx + delta;
+				while (sorted[target]?.hidden) target += delta;
 				if (idx < 0 || target < 0 || target >= sorted.length) return;
 				const moved = sorted[idx]!;
 				sorted[idx] = sorted[target]!;

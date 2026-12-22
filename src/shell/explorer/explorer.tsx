@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, type KeyboardEvent } from 'react';
+import { useRef, useCallback, type KeyboardEvent } from 'react';
 import { useCommands } from '@/lib/keymap/dispatcher';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { ExplorerHeader } from './explorer-header';
@@ -14,17 +14,18 @@ export function Explorer({ only }: { only?: string } = {}) {
 	const activeProjectId = useShellStore((s) => s.activeProjectId);
 	const explorerSections = useShellStore((s) => s.explorerSections);
 	const setExplorerSectionCollapsed = useShellStore((s) => s.setExplorerSectionCollapsed);
+	const setExplorerSectionHidden = useShellStore((s) => s.setExplorerSectionHidden);
 	const moveExplorerSection = useShellStore((s) => s.moveExplorerSection);
 
-	const [hiddenSectionIds, setHiddenSectionIds] = useState<Set<string>>(new Set());
 	const previousOpenState = useRef<string[] | null>(null);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const typeaheadBuffer = useRef<string>('');
 	const typeaheadTimer = useRef<number | null>(null);
 
-	const visibleSections = only
-		? [{ id: only, collapsed: false }]
-		: explorerSections.filter((sec) => !hiddenSectionIds.has(sec.id));
+	// Hidden sections are left alone by collapse / restore, so one that comes
+	// back is as it was. The header's Sections menu brings them back.
+	const shownSections = explorerSections.filter((sec) => !sec.hidden);
+	const visibleSections = only ? [{ id: only, collapsed: false }] : shownSections;
 
 	const handleSectionToggle = (sectionId: string, exclusive: boolean) => {
 		const currentlyOpen = visibleSections.filter((s) => !s.collapsed).map((s) => s.id);
@@ -35,7 +36,7 @@ export function Explorer({ only }: { only?: string } = {}) {
 				// Restore previous open set
 				const toRestore = previousOpenState.current;
 				previousOpenState.current = null;
-				for (const s of explorerSections) {
+				for (const s of shownSections) {
 					const shouldBeOpen = toRestore.includes(s.id);
 					if (s.collapsed === shouldBeOpen) {
 						setExplorerSectionCollapsed(s.id, !shouldBeOpen);
@@ -44,7 +45,7 @@ export function Explorer({ only }: { only?: string } = {}) {
 			} else {
 				// Save current open state and make this section exclusive
 				previousOpenState.current = currentlyOpen;
-				for (const s of explorerSections) {
+				for (const s of shownSections) {
 					if (s.id === sectionId) {
 						setExplorerSectionCollapsed(s.id, false);
 					} else {
@@ -61,17 +62,13 @@ export function Explorer({ only }: { only?: string } = {}) {
 	};
 
 	const handleCollapseOthers = (sectionId: string) => {
-		for (const s of explorerSections) {
+		for (const s of shownSections) {
 			if (s.id === sectionId) {
 				if (s.collapsed) setExplorerSectionCollapsed(s.id, false);
 			} else {
 				if (!s.collapsed) setExplorerSectionCollapsed(s.id, true);
 			}
 		}
-	};
-
-	const handleHideSection = (sectionId: string) => {
-		setHiddenSectionIds((prev) => new Set([...prev, sectionId]));
 	};
 
 	const getVisibleRows = useCallback((): HTMLElement[] => {
@@ -238,7 +235,7 @@ export function Explorer({ only }: { only?: string } = {}) {
 							isOpen={!sec.collapsed}
 							onToggle={(exclusive) => handleSectionToggle(sec.id, exclusive)}
 							onCollapseOthers={() => handleCollapseOthers(sec.id)}
-							onHideSection={() => handleHideSection(sec.id)}
+							onHideSection={() => setExplorerSectionHidden(sec.id, true)}
 							canMoveUp={idx > 0}
 							canMoveDown={idx < visibleSections.length - 1}
 							onMoveUp={() => moveExplorerSection(sec.id, -1)}
