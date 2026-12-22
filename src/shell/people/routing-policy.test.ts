@@ -96,7 +96,7 @@ describe('routing policy (G-ACCESS §5.1, D-05 approveNote)', () => {
 		expect(routingDisabledReason(status())).toBeNull();
 		expect(
 			routingDisabledReason(status({ adminStrength: false, credTier: 'approve', via: 'device' }))
-		).toMatch(/Dispatch \+ approve/);
+		).toMatch(/Watch, instruct and answer/);
 		expect(routingDisabledReason(status({ store: 'none' }))).toMatch(/No access store/);
 		expect(routingDisabledReason(status({ store: 'degraded' }))).toMatch(/paused/);
 	});
@@ -105,7 +105,7 @@ describe('routing policy (G-ACCESS §5.1, D-05 approveNote)', () => {
 		expect(thisDeviceDisabledReason(status())).toBeNull();
 		expect(
 			thisDeviceDisabledReason(status({ credTier: 'dispatch', via: 'device', deviceId: 'pixel' }))
-		).toMatch(/can't approve/);
+		).toMatch(/can’t answer requests/);
 		expect(thisDeviceDisabledReason(status({ via: 'session', deviceId: null }))).toMatch(
 			/not a paired device/
 		);

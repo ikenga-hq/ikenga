@@ -82,6 +82,7 @@ const KEPT = [
 	'/settings/audit',
 	'/settings/devices',
 	'/settings/engines',
+	'/settings/links',
 	'/settings/members',
 	'/settings/notifications',
 	'/settings/policies',

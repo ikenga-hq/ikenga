@@ -1,38 +1,22 @@
-// The People page has two views, People and Roles. Profile, Devices and the
-// audit log are pages of their own, so they carry no strip.
+// The People page has three views, each a page with an address. Profile,
+// Devices and the audit log are pages of their own, so they carry no strip.
 
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-// The router-driven strip, reduced to plain links (no router in this test).
-vi.mock('@/components/ui/segmented', () => ({
-	SegmentedLinks: ({
-		items,
-		ariaLabel,
-	}: {
-		items: { to: string; label: string }[];
-		ariaLabel: string;
-	}) => (
-		<nav aria-label={ariaLabel}>
-			{items.map((i) => (
-				<a key={i.to} href={i.to}>
-					{i.label}
-				</a>
-			))}
-		</nav>
-	),
-}));
+vi.mock('@tanstack/react-router', async () => (await import('./test-router')).linkOnly);
 
-import { PeopleHeader } from './frame';
+import { PeopleHeader, PeopleTabs } from './frame';
 
 afterEach(cleanup);
 
 describe('what sits under a People page’s name', () => {
-	it.each(['members', 'policies'] as const)('%s: the People and Roles views', (tab) => {
-		render(<PeopleHeader tab={tab} />);
+	it('the People, Links to files and Roles views', () => {
+		render(<PeopleTabs />);
 		const links = screen.getAllByRole('link').map((a) => [a.textContent, a.getAttribute('href')]);
 		expect(links).toEqual([
 			['People', '/settings/members'],
+			['Links to files', '/settings/links'],
 			['Roles', '/settings/policies'],
 		]);
 	});

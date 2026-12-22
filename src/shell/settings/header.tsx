@@ -1,5 +1,6 @@
 import { Check, Copy, Ellipsis, FileText, RotateCcw } from 'lucide-react';
-import { useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -37,6 +38,24 @@ export function settingsPathLabel(scope: SettingsScopeId, projectRoot: string | 
 			.split(/[\\/]/)
 			.pop() ?? 'project';
 	return `${base}/.ikenga/settings.json`;
+}
+
+const ACTION_SLOT = 'data-page-action-slot';
+
+/** The page's one main button, shown beside its name. `near` is anything on the
+ *  page: two panes can each show Settings, so the slot is found from there. */
+export function PageAction({
+	near,
+	children,
+}: {
+	near: React.RefObject<HTMLElement | null>;
+	children: ReactNode;
+}) {
+	const [slot, setSlot] = useState<Element | null>(null);
+	useEffect(() => {
+		setSlot(near.current?.closest('.settings-page')?.querySelector(`[${ACTION_SLOT}]`) ?? null);
+	}, [near]);
+	return slot ? createPortal(children, slot) : <div className="flex justify-end">{children}</div>;
 }
 
 /** The page's name and what it's for. The scope switch and the menu are there
@@ -103,6 +122,7 @@ export function SettingsSectionHeader({ sectionId }: { sectionId: SettingsSectio
 						{section.description}
 					</p>
 				</div>
+				<div {...{ [ACTION_SLOT]: '' }} className="d05-focus shrink-0 empty:hidden" />
 				{inFile && (
 					<div className="flex shrink-0 items-center gap-2">
 						{changed > 0 && (

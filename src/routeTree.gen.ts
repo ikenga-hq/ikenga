@@ -69,6 +69,7 @@ import { Route as SettingsDevicesRouteImport } from './routes/settings/devices'
 import { Route as SettingsEnginesRouteImport } from './routes/settings/engines'
 import { Route as SettingsIntegrationsRouteImport } from './routes/settings/integrations'
 import { Route as SettingsLayoutRouteImport } from './routes/settings/layout'
+import { Route as SettingsLinksRouteImport } from './routes/settings/links'
 import { Route as SettingsMembersRouteImport } from './routes/settings/members'
 import { Route as SettingsNotificationsRouteImport } from './routes/settings/notifications'
 import { Route as SettingsOnboardingRouteImport } from './routes/settings/onboarding'
@@ -391,6 +392,11 @@ const SettingsLayoutRoute = SettingsLayoutRouteImport.update({
   path: '/layout',
   getParentRoute: () => SettingsRouteRoute,
 } as any)
+const SettingsLinksRoute = SettingsLinksRouteImport.update({
+  id: '/links',
+  path: '/links',
+  getParentRoute: () => SettingsRouteRoute,
+} as any)
 const SettingsMembersRoute = SettingsMembersRouteImport.update({
   id: '/members',
   path: '/members',
@@ -552,6 +558,7 @@ export interface FileRoutesByFullPath {
   '/settings/engines': typeof SettingsEnginesRoute
   '/settings/integrations': typeof SettingsIntegrationsRoute
   '/settings/layout': typeof SettingsLayoutRoute
+  '/settings/links': typeof SettingsLinksRoute
   '/settings/members': typeof SettingsMembersRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/onboarding': typeof SettingsOnboardingRoute
@@ -632,6 +639,7 @@ export interface FileRoutesByTo {
   '/settings/engines': typeof SettingsEnginesRoute
   '/settings/integrations': typeof SettingsIntegrationsRoute
   '/settings/layout': typeof SettingsLayoutRoute
+  '/settings/links': typeof SettingsLinksRoute
   '/settings/members': typeof SettingsMembersRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/onboarding': typeof SettingsOnboardingRoute
@@ -716,6 +724,7 @@ export interface FileRoutesById {
   '/settings/engines': typeof SettingsEnginesRoute
   '/settings/integrations': typeof SettingsIntegrationsRoute
   '/settings/layout': typeof SettingsLayoutRoute
+  '/settings/links': typeof SettingsLinksRoute
   '/settings/members': typeof SettingsMembersRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/onboarding': typeof SettingsOnboardingRoute
@@ -801,6 +810,7 @@ export interface FileRouteTypes {
     | '/settings/engines'
     | '/settings/integrations'
     | '/settings/layout'
+    | '/settings/links'
     | '/settings/members'
     | '/settings/notifications'
     | '/settings/onboarding'
@@ -881,6 +891,7 @@ export interface FileRouteTypes {
     | '/settings/engines'
     | '/settings/integrations'
     | '/settings/layout'
+    | '/settings/links'
     | '/settings/members'
     | '/settings/notifications'
     | '/settings/onboarding'
@@ -964,6 +975,7 @@ export interface FileRouteTypes {
     | '/settings/engines'
     | '/settings/integrations'
     | '/settings/layout'
+    | '/settings/links'
     | '/settings/members'
     | '/settings/notifications'
     | '/settings/onboarding'
@@ -1459,6 +1471,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsLayoutRouteImport
       parentRoute: typeof SettingsRouteRoute
     }
+    '/settings/links': {
+      id: '/settings/links'
+      path: '/links'
+      fullPath: '/settings/links'
+      preLoaderRoute: typeof SettingsLinksRouteImport
+      parentRoute: typeof SettingsRouteRoute
+    }
     '/settings/members': {
       id: '/settings/members'
       path: '/members'
@@ -1669,6 +1688,7 @@ interface SettingsRouteRouteChildren {
   SettingsEnginesRoute: typeof SettingsEnginesRoute
   SettingsIntegrationsRoute: typeof SettingsIntegrationsRoute
   SettingsLayoutRoute: typeof SettingsLayoutRoute
+  SettingsLinksRoute: typeof SettingsLinksRoute
   SettingsMembersRoute: typeof SettingsMembersRoute
   SettingsNotificationsRoute: typeof SettingsNotificationsRoute
   SettingsOnboardingRoute: typeof SettingsOnboardingRoute
@@ -1702,6 +1722,7 @@ const SettingsRouteRouteChildren: SettingsRouteRouteChildren = {
   SettingsEnginesRoute: SettingsEnginesRoute,
   SettingsIntegrationsRoute: SettingsIntegrationsRoute,
   SettingsLayoutRoute: SettingsLayoutRoute,
+  SettingsLinksRoute: SettingsLinksRoute,
   SettingsMembersRoute: SettingsMembersRoute,
   SettingsNotificationsRoute: SettingsNotificationsRoute,
   SettingsOnboardingRoute: SettingsOnboardingRoute,

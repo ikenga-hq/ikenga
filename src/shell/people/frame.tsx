@@ -5,18 +5,36 @@
 // settings rows (`designs/people.html`). Profile and Devices are personal;
 // Members and Policies are per project; Audit is both (G-ACCESS §4, §11.1).
 
+import { Link } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
 
-import { SegmentedLinks } from '@/components/ui/segmented';
 import { cn } from '@/components/ui/utils';
 import { isT1Session } from '@/lib/transport/t1-session';
 
-/** The two views of Settings › People. The other pages here have their own
- *  place in the Settings sidebar. */
+/** The views of Settings › People. */
 export const PEOPLE_TABS = [
-	{ to: '/settings/members', label: 'People', exact: true },
-	{ to: '/settings/policies', label: 'Roles', exact: true },
+	{ to: '/settings/members', label: 'People' },
+	{ to: '/settings/links', label: 'Links to files' },
+	{ to: '/settings/policies', label: 'Roles' },
 ] as const;
+
+/** Links, not tabs: each view is a page with an address. */
+export function PeopleTabs() {
+	return (
+		<nav aria-label="People views" className="flex gap-6 border-b border-border">
+			{PEOPLE_TABS.map((t) => (
+				<Link
+					key={t.to}
+					to={t.to}
+					activeProps={{ 'aria-current': 'page' }}
+					className="-mb-px border-b-2 border-transparent pb-2.5 text-[13px] text-muted-foreground hover:text-foreground aria-[current=page]:border-foreground aria-[current=page]:font-medium aria-[current=page]:text-foreground"
+				>
+					{t.label}
+				</Link>
+			))}
+		</nav>
+	);
+}
 
 export type PeopleTab = 'profile' | 'devices' | 'members' | 'policies' | 'audit';
 export type PeopleScope = 'personal' | 'project';
@@ -131,8 +149,7 @@ export function PeopleFileBar({ t1 = isT1Session() }: { t1?: boolean }) {
 	);
 }
 
-/** What sits under a page's name: the People views, and the scope a page's
- *  rows are for. The name itself comes from the Settings page header. */
+/** The scope a page's rows are for, under its name. */
 export function PeopleHeader({
 	tab,
 	scope,
@@ -142,12 +159,10 @@ export function PeopleHeader({
 	scope?: PeopleScope;
 	onScope?: (scope: PeopleScope) => void;
 }) {
-	const views = tab === 'members' || tab === 'policies';
 	const both = TAB_SCOPES[tab].length > 1;
-	if (!views && !both) return null;
+	if (!both) return null;
 	return (
 		<div className="flex flex-wrap items-center gap-2">
-			{views && <SegmentedLinks items={[...PEOPLE_TABS]} ariaLabel="People views" />}
 			{both && (
 				<span className="ml-auto">
 					<PeopleScopeSwitch tab={tab} scope={scope} onScope={onScope} />
@@ -226,11 +241,6 @@ export function PeopleRow({
 		</div>
 	);
 }
-
-/** D-05 `.cellmenu`: the pill a table cell's menu opens from (a device's
- *  capabilities, a member's role). Merged over the outline `xs` button. */
-export const CELL_MENU =
-	'h-[22px] gap-1 rounded-full bg-[var(--bg-base)] px-2 text-[length:var(--text-micro)] font-normal text-[var(--fg-muted)] hover:text-[var(--fg)] aria-expanded:border-[var(--primary)] aria-expanded:text-[var(--fg)]';
 
 /** D-05 `.kv`: a quiet mono value. */
 export function Kv({ children, className }: { children: ReactNode; className?: string }) {

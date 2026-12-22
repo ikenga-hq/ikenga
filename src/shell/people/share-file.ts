@@ -10,7 +10,7 @@ import { type AccessStatus, accessStatus } from '@/lib/access/client';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { currentShare } from '@/lib/transport';
 
-import { shareDisabledReason, tierOf } from './members';
+import { shareDisabledReason, tierOf } from './members-model';
 
 /**
  * `abs` as a project-relative, `/`-separated artifact path, or `null` when it

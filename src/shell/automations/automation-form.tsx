@@ -16,7 +16,7 @@ import { cn } from '@/components/ui/utils';
 import { agentOpsUpsertJob } from '@/lib/tauri-cmd';
 import { honestRpcError } from '@/lib/transport/unavailable';
 import { forgetText, keepText, keptText } from '@/lib/work-lists/kept-text';
-import { PanelButton } from '@/shell/notifications/needs-you-row';
+import { PanelButton } from '@/components/ui/panel-button';
 import { Notice } from '@/shell/work-lists/list';
 import { FIELD } from '@/shell/work-lists/page';
 import { settled } from './actions';

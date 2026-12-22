@@ -17,6 +17,7 @@ import {
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { CommandRow, type CommandRowProps } from '@/components/ui/command-row';
 import { cn } from '@/components/ui/utils';
+import { ROLE_NAMES } from '@/lib/access/words';
 import { useFocusReturn, useFocusTrap } from '@/lib/a11y/focus';
 import { setPaletteOpen } from '@/lib/keymap/context-keys';
 import { useCommands } from '@/lib/keymap/dispatcher';
@@ -35,7 +36,7 @@ import {
 	type PaneDisplayNameResolver,
 } from './panes/use-pane-display-names';
 import { routeLabelInfo, viewLabel } from './panes/pane-view-label';
-import { leaveShare, openShare, pickOwnProject, ROLE_LABEL } from './people/shared-with-you';
+import { leaveShare, openShare, pickOwnProject } from './people/shared-with-you';
 import {
 	useCurrentShare,
 	useOwnProjectsInShare,
@@ -552,7 +553,7 @@ function ProjectsGroup({ onClose }: { onClose: () => void }) {
 							label={s.projectName}
 							trailing={
 								<span className="shrink-0 text-[10px] uppercase text-muted-foreground">
-									{s.ownerUsername ?? 'someone'} · {ROLE_LABEL[s.role]}
+									{s.ownerUsername ?? 'someone'} · {ROLE_NAMES[s.role]}
 								</span>
 							}
 						/>
