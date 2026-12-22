@@ -1,6 +1,6 @@
 // The dialog every "may it?" question is asked in: installing, updating,
 // allowing. The app's own dialog, so the page behind dims, Tab stays inside
-// and Escape is No.
+// and Escape is No. It opens with no button focused.
 
 import type { ReactNode } from 'react';
 import {
@@ -39,6 +39,12 @@ export function SheetFrame({
 			<DialogContent
 				{...rest}
 				showCloseButton={false}
+				// The sheet itself, so it is read from the top and a stray Enter
+				// answers nothing.
+				onOpenAutoFocus={(e) => {
+					e.preventDefault();
+					(e.currentTarget as HTMLElement).focus();
+				}}
 				className="flex max-h-[85vh] flex-col gap-0 overflow-hidden border-[var(--edge)] bg-[var(--bg-surface)] p-0 text-[13px] sm:max-w-[640px]"
 			>
 				<DialogHeader className="flex-none gap-1.5 px-6 pb-4 pt-6 text-left">

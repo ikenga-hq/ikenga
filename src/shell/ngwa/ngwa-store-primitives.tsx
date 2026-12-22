@@ -112,7 +112,7 @@ export function depProvenance(d: ConsentDep): string {
 	return 'nowhere it names';
 }
 
-/** Deps that need their own tick: fetched, and not in the signed list. */
+/** Deps named on their own line: fetched, and not in the signed list. */
 export function extraConsentDeps(deps: readonly ConsentDep[]): ConsentDep[] {
 	return deps.filter((d) => !d.satisfied && d.needsExtraConfirm);
 }
@@ -124,6 +124,20 @@ export function extraConsents(deps: readonly ConsentDep[], name: string): Instal
 		exact: [depProvenance(d)],
 		detail: `It isn’t in the Store’s list. ${name} says where to get it, and nobody has checked it.`,
 	}));
+}
+
+/** A hook or a tool runs without being asked each time. */
+function runsByItself(kind: string): InstallConsent[] {
+	if (kind !== 'hook' && kind !== 'mcp') return [];
+	return [
+		{
+			id: 'runs',
+			says: 'Run on this computer by itself',
+			detail: `It is added to your settings file and ${
+				kind === 'mcp' ? 'starts' : 'runs'
+			} in every session where it works, with everything your account can do.`,
+		},
+	];
 }
 
 function depState(d: ConsentDep): string {
@@ -262,21 +276,10 @@ export function CatalogSheet({
 	const [run, setRun] = useState<CatalogRun>({ step: 'idle' });
 	const consents = useMemo<InstallConsent[]>(
 		() => [
-			...(settingsKind
-				? [
-						{
-							id: 'runs',
-							says: 'Run on this computer by itself',
-							detail:
-								e.kind === 'mcp'
-									? 'It is added to your settings file and starts in every session where it works, with everything your account can do.'
-									: 'It is added to your settings file and runs in every session where it works, with everything your account can do.',
-						},
-					]
-				: []),
+			...runsByItself(e.kind),
 			...extraConsents(closure, row.name),
 		],
-		[settingsKind, e.kind, closure, row.name]
+		[e.kind, closure, row.name]
 	);
 	const busy = run.step === 'installing';
 	const blocked = onInstall ? null : (disabledReason ?? NOT_AVAILABLE_ON_SERVER_YET);
@@ -910,7 +913,7 @@ export function AddUrlSheet({
 					name={r.name}
 					subtitle={r.description}
 					about={`${kindWord(r.kind)} · unsigned · ${pinText}`}
-					consents={[]}
+					consents={[...runsByItself(r.kind), ...extraConsents(closure, r.name)]}
 					projectLabel={projectLabel}
 					onInstall={(s) => void install(r, s)}
 					onClose={() => setAsking(false)}

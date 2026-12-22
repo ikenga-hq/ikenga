@@ -245,7 +245,9 @@ function PkgTrustSheet({
 	const trustUnavailable = trustUnavailableReason(item.trust);
 	const grantBlocked = trustUnavailable
 		? `${NOT_AVAILABLE_ON_SERVER_LABEL}: what a package may do can’t be changed here`
-		: null;
+		: mode !== 'update' && !scopedGrant && !perms
+			? 'What it asks for couldn’t be read, so it can’t be allowed yet'
+			: null;
 	const allowed = item.trust.state === 'granted' || item.trust.state === 'auto_granted';
 	const words = sheetWords(mode, item, priorVersion);
 	const title = mode === 'review' && allowed ? `What ${name} can do` : words.title;
@@ -352,7 +354,7 @@ function PkgTrustSheet({
 					)}
 					{!perms ? (
 						<p className="text-[13px] text-muted-foreground">
-							We couldn’t read what it asks for, so this may not be everything.
+							We couldn’t read what it asks for, so it can’t be allowed yet.
 						</p>
 					) : (
 						<PermissionList lines={lines} />

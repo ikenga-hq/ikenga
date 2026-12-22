@@ -58,6 +58,17 @@ const inOwnFolder = (path: string) => /^\$pkg_data(?:[\\/]|$)/.test(path);
 
 /** Every permission a package's own description declares, not only the four
  *  that need approval: all of it is shown before an install. */
+/** Whether everything a manifest declares can be put on the list. One entry
+ *  of another shape would be left out of it, and nobody can agree to what
+ *  they can't see. */
+export function canListAll(permissions: unknown): boolean {
+	if (permissions === undefined) return true;
+	if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions)) return false;
+	return Object.values(permissions).every(
+		(v) => Array.isArray(v) && v.every((x) => typeof x === 'string' && x !== '')
+	);
+}
+
 export function manifestLines(permissions: unknown): PermissionLine[] {
 	if (!permissions || typeof permissions !== 'object') return [];
 	const out: PermissionLine[] = [];

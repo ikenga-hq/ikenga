@@ -405,7 +405,7 @@ function AccessSection({ item }: { item: NgwaItem }) {
 				</h2>
 				{!notChecked &&
 					(waiting ? (
-						<PanelButton kind="primary" disabled={grant.isPending} onClick={() => grant.mutate()}>
+						<PanelButton kind="primary" disabled={grant.isPending || !perms} onClick={() => grant.mutate()}>
 							{grant.isPending ? 'Allowing…' : 'Allow'}
 						</PanelButton>
 					) : (

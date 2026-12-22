@@ -2,8 +2,8 @@
 // where agents can use it. Nothing is fetched or installed until the button
 // at its foot.
 //
-// Each kind of access has its own tick, and the button waits for all of them.
-// That gate is the same as before; only the words are new.
+// Everything it will be able to do is listed in full, and the button allows
+// all of it. A list that couldn't be read keeps the button off.
 
 import { type ReactNode, useId, useState } from 'react';
 import { manifestLines, notAskedFor, type PermissionLine } from '@/lib/ngwa/permission-words';
@@ -18,11 +18,11 @@ export interface InstallConsent {
 	says: string;
 	/** Exactly which program, path, site or key. */
 	exact?: string[];
-	/** Why this one is asked about, when the sentence isn't enough. */
+	/** What the sentence leaves out. */
 	detail?: ReactNode;
 }
 
-/** One tick per kind of access a package declares. */
+/** One line per kind of access a package declares. */
 export function manifestConsents(manifest: StoreManifest): InstallConsent[] {
 	const perms = (manifest.permissions ?? {}) as Record<string, unknown>;
 	const out: InstallConsent[] = [];
@@ -82,21 +82,11 @@ export function InstallSheet({
 	onInstall: (scope: StoreInstallScope) => void;
 	onClose: () => void;
 }) {
-	const [ticked, setTicked] = useState<Record<string, boolean>>({});
 	const [scope, setScope] = useState<StoreInstallScope>(
 		projectLabel === null ? 'personal' : 'project'
 	);
 	const why = useId();
 	const group = useId();
-	const left = consents.filter((c) => !ticked[c.id]).length;
-	const reason =
-		blocked ??
-		(left > 0
-			? left === 1
-				? 'Tick the last one first.'
-				: `Tick all ${consents.length} first.`
-			: null);
-
 	return (
 		<SheetFrame
 			data-install-sheet=""
@@ -105,9 +95,9 @@ export function InstallSheet({
 			about={about}
 			onClose={onClose}
 			foot={
-				reason ? (
+				blocked ? (
 					<span id={why} data-install-blocked="">
-						{reason}
+						{blocked}
 					</span>
 				) : (
 					'You can take this back in Ngwa.'
@@ -121,8 +111,8 @@ export function InstallSheet({
 					<PanelButton
 						kind="primary"
 						data-install=""
-						disabled={reason !== null}
-						aria-describedby={reason ? why : undefined}
+						disabled={blocked !== null}
+						aria-describedby={blocked ? why : undefined}
 						onClick={() => {
 							onInstall(scope);
 							onClose();
@@ -140,36 +130,27 @@ export function InstallSheet({
 					</h3>
 					<ul className="divide-y divide-border-soft border-t border-border-soft">
 						{consents.map((c) => (
-							<li key={c.id}>
-								<label className="flex cursor-pointer items-start gap-3 py-2.5">
-									<input
-										type="checkbox"
-										data-consent={c.id}
-										checked={Boolean(ticked[c.id])}
-										onChange={(e) => setTicked((t) => ({ ...t, [c.id]: e.target.checked }))}
-										className="mt-0.5 h-4 w-4 flex-none accent-[var(--primary)] focus-visible:ring-2 focus-visible:ring-ring"
-									/>
-									<span className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
-										<span className="flex min-w-0 flex-col gap-0.5">
-											<span className="font-medium text-foreground">{c.says}</span>
-											{c.detail && (
-												<span className="text-[13px] text-muted-foreground">{c.detail}</span>
-											)}
-										</span>
-										{c.exact && (
-											<span className="flex min-w-0 flex-col items-end gap-0.5">
-												{c.exact.map((x) => (
-													<code
-														key={x}
-														className="font-mono text-xs text-foreground [overflow-wrap:anywhere]"
-													>
-														{x}
-													</code>
-												))}
-											</span>
-										)}
+							<li
+								key={c.id}
+								data-consent={c.id}
+								className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 py-2.5"
+							>
+								<span className="flex min-w-0 flex-col gap-0.5">
+									<span className="font-medium text-foreground">{c.says}</span>
+									{c.detail && <span className="text-[13px] text-muted-foreground">{c.detail}</span>}
+								</span>
+								{c.exact && (
+									<span className="flex min-w-0 flex-col items-end gap-0.5">
+										{c.exact.map((x) => (
+											<code
+												key={x}
+												className="font-mono text-xs text-foreground [overflow-wrap:anywhere]"
+											>
+												{x}
+											</code>
+										))}
 									</span>
-								</label>
+								)}
 							</li>
 						))}
 					</ul>

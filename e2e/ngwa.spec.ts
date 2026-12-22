@@ -386,9 +386,15 @@ test('Store: pick, see what it asks for, allow it and choose where', async ({ pa
 	await side.getByRole('button', { name: 'Install Mail' }).click();
 	const sheet = page.getByRole('dialog', { name: 'Install Mail?' });
 	const allow = sheet.getByRole('button', { name: 'Allow and install' });
-	await expect(allow).toBeDisabled();
-	await sheet.getByRole('checkbox', { name: /Reach a website/ }).check();
-	await sheet.getByRole('checkbox', { name: /Read a saved key/ }).check();
+	await expect(sheet.getByRole('checkbox')).toHaveCount(0);
+	await expect(sheet).toContainText('gmail.googleapis.com');
+	await expect(sheet).toContainText('GMAIL_TOKEN');
+	// Nothing on it has the focus, so a stray Enter installs nothing.
+	await expect(sheet).toBeFocused();
+	await page.keyboard.press('Enter');
+	await expect(sheet).toBeVisible();
+	expect(await calls(page, 'pkg_install_from_registry')).toHaveLength(0);
+	await expect(allow).toBeEnabled();
 	await sheet.getByRole('radio', { name: /Every project/ }).check();
 	await allow.click();
 	await expect(sheet).toHaveCount(0);

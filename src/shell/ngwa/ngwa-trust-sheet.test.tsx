@@ -211,6 +211,23 @@ describe('the approval sheet', () => {
 		expect(tried?.textContent).toContain('rm -rf /');
 	});
 
+	it('can’t be allowed while what it asks for is unknown', () => {
+		const item = makeItem();
+		renderWithClient(
+			<NgwaTrustSheet
+				open={true}
+				onOpenChange={vi.fn()}
+				item={{ ...item, trust: { ...item.trust, perms: null } }}
+				mode="review"
+			/>
+		);
+		const allow = screen.getByRole('button', { name: 'Allow' }) as HTMLButtonElement;
+		expect(allow.disabled).toBe(true);
+		expect(screen.getByText(/couldn’t read what it asks for/)).toBeDefined();
+		fireEvent.click(allow);
+		expect(tauriCmd.pkgTrustGrant).not.toHaveBeenCalled();
+	});
+
 	it('triggers pkgTrustGrant on approval', async () => {
 		const item = makeItem();
 		const onApproved = vi.fn();

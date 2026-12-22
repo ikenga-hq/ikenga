@@ -7,7 +7,7 @@ import { useMemo, useState } from 'react';
 import { type NgwaStoreEntry, storeName } from '@/lib/ngwa/enrichment';
 import { useInstallRun } from '@/lib/ngwa/install-progress';
 import { kindWord } from '@/lib/ngwa/location';
-import { manifestLines } from '@/lib/ngwa/permission-words';
+import { canListAll, manifestLines } from '@/lib/ngwa/permission-words';
 import { formatBytes, type StoreManifest } from '@/lib/ngwa/store-detail';
 import { type StoreRouteCaps, storeInstallRoute } from '@/lib/ngwa/store-install-route';
 import { cancelStoreInstall, type StoreInstallScope } from '@/lib/ngwa/use-store-install';
@@ -133,6 +133,8 @@ export function StorePanel({
 		blocked = 'The Store’s list hasn’t loaded, so what it asks for isn’t known.';
 	else if (detail.isLoading) blocked = 'Reading what it asks for…';
 	else if (!manifest) blocked = 'What it asks for couldn’t be read.';
+	else if (!oba && !canListAll(manifest.permissions))
+		blocked = 'Part of what it asks for couldn’t be read, so it can’t be installed.';
 
 	const lines = manifest && !oba ? manifestLines(manifest.permissions) : [];
 	const notAsked = manifest && !oba ? manifestNotAsked(manifest) : null;

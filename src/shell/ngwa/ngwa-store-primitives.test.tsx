@@ -173,7 +173,7 @@ describe('things from git and npx in the Store', () => {
 });
 
 describe('installing one of them', () => {
-	it('shows what comes with it, waits for a tick for what isn’t listed, then says what went where', async () => {
+	it('shows what comes with it, names what isn’t in the list, then says what went where', async () => {
 		const props = renderStore();
 		pick('cat:skill:ikenga-artifact-builder');
 		const dep = (name: string) => panel().querySelector(`[data-dep="${name}"]`) as HTMLElement;
@@ -194,13 +194,11 @@ describe('installing one of them', () => {
 		);
 
 		const s = askInstall();
-		expect(allow(s).disabled).toBe(true);
-		const box = s.querySelector('[data-consent="dep:frontend-design"]') as HTMLInputElement;
-		const asks = box.closest('label')?.textContent;
+		expect(within(s).queryAllByRole('checkbox')).toHaveLength(0);
+		const asks = s.querySelector('[data-consent="dep:frontend-design"]')?.textContent;
 		expect(asks).toContain('Bring along frontend-design');
 		expect(asks).toContain('npx @ main');
 		expect(asks).toContain('nobody has checked it');
-		fireEvent.click(box);
 		expect(allow(s).disabled).toBe(false);
 
 		await act(async () => {
@@ -232,14 +230,12 @@ describe('installing one of them', () => {
 		);
 	});
 
-	it('a hook runs by itself, so it needs a tick, and the sheet says why it waits', () => {
+	it('a hook runs by itself, and the sheet says so', () => {
 		renderStore();
 		pick('cat:hook:subagent-model-floor');
 		const s = askInstall();
-		expect(allow(s).disabled).toBe(true);
-		expect(s.querySelector('[data-install-blocked]')?.textContent).toBe('Tick the last one first.');
 		expect(s.textContent).toContain('Run on this computer by itself');
-		fireEvent.click(s.querySelector('[data-consent="runs"]') as HTMLInputElement);
+		expect(allow(s).textContent).toBe('Allow and install');
 		expect(allow(s).disabled).toBe(false);
 		expect(s.querySelector('[data-install-blocked]')).toBeNull();
 	});
@@ -561,6 +557,23 @@ describe('Add from URL', () => {
 		expect(within(panel()).getByRole('button', { name: 'Look it up again' })).toBeDefined();
 	});
 
+	it('a hook from an address says it runs by itself before it is installed', async () => {
+		renderStore({
+			onResolveSource: vi.fn().mockResolvedValue({ ...RESOLVED, kind: 'hook', requires: [] }),
+		});
+		const s = openAddUrl();
+		fireEvent.change(sourceInput(), { target: { value: 'https://github.com/o/hooks' } });
+		await act(async () => {
+			fireEvent.click(lookUp());
+		});
+		fireEvent.click(s.querySelector('[data-consent="src"]') as HTMLInputElement);
+		const sheet = askInstall();
+		expect(sheet.querySelector('[data-consent="runs"]')?.textContent).toContain(
+			'Run on this computer by itself'
+		);
+		expect(allow(sheet).textContent).toBe('Allow and install');
+	});
+
 	it('any other failure keeps what was found and says why', async () => {
 		renderStore({
 			onResolveSource: vi.fn().mockResolvedValue({ ...RESOLVED, requires: [] }),
@@ -621,7 +634,6 @@ describe('browser session · pkg vs primitive install reasons', () => {
 		// The package reason is about packages, and says nothing here.
 		expect(panel().querySelector('[data-install-blocked]')).toBeNull();
 		const s = askInstall();
-		fireEvent.click(s.querySelector('[data-consent="dep:frontend-design"]') as HTMLInputElement);
 		expect(allow(s).disabled).toBe(false);
 		await act(async () => {
 			fireEvent.click(allow(s));

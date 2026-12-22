@@ -40,6 +40,22 @@ describe('an update that asks for more', () => {
 		expect(within(row).queryByText('api.github.com')).toBeNull();
 	});
 
+	it('a change there are no words for is shown as it is, without asking', () => {
+		render(
+			<TrustReviewModal
+				open
+				onOpenChange={() => {}}
+				initialReviews={[
+					review({
+						capabilities: { webview: { child_webviews: true } },
+						permissions: { net: ['https://api.github.com'] },
+					}),
+				]}
+			/>
+		);
+		expect(screen.getByText(/child_webviews/)).toBeTruthy();
+	});
+
 	it('approving answers for that package', async () => {
 		const onApprove = vi.fn().mockResolvedValue(undefined);
 		render(

@@ -208,8 +208,9 @@ function ReviewRow({
 	onApprove: () => void;
 	onReject: () => void;
 }) {
-	const [exact, setExact] = useState(false);
 	const { lines, other } = newlyAsked(r.old_capabilities, r.new_capabilities);
+	// What there are no words for is shown as it is, from the start.
+	const [exact, setExact] = useState(other);
 	const both: Array<[string, string]> = [
 		['Allowed before', r.old_capabilities],
 		['Asked for now', r.new_capabilities],

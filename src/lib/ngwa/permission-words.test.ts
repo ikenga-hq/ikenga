@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+	canListAll,
 	lineFromText,
 	manifestLines,
 	newlyAsked,
@@ -74,6 +75,15 @@ describe('what a package may do, in words', () => {
 			['Show you notifications', '*'],
 			['Something else: something.new', 'x'],
 		]);
+	});
+
+	it('knows when a declared list can’t be shown in full', () => {
+		expect(canListAll(undefined)).toBe(true);
+		expect(canListAll({})).toBe(true);
+		expect(canListAll({ net: ['a.com'], 'some.new': ['x'] })).toBe(true);
+		for (const odd of [null, [], 'x', { net: 'a.com' }, { net: [1] }, { net: [''] }]) {
+			expect(canListAll(odd)).toBe(false);
+		}
 	});
 
 	it('an update shows only what is new', () => {

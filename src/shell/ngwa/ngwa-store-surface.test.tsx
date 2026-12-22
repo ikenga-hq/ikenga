@@ -257,7 +257,7 @@ describe('the Store', () => {
 		);
 	});
 
-	it('Install waits for every tick, counts what is left, then installs where you chose', async () => {
+	it('lists all of it in full, and one press allows it and installs where you chose', async () => {
 		const onInstall = vi.fn();
 		renderWithClient(
 			<NgwaStoreSurface
@@ -269,22 +269,18 @@ describe('the Store', () => {
 		);
 		pick(GW);
 		const sheet = await askInstall();
-		const boxes = within(sheet).getAllByRole('checkbox') as HTMLInputElement[];
-		expect(boxes).toHaveLength(2);
-		const install = allow(sheet);
-		expect(install.disabled).toBe(true);
-		// The reason is on the sheet, and the button points at it.
-		const reason = () => sheet.querySelector('[data-install-blocked]')?.textContent ?? null;
-		expect(reason()).toBe('Tick all 2 first.');
-		expect(install.getAttribute('aria-describedby')).toBe(
-			sheet.querySelector('[data-install-blocked]')?.id
-		);
-		fireEvent.click(boxes[0]);
-		expect(install.disabled).toBe(true);
-		expect(reason()).toBe('Tick the last one first.');
-		fireEvent.click(boxes[1]);
+		expect(within(sheet).queryAllByRole('checkbox')).toHaveLength(0);
+		// Every program and every site, none folded away.
+		for (const exact of ['bun', 'ffmpeg', 'esm.sh', '127.0.0.1:*']) {
+			expect(within(sheet).getByText(exact).closest('details, [hidden]')).toBeNull();
+		}
+		const install = within(sheet).getByRole('button', {
+			name: 'Allow and install',
+		}) as HTMLButtonElement;
 		expect(install.disabled).toBe(false);
-		expect(reason()).toBeNull();
+		// Enter on opening answers nothing: no control has the focus.
+		expect(document.activeElement).toBe(sheet);
+		fireEvent.keyDown(sheet, { key: 'Enter' });
 		expect(onInstall).not.toHaveBeenCalled();
 
 		fireEvent.click(install);
@@ -307,7 +303,7 @@ describe('the Store', () => {
 		expect(within(sheet).getByText('*')).toBeDefined();
 	});
 
-	it('one that asks for nothing needs no tick', async () => {
+	it('one that asks for nothing says Install, not Allow', async () => {
 		renderWithClient(
 			<NgwaStoreSurface
 				catalog={mockCatalog}
@@ -317,10 +313,30 @@ describe('the Store', () => {
 		);
 		pick(GW);
 		const sheet = await askInstall();
-		expect(within(sheet).queryAllByRole('checkbox')).toHaveLength(0);
 		expect(within(sheet).getByRole('radio', { name: /Only this project/ })).toBeDefined();
 		expect(allow(sheet).disabled).toBe(false);
 		expect(allow(sheet).textContent).toBe('Install');
+	});
+
+	it.each([
+		['one entry of another shape', { net: ['a.com'], 'fs.write': [{ path: '/etc' }] }],
+		['a kind that isn’t a list', { 'shell.execute': 'rm' }],
+		['no list at all', null],
+	])('Install stays off when the list can’t be shown in full: %s', async (_what, permissions) => {
+		renderWithClient(
+			<NgwaStoreSurface
+				catalog={mockCatalog}
+				loadDetail={vi.fn().mockResolvedValue(detailVersion({ permissions }))}
+				onInstall={vi.fn()}
+			/>
+		);
+		pick(GW);
+		await waitFor(() =>
+			expect(panel().querySelector('[data-install-blocked]')?.textContent).toMatch(
+				/couldn’t be read, so it can’t be installed/
+			)
+		);
+		expect(openButton().disabled).toBe(true);
 	});
 
 	it('Install stays off while what it asks for isn’t known', () => {
@@ -552,8 +568,6 @@ describe('an installed package that didn’t load', () => {
 		const reinstall = within(sheet).getByRole('button', {
 			name: 'Allow and reinstall',
 		}) as HTMLButtonElement;
-		expect(reinstall.disabled).toBe(true);
-		for (const box of screen.getAllByRole('checkbox')) fireEvent.click(box);
 		expect(reinstall.disabled).toBe(false);
 		fireEvent.click(reinstall);
 		expect(onInstall).toHaveBeenCalledWith(meetings, 'project');
@@ -810,7 +824,7 @@ describe('the Store: skill pkgs installed through the Ọba path', () => {
 		leftInPlace: [],
 	};
 
-	it('an unpinned twin needs its own consent before Install enables, then installs unpinned', async () => {
+	it('an unpinned twin says the version isn’t named, then installs unpinned', async () => {
 		const entry = skillPkg(twin({ ref: undefined }));
 		const onInstallPrimitive = vi.fn().mockResolvedValue(outcome);
 		renderWithClient(
@@ -825,11 +839,9 @@ describe('the Store: skill pkgs installed through the Ọba path', () => {
 		const sheet = await askInstall();
 		const install = allow(sheet);
 		expect(sheet.querySelector('[data-consent="unpinned"]')).not.toBeNull();
-		expect(install.disabled).toBe(true);
 		expect(document.querySelector('[data-pinned-version]')?.textContent).toMatch(
 			/doesn’t name an exact version/
 		);
-		fireEvent.click(document.querySelector('[data-consent="unpinned"]') as Element);
 		expect(install.disabled).toBe(false);
 		fireEvent.click(install);
 		await waitFor(() => expect(onInstallPrimitive).toHaveBeenCalledTimes(1));
