@@ -18,6 +18,7 @@ export function viewWorkspace(view: PaneView): IkengaTint {
 			return 'app';
 		}
 		case 'terminal':
+		case 'conversation':
 			return 'sessions';
 		case 'artifact':
 			return 'files';

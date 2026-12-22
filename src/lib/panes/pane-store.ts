@@ -62,6 +62,9 @@ interface PaneStoreState {
 	addTabBackground: (id: PaneId, view: PaneView) => void;
 	closeTab: (id: PaneId, tabIdx: number) => void;
 	closeActiveTab: () => void;
+	/** Put `view` where tab `tabIdx` is, keeping its place and pin. Does
+	 *  not switch to it. */
+	replaceTab: (id: PaneId, tabIdx: number, view: PaneView) => void;
 	switchTab: (id: PaneId, tabIdx: number) => void;
 	setTabPinned: (id: PaneId, tabIdx: number, pinned: boolean) => void;
 	toggleTabPinned: (id: PaneId, tabIdx: number) => void;
@@ -150,6 +153,8 @@ function viewsMatch(a: PaneView, b: PaneView): boolean {
 			const bb = b as Extract<PaneView, { kind: 'scratchpad' }>;
 			return a.scope === bb.scope && a.name === bb.name;
 		}
+		case 'conversation':
+			return a.sessionId === (b as Extract<PaneView, { kind: 'conversation' }>).sessionId;
 	}
 }
 
@@ -408,6 +413,15 @@ export const usePaneStore = create<PaneStoreState>((set, get) => ({
 			focusedId: r.focusedId,
 			closedHistory: closingView ? pushClosed(closedHistory, [closingView]) : closedHistory,
 		});
+	},
+
+	replaceTab: (id, tabIdx, view) => {
+		const { root } = get();
+		if (!findLeaf(root, id)?.tabs[tabIdx]) return;
+		const active = findLeaf(root, id)?.activeTabIdx ?? tabIdx;
+		const next = updateTab(root, id, tabIdx, view);
+		// `updateTab` also switches to the tab; one in the background stays there.
+		set({ root: active === tabIdx ? next : switchTab(next, id, active) });
 	},
 
 	switchTab: (id, tabIdx) => {

@@ -889,6 +889,7 @@ mod tests {
             status: status.into(),
             external_id: ext.map(str::to_string),
             cwd: None,
+            live: false,
         }
     }
 

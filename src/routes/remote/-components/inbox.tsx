@@ -63,7 +63,7 @@ export function RemoteInbox({
 }
 
 /** The device "this device only" names, fetched only when a card needs it. */
-function useRoutedDevice(needed: boolean): string | null {
+export function useRoutedDevice(needed: boolean): string | null {
 	const [name, setName] = useState<string | null>(null);
 	useEffect(() => {
 		if (!needed) return;
@@ -81,12 +81,16 @@ function useRoutedDevice(needed: boolean): string | null {
 	return needed ? name : null;
 }
 
-function InboxCard({
+export function InboxCard({
 	row,
 	status,
 	routedDevice,
 	onDecided,
+	calm,
 }: {
+	/** The three-tab phone's card: Deny is a plain button (design decision 6)
+	 *  and buttons are 44 px. */
+	calm?: boolean;
 	row: InboxRow;
 	status: AccessStatus;
 	routedDevice: string | null;
@@ -112,8 +116,7 @@ function InboxCard({
 		}
 	};
 	// D-05 `.btn` (sm, medium weight, 1px edge): primary / ghost / danger.
-	const btn =
-		'inline-flex h-[var(--btn-h-sm,26px)] items-center rounded-[var(--radius-sm)] border px-3 text-[length:var(--text-micro)] font-medium whitespace-nowrap disabled:opacity-45';
+	const btn = `${calm ? 'min-h-11 !text-[15px]' : 'h-[var(--btn-h-sm,26px)]'} inline-flex items-center rounded-[var(--radius-sm)] border px-3 text-[length:var(--text-micro)] font-medium whitespace-nowrap disabled:opacity-45`;
 	return (
 		<div
 			data-card={reason ? 'read-only' : 'live'}
@@ -153,7 +156,7 @@ function InboxCard({
 						type="button"
 						disabled={busy}
 						onClick={() => decide('deny')}
-						className={`${btn} ${D05_DANGER}`}
+						className={`${btn} ${calm ? 'border-[var(--edge)] text-[var(--fg)]' : D05_DANGER}`}
 					>
 						Deny
 					</button>

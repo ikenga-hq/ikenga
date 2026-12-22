@@ -69,6 +69,7 @@ describe('vocabulary (§4.3)', () => {
 				'textEditorFocus',
 				// Fix round 1 (B-21): narrower than approveGateFocus (detail pane only).
 				'approveGateDetailFocus',
+				'conversationFocus',
 			].sort()
 		);
 		expect(isKnownContextKey('ngwaItemKind')).toBe(true);
@@ -95,6 +96,7 @@ describe('vocabulary (§4.3)', () => {
 				'markdownEditorFocus',
 				'textEditorFocus',
 				'approveGateDetailFocus',
+				'conversationFocus',
 			].sort()
 		);
 	});
