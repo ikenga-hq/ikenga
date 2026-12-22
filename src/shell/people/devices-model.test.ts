@@ -8,10 +8,12 @@ import {
 	deviceSubLine,
 	expiresIn,
 	maskToken,
+	onlyAnswerer,
+	openNow,
 	pairedCount,
+	pausedUntil,
 	pairPublicBase,
 	probeDaemon,
-	relativeTime,
 } from './devices-model';
 
 const PERSISTENT: DaemonInfo = {
@@ -175,14 +177,8 @@ describe('pairPublicBase (G-ACCESS §3.3 rule 2)', () => {
 });
 
 describe('table formatting', () => {
-	it('relativeTime / expiresIn', () => {
+	it('expiresIn', () => {
 		const now = 1_000_000_000;
-		expect(relativeTime(null, now)).toBe('—');
-		expect(relativeTime(now - 2_000, now)).toBe('now');
-		expect(relativeTime(now - 12_000, now)).toBe('12 s ago');
-		expect(relativeTime(now - 4 * 60_000, now)).toBe('4 min ago');
-		expect(relativeTime(now - 2 * 3_600_000, now)).toBe('2 h ago');
-		expect(relativeTime(now - 3 * 86_400_000, now)).toBe('3 d ago');
 		expect(expiresIn(now + 598_000, now)).toBe('9:58');
 		expect(expiresIn(now - 1, now)).toBe('0:00');
 	});
@@ -209,8 +205,24 @@ describe('table formatting', () => {
 			tier: 'dispatch',
 			thisDevice: false,
 		};
-		expect(deviceSubLine(host)).toBe('Linux · this device');
-		expect(deviceSubLine(phone)).toMatch(/^Android · paired /);
+		expect(deviceSubLine(host, 2)).toBe('This computer');
+		expect(deviceSubLine({ ...host, thisDevice: false }, 2)).toBe('The computer Ikenga runs on');
+		expect(deviceSubLine(phone, 2)).toMatch(/^Android, paired /);
+		expect(deviceSubLine({ ...phone, platform: null }, 2)).toMatch(/^Paired device, paired /);
 		expect(pairedCount([host, phone])).toBe(1);
+		// The server counts connections: never called sessions.
+		expect(openNow({ liveSockets: 0 })).toBe('Nothing');
+		expect(openNow({ liveSockets: 1 })).toBe('1 connection');
+		expect(openNow({ liveSockets: 5 })).toBe('5 connections');
+	});
+
+	it('knows the only device that may answer, and when a pause ends', () => {
+		const pref = { mode: 'this_device', deviceId: 'p' };
+		expect(onlyAnswerer(pref, { deviceId: 'p' })).toBe(true);
+		expect(onlyAnswerer(pref, { deviceId: 'q' })).toBe(false);
+		expect(onlyAnswerer({ mode: 'any_approve', deviceId: 'p' }, { deviceId: 'p' })).toBe(false);
+		expect(onlyAnswerer(null, { deviceId: 'p' })).toBe(false);
+		expect(pausedUntil('paused for 15 min. retry_after_ms=60000', 1_000)).toBe(61_000);
+		expect(pausedUntil('paused', 1_000)).toBeNull();
 	});
 });

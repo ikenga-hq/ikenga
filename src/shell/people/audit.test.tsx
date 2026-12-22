@@ -227,7 +227,9 @@ describe('audit model', () => {
 			credential: { via: 'device', deviceId: 'pixel', tier: 'approve' },
 			caps: ['files', 'sessions', 'dispatch', 'approve'],
 		});
-		expect(auditReadReason(phone)).toMatch(/^Needs settings — this device is Dispatch \+ approve/);
+		expect(auditReadReason(phone)).toMatch(
+			/^Needs settings — this device is set to Watch, instruct and answer/
+		);
 		expect(canReseal(t0Status())).toBe(true);
 		expect(canReseal(phone)).toBe(false);
 		expect(
@@ -309,7 +311,7 @@ describe('AuditTab', () => {
 			})
 		);
 		render(<AuditTab />);
-		await screen.findByText(/^Needs settings — this device is View \+ dispatch/);
+		await screen.findByText(/^Needs settings — this device is set to Watch and instruct/);
 		expect(document.querySelector('[data-state="audit"]')?.getAttribute('data-audit')).toBe(
 			'forbidden'
 		);
