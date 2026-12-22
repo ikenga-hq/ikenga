@@ -101,6 +101,9 @@ export interface Ask extends Request {
 	/** The engine's own words for it: quoted, never stated as fact. */
 	claim: string | null;
 	diffs: Step['diffs'];
+	/** Not all of it is here: it was cut at 64 KB, or what it is about hasn't
+	 *  loaded. Say so; the person can't see what they would allow. */
+	incomplete?: boolean;
 }
 
 export interface Question extends Request {
