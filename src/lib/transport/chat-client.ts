@@ -90,7 +90,11 @@ export type ChatServerMessage =
 	| SessionEventMessage
 	| {
 			type: 'queued';
-			prompts: { client_id: string; text: string }[];
+			prompts: {
+				client_id: string;
+				text: string;
+				attachments?: { id: string; name: string; mime: string; size: number }[];
+			}[];
 			/** Set when they wait for a person (`releaseQueue`), not for the turn:
 			 *  how the last turn ended. */
 			held: 'cancelled' | 'error' | 'interrupted' | 'expired' | null;

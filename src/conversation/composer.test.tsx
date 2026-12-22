@@ -251,6 +251,17 @@ describe('the queue', () => {
 		fireEvent.click(button('Send now'));
 		expect(v.actions.releaseQueue).toHaveBeenCalled();
 	});
+	it('names the files a message carries', () => {
+		const attachments = ['a.png', 'b.pdf'].map((name) => ({ id: name, name, mime: '', size: 1 }));
+		const files = [
+			{ client_id: 'a', text: 'look', attachments },
+			{ client_id: 'b', text: '', attachments: attachments.slice(0, 1) },
+		];
+		show(view({ queue: files }));
+		const items = screen.getAllByRole('listitem').map((li) => li.textContent);
+		expect(items).toEqual(['Queued: look, with a.png, b.pdf', 'Queued: a.png']);
+		expect(button('Remove queued message: look, a.png, b.pdf')).toBeTruthy();
+	});
 	it('removes one and moves focus to its neighbour, then to the box', () => {
 		const v = view({ queue });
 		const again = show(v);

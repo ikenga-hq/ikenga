@@ -1,6 +1,6 @@
 // Messages that wait for their turn. After a stop, a failure or a restart they
 // are held: nothing runs until a person says so (docs/chat/spec.md §6.1).
-import { X } from 'lucide-react';
+import { Paperclip, X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 
 import type { SessionView } from './contract';
@@ -68,12 +68,20 @@ export function Queue({
 				</li>
 			)}
 			{queue.map((q, index) => {
-				const text = q.text || 'Attached files';
+				const files = (q.attachments ?? []).map((a) => a.name).join(', ');
+				const text = [q.text, files].filter(Boolean).join(', ') || 'Attached files';
 				return (
 					<li key={q.client_id}>
 						<p title={text}>
 							<span className="sr-only">Queued: </span>
-							{text}
+							{q.text || (!files && text)}
+							{files && (
+								<span className="files">
+									{q.text && <span className="sr-only">, with </span>}
+									<Paperclip aria-hidden="true" />
+									{files}
+								</span>
+							)}
 						</p>
 						{editable && (
 							<Btn
