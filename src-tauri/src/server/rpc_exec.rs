@@ -489,9 +489,7 @@ pub(super) async fn action_exec(state: &AppState, args: &Value) -> RpcResponse {
 // ─── comment_route (rank 23) ─────────────────────────────────────────────────
 
 /// The desktop dispatcher (`commands::comment_route`), over this process's
-/// PTYs and `chi_run`. Same auto-detect (a live claude PTY, else clipboard —
-/// never chi unless asked), same fall-through. The audit row is written for
-/// a terminal delivery only (see the note at the write).
+/// PTYs and `chi_run`: same automatic choice, and typed by the same code.
 pub(super) async fn comment_route(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let id: i64 = targ(args, &["id"])?;
@@ -500,34 +498,28 @@ pub(super) async fn comment_route(state: &AppState, args: &Value) -> RpcResponse
         let db = pa_db(state)?;
         let comment = comments::get(db, id).await?;
 
-        let claude_pty = route::pick_claude_pty(&state.pty_manager, preferred_pty_id.as_deref());
-        let chosen = override_sink.unwrap_or(if claude_pty.is_some() {
-            RouteSink::Terminal
-        } else {
-            RouteSink::Clipboard
-        });
-
         let mut pty_id_used: Option<String> = None;
         let mut pty_foreground_used: Option<String> = None;
         let mut run_id_used: Option<String> = None;
         let mut clipboard_text: Option<String> = None;
 
-        match chosen {
-            RouteSink::Terminal => {
-                if let Some((pty_id, fg_name)) = &claude_pty {
-                    if state
-                        .pty_manager
-                        .write(pty_id, route::terminal_line(&comment).as_bytes())
-                        .is_ok()
-                    {
-                        pty_id_used = Some(pty_id.clone());
-                        pty_foreground_used = Some(fg_name.clone());
-                    }
+        // Automatic: a live claude session (no cost, and it knows the context), else
+        // the clipboard; never chi, which spends tokens and must be asked for.
+        let mut chosen = override_sink.unwrap_or(RouteSink::Terminal);
+        if chosen == RouteSink::Terminal {
+            // An error is the whole answer: it wasn't sent, and nothing is recorded.
+            match route::type_into_claude(&state.pty_manager, preferred_pty_id.as_deref(), &comment)
+                .await?
+            {
+                route::Typed::Into(id, name) => {
+                    pty_id_used = Some(id);
+                    pty_foreground_used = Some(name);
                 }
-                if pty_id_used.is_none() {
-                    clipboard_text = Some(route::standalone_prompt(&comment));
-                }
+                route::Typed::Nowhere => chosen = RouteSink::Clipboard,
             }
+        }
+        match chosen {
+            RouteSink::Terminal => {}
             RouteSink::Chi => {
                 let cwd = match route::parent_dir(&comment.artifact_path) {
                     Some(dir) => Some(allowlisted_dir(state, &dir)?),
@@ -555,19 +547,9 @@ pub(super) async fn comment_route(state: &AppState, args: &Value) -> RpcResponse
             }
         }
 
-        let recorded_sink = match chosen {
-            RouteSink::Terminal if pty_id_used.is_none() => RouteSink::Clipboard,
-            other => other,
-        };
-        let updated = comments::record_routing(
-            db,
-            comment.id,
-            recorded_sink.as_str().to_string(),
-            None,
-            None,
-        )
-        .await?;
-        let recorded_sink = recorded_sink.as_str();
+        let recorded_sink = chosen.as_str();
+        let updated =
+            comments::record_routing(db, comment.id, recorded_sink.to_string(), None, None).await?;
 
         Ok(RouteResult {
             sink: Some(recorded_sink.to_string()),
