@@ -4,7 +4,6 @@
 import { type RefObject, useEffect, useRef } from 'react';
 
 import { type CommandHandler, registerCommands } from '@/lib/keymap/commands';
-import { installKeyDispatcher } from '@/lib/keymap/dispatcher';
 
 export interface ConversationKeys {
 	/** `Mod+.` */
@@ -50,8 +49,6 @@ export function useConversationKeys(
 	latest.current = keys;
 	useEffect(() => {
 		open.set(root, latest);
-		// The phone has no frame that would have done it.
-		installKeyDispatcher();
 		unregister ??= registerCommands(Object.fromEntries(COMMANDS.map((c) => [c, run(c)])));
 		return () => {
 			open.delete(root);

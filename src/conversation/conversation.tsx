@@ -30,6 +30,7 @@ import {
 	DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { focusMarkerProps } from '@/lib/keymap/context-keys';
+import { installKeyDispatcher } from '@/lib/keymap/dispatcher';
 import { Composer } from './composer';
 import type { ConversationProps, SessionView } from './contract';
 import './conversation.css';
@@ -85,6 +86,8 @@ function Opened({ sessionId, touch = false, onBack, onOpenFiles, onGone }: Conve
 	const unlessCovered = (act: () => void) => () => {
 		if (!files) act();
 	};
+	// The phone has no frame that would have done it.
+	useEffect(() => void installKeyDispatcher(), []);
 	useConversationKeys(root, {
 		'conversation.stop': unlessCovered(() => {
 			if (view.state && BUSY.has(view.state)) view.actions.stop();
