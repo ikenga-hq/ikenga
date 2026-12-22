@@ -915,7 +915,7 @@ pub fn inventory(root_path: Option<String>, reach: FsReach) -> Result<ProjectInv
 //     .cache, .next, .tanstack)
 //   - skips dotfile-dirs by default (.claude/ is configuration, not
 //     artifacts; .well-known etc. won't have .html artifacts either)
-//   - caps walk at MAX_WALK_ENTRIES files visited
+//   - caps walk at MAX_WALK_ENTRIES entries looked at, nearest folders first
 //   - caps each parsed file at MAX_PARSE_BYTES (don't slurp giant HTML
 //     just to fail to find a manifest)
 //
@@ -944,7 +944,9 @@ pub struct ArtifactRow {
     pub size_bytes: u64,
 }
 
-const MAX_WALK_ENTRIES: usize = 5_000;
+const MAX_WALK_ENTRIES: usize = 20_000;
+/// Folder names sent back at most; the count covers all of them.
+const MAX_NAMED_UNREADABLE: usize = 20;
 const MAX_PARSE_BYTES: u64 = 2 * 1024 * 1024;
 const SKIP_DIR_NAMES: &[&str] = &[
     ".git",
@@ -964,63 +966,120 @@ const SKIP_DIR_NAMES: &[&str] = &[
     "__pycache__",
 ];
 
-/// `project_artifacts_walk`'s body. Confined by construction: the walk reads
+/// Whether the project's folder itself could be looked in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactRoot {
+    /// The project has no folder.
+    None,
+    /// It has one, and nothing is there.
+    Missing,
+    /// It is there and can't be read.
+    Unreadable,
+    Read,
+}
+
+/// The project's artifacts, and what is known to be missing from the list.
+#[derive(Debug, Clone, Serialize)]
+pub struct ArtifactScan {
+    pub root: ArtifactRoot,
+    pub rows: Vec<ArtifactRow>,
+    /// The project has more files than are looked at; `looked_at` were.
+    pub stopped_early: bool,
+    pub looked_at: usize,
+    /// Folders that couldn't be read, at most [`MAX_NAMED_UNREADABLE`].
+    pub unreadable: Vec<String>,
+    pub unreadable_count: usize,
+}
+
+impl ArtifactScan {
+    pub fn nothing(root: ArtifactRoot) -> Self {
+        Self {
+            root,
+            rows: Vec::new(),
+            stopped_early: false,
+            looked_at: 0,
+            unreadable: Vec::new(),
+            unreadable_count: 0,
+        }
+    }
+
+    fn could_not_read(&mut self, dir: &Path) {
+        self.unreadable_count += 1;
+        if self.unreadable.len() < MAX_NAMED_UNREADABLE {
+            self.unreadable.push(dir.to_string_lossy().into_owned());
+        }
+    }
+}
+
+/// `project_artifacts_walk`'s body: the rows of [`artifacts_scan`] alone.
+pub fn artifacts_walk(root_path: Option<String>) -> Result<Vec<ArtifactRow>, String> {
+    Ok(artifacts_scan(root_path).rows)
+}
+
+/// `project_artifacts_scan`'s body. Confined by construction: the walk reads
 /// entry types without following symlinks (`DirEntry::file_type`), so a
 /// symlinked dir is never descended and a symlinked `.html` never opened —
 /// only `root_path` itself is resolved, and the daemon checks that first.
-pub fn artifacts_walk(root_path: Option<String>) -> Result<Vec<ArtifactRow>, String> {
-    let Some(root_str) = root_path.as_ref() else {
-        return Ok(Vec::new());
-    };
-    let root = Path::new(root_str);
-    if !root.is_dir() {
-        return Ok(Vec::new());
+pub fn artifacts_scan(root_path: Option<String>) -> ArtifactScan {
+    match root_path {
+        Some(root) => scan_dirs(Path::new(&root), MAX_WALK_ENTRIES),
+        None => ArtifactScan::nothing(ArtifactRoot::None),
     }
-
-    let mut out: Vec<ArtifactRow> = Vec::new();
-    let mut visited: usize = 0;
-    walk_dir(root, &mut out, &mut visited);
-    Ok(out)
 }
 
-fn walk_dir(dir: &Path, out: &mut Vec<ArtifactRow>, visited: &mut usize) {
-    if *visited >= MAX_WALK_ENTRIES {
-        return;
-    }
-    let read = match std::fs::read_dir(dir) {
-        Ok(r) => r,
-        Err(_) => return,
-    };
-    for entry in read.flatten() {
-        if *visited >= MAX_WALK_ENTRIES {
-            return;
-        }
-        *visited += 1;
-        let path = entry.path();
-        let name = match path.file_name().and_then(|s| s.to_str()) {
-            Some(n) => n,
-            None => continue,
-        };
-        let file_type = match entry.file_type() {
-            Ok(t) => t,
-            Err(_) => continue,
-        };
-        if file_type.is_dir() {
-            if SKIP_DIR_NAMES.contains(&name) {
+/// Nearest folders first, so that what a very large project leaves out is what
+/// lies deepest.
+fn scan_dirs(root: &Path, most: usize) -> ArtifactScan {
+    let mut scan = ArtifactScan::nothing(ArtifactRoot::Read);
+    let mut todo = std::collections::VecDeque::from([root.to_path_buf()]);
+    while let Some(dir) = todo.pop_front() {
+        let read = match std::fs::read_dir(&dir) {
+            Ok(read) => read,
+            Err(e) if dir == root => {
+                let gone = e.kind() == std::io::ErrorKind::NotFound || root.is_file();
+                return ArtifactScan::nothing(if gone {
+                    ArtifactRoot::Missing
+                } else {
+                    ArtifactRoot::Unreadable
+                });
+            }
+            // Deleted while the walk was on its way there.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                scan.could_not_read(&dir);
                 continue;
             }
-            // Skip dotfile-dirs except where the user might keep artifacts
-            // (currently none — .claude/ holds skills/commands, not html).
-            if name.starts_with('.') {
-                continue;
+        };
+        for entry in read {
+            let Ok(entry) = entry else {
+                scan.could_not_read(&dir);
+                break;
+            };
+            if scan.looked_at >= most {
+                scan.stopped_early = true;
+                return scan;
             }
-            walk_dir(&path, out, visited);
-        } else if file_type.is_file() && has_html_extension(name) {
-            if let Some(row) = parse_artifact_row(&path) {
-                out.push(row);
+            scan.looked_at += 1;
+            let path = entry.path();
+            let (Some(name), Ok(file_type)) =
+                (path.file_name().and_then(|s| s.to_str()), entry.file_type())
+            else {
+                continue;
+            };
+            if file_type.is_dir() {
+                // Dot folders hold configuration, never artifacts.
+                if !SKIP_DIR_NAMES.contains(&name) && !name.starts_with('.') {
+                    todo.push_back(path);
+                }
+            } else if file_type.is_file() && has_html_extension(name) {
+                if let Some(row) = parse_artifact_row(&path) {
+                    scan.rows.push(row);
+                }
             }
         }
     }
+    scan
 }
 
 fn has_html_extension(name: &str) -> bool {
@@ -1133,6 +1192,70 @@ fn extract_manifest_json(html: &str) -> Option<String> {
 mod tests {
     use super::*;
     use sqlx::sqlite::SqlitePoolOptions;
+
+    fn page(root: &Path, path: &str) {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "<html></html>").unwrap();
+    }
+    fn names(scan: &ArtifactScan) -> Vec<&str> {
+        let mut out: Vec<&str> = scan.rows.iter().map(|r| r.name.as_str()).collect();
+        out.sort_unstable();
+        out
+    }
+
+    #[test]
+    fn scan_tells_no_folder_gone_and_empty_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |p: &Path| artifacts_scan(Some(p.to_string_lossy().into_owned()));
+        assert_eq!(artifacts_scan(None).root, ArtifactRoot::None);
+        assert_eq!(at(&dir.path().join("gone")).root, ArtifactRoot::Missing);
+        page(dir.path(), "a.html");
+        assert_eq!(at(&dir.path().join("a.html")).root, ArtifactRoot::Missing);
+        std::fs::create_dir(dir.path().join("empty")).unwrap();
+        let empty = at(&dir.path().join("empty"));
+        assert_eq!((empty.root, empty.rows.len()), (ArtifactRoot::Read, 0));
+        assert!(!empty.stopped_early && empty.unreadable.is_empty());
+    }
+
+    #[test]
+    fn scan_says_when_it_stopped_and_leaves_out_the_deepest() {
+        let dir = tempfile::tempdir().unwrap();
+        page(dir.path(), "deep/er/far.html");
+        page(dir.path(), "near.html");
+        page(dir.path(), "node_modules/pkg/doc.html");
+        page(dir.path(), ".git/x.html");
+        let all = scan_dirs(dir.path(), 100);
+        assert_eq!(names(&all), ["far", "near"]);
+        assert!(!all.stopped_early);
+        // near.html, deep, node_modules, .git, then deep/er: the fifth is the last.
+        let some = scan_dirs(dir.path(), 5);
+        assert_eq!(names(&some), ["near"]);
+        assert!(some.stopped_early);
+        assert_eq!(some.looked_at, 5);
+    }
+
+    /// Root reads everything, so this asks nothing of a root run.
+    #[cfg(unix)]
+    #[test]
+    fn scan_names_the_folders_it_could_not_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        page(dir.path(), "ok.html");
+        page(dir.path(), "shut/secret.html");
+        let shut = dir.path().join("shut");
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let enforced = std::fs::read_dir(&shut).is_err();
+        let scan = scan_dirs(dir.path(), 100);
+        let root = scan_dirs(&shut, 100);
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if enforced {
+            assert_eq!(names(&scan), ["ok"]);
+            assert_eq!(scan.unreadable, [shut.to_string_lossy()]);
+            assert_eq!(scan.unreadable_count, 1);
+            assert_eq!(root.root, ArtifactRoot::Unreadable);
+        }
+    }
 
     #[test]
     fn slug_validation_accepts_valid() {

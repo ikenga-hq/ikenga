@@ -703,6 +703,7 @@ pub async fn rpc_handler(
         "project_inventory" => rpc_shell::project_inventory(&state, &payload.args).await,
         "project_skills_list" => rpc_shell::project_skills_list(&state, &payload.args).await,
         "project_artifacts_walk" => rpc_shell::project_artifacts_walk(&state, &payload.args).await,
+        "project_artifacts_scan" => rpc_shell::project_artifacts_scan(&state, &payload.args).await,
         "project_scaffold_claude" => rpc_shell::project_scaffold_claude(&state, &payload.args),
         "activity_sections_list" => rpc_shell::activity_sections_list(&state).await,
         "activity_sections_create" => {
