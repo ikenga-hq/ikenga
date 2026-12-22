@@ -451,11 +451,14 @@ export async function fsSearch(
  * id is a client-side handle — see `transport/fs-socket.ts` for why it has to
  * be ours rather than the daemon's. Either way the id is opaque and must be
  * passed back to `fsListenWatch` / `fsUnwatch` unchanged.
+ *
+ * A folder is watched with everything below it, unless `shallow`: then only
+ * what is directly in it.
  */
-export async function fsWatch(path: string): Promise<string> {
+export async function fsWatch(path: string, opts: { shallow?: boolean } = {}): Promise<string> {
 	const fs = remoteFsSocket();
-	if (fs) return fs.watch(path);
-	return invoke('fs_watch', { path });
+	if (fs) return fs.watch(path, opts.shallow);
+	return invoke('fs_watch', opts.shallow ? { path, shallow: true } : { path });
 }
 
 /** The `/ws/fs` client, or null when this session should use Tauri events. */

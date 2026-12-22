@@ -66,6 +66,7 @@ import { copyText } from '@/lib/clipboard';
 import { downloadLabel, downloadWithFeedback } from '@/viewer/chrome/download-file';
 import { requestShareFile, useCanShareFile } from '@/shell/people/share-file';
 import { sharedArtifactEntry } from '@/shell/people/share-landing';
+import { useFolderWatch } from './use-folder-watch';
 
 // Folders we never auto-list by default. The dot-file filter already catches
 // `.git`, `.next`, `.cache`, `.turbo`, etc.; this catches the un-prefixed ones
@@ -382,6 +383,8 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 		staleTime: 30_000,
 		select: selectSorted,
 	});
+
+	useFolderWatch(entry.path, entry.isDir && expanded);
 
 	// If the directory disappeared, prune it from expanded so we don't
 	// keep retrying on next mount.
@@ -855,6 +858,8 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 		staleTime: 30_000,
 		select: selectSorted,
 	});
+
+	useFolderWatch(rootPath, isOpen && !sharedFile);
 
 	const searchActive = storedQuery.length > 0 && !sharedFile;
 	const searchQuery = useQuery({

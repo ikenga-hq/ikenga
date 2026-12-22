@@ -10,7 +10,7 @@
 //!
 //! Client → server (JSON text):
 //! ```text
-//! {"type":"watch",  "reqId":"<opaque>", "path":"<path>"}
+//! {"type":"watch",  "reqId":"<opaque>", "path":"<path>", "shallow":true?}
 //! {"type":"unwatch","watcherId":"<id>"}
 //! ```
 //! Server → client (JSON text):
@@ -79,6 +79,9 @@ enum FsControlMessage {
         #[serde(default)]
         req_id: Option<String>,
         path: String,
+        /// Only what is directly in the folder, not everything below it.
+        #[serde(default)]
+        shallow: bool,
     },
     #[serde(rename_all = "camelCase")]
     Unwatch { watcher_id: String },
@@ -239,7 +242,11 @@ fn handle_control(
         FsControlMessage::Watch { req_id, .. } if app_lock.is_locked() => {
             let _ = out.send(error_frame(req_id.as_deref(), LOCKED_ERROR));
         }
-        FsControlMessage::Watch { req_id, path } => {
+        FsControlMessage::Watch {
+            req_id,
+            path,
+            shallow,
+        } => {
             if manager.len() >= MAX_WATCHERS_PER_CONNECTION {
                 let _ = out.send(error_frame(
                     req_id.as_deref(),
@@ -266,7 +273,7 @@ fn handle_control(
                     return;
                 }
             };
-            match manager.watch_with_sink(&resolved, sink.clone()) {
+            match manager.watch_with_sink(&resolved, shallow, sink.clone()) {
                 Ok(id) => {
                     let _ = out.send(Message::Text(
                         json!({
@@ -305,7 +312,12 @@ mod tests {
         let msg: FsControlMessage =
             serde_json::from_str(r#"{"type":"watch","reqId":"r1","path":"~/x"}"#).unwrap();
         match msg {
-            FsControlMessage::Watch { req_id, path } => {
+            FsControlMessage::Watch {
+                req_id,
+                path,
+                shallow,
+            } => {
+                assert!(!shallow, "an older client watches the whole tree");
                 assert_eq!(req_id.as_deref(), Some("r1"));
                 assert_eq!(path, "~/x");
             }
@@ -447,7 +459,7 @@ mod tests {
         });
 
         let manager = FsWatchManager::new();
-        let id = manager.watch_with_sink(&dir, sink).unwrap();
+        let id = manager.watch_with_sink(&dir, false, sink).unwrap();
         assert_eq!(manager.len(), 1);
 
         std::fs::write(dir.join("hello.txt"), b"hi").unwrap();
