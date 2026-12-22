@@ -92,7 +92,7 @@ export function Workspace() {
 	// sync, preload, pa-actions, boot-timing, panel-size hydrate, os-file-drop,
 	// pane-tree rehydrate). See workspace-effects.ts for the moved bodies, in
 	// their original order and with their original deps.
-	useWorkspaceEffects(setInitialSizes);
+	const layoutRestored = useWorkspaceEffects(setInitialSizes);
 
 	// Persist on layout change (debounced to avoid hammering SQLite while
 	// the user is mid-drag).
@@ -106,9 +106,11 @@ export function Workspace() {
 	// matched here. This only registers what each command does, for as long
 	// as the workspace is mounted. The palette's own keys (⌘K, ⌘P, ⌘T, …)
 	// are registered by `useCommandPalette()`.
-	useCommands(WORKSPACE_COMMANDS);
+	// Not before the saved layout is in place, which would undo what they did.
+	const ready = initialSizes !== null && layoutRestored;
+	useCommands(WORKSPACE_COMMANDS, { enabled: ready });
 
-	if (!initialSizes) {
+	if (!ready) {
 		return (
 			<div
 				role="status"
