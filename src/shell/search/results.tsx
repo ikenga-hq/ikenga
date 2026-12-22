@@ -1,0 +1,483 @@
+// Where each group of results comes from. Every group stands on its own: one
+// that is slow or fails says so and leaves the others as they are.
+
+import { useQueries, useQuery } from '@tanstack/react-query';
+import {
+	AppWindow,
+	FileText,
+	Folder,
+	type LucideIcon,
+	SlidersHorizontal,
+	SquareTerminal,
+} from 'lucide-react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { isUnderProjectRoot } from '@/lib/paths/project-root';
+import { usePaneStore } from '@/lib/panes/pane-store';
+import { requestSentence, terminalOf, useNeedsYou } from '@/lib/queries/needs-you';
+import { projectArtifactsQueryOptions } from '@/lib/queries/project-artifacts';
+import { queryKeys } from '@/lib/query-keys';
+import { formatRelativeTime } from '@/lib/relative-time';
+import { useFilesStore } from '@/lib/shell/files-store';
+import { useShellStore } from '@/lib/shell/shell-store';
+import { type ArtifactRow, fsKind, fsSearch } from '@/lib/tauri-cmd';
+import { toast } from '@/lib/toast';
+import { currentShare } from '@/lib/transport';
+import { openBoard } from '@/shell/chi-board/board-store';
+import { openSessionInPane, selectSeat } from '@/shell/companion/seat-actions';
+import { atName, engineShort } from '@/shell/companion/seat-model';
+import { useSeatRoster } from '@/shell/companion/seat-roster';
+import { useProjectSessions } from '@/shell/explorer/sections/sessions';
+import { type OpenSession, useSessions } from '@/shell/home/home-data';
+import { resumePast } from '@/shell/home/resume';
+import { doingText, pastText } from '@/shell/home/words';
+import { StateMark } from '@/shell/notifications/needs-you-row';
+import {
+	type PaletteActions,
+	type PaletteActionsOptions,
+	usePaletteActions,
+} from '@/shell/palette-actions';
+import { sharedArtifactEntry } from '@/shell/people/share-landing';
+import { SETTINGS_SECTIONS } from '@/shell/settings/nav';
+import { useTerminalTitles } from '@/terminal/use-terminal-titles';
+import { listViewerRecents } from '@/viewer/lib/recents';
+import { fileName, folderIn, type GroupId, orderFiles, rank, type SearchText } from './match';
+import { openBeside, openHere, openPath, openSessionBeside } from './open';
+
+export interface Hit {
+	id: string;
+	label: string;
+	detail?: string;
+	/** More words that find it, never shown. */
+	also?: string;
+	mark: ReactNode;
+	shortcut?: string;
+	/** What Enter does. */
+	verb: string;
+	disabled?: boolean;
+	run: () => void;
+	beside?: () => void;
+	/** Marks the typed text as one piece, as the file search matched it. */
+	phrase?: boolean;
+}
+
+export interface Group {
+	id: GroupId;
+	title: string;
+	hits: Hit[];
+	/** How many there are in all. */
+	total: number;
+	/** The search stopped counting at `total`. */
+	atLeast: boolean;
+}
+
+/** Something that couldn't be read. */
+export interface Trouble {
+	group: GroupId;
+	what: string;
+	why: string | null;
+	retry: () => void;
+}
+
+export interface Results {
+	groups: Group[];
+	troubles: Trouble[];
+	/** Groups still on their way. */
+	pending: GroupId[];
+}
+
+const LIMIT: Readonly<Record<GroupId, number>> = {
+	sessions: 5,
+	files: 8,
+	artifacts: 5,
+	actions: 8,
+	settings: 4,
+};
+/** With the list kept to one group there is room for more of it. */
+const LIMIT_ALONE = 50;
+export const FILE_SEARCH_WAIT_MS = 120;
+
+/** Acts a tick after closing, so focus going back never lands on top of it. */
+const closingFirst = (close: () => void) => (run: () => void) => () => {
+	close();
+	setTimeout(run, 0);
+};
+
+const errorText = (e: unknown) => (e == null ? null : e instanceof Error ? e.message : String(e));
+
+function RowIcon({ icon: Icon }: { icon: LucideIcon }) {
+	return <Icon aria-hidden strokeWidth={1.6} className="h-4 w-4 text-muted-foreground" />;
+}
+
+// ─── Sessions ───────────────────────────────────────────────────────────────
+
+function useSessionHits(close: () => void) {
+	const [now] = useState(() => Date.now());
+	const needs = useNeedsYou();
+	const sessions = useSessions(needs.rows, now);
+	const projectId = useShellStore((s) => s.activeProjectId);
+	const { mine } = useProjectSessions(projectId);
+	const roster = useSeatRoster();
+	const titleOf = useTerminalTitles();
+
+	const then = closingFirst(close);
+	const openHit = (s: OpenSession, detail: string, mark: ReactNode): Hit => {
+		const { terminalId } = s;
+		return {
+			id: `session:${s.key}`,
+			label: s.about ? `${s.name} · ${s.about}` : s.name,
+			detail,
+			also: `${s.engine} session`,
+			mark,
+			verb: 'Open',
+			run: then(() =>
+				terminalId
+					? openSessionInPane(terminalId)
+					: usePaneStore.getState().navigateFocused('/automations?view=runs')
+			),
+			beside: then(() =>
+				terminalId
+					? openSessionBeside(terminalId)
+					: openBeside({ kind: 'route', path: '/automations?view=runs' })
+			),
+		};
+	};
+
+	const recent: Hit[] = [
+		...sessions.waiting.map((s) => {
+			const ask = needs.rows.find((r) => terminalOf(r) === s.terminalId);
+			const says = ask ? requestSentence(ask).replace(/^is /, '') : 'asking in its terminal';
+			return openHit(s, says, <StateMark kind="waiting" />);
+		}),
+		...sessions.open.map((s) =>
+			openHit(
+				s,
+				`${s.engine} · ${doingText(s.doing, now)}`,
+				<StateMark kind={s.doing.kind === 'working' ? 'working' : 'done'} />
+			)
+		),
+	];
+	const known = new Set(recent.map((h) => h.id));
+	for (const t of mine) {
+		const id = `session:${t.id}`;
+		if (known.has(id) || (t.status !== 'running' && t.status !== 'spawning')) continue;
+		known.add(id);
+		recent.push({
+			id,
+			label: titleOf(t.id)?.label ?? t.title,
+			detail: 'terminal',
+			also: `shell ${t.title} ${t.spec.cwd}`,
+			mark: <RowIcon icon={SquareTerminal} />,
+			verb: 'Open',
+			run: then(() => openSessionInPane(t.id)),
+			beside: then(() => openSessionBeside(t.id)),
+		});
+	}
+	for (const p of sessions.past) {
+		if (p.ref) known.add(`session:${p.ref}`);
+		const failed = (e: unknown) =>
+			toast({ label: `Couldn't resume ${p.name}: ${errorText(e)}`, variant: 'error' });
+		recent.push({
+			id: `past:${p.key}`,
+			label: p.about ? `${p.name} · ${p.about}` : p.name,
+			detail: pastText(p, now),
+			also: 'session resume',
+			mark: <StateMark kind="done" />,
+			verb: 'Resume',
+			run: then(() => void resumePast(p).catch(failed)),
+			beside: then(
+				() =>
+					void resumePast(p)
+						.then((id) => id && openSessionBeside(id))
+						.catch(failed)
+			),
+		});
+	}
+	// Seats with nothing to open or resume can still be found.
+	const empty: Hit[] = roster.seats
+		.filter((seat) => {
+			const s = seat.session;
+			const ref = s && (s.kind === 'terminal' ? s.terminal_id : s.run_id);
+			return !(ref && known.has(`session:${ref}`));
+		})
+		.map((seat) => ({
+			id: `seat:${seat.id}`,
+			label: atName(seat.name),
+			detail: `${engineShort(seat.engine_id)} · nothing running`,
+			also: 'seat session',
+			mark: <StateMark kind="done" />,
+			verb: 'Show',
+			run: then(() => {
+				selectSeat(seat);
+				openBoard();
+			}),
+		}));
+
+	return { recent, all: [...recent, ...empty], sessions, needs };
+}
+
+// ─── Files ──────────────────────────────────────────────────────────────────
+
+function useDebounced(value: string, ms: number): string {
+	const [settled, setSettled] = useState(value);
+	useEffect(() => {
+		const t = setTimeout(() => setSettled(value), ms);
+		return () => clearTimeout(t);
+	}, [value, ms]);
+	return settled;
+}
+
+function useFileHits(text: string, wanted: boolean, limit: number, close: () => void) {
+	const root = useShellStore(
+		(s) => s.projects.find((p) => p.id === s.activeProjectId)?.root_path ?? null
+	);
+	// The sidebar's own switches, so both find the same files.
+	const showHidden = useFilesStore((s) => s.showHidden);
+	const showIgnored = useFilesStore((s) => s.showIgnored);
+	const settled = useDebounced(text, FILE_SEARCH_WAIT_MS);
+	// Someone shown one file may not search the project it is in.
+	const shared = useMemo(() => (root ? sharedArtifactEntry(root, currentShare()) : null), [root]);
+	const searches = wanted && root !== null && !shared && text !== '';
+	const query = useQuery({
+		queryKey: queryKeys.fs.search(root ?? '', settled, showHidden, showIgnored),
+		queryFn: () => fsSearch(root ?? '', settled, showHidden, showIgnored),
+		// Only for the text on screen: an older answer has a different key.
+		enabled: searches && settled === text,
+		staleTime: 30_000,
+		retry: false,
+	});
+	const current = searches && settled === text;
+	const recents = useQuery({
+		queryKey: queryKeys.recentFiles(),
+		queryFn: () => listViewerRecents(200),
+		enabled: wanted && text === '' && !shared,
+	});
+
+	const paths = useMemo(() => {
+		if (!root) return [];
+		if (shared) {
+			const matches = shared.name.toLowerCase().includes(text.toLowerCase());
+			return matches ? [shared.path] : [];
+		}
+		if (text === '') {
+			return (recents.data ?? []).map((r) => r.path).filter((p) => isUnderProjectRoot(p, root));
+		}
+		return current && query.data ? orderFiles(query.data.matches, text) : [];
+	}, [root, shared, text, recents.data, current, query.data]);
+	const shown = paths.slice(0, limit);
+
+	// The search returns folders too and doesn't say which they are. Few have
+	// a dot in their name, so only names without one are worth asking about.
+	const kinds = useQueries({
+		queries: shown.map((path) => ({
+			queryKey: queryKeys.fs.kind(path),
+			queryFn: () => fsKind(path),
+			enabled: text !== '' && !fileName(path).includes('.'),
+			staleTime: 60_000,
+			retry: false,
+		})),
+		combine: (rs) => rs.map((r) => r.data).join(),
+	}).split(',');
+
+	const then = closingFirst(close);
+	const open = (path: string, beside: boolean) => then(() => void openPath(path, beside));
+	const hits = shown.map((path, i): Hit => {
+		const dir = kinds[i] === 'dir';
+		return {
+			id: `file:${path}`,
+			label: fileName(path),
+			detail: folderIn(path, root ?? '') || undefined,
+			mark: <RowIcon icon={dir ? Folder : FileText} />,
+			verb: dir ? 'Show in Files' : 'Open',
+			phrase: true,
+			run: open(path, false),
+			beside: dir ? undefined : open(path, true),
+		};
+	});
+	const failed = text === '' ? recents : query;
+	return {
+		root,
+		hits,
+		total: paths.length,
+		atLeast: current && Boolean(query.data?.truncated),
+		pending: searches && (!current || query.isPending),
+		trouble: (
+			text === ''
+				? !shared && recents.isError && !recents.data
+				: current && query.isError && !query.data
+		)
+			? {
+					what: text === '' ? "Couldn't list recent files" : "Couldn't search files",
+					why: errorText(failed.error),
+					retry: () => void failed.refetch(),
+				}
+			: null,
+	};
+}
+
+// ─── Artifacts ──────────────────────────────────────────────────────────────
+
+function useArtifacts(root: string | null) {
+	const query = useQuery({ ...projectArtifactsQueryOptions(root), enabled: root !== null });
+	// The query keeps the last project's rows while this one's load.
+	const rows = query.isPlaceholderData ? undefined : query.data?.rows;
+	const items = useMemo(
+		() =>
+			[...(rows ?? [])]
+				.sort((a, b) => b.modified_at - a.modified_at)
+				.map((row) => ({ row, label: row.name || fileName(row.path), also: fileName(row.path) })),
+		[rows]
+	);
+	return { items, query, pending: root !== null && !rows && !query.isError };
+}
+
+function artifactHit(
+	{ path, kind, modified_at }: ArtifactRow,
+	label: string,
+	close: () => void
+): Hit {
+	const view = { kind: 'artifact', path } as const;
+	const then = closingFirst(close);
+	return {
+		id: `artifact:${path}`,
+		label,
+		detail: [kind, formatRelativeTime(modified_at)].filter(Boolean).join(' · '),
+		mark: <RowIcon icon={AppWindow} />,
+		verb: 'Open',
+		run: then(() => openHere(view)),
+		beside: then(() => openBeside(view)),
+	};
+}
+
+// ─── Settings ───────────────────────────────────────────────────────────────
+
+const SETTINGS = SETTINGS_SECTIONS.flatMap((section) => {
+	const path = `/settings/${section.id}`;
+	return [
+		{
+			id: section.id as string,
+			label: section.label,
+			detail: 'Settings',
+			also: section.description,
+			path,
+		},
+		...section.fields.map((f) => ({
+			id: `${section.id}:${f.field ?? f.label}`,
+			label: f.label,
+			detail: section.label,
+			also: [f.help, f.keywords, section.label].filter(Boolean).join(' '),
+			path: f.route ?? path,
+		})),
+	];
+});
+
+function settingHits(text: string, close: () => void): Hit[] {
+	const then = closingFirst(close);
+	return rank(SETTINGS, text).map((s) => ({
+		id: `setting:${s.id}`,
+		label: s.label,
+		detail: s.detail,
+		mark: <RowIcon icon={SlidersHorizontal} />,
+		verb: 'Open',
+		run: then(() => usePaneStore.getState().navigateFocused(s.path)),
+		beside: then(() => openBeside({ kind: 'route', path: s.path })),
+	}));
+}
+
+// ─── All of it ──────────────────────────────────────────────────────────────
+
+function actionHits(actions: PaletteActions): Hit[] {
+	return actions.hits.map(({ Icon, ...a }) => ({
+		...a,
+		mark: <RowIcon icon={Icon} />,
+		verb: a.beside ? 'Open' : 'Run',
+	}));
+}
+
+export function useResults({ only, text }: SearchText, options: PaletteActionsOptions): Results {
+	const { close } = options;
+	const wants = (id: GroupId) => only === null || only === id;
+	const limitOf = (id: GroupId) => (only === id ? LIMIT_ALONE : LIMIT[id]);
+
+	const session = useSessionHits(close);
+	const files = useFileHits(text, wants('files'), limitOf('files'), close);
+	const artifacts = useArtifacts(files.root);
+	const actions = usePaletteActions(options);
+
+	const groups: Group[] = [];
+	const add = (id: GroupId, title: string, hits: Hit[], total = hits.length, atLeast = false) => {
+		if (wants(id) && hits.length > 0) {
+			groups.push({ id, title, hits: hits.slice(0, limitOf(id)), total, atLeast });
+		}
+	};
+	if (text === '') {
+		add('sessions', only ? 'Sessions' : 'Recent sessions', only ? session.all : session.recent);
+		add('files', 'Recent files', files.hits, files.total);
+		if (only === 'actions') add('actions', 'Actions', actionHits(actions));
+	} else {
+		add('sessions', 'Sessions', rank(session.all, text));
+		add('files', 'Files', files.hits, files.total, files.atLeast);
+		const found = rank(artifacts.items, text);
+		add(
+			'artifacts',
+			'Artifacts',
+			found.slice(0, LIMIT.artifacts).map((a) => artifactHit(a.row, a.label, close)),
+			found.length
+		);
+		add('actions', 'Actions', rank(actionHits(actions), text));
+		add('settings', 'Settings', settingHits(text, close));
+	}
+
+	const { sessions } = session;
+	const troubles: Trouble[] = [];
+	if (sessions.seats.state === 'error') {
+		troubles.push({
+			group: 'sessions',
+			what: "Couldn't read this project's seats, so some sessions may be missing",
+			why: sessions.seats.error,
+			retry: sessions.retrySeats,
+		});
+	}
+	if (sessions.runs.state === 'failed') {
+		troubles.push({
+			group: 'sessions',
+			what: "Couldn't check which background runs are going",
+			why: sessions.runs.error,
+			retry: sessions.runs.retry,
+		});
+	}
+	if (files.trouble) troubles.push({ group: 'files', ...files.trouble });
+	if (text !== '' && artifacts.query.isError && !artifacts.query.data) {
+		troubles.push({
+			group: 'artifacts',
+			what: "Couldn't list this project's artifacts",
+			why: errorText(artifacts.query.error),
+			retry: () => void artifacts.query.refetch(),
+		});
+	}
+	if (actions.error && (text !== '' || only === 'actions')) {
+		troubles.push({
+			group: 'actions',
+			what: "Couldn't read the skills' actions",
+			...actions.error,
+		});
+	}
+
+	const pending: GroupId[] = [];
+	if (sessions.seats.state === 'loading' || sessions.runs.state === 'loading')
+		pending.push('sessions');
+	if (files.pending) pending.push('files');
+	if (text !== '' && artifacts.pending) pending.push('artifacts');
+
+	return {
+		groups,
+		troubles: troubles.filter((t) => wants(t.group)),
+		pending: pending.filter(wants),
+	};
+}
+
+/** Files have nowhere to look: the project has no folder. */
+export function useHasFolder(): boolean {
+	return useShellStore((s) =>
+		Boolean(s.projects.find((p) => p.id === s.activeProjectId)?.root_path)
+	);
+}

@@ -1,0 +1,353 @@
+// Search's promises: files never hold the rest up, an old answer never shows,
+// the highlighted row stays put, and what is on screen is also said.
+
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+	fsSearch: vi.fn(),
+	fsKind: vi.fn(),
+	projectArtifactsWalk: vi.fn(),
+	pkgKernelStatus: vi.fn(),
+	listAllSkillActions: vi.fn(),
+	recents: vi.fn(),
+	startTerminal: vi.fn(),
+}));
+
+vi.mock('@/lib/tauri-cmd', async (orig) => ({
+	...(await orig<typeof import('@/lib/tauri-cmd')>()),
+	fsSearch: mocks.fsSearch,
+	fsKind: mocks.fsKind,
+	projectArtifactsWalk: mocks.projectArtifactsWalk,
+	pkgKernelStatus: mocks.pkgKernelStatus,
+	listAllSkillActions: mocks.listAllSkillActions,
+	notificationsList: () => Promise.resolve([]),
+	seatsList: () => Promise.resolve([]),
+	chiList: () => Promise.resolve([]),
+	listen: () => Promise.resolve(() => {}),
+}));
+vi.mock('@/lib/transport', async (orig) => ({
+	...(await orig<typeof import('@/lib/transport')>()),
+	listen: () => Promise.resolve(() => {}),
+	fetchStatuslineSnapshots: () => Promise.resolve({}),
+}));
+vi.mock('@/viewer/lib/recents', async (orig) => ({
+	...(await orig<typeof import('@/viewer/lib/recents')>()),
+	listViewerRecents: mocks.recents,
+}));
+vi.mock('@/terminal/single-terminal', () => ({
+	createClaudeTerminalSession: mocks.startTerminal,
+	createTerminalSession: vi.fn(),
+}));
+vi.mock('@/shell/panes/pane-views', () => ({ viewLabel: () => 'terminal' }));
+
+import { findLeaf, getLeafIdsInOrder } from '@/lib/panes/pane-reducer';
+import { usePaneStore } from '@/lib/panes/pane-store';
+import { useFilesStore } from '@/lib/shell/files-store';
+import { useShellStore } from '@/lib/shell/shell-store';
+import type { Project } from '@/lib/tauri-cmd';
+import { placeLate, SearchView } from './search-view';
+
+const close = vi.fn();
+const never = () => new Promise<never>(() => {});
+const found = (...matches: string[]) => ({ matches, truncated: false });
+const kernel = (views: unknown[] = [], installed: unknown[] = []) => ({
+	installed,
+	registries: { views: { entries: views } },
+});
+
+beforeEach(() => {
+	vi.stubGlobal(
+		'ResizeObserver',
+		class {
+			observe() {}
+			unobserve() {}
+			disconnect() {}
+		}
+	);
+	Element.prototype.scrollIntoView = vi.fn();
+	mocks.fsSearch.mockResolvedValue(found());
+	mocks.fsKind.mockResolvedValue('file');
+	mocks.projectArtifactsWalk.mockResolvedValue([
+		{ path: '/a/q3.html', name: 'q3-splits-review', kind: 'report', modified_at: 1 },
+	]);
+	mocks.pkgKernelStatus.mockResolvedValue(kernel());
+	mocks.listAllSkillActions.mockResolvedValue([]);
+	mocks.recents.mockResolvedValue([]);
+	mocks.startTerminal.mockReturnValue('t-new');
+	useShellStore.setState({
+		projects: [{ id: 'a', display_name: 'Label Ops', root_path: '/a' }] as Project[],
+		activeProjectId: 'a',
+		activeProject: { id: 'a', root_path: '/a', extra_roots: [] } as never,
+		defaultEngineId: null,
+	});
+	useFilesStore.setState({ showHidden: false, showIgnored: false });
+	usePaneStore.getState().hydrate({
+		root: { type: 'leaf', id: 'p1', tabs: [{ kind: 'route', path: '/' }], activeTabIdx: 0 },
+		focusedId: 'p1',
+		closedHistory: [],
+	} as never);
+});
+afterEach(() => {
+	cleanup();
+	vi.clearAllMocks();
+	vi.unstubAllGlobals();
+});
+
+function mount() {
+	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	render(
+		<QueryClientProvider client={client}>
+			<SearchView close={close} showShortcuts={vi.fn()} startPin={vi.fn()} attachChrome={vi.fn()} />
+		</QueryClientProvider>
+	);
+	const input = screen.getByRole('combobox');
+	return { input, type: (value: string) => fireEvent.change(input, { target: { value } }) };
+}
+/** They are read as search opens, before anyone has typed. */
+const artifactsRead = () =>
+	act(async () => {
+		await vi.waitFor(() => expect(mocks.projectArtifactsWalk).toHaveBeenCalled());
+	});
+const order = () =>
+	[...document.querySelectorAll<HTMLElement>('[data-search-group]')].map(
+		(g) => g.dataset.searchGroup
+	);
+const selected = () => document.querySelector('[role="option"][aria-selected="true"]');
+/** What each pane shows. */
+const tabs = () => {
+	const { root } = usePaneStore.getState();
+	return getLeafIdsInOrder(root).map((id) => {
+		const leaf = findLeaf(root, id)!;
+		return leaf.tabs[leaf.activeTabIdx];
+	});
+};
+
+describe('files', () => {
+	it('the other groups are there and usable while the file search hangs', async () => {
+		mocks.fsSearch.mockImplementation(never);
+		const { type } = mount();
+		await artifactsRead();
+		type('split');
+		expect(await screen.findByRole('option', { name: /q3-splits-review/ })).toBeTruthy();
+		await waitFor(() => expect(mocks.fsSearch).toHaveBeenCalled());
+		expect(screen.getByText('Searching files…')).toBeTruthy();
+		await userEvent.keyboard('{Enter}');
+		await waitFor(() => expect(tabs()).toEqual([{ kind: 'artifact', path: '/a/q3.html' }]));
+	});
+
+	it('a failed search says so, keeps the rest, and can be tried again', async () => {
+		mocks.fsSearch.mockRejectedValueOnce(new Error('not allowed'));
+		const { type } = mount();
+		type('split');
+		expect((await screen.findByRole('alert')).textContent).toContain("Couldn't search files");
+		expect(screen.getByRole('option', { name: /q3-splits-review/ })).toBeTruthy();
+		mocks.fsSearch.mockResolvedValue(found('/a/src/split.ts'));
+		await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+		expect(await screen.findByRole('option', { name: 'split.ts, src' })).toBeTruthy();
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('waits for typing to stop, and never shows an answer to older text', async () => {
+		let answer!: (r: unknown) => void;
+		mocks.fsSearch.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+		const { type } = mount();
+		type('sp');
+		type('spl');
+		await waitFor(() => expect(mocks.fsSearch).toHaveBeenCalledTimes(1));
+		expect(mocks.fsSearch.mock.calls[0]![1]).toBe('spl');
+		mocks.fsSearch.mockResolvedValue(found('/a/new.ts'));
+		type('new');
+		await act(async () => answer(found('/a/spl-old.ts')));
+		expect(await screen.findByRole('option', { name: 'new.ts' })).toBeTruthy();
+		expect(screen.queryByRole('option', { name: /spl-old/ })).toBeNull();
+	});
+
+	it("follows the sidebar's hidden and ignored switches", async () => {
+		useFilesStore.setState({ showHidden: true, showIgnored: true });
+		mount().type('env');
+		await waitFor(() => expect(mocks.fsSearch).toHaveBeenCalledWith('/a', 'env', true, true));
+	});
+
+	it('arriving files keep the highlight and go in below it', async () => {
+		let answer!: (r: unknown) => void;
+		mocks.fsSearch.mockImplementation(() => new Promise((r) => (answer = r)));
+		const { type } = mount();
+		await artifactsRead();
+		type('split');
+		await waitFor(() => expect(mocks.fsSearch).toHaveBeenCalled());
+		expect(order()[0]).toBe('artifacts');
+		const before = selected();
+		expect(before?.textContent).toContain('q3-splits-review');
+		await act(async () => answer(found('/a/split.ts')));
+		await screen.findByRole('option', { name: 'split.ts' });
+		expect(order().slice(0, 2)).toEqual(['artifacts', 'files']);
+		expect(selected()).toBe(before);
+	});
+
+	it('says how many it left out', async () => {
+		const many = Array.from({ length: 500 }, (_, i) => `/a/split-${i}.ts`);
+		mocks.fsSearch.mockResolvedValue({ matches: many, truncated: true });
+		mount().type('split');
+		expect(await screen.findByText('8 of more than 500')).toBeTruthy();
+	});
+
+	it('a folder is shown in Files, not opened as a file', async () => {
+		mocks.fsSearch.mockResolvedValue(found('/a/splits'));
+		mocks.fsKind.mockResolvedValue('dir');
+		const { type } = mount();
+		type('/splits');
+		await screen.findByRole('option', { name: 'splits' });
+		await userEvent.keyboard('{Enter}');
+		await waitFor(() => expect(usePaneStore.getState().revealRequest?.path).toBe('/a/splits'));
+		expect(tabs()).toEqual([{ kind: 'route', path: '/' }]);
+	});
+
+	it('a project with no folder says why there are none', async () => {
+		useShellStore.setState({
+			projects: [{ id: 'a', display_name: 'Loose', root_path: null }] as Project[],
+		});
+		mount().type('/x');
+		expect(await screen.findByText(/This project has no folder/)).toBeTruthy();
+		expect(mocks.fsSearch).not.toHaveBeenCalled();
+	});
+});
+
+describe('placeLate()', () => {
+	it('uses the usual order when nothing above the highlight moves', () => {
+		expect(
+			placeLate(['sessions', 'actions'], ['sessions', 'files', 'actions'], 'sessions')
+		).toEqual(['sessions', 'files', 'actions']);
+	});
+	it('goes below the highlighted group otherwise', () => {
+		expect(
+			placeLate(['artifacts', 'actions'], ['files', 'artifacts', 'actions'], 'actions')
+		).toEqual(['artifacts', 'actions', 'files']);
+	});
+});
+
+describe('keys', () => {
+	it('Ctrl+Enter opens beside, leaving this pane alone', async () => {
+		const { input, type } = mount();
+		type('q3');
+		await screen.findByRole('option', { name: /q3-splits-review/ });
+		fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+		await waitFor(() =>
+			expect(tabs()).toEqual([
+				{ kind: 'route', path: '/' },
+				{ kind: 'artifact', path: '/a/q3.html' },
+			])
+		);
+	});
+
+	it('Shift+Enter starts a session with the text; Enter with nothing found does not', async () => {
+		const { input, type } = mount();
+		type('fix the totals');
+		await screen.findByText(/Nothing matches/);
+		fireEvent.keyDown(input, { key: 'Enter' });
+		expect(close).not.toHaveBeenCalled();
+		fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+		await waitFor(() =>
+			expect(mocks.startTerminal).toHaveBeenCalledWith(
+				{ engine: 'claude', prompt: 'fix the totals' },
+				'claude'
+			)
+		);
+		expect(tabs()).toEqual([{ kind: 'terminal', sessionId: 't-new' }]);
+	});
+
+	it('Enter on a button presses the button, not the highlighted row', async () => {
+		const { type } = mount();
+		type('q3');
+		await screen.findByRole('option', { name: /q3-splits-review/ });
+		screen.getByRole('button', { name: 'Actions only' }).focus();
+		await userEvent.keyboard('{Enter}');
+		expect((screen.getByRole('combobox') as HTMLInputElement).value).toBe('>q3');
+		expect(close).not.toHaveBeenCalled();
+	});
+
+	it('>, @ and / keep the list to one group', async () => {
+		mocks.fsSearch.mockResolvedValue(found('/a/split.ts'));
+		const { type } = mount();
+		type('>split');
+		await waitFor(() => expect(order()).toEqual(['actions']));
+		type('/split');
+		await waitFor(() => expect(order()).toEqual(['files']));
+		type('@split');
+		await waitFor(() => expect(order()).toEqual([]));
+	});
+});
+
+describe('what it lists', () => {
+	it('with nothing typed: recent files of this project, no actions', async () => {
+		mocks.recents.mockResolvedValue([{ path: '/a/src/one.ts' }, { path: '/b/two.ts' }]);
+		mount();
+		expect(await screen.findByRole('option', { name: 'one.ts, src' })).toBeTruthy();
+		expect(screen.queryByRole('option', { name: /two\.ts/ })).toBeNull();
+		expect(order()).toEqual(['files']);
+	});
+
+	it('pages show only when a package provides them, and the dead rows are gone', async () => {
+		const { type } = mount();
+		type('>');
+		await screen.findByRole('option', { name: 'New terminal' });
+		for (const gone of [/coming soon/i, /use Files mode/i, /inbox/i, /finance/i, /outbox/i]) {
+			expect(screen.queryByRole('option', { name: gone })).toBeNull();
+		}
+	});
+
+	it('lists a package page, and the outbox pages once that package is there', async () => {
+		mocks.pkgKernelStatus.mockResolvedValue(
+			kernel(
+				[
+					{
+						pkg_id: 'com.ikenga.mail',
+						pkg_name: 'Mail',
+						qualified_id: 'com.ikenga.mail:inbox',
+						id: 'inbox',
+						title: 'Inbox',
+						route: '/inbox',
+						pane_route: '/pkg/com.ikenga.mail/inbox',
+					},
+				],
+				[
+					{ id: 'com.ikenga.mail', enabled: true },
+					{ id: 'com.ikenga.outbound', enabled: true },
+				]
+			)
+		);
+		mount().type('>go to');
+		expect(await screen.findByRole('option', { name: 'Go to Inbox, Mail' })).toBeTruthy();
+		expect(screen.getByRole('option', { name: 'Go to Outbox approvals' })).toBeTruthy();
+	});
+
+	it('finds a setting and opens its page', async () => {
+		mount().type('density');
+		await userEvent.click(await screen.findByRole('option', { name: 'Density, Appearance' }));
+		await waitFor(() =>
+			expect(tabs()).toMatchObject([{ kind: 'route', path: '/settings/appearance' }])
+		);
+	});
+});
+
+describe('screen readers', () => {
+	it('hear the count, and the field points at the highlighted row', async () => {
+		mocks.fsSearch.mockResolvedValue(found('/a/q3.csv', '/a/q3.html'));
+		const { input, type } = mount();
+		type('q3');
+		await waitFor(() =>
+			expect(screen.getByTestId('search-count').textContent).toBe('3 results: 1 artifact, 2 files.')
+		);
+		expect(input.getAttribute('aria-activedescendant')).toBe(selected()?.id);
+		await userEvent.keyboard('{ArrowDown}');
+		expect(input.getAttribute('aria-activedescendant')).toBe(selected()?.id);
+		expect(selected()?.getAttribute('aria-label')).toBe('q3.csv');
+	});
+
+	it('hear that nothing matched', async () => {
+		mount().type('zzzz');
+		await waitFor(() => expect(screen.getByTestId('search-count').textContent).toBe('No results.'));
+	});
+});

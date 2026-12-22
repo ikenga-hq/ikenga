@@ -10,6 +10,12 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	...(await orig<typeof import('@/lib/tauri-cmd')>()),
 	listAllSkillActions: () => Promise.resolve([]),
+	listen: () => Promise.resolve(() => {}),
+}));
+vi.mock('@/lib/transport', async (orig) => ({
+	...(await orig<typeof import('@/lib/transport')>()),
+	listen: () => Promise.resolve(() => {}),
+	fetchStatuslineSnapshots: () => Promise.resolve({}),
 }));
 
 import { DEFAULT_KEYMAP } from '@/lib/keymap/defaults';
@@ -177,18 +183,20 @@ describe('<CommandPalette /> — T5 / T8', () => {
 		useIkengaStore.setState({ mode: 'dark' });
 		const user = userEvent.setup();
 		renderPalette('all');
+		const input = screen.getByRole('combobox');
+		await user.type(input, 'toggle theme');
 		const row = screen.getByRole('option', { name: /Toggle theme: Dark → System/ });
 		await user.click(row);
 		expect(useIkengaStore.getState().mode).toBe('system');
-		// Keyboard: filter to it and press Enter — keeps cycling.
-		const input = screen.getByRole('combobox');
-		await user.type(input, 'toggle theme');
+		// Keyboard: Enter on it — keeps cycling.
+		await user.click(input);
 		await user.keyboard('{Enter}');
 		expect(useIkengaStore.getState().mode).toBe('light');
 	});
 
-	it('lists a "Keyboard shortcuts" palette row carrying the registry key hint', () => {
+	it('lists a "Keyboard shortcuts" palette row carrying the registry key hint', async () => {
 		renderPalette('all');
+		await userEvent.setup().type(screen.getByRole('combobox'), '>');
 		const row = screen.getByRole('option', { name: /Keyboard shortcuts/ });
 		expect(row.textContent).toContain(labelFor('shortcuts.open'));
 	});
