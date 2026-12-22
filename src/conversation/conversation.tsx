@@ -32,6 +32,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { focusMarkerProps } from '@/lib/keymap/context-keys';
 import { installKeyDispatcher } from '@/lib/keymap/dispatcher';
+import { personOnly } from '@/lib/person-only';
 import { Composer } from './composer';
 import type { ConversationProps, SessionView } from './contract';
 import './conversation.css';
@@ -465,6 +466,7 @@ function Menu({
 						<button
 							type="button"
 							className="tl-btn bad"
+							{...personOnly}
 							onClick={() => {
 								setAsking(false);
 								onDelete();

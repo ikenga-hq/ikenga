@@ -1,10 +1,10 @@
 // One question before tabs close: edits that aren't saved, and agents and
 // commands that are still running. Cancel changes nothing.
 
-import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
-import { byAPerson } from '@/lib/by-a-person';
 import { type CloseAnswer, type CloseAsk, useCloseAsk } from '@/lib/panes/ask-close';
+import { personOnly } from '@/lib/person-only';
 import { PanelButton } from '@/shell/notifications/needs-you-row';
 import { useTerminalStore } from '@/terminal/session-store';
 import { TerminalGlyph, useTerminalName } from './unseen-terminals';
@@ -37,8 +37,7 @@ function Question({ ask, reply }: { ask: CloseAsk; reply: (a: CloseAnswer | null
 	const [left, setLeft] = useState<CloseAnswer['running']>('keep');
 
 	const answer = (a: Partial<CloseAnswer>) => reply({ unsaved: 'save', running: 'keep', ...a });
-	/** Ending and discarding can't be taken back, so only a person may. */
-	const asPerson = (fn: () => void) => (e: MouseEvent) => byAPerson(e) && fn();
+	const forGood = left === 'end' || files === 'discard';
 
 	const only = running.length === 1 && !both ? nameOf(running[0] ?? '') : null;
 	const title = both
@@ -148,18 +147,16 @@ function Question({ ask, reply }: { ask: CloseAsk; reply: (a: CloseAnswer | null
 						</PanelButton>
 						<PanelButton
 							ref={first}
-							kind={left === 'end' || files === 'discard' ? 'danger' : 'primary'}
-							onClick={(e) => {
-								if ((left === 'end' || files === 'discard') && !byAPerson(e)) return;
-								reply({ unsaved: files, running: left });
-							}}
+							kind={forGood ? 'danger' : 'primary'}
+							{...(forGood ? personOnly : {})}
+							onClick={() => reply({ unsaved: files, running: left })}
 						>
 							Close {ask.tabs} tabs
 						</PanelButton>
 					</>
 				) : running.length > 0 ? (
 					<>
-						<PanelButton kind="danger" onClick={asPerson(() => answer({ running: 'end' }))}>
+						<PanelButton kind="danger" {...personOnly} onClick={() => answer({ running: 'end' })}>
 							{running.length === 1 ? 'End it' : 'End them'}
 						</PanelButton>
 						<PanelButton kind="outline" onClick={() => reply(null)}>
@@ -171,7 +168,7 @@ function Question({ ask, reply }: { ask: CloseAsk; reply: (a: CloseAnswer | null
 					</>
 				) : (
 					<>
-						<PanelButton kind="danger" onClick={asPerson(() => answer({ unsaved: 'discard' }))}>
+						<PanelButton kind="danger" {...personOnly} onClick={() => answer({ unsaved: 'discard' })}>
 							Discard
 						</PanelButton>
 						<PanelButton kind="outline" onClick={() => reply(null)}>

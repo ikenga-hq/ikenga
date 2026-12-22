@@ -289,3 +289,25 @@ test('a narrow window shows one pane, and all of them when there is room', async
 	await expect(inView(page)).toHaveCount(1);
 	expect(await calls(page, 'pty_kill')).toEqual(kills);
 });
+
+test('a menu’s "End session" takes a person’s key or click, not the bridge’s', async ({ page }) => {
+	await boot(page);
+	await page.goto('/chi', { waitUntil: 'domcontentloaded' });
+	const seat = page.getByRole('main').getByText('@lead', { exact: true }).first();
+	await expect(seat).toBeVisible({ timeout: 60_000 });
+	const open = async () => {
+		await seat.click({ button: 'right' });
+		await expect(page.getByRole('menuitem', { name: 'End session' })).toBeVisible();
+	};
+	await open();
+	await emitHostEvent(page, 'iyke://click', { request_id: 'c1', text: 'End session' });
+	await expect.poll(async () => (await calls(page, 'iyke_action_done')).length).toBe(1);
+	expect((await calls(page, 'iyke_action_done'))[0].result).toMatchObject({
+		matched: false,
+		error: expect.stringContaining('Only a person'),
+	});
+	expect(await calls(page, 'pty_kill')).toEqual([]);
+	await page.getByRole('menuitem', { name: 'End session' }).focus();
+	await page.keyboard.press('Enter');
+	await expect.poll(async () => (await calls(page, 'pty_kill')).length).toBe(1);
+});

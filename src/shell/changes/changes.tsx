@@ -24,6 +24,7 @@ import {
 	changesUndoCommit,
 } from '@/lib/tauri-cmd';
 import { toast } from '@/lib/toast';
+import { personOnly } from '@/lib/person-only';
 import { openSessionInPane } from '@/shell/companion/seat-actions';
 import { PanelButton } from '@/shell/notifications/needs-you-row';
 import { askToFix, interrupt, whoToAsk } from './agents';
@@ -565,7 +566,7 @@ function Failure({
 							</SmallButton>
 						)}
 						{onAgain && (
-							<SmallButton quiet onClick={onAgain}>
+							<SmallButton quiet {...personOnly} onClick={onAgain}>
 								Try again
 							</SmallButton>
 						)}
@@ -632,7 +633,8 @@ function CommitBox({
 						onKeyDown={(e) => {
 							if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.shiftKey) {
 								e.preventDefault();
-								onCommit();
+								// Committing is a person's to do, never the bridge's.
+								if (e.nativeEvent.isTrusted) onCommit();
 							}
 						}}
 						className="min-h-[52px] resize-none rounded-[var(--radius-md)] border border-[var(--edge)] bg-[var(--bg-sunken)] px-2.5 py-1.5 text-[13px] text-foreground outline-none [field-sizing:content] max-h-40 focus-visible:ring-2 focus-visible:ring-ring"
@@ -646,6 +648,7 @@ function CommitBox({
 							aria-disabled={block !== null || busy || undefined}
 							aria-describedby="changes-commit-note"
 							style={block !== null || busy ? { opacity: 0.55, cursor: 'not-allowed' } : undefined}
+							{...personOnly}
 							onClick={onCommit}
 						>
 							{n > 0 ? `Commit ${filesWord(n)}` : 'Commit'}

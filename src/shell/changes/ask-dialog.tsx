@@ -3,6 +3,7 @@
 import { type ReactNode, useRef } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { PanelButton } from '@/shell/notifications/needs-you-row';
+import { personOnly } from '@/lib/person-only';
 
 export function AskDialog({
 	title,
@@ -45,6 +46,7 @@ export function AskDialog({
 						</PanelButton>
 						<button
 							type="button"
+							{...personOnly}
 							onClick={onAct}
 							className="inline-flex h-8 items-center rounded-[var(--radius-sm)] bg-[var(--danger-fill)] px-3 text-[13px] font-medium text-[var(--danger-fg)] outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)]"
 						>
