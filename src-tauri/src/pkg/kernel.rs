@@ -433,10 +433,62 @@ pub(crate) async fn purge_orphans(pool: &sqlx::SqlitePool) -> Result<u64> {
     Ok(total)
 }
 
+/// Write a package's `pkg_installed` row: insert it, or update it in place.
+///
+/// Never `INSERT OR REPLACE`: foreign keys are on (sqlx's default), so REPLACE
+/// deletes the old row first and the cascade takes the person's settings with
+/// it, at every update. Grants do start over: the registries write the ones
+/// this version declares right after.
+pub(crate) async fn write_install_row(
+    pool: &sqlx::SqlitePool,
+    s: &InstalledSummary,
+    manifest_json: &str,
+) -> Result<()> {
+    let source_json =
+        serde_json::to_string(&s.source).map_err(|e| anyhow!("serialize install source: {e}"))?;
+    let mut tx = pool.begin().await.map_err(|e| anyhow!("begin txn: {e}"))?;
+    for table in ["pkg_permissions_granted", "pkg_migrations"] {
+        sqlx::query(&format!("DELETE FROM {table} WHERE pkg_id = ?"))
+            .bind(&s.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| anyhow!("clear {table}: {e}"))?;
+    }
+    sqlx::query(
+        "INSERT INTO pkg_installed
+         (id, version, ikenga_api, manifest_json, install_path, installed_at, enabled,
+          source_json, project_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           version = excluded.version,
+           ikenga_api = excluded.ikenga_api,
+           manifest_json = excluded.manifest_json,
+           install_path = excluded.install_path,
+           installed_at = excluded.installed_at,
+           enabled = excluded.enabled,
+           signature = NULL,
+           source_json = excluded.source_json,
+           project_id = excluded.project_id",
+    )
+    .bind(&s.id)
+    .bind(&s.version)
+    .bind(&s.ikenga_api)
+    .bind(manifest_json)
+    .bind(&s.install_path)
+    .bind(s.installed_at)
+    .bind(s.enabled)
+    .bind(&source_json)
+    .bind(&s.project_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| anyhow!("write pkg_installed: {e}"))?;
+    tx.commit().await.map_err(|e| anyhow!("commit txn: {e}"))
+}
+
 /// Rewrite the manifest-derived columns (`version`, `ikenga_api`,
 /// `manifest_json`) of an existing `pkg_installed` row from `manifest`.
 ///
-/// Deliberately narrow: unlike `persist_install`'s `INSERT OR REPLACE`, it
+/// Deliberately narrow: unlike [`write_install_row`], it
 /// never touches `source_json`, `project_id`, `installed_at`, `enabled`,
 /// `signature` or `install_path`, and never creates a row. Returns the
 /// number of rows updated (0 = no row for `id`).
@@ -898,11 +950,14 @@ impl Kernel {
         // bail before touching any registry.
         let manifest_json =
             serde_json::to_string(&pkg.manifest).map_err(|e| anyhow!("serialize manifest: {e}"))?;
+        // What an update that fails goes back to.
+        let before = existing.and_then(|s| Some((self.stored_manifest(&pkg_id)?, s)));
         self.persist_install(&summary, &manifest_json)?;
 
         // Register against every registry in order. On any failure, walk
         // back over what succeeded, then drop the orphan parent row so the
-        // user can retry cleanly.
+        // user can retry cleanly. A failed update puts the earlier row back
+        // instead: dropping it would drop the person's settings too.
         let mut applied: Vec<&str> = Vec::new();
         for reg in &self.registries {
             if let Err(e) = reg.register(&pkg) {
@@ -911,9 +966,13 @@ impl Kernel {
                     reg.name()
                 );
                 self.rollback(&pkg_id, &applied);
-                if let Err(de) = self.delete_install_row(&pkg_id) {
+                let undone = match &before {
+                    Some((manifest, row)) => self.persist_install(row, manifest),
+                    None => self.delete_install_row(&pkg_id),
+                };
+                if let Err(de) = undone {
                     log::warn!(
-                        "[pkg_kernel] post-rollback delete `{pkg_id}` failed (continuing): {de:#}"
+                        "[pkg_kernel] post-rollback row of `{pkg_id}` failed (continuing): {de:#}"
                     );
                 }
                 return Err(e);
@@ -997,56 +1056,33 @@ impl Kernel {
         Ok(summary)
     }
 
+    /// Drop the row and everything kept for the package, its settings included.
     fn delete_install_row(&self, pkg_id: &str) -> Result<()> {
         let db = self.db.clone();
-        let id_owned = pkg_id.to_string();
         tauri::async_runtime::block_on(async move {
             let pool = db.ensure_pool().await.map_err(|e| anyhow!(e))?;
-            if let Err(e) = cap_snapshot::delete(&pool, &id_owned).await {
-                log::warn!("[pkg_kernel] delete cap_snapshot for `{id_owned}` failed (continuing): {e:#}");
-            }
-            sqlx::query("DELETE FROM pkg_installed WHERE id = ?")
-                .bind(&id_owned)
-                .execute(&pool)
-                .await
-                .map_err(|e| anyhow!("delete pkg_installed: {e}"))?;
-            Ok::<_, anyhow::Error>(())
+            purge_record(&pool, pkg_id).await.map(|_| ())
         })
     }
 
     fn persist_install(&self, s: &InstalledSummary, manifest_json: &str) -> Result<()> {
         let db = self.db.clone();
-        let source_json = serde_json::to_string(&s.source)
-            .map_err(|e| anyhow!("serialize install source: {e}"))?;
-        let row = (
-            s.id.clone(),
-            s.version.clone(),
-            s.ikenga_api.clone(),
-            manifest_json.to_string(),
-            s.install_path.clone(),
-            s.installed_at,
-            source_json,
-            s.project_id.clone(),
-        );
         tauri::async_runtime::block_on(async move {
             let pool = db.ensure_pool().await.map_err(|e| anyhow!(e))?;
-            sqlx::query(
-                "INSERT OR REPLACE INTO pkg_installed
-                 (id, version, ikenga_api, manifest_json, install_path, installed_at, enabled, source_json, project_id)
-                 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
-            )
-            .bind(&row.0)
-            .bind(&row.1)
-            .bind(&row.2)
-            .bind(&row.3)
-            .bind(&row.4)
-            .bind(row.5)
-            .bind(&row.6)
-            .bind(&row.7)
-            .execute(&pool)
-            .await
-            .map_err(|e| anyhow!("insert pkg_installed: {e}"))?;
-            Ok::<_, anyhow::Error>(())
+            write_install_row(&pool, s, manifest_json).await
+        })
+    }
+
+    /// The stored manifest of an installed package, as it is in its row.
+    fn stored_manifest(&self, pkg_id: &str) -> Option<String> {
+        let db = self.db.clone();
+        tauri::async_runtime::block_on(async move {
+            let pool = db.ensure_pool().await.ok()?;
+            sqlx::query_scalar("SELECT manifest_json FROM pkg_installed WHERE id = ?")
+                .bind(pkg_id)
+                .fetch_optional(&pool)
+                .await
+                .ok()?
         })
     }
 
@@ -1201,7 +1237,6 @@ pub fn is_visible_under(&self, pkg_id: &str, active_project_id: &str) -> bool {
         // pkg that no longer exists. Unlike the Tauri ACL above, this one really
         // is revoked, immediately and without a restart.
         crate::pkg::db_scope::revoke_grant(pkg_id);
-        // FK cascades drop pkg_settings / pkg_migrations / pkg_permissions_granted.
         if let Err(e) = self.delete_install_row(pkg_id) {
             log::warn!("[pkg_kernel] DB delete for `{pkg_id}` failed (continuing): {e:#}");
         }
@@ -3360,6 +3395,72 @@ mod tests {
             other => panic!("expected the folder to move, got {other:?}"),
         }
         assert!(!install.exists());
+    }
+
+    /// An update writes over the package's row. The person's settings stay, what
+    /// the earlier version was granted doesn't, and only an uninstall clears it
+    /// all. On the app's own database, where foreign keys are on.
+    #[tokio::test]
+    async fn settings_outlive_an_update_and_end_with_an_uninstall() {
+        const ID: &str = "com.test.studio";
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Arc::new(PaDb::new(tmp.path().join("ikenga.db")));
+        let pool = db.ensure_pool().await.unwrap();
+        let summary = |version: &str| InstalledSummary {
+            id: ID.into(),
+            version: version.into(),
+            ikenga_api: "1".into(),
+            install_path: "/pkgs/studio".into(),
+            enabled: true,
+            installed_at: 1,
+            compatible: true,
+            source: InstallSource::Local { path: "/pkgs/studio".into() },
+            project_id: None,
+        };
+        write_install_row(&pool, &summary("0.9.0"), "{}").await.unwrap();
+        crate::pkg::settings_values::set(&db, ID, "default_engine", &serde_json::json!("remotion"))
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO pkg_permissions_granted (pkg_id, scope_kind, scope_value, granted_at)
+             VALUES (?, 'fs.read', '/old', 0)",
+        )
+        .bind(ID)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // As an update does it: every registry lets go, then the row is written.
+        let settings = crate::pkg::registries::settings::SettingsRegistry::new(db.clone());
+        let id = ID.to_string();
+        tokio::task::spawn_blocking(move || settings.unregister(&id)).await.unwrap().unwrap();
+        write_install_row(&pool, &summary("0.9.1"), r#"{"v":2}"#).await.unwrap();
+
+        let count = |table: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(&format!(
+                    "SELECT COUNT(*) FROM {table} WHERE pkg_id = ?"
+                ))
+                .bind(ID)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let row: (String, String) =
+            sqlx::query_as("SELECT version, manifest_json FROM pkg_installed WHERE id = ?")
+                .bind(ID)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(row, ("0.9.1".into(), r#"{"v":2}"#.into()));
+        let kept = crate::pkg::settings_values::get(&db, ID.into(), None).await.unwrap();
+        assert_eq!(kept.values["default_engine"], "remotion");
+        assert_eq!(count("pkg_permissions_granted").await, 0);
+
+        purge_record(&pool, ID).await.unwrap();
+        assert_eq!(count("pkg_settings").await, 0);
     }
 
     // ── pkg_installed version drift ──
