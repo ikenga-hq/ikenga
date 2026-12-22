@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
 	sessionRename: vi.fn(),
 	sessionArchive: vi.fn(),
 	sessionDelete: vi.fn(),
+	sessionOpenTerminal: vi.fn(),
+	sessionTakeBack: vi.fn(),
 	permissionDecide: vi.fn(),
 }));
 vi.mock('@/lib/transport/index', () => ({
@@ -23,6 +25,7 @@ vi.mock('@/lib/access/client', () => ({
 }));
 
 import type { Ask } from './contract';
+import { sessionStore } from './session-store';
 import { useSession } from './use-session';
 
 class FakeSocket {
@@ -115,6 +118,39 @@ describe('useSession', () => {
 		const c = renderHook(() => useSession(a.id));
 		expect(FakeSocket.all).toHaveLength(1);
 		expect(c.result.current.turns).toHaveLength(1);
+	});
+
+	it('says which terminal has it, and what a refusal to bring it back was', async () => {
+		const { id, view } = open();
+		const terminal = { terminal_id: 't', pty_id: 'p', since: 1, by: { via: 'operator' } };
+		act(() => socket().say(hello()));
+		expect(view().terminal).toBeNull();
+		mocks.sessionOpenTerminal.mockResolvedValue(terminal);
+		await act(async () => expect(await view().actions.openTerminal()).toBe(terminal));
+		expect(mocks.sessionOpenTerminal).toHaveBeenCalledWith(id);
+		const away = { session: row({ state: 'in_terminal' }), turn_started_at: null };
+		act(() =>
+			socket().say(event(1, { type: 'terminal_opened', message: 'Continued in a terminal.' }), {
+				type: 'state',
+				controller: 'terminal',
+				terminal,
+				...away,
+			})
+		);
+		expect(view()).toMatchObject({ state: 'in_terminal', terminal });
+		expect(view().turns[0].items[0]).toMatchObject({
+			type: 'notice',
+			code: 'terminal_opened',
+			text: 'Continued in a terminal.',
+		});
+		mocks.sessionTakeBack.mockRejectedValue(
+			new Error('session_take_back: terminal_running: Claude didn’t stop.')
+		);
+		await act(() => view().actions.takeBack());
+		expect(mocks.sessionTakeBack).toHaveBeenCalledWith(id, true);
+		expect(view().refused).toEqual({ code: 'terminal_running', message: 'Claude didn’t stop.' });
+		act(() => socket().say({ type: 'state', controller: 'conversation', ...away, session: row() }));
+		expect(view().terminal).toBeNull();
 	});
 
 	it('knows an empty conversation from one that is loading', () => {
@@ -256,5 +292,128 @@ describe('useSession', () => {
 		expect(view().session?.title).toBe('New');
 		await act(() => view().actions.remove());
 		expect(view().problem).toEqual({ kind: 'gone' });
+	});
+
+	/** A log of one-turn conversations: turn n is events 3n-2 to 3n. */
+	const server = (turns: number) => {
+		const all = Array.from({ length: turns }, (_, i) => turn(i + 1, i * 3 + 1)).flat();
+		mocks.sessionEvents.mockImplementation(
+			async (_: string, { beforeSeq = 1e9, limit = 200 } = {}) => ({
+				epoch: 'e1',
+				events: all.filter((e) => e.seq < beforeSeq).slice(-limit),
+			})
+		);
+		return {
+			/** What a device gets on connecting: the last `recent` events. */
+			hello: (recent: number) => [
+				hello({ last_seq: all.length, after_seq: all.length - recent }),
+				...all.slice(-recent),
+			],
+		};
+	};
+	const ids = (turns: { id: string }[]) => turns.map((t) => t.id);
+
+	it('goes to a message that is there without fetching, asked before it connected', async () => {
+		const { view, id } = open();
+		const { hello } = server(2);
+		sessionStore(id).goTo(2, 'p1');
+		act(() => socket().say(...hello(6)));
+		await settle();
+		expect(view()).toMatchObject({ past: null, goal: { key: 'p:t1', words: 'p1' } });
+		expect(mocks.sessionEvents).not.toHaveBeenCalled();
+		const first = view().goal!.n;
+		act(() => sessionStore(id).goTo(2, 'p1'));
+		expect(view().goal!.n).toBeGreaterThan(first);
+	});
+
+	it('goes far back in one page, and follows the newest all the while', async () => {
+		const { view, id } = open();
+		const { hello } = server(2000);
+		act(() => socket().say(...hello(30)));
+		await settle();
+		await act(async () => sessionStore(id).goTo(302, 'p101'));
+		expect(mocks.sessionEvents).toHaveBeenCalledTimes(1);
+		expect(view().goal).toMatchObject({ key: 'p:t101' });
+		const past = view().past!;
+		expect(ids(past.turns)).toContain('t101');
+		expect(past.turns.length).toBeLessThan(100);
+		expect(past.hasEarlier).toBe(true);
+		// `turns` is still the end, and grows.
+		expect(view().turns).toHaveLength(10);
+		act(() => socket().say(...turn(2001, 6001)));
+		await settle();
+		expect(view().turns).toHaveLength(11);
+		expect(view().past).toBe(past);
+
+		await act(() => past.loadLater());
+		await act(() => view().past!.loadEarlier());
+		const more = ids(view().past!.turns);
+		expect(more.length).toBeGreaterThan(past.turns.length + 100);
+		expect(new Set(more).size).toBe(more.length);
+		act(() => view().past!.leave());
+		expect(view().past).toBeNull();
+		expect(view().turns).toHaveLength(11);
+	});
+
+	it('joins the newest messages once it reaches them', async () => {
+		const { view, id } = open();
+		const { hello } = server(200);
+		act(() => socket().say(...hello(30)));
+		await settle();
+		await act(async () => sessionStore(id).goTo(302, 'p'));
+		expect(view().past).not.toBeNull();
+		await act(() => view().past!.loadLater());
+		expect(view().past).toBeNull();
+		const all = ids(view().turns);
+		expect(all.at(-1)).toBe('t200');
+		// No gap where they met.
+		const from = Number(all.find((t) => t.startsWith('t'))!.slice(1));
+		expect(all.filter((t) => t.startsWith('t'))).toEqual(
+			Array.from({ length: 201 - from }, (_, i) => `t${from + i}`)
+		);
+	});
+
+	it('comes back to the newest when a message is sent', async () => {
+		const { view, id } = open();
+		const { hello } = server(2000);
+		act(() => socket().say(...hello(30)));
+		await settle();
+		await act(async () => sessionStore(id).goTo(2, 'p1'));
+		expect(view().past).not.toBeNull();
+		act(() => view().actions.send('hey', []));
+		expect(view()).toMatchObject({ past: null, sending: [{ text: 'hey' }] });
+	});
+
+	it('says when a message can’t be loaded, and stays where it was', async () => {
+		const { view, id } = open();
+		const { hello } = server(2000);
+		act(() => socket().say(...hello(30)));
+		await settle();
+		mocks.sessionEvents.mockRejectedValue(new Error('offline'));
+		await act(async () => sessionStore(id).goTo(2, 'p1'));
+		expect(view()).toMatchObject({ past: null, goal: null, refused: { code: 'not_loaded' } });
+	});
+
+	it('knows which row a streamed piece is in', async () => {
+		const { view, id } = open();
+		const piece = (seq: number, text: string) =>
+			event(seq, {
+				sessionUpdate: 'agent_message_chunk',
+				messageId: 'm',
+				content: { type: 'text', text },
+			});
+		act(() =>
+			socket().say(
+				hello({ last_seq: 4 }),
+				event(1, { type: 'turn_started', turn_id: 't' }),
+				piece(2, 'a'),
+				piece(3, 'b'),
+				piece(4, 'c')
+			)
+		);
+		await settle();
+		act(() => sessionStore(id).goTo(4, 'c'));
+		expect(view().goal?.key).toBe('t:2');
+		expect(view().turns[0].items[0].key).toBe('t:2');
 	});
 });

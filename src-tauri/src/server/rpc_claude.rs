@@ -1443,7 +1443,7 @@ mod tests {
         let root = d.projects();
         let merged = ok(r, "chi_list", json!({})).await;
         let expect = wire(
-            chi::list_merged(&d.db, None, None, Some(&root), FsReach::Follow)
+            chi::list_merged(&d.db, None, None, Some(&root), FsReach::Follow, None)
                 .await
                 .unwrap(),
         );
@@ -1459,6 +1459,39 @@ mod tests {
         assert_eq!(merged[2]["last_seen_at"], "2026-09-01T10:00:05Z");
         assert_eq!(merged[1]["engine_id"], "claude-code");
         assert_eq!(merged[1]["status"], "done");
+
+        // S2 was a conversation, deleted here: Claude's record of it stays on
+        // disk and out of the list.
+        let listed = |cache: PathBuf| {
+            let (db, root) = (d.db.clone(), root.clone());
+            async move {
+                let reach = FsReach::Follow;
+                let rows = chi::list_merged(&db, None, None, Some(&root), reach, Some(&cache));
+                rows.await.unwrap().iter().any(|r| r.run_id == S2)
+            }
+        };
+        use crate::server::shared::session_host::store;
+        let cache = tempfile::tempdir().unwrap();
+        assert!(listed(cache.path().into()).await);
+        let last = merged[1]["last_seen_at"].as_str().unwrap();
+        let last = chrono::DateTime::parse_from_rfc3339(last).unwrap();
+        let last = last.timestamp_millis();
+        let delete_at = |at| store::note_deleted(cache.path(), S2, at).unwrap();
+        // Used well after an earlier deletion: it is theirs to see again.
+        delete_at(last - 60_000);
+        assert!(listed(cache.path().into()).await);
+        // Deleted again, with Claude's last record just after.
+        delete_at(last - 1_000);
+        assert!(!listed(cache.path().into()).await);
+        // The file being touched is not a use of it.
+        let file = root.join(format!("-proj-two/{S2}.jsonl"));
+        let text = std::fs::read(&file).unwrap();
+        std::fs::write(&file, text).unwrap();
+        assert!(!listed(cache.path().into()).await);
+        // Without a time, it stays out.
+        let noted = cache.path().join("deleted-claude-sessions");
+        std::fs::write(noted, format!("{S2}\n")).unwrap();
+        assert!(!listed(cache.path().into()).await);
 
         // An engine filter other than claude-code merges nothing.
         let codex = ok(r, "chi_list", json!({ "engineId": "codex" })).await;

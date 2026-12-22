@@ -40,14 +40,22 @@ import {
 import { useState } from 'react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/components/ui/utils';
+import { ROLE_NAMES } from '@/lib/access/words';
 import { labelFor } from '@/lib/keymap/registry';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useShellStore } from '@/lib/shell/shell-store';
-import { gitStatus, isRemoteWebSession, pkgSidecarCall, type Project } from '@/lib/tauri-cmd';
+import {
+	gitStatus,
+	isRemoteWebSession,
+	pkgKernelStatus,
+	pkgSidecarCall,
+	type Project,
+} from '@/lib/tauri-cmd';
+import { isWindows } from '@/lib/platform';
 import { openCommandPalette } from './command-palette';
 import { NativeMenuCascade } from './menu/cascade';
 import { NeedsYouButton } from './notifications/needs-you';
-import { leaveShare, openShare, pickOwnProject, ROLE_LABEL } from './people/shared-with-you';
+import { leaveShare, openShare, pickOwnProject } from './people/shared-with-you';
 import {
 	useCurrentShare,
 	useOwnProjectsInShare,
@@ -55,9 +63,23 @@ import {
 } from './people/use-shared-projects';
 
 const GIT_PKG_ID = 'com.ikenga.git';
-/** Git pkg routes (its manifest's `ui.routes`): `/` is Changes. */
-export const GIT_CHANGES_ROUTE = `/pkg/${GIT_PKG_ID}/`;
-export const GIT_BRANCHES_ROUTE = `/pkg/${GIT_PKG_ID}/branches`;
+const CHANGES_ROUTE = '/changes';
+
+/** Where "2 modified" leads: the Changes tab. The desktop on Windows can't
+ *  read git itself yet, so there it is the git package's own page. */
+export function changesRoute(): string {
+	return isWindows && !isRemoteWebSession() ? `/pkg/${GIT_PKG_ID}/` : CHANGES_ROUTE;
+}
+
+/** Where a branch name leads: the git package's branches where that package is
+ *  installed, else the Changes tab, which names the branch. */
+export async function openBranches(): Promise<void> {
+	const status = await pkgKernelStatus().catch(() => null);
+	const there = status?.installed?.some((p) => p.id === GIT_PKG_ID) ?? false;
+	usePaneStore
+		.getState()
+		.navigateFocused(there ? `/pkg/${GIT_PKG_ID}/branches` : changesRoute());
+}
 
 // ─── git summary ───────────────────────────────────────────────────────────
 
@@ -121,20 +143,19 @@ export function useGitRepoSummary() {
 		enabled: !!rootPath,
 		queryFn: async () => {
 			if (!rootPath) return null;
-			if (isRemoteWebSession()) {
-				try {
-					const res = await gitStatus({ root: rootPath, projectId: activeProjectId ?? undefined });
-					if (!res) return null;
-					const branch = res.branch ?? (res.headSha ? res.headSha.slice(0, 7) : null);
-					if (!branch) return null;
-					return {
-						branch,
-						detached: res.detached,
-						modified: res.modified,
-					};
-				} catch {
-					return null;
-				}
+			const remote = isRemoteWebSession();
+			try {
+				const res = await gitStatus({
+					root: rootPath,
+					...(remote ? { projectId: activeProjectId ?? undefined } : {}),
+				});
+				const branch = res?.branch ?? (res?.headSha ? res.headSha.slice(0, 7) : null);
+				if (!res || !branch) return null;
+				return { branch, detached: res.detached, modified: res.modified };
+			} catch {
+				// The desktop can't read git itself on Windows yet: the git
+				// package's reading is used if it is installed.
+				if (remote) return null;
 			}
 			const stdin = JSON.stringify({
 				jsonrpc: '2.0',
@@ -340,7 +361,7 @@ export function ProjectChip() {
 										<Users aria-hidden className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
 										<span className="flex-1 truncate">{s.projectName}</span>
 										<span className="max-w-[9rem] truncate text-xs text-muted-foreground">
-											{s.ownerUsername ?? 'someone'} · {ROLE_LABEL[s.role]}
+											{s.ownerUsername ?? 'someone'} · {ROLE_NAMES[s.role]}
 										</span>
 									</button>
 								</li>
@@ -383,7 +404,7 @@ export function BranchChip() {
 		<button
 			type="button"
 			data-testid="title-branch-chip"
-			onClick={() => usePaneStore.getState().navigateFocused(GIT_BRANCHES_ROUTE)}
+			onClick={() => void openBranches()}
 			aria-label={`Branch: ${data.branch}${data.detached ? ' (detached)' : ''} — open branches`}
 			className={cn(CHIP, 'text-muted-foreground')}
 		>

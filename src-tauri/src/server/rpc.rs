@@ -11,6 +11,7 @@ use super::rpc_app_lock;
 use super::rpc_backup;
 use super::rpc_claude;
 use super::rpc_exec;
+use super::rpc_changes;
 use super::rpc_files;
 use super::rpc_fs_roots;
 use super::rpc_local;
@@ -246,6 +247,16 @@ pub async fn rpc_handler(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
+            // Resuming by hand a conversation that is open here: never both.
+            if let Some(sessions) = state.chi.sessions.get() {
+                if let Err(e) = sessions.let_go_for(&cmd).await {
+                    return Json(crate::access::postfilter(
+                        ctx.as_ref(),
+                        &payload.cmd,
+                        RpcResponse::error(format!("pty_spawn: {e}")),
+                    ));
+                }
+            }
             let grant = match (&settings_path, &terminal_id) {
                 (Some(path), Some(term_id)) => {
                     match state.term_hooks.wire(&state.config, term_id, path) {
@@ -659,6 +670,14 @@ pub async fn rpc_handler(
         "session_rename" => rpc_sessions::rename(&state, &payload.args).await,
         "session_archive" => rpc_sessions::archive(&state, &payload.args).await,
         "session_delete" => rpc_sessions::delete(&state, &payload.args).await,
+        "session_search" => rpc_sessions::search(&state, ctx.as_ref(), &payload.args).await,
+        "session_open_terminal" => {
+            rpc_sessions::open_terminal(&state, ctx.as_ref(), &payload.args).await
+        }
+        "session_take_back" => {
+            rpc_sessions::take_back(&state, ctx.as_ref(), &payload.args).await
+        }
+        "session_continue" => rpc_sessions::continue_here(&state, &payload.args).await,
         "session_events" => rpc_sessions::events(&state, ctx.as_ref(), &payload.args).await,
         "agent_ops_list_jobs" => rpc_local::agent_ops_list_jobs(&state).await,
         "agent_ops_tail_run" => rpc_local::agent_ops_tail_run(&state, &payload.args).await,
@@ -703,6 +722,7 @@ pub async fn rpc_handler(
         "project_inventory" => rpc_shell::project_inventory(&state, &payload.args).await,
         "project_skills_list" => rpc_shell::project_skills_list(&state, &payload.args).await,
         "project_artifacts_walk" => rpc_shell::project_artifacts_walk(&state, &payload.args).await,
+        "project_artifacts_scan" => rpc_shell::project_artifacts_scan(&state, &payload.args).await,
         "project_scaffold_claude" => rpc_shell::project_scaffold_claude(&state, &payload.args),
         "activity_sections_list" => rpc_shell::activity_sections_list(&state).await,
         "activity_sections_create" => {
@@ -910,6 +930,27 @@ pub async fn rpc_handler(
         "atelier_file_write" => rpc_files::atelier_file_write(&state, &payload.args),
         "action_git_branch" => rpc_files::action_git_branch(&state, &payload.args).await,
         "git_status" => rpc_files::git_status(&state, &payload.args).await,
+        // Changes tab (`server::rpc_changes`). The four `commit` arms are
+        // owner-class: they run the project's hooks.
+        "changes_view" => rpc_changes::view(&state, &payload.args).await,
+        "changes_file" => rpc_changes::file(&state, &payload.args).await,
+        "changes_commits_since" => rpc_changes::commits_since(&state, &payload.args).await,
+        "changes_show_commit" => rpc_changes::show_commit(&state, &payload.args).await,
+        "changes_copies" => rpc_changes::list_copies(&state, &payload.args).await,
+        "changes_stage" => rpc_changes::stage(&state, ctx.as_ref(), &payload.args).await,
+        "changes_revert" => rpc_changes::revert(&state, ctx.as_ref(), &payload.args).await,
+        "changes_restore" => rpc_changes::restore(&state, ctx.as_ref(), &payload.args).await,
+        "changes_start_tracking" => rpc_changes::start_tracking(&state, &payload.args).await,
+        "changes_commit" => rpc_changes::commit(&state, &payload.args).await,
+        "changes_commit_progress" => rpc_changes::commit_progress(&state, &payload.args).await,
+        "changes_commit_stop" => rpc_changes::commit_stop(&state, &payload.args).await,
+        "changes_last_by" => rpc_changes::last_by(&state, &payload.args).await,
+        "changes_delete_copies" => rpc_changes::delete_copies(&state, &payload.args).await,
+        "changes_copies_everywhere" => rpc_changes::copies_everywhere(&state).await,
+        "changes_delete_left_copies" => {
+            rpc_changes::delete_left_copies(&state, &payload.args).await
+        }
+        "changes_undo_commit" => rpc_changes::undo_commit(&state, &payload.args).await,
 
         // --- Pin screenshots, agent-config scaffold, pkg manifest / workspace
         //     / scaffold helpers (WP-19 slice 8) ---

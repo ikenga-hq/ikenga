@@ -6,21 +6,26 @@
 // Every part reads a list some other surface already shows, so nothing here
 // can disagree with it; see `home-data.ts`.
 
-import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AppWindow, CalendarClock, FolderOpen } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { completeTodo } from '@/lib/iyke/memory';
+import { cn } from '@/components/ui/utils';
 import { usePaneStore } from '@/lib/panes/pane-store';
+import { splitPath } from '@/lib/paths/spelling';
 import { useNeedsYou } from '@/lib/queries/needs-you';
 import { formatRelativeTime } from '@/lib/relative-time';
 import { isSidebarHidden, useShellStore } from '@/lib/shell/shell-store';
-import { toast } from '@/lib/toast';
+import { isRemoteWebSession } from '@/lib/tauri-cmd';
 import { useNow } from '@/lib/use-now';
+import { plural } from '@/lib/work-lists/words';
+import { rowState } from '@/shell/automations/groups';
 import { openBoard } from '@/shell/chi-board/board-store';
 import { openSessionInPane } from '@/shell/companion/seat-actions';
 import { useSessionFigures } from '@/shell/companion/seat-sessions';
 import { openConversation } from '@/shell/conversations/open';
 import { PanelButton, StateMark } from '@/shell/notifications/needs-you-row';
+import { useTodoChanges } from '@/shell/todos/use-todo-change';
+import { todoLine, useWho } from '@/shell/todos/who';
+import { inDesktopApp } from '@/shell/work-lists/not-here';
 import {
 	type OpenSession,
 	type Part,
@@ -34,12 +39,11 @@ import { useHomeView } from './home-view';
 import { InstructionBox } from './instruction-box';
 import { NeedsList } from './needs-list';
 import { resumePast } from './resume';
-import { Failed, Row, RowIcon, Section } from './section';
+import { CARD, Failed, Row, RowIcon, Section } from './section';
 import { doingText, headingFor, pastText, sublineFor } from './words';
 
 const MOST = 4;
 const go = (path: string) => usePaneStore.getState().navigateFocused(path);
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 function SessionRow({ session, now }: { session: OpenSession; now: number }) {
 	const { amt } = useSessionFigures(session.terminalId);
@@ -100,22 +104,25 @@ function PastRow({ past, now }: { past: PastSession; now: number }) {
 	);
 }
 
-const TODO_WORD: Record<string, string> = { in_progress: 'in progress', blocked: 'blocked' };
-
 function NextSection({ part }: { part: ReturnType<typeof useNextTodos> }) {
-	const qc = useQueryClient();
-	const finish = useMutation({
-		mutationFn: (id: string) => completeTodo(id),
-		onError: (e) =>
-			toast({
-				label: `Couldn't finish that to-do: ${e instanceof Error ? e.message : String(e)}`,
-				variant: 'error',
-			}),
-		onSettled: () => {
-			void qc.invalidateQueries({ queryKey: part.queryKey });
-			void qc.invalidateQueries({ queryKey: ['explorer-todos'] });
-		},
-	});
+	const who = useWho();
+	const changes = useTodoChanges();
+	if (isRemoteWebSession()) {
+		return (
+			<section
+				aria-labelledby="home-next"
+				data-home-section="next"
+				className="flex flex-col gap-2.5"
+			>
+				<h2 id="home-next" className="text-sm font-semibold text-foreground">
+					Next
+				</h2>
+				<p className={cn(CARD, 'px-4 py-3 text-[13px] text-muted-foreground')}>
+					{inDesktopApp('To-dos')}
+				</p>
+			</section>
+		);
+	}
 	return (
 		<Section
 			id="next"
@@ -125,28 +132,40 @@ function NextSection({ part }: { part: ReturnType<typeof useNextTodos> }) {
 			onAll={() => go('/todos')}
 			failed="Couldn't load this project's to-dos"
 		>
-			{part.rows.slice(0, MOST).map((t) => (
-				<Row
-					key={t.id}
-					mark={<StateMark kind="done" />}
-					title={t.title}
-					detail={[TODO_WORD[t.status], t.assignee && `for ${t.assignee}`]
-						.filter(Boolean)
-						.join(' · ')}
-					openHint="Open to-dos"
-					onOpen={() => go('/todos')}
-					action={
-						<PanelButton
-							kind="quiet"
-							aria-label={`Done: ${t.title}`}
-							disabled={finish.isPending && finish.variables === t.id}
-							onClick={() => finish.mutate(t.id)}
-						>
-							Done
-						</PanelButton>
-					}
-				/>
-			))}
+			{part.rows.slice(0, MOST).map((v) => {
+				const { id, title } = v.todo;
+				const problem = changes.problemOf(id);
+				const group =
+					v.group === 'open' ? '' : v.group === 'blocked' ? 'Blocked. ' : 'In progress. ';
+				return (
+					<Row
+						key={id}
+						mark={<StateMark kind={v.group === 'blocked' ? 'parked' : 'done'} />}
+						title={title}
+						detail={
+							problem ? (
+								<span role="alert" className="text-[var(--danger-text)]">
+									{problem.text}
+								</span>
+							) : (
+								group + todoLine(v, who.of(v.todo))
+							)
+						}
+						openHint={title}
+						onOpen={() => go(`/todos?todo=${encodeURIComponent(id)}`)}
+						action={
+							<PanelButton
+								kind="quiet"
+								aria-label={`${problem ? 'Try again' : 'Done'}: ${title}`}
+								disabled={changes.busy(id)}
+								onClick={problem?.again ?? (() => void changes.change(v.todo, { status: 'done' }))}
+							>
+								{problem ? 'Try again' : 'Done'}
+							</PanelButton>
+						}
+					/>
+				);
+			})}
 		</Section>
 	);
 }
@@ -211,6 +230,7 @@ export function Today() {
 		quiet &&
 		sessions.seats.state === 'ready' &&
 		sessions.past.length === 0 &&
+		!cameOut.note &&
 		[cameOut, todos, scheduled].every((p) => p.state === 'ready' && p.rows.length === 0);
 
 	// Runs that can't be read must not read as "nothing running".
@@ -312,8 +332,8 @@ export function Today() {
 							<Row
 								key={a.path}
 								mark={<RowIcon icon={AppWindow} gold />}
-								title={a.name || a.path.split('/').pop()}
-								detail={a.kind ?? a.path.split('/').pop()}
+								title={a.name || splitPath(a.path).name}
+								detail={a.kind ?? splitPath(a.path).name}
 								aside={formatRelativeTime(a.modified_at, now)}
 								openHint={a.path}
 								onOpen={() => {
@@ -338,7 +358,7 @@ export function Today() {
 								mark={<RowIcon icon={CalendarClock} />}
 								title={r.name}
 								detail={r.cronWords}
-								aside={r.paused ? 'paused' : r.lastStatus}
+								aside={rowState(r)}
 								openHint="Open Automations"
 								onOpen={() => go('/automations')}
 							/>

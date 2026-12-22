@@ -42,7 +42,16 @@ export type TerminalOwner =
 export interface TerminalTab {
 	id: string;
 	title: string;
-	spec: { cwd: string; cmd: string[]; env?: Record<string, string>; wrap?: AgentWrapOpts };
+	spec: {
+		cwd: string;
+		cmd: string[];
+		env?: Record<string, string>;
+		wrap?: AgentWrapOpts;
+		/** Set on a terminal that a conversation moved to: its id. The host
+		 *  opened it and decides when there may be another, so this tab only
+		 *  ever attaches (docs/chat/spec.md §8). */
+		conversationId?: string;
+	};
 	/** Claude session id captured from the `SessionStart` hook. Used to resume
 	 *  the conversation after an app restart. */
 	claudeSessionId?: string | null;
@@ -98,6 +107,8 @@ interface TerminalState {
 	resumeSaving: () => Promise<void>;
 
 	add: (spec: TerminalTab['spec'], title?: string, id?: string) => string;
+	/** Show a terminal the host opened, `ptyId`, as tab `id`. */
+	showHosted: (id: string, ptyId: string, spec: TerminalTab['spec'], title: string) => void;
 	setActive: (id: string) => void;
 	remove: (id: string) => void;
 	rename: (id: string, title: string) => void;
@@ -451,6 +462,8 @@ export function openTabPty(tab: TerminalTab, opts: { forceEphemeral?: boolean } 
 		tab.id,
 		async () => {
 			if (attachId) return Pty.attach(attachId, tab.title);
+			// Starting it again from here could make two of one conversation.
+			if (tab.spec.conversationId) throw new Error('That terminal has closed.');
 			// Prime the per-terminal `--settings` path so claude terminals wire
 			// their hooks to the live bridge. Failure is non-fatal: the session
 			// falls back to running without live telemetry.
@@ -544,6 +557,16 @@ function toRestoredTab(
 			status: 'running',
 			wasRunning: true,
 			exitCode: null,
+			owner: { kind: 'sidepane' },
+		};
+	}
+
+	if (p.spec.conversationId) {
+		return {
+			...p,
+			ptyId: null,
+			status: 'exited',
+			wasRunning: false,
 			owner: { kind: 'sidepane' },
 		};
 	}
@@ -696,6 +719,28 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 			set((s) => ({ tabs: [...s.tabs, tab], activeId: tabId }));
 			persistDebounced();
 			return tabId;
+		},
+
+		showHosted: (id, ptyId, spec, title) => {
+			const had = get().tabs.find((t) => t.id === id);
+			// Already attached, or ended since: that tab knows better.
+			if (had && (had.ptyId === ptyId || had.status === 'exited')) {
+				set({ activeId: id });
+				return;
+			}
+			const tab: TerminalTab = {
+				id,
+				title,
+				spec,
+				ptyId,
+				mode: 'ephemeral',
+				status: 'running',
+				exitCode: null,
+				createdAt: Date.now(),
+				owner: { kind: 'sidepane' },
+			};
+			set((s) => ({ tabs: [...s.tabs.filter((t) => t.id !== id), tab], activeId: id }));
+			persistDebounced();
 		},
 
 		setActive: (id) => {

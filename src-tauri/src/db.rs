@@ -700,6 +700,18 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0075_chi_cache_live_sessions",
         include_str!("../migrations/0075_chi_cache_live_sessions.sql"),
     ),
+    // who added and changed a to-do or scratchpad, and what the person wrote
+    (
+        76,
+        "0076_work_list_writers",
+        include_str!("../migrations/0076_work_list_writers.sql"),
+    ),
+    // who changed which lines, from hook reports (Changes tab)
+    (
+        77,
+        "0077_change_authors",
+        include_str!("../migrations/0077_change_authors.sql"),
+    ),
 ];
 
 /// Embedded migration set, kept in lockstep with `migrations/*.sql`. Tracked
@@ -726,6 +738,17 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
 /// app are not meant to share one `ikenga.db`. `server::run_server` warns at
 /// startup when its `--data-dir` already holds a desktop profile.
 async fn ensure_schema(pool: &sqlx::SqlitePool) -> Result<(), String> {
+    apply_migrations(pool, MIGRATIONS).await?;
+
+    // Post-migration bootstrap: ensure the Default project exists and
+    // backfill project_id on tables added by 0015. Idempotent.
+    bootstrap_default_project(pool).await
+}
+
+async fn apply_migrations(
+    pool: &sqlx::SqlitePool,
+    migrations: &[(i64, &str, &str)],
+) -> Result<(), String> {
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS _pa_migrations (
             id INTEGER PRIMARY KEY,
@@ -741,8 +764,6 @@ async fn ensure_schema(pool: &sqlx::SqlitePool) -> Result<(), String> {
         .await
         .map_err(|e| format!("read applied migrations: {e}"))?;
     let applied: std::collections::HashSet<i64> = applied.into_iter().collect();
-
-    let migrations: &[(i64, &str, &str)] = MIGRATIONS;
 
     for (id, name, sql) in migrations {
         if applied.contains(id) {
@@ -773,11 +794,6 @@ async fn ensure_schema(pool: &sqlx::SqlitePool) -> Result<(), String> {
             .map_err(|e| format!("record migration {name}: {e}"))?;
         tracing::info!("applied migration {name}");
     }
-
-    // Post-migration bootstrap: ensure the Default project exists and
-    // backfill project_id on tables added by 0015. Idempotent.
-    bootstrap_default_project(pool).await?;
-
     Ok(())
 }
 
@@ -825,6 +841,42 @@ async fn bootstrap_default_project(pool: &sqlx::SqlitePool) -> Result<(), String
     }
 
     Ok(())
+}
+
+/// A database with only the migrations `had` keeps, filled by `fill`, then
+/// updated to now.
+/// For testing what a migration does to rows that were already there.
+#[cfg(test)]
+pub(crate) async fn pool_updated_from<F>(
+    had: impl Fn(i64) -> bool,
+    fill: impl FnOnce(sqlx::SqlitePool) -> F,
+) -> (tempfile::TempDir, sqlx::SqlitePool)
+where
+    F: std::future::Future<Output = ()>,
+{
+    let dir = tempfile::tempdir().unwrap();
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(dir.path().join("old.db"))
+        .create_if_missing(true);
+    // One connection, as the app's writer has.
+    let old = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .unwrap();
+    let before: Vec<_> = MIGRATIONS
+        .iter()
+        .filter(|(id, ..)| had(*id))
+        .copied()
+        .collect();
+    apply_migrations(&old, &before).await.unwrap();
+    fill(old.clone()).await;
+    old.close().await;
+    let updated = PaDb::new(dir.path().join("old.db"))
+        .ensure_pool()
+        .await
+        .unwrap();
+    (dir, updated)
 }
 
 fn split_statements(sql: &str) -> Vec<String> {
@@ -1188,6 +1240,49 @@ mod tests {
             count2, MIGRATION_COUNT,
             "migration count must be stable across calls"
         );
+    }
+
+    /// 0077 on a database that stopped at 0076, and both on a fresh one. Two
+    /// branches once carried the same number: the second would never have run.
+    #[tokio::test]
+    async fn migration_0077_applies_after_0076_and_on_a_fresh_db() {
+        async fn has_both(pool: &sqlx::SqlitePool) {
+            let ids: Vec<i64> =
+                sqlx::query_scalar("SELECT id FROM _pa_migrations WHERE id IN (76, 77) ORDER BY id")
+                    .fetch_all(pool)
+                    .await
+                    .unwrap();
+            assert_eq!(ids, [76, 77]);
+            sqlx::query("SELECT path, who, lines, removed, last, updated_at FROM change_authors")
+                .fetch_all(pool)
+                .await
+                .expect("0077 made its table");
+            sqlx::query("SELECT updated_by FROM iyke_scratchpads")
+                .fetch_all(pool)
+                .await
+                .expect("0076 added its column");
+        }
+        let (_d, updated) = pool_updated_from(
+            |id| id <= 76,
+            |old| async move {
+                let there: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name = 'change_authors'",
+                )
+                .fetch_one(&old)
+                .await
+                .unwrap();
+                assert_eq!(there, 0);
+            },
+        )
+        .await;
+        has_both(&updated).await;
+        let (db, _tmp) = fresh_db().await;
+        has_both(&db.ensure_pool().await.unwrap()).await;
+
+        let mut ids: Vec<i64> = MIGRATIONS.iter().map(|m| m.0).collect();
+        ids.dedup();
+        assert_eq!(ids.len(), MIGRATIONS.len(), "a number is used twice");
+        assert!(ids.windows(2).all(|w| w[0] < w[1]), "out of order: {ids:?}");
     }
 
     /// WP-02 (G-SCHEMA): a representative sample of the new domain tables exist

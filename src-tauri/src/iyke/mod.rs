@@ -14,6 +14,7 @@
 pub mod actions_routes;
 pub mod auth;
 pub mod browser_handlers;
+pub mod changes;
 pub mod browser_rpc;
 pub mod browser_sessions;
 pub mod claude;
@@ -45,6 +46,7 @@ pub mod statusline;
 pub mod tasks;
 pub mod terminal;
 pub mod trust;
+pub mod work_lists;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

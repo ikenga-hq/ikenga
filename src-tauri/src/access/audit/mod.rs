@@ -158,6 +158,12 @@ const KINDS: &[(&str, Category, bool)] = &[
     ("link.opened", Category::Access, false),
     ("link.downloaded", Category::Access, false),
     ("link.locked", Category::Access, false),
+    // Changes tab: a share member ticked, unticked, reverted or put back files
+    // of the Owner's project (file names only).
+    ("changes.staged", Category::Access, false),
+    ("changes.unstaged", Category::Access, false),
+    ("changes.reverted", Category::Access, false),
+    ("changes.put_back", Category::Access, false),
 ];
 
 /// `kind` as the list's `'static` spelling, or `None` outside §6.5.

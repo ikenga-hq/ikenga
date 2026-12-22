@@ -6,6 +6,7 @@ import path from 'node:path';
 import { expect, type Page, type TestInfo, test } from '@playwright/test';
 import { fieldAnchor, SETTINGS_SECTIONS, settingsRoute } from '../src/shell/settings/nav';
 import {
+	artifactScan,
 	installTauriMock,
 	invokedCommands,
 	MOCK_KERNEL_STATUS,
@@ -149,7 +150,7 @@ const HOST: MockResponses = {
 	claude_permission_rule_edit: rules(['Bash(bun test:*)', 'Bash(bun run lint:*)']),
 	actions_read_files: KEY_FILES,
 	os_shortcuts_apply: [],
-	project_artifacts_walk: [],
+	project_artifacts_scan: artifactScan([]),
 	data_health_db_size: {
 		db_path: '/home/e2e/.local/share/app.ikenga/pa.db',
 		db_bytes: 18_400_000,

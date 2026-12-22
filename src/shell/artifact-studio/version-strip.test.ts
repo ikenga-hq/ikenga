@@ -1,6 +1,18 @@
-import { describe, expect, it } from 'vitest';
-import { computeVersions, nextVariantName, versionStem } from './version-strip';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const disk = vi.hoisted(() => ({ files: {} as Record<string, number[]>, fail: false }));
+vi.mock('@/lib/tauri-cmd', async (orig) => ({
+	...(await orig<typeof import('@/lib/tauri-cmd')>()),
+	fsRead: async (path: string) => ({ bytes: disk.files[path] }),
+	fsWriteNew: async (path: string, bytes: Uint8Array) => {
+		if (disk.fail) throw new Error('write failed: no space left');
+		if (disk.files[path]) throw new Error(`already exists: ${path}`);
+		disk.files[path] = Array.from(bytes);
+	},
+}));
+
 import type { FileEntry } from '@/lib/tauri-cmd';
+import { computeVersions, copyAsNewVersion, nextVariantName, versionStem } from './version-strip';
 
 function fe(path: string, opts: Partial<FileEntry> = {}): FileEntry {
 	const name = path.split('/').pop() ?? path;
@@ -38,6 +50,12 @@ describe('computeVersions', () => {
 			'cfo-daily-v3.html',
 			'cfo-daily-v2.html',
 		]);
+	});
+
+	it('on Windows finds the plain file, also when the open one is spelled another way', () => {
+		const at = (name: string) => ({ ...fe(name), path: `C:\\w\\${name}` });
+		const out = computeVersions('C:/w\\a-v2.html', [at('a-v2.html'), at('a.html')], []);
+		expect(out.map((v) => v.path)).toEqual(['C:\\w\\a.html', 'C:\\w\\a-v2.html']);
 	});
 
 	it('picks up variants inside `<basename>/` subdir', () => {
@@ -202,5 +220,37 @@ describe('nextVariantName', () => {
 
 	it('handles files with no extension', () => {
 		expect(nextVariantName('cfo-daily', ['cfo-daily'])).toBe('cfo-daily-v2');
+	});
+});
+
+describe('copyAsNewVersion', () => {
+	beforeEach(() => {
+		disk.fail = false;
+		disk.files = { '/w/a.html': [1, 2] };
+	});
+
+	it('passes over a name taken since the list was read, and replaces nothing', async () => {
+		disk.files['/w/a-v2.html'] = [9];
+		expect(await copyAsNewVersion('/w/a.html', 'a.html', ['a.html'])).toBe('/w/a-v3.html');
+		expect(disk.files).toEqual({
+			'/w/a.html': [1, 2],
+			'/w/a-v2.html': [9],
+			'/w/a-v3.html': [1, 2],
+		});
+	});
+
+	it('on Windows the copy lands in the same folder', async () => {
+		disk.files['C:/w\\a.html'] = [3];
+		expect(await copyAsNewVersion('C:/w\\a.html', 'a.html', ['a.html'])).toBe('C:/w\\a-v2.html');
+	});
+
+	it('two at once get two files', async () => {
+		const copy = () => copyAsNewVersion('/w/a.html', 'a.html', ['a.html']);
+		expect(new Set(await Promise.all([copy(), copy()])).size).toBe(2);
+	});
+
+	it('a failed write is passed on, not tried under other names', async () => {
+		disk.fail = true;
+		await expect(copyAsNewVersion('/w/a.html', 'a.html', [])).rejects.toThrow('no space left');
 	});
 });

@@ -21,8 +21,8 @@ import {
 } from './sections/sessions';
 import { NgwaProjectSection, useNgwaProjectRowCount } from './sections/ngwa-project';
 import { AutomationsSection } from './sections/automations';
-import { TodosSection } from './sections/todos';
-import { ScratchpadsSection } from './sections/scratchpads';
+import { TodosSection, useTodosCount } from './sections/todos';
+import { ScratchpadsSection, useScratchpadsCount } from './sections/scratchpads';
 import { ViewsSection } from './sections/views';
 
 import { useGitStatus } from '@/lib/shell/use-git-status';
@@ -102,10 +102,11 @@ export const builtInSections: ExplorerSectionDefinition[] = [
 	},
 	{
 		id: 'todos',
-		title: 'Todos',
+		title: 'To-dos',
 		icon: CheckSquare,
 		defaultOrder: 5,
 		render: (ctx) => React.createElement(TodosSection, ctx),
+		useCount: (ctx) => useTodosCount(ctx.projectId),
 	},
 	{
 		id: 'scratchpads',
@@ -113,6 +114,7 @@ export const builtInSections: ExplorerSectionDefinition[] = [
 		icon: FileEdit,
 		defaultOrder: 6,
 		render: (ctx) => React.createElement(ScratchpadsSection, ctx),
+		useCount: (ctx) => useScratchpadsCount(ctx.projectId),
 	},
 	{
 		id: 'views',

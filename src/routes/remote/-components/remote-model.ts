@@ -1,8 +1,8 @@
 // Pure helpers for the remote client (G-ACCESS §3.12, §5.7; D-05
 // `remote-client`). WP-74b.
 
-import { TIER_LABELS } from '@/lib/access/caps.gen';
 import type { AccessStatus } from '@/lib/access/client';
+import { TIER_WORDS } from '@/lib/access/words';
 import { isRunLive } from '@/lib/conversation/model';
 import type { ConversationSource } from '@/lib/conversation/use-conversation';
 import type {
@@ -25,7 +25,7 @@ export type AnnotatedRow = NotificationRow & {
  */
 export function inboxReadOnlyReason(row: AnnotatedRow, status: AccessStatus): string | null {
 	if (row.resolvedAt) return 'Already answered';
-	const tier = TIER_LABELS[status.credential.tier].label;
+	const tier = TIER_WORDS[status.credential.tier].label;
 	if (row.can_decide === true) return null;
 	switch (row.waiting_on) {
 		case 'owner':
@@ -33,11 +33,11 @@ export function inboxReadOnlyReason(row: AnnotatedRow, status: AccessStatus): st
 		case 'device':
 			return 'Answer on the device chosen for asks (this device only)';
 		case 'approve':
-			return `This device can't approve — it is ${tier}`;
+			return `This device can’t answer requests: it is set to ${tier}`;
 		default:
 			break;
 	}
-	if (!status.caps.includes('approve')) return `This device can't approve — it is ${tier}`;
+	if (!status.caps.includes('approve')) return `This device can’t answer requests: it is set to ${tier}`;
 	return 'Answer this on the computer for now';
 }
 
@@ -184,6 +184,27 @@ export function runStatusLabel(status: string): string {
 	return status === 'awaiting_auth' ? 'needs permission' : status.replace(/_/g, ' ');
 }
 
+/** A Chi run, or a Claude session that was in a terminal, as a row. */
+export function runRow(r: ChiCacheRow): SessionRow {
+	// `chi_list` also lists Claude sessions that were never a run; their
+	// "run id" is the session id. `chi_status` and `chi_resume` don't know
+	// it, so such a session can be read but not sent to.
+	const isRun = r.external_id !== r.run_id;
+	const label = `${r.engine_id} · ${r.brief?.slice(0, 40) || r.run_id.slice(0, 8)}`;
+	return {
+		id: `run:${r.run_id}`,
+		label,
+		detail: runStatusLabel(r.status),
+		tone: isRunLive(r.status) ? 'warn' : 'muted',
+		target: isRun
+			? { kind: 'chi', key: `run:${r.run_id}`, runId: r.run_id, label: `Chi · ${label}` }
+			: null,
+		conversation: {
+			source: isRun ? { kind: 'run', runId: r.run_id } : { kind: 'claude', sessionId: r.run_id },
+		},
+	};
+}
+
 /**
  * Live terminals first, then recent Chi runs. `foreground` is the served
  * `pty_foreground_snapshot`, keyed by PTY id; a terminal it lacks falls back
@@ -219,25 +240,7 @@ export function sessionRows(
 				conversation: terminalConversation(t.terminal_id, agent, fg, reports),
 			};
 		});
-	for (const r of runs.slice(0, 8)) {
-		// `chi_list` also lists Claude sessions that were never a run; their
-		// "run id" is the session id. `chi_status` and `chi_resume` don't know
-		// it, so such a session can be read but not sent to.
-		const isRun = r.external_id !== r.run_id;
-		const label = `${r.engine_id} · ${r.brief?.slice(0, 40) || r.run_id.slice(0, 8)}`;
-		rows.push({
-			id: `run:${r.run_id}`,
-			label,
-			detail: runStatusLabel(r.status),
-			tone: isRunLive(r.status) ? 'warn' : 'muted',
-			target: isRun
-				? { kind: 'chi', key: `run:${r.run_id}`, runId: r.run_id, label: `Chi · ${label}` }
-				: null,
-			conversation: {
-				source: isRun ? { kind: 'run', runId: r.run_id } : { kind: 'claude', sessionId: r.run_id },
-			},
-		});
-	}
+	rows.push(...runs.slice(0, 8).map(runRow));
 	return rows;
 }
 
@@ -259,7 +262,7 @@ export function foregroundRefusal(
 	return `Not sent — ${target.label} is no longer running an agent (it is running ${now} now). Pick a target again.`;
 }
 
-/** "Pixel 9 · Chrome · View + dispatch". */
+/** "Pixel 9 · Chrome · Watch and instruct". */
 export function credentialLine(status: AccessStatus): string {
-	return TIER_LABELS[status.credential.tier].label;
+	return TIER_WORDS[status.credential.tier].label;
 }

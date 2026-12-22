@@ -2,7 +2,7 @@
 // the highlighted row stays put, and what is on screen is also said.
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -15,19 +15,30 @@ const mocks = vi.hoisted(() => ({
 	recents: vi.fn(),
 	startTerminal: vi.fn(),
 	sessionList: vi.fn(),
+	sessionSearch: vi.fn(),
+	chiList: vi.fn(),
+	goTo: vi.fn(),
 }));
 
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	...(await orig<typeof import('@/lib/tauri-cmd')>()),
 	fsSearch: mocks.fsSearch,
 	fsKind: mocks.fsKind,
-	projectArtifactsWalk: mocks.projectArtifactsWalk,
+	projectArtifactsScan: async (...a: unknown[]) => ({
+		root: 'read',
+		rows: await mocks.projectArtifactsWalk(...a),
+		stopped_early: false,
+		looked_at: 0,
+		unreadable: [],
+		unreadable_count: 0,
+	}),
 	pkgKernelStatus: mocks.pkgKernelStatus,
 	listAllSkillActions: mocks.listAllSkillActions,
 	notificationsList: () => Promise.resolve([]),
 	seatsList: () => Promise.resolve([]),
-	chiList: () => Promise.resolve([]),
+	chiList: mocks.chiList,
 	sessionList: mocks.sessionList,
+	sessionSearch: mocks.sessionSearch,
 	settingsReadFile: () => Promise.reject(new Error('no file')),
 	listen: () => Promise.resolve(() => {}),
 }));
@@ -43,6 +54,9 @@ vi.mock('@/viewer/lib/recents', async (orig) => ({
 vi.mock('@/terminal/single-terminal', () => ({
 	createClaudeTerminalSession: mocks.startTerminal,
 	createTerminalSession: vi.fn(),
+}));
+vi.mock('@/conversation/session-store', () => ({
+	sessionStore: (id: string) => ({ goTo: (...at: unknown[]) => mocks.goTo(id, ...at) }),
 }));
 vi.mock('@/shell/panes/pane-views', () => ({ viewLabel: () => 'terminal' }));
 
@@ -84,6 +98,8 @@ beforeEach(() => {
 	mocks.listAllSkillActions.mockResolvedValue([]);
 	mocks.recents.mockResolvedValue([]);
 	mocks.sessionList.mockResolvedValue([]);
+	mocks.sessionSearch.mockResolvedValue({ titles: [], found: [], next: null });
+	mocks.chiList.mockResolvedValue([]);
 	mocks.startTerminal.mockReturnValue('t-new');
 	useShellStore.setState({
 		projects: [{ id: 'a', display_name: 'Label Ops', root_path: '/a' }] as Project[],
@@ -449,6 +465,120 @@ describe('conversations', () => {
 		expect((await screen.findByRole('alert')).textContent).toContain(
 			"Couldn't read your conversations"
 		);
+	});
+
+	const said = (id: string, title: string, seqs: number[], more = {}) =>
+		({
+			...(talk(id, title, more) as object),
+			matches: seqs.map((seq) => ({
+				seq,
+				time: Date.now() - 60_000,
+				from: 'person',
+				line: [{ text: `the ${seq} ` }, { text: 'Loop', hit: true }],
+			})),
+			more: false,
+		}) as never;
+	const answers = (...all: object[]) => {
+		for (const a of all) {
+			mocks.sessionSearch.mockResolvedValueOnce({ titles: [], found: [], next: null, ...a });
+		}
+	};
+
+	it('messages come as they are found, and open where they were said', async () => {
+		resetConversationsForTests({ enabled: true, loaded: true });
+		let second: (v: unknown) => void = () => {};
+		answers({ found: [said('c1', 'Fix login', [7, 3])], next: 'n1' });
+		mocks.sessionSearch.mockReturnValueOnce(new Promise((ok) => (second = ok)));
+		const { type } = mount();
+		type('loop');
+		const row = await screen.findByRole('option', { name: /^the 7 Loop, you in Fix login/ });
+		expect(row.querySelector('strong')?.textContent).toBe('Loop');
+		// One of each while everything is listed.
+		expect(screen.queryByRole('option', { name: /the 3 Loop/ })).toBeNull();
+		await act(async () => second({ titles: [], found: [said('c2', 'Old', [2])], next: null }));
+		expect(mocks.sessionSearch.mock.calls).toEqual([
+			['loop', null],
+			['loop', 'n1'],
+		]);
+		await userEvent.click(await screen.findByRole('option', { name: /you in Old/ }));
+		await waitFor(() => expect(tabs()).toEqual([{ kind: 'conversation', sessionId: 'c2' }]));
+		expect(mocks.goTo).toHaveBeenCalledWith('c2', 2, 'loop');
+	});
+
+	it('a search is dropped when the words change', async () => {
+		resetConversationsForTests({ enabled: true, loaded: true });
+		let first: (v: unknown) => void = () => {};
+		mocks.sessionSearch.mockReturnValueOnce(new Promise((ok) => (first = ok)));
+		const { type } = mount();
+		type('loop');
+		await waitFor(() => expect(mocks.sessionSearch).toHaveBeenCalledTimes(1));
+		type('loops');
+		await act(async () => first({ titles: [], found: [said('c1', 'A', [1])], next: 'more' }));
+		await waitFor(() => expect(mocks.sessionSearch).toHaveBeenCalledTimes(2));
+		expect(mocks.sessionSearch.mock.calls[1]).toEqual(['loops', null]);
+		await screen.findByText(/Nothing matches/);
+	});
+
+	it('names what is archived or in another project, and shows more with @', async () => {
+		useShellStore.setState((s) => ({
+			projects: [...s.projects, { id: 'b', display_name: 'B', root_path: '/b' } as Project],
+		}));
+		resetConversationsForTests({ enabled: true, loaded: true, rows });
+		mocks.sessionList.mockResolvedValue(rows);
+		answers({
+			titles: [talk('c1', 'Split rounding'), talk('c9', 'Split old', { archived_at: 1 })],
+			found: [said('c2', 'Elsewhere', [7, 3], { project_id: 'b' })],
+		});
+		mount().type('@split');
+		await screen.findByRole('option', { name: /^Split old, claude · archived$/ });
+		expect(screen.getAllByRole('option', { name: /^Split rounding/ })).toHaveLength(1);
+		expect(screen.getAllByRole('option', { name: /you in Elsewhere .* B$/ })).toHaveLength(2);
+	});
+
+	it('says when it failed, and tries again', async () => {
+		resetConversationsForTests({ enabled: true, loaded: true });
+		mocks.sessionSearch.mockRejectedValueOnce(new Error('server is down'));
+		mount().type('loop');
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain("Couldn't search your conversations");
+		answers({ found: [said('c1', 'Fix login', [7])] });
+		await userEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+		await screen.findByRole('option', { name: /the 7 Loop/ });
+	});
+
+	it('nothing is searched while they are off', async () => {
+		mount().type('loop');
+		await screen.findByText(/Nothing matches/);
+		await new Promise((r) => setTimeout(r, 300));
+		expect(mocks.sessionSearch).not.toHaveBeenCalled();
+	});
+
+	it('a Claude session whose terminal is gone is found by name, and resumes', async () => {
+		const run = (id: string, more = {}) => ({
+			run_id: id,
+			external_id: id,
+			engine_id: 'claude-code',
+			brief: 'Tax import',
+			cwd: '/a',
+			status: 'done',
+			owner: 'agent',
+			last_seen_at: new Date().toISOString(),
+			...more,
+		});
+		mocks.chiList.mockResolvedValue([
+			run('u1'),
+			run('u2', { cwd: '/b' }),
+			run('r1', { external_id: 'u3' }),
+		]);
+		mocks.startTerminal.mockImplementation(() => {
+			useTerminalStore.setState({ tabs: [{ id: 't-new', spec: { cwd: '/a' } } as never] });
+			return 't-new';
+		});
+		mount().type('tax');
+		await userEvent.click(await screen.findByRole('option', { name: /^Tax import, claude in/ }));
+		await waitFor(() => expect(tabs()).toEqual([{ kind: 'terminal', sessionId: 't-new' }]));
+		expect(useTerminalStore.getState().tabs[0].claudeSessionId).toBe('u1');
+		useTerminalStore.setState({ tabs: [] });
 	});
 
 	it('"New conversation" is there only while they are on', async () => {

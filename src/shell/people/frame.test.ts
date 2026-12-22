@@ -8,8 +8,12 @@ import { searchSettings } from '@/shell/settings/search';
 import { accessStorePath, PEOPLE_TABS, TAB_SCOPE_WHY, TAB_SCOPES, tabScope } from './frame';
 
 describe('People tabs', () => {
-	it('are People and Roles', () => {
-		expect(PEOPLE_TABS.map((t) => t.to)).toEqual(['/settings/members', '/settings/policies']);
+	it('are People, Links to files and Roles', () => {
+		expect(PEOPLE_TABS.map((t) => t.to)).toEqual([
+			'/settings/members',
+			'/settings/links',
+			'/settings/policies',
+		]);
 		// D-05 `TABS[].scopes`: Audit is live at both scopes (§11.1).
 		expect(TAB_SCOPES.audit).toEqual(['personal', 'project']);
 		expect(tabScope('audit')).toBe('personal');
@@ -28,6 +32,7 @@ describe('People tabs', () => {
 
 	it('belong to the People page; the rest are pages of their own', () => {
 		expect(settingsSection('members').id).toBe('people');
+		expect(settingsSection('links').id).toBe('people');
 		expect(settingsSection('policies').id).toBe('people');
 		for (const id of ['profile', 'devices', 'audit']) expect(settingsSection(id).id).toBe(id);
 	});

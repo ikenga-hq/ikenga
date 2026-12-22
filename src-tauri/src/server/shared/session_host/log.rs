@@ -58,6 +58,8 @@ pub struct Scan {
     pub queued: Vec<Value>,
     /// How the last turn that ended did.
     pub last_end: Option<String>,
+    /// The conversation was in a terminal: the `terminal_opened` event.
+    pub terminal: Option<Value>,
     /// The engine's last reported running total, for the next turn's cost.
     pub total_cost_usd: Option<f64>,
 }
@@ -97,6 +99,8 @@ impl Scan {
                         .filter_map(|b| b["id"].as_str().map(str::to_string)),
                 );
             }
+            Some("terminal_opened") => self.terminal = Some(event.clone()),
+            Some("terminal_closed") => self.terminal = None,
             Some("ask_opened") => self.open_asks.extend(text("request_id")),
             Some("ask_resolved") => {
                 let id = text("request_id");

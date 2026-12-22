@@ -1,6 +1,9 @@
 //! `chi_cache` rows of live sessions (migration 0075). The event log is the
 //! conversation; the row is what lists, seats and notifications read.
 
+use std::collections::HashMap;
+use std::path::Path;
+
 use serde::Serialize;
 use sqlx::Row;
 
@@ -66,8 +69,8 @@ pub async fn insert(db: &PaDb, row: &SessionRow, output_path: &str) -> Result<()
     sqlx::query(
         "INSERT INTO chi_cache (run_id, engine_id, brief, cwd, model, mode, status, output_path, \
              output_truncated, owner, started_at, last_seen_at, \
-             session_mode, live_state, title, project_id, log_epoch) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'conversation', ?, ?, 'live', ?, ?, ?, ?)",
+             session_mode, live_state, title, project_id, log_epoch, external_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'conversation', ?, ?, 'live', ?, ?, ?, ?, ?)",
     )
     .bind(&row.id)
     .bind(&row.engine_id)
@@ -83,6 +86,7 @@ pub async fn insert(db: &PaDb, row: &SessionRow, output_path: &str) -> Result<()
     .bind(&row.title)
     .bind(&row.project_id)
     .bind(&row.log_epoch)
+    .bind(&row.external_id)
     .execute(&pool)
     .await
     .map_err(|e| format!("session insert: {e}"))?;
@@ -101,6 +105,24 @@ pub async fn get(db: &PaDb, id: &str) -> Result<Option<SessionRow>, String> {
     Ok(row.as_ref().map(from_row))
 }
 
+/// The conversation with the engine's own id `external_id`, if there is one.
+pub async fn by_external_id(
+    db: &PaDb,
+    engine_id: &str,
+    external_id: &str,
+) -> Result<Option<String>, String> {
+    let pool = db.ensure_pool().await?;
+    sqlx::query_scalar(
+        "SELECT run_id FROM chi_cache WHERE session_mode = 'live' \
+         AND engine_id = ? AND external_id = ? ORDER BY last_seen_at DESC LIMIT 1",
+    )
+    .bind(engine_id)
+    .bind(external_id)
+    .fetch_optional(&pool)
+    .await
+    .map_err(|e| format!("session lookup: {e}"))
+}
+
 pub async fn list(db: &PaDb, archived: bool, limit: i64) -> Result<Vec<SessionRow>, String> {
     let pool = db.ensure_pool().await?;
     let filter = if archived { "NOT NULL" } else { "NULL" };
@@ -116,6 +138,19 @@ pub async fn list(db: &PaDb, archived: bool, limit: i64) -> Result<Vec<SessionRo
     Ok(rows.iter().map(from_row).collect())
 }
 
+/// Every session, archived ones too, newest activity first.
+pub async fn all(db: &PaDb) -> Result<Vec<SessionRow>, String> {
+    let pool = db.ensure_pool().await?;
+    let rows = sqlx::query(&format!(
+        "SELECT {COLUMNS} FROM chi_cache WHERE session_mode = 'live' \
+         ORDER BY last_seen_at DESC"
+    ))
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| format!("session search: {e}"))?;
+    Ok(rows.iter().map(from_row).collect())
+}
+
 pub async fn delete(db: &PaDb, id: &str) -> Result<(), String> {
     let pool = db.ensure_pool().await?;
     sqlx::query("DELETE FROM chi_cache WHERE run_id = ? AND session_mode = 'live'")
@@ -126,12 +161,67 @@ pub async fn delete(db: &PaDb, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) const DELETED: &str = "deleted-claude-sessions";
+
+/// Claude may write a last record as it stops.
+const DELETED_MARGIN_MS: i64 = 5_000;
+
+/// Note that the conversation Claude calls `external_id` was deleted here,
+/// `now`. Claude's own transcript stays, and has its name in it: whoever
+/// lists those leaves this one out ([`DeletedClaude`]). Only the id and the
+/// time are kept, for the owner alone to read. Its engine must have stopped.
+pub fn note_deleted(cache_dir: &Path, external_id: &str, now: i64) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let line = format!("{external_id} {now}\n");
+    opts.open(cache_dir.join(DELETED))?
+        .write_all(line.as_bytes())
+}
+
+/// Claude's ids of conversations that were deleted here, and when (ms).
+pub struct DeletedClaude(HashMap<String, i64>);
+
+impl DeletedClaude {
+    pub fn read(cache_dir: &Path) -> Self {
+        let text = std::fs::read_to_string(cache_dir.join(DELETED)).unwrap_or_default();
+        let mut ids = HashMap::new();
+        for line in text.lines() {
+            let (id, at) = line.split_once(' ').unwrap_or((line, ""));
+            // Without a time it stays hidden. Deleted twice: the last counts.
+            let at = at.parse().unwrap_or(i64::MAX);
+            let last = ids.entry(id.to_string()).or_insert(at);
+            *last = at.max(*last);
+        }
+        Self(ids)
+    }
+
+    /// Whether to leave out Claude's session `id`, last written to at
+    /// `last_active` (RFC 3339, from the transcript itself: a file that is
+    /// only touched wasn't used). One that somebody has gone on with since is
+    /// theirs to see again.
+    pub fn hides(&self, id: &str, last_active: Option<&str>) -> bool {
+        let Some(deleted) = self.0.get(id) else {
+            return false;
+        };
+        let active = last_active.and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
+        active.map_or(true, |t| {
+            t.timestamp_millis() <= deleted.saturating_add(DELETED_MARGIN_MS)
+        })
+    }
+}
+
 /// Ids whose row says a process should be there: after a restart, it isn't.
 pub async fn stale_ids(db: &PaDb) -> Result<Vec<String>, String> {
     let pool = db.ensure_pool().await?;
     sqlx::query_scalar(
         "SELECT run_id FROM chi_cache WHERE session_mode = 'live' \
-         AND live_state IN ('starting', 'running', 'needs_you', 'idle')",
+         AND live_state IN ('starting', 'running', 'needs_you', 'idle', 'in_terminal')",
     )
     .fetch_all(&pool)
     .await

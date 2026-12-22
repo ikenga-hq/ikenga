@@ -338,14 +338,13 @@ pub(crate) async fn set_enabled(
 
 /// What a missing `jobs.json` means to [`list_jobs`] / [`upsert_job`].
 ///
-/// The desktop commands pass [`MissingConfig::Error`]: their answer for a
-/// host with no config has always been `io_error` ("read config: …"), and
-/// that stays exactly as it was. The headless daemon passes
+/// The desktop commands and the headless daemon both pass
 /// [`MissingConfig::Empty`] (gap audit 2026-10-06 rank 12): a fresh host —
 /// every T1 principal's home, on first use — has no file yet, so listing
 /// answers an empty job list and the first upsert creates the directory and
 /// the file instead of failing with `io_error` forever. Only *not found*
-/// is folded; an unreadable or unparseable file is still an `io_error`.
+/// is folded; an unreadable or unparseable file is still an `io_error`, so
+/// "couldn't read" never looks like "nothing scheduled".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MissingConfig {
     Error,
@@ -505,10 +504,27 @@ fn build_job(input: &Value) -> Result<(String, Value), Value> {
     Ok((id, Value::Object(job)))
 }
 
-/// Create-or-update a job in the project-scoped config. Replace by id if present
-/// (preserving the daemon-written fields the on-disk entry already had where the
-/// form doesn't override them is NOT attempted — the form owns the definition),
-/// else append. Atomic write; daemon honors on next load. The shell never runs
+/// Lay an edited job over the one on disk. What the form sent, and `model`
+/// (left out = cleared), is the form's; everything it doesn't know about, such
+/// as retries, backoff, the timeout or a key someone added by hand, stays.
+fn merge_job(existing: &Value, built: Value, input: &Value) -> Value {
+    let (Some(old), Value::Object(new)) = (existing.as_object(), &built) else {
+        return built;
+    };
+    let mut out = old.clone();
+    out.remove("model");
+    for (k, v) in new {
+        let sent = !input.get(k).unwrap_or(&Value::Null).is_null();
+        // The dialect is derived from the schedule, which is always sent.
+        if sent || k == "schedule_dialect" || !out.contains_key(k) {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+/// Create-or-update a job in the project-scoped config. Merge into the entry
+/// with that id if present ([`merge_job`]), else append. Atomic write; daemon honors on next load. The shell never runs
 /// the job — this is a config write only.
 pub(crate) async fn upsert_job(
     home_dir: Option<&Path>,
@@ -529,7 +545,7 @@ pub(crate) async fn upsert_job(
     let mut created = true;
     for slot in arr.iter_mut() {
         if slot.get("id").and_then(|v| v.as_str()) == Some(id.as_str()) {
-            *slot = full.clone();
+            *slot = merge_job(slot, full.clone(), &job);
             created = false;
             break;
         }
@@ -880,6 +896,46 @@ pub(crate) async fn tail_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn editing_a_job_keeps_what_the_form_does_not_show() {
+        let home = tempfile::tempdir().unwrap();
+        let h = Some(home.path());
+        let file = project_config_path(h).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            json!([{
+                "id": "ns:sync", "label": "Sync", "schedule": "0 2 * * *", "schedule_dialect": "5f",
+                "timezone": "Africa/Lagos", "enabled": false, "command": "sync", "mode": "agent",
+                "model": "old", "agent": "nightly", "timeout_ms": 900_000, "retries": 3,
+                "backoff": { "type": "fixed", "delay_ms": 5000 },
+                "concurrency_policy": "forbid", "notes": "by hand"
+            }])
+            .to_string(),
+        )
+        .unwrap();
+        let edit = json!({
+            "id": "ns:sync", "label": "Sync", "schedule": "0 0 3 * * *", "command": "sync",
+            "mode": "agent", "model": null
+        });
+        let done = upsert_job(h, edit, MissingConfig::Empty).await.unwrap();
+        assert_eq!(
+            (&done["ok"], &done["created"]),
+            (&json!(true), &json!(false))
+        );
+        let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            saved,
+            json!([{
+                "id": "ns:sync", "label": "Sync", "schedule": "0 0 3 * * *",
+                "schedule_dialect": "6f", "timezone": "Africa/Lagos", "enabled": false,
+                "command": "sync", "mode": "agent", "agent": "nightly", "timeout_ms": 900_000,
+                "retries": 3, "backoff": { "type": "fixed", "delay_ms": 5000 },
+                "concurrency_policy": "forbid", "notes": "by hand"
+            }])
+        );
+    }
 
     #[test]
     fn marker_file_name_keeps_real_ids_and_refuses_escapes() {

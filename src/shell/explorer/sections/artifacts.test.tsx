@@ -6,11 +6,25 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ walk: vi.fn(), recents: vi.fn(), addTab: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+	walk: vi.fn(),
+	recents: vi.fn(),
+	addTab: vi.fn(),
+	/** What the walk says besides its rows. */
+	more: {} as object,
+}));
 
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	...(await orig<typeof import('@/lib/tauri-cmd')>()),
-	projectArtifactsWalk: mocks.walk,
+	projectArtifactsScan: async (...a: unknown[]) => ({
+		root: 'read',
+		rows: await mocks.walk(...a),
+		stopped_early: false,
+		looked_at: 0,
+		unreadable: [],
+		unreadable_count: 0,
+		...mocks.more,
+	}),
 }));
 vi.mock('@/lib/shell/artifact-grid-recent-artifacts', () => ({
 	loadRecentArtifacts: mocks.recents,
@@ -61,6 +75,7 @@ function renderSection(projectId = 'a') {
 const titles = () => screen.getAllByTitle(/\.html$/).map((e) => e.getAttribute('title'));
 
 beforeEach(() => {
+	mocks.more = {};
 	mocks.walk.mockReset();
 	mocks.addTab.mockReset();
 	mocks.recents.mockReset().mockResolvedValue([]);
@@ -88,7 +103,7 @@ it('a failed walk is an error with a retry, not "Nothing built yet"', async () =
 	renderSection();
 	expect((await screen.findByRole('alert')).textContent).toContain('no access');
 	expect(screen.queryByText('Nothing built yet')).toBeNull();
-	await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+	await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
 	expect(await screen.findByTitle('/code/a/x.html')).toBeDefined();
 });
 
@@ -124,4 +139,20 @@ it('past ten, links to the full list', async () => {
 	expect(titles()).toHaveLength(10);
 	await userEvent.click(screen.getByText('See all artifacts'));
 	expect(mocks.addTab).toHaveBeenCalledWith('p1', { kind: 'route', path: '/artifacts/home' });
+});
+
+it('says when some may be missing, beside the ones it found', async () => {
+	mocks.walk.mockResolvedValue([row('/code/a/x.html', 1)]);
+	mocks.more = { stopped_early: true, looked_at: 20_000 };
+	renderSection();
+	expect(await screen.findByText('Some artifacts may be missing')).toBeTruthy();
+	expect(titles()).toEqual(['/code/a/x.html']);
+});
+
+it('a folder that isn’t there is a failure, not an empty project', async () => {
+	mocks.walk.mockResolvedValue([]);
+	mocks.more = { root: 'missing' };
+	renderSection();
+	expect(await screen.findByText(/\/code\/a isn’t there/)).toBeTruthy();
+	expect(screen.queryByText('Nothing built yet')).toBeNull();
 });

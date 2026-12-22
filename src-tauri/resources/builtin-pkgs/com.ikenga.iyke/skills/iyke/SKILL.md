@@ -149,8 +149,8 @@ orchestration state belongs in scratchpads, todos and KV.
 ### Scratchpads — the shared blackboard
 
 ```
-POST /iyke/scratchpad/write   {scope, name, body}
-POST /iyke/scratchpad/append  {scope, name, body}
+POST /iyke/scratchpad/write   {scope, name, body, by, if_updated_at}
+POST /iyke/scratchpad/append  {scope, name, body, by}
 GET  /iyke/scratchpad/read?scope=&name=
 GET  /iyke/scratchpad/watch?scope=&name=&since=&wait_ms=     # long poll
 ```
@@ -161,13 +161,19 @@ Everything else is request/response.
 
 Three rules that will save you:
 
-1. **One writer per pad.** `(scope, name)` is unique and writes are
-   last-writer-wins with no merge and no conflict signal. Partition by name —
-   `phase2/spec` owned by the orchestrator, `phase2/worker-a` owned by worker A.
+1. **Read before you replace.** Send `if_updated_at` with the `updated_at` you
+   read (`0` = it must not exist yet). If someone wrote since, nothing is stored
+   and you get `409 {"error":"changed","message","current"}` with the text as it
+   is now: merge, then write again. Without `if_updated_at` agents overwrite each
+   other, but never the person: a write or delete that would remove text the
+   person typed, or that is older than this rule, gets the same 409. Still give each writer its own pad
+   (`phase2-spec` for the orchestrator, `phase2-worker-a` for worker A).
 2. **Scope defaults to `project:<active project id>`.** Pass `scope` explicitly
    for anything cross-project, or your pads silently follow whatever project the
    human last clicked.
 3. **Use `append` for logs**, `write` for documents. `write` replaces.
+
+Sign with `by`, your seat (`"@lead"`): the person sees who wrote what.
 
 The human sees the same pads in the sidebar and can edit them mid-run. That is
 the feature: a plan in a scratchpad is a document you and they share, not a
@@ -176,15 +182,22 @@ buried chat message.
 ### Todos — the execution graph
 
 ```
-POST /iyke/todo/create   {scope, title, body, tags, assignee, blocker_id, task_id}
-POST /iyke/todo/update   {id, status, assignee, blocker_id, ...}
-POST /iyke/todo/complete {id}
+POST /iyke/todo/create   {scope, title, body, tags, assignee, blocker_id, by}
+POST /iyke/todo/update   {id, status, title, body, assignee, blocker_id, tags, by, expect}
+POST /iyke/todo/complete {id, by, expect}
 GET  /iyke/todo/list?scope=&status=&assignee=&tag=
 ```
 
 `blocker_id` is a self-reference: **this is a dependency DAG**, which is how you
-encode phase ordering. `assignee` should be the terminal label that owns the
-node. `task_id` links a runtime todo to the durable task it serves.
+encode phase ordering. `assignee` is who has it: a seat (`"@lead"`), or the
+terminal label that owns the node. `""` clears `assignee`, `body` or `blocker_id`.
+`status` is `open`, `in_progress`, `blocked`, `done` or `cancelled`.
+
+Sign with `by`, and say what you read with `expect`, for example
+`{"id", "status": "done", "expect": {"status": "in_progress"}, "by": "@lead"}`. If
+that is no longer true you get a 409 with the to-do as it is now. You can always
+move a to-do along, but without `expect` you can't change words or an assignee the
+person set, or reopen or finish one they closed.
 
 ### Locks, KV, timers, inbox
 

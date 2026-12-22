@@ -1,6 +1,6 @@
 # Conversation view: spec
 
-**Status:** accepted; steps 1 to 3 of §11 are built, still to be tried on a real phone, and §4.4 lists what is left out · **Date:** 2026-12-22 · **Decision record:** [`adr-conversation-view.md`](adr-conversation-view.md)
+**Status:** accepted; steps 1 to 4, 6 and 7 of §11 are built, and Codex of step 5, still to be tried on a real phone, and §4.4 lists what is left out · **Date:** 2026-12-22 · **Decision record:** [`adr-conversation-view.md`](adr-conversation-view.md)
 
 Read and continue any agent session, from the desktop or a phone, whichever engine runs it.
 
@@ -101,13 +101,17 @@ Migration `0075` extends `chi_cache`:
 
 ### 4.4 What is built
 
-The host is `server::shared::session_host`, with Claude (`claude.rs`) and OpenCode (`opencode.rs`, §5.2). What is said over a socket is its `socket.rs`, the same for both builds: `ikenga-server` carries it in `server/chat_ws.rs` and `server/rpc_sessions.rs`, the desktop app in `commands/sessions.rs`. It is off unless the personal setting `workspace.conversations` is on.
+The host is `server::shared::session_host`, with Claude (`claude.rs`), OpenCode (`opencode.rs`, §5.2) and Codex (`codex.rs`, §5.3). What is said over a socket is its `socket.rs`, the same for both builds: `ikenga-server` carries it in `server/chat_ws.rs` and `server/rpc_sessions.rs`, the desktop app in `commands/sessions.rs`. It is off unless the personal setting `workspace.conversations` is on.
 
 The view (§9) is `src/conversation/`: one renderer for the desktop pane and the phone, over `useSession`. Its places in the app are in `src/shell/conversations/`, `src/shell/panes/views/conversation-view.tsx` and `src/routes/remote/`. The looks are in [`design/`](design/README.md).
 
-`bun run scripts/server/verify-sessions.ts` runs the real server and the real `claude`, or `opencode` when it is named, against the scripted model: a reply, an approval, a denial, a question, an interrupt, a model change, a turn that finishes with nobody attached, a killed server and a clean stop; and an attachment read without asking, a picture, a file a command made, and a deleted conversation. For OpenCode it adds what §5.2 promises about permissions. `scripts/server/verify-sessions-desktop.ts` does the same for the desktop app in a virtual display, on Linux: its channel, approvals, attachments, a reloaded page, quitting and a crash.
+`bun run scripts/server/verify-sessions.ts` runs the real server and the real `claude`, or `opencode` or `codex` when it is named, against the scripted model: a reply, an approval, a denial, a question, an interrupt, a model change, a turn that finishes with nobody attached, a killed server and a clean stop; and an attachment read without asking, a picture, a file a command made, and a deleted conversation. For OpenCode and Codex it adds what §5.2 and §5.3 promise about permissions. Both scripts move a conversation to a real terminal and back (§8, `session-terminal.ts`), watching the processes all the while. `scripts/server/verify-sessions-desktop.ts` does the same for the desktop app in a virtual display, on Linux: its channel, approvals, attachments, a reloaded page, quitting and a crash.
+
+The terminal hand-off (§8) is `session_host/terminal.rs` and `session.rs`, `src/conversation/terminal.tsx` and `src/shell/conversations/`.
 
 Files (§6.6) are in `session_host/files.rs`, `server/session_files.rs` and `src/conversation/session-files.ts`.
+
+Search (§6.7) is `session_host/search.rs`, which decides what is read and for whom, and `session_host/find.rs`, which decides what matches. In the app it is `src/shell/conversations/search.ts`, shown by ⌘K (`src/shell/search/`) and the phone's Chats. Going to a message is `goTo` in `src/conversation/session-store.ts`.
 
 Differences from this document, all deliberate:
 
@@ -129,7 +133,7 @@ Not built yet:
 - Moving the desktop's `claude/session.rs` onto the host. Until then there are two Claude implementations.
 - The same verbs in `iyke` and the MCP server.
 - Trimming a log at 20 MB or 30 days, and rebuilding one from Claude's transcript (`history`). A missing log says so in the conversation, and Claude still has the history.
-- `session_open_terminal` / `session_take_back`.
+- Showing what was said in a terminal (§8). The conversation says that a stretch happened there.
 
 ## 5. Drivers
 
@@ -155,7 +159,7 @@ trait SessionDriver {
 |---|---|---|---|
 | Claude Code | `claude --print` with stream-json in and out, input kept open | Proven on 2.1.355, questions included | 1 |
 | OpenCode | `opencode serve` (HTTP and server-sent events) | Built, on 1.19.6, questions included. `opencode acp` also works, but can't ask questions | 2 |
-| Codex | `codex app-server` over stdio | Proven on 0.179.0. Questions work only with a feature flag that Codex calls "under development". The command's help marks it experimental | 3 |
+| Codex | `codex app-server` over stdio, with a hook in front of its tools | Built, on 0.179.0, questions included. Those need a feature flag that Codex calls "under development", and the command's help marks it experimental. Not on Windows itself yet | 3 |
 | Pi, Antigravity | One process per turn, resumed by id (today's Chi commands) | Working today, text only | 3 |
 
 **What "proven" means.** `bun run engine:probe` drives each real CLI through a whole conversation against a scripted model on the same machine. It needs no account and costs nothing. Results on 2026-12-22, on Linux:
@@ -170,9 +174,11 @@ trait SessionDriver {
 | Honours an approval given 10 minutes late | yes | yes | yes | yes |
 | Resumes with its history after the process is killed | yes | yes | yes | yes |
 
-**What it doesn't prove:** how a real model behaves, sign-in, usage limits, macOS or Windows, or "always allow". File edits, images and subagents are covered for OpenCode only, by the probe and `verify-sessions.ts`.
+For OpenCode over HTTP and for Codex the probe also covers edits, pictures and subagents, and for Codex the hook of §5.3.
 
-The recordings are in `src-tauri/src/server/shared/testdata/engine-wire/`. The drivers' tests replay `claude.ndjson` and `opencode-http.ndjson`; Codex's waits for its driver.
+**What it doesn't prove:** how a real model behaves, sign-in, usage limits, macOS or Windows, or "always allow". For Claude, file edits and subagents aren't covered.
+
+The recordings are in `src-tauri/src/server/shared/testdata/engine-wire/`. The drivers' tests replay `claude.ndjson`, `opencode-http.ndjson` and `codex.ndjson`.
 
 ### 5.1 Claude
 
@@ -219,11 +225,46 @@ A generic ACP driver is still worth having for engines that offer nothing else. 
 
 ### 5.3 Codex
 
-Generate types from the pinned CLI version and check them in. Ignore unknown notifications, and answer unknown *requests* with an error so Codex isn't left waiting. Map "allow once" to `accept`, "deny" to `decline`.
+One `codex app-server` for each conversation, JSON-RPC a line each, in `session_host/codex/`. Unknown notifications are ignored, and unknown *requests* are answered with an error so Codex isn't left waiting. "Allow once" is `accept` and "deny" is `decline`; nothing else is ever sent. `acceptForSession` lasts for a session, not a project, so it must not be labelled "Always for this project".
 
-Codex refuses the question tool in its default mode unless `features.default_mode_request_user_input` is on. Set it for the processes Ikenga starts, and treat questions as optional: Codex calls the flag "under development". With a real model name (`gpt-5.5`), Codex answers the tool but doesn't list it up front; it offers a tool search instead. Whether a real model finds and uses it is unverified.
+**Who answers when it asks.** Codex can be told to ask about everything (`approvalPolicy: "untrusted"`), but that isn't everything. On 0.179.0, against the real CLI:
 
-Codex's `acceptForSession` lasts for a session, not a project, so it must not be labelled "Always for this project".
+| What was tried | What Codex does by itself |
+|---|---|
+| Any command, `ls` included | asks. Older versions ran a list of "trusted" commands without a word |
+| A command a saved rule allows (`~/.codex/rules`, or a trusted project's `.codex/rules`) | **runs it** |
+| An MCP tool whose settings say `approve`, or that says it only reads | **runs it** |
+| `view_image`, any file on the computer | **opens it** |
+| Anything, when a `PermissionRequest` hook the person trusted says yes | **runs it** |
+| Typing into a program that is already running (`write_stdin`) | **types it**: one `bash` allowed is every command allowed |
+| `approval_policy`, `sandbox_mode` and `approvals_reviewer` in the person's or the project's `config.toml` | ours count |
+| A subagent, whatever its role's settings say | asks as its parent does |
+| A command a rule forbids | refuses it, also after a yes |
+| Starting a thread with a writable sandbox | **writes in the person's `config.toml` that the project is trusted**, and then loads the project's settings |
+| Interrupting a turn | ends the turn, **and leaves its command running** |
+
+So:
+
+- **A hook asks Ikenga before every tool call** (`gate.rs`, `gate.sh`). It is a `PreToolUse` hook, which comes before all of the above, given to that one process on its command line: the person's files are not touched. It blocks when it fails. Codex runs a hook only when told its hash, so the driver asks for that and starts again, once for each version.
+- `policy.rs` then decides by the conversation's mode, with the table of §5.2. Codex's own questions stay on behind it. They show more, such as which shell, so each is compared with what the person saw and asked again when it differs.
+- **Codex reads and searches with commands**, so asking about each would be asking all the time. A command that can only look, at things in the project or the attachments, isn't asked about: `ls`, `cat`, `head`, `tail`, `wc`, `nl`, `pwd`, `sed -n 'N,Mp'`, `grep` and `rg` in files that are named, `rg --files` and `find`, with the options known to be harmless, alone or joined by `|`, `&&`, `||` and `;`. Anything a shell would act on (variables, wildcards, redirections) or that isn't recognised is asked about. So is searching a whole folder: `rg` leaves hidden files such as `.env` out, but a project's own `.ignore` can bring them back. `git` is not on the list: a repository's settings can make it run programs.
+- While a call is held at the gate, Codex is told that the thread waits for something (`thread/increment_elicitation`). Otherwise a newer model's script gives up on the call after 30 seconds and the turn goes on, before anyone has picked up their phone.
+- Programs get no terminal (`features.unified_exec_tty=false`), so they can't be typed into.
+- A thread starts read-only, and each turn then has full access: what a person allows has to work, and nothing else runs. The sandbox is not what this relies on; it isn't there on every computer.
+- Stopping interrupts the subagents as well, then ends the commands that turn left running. A turn is over when its subagents are.
+- **It fails closed.** Codex doesn't start with a setting it doesn't know, so a version too old for these is refused. So is one whose organisation's rules overrule them. If Codex ever begins something the hook wasn't asked about, the process is ended.
+
+What a person's own rules or hooks forbid stays forbidden. Because the hook comes first, they can be asked about a command that Codex then refuses.
+
+Not covered: web searches run at OpenAI and aren't asked about; the `web_search` setting turns them off. A project the person trusted in Codex starts its MCP servers, as in a terminal.
+
+**Questions.** `features.default_mode_request_user_input` turns the tool on. Codex calls it "under development", so it is optional: without it the conversation works and can't ask. `gpt-5.5` has to find the tool by searching, and newer models also have one that asks without waiting; that question is shown as text and answered with a message. Whether a real model finds and uses them is unverified.
+
+**Newer models write scripts** that call the tools (`exec`), where older ones call them one by one. The calls inside a script come to the hook and to Codex's own questions one by one all the same. The checks cover both, and both of Codex's kinds of subagents.
+
+**Models** come from the app-server's `model/list`. **Cost** isn't reported, only tokens.
+
+**On Windows itself** the driver refuses to start: the hook is a shell script, and one for Windows would have to be written and tried there. In WSL it is written, not tested.
 
 ## 6. Protocol
 
@@ -257,7 +298,7 @@ The path stays `/ws/chat/:id`. The current messages are replaced outright, becau
 | `hello` | Session, state, capabilities, `epoch`, first and last sequence number |
 | `event` | `seq`, time and one event |
 | `reset` | The epoch changed or the requested events are gone; clear and replay |
-| `state` | New state, and who is the controller |
+| `state` | New state, and who is the `controller`: `conversation` or `terminal`. While it is a terminal, `terminal` says which one, since when and opened by whom; a share isn't told that |
 | `queued` | The current prompt queue and why it is held, if it is, each time either may have changed |
 | `ack` / `error` | Reply to one client message, with a stable code |
 
@@ -273,6 +314,7 @@ Content uses ACP `SessionUpdate` shapes, already the project's cross-engine form
 - `ask_opened`, `ask_resolved` (the notification id, never a second copy of the ask; and who answered, by device name)
 - `question_opened`, `question_resolved`
 - `file` (§6.6)
+- `terminal_opened`, `terminal_closed` (§8; a sentence, who did it, and `reason`: `exited`, `ended` from here, or `lost` when Ikenga stopped)
 - `notice` (a `code` and a sentence: resumed, history missing, model changed or refused)
 - `unsupported` (something the engine sent that the host doesn't know)
 
@@ -287,7 +329,7 @@ An unknown event shows as a collapsed "unsupported event" row. It is never dropp
 
 ### 6.5 Commands
 
-`session_create`, `session_models`, `session_get`, `session_list`, `session_rename`, `session_archive`, `session_delete` (§6.6), `session_events` (older pages), `session_open_terminal`, `session_take_back`.
+`session_create`, `session_models`, `session_get`, `session_list`, `session_rename`, `session_archive`, `session_delete` (§6.6), `session_events` (older pages), `session_search` (§6.7), `session_open_terminal`, `session_take_back`, `session_continue` (§8).
 
 Each one needs the registry entry, permission grant, access requirement, typed wrapper and parity check described in `CLAUDE.md`. Following "CLI, MCP and GUI are equals", `iyke` and the MCP server get the same verbs.
 
@@ -316,6 +358,24 @@ Both paths are resolved first, so a link that leads out of the folder is not a f
 
 **Deleting:** `session_delete` removes the log, the row, the attachments and the session's notifications, after stopping an idle process. It needs `dispatch`, is refused in a share, and answers `busy` while a turn runs. The engine's own transcript stays, because Ikenga doesn't manage it. The view asks first.
 
+### 6.7 Search
+
+`session_search { query, next? }` answers `{ titles, found, next }`. It needs `sessions`, and works whatever `workspace.conversations` says, as reading does. While conversations are off, the app doesn't ask and shows nothing.
+
+**What is searched:** conversation titles, what the person wrote and what the engine answered. Commands and their output, tool input, reasoning, a subagent's own words, questions and their answers, and file names are left out: they are long, and can hold secrets nobody meant to find. Archived conversations are included and marked. Claude sessions that only ran in a terminal are found by name, from `chi_list`, never by content. What was said while a conversation was open in a terminal (§8), or before it was continued from one, isn't in Ikenga's log, so it isn't found either.
+
+**What matches:** every word, anywhere in one message or title, whatever its case. Accents count only when they were typed: "cafe" finds "café", "café" doesn't find "cafe". A message is put together from its streamed pieces first, so a match can span several events. One Latin letter on its own only looks at titles.
+
+**There is no index.** The logs are read each time. Measured with 500 conversations of 961 MB in all, 20 of them near 20 MB, on 4 cores with an optimised build: 0.6 to 1.2 s for everything on the two threads used there, 1.3 to 2.3 s on one, and 2.3 s on one with nothing in the disk cache. The longest log takes about 0.1 s, and memory stays under 5 MB. A log that isn't copied can't outlive its conversation, get out of date, or be readable by anyone else.
+
+**One call works for about 150 ms**, on at most half the cores, and finishes the logs it has begun. `next` goes on from there; null is the end. The app asks for the rest until it has 50 conversations, and a newer query simply stops asking for the older one. Conversations are read newest activity first; one that something happens in meanwhile is read at the end, so none is missed. At most two calls read at once for each account.
+
+**`titles`** are all in the first answer. **`found`** has each conversation with its newest three matching messages: `seq` (where the match starts), `time`, `from` (`person` or `engine`) and `line`, the matching line in pieces with the words marked.
+
+**Who finds what:** exactly what they could open. A share finds only conversations inside its project; the others are left out before anything is read, so neither the answer, the time it takes nor `next` tells that they exist. Each account's server has only its own logs. Nothing is answered while the account is locked. A deleted conversation is gone at once. Claude's own transcript of it stays on disk (§6.6), so its id and the time are kept in `chi-cache/deleted-claude-sessions`, readable by the owner only, and `chi_list` leaves it out. That goes for one that began in a terminal too. If the person goes on with that Claude session afterwards, it is listed again by name: hiding something in use would look like lost work. Going on means a record in the transcript dated more than 5 seconds after the deletion; the file being touched doesn't count. The conversation itself, and what was said in it, don't come back.
+
+**Opening a result** shows the conversation at that message, with the words marked. When it is older than what is loaded, only the 200 events around it are fetched. More come as the person scrolls either way, and that part joins the newest messages when it reaches them. Until then "Jump to latest" goes back, sending a message does too, and a request in that part can't be answered, because its answer may lie further on.
+
 ## 7. Approvals and questions
 
 1. The driver receives a request. The host records it under a new key, `permission:session:<session>:<request>`.
@@ -331,12 +391,46 @@ Both paths are resolved first, so a link that leads out of the folder is not a f
 
 ## 8. Moving between conversation and terminal
 
-- **Open in terminal:** allowed when no turn is running. The host stops its process, then opens a terminal running the engine's own resume command. The conversation becomes read-only and says where control is.
-- **Take back:** allowed once the engine in that terminal has exited. Ikenga offers to end it and never kills it silently.
-- **Sessions started in a terminal:** readable where the engine has history. "Continue here" appears once the terminal's engine has exited. Until then the existing dispatch bar still types into the terminal.
-- The two are never both in control. Two processes resuming one conversation could split or damage its history.
+A conversation has one controller: the host, or the engine's own screen in a terminal. Two processes resuming one conversation could split or damage its history, so the two are never both in control.
 
-A Claude terminal reports its session id through the existing hooks. A terminal with no known id says its conversation can't be shown; it doesn't guess from the folder.
+**Open in terminal** (`session_open_terminal`)
+
+- Allowed when no turn is running. An engine that has no id yet has nothing to resume, and Ikenga says so.
+- The view asks first, because in a terminal the engine's own permission rules apply, not Ikenga's. For OpenCode it says that it runs commands and edits files without asking, unless the person changed that; for Codex, that it reads and runs commands without asking, but can't change files or use the network until it is allowed to.
+- The host stops its engine, stores `in_terminal`, and only then opens a terminal running `claude --resume <id>`, `opencode --session <id>` or `codex resume <id>` in the conversation's folder. The terminal belongs to the host's process. Claude starts there in the mode the conversation had, and with the hooks every Claude terminal of Ikenga gets.
+- Codex always starts there with a read-only sandbox, asking a person (`--sandbox read-only --ask-for-approval on-request`), whatever its settings or the conversation's mode say. Its own screen no longer offers "ask about everything", and Ikenga's hook isn't there, so reading and harmless commands go unasked: this is the strictest it takes. Commands a saved rule allows run as usual. `--no-daemon` keeps its background server from going on with the conversation after the terminal closes. On Windows itself it is refused, as the conversation is (§5.3).
+- The conversation is then read-only on every device: no prompts, no change of model or mode, no archiving or deleting. It can still be renamed. It says where it is and who opened it.
+- Asking again, from any device, gives the same terminal.
+- Waiting messages stay held (§6.1). Nothing sends them until a person does, after the conversation is back.
+
+**Back**
+
+- When the engine in the terminal has exited, the conversation is back by itself. Nobody has to press anything. "Exited" means its processes are gone, not only the terminal: the installed command can be a script around the engine.
+- Until then, "Continue here" (`session_take_back`) offers to end it. It is refused with `terminal_running` unless the person agreed (`end`). It gets 3 seconds to leave before it is killed.
+- Closing the terminal's tab ends nothing. "Show terminal" brings it back.
+- **What was said there isn't shown.** The engine has it, and uses it from the next message on. The log records that a stretch happened in a terminal. Importing it is left out: the engines store it differently, in files that are theirs to change, and a wrong import would be worse than none.
+
+**When something goes wrong**
+
+- *The server crashes or restarts while a terminal has it:* the terminal closes with it. The next server looks at the processes. If the engine is gone, the conversation is back. If it is still running, it stays `in_terminal` without a screen to show, until the engine exits or a person ends it. It is never ended silently.
+- *It crashes in the middle of handing over:* `in_terminal` was stored first, so the next server looks before it starts anything.
+- *The app or server is stopped:* it ends the engine in the terminal and says so in the conversation. On the desktop, these terminals live in the app, not in the daemon, so they end with it.
+- *Somebody resumes the conversation by hand in another terminal:* before each message and each move, the host looks for other processes that have it: by their command line, and for Claude also in its own list of what is running (`~/.claude/sessions`). If there is one, the message is refused with `open_elsewhere` and the host stops its own engine, which has missed what was said there. A terminal opened through the host's own process (`pty_spawn`) is refused while the conversation is working or in a terminal.
+
+**Limits of that last one.** It can't be seen when somebody resumes by hand *during* a turn, until the next message. Nor from Windows when it happens inside WSL, nor when OpenCode or Codex is switched to the conversation in its own menu. Most terminals of the desktop app run in its daemon, which doesn't know the app's conversations: there too it is noticed at the next message.
+
+**Sessions started in a terminal** (`session_continue`)
+
+- "Continue here" appears over a Claude terminal once Claude has exited in it, when its hooks reported the session id. The folder comes from Claude's own transcript of that id. Nothing is ever guessed from the folder.
+- It is refused while any process still has the conversation. Asked twice, it gives the same conversation.
+- OpenCode and Codex don't tell Ikenga which conversation their terminal has, so this isn't offered for them.
+- Until the engine has exited, the existing dispatch bar still types into the terminal.
+
+**Who may:** `dispatch`, as for opening any terminal. Never in a share, which sees that the conversation is in a terminal and nothing else. View-only devices see where it is.
+
+**From a phone:** a paired phone has no terminal, so it doesn't offer to open one. It does show where the conversation is, and can bring it back: that is what someone away from their desk needs. It asks first, because it ends whatever the engine is doing there.
+
+`DriverCaps.open_in_terminal` says whether an engine can do this. The view leaves it out for one that can't.
 
 ## 9. The view
 
@@ -368,7 +462,7 @@ One renderer, used by the desktop pane and the phone, in `src/conversation/`. It
 
 ### 9.3 Desktop
 
-A new pane view, `{ kind: 'conversation', sessionId }`, so it splits, pops out and restores like a terminal. It opens from a seat, the seat board, the Explorer's Sessions section, the command palette and a run in Automations. New sessions can start as a conversation or a terminal; the last choice is remembered.
+A new pane view, `{ kind: 'conversation', sessionId }`, so it splits, pops out and restores like a terminal. It opens from a seat, the seat board, the Explorer's Sessions section, the command palette (by name, or at a message: §6.7) and a run in Automations. New sessions can start as a conversation or a terminal; the last choice is remembered.
 
 ### 9.4 Phone
 
@@ -394,7 +488,7 @@ A new pane view, `{ kind: 'conversation', sessionId }`, so it splits, pops out a
 ```
 
 - **Needs you:** approvals, questions, failed runs, outbox items. Empty is the good state and says so.
-- **Chats:** every session across projects, newest activity first, with search and "New".
+- **Chats:** every session across projects, newest activity first, with search (§6.7) and "New".
 - **Projects:** for each, running sessions, recent artifacts, recent runs.
 - A notification opens the exact session and card.
 - A paired phone renders `RemoteClient` directly, without the router (`src/boot/primary.tsx`), and any other path is rewritten to `/remote`. The open session therefore lives in the query, `/remote?session=<id>`, and boot must preserve it.
@@ -412,7 +506,7 @@ WCAG 2.2 AA, as `PRODUCT.md` requires. Announce finished paragraphs, new asks an
 | Device or person | Read | Send, stop, answer questions | Approve, change mode |
 |---|---|---|---|
 | View only | yes | no | no |
-| View + dispatch | yes | yes | no |
+| View + dispatch | yes | yes, and move it to a terminal and back (§8) | no |
 | Dispatch + approve, Full | yes | yes | yes, subject to ask routing |
 | Someone in a share | as their role allows, without costs for Reviewers | **not in the first releases** | existing share rules |
 
@@ -431,9 +525,9 @@ WCAG 2.2 AA, as `PRODUCT.md` requires. Announce finished paragraphs, new asks an
 | **2. Session host + Claude** (done 2026-12-22, §4.4) | §4, §6, §7, migration, permission fix, keep-alive | A turn started on one device finishes with no device attached, and another device replays all of it |
 | **3. Conversation view** | §9 on desktop and phone, with Claude; files and attachments (§6.6); the host in the desktop app (built 2026-12-22) | The first-release scope in §1 works on a real phone over a real network |
 | **4. OpenCode** (built 2026-12-22, §5.2) | HTTP driver | Same tests as Claude, driven by its recordings |
-| **5. Codex, turn-based engines** | App-server driver; Pi and Antigravity with reduced controls | As above |
-| **6. Terminal hand-off** | §8 | No test can make both sides controllers |
-| **7. Search** | Search across sessions | |
+| **5. Codex, turn-based engines** (Codex built 2026-12-22, §5.3) | App-server driver; Pi and Antigravity with reduced controls | As above |
+| **6. Terminal hand-off** (built 2026-12-22, §8) | §8, for Claude, OpenCode and Codex | No test can make both sides controllers |
+| **7. Search** (built 2026-12-22, §6.7) | Search across sessions, by name and by what was said | A message far back is found from ⌘K and from the phone, opens where it was said, and nobody finds what they couldn't open |
 
 Steps 2 and 3 ship behind a setting until step 3 is done.
 
@@ -449,6 +543,7 @@ Steps 2 and 3 ship behind a setting until step 3 is done.
 - The idle timeout never fires during a turn or an open ask.
 - A 10,000-event session opens on a phone without freezing.
 - Recorded Claude partial messages never produce doubled text.
+- A search in a share, or in another account, answers about a conversation it may not see exactly as about one that doesn't exist.
 
 ## 12. Decisions
 

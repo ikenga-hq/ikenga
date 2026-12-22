@@ -9,6 +9,8 @@ const h = vi.hoisted(() => ({
 	links: vi.fn(),
 	scan: vi.fn(),
 	remove: vi.fn(),
+	copies: vi.fn(),
+	deleteLeft: vi.fn(),
 	confirm: vi.fn(async () => true),
 }));
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
@@ -17,6 +19,8 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	dataHealthScan: h.links,
 	pkgHealthScan: h.scan,
 	pkgHealthRemove: h.remove,
+	changesCopiesEverywhere: h.copies,
+	changesDeleteLeftCopies: h.deleteLeft,
 }));
 vi.mock('@/lib/transport/dialog-shim', () => ({ confirm: h.confirm }));
 vi.mock('@tanstack/react-router', async (orig) => ({
@@ -49,12 +53,37 @@ beforeEach(() => {
 		wal_bytes: 0,
 		shm_bytes: null,
 	});
+	h.copies.mockResolvedValue([]);
 	h.links.mockResolvedValue([]);
 	h.scan.mockResolvedValue([]);
 	h.remove.mockReset().mockResolvedValue({ removed_rows: 1, retired: [] });
 	h.confirm.mockClear();
 });
 afterEach(cleanup);
+
+describe('saved copies', () => {
+	const here = { root: '/p/shop', gone: false, copies: 2, bytes: 2048 };
+	const gone = { root: '/p/old', gone: true, copies: 1, bytes: 1024 };
+
+	it('counts every folder’s, and offers to delete only those whose folder is gone', async () => {
+		h.copies.mockResolvedValue([here, gone]);
+		h.deleteLeft.mockResolvedValue([here]);
+		mount();
+		expect(await screen.findByText(/^3 saved copies, 3 KB\./)).toBeTruthy();
+		expect(screen.queryByRole('button', { name: /\/p\/shop/ })).toBeNull();
+		h.confirm.mockResolvedValueOnce(false);
+		const button = screen.getByRole('button', { name: 'Delete the saved copies from /p/old' });
+		await userEvent.click(button);
+		expect(h.deleteLeft).not.toHaveBeenCalled();
+		await userEvent.click(button);
+		expect(h.confirm).toHaveBeenLastCalledWith(
+			expect.stringContaining('can’t be undone'),
+			expect.objectContaining({ title: 'Delete its 1 saved copy?' })
+		);
+		await waitFor(() => expect(h.deleteLeft).toHaveBeenCalledWith('/p/old'));
+		expect(await screen.findByText(/^2 saved copies, 2 KB\./)).toBeTruthy();
+	});
+});
 
 describe('data health', () => {
 	it('a missing database is said, not shown as zero', () => {

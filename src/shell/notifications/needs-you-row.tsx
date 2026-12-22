@@ -1,13 +1,21 @@
 // One row of the "Needs you" panel. Presentational: the panel owns focus,
 // keys, and what happened to a decision.
 
-import type { ReactNode, Ref } from 'react';
+import type { Ref } from 'react';
+import { PanelButton } from '@/components/ui/panel-button';
 import { cn } from '@/components/ui/utils';
 import { askOf, requestSentence } from '@/lib/queries/needs-you';
 import { formatRelativeTime } from '@/lib/relative-time';
 import type { NotificationRow } from '@/lib/tauri-cmd';
-import { ASK_HOLD_MS, askAfterDeadline, askDeadline, type NotificationActionButton } from './actions';
+import {
+	ASK_HOLD_MS,
+	askAfterDeadline,
+	askDeadline,
+	type NotificationActionButton,
+} from './actions';
 import { engineOf } from './asker';
+
+export { PanelButton };
 
 export type RowButton = Omit<NotificationActionButton, 'id' | 'run'> & {
 	id: NotificationActionButton['id'] | 'dismiss';
@@ -30,8 +38,13 @@ export const DONE = {
 	dismiss: 'Dismissed',
 };
 
-/** Diamond: waiting on you. Cross: ended badly. Shape says it, not only colour. */
-export function StateMark({ kind }: { kind: 'waiting' | 'failed' | 'working' | 'done' }) {
+/** Diamond: waiting on you. Cross: ended badly. Two bars: on hold. Shape says
+ *  it, not only colour. */
+export function StateMark({
+	kind,
+}: {
+	kind: 'waiting' | 'failed' | 'working' | 'done' | 'parked';
+}) {
 	return (
 		<svg
 			aria-hidden="true"
@@ -44,12 +57,13 @@ export function StateMark({ kind }: { kind: 'waiting' | 'failed' | 'working' | '
 				kind === 'waiting' && 'fill-[var(--achievement-mark)] stroke-none',
 				kind === 'failed' && 'fill-none stroke-[var(--danger-mark)]',
 				kind === 'working' && 'fill-[var(--live-mark)] stroke-none',
-				kind === 'done' && 'fill-none stroke-[var(--fg-muted)]'
+				(kind === 'done' || kind === 'parked') && 'fill-none stroke-[var(--fg-muted)]'
 			)}
 		>
 			{kind === 'waiting' && <path d="M6 .6 11.4 6 6 11.4.6 6Z" />}
 			{kind === 'failed' && <path d="M2 2 10 10M10 2 2 10" />}
 			{kind === 'working' && <circle cx="6" cy="6" r="4.5" />}
+			{kind === 'parked' && <path d="M4 2v8M8 2v8" />}
 			{kind === 'done' && <path d="M6 2a4 4 0 1 0 0 8a4 4 0 1 0 0-8Z" />}
 		</svg>
 	);
@@ -81,9 +95,7 @@ export function TimeLeft({ row, now }: { row: NotificationRow; now: number }) {
 					style={{ width: `${share * 100}%` }}
 				/>
 			</div>
-			<p className="text-xs text-muted-foreground">
-				{left <= 0 ? over : `${time} ${then}`}
-			</p>
+			<p className="text-xs text-muted-foreground">{left <= 0 ? over : `${time} ${then}`}</p>
 		</div>
 	);
 }
@@ -113,35 +125,6 @@ export function RequestText({ text }: { text: string }) {
 		>
 			{words}
 		</section>
-	);
-}
-
-export function PanelButton({
-	kind,
-	children,
-	...rest
-}: {
-	kind: 'primary' | 'outline' | 'quiet' | 'danger';
-	children: ReactNode;
-} & React.ComponentProps<'button'>) {
-	return (
-		<button
-			type="button"
-			{...rest}
-			className={cn(
-				'inline-flex h-8 shrink-0 items-center rounded-[var(--radius-sm)] border px-3 text-[13px] font-medium outline-none transition-colors motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)]',
-				kind === 'primary' &&
-					'border-transparent bg-[var(--primary)] text-[var(--primary-fg)] hover:opacity-90',
-				kind === 'danger' &&
-					'border-transparent bg-[var(--danger-fill)] text-[var(--primary-fg)] hover:opacity-90',
-				kind === 'outline' &&
-					'border-[var(--edge)] bg-[var(--bg-raised)] text-foreground hover:bg-[var(--bg-sunken)]',
-				kind === 'quiet' &&
-					'border-transparent bg-transparent text-muted-foreground hover:bg-[var(--bg-raised)] hover:text-foreground'
-			)}
-		>
-			{children}
-		</button>
 	);
 }
 

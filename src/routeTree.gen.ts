@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AgentRunsRouteImport } from './routes/agent-runs'
 import { Route as AutomationsRouteImport } from './routes/automations'
+import { Route as ChangesRouteImport } from './routes/changes'
 import { Route as ClaudeRouteRouteImport } from './routes/claude/route'
 import { Route as CronRouteImport } from './routes/cron'
 import { Route as InstallRouteImport } from './routes/install'
@@ -69,6 +70,7 @@ import { Route as SettingsDevicesRouteImport } from './routes/settings/devices'
 import { Route as SettingsEnginesRouteImport } from './routes/settings/engines'
 import { Route as SettingsIntegrationsRouteImport } from './routes/settings/integrations'
 import { Route as SettingsLayoutRouteImport } from './routes/settings/layout'
+import { Route as SettingsLinksRouteImport } from './routes/settings/links'
 import { Route as SettingsMembersRouteImport } from './routes/settings/members'
 import { Route as SettingsNotificationsRouteImport } from './routes/settings/notifications'
 import { Route as SettingsOnboardingRouteImport } from './routes/settings/onboarding'
@@ -104,6 +106,11 @@ const AgentRunsRoute = AgentRunsRouteImport.update({
 const AutomationsRoute = AutomationsRouteImport.update({
   id: '/automations',
   path: '/automations',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ChangesRoute = ChangesRouteImport.update({
+  id: '/changes',
+  path: '/changes',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ClaudeRouteRoute = ClaudeRouteRouteImport.update({
@@ -391,6 +398,11 @@ const SettingsLayoutRoute = SettingsLayoutRouteImport.update({
   path: '/layout',
   getParentRoute: () => SettingsRouteRoute,
 } as any)
+const SettingsLinksRoute = SettingsLinksRouteImport.update({
+  id: '/links',
+  path: '/links',
+  getParentRoute: () => SettingsRouteRoute,
+} as any)
 const SettingsMembersRoute = SettingsMembersRouteImport.update({
   id: '/members',
   path: '/members',
@@ -505,6 +517,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof SettingsRouteRouteWithChildren
   '/agent-runs': typeof AgentRunsRoute
   '/automations': typeof AutomationsRoute
+  '/changes': typeof ChangesRoute
   '/cron': typeof CronRoute
   '/install': typeof InstallRoute
   '/packages': typeof PackagesRoute
@@ -552,6 +565,7 @@ export interface FileRoutesByFullPath {
   '/settings/engines': typeof SettingsEnginesRoute
   '/settings/integrations': typeof SettingsIntegrationsRoute
   '/settings/layout': typeof SettingsLayoutRoute
+  '/settings/links': typeof SettingsLinksRoute
   '/settings/members': typeof SettingsMembersRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/onboarding': typeof SettingsOnboardingRoute
@@ -586,6 +600,7 @@ export interface FileRoutesByTo {
   '/outbox': typeof OutboxRouteRouteWithChildren
   '/agent-runs': typeof AgentRunsRoute
   '/automations': typeof AutomationsRoute
+  '/changes': typeof ChangesRoute
   '/cron': typeof CronRoute
   '/install': typeof InstallRoute
   '/packages': typeof PackagesRoute
@@ -632,6 +647,7 @@ export interface FileRoutesByTo {
   '/settings/engines': typeof SettingsEnginesRoute
   '/settings/integrations': typeof SettingsIntegrationsRoute
   '/settings/layout': typeof SettingsLayoutRoute
+  '/settings/links': typeof SettingsLinksRoute
   '/settings/members': typeof SettingsMembersRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/onboarding': typeof SettingsOnboardingRoute
@@ -669,6 +685,7 @@ export interface FileRoutesById {
   '/settings': typeof SettingsRouteRouteWithChildren
   '/agent-runs': typeof AgentRunsRoute
   '/automations': typeof AutomationsRoute
+  '/changes': typeof ChangesRoute
   '/cron': typeof CronRoute
   '/install': typeof InstallRoute
   '/packages': typeof PackagesRoute
@@ -716,6 +733,7 @@ export interface FileRoutesById {
   '/settings/engines': typeof SettingsEnginesRoute
   '/settings/integrations': typeof SettingsIntegrationsRoute
   '/settings/layout': typeof SettingsLayoutRoute
+  '/settings/links': typeof SettingsLinksRoute
   '/settings/members': typeof SettingsMembersRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/onboarding': typeof SettingsOnboardingRoute
@@ -754,6 +772,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/agent-runs'
     | '/automations'
+    | '/changes'
     | '/cron'
     | '/install'
     | '/packages'
@@ -801,6 +820,7 @@ export interface FileRouteTypes {
     | '/settings/engines'
     | '/settings/integrations'
     | '/settings/layout'
+    | '/settings/links'
     | '/settings/members'
     | '/settings/notifications'
     | '/settings/onboarding'
@@ -835,6 +855,7 @@ export interface FileRouteTypes {
     | '/outbox'
     | '/agent-runs'
     | '/automations'
+    | '/changes'
     | '/cron'
     | '/install'
     | '/packages'
@@ -881,6 +902,7 @@ export interface FileRouteTypes {
     | '/settings/engines'
     | '/settings/integrations'
     | '/settings/layout'
+    | '/settings/links'
     | '/settings/members'
     | '/settings/notifications'
     | '/settings/onboarding'
@@ -917,6 +939,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/agent-runs'
     | '/automations'
+    | '/changes'
     | '/cron'
     | '/install'
     | '/packages'
@@ -964,6 +987,7 @@ export interface FileRouteTypes {
     | '/settings/engines'
     | '/settings/integrations'
     | '/settings/layout'
+    | '/settings/links'
     | '/settings/members'
     | '/settings/notifications'
     | '/settings/onboarding'
@@ -1001,6 +1025,7 @@ export interface RootRouteChildren {
   SettingsRouteRoute: typeof SettingsRouteRouteWithChildren
   AgentRunsRoute: typeof AgentRunsRoute
   AutomationsRoute: typeof AutomationsRoute
+  ChangesRoute: typeof ChangesRoute
   CronRoute: typeof CronRoute
   InstallRoute: typeof InstallRoute
   PackagesRoute: typeof PackagesRoute
@@ -1058,6 +1083,13 @@ declare module '@tanstack/react-router' {
       path: '/automations'
       fullPath: '/automations'
       preLoaderRoute: typeof AutomationsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/changes': {
+      id: '/changes'
+      path: '/changes'
+      fullPath: '/changes'
+      preLoaderRoute: typeof ChangesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/claude': {
@@ -1459,6 +1491,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsLayoutRouteImport
       parentRoute: typeof SettingsRouteRoute
     }
+    '/settings/links': {
+      id: '/settings/links'
+      path: '/links'
+      fullPath: '/settings/links'
+      preLoaderRoute: typeof SettingsLinksRouteImport
+      parentRoute: typeof SettingsRouteRoute
+    }
     '/settings/members': {
       id: '/settings/members'
       path: '/members'
@@ -1669,6 +1708,7 @@ interface SettingsRouteRouteChildren {
   SettingsEnginesRoute: typeof SettingsEnginesRoute
   SettingsIntegrationsRoute: typeof SettingsIntegrationsRoute
   SettingsLayoutRoute: typeof SettingsLayoutRoute
+  SettingsLinksRoute: typeof SettingsLinksRoute
   SettingsMembersRoute: typeof SettingsMembersRoute
   SettingsNotificationsRoute: typeof SettingsNotificationsRoute
   SettingsOnboardingRoute: typeof SettingsOnboardingRoute
@@ -1702,6 +1742,7 @@ const SettingsRouteRouteChildren: SettingsRouteRouteChildren = {
   SettingsEnginesRoute: SettingsEnginesRoute,
   SettingsIntegrationsRoute: SettingsIntegrationsRoute,
   SettingsLayoutRoute: SettingsLayoutRoute,
+  SettingsLinksRoute: SettingsLinksRoute,
   SettingsMembersRoute: SettingsMembersRoute,
   SettingsNotificationsRoute: SettingsNotificationsRoute,
   SettingsOnboardingRoute: SettingsOnboardingRoute,
@@ -1747,6 +1788,7 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsRouteRoute: SettingsRouteRouteWithChildren,
   AgentRunsRoute: AgentRunsRoute,
   AutomationsRoute: AutomationsRoute,
+  ChangesRoute: ChangesRoute,
   CronRoute: CronRoute,
   InstallRoute: InstallRoute,
   PackagesRoute: PackagesRoute,

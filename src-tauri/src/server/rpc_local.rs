@@ -389,10 +389,12 @@ impl DaemonChi {
         data_dir: &Path,
         home: Option<PathBuf>,
         limits: super::shared::session_host::Limits,
+        terminals: Arc<dyn super::shared::session_host::terminal::Terminals>,
     ) {
         let env = self.env(db, data_dir, home);
         let seen_before = env.cache_dir.is_dir();
-        let host = Arc::new(super::shared::session_host::SessionHost::new(env, limits));
+        let host = super::shared::session_host::SessionHost::new(env, limits);
+        let host = Arc::new(host.opening(terminals));
         if self.sessions.set(host.clone()).is_ok() {
             host.keep_tidy();
             if seen_before {
@@ -547,6 +549,7 @@ pub(super) async fn chi_list(state: &AppState, args: &Value) -> RpcResponse {
             limit,
             projects_root.as_deref(),
             super::shared::projects::FsReach::Confined,
+            chi_cache_dir(state).ok().as_deref(),
         )
         .await
     }
@@ -1966,8 +1969,8 @@ mod tests {
             assert_eq!(bad_up["code"], "io_error");
             assert_eq!(std::fs::read(&file).unwrap(), b"{ not json");
 
-            // The desktop policy is unchanged: a missing config is io_error,
-            // and its upsert creates nothing.
+            // `MissingConfig::Error`: a missing config is io_error, and its
+            // upsert creates nothing.
             std::fs::remove_dir_all(d.home.join(".atelier")).unwrap();
             let desk = agent_ops::list_jobs(Some(&d.home), MissingConfig::Error)
                 .await

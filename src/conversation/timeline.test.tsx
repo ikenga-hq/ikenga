@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./ask-card', () => ({
@@ -139,6 +139,47 @@ describe('Timeline', () => {
 		expect(again).toHaveLength(1);
 		fireEvent.click(again[0]);
 		expect(send).toHaveBeenCalledWith('do b', []);
+	});
+
+	it('goes to what was looked for once, and gives it the focus', () => {
+		const events = [started, text('First.', 'a'), text('The **log**in page.', 'b')];
+		const turns = turnsOf(events);
+		const goal = { key: 't:3', words: 'LOGIN page', n: 1e6 };
+		const { container, rerender } = render(
+			<Timeline view={view(turns, { goal })} touch={false} onOpenFiles={() => {}} />
+		);
+		const row = container.querySelector<HTMLElement>('[data-found]')!;
+		expect(row.textContent).toBe('The login page.');
+		expect(document.activeElement).toBe(row);
+		act(() => row.blur());
+		expect(container.querySelector('[data-found]')).toBeNull();
+		rerender(<Timeline view={view([...turns], { goal })} touch={false} onOpenFiles={() => {}} />);
+		expect(document.activeElement).not.toBe(row);
+	});
+
+	it('an older part shows nothing of now, and offers the way back', () => {
+		const leave = vi.fn();
+		const loadLater = vi.fn(async () => {});
+		const old = turnsOf([
+			started,
+			{ type: 'user_message', content: [{ type: 'text', text: 'long ago' }] },
+			{ type: 'ask_opened', request_id: 'r', notification_id: 1, tool_call_id: '1' },
+		]);
+		const past = {
+			turns: old,
+			hasEarlier: false,
+			loadEarlier: async () => {},
+			loadLater,
+			leave,
+		};
+		show([started, text('newest')], { past, state: 'running' });
+		expect(screen.getByText('long ago')).toBeTruthy();
+		expect(screen.getByText(/Jump to the latest messages to see whether/)).toBeTruthy();
+		expect(document.querySelector('.tl-flow')!.textContent).not.toMatch(/newest|thinking/);
+		// Its end is on screen, so what follows is fetched.
+		expect(loadLater).toHaveBeenCalled();
+		fireEvent.click(screen.getByRole('button', { name: 'Jump to latest' }));
+		expect(leave).toHaveBeenCalled();
 	});
 
 	it('leaves out a cost it was not given', () => {

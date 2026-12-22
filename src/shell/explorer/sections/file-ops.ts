@@ -14,6 +14,7 @@
 import { create } from 'zustand';
 import { RPC_REQUIREMENTS } from '@/lib/access/rpc-requirements.gen';
 import { useEditingStore } from '@/lib/editing/editing-store';
+import { moveMarks } from '@/lib/artifact/marks';
 import { fsKind, fsMkdir, fsRename, fsTrash, fsWriteText } from '@/lib/tauri-cmd';
 import { isUnavailableOnServer } from '@/lib/transport/unavailable';
 import { isRemoteWebSession } from '@/lib/transport';
@@ -169,6 +170,8 @@ export async function moveEntry(path: string, destDir: string, rawName?: string)
 		if (!sameFolder && dirOf(dest) === dirOf(from)) {
 			throw new Error('This server can’t move files yet; the item was renamed in place.');
 		}
+		// Stars and kinds kept for it, or for anything in it, go along.
+		void moveMarks(from, dest).catch((e) => console.warn('[files] stars not moved', e));
 		return dest;
 	} catch (e) {
 		const msg = e instanceof Error ? e.message : String(e);

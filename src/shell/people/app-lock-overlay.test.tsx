@@ -1,4 +1,4 @@
-// WP-72: the D-05 `locked` overlay. Written, not run (DEC-50).
+// The lock screen: what it hides, what it says, and what it never shows.
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -73,7 +73,7 @@ describe('AppLockOverlay', () => {
 		});
 		expect(root.contains(lock)).toBe(false);
 		expect(root.hasAttribute('inert')).toBe(true);
-		expect(screen.getByText('ned-desktop · locked after 15 min idle')).toBeTruthy();
+		expect(screen.getByText('ned-desktop, after 15 minutes away')).toBeTruthy();
 		// The recovery path lives in Profile › App lock, never on the lock itself.
 		expect(screen.queryByText(/app-lock\.json/)).toBeNull();
 	});
@@ -92,7 +92,9 @@ describe('AppLockOverlay', () => {
 			fireEvent.click(screen.getByRole('button', { name: 'Unlock' }));
 		});
 		expect(mocks.appLockUnlock).toHaveBeenCalledWith('0000');
-		expect(await screen.findByText(/Two attempts left/)).toBeTruthy();
+		expect(
+			await screen.findByText('That’s not the code. 2 more tries before you have to wait.')
+		).toBeTruthy();
 		expect(document.querySelector('[data-state="locked"]')).not.toBeNull();
 	});
 
@@ -126,20 +128,76 @@ describe('AppLockOverlay', () => {
 		expect(seen).not.toHaveBeenCalled();
 	});
 
-	it('draws the OS button disabled, with the reason, where the OS has one', async () => {
-		mocks.appLockStatus.mockResolvedValue(
-			status({
-				biometric: {
-					kind: 'windows-hello',
-					label: 'Windows Hello',
-					available: false,
-					reason: "Windows Hello isn't wired into this build yet.",
-				},
-			})
-		);
+	it('during a wait the field keeps focus, Unlock does nothing, and it is read out once', async () => {
+		mocks.appLockStatus.mockResolvedValue(status());
+		mocks.appLockUnlock.mockResolvedValue({
+			ok: false,
+			error: 'Wrong PIN. Wait 30 s before trying again.',
+			status: status({ retryInMs: 30_000 }),
+		});
 		render(<AppLockOverlay />, { container: root });
-		const btn = await screen.findByRole('button', { name: /Use Windows Hello/ });
-		expect((btn as HTMLButtonElement).disabled).toBe(true);
+		const input = await screen.findByLabelText('PIN or passphrase');
+		fireEvent.change(input, { target: { value: '0000' } });
+		await act(async () => {
+			fireEvent.submit(input.closest('form') as HTMLFormElement);
+		});
+		expect(screen.getByRole('alert').textContent).toBe(
+			'That’s not the code. Try again in 30 seconds.'
+		);
+		expect(document.activeElement).toBe(input);
+		expect((input as HTMLInputElement).readOnly).toBe(true);
+		fireEvent.click(screen.getByRole('button', { name: 'Unlock' }));
+		expect(mocks.appLockUnlock).toHaveBeenCalledTimes(1);
+	});
+
+	it('"Forgot your code?" opens in place, gives no steps, and goes back', async () => {
+		mocks.appLockStatus.mockResolvedValue(status());
+		render(<AppLockOverlay />, { container: root });
+		fireEvent.click(await screen.findByRole('button', { name: 'Forgot your code?' }));
+		expect(screen.getByRole('dialog', { name: 'Forgot your code?' })).toBeTruthy();
+		expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Back' }));
+		expect(document.body.textContent).not.toMatch(/app-lock\.json|[Dd]elete|[Qq]uit/);
+		expect(screen.queryByRole('link')).toBeNull();
+		fireEvent.keyDown(screen.getByRole('button', { name: 'Back' }), { key: 'Escape' });
+		await waitFor(() =>
+			expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Forgot your code?' }))
+		);
+		expect(document.querySelector('[data-state="locked"]')).not.toBeNull();
+	});
+
+	it('hides everything beside the app too, and gives each back what it had', async () => {
+		const open = document.body.appendChild(document.createElement('div'));
+		const already = document.body.appendChild(document.createElement('div'));
+		already.setAttribute('inert', '');
+		mocks.appLockStatus.mockResolvedValue(status());
+		render(<AppLockOverlay />, { container: root });
+		await screen.findByLabelText('PIN or passphrase');
+		const later = document.body.appendChild(document.createElement('div'));
+		await waitFor(() => expect(later.hasAttribute('inert')).toBe(true));
+		expect(open.hasAttribute('inert')).toBe(true);
+		expect(document.querySelector('[data-app-lock]')?.hasAttribute('inert')).toBe(false);
+		act(() => useAppLockStore.getState().setStatus(status({ locked: false, reason: null })));
+		expect([root, open, already, later].map((el) => el.hasAttribute('inert'))).toEqual([
+			false,
+			false,
+			true,
+			false,
+		]);
+		for (const el of [open, already, later]) el.remove();
+	});
+
+	it('offers the system’s own unlock only where it works', async () => {
+		const hello = { kind: 'windows-hello' as const, label: 'Windows Hello', reason: '' };
+		mocks.appLockStatus.mockResolvedValue(status({ biometric: { ...hello, available: false } }));
+		render(<AppLockOverlay />, { container: root });
+		await screen.findByLabelText('PIN or passphrase');
+		expect(screen.queryByRole('button', { name: /Windows Hello/ })).toBeNull();
+		act(() =>
+			useAppLockStore
+				.getState()
+				.setStatus(status({ method: 'os', biometric: { ...hello, available: true } }))
+		);
+		expect(screen.getByRole('button', { name: 'Use Windows Hello' })).toBeTruthy();
 	});
 
 	it('follows the store: an unlock from another window removes it', async () => {

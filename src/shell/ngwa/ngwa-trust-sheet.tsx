@@ -42,8 +42,8 @@ import {
 	type KeybindingRule,
 } from '@/lib/actions/client';
 import { bindingsHash, trustShown, untrustedActions } from '@/lib/actions/runner/trust';
-import { TIER_LABELS } from '@/lib/access/caps.gen';
 import { type AccessStatus, accessStatus } from '@/lib/access/client';
+import { TIER_WORDS } from '@/lib/access/words';
 import { PanelButton } from '@/shell/notifications/needs-you-row';
 import { PermissionList } from './permission-list';
 import { SheetFrame } from './sheet-frame';
@@ -124,7 +124,7 @@ export function operatorPolicy(
 		canInstall,
 		line: status.share
 			? `Your role in ${status.share.projectName} can't install packages.`
-			: `This device can’t install packages. It is ${TIER_LABELS[status.credential.tier].label}.`,
+			: `This device can’t install packages. It is set to ${TIER_WORDS[status.credential.tier].label}.`,
 	};
 }
 

@@ -6,8 +6,8 @@
 //! * [`wire`] — its events as driver events.
 //! * [`policy`] — what it may do without asking, and what needs a person.
 
-mod policy;
-mod wire;
+pub(super) mod policy;
+pub(super) mod wire;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -24,8 +24,11 @@ use tokio::sync::{mpsc, watch, Notify};
 use self::policy::{Place, Rules, Verdict};
 use self::wire::{Out, Permission, Translator};
 use super::claude::{engine_path, lock, CLOSE_GRACE, KILL_GRACE, MAX_PICTURE_BYTES};
-use super::driver::{Driver, DriverCaps, DriverEvent, EventSink, LiveEngine, StartSpec};
+use super::driver::{
+    Driver, DriverCaps, DriverEvent, EventSink, LiveEngine, StartSpec, TerminalStart,
+};
 use super::files::{self, Attachment};
+use super::terminal::Procs;
 use crate::executor::PipedOpts;
 use crate::server::shared::acp_mode::AcpSessionMode;
 use crate::server::shared::chi_exec::{self, ChiEnv, EngineLaunch, StderrTail, ENGINE_PIPED_OPTS};
@@ -63,7 +66,7 @@ impl Driver for OpenCodeDriver {
             modes: &["plan", "default", "auto"],
             images: true,
             history: false,
-            open_in_terminal: false,
+            open_in_terminal: true,
         }
     }
 
@@ -143,11 +146,33 @@ impl Driver for OpenCodeDriver {
             }
         })
     }
+
+    fn terminal_command<'a>(
+        &'a self,
+        env: &'a ChiEnv,
+        start: TerminalStart<'a>,
+    ) -> BoxFuture<'a, Result<Vec<String>, String>> {
+        Box::pin(async move {
+            let launch =
+                chi_exec::resolve_engine("opencode", &env.reporting_resolver(), start.cwd).await?;
+            let mut args = ["--session", start.resume].map(str::to_string).to_vec();
+            if let Some(m) = start.model {
+                args.extend(["--model".to_string(), m.to_string()]);
+            }
+            Ok(chi_exec::terminal_argv(&launch, &args, start.cwd))
+        })
+    }
+
+    /// The host's own server isn't among them: nothing on its command line
+    /// says which conversation it has.
+    fn holders(&self, procs: &Procs, _env: &ChiEnv, external_id: &str) -> HashSet<u32> {
+        procs.resuming("opencode", external_id)
+    }
 }
 
 /// End the process and what it started: the installed command can be a
 /// script around the real one.
-async fn end_group(pid: Option<u32>) {
+pub(super) async fn end_group(pid: Option<u32>) {
     let Some(pid) = pid else { return };
     if let Err(e) = chi_runner::kill_process_group(pid, KILL_GRACE).await {
         tracing::warn!("opencode session: could not stop pid {pid}: {e}");
@@ -723,7 +748,7 @@ async fn work(
 
 /// A person's message. Every attachment is named by its path, so OpenCode
 /// can also copy or convert it; a picture is shown as well.
-async fn message(text: &str, attachments: &[Attachment], in_wsl: bool) -> Vec<Value> {
+pub(super) async fn message(text: &str, attachments: &[Attachment], in_wsl: bool) -> Vec<Value> {
     let mut parts = Vec::new();
     let mut list = String::from("Attached files:");
     for a in attachments {

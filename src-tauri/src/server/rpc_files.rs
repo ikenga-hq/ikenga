@@ -146,7 +146,14 @@ pub(super) async fn fs_write(state: &AppState, args: &Value) -> RpcResponse {
         // The deep resolver, not `resolver(state)`: a write may target a file in a folder that
         // does not exist yet, so the allowlist check walks up to the nearest existing ancestor,
         // and it carries the `..` and dangling-link refusals `reserved.rs` pins.
-        shared_fs::write(&|p: &str| state.path_guard.resolve_deep(p), &path, &data).await
+        let resolve = |p: &str| state.path_guard.resolve_deep(p);
+        // `createNew`: refuse instead of replacing a file that is already there.
+        let create_new: Option<bool> = targ(args, &["createNew", "create_new"])?;
+        if create_new == Some(true) {
+            shared_fs::write_new(&resolve, &path, &data).await
+        } else {
+            shared_fs::write(&resolve, &path, &data).await
+        }
     }
     .await;
     respond("fs_write", r)
@@ -659,15 +666,7 @@ pub(super) async fn git_status(state: &AppState, args: &Value) -> RpcResponse {
         }
 
         let guard = state.path_guard.clone();
-        let paths = match git::prepare_git_paths(canonical_root.clone(), move |p: &Path| {
-            guard.check(p).is_ok()
-        })
-        .await?
-        {
-            Some(p) => p,
-            None => return Ok(None),
-        };
-        git::run_hardened_git_status(&canonical_root, paths).await
+        git::read_git_status(&canonical_root, move |p: &Path| guard.check(p).is_ok()).await
     }
     .await;
     respond("git_status", r)
@@ -1360,6 +1359,19 @@ mod tests {
 
         ok(r, "fs_write", json!({ "path": deep, "bytes": [9] })).await;
         assert_eq!(std::fs::read(d.allowed.join("deep/er/f.bin")).unwrap(), [9]);
+
+        // A new file is refused where one exists, and made where none does.
+        let taken = json!({ "path": deep, "bytes": [7], "createNew": true });
+        assert!(err(r, "fs_write", taken).await.contains("already exists"));
+        assert_eq!(std::fs::read(d.allowed.join("deep/er/f.bin")).unwrap(), [9]);
+        let free = s(&d.allowed.join("deep/er/g.bin"));
+        ok(
+            r,
+            "fs_write",
+            json!({ "path": free, "bytes": [7], "createNew": true }),
+        )
+        .await;
+        assert_eq!(std::fs::read(d.allowed.join("deep/er/g.bin")).unwrap(), [7]);
     }
 
     #[tokio::test]

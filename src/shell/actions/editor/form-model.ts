@@ -75,7 +75,7 @@ export const SECTION_CHOICES: readonly { id: string; label: string }[] = [
 	{ id: 'artifacts', label: 'Artifacts' },
 	{ id: 'session', label: 'Sessions' },
 	{ id: 'scratchpads', label: 'Scratchpads' },
-	{ id: 'todos', label: 'Todos' },
+	{ id: 'todos', label: 'To-dos' },
 	{ id: 'views', label: 'Views' },
 ];
 

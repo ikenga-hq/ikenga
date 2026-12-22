@@ -106,6 +106,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "json"] }
 # Used by render::process to parse Remotion CLI progress lines.
 regex = "1"
+# Search across conversations (`session_host::find`): fast substring search, and
+# comparing letters that can be written more than one way.
+memchr = "2"
+unicode-normalization = "0.1"
 # YAML frontmatter parsing for `.claude/agents/*.md`, `.claude/skills/*/SKILL.md`,
 # `.claude/commands/*.md`. Frontmatter has multi-line list values (skills-used,
 # allowed-tools) so a real YAML parser is required.
@@ -137,7 +141,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 # .ikbak. armor disabled — bundle is binary already.
 age = { version = "0.10", default-features = false }
 which = "7"
-sysinfo = { version = "0.36.1", default-features = false, features = ["disk"] }
+sysinfo = { version = "0.36.1", default-features = false, features = ["disk", "system"] }
 # Embeds the starter `.claude/` templates (agents/skills/commands) directly
 # into the release binary so Phase 6's scaffolder doesn't need to shell out
 # to cc-config or carry loose files on disk. Source tree:

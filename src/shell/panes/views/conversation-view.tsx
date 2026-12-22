@@ -28,6 +28,7 @@ import {
 	useConversationsEnabled,
 } from '@/shell/conversations/store';
 import { useConversationSync } from '@/shell/conversations/sync';
+import { showConversationTerminal } from '@/shell/conversations/terminal';
 import { createClaudeTerminalSession } from '@/terminal/single-terminal';
 
 import { DetachedSurfacePlaceholder } from './detached-placeholder';
@@ -77,6 +78,7 @@ export default function ConversationPaneView({
 					// the viewer pane, can't read them.
 					if (file && file.attachmentId === null) openFileBeside(paneId, file.path);
 				}}
+				onShowTerminal={(terminal, session) => showConversationTerminal(terminal, session, paneId)}
 				onGone={() => closeConversation(sessionId)}
 			/>
 		</div>
