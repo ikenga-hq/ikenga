@@ -8,10 +8,12 @@
 
 import { AppWindow, CalendarClock, FolderOpen } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { cn } from '@/components/ui/utils';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useNeedsYou } from '@/lib/queries/needs-you';
 import { formatRelativeTime } from '@/lib/relative-time';
 import { isSidebarHidden, useShellStore } from '@/lib/shell/shell-store';
+import { isRemoteWebSession } from '@/lib/tauri-cmd';
 import { useNow } from '@/lib/use-now';
 import { plural } from '@/lib/work-lists/words';
 import { rowState } from '@/shell/automations/groups';
@@ -22,6 +24,7 @@ import { openConversation } from '@/shell/conversations/open';
 import { PanelButton, StateMark } from '@/shell/notifications/needs-you-row';
 import { useTodoChanges } from '@/shell/todos/use-todo-change';
 import { todoLine, useWho } from '@/shell/todos/who';
+import { inDesktopApp } from '@/shell/work-lists/not-here';
 import {
 	type OpenSession,
 	type Part,
@@ -35,7 +38,7 @@ import { useHomeView } from './home-view';
 import { InstructionBox } from './instruction-box';
 import { NeedsList } from './needs-list';
 import { resumePast } from './resume';
-import { Failed, Row, RowIcon, Section } from './section';
+import { CARD, Failed, Row, RowIcon, Section } from './section';
 import { doingText, headingFor, pastText, sublineFor } from './words';
 
 const MOST = 4;
@@ -103,6 +106,22 @@ function PastRow({ past, now }: { past: PastSession; now: number }) {
 function NextSection({ part }: { part: ReturnType<typeof useNextTodos> }) {
 	const who = useWho();
 	const changes = useTodoChanges();
+	if (isRemoteWebSession()) {
+		return (
+			<section
+				aria-labelledby="home-next"
+				data-home-section="next"
+				className="flex flex-col gap-2.5"
+			>
+				<h2 id="home-next" className="text-sm font-semibold text-foreground">
+					Next
+				</h2>
+				<p className={cn(CARD, 'px-4 py-3 text-[13px] text-muted-foreground')}>
+					{inDesktopApp('To-dos')}
+				</p>
+			</section>
+		);
+	}
 	return (
 		<Section
 			id="next"

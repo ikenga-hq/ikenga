@@ -702,9 +702,9 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
     ),
     // who added and changed a to-do or scratchpad, and what the person wrote
     (
-        76,
-        "0076_work_list_writers",
-        include_str!("../migrations/0076_work_list_writers.sql"),
+        77,
+        "0077_work_list_writers",
+        include_str!("../migrations/0077_work_list_writers.sql"),
     ),
 ];
 

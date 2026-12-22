@@ -14,7 +14,7 @@
 //             them offers Undo; the status line says what happened.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Download, Folder, Trash2 } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 import type { NgwaItem } from '@ikenga/contract';
 import {
 	Dialog,
@@ -24,6 +24,7 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from '@/components/ui/dialog';
+import { cn } from '@/components/ui/utils';
 import { shortSha } from '@/lib/registry/primitives';
 import {
 	isObaPinMismatch,
@@ -39,6 +40,7 @@ import {
 	type ObaRelinkRow,
 } from '@/lib/tauri-cmd';
 import { open as openDialog } from '@/lib/transport/dialog-shim';
+import { PanelButton } from '@/shell/notifications/needs-you-row';
 import { errText, isDirKind, samePath, scopeKeyOf } from './ngwa-scope-model';
 
 /** What the vault records about a git / npx item. */
@@ -85,8 +87,11 @@ export interface RemoteRemoveRequest {
 
 export type RemoteDialogResult = { ok: true; text: string } | { ok: false; text: string } | null;
 
+const FRAME =
+	'flex max-h-[85vh] flex-col gap-0 overflow-hidden border-[var(--edge)] bg-[var(--bg-surface)] p-0';
+
 function when(ms: number | null): string {
-	if (!ms) return 'at an unrecorded time';
+	if (!ms) return 'a time that wasn’t recorded';
 	return new Date(ms).toLocaleDateString(undefined, {
 		year: 'numeric',
 		month: 'short',
@@ -155,7 +160,7 @@ function RemoteUpdateBody({
 			onChanged();
 		} catch (e) {
 			setAuto(!v);
-			setError({ text: `Auto-update was not changed: ${errText(e)}`, mismatch: false });
+			setError({ text: `That wasn’t changed: ${errText(e)}`, mismatch: false });
 		}
 	}
 
@@ -166,7 +171,7 @@ function RemoteUpdateBody({
 			await obaUpdate(R.kind, R.name, target);
 			onClose({
 				ok: true,
-				text: `${label} updated ${a} → ${b} — ${links} ${links === 1 ? 'link follows' : 'links follow'} it`,
+				text: `Updated ${label} from ${a} to ${b}, everywhere it is used`,
 			});
 		} catch (e) {
 			setError({ text: errText(e), mismatch: isObaPinMismatch(e) });
@@ -177,50 +182,51 @@ function RemoteUpdateBody({
 	}
 
 	return (
-		<DialogContent data-ngwa-confirm data-ngwa-remote data-remote-update showCloseButton={false}>
-			<DialogHeader>
-				<DialogTitle>
-					<Download className="h-4 w-4 inline mr-1.5" />
-					Update {label}
+		<DialogContent
+			data-ngwa-confirm
+			data-ngwa-remote
+			data-remote-update
+			showCloseButton={false}
+			className={FRAME}
+		>
+			<DialogHeader className="min-h-0 gap-3 overflow-y-auto px-5 pb-4 pt-5 text-left">
+				<DialogTitle className="text-xl font-medium leading-tight [font-family:var(--font-display)]">
+					Update {label} to {b}?
 				</DialogTitle>
 				<DialogDescription asChild>
 					<div className="ngwa-confirm-body">
-						<div className="drow">
-							<span className="k2">Source</span>
-							<span className="val mono">
-								{R.source} · {R.url}
-							</span>
-							<span className="rt meta">
-								{R.fromCatalog ? 'curated catalog' : 'added from a URL'}
-							</span>
-						</div>
-						<div className="drow">
-							<span className="k2">Installed</span>
-							<span className="val mono">{a}</span>
-							<span className="rt meta">resolved {when(R.resolvedAtMs)}</span>
-						</div>
-						<div className="drow">
-							<span className="k2">{R.catalogPin ? 'Catalog pin' : 'At the remote'}</span>
-							<span className="val mono yes">{b}</span>
-							<span className="rt meta">
-								{R.catalogPin
-									? 'moved by the signed catalog'
-									: `HEAD of ${R.ref ?? 'the default branch'}`}
-							</span>
-						</div>
-						<div className="drow">
-							<span className="k2">Links</span>
-							<span className="val">{links} — they keep pointing at the vault copy</span>
-							<span className="rt meta">nothing to relink</span>
-						</div>
 						<p data-swap>
-							Update fetches <b>{b}</b> into a staging folder and swaps it in one step. If the fetch
-							fails, <b>{a}</b> stays exactly as it is.
+							If the new version can’t be fetched, you stay on <b>{a}</b>.
 						</p>
+						<dl className="facts">
+							<div>
+								<dt>You have</dt>
+								<dd>
+									<code>{a}</code>, since {when(R.resolvedAtMs)}
+								</dd>
+							</div>
+							<div>
+								<dt>{R.catalogPin ? 'In the Store’s list' : 'There now'}</dt>
+								<dd>
+									<code>{b}</code>
+									{!R.catalogPin && R.ref && `, on ${R.ref}`}
+								</dd>
+							</div>
+							<div>
+								<dt>From</dt>
+								<dd>
+									<code>{R.url}</code>
+								</dd>
+							</div>
+							<div>
+								<dt>Used in</dt>
+								<dd>{links === 1 ? '1 place' : `${links} places`}, all updated together</dd>
+							</div>
+						</dl>
 						{!R.fromCatalog && (
 							<p className="warn" data-trust-line>
-								This source is not in the signed catalog. Nobody but you reviews what changed
-								between {a} and {b}.
+								It isn’t in the Store’s list, so nobody but you has looked at what changed between {a}{' '}
+								and {b}.
 							</p>
 						)}
 						<label className="ackrow">
@@ -232,21 +238,18 @@ function RemoteUpdateBody({
 								onChange={(e) => void toggleAuto(e.target.checked)}
 							/>
 							<span>
-								Keep {label} updated automatically.{' '}
-								{R.fromCatalog
-									? 'Catalog installs start with this on.'
-									: 'Direct installs start with this off.'}
+								Keep {label} up to date by itself from now on.
 							</span>
 						</label>
 						{error && (
 							<p className="bad" role="alert" data-update-error>
 								{error.mismatch ? (
 									<>
-										The remote no longer serves <b>{b}</b> — nothing was written, and {a} is
-										unchanged. Re-check the remote to see what it serves now.{' '}
+										It changed again since you looked, so nothing was installed and you are still on {a}.
+										Check again to see what is there now.{' '}
 									</>
 								) : (
-									'Update failed: '
+									'Not updated. '
 								)}
 								<code>{error.text}</code>
 							</p>
@@ -254,33 +257,31 @@ function RemoteUpdateBody({
 					</div>
 				</DialogDescription>
 			</DialogHeader>
-			<DialogFooter>
+			<DialogFooter className="flex-row justify-end gap-2 border-t border-border-soft px-5 py-3">
+				<PanelButton kind="outline" disabled={busy} onClick={() => onClose(null)}>
+					Stay on {a}
+				</PanelButton>
 				{error?.mismatch ? (
-					<button
-						type="button"
-						className="chip on"
-						data-recheck
+					<PanelButton
+						kind="primary"
+						data-recheck=""
 						onClick={() => {
 							onRecheck(R);
 							onClose(null);
 						}}
 					>
-						Re-check the remote
-					</button>
+						Check again
+					</PanelButton>
 				) : (
-					<button
-						type="button"
-						className="chip on"
+					<PanelButton
+						kind="primary"
 						disabled={busy}
 						aria-busy={busy || undefined}
 						onClick={() => void run()}
 					>
-						{busy ? `Fetching ${b} · swapping in place` : `Update to ${b}`}
-					</button>
+						{busy ? 'Updating…' : 'Update'}
+					</PanelButton>
 				)}
-				<button type="button" className="chip" disabled={busy} onClick={() => onClose(null)}>
-					Keep {a}
-				</button>
 			</DialogFooter>
 		</DialogContent>
 	);
@@ -437,9 +438,9 @@ function RemoteRemoveBody({
 		try {
 			await obaUnlinkOne(path);
 			setLinks((ls) => (ls ?? []).filter((l) => l !== path));
-			setNote({ tone: 'ok', text: `Unlinked ${path}` });
+			setNote({ tone: 'ok', text: `Removed it from ${path}` });
 		} catch (e) {
-			setNote({ tone: 'bad', text: `Unlink failed: ${errText(e)}` });
+			setNote({ tone: 'bad', text: `Not removed: ${errText(e)}` });
 		} finally {
 			onChanged();
 		}
@@ -450,18 +451,18 @@ function RemoteRemoveBody({
 			const picked = await openDialog({
 				directory: isDirKind(R.kind),
 				multiple: false,
-				title: `Choose a ${R.kind} named ${R.name}`,
+				title: `Choose another copy of ${R.name}`,
 			});
 			const path = Array.isArray(picked) ? picked[0] : picked;
 			if (path) setRelinkTo(path);
 		} catch (e) {
-			setNote({ tone: 'bad', text: `Couldn't open the folder picker: ${errText(e)}` });
+			setNote({ tone: 'bad', text: `Couldn’t open the folder picker: ${errText(e)}` });
 		}
 	}
 
 	/** Delete the vault copy once its links are dealt with; branch on the verdict. */
 	async function deleteMaster(done: string) {
-		setBusy('Deleting the vault copy');
+		setBusy('Deleting it');
 		const outcome = await obaSafeDelete(R.kind, R.name);
 		if (outcome.verdict === 'deleted' || outcome.verdict === 'unlinked') {
 			onClose({ ok: true, text: done });
@@ -470,7 +471,7 @@ function RemoteRemoveBody({
 		if (outcome.verdict === 'refused_external') {
 			setNote({
 				tone: 'bad',
-				text: 'External masters are never deleted by Ngwa. It lives outside the vault — manage it where it is published.',
+				text: 'Not deleted. Its files are outside the folder Ikenga looks after, so remove them where they are.',
 			});
 			return;
 		}
@@ -478,7 +479,7 @@ function RemoteRemoveBody({
 		setLinks(outcome.dependents);
 		setNote({
 			tone: 'bad',
-			text: `Not deleted: ${outcome.dependents.length} ${outcome.dependents.length === 1 ? 'link' : 'links'} appeared while removing. They are listed again above; your choice is kept.`,
+			text: `Not deleted. ${outcome.dependents.length === 1 ? 'Something else started' : `${outcome.dependents.length} other places started`} using it meanwhile. The list above is up to date; your choice is kept.`,
 		});
 	}
 
@@ -489,38 +490,38 @@ function RemoteRemoveBody({
 		setRelinkRows(null);
 		try {
 			if (choice === 'forget') {
-				setBusy('Forgetting');
+				setBusy('Taking it off the list');
 				await obaForget(R.kind, R.name);
 				onForgotten(R);
 				onClose({
 					ok: true,
-					text: `Forgot ${label} — its files and ${n} ${n === 1 ? 'link are' : 'links are'} untouched`,
+					text: `Took ${label} off the list. Its files are as they were.`,
 				});
 				return;
 			}
 			if (choice === 'relink') {
 				if (!target) return;
-				setBusy(`Relinking ${n}`);
+				setBusy('Pointing them at the other copy');
 				const rows = await obaRelinkDependents(links, target);
 				const failed = rows.filter((r) => !r.ok);
 				if (failed.length) {
 					setRelinkRows(rows);
 					setNote({
 						tone: 'bad',
-						text: `${failed.length} of ${rows.length} links could not be relinked, so the vault copy was kept.`,
+						text: `${failed.length} of ${rows.length} couldn’t be pointed at the other copy, so this one was kept.`,
 					});
 					await recheck();
 					return;
 				}
-				await deleteMaster(`Relinked ${n} to ${target} and deleted the vault copy`);
+				await deleteMaster(`Deleted ${label}. ${n === 1 ? 'The place' : `The ${n} places`} that used it now use ${target}`);
 				return;
 			}
 			for (const l of links) {
-				setBusy(`Unlinking ${n}`);
+				setBusy('Removing it everywhere');
 				await obaUnlinkOne(l);
 			}
 			await deleteMaster(
-				`Removed ${label}${n ? ` — ${n} ${n === 1 ? 'link' : 'links'} unlinked, vault copy deleted` : ' — vault copy deleted'}`
+				`Deleted ${label}${n ? `, and removed it from ${n} ${n === 1 ? 'place' : 'places'}` : ''}`
 			);
 		} catch (e) {
 			setNote({ tone: 'bad', text: errText(e) });
@@ -539,11 +540,11 @@ function RemoteRemoveBody({
 		? 'Remove'
 		: choice === 'unlink'
 			? n
-				? `Unlink ${n} and delete`
-				: 'Delete'
+				? `Remove from ${n} and delete`
+				: 'Delete it'
 			: choice === 'relink'
-				? `Relink ${n} and delete`
-				: 'Forget';
+				? 'Switch and delete'
+				: 'Take it off the list';
 	const blocked =
 		checking ||
 		(needAck && !ack) ||
@@ -583,13 +584,12 @@ function RemoteRemoveBody({
 			data-ngwa-confirm
 			data-ngwa-remote
 			data-remote-remove
-			className="wide"
+			className={cn(FRAME, 'wide')}
 			showCloseButton={false}
 		>
-			<DialogHeader>
-				<DialogTitle>
-					<Trash2 className="h-4 w-4 inline mr-1.5" />
-					Remove {label}
+			<DialogHeader className="min-h-0 gap-3 overflow-y-auto px-5 pb-4 pt-5 text-left">
+				<DialogTitle className="text-xl font-medium leading-tight [font-family:var(--font-display)]">
+					Remove {label}?
 				</DialogTitle>
 				<DialogDescription asChild>
 					<div className="ngwa-confirm-body">
@@ -598,99 +598,69 @@ function RemoteRemoveBody({
 								<p>
 									<span className="emberbar">
 										<i />
-										Finding everything that points at {label}…
+										Looking for everywhere {label} is used…
 									</span>
-								</p>
-								<p>
-									Every scope and every engine is read from disk, not from a stored list, so a lost
-									install record cannot hide a link.
 								</p>
 								{checkError && (
 									<p className="bad" role="alert">
-										Couldn't read the links: <code>{checkError}</code>
+										Couldn’t find out where it is used, so it can’t be removed yet: <code>{checkError}</code>
 									</p>
 								)}
 							</div>
 						) : (
 							<>
 								<p>
-									<b>{label}</b> lives once in the vault and is linked into{' '}
-									{n ? `${n} ${n === 1 ? 'place' : 'places'}` : 'nothing'}. Ngwa never deletes a
-									folder that something still points at, so each link is dealt with first.
+									{n
+										? `${n} ${n === 1 ? 'place uses' : 'places use'} this copy. Once it’s deleted, you can’t get it back.`
+										: 'Nothing uses it. Once it’s deleted, you can’t get it back.'}
 								</p>
-
-								<div className="subhead first">Linked into · {n}</div>
-								<div data-linked>
-									{n ? (
-										links.map((path) => (
+								{n > 0 && (
+									<div data-linked>
+										<div className="subhead first">Used in {n}</div>
+										{links.map((path) => (
 											<div className="drow" key={path} data-link={path}>
 												<span className="k2">{linkScope(path)}</span>
 												<span className="val mono">{path}</span>
 												<span className="rt">
-													<button
-														type="button"
-														className="chip"
+													<PanelButton
+														kind="quiet"
 														data-unlink={path}
 														disabled={busy !== null}
 														onClick={() => void unlinkOne(path)}
 													>
-														Unlink
-													</button>
+														Remove here only
+													</PanelButton>
 												</span>
 											</div>
-										))
-									) : (
-										<div className="drow">
-											<span className="k2">—</span>
-											<span className="val no">no links left — the vault copy stands alone</span>
-										</div>
-									)}
-								</div>
-
-								<div className="subhead">Required by · {requiredBy.length}</div>
-								<div data-required-by>
-									{requiredBy.length ? (
-										requiredBy.map((r) => (
-											<div className="drow" key={`${r.kind}:${r.name}`}>
-												<span className="k2 mono">{r.name}</span>
-												<span className="val warn">{r.kind} — lists it in requires[]</span>
-											</div>
-										))
-									) : (
-										<div className="drow">
-											<span className="k2">—</span>
-											<span className="val no">nothing lists it in requires[]</span>
-										</div>
-									)}
-								</div>
-
-								<div className="subhead">Vault copy</div>
-								<div className="drow" data-vault-copy>
-									<span className="k2">Master</span>
-									<span className="val mono">{R.master ?? '—'}</span>
-									<span className="rt meta">managed · {R.source}</span>
-								</div>
-
-								<div className="subhead">What to do</div>
+										))}
+									</div>
+								)}
+								{requiredBy.length > 0 && (
+									<div data-required-by>
+										<div className="subhead">Needed by</div>
+										<p>{requiredBy.map((r) => r.name).join(', ')}</p>
+									</div>
+								)}
+								<p data-vault-copy>
+									Its files: <code>{R.master ?? '—'}</code>
+								</p>
+								<div className="subhead">What should happen?</div>
 								{opt(
 									'unlink',
-									n ? `Unlink ${n} and delete` : 'Delete the vault copy',
+									n ? 'Remove it everywhere' : 'Delete it',
 									<>
-										Removes the links, then the vault copy. This cannot be undone — reinstall from{' '}
-										<span className="mono">
-											{R.source} · {R.url}
-										</span>{' '}
-										to get it back.
+										Its files are deleted at once. To get it back you would install it again from{' '}
+										<code>{R.url}</code>.
 									</>
 								)}
 								{opt(
 									'relink',
-									'Relink to another copy, then delete this one',
+									'Switch them to another copy',
 									relinkOff
-										? 'Nothing links to the vault copy, so there is nothing to relink.'
+										? 'Nothing uses it, so there is nothing to switch.'
 										: candidates.length || relinkTo
-											? `Points every link at a copy you pick, so sessions still find a ${R.name} — just not this one.`
-											: `No other copy of ${R.name} was found on disk. Choose a folder that holds one.`,
+											? `They keep working, with the other copy of ${R.name}. This one is deleted.`
+											: `No other copy of ${R.name} was found. Choose a folder that has one.`,
 									<>
 										{target && (
 											<span className="relinkto" data-relink-target>
@@ -721,15 +691,15 @@ function RemoteRemoveBody({
 											disabled={busy !== null}
 											onClick={() => void pickFolder()}
 										>
-											<Folder className="h-3 w-3" /> Choose another folder…
+											Choose another folder…
 										</button>
 									</>,
 									relinkOff
 								)}
 								{opt(
 									'forget',
-									'Forget it — keep every file',
-									'Drops the install record only. The vault copy and every link stay exactly as they are; Update stops working and it shows up as a local item.'
+									'Take it off the list, keep the files',
+									'Everything keeps working as it does now. Ikenga stops updating it.'
 								)}
 								{needAck && (
 									<label className="ackrow">
@@ -740,8 +710,8 @@ function RemoteRemoveBody({
 											onChange={(e) => setAck(e.target.checked)}
 										/>
 										<span>
-											<b>{requiredBy.map((r) => r.name).join(', ')}</b> will lose something it
-											requires. Remove anyway.
+											<b>{requiredBy.map((r) => r.name).join(', ')}</b> needs this and may stop
+											working. Remove it anyway.
 										</span>
 									</label>
 								)}
@@ -779,26 +749,20 @@ function RemoteRemoveBody({
 					</div>
 				</DialogDescription>
 			</DialogHeader>
-			<DialogFooter>
-				<button
-					type="button"
-					className="chip"
-					disabled={busy !== null}
-					onClick={() => onClose(null)}
-				>
-					Keep it
-				</button>
-				<button
-					type="button"
-					className={`chip ${choice === 'forget' ? '' : choice === 'relink' ? 'on' : 'danger'}`}
-					data-remove-confirm
+			<DialogFooter className="flex-row justify-end gap-2 border-t border-border-soft px-5 py-3">
+				<PanelButton kind="outline" disabled={busy !== null} onClick={() => onClose(null)}>
+					Cancel
+				</PanelButton>
+				<PanelButton
+					kind={choice === 'forget' ? 'primary' : 'danger'}
+					data-remove-confirm=""
 					disabled={blocked}
 					title={needAck && !ack ? 'Tick the box above first' : undefined}
 					aria-busy={busy !== null || undefined}
 					onClick={() => void confirm()}
 				>
 					{confirmLabel}
-				</button>
+				</PanelButton>
 			</DialogFooter>
 		</DialogContent>
 	);

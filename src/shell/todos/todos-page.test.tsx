@@ -117,7 +117,7 @@ describe('states', () => {
 	it('in a browser it says to-dos are elsewhere, and asks nothing', () => {
 		m.remote = true;
 		mount();
-		expect(screen.getByText('To-dos can’t be shown here yet')).toBeTruthy();
+		expect(screen.getByText('To-dos are in the desktop app')).toBeTruthy();
 		expect(screen.queryByRole('textbox')).toBeNull();
 		expect(m.list).not.toHaveBeenCalled();
 	});

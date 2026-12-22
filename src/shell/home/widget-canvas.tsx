@@ -45,6 +45,7 @@ import { useShellStore } from '@/lib/shell/shell-store';
 import { isRemoteWebSession, type SkillAction } from '@/lib/tauri-cmd';
 import { scratchpadsQueryOptions } from '@/lib/work-lists/scratchpads';
 import { projectScope } from '@/lib/work-lists/todos';
+import { inDesktopApp } from '@/shell/work-lists/not-here';
 import { createClaudeTerminalSession } from '@/terminal/single-terminal';
 
 // ───────────────────────── icons ─────────────────────────
@@ -513,7 +514,7 @@ function PadBody() {
 	});
 	const first = data?.[0];
 	const says = isRemoteWebSession()
-		? 'Only in the desktop app for now'
+		? inDesktopApp('Scratchpads')
 		: isError
 			? "Couldn't read your scratchpads"
 			: data

@@ -10,6 +10,7 @@ import {
 } from '@tanstack/react-query';
 import { useEffect, useMemo } from 'react';
 import { listenTodoChanges, listTodos, type Todo, type TodoStatus } from '@/lib/iyke/memory';
+import { isRemoteWebSession } from '@/lib/transport';
 import { errorText } from './words';
 
 export const projectScope = (projectId: string) => `project:${projectId}`;
@@ -118,7 +119,11 @@ export interface TodoList {
 /** The to-dos of one project. */
 export function useProjectTodos(projectId: string): TodoList {
 	useTodoEvents();
-	const query = useQuery(todosQueryOptions(projectScope(projectId)));
+	const query = useQuery({
+		...todosQueryOptions(projectScope(projectId)),
+		// The desktop app keeps them; a browser has nothing to ask.
+		enabled: !isRemoteWebSession(),
+	});
 	const views = useMemo(() => readTodos(query.data ?? []), [query.data]);
 	return {
 		views,

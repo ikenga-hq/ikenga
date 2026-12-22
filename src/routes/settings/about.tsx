@@ -33,7 +33,7 @@ import { useUpdaterSnooze } from '@/lib/updater/snooze';
 
 import { ServerHealthPanel } from './-components/server-health-card';
 import { ServerUpdatePanel } from './-components/server-update-panel';
-import { runConsecrationAgain } from '@/shell/onboarding/run-again';
+import { runSetupAgain } from '@/shell/onboarding/run-again';
 import { SettingsBody } from '@/shell/settings/section';
 import { SettingGroup } from './-components/setting-group';
 import { SettingRow } from './-components/setting-row';
@@ -119,7 +119,7 @@ function AboutPage() {
 					<Button
 						variant="outline"
 						size="sm"
-						onClick={() => void runConsecrationAgain(() => void navigate({ to: '/onboarding' }))}
+						onClick={() => void runSetupAgain(() => void navigate({ to: '/onboarding' }))}
 					>
 						Run setup
 					</Button>

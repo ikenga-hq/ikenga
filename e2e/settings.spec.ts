@@ -323,6 +323,18 @@ test('old addresses land on the page that has the setting now', async ({ page })
 	}
 });
 
+test('data health opens at its card, from every address it ever had', async ({ page }) => {
+	await boot(page);
+	for (const old of ['/ngwa/health?section=data', '/settings/data-health']) {
+		await open(page, '/settings/appearance');
+		await open(page, old);
+		await expect(nav(page).locator('[aria-current="page"]')).toHaveText('Storage and backup');
+		await expect(setting(page, 'data-health')).toHaveAttribute('data-marked', '');
+	}
+	// Nothing on the page leads back to itself.
+	await expect(page.locator('.settings-page a[href*="section=data"]')).toHaveCount(0);
+});
+
 test('permissions: answers from Ikenga, and one rule at a time', async ({ page }) => {
 	await boot(page);
 	await open(page, '/settings/permissions');

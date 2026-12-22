@@ -136,14 +136,16 @@ async function mountInstalled() {
 		],
 		'/ngwa/installed'
 	);
-	await screen.findByRole('listbox', { name: 'Installed equipment' });
+	await waitFor(() => {
+		if (!document.querySelector('[data-ngwa-rows] [data-row]')) throw new Error('no rows');
+	});
 	await waitFor(() => expect(home.loadHome).toHaveBeenCalled());
 	await act(async () => {});
 	return r;
 }
 
 function row(id: string): HTMLElement {
-	const el = document.querySelector<HTMLElement>(`.irow[data-id="${id}"]`);
+	const el = document.querySelector<HTMLElement>(`[data-row][data-id="${id}"]`);
 	if (!el) throw new Error(`no row ${id}`);
 	return el;
 }
@@ -167,43 +169,46 @@ const REVIEW = {
 
 const btn = (scope: HTMLElement, name: RegExp) =>
 	within(scope).getByRole('button', { name }) as HTMLButtonElement;
+/** An entry of the panel's More menu, opening it first. */
+function more(acts: HTMLElement, name: RegExp) {
+	if (!screen.queryByRole('menu')) fireEvent.click(btn(acts, /^More$/));
+	return within(screen.getByRole('menu')).getByRole('menuitem', { name }) as HTMLButtonElement;
+}
+
 const dialog = () => screen.getByRole('dialog');
 
 describe('/ngwa/installed — D-02 detail action row', () => {
-	it('draws the designed row: Disable · Move… · Copy to… · Update · Open folder · Remove… · Hand to Chi', async () => {
+	it('offers Open folder, Hand to Chi and a More menu with the rest', async () => {
 		await mountInstalled();
 		const acts = await select('com.ikenga.tasks');
 		const labels = within(acts)
 			.getAllByRole('button')
 			.map((b) => b.textContent?.trim());
-		expect(labels).toEqual([
-			'Disable',
-			'Move…',
-			'Copy to…',
-			'Update',
-			'Open folder',
-			'Remove…',
-			'Hand to Chi',
-		]);
-		expect(btn(acts, /Remove…/).className).toContain('danger');
-		expect(btn(acts, /Hand to Chi/).className).toContain('on');
+		expect(labels).toEqual(['Open folder', 'Hand to Chi', 'More']);
+		more(acts, /^Turn off$/);
+		expect(
+			within(screen.getByRole('menu'))
+				.getAllByRole('menuitem')
+				.map((b) => b.textContent)
+		).toEqual(['Turn off', 'Move to…', 'Copy to…', 'Update', 'Remove…']);
+		expect(more(acts, /Remove…/).className).toContain('danger');
 	});
 
 	it('toggle on a pkg calls pkgSetEnabled; on a skill calls the Ọba writer for its scope', async () => {
 		await mountInstalled();
 		let acts = await select('com.ikenga.tasks');
-		fireEvent.click(btn(acts, /^Disable$/));
+		fireEvent.click(more(acts, /^Turn off$/));
 		await waitFor(() => expect(m.pkgSetEnabled).toHaveBeenCalledWith('com.ikenga.tasks', false));
 		expect(m.claudePrimitiveDisable).not.toHaveBeenCalled();
 
 		acts = await select('com.ikenga.studio');
-		await waitFor(() => expect(btn(acts, /^Enable$/).disabled).toBe(false));
-		fireEvent.click(btn(acts, /^Enable$/));
+		await waitFor(() => expect(more(acts, /^Turn on$/).disabled).toBe(false));
+		fireEvent.click(more(acts, /^Turn on$/));
 		await waitFor(() => expect(m.pkgSetEnabled).toHaveBeenCalledWith('com.ikenga.studio', true));
 
 		acts = await select('skill:personal:lint');
-		await waitFor(() => expect(btn(acts, /^Disable$/).disabled).toBe(false));
-		fireEvent.click(btn(acts, /^Disable$/));
+		await waitFor(() => expect(more(acts, /^Turn off$/).disabled).toBe(false));
+		fireEvent.click(more(acts, /^Turn off$/));
 		await waitFor(() =>
 			expect(m.claudePrimitiveDisable).toHaveBeenCalledWith('skill', 'lint', 'workspace')
 		);
@@ -213,25 +218,25 @@ describe('/ngwa/installed — D-02 detail action row', () => {
 	it('Disable on a real (non-link) skill folder is blocked with the Scopes reason', async () => {
 		await mountInstalled();
 		const acts = await select('skill:personal:notes');
-		const b = btn(acts, /^Disable$/);
+		const b = more(acts, /^Turn off$/);
 		expect(b.disabled).toBe(true);
-		expect(b.title).toMatch(/real folder, not a store link/);
+		expect(b.title).toMatch(/real folder, not a link/);
 	});
 
-	it('Remove… on a pkg confirms (D-02 copy), Keep it calls nothing, Remove anyway calls pkgUninstall', async () => {
+	it('Remove… on a pkg confirms, Cancel calls nothing, Uninstall calls pkgUninstall', async () => {
 		await mountInstalled();
 		const acts = await select('com.ikenga.tasks');
-		fireEvent.click(btn(acts, /Remove…/));
-		expect(within(dialog()).getByText('Remove Tasks')).toBeTruthy();
-		expect(dialog().textContent).toMatch(/so no closure breaks/);
-		expect(dialog().textContent).toMatch(/left on disk/);
-		fireEvent.click(within(dialog()).getByRole('button', { name: 'Keep it' }));
+		fireEvent.click(more(acts, /^Remove…$/));
+		expect(within(dialog()).getByText('Uninstall Tasks?')).toBeTruthy();
+		expect(dialog().textContent).toMatch(/You can’t undo this/);
+		expect(dialog().textContent).toMatch(/Its files stay at/);
+		fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
 		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 		noWrites();
 
-		fireEvent.click(btn(acts, /Remove…/));
+		fireEvent.click(more(acts, /^Remove…$/));
 		await act(async () => {
-			fireEvent.click(within(dialog()).getByRole('button', { name: 'Remove anyway' }));
+			fireEvent.click(within(dialog()).getByRole('button', { name: 'Uninstall' }));
 		});
 		await waitFor(() => expect(m.pkgUninstall).toHaveBeenCalledWith('com.ikenga.tasks'));
 		expect(m.claudePrimitiveRemove).not.toHaveBeenCalled();
@@ -240,13 +245,13 @@ describe('/ngwa/installed — D-02 detail action row', () => {
 	it('Remove… on a skill names the exact path, then calls the Ọba remove for its scope', async () => {
 		await mountInstalled();
 		const acts = await select('skill:personal:lint');
-		await waitFor(() => expect(btn(acts, /Remove…/).disabled).toBe(false));
-		fireEvent.click(btn(acts, /Remove…/));
+		await waitFor(() => expect(more(acts, /^Remove…$/).disabled).toBe(false));
+		fireEvent.click(more(acts, /^Remove…$/));
 		expect(dialog().querySelector('[data-remove-path]')?.textContent).toBe(
 			`${HOME}/.claude/skills/lint`
 		);
 		await act(async () => {
-			fireEvent.click(within(dialog()).getByRole('button', { name: 'Remove anyway' }));
+			fireEvent.click(within(dialog()).getByRole('button', { name: 'Remove copy' }));
 		});
 		await waitFor(() =>
 			expect(m.claudePrimitiveRemove).toHaveBeenCalledWith('skill', 'lint', 'workspace')
@@ -257,26 +262,26 @@ describe('/ngwa/installed — D-02 detail action row', () => {
 	it('Remove… on a builtin pkg is disabled with the Scopes wording', async () => {
 		await mountInstalled();
 		const acts = await select('com.ikenga.engine-claude-code');
-		const b = btn(acts, /Remove…/);
+		const b = more(acts, /^Remove…$/);
 		expect(b.disabled).toBe(true);
-		expect(b.title).toBe('Shipped with the shell and cannot be uninstalled; disable it instead');
+		expect(b.title).toBe('It comes with Ikenga, so it can’t be removed. Turn it off instead');
 	});
 
-	it('Update is disabled with "<ver> is the newest published version" when current', async () => {
+	it('Update is disabled with "<ver> is the newest version" when current', async () => {
 		await mountInstalled();
 		const acts = await select('com.ikenga.tasks');
-		const b = btn(acts, /^Update$/);
+		const b = more(acts, /^Update/);
 		expect(b.disabled).toBe(true);
-		expect(b.title).toBe('0.8.2 is the newest published version');
+		expect(b.title).toBe('0.8.2 is the newest version');
 	});
 
 	it('Update runs the Store update path when a newer version is published', async () => {
 		registryPkgs.list = [{ name: 'com.ikenga.tasks', latest: '0.9.0' }];
 		await mountInstalled();
 		const acts = await select('com.ikenga.tasks');
-		const b = btn(acts, /^Update$/);
+		const b = more(acts, /^Update/);
 		expect(b.disabled).toBe(false);
-		expect(b.title).toBe('Update to 0.9.0');
+		expect(b.textContent).toBe('Update to 0.9.0');
 		fireEvent.click(b);
 		await waitFor(() => expect(storeUpdate).toHaveBeenCalledTimes(1));
 		expect(storeUpdate.mock.calls[0][0]).toMatchObject({
@@ -294,11 +299,11 @@ describe('/ngwa/installed — D-02 detail action row', () => {
 		);
 		await mountInstalled();
 		const acts = await select('com.ikenga.tasks');
-		fireEvent.click(btn(acts, /^Update$/));
+		fireEvent.click(more(acts, /^Update/));
 
 		// The updater's own modal, not a failure status.
 		const rowEl = await screen.findByTestId('trust-review-row-com.ikenga.tasks');
-		expect(within(dialog()).getByText('Capability review')).toBeTruthy();
+		expect(within(dialog()).getByText('This update asks for something new')).toBeTruthy();
 		expect(screen.queryByText(/failed/)).toBeNull();
 		expect(screen.queryByText(/from the Installed tab/)).toBeNull();
 
@@ -308,7 +313,7 @@ describe('/ngwa/installed — D-02 detail action row', () => {
 		await waitFor(() => expect(storeUpdate).toHaveBeenCalledTimes(2));
 		expect(storeUpdate.mock.calls[1][1]).toEqual({ approved: true });
 		expect(storeUpdate.mock.calls[1][0]).toMatchObject({ latestVersion: '0.9.0' });
-		await waitFor(() => expect(screen.queryByText('Capability review')).toBeNull());
+		await waitFor(() => expect(screen.queryByText('This update asks for something new')).toBeNull());
 		expect(await screen.findByText(/^Updated .+ to 0.9.0$/)).toBeTruthy();
 	});
 
@@ -319,12 +324,12 @@ describe('/ngwa/installed — D-02 detail action row', () => {
 		);
 		await mountInstalled();
 		const acts = await select('com.ikenga.tasks');
-		fireEvent.click(btn(acts, /^Update$/));
+		fireEvent.click(more(acts, /^Update/));
 		await screen.findByTestId('trust-review-row-com.ikenga.tasks');
 		await act(async () => {
 			fireEvent.click(screen.getByTestId('trust-review-reject-com.ikenga.tasks'));
 		});
-		await waitFor(() => expect(screen.queryByText('Capability review')).toBeNull());
+		await waitFor(() => expect(screen.queryByText('This update asks for something new')).toBeNull());
 		// Only the held first attempt ran; nothing was installed on Reject.
 		expect(storeUpdate).toHaveBeenCalledTimes(1);
 		noWrites();
@@ -333,16 +338,16 @@ describe('/ngwa/installed — D-02 detail action row', () => {
 	it('Move… offers each scope; a confirmed move calls the Ọba move from the item scope', async () => {
 		await mountInstalled();
 		const acts = await select('skill:personal:lint');
-		await waitFor(() => expect(btn(acts, /Move…/).disabled).toBe(false));
-		fireEvent.click(btn(acts, /Move…/));
+		await waitFor(() => expect(more(acts, /^Move to…/).disabled).toBe(false));
+		fireEvent.click(more(acts, /^Move to…/));
 		const menu = screen.getByRole('menu', { name: 'Move to' });
-		const here = within(menu).getByRole('menuitem', { name: /Personal/ }) as HTMLButtonElement;
+		const here = within(menu).getByRole('menuitem', { name: /Every project/ }) as HTMLButtonElement;
 		expect(here.disabled).toBe(true);
 		expect(here.title).toBe('Already here');
 		fireEvent.click(within(menu).getByRole('menuitem', { name: /royalti-co/ }));
-		expect(within(dialog()).getByText('Move lint to royalti-co')).toBeTruthy();
+		expect(within(dialog()).getByText('Move lint to royalti-co?')).toBeTruthy();
 		await act(async () => {
-			fireEvent.click(within(dialog()).getByRole('button', { name: 'Move' }));
+			fireEvent.click(within(dialog()).getByRole('button', { name: 'Move it' }));
 		});
 		await waitFor(() =>
 			expect(m.claudePrimitiveMove).toHaveBeenCalledWith('skill', 'lint', 'workspace', 'project:p1')
@@ -352,8 +357,8 @@ describe('/ngwa/installed — D-02 detail action row', () => {
 	it('Move… and Copy to… are disabled for a pkg: it lives in exactly one scope', async () => {
 		await mountInstalled();
 		const acts = await select('com.ikenga.tasks');
-		expect(btn(acts, /Move…/).disabled).toBe(true);
-		expect(btn(acts, /Copy to…/).title).toBe('A pkg lives in exactly one scope');
+		expect(more(acts, /^Move to…/).disabled).toBe(true);
+		expect(more(acts, /^Copy to…/).title).toBe('A package works in one place at a time: one project, or every project');
 	});
 
 	it('Hand to Chi fills the Companion dispatch bar (never sends)', async () => {
@@ -374,9 +379,10 @@ describe('/ngwa/installed — D-02 row context menu', () => {
 			.getAllByRole('menuitem')
 			.map((b) => b.textContent);
 		expect(items).toEqual([
-			'DisableSpace',
-			'Move to project',
-			'Move to personal',
+			'Open its page',
+			'Turn offSpace',
+			'Move to this project',
+			'Move to Every project',
 			'Copy to…',
 			'Update',
 			'Remove…',
@@ -386,7 +392,7 @@ describe('/ngwa/installed — D-02 row context menu', () => {
 		// The name is the group header.
 		expect(menu.querySelector('.mgroup')?.textContent).toBe('Tasks');
 		// A project-scoped pkg: Move to project says why it is disabled.
-		const mp = within(menu).getByRole('menuitem', { name: 'Move to project' }) as HTMLButtonElement;
+		const mp = within(menu).getByRole('menuitem', { name: 'Move to this project' }) as HTMLButtonElement;
 		expect(mp.disabled).toBe(true);
 		expect(mp.title).toBeTruthy();
 	});
@@ -415,13 +421,13 @@ describe('/ngwa/installed — D-02 row context menu', () => {
 		fireEvent.contextMenu(await waitFor(() => row('skill:personal:lint')));
 		const menu = screen.getByRole('menu', { name: 'lint' });
 		const mp = within(menu).getByRole('menuitem', {
-			name: 'Move to personal',
+			name: 'Move to Every project',
 		}) as HTMLButtonElement;
 		expect(mp.disabled).toBe(true);
-		expect(mp.title).toBe('Already personal');
-		fireEvent.click(within(menu).getByRole('menuitem', { name: 'Move to project' }));
+		expect(mp.title).toBe('It already works in every project');
+		fireEvent.click(within(menu).getByRole('menuitem', { name: 'Move to this project' }));
 		await act(async () => {
-			fireEvent.click(within(dialog()).getByRole('button', { name: 'Move' }));
+			fireEvent.click(within(dialog()).getByRole('button', { name: 'Move it' }));
 		});
 		await waitFor(() =>
 			expect(m.claudePrimitiveMove).toHaveBeenCalledWith('skill', 'lint', 'workspace', 'project:p1')
@@ -437,7 +443,7 @@ describe('/ngwa/installed — D-02 row context menu', () => {
 		const picker = screen.getByRole('menu', { name: 'Copy to' });
 		fireEvent.click(within(picker).getByRole('menuitem', { name: /royalti-co/ }));
 		await act(async () => {
-			fireEvent.click(within(dialog()).getByRole('button', { name: 'Copy' }));
+			fireEvent.click(within(dialog()).getByRole('button', { name: 'Copy it' }));
 		});
 		await waitFor(() =>
 			expect(m.claudePrimitiveCopy).toHaveBeenCalledWith('skill', 'lint', 'workspace', 'project:p1')
@@ -445,7 +451,7 @@ describe('/ngwa/installed — D-02 row context menu', () => {
 	});
 });
 
-describe('/ngwa/item/$itemId — D-08 header', () => {
+describe('/ngwa/item/$itemId — header', () => {
 	async function mountItem(id: string) {
 		const r = mountRoutes([{ route: ItemRoute, path: '/ngwa/item/$itemId' }], `/ngwa/item/${id}`);
 		await screen.findByRole('tablist');
@@ -463,7 +469,7 @@ describe('/ngwa/item/$itemId — D-08 header', () => {
 		const labels = within(header())
 			.getAllByRole('button')
 			.map((b) => b.getAttribute('aria-label') ?? b.textContent?.trim());
-		expect(labels).toEqual(['Open view', 'Disable', 'More']);
+		expect(labels).toEqual(['Open view', 'Turn off', 'More']);
 		expect(
 			within(header()).queryByRole('button', { name: /Uninstall|Update|Hand to Chi/ })
 		).toBeNull();
@@ -476,7 +482,7 @@ describe('/ngwa/item/$itemId — D-08 header', () => {
 			await waitFor(() => within(header()).getByRole('button', { name: /Open view/ }))
 		);
 		expect(nav).toHaveBeenCalledWith('/pkg/com.ikenga.tasks/board');
-		fireEvent.click(within(header()).getByRole('button', { name: /^Disable$/ }));
+		fireEvent.click(within(header()).getByRole('button', { name: /^Turn off$/ }));
 		await waitFor(() => expect(m.pkgSetEnabled).toHaveBeenCalledWith('com.ikenga.tasks', false));
 		nav.mockRestore();
 	});
@@ -491,16 +497,13 @@ describe('/ngwa/item/$itemId — D-08 header', () => {
 				.map((b) => b.textContent)
 		).toEqual([
 			'Open manifest.json',
-			'Reveal install path',
-			'Reset settings to defaults',
-			'Copy as iyke',
+			'Show its folder',
+			'Reset its settings',
+			'Copy its command',
 		]);
 		expect(
-			within(menu).getByRole('menuitem', { name: 'Reset settings to defaults' }).className
+			within(menu).getByRole('menuitem', { name: 'Reset its settings' }).className
 		).toContain('danger');
-		expect(document.querySelector('[data-iykeline] .cmdtext')?.textContent).toBe(
-			'ngwa item com.ikenga.tasks'
-		);
 	});
 
 	it('Open manifest.json opens it as a pane tab; Reveal install path reveals it in Files', async () => {
@@ -514,7 +517,7 @@ describe('/ngwa/item/$itemId — D-08 header', () => {
 			path: '/pkgs/tasks/manifest.json',
 		});
 		fireEvent.click(within(header()).getByRole('button', { name: 'More' }));
-		fireEvent.click(screen.getByRole('menuitem', { name: 'Reveal install path' }));
+		fireEvent.click(screen.getByRole('menuitem', { name: 'Show its folder' }));
 		expect(reveal).toHaveBeenCalledWith('/pkgs/tasks');
 		addTab.mockRestore();
 		reveal.mockRestore();
@@ -525,14 +528,14 @@ describe('/ngwa/item/$itemId — D-08 header', () => {
 		fireEvent.click(within(header()).getByRole('button', { name: 'More' }));
 		const reset = await waitFor(() => {
 			const el = screen.getByRole('menuitem', {
-				name: 'Reset settings to defaults',
+				name: 'Reset its settings',
 			}) as HTMLButtonElement;
 			if (el.disabled) throw new Error('still loading');
 			return el;
 		});
 		fireEvent.click(reset);
 		expect(within(dialog()).getByText('Reset Tasks’s settings?')).toBeTruthy();
-		expect(dialog().textContent).toMatch(/Vault keys are not touched/);
+		expect(dialog().textContent).toMatch(/Saved keys are not touched/);
 		expect(dialog().querySelector('[data-reset-kept]')?.textContent).toMatch(/Board/);
 		await act(async () => {
 			fireEvent.click(within(dialog()).getByRole('button', { name: 'Reset' }));
@@ -541,24 +544,20 @@ describe('/ngwa/item/$itemId — D-08 header', () => {
 		expect(m.pkgSettingsSet).toHaveBeenCalledWith('com.ikenga.tasks', 'columns', 4);
 	});
 
-	it('skill variant: Brief a Chi · ⋯, no Disable; ⋯ explains what a skill lacks', async () => {
+	it('a skill: Hand to Chi and ⋯; what a skill can’t have is not offered', async () => {
 		await mountItem('lint');
 		const labels = within(header())
 			.getAllByRole('button')
 			.map((b) => b.getAttribute('aria-label') ?? b.textContent?.trim());
-		expect(labels).toEqual(['Brief a Chi', 'More']);
-		fireEvent.click(within(header()).getByRole('button', { name: /Brief a Chi/ }));
+		expect(labels).toEqual(['Hand to Chi', 'More']);
+		fireEvent.click(within(header()).getByRole('button', { name: /Hand to Chi/ }));
 		expect(useCompanionStore.getState().draft).toBe('/lint ');
 		fireEvent.click(within(header()).getByRole('button', { name: 'More' }));
-		const manifest = screen.getByRole('menuitem', {
-			name: 'Open manifest.json',
-		}) as HTMLButtonElement;
-		expect(manifest.disabled).toBe(true);
-		expect(manifest.title).toBe('A skill has no manifest.json');
-		const reset = screen.getByRole('menuitem', {
-			name: 'Reset settings to defaults',
-		}) as HTMLButtonElement;
-		expect(reset.disabled).toBe(true);
+		expect(
+			within(screen.getByRole('menu', { name: 'More' }))
+				.getAllByRole('menuitem')
+				.map((b) => b.textContent)
+		).toEqual(['Turn off', 'Show its folder', 'Copy its command']);
 		noWrites();
 	});
 });

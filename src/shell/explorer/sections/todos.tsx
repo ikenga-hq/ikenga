@@ -7,7 +7,7 @@ import { handToChi } from '@/shell/companion/companion-store';
 import { EffectiveContextMenu } from '@/shell/menu/effective-context-menu';
 import { StateMark } from '@/shell/notifications/needs-you-row';
 import { useTodoChanges } from '@/shell/todos/use-todo-change';
-import { HERE_ONLY } from '@/shell/work-lists/not-here';
+import { inDesktopApp } from '@/shell/work-lists/not-here';
 import { SectionErrorRow } from '../section-error-row';
 import type { ExplorerSectionContext } from '../section-registry';
 import { SectionEmpty, SectionNote } from './section-empty';
@@ -90,5 +90,5 @@ function List({ projectId }: ExplorerSectionContext) {
 }
 
 export function TodosSection(props: ExplorerSectionContext) {
-	return isRemoteWebSession() ? <SectionNote>{HERE_ONLY}</SectionNote> : <List {...props} />;
+	return isRemoteWebSession() ? <SectionNote>{inDesktopApp('To-dos')}</SectionNote> : <List {...props} />;
 }

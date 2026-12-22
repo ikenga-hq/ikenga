@@ -22,7 +22,13 @@ import { AGENT_ENV_KEY, AGENT_WSL_DISTRO_KEY } from '@/lib/shell-profiles';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { type DetectedAgent, detectAgents, settingsGet } from '@/lib/tauri-cmd';
 import { openExternalUrl } from '@/lib/transport';
-import { SUPPORTED_ENGINES } from '@/shell/onboarding/engine-body';
+import {
+	CUSTOM_ENGINE,
+	ENGINES,
+	type KnownEngine,
+	listedEngineId,
+	storedEngineId,
+} from '@/shell/onboarding/engines';
 import { EngineLogo } from '@/shell/onboarding/engine-logo';
 import { ConversationsSwitch } from '@/shell/settings/conversations-switch';
 import { SettingsFieldRow, useSettingsSection } from '@/shell/settings/field';
@@ -49,9 +55,6 @@ const STARTS: Readonly<Record<string, AgentEngineKind>> = {
 	'gemini-cli': 'gemini',
 	'antigravity-cli': 'antigravity',
 };
-
-/** First-run setup calls it `gemini`; detection calls it `gemini-cli`. */
-const engineId = (id: string) => (id === 'gemini' ? 'gemini-cli' : id);
 
 function EnginesPage() {
 	return (
@@ -83,7 +86,7 @@ export function EngineSectionBody() {
 	// One notice above the rows when any agent couldn't be checked; the rows
 	// carry only a short chip, so the reason is said once.
 	const wslNotice = firstAgentUnavailableText(agents);
-	const missing = SUPPORTED_ENGINES.filter((e) => !agents.some((a) => a.id === engineId(e.id)));
+	const missing = ENGINES.filter((e) => !agents.some((a) => a.id === listedEngineId(e.id)));
 	const current = useCurrentEngine();
 
 	const row = (agent: DetectedAgent) => (
@@ -114,7 +117,11 @@ export function EngineSectionBody() {
 						{!current.id && <option value="">Not chosen</option>}
 						{current.id && !runnable.some((a) => a.id === current.id) && (
 							<option value={current.id}>
-								{current.id === OFFLINE_AGENT_ID ? 'None' : `${current.id} (not found here)`}
+								{current.id === OFFLINE_AGENT_ID
+									? 'None'
+									: current.id === CUSTOM_ENGINE
+										? 'Your own program'
+										: `${current.id} (not found here)`}
 							</option>
 						)}
 						{runnable.map((a) => (
@@ -207,19 +214,19 @@ function useCurrentEngine() {
 				await writeSettingsField({
 					scope: 'project',
 					field: 'engines.defaultEngineId',
-					value,
+					value: storedEngineId(value),
 					projectId,
 				} as SettingsWriteOptions);
 				refresh();
 				return;
 			}
-			setSelectedAgentId(agent.id);
-			setDefaultEngineId(agent.id);
+			setSelectedAgentId(storedEngineId(agent.id));
+			setDefaultEngineId(storedEngineId(agent.id));
 		} catch (e) {
 			setError(errorText(e));
 		}
 	}
-	return { id: id ?? null, choose, error };
+	return { id: id ? listedEngineId(id) : null, choose, error };
 }
 
 function SignInState({ agent }: { agent: DetectedAgent }) {
@@ -298,7 +305,7 @@ function EngineRow({ agent, used }: { agent: DetectedAgent; used: boolean }) {
 	);
 }
 
-function MissingRow({ engine }: { engine: (typeof SUPPORTED_ENGINES)[number] }) {
+function MissingRow({ engine }: { engine: KnownEngine }) {
 	const [open, setOpen] = useState(false);
 	const [copied, setCopied] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -306,16 +313,16 @@ function MissingRow({ engine }: { engine: (typeof SUPPORTED_ENGINES)[number] }) 
 	if (open) {
 		how = (
 			<div className="flex flex-wrap items-center gap-2 pt-1">
-				{engine.installCmd && (
+				{engine.install && (
 					<>
 						<span>Run this in a terminal, then look again:</span>
 						<code className="rounded bg-[var(--bg-sunken)] px-1.5 py-0.5 font-mono text-foreground">
-							{engine.installCmd}
+							{engine.install}
 						</code>
 						<Button
 							variant="ghost"
 							size="sm"
-							onClick={async () => setCopied(await copyText(engine.installCmd ?? ''))}
+							onClick={async () => setCopied(await copyText(engine.install ?? ''))}
 						>
 							{copied ? <Check aria-hidden /> : <Copy aria-hidden />}
 							{copied ? 'Copied' : 'Copy command'}
@@ -326,7 +333,7 @@ function MissingRow({ engine }: { engine: (typeof SUPPORTED_ENGINES)[number] }) 
 					variant="link"
 					size="sm"
 					className="h-auto p-0 text-xs text-foreground underline"
-					onClick={() => void openExternalUrl(engine.docsUrl).catch((e) => setError(errorText(e)))}
+					onClick={() => void openExternalUrl(engine.guide).catch((e) => setError(errorText(e)))}
 				>
 					Open its guide
 				</Button>
@@ -339,10 +346,10 @@ function MissingRow({ engine }: { engine: (typeof SUPPORTED_ENGINES)[number] }) 
 		);
 	}
 	return (
-		<SettingsRow label={engine.display} desc={how}>
+		<SettingsRow label={engine.name} desc={how}>
 			<Button variant="outline" size="sm" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
 				How to install
-				<span className="sr-only"> {engine.display}</span>
+				<span className="sr-only"> {engine.name}</span>
 			</Button>
 		</SettingsRow>
 	);

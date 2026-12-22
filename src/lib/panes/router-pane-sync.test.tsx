@@ -161,4 +161,27 @@ describe('desktop (Tauri) — unchanged', () => {
 		usePaneStore.getState().focusPane(term.id);
 		expect(navigate).not.toHaveBeenCalled();
 	});
+
+	// It used to go round forever: the pane sent the window to first run, and
+	// for someone set up first run sent it straight back.
+	it('a pane left on first run takes the page the window is on', () => {
+		usePaneStore.getState().navigateFocused('/onboarding/look');
+		setBrowser('/settings/engines');
+		renderHook(() => useRouterPaneSync());
+		expect(navigate).not.toHaveBeenCalled();
+		expect(usePaneStore.getState().focusedView()).toEqual({
+			kind: 'route',
+			path: '/settings/engines',
+		});
+	});
+
+	it('first run in the address bar never becomes a pane', () => {
+		mount();
+		setBrowser('/onboarding');
+		for (const fn of [...h.resolved]) fn();
+		expect(usePaneStore.getState().focusedView()).toEqual({
+			kind: 'route',
+			path: '/ngwa/installed',
+		});
+	});
 });

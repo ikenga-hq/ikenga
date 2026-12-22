@@ -208,17 +208,26 @@ export function buildWslCmd(
 const WSL_DISPLAY_SUFFIX = ' (WSL)';
 
 /**
- * The terminal command for `<cli> login`, from a detected agent's
- * `executable_path`. A WSL-only CLI is reported as `"/usr/bin/claude (WSL)"`
- * — a display string, not a path — so it runs inside WSL, in the configured
- * distro, the way the agent terminal launches it.
+ * The terminal command that runs a detected agent's own program with `args`,
+ * from its `executable_path`. A WSL-only CLI is reported as
+ * `"/usr/bin/claude (WSL)"` — a display string, not a path — so it runs
+ * inside WSL, in the configured distro, the way the agent terminal launches it.
  */
-export function buildLoginCmd(executablePath: string, wslDistro?: string | null): string[] {
+export function buildEngineCmd(
+	executablePath: string,
+	args: readonly string[],
+	opts: { wslDistro?: string | null; cwd?: string | null } = {}
+): string[] {
 	if (executablePath.endsWith(WSL_DISPLAY_SUFFIX)) {
 		const bin = executablePath.slice(0, -WSL_DISPLAY_SUFFIX.length);
-		return buildWslCmd(`${shQuote(bin)} login`, { wslDistro });
+		return buildWslCmd([shQuote(bin), ...args].join(' '), opts);
 	}
-	return [executablePath, 'login'];
+	return [executablePath, ...args];
+}
+
+/** `<cli> login`. */
+export function buildLoginCmd(executablePath: string, wslDistro?: string | null): string[] {
+	return buildEngineCmd(executablePath, ['login'], { wslDistro });
 }
 
 export function buildAgentWrappedCmd(opts: AgentWrapOpts = {}): string[] {

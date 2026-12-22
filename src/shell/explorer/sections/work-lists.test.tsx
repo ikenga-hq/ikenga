@@ -118,7 +118,8 @@ it('in a browser both say where they are, and ask for nothing', () => {
 			<ScratchpadsSection projectId="p" />
 		</>
 	);
-	expect(screen.getAllByText('Only in the desktop app for now')).toHaveLength(2);
+	expect(screen.getByText('To-dos are in the desktop app.')).toBeTruthy();
+	expect(screen.getByText('Scratchpads are in the desktop app.')).toBeTruthy();
 	expect(m.todos).not.toHaveBeenCalled();
 	expect(m.pads).not.toHaveBeenCalled();
 });

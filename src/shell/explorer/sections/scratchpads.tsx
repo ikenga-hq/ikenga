@@ -15,7 +15,7 @@ import {
 import { projectScope } from '@/lib/work-lists/todos';
 import { EffectiveContextMenu } from '@/shell/menu/effective-context-menu';
 import { askAndRemovePad } from '@/shell/scratchpads/scratchpad-editor';
-import { HERE_ONLY } from '@/shell/work-lists/not-here';
+import { inDesktopApp } from '@/shell/work-lists/not-here';
 import { SectionErrorRow } from '../section-error-row';
 import type { ExplorerSectionContext } from '../section-registry';
 import { SectionEmpty, SectionNote } from './section-empty';
@@ -103,5 +103,5 @@ function List({ projectId }: ExplorerSectionContext) {
 }
 
 export function ScratchpadsSection(props: ExplorerSectionContext) {
-	return isRemoteWebSession() ? <SectionNote>{HERE_ONLY}</SectionNote> : <List {...props} />;
+	return isRemoteWebSession() ? <SectionNote>{inDesktopApp('Scratchpads')}</SectionNote> : <List {...props} />;
 }

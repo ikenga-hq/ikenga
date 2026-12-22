@@ -12,6 +12,7 @@ import {
 	type ArtifactRow,
 	type ChiCacheRow,
 	chiList,
+	isRemoteWebSession,
 	type NotificationRow,
 	type SeatView,
 } from '@/lib/tauri-cmd';
@@ -267,7 +268,13 @@ export function useCameOutToday(now: number): Part<ArtifactRow> {
 export function useNextTodos(): Part<TodoView> {
 	const list = useProjectTodos(useShellStore((s) => s.activeProjectId));
 	const rows = useMemo(() => nextTodos(list.views), [list.views]);
-	return { rows, state: list.state, error: list.problem, retry: list.retry };
+	return {
+		rows,
+		// In a browser there is nothing to wait for; the section says where they are.
+		state: isRemoteWebSession() ? 'ready' : list.state,
+		error: list.problem,
+		retry: list.retry,
+	};
 }
 
 /** What runs on a clock, soonest known run first. */

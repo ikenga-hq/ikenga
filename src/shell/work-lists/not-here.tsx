@@ -1,15 +1,14 @@
-// To-dos and scratchpads live in the app on the computer that runs it. The
-// server behind the browser version doesn't serve them yet, and says so.
+// To-dos and scratchpads are kept by the desktop app. A browser says where they
+// are and offers nothing that would fail.
 
 import { Notice } from './list';
 
-export const HERE_ONLY = 'Only in the desktop app for now';
+export const inDesktopApp = (what: string) => `${what} are in the desktop app.`;
 
 export function NotHere({ what }: { what: string }) {
 	return (
-		<Notice tone="plain" title={`${what} can’t be shown here yet`}>
-			They’re in the Ikenga app on the computer that made them. This server doesn’t offer them to a
-			browser yet.
+		<Notice tone="plain" title={`${what} are in the desktop app`}>
+			Open Ikenga on the computer it is installed on to see them.
 		</Notice>
 	);
 }
