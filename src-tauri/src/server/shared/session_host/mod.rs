@@ -6,13 +6,14 @@
 //! prompts, approvals, cancels and engine output are handled one at a time.
 //!
 //! Compiled in the desktop and the daemon alike: nothing here knows about
-//! Tauri, axum or `AppState`. The daemon's socket is `server::chat_ws`.
+//! Tauri, axum or `AppState`. The daemon's WebSocket is `server::chat_ws`.
 //!
 //! * [`log`] — the append-only event log every device reads from.
 //! * [`driver`] / [`claude`] — what an engine must do, and Claude doing it.
 //! * [`store`] — the session's `chi_cache` row.
 //! * [`asks`] — its approvals and questions in the notification centre.
 //! * [`files`] — what people attach to it, and what the engine makes.
+//! * [`socket`] — one device watching and steering one session.
 
 pub mod asks;
 pub mod claude;
@@ -20,6 +21,7 @@ pub mod driver;
 pub mod files;
 pub mod log;
 mod session;
+pub mod socket;
 pub mod store;
 #[cfg(all(test, unix))]
 pub(crate) mod tests;
@@ -31,7 +33,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use self::driver::{Driver, DriverCaps};
@@ -41,6 +43,7 @@ use self::session::Command;
 use self::store::SessionRow;
 use super::acp_mode::AcpSessionMode;
 use super::chi_exec::ChiEnv;
+use crate::access::AccessCtx;
 
 // ─── vocabulary ─────────────────────────────────────────────────────────────
 
@@ -328,6 +331,14 @@ pub struct NewSession {
     pub mode: Option<String>,
 }
 
+impl NewSession {
+    /// A mode that answers later asks in advance: as for `set_mode`
+    /// (`access::ws::frame_needs`), choosing it needs `approve`.
+    pub fn loosens_approvals(&self) -> bool {
+        !matches!(self.mode.as_deref(), None | Some("default" | "plan"))
+    }
+}
+
 pub struct SessionHost {
     shared: Arc<Shared>,
     open: tokio::sync::Mutex<HashMap<String, Arc<SessionHandle>>>,
@@ -542,6 +553,36 @@ impl SessionHandle {
     pub fn attached(&self) -> Attached {
         self.devices.fetch_add(1, Ordering::SeqCst);
         Attached(self.devices.clone())
+    }
+
+    /// What `session_get` answers.
+    pub fn describe(&self) -> Value {
+        let status = self.status.borrow().clone();
+        let mut out = json!(*status);
+        out["epoch"] = json!(self.log.epoch());
+        out["lastSeq"] = json!(self.log.last_seq());
+        out["capabilities"] = json!(self.capabilities);
+        out
+    }
+
+    /// What `session_events` answers: the page before `before` (or the
+    /// newest), oldest first, as `ctx` would have got it over its socket.
+    /// `cwd` is what a share is narrowed by.
+    pub fn events_before(
+        &self,
+        ctx: Option<&AccessCtx>,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Value, HostError> {
+        let before = before.map_or(u64::MAX, |b| b.max(0) as u64);
+        let events: Vec<Value> = self
+            .log
+            .read_before(before, limit.clamp(1, 500) as usize)
+            .map_err(HostError::internal)?
+            .into_iter()
+            .map(|l| socket::event_message(ctx, l))
+            .collect();
+        Ok(json!({ "cwd": self.cwd, "epoch": self.log.epoch(), "events": events }))
     }
 
     async fn call<T>(

@@ -22,6 +22,7 @@ use crate::server::rpc_local::DaemonChi;
 use crate::server::rpc_shell::PathGuard;
 use crate::server::shared::chi_exec::tests::{wait_for, StubResolver};
 use crate::server::shared::chi_exec::ChiRuntime;
+use crate::server::shared::session_host;
 use crate::server::shared::session_host::tests::{said, stub_claude};
 use crate::server::ServerConfig;
 
@@ -932,11 +933,11 @@ fn a_share_is_not_shown_files_elsewhere() {
         ..DaemonAccess::principal_child(Default::default())
             .child_ctx(&Default::default(), Default::default())
     };
-    let logged = super::Logged {
+    let logged = session_host::log::Logged {
         seq: 3,
         time: 0,
         event: json!({ "type": "file", "path": "/etc/hosts", "name": "hosts" }),
     };
-    let seen = super::event_message(Some(&ctx), logged);
+    let seen = session_host::socket::event_message(Some(&ctx), logged);
     assert_eq!(seen["event"], json!({ "type": "hidden" }));
 }
