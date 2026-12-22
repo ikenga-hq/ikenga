@@ -712,12 +712,17 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn only_a_loopback_listener_of_the_principals_uid_is_trusted() {
         let me = unsafe { libc::geteuid() };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        // Bound but not listening yet: the port is ours, so no other test can
+        // be given it, and nobody listens there. Closing a listener and looking
+        // again would race with both that and a child being spawned meanwhile,
+        // which holds a copy of the socket until it execs.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        assert!(!loopback_listener_uid_is(port, me), "nobody listens yet");
+        let _listener = socket.listen(1).unwrap();
         assert!(loopback_listener_uid_is(port, me));
         assert!(!loopback_listener_uid_is(port, me.wrapping_add(1)));
-        drop(listener);
-        assert!(!loopback_listener_uid_is(port, me), "nobody listens now");
     }
 
     #[tokio::test]
