@@ -10,3 +10,4 @@ Chi shows your sessions by urgency, and one at a time in detail.
 - While a session is asking for permission in its terminal, nothing is sent to it: the text would have answered the question. Your draft is kept.
 - What an engine doesn't report shows as a dash with the reason, never as zero.
 - The seat board is still there as "All seats", and says the same about each session as the sidebar, Home and the resting strip.
+- The sidebar starts a little wider, for people who have not set its width.
