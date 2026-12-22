@@ -52,7 +52,9 @@ export function SessionsSeatsLink(_ctx: ExplorerSectionContext) {
 				'inline-flex h-5 items-center gap-1 rounded-sm border bg-card px-2 text-[11px] text-muted-foreground @max-[15rem]/sechead:px-1',
 				'hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
 				// D-09 `.seclink[aria-current='page']` outranks its `:hover`.
-				onBoard ? 'border-primary text-foreground' : 'border-border-soft hover:border-[var(--border-strong)]'
+				onBoard
+					? 'border-primary text-foreground'
+					: 'border-border-soft hover:border-[var(--border-strong)]'
 			)}
 		>
 			<LayoutGrid className="h-3 w-3" aria-hidden="true" />
@@ -80,19 +82,29 @@ export function SessionsNewButton(_ctx: ExplorerSectionContext) {
 	);
 }
 
-/** This project's conversations, what waits on the person first. */
-export function useProjectConversations(projectId: string): SessionRow[] {
+/** What Explorer lists: this project's conversations, and those in no project
+ *  at all, which would otherwise be nowhere. What waits on the person first. */
+export function useProjectConversations(projectId: string): {
+	own: SessionRow[];
+	loose: SessionRow[];
+} {
 	const { rows } = useConversations();
-	const root = useShellStore((s) => s.projects.find((p) => p.id === projectId)?.root_path ?? null);
-	return useMemo(
-		() => byAttention(rows.filter((r) => inProject(r, { id: projectId, root_path: root }))),
-		[rows, projectId, root]
-	);
+	const projects = useShellStore((s) => s.projects);
+	return useMemo(() => {
+		const here = projects.find((p) => p.id === projectId) ?? { id: projectId, root_path: null };
+		return {
+			own: byAttention(rows.filter((r) => inProject(r, here))),
+			loose: byAttention(
+				rows.filter((r) => !inProject(r, here) && !projects.some((p) => inProject(r, p)))
+			),
+		};
+	}, [rows, projects, projectId]);
 }
 
 export function useSessionsCount({ projectId }: ExplorerSectionContext): number {
 	const terminals = useTerminalStore((s) => s.tabs.length);
-	return terminals + useProjectConversations(projectId).length;
+	const { own, loose } = useProjectConversations(projectId);
+	return terminals + own.length + loose.length;
 }
 
 function ConversationRows({ rows }: { rows: SessionRow[] }) {
@@ -120,8 +132,8 @@ function ConversationRows({ rows }: { rows: SessionRow[] }) {
 				className="w-full gap-1.5 px-2"
 			>
 				<span aria-hidden="true" className="flex shrink-0">
-<StateMark state={r.state} />
-</span>
+					<StateMark state={r.state} />
+				</span>
 				<EngineLogo engine={r.engine_id} size={12} />
 				<span className="min-w-0 flex-1 truncate text-xs text-foreground">
 					{conversationTitle(r)}
@@ -134,7 +146,8 @@ function ConversationRows({ rows }: { rows: SessionRow[] }) {
 
 export function SessionsSection({ projectId }: ExplorerSectionContext) {
 	const conversationsOn = useConversationsEnabled();
-	const conversations = useProjectConversations(projectId);
+	const { own, loose } = useProjectConversations(projectId);
+	const listed = own.length + loose.length;
 	const listError = useConversations().error;
 	const tabs = useTerminalStore((s) => s.tabs);
 	const restoreError = useTerminalStore((s) => s.restoreError);
@@ -179,7 +192,7 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 		/>
 	) : null;
 
-	if (tabs.length === 0 && conversations.length === 0 && (restoreRow || listRow)) {
+	if (tabs.length === 0 && listed === 0 && (restoreRow || listRow)) {
 		return (
 			<div className="py-1">
 				{restoreRow}
@@ -188,7 +201,7 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 		);
 	}
 
-	if (tabs.length === 0 && conversations.length === 0) {
+	if (tabs.length === 0 && listed === 0) {
 		return (
 			<EmptyState
 				data-state="explorer-sessions-empty"
@@ -208,15 +221,15 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 		<div className="py-1">
 			{restoreRow}
 			{listRow}
-			<ConversationRows rows={conversations} />
+			<ConversationRows rows={own} />
 			{tabs.map((tab) => {
 				const isRunning = tab.status === 'running';
 				const isSpawning = tab.status === 'spawning';
 				const pulseClass = isRunning
 					? 'bg-emerald-500'
 					: isSpawning
-					? 'bg-amber-500 animate-pulse'
-					: 'bg-muted-foreground/40';
+						? 'bg-amber-500 animate-pulse'
+						: 'bg-muted-foreground/40';
 
 				return (
 					<EffectiveContextMenu
@@ -231,7 +244,9 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 							open: () => openSession(tab.id),
 							'open-to-side': () => openSessionSplit(tab.id),
 							'make-dispatch': () =>
-								useShellStore.getState().setCompanionTarget({ kind: 'session', session_id: tab.id }),
+								useShellStore
+									.getState()
+									.setCompanionTarget({ kind: 'session', session_id: tab.id }),
 							'hand-to-chi': () => handToChi(tab.title || tab.id),
 						}}
 					>
@@ -241,8 +256,13 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 							title={tab.title || tab.id}
 							className="w-full gap-1.5 px-2"
 						>
-							<span className={cn('size-1.5 shrink-0 rounded-full', pulseClass)} aria-hidden="true" />
-							<span className="flex-1 truncate text-xs">{tab.title || `Terminal (${tab.id.slice(0, 6)})`}</span>
+							<span
+								className={cn('size-1.5 shrink-0 rounded-full', pulseClass)}
+								aria-hidden="true"
+							/>
+							<span className="flex-1 truncate text-xs">
+								{tab.title || `Terminal (${tab.id.slice(0, 6)})`}
+							</span>
 							<span className="text-[10px] text-muted-foreground font-mono">
 								{tab.spec.cmd?.[0] || 'sh'}
 							</span>
@@ -250,6 +270,17 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 					</EffectiveContextMenu>
 				);
 			})}
+			{loose.length > 0 && (
+				<section aria-labelledby="explorer-loose-sessions">
+					<h3
+						id="explorer-loose-sessions"
+						className="m-0 px-2 pb-0.5 pt-2 text-[10px] font-medium text-muted-foreground"
+					>
+						Not in a project
+					</h3>
+					<ConversationRows rows={loose} />
+				</section>
+			)}
 		</div>
 	);
 }

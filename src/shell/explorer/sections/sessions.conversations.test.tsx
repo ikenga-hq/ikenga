@@ -12,6 +12,7 @@ vi.mock('@/lib/tauri-cmd', async (importOriginal) => ({
 }));
 
 import { usePaneStore } from '@/lib/panes/pane-store';
+import { useShellStore } from '@/lib/shell/shell-store';
 import type { SessionRow } from '@/lib/transport/chat-client';
 import { resetConversationsForTests } from '@/shell/conversations/store';
 import { SessionsNewButton, SessionsSection } from './sessions';
@@ -28,6 +29,12 @@ const row = (id: string, over: Partial<SessionRow>) =>
 const ctx = { projectId: 'shop' };
 
 beforeEach(() => {
+	useShellStore.setState({
+		projects: [
+			{ id: 'shop', root_path: '/w/shop' },
+			{ id: 'docs', root_path: '/w/docs' },
+		] as never,
+	});
 	const rows = [
 		row('a', { title: 'Tidy up' }),
 		row('b', { title: 'Fix login', state: 'needs_you' }),
@@ -54,6 +61,19 @@ describe('Sessions with conversations on', () => {
 			kind: 'conversation',
 			sessionId: 'b',
 		});
+	});
+
+	it('lists one that is in no project under its own heading, wherever you are', () => {
+		const rows = [
+			row('c', { title: 'Elsewhere', project_id: 'docs' }),
+			row('d', { title: 'Homeless', project_id: null, cwd: '/home/ada' }),
+		];
+		cmd.sessionList.mockResolvedValue(rows);
+		resetConversationsForTests({ enabled: true, rows, loaded: true });
+		render(<SessionsSection {...ctx} />);
+		const group = screen.getByRole('region', { name: 'Not in a project' });
+		expect(group.textContent).toContain('Homeless');
+		expect(screen.queryByText('Elsewhere')).toBeNull();
 	});
 
 	it('shows none of it while they are off', () => {

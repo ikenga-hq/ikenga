@@ -39,6 +39,7 @@ import {
 	rememberSessionKind,
 	useConversations,
 } from '@/shell/conversations/store';
+import { useConversationSync } from '@/shell/conversations/sync';
 import { D05_FOCUS } from '@/shell/people/focus';
 import { InstallHint } from '@/shell/pwa/install-hint';
 import { PushNudge } from '@/shell/pwa/push-nudge';
@@ -101,6 +102,7 @@ export default function PhoneClient() {
 	const phone = usePhoneData();
 	const projects = useProjects();
 	const { view, open } = useRemoteView();
+	useConversationSync(view.kind === 'session' ? view.sessionId : null);
 
 	const openSession = useCallback(
 		(sessionId: string) => open({ kind: 'session', sessionId }),
