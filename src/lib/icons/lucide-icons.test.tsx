@@ -122,5 +122,6 @@ describe('useLucideIcon / PinIcon', () => {
 		await act(async () => settle?.());
 		await waitFor(() => expect(queryByTestId('glyph')).not.toBeNull(), { timeout: 5000 });
 		expect(container.querySelector('svg.lucide-pin')).toBeNull();
-	});
+		// Longer than the waits above, or the test ends before they can.
+	}, 15_000);
 });
