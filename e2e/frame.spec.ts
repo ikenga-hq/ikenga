@@ -558,9 +558,8 @@ test.describe('three-noun routes (WP-10)', () => {
 		// Navigate to /project/dashboard
 		await addressInput.fill('/project/dashboard');
 		await addressInput.press('Enter');
-		// Exactly one greeting: the D-04 daily address when it shows, else the
-		// Obi canvas's own greeting widget — never both.
-		await expect(page.locator('[data-state="daily-address"], .home-greeting')).toHaveCount(1);
+		// Home, the same page as `/`.
+		await expect(page.getByTestId('home-today')).toHaveCount(1);
 
 		// Legacy redirect /packages -> /ngwa/installed
 		await addressInput.fill('/packages');

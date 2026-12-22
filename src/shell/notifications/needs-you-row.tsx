@@ -18,13 +18,13 @@ export type Outcome =
 	| { state: 'done'; decision: 'allow' | 'always' | 'deny' | 'dismiss' }
 	| { state: 'refused'; message: string };
 
-const SENDING = {
+export const SENDING = {
 	allow: 'Allowing…',
 	always: 'Allowing…',
 	deny: 'Denying…',
 	dismiss: 'Dismissing…',
 };
-const DONE = {
+export const DONE = {
 	allow: 'Allowed',
 	always: 'Allowed for this project',
 	deny: 'Denied',
@@ -32,7 +32,7 @@ const DONE = {
 };
 
 /** Diamond: waiting on you. Cross: ended badly. Shape says it, not only colour. */
-export function StateMark({ kind }: { kind: 'waiting' | 'failed' | 'done' }) {
+export function StateMark({ kind }: { kind: 'waiting' | 'failed' | 'working' | 'done' }) {
 	return (
 		<svg
 			aria-hidden="true"
@@ -44,11 +44,13 @@ export function StateMark({ kind }: { kind: 'waiting' | 'failed' | 'done' }) {
 				'shrink-0',
 				kind === 'waiting' && 'fill-[var(--achievement-mark)] stroke-none',
 				kind === 'failed' && 'fill-none stroke-[var(--danger-mark)]',
+				kind === 'working' && 'fill-[var(--live-mark)] stroke-none',
 				kind === 'done' && 'fill-none stroke-[var(--fg-muted)]'
 			)}
 		>
 			{kind === 'waiting' && <path d="M6 .6 11.4 6 6 11.4.6 6Z" />}
 			{kind === 'failed' && <path d="M2 2 10 10M10 2 2 10" />}
+			{kind === 'working' && <circle cx="6" cy="6" r="4.5" />}
 			{kind === 'done' && <path d="M6 2a4 4 0 1 0 0 8a4 4 0 1 0 0-8Z" />}
 		</svg>
 	);
@@ -114,7 +116,7 @@ function RequestText({ text }: { text: string }) {
 	);
 }
 
-function PanelButton({
+export function PanelButton({
 	kind,
 	children,
 	...rest
@@ -142,7 +144,7 @@ function PanelButton({
 }
 
 /** One filled button per row at most; the first other one gets the outline. */
-function buttonKind(b: RowButton, i: number, all: readonly RowButton[]) {
+export function buttonKind(b: RowButton, i: number, all: readonly RowButton[]) {
 	if (b.id === 'allow' || b.id === 'fix') return 'primary' as const;
 	if (b.id === 'deny') return 'outline' as const;
 	const filled = all.some((x) => x.id === 'allow' || x.id === 'fix');

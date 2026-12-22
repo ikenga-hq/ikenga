@@ -85,7 +85,7 @@ import {
 } from '@/lib/shell/pins-store';
 import { autoRailEntries, useRailAutoStore } from '@/lib/shell/rail-auto-icons';
 import { isBrowserSession } from '@/lib/transport';
-import { type CoreMode, useShellStore } from '@/lib/shell/shell-store';
+import { type CoreMode, isSidebarHidden, useShellStore } from '@/lib/shell/shell-store';
 import { focusCompanion } from './companion-focus';
 import { PinIcon } from './pin-icon';
 import { RailGloss, type RailGlossTerm } from './rail-gloss';
@@ -293,12 +293,12 @@ export function ActivityBar() {
 	// a collapse would yank the focused pane to the landing route as a side
 	// effect of what the user reads as "hide this panel".
 	function applyRailToggle(isAlreadyActive: boolean): boolean {
-		const { sidebarCollapsed, setSidebarCollapsed, toggleSidebar } = useShellStore.getState();
+		const { setSidebarCollapsed, toggleSidebar } = useShellStore.getState();
 		if (isAlreadyActive) {
 			toggleSidebar();
 			return true;
 		}
-		if (sidebarCollapsed) setSidebarCollapsed(false);
+		if (isSidebarHidden(useShellStore.getState())) setSidebarCollapsed(false);
 		return false;
 	}
 
@@ -320,16 +320,17 @@ export function ActivityBar() {
 	 *  open the chosen page in the focused pane. */
 	function navigateInNgwa(to: string) {
 		if (activeMode !== 'ngwa') {
-			const { sidebarCollapsed, setSidebarCollapsed } = useShellStore.getState();
-			if (sidebarCollapsed) setSidebarCollapsed(false);
+			const shell = useShellStore.getState();
+			if (isSidebarHidden(shell)) shell.setSidebarCollapsed(false);
 			setActiveMode('ngwa');
 		}
 		usePaneStore.getState().navigateFocused(to);
 	}
 
 	function openRoute(path: string) {
-		const { sidebarCollapsed, setSidebarCollapsed } = useShellStore.getState();
-		if (sidebarCollapsed) setSidebarCollapsed(false);
+		// In a narrow window the page needs the room more than the sidebar does.
+		const shell = useShellStore.getState();
+		if (!shell.sidebarFolds && isSidebarHidden(shell)) shell.setSidebarCollapsed(false);
 		usePaneStore.getState().navigateFocused(path);
 	}
 

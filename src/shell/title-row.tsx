@@ -35,7 +35,6 @@ import {
 	LogOut,
 	Plus,
 	Search,
-	Sunrise,
 	Users,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -45,7 +44,6 @@ import { labelFor } from '@/lib/keymap/registry';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { gitStatus, isRemoteWebSession, pkgSidecarCall, type Project } from '@/lib/tauri-cmd';
-import { todayLocalDate } from '@/shell/home/daily-address';
 import { openCommandPalette } from './command-palette';
 import { NativeMenuCascade } from './menu/cascade';
 import { NeedsYouButton } from './notifications/needs-you';
@@ -398,27 +396,6 @@ export function BranchChip() {
 	);
 }
 
-// ─── daily address reopen (WP-39, D-04) ────────────────────────────────────
-// Only while the day-start summary is dismissed: on a fresh profile, or any
-// day it hasn't been dismissed yet, this renders nothing.
-
-function DailyAddressReopenButton() {
-	const dismissedOn = useShellStore((s) => s.dailyAddressDismissedOn);
-	const setDailyAddressDismissed = useShellStore((s) => s.setDailyAddressDismissed);
-	if (dismissedOn !== todayLocalDate()) return null;
-	return (
-		<button
-			type="button"
-			data-testid="title-daily-address-reopen"
-			aria-label="Reopen today's daily address"
-			onClick={() => setDailyAddressDismissed(null)}
-			className={cn(CHIP, 'text-muted-foreground')}
-		>
-			<Sunrise aria-hidden className="h-3.5 w-3.5" />
-		</button>
-	);
-}
-
 // ─── search ────────────────────────────────────────────────────────────────
 
 /** Looks like a field, opens the palette: one search, with one set of keys. */
@@ -459,7 +436,6 @@ export function TitleRow({ mac }: { mac?: boolean } = {}) {
 				<NativeMenuCascade mac={mac} />
 				<ProjectChip />
 				<BranchChip />
-				<DailyAddressReopenButton />
 			</div>
 			<SearchBox />
 			<div data-tauri-drag-region className="flex flex-1 items-center justify-end">

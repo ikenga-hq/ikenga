@@ -427,9 +427,10 @@ export function StatusBar() {
 					</ReadOnly>
 				) : (
 					cost > 0 && (
-						<ReadOnly id="cost" title="Cost of the live agent sessions">
-							<span>session</span>
+						// Not "today": sessions that ended are not in it.
+						<ReadOnly id="cost" title="What the sessions running now have cost so far">
 							<span className="font-mono text-[var(--achievement)]">${cost.toFixed(2)}</span>
+							<span>in running sessions</span>
 						</ReadOnly>
 					)
 				)}

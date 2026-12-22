@@ -65,6 +65,8 @@ function agentOpsRowsFrom(result: AgentOpsListJobsResult | null): AutomationRow[
 			engine: j.model ?? j.agent ?? (j.mode === 'agent' ? 'claude-code' : '—'),
 			lastRun: j.state?.lastStatus ? `${j.state.lastStatus} · ${fmtMs(j.state?.lastRunAtMs)}` : 'never',
 			nextRun: fmtMs(j.state?.nextRunAtMs),
+			lastStatus: j.state?.lastStatus ?? null,
+			nextRunAtMs: j.state?.nextRunAtMs ?? null,
 			filePath: AGENT_OPS_JOBS_FILE,
 			paused: !j.enabled,
 			runNowDisabledReason,

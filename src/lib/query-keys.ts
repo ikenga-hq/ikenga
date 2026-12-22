@@ -84,11 +84,9 @@ export const queryKeys = {
 		inbox: () => ['home', 'inbox'] as const,
 		finance: () => ['home', 'finance'] as const,
 		boardsPkgStatus: () => ['home', 'boards', 'pkg-status'] as const,
-	},
-	// WP-39 — the Project dashboard's daily address widget row.
-	dailyAddress: {
-		runs: () => ['daily-address', 'runs'] as const,
-		todos: (projectId: string) => ['daily-address', 'todos', projectId] as const,
+		// The new Home (`src/shell/home/today.tsx`).
+		runs: () => ['home', 'runs'] as const,
+		todos: (projectId: string) => ['home', 'todos', projectId] as const,
 	},
 	// WP-P9 in-app server updates (browser sessions only; admins / T0 operator).
 	serverUpdate: {

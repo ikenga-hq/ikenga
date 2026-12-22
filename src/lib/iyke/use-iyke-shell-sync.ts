@@ -4,7 +4,7 @@ import { formatKeyLabel } from '@/lib/keymap/platform';
 import { findLeaf, getLeafIdsInOrder } from '@/lib/panes/pane-reducer';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import type { PaneId, PaneNode, PaneView } from '@/lib/panes/types';
-import { type ActiveProject, useShellStore } from '@/lib/shell/shell-store';
+import { type ActiveProject, isSidebarHidden, useShellStore } from '@/lib/shell/shell-store';
 import { useDetachedSurfaces } from '@/lib/window/detached-surfaces';
 import { PENDING_WINDOW_LABEL } from '@/lib/window/surfaces-topic';
 import {
@@ -62,7 +62,7 @@ export function useIykeShellSync(): void {
 	// this in the dep list the mirror would only catch up on the next
 	// unrelated mode/pane change, and `/iyke/state` would report a stale
 	// value right after `/iyke/sidebar` — the exact window a caller polls.
-	const sidebarCollapsed = useShellStore((s) => s.sidebarCollapsed);
+	const sidebarCollapsed = useShellStore(isSidebarHidden);
 	const terminalTabs = useTerminalStore((s) => s.tabs);
 	// WP-69 (G-SEATS §2.1): a pop-out / join / move back changes where a
 	// terminal is mounted without touching the pane tree.
@@ -80,7 +80,7 @@ export function useIykeShellSync(): void {
 			const panes = usePaneStore.getState();
 			pushShellState(
 				shell.activeMode,
-				shell.sidebarCollapsed,
+				isSidebarHidden(shell),
 				panes.root,
 				panes.focusedId,
 				useTerminalStore.getState().tabs,

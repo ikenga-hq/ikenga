@@ -457,7 +457,8 @@ export async function releaseSeat(seat: SeatView): Promise<void> {
 
 // ─── Resume / Fill (§9.3, path T without a first turn) ─────────────────────
 
-export async function resumeSeat(seat: SeatView): Promise<void> {
+/** Resolves to the terminal it runs in now, or `null` (the reason was shown). */
+export async function resumeSeat(seat: SeatView): Promise<string | null> {
 	const label = `session ${seatSessionNumberText(seat.session)}`;
 	// Resuming the history a pending Clear would drop is an implicit Undo.
 	if (cancelPendingClear(seat.id)) dropPending('clear', seat.id);
@@ -465,8 +466,10 @@ export async function resumeSeat(seat: SeatView): Promise<void> {
 		const r = await occupyVacantSeat(seat.id, 'resume');
 		selectSeat(r.seat);
 		showSeatNotice(`Resumed ${label} in ${atName(seat.name)}`);
+		return r.terminalId;
 	} catch (err) {
 		fail(err);
+		return null;
 	}
 }
 

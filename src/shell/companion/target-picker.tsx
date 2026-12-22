@@ -13,6 +13,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { Bot, ChevronDown, ChevronRight, User } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { cn } from '@/components/ui/utils';
 import { EmptyState, ErrorState, OfflineState } from '@/components/states';
 import { agentUnavailableText } from '@/lib/agent-unavailable';
 import { type CompanionTarget, useShellStore } from '@/lib/shell/shell-store';
@@ -128,7 +129,14 @@ function Dot({ status }: { status: SeatStatus }) {
 	);
 }
 
-export function TargetPicker({ roster }: { roster: SeatRoster }) {
+export function TargetPicker({
+	roster,
+	look = 'companion',
+}: {
+	roster: SeatRoster;
+	/** `home`: the larger "To @scout" control in Home's instruction box. */
+	look?: 'companion' | 'home';
+}) {
 	const target = useShellStore((s) => s.companion.activeTarget);
 	const defaultEngineId = useShellStore((s) => s.defaultEngineId);
 	const terminals = useTerminalStore((s) => s.tabs);
@@ -405,7 +413,7 @@ export function TargetPicker({ roster }: { roster: SeatRoster }) {
 	}, [items]);
 
 	return (
-		<div className="relative mb-2 max-w-full">
+		<div className={cn('relative max-w-full', look === 'companion' ? 'mb-2' : 'min-w-0')}>
 			<button
 				ref={chipRef}
 				type="button"
@@ -432,9 +440,18 @@ export function TargetPicker({ roster }: { roster: SeatRoster }) {
 					setOpen('session');
 					setCursor(0);
 				}}
-				className="inline-flex border-[var(--border)] bg-[var(--bg-raised)] text-[var(--fg-muted)] hover:border-[var(--border-strong)] hover:text-[var(--fg)] aria-expanded:border-[var(--primary)] h-6 max-w-full items-center gap-1 rounded-full border px-2 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+				className={cn(
+					'inline-flex max-w-full items-center gap-1 border text-[var(--fg-muted)] hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+					look === 'companion'
+						? 'h-6 rounded-full border-[var(--border)] bg-[var(--bg-raised)] px-2 text-[11px] hover:border-[var(--border-strong)] aria-expanded:border-[var(--primary)]'
+						: 'h-8 rounded-[var(--radius-sm)] border-transparent px-2 text-[13px] hover:bg-[var(--bg-raised)] aria-expanded:bg-[var(--bg-raised)]'
+				)}
 			>
-				<ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+				{look === 'companion' ? (
+					<ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+				) : (
+					<span className="shrink-0">To</span>
+				)}
 				<span className="truncate font-mono">
 					{at && (
 						<span className="font-medium" style={{ color: 'var(--fg)' }}>

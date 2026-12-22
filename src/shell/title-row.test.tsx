@@ -26,7 +26,6 @@ vi.mock('./command-palette', () => ({ openCommandPalette: openCommandPaletteMock
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { Project } from '@/lib/tauri-cmd';
-import { todayLocalDate } from '@/shell/home/daily-address';
 import { GIT_BRANCHES_ROUTE, parseRepoSnapshot, TitleRow } from './title-row';
 
 function render(ui: ReactElement) {
@@ -189,41 +188,6 @@ describe('search', () => {
 		search.focus();
 		await user.keyboard('{Enter}');
 		expect(openCommandPaletteMock).toHaveBeenCalledWith();
-	});
-});
-
-// WP-39 — shown only while the daily address is dismissed for today.
-describe('daily address reopen (WP-39)', () => {
-	beforeEach(() => {
-		useShellStore.setState({ dailyAddressDismissedOn: null });
-	});
-
-	it('is absent when not dismissed today — T1 still holds', async () => {
-		sidecarMock.mockResolvedValue({ ok: false, stdout: '' });
-		render(<TitleRow mac />);
-		await waitFor(() => expect(sidecarMock).toHaveBeenCalled());
-		expect(screen.queryByTestId('title-daily-address-reopen')).toBeNull();
-	});
-
-	it('appears once dismissed today, and reopening clears the dismissal', async () => {
-		useShellStore.setState({ dailyAddressDismissedOn: todayLocalDate() });
-		sidecarMock.mockResolvedValue({ ok: false, stdout: '' });
-		const user = userEvent.setup();
-		render(<TitleRow mac />);
-		await waitFor(() => expect(sidecarMock).toHaveBeenCalled());
-
-		const reopen = screen.getByTestId('title-daily-address-reopen');
-		expect(reopen).toBeTruthy();
-		await user.click(reopen);
-		expect(useShellStore.getState().dailyAddressDismissedOn).toBeNull();
-	});
-
-	it('stays absent for a past dismissal date (only today suppresses it)', async () => {
-		useShellStore.setState({ dailyAddressDismissedOn: '2000-01-01' });
-		sidecarMock.mockResolvedValue({ ok: false, stdout: '' });
-		render(<TitleRow mac />);
-		await waitFor(() => expect(sidecarMock).toHaveBeenCalled());
-		expect(screen.queryByTestId('title-daily-address-reopen')).toBeNull();
 	});
 });
 

@@ -751,7 +751,7 @@ export interface NotificationsUnreadCount {
 	byKind: Partial<Record<NotificationKind, number>>;
 	/**
 	 * `permission` rows still awaiting an answer (unresolved), read or not —
-	 * the daily address's "pending permissions". Always sent by Rust.
+	 * the requests alone, without failures. Always sent by Rust.
 	 */
 	pendingPermissions?: number;
 	/**
