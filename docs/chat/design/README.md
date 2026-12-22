@@ -39,15 +39,7 @@ At the user's request on 2026-12-22, this view uses the shared Ikenga design sys
 
 The frame's "Go to anything" search and "need you" button reopen a locked layout decision (D-01) that hasn't been approved yet. This view works without them.
 
-What differs, and why:
-
-| Difference | Why |
-|---|---|
-| In a red notice, plain buttons use `--fg-muted` for their edge | `--edge` on `danger-wash` is 2.97 to 3.00:1 in light Dusk Wood and Bronze Shrine; it needs 3:1 |
-| The request card adds a short list: folder, "Claude says", the rule "Always" would save, and the wait | Decisions 3 and 5 |
-| An answered request keeps the whole command, so it can take several lines | Decision 4 |
-| The phone's "Needs you" tab has a count | The phone has no title row to carry it |
-| A thin caret marks where a reply is arriving, as well as the line above it | It shows where to read. It doesn't move |
+Nothing differs from it on purpose. These parts started here and are now in the system: the list in the request card (decisions 3 and 5), the whole command in an answered request (decision 4), the count on the phone's "Needs you" tab, and the still caret where a reply is arriving.
 
 Not drawn: the button that replaces the sidebar below 1100 px.
 

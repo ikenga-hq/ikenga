@@ -303,12 +303,12 @@
   
   --tint-ngwa-bg:     hsl(36,22%,92%);   --tint-ngwa-fg:    hsl(28,30%,22%);
 }
-[data-theme="A"][data-mode="dark"] { --achievement-text: #ead0a0; --danger-text: #df9280; --live-text: #92cfa6; --info-text: #9dcae0; --achievement-mark: #e8bf6e; --danger-mark: #d6715c; --live-mark: #77c998; --edge: #786f64; --achievement-wash: #231d12; --danger-wash: #221511; }
-[data-theme="A"][data-mode="light"] { --achievement-text: #674d21; --danger-text: #723020; --live-text: #335a3b; --info-text: #2e546a; --achievement-mark: #936d20; --danger-mark: #8d3321; --live-mark: #306944; --edge: #8b7f74; --achievement-wash: #ede7db; --danger-wash: #ecdfda; }
-[data-theme="B"][data-mode="light"] { --achievement-text: #68321e; --danger-text: #6e2e1e; --live-text: #346b39; --info-text: #2f668a; --achievement-mark: #993e21; --danger-mark: #8a3220; --live-mark: #318142; --edge: #8b7f74; --achievement-wash: #f0e5de; --danger-wash: #eee1dc; }
-[data-theme="B"][data-mode="dark"] { --achievement-text: #f1b59f; --danger-text: #ec9b88; --live-text: #8de29a; --info-text: #8ecdf1; --achievement-mark: #ec8b6d; --danger-mark: #e67b65; --live-mark: #6dde85; --edge: #847e75; --achievement-wash: #2f241e; --danger-wash: #30221d; }
-[data-theme="C"][data-mode="dark"] { --achievement-text: #e3d2b2; --danger-text: #e99683; --live-text: #8be098; --info-text: #8ccbef; --achievement-mark: #dec390; --danger-mark: #e4755f; --live-mark: #6cdd85; --edge: #717f7f; --achievement-wash: #262a25; --danger-wash: #282220; }
-[data-theme="C"][data-mode="light"] { --achievement-text: #504730; --danger-text: #6b342c; --live-text: #276f44; --info-text: #226993; --achievement-mark: #785f2e; --danger-mark: #8a3629; --live-mark: #26834a; --edge: #778287; --achievement-wash: #e4e4de; --danger-wash: #e5dedc; }
+[data-theme="A"][data-mode="dark"] { --achievement-text: #ead0a0; --danger-text: #df9280; --live-text: #92cfa6; --info-text: #9dcae0; --achievement-mark: #e8bf6e; --danger-mark: #d6715c; --live-mark: #77c998; --edge: #7e756a; --achievement-wash: #231d12; --danger-wash: #221511; }
+[data-theme="A"][data-mode="light"] { --achievement-text: #674d21; --danger-text: #723020; --live-text: #335a3b; --info-text: #2e546a; --achievement-mark: #936d20; --danger-mark: #8d3321; --live-mark: #306944; --edge: #86796e; --achievement-wash: #ede7db; --danger-wash: #ecdfda; }
+[data-theme="B"][data-mode="light"] { --achievement-text: #68321e; --danger-text: #6e2e1e; --live-text: #346b39; --info-text: #2f668a; --achievement-mark: #993e21; --danger-mark: #8a3220; --live-mark: #318142; --edge: #86796e; --achievement-wash: #f0e5de; --danger-wash: #eee1dc; }
+[data-theme="B"][data-mode="dark"] { --achievement-text: #f1b59f; --danger-text: #ec9b88; --live-text: #8de29a; --info-text: #8ecdf1; --achievement-mark: #ec8b6d; --danger-mark: #e67b65; --live-mark: #6dde85; --edge: #8b847a; --achievement-wash: #2f241e; --danger-wash: #30221d; }
+[data-theme="C"][data-mode="dark"] { --achievement-text: #e3d2b2; --danger-text: #e99683; --live-text: #8be098; --info-text: #8ccbef; --achievement-mark: #dec390; --danger-mark: #e4755f; --live-mark: #6cdd85; --edge: #778585; --achievement-wash: #262a25; --danger-wash: #282220; }
+[data-theme="C"][data-mode="light"] { --achievement-text: #504730; --danger-text: #6b342c; --live-text: #276f44; --info-text: #226993; --achievement-mark: #785f2e; --danger-mark: #8a3629; --live-mark: #26834a; --edge: #717c82; --achievement-wash: #e4e4de; --danger-wash: #e5dedc; }
 /* ── Prototype frame ─────────────────────────────────────────────────────── */
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
@@ -578,7 +578,6 @@ kbd { font: 12px var(--font-mono); color: inherit; font-variant-ligatures: none;
 .fail { margin-left: calc(-1 * var(--hang)); padding: 12px 14px; border: 1px solid var(--danger-mark); border-radius: var(--radius-lg); background: var(--danger-wash); }
 .fail.calm, .closed { border-color: var(--edge); background: var(--bg-surface); }
 .fail h3 { margin: 0; display: flex; gap: 10px; font-size: 14px; font-weight: 600; line-height: 1.4; } .phone .fail h3 { font-size: 16px; } .fail h3 svg { font-size: 16px; margin-top: 2px; color: var(--danger-mark); } .fail.calm h3 svg { color: var(--fg-muted); }
-.fail:not(.calm) .btn:not(.pri, .ghost) { border-color: var(--fg-muted); }
 .fail > :not(h3) { margin-left: 26px !important; } .fail p { margin: 0; color: var(--fg-muted); } .fail .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 
 /* Foot: jump, queue, composer. */
