@@ -74,10 +74,22 @@ export interface SessionEventMessage {
 	event: SessionEvent;
 }
 
+/** The terminal that has a conversation (docs/chat/spec.md §8). */
+export interface SessionTerminal {
+	terminal_id: string;
+	/** `null`: opened before the server restarted, so it has no screen now. */
+	pty_id: string | null;
+	/** ms */
+	since: number;
+	by: { via: string; device_id?: string; name?: string };
+}
+
 interface SessionStateFields {
 	session: SessionRow;
 	turn_started_at: number | null;
 	controller: 'conversation' | 'terminal';
+	/** While `controller` is `terminal`. Not said in a share. */
+	terminal?: SessionTerminal | null;
 }
 
 export type ChatServerMessage =

@@ -14,6 +14,7 @@
 pub mod actions_routes;
 pub mod auth;
 pub mod browser_handlers;
+pub mod changes;
 pub mod browser_rpc;
 pub mod browser_sessions;
 pub mod claude;

@@ -17,13 +17,18 @@ use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, watch};
 
-use super::driver::{Driver, DriverCaps, DriverEvent, EventSink, LiveEngine, StartSpec, TurnEnd};
+use super::driver::{
+    Driver, DriverCaps, DriverEvent, EventSink, Found, LiveEngine, StartSpec, TerminalStart,
+    TurnEnd,
+};
 use super::files::{self, Attachment};
+use super::terminal::{claude_registry, Procs};
 use crate::executor::PipedOpts;
 use crate::server::shared::acp_mode::AcpSessionMode;
 use crate::server::shared::chi_exec::{self, ChiEnv, ENGINE_PIPED_OPTS};
 use crate::server::shared::chi_liveness::{probe_pid, PidProbe};
 use crate::server::shared::chi_runner;
+use crate::server::shared::claude_sessions;
 
 /// Most of one text field kept in an event. The whole output is in Claude's
 /// own transcript.
@@ -576,7 +581,7 @@ impl Driver for ClaudeDriver {
             modes: &["plan", "default", "auto"],
             images: true,
             history: false,
-            open_in_terminal: false,
+            open_in_terminal: true,
         }
     }
 
@@ -648,6 +653,69 @@ impl Driver for ClaudeDriver {
             if let Err(e) = chi_runner::kill_process_group(pid, KILL_GRACE).await {
                 tracing::warn!("claude session: could not stop pid {pid}: {e}");
             }
+        })
+    }
+
+    fn reports_to_ikenga(&self) -> bool {
+        true
+    }
+
+    fn terminal_command<'a>(
+        &'a self,
+        env: &'a ChiEnv,
+        start: TerminalStart<'a>,
+    ) -> BoxFuture<'a, Result<Vec<String>, String>> {
+        Box::pin(async move {
+            let launch =
+                chi_exec::resolve_engine("claude", &env.reporting_resolver(), start.cwd).await?;
+            let in_wsl = matches!(launch, chi_exec::EngineLaunch::Wsl { .. });
+            // The mode the person chose here is the one it starts in. Its
+            // own default may be a looser one.
+            let mode = start.mode.as_claude_flag();
+            let mut args = ["--resume", start.resume, "--permission-mode", mode]
+                .map(str::to_string)
+                .to_vec();
+            if let Some(m) = chi_exec::chi_claude_model(start.model) {
+                args.extend(["--model".to_string(), m]);
+            }
+            if let Some(path) = start.settings {
+                args.extend(["--settings".to_string(), engine_path(path, in_wsl)]);
+            }
+            Ok(chi_exec::terminal_argv(&launch, &args, start.cwd))
+        })
+    }
+
+    fn holders(&self, procs: &Procs, env: &ChiEnv, external_id: &str) -> HashSet<u32> {
+        let mut all = procs.resuming("claude", external_id);
+        if let Some(home) = &env.default_cwd {
+            let listed = claude_registry(home, external_id);
+            // It lists one that was killed until somebody tidies up.
+            all.extend(listed.into_iter().filter(|p| procs.is(*p, "claude")));
+        }
+        all
+    }
+
+    fn find<'a>(
+        &'a self,
+        env: &'a ChiEnv,
+        external_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Found>, String>> {
+        Box::pin(async move {
+            claude_sessions::check_session_id(external_id)?;
+            let Some(home) = env.default_cwd.clone() else {
+                return Ok(None);
+            };
+            let id = external_id.to_string();
+            let found = tokio::task::spawn_blocking(move || {
+                let root = claude_sessions::projects_root_in(&home);
+                let path = claude_sessions::locate_jsonl_in_roots(&[root], &id)?;
+                let summary = claude_sessions::jsonl_reader::summarize(&path).ok()??;
+                Some(Found {
+                    cwd: summary.project_dir,
+                    title: summary.title,
+                })
+            });
+            found.await.map_err(|e| format!("read the transcript: {e}"))
         })
     }
 }

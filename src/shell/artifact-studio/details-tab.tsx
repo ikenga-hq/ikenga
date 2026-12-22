@@ -2,6 +2,7 @@ import type { ArtifactManifest } from '@ikenga/contract/artifact';
 import { splitPath } from '@/lib/paths/spelling';
 import { onDay, sizeText } from '@/lib/work-lists/words';
 import { Facts } from '@/shell/work-lists/page';
+import { useLastChangedBy } from './last-changed-by';
 import { StudioManifestEditor } from './studio-manifest-editor';
 import type { VersionEntry } from './version-strip';
 
@@ -24,12 +25,13 @@ export function DetailsTab({
 	onChange: (next: ArtifactManifest) => void;
 }) {
 	const { dir, name } = splitPath(path);
+	const lastBy = useLastChangedBy(path);
 	const listed = file && file.modifiedMs > 0 ? file : null;
 	return (
 		<div className="flex h-full flex-col gap-5 overflow-y-auto p-4">
 			<Facts
 				rows={[
-					['Made by', madeBy()],
+					['Last changed by', lastBy],
 					['File', <Code key="n" text={name} />],
 					['Folder', <Code key="f" text={dir} />],
 					['Size', listed ? sizeText(listed.size) : 'Not known'],
@@ -39,10 +41,4 @@ export function DetailsTab({
 			<StudioManifestEditor manifest={manifest} mayNotEdit={mayNotEdit} onChange={onChange} />
 		</div>
 	);
-}
-
-/** Who made this page. Nothing records it yet; when something does, this is the
- *  one place that says it. */
-function madeBy(): string {
-	return 'Not recorded';
 }

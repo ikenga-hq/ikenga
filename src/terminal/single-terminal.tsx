@@ -115,6 +115,25 @@ export function SingleTerminal({ sessionId, isFocused, nudgeOnAttach }: SingleTe
 				setSessionLost(false);
 				resumeConversation(sessionId);
 			};
+			const { conversationId } = tab.spec;
+			if (conversationId) {
+				return (
+					<EmptyState
+						data-state="terminal-exited"
+						icon={TerminalSquare}
+						heading="This terminal has closed"
+						body="Its conversation is back in Ikenga, and goes on there."
+						fill
+						action={{
+							label: 'Open the conversation',
+							onClick: () =>
+								void import('@/shell/conversations/open').then((m) =>
+									m.openConversation(conversationId)
+								),
+						}}
+					/>
+				);
+			}
 			// Plain exit (not a lost session, not a spawn failure) is the D-07
 			// `states` "terminal exited" cell — one action: resume the conversation
 			// when there is one, else restart. Starting over is a quiet link, so it

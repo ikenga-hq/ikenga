@@ -15,6 +15,7 @@ import {
 	type SessionPlace,
 	sendComment,
 	useHeld,
+	waitsBecause,
 } from './send-to';
 
 /** What is known of a comment, and nothing more: a comment records the kind of
@@ -23,7 +24,7 @@ function standing(c: NumberedComment, heldFor: SessionPlace | null, missing: boo
 	if (c.status === 'resolved') return 'Done';
 	const where = missing ? ' Its part isn’t on the page any more.' : '';
 	if (c.status === 'in_progress') return `Being worked on.${where}`;
-	if (heldFor) return `Goes to ${heldFor.name} once you have answered it.${where}`;
+	if (heldFor) return `${waitsBecause(heldFor)}${where}`;
 	const sent = {
 		terminal: 'Sent to a session.',
 		chi: 'Sent to a new run.',
@@ -63,15 +64,16 @@ export function CommentList({
 		row?.scrollIntoView?.({ block: 'nearest' });
 	}, [picked]);
 
-	const send = async (id: number) => {
-		if (to.kind === 'session' && asksYou(to)) {
-			holdComment(id, to.id);
+	const send = async (id: number, where: Place = to) => {
+		if (where.kind === 'session' && asksYou(where)) {
+			holdComment(id, where.id);
 			return;
 		}
 		setBusy(id);
 		try {
+			const label = await sendComment(id, where);
 			letGo(id);
-			toast({ label: await sendComment(id, to) });
+			toast({ label });
 		} catch (e) {
 			toast({ label: `Not sent: ${errorText(e)}`, variant: 'error' });
 		} finally {
@@ -152,9 +154,18 @@ export function CommentList({
 										{ago(c.createdAt, now)}
 									</span>
 								</button>
-								{(isPicked || unsent) && (
+								{(isPicked || unsent || heldFor !== undefined) && (
 									<div className="flex flex-wrap gap-2 pl-8">
-										{c.status !== 'resolved' && !mayNotSend && (
+										{heldFor !== undefined && !mayNotSend && (
+											<PanelButton
+												kind="outline"
+												disabled={busy === c.id}
+												onClick={() => void send(c.id, { kind: 'copy' })}
+											>
+												Copy instead
+											</PanelButton>
+										)}
+										{c.status !== 'resolved' && !mayNotSend && heldFor === undefined && (
 											<PanelButton
 												kind={unsent ? 'outline' : 'quiet'}
 												disabled={busy === c.id}

@@ -580,6 +580,80 @@ async fn git_status_under_share_confinement() {
     }
 }
 
+/// Changes tab: a viewer reads, an operator stages and reverts, and nobody in
+/// a share commits (it runs the project's hooks as the Owner).
+#[tokio::test]
+async fn changes_under_a_share_follow_the_role() {
+    let c = child().await;
+    // What the member does is noted for the Owner's audit log.
+    let notes = Arc::new(crate::access::audit::child::Outbox::new());
+    crate::server::hook_asks::TEST_OUTBOX.with(|t| *t.borrow_mut() = Some(notes.clone()));
+    const WRITER: &str = "files,sessions,dispatch,approve";
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git")
+            .args(args)
+            .current_dir(&c.project)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "o"]);
+    git(&["config", "user.email", "o@example.com"]);
+    std::fs::write(c.project.join("new.txt"), "x\n").unwrap();
+    let root = json!({ "root": s(&c.project) });
+    let view = call(&c, Some("viewer"), "changes_view", root.clone()).await;
+    assert_eq!(view["ok"], true, "{view}");
+    let file = view["data"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == "new.txt")
+        .unwrap()
+        .clone();
+    let items = json!([{ "path": "new.txt", "seen": file["seen"] }]);
+    let stage = json!({ "root": s(&c.project), "items": items, "on": true });
+    let revert = json!({ "root": s(&c.project), "items": items });
+    for (cmd, args) in [("changes_stage", &stage), ("changes_revert", &revert)] {
+        let no = call(&c, Some("viewer"), cmd, args.clone()).await;
+        assert_eq!(no["ok"], false, "{cmd}: {no}");
+    }
+    assert!(c.project.join("new.txt").exists());
+    let ok = call_with_caps(&c, Some("operator"), WRITER, "changes_stage", stage).await;
+    assert_eq!(ok["ok"], true, "{ok}");
+    assert_eq!(ok["data"]["refused"], Value::Null, "{ok}");
+    let sent = notes.take(std::time::Duration::ZERO).await.notes;
+    assert_eq!(sent.len(), 1, "one done, two refused: {sent:?}");
+    assert_eq!(sent[0].kind.unwrap().as_str(), "changes.staged");
+    assert_eq!(sent[0].target.as_deref(), Some("new.txt"));
+    assert!(sent[0].by.as_ref().unwrap().principal_id.is_some());
+    let request = json!({
+        "message": "m", "head": null, "branch": ok["data"]["view"]["branch"],
+        "staged": ok["data"]["view"]["staged"], "files": [],
+    });
+    for role in ["viewer", "operator"] {
+        for (cmd, args) in [
+            ("changes_commit", json!({ "root": s(&c.project), "request": request })),
+            ("changes_commit_stop", json!({ "root": s(&c.project), "id": "x" })),
+            ("changes_delete_copies", json!({ "root": s(&c.project), "ids": [] })),
+            ("changes_undo_commit", json!({ "root": s(&c.project), "oid": "x" })),
+        ] {
+            let no = call_with_caps(&c, Some(role), WRITER, cmd, args).await;
+            assert_eq!(no["ok"], false, "{role} {cmd}: {no}");
+            assert!(no["error"].as_str().unwrap().contains("forbidden"), "{no}");
+        }
+    }
+    // Outside the shared project, or naming another one.
+    let outside = json!({ "root": s(c.outside.parent().unwrap()) });
+    let no = call(&c, Some("operator"), "changes_view", outside).await;
+    assert_eq!(no["ok"], false, "{no}");
+    let other = json!({ "root": s(&c.project), "projectId": "other-project" });
+    let no = call(&c, Some("operator"), "changes_view", other).await;
+    assert!(no["error"].as_str().unwrap().contains("must name the shared project"), "{no}");
+}
+
 /// A pkg view in a share reads its own manifest to check declared capabilities
 /// (`pkg-iframe-host` `checkPkgManifest`); that was owner-only, which broke every
 /// pkg view for an Operator in a shared project. An indexed pkg answers by exact
@@ -710,20 +784,32 @@ async fn a_share_member_download_is_narrowed_to_the_shared_project() {
 /// A Guest's request through an artifact-scope share of `artifact`
 /// (project-relative), as the broker relays it into the Owner's child.
 async fn call_artifact(c: &Child, artifact: &str, cmd: &str, args: Value) -> Value {
+    call_one_file(c, "guest", "files", artifact, cmd, args).await
+}
+
+/// [`call_artifact`] with any role and caps.
+async fn call_one_file(
+    c: &Child,
+    role: &str,
+    caps: &str,
+    artifact: &str,
+    cmd: &str,
+    args: Value,
+) -> Value {
     let req = Request::builder()
         .method("POST")
         .uri("/api/rpc")
         .header("authorization", format!("Bearer {TOKEN}"))
         .header("content-type", "application/json")
         .header("x-ikenga-principal", PrincipalId::new_v7().to_string())
-        .header("x-ikenga-caps", "files")
+        .header("x-ikenga-caps", caps)
         .header("x-ikenga-share-project", PROJECT)
         .header(
             "x-ikenga-share-principal",
             PrincipalId::new_v7().to_string(),
         )
         .header("x-ikenga-share-device", "-")
-        .header("x-ikenga-share-role", "guest")
+        .header("x-ikenga-share-role", role)
         .header("x-ikenga-share-artifact", artifact);
     let res = c
         .router
@@ -738,6 +824,82 @@ async fn call_artifact(c: &Child, artifact: &str, cmd: &str, args: Value) -> Val
         .await
         .unwrap();
     serde_json::from_slice(&body).unwrap()
+}
+
+/// The Changes commands and `git_status` for someone who was shared ONE file:
+/// every one refuses, whatever is named as the root and whatever their role
+/// and caps allow, and nothing about the repository is in the answer.
+#[tokio::test]
+async fn a_one_file_member_gets_nothing_from_git() {
+    let c = child().await;
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git")
+            .args(["-c", "user.name=o", "-c", "user.email=o@example.com"])
+            .args(args)
+            .current_dir(&c.project)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    };
+    git(&["init", "-q", "-b", "hidden-branch"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "first"]);
+    let file = c.project.join("docs/brief.md");
+    let before = std::fs::read(&file).unwrap();
+    std::fs::write(&file, "changed by the owner").unwrap();
+    let oid = "a".repeat(40);
+    let item = json!([{ "path": "docs/brief.md", "seen": "x" }]);
+    let request = json!({ "message": "m", "head": null, "branch": null, "staged": "", "files": [] });
+    let calls = [
+        ("git_status", json!({})),
+        ("changes_view", json!({})),
+        ("changes_file", json!({ "path": "docs/brief.md" })),
+        ("changes_commits_since", json!({ "since": oid })),
+        ("changes_show_commit", json!({ "oid": oid })),
+        ("changes_copies", json!({})),
+        ("changes_last_by", json!({ "path": "docs/brief.md" })),
+        ("changes_stage", json!({ "items": item, "on": true })),
+        ("changes_revert", json!({ "items": item })),
+        ("changes_restore", json!({ "copy": "0".repeat(32) })),
+        ("changes_start_tracking", json!({})),
+        ("changes_commit", json!({ "request": request })),
+        ("changes_commit_progress", json!({ "id": "x" })),
+        ("changes_commit_stop", json!({ "id": "x" })),
+        ("changes_undo_commit", json!({ "oid": oid })),
+        ("changes_delete_copies", json!({ "ids": [] })),
+        ("changes_copies_everywhere", json!({})),
+        ("changes_delete_left_copies", json!({})),
+    ];
+    // A new command has to be added here.
+    let served = crate::access::rpc_requirements::RPC_REQUIREMENTS
+        .iter()
+        .filter(|(n, _)| n.starts_with("changes_"))
+        .count();
+    assert_eq!(calls.len(), served + 1);
+    let everything = "files,sessions,dispatch,approve,install,settings,secrets";
+    for role in ["guest", "reviewer", "operator"] {
+        for root in [
+            s(&c.project),
+            s(&c.project.join("docs")),
+            s(&file),
+            ".".into(),
+            "docs/brief.md".into(),
+        ] {
+            for (cmd, args) in &calls {
+                let mut args = args.clone();
+                args["root"] = json!(root);
+                let r = call_one_file(&c, role, everything, "docs/brief.md", cmd, args).await;
+                assert_eq!(r["ok"], false, "{role} {cmd} {root}: {r}");
+                let said = r.to_string();
+                assert!(!said.contains("hidden-branch"), "{cmd}: {said}");
+                assert!(r["error"].as_str().unwrap().contains("forbidden"), "{cmd}: {said}");
+            }
+        }
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), b"changed by the owner");
+    assert_ne!(before, b"changed by the owner");
 }
 
 /// `GET /__viewer/<token>/<rel>`: the status a mounted path answers.

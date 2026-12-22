@@ -187,8 +187,64 @@ it('waits while that session asks you something, and goes once it doesn’t', as
 			<Studio />
 		</QueryClientProvider>
 	);
-	await waitFor(() => expect(h.route).toHaveBeenCalledTimes(1));
+	// Not at once: it often asks the next thing right away.
+	expect(await screen.findByText(/^Goes to Session .* in a moment\.$/)).toBeTruthy();
+	expect(h.route).not.toHaveBeenCalled();
+	await waitFor(() => expect(h.route).toHaveBeenCalledTimes(1), { timeout: 4_000 });
 	expect(await screen.findByText('Sent to a session.')).toBeTruthy();
+}, 10_000);
+
+it('a next request within that moment holds it again, and several go one at a time', async () => {
+	h.needs = { rows: [asks('t1')], state: 'ready' };
+	const { rerender } = show(<Studio />);
+	const again = () =>
+		rerender(
+			<QueryClientProvider client={client}>
+				<Studio />
+			</QueryClientProvider>
+		);
+	await screen.findByLabelText(/^Send to: Session/);
+	await comment('One');
+	await screen.findByText(/^Goes to Session/);
+	await comment('Two');
+	await waitFor(() => expect(screen.getAllByText(/^Goes to Session/)).toHaveLength(2));
+
+	h.needs = { rows: [], state: 'ready' };
+	again();
+	await new Promise((r) => setTimeout(r, 1_000));
+	h.needs = { rows: [asks('t1')], state: 'ready' };
+	again();
+	await new Promise((r) => setTimeout(r, 1_800));
+	expect(h.route).not.toHaveBeenCalled();
+
+	h.needs = { rows: [], state: 'ready' };
+	again();
+	await waitFor(() => expect(h.route).toHaveBeenCalledTimes(1), { timeout: 4_000 });
+	const first = Date.now();
+	await waitFor(() => expect(h.route).toHaveBeenCalledTimes(2), { timeout: 4_000 });
+	expect(Date.now() - first).toBeGreaterThan(1_500);
+}, 20_000);
+
+it('a held comment says why it still waits, and can be copied instead', async () => {
+	h.needs = { rows: [asks('t1')], state: 'ready' };
+	const { rerender } = show(<Studio />);
+	await screen.findByLabelText(/^Send to: Session/);
+	await comment('Bigger');
+	await screen.findByText(/^Goes to Session/);
+	h.needs = { rows: [], state: 'failed' };
+	rerender(
+		<QueryClientProvider client={client}>
+			<Studio />
+		</QueryClientProvider>
+	);
+	expect(await screen.findByText(/^Waits: can’t tell whether Session .* is asking/)).toBeTruthy();
+	h.copied.mockRejectedValueOnce(new Error('denied'));
+	await user.click(screen.getByRole('button', { name: 'Copy instead' }));
+	// The clipboard refused: it still waits.
+	await waitFor(() => expect(said().join()).toMatch(/Not sent: The clipboard/));
+	await user.click(screen.getByRole('button', { name: 'Copy instead' }));
+	expect(await screen.findByText('Copied.')).toBeTruthy();
+	expect(screen.queryByText(/^Waits/)).toBeNull();
 });
 
 it('with what waits for you unknown, it isn’t sent, and says why', async () => {
