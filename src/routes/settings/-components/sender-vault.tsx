@@ -257,7 +257,7 @@ export function CredentialCard({
 
 			{status && (
 				<div
-					className="font-mono text-[11px] text-muted-foreground"
+					className="font-mono text-xs text-muted-foreground"
 					data-testid={`${testId}-status`}
 				>
 					{fields.map((f) => (

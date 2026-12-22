@@ -15,7 +15,9 @@ import { InAppNotifications } from './in-app-notifications';
 
 const show = () =>
 	render(
-		<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+		<QueryClientProvider
+			client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+		>
 			<InAppNotifications />
 		</QueryClientProvider>
 	);
@@ -34,7 +36,9 @@ it('has a switch for every kind that can be turned off, and none for the rest', 
 		[...MUTABLE_NOTIFICATION_KINDS].sort()
 	);
 	expect(screen.getByText('Always shown')).toBeTruthy();
-	expect(screen.getByRole('switch', { name: 'Updates' }).getAttribute('aria-checked')).toBe('false');
+	expect(screen.getByRole('switch', { name: 'Updates' }).getAttribute('aria-checked')).toBe(
+		'false'
+	);
 	const invites = screen.getByRole('switch', { name: 'Invites' });
 	// Saving reads the list again.
 	m.state.mockResolvedValue({ muted: ['update', 'invite'], mutable: [] });

@@ -283,28 +283,41 @@ function TerminalPage() {
 							]}
 						/>
 					</SettingsFieldRow>
-					{currentAgentEnv === 'wsl' && wslProfiles.length > 0 && (
-						<>
-							<SettingsFieldRow
-								field="engines.agentWslDistro"
-								label="WSL distribution"
-								desc="The one agents run inside."
+					<SettingsFieldRow
+						field="engines.agentWslDistro"
+						label="WSL distribution"
+						desc={
+							currentAgentEnv === 'wsl'
+								? 'The one agents run inside.'
+								: 'The one agents run inside, once they run in WSL.'
+						}
+					>
+						{wslProfiles.length > 0 ? (
+							<select
+								aria-label="WSL distribution"
+								value={currentAgentDistro ?? ''}
+								disabled={currentAgentEnv !== 'wsl'}
+								onChange={(e) => agentDistroMutation.mutate(e.target.value)}
+								className={SELECT}
 							>
-								<select
-									aria-label="WSL distribution"
-									value={currentAgentDistro ?? ''}
-									onChange={(e) => agentDistroMutation.mutate(e.target.value)}
-									className={SELECT}
-								>
-									{wslProfiles.map((p) => (
-										<option key={p.id} value={p.distro ?? 'default'}>
-											{p.label}
-										</option>
-									))}
-								</select>
-							</SettingsFieldRow>
-							<WslHealthSettingsRow distro={currentAgentDistro} />
-						</>
+								{wslProfiles.map((p) => (
+									<option key={p.id} value={p.distro ?? 'default'}>
+										{p.label}
+									</option>
+								))}
+							</select>
+						) : (
+							<span className="text-xs text-muted-foreground">None found</span>
+						)}
+					</SettingsFieldRow>
+					{wslProfiles.length > 0 ? (
+						<WslHealthSettingsRow distro={currentAgentDistro} />
+					) : (
+						<SettingsRow
+							anchor="wsl-health"
+							label="WSL network"
+							desc="Nothing to check without a WSL distribution."
+						/>
 					)}
 				</SettingsCard>
 			)}

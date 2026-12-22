@@ -373,7 +373,7 @@ function Chip({
 		>
 			{label}
 			{count !== undefined && (
-				<span className="font-mono text-[10px] text-[var(--fg-muted)]">{count}</span>
+				<span className="font-mono text-xs text-[var(--fg-muted)]">{count}</span>
 			)}
 		</button>
 	);

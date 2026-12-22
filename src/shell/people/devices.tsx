@@ -398,7 +398,7 @@ function TierMenu({ device, onPick }: { device: DeviceView; onPick: (t: Tier) =>
 					{tierChoices().map((t) => (
 						<DropdownMenuRadioItem key={t.id} value={t.id} className="flex-col items-start">
 							<span>{t.label}</span>
-							<span className="text-[11px] text-[var(--fg-muted)]">{t.long}</span>
+							<span className="text-xs text-[var(--fg-muted)]">{t.long}</span>
 						</DropdownMenuRadioItem>
 					))}
 				</DropdownMenuRadioGroup>

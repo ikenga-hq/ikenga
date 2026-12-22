@@ -367,7 +367,7 @@ function SoloBlock({
 				<Kv>
 					Roles and what each may do live in{' '}
 					<a href="/settings/policies" className="font-semibold text-[var(--fg)]">
-						Policies
+						Roles
 					</a>
 					.
 				</Kv>
@@ -510,7 +510,7 @@ function PeopleTable({
 										<DropdownMenuItem disabled title={TRANSFER_DISABLED_REASON}>
 											Transfer ownership…
 										</DropdownMenuItem>
-										<DropdownMenuItem disabled className="text-[11px]">
+										<DropdownMenuItem disabled className="text-xs">
 											{TRANSFER_DISABLED_REASON}
 										</DropdownMenuItem>
 									</DropdownMenuContent>
@@ -643,7 +643,7 @@ function RoleMenu({
 					{ROLE_CHOICES.map((r) => (
 						<DropdownMenuRadioItem key={r.id} value={r.id} className="flex-col items-start">
 							<span>{r.label}</span>
-							<span className="text-[11px] text-[var(--fg-muted)]">{r.sub}</span>
+							<span className="text-xs text-[var(--fg-muted)]">{r.sub}</span>
 						</DropdownMenuRadioItem>
 					))}
 				</DropdownMenuRadioGroup>

@@ -59,7 +59,6 @@ const model = buildEffectiveModel({
 		trustError: null,
 	},
 	packages: [],
-	// biome-ignore lint/suspicious/noExplicitAny: a partial fixture of the merge input
 } as any);
 
 function mount(onScopeChange = vi.fn()) {
@@ -87,7 +86,12 @@ describe('the search box', () => {
 
 	it('finds what uses a key you press, and keeps the key from running', () => {
 		const { box } = mount();
-		const event = createEvent.keyDown(box, { key: 'U', code: 'KeyU', ctrlKey: true, shiftKey: true });
+		const event = createEvent.keyDown(box, {
+			key: 'U',
+			code: 'KeyU',
+			ctrlKey: true,
+			shiftKey: true,
+		});
 		const reachedWindow = vi.fn();
 		window.addEventListener('keydown', reachedWindow);
 		fireEvent(box, event);
@@ -109,9 +113,16 @@ describe('the search box', () => {
 
 	it('leaves typing, AltGr characters and text editing alone', () => {
 		const press = (over: Record<string, unknown>, hasText = false, mac = false) => {
-			const init = { key: 'q', code: 'KeyQ', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...over };
+			const init = {
+				key: 'q',
+				code: 'KeyQ',
+				ctrlKey: false,
+				metaKey: false,
+				altKey: false,
+				shiftKey: false,
+				...over,
+			};
 			const nativeEvent = new KeyboardEvent('keydown', init as KeyboardEventInit);
-			// biome-ignore lint/suspicious/noExplicitAny: only the fields it reads
 			return lookedUpKey({ ...init, nativeEvent } as any, hasText, mac);
 		};
 		expect(press({})).toBeNull();
@@ -140,7 +151,9 @@ describe('conflicts', () => {
 		);
 		expect(onScopeChange).toHaveBeenCalledWith('project');
 		await waitFor(() =>
-			expect(document.querySelector('[data-active-recorder] .rec')?.textContent).toBe('Press a key…')
+			expect(document.querySelector('[data-active-recorder] .rec')?.textContent).toBe(
+				'Press a key…'
+			)
 		);
 	});
 

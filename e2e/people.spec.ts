@@ -423,11 +423,6 @@ for (const mode of ['dark', 'light'] as const) {
 			await page.screenshot({ path: shotPath(testInfo, `people-devices-paired-${mode}.png`) });
 
 			// Cap menu (§1.3): the three remote tiers plus Full, each with its line.
-			// WP-78c (78b N1): the #scopeSw segments sit in an overflow-hidden
-			// group; the whole ring must still show.
-			await expectFocusRing(page, devices.locator('#scopeSw button[data-scope="personal"]'), {
-				unclipped: true,
-			});
 			const cap = devices.getByRole('button', { name: 'What Pixel 9 · Chrome can do' });
 			await expectFocusRing(page, cap);
 			await cap.click();
@@ -580,7 +575,7 @@ for (const mode of ['dark', 'light'] as const) {
 			);
 			await expectFocusRing(
 				page,
-				members.locator('section').getByRole('link', { name: 'Policies' })
+				members.locator('section').getByRole('link', { name: 'Roles' })
 			);
 			await page.screenshot({ path: shotPath(testInfo, `people-members-${mode}.png`) });
 			expect(pageErrors).toEqual([]);
@@ -603,51 +598,39 @@ for (const mode of ['dark', 'light'] as const) {
 }
 
 test.describe('D-05 header controls', () => {
-	test('#scopeSw per tab; no "Open file", no iyke line (D-4, D-10)', async ({ page }) => {
+	test('one scope says so by having no switch; no file or iyke controls (D-4, D-10)', async ({
+		page,
+	}) => {
 		const pageErrors = await bootDesktop(page, 'dark', {
 			access_audit_list: { rows: [], nextBefore: null },
 		});
-		const cases = [
-			{ tab: 'profile', live: ['personal'], why: 'A profile is yours, not the project’s.' },
-			{
-				tab: 'devices',
-				live: ['personal'],
-				why: 'Devices pair to this machine, not to a project.',
-			},
-			{
-				tab: 'members',
-				live: ['project'],
-				why: 'People are invited to a project, not to a machine.',
-			},
-			{ tab: 'policies', live: ['project'], why: 'Roles are defined per project.' },
-			{ tab: 'audit', live: ['personal', 'project'], why: null },
-		] as const;
-		for (const c of cases) {
-			await go(page, `/settings/${c.tab}`);
+		for (const [tab, heading] of [
+			['profile', 'Profile and app lock'],
+			['devices', 'Phone and other devices'],
+			['members', 'People'],
+			['policies', 'People'],
+			['audit', 'Audit log'],
+		] as const) {
+			await go(page, `/settings/${tab}`);
+			await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
 			const sw = page.locator('#scopeSw');
-			await expect(sw).toHaveAttribute('data-scope', c.live[0]);
-			for (const scope of ['personal', 'project'] as const) {
-				const b = sw.locator(`button[data-scope="${scope}"]`);
-				if ((c.live as readonly string[]).includes(scope)) {
-					await expect(b).toBeEnabled();
-				} else {
-					await expect(b).toBeDisabled();
-					await expect(b).toHaveAttribute('title', c.why ?? '');
-				}
-			}
+			await expect(sw).toHaveCount(tab === 'audit' ? 1 : 0);
 			// D-4: access data is not a file a principal opens; D-10: no iyke
 			// verbs for People yet (§15 N-5).
 			await expect(page.getByRole('button', { name: 'Open file' })).toHaveCount(0);
-			await expect(page.getByRole('button', { name: 'Copy the iyke command' })).toHaveCount(0);
-			await page.getByRole('button', { name: 'Section menu' }).click();
-			await expect(page.getByRole('menuitem', { name: /Copy as iyke/ })).toHaveCount(0);
-			await expect(page.getByRole('menuitem', { name: /Open file/ })).toHaveCount(0);
-			await expect(page.getByRole('menuitem', { name: /Reset section/ })).toBeVisible();
-			await page.keyboard.press('Escape');
+			await expect(page.getByRole('button', { name: 'Page menu' })).toHaveCount(0);
 		}
 		// Audit: both scopes live; Project filters to the active project.
-		await page.locator('#scopeSw button[data-scope="project"]').click();
-		await expect(page.locator('#scopeSw')).toHaveAttribute('data-scope', 'project');
+		const sw = page.locator('#scopeSw');
+		await expect(sw).toHaveAttribute('data-scope', 'personal');
+		await expectFocusRing(page, sw.locator('button[data-scope="personal"]'), { unclipped: true });
+		await sw.locator('button[data-scope="project"]').click();
+		await expect(sw).toHaveAttribute('data-scope', 'project');
+		// People and Roles are two views of one page.
+		await go(page, '/settings/members');
+		const views = page.getByRole('navigation', { name: 'People views' });
+		await views.getByRole('link', { name: 'Roles' }).click();
+		await expect(page.locator('[data-state="policies"]')).toBeVisible();
 		expect(pageErrors).toEqual([]);
 	});
 });
@@ -809,7 +792,7 @@ for (const mode of ['dark', 'light'] as const) {
 			expect(pageErrors).toEqual([]);
 		});
 
-		test(`policies (T1): the matrix, Require Owner approval, spend caps disabled (D-11, D-15) (${mode})`, async ({
+		test(`policies (T1): the matrix, Require Owner approval, no spend cap that does nothing (D-15) (${mode})`, async ({
 			page,
 		}, testInfo) => {
 			const { pageErrors } = await bootT1(page, mode, {
@@ -821,9 +804,8 @@ for (const mode of ['dark', 'light'] as const) {
 			await expect(policies).toBeVisible();
 			await expect(policies.locator('[data-matrix] button[data-cell]')).toHaveCount(18);
 			await expect(policies.locator('[data-matrix] [data-cell="never"]')).toHaveCount(3);
-			await expect(policies.locator('[data-spend-cap] input')).toHaveCount(3);
-			for (const input of await policies.locator('[data-spend-cap] input').all())
-				await expect(input).toBeDisabled();
+			// Nothing enforces a cap yet, so none is offered.
+			await expect(policies.getByText(/spend cap/i)).toHaveCount(0);
 			await expectFocusRing(
 				page,
 				policies.getByRole('button', { name: 'Reviewer · Dispatch to Chi: withheld' })

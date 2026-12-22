@@ -563,7 +563,10 @@ body {
 	border-radius: var(--radius-md);
 }
 
-/* Settings text is 13px, buttons and fields included. */
+/* Settings text is 13px, buttons and fields included, and never under 12px. */
+.settings-page {
+	--text-micro: 12px;
+}
 .settings-page [data-slot="button"]:not([data-size^="icon"]) {
 	font-size: 13px;
 }

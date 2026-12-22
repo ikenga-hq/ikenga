@@ -66,7 +66,7 @@ export function WslFixConfirmBody({ confirm }: { confirm: WslFixConfirm }) {
 						{sessions.map((s) => (
 							<li key={s.tabId} className="flex items-center gap-2 text-foreground">
 								<span className="truncate">{s.title}</span>
-								<span className="font-mono text-[10px] text-muted-foreground">
+								<span className="font-mono text-xs text-muted-foreground">
 									{s.distro === 'default' ? 'default distro' : s.distro}
 									{s.claudeSessionId ? ' · resumes' : ''}
 								</span>

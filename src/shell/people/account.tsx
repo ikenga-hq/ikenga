@@ -118,7 +118,7 @@ export function AccountBlock() {
 				<PeopleRow label="Signed in as">
 					<span
 						aria-hidden
-						className="grid h-6 w-6 place-items-center rounded-[var(--radius-sm)] bg-[var(--primary-soft)] text-[11px] font-semibold"
+						className="grid h-6 w-6 place-items-center rounded-[var(--radius-sm)] bg-[var(--primary-soft)] text-xs font-semibold"
 						style={{ fontFamily: 'var(--font-display)' }}
 					>
 						{(me?.username ?? '?').slice(0, 1).toUpperCase()}

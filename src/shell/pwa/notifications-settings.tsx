@@ -180,7 +180,9 @@ function BrowserPush({ state }: { state: ReturnType<typeof pushState> }) {
 	const setGroup = async (group: (typeof PUSH_GROUPS)[number], value: boolean) => {
 		if (!mine) return;
 		const next = toggleGroup(mine.kinds, group, value, allowed);
-		setRows((rs) => rs && rs.map((r) => (r.subId === mine.subId ? { ...r, kinds: next } : r)));
+		setRows((rs) =>
+			rs?.map((r) => (r.subId === mine.subId ? { ...r, kinds: next } : r)) ?? null
+		);
 		try {
 			await accessPushUpdate(mine.subId, next);
 		} catch (e) {

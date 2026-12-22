@@ -72,11 +72,6 @@
 	font-size: 13px;
 }
 
-.view-acts table.keys th:first-child,
-.view-acts table.keys td:first-child {
-	padding-left: 24px;
-}
-
 .view-acts table.keys thead th {
 	position: sticky;
 	top: 0;
@@ -100,6 +95,11 @@
 	padding: 4px var(--space-3);
 	height: var(--row-h);
 	vertical-align: middle;
+}
+
+.view-acts table.keys th:first-child,
+.view-acts table.keys td:first-child {
+	padding-left: 24px;
 }
 
 .view-acts table.keys tbody tr:hover {
@@ -242,7 +242,7 @@
 
 .view-acts .clashlist {
 	margin: 0;
-	padding: 0 24px 16px;
+	padding: 12px 24px 16px;
 	list-style: none;
 	display: flex;
 	flex-direction: column;

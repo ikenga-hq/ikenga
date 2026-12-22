@@ -469,7 +469,7 @@ export function ShareKolaSheet({
 							className="space-y-2 rounded-[var(--radius-md,6px)] border border-[var(--border)] bg-[var(--bg-sunken)] p-3"
 						>
 							<div className="flex items-center gap-2">
-								<code className="min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--fg)]">
+								<code className="min-w-0 flex-1 truncate font-mono text-xs text-[var(--fg)]">
 									{issued.url}
 								</code>
 								<Button type="button" size="xs" variant="outline" onClick={() => void copy()}>

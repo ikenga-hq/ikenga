@@ -56,7 +56,9 @@ export function ruleMeans(rule: string): string | null {
 	const [, tool = '', spec] = rule.match(/^([^(]+)(?:\((.*)\))?$/s) ?? [];
 	const mcp = tool.match(/^mcp__(.+?)(?:__(.+))?$/);
 	if (mcp) {
-		return mcp[2] && mcp[2] !== '*' ? `Uses ${mcp[2]} from ${mcp[1]}` : `Uses anything from ${mcp[1]}`;
+		return mcp[2] && mcp[2] !== '*'
+			? `Uses ${mcp[2]} from ${mcp[1]}`
+			: `Uses anything from ${mcp[1]}`;
 	}
 	const on = (all: string, some: (what: string) => string) => (spec ? some(spec) : all);
 	switch (tool) {
