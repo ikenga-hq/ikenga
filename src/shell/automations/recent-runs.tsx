@@ -6,7 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { formatRelativeTime } from '@/lib/relative-time';
 import { type ChiCacheRow, chiList } from '@/lib/tauri-cmd';
-import { EngineMark } from '@/shell/conversations/marks';
+import { EngineLogo } from '@/conversation/engine-logo';
 import { openConversation } from '@/shell/conversations/open';
 import { useConversationsEnabled } from '@/shell/conversations/store';
 
@@ -51,7 +51,7 @@ export function RecentRuns() {
 							key={r.run_id}
 							className="flex min-h-10 items-center gap-2 border-b border-border px-4 py-1.5 text-xs last:border-b-0"
 						>
-							<EngineMark engine={r.engine_id} />
+							<EngineLogo engine={r.engine_id} />
 							<span className="min-w-0 flex-1 truncate text-foreground" title={name}>
 								{name}
 							</span>

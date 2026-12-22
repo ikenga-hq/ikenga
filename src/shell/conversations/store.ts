@@ -226,23 +226,6 @@ export function inProject(
 	return row.project_id ? row.project_id === project.id : isUnder(row.cwd, project.root_path);
 }
 
-export function engineName(engineId: string): string {
-	switch (engineId) {
-		case 'claude-code':
-			return 'Claude';
-		case 'codex':
-			return 'Codex';
-		case 'opencode':
-			return 'OpenCode';
-		case 'antigravity-cli':
-			return 'Antigravity';
-		case 'pi':
-			return 'Pi';
-		default:
-			return engineId;
-	}
-}
-
 // ─── Conversation or terminal ────────────────────────────────────────────────
 
 export type SessionKind = 'conversation' | 'terminal';
