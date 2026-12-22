@@ -21,7 +21,7 @@ import {
 } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { CODEWORD, startMockModel } from '../engine-probe/mock-model';
 import { sessionEngine } from './session-engine';
 
@@ -786,6 +786,30 @@ try {
 		// Nor by the engine's own record of it.
 		const runs: Json[] = await rpc('chi_list', { limit: 200 });
 		must(!runs.some((r) => /aardvark/i.test(r.brief ?? '')), JSON.stringify(runs));
+		if (engine.id === 'claude-code') {
+			// Until the person goes on with that record themselves.
+			const projects = join(home, '.claude/projects');
+			const record = readdirSync(projects, { recursive: true })
+				.map(String)
+				.find(
+					(f) =>
+						f.endsWith('.jsonl') && readFileSync(join(projects, f), 'utf8').includes('AARDVARK')
+				);
+			must(record, 'Claude kept no record of it');
+			await sleep(6000);
+			const env = { PATH: process.env.PATH ?? '', HOME: home, ...engine.env };
+			const claude = Bun.spawn(
+				['claude', '--resume', basename(record, '.jsonl'), '-p', 'PROBE:text again'],
+				{ cwd: work, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' }
+			);
+			const code = await claude.exited;
+			must(code === 0, `resuming it by hand: ${code}, ${await new Response(claude.stderr).text()}`);
+			const now: Json[] = await rpc('chi_list', { limit: 200 });
+			must(
+				now.some((r) => /aardvark/i.test(r.brief ?? '')),
+				'used again, but still hidden'
+			);
+		}
 		const gone = await rpc('session_get', { sessionId: other }).then(
 			() => 'still there',
 			(e) => String(e)

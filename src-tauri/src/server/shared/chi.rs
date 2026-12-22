@@ -253,10 +253,13 @@ pub(crate) async fn list_merged(
         match sessions {
             Ok(mut sessions) => {
                 // Claude keeps its own record of a conversation that was
-                // deleted here; its name must not come back through it.
+                // deleted here; its name must not come back through it, unless
+                // the person has used it since.
                 if let Some(dir) = cache_dir {
-                    let deleted = super::session_host::store::deleted_claude_ids(dir);
-                    sessions.retain(|s| !deleted.contains(&s.session_id));
+                    let deleted = super::session_host::store::DeletedClaude::read(dir);
+                    sessions.retain(|s| {
+                        !deleted.hides(&s.session_id, s.last_message_at.as_deref())
+                    });
                 }
                 merge_claude_sessions(&mut rows, sessions)
             }

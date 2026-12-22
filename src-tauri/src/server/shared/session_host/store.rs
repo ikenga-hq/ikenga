@@ -1,7 +1,7 @@
 //! `chi_cache` rows of live sessions (migration 0075). The event log is the
 //! conversation; the row is what lists, seats and notifications read.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::Serialize;
@@ -144,10 +144,14 @@ pub async fn delete(db: &PaDb, id: &str) -> Result<(), String> {
 
 pub(super) const DELETED: &str = "deleted-claude-sessions";
 
-/// Note that the conversation Claude calls `external_id` was deleted here.
-/// Claude's own transcript stays, and has its name in it: whoever lists those
-/// leaves this one out. Only the id is kept, for the owner alone to read.
-pub fn note_deleted(cache_dir: &Path, external_id: &str) -> std::io::Result<()> {
+/// Claude may write a last record as it stops.
+const DELETED_MARGIN_MS: i64 = 5_000;
+
+/// Note that the conversation Claude calls `external_id` was deleted here,
+/// `now`. Claude's own transcript stays, and has its name in it: whoever
+/// lists those leaves this one out ([`DeletedClaude`]). Only the id and the
+/// time are kept, for the owner alone to read. Its engine must have stopped.
+pub fn note_deleted(cache_dir: &Path, external_id: &str, now: i64) -> std::io::Result<()> {
     use std::io::Write;
     let mut opts = std::fs::OpenOptions::new();
     opts.append(true).create(true);
@@ -156,14 +160,41 @@ pub fn note_deleted(cache_dir: &Path, external_id: &str) -> std::io::Result<()> 
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let line = format!("{external_id}\n");
+    let line = format!("{external_id} {now}\n");
     opts.open(cache_dir.join(DELETED))?
         .write_all(line.as_bytes())
 }
 
-pub fn deleted_claude_ids(cache_dir: &Path) -> HashSet<String> {
-    let ids = std::fs::read_to_string(cache_dir.join(DELETED)).unwrap_or_default();
-    ids.lines().map(str::to_string).collect()
+/// Claude's ids of conversations that were deleted here, and when (ms).
+pub struct DeletedClaude(HashMap<String, i64>);
+
+impl DeletedClaude {
+    pub fn read(cache_dir: &Path) -> Self {
+        let text = std::fs::read_to_string(cache_dir.join(DELETED)).unwrap_or_default();
+        let mut ids = HashMap::new();
+        for line in text.lines() {
+            let (id, at) = line.split_once(' ').unwrap_or((line, ""));
+            // Without a time it stays hidden. Deleted twice: the last counts.
+            let at = at.parse().unwrap_or(i64::MAX);
+            let last = ids.entry(id.to_string()).or_insert(at);
+            *last = at.max(*last);
+        }
+        Self(ids)
+    }
+
+    /// Whether to leave out Claude's session `id`, last written to at
+    /// `last_active` (RFC 3339, from the transcript itself: a file that is
+    /// only touched wasn't used). One that somebody has gone on with since is
+    /// theirs to see again.
+    pub fn hides(&self, id: &str, last_active: Option<&str>) -> bool {
+        let Some(deleted) = self.0.get(id) else {
+            return false;
+        };
+        let active = last_active.and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
+        active.map_or(true, |t| {
+            t.timestamp_millis() <= deleted.saturating_add(DELETED_MARGIN_MS)
+        })
+    }
 }
 
 /// Ids whose row says a process should be there: after a restart, it isn't.

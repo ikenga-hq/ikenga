@@ -11,4 +11,4 @@ Search finds what was said in your conversations, not only their names.
 - Capitals don't matter, and "cafe" finds "café". It works in any script.
 - Claude sessions that ran in a terminal are found by name. On the desktop, choosing one resumes it.
 - Someone you share a project with finds only what is in that project.
-- A deleted conversation is gone from search at once. Claude's own record of it also no longer shows up in the lists of runs.
+- A deleted conversation is gone from search at once. Claude's own record of it also no longer shows up in the lists of runs, unless you go on with that session yourself.

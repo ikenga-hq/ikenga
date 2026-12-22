@@ -701,7 +701,7 @@ impl Session {
         // The log, one set aside as unreadable, and the output file.
         let erased = tokio::task::spawn_blocking(move || {
             if let Some(id) = claude {
-                store::note_deleted(&dir, &id)?;
+                store::note_deleted(&dir, &id, now_ms())?;
             }
             files.remove_all()?;
             for entry in std::fs::read_dir(dir)? {

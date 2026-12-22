@@ -1085,7 +1085,12 @@ async fn deleting_a_conversation_leaves_nothing_of_it() {
     // record of it isn't listed either.
     let note = b.root.join("chi-cache").join(store::DELETED);
     let text = std::fs::read_to_string(&note).unwrap();
-    assert_eq!(text.lines().collect::<Vec<_>>(), [external_id.unwrap()]);
+    let (id, at) = text.trim_end().split_once(' ').unwrap();
+    assert_eq!(id, external_id.unwrap());
+    assert!(
+        (log::now_ms() - at.parse::<i64>().unwrap()).abs() < 60_000,
+        "{at}"
+    );
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&note).unwrap().permissions().mode();

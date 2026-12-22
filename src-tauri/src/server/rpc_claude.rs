@@ -1470,9 +1470,27 @@ mod tests {
                 rows.await.unwrap().iter().any(|r| r.run_id == S2)
             }
         };
+        use crate::server::shared::session_host::store;
         let cache = tempfile::tempdir().unwrap();
         assert!(listed(cache.path().into()).await);
-        crate::server::shared::session_host::store::note_deleted(cache.path(), S2).unwrap();
+        let last = merged[1]["last_seen_at"].as_str().unwrap();
+        let last = chrono::DateTime::parse_from_rfc3339(last).unwrap();
+        let last = last.timestamp_millis();
+        let delete_at = |at| store::note_deleted(cache.path(), S2, at).unwrap();
+        // Used well after an earlier deletion: it is theirs to see again.
+        delete_at(last - 60_000);
+        assert!(listed(cache.path().into()).await);
+        // Deleted again, with Claude's last record just after.
+        delete_at(last - 1_000);
+        assert!(!listed(cache.path().into()).await);
+        // The file being touched is not a use of it.
+        let file = root.join(format!("-proj-two/{S2}.jsonl"));
+        let text = std::fs::read(&file).unwrap();
+        std::fs::write(&file, text).unwrap();
+        assert!(!listed(cache.path().into()).await);
+        // Without a time, it stays out.
+        let noted = cache.path().join("deleted-claude-sessions");
+        std::fs::write(noted, format!("{S2}\n")).unwrap();
         assert!(!listed(cache.path().into()).await);
 
         // An engine filter other than claude-code merges nothing.
