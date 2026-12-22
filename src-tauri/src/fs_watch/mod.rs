@@ -228,7 +228,7 @@ impl FsWatchManager {
             id.clone(),
             WatcherEntry::Own {
                 _debouncer: debouncer,
-                shallow,
+                shallow: shallow && path.is_dir(),
             },
         );
         Ok(id)
