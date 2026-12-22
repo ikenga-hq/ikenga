@@ -1033,13 +1033,17 @@ async fn shown(place: &Place, f: &State) -> ChangedFile {
     }
 }
 
-/// After this many reads, a file that is still being written is shown as that
-/// and the rest of the list is not held up by it.
-const PATIENCE: usize = 2;
+/// How often to look before a file that is being written is taken for that. The
+/// list says it at once, isn't held up, and is asked for again soon after.
+const FOR_THE_LIST: usize = 1;
+const FOR_ONE_FILE: usize = 2;
 
 /// The repository and a state of it that hangs together: every file's lines,
 /// tick and fingerprint are of the same contents.
-async fn look_at(place: &Place) -> Result<Result<(Repo, Snapshot), Found>, String> {
+async fn look_at(
+    place: &Place,
+    patience: usize,
+) -> Result<Result<(Repo, Snapshot), Found>, String> {
     let waits = git::AGAIN_AFTER.iter().map(Some).chain([None]);
     let mut open: Option<Repo> = None;
     for (n, wait) in waits.enumerate() {
@@ -1062,7 +1066,7 @@ async fn look_at(place: &Place) -> Result<Result<(Repo, Snapshot), Found>, Strin
         let again = match &r {
             Ok(Ok((_, s))) => {
                 let changing = |f: &State| f.lock == Some(CHANGING);
-                n + 1 < PATIENCE && (s.apart || s.files.iter().any(changing))
+                s.apart && n == 0 || n + 1 < patience && s.files.iter().any(changing)
             }
             Ok(Err(_)) => false,
             Err(e) => git::moved_under_us(e),
@@ -1081,7 +1085,7 @@ async fn look_at(place: &Place) -> Result<Result<(Repo, Snapshot), Found>, Strin
 impl Repo {
     /// Open the repository and read its state, for a write.
     pub async fn look(place: &Place) -> Result<(Repo, Snapshot), Fail> {
-        look_at(place).await?.map_err(|_| no_repo())
+        look_at(place, FOR_ONE_FILE).await?.map_err(|_| no_repo())
     }
 }
 
@@ -1093,7 +1097,7 @@ pub async fn view(place: &Place) -> Result<ChangesView, String> {
             ..Default::default()
         });
     }
-    let (repo, s) = match look_at(place).await? {
+    let (repo, s) = match look_at(place, FOR_THE_LIST).await? {
         Ok(found) => found,
         Err(not) => {
             let state = match not {
@@ -1136,7 +1140,7 @@ fn row(mark: &'static str, n: u32, line: &[u8]) -> Row {
 
 /// One changed file with its lines. `None` when it no longer differs.
 pub async fn file(place: &Place, path: &str) -> Result<Option<FileView>, String> {
-    let Ok((repo, s)) = look_at(place).await? else {
+    let Ok((repo, s)) = look_at(place, FOR_ONE_FILE).await? else {
         return Ok(None);
     };
     let Some(f) = s.files.iter().find(|f| f.path == path) else {

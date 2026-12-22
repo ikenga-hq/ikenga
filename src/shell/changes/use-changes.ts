@@ -21,6 +21,8 @@ import { useSeatRoster } from '@/shell/companion/seat-roster';
 import { type SessionState, useSessionStates } from '@/shell/companion/session-state';
 
 const POLL_MS = 5000;
+/** While a file is being written, which rarely takes longer. */
+const SOON_MS = 1000;
 
 /** Someone was shared one file of the project, not its changes. */
 export const isOneFileShare = () => currentShare()?.scope === 'artifact';
@@ -36,7 +38,8 @@ export function useChanges(root: string | null, on = true) {
 		queryKey: queryKeys.changes.view(root ?? ''),
 		queryFn: () => changesView(root as string),
 		enabled: on && root !== null,
-		refetchInterval: POLL_MS,
+		refetchInterval: (q) =>
+			q.state.data?.files.some((f) => f.lock === 'changing') ? SOON_MS : POLL_MS,
 		staleTime: 1000,
 		retry: false,
 	});
