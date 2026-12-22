@@ -25,7 +25,7 @@ function finished(text: string, streaming: boolean): number {
 	if (!streaming) return text.length;
 	const at = text.lastIndexOf('\n\n');
 	// An odd number of fences: the last paragraph break is inside code.
-	const done = at < 0 ? 0 : at;
+	const done = Math.max(at, 0);
 	return (text.slice(0, done).match(/^ {0,3}(```|~~~)/gm)?.length ?? 0) % 2 ? 0 : done;
 }
 

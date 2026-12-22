@@ -123,6 +123,7 @@ export function WindowList<R extends Row>({
 	range.current = { start, end };
 
 	// ── after each layout ────────────────────────────────────────────────
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `note` and `check` only read refs.
 	const settle = useCallback(() => {
 		const box = scroller.current;
 		const inner = flow.current;
@@ -221,6 +222,7 @@ export function WindowList<R extends Row>({
 
 	useLayoutEffect(settle);
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `note` and `check` only read refs.
 	useLayoutEffect(() => {
 		const box = scroller.current;
 		const inner = flow.current;
@@ -230,7 +232,9 @@ export function WindowList<R extends Row>({
 			if (inner.clientWidth !== width) {
 				// Text wraps differently now, so old heights say nothing.
 				width = inner.clientWidth;
-				const drawn = new Map([...tops.current.keys()].map((k) => [k, heights.current.get(k) ?? 0]));
+				const drawn = new Map(
+					[...tops.current.keys()].map((k) => [k, heights.current.get(k) ?? 0])
+				);
 				heights.current = drawn;
 				redraw();
 				return;
@@ -303,6 +307,7 @@ export function WindowList<R extends Row>({
 		};
 	}, [settle]);
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `note` only reads refs.
 	useImperativeHandle(handle, () => {
 		const placeOf = (key: string): number | null => {
 			const y = tops.current.get(key);
@@ -348,8 +353,15 @@ export function WindowList<R extends Row>({
 	}, []);
 
 	return (
-		// biome-ignore lint/a11y/noNoninteractiveTabindex: it scrolls, so the keyboard must reach it.
-		<div ref={scroller} className="tl-scroll" role="log" aria-live="off" aria-label={label} tabIndex={0}>
+		<div
+			ref={scroller}
+			className="tl-scroll"
+			role="log"
+			aria-live="off"
+			aria-label={label}
+			// biome-ignore lint/a11y/noNoninteractiveTabindex: it scrolls, so the keyboard must reach it.
+			tabIndex={0}
+		>
 			<div className="tl-flow" ref={flow}>
 				<div aria-hidden style={{ height: offsets[start] }} />
 				{rows.slice(start, end).map((row) => (

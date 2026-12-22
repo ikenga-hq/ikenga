@@ -12,10 +12,10 @@ import { exactText, plainOutput } from './text';
 
 type Obj = Record<string, unknown>;
 
-const obj = (v: unknown): Obj => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : {});
+const obj = (v: unknown): Obj =>
+	v && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : {};
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
-const num = (v: unknown): number | null =>
-	typeof v === 'number' && Number.isFinite(v) ? v : null;
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
 /** Known, and nothing to draw: the queue and controls come with the
@@ -923,7 +923,8 @@ export class ConversationModel {
 						engine: this.engine,
 						kind: step?.kind ?? 'other',
 						target: step ? wholeTarget(step) : null,
-						claim: step?.tool === 'Bash' ? exactText(str(step.input.description) ?? '') || null : null,
+						claim:
+							step?.tool === 'Bash' ? exactText(str(step.input.description) ?? '') || null : null,
 						diffs: step?.diffs ?? [],
 						...(!step || step.inputTruncated ? { incomplete: true } : {}),
 					},

@@ -34,6 +34,7 @@ export function stateWord(mark: Mark): string {
 export function StateMark({ state, word = false }: { state: Mark; word?: boolean }) {
 	const m = MARKS[state];
 	const mark = (
+		// biome-ignore lint/a11y/noSvgWithoutTitle: it has a label, or its word next to it.
 		<svg
 			className="tl-mk"
 			data-tone={m.tone}

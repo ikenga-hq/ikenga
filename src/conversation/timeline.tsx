@@ -134,8 +134,8 @@ const Request = memo(function Request({
 				<>
 					{item.ask.incomplete && !item.ask.resolved && (
 						<p className="tl-warn" role="note">
-							This is not all of the request: it is too long to show here in full. Look at it on
-							the computer before you allow it.
+							This is not all of the request: it is too long to show here in full. Look at it on the
+							computer before you allow it.
 						</p>
 					)}
 					<AskCard
@@ -161,7 +161,11 @@ function Earlier({ load, failed }: { load: () => void; failed: boolean }) {
 	return (
 		<div className="tl-say">
 			<span className="tl-gl">
-				{failed ? <RefreshCw size={15} aria-hidden /> : <StateMark state="reconnecting" word={false} />}
+				{failed ? (
+					<RefreshCw size={15} aria-hidden />
+				) : (
+					<StateMark state="reconnecting" word={false} />
+				)}
 			</span>
 			{failed ? (
 				<>
@@ -287,9 +291,12 @@ export function Timeline({
 	const lastTurn = turns.findLast((t) => !isBetweenTurns(t));
 	const maySend = !!view.can?.send && !view.problem && !sent && view.state !== 'running';
 
-	const onSend = useCallback((text: string, files: Parameters<SessionView['actions']['send']>[1]) => {
-		latest.current.actions.send(text, files);
-	}, []);
+	const onSend = useCallback(
+		(text: string, files: Parameters<SessionView['actions']['send']>[1]) => {
+			latest.current.actions.send(text, files);
+		},
+		[]
+	);
 
 	const render = (row: TimelineRow) => {
 		switch (row.kind) {

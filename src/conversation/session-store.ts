@@ -2,13 +2,8 @@
 // socket, the events it sent, older pages, and what a person does. React
 // comes in only at `use-session.ts`.
 
-import { permissionDecide, parseAccessError } from '@/lib/access/client';
-import {
-	sessionArchive,
-	sessionDelete,
-	sessionEvents,
-	sessionRename,
-} from '@/lib/tauri-cmd';
+import { parseAccessError, permissionDecide } from '@/lib/access/client';
+import { sessionArchive, sessionDelete, sessionEvents, sessionRename } from '@/lib/tauri-cmd';
 import {
 	type ChatConnectionStatusInfo,
 	type ChatServerMessage,
@@ -153,7 +148,11 @@ export class SessionStore {
 				globalThis.navigator?.onLine === false
 					? { kind: 'offline' }
 					: { kind: 'reconnecting', attempt: s.attempt, retryInMs: s.nextRetryDelayMs };
-		} else if (s.state === 'disconnected' && !this.retrying && (this.listeners.size || this.lingering)) {
+		} else if (
+			s.state === 'disconnected' &&
+			!this.retrying &&
+			(this.listeners.size || this.lingering)
+		) {
 			// Not asked for by us, and not retried: access was taken away.
 			problem = { kind: 'refused', message: 'This device can no longer open it. Sign in again.' };
 		}
@@ -266,7 +265,7 @@ export class SessionStore {
 			...change,
 			turns: this.model.turns(),
 			sending: sending.length === next.sending.length ? next.sending : sending,
-			hasEarlier: !this.noneBefore && this.lastSeq >= this.firstSeq && oldest > this.firstSeq,
+			hasEarlier: !this.noneBefore && this.lastSeq > 0 && oldest > this.firstSeq,
 		});
 		this.completeRequest();
 	}

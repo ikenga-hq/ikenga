@@ -1,0 +1,193 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('./ask-card', () => ({
+	AskCard: ({ ask, blocked }: { ask: { target: string }; blocked: string | null }) => (
+		<section>{`ask ${ask.target} ${blocked}`}</section>
+	),
+}));
+
+import type { SessionEvent } from '@/lib/transport/chat-client';
+import { spoken, whatToSay } from './announce';
+import type { SessionView, Turn } from './contract';
+import { failureOf } from './items';
+import { turnsFromEvents } from './model';
+import { blocksOf } from './reply';
+import { Timeline } from './timeline';
+
+const turnsOf = (events: SessionEvent[]) =>
+	turnsFromEvents(
+		events.map((event, i) => ({ type: 'event', seq: i + 1, time: i * 1000 + 1, event })),
+		'claude-code'
+	);
+const started: SessionEvent = { type: 'turn_started', turn_id: 't' };
+const text = (t: string, messageId = 'm'): SessionEvent => ({
+	sessionUpdate: 'agent_message_chunk',
+	content: { type: 'text', text: t },
+	messageId,
+});
+const call = (id: string, toolName: string, kind: string, rawInput: object): SessionEvent => ({
+	sessionUpdate: 'tool_call',
+	toolCallId: id,
+	kind,
+	title: toolName,
+	content: [],
+	rawInput,
+	_meta: { ikenga: { toolName } },
+});
+const result = (id: string, out: string, status = 'completed'): SessionEvent => ({
+	sessionUpdate: 'tool_call_update',
+	toolCallId: id,
+	status,
+	content: [{ type: 'content', content: { type: 'text', text: out } }],
+});
+const send = vi.fn();
+const view = (turns: Turn[], more: Partial<SessionView> = {}): SessionView =>
+	({
+		session: { id: 's', engine_id: 'claude-code', cwd: '/p' },
+		state: 'idle',
+		turns,
+		queue: [],
+		held: null,
+		sending: [],
+		refused: null,
+		problem: null,
+		hasEarlier: false,
+		loadEarlier: async () => {},
+		can: { send: true, set_mode: true, reason: null },
+		actions: { send },
+		...more,
+	}) as unknown as SessionView;
+const show = (events: SessionEvent[], more?: Partial<SessionView>) =>
+	render(<Timeline view={view(turnsOf(events), more)} touch={false} onOpenFiles={() => {}} />);
+
+beforeEach(() => {
+	vi.stubGlobal(
+		'ResizeObserver',
+		class {
+			observe() {}
+			disconnect() {}
+		}
+	);
+	send.mockReset();
+});
+afterEach(cleanup);
+
+describe('Timeline', () => {
+	it('shows links with their host, and no script, HTML or web image', () => {
+		const { container } = show([
+			started,
+			text(
+				'[docs](https://evil.example/x) [no](javascript:alert(1)) <img src=x onerror=1> ![pic](https://track.example/p.png)'
+			),
+		]);
+		const links = [...container.querySelectorAll('a')].map((a) => a.getAttribute('href'));
+		expect(links).toEqual(['https://evil.example/x']);
+		expect(screen.getByText(/\(evil\.example\)/)).toBeTruthy();
+		expect(container.querySelector('img')).toBeNull();
+		fireEvent.click(screen.getByRole('button', { name: 'Load image' }));
+		const img = container.querySelector('img');
+		expect(img?.getAttribute('src')).toBe('https://track.example/p.png');
+		expect(img?.getAttribute('referrerpolicy')).toBe('no-referrer');
+	});
+
+	it('opens a group with a failure in it, and a failed command says how', () => {
+		show([
+			started,
+			call('1', 'Read', 'read', { file_path: '/p/a.ts' }),
+			result('1', 'x'),
+			call('2', 'Grep', 'search', { pattern: 'q' }),
+			result('2', 'broke', 'failed'),
+			call('3', 'Bash', 'execute', { command: 'make' }),
+			result('3', 'Exit code 2\noops', 'failed'),
+		]);
+		expect(screen.getByRole('button', { name: /2 steps/ }).getAttribute('aria-expanded')).toBe(
+			'true'
+		);
+		expect(screen.getByText('broke')).toBeTruthy();
+		expect(screen.getByText('a.ts')).toBeTruthy();
+		expect(screen.getByText(/^Failed, exit 2/)).toBeTruthy();
+	});
+
+	it('says why someone cannot answer, and when a request is not whole', () => {
+		const cut = {
+			...call('1', 'Bash', 'execute', { command: 'x' }),
+			_meta: { ikenga: { toolName: 'Bash', truncated: true } },
+		};
+		show(
+			[
+				started,
+				cut,
+				{ type: 'ask_opened', request_id: 'r', notification_id: 1, tool_call_id: '1' },
+			],
+			{
+				can: { send: true, set_mode: false, reason: null },
+			}
+		);
+		expect(screen.getByText(/can send messages but not approve/)).toBeTruthy();
+		expect(screen.getByText(/not all of the request/)).toBeTruthy();
+	});
+
+	it('offers a way on after a failure, only on the newest turn', () => {
+		const failed = (id: string): SessionEvent[] => [
+			{ type: 'turn_started', turn_id: id },
+			{ type: 'user_message', content: [{ type: 'text', text: `do ${id}` }] },
+			{ type: 'turn_ended', turn_id: id, reason: 'error', error: 'boom' },
+		];
+		show([...failed('a'), ...failed('b')], { state: 'failed' });
+		const again = screen.getAllByRole('button', { name: 'Send it again' });
+		expect(again).toHaveLength(1);
+		fireEvent.click(again[0]);
+		expect(send).toHaveBeenCalledWith('do b', []);
+	});
+
+	it('leaves out a cost it was not given', () => {
+		show([started, { type: 'turn_ended', turn_id: 't', reason: 'end_turn', duration_ms: 2000 }]);
+		expect(screen.getByText('Finished').parentElement?.textContent).toBe('Finished in 2 s');
+	});
+});
+
+describe('words', () => {
+	it('cuts Markdown only where a block has ended', () => {
+		for (const s of [
+			'a\n\nb',
+			'```\na\n\nb\n```\n\nc',
+			'- a\n\n- b\n\n  more\n\nc',
+			'1. a\n\n2. b',
+		]) {
+			expect(blocksOf(s).join('\n').replace(/\s+/g, ' ')).toBe(s.replace(/\s+/g, ' '));
+		}
+		expect(blocksOf('a\n\nb')).toHaveLength(2);
+		expect(blocksOf('```\na\n\nb\n```\n\nc')).toHaveLength(2);
+		expect(blocksOf('- a\n\n- b\n\n  more\n\nc')).toHaveLength(2);
+		expect(blocksOf('see [x]\n\n[x]: http://y')).toHaveLength(1);
+	});
+
+	it('reads out whole paragraphs once', () => {
+		const heard = { said: new Map() };
+		const say = (events: SessionEvent[]) => whatToSay(turnsOf(events), 'claude-code', heard);
+		expect(say([started, text('Half a')])).toEqual([]);
+		expect(say([started, text('Half a **line**.\n\nNext')])).toEqual(['Half a line.']);
+		expect(
+			say([
+				started,
+				text('Half a **line**.\n\nNext one.'),
+				{ type: 'turn_ended', turn_id: 't', reason: 'end_turn', duration_ms: 3000 },
+			])
+		).toEqual(['Next one.', 'Finished in 3 s.']);
+	});
+
+	it('does not spell out code', () => {
+		expect(spoken('Do `x`:\n```ts\nlet a;\n```\n[here](http://y)')).toBe('Do x: Code block. here');
+	});
+
+	it('names what went wrong', () => {
+		const why = (reason: string, error: string | null) =>
+			failureOf({ reason, error, durationMs: null } as NonNullable<Turn['end']>, 'codex')?.title;
+		expect(why('error', 'usage limit reached')).toBe('Codex reached its usage limit');
+		expect(why('error', 'Please run /login')).toBe('Codex isn’t signed in');
+		expect(why('error', 'x')).toBe('Codex stopped with an error');
+		expect(why('interrupted', null)).toBe('Codex stopped unexpectedly');
+		expect(why('end_turn', null)).toBeUndefined();
+	});
+});

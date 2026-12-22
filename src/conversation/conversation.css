@@ -71,7 +71,7 @@
 	border: 1px solid var(--edge);
 	border-radius: var(--radius-md);
 	color: var(--fg);
-	font: 500 13px/1.3 var(--font-body);
+	font: 500 13px / 1.3 var(--font-body);
 	text-align: center;
 	cursor: pointer;
 }
@@ -225,7 +225,8 @@
 	flex: none;
 	height: 2px;
 	margin-top: -2px;
-	background: linear-gradient(
+	background:
+		linear-gradient(
 			90deg,
 			transparent,
 			var(--ember) 25%,
@@ -377,6 +378,11 @@
 	color: inherit;
 	text-decoration: underline;
 	text-underline-offset: 3px;
+}
+/* The copy button of a code block. */
+.tl .tl-md button:not(.tl-btn) {
+	min-height: max(24px, var(--tap));
+	padding-inline: 8px;
 }
 .tl .tl-md table {
 	display: block;
@@ -602,7 +608,7 @@ p.tl-more {
 	width: max-content;
 	min-width: 100%;
 	padding: 8px 0;
-	font: 13px/20px var(--font-mono);
+	font: 13px / 20px var(--font-mono);
 }
 .tl-diff > span {
 	display: contents;
@@ -1069,6 +1075,15 @@ p.tl-more {
 	max-height: 100%;
 	margin: auto;
 }
+.tl-vpic {
+	padding: 16px;
+}
+.tl-vpic img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+}
 .tl-vmsg {
 	display: grid;
 	place-content: center;
@@ -1084,6 +1099,9 @@ p.tl-more {
 	max-width: 44ch;
 }
 
+.tl-pop:focus-visible {
+	outline: none;
+}
 /* ── Menu on a phone: rows big enough for a thumb ────────────────────────── */
 .tl-pop[data-touch] [role="menuitem"] {
 	min-height: 48px;

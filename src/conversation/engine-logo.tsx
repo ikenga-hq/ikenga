@@ -2,12 +2,14 @@
 // 15): colour in this view means state, and Claude's orange would read as
 // "needs you". It takes the colour of the text around it.
 
-import Antigravity from '@lobehub/icons/es/Antigravity';
-import Claude from '@lobehub/icons/es/Claude';
-import Codex from '@lobehub/icons/es/Codex';
-import Gemini from '@lobehub/icons/es/Gemini';
-import OpenCode from '@lobehub/icons/es/OpenCode';
+import Antigravity from '@lobehub/icons/es/Antigravity/components/Mono';
+import Claude from '@lobehub/icons/es/Claude/components/Mono';
+import Codex from '@lobehub/icons/es/Codex/components/Mono';
+import Gemini from '@lobehub/icons/es/Gemini/components/Mono';
+import OpenCode from '@lobehub/icons/es/OpenCode/components/Mono';
 import { Bot } from 'lucide-react';
+
+// `components/Mono` and not the logo's index, which brings all of `@lobehub/ui`.
 
 const ENGINES = {
 	'claude-code': { name: 'Claude', Mark: Claude },

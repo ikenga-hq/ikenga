@@ -121,16 +121,26 @@ const wasStopped = (s: Step) => s.state === 'failed' && s.endedAt === null;
 const LONG = 40;
 
 /** Long text, with the rest one press away. */
-function Output({ id, text, label, cut }: { id: string; text: string; label: string; cut: boolean }) {
+function Output({
+	id,
+	text,
+	label,
+	cut,
+}: {
+	id: string;
+	text: string;
+	label: string;
+	cut: boolean;
+}) {
 	const [all, showAll] = useKept(`all:${id}`, false);
 	const lines = text.split('\n');
 	const long = lines.length > LONG + 5 && !all;
 	return (
 		<>
 			{/* biome-ignore lint/a11y/noNoninteractiveTabindex: it can scroll, so the keyboard must reach it. */}
-			<pre className="tl-plain" tabIndex={0} aria-label={label}>
+			<section className="tl-plain tl-mono" tabIndex={0} aria-label={label}>
 				{long ? lines.slice(0, LONG).join('\n') : text || '(nothing)'}
-			</pre>
+			</section>
 			{long && (
 				<button type="button" className="tl-wk" onClick={() => showAll(true)}>
 					Show {lines.length - LONG} more lines
@@ -139,6 +149,11 @@ function Output({ id, text, label, cut }: { id: string; text: string; label: str
 			{cut && <div className="tl-wk">Only the first 64 KB is kept here.</div>}
 		</>
 	);
+}
+
+/** `null` while it runs, and in a transcript, which has no times. */
+function tookOf(s: Step): string | null {
+	return s.endedAt ? duration(s.endedAt - s.startedAt) : null;
 }
 
 function stepResult(s: Step): string | null {
@@ -204,7 +219,7 @@ function spanOf(steps: Step[]): string | null {
 		if (s.endedAt === null) return null;
 		end = Math.max(end, s.endedAt);
 	}
-	return duration(Math.max(0, end - Math.min(...steps.map((s) => s.startedAt))));
+	return end ? duration(Math.max(0, end - Math.min(...steps.map((s) => s.startedAt)))) : '';
 }
 
 const StepGroup = memo(function StepGroup({ id, steps }: { id: string; steps: Step[] }) {
@@ -305,10 +320,11 @@ const CommandCard = memo(function CommandCard({ step }: { step: Step }) {
 	const { hold } = useTimeline();
 	// Claude puts the exit code in the text, on a line of its own.
 	const exit = step.state === 'failed' ? /^Exit code (\d+)\n?/.exec(step.output ?? '') : null;
-	const text = (exit ? step.output!.slice(exit[0].length) : (step.output ?? '')).replace(/\s+$/, '');
+	const said = step.output === '(Bash completed with no output)' ? '' : step.output;
+	const text = (exit ? step.output!.slice(exit[0].length) : (said ?? '')).replace(/\s+$/, '');
 	const lines = text ? text.split('\n') : [];
 	const hidden = all || lines.length <= TAIL + 3 ? 0 : lines.length - TAIL;
-	const took = step.endedAt === null ? null : duration(step.endedAt - step.startedAt);
+	const took = tookOf(step);
 	const running = step.state === 'running';
 	const failed = step.state === 'failed' && !wasStopped(step);
 	const word = running
@@ -382,7 +398,13 @@ export const Item = memo(function Item({ item }: { item: TurnItem }) {
 				<Fold
 					id={item.key}
 					icon={Brain}
-					title={item.ms === null ? 'Thinking' : `Thought for ${duration(item.ms)}`}
+					title={
+						item.ms === null
+							? 'Thinking'
+							: item.ms > 0
+								? `Thought for ${duration(item.ms)}`
+								: 'Thought'
+					}
 				>
 					{item.text.trim() ? <div className="tl-plain">{item.text.trim()}</div> : null}
 				</Fold>
@@ -433,7 +455,7 @@ function Subagent({ item }: { item: Extract<TurnItem, { type: 'subagent' }> }) {
 				? 'Stopped'
 				: failed
 					? 'Failed'
-					: duration((step.endedAt ?? step.startedAt) - step.startedAt);
+					: tookOf(step);
 	return (
 		<Fold
 			id={item.key}
@@ -468,12 +490,17 @@ function fromWhere(prompt: NonNullable<Turn['prompt']>): string {
 }
 
 export const Prompt = memo(function Prompt({ prompt }: { prompt: NonNullable<Turn['prompt']> }) {
-	const said = `${fromWhere(prompt)}${clock(prompt.at)}`;
 	return (
 		<article className="tl-prompt" data-turn tabIndex={-1} aria-label="Your message">
 			<header>
 				<b>You</b>
-				<time dateTime={new Date(prompt.at).toISOString()}>{said}</time>
+				{/* 0: a transcript, which has no times. */}
+				{prompt.at > 0 && (
+					<time dateTime={new Date(prompt.at).toISOString()}>
+						{fromWhere(prompt)}
+						{clock(prompt.at)}
+					</time>
+				)}
 			</header>
 			{prompt.text && <p>{prompt.text}</p>}
 			{prompt.attachments.length > 0 && <SentFiles files={prompt.attachments} />}
@@ -495,7 +522,8 @@ export function SendingPrompt({ text }: { text: string }) {
 
 function TurnEnd({ end }: { end: NonNullable<Turn['end']> }) {
 	const stopped = end.reason === 'cancelled';
-	const took = end.durationMs === null ? '' : ` ${stopped ? 'after' : 'in'} ${duration(end.durationMs)}`;
+	const took =
+		end.durationMs === null ? '' : ` ${stopped ? 'after' : 'in'} ${duration(end.durationMs)}`;
 	return (
 		<div className="tl-end">
 			<svg width={26} height={8} viewBox="0 0 26 8" aria-hidden="true">

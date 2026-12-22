@@ -38,8 +38,7 @@ export function plainOutput(s: string): string {
 /** What will run or change, exactly: nothing removed, and anything that would
  *  be invisible or reorder the rest written out. */
 export function exactText(s: string): string {
-	const name = (c: string) =>
-		`⟨U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}⟩`;
+	const name = (c: string) => `⟨U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}⟩`;
 	return s.replace(/\r\n/g, '\n').replace(CONTROLS, name).replace(TRICKS, name);
 }
 

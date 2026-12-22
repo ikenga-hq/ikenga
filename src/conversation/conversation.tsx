@@ -34,10 +34,10 @@ import type { ConversationProps, SessionView } from './contract';
 import './conversation.css';
 import { EngineLogo, engineName } from './engine-logo';
 import type { SessionFile } from './files';
+import { sessionStore } from './session-store';
 import { markOf, StateMark } from './state-mark';
 import { money } from './text';
 import { openRequest, Timeline, type TimelineHandle } from './timeline';
-import { sessionStore } from './session-store';
 import { useSession } from './use-session';
 
 const FileViewer = lazy(() => import('./file-viewer').then((m) => ({ default: m.FileViewer })));
@@ -129,14 +129,13 @@ function Opened({ sessionId, touch = false, onBack, onOpenFiles, onGone }: Conve
 		);
 	} else if (loading) {
 		body = <Loading engine={session?.engine_id} onRetry={() => sessionStore(sessionId).retry()} />;
-	}
-	else if (!view.turns.length && !view.sending.length) {
+	} else if (!view.turns.length && !view.sending.length) {
 		body = (
 			<div className="tl-empty">
 				<h3>No messages yet</h3>
 				<p>
-					{engineName(session.engine_id)} works on the server, so you can close this and come back to
-					it.
+					{engineName(session.engine_id)} works on the server, so you can close this and come back
+					to it.
 				</p>
 			</div>
 		);
@@ -359,10 +358,7 @@ function Menu({
 						</DropdownMenuItem>
 					)}
 					<DropdownMenuSeparator />
-					<DropdownMenuItem
-						disabled={!!no}
-						onSelect={() => void view.actions.archive(!archived)}
-					>
+					<DropdownMenuItem disabled={!!no} onSelect={() => void view.actions.archive(!archived)}>
 						{archived ? (
 							<ArchiveRestore size={size} aria-hidden />
 						) : (
@@ -371,7 +367,10 @@ function Menu({
 						<span>
 							{archived ? 'Bring back from the archive' : 'Archive'}
 							<small>
-								{no ?? (archived ? 'Shows it in lists again.' : 'Hides it from lists. Nothing is deleted.')}
+								{no ??
+									(archived
+										? 'Shows it in lists again.'
+										: 'Hides it from lists. Nothing is deleted.')}
 							</small>
 						</span>
 					</DropdownMenuItem>
@@ -392,8 +391,8 @@ function Menu({
 				>
 					<DialogTitle>Delete this conversation?</DialogTitle>
 					<DialogDescription>
-						“{titleOf(view)}” and the files attached to it are deleted from Ikenga for good. Files in
-						the project stay, and so does the record {name} keeps itself.
+						“{titleOf(view)}” and the files attached to it are deleted from Ikenga for good. Files
+						in the project stay, and so does the record {name} keeps itself.
 					</DialogDescription>
 					<DialogFooter>
 						<button type="button" className="tl-btn" onClick={() => setAsking(false)}>

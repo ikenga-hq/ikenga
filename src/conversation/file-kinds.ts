@@ -1,8 +1,8 @@
 // What can be shown of a file here, and how to get at it.
 
+import { toast } from '@/lib/toast';
 import { saveBlobAs } from '@/lib/transport/shims';
 import { downloadWithFeedback } from '@/viewer/chrome/download-file';
-import { toast } from '@/lib/toast';
 import { MAX_ATTACHMENT_BYTES, type SessionFile } from './files';
 import { readSessionFile } from './session-files';
 import { fileSize } from './text';

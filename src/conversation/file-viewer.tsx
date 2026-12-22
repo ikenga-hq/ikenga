@@ -1,7 +1,7 @@
 // Looks at a conversation's files one at a time, with the app's own viewers
 // (`src/viewer/`). Over the conversation when nothing else can show them.
 
-import { ArrowLeft, ArrowRight, Download, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Download, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { type ReactNode, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 
 import { CodeView, pickRenderer, ViewerRouter } from '@/viewer/auto-router';
@@ -38,6 +38,29 @@ function Media({ sessionId, file }: { sessionId: string; file: SessionFile }) {
 	) : (
 		// biome-ignore lint/a11y/useMediaCaption: as above.
 		<audio controls src={got.url} aria-label={file.name} />
+	);
+}
+
+/** The whole picture first, however large; then closer. */
+function Picture({
+	sessionId,
+	file,
+	zoom,
+}: {
+	sessionId: string;
+	file: SessionFile;
+	zoom: number;
+}) {
+	const got = useFileUrl(sessionId, file);
+	const [broken, setBroken] = useState(false);
+	if (!got) return <Message>Loading</Message>;
+	if ('why' in got || broken) {
+		return <Message>{'why' in got ? got.why : 'This picture couldn’t be shown.'}</Message>;
+	}
+	return (
+		<div className="tl-vpic" style={{ width: `${zoom * 100}%`, height: `${zoom * 100}%` }}>
+			<img src={got.url} alt={file.name} onError={() => setBroken(true)} />
+		</div>
 	);
 }
 
@@ -96,11 +119,15 @@ export function FileViewer({
 	const root = useRef<HTMLElement>(null);
 	const file = files[index];
 	const many = files.length > 1;
+	const [zoom, setZoom] = useState(1);
+	const closer = (by: number) => setZoom((z) => Math.min(4, Math.max(1, z + by)));
 
 	useEffect(() => root.current?.focus({ preventScroll: true }), []);
 
 	const go = (to: number) => {
-		if (to >= 0 && to < files.length) onIndex(to);
+		if (to < 0 || to >= files.length) return;
+		setZoom(1);
+		onIndex(to);
 	};
 
 	if (!file) return null;
@@ -136,6 +163,8 @@ export function FileViewer({
 				if (/^(INPUT|TEXTAREA|VIDEO|AUDIO|SELECT)$/.test(at.tagName)) return;
 				if (e.key === 'ArrowLeft') go(index - 1);
 				if (e.key === 'ArrowRight') go(index + 1);
+				if (kind === 'image' && (e.key === '+' || e.key === '=')) closer(1);
+				if (kind === 'image' && e.key === '-') closer(-1);
 			}}
 		>
 			<header className="tl-head">
@@ -169,6 +198,29 @@ export function FileViewer({
 						</button>
 					</span>
 				)}
+				{kind === 'image' && !touch && (
+					<span className="tl-flip">
+						<button
+							type="button"
+							className="tl-btn ghost ico"
+							disabled={zoom === 1}
+							onClick={() => closer(-1)}
+							aria-label="Zoom out"
+						>
+							<ZoomOut size={16} aria-hidden />
+						</button>
+						<span aria-live="polite">{zoom * 100}%</span>
+						<button
+							type="button"
+							className="tl-btn ghost ico"
+							disabled={zoom === 4}
+							onClick={() => closer(1)}
+							aria-label="Zoom in"
+						>
+							<ZoomIn size={16} aria-hidden />
+						</button>
+					</span>
+				)}
 				<button
 					type="button"
 					className="tl-btn ghost ico"
@@ -193,6 +245,8 @@ export function FileViewer({
 								{download}
 							</button>
 						</Message>
+					) : kind === 'image' ? (
+						<Picture sessionId={sessionId} file={file} zoom={zoom} />
 					) : file.attachmentId === null ? (
 						<ViewerRouter path={file.path} chromeless />
 					) : kind === 'video' || kind === 'audio' ? (

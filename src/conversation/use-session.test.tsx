@@ -8,11 +8,17 @@ const mocks = vi.hoisted(() => ({
 	sessionDelete: vi.fn(),
 	permissionDecide: vi.fn(),
 }));
-vi.mock('@/lib/transport/index', () => ({ transportToken: () => null, withShareQuery: (u: string) => u }));
+vi.mock('@/lib/transport/index', () => ({
+	transportToken: () => null,
+	withShareQuery: (u: string) => u,
+}));
 vi.mock('@/lib/tauri-cmd', () => mocks);
 vi.mock('@/lib/access/client', () => ({
 	permissionDecide: mocks.permissionDecide,
-	parseAccessError: (e: unknown) => ({ code: null, message: e instanceof Error ? e.message : String(e) }),
+	parseAccessError: (e: unknown) => ({
+		code: null,
+		message: e instanceof Error ? e.message : String(e),
+	}),
 }));
 
 import type { Ask } from './contract';
@@ -46,10 +52,26 @@ class FakeSocket {
 	}
 }
 const socket = () => FakeSocket.all.at(-1)!;
-const row = (more = {}) => ({ id: 's', engine_id: 'claude-code', title: 'T', cwd: '/p', state: 'idle', ...more });
+const row = (more = {}) => ({
+	id: 's',
+	engine_id: 'claude-code',
+	title: 'T',
+	cwd: '/p',
+	state: 'idle',
+	...more,
+});
 const hello = (more = {}) => ({
-	type: 'hello', epoch: 'e1', first_seq: 1, last_seq: 0, after_seq: 0, session: row(), turn_started_at: null,
-	controller: 'conversation', capabilities: {}, can: { send: true, set_mode: true, reason: null }, ...more,
+	type: 'hello',
+	epoch: 'e1',
+	first_seq: 1,
+	last_seq: 0,
+	after_seq: 0,
+	session: row(),
+	turn_started_at: null,
+	controller: 'conversation',
+	capabilities: {},
+	can: { send: true, set_mode: true, reason: null },
+	...more,
 });
 const event = (seq: number, e: object) => ({ type: 'event', seq, time: seq, event: e });
 const turn = (n: number, seq: number, text = `p${n}`) => [
@@ -94,6 +116,13 @@ describe('useSession', () => {
 		expect(c.result.current.turns).toHaveLength(1);
 	});
 
+	it('knows an empty conversation from one that is loading', () => {
+		const { view } = open();
+		// What the server says of a log with nothing in it.
+		act(() => socket().say(hello({ first_seq: 0, last_seq: 0 })));
+		expect(view()).toMatchObject({ turns: [], hasEarlier: false });
+	});
+
 	it('says history is still coming, then pages back', async () => {
 		const { view } = open();
 		act(() => socket().say(hello({ last_seq: 6, after_seq: 3 })));
@@ -124,10 +153,21 @@ describe('useSession', () => {
 			epoch: 'e1',
 			events: [
 				event(1, { type: 'turn_started', turn_id: 't' }),
-				event(2, { sessionUpdate: 'tool_call', toolCallId: 'x', kind: 'execute', rawInput: { command: 'ls' }, _meta: { ikenga: { toolName: 'Bash' } } }),
+				event(2, {
+					sessionUpdate: 'tool_call',
+					toolCallId: 'x',
+					kind: 'execute',
+					rawInput: { command: 'ls' },
+					_meta: { ikenga: { toolName: 'Bash' } },
+				}),
 			],
 		});
-		act(() => socket().say(hello({ last_seq: 3, after_seq: 2 }), event(3, { type: 'ask_opened', request_id: 'r', tool: 'Bash', tool_call_id: 'x' })));
+		act(() =>
+			socket().say(
+				hello({ last_seq: 3, after_seq: 2 }),
+				event(3, { type: 'ask_opened', request_id: 'r', tool: 'Bash', tool_call_id: 'x' })
+			)
+		);
 		await settle();
 		expect(view().turns[0].items).toMatchObject([{ type: 'ask', ask: { target: 'ls' } }]);
 	});
@@ -145,8 +185,19 @@ describe('useSession', () => {
 		expect(view().sending).toEqual([]);
 		act(() => view().actions.send('again', []));
 		const second = socket().sent.at(-1).client_id;
-		act(() => socket().say({ type: 'error', re: 'prompt', client_id: second, code: 'too_large', message: 'Too long.' }));
-		expect(view()).toMatchObject({ sending: [], refused: { code: 'too_large', message: 'Too long.' } });
+		act(() =>
+			socket().say({
+				type: 'error',
+				re: 'prompt',
+				client_id: second,
+				code: 'too_large',
+				message: 'Too long.',
+			})
+		);
+		expect(view()).toMatchObject({
+			sending: [],
+			refused: { code: 'too_large', message: 'Too long.' },
+		});
 		act(() => view().actions.stop());
 		expect(view().refused).toBeNull();
 		expect(socket().sent.at(-1)).toEqual({ type: 'cancel' });
@@ -190,7 +241,9 @@ describe('useSession', () => {
 		const ask = { id: 'r', notificationId: 7 } as Ask;
 		await act(() => view().actions.decide(ask, true));
 		expect(mocks.permissionDecide).toHaveBeenCalledWith(7, 'allow_once');
-		mocks.permissionDecide.mockRejectedValue(new Error('permission_decide: conflict: Already answered.'));
+		mocks.permissionDecide.mockRejectedValue(
+			new Error('permission_decide: conflict: Already answered.')
+		);
 		await act(() => view().actions.decide(ask, false));
 		expect(view().refused).toEqual({ code: 'conflict', message: 'Already answered.' });
 	});

@@ -4,13 +4,13 @@
 //
 // Never import `src/conversation` from `src/shell/companion/` (ADR-021).
 
-import type { ConnectionProblem, SessionFile } from './files';
 import type {
 	ChatServerMessage,
 	SessionCapabilities,
 	SessionRow,
 	SessionState,
 } from '@/lib/transport/chat-client';
+import type { ConnectionProblem, SessionFile } from './files';
 
 type Hello = Extract<ChatServerMessage, { type: 'hello' }>;
 type Queued = Extract<ChatServerMessage, { type: 'queued' }>;
