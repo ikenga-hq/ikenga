@@ -1,6 +1,6 @@
 # ADR: a session can be read and continued as a conversation
 
-**Status:** accepted 2026-12-22; the session host is built, the view is not · **Amends:** ADR-019, ADR-021, `PRODUCT.md` ("Positioning")
+**Status:** accepted 2026-12-22; built for Claude, off by default until it has been tried on a real phone · **Amends:** ADR-019, ADR-021, `PRODUCT.md` ("Positioning")
 
 The ADR number is assigned in the workspace repository, where the other ADRs live. ADR-019 and ADR-021 are not in this repository; what is said about them here comes from `CLAUDE.md`, `PRODUCT.md`, `CHANGELOG.md` and the Companion's conformance test.
 

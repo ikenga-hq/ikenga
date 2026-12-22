@@ -63,6 +63,8 @@ import { queryKeys } from '@/lib/query-keys';
 import { readSettingsFile } from '@/lib/settings/client';
 import { isDailyAddressEnabled } from '@/lib/settings/daily-address';
 import { useShellStore } from '@/lib/shell/shell-store';
+import { openConversation } from '@/shell/conversations/open';
+import { conversationsEnabled, useConversationsEnabled } from '@/shell/conversations/store';
 import { type ChiCacheRow, chiList, type NotificationRow } from '@/lib/tauri-cmd';
 import { installUnavailableReason } from '@/lib/desktop-only';
 import { confirm as confirmDialog } from '@/lib/transport/dialog-shim';
@@ -219,6 +221,7 @@ function useProjectRuns() {
 function RunsTile() {
 	const navigateFocused = usePaneStore((s) => s.navigateFocused);
 	const { runs, isLoading, isError, refetch } = useProjectRuns();
+	const conversationsOn = useConversationsEnabled();
 
 	if (isLoading) {
 		return <LoadingState data-state="daily-address-runs-loading" heading="Checking recent runs…" />;
@@ -269,6 +272,20 @@ function RunsTile() {
 					name={r.brief || r.run_id}
 					subtitle={r.engine_id}
 					timestamp={`${RUN_STATUS_LABEL[r.status] ?? r.status} · ${relativeTime(r.ended_at ?? r.last_seen_at ?? r.started_at)}`}
+					actions={
+						conversationsOn && r.owner === 'conversation' ? (
+							<Button
+								type="button"
+								size="sm"
+								variant="outline"
+								className="mr-1"
+								aria-label={`Open ${r.brief || 'conversation'}`}
+								onClick={() => openConversation(r.run_id)}
+							>
+								Open
+							</Button>
+						) : undefined
+					}
 				/>
 			))}
 		</Tile>
@@ -369,6 +386,8 @@ function PermissionActions({ row, onDecided }: { row: NotificationRow; onDecided
 			if (id) return openTerminalPane(id);
 		} else if (action?.kind === 'open.thread' && action.threadId) {
 			return openTerminalPane(action.threadId);
+		} else if (action?.kind === 'open.session' && conversationsEnabled()) {
+			return openConversation(action.sessionId);
 		}
 		navigateFocused('/chi');
 	};

@@ -1233,13 +1233,33 @@ pub fn chat_cwd(ctx: &AccessCtx, cwd: Option<String>) -> Result<Option<String>, 
 
 /// `/ws/chat` outbound events under a share (§4.5.4 "chat usage/cost events
 /// dropped" for a Reviewer; review WP76-R5). Returns whether to send the
-/// event; for a Reviewer share, `usage` updates are dropped and every cost
+/// event. A file outside the shared project is not shown, and an attachment's
+/// `path` becomes its name: a member reads it by id, and where the Owner's
+/// server keeps it is not theirs to know. For a Reviewer share, `usage` updates are dropped and every cost
 /// key is stripped from the rest. Own workspace and other roles: unchanged.
 /// WP-75 wires it at the `chat_ws` send site (§10.4 hand-off).
 pub fn chat_event(ctx: &AccessCtx, event: &mut Value) -> bool {
     let Some(share) = &ctx.share else {
         return true;
     };
+    if event["type"] == "file" {
+        let inside = share_base(share, true).is_ok_and(|base| {
+            event["path"]
+                .as_str()
+                .is_some_and(|path| is_under(path, &base))
+        });
+        if !inside {
+            return false;
+        }
+    }
+    for list in ["content", "attachments"] {
+        let blocks = event.get_mut(list).and_then(Value::as_array_mut);
+        for block in blocks.into_iter().flatten() {
+            if block["type"] == "attachment" {
+                block["path"] = block["name"].clone();
+            }
+        }
+    }
     if share.role != Some(Role::Reviewer) {
         return true;
     }

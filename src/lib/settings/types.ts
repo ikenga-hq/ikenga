@@ -83,7 +83,7 @@ export interface SettingsWorkspace {
 	notifications: SettingsNotifications;
 	/** WP-39 / D-04: show the day-start summary on the Project dashboard. Default `true`. */
 	dailyAddress: boolean;
-	/** Server-owned conversations (docs/chat/spec.md). Off until their view ships. */
+	/** Conversations (docs/chat/spec.md). Off by default. */
 	conversations: boolean;
 }
 

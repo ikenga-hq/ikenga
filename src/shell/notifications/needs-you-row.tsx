@@ -61,6 +61,14 @@ function TimeLeft({ row, now }: { row: NotificationRow; now: number }) {
 	const left = deadline - now;
 	const share = Math.max(0, Math.min(1, left / Math.max(ASK_HOLD_MS, deadline - row.createdAt)));
 	const minutes = Math.floor(left / 60_000);
+	// A conversation's request waits for hours, a terminal's for minutes.
+	const hours = Math.round(minutes / 60);
+	const time =
+		minutes < 1
+			? 'Less than a minute'
+			: minutes < 90
+				? `${minutes} min`
+				: `About ${hours} hours`;
 	return (
 		<div className="flex flex-col gap-1.5">
 			<div aria-hidden="true" className="h-1 overflow-hidden rounded-full bg-[var(--border)]">
@@ -72,7 +80,7 @@ function TimeLeft({ row, now }: { row: NotificationRow; now: number }) {
 			<p className="text-xs text-muted-foreground">
 				{left <= 0
 					? 'The time to answer is over: it counts as Deny.'
-					: `${minutes < 1 ? 'Less than a minute' : `${minutes} min`} left to answer. After that it counts as Deny.`}
+					: `${time} left to answer. After that it counts as Deny.`}
 			</p>
 		</div>
 	);

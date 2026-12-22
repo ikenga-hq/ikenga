@@ -78,6 +78,11 @@ const SURFACES: Record<string, DetachedSurface> = {
 		ownsActions: true,
 		component: lazy(() => import('./surfaces/terminal-surface')),
 	},
+	conversation: {
+		id: 'conversation',
+		title: 'Conversation',
+		component: lazy(() => import('./surfaces/conversation-surface')),
+	},
 };
 
 /**
