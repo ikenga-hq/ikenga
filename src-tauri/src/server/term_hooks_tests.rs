@@ -321,7 +321,7 @@ async fn spawn_writes_private_files_that_keep_the_secret_out_of_every_command() 
         doc.matches(&format!("@{}", header.display())).count()
     );
     let parsed: Value = serde_json::from_str(&doc).unwrap();
-    assert_eq!(parsed["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"], 40);
+    assert_eq!(parsed["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"], 320);
 }
 
 #[tokio::test]
@@ -1352,7 +1352,7 @@ async fn a_held_gate_records_the_desktops_row_and_announces_it() {
     let expires = row["action"]["expiresAtMs"].as_i64().unwrap();
     let now = chrono::Utc::now().timestamp_millis();
     assert!(
-        expires > now && expires <= now + 31_000,
+        expires > now && expires <= now + 301_000,
         "{expires} vs {now}"
     );
 
@@ -1381,7 +1381,7 @@ async fn a_held_gate_records_the_desktops_row_and_announces_it() {
     let push = crate::server::push::events::from_event(&created, now).expect("a permission push");
     assert_eq!(push.kind, crate::server::push::PushKind::Permission);
     assert_eq!(push.r, format!("n:{}", row["id"]));
-    assert!((1..=30).contains(&push.ttl()), "ttl {}", push.ttl());
+    assert!((1..=300).contains(&push.ttl()), "ttl {}", push.ttl());
 
     p.call.abort();
 }
