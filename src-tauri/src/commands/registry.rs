@@ -106,6 +106,8 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         pty::pty_attach_arm,
         pty::pty_foreground,
         pty::pty_foreground_snapshot,
+        pty::pty_screen,
+        terminal_say::terminal_say,
         pty::pty_terminal_list,
         pty::terminal_detect_shells,
         pty::pty_daemon_info,

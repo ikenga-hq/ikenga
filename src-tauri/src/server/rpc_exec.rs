@@ -486,6 +486,31 @@ pub(super) async fn action_exec(state: &AppState, args: &Value) -> RpcResponse {
     respond("action_exec", r)
 }
 
+// ─── terminal_say ────────────────────────────────────────────────────────────
+
+/// A message for what runs in one of this process's terminals.
+pub(super) async fn terminal_say(state: &AppState, args: &Value) -> RpcResponse {
+    use super::shared::{terminal_say as core, type_line};
+    let r = async {
+        let id: String = targ(args, &["id"])?;
+        let message: core::Message = targ(args, &["message"])?;
+        let pty = &state.pty_manager;
+        let terminal = pty
+            .list_terminals()
+            .into_iter()
+            .find(|t| t.pty_id == id)
+            .ok_or("That terminal has ended.")?;
+        let to = type_line::Pty {
+            pty,
+            pty_id: &id,
+            terminal_id: &terminal.terminal_id,
+        };
+        core::deliver(&to, pty.foreground(&id).as_ref(), &message).await
+    }
+    .await;
+    respond("terminal_say", r)
+}
+
 // ─── comment_route (rank 23) ─────────────────────────────────────────────────
 
 /// The desktop dispatcher (`commands::comment_route`), over this process's
