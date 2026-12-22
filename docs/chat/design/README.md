@@ -2,7 +2,7 @@
 
 **Status:** design for review · **Date:** 2026-12-22 · **Follows:** [`../spec.md`](../spec.md) §9 and [`../adr-conversation-view.md`](../adr-conversation-view.md)
 
-Open [`conversation-view.html`](conversation-view.html) in a browser. The bar at the top switches state, width and theme. Each state has its own address, such as `#approval`. All content is invented and replies are scripted. The page is a drawing of the design, not code to copy into `src/`. Its shell chrome is a simplified backdrop, not a proposal.
+Open [`conversation-view.html`](conversation-view.html) in a browser. The bar at the top switches state, width and theme. Each state has its own address, such as `#approval`. All content is invented and replies are scripted. The page is a drawing of the design, not code to copy into `src/`. The shell around it follows the [Ikenga design system](https://claude.ai/artifact/RuuGvxGFncdR3QRbsVHowZ) (a private page). Its terminal pane is only a backdrop.
 
 ## The design in short
 
@@ -33,6 +33,24 @@ Two other directions were drawn and rejected. `#directions` shows all three.
 13. **Links show their host** in the text, because a phone has no hover.
 14. **Edits, commands, subagents and artifacts end a group.** Only reads and searches fold into "6 steps". A group containing a failure starts open.
 
+## Shared design system
+
+At the user's request on 2026-12-22, this view uses the shared Ikenga design system for its frame, buttons, request card, notices, rows, menus, instruction box, state marks and proposed colours. The rest is specific to the conversation: turns, work rows, diffs, the composer's tools, the viewer and the phone layout.
+
+The frame's "Go to anything" search and "need you" button reopen a locked layout decision (D-01) that hasn't been approved yet. This view works without them.
+
+What differs, and why:
+
+| Difference | Why |
+|---|---|
+| In a red notice, plain buttons use `--fg-muted` for their edge | `--edge` on `danger-wash` is 2.97 to 3.00:1 in light Dusk Wood and Bronze Shrine; it needs 3:1 |
+| The request card adds a short list: folder, "Claude says", the rule "Always" would save, and the wait | Decisions 3 and 5 |
+| An answered request keeps the whole command, so it can take several lines | Decision 4 |
+| The phone's "Needs you" tab has a count | The phone has no title row to carry it |
+| A thin caret marks where a reply is arriving, as well as the line above it | It shows where to read. It doesn't move |
+
+Not drawn: the button that replaces the sidebar below 1100 px.
+
 ## Images, video and documents
 
 Requested by the user on 2026-12-22. The details below are proposals. See `#media`, `#viewer`, `#document`, `#blocked` and `#attach`.
@@ -57,29 +75,29 @@ Proposed for `src/conversation/`. Existing components are reused where named.
 |---|---|---|---|
 | `ConversationView` | `session`, `items`, `access` | loading, new, ready, not connected | `--bg-base`, `--body-size` |
 | `ConversationHeader` | `title`, `engine`, `project`, `state`, `cost?` | one per session state, renaming | `--border-soft`, `--text-h4` |
-| `SessionStateMark` | `state` | needs you, working, ready, failed, interrupted, parked, in a terminal, offline, reconnecting | `--achievement`, `--ember`, `--danger`, `--fg-muted` |
+| `SessionStateMark` | `state` | needs you, working, ready, failed, interrupted, parked, in a terminal, offline, reconnecting | `--achievement-mark`, `--live-mark`, `--danger-mark`, `--fg-muted` |
 | `PromptBlock` | `text`, `device`, `at` | sent | `--bg-raised`, `--border`, `--radius-md` |
 | `ReplyText` (`markdown.tsx`) | `content`, `streaming` | streaming, done | `--font-body`, `--ember` for the caret |
 | `ReasoningRow` | `duration`, `text?` | closed, open; no arrow when the engine sends no text | `--fg-muted` |
 | `StepGroup`, `StepRow` | `steps`, `duration` | running, closed, open, failed (starts open) | `--border`, `--font-mono` |
-| `EditCard` | `path`, `hunks` | done, proposed | `--live`, `--danger`, `--bg-sunken` |
+| `EditCard` | `path`, `hunks` | done, proposed | `--live-text`, `--danger-text`, `--bg-sunken` |
 | `CommandCard` | `command`, `tail`, `hiddenLines`, `exit` | running, passed, failed, stopped | `--bg-sunken`, `--font-mono` |
 | `SubagentRow` | `task`, `steps`, `result` | running, closed, open, failed | as `StepGroup` |
-| `FileRows` (also artifacts) | `files` | can open, can't preview, gone | `--tint-files-bg`, `--tint-files-fg` |
+| `FileRows` (also artifacts) | `files` | can open, can't preview, gone | `--bg-surface`, `--border`, `--radius-lg` |
 | `MediaGrid` | `files` | one, several, more than four | `--bg-sunken`, `--radius-md` |
 | `AudioCard` | `file` | paused, playing | `--bg-surface` |
 | `WebImage` | `host`, `url` | not loaded, loaded | `--bg-surface` |
-| `AttachmentList` | `items`, `onRemove?` | ready, uploading, refused; sent | `--bg-base`, `--mark-danger` |
+| `AttachmentList` | `items`, `onRemove?` | ready, uploading, refused; sent | `--bg-base`, `--danger-mark` |
 | `FileViewer` (wraps `ViewerRouter`) | `files`, `index`, `canMention` | beside, full screen | `--bg-base`, `--bg-sunken` |
-| `AskCard` | `ask`, `canDecide`, `reason?`, `rule?` | open, sending, read-only, answered here, answered elsewhere, expired | `--achievement`, `--bg-surface`, `--primary` |
+| `AskCard` | `ask`, `canDecide`, `reason?`, `rule?` | open, sending, read-only, answered here, answered elsewhere, expired | `--achievement-wash`, `--achievement-mark`, `--primary` |
 | `QuestionCard` | `questions`, `canAnswer`, `reason?` | open, sending, read-only, answered here, answered elsewhere | as `AskCard` |
 | `TurnEnd` | `reason`, `duration`, `cost?` | finished, stopped | `--chip-carve`, `--border` |
-| `FailureCard` | `title`, `body`, `raw?`, `actions` | failed, interrupted, parked (calm) | `--danger`, `--bg-surface` |
+| `FailureCard` | `title`, `body`, `raw?`, `actions` | failed, interrupted, parked (calm) | `--danger-wash`, `--danger-mark`; calm: `--bg-surface`, `--edge` |
 | `NoticeRow`, `UnknownRow` | `text`; `event` | shown; closed, open | `--fg-muted` |
 | `JumpButton` | `needsYou` | hidden, latest, needs you | `--shadow-2`, `--radius-pill` |
 | `Queue` | `items`, `held` | waiting, held | `--bg-surface` |
-| `Composer` | `draft`, `state`, `caps`, `reason?` | empty, ready, queueing, not connected, closed with a reason | `--bg-surface`, `--radius-lg` |
-| `SessionRow` (`list-row.tsx`) | `session`, `showProject` | one per session state, current | `--tint-sessions-fg` |
+| `Composer` | `draft`, `state`, `caps`, `reason?` | empty, ready, queueing, not connected, closed with a reason | `--bg-sunken`, `--edge`, `--radius-lg` |
+| `SessionRow` (`list-row.tsx`) | `session`, `showProject` | one per session state, current | `--bg-raised`, `--fg-muted` |
 | `NewSession` | `projects`, `engines`, `lastKind` | ready, starting, no engine | `--font-display`, `--text-h1` |
 
 `AskCard` also replaces the card in the phone's inbox, so the two can't drift apart. "Sending" and "starting" are not drawn in the prototype: disable the buttons and keep their labels.
@@ -88,13 +106,14 @@ Proposed for `src/conversation/`. Existing components are reused where named.
 
 Several status tokens are too faint to be text. In Dusk Wood, `--danger` is 3.3 to 3.9:1 in dark mode and `--achievement` is 2.4 to 2.9:1 in light mode; text needs 4.5:1. `--fg-faint` is 2.5 to 3.1:1 in both. `--primary` on the dark ground is 2.7:1, so it can't be a focus ring either.
 
-The prototype mixes the token with `--fg`, which works in both modes. If the design is accepted, these belong in `@ikenga/tokens`:
+The prototype uses the design system's proposed colours, one fixed value per theme and mode. If the design is accepted, they belong in `@ikenga/tokens`:
 
-| Name in the prototype | Mix | Use |
-|---|---|---|
-| `--say-danger`, `--say-warn`, `--say-ok` | token 52%, 42%, 62% with `--fg` | words |
-| `--mark-danger`, `--mark-warn` | token 72% with `--fg` | state marks, card edges |
-| `--edge` | `--fg-muted` 78% with `--bg-base` | edges of controls |
+| Name | Use |
+|---|---|
+| `--danger-text`, `--achievement-text`, `--live-text` | words |
+| `--danger-mark`, `--achievement-mark`, `--live-mark` | state marks, card edges |
+| `--danger-wash`, `--achievement-wash` | failed notice, request card |
+| `--edge` | edges of controls |
 
 Focus is a 2 px `--fg` outline, as on the rail. `StatusChip` puts `--achievement` and `--danger` on text, so this view doesn't use it. That component needs the same fix.
 
@@ -125,7 +144,7 @@ New bindings go in the keymap registry under a new `conversationFocus` key. None
 - Scrolling up must stop following at once, before the next piece of text is drawn, or a reader is pulled back to the bottom.
 - When `Enter` closes a field and focus moves to a button, cancel the key press. Otherwise the same press clicks the button. The prototype's rename field had this bug.
 
-**Checked** in Chromium with a script: every state, in three themes, light and dark, at four widths. It found no text under 4.5:1, no control edge or state mark under 3:1, no phone target under 44 px, no desktop target under 24 px and no sideways overflow. The target check skips links inside prose, the contrast check skips disabled buttons, and the edge check skips filled primary buttons, whose labels carry them. Eighteen interaction tests passed. Dusk Wood was reviewed by eye on phone and desktop, light and dark, though not every state in every combination.
+**Checked** in Chromium with a script: every state, in three themes, light and dark, at four widths. It found no text under 4.5:1, no control edge or state mark under 3:1, no phone target under 44 px, no desktop target under 24 px and no sideways overflow. The target check skips links inside prose, the contrast check skips disabled buttons, and the edge check skips filled primary buttons, whose labels carry them. Nineteen interaction tests passed. Dusk Wood was reviewed by eye on phone and desktop, light and dark, though not every state in every combination. Kola Daylight and Bronze Shrine were spot-checked by eye.
 
 **Not checked:** a screen reader, a real phone and its on-screen keyboard, Safari or Firefox, pinch zoom, playing real media, 200% text size, or very long sessions.
 
