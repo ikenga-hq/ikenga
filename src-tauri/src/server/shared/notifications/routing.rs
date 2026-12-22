@@ -16,11 +16,10 @@
 //!   (the one `annotate`, called by `access::postfilter`);
 //! * the T0 desktop → daemon ask relay (§5.5 (a), N-8 decided (a)+(c),
 //!   DEC-83): [`Relay`] behind `permission_relay_{put,take,resolve}`;
-//! * the per-socket prompt attribution `chat_ws` captures at the handshake
-//!   (§5.7, [`set_prompt_context`]) — what a daemon engine that raises asks
-//!   attributes them with. Under T1 no daemon engine raises asks yet
-//!   (§5.5 (c)), so the T1 path is exercised by the fixture producer in the
-//!   tests below.
+//! * per-socket prompt attribution (§5.7, [`set_prompt_context`]) — for an
+//!   engine that share members may prompt. None can yet: conversations are
+//!   read-only in a share and record their own asks (`session_host::asks`),
+//!   so only the fixture producer in the tests below uses it.
 //!
 //! **Runtimes.** The RPC entry points ([`decide_rpc`], [`relay_rpc`],
 //! [`decide_local`]) reach their state through one process-wide runtime:
@@ -453,7 +452,7 @@ pub async fn project_for_path(pool: &sqlx::SqlitePool, path: &str) -> Option<(St
         .map(|(id, root, _)| (id, root))
 }
 
-/// Attribution captured at a `/ws/chat` handshake / prompt (§5.7): the
+/// Attribution of a prompt sent over a socket (§5.7): the
 /// share member and project (`X-Ikenga-Share-*`), or the own-workspace
 /// project from the thread's cwd. A daemon engine that raises asks reads it
 /// by thread id when it records one ([`record_ask_for_thread`]).
@@ -465,7 +464,7 @@ pub struct PromptContext {
     pub project_root: Option<String>,
 }
 
-/// One live `/ws/chat` socket's context on a thread: `(socket, seq, ctx)`.
+/// One live socket's context on a thread: `(socket, seq, ctx)`.
 type SocketContexts = Vec<(u64, u64, PromptContext)>;
 
 fn prompt_contexts() -> &'static Mutex<(u64, HashMap<String, SocketContexts>)> {
@@ -556,6 +555,12 @@ pub enum AskKey {
         thread_id: String,
         request_id: String,
     },
+    /// `permission:session:<session>:<request>` — a conversation the session
+    /// host owns (docs/chat/spec.md §7).
+    Session {
+        session_id: String,
+        request_id: String,
+    },
     /// `permission:relay:<desktop key>` — the daemon's mirror of a desktop
     /// ask (§5.5 (a)).
     Relay {
@@ -580,6 +585,15 @@ impl AskKey {
                 if !thread.is_empty() && !request.is_empty() {
                     return AskKey::Acp {
                         thread_id: thread.to_string(),
+                        request_id: request.to_string(),
+                    };
+                }
+            }
+        } else if let Some(rest) = dedupe_key.strip_prefix("permission:session:") {
+            if let Some((session, request)) = rest.split_once(':') {
+                if !session.is_empty() && !request.is_empty() {
+                    return AskKey::Session {
+                        session_id: session.to_string(),
                         request_id: request.to_string(),
                     };
                 }
@@ -1091,7 +1105,10 @@ pub async fn apply_relayed(
     let parsed = Decision::parse(req_str(decision, "decision")?)
         .ok_or_else(|| AccessError::new(Code::InvalidRequest, "unknown decision"))?;
     let ask = AskKey::parse(key);
-    if !matches!(ask, AskKey::Hook { .. } | AskKey::Acp { .. }) {
+    if !matches!(
+        ask,
+        AskKey::Hook { .. } | AskKey::Acp { .. } | AskKey::Session { .. }
+    ) {
         return Err(AccessError::new(
             Code::InvalidRequest,
             "not a desktop ask key",
@@ -1194,6 +1211,9 @@ pub async fn try_append_audit(store: &AccessStore, ev: &Event) -> anyhow::Result
 
 /// Most a relay ask may stay open: the ACP bound (300 s) plus slack.
 const RELAY_MAX_TTL_MS: i64 = 10 * 60 * 1000;
+/// The same for a conversation's ask, which waits for a person: the session
+/// host's own bound (`session_host::Limits::ask_expires`, 12 h) plus slack.
+const RELAY_MAX_SESSION_TTL_MS: i64 = (12 * 60 + 10) * 60 * 1000;
 /// `permission_relay_take {waitMs}` cap (§9.1).
 pub const RELAY_MAX_WAIT_MS: u64 = 25_000;
 
@@ -1306,7 +1326,7 @@ impl Relay {
     ) -> Result<Value, AccessError> {
         let key = req_str(args, "key")?;
         match AskKey::parse(key) {
-            AskKey::Hook { .. } | AskKey::Acp { .. } => {}
+            AskKey::Hook { .. } | AskKey::Acp { .. } | AskKey::Session { .. } => {}
             AskKey::Terminal => {
                 return Err(AccessError::new(
                     Code::InvalidRequest,
@@ -1316,7 +1336,8 @@ impl Relay {
             _ => {
                 return Err(AccessError::new(
                     Code::InvalidRequest,
-                    "key must be a desktop permission key (permission:hook:… | permission:acp:…)",
+                    "key must be a desktop permission key (permission:hook:… | permission:acp:… | \
+                     permission:session:…)",
                 ))
             }
         }
@@ -1333,7 +1354,11 @@ impl Relay {
                 "the ask has already expired",
             ));
         }
-        let expires = expires.min(now + RELAY_MAX_TTL_MS);
+        let most = match AskKey::parse(key) {
+            AskKey::Session { .. } => RELAY_MAX_SESSION_TTL_MS,
+            _ => RELAY_MAX_TTL_MS,
+        };
+        let expires = expires.min(now + most);
         let sensitivity = match args.get("sensitive") {
             Some(Value::Bool(b)) => {
                 if *b {
@@ -1663,7 +1688,8 @@ pub async fn sweep_orphaned_asks(pool: &sqlx::SqlitePool, before_ms: i64) -> Vec
          WHERE kind = 'permission' \
            AND ((resolved_at IS NULL AND created_at < ?) \
                 OR (decided_via = 'swept-unaudited' AND resolved_at < ?)) \
-           AND (dedupe_key LIKE 'permission:hook:%' OR dedupe_key LIKE 'permission:acp:%')",
+           AND (dedupe_key LIKE 'permission:hook:%' OR dedupe_key LIKE 'permission:acp:%' \
+                OR dedupe_key LIKE 'permission:session:%')",
     )
     .bind(before_ms)
     .bind(before_ms)
@@ -2203,7 +2229,10 @@ pub fn annotate_with(ctx: &AccessCtx, rows: &mut Value, relay_live: &dyn Fn(&str
         }
         let answerable = matches!(
             key,
-            AskKey::Hook { .. } | AskKey::Acp { .. } | AskKey::Relay { .. }
+            AskKey::Hook { .. }
+                | AskKey::Acp { .. }
+                | AskKey::Session { .. }
+                | AskKey::Relay { .. }
         );
         let verdict = can_decide(&d, &row, None);
         let (can, waiting) = match verdict {
@@ -2227,6 +2256,7 @@ pub fn annotate_with(ctx: &AccessCtx, rows: &mut Value, relay_live: &dyn Fn(&str
             if !can && ctx.share.is_some() {
                 if let Some(Value::Object(action)) = map.get_mut("action") {
                     action.remove("ask");
+                    action.remove("target");
                 }
             }
         }
@@ -2684,6 +2714,17 @@ mod tests {
                 key: "permission:acp:t:r".into()
             }
         );
+        assert_eq!(
+            AskKey::parse("permission:session:s-1:req:9"),
+            AskKey::Session {
+                session_id: "s-1".into(),
+                request_id: "req:9".into()
+            }
+        );
+        for broken in ["permission:session:s-1", "permission:session::r"] {
+            assert_eq!(AskKey::parse(broken), AskKey::Other, "{broken}");
+        }
+        assert!(!AskKey::parse("permission:session:s-1:r").offers_always());
         assert_eq!(AskKey::parse("permission:terminal:abc"), AskKey::Terminal);
         assert_eq!(AskKey::parse("violation:x"), AskKey::Other);
         assert!(AskKey::parse("permission:relay:permission:acp:t:r").offers_always());
@@ -3767,6 +3808,7 @@ mod tests {
             "permission:hook:crash",
             "permission:acp:t1:r1",
             "permission:terminal:x",
+            "permission:session:s1:r1",
         ] {
             ids.push(
                 record_ask(&pool, ask(key), &Attribution::default())
@@ -3786,11 +3828,19 @@ mod tests {
         let swept = sweep_orphaned_asks(&pool, booted).await;
         let mut keys: Vec<String> = swept.into_iter().map(|s| s.dedupe_key).collect();
         keys.sort();
-        assert_eq!(keys, ["permission:acp:t1:r1", "permission:hook:crash"]);
+        assert_eq!(
+            keys,
+            [
+                "permission:acp:t1:r1",
+                "permission:hook:crash",
+                "permission:session:s1:r1"
+            ]
+        );
         for (id, swept) in [
             (ids[0], true),
             (ids[1], true),
             (ids[2], false),
+            (ids[3], true),
             (fresh, false),
         ] {
             let resolved = load_ask(&pool, id).await.unwrap().unwrap().resolved_at;

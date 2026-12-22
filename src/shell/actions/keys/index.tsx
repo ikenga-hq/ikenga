@@ -9,6 +9,7 @@ import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, FileText, RotateCcw, Search, Shield, X } from 'lucide-react';
 import { useSearch } from '@tanstack/react-router';
 import { Button } from '@/components/ui/button';
+import { commandHidden, useConversationsEnabled } from '@/shell/conversations/store';
 import { confirm as confirmDialog } from '@/lib/transport/dialog-shim';
 import {
 	ActionsFileNotWritableError,
@@ -137,7 +138,12 @@ export function KeysSurface({ scope, model, onScopeChange }: ActionsSurfaceProps
 	const mac = previewPlatform === 'mac';
 	const osStatuses = useOsShortcutStatuses();
 
-	const rows = useMemo(() => buildKeyRows(model, previewPlatform, scope), [model, previewPlatform, scope]);
+	const conversations = useConversationsEnabled();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `commandHidden` reads `conversations`.
+	const rows = useMemo(
+		() => buildKeyRows(model, previewPlatform, scope).filter((r) => !commandHidden(r.command)),
+		[model, previewPlatform, scope, conversations]
+	);
 	const conflicts = model.keymap.conflicts[previewPlatform];
 
 	// DEC-57: the rows the palette-delay warning marks — a single-stroke

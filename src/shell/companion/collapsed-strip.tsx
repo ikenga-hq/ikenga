@@ -17,6 +17,7 @@ import type { SeatStatus, SeatView } from '@/lib/tauri-cmd';
 import { atName, seatMonogram, seatSessionRef, stateDotColor } from './seat-model';
 import type { UnseatedSession } from './seat-roster';
 import { sessionName, sessionNumber } from './seat-sessions';
+import { type SessionState, stateName } from './session-state';
 
 export const COLLAPSED_WIDTH = 36;
 
@@ -38,8 +39,24 @@ export interface CollapsedStripProps {
 	selectedKey?: string | null;
 	onPickSeat?: (seat: SeatView, toPermission: boolean) => void;
 	onPickSession?: (id: string, toPermission: boolean) => void;
+	/** How a row's session reads, by its key: the sidebar's own words. */
+	stateOf?: (key: string) => SessionState;
 	dropProps?: DropTargetProps;
 	dropHover?: boolean;
+}
+
+/** The corner dot for a state; a seat's own status stands in without one. */
+function dotFor(state: SessionState | undefined, status: SeatStatus): SeatStatus {
+	switch (state?.doing.kind) {
+		case undefined:
+			return status;
+		case 'working':
+			return status === 'run' ? 'run' : 'live';
+		case 'over':
+			return 'vacant';
+		default:
+			return 'idle';
+	}
 }
 
 /** `Chi · 1 pending` / `Chi · live` / `Chi`. */
@@ -106,6 +123,7 @@ export function CollapsedStrip({
 	selectedKey = null,
 	onPickSeat,
 	onPickSession,
+	stateOf,
 	dropProps,
 	dropHover,
 }: CollapsedStripProps) {
@@ -142,8 +160,8 @@ export function CollapsedStrip({
 					{seats.map((seat) => {
 						const pending = seatPending(seat);
 						const on = selectedKey === `seat:${seat.id}`;
-						const state =
-							seat.status === 'live' ? 'live' : seat.status === 'run' ? 'run' : seat.status === 'idle' ? 'idle' : 'vacant';
+						const read = stateOf?.(`seat:${seat.id}`);
+						const state = read ? stateName(read) : seat.status;
 						const name = `${atName(seat.name)} · ${state}${pending ? ` · ${pending} permission${pending === 1 ? '' : 's'} pending` : ''}${seat.inbox_count && seat.status !== 'vacant' ? ` · inbox ${seat.inbox_count}` : ''}`;
 						return (
 							<button
@@ -161,7 +179,7 @@ export function CollapsedStrip({
 								}}
 							>
 								{seatMonogram(seat.name)}
-								<CornerDot status={seat.status} />
+								<CornerDot status={dotFor(read, seat.status)} />
 								{pending > 0 && <Badge n={pending} />}
 							</button>
 						);
@@ -189,7 +207,7 @@ export function CollapsedStrip({
 								}}
 							>
 								{`s${sessionNumber(u.id)}`}
-								<CornerDot status={liveNow ? 'live' : 'idle'} />
+								<CornerDot status={dotFor(stateOf?.(`session:${u.id}`), liveNow ? 'live' : 'idle')} />
 								{pending > 0 && <Badge n={pending} />}
 							</button>
 						);

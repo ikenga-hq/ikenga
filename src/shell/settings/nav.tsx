@@ -173,6 +173,12 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 				label: 'Engine for new sessions',
 				keywords: 'default engine coding agent claude codex gemini',
 			},
+			{
+				field: 'workspace.conversations',
+				label: 'Talk to Claude in a conversation',
+				help: 'Instead of a terminal, here and on your phone',
+				keywords: 'conversations chat messages phone',
+			},
 			row('Engines on this computer', 'engine-list', {
 				help: 'Version, sign-in and where each one is',
 				keywords: 'installed version path binary sign in auth',

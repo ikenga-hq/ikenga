@@ -37,6 +37,7 @@ import { OPEN_NOTIFICATIONS_EVENT } from '@/lib/pwa/deeplink';
 import { orderNeedsYou } from '@/lib/queries/needs-you';
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { Project } from '@/lib/tauri-cmd';
+import { resetConversationsForTests } from '@/shell/conversations/store';
 import { setHostDecideBlock } from './actions';
 import { NeedsYouButton } from './needs-you';
 
@@ -210,6 +211,29 @@ describe('a request', () => {
 		await user.click(r.getByRole('button', { name: 'Answer in terminal' }));
 		expect(mocks.addTab).toHaveBeenCalled();
 		await waitFor(() => expect(screen.queryByTestId('needs-you-panel')).toBeNull());
+	});
+
+	it('from a conversation says how many hours it waits, and opens the conversation', async () => {
+		resetConversationsForTests({ enabled: true });
+		served[0] = {
+			...GATED,
+			action: {
+				...GATED.action,
+				via: 'session',
+				sessionId: 's-1',
+				expiresAtMs: NOW + 12 * 60 * MIN,
+			} as never,
+		};
+		const user = await open();
+		const r = within(rowEl(11));
+		expect(r.getByText(LONG)).toBeTruthy();
+		expect(r.getByText(/^About 12 hours left to answer\./)).toBeTruthy();
+		await user.click(r.getByRole('button', { name: 'Open conversation' }));
+		expect(mocks.addTab).toHaveBeenCalledWith(expect.anything(), {
+			kind: 'conversation',
+			sessionId: 's-1',
+		});
+		resetConversationsForTests();
 	});
 
 	it("that isn't this viewer's to answer says whose it is, and offers no answer", async () => {

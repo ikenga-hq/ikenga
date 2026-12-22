@@ -1276,6 +1276,9 @@ pub(crate) struct ChiLite {
     pub status: String,
     pub external_id: Option<String>,
     pub cwd: Option<String>,
+    /// A conversation (`session_mode = 'live'`, docs/chat/spec.md §4.3): it
+    /// stays in its seat between turns, and takes messages itself.
+    pub live: bool,
 }
 
 pub(crate) async fn fetch_seat<'c, E>(ex: E, seat_id: &str) -> Result<Option<SeatRow>, SeatError>
@@ -1360,7 +1363,7 @@ where
     E: sqlx::Executor<'c, Database = Sqlite>,
 {
     let row = sqlx::query(
-        "SELECT engine_id, status, external_id, cwd
+        "SELECT engine_id, status, external_id, cwd, session_mode = 'live' AS live
          FROM chi_cache WHERE run_id = ?",
     )
     .bind(run_id.to_string())
@@ -1372,6 +1375,7 @@ where
         status: r.get::<Option<String>, _>("status").unwrap_or_default(),
         external_id: r.get("external_id"),
         cwd: r.get("cwd"),
+        live: r.get("live"),
     }))
 }
 
@@ -1584,6 +1588,17 @@ pub(crate) fn derive_run(
             busy,
         },
     };
+    if chi.live {
+        // Never `busy`: the conversation keeps its own queue, so nothing is
+        // queued here for a `chi_resume` it would refuse.
+        let working = matches!(chi.status.as_str(), "running" | "awaiting_auth");
+        let status = if working {
+            SeatStatus::Run
+        } else {
+            SeatStatus::Idle
+        };
+        return occupied(status, false, resume);
+    }
     match chi.status.as_str() {
         "queued" | "running" => occupied(SeatStatus::Run, true, resume),
         "done" => {
@@ -3519,4 +3534,68 @@ where
             with_queue_dropped(ev, "send_failed")
         }
     })
+}
+
+#[cfg(test)]
+mod conversation_seats {
+    use super::*;
+
+    fn seat() -> SeatRow {
+        SeatRow {
+            id: "s1".into(),
+            project_id: "default".into(),
+            name: "lead".into(),
+            engine_id: CLAUDE_ENGINE.into(),
+            session_kind: Some("run".into()),
+            session_ref: Some("c1".into()),
+            external_id: None,
+            session_cwd: None,
+            hold_client: None,
+            hold_since: None,
+            hold_expires_at: None,
+            displaced_client: None,
+            displaced_by: None,
+            displaced_at: None,
+            created_at: 0,
+            last_active_at: 0,
+        }
+    }
+
+    fn state(status: &str, live: bool) -> Derived {
+        let chi = ChiLite {
+            engine_id: CLAUDE_ENGINE.into(),
+            status: status.into(),
+            live,
+            ..Default::default()
+        };
+        derive(&seat(), Some(&chi), &WorldSnapshot::default())
+    }
+
+    /// Between turns, waiting for an answer, failed or never prompted: the
+    /// conversation is still what sits there, and it queues for itself.
+    #[test]
+    fn a_conversation_keeps_its_seat() {
+        for (status, expected) in [
+            ("running", SeatStatus::Run),
+            ("awaiting_auth", SeatStatus::Run),
+            ("done", SeatStatus::Idle),
+            ("failed", SeatStatus::Idle),
+        ] {
+            let d = state(status, true);
+            assert_eq!(d.status, expected, "{status}");
+            assert_eq!(
+                d.hint,
+                RouteHint::Chi {
+                    run_id: "c1".into(),
+                    busy: false
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_one_off_run_still_leaves_when_it_ends() {
+        assert_eq!(state("failed", false).status, SeatStatus::Vacant);
+        assert_eq!(state("awaiting_auth", false).status, SeatStatus::Vacant);
+    }
 }

@@ -7,6 +7,7 @@
 // `claude · shell` label its own header shows; any other surface shows the
 // tail of its id (a viewer's file name).
 
+import { conversationTabTitle, useConversations } from '@/shell/conversations/store';
 import { useTerminalTitleByPtyId } from '@/terminal/use-terminal-titles';
 
 import { fallbackTabLabel, surfaceSuffix } from '../tab-label';
@@ -14,9 +15,13 @@ import { fallbackTabLabel, surfaceSuffix } from '../tab-label';
 export default function SurfaceTabLabel({ surfaceId }: { surfaceId: string }) {
 	const ptyId = surfaceId.startsWith('terminal:') ? surfaceSuffix(surfaceId) : null;
 	const title = useTerminalTitleByPtyId(ptyId);
+	const { rows } = useConversations();
+	const conversation = surfaceId.startsWith('conversation:')
+		? conversationTabTitle(surfaceSuffix(surfaceId), rows)
+		: undefined;
 	return (
-		<span className="truncate" title={title?.tooltip ?? surfaceId}>
-			{title?.label ?? fallbackTabLabel(surfaceId)}
+		<span className="truncate" title={title?.tooltip ?? conversation ?? surfaceId}>
+			{title?.label ?? conversation ?? fallbackTabLabel(surfaceId)}
 		</span>
 	);
 }

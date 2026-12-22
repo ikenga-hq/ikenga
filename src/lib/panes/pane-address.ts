@@ -11,7 +11,7 @@
 import type { PaneView } from './types';
 
 /** Returns the displayable address for a view, or null if the view has no
- * natural URL/path (terminal). */
+ * natural URL/path (terminal, conversation): those show their tab instead. */
 export function getPaneAddress(view: PaneView): string | null {
 	switch (view.kind) {
 		case 'route':
@@ -32,8 +32,15 @@ export function getPaneAddress(view: PaneView): string | null {
 		}
 		case 'terminal':
 		case 'scratchpad':
+		case 'conversation':
 			return null;
 	}
+}
+
+/** The shape of a conversation's id (a uuid today), checked wherever one
+ *  arrives from outside: a typed address, the page's URL, iyke. */
+export function isSessionId(id: unknown): id is string {
+	return typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id);
 }
 
 /** Whether a view kind shows the URL bar at all. */
@@ -66,6 +73,7 @@ export function formatPaneAddressForDisplay(
  * Rules (first match wins):
  *   - `http://` / `https://`            → artifact (auto-router handles URLs)
  *   - `ikenga://artifact/<id-or-path>`  → artifact (path = the suffix)
+ *   - `ikenga://session/<id>`           → conversation
  *   - `/route...`                        → route view (path-based router)
  *   - absolute fs path (`/home/...` or `C:\...`) → artifact
  *   - relative path containing a dot or slash    → artifact
@@ -90,6 +98,11 @@ export function parsePaneAddress(input: string): PaneView | null {
 		// the on-disk path before the artifact pane mounts. Stripping here
 		// would lose the scheme and we'd try to open a file at "<id>".
 		return { kind: 'artifact', path: raw };
+	}
+
+	if (raw.startsWith('ikenga://session/')) {
+		const sessionId = raw.slice('ikenga://session/'.length);
+		return isSessionId(sessionId) ? { kind: 'conversation', sessionId } : null;
 	}
 
 	// Reject other unknown schemes outright — `foo://bar`, `mailto:...`, etc.

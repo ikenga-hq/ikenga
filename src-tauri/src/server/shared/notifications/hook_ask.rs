@@ -116,6 +116,21 @@ pub fn answered_in_terminal(asked: ToolCall<'_>, event: &str, finished: ToolCall
     ends_terminal_permissions(event) || (finishes_terminal_tool(event) && asked == finished)
 }
 
+/// Longest command, path or address an approval row carries whole.
+const TARGET_MAX: usize = 4_000;
+
+/// The exact command, path or address a tool acts on, for the card someone
+/// approves it from: never shortened, so one too long for the row is left
+/// out and the card says less instead of showing a part as if it were all.
+pub fn target_of_input(tool_input: Option<&Value>) -> Option<String> {
+    let input = tool_input?;
+    ["command", "file_path", "notebook_path", "path", "url"]
+        .iter()
+        .find_map(|key| input.get(*key).and_then(Value::as_str))
+        .filter(|s| !s.trim().is_empty() && s.chars().count() <= TARGET_MAX)
+        .map(str::to_string)
+}
+
 /// Dedupe key of a held hooks-gate request. Resolved (marked read) once the
 /// human decides or the gate times out.
 pub fn hook_gate_key(request_id: &str) -> String {
@@ -146,6 +161,8 @@ pub fn permission_from_hook_gate(
             "requestId": request_id,
             "terminalId": terminal_id,
             "ask": ask_json(tool_name, tool_input, cwd),
+            "tool": tool,
+            "target": target_of_input(tool_input),
         })),
         source: SOURCE_HOOKS.into(),
         dedupe_key: Some(hook_gate_key(request_id)),
@@ -236,5 +253,27 @@ mod tests {
         assert_eq!(ask["clipped"], true);
         assert_eq!(ask["text"].as_str().unwrap().chars().count(), ASK_TEXT_MAX);
         assert_eq!(ask_json(None, None, None)["text"], "");
+    }
+
+    fn action(input: Value) -> Value {
+        permission_from_hook_gate(Some("Bash"), Some(&input), Some("t1"), Some("/w/shop"), "r1")
+            .action
+            .unwrap()
+    }
+
+    #[test]
+    fn a_held_ask_carries_the_whole_command() {
+        let command = format!("echo {}", "x".repeat(500));
+        let a = action(json!({ "command": command, "description": "Prints x" }));
+        assert_eq!(a["tool"], "Bash");
+        assert_eq!(a["target"], command);
+    }
+
+    #[test]
+    fn a_target_is_whole_or_absent() {
+        let a = action(json!({ "command": "x".repeat(TARGET_MAX + 1) }));
+        assert_eq!(a["target"], Value::Null);
+        assert_eq!(action(json!({ "query": "x" }))["target"], Value::Null);
+        assert_eq!(target_of_input(None), None);
     }
 }

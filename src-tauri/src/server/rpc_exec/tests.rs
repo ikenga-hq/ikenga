@@ -262,6 +262,7 @@ fn principal() -> Principal {
     let chi = Arc::new(DaemonChi {
         runtime: Arc::new(chi_exec::ChiRuntime::new()),
         resolver: Arc::new(chi_exec::tests::StubResolver(chi_exec::tests::stub_claude())),
+        sessions: Default::default(),
     });
     let router = router_for_exec_tests(
         config(data, pkgs_fixture()),
@@ -912,6 +913,7 @@ fn principal_child_harness() -> (Principal, crate::executor::PrincipalId, PathBu
     let chi = Arc::new(DaemonChi {
         runtime: Arc::new(chi_exec::ChiRuntime::new()),
         resolver: Arc::new(chi_exec::tests::StubResolver(chi_exec::tests::stub_claude())),
+        sessions: Default::default(),
     });
     let access = crate::access::DaemonAccess::principal_child(Default::default());
     let router = crate::server::router_for_exec_tests_with_access(
@@ -1178,6 +1180,7 @@ async fn arm_level_spoofed_ikenga_prefix_refused() {
     let chi = Arc::new(DaemonChi {
         runtime: Arc::new(chi_exec::ChiRuntime::new()),
         resolver: Arc::new(chi_exec::tests::StubResolver(chi_exec::tests::stub_claude())),
+        sessions: Default::default(),
     });
 
     // A com.ikenga.* pkg whose files live OUTSIDE the configured pkgs dir and

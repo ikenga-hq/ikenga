@@ -10,6 +10,7 @@ Settings has sixteen pages in four groups, You, Agents, Connections and Ikenga, 
 - **Keys** puts conflicts on top and says which action wins and where. Press a key in the search box to find what uses it.
 - **Layout** shows, hides and reorders the sections of the Project sidebar.
 - **Notifications** chooses what is listed under Needs you, in the desktop app too.
+- The **Conversations** switch is on the Engines page.
 - **Storage and backup** has backups, data health and folders in one place.
 - The Project scope switch works again when you start from Personal.
 - An address with a dot after its question mark, such as `/settings/appearance?show=appearance.theme`, opens the page instead of looking for a file.

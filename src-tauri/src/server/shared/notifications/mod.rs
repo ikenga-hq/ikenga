@@ -989,6 +989,22 @@ pub async fn open_rows_with_key_prefix(
         .collect())
 }
 
+/// Remove the rows whose dedupe key starts with `prefix`: what they were
+/// about has been deleted. Publishes `read`, so lists and badges refresh.
+pub async fn delete_with_key_prefix(pool: &sqlx::SqlitePool, prefix: &str) -> Result<u64, String> {
+    let gone = sqlx::query("DELETE FROM shell_notifications WHERE substr(dedupe_key, 1, ?) = ?")
+        .bind(prefix.chars().count() as i64)
+        .bind(prefix)
+        .execute(pool)
+        .await
+        .map_err(|e| format!("notifications delete by prefix: {e}"))?
+        .rows_affected();
+    if gone > 0 {
+        publish(ChangeReason::Read, None);
+    }
+    Ok(gone)
+}
+
 /// Best-effort [`resolve_by_key`] for emit sites holding a `PaDb`.
 pub async fn resolve_key_with_db(db: &crate::db::PaDb, dedupe_key: &str) {
     let result = match db.ensure_pool().await {

@@ -46,6 +46,8 @@ vi.mock('@/lib/access/client', async (orig) => ({
 	accessRoutingGet: () => accessRoutingGet(),
 }));
 
+/** The host's list of what needs you. */
+const notificationsList = vi.fn(async (): Promise<unknown[]> => []);
 const ptyWrite = vi.fn(async () => {});
 const chiRun = vi.fn(async () => ({ run_id: 'run-1', status: 'queued' }));
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
@@ -56,6 +58,7 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	chiList: vi.fn(async () => []),
 	detectAgents: vi.fn(async () => []),
 	ptyTerminalList: vi.fn(async () => []),
+	notificationsList: (...a: unknown[]) => notificationsList(...(a as [])),
 	settingsGet: vi.fn(async () => null),
 	settingsSet: vi.fn(async () => {}),
 }));
@@ -75,6 +78,7 @@ import { setHostDecideBlock } from '@/shell/notifications/actions';
 import { PaneDropZones } from '@/shell/panes/drop-zones';
 import { CostHud } from '@/terminal/cost-hud';
 import { ToolCallFeed } from '@/terminal/tool-call-feed';
+import { ChiSidebar } from '../chi-sidebar';
 import { COMPANION_FOCUS_EVENT, Companion } from './companion';
 import {
 	__resetCompanionTimersForTests,
@@ -112,6 +116,7 @@ beforeEach(() => {
 		activeIdx: 0,
 		width: 372,
 		panelScopeSessionId: null,
+		railSelection: null,
 		draft: '',
 		focusPending: false,
 		pickerPending: false,
@@ -133,6 +138,7 @@ beforeEach(() => {
 		},
 		focusedId: 'L1',
 	});
+	notificationsList.mockReset().mockResolvedValue([]);
 	ptyWrite.mockClear();
 	chiRun.mockClear();
 	iykeFetch.mockClear();
@@ -150,12 +156,20 @@ afterEach(async () => {
 });
 
 describe('C2 — collapsed strip (§5.1)', () => {
-	it('is one button whose accessible name carries the pending count and the key', () => {
-		useCompanionStore
-			.getState()
-			.receivePermission({ id: 'r1', kind: 'permission', toolName: 'Bash' });
-		useCompanionStore.setState({ state: 'collapsed' });
+	it('is one button whose accessible name carries the pending count and the key', async () => {
+		notificationsList.mockResolvedValue([
+			{
+				id: 1,
+				kind: 'permission',
+				title: 'Bash',
+				action: null,
+				count: 1,
+				createdAt: 1,
+				updatedAt: 1,
+			},
+		]);
 		wrap(<Companion />);
+		await screen.findByText('Chi · 1 pending');
 		const strip = screen.getByRole('complementary', { name: 'Chi companion' });
 		const buttons = within(strip).getAllByRole('button');
 		expect(buttons).toHaveLength(1);
@@ -409,17 +423,13 @@ describe('C5 — no session selected', () => {
 		expect(container.querySelector('input, textarea, select')).toBeNull();
 	});
 
-	it('inside the Companion, both scoped panels show their empty action', () => {
+	it('inside the Companion, one action brings the session list into view', () => {
 		useCompanionStore.setState({ state: 'expanded' });
+		useShellStore.setState({ activeMode: 'project', sidebarCollapsed: true });
 		wrap(<Companion />);
-		expect(screen.getAllByRole('button', { name: 'Choose a session' })).toHaveLength(2);
-	});
-
-	it('the empty action opens the target picker', async () => {
-		useCompanionStore.setState({ state: 'expanded' });
-		wrap(<Companion />);
-		fireEvent.click(screen.getAllByRole('button', { name: 'Choose a session' })[0]);
-		expect(await screen.findByRole('menu', { name: 'Dispatch targets' })).toBeTruthy();
+		fireEvent.click(screen.getByRole('button', { name: 'Choose a session' }));
+		expect(useShellStore.getState().activeMode).toBe('chi');
+		expect(useShellStore.getState().sidebarCollapsed).toBe(false);
 	});
 });
 
@@ -545,6 +555,12 @@ describe('C12 — one input, no PermissionInbox (ADR-021 / spec §5.4, §5.6)', 
 		useCompanionStore.setState({ state: 'expanded' });
 		try {
 			const { container } = wrap(<Companion />);
+			act(() =>
+				useCompanionStore.getState().selectRail({ kind: 'session', session_id: 'term-a' }, 'term-a')
+			);
+			// The runs live under Details, closed until asked for.
+			expect(screen.queryByText(/Mission Control/)).toBeNull();
+			fireEvent.click(screen.getByRole('button', { name: 'Details' }));
 			// MissionControl rendered its session grid (not its empty state)…
 			expect(screen.getByText(/Mission Control \(1 sessions active\)/)).toBeTruthy();
 			// …without its own dispatcher: the dispatch bar is the one input.
@@ -580,10 +596,11 @@ describe('C4 — drag between the Companion rail and the pane tree', () => {
 				<div style={{ position: 'relative' }}>
 					<PaneDropZones paneId="L1" />
 				</div>
+				<ChiSidebar />
 				<Companion />
 			</div>
 		);
-		// WP-67: a terminal parked by a pane drop is an Unseated rail row.
+		// A terminal parked by a pane drop is a row of the session list.
 		const tab = document.querySelector('[role="option"][data-session="term-z"]') as HTMLElement;
 		expect(tab).not.toBeNull();
 		const zone = screen.getByTestId('drop-zone-L1');
@@ -673,7 +690,12 @@ describe('C4 — drag between the Companion rail and the pane tree', () => {
 			root: { type: 'leaf', id: 'L1', tabs: [{ kind: 'route', path: '/' }], activeTabIdx: 0 },
 			focusedId: 'L1',
 		});
-		wrap(<Companion />);
+		wrap(
+			<>
+				<ChiSidebar />
+				<Companion />
+			</>
+		);
 		fireEvent.contextMenu(
 			document.querySelector('[role="option"][data-session="term-q"]') as HTMLElement
 		);

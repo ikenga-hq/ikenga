@@ -11,10 +11,13 @@ import { cn } from '@/components/ui/utils';
 import { focusMarkerProps } from '@/lib/keymap/context-keys';
 import { resolveHostedKeypress } from '@/lib/keymap/dispatcher';
 import { findEntry, labelFor } from '@/lib/keymap/registry';
+import { terminalOf, useNeedsYou } from '@/lib/queries/needs-you';
 import { useSeats } from '@/lib/queries/seats';
 import { type CompanionTarget, useShellStore } from '@/lib/shell/shell-store';
+import { useTerminalStore } from '@/terminal/session-store';
 import { useCompanionStore } from './companion-store';
 import { currentDispatchContext, resolveTarget, targetEngineId } from './resolve-target';
+import { applyTarget, openSessionInPane, sameTarget, targetFor } from './seat-actions';
 import { atName, seatSendHint, seatSessionRef } from './seat-model';
 import type { SeatRoster } from './seat-roster';
 import { sessionName } from './seat-sessions';
@@ -73,6 +76,36 @@ export function placeholderFor(target: CompanionTarget, roster: Pick<SeatRoster,
 	return 'Dispatch an instruction…';
 }
 
+/**
+ * The terminal whose prompt is up where this target would type, or `null`.
+ * Text sent there would answer the prompt (its Enter picks the highlighted
+ * choice), so nothing is sent until it is answered. A request the app holds
+ * is answered here with Allow or Deny and leaves the terminal's input alone.
+ */
+export function useAskingTerminal(
+	target: CompanionTarget,
+	roster: Pick<SeatRoster, 'seats'>
+): string | null {
+	const { rows } = useNeedsYou();
+	const seat = target.kind === 'seat' ? roster.seats.find((s) => s.id === target.seat_id) : null;
+	const id =
+		target.kind === 'session'
+			? target.session_id
+			: seat && seat.status !== 'vacant' && seat.session?.kind === 'terminal'
+				? seat.session.terminal_id
+				: null;
+	const promptUp = useTerminalStore((s) =>
+		Boolean(id && s.tabs.find((t) => t.id === id)?.permissionPending)
+	);
+	if (!id) return null;
+	const asks = rows.filter((r) => r.kind === 'permission' && terminalOf(r) === id);
+	const kindOf = (r: (typeof asks)[number]) => (r.action as { kind?: string } | null)?.kind;
+	if (asks.some((r) => kindOf(r) === 'open.terminal')) return id;
+	return promptUp && !asks.some((r) => kindOf(r) === 'permission.decide') ? id : null;
+}
+
+export const ANSWER_FIRST = 'Answer its request first';
+
 /** Home's words: what comes next, or — with nothing going on — the whole question. */
 function homePlaceholder(target: CompanionTarget, roster: Pick<SeatRoster, 'seats'>, big: boolean) {
 	if (big) return 'What should happen next?';
@@ -107,6 +140,10 @@ export function DispatchBar({
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
+	const asking = useAskingTerminal(target, roster);
+	const sel = useCompanionStore((s) => s.railSelection);
+	// Looking at one session while writing to another is allowed, and said.
+	const other = sel && !sameTarget(targetFor(sel), target) ? sel : null;
 	const resolved = resolveTarget(target);
 	const disabledReason = resolved.kind === 'none' ? resolved.disabledReason : undefined;
 
@@ -137,6 +174,10 @@ export function DispatchBar({
 				: mode === 'new'
 					? { kind: 'new', engine_id: engineId }
 					: { kind: 'persistent', engine_id: engineId };
+		if (mode === 'target' && asking) {
+			setError(ANSWER_FIRST);
+			return;
+		}
 		const r = resolveTarget(effective);
 		if (r.kind === 'none') {
 			setError(r.disabledReason ?? 'Nothing to send to');
@@ -206,9 +247,11 @@ export function DispatchBar({
 			disabled={Boolean(disabledReason)}
 			title={disabledReason}
 			placeholder={
-				home
-					? homePlaceholder(target, roster, look === 'home-start')
-					: placeholderFor(target, roster)
+				asking
+					? ANSWER_FIRST
+					: home
+						? homePlaceholder(target, roster, look === 'home-start')
+						: placeholderFor(target, roster)
 			}
 			aria-label="Dispatch an instruction"
 			data-companion-dispatch=""
@@ -227,7 +270,7 @@ export function DispatchBar({
 			<button
 				type="button"
 				onClick={() => void dispatch('target')}
-				disabled={!draft.trim() || Boolean(disabledReason) || busy}
+				disabled={!draft.trim() || Boolean(disabledReason) || busy || asking !== null}
 				title={
 					disabledReason ??
 					(draft.trim() ? `${sendHintFor(target, roster)} (${sendHint})` : undefined)
@@ -271,6 +314,8 @@ export function DispatchBar({
 					<p role="alert" className="pt-1.5 text-xs text-[var(--danger-text)]">
 						Not sent: {error}
 					</p>
+				) : asking ? (
+					<AnswerFirst terminalId={asking} />
 				) : disabledReason ? (
 					<p className="pt-1.5 text-xs text-muted-foreground">{disabledReason}</p>
 				) : (
@@ -285,32 +330,53 @@ export function DispatchBar({
 	}
 
 	return (
-		<div
-			ref={rootRef}
-			className="shrink-0 border-b px-3 pb-3 pt-2"
-			style={{ borderColor: 'var(--border)' }}
-		>
-			<TargetPicker roster={roster} />
+		<div ref={rootRef} className="shrink-0 border-t border-border px-4 pb-3 pt-2">
+			<div className="-ml-1.5 mb-1 flex min-w-0 flex-wrap items-center gap-x-2">
+				<TargetPicker roster={roster} />
+				{other && (
+					<button
+						type="button"
+						onClick={() => applyTarget(targetFor(other))}
+						className={cn(QUIET_LINK, 'ml-1.5')}
+					>
+						Send to{' '}
+						{other.kind === 'seat'
+							? atName(roster.seats.find((s) => s.id === other.seat_id)?.name ?? 'it')
+							: sessionName(other.session_id)}{' '}
+						instead
+					</button>
+				)}
+			</div>
 			<div
-				className="flex h-8 items-center gap-2 rounded-md border pl-3 pr-1 focus-within:border-[var(--primary)]"
-				style={{ background: 'var(--bg-sunken)', borderColor: 'var(--border-strong)' }}
+				className="flex h-10 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--edge)] bg-[var(--bg-sunken)] pl-3 pr-1.5 focus-within:border-[var(--primary)]"
 				aria-busy={busy || undefined}
 			>
 				{input}
 				<button
 					type="button"
 					onClick={() => void dispatch('target')}
-					disabled={!draft.trim() || Boolean(disabledReason) || busy}
+					disabled={!draft.trim() || Boolean(disabledReason) || busy || asking !== null}
 					title={
-						disabledReason ?? (draft.trim() ? `Send (${sendHint})` : 'Type an instruction to send')
+						disabledReason ??
+						(asking
+							? ANSWER_FIRST
+							: draft.trim()
+								? `Send (${sendHint})`
+								: 'Type an instruction to send')
 					}
 					aria-label="Send"
-					className="grid size-6 shrink-0 place-items-center rounded-sm bg-[var(--primary)] text-[var(--primary-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:bg-[var(--bg-raised)] disabled:text-[var(--fg-faint)]"
+					className="grid size-7 shrink-0 place-items-center rounded-[var(--radius-sm)] bg-[var(--primary)] text-[var(--primary-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:bg-transparent disabled:text-[var(--fg-muted)]"
 				>
 					<SendHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
 				</button>
 			</div>
-			<div className="mt-1 flex flex-wrap gap-x-3 text-[11px]" style={{ color: 'var(--fg-muted)' }}>
+			{asking && !error && <AnswerFirst terminalId={asking} />}
+			{error && (
+				<p role="alert" className="pt-1.5 text-xs text-[var(--danger-text)]">
+					{error}
+				</p>
+			)}
+			<div className="mt-1.5 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
 				<span data-send-hint="">
 					<kbd className="font-mono">{sendHint}</kbd> {sendHintFor(target, roster)}
 				</span>
@@ -329,11 +395,21 @@ export function DispatchBar({
 					</span>
 				)}
 			</div>
-			{error && (
-				<p role="alert" className="mt-1 text-[11px]" style={{ color: 'var(--color-text-danger)' }}>
-					{error}
-				</p>
-			)}
 		</div>
+	);
+}
+
+const QUIET_LINK =
+	'rounded-[var(--radius-xs)] text-xs text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring';
+
+/** Why nothing is sent, and the way to it. The draft stays. */
+function AnswerFirst({ terminalId }: { terminalId: string }) {
+	return (
+		<p className="pt-1.5 text-xs text-muted-foreground">
+			It is asking for permission in its terminal.{' '}
+			<button type="button" onClick={() => openSessionInPane(terminalId)} className={QUIET_LINK}>
+				Answer in terminal
+			</button>
+		</p>
 	);
 }

@@ -57,6 +57,7 @@ use super::shared::notifications::routing::{
     self, AskKey, AskResolvers, AuditTo, DecidedBy, Decision, RelayResolvers,
 };
 use super::shared::notifications::{NewNotification, Notification};
+use super::shared::session_host::asks::SessionResolvers;
 use super::term_hooks::TermHooks;
 use super::AppState;
 use crate::access::audit::child::{self, Note, NoteKind};
@@ -652,9 +653,14 @@ async fn decide_row(
             .map_err(AccessError::internal)?,
     };
     let hook = HookResolvers(&state.term_hooks);
+    let sessions = SessionResolvers {
+        host: state.chi.sessions.get(),
+        device: ctx.meta.device_name.clone(),
+    };
+    let own = Either(&hook, Some(&sessions));
     let relay_resolvers = relay.map(|rt| RelayResolvers(rt.relay.clone()));
     let resolvers = Either(
-        &hook,
+        &own,
         relay_resolvers.as_ref().map(|r| r as &dyn AskResolvers),
     );
     let asks = state.term_hooks.asks();

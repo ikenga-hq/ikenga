@@ -23,10 +23,9 @@ import { decideHookRequest } from '@/shell/notifications/actions';
 
 export type CompanionState = 'collapsed' | 'expanded' | 'hidden';
 
-/** WP-67 — which seat-rail row is selected. Selecting a row sets this, the
- *  dispatch target and the panel scope together (G-SEATS §9.1); a
- *  *New session on…* / *Persistent run* target moves the chip without
- *  moving the selection (D-09). Not persisted, like the target. */
+/** Which session the Companion shows. Looking at a session never changes
+ *  where instructions go: the dispatch target is its own choice, made in the
+ *  target picker or with *Make dispatch target*. Not persisted. */
 export type RailSelection =
 	| { kind: 'seat'; seat_id: string }
 	| { kind: 'session'; session_id: string };
@@ -108,15 +107,15 @@ interface CompanionStoreState {
 	addTab: (view: PaneView) => void;
 	closeTab: (idx: number) => void;
 	switchTab: (idx: number) => void;
-	/** Select a session tab: sets the panel scope AND `companion.activeTarget`. */
+	/** Select a session tab: the panels show it. */
 	selectSession: (idx: number) => void;
 	togglePinned: (idx: number) => void;
 	/** Pull a view in (e.g., from a pane drop). Expands and selects it. */
 	appendView: (view: PaneView) => void;
 
 	setPanelScope: (sessionId: string | null) => void;
-	/** Select a seat-rail row: the rail selection, `companion.activeTarget`
-	 *  AND the panel scope (`scope` = the seat's session ref, §9.1). */
+	/** Show a session: the selection and what the panels read (`scope` = the
+	 *  seat's session ref). */
 	selectRail: (sel: RailSelection, scope: string | null) => void;
 	setDraft: (text: string) => void;
 	/** Expand and move focus to the dispatch input (⌘2, ⌘J-expand, ⌘⇧A). */
@@ -276,10 +275,7 @@ export const useCompanionStore = create<CompanionStoreState>()(
 					if (!view) return;
 					const scope = scopeFor(view);
 					set({ activeIdx: idx, panelScopeSessionId: scope });
-					if (scope) {
-						set({ railSelection: { kind: 'session', session_id: scope } });
-						useShellStore.getState().setCompanionTarget({ kind: 'session', session_id: scope });
-					}
+					if (scope) set({ railSelection: { kind: 'session', session_id: scope } });
 				},
 				togglePinned: (idx) =>
 					set((s) => ({
@@ -298,16 +294,7 @@ export const useCompanionStore = create<CompanionStoreState>()(
 				},
 
 				setPanelScope: (panelScopeSessionId) => set({ panelScopeSessionId }),
-				selectRail: (sel, scope) => {
-					set({ railSelection: sel, panelScopeSessionId: scope });
-					useShellStore
-						.getState()
-						.setCompanionTarget(
-							sel.kind === 'seat'
-								? { kind: 'seat', seat_id: sel.seat_id }
-								: { kind: 'session', session_id: sel.session_id }
-						);
-				},
+				selectRail: (sel, scope) => set({ railSelection: sel, panelScopeSessionId: scope }),
 				setDraft: (draft) => set({ draft }),
 				focusDispatch: () => set({ state: 'expanded', focusPending: true }),
 				openTargetPicker: () => set({ state: 'expanded', pickerPending: true }),
@@ -328,6 +315,14 @@ export const useCompanionStore = create<CompanionStoreState>()(
 						permissions: [card, ...s.permissions].slice(0, PERMISSION_KEEP),
 						// §5.2: auto-expand once per quiet period. Never touches focus.
 						state: s.state !== 'expanded' && !quiet ? 'expanded' : s.state,
+						// Coming forward for this request, or with nothing on show yet:
+						// show whose it is. Never switch away from a session on show.
+						...(((s.state !== 'expanded' && !quiet) || !s.railSelection) && card.sessionId
+							? {
+									railSelection: { kind: 'session' as const, session_id: card.sessionId },
+									panelScopeSessionId: card.sessionId,
+								}
+							: {}),
 					});
 				},
 				resolvePermission: (id, decision) => {
@@ -442,10 +437,12 @@ if (typeof useShellStore.subscribe === 'function') {
 	useShellStore.subscribe((state, prev) => {
 		if (!prev || state.activeProject.id === prev.activeProject.id) return;
 		const target = state.companion.activeTarget;
-		const next = targetAfterProjectSwitch(target, cachedSeats(state.activeProject.id));
-		if (next !== target) {
-			state.setCompanionTarget(next);
-			// WP-67: the rail selection and the panel scope were that seat's too.
+		const seats = cachedSeats(state.activeProject.id);
+		const next = targetAfterProjectSwitch(target, seats);
+		if (next !== target) state.setCompanionTarget(next);
+		// A seat of the project left behind can't stay on show either.
+		const sel = useCompanionStore.getState().railSelection;
+		if (sel?.kind === 'seat' && !seats?.some((seat) => seat.id === sel.seat_id)) {
 			useCompanionStore.setState({ railSelection: null, panelScopeSessionId: null });
 		}
 	});

@@ -87,6 +87,10 @@ pub struct ShareCtx {
 pub struct RequestMeta {
     pub remote_addr: Option<String>,
     pub user_agent: Option<String>,
+    /// What people call the device this came from. On a T1 child, the
+    /// broker's word for it ([`super::DEVICE_NAME_HEADER`]). Attribution
+    /// only.
+    pub device_name: Option<String>,
     /// The `Host` the request arrived on (§3.3 rule 3: the pairing QR's
     /// base when no `--public-url` is set and the host isn't loopback).
     pub host: Option<String>,

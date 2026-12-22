@@ -39,6 +39,8 @@ import { asKnownNotificationAction } from '@/lib/notifications/action-kind';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { type NotificationRow, notificationsList } from '@/lib/tauri-cmd';
 import { isRemoteWebSession } from '@/lib/transport';
+import { openConversation, openRunConversation } from '@/shell/conversations/open';
+import { conversationsEnabled } from '@/shell/conversations/store';
 import { notificationFix } from '@/lib/wsl-health/copy';
 import { cachedWslHealth } from '@/lib/wsl-health/query';
 import { useWslHealthUi } from '@/lib/wsl-health/store';
@@ -85,6 +87,23 @@ function openTerminalButton(terminalId: string | null): NotificationActionButton
 function openTerminalPane(sessionId: string): void {
 	const { focusedId, addTab } = usePaneStore.getState();
 	addTab(focusedId, { kind: 'terminal', sessionId });
+}
+
+/** Nothing while conversations are off: the row then only says what it said
+ *  before they existed. */
+function openConversationButton(
+	sessionId: string,
+	label = 'Open conversation'
+): NotificationActionButton[] {
+	if (!conversationsEnabled()) return [];
+	return [
+		{
+			id: 'open',
+			label,
+			variant: label === 'Answer' ? 'primary' : 'ghost',
+			run: () => openConversation(sessionId),
+		},
+	];
 }
 
 /** What a decision that reached no live ask reads as (review WP78a-R5). */
@@ -287,9 +306,11 @@ export function askDeadline(row: NotificationRow): number | null {
 }
 
 /** What happens to a request nobody answers in time. One from a terminal goes
- *  back to that terminal's own question; an engine thread takes it as Deny. */
+ *  back to that terminal's own question; a conversation or an engine thread
+ *  takes it as Deny. */
 export function askAfterDeadline(row: NotificationRow): 'terminal' | 'deny' {
-	return asKnownNotificationAction(row.action)?.kind === 'permission.decide' ? 'terminal' : 'deny';
+	const action = asKnownNotificationAction(row.action);
+	return action?.kind === 'permission.decide' && action.via !== 'session' ? 'terminal' : 'deny';
 }
 
 /** Why a daemon-served row isn't this viewer's to answer (`can_decide`,
@@ -312,11 +333,15 @@ function viewerBlock(row: NotificationRow, hostReason: string | null): string | 
  * gate times out, or the ask is otherwise over). A row from an older backend
  * without the field falls back to its read state — the gate marks its row
  * read when the ask ends. Either way an ask older than the hold window has
- * expired.
+ * expired. A conversation's ask (`via: 'session'`) names its own deadline.
  */
 export function isPermissionAskLive(row: NotificationRow, now: number = Date.now()): boolean {
 	if (row.resolvedAt != null) return false;
 	if (row.resolvedAt === undefined && row.readAt != null) return false;
+	const action = asKnownNotificationAction(row.action);
+	if (action?.kind === 'permission.decide' && action.via === 'session') {
+		return now < action.expiresAtMs;
+	}
 	return now - row.createdAt < HOOK_GATE_ANSWERABLE_MS;
 }
 
@@ -365,10 +390,14 @@ export function notificationActionButtons(
 		case 'permission.decide': {
 			// Resolved or expired: the decision is over, never offer a dead
 			// Allow / Deny. Fall back to opening the terminal that asked.
-			const open = openTerminalButton(action.terminalId ?? null);
+			const open =
+				action.via === 'session'
+					? openConversationButton(action.sessionId)
+					: openTerminalButton(action.terminalId);
 			// Routed to another device (§5.1): no dead Allow / Deny here either.
 			if (!isPermissionAskLive(row, now) || block) return open;
-			const { requestId } = action;
+			// Only the hooks gate has a second way to be answered.
+			const requestId = action.via === 'hooks' ? action.requestId : undefined;
 			return [
 				{
 					id: 'allow',
@@ -385,6 +414,12 @@ export function notificationActionButtons(
 				...open,
 			];
 		}
+		case 'open.session':
+			// A question in a conversation is answered there.
+			return openConversationButton(
+				action.sessionId,
+				row.resolvedAt == null && now < action.expiresAtMs ? 'Answer' : undefined
+			);
 		case 'open.terminal': {
 			const [open] = openTerminalButton(action.terminalId ?? action.sessionId);
 			if (!open) return [];
@@ -433,8 +468,21 @@ export function notificationActionButtons(
 		}
 		case 'open.chi_run': {
 			const label = action.status === 'failed' ? 'Open log' : 'Open artifact';
+			const { runId } = action;
 			return [
-				{ id: 'open', label, variant: 'ghost', run: () => navigate('/automations?view=runs') },
+				{
+					id: 'open',
+					label,
+					variant: 'ghost',
+					run: () => {
+						const toRuns = () => navigate('/automations?view=runs');
+						if (!conversationsEnabled()) return toRuns();
+						// A run that is a conversation opens as one.
+						void openRunConversation(runId).then((opened) => {
+							if (!opened) toRuns();
+						});
+					},
+				},
 			];
 		}
 		case 'open.release_notes':

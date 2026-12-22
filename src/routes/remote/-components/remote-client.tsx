@@ -15,7 +15,7 @@
 // reason (`disabledReason`, §1.5); the daemon or broker decides regardless.
 
 import { ChevronRight, Plus, Send } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 
 import { StatusChip } from '@/components/ui/status-chip';
 import {
@@ -38,6 +38,7 @@ import {
 	ptyTerminalList,
 	ptyWrite,
 } from '@/lib/tauri-cmd';
+import { useConversationsEnabled } from '@/shell/conversations/store';
 import { D05_FOCUS } from '@/shell/people/focus';
 import { InstallHint } from '@/shell/pwa/install-hint';
 import { PushNudge } from '@/shell/pwa/push-nudge';
@@ -61,7 +62,14 @@ import { useRemoteView } from './use-remote-view';
 
 const POLL_MS = 3000;
 
-function useRemoteData() {
+export const TOOL_FEED_NOTE =
+	'Tool calls stay on the computer for now; they reach paired devices with the ask relay.';
+
+// Loads with the first phone that has conversations on; it reuses the pieces
+// below, so it can't be a static import.
+const PhoneClient = lazy(() => import('./phone-client'));
+
+export function useRemoteData() {
 	const [status, setStatus] = useState<AccessStatus | null>(null);
 	const [sessions, setSessions] = useState<SessionRow[]>([]);
 	const [asks, setAsks] = useState<AnnotatedRow[]>([]);
@@ -101,7 +109,18 @@ function useRemoteData() {
 	return { status, sessions, asks, error, connected, refresh };
 }
 
+/** Three tabs while conversations are on; the single screen otherwise. */
 export function RemoteClient() {
+	const conversations = useConversationsEnabled();
+	if (!conversations) return <ClassicRemoteClient />;
+	return (
+		<Suspense fallback={null}>
+			<PhoneClient />
+		</Suspense>
+	);
+}
+
+function ClassicRemoteClient() {
 	const { status, sessions, asks, error, connected, refresh } = useRemoteData();
 	const online = useOnline();
 	const host = typeof window === 'undefined' ? '' : window.location.host;
@@ -118,7 +137,7 @@ export function RemoteClient() {
 		return () => window.removeEventListener(OPEN_NOTIFICATIONS_EVENT, goHome);
 	}, [goHome]);
 
-	if (status && view.kind !== 'home') {
+	if (status && (view.kind === 'new-run' || view.kind === 'conversation')) {
 		const back = () => window.history.back();
 		return (
 			<div
@@ -203,7 +222,7 @@ export function RemoteClient() {
 				<section data-section="tool-feed" aria-label="Tool feed">
 					<SectionHead title="Tool feed" />
 					<p className="m-0 px-3 py-2 text-[length:var(--text-micro)] leading-relaxed text-[var(--fg-muted)]">
-						Tool calls stay on the computer for now; they reach paired devices with the ask relay.
+						{TOOL_FEED_NOTE}
 					</p>
 				</section>
 
@@ -226,7 +245,7 @@ export function RemoteClient() {
 }
 
 /** Whether a terminal is still running the session on screen. */
-function isSessionLive(sessions: SessionRow[], source: ConversationSource): boolean {
+export function isSessionLive(sessions: SessionRow[], source: ConversationSource): boolean {
 	return sessions.some(
 		(s) =>
 			s.tone === 'live' &&
@@ -241,8 +260,11 @@ function isSessionLive(sessions: SessionRow[], source: ConversationSource): bool
 export function SessionItem({
 	row,
 	onOpen,
+	touch,
 }: {
 	row: SessionRow;
+	/** The three-tab phone's sizes. */
+	touch?: boolean;
 	onOpen: (source: ConversationSource) => void;
 }) {
 	const [explain, setExplain] = useState(false);
@@ -254,7 +276,7 @@ export function SessionItem({
 				type="button"
 				aria-expanded={readable ? undefined : explain}
 				onClick={() => (readable ? onOpen(conversation.source) : setExplain((v) => !v))}
-				className="flex min-h-10 w-full items-center gap-2 px-3 py-2 text-left font-mono text-[length:var(--text-micro)] -outline-offset-2"
+				className={`flex w-full items-center gap-2 px-3 py-2 text-left font-mono -outline-offset-2 ${touch ? 'min-h-12 text-[13px]' : 'min-h-10 text-[length:var(--text-micro)]'}`}
 			>
 				<span
 					aria-hidden
@@ -275,7 +297,7 @@ export function SessionItem({
 	);
 }
 
-function NewRunButton({ status, onClick }: { status: AccessStatus; onClick: () => void }) {
+export function NewRunButton({ status, onClick }: { status: AccessStatus; onClick: () => void }) {
 	const blocked = disabledReason('chi_run', status);
 	return (
 		<div className="flex items-center gap-2 border-t border-[var(--border-soft)] px-3 py-2">
@@ -298,9 +320,11 @@ function NewRunButton({ status, onClick }: { status: AccessStatus; onClick: () =
 export function DispatchBar({
 	status,
 	sessions,
+	placeholder = 'Dispatch an instruction…',
 }: {
 	status: AccessStatus;
 	sessions: SessionRow[];
+	placeholder?: string;
 }) {
 	const targets = useMemo(() => dispatchTargets(sessions), [sessions]);
 	// No implicit default: the user picks a target for every send.
@@ -384,7 +408,7 @@ export function DispatchBar({
 					aria-label="Dispatch an instruction"
 					value={text}
 					onChange={(e) => setText(e.target.value)}
-					placeholder={blocked ?? 'Dispatch an instruction…'}
+					placeholder={blocked ?? placeholder}
 					disabled={Boolean(blocked) || empty}
 					className="min-w-0 flex-1 bg-transparent py-2 text-[length:var(--text-body-sm)] text-[var(--fg)] outline-none"
 				/>
@@ -404,7 +428,7 @@ export function DispatchBar({
 	);
 }
 
-function ForgetDevice({ status }: { status: AccessStatus }) {
+export function ForgetDevice({ status }: { status: AccessStatus }) {
 	const [confirming, setConfirming] = useState(false);
 	const id = status.credential.deviceId;
 	if (status.credential.via !== 'device' || !id) return null;

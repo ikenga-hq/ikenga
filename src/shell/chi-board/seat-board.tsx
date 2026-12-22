@@ -43,6 +43,7 @@ import {
 	Hourglass,
 	Inbox,
 	Lock,
+	MessageSquare,
 	Minus,
 	MoreHorizontal,
 	PanelRight,
@@ -60,13 +61,16 @@ import { useCompanionStore } from '@/shell/companion/companion-store';
 import { engineRunsInTerminal } from '@/shell/companion/resolve-target';
 import {
 	copyText,
+	focusRequest,
 	makeTarget,
 	type Mount,
+	mountOfConversation,
 	mountOfTerminal,
 	openSeatForm,
 	openSeatScratchpad,
 	openSessionInPane,
 	resumeSeat,
+	seatConversation,
 	selectSeat,
 	useSeatUi,
 } from '@/shell/companion/seat-actions';
@@ -79,6 +83,7 @@ import {
 	seatSessionRef,
 	UNREPORTED,
 } from '@/shell/companion/seat-model';
+import { type SessionState, stateName, useSessionStates } from '@/shell/companion/session-state';
 import { useRunAttachedTerminal } from '@/terminal/attach-run';
 import { formatSeatTime } from '@/shell/companion/seat-notice';
 import { seatMenuItems, sessionMenuItems } from '@/shell/companion/seat-rail';
@@ -86,6 +91,8 @@ import { SeatRemoveDialog } from '@/shell/companion/seat-remove-dialog';
 import { type UnseatedSession, useSeatRoster } from '@/shell/companion/seat-roster';
 import { sessionName, useSessionFigures, useSessionFiguresStore } from '@/shell/companion/seat-sessions';
 import { SeatVacantPanel } from '@/shell/companion/seat-vacant-panel';
+import { openConversation } from '@/shell/conversations/open';
+import { conversationTitle, useConversations } from '@/shell/conversations/store';
 import { usePaneScope } from '@/shell/panes/pane-scope';
 import { useTerminalStore } from '@/terminal/session-store';
 import {
@@ -104,7 +111,6 @@ import {
 	relativeTime,
 	rowKey,
 	selectionOf,
-	stateWord,
 	validSelection,
 } from './board-model';
 import { consumeBoardFocus, focusBesideBoard, selectBoardRow, useBoardUi } from './board-store';
@@ -126,16 +132,23 @@ function useBoardMounts(seats: readonly SeatView[], unseated: readonly UnseatedS
 	const root = usePaneStore((s) => s.root);
 	const detached = useDetachedSurfaces((s) => s.surfaceToWindow);
 	const tabs = useTerminalStore((s) => s.tabs);
+	const { rows: conversations } = useConversations();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `seatConversation` reads `conversations`.
 	return useMemo(() => {
 		const ptyOf = (id: string) => tabs.find((t) => t.id === id)?.ptyId ?? null;
 		const out = new Map<string, Mount>();
 		for (const seat of seats) {
 			const tid = seat.session?.kind === 'terminal' && seat.status !== 'vacant' ? seat.session.terminal_id : null;
+			const conversation = seatConversation(seat);
+			if (conversation) {
+				out.set(`seat:${seat.id}`, mountOfConversation(conversation.id, root, detached));
+				continue;
+			}
 			out.set(`seat:${seat.id}`, tid ? mountOfTerminal(tid, root, detached, ptyOf(tid)) : { where: 'none' });
 		}
 		for (const u of unseated) out.set(`session:${u.id}`, mountOfTerminal(u.id, root, detached, ptyOf(u.id)));
 		return out;
-	}, [seats, unseated, root, detached, tabs]);
+	}, [seats, unseated, root, detached, tabs, conversations]);
 }
 
 /** Rows whose mount just became a second window: their Window 2 chip
@@ -250,9 +263,18 @@ function PendingCell({
 	);
 }
 
+const STATE_LOOK = { needs: 'needs', working: 'live', quiet: 'idle' } as const;
+
+/** The state in the sidebar's own words, so the two never disagree. */
+function StateCell({ state }: { state: SessionState }) {
+	const look = state.doing.kind === 'over' && state.group === 'quiet' ? 'vacant' : STATE_LOOK[state.group];
+	return <span className={`state s-${look}`}>{stateName(state)}</span>;
+}
+
 // ─── Rows ───────────────────────────────────────────────────────────────────
 
 interface RowCommon {
+	state: SessionState;
 	selected: boolean;
 	focusable: boolean;
 	mount: Mount;
@@ -268,14 +290,19 @@ function SeatBoardRow({ seat, ...p }: RowCommon & { seat: SeatView }) {
 	const ref = seatSessionRef(seat);
 	const figures = useSessionFigures(ref);
 	const vacant = seat.status === 'vacant';
-	const isRun = seat.session?.kind === 'run';
+	const conversation = seatConversation(seat);
+	const isRun = seat.session?.kind === 'run' && !conversation;
 	const mount = mountText(p.mount, { isRun, vacant });
 	const flag = engineResumeFlag(seat.engine_resume);
 	const pad = padLatest(seat);
 	const name = ref ? sessionName(ref) : null;
 	let sess: React.ReactNode;
 	if (!vacant) {
-		sess = isRun ? (
+		sess = conversation ? (
+			<span className="t" title={conversationTitle(conversation)}>
+				{conversationTitle(conversation)}
+			</span>
+		) : isRun ? (
 			<>
 				<span className="dim">run</span> {name}
 			</>
@@ -327,7 +354,7 @@ function SeatBoardRow({ seat, ...p }: RowCommon & { seat: SeatView }) {
 				{sess}
 			</span>
 			<span className="c-state" role="gridcell">
-				<span className={`state s-${seat.status}`}>{stateWord(seat)}</span>
+				<StateCell state={p.state} />
 			</span>
 			<span className="c-ctx" role="gridcell">
 				{vacant ? (
@@ -346,7 +373,7 @@ function SeatBoardRow({ seat, ...p }: RowCommon & { seat: SeatView }) {
 				)}
 			</span>
 			<span className="c-pend" role="gridcell">
-				<PendingCell pending={vacant ? 0 : p.pending} seat={seat} />
+				<PendingCell pending={p.pending} seat={seat} />
 			</span>
 			<span className="c-pad" role="gridcell" title={`${seat.address} · ${pad.count}`}>
 				<FileEdit aria-hidden="true" />
@@ -400,7 +427,6 @@ function seatSessionTitle(u: UnseatedSession): string {
 
 function SessionBoardRow({ session, ...p }: RowCommon & { session: UnseatedSession }) {
 	const figures = useSessionFigures(session.id);
-	const live = session.status === 'running' || session.status === 'spawning';
 	const mount = mountText(p.mount, { isRun: false, vacant: false });
 	const name = sessionName(session.id);
 	return (
@@ -436,7 +462,7 @@ function SessionBoardRow({ session, ...p }: RowCommon & { session: UnseatedSessi
 				{name}
 			</span>
 			<span className="c-state" role="gridcell">
-				<span className={`state s-${live ? 'live' : 'idle'}`}>{live ? 'live' : 'idle'}</span>
+				<StateCell state={p.state} />
 			</span>
 			<span className="c-ctx" role="gridcell">
 				<Num value={figures.ctx} title={figures.ctx ? 'context, tokens' : undefined} />
@@ -534,17 +560,12 @@ function CopyAddress({ seat }: { seat: SeatView }) {
 function reviewPermission(seat: SeatView): void {
 	useCompanionStore.getState().setState('expanded');
 	selectSeat(seat);
-	const ref = seatSessionRef(seat);
-	setTimeout(() => {
-		const sel = ref
-			? `[data-permission-card][data-permission-session="${cssEscape(ref)}"]`
-			: '[data-permission-card][data-status="pending"]';
-		document.querySelector<HTMLElement>(sel)?.focus();
-	}, 0);
+	focusRequest(seatSessionRef(seat));
 }
 
 function SeatDetail({
 	seat,
+	state,
 	mount,
 	isTarget,
 	pending,
@@ -553,6 +574,7 @@ function SeatDetail({
 	onMenu,
 }: {
 	seat: SeatView;
+	state: SessionState;
 	mount: Mount;
 	isTarget: boolean;
 	pending: number;
@@ -564,7 +586,8 @@ function SeatDetail({
 	const figures = useSessionFigures(ref);
 	const exactCtx = useSessionFiguresStore((s) => (ref ? s.snaps[ref]?.context_window?.total_input_tokens : undefined));
 	const vacant = seat.status === 'vacant';
-	const isRun = seat.session?.kind === 'run';
+	const conversation = seatConversation(seat);
+	const isRun = seat.session?.kind === 'run' && !conversation;
 	const terminalId = seat.session?.kind === 'terminal' ? seat.session.terminal_id : null;
 	const live = useTerminalStore((s) =>
 		terminalId ? s.tabs.some((t) => t.id === terminalId && t.status === 'running') : false
@@ -574,7 +597,7 @@ function SeatDetail({
 	const flag = engineResumeFlag(seat.engine_resume);
 	const mt = mountText(mount, { isRun, vacant });
 	const openLabel = mount.where === 'window' ? 'Open in pane — back to main window' : mount.where === 'main' ? 'Go to pane' : 'Open in pane';
-	const openBlocked = isRun ? 'Headless run — nothing to show in a pane' : !live ? 'Its terminal isn’t running' : null;
+	const openBlocked = conversation ? null : isRun ? 'Headless run — nothing to show in a pane' : !live ? 'Its terminal isn’t running' : null;
 
 	const more = (
 		<button
@@ -598,13 +621,13 @@ function SeatDetail({
 			<div className="dhead">
 				<div className="dtitle">
 					<h2 className="mono">@{seat.name}</h2>
-					<span className={`state s-${seat.status}`}>{stateWord(seat)}</span>
+					<StateCell state={state} />
 					{isTarget && <span className="pchip tgt">dispatch target</span>}
 				</div>
 				<div className="dsub">
 					<span>
 						<b>{seat.engine_id}</b>
-						{name ? ` · ${vacant ? `last ${name}` : isRun ? `run · ${name}` : name}` : ''}
+						{conversation ? ' · conversation' : name ? ` · ${vacant ? `last ${name}` : isRun ? `run · ${name}` : name}` : ''}
 					</span>
 					<span>{projectLabel}</span>
 				</div>
@@ -625,16 +648,17 @@ function SeatDetail({
 							type="button"
 							className="iconbtn"
 							data-board-open=""
-							disabled={openBlocked !== null || !terminalId}
+							disabled={openBlocked !== null || !(terminalId || conversation)}
 							title={openBlocked ?? openLabel}
 							aria-label={openLabel}
 							onClick={() => {
-								if (!terminalId) return;
+								if (!terminalId && !conversation) return;
 								focusBesideBoard(boardPaneId);
-								openSessionInPane(terminalId);
+								if (conversation) openConversation(conversation.id);
+								else if (terminalId) openSessionInPane(terminalId);
 							}}
 						>
-							{mount.where === 'window' ? <AppWindow aria-hidden="true" /> : <TerminalSquare aria-hidden="true" />}
+							{mount.where === 'window' ? <AppWindow aria-hidden="true" /> : conversation ? <MessageSquare aria-hidden="true" /> : <TerminalSquare aria-hidden="true" />}
 						</button>
 					)}
 					{more}
@@ -661,7 +685,7 @@ function SeatDetail({
 				{!vacant && (
 					<>
 						<DRow k="Session">
-							{isRun ? `run · ${name ?? 'a run'}` : `${name ?? 'session'} · ${seat.engine_id}`}
+							{conversation ? conversationTitle(conversation) : isRun ? `run · ${name ?? 'a run'}` : `${name ?? 'session'} · ${seat.engine_id}`}
 						</DRow>
 						<DRow k="Mounted" title={mt.long}>
 							{mt.long}
@@ -734,17 +758,18 @@ function SeatDetail({
 
 function SessionDetail({
 	session,
+	state,
 	mount,
 	isTarget,
 	projectLabel,
 }: {
 	session: UnseatedSession;
+	state: SessionState;
 	mount: Mount;
 	isTarget: boolean;
 	projectLabel: string;
 }) {
 	const figures = useSessionFigures(session.id);
-	const live = session.status === 'running' || session.status === 'spawning';
 	const mt = mountText(mount, { isRun: false, vacant: false });
 	const name = sessionName(session.id);
 	return (
@@ -752,7 +777,7 @@ function SessionDetail({
 			<div className="dhead">
 				<div className="dtitle">
 					<h2>{name}</h2>
-					<span className={`state s-${live ? 'live' : 'idle'}`}>{live ? 'live' : 'idle'}</span>
+					<StateCell state={state} />
 					{isTarget && <span className="pchip tgt">dispatch target</span>}
 				</div>
 				<div className="dsub">
@@ -797,7 +822,8 @@ type MenuState = { key: string; x: number; y: number };
 
 export function SeatBoard() {
 	const roster = useSeatRoster();
-	const { seats, unseated, state, error, pendingBySession, projectId } = roster;
+	const { seats, unseated, state, error, projectId } = roster;
+	const states = useSessionStates(roster);
 	const boardPaneId = usePaneScope();
 	const projectLabel = useShellStore(
 		(s) => s.projects.find((p) => p.id === projectId)?.display_name ?? projectId
@@ -900,6 +926,12 @@ export function SeatBoard() {
 				return;
 			}
 			const seat = row.seat;
+			const conversation = seatConversation(seat);
+			if (conversation) {
+				focusBesideBoard(boardPaneId);
+				openConversation(conversation.id);
+				return;
+			}
 			if (seat.status === 'vacant') {
 				// D-09: a vacant row's primary act resumes its last session —
 				// only where the rail's own *Resume* would (§6.2, E-1).
@@ -960,13 +992,13 @@ export function SeatBoard() {
 
 	function rowProps(row: BoardRow): RowCommon {
 		const key = rowKey(row);
-		const ref = row.kind === 'seat' ? seatSessionRef(row.seat) : row.session.id;
 		return {
 			selected: key === selKey,
 			focusable: key === tabStopKey,
 			mount: mounts.get(key) ?? { where: 'none' },
 			moved: moved.has(key),
-			pending: ref ? (pendingBySession[ref] ?? 0) : 0,
+			state: states.of(key),
+			pending: states.of(key).requests.length,
 			isTarget:
 				row.kind === 'seat'
 					? target.kind === 'seat' && target.seat_id === row.seat.id
@@ -1098,10 +1130,8 @@ export function SeatBoard() {
 								seat={selRow.seat}
 								mount={mounts.get(rowKey(selRow)) ?? { where: 'none' }}
 								isTarget={target.kind === 'seat' && target.seat_id === selRow.seat.id}
-								pending={(() => {
-									const ref = seatSessionRef(selRow.seat);
-									return ref && selRow.seat.status !== 'vacant' ? (pendingBySession[ref] ?? 0) : 0;
-								})()}
+								state={states.of(rowKey(selRow))}
+								pending={states.of(rowKey(selRow)).requests.length}
 								projectLabel={projectLabel}
 								boardPaneId={boardPaneId}
 								onMenu={(x, y) => openMenu(rowKey(selRow), x, y)}
@@ -1109,6 +1139,7 @@ export function SeatBoard() {
 						) : (
 							<SessionDetail
 								session={selRow.session}
+								state={states.of(rowKey(selRow))}
 								mount={mounts.get(rowKey(selRow)) ?? { where: 'none' }}
 								isTarget={target.kind === 'session' && target.session_id === selRow.session.id}
 								projectLabel={projectLabel}
@@ -1213,15 +1244,6 @@ function BoardMenu({
 				...item,
 				run: () => {
 					focusBesideBoard(boardPaneId);
-					item.run();
-				},
-			};
-		}
-		if (item.label === 'Rename…') {
-			return {
-				...item,
-				run: () => {
-					useCompanionStore.getState().setState('expanded');
 					item.run();
 				},
 			};

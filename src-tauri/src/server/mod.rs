@@ -65,6 +65,8 @@ mod rpc_files;
 mod rpc_fs_roots;
 mod rpc_local;
 mod rpc_seats;
+mod rpc_sessions;
+mod session_files;
 mod rpc_shell;
 pub mod shared;
 pub mod static_files;
@@ -736,6 +738,7 @@ pub(crate) fn create_router_with_access(
     pa_db: Option<Arc<crate::db::PaDb>>,
     shutdown_tx: Option<tokio::sync::broadcast::Sender<()>>,
     access: Arc<crate::access::DaemonAccess>,
+    chi: Option<Arc<rpc_local::DaemonChi>>,
 ) -> Router {
     build_router(
         config,
@@ -747,7 +750,7 @@ pub(crate) fn create_router_with_access(
         rpc_shell::PathGuard::allowlist(),
         crate::pkg::skill_actions::store_root(),
         access,
-        None,
+        chi,
         UpdateSource::Default,
     )
 }
@@ -1019,6 +1022,11 @@ fn build_router(
         });
     }
 
+    let chi = chi.unwrap_or_else(|| Arc::new(rpc_local::DaemonChi::host()));
+    if let (Some(db), Some(dir)) = (&pa_db, &config.data_dir) {
+        chi.host_sessions(db.clone(), dir, home.clone(), Default::default());
+    }
+
     let state = Arc::new(AppState {
         config,
         spa_service: spa_service.clone(),
@@ -1033,7 +1041,7 @@ fn build_router(
         actions,
         store,
         secrets,
-        chi: chi.unwrap_or_else(|| Arc::new(rpc_local::DaemonChi::host())),
+        chi,
         events,
         term_hooks,
         update,
@@ -1077,6 +1085,9 @@ fn build_router(
                 shared::backups::MAX_BACKUP_SIZE_BYTES as usize,
             )),
         )
+        // A conversation's attachments (docs/chat/spec.md §6.6). An upload is
+        // streamed to disk and counted there, so no body limit applies.
+        .merge(session_files::routes())
         .route("/ws/pty/:id", get(pty_ws::pty_ws_handler))
         .route("/ws/chat/:id", get(chat_ws::chat_ws_handler))
         .route("/ws/fs", get(fs_ws::fs_ws_handler))
@@ -1403,6 +1414,7 @@ async fn serve_single_tenant(mut config: ServerConfig, mode: SingleTenant) -> an
     // (`server::term_hooks`).
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
+    let chi = Arc::new(rpc_local::DaemonChi::host());
     let router = create_router_with_access(
         ServerConfig {
             port: bound.port(),
@@ -1413,6 +1425,7 @@ async fn serve_single_tenant(mut config: ServerConfig, mode: SingleTenant) -> an
         pa_db,
         Some(shutdown_tx.clone()),
         access,
+        Some(chi.clone()),
     );
 
     // Idle timeout watcher (G-02): shuts down daemon when no active sessions for idle_timeout_secs
@@ -1515,9 +1528,18 @@ async fn serve_single_tenant(mut config: ServerConfig, mode: SingleTenant) -> an
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal(shutdown_tx.subscribe()))
+    .with_graceful_shutdown(async move {
+        shutdown_signal(shutdown_tx.subscribe()).await;
+        // Whatever the cause, tell the conversation sockets too: an open
+        // socket holds the shutdown back, and they know how to come back.
+        let _ = shutdown_tx.send(());
+    })
     .await?;
 
+    // Turns cut short are recorded as such, and their engines stopped.
+    if let Some(sessions) = chi.sessions.get() {
+        sessions.shutdown().await;
+    }
     info!("ikenga-server shutting down: cleaning up metadata and draining PTY sessions");
     let _ = std::fs::remove_file(&temp_meta_path);
     if let Some(ref path) = data_dir_meta {

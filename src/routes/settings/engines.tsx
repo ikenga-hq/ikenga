@@ -24,6 +24,7 @@ import { type DetectedAgent, detectAgents, settingsGet } from '@/lib/tauri-cmd';
 import { openExternalUrl } from '@/lib/transport';
 import { SUPPORTED_ENGINES } from '@/shell/onboarding/engine-body';
 import { EngineLogo } from '@/shell/onboarding/engine-logo';
+import { ConversationsSwitch } from '@/shell/settings/conversations-switch';
 import { SettingsFieldRow, useSettingsSection } from '@/shell/settings/field';
 import {
 	errorText,
@@ -129,6 +130,8 @@ export function EngineSectionBody() {
 					</p>
 				)}
 			</SettingsCard>
+
+			<ConversationsSwitch />
 
 			<SettingsCard
 				title="On this computer"
