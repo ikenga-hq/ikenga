@@ -5,7 +5,7 @@ import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 
 
 import { cn } from '@/components/ui/utils';
 import { type AccessStatus, accessStatus } from '@/lib/access/client';
-import { TIER_LABELS } from '@/lib/access/caps.gen';
+import { TIER_WORDS } from '@/lib/access/words';
 import { agentUnavailableText } from '@/lib/agent-unavailable';
 import { type DetectedAgent, detectAgents } from '@/lib/tauri-cmd';
 import type { NewConversationProps } from './contract';
@@ -73,7 +73,7 @@ function cannotStart(status: AccessStatus | null): string | null {
 	if (status.share) return 'Not available in a shared project.';
 	if (status.caps.includes('dispatch')) return null;
 	return status.credential.via === 'device'
-		? `This device is ${TIER_LABELS[status.credential.tier].label}.`
+		? `This device is set to ${TIER_WORDS[status.credential.tier].label}.`
 		: 'You can read here, not send.';
 }
 

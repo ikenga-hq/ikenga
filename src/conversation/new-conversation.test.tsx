@@ -187,7 +187,7 @@ describe('NewConversation', () => {
 	it('a view-only device can’t start one', async () => {
 		outside.access.mockResolvedValue(access(['sessions'], 'view'));
 		await open();
-		expect(screen.getByText(/This device is View only/)).toBeTruthy();
+		expect(screen.getByText(/This device is set to Watch/)).toBeTruthy();
 		expect(screen.queryByRole('button', { name: 'Start' })).toBeNull();
 	});
 });

@@ -6,12 +6,13 @@
 // `/api/rpc`. `permission_decide` is served in-process on the desktop (§5.5).
 //
 // `RPC_REQUIREMENTS` is used only to DISABLE controls with a reason
-// ("Needs approve — this device is View + dispatch"); the daemon / broker
+// ("Needs approve — this device is set to Watch and instruct"); the daemon / broker
 // decides (§1.5). Never treat these helpers as security.
 
 import { invoke } from '@/lib/tauri-cmd';
-import { type ArmClass, type Cap, type Role, TIER_LABELS, type Tier } from './caps.gen';
+import type { ArmClass, Cap, Role, Tier } from './caps.gen';
 import { RPC_REQUIREMENTS } from './rpc-requirements.gen';
+import { TIER_WORDS } from './words';
 
 export type Via = 'session' | 'device' | 'operator';
 
@@ -154,8 +155,9 @@ export function disabledReason(cmd: string, status: AccessStatus): string | null
 	}
 	const missing = missingCaps(cmd, status.caps);
 	if (missing.length === 0) return null;
-	const tier = TIER_LABELS[status.credential.tier].label;
-	const where = status.credential.via === 'device' ? `this device is ${tier}` : `you have ${tier}`;
+	const tier = TIER_WORDS[status.credential.tier].label;
+	const where =
+		status.credential.via === 'device' ? `this device is set to ${tier}` : `you have ${tier}`;
 	return `Needs ${missing.join(' + ')} — ${where}`;
 }
 
@@ -293,12 +295,12 @@ export const accessFileLinksList = () =>
 	invoke<{ links: FileLinkView[] }>('access_file_links_list', {});
 export const accessFileLinkRevoke = (linkId: string) =>
 	invoke<{ revoked: true }>('access_file_link_revoke', { linkId });
-export const accessFileLinksAdminList = (args: {
-	ownerPrincipalId?: string;
-	includeEnded?: boolean;
-} = {}) => invoke<{ links: AdminFileLinkView[] }>('access_file_links_admin_list', args);
-export const accessFileLinkAdminRevoke = (target: { linkId: string } | { ownerPrincipalId: string }) =>
-	invoke<{ revoked: number }>('access_file_link_admin_revoke', target);
+export const accessFileLinksAdminList = (
+	args: { ownerPrincipalId?: string; includeEnded?: boolean } = {}
+) => invoke<{ links: AdminFileLinkView[] }>('access_file_links_admin_list', args);
+export const accessFileLinkAdminRevoke = (
+	target: { linkId: string } | { ownerPrincipalId: string }
+) => invoke<{ revoked: number }>('access_file_link_admin_revoke', target);
 
 // ── audit (WP-77) ────────────────────────────────────────────────────────────
 
@@ -343,13 +345,7 @@ export const accessAuditReseal = (ackSeq: number) =>
 
 /** Every kind a push can carry (W3). `test` is never selectable. */
 export type PushKind =
-	| 'permission'
-	| 'run_finished'
-	| 'run_failed'
-	| 'run_cancelled'
-	| 'invite'
-	| 'pairing'
-	| 'update';
+	'permission' | 'run_finished' | 'run_failed' | 'run_cancelled' | 'invite' | 'pairing' | 'update';
 
 export type PushConfig =
 	| {
