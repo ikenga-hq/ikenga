@@ -23,6 +23,7 @@ import type { LeafNode, PaneNode, PaneView } from '@/lib/panes/types';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { listen } from '@/lib/transport';
 import { COMPANION_FOCUS_EVENT } from '@/shell/companion-focus';
+import { findAlways } from './always-offer';
 import { CollapsedStrip } from './collapsed-strip';
 import {
 	COMPANION_MAX_WIDTH,
@@ -55,6 +56,7 @@ type HookPayload = {
 	tool_name?: string;
 	tool_input?: Record<string, unknown>;
 	prompt?: string;
+	cwd?: string;
 	held?: boolean;
 };
 
@@ -78,7 +80,9 @@ function usePermissionFeed() {
 					toolInput: p.tool_input,
 					prompt: p.prompt,
 					sessionId: p.ikenga_terminal_id,
+					cwd: p.cwd,
 				});
+				void findAlways(p.request_id);
 			})
 		);
 		keep(

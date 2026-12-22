@@ -116,6 +116,7 @@ commands.allow = [
   "claude_config_unwatch",
   "claude_config_watch",
   "claude_list_sessions",
+  "claude_permission_always_offer",
   "claude_permission_rule_edit",
   "claude_permission_rules_read",
   "claude_primitive_copy",

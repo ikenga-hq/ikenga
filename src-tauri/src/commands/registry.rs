@@ -160,6 +160,7 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         claude_config::claude_asset_list_pins,
         // Ngwa store layer — WP-02 (central store + symlink farm)
         claude_store::claude_store_list,
+        claude_store::claude_permission_always_offer,
         claude_store::claude_permission_rules_read,
         claude_store::claude_permission_rule_edit,
         claude_store::claude_store_import,

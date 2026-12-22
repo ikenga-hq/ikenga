@@ -1497,3 +1497,51 @@ async fn a_rules_file_linked_out_of_the_vault_is_refused() {
     .await;
     assert!(!read(&target).contains("Read"));
 }
+
+// ── "Always for this project" ───────────────────────────────────────────────
+
+#[tokio::test]
+async fn always_offers_the_exact_rule_in_the_persons_own_file_and_writes_nothing() {
+    let v = vault().await;
+    let r = &v.router;
+    let local = v.proj_claude().join("settings.local.json");
+    let root = v.proj_claude().parent().unwrap().to_path_buf();
+    let ask = |command: &str, cwd: &str| json!({ "toolName": "Bash", "toolInput": { "command": command }, "cwd": cwd });
+
+    let got = ok(r, "claude_permission_always_offer", ask("bun run lint", &s(&root))).await;
+    assert_eq!(got["why"], Value::Null);
+    assert_eq!(got["offer"]["rule"], "Bash(bun run lint)");
+    assert_eq!(got["offer"]["projectId"], "proj");
+    assert_eq!(got["offer"]["path"], s(&local));
+    assert!(!local.exists());
+
+    // What it would widen, and a request from no project, get a reason.
+    let got = ok(r, "claude_permission_always_offer", ask("rm *", &s(&root))).await;
+    assert_eq!(got["offer"], Value::Null);
+    assert!(got["why"].is_string());
+    let got = ok(r, "claude_permission_always_offer", ask("ls", "/nowhere")).await;
+    assert!(got["why"].as_str().unwrap().contains("outside your projects"));
+
+    // A file that can't be read is never offered, and never changed.
+    write(&local, "{ \"permissions\": ");
+    let got = ok(r, "claude_permission_always_offer", ask("ls", &s(&root))).await;
+    assert_eq!(got["offer"], Value::Null);
+    assert!(got["why"].as_str().unwrap().contains("can't be read"));
+    let e = err(
+        r,
+        "claude_permission_rule_edit",
+        json!({ "projectId": "proj", "file": "local", "list": "allow", "op": "add", "rule": "Bash(ls)" }),
+    )
+    .await;
+    assert!(e.contains("wasn't changed"), "{e}");
+    assert_eq!(read(&local), "{ \"permissions\": ");
+    // Not even text: bytes that aren't UTF-8.
+    std::fs::write(&local, [0xff, 0xfe, 0x00]).unwrap();
+    err(
+        r,
+        "claude_permission_rule_edit",
+        json!({ "projectId": "proj", "file": "local", "list": "allow", "op": "add", "rule": "Bash(ls)" }),
+    )
+    .await;
+    assert_eq!(std::fs::read(&local).unwrap(), [0xff, 0xfe, 0x00]);
+}

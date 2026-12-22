@@ -238,6 +238,7 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("claude_store_import", req!(owner[Install])),
     // Settings › Permissions: a rule lets every later session act without
     // asking, so changing one takes both.
+    ("claude_permission_always_offer", req!(owner[Settings])),
     ("claude_permission_rules_read", req!(owner[Settings])),
     ("claude_permission_rule_edit", req!(owner[Settings, Approve])),
     ("claude_primitive_enable", req!(owner[Install])),
