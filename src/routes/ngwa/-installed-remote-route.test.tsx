@@ -161,9 +161,8 @@ afterEach(() => {
 
 async function mountAndSelect(id: string) {
 	mountRoutes([{ route: InstalledRoute, path: '/ngwa/installed' }], '/ngwa/installed');
-	await screen.findByRole('listbox', { name: 'Installed equipment' });
 	const row = await waitFor(() => {
-		const el = document.querySelector<HTMLElement>(`.irow[data-id="${id}"]`);
+		const el = document.querySelector<HTMLElement>(`[data-row][data-id="${id}"]`);
 		if (!el) throw new Error(`no row ${id}`);
 		return el;
 	});
@@ -174,13 +173,17 @@ async function mountAndSelect(id: string) {
 		return acts;
 	});
 }
-const updateBtn = (acts: HTMLElement) =>
-	within(acts).getByRole('button', { name: /Update/ }) as HTMLButtonElement;
+function more(acts: HTMLElement, name: RegExp) {
+	if (!screen.queryByRole('menu')) {
+		fireEvent.click(within(acts).getByRole('button', { name: 'More' }));
+	}
+	return within(screen.getByRole('menu')).getByRole('menuitem', { name }) as HTMLButtonElement;
+}
+const updateBtn = (acts: HTMLElement) => more(acts, /^Update/);
 
 describe('/ngwa/installed — R57 git / npx items', () => {
 	it('the detail line shows <url> @ <sha>, and the remote is checked only when the detail opens', async () => {
 		mountRoutes([{ route: InstalledRoute, path: '/ngwa/installed' }], '/ngwa/installed');
-		await screen.findByRole('listbox', { name: 'Installed equipment' });
 		// The first row (lint) opens by default: no network for a git item
 		// whose detail is not open.
 		await waitFor(() => expect(document.querySelector('[data-dacts]')).not.toBeNull());
@@ -193,14 +196,14 @@ describe('/ngwa/installed — R57 git / npx items', () => {
 		);
 		await waitFor(() => expect(m.obaCheckUpdate).toHaveBeenCalledWith('command', 'release-status'));
 		await waitFor(() => expect(updateBtn(acts).disabled).toBe(false));
-		expect(updateBtn(acts).title).toBe('3e1a9c0 → 8b77f2d at the remote');
+		expect(updateBtn(acts).textContent).toBe('Update to 8b77f2d');
 	});
 
-	it('up to date: Update is disabled with the newest-at-the-remote reason', async () => {
+	it('up to date: Update is disabled with the newest reason', async () => {
 		m.obaCheckUpdate.mockResolvedValue({ current: A, latest: A, behind: false });
 		const acts = await mountAndSelect('command:personal:release-status');
 		await waitFor(() =>
-			expect(updateBtn(acts).title).toBe('3e1a9c0 is the newest at the remote · checked just now')
+			expect(updateBtn(acts).title).toBe('3e1a9c0 is the newest, checked just now')
 		);
 		expect(updateBtn(acts).disabled).toBe(true);
 	});
@@ -210,20 +213,20 @@ describe('/ngwa/installed — R57 git / npx items', () => {
 		await waitFor(() => expect(updateBtn(acts).disabled).toBe(false));
 		fireEvent.click(updateBtn(acts));
 		const dialog = await screen.findByRole('dialog');
-		expect(within(dialog).getByText('Update /release-status')).toBeDefined();
+		expect(within(dialog).getByText('Update /release-status to 8b77f2d?')).toBeDefined();
 		await act(async () => {
-			fireEvent.click(within(dialog).getByRole('button', { name: 'Update to 8b77f2d' }));
+			fireEvent.click(within(dialog).getByRole('button', { name: 'Update' }));
 		});
 		expect(m.obaUpdate).toHaveBeenCalledWith('command', 'release-status', { sha: B });
 		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-		expect(document.body.textContent).toContain('/release-status updated 3e1a9c0 → 8b77f2d');
+		expect(document.body.textContent).toContain('Updated /release-status from 3e1a9c0 to 8b77f2d');
 	});
 
 	it('Remove… opens the dependents-aware delete; Forget leaves the files and the item shows as local', async () => {
 		const acts = await mountAndSelect('command:personal:release-status');
-		fireEvent.click(within(acts).getByRole('button', { name: /Remove…/ }));
+		fireEvent.click(more(acts, /^Remove…$/));
 		const dialog = await screen.findByRole('dialog');
-		await waitFor(() => expect(within(dialog).getByText('Linked into · 1')).toBeDefined());
+		await waitFor(() => expect(within(dialog).getByText('Used in 1')).toBeDefined());
 		expect(m.obaDependents).toHaveBeenCalledWith('command', 'release-status');
 		fireEvent.click(dialog.querySelector('[data-choice="forget"] input') as HTMLInputElement);
 		await act(async () => {
@@ -232,12 +235,12 @@ describe('/ngwa/installed — R57 git / npx items', () => {
 		expect(m.obaForget).toHaveBeenCalledWith('command', 'release-status');
 		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 		expect(document.body.textContent).toContain(
-			'Forgot /release-status — its files and 1 link are untouched'
+			'Took /release-status off the list. Its files are as they were.'
 		);
 		// Q6: it now reads as a local item — no remote line, the D-02 actions.
 		await waitFor(() => expect(document.querySelector('[data-remote-line]')).toBeNull());
-		const pane = document.querySelector('.detailcol') as HTMLElement;
-		expect(pane.textContent).toContain('source: local');
+		const pane = screen.getByRole('complementary', { name: 'Selected item' });
+		expect(pane.textContent).toContain('made on this computer');
 		expect(m.obaSafeDelete).not.toHaveBeenCalled();
 	});
 
@@ -245,7 +248,7 @@ describe('/ngwa/installed — R57 git / npx items', () => {
 		const acts = await mountAndSelect('skill:personal:lint');
 		expect(document.querySelector('[data-remote-line]')).toBeNull();
 		expect(updateBtn(acts).title).toBe(
-			'Not published in the registry, so there is nothing to update to'
+			'It isn’t in the Store, so there is nothing to update to'
 		);
 		expect(m.obaCheckUpdate).not.toHaveBeenCalled();
 	});

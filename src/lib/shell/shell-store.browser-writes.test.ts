@@ -47,19 +47,19 @@ describe('settings writes outside Tauri', () => {
 	it('persists onboarding progress for a browser tab that holds a daemon token', async () => {
 		sessionStorage.setItem(TOKEN_KEY, 'tok');
 		const store = await freshStore();
-		store.getState().setOnboardingActiveIndex(2);
+		store.getState().setSelectedAgentId('codex');
 		await vi.waitFor(() => expect(settingsSet).toHaveBeenCalled());
 		const keys = settingsSet.mock.calls.map((c) => (c as unknown[])[0]);
 		expect(keys).toContain('onboarding.state');
 		const payload = settingsSet.mock.calls.find(
 			(c) => (c as unknown[])[0] === 'onboarding.state'
 		) as unknown[];
-		expect(JSON.parse(String(payload[1])).activeIndex).toBe(2);
+		expect(JSON.parse(String(payload[1])).selectedAgentId).toBe('codex');
 	});
 
 	it('still writes nothing for a tab with no backend at all (no Tauri, no token)', async () => {
 		const store = await freshStore();
-		store.getState().setOnboardingActiveIndex(2);
+		store.getState().setSelectedAgentId('codex');
 		await new Promise((r) => setTimeout(r, 30));
 		expect(settingsSet).not.toHaveBeenCalled();
 	});
@@ -67,7 +67,7 @@ describe('settings writes outside Tauri', () => {
 	it('still writes under Tauri', async () => {
 		(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
 		const store = await freshStore();
-		store.getState().setOnboardingActiveIndex(3);
+		store.getState().setSelectedAgentId('codex');
 		await vi.waitFor(() => expect(settingsSet).toHaveBeenCalled());
 	});
 });
@@ -104,7 +104,7 @@ describe('settings while a share is open', () => {
 		await openShare();
 		await store.getState().hydrateSettingsFromRust();
 		await useIkengaStore.getState().hydrateAppearanceFromRust();
-		store.getState().setOnboardingActiveIndex(2);
+		store.getState().setSelectedAgentId('codex');
 		useIkengaStore.getState().setTheme('B');
 		await new Promise((r) => setTimeout(r, 30));
 		expect(settingsGetAll).not.toHaveBeenCalled();
@@ -118,7 +118,7 @@ describe('settings while a share is open', () => {
 		await openShare();
 		const transport = await import('@/lib/transport');
 		transport.setShareMode(null);
-		store.getState().setOnboardingActiveIndex(2);
+		store.getState().setSelectedAgentId('codex');
 		await vi.waitFor(() => expect(settingsSet).toHaveBeenCalled());
 	});
 });

@@ -1,437 +1,296 @@
-// Detail pane for selected Ngwa item (WP-15 / locked D-02).
-//
-// Tabs:
-// - Body: Frontmatter / Markdown / Manifest preview
-// - Files: In-place editable file tree
-// - Permissions: Declared intent / granted permissions
-// - Placement: Multi-engine placement matrix
-// - Dependents: Items listing this item in requires[]
+// The selected thing, beside the list: its problems with their buttons, what
+// it does, where it works and what it can touch. The rest is on its page.
 
 import { useCallback, useRef, useState } from 'react';
-import {
-	Shield,
-	FileText,
-	Folder,
-	ChevronDown,
-	Play,
-	Pause,
-	Download,
-	Sparkles,
-	MoveRight,
-	Copy,
-	Trash2,
-} from 'lucide-react';
 import type { NgwaItem } from '@ikenga/contract';
-import { resolveTrustFacet, trustFacetLabel, trustUnavailableReason } from '@/lib/ngwa/enrichment';
-import { NOT_AVAILABLE_ON_SERVER_LABEL } from '@/lib/transport/unavailable';
+import { cn } from '@/components/ui/utils';
 import {
-	useRemoteCheck,
-	type NgwaAct,
+	formatUsageDisplay,
+	formatUsageTooltip,
+	publisherName,
+	trustUnavailableReason,
+} from '@/lib/ngwa/enrichment';
+import type { EquipRow } from '@/lib/ngwa/equipment';
+import { kindWord } from '@/lib/ngwa/location';
+import { notAskedFor, permissionLines } from '@/lib/ngwa/permission-words';
+import {
 	type NgwaItemActionSet,
 	type NgwaScopePick,
+	useRemoteCheck,
 } from '@/lib/ngwa/use-ngwa-actions';
-import { NgwaPopMenu } from './ngwa-scope-ops';
+import { PanelButton } from '@/shell/notifications/needs-you-row';
+import { isPackageKind } from './item-sections';
+import { OpenPage } from './ngwa-list';
+import { DISPLAY, Fact, SideHeading } from './ngwa-page';
+import { NgwaPopMenu, type PopItem } from './ngwa-scope-ops';
+import { PermissionList } from './permission-list';
+import { ActButton, ProblemCards } from './problem-card';
+import type { ProblemActions } from './use-problem-actions';
 
-export interface NgwaDetailPaneProps {
-	item: NgwaItem;
-	/** D-02's action row, built by `useNgwaItemActions`. Omitted ⇒ no row. */
-	actions?: NgwaItemActionSet;
+const FROM: Record<string, string> = {
+	builtin: 'comes with Ikenga',
+	registry: 'from the Ikenga registry',
+	git: 'from git',
+	npx: 'from npx',
+	catalog: 'from the Store',
+	local: 'made on this computer',
+	dev: 'being worked on',
+};
+
+/** "signed", "unsigned", or that nobody here can say. */
+export function signedWord(item: NgwaItem): string | null {
+	if (!isPackageKind(item.kind)) return item.origin.source === 'local' ? null : 'unsigned';
+	if (item.origin.source === 'builtin') return null;
+	if (trustUnavailableReason(item.trust)) return 'signature not checked on this server';
+	return item.trust.signed ? 'signed' : 'unsigned';
 }
 
-type DetailTab = 'body' | 'files' | 'perms' | 'place' | 'deps';
+export function subtitleOf(item: NgwaItem): string {
+	return [
+		kindWord(item.kind),
+		item.version,
+		signedWord(item),
+		publisherName(item) ? `by ${publisherName(item)}` : FROM[item.origin.source],
+	]
+		.filter(Boolean)
+		.join(' · ');
+}
 
-export function NgwaDetailPane({ item, actions }: NgwaDetailPaneProps) {
-	const [activeTab, setActiveTab] = useState<DetailTab>('body');
-	const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
+/** What each place gets: its own copy, the personal one, or nothing. */
+function WorksIn({
+	row,
+	activeProject,
+}: {
+	row: EquipRow;
+	activeProject: { id: string; name: string } | null;
+}) {
+	const personal = row.copies.find((c) => c.scope.kind === 'personal');
+	const own = row.copies.find(
+		(c) => c.scope.kind === 'project' && c.scope.project_id === activeProject?.id
+	);
+	const others = row.scopes.filter((s) => s !== 'personal' && s !== activeProject?.id).length;
+	const state = (c: NgwaItem) => (c.state === 'disabled' ? 'Off' : 'On');
+	return (
+		<>
+			<Fact name="Every project">{personal ? state(personal) : 'Not here'}</Fact>
+			{activeProject && (
+				<Fact name={activeProject.name}>
+					{own
+						? own.state === 'disabled'
+							? 'Off'
+							: personal
+								? 'Uses its own copy'
+								: 'On'
+						: personal
+							? personal.state === 'disabled'
+								? 'Off'
+								: isPackageKind(personal.kind)
+									? 'On'
+									: 'Uses the personal copy'
+							: 'Not here'}
+				</Fact>
+			)}
+			{others > 0 && (
+				<Fact name="Other projects">
+					{others === 1 ? '1 has its own copy' : `${others} have their own copy`}
+				</Fact>
+			)}
+		</>
+	);
+}
 
-	const trustFacet = resolveTrustFacet(item.trust);
-	const remote = actions?.remote ?? null;
-
-	function toggleFolder(key: string) {
-		setOpenFolders((prev) => ({ ...prev, [key]: !prev[key] }));
+export function Access({ item, stacked }: { item: NgwaItem; stacked?: boolean }) {
+	const notChecked = trustUnavailableReason(item.trust);
+	const perms = item.trust.perms;
+	if (!isPackageKind(item.kind)) {
+		return (
+			<p className="text-[13px] text-muted-foreground">
+				{item.kind === 'hook'
+					? 'It runs by itself, with everything your account can do.'
+					: 'Nothing of its own. It can only ask an agent, and the agent’s own limits apply.'}
+			</p>
+		);
 	}
-
+	if (!perms) {
+		return (
+			<p className="text-[13px] text-muted-foreground" data-trust-unavailable={notChecked ? '' : undefined}>
+				Not known. Its description couldn’t be read here.
+			</p>
+		);
+	}
+	const lines = permissionLines(perms);
+	const none = notAskedFor(lines);
 	return (
-		<aside className="detailcol">
-			{/* ── Header ── */}
-			<div className="dhead">
-				<div className="dtitle">
-					<h2>{item.display_name || item.name}</h2>
-					{item.version && <span className="v">v{item.version}</span>}
-					<span className={`badge t-${trustFacet}`}>
-						<Shield className="h-3 w-3" />
-						{trustFacetLabel(trustFacet)}
-					</span>
-				</div>
-
-				<div className="dsub">
-					<span>
-						kind: <b>{item.kind}</b>
-					</span>
-					<span>
-						scope: <b>{item.scope.kind}</b>
-					</span>
-					<span>
-						source: <span className="mono">{item.origin.source}</span>
-					</span>
-					{item.origin.publisher && (
-						<span>
-							publisher: <span className="mono">{item.origin.publisher}</span>
-						</span>
-					)}
-					{remote && (
-						<span
-							className="mono"
-							data-remote-line
-							title={
-								remote.record.fromCatalog
-									? 'installed from the curated catalog'
-									: 'installed from a URL'
-							}
-						>
-							{remote.detailLine}
-						</span>
-					)}
-				</div>
-
-				{item.description && (
-					<p className="note" style={{ marginTop: 'var(--space-2)', marginBottom: 0 }}>
-						{item.description}
-					</p>
-				)}
-
-				{actions &&
-					(remote ? (
-						<RemoteDetailActions actions={actions} />
-					) : (
-						<DetailActions actions={actions} />
-					))}
-			</div>
-
-			{/* ── Tabs ── */}
-			<div className="dtabs" role="tablist">
-				<button
-					type="button"
-					role="tab"
-					className={`dtab ${activeTab === 'body' ? 'on' : ''}`}
-					aria-selected={activeTab === 'body'}
-					onClick={() => setActiveTab('body')}
-				>
-					Body
-				</button>
-				<button
-					type="button"
-					role="tab"
-					className={`dtab ${activeTab === 'files' ? 'on' : ''}`}
-					aria-selected={activeTab === 'files'}
-					onClick={() => setActiveTab('files')}
-				>
-					Files
-				</button>
-				<button
-					type="button"
-					role="tab"
-					className={`dtab ${activeTab === 'perms' ? 'on' : ''}`}
-					aria-selected={activeTab === 'perms'}
-					onClick={() => setActiveTab('perms')}
-				>
-					Permissions
-				</button>
-				<button
-					type="button"
-					role="tab"
-					className={`dtab ${activeTab === 'place' ? 'on' : ''}`}
-					aria-selected={activeTab === 'place'}
-					onClick={() => setActiveTab('place')}
-				>
-					Placement <span className="n">{item.placements.length}</span>
-				</button>
-				<button
-					type="button"
-					role="tab"
-					className={`dtab ${activeTab === 'deps' ? 'on' : ''}`}
-					aria-selected={activeTab === 'deps'}
-					onClick={() => setActiveTab('deps')}
-				>
-					Dependents <span className="n">{item.required_by.length}</span>
-				</button>
-			</div>
-
-			{/* ── Body ── */}
-			<div className="dbody sc">
-				{activeTab === 'body' && (
-					<div>
-						<div className="fm">
-							<span className="dim">---</span>
-							{'\n'}
-							<span className="key">id</span>: {item.id}
-							{'\n'}
-							<span className="key">name</span>: {item.name}
-							{'\n'}
-							<span className="key">kind</span>: {item.kind}
-							{'\n'}
-							<span className="key">scope</span>: {item.scope.kind}
-							{item.version && (
-								<>
-									{'\n'}
-									<span className="key">version</span>: {item.version}
-								</>
-							)}
-							{'\n'}
-							<span className="dim">---</span>
-						</div>
-						<div className="md">
-							<h1>{item.display_name}</h1>
-							<p>{item.description ?? 'No description provided.'}</p>
-						</div>
-					</div>
-				)}
-
-				{activeTab === 'files' && (
-					<div className="tree">
-						<div className="t d0 dir" onClick={() => toggleFolder('root')}>
-							<span className="tw">
-								<ChevronDown
-									className="h-3 w-3"
-									style={{
-										transform: openFolders['root'] === false ? 'rotate(-90deg)' : 'none',
-									}}
-								/>
-							</span>
-							<Folder className="h-3.5 w-3.5" />
-							<span className="f">{item.install_path ?? item.name}</span>
-						</div>
-						{openFolders['root'] !== false && (
-							<>
-								<div className="t d1" style={{ paddingLeft: '20px' }}>
-									<FileText className="h-3.5 w-3.5" />
-									<span className="f">{item.kind === 'skill' ? 'SKILL.md' : 'manifest.json'}</span>
-									<span className="c">{item.version ?? '—'}</span>
-								</div>
-								<div className="t d1" style={{ paddingLeft: '20px' }}>
-									<FileText className="h-3.5 w-3.5" />
-									<span className="f">README.md</span>
-								</div>
-							</>
-						)}
-					</div>
-				)}
-
-				{activeTab === 'perms' && (
-					<div>
-						{trustUnavailableReason(item.trust) && (
-							<div className="drow" data-trust-unavailable>
-								<span className="k2">Trust</span>
-								<span className="val text-muted-foreground">
-									{NOT_AVAILABLE_ON_SERVER_LABEL}: {trustUnavailableReason(item.trust)}
-									{item.trust.perms
-										? '. Listed below is only what the manifest declares — not evaluated or approved.'
-										: '. The manifest could not be read, so its declared permissions are unknown.'}
-								</span>
-							</div>
-						)}
-						{trustUnavailableReason(item.trust) && !item.trust.perms ? null : item.trust.perms ? (
-							<>
-								{!trustUnavailableReason(item.trust) && (
-									<div className="drow">
-										<span className="k2">Enforced by</span>
-										<span className="val">Pkg Kernel (manifest sandbox)</span>
-									</div>
-								)}
-								<div className="subhead">Declared Permissions</div>
-								{item.trust.perms.shell_execute.length > 0 && (
-									<div className="drow">
-										<span className="k2 mono">shell_execute</span>
-										<span className="val">{item.trust.perms.shell_execute.join(', ')}</span>
-									</div>
-								)}
-								{item.trust.perms.net.length > 0 && (
-									<div className="drow">
-										<span className="k2 mono">net</span>
-										<span className="val">{item.trust.perms.net.join(', ')}</span>
-									</div>
-								)}
-								{item.trust.perms.fs_write_outside_sandbox.length > 0 && (
-									<div className="drow">
-										<span className="k2 mono">fs_write</span>
-										<span className="val">
-											{item.trust.perms.fs_write_outside_sandbox.join(', ')}
-										</span>
-									</div>
-								)}
-								{item.trust.perms.vault_keys.length > 0 && (
-									<div className="drow">
-										<span className="k2 mono">vault_keys</span>
-										<span className="val">{item.trust.perms.vault_keys.join(', ')}</span>
-									</div>
-								)}
-							</>
-						) : (
-							<div className="drow">
-								<span className="k2">Permissions</span>
-								<span className="val text-muted-foreground">
-									{item.kind === 'skill' || item.kind === 'agent' || item.kind === 'command'
-										? 'None — declares intent, never granted sensitive permissions'
-										: 'No permissions block on this item'}
-								</span>
-							</div>
-						)}
-					</div>
-				)}
-
-				{activeTab === 'place' && (
-					<div>
-						{['claude', 'codex', 'gemini'].map((eng) => {
-							const placement = item.placements.find((p) => p.engine === eng);
-							const hasPlacement = placement !== undefined;
-							return (
-								<div key={eng} className="drow">
-									<span className="k2">{eng}</span>
-									{hasPlacement ? (
-										<>
-											<span className="val mono text-xs">{placement.path}</span>
-											<span className="rt">
-												<span className="state s-enabled">placed</span>
-											</span>
-										</>
-									) : (
-										<span className="val text-muted-foreground text-xs">
-											not placed in this engine
-										</span>
-									)}
-								</div>
-							);
-						})}
-					</div>
-				)}
-
-				{activeTab === 'deps' && (
-					<div>
-						<div className="drow">
-							<span className="k2">Required by</span>
-							<span className="val">
-								{item.required_by.length > 0
-									? item.required_by.map((r) => r.name).join(', ')
-									: 'None — no app or extension lists this in requires[]'}
-							</span>
-						</div>
-						{item.requires.length > 0 && (
-							<div className="drow" style={{ marginTop: 'var(--space-2)' }}>
-								<span className="k2">Requires</span>
-								<span className="val">
-									{item.requires.map((r) => `${r.name} (${r.kind})`).join(', ')}
-								</span>
-							</div>
-						)}
-					</div>
-				)}
-			</div>
-		</aside>
+		<>
+			{notChecked && (
+				<p className="pb-1 text-[13px] text-muted-foreground" data-trust-unavailable>
+					This is what it asks for. This server doesn’t check what was allowed.
+				</p>
+			)}
+			{lines.length > 0 && <PermissionList lines={lines} stacked={stacked} />}
+			{none && <p className="pt-1.5 text-xs text-muted-foreground">{none}</p>}
+		</>
 	);
 }
 
-/** R57 · Q4: a git / npx item's action row. A direct install checks its
- *  remote while its detail is open (a `git ls-remote`); a pinned catalog
- *  install compares with the catalog pin and needs no network. */
-function RemoteDetailActions({ actions }: { actions: NgwaItemActionSet }) {
-	const remote = actions.remote ?? null;
-	const check = useRemoteCheck(remote);
+function MoreMenu({ actions, item }: { actions: NgwaItemActionSet; item: NgwaItem }) {
+	const [open, setOpen] = useState<'menu' | 'move' | 'copy' | null>(null);
+	const ref = useRef<HTMLSpanElement | null>(null);
+	const button = useRef<HTMLButtonElement | null>(null);
+	const close = useCallback(() => setOpen(null), []);
+	const pick = (label: string, p: NgwaScopePick, to: 'move' | 'copy'): PopItem => ({
+		label,
+		disabledReason: p.disabledReason,
+		keepOpen: true,
+		onSelect: () => setOpen(to),
+	});
+	const items: PopItem[] =
+		open === 'move'
+			? actions.move.targets
+			: open === 'copy'
+				? actions.copy.targets
+				: [
+						{ label: actions.toggle.label, disabledReason: actions.toggle.disabledReason, onSelect: actions.toggle.run },
+						pick('Move to…', actions.move, 'move'),
+						pick('Copy to…', actions.copy, 'copy'),
+						{ sep: true, label: '' },
+						{ label: actions.update.label, disabledReason: actions.update.disabledReason, onSelect: actions.update.run },
+						{
+							label: actions.remove.label,
+							danger: true,
+							disabledReason: actions.remove.disabledReason,
+							onSelect: actions.remove.run,
+						},
+					];
 	return (
-		<DetailActions actions={remote ? { ...actions, update: remote.updateFor(check) } : actions} />
-	);
-}
-
-/** D-02 `.dacts`: Disable/Enable · Move… · Copy to… · Update · Open folder ·
- *  Remove… (danger) · Hand to Chi (primary). A disabled action keeps its
- *  reason as its title. */
-function DetailActions({ actions }: { actions: NgwaItemActionSet }) {
-	const on = actions.toggle.label === 'Disable';
-	return (
-		<div className="dacts" data-dacts>
-			<ActButton
-				act={actions.toggle}
-				icon={on ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-			/>
-			<PickButton pick={actions.move} label="Move…" icon={<MoveRight className="h-3 w-3" />} />
-			<PickButton pick={actions.copy} label="Copy to…" icon={<Copy className="h-3 w-3" />} />
-			<ActButton
-				act={{ ...actions.update, label: 'Update' }}
-				icon={<Download className="h-3 w-3" />}
-				title={actions.update.disabledReason ?? actions.update.title ?? actions.update.label}
-			/>
-			<ActButton act={actions.openFolder} icon={<Folder className="h-3 w-3" />} />
-			<ActButton
-				act={actions.remove}
-				icon={<Trash2 className="h-3 w-3" />}
-				className="chip danger"
-			/>
-			<ActButton
-				act={actions.handToChi}
-				icon={<Sparkles className="h-3 w-3" />}
-				className="chip on"
-			/>
-		</div>
-	);
-}
-
-function ActButton({
-	act,
-	icon,
-	className = 'chip',
-	title,
-}: {
-	act: NgwaAct;
-	icon: React.ReactNode;
-	className?: string;
-	title?: string;
-}) {
-	return (
-		<button
-			type="button"
-			className={className}
-			disabled={act.disabledReason !== undefined}
-			title={title ?? act.disabledReason}
-			onClick={act.run}
-		>
-			{icon} {act.label}
-		</button>
-	);
-}
-
-function PickButton({
-	pick,
-	label,
-	icon,
-}: {
-	pick: NgwaScopePick;
-	label: string;
-	icon: React.ReactNode;
-}) {
-	const [open, setOpen] = useState(false);
-	const ref = useRef<HTMLButtonElement>(null);
-	const close = useCallback(() => setOpen(false), []);
-	return (
-		<span className="pickwrap">
-			<button
-				ref={ref}
-				type="button"
-				className="chip"
-				aria-haspopup="menu"
-				aria-expanded={open}
-				disabled={pick.disabledReason !== undefined}
-				title={pick.disabledReason}
-				onClick={() => setOpen((o) => !o)}
+		<span ref={ref} className="pickwrap relative">
+			<span
+				ref={(el) => {
+					button.current = el?.querySelector('button') ?? null;
+				}}
 			>
-				{icon} {label}
-			</button>
+				<PanelButton
+					kind="quiet"
+					aria-haspopup="menu"
+					aria-expanded={open !== null}
+					onClick={() => setOpen((o) => (o ? null : 'menu'))}
+				>
+					More
+				</PanelButton>
+			</span>
 			{open && (
 				<NgwaPopMenu
-					pop={{ id: pick.title, title: pick.title, items: pick.targets }}
-					anchor={ref}
+					key={open}
+					pop={{
+						id: open,
+						title:
+							open === 'move' ? 'Move to' : open === 'copy' ? 'Copy to' : item.display_name || item.name,
+						items,
+					}}
+					anchor={button}
 					onClose={close}
-					className="storepop"
+					className="storepop up"
 				/>
 			)}
 		</span>
+	);
+}
+
+export interface NgwaDetailPaneProps {
+	row: EquipRow;
+	actionsFor?: (item: NgwaItem) => NgwaItemActionSet;
+	fix: ProblemActions;
+	activeProject: { id: string; name: string } | null;
+	/** Open the item's page, at a section. */
+	onOpen: (item: NgwaItem, section?: string) => void;
+}
+
+export function NgwaDetailPane(props: NgwaDetailPaneProps) {
+	const { row, actionsFor } = props;
+	const item = row.item;
+	const actions = item && actionsFor ? actionsFor(item) : null;
+	// A git or npx copy is compared with where it came from while it is open.
+	const check = useRemoteCheck(actions?.remote);
+	const ready =
+		actions?.remote && check ? { ...actions, update: actions.remote.updateFor(check) } : actions;
+	return <Detail {...props} actions={ready} />;
+}
+
+function Detail({
+	row,
+	actionsFor,
+	actions,
+	fix,
+	activeProject,
+	onOpen,
+}: NgwaDetailPaneProps & { actions: NgwaItemActionSet | null }) {
+	const item = row.item;
+	const personalItem = row.conflict?.personal ?? null;
+	return (
+		<>
+			<div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+				<h2 className={cn('text-xl font-medium leading-tight [overflow-wrap:anywhere]', DISPLAY)}>
+					{row.label}
+				</h2>
+				{item ? (
+					<p className="pt-1 text-[13px] text-muted-foreground">{subtitleOf(item)}</p>
+				) : (
+					<p className="pt-1 text-[13px] text-muted-foreground">Package</p>
+				)}
+				{actions?.remote && (
+					<p
+						data-remote-line
+						className="pt-1 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]"
+					>
+						{actions.remote.detailLine}
+					</p>
+				)}
+				{row.problems.length > 0 && (
+					<div className="flex flex-col gap-3 pt-4">
+						<ProblemCards
+							row={row}
+							actions={actions}
+							personal={personalItem && actionsFor ? actionsFor(personalItem) : null}
+							fix={fix}
+							onSection={(id) => item && onOpen(item, id)}
+						/>
+					</div>
+				)}
+				{item && (
+					<div className="pt-5">
+						<SideHeading>What it does</SideHeading>
+						<p className="text-[13px] text-muted-foreground [overflow-wrap:anywhere]">
+							{item.description ?? 'It doesn’t say.'}
+						</p>
+						<SideHeading>Works in</SideHeading>
+						<WorksIn row={row} activeProject={activeProject} />
+						<SideHeading>What it can touch</SideHeading>
+						<Access item={item} stacked />
+						<SideHeading>Used</SideHeading>
+						<Fact name="Last 7 days">
+							<span title={formatUsageTooltip(item.usage)} data-usage-value={formatUsageDisplay(item.usage)}>
+								{formatUsageDisplay(item.usage)}
+							</span>
+						</Fact>
+						{item.required_by.length > 0 && (
+							<Fact name="Needed by">{item.required_by.map((r) => r.name).join(', ')}</Fact>
+						)}
+						<div className="pt-4">
+							<OpenPage onClick={() => onOpen(item)} />
+						</div>
+					</div>
+				)}
+			</div>
+			{item && actions && (
+				<div
+					data-dacts
+					className="flex flex-none flex-wrap items-center gap-2 border-t border-border-soft px-5 py-3"
+				>
+					<ActButton act={actions.openFolder} />
+					<ActButton act={actions.handToChi} />
+					<MoreMenu actions={actions} item={item} />
+				</div>
+			)}
+		</>
 	);
 }

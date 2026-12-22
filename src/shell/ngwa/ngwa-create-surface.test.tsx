@@ -1,6 +1,6 @@
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { KIND_DEFS, NgwaCreateSurface } from './ngwa-create-surface';
+import { NgwaCreateSurface } from './ngwa-create-surface';
 import * as tauriCmd from '@/lib/tauri-cmd';
 import { useCompanionStore } from '@/shell/companion/companion-store';
 
@@ -8,7 +8,16 @@ vi.mock('@/lib/tauri-cmd', () => ({
 	pkgScaffold: vi.fn(),
 }));
 
-describe('NgwaCreateSurface — WP-24 / locked D-02', () => {
+const NAME = 'release-notes';
+const ABOUT = 'Turns merged work into notes people can read.';
+/** The form, filled in as it has to be before anything can be created. */
+function fill() {
+	fireEvent.change(screen.getByTestId('input-slug'), { target: { value: NAME } });
+	fireEvent.change(screen.getByTestId('input-description'), { target: { value: ABOUT } });
+}
+const preview = () => screen.getByTestId('ngwa-create-preview-col').textContent;
+
+describe('Create', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		useCompanionStore.getState().setDraft('');
@@ -44,11 +53,11 @@ describe('NgwaCreateSurface — WP-24 / locked D-02', () => {
 
 		// Skill is selected by default
 		const skillBtn = screen.getByTestId('kind-select-skill');
-		expect(skillBtn.getAttribute('aria-selected')).toBe('true');
+		expect(skillBtn.getAttribute('aria-current')).toBe('true');
 
 		// Check head file preview title in tri-pane preview
-		expect(screen.getAllByText('SKILL.md').length).toBeGreaterThan(0);
-		expect(screen.getByText('_templates/skill')).toBeDefined();
+		expect(preview()).toContain('SKILL.md');
+		expect(preview()).toContain('manifest.json');
 	});
 
 	it('switches kind and updates questions, chips, and previews', () => {
@@ -58,10 +67,10 @@ describe('NgwaCreateSurface — WP-24 / locked D-02', () => {
 		const agentBtn = screen.getByTestId('kind-select-agent');
 		fireEvent.click(agentBtn);
 
-		expect(agentBtn.getAttribute('aria-selected')).toBe('true');
-		expect(screen.getByText('What is its role and persona?')).toBeDefined();
-		expect(screen.getAllByText('agent.md').length).toBeGreaterThan(0);
-		expect(screen.getByText('_blueprints/agent')).toBeDefined();
+		expect(agentBtn.getAttribute('aria-current')).toBe('true');
+		expect(screen.getByText('What it does')).toBeDefined();
+		expect(preview()).toContain('agent.md');
+		expect(preview()).not.toContain('SKILL.md');
 	});
 
 	it('validates slug format and updates live manifest preview', () => {
@@ -69,20 +78,18 @@ describe('NgwaCreateSurface — WP-24 / locked D-02', () => {
 
 		const slugInput = screen.getByTestId('input-slug') as HTMLInputElement;
 
-		// Initial valid slug
-		expect(slugInput.value).toBe('release-notes');
-		expect(screen.getByText('io.royalti.release-notes')).toBeDefined();
+		fill();
+		expect(preview()).toContain('io.royalti.release-notes');
 
 		// Change slug to invalid format (e.g. spaces or uppercase become lower-hyphenated)
 		fireEvent.change(slugInput, { target: { value: 'my release notes' } });
 		expect(slugInput.value).toBe('my-release-notes');
-		expect(screen.getByText('io.royalti.my-release-notes')).toBeDefined();
+		expect(preview()).toContain('io.royalti.my-release-notes');
 
 		// Set to 1 character (invalid)
 		fireEvent.change(slugInput, { target: { value: 'a' } });
-		expect(
-			screen.getByText(/Slug must contain lowercase letters, numbers, and hyphens/i)
-		).toBeDefined();
+		expect(slugInput.getAttribute('aria-invalid')).toBe('true');
+		expect(screen.getByText('Change the name first.')).toBeDefined();
 
 		const submitBtn = screen.getByTestId('scaffold-submit-btn') as HTMLButtonElement;
 		expect(submitBtn.disabled).toBe(true);
@@ -91,12 +98,13 @@ describe('NgwaCreateSurface — WP-24 / locked D-02', () => {
 	it('validates description length threshold (>= 20 characters)', () => {
 		render(<NgwaCreateSurface />);
 
+		fill();
 		const descInput = screen.getByTestId('input-description') as HTMLTextAreaElement;
 
 		// Change description to < 20 chars
 		fireEvent.change(descInput, { target: { value: 'Short desc' } });
 
-		expect(screen.getByText(/minimum 20 characters required/i)).toBeDefined();
+		expect(screen.getByText('A little more: 10 more characters.')).toBeDefined();
 
 		const submitBtn = screen.getByTestId('scaffold-submit-btn') as HTMLButtonElement;
 		expect(submitBtn.disabled).toBe(true);
@@ -105,23 +113,25 @@ describe('NgwaCreateSurface — WP-24 / locked D-02', () => {
 		fireEvent.change(descInput, {
 			target: { value: 'This is a sufficiently long description that satisfies the threshold.' },
 		});
-		expect(screen.getByText(/enough for an engine to match against/i)).toBeDefined();
+		expect(screen.getByText('Agents read this to decide when to use it.')).toBeDefined();
 		expect(submitBtn.disabled).toBe(false);
 	});
 
 	it('toggles scope between personal and project', () => {
 		render(<NgwaCreateSurface />);
 
-		const personalBtn = screen.getByTestId('scope-personal-btn');
-		const projectBtn = screen.getByTestId('scope-project-btn');
+		fill();
+		const personalBtn = within(screen.getByTestId('scope-personal-btn')).getByRole('radio');
+		const projectBtn = within(screen.getByTestId('scope-project-btn')).getByRole('radio');
 
 		// Click personal
 		fireEvent.click(personalBtn);
-		expect(screen.getByText(/~\/\.claude\/skills\/release-notes\//i)).toBeDefined();
+		expect(preview()).toContain('~/.claude/skills/release-notes/');
 
 		// Click project
 		fireEvent.click(projectBtn);
-		expect(screen.getByText(/\.claude\/skills\/release-notes\//i)).toBeDefined();
+		expect(preview()).toContain('this project/.claude/skills/release-notes/');
+		expect(preview()).not.toContain('~/');
 	});
 
 	it('toggles capability chips and reflects in head file preview', () => {
@@ -145,7 +155,9 @@ describe('NgwaCreateSurface — WP-24 / locked D-02', () => {
 			filesWritten: ['SKILL.md', 'manifest.json', 'package.json'],
 		});
 
-		render(<NgwaCreateSurface />);
+		const onCreated = vi.fn();
+		render(<NgwaCreateSurface onCreated={onCreated} />);
+		fill();
 
 		const submitBtn = screen.getByTestId('scaffold-submit-btn') as HTMLButtonElement;
 		expect(submitBtn.disabled).toBe(false);
@@ -162,6 +174,9 @@ describe('NgwaCreateSurface — WP-24 / locked D-02', () => {
 			);
 			expect(screen.getByTestId('scaffold-success-banner')).toBeDefined();
 		});
+		// The list is read again, and the form is ready for another.
+		expect(onCreated).toHaveBeenCalledTimes(1);
+		expect((screen.getByTestId('input-slug') as HTMLInputElement).value).toBe('');
 	});
 
 	it('calls pkgScaffold and stages brief in Companion store when clicking Scaffold + brief a Chi (WP-26)', async () => {
@@ -175,6 +190,7 @@ describe('NgwaCreateSurface — WP-24 / locked D-02', () => {
 		});
 
 		render(<NgwaCreateSurface />);
+		fill();
 
 		const briefBtn = screen.getByTestId('scaffold-brief-btn');
 		fireEvent.click(briefBtn);
@@ -190,19 +206,43 @@ describe('NgwaCreateSurface — WP-24 / locked D-02', () => {
 		expect(storeState.draft).toContain('Brief for newly scaffolded Skill "release-notes"');
 		expect(storeState.draft).toContain('<!-- ikenga:auto -->');
 	});
-});
 
-describe('NgwaCreateSurface — the subhead claims only what is real', () => {
-	afterEach(() => {
-		cleanup();
+	it('starts empty, so nothing made up can be created by mistake, and says what is missing', () => {
+		render(<NgwaCreateSurface />);
+		const submit = screen.getByTestId('scaffold-submit-btn') as HTMLButtonElement;
+		expect((screen.getByTestId('input-slug') as HTMLInputElement).value).toBe('');
+		expect(submit.disabled).toBe(true);
+		expect(screen.getByText('Give it a name first.')).toBeDefined();
+		fireEvent.change(screen.getByTestId('input-slug'), { target: { value: NAME } });
+		expect(screen.getByText('Say what it does first.')).toBeDefined();
 	});
 
-	it('names no snapshot it does not read, and counts the kinds it actually lists', () => {
-		const { container } = render(<NgwaCreateSurface />);
-		expect(container.textContent).not.toContain('ngwa_snapshot');
-		expect(container.textContent).not.toMatch(/snapshot .*live/);
-		expect(container.querySelector('[data-kind-count]')?.textContent).toBe(
-			`${KIND_DEFS.length} kinds`
+	it('a name you already have is refused, with a way to that one', () => {
+		const onOpenItem = vi.fn();
+		render(
+			<NgwaCreateSurface
+				taken={[
+					{ id: `skill:personal:${NAME}`, kind: 'skill', name: NAME },
+					{ id: 'agent:personal:other', kind: 'agent', name: 'other' },
+				]}
+				onOpenItem={onOpenItem}
+			/>
 		);
+		fill();
+		expect((screen.getByTestId('scaffold-submit-btn') as HTMLButtonElement).disabled).toBe(true);
+		fireEvent.click(screen.getByRole('button', { name: 'open that one' }));
+		expect(onOpenItem).toHaveBeenCalledWith(`skill:personal:${NAME}`);
+		// An agent of that name is another thing.
+		fireEvent.click(screen.getByTestId('kind-select-agent'));
+		expect((screen.getByTestId('scaffold-submit-btn') as HTMLButtonElement).disabled).toBe(false);
+	});
+
+	it('when it couldn’t be created it says so and keeps what you typed', async () => {
+		vi.mocked(tauriCmd.pkgScaffold).mockRejectedValueOnce(new Error('disk full'));
+		render(<NgwaCreateSurface />);
+		fill();
+		fireEvent.click(screen.getByTestId('scaffold-submit-btn'));
+		expect(await screen.findByText('disk full')).toBeDefined();
+		expect((screen.getByTestId('input-slug') as HTMLInputElement).value).toBe(NAME);
 	});
 });

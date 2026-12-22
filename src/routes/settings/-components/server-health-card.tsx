@@ -72,8 +72,8 @@ export function ServerHealthCard({
 }) {
 	const verdict = assess(health, now());
 	return (
-		<div id="server-health" data-testid="server-health-card">
-			<SettingGroup title="Server health">
+		<div data-testid="server-health-card">
+			<SettingGroup title="Server health" anchor="server-health">
 				<div className="space-y-3 px-4 py-3.5 text-sm">
 					<Summary health={health} verdict={verdict} refreshing={refreshing} now={now()} />
 					<ul className="grid gap-2 sm:grid-cols-2" aria-label="Server health checks">

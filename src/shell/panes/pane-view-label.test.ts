@@ -7,7 +7,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { PaneView } from '@/lib/panes/types';
-import { shouldCapitalizeLabel, viewLabel } from './pane-view-label';
+import { routeLabelInfo, shouldCapitalizeLabel, viewLabel } from './pane-view-label';
 import type { PaneDisplayNameResolver } from './use-pane-display-names';
 
 const resolver: PaneDisplayNameResolver = (id) => {
@@ -92,5 +92,24 @@ describe('shouldCapitalizeLabel', () => {
 	it('never capitalizes a terminal label', () => {
 		const view: PaneView = { kind: 'terminal', sessionId: 'sess-1' };
 		expect(shouldCapitalizeLabel(view, 'claude · shell')).toBe(false);
+	});
+});
+
+describe('Ngwa tab names', () => {
+	it.each([
+		['/ngwa/installed?view=attention', 'Installed'],
+		['/ngwa/store?kind=apps', 'Store'],
+		['/ngwa/scopes?by=engines', 'Compare'],
+		['/ngwa/health?section=cron', 'System check'],
+	])('%s is called %s, whatever it is filtered by', (path, label) => {
+		expect(routeLabelInfo(path).label).toBe(label);
+	});
+
+	it('an item is named by what it is, not by its address', () => {
+		const name = (id: string) => (id === 'com.ikenga.git' ? 'Git' : undefined);
+		expect(routeLabelInfo('/ngwa/item/com.ikenga.git?tab=files', name)).toEqual({
+			label: 'Git',
+			resolved: true,
+		});
 	});
 });

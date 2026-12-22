@@ -34,17 +34,17 @@ describe('server limits (unavailable by design vs failed)', () => {
 		]);
 		expect(limits.map((l) => l.source)).toEqual(['kernel', 'trust', 'engine_assets']);
 		expect(serverLimitsLine(limits)).toBe(
-			'On this server: package runtime, trust and engine placement are desktop-only'
+			'Only in the desktop app: running packages, signatures and what packages add to engines'
 		);
 	});
 
-	it('reads singular for one limit and plural for two', () => {
+	it('reads as one line for one limit and for two', () => {
 		expect(serverLimitsLine(serverLimits([src('trust', TRUST, true)]))).toBe(
-			'On this server: trust is desktop-only'
+			'Only in the desktop app: signatures'
 		);
 		expect(
 			serverLimitsLine(serverLimits([src('kernel', KERNEL, true), src('trust', TRUST, true)]))
-		).toBe('On this server: package runtime and trust are desktop-only');
+		).toBe('Only in the desktop app: running packages and signatures');
 		expect(serverLimitsLine([])).toBe('');
 	});
 

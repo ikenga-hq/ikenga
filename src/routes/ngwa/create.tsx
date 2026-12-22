@@ -1,35 +1,30 @@
-// /ngwa/create — Ngwa In-Shell Scaffolding Surface (WP-24 / locked D-02).
-//
-// Mounts the 12-kind adaptive 4-question interview with live tri-pane preview.
+// /ngwa/create — make a new one. `?kind=` and `?scope=` fill in the form.
 
-import { createFileRoute } from '@tanstack/react-router';
+import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { z } from 'zod';
 import { useNgwaSnapshot } from '@/lib/ngwa/use-ngwa-snapshot';
 import { NgwaCreateSurface } from '@/shell/ngwa/ngwa-create-surface';
-import { NgwaTabs } from '@/shell/ngwa/ngwa-tabs';
 import '@/shell/ngwa/ngwa.css';
 
-const createSearchSchema = z.object({
-	kind: z.string().optional(),
-	scope: z.string().optional(),
-});
-
 function NgwaCreatePage() {
-	const search = Route.useSearch();
-	const { items } = useNgwaSnapshot();
-
+	const { kind, scope } = Route.useSearch();
+	const navigate = useNavigate();
+	const { items, refetch } = useNgwaSnapshot();
 	return (
-		<div className="view-ngwa flex-1 min-h-0 flex flex-col">
-			<NgwaTabs activeTab="create" installedCount={items.length} />
-			<NgwaCreateSurface
-				initialKind={search.kind}
-				initialScope={search.scope}
-			/>
-		</div>
+		<NgwaCreateSurface
+			initialKind={kind}
+			initialScope={scope}
+			taken={items}
+			onCreated={refetch}
+			onOpenItem={(itemId) => void navigate({ to: '/ngwa/item/$itemId', params: { itemId } })}
+		/>
 	);
 }
 
 export const Route = createFileRoute('/ngwa/create')({
 	component: NgwaCreatePage,
-	validateSearch: createSearchSchema,
+	validateSearch: z.object({
+		kind: z.string().optional().catch(undefined),
+		scope: z.string().optional().catch(undefined),
+	}),
 });
