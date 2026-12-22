@@ -23,7 +23,7 @@ import { isBetweenTurns } from './model';
 import { QuestionCard } from './question-card';
 import { StateMark } from './state-mark';
 import { TimelineContext, type TimelineShared } from './timeline-context';
-import { type Row, WindowList, type WindowListHandle } from './window-list';
+import { type ReadingPlace, type Row, WindowList, type WindowListHandle } from './window-list';
 
 type TimelineRow = Row &
 	(
@@ -32,6 +32,17 @@ type TimelineRow = Row &
 		| { kind: 'earlier' | 'waiting' }
 		| { kind: 'sending'; text: string }
 	);
+
+/** Where each conversation was being read, while the app is open. */
+const places = new Map<string, ReadingPlace>();
+function placeIn(sessionId: string): ReadingPlace {
+	let place = places.get(sessionId);
+	if (!place) {
+		place = { at: null };
+		places.set(sessionId, place);
+	}
+	return place;
+}
 
 /** Heights before a row has been drawn; only the scrollbar shows a bad one. */
 function guess(item: TurnItem): number {
@@ -344,6 +355,7 @@ export function Timeline({
 					handle={list}
 					onNearTop={load}
 					onPlace={onPlace}
+					place={sessionId ? placeIn(sessionId) : undefined}
 				/>
 				{place !== 'end' && (
 					<button
