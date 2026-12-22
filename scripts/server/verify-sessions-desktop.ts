@@ -54,7 +54,7 @@ const said = (from) => got.slice(from)
 Object.assign(window, { cmd, files, got, until, follow, ev, said });
 const report = (r) => fetch('/result', { method: 'POST', body: JSON.stringify(r) });
 for (;;) {
-	const step = await fetch('/next').then((r) => (r.status === 200 ? r.text() : null)).catch(() => null);
+	const step = await fetch('/next?window=' + (new URLSearchParams(location.search).get('window') ?? 'main')).then((r) => (r.status === 200 ? r.text() : null)).catch(() => null);
 	if (step === null) { await new Promise((r) => setTimeout(r, 100)); continue; }
 	try {
 		const run = new Function('return (async () => {' + step + '})()');
@@ -72,20 +72,22 @@ const built = await Bun.build({ entrypoints: [entry], target: 'browser' }).final
 if (!built.success) throw new AggregateError(built.logs, 'the page did not build');
 const script = await built.outputs[0]!.text();
 
-let next: string | null = null;
+let next: { step: string; window: string } | null = null;
 let answered: ((r: Json) => void) | null = null;
 let loads = 0;
 const page = Bun.serve({
 	port: 1420,
 	hostname: 'localhost',
 	async fetch(req) {
-		const { pathname } = new URL(req.url);
+		const { pathname, searchParams } = new URL(req.url);
 		if (pathname === '/page.js')
 			return new Response(script, { headers: { 'content-type': 'text/javascript' } });
 		if (pathname === '/next') {
-			const step = next;
+			if (next === null || next.window !== searchParams.get('window'))
+				return new Response(null, { status: 204 });
+			const { step } = next;
 			next = null;
-			return step === null ? new Response(null, { status: 204 }) : new Response(step);
+			return new Response(step);
 		}
 		if (pathname === '/result') {
 			answered?.(await req.json());
@@ -99,12 +101,12 @@ const page = Bun.serve({
 	},
 });
 
-/** Run `step` in the app's window and give back what it returns. */
-async function inPage(step: string, ms = 30_000): Promise<Json> {
+/** Run `step` in one of the app's windows and give back what it returns. */
+async function inPage(step: string, ms = 30_000, window = 'main'): Promise<Json> {
 	const result = new Promise<Json>((res) => {
 		answered = res;
 	});
-	next = step;
+	next = { step, window };
 	const r = await Promise.race([result, sleep(ms).then(() => ({ error: 'the page is silent' }))]);
 	if (r.error) throw new Error(r.error);
 	return r.ok;
@@ -136,7 +138,8 @@ const processes = (mark: string) =>
 		}
 	});
 const engines = () => processes('stream-json');
-const app = () => processes('ikenga-desktop').filter((p) => !processes('xvfb').includes(p));
+const app = () =>
+	processes(bin).filter((pid) => readFileSync(`/proc/${pid}/cmdline`, 'utf8') === `${bin}\0`);
 
 async function start() {
 	const before = loads;
@@ -201,6 +204,52 @@ try {
 		must(by.outcome === 'allowed' && by.by.via === 'operator', by);
 		return `by ${by.by.name}`;
 	});
+	await check('an approval can be answered from the daemon a phone talks to', async () => {
+		const file = join(home, '.local/share/app.ikenga/daemon/daemon.json');
+		if (!existsSync(file)) return 'NOT CHECKED: the app found no ikenga-server (build it first)';
+		const { port, token } = JSON.parse(readFileSync(file, 'utf8'));
+		const daemon = async (cmd: string, args: Json): Promise<Json> => {
+			const r = await fetch(`http://127.0.0.1:${port}/api/rpc`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+				body: JSON.stringify({ cmd, args }),
+			});
+			const body: Json = await r.json();
+			must(body.ok, body);
+			return body.data;
+		};
+		/** The daemon's copies of this conversation's approvals, still open. */
+		const open = async () =>
+			(await daemon('notifications_list', { kinds: ['permission'] })).filter(
+				(n: Json) =>
+					n.dedupeKey?.startsWith(`permission:relay:permission:session:${id}:`) &&
+					n.resolvedAt == null
+			);
+		const settle = async (count: number) => {
+			for (let i = 0; i < 100 && (await open()).length !== count; i++) await sleep(100);
+			const rows = await open();
+			must(rows.length === count, { expected: count, rows });
+			return rows;
+		};
+		const ask = (command: string) =>
+			inPage(`
+				window.from = got.length;
+				chat.sendPrompt('PROBE:shell:${command}');
+				return (await until('an ask', ev('ask_opened'), from)).event;`);
+		const ended = `return (await until('the end', ev('turn_ended'), from)).event.reason;`;
+		await ask('touch relayed.txt');
+		const [row] = await settle(1);
+		await daemon('permission_decide', { notificationId: row.id, decision: 'allow_once' });
+		await inPage(ended);
+		must(existsSync(join(work, 'relayed.txt')), 'the answer did not reach the engine');
+		const { notification_id } = await ask('touch here.txt');
+		await settle(1);
+		await inPage(
+			`await cmd.invoke('permission_decide', { notificationId: ${notification_id}, decision: 'deny' }); ${ended}`
+		);
+		await settle(0);
+		return 'and one answered here leaves it';
+	});
 	await check('attaches a large picture, sends it, and reads it back', async () => {
 		const bytes = 6 * 1024 * 1024;
 		const r = await inPage(`
@@ -246,6 +295,37 @@ try {
 			r.told.map((n: Json) => n.dedupeKey)
 		);
 		return `${r.seqs.length} events, and a notification that it finished`;
+	});
+	await check('a popped-out window follows, and lets go when it closes', async () => {
+		const out = 'detached-1';
+		await inPage(`
+			chat.disconnect();
+			await cmd.invoke('window_spawn', { descriptor: { label: '${out}', kind: 'single-surface', surface_set: [], project_id: null, layout_key: '${out}' } });`);
+		const step = `
+			window.chat = follow('${id}');
+			await until('hello', (m) => m.type === 'hello');
+			const from = got.length;
+			chat.sendPrompt('PROBE:shell:sleep 2; touch popped.txt');
+			const { event } = await until('an ask', ev('ask_opened'), from);
+			await cmd.invoke('permission_decide', { notificationId: event.notification_id, decision: 'allow_once' });
+			return (await cmd.sessionList({})).length;`;
+		must((await inPage(step, 30_000, out)) === 1, 'the list is wrong there');
+		const told = await inPage(`
+			const count = async () => (await cmd.invoke('notifications_list', {}))
+				.filter((n) => n.dedupeKey?.startsWith('run:${id}:'))
+				.reduce((sum, n) => sum + n.count, 0); // unread ones are folded together
+			const before = await count();
+			await cmd.invoke('window_close', { label: '${out}' });
+			for (let i = 0; i < 100 && (await cmd.sessionGet('${id}')).state !== 'idle'; i++)
+				await new Promise((r) => setTimeout(r, 100));
+			await new Promise((r) => setTimeout(r, 300));
+			window.chat = follow('${id}');
+			await until('hello', (m) => m.type === 'hello', got.length);
+			return { before, after: await count() };`);
+		must(existsSync(join(work, 'popped.txt')), 'the turn did not finish');
+		// As above: a notification only comes when nobody was watching.
+		must(told.after === told.before + 1, told);
+		return 'the turn went on, and its end was announced';
 	});
 	await check('quitting mid-turn ends the turn and leaves no engine', async () => {
 		await inPage(`
@@ -303,9 +383,10 @@ try {
 		return 'it stops asking';
 	});
 } finally {
-	for (const pid of app()) process.kill(Number(pid), 'SIGKILL');
+	// The display ends by itself once the app has.
+	for (const pid of [...app(), ...processes('ikenga-server')]) process.kill(Number(pid), 'SIGKILL');
+	await Promise.race([running.exited, sleep(5000)]);
 	running.kill();
-	await running.exited;
 	page.stop(true);
 	model.stop();
 }
