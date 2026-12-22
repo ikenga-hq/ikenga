@@ -58,6 +58,7 @@ The app already has viewers for images, video, audio, PDF, Word (.docx), Excel, 
 7. **Web images wait for "Load image"** and name the site first (spec §10).
 8. **Attach by choosing, pasting or dropping.** The phone also offers the camera. Send waits for uploads. A refused file goes first in the list, says why, and is left out of the message.
 9. **Pictures Claude looked at** appear when you open that step.
+10. **Attachments are kept with the session,** outside the project folder, and deleted with it. Decided by the user on 2026-12-22. The engine must be allowed to read that folder, or it will ask each time.
 
 ## Components
 
@@ -152,7 +153,7 @@ The spec was not changed. These are gaps or tensions the design ran into.
 6. **§9.2: `disabledReason` wording.** "Needs dispatch — this device is View only" uses an internal word. The design adds a plain sentence above it.
 7. **§9.4: the phone header.** The current header shows the person, the server and "Forget this device". The design keeps the first two above the tabs and needs a home for the last.
 8. **§6.3: which files get a preview?** `artifact` is the only file event. A picture made by a command, such as a screenshot script, appears only as text in its output. The host needs a file event with path, type and size, or a rule for finding them.
-9. **§6.1: how a file gets to the server.** `prompt` has `content[]`, which can carry or point to a file, but no upload path, progress or storage place is defined. The spec leaves attachments to phase 7, but viewing and attaching now ship together (decided by the user on 2026-12-22). So the spec needs to define the upload and move attachments to the same phase as viewing.
+9. **§6.1: how a file gets to the server.** `prompt` has `content[]`, which can carry or point to a file, but no upload path or progress is defined. The storage place is decided: with the session, outside the project folder, deleted with the session. The spec leaves attachments to phase 7, but viewing and attaching now ship together (decided by the user on 2026-12-22). So the spec needs to define the upload and move attachments to the same phase as viewing.
 10. **§5: `DriverCaps` covers images only.** Other attachments could be saved on the server and passed to the engine as a path. An engine without images would then get the path too, or refuse; the spec should say which.
 11. **Files change after a turn.** Previews show the file as it is now, not as it was. The design says so only when a file is gone.
 12. **iPhone photos are often HEIC,** which the viewer can't show. The upload should convert them to JPEG.
@@ -164,4 +165,3 @@ The spec was not changed. These are gaps or tensions the design ran into.
 | 1 | Should a denial be able to carry a reason? Claude accepts one; `permission_decide` has no field for it | Later |
 | 2 | Should starting a conversation get its own shortcut? | Not yet. The palette covers it |
 | 3 | Is 25 MB per attachment right? It matches the existing preview limit | Yes, until real use says otherwise |
-| 4 | Where are attachments kept, and for how long? | With the session, outside the project folder, deleted with the session. The engine must be allowed to read that folder, or it will ask each time |
