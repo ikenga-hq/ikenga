@@ -9,6 +9,9 @@ import { type ChiCacheRow, chiList } from '@/lib/tauri-cmd';
 import { EngineLogo } from '@/conversation/engine-logo';
 import { openConversation } from '@/shell/conversations/open';
 import { useConversationsEnabled } from '@/shell/conversations/store';
+import { honestRpcError } from '@/lib/transport/unavailable';
+import { PanelButton } from '@/shell/notifications/needs-you-row';
+import { Notice } from '@/shell/work-lists/list';
 
 const LIMIT = 15;
 
@@ -31,12 +34,24 @@ export function RecentRuns() {
 		retry: false,
 		staleTime: 10_000,
 	});
+	if (enabled && query.isError && !query.data) {
+		return (
+			<Notice
+				tone="danger"
+				title="Couldn’t read the recent runs"
+				actions={
+					<PanelButton kind="outline" onClick={() => void query.refetch()}>
+						Try again
+					</PanelButton>
+				}
+			>
+				{honestRpcError(query.error)}
+			</Notice>
+		);
+	}
 	if (!enabled || !query.data || query.data.length === 0) return null;
 	return (
-		<section
-			aria-labelledby="automations-recent-runs"
-			className="mt-6 rounded-lg border border-border"
-		>
+		<section aria-labelledby="automations-recent-runs" className="rounded-lg border border-border">
 			<h2
 				id="automations-recent-runs"
 				className="m-0 border-b border-border px-4 py-2.5 text-sm font-semibold"

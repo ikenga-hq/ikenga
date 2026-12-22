@@ -44,6 +44,7 @@ pub mod statusline;
 pub mod tasks;
 pub mod terminal;
 pub mod trust;
+pub mod work_lists;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

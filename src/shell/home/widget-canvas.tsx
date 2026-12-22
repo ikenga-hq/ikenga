@@ -39,10 +39,12 @@ import {
 	type HomeInboxRow,
 	type HomeTaskRow,
 } from '@/lib/queries/home-widgets';
-import { listScratchpads } from '@/lib/iyke/memory';
 import { useAllSkillActions } from '@/shell/palette-actions';
 import { LS_LAYOUT, savedLayout, useHomeView } from './home-view';
-import type { SkillAction } from '@/lib/tauri-cmd';
+import { useShellStore } from '@/lib/shell/shell-store';
+import { isRemoteWebSession, type SkillAction } from '@/lib/tauri-cmd';
+import { scratchpadsQueryOptions } from '@/lib/work-lists/scratchpads';
+import { projectScope } from '@/lib/work-lists/todos';
 import { createClaudeTerminalSession } from '@/terminal/single-terminal';
 
 // ───────────────────────── icons ─────────────────────────
@@ -503,31 +505,26 @@ export function QuickBody() {
 }
 
 function PadBody() {
-	// Lightweight: list scratchpads, render preview of the most-recent entry.
-	// Avoids a second read-by-name fetch — `preview` is exactly what we want
-	// on the home tile (full body lives at `/scratchpads`).
-	const { data, isLoading } = useQuery({
-		queryKey: ['home', 'scratchpads'],
-		queryFn: () => listScratchpads(),
-		staleTime: 30_000,
-		refetchOnWindowFocus: true,
+	// The newest one's preview, from the list the sidebar and the page show.
+	const projectId = useShellStore((s) => s.activeProjectId);
+	const { data, isError } = useQuery({
+		...scratchpadsQueryOptions(projectScope(projectId)),
+		enabled: !isRemoteWebSession(),
 	});
-	const first = data?.scratchpads?.[0];
-	if (isLoading && !first) {
-		return (
-			<div
-				style={{ color: 'var(--fg-faint)', fontSize: 12, padding: '20px 0', textAlign: 'center' }}
-			>
-				Loading…
-			</div>
-		);
-	}
+	const first = data?.[0];
+	const says = isRemoteWebSession()
+		? 'Only in the desktop app for now'
+		: isError
+			? "Couldn't read your scratchpads"
+			: data
+				? 'No scratchpads yet.'
+				: 'Loading…';
 	if (!first) {
 		return (
 			<div
-				style={{ color: 'var(--fg-faint)', fontSize: 12, padding: '20px 0', textAlign: 'center' }}
+				style={{ color: 'var(--fg-muted)', fontSize: 12, padding: '20px 0', textAlign: 'center' }}
 			>
-				No scratchpads yet.
+				{says}
 			</div>
 		);
 	}

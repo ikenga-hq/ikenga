@@ -700,6 +700,12 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0075_chi_cache_live_sessions",
         include_str!("../migrations/0075_chi_cache_live_sessions.sql"),
     ),
+    // who added and changed a to-do or scratchpad, and what the person wrote
+    (
+        76,
+        "0076_work_list_writers",
+        include_str!("../migrations/0076_work_list_writers.sql"),
+    ),
 ];
 
 /// Embedded migration set, kept in lockstep with `migrations/*.sql`. Tracked

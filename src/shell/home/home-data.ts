@@ -3,7 +3,6 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import { listTodos, type Todo } from '@/lib/iyke/memory';
 import { terminalOf } from '@/lib/queries/needs-you';
 import { projectArtifactsQueryOptions } from '@/lib/queries/project-artifacts';
 import { seatsQueryKey } from '@/lib/queries/seats';
@@ -16,6 +15,7 @@ import {
 	type NotificationRow,
 	type SeatView,
 } from '@/lib/tauri-cmd';
+import { nextTodos, type TodoView, useProjectTodos } from '@/lib/work-lists/todos';
 import { useAutomations } from '@/shell/automations/use-automations';
 import type { AutomationRow } from '@/shell/automations/types';
 import { engineRunsInTerminal } from '@/shell/companion/resolve-target';
@@ -263,31 +263,16 @@ export function useCameOutToday(now: number): Part<ArtifactRow> {
 	return partOf(query, rows);
 }
 
-const TODO_RANK: Partial<Record<Todo['status'], number>> = { in_progress: 0, open: 1, blocked: 2 };
-
-export function useNextTodos(): Part<Todo> & { queryKey: readonly unknown[] } {
-	const projectId = useShellStore((s) => s.activeProjectId);
-	const queryKey = queryKeys.home.todos(projectId);
-	const query = useQuery({
-		queryKey,
-		queryFn: async () => (await listTodos({ scope: `project:${projectId}` }))?.todos ?? [],
-		staleTime: 15_000,
-		// Agents add these too, and nothing announces it.
-		refetchInterval: 60_000,
-	});
-	const rows = useMemo(
-		() =>
-			query.data
-				?.filter((t) => TODO_RANK[t.status] !== undefined)
-				.sort((a, b) => TODO_RANK[a.status]! - TODO_RANK[b.status]!),
-		[query.data]
-	);
-	return { ...partOf(query, rows), queryKey };
+/** Under way first, then free to start, then waiting. */
+export function useNextTodos(): Part<TodoView> {
+	const list = useProjectTodos(useShellStore((s) => s.activeProjectId));
+	const rows = useMemo(() => nextTodos(list.views), [list.views]);
+	return { rows, state: list.state, error: list.problem, retry: list.retry };
 }
 
 /** What runs on a clock, soonest known run first. */
 export function useScheduled(): Part<AutomationRow> {
-	const { rows, isLoading, error, refetch } = useAutomations();
+	const { rows, state, problems, refetch } = useAutomations();
 	const scheduled = useMemo(
 		() =>
 			rows
@@ -295,8 +280,13 @@ export function useScheduled(): Part<AutomationRow> {
 				.sort((a, b) => (a.nextRunAtMs ?? Infinity) - (b.nextRunAtMs ?? Infinity)),
 		[rows]
 	);
-	return partOf(
-		{ isError: Boolean(error), error, refetch },
-		isLoading || error ? undefined : scheduled
-	);
+	// Workflows aren't on a clock, so they are none of this part's.
+	const problem = problems.find((p) => p.part !== 'workflows');
+	return {
+		rows: scheduled,
+		// A part that couldn't be read is not "nothing scheduled".
+		state: state === 'ready' && problem && scheduled.length === 0 ? 'failed' : state,
+		error: problem ? `${problem.what}: ${problem.why}` : null,
+		retry: refetch,
+	};
 }

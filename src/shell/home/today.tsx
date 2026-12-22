@@ -6,21 +6,22 @@
 // Every part reads a list some other surface already shows, so nothing here
 // can disagree with it; see `home-data.ts`.
 
-import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AppWindow, CalendarClock, FolderOpen } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { completeTodo } from '@/lib/iyke/memory';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useNeedsYou } from '@/lib/queries/needs-you';
 import { formatRelativeTime } from '@/lib/relative-time';
 import { isSidebarHidden, useShellStore } from '@/lib/shell/shell-store';
-import { toast } from '@/lib/toast';
 import { useNow } from '@/lib/use-now';
+import { plural } from '@/lib/work-lists/words';
+import { rowState } from '@/shell/automations/groups';
 import { openBoard } from '@/shell/chi-board/board-store';
 import { openSessionInPane } from '@/shell/companion/seat-actions';
 import { useSessionFigures } from '@/shell/companion/seat-sessions';
 import { openConversation } from '@/shell/conversations/open';
 import { PanelButton, StateMark } from '@/shell/notifications/needs-you-row';
+import { useTodoChanges } from '@/shell/todos/use-todo-change';
+import { todoLine, useWho } from '@/shell/todos/who';
 import {
 	type OpenSession,
 	type Part,
@@ -39,7 +40,6 @@ import { doingText, headingFor, pastText, sublineFor } from './words';
 
 const MOST = 4;
 const go = (path: string) => usePaneStore.getState().navigateFocused(path);
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 function SessionRow({ session, now }: { session: OpenSession; now: number }) {
 	const { amt } = useSessionFigures(session.terminalId);
@@ -100,22 +100,9 @@ function PastRow({ past, now }: { past: PastSession; now: number }) {
 	);
 }
 
-const TODO_WORD: Record<string, string> = { in_progress: 'in progress', blocked: 'blocked' };
-
 function NextSection({ part }: { part: ReturnType<typeof useNextTodos> }) {
-	const qc = useQueryClient();
-	const finish = useMutation({
-		mutationFn: (id: string) => completeTodo(id),
-		onError: (e) =>
-			toast({
-				label: `Couldn't finish that to-do: ${e instanceof Error ? e.message : String(e)}`,
-				variant: 'error',
-			}),
-		onSettled: () => {
-			void qc.invalidateQueries({ queryKey: part.queryKey });
-			void qc.invalidateQueries({ queryKey: ['explorer-todos'] });
-		},
-	});
+	const who = useWho();
+	const changes = useTodoChanges();
 	return (
 		<Section
 			id="next"
@@ -125,28 +112,40 @@ function NextSection({ part }: { part: ReturnType<typeof useNextTodos> }) {
 			onAll={() => go('/todos')}
 			failed="Couldn't load this project's to-dos"
 		>
-			{part.rows.slice(0, MOST).map((t) => (
-				<Row
-					key={t.id}
-					mark={<StateMark kind="done" />}
-					title={t.title}
-					detail={[TODO_WORD[t.status], t.assignee && `for ${t.assignee}`]
-						.filter(Boolean)
-						.join(' · ')}
-					openHint="Open to-dos"
-					onOpen={() => go('/todos')}
-					action={
-						<PanelButton
-							kind="quiet"
-							aria-label={`Done: ${t.title}`}
-							disabled={finish.isPending && finish.variables === t.id}
-							onClick={() => finish.mutate(t.id)}
-						>
-							Done
-						</PanelButton>
-					}
-				/>
-			))}
+			{part.rows.slice(0, MOST).map((v) => {
+				const { id, title } = v.todo;
+				const problem = changes.problemOf(id);
+				const group =
+					v.group === 'open' ? '' : v.group === 'blocked' ? 'Blocked. ' : 'In progress. ';
+				return (
+					<Row
+						key={id}
+						mark={<StateMark kind={v.group === 'blocked' ? 'parked' : 'done'} />}
+						title={title}
+						detail={
+							problem ? (
+								<span role="alert" className="text-[var(--danger-text)]">
+									{problem.text}
+								</span>
+							) : (
+								group + todoLine(v, who.of(v.todo))
+							)
+						}
+						openHint={title}
+						onOpen={() => go(`/todos?todo=${encodeURIComponent(id)}`)}
+						action={
+							<PanelButton
+								kind="quiet"
+								aria-label={`${problem ? 'Try again' : 'Done'}: ${title}`}
+								disabled={changes.busy(id)}
+								onClick={problem?.again ?? (() => void changes.change(v.todo, { status: 'done' }))}
+							>
+								{problem ? 'Try again' : 'Done'}
+							</PanelButton>
+						}
+					/>
+				);
+			})}
 		</Section>
 	);
 }
@@ -338,7 +337,7 @@ export function Today() {
 								mark={<RowIcon icon={CalendarClock} />}
 								title={r.name}
 								detail={r.cronWords}
-								aside={r.paused ? 'paused' : r.lastStatus}
+								aside={rowState(r)}
 								openHint="Open Automations"
 								onOpen={() => go('/automations')}
 							/>
