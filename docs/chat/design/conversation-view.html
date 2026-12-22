@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Ikenga conversation view</title>
-<meta name="claude:search" content="Interactive design prototype of a conversation view for a desktop app that runs coding agents. Switch between states such as streaming, approval, question, offline and failed, between desktop pane widths and a phone, and between dark and light. Also known as a chat interface mockup or agent session viewer.">
+<meta name="claude:search" content="Interactive design prototype of a conversation view for a desktop app that runs coding agents. Switch between states such as streaming, approval, question, offline and failed, view images, video and documents, attach files, and switch between desktop pane widths and a phone, and dark and light. Also known as a chat interface mockup or agent session viewer.">
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400..600&family=Inter:wght@400..700&family=JetBrains+Mono:wght@400..600&display=swap" rel="stylesheet">
 <style>
 /* @ikenga/tokens 0.5.1, generated. The package is the source of truth. */
@@ -418,6 +418,7 @@ html, body { height: 100%; margin: 0; }
 .btn.ghost:hover { color: var(--fg) !important; }
 .btn.ico { width: var(--btn-h); min-height: var(--btn-h); padding: 0; font-size: 16px !important; }
 .btn[aria-disabled='true'], .btn:disabled { cursor: not-allowed; background: transparent; border-color: var(--border); color: var(--fg-muted) !important; filter: none; }
+.btn.ghost[aria-disabled='true'] { border-color: transparent; }
 .phone .btn { min-height: 44px; padding: 0 14px; font-size: 15px !important; }
 .phone .btn.ico { width: 44px; padding: 0; font-size: 20px !important; }
 
@@ -510,7 +511,41 @@ pre { margin: 0; font: var(--cv-meta)/1.6 var(--font-mono); }
 
 .art { display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 12px; border-color: var(--edge); }
 .art .th { flex: none; width: 52px; height: 40px; display: grid; place-items: center; border-radius: var(--radius-sm); background: var(--tint-files-bg); color: var(--tint-files-fg); font-size: 20px; border: 1px solid var(--border); }
-.art div { min-width: 0; flex: 1; } .art b { display: block; font-weight: 600; } .art small { display: block; font: var(--cv-meta) var(--font-mono); color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.art div { min-width: 0; flex: 1; } .art b { display: block; font-weight: 600; } .art small.p { font-family: var(--font-mono); } .aud .player { padding: 0 12px 8px; } .art small { display: block; font-size: var(--cv-meta); color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.files { margin: 0; padding: 0; list-style: none; border-color: var(--edge); } .files li + li { border-top: 1px solid var(--border-soft); }
+.art em { display: block; font-style: normal; font-size: var(--cv-meta); } .art.gone b { font-weight: 500; color: var(--fg-muted); }
+.web { display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 12px; margin: 0; border-color: var(--edge); } .web .th { flex: none; color: var(--fg-muted); font-size: 20px; } .web div { flex: 1; min-width: 0; } .web b { display: block; font-weight: 600; overflow-wrap: anywhere; } .web small { display: block; font-size: var(--cv-meta); color: var(--fg-muted); }
+figure.web { display: block; padding: 0; } figure.web svg { width: 100%; max-height: 260px; border-radius: var(--radius-md); display: block; } figcaption { margin-top: 4px; font-size: var(--cv-meta); color: var(--fg-muted); }
+
+/* Pictures and video: the picture is the button; its name stays under it. */
+.pics { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 8px; } .pics[data-n='4'] { grid-template-columns: repeat(4, minmax(0, 1fr)); } .pics[data-n='1'] { grid-template-columns: minmax(0, 440px); } .pics li { min-width: 0; }
+.pic { display: block; width: 100%; padding: 0; background: none; border: 0; border-radius: var(--radius-md); text-align: left; }
+.pic .im { position: relative; display: grid; place-items: center; aspect-ratio: 16 / 10; overflow: hidden; background: var(--bg-sunken); border: 1px solid var(--edge); border-radius: var(--radius-md); } .pic:hover .im { border-color: var(--fg); }
+.pic .im > svg, .pic .im > img { width: 100%; height: 100%; object-fit: contain; display: block; min-height: 0; }
+.pic .cap { display: flex; gap: 8px; margin-top: 4px; font-size: var(--cv-meta); color: var(--fg-muted); } .pic .cap .p { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); }
+.play, .plus { position: absolute; display: grid; place-items: center; background: rgb(12 10 8 / 0.82); color: #fff; } .play { width: 52px; height: 52px; border-radius: 50%; font-size: 22px; padding-left: 3px; } .plus { inset: 0; font-size: 16px; font-weight: 600; }
+.len { font-size: var(--cv-meta); font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--fg-muted); }
+.player { display: flex; align-items: center; gap: 10px; width: 100%; } .player input { flex: 1; min-width: 40px; height: var(--tap); margin: 0; accent-color: var(--fg); }
+
+/* Attachments, in the composer and in the message that carried them. */
+.atts { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none; } .comp .atts { margin: 6px 0 0; padding: 0 10px; max-height: 206px; overflow: auto; }
+.atts li { position: relative; display: flex; align-items: center; max-width: 100%; overflow: hidden; background: var(--bg-surface); border: 1px solid var(--edge); border-radius: var(--radius-md); } .comp .atts li { background: var(--bg-base); } .atts li.bad { border-color: var(--mark-danger); } .atts li.bad small { color: var(--say-danger); }
+.chip { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 44px; padding: 4px 12px 4px 4px; background: none; border: 0; text-align: left; outline-offset: -2px !important; } button.chip:hover { background: var(--bg-raised); }
+.tn { flex: none; width: 46px; height: 36px; display: grid; place-items: center; overflow: hidden; border-radius: var(--radius-sm); background: var(--bg-sunken); color: var(--fg-muted); font-size: 18px; } .tn > svg:not(.i), .tn img { width: 100%; height: 100%; object-fit: cover; }
+.tx { min-width: 0; } .tx b, .tx small { display: block; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--cv-meta); } .tx b { font-weight: 500; max-width: 200px; } .tx small { color: var(--fg-muted); }
+.atts .prog { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--fg); }
+.cv.drop::after { content: 'Drop to attach'; position: absolute; inset: 8px; z-index: 9; display: grid; place-items: center; background: color-mix(in srgb, var(--bg-base) 88%, transparent); border: 2px dashed var(--fg); border-radius: var(--radius-lg); font-weight: 600; pointer-events: none; }
+
+/* The viewer. */
+.vwr { --cv-meta: 12px; --tap: 28px; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--bg-base); outline-offset: -2px !important; container: vwr / inline-size; } .phone .vwr { --cv-meta: 13px; --tap: 44px; position: absolute; inset: 0; z-index: 10; }
+.step { display: inline-flex; align-items: center; gap: 2px; flex: none; } .flip svg { transform: rotate(180deg); } .vft { flex: none; display: flex; align-items: center; padding: 6px 12px 14px; border-top: 1px solid var(--border-soft); } .vft .sp { flex: 1; }
+.vimg { flex: 1; min-height: 0; overflow: auto; display: flex; background: var(--bg-sunken); outline-offset: -2px !important; } .vimg > div { flex: none; margin: auto; padding: 16px; } .vimg svg, .vimg img { display: block; width: 100%; } .vimg > div[style='width:100%'] { height: 100%; } .vimg > div[style='width:100%'] > * { height: 100%; object-fit: contain; }
+.vvid, .vaud { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; gap: 12px; padding: 16px; background: var(--bg-sunken); } .vvid .scrn { min-height: 0; } .vvid svg:not(.i) { display: block; width: 100%; max-height: 60vh; } .vaud { align-items: center; } .vaud > svg.i { font-size: 48px; color: var(--fg-muted); }
+.vdoc { flex: 1; min-height: 0; overflow: auto; padding: 20px max(16px, calc(50% - 340px)); outline-offset: -2px !important; } .vdoc.flush { padding: 8px 0; background: var(--bg-sunken); } .vdoc.desk { background: var(--bg-raised); } .vdoc h3 { font-size: 1.25em; line-height: 1.3; }
+.vdoc table { width: 100%; border-collapse: collapse; font-size: var(--body-size); } .vdoc :is(th, td) { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: right; font-weight: 400; font-variant-numeric: tabular-nums; } .vdoc th:first-child { text-align: left; overflow-wrap: anywhere; } .vdoc thead th { font-weight: 600; position: sticky; top: -20px; background: var(--bg-base); }
+.paper { position: relative; max-width: 620px; margin: 0 auto 16px; padding: 9% 9% 14%; background: #fff; color: #1d1d1f; box-shadow: var(--shadow-2); font: 15px/1.6 Georgia, serif; } .paper h3 { margin: 0; font-size: 24px; } .paper h4 { margin: 20px 0 4px; font-size: 16px; } .paper p { margin: 0 0 8px; } .paper footer { position: absolute; bottom: 5%; left: 0; right: 0; text-align: center; font-size: 13px; }
+.ptab .off { background: none; color: var(--fg-muted); } .ptab .off::after { display: none; }
 
 .turnend { display: flex; align-items: center; gap: 10px; margin-left: calc(-1 * var(--hang)); margin-top: 4px; font-size: var(--cv-meta); color: var(--fg-muted); }
 .turnend::after { content: ''; flex: 1; height: 1px; background: var(--border); }
@@ -625,11 +660,15 @@ kbd { font: 11px var(--font-mono); color: inherit; opacity: 0.85; } .phone kbd {
 	.cvh .cost, .cvh .term-btn, .hint .keys { display: none; }
 	.foot { padding: 0 8px 8px; }
 	.tools .eng { display: none; }
+	.comp .atts { flex-flow: column nowrap; } .comp .atts li { flex: none; } .comp .atts li .chip { flex: 1; } .tools .lab { max-width: 9ch; }
 	.need .acts .btn { flex: 1 1 40%; } .need .acts .btn.wide { flex-basis: 100%; }
 }
+@container cv (max-width: 620px) { .pics[data-n='4'], .pics[data-n='2'] { grid-template-columns: 1fr 1fr; } }
+@container vwr (max-width: 460px) { .cvh { flex-wrap: wrap; } }
 @media (max-width: 1000px) { .shell { grid-template-columns: 56px 0 minmax(0, 1fr); } .expl { display: none; } .rail { grid-column: 1; } .panes { grid-column: 2 / -1; } }
 @media (max-width: 700px) {
 	.shell { grid-template-columns: minmax(0, 1fr); } .rail, .trow, .sbar, .pane + .pane { display: none; } .panes { grid-column: 1; grid-row: 1 / -1; } [data-w='narrow'] .pane.conv { flex: 1; max-width: 340px; }
+	.panes:has(.vp) .conv { display: none; } .panes .pane.vp { display: flex; }
 	.phonewrap { padding: 0; } .phone { width: 100%; height: 100%; border: 0; border-radius: 0; min-height: 0; }
 	.bar { gap: 6px 8px; padding-block: 6px; } .bar h1, #why { display: none; } .bar .pick { flex: 1 1 100%; } .bar .end { margin: 0; }
 	.bar .seg button { padding: 0 8px; }
@@ -676,6 +715,17 @@ kbd { font: 11px var(--font-mono); color: inherit; opacity: 0.85; } .phone kbd {
 <symbol id="i-pause" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="14" y="4" width="4" height="16" rx="1" /><rect x="6" y="4" width="4" height="16" rx="1" /></symbol>
 <symbol id="i-archive" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /><path d="M10 12h4" /></symbol>
 <symbol id="i-stop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" /></symbol>
+<symbol id="i-clip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" /></symbol>
+<symbol id="i-image" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2" /><circle cx="9" cy="9" r="2" /><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" /></symbol>
+<symbol id="i-film" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" /><path d="M7 3v18" /><path d="M3 7.5h4" /><path d="M3 12h18" /><path d="M3 16.5h4" /><path d="M17 3v18" /><path d="M17 7.5h4" /><path d="M17 16.5h4" /></symbol>
+<symbol id="i-audio" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 22h.5a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v3" /><path d="M14 2v4a2 2 0 0 0 2 2h4" /><path d="M2 19a2 2 0 1 1 4 0v1a2 2 0 1 1-4 0v-4a6 6 0 0 1 12 0v4a2 2 0 1 1-4 0v-1a2 2 0 1 1 4 0" /></symbol>
+<symbol id="i-sheet" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" /><path d="M14 2v4a2 2 0 0 0 2 2h4" /><path d="M8 13h2" /><path d="M14 13h2" /><path d="M8 17h2" /><path d="M14 17h2" /></symbol>
+<symbol id="i-fileq" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17h.01" /><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z" /><path d="M9.1 9a3 3 0 0 1 5.82 1c0 2-3 3-3 3" /></symbol>
+<symbol id="i-imgoff" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="2" x2="22" y1="2" y2="22" /><path d="M10.41 10.41a2 2 0 1 1-2.83-2.83" /><line x1="13.5" x2="6" y1="13.5" y2="21" /><line x1="18" x2="21" y1="12" y2="15" /><path d="M3.59 3.59A1.99 1.99 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.052-.22 1.41-.59" /><path d="M21 15V5a2 2 0 0 0-2-2H9" /></symbol>
+<symbol id="i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3" /></symbol>
+<symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" x2="12" y1="15" y2="3" /></symbol>
+<symbol id="i-minus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /></symbol>
+<symbol id="i-camera" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" /><circle cx="12" cy="13" r="3" /></symbol>
 <symbol id="i-wifi-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h.01" /><path d="M8.5 16.429a5 5 0 0 1 7 0" /><path d="M5 12.859a10 10 0 0 1 5.17-2.69" /><path d="M19 12.859a10 10 0 0 0-2.007-1.523" /><path d="M2 8.82a15 15 0 0 1 4.177-2.643" /><path d="M22 8.82a15 15 0 0 0-11.288-3.764" /><path d="m2 2 20 20" /></symbol>
 <symbol id="i-chi" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M8 2v12M3.5 5.5 8 8l4.5-2.5M3.5 11 8 8.5 12.5 11"/></symbol>
 <symbol id="i-ngwa" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 3h4.5v4.5H3zM8.5 3H13v4.5H8.5zM3 8.5h4.5V13H3zM8.5 8.5H13V13H8.5z"/></symbol></svg>
@@ -777,6 +827,22 @@ kbd { font: 11px var(--font-mono); color: inherit; opacity: 0.85; } .phone kbd {
 		md('<p>Expired sessions now go to the login page once, and signing in returns people to the page they asked for.</p><ul><li><code>/login</code> no longer checks for a session.</li><li>An expired session is cleared before the redirect.</li><li>The return path keeps its query string, as the <a href="https://developer.mozilla.org/en-US/docs/Web/API/URL/search">URL reference</a> <span class="host">(developer.mozilla.org)</span> describes.</li></ul>'),
 		{ k: 'end', how: 'Finished', dur: '2 min 41 s', cost: '$0.38', at: '14:29' },
 	];
+	const PICS = ['after', 'tablet', 'mobile', 'settings', 'dark'];
+	const DOCS = ['pdf', 'md', 'csv'];
+	const mediaTurn = () => [
+		{ ...user('This is what people see when they sign in. Check the fix at every size and write it up.', 'Pixel 9', '14:40'), att: [{ f: 'before' }] },
+		{ k: 'steps', dur: '4 s', steps: [{ g: 'image', v: 'Read', t: 'screenshots/login-loop.png', r: '1280 × 800', pics: ['before'] }, { ...STEPS[2] }] },
+		md('<p>The error in your screenshot is the redirect loop. I’ll open the page at each size with the fix in place.</p>'),
+		{ k: 'cmd', cmd: 'bun run capture --all-sizes --record', out: 'Saved 5 pictures to screenshots/\nSaved recordings/login-flow.webm', exit: 0, dur: '21 s' },
+		{ k: 'pics', f: PICS },
+		md('<p>No size shows the error now. This is the whole sign-in, ending back on Billing:</p>'),
+		{ k: 'pics', f: ['video'] },
+		md('<p>The write-up is in three parts: a report to send round, a note for the docs, and the numbers.</p>'),
+		{ k: 'files', f: DOCS },
+		md('<p>I also found the support call that first reported this. I can’t listen to it, so check it matches.</p>'),
+		{ k: 'audio', f: 'audio' },
+		{ k: 'end', how: 'Finished', dur: '1 min 52 s', cost: '$0.21', at: '14:42' },
+	];
 	const askPush = (o = {}) => ({
 		k: 'ask', id: id(), kind: 'command',
 		cmd: 'git push --set-upstream origin fix/login-redirect && gh pr create --base main --title "Stop the login redirect loop" --body-file .github/pr-body.md',
@@ -813,6 +879,144 @@ kbd { font: 11px var(--font-mono); color: inherit; opacity: 0.85; } .phone kbd {
 	const mark = (s) => `<svg class="mk ${s}" viewBox="0 0 12 12" aria-hidden="true" ${ST[s][2] ? 'fill="currentColor"' : 'fill="none" stroke="currentColor" stroke-width="2"'}><path d="${ST[s][1]}"/></svg>`;
 	const state = (s) => `<span class="st">${mark(s)}<span class="w">${ST[s][0]}</span></span>`;
 
+	/* ── Sample files (invented). Pictures are drawn here so nothing is fetched. ── */
+	const shot = (w, h, body) => `<svg viewBox="0 0 ${w} ${h}" aria-hidden="true" preserveAspectRatio="xMidYMid meet"><rect width="${w}" height="${h}" fill="#f4f5f7"/>${body}</svg>`;
+	const bar = (x, y, w, h, f) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${Math.min(4, h / 2)}" fill="${f}"/>`;
+	const login = (w, h, bad) => {
+		const cw = Math.min(260, w - 40), x = (w - cw) / 2, y = h / 2 - 92;
+		return shot(w, h, `${bar(0, 0, w, 34, '#1f2a44')}${bar(14, 12, 60, 10, '#fff')}<rect x="${x}" y="${y}" width="${cw}" height="${bad ? 206 : 184}" rx="8" fill="#fff" stroke="#d5d9e2"/>${bar(x + 20, y + 20, 92, 12, '#1f2a44')}${bad ? `<rect x="${x + 20}" y="${y + 44}" width="${cw - 40}" height="26" rx="4" fill="#fbe3e0"/>${bar(x + 30, y + 54, cw - 90, 7, '#b3362b')}` : ''}${[bad ? 82 : 52, bad ? 118 : 90].map((o) => `<rect x="${x + 20}" y="${y + o}" width="${cw - 40}" height="26" rx="4" fill="#fff" stroke="#b9c0cf"/>${bar(x + 30, y + o + 10, 70, 6, '#aab2c2')}`).join('')}${bar(x + 20, y + (bad ? 158 : 134), cw - 40, 28, '#3157c9')}${bar(x + cw / 2 - 24, y + (bad ? 168 : 144), 48, 8, '#fff')}`);
+	};
+	const settings = (w, h) => shot(w, h, `${bar(0, 0, w, 34, '#1f2a44')}${bar(14, 12, 60, 10, '#fff')}${bar(24, 58, 110, 14, '#1f2a44')}${[0, 1, 2, 3].map((i) => bar(24, 96 + i * 28, 84, 8, i === 2 ? '#3157c9' : '#aab2c2')).join('')}<rect x="150" y="90" width="${w - 180}" height="${h - 120}" rx="8" fill="#fff" stroke="#d5d9e2"/>${bar(170, 112, 130, 10, '#1f2a44')}${[0, 1, 2, 3].map((i) => bar(170, 142 + i * 26, w - 240 - i * 30, 7, '#c6ccd8')).join('')}`);
+	const RED = { k: 'code', icon: 'file' };
+	const F = {
+		before: { k: 'image', path: 'screenshots/login-loop.png', m: 'PNG, 1280 × 800, 214 KB', alt: 'The login page with a red error above the form', svg: login(640, 400, 1) },
+		after: { k: 'image', path: 'screenshots/login-desktop.png', m: 'PNG, 1280 × 800, 188 KB', alt: 'The login page on a desktop, no error', svg: login(640, 400) },
+		tablet: { k: 'image', path: 'screenshots/login-tablet.png', m: 'PNG, 820 × 1180, 171 KB', alt: 'The login page on a tablet, no error', svg: login(410, 590) },
+		mobile: { k: 'image', path: 'screenshots/login-phone.png', m: 'PNG, 390 × 844, 96 KB', alt: 'The login page on a phone, no error', svg: login(300, 650) },
+		settings: { k: 'image', path: 'screenshots/settings-billing.png', m: 'PNG, 1280 × 800, 240 KB', alt: 'Settings, open on the Billing tab after signing in', svg: settings(640, 400) },
+		dark: { k: 'image', path: 'screenshots/settings-profile.png', m: 'PNG, 1280 × 800, 236 KB', alt: 'Settings, open on the Profile tab', svg: settings(640, 420) },
+		video: { k: 'video', path: 'recordings/login-flow.webm', m: 'WebM, 0:14, 1.8 MB', secs: 14, alt: 'Signing in and landing back on Billing', svg: login(640, 400) },
+		audio: { k: 'audio', path: 'notes/support-call.mp3', m: 'MP3, 2:14, 3.1 MB', secs: 134 },
+		pdf: { k: 'pdf', path: 'reports/login-review.pdf', m: 'PDF, 3 pages, 412 KB', pages: 3 },
+		md: { k: 'md', path: 'docs/login-redirect.md', m: 'Markdown, 2 KB' },
+		csv: { k: 'csv', path: 'reports/redirects-by-route.csv', m: 'CSV, 6 rows, 1 KB' },
+		html: { k: 'html', path: 'artifacts/redirect-flow.html', title: 'Redirect flow, before and after', m: 'Page, 14 KB' },
+		code: { ...RED, path: 'src/auth.ts', m: 'TypeScript, 218 lines' },
+		pptx: { k: 'none', path: 'reports/login-review.pptx', m: 'PowerPoint, 2.2 MB', no: 'PowerPoint files can’t be previewed here.' },
+		big: { k: 'none', path: 'recordings/full-session.png', icon: 'image', m: 'PNG, 41 MB', no: 'Too large to preview. The limit is 25 MB.' },
+		gone: { k: 'none', path: 'screenshots/old-login.png', icon: 'image', gone: 1, no: 'Moved or deleted since this turn.' },
+	};
+	const nameOf = (f) => f.path.split('/').at(-1);
+	const FI = { image: 'image', video: 'film', audio: 'audio', pdf: 'file', md: 'file', csv: 'sheet', html: 'panel', none: 'fileq', code: 'file' };
+	const ficon = (f) => f.icon || FI[f.k];
+	const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+	const viewBtn = (key, set, cls, inner, label) => `<button class="${cls}" type="button" data-do="view" data-f="${key}" data-set="${set.join()}" aria-label="${esc(label)}">${inner}</button>`;
+	const pic = (f) => (f.src ? `<img src="${f.src}" alt="">` : f.svg);
+	/* Up to four pictures show; the rest sit behind the last one. */
+	const picsHtml = (keys) => {
+		const show = keys.slice(0, 4), more = keys.length > 4 ? keys.length - 3 : 0;
+		return `<ul class="pics" data-n="${show.length}">${show.map((k, i) => { const f = F[k], last = i === 3 && more > 0; return `<li>${viewBtn(k, keys, 'pic', `<span class="im">${pic(f)}${f.k === 'video' ? `<span class="play">${ic('play')}</span>` : ''}${last ? `<span class="plus">+${more} more</span>` : ''}</span><span class="cap"><span class="p">${last ? `View all ${keys.length}` : esc(nameOf(f))}</span>${f.k === 'video' ? `<span class="len">${mmss(f.secs)}</span>` : ''}</span>`, last ? `View all ${keys.length} files, starting at ${nameOf(f)}` : `Open ${f.k} ${nameOf(f)}: ${f.alt}`)}</li>`; }).join('')}</ul>`;
+	};
+	const filesHtml = (keys) => {
+		const can = keys.filter((k) => F[k].k !== 'none');
+		return `<ul class="box files">${keys.map((k) => { const f = F[k]; return `<li class="art ${f.gone ? 'gone' : ''}"><span class="th">${ic(ficon(f))}</span><div><b>${esc(f.title || nameOf(f))}</b><small class="${f.gone || f.title ? 'p' : ''}">${esc(f.gone || f.title ? f.path : f.m)}</small>${f.no ? `<em>${esc(f.no)}</em>` : ''}</div>${f.gone ? '' : f.k === 'none' ? `<button class="btn" data-do="download" data-f="${k}" aria-label="Download ${esc(nameOf(f))}">Download</button>` : viewBtn(k, can, 'btn', 'Open', `Open ${f.title || nameOf(f)}`)}</li>`; }).join('')}</ul>`;
+	};
+	const playerHtml = (key, label) => { const f = F[key], t = f.at || 0; return `<div class="player" data-p="${key}"><button class="btn ico" type="button" data-do="play" data-f="${key}" aria-label="${f.on ? 'Pause' : 'Play'} ${esc(label || nameOf(f))}">${ic(f.on ? 'pause' : 'play')}</button><input type="range" min="0" max="${f.secs}" step="1" value="${t}" data-seek="${key}" aria-label="Position in ${esc(nameOf(f))}" aria-valuetext="${mmss(t)} of ${mmss(f.secs)}"><span class="len">${mmss(t)} / ${mmss(f.secs)}</span></div>`; };
+	const webHtml = (t) => (t.shown ? `<figure class="web">${login(640, 300)}<figcaption>${esc(t.host)}</figcaption></figure>` : `<div class="box web"><span class="th">${ic('imgoff')}</span><div><b>Image from ${esc(t.host)}</b><small>Not loaded. Loading it tells that site you opened this conversation.</small></div><button class="btn" data-do="loadweb" data-id="${t.id}">Load image</button></div>`);
+	/* Attachments: the same chips in the composer and in the sent message. */
+	const attHtml = (a, i) => {
+		const f = a.f ? F[a.f] : a, n = f.path ? nameOf(f) : f.name, edit = i !== undefined;
+		const thumb = f.k === 'image' ? `<span class="tn">${pic(f)}</span>` : `<span class="tn">${ic(ficon(f))}</span>`;
+		const info = `<span class="tx"><b>${esc(n)}</b><small>${a.bad ? `${esc(a.bad)}` : a.up !== undefined ? `Uploading, ${a.up}%` : esc(f.m)}</small></span>`;
+		return `<li class="${a.bad ? 'bad' : ''}">${a.up !== undefined ? `<i class="prog" style="width:${a.up}%"></i>` : ''}${a.f && !a.bad && a.up === undefined ? viewBtn(a.f, [a.f], 'chip', thumb + info, `Open ${n}`) : `<span class="chip">${thumb}${info}</span>`}${edit ? `<button type="button" class="btn ghost ico" data-do="unattach" data-i="${i}" aria-label="Remove ${esc(n)}">${ic('x')}</button>` : ''}</li>`;
+	};
+
+	/* ── The viewer: beside the conversation on desktop, full screen on the phone ── */
+	const paper = (n) => `<section class="paper" aria-label="Page ${n + 1}">${[
+		'<h3>Login review</h3><p>Prepared for the web-app team, 21 December</p><h4>What went wrong</h4><p>People with an expired session were sent to the login page, which sent them back to itself. The browser stopped after 20 redirects.</p><h4>What changed</h4><p>The login page no longer checks for a session. An expired session is cleared before the redirect.</p>',
+		'<h4>Who was affected</h4><p>Anyone whose session expired while a tab stayed open. Most were on the Billing and Profile pages.</p><h4>How it was checked</h4><p>Four screen sizes, one recording, and 14 tests on the session code.</p>',
+		'<h4>What to watch</h4><p>Redirects to the login page should fall back to their usual level within a day.</p>',
+	][n]}<footer>${n + 1}</footer></section>`;
+	const viewBody = (f, key) => {
+		const z = C.view.z || 1;
+		if (f.k === 'image') return `<div class="vimg" tabindex="0" role="region" aria-label="Picture"><div style="width:${z * 100}%" role="img" aria-label="${esc(f.alt || nameOf(f))}">${pic(f)}</div></div>`;
+		if (f.k === 'video') return `<div class="vvid"><div class="scrn" role="img" aria-label="${esc(f.alt)}">${pic(f)}</div>${playerHtml(key)}</div>`;
+		if (f.k === 'audio') return `<div class="vaud">${ic('audio')}${playerHtml(key)}</div>`;
+		if (f.k === 'pdf') return `<div class="vdoc desk" tabindex="0" role="region" aria-label="Document">${[0, 1, 2].map(paper).join('')}</div>`;
+		if (f.k === 'csv') return `<div class="vdoc" tabindex="0" role="region" aria-label="Table"><table><thead><tr><th scope="col">Route</th><th scope="col">Before</th><th scope="col">After</th></tr></thead><tbody>${[['/settings?tab=billing', 412, 9], ['/settings?tab=profile', 268, 7], ['/invoices', 131, 4], ['/seats', 88, 3], ['/reports', 40, 1], ['/', 22, 2]].map(([a, b, c]) => `<tr><th scope="row">${a}</th><td>${b}</td><td>${c}</td></tr>`).join('')}</tbody></table></div>`;
+		if (f.k === 'code') return `<div class="vdoc flush" tabindex="0" role="region" aria-label="Code">${`<pre class="diff">${DIFF1.filter((x) => x[0] !== '-').map(([, t], i) => `<span><i>${41 + i}</i><s></s><code>${esc(t) || ' '}</code></span>`).join('')}</pre>`}</div>`;
+		if (f.k === 'html') return `<div class="vdoc" tabindex="0" role="region" aria-label="Page"><div class="md"><h3>Before</h3><ol><li>The session expires.</li><li>The page sends you to <code>/login</code>.</li><li><code>/login</code> checks the session and sends you to <code>/login</code> again.</li></ol><h3>After</h3><ol><li>The session expires and is cleared.</li><li>The page sends you to <code>/login</code>, which no longer checks.</li><li>You sign in and return to the page you asked for.</li></ol></div></div>`;
+		return `<div class="vdoc" tabindex="0" role="region" aria-label="Document"><div class="md"><h3>Login redirects</h3><p>Every page except <code>/login</code> calls <code>requireSession</code>. When a session is missing or has expired, it:</p><ol><li>clears the old session,</li><li>remembers the page and its query string,</li><li>sends the person to <code>/login</code>.</li></ol><p>After signing in, people return to the page they asked for.</p></div></div>`;
+	};
+	const viewer = () => {
+		const { set, i, z = 1 } = C.view, key = set[i], f = F[key], many = set.length > 1;
+		const step = many ? `<span class="step"><button class="btn ghost ico" data-do="vprev" aria-label="Previous file" ${i ? '' : 'aria-disabled="true"'}>${ic('back')}</button><span class="len">${i + 1} of ${set.length}</span><button class="btn ghost ico flip" data-do="vnext" aria-label="Next file" ${i < set.length - 1 ? '' : 'aria-disabled="true"'}>${ic('back')}</button></span>` : '';
+		const zoom = f.k === 'image' && !phone() ? `<span class="step"><button class="btn ghost ico" data-do="zout" aria-label="Zoom out" ${z > 1 ? '' : 'aria-disabled="true"'}>${ic('minus')}</button><span class="len">${z * 100}%</span><button class="btn ghost ico" data-do="zin" aria-label="Zoom in" ${z < 4 ? '' : 'aria-disabled="true"'}>${ic('plus')}</button></span>` : '';
+		const acts = `${C.closed ? '' : `<button class="btn" data-do="mention">Mention</button>`}<button class="btn ghost ico" data-do="download" data-f="${key}" aria-label="Download ${esc(nameOf(f))}" title="Download">${ic('download')}</button>`;
+		const ti = `<div class="ti" title="${esc(f.path)}"><h2 id="vt">${esc(f.title || nameOf(f))}</h2><p>${esc(f.m)}</p></div>`;
+		const close = `<button class="btn ghost ico" data-do="vclose" aria-label="Close ${esc(nameOf(f))}">${ic(phone() ? 'back' : 'x')}</button>`;
+		return phone()
+			? `<div class="vwr" role="dialog" aria-modal="true" aria-labelledby="vt" tabindex="-1"><header class="cvh">${close}${ti}<button class="btn ghost ico" data-do="download" data-f="${key}" aria-label="Download ${esc(nameOf(f))}">${ic('download')}</button></header>${viewBody(f, key)}${many || !C.closed ? `<footer class="vft">${step}<span class="sp"></span>${C.closed ? '' : `<button class="btn" data-do="mention">Mention</button>`}</footer>` : ''}</div>`
+			: `<section class="vwr" aria-labelledby="vt" tabindex="-1"><header class="cvh">${ti}${step}${zoom}${acts}${close}</header>${viewBody(f, key)}</section>`;
+	};
+	const termPane = () => `<div class="ptab"><span>bun run dev</span></div><pre class="term" tabindex="0" role="region" aria-label="Terminal, example content">${TERM}</pre>`;
+	const viewPane = () => `<div class="ptab">${P.w === 'full' ? '' : '<span class="off">bun run dev</span>'}<span>${esc(nameOf(F[C.view.set[C.view.i]]))}</span></div>${viewer()}`;
+	/* Swap only the viewer, so the conversation keeps its place. */
+	const drawView = (focus) => {
+		if (phone()) {
+			$('.vwr')?.remove();
+			const c = $('.cv');
+			if (c) c.inert = !!C.view;
+			if (C.view) $('.phone').insertAdjacentHTML('beforeend', viewer());
+		} else {
+			let p = $('.pane.side');
+			if (C.view) {
+				if (!p) { $('.panes').insertAdjacentHTML('beforeend', '<div class="pane side"></div>'); p = $('.pane.side'); }
+				p.classList.add('vp');
+				p.innerHTML = viewPane();
+			} else if (P.w === 'full') p?.remove();
+			else if (p) { p.classList.remove('vp'); p.innerHTML = termPane(); }
+		}
+		if (follow) settle();
+		if (focus) (typeof focus === 'string' && $(focus) || $('.vwr'))?.focus({ preventScroll: true });
+	};
+	const pauseAll = () => { for (const f of Object.values(F)) if (f.on) { clearInterval(f.on); f.on = 0; } };
+	const drawPlayer = (key) => $$(`[data-p="${key}"]`).forEach((el) => {
+		const f = F[key], r = el.querySelector('input'), b = el.querySelector('button');
+		r.value = f.at || 0;
+		r.setAttribute('aria-valuetext', `${mmss(f.at || 0)} of ${mmss(f.secs)}`);
+		el.querySelector('.len').textContent = `${mmss(f.at || 0)} / ${mmss(f.secs)}`;
+		b.innerHTML = ic(f.on ? 'pause' : 'play');
+		b.setAttribute('aria-label', `${f.on ? 'Pause' : 'Play'} ${nameOf(f)}`);
+	});
+	const hopView = (n) => { const v = C.view, i = v.i + n; if (i < 0 || i >= v.set.length) return; pauseAll(); Object.assign(v, { i, z: 1 }); drawView(`[data-do="${n < 0 ? 'vprev' : 'vnext'}"]`); say(`${nameOf(F[v.set[i]])}, ${i + 1} of ${v.set.length}`); };
+	const zoomBy = (n) => { const v = C.view; v.z = Math.min(4, Math.max(1, (v.z || 1) + n)); drawView(`[data-do="${n < 0 ? 'zout' : 'zin'}"]`); say(`${v.z * 100}%`); };
+
+	/* ── Attaching ───────────────────────────────────────────────────────── */
+	const ready = () => (C.att || []).filter((a) => !a.bad && a.up === undefined);
+	const uploading = () => (C.att || []).some((a) => a.up !== undefined && !a.bad);
+	const canSend = () => !C.cantsend && !uploading() && !!((C.draft || '').trim() || ready().length);
+	const MAXUP = 25 * 1024 * 1024;
+	const sizeOf = (n) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`);
+	const attach = (files) => {
+		if (C.closed || C.cantsend || !$('#msg')) return;
+		C.att ||= [];
+		for (const x of files) {
+			const key = `up${id()}`, kind = x.type.startsWith('image/') && !/hei[cf]|tiff/i.test(x.type + x.name) ? 'image' : 'none';
+			F[key] = { k: kind, path: x.name || 'pasted-image.png', m: sizeOf(x.size), alt: 'An attached picture', icon: kind === 'none' ? 'file' : '' };
+			const a = { f: key, up: 0 };
+			if (x.size > MAXUP) { delete a.up; a.bad = 'Over 25 MB, so it won’t be sent'; C.att.unshift(a); continue; }
+			C.att.push(a);
+			const rd = new FileReader();
+			rd.onload = () => { if (kind === 'image') F[key].src = rd.result; const go2 = () => { a.up += 34; if (a.up >= 100) { delete a.up; say(`${nameOf(F[key])} attached`); } else later(go2, 180); foot(); }; go2(); };
+			rd.onerror = () => { delete a.up; a.bad = 'Couldn’t be read, so it won’t be sent'; foot(); };
+			rd.readAsDataURL(x);
+		}
+		say(`${files.length} ${files.length === 1 ? 'file' : 'files'} added`);
+		foot(!phone());
+	};
+	const pickFiles = (o = {}) => { const i = document.createElement('input'); Object.assign(i, { type: 'file', multiple: !o.capture, accept: o.accept || '' }); if (o.capture) i.setAttribute('capture', 'environment'); i.onchange = () => attach([...i.files]); i.click(); };
+
 	/* ── Scenes: every state the switcher offers ─────────────────────────── */
 	const VIEW = 'Needs dispatch — this device is View only';
 	const DISP = 'This device can’t approve — it is View + dispatch';
@@ -824,6 +1028,11 @@ kbd { font: 11px var(--font-mono); color: inherit; opacity: 0.85; } .phone kbd {
 	];
 	const S = {
 		read: ['Reading', 'A finished turn', 'Everything a finished turn can hold. Open the reasoning, the six steps and the subagent. The failed test starts open because it failed.', () => ({ st: 'idle', items: turn1(), top: true })],
+		media: ['Images, files and documents', 'What Claude made', 'Pictures and video preview in place. Documents are a row with their type and size. Open shows any of them beside the conversation, or full screen on a phone.', () => ({ st: 'idle', items: mediaTurn(), top: true })],
+		viewer: ['Images, files and documents', 'Looking at a picture', 'The arrows move through the pictures from that message. Mention puts the file in your next message.', () => ({ st: 'idle', items: mediaTurn(), top: true, view: { set: PICS, i: 1 } })],
+		document: ['Images, files and documents', 'Reading a document', 'The app already has viewers for PDF, Word, spreadsheets, Markdown and code. The conversation opens those.', () => ({ st: 'idle', items: mediaTurn(), view: { set: DOCS, i: 0 } })],
+		blocked: ['Images, files and documents', 'Files that can’t be shown', 'Each says why and offers what still works. Web pictures wait for you, because loading one can leak what the conversation says.', () => ({ st: 'idle', items: [user('Export the review in every format the team uses.', 'this computer', '15:02'), md('<p>The PDF and the slides are ready. I also kept the full-size capture.</p>'), { k: 'files', f: ['pdf', 'pptx', 'big', 'gone'] }, md('<p>The status page shows the same incident:</p>'), { k: 'web', host: 'status.example.com' }, { k: 'end', how: 'Finished', dur: '38 s', cost: '$0.07', at: '15:03' }] })],
+		attach: ['Images, files and documents', 'Attaching files', 'Choose, paste or drop. Sending waits for uploads. A file that can’t go says so and stays out. You can add your own files here; they never leave this page.', () => ({ st: 'idle', items: turn1(), draft: 'This is what people see. The PDF has the details.', att: [{ f: 'big', bad: 'Over 25 MB, so it won’t be sent' }, { f: 'video', up: 62 }, { f: 'before' }, { f: 'pdf' }] })],
 		older: ['Reading', 'Loading earlier turns', 'Scrolling up fetches older events. What you were reading stays where it was.', () => ({ st: 'idle', items: [{ k: 'loading', text: 'Loading earlier messages' }, { k: 'unknown' }, { k: 'notice', g: 'cpu', text: 'Model changed to Sonnet' }, ...turn1()], top: true })],
 		running: ['Running', 'Streaming, with a queue', 'Text streams in and two messages wait their turn. Remove one, send another, scroll up, or press Stop.', () => ({ st: 'working', items: live2(), queue: ['Use the same helper as the other route tests', 'Then update the changelog'], play: 'stream' })],
 		stopped: ['Running', 'Stopped by you', 'Stopping isn’t an error, so it isn’t red. Queued messages are held, never sent on their own after a stop.', () => ({ st: 'idle', items: [...live2(), md('<p>I’ll add the test next to the ones for</p>'), { k: 'end', how: 'Stopped by you', dur: '48 s', cost: '$0.06', at: '14:32' }], queue: ['Then update the changelog'], held: true })],
@@ -862,7 +1071,7 @@ kbd { font: 11px var(--font-mono); color: inherit; opacity: 0.85; } .phone kbd {
 	const gl = (n) => `<span class="gl">${ic(n)}</span>`;
 	const chev = `<span class="c">${ic('chev')}</span>`;
 	const fold = (it, inner, body) => `<div><button class="wk" aria-expanded="${!!it.open}" data-do="fold" data-id="${it.id}">${inner}${chev}</button>${it.open ? body() : ''}</div>`;
-	const stepList = (steps) => `<ul class="steps">${steps.map((s) => `<li>${fold(s, `${gl(s.g)}<span class="v">${s.v}</span><span class="t">${esc(s.t)}</span><span class="r">${s.r}</span>`, () => `<pre class="plain" tabindex="0" role="region" aria-label="Result of ${s.v} ${esc(s.t)}">${esc(s.out)}</pre>`)}</li>`).join('')}</ul>`;
+	const stepList = (steps) => `<ul class="steps">${steps.map((s) => `<li>${fold(s, `${gl(s.g)}<span class="v">${s.v}</span><span class="t">${esc(s.t)}</span><span class="r">${s.r}</span>`, () => s.pics ? picsHtml(s.pics) : `<pre class="plain" tabindex="0" role="region" aria-label="Result of ${s.v} ${esc(s.t)}">${esc(s.out)}</pre>`)}</li>`).join('')}</ul>`;
 	const words = (steps) => {
 		const n = { Read: 0, Searched: 0 };
 		for (const s of steps) n[s.v]++;
@@ -896,14 +1105,18 @@ kbd { font: 11px var(--font-mono); color: inherit; opacity: 0.85; } .phone kbd {
 	};
 
 	const R = {
-		user: (t) => `<article class="ask1" data-turn tabindex="-1" aria-label="Your message"><div class="by"><b>You</b><span>from ${esc(t.by)}, ${t.at}</span></div><p>${esc(t.text)}</p></article>`,
+		user: (t) => `<article class="ask1" data-turn tabindex="-1" aria-label="Your message"><div class="by"><b>You</b><span>from ${esc(t.by)}, ${t.at}</span></div>${t.text ? `<p>${esc(t.text)}</p>` : ''}${t.att?.length ? `<ul class="atts" aria-label="Attachments">${t.att.map((a) => attHtml(a)).join('')}</ul>` : ''}</article>`,
 		think: (t) => fold(t, `${gl('brain')}<span class="v">Thought for ${t.dur}</span>`, () => `<div class="plain">${esc(t.text)}</div>`),
 		md: (t) => `<div class="md ${t.live ? 'caret' : ''}">${t.html}</div>`,
 		steps: (t) => fold(t, `${gl('list')}<span class="v">${t.steps.length} steps</span><span class="t say">${words(t.steps)}</span><span class="r">${t.dur}</span>`, () => stepList(t.steps)),
-		edit: (t) => `<div class="box"><div class="boxh">${ic('pen')}<span>Edited</span><span class="p" title="${t.path}">${t.path}</span>${nums(t.d)}<button class="btn ghost" data-do="openfile" aria-label="Open ${t.path}">Open</button></div>${diffHtml(t.d, t.at, `Change to ${t.path}`)}</div>`,
+		edit: (t) => `<div class="box"><div class="boxh">${ic('pen')}<span>Edited</span><span class="p" title="${t.path}">${t.path}</span>${nums(t.d)}${viewBtn('code', ['code'], 'btn ghost', 'Open', `Open ${t.path}`)}</div>${diffHtml(t.d, t.at, `Change to ${t.path}`)}</div>`,
 		cmd: (t) => `<div class="box"><div class="boxh">${ic('term')}<span>${t.run ? 'Running' : 'Ran'} a command</span><span class="r ${t.exit ? 'bad' : ''}">${t.run ? 'Running' : t.exit ? `Failed, exit ${t.exit}` : 'Passed'}${t.dur ? `, ${t.dur}` : ''}</span></div><div class="scr"><pre class="cmd">${esc(t.cmd)}</pre></div>${t.out ? `${t.more ? `<button class="boxmore" data-do="more" data-id="${t.id}">Show ${t.more} earlier lines</button>` : ''}<div class="scr" tabindex="0" role="region" aria-label="Output"><pre class="out">${t.out}</pre></div>` : ''}</div>`,
 		sub: (t) => fold(t, `${gl('bot')}<span class="v">Subagent</span><span class="t say">${esc(t.task)}</span><span class="r">${t.dur}</span>`, () => `${stepList(t.steps)}<div class="plain">${esc(t.out)}</div>`),
-		art: (t) => `<div class="box art"><span class="th">${ic('panel')}</span><div><b>${esc(t.title)}</b><small>${t.path}</small></div><button class="btn" data-do="openart" aria-label="Open ${esc(t.title)}">Open</button></div>`,
+		art: () => filesHtml(['html']),
+		pics: (t) => picsHtml(t.f),
+		files: (t) => filesHtml(t.f),
+		audio: (t) => { const f = F[t.f]; return `<div class="box aud"><div class="art"><span class="th">${ic('audio')}</span><div><b>${esc(nameOf(f))}</b><small>${esc(f.m)}</small></div><button class="btn ghost ico" data-do="download" data-f="${t.f}" aria-label="Download ${esc(nameOf(f))}" title="Download">${ic('download')}</button></div>${playerHtml(t.f)}</div>`; },
+		web: webHtml,
 		end: (t) => `<div class="turnend"><svg class="carve" viewBox="0 0 26 8" aria-hidden="true"><path fill="currentColor" d="M0 0h8L4 7ZM9 0h8l-4 7ZM18 0h8l-4 7Z"/></svg><span><b>${t.how}</b> in ${t.dur}${C.nocost ? '' : `, ${t.cost}`}</span></div>`.replace('Stopped by you</b> in', 'Stopped by you</b> after'),
 		ask: (t) => askHtml(t),
 		question: qHtml,
@@ -928,13 +1141,13 @@ kbd { font: 11px var(--font-mono); color: inherit; opacity: 0.85; } .phone kbd {
 		if (C.closed) return `<div class="closed" role="note">${ic(C.closed.g)}<p>${C.closed.h}<small>${C.closed.p}</small></p>${C.closed.b ? `<div class="acts">${C.closed.b.map(([l, d, p]) => `<button class="btn ${p ? 'pri' : ''}" data-do="${d}">${l}</button>`).join('')}</div>` : ''}</div>`;
 		const busy = C.st === 'working' || C.st === 'needs';
 		const q = C.queue || [];
-		return `${q.length ? `<ul class="queue" aria-label="Queued messages">${C.held ? `<li class="hd"><p>${{ failed: 'Held because the turn failed', interrupted: 'Held because the server restarted' }[C.st] || 'Held because you stopped'}</p><button class="btn ghost" data-do="sendqueue">Send now</button></li>` : ''}${q.map((t, i) => `<li><span class="sr">Queued:</span><p title="${esc(t)}">${esc(t)}</p><button class="btn ghost" data-do="unqueue" data-i="${i}" aria-label="Remove queued message: ${esc(t)}">${ic('x')}</button></li>`).join('')}</ul>` : ''}
+		return `${q.length ? `<ul class="queue" aria-label="Queued messages">${C.held ? `<li class="hd"><p>${{ failed: 'Held because the turn failed', interrupted: 'Held because the server restarted' }[C.st] || 'Held because you stopped'}</p><button class="btn ghost" data-do="sendqueue">Send now</button></li>` : ''}${q.map((x) => (x.t === undefined ? x : `${x.t}${x.t ? ', ' : ''}${x.att.length} ${x.att.length === 1 ? 'file' : 'files'}`)).map((t, i) => `<li><span class="sr">Queued:</span><p title="${esc(t)}">${esc(t)}</p><button class="btn ghost" data-do="unqueue" data-i="${i}" aria-label="Remove queued message: ${esc(t)}">${ic('x')}</button></li>`).join('')}</ul>` : ''}
 		<form class="comp" data-form="send"><ul class="acl" id="acl" role="listbox" aria-label="Suggestions" hidden></ul>${C.hint ? `<p class="hint lead">${ic('pause')}<span>${C.hint}</span></p>` : ''}
 			<label class="sr" for="msg">Message Claude</label><textarea id="msg" rows="1" role="combobox" aria-expanded="false" aria-controls="acl" aria-autocomplete="list" placeholder="${C.fresh ? 'What should Claude do?' : busy ? 'Queue a message for the next turn' : 'Message Claude'}" ${C.cantsend ? 'aria-describedby="cant"' : ''}>${esc(C.draft || '')}</textarea>
-			<div class="tools">${C.fresh ? '' : `<span class="eng" title="The engine is fixed when a session starts">${ic('cpu')}Claude</span>`}
+			${C.att?.length ? `<ul class="atts" aria-label="Attachments">${C.att.map(attHtml).join('')}</ul>` : ''}<div class="tools"><button type="button" class="btn ghost ico" data-do="attach" ${phone() ? 'aria-haspopup="menu"' : ''} aria-label="Attach files" title="Attach files">${ic('clip')}</button>${C.fresh ? '' : `<span class="eng" title="The engine is fixed when a session starts">${ic('cpu')}Claude</span>`}
 				<button type="button" class="btn ghost" data-do="setmenu" aria-haspopup="menu" aria-label="Model ${C.model}, mode ${MODES[C.mode][0]}">${ic('sliders')}<span>${C.model}</span><span class="lab">${MODES[C.mode][0]}</span></button>
-				<span class="sp"></span><span class="go">${busy ? `<button type="button" class="btn stop" data-do="stop">${ic('stop')}Stop</button>` : ''}<button class="btn pri" id="send" ${(C.draft || '').trim() && !C.cantsend ? '' : 'aria-disabled="true"'} ${C.cantsend ? 'aria-describedby="cant"' : ''}>${C.fresh ? 'Start' : busy ? 'Queue' : 'Send'}</button></span></div></form>
-			${C.cantsend ? `<p class="hint" id="cant">${ic('wifi-off')}<span>${C.cantsend}</span></p>` : phone() ? '' : `<p class="hint"><span class="keys">Enter to ${busy ? 'queue' : 'send'}, Shift+Enter for a new line${busy ? `, ${K('mod', '.')} to stop` : ''}</span></p>`}`;
+				<span class="sp"></span><span class="go">${busy ? `<button type="button" class="btn stop" data-do="stop">${ic('stop')}Stop</button>` : ''}<button class="btn pri" id="send" ${canSend() ? '' : 'aria-disabled="true"'} ${C.cantsend ? 'aria-describedby="cant"' : ''}>${C.fresh ? 'Start' : busy ? 'Queue' : 'Send'}</button></span></div></form>
+			${C.cantsend ? `<p class="hint" id="cant">${ic('wifi-off')}<span>${C.cantsend}</span></p>` : uploading() ? '<p class="hint">You can send when the upload finishes.</p>' : phone() ? '' : `<p class="hint"><span class="keys">Enter to ${busy ? 'queue' : 'send'}, Shift+Enter for a new line${busy ? `, ${K('mod', '.')} to stop` : ''}</span></p>`}`;
 	};
 	const MODES = {
 		ask: ['Ask first', 'Asks before it runs commands or edits files.'],
@@ -967,10 +1180,10 @@ kbd { font: 11px var(--font-mono); color: inherit; opacity: 0.85; } .phone kbd {
 		const inner = C.tab ? `<header class="ph"><div><b>ada</b><small>studio.example, Dispatch + approve</small></div>${'<span class="st"><svg class="mk" viewBox="0 0 12 12" aria-hidden="true" style="color:var(--say-ok)"><circle cx="6" cy="6" r="4" fill="currentColor"/></svg>Connected</span>'}</header>
 			<div class="tabs" role="tablist" aria-label="Remote">${[['needs', 'Needs you'], ['chats', 'Chats'], ['projects', 'Projects']].map(([k, l]) => `<button role="tab" id="t-${k}" aria-controls="tp" aria-selected="${C.tab === k}" tabindex="${C.tab === k ? 0 : -1}" data-do="tab" data-v="${k}">${l}${k === 'needs' && needsN() ? `<span class="count">${needsN()}</span>` : ''}</button>`).join('')}</div>
 			<div class="screen" role="tabpanel" id="tp" aria-labelledby="t-${C.tab}">${phoneList()}</div><button class="btn pri fab" data-do="create">${ic('plus')}New</button>` : cv();
-		return `<div class="phonewrap"><div class="phone" data-density="spacious">${inner}</div></div>`;
+		return `<div class="phonewrap"><div class="phone" data-density="spacious">${inner}${C.view ? viewer() : ''}</div></div>`;
 	};
 	const TERM = `$ bun run dev\n\n  VITE ready in 412 ms\n\n  ➜  Local:   http://localhost:5173/\n\n14:29:06  GET /settings?tab=billing  302\n14:29:06  GET /login?next=%2Fsettings%3Ftab%3Dbilling  200\n14:29:19  POST /login  303\n14:29:19  GET /settings?tab=billing  200`;
-	const shellHtml = () => `<div class="shell" data-w="${P.w}"><div class="trow"><span>${ic('folder')}web-app</span><span>${ic('branch')}fix/login-redirect</span></div><div class="rail" aria-hidden="true"><i class="on">${ic('folder')}</i><i>${ic('chi')}</i><i>${ic('ngwa')}</i><i>${ic('gear')}</i></div>${explorer()}<div class="panes"><div class="pane conv"><div class="ptab"><span>${esc(C.title || 'Fix login redirect')}</span></div>${cv()}</div>${P.w === 'full' ? '' : `<div class="pane"><div class="ptab"><span>bun run dev</span></div><pre class="term" tabindex="0" role="region" aria-label="Terminal, example content">${TERM}</pre></div>`}</div><div class="sbar"><span>fix/login-redirect</span><span>2 modified</span>${C.st === 'needs' ? '<span><b>1 needs you</b></span>' : '<span></span>'}${C.nocost || C.fresh ? '' : `<span>session $${cost()}</span>`}<span>Claude</span></div></div>`;
+	const shellHtml = () => `<div class="shell" data-w="${P.w}"><div class="trow"><span>${ic('folder')}web-app</span><span>${ic('branch')}fix/login-redirect</span></div><div class="rail" aria-hidden="true"><i class="on">${ic('folder')}</i><i>${ic('chi')}</i><i>${ic('ngwa')}</i><i>${ic('gear')}</i></div>${explorer()}<div class="panes"><div class="pane conv"><div class="ptab"><span>${esc(C.title || 'Fix login redirect')}</span></div>${cv()}</div>${C.view ? `<div class="pane side vp">${viewPane()}</div>` : P.w === 'full' ? '' : `<div class="pane side">${termPane()}</div>`}</div><div class="sbar"><span>fix/login-redirect</span><span>2 modified</span>${C.st === 'needs' ? '<span><b>1 needs you</b></span>' : '<span></span>'}${C.nocost || C.fresh ? '' : `<span>session $${cost()}</span>`}<span>Claude</span></div></div>`;
 
 	const dirsHtml = () => {
 		const p = 'The redirect loops on /login when a session has expired. Fix it.';
@@ -986,6 +1199,7 @@ kbd { font: 11px var(--font-mono); color: inherit; opacity: 0.85; } .phone kbd {
 	let follow = true;
 	const render = () => {
 		stage.innerHTML = C.dirs ? dirsHtml() : phone() ? phoneHtml() : shellHtml();
+		if (C.view && phone()) $('.cv').inert = true;
 		const st = $('.stream');
 		if (st) {
 			st.addEventListener('scroll', onScroll, { passive: true });
@@ -1078,8 +1292,8 @@ kbd { font: 11px var(--font-mono); color: inherit; opacity: 0.85; } .phone kbd {
 		setSt('idle');
 	};
 	const nextQueued = () => {
-		const t = C.queue.shift();
-		add(user(t, phone() ? 'this phone' : 'this computer', 'now'));
+		const q = C.queue.shift(), t = q.t ?? q;
+		add({ ...user(t, phone() ? 'this phone' : 'this computer', 'now'), att: q.att });
 		start(() => reply(t));
 	};
 	const wait = (t) => (run.wait = add({ k: 'working', text: t }));
@@ -1120,20 +1334,21 @@ kbd { font: 11px var(--font-mono); color: inherit; opacity: 0.85; } .phone kbd {
 		say(`${word} by ${by}`);
 		later(() => resume(a, word), 500);
 	};
-	const send = (t) => {
+	const send = (t, att = []) => {
 		if (C.fresh) {
-			C = { ...C, fresh: false, title: t.split('\n')[0].slice(0, 60), items: [], draft: '' };
+			C = { ...C, fresh: false, title: (t || nameOf(F[att[0].f])).split('\n')[0].slice(0, 60), items: [], draft: '' };
 			render();
 		}
 		if (C.st === 'working' || C.st === 'needs') {
-			(C.queue ||= []).push(t);
+			(C.queue ||= []).push(att.length ? { t, att } : t);
 			say('Queued');
 			return foot(true);
 		}
 		follow = true;
 		C.hint = null;
 		C.held = false;
-		add(user(t, phone() ? 'this phone' : 'this computer', 'now'));
+		add({ ...user(t, phone() ? 'this phone' : 'this computer', 'now'), att });
+		foot();
 		start(() => reply(t));
 	};
 
@@ -1204,8 +1419,18 @@ kbd { font: 11px var(--font-mono); color: inherit; opacity: 0.85; } .phone kbd {
 		open: (b) => { const t = b.dataset.t, w = phone(); const to = { needs: t === 'Weekly report' ? 'question' : 'approval', working: 'running', idle: 'read', failed: 'failed', terminal: 'terminal', parked: 'parked', interrupted: 'interrupted', question: 'question' }[b.dataset.s]; go(to, { title: t }); if (w) $('[data-do="back"]')?.focus(); },
 		create: () => go('create'),
 		as: (b) => { C.as = b.dataset.v; $$('[data-do="as"]').forEach((x) => { const on = x === b; x.setAttribute('aria-checked', on); x.tabIndex = on ? 0 : -1; }); b.focus(); },
-		openfile: () => say('This would open the file beside the conversation'),
-		openart: () => say('This would open the artifact in the viewer'),
+		view: (b) => { pauseAll(); const set = b.dataset.set.split(','); C.view = { set, i: Math.max(0, set.indexOf(b.dataset.f)), from: b.dataset.f }; drawView(true); say(`Opened ${nameOf(F[b.dataset.f])}`); },
+		vclose: () => { const k = C.view.from; pauseAll(); C.view = null; drawView(); ($(`.cv [data-do="view"][data-f="${k}"]`) || $('.stream'))?.focus({ preventScroll: true }); },
+		vprev: () => hopView(-1),
+		vnext: () => hopView(1),
+		zin: () => zoomBy(1),
+		zout: () => zoomBy(-1),
+		mention: () => { const f = F[C.view.set[C.view.i]], m = $('#msg'); if (phone()) { C.view = null; drawView(); } m.value = `${m.value}${m.value && !/\s$/.test(m.value) ? ' ' : ''}@${f.path} `; m.focus({ preventScroll: true }); m.dispatchEvent(new Event('input', { bubbles: true })); $('#acl').hidden = true; say(`${nameOf(f)} added to your message`); },
+		download: (b) => say(`This would download ${nameOf(F[b.dataset.f])}`),
+		play: (b) => { const k = b.dataset.f, f = F[k], was = f.on; pauseAll(); if (!was) { if ((f.at || 0) >= f.secs) f.at = 0; f.on = setInterval(() => { f.at = (f.at || 0) + 1; if (f.at >= f.secs) pauseAll(); drawPlayer(k); }, 1000); } drawPlayer(k); },
+		loadweb: (b) => { const [x] = find(b.dataset.id); x.shown = 1; put(x); say('Image loaded'); $('.stream').focus({ preventScroll: true }); },
+		unattach: (b) => { const i = +b.dataset.i, [a] = C.att.splice(i, 1); say(`Removed ${nameOf(F[a.f])}`); foot(); ($$('[data-do="unattach"]')[Math.min(i, C.att.length - 1)] || $('#msg'))?.focus(); },
+		attach: (b) => (phone() ? menu(b, [{ i: [{ g: 'camera', l: 'Take a photo', f: () => pickFiles({ accept: 'image/*', capture: 1 }) }, { g: 'image', l: 'Choose photos or videos', f: () => pickFiles({ accept: 'image/*,video/*' }) }, { g: 'file', l: 'Choose files', f: () => pickFiles() }] }]) : pickFiles()),
 		noop: () => {},
 	};
 	const rename = () => {
@@ -1240,9 +1465,10 @@ kbd { font: 11px var(--font-mono); color: inherit; opacity: 0.85; } .phone kbd {
 		else if (e.target.closest('.md a')) e.preventDefault();
 	});
 	stage.addEventListener('input', (e) => {
+		if (e.target.dataset.seek) { F[e.target.dataset.seek].at = +e.target.value; drawPlayer(e.target.dataset.seek); }
 		if (e.target.id === 'msg') {
 			C.draft = e.target.value;
-			$('#send').setAttribute('aria-disabled', !(C.draft.trim() && !C.cantsend));
+			$('#send').setAttribute('aria-disabled', !canSend());
 			if (!CSS.supports('field-sizing', 'content')) { e.target.style.height = 'auto'; e.target.style.height = `${e.target.scrollHeight}px`; }
 			suggest();
 			settle();
@@ -1250,15 +1476,23 @@ kbd { font: 11px var(--font-mono); color: inherit; opacity: 0.85; } .phone kbd {
 		if (e.target.id === 'find') { const q = e.target.value.toLowerCase(), hit = LIST.filter((s) => `${s.t} ${s.p}`.toLowerCase().includes(q)); $('#chats').innerHTML = hit.map((s) => rowHtml(s)).join('') || '<li style="padding:20px 0;color:var(--fg-muted)">No session matches that.</li>'; say(`${hit.length} sessions`); }
 		if (e.target.classList.contains('free') && e.target.value.trim()) e.target.closest('fieldset').querySelectorAll('input:checked').forEach((x) => (x.checked = false));
 	});
+	stage.addEventListener('paste', (e) => { const f = [...(e.clipboardData?.files || [])]; if (e.target.id === 'msg' && f.length) { e.preventDefault(); attach(f); } });
+	const over = (on) => $('.cv')?.classList.toggle('drop', on && !!$('#msg') && !C.cantsend);
+	stage.addEventListener('dragover', (e) => { if ([...e.dataTransfer.types].includes('Files')) { e.preventDefault(); over(!!e.target.closest('.cv')); } });
+	stage.addEventListener('dragleave', (e) => { if (!stage.contains(e.relatedTarget)) over(false); });
+	stage.addEventListener('drop', (e) => { if (e.dataTransfer.files.length) { e.preventDefault(); over(false); if (e.target.closest('.cv')) attach([...e.dataTransfer.files]); } });
 	stage.addEventListener('change', (e) => { if (e.target.closest('.opt')) e.target.closest('fieldset').querySelector('.free').value = ''; });
 	stage.addEventListener('submit', (e) => {
 		e.preventDefault();
 		const f = e.target;
 		if (f.dataset.form === 'send') {
 			const m = $('#msg'), t = m.value.trim();
-			if (!t || C.cantsend) return C.cantsend && say(C.cantsend);
+			C.draft = m.value;
+			if (!canSend()) return say(C.cantsend || (uploading() ? 'You can send when the upload finishes' : 'Write a message or attach a file first'));
+			const att = ready();
 			m.value = C.draft = '';
-			send(t);
+			C.att = [];
+			send(t, att);
 			if (!phone()) $('#msg')?.focus({ preventScroll: true });
 		} else {
 			const a = openAsk(), v = f.querySelector('input:checked')?.value || f.querySelector('.free').value.trim();
@@ -1292,6 +1526,14 @@ kbd { font: 11px var(--font-mono); color: inherit; opacity: 0.85; } .phone kbd {
 	});
 	document.addEventListener('keydown', (e) => {
 		if (!$('.cv') || $('.veil')) return;
+		const inV = e.target.closest?.('.vwr');
+		if (inV && !e.altKey && !e.metaKey && !e.ctrlKey) {
+			if (e.key === 'Escape') { e.preventDefault(); return DO.vclose(); }
+			if (/^Arrow(Left|Right)$/.test(e.key) && e.target.type !== 'range' && C.view.set.length > 1) { e.preventDefault(); return hopView(e.key === 'ArrowLeft' ? -1 : 1); }
+			if (/^[+=-]$/.test(e.key) && F[C.view.set[C.view.i]].k === 'image') { e.preventDefault(); return zoomBy(e.key === '-' ? -1 : 1); }
+			if (phone() && e.key === 'Tab') { const f = [...inV.querySelectorAll('button,input,[tabindex="0"]')], a = document.activeElement; if (e.shiftKey ? a === f[0] || a === inV : a === f.at(-1)) { e.preventDefault(); (e.shiftKey ? f.at(-1) : f[0]).focus(); } }
+		}
+		if (phone() && C.view) return;
 		const mod = e.metaKey || e.ctrlKey;
 		if (mod && e.key === '.' && $('[data-do="stop"]')) { e.preventDefault(); DO.stop(); }
 		if (e.altKey && !mod && e.code === 'KeyA' && openAsk()) { e.preventDefault(); const el = $(`[data-ask="${openAsk().id}"]`); el.scrollIntoView({ block: 'nearest' }); (el.matches('form') ? el.querySelector('input') : el).focus({ preventScroll: true }); }
@@ -1305,7 +1547,7 @@ kbd { font: 11px var(--font-mono); color: inherit; opacity: 0.85; } .phone kbd {
 
 	/* ── Prototype controls ──────────────────────────────────────────────── */
 	const base = () => ({ model: 'Opus', mode: 'ask', as: 'Conversation' });
-	const reset = () => { timers.forEach(clearTimeout); timers = []; run = null; closeMenu(); };
+	const reset = () => { timers.forEach(clearTimeout); timers = []; run = null; closeMenu(); pauseAll(); };
 	const go = (k, over = {}) => {
 		reset();
 		P.scene = k;

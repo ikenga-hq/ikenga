@@ -33,6 +33,22 @@ Two other directions were drawn and rejected. `#directions` shows all three.
 13. **Links show their host** in the text, because a phone has no hover.
 14. **Edits, commands, subagents and artifacts end a group.** Only reads and searches fold into "6 steps". A group containing a failure starts open.
 
+## Images, video and documents
+
+Requested by the user on 2026-12-22. The details below are proposals. See `#media`, `#viewer`, `#document`, `#blocked` and `#attach`.
+
+The app already has viewers for images, video, audio, PDF, Word (.docx), Excel, CSV, JSON, Markdown, HTML and code (`src/viewer/auto-router.tsx`). The conversation previews files and opens those viewers. It needs no new renderers.
+
+1. **Pictures and video preview in place.** Up to four show in a grid; past that, the fourth says how many are left. Nothing is cropped, because the edge of a screenshot may be the point.
+2. **Nothing plays by itself.** Video opens in the viewer. Audio has a small player in the conversation.
+3. **Documents are rows** with name, type and size. Artifacts use the same row, with their title and path.
+4. **Open goes beside the conversation on desktop,** reusing the neighbouring pane or splitting. On the phone the viewer covers the screen, and Back returns to the same place.
+5. **Previous and Next stay within one group of files.** "Mention" adds the file's `@path` to your message.
+6. **A file that can't be shown says why** and offers Download. The reasons follow the existing viewer: unsupported type, or over 25 MB. A file that is gone says so and has no button.
+7. **Web images wait for "Load image"** and name the site first (spec §10).
+8. **Attach by choosing, pasting or dropping.** The phone also offers the camera. Send waits for uploads. A refused file goes first in the list, says why, and is left out of the message.
+9. **Pictures Claude looked at** appear when you open that step.
+
 ## Components
 
 Proposed for `src/conversation/`. Existing components are reused where named.
@@ -49,7 +65,12 @@ Proposed for `src/conversation/`. Existing components are reused where named.
 | `EditCard` | `path`, `hunks` | done, proposed | `--live`, `--danger`, `--bg-sunken` |
 | `CommandCard` | `command`, `tail`, `hiddenLines`, `exit` | running, passed, failed, stopped | `--bg-sunken`, `--font-mono` |
 | `SubagentRow` | `task`, `steps`, `result` | running, closed, open, failed | as `StepGroup` |
-| `ArtifactCard` | `title`, `path` | ready | `--tint-files-bg`, `--tint-files-fg` |
+| `FileRows` (also artifacts) | `files` | can open, can't preview, gone | `--tint-files-bg`, `--tint-files-fg` |
+| `MediaGrid` | `files` | one, several, more than four | `--bg-sunken`, `--radius-md` |
+| `AudioCard` | `file` | paused, playing | `--bg-surface` |
+| `WebImage` | `host`, `url` | not loaded, loaded | `--bg-surface` |
+| `AttachmentList` | `items`, `onRemove?` | ready, uploading, refused; sent | `--bg-base`, `--mark-danger` |
+| `FileViewer` (wraps `ViewerRouter`) | `files`, `index`, `canMention` | beside, full screen | `--bg-base`, `--bg-sunken` |
 | `AskCard` | `ask`, `canDecide`, `reason?`, `rule?` | open, sending, read-only, answered here, answered elsewhere, expired | `--achievement`, `--bg-surface`, `--primary` |
 | `QuestionCard` | `questions`, `canAnswer`, `reason?` | open, sending, read-only, answered here, answered elsewhere | as `AskCard` |
 | `TurnEnd` | `reason`, `duration`, `cost?` | finished, stopped | `--chip-carve`, `--border` |
@@ -91,6 +112,9 @@ New bindings go in the keymap registry under a new `conversationFocus` key. None
 | `Escape` | Composer | Move to the messages; the draft stays |
 | `/` / `@` | Composer | Commands / project files. Arrows move, `Enter` picks, `Escape` closes |
 | Arrows | Tabs, menus, choices | Move between items |
+| `Left` / `Right` | Viewer | Previous / next file |
+| `+` / `-` | Viewer, picture | Zoom |
+| `Escape` | Viewer | Close; focus returns to the file's button |
 
 "Always for this project" has no key, on purpose.
 
@@ -101,9 +125,9 @@ New bindings go in the keymap registry under a new `conversationFocus` key. None
 - Scrolling up must stop following at once, before the next piece of text is drawn, or a reader is pulled back to the bottom.
 - When `Enter` closes a field and focus moves to a button, cancel the key press. Otherwise the same press clicks the button. The prototype's rename field had this bug.
 
-**Checked** in Chromium with a script: every state, in three themes, light and dark, at four widths. It found no text under 4.5:1, no control edge or state mark under 3:1, no phone target under 44 px, no desktop target under 24 px and no sideways overflow. The target check skips links inside prose, the contrast check skips disabled buttons, and the edge check skips filled primary buttons, whose labels carry them. Twelve interaction tests passed. Dusk Wood was reviewed by eye on phone and desktop, light and dark, though not every state in every combination.
+**Checked** in Chromium with a script: every state, in three themes, light and dark, at four widths. It found no text under 4.5:1, no control edge or state mark under 3:1, no phone target under 44 px, no desktop target under 24 px and no sideways overflow. The target check skips links inside prose, the contrast check skips disabled buttons, and the edge check skips filled primary buttons, whose labels carry them. Eighteen interaction tests passed. Dusk Wood was reviewed by eye on phone and desktop, light and dark, though not every state in every combination.
 
-**Not checked:** a screen reader, a real phone and its on-screen keyboard, Safari or Firefox, 200% text size, or very long sessions.
+**Not checked:** a screen reader, a real phone and its on-screen keyboard, Safari or Firefox, pinch zoom, playing real media, 200% text size, or very long sessions.
 
 ## Points for the spec
 
@@ -116,6 +140,11 @@ The spec was not changed. These are gaps or tensions the design ran into.
 5. **§9.1: failures start open.** Agents often run a test that fails and then fix it, so long sessions may show many open failures. The design follows the spec. Closing them once a later run passes may read better.
 6. **§9.2: `disabledReason` wording.** "Needs dispatch — this device is View only" uses an internal word. The design adds a plain sentence above it.
 7. **§9.4: the phone header.** The current header shows the person, the server and "Forget this device". The design keeps the first two above the tabs and needs a home for the last.
+8. **§6.3: which files get a preview?** `artifact` is the only file event. A picture made by a command, such as a screenshot script, appears only as text in its output. The host needs a file event with path, type and size, or a rule for finding them.
+9. **§6.1: how a file gets to the server.** `prompt` has `content[]`, which can carry or point to a file, but no upload path, progress or storage place is defined. The spec leaves attachments to phase 7. Viewing files doesn't depend on that and could ship with the first view.
+10. **§5: `DriverCaps` covers images only.** Other attachments could be saved on the server and passed to the engine as a path. An engine without images would then get the path too, or refuse; the spec should say which.
+11. **Files change after a turn.** Previews show the file as it is now, not as it was. The design says so only when a file is gone.
+12. **iPhone photos are often HEIC,** which the viewer can't show. The upload should convert them to JPEG.
 
 ## Open questions
 
@@ -123,3 +152,5 @@ The spec was not changed. These are gaps or tensions the design ran into.
 |---|---|---|
 | 1 | Should a denial be able to carry a reason? Claude accepts one; `permission_decide` has no field for it | Later |
 | 2 | Should starting a conversation get its own shortcut? | Not yet. The palette covers it |
+| 3 | Is 25 MB per attachment right? It matches the existing preview limit | Yes, until real use says otherwise |
+| 4 | Where are attachments kept, and for how long? | With the session, outside the project folder, deleted with the session. The engine must be allowed to read that folder, or it will ask each time |
