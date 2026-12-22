@@ -196,6 +196,8 @@ export function installBrowserFileDropGuard(): () => void {
 	const onDrop = (e: DragEvent) => {
 		if (!hasFiles(e)) return;
 		e.preventDefault();
+		// A surface that takes dropped files itself (the conversation composer).
+		if (e.target instanceof Element && e.target.closest('[data-os-drop-target]')) return;
 		showBrowserDropNotice(e);
 	};
 	window.addEventListener('dragover', onDragOver, true);
