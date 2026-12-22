@@ -343,7 +343,7 @@ test('a failed check keeps ticks and words, and can be handed to the session', a
 	await shot(page, testInfo, 'changes-check-failed.png');
 	await alert.getByRole('button', { name: 'Ask @lead to fix it' }).click();
 	await expect(page.getByText('Asked @lead to fix it')).toBeVisible();
-	const said = (await invokedCommands(page)).filter((c) => c.cmd === 'pty_write');
+	const said = (await invokedCommands(page)).filter((c) => c.cmd === 'terminal_say');
 	expect(JSON.stringify(said.at(-1)?.args)).toContain('round.ts:19');
 });
 

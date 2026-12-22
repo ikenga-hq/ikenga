@@ -158,18 +158,14 @@ async fn a_request_that_opens_meanwhile_is_never_answered() {
 /// What no hook tells of (a menu, a prompt while starting) is seen on the screen.
 #[tokio::test]
 async fn something_open_that_no_hook_told_of_is_never_answered() {
-    for open in [Open::Request, Open::Question] {
+    for (open, why, left) in [
+        (Open::Request, Why::Asking, false),
+        (Open::RequestAndBox, Why::Asking, false),
+        (Open::Question, Why::Asking, false),
+    ] {
         let t = Fake::new(|c| c.open = open);
         let not = type_line(&t, LINE).await.unwrap_err();
-        assert_eq!(
-            not,
-            NotSent {
-                why: Why::NotReady,
-                left: true
-            },
-            "{open:?}"
-        );
-        assert!(not.to_string().contains("may be left"), "{not}");
+        assert_eq!(not, NotSent { why, left }, "{open:?}");
         assert!(t.end().answered.is_empty(), "{open:?}");
     }
 }
@@ -192,6 +188,149 @@ async fn typed_but_not_taken_is_said() {
 #[test]
 fn plain_text_cannot_act_on_a_terminal() {
     assert_eq!(plain("a\x1b[201~\r\n b\u{9b}c\t"), "a [201~ b c");
+}
+
+/// Another agent, by its screen alone: what it shows with `text` in its box, and
+/// what each key did.
+struct Drawn {
+    agent: Agent,
+    asks: bool,
+    text: Mutex<String>,
+    keys: Mutex<Vec<Vec<u8>>>,
+}
+
+impl Terminal for Drawn {
+    fn write(&self, bytes: &[u8]) -> Result<(), Why> {
+        let mut text = self.text.lock().unwrap();
+        match std::str::from_utf8(bytes).unwrap() {
+            t if t.starts_with(PASTE) && self.asks => {}
+            t if t.starts_with(PASTE) => {
+                let t = &t[PASTE.len()..t.len() - PASTE_END.len()];
+                if t.len() > 1000 || t.contains('\n') {
+                    text.push_str("[Pasted text #1 +3 lines]");
+                } else {
+                    text.push_str(t);
+                }
+            }
+            t if t.starts_with('\x7f') => {
+                let keep = match text.ends_with("lines]") {
+                    true => 0,
+                    false => text.chars().count() - t.len(),
+                };
+                *text = text.chars().take(keep).collect();
+            }
+            _ => {
+                self.keys.lock().unwrap().push(bytes.to_vec());
+                text.clear();
+            }
+        }
+        Ok(())
+    }
+
+    fn screen(&self) -> Result<String, Why> {
+        let text = self.text.lock().unwrap();
+        Ok(match (self.agent, self.asks) {
+            (Agent::Codex, false) => {
+                format!("› {LINE}\n\n• Sure.\n\n› {text}\n\n  ? for shortcuts")
+            }
+            (Agent::Codex, true) => {
+                format!("› {LINE}\n  $ touch a\n› 1. Yes, proceed (y)\n  2. No")
+            }
+            (Agent::Gemini, false) => {
+                format!(" > {LINE}\n✦ Sure.\n▄▄▄\n > {text}\n▀▀▀\n workspace")
+            }
+            (Agent::Gemini, true) => {
+                format!(" > {LINE}\n│ ● not a choice │\n│ Allow execution? │\n│ ● 1. Allow once │")
+            }
+            (Agent::OpenCode, false) => {
+                format!(
+                    "  ┃\n  ┃  {LINE}\n  ┃\n\n  Sure.\n\n  ┃\n  ┃  {text}\n  ┃\n  ┃  Build\n  ╹▀▀▀"
+                )
+            }
+            (Agent::OpenCode, true) => {
+                format!("  ┃  {LINE}\n\n  ┃  △ Permission required\n  ┃   Allow once   Reject")
+            }
+            (Agent::Claude, _) => format!("❯ {LINE}\n● Sure.\n───\n❯\u{a0}{text}\n───"),
+        })
+    }
+
+    fn asking(&self) -> Asking {
+        Asking::Unknown
+    }
+}
+
+fn drawn(agent: Agent, asks: bool, text: &str) -> Drawn {
+    Drawn {
+        agent,
+        asks,
+        text: Mutex::new(text.into()),
+        keys: Mutex::default(),
+    }
+}
+
+const ALL: [Agent; 4] = [Agent::Claude, Agent::Codex, Agent::Gemini, Agent::OpenCode];
+
+#[tokio::test]
+async fn each_agent_gets_a_line_and_a_block_with_its_own_key() {
+    let long = "and this ".repeat(200);
+    for agent in ALL {
+        // The first is on the screen already, as an earlier message.
+        for text in [LINE, "one\ntwo\nthree\nfour", &long] {
+            let t = drawn(agent, false, "");
+            assert_eq!(say(&t, agent, text).await, Ok(Sent::Now), "{agent:?}");
+            let key: &[u8] = if agent == Agent::Codex { b"\t" } else { b"\r" };
+            assert_eq!(*t.keys.lock().unwrap(), [key], "{agent:?}");
+        }
+    }
+}
+
+/// The earlier message with the same words isn't taken for the one in the box.
+#[tokio::test]
+async fn no_agent_gets_a_key_while_it_asks_or_with_other_text_in_its_box() {
+    for agent in ALL {
+        if agent != Agent::Claude {
+            let t = drawn(agent, true, "");
+            assert_eq!(
+                say(&t, agent, LINE).await,
+                Err(Why::Asking.into()),
+                "{agent:?}"
+            );
+            assert!(t.keys.lock().unwrap().is_empty(), "{agent:?}");
+        }
+        for own in ["my own ", "[Pasted text #1 +3 lines]"] {
+            let t = drawn(agent, false, own);
+            let not = say(&t, agent, "please look").await;
+            assert_eq!(not, Err(Why::NotReady.into()), "{agent:?} {own}");
+            assert_eq!(*t.text.lock().unwrap(), own, "{agent:?}");
+            assert!(t.keys.lock().unwrap().is_empty(), "{agent:?}");
+        }
+    }
+}
+
+#[test]
+fn words_that_look_like_a_choice_are_not_one() {
+    for (agent, screen) in [
+        (
+            Agent::Codex,
+            "› 1. fix a\n  2. fix b\n\n• Sure.\n\n› Ask Codex",
+        ),
+        (Agent::Claude, "❯ 1. fix a\n● 1. Done\n───\n❯\u{a0}\n───"),
+        (
+            Agent::Gemini,
+            " > 1. fix a\n✦ 1. Done\n > Type your message",
+        ),
+        (Agent::OpenCode, "  ┃  enter confirm\n\n  ┃\n  ┃  Build"),
+    ] {
+        assert!(!asks_on_screen(agent, screen), "{agent:?}");
+    }
+}
+
+#[test]
+fn a_block_keeps_its_lines_and_nothing_that_acts() {
+    assert_eq!(
+        plain_lines("a\x1b[201~\r\n\tb\u{9b}c\n"),
+        "a[201~\n b c".replace(" c", "c")
+    );
 }
 
 /// The real Claude Code, against the engine probe's scripted model. Not run by

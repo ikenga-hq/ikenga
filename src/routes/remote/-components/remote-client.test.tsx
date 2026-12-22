@@ -17,7 +17,7 @@ import type {
 } from '@/lib/tauri-cmd';
 
 const cmd = vi.hoisted(() => ({
-	ptyWrite: vi.fn(async (_id: string, _data: string): Promise<void> => {}),
+	terminalSay: vi.fn(async (_id: string, _message: unknown) => ({ queued: false })),
 	ptyForeground: vi.fn(async (_id: string): Promise<ForegroundProcess | null> => null),
 	chiResume: vi.fn(
 		async (runId: string, _prompt: string): Promise<ChiRunResult> => ({
@@ -29,7 +29,7 @@ const cmd = vi.hoisted(() => ({
 
 vi.mock('@/lib/tauri-cmd', async (importOriginal) => ({
 	...(await importOriginal<typeof import('@/lib/tauri-cmd')>()),
-	ptyWrite: cmd.ptyWrite,
+	terminalSay: cmd.terminalSay,
 	ptyForeground: cmd.ptyForeground,
 	chiResume: cmd.chiResume,
 }));
@@ -90,7 +90,7 @@ const sendButton = () => screen.getByRole('button', { name: 'Send to session' })
 const optionLabels = () => Array.from(select().options).map((o) => o.textContent);
 
 beforeEach(() => {
-	cmd.ptyWrite.mockClear();
+	cmd.terminalSay.mockClear();
 	cmd.ptyForeground.mockReset();
 	cmd.chiResume.mockClear();
 });
@@ -104,7 +104,7 @@ describe('DispatchBar — agents only', () => {
 		await user.type(input(), 'Hello');
 		expect((sendButton() as HTMLButtonElement).disabled).toBe(true);
 		await user.keyboard('{Enter}');
-		expect(cmd.ptyWrite).not.toHaveBeenCalled();
+		expect(cmd.terminalSay).not.toHaveBeenCalled();
 		expect(cmd.ptyForeground).not.toHaveBeenCalled();
 	});
 
@@ -122,11 +122,11 @@ describe('DispatchBar — agents only', () => {
 		await user.type(input(), 'Hello');
 		expect((sendButton() as HTMLButtonElement).disabled).toBe(true);
 		await user.keyboard('{Enter}');
-		expect(cmd.ptyWrite).not.toHaveBeenCalled();
+		expect(cmd.terminalSay).not.toHaveBeenCalled();
 		expect(cmd.chiResume).not.toHaveBeenCalled();
 	});
 
-	it('lists an agent terminal and sends it the text + CR after re-checking the foreground', async () => {
+	it('lists an agent terminal and sends it the text after re-checking the foreground', async () => {
 		const user = userEvent.setup();
 		cmd.ptyForeground.mockResolvedValue(fg('claude'));
 		renderBar([bash, claude]);
@@ -134,11 +134,28 @@ describe('DispatchBar — agents only', () => {
 		await user.selectOptions(select(), 'pty:pty-claude');
 		await user.type(input(), 'Hello');
 		await user.click(sendButton());
-		await waitFor(() => expect(cmd.ptyWrite).toHaveBeenCalledWith('pty-claude', 'Hello\r'));
+		await waitFor(() =>
+			expect(cmd.terminalSay).toHaveBeenCalledWith(
+				'pty-claude',
+				expect.objectContaining({ text: 'Hello', launched: 'claude', person: true })
+			)
+		);
 		expect(cmd.ptyForeground).toHaveBeenCalledWith('pty-claude');
-		expect(cmd.ptyWrite).toHaveBeenCalledTimes(1);
+		expect(cmd.terminalSay).toHaveBeenCalledTimes(1);
 		// The selection does not stick: the next send needs a fresh pick.
 		expect(select().value).toBe('');
+	});
+
+	it('keeps the text when the agent can’t take it, and says why', async () => {
+		const user = userEvent.setup();
+		cmd.ptyForeground.mockResolvedValue(fg('claude'));
+		cmd.terminalSay.mockRejectedValueOnce(new Error('Answer it first.'));
+		renderBar([claude]);
+		await user.selectOptions(select(), 'pty:pty-claude');
+		await user.type(input(), 'Hello');
+		await user.click(sendButton());
+		await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/Answer it first/));
+		expect((input() as HTMLInputElement).value).toBe('Hello');
 	});
 
 	it('refuses, without writing, when the foreground turned into bash after selection', async () => {
@@ -151,7 +168,7 @@ describe('DispatchBar — agents only', () => {
 		await waitFor(() =>
 			expect(screen.getByRole('status').textContent).toMatch(/no longer running an agent/)
 		);
-		expect(cmd.ptyWrite).not.toHaveBeenCalled();
+		expect(cmd.terminalSay).not.toHaveBeenCalled();
 		expect(select().value).toBe('');
 	});
 
@@ -165,7 +182,7 @@ describe('DispatchBar — agents only', () => {
 		await waitFor(() =>
 			expect(screen.getByRole('status').textContent).toMatch(/no longer running an agent/)
 		);
-		expect(cmd.ptyWrite).not.toHaveBeenCalled();
+		expect(cmd.terminalSay).not.toHaveBeenCalled();
 	});
 
 	it('sends to a Chi run with chi_resume and the text as the follow-up prompt', async () => {
@@ -178,7 +195,7 @@ describe('DispatchBar — agents only', () => {
 		await waitFor(() =>
 			expect(cmd.chiResume).toHaveBeenCalledWith('run-abcdef12', 'Now add tests')
 		);
-		expect(cmd.ptyWrite).not.toHaveBeenCalled();
+		expect(cmd.terminalSay).not.toHaveBeenCalled();
 		expect(cmd.ptyForeground).not.toHaveBeenCalled();
 	});
 });
