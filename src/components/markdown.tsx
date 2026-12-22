@@ -57,6 +57,12 @@ interface MarkdownProps {
 	 * leave images as written.
 	 */
 	resolveImageSrc?: (src: string) => string | null | undefined;
+	/** Turn file paths into buttons that open the viewer pane (default). Set
+	 *  `false` where there is no pane to open into: paths stay plain text. */
+	linkPaths?: boolean;
+	/** Never load images: show their alt text. For model-written text, where an
+	 *  image URL is a request the reader didn't ask to make. */
+	blockImages?: boolean;
 }
 
 /** Minimal hast shape — nodes carry `position` from remark-rehype, but
@@ -92,9 +98,14 @@ export function Markdown({
 	density = 'comfortable',
 	sourceLines = false,
 	resolveImageSrc,
+	linkPaths = true,
+	blockImages = false,
 }: MarkdownProps) {
 	const isCompact = density === 'compact';
-	const components = useMemo(() => buildComponents(cwd, resolveImageSrc), [cwd, resolveImageSrc]);
+	const components = useMemo(
+		() => buildComponents(cwd, resolveImageSrc, linkPaths, blockImages),
+		[cwd, resolveImageSrc, linkPaths, blockImages]
+	);
 	const autolinkOpts = {
 		behavior: 'append' as const,
 		properties: { className: 'heading-anchor', ariaHidden: 'true', tabIndex: -1 },
@@ -179,10 +190,22 @@ export function Markdown({
 
 // ─── Components ─────────────────────────────────────────────────────────────
 
-function buildComponents(cwd?: string, resolveImageSrc?: MarkdownProps['resolveImageSrc']) {
+function buildComponents(
+	cwd?: string,
+	resolveImageSrc?: MarkdownProps['resolveImageSrc'],
+	linkPaths = true,
+	blockImages = false
+) {
 	return {
 		img(props: React.ImgHTMLAttributes<HTMLImageElement>) {
 			const { src, alt, node: _node, ...rest } = props as typeof props & { node?: unknown };
+			if (blockImages) {
+				return (
+					<span data-state="image-blocked" className="text-xs text-muted-foreground">
+						[image: {alt || 'not shown'}]
+					</span>
+				);
+			}
 			if (!resolveImageSrc || typeof src !== 'string') return <img src={src} alt={alt} {...rest} />;
 			const resolved = resolveImageSrc(src);
 			if (resolved === null) {
@@ -211,7 +234,7 @@ function buildComponents(cwd?: string, resolveImageSrc?: MarkdownProps['resolveI
 			const text = String(children);
 			const isBlock = !!langMatch && text.includes('\n');
 			if (!isBlock) {
-				if (looksLikePath(text) && isLinkablePath(text, cwd)) {
+				if (linkPaths && looksLikePath(text) && isLinkablePath(text, cwd)) {
 					return <FilePathPill rawPath={text} cwd={cwd} display={text} />;
 				}
 				return (
@@ -230,7 +253,7 @@ function buildComponents(cwd?: string, resolveImageSrc?: MarkdownProps['resolveI
 			const { href = '', children } = props;
 			// Local file links → open in viewer pane.
 			if (looksLikePath(href)) {
-				if (!isLinkablePath(href, cwd)) return <span>{children}</span>;
+				if (!linkPaths || !isLinkablePath(href, cwd)) return <span>{children}</span>;
 				return <FilePathPill rawPath={href} cwd={cwd} display={String(children)} />;
 			}
 			return (

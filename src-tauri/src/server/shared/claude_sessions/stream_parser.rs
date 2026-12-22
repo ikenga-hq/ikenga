@@ -316,6 +316,7 @@ mod tests {
         match events.first() {
             Some(ChatEvent::SessionInit { .. }) => "session_init",
             Some(ChatEvent::Text { .. }) => "text",
+            Some(ChatEvent::UserText { .. }) => "user_text",
             Some(ChatEvent::Thinking { .. }) => "thinking",
             Some(ChatEvent::ToolUse { .. }) => "tool_use",
             Some(ChatEvent::ToolResult { .. }) => "tool_result",
