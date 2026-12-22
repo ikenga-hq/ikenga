@@ -141,6 +141,7 @@ pub async fn record_ask(
         body(session, short_summary_of_input(Some(input))),
         json!({
             "kind": "permission.decide",
+            "asker": who,
             "via": "session",
             "requestId": request,
             "sessionId": session.id,
@@ -174,6 +175,7 @@ pub async fn record_question(
         ),
         json!({
             "kind": "open.session",
+            "asker": who,
             "requestId": request,
             "sessionId": session.id,
             "expiresAtMs": expires_at_ms,

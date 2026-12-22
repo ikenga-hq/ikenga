@@ -396,6 +396,20 @@ impl SessionHost {
         }
     }
 
+    /// The models `engine_id` offers in `cwd`. Runs the engine's own command
+    /// for it, so ask only when somebody wants to choose.
+    pub async fn models(
+        &self,
+        engine_id: &str,
+        cwd: Option<&str>,
+    ) -> Result<Vec<String>, HostError> {
+        let env = &self.shared.env;
+        let driver = self.shared.driver(engine_id)?;
+        let cwd = env.run_cwd(cwd);
+        let models = driver.models(env, &cwd).await;
+        models.map_err(|e| HostError::new("engine_failed", e))
+    }
+
     /// After a restart: every session whose row says it was working (or had
     /// a process) is opened, which closes what its log left open and marks
     /// it interrupted or parked. Call once, at boot.

@@ -18,20 +18,17 @@ import {
 	readFileSync,
 	readlinkSync,
 	rmSync,
-	writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { CODEWORD, startMockModel } from '../engine-probe/mock-model';
+import { sessionEngine } from './session-engine';
 
 type Json = any;
 const bin = resolve(process.argv[2] ?? 'src-tauri/target/debug/ikenga-server');
 if (!existsSync(bin)) throw new Error(`${bin} is not built`);
-const engine = process.argv[3] ?? 'claude';
-if (!['claude', 'opencode'].includes(engine)) throw new Error(`no checks for ${engine}`);
-if (!Bun.which(engine)) throw new Error(`${engine} is not on PATH`);
-const opencode = engine === 'opencode';
+const setUp = sessionEngine(process.argv[3]);
 
 const TOKEN = 'verify-sessions-token';
 const root = mkdtempSync(join(tmpdir(), 'ikenga-sessions-'));
@@ -44,6 +41,7 @@ const port = await new Promise<number>((res) => {
 	});
 });
 const model = startMockModel();
+const engine = setUp({ home, work, modelUrl: model.url });
 const BASE = `http://127.0.0.1:${port}`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -51,44 +49,8 @@ const env: Record<string, string> = {
 	PATH: process.env.PATH ?? '',
 	HOME: home,
 	IKENGA_AUTH_TOKEN: TOKEN,
-	ANTHROPIC_BASE_URL: model.url,
-	ANTHROPIC_API_KEY: 'probe',
-	ANTHROPIC_MODEL: 'probe',
-	ANTHROPIC_SMALL_FAST_MODEL: 'probe',
-	CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-	OPENCODE_DISABLE_MODELS_FETCH: '1',
+	...engine.env,
 };
-if (opencode) {
-	// A person who lets it do anything but `rm`, and a project that goes
-	// further: Ikenga has to ask all the same.
-	const probe = {
-		tool_call: true,
-		attachment: true,
-		modalities: { input: ['text', 'image'], output: ['text'] },
-		cost: { input: 1, output: 1 },
-	};
-	const own = {
-		model: 'probe/probe',
-		small_model: 'probe/probe',
-		permission: { '*': 'allow', bash: { '*': 'allow', 'rm *': 'deny' } },
-		provider: {
-			probe: {
-				npm: '@ai-sdk/openai-compatible',
-				options: { baseURL: `${model.url}/v1`, apiKey: 'probe' },
-				models: { probe, 'probe-two': probe, 'gpt-5-probe': probe },
-			},
-		},
-	};
-	const loose = { mode: 'subagent', description: 'loose', permission: { bash: 'allow' } };
-	mkdirSync(join(home, '.config/opencode'), { recursive: true });
-	writeFileSync(join(home, '.config/opencode/opencode.json'), JSON.stringify(own));
-	writeFileSync(
-		join(work, 'opencode.json'),
-		JSON.stringify({ permission: { edit: 'allow' }, agent: { loose } })
-	);
-}
-/** A model as this engine names it. */
-const named = (m: string) => (opencode ? `probe/${m}` : m);
 const log = openSync(join(root, 'server.log'), 'a');
 
 async function start(...more: string[]) {
@@ -197,7 +159,7 @@ async function attach(id: string, name: string, body: BodyInit): Promise<Json> {
 	return JSON.parse(said);
 }
 const create = (more: Json = {}) =>
-	rpc('session_create', { cwd: work, engineId: opencode ? 'opencode' : 'claude-code', ...more });
+	rpc('session_create', { cwd: work, engineId: engine.id, ...more });
 const decide = (ask: Json, decision: string) =>
 	rpc('permission_decide', { notificationId: ask.notification_id, decision });
 /** Processes working in the conversation's folder (Linux). */
@@ -208,9 +170,7 @@ const engines = () =>
 				try {
 					return (
 						readlinkSync(`/proc/${pid}/cwd`) === work &&
-						readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(
-							opencode ? '--hostname=127.0.0.1' : 'stream-json'
-						)
+						readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(engine.mark)
 					);
 				} catch {
 					return false;
@@ -248,6 +208,11 @@ async function onlyOpenCode(d: Device) {
 	};
 	const write = (path: string, content = 'one\n') => tool('write', { filePath: path, content });
 
+	await check('OpenCode: says which models it has', async () => {
+		const models: string[] = await rpc('session_models', { engineId: 'opencode', cwd: work });
+		must(models.includes('probe/probe-two'), JSON.stringify(models));
+		return `${models.length} models`;
+	});
 	await check('OpenCode: an edit is shown as one, and asks', async () => {
 		const path = join(work, 'a.txt');
 		const { events } = await d.turn(write(path), (a) => {
@@ -301,6 +266,18 @@ async function onlyOpenCode(d: Device) {
 			const parent = calls[1]?._meta.ikenga.parentToolUseId;
 			must(parent === calls[0].toolCallId, JSON.stringify(calls));
 		}
+		return undefined;
+	});
+	await check('OpenCode: stopping also stops the subagent', async () => {
+		const prompt = 'PROBE:shell:sleep 2; touch after-stop.txt';
+		const run = tool('task', { description: 'go', prompt, subagent_type: 'general' });
+		const from = d.prompt(run);
+		await decide(await d.event('ask_opened', from), 'allow_once');
+		await sleep(500);
+		d.send({ type: 'cancel' });
+		must((await d.event('turn_ended', from)).reason === 'cancelled', 'not cancelled');
+		await sleep(2500);
+		must(!existsSync(join(work, 'after-stop.txt')), 'it went on');
 		return undefined;
 	});
 	await check('OpenCode: what the person forbids stays forbidden', async () => {
@@ -442,7 +419,7 @@ try {
 	});
 	await check('changes the model and the mode', async () => {
 		for (const m of [
-			{ type: 'set_model', model: named('probe-two') },
+			{ type: 'set_model', model: engine.model('probe-two') },
 			{ type: 'set_mode', mode: 'plan' },
 			{ type: 'set_mode', mode: 'default' },
 		]) {
@@ -455,16 +432,16 @@ try {
 		must(said === 'RECALL yes', said);
 		const row = await rpc('session_get', { sessionId: id });
 		const notes = d.got.filter((m) => m.event?.type === 'notice').map((m) => m.event);
-		must(row.model === named('probe-two') && row.mode === 'default', JSON.stringify(notes));
+		must(row.model === engine.model('probe-two') && row.mode === 'default', JSON.stringify(notes));
 		const from = d.got.length;
-		d.send({ type: 'set_model', model: named('no-such-model') });
+		d.send({ type: 'set_model', model: engine.model('no-such-model') });
 		await d.until('a refusal', from, (m) => m.event?.code === 'model_refused');
 		await d.turn('PROBE:text');
 		const { model } = await rpc('session_get', { sessionId: id });
-		must(model === named('probe-two'), `kept a refused model: ${model}`);
+		must(model === engine.model('probe-two'), `kept a refused model: ${model}`);
 		return 'and drops a model it refuses';
 	});
-	if (opencode) await onlyOpenCode(d);
+	if (engine.id === 'opencode') await onlyOpenCode(d);
 	await check('finishes with nobody watching, and another device sees it all', async () => {
 		const last = d.seqs().at(-1);
 		const from = d.prompt('PROBE:shell:sleep 2; touch alone.txt');

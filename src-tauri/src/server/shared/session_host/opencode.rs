@@ -89,6 +89,46 @@ impl Driver for OpenCodeDriver {
         })
     }
 
+    fn models<'a>(
+        &'a self,
+        env: &'a ChiEnv,
+        cwd: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<String>, String>> {
+        Box::pin(async move {
+            chi_exec::guard_identity()?;
+            let launch =
+                chi_exec::resolve_engine("opencode", &env.reporting_resolver(), cwd).await?;
+            let cmd = chi_exec::engine_command(&launch, &["models".to_string()], cwd, true);
+            let opts = PipedOpts {
+                kill_on_drop: true,
+                ..ENGINE_PIPED_OPTS
+            };
+            let (child, stdin, stdout, stderr) = chi_exec::spawn_engine_child_with(cmd, opts)?;
+            drop(stdin);
+            let stderr = chi_exec::log_stderr("opencode", stderr);
+            let mut lines = BufReader::new(stdout).lines();
+            let read = async {
+                let mut models = Vec::new();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let line = line.trim();
+                    if super::check_model(line).is_ok() && line.contains('/') {
+                        models.push(line.to_string());
+                    }
+                }
+                models
+            };
+            let models = tokio::time::timeout(START_WAIT, read).await;
+            drop(child);
+            match models {
+                Ok(models) if !models.is_empty() => Ok(models),
+                _ => Err(match stderr.cause().await {
+                    Some(cause) => format!("OpenCode didn't list its models: {cause}"),
+                    None => "OpenCode didn't list its models.".to_string(),
+                }),
+            }
+        })
+    }
+
     fn end_leftover(&self, pid: u32) -> BoxFuture<'_, ()> {
         // Linux sees the whole command line, others only the program's path.
         let mark = if cfg!(target_os = "linux") {
@@ -803,5 +843,61 @@ impl LiveEngine for OpenCodeProcess {
                 let _ = tokio::time::timeout(KILL_GRACE, exited.wait_for(|e| *e)).await;
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn events_are_read_across_pieces_and_other_lines_are_skipped() {
+        let pieces: [&[u8]; 5] = [
+            b": hello\n\ndata: {\"a\":",
+            b"1}\n",
+            b"\nevent: x\ndata: {\"a\":\"\xc3",
+            b"\xa9\"}\r\n\r\ndata: nonsense\n\n",
+            b"data:{\"a\":3}\n\ndata: {\"cut",
+        ];
+        let stream = futures_util::stream::iter(pieces.map(Ok::<_, ()>));
+        let mut events = Events::new(stream);
+        assert_eq!(events.next().await, Some(json!({ "a": 1 })));
+        assert_eq!(events.next().await, Some(json!({ "a": "é" })));
+        assert_eq!(events.next().await, Some(json!({ "a": 3 })));
+        assert_eq!(events.next().await, None);
+    }
+
+    #[test]
+    fn models_are_named_with_their_provider() {
+        let known = models(&json!({ "providers": [
+            { "id": "a", "models": { "x": {}, "y/z": {} } },
+            { "id": "b", "models": {} },
+        ] }));
+        assert_eq!(known, HashSet::from(["a/x".into(), "a/y/z".into()]));
+    }
+
+    #[tokio::test]
+    async fn attachments_are_named_and_pictures_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let of = |name: &str, mime: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "x").unwrap();
+            Attachment {
+                id: name.into(),
+                name: name.into(),
+                mime: mime.into(),
+                size: 1,
+                path,
+            }
+        };
+        let files = [of("a.png", "image/png"), of("b.txt", "text/plain")];
+        let parts = message(" Look ", &files, false).await;
+        assert_eq!(parts.len(), 2);
+        let text = parts[0]["text"].as_str().unwrap();
+        assert!(text.starts_with("Look\n\nAttached files:\n- "), "{text}");
+        assert!(text.contains("a.png (image/png)") && text.contains("b.txt (text/plain)"));
+        assert_eq!(parts[1]["url"], "data:image/png;base64,eA==");
+        let plain = message(" as it is ", &[], false).await;
+        assert_eq!(plain, [json!({ "type": "text", "text": " as it is " })]);
     }
 }

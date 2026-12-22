@@ -2,6 +2,7 @@
 // (docs/chat/spec.md §5): what it can't do is absent, what this person can't do
 // stays, with the reason.
 import { SlidersHorizontal } from 'lucide-react';
+import { Fragment, useState } from 'react';
 
 import {
 	DropdownMenu,
@@ -13,7 +14,8 @@ import {
 	DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/components/ui/utils';
-import { defaultModelForRole, findModel, MODEL_CATALOG } from '@/lib/model-catalog';
+import { defaultModelForRole, findModel } from '@/lib/model-catalog';
+import { byProvider, modelName, useEngineModels } from './engine-models';
 import { Btn } from './parts';
 
 const MODES: Record<string, { label: string; detail: string }> = {
@@ -26,15 +28,9 @@ const MODES: Record<string, { label: string; detail: string }> = {
 };
 const ORDER = Object.keys(MODES);
 
-const shortName = (id: string) => findModel(id)?.family.replace(/^Claude /, '') ?? id;
-
-/** The catalog knows Claude's models. No engine lists its own yet. */
-function modelsFor(engine: string): string[] {
-	return engine === 'claude-code' ? MODEL_CATALOG.models.map((m) => m.id) : [];
-}
-
 export function EngineMenu({
 	engine,
+	cwd,
 	model,
 	canSetModel,
 	onModel,
@@ -46,6 +42,8 @@ export function EngineMenu({
 	disabled,
 }: {
 	engine: string;
+	/** Where it works: a project can bring models of its own. */
+	cwd: string | null;
 	/** `null`: the default for conversations. */
 	model: string | null;
 	canSetModel: boolean;
@@ -58,28 +56,35 @@ export function EngineMenu({
 	touch: boolean;
 	disabled: boolean;
 }) {
-	const listed = canSetModel ? modelsFor(engine) : [];
+	const [open, setOpen] = useState(false);
+	const claude = engine === 'claude-code';
+	const known = useEngineModels(engine, cwd, open && canSetModel);
+	const listed = canSetModel ? known.models : [];
 	const using =
-		(model && (findModel(model)?.id ?? model)) ||
-		(engine === 'claude-code' ? defaultModelForRole('chi') : null);
+		(model && (findModel(model)?.id ?? model)) || (claude && defaultModelForRole('chi'));
 	const models = using && listed.length && !listed.includes(using) ? [using, ...listed] : listed;
+	const note = canSetModel ? known.note : null;
 	const offered = [...modes].sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
-	if (models.length === 0 && offered.length === 0) return null;
+	if (!canSetModel && offered.length === 0) return null;
 
-	const modelName = using && models.length > 0 ? shortName(using) : null;
+	// Another engine's default is its own affair: it isn't named until chosen.
+	const current = canSetModel ? (using ? modelName(using) : 'Default model') : null;
 	const modeName = offered.length > 0 ? (MODES[mode]?.label ?? mode) : null;
 	return (
-		<DropdownMenu>
+		<DropdownMenu open={open} onOpenChange={setOpen}>
 			<DropdownMenuTrigger asChild disabled={disabled}>
 				<Btn
 					look="ghost"
 					className="cvw-engine"
-					aria-label={[modelName && `Model ${modelName}`, modeName && `mode ${modeName}`]
+					aria-label={[
+						current && (using ? `Model ${current}` : current),
+						modeName && `mode ${modeName}`,
+					]
 						.filter(Boolean)
 						.join(', ')}
 				>
 					<SlidersHorizontal aria-hidden="true" />
-					{modelName && <span>{modelName}</span>}
+					{current && <span>{current}</span>}
 					{modeName && <span className="mode">{modeName}</span>}
 				</Btn>
 			</DropdownMenuTrigger>
@@ -88,22 +93,30 @@ export function EngineMenu({
 				side="top"
 				align="start"
 			>
-				{models.length > 0 && (
-					<>
-						<DropdownMenuLabel>Model</DropdownMenuLabel>
-						<DropdownMenuRadioGroup
-							value={using ?? ''}
-							onValueChange={(m) => m !== using && onModel(m)}
-						>
-							{models.map((m) => (
-								<DropdownMenuRadioItem key={m} value={m}>
-									{shortName(m)}
-								</DropdownMenuRadioItem>
-							))}
-						</DropdownMenuRadioGroup>
-					</>
+				{(models.length > 0 || note) && <DropdownMenuLabel>Model</DropdownMenuLabel>}
+				{note && (
+					<p className="note" role="status">
+						{note}
+					</p>
 				)}
-				{models.length > 0 && offered.length > 0 && <DropdownMenuSeparator />}
+				{models.length > 0 && (
+					<DropdownMenuRadioGroup
+						value={using || ''}
+						onValueChange={(m) => m !== using && onModel(m)}
+					>
+						{byProvider(models).map(([provider, ids], _, all) => (
+							<Fragment key={provider}>
+								{all.length > 1 && provider && <DropdownMenuLabel>{provider}</DropdownMenuLabel>}
+								{ids.map((m) => (
+									<DropdownMenuRadioItem key={m} value={m}>
+										{modelName(m)}
+									</DropdownMenuRadioItem>
+								))}
+							</Fragment>
+						))}
+					</DropdownMenuRadioGroup>
+				)}
+				{(models.length > 0 || note) && offered.length > 0 && <DropdownMenuSeparator />}
 				{offered.length > 0 && (
 					<>
 						<DropdownMenuLabel>Mode</DropdownMenuLabel>

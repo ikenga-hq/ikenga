@@ -143,6 +143,7 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("session_list", req!(shared[Sessions])),
     ("session_events", req!(shared[Sessions])),
     ("session_create", req!(owner[Dispatch])),
+    ("session_models", req!(owner[Dispatch])),
     ("session_rename", req!(owner[Dispatch])),
     ("session_archive", req!(owner[Dispatch])),
     ("session_delete", req!(owner[Dispatch])),

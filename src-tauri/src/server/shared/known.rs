@@ -403,6 +403,11 @@ pub const KNOWN_AGENTS: &[AgentDef] = &[
             checks: &[
                 AuthCheck::FilePresent {
                     paths: &[
+                        // Written by `opencode auth login`.
+                        "~/.local/share/opencode/auth.json",
+                        // A provider that needs no sign-in, or brings a key.
+                        "~/.config/opencode/opencode.json",
+                        "~/.config/opencode/opencode.jsonc",
                         "~/.config/opencode/config.json",
                         "~/.opencode/auth.json",
                     ],

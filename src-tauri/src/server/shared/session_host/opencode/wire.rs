@@ -676,3 +676,359 @@ fn tool_result(id: &str, state: &Value, failed: bool, parent: Option<&str>) -> D
     }
     DriverEvent::Event(update)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RECORDING: &str = include_str!("../../testdata/engine-wire/opencode-http.ndjson");
+
+    fn replay() -> (Vec<Out>, Vec<Value>) {
+        let events: Vec<Value> = RECORDING
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|l| l["dir"] == "out")
+            .map(|l| l["msg"].clone())
+            .collect();
+        let main = events
+            .iter()
+            .find(|e| e["type"] == "session.created")
+            .and_then(|e| e["properties"]["info"]["id"].as_str())
+            .unwrap();
+        let mut t = Translator::new(main);
+        (events.iter().flat_map(|e| t.event(e)).collect(), events)
+    }
+
+    fn updates<'a>(out: &'a [Out], kind: &str) -> Vec<&'a Value> {
+        out.iter()
+            .filter_map(|o| match o {
+                Out::Event(DriverEvent::Event(v)) if v["sessionUpdate"] == kind => Some(v),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn text(update: &Value) -> &str {
+        update["content"]["text"].as_str().unwrap()
+    }
+
+    #[test]
+    fn every_reply_of_the_recording_is_shown_once_and_whole() {
+        let (out, events) = replay();
+        let mut whole: HashMap<&str, &str> = HashMap::new();
+        let mut users = Vec::new();
+        for e in &events {
+            let p = &e["properties"];
+            if p["info"]["role"] == "user" {
+                users.push(p["info"]["id"].as_str().unwrap());
+            }
+            let part = &p["part"];
+            let by_user = users.contains(&part["messageID"].as_str().unwrap_or_default());
+            if part["type"] == "text" && !part["time"]["end"].is_null() && !by_user {
+                let id = part["id"].as_str().unwrap();
+                whole.insert(id, part["text"].as_str().unwrap());
+            }
+        }
+        assert!(whole.len() > 8, "{}", whole.len());
+        let mut drawn: HashMap<&str, String> = HashMap::new();
+        for u in updates(&out, "agent_message_chunk") {
+            let id = u["messageId"].as_str().unwrap();
+            drawn.entry(id).or_default().push_str(text(u));
+        }
+        assert_eq!(drawn.len(), whole.len());
+        for (id, text) in whole {
+            assert_eq!(drawn[id].trim_end(), text.trim_end(), "{id}");
+        }
+    }
+
+    #[test]
+    fn the_recorded_turns_end_once_each_and_say_how() {
+        let (out, _) = replay();
+        let ends: Vec<&DriverEvent> = out
+            .iter()
+            .filter_map(|o| match o {
+                Out::Event(e @ DriverEvent::TurnEnded { .. }) => Some(e),
+                _ => None,
+            })
+            .collect();
+        let prompts = RECORDING.matches("/prompt_async").count();
+        assert_eq!(ends.len(), prompts);
+        let mut last = 0.0;
+        let mut stopped = 0;
+        for e in ends {
+            let DriverEvent::TurnEnded {
+                end,
+                total_cost_usd,
+                usage,
+            } = e
+            else {
+                unreachable!()
+            };
+            if *end == TurnEnd::Interrupted {
+                stopped += 1;
+                continue;
+            }
+            assert_eq!(*end, TurnEnd::Done);
+            let total = total_cost_usd.unwrap();
+            assert!(total > last, "{total} after {last}");
+            last = total;
+            assert!(usage.as_ref().unwrap()["output_tokens"].as_u64() >= Some(5));
+        }
+        assert_eq!(stopped, 1);
+    }
+
+    #[test]
+    fn a_permission_comes_with_the_whole_call_it_is_about() {
+        let (out, _) = replay();
+        let asked: Vec<&Permission> = out
+            .iter()
+            .filter_map(|o| match o {
+                Out::Permission(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        let calls: HashMap<&str, &Value> = updates(&out, "tool_call")
+            .into_iter()
+            .map(|u| (u["toolCallId"].as_str().unwrap(), u))
+            .collect();
+        for p in &asked {
+            let call = calls[p.call.as_deref().unwrap()];
+            assert_eq!(call["_meta"]["ikenga"]["toolName"], p.tool.as_str());
+            assert_eq!(call["rawInput"], p.input);
+            assert!(!p.input.as_object().unwrap().is_empty());
+        }
+        let tools: Vec<&str> = asked.iter().map(|p| p.tool.as_str()).collect();
+        let want = [
+            "Bash", "Bash", "Bash", "Write", "Edit", "Task", "Bash", "Bash",
+        ];
+        assert_eq!(tools, want);
+        let edit = calls[asked[4].call.as_deref().unwrap()];
+        assert_eq!(edit["kind"], "edit");
+        assert_eq!(edit["content"][0]["oldText"], "one");
+        assert_eq!(edit["content"][0]["newText"], "two");
+        assert_eq!(edit["locations"][0]["path"], edit["rawInput"]["file_path"]);
+        assert_eq!(asked[6].agent.as_deref(), Some("general"));
+    }
+
+    #[test]
+    fn a_subagents_work_is_under_its_call_and_its_report_unwrapped() {
+        let (out, _) = replay();
+        let calls = updates(&out, "tool_call");
+        let task = calls
+            .iter()
+            .find(|c| c["_meta"]["ikenga"]["toolName"] == "Task")
+            .unwrap();
+        let id = &task["toolCallId"];
+        let nested = |kind| {
+            updates(&out, kind)
+                .into_iter()
+                .filter(|u| u["_meta"]["ikenga"]["parentToolUseId"] == *id)
+                .count()
+        };
+        assert_eq!(nested("tool_call"), 1);
+        assert_eq!(nested("tool_call_update"), 1);
+        assert_eq!(nested("agent_message_chunk"), 1);
+        let result = updates(&out, "tool_call_update")
+            .into_iter()
+            .find(|u| u["toolCallId"] == *id)
+            .unwrap();
+        let report = result["content"][0]["content"]["text"].as_str().unwrap();
+        assert!(report.starts_with("TOOL_RESULT"), "{report}");
+    }
+
+    #[test]
+    fn the_recorded_question_is_asked_once_and_is_no_tool_call() {
+        let (out, _) = replay();
+        let questions: Vec<&Value> = out
+            .iter()
+            .filter_map(|o| match o {
+                Out::Event(DriverEvent::Question { questions, .. }) => Some(questions),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(questions.len(), 1);
+        assert_eq!(questions[0][0]["question"], "Which colour?");
+        assert_eq!(questions[0][0]["multiSelect"], false);
+        let calls = updates(&out, "tool_call");
+        assert!(calls
+            .iter()
+            .all(|c| c["_meta"]["ikenga"]["toolName"] != "question"));
+    }
+
+    fn event(kind: &str, mut properties: Value) -> Value {
+        if properties["sessionID"].is_null() {
+            properties["sessionID"] = json!("s");
+        }
+        json!({ "type": kind, "properties": properties })
+    }
+
+    fn busy() -> Value {
+        event("session.status", json!({ "status": { "type": "busy" } }))
+    }
+
+    fn ends(out: &[Out]) -> Vec<TurnEnd> {
+        out.iter()
+            .filter_map(|o| match o {
+                Out::Event(DriverEvent::TurnEnded { end, .. }) => Some(end.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn what_a_stopped_turn_still_says_does_not_end_the_next_one() {
+        let mut t = Translator::new("s");
+        let aborted = json!({ "error": { "name": "MessageAbortedError", "data": {} } });
+        t.prompted();
+        let mut out = t.event(&busy());
+        out.extend(t.event(&event("session.error", aborted.clone())));
+        out.extend(t.event(&event("session.idle", json!({}))));
+        assert_eq!(ends(&out), [TurnEnd::Interrupted]);
+        // The rest of it, after the end.
+        let mut late = t.event(&event(
+            "message.updated",
+            json!({ "info": {
+            "id": "m", "sessionID": "s", "role": "assistant", "error": aborted["error"] } }),
+        ));
+        late.extend(t.event(&event("session.idle", json!({}))));
+        assert_eq!(ends(&late), []);
+        t.prompted();
+        let mut next = t.event(&busy());
+        next.extend(t.event(&event("session.idle", json!({}))));
+        assert_eq!(ends(&next), [TurnEnd::Done]);
+    }
+
+    #[test]
+    fn a_turn_that_never_began_fails_with_the_reason() {
+        let mut t = Translator::new("s");
+        let error = json!({ "error": {
+            "name": "ProviderAuthError", "data": { "message": "No key for acme." } } });
+        assert_eq!(ends(&t.event(&event("session.error", error.clone()))), []);
+        t.prompted();
+        let out = t.event(&event("session.error", error));
+        let [TurnEnd::Failed(why)] = &ends(&out)[..] else {
+            panic!("{out:?}")
+        };
+        assert!(why.starts_with("No key for acme."), "{why}");
+        assert!(why.contains("opencode auth login"), "{why}");
+        assert_eq!(
+            ends(&t.prompt_failed("Refused.")),
+            [TurnEnd::Failed("Refused.".into())]
+        );
+    }
+
+    #[test]
+    fn a_retry_is_told_once() {
+        let mut t = Translator::new("s");
+        let retry = |n: u64| {
+            event(
+                "session.status",
+                json!({ "status": { "type": "retry", "attempt": n, "message": "Overloaded" } }),
+            )
+        };
+        assert_eq!(t.event(&retry(1)).len(), 1);
+        assert_eq!(t.event(&retry(2)).len(), 0);
+        let end = t.event(&event("session.idle", json!({})));
+        assert_eq!(ends(&end), [TurnEnd::Done]);
+    }
+
+    #[test]
+    fn a_permission_waits_for_its_call_but_not_for_ever() {
+        let mut t = Translator::new("s");
+        let part = |status: &str, input: Value| {
+            event(
+                "message.part.updated",
+                json!({ "part": {
+                    "id": "p", "messageID": "m", "sessionID": "s", "type": "tool",
+                    "tool": "edit", "callID": "c",
+                    "state": { "status": status, "input": input } } }),
+            )
+        };
+        let asked = event(
+            "permission.asked",
+            json!({ "id": "per", "permission": "external_directory", "patterns": ["/x/*"],
+                    "metadata": {}, "tool": { "messageID": "m", "callID": "c" } }),
+        );
+        t.event(&event(
+            "message.updated",
+            json!({ "info": { "id": "m", "sessionID": "s", "role": "assistant" } }),
+        ));
+        t.event(&part("pending", json!({})));
+        assert_eq!(t.event(&asked), []);
+        let input = json!({ "filePath": "/x/a", "oldString": "1", "newString": "2" });
+        let out = t.event(&part("running", input));
+        let [Out::Event(_), Out::Permission(p)] = &out[..] else {
+            panic!("{out:?}")
+        };
+        assert_eq!(p.tool, "Edit");
+        assert_eq!(p.input["new_string"], "2");
+
+        let mut t = Translator::new("s");
+        t.event(&event(
+            "message.updated",
+            json!({ "info": { "id": "m", "sessionID": "s", "role": "assistant" } }),
+        ));
+        t.event(&part("pending", json!({})));
+        assert_eq!(t.event(&asked), []);
+        let out = t.event(&json!({ "type": "server.heartbeat", "properties": {} }));
+        assert!(matches!(&out[..], [Out::Permission(_)]), "{out:?}");
+    }
+
+    #[test]
+    fn other_sessions_are_not_ours() {
+        let mut t = Translator::new("s");
+        let ask = json!({ "sessionID": "other", "id": "per", "permission": "bash" });
+        assert_eq!(t.event(&event("permission.asked", ask)), []);
+        let mut idle = busy();
+        idle["properties"]["sessionID"] = json!("other");
+        t.event(&idle);
+        assert_eq!(t.event(&event("session.idle", json!({}))), []);
+    }
+
+    #[test]
+    fn a_patch_shows_every_file_it_touches() {
+        let patch = "*** Begin Patch\n*** Add File: new.txt\n+hello\n\
+            *** Update File: src/a.rs\n@@ fn x\n keep\n-old é\n+new é\n\
+            *** Delete File: gone.txt\n*** End Patch";
+        let (tool, input) = known("apply_patch", json!({ "patchText": patch }));
+        assert_eq!(tool, "Edit");
+        assert_eq!(input["paths"], json!(["new.txt", "src/a.rs", "gone.txt"]));
+        let call = Call {
+            tool,
+            input,
+            ..Call::default()
+        };
+        let DriverEvent::Event(update) = tool_call("p", &call, None) else {
+            unreachable!()
+        };
+        let content = update["content"].as_array().unwrap();
+        assert_eq!(content.len(), 3);
+        assert_eq!(content[0]["oldText"], Value::Null);
+        assert_eq!(content[0]["newText"], "hello\n");
+        assert_eq!(content[1]["oldText"], "keep\nold é\n");
+        assert_eq!(content[1]["newText"], "keep\nnew é\n");
+        assert_eq!(update["locations"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn an_mcp_tools_fields_are_left_as_they_are() {
+        let input = json!({ "filePath": "a", "name": "b" });
+        assert_eq!(
+            known("files_open", input.clone()),
+            ("files_open".to_string(), input)
+        );
+    }
+
+    #[test]
+    fn answers_go_back_as_the_labels_that_were_offered() {
+        let q = |multi: bool| {
+            json!({ "multiSelect": multi, "options": [
+            { "label": "Red" }, { "label": "Red, dark" }, { "label": "Blue" } ] })
+        };
+        assert_eq!(choices(&q(false), "Red, dark"), ["Red, dark"]);
+        assert_eq!(choices(&q(true), "Red, Blue"), ["Red", "Blue"]);
+        assert_eq!(choices(&q(true), "Red, dark, Blue"), ["Red, dark", "Blue"]);
+        assert_eq!(choices(&q(true), "Red, or teal"), ["Red", "or teal"]);
+        assert_eq!(choices(&q(false), "teal"), ["teal"]);
+    }
+}

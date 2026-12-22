@@ -1,9 +1,9 @@
 // OpenCode over its own HTTP server (`opencode serve`), events by SSE.
 
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CODEWORD, type MockModel } from './mock-model';
-import { type Check, checks, type Line, live, must, sandbox, type Sandbox } from './wire';
+import { type Check, checks, type Line, live, must, type Sandbox, sandbox } from './wire';
 
 type Json = any;
 const AUTH = {
@@ -82,7 +82,10 @@ class Server {
 
 	async close() {
 		this.proc.kill('SIGTERM');
+		// It can wait for the event stream to be closed first, for good.
+		const force = setTimeout(() => this.proc.kill('SIGKILL'), 2000);
 		await this.proc.exited;
+		clearTimeout(force);
 	}
 }
 
@@ -95,18 +98,20 @@ export async function probeOpencodeHttp(
 		OPENCODE_DISABLE_AUTOUPDATE: '1',
 		OPENCODE_DISABLE_MODELS_FETCH: '1',
 		OPENCODE_SERVER_PASSWORD: 'probe',
+		// As the driver has it: ask about everything, whatever the settings say.
+		OPENCODE_PERMISSION: '{"?*":"ask"}',
 	});
 	writeFileSync(
 		join(box.cwd, 'opencode.json'),
 		JSON.stringify({
 			model: 'probe/probe',
 			small_model: 'probe/probe',
-			permission: { bash: 'ask', edit: 'ask' },
+			permission: { '*': 'allow', bash: 'allow' },
 			provider: {
 				probe: {
 					npm: '@ai-sdk/openai-compatible',
 					options: { baseURL: `${model.url}/v1`, apiKey: 'probe' },
-					models: { probe: { name: 'probe', tool_call: true } },
+					models: { probe: { name: 'probe', tool_call: true, cost: { input: 1, output: 1 } } },
 				},
 			},
 		})
@@ -131,6 +136,26 @@ export async function probeOpencodeHttp(
 			.parts.filter((p: Json) => p.type === 'text')
 			.map((p: Json) => p.text)
 			.join('');
+	/** Any tool, called by the model; every permission it asks for is given. */
+	const tool = async (name: string, input: Json) => {
+		const from = await begin(`PROBE:tool:${name}:${btoa(JSON.stringify(input))}`);
+		const seen = new Set<string>();
+		const asked: Json[] = [];
+		const done = idle(from);
+		let over = false;
+		void done.catch(() => {}).then(() => (over = true));
+		while (!over) {
+			for (const { msg } of s.log.slice(from)) {
+				if (msg.type !== 'permission.asked' || seen.has(msg.properties.id)) continue;
+				seen.add(msg.properties.id);
+				asked.push(msg.properties);
+				await s.call('POST', `/permission/${msg.properties.id}/reply`, { reply: 'once' });
+			}
+			await Bun.sleep(20);
+		}
+		await done;
+		return asked;
+	};
 	const ask = async (cmd: string, reply: string, wait = 0) => {
 		const from = await begin(`PROBE:shell:${cmd}`);
 		const a = await s.until('a permission request', from, (m) => m.type === 'permission.asked');
@@ -173,6 +198,42 @@ export async function probeOpencodeHttp(
 				await ask('touch denied.txt', 'reject');
 				must(!existsSync(join(box.cwd, 'denied.txt')), 'denied command ran');
 				return 'reply "reject" honoured';
+			},
+		],
+		[
+			'tells the model why it was denied, and goes on',
+			async () => {
+				const from = await begin('PROBE:shell:touch denied.txt');
+				const a = await s.until('a request', from, (m) => m.type === 'permission.asked');
+				const body = { reply: 'reject', message: 'Not today.' };
+				await s.call('POST', `/permission/${a.properties.id}/reply`, body);
+				await idle(from);
+				must((await lastText()).includes('Not today.'), await lastText());
+				return 'the reason reaches the model';
+			},
+		],
+		[
+			'asks before it edits',
+			async () => {
+				const path = join(box.cwd, 'note.txt');
+				const [made] = await tool('write', { filePath: path, content: 'one\n' });
+				const edit = { filePath: path, oldString: 'one', newString: 'two' };
+				const [changed] = await tool('edit', edit);
+				must(made?.permission === 'edit' && changed?.permission === 'edit', 'no request');
+				must(readFileSync(path, 'utf8') === 'two\n', 'not edited');
+				return changed.patterns.join(', ');
+			},
+		],
+		[
+			'asks for what a subagent does',
+			async () => {
+				const prompt = 'PROBE:shell:touch sub.txt';
+				const input = { description: 'go', prompt, subagent_type: 'general' };
+				const asked = await tool('task', input);
+				must(existsSync(join(box.cwd, 'sub.txt')), 'not run');
+				const kinds = asked.map((a) => `${a.permission}${a.sessionID === sid ? '' : ' (its own)'}`);
+				must(kinds.join() === 'task,bash (its own)', kinds.join());
+				return kinds.join(', ');
 			},
 		],
 		[

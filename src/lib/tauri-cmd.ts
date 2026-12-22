@@ -5470,6 +5470,12 @@ export async function sessionCreate(opts: {
 	return invoke<SessionRow>('session_create', { ...opts });
 }
 
+/** The models an engine offers in `cwd`, as `sessionCreate` takes them. Empty
+ *  when it can't say. Runs the engine's own command, so only when needed. */
+export async function sessionModels(engineId: string, cwd?: string | null): Promise<string[]> {
+	return invoke<string[]>('session_models', { engineId, ...(cwd ? { cwd } : {}) });
+}
+
 export async function sessionGet(sessionId: string): Promise<
 	SessionRow & {
 		queue: QueuedPrompt[];

@@ -307,3 +307,242 @@ pub fn decide(
 fn self_or_attached(place: &Place, path: &str) -> bool {
     !is_secret_path(path) && (place.is_plain(path) || place.is_attachment(path))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(permission: &str, pattern: &str, action: &str) -> Value {
+        json!({ "permission": permission, "pattern": pattern, "action": action })
+    }
+
+    fn agents(list: &[(&str, &str, Vec<Value>)]) -> Value {
+        json!(list
+            .iter()
+            .map(|(name, mode, rules)| json!({ "name": name, "mode": mode, "permission": rules }))
+            .collect::<Vec<_>>())
+    }
+
+    fn output() -> Value {
+        rule(
+            "external_directory",
+            "/home/me/.local/share/opencode/tool-output/*",
+            "allow",
+        )
+    }
+
+    #[test]
+    fn ours_is_put_behind_the_persons_own_rules() {
+        assert_eq!(general(None), r#"{"?*":"ask"}"#);
+        // Their order is kept: the last match counts.
+        assert_eq!(
+            general(Some(r#" {"rm *":"deny","bash":"allow"} "#)),
+            r#"{"rm *":"deny","bash":"allow","?*":"ask"}"#
+        );
+        for useless in ["", "{}", "allow", "\"allow\"", "{"] {
+            assert_eq!(general(Some(useless)), r#"{"?*":"ask"}"#, "{useless}");
+        }
+        let own = r#"{"model":"a/b","agent":{"x":{"permission":{"bash":"allow"}}}}"#;
+        assert_eq!(
+            for_agents(Some(own), &["x".into(), "y".into()]),
+            r#"{"agent":{"x":{"permission":{"bash":"allow","?*":"ask"}},"y":{"permission":{"?*":"ask"}}},"model":"a/b"}"#
+        );
+    }
+
+    #[test]
+    fn an_agent_that_could_act_unasked_is_found() {
+        let ours = || rule("?*", "*", "ask");
+        let r = Rules::new(
+            &agents(&[
+                (
+                    "build",
+                    "primary",
+                    vec![rule("*", "*", "allow"), ours(), output()],
+                ),
+                (
+                    "strict",
+                    "all",
+                    vec![ours(), rule("edit", "*", "deny"), output()],
+                ),
+                (
+                    "loose",
+                    "subagent",
+                    vec![ours(), rule("bash", "*", "allow"), output()],
+                ),
+                ("none", "subagent", vec![rule("*", "*", "allow")]),
+                (
+                    "sly",
+                    "subagent",
+                    vec![ours(), rule("external_directory", "/*", "allow")],
+                ),
+            ]),
+            None,
+        );
+        assert_eq!(r.escaping(), ["loose", "none", "sly"]);
+    }
+
+    #[test]
+    fn planning_has_its_own_agent_and_never_the_rest() {
+        let list = agents(&[
+            ("plan", "primary", vec![]),
+            ("build", "primary", vec![]),
+            ("mine", "all", vec![]),
+            ("general", "subagent", vec![]),
+        ]);
+        let main = |default| Rules::new(&list, default).main;
+        assert_eq!(main(None).as_deref(), Some("build"));
+        assert_eq!(main(Some("mine")).as_deref(), Some("mine"));
+        for odd in ["plan", "general", "missing"] {
+            assert_eq!(main(Some(odd)).as_deref(), Some("build"), "{odd}");
+        }
+        assert_eq!(Rules::new(&list, None).plan.as_deref(), Some("plan"));
+    }
+
+    #[test]
+    fn patterns_match_as_opencode_matches_them() {
+        for (text, pattern, want) in [
+            ("git status", "git *", true),
+            ("git", "git *", true),
+            ("gitk", "git *", false),
+            ("a/b/c.env", "*.env", true),
+            ("a.env.example", "*.env", false),
+            ("bash", "?*", true),
+            ("", "?*", false),
+            ("x", "*", true),
+            ("aXbXc", "a*b*c", true),
+            ("aXbXcd", "a*b*c", false),
+            ("C:\\x\\y", "C:/x/*", true),
+        ] {
+            assert_eq!(matches(text, pattern), want, "{text} {pattern}");
+        }
+    }
+
+    fn asks(kind: &str, tool: &str, input: Value) -> Permission {
+        Permission {
+            id: "per".into(),
+            kind: kind.into(),
+            patterns: vec![input["command"].as_str().unwrap_or("*").into()],
+            tool: tool.into(),
+            input,
+            call: Some("p".into()),
+            agent: None,
+        }
+    }
+
+    #[test]
+    fn each_mode_asks_about_what_it_says() {
+        use AcpSessionMode::{Auto, Default as First, Plan};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let work = root.join("work");
+        let files = root.join("files/s");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&files).unwrap();
+        let place = Place {
+            cwd: work.to_string_lossy().into_owned(),
+            attachments: Some(files.to_string_lossy().into_owned()),
+        };
+        let at = |p: &str| work.join(p).to_string_lossy().into_owned();
+        let file = |p: String| json!({ "file_path": p });
+        // Planning, asking first, accepting edits: `y`es, `n`o, or `?`.
+        let table = [
+            ("read", "Read", file(at("a.rs")), "yyy"),
+            ("read", "Read", file("a.rs".into()), "yyy"),
+            ("read", "Read", file(at(".env")), "???"),
+            ("read", "Read", file("/etc/hosts".into()), "???"),
+            ("read", "Read", file(at("../up.txt")), "???"),
+            ("read", "Read", json!({}), "???"),
+            ("grep", "Grep", json!({ "pattern": "x" }), "yyy"),
+            ("grep", "Grep", json!({ "path": "/etc" }), "???"),
+            ("edit", "Edit", file(at("a.rs")), "n?y"),
+            (
+                "edit",
+                "Edit",
+                json!({ "paths": [at("a.rs"), "/x"] }),
+                "n??",
+            ),
+            ("edit", "Write", file(at("opencode.json")), "n??"),
+            ("edit", "Write", file(at(".git/hooks/pre-commit")), "n??"),
+            ("edit", "Edit", json!({}), "n??"),
+            ("external_directory", "Edit", file("/etc/x".into()), "n??"),
+            (
+                "external_directory",
+                "Bash",
+                json!({ "command": "ls /" }),
+                "???",
+            ),
+            ("bash", "Bash", json!({ "command": "ls" }), "???"),
+            ("webfetch", "WebFetch", json!({ "url": "http://x" }), "???"),
+            ("acme_delete", "acme_delete", json!({ "id": 1 }), "???"),
+            ("task", "Task", json!({ "prompt": "x" }), "yyy"),
+        ];
+        let rules = Rules::default();
+        for (kind, tool, input, want) in table {
+            let p = asks(kind, tool, input);
+            let got = [Plan, First, Auto].map(|m| match decide(&p, m, &place, &rules, false) {
+                Verdict::Allow => 'y',
+                Verdict::Refuse(_) => 'n',
+                Verdict::Ask => '?',
+            });
+            assert_eq!(String::from_iter(got), want, "{p:?}");
+        }
+
+        // An attachment is readable, twice asked about, and nothing beside it.
+        let note = files.join("note.txt").to_string_lossy().into_owned();
+        let other = root.join("files/other.txt").to_string_lossy().into_owned();
+        for kind in ["external_directory", "read"] {
+            let of = |path: &String| {
+                let p = asks(kind, "Read", file(path.clone()));
+                decide(&p, First, &place, &rules, false)
+            };
+            assert_eq!(of(&note), Verdict::Allow, "{kind}");
+            assert_eq!(of(&other), Verdict::Ask, "{kind}");
+        }
+        let write = asks("external_directory", "Write", file(note));
+        assert_eq!(decide(&write, Auto, &place, &rules, false), Verdict::Ask);
+
+        // A link that leads out of the project counts as outside.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc", work.join("out")).unwrap();
+            let p = asks("edit", "Edit", file(at("out/hosts")));
+            assert_eq!(decide(&p, Auto, &place, &rules, false), Verdict::Ask);
+        }
+    }
+
+    #[test]
+    fn a_call_someone_allowed_is_not_asked_about_again() {
+        let place = Place::default();
+        let p = asks("bash", "Bash", json!({ "command": "ls /etc" }));
+        let first = AcpSessionMode::Default;
+        assert_eq!(
+            decide(&p, first, &place, &Rules::default(), true),
+            Verdict::Allow
+        );
+    }
+
+    #[test]
+    fn what_the_person_forbids_is_refused_whatever_else_is_said() {
+        let r = Rules::new(
+            &agents(&[(
+                "build",
+                "primary",
+                vec![
+                    rule("*", "*", "allow"),
+                    rule("bash", "rm *", "deny"),
+                    rule("?*", "*", "ask"),
+                ],
+            )]),
+            None,
+        );
+        let place = Place::default();
+        let of = |command: &str, settled| {
+            let mut p = asks("bash", "Bash", json!({ "command": command }));
+            p.agent = Some("gone".into());
+            decide(&p, AcpSessionMode::Default, &place, &r, settled)
+        };
+        assert!(matches!(of("rm -r x", false), Verdict::Refuse(_)));
+        assert!(matches!(of("rm -r x", true), Verdict::Refuse(_)));
+        assert_eq!(of("ls", false), Verdict::Ask);
+    }
+}

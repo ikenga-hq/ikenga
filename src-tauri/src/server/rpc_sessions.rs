@@ -78,6 +78,20 @@ fn bad(e: String) -> HostError {
     HostError::new("invalid_request", e)
 }
 
+/// Any folder a terminal or `chi_run` may use, but never this server's own
+/// state.
+fn check_cwd(state: &AppState, cwd: Option<&str>) -> Result<(), HostError> {
+    let Some(cwd) = cwd else { return Ok(()) };
+    let path = shellexpand::tilde(cwd).into_owned();
+    match Path::new(&path).canonicalize() {
+        Ok(canonical) => state
+            .path_guard
+            .check_reserved(&canonical)
+            .map_err(|e| HostError::new("invalid_cwd", e)),
+        Err(_) => Ok(()),
+    }
+}
+
 const ID: &[&str] = &["sessionId", "session_id"];
 
 /// `{engineId?, cwd?, projectId?, title?, model?, mode?}` → the session row.
@@ -103,23 +117,27 @@ pub(super) async fn create(state: &AppState, ctx: Option<&AccessCtx>, args: &Val
                 "Choosing this mode needs permission to approve.",
             ));
         }
-        // Any folder a terminal or `chi_run` may use, but never this
-        // server's own state.
-        if let Some(cwd) = &new.cwd {
-            let path = shellexpand::tilde(cwd).into_owned();
-            if let Ok(canonical) = Path::new(&path).canonicalize() {
-                state
-                    .path_guard
-                    .check_reserved(&canonical)
-                    .map_err(|e| HostError::new("invalid_cwd", e))?;
-            }
-        }
+        check_cwd(state, new.cwd.as_deref())?;
         let session = host(state)?.create(new).await?;
         let status = session.status.borrow().clone();
         Ok(json!(status.session))
     }
     .await;
     answer("session_create", r)
+}
+
+/// `{engineId, cwd?}` → the models it offers there; empty when it can't say.
+pub(super) async fn models(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        require_enabled(state).await?;
+        let engine = req_str(args, &["engineId", "engine_id"]).map_err(bad)?;
+        let cwd = opt_str(args, &["cwd"]).map_err(bad)?;
+        check_cwd(state, cwd.as_deref())?;
+        let models = host(state)?.models(&engine, cwd.as_deref()).await?;
+        Ok(json!(models))
+    }
+    .await;
+    answer("session_models", r)
 }
 
 pub(super) async fn get(state: &AppState, ctx: Option<&AccessCtx>, args: &Value) -> RpcResponse {
