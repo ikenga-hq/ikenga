@@ -84,13 +84,11 @@ function usePermissionFeed() {
 			listen<HookPayload>('hooks://event', (event) => {
 				const p = event.payload;
 				if (!p?.request_id) return;
-				const isPermission = p.hook_event_name === 'PermissionRequest';
-				const isHeldTool = p.hook_event_name === 'PreToolUse' && p.held;
-				if (!isPermission && !isHeldTool) return;
+				if (p.hook_event_name !== 'PermissionRequest') return;
 				useCompanionStore.getState().receivePermission({
 					id: p.request_id,
-					kind: isPermission ? 'permission' : 'tool_use',
-					toolName: p.tool_name || (isPermission ? 'Action' : 'Tool use'),
+					kind: 'permission',
+					toolName: p.tool_name || 'Action',
 					toolInput: p.tool_input,
 					prompt: p.prompt,
 					sessionId: p.ikenga_terminal_id,
@@ -617,7 +615,9 @@ function PermissionCard({ card, owner }: { card: PermissionCardEntry; owner: str
 			{card.status === 'resolved' && (
 				<div className="mt-2 text-[11px]" style={{ color: 'var(--fg-muted)' }}>
 					{card.appliedElsewhere
-						? 'Already applied'
+						? card.decision
+							? 'Already applied'
+							: 'No longer waiting here. If the terminal still asks, answer there.'
 						: card.refused
 							? 'Not answered here'
 							: card.decision

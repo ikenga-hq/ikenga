@@ -189,6 +189,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 		Icon: ShieldCheck,
 		description: 'What agents may do without asking, and where you answer when they ask.',
 		fields: [
+			row('Answer from Ikenga', 'answer-from-ikenga', {
+				help: 'Allow or deny here, not only in the terminal',
+				keywords: 'hold gate hook allow deny needs you requests pretooluse',
+			}),
 			row('Who may answer', 'who-may-answer', {
 				help: 'Any paired device, or this one only',
 				keywords: 'routing phone approve requests',

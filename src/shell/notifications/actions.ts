@@ -262,20 +262,20 @@ export const ACP_ASK_ANSWERABLE_MS = 310_000;
 
 /**
  * How long a held hooks-gate ask can possibly still be answerable, from its
- * row's `createdAt`: the backend parks the `PreToolUse` response for
+ * row's `createdAt`: the backend parks the `PermissionRequest` reply for
  * `GATE_HOLD_SECS` (5 min, `src-tauri/src/server/shared/hook_settings.rs`)
- * and curl gives up at 310 s. Past this the gate has answered itself (timed out as
- * deny) even if the row never got its `resolvedAt` — e.g. the app quit
+ * and curl gives up at 310 s. Past this the gate has let go (with
+ * nothing decided) even if the row never got its `resolvedAt` — e.g. the app quit
  * mid-hold. A little slack for clock skew between the DB write and render.
  */
 export const HOOK_GATE_ANSWERABLE_MS = 320_000;
 
-/** How long the backend itself holds a request before it counts as Deny
+/** How long the backend itself holds a request before it stops waiting
  *  (`GATE_HOLD_SECS`, `PERMISSION_TIMEOUT_SECS`): the two above minus slack. */
 export const ASK_HOLD_MS = 300_000;
 
 /**
- * When an answerable request stops waiting and counts as Deny, or `null` for
+ * When an answerable request stops waiting here, or `null` for
  * a row nobody can answer here (one asked in a terminal waits for ever).
  */
 export function askDeadline(row: NotificationRow): number | null {
@@ -284,6 +284,12 @@ export function askDeadline(row: NotificationRow): number | null {
 	if (action?.kind !== 'permission.decide' && action?.kind !== 'open.thread') return null;
 	const expires = (action as { expiresAtMs?: unknown }).expiresAtMs;
 	return typeof expires === 'number' ? expires : row.createdAt + ASK_HOLD_MS;
+}
+
+/** What happens to a request nobody answers in time. One from a terminal goes
+ *  back to that terminal's own question; an engine thread takes it as Deny. */
+export function askAfterDeadline(row: NotificationRow): 'terminal' | 'deny' {
+	return asKnownNotificationAction(row.action)?.kind === 'permission.decide' ? 'terminal' : 'deny';
 }
 
 /** Why a daemon-served row isn't this viewer's to answer (`can_decide`,

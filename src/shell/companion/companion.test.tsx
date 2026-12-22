@@ -194,6 +194,20 @@ describe('C2 — collapsed strip (§5.1)', () => {
 		// Focus is never stolen.
 		expect(document.activeElement).toBe(document.body);
 	});
+
+	it('a request that is over with nothing decided is not shown as denied', async () => {
+		wrap(<Companion />);
+		await waitFor(() => expect(handlers['hooks://decision']).toBeDefined());
+		act(() => {
+			handlers['hooks://event']({
+				payload: { hook_event_name: 'PermissionRequest', request_id: 'r8', tool_name: 'Write' },
+			});
+			handlers['hooks://decision']({ payload: { requestId: 'r8', decision: 'ended' } });
+		});
+		const card = useCompanionStore.getState().permissions.find((p) => p.id === 'r8');
+		expect(card).toMatchObject({ status: 'resolved', decision: undefined });
+		expect(await screen.findByText(/^No longer waiting here/)).toBeTruthy();
+	});
 });
 
 describe('C7 — ⌘2 / ikenga:companion-focus', () => {

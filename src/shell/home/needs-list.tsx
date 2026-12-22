@@ -9,7 +9,7 @@ import { askOf, type NeedsYou, requestSentence } from '@/lib/queries/needs-you';
 import { formatRelativeTime } from '@/lib/relative-time';
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { NotificationRow } from '@/lib/tauri-cmd';
-import { askDeadline } from '@/shell/notifications/actions';
+import { askAfterDeadline, askDeadline } from '@/shell/notifications/actions';
 import { useAskerNames } from '@/shell/notifications/asker';
 import {
 	buttonKind,
@@ -44,6 +44,8 @@ function timeText(row: NotificationRow, now: number): string {
 	const deadline = askDeadline(row);
 	if (deadline != null) {
 		const left = deadline - now;
+		if (askAfterDeadline(row) === 'terminal')
+			return left > 0 ? `${lasting(left)} left to answer here` : 'answer in the terminal';
 		return left > 0 ? `${lasting(left)} left, then it counts as Deny` : 'its time is over: Deny';
 	}
 	return row.kind === 'permission'

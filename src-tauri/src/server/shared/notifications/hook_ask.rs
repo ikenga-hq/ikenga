@@ -1,7 +1,7 @@
 //! The held hooks-gate `permission` row (WP-40), moved out of the
 //! desktop-only `crate::notifications::producers` so the headless daemon's
 //! terminals record the **same** row the desktop does for a held
-//! `PreToolUse` (daemon asks gap 1: `server::term_hooks`). Pure builders; the
+//! `PermissionRequest` (daemon asks gap 1: `server::term_hooks`). Pure builders; the
 //! writer is [`super::routing::record_ask`].
 //!
 //! One row per held request, keyed `permission:hook:<request id>`
@@ -93,14 +93,37 @@ pub fn ask_json(tool_name: Option<&str>, tool_input: Option<&Value>, cwd: Option
     })
 }
 
+/// Hook events after which every open request in a terminal is over: Claude
+/// cannot stop a turn (`Stop`), end the session (`SessionEnd`) or take the
+/// next prompt (`UserPromptSubmit`) while one is still waiting.
+pub fn ends_terminal_permissions(hook_event_name: &str) -> bool {
+    matches!(hook_event_name, "Stop" | "SessionEnd" | "UserPromptSubmit")
+}
+
+/// Hook events that report one tool call as done, which ends the request that
+/// asked about that call.
+pub fn finishes_terminal_tool(hook_event_name: &str) -> bool {
+    matches!(hook_event_name, "PostToolUse" | "PostToolUseFailure")
+}
+
+/// One tool call, as a hook payload names it.
+pub type ToolCall<'a> = (Option<&'a str>, Option<&'a Value>);
+
+/// Whether a later hook event shows that the held request about `asked` was
+/// answered in its terminal. `PermissionRequest` carries no `tool_use_id`, so
+/// a finished tool is matched by its name and whole input.
+pub fn answered_in_terminal(asked: ToolCall<'_>, event: &str, finished: ToolCall<'_>) -> bool {
+    ends_terminal_permissions(event) || (finishes_terminal_tool(event) && asked == finished)
+}
+
 /// Dedupe key of a held hooks-gate request. Resolved (marked read) once the
 /// human decides or the gate times out.
 pub fn hook_gate_key(request_id: &str) -> String {
     format!("permission:hook:{request_id}")
 }
 
-/// A `PreToolUse` hook held by the permission-inbox gate: the tool call is
-/// blocked until someone answers, so the row carries Allow / Deny.
+/// A `PermissionRequest` held so it can be answered from the app: the row
+/// carries Allow / Deny. The terminal's own prompt works meanwhile.
 pub fn permission_from_hook_gate(
     tool_name: Option<&str>,
     tool_input: Option<&Value>,

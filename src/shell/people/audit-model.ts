@@ -103,6 +103,10 @@ export function actionLabel(row: Pick<AuditRow, 'kind' | 'detail'>): string {
 	if (row.kind === 'permission.decided' && row.detail?.decision === 'deny') {
 		return 'Denied permission';
 	}
+	// Over with nothing decided: nobody was refused anything.
+	if (row.kind === 'permission.refused' && typeof row.detail?.outcome === 'string') {
+		return row.detail.outcome === 'timed_out' ? 'Nobody answered' : 'Ended without an answer';
+	}
 	return ACTION_LABELS[row.kind] ?? row.kind;
 }
 
