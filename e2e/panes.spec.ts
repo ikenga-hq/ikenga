@@ -33,7 +33,7 @@ test.describe('pane chrome (§4, §6A.1–6A.3)', () => {
 
 		// Add a second tab via the new-tab menu → a route.
 		await pane.getByRole('button', { name: 'New tab' }).click();
-		await page.locator('.fixed.z-50').getByText('Todos', { exact: true }).click();
+		await page.locator('.fixed.z-50').getByText('To-dos', { exact: true }).click();
 
 		// Tab strip returns.
 		await expect(pane.getByRole('tablist')).toHaveCount(1);
