@@ -16,6 +16,7 @@
 //! stream tile exactly — no duplicated or dropped bytes at the seam.
 
 pub mod daemon_client;
+pub mod at_prompt;
 pub mod foreground;
 pub mod shell_integration;
 
@@ -268,9 +269,9 @@ pub struct TerminalDescriptor {
     /// The process in front of it right now.
     pub pid: Option<i32>,
     pub foreground_command: Option<foreground::ForegroundProcess>,
-    /// The process it was opened with. In front itself, a shell is at its
-    /// prompt.
-    pub child_pid: Option<u32>,
+    /// Its shell waits for a command and nothing else runs in it. `None`: that
+    /// can't be told, so something may.
+    pub at_prompt: Option<bool>,
     pub created_at: u64,
     pub exited_at: Option<u64>,
     pub exit_code: Option<i32>,
@@ -939,7 +940,10 @@ impl PtyManager {
                     .and_then(|master| master_process_group_leader(&**master))
                     .and_then(foreground::lookup)
             },
-            child_pid: session.pid,
+            at_prompt: session
+                .pid
+                .filter(|_| !exited)
+                .and_then(|pid| at_prompt::at_prompt(pid as i32)),
             created_at: session.created_at,
             exited_at: exited.then(|| session.exited_at.load(Ordering::Relaxed)),
             exit_code: exited.then(|| session.exit_code.load(Ordering::Relaxed)),
