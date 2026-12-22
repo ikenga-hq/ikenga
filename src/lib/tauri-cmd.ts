@@ -742,7 +742,6 @@ export interface NotificationRow {
 	 */
 	can_decide?: boolean;
 	waiting_on?: null | 'owner' | 'device' | 'approve';
-	can_allow_always?: boolean;
 }
 
 export interface NotificationsUnreadCount {

@@ -76,7 +76,7 @@ function NeedsRow({
 	const blocked = over ? null : answers.blockedReason(row, now);
 	const failed = row.kind === 'run_failed' || row.kind === 'violation';
 	const all = answers.buttonsFor(row, now);
-	const offered = whole ? all : all.filter((b) => b.id !== 'allow' && b.id !== 'always');
+	const offered = whole ? all : all.filter((b) => b.id !== 'allow');
 	const text = isAsk ? ask?.text || row.body : row.body;
 	const facts = [over ? null : timeText(row, now), project].filter(Boolean).join(' · ');
 	const labelId = `home-needs-${row.id}`;

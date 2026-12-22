@@ -10,3 +10,4 @@
 - When a request can't be written as a rule for just itself, such as a command with `*` in it, only Allow once and Deny are offered.
 - A settings file that can't be read is never written to.
 - Rules saved before stay as they are. See and remove them in Settings › Permissions.
+- Requests from engine threads no longer offer Always, in Needs you, on Home or on the phone. It saved nothing there and worked like Allow once.

@@ -214,7 +214,8 @@ A member can work in an owner's project. The ask is recorded with the project id
 - **Sensitive asks (level 1) need the owner only if the project's `owner_approval_required` flag is on**
   (`share.owner_approval`, `:858`). That is a per-project setting, stored in `shared_projects`, default on
   (`access/policy.rs:73-83`), not an always-on rule.
-- A member cannot make an `allow_always_project` decision (`:862-864`).
+- No decision here saves a rule. An older client's `allow_always_project` is read, applied and audited as
+  `allow_once`.
 - **`requested_by` is always `None` for a terminal ask.** The terminal's asks are the owner's own work
   (`server/shared/notifications/hook_ask.rs:115-125`), so the row does not name a member as requester. The
   member who *decides* is recorded on the audit row (`Decider`, `routing.rs`), not the requester.

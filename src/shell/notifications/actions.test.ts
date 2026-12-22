@@ -296,12 +296,11 @@ describe('notificationActionButtons', () => {
 		const live = notificationActionButtons(row({ kind: 'permission', action: acp }), NOW);
 		expect(live.map((b) => b.label)).toEqual([
 			'Allow once',
-			'Always for this project',
 			'Deny',
 			'Open thread',
 		]);
-		live[1]?.run();
-		expect(mocks.permissionDecide).toHaveBeenCalledWith(1, 'allow_always_project');
+		live[0]?.run();
+		expect(mocks.permissionDecide).toHaveBeenCalledWith(1, 'allow_once');
 
 		const buttons = notificationActionButtons(
 			row({ kind: 'permission', action: acp, resolvedAt: 500 }),

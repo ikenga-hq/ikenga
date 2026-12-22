@@ -58,7 +58,7 @@ const WSL_HEALTH_ROUTE = '/settings/terminal?show=wsl-health';
 
 export interface NotificationActionButton {
 	/** What it means, for keys and tests: labels are words and change. */
-	id: 'allow' | 'always' | 'deny' | 'fix' | 'open';
+	id: 'allow' | 'deny' | 'fix' | 'open';
 	label: string;
 	variant: 'primary' | 'ghost';
 	/** A decision resolves to why it was refused, or `null` once it is taken. */
@@ -466,12 +466,6 @@ export function notificationActionButtons(
 					label: 'Allow once',
 					variant: 'primary',
 					run: () => decidePermissionRow(row.id, 'allow_once'),
-				},
-				{
-					id: 'always',
-					label: 'Always for this project',
-					variant: 'ghost',
-					run: () => decidePermissionRow(row.id, 'allow_always_project'),
 				},
 				{
 					id: 'deny',
