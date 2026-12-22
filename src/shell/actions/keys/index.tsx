@@ -1,22 +1,16 @@
-// D-06 Keys tab + conflict state (WP-60). Keybinding table (Command · Key ·
-// When · Source), search by command or by pressed keys, a macOS/Windows
-// platform preview, rebinding through the shared key recorder, per-row Reset
-// and Reset all, OS-wide rows (DEC-60) rebindable only in Personal, held
-// project rows (DEC-65) linking to WP-53's trust sheet, and the DEC-57
-// palette-delay warning. `data-state` on this surface's own root is dynamic
-// (`keys` / `conflict`, G-ACTIONS §5) — whenever at least one hard clash is
-// present for the previewed platform, this is the `conflict` state; shell.tsx's
-// outer `.surface` wrapper still says `keys` (item 19 mount contract — it has
-// no way to know about clashes), so both attributes are in the DOM at once.
+// Keys: what every key does. Conflicts come first, each saying which action
+// wins and where; pressing a key in the search box finds what uses it. Keys
+// are changed through the shared recorder. OS-wide keys change only for every
+// project (DEC-60); a project's keys are held until you trust them (DEC-65);
+// a new chord warns about the delay it adds (DEC-57). `data-state` is
+// `conflict` while two actions want one key on the platform shown.
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, FileText, RotateCcw, Search, Shield, X } from 'lucide-react';
 import { useSearch } from '@tanstack/react-router';
 import { Button } from '@/components/ui/button';
 import { commandHidden, useConversationsEnabled } from '@/shell/conversations/store';
 import { confirm as confirmDialog } from '@/lib/transport/dialog-shim';
-import { openActionsFile } from '@/lib/actions/client';
-import { canOpenFilesWithOs } from '@/lib/tauri-cmd';
 import {
 	ActionsFileNotWritableError,
 	ActionsValidationError,
@@ -31,10 +25,10 @@ import {
 } from '@/lib/actions/store';
 import { chordsByPrefix, chordPrefixDelays } from '@/lib/keymap/chord';
 import { getOsShortcutStatuses, subscribeOsShortcutStatuses } from '@/lib/keymap/dispatcher';
-import { formatKeyLabel, isMacPlatform, resolveCombo, splitKeySequence, validateKeySequence } from '@/lib/keymap/platform';
+import { formatKeyLabel, isMacPlatform, resolveCombo, splitKeySequence, strokesFromEvent, validateKeySequence } from '@/lib/keymap/platform';
 import type { KeymapPlatform } from '@/lib/keymap/registry';
 import { NgwaTrustSheet } from '@/shell/ngwa/ngwa-trust-sheet';
-import { KeyRecorder } from '../shared/key-recorder';
+import { KeyRecorder, toCanonical } from '../shared/key-recorder';
 import { Kbd } from '../shared/kbd';
 import type { ActionsSurfaceProps } from '../types';
 import {
@@ -46,6 +40,8 @@ import {
 	matchesQuery,
 	otherEntry,
 	whenLabel,
+	conflictViews,
+	type KeyFilter,
 } from './rows';
 import './keys.css';
 
@@ -69,7 +65,7 @@ function sourceClass(source: string): string {
 }
 
 function sourceLabel(source: string): string {
-	return source === 'default' ? 'builtin' : source;
+	return { default: 'Built in', package: 'A package', personal: 'You', project: 'Project' }[source] ?? source;
 }
 
 function fileBaseName(root: string | null): string {
@@ -88,7 +84,43 @@ function useOsShortcutStatuses() {
 	return statuses;
 }
 
-export function KeysSurface({ scope, model }: ActionsSurfaceProps) {
+const LEFT_KEY = 'ikenga.keys.left-conflicts';
+
+/** Conflicts someone chose to leave. A convenience of this window only. */
+function readLeft(): string[] {
+	try {
+		const raw: unknown = JSON.parse(localStorage.getItem(LEFT_KEY) ?? '[]');
+		return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
+	} catch {
+		return [];
+	}
+}
+
+/** The key someone pressed in the search box to look it up, or `null` when
+ *  they are typing a name (or editing one). */
+export function lookedUpKey(
+	e: Pick<
+		KeyboardEvent<HTMLInputElement>,
+		'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'nativeEvent'
+	>,
+	hasText: boolean,
+	mac: boolean
+): string | null {
+	const named = /^F([1-9]|1\d|2[0-4])$/.test(e.key);
+	// AltGr types characters: it is Ctrl+Alt on Windows, and Option on a Mac.
+	const typesText = e.altKey && !e.metaKey && e.key.length === 1 && (mac || e.ctrlKey);
+	if (typesText || !(e.ctrlKey || e.metaKey || e.altKey || named)) return null;
+	const primary = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+	// With words in the box, these edit them.
+	if (hasText && primary && !e.altKey && /^[acvxyz]$/i.test(e.key)) return null;
+	if (/^(Arrow|Home|End|Backspace|Delete|Tab)/.test(e.key) && hasText) return null;
+	const [stroke] = strokesFromEvent(e.nativeEvent);
+	if (!stroke) return null;
+	const key = toCanonical(stroke, mac);
+	return validateKeySequence(key) === null ? key : null;
+}
+
+export function KeysSurface({ scope, model, onScopeChange }: ActionsSurfaceProps) {
 	const search = useSearch({ strict: false }) as { action?: string } | undefined;
 	const [previewPlatform, setPreviewPlatform] = useState<KeymapPlatform>(() => (isMacPlatform() ? 'mac' : 'other'));
 	const [textQuery, setTextQuery] = useState('');
@@ -100,6 +132,8 @@ export function KeysSurface({ scope, model }: ActionsSurfaceProps) {
 	const [notice, setNotice] = useState<string | null>(null);
 	const [trustOpen, setTrustOpen] = useState(false);
 	const [confirmingResetAll, setConfirmingResetAll] = useState(false);
+	const [filter, setFilter] = useState<KeyFilter>('all');
+	const [left, setLeft] = useState(readLeft);
 
 	const mac = previewPlatform === 'mac';
 	const osStatuses = useOsShortcutStatuses();
@@ -136,9 +170,44 @@ export function KeysSurface({ scope, model }: ActionsSurfaceProps) {
 	}, [search?.action, rows]);
 
 	const filtered = useMemo(() => {
-		if (keyQuery !== null) return rows.filter((r) => matchesKey(r, keyQuery, previewPlatform));
-		return rows.filter((r) => matchesQuery(r, textQuery));
-	}, [rows, textQuery, keyQuery, previewPlatform]);
+		const kept = rows.filter((r) =>
+			filter === 'changed'
+				? isScopeOverride(r, scope) || r.kind === 'unbound'
+				: filter === 'conflicts'
+					? conflictsForRow(r, conflicts).clashes.length > 0
+					: true
+		);
+		if (keyQuery !== null) return kept.filter((r) => matchesKey(r, keyQuery, previewPlatform));
+		return kept.filter((r) => matchesQuery(r, textQuery));
+	}, [rows, textQuery, keyQuery, previewPlatform, filter, scope, conflicts]);
+
+	const clashes = useMemo(
+		() => conflictViews(model, previewPlatform, fileBaseName(model.projectRoot)),
+		[model, previewPlatform]
+	);
+
+	function leave(id: string) {
+		const next = [...left.filter((x) => x !== id), id].slice(-50);
+		setLeft(next);
+		try {
+			localStorage.setItem(LEFT_KEY, JSON.stringify(next));
+		} catch {
+			// Kept for as long as the page is open.
+		}
+	}
+
+	/** Starts the recorder on an action's row, in the file its key is in. */
+	function changeKey(entry: EffectiveKeymapEntry) {
+		const row = rows.find((r) => r.entry === entry);
+		if (!row) return;
+		const owner = entry.origin?.scope;
+		if (owner && owner !== scope) onScopeChange?.(owner);
+		setFilter('all');
+		setTextQuery('');
+		setKeyQuery(null);
+		clearRowError(row.rowId);
+		setEditingRowId(row.rowId);
+	}
 
 	const boundCount = rows.filter((r) => r.kind === 'bound').length;
 	// D-06's own "N changed" footer count (`actions.html:~3454`) — only this
@@ -148,6 +217,7 @@ export function KeysSurface({ scope, model }: ActionsSurfaceProps) {
 	// `conflicts()` already yields each clashing pair once (`i < j` over the
 	// same-key group), so its length is the pair count directly.
 	const clashCount = conflicts.clashes.length;
+	const openClashes = clashes.filter((c) => !left.includes(c.id));
 	const hasClash = clashCount > 0;
 
 	function clearRowError(rowId: string) {
@@ -173,7 +243,7 @@ export function KeysSurface({ scope, model }: ActionsSurfaceProps) {
 			.map((r) => r.entry);
 		const already = (chordsByPrefix(others, mac).get(firstResolved)?.length ?? 0) > 0;
 		if (already) return null;
-		return `${row.label} now starts with a chord: ${formatKeyLabel(firstResolved, { mac })} waits up to 900 ms for a second key — this delays every other command on that stroke, including the command palette.`;
+		return `${row.label} now needs two keys in a row. ${formatKeyLabel(firstResolved, { mac })} now waits up to 900 ms for a second key, so everything else on that key is slower, Search included.`;
 	}
 
 	async function commitRecord(row: KeyRow, combo: string) {
@@ -240,8 +310,8 @@ export function KeysSurface({ scope, model }: ActionsSurfaceProps) {
 
 	async function handleResetAll() {
 		const file = keybindingsPathLabel(scope, model.projectRoot);
-		const ok = await confirmDialog(`Reset every keybinding you've written at ${scope} scope? This rewrites ${file}.`, {
-			title: 'Reset all keybindings',
+		const ok = await confirmDialog(`Every key you changed goes back to how it started. This rewrites ${file}.`, {
+			title: 'Reset all keys?',
 			kind: 'warning',
 			okLabel: 'Reset all',
 		});
@@ -256,14 +326,6 @@ export function KeysSurface({ scope, model }: ActionsSurfaceProps) {
 		}
 	}
 
-	async function handleOpenFile() {
-		try {
-			await openActionsFile('keybindings', scope, scope === 'project' ? model.projectId : null);
-		} catch (err) {
-			setRowError({ rowId: '__all__', message: actionsErrorMessage(err) });
-		}
-	}
-
 	function handleKeySearchRecord(combo: string) {
 		if (!combo) {
 			setKeyQuery(null);
@@ -273,7 +335,7 @@ export function KeysSurface({ scope, model }: ActionsSurfaceProps) {
 		setTextQuery('');
 		const holder = keyHolder(combo, previewPlatform);
 		const label = formatKeyLabel(combo, { mac });
-		setNotice(holder ? `${label} is taken` : `${label} is free`);
+		setNotice(holder ? null : `Nothing uses ${label}.`);
 	}
 
 	useEffect(() => {
@@ -300,13 +362,35 @@ export function KeysSurface({ scope, model }: ActionsSurfaceProps) {
 	return (
 		<div data-state={dataState} className="keyswrap flex-1 min-h-0 flex flex-col">
 			<div className="keyhead">
-				<div className="search" style={{ minWidth: 230 }}>
-					<Search className="h-3.5 w-3.5" />
+				<div className="search keysearch">
+					<Search aria-hidden className="h-3.5 w-3.5" />
+					{keyQuery !== null && <Kbd combo={keyQuery} mac={mac} />}
 					<input
 						type="text"
-						placeholder="Search by command…"
-						aria-label="Search keybindings by command"
+						placeholder={keyQuery === null ? 'Type a name, or press a key' : ''}
+						aria-label="Find by name or key"
+						aria-describedby="keysearch-found"
 						value={textQuery}
+						onKeyDown={(e) => {
+							if (e.key === 'Escape' && (textQuery || keyQuery !== null)) {
+								e.preventDefault();
+								e.stopPropagation();
+								setTextQuery('');
+								setKeyQuery(null);
+								return;
+							}
+							if (e.key === 'Backspace' && keyQuery !== null && !textQuery) {
+								e.preventDefault();
+								setKeyQuery(null);
+								return;
+							}
+							const pressed = lookedUpKey(e, textQuery.length > 0, isMacPlatform());
+							if (!pressed) return;
+							// Look it up; don't run it.
+							e.preventDefault();
+							e.stopPropagation();
+							handleKeySearchRecord(pressed);
+						}}
 						onChange={(e) => {
 							setTextQuery(e.target.value);
 							setKeyQuery(null);
@@ -325,20 +409,37 @@ export function KeysSurface({ scope, model }: ActionsSurfaceProps) {
 						</button>
 					)}
 				</div>
-				<KeyRecorder
-					size="sm"
-					value={keyQuery}
-					placeholder="Search by pressing keys"
-					aria-label="Search keybindings by pressing keys"
-					onRecord={handleKeySearchRecord}
-				/>
-				<span className="toolsep" />
-				<span className="flabel">Platform</span>
-				<span className="platseg" role="group" aria-label="Platform preview">
-					<button type="button" className={mac ? 'on' : ''} onClick={() => setPreviewPlatform('mac')}>
+				<span id="keysearch-found" role="status" className="sr-only">
+					{keyQuery !== null
+						? `${filtered.length} for ${formatKeyLabel(keyQuery, { mac })}`
+						: textQuery
+							? `${filtered.length} found`
+							: ''}
+				</span>
+				<span className="platseg" role="group" aria-label="Which keys">
+					{(
+						[
+							['all', 'All'],
+							['changed', `Changed by you ${changedCount}`],
+							['conflicts', `Conflicts ${clashCount}`],
+						] as const
+					).map(([id, label]) => (
+						<button
+							key={id}
+							type="button"
+							aria-pressed={filter === id}
+							className={filter === id ? 'on' : ''}
+							onClick={() => setFilter(id)}
+						>
+							{label}
+						</button>
+					))}
+				</span>
+				<span className="platseg" role="group" aria-label="Keys as they are on">
+					<button type="button" aria-pressed={mac} className={mac ? 'on' : ''} onClick={() => setPreviewPlatform('mac')}>
 						macOS
 					</button>
-					<button type="button" className={mac ? '' : 'on'} onClick={() => setPreviewPlatform('other')}>
+					<button type="button" aria-pressed={!mac} className={mac ? '' : 'on'} onClick={() => setPreviewPlatform('other')}>
 						Windows / Linux
 					</button>
 				</span>
@@ -347,20 +448,13 @@ export function KeysSurface({ scope, model }: ActionsSurfaceProps) {
 						<RotateCcw className="mr-1.5 h-3 w-3" />
 						Reset all
 					</Button>
-					{canOpenFilesWithOs() && (
-						<Button variant="outline" size="sm" onClick={() => void handleOpenFile()}>
-							<FileText className="mr-1.5 h-3 w-3" />
-							Open keybindings.json
-						</Button>
-					)}
 				</span>
 			</div>
 
 			{!mac && (
 				<div className="keynotice" role="note">
 					<span>
-						On Windows/Linux, a <b>default</b> Ctrl+letter frame key (e.g. Ctrl+B) stays with the terminal while it has
-						focus — only a <b>personal</b> rule on that key takes it from the PTY.
+						In a terminal, Ctrl with a letter goes to the terminal. A key you set yourself works there too.
 					</span>
 				</div>
 			)}
@@ -377,21 +471,54 @@ export function KeysSurface({ scope, model }: ActionsSurfaceProps) {
 			)}
 
 			<div className="sc" style={{ flex: 1, minHeight: 0 }}>
+				{openClashes.length > 0 && filter !== 'changed' && !textQuery && keyQuery === null && (
+					<ul className="clashlist" aria-label="Conflicts">
+						{openClashes.map((c) => (
+							<li key={c.id} className="clashcard" data-conflict={c.id}>
+								<p className="clashtitle">
+									Two actions use <Kbd combo={c.key} mac={mac} />
+								</p>
+								<p className="clashsays">{c.says}</p>
+								<div className="clashacts">
+									<button type="button" className="chip" onClick={() => changeKey(c.winner)}>
+										Change the key for “{c.winnerName}”
+									</button>
+									<button type="button" className="chip" onClick={() => changeKey(c.loser)}>
+										Change the key for “{c.loserName}”
+									</button>
+									<button type="button" className="chip" onClick={() => leave(c.id)}>
+										Leave it
+									</button>
+								</div>
+							</li>
+						))}
+					</ul>
+				)}
 				<table className="keys" ref={tableRef}>
 					<thead>
 						<tr>
-							<th>Command</th>
+							<th>Action</th>
 							<th className="c-key">Key</th>
-							<th className="c-when">When</th>
-							<th className="c-src">Source</th>
-							<th className="c-act" />
+							<th className="c-when">Where it works</th>
+							<th className="c-src">Set by</th>
+							<th className="c-act">
+								<span className="sr-only">Change</span>
+							</th>
 						</tr>
 					</thead>
 					<tbody>
 						{filtered.length === 0 && (
 							<tr>
 								<td colSpan={5}>
-									<div className="empty">No binding matches.</div>
+									<div className="empty">
+										{keyQuery !== null
+											? `Nothing uses ${formatKeyLabel(keyQuery, { mac })}.`
+											: textQuery
+												? 'No key or action by that name.'
+												: filter === 'changed'
+													? 'You haven’t changed any keys here.'
+													: 'No conflicts.'}
+									</div>
 								</td>
 							</tr>
 						)}
@@ -445,9 +572,9 @@ export function KeysSurface({ scope, model }: ActionsSurfaceProps) {
 			<div className="mfoot">
 				<FileText className="h-3.5 w-3.5" />
 				<span>
-					One registry — <span className="mono">{keybindingsPathLabel(scope, model.projectRoot)}</span> overrides the
-					built-in map. {boundCount} bindings · {changedCount} changed · {clashCount} conflict{clashCount === 1 ? '' : 's'}{' '}
-					· chords such as <span className="mono">⌘K ⌘R</span> are supported.
+					{boundCount} keys. Yours are kept in{' '}
+					<span className="mono">{keybindingsPathLabel(scope, model.projectRoot)}</span>. Two keys in a row, such as{' '}
+					<span className="mono">{formatKeyLabel('mod+k mod+r', { mac })}</span>, work too.
 				</span>
 			</div>
 
@@ -523,10 +650,9 @@ function KeyTableRow({
 			<tr className={rowClass || undefined}>
 				<td>
 					<span className="cmdlbl">{row.label}</span>
-					{row.command !== row.label && <span className="cmdid mono">{row.command}</span>}
-					{row.kind === 'requested' && <span className="pchip">requested</span>}
-					{row.kind === 'held' && <span className="pchip danger">held until trusted</span>}
-					{row.kind === 'unbound' && <span className="pchip">unbound here</span>}
+					{row.kind === 'requested' && <span className="pchip">asked for a key</span>}
+					{row.kind === 'held' && <span className="pchip danger">waits for you to trust it</span>}
+					{row.kind === 'unbound' && <span className="pchip">turned off</span>}
 					{isOverride && <span className="newchip">changed</span>}
 				</td>
 				<td className="c-key" data-active-recorder={editing || undefined}>
@@ -535,17 +661,17 @@ function KeyTableRow({
 							<KeyRecorder size="sm" onRecord={onRecord} onCancel={onCancelEdit} />
 						) : (
 							<span className="reqkey">
-								<Kbd combo={null} mac={mac} empty="unbound" />
+								<Kbd combo={null} mac={mac} empty="None" />
 								{row.heldBy && (
 									<span className="heldby">
-										held by <b>{row.heldBy.kind === 'native-role' ? row.heldBy.key : row.heldBy.command}</b>
+										its key is used by <b>{row.heldBy.kind === 'native-role' ? row.heldBy.key : row.heldBy.command}</b>
 									</span>
 								)}
 							</span>
 						)
 					) : row.kind === 'unbound' ? (
 						<span className="reqkey">
-							<Kbd combo={null} mac={mac} empty="unbound" />
+							<Kbd combo={null} mac={mac} empty="None" />
 							<span className="heldby">
 								was <Kbd combo={row.key} mac={mac} />
 							</span>
@@ -558,7 +684,7 @@ function KeyTableRow({
 							{chordDelay && (
 								<AlertTriangle
 									className="h-3 w-3 chordwarn"
-									aria-label="Starts a chord — the palette and every other command on this key now waits up to 900 ms"
+									aria-label="Waits up to 900 ms, because another action starts with this key"
 								/>
 							)}
 						</span>
@@ -571,9 +697,9 @@ function KeyTableRow({
 							<span className="src-dot" aria-hidden="true" />
 							{sourceLabel(row.source)}
 						</span>
-						{row.osWide && <span className="pchip">OS-wide</span>}
+						{row.osWide && <span className="pchip">In every app</span>}
 						{osStatus && !osStatus.registered && (
-							<span className="pchip danger">not registered{osStatus.reason ? `: ${osStatus.reason}` : ''}</span>
+							<span className="pchip danger">doesn’t work{osStatus.reason ? `: ${osStatus.reason}` : ''}</span>
 						)}
 					</span>
 				</td>
@@ -585,7 +711,7 @@ function KeyTableRow({
 					) : row.kind === 'requested' ? (
 						!editing && (
 							<button type="button" className="chip" onClick={onStartEdit}>
-								Bind a key…
+								Set a key…
 							</button>
 						)
 					) : row.kind === 'unbound' ? (
@@ -595,7 +721,8 @@ function KeyTableRow({
 					) : (
 						<>
 							<button type="button" className="chip" disabled={!canEdit} onClick={editing ? onCancelEdit : onStartEdit}>
-								{editing ? 'Cancel' : 'Edit'}
+								{editing ? 'Cancel' : 'Change'}
+								<span className="sr-only"> the key for {row.label}</span>
 							</button>
 							{isOverride && (
 								<button type="button" className="chip" onClick={onReset}>
@@ -618,7 +745,7 @@ function KeyTableRow({
 			{!canEdit && row.osWide && (
 				<tr>
 					<td colSpan={5}>
-						<p className="rowerr">OS-wide shortcuts are rebindable only in the Personal scope.</p>
+						<p className="rowerr">A key that works in every app is changed for every project, not just this one.</p>
 					</td>
 				</tr>
 			)}
@@ -628,12 +755,11 @@ function KeyTableRow({
 						<div className="clashnote">
 							<AlertTriangle className="h-3.5 w-3.5" />
 							<span>
-								Used by: <b>{otherEntry(clashes[0], clashEntry).command}</b> ({whenLabel(otherEntry(clashes[0], clashEntry).when)})
+								Also used by <b>{otherEntry(clashes[0], clashEntry).command}</b> ({whenLabel(otherEntry(clashes[0], clashEntry).when)})
 								{precedence.length > 0 && (
 									<>
 										{' '}
-										· also <b>{otherEntry(precedence[0], clashEntry).command}</b> ({whenLabel(otherEntry(precedence[0], clashEntry).when)}) — that
-										one is a documented precedence, not a clash
+										· also <b>{otherEntry(precedence[0], clashEntry).command}</b> ({whenLabel(otherEntry(precedence[0], clashEntry).when)}) elsewhere, which is fine
 									</>
 								)}
 							</span>
@@ -644,7 +770,7 @@ function KeyTableRow({
 									disabled={!canEdit}
 									onClick={() => onUnbindOther(otherEntry(clashes[0], clashEntry))}
 								>
-									Unbind the other
+									Turn off the other
 								</button>
 								{restricting ? (
 									<>
@@ -653,8 +779,8 @@ function KeyTableRow({
 											className="restrictinput mono"
 											value={restrictValue}
 											onChange={(e) => setRestrictValue(e.target.value)}
-											placeholder="a narrower when, e.g. filesFocus"
-											aria-label="Restrict this binding's when"
+											placeholder="filesFocus"
+											aria-label="Where this key works"
 											disabled={!canEdit}
 										/>
 										<button type="button" className="chip" disabled={!canEdit} onClick={onSubmitRestrict}>
@@ -670,7 +796,7 @@ function KeyTableRow({
 									// apply to it (WP-60 review, conformance).
 									!row.osWide && (
 										<button type="button" className="chip" disabled={!canEdit} onClick={onStartRestrict}>
-											Restrict to…
+											Limit where…
 										</button>
 									)
 								)}

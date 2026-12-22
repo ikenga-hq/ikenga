@@ -709,6 +709,15 @@ fn hook_path(scope: &str, project_root: Option<&Path>, file: HookFile) -> Result
     Ok(claude_dir(scope, project_root)?.join(name))
 }
 
+/// The settings file under `dir` (a home or a project root).
+pub(super) fn hook_path_in(dir: &Path, file: HookFile) -> PathBuf {
+    let name = match file {
+        HookFile::Shared => "settings.json",
+        HookFile::Local => "settings.local.json",
+    };
+    dir.join(".claude").join(name)
+}
+
 fn mcp_path(scope: &str, project_root: Option<&Path>) -> Result<PathBuf> {
     match validate_scope(scope)? {
         // User-scope MCP servers live in the home `~/.claude.json` that Claude
@@ -808,17 +817,26 @@ fn read_object(path: &Path) -> Result<Map<String, Value>> {
     }
 }
 
-/// Atomic write: serialize → temp file in the same dir → fsync-free rename.
+/// Serialize, then [`write_text`].
 /// Pretty-printed with a trailing newline to match the engine adapter's
 /// `write_settings` output (byte equivalence across the two write sites).
 fn write_object(path: &Path, root: &Map<String, Value>) -> Result<()> {
+    let mut pretty = serde_json::to_string_pretty(&Value::Object(root.clone()))
+        .map_err(|e| anyhow!("serialize claude settings: {e}"))?;
+    pretty.push('\n');
+    write_text(path, &pretty)
+}
+
+/// Atomic write of a settings file's text: a temp file beside it, renamed over
+/// it. A link (a dotfile-managed `settings.json`) is followed, so the file it
+/// names is replaced and the link stays; an existing file keeps its mode.
+pub(super) fn write_text(path: &Path, text: &str) -> Result<()> {
+    let resolved = std::fs::canonicalize(path).ok();
+    let path = resolved.as_deref().unwrap_or(path);
     let parent = path
         .parent()
         .ok_or_else(|| anyhow!("settings path has no parent"))?;
     std::fs::create_dir_all(parent).with_context(|| format!("mkdir {}", parent.display()))?;
-    let mut pretty = serde_json::to_string_pretty(&Value::Object(root.clone()))
-        .map_err(|e| anyhow!("serialize claude settings: {e}"))?;
-    pretty.push('\n');
     let tmp_name = format!(
         ".{}.{}.{}.tmp",
         path.file_name()
@@ -831,7 +849,10 @@ fn write_object(path: &Path, root: &Map<String, Value>) -> Result<()> {
             .unwrap_or(0)
     );
     let tmp = parent.join(tmp_name);
-    std::fs::write(&tmp, pretty).with_context(|| format!("write {}", tmp.display()))?;
+    std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
+    if let Ok(meta) = std::fs::metadata(path) {
+        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    }
     std::fs::rename(&tmp, path)
         .with_context(|| format!("rename {} -> {}", tmp.display(), path.display()))?;
     Ok(())

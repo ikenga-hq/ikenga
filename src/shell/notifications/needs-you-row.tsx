@@ -6,7 +6,7 @@ import { cn } from '@/components/ui/utils';
 import { askOf, requestSentence } from '@/lib/queries/needs-you';
 import { formatRelativeTime } from '@/lib/relative-time';
 import type { NotificationRow } from '@/lib/tauri-cmd';
-import { ASK_HOLD_MS, askDeadline, type NotificationActionButton } from './actions';
+import { ASK_HOLD_MS, askAfterDeadline, askDeadline, type NotificationActionButton } from './actions';
 
 export type RowButton = Omit<NotificationActionButton, 'id' | 'run'> & {
 	id: NotificationActionButton['id'] | 'dismiss';
@@ -14,19 +14,17 @@ export type RowButton = Omit<NotificationActionButton, 'id' | 'run'> & {
 
 /** What became of an answer given here. */
 export type Outcome =
-	| { state: 'sending'; decision: 'allow' | 'always' | 'deny' | 'dismiss' }
-	| { state: 'done'; decision: 'allow' | 'always' | 'deny' | 'dismiss' }
+	| { state: 'sending'; decision: 'allow' | 'deny' | 'dismiss' }
+	| { state: 'done'; decision: 'allow' | 'deny' | 'dismiss' }
 	| { state: 'refused'; message: string };
 
 export const SENDING = {
 	allow: 'Allowing…',
-	always: 'Allowing…',
 	deny: 'Denying…',
 	dismiss: 'Dismissing…',
 };
 export const DONE = {
 	allow: 'Allowed',
-	always: 'Allowed for this project',
 	deny: 'Denied',
 	dismiss: 'Dismissed',
 };
@@ -62,13 +60,20 @@ export function StateMark({
 	);
 }
 
-/** "4 min left to answer. After that it counts as Deny." */
+/** "4 min left to answer here. After that, answer in the terminal." */
 export function TimeLeft({ row, now }: { row: NotificationRow; now: number }) {
 	const deadline = askDeadline(row);
 	if (deadline == null) return null;
 	const left = deadline - now;
 	const share = Math.max(0, Math.min(1, left / Math.max(ASK_HOLD_MS, deadline - row.createdAt)));
 	const minutes = Math.floor(left / 60_000);
+	const toTerminal = askAfterDeadline(row) === 'terminal';
+	const over = toTerminal
+		? 'The time to answer here is over. Answer in the terminal.'
+		: 'The time to answer is over: it counts as Deny.';
+	const then = toTerminal
+		? 'left to answer here. After that, answer in the terminal.'
+		: 'left to answer. After that it counts as Deny.';
 	// A conversation's request waits for hours, a terminal's for minutes.
 	const hours = Math.round(minutes / 60);
 	const time =
@@ -82,9 +87,7 @@ export function TimeLeft({ row, now }: { row: NotificationRow; now: number }) {
 				/>
 			</div>
 			<p className="text-xs text-muted-foreground">
-				{left <= 0
-					? 'The time to answer is over: it counts as Deny.'
-					: `${time} left to answer. After that it counts as Deny.`}
+				{left <= 0 ? over : `${time} ${then}`}
 			</p>
 		</div>
 	);

@@ -1,21 +1,15 @@
-// WP-72: the D-05 local tabs live at their own routes but read as People.
+// The People page's views, and where its neighbours went.
 
 import { describe, expect, it } from 'vitest';
 
-import { settingsIykeLine, settingsSection } from '@/shell/settings/nav';
+import { settingsSection } from '@/shell/settings/nav';
 import { searchSettings } from '@/shell/settings/search';
 
 import { accessStorePath, PEOPLE_TABS, TAB_SCOPE_WHY, TAB_SCOPES, tabScope } from './frame';
 
 describe('People tabs', () => {
-	it('are Profile, Devices, Members, Policies and Audit (WP-77)', () => {
-		expect(PEOPLE_TABS.map((t) => t.to)).toEqual([
-			'/settings/profile',
-			'/settings/devices',
-			'/settings/members',
-			'/settings/policies',
-			'/settings/audit',
-		]);
+	it('are People and Roles', () => {
+		expect(PEOPLE_TABS.map((t) => t.to)).toEqual(['/settings/members', '/settings/policies']);
 		// D-05 `TABS[].scopes`: Audit is live at both scopes (§11.1).
 		expect(TAB_SCOPES.audit).toEqual(['personal', 'project']);
 		expect(tabScope('audit')).toBe('personal');
@@ -32,15 +26,10 @@ describe('People tabs', () => {
 		expect(accessStorePath(false)).toBe('<data-dir>/access.db');
 	});
 
-	it('resolve to the People section for the nav highlight, header and iyke line', () => {
-		expect(settingsSection('profile').id).toBe('people');
-		expect(settingsSection('devices').id).toBe('people');
+	it('belong to the People page; the rest are pages of their own', () => {
 		expect(settingsSection('members').id).toBe('people');
 		expect(settingsSection('policies').id).toBe('people');
-		expect(settingsSection('audit').id).toBe('people');
-		expect(settingsIykeLine(settingsSection('devices').id, 'personal')).toBe(
-			'iyke settings open people'
-		);
+		for (const id of ['profile', 'devices', 'audit']) expect(settingsSection(id).id).toBe(id);
 	});
 
 	it('do not let prototype keys alias anything', () => {
@@ -49,11 +38,11 @@ describe('People tabs', () => {
 
 	it('make App lock findable from settings search', () => {
 		const hits = searchSettings('app lock');
-		expect(hits.some((h) => h.sectionId === 'people')).toBe(true);
+		expect(hits.some((h) => h.sectionId === 'profile' && h.anchor === 'app-lock')).toBe(true);
 	});
 
 	it('make the audit log findable from settings search', () => {
 		const hits = searchSettings('audit');
-		expect(hits.some((h) => h.sectionId === 'people')).toBe(true);
+		expect(hits.some((h) => h.sectionId === 'audit')).toBe(true);
 	});
 });

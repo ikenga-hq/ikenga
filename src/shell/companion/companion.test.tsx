@@ -48,6 +48,7 @@ vi.mock('@/lib/access/client', async (orig) => ({
 
 /** The host's list of what needs you. */
 const notificationsList = vi.fn(async (): Promise<unknown[]> => []);
+const alwaysOffer = vi.fn(async (_r: object): Promise<unknown> => ({ offer: null, why: null }));
 const ptyWrite = vi.fn(async () => {});
 const chiRun = vi.fn(async () => ({ run_id: 'run-1', status: 'queued' }));
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
@@ -59,6 +60,7 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	detectAgents: vi.fn(async () => []),
 	ptyTerminalList: vi.fn(async () => []),
 	notificationsList: (...a: unknown[]) => notificationsList(...(a as [])),
+	claudePermissionAlwaysOffer: (r: object) => alwaysOffer(r),
 	settingsGet: vi.fn(async () => null),
 	settingsSet: vi.fn(async () => {}),
 }));
@@ -85,6 +87,7 @@ import {
 	PERMISSION_UNDO_MS,
 	useCompanionStore,
 } from './companion-store';
+import { PermissionCard } from './permission-cards';
 
 function wrap(ui: ReactNode) {
 	const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -207,6 +210,20 @@ describe('C2 — collapsed strip (§5.1)', () => {
 		expect(await screen.findByRole('group', { name: 'Permission request: Write' })).toBeTruthy();
 		// Focus is never stolen.
 		expect(document.activeElement).toBe(document.body);
+	});
+
+	it('a request that is over with nothing decided is not shown as denied', async () => {
+		wrap(<Companion />);
+		await waitFor(() => expect(handlers['hooks://decision']).toBeDefined());
+		act(() => {
+			handlers['hooks://event']({
+				payload: { hook_event_name: 'PermissionRequest', request_id: 'r8', tool_name: 'Write' },
+			});
+			handlers['hooks://decision']({ payload: { requestId: 'r8', decision: 'ended' } });
+		});
+		const card = useCompanionStore.getState().permissions.find((p) => p.id === 'r8');
+		expect(card).toMatchObject({ status: 'resolved', decision: undefined });
+		expect(await screen.findByText(/^No longer waiting here/)).toBeTruthy();
 	});
 });
 
@@ -370,6 +387,80 @@ describe('C3 — permission card (§5.6)', () => {
 		fireEvent.click(within(card).getByRole('button', { name: 'Allow once' }));
 		expect(card.getAttribute('data-status')).toBe('undoable');
 		expect(within(card).getByRole('button', { name: 'Undo' })).toBeTruthy();
+	});
+
+	const comesIn = (over: object) =>
+		act(async () => {
+			handlers['hooks://event']({
+				payload: {
+					hook_event_name: 'PermissionRequest',
+					request_id: 'r5',
+					tool_name: 'Bash',
+					tool_input: { command: 'bun run lint' },
+					cwd: '/work/royalti-co/src',
+					...over,
+				},
+			});
+		});
+
+	it('shows the exact rule and its file before Always can be pressed', async () => {
+		alwaysOffer.mockResolvedValueOnce({
+			why: null,
+			offer: {
+				rule: 'Bash(bun run lint)',
+				covers: null,
+				projectId: 'p1',
+				project: 'royalti-co',
+				path: '/work/royalti-co/.claude/settings.local.json',
+				git: 'not_ignored',
+			},
+		});
+		wrap(<Companion />);
+		await waitFor(() => expect(handlers['hooks://event']).toBeDefined());
+		await comesIn({});
+		expect(alwaysOffer).toHaveBeenCalledWith({
+			toolName: 'Bash',
+			toolInput: { command: 'bun run lint' },
+			cwd: '/work/royalti-co/src',
+		});
+		const card = await screen.findByRole('group', { name: 'Permission request: Bash' });
+		const always = await within(card).findByRole('button', { name: 'Always for this project' });
+		const note = document.getElementById(always.getAttribute('aria-describedby') ?? '');
+		expect(note?.textContent).toContain('Bash(bun run lint)');
+		expect(note?.textContent).toContain('/work/royalti-co/.claude/settings.local.json');
+		expect(note?.textContent).toContain('Git doesn’t ignore this file');
+	});
+
+	it('offers only Allow once and Deny when no exact rule exists, and says why', async () => {
+		alwaysOffer.mockResolvedValueOnce({ offer: null, why: 'It has several lines.' });
+		wrap(<Companion />);
+		await waitFor(() => expect(handlers['hooks://event']).toBeDefined());
+		await comesIn({});
+		const card = await screen.findByRole('group', { name: 'Permission request: Bash' });
+		await waitFor(() => expect(card.textContent).toContain('It has several lines.'));
+		expect(within(card).getAllByRole('button').map((b) => b.textContent)).toEqual([
+			'Allow once',
+			'Deny',
+		]);
+	});
+
+	it('a request cut short offers no Always, whatever the rule would be', () => {
+		useCompanionStore.getState().receivePermission({ id: 'r6', kind: 'permission', toolName: 'Bash' });
+		useCompanionStore.getState().setAlways('r6', {
+			why: null,
+			offer: {
+				rule: 'Bash(x)',
+				covers: null,
+				projectId: 'p1',
+				project: 'p',
+				path: '/p/.claude/settings.local.json',
+				git: 'ignored',
+			},
+		});
+		const [entry] = useCompanionStore.getState().permissions;
+		render(<PermissionCard card={entry} text="echo a…" clipped />);
+		expect(screen.queryByRole('button', { name: 'Always for this project' })).toBeNull();
+		expect(screen.getByText(/too long to show whole/)).toBeTruthy();
 	});
 
 	// Review WP78a-R1: routed to another device (§5.1), a card offers no

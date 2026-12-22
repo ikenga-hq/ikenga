@@ -489,6 +489,15 @@
       ]
     },
     {
+      "group": "permissions",
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/iyke/permissions"
+        }
+      ]
+    },
+    {
       "group": "pin",
       "routes": [
         {

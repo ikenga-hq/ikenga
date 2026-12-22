@@ -314,6 +314,41 @@ describe('rehydrateFromDb & auto-resume', () => {
 		expect(script).not.toContain('Start the work');
 	});
 
+	it('gives an agent its opening prompt once, whatever starts the tab again', async () => {
+		const store = () => useTerminalStore.getState();
+		const add = () =>
+			store().add({
+				cwd: '/tmp',
+				cmd: ['claude'],
+				wrap: { engine: 'claude', prompt: 'Deploy it' },
+			});
+		const script = (id: string) =>
+			buildSpawnOpts(store().tabs.find((t) => t.id === id)!, id).cmd.join(' ');
+
+		const id = add();
+		await openTabPty(store().tabs.find((t) => t.id === id)!);
+		const { cmd } = vi.mocked(ptySpawn).mock.lastCall![0] as { cmd: string[] };
+		expect(cmd.join(' ')).toContain('Deploy it');
+		// "start a new conversation" on this tab, and any later respawn.
+		expect(script(id)).not.toContain('Deploy it');
+
+		// One that never started keeps it, so trying again still sends it.
+		const waiting = add();
+		vi.mocked(ptySpawn).mockRejectedValueOnce(new Error('no pty'));
+		await openTabPty(store().tabs.find((t) => t.id === waiting)!).catch(() => {});
+		expect(script(waiting)).toContain('Deploy it');
+
+		// Saved mid-start or by an older version, then the app restarts.
+		store().setClaudeSessionId(waiting, 'sess-9');
+		await store().persistToDb();
+		useTerminalStore.setState({ tabs: [], activeId: null, rehydrated: false });
+		vi.mocked(ptyTerminalList).mockResolvedValueOnce([]);
+		await store().rehydrateFromDb();
+		expect(store().tabs.find((t) => t.id === waiting)?.status).toBe('spawning');
+		expect(script(waiting)).toMatch(/'--resume' 'sess-9'/);
+		expect(script(waiting)).not.toContain('Deploy it');
+	});
+
 	it('offers no resume for a plain shell or an engine without a resume flag', () => {
 		const store = useTerminalStore.getState();
 		const shell = store.add({ cwd: '/tmp', cmd: ['bash'] });

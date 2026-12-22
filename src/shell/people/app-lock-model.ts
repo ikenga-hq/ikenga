@@ -38,7 +38,9 @@ export function secretProblem(secret: string): string | null {
 }
 
 /** D-05's meta line under "Locked": `ned-desktop · locked after 15 min idle`. */
-export function lockMetaLine(status: Pick<AppLockStatus, 'host' | 'reason' | 'idleMinutes'>): string {
+export function lockMetaLine(
+	status: Pick<AppLockStatus, 'host' | 'reason' | 'idleMinutes'>
+): string {
 	const host = status.host || 'this device';
 	switch (status.reason) {
 		case 'idle':

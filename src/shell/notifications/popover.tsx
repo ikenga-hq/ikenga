@@ -4,7 +4,7 @@
 // read, per-kind mute (permission/violation excluded — D-07: "Permission
 // and violation cannot be muted; every other kind can"), and a link to the
 // Settings section that owns `workspace.notifications.mutedKinds`
-// (`src/shell/settings/nav.tsx` section `workspace`, per
+// (`src/shell/settings/nav.tsx` section `notifications`, per
 // `src/lib/settings/types.ts`).
 //
 // designs/system-flows.html?state=notifications
@@ -40,9 +40,8 @@ import {
 	refreshHostDecideBlock,
 } from './actions';
 
-/** Where the Workspace settings section (which owns
- *  `workspace.notifications.mutedKinds`) lives. */
-const NOTIFICATION_SETTINGS_ROUTE = '/settings/workspace';
+/** Where muting (`workspace.notifications.mutedKinds`) is set. */
+const NOTIFICATION_SETTINGS_ROUTE = '/settings/notifications';
 
 export const KIND_META: Record<NotificationKind, { label: string; fg: string; border: string }> = {
 	permission: { label: 'permission', fg: 'var(--achievement)', border: 'var(--achievement-soft)' },

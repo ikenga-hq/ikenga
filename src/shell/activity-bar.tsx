@@ -1011,7 +1011,7 @@ function SectionContextWrap({ section, pinCount, children }: SectionContextWrapP
 						setRenameError(null);
 						setRenameOpen(true);
 					},
-					'rail.section-manage': () => usePaneStore.getState().navigateFocused('/settings/activity-bar'),
+					'rail.section-manage': () => usePaneStore.getState().navigateFocused('/settings/layout?show=pins'),
 					'rail.section-delete': () => setConfirmDelete(true),
 				}}
 			>

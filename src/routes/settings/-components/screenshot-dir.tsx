@@ -3,8 +3,6 @@
 // `screenshot::config` state; persisted to disk by Tauri.
 
 import { useEffect, useState } from 'react';
-import { open as openDialog } from '@/lib/transport/dialog-shim';
-import { Camera, FolderPlus, RotateCcw } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -13,9 +11,11 @@ import {
 	screenshotGetConfig,
 	screenshotSetDir,
 } from '@/lib/tauri-cmd';
+import { open as openDialog } from '@/lib/transport/dialog-shim';
+import { SettingsRow } from '@/shell/settings/section';
 
 export const DESKTOP_ONLY_SCREENSHOTS =
-	'Desktop app only. Screenshots are taken by the Ikenga desktop app and saved on that machine; set their folder from Settings there.';
+	'Only in the desktop app. It takes the screenshots and saves them on that computer; set the folder in Settings there.';
 
 export function ScreenshotDirSectionBody() {
 	// Browser session (gap audit rank 15): `screenshot_get_config` /
@@ -70,53 +70,41 @@ export function ScreenshotDirSectionBody() {
 		}
 	}
 
-	if (remote) {
-		return (
-			<div className="px-4 py-3">
-				<p className="text-xs text-muted-foreground" data-testid="screenshots-desktop-only">
-					{DESKTOP_ONLY_SCREENSHOTS}
-				</p>
-			</div>
-		);
-	}
-
 	return (
-		<div className="space-y-3 px-4 py-3">
-			<p className="text-xs text-muted-foreground">
-				Where <code>screenshot_window</code> / <code>screenshot_pane</code> save PNGs (also used by
-				the global Ctrl+Alt+Shift+S/P shortcuts and the iyke CLI bridge).
-			</p>
-			<div className="rounded-md border border-border bg-background p-3 text-sm">
-				<div className="flex items-start gap-2">
-					<Camera className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-					<div className="min-w-0 flex-1 space-y-1">
-						<div className="font-mono text-xs break-all">{cfg?.effectiveDir ?? 'Loading…'}</div>
-						{cfg && (
-							<div className="text-[11px] text-muted-foreground">
-								{cfg.overrideDir
-									? `Custom override (default: ${cfg.defaultDir})`
-									: 'Platform default'}
-							</div>
+		<>
+			<SettingsRow
+				label="Screenshots go to"
+				desc={
+					remote ? (
+						<span data-testid="screenshots-desktop-only">{DESKTOP_ONLY_SCREENSHOTS}</span>
+					) : (
+						<>
+							<span className="font-mono">
+								{cfg?.effectiveDir ?? (error ? 'Couldn’t read it' : 'Reading…')}
+							</span>
+							{cfg?.overrideDir && <span className="block">Usually {cfg.defaultDir}</span>}
+						</>
+					)
+				}
+			>
+				{!remote && (
+					<div className="flex gap-2">
+						{cfg?.overrideDir && (
+							<Button variant="ghost" size="sm" onClick={handleReset} disabled={busy}>
+								Use the usual folder
+							</Button>
 						)}
+						<Button variant="outline" size="sm" onClick={handleChange} disabled={busy}>
+							Change…
+						</Button>
 					</div>
-				</div>
-			</div>
-			<div className="flex gap-2">
-				<Button variant="outline" size="sm" onClick={handleChange} disabled={busy}>
-					<FolderPlus className="mr-1 h-3.5 w-3.5" />
-					Change directory…
-				</Button>
-				<Button
-					variant="ghost"
-					size="sm"
-					onClick={handleReset}
-					disabled={busy || !cfg?.overrideDir}
-				>
-					<RotateCcw className="mr-1 h-3.5 w-3.5" />
-					Reset to default
-				</Button>
-			</div>
-			{error && <p className="text-xs text-red-700">{error}</p>}
-		</div>
+				)}
+			</SettingsRow>
+			{error && (
+				<p role="alert" className="m-0 px-4 py-2 text-xs text-[var(--danger-text)]">
+					{error}
+				</p>
+			)}
+		</>
 	);
 }

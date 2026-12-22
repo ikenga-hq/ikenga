@@ -311,7 +311,7 @@ function Step({
 	return (
 		<li className="grid grid-cols-[20px_1fr] gap-3" data-step={n} data-done={done || undefined}>
 			<span
-				className={`mt-0.5 grid h-5 w-5 place-items-center rounded-full border font-mono text-[10px] ${done ? 'border-transparent bg-[var(--live-soft)] text-[var(--live)]' : 'border-[var(--border-strong)] text-[var(--fg-muted)]'}`}
+				className={`mt-0.5 grid h-5 w-5 place-items-center rounded-full border font-mono text-xs ${done ? 'border-transparent bg-[var(--live-soft)] text-[var(--live)]' : 'border-[var(--border-strong)] text-[var(--fg-muted)]'}`}
 			>
 				{n}
 			</span>

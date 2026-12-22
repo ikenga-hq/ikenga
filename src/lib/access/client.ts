@@ -83,7 +83,7 @@ export interface PairRequest {
 }
 
 export type RoutingMode = 'any_approve' | 'this_device';
-export type PermissionDecision = 'allow_once' | 'allow_always_project' | 'deny';
+export type PermissionDecision = 'allow_once' | 'deny';
 export type AuditLocalKind =
 	| 'app.locked'
 	| 'app.unlocked'

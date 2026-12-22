@@ -44,7 +44,8 @@ import {
 	usePaletteActions,
 } from '@/shell/palette-actions';
 import { sharedArtifactEntry } from '@/shell/people/share-landing';
-import { SETTINGS_SECTIONS } from '@/shell/settings/nav';
+import { SETTINGS_SECTIONS, settingsRoute } from '@/shell/settings/nav';
+import { notHere, searchSettings, settingsHitPath } from '@/shell/settings/search';
 import { useTerminalTitles } from '@/terminal/use-terminal-titles';
 import { listViewerRecents } from '@/viewer/lib/recents';
 import { fileName, folderIn, type GroupId, orderFiles, rank, type SearchText } from './match';
@@ -438,36 +439,41 @@ function artifactHit(
 
 // ─── Settings ───────────────────────────────────────────────────────────────
 
-const SETTINGS = SETTINGS_SECTIONS.flatMap((section) => {
-	const path = `/settings/${section.id}`;
-	return [
-		{
-			id: section.id as string,
-			label: section.label,
-			detail: 'Settings',
-			also: section.description,
-			path,
-		},
-		...section.fields.map((f) => ({
-			id: `${section.id}:${f.field ?? f.label}`,
-			label: f.label,
-			detail: section.label,
-			also: [f.help, f.keywords, section.label].filter(Boolean).join(' '),
-			path: f.route ?? path,
-		})),
-	];
-});
+const SETTINGS_PAGES = SETTINGS_SECTIONS.map((section) => ({
+	id: section.id as string,
+	label: section.label,
+	detail: 'Settings',
+	also: section.description,
+	path: settingsRoute(section.id) as string,
+	disabled: false,
+}));
 
+/** Pages by name, and each setting at its own control. */
 function settingHits(text: string, close: () => void): Hit[] {
 	const then = closingFirst(close);
-	return rank(SETTINGS, text).map((s) => ({
+	const controls = searchSettings(text).map((hit) => {
+		const elsewhere = notHere(hit.only);
+		return {
+			id: `${hit.sectionId}:${hit.anchor}:${hit.label}`,
+			label: hit.label,
+			detail: [hit.sectionLabel, elsewhere].filter(Boolean).join(' · '),
+			also: `${hit.help} ${hit.keywords} ${hit.sectionLabel}`,
+			path: settingsHitPath(hit),
+			disabled: elsewhere !== null,
+		};
+	});
+	// A page named after its one control would be listed twice.
+	const named = new Set(controls.map((c) => c.label));
+	const pages = SETTINGS_PAGES.filter((p) => !named.has(p.label));
+	return rank([...pages, ...controls], text).map((s) => ({
 		id: `setting:${s.id}`,
 		label: s.label,
 		detail: s.detail,
 		mark: <RowIcon icon={SlidersHorizontal} />,
 		verb: 'Open',
+		disabled: s.disabled,
 		run: then(() => usePaneStore.getState().navigateFocused(s.path)),
-		beside: then(() => openBeside({ kind: 'route', path: s.path })),
+		beside: s.disabled ? undefined : then(() => openBeside({ kind: 'route', path: s.path })),
 	}));
 }
 
