@@ -66,7 +66,7 @@ import { type ChiCacheRow, chiList, type NotificationRow } from '@/lib/tauri-cmd
 import { installUnavailableReason } from '@/lib/desktop-only';
 import { confirm as confirmDialog } from '@/lib/transport/dialog-shim';
 import { useUpdater } from '@/lib/updater/use-updater';
-import { decideHookRequest } from '@/shell/notifications/actions';
+import { decideHookRequest, decidePermissionRow } from '@/shell/notifications/actions';
 import { runConsecrationAgain } from '@/shell/onboarding/run-again';
 
 /** Local (not UTC) calendar date, `YYYY-MM-DD`. Deliberately not
@@ -342,7 +342,12 @@ function PermissionActions({ row, onDecided }: { row: NotificationRow; onDecided
 				);
 				if (!ok) return;
 			}
-			const why = await decideHookRequest(decision.requestId, d);
+			// A conversation's ask is only ever its row; a hooks gate may be held
+			// before its row is recorded.
+			const why =
+				decision.via === 'session'
+					? await decidePermissionRow(row.id, d === 'denied' ? 'deny' : 'allow_once')
+					: await decideHookRequest(decision.requestId, d);
 			if (why) {
 				setRefused(why);
 				return;

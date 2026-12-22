@@ -15,6 +15,7 @@ import type {
 	SettingsWriteOptions,
 } from '@/lib/settings/types';
 import { getTransport, isRemoteWebSession, isTauri, type RpcTransport } from './transport';
+import type { SessionCapabilities, SessionEventMessage, SessionRow } from './transport/chat-client';
 import { getFsSocketClient } from './transport/fs-socket';
 import { attachRemotePty } from './transport/pty-socket';
 import { currentPrincipal, fetchAuthMe, isT1Session } from './transport/t1-session';
@@ -614,7 +615,10 @@ export type NotificationKind =
  *
  * `permission.decide` carries Allow / Deny inline and is only emitted for
  * the hooks gate (`via: 'hooks'` → `POST /iyke/hooks/decision { requestId,
- * decision }`). Hide the buttons once the row has `resolvedAt`.
+ * decision }`) and for a conversation the server owns (`via: 'session'`,
+ * decided by `permission_decide` alone; it waits until `expiresAtMs`, not for
+ * the hook gate's 30 s). Hide the buttons once the row has `resolvedAt`.
+ * `open.session` is a question asked in such a conversation, answered there.
  * `open.thread` (chat-engine / ACP asks) and `open.terminal` (Claude Code's
  * own terminal prompt) are open-only: the thread's dialog or the terminal
  * answers them. Inline Allow / Deny for ACP asks is a follow-up that needs a
@@ -627,6 +631,14 @@ export type KnownNotificationAction =
 			requestId: string;
 			terminalId: string | null;
 	  }
+	| {
+			kind: 'permission.decide';
+			via: 'session';
+			requestId: string;
+			sessionId: string;
+			expiresAtMs: number;
+	  }
+	| { kind: 'open.session'; requestId: string; sessionId: string; expiresAtMs: number }
 	| { kind: 'open.thread'; threadId: string; requestId: string }
 	| { kind: 'open.terminal'; terminalId: string | null; sessionId: string | null }
 	| {
@@ -5386,6 +5398,63 @@ export async function chiList(
 /** Cancel a Chi run. */
 export async function chiCancel(runId: string): Promise<ChiRunResult> {
 	return invoke<ChiRunResult>('chi_cancel', { runId });
+}
+
+// ─── Conversations (docs/chat/spec.md §6.5) ───────────────────────────────────
+// Sessions the server owns; following one live is `transport/chat-client.ts`.
+// Served by `ikenga-server` only for now (`server/rpc_sessions.rs`): on the
+// desktop these reject. Off unless `workspace.conversations` is set. Errors
+// read `session_<verb>: <code>: <message>`.
+
+/** Create one. No engine starts until its first prompt. */
+export async function sessionCreate(opts: {
+	engineId?: string;
+	cwd?: string;
+	projectId?: string;
+	title?: string;
+	model?: string;
+	mode?: string;
+}): Promise<SessionRow> {
+	return invoke<SessionRow>('session_create', { ...opts });
+}
+
+export async function sessionGet(sessionId: string): Promise<
+	SessionRow & {
+		queue: { client_id: string; text: string }[];
+		/** Why the queue waits for a person; see `ChatServerMessage` `queued`. */
+		held: 'cancelled' | 'error' | 'interrupted' | 'expired' | null;
+		turn_started_at: number | null;
+		epoch: string;
+		lastSeq: number;
+		capabilities: SessionCapabilities;
+	}
+> {
+	return invoke('session_get', { sessionId });
+}
+
+/** Newest activity first. `archived: true` lists only the archived ones. */
+export async function sessionList(opts?: {
+	archived?: boolean;
+	limit?: number;
+}): Promise<SessionRow[]> {
+	return invoke<SessionRow[]>('session_list', { ...opts });
+}
+
+export async function sessionRename(sessionId: string, title: string): Promise<void> {
+	await invoke('session_rename', { sessionId, title });
+}
+
+/** Hide one from the lists, or bring it back. Never deletes it. */
+export async function sessionArchive(sessionId: string, archived = true): Promise<void> {
+	await invoke('session_archive', { sessionId, archived });
+}
+
+/** The page of events before `beforeSeq` (or the newest), oldest first. */
+export async function sessionEvents(
+	sessionId: string,
+	opts?: { beforeSeq?: number; limit?: number }
+): Promise<{ cwd: string; epoch: string; events: SessionEventMessage[] }> {
+	return invoke('session_events', { sessionId, ...opts });
 }
 
 // ─── Chi seats (G-SEATS §9.2, WP-65) ──────────────────────────────────────────

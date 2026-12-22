@@ -111,6 +111,28 @@ describe('notificationActionButtons', () => {
 		expect(mocks.iykeFetch).not.toHaveBeenCalled();
 	});
 
+	it('a conversation ask is answerable until its own deadline, and never through the hooks route', async () => {
+		const ask = row({
+			kind: 'permission',
+			action: {
+				kind: 'permission.decide',
+				via: 'session',
+				requestId: 'req-1',
+				sessionId: 's-1',
+				expiresAtMs: NOW + 1000,
+			},
+			createdAt: NOW - 20 * 60_000,
+		});
+		const buttons = notificationActionButtons(ask, NOW);
+		expect(buttons.map((b) => b.label)).toEqual(['Allow once', 'Deny']);
+		expect(notificationActionButtons(ask, NOW + 1000)).toEqual([]);
+		mocks.permissionDecide.mockRejectedValueOnce(new Error('internal: not running'));
+		buttons[1]?.run();
+		expect(mocks.permissionDecide).toHaveBeenLastCalledWith(1, 'deny');
+		await new Promise((r) => setTimeout(r));
+		expect(mocks.iykeFetch).not.toHaveBeenCalled();
+	});
+
 	it('decidePermissionRow falls back to the hooks route only for a non-final failure', async () => {
 		mocks.permissionDecide.mockRejectedValueOnce(new Error('internal: not running'));
 		expect(await decidePermissionRow(1, 'allow_once', 'req-1')).toBeNull();

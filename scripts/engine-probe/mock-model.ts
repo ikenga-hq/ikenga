@@ -347,6 +347,23 @@ export function startMockModel(): MockModel {
 				directive: r.directive,
 				toolResult: r.toolResult,
 			});
+			// Claude Code tries a model before switching to it, without streaming.
+			if (body.model === 'no-such-model') {
+				const error = { type: 'not_found_error', message: 'model: no-such-model' };
+				return Response.json({ type: 'error', error }, { status: 404 });
+			}
+			if (api === 'messages' && !body.stream) {
+				return Response.json({
+					id: id('msg'),
+					type: 'message',
+					role: 'assistant',
+					model: body.model ?? 'probe',
+					content: [{ type: 'text', text: 'probe side reply' }],
+					stop_reason: 'end_turn',
+					stop_sequence: null,
+					usage: { input_tokens: 10, output_tokens: 5 },
+				});
+			}
 			const gen = { messages: anthropic, chat, responses }[api](plan(r), body.model ?? 'probe');
 			const enc = new TextEncoder();
 			let live = true;
