@@ -72,7 +72,9 @@ function Session({
 					</p>
 				)}
 			</div>
-			<Requests subject={subject} state={session.state} now={now} />
+			<div className="pt-3 empty:hidden">
+				<Requests subject={subject} state={session.state} now={now} />
+			</div>
 			{log.tools.length > 0 && <RecentTools subject={subject} log={log} />}
 		</>
 	);
@@ -198,9 +200,7 @@ export function SessionTab({
 		<div className="flex h-full flex-col">
 			<div className="min-h-0 flex-1 overflow-y-auto">
 				{to.kind === 'session' && (
-					<>
-						<Session session={to} now={now} onOpen={() => openTerminal(to)} />
-					</>
+					<Session session={to} now={now} onOpen={() => openTerminal(to)} />
 				)}
 				<CommentList
 					comments={comments}
