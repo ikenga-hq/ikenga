@@ -75,10 +75,17 @@ pub async fn claude_list_sessions(
 pub async fn claude_read_jsonl(
     app: AppHandle,
     #[allow(non_snake_case)] sessionId: String,
+    tail: Option<usize>,
 ) -> Result<Vec<ChatEvent>, String> {
     let path = locate_jsonl_for_session(&app, &sessionId)
         .ok_or_else(|| format!("session {sessionId} not found on disk"))?;
-    read_jsonl(&path).map_err(|e| format!("read_jsonl: {e}"))
+    let events = read_jsonl(&path).map_err(|e| format!("read_jsonl: {e}"))?;
+    Ok(match tail {
+        Some(n) => {
+            crate::server::shared::claude_sessions::jsonl_reader::conversation_tail(events, n)
+        }
+        None => events,
+    })
 }
 
 // ─── Session-as-object commands ──────────────────────────────────────────────

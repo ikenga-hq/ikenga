@@ -36,6 +36,13 @@ pub enum ChatEvent {
         message_id: Option<String>,
     },
 
+    /// What the person typed. Only the on-disk reader emits it
+    /// (`jsonl_reader::read_jsonl`): on a live stream the prompt is ours, so
+    /// the stream parser never echoes it back. Text Claude Code itself put in
+    /// a user turn (`isMeta`, a compaction summary, a subagent's prompt) is
+    /// not the person's and is left out.
+    UserText { text: String },
+
     /// Extended-thinking chunk (signed; we forward as opaque text).
     Thinking {
         delta: String,

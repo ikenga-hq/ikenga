@@ -7,10 +7,14 @@
 // instructing, not for editing. A `full` device or a password session gets
 // the full shell and can still open `/remote` by hand.
 //
+// A session row opens its conversation read-only (`conversation-screen.tsx`)
+// and *New run* starts one (`new-run.tsx`); both are screens of this same page
+// (`use-remote-view.ts`).
+//
 // Every control that needs a cap this credential lacks is disabled with the
 // reason (`disabledReason`, §1.5); the daemon or broker decides regardless.
 
-import { Send } from 'lucide-react';
+import { ChevronRight, Plus, Send } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 
 import { StatusChip } from '@/components/ui/status-chip';
@@ -21,6 +25,9 @@ import {
 	disabledReason,
 	parseAccessError,
 } from '@/lib/access/client';
+import { fetchStatuslineSnapshots } from '@/lib/iyke/terminal-hooks';
+import { closeResolvedNotifications, OPEN_NOTIFICATIONS_EVENT } from '@/lib/pwa/deeplink';
+import type { ConversationSource } from '@/lib/conversation/use-conversation';
 import { useOnline } from '@/lib/pwa/use-online';
 import {
 	chiList,
@@ -32,22 +39,25 @@ import {
 	ptyWrite,
 } from '@/lib/tauri-cmd';
 import { D05_FOCUS } from '@/shell/people/focus';
-import { closeResolvedNotifications } from '@/lib/pwa/deeplink';
 import { InstallHint } from '@/shell/pwa/install-hint';
 import { PushNudge } from '@/shell/pwa/push-nudge';
 import { PushOpenNotice, usePushOpenHandling } from '@/shell/pwa/push-open';
 import { PwaUpdateBanner } from '@/shell/pwa/pwa-update-banner';
 
+import { ConversationScreen } from './conversation-screen';
 import { RemoteInbox, SectionHead } from './inbox';
+import { NewRunScreen } from './new-run';
 import {
 	type AnnotatedRow,
 	credentialLine,
 	dispatchTargets,
 	foregroundRefusal,
 	NO_AGENT_TARGET,
+	type SessionReport,
 	type SessionRow,
 	sessionRows,
 } from './remote-model';
+import { useRemoteView } from './use-remote-view';
 
 const POLL_MS = 3000;
 
@@ -63,13 +73,14 @@ function useRemoteData() {
 			const st = await accessStatus();
 			setStatus(st);
 			setConnected(true);
-			const [terms, runs, rows, foreground] = await Promise.all([
+			const [terms, runs, rows, foreground, reports] = await Promise.all([
 				ptyTerminalList().catch(() => []),
 				chiList(null, 20).catch(() => []),
 				notificationsList({ kinds: ['permission'], limit: 20 }).catch(() => []),
 				ptyForegroundSnapshot().catch(() => ({})),
+				fetchStatuslineSnapshots<SessionReport>().catch(() => null),
 			]);
-			setSessions(sessionRows(terms, runs, foreground));
+			setSessions(sessionRows(terms, runs, foreground, reports));
 			setAsks(rows as AnnotatedRow[]);
 			// plans/pwa S4 §7: drop "Approval needed" notifications for asks
 			// already answered (here or on another device).
@@ -94,8 +105,55 @@ export function RemoteClient() {
 	const { status, sessions, asks, error, connected, refresh } = useRemoteData();
 	const online = useOnline();
 	const host = typeof window === 'undefined' ? '' : window.location.host;
-	// A notification tap lands here on a phone; the inbox is the target.
-	usePushOpenHandling();
+	const { view, open, goHome } = useRemoteView();
+	// A notification tap lands here on a phone: a run's opens that run, an
+	// ask's goes to the inbox (which is on the home screen).
+	const openRun = useCallback(
+		(runId: string) => open({ kind: 'conversation', source: { kind: 'run', runId }, title: null }),
+		[open]
+	);
+	usePushOpenHandling({ openRun });
+	useEffect(() => {
+		window.addEventListener(OPEN_NOTIFICATIONS_EVENT, goHome);
+		return () => window.removeEventListener(OPEN_NOTIFICATIONS_EVENT, goHome);
+	}, [goHome]);
+
+	if (status && view.kind !== 'home') {
+		const back = () => window.history.back();
+		return (
+			<div
+				data-state="remote-client"
+				className={`${D05_FOCUS} grid h-dvh justify-items-center bg-[var(--bg-base)] sm:py-6`}
+			>
+				<div className="flex h-full min-h-0 w-full max-w-[390px] flex-col overflow-hidden border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--fg)] sm:rounded-xl sm:border">
+					{view.kind === 'new-run' ? (
+						<NewRunScreen
+							status={status}
+							onBack={back}
+							onStarted={(runId) => {
+								open(
+									{ kind: 'conversation', source: { kind: 'run', runId }, title: null },
+									{ replace: true }
+								);
+								void refresh();
+							}}
+						/>
+					) : (
+						<ConversationScreen
+							key={JSON.stringify(view.source)}
+							source={view.source}
+							title={view.title}
+							sessionLive={isSessionLive(sessions, view.source)}
+							status={status}
+							pendingAsks={asks.filter((a) => !a.resolvedAt).length}
+							onBack={back}
+							onOpenInbox={goHome}
+						/>
+					)}
+				</div>
+			</div>
+		);
+	}
 
 	return (
 		<div
@@ -130,19 +188,14 @@ export function RemoteClient() {
 							</li>
 						)}
 						{sessions.map((s) => (
-							<li
+							<SessionItem
 								key={s.id}
-								className="flex items-center gap-2 border-b border-[var(--border-soft)] px-3 py-2 font-mono text-[length:var(--text-micro)] last:border-b-0"
-							>
-								<span
-									aria-hidden
-									className={`h-1.5 w-1.5 flex-none rounded-full ${s.tone === 'live' ? 'bg-[var(--live)]' : s.tone === 'warn' ? 'bg-[var(--warning,var(--danger))]' : 'bg-[var(--fg-faint)]'}`}
-								/>
-								<span className="truncate text-[var(--fg)]">{s.label}</span>
-								<span className="ml-auto flex-none text-[var(--fg-muted)]">{s.detail}</span>
-							</li>
+								row={s}
+								onOpen={(source) => open({ kind: 'conversation', source, title: s.label })}
+							/>
 						))}
 					</ul>
+					{status && <NewRunButton status={status} onClick={() => open({ kind: 'new-run' })} />}
 				</section>
 
 				{status && <RemoteInbox rows={asks} status={status} onDecided={() => void refresh()} />}
@@ -168,6 +221,76 @@ export function RemoteClient() {
 				{status && <DispatchBar status={status} sessions={sessions} />}
 				{status && <ForgetDevice status={status} />}
 			</div>
+		</div>
+	);
+}
+
+/** Whether a terminal is still running the session on screen. */
+function isSessionLive(sessions: SessionRow[], source: ConversationSource): boolean {
+	return sessions.some(
+		(s) =>
+			s.tone === 'live' &&
+			'source' in s.conversation &&
+			s.conversation.source.kind === 'claude' &&
+			source.kind === 'claude' &&
+			s.conversation.source.sessionId === source.sessionId
+	);
+}
+
+/** One session. Opens its conversation, or says why it can't. */
+export function SessionItem({
+	row,
+	onOpen,
+}: {
+	row: SessionRow;
+	onOpen: (source: ConversationSource) => void;
+}) {
+	const [explain, setExplain] = useState(false);
+	const { conversation } = row;
+	const readable = 'source' in conversation;
+	return (
+		<li className="border-b border-[var(--border-soft)] last:border-b-0">
+			<button
+				type="button"
+				aria-expanded={readable ? undefined : explain}
+				onClick={() => (readable ? onOpen(conversation.source) : setExplain((v) => !v))}
+				className="flex min-h-10 w-full items-center gap-2 px-3 py-2 text-left font-mono text-[length:var(--text-micro)] -outline-offset-2"
+			>
+				<span
+					aria-hidden
+					className={`h-1.5 w-1.5 flex-none rounded-full ${row.tone === 'live' ? 'bg-[var(--live)]' : row.tone === 'warn' ? 'bg-[var(--warning,var(--danger))]' : 'bg-[var(--fg-faint)]'}`}
+				/>
+				<span className="truncate text-[var(--fg)]">{row.label}</span>
+				<span className="ml-auto flex-none text-[var(--fg-muted)]">{row.detail}</span>
+				{readable && (
+					<ChevronRight aria-hidden className="size-3.5 flex-none text-[var(--fg-faint)]" />
+				)}
+			</button>
+			{!readable && explain && (
+				<p className="m-0 px-3 pb-2 text-[length:var(--text-micro)] text-[var(--fg-muted)]">
+					{conversation.reason}
+				</p>
+			)}
+		</li>
+	);
+}
+
+function NewRunButton({ status, onClick }: { status: AccessStatus; onClick: () => void }) {
+	const blocked = disabledReason('chi_run', status);
+	return (
+		<div className="flex items-center gap-2 border-t border-[var(--border-soft)] px-3 py-2">
+			<button
+				type="button"
+				disabled={Boolean(blocked)}
+				onClick={onClick}
+				className="inline-flex min-h-9 flex-none items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] px-3 text-[length:var(--text-micro)] font-medium text-[var(--fg)] disabled:opacity-45"
+			>
+				<Plus aria-hidden className="size-3.5" />
+				New run
+			</button>
+			{blocked && (
+				<span className="text-[length:var(--text-micro)] text-[var(--fg-faint)]">{blocked}</span>
+			)}
 		</div>
 	);
 }

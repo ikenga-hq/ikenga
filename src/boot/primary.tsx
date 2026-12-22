@@ -123,7 +123,9 @@ export async function bootPrimary(): Promise<void> {
 			return;
 		}
 		if (bootsIntoRemote(access) || path === '/remote' || path === '/remote/') {
-			if (path !== '/remote') window.history.replaceState(null, '', '/remote');
+			// Keep the state: the router's history re-initialises an entry without
+			// its key on the next load, dropping the screen the client stored there.
+			if (path !== '/remote') window.history.replaceState(window.history.state, '', '/remote');
 			await useAppLockStore.getState().refresh();
 			const { RemoteClient } = await import('@/routes/remote/-components/remote-client');
 			installIkengaDomSync();

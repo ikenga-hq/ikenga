@@ -5389,6 +5389,37 @@ export async function chiCancel(runId: string): Promise<ChiRunResult> {
 	return invoke<ChiRunResult>('chi_cancel', { runId });
 }
 
+// ─── Claude transcripts ───────────────────────────────────────────────────────
+
+/** One parsed transcript event. Mirrors the Rust `ChatEvent`
+ *  (`server/shared/claude_sessions/event.rs`); only the kinds a transcript
+ *  reader renders are typed, the rest arrive as the last arm. */
+export type ChatEvent =
+	| { kind: 'session_init'; sessionId: string; model: string | null; cwd: string | null }
+	| { kind: 'user_text'; text: string }
+	| { kind: 'text'; delta: string; messageId?: string }
+	| { kind: 'thinking'; delta: string; messageId?: string }
+	| { kind: 'tool_use'; id: string; name: string; input: unknown; parentToolUseId?: string }
+	| {
+			kind: 'tool_result';
+			id: string;
+			output: unknown;
+			isError?: boolean;
+			parentToolUseId?: string;
+	  }
+	| { kind: 'other' };
+
+/** A Claude session's transcript, by session id. `tail` asks for the last `n`
+ *  conversation events only, with heavy tool payloads clipped: use it for
+ *  anything that polls. A server older than `tail` ignores it and answers the
+ *  whole transcript. */
+export async function claudeReadJsonl(sessionId: string, tail?: number): Promise<ChatEvent[]> {
+	return invoke<ChatEvent[]>('claude_read_jsonl', {
+		sessionId,
+		...(tail === undefined ? {} : { tail }),
+	});
+}
+
 // ─── Chi seats (G-SEATS §9.2, WP-65) ──────────────────────────────────────────
 // A seat is a named, per-project slot (`seat:<project>/<name>`) that points at
 // one session: a Chi run or an agent terminal. Rust: `src-tauri/src/iyke/seats.rs`.
