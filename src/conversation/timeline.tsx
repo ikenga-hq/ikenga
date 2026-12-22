@@ -127,9 +127,8 @@ const Request = memo(function Request({
 	view: { current: SessionView };
 	touch: boolean;
 }) {
-	const id = item.type === 'ask' ? item.ask.id : item.question.id;
 	return (
-		<div className="tl-ask" data-request={id}>
+		<div className="tl-ask">
 			{item.type === 'ask' ? (
 				<>
 					{item.ask.incomplete && !item.ask.resolved && (

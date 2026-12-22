@@ -12,8 +12,7 @@ import {
 	describeFile,
 	downloadSessionFile,
 	fileBytes,
-	GONE,
-	isGone,
+	whyFailed,
 	kindOf,
 	whyNotShown,
 } from './file-kinds';
@@ -82,7 +81,7 @@ function Attachment({ sessionId, file }: { sessionId: string; file: SessionFile 
 					setState('ready');
 				},
 				(e) => {
-					if (!left) setState({ why: isGone(e) ? GONE : 'It couldn’t be loaded.' });
+					if (!left) setState({ why: whyFailed(e) });
 				}
 			);
 		return () => {
@@ -108,6 +107,7 @@ export function FileViewer({
 	touch = false,
 	onIndex,
 	onClose,
+	onMention,
 }: {
 	sessionId: string;
 	files: SessionFile[];
@@ -115,6 +115,8 @@ export function FileViewer({
 	touch?: boolean;
 	onIndex: (index: number) => void;
 	onClose: () => void;
+	/** Add the file to the message being written. Absent when there is none. */
+	onMention?: (file: SessionFile) => void;
 }) {
 	const root = useRef<HTMLElement>(null);
 	const file = files[index];
@@ -197,6 +199,11 @@ export function FileViewer({
 							<ArrowRight size={16} aria-hidden />
 						</button>
 					</span>
+				)}
+				{onMention && (
+					<button type="button" className="tl-btn" onClick={() => onMention(file)}>
+						Mention
+					</button>
 				)}
 				{kind === 'image' && !touch && (
 					<span className="tl-flip">

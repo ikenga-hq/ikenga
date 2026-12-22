@@ -20,9 +20,8 @@ import {
 	describeFile,
 	downloadSessionFile,
 	fileBytes,
-	GONE,
-	isGone,
 	kindOf,
+	whyFailed,
 	whyNotShown,
 } from './file-kinds';
 import type { SessionFile } from './files';
@@ -78,7 +77,7 @@ export function useFileUrl(sessionId: string, file: SessionFile, wanted = true):
 				setState({ url });
 			},
 			(e) => {
-				if (!left) setState({ why: isGone(e) ? GONE : 'Couldn’t be loaded.' });
+				if (!left) setState({ why: whyFailed(e) });
 			}
 		);
 		return () => {

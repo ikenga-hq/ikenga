@@ -12,6 +12,7 @@ import {
 } from '@/lib/transport/chat-client';
 import type { SessionActions, SessionView } from './contract';
 import type { ConnectionProblem } from './files';
+import { clearDraft } from './drafts';
 import { ConversationModel } from './model';
 
 /** Streamed text is drawn at most this often. */
@@ -172,7 +173,7 @@ export class SessionStore {
 				this.firstSeq = m.first_seq ?? 1;
 				this.lastSeq = m.last_seq ?? 0;
 				this.seen = Math.max(this.seen, m.after_seq);
-				this.model.setEngine(m.session.engine_id);
+				this.model.setSession(m.session.engine_id, m.session.cwd || null);
 				this.publish({
 					session: m.session,
 					state: m.session.state,
@@ -358,10 +359,14 @@ export class SessionStore {
 			decide: async (ask, allow) => {
 				const row = ask.notificationId;
 				if (row === null) {
-					this.refuse('unavailable', 'This request can’t be answered from here.');
-					return;
+					throw new Error('This request can’t be answered from here.');
 				}
-				await this.call(() => permissionDecide(row, allow ? 'allow_once' : 'deny'));
+				// Said on the card itself, which can then be pressed again.
+				try {
+					await permissionDecide(row, allow ? 'allow_once' : 'deny');
+				} catch (e) {
+					throw new Error(refusal(e).message);
+				}
 			},
 			answer: (question, answers) => {
 				if (this.ready()) this.went(this.client.answerQuestion(question.id, answers));
@@ -386,6 +391,7 @@ export class SessionStore {
 				this.call(
 					() => sessionDelete(this.id),
 					() => {
+						clearDraft(this.id);
 						this.set({ problem: { kind: 'gone' } });
 						this.client.disconnect();
 					}

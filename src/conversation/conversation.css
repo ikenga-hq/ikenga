@@ -122,8 +122,10 @@
 [data-touch] .tl-btn.ico {
 	padding: 0;
 }
-/* One main button on screen: an open request comes first. */
-.tl[data-asking] .tl-fail .tl-btn.pri {
+/* One main button on screen: an open request comes first, then a message that
+ * is ready to send. */
+.tl[data-asking] .tl-fail .tl-btn.pri,
+.tl:has([data-send]:not([aria-disabled="true"])) .tl-fail .tl-btn.pri {
 	background: var(--bg-raised);
 	border-color: var(--edge);
 	color: var(--fg);
