@@ -208,7 +208,7 @@ function ReviewRow({
 	onApprove: () => void;
 	onReject: () => void;
 }) {
-	const { lines, other } = newlyAsked(r.old_capabilities, r.new_capabilities);
+	const { lines, other, fewer } = newlyAsked(r.old_capabilities, r.new_capabilities);
 	// What there are no words for is shown as it is, from the start.
 	const [exact, setExact] = useState(other);
 	const both: Array<[string, string]> = [
@@ -230,7 +230,7 @@ function ReviewRow({
 			)}
 			{lines.length === 0 && !other && (
 				<p className="py-1.5 text-muted-foreground">
-					It asks for nothing new. It asks for less than before.
+					It asks for nothing new.{fewer && ' It asks for less than before.'}
 				</p>
 			)}
 			<div className="flex flex-wrap items-center justify-end gap-2 pt-2">

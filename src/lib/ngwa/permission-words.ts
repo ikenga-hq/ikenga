@@ -54,10 +54,10 @@ export function permissionLines(p: NgwaPermsSummary | null | undefined): Permiss
 	];
 }
 
-const inOwnFolder = (path: string) => /^\$pkg_data(?:[\\/]|$)/.test(path);
+/** Its own data folder, and nothing that climbs out of it with `..`. */
+const inOwnFolder = (path: string) =>
+	/^\$pkg_data(?:[\\/]|$)/.test(path) && !path.split(/[\\/]/).includes('..');
 
-/** Every permission a package's own description declares, not only the four
- *  that need approval: all of it is shown before an install. */
 /** Whether everything a manifest declares can be put on the list. One entry
  *  of another shape would be left out of it, and nobody can agree to what
  *  they can't see. */
@@ -69,6 +69,8 @@ export function canListAll(permissions: unknown): boolean {
 	);
 }
 
+/** Every permission a package's own description declares, not only the four
+ *  that need approval: all of it is shown before an install. */
 export function manifestLines(permissions: unknown): PermissionLine[] {
 	if (!permissions || typeof permissions !== 'object') return [];
 	const out: PermissionLine[] = [];
@@ -187,16 +189,20 @@ const parse = (raw: string): Record<string, unknown> => {
 export function newlyAsked(
 	oldCapabilities: string,
 	newCapabilities: string
-): { lines: PermissionLine[]; other: boolean } {
+): { lines: PermissionLine[]; other: boolean; fewer: boolean } {
 	const was = parse(oldCapabilities);
 	const now = parse(newCapabilities);
-	const had = new Set(manifestLines(was.permissions).map((l) => l.id));
-	const lines = manifestLines(now.permissions).filter((l) => !had.has(l.id));
-	const readable = Object.keys(now).length > 0;
+	const before = manifestLines(was.permissions);
+	const after = manifestLines(now.permissions);
+	const had = new Set(before.map((l) => l.id));
+	const has = new Set(after.map((l) => l.id));
 	return {
-		lines,
+		lines: after.filter((l) => !had.has(l.id)),
+		// Unreadable, or holding something the list would leave out.
 		other:
-			!readable ||
+			Object.keys(now).length === 0 ||
+			!canListAll(now.permissions) ||
 			JSON.stringify(was.capabilities ?? null) !== JSON.stringify(now.capabilities ?? null),
+		fewer: before.some((l) => !has.has(l.id)),
 	};
 }

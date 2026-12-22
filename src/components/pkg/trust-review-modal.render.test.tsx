@@ -56,6 +56,20 @@ describe('an update that asks for more', () => {
 		expect(screen.getByText(/child_webviews/)).toBeTruthy();
 	});
 
+	it('an entry that can’t be listed is shown as it is, and never as “nothing new”', () => {
+		render(
+			<TrustReviewModal
+				open
+				onOpenChange={() => {}}
+				initialReviews={[
+					review({ capabilities: null, permissions: { net: ['https://api.github.com', ''] } }),
+				]}
+			/>
+		);
+		expect(screen.queryByText(/nothing new/)).toBeNull();
+		expect(screen.getByText('Asked for now')).toBeTruthy();
+	});
+
 	it('approving answers for that package', async () => {
 		const onApprove = vi.fn().mockResolvedValue(undefined);
 		render(

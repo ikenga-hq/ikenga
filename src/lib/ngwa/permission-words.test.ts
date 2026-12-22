@@ -97,13 +97,47 @@ describe('what a package may do, in words', () => {
 		expect(other).toBe(false);
 	});
 
+	it.each([
+		['an empty entry', { net: ['a.com', ''] }],
+		['a value of another shape', { net: ['a.com'], 'fs.write': '/etc' }],
+	])('an update with %s is not “nothing new”', (_what, permissions) => {
+		const of = (p: object) => JSON.stringify({ capabilities: null, permissions: p });
+		expect(newlyAsked(of({ net: ['a.com'] }), of(permissions))).toEqual({
+			lines: [],
+			other: true,
+			fewer: false,
+		});
+	});
+
+	it('says an update asks for less only when it does', () => {
+		const of = (p: object) => JSON.stringify({ capabilities: null, permissions: p });
+		expect(newlyAsked(of({ net: ['a.com', 'b.com'] }), of({ net: ['a.com'] })).fewer).toBe(true);
+		expect(newlyAsked(of({ net: ['a.com'] }), of({ net: ['a.com'] })).fewer).toBe(false);
+	});
+
+	it.each(['$pkg_data/../..', '$pkg_data/../../**', '$pkg_data\\..\\x', '$pkg_data/a/../../b'])(
+		'%s climbs out of its own folder',
+		(path) => {
+			expect(says(manifestLines({ 'fs.write': [path], 'fs.read': [path] }))).toEqual([
+				['Write files outside its own folder', path],
+				['Read files outside its own folder', path],
+			]);
+		}
+	);
+
+	it('a name with dots in it stays inside', () => {
+		expect(manifestLines({ 'fs.write': ['$pkg_data/a..b/**'] })[0]?.says).toBe(
+			'Write files in its own folder'
+		);
+	});
+
 	it('a change that isn’t a permission is said, not passed over', () => {
 		const a = JSON.stringify({ capabilities: null, permissions: {} });
 		const b = JSON.stringify({
 			capabilities: { webview: { child_webviews: true } },
 			permissions: {},
 		});
-		expect(newlyAsked(a, b)).toEqual({ lines: [], other: true });
+		expect(newlyAsked(a, b)).toEqual({ lines: [], other: true, fewer: false });
 		// One that can't be read may hold anything.
 		expect(newlyAsked(a, 'not json').other).toBe(true);
 	});
