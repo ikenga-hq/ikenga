@@ -23,6 +23,7 @@ use crate::db::PaDb;
 use crate::engines::EngineRegistry;
 use crate::executor::ExecutorTier;
 use crate::pty::PtyManager;
+use crate::server::shared::terminal_asks::{asking, Asking};
 use crate::server::{router_with_home, ServerConfig};
 
 thread_local! {
@@ -730,6 +731,7 @@ async fn an_approved_gate_allows_once_and_a_replayed_answer_takes_nothing() {
 
     let call = gated_call(&d, "t-gate", &secret);
     let held = event(&mut ws, "hooks://event").await;
+    assert_eq!(asking("t-gate"), Asking::Yes);
     assert_eq!(held["hook_event_name"], "PermissionRequest");
     assert_eq!(held["held"], true);
     assert_eq!(held["ikenga_terminal_id"], "t-gate");
@@ -751,6 +753,7 @@ async fn an_approved_gate_allows_once_and_a_replayed_answer_takes_nothing() {
     );
 
     let (status, body) = call.await.unwrap();
+    assert_eq!(asking("t-gate"), Asking::No);
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body,
@@ -814,9 +817,12 @@ async fn an_unanswered_gate_decides_nothing() {
 
     let call = gated_call(&d, "t-late", &secret);
     let held = event(&mut ws, "hooks://event").await;
+    assert_eq!(asking("t-late"), Asking::Yes);
     let request_id = held["request_id"].as_str().unwrap().to_string();
 
     let (status, body) = call.await.unwrap();
+    // The terminal still asks: nothing may be typed there.
+    assert_eq!(asking("t-late"), Asking::Yes);
     assert_eq!(status, StatusCode::OK);
     // Never a deny nobody gave: Claude Code's own prompt is still up.
     assert_eq!(body, json!({ "continue": true }));
@@ -846,11 +852,13 @@ async fn a_hook_that_hangs_up_cannot_be_answered() {
 
     let call = gated_call(&d, "t-hup", &secret);
     let held = event(&mut ws, "hooks://event").await;
+    assert_eq!(asking("t-hup"), Asking::Yes);
     let request_id = held["request_id"].as_str().unwrap().to_string();
     call.abort(); // Esc in the terminal: the response future is dropped
     let _ = call.await;
 
     let decided = event(&mut ws, "hooks://decision").await;
+    assert_eq!(asking("t-hup"), Asking::No);
     assert_eq!(decided["decision"], "ended");
     let res = ok(
         &d.router,
