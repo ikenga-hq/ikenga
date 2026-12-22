@@ -1,10 +1,11 @@
 #!/usr/bin/env bun
 // Conversations end to end (docs/chat/spec.md §11): a real `ikenga-server`
-// running the real `claude` CLI, against the engine probe's scripted model.
+// running the real `claude` or `opencode`, against the engine probe's
+// scripted model.
 // Throwaway home and data folder; no account, no network, no cost.
 //
 //   cargo build -p ikenga-server          (in src-tauri)
-//   bun run scripts/server/verify-sessions.ts [path/to/ikenga-server]
+//   bun run scripts/server/verify-sessions.ts [path/to/ikenga-server] [claude|opencode]
 //
 // Exit 1 if a check fails. The server's own output is kept on failure.
 
@@ -22,11 +23,12 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { CODEWORD, startMockModel } from '../engine-probe/mock-model';
+import { sessionEngine } from './session-engine';
 
 type Json = any;
 const bin = resolve(process.argv[2] ?? 'src-tauri/target/debug/ikenga-server');
 if (!existsSync(bin)) throw new Error(`${bin} is not built`);
-if (!Bun.which('claude')) throw new Error('claude is not on PATH');
+const setUp = sessionEngine(process.argv[3]);
 
 const TOKEN = 'verify-sessions-token';
 const root = mkdtempSync(join(tmpdir(), 'ikenga-sessions-'));
@@ -39,6 +41,7 @@ const port = await new Promise<number>((res) => {
 	});
 });
 const model = startMockModel();
+const engine = setUp({ home, work, modelUrl: model.url });
 const BASE = `http://127.0.0.1:${port}`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -46,11 +49,7 @@ const env: Record<string, string> = {
 	PATH: process.env.PATH ?? '',
 	HOME: home,
 	IKENGA_AUTH_TOKEN: TOKEN,
-	ANTHROPIC_BASE_URL: model.url,
-	ANTHROPIC_API_KEY: 'probe',
-	ANTHROPIC_MODEL: 'probe',
-	ANTHROPIC_SMALL_FAST_MODEL: 'probe',
-	CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+	...engine.env,
 };
 const log = openSync(join(root, 'server.log'), 'a');
 
@@ -159,6 +158,8 @@ async function attach(id: string, name: string, body: BodyInit): Promise<Json> {
 	if (!r.ok) throw new Error(`upload: ${r.status} ${said}`);
 	return JSON.parse(said);
 }
+const create = (more: Json = {}) =>
+	rpc('session_create', { cwd: work, engineId: engine.id, ...more });
 const decide = (ask: Json, decision: string) =>
 	rpc('permission_decide', { notificationId: ask.notification_id, decision });
 /** Processes working in the conversation's folder (Linux). */
@@ -169,7 +170,7 @@ const engines = () =>
 				try {
 					return (
 						readlinkSync(`/proc/${pid}/cwd`) === work &&
-						readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('stream-json')
+						readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(engine.mark)
 					);
 				} catch {
 					return false;
@@ -192,6 +193,140 @@ async function check(name: string, run: () => Promise<string | undefined>) {
 	}
 }
 
+/** Any tool of the engine, called by the model. */
+const tool = (name: string, input: Json) => `PROBE:tool:${name}:${btoa(JSON.stringify(input))}`;
+
+/** What Ikenga itself has to see to with OpenCode, which left alone asks
+ *  about almost nothing (`session_host::opencode::policy`). */
+async function onlyOpenCode(d: Device) {
+	const asked = (events: Json[]) => events.filter((e) => e.type === 'ask_opened');
+	const call = (events: Json[]) => events.find((e) => e.sessionUpdate === 'tool_call');
+	const mode = async (mode: string) => {
+		const from = d.got.length;
+		d.send({ type: 'set_mode', mode });
+		await d.until('the mode', from, (m) => m.re === 'set_mode' && m.type === 'ack');
+	};
+	const write = (path: string, content = 'one\n') => tool('write', { filePath: path, content });
+
+	await check('OpenCode: says which models it has', async () => {
+		const models: string[] = await rpc('session_models', { engineId: 'opencode', cwd: work });
+		must(models.includes('probe/probe-two'), JSON.stringify(models));
+		return `${models.length} models`;
+	});
+	await check('OpenCode: an edit is shown as one, and asks', async () => {
+		const path = join(work, 'a.txt');
+		const { events } = await d.turn(write(path), (a) => {
+			must(a.tool === 'Write', JSON.stringify(a));
+			return decide(a, 'allow_once');
+		});
+		must(readFileSync(path, 'utf8') === 'one\n', 'not written');
+		const { kind, content, locations } = call(events);
+		must(kind === 'edit' && locations[0].path === path, JSON.stringify(call(events)));
+		must(content[0].newText === 'one\n', JSON.stringify(content));
+		return undefined;
+	});
+	await check('OpenCode: accepting edits stays in the project, and off its settings', async () => {
+		await mode('auto');
+		const path = join(work, 'a.txt');
+		const edit = tool('edit', { filePath: path, oldString: 'one', newString: 'two' });
+		const { events } = await d.turn(edit);
+		must(asked(events).length === 0, 'it asked');
+		must(readFileSync(path, 'utf8') === 'two\n', 'not edited');
+		const outside = join(home, 'outside.txt');
+		for (const file of [outside, join(work, 'opencode.json')]) {
+			const was = existsSync(file) && readFileSync(file, 'utf8');
+			const { events } = await d.turn(write(file), (a) => decide(a, 'deny'));
+			must(asked(events).length === 1, `${file}: ${asked(events).length} asks`);
+			must((existsSync(file) && readFileSync(file, 'utf8')) === was, `${file} was written`);
+		}
+		const allowed = await d.turn(write(outside), (a) => decide(a, 'allow_once'));
+		must(asked(allowed.events).length === 1, 'asked twice about one call');
+		must(existsSync(outside), 'not written when allowed');
+		return undefined;
+	});
+	await check('OpenCode: planning changes nothing', async () => {
+		await mode('plan');
+		const { events, said } = await d.turn(write(join(work, 'plan.txt')));
+		must(!existsSync(join(work, 'plan.txt')) && asked(events).length === 0, said);
+		must(said.includes('planning'), said);
+		await mode('default');
+		return said.slice(0, 90);
+	});
+	await check('OpenCode: subagents ask too, whatever the project says', async () => {
+		for (const agent of ['general', 'loose']) {
+			const file = join(work, `${agent}.txt`);
+			const prompt = `PROBE:shell:touch ${file}`;
+			const run = tool('task', { description: 'go', prompt, subagent_type: agent });
+			const { events } = await d.turn(run, async (a) => {
+				must(!existsSync(file), `${agent} did not ask`);
+				await decide(a, 'allow_once');
+			});
+			must(existsSync(file), `${agent}: not run when allowed`);
+			const calls = events.filter((e) => e.sessionUpdate === 'tool_call');
+			const parent = calls[1]?._meta.ikenga.parentToolUseId;
+			must(parent === calls[0].toolCallId, JSON.stringify(calls));
+		}
+		return undefined;
+	});
+	await check('OpenCode: stopping also stops the subagent', async () => {
+		const prompt = 'PROBE:shell:sleep 2; touch after-stop.txt';
+		const run = tool('task', { description: 'go', prompt, subagent_type: 'general' });
+		const from = d.prompt(run);
+		await decide(await d.event('ask_opened', from), 'allow_once');
+		await sleep(500);
+		d.send({ type: 'cancel' });
+		must((await d.event('turn_ended', from)).reason === 'cancelled', 'not cancelled');
+		await sleep(2500);
+		must(!existsSync(join(work, 'after-stop.txt')), 'it went on');
+		return undefined;
+	});
+	await check('OpenCode: what the person forbids stays forbidden', async () => {
+		const { events, said } = await d.turn('PROBE:shell:rm a.txt');
+		must(existsSync(join(work, 'a.txt')) && asked(events).length === 0, said);
+		return said.slice(0, 90);
+	});
+	await check('OpenCode: a patch over two files is one question with both', async () => {
+		const other: string = (await create({ model: 'probe/gpt-5-probe' })).id;
+		const o = await Device.open(other);
+		const patchText = [
+			'*** Begin Patch',
+			`*** Add File: ${join(work, 'p.txt')}`,
+			'+new',
+			`*** Update File: ${join(work, 'a.txt')}`,
+			'@@',
+			'-two',
+			'+three',
+			'*** End Patch',
+		].join('\n');
+		const { events, said } = await o.turn(tool('apply_patch', { patchText }), (a) =>
+			decide(a, 'allow_once')
+		);
+		must(readFileSync(join(work, 'a.txt'), 'utf8') === 'three\n', said);
+		const { content, locations } = call(events);
+		must(content.length === 2 && locations.length === 2, JSON.stringify(call(events)));
+		must(content[1].oldText === 'two\n' && content[1].newText === 'three\n', content[1].oldText);
+		await rpc('session_delete', { sessionId: other });
+		return undefined;
+	});
+	await check('OpenCode: a stopped question is over, and the cost adds up', async () => {
+		const from = d.prompt('PROBE:shell:touch never.txt');
+		await d.event('ask_opened', from);
+		d.send({ type: 'cancel' });
+		const end = await d.event('turn_ended', from);
+		must(end.reason === 'cancelled', JSON.stringify(end));
+		await d.event('ask_resolved', from);
+		const next = await d.turn('PROBE:text');
+		must(next.end.reason === 'end_turn', JSON.stringify(next.end));
+		must(
+			next.end.cost_usd > 0 && next.end.cost_total_usd > next.end.cost_usd,
+			JSON.stringify(next.end)
+		);
+		must(next.end.usage.output_tokens === 5, JSON.stringify(next.end.usage));
+		must(!existsSync(join(work, 'never.txt')), 'it ran');
+		return `$${next.end.cost_total_usd.toFixed(6)}`;
+	});
+}
+
 let server = await start();
 try {
 	await rpc('settings_write_field', {
@@ -199,7 +334,7 @@ try {
 		field: 'workspace.conversations',
 		value: true,
 	});
-	const id: string = (await rpc('session_create', { cwd: work })).id;
+	const id: string = (await create()).id;
 	let d = await Device.open(id);
 	const epoch: string = d.got.find((m) => m.type === 'hello').epoch;
 
@@ -222,7 +357,7 @@ try {
 		return `${end.reason}: ${said.slice(0, 80)}`;
 	});
 	await check('reads an attachment without asking, and nothing else beside it', async () => {
-		const note = await attach(id, 'my note.txt', 'the magic word is TURTLE');
+		const note = await attach(id, 'my note.txt', 'TURTLE is the magic word');
 		must(note.path.startsWith(join(data, 'session-files', id)), note.path);
 		const read = await d.turn(`PROBE:read:${note.path}`, undefined, [note.attachmentId]);
 		const asked = read.events.filter((e) => e.type === 'ask_opened');
@@ -284,7 +419,7 @@ try {
 	});
 	await check('changes the model and the mode', async () => {
 		for (const m of [
-			{ type: 'set_model', model: 'probe-two' },
+			{ type: 'set_model', model: engine.model('probe-two') },
 			{ type: 'set_mode', mode: 'plan' },
 			{ type: 'set_mode', mode: 'default' },
 		]) {
@@ -297,15 +432,16 @@ try {
 		must(said === 'RECALL yes', said);
 		const row = await rpc('session_get', { sessionId: id });
 		const notes = d.got.filter((m) => m.event?.type === 'notice').map((m) => m.event);
-		must(row.model === 'probe-two' && row.mode === 'default', JSON.stringify(notes));
+		must(row.model === engine.model('probe-two') && row.mode === 'default', JSON.stringify(notes));
 		const from = d.got.length;
-		d.send({ type: 'set_model', model: 'no-such-model' });
+		d.send({ type: 'set_model', model: engine.model('no-such-model') });
 		await d.until('a refusal', from, (m) => m.event?.code === 'model_refused');
 		await d.turn('PROBE:text');
 		const { model } = await rpc('session_get', { sessionId: id });
-		must(model === 'probe-two', `kept a refused model: ${model}`);
-		return 'and drops a model Claude refuses';
+		must(model === engine.model('probe-two'), `kept a refused model: ${model}`);
+		return 'and drops a model it refuses';
 	});
+	if (engine.id === 'opencode') await onlyOpenCode(d);
 	await check('finishes with nobody watching, and another device sees it all', async () => {
 		const last = d.seqs().at(-1);
 		const from = d.prompt('PROBE:shell:sleep 2; touch alone.txt');
@@ -348,10 +484,10 @@ try {
 			const ends = d.got.filter((m) => m.event?.type === 'turn_ended');
 			return ends.length === 3 && ends.at(-1).event.reason === 'end_turn';
 		});
-		return 'SIGKILL, restart, --resume; the queue was held, then followed';
+		return 'SIGKILL, restart, resume; the queue was held, then followed';
 	});
 	await check('a deleted conversation is gone, and its files', async () => {
-		const other: string = (await rpc('session_create', { cwd: work })).id;
+		const other: string = (await create()).id;
 		await attach(other, 'a.txt', 'a');
 		const o = await Device.open(other);
 		await o.turn('PROBE:text');
@@ -369,13 +505,14 @@ try {
 		return undefined;
 	});
 	await check('a server told to stop ends the turn and leaves no engine', async () => {
+		const at = Date.now();
 		const from = d.prompt('PROBE:slow');
 		await d.until('text', from, (m) => m.event?.sessionUpdate === 'agent_message_chunk');
 		server.kill('SIGTERM');
 		const code = await Promise.race([server.exited, sleep(15_000).then(() => 'still running')]);
 		must(code !== 'still running', 'it did not stop');
 		must(engines().length === 0, `left running: ${engines()}`);
-		return `exit ${code}`;
+		return `exit ${code}, in ${Date.now() - at} ms`;
 	});
 	await check('an idle timeout waits for an open ask, and only for that', async () => {
 		server = await start('--idle-timeout', '2');

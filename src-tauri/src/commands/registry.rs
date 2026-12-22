@@ -58,6 +58,7 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         chi::chi_cancel,
         // conversations the session host owns (docs/chat/spec.md §6)
         sessions::session_create,
+        sessions::session_models,
         sessions::session_get,
         sessions::session_list,
         sessions::session_rename,

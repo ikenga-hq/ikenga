@@ -134,6 +134,21 @@ async fn create(
     Ok(row)
 }
 
+/// The models an engine offers in `cwd`; empty when it can't say.
+#[tauri::command]
+pub async fn session_models(
+    host: Host<'_>,
+    settings: State<'_, Arc<SettingsManager>>,
+    engine_id: String,
+    cwd: Option<String>,
+) -> Result<Vec<String>, String> {
+    let r = match session_host::require_enabled(&settings) {
+        Ok(()) => host.models(&engine_id, cwd.as_deref()).await,
+        Err(e) => Err(e),
+    };
+    said("session_models", r)
+}
+
 #[tauri::command]
 pub async fn session_get(host: Host<'_>, session_id: String) -> Result<Value, String> {
     said(

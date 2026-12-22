@@ -13,6 +13,12 @@ import { useTerminalStore } from '@/terminal/session-store';
 
 export type AskerOf = (row: NotificationRow) => string;
 
+/** A conversation says which engine asks; everything else that does is Claude. */
+export function engineOf(row: NotificationRow): string {
+	const asker = (row.action as { asker?: unknown } | null)?.asker;
+	return typeof asker === 'string' && asker ? asker : 'Claude';
+}
+
 export function useAskerNames(rows: readonly NotificationRow[]): AskerOf {
 	const activeProjectId = useShellStore((s) => s.activeProjectId);
 	const tabs = useTerminalStore((s) => s.tabs);
@@ -36,9 +42,9 @@ export function useAskerNames(rows: readonly NotificationRow[]): AskerOf {
 	}
 	return (row) => {
 		const session = sessionOf(row);
-		if (!session) return 'Claude';
+		if (!session) return engineOf(row);
 		const seat = seatBySession.get(session);
 		if (seat) return seat;
-		return tabs.some((t) => t.id === session) ? sessionName(session) : 'Claude';
+		return tabs.some((t) => t.id === session) ? sessionName(session) : engineOf(row);
 	};
 }
