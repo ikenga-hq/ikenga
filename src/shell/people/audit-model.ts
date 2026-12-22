@@ -96,6 +96,10 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
 	'secrets.kek_rotated': 'Rotated the secrets key',
 	'server.update_requested': 'Requested a server update',
 	'sender.vault_changed': 'Changed a sender credential',
+	'changes.staged': 'Ticked changes',
+	'changes.unstaged': 'Unticked changes',
+	'changes.reverted': 'Reverted changes',
+	'changes.put_back': 'Put changes back',
 };
 
 /** The Action column for one row. */

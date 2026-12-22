@@ -157,6 +157,15 @@
       ]
     },
     {
+      "group": "changes",
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/iyke/changes"
+        }
+      ]
+    },
+    {
       "group": "chi",
       "routes": [
         {

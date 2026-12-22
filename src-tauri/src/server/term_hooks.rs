@@ -751,6 +751,17 @@ async fn hook_event(
     // Whatever this event is, it may show that a held ask is over.
     hooks.release_answered(&terminal, &h);
 
+    // Who changed which lines (Changes tab), before the answer goes out: the
+    // edit must not start until the file was seen as it stood.
+    if let (Some(tool), Some(input), Some(db)) = (
+        h.tool_name.as_deref(),
+        h.tool_input.as_ref(),
+        state.pa_db.as_deref(),
+    ) {
+        let cwd = h.cwd.as_deref();
+        super::shared::changes::authors::hear(db, &terminal, event, tool, input, cwd).await;
+    }
+
     if event == "PermissionRequest"
         && settings_doc::can_answer(h.tool_name.as_deref())
         && gate_enabled(&state).await
