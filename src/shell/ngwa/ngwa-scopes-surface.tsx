@@ -1,21 +1,19 @@
-// Ngwa Scopes Matrix Surface (WP-16 / WP-16a / locked D-02 frame-workbench-v4.html).
+// Compare: every thing against every place, or against every engine.
 //
-// Rows are equipment keyed by (kind, name). Columns are Personal, then one
-// column per registered project scope (active project first), then one column
-// per *installed* engine. Every cell value is read from the snapshot; every
-// control either calls a real command through the route's `actions` or is
-// disabled with a stated reason (interaction spec §1.2). Destructive actions
-// sit behind a confirm that names the exact path (DEC-30); a precedence
-// conflict is read from `placements[].overridden_by` (DEC-31).
+// A cell says in words what a session there gets. Choosing one opens what can
+// be done about it; every action checks the exact path it would touch, and
+// one that can't run says why. What deletes or overwrites asks first.
 
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowRight, Bot, Circle, CircleDot, HelpCircle, Minus } from 'lucide-react';
 import type { NgwaItem } from '@ikenga/contract';
+import { cn } from '@/components/ui/utils';
+import { groupOf, GROUPS, type GroupId, kindWord } from '@/lib/ngwa/location';
 import type { EngineId } from '@/lib/tauri-cmd';
+import { PanelButton } from '@/shell/notifications/needs-you-row';
 import { serverLimits } from '@/lib/ngwa/server-limits';
 import { NgwaServerLimits } from './ngwa-server-limits';
-import { fullyDown } from '@/lib/ngwa/scan-coverage';
-import { kindIcon } from './ngwa-list';
+import { kindIcon } from '@/lib/ngwa/kind-icon';
+import { NgwaPage, Note, Segmented, Waiting } from './ngwa-page';
 import {
 	ENGINE_IDS,
 	NgwaConfirmDialog,
@@ -36,7 +34,8 @@ import {
 	BUILTIN_REMOVE_REASON,
 	BUSY_REASON,
 	PKG_ONE_SCOPE,
-	PRIMITIVE_SOURCES,
+	engineName,
+	sourceWord,
 	NgwaPopMenu,
 	useScopeOps,
 	type OpenPop,
@@ -59,35 +58,24 @@ export interface NgwaScopesSurfaceProps {
 	 *  unresolved; every path-checked action is then disabled with a reason. */
 	homeDir?: string | null;
 	actions: NgwaScopeActions;
-	kind?: string;
-	onKindChange?: (kind: string) => void;
+	/** Against projects, or against engines. */
+	by?: 'projects' | 'engines';
+	onBy?: (by: 'projects' | 'engines') => void;
+	/** Only rows that aren't the same everywhere. */
+	onlyDifferent?: boolean;
+	onOnlyDifferent?: (only: boolean) => void;
+	/** One kind only, from a link that names it. */
+	group?: GroupId | null;
+	/** Drop `group` and `search`. */
+	onShowAll?: () => void;
+	onRetry?: () => void;
+	/** Open a thing's own page. */
+	onOpenItem?: (item: NgwaItem) => void;
 	search?: string;
 	focusScope?: string;
 	/** The snapshot is refetching: open menus would act on stale rows. */
 	refreshing?: boolean;
 }
-
-const SCOPE_KINDS: readonly { id: string; label: string }[] = [
-	{ id: '*', label: 'all' },
-	{ id: 'app', label: 'app' },
-	{ id: 'engine', label: 'engine' },
-	{ id: 'tool', label: 'tool' },
-	{ id: 'skill', label: 'skill' },
-	{ id: 'agent', label: 'agent' },
-	{ id: 'command', label: 'command' },
-	{ id: 'hook', label: 'hook' },
-	{ id: 'workflow', label: 'workflow' },
-	{ id: 'schedule', label: 'schedule' },
-];
-
-const MARK_TITLE: Record<CellMark, string> = {
-	on: 'enabled here',
-	off: 'installed but disabled here',
-	link: 'symlinked from the store',
-	none: 'not present',
-	conflict: 'shadowed by a nearer copy',
-	unknown: 'unknown — a source is unreadable',
-};
 
 /** What is open. Items are rebuilt from the current rows on every render, so a
  *  refetch or a finished mutation can never leave a stale action clickable. */
@@ -111,8 +99,14 @@ export function NgwaScopesSurface({
 	scopes,
 	homeDir = null,
 	actions,
-	kind = '*',
-	onKindChange,
+	by = 'projects',
+	onBy,
+	onlyDifferent = false,
+	onOnlyDifferent,
+	group = null,
+	onShowAll,
+	onRetry,
+	onOpenItem,
 	search,
 	focusScope,
 	refreshing = false,
@@ -154,9 +148,6 @@ export function NgwaScopesSurface({
 		updatePersonalRequest,
 		pkgUninstallRequest,
 	} = ops;
-	const primitivesDown = fullyDown(
-		unreadableSources.filter((s) => PRIMITIVE_SOURCES.includes(s.source))
-	);
 	const unknown = unknownReason !== undefined;
 	// A source the server does not run (the headless daemon: trust, usage, pkg
 	// runtime, engine-asset placements) is named apart from one that failed.
@@ -170,10 +161,34 @@ export function NgwaScopesSurface({
 			(r) => r.name.toLowerCase().includes(q) || r.label.toLowerCase().includes(q)
 		);
 	}, [allRows, search]);
-	const rows = useMemo(
-		() => searchedRows.filter((r) => kind === '*' || r.kind === kind),
-		[searchedRows, kind]
+	/** Everything this comparison can say something about. */
+	const comparable = useMemo(
+		() =>
+			searchedRows.filter((r) => {
+				if (group && groupOf(r.kind) !== group) return false;
+				// Engines and services work everywhere; a package sets itself up
+				// for your engines.
+				if (by === 'projects') return groupOf(r.kind) !== 'engines';
+				return !r.pkg && r.storeKind !== null;
+			}),
+		[searchedRows, group, by]
 	);
+	const cellsOf = (row: MatrixRow): CellWords[] =>
+		by === 'projects'
+			? orderedScopes
+					.filter((c) => c.key !== 'personal')
+					.map((c) => scopeWords(row, c, conflicts.get(row.key) ?? null, cellUnknown(c)))
+			: engineCols.map((e) => engineWords(row, e, unknown));
+	function cellUnknown(col: ScopeColumn): boolean {
+		return unknown || notScanned(col.key) !== undefined;
+	}
+	const isDifferent = (row: MatrixRow) => {
+		const known = cellsOf(row).filter((c) => c.text !== UNKNOWN);
+		const own = known.filter((c) => c.own);
+		return by === 'projects' ? own.length > 0 : new Set(known.map((c) => c.text)).size > 1;
+	};
+	const different = comparable.filter(isDifferent);
+	const rows = onlyDifferent ? different : comparable;
 
 	const unregistered = useMemo(() => {
 		const visible = new Set(orderedScopes.map((s) => s.key));
@@ -192,7 +207,7 @@ export function NgwaScopesSurface({
 			await fn();
 			setStatus({ tone: 'ok', text: label });
 		} catch (e) {
-			setStatus({ tone: 'err', text: `${label} failed: ${errText(e)}` });
+			setStatus({ tone: 'err', text: `Not done: ${label}. ${errText(e)}` });
 		} finally {
 			setPending(false);
 		}
@@ -206,18 +221,22 @@ export function NgwaScopesSurface({
 		const here = row.byScope.get(col.key);
 		const scope = wireOf(col.key);
 		const where = col.label;
+		const on_ = `Turn on in ${where}`;
+		const off_ = `Turn off in ${where}`;
+		const move_ = `Move it to ${where}…`;
+		const copy_ = col.key === 'personal' ? 'Copy it here…' : `Give ${where} its own copy…`;
 
 		if (row.kind === 'schedule' || row.kind === 'workflow') {
 			const why =
 				row.kind === 'schedule'
-					? `Schedules follow their pkg${row.items[0]?.owner_pkg_id ? ` ${row.items[0].owner_pkg_id}` : ''}; enable or disable the pkg instead`
-					: 'Workflows have no producer yet (Phase 4)';
+					? `It comes with ${row.items[0]?.owner_pkg_id ?? 'a package'}. Turn that on or off instead`
+					: 'A workflow is part of what it came with';
 			return [
-				{ label: 'Enable here', disabledReason: why },
-				{ label: 'Move here', disabledReason: why },
-				{ label: 'Copy here', disabledReason: why },
+				{ label: on_, disabledReason: why },
+				{ label: move_, disabledReason: why },
+				{ label: copy_, disabledReason: why },
 				{ sep: true, label: '' },
-				{ label: 'Disable', disabledReason: why },
+				{ label: off_, disabledReason: why },
 			];
 		}
 
@@ -226,33 +245,33 @@ export function NgwaScopesSurface({
 			if (!here) {
 				const elsewhere = [...row.byScope.keys()].map(scopeLabel).join(', ');
 				return [
-					{ label: 'Enable here', disabledReason: `${one}; it is installed in ${elsewhere}` },
-					{ label: 'Move here', disabledReason: one },
-					{ label: 'Copy here', disabledReason: one },
+					{ label: on_, disabledReason: `${one}. It is installed in ${elsewhere}` },
+					{ label: move_, disabledReason: one },
+					{ label: copy_, disabledReason: one },
 					{ sep: true, label: '' },
-					{ label: 'Disable', disabledReason: 'Not present here' },
-					{ label: `Remove from ${where}`, danger: true, disabledReason: 'Not present here' },
+					{ label: off_, disabledReason: 'It isn’t here' },
+					{ label: `Remove from ${where}…`, danger: true, disabledReason: 'It isn’t here' },
 				];
 			}
 			const builtin = here.origin.source === 'builtin';
 			return [
 				{
-					label: 'Enable here',
-					disabledReason: here.state === 'enabled' ? 'Already enabled here' : undefined,
+					label: on_,
+					disabledReason: here.state === 'disabled' ? undefined : 'Already on here',
 					onSelect: () =>
-						void run(`Enabled ${row.label}`, () => actions.pkgSetEnabled(here.id, true)),
+						void run(`Turned on ${row.label}`, () => actions.pkgSetEnabled(here.id, true)),
 				},
-				{ label: 'Move here', disabledReason: `${one}; it is already here` },
-				{ label: 'Copy here', disabledReason: `${one}; it is already here` },
+				{ label: move_, disabledReason: 'Already here' },
+				{ label: copy_, disabledReason: 'Already here' },
 				{ sep: true, label: '' },
 				{
-					label: 'Disable',
-					disabledReason: here.state === 'enabled' ? undefined : 'Already disabled here',
+					label: off_,
+					disabledReason: here.state === 'disabled' ? 'Already off here' : undefined,
 					onSelect: () =>
-						void run(`Disabled ${row.label}`, () => actions.pkgSetEnabled(here.id, false)),
+						void run(`Turned off ${row.label}`, () => actions.pkgSetEnabled(here.id, false)),
 				},
 				{
-					label: `Remove from ${where}`,
+					label: `Remove from ${where}…`,
 					danger: true,
 					disabledReason: builtin ? BUILTIN_REMOVE_REASON : undefined,
 					onSelect: () => setConfirm(pkgUninstallRequest(row.label, here, where)),
@@ -261,15 +280,15 @@ export function NgwaScopesSurface({
 		}
 
 		const sk = row.storeKind;
-		if (!sk) return [{ label: 'Enable here', disabledReason: 'This kind has no scope writer' }];
+		if (!sk) return [{ label: on_, disabledReason: 'This kind can’t be turned on or off by project' }];
 		if (unknownReason) {
 			return [
-				{ label: 'Enable here', disabledReason: unknownReason },
-				{ label: 'Move here', disabledReason: unknownReason },
-				{ label: 'Copy here', disabledReason: unknownReason },
+				{ label: on_, disabledReason: unknownReason },
+				{ label: move_, disabledReason: unknownReason },
+				{ label: copy_, disabledReason: unknownReason },
 				{ sep: true, label: '' },
-				{ label: 'Disable', disabledReason: unknownReason },
-				{ label: `Remove from ${where}`, danger: true, disabledReason: unknownReason },
+				{ label: off_, disabledReason: unknownReason },
+				{ label: `Remove from ${where}…`, danger: true, disabledReason: unknownReason },
 			];
 		}
 		const conflict = conflicts.get(row.key) ?? null;
@@ -281,32 +300,32 @@ export function NgwaScopesSurface({
 		const disableReason = disableBlock(row, col.key);
 		return [
 			{
-				label: 'Enable here',
+				label: on_,
 				disabledReason: enableBlock(row, col.key),
 				onSelect: () =>
-					void run(`Enabled ${row.label} in ${where}`, () => actions.enable(sk, row.name, scope)),
+					void run(`Turned on ${row.label} in ${where}`, () => actions.enable(sk, row.name, scope)),
 			},
 			{
-				label: 'Move here',
+				label: move_,
 				sub: typeof src === 'string' ? undefined : `from ${scopeLabel(src.key)}`,
 				disabledReason: mcBlock,
 				onSelect: () => typeof src !== 'string' && setConfirm(moveRequest(row, sk, src, col.key)),
 			},
 			{
-				label: 'Copy here',
+				label: copy_,
 				sub: typeof src === 'string' ? undefined : `from ${scopeLabel(src.key)}`,
 				disabledReason: mcBlock,
 				onSelect: () => typeof src !== 'string' && setConfirm(copyRequest(row, sk, src, col.key)),
 			},
 			{ sep: true, label: '' },
 			{
-				label: 'Disable',
+				label: off_,
 				disabledReason: disableReason,
 				onSelect: () =>
-					void run(`Disabled ${row.label} in ${where}`, () => actions.disable(sk, row.name, scope)),
+					void run(`Turned off ${row.label} in ${where}`, () => actions.disable(sk, row.name, scope)),
 			},
 			{
-				label: `Remove from ${where}`,
+				label: `Remove from ${where}…`,
 				danger: true,
 				disabledReason: typeof target === 'string' ? target : undefined,
 				onSelect: () =>
@@ -321,18 +340,18 @@ export function NgwaScopesSurface({
 		const target = claudeTarget(c.row, 'personal');
 		return [
 			{
-				label: 'Update personal',
+				label: 'Replace my personal copy…',
 				disabledReason: upd
 					? undefined
 					: !c.project
-						? `The shadowing copy (${c.shadowPath}) is not in a registered project`
+						? `The other copy (${c.shadowPath}) isn’t in a project Ikenga knows`
 						: typeof target === 'string'
 							? target
 							: rootWhy(scopeKeyOf(c.project.scope)),
 				onSelect: () => upd && setConfirm(upd),
 			},
 			{
-				label: 'Remove from Personal',
+				label: 'Remove my personal copy…',
 				danger: true,
 				disabledReason: typeof target === 'string' ? target : undefined,
 				onSelect: () =>
@@ -344,43 +363,38 @@ export function NgwaScopesSurface({
 	}
 
 	function enginePopItems(row: MatrixRow, engine: EngineId): PopItem[] {
+		const on_ = `Turn on for ${engineName(engine)}`;
+		const off_ = `Turn off for ${engineName(engine)}`;
 		const sk = row.storeKind;
 		if (row.pkg || !sk) {
 			const why = row.pkg
-				? 'A pkg is not placed per engine'
+				? 'A package sets itself up for your engines'
 				: row.kind === 'schedule'
-					? 'Schedules are not placed per engine'
-					: 'This kind has no engine writer';
+					? 'A scheduled job belongs to its package'
+					: 'This kind can’t be turned on by engine';
 			return [
-				{ label: 'Enable here', disabledReason: why },
-				{ label: 'Move here', disabledReason: why },
-				{ label: 'Copy here', disabledReason: why },
-				{ sep: true, label: '' },
-				{ label: 'Disable', disabledReason: why },
+				{ label: on_, disabledReason: why },
+				{ label: off_, disabledReason: why },
 			];
 		}
-		const cross = unknownReason ?? 'Cross-engine move and copy are not wired on this screen';
 		const dis = engineDisableTarget(row, engine);
 		return [
 			{
-				label: 'Enable here',
-				sub: 'in Personal',
+				label: on_,
+				sub: 'in every project',
 				disabledReason: engineEnableBlock(row, engine),
 				onSelect: () =>
-					void run(`Enabled ${row.label} for ${engine}`, () =>
+					void run(`Turned on ${row.label} for ${engineName(engine)}`, () =>
 						actions.enableFor(engine, sk, row.name, 'workspace')
 					),
 			},
-			{ label: 'Move here', disabledReason: cross },
-			{ label: 'Copy here', disabledReason: cross },
-			{ sep: true, label: '' },
 			{
-				label: 'Disable',
+				label: off_,
 				sub: typeof dis === 'string' ? undefined : `in ${scopeLabel(dis.key)}`,
 				disabledReason: typeof dis === 'string' ? dis : undefined,
 				onSelect: () =>
 					typeof dis !== 'string' &&
-					void run(`Disabled ${row.label} for ${engine}`, () =>
+					void run(`Turned off ${row.label} for ${engineName(engine)}`, () =>
 						actions.disableFor(engine, sk, row.name, wireOf(dis.key))
 					),
 			},
@@ -402,7 +416,7 @@ export function NgwaScopesSurface({
 		for (const row of rows) {
 			const here = row.byScope.get(col.key);
 			if (row.pkg) {
-				if (here && here.state !== 'enabled') {
+				if (here?.state === 'disabled') {
 					targets.push({ label: row.label, go: () => actions.pkgSetEnabled(here.id, true) });
 				}
 			} else if (row.storeKind && enableBlock(row, col.key) === undefined) {
@@ -432,7 +446,7 @@ export function NgwaScopesSurface({
 		if (unknownReason) return unknownReason;
 		const unscanned = scopeKey ? notScanned(scopeKey) : undefined;
 		if (unscanned) return unscanned;
-		if (targets.length === 0) return `Every eligible row is already enabled in ${where}`;
+		if (targets.length === 0) return `Everything that can be on in ${where} already is`;
 		return undefined;
 	}
 	// The latest target builders, so a confirmed Enable all re-checks the
@@ -442,22 +456,19 @@ export function NgwaScopesSurface({
 
 	function askEnableAll(where: string, targets: EnableTarget[], recompute: () => EnableTarget[]) {
 		setConfirm({
-			title: `Enable all in ${where}`,
-			confirmLabel: `Enable ${targets.length}`,
+			title: `Turn on ${targets.length} ${targets.length === 1 ? 'thing' : 'things'} in ${where}?`,
+			confirmLabel: 'Turn them on',
 			body: (
 				<>
-					<p>
-						This enables <b>{targets.length}</b> item{targets.length === 1 ? '' : 's'} in <b>{where}</b>.
-						Items already enabled there, and anything already on disk at a target path, are untouched.
-					</p>
 					<p>{targets.map((t) => t.label).join(', ')}</p>
+					<p>What is already on stays as it is, and nothing on disk is overwritten.</p>
 				</>
 			),
 			run: async () => {
 				const now = recompute();
 				const was = targets.map((t) => t.label).join('\n');
 				if (now.map((t) => t.label).join('\n') !== was) {
-					throw new Error('The matrix changed since this was opened; nothing was enabled. Review it again');
+					throw new Error('Something changed since this was opened, so nothing was turned on. Look at the list again');
 				}
 				const failed: string[] = [];
 				for (const t of now) {
@@ -469,7 +480,7 @@ export function NgwaScopesSurface({
 				}
 				if (failed.length) {
 					throw new Error(
-						`${targets.length - failed.length} of ${targets.length} enabled; failed — ${failed.join('; ')}`
+						`${targets.length - failed.length} of ${targets.length} are on. Not done: ${failed.join('; ')}`
 					);
 				}
 			},
@@ -477,376 +488,441 @@ export function NgwaScopesSurface({
 	}
 
 	// ── Render ──
-	if (isLoading) {
-		return (
-			<div className="view-ngwa flex-1 min-h-0 flex items-center justify-center">
-				<span className="text-sm text-muted-foreground" data-snapshot-loading>
-					Reading the snapshot… the first rescan can take 1–2 minutes.
-				</span>
-			</div>
-		);
-	}
+	const columns: Column[] =
+		by === 'projects'
+			? orderedScopes.map((col) => ({
+					key: col.key,
+					label: col.label,
+					note: notScanned(col.key),
+					loud: col.active || col.key === focusScope,
+					targets: enableAllScope(col),
+					again: () => latest.current.scope(col),
+					cell: (row) =>
+						scopeWords(row, col, conflicts.get(row.key) ?? null, cellUnknown(col)),
+					menu: (row) => scopePopItems(row, col),
+				}))
+			: engineCols.map((e) => ({
+					key: e,
+					label: engineName(e),
+					loud: false,
+					targets: enableAllEngine(e),
+					again: () => latest.current.engine(e),
+					cell: (row) => engineWords(row, e, unknown),
+					menu: (row) => enginePopItems(row, e),
+				}));
+	const missed = by === 'projects' ? orderedScopes.filter((c) => notScanned(c.key)) : [];
+	const narrowed = group !== null || Boolean(search?.trim());
 
-	if (error) {
-		return (
-			<div className="view-ngwa flex-1 min-h-0 p-4">
-				<div className="source-banner" role="alert">
-					<AlertTriangle className="h-4 w-4" />
-					<span>Failed to load scopes: {error.message}</span>
-				</div>
-			</div>
-		);
-	}
-
-	const conflictList = [...conflicts.values()];
-	const kindCounts = new Map<string, number>();
-	for (const r of searchedRows) kindCounts.set(r.kind, (kindCounts.get(r.kind) ?? 0) + 1);
+	const menuFor = (row: MatrixRow, col: Column): OpenPop => {
+		const list = popFor(`${row.label}, ${col.label}`, col.menu(row));
+		const item = row.items[0];
+		return onOpenItem && item
+			? {
+					...list,
+					items: [
+						...list.items,
+						{ sep: true, label: '' },
+						{ label: `Open ${row.label}`, onSelect: () => onOpenItem(item) },
+					],
+				}
+			: list;
+	};
 
 	return (
-		<div className="view-ngwa flex-1 min-h-0 flex flex-col">
-			{unreadable.length > 0 && (
-				<div className="source-banner" role="alert" data-unreadable>
-					<AlertTriangle className="h-4 w-4" />
-					<span>
-						Unreadable:{' '}
-						{unreadable.map((s) => `${s.source}${s.error ? ` (${s.error})` : ''}`).join('; ')}.
-						Rows from those sources are missing, not absent
-						{unknown ? ', and actions that place or delete files are disabled' : ''}.
-					</span>
+		<>
+			<NgwaPage
+				testId="ngwa-compare"
+				title={by === 'projects' ? 'Compare across projects' : 'Compare across engines'}
+				subtitle={
+					by === 'projects'
+						? 'Where each thing is, and which copy a session uses. Choose a cell to change it.'
+						: 'What each engine can use, and how to fill a gap. Choose a cell to change it.'
+				}
+				actions={
+					<>
+						<Segmented
+							label="Compare"
+							value={by}
+							options={[
+								{ id: 'projects', label: 'Projects' },
+								{ id: 'engines', label: 'Engines' },
+							]}
+							onChange={(b) => onBy?.(b)}
+						/>
+						<Segmented
+							label="Show"
+							value={onlyDifferent ? 'different' : 'all'}
+							options={[
+								{ id: 'all', label: isLoading ? 'All' : `All ${comparable.length}` },
+								{
+									id: 'different',
+									label: isLoading ? 'Only differences' : `Only differences, ${different.length}`,
+								},
+							]}
+							onChange={(v) => onOnlyDifferent?.(v === 'different')}
+						/>
+					</>
+				}
+			>
+				<div className="flex flex-col gap-3 px-6 pb-4 empty:hidden">
+					<NgwaServerLimits limits={limits} />
+					{unreadable.map((s) => (
+						<Note
+							key={s.source}
+							tone="danger"
+							data-unreadable={s.source}
+							title={`Couldn’t read all of ${sourceWord(s.source)}`}
+							actions={
+								onRetry && (
+									<PanelButton kind="outline" onClick={onRetry}>
+										Try again
+									</PanelButton>
+								)
+							}
+						>
+							Things from there are missing from this list, not absent
+							{unknown ? ', and nothing that adds or deletes files can be done until it is read' : ''}.{' '}
+							{s.error}
+						</Note>
+					))}
+					{missed.length > 0 && (
+						<Note
+							data-notscanned-note=""
+							title={`${missed.map((c) => c.label).join(', ')} ${missed.length === 1 ? 'wasn’t' : 'weren’t'} read`}
+						>
+							So we don’t know what is in {missed.length === 1 ? 'it' : 'them'}, and can’t change it from
+							here. {notScanned(missed[0]?.key ?? '')}
+						</Note>
+					)}
+					{narrowed && onShowAll && (
+						<p className="flex flex-wrap items-center gap-2 text-muted-foreground">
+							Showing only {group ? GROUPS.find((g) => g.id === group)?.label.toLowerCase() : 'things'}
+							{search?.trim() ? ` matching “${search.trim()}”` : ''}.
+							<PanelButton kind="outline" onClick={onShowAll}>
+								Show all
+							</PanelButton>
+						</p>
+					)}
 				</div>
-			)}
-			<NgwaServerLimits limits={limits} />
-			{/* ── Facet Bar ── */}
-			<div className="facetbar">
-				<div className="frow2">
-					<span className="flabel">Kind</span>
-					{SCOPE_KINDS.map((k) => {
-						const cnt = k.id === '*' ? searchedRows.length : (kindCounts.get(k.id) ?? 0);
-						const on = kind === k.id;
-						return (
-							<button
-								key={k.id}
-								type="button"
-								data-mk={k.id}
-								className={`chip ${on ? 'on' : ''}`}
-								aria-pressed={on}
-								onClick={() => onKindChange?.(k.id)}
-							>
-								{k.label} <span className="n">{cnt}</span>
-							</button>
-						);
-					})}
-					<span className="meta ml-auto" data-mcount>
-						{rows.length} items × {orderedScopes.length} scopes × {engineCols.length} engines
-					</span>
-				</div>
-			</div>
 
-			<div className="mwrap">
-				<div className="mcol">
-					<div className="mscroll sc">
-						<table className="matrix" aria-label="Scope and Engine Matrix">
+				{isLoading ? (
+					<div data-snapshot-loading>
+						<Waiting>Looking for what is installed. The first time can take 2 minutes.</Waiting>
+					</div>
+				) : error ? (
+					<div className="px-6">
+						<Note
+							tone="danger"
+							title="Couldn’t read what is installed"
+							actions={
+								onRetry && (
+									<PanelButton kind="outline" onClick={onRetry}>
+										Try again
+									</PanelButton>
+								)
+							}
+						>
+							{error.message}
+						</Note>
+					</div>
+				) : columns.length === 0 ? (
+					<p className="px-6 text-muted-foreground">
+						No engine is set up yet. You can get one in the Store.
+					</p>
+				) : rows.length === 0 ? (
+					<p className="px-6 text-muted-foreground" data-mempty>
+						{onlyDifferent
+							? `Everything is the same in every ${by === 'projects' ? 'project' : 'engine'}.`
+							: 'Nothing to compare.'}
+					</p>
+				) : (
+					<div className="overflow-x-auto border-t border-border-soft">
+						<table className="w-full border-collapse text-left" aria-label="Where each thing is">
 							<thead>
-								<tr>
-									<th className="left">Equipment</th>
-									{orderedScopes.map((col) => {
-										const targets = enableAllScope(col);
-										const why = enableAllReason(col.label, targets, col.key);
-										const unscanned = notScanned(col.key);
+								<tr className="border-b border-border-soft align-top text-xs text-muted-foreground">
+									<th scope="col" className="min-w-44 py-2.5 pl-6 pr-3 font-medium">
+										Item
+									</th>
+									{columns.map((col) => {
+										const why = enableAllReason(
+											col.label,
+											col.targets,
+											by === 'projects' ? col.key : undefined
+										);
 										return (
 											<th
 												key={col.key}
-												className={col.active || col.key === focusScope ? 'active' : undefined}
+												scope="col"
 												data-col={col.key}
-												data-notscanned={unscanned ? '' : undefined}
-												title={unscanned}
+												data-notscanned={col.note ? '' : undefined}
+												title={col.note}
+												className="min-w-36 px-3 py-2.5 font-medium"
 											>
-												<span className="colname">{col.label}</span>
-												<span className="colsub">{unscanned ? 'not scanned' : col.sub}</span>
-												<button
-													type="button"
-													className="chip enall"
-													data-enall={col.key}
-													disabled={busy || why !== undefined}
-													title={busy ? BUSY_REASON : why}
-													onClick={() => askEnableAll(col.label, targets, () => latest.current.scope(col))}
-												>
-													Enable all
-												</button>
+												<span className={cn('block', col.loud && 'text-foreground')}>{col.label}</span>
+												{why === undefined && (
+													<button
+														type="button"
+														data-enall={col.key}
+														disabled={busy}
+														title={busy ? BUSY_REASON : undefined}
+														onClick={() => askEnableAll(col.label, col.targets, col.again)}
+														className="mt-0.5 rounded-[var(--radius-xs)] text-xs font-normal underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+													>
+														Turn on all {col.targets.length}
+													</button>
+												)}
 											</th>
 										);
 									})}
-									{engineCols.map((eng) => {
-										const targets = enableAllEngine(eng);
-										const why = enableAllReason(eng, targets);
-										return (
-											<th key={eng} className="eng" data-col={eng}>
-												<span className="colname">{eng}</span>
-												<span className="colsub">{engines.get(eng)?.version ?? '—'}</span>
-												<button
-													type="button"
-													className="chip enall"
-													data-enall={eng}
-													disabled={busy || why !== undefined}
-													title={busy ? BUSY_REASON : why}
-													onClick={() => askEnableAll(eng, targets, () => latest.current.engine(eng))}
-												>
-													Enable all
-												</button>
-											</th>
-										);
-									})}
+									{by === 'engines' && (
+										<th scope="col" className="min-w-64 py-2.5 pl-3 pr-6 font-medium">
+											What you can do
+										</th>
+									)}
 								</tr>
 							</thead>
 							<tbody data-mbody>
-								{rows.map((row) => {
-									const conflict = conflicts.get(row.key) ?? null;
-									return (
-										<tr key={row.key} data-row={row.key}>
-											<td className="item">
-												<div className="in">
+								{rows.map((row) => (
+									<tr key={row.key} data-row={row.key} className="border-b border-border-soft">
+										<th scope="row" className="py-1.5 pl-6 pr-3 font-normal">
+											<span className="flex items-center gap-3">
+												<span aria-hidden className="text-muted-foreground">
 													{kindIcon(row.kind)}
-													<span className="font-medium text-xs">{row.label}</span>
-													<span className={`kind k-${row.kind}`}>{row.kind}</span>
-												</div>
+												</span>
+												<span className="flex min-w-0 flex-col">
+													<span className="text-sm font-medium [overflow-wrap:anywhere]">
+														{row.label}
+													</span>
+													<span className="text-xs text-muted-foreground">{kindWord(row.kind)}</span>
+												</span>
+											</span>
+										</th>
+										{columns.map((col) => {
+											const id = `${row.key}|${col.key}`;
+											const words = col.cell(row);
+											const isOpen = openCell?.id === id;
+											return (
+												<td key={col.key} className="px-1 py-1.5">
+													<Cell
+														id={id}
+														words={words}
+														label={`${row.label} in ${col.label}: ${
+															words.text === UNKNOWN ? 'not known' : words.text
+														}`}
+														open={isOpen}
+														onOpen={() =>
+															setOpenCell(
+																isOpen
+																	? null
+																	: { id, rowKey: row.key, col: col.key, engine: by === 'engines' }
+															)
+														}
+														pop={isOpen ? menuFor(row, col) : null}
+														onClosePop={closePop}
+													/>
+												</td>
+											);
+										})}
+										{by === 'engines' && (
+											<td className="py-1.5 pl-3 pr-6">
+												<Advice
+													row={row}
+													missing={engineCols.filter((e) => engineMark(row, e, unknown) === 'none')}
+													block={engineEnableBlock}
+													busy={busy}
+													unknown={unknown}
+													onTurnOn={(e) => {
+														const sk = row.storeKind;
+														if (!sk) return;
+														void run(`Turned on ${row.label} for ${engineName(e)}`, () =>
+															actions.enableFor(e, sk, row.name, 'workspace')
+														);
+													}}
+												/>
 											</td>
-											{orderedScopes.map((col) => {
-												const id = `${row.key}|${col.key}`;
-												const mark = scopeMark(
-													row,
-													col.key,
-													conflict,
-													unknown || notScanned(col.key) !== undefined
-												);
-												const v = row.byScope.get(col.key)?.version;
-												return (
-													<td key={col.key} className="cell">
-														<MatrixCell
-															id={id}
-															mark={mark}
-															version={mark === 'conflict' ? (v ?? '—') : undefined}
-															label={`${row.label} in ${col.label}: ${MARK_TITLE[mark]}`}
-															open={openCell?.id === id}
-															onOpen={() =>
-																setOpenCell(
-																	openCell?.id === id
-																		? null
-																		: { id, rowKey: row.key, col: col.key, engine: false }
-																)
-															}
-															pop={
-																openCell?.id === id
-																	? popFor(`${col.label} · ${row.label}`, scopePopItems(row, col))
-																	: null
-															}
-															onClosePop={closePop}
-														/>
-													</td>
-												);
-											})}
-											{engineCols.map((eng) => {
-												const id = `${row.key}|${eng}`;
-												const mark = engineMark(row, eng, unknown);
-												return (
-													<td key={eng} className="cell eng">
-														<MatrixCell
-															id={id}
-															mark={mark}
-															label={`${row.label} for ${eng}: ${MARK_TITLE[mark]}`}
-															open={openCell?.id === id}
-															onOpen={() =>
-																setOpenCell(
-																	openCell?.id === id
-																		? null
-																		: { id, rowKey: row.key, col: eng, engine: true }
-																)
-															}
-															pop={
-																openCell?.id === id
-																	? popFor(`${eng} · ${row.label}`, enginePopItems(row, eng))
-																	: null
-															}
-															onClosePop={closePop}
-														/>
-													</td>
-												);
-											})}
-										</tr>
-									);
-								})}
+										)}
+									</tr>
+								))}
 							</tbody>
 						</table>
 					</div>
+				)}
 
-					{status && (
-						<div className={`mstatus ${status.tone}`} role="status" data-mstatus>
-							{status.text}
-						</div>
-					)}
-					{hiddenEngines.map((eng) => (
-						<div className="mfoot" key={eng} data-enginefoot={eng}>
-							<Bot className="h-3.5 w-3.5" />
-							<span>
-								<strong>{eng}</strong> is not installed, so its column is not shown.
-							</span>
-							<button
-								type="button"
-								className="chip ml-auto"
-								data-act="installengine"
-								onClick={actions.openStore}
-								title="Opens the Store; engines are listed there"
-							>
-								Open Store
-							</button>
-						</div>
-					))}
-					{unregistered.length > 0 && (
-						<div className="mfoot" data-unregistered>
-							<AlertTriangle className="h-3.5 w-3.5" />
-							<span>
-								Some items sit in scopes that are not registered projects and have no column:{' '}
-								{unregistered.join(', ')}
-							</span>
-						</div>
-					)}
-				</div>
-
-				{/* ── Sidenote ── */}
-				<aside className="sidenote sc" data-sidenote aria-label="Matrix precedence and legend">
-					<div className="subhead first">Precedence</div>
-					{unknown ? (
-						<div className="snote warn" data-conflicts-unknown>
-							Conflicts unknown: {primitivesDown.map((s) => s.source).join(', ')} unreadable.
-						</div>
-					) : conflictList.length > 0 ? (
-						conflictList.map((c) => {
-							const projKey = c.project ? scopeKeyOf(c.project.scope) : null;
-							const upd = updatePersonalRequest(c);
-							const target = claudeTarget(c.row, 'personal');
-							return (
-								<div key={c.row.key} className="conflictbox" data-conflict={c.row.key}>
-									<AlertTriangle className="h-4 w-4 flex-none" />
-									<div className="txt">
-										<span className="t1">{c.row.label} exists twice</span>
-										<span className="t2">
-											personal <code>{c.personal.version ?? '—'}</code> ·{' '}
-											{projKey ? scopeLabel(projKey) : c.shadowPath}{' '}
-											<code>{c.project?.version ?? '—'}</code>. The nearer scope wins, so inside{' '}
-											{projKey ? scopeLabel(projKey) : 'that project'} every session loads the project
-											copy and the personal copy is shadowed.
-										</span>
-										<div className="acts">
-											<button
-												type="button"
-												className="chip"
-												data-act="update-personal"
-												disabled={!upd}
-												title={
-													upd
-														? undefined
-														: typeof target === 'string'
-															? target
-															: 'The shadowing copy is not in a registered project'
-												}
-												onClick={() => upd && setConfirm(upd)}
-											>
-												Update personal
-											</button>
-											<button
-												type="button"
-												className="chip clear"
-												data-act="remove-personal"
-												disabled={typeof target === 'string' || !c.row.storeKind}
-												title={typeof target === 'string' ? target : undefined}
-												onClick={() =>
-													typeof target !== 'string' &&
-													c.row.storeKind &&
-													setConfirm(removeRequest(c.row, c.row.storeKind, 'personal', target))
-												}
-											>
-												Remove personal
-											</button>
-										</div>
-									</div>
-								</div>
-							);
-						})
-					) : (
-						<div className="snote" data-no-conflicts>
-							No precedence conflicts: no personal item is shadowed by a project copy.
-						</div>
-					)}
-
-					<div className="subhead">Reading a cell</div>
-					<div className="legend">
-						<div>
-							<CircleDot className="h-3.5 w-3.5 mk-on" />
-							<span>enabled in this scope</span>
-						</div>
-						<div>
-							<Circle className="h-3.5 w-3.5" />
-							<span>installed but disabled</span>
-						</div>
-						<div>
-							<ArrowRight className="h-3.5 w-3.5 mk-link" />
-							<span>symlinked from the store, not copied</span>
-						</div>
-						<div>
-							<Minus className="h-3.5 w-3.5" />
-							<span>not present here</span>
-						</div>
-						<div>
-							<AlertTriangle className="h-3.5 w-3.5 mk-conflict" />
-							<span>shadowed by a nearer copy of the same name</span>
-						</div>
-						<div>
-							<HelpCircle className="h-3.5 w-3.5" />
-							<span>unknown: its source is unreadable</span>
-						</div>
+				{!isLoading && !error && (
+					<div className="flex flex-col gap-1.5 px-6 py-5 text-xs text-muted-foreground" data-notes>
+						{by === 'projects' ? (
+							<>
+								<p>
+									<b className="font-medium text-foreground">Personal copy</b> means the project has none
+									of its own, so it uses the one from Every project.
+								</p>
+								<p>
+									<b className="font-medium text-foreground">{UNKNOWN}</b> means we don’t know.
+								</p>
+								<p>Engines and services work everywhere, so they aren’t listed here.</p>
+							</>
+						) : (
+							<>
+								{engineCols.includes('codex') && engineCols.includes('gemini') && (
+									<p>
+										Codex and Gemini read skills from the same folder. Turning a skill on or off for one
+										does the same for the other.
+									</p>
+								)}
+								<p>Packages aren’t listed. Each one sets itself up for your engines.</p>
+								{hiddenEngines.map((e) => (
+									<p key={e} data-enginefoot={e}>
+										{engineName(e)} isn’t set up, so it has no column.{' '}
+										<button
+											type="button"
+											data-act="installengine"
+											onClick={actions.openStore}
+											className="rounded-[var(--radius-xs)] text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+										>
+											Get it in the Store
+										</button>
+									</p>
+								))}
+							</>
+						)}
+						{by === 'projects' && unregistered.length > 0 && (
+							<p data-unregistered>
+								Some things are in projects Ikenga doesn’t list, so they have no column:{' '}
+								{unregistered.map((k) => k.replace(/^project:/, '')).join(', ')}
+							</p>
+						)}
 					</div>
-					<p className="note">
-						Click any cell to enable, move or copy the item into that scope or engine. Column headers
-						act on the whole column.
+				)}
+				{status && (
+					<p
+						role="status"
+						data-mstatus
+						className={cn(
+							'sticky bottom-0 border-t border-border bg-[var(--bg-surface)] px-6 py-2',
+							status.tone === 'err' && 'text-[var(--danger-text)]'
+						)}
+					>
+						{status.text}
 					</p>
-				</aside>
-			</div>
+				)}
+			</NgwaPage>
 
 			<NgwaConfirmDialog
 				request={confirm}
 				onClose={(result) => {
-					const title = confirm?.title ?? '';
+					const title = (confirm?.title ?? '').replace(/\?$/, '');
 					setConfirm(null);
 					setOpenCell(null);
-					if (result?.ok) setStatus({ tone: 'ok', text: `${title}: done` });
+					if (result?.ok) setStatus({ tone: 'ok', text: `Done: ${title}` });
 					else if (result && !result.ok)
-						setStatus({ tone: 'err', text: `${title} failed: ${result.error}` });
+						setStatus({ tone: 'err', text: `Not done: ${title}. ${result.error}` });
 				}}
 			/>
-		</div>
+		</>
 	);
 }
 
-function MarkIcon({ mark }: { mark: CellMark }) {
-	switch (mark) {
-		case 'on':
-			return <CircleDot className="h-3.5 w-3.5" />;
-		case 'off':
-			return <Circle className="h-3.5 w-3.5" />;
-		case 'link':
-			return <ArrowRight className="h-3.5 w-3.5" />;
-		case 'conflict':
-			return <AlertTriangle className="h-3.5 w-3.5" />;
-		case 'unknown':
-			return <HelpCircle className="h-3.5 w-3.5" />;
-		default:
-			return <Minus className="h-3 w-3" />;
-	}
+interface Column {
+	key: string;
+	label: string;
+	/** Why it couldn't be read. */
+	note?: string;
+	loud: boolean;
+	targets: EnableTarget[];
+	again: () => EnableTarget[];
+	cell: (row: MatrixRow) => CellWords;
+	menu: (row: MatrixRow) => PopItem[];
 }
 
-function MatrixCell({
+const UNKNOWN = '—';
+
+interface CellWords {
+	mark: CellMark;
+	text: string;
+	/** A second line: which copy. */
+	sub?: string;
+	/** This place has something of its own, on or off. */
+	own: boolean;
+}
+
+/** What a session there gets, in words. */
+export function scopeWords(
+	row: MatrixRow,
+	col: ScopeColumn,
+	conflict: ScopeConflict | null,
+	unknown: boolean
+): CellWords {
+	const mark = scopeMark(row, col.key, conflict, unknown);
+	if (mark === 'unknown') return { mark, text: UNKNOWN, own: false };
+	const own = row.byScope.has(col.key);
+	if (col.key === 'personal') {
+		if (mark === 'none') return { mark, text: 'Not here', own };
+		if (mark === 'off') return { mark, text: 'Off', own };
+		const hiddenIn = [...row.byScope.keys()].filter((k) => k !== 'personal').length;
+		return { mark, text: conflict ? `On, hidden in ${hiddenIn}` : 'On', own };
+	}
+	if (own) {
+		return { mark, text: mark === 'off' ? 'Off' : 'On', sub: row.byScope.get(col.key)?.version ?? undefined, own };
+	}
+	const personal = scopeMark(row, 'personal', conflict, false);
+	if (personal === 'none') return { mark, text: 'Not here', own };
+	return { mark, text: personal === 'off' ? 'Off' : 'Personal copy', own };
+}
+
+function engineWords(row: MatrixRow, engine: EngineId, unknown: boolean): CellWords {
+	const mark = engineMark(row, engine, unknown);
+	if (mark === 'unknown') return { mark, text: UNKNOWN, own: false };
+	return { mark, text: mark === 'none' ? 'Not here' : 'On', own: mark !== 'none' };
+}
+
+/** How to give an engine what it lacks, or why it can't have it. */
+function Advice({
+	row,
+	missing,
+	block,
+	busy,
+	unknown,
+	onTurnOn,
+}: {
+	row: MatrixRow;
+	missing: EngineId[];
+	block: (row: MatrixRow, engine: EngineId) => string | undefined;
+	busy: boolean;
+	unknown: boolean;
+	onTurnOn: (e: EngineId) => void;
+}) {
+	if (unknown) return <span className="text-muted-foreground">{UNKNOWN}</span>;
+	if (missing.length === 0) return <span className="text-muted-foreground">Nothing to do</span>;
+	return (
+		<ul className="flex flex-col gap-1.5">
+			{missing.map((e) => {
+				const why = block(row, e);
+				return (
+					<li key={e} className="flex flex-wrap items-center justify-between gap-2">
+						<span className="min-w-0 flex-1 basis-40 text-muted-foreground">
+							{why ? `${why}.` : `${engineName(e)} can use it too, in every project.`}
+						</span>
+						{!why && (
+							<PanelButton
+								kind="outline"
+								data-turn-on={`${row.key}|${e}`}
+								disabled={busy}
+								title={busy ? BUSY_REASON : undefined}
+								onClick={() => onTurnOn(e)}
+							>
+								Turn on for {engineName(e)}
+							</PanelButton>
+						)}
+					</li>
+				);
+			})}
+		</ul>
+	);
+}
+
+function Cell({
 	id,
-	mark,
-	version,
+	words,
 	label,
 	open,
 	onOpen,
@@ -854,8 +930,7 @@ function MatrixCell({
 	onClosePop,
 }: {
 	id: string;
-	mark: CellMark;
-	version?: string;
+	words: CellWords;
 	label: string;
 	open: boolean;
 	onOpen: () => void;
@@ -864,23 +939,27 @@ function MatrixCell({
 }) {
 	const btnRef = useRef<HTMLButtonElement>(null);
 	return (
-		<div className="cellwrap">
+		<div className="cellwrap relative">
 			<button
 				ref={btnRef}
 				type="button"
-				className={`cellbtn ${mark === 'none' ? 'no' : mark} ${open ? 'open' : ''}`}
 				data-cell={id}
-				data-mark={mark}
+				data-mark={words.mark}
 				aria-haspopup="menu"
 				aria-expanded={open}
 				aria-label={label}
-				title={label}
 				onClick={onOpen}
+				className={cn(
+					'flex min-h-8 w-full flex-col justify-center rounded-[var(--radius-sm)] px-2 py-1 text-left outline-none hover:bg-[var(--bg-raised)] focus-visible:ring-2 focus-visible:ring-ring',
+					open && 'bg-[var(--bg-raised)] ring-1 ring-[var(--edge)]',
+					!(words.own && words.mark !== 'off') && 'text-muted-foreground',
+					words.mark === 'conflict' && 'text-[var(--achievement-text)]'
+				)}
 			>
-				<MarkIcon mark={mark} />
-				{version !== undefined && <span className="cellver">{version}</span>}
+				{words.text}
+				{words.sub && <span className="text-xs text-muted-foreground">{words.sub}</span>}
 			</button>
-			{pop && <NgwaPopMenu pop={pop} anchor={btnRef} onClose={onClosePop} />}
+			{pop && <NgwaPopMenu pop={pop} anchor={btnRef} onClose={onClosePop} className="cellmenu" />}
 		</div>
 	);
 }

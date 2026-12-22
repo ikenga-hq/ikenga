@@ -1,9 +1,9 @@
 // Ngwa Trust Review Sheet (WP-18 / locked design D-07).
 //
 // Displays permission consent review, update diff, or violation inspection:
-// - Mode 'review' (trust-review): Standard consent review for sensitive permissions
-// - Mode 'update' (trust-update): Diff highlighting newly-requested capabilities
-// - Mode 'violation': Runtime security denial review with grant/block actions
+// - Mode 'review': everything it asks for, before it may run
+// - Mode 'update': only what the new version asks for on top
+// - Mode 'violation': the one thing it was stopped from doing
 // - Mode 'project-actions' (WP-53, G-ACTIONS §8.3): a project's untrusted
 //   actions with their exact `run` text, and — DEC-65 — its held keybindings
 //   with key and command; Trust pins exactly what was shown through WP-50's
@@ -17,25 +17,21 @@
 // context) above "Your trust" (the existing per-item prompt, whose records
 // live in the principal's own child). The desktop (T0) sheet is unchanged.
 //
-// Adheres strictly to kernel capability boundaries (shell_execute, fs_write_outside_sandbox, net, vault_keys)
-// and uses token-only styling.
+// The four kinds that need approval (shell_execute, fs_write_outside_sandbox,
+// net, vault_keys) are put in words by `lib/ngwa/permission-words`.
 
 import { useEffect, useMemo, useState } from 'react';
-import {
-	Shield,
-	Terminal,
-	Folder,
-	Lock,
-	ExternalLink,
-	AlertTriangle,
-	ArrowRight,
-	Check,
-	X,
-} from 'lucide-react';
+import { AlertTriangle, Check, Lock, Shield, Terminal, X } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { NgwaItem } from '@ikenga/contract';
 import { pkgTrustGrant, pkgTrustRevoke } from '@/lib/tauri-cmd';
-import { resolveTrustFacet, trustFacetLabel, trustUnavailableReason } from '@/lib/ngwa/enrichment';
+import { publisherName, trustUnavailableReason } from '@/lib/ngwa/enrichment';
+import {
+	attemptWords,
+	lineFromText,
+	notAskedFor,
+	permissionLines,
+} from '@/lib/ngwa/permission-words';
 import { NOT_AVAILABLE_ON_SERVER_LABEL } from '@/lib/transport/unavailable';
 import {
 	actionsTrustStatus,
@@ -46,8 +42,11 @@ import {
 	type KeybindingRule,
 } from '@/lib/actions/client';
 import { bindingsHash, trustShown, untrustedActions } from '@/lib/actions/runner/trust';
-import { TIER_LABELS } from '@/lib/access/caps.gen';
 import { type AccessStatus, accessStatus } from '@/lib/access/client';
+import { TIER_WORDS } from '@/lib/access/words';
+import { PanelButton } from '@/shell/notifications/needs-you-row';
+import { PermissionList } from './permission-list';
+import { SheetFrame } from './sheet-frame';
 import './ngwa.css';
 
 export type TrustSheetMode = 'review' | 'update' | 'violation' | 'project-actions';
@@ -107,7 +106,7 @@ export function operatorPolicy(
 		return {
 			kernel,
 			canInstall: false,
-			line: 'Installed by the operator — ask them to add or remove it.',
+			line: 'Whoever runs this server installs packages. Ask them to add or remove it.',
 		};
 	}
 	const canInstall = status.caps.includes('install');
@@ -116,7 +115,7 @@ export function operatorPolicy(
 			kernel,
 			canInstall,
 			line: status.share
-				? `You may add or remove it in ${status.share.projectName} — project scope only.`
+				? `You may add or remove it in ${status.share.projectName}, for that project only.`
 				: 'You may add or remove it in your own workspace.',
 		};
 	}
@@ -125,7 +124,7 @@ export function operatorPolicy(
 		canInstall,
 		line: status.share
 			? `Your role in ${status.share.projectName} can't install packages.`
-			: `This device can't install packages — it is ${TIER_LABELS[status.credential.tier].label}.`,
+			: `This device can’t install packages. It is set to ${TIER_WORDS[status.credential.tier].label}.`,
 	};
 }
 
@@ -139,19 +138,47 @@ function OperatorPolicyBlock({ item }: { item: NgwaItem }) {
 	const policy = operatorPolicy(item, status.data);
 	if (!policy) return null;
 	return (
-		<section data-trust-split="operator" className="mb-4" aria-label="Operator policy">
-			<div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
-				Operator policy
-			</div>
-			<div className="p-3 text-xs text-muted-foreground bg-muted/20 rounded border border-border flex items-start gap-2">
-				<Lock className="h-3.5 w-3.5 flex-none mt-0.5" />
-				<span>{policy.line}</span>
-			</div>
-			<div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mt-4">
-				Your trust
-			</div>
+		<section data-trust-split="operator" aria-label="What this server allows" className="pb-4">
+			<h3 className="pb-1 text-sm font-semibold">What this server allows</h3>
+			<p className="flex items-start gap-2 text-[13px] text-muted-foreground">
+				<Lock aria-hidden className="mt-0.5 h-3.5 w-3.5 flex-none" />
+				{policy.line}
+			</p>
+			<h3 className="pt-4 text-sm font-semibold">What you allow</h3>
 		</section>
 	);
+}
+
+/** The words of the sheet, for what it is asking. */
+function sheetWords(
+	mode: TrustSheetMode,
+	item: NgwaItem,
+	priorVersion: string | null | undefined
+): { title: string; yes: string; busy: string; no: string } {
+	const name = item.display_name || item.name;
+	switch (mode) {
+		case 'update':
+			return {
+				title: `Update ${name}${item.version ? ` to ${item.version}` : ''}?`,
+				yes: 'Allow and update',
+				busy: 'Updating…',
+				no: priorVersion ? `Stay on ${priorVersion}` : 'Cancel',
+			};
+		case 'violation':
+			return {
+				title: `${name} tried something it may not`,
+				yes: 'Allow it',
+				busy: 'Allowing…',
+				no: 'Cancel',
+			};
+		default:
+			return {
+				title: `Allow ${name} to run?`,
+				yes: 'Allow',
+				busy: 'Allowing…',
+				no: 'Cancel',
+			};
+	}
 }
 
 function PkgTrustSheet({
@@ -207,247 +234,135 @@ function PkgTrustSheet({
 
 	if (!open || !item) return null;
 
+	const name = item.display_name || item.name;
 	const perms = item.trust.perms;
-	const shellExec = perms?.shell_execute ?? [];
-	const fsWrite = perms?.fs_write_outside_sandbox ?? [];
-	const net = perms?.net ?? [];
-	const vault = perms?.vault_keys ?? [];
-	const totalSensitive = shellExec.length + fsWrite.length + net.length + vault.length;
-
-	const trustFacet = resolveTrustFacet(item.trust);
+	const lines = permissionLines(perms);
+	const none = perms ? notAskedFor(lines) : null;
+	const added = addedPermissions.map(lineFromText);
 	// The host does not evaluate trust at all (the headless daemon): nothing
 	// here can be granted or revoked, and `perms` is only what the manifest
 	// declares (null when it could not be read) — never "none requested".
 	const trustUnavailable = trustUnavailableReason(item.trust);
 	const grantBlocked = trustUnavailable
-		? `${NOT_AVAILABLE_ON_SERVER_LABEL}: trust cannot be granted or revoked here`
-		: null;
+		? `${NOT_AVAILABLE_ON_SERVER_LABEL}: what a package may do can’t be changed here`
+		: mode !== 'update' && !scopedGrant && !perms
+			? 'What it asks for couldn’t be read, so it can’t be allowed yet'
+			: null;
+	const allowed = item.trust.state === 'granted' || item.trust.state === 'auto_granted';
+	const words = sheetWords(mode, item, priorVersion);
+	const title = mode === 'review' && allowed ? `What ${name} can do` : words.title;
+	const about = [
+		publisherName(item) ? `By ${publisherName(item)}` : null,
+		trustUnavailable ? null : item.trust.signed ? 'signed' : 'unsigned',
+		mode === 'update'
+			? priorVersion && `you have ${priorVersion}`
+			: item.version && `version ${item.version}`,
+	].filter(Boolean);
 
 	return (
-		<div className="trust-overlay" role="dialog" aria-modal="true" aria-labelledby="trust-sheet-title">
-			<div className="trust-sheet" data-trust-unavailable={trustUnavailable ? '' : undefined}>
-				{/* ── Sheet Header ── */}
-				<header className="trust-head">
-					<div className="flex items-center gap-2">
-						<div className="mark">
-							<Shield className="h-5 w-5 text-primary" />
-						</div>
-						<div>
-							<h2 id="trust-sheet-title" className="text-base font-semibold">
-								{mode === 'review' && `Review permissions · ${item.display_name || item.name}`}
-								{mode === 'update' && `Permission change · ${item.display_name || item.name}`}
-								{mode === 'violation' && `Security violation · ${item.display_name || item.name}`}
-							</h2>
-							<div className="text-xs text-muted-foreground flex items-center gap-2 mt-0.5">
-								<span className="mono">{item.id}</span>
-								<span>·</span>
-								<span>status: <b className={`badge t-${trustFacet}`}>{trustFacetLabel(trustFacet)}</b></span>
-								{item.version && <span>· v{item.version}</span>}
-							</div>
-						</div>
-					</div>
-					<button
-						type="button"
-						className="btn ghost icon-only"
-						onClick={() => onOpenChange(false)}
-						aria-label="Close sheet"
-					>
-						<X className="h-4 w-4" />
-					</button>
-				</header>
-
-				{/* ── Body ── */}
-				<div className="trust-body sc">
-					<OperatorPolicyBlock item={item} />
-					{actionError && (
-						<div className="p-3 mb-3 bg-destructive/10 border border-destructive/30 rounded text-destructive text-xs">
-							{actionError}
-						</div>
-					)}
-
-					{/* ── Mode 1: Update Diff ── */}
-					{mode === 'update' && (
-						<div className="mb-4">
-							<div className="p-3 bg-warning-soft border border-warning-soft rounded flex items-start gap-2 mb-3">
-								<AlertTriangle className="h-4 w-4 text-warning flex-none mt-0.5" />
-								<div className="text-xs">
-									<strong>Version upgrade ({priorVersion ?? 'prior'} <ArrowRight className="inline h-3 w-3" /> v{item.version})</strong>
-									<p className="mt-1">
-										This version update requests additional capabilities outside your previous grant.
-									</p>
-								</div>
-							</div>
-
-							{addedPermissions.length > 0 && (
-								<div className="mb-3">
-									<div className="text-xs font-semibold uppercase tracking-wider text-warning mb-1.5">
-										Newly requested permissions ({addedPermissions.length})
-									</div>
-									<div className="space-y-1.5">
-										{addedPermissions.map((perm) => (
-											<div key={perm} className="prow2 sensitive border-warning/40">
-												<AlertTriangle className="h-4 w-4 text-warning flex-none" />
-												<span className="pt">
-													<span className="p1">{perm}</span>
-												</span>
-											</div>
-										))}
-									</div>
-								</div>
-							)}
-						</div>
-					)}
-
-					{/* ── Mode 2: Violation ── */}
-					{mode === 'violation' && (
-						<div className="mb-4">
-							<div className="p-3 bg-destructive/10 border border-destructive/30 rounded flex items-start gap-2 mb-3">
-								<AlertTriangle className="h-4 w-4 text-destructive flex-none mt-0.5" />
-								<div className="text-xs">
-									<strong>Blocked ungranted action</strong>
-									<p className="mt-1">
-										The package attempted an operation outside its authorized permissions:
-									</p>
-									<div className="mt-2 font-mono bg-background/80 p-2 rounded border border-border">
-										<div>scope: <b>{violationScopeKind || 'unknown'}</b></div>
-										{violationTarget && <div>target: <b>{violationTarget}</b></div>}
-									</div>
-								</div>
-							</div>
-						</div>
-					)}
-
-					{/* ── Trust not evaluated on this host ── */}
-					{trustUnavailable && (
-						<div
-							className="p-3 mb-4 text-xs text-muted-foreground bg-muted/20 rounded border border-dashed border-border flex items-start gap-2"
-							data-trust-unavailable-note
-						>
-							<AlertTriangle className="h-4 w-4 flex-none mt-0.5" />
-							<div>
-								<strong>{NOT_AVAILABLE_ON_SERVER_LABEL}.</strong> {trustUnavailable}. This package's
-								trust state is unknown here — not unsigned, not approved — and nothing can be granted
-								or revoked from this session.{' '}
-								{perms
-									? 'Listed below is only what its manifest declares; nothing here evaluated or approved it.'
-									: 'Its manifest could not be read, so its declared permissions are unknown too.'}
-							</div>
-						</div>
-					)}
-
-					{/* ── Standard Sensitive Permissions List ── */}
-					{!scopedGrant && (!trustUnavailable || perms) && (
-					<div className="mb-4">
-						<div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2">
-							{trustUnavailable
-								? `Sensitive capabilities declared in the manifest — not evaluated (${totalSensitive})`
-								: `Declared sensitive capabilities (${totalSensitive})`}
-						</div>
-
-						{totalSensitive === 0 ? (
-							<div className="p-3 text-xs text-muted-foreground bg-muted/20 rounded border border-border">
-								{trustUnavailable
-									? 'The manifest declares no sensitive permissions.'
-									: 'No sensitive permissions requested. This package runs within standard process boundaries.'}
-							</div>
-						) : (
-							<div className="space-y-2">
-								{shellExec.map((cmd) => (
-									<div key={cmd} className="prow2 sensitive">
-										<Terminal className="h-4 w-4 flex-none" />
-										<span className="pt">
-											<span className="p1">shell:exec · {cmd}</span>
-											<span className="p2">Execute command in local subshell</span>
-										</span>
-									</div>
-								))}
-								{fsWrite.map((path) => (
-									<div key={path} className="prow2 sensitive">
-										<Folder className="h-4 w-4 flex-none" />
-										<span className="pt">
-											<span className="p1">fs:write · {path}</span>
-											<span className="p2">Write to disk outside isolated package folder</span>
-										</span>
-									</div>
-								))}
-								{net.map((domain) => (
-									<div key={domain} className="prow2">
-										<ExternalLink className="h-4 w-4 flex-none" />
-										<span className="pt">
-											<span className="p1">net · {domain}</span>
-											<span className="p2">Connect to external internet domain</span>
-										</span>
-									</div>
-								))}
-								{vault.map((key) => (
-									<div key={key} className="prow2 sensitive">
-										<Lock className="h-4 w-4 flex-none" />
-										<span className="pt">
-											<span className="p1">vault · {key}</span>
-											<span className="p2">Access encrypted vault credentials</span>
-										</span>
-									</div>
-								))}
-							</div>
-						)}
-					</div>
-					)}
-
-					{!trustUnavailable && (
-						<div className="text-xs text-muted-foreground bg-muted/20 p-2.5 rounded border border-border">
-							<Shield className="h-3.5 w-3.5 inline mr-1 text-primary" />
-							{scopedGrant
-								? 'Approval grants only the target above, on top of what the package declares. Nothing else changes.'
-								: 'Approval grants these capabilities to the package runtime. Consent can be revoked at any time.'}
-						</div>
-					)}
-				</div>
-
-				{/* ── Sheet Footer ── */}
-				<footer className="trust-foot">
-					<button
-						type="button"
-						className="btn ghost"
-						onClick={() => onOpenChange(false)}
-					>
-						Cancel
-					</button>
-
-					{!scopedGrant &&
-					!trustUnavailable &&
-					(item.trust.state === 'granted' || item.trust.state === 'auto_granted') ? (
-						<button
-							type="button"
-							className="btn danger"
+		<SheetFrame
+			title={title}
+			subtitle={mode === 'review' ? item.description : null}
+			about={about.join(' · ')}
+			error={actionError}
+			onClose={() => onOpenChange(false)}
+			data-trust-unavailable={trustUnavailable ? '' : undefined}
+			foot={
+				trustUnavailable
+					? null
+					: scopedGrant
+						? 'Only this is added. Nothing else changes.'
+						: 'You can take this back in Ngwa.'
+			}
+			buttons={
+				<>
+					<PanelButton kind="outline" onClick={() => onOpenChange(false)}>
+						{words.no}
+					</PanelButton>
+					{!scopedGrant && !trustUnavailable && allowed && (
+						<PanelButton
+							kind="outline"
 							disabled={revokeMutation.isPending}
 							onClick={() => revokeMutation.mutate()}
 						>
-							{revokeMutation.isPending ? 'Revoking…' : 'Revoke trust'}
-						</button>
-					) : null}
-
-					<button
-						type="button"
-						className="btn primary"
+							{revokeMutation.isPending ? 'Taking it back…' : 'Take back access'}
+						</PanelButton>
+					)}
+					<PanelButton
+						kind="primary"
 						data-act="grant"
 						disabled={grantMutation.isPending || grantBlocked !== null}
 						title={grantBlocked ?? undefined}
 						onClick={() => grantMutation.mutate()}
 					>
-						<Check className="h-3.5 w-3.5 mr-1" />
-						{scopedGrant
-							? grantMutation.isPending
-								? scopedGrant.pendingLabel
-								: scopedGrant.label
-							: grantMutation.isPending
-							? 'Approving…'
-							: mode === 'update'
-								? 'Approve update'
-								: 'Grant permissions'}
-					</button>
-				</footer>
-			</div>
-		</div>
+						{grantMutation.isPending
+							? (scopedGrant?.pendingLabel ?? words.busy)
+							: (scopedGrant?.label ?? words.yes)}
+					</PanelButton>
+				</>
+			}
+		>
+			<OperatorPolicyBlock item={item} />
+
+			{mode === 'update' && added.length > 0 && (
+				<section aria-labelledby="trust-new">
+					<h3 id="trust-new" className="pb-1 text-sm font-semibold">
+						New in this version
+					</h3>
+					<PermissionList lines={added} fresh />
+					{lines.length > 0 && (
+						<p className="pt-2 text-[13px] text-muted-foreground">
+							What you already allow stays the same.
+						</p>
+					)}
+				</section>
+			)}
+
+			{mode === 'violation' && (
+				<section data-violation-target="">
+					<p className="pb-1 text-[13px]">
+						It tried to {attemptWords(violationScopeKind || '')}. It hasn’t been allowed to, so Ikenga
+						stopped it.
+					</p>
+					{violationTarget && (
+						<code className="font-mono text-xs [overflow-wrap:anywhere]">{violationTarget}</code>
+					)}
+				</section>
+			)}
+
+			{trustUnavailable && (
+				<p className="pb-3 text-[13px] text-muted-foreground" data-trust-unavailable-note>
+					<b className="text-foreground">{NOT_AVAILABLE_ON_SERVER_LABEL}.</b> This server doesn’t check
+					signatures or keep what you allowed, so nothing can be allowed or taken back here. That
+					doesn’t mean {name} is unsigned.{' '}
+					{perms
+						? 'Below is what it asks for.'
+						: 'Its description couldn’t be read either, so we don’t know what it asks for.'}
+				</p>
+			)}
+
+			{mode !== 'update' && !scopedGrant && (perms || !trustUnavailable) && (
+				<section aria-labelledby="trust-can" className={mode === 'violation' ? 'pt-4' : undefined}>
+					{lines.length > 0 && (
+						<h3 id="trust-can" className="pb-1 text-sm font-semibold">
+							{trustUnavailable
+								? 'It asks to'
+								: mode === 'violation'
+									? 'It may already'
+									: 'It will be able to'}
+						</h3>
+					)}
+					{!perms ? (
+						<p className="text-[13px] text-muted-foreground">
+							We couldn’t read what it asks for, so it can’t be allowed yet.
+						</p>
+					) : (
+						<PermissionList lines={lines} />
+					)}
+					{none && <p className="pt-2 text-[13px] text-muted-foreground">{none}</p>}
+				</section>
+			)}
+		</SheetFrame>
 	);
 }
 

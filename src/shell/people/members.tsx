@@ -55,6 +55,7 @@ import {
 } from './members-model';
 import {
 	CELL,
+	CELL_ACT,
 	CELL_MENU,
 	CELL_QUIET,
 	ChoiceMenu,
@@ -550,7 +551,7 @@ function PeopleTable({
 				columns={['Person', 'Role', 'Can reach', 'Access ends', 'Change']}
 			>
 				<tr className={ROW} data-member="owner">
-					<td className={cn(CELL, 'min-w-48')}>
+					<td className={cn(CELL, 'min-w-40')}>
 						<span className="flex items-center gap-3">
 							<Initial name={data.owner.username ?? 'Owner'} />
 							<span>
@@ -562,7 +563,7 @@ function PeopleTable({
 					<td className={CELL}>Owner</td>
 					<td className={CELL}>Everything</td>
 					<td className={CELL_QUIET}>Never</td>
-					<td className={cn(CELL_QUIET, 'text-right [&>button]:-mr-3')}>Fixed</td>
+					<td className={CELL_ACT}>Fixed</td>
 				</tr>
 				{data.members.map((m) => (
 					<tr key={m.principalId} className={ROW} data-member={m.role}>
@@ -594,7 +595,7 @@ function PeopleTable({
 						</td>
 						<td className={CELL}>{reach(m, name)}</td>
 						<td className={m.expiresAt ? CELL : CELL_QUIET}>{ends(m.expiresAt, now)}</td>
-						<td className={cn(CELL_QUIET, 'text-right [&>button]:-mr-3')}>
+						<td className={CELL_ACT}>
 							{!inShare && (
 								<PanelButton
 									kind="quiet"

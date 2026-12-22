@@ -120,7 +120,7 @@ export function formatUsageDisplay(usage: NgwaUsage | null): string {
 	if (usage === null) return '—';
 	const count = usage.count_7d ?? usage.count_30d;
 	if (count === null) return '—';
-	return `${count} sessions`;
+	return `${count} ${count === 1 ? 'session' : 'sessions'}`;
 }
 
 /**
@@ -220,6 +220,22 @@ export interface NgwaStoreEntry {
 	 *  `pkgs_dir_unloadable` / `register_failed`); the scan's detail. The row
 	 *  reads "installed · failed to load" and its action is Reinstall. */
 	broken?: string | null;
+}
+
+/** `pkg-mail` → "Mail", `engine-gemini` → "Gemini": what to call a package
+ *  before its own file, which says its real name, has been read. A skill keeps
+ *  its name: that is what an agent calls it. */
+export function storeName(e: Pick<NgwaStoreEntry, 'displayName' | 'kind'>): string {
+	const bare = e.displayName.replace(/^(pkg|engine|mcp|skill)-/, '');
+	if (e.kind === 'skill') return bare;
+	const words = bare.replace(/-/g, ' ');
+	return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** Who published it, when that is a name: some records only hold the key. */
+export function publisherName(item: Pick<NgwaItem, 'origin'>): string | null {
+	const p = item.origin.publisher;
+	return p && !/^ed25519:/i.test(p) ? p : null;
 }
 
 /**

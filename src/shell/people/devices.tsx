@@ -38,6 +38,7 @@ import { PairSheet } from './devices-pair-sheet';
 import { D05_FOCUS } from './focus';
 import {
 	CELL,
+	CELL_ACT,
 	CELL_MENU,
 	CELL_QUIET,
 	ChoiceMenu,
@@ -213,7 +214,7 @@ function DeviceTable({ list, mayChange }: { list: Loaded<DeviceFacts>; mayChange
 					const host = d.kind === 'host';
 					return (
 						<tr key={d.deviceId} data-device-kind={d.kind} className={ROW}>
-							<td className={cn(CELL, 'min-w-48')}>
+							<td className={cn(CELL, 'min-w-40')}>
 								<span className="flex items-center gap-3">
 									<Icon aria-hidden className="h-4 w-4 shrink-0 text-muted-foreground" />
 									<span>
@@ -252,7 +253,7 @@ function DeviceTable({ list, mayChange }: { list: Loaded<DeviceFacts>; mayChange
 								)}
 							</td>
 							<td className={d.liveSockets > 0 ? CELL : CELL_QUIET}>{openNow(d)}</td>
-							<td className={cn(CELL_QUIET, 'text-right [&>button]:-mr-3')}>
+							<td className={CELL_ACT}>
 								{host || d.thisDevice ? (
 									'Fixed'
 								) : (

@@ -41,13 +41,7 @@ import { Route as NgwaInstalledRouteImport } from './routes/ngwa/installed'
 import { Route as NgwaScopesRouteImport } from './routes/ngwa/scopes'
 import { Route as NgwaStoreRouteImport } from './routes/ngwa/store'
 import { Route as OnboardingIndexRouteImport } from './routes/onboarding/index'
-import { Route as OnboardingDoneRouteImport } from './routes/onboarding/done'
-import { Route as OnboardingEngineRouteImport } from './routes/onboarding/engine'
-import { Route as OnboardingEquipmentRouteImport } from './routes/onboarding/equipment'
-import { Route as OnboardingLookRouteImport } from './routes/onboarding/look'
-import { Route as OnboardingProjectRouteImport } from './routes/onboarding/project'
-import { Route as OnboardingShortcutsRouteImport } from './routes/onboarding/shortcuts'
-import { Route as OnboardingWelcomeRouteImport } from './routes/onboarding/welcome'
+import { Route as OnboardingSplatRouteImport } from './routes/onboarding/$'
 import { Route as OutboxApprovalsRouteImport } from './routes/outbox/approvals'
 import { Route as OutboxEmailRouteImport } from './routes/outbox/email'
 import { Route as OutboxNewsletterRouteImport } from './routes/outbox/newsletter'
@@ -258,39 +252,9 @@ const OnboardingIndexRoute = OnboardingIndexRouteImport.update({
   path: '/',
   getParentRoute: () => OnboardingRouteRoute,
 } as any)
-const OnboardingDoneRoute = OnboardingDoneRouteImport.update({
-  id: '/done',
-  path: '/done',
-  getParentRoute: () => OnboardingRouteRoute,
-} as any)
-const OnboardingEngineRoute = OnboardingEngineRouteImport.update({
-  id: '/engine',
-  path: '/engine',
-  getParentRoute: () => OnboardingRouteRoute,
-} as any)
-const OnboardingEquipmentRoute = OnboardingEquipmentRouteImport.update({
-  id: '/equipment',
-  path: '/equipment',
-  getParentRoute: () => OnboardingRouteRoute,
-} as any)
-const OnboardingLookRoute = OnboardingLookRouteImport.update({
-  id: '/look',
-  path: '/look',
-  getParentRoute: () => OnboardingRouteRoute,
-} as any)
-const OnboardingProjectRoute = OnboardingProjectRouteImport.update({
-  id: '/project',
-  path: '/project',
-  getParentRoute: () => OnboardingRouteRoute,
-} as any)
-const OnboardingShortcutsRoute = OnboardingShortcutsRouteImport.update({
-  id: '/shortcuts',
-  path: '/shortcuts',
-  getParentRoute: () => OnboardingRouteRoute,
-} as any)
-const OnboardingWelcomeRoute = OnboardingWelcomeRouteImport.update({
-  id: '/welcome',
-  path: '/welcome',
+const OnboardingSplatRoute = OnboardingSplatRouteImport.update({
+  id: '/$',
+  path: '/$',
   getParentRoute: () => OnboardingRouteRoute,
 } as any)
 const OutboxApprovalsRoute = OutboxApprovalsRouteImport.update({
@@ -570,13 +534,7 @@ export interface FileRoutesByFullPath {
   '/ngwa/installed': typeof NgwaInstalledRoute
   '/ngwa/scopes': typeof NgwaScopesRoute
   '/ngwa/store': typeof NgwaStoreRoute
-  '/onboarding/done': typeof OnboardingDoneRoute
-  '/onboarding/engine': typeof OnboardingEngineRoute
-  '/onboarding/equipment': typeof OnboardingEquipmentRoute
-  '/onboarding/look': typeof OnboardingLookRoute
-  '/onboarding/project': typeof OnboardingProjectRoute
-  '/onboarding/shortcuts': typeof OnboardingShortcutsRoute
-  '/onboarding/welcome': typeof OnboardingWelcomeRoute
+  '/onboarding/$': typeof OnboardingSplatRoute
   '/outbox/approvals': typeof OutboxApprovalsRoute
   '/outbox/email': typeof OutboxEmailRoute
   '/outbox/newsletter': typeof OutboxNewsletterRoute
@@ -657,13 +615,7 @@ export interface FileRoutesByTo {
   '/ngwa/installed': typeof NgwaInstalledRoute
   '/ngwa/scopes': typeof NgwaScopesRoute
   '/ngwa/store': typeof NgwaStoreRoute
-  '/onboarding/done': typeof OnboardingDoneRoute
-  '/onboarding/engine': typeof OnboardingEngineRoute
-  '/onboarding/equipment': typeof OnboardingEquipmentRoute
-  '/onboarding/look': typeof OnboardingLookRoute
-  '/onboarding/project': typeof OnboardingProjectRoute
-  '/onboarding/shortcuts': typeof OnboardingShortcutsRoute
-  '/onboarding/welcome': typeof OnboardingWelcomeRoute
+  '/onboarding/$': typeof OnboardingSplatRoute
   '/outbox/approvals': typeof OutboxApprovalsRoute
   '/outbox/email': typeof OutboxEmailRoute
   '/outbox/newsletter': typeof OutboxNewsletterRoute
@@ -748,13 +700,7 @@ export interface FileRoutesById {
   '/ngwa/installed': typeof NgwaInstalledRoute
   '/ngwa/scopes': typeof NgwaScopesRoute
   '/ngwa/store': typeof NgwaStoreRoute
-  '/onboarding/done': typeof OnboardingDoneRoute
-  '/onboarding/engine': typeof OnboardingEngineRoute
-  '/onboarding/equipment': typeof OnboardingEquipmentRoute
-  '/onboarding/look': typeof OnboardingLookRoute
-  '/onboarding/project': typeof OnboardingProjectRoute
-  '/onboarding/shortcuts': typeof OnboardingShortcutsRoute
-  '/onboarding/welcome': typeof OnboardingWelcomeRoute
+  '/onboarding/$': typeof OnboardingSplatRoute
   '/outbox/approvals': typeof OutboxApprovalsRoute
   '/outbox/email': typeof OutboxEmailRoute
   '/outbox/newsletter': typeof OutboxNewsletterRoute
@@ -840,13 +786,7 @@ export interface FileRouteTypes {
     | '/ngwa/installed'
     | '/ngwa/scopes'
     | '/ngwa/store'
-    | '/onboarding/done'
-    | '/onboarding/engine'
-    | '/onboarding/equipment'
-    | '/onboarding/look'
-    | '/onboarding/project'
-    | '/onboarding/shortcuts'
-    | '/onboarding/welcome'
+    | '/onboarding/$'
     | '/outbox/approvals'
     | '/outbox/email'
     | '/outbox/newsletter'
@@ -927,13 +867,7 @@ export interface FileRouteTypes {
     | '/ngwa/installed'
     | '/ngwa/scopes'
     | '/ngwa/store'
-    | '/onboarding/done'
-    | '/onboarding/engine'
-    | '/onboarding/equipment'
-    | '/onboarding/look'
-    | '/onboarding/project'
-    | '/onboarding/shortcuts'
-    | '/onboarding/welcome'
+    | '/onboarding/$'
     | '/outbox/approvals'
     | '/outbox/email'
     | '/outbox/newsletter'
@@ -1017,13 +951,7 @@ export interface FileRouteTypes {
     | '/ngwa/installed'
     | '/ngwa/scopes'
     | '/ngwa/store'
-    | '/onboarding/done'
-    | '/onboarding/engine'
-    | '/onboarding/equipment'
-    | '/onboarding/look'
-    | '/onboarding/project'
-    | '/onboarding/shortcuts'
-    | '/onboarding/welcome'
+    | '/onboarding/$'
     | '/outbox/approvals'
     | '/outbox/email'
     | '/outbox/newsletter'
@@ -1347,53 +1275,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OnboardingIndexRouteImport
       parentRoute: typeof OnboardingRouteRoute
     }
-    '/onboarding/done': {
-      id: '/onboarding/done'
-      path: '/done'
-      fullPath: '/onboarding/done'
-      preLoaderRoute: typeof OnboardingDoneRouteImport
-      parentRoute: typeof OnboardingRouteRoute
-    }
-    '/onboarding/engine': {
-      id: '/onboarding/engine'
-      path: '/engine'
-      fullPath: '/onboarding/engine'
-      preLoaderRoute: typeof OnboardingEngineRouteImport
-      parentRoute: typeof OnboardingRouteRoute
-    }
-    '/onboarding/equipment': {
-      id: '/onboarding/equipment'
-      path: '/equipment'
-      fullPath: '/onboarding/equipment'
-      preLoaderRoute: typeof OnboardingEquipmentRouteImport
-      parentRoute: typeof OnboardingRouteRoute
-    }
-    '/onboarding/look': {
-      id: '/onboarding/look'
-      path: '/look'
-      fullPath: '/onboarding/look'
-      preLoaderRoute: typeof OnboardingLookRouteImport
-      parentRoute: typeof OnboardingRouteRoute
-    }
-    '/onboarding/project': {
-      id: '/onboarding/project'
-      path: '/project'
-      fullPath: '/onboarding/project'
-      preLoaderRoute: typeof OnboardingProjectRouteImport
-      parentRoute: typeof OnboardingRouteRoute
-    }
-    '/onboarding/shortcuts': {
-      id: '/onboarding/shortcuts'
-      path: '/shortcuts'
-      fullPath: '/onboarding/shortcuts'
-      preLoaderRoute: typeof OnboardingShortcutsRouteImport
-      parentRoute: typeof OnboardingRouteRoute
-    }
-    '/onboarding/welcome': {
-      id: '/onboarding/welcome'
-      path: '/welcome'
-      fullPath: '/onboarding/welcome'
-      preLoaderRoute: typeof OnboardingWelcomeRouteImport
+    '/onboarding/$': {
+      id: '/onboarding/$'
+      path: '/$'
+      fullPath: '/onboarding/$'
+      preLoaderRoute: typeof OnboardingSplatRouteImport
       parentRoute: typeof OnboardingRouteRoute
     }
     '/outbox/approvals': {
@@ -1743,24 +1629,12 @@ declare module '@tanstack/react-router' {
 }
 
 interface OnboardingRouteRouteChildren {
-  OnboardingDoneRoute: typeof OnboardingDoneRoute
-  OnboardingEngineRoute: typeof OnboardingEngineRoute
-  OnboardingEquipmentRoute: typeof OnboardingEquipmentRoute
-  OnboardingLookRoute: typeof OnboardingLookRoute
-  OnboardingProjectRoute: typeof OnboardingProjectRoute
-  OnboardingShortcutsRoute: typeof OnboardingShortcutsRoute
-  OnboardingWelcomeRoute: typeof OnboardingWelcomeRoute
+  OnboardingSplatRoute: typeof OnboardingSplatRoute
   OnboardingIndexRoute: typeof OnboardingIndexRoute
 }
 
 const OnboardingRouteRouteChildren: OnboardingRouteRouteChildren = {
-  OnboardingDoneRoute: OnboardingDoneRoute,
-  OnboardingEngineRoute: OnboardingEngineRoute,
-  OnboardingEquipmentRoute: OnboardingEquipmentRoute,
-  OnboardingLookRoute: OnboardingLookRoute,
-  OnboardingProjectRoute: OnboardingProjectRoute,
-  OnboardingShortcutsRoute: OnboardingShortcutsRoute,
-  OnboardingWelcomeRoute: OnboardingWelcomeRoute,
+  OnboardingSplatRoute: OnboardingSplatRoute,
   OnboardingIndexRoute: OnboardingIndexRoute,
 }
 

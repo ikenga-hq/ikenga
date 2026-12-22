@@ -38,7 +38,7 @@ import { PeopleTabs } from './frame';
 import { useAccessStatus } from './members-model';
 import {
 	CELL,
-	CELL_QUIET,
+	CELL_ACT,
 	ConfirmDialog,
 	EmptyCard,
 	FIELD_ERROR,
@@ -291,7 +291,7 @@ function LinkList({ status, owner }: { status: AccessStatus; owner?: string }) {
 					>
 						{shown.map((l) => (
 							<tr key={l.linkId} data-link-state={l.state} className={ROW}>
-								<td className={cn(CELL, 'min-w-48')}>
+								<td className={cn(CELL, 'min-w-40')}>
 									<span className="block font-medium">{l.name}</span>
 									<span className="block text-xs text-muted-foreground">{linkSubLine(l)}</span>
 								</td>
@@ -314,7 +314,7 @@ function LinkList({ status, owner }: { status: AccessStatus; owner?: string }) {
 										</span>
 									)}
 								</td>
-								<td className={cn(CELL_QUIET, 'text-right [&>button]:-mr-3')}>
+								<td className={CELL_ACT}>
 									{canRevoke(l) ? (
 										<PanelButton
 											kind="quiet"

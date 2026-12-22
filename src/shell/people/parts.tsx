@@ -245,9 +245,9 @@ export function Table({
 								key={c}
 								scope="col"
 								className={cn(
-									'px-4 py-2.5 text-xs font-medium text-muted-foreground',
+									'px-3 py-2.5 first:pl-4 last:pr-4 text-xs font-medium text-muted-foreground',
 									'whitespace-nowrap',
-									buttons && i === columns.length - 1 && 'text-right'
+									buttons && i === columns.length - 1 && `text-right ${PINNED}`
 								)}
 							>
 								{c}
@@ -261,9 +261,12 @@ export function Table({
 	);
 }
 
+/** The buttons stay in view while a narrow table scrolls under them. */
+const PINNED = 'sticky right-0 bg-[var(--bg-surface)]';
 export const ROW = 'border-t border-border-soft';
-export const CELL = 'px-4 py-3 align-middle text-foreground break-words';
+export const CELL = 'px-3 py-3 first:pl-4 last:pr-4 align-middle text-foreground break-words';
 export const CELL_QUIET = cn(CELL, 'text-muted-foreground');
+export const CELL_ACT = cn(CELL_QUIET, PINNED, 'text-right [&>button]:-mr-3');
 /** The button a cell's menu opens from. */
 export const CELL_MENU =
 	'inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-sm)] border border-[var(--edge)] bg-[var(--bg-raised)] px-2.5 text-left text-xs font-medium text-foreground outline-none hover:bg-[var(--bg-sunken)] disabled:cursor-not-allowed disabled:opacity-60';

@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { NgwaItemDetailSurface, primitiveFile } from './ngwa-item-detail-surface';
@@ -116,42 +116,42 @@ function act(label: string, disabledReason?: string): NgwaAct {
 function stubActions(over: Partial<NgwaItemActionSet>): NgwaItemActionSet {
 	const pick = { title: 'Move to', targets: [] };
 	return {
-		toggle: act('Disable'),
+		toggle: act('Turn off'),
 		move: pick,
 		copy: { ...pick, title: 'Copy to' },
-		moveToProject: act('Move to project'),
-		moveToPersonal: act('Move to personal'),
-		update: act('Update', '1.0.0 is the newest published version'),
+		moveToProject: act('Move to this project'),
+		moveToPersonal: act('Move to Every project'),
+		update: act('Update', '1.0.0 is the newest version'),
 		openFolder: act('Open folder'),
 		remove: act('Remove…'),
 		handToChi: act('Hand to Chi'),
 		openView: null,
-		openManifest: act('Open manifest.json'),
-		revealInstallPath: act('Reveal install path'),
-		resetSettings: act('Reset settings to defaults'),
-		copyIyke: act('Copy as iyke'),
+		openManifest: act('Open its description file'),
+		revealInstallPath: act('Show its folder'),
+		resetSettings: act('Reset its settings'),
+		copyIyke: act('Copy its command'),
 		iyke: 'iyke ngwa item test-item',
 		briefChi: null,
 		...over,
 	};
 }
 
-describe('NgwaItemDetailSurface (WP-17 / D-08)', () => {
-	it('renders package tabs correctly for app/tool/engine/sidecar', () => {
+describe('an item’s page', () => {
+	it('a package has these sections', () => {
 		const item = makeItem({ id: 'pkg-studio', kind: 'app', display_name: 'Ikenga Studio' });
 		renderWithClient(<NgwaItemDetailSurface item={item} />);
 
 		expect(screen.getByRole('tab', { name: 'Overview' })).toBeDefined();
 		expect(screen.getByRole('tab', { name: 'Settings' })).toBeDefined();
-		expect(screen.getByRole('tab', { name: 'Permissions' })).toBeDefined();
+		expect(screen.getByRole('tab', { name: 'Access' })).toBeDefined();
 		expect(screen.getByRole('tab', { name: 'Files' })).toBeDefined();
-		expect(screen.getByRole('tab', { name: 'Activity' })).toBeDefined();
+		expect(screen.getByRole('tab', { name: 'Use' })).toBeDefined();
 		expect(screen.getByRole('tab', { name: 'Versions' })).toBeDefined();
 		expect(screen.getByText('Ikenga Studio')).toBeDefined();
-		expect(screen.getByText('v1.2.0')).toBeDefined();
+		expect(screen.getByText(/^App · 1\.2\.0 · signed/)).toBeDefined();
 	});
 
-	it('renders primitive tabs correctly for skills, agents, commands', () => {
+	it('a skill has these, and none that only a package has', () => {
 		const item = makeItem({
 			id: 'skill-groundwork',
 			kind: 'skill',
@@ -161,9 +161,11 @@ describe('NgwaItemDetailSurface (WP-17 / D-08)', () => {
 		renderWithClient(<NgwaItemDetailSurface item={item} />);
 
 		expect(screen.getByRole('tab', { name: 'Overview' })).toBeDefined();
-		expect(screen.getByRole('tab', { name: 'SKILL.md' })).toBeDefined();
-		expect(screen.getByRole('tab', { name: 'Usage' })).toBeDefined();
-		expect(screen.getByRole('tab', { name: 'Scope' })).toBeDefined();
+		expect(screen.getByRole('tab', { name: 'Text' })).toBeDefined();
+		expect(screen.getByRole('tab', { name: 'Use' })).toBeDefined();
+		expect(screen.getByRole('tab', { name: 'Works in' })).toBeDefined();
+		expect(screen.queryByRole('tab', { name: 'Settings' })).toBeNull();
+		expect(screen.queryByRole('tab', { name: 'Access' })).toBeNull();
 	});
 
 	it('switches tabs and displays tab content', async () => {
@@ -206,18 +208,22 @@ describe('NgwaItemDetailSurface (WP-17 / D-08)', () => {
 		expect(screen.queryByRole('button', { name: /Open file|Download file/ })).toBeNull();
 
 		// Switch to Permissions tab
-		fireEvent.click(screen.getByRole('tab', { name: 'Permissions' }));
-		expect(screen.getByText(/shell:exec · bun test/)).toBeDefined();
-		expect(screen.getByText(/fs:write · \/tmp\/artifacts/)).toBeDefined();
+		fireEvent.click(screen.getByRole('tab', { name: 'Access' }));
+		const access = document.querySelector('[data-perms-declared]')?.textContent;
+		expect(access).toContain('Run a program on this computer');
+		expect(access).toContain('bun test');
+		expect(access).toContain('Write files outside its own folder');
+		expect(access).toContain('/tmp/artifacts');
 
 		// Switch to Activity tab
-		fireEvent.click(screen.getByRole('tab', { name: 'Activity' }));
+		fireEvent.click(screen.getByRole('tab', { name: 'Use' }));
 		expect(screen.getByText('12 sessions')).toBeDefined();
 		expect(screen.getByText('45 sessions')).toBeDefined();
 
 		// Switch to Versions tab
 		fireEvent.click(screen.getByRole('tab', { name: 'Versions' }));
-		expect(screen.getByText('Version status')).toBeDefined();
+		expect(screen.getByRole('heading', { name: 'Versions' })).toBeDefined();
+		expect(screen.getByText('In use')).toBeDefined();
 	});
 
 	it('the Files tab names the folder and invents no files', () => {
@@ -242,7 +248,7 @@ describe('NgwaItemDetailSurface (WP-17 / D-08)', () => {
 		it('shows the text of the real file', async () => {
 			vi.mocked(tauriCmd.claudeConfigReadFile).mockResolvedValue('---\nname: g\n---\nDo the thing.');
 			renderWithClient(<NgwaItemDetailSurface item={skill()} />);
-			fireEvent.click(screen.getByRole('tab', { name: 'SKILL.md' }));
+			fireEvent.click(screen.getByRole('tab', { name: 'Text' }));
 			expect(await screen.findByText(/Do the thing\./)).toBeDefined();
 			expect(tauriCmd.claudeConfigReadFile).toHaveBeenCalledWith(path);
 			expect(screen.getByText(path)).toBeDefined();
@@ -251,13 +257,13 @@ describe('NgwaItemDetailSurface (WP-17 / D-08)', () => {
 		it('says why when the file cannot be read', async () => {
 			vi.mocked(tauriCmd.claudeConfigReadFile).mockRejectedValue('read failed: no such file');
 			renderWithClient(<NgwaItemDetailSurface item={skill()} />);
-			fireEvent.click(screen.getByRole('tab', { name: 'SKILL.md' }));
+			fireEvent.click(screen.getByRole('tab', { name: 'Text' }));
 			expect((await screen.findByRole('alert')).textContent).toContain('read failed: no such file');
 		});
 
 		it('has no such tab for a hook, which is a key in a settings file', () => {
 			renderWithClient(<NgwaItemDetailSurface item={makeItem({ kind: 'hook' })} />);
-			expect(screen.queryByRole('tab', { name: 'Body' })).toBeNull();
+			expect(screen.queryByRole('tab', { name: 'Text' })).toBeNull();
 		});
 
 		it('finds SKILL.md from a folder, and falls back to the store copy', () => {
@@ -275,14 +281,8 @@ describe('NgwaItemDetailSurface (WP-17 / D-08)', () => {
 		});
 	});
 
-	it('D-08 header: a pkg shows Open view · Disable · ⋯ and no Uninstall / Update / Hand to Chi chips', () => {
-		const item = makeItem({
-			id: 'pkg-studio',
-			kind: 'app',
-			state: 'update',
-			latest_version: '1.3.0',
-			origin: { ...makeItem({}).origin, source: 'registry' },
-		});
+	it('a package’s buttons: Open view, Turn off and ⋯; Remove and Hand to Chi sit beside it', () => {
+		const item = makeItem({ id: 'pkg-studio', kind: 'app' });
 		const actions = stubActions({ openView: act('Open view') });
 		renderWithClient(<NgwaItemDetailSurface item={item} actions={actions} />);
 
@@ -290,27 +290,29 @@ describe('NgwaItemDetailSurface (WP-17 / D-08)', () => {
 		const labels = Array.from(header.querySelectorAll('button')).map(
 			(b) => b.getAttribute('aria-label') ?? b.textContent?.trim()
 		);
-		expect(labels).toEqual(['Open view', 'Disable', 'More']);
-		expect(screen.queryByText(/Uninstall/)).toBeNull();
-		expect(screen.queryByText(/Update to/)).toBeNull();
-		expect(screen.queryByText('Hand to Chi')).toBeNull();
+		expect(labels).toEqual(['Open view', 'Turn off', 'More']);
 
-		fireEvent.click(screen.getByRole('button', { name: /Disable/ }));
+		fireEvent.click(screen.getByRole('button', { name: 'Turn off' }));
 		expect(actions.toggle.run).toHaveBeenCalledTimes(1);
-		fireEvent.click(screen.getByRole('button', { name: /Open view/ }));
+		fireEvent.click(screen.getByRole('button', { name: 'Open view' }));
 		expect(actions.openView?.run).toHaveBeenCalledTimes(1);
+		const about = screen.getByRole('complementary', { name: 'About it' });
+		fireEvent.click(within(about).getByRole('button', { name: 'Remove…' }));
+		expect(actions.remove.run).toHaveBeenCalledTimes(1);
+		fireEvent.click(within(about).getByRole('button', { name: 'Hand to Chi' }));
+		expect(actions.handToChi.run).toHaveBeenCalledTimes(1);
 	});
 
-	it('D-08 header: a pkg with no views has no Open view; Enable when disabled', () => {
+	it('a package with no views has no Open view; one that is off can be turned on', () => {
 		const item = makeItem({ id: 'pkg-x', kind: 'tool', state: 'disabled' });
 		renderWithClient(
-			<NgwaItemDetailSurface item={item} actions={stubActions({ toggle: act('Enable') })} />
+			<NgwaItemDetailSurface item={item} actions={stubActions({ toggle: act('Turn on') })} />
 		);
 		expect(screen.queryByRole('button', { name: /Open view/ })).toBeNull();
-		expect(screen.getByRole('button', { name: /Enable/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Turn on' })).toBeTruthy();
 	});
 
-	it('the ⋯ menu lists itemDotsMenu() with Reset as danger, and runs the picked action', () => {
+	it('the ⋯ menu lists the rest, Reset as danger, and runs the picked one', () => {
 		const item = makeItem({ id: 'pkg-studio', kind: 'app' });
 		const actions = stubActions({});
 		renderWithClient(<NgwaItemDetailSurface item={item} actions={actions} />);
@@ -318,10 +320,10 @@ describe('NgwaItemDetailSurface (WP-17 / D-08)', () => {
 		const menu = screen.getByRole('menu', { name: 'More' });
 		const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
 		expect(items.map((b) => b.textContent)).toEqual([
-			'Open manifest.json',
-			'Reveal install path',
-			'Reset settings to defaults',
-			'Copy as iyke',
+			'Open its description file',
+			'Show its folder',
+			'Reset its settings',
+			'Copy its command',
 		]);
 		expect(items[2].className).toContain('danger');
 		fireEvent.click(items[1]);
@@ -329,20 +331,23 @@ describe('NgwaItemDetailSurface (WP-17 / D-08)', () => {
 		expect(screen.queryByRole('menu')).toBeNull();
 	});
 
-	it('D-08 skill variant: Brief a Chi · ⋯, no Disable', () => {
+	it('a skill’s buttons: Hand to Chi and ⋯, which holds Turn off', () => {
 		const item = makeItem({ id: 'skill:personal:groundwork', kind: 'skill', name: 'groundwork' });
-		const actions = stubActions({ briefChi: act('Brief a Chi') });
+		const actions = stubActions({ briefChi: act('Hand to Chi') });
 		renderWithClient(<NgwaItemDetailSurface item={item} actions={actions} />);
 		const header = document.querySelector<HTMLElement>('[data-idacts]') as HTMLElement;
 		const labels = Array.from(header.querySelectorAll('button')).map(
 			(b) => b.getAttribute('aria-label') ?? b.textContent?.trim()
 		);
-		expect(labels).toEqual(['Brief a Chi', 'More']);
-		fireEvent.click(screen.getByRole('button', { name: /Brief a Chi/ }));
+		expect(labels).toEqual(['Hand to Chi', 'More']);
+		fireEvent.click(within(header).getByRole('button', { name: 'Hand to Chi' }));
 		expect(actions.briefChi?.run).toHaveBeenCalledTimes(1);
+		fireEvent.click(within(header).getByRole('button', { name: 'More' }));
+		fireEvent.click(screen.getByRole('menuitem', { name: 'Turn off' }));
+		expect(actions.toggle.run).toHaveBeenCalledTimes(1);
 	});
 
-	it('the Versions tab updates through the shared Update action', () => {
+	it('Versions updates through the same Update as everywhere else', () => {
 		const item = makeItem({
 			id: 'pkg-studio',
 			kind: 'app',
@@ -350,15 +355,65 @@ describe('NgwaItemDetailSurface (WP-17 / D-08)', () => {
 			latest_version: '1.3.0',
 		});
 		const actions = stubActions({ update: act('Update to 1.3.0') });
-		renderWithClient(<NgwaItemDetailSurface item={item} actions={actions} />);
-		fireEvent.click(screen.getByRole('tab', { name: 'Versions' }));
-		fireEvent.click(screen.getByText('Update to 1.3.0'));
+		renderWithClient(<NgwaItemDetailSurface item={item} actions={actions} tab="versions" />);
+		fireEvent.click(screen.getByRole('button', { name: 'Update to 1.3.0' }));
 		expect(actions.update.run).toHaveBeenCalledTimes(1);
 	});
 
-	// ── Flow tab (WP-31 review fix, Round 29) ───────────────────────────────
+	describe('taking back access', () => {
+		it('asks first; cancel changes nothing, and saying yes takes it back', async () => {
+			vi.mocked(tauriCmd.pkgTrustRevoke).mockResolvedValue(undefined as never);
+			renderWithClient(
+				<NgwaItemDetailSurface item={makeItem({ id: 'pkg-studio' })} tab="permissions" />
+			);
+			fireEvent.click(screen.getByRole('button', { name: 'Take back access…' }));
+			fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+			await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+			expect(tauriCmd.pkgTrustRevoke).not.toHaveBeenCalled();
+			fireEvent.click(screen.getByRole('button', { name: 'Take back access…' }));
+			fireEvent.click(
+				within(screen.getByRole('dialog')).getByRole('button', { name: 'Take back access' })
+			);
+			await waitFor(() => expect(tauriCmd.pkgTrustRevoke).toHaveBeenCalledWith('pkg-studio'));
+		});
+	});
 
-	it('mounts the flow renderer behind a Flow tab for a pkg declaring workflows[]', async () => {
+	describe('its settings', () => {
+		const field = (over: object) => ({
+			pkg_id: 'test-item',
+			schema: [{ key: 'columns', type: 'number', label: 'Columns', default: 4, ...over }],
+			values: {},
+		});
+		it('saves a number as a number when you leave the field, and never a wrong one', async () => {
+			vi.mocked(tauriCmd.pkgSettingsGet).mockResolvedValue(field({}) as never);
+			vi.mocked(tauriCmd.pkgSettingsSet).mockResolvedValue(undefined as never);
+			renderWithClient(<NgwaItemDetailSurface item={makeItem({})} tab="settings" />);
+			const input = await screen.findByLabelText<HTMLInputElement>('Columns');
+			expect(input.value).toBe('4');
+			fireEvent.change(input, { target: { value: 'six' } });
+			fireEvent.blur(input);
+			expect(screen.getByText('This has to be a number.')).toBeDefined();
+			expect(tauriCmd.pkgSettingsSet).not.toHaveBeenCalled();
+			fireEvent.change(input, { target: { value: '6' } });
+			expect(tauriCmd.pkgSettingsSet).not.toHaveBeenCalled();
+			fireEvent.blur(input);
+			await waitFor(() =>
+				expect(tauriCmd.pkgSettingsSet).toHaveBeenCalledWith('test-item', 'columns', 6)
+			);
+		});
+
+		it('a failed save says so', async () => {
+			vi.mocked(tauriCmd.pkgSettingsGet).mockResolvedValue(
+				field({ key: 'on', type: 'bool', label: 'On', default: false }) as never
+			);
+			vi.mocked(tauriCmd.pkgSettingsSet).mockRejectedValue(new Error('disk full'));
+			renderWithClient(<NgwaItemDetailSurface item={makeItem({})} tab="settings" />);
+			fireEvent.click(await screen.findByRole('switch', { name: 'On' }));
+			expect(await screen.findByText('Not saved: disk full')).toBeDefined();
+		});
+	});
+
+	it('mounts the flow renderer behind a Workflow section for a pkg declaring workflows[]', async () => {
 		vi.mocked(tauriCmd.pkgPreviewManifest).mockResolvedValueOnce({
 			id: 'com.ikenga.studio',
 			name: 'Studio',
@@ -398,7 +453,7 @@ describe('NgwaItemDetailSurface (WP-17 / D-08)', () => {
 		renderWithClient(<NgwaItemDetailSurface item={item} />);
 
 		// The tab appears once the manifest resolves…
-		const flowTab = await waitFor(() => screen.getByRole('tab', { name: 'Flow' }));
+		const flowTab = await waitFor(() => screen.getByRole('tab', { name: 'Workflow' }));
 		fireEvent.click(flowTab);
 
 		// …and the renderer is mounted with the graph `graph.ts` built.
@@ -409,17 +464,17 @@ describe('NgwaItemDetailSurface (WP-17 / D-08)', () => {
 		expect(screen.getByText('Publish Artifacts')).toBeDefined();
 	});
 
-	it('offers no Flow tab when the manifest declares no workflows[]', async () => {
+	it('offers no Workflow section when the manifest declares no workflows[]', async () => {
 		const item = makeItem({ id: 'pkg-plain', kind: 'app' });
 		renderWithClient(<NgwaItemDetailSurface item={item} />);
 
 		await waitFor(() => expect(screen.getByRole('tab', { name: 'Overview' })).toBeDefined());
-		expect(screen.queryByRole('tab', { name: 'Flow' })).toBeNull();
+		expect(screen.queryByRole('tab', { name: 'Workflow' })).toBeNull();
 	});
 });
 
-describe('NgwaItemDetailSurface — trust the server never evaluated', () => {
-	it('Permissions reads "Not available on this server": no unsigned/untrusted claim, no approve/revoke, no "sandboxed"', () => {
+describe('an item’s access on a server that doesn’t check it', () => {
+	it('says so: no claim that it is unsigned, and nothing to allow or take back', () => {
 		const REASON = 'trust evaluation is not available on this server: no trust store';
 		const item = makeItem({
 			id: 'com.x.app',
@@ -435,22 +490,20 @@ describe('NgwaItemDetailSurface — trust the server never evaluated', () => {
 			} as NgwaItem['trust'],
 		});
 		const { container } = renderWithClient(<NgwaItemDetailSurface item={item} />);
-		fireEvent.click(screen.getByRole('tab', { name: 'Permissions' }));
+		fireEvent.click(screen.getByRole('tab', { name: 'Access' }));
 		const note = container.querySelector('[data-trust-unavailable]') as HTMLElement;
 		expect(note.textContent).toContain('Not available on this server');
-		expect(note.textContent).toContain(REASON);
-		expect(container.querySelector('.badge.t-unsigned')).toBeNull();
-		for (const badge of container.querySelectorAll('.badge')) {
-			expect(badge.textContent).not.toMatch(/unsigned|untrusted/i);
-		}
-		expect(container.textContent).not.toContain('Runs fully sandboxed');
-		expect(screen.queryByRole('button', { name: /Revoke trust|Approve permissions/ })).toBeNull();
+		expect(note.textContent).toContain('That doesn’t mean com.x.app is unsigned');
+		// Nowhere else is it called unsigned.
+		expect(container.textContent?.match(/unsigned/gi)).toHaveLength(1);
+		expect(screen.queryByRole('button', { name: /^Allow|Take back access/ })).toBeNull();
 		// No manifest perms: unknown, never "none requested".
-		expect(note.textContent).toContain('declared permissions are unknown');
-		expect(container.querySelector('[data-perms-heading]')).toBeNull();
+		expect(note.textContent).toContain('we don’t know what it asks for');
+		expect(container.querySelector('[data-perms-declared]')).toBeNull();
+		expect(container.querySelector('[data-perms-none]')).toBeNull();
 	});
 
-	it('Permissions shows what the manifest DECLARES, marked not evaluated, with no approve/revoke', () => {
+	it('shows what it asks for, as asked and not as allowed', () => {
 		const REASON = 'trust evaluation is not available on this server: no trust store';
 		const item = makeItem({
 			id: 'com.x.app',
@@ -471,17 +524,12 @@ describe('NgwaItemDetailSurface — trust the server never evaluated', () => {
 			} as NgwaItem['trust'],
 		});
 		const { container } = renderWithClient(<NgwaItemDetailSurface item={item} />);
-		fireEvent.click(screen.getByRole('tab', { name: 'Permissions' }));
-		expect(container.querySelector('[data-trust-unavailable]')?.textContent).toContain(
-			'nothing here evaluated or approved it'
-		);
-		expect(container.querySelector('[data-perms-heading]')?.textContent).toBe(
-			'Sensitive permissions declared in the manifest — not evaluated (2)'
-		);
+		fireEvent.click(screen.getByRole('tab', { name: 'Access' }));
+		expect(screen.getByRole('heading', { name: 'What it asks for' })).toBeDefined();
+		expect(screen.queryByRole('heading', { name: 'What it can do' })).toBeNull();
 		const list = container.querySelector('[data-perms-declared]') as HTMLElement;
-		expect(list.textContent).toContain('shell:exec · git *');
-		expect(list.textContent).toContain('fs:write · $home/out/**');
-		expect(container.textContent).not.toContain('Runs fully sandboxed');
-		expect(screen.queryByRole('button', { name: /Revoke trust|Approve permissions/ })).toBeNull();
+		expect(list.textContent).toContain('git *');
+		expect(list.textContent).toContain('$home/out/**');
+		expect(screen.queryByRole('button', { name: /^Allow|Take back access/ })).toBeNull();
 	});
 });
