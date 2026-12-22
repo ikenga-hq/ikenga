@@ -108,6 +108,15 @@ export class SessionStore {
 		if (!this.final()) this.set({ problem: { kind: 'offline' } });
 	};
 
+	/** Drop the connection and try again now. */
+	retry(): void {
+		this.retrying = true;
+		this.client.disconnect();
+		this.retrying = false;
+		this.client.connect();
+	}
+	private retrying = false;
+
 	private connect(): void {
 		globalThis.addEventListener?.('online', this.online);
 		globalThis.addEventListener?.('offline', this.offline);
@@ -144,7 +153,7 @@ export class SessionStore {
 				globalThis.navigator?.onLine === false
 					? { kind: 'offline' }
 					: { kind: 'reconnecting', attempt: s.attempt, retryInMs: s.nextRetryDelayMs };
-		} else if (s.state === 'disconnected' && (this.listeners.size || this.lingering)) {
+		} else if (s.state === 'disconnected' && !this.retrying && (this.listeners.size || this.lingering)) {
 			// Not asked for by us, and not retried: access was taken away.
 			problem = { kind: 'refused', message: 'This device can no longer open it. Sign in again.' };
 		}

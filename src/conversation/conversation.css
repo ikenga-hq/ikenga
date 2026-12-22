@@ -1,0 +1,1122 @@
+/* The conversation view: reading (docs/chat/design/README.md). Everything
+ * starts with `tl`. The element that holds a conversation is the container
+ * `cv`, and its width decides the layout, never the window's. */
+
+.tl {
+	--cv-meta: 12px;
+	--tap: 28px;
+	--hang: 30px;
+	container: cv / inline-size;
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	width: 100%;
+	height: 100%;
+	background: var(--bg-base);
+	color: var(--fg);
+	font-family: var(--font-body);
+	font-size: var(--body-size);
+	line-height: 1.5;
+}
+.tl-under {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+}
+[data-touch].tl,
+[data-touch].tl-pop {
+	--cv-meta: 13px;
+	--tap: 44px;
+}
+.tl :focus-visible,
+.tl-pop :focus-visible {
+	outline: 2px solid var(--fg);
+	outline-offset: 2px;
+}
+/* No ligatures: code must look exactly like what is in the file or will run.
+ * `!important` because every `font:` shorthand turns them back on. */
+.tl :is(pre, code, .tl-mono) {
+	font-variant-ligatures: none !important;
+}
+.tl-mono {
+	font-family: var(--font-mono);
+}
+.tl svg {
+	flex: none;
+}
+.tl-sr {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+/* ── Buttons ─────────────────────────────────────────────────────────────── */
+.tl-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	flex: none;
+	min-height: max(32px, var(--tap, 28px));
+	padding: 0 12px;
+	background: var(--bg-raised);
+	border: 1px solid var(--edge);
+	border-radius: var(--radius-md);
+	color: var(--fg);
+	font: 500 13px/1.3 var(--font-body);
+	text-align: center;
+	cursor: pointer;
+}
+.tl-btn:hover {
+	border-color: var(--fg-muted);
+}
+.tl-btn.pri {
+	background: var(--primary);
+	border-color: var(--primary);
+	color: var(--primary-fg);
+}
+.tl-btn.pri:hover {
+	border-color: var(--fg);
+}
+.tl-btn.bad {
+	background: var(--danger-fill);
+	border-color: var(--danger-fill);
+	color: #fff;
+}
+.tl-btn.ghost {
+	background: transparent;
+	border-color: transparent;
+	color: var(--fg-muted);
+}
+.tl-btn.ghost:hover {
+	background: var(--bg-raised);
+	color: var(--fg);
+}
+.tl-btn.ico {
+	width: max(32px, var(--tap, 28px));
+	padding: 0;
+}
+.tl-btn:disabled,
+.tl-btn[aria-disabled="true"] {
+	cursor: not-allowed;
+	background: transparent;
+	border-color: var(--border);
+	color: var(--fg-muted);
+}
+.tl-btn.ghost:disabled {
+	border-color: transparent;
+	opacity: 0.6;
+}
+[data-touch] .tl-btn {
+	padding: 0 14px;
+	font-size: 15px;
+}
+[data-touch] .tl-btn.ico {
+	padding: 0;
+}
+/* One main button on screen: an open request comes first. */
+.tl[data-asking] .tl-fail .tl-btn.pri {
+	background: var(--bg-raised);
+	border-color: var(--edge);
+	color: var(--fg);
+}
+
+/* ── State mark: the shape carries the state, colour repeats it ──────────── */
+.tl-mk {
+	flex: none;
+	width: 12px;
+	height: 12px;
+	color: var(--fg-muted);
+}
+.tl-mk[data-tone="needs"] {
+	color: var(--achievement-mark);
+}
+.tl-mk[data-tone="live"] {
+	color: var(--live-mark);
+	animation: tl-pulse 1.6s var(--ease-calm) infinite;
+}
+.tl-mk[data-tone="bad"] {
+	color: var(--danger-mark);
+}
+@keyframes tl-pulse {
+	50% {
+		opacity: 0.6;
+	}
+}
+.tl-st {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: var(--cv-meta, 12px);
+	font-weight: 500;
+	white-space: nowrap;
+}
+
+/* ── Header, and the strip under it ──────────────────────────────────────── */
+.tl-head {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 44px;
+	padding: 4px 8px 4px 16px;
+	border-bottom: 1px solid var(--border-soft);
+}
+[data-touch] .tl-head {
+	min-height: 56px;
+}
+.tl-head[data-back] {
+	padding-left: 4px;
+}
+.tl-ti {
+	flex: 1;
+	min-width: 0;
+}
+.tl-ti h2 {
+	margin: 0;
+	font-size: var(--text-h4);
+	font-weight: 600;
+	line-height: 1.3;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+[data-touch] .tl-ti h2 {
+	font-size: 16px;
+}
+.tl-ti p {
+	margin: 0;
+	font-size: var(--cv-meta);
+	line-height: 1.3;
+	color: var(--fg-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.tl-ti input {
+	width: 100%;
+	padding: 2px 6px;
+	background: var(--bg-sunken);
+	border: 1px solid var(--edge);
+	border-radius: var(--radius-sm);
+	color: inherit;
+	font: inherit;
+	font-weight: 600;
+}
+[data-touch] .tl-ti input {
+	min-height: 44px;
+	font-size: 16px;
+}
+.tl-cost {
+	font: var(--cv-meta) var(--font-mono);
+	color: var(--fg-muted);
+	white-space: nowrap;
+}
+/* A turn is running: the one line that moves. */
+.tl-ember {
+	flex: none;
+	height: 2px;
+	margin-top: -2px;
+	background: linear-gradient(
+			90deg,
+			transparent,
+			var(--ember) 25%,
+			var(--ember-soft) 50%,
+			var(--ember) 75%,
+			transparent
+		)
+		0 0 / 200% 100%;
+	animation: tl-ember 2.4s ease-in-out infinite;
+}
+@keyframes tl-ember {
+	to {
+		background-position: 200% 0;
+	}
+}
+.tl-note {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-height: 40px;
+	padding: 6px 16px;
+	background: var(--bg-raised);
+	border-bottom: 1px solid var(--border);
+	font-size: 13px;
+}
+.tl-note p {
+	margin: 0;
+	color: var(--fg-muted);
+}
+.tl-note b {
+	font-weight: 600;
+	color: var(--fg);
+}
+
+/* ── The list ────────────────────────────────────────────────────────────── */
+.tl-list {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+.tl-scroll {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	overflow-x: hidden;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	/* The list keeps the reader's place itself. */
+	overflow-anchor: none;
+}
+.tl-scroll:focus-visible {
+	outline-offset: -2px;
+}
+.tl-flow {
+	width: 100%;
+	max-width: 790px;
+	margin: 0 auto;
+	padding: 16px 16px 14px calc(16px + var(--hang));
+}
+.tl-row {
+	min-width: 0;
+	padding-bottom: 14px;
+}
+.tl-row[data-kind="end"] {
+	padding-bottom: 28px;
+}
+.tl-gl {
+	flex: none;
+	display: grid;
+	place-items: center;
+	width: 16px;
+	margin-left: calc(-1 * var(--hang));
+	margin-right: calc(var(--hang) - 16px);
+	color: var(--fg-muted);
+}
+.tl-jump {
+	position: absolute;
+	left: 50%;
+	bottom: 10px;
+	z-index: 2;
+	transform: translateX(-50%);
+	border-radius: var(--radius-pill);
+	box-shadow: var(--shadow-2);
+	white-space: nowrap;
+}
+.tl-jump[data-needs] {
+	border-color: var(--achievement-mark);
+}
+
+/* ── The prompt heads its turn: full measure, no bubble, no side ─────────── */
+.tl-prompt {
+	margin-left: calc(-1 * var(--hang));
+	padding: 10px 14px 12px;
+	background: var(--bg-raised);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+}
+.tl-prompt header {
+	display: flex;
+	gap: 6px;
+	margin-bottom: 2px;
+	font-size: var(--cv-meta);
+	color: var(--fg-muted);
+}
+.tl-prompt header b {
+	font-weight: 600;
+	color: var(--fg);
+}
+.tl-prompt p {
+	margin: 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+/* ── Replies ─────────────────────────────────────────────────────────────── */
+.tl .tl-md article {
+	color: inherit;
+	font-size: calc(var(--body-size) + 1px);
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+}
+[data-touch].tl .tl-md article {
+	font-size: 16px;
+	line-height: 1.55;
+}
+.tl-md > * + * {
+	margin-top: 10px;
+}
+.tl .tl-md article > :first-child {
+	margin-top: 0;
+}
+.tl .tl-md article > :last-child {
+	margin-bottom: 0;
+}
+.tl .tl-md :is(h1, h2, h3, h4, h5, h6) {
+	font-size: 1.1em;
+	line-height: 1.35;
+}
+.tl .tl-md h1 {
+	font-size: 1.3em;
+}
+.tl .tl-md h2 {
+	font-size: 1.2em;
+}
+.tl .tl-md a {
+	color: inherit;
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+.tl .tl-md table {
+	display: block;
+	overflow-x: auto;
+}
+.tl-host {
+	color: var(--fg-muted);
+	font-size: var(--cv-meta);
+}
+.tl-caret > article:last-child > :last-child:not(div)::after {
+	content: "";
+	display: inline-block;
+	width: 7px;
+	height: 1.05em;
+	margin-left: 3px;
+	vertical-align: -2px;
+	background: var(--ember);
+}
+
+/* ── Work rows: the mark hangs in the margin, text shares the prose edge ─── */
+.tl-wk {
+	display: flex;
+	align-items: center;
+	width: 100%;
+	min-height: var(--tap);
+	padding: 0;
+	background: none;
+	border: 0;
+	border-radius: var(--radius-sm);
+	color: var(--fg-muted);
+	font: 400 var(--cv-meta) / 1.4 var(--font-body);
+	text-align: left;
+}
+button.tl-wk {
+	cursor: pointer;
+}
+button.tl-wk:hover {
+	color: var(--fg);
+}
+.tl-wk .v {
+	flex: none;
+	max-width: 60%;
+	margin-right: 8px;
+	overflow: hidden;
+	color: var(--fg);
+	font-weight: 500;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.tl-wk .t {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.tl-wk .t.tl-mono {
+	font-size: 0.96em;
+}
+.tl-wk .t.wrap {
+	white-space: normal;
+}
+.tl-wk .r {
+	flex: none;
+	margin-left: auto;
+	padding-left: 12px;
+	white-space: nowrap;
+}
+.tl-wk .r[data-bad] {
+	color: var(--danger-text);
+	font-weight: 500;
+}
+.tl-wk .c {
+	flex: none;
+	margin-left: auto;
+	padding-left: 8px;
+}
+.tl-wk .r + .c {
+	margin-left: 0;
+}
+.tl-wk[aria-expanded="true"] .c {
+	padding: 0 0 0 8px;
+}
+.tl-wk[aria-expanded="true"] .c svg {
+	transform: rotate(90deg);
+}
+.tl-steps {
+	margin: 2px 0 0;
+	padding: 0 0 0 12px;
+	border-left: 1px solid var(--border);
+	list-style: none;
+}
+.tl-steps .tl-gl {
+	margin: 0 8px 0 0;
+}
+.tl-steps .tl-row {
+	padding-bottom: 8px;
+}
+.tl-plain {
+	margin: 2px 0 8px;
+	padding: 8px 10px;
+	background: var(--bg-sunken);
+	border: 1px solid var(--border-soft);
+	border-radius: var(--radius-sm);
+	color: var(--fg-muted);
+	font-size: var(--cv-meta);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.tl pre {
+	margin: 0;
+	font: var(--cv-meta) / 1.6 var(--font-mono);
+}
+.tl pre.tl-plain {
+	margin: 2px 0 8px;
+}
+
+/* ── Boxes: commands and edits ───────────────────────────────────────────── */
+.tl-box {
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+	background: var(--bg-surface);
+	overflow: hidden;
+}
+.tl-boxh {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: calc(var(--tap) + 4px);
+	padding: 0 6px 0 10px;
+	font-size: var(--cv-meta);
+}
+.tl-boxh > svg {
+	color: var(--fg-muted);
+}
+.tl-boxh > span {
+	white-space: nowrap;
+}
+.tl-boxh .p {
+	flex: 0 1 auto;
+	min-width: 0;
+}
+.tl-boxh .n i {
+	font-style: normal;
+	color: var(--live-text);
+}
+.tl-boxh .n i + i {
+	margin-left: 6px;
+	color: var(--danger-text);
+}
+.tl-boxh .r {
+	flex: none;
+	margin-left: auto;
+	padding-right: 4px;
+	color: var(--fg-muted);
+}
+.tl-boxh .r[data-bad] {
+	color: var(--danger-text);
+	font-weight: 500;
+}
+.tl-boxh .tl-btn {
+	margin-left: auto;
+	min-height: max(26px, var(--tap));
+	padding: 0 8px;
+	font-size: 12px;
+}
+.tl-boxh .r + .tl-btn {
+	margin-left: 0;
+}
+[data-touch] .tl-boxh .tl-btn {
+	font-size: 15px;
+}
+.tl-scr {
+	overflow-x: auto;
+	background: var(--bg-sunken);
+	border-top: 1px solid var(--border-soft);
+}
+.tl-scr:focus-visible {
+	outline-offset: -2px;
+}
+.tl-cmd,
+.tl-out {
+	padding: 8px 10px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.tl-cmd::before {
+	content: "$ ";
+	color: var(--fg-muted);
+}
+.tl-out {
+	color: var(--fg-muted);
+}
+.tl-more {
+	display: block;
+	width: 100%;
+	min-height: var(--tap);
+	padding: 0 10px;
+	background: var(--bg-surface);
+	border: 0;
+	border-top: 1px solid var(--border-soft);
+	color: var(--fg-muted);
+	font: 400 var(--cv-meta) / 1.4 var(--font-body);
+	text-align: left;
+}
+button.tl-more {
+	cursor: pointer;
+}
+button.tl-more:hover {
+	background: var(--bg-raised);
+	color: var(--fg);
+}
+p.tl-more {
+	display: flex;
+	align-items: center;
+	margin: 0;
+}
+.tl .tl-more:focus-visible {
+	outline-offset: -2px;
+}
+.tl pre.tl-diff {
+	display: grid;
+	grid-template-columns: max-content max-content minmax(max-content, 1fr);
+	width: max-content;
+	min-width: 100%;
+	padding: 8px 0;
+	font: 13px/20px var(--font-mono);
+}
+.tl-diff > span {
+	display: contents;
+}
+.tl-diff :is(i, s, code) {
+	font: inherit;
+	text-decoration: none;
+	white-space: pre;
+}
+.tl-diff i {
+	min-width: 10px;
+	padding-right: 4px;
+	color: var(--fg-muted);
+	font-size: 12px;
+	text-align: right;
+	user-select: none;
+}
+.tl-diff[data-numbered] i {
+	min-width: 40px;
+	padding: 0 12px 0 8px;
+}
+.tl-diff s {
+	width: 16px;
+	user-select: none;
+}
+.tl-diff code {
+	padding-right: 14px;
+}
+.tl-diff [data-line="+"] > * {
+	background: var(--live-wash);
+}
+.tl-diff [data-line="+"] i {
+	box-shadow: inset 2px 0 0 var(--live-mark);
+}
+.tl-diff [data-line="+"] s {
+	color: var(--live-text);
+}
+.tl-diff [data-line="-"] > * {
+	background: var(--danger-wash);
+}
+.tl-diff [data-line="-"] i {
+	box-shadow: inset 2px 0 0 var(--danger-mark);
+}
+.tl-diff [data-line="-"] s {
+	color: var(--danger-text);
+}
+.tl-diff [data-line="…"] > * {
+	color: var(--fg-muted);
+}
+
+/* A name cut in the middle, so its ending stays. */
+.tl-mid {
+	display: flex;
+	min-width: 0;
+	max-width: 100%;
+}
+.tl-mid > span {
+	flex: none;
+	white-space: pre;
+}
+.tl-mid > :first-child {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* ── Files ───────────────────────────────────────────────────────────────── */
+.tl-stack {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 14px;
+}
+.tl-files {
+	margin: 0;
+	padding: 0;
+	border-radius: var(--radius-lg);
+	list-style: none;
+}
+.tl-files > li + li {
+	border-top: 1px solid var(--border-soft);
+}
+.tl-file {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-height: 56px;
+	padding: 10px 16px;
+}
+.tl-file > svg {
+	color: var(--fg-muted);
+}
+.tl-file > :is(div, span) {
+	flex: 1;
+	min-width: 0;
+	display: block;
+}
+.tl-file b {
+	display: block;
+	font-size: 14px;
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+[data-touch] .tl-file b {
+	font-size: 16px;
+}
+.tl-file small {
+	display: block;
+	color: var(--fg-muted);
+	font-size: 13px;
+}
+.tl-file em {
+	display: block;
+	font-size: 13px;
+	font-style: normal;
+}
+.tl-audio audio {
+	display: block;
+	width: calc(100% - 32px);
+	height: max(40px, var(--tap));
+	margin: 0 16px 12px;
+}
+.tl-web {
+	display: flex;
+	margin: 10px 0;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-lg);
+	background: var(--bg-surface);
+}
+.tl-webimg {
+	display: block;
+	margin: 10px 0;
+}
+.tl-webimg img {
+	display: block;
+	max-width: 100%;
+	max-height: 420px;
+	border-radius: var(--radius-md);
+}
+.tl-pics {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 8px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.tl-pics[data-n="1"] {
+	grid-template-columns: minmax(0, 440px);
+}
+.tl-pics[data-n="2"] {
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.tl-pics[data-n="3"] {
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.tl-pic {
+	display: block;
+	width: 100%;
+	padding: 0;
+	background: none;
+	border: 0;
+	border-radius: var(--radius-md);
+	color: var(--fg);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.tl-im {
+	position: relative;
+	display: grid;
+	place-items: center;
+	aspect-ratio: 16 / 10;
+	overflow: hidden;
+	background: var(--bg-sunken);
+	border: 1px solid var(--edge);
+	border-radius: var(--radius-md);
+	color: var(--fg-muted);
+	font-size: var(--cv-meta);
+	text-align: center;
+}
+.tl-pic:hover .tl-im {
+	border-color: var(--fg);
+}
+.tl-im img {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+}
+.tl-play {
+	display: grid;
+	place-items: center;
+	width: 52px;
+	height: 52px;
+	padding-left: 3px;
+	border-radius: 50%;
+	background: rgb(12 10 8 / 0.82);
+	color: #fff;
+}
+.tl-plus {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	background: rgb(12 10 8 / 0.82);
+	color: #fff;
+	font-size: 16px;
+	font-weight: 600;
+}
+.tl-cap {
+	display: block;
+	margin-top: 4px;
+	color: var(--fg-muted);
+	font-size: var(--cv-meta);
+}
+.tl-atts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin: 8px 0 0;
+	padding: 0;
+	list-style: none;
+}
+.tl-atts > li {
+	max-width: 100%;
+}
+.tl-chip {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	max-width: 100%;
+	min-height: 44px;
+	padding: 4px 12px 4px 4px;
+	background: var(--bg-surface);
+	border: 1px solid var(--edge);
+	border-radius: var(--radius-md);
+	color: var(--fg);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.tl-chip:hover {
+	border-color: var(--fg);
+}
+.tl-chip .tn {
+	flex: none;
+	display: grid;
+	place-items: center;
+	width: 46px;
+	height: 36px;
+	overflow: hidden;
+	background: var(--bg-sunken);
+	border-radius: var(--radius-sm);
+	color: var(--fg-muted);
+}
+.tl-chip .tn img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+.tl-chip .tx {
+	min-width: 0;
+	font-size: var(--cv-meta);
+	line-height: 1.35;
+}
+.tl-chip b {
+	display: block;
+	max-width: 200px;
+	font-weight: 500;
+}
+.tl-chip small {
+	display: block;
+	color: var(--fg-muted);
+	font-size: 1em;
+}
+
+/* ── The end of a turn, failures, waiting ────────────────────────────────── */
+.tl-end {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin: 4px 0 0 calc(-1 * var(--hang));
+	color: var(--fg-muted);
+	font-size: var(--cv-meta);
+	font-variant-numeric: tabular-nums;
+}
+.tl-end::after {
+	content: "";
+	flex: 1;
+	height: 1px;
+	background: var(--border);
+}
+.tl-end > svg {
+	color: var(--chip-carve);
+}
+.tl-end b {
+	color: var(--fg);
+	font-weight: 500;
+}
+.tl-fail {
+	margin-left: calc(-1 * var(--hang));
+	padding: 12px 14px;
+	background: var(--danger-wash);
+	border: 1px solid var(--danger-mark);
+	border-radius: var(--radius-lg);
+}
+.tl-fail[data-calm] {
+	background: var(--bg-surface);
+	border-color: var(--edge);
+}
+.tl-fail h3 {
+	display: flex;
+	gap: 10px;
+	margin: 0;
+	font-size: 14px;
+	font-weight: 600;
+	line-height: 1.4;
+}
+[data-touch] .tl-fail h3 {
+	font-size: 16px;
+}
+.tl-fail h3 svg {
+	margin-top: 2px;
+	color: var(--danger-mark);
+}
+.tl-fail[data-calm] h3 svg {
+	color: var(--fg-muted);
+}
+.tl-fail > :not(h3) {
+	margin-left: 26px;
+}
+.tl-fail > p {
+	margin-top: 0;
+	margin-bottom: 0;
+	color: var(--fg-muted);
+}
+.tl-acts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 12px;
+}
+.tl .tl-fail > pre.tl-plain {
+	margin: 10px 0 0 26px;
+}
+.tl-say {
+	display: flex;
+	align-items: center;
+	min-height: 20px;
+	color: var(--fg-muted);
+	font-size: var(--cv-meta);
+}
+.tl-warn {
+	display: flex;
+	gap: 8px;
+	margin: 0 0 8px calc(-1 * var(--hang));
+	color: var(--danger-text);
+	font-size: var(--cv-meta);
+	font-weight: 500;
+}
+.tl-ask {
+	margin-left: calc(-1 * var(--hang));
+}
+
+/* ── Loading, empty, gone ────────────────────────────────────────────────── */
+.tl-ghosts {
+	display: grid;
+	gap: 16px;
+	width: 100%;
+	max-width: 790px;
+	margin: 0 auto;
+	padding: 16px 16px 16px calc(16px + var(--hang));
+	/* Nothing for the first moment: most conversations are there by then. */
+	animation: tl-late 0.3s step-end;
+}
+@keyframes tl-late {
+	from {
+		opacity: 0;
+	}
+}
+.tl-ghosts i {
+	display: block;
+	height: 10px;
+	background: var(--bg-raised);
+	border-radius: 5px;
+}
+.tl-ghosts .b {
+	height: 62px;
+	margin-left: calc(-1 * var(--hang));
+	border-radius: var(--radius-md);
+}
+.tl-ghosts .c {
+	height: 96px;
+	border-radius: var(--radius-md);
+}
+.tl-empty {
+	display: grid;
+	flex: 1;
+	align-content: center;
+	justify-items: start;
+	gap: 4px;
+	width: 100%;
+	max-width: 560px;
+	margin: 0 auto;
+	padding: 32px 16px;
+}
+.tl-empty h3 {
+	margin: 0;
+	font-size: 16px;
+	font-weight: 600;
+}
+.tl-empty p {
+	margin: 0;
+	max-width: 52ch;
+	color: var(--fg-muted);
+}
+.tl-empty .tl-btn {
+	margin-top: 10px;
+}
+
+/* ── The viewer over the conversation ────────────────────────────────────── */
+.tl-viewer {
+	container: vwr / inline-size;
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	width: 100%;
+	height: 100%;
+	background: var(--bg-base);
+	outline: 0;
+}
+.tl > .tl-viewer {
+	position: absolute;
+	inset: 0;
+	z-index: 10;
+}
+.tl-viewer .tl-head {
+	padding-left: 16px;
+}
+[data-touch] .tl-viewer .tl-head {
+	padding-left: 4px;
+}
+.tl-flip {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	color: var(--fg-muted);
+	font-size: var(--cv-meta);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.tl-vbody {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	background: var(--bg-sunken);
+}
+.tl-vbody > :is(video, audio) {
+	display: block;
+	width: 100%;
+	max-height: 100%;
+	margin: auto;
+}
+.tl-vmsg {
+	display: grid;
+	place-content: center;
+	justify-items: center;
+	gap: 12px;
+	height: 100%;
+	padding: 24px;
+	color: var(--fg-muted);
+	text-align: center;
+}
+.tl-vmsg p {
+	margin: 0;
+	max-width: 44ch;
+}
+
+/* ── Menu on a phone: rows big enough for a thumb ────────────────────────── */
+.tl-pop[data-touch] [role="menuitem"] {
+	min-height: 48px;
+	font-size: 16px;
+}
+.tl-pop [role="menuitem"] small {
+	display: block;
+	color: var(--fg-muted);
+	font-size: 12px;
+	line-height: 1.35;
+	white-space: normal;
+}
+.tl-pop [role="menuitem"][data-disabled] {
+	opacity: 1;
+	color: var(--fg-muted);
+}
+
+/* ── The pane decides, not the window ────────────────────────────────────── */
+@container cv (max-width: 520px) {
+	.tl-flow,
+	.tl-ghosts {
+		--hang: 0px;
+		padding: 12px 12px 10px;
+	}
+	.tl-gl {
+		margin: 0 8px 0 0;
+	}
+	.tl-cost {
+		display: none;
+	}
+}
+@container cv (max-width: 620px) {
+	.tl-pics:is([data-n="3"], [data-n="4"]) {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}

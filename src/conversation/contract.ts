@@ -78,6 +78,8 @@ export interface Turn {
 		durationMs: number | null;
 		/** Absent when unknown or not for this person: draw nothing. */
 		costUsd?: number;
+		/** The whole conversation's cost at that point; absent likewise. */
+		totalUsd?: number;
 	} | null;
 }
 

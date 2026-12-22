@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Info, Loader2 } from 'lucide-react';
 import type { CodeEditorHandle } from '@ikenga/ui-lib';
 import { Markdown } from '@/components/markdown';
-import { fsRead } from '@/lib/tauri-cmd';
+import { readViewerFile } from '../lib/read-file';
 import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
 import { isPreviewTooLarge } from '../lib/preview-cap';
 import { hasImageRefs } from '../lib/markdown-assets';
@@ -47,7 +47,7 @@ function MarkdownReadOnly({ path }: { path: string }) {
 	useEffect(() => {
 		let cancelled = false;
 		setState({ kind: 'loading' });
-		fsRead(path)
+		readViewerFile(path)
 			.then((res) => {
 				if (!cancelled) setState({ kind: 'ready', body: decode(res.bytes) });
 			})

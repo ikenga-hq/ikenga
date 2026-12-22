@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import DOMPurify from 'dompurify';
 import mammoth from 'mammoth';
-import { fsRead } from '@/lib/tauri-cmd';
+import { readViewerFile } from '../lib/read-file';
 import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
 import { isPreviewTooLarge } from '../lib/preview-cap';
 
@@ -78,7 +78,7 @@ export function DocxView({ path }: DocxViewProps) {
 	useEffect(() => {
 		let cancelled = false;
 		setState({ kind: 'loading' });
-		fsRead(path)
+		readViewerFile(path)
 			.then((res) => docxToHtml(new Uint8Array(res.bytes)))
 			.then((html) => {
 				if (!cancelled) setState({ kind: 'ready', html });

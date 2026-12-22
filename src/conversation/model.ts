@@ -571,6 +571,8 @@ export class ConversationModel {
 		turn.end!.durationMs = num(e.duration_ms);
 		const cost = num(e.cost_usd);
 		if (cost !== null) turn.end!.costUsd = cost;
+		const total = num(e.cost_total_usd);
+		if (total !== null) turn.end!.totalUsd = total;
 		this.touch(turn, m.seq);
 		this.open = null;
 	}
