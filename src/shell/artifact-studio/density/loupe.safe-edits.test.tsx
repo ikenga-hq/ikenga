@@ -59,7 +59,6 @@ vi.mock('@/shell/artifact-studio/dom-inspector', () => ({ domInspectorSlot: () =
 vi.mock('@/shell/artifact-studio/session-tab', () => ({ SessionTab: () => null }));
 vi.mock('@/shell/artifact-studio/send-to', () => ({
 	useSendTo: () => ({ to: { kind: 'copy' }, sessions: [], linked: null, now: 0 }),
-	useSendHeld: () => {},
 }));
 vi.mock('@ikenga/ui-lib', () => ({
 	CodeEditor: (p: { value: string; onChange: (v: string) => void; readOnly?: boolean }) => (
