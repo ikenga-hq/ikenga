@@ -109,11 +109,11 @@ mod tests {
 
     #[test]
     fn role_defaults_match_the_locked_decision() {
-        assert_eq!(default_model_for_role("chi"), Some("claude-sonnet-5-5"));
-        assert_eq!(default_model_for_role("pane"), Some("claude-sonnet-5-5"));
-        assert_eq!(default_model_for_role("plan"), Some("claude-opus-5-5"));
+        assert_eq!(default_model_for_role("chi"), Some("claude-sonnet-5-6"));
+        assert_eq!(default_model_for_role("pane"), Some("claude-sonnet-5-6"));
+        assert_eq!(default_model_for_role("plan"), Some("claude-opus-5-6"));
         assert_eq!(default_model_for_role("review"), None);
-        assert_eq!(catalog().default_model, "claude-sonnet-5-5");
+        assert_eq!(catalog().default_model, "claude-sonnet-5-6");
     }
 
     #[test]
@@ -124,9 +124,9 @@ mod tests {
         }
         assert_eq!(
             find_model("fable").map(|m| m.id.as_str()),
-            Some("claude-fable-5-1")
+            Some("claude-fable-5-2")
         );
-        assert!(find_model("claude-fable-5-1")
+        assert!(find_model("claude-fable-5-2")
             .unwrap()
             .default_for
             .is_empty());
