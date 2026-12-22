@@ -2,7 +2,8 @@
 
 import type { NeedsYou } from '@/lib/queries/needs-you';
 import { formatRelativeTime } from '@/lib/relative-time';
-import type { OpenSession, PastSession, SessionDoing } from './home-data';
+import type { SessionDoing } from '@/shell/companion/session-state';
+import type { OpenSession, PastSession } from './home-data';
 
 const NUMBERS = [
 	'No',
@@ -58,17 +59,22 @@ const TOOL_WORDS: Record<string, string> = {
 };
 
 export function doingText(doing: SessionDoing, now: number): string {
+	const time = 'since' in doing && doing.since != null ? ` · ${lasting(now - doing.since)}` : '';
 	switch (doing.kind) {
 		case 'working': {
 			const what = doing.tool ? (TOOL_WORDS[doing.tool] ?? `using ${doing.tool}`) : 'working';
-			return `${what} · ${lasting(now - doing.since)}`;
+			return `${what}${time}`;
 		}
 		case 'idle':
-			return `done, ready for your next instruction · ${lasting(now - doing.since)}`;
+			return `done, ready for your next instruction${time}`;
 		case 'silent':
 			return `no activity for ${lasting(now - doing.since)}`;
+		case 'starting':
+			return 'starting';
 		case 'open':
 			return 'open';
+		case 'over':
+			return 'ended';
 	}
 }
 

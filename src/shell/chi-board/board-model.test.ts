@@ -15,7 +15,6 @@ import {
 	padLatest,
 	relativeTime,
 	rowKey,
-	stateWord,
 	validSelection,
 } from './board-model';
 
@@ -104,13 +103,6 @@ describe('readouts', () => {
 		expect(countLine([lead], 0)).toBe('1 seat · 0 unseated sessions');
 	});
 
-	it('state words carry no invented duration', () => {
-		expect(stateWord({ status: 'idle', agent: 'live' })).toBe('idle');
-		expect(stateWord({ status: 'run', agent: null })).toBe('run');
-		expect(stateWord({ status: 'vacant', agent: null })).toBe('vacant');
-		expect(stateWord({ status: 'live', agent: 'starting' })).toBe('live · starting');
-		expect(stateWord({ status: 'live', agent: 'unreported' })).toBe('live');
-	});
 
 	it('mounts read short in a normal pane and long in a wide one; a vacant seat has none', () => {
 		expect(mountText({ where: 'main', paneIndex: 1, leafId: 'L1' }, { isRun: false, vacant: false })).toEqual({

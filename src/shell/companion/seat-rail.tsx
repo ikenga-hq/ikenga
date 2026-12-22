@@ -1,38 +1,36 @@
-// WP-67 — the seat rail (D-09 `seats-companion.html`, the primary seat
-// surface, DEC-66). It replaces the session tabs (spec §3.11 #66): seat rows
-// directly under the dispatch bar, then an "Unseated" group, then the iyke
-// form of what ↵ would do.
+// The Chi sidebar's session list: every seat, then every session with no
+// seat, grouped by whether it needs you, is working, or is quiet. It draws
+// `useSeatRoster()` read through `session-state.ts`, like the seat board.
 //
-//   click        select — targets the seat AND scopes the permission, cost
-//                and tool-feed panels to its session (G-SEATS §9.1)
-//   dbl / ↵      open its terminal in a pane
+//   click / ↵    show it in the Companion and open its terminal (one that is
+//                popped out stays in its own window)
+//   ↑ ↓ Home End move and show, without opening (one tab stop)
 //   drag         onto a pane: centre mounts it as a tab, an edge splits
-//                (the gesture ported from D-09's Explorer variant)
-//   right / ⋯    the seat menu (right-click never selects: selecting would
-//                also retarget dispatch)
-//   ↑ ↓ Home End rove + select (one tab stop, roving tabindex)
+//   right / ⋯    the seat menu
 //   F2 rename · Delete remove (confirms) · Shift+F10 / ContextMenu menu
 //
-// ADR-021: rows carry state and addresses only — never model output.
+// None of these change where instructions go; *Make dispatch target* does.
+//
+// ADR-021: rows carry state and the user's own words, never model output.
 
 import {
 	AppWindow,
 	Copy,
-	FileEdit,
 	Inbox,
 	LayoutGrid,
+	Lock,
 	MoreHorizontal,
 	Plus,
-	ShieldAlert,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cn } from '@/components/ui/utils';
 import { useDragState } from '@/lib/panes/drag-state';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { beginPointerDrag } from '@/lib/panes/pointer-drag';
-import { UI_SEAT_CLIENT } from '@/lib/queries/seats';
+import { runCommand } from '@/lib/keymap/commands';
+import { invalidateSeats, UI_SEAT_CLIENT } from '@/lib/queries/seats';
 import { type CompanionTarget, useShellStore } from '@/lib/shell/shell-store';
-import type { SeatStatus, SeatView } from '@/lib/tauri-cmd';
+import type { SeatView } from '@/lib/tauri-cmd';
 import { useDetachedSurfaces } from '@/lib/window/detached-surfaces';
 import { mountSignature, movedToWindow } from '@/shell/chi-board/board-model';
 import { type RunAttachState, useRunAttachedTerminal } from '@/terminal/attach-run';
@@ -71,152 +69,112 @@ import { canPopOut, POP_OUT_DESKTOP_ONLY } from '@/lib/window/window-two';
 import {
 	atName,
 	checkSeatName,
-	engineResumeFlag,
-	engineShort,
+	engineName,
 	heldByOther,
 	holdText,
 	iykeChiRun,
 	iykeSendToSeat,
 	iykeSendToTerminal,
-	padText,
 	seatSessionRef,
-	seatWhoLine,
-	stateDotColor,
-	UNREPORTED,
 } from './seat-model';
 import { formatSeatTime } from './seat-notice';
 import type { SeatRoster, UnseatedSession } from './seat-roster';
-import { sessionName, useSessionFigures } from './seat-sessions';
+import { sessionName } from './seat-sessions';
+import { byUrgency, type SessionState, useSessionStates } from './session-state';
+import { StateMark } from '@/shell/notifications/needs-you-row';
 
-// ─── Selection ↔ target sync ────────────────────────────────────────────────
+// ─── Keeping the selection true ─────────────────────────────────────────────
 
 /**
- * Keeps the rail selection, the dispatch target and the panel scope one
- * choice (§9.1) when something outside the rail moves one of them:
- * - a target set elsewhere (the Explorer's *Make dispatch target*, a pane
- *   drop onto the Companion) selects its row — a session a seat holds
- *   selects the seat (D-09: "speaks in the seat");
- * - a selected seat whose session changed (resumed, filled, moved) re-scopes
- *   the panels to the new session.
- * Mounted by the Companion in every state.
+ * The selection follows its session: one that a seat holds is shown as the
+ * seat, a seat whose session changed (resumed, filled, moved) re-scopes the
+ * panels, and one that is gone is let go. With nothing chosen yet, the
+ * session instructions go to is the one to show. Mounted by the Companion in
+ * every state.
  */
 export function useRailSync(roster: SeatRoster): void {
 	const target = useShellStore((s) => s.companion.activeTarget);
 	const sel = useCompanionStore((s) => s.railSelection);
 	const scope = useCompanionStore((s) => s.panelScopeSessionId);
+	const known = useTerminalStore((s) =>
+		sel?.kind === 'session' ? s.tabs.some((t) => t.id === sel.session_id) : true
+	);
 	const { seats, state } = roster;
 	useEffect(() => {
-		const store = useCompanionStore.getState();
-		if (target.kind === 'seat') {
-			const seat = seats.find((s) => s.id === target.seat_id);
-			if (!seat) return;
-			const ref = seatSessionRef(seat);
-			if (sel?.kind !== 'seat' || sel.seat_id !== seat.id) store.selectRail({ kind: 'seat', seat_id: seat.id }, ref);
-			else if (ref !== scope) store.setPanelScope(ref);
+		const { selectRail, setPanelScope } = useCompanionStore.getState();
+		if (!sel) {
+			if (target.kind === 'session') {
+				selectRail({ kind: 'session', session_id: target.session_id }, target.session_id);
+			} else if (target.kind === 'seat') {
+				const seat = seats.find((s) => s.id === target.seat_id);
+				if (seat) selectRail({ kind: 'seat', seat_id: seat.id }, seatSessionRef(seat));
+			}
 			return;
 		}
-		if (target.kind === 'session') {
-			const holder = seats.find(
-				(s) => s.session?.kind === 'terminal' && s.session.terminal_id === target.session_id
-			);
-			if (holder && state === 'ready') {
-				store.selectRail({ kind: 'seat', seat_id: holder.id }, target.session_id);
-				return;
-			}
-			if (sel?.kind !== 'session' || sel.session_id !== target.session_id) {
-				useCompanionStore.setState({
-					railSelection: { kind: 'session', session_id: target.session_id },
-					panelScopeSessionId: target.session_id,
-				});
-			}
+		if (state !== 'ready') return;
+		if (sel.kind === 'seat') {
+			const seat = seats.find((s) => s.id === sel.seat_id);
+			const ref = seat ? seatSessionRef(seat) : null;
+			if (!seat) useCompanionStore.setState({ railSelection: null, panelScopeSessionId: null });
+			else if (ref !== scope) setPanelScope(ref);
+			return;
 		}
-	}, [target, sel, scope, seats, state]);
+		const holder = seats.find(
+			(s) => s.session?.kind === 'terminal' && s.session.terminal_id === sel.session_id
+		);
+		if (holder) selectRail({ kind: 'seat', seat_id: holder.id }, sel.session_id);
+		else if (!known && target.kind !== 'session') {
+			useCompanionStore.setState({ railSelection: null, panelScopeSessionId: null });
+		}
+	}, [target, sel, scope, seats, state, known]);
 }
 
 // ─── Small parts ────────────────────────────────────────────────────────────
 
-export function StateDot({ status, className }: { status: SeatStatus; className?: string }) {
-	return (
-		<span
-			aria-hidden="true"
-			data-status={status}
-			className={cn(
-				'size-2 shrink-0 rounded-full',
-				status === 'run' && 'motion-safe:animate-pulse',
-				className
-			)}
-			style={{
-				background: stateDotColor(status),
-				boxShadow: status === 'vacant' ? 'inset 0 0 0 1.5px var(--fg-muted)' : undefined,
-			}}
-		/>
-	);
-}
-
-/** A row signal: one true thing, hidden at zero. */
+/** A row signal: one true thing, hidden when there is nothing to say. */
 function Signal({
-	tone = 'plain',
+	kind,
 	icon,
 	title,
 	moved,
 	children,
 }: {
-	tone?: 'plain' | 'ask' | 'inbox' | 'window' | 'hold';
-	icon?: React.ReactNode;
+	kind: 'inbox' | 'window' | 'hold';
+	icon: React.ReactNode;
 	title: string;
 	/** D-09 `.sgl.moved`: pulse (the `ikenga-seat-moved` keyframes in styles.css). */
 	moved?: boolean;
-	children: React.ReactNode;
+	children?: React.ReactNode;
 }) {
 	return (
 		<span
 			title={title}
-			data-signal={tone}
+			data-signal={kind}
 			data-moved={moved ? 'true' : undefined}
-			className="inline-flex h-[18px] shrink-0 items-center gap-[3px] whitespace-nowrap rounded-full border px-[5px] font-mono text-[11px] [&_svg]:size-[11px]"
-			style={
-				tone === 'ask'
-					? {
-							color: 'var(--on-achievement, var(--achievement))',
-							background: 'var(--achievement-soft)',
-							borderColor: 'transparent',
-						}
-					: tone === 'inbox'
-						? { color: 'var(--on-info, var(--info))', background: 'var(--info-soft)', borderColor: 'transparent' }
-						: tone === 'window'
-							? { color: 'var(--fg)', background: 'var(--bg-raised)', borderColor: 'var(--border-strong)' }
-							: { color: 'var(--fg-muted)', background: 'var(--bg-raised)', borderColor: 'var(--border-soft)' }
-			}
+			className="inline-flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-border bg-[var(--bg-raised)] px-1.5 text-xs text-foreground [&_svg]:size-3"
 		>
 			{icon}
-			<span>{children}</span>
+			{children != null && <span>{children}</span>}
 		</span>
 	);
 }
 
-/** The mount readout (never part of the address, D-09 rule 2). `moved`: the
- *  seat has just arrived in Window 2 (D-09 `popout`, `.sgl.moved`). */
-function mountSignal(mount: Mount, isRun: boolean, moved = false) {
-	if (mount.where === 'window') {
-		return (
-			<Signal
-				tone="window"
-				moved={moved}
-				icon={<AppWindow aria-hidden="true" />}
-				title="Popped out to a second window · the address is unchanged"
-			>
-				Window 2
-			</Signal>
-		);
-	}
-	if (mount.where === 'main') {
-		return <Signal title={`main window · pane ${mount.paneIndex}`}>{`pane ${mount.paneIndex}`}</Signal>;
-	}
-	if (isRun) return <Signal title="Headless run — no pane; dispatch still reaches it">headless</Signal>;
-	return <Signal title="Live, in no pane — dispatch still reaches it">not mounted</Signal>;
+/** Popped out to its own window. Any other place is in the panel's Details. */
+function WindowSignal({ mount, moved }: { mount: Mount; moved?: boolean }) {
+	if (mount.where !== 'window') return null;
+	return (
+		<Signal
+			kind="window"
+			moved={moved}
+			icon={<AppWindow aria-hidden="true" />}
+			title="Popped out to a second window · the address is unchanged"
+		>
+			Window 2
+		</Signal>
+	);
 }
 
-function useMount(terminalId: string | null): Mount {
+export function useMount(terminalId: string | null): Mount {
 	const root = usePaneStore((s) => s.root);
 	const detached = useDetachedSurfaces((s) => s.surfaceToWindow);
 	const ptyId = useTerminalStore((s) => (terminalId ? (s.tabs.find((t) => t.id === terminalId)?.ptyId ?? null) : null));
@@ -271,10 +229,10 @@ export function useMovedSeats(seats: readonly SeatView[]): ReadonlySet<string> {
 	return moved;
 }
 
-function RailIykeLine({ cmd }: { cmd: string }) {
+export function IykeLine({ cmd }: { cmd: string }) {
 	return (
 		<div
-			className="flex h-7 shrink-0 items-center gap-2 border-t px-3 font-mono text-[11px]"
+			className="flex h-8 shrink-0 items-center gap-2 border-t px-4 font-mono text-xs"
 			style={{ borderColor: 'var(--border-soft)', color: 'var(--fg-muted)' }}
 		>
 			<b className="font-semibold" style={{ color: 'var(--fg)' }}>
@@ -314,22 +272,85 @@ export function iykeForTarget(target: CompanionTarget, seats: readonly SeatView[
 
 // ─── Rows ───────────────────────────────────────────────────────────────────
 
-type MenuState =
+export type MenuState =
 	| { kind: 'seat'; seatId: string; x: number; y: number }
 	| { kind: 'session'; id: string; x: number; y: number };
 
-function rowStyle(selected: boolean): React.CSSProperties {
-	return selected
-		? { background: 'var(--tint-bg-active)', boxShadow: 'inset 2px 0 0 var(--primary)' }
-		: {};
-}
-
-// Focus is an outline (D-09 `.seat:focus-visible`: 2px --primary, offset -2px),
-// not a ring: a ring is a box-shadow, and the selected row's inline
-// box-shadow (its --primary edge) would hide it — the roving row is always
-// the selected one, so the keyboard user would never see where focus is.
+// Focus is an outline (2px --primary, offset -2px), not a ring: the selected
+// row has its own edge and background, and focus has to show on top of both.
 const ROW_CLASS =
-	'relative flex flex-col justify-center pl-3 pr-2 text-[var(--fg-muted)] outline-none hover:bg-[var(--bg-raised)] focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary';
+	'group/row relative flex min-w-0 items-start gap-2.5 rounded-[var(--radius-md)] px-2 py-2 outline-none hover:bg-[var(--bg-raised)] aria-selected:bg-[var(--bg-raised)] focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary';
+
+const MARK = { needs: 'waiting', working: 'working', quiet: 'done' } as const;
+const WORD_COLOR = {
+	needs: 'text-[var(--achievement-text)]',
+	working: 'text-[var(--live-text)]',
+	quiet: 'text-muted-foreground',
+} as const;
+
+/** What both kinds of row draw: mark, name and signals, one status word, task. */
+function RowBody({
+	state,
+	name,
+	signals,
+	engine,
+	menuLabel,
+	onMenu,
+}: {
+	state: SessionState;
+	name: React.ReactNode;
+	signals?: React.ReactNode;
+	engine: string;
+	menuLabel: string;
+	onMenu: (x: number, y: number) => void;
+}) {
+	const failed = state.failure !== null && state.requests.length === 0;
+	const task = state.task ?? engine;
+	return (
+		<>
+			<span className="flex h-5 items-center">
+				<StateMark kind={failed ? 'failed' : MARK[state.group]} />
+			</span>
+			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+				<span className="flex h-5 min-w-0 items-center gap-1.5">
+					{name}
+					<span
+						data-status-word=""
+						title={
+							state.doing.kind === 'open' ? 'This engine doesn’t say what it is doing' : undefined
+						}
+						className={cn(
+							'ml-auto shrink-0 text-xs',
+							failed ? 'text-[var(--danger-text)]' : WORD_COLOR[state.group]
+						)}
+					>
+						{state.word}
+					</span>
+				</span>
+				<span className="flex min-w-0 items-center gap-1">
+					<span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground" title={task}>
+						{task}
+					</span>
+					{signals}
+					<button
+						type="button"
+						tabIndex={-1}
+						aria-haspopup="menu"
+						aria-label={menuLabel}
+						title={`${menuLabel} (Shift+F10)`}
+						onClick={(e) => {
+							const r = e.currentTarget.getBoundingClientRect();
+							onMenu(r.left, r.bottom + 4);
+						}}
+						className="-my-1 grid size-6 shrink-0 place-items-center rounded-sm text-muted-foreground opacity-0 hover:bg-[var(--bg-sunken)] hover:text-foreground group-hover/row:opacity-100 group-focus-within/row:opacity-100 group-aria-selected/row:opacity-100"
+					>
+						<MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+					</button>
+				</span>
+			</span>
+		</>
+	);
+}
 
 /** F2 / *Rename…* inline: live §1.2 validation; ↵ renames, Esc or a click
  *  elsewhere cancels. `onMessage` reports the line shown under the row. */
@@ -397,46 +418,50 @@ function RenameField({
 
 function SeatRow({
 	seat,
+	state,
 	selected,
 	focusable,
 	renaming,
 	takenNames,
 	removingNames,
-	pending,
 	moved,
+	onOpen,
 	onMenu,
 }: {
 	seat: SeatView;
+	state: SessionState;
 	selected: boolean;
 	focusable: boolean;
 	renaming: boolean;
 	takenNames: string[];
 	removingNames: string[];
-	pending: number;
 	/** Just popped out to Window 2 (D-09 `popout`): its Window 2 signal pulses. */
 	moved: boolean;
-	onMenu: (seat: SeatView, x: number, y: number) => void;
+	onOpen: () => void;
+	onMenu: (x: number, y: number) => void;
 }) {
 	const terminalId = seat.session?.kind === 'terminal' ? seat.session.terminal_id : null;
-	const ref = seatSessionRef(seat);
 	const mount = useMount(seat.status === 'vacant' ? null : terminalId);
 	const live = useTerminalLive(terminalId);
-	const figures = useSessionFigures(ref);
-	const name = ref ? sessionName(ref) : null;
-	const who = seatWhoLine(seat, name);
-	const flag = engineResumeFlag(seat.engine_resume);
 	const held = holdText(seat.hold, formatSeatTime);
-	const stateWord =
-		seat.status === 'live'
-			? `live · ${figures.ctx ?? '—'} ctx`
-			: seat.status === 'idle'
-				? 'idle'
-				: seat.status === 'run'
-					? 'run'
-					: 'vacant';
 	const canMount = seat.status !== 'vacant' && live && terminalId !== null;
 	const [renameMsg, setRenameMsg] = useState('');
 
+	if (renaming) {
+		return (
+			<div role="option" aria-selected={selected} tabIndex={-1} data-seat={seat.id} className={ROW_CLASS}>
+				<span className="flex h-5 items-center">
+					<StateMark kind={MARK[state.group]} />
+				</span>
+				<div className="min-w-0 flex-1">
+					<RenameField seat={seat} taken={takenNames} removing={removingNames} onMessage={setRenameMsg} />
+					<div role="status" data-rename-error="" className="pt-1 text-xs text-[var(--danger-text)]">
+						{renameMsg}
+					</div>
+				</div>
+			</div>
+		);
+	}
 	return (
 		<div
 			role="option"
@@ -445,23 +470,19 @@ function SeatRow({
 			id={`seat-row-${seat.id}`}
 			data-seat={seat.id}
 			data-status={seat.status}
-			aria-label={`${atName(seat.name)}, ${stateWord}${pending ? `, ${pending} permission${pending === 1 ? '' : 's'} pending` : ''}${held ? `, ${held}` : ''}`}
+			data-group={state.group}
+			aria-label={[atName(seat.name), state.spoken, state.task, held].filter(Boolean).join(', ')}
 			onClick={(e) => {
-				if ((e.target as HTMLElement).closest('button, input')) return;
-				if (!selected) selectSeat(seat);
-			}}
-			onDoubleClick={(e) => {
-				if ((e.target as HTMLElement).closest('button, input')) return;
-				if (terminalId && seat.status !== 'vacant') openSessionInPane(terminalId);
+				if (!(e.target as HTMLElement).closest('button')) onOpen();
 			}}
 			onContextMenu={(e) => {
 				e.preventDefault();
-				onMenu(seat, e.clientX, e.clientY);
+				onMenu(e.clientX, e.clientY);
 			}}
 			onPointerDown={
-				canMount && terminalId && !renaming
+				canMount && terminalId
 					? (e) => {
-							if ((e.target as HTMLElement).closest('button, input')) return;
+							if ((e.target as HTMLElement).closest('button')) return;
 							beginPointerDrag(e, {
 								label: atName(seat.name),
 								onStart: () =>
@@ -474,134 +495,64 @@ function SeatRow({
 					: undefined
 			}
 			className={ROW_CLASS}
-			style={rowStyle(selected)}
 		>
-			<div className="flex h-[30px] min-w-0 items-center gap-2">
-				<StateDot status={seat.status} />
-				{renaming ? (
-					<RenameField seat={seat} taken={takenNames} removing={removingNames} onMessage={setRenameMsg} />
-				) : (
-					<>
-						<span className="max-w-[104px] shrink-0 truncate font-mono text-[13px] font-medium" style={{ color: 'var(--fg)' }}>
-							<span className="font-normal" style={{ color: 'var(--fg-muted)' }}>
-								@
-							</span>
-							{seat.name}
-						</span>
-						<span className="min-w-0 flex-1 truncate text-[11px]">{who}</span>
-					</>
-				)}
-				{!renaming && (
-					<span className="ml-auto flex shrink-0 items-center gap-1">
-						{pending > 0 && (
-							<Signal tone="ask" icon={<ShieldAlert aria-hidden="true" />} title={`${pending} permission${pending === 1 ? '' : 's'} pending`}>
-								{String(pending)}
-							</Signal>
-						)}
-						{seat.inbox_count > 0 && seat.status !== 'vacant' && (
-							<Signal tone="inbox" icon={<Inbox aria-hidden="true" />} title={`inbox: ${seat.inbox_count}`}>
-								{String(seat.inbox_count)}
-							</Signal>
-						)}
-						{seat.status !== 'vacant' && mountSignal(mount, seat.session?.kind === 'run', moved)}
+			<RowBody
+				state={state}
+				engine={engineName(seat.engine_id)}
+				name={
+					<span className="min-w-0 truncate font-mono text-[13px] font-medium text-foreground">
+						@{seat.name}
 					</span>
-				)}
-			</div>
-			{renaming && (
-				<div role="status" data-rename-error="" className="pb-1 pl-[26px] text-[11px]" style={{ color: 'var(--color-text-danger)' }}>
-					{renameMsg}
-				</div>
-			)}
-			{(flag || held) && !renaming && (
-				<div className="-mt-1 flex min-w-0 items-center gap-2 pb-1 pl-4 text-[11px]" data-seat-flags="">
-					{held && (
-						<span className="truncate" style={{ color: 'var(--on-achievement, var(--achievement))' }} title={held}>
-							{held}
-						</span>
-					)}
-					{flag && (
-						<span className="truncate" style={{ color: 'var(--fg-muted)' }} title={flag}>
-							{flag}
-						</span>
-					)}
-				</div>
-			)}
-			{selected && !renaming && (
-				<div className="-mt-[3px] flex min-w-0 items-center gap-2 pb-2 pl-[14px]">
-					<button
-						type="button"
-						tabIndex={-1}
-						onClick={() => openSeatScratchpad(seat)}
-						title={`Open scratchpad ${seat.address}`}
-						className="-ml-1 inline-flex h-5 min-w-0 items-center gap-1 rounded-[var(--radius-xs)] px-1 text-[11px] hover:bg-[var(--border-soft)] hover:text-[var(--fg)]"
-					>
-						<FileEdit className="h-3 w-3 shrink-0" aria-hidden="true" />
-						<span className="shrink-0 font-mono" style={{ color: 'var(--fg)' }}>
-							{seat.address}
-						</span>
-						<span className="min-w-0 truncate">{padText(seat)}</span>
-					</button>
-					<button
-						type="button"
-						tabIndex={-1}
-						aria-haspopup="menu"
-						aria-label={`Seat actions for @${seat.name}`}
-						title="Seat actions (Shift+F10)"
-						onClick={(e) => {
-							const r = e.currentTarget.getBoundingClientRect();
-							onMenu(seat, r.left, r.bottom + 4);
-						}}
-						className="ml-auto grid size-5 shrink-0 place-items-center rounded-sm hover:bg-[var(--bg-raised)] hover:text-[var(--fg)]"
-					>
-						<MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-					</button>
-				</div>
-			)}
+				}
+				signals={
+					<>
+						{held && <Signal kind="hold" icon={<Lock aria-hidden="true" />} title={held} />}
+						{seat.inbox_count > 0 && seat.status !== 'vacant' && (
+							<Signal kind="inbox" icon={<Inbox aria-hidden="true" />} title={`inbox: ${seat.inbox_count}`}>
+								{seat.inbox_count}
+							</Signal>
+						)}
+						<WindowSignal mount={mount} moved={moved} />
+					</>
+				}
+				menuLabel={`Seat actions for @${seat.name}`}
+				onMenu={onMenu}
+			/>
 		</div>
 	);
 }
 
 function UnseatedRow({
 	session,
+	state,
 	selected,
 	focusable,
-	pending,
-	showSeatButton,
+	onOpen,
 	onMenu,
 }: {
 	session: UnseatedSession;
+	state: SessionState;
 	selected: boolean;
 	focusable: boolean;
-	pending: number;
-	showSeatButton: boolean;
-	onMenu: (id: string, x: number, y: number) => void;
+	onOpen: () => void;
+	onMenu: (x: number, y: number) => void;
 }) {
 	const mount = useMount(session.id);
-	const figures = useSessionFigures(session.id);
-	const live = session.status === 'running' || session.status === 'spawning';
-	const status: SeatStatus = live ? 'live' : 'idle';
-	const engine = session.engineId ? engineShort(session.engineId) : 'shell';
 	const name = sessionName(session.id);
-	const canSeat = session.engineId !== null && session.status === 'running';
-
 	return (
 		<div
 			role="option"
 			aria-selected={selected}
 			tabIndex={focusable ? 0 : -1}
 			data-session={session.id}
-			aria-label={`${engine} · ${name}, unseated, ${live ? 'live' : 'idle'}`}
+			data-group={state.group}
+			aria-label={[name, 'no seat', state.spoken, state.task].filter(Boolean).join(', ')}
 			onClick={(e) => {
-				if ((e.target as HTMLElement).closest('button')) return;
-				if (!selected) selectSession(session.id);
-			}}
-			onDoubleClick={(e) => {
-				if ((e.target as HTMLElement).closest('button')) return;
-				openSessionInPane(session.id);
+				if (!(e.target as HTMLElement).closest('button')) onOpen();
 			}}
 			onContextMenu={(e) => {
 				e.preventDefault();
-				onMenu(session.id, e.clientX, e.clientY);
+				onMenu(e.clientX, e.clientY);
 			}}
 			onPointerDown={(e) => {
 				if ((e.target as HTMLElement).closest('button')) return;
@@ -618,63 +569,15 @@ function UnseatedRow({
 				});
 			}}
 			className={ROW_CLASS}
-			style={rowStyle(selected)}
 		>
-			<div className="flex h-[30px] min-w-0 items-center gap-2">
-				<StateDot status={status} />
-				<span className="shrink-0 text-[13px]" style={{ color: 'var(--fg)' }}>
-					{name}
-				</span>
-				<span className="min-w-0 flex-1 truncate text-[11px]" title={figures.ctx ? session.title : `context ${UNREPORTED}`}>
-					{`${engine} · ${live ? 'live' : 'idle'} · ${figures.ctx ?? '—'} ctx`}
-				</span>
-				<span className="ml-auto flex shrink-0 items-center gap-1">
-					{pending > 0 && (
-						<Signal tone="ask" icon={<ShieldAlert aria-hidden="true" />} title={`${pending} permission${pending === 1 ? '' : 's'} pending`}>
-							{String(pending)}
-						</Signal>
-					)}
-					{mountSignal(mount, false)}
-					{showSeatButton && (
-						<button
-							type="button"
-							tabIndex={-1}
-							disabled={!canSeat}
-							onClick={() => openSeatForm({ seatSession: session.id })}
-							title={
-								canSeat
-									? 'Seat this session — give it a name that outlives its pane'
-									: session.engineId
-										? 'Only a running session can be seated'
-										: 'A plain shell has no engine to seat'
-							}
-							className="h-5 rounded-sm border px-2 text-[11px] text-[var(--fg)] hover:bg-[var(--bg-sunken)] disabled:cursor-not-allowed disabled:opacity-60"
-							style={{ borderColor: 'var(--border)' }}
-						>
-							Seat…
-						</button>
-					)}
-				</span>
-			</div>
-			{selected && (
-				<div className="-mt-[3px] flex min-w-0 items-center gap-2 pb-2 pl-[14px] text-[11px]">
-					<span className="min-w-0 truncate">no address yet — seat it to keep its name</span>
-					<button
-						type="button"
-						tabIndex={-1}
-						aria-haspopup="menu"
-						aria-label="Session actions"
-						title="Session actions (Shift+F10)"
-						onClick={(e) => {
-							const r = e.currentTarget.getBoundingClientRect();
-							onMenu(session.id, r.left, r.bottom + 4);
-						}}
-						className="ml-auto grid size-5 shrink-0 place-items-center rounded-sm hover:bg-[var(--bg-raised)] hover:text-[var(--fg)]"
-					>
-						<MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-					</button>
-				</div>
-			)}
+			<RowBody
+				state={state}
+				engine={engineName(session.engineId)}
+				name={<span className="min-w-0 truncate text-[13px] font-medium text-foreground">{name}</span>}
+				signals={<WindowSignal mount={mount} />}
+				menuLabel={`Session actions for ${name}`}
+				onMenu={onMenu}
+			/>
 		</div>
 	);
 }
@@ -834,7 +737,7 @@ export function sessionMenuItems(session: UnseatedSession, isTarget: boolean, mo
 	return items;
 }
 
-function SeatMenuHost({
+export function SeatMenuHost({
 	menu,
 	roster,
 	target,
@@ -903,54 +806,81 @@ export function nextAfterRemove(
 	return null;
 }
 
+type ListRow =
+	| { key: string; seat: SeatView; session?: undefined }
+	| { key: string; seat?: undefined; session: UnseatedSession };
+
+/** Show a row's session in the Companion without opening anything. */
+function show(row: ListRow): void {
+	if (row.seat) selectSeat(row.seat);
+	else selectSession(row.session.id);
+}
+
+/** Show it, and bring its terminal up. A popped-out one stays where it is:
+ *  picking a row must not close the window it was moved to. */
+function open(row: ListRow): void {
+	show(row);
+	useCompanionStore.getState().setState('expanded');
+	const id = row.seat
+		? row.seat.session?.kind === 'terminal' && row.seat.status !== 'vacant'
+			? row.seat.session.terminal_id
+			: null
+		: row.session.id;
+	const tab = useTerminalStore.getState().tabs.find((t) => t.id === id);
+	if (!id || !tab) return;
+	const mount = mountOfTerminal(
+		id,
+		usePaneStore.getState().root,
+		useDetachedSurfaces.getState().surfaceToWindow,
+		tab.ptyId
+	);
+	if (mount.where !== 'window') openSessionInPane(id);
+}
+
+const GROUP_TITLE = { needs: 'Needs you', working: 'Working', quiet: 'Quiet' } as const;
+const FOOT =
+	'inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-sm)] border px-3 text-[13px] font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring';
+
 export function SeatRail({ roster }: { roster: SeatRoster }) {
-	const { seats, unseated, state, error, pendingBySession, removingNames } = roster;
+	const { seats, unseated, state, error, removingNames } = roster;
+	const states = useSessionStates(roster);
 	const sel = useCompanionStore((s) => s.railSelection);
 	const target = useShellStore((s) => s.companion.activeTarget);
-	const defaultEngine = useShellStore((s) => s.defaultEngineId);
-	const draft = useCompanionStore((s) => s.draft);
 	const renaming = useSeatUi((s) => s.renaming);
 	const [menu, setMenu] = useState<MenuState | null>(null);
 	const listRef = useRef<HTMLDivElement | null>(null);
 	const returnFocusRef = useRef<string | null>(null);
 
-	const options = useMemo(
-		() => [
-			...seats.map((s) => ({ key: `seat:${s.id}`, seat: s as SeatView | undefined, session: undefined as UnseatedSession | undefined })),
-			...unseated.map((u) => ({ key: `session:${u.id}`, seat: undefined, session: u as UnseatedSession | undefined })),
-		],
-		[seats, unseated]
+	const groups = useMemo(
+		() =>
+			byUrgency<ListRow>(
+				[
+					...seats.map((seat) => ({ key: `seat:${seat.id}`, seat })),
+					...unseated.map((session) => ({ key: `session:${session.id}`, session })),
+				],
+				states.of
+			),
+		[seats, unseated, states]
 	);
+	const rows = useMemo(() => groups.flatMap((g) => g.rows), [groups]);
 	const selectedKey = sel ? (sel.kind === 'seat' ? `seat:${sel.seat_id}` : `session:${sel.session_id}`) : null;
-	const selectedIdx = options.findIndex((o) => o.key === selectedKey);
-	const roveIdx = selectedIdx >= 0 ? selectedIdx : 0;
+	const tabStop = rows.some((r) => r.key === selectedKey) ? selectedKey : (rows[0]?.key ?? null);
 	const takenNames = seats.map((s) => s.name);
 	const empty = state === 'ready' && seats.length === 0;
 	const moved = useMovedSeats(seats);
 
 	const focusKey = useCallback((key: string) => {
-		const el = listRef.current?.querySelector<HTMLElement>(
-			key.startsWith('seat:') ? `[data-seat="${key.slice(5)}"]` : `[data-session="${key.slice(8)}"]`
-		);
-		el?.focus();
+		listRef.current
+			?.querySelector<HTMLElement>(
+				key.startsWith('seat:') ? `[data-seat="${key.slice(5)}"]` : `[data-session="${key.slice(8)}"]`
+			)
+			?.focus();
 	}, []);
 
-	const pick = useCallback(
-		(i: number) => {
-			const o = options[i];
-			if (!o) return;
-			if (o.seat) selectSeat(o.seat);
-			else if (o.session) selectSession(o.session.id);
-			// Focus follows once the row re-renders as selected.
-			setTimeout(() => focusKey(o.key), 0);
-		},
-		[options, focusKey]
-	);
-
-	const openMenuFor = useCallback((m: MenuState) => {
-		returnFocusRef.current = m.kind === 'seat' ? `seat:${m.seatId}` : `session:${m.id}`;
-		setMenu(m);
-	}, []);
+	const openMenuFor = (row: ListRow, x: number, y: number) => {
+		returnFocusRef.current = row.key;
+		setMenu(row.seat ? { kind: 'seat', seatId: row.seat.id, x, y } : { kind: 'session', id: row.session.id, x, y });
+	};
 
 	const closeMenu = useCallback(
 		(restore: boolean) => {
@@ -969,51 +899,41 @@ export function SeatRail({ roster }: { roster: SeatRoster }) {
 	);
 
 	function onKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
-		const row = (e.target as HTMLElement).closest<HTMLElement>('[role="option"]');
+		const el = (e.target as HTMLElement).closest<HTMLElement>('[role="option"]');
 		const tag = (e.target as HTMLElement).tagName;
-		// A row's own buttons and the rename field handle their own keys.
-		if (!row || tag === 'INPUT' || tag === 'BUTTON') return;
-		const i = options.findIndex((o) =>
-			o.seat ? row.dataset.seat === o.seat.id : row.dataset.session === o.session?.id
-		);
-		const o = options[i];
-		if (!o) return;
-		if (e.altKey) return; // ⌥↑/⌥↓ cycle the target (the Companion's handler)
-		if (e.key === 'ArrowDown') {
+		// A row's own button and the rename field handle their own keys.
+		if (!el || tag === 'INPUT' || tag === 'BUTTON' || e.altKey) return;
+		const key = el.dataset.seat ? `seat:${el.dataset.seat}` : `session:${el.dataset.session}`;
+		const i = rows.findIndex((r) => r.key === key);
+		const row = rows[i];
+		if (!row) return;
+		const last = rows.length - 1;
+		const to = {
+			ArrowDown: Math.min(last, i + 1),
+			ArrowUp: Math.max(0, i - 1),
+			Home: 0,
+			End: last,
+			' ': i,
+		}[e.key];
+		if (to !== undefined) {
 			e.preventDefault();
-			pick(Math.min(options.length - 1, i + 1));
-		} else if (e.key === 'ArrowUp') {
-			e.preventDefault();
-			pick(Math.max(0, i - 1));
-		} else if (e.key === 'Home') {
-			e.preventDefault();
-			pick(0);
-		} else if (e.key === 'End') {
-			e.preventDefault();
-			pick(options.length - 1);
-		} else if (e.key === ' ') {
-			e.preventDefault();
-			pick(i);
+			show(rows[to]!);
+			// Focus follows once the row re-renders as selected.
+			setTimeout(() => focusKey(rows[to]!.key), 0);
 		} else if (e.key === 'Enter') {
 			e.preventDefault();
-			const tid = o.seat
-				? o.seat.session?.kind === 'terminal' && o.seat.status !== 'vacant'
-					? o.seat.session.terminal_id
-					: null
-				: (o.session?.id ?? null);
-			if (tid) openSessionInPane(tid);
-		} else if (e.key === 'F2' && o.seat) {
+			open(row);
+		} else if (e.key === 'F2' && row.seat) {
 			e.preventDefault();
-			selectSeat(o.seat);
-			startRename(o.seat.id);
-		} else if (e.key === 'Delete' && o.seat) {
+			selectSeat(row.seat);
+			startRename(row.seat.id);
+		} else if (e.key === 'Delete' && row.seat) {
 			e.preventDefault();
-			useSeatUi.setState({ confirmRemove: o.seat.id });
+			useSeatUi.setState({ confirmRemove: row.seat.id });
 		} else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
 			e.preventDefault();
-			const r = row.getBoundingClientRect();
-			if (o.seat) openMenuFor({ kind: 'seat', seatId: o.seat.id, x: r.left + 24, y: r.top + 28 });
-			else if (o.session) openMenuFor({ kind: 'session', id: o.session.id, x: r.left + 24, y: r.top + 28 });
+			const r = el.getBoundingClientRect();
+			openMenuFor(row, r.left + 24, r.top + 28);
 		}
 	}
 
@@ -1025,143 +945,122 @@ export function SeatRail({ roster }: { roster: SeatRoster }) {
 	return (
 		<div
 			data-state={empty ? 'seats-empty' : moved.size > 0 ? 'seats-popout' : 'seats-roster'}
-			className="flex max-h-[52%] shrink-0 flex-col border-b"
-			style={{ background: 'var(--bg-base)', borderColor: 'var(--border)' }}
+			className="flex min-h-0 flex-1 flex-col"
 		>
-			<div id="seats-head" className="flex h-[26px] shrink-0 items-center gap-2 pl-3 pr-2">
-				<span className="text-[11px] font-semibold uppercase tracking-[.1em]" style={{ color: 'var(--fg-muted)' }}>
-					Seats
-				</span>
-				{seats.length > 0 && (
-					<span className="font-mono text-[11px]" style={{ color: 'var(--fg-muted)' }}>
-						{seats.length}
-					</span>
-				)}
-				<span className="ml-auto flex items-center gap-1">
-					<button
-						type="button"
-						onClick={openSeatBoard}
-						aria-label="All seats"
-						title="All seats — open the seat board"
-						className="grid size-6 place-items-center rounded-sm text-[var(--fg-muted)] hover:bg-[var(--bg-raised)] hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-					>
-						<LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
-					</button>
-					{!empty && (
-						<button
-							type="button"
-							onClick={() => openSeatForm()}
-							aria-label="New seat"
-							title="New seat"
-							data-new-seat=""
-							className="grid size-6 place-items-center rounded-sm text-[var(--fg-muted)] hover:bg-[var(--bg-raised)] hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-						>
-							<Plus className="h-3.5 w-3.5" aria-hidden="true" />
-						</button>
-					)}
-				</span>
-			</div>
-
-			{empty && (
-				<div className="px-3 pb-3 pt-2">
-					<p className="max-w-[40ch] text-[13px] leading-[1.5]" style={{ color: 'var(--fg)' }}>
-						A seat keeps an agent’s name when its pane moves or its session ends.
+			<div className="min-h-0 flex-1 overflow-y-auto px-2 py-3">
+				{state === 'loading' && (
+					<p role="status" className="px-2 pb-3 text-[13px] text-muted-foreground">
+						Reading seats…
 					</p>
-					<div className="mt-3 flex gap-2">
+				)}
+				{state === 'error' && (
+					<div role="alert" className="px-2 pb-3 text-[13px]">
+						<p className="text-foreground">Couldn’t read this project’s seats.</p>
+						{error && <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{error}</p>}
 						<button
 							type="button"
-							data-new-seat=""
-							onClick={() => openSeatForm()}
-							className="h-[26px] rounded-[var(--radius-sm)] border border-[var(--primary)] bg-[var(--primary)] px-3 text-[11px] font-medium text-[var(--primary-fg)] hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+							onClick={() => void invalidateSeats(roster.projectId)}
+							className="mt-1 rounded-[var(--radius-xs)] text-xs text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
 						>
-							New seat
+							Try again
 						</button>
+					</div>
+				)}
+				{states.needs.state === 'failed' && (
+					<p role="alert" className="px-2 pb-3 text-[13px] text-foreground">
+						Couldn’t check what needs you, so a waiting session may not be marked.
+					</p>
+				)}
+				{empty && (
+					<div className="px-2 pb-4">
+						<p className="text-[13px] leading-normal text-foreground">
+							A seat keeps an agent’s name when its pane moves or its session ends.
+						</p>
 						<button
 							type="button"
 							disabled={!emptySeatTarget}
-							title={emptySeatTarget ? `Seat ${sessionName(emptySeatTarget.id)} — the selected session` : 'No open sessions to seat'}
+							title={emptySeatTarget ? `Seat ${sessionName(emptySeatTarget.id)}` : 'No open sessions to seat'}
 							onClick={() => emptySeatTarget && openSeatForm({ seatSession: emptySeatTarget.id })}
-							className="h-[26px] rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-[11px] font-medium text-[var(--fg-muted)] enabled:hover:bg-[var(--bg-raised)] enabled:hover:text-[var(--fg)] disabled:cursor-not-allowed disabled:border-[var(--border-soft)] disabled:bg-transparent disabled:text-[var(--fg-faint)] disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+							className={cn(FOOT, 'mt-3 border-border hover:bg-[var(--bg-raised)] disabled:cursor-not-allowed disabled:text-muted-foreground')}
 						>
 							Seat this session…
 						</button>
 					</div>
-				</div>
-			)}
+				)}
 
-			{state === 'error' && (
-				<p role="status" className="px-3 pb-2 text-[11px]" style={{ color: 'var(--fg-muted)' }}>
-					Seats couldn’t be read{error ? ` — ${error}` : ''}.
-				</p>
-			)}
-
-			<div
-				ref={listRef}
-				role="listbox"
-				aria-label="Seats and unseated sessions"
-				onKeyDown={onKeyDown}
-				className="min-h-0 flex-[0_1_auto] overflow-y-auto"
-			>
-				{/* biome-ignore lint/a11y/useSemanticElements: an ARIA listbox group, not a form fieldset */}
-				<div role="group" aria-labelledby="seats-head">
-					{seats.map((seat, i) => {
-						const ref = seat.session?.kind === 'terminal' ? seat.session.terminal_id : null;
-						return (
-							<SeatRow
-								key={seat.id}
-								seat={seat}
-								selected={selectedKey === `seat:${seat.id}`}
-								focusable={i === roveIdx}
-								renaming={renaming === seat.id}
-								takenNames={takenNames}
-								removingNames={removingNames}
-								pending={ref && seat.status !== 'vacant' ? (pendingBySession[ref] ?? 0) : 0}
-								moved={moved.has(seat.id)}
-								onMenu={(s, x, y) => openMenuFor({ kind: 'seat', seatId: s.id, x, y })}
-							/>
-						);
-					})}
-				</div>
-				{(seats.length > 0 || unseated.length > 0) && (
-					<>
-						<div
-							id="unseated-head"
-							className="flex h-[26px] items-center gap-2 border-t pl-3 pr-2"
-							style={{ borderColor: 'var(--border-soft)' }}
-						>
-							<span className="text-[11px] font-semibold uppercase tracking-[.1em]" style={{ color: 'var(--fg-muted)' }}>
-								Unseated
-							</span>
-							{unseated.length > 0 && (
-								<span className="font-mono text-[11px]" style={{ color: 'var(--fg-muted)' }}>
-									{unseated.length}
-								</span>
-							)}
-						</div>
-						{/* biome-ignore lint/a11y/useSemanticElements: an ARIA listbox group, not a form fieldset */}
-						<div role="group" aria-labelledby="unseated-head">
-							{unseated.map((u, j) => (
-								<UnseatedRow
-									key={u.id}
-									session={u}
-									selected={selectedKey === `session:${u.id}`}
-									focusable={seats.length + j === roveIdx}
-									pending={pendingBySession[u.id] ?? 0}
-									showSeatButton={!empty}
-									onMenu={(id, x, y) => openMenuFor({ kind: 'session', id, x, y })}
-								/>
-							))}
-							{unseated.length === 0 && (
-								<div className="pb-2 pl-[26px] pr-3 text-[11px]" style={{ color: 'var(--fg-muted)' }}>
-									No unseated sessions.
+				<div ref={listRef} role="listbox" aria-label="Seats and unseated sessions" onKeyDown={onKeyDown}>
+					{groups.map(
+						({ group, rows: inGroup }) =>
+							inGroup.length > 0 && (
+								// biome-ignore lint/a11y/useSemanticElements: an ARIA listbox group, not a form fieldset
+								<div
+									key={group}
+									role="group"
+									aria-labelledby={`chi-group-${group}`}
+									data-session-group={group}
+									className="border-border-soft pb-3 [&+&]:border-t [&+&]:pt-3"
+								>
+									<div id={`chi-group-${group}`} className="flex items-baseline gap-2 px-2 pb-1 text-[13px]">
+										<span className="font-semibold text-foreground">{GROUP_TITLE[group]}</span>
+										<span className="text-xs text-muted-foreground">{inGroup.length}</span>
+									</div>
+									{inGroup.map((row) => {
+										const common = {
+											state: states.of(row.key),
+											selected: row.key === selectedKey,
+											focusable: row.key === tabStop,
+											onOpen: () => open(row),
+											onMenu: (x: number, y: number) => openMenuFor(row, x, y),
+										};
+										return row.seat ? (
+											<SeatRow
+												key={row.key}
+												{...common}
+												seat={row.seat}
+												renaming={renaming === row.seat.id}
+												takenNames={takenNames}
+												removingNames={removingNames}
+												moved={moved.has(row.seat.id)}
+											/>
+										) : (
+											<UnseatedRow key={row.key} {...common} session={row.session} />
+										);
+									})}
 								</div>
-							)}
-						</div>
-					</>
+							)
+					)}
+				</div>
+				{states.elsewhere > 0 && (
+					<button
+						type="button"
+						onClick={() => void runCommand({ command: 'needs-you.open', source: 'palette' })}
+						className="w-full rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-xs text-muted-foreground outline-none hover:bg-[var(--bg-raised)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+					>
+						{states.elsewhere} more need{states.elsewhere === 1 ? 's' : ''} you outside this list
+					</button>
 				)}
 			</div>
 
-			<RailIykeLine cmd={iykeForTarget(target, seats, draft, defaultEngine)} />
+			<div className="flex shrink-0 flex-wrap items-center gap-1 p-3">
+				<button
+					type="button"
+					data-new-seat=""
+					onClick={() => openSeatForm()}
+					className={cn(FOOT, 'border-[var(--edge)] bg-[var(--bg-raised)] hover:bg-[var(--bg-sunken)]')}
+				>
+					<Plus className="h-4 w-4" aria-hidden="true" />
+					New seat
+				</button>
+				<button
+					type="button"
+					onClick={openSeatBoard}
+					title="All seats — open the seat board"
+					className={cn(FOOT, 'border-transparent text-muted-foreground hover:bg-[var(--bg-raised)] hover:text-foreground')}
+				>
+					<LayoutGrid className="h-4 w-4" aria-hidden="true" />
+					All seats
+				</button>
+			</div>
 
 			{menu && <SeatMenuHost menu={menu} roster={roster} target={target} onClose={closeMenu} />}
 		</div>

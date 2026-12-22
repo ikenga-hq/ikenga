@@ -2,7 +2,8 @@
 // the scoped panels share: the active project's seats (G-SEATS §9.2
 // `seats_list` through `useSeats`), the sessions no seat holds (the
 // "Unseated" group, §11.2: "WP-67 renders the group from sessions with no
-// seat"), and the pending permission count per session.
+// seat"), and the requests waiting per session, counted from the same list
+// as the title row's Needs you button.
 //
 // "No seat" means no seat in ANY project: the terminal store is global, so
 // a session seated in another project must not read as unseated here —
@@ -17,6 +18,7 @@
 
 import { useQueries } from '@tanstack/react-query';
 import { useMemo } from 'react';
+import { terminalOf, useNeedsYou } from '@/lib/queries/needs-you';
 import { seatsQueryOptions, useSeats } from '@/lib/queries/seats';
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { SeatView } from '@/lib/tauri-cmd';
@@ -47,7 +49,7 @@ export interface SeatRoster {
 	state: RosterState;
 	error: string | null;
 	unseated: UnseatedSession[];
-	/** Pending permission requests per session id (terminal id). */
+	/** Requests waiting on you per session id (terminal id). */
 	pendingBySession: Record<string, number>;
 	/** Pending requests with no session attribution (shown everywhere). */
 	pendingUnattributed: number;
@@ -96,7 +98,7 @@ export function useSeatRoster(): SeatRoster {
 	const clearing = useSeatUi((s) => s.clearing);
 	const terminals = useTerminalStore((s) => s.tabs);
 	const parked = useCompanionStore((s) => s.tabs);
-	const permissions = useCompanionStore((s) => s.permissions);
+	const { rows: needs } = useNeedsYou();
 	const projects = useShellStore((s) => s.projects);
 
 	// The other projects' rosters: their seated terminals are not "unseated".
@@ -160,13 +162,14 @@ export function useSeatRoster(): SeatRoster {
 	const { pendingBySession, pendingUnattributed } = useMemo(() => {
 		const by: Record<string, number> = {};
 		let none = 0;
-		for (const p of permissions) {
-			if (p.status !== 'pending') continue;
-			if (p.sessionId) by[p.sessionId] = (by[p.sessionId] ?? 0) + 1;
+		for (const row of needs) {
+			if (row.kind !== 'permission') continue;
+			const id = terminalOf(row);
+			if (id) by[id] = (by[id] ?? 0) + 1;
 			else none += 1;
 		}
 		return { pendingBySession: by, pendingUnattributed: none };
-	}, [permissions]);
+	}, [needs]);
 
 	const removingNames = useMemo(
 		() => (query.data ?? []).filter((s) => removing[s.id]).map((s) => s.name),

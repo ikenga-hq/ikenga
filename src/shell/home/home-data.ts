@@ -22,8 +22,10 @@ import { engineRunsInTerminal } from '@/shell/companion/resolve-target';
 import { atName, engineShort } from '@/shell/companion/seat-model';
 import { terminalEngine, useSeatRoster } from '@/shell/companion/seat-roster';
 import { sessionName } from '@/shell/companion/seat-sessions';
+import { doingOf, type SessionDoing, taskOf } from '@/shell/companion/session-state';
 import { useBelongsToProject, useProjectSessions } from '@/shell/explorer/sections/sessions';
-import { type AgentActivity, useAgentActivityStore } from '@/terminal/agent-activity';
+import { useAgentActivityStore } from '@/terminal/agent-activity';
+import { useSessionLogStore } from '@/terminal/session-log';
 import { canResumeTab, type TerminalTab } from '@/terminal/session-store';
 
 /** One part of Home: its rows, and whether to believe them. */
@@ -53,32 +55,10 @@ function partOf<T>(
 
 // ─── Sessions ───────────────────────────────────────────────────────────────
 
-/** With no word from an agent for this long outside a tool, "working" is a
- *  guess: an interrupted turn never reports its end. */
-export const QUIET_AFTER_MS = 10 * 60_000;
-
-export type SessionDoing =
-	| { kind: 'working'; tool: string | null; since: number }
-	/** Its turn is over: the prompt is yours. */
-	| { kind: 'idle'; since: number }
-	/** It was working and has gone silent. */
-	| { kind: 'silent'; since: number }
-	/** Open, and this engine doesn't say what it is doing. */
-	| { kind: 'open' };
-
-export function doingOf(activity: AgentActivity | undefined, now: number): SessionDoing {
-	if (!activity || activity.state === 'ended') return { kind: 'open' };
-	if (activity.state === 'idle') return { kind: 'idle', since: activity.since };
-	if (!activity.tool && now - activity.heardAt > QUIET_AFTER_MS) {
-		return { kind: 'silent', since: activity.heardAt };
-	}
-	return { kind: 'working', tool: activity.tool, since: activity.since };
-}
-
 export interface OpenSession {
 	key: string;
 	name: string;
-	/** What it is about, when its title says more than its name. */
+	/** What it is about: your last instruction, else its title. */
 	about: string | null;
 	engine: string;
 	doing: SessionDoing;
@@ -100,14 +80,7 @@ export interface PastSession {
 const isAgentTab = (t: TerminalTab) => Boolean(t.spec.wrap || t.claudeSessionId);
 const isOpenTab = (t: TerminalTab) => t.status === 'running' || t.status === 'spawning';
 
-/** A title worth repeating: not the bare program or the seat's own name. */
-function aboutOf(tab: TerminalTab, name: string): string | null {
-	const title = tab.title.trim();
-	const dull = new Set([name, tab.spec.cmd[0], tab.spec.wrap?.engine, 'claude', 'shell', 'Claude']);
-	return title && !dull.has(title) ? title : null;
-}
-
-const doingRank = { working: 0, silent: 1, open: 2, idle: 3 } as const;
+const doingRank = { working: 0, silent: 1, starting: 2, open: 3, idle: 4, over: 5 } as const;
 
 export interface Sessions {
 	/** Working ones first. Those with a request waiting are not among them. */
@@ -133,6 +106,7 @@ export function useSessions(needs: readonly NotificationRow[], now: number): Ses
 	const isMine = useBelongsToProject(projectId);
 	const roster = useSeatRoster();
 	const activity = useAgentActivityStore((s) => s.byTerminal);
+	const logs = useSessionLogStore((s) => s.byTerminal);
 	const runsQuery = useQuery({
 		queryKey: queryKeys.home.runs(),
 		queryFn: () => chiList(null, 200),
@@ -159,7 +133,9 @@ export function useSessions(needs: readonly NotificationRow[], now: number): Ses
 		const waiting = new Set(needs.map(terminalOf));
 		// A seat's terminal is an agent's however it was started.
 		const agents = mine.filter((t) => isAgentTab(t) || seatOf.has(t.id));
-		const openTabs = agents.filter((t) => isOpenTab(t) && activity[t.id]?.state !== 'ended');
+		const openTabs = agents.filter(
+			(t) => isOpenTab(t) && doingOf(activity[t.id], now, seatOf.get(t.id)).kind !== 'over'
+		);
 
 		const asks = (t: TerminalTab) => waiting.has(t.id) || Boolean(t.permissionPending);
 		const describe = (t: TerminalTab): OpenSession => {
@@ -168,9 +144,9 @@ export function useSessions(needs: readonly NotificationRow[], now: number): Ses
 			return {
 				key: t.id,
 				name,
-				about: aboutOf(t, name),
+				about: taskOf(logs[t.id], t, name),
 				engine: engine ? engineShort(engine) : (t.spec.wrap?.engine ?? 'claude'),
-				doing: doingOf(activity[t.id], now),
+				doing: doingOf(activity[t.id], now, seatOf.get(t.id)),
 				terminalId: t.id,
 			};
 		};
@@ -203,7 +179,7 @@ export function useSessions(needs: readonly NotificationRow[], now: number): Ses
 			past.push({
 				key: `seat:${seat.id}`,
 				name: atName(seat.name),
-				about: tab ? aboutOf(tab, atName(seat.name)) : null,
+				about: taskOf(logs[s.terminal_id], tab, atName(seat.name)),
 				when: { ended: tab?.endedAt ?? seat.last_active_at },
 				resume: { seat },
 				ref: s.terminal_id,
@@ -215,7 +191,7 @@ export function useSessions(needs: readonly NotificationRow[], now: number): Ses
 			past.push({
 				key: t.id,
 				name,
-				about: aboutOf(t, name),
+				about: taskOf(logs[t.id], t, name),
 				when: t.endedAt ? { ended: t.endedAt } : { started: t.createdAt },
 				resume: { terminalId: t.id },
 				ref: t.id,
@@ -233,7 +209,7 @@ export function useSessions(needs: readonly NotificationRow[], now: number): Ses
 			seats: { state: roster.state, error: roster.error },
 			retrySeats: () => void queryClient.invalidateQueries({ queryKey: seatsQueryKey(projectId) }),
 		};
-	}, [roster, mine, activity, needs, runs, runsQuery, now, projectId, queryClient]);
+	}, [roster, mine, activity, logs, needs, runs, runsQuery, now, projectId, queryClient]);
 }
 
 // ─── The rest ───────────────────────────────────────────────────────────────
