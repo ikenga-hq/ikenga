@@ -10,11 +10,15 @@ vi.mock('@/lib/platform', async (real) => ({ ...(await real<object>()), isMac: t
 vi.mock('@/lib/transport', async (real) => ({ ...(await real<object>()), isTauri: () => true }));
 vi.mock('@tauri-apps/api/menu', () => {
 	const res = { close: async () => {}, setAsAppMenu: async () => null };
+	const keep = async <T>(list: T[], one: T) => {
+		list.push(one);
+		return res;
+	};
 	return {
 		Menu: { new: async () => res },
 		Submenu: { new: async () => res },
-		MenuItem: { new: async (o: Record<string, unknown>) => (made.items.push(o), res) },
-		PredefinedMenuItem: { new: async (o: { item: unknown }) => (made.roles.push(o.item), res) },
+		MenuItem: { new: (o: Record<string, unknown>) => keep(made.items, o) },
+		PredefinedMenuItem: { new: (o: { item: unknown }) => keep(made.roles, o.item) },
 	};
 });
 
