@@ -105,23 +105,29 @@ export function roleSentence(
 		const file = caps?.includes('dispatch')
 			? `${who} can open and change this one file, and comment on it.`
 			: `${who} can open this one file and comment on it.`;
-		const answers = oneFileAnswers(m.role, roles);
-		return answers ? `${file} ${answers}` : file;
+		const extras = oneFileExtras(m.role, roles);
+		return extras ? `${file} ${extras}` : file;
 	}
 	const { can, cannot } = projectAccess(caps ?? []);
 	return `${who} ${can ? `can ${can}` : 'can’t open anything yet'}. ${who} can’t ${cannot}.`;
 }
 
-/** One file limits which files someone opens. It doesn't limit which requests
- *  they answer: a role that answers requests does so for the whole project. */
-export function oneFileAnswers(role: MemberRole, roles: Roles): string | null {
+/** One file limits which files someone opens. It doesn't limit the rest of what
+ *  their role does: that goes for the whole project. */
+export function oneFileExtras(role: MemberRole, roles: Roles): string | null {
 	if (!roles.caps) return 'What else this role allows here is on Roles.';
-	if (!roles.caps(role).includes('approve')) return null;
-	return `They can also answer agents’ requests for the whole project. ${
-		roles.ownerApproval
-			? 'Requests that involve secrets always go to the owner, and so do other sensitive ones, such as shell commands.'
-			: 'Requests that involve secrets always go to the owner.'
-	}`;
+	const caps = roles.caps(role);
+	const extras: string[] = [];
+	if (caps.includes('approve')) {
+		extras.push(
+			'They can also answer agents’ requests for the whole project.',
+			roles.ownerApproval
+				? 'Requests that involve secrets always go to the owner, and so do other sensitive ones, such as shell commands.'
+				: 'Requests that involve secrets always go to the owner.'
+		);
+	}
+	if (caps.includes('settings')) extras.push('They can also change this project’s settings.');
+	return extras.length > 0 ? extras.join(' ') : null;
 }
 
 export function useAccessStatus(): {
