@@ -40,7 +40,7 @@ const MENU_LABELS: Readonly<Record<string, string>> = {
 	automations: 'Automations',
 	'ngwa-project': 'Ngwa (project)',
 	scratchpads: 'Scratchpads',
-	todos: 'Todos',
+	todos: 'To-dos',
 	views: 'Views',
 	tab: 'Tab',
 	address: 'Address bar',

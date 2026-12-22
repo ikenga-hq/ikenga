@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NotificationRow } from '@/lib/tauri-cmd';
 
 const mocks = vi.hoisted(() => ({
+	remote: { current: false },
 	notificationsList: vi.fn(),
 	permissionDecide: vi.fn(),
 	seatsList: vi.fn(),
@@ -21,6 +22,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	...(await orig<typeof import('@/lib/tauri-cmd')>()),
+	isRemoteWebSession: () => mocks.remote.current,
 	notificationsList: mocks.notificationsList,
 	seatsList: mocks.seatsList,
 	chiList: mocks.chiList,
@@ -31,6 +33,7 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 }));
 vi.mock('@/lib/transport', async (orig) => ({
 	...(await orig<typeof import('@/lib/transport')>()),
+	isRemoteWebSession: () => mocks.remote.current,
 	listen: () => Promise.resolve(() => {}),
 	fetchStatuslineSnapshots: () => Promise.resolve({}),
 }));
@@ -114,7 +117,8 @@ const heading = () => screen.getByRole('heading', { level: 1 }).textContent;
 const part = (id: string) => document.querySelector<HTMLElement>(`[data-home-section="${id}"]`);
 
 beforeEach(() => {
-	for (const fn of Object.values(mocks)) fn.mockReset();
+	mocks.remote.current = false;
+	for (const fn of Object.values(mocks)) if (typeof fn === 'function') fn.mockReset();
 	mocks.notificationsList.mockResolvedValue([]);
 	mocks.seatsList.mockResolvedValue([]);
 	mocks.chiList.mockResolvedValue([]);
@@ -255,4 +259,12 @@ it('shows one instruction box: not two Homesâ€™, and none beside the Companionâ€
 	expect(boxes()).toHaveLength(0);
 	act(() => useCompanionStore.setState({ state: 'collapsed' }));
 	expect(boxes()).toHaveLength(1);
+});
+
+it('in a browser, says to-dos are in the desktop app and asks for nothing', async () => {
+	mocks.remote.current = true;
+	mount();
+	await waitFor(() => expect(part('next')?.textContent).toContain('To-dos are in the desktop app.'));
+	expect(within(part('next')!).queryByRole('button')).toBeNull();
+	expect(mocks.listTodos).not.toHaveBeenCalled();
 });

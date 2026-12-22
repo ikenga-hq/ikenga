@@ -38,8 +38,13 @@ export const DONE = {
 	dismiss: 'Dismissed',
 };
 
-/** Diamond: waiting on you. Cross: ended badly. Shape says it, not only colour. */
-export function StateMark({ kind }: { kind: 'waiting' | 'failed' | 'working' | 'done' }) {
+/** Diamond: waiting on you. Cross: ended badly. Two bars: on hold. Shape says
+ *  it, not only colour. */
+export function StateMark({
+	kind,
+}: {
+	kind: 'waiting' | 'failed' | 'working' | 'done' | 'parked';
+}) {
 	return (
 		<svg
 			aria-hidden="true"
@@ -52,12 +57,13 @@ export function StateMark({ kind }: { kind: 'waiting' | 'failed' | 'working' | '
 				kind === 'waiting' && 'fill-[var(--achievement-mark)] stroke-none',
 				kind === 'failed' && 'fill-none stroke-[var(--danger-mark)]',
 				kind === 'working' && 'fill-[var(--live-mark)] stroke-none',
-				kind === 'done' && 'fill-none stroke-[var(--fg-muted)]'
+				(kind === 'done' || kind === 'parked') && 'fill-none stroke-[var(--fg-muted)]'
 			)}
 		>
 			{kind === 'waiting' && <path d="M6 .6 11.4 6 6 11.4.6 6Z" />}
 			{kind === 'failed' && <path d="M2 2 10 10M10 2 2 10" />}
 			{kind === 'working' && <circle cx="6" cy="6" r="4.5" />}
+			{kind === 'parked' && <path d="M4 2v8M8 2v8" />}
 			{kind === 'done' && <path d="M6 2a4 4 0 1 0 0 8a4 4 0 1 0 0-8Z" />}
 		</svg>
 	);
