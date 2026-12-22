@@ -59,6 +59,17 @@ export function useProjectSessions(projectId: string): {
 	elsewhere: TerminalTab[];
 } {
 	const tabs = useTerminalStore((s) => s.tabs);
+	const isMine = useBelongsToProject(projectId);
+	return useMemo(() => {
+		const mine: TerminalTab[] = [];
+		const elsewhere: TerminalTab[] = [];
+		for (const tab of tabs) (isMine(tab.spec.cwd) ? mine : elsewhere).push(tab);
+		return { mine, elsewhere };
+	}, [tabs, isMine]);
+}
+
+/** Whether something running in `cwd` is this project's, by the rule above. */
+export function useBelongsToProject(projectId: string): (cwd: string) => boolean {
 	const projects = useShellStore((s) => s.projects);
 	const activeProject = useShellStore((s) => s.activeProject);
 	return useMemo(() => {
@@ -72,14 +83,11 @@ export function useProjectSessions(projectId: string): {
 				],
 			}));
 		const rootless = !projects?.find((p) => p.id === projectId)?.root_path;
-		const mine: TerminalTab[] = [];
-		const elsewhere: TerminalTab[] = [];
-		for (const tab of tabs) {
-			const owner = projectIdForCwd(tab.spec.cwd, folders);
-			(owner === projectId || (owner === null && rootless) ? mine : elsewhere).push(tab);
-		}
-		return { mine, elsewhere };
-	}, [tabs, projects, activeProject, projectId]);
+		return (cwd: string) => {
+			const owner = projectIdForCwd(cwd, folders);
+			return owner === projectId || (owner === null && rootless);
+		};
+	}, [projects, activeProject, projectId]);
 }
 
 export function SessionsSection({ projectId }: ExplorerSectionContext) {

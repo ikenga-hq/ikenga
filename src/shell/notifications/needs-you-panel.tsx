@@ -10,7 +10,7 @@
 // phone) focus goes to the list, never to the next row, so an "A" meant for
 // one request can't land on another.
 
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, ChevronLeft } from 'lucide-react';
 import {
 	type KeyboardEvent as ReactKeyboardEvent,
@@ -28,27 +28,19 @@ import {
 	DropdownMenuRadioItem,
 	DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { orderNeedsYou, useNeedsYou } from '@/lib/queries/needs-you';
+import { useNeedsYou } from '@/lib/queries/needs-you';
 import {
 	groupNotificationsByDay,
-	invalidateNotifications,
 	notificationsListQueryOptions,
 } from '@/lib/queries/notifications';
 import { formatClock } from '@/lib/relative-time';
 import { useShellStore } from '@/lib/shell/shell-store';
-import { type NotificationRow, notificationsMarkRead } from '@/lib/tauri-cmd';
-import {
-	hostDecideBlock,
-	notificationActionButtons,
-	notificationBlockedReason,
-	refreshHostDecideBlock,
-} from './actions';
+import type { NotificationRow } from '@/lib/tauri-cmd';
 import { useAskerNames } from './asker';
-import { NeedsYouRow, type Outcome, type RowButton, StateMark } from './needs-you-row';
+import { NeedsYouRow, type RowButton, StateMark } from './needs-you-row';
 import { NotificationsPopoverContent } from './popover';
+import { useAnswers } from './use-answers';
 
-/** Kinds that wait until you wave them away; the rest end by themselves. */
-const DISMISSABLE = new Set<NotificationRow['kind']>(['run_failed', 'violation', 'invite']);
 /** After focus moves on from an answered row, ignore A / D this long: a
  *  double press must not answer the next request unread. */
 const KEY_GUARD_MS = 500;
@@ -105,17 +97,13 @@ function EarlierToday({ now }: { now: number }) {
 
 /** `onClose(false)` leaves focus alone: the panel closed by opening something. */
 export function NeedsYouPanel({ onClose }: { onClose: (restoreFocus: boolean) => void }) {
-	const qc = useQueryClient();
 	const needs = useNeedsYou();
+	const answers = useAnswers(needs);
 	const now = useNow(5_000);
 	const projects = useShellStore((s) => s.projects);
 	const [view, setView] = useState<'needs-you' | 'activity'>('needs-you');
 	const [project, setProject] = useState<string>('all');
 	const [selectedId, setSelectedId] = useState<number | null>(null);
-	const [outcomes, setOutcomes] = useState<Record<number, Outcome>>({});
-	/** Rows whose answer was refused: kept here so the reason outlives them. */
-	const [refused, setRefused] = useState<Record<number, NotificationRow>>({});
-	const [block, setBlock] = useState<string | null>(() => hostDecideBlock());
 	const rowRefs = useRef(new Map<number, HTMLLIElement>());
 	const listRef = useRef<HTMLElement | null>(null);
 	/** Where the row we just answered sat: focus continues from there. */
@@ -123,23 +111,7 @@ export function NeedsYouPanel({ onClose }: { onClose: (restoreFocus: boolean) =>
 	const focusedRow = useRef<number | null>(null);
 	const guardUntil = useRef(0);
 
-	// Where requests are answered can change while the app runs (§5.1).
-	useEffect(() => {
-		let live = true;
-		void refreshHostDecideBlock().then((b) => {
-			if (live) setBlock(b);
-		});
-		return () => {
-			live = false;
-		};
-	}, []);
-
-	const inList = useMemo(() => new Set(needs.rows.map((r) => r.id)), [needs.rows]);
-	const all = useMemo(
-		() =>
-			orderNeedsYou([...needs.rows, ...Object.values(refused).filter((r) => !inList.has(r.id))]),
-		[needs.rows, refused, inList]
-	);
+	const all = answers.rows;
 	const rows = useMemo(
 		() => (project === 'all' ? all : all.filter((r) => r.projectId === project)),
 		[all, project]
@@ -185,56 +157,17 @@ export function NeedsYouPanel({ onClose }: { onClose: (restoreFocus: boolean) =>
 		}
 	}, [rows, focusRow]);
 
-	function buttonsFor(row: NotificationRow): RowButton[] {
-		if (!inList.has(row.id)) return [{ id: 'dismiss', label: 'Close', variant: 'ghost' }];
-		const buttons: RowButton[] = notificationActionButtons(row, now, block);
-		return DISMISSABLE.has(row.kind)
-			? [...buttons, { id: 'dismiss', label: 'Dismiss', variant: 'ghost' }]
-			: buttons;
-	}
+	const buttonsFor = (row: NotificationRow) => answers.buttonsFor(row, now);
 
-	function forget(id: number) {
-		setRefused(({ [id]: _row, ...rest }) => rest);
-		setOutcomes(({ [id]: _outcome, ...rest }) => rest);
-	}
-
-	async function act(row: NotificationRow, id: RowButton['id']) {
-		if (outcomes[row.id]?.state === 'sending' || outcomes[row.id]?.state === 'done') return;
-		if (id === 'dismiss' && !inList.has(row.id)) {
-			advanceFrom.current = rows.indexOf(row);
-			forget(row.id);
-			return;
-		}
-		const button = notificationActionButtons(row, Date.now(), block).find((b) => b.id === id);
-		if (id === 'open' || id === 'fix') {
-			if (!button) return;
-			onClose(false);
-			void button.run();
-			return;
-		}
-		if (id !== 'dismiss' && !button) return;
-		// The pressed button is about to be replaced by words: hold the row.
-		focusRow(row.id);
-		setOutcomes((o) => ({ ...o, [row.id]: { state: 'sending', decision: id } }));
-		let refusal: string | null;
-		try {
-			if (id === 'dismiss') {
-				await notificationsMarkRead([row.id]);
-				refusal = null;
-			} else {
-				refusal = (await button?.run()) ?? null;
-			}
-		} catch (e) {
-			refusal = e instanceof Error ? e.message : String(e);
-		}
-		if (refusal == null) {
-			if (focusedRow.current === row.id) advanceFrom.current = rows.indexOf(row);
-			setOutcomes((o) => ({ ...o, [row.id]: { state: 'done', decision: id } }));
-		} else {
-			setRefused((r) => ({ ...r, [row.id]: row }));
-			setOutcomes((o) => ({ ...o, [row.id]: { state: 'refused', message: refusal } }));
-		}
-		await invalidateNotifications(qc);
+	function act(row: NotificationRow, id: RowButton['id']) {
+		void answers.act(row, id, {
+			onOpen: () => onClose(false),
+			// The pressed button is about to be replaced by words: hold the row.
+			onSend: () => focusRow(row.id),
+			onLeave: () => {
+				if (focusedRow.current === row.id) advanceFrom.current = rows.indexOf(row);
+			},
+		});
 	}
 
 	function onKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
@@ -266,10 +199,10 @@ export function NeedsYouPanel({ onClose }: { onClose: (restoreFocus: boolean) =>
 			e.preventDefault();
 			if (Date.now() < guardUntil.current) return;
 			const id = key === 'a' ? 'allow' : 'deny';
-			if (buttonsFor(row).some((b) => b.id === id)) void act(row, id);
+			if (buttonsFor(row).some((b) => b.id === id)) act(row, id);
 		} else if (e.key === 'Enter' && target === onRow) {
 			e.preventDefault();
-			if (buttonsFor(row).some((b) => b.id === 'open')) void act(row, 'open');
+			if (buttonsFor(row).some((b) => b.id === 'open')) act(row, 'open');
 		}
 	}
 
@@ -377,10 +310,10 @@ export function NeedsYouPanel({ onClose }: { onClose: (restoreFocus: boolean) =>
 								tabIndex={row.id === tabStop ? 0 : -1}
 								now={now}
 								buttons={buttonsFor(row)}
-								blocked={notificationBlockedReason(row, now, block)}
-								outcome={outcomes[row.id]}
-								over={!inList.has(row.id)}
-								onAct={(id) => void act(row, id)}
+								blocked={answers.blockedReason(row, now)}
+								outcome={answers.outcomeOf(row)}
+								over={answers.isOver(row)}
+								onAct={(id) => act(row, id)}
 								onFocus={() => {
 									focusedRow.current = row.id;
 									setSelectedId(row.id);

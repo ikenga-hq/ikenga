@@ -26,9 +26,8 @@ import { useDragState } from '@/lib/panes/drag-state';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useDropTarget } from '@/lib/panes/pointer-drag';
 import type { LeafNode, PaneNode, PaneView } from '@/lib/panes/types';
-import { queryClient } from '@/lib/query-client';
 import { useShellStore } from '@/lib/shell/shell-store';
-import type { DetectedAgent, SeatView } from '@/lib/tauri-cmd';
+import type { SeatView } from '@/lib/tauri-cmd';
 import { listen } from '@/lib/transport';
 import { COMPANION_FOCUS_EVENT } from '@/shell/companion-focus';
 import { hostDecideBlock, refreshHostDecideBlock } from '@/shell/notifications/actions';
@@ -44,8 +43,9 @@ import {
 	type PermissionDecision,
 	useCompanionStore,
 } from './companion-store';
+import { onCycleKey } from './cycle-target';
 import { DispatchBar } from './dispatch-bar';
-import { applyTarget, cycleIn, selectSeat, selectSession, useSeatUi } from './seat-actions';
+import { selectSeat, selectSession, useSeatUi } from './seat-actions';
 import { SeatForm } from './seat-form';
 import { atName, costLine, seatSessionRef, UNREPORTED } from './seat-model';
 import { SeatNoticeHost } from './seat-notice-host';
@@ -54,7 +54,7 @@ import { SeatRemoveDialog } from './seat-remove-dialog';
 import { type SeatRoster, useSeatRoster } from './seat-roster';
 import { sessionName, useSessionFigures } from './seat-sessions';
 import { SeatVacantPanel } from './seat-vacant-panel';
-import { cycleTargets, DETECT_AGENTS_KEY, offeredEngines, useTargetLabel } from './target-picker';
+import { useTargetLabel } from './target-picker';
 
 /** Window event WP-03's ⌘2 (rail → Chi) dispatches — owned by the rail's
  *  dependency-free seam module; re-exported here for tests and callers. */
@@ -154,29 +154,6 @@ function focusPermissionFor(sessionId: string | null): void {
 			: '[data-permission-card][data-status="pending"]';
 		document.querySelector<HTMLElement>(sel)?.focus();
 	}, 0);
-}
-
-/** ⌥↑ / ⌥↓ — cycle the dispatch target (D-09 rule 5). Fires anywhere in the
- *  Companion, including the dispatch input, but never from another text
- *  field (the New-seat name, a rename). Scoped to the Companion: a global
- *  binding would be a `defaults.ts` entry, which is WP-68's file. */
-function onCycleKey(e: React.KeyboardEvent, roster: SeatRoster): void {
-	if (!e.altKey || e.metaKey || e.ctrlKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
-	const el = e.target as HTMLElement;
-	const isField = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable;
-	if (isField && !el.hasAttribute('data-companion-dispatch')) return;
-	e.preventDefault();
-	const shell = useShellStore.getState();
-	const engines = offeredEngines(
-		shell.defaultEngineId,
-		queryClient.getQueryData<DetectedAgent[]>([...DETECT_AGENTS_KEY])
-	);
-	const next = cycleIn(
-		cycleTargets(roster.seats, roster.unseated, engines),
-		shell.companion.activeTarget,
-		e.key === 'ArrowDown' ? 1 : -1
-	);
-	if (next) applyTarget(next);
 }
 
 export function Companion() {

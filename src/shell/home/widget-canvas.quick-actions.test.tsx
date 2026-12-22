@@ -33,7 +33,7 @@ vi.mock('@/shell/palette-actions', () => ({
 
 import { DEFAULT_KEYMAP } from '@/lib/keymap/defaults';
 import { labelFor, setEffectiveKeymap } from '@/lib/keymap/registry';
-import { QuickBody } from './home';
+import { QuickBody } from './widget-canvas';
 
 function renderQuick() {
 	render(

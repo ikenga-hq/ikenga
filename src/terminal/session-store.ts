@@ -12,6 +12,7 @@
 import { create } from 'zustand';
 import { currentShare, listen } from '@/lib/transport';
 import { ptyTerminalList, settingsGet, type TerminalDescriptor } from '@/lib/tauri-cmd';
+import { forgetActivity, recordActivity } from '@/terminal/agent-activity';
 import { RESUME_TERMINALS_KEY } from '@/lib/shell-profiles';
 import type { AgentWrapOpts } from './claude-wrap';
 import { loadClaudeSettingsPath } from './claude-settings';
@@ -63,6 +64,9 @@ export interface TerminalTab {
 	status: 'spawning' | 'running' | 'exited' | 'error';
 	exitCode: number | null;
 	createdAt: number;
+	/** When the process ended, while it is over. Absent on a tab that ended
+	 *  before this was kept, or that was still running when the app closed. */
+	endedAt?: number;
 	owner: TerminalOwner;
 	wasRunning?: boolean;
 }
@@ -140,6 +144,7 @@ interface SerializedTab {
 	wasRunning?: boolean;
 	exitCode: number | null;
 	createdAt: number;
+	endedAt?: number;
 	owner?: TerminalOwner;
 }
 
@@ -193,6 +198,7 @@ function serialize(tabs: TerminalTab[]): SerializedTab[] {
 			status,
 			exitCode,
 			createdAt,
+			endedAt,
 			owner,
 			wasRunning: prevWasRunning,
 		}) => {
@@ -218,6 +224,7 @@ function serialize(tabs: TerminalTab[]): SerializedTab[] {
 				wasRunning,
 				exitCode,
 				createdAt,
+				endedAt,
 				owner,
 			};
 		}
@@ -725,6 +732,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 		},
 
 		setStatus: (id, status, exitCode = null) => {
+			const over = status === 'exited' || status === 'error';
+			if (over || status === 'spawning') forgetActivity(id);
 			set((s) => ({
 				tabs: s.tabs.map((t) =>
 					t.id === id
@@ -732,6 +741,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 								...t,
 								status,
 								exitCode,
+								endedAt: over ? (t.endedAt ?? Date.now()) : undefined,
 								// PTY exit ends the agent and any prompt; a (re)spawn
 								// starts from neither until its own hooks say so.
 								...(status === 'exited' || status === 'error' || status === 'spawning'
@@ -974,6 +984,7 @@ export function applyAgentHook(p: AgentHookPayload | null | undefined): void {
 	const tab = store.tabs.find((t) => t.id === tabId);
 	if (!tab) return;
 	const event = p.hook_event_name ?? '';
+	recordActivity(tabId, event, p.tool_name ?? null);
 
 	if (event === 'SessionStart' && p.session_id) {
 		if (tab.status === 'running') store.setClaudeSessionId(tabId, p.session_id);

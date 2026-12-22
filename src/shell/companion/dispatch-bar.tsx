@@ -1,9 +1,13 @@
 // Dispatch bar — spec §3.10 #62–#65, §5.3. The Companion's ONE text input
 // (ADR-021): it sends to the resolved target and clears. It never renders a
 // response — output lives in the terminal pane.
+//
+// Home mounts the same bar in its own look, only while the Companion's is not
+// on screen (`home/instruction-box.tsx`): one draft, one target, one box.
 
-import { SendHorizontal } from 'lucide-react';
+import { Asterisk, SendHorizontal } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { cn } from '@/components/ui/utils';
 import { focusMarkerProps } from '@/lib/keymap/context-keys';
 import { resolveHostedKeypress } from '@/lib/keymap/dispatcher';
 import { findEntry, labelFor } from '@/lib/keymap/registry';
@@ -69,7 +73,22 @@ export function placeholderFor(target: CompanionTarget, roster: Pick<SeatRoster,
 	return 'Dispatch an instruction…';
 }
 
-export function DispatchBar({ roster }: { roster: SeatRoster }) {
+/** Home's words: what comes next, or — with nothing going on — the whole question. */
+function homePlaceholder(target: CompanionTarget, roster: Pick<SeatRoster, 'seats'>, big: boolean) {
+	if (big) return 'What should happen next?';
+	const seat =
+		target.kind === 'seat' ? roster.seats.find((s) => s.id === target.seat_id) : undefined;
+	return seat ? `Next instruction for ${atName(seat.name)}` : 'Next instruction';
+}
+
+export function DispatchBar({
+	roster,
+	look = 'companion',
+}: {
+	roster: SeatRoster;
+	/** `home-start` is the taller box Home leads with when nothing is going on. */
+	look?: 'companion' | 'home' | 'home-start';
+}) {
 	const target = useShellStore((s) => s.companion.activeTarget);
 	// Subscribed so a newly-chosen default engine re-enables the input.
 	useShellStore((s) => s.defaultEngineId);
@@ -82,6 +101,7 @@ export function DispatchBar({ roster }: { roster: SeatRoster }) {
 	const setDraft = useCompanionStore((s) => s.setDraft);
 	const focusPending = useCompanionStore((s) => s.focusPending);
 	const consumeFocus = useCompanionStore((s) => s.consumeFocus);
+	const home = look !== 'companion';
 	const inputRef = useRef<HTMLInputElement | null>(null);
 	const rootRef = useRef<HTMLDivElement | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -176,6 +196,94 @@ export function DispatchBar({ roster }: { roster: SeatRoster }) {
 	// WP-68's `chi.board` entry exists.
 	const boardHint = findEntry('chi.board') ? labelFor('chi.board') : '';
 
+	const input = (
+		<input
+			ref={inputRef}
+			type="text"
+			value={draft}
+			onChange={(e) => setDraft(e.target.value)}
+			onKeyDown={onKeyDown}
+			disabled={Boolean(disabledReason)}
+			title={disabledReason}
+			placeholder={
+				home
+					? homePlaceholder(target, roster, look === 'home-start')
+					: placeholderFor(target, roster)
+			}
+			aria-label="Dispatch an instruction"
+			data-companion-dispatch=""
+			{...focusMarkerProps('dispatch')}
+			className={cn(
+				'min-w-0 flex-1 bg-transparent outline-none placeholder:text-[var(--fg-muted)] disabled:cursor-not-allowed',
+				look === 'companion' ? 'text-[13px]' : look === 'home' ? 'h-8 text-sm' : 'h-9 text-base'
+			)}
+			style={{ color: 'var(--fg)' }}
+		/>
+	);
+
+	if (home) {
+		const starts = target.kind !== 'seat' && target.kind !== 'session';
+		const send = (
+			<button
+				type="button"
+				onClick={() => void dispatch('target')}
+				disabled={!draft.trim() || Boolean(disabledReason) || busy}
+				title={
+					disabledReason ??
+					(draft.trim() ? `${sendHintFor(target, roster)} (${sendHint})` : undefined)
+				}
+				className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border border-transparent bg-[var(--primary)] px-3 text-[13px] font-medium text-[var(--primary-fg)] outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-sunken)] disabled:border-[var(--border)] disabled:bg-transparent disabled:text-[var(--fg-muted)]"
+			>
+				<SendHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+				{starts ? 'Start' : 'Send'}
+			</button>
+		);
+		const mark = (
+			<Asterisk aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--fg-muted)]" />
+		);
+		return (
+			<div ref={rootRef} data-home-dispatch="">
+				<div
+					className="rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--bg-sunken)] focus-within:border-[var(--edge)]"
+					aria-busy={busy || undefined}
+				>
+					{look === 'home-start' ? (
+						<div className="flex flex-col gap-3 p-4">
+							<div className="flex items-center gap-3">
+								{mark}
+								{input}
+							</div>
+							<div className="flex flex-wrap items-center justify-between gap-2">
+								<TargetPicker roster={roster} look="home" />
+								{send}
+							</div>
+						</div>
+					) : (
+						<div className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 pl-4 pr-2.5">
+							{mark}
+							<div className="flex min-w-[12rem] flex-1">{input}</div>
+							<TargetPicker roster={roster} look="home" />
+							{send}
+						</div>
+					)}
+				</div>
+				{error ? (
+					<p role="alert" className="pt-1.5 text-xs text-[var(--danger-text)]">
+						Not sent: {error}
+					</p>
+				) : disabledReason ? (
+					<p className="pt-1.5 text-xs text-muted-foreground">{disabledReason}</p>
+				) : (
+					draft.trim() && (
+						<p className="pt-1.5 text-xs text-muted-foreground" data-send-hint="">
+							<kbd className="font-mono">{sendHint}</kbd> {sendHintFor(target, roster)}
+						</p>
+					)
+				)}
+			</div>
+		);
+	}
+
 	return (
 		<div
 			ref={rootRef}
@@ -188,21 +296,7 @@ export function DispatchBar({ roster }: { roster: SeatRoster }) {
 				style={{ background: 'var(--bg-sunken)', borderColor: 'var(--border-strong)' }}
 				aria-busy={busy || undefined}
 			>
-				<input
-					ref={inputRef}
-					type="text"
-					value={draft}
-					onChange={(e) => setDraft(e.target.value)}
-					onKeyDown={onKeyDown}
-					disabled={Boolean(disabledReason)}
-					title={disabledReason}
-					placeholder={placeholderFor(target, roster)}
-					aria-label="Dispatch an instruction"
-					data-companion-dispatch=""
-					{...focusMarkerProps('dispatch')}
-					className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-[var(--fg-muted)] disabled:cursor-not-allowed"
-					style={{ color: 'var(--fg)' }}
-				/>
+				{input}
 				<button
 					type="button"
 					onClick={() => void dispatch('target')}
