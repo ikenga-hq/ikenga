@@ -79,6 +79,19 @@ pub trait EngineAdapter: Send + Sync {
         pkg_slug: &str,
     ) -> Result<InstallReport>;
 
+    /// [`Self::register_mcp_server`] for a server that belongs in `folder`,
+    /// where its relative arguments are. For an engine that would otherwise
+    /// start it somewhere else.
+    fn register_mcp_server_in(
+        &self,
+        server: &McpServer,
+        pkg_id: &str,
+        pkg_slug: &str,
+        _folder: &std::path::Path,
+    ) -> Result<InstallReport> {
+        self.register_mcp_server(server, pkg_id, pkg_slug)
+    }
+
     /// Remove one MCP server from this engine's settings file. Missing
     /// file / missing key are no-ops.
     fn unregister_mcp_server(&self, server_name: &str, pkg_id: &str, pkg_slug: &str) -> Result<()>;

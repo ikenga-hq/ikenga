@@ -97,6 +97,8 @@ export type ChildToHostMessage =
 			height: number;
 			error?: string;
 	  }
+	/** The text so far, sent as it is typed, so that leaving mid-edit keeps it. */
+	| { kind: 'text-edit-change'; selector: string; innerHtml: string; originalHtml: string }
 	| { kind: 'text-edit-commit'; selector: string; innerHtml: string; originalHtml: string }
 	| { kind: 'text-edit-cancel'; selector: string };
 
