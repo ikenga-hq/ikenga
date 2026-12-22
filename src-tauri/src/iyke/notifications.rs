@@ -2,8 +2,9 @@
 //! notifications table (the D-07 footer's `iyke notifications list --unread`).
 //!
 //! Query: `?unread=true&kind=update,run_failed&limit=50&includeMuted=true`.
-//! Response: `{ items, unread: { total, byKind }, mutedKinds }` — muted kinds
-//! are hidden from `items` and `unread` unless `includeMuted=true`.
+//! Response: `{ items, unread: { total, byKind, needsYou, … }, mutedKinds }` —
+//! muted kinds are hidden from `items` and `unread` unless `includeMuted=true`.
+//! `?needsYou=true` returns exactly the rows the "Needs you" panel lists.
 //!
 //! Marking read and muting are deliberately NOT on the bridge: they are the
 //! user's attention state, changed from the notification centre (the same
@@ -23,6 +24,8 @@ use crate::notifications::{self, mute, ListQuery, NotificationKind};
 #[serde(rename_all = "camelCase")]
 pub struct NotificationsParams {
     pub unread: Option<bool>,
+    /// Only rows waiting on a person: what the "Needs you" panel shows.
+    pub needs_you: Option<bool>,
     /// Comma-separated kinds.
     pub kind: Option<String>,
     pub limit: Option<i64>,
@@ -62,6 +65,7 @@ pub async fn get_notifications(
         &pool,
         &ListQuery {
             unread_only: params.unread.unwrap_or(false),
+            needs_you: params.needs_you.unwrap_or(false),
             kinds,
             exclude: exclude.clone(),
             limit: params.limit,
@@ -98,8 +102,10 @@ mod tests {
     #[test]
     fn params_use_camel_case() {
         let p: NotificationsParams =
-            serde_json::from_value(json!({ "unread": true, "includeMuted": true })).unwrap();
+            serde_json::from_value(json!({ "unread": true, "includeMuted": true, "needsYou": true }))
+                .unwrap();
         assert_eq!(p.unread, Some(true));
+        assert_eq!(p.needs_you, Some(true));
         assert_eq!(p.include_muted, Some(true));
     }
 }

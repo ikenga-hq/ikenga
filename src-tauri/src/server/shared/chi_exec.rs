@@ -1063,7 +1063,7 @@ async fn notify_run_terminal(
         error,
         artifacts,
     ) {
-        super::notifications::record_with_db(db, new).await;
+        super::notifications::record_for_path_with_db(db, new, row.cwd.as_deref()).await;
     }
 }
 

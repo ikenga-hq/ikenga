@@ -995,6 +995,8 @@ async fn unread_count(
         "total": unread,
         "byKind": by_kind,
         "pendingPermissions": pending,
+        // A share sees only permission rows, so these are all that wait.
+        "needsYou": pending,
     }))))
 }
 

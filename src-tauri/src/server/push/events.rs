@@ -113,6 +113,7 @@ mod tests {
             updated_at: 0,
             read_at: None,
             resolved_at: None,
+            project_id: None,
         }
     }
 

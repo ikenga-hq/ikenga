@@ -213,6 +213,21 @@ pub struct Notification {
     /// still open. Independent of `read_at`. Serialized as `resolvedAt`.
     #[serde(default)]
     pub resolved_at: Option<i64>,
+    /// The project this row belongs to (`projects.id`), when its producer
+    /// knew one. Serialized as `projectId`.
+    #[serde(default)]
+    pub project_id: Option<String>,
+}
+
+/// The columns a producer may set beside [`NewNotification`] (migration
+/// 0070): which project the row belongs to and, for a `permission` ask, who
+/// raised it and how sensitive it is. Written in the same transaction as the
+/// row, so the published event and the first list already carry them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RowAttribution {
+    pub requested_by: Option<String>,
+    pub project_id: Option<String>,
+    pub sensitive: i64,
 }
 
 /// Result of [`record`].
@@ -250,12 +265,19 @@ pub struct UnreadCount {
     /// a held ask the user glanced at (read) is still pending.
     #[serde(default)]
     pub pending_permissions: i64,
+    /// Rows waiting on a person, muted kinds excluded: exactly the rows
+    /// [`list`] returns for [`ListQuery::needs_you`] ([`NEEDS_YOU`]). The one
+    /// number every surface shows. Serialized as `needsYou`.
+    #[serde(default)]
+    pub needs_you: i64,
 }
 
 /// Filter for [`list`].
 #[derive(Clone, Debug, Default)]
 pub struct ListQuery {
     pub unread_only: bool,
+    /// Only rows waiting on a person ([`NEEDS_YOU`]).
+    pub needs_you: bool,
     /// Only these kinds (None = all).
     pub kinds: Option<Vec<NotificationKind>>,
     /// Never these kinds — the muted set.
@@ -322,7 +344,27 @@ fn now_ms() -> i64 {
 }
 
 const SELECT_COLUMNS: &str = "id, kind, title, body, action, source, dedupe_key, count, \
-                              created_at, updated_at, read_at, resolved_at";
+                              created_at, updated_at, read_at, resolved_at, project_id";
+
+/// SQL predicate for the rows that need a person. The **one** definition:
+/// [`unread_count`] counts with it and [`list`] filters with it, so a badge
+/// and the list behind it cannot disagree.
+///
+/// - A permission ask or a system problem needs you until it is over
+///   (`resolved_at`), whether or not you have looked at it.
+/// - A failed run, a blocked package action or an invite needs you until you
+///   dismiss it (`read_at`).
+/// - A finished run or an update is news, never a need.
+///
+/// One terminal shows one prompt at a time, but a repeat after the first was
+/// read is stored as a second open row with the same key
+/// (`Coalesce::WhileUnread`): only the newest open row of a key counts.
+const NEEDS_YOU: &str = "resolved_at IS NULL \
+    AND (kind IN ('permission', 'system') \
+         OR (kind IN ('run_failed', 'violation', 'invite') AND read_at IS NULL)) \
+    AND NOT EXISTS (SELECT 1 FROM shell_notifications AS newer \
+         WHERE newer.dedupe_key = shell_notifications.dedupe_key \
+           AND newer.resolved_at IS NULL AND newer.id > shell_notifications.id)";
 
 fn row_to_notification(row: &sqlx::sqlite::SqliteRow) -> Result<Notification, String> {
     let kind_raw: String = row.try_get("kind").map_err(|e| format!("kind: {e}"))?;
@@ -349,6 +391,9 @@ fn row_to_notification(row: &sqlx::sqlite::SqliteRow) -> Result<Notification, St
         resolved_at: row
             .try_get("resolved_at")
             .map_err(|e| format!("resolved_at: {e}"))?,
+        project_id: row
+            .try_get("project_id")
+            .map_err(|e| format!("project_id: {e}"))?,
     })
 }
 
@@ -364,6 +409,16 @@ fn placeholders(n: usize) -> String {
 pub async fn record(
     pool: &sqlx::SqlitePool,
     new: NewNotification,
+) -> Result<RecordOutcome, String> {
+    record_attributed(pool, new, None).await
+}
+
+/// [`record`] with the row's [`RowAttribution`]. A fold into an existing row
+/// takes the newest occurrence's attribution, like its title and action.
+pub async fn record_attributed(
+    pool: &sqlx::SqlitePool,
+    new: NewNotification,
+    attribution: Option<&RowAttribution>,
 ) -> Result<RecordOutcome, String> {
     let now = now_ms();
     let action_json = new.action.as_ref().map(Value::to_string);
@@ -487,6 +542,20 @@ pub async fn record(
         }
     };
 
+    if let Some(a) = attribution {
+        sqlx::query(
+            "UPDATE shell_notifications SET requested_by = ?, project_id = ?, sensitive = ? \
+             WHERE id = ?",
+        )
+        .bind(&a.requested_by)
+        .bind(&a.project_id)
+        .bind(a.sensitive)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("notifications attribution: {e}"))?;
+    }
+
     prune(&mut tx, now).await?;
 
     let row = sqlx::query(&format!(
@@ -549,6 +618,38 @@ pub async fn record_with_db(db: &crate::db::PaDb, new: NewNotification) {
     }
 }
 
+/// [`record_with_db`] for a row that came out of `path` (a run's working
+/// directory): the row carries the project that holds it, when one does.
+pub async fn record_for_path_with_db(
+    db: &crate::db::PaDb,
+    new: NewNotification,
+    path: Option<&str>,
+) {
+    let pool = match db.ensure_pool().await {
+        Ok(pool) => pool,
+        Err(e) => {
+            log::warn!(target: "ikenga::notifications", "no db pool: {e}");
+            return;
+        }
+    };
+    let project_id = match path {
+        Some(path) => routing::project_for_path(&pool, path).await.map(|(id, _)| id),
+        None => None,
+    };
+    let kind = new.kind;
+    let attribution = RowAttribution {
+        project_id,
+        ..Default::default()
+    };
+    if let Err(e) = record_attributed(&pool, new, Some(&attribution)).await {
+        log::warn!(
+            target: "ikenga::notifications",
+            "could not record {} notification: {e}",
+            kind.as_str()
+        );
+    }
+}
+
 /// SQL predicate for rows the cap never evicts: a still-open permission ask.
 const PROTECTED_FROM_CAP: &str =
     "kind = 'permission' AND read_at IS NULL AND resolved_at IS NULL";
@@ -596,6 +697,9 @@ pub async fn list(pool: &sqlx::SqlitePool, q: &ListQuery) -> Result<Vec<Notifica
     let mut binds: Vec<String> = Vec::new();
     if q.unread_only {
         sql.push_str(" AND read_at IS NULL");
+    }
+    if q.needs_you {
+        sql.push_str(&format!(" AND {NEEDS_YOU}"));
     }
     if let Some(kinds) = &q.kinds {
         if kinds.is_empty() {
@@ -685,6 +789,19 @@ pub async fn unread_count(
     .fetch_one(pool)
     .await
     .map_err(|e| format!("notifications pending permissions: {e}"))?;
+    let waiting = sqlx::query(&format!(
+        "SELECT kind, COUNT(*) AS n FROM shell_notifications WHERE {NEEDS_YOU} GROUP BY kind"
+    ))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("notifications needs-you count: {e}"))?;
+    for row in waiting {
+        let raw: String = row.try_get("kind").map_err(|e| format!("kind: {e}"))?;
+        let n: i64 = row.try_get("n").map_err(|e| format!("n: {e}"))?;
+        if NotificationKind::parse(&raw).is_ok_and(|kind| !exclude.contains(&kind)) {
+            out.needs_you += n;
+        }
+    }
     Ok(out)
 }
 
@@ -1431,6 +1548,105 @@ mod tests {
         assert_eq!(unread_count(&pool, &[]).await.unwrap().pending_permissions, 1);
     }
 
+    /// The badge and the list behind it are one rule: whatever mix of rows is
+    /// stored, `needs_you` counts exactly what `list(needs_you)` returns.
+    #[tokio::test]
+    async fn needs_you_counts_exactly_what_it_lists() {
+        use NotificationKind as K;
+        let (pool, _tmp) = fresh_pool().await;
+        let mut ids = BTreeMap::new();
+        for (name, kind, key) in [
+            ("ask", K::Permission, Some("permission:hook:a")),
+            ("answered", K::Permission, Some("permission:hook:b")),
+            ("seen ask", K::Permission, Some("permission:terminal:t")),
+            ("failed", K::RunFailed, None),
+            ("dismissed failure", K::RunFailed, None),
+            ("blocked", K::Violation, None),
+            ("invite", K::Invite, None),
+            ("seen system", K::System, Some("system:wsl")),
+            ("finished", K::RunFinished, None),
+            ("update", K::Update, None),
+        ] {
+            let mut n = note(kind, key, Coalesce::WhileUnread);
+            n.title = name.into();
+            let id = record(&pool, n).await.unwrap().notification().unwrap().id;
+            ids.insert(name, id);
+        }
+        resolve_by_key(&pool, "permission:hook:b").await.unwrap();
+        mark_read(
+            &pool,
+            &[ids["seen ask"], ids["dismissed failure"], ids["seen system"]],
+        )
+        .await
+        .unwrap();
+
+        let titles = |rows: Vec<Notification>| {
+            let mut t: Vec<String> = rows.into_iter().map(|n| n.title).collect();
+            t.sort();
+            t
+        };
+        let waiting = ListQuery {
+            needs_you: true,
+            ..Default::default()
+        };
+        let rows = titles(list(&pool, &waiting).await.unwrap());
+        assert_eq!(
+            rows,
+            ["ask", "blocked", "failed", "invite", "seen ask", "seen system"]
+        );
+        let count = unread_count(&pool, &[]).await.unwrap();
+        assert_eq!(count.needs_you, rows.len() as i64);
+
+        // A repeat of an ask you have looked at is a second row, but still
+        // one prompt in one terminal.
+        let again = record(
+            &pool,
+            note(K::Permission, Some("permission:terminal:t"), Coalesce::WhileUnread),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(again, RecordOutcome::Inserted(_)));
+        assert_eq!(unread_count(&pool, &[]).await.unwrap().needs_you, 6);
+        let rows = list(&pool, &waiting).await.unwrap();
+        assert_eq!(rows.len(), 6);
+        assert!(rows.iter().all(|n| n.title != "seen ask"));
+
+        // A muted kind leaves both.
+        let muted = [K::RunFailed];
+        let rows = list(
+            &pool,
+            &ListQuery {
+                exclude: muted.to_vec(),
+                ..waiting
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(unread_count(&pool, &muted).await.unwrap().needs_you, 5);
+    }
+
+    #[tokio::test]
+    async fn a_run_row_carries_the_project_that_holds_its_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = PaDb::new(tmp.path().join("ikenga.db"));
+        let pool = db.ensure_pool().await.unwrap();
+        sqlx::query(
+            "INSERT INTO projects (id, display_name, root_path, created_at) \
+             VALUES ('ikenga', 'Ikenga', '/work/ikenga', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let failed = || note(NotificationKind::RunFailed, None, Coalesce::Never);
+        // Oldest first: a folder outside every project leaves the row bare.
+        record_for_path_with_db(&db, failed(), Some("/elsewhere")).await;
+        record_for_path_with_db(&db, failed(), Some("/work/ikenga/src")).await;
+        let wire = serde_json::to_value(list(&pool, &ListQuery::default()).await.unwrap()).unwrap();
+        assert_eq!(wire[0]["projectId"], "ikenga");
+        assert_eq!(wire[1]["projectId"], Value::Null);
+    }
+
     #[tokio::test]
     async fn notification_serializes_resolved_at_as_camel_case() {
         let (pool, _tmp) = fresh_pool().await;
@@ -1442,6 +1658,7 @@ mod tests {
         assert!(wire.get("resolvedAt").is_some_and(Value::is_null));
         let c = serde_json::to_value(unread_count(&pool, &[]).await.unwrap()).unwrap();
         assert_eq!(c["pendingPermissions"], 0);
+        assert_eq!(c["needsYou"], 0);
     }
 
     #[tokio::test]

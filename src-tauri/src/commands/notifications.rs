@@ -20,7 +20,8 @@ use crate::settings::SettingsManager;
 // slice 4), shared with the daemon's `/api/rpc` arms; these stay thin.
 
 /// List notifications, newest first. Muted kinds are hidden unless
-/// `includeMuted` is true.
+/// `includeMuted` is true. `needsYou` keeps only the rows waiting on a person,
+/// the same rows `notifications_unread_count` counts as `needsYou`.
 #[tauri::command]
 pub async fn notifications_list(
     db: State<'_, Arc<PaDb>>,
@@ -30,9 +31,11 @@ pub async fn notifications_list(
     limit: Option<i64>,
     before: Option<i64>,
     include_muted: Option<bool>,
+    needs_you: Option<bool>,
 ) -> Result<Vec<Notification>, String> {
     let args = ops::ListArgs {
         unread_only,
+        needs_you,
         kinds,
         limit,
         before,

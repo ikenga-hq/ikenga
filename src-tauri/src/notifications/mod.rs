@@ -278,8 +278,61 @@ mod routing_desktop {
             let app = app.clone();
             tauri::async_runtime::spawn(async move { sweep_orphans(app, db, booted_at).await });
         }
+        {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { terminal_ask_loop(app, booted_at).await });
+        }
         let app = app.clone();
         tauri::async_runtime::spawn(async move { relay_loop(app).await });
+    }
+
+    /// How often open in-terminal asks are checked against live terminals.
+    const TERMINAL_ASK_CHECK: Duration = Duration::from_secs(15);
+
+    /// Close the asks of terminals that died without a hook
+    /// ([`core::resolve_dead_terminal_asks`]), from the last run or this one.
+    /// Asks which terminals live only while such an ask is open.
+    async fn terminal_ask_loop(app: AppHandle, booted_at: i64) {
+        loop {
+            tokio::time::sleep(TERMINAL_ASK_CHECK).await;
+            let Some(db) = pa_db(&app) else { continue };
+            let Ok(pool) = db.ensure_pool().await else {
+                continue;
+            };
+            if !core::has_open_terminal_asks(&pool).await {
+                continue;
+            }
+            let Some(live) = live_terminals(&app).await else {
+                continue;
+            };
+            if let Err(e) = core::resolve_dead_terminal_asks(&pool, &live, booted_at).await {
+                log::warn!(target: "ikenga::notifications", "{e}");
+            }
+        }
+    }
+
+    /// Ids of the terminals running in this process and in the daemon, or
+    /// `None` when the daemon should be asked but didn't answer: not knowing
+    /// must never read as "they are all gone".
+    async fn live_terminals(app: &AppHandle) -> Option<std::collections::HashSet<String>> {
+        let info = app.try_state::<Arc<DaemonState>>()?.get_info();
+        let mut live: std::collections::HashSet<String> = app
+            .try_state::<Arc<crate::pty::PtyManager>>()
+            .map(|m| m.list_terminals())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| t.status == "running")
+            .map(|t| t.terminal_id)
+            .collect();
+        if info.available && info.mode == "persistent" {
+            let listed = daemon_rpc(app, "pty_terminal_list", json!({})).await.ok()?;
+            live.extend(listed.as_array()?.iter().filter_map(|t| {
+                (t["status"] == "running")
+                    .then(|| t["terminal_id"].as_str().map(str::to_string))
+                    .flatten()
+            }));
+        }
+        Some(live)
     }
 
     /// The host side (§5.1) without the installed runtime: the same
@@ -514,6 +567,7 @@ mod routing_desktop {
             "sensitive": a.sensitivity.level(),
             "requestedBy": a.requested_by,
             "expiresAtMs": expires,
+            "ask": row.action.as_ref().and_then(|x| x.get("ask")),
         });
         match daemon_rpc(app, "permission_relay_put", args).await {
             Ok(_) => wake().notify_one(),

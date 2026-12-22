@@ -48,6 +48,7 @@ use crate::engines::claude_code::notify::short_summary_of_input;
 // The held-hooks-gate builder and the ask attribution moved to the ungated
 // `server::shared::notifications::hook_ask`: the headless daemon's terminals
 // record the same row for a held `PreToolUse` the desktop does.
+use crate::server::shared::notifications::hook_ask::ask_json;
 pub use crate::server::shared::notifications::hook_ask::{
     ask_facts, attribution, hook_gate_key, permission_from_hook_gate, AskFacts, SOURCE_HOOKS,
 };
@@ -265,6 +266,7 @@ pub fn permission_from_hook_request(
             "kind": "open.terminal",
             "terminalId": terminal_id,
             "sessionId": session_id,
+            "ask": ask_json(tool_name, tool_input, cwd),
         })),
         source: SOURCE_HOOKS.into(),
         dedupe_key: Some(terminal_permission_key(terminal_id, session_id)),
@@ -298,6 +300,7 @@ pub fn permission_from_engine(
             "kind": "open.thread",
             "threadId": thread_id,
             "requestId": request_id,
+            "ask": ask_json(Some(tool_name), tool_input, None),
         })),
         source: SOURCE_ENGINE_CLAUDE.into(),
         dedupe_key: Some(engine_permission_key(thread_id, request_id)),
