@@ -56,7 +56,11 @@ export function useFocusTrap(
 		if (initial === container && !container.hasAttribute('tabindex')) {
 			container.setAttribute('tabindex', '-1');
 		}
-		requestAnimationFrame(() => initial?.focus?.());
+		// A frame later, so the overlay is in place. Whatever took focus inside it
+		// by then keeps it: an `autoFocus`, or someone who was quicker.
+		requestAnimationFrame(() => {
+			if (!container.contains(document.activeElement)) initial.focus();
+		});
 
 		const onKeyDown = (e: KeyboardEvent) => {
 			if (e.key !== 'Tab') return;
