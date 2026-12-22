@@ -58,6 +58,9 @@ use super::seats::{
 use crate::commands::chi::{resume_chi_run, ChiCache, ChiRuntime};
 use crate::commands::db::PaDb;
 use crate::pty::{PtyManager, TerminalDescriptor};
+use crate::server::shared::terminal_asks::{asking, Asking};
+use crate::server::shared::terminal_say;
+use crate::server::shared::type_line::{Terminal, Why};
 
 /// The §5 client id a bridge caller that names none is recorded as — the
 /// same default the `iyke` CLI's `--as` uses.
@@ -695,12 +698,53 @@ pub struct SeatSendResult {
     pub seat: SeatView,
 }
 
-/// The bytes a pty-route send writes: the text, then Enter — the same
-/// `${text}\r` the UI's PTY inject writes (`resolve-target.ts`).
-pub(crate) fn pty_bytes(text: &str) -> Vec<u8> {
-    let mut data = text.as_bytes().to_vec();
-    data.push(b'\r');
-    data
+/// A seat's terminal, written to under its lease.
+struct SeatTerminal<'a> {
+    pty: &'a PtyManager,
+    pty_id: &'a str,
+    terminal_id: &'a str,
+    actor: &'a str,
+    lease_token: Option<&'a str>,
+    /// Why a write was refused, in the terminal's own words.
+    refused: std::sync::Mutex<Option<String>>,
+}
+
+impl SeatTerminal<'_> {
+    fn controlled(&self, bytes: &[u8], dry_run: bool) -> Result<(), String> {
+        self.pty
+            .controlled_write(
+                self.pty_id,
+                bytes,
+                Some(self.pty_id),
+                Some(self.actor),
+                self.lease_token,
+                dry_run,
+            )
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl Terminal for SeatTerminal<'_> {
+    fn write(&self, bytes: &[u8]) -> Result<(), Why> {
+        self.controlled(bytes, false).map_err(|e| {
+            let why = if e.contains("leased by") {
+                Why::Leased
+            } else {
+                Why::Gone
+            };
+            if let Ok(mut refused) = self.refused.lock() {
+                *refused = Some(e);
+            }
+            why
+        })
+    }
+    fn screen(&self) -> Result<String, Why> {
+        self.pty.screen_text(self.pty_id).map_err(|_| Why::Gone)
+    }
+    fn asking(&self) -> Asking {
+        asking(self.terminal_id)
+    }
 }
 
 /// Send to an idle run through the `chi_resume` core (same run id).
@@ -807,23 +851,38 @@ pub async fn post_seats_send(
                             format!("terminal {terminal_id:?} is not running in this app"),
                         ))
                     })?;
-                // `agent: 'unreported'` behaves exactly as `--label` does:
-                // no new guard, no weaker one (§7.2).
-                pty_manager
-                    .controlled_write(
-                        &pty_id,
-                        &pty_bytes(&body.text),
-                        Some(pty_id.as_str()),
-                        Some(actor.client.as_str()),
-                        body.lease_token.as_deref(),
-                        false,
-                    )
+                let to = SeatTerminal {
+                    pty: &pty_manager,
+                    pty_id: &pty_id,
+                    terminal_id: &terminal_id,
+                    actor: &actor.client,
+                    lease_token: body.lease_token.as_deref(),
+                    refused: Default::default(),
+                };
+                // Refused before anything is typed: a lease, an ended terminal.
+                to.controlled(&[], true)
                     .map_err(|e| {
-                        api_err(pty_write_error(
-                            &terminal_id,
-                            &e.to_string(),
-                            lease_holder.as_deref(),
-                        ))
+                        api_err(pty_write_error(&terminal_id, &e, lease_holder.as_deref()))
+                    })?;
+                // The sender is an agent: it can't answer what another is asking,
+                // and nothing reaches a shell this way.
+                let message = terminal_say::Message {
+                    text: body.text.clone(),
+                    context: None,
+                    launched: Some(seat.engine_id.clone()),
+                    person: false,
+                };
+                let fg = pty_manager.foreground(&pty_id);
+                terminal_say::deliver(&to, fg.as_ref(), &message)
+                    .await
+                    .map_err(|e| {
+                        let refused = to.refused.lock().ok().and_then(|mut r| r.take());
+                        api_err(match refused {
+                            Some(r) => {
+                                pty_write_error(&terminal_id, &r, lease_holder.as_deref())
+                            }
+                            None => seat_error("conflict", e),
+                        })
                     })?;
                 // §1.1: a send through the seat bumps `last_active_at`. The
                 // text is already out, so a failed bump is only logged.
@@ -1166,7 +1225,6 @@ mod tests {
             parse_body(json!({ "seat": "lead", "text": "hi", "lease_token": "tok" })).unwrap();
         assert_eq!(b.text, "hi");
         assert_eq!(b.lease_token.as_deref(), Some("tok"));
-        assert_eq!(pty_bytes("hi"), b"hi\r".to_vec());
     }
 
     // ── address resolution (§1.3) ──────────────────────────────────────

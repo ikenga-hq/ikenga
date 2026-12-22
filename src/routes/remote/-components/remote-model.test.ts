@@ -5,9 +5,9 @@ import { describe, expect, it } from 'vitest';
 import type { AccessStatus } from '@/lib/access/client';
 import type { ChiCacheRow, TerminalDescriptor } from '@/lib/tauri-cmd';
 
+import { agentCliOf } from '@/terminal/agent-cli';
 import {
 	type AnnotatedRow,
-	agentCliOf,
 	dispatchTargets,
 	foregroundRefusal,
 	inboxReadOnlyReason,
