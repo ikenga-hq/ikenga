@@ -25,6 +25,8 @@ export interface UseNgwaSnapshotResult {
 	snapshot: NgwaSnapshot | null;
 	items: NgwaItem[];
 	storeCatalog: NgwaStoreEntry[];
+	/** The registry's list is here, so "no updates" can be believed. */
+	registryKnown: boolean;
 	sources: NgwaSnapshot['sources'] | null;
 	/** Sources whose `ok` is false. `unavailable` = the server does not run
 	 *  that source at all (the daemon's typed `unavailable` marker), as
@@ -78,6 +80,7 @@ export function useNgwaSnapshot(): UseNgwaSnapshotResult {
 		snapshot: snapshotQuery.data ?? null,
 		items,
 		storeCatalog,
+		registryKnown: registryQuery.data !== undefined,
 		sources,
 		unreadableSources,
 		isLoading: snapshotQuery.isLoading,

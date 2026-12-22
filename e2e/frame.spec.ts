@@ -519,8 +519,7 @@ test.describe('three-noun routes (WP-10)', () => {
 		page.on('console', (msg) => {
 			if (msg.type() === 'error') console.log('[BROWSER CONSOLE ERROR]:', msg.text());
 		});
-		// WP-15 replaced the interim `.legacy-ngwa` view with the faceted Ngwa list,
-		// which reads `ngwa_snapshot`. Feed it the golden fixture - real serialized
+		// The Installed list reads `ngwa_snapshot`. Feed it the golden fixture - real serialized
 		// producer output from WP-14a - so the page renders true-shaped data rather
 		// than the mock's default `null`.
 		const ngwaGolden = JSON.parse(
@@ -544,11 +543,12 @@ test.describe('three-noun routes (WP-10)', () => {
 		// Navigate to /ngwa/installed
 		await addressInput.fill('/ngwa/installed');
 		await addressInput.press('Enter');
-		const ngwaTabs = page.getByRole('tablist', { name: 'Ngwa surfaces' });
-		await expect(ngwaTabs).toBeVisible();
-		await expect(ngwaTabs.getByRole('tab', { selected: true })).toContainText('Installed');
+		const installed = page.getByTestId('ngwa-installed');
+		await expect(installed.getByRole('heading', { name: 'Installed', level: 1 })).toBeVisible();
 		// A row from the golden snapshot proves the list rendered real data.
-		await expect(page.locator('.view-ngwa .nm', { hasText: 'Claude Code' }).first()).toBeVisible();
+		await expect(
+			installed.locator('[data-row]', { hasText: 'Claude Code' }).first()
+		).toBeVisible();
 
 		// Navigate to /automations
 		await addressInput.fill('/automations');
@@ -564,10 +564,9 @@ test.describe('three-noun routes (WP-10)', () => {
 		// Legacy redirect /packages -> /ngwa/installed
 		await addressInput.fill('/packages');
 		await addressInput.press('Enter');
-		await expect(page.getByRole('tablist', { name: 'Ngwa surfaces' })).toBeVisible();
 		await expect(
-			page.getByRole('tablist', { name: 'Ngwa surfaces' }).getByRole('tab', { selected: true })
-		).toContainText('Installed');
+			page.getByTestId('ngwa-installed').getByRole('heading', { name: 'Installed', level: 1 })
+		).toBeVisible();
 	});
 });
 

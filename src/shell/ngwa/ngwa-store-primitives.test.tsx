@@ -1,6 +1,5 @@
-// R57 · D-02 addendum — Store: catalog rows, Source chips, Q2 dedupe, the
-// catalog sheet (closure → consent → trust → Install ▾ incl. Q5), Add from URL
-// in every state, pin-mismatch handling and the Q4 Updates strip.
+// Things from git and npx in the Store: their rows, the panel and install
+// sheet, Add from URL in every state, and their updates.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -111,143 +110,141 @@ function renderStore(props: Partial<NgwaStoreSurfaceProps> = {}) {
 	return all;
 }
 
-const sheet = () => screen.getByRole('region', { name: 'Install sheet' });
-const row = (id: string) => document.querySelector(`.srow[data-id="${id}"]`) as HTMLElement;
+const panel = () => document.querySelector('[data-storesheet]') as HTMLElement;
+const row = (id: string) => document.querySelector(`li[data-id="${id}"]`) as HTMLElement;
+const pick = (id: string) => fireEvent.click(row(id).querySelector('[data-row]') as HTMLElement);
+const ids = () =>
+	[...document.querySelectorAll('[data-slist] li[data-id]')].map((r) => r.getAttribute('data-id'));
+/** Press Install in the panel; the sheet that asks. */
+function askInstall() {
+	fireEvent.click(panel().querySelector('[data-open-install]') as HTMLElement);
+	return screen.getByRole('dialog');
+}
+const allow = (s: HTMLElement) => s.querySelector('[data-install]') as HTMLButtonElement;
 
-describe('R57 · catalog rows in the Store', () => {
-	it('lists catalog rows after the registry with the source and signed-catalog tags', () => {
+describe('things from git and npx in the Store', () => {
+	it('are listed by kind beside the packages, saying where they come from', () => {
 		renderStore();
-		const ids = [...document.querySelectorAll('.srow')].map((r) => r.getAttribute('data-id'));
-		expect(ids).toEqual([
-			'@ikenga/skill-groundwork',
+		expect(ids()).toEqual([
+			'cat:skill:scrollytelling', // it has an update
 			'@ikenga/pkg-tasks',
+			'@ikenga/skill-groundwork',
 			'cat:skill:ikenga-artifact-builder',
 			'cat:skill:design-language',
 			'cat:skill:impeccable',
-			'cat:skill:scrollytelling',
 			'cat:hook:subagent-model-floor',
 		]);
-		const aib = row('cat:skill:ikenga-artifact-builder');
-		expect(within(aib).getByText('npx · royalti-io/ikenga-artifact-builder')).toBeDefined();
-		expect(within(aib).getByText('in the signed catalog')).toBeDefined();
-		expect(within(aib).getByText('also installs 2 skills')).toBeDefined();
-		expect(screen.getByText(/index \+ catalog signed/)).toBeDefined();
+		expect(row('cat:skill:ikenga-artifact-builder').textContent).toContain('npx, unsigned');
+		expect(row('cat:hook:subagent-model-floor').textContent).toContain('Git, unsigned');
 	});
 
-	it('Q2: the registry twin wins and carries an `also: npx` note', () => {
+	it('one that is also a package is listed once, as the package', () => {
 		renderStore();
 		expect(row('cat:skill:groundwork')).toBeNull();
-		const gw = row('@ikenga/skill-groundwork');
-		expect(within(gw).getByText('also: npx')).toBeDefined();
+		expect(row('@ikenga/skill-groundwork')).not.toBeNull();
 	});
 
-	it('Source chips count and filter; Kind gains hook', () => {
-		renderStore();
-		const src = (id: string) => document.querySelector(`[data-source="${id}"]`) as HTMLElement;
-		expect(src('registry').textContent).toContain('2');
-		expect(src('git').textContent).toContain('1');
-		expect(src('npx').textContent).toContain('4');
-		const hook = document.querySelector('[data-kind="hook"]') as HTMLElement;
-		expect(hook.textContent).toContain('1');
-		expect(document.querySelector('[data-kind="mcp"]')).toBeNull();
-
-		fireEvent.click(src('git'));
-		expect([...document.querySelectorAll('.srow')].map((r) => r.getAttribute('data-id'))).toEqual([
-			'cat:hook:subagent-model-floor',
-		]);
-		fireEvent.click(src('git'));
-		expect(document.querySelectorAll('.srow')).toHaveLength(7);
+	it('the sidebar’s Comes from and kind narrow the list', () => {
+		const shown = (filter: NgwaStoreSurfaceProps['filter']) => {
+			renderStore({ filter });
+			const out = ids();
+			cleanup();
+			return out;
+		};
+		expect(shown({ from: 'git' })).toEqual(['cat:hook:subagent-model-floor']);
+		expect(shown({ from: 'registry' })).toHaveLength(2);
+		expect(shown({ from: 'npx' })).toHaveLength(4);
+		expect(shown({ from: 'git', group: 'skills' })).toEqual([]);
+		expect(shown({})).toHaveLength(7);
 	});
 
-	it('a catalog that failed to verify is shown unavailable, never replaced by the seed', () => {
+	it('when their list fails its check they are not listed, and it says why', () => {
 		renderStore({
 			primitives: [],
 			catalogStatus: 'error',
 			catalogError: 'primitives.json signature did not verify',
 		});
-		expect(screen.getByText(/index signed · catalog unavailable/)).toBeDefined();
 		const notice = document.querySelector('[data-catalog-unavailable]') as HTMLElement;
 		expect(notice.textContent).toContain('signature did not verify');
-		expect(notice.textContent).toContain('never replaced by the bundled copy');
+		expect(notice.textContent).toContain('A list that fails its check is never shown');
+		// The packages are another list, and still there.
+		expect(ids()).toHaveLength(2);
 	});
 });
 
-describe('R57 · the catalog sheet', () => {
-	it('shows the closure before consent, gates Install on the non-catalog dep, and installs with Q5', async () => {
+describe('installing one of them', () => {
+	it('shows what comes with it, waits for a tick for what isn’t listed, then says what went where', async () => {
 		const props = renderStore();
-		fireEvent.click(row('cat:skill:ikenga-artifact-builder'));
-		const s = sheet();
-		const res = (name: string) =>
-			(s.querySelector(`[data-dep="${name}"]`) as HTMLElement).getAttribute('data-res');
-		expect(res('design-language')).toBe('catalog');
-		expect(res('frontend-design')).toBe('pinned');
-		expect(res('impeccable')).toBe('satisfied');
-		expect(within(s).getByText('signed catalog')).toBeDefined();
-		expect(within(s).getByText('not in the catalog · self-pinned')).toBeDefined();
-		expect(within(s).getByText('already installed · not fetched')).toBeDefined();
+		pick('cat:skill:ikenga-artifact-builder');
+		const dep = (name: string) => panel().querySelector(`[data-dep="${name}"]`) as HTMLElement;
+		expect(dep('design-language').getAttribute('data-res')).toBe('catalog');
+		expect(dep('design-language').textContent).toContain('in the Store');
+		expect(dep('frontend-design').getAttribute('data-res')).toBe('pinned');
+		expect(dep('frontend-design').textContent).toContain('not in the Store');
+		expect(dep('impeccable').getAttribute('data-res')).toBe('satisfied');
+		expect(dep('impeccable').textContent).toContain('already installed');
 
-		// Trust copy for an unpinned entry.
-		expect(
-			within(s).getByText('signed — vouches for the name and where it comes from')
-		).toBeDefined();
-		expect(within(s).getByText('unsigned — fetched from npx at install')).toBeDefined();
-		expect(within(s).getByText('none — installs whatever the source serves today')).toBeDefined();
-		expect(within(s).getByText('automatic — catalog installs follow the source')).toBeDefined();
-
-		const install = within(s).getByRole('button', { name: 'Install to royalti-co' });
-		expect((install as HTMLButtonElement).disabled).toBe(true);
-		const box = s.querySelector('[data-consent="dep:frontend-design"]') as HTMLInputElement;
-		expect(box.closest('.consent')?.textContent).toContain(
-			'is not in the signed catalog. It is fetched from the source ikenga-artifact-builder names for it (npx @ main), which nothing here has reviewed.'
+		// Signed list, unsigned files, no exact version: each is said.
+		const trust = panel().querySelector('[data-pinned-version]')?.textContent;
+		expect(trust).toContain('Ikenga signed the list that names it');
+		expect(trust).toContain('The files come from npx and nobody signed them');
+		expect(trust).toContain('you get whatever is there today');
+		expect(panel().querySelector('[data-updates-policy]')?.textContent).toContain(
+			'It follows its source by itself'
 		);
+
+		const s = askInstall();
+		expect(allow(s).disabled).toBe(true);
+		const box = s.querySelector('[data-consent="dep:frontend-design"]') as HTMLInputElement;
+		const asks = box.closest('label')?.textContent;
+		expect(asks).toContain('Bring along frontend-design');
+		expect(asks).toContain('npx @ main');
+		expect(asks).toContain('nobody has checked it');
 		fireEvent.click(box);
-		expect((install as HTMLButtonElement).disabled).toBe(false);
+		expect(allow(s).disabled).toBe(false);
 
 		await act(async () => {
-			fireEvent.click(install);
+			fireEvent.click(allow(s));
 		});
 		expect(props.onInstallPrimitive).toHaveBeenCalledWith(
 			expect.objectContaining({ name: 'ikenga-artifact-builder' }),
 			'project',
 			expect.any(Function)
 		);
-		await waitFor(() => expect(s.querySelector('[data-install-done]')).not.toBeNull());
-		expect(
-			within(s).getByText(/Installed ikenga-artifact-builder to royalti-co — plus 2 required items/)
-		).toBeDefined();
-		expect(s.querySelector('[data-also-enabled="impeccable"]')?.textContent).toContain(
-			'also enabled in royalti-co'
+		await waitFor(() =>
+			expect(panel().querySelector('[data-install-done]')?.textContent).toBe(
+				'ikenga-artifact-builder is ready in royalti-co, with 2 more'
+			)
 		);
-		fireEvent.click(within(s).getByRole('button', { name: 'Open in Installed' }));
+		expect(panel().querySelector('[data-also-enabled="impeccable"]')?.textContent).toContain(
+			'was installed, now also on in royalti-co'
+		);
+		fireEvent.click(within(panel()).getByRole('button', { name: 'Show it in Installed' }));
 		expect(props.onOpenInstalled).toHaveBeenCalledWith('ikenga-artifact-builder');
 	});
 
-	it('a pinned entry states its pin and the pin-moves-only update policy', () => {
+	it('one with an exact version names it, and only moves when the list does', () => {
 		renderStore();
-		fireEvent.click(row('cat:skill:scrollytelling'));
-		const s = sheet();
-		expect(s.querySelector('[data-pinned-version]')?.textContent).toContain('9c41e07');
-		expect(within(s).getByText('moves only when the signed catalog moves the pin')).toBeDefined();
+		pick('cat:skill:scrollytelling');
+		expect(panel().querySelector('[data-pinned-version]')?.textContent).toContain('9c41e07');
+		expect(panel().querySelector('[data-updates-policy]')?.textContent).toContain(
+			'only when the Store’s list does'
+		);
 	});
 
-	it('a hook row is installable from git behind one Share-kola consent', () => {
+	it('a hook runs by itself, so it needs a tick, and the sheet says why it waits', () => {
 		renderStore();
-		fireEvent.click(row('cat:hook:subagent-model-floor'));
-		const s = sheet();
-		const install = within(s).getByRole('button', {
-			name: 'Install to royalti-co',
-		}) as HTMLButtonElement;
-		expect(install.disabled).toBe(true);
-		// The foot says why, with the live count (not only a tooltip).
-		expect(s.querySelector('[data-install-blocked]')?.textContent).toBe(
-			'Tick every consent above first (0 of 1 ticked)'
-		);
+		pick('cat:hook:subagent-model-floor');
+		const s = askInstall();
+		expect(allow(s).disabled).toBe(true);
+		expect(s.querySelector('[data-install-blocked]')?.textContent).toBe('Tick the last one first.');
+		expect(s.textContent).toContain('Run on this computer by itself');
 		fireEvent.click(s.querySelector('[data-consent="runs"]') as HTMLInputElement);
-		expect(install.disabled).toBe(false);
+		expect(allow(s).disabled).toBe(false);
 		expect(s.querySelector('[data-install-blocked]')).toBeNull();
 	});
 
-	it('a pin mismatch at install is its own state: nothing written, re-check the catalog', async () => {
+	it('files that aren’t what the list named: nothing installed, and Check the list again', async () => {
 		const recheck = vi.fn();
 		renderStore({
 			onInstallPrimitive: vi
@@ -255,34 +252,39 @@ describe('R57 · the catalog sheet', () => {
 				.mockRejectedValue(new Error('pin mismatch: expected 9c41e07, got 8b77f2d')),
 			onRecheckCatalog: recheck,
 		});
-		fireEvent.click(row('cat:skill:design-language'));
+		pick('cat:skill:design-language');
+		const s = askInstall();
 		await act(async () => {
-			fireEvent.click(within(sheet()).getByRole('button', { name: 'Install to royalti-co' }));
+			fireEvent.click(allow(s));
 		});
 		const err = await waitFor(() => {
-			const e = sheet().querySelector('[data-install-error]');
+			const e = panel().querySelector('[data-install-error]');
 			if (!e) throw new Error('no error state yet');
 			return e as HTMLElement;
 		});
-		expect(err.textContent).toContain('The source no longer serves the pinned version');
+		expect(err.textContent).toContain('The files changed since they were listed');
 		expect(err.textContent).toContain('pin mismatch: expected 9c41e07, got 8b77f2d');
-		expect(err.textContent).toContain('Nothing was written');
-		fireEvent.click(within(sheet()).getByRole('button', { name: 'Re-check the catalog' }));
+		expect(err.textContent).toContain('Nothing was installed');
+		fireEvent.click(within(panel()).getByRole('button', { name: 'Check the list again' }));
 		expect(recheck).toHaveBeenCalled();
 	});
 });
 
-describe('R57 · Q4 Updates strip', () => {
-	it('a catalog install whose pin moved joins the strip and updates to the pin', async () => {
+describe('updating one of them', () => {
+	it('sits with the other updates and moves to the version the list names', async () => {
 		const props = renderStore();
-		const strip = document.querySelector('[data-updates]') as HTMLElement;
-		expect(strip.textContent).toContain('1 update available');
-		expect(strip.textContent).toContain('scrollytelling 3e1a9c0 → 9c41e07');
-		fireEvent.click(screen.getByRole('button', { name: 'Update all (1)' }));
+		const updates = document.querySelector('[data-group="updates"]') as HTMLElement;
+		expect(updates.querySelector('[data-id="cat:skill:scrollytelling"]')?.textContent).toContain(
+			'3e1a9c0 to 9c41e07'
+		);
+		fireEvent.click(screen.getByRole('button', { name: 'Update all 1' }));
 		const dialog = screen.getByRole('dialog');
-		expect(within(dialog).getByText('moved by the signed catalog')).toBeDefined();
+		expect(
+			dialog.querySelector('[data-primitive-update="scrollytelling"]')?.textContent
+		).toContain('3e1a9c0 to 9c41e07');
+		expect(props.onUpdatePrimitive).not.toHaveBeenCalled();
 		await act(async () => {
-			fireEvent.click(within(dialog).getByRole('button', { name: 'Update all (1)' }));
+			fireEvent.click(within(dialog).getByRole('button', { name: 'Update all 1' }));
 		});
 		expect(props.onUpdatePrimitive).toHaveBeenCalledWith(
 			expect.objectContaining({ name: 'scrollytelling' })
@@ -312,15 +314,26 @@ const RESOLVED: ResolvedSource = {
 };
 
 function openAddUrl() {
-	fireEvent.click(screen.getByRole('button', { name: /Add from URL/ }));
-	return sheet();
+	fireEvent.click(document.querySelector('[data-addurl]') as HTMLElement);
+	return panel();
 }
-const urlState = () => sheet().querySelector('[data-addurl-sheet]')?.getAttribute('data-state');
-const sourceInput = () => screen.getByLabelText('git URL or npx package') as HTMLInputElement;
-const kindSeg = (k: string) =>
-	document.querySelector(`[role="radiogroup"] [data-k="${k}"]`) as HTMLButtonElement;
+const urlState = () => panel().querySelector('[data-addurl-sheet]')?.getAttribute('data-state');
+const sourceInput = () => screen.getByLabelText(/^Git address or npx name/) as HTMLInputElement;
+const nameInput = () => document.querySelector('[data-urlname]') as HTMLInputElement;
+const refInput = () => document.querySelector('[data-urlref]') as HTMLInputElement;
+const kindInput = () => document.querySelector('[data-urlkind]') as HTMLSelectElement;
+const kindOption = (k: string) =>
+	kindInput().querySelector(`option[value="${k}"]`) as HTMLOptionElement;
+const lookUp = () => panel().querySelector('[data-resolve]') as HTMLButtonElement;
+/** Choose where it works, then install. */
+async function installFound() {
+	const s = askInstall();
+	await act(async () => {
+		fireEvent.click(allow(s));
+	});
+}
 
-describe('R57 · Add from URL', () => {
+describe('Add from URL', () => {
 	it('helpers: npx vs git, name derivation, kind rules', () => {
 		expect(isNpxSpec('kolanut-labs/liner-notes')).toBe(true);
 		expect(isNpxSpec('npx skills add kolanut-labs/liner-notes')).toBe(true);
@@ -331,63 +344,56 @@ describe('R57 · Add from URL', () => {
 		expect(nameFromSource('git@github.com:a/b.git')).toBe('b');
 		expect(urlKindBlock('hook', false)).toBeNull();
 		expect(urlKindBlock('mcp', false)).toBeNull();
-		expect(urlKindBlock('agent', true)).toMatch(/npx installs skills only/);
+		expect(urlKindBlock('agent', true)).toMatch(/npx can only bring skills/);
 		expect(urlKindBlock('skill', true)).toBeNull();
 	});
 
-	it('empty: sits beside search, Resolve waits for a source, the suffix and name follow the URL', () => {
+	it('waits for an address; how it is fetched and its name follow the address', () => {
 		renderStore();
-		const btn = screen.getByRole('button', { name: /Add from URL/ });
-		expect(btn.previousElementSibling?.classList.contains('search')).toBe(true);
+		const btn = document.querySelector('[data-addurl]') as HTMLElement;
 		const s = openAddUrl();
 		expect(btn.getAttribute('aria-expanded')).toBe('true');
 		expect(within(s).getByRole('heading', { name: 'Add from URL' })).toBeDefined();
-		expect(s.textContent).toContain(
-			'Nothing is placed, and nothing in your scopes changes, until you Install.'
-		);
-		const resolve = within(s).getByRole('button', { name: 'Resolve' }) as HTMLButtonElement;
-		expect(resolve.disabled).toBe(true);
+		expect(document.activeElement).toBe(sourceInput());
+		expect(s.textContent).toContain('Nothing is installed yet.');
+		expect(lookUp().disabled).toBe(true);
 
 		fireEvent.change(sourceInput(), {
 			target: { value: 'https://github.com/kolanut-labs/liner-notes' },
 		});
-		expect(resolve.disabled).toBe(false);
-		expect(s.querySelector('[data-route]')?.textContent).toBe('git');
-		expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('liner-notes');
-		expect(screen.getByLabelText('Git ref')).toBeDefined();
-		// git: hook and mcp are enabled (N-A); every kind is.
+		expect(lookUp().disabled).toBe(false);
+		expect(s.querySelector('[data-route]')?.textContent).toContain('with git');
+		expect(nameInput().value).toBe('liner-notes');
+		expect(refInput()).not.toBeNull();
 		for (const k of ['skill', 'agent', 'command', 'hook', 'mcp'])
-			expect(kindSeg(k).disabled).toBe(false);
+			expect(kindOption(k).disabled).toBe(false);
 	});
 
-	it('Kind rules for an npx spec: skills only, no Ref field', () => {
+	it('an npx name can only bring a skill, and has no branch to choose', () => {
 		renderStore();
-		openAddUrl();
-		fireEvent.click(kindSeg('agent'));
+		const s = openAddUrl();
+		fireEvent.change(kindInput(), { target: { value: 'agent' } });
 		fireEvent.change(sourceInput(), { target: { value: 'kolanut-labs/liner-notes' } });
-		expect(document.querySelector('[data-route]')?.textContent).toBe('npx');
-		// The chosen kind fell back to Infer when npx ruled it out.
-		expect(kindSeg('infer').getAttribute('aria-checked')).toBe('true');
-		for (const k of ['agent', 'command', 'hook', 'mcp']) {
-			expect(kindSeg(k).disabled).toBe(true);
-			expect(kindSeg(k).title).toMatch(/npx installs skills only/);
-		}
-		expect(kindSeg('skill').disabled).toBe(false);
-		expect(screen.queryByLabelText('Git ref')).toBeNull();
+		expect(s.querySelector('[data-route]')?.textContent).toContain('npx');
+		// What was chosen before npx ruled it out goes back to "Work it out".
+		expect(kindInput().value).toBe('infer');
+		for (const k of ['agent', 'command', 'hook', 'mcp'])
+			expect(kindOption(k).disabled).toBe(true);
+		expect(s.textContent).toContain('npx can only bring skills. Use a git address');
+		expect(kindOption('skill').disabled).toBe(false);
+		expect(refInput()).toBeNull();
 	});
 
-	it('an empty search offers Add from URL and carries the query into Source', () => {
-		renderStore();
-		fireEvent.change(screen.getByLabelText('Search the registry'), {
-			target: { value: 'kolanut-labs/liner-notes' },
-		});
+	it('a search that finds nothing offers it, with what you searched for', () => {
+		renderStore({ filter: { search: 'kolanut-labs/liner-notes' } });
 		const empty = document.querySelector('[data-store-empty]') as HTMLElement;
-		fireEvent.click(within(empty).getByRole('button', { name: /Add from URL/ }));
+		expect(empty.textContent).toContain('matches “kolanut-labs/liner-notes”');
+		fireEvent.click(within(empty).getByRole('button', { name: 'Add from URL' }));
 		expect(sourceInput().value).toBe('kolanut-labs/liner-notes');
-		expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('liner-notes');
+		expect(nameInput().value).toBe('liner-notes');
 	});
 
-	it('resolving → resolved → installing → done, pinned to what was resolved', async () => {
+	it('looks it up, shows what it found, installs exactly that and says where it went', async () => {
 		let finishResolve: (r: ResolvedSource) => void = () => {};
 		let finishInstall: (o: PrimitiveInstallOutcome) => void = () => {};
 		let stage: (s: 'fetch' | 'place') => void = () => {};
@@ -410,12 +416,12 @@ describe('R57 · Add from URL', () => {
 		fireEvent.change(sourceInput(), {
 			target: { value: 'https://github.com/kolanut-labs/liner-notes' },
 		});
-		fireEvent.change(screen.getByLabelText('Git ref'), { target: { value: 'main' } });
-		fireEvent.click(within(s).getByRole('button', { name: 'Resolve' }));
+		fireEvent.change(refInput(), { target: { value: 'main' } });
+		fireEvent.click(lookUp());
 
-		// resolving
+		// Looking
 		expect(urlState()).toBe('resolving');
-		expect(s.parentElement?.querySelector('[data-stage]')?.textContent).toContain('Cloning');
+		expect(panel().querySelector('[data-stage]')?.textContent).toContain('Getting a copy');
 		expect(sourceInput().readOnly).toBe(true);
 		expect(props.onResolveSource).toHaveBeenCalledWith(
 			'https://github.com/kolanut-labs/liner-notes',
@@ -426,41 +432,32 @@ describe('R57 · Add from URL', () => {
 			}
 		);
 
-		// resolved
+		// Found
 		await act(async () => finishResolve(RESOLVED));
 		expect(urlState()).toBe('resolved');
-		expect(within(sheet()).getByRole('heading', { name: 'liner-notes' })).toBeDefined();
-		expect(s.textContent).toContain('inferred · SKILL.md at the repo root');
+		expect(within(s).getByRole('heading', { name: 'liner-notes' })).toBeDefined();
 		expect(s.textContent).toContain('9c41e07');
-		expect(s.textContent).toContain('4 files · SKILL.md, templates/, examples/, README.md');
+		expect(s.textContent).toContain('4 files');
+		for (const f of RESOLVED.files) expect(within(s).getByText(f)).toBeDefined();
 		expect(s.querySelector('[data-dep="ikenga-artifact-builder"]')?.getAttribute('data-res')).toBe(
 			'catalog'
 		);
 		expect(s.querySelector('[data-dep="credits-parse"]')?.getAttribute('data-res')).toBe('pinned');
 		expect(s.querySelector('[data-dep="impeccable"]')?.getAttribute('data-res')).toBe('satisfied');
 		const warn = s.querySelector('[data-unsigned-warning]') as HTMLElement;
-		expect(warn.textContent).toContain('Unsigned — review it before you install');
-		expect(warn.textContent).toContain(
-			'It is not in the signed catalog, and its files carry no signature.'
-		);
-		expect(s.textContent).toContain(
-			'I have read it, or I trust whoever published it. Pinned to 9c41e07 — what I install is what was resolved.'
-		);
-		expect(s.textContent).toContain(
-			'A direct install never updates itself. Update re-fetches only when you ask, and shows the new version first.'
-		);
-		const install = within(sheet()).getByRole('button', {
-			name: 'Install to royalti-co',
-		}) as HTMLButtonElement;
+		expect(warn.textContent).toContain('liner-notes is unsigned');
+		expect(warn.textContent).toContain('Nobody has checked who wrote it');
+		expect(warn.textContent).toContain('keeps you on this exact copy, 9c41e07, until you update it');
+		const install = panel().querySelector('[data-open-install]') as HTMLButtonElement;
 		expect(install.disabled).toBe(true);
 		fireEvent.click(s.querySelector('[data-consent="src"]') as HTMLInputElement);
 		expect(install.disabled).toBe(true);
-		expect(sheet().querySelector('[data-install-blocked]')?.textContent).toMatch(
-			/^Tick every box under Share kola first \(1 of \d+ ticked\)$/
+		expect(panel().querySelector('[data-install-blocked]')?.textContent).toBe(
+			'Tick all 3 boxes first.'
 		);
 		fireEvent.click(s.querySelector('[data-consent="dep:credits-parse"]') as HTMLInputElement);
-		// The catalogued ikenga-artifact-builder reveals its own non-catalog dep
-		// (transitive closure), which needs its own box too.
+		// ikenga-artifact-builder, which is listed, has its own non-catalog dep
+		// (transitive closure), which needs its own tick too.
 		expect(s.querySelector('[data-dep="frontend-design"]')?.getAttribute('data-res')).toBe(
 			'pinned'
 		);
@@ -468,17 +465,14 @@ describe('R57 · Add from URL', () => {
 		fireEvent.click(s.querySelector('[data-consent="dep:frontend-design"]') as HTMLInputElement);
 		expect(install.disabled).toBe(false);
 
-		// installing
-		await act(async () => {
-			fireEvent.click(install);
-		});
+		// Where it works, then installing
+		expect(props.onInstallResolved).not.toHaveBeenCalled();
+		await installFound();
 		expect(urlState()).toBe('installing');
 		expect(props.onInstallResolved).toHaveBeenCalledWith(RESOLVED, 'project', expect.any(Function));
-		expect(sheet().querySelector('[data-stage]')?.textContent).toContain(
-			'Fetching 9c41e07 → Materializing deps'
-		);
+		expect(panel().querySelector('[data-stage]')?.textContent).toContain('Getting liner-notes');
 		await act(async () => stage('place'));
-		expect(sheet().querySelector('[data-stage]')?.textContent).toContain('Placing in royalti-co');
+		expect(panel().querySelector('[data-stage]')?.textContent).toContain('Adding it to royalti-co');
 
 		// done
 		await act(async () =>
@@ -493,32 +487,32 @@ describe('R57 · Add from URL', () => {
 			})
 		);
 		expect(urlState()).toBe('done');
-		expect(s.textContent).toContain('Installed liner-notes to royalti-co — plus 1 required item');
-		expect(s.textContent).toContain('Auto-update is off because this came from a URL.');
+		expect(s.textContent).toContain('liner-notes is ready in royalti-co, with 1 more');
+		expect(s.textContent).toContain('It stays on this exact copy until you update it.');
 		expect(s.querySelector('[data-placed-item="liner-notes"]')?.textContent).toContain(
 			'royalti-co/.claude/skills/liner-notes'
 		);
-		expect(s.querySelector('[data-left="impeccable"]')?.textContent).toContain('left where it is');
-		fireEvent.click(within(sheet()).getByRole('button', { name: 'Add another' }));
+		expect(s.querySelector('[data-left="impeccable"]')?.textContent).toContain('left as it is');
+		fireEvent.click(within(panel()).getByRole('button', { name: 'Add another' }));
 		expect(urlState()).toBe('empty');
 		expect(sourceInput().value).toBe('');
 	});
 
-	it('Edit returns to the fields with everything kept', async () => {
+	it('Change the address goes back with everything kept', async () => {
 		renderStore({ onResolveSource: vi.fn().mockResolvedValue(RESOLVED) });
-		const s = openAddUrl();
+		openAddUrl();
 		fireEvent.change(sourceInput(), {
 			target: { value: 'https://github.com/kolanut-labs/liner-notes' },
 		});
 		await act(async () => {
-			fireEvent.click(within(s).getByRole('button', { name: 'Resolve' }));
+			fireEvent.click(lookUp());
 		});
-		fireEvent.click(within(sheet()).getByRole('button', { name: 'Edit' }));
+		fireEvent.click(within(panel()).getByRole('button', { name: 'Change the address' }));
 		expect(sourceInput().value).toBe('https://github.com/kolanut-labs/liner-notes');
-		expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('liner-notes');
+		expect(nameInput().value).toBe('liner-notes');
 	});
 
-	it('error: the backend string verbatim, what to try, nothing written, Resolve again', async () => {
+	it('nothing found: what to try, nothing installed, the exact words, and look again', async () => {
 		const msg =
 			'no SKILL.md found in clone for skill "liner-notes" (looked at root, skills/liner-notes, liner-notes)';
 		const resolve = vi.fn().mockRejectedValueOnce(new Error(msg)).mockResolvedValueOnce(RESOLVED);
@@ -528,20 +522,20 @@ describe('R57 · Add from URL', () => {
 			target: { value: 'https://github.com/kolanut-labs/liner-notes' },
 		});
 		await act(async () => {
-			fireEvent.click(within(s).getByRole('button', { name: 'Resolve' }));
+			fireEvent.click(lookUp());
 		});
 		expect(urlState()).toBe('error');
 		expect(s.querySelector('[data-backend-error]')?.textContent).toBe(msg);
-		expect(s.textContent).toContain('Nothing was written — the fetch stayed in a staging folder');
-		expect(s.textContent).toContain('Pick the kind');
+		expect(s.textContent).toContain('Nothing was installed');
+		expect(s.textContent).toContain('If it holds an agent or a command, say so');
 		await act(async () => {
-			fireEvent.click(within(sheet()).getByRole('button', { name: 'Resolve again' }));
+			fireEvent.click(within(panel()).getByRole('button', { name: 'Look it up again' }));
 		});
 		expect(resolve).toHaveBeenCalledTimes(2);
 		expect(urlState()).toBe('resolved');
 	});
 
-	it('a pin mismatch at install is an error state that explains the move', async () => {
+	it('one that changed since you looked it up isn’t installed, and says so', async () => {
 		renderStore({
 			onResolveSource: vi.fn().mockResolvedValue({ ...RESOLVED, requires: [] }),
 			onInstallResolved: vi
@@ -555,21 +549,19 @@ describe('R57 · Add from URL', () => {
 			target: { value: 'https://github.com/kolanut-labs/liner-notes' },
 		});
 		await act(async () => {
-			fireEvent.click(within(s).getByRole('button', { name: 'Resolve' }));
+			fireEvent.click(lookUp());
 		});
 		fireEvent.click(s.querySelector('[data-consent="src"]') as HTMLInputElement);
-		await act(async () => {
-			fireEvent.click(within(sheet()).getByRole('button', { name: 'Install to royalti-co' }));
-		});
+		await installFound();
 		expect(urlState()).toBe('error');
 		const err = s.querySelector('[data-url-error]') as HTMLElement;
-		expect(err.textContent).toContain('The source moved since Resolve');
-		expect(err.textContent).toContain('The source no longer serves 9c41e07');
-		expect(err.textContent).toContain('Nothing was written');
-		expect(within(sheet()).getByRole('button', { name: 'Resolve again' })).toBeDefined();
+		expect(err.textContent).toContain('It changed since you looked it up');
+		expect(err.textContent).toContain('isn’t what is there now');
+		expect(err.textContent).toContain('Nothing was installed');
+		expect(within(panel()).getByRole('button', { name: 'Look it up again' })).toBeDefined();
 	});
 
-	it('another install error keeps the resolved review and says why', async () => {
+	it('any other failure keeps what was found and says why', async () => {
 		renderStore({
 			onResolveSource: vi.fn().mockResolvedValue({ ...RESOLVED, requires: [] }),
 			onInstallResolved: vi.fn().mockRejectedValue(new Error('network unreachable')),
@@ -579,34 +571,32 @@ describe('R57 · Add from URL', () => {
 			target: { value: 'https://github.com/kolanut-labs/liner-notes' },
 		});
 		await act(async () => {
-			fireEvent.click(within(s).getByRole('button', { name: 'Resolve' }));
+			fireEvent.click(lookUp());
 		});
 		fireEvent.click(s.querySelector('[data-consent="src"]') as HTMLInputElement);
-		await act(async () => {
-			fireEvent.click(within(sheet()).getByRole('button', { name: 'Install to royalti-co' }));
-		});
+		await installFound();
 		expect(urlState()).toBe('resolved');
-		expect(sheet().querySelector('[data-action-error]')?.textContent).toContain(
+		expect(panel().querySelector('[data-action-error]')?.textContent).toContain(
 			'network unreachable'
 		);
 	});
 
-	it('the resolving stages advance while the one call runs', () => {
+	it('it says what it is doing while it looks', () => {
 		vi.useFakeTimers();
 		renderStore({ onResolveSource: vi.fn(() => new Promise<ResolvedSource>(() => {})) });
-		const s = openAddUrl();
+		openAddUrl();
 		fireEvent.change(sourceInput(), { target: { value: 'kolanut-labs/liner-notes' } });
-		fireEvent.click(within(s).getByRole('button', { name: 'Resolve' }));
-		const stageText = () => sheet().querySelector('[data-stage]')?.textContent ?? '';
-		expect(stageText()).toContain('npx skills add');
+		fireEvent.click(lookUp());
+		const stageText = () => panel().querySelector('[data-stage]')?.textContent ?? '';
+		expect(stageText()).toContain('Getting it with npx');
 		act(() => {
 			vi.advanceTimersByTime(1300);
 		});
-		expect(stageText()).toContain('Locating SKILL.md');
+		expect(stageText()).toContain('Looking for the skill');
 		act(() => {
 			vi.advanceTimersByTime(5000);
 		});
-		expect(stageText()).toContain('Reading requires');
+		expect(stageText()).toContain('Reading what it needs');
 	});
 });
 
@@ -627,16 +617,14 @@ describe('browser session · pkg vs primitive install reasons', () => {
 			onUpdate: undefined,
 			onUpdateAll: undefined,
 		});
-		fireEvent.click(row('cat:skill:ikenga-artifact-builder'));
-		const s = sheet();
-		// The only thing holding Install back is the consent, never the package
-		// reason.
-		expect(s.querySelector('[data-install-blocked]')?.textContent).not.toContain(PKG_REASON);
-		const install = within(s).getByRole('button', { name: 'Install to royalti-co' });
+		pick('cat:skill:ikenga-artifact-builder');
+		// The package reason is about packages, and says nothing here.
+		expect(panel().querySelector('[data-install-blocked]')).toBeNull();
+		const s = askInstall();
 		fireEvent.click(s.querySelector('[data-consent="dep:frontend-design"]') as HTMLInputElement);
-		expect((install as HTMLButtonElement).disabled).toBe(false);
+		expect(allow(s).disabled).toBe(false);
 		await act(async () => {
-			fireEvent.click(install);
+			fireEvent.click(allow(s));
 		});
 		expect(props.onInstallPrimitive).toHaveBeenCalled();
 	});
@@ -647,8 +635,8 @@ describe('browser session · pkg vs primitive install reasons', () => {
 			primitiveDisabledReason: 'Local installs are desktop-only',
 			onInstallPrimitive: undefined,
 		});
-		fireEvent.click(row('cat:skill:ikenga-artifact-builder'));
-		expect(sheet().querySelector('[data-install-blocked]')?.textContent).toBe(
+		pick('cat:skill:ikenga-artifact-builder');
+		expect(panel().querySelector('[data-install-blocked]')?.textContent).toBe(
 			'Local installs are desktop-only'
 		);
 	});
@@ -658,7 +646,7 @@ describe('browser session · pkg vs primitive install reasons', () => {
 			sourceBlock: (raw) => (raw.startsWith('/') ? 'Local installs are desktop-only' : null),
 		});
 		const s = openAddUrl();
-		const resolve = within(s).getByRole('button', { name: 'Resolve' }) as HTMLButtonElement;
+		const resolve = lookUp();
 
 		fireEvent.change(sourceInput(), { target: { value: '/home/me/skills/pdf' } });
 		expect(resolve.disabled).toBe(true);
@@ -680,9 +668,7 @@ describe('browser session · pkg vs primitive install reasons', () => {
 		renderStore();
 		const s = openAddUrl();
 		fireEvent.change(sourceInput(), { target: { value: '/home/me/skills/pdf' } });
-		expect((within(s).getByRole('button', { name: 'Resolve' }) as HTMLButtonElement).disabled).toBe(
-			false
-		);
+		expect(lookUp().disabled).toBe(false);
 		expect(s.querySelector('[data-source-blocked]')).toBeNull();
 	});
 });

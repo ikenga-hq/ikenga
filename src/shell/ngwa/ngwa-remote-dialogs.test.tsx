@@ -1,8 +1,8 @@
 // R57 · Installed Update / Remove for vault-managed git / npx items. The
 // confirm dialogs drive the Ọba commands directly (mocked here): Update fetches
 // exactly the SHA shown and handles a pin mismatch distinctly; Remove reads the
-// links from disk, then unlinks one / unlinks all and deletes / relinks and
-// deletes / forgets — never undoable, always saying what happened.
+// links from disk, then removes one, removes all and deletes, switches them to
+// another copy, or only takes it off the list, always saying what happened.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -130,29 +130,29 @@ describe('Update confirm', () => {
 		return { onClose, onChanged, onRecheck, dialog: screen.getByRole('dialog') };
 	}
 
-	it('shows both SHAs, the swap, the trust line, and updates to exactly the SHA shown', async () => {
+	it('says from what to what, that nobody checked it, and updates to exactly that', async () => {
 		const { dialog, onClose, onChanged } = renderUpdate();
-		expect(within(dialog).getByText('added from a URL')).toBeDefined();
+		expect(within(dialog).getByText('Update /release-status to 8b77f2d?')).toBeDefined();
 		expect(within(dialog).getAllByText('3e1a9c0').length).toBeGreaterThan(0);
 		expect(within(dialog).getAllByText('8b77f2d').length).toBeGreaterThan(0);
-		expect(within(dialog).getByText('HEAD of main')).toBeDefined();
-		expect(within(dialog).getByText('2 — they keep pointing at the vault copy')).toBeDefined();
-		expect(dialog.querySelector('[data-swap]')?.textContent).toContain(
-			'Update fetches 8b77f2d into a staging folder and swaps it in one step. If the fetch fails, 3e1a9c0 stays exactly as it is.'
+		expect(dialog.textContent).toContain(', on main');
+		expect(dialog.textContent).toContain('2 places, all updated together');
+		expect(dialog.querySelector('[data-swap]')?.textContent).toBe(
+			'If the new version can’t be fetched, you stay on 3e1a9c0.'
 		);
 		expect(dialog.querySelector('[data-trust-line]')?.textContent).toBe(
-			'This source is not in the signed catalog. Nobody but you reviews what changed between 3e1a9c0 and 8b77f2d.'
+			'It isn’t in the Store’s list, so nobody but you has looked at what changed between 3e1a9c0 and 8b77f2d.'
 		);
-		expect(within(dialog).getByRole('button', { name: 'Keep 3e1a9c0' })).toBeDefined();
+		expect(within(dialog).getByRole('button', { name: 'Stay on 3e1a9c0' })).toBeDefined();
 
 		await act(async () => {
-			fireEvent.click(within(dialog).getByRole('button', { name: 'Update to 8b77f2d' }));
+			fireEvent.click(within(dialog).getByRole('button', { name: 'Update' }));
 		});
 		expect(m.obaUpdate).toHaveBeenCalledWith('command', 'release-status', { sha: B });
 		expect(onChanged).toHaveBeenCalled();
 		expect(onClose).toHaveBeenCalledWith({
 			ok: true,
-			text: '/release-status updated 3e1a9c0 → 8b77f2d — 2 links follow it',
+			text: 'Updated /release-status from 3e1a9c0 to 8b77f2d, everywhere it is used',
 		});
 	});
 
@@ -160,7 +160,6 @@ describe('Update confirm', () => {
 		const { dialog } = renderUpdate();
 		const box = dialog.querySelector('[data-auto]') as HTMLInputElement;
 		expect(box.checked).toBe(false);
-		expect(dialog.textContent).toContain('Direct installs start with this off.');
 		await act(async () => {
 			fireEvent.click(box);
 		});
@@ -168,34 +167,33 @@ describe('Update confirm', () => {
 		expect(box.checked).toBe(true);
 	});
 
-	it('a catalog install shows no trust line and its catalog pin', () => {
+	it('one from the Store’s list has no such warning, and says where the version is from', () => {
 		const { dialog } = renderUpdate(
 			record({ fromCatalog: true, catalogPin: { sha: B, hash: null }, catalogBehind: true })
 		);
 		expect(dialog.querySelector('[data-trust-line]')).toBeNull();
-		expect(within(dialog).getByText('curated catalog')).toBeDefined();
-		expect(within(dialog).getByText('moved by the signed catalog')).toBeDefined();
+		expect(within(dialog).getByText('In the Store’s list')).toBeDefined();
 	});
 
-	it('a pin mismatch is refused with nothing written, and offers a re-check', async () => {
+	it('one that changed again isn’t installed, and offers another look', async () => {
 		m.obaUpdate.mockRejectedValueOnce(
 			new Error(`pin mismatch: the remote serves ${A.slice(0, 7)}ffff`)
 		);
 		const { dialog, onClose, onRecheck } = renderUpdate();
 		await act(async () => {
-			fireEvent.click(within(dialog).getByRole('button', { name: 'Update to 8b77f2d' }));
+			fireEvent.click(within(dialog).getByRole('button', { name: 'Update' }));
 		});
 		const err = dialog.querySelector('[data-update-error]') as HTMLElement;
-		expect(err.textContent).toContain('The remote no longer serves 8b77f2d — nothing was written');
+		expect(err.textContent).toContain('It changed again since you looked, so nothing was installed and you are still on 3e1a9c0');
 		expect(err.textContent).toContain('pin mismatch');
 		expect(onClose).not.toHaveBeenCalled();
-		fireEvent.click(within(dialog).getByRole('button', { name: 'Re-check the remote' }));
+		fireEvent.click(within(dialog).getByRole('button', { name: 'Check again' }));
 		expect(onRecheck).toHaveBeenCalledWith(expect.objectContaining({ name: 'release-status' }));
 		expect(onClose).toHaveBeenCalledWith(null);
 	});
 });
 
-describe('Remove… (dependents-aware safe delete)', () => {
+describe('Remove… for one from git or npx', () => {
 	function renderRemove(items: NgwaItem[] = [item, projectCopy]) {
 		const onClose = vi.fn();
 		const onChanged = vi.fn();
@@ -214,49 +212,47 @@ describe('Remove… (dependents-aware safe delete)', () => {
 		return { onClose, onChanged, onForgotten, dialog: screen.getByRole('dialog') };
 	}
 
-	it('opens on checking, read from disk, then lists links, required-by and the vault copy', async () => {
+	it('looks for everywhere it is used first, then lists that, what needs it and its files', async () => {
 		let release: (v: string[]) => void = () => {};
 		m.obaDependents.mockReturnValueOnce(new Promise((r) => (release = r)));
 		const { dialog } = renderRemove();
 		expect(dialog.querySelector('[data-remove-checking]')?.textContent).toContain(
-			'Every scope and every engine is read from disk, not from a stored list'
+			'Looking for everywhere /release-status is used'
 		);
 		expect(
 			(within(dialog).getByRole('button', { name: 'Remove' }) as HTMLButtonElement).disabled
 		).toBe(true);
 		await act(async () => release([L1, L2]));
-		expect(within(dialog).getByText('Linked into · 2')).toBeDefined();
+		expect(within(dialog).getByText('Used in 2')).toBeDefined();
 		expect(dialog.querySelector(`[data-link="${L1}"]`)?.textContent).toContain('personal');
-		expect(within(dialog).getByText('Required by · 1')).toBeDefined();
-		expect(dialog.querySelector('[data-required-by]')?.textContent).toContain(
-			'workflow — lists it in requires[]'
-		);
+		expect(within(dialog).getByText('Needed by')).toBeDefined();
+		expect(dialog.querySelector('[data-required-by]')?.textContent).toContain('release-status');
 		expect(dialog.querySelector('[data-vault-copy]')?.textContent).toContain(MASTER);
-		expect(dialog.querySelector('[data-vault-copy]')?.textContent).toContain('managed · git');
 	});
 
-	it('Unlink one link from the list', async () => {
+	it('can be removed from just one place', async () => {
 		const { dialog, onChanged } = renderRemove();
-		await waitFor(() => expect(within(dialog).getByText('Linked into · 2')).toBeDefined());
+		await waitFor(() => expect(within(dialog).getByText('Used in 2')).toBeDefined());
 		await act(async () => {
 			fireEvent.click(dialog.querySelector(`[data-unlink="${L2}"]`) as HTMLElement);
 		});
 		expect(m.obaUnlinkOne).toHaveBeenCalledWith(L2);
-		expect(within(dialog).getByText('Linked into · 1')).toBeDefined();
+		expect(within(dialog).getByText('Used in 1')).toBeDefined();
 		expect(onChanged).toHaveBeenCalled();
 	});
 
-	it('Unlink N and delete needs the required-by acknowledgement, then unlinks each and deletes', async () => {
+	it('removing it everywhere needs a tick when something needs it, then does each and deletes', async () => {
 		const { dialog, onClose } = renderRemove();
-		await waitFor(() => expect(within(dialog).getByText('Linked into · 2')).toBeDefined());
+		await waitFor(() => expect(within(dialog).getByText('Used in 2')).toBeDefined());
 		expect(dialog.textContent).toContain(
-			'This cannot be undone — reinstall from git · github.com/ikenga-hq/claude-commands to get it back.'
+			'2 places use this copy. Once it’s deleted, you can’t get it back.'
 		);
+		expect(dialog.textContent).toContain('install it again from github.com/ikenga-hq/claude-commands');
 		const confirm = dialog.querySelector('[data-remove-confirm]') as HTMLButtonElement;
-		expect(confirm.textContent).toBe('Unlink 2 and delete');
+		expect(confirm.textContent).toBe('Remove from 2 and delete');
 		expect(confirm.disabled).toBe(true);
 		expect(dialog.textContent).toContain(
-			'release-status will lose something it requires. Remove anyway.'
+			'release-status needs this and may stop working. Remove it anyway.'
 		);
 		fireEvent.click(dialog.querySelector('[data-ack]') as HTMLInputElement);
 		expect(confirm.disabled).toBe(false);
@@ -267,11 +263,11 @@ describe('Remove… (dependents-aware safe delete)', () => {
 		expect(m.obaSafeDelete).toHaveBeenCalledWith('command', 'release-status');
 		expect(onClose).toHaveBeenCalledWith({
 			ok: true,
-			text: 'Removed /release-status — 2 links unlinked, vault copy deleted',
+			text: 'Deleted /release-status, and removed it from 2 places',
 		});
 	});
 
-	it('refused_dependents re-lists the links and keeps the choice', async () => {
+	it('something new using it stops the delete, lists it and keeps your choice', async () => {
 		m.obaSafeDelete.mockResolvedValueOnce({
 			verdict: 'refused_dependents',
 			removed: false,
@@ -279,13 +275,13 @@ describe('Remove… (dependents-aware safe delete)', () => {
 			message: 'has dependents',
 		});
 		const { dialog, onClose } = renderRemove();
-		await waitFor(() => expect(within(dialog).getByText('Linked into · 2')).toBeDefined());
+		await waitFor(() => expect(within(dialog).getByText('Used in 2')).toBeDefined());
 		fireEvent.click(dialog.querySelector('[data-ack]') as HTMLInputElement);
 		await act(async () => {
 			fireEvent.click(dialog.querySelector('[data-remove-confirm]') as HTMLElement);
 		});
 		expect(onClose).not.toHaveBeenCalled();
-		expect(within(dialog).getByText('Linked into · 1')).toBeDefined();
+		expect(within(dialog).getByText('Used in 1')).toBeDefined();
 		expect(dialog.querySelector('[data-remove-note]')?.textContent).toContain(
 			'your choice is kept'
 		);
@@ -294,7 +290,7 @@ describe('Remove… (dependents-aware safe delete)', () => {
 		);
 	});
 
-	it('refused_external keeps the copy: external masters are never deleted', async () => {
+	it('files outside Ikenga’s own folder are never deleted', async () => {
 		m.obaDependents.mockResolvedValueOnce([]);
 		m.obaSafeDelete.mockResolvedValueOnce({
 			verdict: 'refused_external',
@@ -303,28 +299,28 @@ describe('Remove… (dependents-aware safe delete)', () => {
 			message: 'external',
 		});
 		const { dialog, onClose } = renderRemove([item]);
-		await waitFor(() => expect(within(dialog).getByText('Linked into · 0')).toBeDefined());
+		await waitFor(() => expect(dialog.textContent).toContain('Nothing uses it.'));
 		fireEvent.click(dialog.querySelector('[data-ack]') as HTMLInputElement);
 		await act(async () => {
 			fireEvent.click(dialog.querySelector('[data-remove-confirm]') as HTMLElement);
 		});
 		expect(onClose).not.toHaveBeenCalled();
 		expect(dialog.querySelector('[data-remove-note]')?.textContent).toContain(
-			'External masters are never deleted by Ngwa'
+			'Its files are outside the folder Ikenga looks after'
 		);
 	});
 
-	it('Relink points every link at the found copy, then deletes the vault copy', async () => {
+	it('switching points everything at the other copy, then deletes this one', async () => {
 		const { dialog, onClose } = renderRemove();
-		await waitFor(() => expect(within(dialog).getByText('Linked into · 2')).toBeDefined());
+		await waitFor(() => expect(within(dialog).getByText('Used in 2')).toBeDefined());
 		fireEvent.click(dialog.querySelector('[data-choice="relink"] input') as HTMLInputElement);
 		expect(dialog.querySelector('[data-relink-target]')?.textContent).toContain(
 			'C:/Users/x/other/.claude/commands/release-status.md'
 		);
-		// Relink keeps the requirement met, so it needs no acknowledgement.
+		// What needs it still has it, so there is nothing to tick.
 		expect(dialog.querySelector('[data-ack]')).toBeNull();
 		const confirm = dialog.querySelector('[data-remove-confirm]') as HTMLButtonElement;
-		expect(confirm.textContent).toBe('Relink 2 and delete');
+		expect(confirm.textContent).toBe('Switch and delete');
 		await act(async () => {
 			fireEvent.click(confirm);
 		});
@@ -336,14 +332,14 @@ describe('Remove… (dependents-aware safe delete)', () => {
 		expect(onClose).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
 	});
 
-	it('Choose another folder… uses the folder picker; a failed relink keeps the vault copy', async () => {
+	it('another folder can be chosen; if switching fails, this copy is kept', async () => {
 		pick.mockResolvedValueOnce('/picked/release-status.md');
 		m.obaRelinkDependents.mockResolvedValueOnce([
 			{ link: L1, ok: true, error: null },
 			{ link: L2, ok: false, error: 'permission denied' },
 		]);
 		const { dialog, onClose } = renderRemove([item]);
-		await waitFor(() => expect(within(dialog).getByText('Linked into · 2')).toBeDefined());
+		await waitFor(() => expect(within(dialog).getByText('Used in 2')).toBeDefined());
 		fireEvent.click(dialog.querySelector('[data-choice="relink"] input') as HTMLInputElement);
 		expect((dialog.querySelector('[data-remove-confirm]') as HTMLButtonElement).disabled).toBe(
 			true
@@ -367,12 +363,12 @@ describe('Remove… (dependents-aware safe delete)', () => {
 		);
 	});
 
-	it('Forget drops the record only, touches no files, and marks the item local', async () => {
+	it('taking it off the list touches no files', async () => {
 		const { dialog, onClose, onForgotten } = renderRemove();
-		await waitFor(() => expect(within(dialog).getByText('Linked into · 2')).toBeDefined());
+		await waitFor(() => expect(within(dialog).getByText('Used in 2')).toBeDefined());
 		fireEvent.click(dialog.querySelector('[data-choice="forget"] input') as HTMLInputElement);
 		const confirm = dialog.querySelector('[data-remove-confirm]') as HTMLButtonElement;
-		expect(confirm.textContent).toBe('Forget');
+		expect(confirm.textContent).toBe('Take it off the list');
 		expect(confirm.disabled).toBe(false);
 		await act(async () => {
 			fireEvent.click(confirm);
@@ -383,7 +379,7 @@ describe('Remove… (dependents-aware safe delete)', () => {
 		expect(onForgotten).toHaveBeenCalledWith(expect.objectContaining({ name: 'release-status' }));
 		expect(onClose).toHaveBeenCalledWith({
 			ok: true,
-			text: 'Forgot /release-status — its files and 2 links are untouched',
+			text: 'Took /release-status off the list. Its files are as they were.',
 		});
 	});
 });

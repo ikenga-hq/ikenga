@@ -25,12 +25,12 @@ export function isServerLimit(health: { unavailable?: boolean } | null | undefin
 
 /** What each source is called in the notice. */
 const SOURCE_LABELS: Record<string, string> = {
-	kernel: 'package runtime',
-	trust: 'trust',
-	engine_assets: 'engine placement',
-	usage: 'session usage',
-	oba: 'the vault',
-	engine_config: 'engine config',
+	kernel: 'running packages',
+	trust: 'signatures',
+	engine_assets: 'what packages add to engines',
+	usage: 'how often things are used',
+	oba: 'the copies Ikenga keeps',
+	engine_config: 'engines’ settings',
 };
 
 /** Notice order (the example in the design: runtime, trust, placement). */
@@ -80,11 +80,9 @@ function joinList(items: string[]): string {
 	return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
 }
 
-/** The one info line: "On this server: package runtime, trust and engine
- *  placement are desktop-only". */
+/** The one info line: "Only in the desktop app: running packages and
+ *  signatures". */
 export function serverLimitsLine(limits: ReadonlyArray<ServerLimit>): string {
 	if (limits.length === 0) return '';
-	return `On this server: ${joinList(limits.map((l) => l.label))} ${
-		limits.length === 1 ? 'is' : 'are'
-	} desktop-only`;
+	return `Only in the desktop app: ${joinList(limits.map((l) => l.label))}`;
 }

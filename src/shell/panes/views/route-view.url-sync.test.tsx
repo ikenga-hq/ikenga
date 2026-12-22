@@ -1,7 +1,7 @@
 // An in-pane `<Link>` moves only the pane's memory router. In a remote web
 // session RouteView writes that navigation back into the pane store (which
-// the browser address bar follows via router-pane-sync); on the desktop it
-// does not. Real TanStack router, two-route stand-in tree.
+// the browser address bar follows via router-pane-sync). On the desktop it
+// does so only in Ngwa, whose sidebar reads its place from there. Real TanStack router, small stand-in tree.
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,7 +31,17 @@ vi.mock('@/routeTree.gen', async () => {
 		path: '/ngwa/store',
 		component: () => <span>store page</span>,
 	});
-	return { routeTree: rootRoute.addChildren([installed, store]) };
+	const other = createRoute({
+		getParentRoute: () => rootRoute,
+		path: '/settings/about',
+		component: () => <Link to="/settings/storage">Storage</Link>,
+	});
+	const next = createRoute({
+		getParentRoute: () => rootRoute,
+		path: '/settings/storage',
+		component: () => <span>storage page</span>,
+	});
+	return { routeTree: rootRoute.addChildren([installed, store, other, next]) };
 });
 
 import { makeLeaf, tabUid } from '@/lib/panes/pane-reducer';
@@ -71,10 +81,25 @@ describe('RouteView in-pane navigation write-back', () => {
 
 	it('desktop: the pane store is left alone (no write-back)', async () => {
 		h.web = false;
-		await clickStore();
+		leaf = makeLeaf({ kind: 'route', path: '/settings/about' });
+		usePaneStore.getState().hydrate({ root: leaf, focusedId: leaf.id, closedHistory: [] });
+		render(<RouteView paneId={leaf.id} path="/settings/about" />);
+		const link = await screen.findByText('Storage');
+		await act(async () => {
+			fireEvent.click(link);
+		});
+		await screen.findByText('storage page');
 		expect(usePaneStore.getState().focusedView()).toEqual({
 			kind: 'route',
-			path: '/ngwa/installed',
+			path: '/settings/about',
 		});
+	});
+
+	it('desktop: Ngwa is written back, so its sidebar follows the page', async () => {
+		h.web = false;
+		await clickStore();
+		await waitFor(() =>
+			expect(usePaneStore.getState().focusedView()).toEqual({ kind: 'route', path: '/ngwa/store' })
+		);
 	});
 });

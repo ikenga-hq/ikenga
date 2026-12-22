@@ -113,7 +113,7 @@ export function PanelButton({
 	children,
 	...rest
 }: {
-	kind: 'primary' | 'outline' | 'quiet';
+	kind: 'primary' | 'outline' | 'quiet' | 'danger';
 	children: ReactNode;
 } & React.ComponentProps<'button'>) {
 	return (
@@ -121,9 +121,11 @@ export function PanelButton({
 			type="button"
 			{...rest}
 			className={cn(
-				'inline-flex h-8 shrink-0 items-center rounded-[var(--radius-sm)] border px-3 text-[13px] font-medium outline-none transition-colors motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)]',
+				'inline-flex h-8 shrink-0 items-center rounded-[var(--radius-sm)] border px-3 text-[13px] font-medium outline-none transition-colors motion-reduce:transition-none disabled:cursor-not-allowed disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)]',
 				kind === 'primary' &&
 					'border-transparent bg-[var(--primary)] text-[var(--primary-fg)] hover:opacity-90',
+				kind === 'danger' &&
+					'border-transparent bg-[var(--danger-fill)] text-[var(--primary-fg)] hover:opacity-90',
 				kind === 'outline' &&
 					'border-[var(--edge)] bg-[var(--bg-raised)] text-foreground hover:bg-[var(--bg-sunken)]',
 				kind === 'quiet' &&

@@ -120,17 +120,19 @@ export function RouteView({ paneId, path }: RouteViewProps) {
 		}
 	}, [path, router]);
 
-	// The other direction, remote web sessions only: this pane's own
+	// The other direction, remote web sessions (and Ngwa everywhere): this pane's own
 	// navigations (an in-pane `<Link>` such as Ngwa's Installed/Store tabs)
 	// move just this memory router, so write the resolved location back into
 	// the tab. That is what the pane's address bar and, via router-pane-sync,
 	// the browser address bar follow. The effect above then sees router and
 	// `path` agree and does nothing, so the two never ping-pong. Desktop is
-	// left as it was (its pane paths persist and drive the activity mode).
+	// left as it was (its pane paths persist and drive the activity mode),
+	// except in Ngwa, whose sidebar reads its place and filters from here.
 	useEffect(() => {
-		if (!tabId || !isRemoteWebSession()) return;
+		if (!tabId) return;
 		return router.subscribe('onResolved', () => {
 			const l = router.state.location;
+			if (!isRemoteWebSession() && !l.pathname.startsWith('/ngwa')) return;
 			syncPaneRouterLocation(paneId, tabId, l.pathname + (l.searchStr ?? ''));
 		});
 	}, [router, paneId, tabId]);

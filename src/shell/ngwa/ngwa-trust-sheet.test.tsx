@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { NgwaTrustSheet, operatorPolicy } from './ngwa-trust-sheet';
@@ -48,11 +48,11 @@ describe('NgwaTrustSheet remote split (G-ACCESS §5.8, G-62)', () => {
 
 	it('kernel pkgs are operator-installed; vault items need install in this context', () => {
 		expect(operatorPolicy({ id: 'com.ikenga.tasks' }, t1Status())?.line).toMatch(
-			/Installed by the operator/
+			/Whoever runs this server installs packages/
 		);
 		const vault = { id: 'skill:personal:grill' };
 		expect(operatorPolicy(vault, t1Status())).toMatchObject({ canInstall: false });
-		expect(operatorPolicy(vault, t1Status())?.line).toMatch(/View \+ dispatch/);
+		expect(operatorPolicy(vault, t1Status())?.line).toMatch(/This device can’t install packages/);
 		const full = t1Status({
 			caps: ['files', 'sessions', 'dispatch', 'approve', 'install', 'settings', 'secrets'],
 		});
@@ -67,10 +67,10 @@ describe('NgwaTrustSheet remote split (G-ACCESS §5.8, G-62)', () => {
 				scope: 'project',
 			},
 		});
-		expect(operatorPolicy(vault, share)?.line).toMatch(/project scope only/);
+		expect(operatorPolicy(vault, share)?.line).toMatch(/for that project only/);
 	});
 
-	it('renders "Operator policy" above "Your trust" on a T1 server', async () => {
+	it('says what the server allows above what you allow, on a server with accounts', async () => {
 		access.status = t1Status();
 		renderWithClient(
 			<NgwaTrustSheet
@@ -80,9 +80,9 @@ describe('NgwaTrustSheet remote split (G-ACCESS §5.8, G-62)', () => {
 				mode="review"
 			/>
 		);
-		await waitFor(() => expect(screen.getByText('Operator policy')).toBeTruthy());
-		expect(screen.getByText('Your trust')).toBeTruthy();
-		expect(screen.getByText(/Installed by the operator/)).toBeTruthy();
+		await waitFor(() => expect(screen.getByText('What this server allows')).toBeTruthy());
+		expect(screen.getByText('What you allow')).toBeTruthy();
+		expect(screen.getByText(/Whoever runs this server installs packages/)).toBeTruthy();
 	});
 });
 
@@ -143,8 +143,8 @@ function renderWithClient(ui: React.ReactElement) {
 	return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
 }
 
-describe('NgwaTrustSheet (WP-18 / D-07)', () => {
-	it('renders review mode with declared sensitive permissions', () => {
+describe('the approval sheet', () => {
+	it('a review says each thing it asks for, with exactly what', () => {
 		const item = makeItem();
 		renderWithClient(
 			<NgwaTrustSheet
@@ -155,15 +155,22 @@ describe('NgwaTrustSheet (WP-18 / D-07)', () => {
 			/>
 		);
 
-		expect(screen.getByText(/Review permissions · Test Package/)).toBeDefined();
-		expect(screen.getByText(/shell:exec · cargo build/)).toBeDefined();
-		expect(screen.getByText(/fs:write · \/var\/log/)).toBeDefined();
-		expect(screen.getByText(/net · api.github.com/)).toBeDefined();
-		expect(screen.getByText(/vault · SECRET_TOKEN/)).toBeDefined();
-		expect(screen.getByText('Grant permissions')).toBeDefined();
+		const sheet = screen.getByRole('dialog', { name: 'Allow Test Package to run?' });
+		for (const [says, exact] of [
+			['Run a program on this computer', 'cargo build'],
+			['Write files outside its own folder', '/var/log'],
+			['Reach a website', 'api.github.com'],
+			['Read a saved key, by name', 'SECRET_TOKEN'],
+		]) {
+			expect(within(sheet).getByText(says)).toBeDefined();
+			expect(within(sheet).getByText(exact)).toBeDefined();
+		}
+		// It asks for all four, so nothing is said about what it doesn't.
+		expect(sheet.textContent).not.toContain('does not ask');
+		expect(within(sheet).getByRole('button', { name: 'Allow' })).toBeDefined();
 	});
 
-	it('renders update diff mode with newly added permissions', () => {
+	it('an update shows only what is new', () => {
 		const item = makeItem();
 		renderWithClient(
 			<NgwaTrustSheet
@@ -176,14 +183,16 @@ describe('NgwaTrustSheet (WP-18 / D-07)', () => {
 			/>
 		);
 
-		expect(screen.getByText(/Permission change · Test Package/)).toBeDefined();
-		expect(screen.getByText(/Newly requested permissions \(2\)/)).toBeDefined();
-		expect(screen.getByText('net · api.stripe.com')).toBeDefined();
-		expect(screen.getByText('shell:exec · curl')).toBeDefined();
-		expect(screen.getByText('Approve update')).toBeDefined();
+		const sheet = screen.getByRole('dialog', { name: 'Update Test Package to 1.2.0?' });
+		expect(within(sheet).getByText('api.stripe.com')).toBeDefined();
+		expect(within(sheet).getByText('curl')).toBeDefined();
+		// What it already had is not listed again.
+		expect(sheet.textContent).not.toContain('api.github.com');
+		expect(within(sheet).getByRole('button', { name: 'Allow and update' })).toBeDefined();
+		expect(within(sheet).getByRole('button', { name: 'Stay on 1.1.0' })).toBeDefined();
 	});
 
-	it('renders violation mode with blocked scope and target', () => {
+	it('a stopped action says what it tried, exactly', () => {
 		const item = makeItem();
 		renderWithClient(
 			<NgwaTrustSheet
@@ -196,9 +205,10 @@ describe('NgwaTrustSheet (WP-18 / D-07)', () => {
 			/>
 		);
 
-		expect(screen.getByText(/Security violation · Test Package/)).toBeDefined();
-		expect(screen.getByText('shell.execute')).toBeDefined();
-		expect(screen.getByText('rm -rf /')).toBeDefined();
+		expect(screen.getByRole('dialog', { name: 'Test Package tried something it may not' })).toBeDefined();
+		const tried = document.querySelector('[data-violation-target]');
+		expect(tried?.textContent).toContain('run a program');
+		expect(tried?.textContent).toContain('rm -rf /');
 	});
 
 	it('triggers pkgTrustGrant on approval', async () => {
@@ -217,7 +227,7 @@ describe('NgwaTrustSheet (WP-18 / D-07)', () => {
 			/>
 		);
 
-		fireEvent.click(screen.getByText('Grant permissions'));
+		fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
 
 		await waitFor(() => {
 			expect(tauriCmd.pkgTrustGrant).toHaveBeenCalledWith('pkg-test', '1.2.0');
@@ -251,7 +261,7 @@ describe('NgwaTrustSheet (WP-18 / D-07)', () => {
 			/>
 		);
 
-		fireEvent.click(screen.getByText('Revoke trust'));
+		fireEvent.click(screen.getByRole('button', { name: 'Take back access' }));
 
 		await waitFor(() => {
 			expect(tauriCmd.pkgTrustRevoke).toHaveBeenCalledWith('pkg-test');
@@ -261,7 +271,7 @@ describe('NgwaTrustSheet (WP-18 / D-07)', () => {
 	});
 });
 
-describe('NgwaTrustSheet — trust the server never evaluated (the headless daemon)', () => {
+describe('the approval sheet on a server that doesn’t check packages', () => {
 	const REASON = 'trust evaluation is not available on this server: no trust store';
 	const unavailableTrust = (perms: NgwaItem['trust']['perms']) =>
 		({
@@ -274,7 +284,7 @@ describe('NgwaTrustSheet — trust the server never evaluated (the headless daem
 			unavailable: REASON,
 		}) as NgwaItem['trust'];
 
-	it('says so, lists only what the manifest declares, and disables Grant with the reason', () => {
+	it('says so, lists what it asks for, and Allow is off with the reason', () => {
 		const item = makeItem({
 			trust: unavailableTrust({
 				shell_execute: ['git *'],
@@ -283,50 +293,47 @@ describe('NgwaTrustSheet — trust the server never evaluated (the headless daem
 				vault_keys: [],
 			}),
 		});
-		const { container } = renderWithClient(
+		renderWithClient(
 			<NgwaTrustSheet open={true} onOpenChange={vi.fn()} item={item} mode="review" />
 		);
-		const note = container.querySelector('[data-trust-unavailable-note]') as HTMLElement;
+		const note = document.body.querySelector('[data-trust-unavailable-note]') as HTMLElement;
 		expect(note.textContent).toContain('Not available on this server');
-		expect(note.textContent).toContain(REASON);
-		expect(note.textContent).toContain('manifest declares');
-		expect(container.textContent).toContain('declared in the manifest — not evaluated (1)');
-		expect(screen.getByText('shell:exec · git *')).toBeDefined();
-		expect(container.textContent).not.toContain('No sensitive permissions requested');
-		expect(container.textContent).not.toContain('standard process boundaries');
-		expect(container.textContent).not.toContain('Approval grants these capabilities');
+		expect(note.textContent).toContain('doesn’t mean Test Package is unsigned');
+		// Asked for, not granted.
+		expect(screen.getByRole('heading', { name: 'It asks to' })).toBeDefined();
+		expect(screen.queryByRole('heading', { name: 'It will be able to' })).toBeNull();
+		expect(screen.getByText('git *')).toBeDefined();
 
-		const grant = container.querySelector<HTMLButtonElement>('[data-act="grant"]') as HTMLButtonElement;
+		const grant = document.body.querySelector<HTMLButtonElement>('[data-act="grant"]') as HTMLButtonElement;
 		expect(grant.disabled).toBe(true);
 		expect(grant.title).toMatch(/Not available on this server/);
 		fireEvent.click(grant);
 		expect(tauriCmd.pkgTrustGrant).not.toHaveBeenCalled();
-		expect(screen.queryByText('Revoke trust')).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Take back access' })).toBeNull();
 	});
 
-	it('an unreadable manifest: declared permissions unknown — never "none requested"', () => {
+	it('what it asks for couldn’t be read: unknown, never “nothing”', () => {
 		const item = makeItem({ trust: unavailableTrust(null) });
-		const { container } = renderWithClient(
+		renderWithClient(
 			<NgwaTrustSheet open={true} onOpenChange={vi.fn()} item={item} mode="review" />
 		);
-		expect(container.querySelector('[data-trust-unavailable-note]')?.textContent).toContain(
-			'declared permissions are unknown'
+		expect(document.body.querySelector('[data-trust-unavailable-note]')?.textContent).toContain(
+			'we don’t know what it asks for'
 		);
-		expect(container.textContent).not.toContain('No sensitive permissions requested');
-		expect(container.textContent).not.toMatch(/Declared sensitive capabilities \(0\)/);
-		expect(container.querySelector<HTMLButtonElement>('[data-act="grant"]')?.disabled).toBe(true);
+		expect(document.body.textContent).not.toContain('does not ask');
+		expect(document.body.querySelector<HTMLButtonElement>('[data-act="grant"]')?.disabled).toBe(true);
 	});
 
-	it('a manifest declaring nothing sensitive: says so, never "standard process boundaries"', () => {
+	it('one that asks for nothing says so', () => {
 		const item = makeItem({
 			trust: unavailableTrust({ shell_execute: [], fs_write_outside_sandbox: [], net: [], vault_keys: [] }),
 		});
-		const { container } = renderWithClient(
+		renderWithClient(
 			<NgwaTrustSheet open={true} onOpenChange={vi.fn()} item={item} mode="review" />
 		);
-		expect(container.textContent).toContain('The manifest declares no sensitive permissions.');
-		expect(container.textContent).not.toContain('No sensitive permissions requested');
-		expect(container.textContent).not.toContain('standard process boundaries');
-		expect(container.querySelector<HTMLButtonElement>('[data-act="grant"]')?.disabled).toBe(true);
+		expect(document.body.textContent).toMatch(
+			/It does not ask to run programs, to write files outside its own folder, to reach websites or to read your saved keys/
+		);
+		expect(document.body.querySelector<HTMLButtonElement>('[data-act="grant"]')?.disabled).toBe(true);
 	});
 });

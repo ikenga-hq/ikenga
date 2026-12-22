@@ -1,52 +1,54 @@
-// /ngwa/health — Ngwa Health Dashboard (WP-16 / WP-16a / locked D-02).
-//
-// Mounts the six D-02 health panels. `?section=` scrolls to and focuses a panel;
-// the three retired settings pages redirect here with it.
+// /ngwa/health — System check. The address keeps its old name so links hold;
+// `?section=` opens and moves to one part. What was `section=data` (size,
+// backups, leftover rows) is in Settings now, and links to it go there.
 
-import { createFileRoute, useNavigate } from '@tanstack/react-router';
+import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router';
 import { z } from 'zod';
-import { registryNameMatches } from '@/lib/ngwa/broken-pkgs';
 import { useNgwaSnapshot } from '@/lib/ngwa/use-ngwa-snapshot';
-import { useRegistryIndex } from '@/lib/registry/use-registry';
 import { NgwaHealthSurface } from '@/shell/ngwa/ngwa-health-surface';
-import { NgwaTabs } from '@/shell/ngwa/ngwa-tabs';
+import { useProblemActions } from '@/shell/ngwa/use-problem-actions';
 import '@/shell/ngwa/ngwa.css';
 
 const healthSearchSchema = z.object({
 	section: z
 		.enum(['connection', 'violations', 'sidecars', 'cron', 'data', 'trust', 'engines'])
-		.optional(),
+		.optional()
+		.catch(undefined),
 });
 
 function NgwaHealthPage() {
 	const { section } = Route.useSearch();
 	const navigate = useNavigate();
-	const { items, snapshot, unreadableSources, isLoading, error } = useNgwaSnapshot();
-	const registryPkgs = useRegistryIndex().data?.index.pkgs ?? [];
+	const { items, snapshot, unreadableSources, isLoading, error, refetch } = useNgwaSnapshot();
+	const fix = useProblemActions();
 
 	return (
-		<div className="view-ngwa flex-1 min-h-0 flex flex-col">
-			<NgwaTabs activeTab="health" installedCount={items.length} />
+		<>
 			<NgwaHealthSurface
 				items={items}
 				snapshot={snapshot}
 				isLoading={isLoading}
 				error={error}
 				unreadableSources={unreadableSources}
-				section={section}
-				onOpenBackup={() => void navigate({ to: '/settings/backup' })}
+				section={section === 'data' ? undefined : section}
+				fix={fix}
+				onOpenItem={(itemId, tab) =>
+					void navigate({ to: '/ngwa/item/$itemId', params: { itemId }, search: { tab } })
+				}
+				onOpenStorage={() => void navigate({ to: '/settings/storage' })}
 				onOpenServer={() => void navigate({ to: '/settings/about', hash: 'server-health' })}
-				onOpenStore={() => void navigate({ to: '/ngwa/store', search: { kind: 'engine' } })}
-				canReinstall={(pkgId) => registryPkgs.some((e) => registryNameMatches(e.name, pkgId))}
-				// D-02 "Reinstall from registry": the pkg's Store sheet runs the
-				// shared registry install path, behind its consent step.
-				onReinstall={(pkgId) => void navigate({ to: '/ngwa/store', search: { pkg: pkgId } })}
+				onOpenStore={() => void navigate({ to: '/ngwa/store', search: { kind: 'engines' } })}
+				onRecheck={refetch}
 			/>
-		</div>
+			{fix.dialogs}
+		</>
 	);
 }
 
 export const Route = createFileRoute('/ngwa/health')({
 	component: NgwaHealthPage,
 	validateSearch: healthSearchSchema,
+	beforeLoad: ({ search }) => {
+		if (search.section === 'data') throw redirect({ to: '/settings/storage' });
+	},
 });

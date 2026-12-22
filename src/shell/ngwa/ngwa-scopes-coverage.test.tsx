@@ -63,23 +63,24 @@ const mark = (c: HTMLElement, cell: string) =>
 	c.querySelector(`[data-cell="${cell}"]`)?.getAttribute('data-mark');
 
 describe('Scopes — a project the config scan did not read', () => {
-	it('its column reads "not scanned" with the reason; read columns stay known', () => {
+	it('its column says it wasn’t read, with the reason; read columns stay known', () => {
 		const { container } = mount(PARTIAL);
 		const far = container.querySelector('th[data-col="project:far"]') as HTMLElement;
 		expect(far.hasAttribute('data-notscanned')).toBe(true);
-		expect(far.querySelector('.colsub')?.textContent).toBe('not scanned');
 		expect(far.title).toMatch(/outside this server's allowlist/);
-		expect(far.querySelector<HTMLButtonElement>('[data-enall="project:far"]')?.disabled).toBe(true);
+		// Nothing to turn on is offered in a column nobody could read.
+		expect(far.querySelector('[data-enall]')).toBeNull();
+		expect(container.querySelector('[data-notscanned-note]')?.textContent).toContain(
+			'far wasn’t read'
+		);
 
 		const near = container.querySelector('th[data-col="project:near"]') as HTMLElement;
 		expect(near.hasAttribute('data-notscanned')).toBe(false);
-		expect(near.querySelector('.colsub')?.textContent).toBe('.claude');
 
 		expect(mark(container, 'prim:skill:tidy|project:far')).toBe('unknown');
 		expect(mark(container, 'prim:skill:tidy|project:near')).toBe('none');
 		expect(mark(container, 'prim:skill:tidy|personal')).not.toBe('unknown');
 		// Partial, not failed: the whole matrix is not made unknown.
-		expect(container.querySelector('[data-conflicts-unknown]')).toBeNull();
 		// Still said out loud, as a partial read.
 		expect(container.querySelector('[data-unreadable]')?.textContent).toContain(
 			'partially unreadable'
@@ -91,7 +92,6 @@ describe('Scopes — a project the config scan did not read', () => {
 		expect(mark(container, 'prim:skill:tidy|personal')).toBe('unknown');
 		expect(mark(container, 'prim:skill:tidy|project:near')).toBe('unknown');
 		expect(container.querySelector('[data-notscanned]')).toBeNull();
-		expect(container.querySelector('[data-conflicts-unknown]')).not.toBeNull();
 	});
 });
 
@@ -112,11 +112,10 @@ describe('Scopes — what this server does not run', () => {
 		const notes = container.querySelectorAll('[data-server-limits]');
 		expect(notes.length).toBe(1);
 		expect(notes[0]?.textContent).toContain(
-			'On this server: package runtime and trust are desktop-only'
+			'Only in the desktop app: running packages and signatures'
 		);
 		const alert = container.querySelector('[data-unreadable]');
-		expect(alert?.textContent).toContain('engine_config');
-		expect(alert?.textContent).not.toContain('trust');
-		expect(alert?.textContent).not.toContain('kernel');
+		expect(alert?.getAttribute('data-unreadable')).toBe('engine_config');
+		expect(container.querySelectorAll('[data-unreadable]').length).toBe(1);
 	});
 });

@@ -1,4 +1,4 @@
-// Ngwa Store Surface component tests (WP-15 / locked D-02).
+// The Store: its list, the panel beside it, the install sheet and updates.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
@@ -143,296 +143,285 @@ const studioLike = detailVersion({
 	},
 });
 
-function selectRow(name: string) {
-	fireEvent.click(screen.getByText(name));
+
+// ── finding things on the page ──
+const row = (id: string) => document.querySelector(`li[data-id="${id}"]`) as HTMLElement;
+const pick = (id: string) => fireEvent.click(row(id).querySelector('[data-row]') as HTMLElement);
+const panel = () => document.querySelector('[data-storesheet]') as HTMLElement;
+/** The panel's button that opens the install sheet, once it can be pressed. */
+const openButton = () => panel().querySelector('[data-open-install]') as HTMLButtonElement;
+/** Press Install in the panel and return the sheet that asks. */
+async function askInstall() {
+	await waitFor(() => expect(openButton()?.disabled).toBe(false));
+	fireEvent.click(openButton());
+	return screen.getByRole('dialog');
 }
+const allow = (sheet: HTMLElement) => sheet.querySelector('[data-install]') as HTMLButtonElement;
 
-describe('NgwaStoreSurface', () => {
-	it('renders store catalog items', () => {
-		const { container } = renderWithClient(<NgwaStoreSurface catalog={mockCatalog} />);
-		expect(screen.getByText('@ikenga/pkg-tasks')).toBeDefined();
-		expect(screen.getByText('skill-groundwork')).toBeDefined();
-		expect(container.querySelector('.updates')).not.toBeNull();
+const TASKS = '@ikenga/pkg-tasks';
+const GW = 'skill-groundwork';
+
+describe('the Store', () => {
+	it('lists updates first, then the rest by kind, each once', () => {
+		renderWithClient(<NgwaStoreSurface catalog={mockCatalog} onUpdateAll={vi.fn()} />);
+		const groups = [...document.querySelectorAll('[data-group]')].map((g) => [
+			g.getAttribute('data-group'),
+			[...g.querySelectorAll('li')].map((l) => l.getAttribute('data-id')),
+		]);
+		expect(groups).toEqual([
+			['updates', [TASKS]],
+			['skills', [GW]],
+		]);
 	});
 
-	it('renders updates banner with correct update count and details', () => {
+	it('an update says from and to, and Update all says how many', () => {
+		renderWithClient(<NgwaStoreSurface catalog={mockCatalog} onUpdateAll={vi.fn()} />);
+		expect(row(TASKS).textContent).toContain('0.8.2 to 0.8.3');
+		expect(screen.getByRole('button', { name: 'Update all 1' })).toBeDefined();
+	});
+
+	it('the sidebar’s search narrows the list, and the count says so', () => {
+		renderWithClient(<NgwaStoreSurface catalog={mockCatalog} filter={{ search: 'groundwork' }} />);
+		expect(row(GW)).not.toBeNull();
+		expect(row(TASKS)).toBeNull();
+		expect(document.querySelector('[data-store-count]')?.textContent).toContain('1 of 2');
+	});
+
+	it('the sidebar’s kind narrows the list', () => {
+		renderWithClient(<NgwaStoreSurface catalog={mockCatalog} filter={{ group: 'skills' }} />);
+		expect(row(GW)).not.toBeNull();
+		expect(row(TASKS)).toBeNull();
+	});
+
+	it('nothing is beside the list until a row is picked, and Close goes back to that', () => {
 		renderWithClient(<NgwaStoreSurface catalog={mockCatalog} />);
-		expect(screen.getByText(/1 update available/i)).toBeDefined();
-		expect(screen.getAllByText(/0.8.2 → 0.8.3/i).length).toBeGreaterThanOrEqual(1);
+		expect(panel()).toBeNull();
+		pick(GW);
+		expect(within(panel()).getByRole('heading', { level: 2 })).toBeDefined();
+		fireEvent.click(within(panel()).getByRole('button', { name: 'Close' }));
+		expect(panel()).toBeNull();
 	});
 
-	it('filters entries by search query', () => {
-		renderWithClient(<NgwaStoreSurface catalog={mockCatalog} />);
-		const searchInput = screen.getByPlaceholderText('Search the registry…');
-		fireEvent.change(searchInput, { target: { value: 'groundwork' } });
-
-		expect(screen.getByText('skill-groundwork')).toBeDefined();
-		expect(screen.queryByText('@ikenga/pkg-tasks')).toBeNull();
-		expect(screen.getByText(/1 of 2 shown/)).toBeDefined();
-	});
-
-	it('filters entries by kind facet chip', () => {
-		const { container } = renderWithClient(<NgwaStoreSurface catalog={mockCatalog} />);
-		const skillChip = container.querySelector('button[data-kind="skill"]') as HTMLElement;
-		fireEvent.click(skillChip);
-
-		expect(screen.getByText('skill-groundwork')).toBeDefined();
-		expect(screen.queryByText('@ikenga/pkg-tasks')).toBeNull();
-	});
-
-	it('shows the empty sheet until a row is picked, and closes back to it', () => {
-		renderWithClient(<NgwaStoreSurface catalog={mockCatalog} />);
-		expect(
-			screen.getByText(/Pick a row to read its closure, its permissions and its settings/)
-		).toBeDefined();
-
-		selectRow('skill-groundwork');
-		expect(screen.queryByText(/Pick a row to read its closure/)).toBeNull();
-
-		fireEvent.click(screen.getByLabelText('Close sheet'));
-		expect(screen.getByText(/Pick a row to read its closure/)).toBeDefined();
-	});
-
-	it('row Update calls onUpdate; row Install opens the sheet instead of installing', () => {
+	it('a row’s Update updates; Install only ever opens the sheet that asks', async () => {
 		const onUpdate = vi.fn();
 		const onInstall = vi.fn();
 		renderWithClient(
-			<NgwaStoreSurface catalog={mockCatalog} onUpdate={onUpdate} onInstall={onInstall} />
-		);
-
-		fireEvent.click(screen.getByRole('button', { name: /^update$/i }));
-		expect(onUpdate).toHaveBeenCalledWith(mockCatalog[0]);
-
-		fireEvent.click(screen.getByRole('button', { name: /^install$/i }));
-		expect(onInstall).not.toHaveBeenCalled();
-		expect(screen.getByRole('region', { name: 'Install sheet' }).textContent).toContain(
-			'skill-groundwork'
-		);
-	});
-
-	it('rows say "not read" until the detail file is fetched, then show closure and asks', async () => {
-		const loadDetail = vi.fn().mockResolvedValue(studioLike);
-		const { container } = renderWithClient(
-			<NgwaStoreSurface catalog={mockCatalog} loadDetail={loadDetail} />
-		);
-		const row = container.querySelector('.srow[data-id="skill-groundwork"]') as HTMLElement;
-		expect(row.querySelector('[data-closure]')?.textContent).toBe('closure not read');
-		expect(row.querySelector('[data-asks]')?.textContent).toBe('permissions not read');
-		// Nothing is fetched for rows nobody opened.
-		expect(loadDetail).not.toHaveBeenCalled();
-
-		selectRow('skill-groundwork');
-		await waitFor(() =>
-			expect(row.querySelector('[data-closure]')?.textContent).toBe(
-				'also installs 1 bundle · 1 skill · 1 MCP server'
-			)
-		);
-		expect(row.querySelector('[data-asks]')?.textContent).toBe(
-			'asks: shell.execute · net (2 hosts)'
-		);
-		expect(loadDetail).toHaveBeenCalledTimes(1);
-		expect(loadDetail.mock.calls[0][0]).toBe(mockCatalog[1]);
-		// The other row was never read.
-		const tasks = container.querySelector('.srow[data-id="@ikenga/pkg-tasks"]') as HTMLElement;
-		expect(tasks.querySelector('[data-asks]')?.textContent).toBe('permissions not read');
-	});
-
-	it('fetches the detail for the selected row and renders the requires closure', async () => {
-		const loadDetail = vi.fn().mockResolvedValue(studioLike);
-		renderWithClient(
 			<NgwaStoreSurface
 				catalog={mockCatalog}
-				loadDetail={loadDetail}
-				activeProjectName="royalti-co"
+				onUpdate={onUpdate}
+				onInstall={onInstall}
+				loadDetail={vi.fn().mockResolvedValue(detailVersion({}))}
 			/>
 		);
-		selectRow('skill-groundwork');
+		fireEvent.click(within(row(TASKS)).getByRole('button', { name: 'Update' }));
+		expect(onUpdate).toHaveBeenCalledWith(mockCatalog[0]);
 
-		expect(await screen.findByText('Requires — the closure, before you consent')).toBeDefined();
-		const sheet = screen.getByRole('region', { name: 'Install sheet' });
-		const requires = sheet.querySelector('[data-requires]') as HTMLElement;
-		expect(within(requires).getByText('studio-archetypes')).toBeDefined();
-		expect(within(requires).getByText('studio-doctor')).toBeDefined();
-		expect(requires.textContent).toContain('royalti-co · npx');
-		expect(requires.textContent).toContain('royalti-co · catalog');
-		// Header: publisher · pkg id · ikenga_api; footer: size; trust.
-		expect(sheet.textContent).toContain('Royalti');
-		expect(sheet.textContent).toContain('com.ikenga.groundwork');
-		expect(sheet.textContent).toContain('2.4 MB');
-		expect(sheet.textContent).toContain('absent — this manifest carries no ed25519 signature');
+		pick(GW);
+		const sheet = await askInstall();
+		expect(sheet.textContent).toContain('groundwork');
+		fireEvent.click(within(sheet).getByRole('button', { name: 'Cancel' }));
+		expect(screen.queryByRole('dialog')).toBeNull();
+		expect(onInstall).not.toHaveBeenCalled();
 	});
 
-	it('gates Install on every consent box, then installs to the active project', async () => {
-		const onInstall = vi.fn();
+	it('reads what a package asks for only when it is picked', async () => {
 		const loadDetail = vi.fn().mockResolvedValue(studioLike);
+		renderWithClient(<NgwaStoreSurface catalog={mockCatalog} loadDetail={loadDetail} />);
+		expect(loadDetail).not.toHaveBeenCalled();
+		pick(GW);
+		await waitFor(() => expect(panel().querySelector('[data-requires]')).not.toBeNull());
+		expect(loadDetail).toHaveBeenCalledTimes(1);
+		expect(loadDetail.mock.calls[0][0]).toBe(mockCatalog[1]);
+	});
+
+	it('the panel says what it can do, what it brings, who made it and how we know', async () => {
+		const loadDetail = vi.fn().mockResolvedValue(studioLike);
+		renderWithClient(<NgwaStoreSurface catalog={mockCatalog} loadDetail={loadDetail} />);
+		pick(GW);
+		await waitFor(() => expect(panel().querySelector('[data-requires]')).not.toBeNull());
+		const brings = panel().querySelector('[data-requires]') as HTMLElement;
+		expect(within(brings).getByText('studio-archetypes')).toBeDefined();
+		expect(within(brings).getByText('studio-doctor')).toBeDefined();
+		expect(within(brings).getByText('Tools')).toBeDefined();
+		const text = panel().textContent ?? '';
+		for (const t of ['by Royalti', '2.4 MB', 'Run a program', 'ffmpeg', 'esm.sh', '127.0.0.1:*']) {
+			expect(text).toContain(t);
+		}
+		// Only of what it really doesn't ask for.
+		expect(panel().querySelector('[data-not-asked]')?.textContent).toBe(
+			'It does not ask to write files outside its own folder or to read your saved keys.'
+		);
+		// Signed by us as a list, and not by whoever made it: both are said.
+		expect(panel().querySelector('[data-trust-how]')?.textContent).toMatch(
+			/Ikenga signed the list.*Whoever made it hasn’t signed it themselves/
+		);
+	});
+
+	it('Install waits for every tick, counts what is left, then installs where you chose', async () => {
+		const onInstall = vi.fn();
 		renderWithClient(
 			<NgwaStoreSurface
 				catalog={mockCatalog}
-				loadDetail={loadDetail}
+				loadDetail={vi.fn().mockResolvedValue(studioLike)}
 				onInstall={onInstall}
 				activeProjectName="royalti-co"
 			/>
 		);
-		selectRow('skill-groundwork');
-
-		expect(await screen.findByText('Share kola')).toBeDefined();
-		const install = screen.getByRole('button', {
-			name: 'Install to royalti-co',
-		}) as HTMLButtonElement;
-		const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
+		pick(GW);
+		const sheet = await askInstall();
+		const boxes = within(sheet).getAllByRole('checkbox') as HTMLInputElement[];
 		expect(boxes).toHaveLength(2);
+		const install = allow(sheet);
 		expect(install.disabled).toBe(true);
-		expect(install.title).toBe('Tick every consent above first (0 of 2 ticked)');
-		// The reason is visible in the foot, not only a tooltip, with a live count.
-		const foot = document.querySelector<HTMLElement>('[data-sheetfoot]')!;
-		const reason = () => foot.querySelector('[data-install-blocked]')?.textContent ?? null;
-		expect(reason()).toBe('Tick every consent above first (0 of 2 ticked)');
+		// The reason is on the sheet, and the button points at it.
+		const reason = () => sheet.querySelector('[data-install-blocked]')?.textContent ?? null;
+		expect(reason()).toBe('Tick all 2 first.');
 		expect(install.getAttribute('aria-describedby')).toBe(
-			foot.querySelector('[data-install-blocked]')?.id
+			sheet.querySelector('[data-install-blocked]')?.id
 		);
-
 		fireEvent.click(boxes[0]);
 		expect(install.disabled).toBe(true);
-		expect(reason()).toBe('Tick every consent above first (1 of 2 ticked)');
+		expect(reason()).toBe('Tick the last one first.');
 		fireEvent.click(boxes[1]);
 		expect(install.disabled).toBe(false);
 		expect(reason()).toBeNull();
+		expect(onInstall).not.toHaveBeenCalled();
 
 		fireEvent.click(install);
 		expect(onInstall).toHaveBeenCalledWith(mockCatalog[1], 'project');
 	});
 
-	it('enables Install at once when the manifest asks for nothing', async () => {
-		const loadDetail = vi.fn().mockResolvedValue(detailVersion({}));
+	it('a package that may reach any site says so, with the * it declared', async () => {
 		renderWithClient(
-			<NgwaStoreSurface catalog={mockCatalog} loadDetail={loadDetail} onInstall={vi.fn()} />
+			<NgwaStoreSurface
+				catalog={mockCatalog}
+				loadDetail={vi.fn().mockResolvedValue(
+					detailVersion({ permissions: { net: ['*'] } })
+				)}
+				onInstall={vi.fn()}
+			/>
 		);
-		selectRow('skill-groundwork');
-
-		expect(
-			await screen.findByText(/declares intent and never grants itself anything/)
-		).toBeDefined();
-		expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
-		const install = screen.getByRole('button', {
-			name: 'Install to active project',
-		}) as HTMLButtonElement;
-		expect(install.disabled).toBe(false);
+		pick(GW);
+		const sheet = await askInstall();
+		expect(within(sheet).getByText('Reach any website')).toBeDefined();
+		expect(within(sheet).getByText('*')).toBeDefined();
 	});
 
-	it('keeps Install disabled while the manifest is unread', () => {
+	it('one that asks for nothing needs no tick', async () => {
+		renderWithClient(
+			<NgwaStoreSurface
+				catalog={mockCatalog}
+				loadDetail={vi.fn().mockResolvedValue(detailVersion({}))}
+				onInstall={vi.fn()}
+			/>
+		);
+		pick(GW);
+		const sheet = await askInstall();
+		expect(within(sheet).queryAllByRole('checkbox')).toHaveLength(0);
+		expect(within(sheet).getByRole('radio', { name: /Only this project/ })).toBeDefined();
+		expect(allow(sheet).disabled).toBe(false);
+		expect(allow(sheet).textContent).toBe('Install');
+	});
+
+	it('Install stays off while what it asks for isn’t known', () => {
 		renderWithClient(<NgwaStoreSurface catalog={mockCatalog} onInstall={vi.fn()} />);
-		selectRow('skill-groundwork');
-		const install = screen.getByRole('button', { name: /^Install to/ }) as HTMLButtonElement;
-		expect(install.disabled).toBe(true);
-		expect(screen.getByText(/Closure and permissions not read/)).toBeDefined();
+		pick(GW);
+		expect(openButton().disabled).toBe(true);
+		expect(panel().querySelector('[data-detail-missing]')).not.toBeNull();
+		expect(panel().querySelector('[data-install-blocked]')?.textContent).toMatch(/isn’t known/);
 	});
 
-	it('surfaces a detail-fetch failure with a retry', async () => {
+	it('when that couldn’t be read it says so, and Try again reads it', async () => {
 		const loadDetail = vi
 			.fn()
 			.mockRejectedValueOnce(new Error('HTTP 404'))
 			.mockResolvedValueOnce(studioLike);
-		const { container } = renderWithClient(
+		renderWithClient(
 			<NgwaStoreSurface catalog={mockCatalog} loadDetail={loadDetail} onInstall={vi.fn()} />
 		);
-		selectRow('skill-groundwork');
-
-		expect(await screen.findByText(/read the manifest/)).toBeDefined();
-		expect(container.querySelector('[data-state="ngwa-store-detail-error"]')).not.toBeNull();
-		fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-		expect(await screen.findByText('Share kola')).toBeDefined();
+		pick(GW);
+		expect((await screen.findByText(/HTTP 404/)).closest('[data-detail-error]')).not.toBeNull();
+		expect(openButton().disabled).toBe(true);
+		fireEvent.click(within(panel()).getByRole('button', { name: 'Try again' }));
+		await waitFor(() => expect(openButton().disabled).toBe(false));
 	});
 
-	it('renders the install-scope menu as a styled popover that Escape and outside clicks dismiss', async () => {
+	it('Every project is chosen on the same sheet; Escape closes it and installs nothing', async () => {
 		const onInstall = vi.fn();
-		const loadDetail = vi.fn().mockResolvedValue(detailVersion({}));
-		renderWithClient(
-			<NgwaStoreSurface catalog={mockCatalog} loadDetail={loadDetail} onInstall={onInstall} />
-		);
-		selectRow('skill-groundwork');
-		await screen.findByText(/declares intent and never grants itself anything/);
-
-		const chevronBtn = screen.getByLabelText('Choose install scope');
-		fireEvent.click(chevronBtn);
-		const menu = screen.getByRole('menu', { name: 'Install scope' });
-		expect(menu.classList.contains('cellpop')).toBe(true);
-		expect(menu.classList.contains('storepop')).toBe(true);
-		expect(screen.getAllByRole('menuitem')).toHaveLength(2);
-		expect(chevronBtn.getAttribute('aria-expanded')).toBe('true');
-
-		fireEvent.keyDown(document, { key: 'Escape' });
-		expect(screen.queryByRole('menu', { name: 'Install scope' })).toBeNull();
-
-		fireEvent.click(chevronBtn);
-		expect(screen.getByRole('menu', { name: 'Install scope' })).toBeDefined();
-		fireEvent.mouseDown(document.body);
-		expect(screen.queryByRole('menu', { name: 'Install scope' })).toBeNull();
-
-		fireEvent.click(chevronBtn);
-		fireEvent.click(screen.getByRole('menuitem', { name: /Install to personal/ }));
-		expect(onInstall).toHaveBeenCalledWith(mockCatalog[1], 'personal');
-	});
-
-	it('DEC-71: with the Default project active, a pkg installs to personal and the menu lists no Default target', async () => {
-		const onInstall = vi.fn();
-		const loadDetail = vi.fn().mockResolvedValue(detailVersion({}));
 		renderWithClient(
 			<NgwaStoreSurface
 				catalog={mockCatalog}
-				loadDetail={loadDetail}
+				loadDetail={vi.fn().mockResolvedValue(detailVersion({}))}
+				onInstall={onInstall}
+			/>
+		);
+		pick(GW);
+		let sheet = await askInstall();
+		expect(within(sheet).getAllByRole('radio')).toHaveLength(2);
+		fireEvent.keyDown(sheet, { key: 'Escape' });
+		expect(screen.queryByRole('dialog')).toBeNull();
+		expect(onInstall).not.toHaveBeenCalled();
+
+		sheet = await askInstall();
+		fireEvent.click(within(sheet).getByRole('radio', { name: /Every project/ }));
+		fireEvent.click(allow(sheet));
+		expect(onInstall).toHaveBeenCalledWith(mockCatalog[1], 'personal');
+	});
+
+	it('DEC-71: with the Default project open there is no project to choose', async () => {
+		const onInstall = vi.fn();
+		renderWithClient(
+			<NgwaStoreSurface
+				catalog={mockCatalog}
+				loadDetail={vi.fn().mockResolvedValue(detailVersion({}))}
 				onInstall={onInstall}
 				activeProjectName="Default"
 				activeProjectId="default"
 			/>
 		);
-		selectRow('skill-groundwork');
-		await screen.findByText(/declares intent and never grants itself anything/);
-
-		expect(screen.queryByRole('button', { name: 'Install to Default' })).toBeNull();
-		const install = screen.getByRole('button', { name: 'Install to personal' });
-		fireEvent.click(install);
+		pick(GW);
+		const sheet = await askInstall();
+		const radios = within(sheet).getAllByRole('radio') as HTMLInputElement[];
+		expect(radios).toHaveLength(1);
+		expect(radios[0]?.checked).toBe(true);
+		expect(sheet.textContent).not.toContain('Default');
+		fireEvent.click(allow(sheet));
 		expect(onInstall).toHaveBeenLastCalledWith(mockCatalog[1], 'personal');
-
-		fireEvent.click(screen.getByLabelText('Choose install scope'));
-		const items = screen.getAllByRole('menuitem');
-		expect(items).toHaveLength(1);
-		expect(items[0].textContent).toContain('Install to personal');
-		expect(items[0].textContent).not.toContain('Default');
 	});
 
-	it('keeps a real project as the pkg install target', async () => {
-		const loadDetail = vi.fn().mockResolvedValue(detailVersion({}));
+	it('a real project is there to choose, and chosen first', async () => {
 		renderWithClient(
 			<NgwaStoreSurface
 				catalog={mockCatalog}
-				loadDetail={loadDetail}
+				loadDetail={vi.fn().mockResolvedValue(detailVersion({}))}
 				onInstall={vi.fn()}
 				activeProjectName="Kinnect"
 				activeProjectId="kinnect"
 			/>
 		);
-		selectRow('skill-groundwork');
-		await screen.findByText(/declares intent and never grants itself anything/);
-		expect(screen.getByRole('button', { name: 'Install to Kinnect' })).toBeDefined();
-		fireEvent.click(screen.getByLabelText('Choose install scope'));
-		expect(screen.getAllByRole('menuitem')).toHaveLength(2);
+		pick(GW);
+		const sheet = await askInstall();
+		expect(
+			(within(sheet).getByRole('radio', { name: /Only Kinnect/ }) as HTMLInputElement).checked
+		).toBe(true);
+		expect(within(sheet).getAllByRole('radio')).toHaveLength(2);
 	});
 
 	it('Update all opens a review of each update and applies only on confirm', () => {
 		const onUpdateAll = vi.fn();
 		renderWithClient(<NgwaStoreSurface catalog={mockCatalog} onUpdateAll={onUpdateAll} />);
 
-		fireEvent.click(screen.getByRole('button', { name: 'Update all (1)' }));
+		fireEvent.click(screen.getByRole('button', { name: 'Update all 1' }));
 		const dialog = screen.getByRole('dialog');
-		expect(within(dialog).getByText('Review 1 update')).toBeDefined();
-		expect(within(dialog).getByText('@ikenga/pkg-tasks')).toBeDefined();
+		expect(within(dialog).getByText('Update 1 thing?')).toBeDefined();
+		expect(within(dialog).getByText('0.8.2 to 0.8.3')).toBeDefined();
 		expect(onUpdateAll).not.toHaveBeenCalled();
 
-		fireEvent.click(within(dialog).getByRole('button', { name: 'Update all (1)' }));
+		fireEvent.click(within(dialog).getByRole('button', { name: 'Update all 1' }));
 		expect(onUpdateAll).toHaveBeenCalledWith([mockCatalog[0]]);
 	});
 
-	it('turns Install into a progress row for the real promise, then a readable failure with Retry', async () => {
+	it('turns Install into a progress row for the real promise, then a readable failure with Try again', async () => {
 		let reject: (e: Error) => void = () => {};
 		const onInstall = vi.fn(
 			() =>
@@ -441,21 +430,19 @@ describe('NgwaStoreSurface', () => {
 				})
 		);
 		const loadDetail = vi.fn().mockResolvedValue(detailVersion({}));
-		const { container } = renderWithClient(
+		renderWithClient(
 			<NgwaStoreSurface catalog={mockCatalog} loadDetail={loadDetail} onInstall={onInstall} />
 		);
-		selectRow('skill-groundwork');
-		await screen.findByText(/declares intent and never grants itself anything/);
-
-		fireEvent.click(screen.getByRole('button', { name: 'Install to active project' }));
+		pick(GW);
+		fireEvent.click(allow(await askInstall()));
 		expect(onInstall).toHaveBeenCalledWith(mockCatalog[1], 'project');
-		const foot = container.querySelector('[data-sheetfoot]') as HTMLElement;
+		const foot = panel().querySelector('[data-sheetfoot]') as HTMLElement;
 		// The button is replaced by a step label over an indeterminate bar.
 		expect(within(foot).getByRole('status').textContent).toContain('Installing');
 		expect(within(foot).getByRole('progressbar')).toBeDefined();
-		expect(within(foot).queryByRole('button', { name: 'Install to active project' })).toBeNull();
+		expect(openButton()).toBeNull();
 		expect(
-			container.querySelector('.srow[data-id="skill-groundwork"]')?.getAttribute('aria-busy')
+			row(GW).getAttribute('aria-busy')
 		).toBe('true');
 
 		reject(new Error('npm warn tar TAR_ENTRY_ERROR ENOSPC: no space left on device, write'));
@@ -470,13 +457,13 @@ describe('NgwaStoreSurface', () => {
 		fireEvent.click(within(foot).getByRole('button', { name: 'Show details' }));
 		expect(within(foot).getByText(/TAR_ENTRY_ERROR/)).toBeDefined();
 
-		// Retry repeats the same install.
-		fireEvent.click(within(foot).getByRole('button', { name: 'Retry' }));
+		// Try again repeats the same install.
+		fireEvent.click(within(foot).getByRole('button', { name: 'Try again' }));
 		expect(onInstall).toHaveBeenCalledTimes(2);
 		expect(onInstall).toHaveBeenLastCalledWith(mockCatalog[1], 'project');
 	});
 
-	it('row Update opens the sheet, shows Updating while in flight, and surfaces a failure', async () => {
+	it('a row’s Update opens it beside the list, shows Updating while in flight, and surfaces a failure', async () => {
 		let reject: (e: Error) => void = () => {};
 		const onUpdate = vi.fn(
 			() =>
@@ -484,38 +471,40 @@ describe('NgwaStoreSurface', () => {
 					reject = rej;
 				})
 		);
-		const { container } = renderWithClient(
+		renderWithClient(
 			<NgwaStoreSurface catalog={mockCatalog} onUpdate={onUpdate} />
 		);
 
-		fireEvent.click(screen.getByRole('button', { name: /^update$/i }));
+		fireEvent.click(within(row(TASKS)).getByRole('button', { name: 'Update' }));
 		expect(onUpdate).toHaveBeenCalledWith(mockCatalog[0]);
-		const foot = container.querySelector('[data-sheetfoot]') as HTMLElement;
+		const foot = panel().querySelector('[data-sheetfoot]') as HTMLElement;
 		expect(within(foot).getByRole('status').textContent).toContain('Updating');
-		expect(within(foot).queryByRole('button', { name: 'Update 0.8.2 → 0.8.3' })).toBeNull();
+		expect(foot.querySelector('[data-panel-update]')).toBeNull();
 
 		reject(new Error('npm error code ECONNRESET'));
 		expect((await within(foot).findByRole('alert')).textContent).toMatch(
 			/Couldn't reach the package registry/
 		);
-		expect(within(foot).getByRole('button', { name: 'Retry' })).toBeDefined();
+		expect(within(foot).getByRole('button', { name: 'Try again' })).toBeDefined();
 	});
 
-	it('Update all shows its failure on the strip', async () => {
+	it('Update all shows its failure above the list', async () => {
 		const onUpdateAll = vi
 			.fn()
 			.mockRejectedValue(new Error('1 of 1 update failed — pkg-tasks: 404'));
 		renderWithClient(<NgwaStoreSurface catalog={mockCatalog} onUpdateAll={onUpdateAll} />);
 
-		fireEvent.click(screen.getByRole('button', { name: 'Update all (1)' }));
+		fireEvent.click(screen.getByRole('button', { name: 'Update all 1' }));
 		fireEvent.click(
-			within(screen.getByRole('dialog')).getByRole('button', { name: 'Update all (1)' })
+			within(screen.getByRole('dialog')).getByRole('button', { name: 'Update all 1' })
 		);
 		expect(await screen.findByText('1 of 1 update failed — pkg-tasks: 404')).toBeDefined();
+		expect(document.querySelector('[data-update-failures]')?.textContent).toContain('404');
 	});
 });
 
-describe('an installed pkg that failed to load (Bug 3)', () => {
+describe('an installed package that didn’t load', () => {
+	const MEETINGS = '@ikenga/pkg-meetings';
 	const meetings: NgwaStoreEntry = {
 		id: '@ikenga/pkg-meetings',
 		name: '@ikenga/pkg-meetings',
@@ -535,12 +524,12 @@ describe('an installed pkg that failed to load (Bug 3)', () => {
 		broken: 'on disk but failed to load: `ui.nav` was removed in manifest v5',
 	};
 
-	it('the row says installed but broken, and its action reads Reinstall, not Install', () => {
+	it('the row says it didn’t load, and the button is Reinstall, not Install', () => {
 		renderWithClient(<NgwaStoreSurface catalog={[meetings]} onInstall={vi.fn()} />);
-		const row = document.querySelector('[data-id="@ikenga/pkg-meetings"]') as HTMLElement;
-		expect(within(row).getByText(/installed · failed to load/)).toBeDefined();
-		expect(within(row).getByRole('button', { name: 'Reinstall' })).toBeDefined();
-		expect(within(row).queryByRole('button', { name: 'Install' })).toBeNull();
+		expect(row(MEETINGS).textContent).toContain('Didn’t load');
+		expect(row(MEETINGS).textContent).not.toContain('Installed');
+		pick(MEETINGS);
+		expect(openButton().textContent).toMatch(/^Reinstall /);
 	});
 
 	it('Reinstall opens the sheet and runs the normal consent-gated install', async () => {
@@ -554,15 +543,14 @@ describe('an installed pkg that failed to load (Bug 3)', () => {
 				activeProjectName="royalti-co"
 			/>
 		);
-		const row = document.querySelector('[data-id="@ikenga/pkg-meetings"]') as HTMLElement;
-		fireEvent.click(within(row).getByRole('button', { name: 'Reinstall' }));
+		pick(MEETINGS);
+		const sheet = await askInstall();
 		// Opening the sheet never installs by itself.
 		expect(onInstall).not.toHaveBeenCalled();
 
-		expect(await screen.findByText('Share kola')).toBeDefined();
-		expect(document.querySelector('[data-broken-note]')?.textContent).toMatch(/failed to load/);
-		const reinstall = screen.getByRole('button', {
-			name: 'Reinstall to royalti-co',
+		expect(document.querySelector('[data-broken-note]')?.textContent).toMatch(/didn’t load/);
+		const reinstall = within(sheet).getByRole('button', {
+			name: 'Allow and reinstall',
 		}) as HTMLButtonElement;
 		expect(reinstall.disabled).toBe(true);
 		for (const box of screen.getAllByRole('checkbox')) fireEvent.click(box);
@@ -571,7 +559,7 @@ describe('an installed pkg that failed to load (Bug 3)', () => {
 		expect(onInstall).toHaveBeenCalledWith(meetings, 'project');
 	});
 
-	it('initialSelectedId opens that row sheet (Health → Reinstall from registry)', async () => {
+	it('?pkg= opens it, which is where Reinstall elsewhere leads', async () => {
 		const loadDetail = vi.fn().mockResolvedValue(detailVersion({}));
 		renderWithClient(
 			<NgwaStoreSurface
@@ -581,9 +569,7 @@ describe('an installed pkg that failed to load (Bug 3)', () => {
 				initialSelectedId="@ikenga/pkg-meetings"
 			/>
 		);
-		expect(
-			await screen.findByRole('button', { name: 'Reinstall to active project' })
-		).toBeDefined();
+		await waitFor(() => expect(openButton()?.textContent).toMatch(/^Reinstall /));
 	});
 });
 
@@ -623,20 +609,20 @@ function heldUpdate() {
 	);
 }
 
-describe('NgwaStoreSurface — updates that need approval', () => {
+describe('updates that ask for something new', () => {
 	it('a held row Update opens the trust review instead of failing; Approve runs it approved', async () => {
 		const update = heldUpdate();
 		renderWithClient(<StoreWithApprovals catalog={mockCatalog} update={update} />);
 
-		fireEvent.click(screen.getByRole('button', { name: /^update$/i }));
-		const row = await screen.findByTestId('trust-review-row-@ikenga/pkg-tasks');
-		expect(screen.getByText('Capability review')).toBeDefined();
-		expect(screen.queryByText(/^Failed:/)).toBeNull();
+		fireEvent.click(within(row(TASKS)).getByRole('button', { name: 'Update' }));
+		const held = await screen.findByTestId('trust-review-row-@ikenga/pkg-tasks');
+		expect(screen.getByText('This update asks for something new')).toBeDefined();
+		expect(screen.queryByText(/Couldn’t|failed/)).toBeNull();
 
-		fireEvent.click(within(row).getByTestId('trust-review-approve-@ikenga/pkg-tasks'));
+		fireEvent.click(within(held).getByTestId('trust-review-approve-@ikenga/pkg-tasks'));
 		await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
 		expect(update.mock.calls[1]).toEqual([mockCatalog[0], { approved: true }]);
-		await waitFor(() => expect(screen.queryByText('Capability review')).toBeNull());
+		await waitFor(() => expect(screen.queryByText('This update asks for something new')).toBeNull());
 		expect(document.querySelector('[data-update-approvals]')).toBeNull();
 	});
 
@@ -644,15 +630,15 @@ describe('NgwaStoreSurface — updates that need approval', () => {
 		const update = heldUpdate();
 		renderWithClient(<StoreWithApprovals catalog={mockCatalog} update={update} />);
 
-		fireEvent.click(screen.getByRole('button', { name: /^update$/i }));
+		fireEvent.click(within(row(TASKS)).getByRole('button', { name: 'Update' }));
 		await screen.findByTestId('trust-review-row-@ikenga/pkg-tasks');
 		fireEvent.click(screen.getByTestId('trust-review-reject-@ikenga/pkg-tasks'));
-		await waitFor(() => expect(screen.queryByText('Capability review')).toBeNull());
+		await waitFor(() => expect(screen.queryByText('This update asks for something new')).toBeNull());
 		expect(update).toHaveBeenCalledTimes(1);
 		expect(document.querySelector('[data-update-approvals]')).toBeNull();
 	});
 
-	it('Update all puts approvals on the strip ("needs approval · Review") apart from real failures', async () => {
+	it('Update all puts approvals beside the updates ("asks for something new", Review) apart from real failures', async () => {
 		const update = heldUpdate();
 		const other: NgwaStoreEntry = {
 			...mockCatalog[0],
@@ -673,35 +659,36 @@ describe('NgwaStoreSurface — updates that need approval', () => {
 			<StoreWithApprovals catalog={catalog} update={update} onUpdateAll={onUpdateAll} />
 		);
 
-		fireEvent.click(screen.getByRole('button', { name: 'Update all (2)' }));
+		fireEvent.click(screen.getByRole('button', { name: 'Update all 2' }));
 		fireEvent.click(
-			within(screen.getByRole('dialog')).getByRole('button', { name: 'Update all (2)' })
+			within(screen.getByRole('dialog')).getByRole('button', { name: 'Update all 2' })
 		);
 
 		// The review opens for the held row…
 		await screen.findByTestId('trust-review-row-@ikenga/pkg-tasks');
-		// …the strip says it needs approval, and shows the real failure apart.
-		const strip = document.querySelector<HTMLElement>('[data-updates]')!;
+		// …the list says it is waiting, and shows the real failure apart.
+		const strip = document.querySelector('[data-updates]') as HTMLElement;
+		const failed = document.querySelector('[data-update-failures]');
 		expect(strip.querySelector('[data-update-approvals]')?.textContent).toContain(
-			'1 needs approval'
+			'1 asks for something new'
 		);
-		expect(strip.querySelector('[data-update-failures]')?.textContent).toBe(
+		expect(failed?.textContent).toContain(
 			'1 of 2 failed — pkg-notes: 404'
 		);
-		expect(strip.querySelector('[data-update-failures]')?.textContent).not.toMatch(/tasks/);
+		expect(failed?.textContent).not.toMatch(/tasks/);
 
 		// Closing the modal keeps the hold; Review reopens it.
 		fireEvent.click(
 			screen.getAllByRole('button', { name: 'Close' }).find((b) => b.textContent === 'Close')!
 		);
-		await waitFor(() => expect(screen.queryByText('Capability review')).toBeNull());
+		await waitFor(() => expect(screen.queryByText('This update asks for something new')).toBeNull());
 		fireEvent.click(within(strip).getByRole('button', { name: 'Review' }));
-		expect(await screen.findByText('Capability review')).toBeDefined();
+		expect(await screen.findByText('This update asks for something new')).toBeDefined();
 	});
 });
 
-describe('NgwaStoreSurface — snapshot failure is not a registry outage', () => {
-	it('a snapshot error reads "Can\'t read installed packages" with its message and Retry', () => {
+describe('the Store: snapshot failure is not a registry outage', () => {
+	it('what is installed couldn’t be read: says that, with why and Try again', () => {
 		const onRetry = vi.fn();
 		const { container } = renderWithClient(
 			<NgwaStoreSurface
@@ -714,32 +701,61 @@ describe('NgwaStoreSurface — snapshot failure is not a registry outage', () =>
 			'[data-state="ngwa-store-snapshot-error"]'
 		) as HTMLElement;
 		expect(state).not.toBeNull();
-		expect(state.textContent).toContain("Can't read installed packages");
+		expect(state.textContent).toContain("Can’t tell what is installed");
 		expect(state.textContent).toContain("Command 'ngwa_snapshot' failed: boom");
-		expect(screen.queryByText(/Registry unreachable/)).toBeNull();
-		fireEvent.click(within(state).getByRole('button', { name: 'Retry' }));
+		expect(screen.queryByText(/Can’t reach the Store/)).toBeNull();
+		fireEvent.click(within(state).getByRole('button', { name: 'Try again' }));
 		expect(onRetry).toHaveBeenCalledTimes(1);
 	});
 
-	it('"Registry unreachable" is kept for a catalog that failed (catalogStatus error) only', () => {
+	it('“Can’t reach the Store” is for the list itself; what is on screen stays readable', () => {
+		const onRecheckIndex = vi.fn();
+		const { container } = renderWithClient(
+			<NgwaStoreSurface
+				catalog={mockCatalog}
+				indexError={new Error('Failed to fetch')}
+				indexCheckedAt={Date.now() - 3 * 3_600_000}
+				onRecheckIndex={onRecheckIndex}
+			/>
+		);
+		const note = container.querySelector('[data-index-error="offline"]') as HTMLElement;
+		expect(note.textContent).toContain('Can’t reach the Store');
+		expect(note.textContent).toContain('This is the list from');
+		expect(row(GW)).not.toBeNull();
+		fireEvent.click(within(note).getByRole('button', { name: 'Try again' }));
+		expect(onRecheckIndex).toHaveBeenCalledTimes(1);
+		expect(container.querySelector('[data-state="ngwa-store-snapshot-error"]')).toBeNull();
+	});
+
+	it('a list that fails its signature shows no rows, not even older ones', () => {
+		const { container } = renderWithClient(
+			<NgwaStoreSurface
+				catalog={mockCatalog}
+				indexError={new Error('index.json signature did not verify')}
+			/>
+		);
+		expect(container.querySelector('[data-index-error="signature"]')).not.toBeNull();
+		expect(container.querySelectorAll('[data-row]')).toHaveLength(0);
+	});
+
+	it('a git and npx list that failed is named, and is not the Store being down', () => {
 		const { container } = renderWithClient(
 			<NgwaStoreSurface catalog={mockCatalog} catalogStatus="error" catalogError="fetch failed" />
 		);
 		const notice = container.querySelector('[data-catalog-unavailable]') as HTMLElement;
-		expect(notice.textContent).toContain('Registry unreachable');
+		expect(notice.textContent).toContain('git and npx');
 		expect(notice.textContent).toContain('fetch failed');
-		expect(container.querySelector('[data-state="ngwa-store-snapshot-error"]')).toBeNull();
+		expect(container.querySelector('[data-index-error]')).toBeNull();
+		expect(row(GW)).not.toBeNull();
 	});
 });
 
-describe('NgwaStoreSurface — disabledReason (WP-S)', () => {
+describe('the Store: disabledReason (WP-S)', () => {
 	it('uses disabledReason for update button title when onUpdate is undefined', () => {
-		const { container } = renderWithClient(
+		renderWithClient(
 			<NgwaStoreSurface catalog={mockCatalog} disabledReason="Not available on this server yet" />
 		);
-		const updateBtn = container.querySelector<HTMLButtonElement>(
-			'.srow[data-id="@ikenga/pkg-tasks"] button.btn'
-		);
+		const updateBtn = within(row(TASKS)).getByRole<HTMLButtonElement>('button', { name: 'Update' });
 		expect(updateBtn).not.toBeNull();
 		expect(updateBtn?.disabled).toBe(true);
 		expect(updateBtn?.title).toBe('Not available on this server yet');
@@ -766,7 +782,7 @@ describe('NgwaStoreSurface — disabledReason (WP-S)', () => {
 	});
 });
 
-describe('NgwaStoreSurface — skill pkgs installed through the Ọba path', () => {
+describe('the Store: skill pkgs installed through the Ọba path', () => {
 	const SHA = '9c41e07a1b2c3d4e5f60718293a4b5c6d7e8f901';
 	const twin = (over: Record<string, unknown> = {}) => ({
 		kind: 'skill' as const,
@@ -806,21 +822,20 @@ describe('NgwaStoreSurface — skill pkgs installed through the Ọba path', () 
 				onInstallPrimitive={onInstallPrimitive}
 			/>
 		);
-		const install = await waitFor(() => {
-			const b = document.querySelector<HTMLButtonElement>('[data-storesheet] [data-install]');
-			expect(b).not.toBeNull();
-			expect(document.querySelector('[data-consent="unpinned"]')).not.toBeNull();
-			return b as HTMLButtonElement;
-		});
+		const sheet = await askInstall();
+		const install = allow(sheet);
+		expect(sheet.querySelector('[data-consent="unpinned"]')).not.toBeNull();
 		expect(install.disabled).toBe(true);
-		expect(document.querySelector('[data-pinned-version]')?.textContent).toMatch(/unpinned/);
+		expect(document.querySelector('[data-pinned-version]')?.textContent).toMatch(
+			/doesn’t name an exact version/
+		);
 		fireEvent.click(document.querySelector('[data-consent="unpinned"]') as Element);
 		expect(install.disabled).toBe(false);
 		fireEvent.click(install);
 		await waitFor(() => expect(onInstallPrimitive).toHaveBeenCalledTimes(1));
-		const [row, scope] = onInstallPrimitive.mock.calls[0];
-		expect(row.entry.ref).toBeUndefined();
-		expect(row.entry.hash).toBeUndefined();
+		const [got, scope] = onInstallPrimitive.mock.calls[0];
+		expect(got.entry.ref).toBeUndefined();
+		expect(got.entry.hash).toBeUndefined();
 		expect(scope).toBe('project');
 	});
 
@@ -836,19 +851,15 @@ describe('NgwaStoreSurface — skill pkgs installed through the Ọba path', () 
 				onInstallPrimitive={onInstallPrimitive}
 			/>
 		);
-		const install = await waitFor(() => {
-			const b = document.querySelector<HTMLButtonElement>('[data-storesheet] [data-install]');
-			expect(b?.disabled).toBe(false);
-			return b as HTMLButtonElement;
-		});
+		const install = allow(await askInstall());
 		fireEvent.click(install);
 		await waitFor(() => expect(onInstallPrimitive).toHaveBeenCalledTimes(1));
 		expect(onInstallPrimitive.mock.calls[0][0].entry.ref).toBe(SHA);
 	});
 
-	it('without an Ọba handler the same row is disabled with the reason, in the row and the sheet', async () => {
+	it('without an Ọba handler the same row is off, with the reason', async () => {
 		const entry = skillPkg(twin());
-		const { container } = renderWithClient(
+		renderWithClient(
 			<NgwaStoreSurface
 				catalog={[entry]}
 				initialSelectedId={entry.id}
@@ -856,11 +867,7 @@ describe('NgwaStoreSurface — skill pkgs installed through the Ọba path', () 
 				disabledReason={REASON}
 			/>
 		);
-		const rowBtn = container.querySelector<HTMLButtonElement>(
-			`.srow[data-id="${entry.id}"] .rt button`
-		);
-		expect(rowBtn?.disabled).toBe(true);
-		expect(rowBtn?.title).toBe(REASON);
+		expect(openButton().disabled).toBe(true);
 		await waitFor(() =>
 			expect(document.querySelector('[data-storesheet] [data-install-blocked]')?.textContent).toBe(
 				REASON
@@ -881,11 +888,7 @@ describe('NgwaStoreSurface — skill pkgs installed through the Ọba path', () 
 				onInstallPrimitive={onInstallPrimitive}
 			/>
 		);
-		const install = await waitFor(() => {
-			const b = document.querySelector<HTMLButtonElement>('[data-storesheet] [data-install]');
-			expect(b?.disabled).toBe(false);
-			return b as HTMLButtonElement;
-		});
+		const install = allow(await askInstall());
 		expect(document.querySelector('[data-oba-note]')).toBeNull();
 		fireEvent.click(install);
 		await waitFor(() => expect(onInstall).toHaveBeenCalledTimes(1));

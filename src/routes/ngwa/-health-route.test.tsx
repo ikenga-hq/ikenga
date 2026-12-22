@@ -1,4 +1,4 @@
-// /ngwa/health route tests (WP-16a). Real route in a real router, `tauri-cmd`
+// System check (/ngwa/health), through its route. Real route in a real router, `tauri-cmd`
 // mocked: nothing touches the real database, ~/.claude or a pkg install.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -27,9 +27,6 @@ vi.mock('@/lib/tauri-cmd', async (orig) => {
 		agentOpsListJobs: vi.fn(),
 		agentOpsRunNow: vi.fn(),
 		agentOpsTailRun: vi.fn(),
-		dataHealthScan: vi.fn(),
-		dataHealthDbSize: vi.fn(),
-		backupList: vi.fn(),
 		detectAgent: vi.fn(),
 		isRemoteWebSession: vi.fn(() => false),
 	};
@@ -47,10 +44,34 @@ const VIOLATIONS = [1, 2, 3, 4, 5].map((i) => ({
 }));
 
 const INSTALLS: cmd.PkgHealthIssue[] = [
-	{ id: 'pkg.broken1', install_path: '/pkgs/b1', enabled: true, issue: { kind: 'manifest_missing' }, detail: 'no manifest' },
-	{ id: 'pkg.broken2', install_path: '/pkgs/b2', enabled: false, issue: { kind: 'manifest_unparseable' }, detail: 'bad json' },
-	{ id: 'pkg.broken3', install_path: '/pkgs/b3', enabled: true, issue: { kind: 'api_incompatible', ikenga_api: '9' }, detail: 'api 9' },
-	{ id: 'pkg.gone', install_path: '', enabled: true, issue: { kind: 'orphan_row', table: 'pkg_settings' }, detail: '2 rows' },
+	{
+		id: 'pkg.broken1',
+		install_path: '/pkgs/b1',
+		enabled: true,
+		issue: { kind: 'manifest_missing' },
+		detail: 'no manifest',
+	},
+	{
+		id: 'pkg.broken2',
+		install_path: '/pkgs/b2',
+		enabled: false,
+		issue: { kind: 'manifest_unparseable' },
+		detail: 'bad json',
+	},
+	{
+		id: 'pkg.broken3',
+		install_path: '/pkgs/b3',
+		enabled: true,
+		issue: { kind: 'api_incompatible', ikenga_api: '9' },
+		detail: 'api 9',
+	},
+	{
+		id: 'pkg.gone',
+		install_path: '',
+		enabled: true,
+		issue: { kind: 'orphan_row', table: 'pkg_settings' },
+		detail: '2 rows',
+	},
 ];
 
 function kernel(over: Record<string, unknown> = {}): cmd.PkgKernelStatus {
@@ -61,11 +82,38 @@ function kernel(over: Record<string, unknown> = {}): cmd.PkgKernelStatus {
 			sidecar_supervisor: {
 				count: 2,
 				entries: [
-					{ pkg_id: 'com.ikenga.git', state: 'crashed', pid: null, uptime_s: null, restarts: 2, last_crash_unix_ms: Date.UTC(2026, 8, 21), last_err: 'exit 1' },
-					{ pkg_id: 'com.ikenga.studio', state: 'running', pid: 4242, uptime_s: 30, restarts: 0, last_crash_unix_ms: null, last_err: null },
+					{
+						pkg_id: 'com.ikenga.git',
+						state: 'crashed',
+						pid: null,
+						uptime_s: null,
+						restarts: 2,
+						last_crash_unix_ms: Date.UTC(2026, 8, 21),
+						last_err: 'exit 1',
+					},
+					{
+						pkg_id: 'com.ikenga.studio',
+						state: 'running',
+						pid: 4242,
+						uptime_s: 30,
+						restarts: 0,
+						last_crash_unix_ms: null,
+						last_err: null,
+					},
 				],
 			},
-			cron: { count: 1, entries: [{ pkg_id: 'com.ikenga.mail', cron_id: 'poll', expr: '0 */5 * * * *', handler: 'sidecar:mail poll', job_uuid: 'u' }] },
+			cron: {
+				count: 1,
+				entries: [
+					{
+						pkg_id: 'com.ikenga.mail',
+						cron_id: 'poll',
+						expr: '0 */5 * * * *',
+						handler: 'sidecar:mail poll',
+						job_uuid: 'u',
+					},
+				],
+			},
 			...over,
 		},
 	};
@@ -77,15 +125,41 @@ const JOBS = {
 	daemon_pid: 777,
 	jobs: [
 		{
-			id: 'pulse-refresh', label: 'pulse-refresh', schedule: '0 5 * * *', schedule_dialect: '5f' as const,
-			timezone: 'UTC', enabled: true, command: 'x', mode: 'script' as const, model: null, agent: null,
+			id: 'pulse-refresh',
+			label: 'pulse-refresh',
+			schedule: '0 5 * * *',
+			schedule_dialect: '5f' as const,
+			timezone: 'UTC',
+			enabled: true,
+			command: 'x',
+			mode: 'script' as const,
+			model: null,
+			agent: null,
 			_disabledReason: null,
-			state: { nextRunAtMs: Date.UTC(2026, 8, 22, 5), lastRunAtMs: Date.UTC(2026, 8, 21, 5), lastStatus: 'ok', consecutiveErrors: 0, lastDurationMs: 1, totalCostUsd: null, totalRuns: 3, lastUsage: null },
+			state: {
+				nextRunAtMs: Date.UTC(2026, 8, 22, 5),
+				lastRunAtMs: Date.UTC(2026, 8, 21, 5),
+				lastStatus: 'ok',
+				consecutiveErrors: 0,
+				lastDurationMs: 1,
+				totalCostUsd: null,
+				totalRuns: 3,
+				lastUsage: null,
+			},
 		},
 		{
-			id: 'never-ran', label: '', schedule: '0 6 * * *', schedule_dialect: '5f' as const,
-			timezone: 'UTC', enabled: true, command: 'y', mode: 'agent' as const, model: null, agent: null,
-			_disabledReason: null, state: null,
+			id: 'never-ran',
+			label: '',
+			schedule: '0 6 * * *',
+			schedule_dialect: '5f' as const,
+			timezone: 'UTC',
+			enabled: true,
+			command: 'y',
+			mode: 'agent' as const,
+			model: null,
+			agent: null,
+			_disabledReason: null,
+			state: null,
 		},
 	],
 };
@@ -96,13 +170,31 @@ function healthItems() {
 		// unsigned: signed false, not awaiting approval
 		mkItem({ id: 'skill:personal:a', kind: 'skill', name: 'a' }),
 		mkItem({
-			id: 'com.x.app', kind: 'app', name: 'com.x.app',
-			trust: { state: 'granted', signed: false, auto_trusted: false, review_pending: false, perms: null, last_granted_at_ms: null },
+			id: 'com.x.app',
+			kind: 'app',
+			name: 'com.x.app',
+			trust: {
+				state: 'granted',
+				signed: false,
+				auto_trusted: false,
+				review_pending: false,
+				perms: null,
+				last_granted_at_ms: null,
+			},
 		}),
 		// not unsigned: awaiting approval
 		mkItem({
-			id: 'com.x.review', kind: 'app', name: 'com.x.review',
-			trust: { state: 'needs_approval', signed: false, auto_trusted: false, review_pending: true, perms: null, last_granted_at_ms: null },
+			id: 'com.x.review',
+			kind: 'app',
+			name: 'com.x.review',
+			trust: {
+				state: 'needs_approval',
+				signed: false,
+				auto_trusted: false,
+				review_pending: true,
+				perms: null,
+				last_granted_at_ms: null,
+			},
 		}),
 	];
 }
@@ -127,21 +219,32 @@ beforeEach(() => {
 	m.agentOpsListJobs.mockResolvedValue(JOBS);
 	m.agentOpsRunNow.mockResolvedValue({ ok: true, status: 202, message: 'queued' });
 	m.agentOpsTailRun.mockResolvedValue({
-		ok: true, running: false, status: 'done', startedAtMs: 1, mode: 'script', chunk: 'hello from the run', nextOffset: 18, eof: true,
+		ok: true,
+		running: false,
+		status: 'done',
+		startedAtMs: 1,
+		mode: 'script',
+		chunk: 'hello from the run',
+		nextOffset: 18,
+		eof: true,
 	});
-	m.dataHealthScan.mockResolvedValue([
-		{ table: 'tasks', column: 'initiative_id', parent_table: 'strategic_initiatives', orphan_count: 7, sample_ids: ['t1', 't2'] },
-	]);
-	m.dataHealthDbSize.mockResolvedValue({ db_path: '/data/pa.db', db_bytes: 5 * 1024 * 1024, wal_bytes: 2048, shm_bytes: null });
-	m.backupList.mockResolvedValue([
-		{ path: '/b/old.ikbak', created_at: '2026-09-01T00:00:00Z', size_bytes: 1, schema_version: 1, has_secrets: false, pkg_count: 1, path_mode: 'raw' },
-		{ path: '/b/new.ikbak', created_at: '2026-09-20T00:00:00Z', size_bytes: 1, schema_version: 1, has_secrets: false, pkg_count: 1, path_mode: 'raw' },
-	] as cmd.BackupSummary[]);
 	m.detectAgent.mockImplementation(async (id: string) =>
 		id === 'claude-code'
 			? {
-					id, display: 'Claude Code', executable_path: '/usr/bin/claude', version: '2.0.1', authed: true, auth_hint: null,
-					capabilities: { streaming: true, tool_use: true, thinking: true, artifacts: true, mcp: true, session_resume: true },
+					id,
+					display: 'Claude Code',
+					executable_path: '/usr/bin/claude',
+					version: '2.0.1',
+					authed: true,
+					auth_hint: null,
+					capabilities: {
+						streaming: true,
+						tool_use: true,
+						thinking: true,
+						artifacts: true,
+						mcp: true,
+						session_resume: true,
+					},
 				}
 			: null
 	);
@@ -153,54 +256,78 @@ afterEach(() => {
 });
 
 function mount(url = '/ngwa/health') {
-	return mountRoutes(
-		[
-			{ route: HealthRoute, path: '/ngwa/health' },
-		],
-		url
-	);
+	return mountRoutes([{ route: HealthRoute, path: '/ngwa/health' }], url);
 }
 
-const panel = (s: string) => document.querySelector<HTMLElement>(`[data-panel="${s}"]`) as HTMLElement;
+const q = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector<T>(sel);
+/** The element, once it is there. */
+const find = <T extends HTMLElement = HTMLElement>(sel: string) =>
+	waitFor(() => {
+		const el = q<T>(sel);
+		if (!el) throw new Error(`no ${sel}`);
+		return el;
+	});
+const panel = (s: string) => q(`[data-panel="${s}"]`) as HTMLElement;
+/** What a closed row says about itself. */
+const says = (s: string) => panel(s).querySelector('[data-says]')?.textContent;
+function open(s: string) {
+	const row = within(panel(s)).getAllByRole('button')[0] as HTMLElement;
+	if (row.getAttribute('aria-expanded') !== 'true') fireEvent.click(row);
+	return panel(s);
+}
 const dialog = () => screen.getByRole('dialog');
+const title = () => screen.getByRole('heading', { level: 1 }).textContent;
 
-describe('/ngwa/health — Violations panel (fold-in of pkg-audit + pkg-health)', () => {
-	it('lists every violation with scope label and timestamp, not a preview', async () => {
+describe('System check: what is broken', () => {
+	it('names everything broken, once each, and counts it', async () => {
 		mount();
-		await waitFor(() => expect(document.querySelectorAll('[data-violation]').length).toBe(5));
-		const txt = panel('violations').textContent ?? '';
-		expect(txt).toContain('host.fetch');
-		expect(txt).toContain('spawn');
-		expect(txt).toContain('2026-09-20 10:01:00');
+		await waitFor(() => expect(title()).toBe('4 things are broken'));
+		const broken = screen.getByRole('region', { name: 'Broken' });
+		expect(
+			[...broken.querySelectorAll('[data-install]')].map((e) => e.getAttribute('data-install'))
+		).toEqual(['pkg.broken1', 'pkg.broken2', 'pkg.broken3']);
+		expect(q('[data-stopped-service="com.ikenga.git"]')?.textContent).toContain(
+			'started again 2 times'
+		);
+		expect(q('[data-install="pkg.broken3"]')?.textContent).toContain(
+			'made for another version of Ikenga'
+		);
 	});
 
-	it('lists every install record with its issue badge; an orphan row is not "broken"', async () => {
+	it('a leftover record is listed, but is not broken', async () => {
 		mount();
-		await waitFor(() => expect(document.querySelectorAll('[data-install]').length).toBe(4));
-		const orphan = document.querySelector('[data-install="pkg.gone"] [data-issue]');
-		expect(orphan?.textContent).toBe('orphan: pkg_settings');
-		expect(orphan?.className).not.toContain('bad');
-		expect(document.querySelector('[data-install="pkg.broken3"] [data-issue]')?.textContent).toBe('api 9');
+		const left = await find('[data-install="pkg.gone"]');
+		expect(screen.getByRole('region', { name: 'Left over' }).contains(left)).toBe(true);
+		expect(left.textContent).toContain('no longer installed');
 	});
 
-	it('renders independently of a snapshot that is still loading, with the 1–2 minute copy', async () => {
+	it('every action Ikenga stopped is counted under its package, with when', async () => {
+		mount();
+		const alpha = await find('[data-stopped="pkg.alpha"]');
+		expect(alpha.textContent).toContain('x/3, once, and 2 more');
+		expect(alpha.textContent).toMatch(/Last at .*\d\d:\d\d/);
+		expect(alpha.textContent).toContain('Nothing got through');
+		expect(q('[data-stopped="pkg.beta"]')?.textContent).toContain('x/5');
+		await waitFor(() =>
+			expect(q('[data-check-line]')?.textContent).toContain('5 actions were stopped')
+		);
+	});
+
+	it('shows what it knows while the rest is still being read', async () => {
 		m.ngwaSnapshot.mockReturnValue(new Promise(() => {}));
 		mount();
-		await waitFor(() => expect(document.querySelectorAll('[data-violation]').length).toBe(5));
+		await find('[data-stopped="pkg.alpha"]');
 		expect(document.querySelectorAll('[data-install]').length).toBe(4);
-		expect(document.querySelector('[data-snapshot-loading]')?.textContent).toContain('1–2 minutes');
-		expect(document.querySelector('[data-unsignedn]')?.textContent).toContain('—');
+		await waitFor(() => expect(title()).toBe('Checking, 5 of 6 done'));
+		expect(q('[data-check-line]')?.textContent).toContain('2 minutes');
+		expect(says('trust')).toBe('Still looking');
 	});
 
-	it('Clear: cancel calls nothing; confirm calls pkgPermissionViolationsClear(pkg)', async () => {
+	it('Clear: cancel calls nothing; confirm clears that package’s list', async () => {
 		mount();
-		const btn = await waitFor(() => {
-			const b = document.querySelector<HTMLButtonElement>('[data-clear="pkg.alpha"]');
-			if (!b) throw new Error('no clear');
-			return b;
-		});
+		const btn = await find('[data-clear="pkg.alpha"]');
 		fireEvent.click(btn);
-		expect(dialog().textContent).toContain('3 audit rows');
+		expect(dialog().textContent).toContain('3 entries');
 		fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
 		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 		expect(m.pkgPermissionViolationsClear).not.toHaveBeenCalled();
@@ -212,15 +339,12 @@ describe('/ngwa/health — Violations panel (fold-in of pkg-audit + pkg-health)'
 		expect(m.pkgPermissionViolationsClear).toHaveBeenCalledWith('pkg.alpha');
 	});
 
-	it('Remove: cancel calls nothing; confirm calls pkgHealthRemove(id)', async () => {
+	it('Remove: cancel calls nothing; confirm removes that one', async () => {
 		mount();
-		const btn = await waitFor(() => {
-			const b = document.querySelector<HTMLButtonElement>('[data-remove="pkg.broken1"]');
-			if (!b) throw new Error('no remove');
-			return b;
-		});
+		const btn = await find('[data-remove="pkg.broken1"]');
 		fireEvent.click(btn);
 		expect(dialog().textContent).toContain('/pkgs/b1');
+		expect(dialog().textContent).toContain('You can’t undo this');
 		fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
 		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 		expect(m.pkgHealthRemove).not.toHaveBeenCalled();
@@ -232,16 +356,14 @@ describe('/ngwa/health — Violations panel (fold-in of pkg-audit + pkg-health)'
 		expect(m.pkgHealthRemove).toHaveBeenCalledWith('pkg.broken1');
 	});
 
-	it('Remove all: cancel calls nothing; confirm calls pkgHealthRemoveAll()', async () => {
+	it('Remove all: cancel calls nothing; confirm removes and says what went', async () => {
 		mount();
-		const btn = await waitFor(() => {
-			const b = document.querySelector<HTMLButtonElement>('[data-act="remove-all"]');
-			if (!b) throw new Error('no remove all');
-			return b;
-		});
+		const btn = await find('[data-act="remove-all"]');
 		fireEvent.click(btn);
-		expect(dialog().querySelector('[data-removeall-rescan]')?.textContent).toContain('rescans when you confirm');
-		expect(dialog().textContent).toContain('Last scan found 4');
+		expect(dialog().querySelector('[data-removeall-rescan]')?.textContent).toContain(
+			'checks again when you confirm'
+		);
+		expect(dialog().textContent).toContain('The last check found 4');
 		fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
 		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 		expect(m.pkgHealthRemoveAll).not.toHaveBeenCalled();
@@ -250,272 +372,233 @@ describe('/ngwa/health — Violations panel (fold-in of pkg-audit + pkg-health)'
 			fireEvent.click(within(dialog()).getByRole('button', { name: 'Remove all' }));
 		});
 		await waitFor(() => expect(m.pkgHealthRemoveAll).toHaveBeenCalledTimes(1));
-		// The result line names what was removed; a clean rescan empties the list.
 		await waitFor(() =>
-			expect(document.querySelector('[data-hnotice]')?.textContent).toBe('Removed 3 records · 1 orphan row')
+			expect(q('[data-hnotice]')?.textContent).toBe('Removed 3 package records, 1 leftover record')
 		);
 		await waitFor(() => expect(m.pkgHealthScan).toHaveBeenCalledTimes(2));
 	});
 
-	it('Refresh refetches both lists', async () => {
+	it('Check again asks every place again', async () => {
 		mount();
-		await waitFor(() => expect(document.querySelectorAll('[data-violation]').length).toBe(5));
-		fireEvent.click(screen.getByRole('button', { name: 'Refresh violations' }));
-		fireEvent.click(screen.getByRole('button', { name: 'Rescan install records' }));
+		fireEvent.click(await waitFor(() => screen.getByRole('button', { name: 'Check again' })));
 		await waitFor(() => expect(m.pkgPermissionViolationsList).toHaveBeenCalledTimes(2));
-		await waitFor(() => expect(m.pkgHealthScan).toHaveBeenCalledTimes(2));
+		for (const again of [m.pkgHealthScan, m.pkgKernelStatus, m.agentOpsListJobs, m.ngwaSnapshot]) {
+			await waitFor(() => expect(again).toHaveBeenCalledTimes(2));
+		}
 	});
 
-	it('counts unsigned per gate §5 and lists them on Review', async () => {
+	it('with nothing wrong it says so, and that nothing was stopped', async () => {
+		m.pkgHealthScan.mockResolvedValue([]);
+		m.pkgPermissionViolationsList.mockResolvedValue([]);
+		m.pkgKernelStatus.mockResolvedValue(kernel({ sidecar_supervisor: { entries: [] } }));
 		mount();
-		await waitFor(() =>
-			expect(document.querySelector('[data-unsigned]')?.textContent).toBe('3 of 5 installed items are unsigned')
-		);
-		expect(panel('violations').textContent).not.toContain('came from unsigned manifests');
-		fireEvent.click(document.querySelector('[data-act="review-unsigned"]') as HTMLElement);
-		const list = document.querySelector('[data-list="unsigned"]');
-		expect(list?.textContent).toContain('com.x.app');
-		expect(list?.textContent).not.toContain('com.x.review');
+		await waitFor(() => expect(title()).toBe('Nothing is broken'));
+		expect(q('[data-check-line]')?.textContent).toMatch(/^All 6 places we look answered, at /);
+		expect(q('[data-empty="violations"]')).not.toBeNull();
+	});
+});
+
+describe('System check: signatures', () => {
+	it('counts what isn’t signed and lists it; one waiting for approval is not in it', async () => {
+		mount();
+		await waitFor(() => expect(says('trust')).toBe('2 of 5 signed'));
+		const list = open('trust');
+		expect(list.textContent).toContain('com.x.app');
+		expect(list.textContent).not.toContain('com.x.review');
 	});
 
-	it('an unreadable trust source makes the unsigned count unknown, not a number', async () => {
+	it('when signatures can’t be read, there is no number', async () => {
 		const snap = mkSnapshot(healthItems());
 		snap.sources.trust = { ok: false, error: 'db locked', count: 0 };
 		m.ngwaSnapshot.mockResolvedValue(snap);
 		mount();
-		await waitFor(() => expect(document.querySelector('[data-unsigned-unknown]')).not.toBeNull());
-		expect(document.querySelector('[data-unsigned]')).toBeNull();
+		await waitFor(() => expect(says('trust')).toBe('Couldn’t all be read'));
+		open('trust');
+		expect(q('[data-unsigned-unknown]')).not.toBeNull();
+		expect(q('[data-list="unsigned"]')).toBeNull();
+		expect(q('[data-unread="trust"]')?.textContent).toContain('db locked');
 	});
 
-	it('no revoked-keys claim is rendered', async () => {
+	it('says nothing about revoked keys, which nothing checks', async () => {
 		mount();
-		await waitFor(() => expect(document.querySelectorAll('[data-violation]').length).toBe(5));
+		await find('[data-stopped="pkg.alpha"]');
 		expect(document.body.textContent).not.toMatch(/revoked/i);
 	});
 });
 
-describe('/ngwa/health — errors are errors', () => {
-	it('violations and install failures render errors, never "none"', async () => {
+describe('System check: a place that failed is a failure', () => {
+	it('stopped actions and packages: named, and never “none”', async () => {
 		m.pkgPermissionViolationsList.mockRejectedValue(new Error('audit table gone'));
 		m.pkgHealthScan.mockRejectedValue(new Error('kernel busy'));
+		m.pkgKernelStatus.mockResolvedValue(kernel({ sidecar_supervisor: { entries: [] } }));
 		mount();
-		await waitFor(() => expect(panel('violations').textContent).toContain('audit table gone'));
-		expect(panel('violations').textContent).toContain('kernel busy');
-		expect(document.querySelector('[data-empty="violations"]')).toBeNull();
-		expect(document.querySelector('[data-empty="installs"]')).toBeNull();
-		expect(document.querySelector('[data-violn]')).toBeNull();
+		expect((await find('[data-unanswered="stopped actions"]')).textContent).toContain(
+			'audit table gone'
+		);
+		expect((await find('[data-unanswered="packages"]')).textContent).toContain('kernel busy');
+		expect(q('[data-empty="violations"]')).toBeNull();
+		await waitFor(() => expect(title()).toBe('Some of it couldn’t be checked'));
+		expect(q('[data-check-line]')?.textContent).toContain('4 of 6 places answered');
 	});
 
-	it('kernel status failure is an error in Sidecars and pkg cron', async () => {
+	it('services: the reason, not zero', async () => {
 		m.pkgKernelStatus.mockRejectedValue(new Error('no kernel'));
 		mount();
-		await waitFor(() => expect(panel('sidecars').textContent).toContain('no kernel'));
-		expect(panel('cron').textContent).toContain('no kernel');
-		expect(document.querySelector('[data-sidecarn]')?.textContent).toBe('—');
+		expect((await find('[data-unanswered="services"]')).textContent).toContain('no kernel');
+		expect(says('sidecars')).toBe('Couldn’t be read');
 	});
 
-	it('a malformed supervisor snapshot is an error, not zero sidecars', async () => {
+	it('an incomplete report is a failure too, not zero services', async () => {
 		m.pkgKernelStatus.mockResolvedValue(kernel({ sidecar_supervisor: { count: 0 } }));
 		mount();
-		await waitFor(() => expect(panel('sidecars').textContent).toContain('no entries array'));
+		expect((await find('[data-unanswered="services"]')).textContent).toContain('no entries array');
+		expect(says('sidecars')).toBe('Couldn’t be read');
 	});
 
-	it('agent-ops ok:false is an error', async () => {
-		m.agentOpsListJobs.mockResolvedValue({ ok: false, code: 'io_error', status: null, error: 'read config: ENOENT' });
-		mount();
-		await waitFor(() => expect(panel('cron').textContent).toContain('io_error: read config: ENOENT'));
-	});
-
-	it('backup, measure and scan failures render errors', async () => {
-		m.backupList.mockRejectedValue(new Error('backups dir unreadable'));
-		m.dataHealthDbSize.mockRejectedValue(new Error('stat denied'));
-		m.dataHealthScan.mockRejectedValue(new Error('reader pool down'));
-		mount();
-		await waitFor(() => expect(panel('data').textContent).toContain('backups dir unreadable'));
-		fireEvent.click(document.querySelector('[data-act="measure"]') as HTMLElement);
-		await waitFor(() => expect(panel('data').textContent).toContain('stat denied'));
-		fireEvent.click(document.querySelector('[data-act="scan"]') as HTMLElement);
-		await waitFor(() => expect(panel('data').textContent).toContain('reader pool down'));
-	});
-});
-
-describe('/ngwa/health — Sidecars, Cron, Data, Engines use real sources', () => {
-	it('Sidecars come from the supervisor; Restart calls pkgSupervisorRestart; Logs is disabled with a reason', async () => {
-		mount();
-		const btn = await waitFor(() => {
-			const b = document.querySelector<HTMLButtonElement>('[data-restart="com.ikenga.git"]');
-			if (!b) throw new Error('no restart');
-			return b;
+	it('scheduled jobs', async () => {
+		m.agentOpsListJobs.mockResolvedValue({
+			ok: false,
+			code: 'io_error',
+			status: null,
+			error: 'read config: ENOENT',
 		});
-		expect(document.querySelector('[data-restart="com.ikenga.studio"]')).toBeNull(); // running
-		expect(panel('sidecars').textContent).toContain('2 restarts');
-		fireEvent.click(btn);
-		await waitFor(() => expect(m.pkgSupervisorRestart).toHaveBeenCalledWith('com.ikenga.git'));
-		const logs = within(panel('sidecars')).getAllByRole('button', { name: 'Logs' })[0] as HTMLButtonElement;
-		expect(logs.disabled).toBe(true);
-		expect(logs.title).toContain('No sidecar log source');
-	});
-
-	it('Cron lists agent-ops jobs (Run now, Logs) and pkg cron (last run —, no Run now)', async () => {
 		mount();
-		await waitFor(() => expect(document.querySelector('[data-job="pulse-refresh"]')).not.toBeNull());
-		expect(document.querySelector('[data-daemon]')?.textContent).toContain('daemon running (pid 777)');
-		expect(document.querySelector('[data-job="never-ran"]')?.textContent).toContain('last run —');
-		const pc = document.querySelector('[data-pkgcron="com.ikenga.mail::poll"]') as HTMLElement;
-		expect(pc.textContent).toContain('last run —');
-		expect(within(pc).queryByRole('button')).toBeNull();
-
-		fireEvent.click(document.querySelector('[data-runnow="pulse-refresh"]') as HTMLElement);
-		await waitFor(() => expect(m.agentOpsRunNow).toHaveBeenCalledWith('pulse-refresh'));
-		fireEvent.click(document.querySelector('[data-logs="pulse-refresh"]') as HTMLElement);
-		await waitFor(() => expect(m.agentOpsTailRun).toHaveBeenCalledWith('pulse-refresh', 0));
-		await waitFor(() =>
-			expect(document.querySelector('[data-log="pulse-refresh"]')?.textContent).toBe('hello from the run')
+		expect((await find('[data-unanswered="scheduled jobs"]')).textContent).toContain(
+			'read config: ENOENT'
 		);
+		expect(says('cron')).toBe('Couldn’t be read');
 	});
 
-	it('Run now is disabled with a reason while the daemon is down', async () => {
-		m.agentOpsListJobs.mockResolvedValue({ ...JOBS, daemon_up: false, daemon_pid: null });
-		mount();
-		const b = await waitFor(() => {
-			const x = document.querySelector<HTMLButtonElement>('[data-runnow="pulse-refresh"]');
-			if (!x) throw new Error('none');
-			return x;
-		});
-		expect(b.disabled).toBe(true);
-		expect(b.title).toContain('not running');
-	});
-
-	it('Measure calls the DEC-32 command and shows its measured sizes', async () => {
-		mount();
-		await waitFor(() => expect(document.querySelector('[data-slot="dbsize"]')?.textContent).toBe('—'));
-		fireEvent.click(document.querySelector('[data-act="measure"]') as HTMLElement);
-		await waitFor(() => expect(document.querySelector('[data-slot="dbsize"]')?.textContent).toBe('5.0 MB'));
-		expect(m.dataHealthDbSize).toHaveBeenCalledTimes(1);
-		expect(panel('data').textContent).toContain('/data/pa.db');
-		expect(panel('data').textContent).toContain('shm absent');
-	});
-
-	it('Scan runs the orphan scan once and shows the full per-link table', async () => {
-		mount();
-		const scan = await waitFor(() => {
-			const b = document.querySelector<HTMLElement>('[data-act="scan"]');
-			if (!b) throw new Error('no scan');
-			return b;
-		});
-		fireEvent.click(scan);
-		await waitFor(() => expect(document.querySelector('[data-orphan="tasks.initiative_id"]')).not.toBeNull());
-		expect(m.dataHealthScan).toHaveBeenCalledTimes(1);
-		const row = document.querySelector('[data-orphan="tasks.initiative_id"]')?.textContent ?? '';
-		expect(row).toContain('strategic_initiatives.id');
-		expect(row).toContain('t1');
-		expect(row).toContain('+5 more');
-	});
-
-	it('Last backup is the newest from backupList; Back up now navigates to /settings/backup', async () => {
-		const { router } = mount();
-		await waitFor(() =>
-			expect(document.querySelector('[data-slot="backup"]')?.textContent).toBe('2026-09-20T00:00:00Z')
-		);
-		expect(panel('data').textContent).toContain('/b/new.ikbak');
-		fireEvent.click(document.querySelector('[data-act="backup"]') as HTMLElement);
-		await waitFor(() => expect(router.state.location.pathname).toBe('/settings/backup'));
-	});
-
-	it('Engines: installed from the shared signal, CLI facts only from the probe', async () => {
-		mount();
-		await waitFor(() => expect(document.querySelector('[data-enginen]')?.textContent).toBe('2 of 3'));
-		const claude = document.querySelector('[data-engine="claude"]')?.textContent ?? '';
-		expect(claude).toContain('2.0.1');
-		expect(claude).toContain('CLI at /usr/bin/claude');
-		const codex = document.querySelector('[data-engine="codex"]')?.textContent ?? '';
-		expect(codex).toContain('engine extension com.ikenga.engine-codex');
-		expect(codex).toContain('CLI not found by the probe');
-		expect(document.body.textContent).not.toContain('found on PATH');
-		const gemini = document.querySelector('[data-engine="gemini"]') as HTMLElement;
-		expect(gemini.textContent).toContain('No engine extension installed');
-		expect(within(gemini).getByRole('button', { name: 'Open Store' })).toBeTruthy();
-	});
-
-	it('Open Store (Engines) navigates to the Store filtered to engines', async () => {
-		const { router } = mount();
-		const gemini = await waitFor(() => {
-			const g = document.querySelector<HTMLElement>('[data-engine="gemini"]');
-			if (!g || !within(g).queryByRole('button', { name: 'Open Store' })) throw new Error('not yet');
-			return g;
-		});
-		fireEvent.click(within(gemini).getByRole('button', { name: 'Open Store' }));
-		await waitFor(() => expect(router.state.location.pathname).toBe('/ngwa/store'));
-		expect(router.state.location.search).toEqual({ kind: 'engine' });
-	});
-
-	it('a probe failure is an error, not "not found"', async () => {
-		m.detectAgent.mockRejectedValue(new Error('spawn EPERM'));
-		mount();
-		await waitFor(() =>
-			expect(document.querySelector('[data-engine="codex"]')?.textContent).toContain('CLI probe failed: spawn EPERM')
-		);
-	});
-});
-
-describe('/ngwa/health — auditline and ?section=', () => {
-	it('says how old the snapshot is and lists only the sources actually read', async () => {
-		const snap: NgwaSnapshot = mkSnapshot(healthItems(), { as_of_ms: Date.now() - 5 * 60_000 - 1000 });
+	it('a part of what is installed that failed to read is named', async () => {
+		const snap: NgwaSnapshot = mkSnapshot(healthItems());
 		snap.sources.usage = { ok: false, error: 'no corpus', count: 0 };
 		m.ngwaSnapshot.mockResolvedValue(snap);
-		m.backupList.mockRejectedValue(new Error('nope'));
 		mount();
-		const line = await waitFor(() => {
-			const t = document.querySelector('[data-auditline]')?.textContent ?? '';
-			if (!t.includes('Audited 5 min ago')) throw new Error(t);
-			return t;
-		});
-		await waitFor(() =>
-			expect(document.querySelector('[data-auditline]')?.textContent).toContain('agent-ops')
-		);
-		const final = document.querySelector('[data-auditline]')?.textContent ?? line;
-		expect(final).toContain('kernel');
-		// usage is not listed among the sources read; it is named as unreadable.
-		const read = final.slice(0, final.indexOf('could not read'));
-		expect(read).not.toContain('usage');
-		expect(final).toContain('could not read: usage');
-		expect(read).not.toContain('backups folder'); // failed: listed as unreadable instead
-		expect(final).toContain('could not read: usage, backups folder');
-		expect(final).not.toContain('SQLite file sizes'); // not measured yet
+		const note = await find('[data-unread="usage"]');
+		expect(note.textContent).toContain('how often things are used');
+		expect(note.textContent).toContain('no corpus');
 	});
 
-	it('the auditline shows a healthy check only when every source read cleanly', async () => {
-		mount();
-		await waitFor(() =>
-			expect(document.querySelector('[data-auditline]')?.getAttribute('data-audit-state')).toBe('ok')
-		);
-		cleanup();
-		m.backupList.mockRejectedValue(new Error('nope'));
-		mount();
-		await waitFor(() =>
-			expect(document.querySelector('[data-auditline]')?.textContent).toContain('could not read: backups folder')
-		);
-		expect(document.querySelector('[data-auditline]')?.textContent).toContain('Audited');
-		expect(document.querySelector('[data-auditline]')?.getAttribute('data-audit-state')).toBe('degraded');
-	});
-
-	it('a failed snapshot reads as an error in the auditline, not "not read yet"', async () => {
+	it('all of it failing is a failure, not still looking', async () => {
 		m.ngwaSnapshot.mockRejectedValue(new Error('scan exploded'));
 		mount();
-		await waitFor(() =>
-			expect(document.querySelector('[data-auditline]')?.textContent).toContain('Snapshot failed: scan exploded')
-		);
-		expect(document.querySelector('[data-auditline]')?.textContent).not.toContain('not read yet');
-		expect(document.querySelector('[data-auditline]')?.getAttribute('data-audit-state')).toBe('degraded');
-	});
-
-	it('?section=data focuses the Data panel', async () => {
-		mount('/ngwa/health?section=data');
-		await waitFor(() => expect(document.activeElement?.getAttribute('data-panel')).toBe('data'));
+		expect((await find('[data-unanswered="signatures"]')).textContent).toContain('scan exploded');
+		expect(says('trust')).toBe('Couldn’t be read');
 	});
 });
 
-describe('/ngwa/health — a remote web session on the headless daemon', () => {
+describe('System check: services, jobs and engines', () => {
+	it('a stopped service can be started again; a running one offers nothing', async () => {
+		mount();
+		const btn = await find('[data-restart="com.ikenga.git"]');
+		expect(q('[data-restart="com.ikenga.studio"]')).toBeNull();
+		expect(says('sidecars')).toBe('1 of 2 running');
+		expect(open('sidecars').textContent).toContain('started again 2 times');
+		fireEvent.click(btn);
+		await waitFor(() => expect(m.pkgSupervisorRestart).toHaveBeenCalledWith('com.ikenga.git'));
+	});
+
+	it('jobs can be run and their log read; a package’s own job can’t, and says why', async () => {
+		mount();
+		await waitFor(() => expect(says('cron')).toBe('2 on time'));
+		open('cron');
+		expect(q('[data-daemon]')?.textContent).toBe('What runs these jobs is running.');
+		expect(q('[data-job="never-ran"]')?.textContent).toContain('last —');
+		const pc = await find('[data-pkgcron="com.ikenga.mail::poll"]');
+		expect(pc.textContent).toContain('when it last ran isn’t recorded');
+		expect(within(pc).queryByRole('button')).toBeNull();
+
+		fireEvent.click(q('[data-runnow="pulse-refresh"]') as HTMLElement);
+		await waitFor(() => expect(m.agentOpsRunNow).toHaveBeenCalledWith('pulse-refresh'));
+		fireEvent.click(q('[data-logs="pulse-refresh"]') as HTMLElement);
+		await waitFor(() => expect(m.agentOpsTailRun).toHaveBeenCalledWith('pulse-refresh', 0));
+		await waitFor(() =>
+			expect(q('[data-log="pulse-refresh"]')?.textContent).toBe('hello from the run')
+		);
+	});
+
+	it('a job that failed is broken, with Run again beside it', async () => {
+		const [ok, never] = JOBS.jobs;
+		m.agentOpsListJobs.mockResolvedValue({
+			...JOBS,
+			jobs: [{ ...ok, state: { ...ok?.state, lastStatus: 'error', consecutiveErrors: 3 } }, never],
+		} as never);
+		mount();
+		const row = await find('[data-failed-job="pulse-refresh"]');
+		expect(row.textContent).toContain('failed 3 times in a row');
+		expect(within(row).getByRole('button', { name: 'Run again' })).toBeTruthy();
+		expect(says('cron')).toBe('1 failed, 1 on time');
+	});
+
+	it('Run now is off, with the reason, while nothing runs the jobs', async () => {
+		m.agentOpsListJobs.mockResolvedValue({ ...JOBS, daemon_up: false, daemon_pid: null });
+		mount();
+		await waitFor(() => expect(says('cron')).toBe('What runs them isn’t running'));
+		open('cron');
+		const b = q<HTMLButtonElement>('[data-runnow="pulse-refresh"]');
+		expect(b?.disabled).toBe(true);
+		expect(b?.title).toContain('isn’t running');
+	});
+
+	it('engines: what was found on the computer, and whose package is missing', async () => {
+		mount();
+		await waitFor(() => expect(says('engines')).toBe('Claude Code 2.0.1 ready.'));
+		open('engines');
+		const claude = q('[data-engine="claude"]')?.textContent ?? '';
+		expect(claude).toContain('2.0.1');
+		expect(claude).toContain('/usr/bin/claude');
+		await waitFor(() =>
+			expect(q('[data-engine="gemini"]')?.textContent).toContain('Its package isn’t installed')
+		);
+		const codex = q('[data-engine="codex"]') as HTMLElement;
+		expect(codex.textContent).toContain('Not on this computer');
+		expect(codex.textContent).not.toContain('isn’t installed');
+		expect(within(codex).queryByRole('button')).toBeNull();
+	});
+
+	it('Get it in the Store opens the Store at engines', async () => {
+		const { router } = mount('/ngwa/health?section=engines');
+		const gemini = await find('[data-engine="gemini"]');
+		fireEvent.click(
+			await waitFor(() => within(gemini).getByRole('button', { name: 'Get it in the Store' }))
+		);
+		await waitFor(() => expect(router.state.location.pathname).toBe('/ngwa/store'));
+		expect(router.state.location.search).toEqual({ kind: 'engines' });
+	});
+
+	it('an engine that couldn’t be looked for is a failure, not “not here”', async () => {
+		m.detectAgent.mockRejectedValue(new Error('spawn EPERM'));
+		mount('/ngwa/health?section=engines');
+		await waitFor(() =>
+			expect(q('[data-engine="codex"]')?.textContent).toContain('Couldn’t check: spawn EPERM')
+		);
+	});
+});
+
+describe('System check: its links', () => {
+	it.each(['violations', 'sidecars', 'cron', 'trust', 'engines'])(
+		'?section=%s goes to that part and opens it',
+		async (section) => {
+			mount(`/ngwa/health?section=${section}`);
+			await waitFor(() => expect(document.activeElement?.getAttribute('data-panel')).toBe(section));
+			if (section === 'violations') return;
+			expect(within(panel(section)).getAllByRole('button')[0]?.getAttribute('aria-expanded')).toBe(
+				'true'
+			);
+		}
+	);
+
+	it('?section=data, which moved, opens Storage in Settings; so does the button', async () => {
+		const old = mount('/ngwa/health?section=data');
+		await waitFor(() => expect(old.router.state.location.pathname).toBe('/settings/storage'));
+		cleanup();
+		const { router } = mount();
+		fireEvent.click(await find('[data-act="storage"]'));
+		await waitFor(() => expect(router.state.location.pathname).toBe('/settings/storage'));
+	});
+});
+
+describe('System check in a browser, on a server', () => {
 	const RECORDS = 'install-record health is not available on this server: no install records here.';
 	const TRUST = 'trust evaluation is not available on this server: no trust store';
 	// The daemon marks a source it does not run with the typed `unavailable`.
@@ -566,54 +649,56 @@ describe('/ngwa/health — a remote web session on the headless daemon', () => {
 		m.isRemoteWebSession.mockReturnValue(false);
 	});
 
-	it('sidecars and pkg cron read "Not available on this server", never "registry missing"', async () => {
+	it('services and packages’ own jobs are not on this server, which is not a failure', async () => {
 		mount();
-		await waitFor(() => expect(document.querySelector('[data-unavailable="sidecars"]')).not.toBeNull());
-		expect(document.querySelector('[data-unavailable="pkgcron"]')?.textContent).toContain(
-			'Not available on this server'
-		);
-		expect(panel('sidecars').textContent).toContain('Not available on this server');
-		expect(panel('sidecars').querySelector('[role="alert"]')).toBeNull();
-		expect(document.body.textContent).not.toContain('registry missing from kernel status');
+		await waitFor(() => expect(says('sidecars')).toBe('Not available on this server'));
+		expect(open('sidecars').querySelector('[data-unavailable="sidecars"]')).not.toBeNull();
+		open('cron');
+		expect(q('[data-unavailable="pkgcron"]')).not.toBeNull();
+		expect(q('[data-unanswered]')).toBeNull();
+		expect(document.body.textContent).not.toContain('in the report');
 	});
 
-	it('install records read unavailable, not healthy; pkgs-folder rows are listed but not removable', async () => {
+	it('packages aren’t called healthy; what is in the folder is listed but can’t be removed', async () => {
 		mount();
-		await waitFor(() => expect(document.querySelector('[data-install="com.x.broken"]')).not.toBeNull());
-		expect(document.querySelector('[data-install="install-records"]')).toBeNull();
-		expect(document.querySelector('[data-unavailable="installs"]')?.textContent).toContain(RECORDS);
-		expect(document.querySelector('[data-empty="installs"]')).toBeNull();
-		expect(document.querySelector('[data-violn]')).toBeNull();
-		const rm = document.querySelector<HTMLButtonElement>('[data-remove="com.x.broken"]');
+		await find('[data-install="com.x.broken"]');
+		expect(q('[data-install="install-records"]')).toBeNull();
+		expect(q('[data-unavailable="installs"]')?.textContent).toContain(
+			'only their folder was looked at'
+		);
+		expect(title()).not.toBe('Nothing is broken');
+		const rm = q<HTMLButtonElement>('[data-remove="com.x.broken"]');
 		expect(rm?.disabled).toBe(true);
 		expect(rm?.title).toBe('Desktop app only');
-		expect(document.querySelector<HTMLButtonElement>('[data-act="remove-all"]')?.disabled).toBe(true);
 	});
 
-	it('with nothing wrong in the pkgs folder it still never says "All install records healthy"', async () => {
+	it('Remove all is off there too', async () => {
+		m.pkgHealthScan.mockResolvedValue([RECORDS_ROW, ...INSTALLS]);
+		mount();
+		const all = await find<HTMLButtonElement>('[data-act="remove-all"]');
+		expect(all.disabled).toBe(true);
+		expect(all.title).toBe('Desktop app only');
+	});
+
+	it('with nothing wrong in the folder it still says what wasn’t looked at', async () => {
 		m.pkgHealthScan.mockResolvedValue([RECORDS_ROW]);
 		mount();
-		await waitFor(() => expect(document.querySelector('[data-unavailable="installs"]')).not.toBeNull());
-		expect(document.body.textContent).not.toContain('All install records healthy');
+		await find('[data-unavailable="installs"]');
 		expect(document.querySelectorAll('[data-install]').length).toBe(0);
 	});
 
-	it('trust and the other unserved sources read not available — not unreadable, not a count', async () => {
+	it('signatures are not checked here, which is neither a failure nor a count', async () => {
 		mount();
-		await waitFor(() => expect(document.querySelector('[data-unsigned-unavailable]')).not.toBeNull());
-		expect(document.querySelector('[data-unsigned-unknown]')).toBeNull();
-		expect(document.querySelector('[data-unsignedn]')?.textContent).toContain(
-			'not available on this server'
-		);
-		expect(document.querySelector('[data-unsignedn]')?.textContent).not.toContain('unsigned');
-		expect(panel('trust').textContent).toContain(TRUST);
-		await waitFor(() =>
-			expect(document.querySelector('[data-audit-unavailable]')?.textContent).toContain('sidecar supervisor')
-		);
-		const unavailable = document.querySelector('[data-audit-unavailable]')?.textContent ?? '';
-		for (const s of ['trust', 'usage', 'install records', 'pkg cron registry']) {
-			expect(unavailable).toContain(s);
+		await waitFor(() => expect(says('trust')).toBe('Not available on this server'));
+		open('trust');
+		expect(q('[data-unsigned-unknown]')).toBeNull();
+		expect(q('[data-list="unsigned"]')).toBeNull();
+		expect(q('[data-unread]')).toBeNull();
+		// One quiet line names everything the server doesn't do, with its reasons.
+		const line = q('[data-server-limits]') as HTMLElement;
+		for (const s of ['signatures', 'how often things are used', 'running packages']) {
+			expect(line.textContent).toContain(s);
 		}
-		expect(document.querySelector('[data-auditline]')?.textContent).not.toMatch(/could not read:[^.]*trust/);
+		expect(line.textContent).toContain('No trust store');
 	});
 });

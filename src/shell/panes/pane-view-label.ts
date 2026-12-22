@@ -16,10 +16,25 @@ import type { PaneDisplayNameResolver } from './use-pane-display-names';
 const PKG_ROUTE_ID_RE = /^\/pkg\/([^/]+)(?:\/.*)?$/;
 const NGWA_ITEM_ROUTE_ID_RE = /^\/ngwa\/item\/([^/]+)$/;
 
-function routeIdFromPath(path: string): string | null {
+/** The path without its query: `/ngwa/store?kind=apps` is named "store". */
+function pathOnly(path: string): string {
+	return path.split(/[?#]/, 1)[0] ?? path;
+}
+
+function routeIdFromPath(full: string): string | null {
+	const path = pathOnly(full);
 	const match = PKG_ROUTE_ID_RE.exec(path) ?? NGWA_ITEM_ROUTE_ID_RE.exec(path);
 	return match ? decodeURIComponent(match[1]) : null;
 }
+
+/** Ngwa pages whose address kept its old name. */
+const NGWA_PAGE_NAMES: Record<string, string> = {
+	installed: 'Installed',
+	store: 'Store',
+	scopes: 'Compare',
+	health: 'System check',
+	create: 'Create',
+};
 
 export interface RouteLabelInfo {
 	label: string;
@@ -47,7 +62,9 @@ export function routeLabelInfo(
 		const resolvedName = resolveDisplayName?.(id);
 		return resolvedName ? { label: resolvedName, resolved: true } : { label: id, resolved: false };
 	}
-	const segs = path.split('/').filter(Boolean);
+	const segs = pathOnly(path).split('/').filter(Boolean);
+	const named = segs[0] === 'ngwa' && segs.length === 2 ? NGWA_PAGE_NAMES[segs[1] as string] : null;
+	if (named) return { label: named, resolved: true };
 	if (segs.length === 0) return { label: 'Dashboard', resolved: false };
 	return { label: segs[segs.length - 1].replace(/-/g, ' '), resolved: false };
 }

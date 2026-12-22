@@ -1,5 +1,5 @@
 // WP-35: the retired settings pages redirect onto the nine-section shell
-// (and into Ngwa → Health), through a real router.
+// (and into Ngwa’s System check), through a real router.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, waitFor } from '@testing-library/react';
@@ -90,7 +90,7 @@ describe('retired settings routes redirect', () => {
 		);
 	});
 
-	it('/settings/data-health → /ngwa/health?section=data', async () => {
+	it('/settings/data-health → /ngwa/health?section=data → Storage in Settings, where that lives now', async () => {
 		const { router } = mountRoutes(
 			[
 				{ route: HealthRoute, path: '/ngwa/health' },
@@ -98,8 +98,6 @@ describe('retired settings routes redirect', () => {
 			],
 			'/settings/data-health'
 		);
-		await waitFor(() => expect(router.state.location.pathname).toBe('/ngwa/health'));
-		expect(router.state.location.search).toEqual({ section: 'data' });
-		await waitFor(() => expect(document.activeElement?.getAttribute('data-panel')).toBe('data'));
+		await waitFor(() => expect(router.state.location.pathname).toBe('/settings/storage'));
 	});
 });
