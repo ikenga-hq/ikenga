@@ -236,7 +236,8 @@ async fn a_folder_without_git_says_so_and_can_be_tracked() {
     f.write("a.txt", "a\n");
     assert_eq!(f.view().await.state, "untracked");
     let r = done(start_tracking(&f.place).await);
-    assert_eq!((r.view.state, r.view.files.len()), ("ready", 1));
+    let v = r.view.unwrap();
+    assert_eq!((v.state, v.files.len()), ("ready", 1));
     assert!(!f.path(".git/hooks").exists(), "no template hooks");
     assert_eq!(refused(start_tracking(&f.place).await), "changed");
 }
@@ -300,7 +301,7 @@ async fn ticking_is_staging_and_what_was_staged_elsewhere_shows_as_ticked() {
     f.git(&["add", "b.txt"]);
     assert_eq!(f.file("b.txt").await.tick, "in");
     let r = f.tick("a.txt").await;
-    assert!(r.view.files.iter().all(|f| f.tick == "in"));
+    assert!(r.view.unwrap().files.iter().all(|f| f.tick == "in"));
     assert_eq!(f.git(&["diff", "--cached", "--name-only"]), "a.txt\nb.txt");
     assert_eq!(f.git(&["show", ":a.txt"]), "A");
     done(stage(&f.place, &[f.item("a.txt").await], false).await);
@@ -317,7 +318,7 @@ async fn one_part_can_be_ticked_and_git_agrees() {
     let f = Fix::with(&[("a.txt", TEN)]);
     f.write("a.txt", "one\n2\n3\n4\n5\n6\n7\n8\n9\nten\n");
     let r = done(stage(&f.place, &[f.part("a.txt", 1).await], true).await);
-    let a = &r.view.files[0];
+    let a = &r.view.as_ref().unwrap().files[0];
     assert_eq!((a.tick, a.differs), ("part", false));
     assert_eq!(
         a.parts.iter().map(|p| p.ticked).collect::<Vec<_>>(),
@@ -409,9 +410,14 @@ async fn new_removed_link_and_mode_changes_stage_as_git_would() {
     }
     let r = done(stage(&f.place, &items, true).await);
     assert!(
-        r.view.files.iter().all(|f| f.tick == "in"),
+        r.view
+            .as_ref()
+            .unwrap()
+            .files
+            .iter()
+            .all(|f| f.tick == "in"),
         "{:?}",
-        r.view.files
+        r.view.as_ref().unwrap().files
     );
     let ours = f.git(&["ls-files", "-s"]);
     f.git(&["add", "-A"]);
@@ -1117,11 +1123,11 @@ async fn refuses_without_a_message_a_tick_a_branch_or_a_name() {
     );
     // Whether git knows a name depends on this computer's own config, so the
     // two halves are checked apart.
-    let repo = super::read::Repo::need(&f.place)
+    let mut repo = super::read::Repo::need(&f.place)
         .await
         .map_err(|_| ())
         .unwrap();
-    let mut snap = repo.snapshot().await.unwrap();
+    let mut snap = repo.snapshot(&f.place).await.unwrap();
     snap.identity = false;
     let Err(Fail::Refused(r)) = super::commit::check(&snap, &f.request("m").await) else {
         panic!("committed as nobody");
@@ -1279,6 +1285,56 @@ async fn nothing_is_written_on_a_state_that_could_not_be_read() {
     assert_eq!(f.copies_on_disk(), 0);
 }
 
+/// Saved by emptying and filling it, a file is empty before and after git reads
+/// it, and full in between: its lines must not go with the empty file.
+#[tokio::test]
+async fn lines_git_read_between_two_saves_are_not_taken_for_what_is_there() {
+    use crate::server::shared::git::killed;
+    let f = Fix::with(&[("a.txt", "a\n"), ("gone.txt", "g\n")]);
+    f.write("a.txt", "");
+    std::fs::remove_file(f.path("gone.txt")).unwrap();
+    let saves = r#"case "$*" in *--cached*) exec "$@";; esac
+        echo filled > a.txt; echo there > gone.txt
+        "$@"; r=$?
+        : > a.txt; rm gone.txt; exit $r"#;
+    let shown = |f: &ChangedFile| {
+        let rows = f.parts.iter().flat_map(|p| &p.rows);
+        let rows = rows.map(|r| format!("{}{}", r.mark, r.text));
+        (f.lock, rows.collect::<Vec<_>>())
+    };
+    for (path, was) in [("a.txt", "-a"), ("gone.txt", "-g")] {
+        // The index and the disk are compared by two runs.
+        killed::around(&f.place.root, "diff", saves, 2);
+        let one = file(&f.place, path).await.unwrap().unwrap().file;
+        assert_eq!(killed::left(&f.place.root), 0);
+        assert_eq!(shown(&one), (None, vec![was.to_string()]));
+        // While it goes on, it is being written.
+        killed::around(&f.place.root, "diff", saves, 1000);
+        let one = file(&f.place, path).await.unwrap().unwrap().file;
+        assert_eq!(shown(&one), (Some("changing"), Vec::new()));
+    }
+    killed::next(&f.place.root, "", 0, 0);
+}
+
+/// What was done is said, with its way back, even when the list can't be read
+/// right after.
+#[tokio::test]
+async fn a_write_whose_list_cannot_be_read_still_says_what_it_did() {
+    use crate::server::shared::git::killed;
+    let f = Fix::with(&[("a.txt", "a\n")]);
+    f.write("a.txt", "A\n");
+    killed::next(&f.place.root, "status", libc::SIGBUS, 1000);
+    let did = Reply {
+        copy: Some("c1".into()),
+        ..Default::default()
+    };
+    let r = settle(&f.place, Ok(did)).await.unwrap();
+    assert_eq!((r.copy.as_deref(), r.view.is_none()), (Some("c1"), true));
+    let no = refuse("changed", "It changed.");
+    assert_eq!(refused(settle(&f.place, Err(no)).await), "changed");
+    killed::next(&f.place.root, "", 0, 0);
+}
+
 /// Git committed, and then what it did couldn't be read: that is said, not
 /// "nothing was committed".
 #[tokio::test]
@@ -1312,13 +1368,15 @@ async fn a_commit_that_cannot_be_found_is_not_called_undone() {
 /// coming, and whatever is ticked or taken out is what was shown, whole.
 #[tokio::test]
 async fn only_what_was_shown_is_acted_on_while_a_file_is_being_rewritten() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     let body = |i: usize| format!("{i} is what this rather long line of text says\n").repeat(2200);
     let f = Fix::with(&[("a.txt", &body(0)), ("calm.txt", "c\n")]);
     f.write("calm.txt", "C\n");
     let over = Arc::new(AtomicBool::new(false));
+    // How long one look and act takes here, so a break can fit about one.
+    let turn = Arc::new(AtomicU64::new(200));
     let writer = {
-        let (at, over) = (f.path("a.txt"), over.clone());
+        let (at, over, turn) = (f.path("a.txt"), over.clone(), turn.clone());
         std::thread::spawn(move || {
             let mut i = 0;
             while !over.load(Ordering::SeqCst) {
@@ -1326,14 +1384,22 @@ async fn only_what_was_shown_is_acted_on_while_a_file_is_being_rewritten() {
                 // Cut short, then filled: what `fs::write` does.
                 std::fs::write(&at, body(i)).unwrap();
                 // Mostly without a break, now and then with one.
-                let ms = if i % 40 == 0 { 400 } else { 0 };
+                let ms = if i % 40 == 0 {
+                    turn.load(Ordering::SeqCst) * 2
+                } else {
+                    0
+                };
                 std::thread::sleep(Duration::from_millis(ms));
             }
         })
     };
     let (mut views, mut held, mut acted, mut refusals) = (0, 0, 0, 0);
-    let end = std::time::Instant::now() + Duration::from_secs(20);
-    while std::time::Instant::now() < end {
+    // 20 seconds, or longer where the machine is too busy to get anywhere.
+    let began = std::time::Instant::now();
+    let mut last = began;
+    while began.elapsed().as_secs() < 20 || (acted < 2 && began.elapsed().as_secs() < 120) {
+        turn.store(last.elapsed().as_millis() as u64, Ordering::SeqCst);
+        last = std::time::Instant::now();
         let one = match file(&f.place, "a.txt").await {
             Ok(Some(v)) => v.file,
             Ok(None) => continue,
@@ -1375,11 +1441,12 @@ async fn only_what_was_shown_is_acted_on_while_a_file_is_being_rewritten() {
             Ok(r) => {
                 acted += 1;
                 match r.copy {
-                    Some(id) => {
+                    // Reverted. (Ticking over an older tick saves one as well.)
+                    Some(id) if acted % 2 == 0 => {
                         let (_, dir) = copies::load(&f.place, &id).map_err(|_| ()).unwrap();
                         same(&std::fs::read_to_string(dir.join("0")).unwrap());
                     }
-                    None => same(&f.git(&["show", ":a.txt"])),
+                    _ => same(&f.git(&["show", ":a.txt"])),
                 }
             }
         }
@@ -1418,7 +1485,8 @@ async fn the_first_commit_can_be_made_and_undone() {
     );
     let r = done(undo(&f.place, &oid).await);
     assert_eq!(r.message.as_deref(), Some("first"));
-    assert_eq!((r.view.head, r.view.files[0].tick), (None, "in"));
+    let v = r.view.unwrap();
+    assert_eq!((v.head, v.files[0].tick), (None, "in"));
     assert_eq!(f.read("a.txt"), "a\n");
 }
 

@@ -89,9 +89,10 @@ export function useRun(root: string | null) {
 	const [busy, setBusy] = useState(false);
 	const [refused, setRefused] = useState<ChangeRefusal | null>(null);
 	const show = useCallback(
-		(view: ChangesView) => {
+		(view: ChangesView | undefined) => {
 			if (!root) return;
-			qc.setQueryData(queryKeys.changes.view(root), view);
+			if (view) qc.setQueryData(queryKeys.changes.view(root), view);
+			else void qc.invalidateQueries({ queryKey: queryKeys.changes.view(root) });
 			void qc.invalidateQueries({ queryKey: queryKeys.changes.details(root) });
 			void qc.invalidateQueries({ queryKey: ['git-status'] });
 		},

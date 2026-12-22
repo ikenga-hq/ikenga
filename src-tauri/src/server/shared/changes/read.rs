@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
@@ -34,6 +35,7 @@ pub struct Repo {
     objects: PathBuf,
     /// The index as it was copied from.
     copied: String,
+    knows_who: tokio::sync::OnceCell<bool>,
     /// The person's own attributes file.
     attributes: Option<PathBuf>,
 }
@@ -107,7 +109,7 @@ fn plain_git(cwd: &Path) -> crate::executor::SpawnSpec {
 async fn prefs(paths: &GitPaths) -> Result<Prefs, String> {
     // Outside any repository, so only the system's and the person's own config
     // is read. `git config` runs no program.
-    let ask = |args: &'static [&'static str]| async move {
+    let ask = |args: Vec<String>| async move {
         let mut spec = plain_git(&std::env::temp_dir());
         spec.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
         spec.env("GIT_DIR", "/dev/null");
@@ -116,27 +118,35 @@ async fn prefs(paths: &GitPaths) -> Result<Prefs, String> {
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         Ok::<_, String>(if out.success { text } else { String::new() })
     };
-    let (list, excludes, attributes) = tokio::join!(
-        ask(&[
-            "config",
-            "-z",
-            "--get-regexp",
-            r"^core\.(autocrlf|eol|precomposeunicode)$"
-        ]),
-        ask(&["config", "-z", "--type=path", "--get", "core.excludesfile"]),
-        ask(&[
-            "config",
-            "-z",
-            "--type=path",
-            "--get",
-            "core.attributesfile"
-        ]),
-    );
-    let core = list?
-        .split('\0')
-        .filter_map(|e| e.split_once('\n'))
-        .filter_map(|(k, v)| Some((k.strip_prefix("core.")?.to_string(), v.to_string())))
-        .collect();
+    let args = |of: &[&str]| of.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    let set = ask(args(&[
+        "config",
+        "-z",
+        "--get-regexp",
+        r"^core\.(autocrlf|eol|precomposeunicode|excludesfile|attributesfile)$",
+    ]))
+    .await?;
+    let mut core = Vec::new();
+    let (mut excludes, mut attributes) = (String::new(), String::new());
+    for (k, v) in set.split('\0').filter_map(|e| e.split_once('\n')) {
+        match k.strip_prefix("core.") {
+            // The last one said wins.
+            Some("excludesfile") => excludes = v.into(),
+            Some("attributesfile") => attributes = v.into(),
+            Some(k) => core.push((k.to_string(), v.to_string())),
+            None => {}
+        }
+    }
+    // Only git knows what `~` and `%(prefix)` stand for.
+    for (name, v) in [
+        ("excludesfile", &mut excludes),
+        ("attributesfile", &mut attributes),
+    ] {
+        if v.starts_with(['~', '%', ':']) {
+            let key = format!("core.{name}");
+            *v = ask(args(&["config", "-z", "--type=path", "--get", &key])).await?;
+        }
+    }
     let own = |set: String, name: &str| -> Option<PathBuf> {
         let set = set.trim_end_matches('\0');
         if !set.is_empty() {
@@ -148,7 +158,7 @@ async fn prefs(paths: &GitPaths) -> Result<Prefs, String> {
             .or_else(|| Some(crate::platform::home_dir()?.join(".config")))?;
         Some(base.join("git").join(name))
     };
-    let (excludes, attributes) = (own(excludes?, "ignore"), own(attributes?, "attributes"));
+    let (excludes, attributes) = (own(excludes, "ignore"), own(attributes, "attributes"));
     let repo_attributes = paths.attributes.clone();
     blocking(move || {
         let small = |p: Option<PathBuf>| {
@@ -198,10 +208,23 @@ impl Repo {
             sandbox: git::open_sandbox(paths, prefs.extras).await?,
             attributes: prefs.attributes,
             copied,
+            knows_who: Default::default(),
             root,
             git_dir,
             objects,
         }))
+    }
+
+    /// Look at the same repository again, as it is now, without opening it anew.
+    async fn refresh(&mut self, place: &Place) -> Result<(), String> {
+        let copied = index_print(&self.git_dir);
+        let check = place.check.clone();
+        let may = move |p: &Path| check(p).is_ok();
+        let paths = git::prepare_git_paths(self.root.clone(), may).await?;
+        let paths = paths.ok_or("bad object: the repository went away")?;
+        git::refresh_sandbox(&self.sandbox, &paths)?;
+        self.copied = copied;
+        Ok(())
     }
 
     /// Open it for a write: anything but a repository is a refusal.
@@ -293,10 +316,6 @@ impl Repo {
         Ok(self.index_path())
     }
 
-    fn index_print(&self) -> String {
-        index_print(&self.git_dir)
-    }
-
     /// This sandbox's copy of the index.
     pub fn index_path(&self) -> PathBuf {
         self.sandbox.dir.join("index")
@@ -385,6 +404,13 @@ impl Repo {
 
     /// Whether git knows who commits. It would make a name up otherwise.
     async fn identity(&self) -> Result<bool, String> {
+        self.knows_who
+            .get_or_try_init(|| self.ask_who())
+            .await
+            .copied()
+    }
+
+    async fn ask_who(&self) -> Result<bool, String> {
         if std::env::var_os("GIT_AUTHOR_EMAIL").is_some() {
             return Ok(true);
         }
@@ -413,11 +439,21 @@ impl Repo {
         self.ok(&args, None, LIST_CAP).await.map_err(too_many)
     }
 
-    pub async fn snapshot(&self) -> Result<Snapshot, String> {
+    pub async fn snapshot(&mut self, place: &Place) -> Result<Snapshot, String> {
         // Listed once to know which files to look at, and again once they were.
         // What git says about a file holds only if the file is the same before
         // and after git read it; one that isn't is `CHANGING`.
-        let listed = parse_status(&self.status().await?)?;
+        let mut listed = parse_status(&self.status().await?)?;
+        // The index was copied a moment before `HEAD` was read. A commit in
+        // between would make what it committed look staged the other way round.
+        for _ in 0..3 {
+            if index_print(&self.git_dir) == self.copied {
+                break;
+            }
+            self.refresh(place).await?;
+            listed = parse_status(&self.status().await?)?;
+        }
+        let apart = index_print(&self.git_dir) != self.copied;
         if listed.entries.len() > MAX_FILES {
             return Err(format!(
                 "{} files changed, more than can be shown here (the limit is {MAX_FILES}). A folder may be missing from .gitignore.",
@@ -434,13 +470,10 @@ impl Repo {
             }
             None => self.empty_tree().await?,
         };
-        // The index was copied a moment before `HEAD` was read. A commit in
-        // between would make what it committed look staged the other way round.
-        let apart = self.index_print() != self.copied;
         let paths: Vec<Vec<u8>> = listed.entries.into_keys().collect();
         let root = self.root.clone();
         let (paths, before) = blocking(move || {
-            let before = prints(&root, &paths);
+            let before = stamps(&root, &paths);
             (paths, before)
         })
         .await?;
@@ -517,16 +550,16 @@ impl Repo {
                 .into_iter()
                 .map(|(p, e)| {
                     let f = filtered.contains(&p);
-                    let was = before.get(&p).cloned();
-                    state_of(
-                        &root,
-                        p.clone(),
-                        e,
-                        staged.remove(&p),
-                        on_disk.remove(&p),
-                        f,
-                    )
-                    .map(|s| settled(s, was))
+                    let on_disk = on_disk.remove(&p);
+                    let seen_there = on_disk.as_ref().is_some_and(|(r, _)| r.new_mode != 0);
+                    let s = state_of(&root, p.clone(), e, staged.remove(&p), on_disk, f)?;
+                    // Its stamp is taken again once everything was read. One
+                    // that was only there for git has none.
+                    let still = before
+                        .get(&p)
+                        .is_some_and(|b| Some(b) == stamp(&root, &p).as_ref())
+                        && !(s.node == Node::Missing && seen_there);
+                    Ok(settled(s, still))
                 })
                 .collect::<Result<Vec<_>, String>>()
         })
@@ -691,15 +724,41 @@ fn parse_status(out: &[u8]) -> Result<Status, String> {
 /// Still being written: its lines and its contents were read at different times.
 pub const CHANGING: &str = "changing";
 
-/// What each file holds now. A path git couldn't mean is left out.
-fn prints(root: &Path, paths: &[Vec<u8>]) -> HashMap<Vec<u8>, String> {
-    paths
-        .iter()
-        .filter_map(|p| {
-            let node = node_at(root, std::str::from_utf8(p).ok()?).ok()?.0;
-            Some((p.clone(), node.print()))
-        })
-        .collect()
+/// Two writes this close together can carry the same time.
+const CLOCK_STEP: Duration = Duration::from_millis(10);
+
+/// What tells that a file was not written to: which one it is and when it last
+/// changed, `None` when that was too recent to tell. Its contents would not do:
+/// a file saved by emptying and filling it is empty again at every save, with
+/// something else for git to read in between.
+fn stamp(root: &Path, path: &[u8]) -> Option<String> {
+    let at = disk::inside(root, std::str::from_utf8(path).ok()?);
+    let Some(m) = at.ok().and_then(|p| std::fs::symlink_metadata(p).ok()) else {
+        return Some("-".into());
+    };
+    #[cfg(unix)]
+    let when = {
+        use std::os::unix::fs::MetadataExt as _;
+        let since = Duration::new(m.ctime().max(0) as u64, m.ctime_nsec() as u32);
+        std::time::UNIX_EPOCH + since
+    };
+    #[cfg(not(unix))]
+    let when = m.modified().ok()?;
+    match when.elapsed() {
+        Ok(ago) if ago < CLOCK_STEP => None,
+        _ => Some(format!("{}-{when:?}", disk::stat_print(&m))),
+    }
+}
+
+/// Each file's [`stamp`], after a short wait for those written just now.
+fn stamps(root: &Path, paths: &[Vec<u8>]) -> HashMap<Vec<u8>, String> {
+    let all = || paths.iter().map(|p| (p.clone(), stamp(root, p)));
+    let mut out: HashMap<_, _> = all().collect();
+    if out.values().any(Option::is_none) {
+        std::thread::sleep(CLOCK_STEP);
+        out = all().collect();
+    }
+    out.into_iter().filter_map(|(p, s)| Some((p, s?))).collect()
 }
 
 fn node_at(root: &Path, path: &str) -> std::io::Result<(Node, Option<Vec<u8>>)> {
@@ -713,11 +772,11 @@ fn node_at(root: &Path, path: &str) -> std::io::Result<(Node, Option<Vec<u8>>)> 
     }
 }
 
-/// `s` as it is if the file is what it was before git read it; else nothing
-/// about its lines or its tick is to be believed yet.
-fn settled(s: State, before: Option<String>) -> State {
+/// `s` as it is if the file wasn't written to while it was read (`still`);
+/// else nothing about its lines or its tick is to be believed yet.
+fn settled(s: State, still: bool) -> State {
     // Locked for good, or not read at all: nothing here depends on its contents.
-    if s.lock.is_some_and(|l| l != "filter") || before == Some(s.node.print()) {
+    if s.lock.is_some_and(|l| l != "filter") || still {
         return s;
     }
     State {
@@ -937,15 +996,22 @@ const PATIENCE: usize = 2;
 /// tick and fingerprint are of the same contents.
 async fn look_at(place: &Place) -> Result<Result<(Repo, Snapshot), Found>, String> {
     let waits = git::AGAIN_AFTER.iter().map(Some).chain([None]);
+    let mut open: Option<Repo> = None;
     for (n, wait) in waits.enumerate() {
+        let had = open.take();
         let looked = async {
-            match Repo::open(place).await? {
-                Found::Repo(repo) => {
-                    let s = repo.snapshot().await?;
-                    Ok(Ok((repo, s)))
+            let mut repo = match had {
+                Some(mut repo) => {
+                    repo.refresh(place).await?;
+                    repo
                 }
-                other => Ok(Err(other)),
-            }
+                None => match Repo::open(place).await? {
+                    Found::Repo(repo) => repo,
+                    other => return Ok(Err(other)),
+                },
+            };
+            let s = repo.snapshot(place).await?;
+            Ok(Ok((repo, s)))
         };
         let r: Result<_, String> = looked.await;
         let again = match &r {
@@ -957,7 +1023,10 @@ async fn look_at(place: &Place) -> Result<Result<(Repo, Snapshot), Found>, Strin
             Err(e) => git::moved_under_us(e),
         };
         match wait {
-            Some(ms) if again => tokio::time::sleep(std::time::Duration::from_millis(*ms)).await,
+            Some(ms) if again => {
+                open = r.ok().and_then(Result::ok).map(|(repo, _)| repo);
+                tokio::time::sleep(std::time::Duration::from_millis(*ms)).await;
+            }
             _ => return r.map_err(git::gave_up),
         }
     }

@@ -256,7 +256,11 @@ pub(crate) struct GitOut {
 /// The `-c` pairs and env every hardened invocation shares. `git_dir` is the
 /// private sandbox git directory (see [`GitSandbox`]), never the repository's
 /// own: the repo's config is not read at all.
-pub(crate) fn hardened_spec(root: &Path, git_dir: &Path, tail: &[&str]) -> crate::executor::SpawnSpec {
+pub(crate) fn hardened_spec(
+    root: &Path,
+    git_dir: &Path,
+    tail: &[&str],
+) -> crate::executor::SpawnSpec {
     use crate::executor::SpawnSpec;
     let mut spec = SpawnSpec::new("git");
     spec.current_dir(root);
@@ -381,15 +385,14 @@ pub(crate) async fn run_fed(
         child.wait().await
     };
 
-    let status =
-        match tokio::time::timeout(Duration::from_secs(timeout_secs), read_task).await {
-            Ok(Ok(status)) => status,
-            Ok(Err(e)) => return Err(format!("git wait: {e}")),
-            Err(_) => {
-                let _ = child.start_kill();
-                return Err(format!("git timed out after {timeout_secs}s"));
-            }
-        };
+    let status = match tokio::time::timeout(Duration::from_secs(timeout_secs), read_task).await {
+        Ok(Ok(status)) => status,
+        Ok(Err(e)) => return Err(format!("git wait: {e}")),
+        Err(_) => {
+            let _ = child.start_kill();
+            return Err(format!("git timed out after {timeout_secs}s"));
+        }
+    };
     if overflow {
         return Err(format!("git output exceeded {cap} bytes"));
     }
@@ -493,18 +496,23 @@ pub async fn read_git_status(
 }
 
 /// Stand in for git in the tests: end the next runs of a subcommand in a
-/// folder with a signal.
+/// folder with a signal, or do something around them.
 #[cfg(test)]
 pub(crate) mod killed {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::{LazyLock, Mutex};
 
-    type Plan = HashMap<PathBuf, (String, i32, u32)>;
+    type Plan = HashMap<PathBuf, (String, String, u32)>;
     static PLAN: LazyLock<Mutex<Plan>> = LazyLock::new(Default::default);
 
     pub fn next(root: &Path, subcommand: &str, signal: i32, times: u32) {
-        let plan = (subcommand.to_string(), signal, times);
+        around(root, subcommand, &format!("kill -{signal} $$"), times);
+    }
+
+    /// Run this shell script in place of git, which is its `"$@"`.
+    pub fn around(root: &Path, subcommand: &str, script: &str, times: u32) {
+        let plan = (subcommand.to_string(), script.to_string(), times);
         PLAN.lock().unwrap().insert(root.to_path_buf(), plan);
     }
 
@@ -516,15 +524,17 @@ pub(crate) mod killed {
     pub fn apply(spec: &mut crate::executor::SpawnSpec) {
         let Some(root) = &spec.cwd else { return };
         let mut plan = PLAN.lock().unwrap();
-        let Some((sub, signal, times)) = plan.get_mut(root) else {
+        let Some((sub, script, times)) = plan.get_mut(root) else {
             return;
         };
         if *times == 0 || !spec.args.iter().any(|a| a == sub.as_str()) {
             return;
         }
         *times -= 1;
-        spec.program = "/bin/sh".into();
-        spec.args = vec!["-c".into(), format!("kill -{signal} $$").into()];
+        let git = std::mem::replace(&mut spec.program, "/bin/sh".into());
+        let args = std::mem::take(&mut spec.args);
+        spec.args = vec!["-c".into(), script.as_str().into(), "sh".into(), git];
+        spec.args.extend(args);
     }
 }
 
@@ -1103,6 +1113,35 @@ impl Drop for GitSandbox {
 fn populate_sandbox(dir: &Path, paths: &GitPaths, config: &str) -> Result<(), String> {
     std::fs::write(dir.join("config"), config).map_err(|e| format!("write config: {e}"))?;
     std::fs::create_dir(dir.join("objects")).map_err(|e| format!("sandbox dir: {e}"))?;
+    copy_files(dir, paths)?;
+    for (name, target) in &paths.links {
+        let link = dir.join(name);
+        if let Some(parent) = link.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("sandbox dir: {e}"))?;
+        }
+        std::os::unix::fs::symlink(target, &link)
+            .map_err(|e| format!("sandbox link `{name}`: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Bring an open sandbox up to where the repository is now: its `HEAD` and its
+/// index. The rest of a sandbox is links, or settings that can wait.
+#[cfg(unix)]
+pub(crate) fn refresh_sandbox(sandbox: &GitSandbox, paths: &GitPaths) -> Result<(), String> {
+    match std::fs::remove_file(sandbox.dir.join("index")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("index: {e}")),
+        _ => copy_files(&sandbox.dir, paths),
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn refresh_sandbox(_: &GitSandbox, _: &GitPaths) -> Result<(), String> {
+    Err("not supported here".into())
+}
+
+#[cfg(unix)]
+fn copy_files(dir: &Path, paths: &GitPaths) -> Result<(), String> {
     for (name, bytes, mtime) in &paths.files {
         let path = dir.join(name);
         std::fs::write(&path, bytes).map_err(|e| format!("write {name}: {e}"))?;
@@ -1117,14 +1156,6 @@ fn populate_sandbox(dir: &Path, paths: &GitPaths, config: &str) -> Result<(), St
                 .and_then(|f| f.set_modified(*m))
                 .map_err(|e| format!("set mtime of {name}: {e}"))?;
         }
-    }
-    for (name, target) in &paths.links {
-        let link = dir.join(name);
-        if let Some(parent) = link.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("sandbox dir: {e}"))?;
-        }
-        std::os::unix::fs::symlink(target, &link)
-            .map_err(|e| format!("sandbox link `{name}`: {e}"))?;
     }
     Ok(())
 }
@@ -1196,12 +1227,7 @@ fn sanitize_config(raw: &[u8]) -> Result<String, String> {
             (
                 "core",
                 None,
-                "ignorecase"
-                | "filemode"
-                | "symlinks"
-                | "precomposeunicode"
-                | "autocrlf"
-                | "eol"
+                "ignorecase" | "filemode" | "symlinks" | "precomposeunicode" | "autocrlf" | "eol"
                 | "sharedrepository",
             ) => true,
             ("status", None, "showuntrackedfiles" | "aheadbehind") => true,
@@ -1627,8 +1653,8 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.txt
         let sb = GitSandbox::create().unwrap();
         let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         let paths = GitPaths {
-                objects: PathBuf::new(),
-                attributes: None,
+            objects: PathBuf::new(),
+            attributes: None,
             config: None,
             files: vec![
                 ("HEAD".into(), b"ref: refs/heads/main\n".to_vec(), None),
@@ -1675,8 +1701,8 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.txt
         let pack = tmp.path().join("pack");
         std::fs::create_dir_all(&pack).unwrap();
         let paths = GitPaths {
-                objects: PathBuf::new(),
-                attributes: None,
+            objects: PathBuf::new(),
+            attributes: None,
             config: None,
             files: vec![("HEAD".into(), b"ref: refs/heads/main\n".to_vec(), None)],
             links: vec![("objects/pack".into(), pack)],
@@ -1828,7 +1854,9 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.txt
             let p = resolve_git_paths(&g, &|_| true).unwrap().unwrap();
             assert!(p.links.iter().any(|(n, _)| n == "shallow"));
             assert!(
-                p.files.iter().any(|(n, _, _)| n.starts_with("sharedindex.")),
+                p.files
+                    .iter()
+                    .any(|(n, _, _)| n.starts_with("sharedindex.")),
                 "{:?}",
                 p.files.iter().map(|(n, _, _)| n).collect::<Vec<_>>()
             );

@@ -122,7 +122,7 @@ function ChangesPage({ root }: { root: string }) {
 		async (oid: string) => {
 			const r = await run((at) => changesUndoCommit(at, oid));
 			if (!r) return;
-			ours(r.view.head);
+			if (r.view) ours(r.view.head);
 			// The words come back too, unless new ones were written since.
 			if (r.message && !useDraft.getState().byRoot[root]) setDraft(root, r.message);
 			toast({ label: 'Commit undone. Its files are ticked again.' });

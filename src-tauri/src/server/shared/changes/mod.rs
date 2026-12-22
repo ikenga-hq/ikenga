@@ -246,7 +246,10 @@ pub struct Reply {
     /// The undone commit's message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    pub view: ChangesView,
+    /// Absent when it couldn't be read just then: what was done, or refused,
+    /// holds all the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<ChangesView>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -308,7 +311,13 @@ pub(super) async fn settle(place: &Place, r: Result<Reply, Fail>) -> Result<Repl
         },
         Err(Fail::Error(e)) => return Err(e),
     };
-    reply.view = view(place).await?;
+    reply.view = match view(place).await {
+        Ok(v) => Some(v),
+        Err(e) => {
+            log::warn!("changes: no list to send along: {e}");
+            None
+        }
+    };
     Ok(reply)
 }
 

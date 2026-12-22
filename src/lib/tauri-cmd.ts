@@ -6083,7 +6083,8 @@ export interface ChangesReply {
 	copy?: string;
 	/** An undone commit's message. */
 	message?: string;
-	view: ChangesView;
+	/** Absent when it couldn't be read just then; what was done holds. */
+	view?: ChangesView;
 }
 
 export interface ChangeItem {
