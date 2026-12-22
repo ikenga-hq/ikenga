@@ -188,11 +188,16 @@ export function WindowList<R extends Row>({
 		let into = 0;
 		for (const [key, y] of tops.current) {
 			if (y + (heights.current.get(key) ?? 0) <= top) continue;
-			if (!keys.length) into = top - y;
+			if (!keys.length) {
+				// The first drawn row starts below the screen: a jump went past them.
+				if (y > top + view.current) break;
+				into = top - y;
+			}
 			keys.push(key);
 			if (keys.length === 8) break;
 		}
-		if (keys.length) reading.current = { keys, into };
+		// None is on screen after a long jump: the scroll position says more.
+		reading.current = keys.length ? { keys, into } : null;
 	};
 
 	/** Draw again if the screen is about to run out of rows. */
