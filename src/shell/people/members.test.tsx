@@ -19,7 +19,6 @@ const mocks = vi.hoisted(() => ({
 	accessDevicesList: vi.fn(),
 	accessRoutingGet: vi.fn(),
 	accessFileLinksAdminList: vi.fn(),
-	accessFileLinkAdminRevoke: vi.fn(),
 }));
 
 vi.mock('@/lib/access/client', async (orig) => ({
@@ -171,7 +170,7 @@ describe('who may do what', () => {
 	};
 	const one = (role: 'operator' | 'reviewer' | 'guest', r: Roles) =>
 		roleSentence('Jo', { role, scope: 'artifact' }, r);
-	const WHOLE = 'Can also answer agents’ requests for the whole project.';
+	const WHOLE = 'They can also answer agents’ requests for the whole project.';
 
 	it.each([
 		['an Operator', 'operator', roles(), true],
@@ -206,10 +205,19 @@ describe('who may do what', () => {
 		expect(off).not.toContain('sensitive');
 	});
 
-	it('one file: says so when the role couldn’t be read, and claims nothing', () => {
-		const said = one('operator', { caps: null, ownerApproval: true, failed: true });
-		expect(said).toContain('Couldn’t check whether this role can also answer');
-		expect(said).not.toContain(WHOLE);
+	it('one file: the role isn’t known, so nothing narrow is claimed', () => {
+		for (const failed of [false, true]) {
+			const unknown: Roles = { caps: null, ownerApproval: true, failed };
+			expect(one('operator', unknown)).toBe('What this role allows here is on Roles.');
+			expect(one('reviewer', unknown)).toBe('What this role allows here is on Roles.');
+			expect(one('guest', unknown)).toBe(
+				'Jo can open this one file and comment on it. What else this role allows here is on Roles.'
+			);
+		}
+	});
+	it('one file: changing it goes with the role', () => {
+		expect(one('operator', roles())).toMatch(/^Jo can open and change this one file/);
+		expect(one('reviewer', roles())).toBe('Jo can open this one file and comment on it.');
 	});
 });
 
@@ -228,7 +236,7 @@ describe('on one computer', () => {
 	});
 });
 
-const WHOLE_PROJECT = 'Can also answer agents’ requests for the whole project.';
+const WHOLE_PROJECT = 'They can also answer agents’ requests for the whole project.';
 
 describe('on a server', () => {
 	it('lists the people, the fixed owner and the invitations', async () => {
@@ -267,7 +275,7 @@ describe('on a server', () => {
 		render(<MembersTab />);
 		fireEvent.click(await screen.findByRole('button', { name: 'Remove ada' }));
 		const dialog = await screen.findByRole('dialog', { name: 'Remove ada from royalti-co?' });
-		expect(dialog.textContent).toContain('This page can’t tell how many are on');
+		expect(dialog.textContent).toContain('links they made to their own files keep working');
 		fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
 		await waitFor(() =>
 			expect(mocks.accessMemberRemove).toHaveBeenCalledWith('default', LIST.members[0]!.principalId)
@@ -276,69 +284,6 @@ describe('on a server', () => {
 		expect(screen.queryByRole('button', { name: 'Remove ada' })).toBeNull();
 		fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
 		await waitFor(() => expect(mocks.accessMemberRestore).toHaveBeenCalled());
-	});
-
-	const admin = () => {
-		const s = t1Status();
-		return { ...s, principal: { ...s.principal, isAdmin: true } };
-	};
-	const askRemove = async () => {
-		render(<MembersTab />);
-		fireEvent.click(await screen.findByRole('button', { name: 'Remove ada' }));
-		return screen.findByRole('dialog');
-	};
-
-	it('an admin sees how many links stay on; turning them off is ticked by hand', async () => {
-		mocks.accessStatus.mockResolvedValue(admin());
-		mocks.accessFileLinksAdminList.mockResolvedValue({ links: [{}, {}] });
-		mocks.accessMemberRemove.mockResolvedValue({});
-		const dialog = await askRemove();
-		const tick = await within(dialog).findByRole('checkbox', { name: 'Also turn off all 2 links' });
-		expect((tick as HTMLInputElement).checked).toBe(false);
-		fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
-		expect(await screen.findByText('ada no longer has access.')).toBeTruthy();
-		expect(mocks.accessFileLinkAdminRevoke).not.toHaveBeenCalled();
-	});
-
-	it('turns the links off after the removal, and reads them again', async () => {
-		mocks.accessStatus.mockResolvedValue(admin());
-		mocks.accessFileLinksAdminList.mockResolvedValue({ links: [{}, {}] });
-		mocks.accessMemberRemove.mockResolvedValue({});
-		mocks.accessFileLinkAdminRevoke.mockImplementation(async () => {
-			mocks.accessFileLinksAdminList.mockResolvedValue({ links: [] });
-			return { revoked: 2 };
-		});
-		const dialog = await askRemove();
-		fireEvent.click(await within(dialog).findByRole('checkbox'));
-		fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
-		expect(await screen.findByText(/2 links are off, and Undo won’t turn them on/)).toBeTruthy();
-		expect(mocks.accessFileLinkAdminRevoke).toHaveBeenCalledWith({
-			ownerPrincipalId: LIST.members[0]!.principalId,
-		});
-	});
-
-	it('removed but the links failed: says each, and Undo is still there', async () => {
-		mocks.accessStatus.mockResolvedValue(admin());
-		mocks.accessFileLinksAdminList.mockResolvedValue({ links: [{}] });
-		mocks.accessMemberRemove.mockResolvedValue({});
-		mocks.accessFileLinkAdminRevoke.mockRejectedValue(new Error('internal: busy'));
-		const dialog = await askRemove();
-		fireEvent.click(
-			await within(dialog).findByRole('checkbox', { name: 'Also turn off that link' })
-		);
-		fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
-		expect((await screen.findByRole('alert')).textContent).toBe(
-			'ada no longer has access, but links they made may still be on. Busy. Check in Links to files.'
-		);
-		expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
-	});
-
-	it('says when an admin’s count couldn’t be read', async () => {
-		mocks.accessStatus.mockResolvedValue(admin());
-		mocks.accessFileLinksAdminList.mockRejectedValue(new Error('internal: busy'));
-		const dialog = await askRemove();
-		expect(await within(dialog).findByText(/Couldn’t read how many are on/)).toBeTruthy();
-		expect(within(dialog).queryByRole('checkbox')).toBeNull();
 	});
 
 	it('on one person’s page, Undo outlasts them', async () => {

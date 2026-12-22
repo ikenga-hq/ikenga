@@ -98,6 +98,9 @@ export function roleSentence(
 	roles: Roles
 ): string {
 	const caps = roles.caps?.(m.role);
+	// Nothing is claimed for a role that couldn't be read. A Guest's one file is
+	// part of what a Guest is, whatever else the role allows.
+	if (!caps && m.role !== 'guest') return 'What this role allows here is on Roles.';
 	if (m.scope === 'artifact') {
 		const file = caps?.includes('dispatch')
 			? `${who} can open and change this one file, and comment on it.`
@@ -105,21 +108,16 @@ export function roleSentence(
 		const answers = oneFileAnswers(m.role, roles);
 		return answers ? `${file} ${answers}` : file;
 	}
-	if (!caps) return 'What this role allows here is on Roles.';
-	const { can, cannot } = projectAccess(caps);
+	const { can, cannot } = projectAccess(caps ?? []);
 	return `${who} ${can ? `can ${can}` : 'can’t open anything yet'}. ${who} can’t ${cannot}.`;
 }
 
 /** One file limits which files someone opens. It doesn't limit which requests
  *  they answer: a role that answers requests does so for the whole project. */
 export function oneFileAnswers(role: MemberRole, roles: Roles): string | null {
-	if (!roles.caps) {
-		return roles.failed
-			? 'Couldn’t check whether this role can also answer agents’ requests here.'
-			: null;
-	}
+	if (!roles.caps) return 'What else this role allows here is on Roles.';
 	if (!roles.caps(role).includes('approve')) return null;
-	return `Can also answer agents’ requests for the whole project. ${
+	return `They can also answer agents’ requests for the whole project. ${
 		roles.ownerApproval
 			? 'Requests that involve secrets always go to the owner, and so do other sensitive ones, such as shell commands.'
 			: 'Requests that involve secrets always go to the owner.'

@@ -40,7 +40,7 @@ export function PersonPage({
 	const name = list.data?.projectName ?? projectName;
 	const person = list.data?.members.find((m) => m.principalId === principalId);
 	// Up here, not with the person: Undo has to outlast their row.
-	const changes = usePersonChanges(projectId, name, list, status.data);
+	const changes = usePersonChanges(projectId, name, list);
 	return (
 		<div data-state="person" className={D05_FOCUS}>
 			<SettingsBody className="pt-6">

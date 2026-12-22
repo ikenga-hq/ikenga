@@ -15,8 +15,6 @@ import { FloatingToastChip } from '@/components/ui/floating-toast-chip';
 import { cn } from '@/components/ui/utils';
 import {
 	type AccessStatus,
-	accessFileLinkAdminRevoke,
-	accessFileLinksAdminList,
 	accessInviteRevoke,
 	accessMemberRemove,
 	accessMemberRestore,
@@ -34,7 +32,6 @@ import { SELECT, SettingsBody, SettingsCard } from '@/shell/settings/section';
 
 import { isPhone } from './devices-model';
 import { PairSheet } from './devices-pair-sheet';
-import { isLinksAdmin } from './file-link-model';
 import { D05_FOCUS } from './focus';
 import { PeopleTabs } from './frame';
 import { InviteDialog } from './invite-dialog';
@@ -298,7 +295,6 @@ function ProjectPeople({
 										data={list.data}
 										name={name}
 										projectId={projectId}
-										status={status}
 										canEdit={!share && status?.adminStrength === true && !list.error}
 									/>
 								)}
@@ -375,22 +371,15 @@ const lower = (s: string) => s.replace(/^All of/, 'all of');
 export function usePersonChanges(
 	projectId: string,
 	projectName: string,
-	list: Loaded<MembersList>,
-	status: AccessStatus | null
+	list: Loaded<MembersList>
 ) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [removing, setRemoving] = useState<MemberView | null>(null);
-	const [removed, setRemoved] = useState<{ member: MemberView; links: number } | null>(null);
-	const [linksToo, setLinksToo] = useState(false);
+	const [removed, setRemoved] = useState<MemberView | null>(null);
 	const [toGuest, setToGuest] = useState<MemberView | null>(null);
 	const [widening, setWidening] = useState<{ member: MemberView; role: MemberRole } | null>(null);
 	const roles = useRoles(projectId);
-	const admin = isLinksAdmin(status);
-	const theirLinks = useLoaded(removing && admin ? removing.principalId : null, () =>
-		accessFileLinksAdminList({ ownerPrincipalId: removing!.principalId })
-	);
-	const linksOn = theirLinks.data?.links.length ?? 0;
 
 	const setRole = async (
 		m: MemberView,
@@ -427,27 +416,11 @@ export function usePersonChanges(
 				...l,
 				members: l.members.filter((x) => x.principalId !== m.principalId),
 			}));
+			setRemoving(null);
+			setRemoved(m);
 		} catch (e) {
 			setError(notDone(`${personName(m)} still has access.`, parseAccessError(e)));
-			setBusy(false);
-			void list.reload();
-			return;
-		}
-		// Their links are a separate change: it can fail after the removal worked.
-		let turnedOff = 0;
-		try {
-			if (linksToo && linksOn > 0) {
-				turnedOff = (await accessFileLinkAdminRevoke({ ownerPrincipalId: m.principalId })).revoked;
-				const left = await accessFileLinksAdminList({ ownerPrincipalId: m.principalId });
-				if (left.links.length > 0) throw new Error(`${left.links.length} are still on`);
-			}
-		} catch (e) {
-			setError(
-				`${personName(m)} no longer has access, but links they made may still be on. ${whyFailed(parseAccessError(e))} Check in Links to files.`
-			);
 		} finally {
-			setRemoving(null);
-			setRemoved({ member: m, links: turnedOff });
 			setBusy(false);
 			void list.reload();
 		}
@@ -471,7 +444,6 @@ export function usePersonChanges(
 		pickRole,
 		askRemove: (m: MemberView) => {
 			setError(null);
-			setLinksToo(false);
 			setRemoving(m);
 		},
 		dialogs: (
@@ -497,15 +469,9 @@ export function usePersonChanges(
 						They lose access to this project at once, and anything they have open from it closes.
 					</p>
 					<p className="m-0 text-muted-foreground">
-						Their account on {serverName()} stays. You can undo this for 10 seconds.
+						Their account on {serverName()} stays, and links they made to their own files keep
+						working. You can undo this for 10 seconds.
 					</p>
-					<TheirLinks
-						admin={admin}
-						list={theirLinks}
-						ticked={linksToo}
-						disabled={busy}
-						onTick={setLinksToo}
-					/>
 				</ConfirmDialog>
 				<ConfirmDialog
 					open={widening !== null}
@@ -548,12 +514,8 @@ export function usePersonChanges(
 						<FloatingToastChip
 							anchor="viewport-bottom-right"
 							className="text-[13px]"
-							label={`${personName(removed.member)} no longer has access.${
-								removed.links > 0
-									? ` ${removed.links} ${removed.links === 1 ? 'link is' : 'links are'} off, and Undo won’t turn ${removed.links === 1 ? 'it' : 'them'} on again.`
-									: ''
-							}`}
-							action={{ label: 'Undo', onClick: () => void restore(removed.member) }}
+							label={`${personName(removed)} no longer has access.`}
+							action={{ label: 'Undo', onClick: () => void restore(removed) }}
 							ttlMs={10_000}
 							onDismiss={() => setRemoved(null)}
 						/>
@@ -564,78 +526,21 @@ export function usePersonChanges(
 	};
 }
 
-/** Links someone made are theirs, not the project's, so removing them from it
- *  leaves the links on unless you say otherwise. */
-function TheirLinks({
-	admin,
-	list,
-	ticked,
-	disabled,
-	onTick,
-}: {
-	admin: boolean;
-	list: Pick<Loaded<{ links: unknown[] }>, 'data' | 'error'>;
-	ticked: boolean;
-	disabled: boolean;
-	onTick: (on: boolean) => void;
-}) {
-	if (!admin) {
-		return (
-			<p className="m-0">
-				Links to files they made keep working. This page can’t tell how many are on: only a server
-				admin can see that.
-			</p>
-		);
-	}
-	if (list.error) {
-		return (
-			<p className="m-0">
-				Links to files they made keep working. Couldn’t read how many are on.{' '}
-				{whyFailed(list.error)}
-			</p>
-		);
-	}
-	if (!list.data) return <p className="m-0">Checking for links to files they made…</p>;
-	const n = list.data.links.length;
-	if (n === 0) return <p className="m-0">None of the links to files they made are on.</p>;
-	const links = n === 1 ? '1 link' : `${n} links`;
-	return (
-		<>
-			<p className="m-0">
-				{links} to files they made {n === 1 ? 'is' : 'are'} still on, counting every project. Anyone
-				with {n === 1 ? 'it' : 'one'} can open the file.
-			</p>
-			<label className="flex items-center gap-2">
-				<input
-					type="checkbox"
-					checked={ticked}
-					disabled={disabled}
-					onChange={(e) => onTick(e.target.checked)}
-					className="h-4 w-4 accent-[var(--fg)]"
-				/>
-				Also turn off {n === 1 ? 'that link' : `all ${n} links`}
-			</label>
-		</>
-	);
-}
-
 function PeopleTable({
 	list,
 	data,
 	name,
 	projectId,
-	status,
 	canEdit,
 }: {
 	list: Loaded<MembersList>;
 	data: MembersList;
 	name: string;
 	projectId: string;
-	status: AccessStatus | null;
 	canEdit: boolean;
 }) {
 	const now = useNow(30_000);
-	const changes = usePersonChanges(projectId, name, list, status);
+	const changes = usePersonChanges(projectId, name, list);
 	const inShare = currentShare() !== null;
 	return (
 		<>
