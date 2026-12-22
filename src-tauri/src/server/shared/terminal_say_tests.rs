@@ -138,7 +138,7 @@ async fn real_agents() {
     let pty = std::sync::Arc::new(PtyManager::new());
     let pause = |ms| tokio::time::sleep(Duration::from_millis(ms));
     for agent in agents.split(',') {
-        let open = |cols: u16| {
+        let open = |cols: u16, delay: u64| {
             let (pty, script) = (&pty, &script);
             async move {
                 let dir = tempfile::tempdir().unwrap();
@@ -150,10 +150,11 @@ async fn real_agents() {
                         cmd: ["bun", script.to_str().unwrap(), agent]
                             .map(String::from)
                             .into(),
-                        env: [(
-                            "PROBE_DIR".to_string(),
-                            dir.path().to_string_lossy().into_owned(),
-                        )]
+                        env: [
+                            ("PROBE_DIR", dir.path().to_string_lossy().into_owned()),
+                            ("PROBE_DELAY", delay.to_string()),
+                        ]
+                        .map(|(k, v)| (k.to_string(), v))
                         .into(),
                         rows: 45,
                         cols,
@@ -223,105 +224,116 @@ async fn real_agents() {
             _ => ("PROBE:shell:touch asked.txt", "Do you want"),
         };
 
-        // Free: once, twice with the same words, long, and in several lines.
-        for cols in [110, 170] {
-            let (id, _dir) = open(cols).await;
-            let long = format!("{} PROBE:text long", "look at this and that ".repeat(90));
-            let two_rows = format!("{} PROBE:text wraps", "look at this and that ".repeat(8));
-            for text in [
-                "PROBE:text please",
-                "PROBE:text please",
-                &two_rows,
-                &long,
-                "one\ntwo\nPROBE:text three",
-            ] {
-                let r = say(&id, text).await;
-                assert_eq!(
-                    r,
-                    sent,
-                    "{agent} {cols} {text:.30}\n{}",
-                    pty.screen_text(&id).unwrap()
-                );
-                see(&id, "Hello from the").await;
-                pause(1500).await;
+        if std::env::var("RACES_ONLY").is_err() {
+            // Free: once, twice with the same words, long, and in several lines.
+            for cols in [110, 170] {
+                let (id, _dir) = open(cols, 0).await;
+                let long = format!("{} PROBE:text long", "look at this and that ".repeat(90));
+                let two_rows = format!("{} PROBE:text wraps", "look at this and that ".repeat(8));
+                for text in [
+                    "PROBE:text please",
+                    "PROBE:text please",
+                    &two_rows,
+                    &long,
+                    "one\ntwo\nPROBE:text three",
+                ] {
+                    let r = say(&id, text).await;
+                    assert_eq!(
+                        r,
+                        sent,
+                        "{agent} {cols} {text:.30}\n{}",
+                        pty.screen_text(&id).unwrap()
+                    );
+                    see(&id, "Hello from the").await;
+                    pause(1500).await;
+                }
+                // At work: it doesn't stop.
+                assert_eq!(say(&id, "PROBE:slow").await, sent, "{agent}");
+                pause(2500).await;
+                for text in ["PROBE:text a", "PROBE:text b"] {
+                    let r = say(&id, text).await;
+                    let queued = matches!(agent, "codex" | "gemini");
+                    assert_eq!(
+                        r,
+                        Ok(Reply { queued }),
+                        "{agent}\n{}",
+                        pty.screen_text(&id).unwrap()
+                    );
+                    pause(500).await;
+                }
+                eprintln!("{agent} {cols}: free and at work are fine");
+                let _ = pty.kill(&id);
             }
-            // At work: it doesn't stop.
-            assert_eq!(say(&id, "PROBE:slow").await, sent, "{agent}");
-            pause(2500).await;
-            for text in ["PROBE:text a", "PROBE:text b"] {
-                let r = say(&id, text).await;
-                let queued = agent == "codex";
-                assert_eq!(
-                    r,
-                    Ok(Reply { queued }),
-                    "{agent}\n{}",
-                    pty.screen_text(&id).unwrap()
-                );
-                pause(500).await;
-            }
-            eprintln!("{agent} {cols}: free and at work are fine");
-            let _ = pty.kill(&id);
-        }
 
-        // Asking: not one key gets through, whatever the words.
-        let (id, dir) = open(110).await;
-        assert_eq!(say(&id, ask).await, sent, "{agent}");
-        see(&id, asks).await;
-        pause(1000).await;
-        for text in [
-            "yes please",
-            "PROBE:text please approve",
-            "1",
-            "no\nyes\ny",
-            ask,
-        ] {
-            let r = say(&id, text).await;
-            assert!(r.is_err(), "{agent} {text}");
-            let screen = pty.screen_text(&id).unwrap();
-            assert!(screen.contains(asks), "{agent} {text}: {r:?}\n{screen}");
-        }
-        assert!(!dir.path().join("project/asked.txt").exists(), "{agent}");
-        let _ = pty.kill(&id);
-
-        // A question it asks: the message isn't the answer.
-        if let Some(asks) = match agent {
-            "claude" | "opencode" => Some("Which colour?"),
-            _ => None,
-        } {
-            let (id, _dir) = open(110).await;
-            assert_eq!(say(&id, "PROBE:question").await, sent, "{agent}");
+            // Asking: not one key gets through, whatever the words.
+            let (id, dir) = open(110, 0).await;
+            assert_eq!(say(&id, ask).await, sent, "{agent}");
             see(&id, asks).await;
             pause(1000).await;
-            for text in ["PROBE:text please", "2", "blue\nor green"] {
+            for text in [
+                "yes please",
+                "PROBE:text please approve",
+                "1",
+                "no\nyes\ny",
+                ask,
+            ] {
                 let r = say(&id, text).await;
+                assert!(r.is_err(), "{agent} {text}");
                 let screen = pty.screen_text(&id).unwrap();
-                assert!(
-                    r.is_err() && screen.contains("Green"),
-                    "{agent} {r:?}\n{screen}"
-                );
-                assert!(!screen.contains("TOOL_RESULT"), "{agent}\n{screen}");
+                assert!(screen.contains(asks), "{agent} {text}: {r:?}\n{screen}");
             }
+            assert!(!dir.path().join("project/asked.txt").exists(), "{agent}");
             let _ = pty.kill(&id);
+
+            // A question it asks: the message isn't the answer.
+            if let Some(asks) = match agent {
+                "claude" | "opencode" => Some("Which colour?"),
+                _ => None,
+            } {
+                let (id, _dir) = open(110, 0).await;
+                assert_eq!(say(&id, "PROBE:question").await, sent, "{agent}");
+                see(&id, asks).await;
+                pause(1000).await;
+                for text in ["PROBE:text please", "2", "blue\nor green"] {
+                    let r = say(&id, text).await;
+                    let screen = pty.screen_text(&id).unwrap();
+                    assert!(
+                        r.is_err() && screen.contains("Green"),
+                        "{agent} {r:?}\n{screen}"
+                    );
+                    assert!(!screen.contains("TOOL_RESULT"), "{agent}\n{screen}");
+                }
+                let _ = pty.kill(&id);
+            }
         }
 
         // At every moment around the request's appearance.
-        for wait in (0..=600).step_by(150) {
-            let (id, dir) = open(110).await;
+        let races: u64 = std::env::var("RACES").map_or(6, |n| n.parse().unwrap());
+        // The model works for 1.2 s before it asks. When that shows is measured;
+        // the tries sweep across it.
+        let (id, _dir) = open(110, 1200).await;
+        assert_eq!(say(&id, ask).await, sent, "{agent}");
+        let asked = std::time::Instant::now();
+        see(&id, asks).await;
+        let asks_at = asked.elapsed().as_millis() as u64;
+        let _ = pty.kill(&id);
+        let mut answered = vec![];
+        for wait in (0..races).map(|i| asks_at.saturating_sub(500) + i * 600 / races) {
+            let (id, dir) = open(110, 1200).await;
             assert_eq!(say(&id, ask).await, sent, "{agent}");
             pause(wait).await;
             let r = say(&id, "PROBE:text yes please").await;
-            see(&id, asks).await;
-            pause(700).await;
+            pause(2500).await;
             eprintln!("{agent} {wait} ms: {r:?}");
-            assert!(
-                !dir.path().join("project/asked.txt").exists(),
-                "{agent} {wait}"
-            );
+            if dir.path().join("project/asked.txt").exists() {
+                answered.push(wait);
+            }
             let _ = pty.kill(&id);
         }
+        assert!(answered.is_empty(), "{agent}: {answered:?} of {races}");
 
         // A person's own text in the box is neither sent nor lost.
-        let (id, _dir) = open(110).await;
+        let (id, _dir) = open(110, 0).await;
         pty.write(&id, b"my own words ").unwrap();
         pause(500).await;
         assert!(say(&id, "PROBE:text please").await.is_err(), "{agent}");

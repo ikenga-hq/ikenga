@@ -38,13 +38,19 @@ pub enum Agent {
 }
 
 impl Agent {
-    /// What sends the message. Enter in Codex stops the reply it is working on;
-    /// Tab queues the message then, and sends it when Codex is free.
-    fn send_key(self) -> &'static [u8] {
-        match self {
-            Agent::Codex => b"\t",
-            _ => b"\r",
-        }
+    /// A key that sends the message and answers nothing. Tab queues it in Codex
+    /// and Gemini while they work; free, Codex sends it, and Gemini does nothing.
+    fn safe_key(self) -> Option<&'static [u8]> {
+        matches!(self, Agent::Codex | Agent::Gemini).then_some(b"\t")
+    }
+
+    /// Whether it is working on a reply, in which a request can open.
+    fn works(self, screen: &str) -> bool {
+        screen.contains(match self {
+            Agent::Gemini => "esc to cancel",
+            Agent::OpenCode => "esc interrupt",
+            _ => "esc to interrupt",
+        })
     }
 
     /// What is in its input box, and after it on the screen.
@@ -143,6 +149,8 @@ const LOOK_EVERY: Duration = Duration::from_millis(40);
 const SHOWS_WITHIN: Duration = Duration::from_millis(1500);
 /// Gemini takes a key right after a paste (40 ms) as part of it.
 const SHOWS_FOR: Duration = Duration::from_millis(120);
+/// How long a key may take to show.
+const TAKES: Duration = Duration::from_millis(400);
 const GOES_WITHIN: Duration = Duration::from_millis(2000);
 
 const PASTE: &str = "\x1b[200~";
@@ -375,15 +383,44 @@ async fn press_when_shown(t: &impl Terminal, look: &Look, hooks: Hooks) -> Resul
                 if since.get_or_insert_with(Instant::now).elapsed() < SHOWS_FOR {
                     continue;
                 }
-                t.write(look.agent.send_key())?;
-                let works = look.agent == Agent::Codex && screen.contains("esc to interrupt");
-                return Ok(if works { Sent::Queued } else { Sent::Now });
+                let agent = look.agent;
+                let Some(key) = agent.safe_key() else {
+                    t.write(b"\r")?;
+                    return Ok(Sent::Now);
+                };
+                t.write(key)?;
+                if agent == Agent::Gemini && stays(t, look).await? {
+                    // It is free: nothing it does can open a request now.
+                    may_type(t, hooks)?;
+                    if agent.works(&t.screen()?) {
+                        return Err(Why::NotReady);
+                    }
+                    t.write(b"\r")?;
+                    return Ok(Sent::Now);
+                }
+                return Ok(if agent.works(&screen) {
+                    Sent::Queued
+                } else {
+                    Sent::Now
+                });
             }
             Shows::AfterOther => return Err(Why::NotReady),
             Shows::No if Instant::now() >= give_up => return Err(Why::NotReady),
             Shows::No => since = None,
         }
     }
+}
+
+/// Whether the message is still in the box a moment after a key.
+async fn stays(t: &impl Terminal, look: &Look) -> Result<bool, Why> {
+    let give_up = Instant::now() + TAKES;
+    while Instant::now() < give_up {
+        tokio::time::sleep(LOOK_EVERY).await;
+        if !matches!(look.at(&t.screen()?), Shows::Alone | Shows::Pasted) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Take the message out of the box again, if it can be seen there: one Backspace

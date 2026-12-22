@@ -14,6 +14,8 @@ import { dirname, join } from 'node:path';
 import { startMockModel } from './mock-model';
 
 const agent = process.argv[2] ?? '';
+/** How long the model works before it calls a tool. */
+const delay = Number(process.env.PROBE_DELAY ?? 0);
 const root = realpathSync(process.env.PROBE_DIR ?? mkdtempSync(join(tmpdir(), 'probe-terminal-')));
 const home = join(root, 'home');
 const cwd = join(root, 'project');
@@ -44,6 +46,7 @@ function geminiModel(): string {
 			if (what === 'slow') await Bun.sleep(20_000);
 			let part: object = { text: 'Hello from the scripted model.' };
 			if (command && !done) {
+				await Bun.sleep(delay);
 				const args = { command: command.trim(), description: 'x' };
 				part = { functionCall: { name: 'run_shell_command', args } };
 			}
@@ -64,7 +67,7 @@ function geminiModel(): string {
 	return `http://127.0.0.1:${server.port}`;
 }
 
-const url = agent === 'gemini' ? geminiModel() : startMockModel().url;
+const url = agent === 'gemini' ? geminiModel() : startMockModel(delay).url;
 let args: string[] = [];
 let env: Record<string, string> = {};
 switch (agent) {

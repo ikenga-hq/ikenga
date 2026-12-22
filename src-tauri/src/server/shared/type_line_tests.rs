@@ -197,6 +197,8 @@ struct Drawn {
     asks: bool,
     text: Mutex<String>,
     keys: Mutex<Vec<Vec<u8>>>,
+    /// What it shows while it works; nothing when it is free.
+    works: &'static str,
 }
 
 impl Terminal for Drawn {
@@ -221,7 +223,9 @@ impl Terminal for Drawn {
             }
             _ => {
                 self.keys.lock().unwrap().push(bytes.to_vec());
-                text.clear();
+                if self.agent != Agent::Gemini || bytes == b"\r" || !self.works.is_empty() {
+                    text.clear();
+                }
             }
         }
         Ok(())
@@ -229,15 +233,16 @@ impl Terminal for Drawn {
 
     fn screen(&self) -> Result<String, Why> {
         let text = self.text.lock().unwrap();
+        let works = self.works;
         Ok(match (self.agent, self.asks) {
             (Agent::Codex, false) => {
-                format!("› {LINE}\n\n• Sure.\n\n› {text}\n\n  ? for shortcuts")
+                format!("› {LINE}\n\n• Sure.\n\n› {text}\n\n  {works}")
             }
             (Agent::Codex, true) => {
                 format!("› {LINE}\n  $ touch a\n› 1. Yes, proceed (y)\n  2. No")
             }
             (Agent::Gemini, false) => {
-                format!(" > {LINE}\n✦ Sure.\n▄▄▄\n > {text}\n▀▀▀\n workspace")
+                format!(" > {LINE}\n✦ Sure.\n▄▄▄\n > {text}\n▀▀▀\n workspace {works}")
             }
             (Agent::Gemini, true) => {
                 format!(" > {LINE}\n│ ● not a choice │\n│ Allow execution? │\n│ ● 1. Allow once │")
@@ -265,6 +270,7 @@ fn drawn(agent: Agent, asks: bool, text: &str) -> Drawn {
         asks,
         text: Mutex::new(text.into()),
         keys: Mutex::default(),
+        works: "",
     }
 }
 
@@ -278,9 +284,27 @@ async fn each_agent_gets_a_line_and_a_block_with_its_own_key() {
         for text in [LINE, "one\ntwo\nthree\nfour", &long] {
             let t = drawn(agent, false, "");
             assert_eq!(say(&t, agent, text).await, Ok(Sent::Now), "{agent:?}");
-            let key: &[u8] = if agent == Agent::Codex { b"\t" } else { b"\r" };
-            assert_eq!(*t.keys.lock().unwrap(), [key], "{agent:?}");
+            let keys: &[&[u8]] = match agent {
+                Agent::Codex => &[b"\t"],
+                Agent::Gemini => &[b"\t", b"\r"],
+                _ => &[b"\r"],
+            };
+            assert_eq!(*t.keys.lock().unwrap(), keys, "{agent:?}");
         }
+    }
+}
+
+/// At work, a request can open at any moment: these two get no Enter then.
+#[tokio::test]
+async fn codex_and_gemini_queue_it_while_they_work_without_enter() {
+    for (agent, says) in [
+        (Agent::Codex, "esc to interrupt"),
+        (Agent::Gemini, "(esc to cancel, 4s)"),
+    ] {
+        let mut t = drawn(agent, false, "");
+        t.works = says;
+        assert_eq!(say(&t, agent, LINE).await, Ok(Sent::Queued), "{agent:?}");
+        assert_eq!(*t.keys.lock().unwrap(), [b"\t"], "{agent:?}");
     }
 }
 
