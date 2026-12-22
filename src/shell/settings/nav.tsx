@@ -304,12 +304,17 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 		route: '/settings/members',
 		fields: [
 			row('People on this project', 'members', {
-				keywords: 'members share invite pending invites shared with you',
+				keywords: 'members share invite pending invites invitation remove shared with you',
 				route: '/settings/members',
+			}),
+			row('Links to files', 'file-links', {
+				help: 'Files anyone with a link can open',
+				keywords: 'share public outside link passcode expire turn off revoke',
+				route: '/settings/links',
 			}),
 			row('Roles', 'roles', {
 				help: 'What each role may do',
-				keywords: 'policies owner operator reviewer guest approval',
+				keywords: 'policies owner operator reviewer guest approval sensitive',
 				route: '/settings/policies',
 			}),
 		],
@@ -430,6 +435,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
 /** Addresses that belong to a page with another name. */
 const SECTION_ALIASES: Readonly<Record<string, SettingsSectionId>> = {
 	members: 'people',
+	links: 'people',
 	policies: 'people',
 };
 

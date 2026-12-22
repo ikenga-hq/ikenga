@@ -65,7 +65,7 @@ import {
 } from './audit-model';
 import { D05_FOCUS } from './focus';
 import { Kv, PeopleFileBar, PeopleHeader } from './frame';
-import { tierOf, useTabProject } from './members';
+import { tierOf, useTabProject } from './members-model';
 
 const PAGE = 200;
 

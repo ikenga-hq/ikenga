@@ -27,7 +27,7 @@ import {
 	useTodoLists,
 } from '@/lib/work-lists/todos';
 import { ago, errorText, plural } from '@/lib/work-lists/words';
-import { PanelButton } from '@/shell/notifications/needs-you-row';
+import { PanelButton } from '@/components/ui/panel-button';
 import { CouldNotRead, Empty, Group, ItemRow, Notice, Reading } from '@/shell/work-lists/list';
 import { NotHere } from '@/shell/work-lists/not-here';
 import { ListPage } from '@/shell/work-lists/page';

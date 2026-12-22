@@ -14,8 +14,9 @@
 
 import { useCallback, useEffect, useState } from 'react';
 
+import { TIER_WORDS } from '@/lib/access/words';
 import { Segmented } from '@/components/ui/segmented';
-import { TIER_CAPS, TIER_LABELS } from '@/lib/access/caps.gen';
+import { TIER_CAPS } from '@/lib/access/caps.gen';
 import {
 	type AccessStatus,
 	accessDevicesList,
@@ -74,7 +75,7 @@ export function routingDisabledReason(status: AccessStatus | null): string | nul
 			: 'No access store: start ikenga-server with a data directory.';
 	}
 	if (!status.adminStrength) {
-		return `Only the host, a signed-in browser or a Full device can change this — this device is ${TIER_LABELS[status.credential.tier].label}.`;
+		return `Only this computer, a browser signed in with a password or a device with full control can change this. This device is set to ${TIER_WORDS[status.credential.tier].label}.`;
 	}
 	return null;
 }
@@ -84,7 +85,7 @@ export function thisDeviceDisabledReason(status: AccessStatus | null): string | 
 	if (!status) return null;
 	if (!status.credential.deviceId) return 'A signed-in browser is not a paired device.';
 	if (!TIER_CAPS[status.credential.tier].includes('approve')) {
-		return `This device can't approve — it is ${TIER_LABELS[status.credential.tier].label}.`;
+		return `This device can’t answer requests: it is set to ${TIER_WORDS[status.credential.tier].label}.`;
 	}
 	return null;
 }

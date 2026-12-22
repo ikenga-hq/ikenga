@@ -10,7 +10,7 @@ import { EngineLogo } from '@/conversation/engine-logo';
 import { openConversation } from '@/shell/conversations/open';
 import { useConversationsEnabled } from '@/shell/conversations/store';
 import { honestRpcError } from '@/lib/transport/unavailable';
-import { PanelButton } from '@/shell/notifications/needs-you-row';
+import { PanelButton } from '@/components/ui/panel-button';
 import { Notice } from '@/shell/work-lists/list';
 
 const LIMIT = 15;

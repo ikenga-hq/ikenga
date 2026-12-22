@@ -60,7 +60,7 @@ describe('remote inbox read model (G-ACCESS §5.7)', () => {
 			inboxCardReason(row({ can_decide: false, waiting_on: 'device' }), approve, null)
 		).toMatch(/this device only/);
 		expect(inboxCardReason(row({ can_decide: false, waiting_on: 'approve' }), dispatch, null)).toBe(
-			"This device can't approve — it is View + dispatch"
+			"This device can’t answer requests: it is set to Watch and instruct"
 		);
 		expect(
 			inboxCardReason(

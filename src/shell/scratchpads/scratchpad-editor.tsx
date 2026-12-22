@@ -25,7 +25,7 @@ import {
 	usePadStore,
 } from '@/lib/work-lists/scratchpads';
 import { errorText, onDay, plural, writerName } from '@/lib/work-lists/words';
-import { PanelButton } from '@/shell/notifications/needs-you-row';
+import { PanelButton } from '@/components/ui/panel-button';
 import { CouldNotRead, Notice, Reading } from '@/shell/work-lists/list';
 import { NotHere } from '@/shell/work-lists/not-here';
 import { FIELD } from '@/shell/work-lists/page';

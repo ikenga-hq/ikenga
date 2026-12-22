@@ -16,7 +16,8 @@ import {
 import { forgetText, keepText, keptText } from '@/lib/work-lists/kept-text';
 import { invalidateTodos, STATUS_WORD, statusWord, type TodoView } from '@/lib/work-lists/todos';
 import { dayAndTime, errorText, writerName } from '@/lib/work-lists/words';
-import { PanelButton, StateMark } from '@/shell/notifications/needs-you-row';
+import { PanelButton } from '@/components/ui/panel-button';
+import { StateMark } from '@/shell/notifications/needs-you-row';
 import { Notice } from '@/shell/work-lists/list';
 import { FIELD, Facts } from '@/shell/work-lists/page';
 import type { TodoChanges } from './use-todo-change';

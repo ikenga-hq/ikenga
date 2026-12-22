@@ -48,25 +48,35 @@ afterEach(() => {
 });
 
 describe('PairConfirm', () => {
-	it('shows the request, the code and the four words; defaults to View + dispatch', () => {
+	it('shows the request, the code and the four words; starts on Watch and instruct', () => {
 		render(<PairConfirm request={request} now={13_000} />);
 		expect(screen.getByText('Pixel 9 · Chrome')).toBeTruthy();
 		expect(screen.getByText('100.94.12.31')).toBeTruthy();
-		expect(screen.getByText('12 s ago')).toBeTruthy();
+		expect(screen.getByText('12 seconds ago')).toBeTruthy();
 		expect(screen.getByText('K7P-42Q')).toBeTruthy();
-		expect(screen.getByText('graph · colossal · bacon · whinny')).toBeTruthy();
-		expect(screen.queryByText('Full')).toBeNull();
+		expect(screen.getAllByRole('listitem').map((li) => li.textContent?.trim())).toEqual([
+			'graph',
+			'colossal',
+			'bacon',
+			'whinny',
+		]);
+		// P-9: full control is never offered here.
+		expect(screen.getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual([
+			'view',
+			'dispatch',
+			'approve',
+		]);
 		expect(
-			screen.getByText('Everything above, plus sending instructions to a session.')
-		).toBeTruthy();
+			(screen.getByRole('radio', { name: 'Watch and instruct' }) as HTMLInputElement).checked
+		).toBe(true);
 	});
 
-	it('Pair device sends the chosen tier; Deny sends deny', async () => {
+	it('pairing sends the chosen tier; Deny sends deny', async () => {
 		usePairWatch.setState({ watching: { 'pid-1': Date.now() + 60_000 }, pending: [request] });
 		mocks.accessPairDecide.mockResolvedValue({ device: { deviceId: 'd1' } });
 		render(<PairConfirm request={request} now={13_000} />);
-		fireEvent.click(screen.getByRole('tab', { name: 'Dispatch + approve' }));
-		fireEvent.click(screen.getByRole('button', { name: 'Pair device' }));
+		fireEvent.click(screen.getByRole('radio', { name: 'Watch, instruct and answer' }));
+		fireEvent.click(screen.getByRole('button', { name: 'They match, pair it' }));
 		await waitFor(() =>
 			expect(mocks.accessPairDecide).toHaveBeenCalledWith('pid-1', 'allow', 'approve')
 		);
@@ -78,6 +88,24 @@ describe('PairConfirm', () => {
 		await waitFor(() =>
 			expect(mocks.accessPairDecide).toHaveBeenCalledWith('pid-1', 'deny', undefined)
 		);
+	});
+});
+
+describe('a decision that didn’t go through', () => {
+	it('says nothing was paired when the request is over, after the dialog goes', async () => {
+		usePairWatch.setState({ watching: { 'pid-1': Date.now() + 60_000 }, pending: [request] });
+		mocks.accessPairPending.mockResolvedValue([]);
+		mocks.accessPairDecide.mockRejectedValue(new Error('expired: this request expired'));
+		render(<PairConfirmOverlay />);
+		fireEvent.click(screen.getByRole('button', { name: 'They match, pair it' }));
+		expect(await screen.findByText('That request is over. Nothing was paired.')).toBeTruthy();
+	});
+
+	it('doesn’t claim either way when there is no clear answer', async () => {
+		mocks.accessPairDecide.mockRejectedValue(new Error('Failed to fetch'));
+		render(<PairConfirm request={request} now={13_000} />);
+		fireEvent.click(screen.getByRole('button', { name: 'They match, pair it' }));
+		expect((await screen.findByRole('alert')).textContent).toMatch(/^Couldn’t confirm this/);
 	});
 });
 
@@ -123,7 +151,7 @@ describe('Pair sheet → confirm hand-off (review B1)', () => {
 			device: { deviceId: 'd1', name: 'Pixel 9 · Chrome' },
 		});
 		render(<Desktop />);
-		const pair = await screen.findByRole('button', { name: 'Pair device' });
+		const pair = await screen.findByRole('button', { name: 'They match, pair it' });
 		await waitFor(() => expect(document.querySelector('[data-state="pair"]')).toBeNull());
 		expect(document.body.style.pointerEvents).not.toBe('none');
 		fireEvent.pointerDown(pair);
@@ -132,7 +160,9 @@ describe('Pair sheet → confirm hand-off (review B1)', () => {
 			expect(mocks.accessPairDecide).toHaveBeenCalledWith('pid-1', 'allow', 'dispatch')
 		);
 		expect(mocks.accessPairCancel).not.toHaveBeenCalled();
-		expect(await screen.findByText('Paired Pixel 9 · Chrome · View + dispatch')).toBeTruthy();
+		expect(
+			await screen.findByText('Pixel 9 · Chrome is paired. It may watch and instruct.')
+		).toBeTruthy();
 	});
 
 	it('Deny decides deny, never cancels, and toasts the dead code', async () => {
@@ -145,8 +175,8 @@ describe('Pair sheet → confirm hand-off (review B1)', () => {
 			expect(mocks.accessPairDecide).toHaveBeenCalledWith('pid-1', 'deny', undefined)
 		);
 		expect(mocks.accessPairCancel).not.toHaveBeenCalled();
-		expect(await screen.findByText('Denied · the code is now dead')).toBeTruthy();
-		expect(screen.queryByRole('button', { name: 'Pair device' })).toBeNull();
+		expect(await screen.findByText('Denied. The code no longer works.')).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'They match, pair it' })).toBeNull();
 	});
 
 	it('closing the sheet on an open code still cancels it', async () => {
@@ -155,7 +185,7 @@ describe('Pair sheet → confirm hand-off (review B1)', () => {
 		mocks.accessPairCancel.mockResolvedValue({});
 		render(<Desktop />);
 		await screen.findByText('K7P-42Q');
-		fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0]!);
 		await waitFor(() => expect(mocks.accessPairCancel).toHaveBeenCalledWith('pid-1'));
 	});
 
@@ -184,7 +214,7 @@ describe('Pair sheet → confirm hand-off (review B1)', () => {
 		}
 		expect(
 			insecureCookieWarning({ pairUrl: 'http://192.168.1.9:4000/remote/pair', cookieSecure: true })
-		).toMatch(/plain HTTP/);
+		).toMatch(/isn’t encrypted/);
 		expect(
 			insecureCookieWarning({ pairUrl: 'http://127.0.0.1:4000/remote/pair', cookieSecure: true })
 		).toBeNull();
@@ -192,7 +222,7 @@ describe('Pair sheet → confirm hand-off (review B1)', () => {
 		// with cookieSecure: true still warns.
 		expect(
 			insecureCookieWarning({ pairUrl: 'http://100.94.12.30:4000/remote/pair', cookieSecure: true })
-		).toMatch(/plain HTTP/);
+		).toMatch(/isn’t encrypted/);
 	});
 });
 
