@@ -321,6 +321,15 @@ impl Session {
             .queued
             .into_iter()
             .filter_map(|q| serde_json::from_value(q).ok())
+            .map(|mut p: QueuedPrompt| {
+                // The data dir may have moved since this was logged.
+                for a in &mut p.attachments {
+                    if let Ok(found) = self.files.resolve(std::slice::from_ref(&a.id)) {
+                        *a = found.into_iter().next().unwrap_or_else(|| a.clone());
+                    }
+                }
+                p
+            })
             .collect();
         self.hold_queue(match scan.last_end.as_deref() {
             Some("cancelled") if scan.open_turn.is_none() => End::Cancelled,

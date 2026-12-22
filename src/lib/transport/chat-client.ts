@@ -55,6 +55,13 @@ export interface SessionCapabilities {
 /** What a prompt carries. An attachment is uploaded first (spec §6.6). */
 export type PromptBlock = { type: 'text'; text: string } | { type: 'attachment'; id: string };
 
+/** A prompt waiting its turn. `path` is left out of its attachments. */
+export interface QueuedPrompt {
+	client_id: string;
+	text: string;
+	attachments?: { id: string; name: string; mime: string; size: number }[];
+}
+
 /** One logged event: an ACP `SessionUpdate` (`sessionUpdate`), or one of
  *  Ikenga's own (`type`). Show an unknown one as such; never drop it. */
 export type SessionEvent = Record<string, unknown> & { sessionUpdate?: string; type?: string };
@@ -91,7 +98,7 @@ export type ChatServerMessage =
 	| SessionEventMessage
 	| {
 			type: 'queued';
-			prompts: { client_id: string; text: string }[];
+			prompts: QueuedPrompt[];
 			/** Set when they wait for a person (`releaseQueue`), not for the turn:
 			 *  how the last turn ended. */
 			held: 'cancelled' | 'error' | 'interrupted' | 'expired' | null;

@@ -169,6 +169,17 @@ pub(super) async fn archive(state: &AppState, args: &Value) -> RpcResponse {
     answer("session_archive", r)
 }
 
+/// For good. `busy` while a turn runs.
+pub(super) async fn delete(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let id = req_str(args, ID).map_err(bad)?;
+        host(state)?.delete(&id).await?;
+        Ok(Value::Null)
+    }
+    .await;
+    answer("session_delete", r)
+}
+
 /// Older events: `{sessionId, beforeSeq?, limit?}` → the page before
 /// `beforeSeq`, oldest first, as the socket would have sent them. `cwd` is
 /// what a share is narrowed by.

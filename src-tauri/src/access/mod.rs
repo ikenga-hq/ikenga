@@ -1018,6 +1018,9 @@ mod tests {
             route_requirement("/__viewer/tok/index.html").unwrap().class,
             ArmClass::Shared
         );
+        let files = route_requirement("/api/sessions/s1/attachments/a1").unwrap();
+        assert_eq!(files.class, ArmClass::Shared);
+        assert_eq!(files.caps, CapSet::of(&[Cap::Sessions]));
         assert!(route_requirement("/api/rpc").is_none());
         assert_eq!(
             route_requirement("/internal/push/events").unwrap().class,

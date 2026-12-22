@@ -357,9 +357,8 @@ async fn act(
         ClientMessage::Attach { .. } => Ok(json!({})),
         ClientMessage::Prompt { client_id, content } => {
             around.may_start().await?;
-            let outcome = session
-                .prompt(client_id, PromptContent::parse(&content)?, by)
-                .await?;
+            let content = PromptContent::parse(&content)?;
+            let outcome = session.prompt(client_id, content, by).await?;
             Ok(json!({ "status": outcome }))
         }
         ClientMessage::Unqueue { client_id } => {

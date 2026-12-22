@@ -119,22 +119,24 @@ class Device {
 	event(type: string, from: number) {
 		return this.until(type, from, (m) => m.event?.type === type).then((m) => m.event);
 	}
-	prompt(text: string) {
+	prompt(text: string, attachments: string[] = []) {
 		const from = this.got.length;
-		const content = [{ type: 'text', text }];
+		const content: Json[] = attachments.map((id) => ({ type: 'attachment', id }));
+		content.push({ type: 'text', text });
 		this.send({ type: 'prompt', client_id: crypto.randomUUID(), content });
 		return from;
 	}
 	/** Send, optionally act on what it asks, and wait for the end. */
-	async turn(text: string, onAsk?: (ask: Json) => unknown) {
-		const from = this.prompt(text);
+	async turn(text: string, onAsk?: (ask: Json) => unknown, attachments: string[] = []) {
+		const from = this.prompt(text, attachments);
 		if (onAsk) {
 			const isAsk = (m: Json) => /^(ask|question)_opened$/.test(m.event?.type);
 			await onAsk((await this.until('an ask', from, isAsk)).event);
 		}
 		const end = await this.event('turn_ended', from);
 		await this.until('idle', from, (m) => m.type === 'state' && m.session.state === 'idle');
-		return { end, said: said(this.got.slice(from)) };
+		const events = this.got.slice(from).flatMap((m) => (m.event ? [m.event] : []));
+		return { end, said: said(this.got.slice(from)), events };
 	}
 	seqs() {
 		return this.got.filter((m) => m.type === 'event').map((m) => m.seq as number);
@@ -145,6 +147,18 @@ const said = (all: Json[]) =>
 		.filter((m) => m.event?.sessionUpdate === 'agent_message_chunk')
 		.map((m) => m.event.content.text)
 		.join('');
+const attachments = (id: string, more = '', init: RequestInit = {}) =>
+	fetch(`${BASE}/api/sessions/${id}/attachments${more}`, {
+		...init,
+		headers: { authorization: `Bearer ${TOKEN}` },
+	});
+async function attach(id: string, name: string, body: BodyInit): Promise<Json> {
+	const query = `?name=${encodeURIComponent(name)}`;
+	const r = await attachments(id, query, { method: 'POST', body });
+	const said = await r.text();
+	if (!r.ok) throw new Error(`upload: ${r.status} ${said}`);
+	return JSON.parse(said);
+}
 const decide = (ask: Json, decision: string) =>
 	rpc('permission_decide', { notificationId: ask.notification_id, decision });
 /** Processes working in the conversation's folder (Linux). */
@@ -206,6 +220,43 @@ try {
 		const { end, said } = await d.turn('PROBE:shell:touch denied.txt', (a) => decide(a, 'deny'));
 		must(!existsSync(join(work, 'denied.txt')), 'it ran');
 		return `${end.reason}: ${said.slice(0, 80)}`;
+	});
+	await check('reads an attachment without asking, and nothing else beside it', async () => {
+		const note = await attach(id, 'my note.txt', 'the magic word is TURTLE');
+		must(note.path.startsWith(join(data, 'session-files', id)), note.path);
+		const read = await d.turn(`PROBE:read:${note.path}`, undefined, [note.attachmentId]);
+		const asked = read.events.filter((e) => e.type === 'ask_opened');
+		must(asked.length === 0, `it asked: ${JSON.stringify(asked)}`);
+		must(read.said.includes('TURTLE'), read.said);
+		const other = join(data, 'session-files', 'other.txt');
+		await Bun.write(other, 'not for this conversation');
+		const refused = await d.turn(`PROBE:read:${other}`, (a) => decide(a, 'deny'));
+		must(!refused.said.includes('not for this'), refused.said);
+		const { name } = read.events.find((e) => e.type === 'user_message').from;
+		must(name, 'the message does not say which device sent it');
+		return `from ${name}`;
+	});
+	await check('sees a picture', async () => {
+		const png = Buffer.from(
+			'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+			'base64'
+		);
+		const { attachmentId, mime } = await attach(id, 'dot', png);
+		must(mime === 'image/png', mime);
+		const { said } = await d.turn('PROBE:look', undefined, [attachmentId]);
+		must(said === 'PICTURES image/png', said);
+		const back = await attachments(id, `/${attachmentId}`);
+		must(Buffer.from(await back.arrayBuffer()).equals(png), 'it came back different');
+		const taken = await attachments(id, `/${attachmentId}`, { method: 'DELETE' });
+		must(taken.status === 409, `a sent one was taken back: ${taken.status}`);
+		return said;
+	});
+	await check('shows the file a command made', async () => {
+		const run = 'PROBE:shell:printf x > chart.png; echo saved chart.png';
+		const { events } = await d.turn(run, (a) => decide(a, 'allow_once'));
+		const made = events.filter((e) => e.type === 'file');
+		must(made.length === 1 && made[0].path === join(work, 'chart.png'), JSON.stringify(made));
+		return made[0].mime;
 	});
 	await check('asks a question and hears the answer', async () => {
 		const { said } = await d.turn('PROBE:question', (a) => {
@@ -298,6 +349,24 @@ try {
 			return ends.length === 3 && ends.at(-1).event.reason === 'end_turn';
 		});
 		return 'SIGKILL, restart, --resume; the queue was held, then followed';
+	});
+	await check('a deleted conversation is gone, and its files', async () => {
+		const other: string = (await rpc('session_create', { cwd: work })).id;
+		await attach(other, 'a.txt', 'a');
+		const o = await Device.open(other);
+		await o.turn('PROBE:text');
+		await rpc('session_delete', { sessionId: other });
+		const gone = await rpc('session_get', { sessionId: other }).then(
+			() => 'still there',
+			(e) => String(e)
+		);
+		must(gone.includes('not_found'), gone);
+		must(engines().length === 1, `engines: ${engines()}`);
+		const left = ['chi-cache', 'session-files']
+			.flatMap((f) => readdirSync(join(data, f)))
+			.filter((f) => f.startsWith(other));
+		must(left.length === 0, `left: ${left}`);
+		return undefined;
 	});
 	await check('a server told to stop ends the turn and leaves no engine', async () => {
 		const from = d.prompt('PROBE:slow');

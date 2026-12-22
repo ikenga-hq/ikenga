@@ -12,8 +12,8 @@
 //! * [`driver`] / [`claude`] — what an engine must do, and Claude doing it.
 //! * [`store`] — the session's `chi_cache` row.
 //! * [`asks`] — its approvals and questions in the notification centre.
-//! * [`socket`] — one device watching and steering one session.
 //! * [`files`] — what people attach to it, and what the engine makes.
+//! * [`socket`] — one device watching and steering one session.
 
 pub mod asks;
 pub mod claude;

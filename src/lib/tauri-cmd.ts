@@ -16,7 +16,12 @@ import type {
 	SettingsWriteOptions,
 } from '@/lib/settings/types';
 import { getTransport, isRemoteWebSession, isTauri, type RpcTransport } from './transport';
-import type { SessionCapabilities, SessionEventMessage, SessionRow } from './transport/chat-client';
+import type {
+	QueuedPrompt,
+	SessionCapabilities,
+	SessionEventMessage,
+	SessionRow,
+} from './transport/chat-client';
 import { getFsSocketClient } from './transport/fs-socket';
 import { attachRemotePty } from './transport/pty-socket';
 import { currentPrincipal, fetchAuthMe, isT1Session } from './transport/t1-session';
@@ -5421,7 +5426,7 @@ export async function sessionCreate(opts: {
 
 export async function sessionGet(sessionId: string): Promise<
 	SessionRow & {
-		queue: { client_id: string; text: string }[];
+		queue: QueuedPrompt[];
 		/** Why the queue waits for a person; see `ChatServerMessage` `queued`. */
 		held: 'cancelled' | 'error' | 'interrupted' | 'expired' | null;
 		turn_started_at: number | null;

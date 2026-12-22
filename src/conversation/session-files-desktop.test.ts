@@ -8,9 +8,14 @@ const cmd = vi.hoisted(() => ({
 	sessionAttachmentRemove: vi.fn(),
 }));
 vi.mock('@/lib/tauri-cmd', () => cmd);
+vi.mock('@/lib/transport', () => ({
+	isBrowserHost: () => false,
+	currentShare: () => null,
+	transportToken: () => null,
+}));
 
 import { MAX_ATTACHMENT_BYTES, type SessionFile } from './files';
-import { readSessionFile, removeAttachment, uploadAttachment } from './session-files-desktop';
+import { readSessionFile, removeAttachment, uploadAttachment } from './session-files';
 
 const kept: SessionFile = {
 	attachmentId: 'a1',
@@ -21,6 +26,15 @@ const kept: SessionFile = {
 };
 const inProject = { ...kept, attachmentId: null, path: '/work/notes.txt' };
 const notes = () => new File(['hi'], 'notes.txt', { type: 'text/plain' });
+
+// jsdom's Blob has no `arrayBuffer`.
+Blob.prototype.arrayBuffer ??= function (this: Blob) {
+	return new Promise((resolve) => {
+		const reader = new FileReader();
+		reader.onload = () => resolve(reader.result as ArrayBuffer);
+		reader.readAsArrayBuffer(this);
+	});
+};
 
 beforeEach(() => {
 	for (const f of Object.values(cmd)) f.mockReset();
@@ -58,7 +72,12 @@ describe('files of a conversation on the desktop', () => {
 		cmd.sessionAttachmentRemove.mockRejectedValue(
 			'session_attachment_remove: attachment_sent: A message carries this file.'
 		);
-		await expect(removeAttachment('s1', 'a1')).rejects.toThrow(/^A message carries this file\.$/);
+		await expect(removeAttachment('s1', 'a1')).rejects.toMatchObject({
+			code: 'attachment_sent',
+			message: 'A message carries this file.',
+		});
+		cmd.sessionAttachmentRemove.mockRejectedValue('session_attachment_remove: not_found: Gone.');
+		await removeAttachment('s1', 'a1');
 	});
 
 	it('reads an attachment, and a project file', async () => {
@@ -74,9 +93,9 @@ describe('files of a conversation on the desktop', () => {
 		cmd.sessionAttachmentRead.mockRejectedValue(
 			'session_attachment_read: not_found: That file is no longer here.'
 		);
-		await expect(readSessionFile('s1', kept)).rejects.toThrow(/^gone$/);
+		await expect(readSessionFile('s1', kept)).rejects.toMatchObject({ code: 'gone' });
 		cmd.fsRead.mockRejectedValueOnce('read failed: No such file or directory (os error 2)');
-		await expect(readSessionFile('s1', inProject)).rejects.toThrow(/^gone$/);
+		await expect(readSessionFile('s1', inProject)).rejects.toMatchObject({ code: 'gone' });
 		cmd.fsRead.mockRejectedValueOnce('path not allowed');
 		await expect(readSessionFile('s1', inProject)).rejects.toThrow('path not allowed');
 	});
