@@ -7,12 +7,13 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
-import { useCallback, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
+import { PanelButton } from '@/components/ui/panel-button';
 import { cn } from '@/components/ui/utils';
-import { usePaneStore } from '@/lib/panes/pane-store';
 import { pathKey, splitPath } from '@/lib/paths/spelling';
 import { commentList, type FileEntry, fsList, fsRead, fsWriteNew } from '@/lib/tauri-cmd';
 import { toast } from '@/lib/toast';
+import { errorText, plural } from '@/lib/work-lists/words';
 
 /** Pure: given an artifact path and the file lists at its parent dir +
  *  variant subdir, return the ordered version set with the canonical
@@ -161,173 +162,134 @@ export async function copyAsNewVersion(
 	throw new Error('No free version name was found.');
 }
 
-interface VersionStripProps {
-	paneId: string;
-	path: string;
-}
-
-export function VersionStrip({ paneId, path }: VersionStripProps) {
-	const replaceActiveView = usePaneStore((s) => s.replaceActiveViewAndPushHistory);
+/** Every version of the page at `path`, and how many open comments each has. */
+export function useVersions(path: string) {
 	const { dir: parentDir, sep, name: openedName } = splitPath(path);
 	const dot = openedName.lastIndexOf('.');
-	const openedBase = dot > 0 ? openedName.slice(0, dot) : openedName;
 	const extension = dot > 0 ? openedName.slice(dot) : '';
-	// Recover the family stem so the legacy variant subdir (`<stem>/`) is
-	// looked up by the same family the opened path belongs to — opening
-	// `foo-v2.html` still pulls in variants from `foo/`.
-	const stem = versionStem(openedBase);
-	const canonicalName = `${stem}${extension}`;
+	// Opening `foo-v2.html` still finds what is in `foo/`.
+	const stem = versionStem(dot > 0 ? openedName.slice(0, dot) : openedName);
 	const variantSubDir = `${parentDir}${sep}${stem}`;
 
 	const parentQuery = useQuery({
-		queryKey: ['artifact-studio', 'version-strip', 'parent', parentDir],
+		queryKey: ['artifact-studio', 'versions', 'parent', parentDir],
 		queryFn: () => fsList(parentDir),
 		staleTime: 2_000,
+		refetchInterval: 15_000,
+		retry: false,
 	});
 	const variantQuery = useQuery({
-		queryKey: ['artifact-studio', 'version-strip', 'variant', variantSubDir],
-		queryFn: async () => {
-			try {
-				return await fsList(variantSubDir);
-			} catch {
-				return [] as FileEntry[];
-			}
-		},
+		queryKey: ['artifact-studio', 'versions', 'inside', variantSubDir],
+		// Most pages have no such folder.
+		queryFn: () => fsList(variantSubDir).catch(() => [] as FileEntry[]),
 		staleTime: 2_000,
 	});
-
 	const versions = useMemo(
 		() => computeVersions(path, parentQuery.data ?? [], variantQuery.data ?? []),
 		[path, parentQuery.data, variantQuery.data]
 	);
-
-	const pinsQuery = useQuery({
-		queryKey: ['artifact-studio', 'version-strip', 'pins', versions.map((v) => v.path).join('|')],
+	const openComments = useQuery({
+		queryKey: ['artifact-studio', 'versions', 'comments', ...versions.map((v) => v.path)],
 		queryFn: async () => {
-			const counts = new Map<string, { open: number; inProgress: number }>();
-			for (const v of versions) {
-				const list = await commentList({ artifactPath: v.path, includeResolved: false });
-				counts.set(v.path, {
-					open: list.filter((p) => p.status === 'open').length,
-					inProgress: list.filter((p) => p.status === 'in_progress').length,
-				});
-			}
-			return counts;
+			const lists = await Promise.all(
+				versions.map((v) => commentList({ artifactPath: v.path, includeResolved: false }))
+			);
+			return Object.fromEntries(versions.map((v, i) => [v.path, lists[i]?.length ?? 0]));
 		},
 		staleTime: 2_000,
-		enabled: versions.length > 0,
+		retry: false,
 	});
+	return {
+		versions,
+		/** Read at least once: until then `versions` is only the open file. */
+		known: parentQuery.data !== undefined,
+		problem: parentQuery.isError ? errorText(parentQuery.error) : null,
+		openComments: openComments.data,
+		canonicalName: `${stem}${extension}`,
+	};
+}
 
-	const onPick = useCallback(
-		(targetPath: string) => {
-			if (targetPath === path) return;
-			replaceActiveView(paneId, {
-				kind: 'artifact-studio',
-				path: targetPath,
-				density: 'loupe',
-			});
-		},
-		[paneId, path, replaceActiveView]
-	);
+const withoutEnding = (name: string) => name.replace(/\.html?$/i, '');
 
-	const onCompare = useCallback(
-		(targetPath: string) => {
-			if (targetPath === path) return;
-			replaceActiveView(paneId, {
-				kind: 'artifact-studio',
-				path,
-				density: 'compare',
-				vs: targetPath,
-			});
-		},
-		[paneId, path, replaceActiveView]
-	);
-
+export function VersionStrip({
+	path,
+	found,
+	mayNotWrite,
+	onPick,
+}: {
+	path: string;
+	found: ReturnType<typeof useVersions>;
+	/** Why a new one can't be made here, or null. */
+	mayNotWrite: string | null;
+	onPick: (path: string) => void;
+}) {
+	const { versions, known, problem, openComments, canonicalName } = found;
 	const [making, setMaking] = useState(false);
 	const onNew = async () => {
-		if (making) return;
+		if (making || mayNotWrite) return;
 		setMaking(true);
 		try {
-			const newPath = await copyAsNewVersion(
-				path,
-				canonicalName,
-				versions.map((v) => v.name)
+			onPick(
+				await copyAsNewVersion(
+					path,
+					canonicalName,
+					versions.map((v) => v.name)
+				)
 			);
-			replaceActiveView(paneId, { kind: 'artifact-studio', path: newPath, density: 'loupe' });
 		} catch (e) {
-			toast({
-				label: `Couldn’t make a new version: ${e instanceof Error ? e.message : String(e)}`,
-				variant: 'error',
-			});
+			toast({ label: `Couldn’t make a new version: ${errorText(e)}`, variant: 'error' });
 		} finally {
 			setMaking(false);
 		}
 	};
-
-	if (parentQuery.isLoading) {
-		return (
-			<div className="flex shrink-0 items-center border-t border-border bg-muted/10 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.10em] text-muted-foreground">
-				versions: loading…
-			</div>
-		);
-	}
-
+	const open = pathKey(path);
 	return (
-		<div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-t border-border bg-muted/10 px-3 py-1.5">
-			<span className="mr-1 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
-				versions:
-			</span>
-			{versions.map((v) => {
-				const pins = pinsQuery.data?.get(v.path);
-				const totalOpen = (pins?.open ?? 0) + (pins?.inProgress ?? 0);
-				return (
-					<button
-						key={v.path}
-						type="button"
-						onClick={() => onPick(v.path)}
-						onContextMenu={(e) => {
-							e.preventDefault();
-							if (!v.isCanonical) onCompare(v.path);
-						}}
-						title={
-							v.isCanonical
-								? 'canonical (right-click to open in compare → another sibling)'
-								: 'click to open · right-click to compare with current'
-						}
-						className={cn(
-							'flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[10px] transition-colors',
-							v.isCanonical
-								? 'border-foreground/40 bg-background text-foreground'
-								: 'border-border text-muted-foreground hover:border-foreground/40 hover:text-foreground'
-						)}
-					>
-						<span>{v.isCanonical ? '◉' : '○'}</span>
-						<span className="truncate max-w-[160px]">{v.name}</span>
-						{totalOpen > 0 && (
-							<span
+		<div className="flex shrink-0 items-center gap-3 border-t border-border px-3 py-2">
+			<span className="shrink-0 text-xs text-muted-foreground">Versions</span>
+			{problem && !known ? (
+				<span role="alert" className="min-w-0 flex-1 truncate text-[13px] text-foreground">
+					Couldn’t look for other versions: {problem}
+				</span>
+			) : (
+				<fieldset className="flex min-w-0 flex-1 gap-0.5 overflow-x-auto p-0.5">
+					<legend className="sr-only">Versions of this page</legend>
+					{versions.map((v) => {
+						const n = openComments?.[v.path] ?? 0;
+						const current = pathKey(v.path) === open;
+						const more = [
+							known && v.isCanonical && versions.length > 1 && 'in use',
+							n > 0 && plural(n, 'comment'),
+						].filter(Boolean);
+						return (
+							<button
+								key={v.path}
+								type="button"
+								aria-pressed={current}
+								title={v.path}
+								onClick={() => !current && onPick(v.path)}
 								className={cn(
-									'rounded-full px-1.5 text-[9px]',
-									(pins?.open ?? 0) > 0
-										? 'bg-destructive/15 text-destructive'
-										: 'bg-[var(--achievement)]/15 text-[var(--achievement)]'
+									'h-7 shrink-0 rounded-[var(--radius-sm)] border px-2.5 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+									current
+										? 'border-[var(--edge)] bg-[var(--bg-raised)] font-medium text-foreground'
+										: 'border-transparent text-muted-foreground hover:text-foreground'
 								)}
 							>
-								{totalOpen}
-							</span>
-						)}
-					</button>
-				);
-			})}
-			<button
-				type="button"
-				onClick={() => void onNew()}
+								{[withoutEnding(v.name), ...more].join(', ')}
+							</button>
+						);
+					})}
+				</fieldset>
+			)}
+			<PanelButton
+				kind="quiet"
 				disabled={making}
-				title="Branch a new variant from the current artifact"
-				className="ml-1 flex items-center gap-0.5 rounded border border-dashed border-border px-2 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground"
+				aria-disabled={mayNotWrite !== null}
+				title={mayNotWrite ?? 'A copy of this page as it is saved'}
+				onClick={() => void onNew()}
 			>
-				<Plus className="h-3 w-3" />
-				new
-			</button>
+				<Plus aria-hidden className="mr-1.5 h-4 w-4" />
+				{making ? 'Copying…' : 'New version'}
+			</PanelButton>
 		</div>
 	);
 }

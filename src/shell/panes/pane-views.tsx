@@ -1,12 +1,12 @@
-import { lazy, Suspense } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { pkgKernelStatus } from '@/lib/tauri-cmd';
+import { lazy, Suspense } from 'react';
 import type { PaneView } from '@/lib/panes/types';
-import { RouteView } from './views/route-view';
-import { TerminalView } from './views/terminal-view';
-import { ArtifactView } from './views/artifact-view';
+import { pkgKernelStatus } from '@/lib/tauri-cmd';
 import { ArtifactStudioView } from './views/artifact-studio-view';
+import { ArtifactView } from './views/artifact-view';
+import { RouteView } from './views/route-view';
 import { ScratchpadView } from './views/scratchpad-view';
+import { TerminalView } from './views/terminal-view';
 
 // The transcript, composer and Markdown load with the first conversation.
 const ConversationPaneView = lazy(() => import('./views/conversation-view'));
@@ -26,13 +26,7 @@ export function PaneBody({ paneId, view }: PaneBodyProps) {
 			return <ArtifactView path={view.path} paneId={paneId} line={view.line} col={view.col} />;
 		case 'artifact-studio':
 			return (
-				<ArtifactStudioView
-					path={view.path}
-					paneId={paneId}
-					density={view.density}
-					vs={view.vs}
-					attachedTerminalId={view.attachedTerminalId}
-				/>
+				<ArtifactStudioView path={view.path} paneId={paneId} density={view.density} vs={view.vs} />
 			);
 		case 'scratchpad':
 			return <ScratchpadView scope={view.scope} name={view.name} />;
@@ -45,20 +39,19 @@ export function PaneBody({ paneId, view }: PaneBodyProps) {
 	}
 }
 
-export { viewKey } from './view-key';
-
 // Pure label/subtitle logic lives in `pane-view-label.ts`, free of the heavy
 // view-component imports above — re-exported here so existing callers of
 // `pane-views` keep working unchanged. Callers that only need label text
 // (tab strip, address bar, ⌘K switcher) import `pane-view-label` directly
 // instead, so computing a title doesn't drag in the whole view registry.
 export {
+	type RouteLabelInfo,
 	routeLabelInfo,
 	shouldCapitalizeLabel,
 	viewLabel,
 	viewSubtitle,
-	type RouteLabelInfo,
 } from './pane-view-label';
+export { viewKey } from './view-key';
 
 /**
  * Resolves a PaneView to its webview UiRouteEntry if it's a webview route.

@@ -19,10 +19,10 @@ export function StudioNotice({
 			role="alert"
 			data-state={state}
 			className={cn(
-				'flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-1.5 text-xs',
+				'flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-1.5 text-[13px] text-foreground',
 				tone === 'error'
-					? 'border-destructive/40 bg-destructive/10 text-destructive'
-					: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+					? 'border-[var(--danger-mark)] bg-[var(--danger-wash)]'
+					: 'border-[var(--achievement-mark)] bg-[var(--achievement-wash)]'
 			)}
 		>
 			<AlertTriangle aria-hidden className="h-3.5 w-3.5 shrink-0" />

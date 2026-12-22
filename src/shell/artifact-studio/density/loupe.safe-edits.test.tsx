@@ -51,16 +51,15 @@ vi.mock('@/shell/artifact-studio/renderers', () => {
 	const Component = () => <iframe title="page" />;
 	return { pickRenderer: () => ({ Component }) };
 });
-vi.mock('@/shell/artifact-studio/version-strip', () => ({ VersionStrip: () => null }));
-vi.mock('@/shell/artifact-studio/dom-inspector', () => ({ domInspectorSlot: () => undefined }));
-vi.mock('@/shell/artifact-studio/studio-promote-dialog', () => ({
-	StudioPromoteDialog: () => null,
+vi.mock('@/shell/artifact-studio/version-strip', () => ({
+	VersionStrip: () => null,
+	useVersions: () => ({ versions: [], known: true, problem: null }),
 }));
-vi.mock('@/shell/artifact-studio/pin-composer', () => ({ PinComposer: () => null }));
-vi.mock('@/shell/artifact-studio/studio-terminal', () => ({
-	StudioTerminal: () => null,
-	StudioTerminalAttachButton: () => null,
-	TerminalChip: () => null,
+vi.mock('@/shell/artifact-studio/dom-inspector', () => ({ domInspectorSlot: () => undefined }));
+vi.mock('@/shell/artifact-studio/session-tab', () => ({ SessionTab: () => null }));
+vi.mock('@/shell/artifact-studio/send-to', () => ({
+	useSendTo: () => ({ to: { kind: 'copy' }, sessions: [], linked: null, now: 0 }),
+	useSendHeld: () => {},
 }));
 vi.mock('@ikenga/ui-lib', () => ({
 	CodeEditor: (p: { value: string; onChange: (v: string) => void; readOnly?: boolean }) => (
@@ -100,7 +99,7 @@ const open = async () => {
 			<StudioLoupe path={PATH} paneId="p1" />
 		</QueryClientProvider>
 	);
-	await screen.findByTitle('page');
+	await screen.findByTitle('page', {}, { timeout: 15_000 });
 	await settle();
 };
 const agentSaves = (s: string) =>
@@ -122,7 +121,7 @@ const editText = async (selector: string, originalHtml: string, innerHtml: strin
 	await say({ kind: 'text-edit-commit', selector, innerHtml, originalHtml });
 	await settle();
 };
-const textMode = () => fireEvent.click(screen.getByLabelText('Toggle text-edit mode'));
+const textMode = () => fireEvent.click(screen.getByRole('button', { name: 'Edit text' }));
 const code = () => {
 	fireEvent.click(screen.getByRole('tab', { name: /Code/ }));
 	return screen.getByLabelText<HTMLTextAreaElement>('code');
@@ -170,11 +169,13 @@ it('with unsaved edits, an agent’s save is never written over without asking',
 	await waitFor(() => expect(onDisk()).toBe(page('Mine')));
 });
 
-it('the pin button doesn’t write over an agent’s save either', async () => {
+it('a change to its details doesn’t write over an agent’s save either', async () => {
 	await open();
 	await agentSaves(page('Theirs'));
-	fireEvent.click(screen.getByLabelText('Toggle pin suggested'));
-	await waitFor(() => expect(onDisk()).toContain('"suggested": true'));
+	fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
+	fireEvent.click(screen.getByLabelText('Suggest pinning it'));
+	await save();
+	expect(onDisk()).toContain('"suggested": true');
 	expect(onDisk()).toContain('<h1>Theirs</h1>');
 });
 
@@ -283,9 +284,27 @@ it('an edit with no place in the file is said and kept, and never lands elsewher
 
 it('the manifest form keeps fields it doesn’t know', async () => {
 	await open();
-	fireEvent.click(screen.getByRole('tab', { name: /Manifest/ }));
+	fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
 	fireEvent.change(screen.getByDisplayValue('A'), { target: { value: 'B' } });
 	await save();
 	const saved = JSON.parse(/ikenga-manifest">([\s\S]*?)<\/script>/.exec(onDisk())?.[1] ?? '');
 	expect(saved).toEqual({ ...MANIFEST, name: 'B' });
+	// Passing through the JSON box changes nothing.
+	const before = onDisk();
+	fireEvent.blur(screen.getByLabelText('Data and permissions, as JSON'));
+	expect(screen.queryByLabelText('Unsaved changes')).toBeNull();
+	expect(onDisk()).toBe(before);
 });
+
+it('a page over 2 MB can be edited here, and one over 10 MB can’t', async () => {
+	h.disk.set(PATH, page('Old', 'x'.repeat(3 * 1024 * 1024)));
+	await open();
+	expect(code().readOnly).toBe(false);
+	cleanup();
+	h.disk.set(PATH, page('Old', 'x'.repeat(11 * 1024 * 1024)));
+	await open();
+	expect(code().readOnly).toBe(true);
+	expect(screen.getByRole('button', { name: 'Edit text' }).getAttribute('aria-disabled')).toBe(
+		'true'
+	);
+}, 30_000);

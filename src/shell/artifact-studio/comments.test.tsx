@@ -1,0 +1,286 @@
+// Making a comment and sending it. The rule under test: a line is only typed
+// into a session that is running Claude and isn't asking you something, and a
+// comment that wasn't sent is still there, saying so.
+
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+const h = vi.hoisted(() => ({
+	comments: [] as Record<string, unknown>[],
+	running: {} as Record<string, { name: string }>,
+	needs: { rows: [] as unknown[], state: 'ready' },
+	route: vi.fn(),
+	copied: vi.fn(),
+	setting: null as string | null,
+	readFails: false,
+	saveFails: false,
+	mayNotSend: null as string | null,
+}));
+vi.mock('@/lib/tauri-cmd', async (orig) => ({
+	...(await orig<typeof import('@/lib/tauri-cmd')>()),
+	commentList: async () => {
+		if (h.readFails) throw new Error('database is locked');
+		return h.comments.map((c) => ({ ...c }));
+	},
+	commentCreate: async (c: Record<string, unknown>) => {
+		if (h.saveFails) throw new Error('disk is full');
+		const made = {
+			sink: null,
+			status: 'open',
+			createdAt: Date.now(),
+			...c,
+			id: h.comments.length + 1,
+		};
+		h.comments.push(made);
+		return made;
+	},
+	commentSetStatus: async (id: number, status: string) => {
+		Object.assign(h.comments.find((c) => c.id === id) ?? {}, { status });
+	},
+	commentRoute: h.route,
+	pinScreenshotWrite: async () => '/shot.png',
+	ptyForegroundSnapshot: async () => h.running,
+	settingsGet: async () => h.setting,
+	settingsSet: async (_: string, v: string) => {
+		h.setting = v;
+	},
+}));
+vi.mock('@/lib/transport', async (orig) => ({
+	...(await orig<typeof import('@/lib/transport')>()),
+	writeClipboardText: h.copied,
+}));
+vi.mock('@/lib/queries/needs-you', async (orig) => ({
+	...(await orig<typeof import('@/lib/queries/needs-you')>()),
+	useNeedsYou: () => ({ ...h.needs, count: h.needs.rows.length, error: null, refetch: () => {} }),
+}));
+vi.mock('@/lib/keymap/dispatcher', () => ({ useCommands: () => {} }));
+vi.mock('@/shell/automations/use-access', () => ({
+	useMayNot: () => (cmd: string) => (cmd === 'comment_route' ? h.mayNotSend : null),
+}));
+vi.mock('./studio-terminal', () => ({ StudioTerminal: () => null }));
+
+import { useToastStore } from '@/lib/toast';
+import { useTerminalStore } from '@/terminal/session-store';
+import { CommentCard } from './comment-card';
+import { useComments } from './comments';
+import { resetHeldForTests, useSendHeld, useSendTo } from './send-to';
+import { SessionTab } from './session-tab';
+
+const PATH = '/p/a.html';
+const PICK = {
+	selector: 'h1',
+	positionX: 0.1,
+	positionY: 0.2,
+	screenshotBase64: 'AAAA',
+	screenshotWidth: 1,
+	screenshotHeight: 1,
+	elementLabel: 'h1 — 9 Missing',
+};
+const user = userEvent.setup();
+const said = () => useToastStore.getState().queue.map((t) => t.label);
+const asks = (terminal: string) => ({
+	id: 5,
+	kind: 'permission',
+	createdAt: 1,
+	updatedAt: 1,
+	count: 1,
+	title: 'asks',
+	body: 'rm',
+	action: { terminalId: terminal, sessionId: terminal },
+});
+
+function Studio() {
+	const comments = useComments(PATH);
+	const sending = useSendTo(PATH, 'p1');
+	useSendHeld(
+		(comments.all ?? []).map((c) => c.id),
+		sending.place
+	);
+	return (
+		<SessionTab
+			path={PATH}
+			paneId="p1"
+			comments={comments}
+			sending={sending}
+			picked={null}
+			missing={[]}
+			onPick={() => {}}
+		/>
+	);
+}
+let client: QueryClient;
+const show = (what: React.ReactNode) => {
+	client = new QueryClient();
+	return render(<QueryClientProvider client={client}>{what}</QueryClientProvider>);
+};
+const comment = async (text: string) => {
+	const box = await screen.findByLabelText('Comment on the whole page');
+	await user.type(box, text);
+	await user.click(within(box.closest('form') as HTMLElement).getByText(/^(Send|Copy|Save)$/));
+};
+
+beforeEach(() => {
+	localStorage.clear();
+	resetHeldForTests();
+	Object.assign(h, {
+		comments: [],
+		running: { pty1: { name: 'claude' } },
+		needs: { rows: [], state: 'ready' },
+		setting: null,
+		readFails: false,
+		saveFails: false,
+		mayNotSend: null,
+	});
+	h.copied.mockReset().mockResolvedValue(undefined);
+	h.route.mockReset().mockImplementation(async ({ id, overrideSink, preferredPtyId }) => {
+		Object.assign(h.comments.find((c) => c.id === id) ?? {}, { sink: overrideSink });
+		return {
+			sink: overrideSink,
+			ptyId: preferredPtyId ?? null,
+			clipboardText: overrideSink === 'clipboard' ? 'do it' : null,
+		};
+	});
+	useToastStore.setState({ queue: [] });
+	useTerminalStore.setState({
+		tabs: [
+			{
+				id: 't1',
+				ptyId: 'pty1',
+				title: 'claude',
+				status: 'running',
+				spec: { cwd: '/p', cmd: ['claude'] },
+				owner: { kind: 'sidepane' },
+				createdAt: 1,
+			},
+		] as never,
+		activeId: 't1',
+	});
+});
+afterEach(cleanup);
+
+it('goes to the session that is named, and says so', async () => {
+	show(<Studio />);
+	expect(await screen.findByLabelText(/^Send to: Session/)).toBeTruthy();
+	await comment('Bigger');
+	await waitFor(() => expect(said()[0]).toMatch(/^Sent to Session/));
+	expect(h.route).toHaveBeenCalledWith({
+		id: 1,
+		overrideSink: 'terminal',
+		preferredPtyId: 'pty1',
+	});
+	expect(await screen.findByText('Sent to a session.')).toBeTruthy();
+});
+
+it('waits while that session asks you something, and goes once it doesn’t', async () => {
+	h.needs = { rows: [asks('t1')], state: 'ready' };
+	const { rerender } = show(<Studio />);
+	await screen.findByLabelText(/^Send to: Session/);
+	await comment('Bigger');
+	expect(await screen.findByText(/^Goes to Session .* once you have answered it\.$/)).toBeTruthy();
+	expect(h.route).not.toHaveBeenCalled();
+
+	h.needs = { rows: [], state: 'ready' };
+	rerender(
+		<QueryClientProvider client={client}>
+			<Studio />
+		</QueryClientProvider>
+	);
+	await waitFor(() => expect(h.route).toHaveBeenCalledTimes(1));
+	expect(await screen.findByText('Sent to a session.')).toBeTruthy();
+});
+
+it('with what waits for you unknown, it isn’t sent, and says why', async () => {
+	h.needs = { rows: [], state: 'failed' };
+	show(<Studio />);
+	await screen.findByLabelText(/^Send to: Session/);
+	await comment('Bigger');
+	await waitFor(() => expect(said()[0]).toMatch(/Saved, but not sent\. Couldn’t tell whether/));
+	expect(h.route).not.toHaveBeenCalled();
+	expect(await screen.findByText('Not sent yet.')).toBeTruthy();
+});
+
+it('never types into a session that has stopped running Claude', async () => {
+	show(<Studio />);
+	await screen.findByLabelText(/^Send to: Session/);
+	h.running = { pty1: { name: 'bash' }, pty2: { name: 'claude' } };
+	await comment('Bigger');
+	await waitFor(() => expect(said()[0]).toMatch(/isn’t running Claude now/));
+	expect(h.route).not.toHaveBeenCalled();
+	expect(h.comments).toHaveLength(1);
+});
+
+it('with no session, it is copied, and a clipboard that refuses isn’t a copy', async () => {
+	h.running = {};
+	show(<Studio />);
+	expect(await screen.findByLabelText('Send to: the clipboard')).toBeTruthy();
+	await comment('One');
+	await waitFor(() => expect(said()[0]).toMatch(/^Copied\./));
+	h.copied.mockRejectedValue(new Error('denied'));
+	await comment('Two');
+	await waitFor(() => expect(said().join()).toMatch(/Saved, but not sent\. The clipboard/));
+});
+
+it('a comment that couldn’t be saved keeps its text, also through a restart', async () => {
+	h.saveFails = true;
+	show(<Studio />);
+	await comment('Do not lose this');
+	await waitFor(() => expect(said()[0]).toBe('Not saved: disk is full'));
+	cleanup();
+	show(<Studio />);
+	const box = await screen.findByLabelText<HTMLInputElement>('Comment on the whole page');
+	expect(box.value).toBe('Do not lose this');
+});
+
+it('comments that couldn’t be read are not "none"', async () => {
+	h.readFails = true;
+	show(<Studio />);
+	expect(await screen.findByText('Couldn’t read the comments')).toBeTruthy();
+	expect(screen.queryByText(/None yet/)).toBeNull();
+});
+
+it('done can be reopened, and numbers never move', async () => {
+	h.comments = ['One', 'Two'].map((text, i) => ({
+		id: i + 1,
+		text,
+		selector: 'p',
+		sink: 'clipboard',
+		status: i ? 'open' : 'resolved',
+		createdAt: Date.now(),
+	}));
+	show(<Studio />);
+	expect(await screen.findByText('1 open, 1 done')).toBeTruthy();
+	const rows = screen.getAllByRole('listitem').map((r) => r.textContent);
+	expect(rows[0]).toMatch(/^1One.*Done/);
+	expect(rows[1]).toMatch(/^2Two/);
+});
+
+it('someone who may comment and not send can save one', async () => {
+	h.mayNotSend = 'Only the owner can do this.';
+	show(<Studio />);
+	expect(screen.queryByLabelText(/^Send to/)).toBeNull();
+	await comment('Hello');
+	await waitFor(() => expect(said()[0]).toBe('Saved for the others here.'));
+	expect(h.route).not.toHaveBeenCalled();
+});
+
+it('beside the page: names the part, and Escape keeps what was typed', async () => {
+	const closed = vi.fn();
+	const card = (
+		<CommentCard pick={PICK} at={{ x: 5, y: 5 }} path={PATH} paneId="p1" onClose={closed} />
+	);
+	show(card);
+	expect(screen.getByRole('dialog', { name: 'Comment on “9 Missing”' })).toBeTruthy();
+	await user.type(screen.getByLabelText('Your comment'), 'Put this first');
+	await user.keyboard('{Escape}');
+	expect(closed).toHaveBeenCalledWith(false);
+	cleanup();
+	show(card);
+	expect(screen.getByLabelText<HTMLTextAreaElement>('Your comment').value).toBe('Put this first');
+	await act(async () => {});
+	await user.click(await screen.findByRole('button', { name: 'Send' }));
+	await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+	expect(h.comments[0]).toMatchObject({ selector: 'h1', text: 'Put this first' });
+	expect(Object.keys(localStorage).filter((k) => k.includes('comment.'))).toEqual([]);
+});

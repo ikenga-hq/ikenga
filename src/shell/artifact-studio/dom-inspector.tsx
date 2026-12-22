@@ -1,7 +1,7 @@
 // Artifact Studio loupe — DOM inspector (right rail "DOM" tab). Moved out of
 // `density/loupe.tsx` so its browser-session gate can be tested on its own.
 
-import { RefreshCw, TreePine } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { cn } from '@/components/ui/utils';
 import {
@@ -9,9 +9,10 @@ import {
 	fsUnwatch,
 	fsWatch,
 	type IykeDomResult,
-	iykeDomQuery,
 	isRemoteWebSession,
+	iykeDomQuery,
 } from '@/lib/tauri-cmd';
+import { FIELD } from '@/shell/work-lists/page';
 
 /**
  * The right rail's `dom` slot, or `undefined` (which hides the tab) in a
@@ -116,42 +117,44 @@ export function DomInspector({ paneId, path }: { paneId: string; path: string })
 	return (
 		<div className="flex h-full w-full flex-col">
 			<div className="flex shrink-0 items-center gap-1.5 border-b border-border bg-muted/10 px-2 py-1.5">
-				<TreePine className="h-3 w-3 text-muted-foreground" />
 				<input
 					type="text"
 					value={filter}
 					onChange={(e) => onFilterChange(e.target.value)}
-					placeholder="filter (role / name / value)…"
-					className="flex-1 rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[10px] placeholder:text-muted-foreground/60 focus:outline-none focus:ring-1 focus:ring-ring/50"
+					aria-label="Find a part"
+					placeholder="Find by role, name or value"
+					className={`${FIELD} h-8 flex-1`}
 				/>
 				<button
 					type="button"
 					onClick={() => refresh(filter)}
 					disabled={loading}
-					title="Refresh DOM tree"
-					aria-label="Refresh DOM tree"
-					className="flex h-5 w-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:opacity-40"
+					title="Read the page again"
+					aria-label="Read the page again"
+					className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground outline-none hover:bg-[var(--bg-raised)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
 				>
-					<RefreshCw className={cn('h-3 w-3', loading && 'animate-spin')} />
+					<RefreshCw
+						className={cn('h-4 w-4', loading && 'animate-spin motion-reduce:animate-none')}
+					/>
 				</button>
-				{result && (
-					<span className="font-mono text-[9px] uppercase tracking-[0.10em] text-muted-foreground">
-						gen {result.generation}
-					</span>
-				)}
 			</div>
-			<div className="flex-1 min-h-0 overflow-auto p-2 font-mono text-[11px] leading-snug">
+			<div className="flex-1 min-h-0 overflow-auto p-3 text-[13px]">
 				{error ? (
-					<div className="text-destructive">DOM probe failed: {error}</div>
+					<p role="alert">Couldn’t read the page’s parts: {error}</p>
 				) : !result ? (
-					<div className="text-muted-foreground">{loading ? 'Probing…' : 'No data yet.'}</div>
+					<div className="text-muted-foreground">
+						{loading ? 'Reading the page…' : 'Not read yet.'}
+					</div>
 				) : result.text.length === 0 ? (
 					<div className="text-muted-foreground">
-						Empty tree.{' '}
-						{filter ? 'No matches for the current filter.' : 'Iframe may still be loading.'}
+						{filter
+							? `Nothing matches “${filter}”.`
+							: 'No parts yet. The page may still be loading.'}
 					</div>
 				) : (
-					<pre className="whitespace-pre text-foreground/90">{result.text}</pre>
+					<pre className="whitespace-pre font-mono text-xs leading-relaxed text-foreground">
+						{result.text}
+					</pre>
 				)}
 			</div>
 		</div>

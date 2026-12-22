@@ -1,26 +1,8 @@
-// Promote-to-folder dialog.
-//
-// Per the Phase 4 decision: "ask each time" — show a dialog with checkboxes
-// so the user picks how much to split. Default folder name = manifest.id;
-// options: split CSS (extracts <style> blocks into assets/styles.css), split
-// JSX (extracts <script type="text/babel"> into assets/app.jsx), extract
-// mock data (pulls the <script id="ikenga-mock-data"> JSON into
-// assets/mock.json), copy linked images (resolves relative `src=` paths
-// next to the source and copies them to assets/).
-//
-// All splits round-trip back into the HTML as references (<link>, <script
-// src=>, etc.) so the promoted folder is a working artifact under the
-// folder-mode rules in the schema (entry: 'index.html').
-//
-// v0 scope: the dialog wires up CSS split, JSX split, mock-data split, and
-// manifest extraction. Linked-image copying is deferred — manifest writers
-// usually inline data-URIs for the icon and pull external images on demand
-// via the bridge, so this is rarely needed in practice. We expose the
-// checkbox but disable it with a "deferred" tooltip.
+// "Split into files": the page's styles, script, example data and details as
+// files of their own in a new folder, with an `index.html` that refers to them.
 
+import type { ArtifactManifest } from '@ikenga/contract/artifact';
 import { useCallback, useMemo, useState } from 'react';
-import { FolderTree, Loader2 } from 'lucide-react';
-import { ArtifactManifestSchema, type ArtifactManifest } from '@ikenga/contract/artifact';
 import {
 	Dialog,
 	DialogContent,
@@ -29,11 +11,12 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Switch } from '@/components/ui/switch';
-import { cn } from '@/components/ui/utils';
-import { fsWrite } from '@/lib/tauri-cmd';
+import { PanelButton } from '@/components/ui/panel-button';
+import { splitPath } from '@/lib/paths/spelling';
+import { fsWriteNew } from '@/lib/tauri-cmd';
+import { toast } from '@/lib/toast';
+import { errorText } from '@/lib/work-lists/words';
+import { FIELD } from '@/shell/work-lists/page';
 
 interface StudioPromoteDialogProps {
 	open: boolean;
@@ -47,14 +30,12 @@ interface PromoteOptions {
 	splitCss: boolean;
 	splitJsx: boolean;
 	extractMockData: boolean;
-	copyLinkedImages: boolean;
 }
 
 const DEFAULT_OPTIONS: PromoteOptions = {
 	splitCss: true,
 	splitJsx: true,
 	extractMockData: true,
-	copyLinkedImages: false,
 };
 
 export function StudioPromoteDialog({
@@ -79,28 +60,31 @@ export function StudioPromoteDialog({
 		setError(null);
 		try {
 			const result = promoteToFolder({ source, options, manifest });
-			const parentDir = path.replace(/\/[^/]+$/, '');
-			const targetDir = `${parentDir}/${folderName}`;
-
-			// fsWrite auto-creates parent dirs, so a single round of writes
-			// covers the folder structure.
-			const encoder = new TextEncoder();
+			const { dir, sep } = splitPath(path);
+			const file = (name: string, text: string | null) =>
+				text === null
+					? null
+					: fsWriteNew(
+							`${dir}${sep}${folderName.trim()}${sep}${name}`,
+							new TextEncoder().encode(text)
+						);
+			// The page first: if the folder has one already, nothing is written.
+			await file('index.html', result.html);
 			await Promise.all([
-				fsWrite(`${targetDir}/index.html`, encoder.encode(result.html)),
-				fsWrite(`${targetDir}/manifest.json`, encoder.encode(result.manifestJson)),
-				...(result.stylesCss
-					? [fsWrite(`${targetDir}/assets/styles.css`, encoder.encode(result.stylesCss))]
-					: []),
-				...(result.appJsx
-					? [fsWrite(`${targetDir}/assets/app.jsx`, encoder.encode(result.appJsx))]
-					: []),
-				...(result.mockJson
-					? [fsWrite(`${targetDir}/assets/mock.json`, encoder.encode(result.mockJson))]
-					: []),
+				file('manifest.json', result.manifestJson),
+				file(`assets${sep}styles.css`, result.stylesCss),
+				file(`assets${sep}app.jsx`, result.appJsx),
+				file(`assets${sep}mock.json`, result.mockJson),
 			]);
+			toast({ label: `Made the folder ${folderName.trim()}. This page is unchanged.` });
 			onOpenChange(false);
 		} catch (e) {
-			setError(e instanceof Error ? e.message : String(e));
+			const why = errorText(e);
+			setError(
+				why.includes('already exists')
+					? `${why}. Nothing there was replaced. Choose another folder name.`
+					: why
+			);
 		} finally {
 			setBusy(false);
 		}
@@ -110,75 +94,79 @@ export function StudioPromoteDialog({
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			<DialogContent className="max-w-md">
 				<DialogHeader>
-					<DialogTitle className="flex items-center gap-2">
-						<FolderTree className="h-4 w-4" />
-						Promote to folder
-					</DialogTitle>
+					<DialogTitle>Split into files</DialogTitle>
 					<DialogDescription>
-						Split this single-file artifact into a folder with separate manifest, styles, and
-						scripts. Pick what to extract.
+						Makes a folder beside this page, with its parts as separate files. The page itself stays
+						as it is.
 					</DialogDescription>
 				</DialogHeader>
-				<div className="flex flex-col gap-3 text-xs">
-					<div className="flex flex-col gap-1">
-						<span className="font-mono text-[10px] text-muted-foreground">folder name</span>
-						<Input
+				<div className="flex flex-col gap-3 text-[13px]">
+					<label className="flex flex-col gap-1">
+						<span className="text-xs text-muted-foreground">Folder name</span>
+						<input
 							value={folderName}
 							onChange={(e) => setFolderName(e.target.value)}
-							placeholder="my-artifact"
-							className="h-7 text-xs"
+							placeholder="my-page"
+							className={`${FIELD} h-8`}
 						/>
-					</div>
+					</label>
 					<OptionRow
-						label="Split CSS into assets/styles.css"
+						label="Styles, into assets/styles.css"
 						checked={options.splitCss}
 						onChange={(v) => update({ splitCss: v })}
 					/>
 					<OptionRow
-						label="Split JSX into assets/app.jsx"
+						label="Script, into assets/app.jsx"
 						checked={options.splitJsx}
 						onChange={(v) => update({ splitJsx: v })}
 					/>
 					<OptionRow
-						label="Extract mock data into assets/mock.json"
+						label="Example data, into assets/mock.json"
 						checked={options.extractMockData}
 						onChange={(v) => update({ extractMockData: v })}
 					/>
-					<OptionRow
-						label="Copy linked images (deferred — does nothing yet)"
-						checked={options.copyLinkedImages}
-						onChange={(v) => update({ copyLinkedImages: v })}
-						disabled
-					/>
-					{error && <span className="text-destructive">{error}</span>}
+					{error && (
+						<p role="alert" className="text-[var(--danger-text)] [overflow-wrap:anywhere]">
+							{error}
+						</p>
+					)}
 				</div>
 				<DialogFooter>
-					<Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+					<PanelButton kind="quiet" onClick={() => onOpenChange(false)} disabled={busy}>
 						Cancel
-					</Button>
-					<Button onClick={handlePromote} disabled={busy || !folderName.trim()}>
-						{busy && <Loader2 className="mr-2 h-3 w-3 animate-spin" />}
-						Promote
-					</Button>
+					</PanelButton>
+					<PanelButton
+						kind="primary"
+						onClick={() => void handlePromote()}
+						disabled={busy || !folderName.trim() || /[\\/]/.test(folderName)}
+					>
+						{busy ? 'Splitting…' : 'Split'}
+					</PanelButton>
 				</DialogFooter>
 			</DialogContent>
 		</Dialog>
 	);
 }
 
-interface OptionRowProps {
+function OptionRow({
+	label,
+	checked,
+	onChange,
+}: {
 	label: string;
 	checked: boolean;
 	onChange: (v: boolean) => void;
-	disabled?: boolean;
-}
-
-function OptionRow({ label, checked, onChange, disabled }: OptionRowProps) {
+}) {
 	return (
-		<div className={cn('flex items-center justify-between gap-2', disabled && 'opacity-60')}>
-			<span>{label}</span>
-			<Switch checked={checked} onCheckedChange={onChange} disabled={disabled} />
-		</div>
+		<label className="flex items-center gap-2">
+			<input
+				type="checkbox"
+				className="h-4 w-4 accent-[var(--primary)]"
+				checked={checked}
+				onChange={(e) => onChange(e.target.checked)}
+			/>
+			{label}
+		</label>
 	);
 }
 
@@ -280,9 +268,7 @@ function folderModeManifest(manifest: ArtifactManifest): ArtifactManifest {
 	if (next.fallback?.mode === 'mock' && next.fallback.dataTag && !next.fallback.data) {
 		next.fallback = { mode: 'mock', data: 'assets/mock.json' };
 	}
-	// Best-effort schema check — fall back to whatever the user had.
-	const parsed = ArtifactManifestSchema.safeParse(next);
-	return parsed.success ? parsed.data : next;
+	return next;
 }
 
 function injectIntoHead(html: string, frag: string): string {
@@ -300,6 +286,6 @@ function injectBeforeBodyClose(html: string, frag: string): string {
 }
 
 function deriveFolderName(path: string): string {
-	const name = path.split('/').filter(Boolean).pop() ?? 'artifact';
+	const { name } = splitPath(path);
 	return name.replace(/\.[^.]+$/, '').toLowerCase();
 }

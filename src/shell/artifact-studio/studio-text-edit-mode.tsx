@@ -190,11 +190,20 @@ export function StudioTextEditMode(props: StudioTextEditModeProps) {
 		};
 	}, [paneId]);
 
+	// Another screen size moves everything: the outline would be somewhere else.
+	useEffect(() => {
+		const el = overlayRef.current;
+		if (!el || typeof ResizeObserver === 'undefined') return;
+		const seen = new ResizeObserver(() => setHighlight(null));
+		seen.observe(el);
+		return () => seen.disconnect();
+	}, []);
+
 	return (
 		<div ref={overlayRef} className="pointer-events-none absolute inset-0 z-10">
 			{highlight && (
 				<div
-					className="absolute rounded-sm border-2 border-sky-500 bg-sky-500/10 transition-all duration-75"
+					className="absolute rounded-sm border-2 border-[var(--live-mark)] transition-all duration-75 motion-reduce:transition-none"
 					style={{
 						top: highlight.top,
 						left: highlight.left,
