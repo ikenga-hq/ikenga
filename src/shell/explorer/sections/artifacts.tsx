@@ -4,8 +4,11 @@ import { useQuery } from '@tanstack/react-query';
 import { ListRow } from '@/components/ui/list-row';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { isUnderProjectRoot } from '@/lib/paths/project-root';
-import { projectArtifactsQueryOptions } from '@/lib/queries/project-artifacts';
-import { loadRecentArtifacts, type RecentArtifact } from '@/lib/shell/artifact-grid-recent-artifacts';
+import { gapsText, useProjectArtifacts } from '@/lib/queries/project-artifacts';
+import {
+	loadRecentArtifacts,
+	type RecentArtifact,
+} from '@/lib/shell/artifact-grid-recent-artifacts';
 import { usePathToManifestId } from '@/lib/shell/pins-store';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { handToChi } from '@/shell/companion/companion-store';
@@ -13,12 +16,10 @@ import { EmptyState } from '@/components/states';
 import { EffectiveContextMenu } from '@/shell/menu/effective-context-menu';
 import { PinArtifactDialog } from '@/shell/panes/pin-artifact-dialog';
 import type { ExplorerSectionContext } from '../section-registry';
-import { errorMessageOf, SectionErrorRow } from '../section-error-row';
+import { SectionErrorRow } from '../section-error-row';
 import { copyText } from '@/lib/clipboard';
 
 const MAX_ROWS = 10;
-/** The disk walk has no change event, so re-walk this often while shown. */
-const REWALK_MS = 60_000;
 
 /**
  * The project's newest artifacts: every `.html` the project walk finds (the
@@ -29,12 +30,7 @@ export function ArtifactsSection({ projectId }: ExplorerSectionContext) {
 	const rootPath = useShellStore(
 		(s) => s.projects?.find((p) => p.id === projectId)?.root_path ?? null
 	);
-	const catalog = useQuery({
-		...projectArtifactsQueryOptions(rootPath),
-		enabled: rootPath !== null,
-		refetchInterval: REWALK_MS,
-		refetchOnWindowFocus: true,
-	});
+	const catalog = useProjectArtifacts(rootPath);
 	const recents = useQuery<RecentArtifact[]>({
 		queryKey: ['explorer-artifacts', projectId],
 		queryFn: async () => {
@@ -47,9 +43,7 @@ export function ArtifactsSection({ projectId }: ExplorerSectionContext) {
 		staleTime: 10_000,
 	});
 
-	// The shared query keeps the previous project's rows while a new root
-	// loads; here those would read as this project's.
-	const rows = catalog.isPlaceholderData ? undefined : catalog.data?.rows;
+	const { rows } = catalog;
 	const artifacts = useMemo(() => {
 		const outside = (recents.data ?? []).filter(
 			(r) => rootPath === null || !isUnderProjectRoot(r.path, rootPath)
@@ -73,15 +67,18 @@ export function ArtifactsSection({ projectId }: ExplorerSectionContext) {
 		addTab(focusedId, { kind: 'route', path: '/artifacts/home' });
 	}, []);
 
-	// A failed walk is not "nothing built": say so above whatever is shown.
-	const errorRow =
-		catalog.isError && !rows ? (
-			<SectionErrorRow
-				message="Couldn't list this project's artifacts"
-				detail={errorMessageOf(catalog.error)}
-				onRetry={() => void catalog.refetch()}
-			/>
-		) : null;
+	// A failed or partial walk is not "nothing built": say so above whatever is shown.
+	const gaps = catalog.gaps && gapsText(catalog.gaps);
+	const errorRow = catalog.problem ? (
+		<SectionErrorRow
+			message={rows ? "Couldn't look for new artifacts" : "Couldn't list this project's artifacts"}
+			detail={catalog.problem}
+			onRetry={catalog.retry}
+			actionLabel="Try again"
+		/>
+	) : gaps ? (
+		<SectionErrorRow message={gaps.what} detail={gaps.why} tone="info" />
+	) : null;
 
 	if (artifacts.length === 0) {
 		if (errorRow) return <div className="py-1">{errorRow}</div>;

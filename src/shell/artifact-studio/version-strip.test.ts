@@ -1,5 +1,17 @@
-import { describe, expect, it } from 'vitest';
-import { computeVersions, nextVariantName, versionStem } from './version-strip';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const disk = vi.hoisted(() => ({ files: {} as Record<string, number[]>, fail: false }));
+vi.mock('@/lib/tauri-cmd', async (orig) => ({
+	...(await orig<typeof import('@/lib/tauri-cmd')>()),
+	fsRead: async (path: string) => ({ bytes: disk.files[path] }),
+	fsWriteNew: async (path: string, bytes: Uint8Array) => {
+		if (disk.fail) throw new Error('write failed: no space left');
+		if (disk.files[path]) throw new Error(`already exists: ${path}`);
+		disk.files[path] = Array.from(bytes);
+	},
+}));
+
+import { computeVersions, copyAsNewVersion, nextVariantName, versionStem } from './version-strip';
 import type { FileEntry } from '@/lib/tauri-cmd';
 
 function fe(path: string, opts: Partial<FileEntry> = {}): FileEntry {
@@ -202,5 +214,32 @@ describe('nextVariantName', () => {
 
 	it('handles files with no extension', () => {
 		expect(nextVariantName('cfo-daily', ['cfo-daily'])).toBe('cfo-daily-v2');
+	});
+});
+
+describe('copyAsNewVersion', () => {
+	beforeEach(() => {
+		disk.fail = false;
+		disk.files = { '/w/a.html': [1, 2] };
+	});
+
+	it('passes over a name taken since the list was read, and replaces nothing', async () => {
+		disk.files['/w/a-v2.html'] = [9];
+		expect(await copyAsNewVersion('/w/a.html', 'a.html', ['a.html'])).toBe('/w/a-v3.html');
+		expect(disk.files).toEqual({
+			'/w/a.html': [1, 2],
+			'/w/a-v2.html': [9],
+			'/w/a-v3.html': [1, 2],
+		});
+	});
+
+	it('two at once get two files', async () => {
+		const copy = () => copyAsNewVersion('/w/a.html', 'a.html', ['a.html']);
+		expect(new Set(await Promise.all([copy(), copy()])).size).toBe(2);
+	});
+
+	it('a failed write is passed on, not tried under other names', async () => {
+		disk.fail = true;
+		await expect(copyAsNewVersion('/w/a.html', 'a.html', [])).rejects.toThrow('no space left');
 	});
 });

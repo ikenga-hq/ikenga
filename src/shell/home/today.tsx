@@ -229,6 +229,7 @@ export function Today() {
 		quiet &&
 		sessions.seats.state === 'ready' &&
 		sessions.past.length === 0 &&
+		!cameOut.note &&
 		[cameOut, todos, scheduled].every((p) => p.state === 'ready' && p.rows.length === 0);
 
 	// Runs that can't be read must not read as "nothing running".

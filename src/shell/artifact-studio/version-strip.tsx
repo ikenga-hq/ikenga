@@ -5,11 +5,12 @@
 // No git plumbing, no DB versioning. The filesystem is the version
 // store, per locked decision D5 in the unified plan.
 
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { cn } from '@/components/ui/utils';
-import { commentList, fsList, fsRead, fsWrite, type FileEntry } from '@/lib/tauri-cmd';
+import { commentList, fsList, fsRead, fsWriteNew, type FileEntry } from '@/lib/tauri-cmd';
+import { toast } from '@/lib/toast';
 import { usePaneStore } from '@/lib/panes/pane-store';
 
 /** Pure: given an artifact path and the file lists at its parent dir +
@@ -136,6 +137,30 @@ export function nextVariantName(
 	return `${family}-v${n}${extension}`;
 }
 
+/** Copy the file at `path` to the next free version name beside it. A name taken
+ *  meanwhile is passed over, never replaced. Returns the new file's path. */
+export async function copyAsNewVersion(
+	path: string,
+	canonicalName: string,
+	existingNames: readonly string[]
+): Promise<string> {
+	const dir = path.slice(0, path.lastIndexOf('/'));
+	const { bytes } = await fsRead(path);
+	const taken = [...existingNames];
+	for (let tries = 0; tries < 50; tries++) {
+		const name = nextVariantName(canonicalName, taken);
+		const target = `${dir}/${name}`;
+		try {
+			await fsWriteNew(target, new Uint8Array(bytes));
+			return target;
+		} catch (e) {
+			if (!(e instanceof Error ? e.message : String(e)).includes('already exists')) throw e;
+			taken.push(name);
+		}
+	}
+	throw new Error('No free version name was found.');
+}
+
 interface VersionStripProps {
 	paneId: string;
 	path: string;
@@ -220,22 +245,26 @@ export function VersionStrip({ paneId, path }: VersionStripProps) {
 		[paneId, path, replaceActiveView]
 	);
 
-	const onNew = useCallback(async () => {
-		const existing = versions.map((v) => v.name);
-		const newName = nextVariantName(canonicalName, existing);
-		const newPath = `${parentDir}/${newName}`;
+	const [making, setMaking] = useState(false);
+	const onNew = async () => {
+		if (making) return;
+		setMaking(true);
 		try {
-			const cur = await fsRead(path);
-			await fsWrite(newPath, new Uint8Array(cur.bytes));
-			replaceActiveView(paneId, {
-				kind: 'artifact-studio',
-				path: newPath,
-				density: 'loupe',
-			});
+			const newPath = await copyAsNewVersion(
+				path,
+				canonicalName,
+				versions.map((v) => v.name)
+			);
+			replaceActiveView(paneId, { kind: 'artifact-studio', path: newPath, density: 'loupe' });
 		} catch (e) {
-			console.error('[version-strip] +new failed', e);
+			toast({
+				label: `Couldn’t make a new version: ${e instanceof Error ? e.message : String(e)}`,
+				variant: 'error',
+			});
+		} finally {
+			setMaking(false);
 		}
-	}, [canonicalName, parentDir, path, paneId, replaceActiveView, versions]);
+	};
 
 	if (parentQuery.isLoading) {
 		return (
@@ -293,7 +322,8 @@ export function VersionStrip({ paneId, path }: VersionStripProps) {
 			})}
 			<button
 				type="button"
-				onClick={onNew}
+				onClick={() => void onNew()}
+				disabled={making}
 				title="Branch a new variant from the current artifact"
 				className="ml-1 flex items-center gap-0.5 rounded border border-dashed border-border px-2 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground"
 			>
