@@ -26,7 +26,7 @@ Two other directions were drawn and rejected. `#directions` shows all three.
    In Bronze Shrine the shell paints primary buttons in `--danger`. "Allow once" is exempt and uses `--primary`, as in the prototype. Decided by the user on 2026-12-22.
 7. **A question is sent in two steps:** choose, then "Send answer". The recorded question format allows several questions and multiple choice, which one-tap buttons can't express. It also makes a stray tap harmless. Decided by the user on 2026-12-22.
 8. **Focus never moves to a new approval by itself.** Someone may be typing, and `A` means allow. It is announced, and "Jump to latest" becomes "Claude needs you".
-9. **Stop holds the queue.** Queued messages wait for "Send now" after a stop. Decided by the user on 2026-12-22.
+9. **The queue is held after a stop, a failure or a server restart.** It says why, and waits for "Send now". Sending any message, including "Continue" or "Send it again", also releases it: the queue then follows when that turn finishes. The hold was decided by the user on 2026-12-22.
 10. **Stopped and parked are not errors,** so neither is red. Failed and interrupted are.
 11. **State is a shape and a word;** colour only repeats it.
 12. **Missing and blocked are different.** A control the engine lacks is absent. One this person can't use stays, with the reason. Costs a reviewer may not see are left out, with no placeholder.
@@ -101,7 +101,7 @@ New bindings go in the keymap registry under a new `conversationFocus` key. None
 - Scrolling up must stop following at once, before the next piece of text is drawn, or a reader is pulled back to the bottom.
 - When `Enter` closes a field and focus moves to a button, cancel the key press. Otherwise the same press clicks the button. The prototype's rename field had this bug.
 
-**Checked** in Chromium with a script: every state, in three themes, light and dark, at four widths. It found no text under 4.5:1, no control edge or state mark under 3:1, no phone target under 44 px, no desktop target under 24 px and no sideways overflow. The target check skips links inside prose, the contrast check skips disabled buttons, and the edge check skips filled primary buttons, whose labels carry them. Eleven interaction tests passed. Dusk Wood was reviewed by eye on phone and desktop, light and dark, though not every state in every combination.
+**Checked** in Chromium with a script: every state, in three themes, light and dark, at four widths. It found no text under 4.5:1, no control edge or state mark under 3:1, no phone target under 44 px, no desktop target under 24 px and no sideways overflow. The target check skips links inside prose, the contrast check skips disabled buttons, and the edge check skips filled primary buttons, whose labels carry them. Twelve interaction tests passed. Dusk Wood was reviewed by eye on phone and desktop, light and dark, though not every state in every combination.
 
 **Not checked:** a screen reader, a real phone and its on-screen keyboard, Safari or Firefox, 200% text size, or very long sessions.
 
@@ -111,7 +111,7 @@ The spec was not changed. These are gaps or tensions the design ran into.
 
 1. **§6.3: who answered.** "Someone else already answered" needs the person, device, decision and time. `ask_resolved` is described as carrying only the notification id.
 2. **§7: the rule behind "Always".** The card needs the exact rule text. Claude sends it in `permission_suggestions`.
-3. **§6.1: the queue after a stop, failure or restart** is undefined. After a stop it is held (decided, see decision 9). The design does the same after a failure or restart, which is still to be confirmed.
+3. **§6.1: the queue after a stop, failure or restart** is undefined. It is held (decided, see decision 9).
 4. **§4.2: what Continue sends** is undefined. The design sends a visible "Continue where you left off."
 5. **§9.1: failures start open.** Agents often run a test that fails and then fix it, so long sessions may show many open failures. The design follows the spec. Closing them once a later run passes may read better.
 6. **§9.2: `disabledReason` wording.** "Needs dispatch — this device is View only" uses an internal word. The design adds a plain sentence above it.
