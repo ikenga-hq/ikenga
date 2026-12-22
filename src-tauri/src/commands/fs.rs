@@ -110,7 +110,15 @@ pub async fn fs_mkdir(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn fs_write(path: String, bytes: Vec<u8>) -> Result<(), String> {
+pub async fn fs_write(
+    path: String,
+    bytes: Vec<u8>,
+    create_new: Option<bool>,
+) -> Result<(), String> {
+    if create_new == Some(true) {
+        let resolve = |p: &str| resolve_allowlisted(p).map_err(|e| e.to_string());
+        return crate::server::shared::fs::write_new(&resolve, &path, &bytes).await;
+    }
     let resolved = resolve_allowlisted(&path).map_err(|e| e.to_string())?;
     if let Some(parent) = resolved.parent() {
         tokio::fs::create_dir_all(parent)

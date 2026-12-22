@@ -5,12 +5,14 @@
 // No git plumbing, no DB versioning. The filesystem is the version
 // store, per locked decision D5 in the unified plan.
 
-import { useCallback, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
+import { useCallback, useMemo, useState } from 'react';
 import { cn } from '@/components/ui/utils';
-import { commentList, fsList, fsRead, fsWrite, type FileEntry } from '@/lib/tauri-cmd';
 import { usePaneStore } from '@/lib/panes/pane-store';
+import { pathKey, splitPath } from '@/lib/paths/spelling';
+import { commentList, type FileEntry, fsList, fsRead, fsWriteNew } from '@/lib/tauri-cmd';
+import { toast } from '@/lib/toast';
 
 /** Pure: given an artifact path and the file lists at its parent dir +
  *  variant subdir, return the ordered version set with the canonical
@@ -48,9 +50,8 @@ export function computeVersions(
 	parentEntries: FileEntry[],
 	variantSubEntries: FileEntry[]
 ): VersionEntry[] {
-	const slash = openedPath.lastIndexOf('/');
-	const openedName = slash >= 0 ? openedPath.slice(slash + 1) : openedPath;
-	const parentDir = slash >= 0 ? openedPath.slice(0, slash) : '.';
+	const openedKey = pathKey(openedPath);
+	const { dir: parentDir, name: openedName } = splitPath(openedKey);
 	const dot = openedName.lastIndexOf('.');
 	const openedBase = dot > 0 ? openedName.slice(0, dot) : openedName;
 	const extension = dot > 0 ? openedName.slice(dot) : '';
@@ -59,11 +60,11 @@ export function computeVersions(
 	// else the opened path itself is treated as canonical.
 	const stem = versionStem(openedBase);
 	const stemPath = `${parentDir}/${stem}${extension}`;
-	const stemEntry = parentEntries.find((e) => !e.isDir && e.path === stemPath);
-	const canonicalPath = stemEntry ? stemPath : openedPath;
+	const stemEntry = parentEntries.find((e) => !e.isDir && pathKey(e.path) === stemPath);
+	const canonicalPath = stemEntry ? stemEntry.path : openedPath;
 	const canonicalName = stemEntry ? `${stem}${extension}` : openedName;
 	const canonicalEntry =
-		stemEntry ?? parentEntries.find((e) => !e.isDir && e.path === canonicalPath);
+		stemEntry ?? parentEntries.find((e) => !e.isDir && pathKey(e.path) === openedKey);
 
 	const out: VersionEntry[] = [];
 	const seen = new Set<string>();
@@ -75,13 +76,13 @@ export function computeVersions(
 		modifiedMs: canonicalEntry?.modifiedMs ?? 0,
 		size: canonicalEntry?.size ?? 0,
 	});
-	seen.add(canonicalPath);
+	seen.add(pathKey(canonicalPath));
 
 	// Siblings in the same dir whose name is in the family. Same extension
 	// required so `foo.html` doesn't pull in `foo-v2.md`.
 	for (const e of parentEntries) {
 		if (e.isDir) continue;
-		if (seen.has(e.path)) continue;
+		if (seen.has(pathKey(e.path))) continue;
 		if (extension && !e.name.endsWith(extension)) continue;
 		const eDot = e.name.lastIndexOf('.');
 		const eBase = eDot > 0 ? e.name.slice(0, eDot) : e.name;
@@ -93,7 +94,7 @@ export function computeVersions(
 			modifiedMs: e.modifiedMs,
 			size: e.size,
 		});
-		seen.add(e.path);
+		seen.add(pathKey(e.path));
 	}
 
 	// Legacy convention: `<basename>/<variant>.html` next to the canonical.
@@ -101,7 +102,7 @@ export function computeVersions(
 	// so anything inside is presumed to belong.
 	for (const e of variantSubEntries) {
 		if (e.isDir) continue;
-		if (seen.has(e.path)) continue;
+		if (seen.has(pathKey(e.path))) continue;
 		if (extension && !e.name.endsWith(extension)) continue;
 		out.push({
 			path: e.path,
@@ -110,7 +111,7 @@ export function computeVersions(
 			modifiedMs: e.modifiedMs,
 			size: e.size,
 		});
-		seen.add(e.path);
+		seen.add(pathKey(e.path));
 	}
 
 	// Variants sorted most-recently-modified first; canonical pinned at index 0.
@@ -136,6 +137,30 @@ export function nextVariantName(
 	return `${family}-v${n}${extension}`;
 }
 
+/** Copy the file at `path` to the next free version name beside it. A name taken
+ *  meanwhile is passed over, never replaced. Returns the new file's path. */
+export async function copyAsNewVersion(
+	path: string,
+	canonicalName: string,
+	existingNames: readonly string[]
+): Promise<string> {
+	const { dir, sep } = splitPath(path);
+	const { bytes } = await fsRead(path);
+	const taken = [...existingNames];
+	for (let tries = 0; tries < 50; tries++) {
+		const name = nextVariantName(canonicalName, taken);
+		const target = `${dir}${sep}${name}`;
+		try {
+			await fsWriteNew(target, new Uint8Array(bytes));
+			return target;
+		} catch (e) {
+			if (!(e instanceof Error ? e.message : String(e)).includes('already exists')) throw e;
+			taken.push(name);
+		}
+	}
+	throw new Error('No free version name was found.');
+}
+
 interface VersionStripProps {
 	paneId: string;
 	path: string;
@@ -143,9 +168,7 @@ interface VersionStripProps {
 
 export function VersionStrip({ paneId, path }: VersionStripProps) {
 	const replaceActiveView = usePaneStore((s) => s.replaceActiveViewAndPushHistory);
-	const slash = path.lastIndexOf('/');
-	const parentDir = slash >= 0 ? path.slice(0, slash) : '.';
-	const openedName = slash >= 0 ? path.slice(slash + 1) : path;
+	const { dir: parentDir, sep, name: openedName } = splitPath(path);
 	const dot = openedName.lastIndexOf('.');
 	const openedBase = dot > 0 ? openedName.slice(0, dot) : openedName;
 	const extension = dot > 0 ? openedName.slice(dot) : '';
@@ -154,7 +177,7 @@ export function VersionStrip({ paneId, path }: VersionStripProps) {
 	// `foo-v2.html` still pulls in variants from `foo/`.
 	const stem = versionStem(openedBase);
 	const canonicalName = `${stem}${extension}`;
-	const variantSubDir = `${parentDir}/${stem}`;
+	const variantSubDir = `${parentDir}${sep}${stem}`;
 
 	const parentQuery = useQuery({
 		queryKey: ['artifact-studio', 'version-strip', 'parent', parentDir],
@@ -220,22 +243,26 @@ export function VersionStrip({ paneId, path }: VersionStripProps) {
 		[paneId, path, replaceActiveView]
 	);
 
-	const onNew = useCallback(async () => {
-		const existing = versions.map((v) => v.name);
-		const newName = nextVariantName(canonicalName, existing);
-		const newPath = `${parentDir}/${newName}`;
+	const [making, setMaking] = useState(false);
+	const onNew = async () => {
+		if (making) return;
+		setMaking(true);
 		try {
-			const cur = await fsRead(path);
-			await fsWrite(newPath, new Uint8Array(cur.bytes));
-			replaceActiveView(paneId, {
-				kind: 'artifact-studio',
-				path: newPath,
-				density: 'loupe',
-			});
+			const newPath = await copyAsNewVersion(
+				path,
+				canonicalName,
+				versions.map((v) => v.name)
+			);
+			replaceActiveView(paneId, { kind: 'artifact-studio', path: newPath, density: 'loupe' });
 		} catch (e) {
-			console.error('[version-strip] +new failed', e);
+			toast({
+				label: `Couldn’t make a new version: ${e instanceof Error ? e.message : String(e)}`,
+				variant: 'error',
+			});
+		} finally {
+			setMaking(false);
 		}
-	}, [canonicalName, parentDir, path, paneId, replaceActiveView, versions]);
+	};
 
 	if (parentQuery.isLoading) {
 		return (
@@ -293,7 +320,8 @@ export function VersionStrip({ paneId, path }: VersionStripProps) {
 			})}
 			<button
 				type="button"
-				onClick={onNew}
+				onClick={() => void onNew()}
+				disabled={making}
 				title="Branch a new variant from the current artifact"
 				className="ml-1 flex items-center gap-0.5 rounded border border-dashed border-border px-2 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground"
 			>

@@ -5,6 +5,7 @@
 import path from 'node:path';
 import { expect, type Page, type TestInfo, test } from '@playwright/test';
 import {
+	artifactScan,
 	installTauriMock,
 	MOCK_SEAT_PROJECT,
 	type MockResponses,
@@ -263,7 +264,7 @@ const BASE: MockResponses = {
 	...seatResponses(),
 	...seatTerminalResponses(),
 	notifications_list: { __byArg: { key: 'needsYou', values: { true: [ASK] }, fallback: [] } },
-	project_artifacts_walk: [],
+	project_artifacts_scan: artifactScan([]),
 	pkg_kernel_status: KERNEL,
 	pkg_preview_manifest: {},
 	agent_ops_list_jobs: JOBS,

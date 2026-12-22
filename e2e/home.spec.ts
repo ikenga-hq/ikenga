@@ -4,6 +4,7 @@
 import path from 'node:path';
 import { expect, type Page, type TestInfo, test } from '@playwright/test';
 import {
+	artifactScan,
 	installTauriMock,
 	MOCK_SEAT_PROJECT,
 	MOCK_SEATS,
@@ -100,17 +101,17 @@ const BUSY: MockResponses = {
 	...seatResponses(),
 	...seatTerminalResponses(),
 	notifications_list: needs([ASK, FAILED]),
-	project_artifacts_walk: [
+	project_artifacts_scan: artifactScan([
 		artifact('royalti-pulse', 'dashboard', 0),
 		artifact('q3-splits-review', 'report', 40),
-	],
+	]),
 	agent_ops_list_jobs: JOBS,
 };
 const QUIET: MockResponses = {
 	chi_list: [],
 	...seatResponses(MOCK_SEATS.filter((s) => (s as { name: string }).name === 'docs')),
 	notifications_list: needs([]),
-	project_artifacts_walk: [],
+	project_artifacts_scan: artifactScan([]),
 };
 
 function shotPath(testInfo: TestInfo, name: string): string {

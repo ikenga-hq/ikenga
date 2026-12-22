@@ -30,6 +30,17 @@ import type { Page } from '@playwright/test';
  *  is matched by its JSON (e.g. SQLite `values` `["terminal.tabs"]`). */
 export type MockResponses = Record<string, unknown>;
 
+/** What `project_artifacts_scan` answers for a project with these artifacts. */
+export const artifactScan = (rows: unknown[], more: object = {}) => ({
+	root: 'read',
+	rows,
+	stopped_early: false,
+	looked_at: rows.length,
+	unreadable: [],
+	unreadable_count: 0,
+	...more,
+});
+
 export interface TauriMockOptions {
 	/** Merged over `DEFAULT_RESPONSES`. */
 	responses?: MockResponses;

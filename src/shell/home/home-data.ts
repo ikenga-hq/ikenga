@@ -4,7 +4,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { terminalOf } from '@/lib/queries/needs-you';
-import { projectArtifactsQueryOptions } from '@/lib/queries/project-artifacts';
+import { gapsText, useProjectArtifacts } from '@/lib/queries/project-artifacts';
 import { seatsQueryKey } from '@/lib/queries/seats';
 import { queryKeys } from '@/lib/query-keys';
 import { useShellStore } from '@/lib/shell/shell-store';
@@ -35,6 +35,8 @@ export interface Part<T> {
 	rows: T[];
 	state: 'loading' | 'failed' | 'ready';
 	error: string | null;
+	/** The rows are right, but some may be missing, and why. */
+	note?: { what: string; why: string } | null;
 	retry: () => void;
 }
 
@@ -246,22 +248,22 @@ export function useCameOutToday(now: number): Part<ArtifactRow> {
 	const root = useShellStore(
 		(s) => s.projects.find((p) => p.id === s.activeProjectId)?.root_path ?? null
 	);
-	const query = useQuery({
-		...projectArtifactsQueryOptions(root),
-		enabled: root !== null,
-		// The walk has no change event.
-		refetchInterval: 60_000,
-	});
+	const all = useProjectArtifacts(root);
 	const midnight = startOfToday(now);
-	const rows = useMemo(() => {
-		if (root === null) return [];
-		// The query keeps the last project's rows while this one's load.
-		if (query.isPlaceholderData || !query.data) return undefined;
-		return query.data.rows
-			.filter((r) => r.modified_at >= midnight)
-			.sort((a, b) => b.modified_at - a.modified_at);
-	}, [root, query.isPlaceholderData, query.data, midnight]);
-	return partOf(query, rows);
+	const rows = useMemo(
+		() =>
+			(all.rows ?? [])
+				.filter((r) => r.modified_at >= midnight)
+				.sort((a, b) => b.modified_at - a.modified_at),
+		[all.rows, midnight]
+	);
+	return {
+		rows,
+		state: all.state === 'none' ? 'ready' : all.state,
+		error: all.problem,
+		note: all.gaps && gapsText(all.gaps),
+		retry: all.retry,
+	};
 }
 
 /** Under way first, then free to start, then waiting. */

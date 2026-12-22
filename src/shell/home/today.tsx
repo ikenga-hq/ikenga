@@ -10,6 +10,7 @@ import { AppWindow, CalendarClock, FolderOpen } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { cn } from '@/components/ui/utils';
 import { usePaneStore } from '@/lib/panes/pane-store';
+import { splitPath } from '@/lib/paths/spelling';
 import { useNeedsYou } from '@/lib/queries/needs-you';
 import { formatRelativeTime } from '@/lib/relative-time';
 import { isSidebarHidden, useShellStore } from '@/lib/shell/shell-store';
@@ -229,6 +230,7 @@ export function Today() {
 		quiet &&
 		sessions.seats.state === 'ready' &&
 		sessions.past.length === 0 &&
+		!cameOut.note &&
 		[cameOut, todos, scheduled].every((p) => p.state === 'ready' && p.rows.length === 0);
 
 	// Runs that can't be read must not read as "nothing running".
@@ -330,8 +332,8 @@ export function Today() {
 							<Row
 								key={a.path}
 								mark={<RowIcon icon={AppWindow} gold />}
-								title={a.name || a.path.split('/').pop()}
-								detail={a.kind ?? a.path.split('/').pop()}
+								title={a.name || splitPath(a.path).name}
+								detail={a.kind ?? splitPath(a.path).name}
 								aside={formatRelativeTime(a.modified_at, now)}
 								openHint={a.path}
 								onOpen={() => {
