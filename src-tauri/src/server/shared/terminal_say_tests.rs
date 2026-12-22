@@ -228,7 +228,7 @@ async fn real_agents() {
 
         if std::env::var("RACES_ONLY").is_err() {
             // Free: once, twice with the same words, long, and in several lines.
-            for cols in [110, 170] {
+            for cols in [110, 170, 48] {
                 let (id, _dir) = open(cols, 0).await;
                 let long = format!("{} PROBE:text long", "look at this and that ".repeat(90));
                 let two_rows = format!("{} PROBE:text wraps", "look at this and that ".repeat(8));
@@ -254,13 +254,15 @@ async fn real_agents() {
                 pause(2500).await;
                 for text in ["PROBE:text a", "PROBE:text b"] {
                     let r = say(&id, text).await;
-                    let queued = matches!(agent, "codex" | "gemini");
-                    assert_eq!(
-                        r,
-                        Ok(Reply { queued }),
-                        "{agent}\n{}",
-                        pty.screen_text(&id).unwrap()
-                    );
+                    let expected = match agent {
+                        "opencode" => {
+                            Err("OpenCode is working. Send it when it has finished.".to_string())
+                        }
+                        _ => Ok(Reply {
+                            queued: agent != "claude",
+                        }),
+                    };
+                    assert_eq!(r, expected, "{agent}\n{}", pty.screen_text(&id).unwrap());
                     pause(500).await;
                 }
                 eprintln!("{agent} {cols}: free and at work are fine");

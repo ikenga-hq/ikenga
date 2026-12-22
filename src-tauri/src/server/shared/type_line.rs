@@ -16,10 +16,10 @@
 //! is told when some may be left. A request can still open between the last look
 //! and the key. That takes microseconds where hooks tell of it, and as long as a
 //! program needs to draw where only the screen does; nothing here can rule it out.
-//! Codex and Gemini get a key then that answers nothing. OpenCode has none: tried
-//! 102 times around that moment, no request was answered, but when it asks varies
-//! by up to a second, so few of them hit it. Claude Code without hooks: 156 times,
-//! about 15 to 25 ms apart, and none.
+//! Only an agent at work opens one. Codex and Gemini get a key then that answers
+//! nothing. OpenCode has none, and Enter alone approves there, so it is sent
+//! nothing while it works. Claude Code without hooks was tried 156 times around
+//! that moment, about 15 to 25 ms apart, and no request was answered.
 //!
 //! How each draws its input box, and a long paste in it ("[Pasted ..."), was seen
 //! in Claude Code 2.1.0, 2.1.176, 2.1.292 and 2.1.355, Codex 0.179.0, Gemini
@@ -50,11 +50,12 @@ impl Agent {
 
     /// Whether it is working on a reply, in which a request can open.
     fn works(self, screen: &str) -> bool {
-        screen.contains(match self {
-            Agent::Gemini => "esc to cancel",
-            Agent::OpenCode => "esc interrupt",
-            _ => "esc to interrupt",
-        })
+        match self {
+            Agent::Gemini => screen.contains("esc to cancel"),
+            // The dots are its moving bar, for a window too narrow for the words.
+            Agent::OpenCode => screen.contains("esc interrupt") || screen.contains('⬝'),
+            _ => screen.contains("esc to interrupt"),
+        }
     }
 
     /// What is in its input box, and after it on the screen.
@@ -102,6 +103,8 @@ pub enum Why {
     Asking,
     /// Whether it asks something can't be told.
     Unknown,
+    /// OpenCode is at work: a request could open just as the key is pressed.
+    Working,
     /// The line didn't show in the input box by itself.
     NotReady,
     /// Enter was pressed, and the line is still in the box.
@@ -132,6 +135,7 @@ impl std::fmt::Display for NotSent {
         f.write_str(match self.why {
             Why::Asking => "That session may be waiting for your answer. Answer it first.",
             Why::Unknown => "Couldn't tell whether that session is waiting for your answer.",
+            Why::Working => "OpenCode is working. Send it when it has finished.",
             Why::NotReady => {
                 "That session wasn't ready for a message. It may be asking you something, or something is typed in it."
             }
@@ -336,6 +340,9 @@ async fn send(t: &impl Terminal, agent: Agent, text: &str, hooks: Hooks) -> Resu
     if asks_on_screen(agent, &screen) {
         return Err(Why::Asking.into());
     }
+    if agent == Agent::OpenCode && agent.works(&screen) {
+        return Err(Why::Working.into());
+    }
     // Something long was pasted there already: ours couldn't be told from it.
     if agent
         .input(&screen)
@@ -379,6 +386,9 @@ async fn press_when_shown(t: &impl Terminal, look: &Look, hooks: Hooks) -> Resul
         let seen = look.at(&screen);
         if asks_on_screen(look.agent, &screen) {
             return Err(Why::Asking);
+        }
+        if look.agent == Agent::OpenCode && look.agent.works(&screen) {
+            return Err(Why::Working);
         }
         // Asked last: as close to the key as it gets.
         may_type(t, hooks)?;

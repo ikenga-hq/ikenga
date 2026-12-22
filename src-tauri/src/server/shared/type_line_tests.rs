@@ -199,11 +199,17 @@ struct Drawn {
     keys: Mutex<Vec<Vec<u8>>>,
     /// What it shows while it works; nothing when it is free.
     works: &'static str,
+    /// It is free until something is pasted.
+    starts_after_paste: bool,
+    pastes: Mutex<usize>,
 }
 
 impl Terminal for Drawn {
     fn write(&self, bytes: &[u8]) -> Result<(), Why> {
         let mut text = self.text.lock().unwrap();
+        if bytes.starts_with(PASTE.as_bytes()) {
+            *self.pastes.lock().unwrap() += 1;
+        }
         match std::str::from_utf8(bytes).unwrap() {
             t if t.starts_with(PASTE) && self.asks => {}
             t if t.starts_with(PASTE) => {
@@ -233,7 +239,8 @@ impl Terminal for Drawn {
 
     fn screen(&self) -> Result<String, Why> {
         let text = self.text.lock().unwrap();
-        let works = self.works;
+        let free = self.starts_after_paste && *self.pastes.lock().unwrap() == 0;
+        let works = if free { "" } else { self.works };
         Ok(match (self.agent, self.asks) {
             (Agent::Codex, false) => {
                 format!("› {LINE}\n\n• Sure.\n\n› {text}\n\n  {works}")
@@ -249,7 +256,7 @@ impl Terminal for Drawn {
             }
             (Agent::OpenCode, false) => {
                 format!(
-                    "  ┃\n  ┃  {LINE}\n  ┃\n\n  Sure.\n\n  ┃\n  ┃  {text}\n  ┃\n  ┃  Build\n  ╹▀▀▀"
+                    "  ┃\n  ┃  {LINE}\n  ┃\n\n  Sure.\n\n  ┃\n  ┃  {text}\n  ┃\n  ┃  Build\n  ╹▀▀▀\n {works}"
                 )
             }
             (Agent::OpenCode, true) => {
@@ -271,6 +278,8 @@ fn drawn(agent: Agent, asks: bool, text: &str) -> Drawn {
         text: Mutex::new(text.into()),
         keys: Mutex::default(),
         works: "",
+        starts_after_paste: false,
+        pastes: Mutex::default(),
     }
 }
 
@@ -306,6 +315,28 @@ async fn codex_and_gemini_queue_it_while_they_work_without_enter() {
         assert_eq!(say(&t, agent, LINE).await, Ok(Sent::Queued), "{agent:?}");
         assert_eq!(*t.keys.lock().unwrap(), [b"\t"], "{agent:?}");
     }
+}
+
+/// OpenCode gets no key while it works, also when it starts between the paste and
+/// the key; what was pasted is taken out again.
+#[tokio::test]
+async fn opencode_gets_nothing_while_it_works() {
+    let mut t = drawn(Agent::OpenCode, false, "");
+    t.works = "■■⬝⬝  esc interrupt";
+    let not = say(&t, Agent::OpenCode, LINE).await.unwrap_err();
+    assert_eq!(not, Why::Working.into());
+    assert_eq!(
+        not.to_string(),
+        "OpenCode is working. Send it when it has finished."
+    );
+    assert_eq!(*t.pastes.lock().unwrap(), 0);
+
+    t.starts_after_paste = true;
+    let not = say(&t, Agent::OpenCode, LINE).await;
+    assert_eq!(not, Err(Why::Working.into()));
+    assert_eq!(*t.pastes.lock().unwrap(), 1);
+    assert_eq!(*t.text.lock().unwrap(), "");
+    assert!(t.keys.lock().unwrap().is_empty());
 }
 
 /// The earlier message with the same words isn't taken for the one in the box.
