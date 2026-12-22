@@ -702,9 +702,9 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
     ),
     // who added and changed a to-do or scratchpad, and what the person wrote
     (
-        77,
-        "0077_work_list_writers",
-        include_str!("../migrations/0077_work_list_writers.sql"),
+        76,
+        "0076_work_list_writers",
+        include_str!("../migrations/0076_work_list_writers.sql"),
     ),
 ];
 
@@ -837,11 +837,12 @@ async fn bootstrap_default_project(pool: &sqlx::SqlitePool) -> Result<(), String
     Ok(())
 }
 
-/// A database at migration `version`, filled by `fill`, then updated to now.
+/// A database with only the migrations `had` keeps, filled by `fill`, then
+/// updated to now.
 /// For testing what a migration does to rows that were already there.
 #[cfg(all(test, feature = "desktop"))]
 pub(crate) async fn pool_updated_from<F>(
-    version: i64,
+    had: impl Fn(i64) -> bool,
     fill: impl FnOnce(sqlx::SqlitePool) -> F,
 ) -> (tempfile::TempDir, sqlx::SqlitePool)
 where
@@ -859,7 +860,7 @@ where
         .unwrap();
     let before: Vec<_> = MIGRATIONS
         .iter()
-        .filter(|(id, ..)| *id <= version)
+        .filter(|(id, ..)| had(*id))
         .copied()
         .collect();
     apply_migrations(&old, &before).await.unwrap();

@@ -10,7 +10,7 @@
 //! 2. **A writer that doesn't say may not replace what the person wrote.** It
 //!    can still append, move a to-do along, and rewrite text no person touched.
 //!
-//! Text from before writers were recorded (migration 0077) counts as the
+//! Text from before writers were recorded (migration 0076) counts as the
 //! person's, until a writer that has read it replaces it.
 //!
 //! `by` is the writer's own word for itself, not proof of who it is.
@@ -654,7 +654,25 @@ mod tests {
     /// A database from the version before writers were recorded.
     #[tokio::test]
     async fn text_from_before_the_update_is_kept_from_agents_that_have_not_read_it() {
-        let (_d, p) = crate::db::pool_updated_from(76, |old| async move {
+        old_text_is_protected(false).await;
+    }
+
+    /// One that already has 0077, which reached `main` before 0076 did.
+    #[tokio::test]
+    async fn it_is_kept_too_when_0077_was_applied_before_0076() {
+        old_text_is_protected(true).await;
+    }
+
+    async fn old_text_is_protected(has_0077: bool) {
+        let had = move |id| id < 76 || (has_0077 && id == 77);
+        let (_d, p) = crate::db::pool_updated_from(had, |old| async move {
+            if has_0077 {
+                // Recorded by hand while this branch doesn't carry 0077 itself.
+                sqlx::query("INSERT OR IGNORE INTO _pa_migrations (id, applied_at) VALUES (77, 1)")
+                    .execute(&old)
+                    .await
+                    .unwrap();
+            }
             for (name, body) in [("full", "last week's words"), ("empty", "")] {
                 sqlx::query(
                     "INSERT INTO iyke_scratchpads (id, scope, name, body, created_at, updated_at)
