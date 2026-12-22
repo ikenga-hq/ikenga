@@ -7,7 +7,7 @@
 // focused artifact, so they live on this density only (grid and compare
 // have no right rail per the unified plan).
 
-import { type ArtifactManifest, ArtifactManifestSchema } from '@ikenga/contract/artifact';
+import type { ArtifactManifest } from '@ikenga/contract/artifact';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
 	FolderTree,
@@ -20,26 +20,29 @@ import {
 } from 'lucide-react';
 import { type FocusEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import * as M from '@/lib/artifact/bridge-messages';
-import { wrapHostMessage } from '@/lib/artifact/bridge-messages';
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
 import { IconButton } from '@/components/ui/icon-button';
 import { cn } from '@/components/ui/utils';
 import { useFocusTrap } from '@/lib/a11y/focus';
-import { focusMarkerProps } from '@/lib/keymap/context-keys';
-import { useCommands } from '@/lib/keymap/dispatcher';
+import * as M from '@/lib/artifact/bridge-messages';
+import { wrapHostMessage } from '@/lib/artifact/bridge-messages';
 import { extractManifestJson } from '@/lib/artifact/manifest-from-file';
 import { writeManifestIntoHtml } from '@/lib/artifact/manifest-write';
 import { routeOutcomeLabel, routePin } from '@/lib/artifact/route-pin';
+import { sessionKey, useEditingStore } from '@/lib/editing/editing-store';
+import { useNotKept } from '@/lib/editing/kept-drafts';
+import { focusMarkerProps } from '@/lib/keymap/context-keys';
+import { useCommands } from '@/lib/keymap/dispatcher';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useRecordRecentArtifact } from '@/lib/shell/artifact-grid-recent-artifacts';
-import { type Comment, commentList, commentSetStatus, fsRead, fsWrite } from '@/lib/tauri-cmd';
+import { type Comment, commentList, commentSetStatus, fsRead } from '@/lib/tauri-cmd';
 import { domInspectorSlot } from '@/shell/artifact-studio/dom-inspector';
 import { type PickResult, PinComposer } from '@/shell/artifact-studio/pin-composer';
 import { pickRenderer } from '@/shell/artifact-studio/renderers';
 import { RightRail, useRightRailTab } from '@/shell/artifact-studio/right-rail';
 import { StudioCommentMode } from '@/shell/artifact-studio/studio-comment-mode';
 import { StudioManifestEditor } from '@/shell/artifact-studio/studio-manifest-editor';
+import { StudioNotice } from '@/shell/artifact-studio/studio-notice';
 import { StudioPromoteDialog } from '@/shell/artifact-studio/studio-promote-dialog';
 import {
 	type StudioSink,
@@ -55,8 +58,11 @@ import {
 	TerminalChip,
 } from '@/shell/artifact-studio/studio-terminal';
 import { StudioTextEditMode } from '@/shell/artifact-studio/studio-text-edit-mode';
+import { UnplacedEdits, useUnplacedEdits } from '@/shell/artifact-studio/unplaced-edits';
 import { VersionStrip } from '@/shell/artifact-studio/version-strip';
 import { useTerminalStore } from '@/terminal/session-store';
+import { ConflictBanner } from '@/viewer/editing/conflict-banner';
+import { useTextDocument } from '@/viewer/editing/use-text-document';
 
 interface StudioLoupeProps {
 	path: string;
@@ -69,9 +75,41 @@ export function StudioLoupe({ path, paneId, attachedTerminalId }: StudioLoupePro
 	// list. No-op when path is empty or no project is active. Fire-and-forget.
 	useRecordRecentArtifact(path);
 
-	const [source, setSource] = useState<string | null>(null);
-	const [savedSource, setSavedSource] = useState<string | null>(null);
-	const [loadError, setLoadError] = useState<string | null>(null);
+	// The page's text: watched, saved only over what was read, and kept while
+	// unsaved. It reads as "viewing" until something is changed, so that what an
+	// agent saves meanwhile simply shows.
+	const doc = useTextDocument({ path, paneId, keep: true });
+	const { dirty } = doc;
+	const source = dirty || !doc.blocked ? doc.draft : doc.viewText;
+	const [typing, setTyping] = useState(false);
+	const unplaced = useUnplacedEdits(path);
+	const edit = (next: string) => {
+		if (doc.blocked) return;
+		doc.startEdit();
+		doc.setDraft(next);
+	};
+	const { mode, busy, startEdit, finishEdit } = doc;
+	const settled = mode === 'edit' && !dirty && !typing && busy === null;
+	useEffect(() => {
+		if (settled) finishEdit();
+	}, [settled, finishEdit]);
+	useEffect(() => {
+		if (typing) startEdit();
+	}, [typing, startEdit]);
+	// Edits from before (another tab, a restart) are here, but the page on
+	// screen is the file.
+	const loaded = doc.load.kind === 'ready';
+	const [broughtBack, setBroughtBack] = useState(false);
+	const dirtyRef = useRef(dirty);
+	dirtyRef.current = dirty;
+	useEffect(() => setBroughtBack(loaded && dirtyRef.current), [loaded]);
+	useEffect(() => {
+		if (!dirty) setBroughtBack(false);
+	}, [dirty]);
+	const notKept = useNotKept((s) => s[sessionKey(path, paneId)] === true);
+	const held = useEditingStore(
+		(s) => doc.blocked !== null && s.sessions[sessionKey(path, paneId)]?.stash !== undefined
+	);
 	const [commentMode, setCommentMode] = useState(false);
 	const [textEditMode, setTextEditMode] = useState(false);
 	const [promoteOpen, setPromoteOpen] = useState(false);
@@ -106,64 +144,20 @@ export function StudioLoupe({ path, paneId, attachedTerminalId }: StudioLoupePro
 		[attachedTerminalId, attachedTabTitle]
 	);
 
-	useEffect(() => {
-		let cancelled = false;
-		(async () => {
-			try {
-				const result = await fsRead(path);
-				const html = new TextDecoder('utf-8', { fatal: false }).decode(
-					new Uint8Array(result.bytes)
-				);
-				if (!cancelled) {
-					setSource(html);
-					setSavedSource(html);
-				}
-			} catch (e) {
-				if (!cancelled) setLoadError(e instanceof Error ? e.message : String(e));
-			}
-		})();
-		return () => {
-			cancelled = true;
-		};
-	}, [path]);
-
-	const dirty = source !== null && savedSource !== null && source !== savedSource;
-
+	// As written, not as the schema reads it: that leaves out what it doesn't
+	// know, and saving the form would then delete it from the file.
 	const manifest = useMemo<ArtifactManifest | null>(() => {
-		if (source === null) return null;
 		const json = extractManifestJson(source);
 		if (!json) return null;
 		try {
-			const parsed = JSON.parse(json);
-			const validated = ArtifactManifestSchema.safeParse(parsed);
-			return validated.success ? validated.data : (parsed as ArtifactManifest);
+			const parsed: unknown = JSON.parse(json);
+			return parsed && typeof parsed === 'object' ? (parsed as ArtifactManifest) : null;
 		} catch {
 			return null;
 		}
 	}, [source]);
 
-	const save = useCallback(async () => {
-		if (source === null || !dirty) return;
-		try {
-			await fsWrite(path, new TextEncoder().encode(source));
-			setSavedSource(source);
-		} catch (e) {
-			setLoadError(e instanceof Error ? e.message : String(e));
-		}
-	}, [path, source, dirty]);
-
-	const applyEngineEdit = useCallback(
-		async (next: string) => {
-			setSource(next);
-			try {
-				await fsWrite(path, new TextEncoder().encode(next));
-				setSavedSource(next);
-			} catch (e) {
-				setLoadError(e instanceof Error ? e.message : String(e));
-			}
-		},
-		[path]
-	);
+	const { save } = doc;
 
 	// WP-56 (G-ACTIONS §10.2/§10.6): migrated from a local ⌘S `onKeyDown` to
 	// the registry `studio.loupe-save` command, scoped by the new `loupeFocus`
@@ -181,33 +175,25 @@ export function StudioLoupe({ path, paneId, attachedTerminalId }: StudioLoupePro
 	}, []);
 	useCommands({ 'studio.loupe-save': () => void save() }, { enabled: focusWithin });
 
-	const updateManifest = useCallback(
-		(next: ArtifactManifest, opts: { save?: boolean } = {}) => {
-			if (source === null) return;
-			const nextSource = writeManifestIntoHtml(source, next);
-			setSource(nextSource);
-			if (opts.save) {
-				void fsWrite(path, new TextEncoder().encode(nextSource)).then(() =>
-					setSavedSource(nextSource)
-				);
-			}
-		},
-		[path, source]
-	);
+	const updateManifest = (next: ArtifactManifest, opts: { save?: boolean } = {}) => {
+		edit(writeManifestIntoHtml(source, next));
+		// Other edits wait for Save, so this one waits with them.
+		if (opts.save && !dirty) void save();
+	};
 
 	// Renderer kind hint deferred — today's ArtifactManifest schema is
 	// HTML-flavoured (no `kind` field). When the schema grows a discriminator
 	// (open question 1 in the unified plan), thread it in here.
 	const Renderer = useMemo(() => pickRenderer(path).Component, [path]);
 
-	if (loadError) {
+	if (doc.load.kind === 'error') {
 		return (
 			<div className="flex h-full w-full items-center justify-center p-6 text-sm text-destructive">
-				Failed to open artifact: {loadError}
+				Failed to open artifact: {doc.load.message}
 			</div>
 		);
 	}
-	if (source === null) {
+	if (doc.load.kind === 'loading') {
 		return (
 			<div className="flex h-full w-full items-center justify-center p-6 text-sm text-muted-foreground">
 				Loading…
@@ -249,7 +235,7 @@ export function StudioLoupe({ path, paneId, attachedTerminalId }: StudioLoupePro
 					setCommentMode(false);
 				}}
 				onSinkOpen={() => setSinkOpen(true)}
-				onSave={save}
+				onSave={() => void save()}
 				onPromote={() => setPromoteOpen(true)}
 				onClose={() =>
 					usePaneStore.getState().replaceActiveViewAndPushHistory(paneId, {
@@ -271,6 +257,46 @@ export function StudioLoupe({ path, paneId, attachedTerminalId }: StudioLoupePro
 					);
 				}}
 			/>
+			{doc.conflict && (dirty || typing) && (
+				<ConflictBanner
+					conflict={doc.conflict}
+					mine={doc.draft}
+					busy={busy !== null}
+					onKeepMine={() => void doc.keepMine()}
+					onLoadTheirs={() => void doc.loadTheirs()}
+					onDiscard={() => void doc.cancel()}
+				/>
+			)}
+			{doc.saveState.kind === 'error' && (
+				<StudioNotice
+					state="studio-save-error"
+					tone="error"
+					actions={[{ label: 'Try again', run: () => void save(), disabled: busy !== null }]}
+				>
+					Couldn’t save: {doc.saveState.message}. Your edits are still here.
+				</StudioNotice>
+			)}
+			{doc.blocked && (dirty || held) && (
+				<StudioNotice
+					state="studio-blocked"
+					actions={[
+						{ label: 'Discard my edits', run: () => void doc.cancel(), disabled: busy !== null },
+					]}
+				>
+					{doc.blocked}
+				</StudioNotice>
+			)}
+			{broughtBack && dirty && !doc.conflict && (
+				<StudioNotice state="studio-brought-back">
+					Your unsaved edits are back. The page shows them after you save.
+				</StudioNotice>
+			)}
+			{notKept && dirty && (
+				<StudioNotice state="studio-not-kept">
+					There’s no room to keep these edits if Ikenga closes. Save them soon.
+				</StudioNotice>
+			)}
+			<UnplacedEdits edits={unplaced.edits} onDismiss={(id) => unplaced.set(id, null)} />
 			<div className="flex-1 min-h-0 overflow-hidden">
 				<PanelGroup direction="horizontal" autoSaveId={`studio-loupe:${path}`}>
 					<Panel defaultSize={70} minSize={30}>
@@ -283,11 +309,14 @@ export function StudioLoupe({ path, paneId, attachedTerminalId }: StudioLoupePro
 								attachedTerminalId={attachedTerminalId}
 							/>
 							{commentMode && <StudioCommentMode paneId={paneId} onPick={setPendingPick} />}
-							{textEditMode && source !== null && (
+							{textEditMode && !doc.blocked && (
 								<StudioTextEditMode
+									key={path}
 									paneId={paneId}
 									source={source}
-									onCommit={(nextSource) => void applyEngineEdit(nextSource)}
+									onEdit={edit}
+									onTyping={setTyping}
+									onUnplaced={unplaced.set}
 								/>
 							)}
 						</div>
@@ -308,7 +337,15 @@ export function StudioLoupe({ path, paneId, attachedTerminalId }: StudioLoupePro
 										onDetach={onDetachTerminal}
 									/>
 								),
-								code: <StudioSourceEditor value={source} onChange={setSource} />,
+								code: (
+									<StudioSourceEditor
+										value={source}
+										onChange={edit}
+										blocked={doc.blocked}
+										// Locked while the text about to be put here is read.
+										readOnly={busy === 'cancel' || busy === 'load-theirs'}
+									/>
+								),
 								// Hidden in a browser session (gap audit rank 28).
 								dom: domInspectorSlot(paneId, path),
 								manifest: (

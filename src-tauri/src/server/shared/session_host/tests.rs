@@ -893,7 +893,7 @@ async fn archive_rename_and_bad_input() {
     assert_eq!(refused.err().unwrap().code, "invalid_cwd");
     let refused = create(|n| n.mode = Some("bypassPermissions".into())).await;
     assert_eq!(refused.err().unwrap().code, "invalid_mode");
-    let refused = create(|n| n.engine_id = "codex".into()).await;
+    let refused = create(|n| n.engine_id = "pi".into()).await;
     assert_eq!(refused.err().unwrap().code, "unsupported_engine");
 }
 

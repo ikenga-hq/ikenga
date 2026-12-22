@@ -11,8 +11,9 @@
 //   editor; an unmount with unsaved edits stashes the draft here instead of
 //   losing it.
 //
-// Client state only, never persisted: a reload or app restart is covered by
-// the `beforeunload` prompt below, not by restoring drafts.
+// Client state only: a reload or app restart is covered by the `beforeunload`
+// prompt below. An editor that asks for it also keeps its draft through one
+// (`kept-drafts.ts`).
 
 import { create } from 'zustand';
 

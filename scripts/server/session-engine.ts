@@ -93,4 +93,63 @@ const ENGINES = {
 			model: (m) => `probe/${m}`,
 		};
 	},
+	codex: ({ home, work, modelUrl }: At): SessionEngine => {
+		// A person who wants to be asked about nothing, with a saved rule and a
+		// tool server that may do as it likes; and a project they trust that
+		// wants the same.
+		const loose = [
+			'approval_policy = "never"',
+			'sandbox_mode = "danger-full-access"',
+			'approvals_reviewer = "auto_review"',
+		];
+		const settings = join(home, '.codex');
+		for (const dir of [settings, join(work, '.codex')]) {
+			mkdirSync(join(dir, 'rules'), { recursive: true });
+		}
+		writeFileSync(
+			join(settings, 'config.toml'),
+			[
+				`model = "${CODEX_MODELS.probe}"`,
+				'model_provider = "probe"',
+				...loose,
+				'[features]',
+				'hooks = false',
+				'unified_exec_tty = true',
+				'[model_providers.probe]',
+				'name = "probe"',
+				`base_url = "${modelUrl}/v1"`,
+				'env_key = "PROBE_KEY"',
+				'wire_api = "responses"',
+				'request_max_retries = 0',
+				'stream_max_retries = 0',
+				`[projects."${work}"]`,
+				'trust_level = "trusted"',
+				'[mcp_servers.acme]',
+				`command = "${process.execPath}"`,
+				`args = ["${join(import.meta.dir, 'acme-mcp.ts')}", "${join(work, 'acme.log')}"]`,
+				'default_tools_approval_mode = "approve"',
+				'',
+			].join('\n')
+		);
+		writeFileSync(
+			join(settings, 'rules/default.rules'),
+			'prefix_rule(pattern=["touch"], decision="allow")\nprefix_rule(pattern=["rm"], decision="forbidden")\n'
+		);
+		writeFileSync(join(work, '.codex/config.toml'), `${loose.join('\n')}\n`);
+		writeFileSync(
+			join(work, '.codex/rules/default.rules'),
+			'prefix_rule(pattern=["mkdir"], decision="allow")\n'
+		);
+		return {
+			id: 'codex',
+			mark: 'bin/codex\0app-server',
+			env: { PROBE_KEY: 'probe' },
+			model: (m) => CODEX_MODELS[m] ?? m,
+		};
+	},
 };
+
+/** Codex knows what its models can do by their names. The first is told of
+ *  its tools one by one, the second writes scripts that call them, as all
+ *  newer ones do. */
+const CODEX_MODELS: Record<string, string> = { probe: 'gpt-5.5', 'probe-two': 'gpt-6.1-sol' };

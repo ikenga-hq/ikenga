@@ -7,7 +7,8 @@ import { join } from 'node:path';
 
 type Json = any;
 export interface Line {
-	dir: 'in' | 'out';
+	/** `gate`: what Codex's hook was told, beside the wire. */
+	dir: 'in' | 'out' | 'gate';
 	msg: Json;
 }
 

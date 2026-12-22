@@ -9,7 +9,7 @@
 //! Tauri, axum or `AppState`. The daemon's WebSocket is `server::chat_ws`.
 //!
 //! * [`log`] — the append-only event log every device reads from.
-//! * [`driver`] / [`claude`] / [`opencode`] — what an engine must do, and
+//! * [`driver`] / [`claude`] / [`opencode`] / [`codex`] — what an engine must do, and
 //!   each doing it.
 //! * [`store`] — the session's `chi_cache` row.
 //! * [`asks`] — its approvals and questions in the notification centre.
@@ -19,6 +19,7 @@
 
 pub mod asks;
 pub mod claude;
+pub mod codex;
 pub mod driver;
 pub mod files;
 pub mod log;
@@ -414,6 +415,7 @@ impl SessionHost {
     ) -> Self {
         let mut drivers: HashMap<&'static str, Arc<dyn Driver>> = HashMap::new();
         drivers.insert("claude-code", Arc::new(claude::ClaudeDriver));
+        drivers.insert("codex", Arc::new(codex::CodexDriver));
         drivers.insert("opencode", Arc::new(opencode::OpenCodeDriver));
         Self {
             shared: Arc::new(Shared {
