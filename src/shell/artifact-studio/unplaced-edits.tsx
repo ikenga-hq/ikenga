@@ -5,7 +5,7 @@ import { useCallback, useState } from 'react';
 import { copyText } from '@/lib/clipboard';
 import { forgetText, keepText, keptText } from '@/lib/work-lists/kept-text';
 import { StudioNotice } from './studio-notice';
-import type { UnplacedEdit } from './studio-text-edit-mode';
+import type { UnplacedEdit } from './place-text-edit';
 
 export function useUnplacedEdits(path: string) {
 	const key = `unplaced.${path}`;
