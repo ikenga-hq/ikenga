@@ -41,14 +41,18 @@ export function useFolderWatch(dir: string, open: boolean): void {
 			}
 			release = () => void Promise.resolve(fsUnwatch(id)).catch(() => {});
 			if (over) return release();
-			const stop = await fsListenWatch(id, (change) => {
-				// Only names are shown, so writing to a listed file changes nothing.
-				// A file moved in is reported as modified too, but isn't listed.
-				const listed = qc.getQueryData<FileEntry[]>(queryKey);
-				const name = nameOf(change.path);
-				if (change.kind === 'modify' && listed?.some((e) => e.name === name)) return;
-				refresh();
-			});
+			const stop = await fsListenWatch(
+				id,
+				(change) => {
+					// Only names are shown, so writing to a listed file changes nothing.
+					// A file moved in is reported as modified too, but isn't listed.
+					const listed = qc.getQueryData<FileEntry[]>(queryKey);
+					const name = nameOf(change.path);
+					if (change.kind === 'modify' && listed?.some((e) => e.name === name)) return;
+					refresh();
+				},
+				refresh
+			);
 			const unwatch = release;
 			release = () => {
 				stop();
