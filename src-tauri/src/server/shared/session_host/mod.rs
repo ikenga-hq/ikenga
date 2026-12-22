@@ -14,6 +14,7 @@
 //! * [`store`] — the session's `chi_cache` row.
 //! * [`asks`] — its approvals and questions in the notification centre.
 //! * [`files`] — what people attach to it, and what the engine makes.
+//! * [`terminal`] — the conversation in the engine's own screen, and back.
 //! * [`socket`] — one device watching and steering one session.
 
 pub mod asks;
@@ -25,6 +26,7 @@ pub mod opencode;
 mod session;
 pub mod socket;
 pub mod store;
+pub mod terminal;
 #[cfg(all(test, unix))]
 pub(crate) mod tests;
 
@@ -43,6 +45,7 @@ use self::files::{Attachment, PromptContent, SessionFiles, Staged};
 use self::log::EventLog;
 use self::session::Command;
 use self::store::SessionRow;
+use self::terminal::{TerminalInfo, Terminals};
 use super::acp_mode::AcpSessionMode;
 use super::chi_exec::ChiEnv;
 use super::settings::SettingsManager;
@@ -211,6 +214,21 @@ pub struct Status {
     pub held: Option<&'static str>,
     /// ms; the running turn's start.
     pub turn_started_at: Option<i64>,
+    /// Set while a terminal has the conversation. Left out here because a
+    /// share may not see it: [`socket`] says it to those who may.
+    #[serde(skip)]
+    pub terminal: Option<TerminalInfo>,
+}
+
+impl Status {
+    /// Which side has the conversation: this one, or a terminal.
+    pub fn controller(&self) -> &'static str {
+        if self.terminal.is_some() {
+            "terminal"
+        } else {
+            "conversation"
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -334,6 +352,8 @@ struct Shared {
     slots: Slots,
     drivers: HashMap<&'static str, Arc<dyn Driver>>,
     mirror: Option<Arc<dyn asks::AskMirror>>,
+    /// `None`: nothing here can open a terminal.
+    terminals: Option<Arc<dyn Terminals>>,
 }
 
 impl Shared {
@@ -368,11 +388,23 @@ pub struct SessionHost {
     shared: Arc<Shared>,
     open: tokio::sync::Mutex<HashMap<String, Arc<SessionHandle>>>,
     closing: AtomicBool,
+    /// Held while a conversation is taken over from a terminal, so that two
+    /// devices asking for the same one get the same one.
+    adopting: tokio::sync::Mutex<()>,
 }
 
 impl SessionHost {
     pub(crate) fn new(env: ChiEnv, limits: Limits) -> Self {
         Self::with_mirror(env, limits, None)
+    }
+
+    /// Say where terminals are opened. Before the first session.
+    pub(crate) fn opening(mut self, terminals: Arc<dyn Terminals>) -> Self {
+        match Arc::get_mut(&mut self.shared) {
+            Some(shared) => shared.terminals = Some(terminals),
+            None => debug_assert!(false, "the host is already in use"),
+        }
+        self
     }
 
     pub(crate) fn with_mirror(
@@ -390,9 +422,11 @@ impl SessionHost {
                 slots: Slots::default(),
                 drivers,
                 mirror,
+                terminals: None,
             }),
             open: Default::default(),
             closing: AtomicBool::new(false),
+            adopting: Default::default(),
         }
     }
 
@@ -430,6 +464,14 @@ impl SessionHost {
 
     /// Create a session. No engine is started until the first prompt.
     pub async fn create(&self, new: NewSession) -> Result<Arc<SessionHandle>, HostError> {
+        self.create_with(new, None).await
+    }
+
+    async fn create_with(
+        &self,
+        new: NewSession,
+        external_id: Option<String>,
+    ) -> Result<Arc<SessionHandle>, HostError> {
         let env = &self.shared.env;
         self.shared.driver(&new.engine_id)?;
         let mode = parse_mode(new.mode.as_deref().unwrap_or("default"))?;
@@ -449,6 +491,17 @@ impl SessionHost {
         env.ensure_cache_dir().map_err(HostError::internal)?;
         let id = uuid::Uuid::new_v4().to_string();
         let (log, _, _) = EventLog::open(&env.cache_dir, &id).map_err(HostError::internal)?;
+        if external_id.is_some() {
+            let name = self.shared.driver(&new.engine_id)?.name();
+            log.append(&json!({
+                "type": "notice",
+                "code": "from_terminal",
+                "message": format!(
+                    "This began in a terminal. {name} remembers what was said there. It isn't shown here."
+                ),
+            }))
+            .map_err(HostError::internal)?;
+        }
         let now = super::chi_exec::now_iso();
         let row = SessionRow {
             id: id.clone(),
@@ -458,12 +511,16 @@ impl SessionHost {
             project_id,
             model,
             mode: mode.as_acp_id().to_string(),
-            state: LiveState::Idle,
+            state: if external_id.is_some() {
+                LiveState::Parked
+            } else {
+                LiveState::Idle
+            },
             error: None,
             started_at: Some(now.clone()),
             last_seen_at: Some(now),
             archived_at: None,
-            external_id: None,
+            external_id,
             log_epoch: Some(log.epoch().to_string()),
         };
         let output = env.run_output_path(&id).to_string_lossy().into_owned();
@@ -471,6 +528,70 @@ impl SessionHost {
             .await
             .map_err(HostError::internal)?;
         self.get(&id).await
+    }
+
+    /// Continue here what began in a terminal: the conversation with the
+    /// engine's own id `external_id`. One that is here already is answered
+    /// as it is. `may_use` says whether its folder may be used.
+    pub async fn adopt(
+        &self,
+        engine_id: &str,
+        external_id: &str,
+        may_use: impl FnOnce(&str) -> Result<(), HostError>,
+    ) -> Result<Arc<SessionHandle>, HostError> {
+        let env = &self.shared.env;
+        let driver = self.shared.driver(engine_id)?;
+        let _one_at_a_time = self.adopting.lock().await;
+        let known = store::by_external_id(&env.db, engine_id, external_id)
+            .await
+            .map_err(HostError::internal)?;
+        if let Some(id) = known {
+            return self.get(&id).await;
+        }
+        let found = driver
+            .find(env, external_id)
+            .await
+            .map_err(|e| HostError::new("unsupported", e))?
+            .ok_or_else(|| {
+                let name = driver.name();
+                HostError::new("not_found", format!("{name} has no such conversation."))
+            })?;
+        may_use(&found.cwd)?;
+        let procs = terminal::Procs::read().await;
+        if !driver.holders(&procs, env, external_id).is_empty() {
+            let name = driver.name();
+            return Err(HostError::new(
+                "terminal_running",
+                format!("{name} is still running in the terminal. Leave it there first."),
+            ));
+        }
+        let new = NewSession {
+            engine_id: engine_id.to_string(),
+            cwd: Some(found.cwd),
+            project_id: None,
+            // Theirs may be longer than ours can be.
+            title: found.title.map(|t| t.chars().take(200).collect()),
+            model: None,
+            mode: None,
+        };
+        self.create_with(new, Some(external_id.to_string())).await
+    }
+
+    /// Before a terminal runs `cmd`: when that resumes a conversation of
+    /// this host by hand, the host lets go of it, or refuses.
+    pub async fn let_go_for(&self, cmd: &[String]) -> Result<(), HostError> {
+        let open: Vec<_> = self.open.lock().await.values().cloned().collect();
+        for session in open {
+            let named = {
+                let status = session.status.borrow();
+                let id = status.session.external_id.as_deref();
+                id.is_some_and(|id| cmd.iter().any(|a| a.contains(id)))
+            };
+            if named && !session.tx.is_closed() {
+                session.call(|reply| Command::LetGo { reply }).await?;
+            }
+        }
+        Ok(())
     }
 
     /// The session, opening it if this process hasn't yet.
@@ -613,6 +734,7 @@ impl SessionHandle {
     pub fn describe(&self) -> Value {
         let status = self.status.borrow().clone();
         let mut out = json!(*status);
+        out["controller"] = json!(status.controller());
         out["epoch"] = json!(self.log.epoch());
         out["lastSeq"] = json!(self.log.last_seq());
         out["capabilities"] = json!(self.capabilities);
@@ -740,6 +862,30 @@ impl SessionHandle {
 
     pub async fn archive(&self, archived: bool) -> Result<(), HostError> {
         self.call(|reply| Command::Archive { archived, reply })
+            .await
+    }
+
+    /// Continue in the engine's own screen (docs/chat/spec.md §8). Asked
+    /// again, it answers with the terminal that is already there.
+    pub async fn open_terminal(
+        &self,
+        by: Actor,
+        rows: u16,
+        cols: u16,
+    ) -> Result<TerminalInfo, HostError> {
+        self.call(|reply| Command::OpenTerminal {
+            by,
+            rows,
+            cols,
+            reply,
+        })
+        .await
+    }
+
+    /// Continue here again. While the engine is running in the terminal that
+    /// is refused, unless `end` says to end it.
+    pub async fn take_back(&self, end: bool, by: Actor) -> Result<(), HostError> {
+        self.call(|reply| Command::TakeBack { end, by, reply })
             .await
     }
 

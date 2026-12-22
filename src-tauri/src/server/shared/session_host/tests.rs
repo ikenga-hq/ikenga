@@ -7,8 +7,10 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
+use super::terminal::{Opened, TerminalSpec};
 use super::*;
 use crate::db::PaDb;
+use crate::pty::PtyManager;
 use crate::server::shared::chi::OutputFiles;
 use crate::server::shared::chi_exec::tests::{wait_for, StubResolver};
 use crate::server::shared::chi_exec::{self, ChiRuntime, CwdExpansion};
@@ -26,6 +28,12 @@ use crate::server::shared::notifications::Notification;
 /// * `draw` — runs a command that makes `out.png`, and writes `notes.rs`.
 /// * `die` — exits in the middle of the answer.
 /// * anything else — answers `Hello there.`
+///
+/// Without `--print` it is Claude's own screen in a terminal: it writes a
+/// line like `starts` to `terminals`, and leaves when somebody types `exit`
+/// or the terminal closes. The files `no-terminal`, `stays` and `lingers`
+/// make it fail, ignore being told to leave, or leave a process behind that
+/// takes a second to go.
 pub(crate) fn stub_claude() -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     static STUB: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -43,6 +51,15 @@ pub(crate) fn stub_claude() -> PathBuf {
 const STUB_CLAUDE: &str = r#"#!/bin/sh
 sid="stub-$$"; prev=""
 for a in "$@"; do [ "$prev" = "--resume" ] && sid="$a"; prev="$a"; done
+case " $* " in *" --print "*) ;; *)
+  if [ -e no-terminal ]; then echo "No conversation found"; exit 1; fi
+  if [ -e stays ]; then trap '' HUP TERM; fi
+  if [ -e lingers ]; then (trap '' HUP; exec sh -c 'sleep 1; :' claude "$@") & fi
+  printf '%s %s\n' "$$" "$*" >> terminals
+  while IFS= read -r line; do case "$line" in exit*) exit 0 ;; esac; done
+  while [ -e stays ]; do sleep 0.05; done
+  exit 0 ;;
+esac
 printf '%s %s\n' "$$" "$*" >> starts
 n=0; stubborn=0
 out() { printf '%s\n' "$1"; }
@@ -91,6 +108,33 @@ while IFS= read -r line; do
 done
 "#;
 
+struct TestTerminals(Arc<PtyManager>);
+
+impl Terminals for TestTerminals {
+    fn claude_settings<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Option<PathBuf>> {
+        Box::pin(async move { Some(PathBuf::from(format!("/hooks/{id}.json"))) })
+    }
+
+    fn open(
+        &self,
+        spec: TerminalSpec,
+    ) -> futures_util::future::BoxFuture<'_, Result<Opened, String>> {
+        Box::pin(async move {
+            let opened = self.0.spawn_headless(terminal::opts(spec)).await;
+            let pty_id = opened.map_err(|e| e.to_string())?;
+            let pid = self.0.child_pid(&pty_id);
+            Ok(Opened { pty_id, pid })
+        })
+    }
+
+    fn exited(&self, pty_id: String) -> futures_util::future::BoxFuture<'static, Option<i32>> {
+        terminal::exited(&self.0, pty_id)
+    }
+}
+
 struct Bench {
     _tmp: tempfile::TempDir,
     root: PathBuf,
@@ -135,6 +179,25 @@ impl Bench {
 
     fn host(&self, limits: Limits) -> SessionHost {
         SessionHost::new(self.env(stub_claude()), limits)
+    }
+
+    /// One that can also open terminals, and those terminals.
+    fn host_with_terminals(&self) -> (SessionHost, Arc<PtyManager>) {
+        let pty = Arc::new(PtyManager::new());
+        let host = self.host(quick());
+        (host.opening(Arc::new(TestTerminals(pty.clone()))), pty)
+    }
+
+    fn pids(&self, file: &str) -> Vec<i32> {
+        let lines = self.lines(file);
+        let pids = lines
+            .iter()
+            .filter_map(|l| l.split(' ').next()?.parse().ok());
+        pids.collect()
+    }
+
+    fn running(&self, file: &str) -> usize {
+        self.pids(file).into_iter().filter(|p| alive(*p)).count()
     }
 
     fn lines(&self, file: &str) -> Vec<String> {
@@ -1168,4 +1231,543 @@ async fn an_approval_is_mirrored_and_a_relayed_answer_reaches_the_engine() {
     assert_eq!(mirror.take(), [(next.clone(), None)]);
     host.shutdown().await;
     assert_eq!(mirror.take(), [(next, Some("cancelled"))]);
+}
+
+// ─── the terminal (docs/chat/spec.md §8) ────────────────────────────────────
+
+fn who(name: &str) -> Actor {
+    Actor {
+        via: "device".into(),
+        device_id: None,
+        name: Some(name.into()),
+    }
+}
+
+/// A conversation with one finished turn.
+async fn spoken(host: &SessionHost) -> Arc<SessionHandle> {
+    let s = host.create(new_session()).await.unwrap();
+    prompt(&s, "first", "hi").await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+    s
+}
+
+async fn open(s: &SessionHandle) -> TerminalInfo {
+    let t = s.open_terminal(who("desk"), 24, 80).await.unwrap();
+    assert_eq!(state(s), LiveState::InTerminal);
+    assert_eq!(s.status.borrow().controller(), "terminal");
+    t
+}
+
+fn code<T: std::fmt::Debug>(r: Result<T, HostError>) -> &'static str {
+    r.unwrap_err().code
+}
+
+/// The terminal's engine has written its line: it is really running.
+async fn in_screen(b: &Bench, n: usize) {
+    assert!(wait_for(|| async { b.lines("terminals").len() == n }).await);
+}
+
+#[tokio::test]
+async fn a_conversation_goes_to_a_terminal_and_comes_back() {
+    let b = Bench::new();
+    let (host, pty) = b.host_with_terminals();
+    let s = spoken(&host).await;
+    assert!(s.capabilities.open_in_terminal);
+    s.set_mode("plan").await.unwrap();
+    let ours = b.pid();
+
+    let t = open(&s).await;
+    assert!(!alive(ours), "the host's own engine went first");
+    in_screen(&b, 1).await;
+    let args = b.lines("terminals")[0].clone();
+    let id = s.status.borrow().session.external_id.clone().unwrap();
+    assert!(args.contains(&format!("--resume {id} --permission-mode plan")));
+    assert!(args.contains(&format!("--settings /hooks/{}.json", t.terminal_id)));
+    assert_eq!(b.status(&s.id).await, "done");
+
+    // Read only, from every device, and nothing changes underneath.
+    assert_eq!(code(prompt(&s, "x", "hi").await), "in_terminal");
+    assert_eq!(code(s.set_mode("default").await), "in_terminal");
+    assert_eq!(code(s.set_model("opus").await), "in_terminal");
+    assert_eq!(code(s.archive(true).await), "in_terminal");
+    assert_eq!(code(host.delete(&s.id).await), "in_terminal");
+    assert_eq!(
+        code(s.take_back(false, who("phone")).await),
+        "terminal_running"
+    );
+    assert_eq!(s.cancel().await, Ok(false));
+    s.rename("Still mine to name").await.unwrap();
+    assert_eq!(b.running("terminals"), 1, "and it was left alone");
+
+    // The person leaves Claude there: nobody has to press anything.
+    pty.write(t.pty_id.as_ref().unwrap(), b"exit\n").unwrap();
+    reaches(&s, LiveState::Parked).await;
+    assert_eq!(s.status.borrow().controller(), "conversation");
+    assert_eq!(
+        s.take_back(false, who("phone")).await,
+        Ok(()),
+        "already back"
+    );
+    // The refused message was not taken, so the same one can go now.
+    assert_eq!(prompt(&s, "x", "hi").await, Ok(PromptOutcome::Running));
+    reaches(&s, LiveState::Idle).await;
+    let args = b.lines("starts").last().unwrap().clone();
+    assert!(args.contains(&format!("--resume {id}")));
+
+    let e = events(&s);
+    let opened = of_type(&e, "terminal_opened");
+    let closed = of_type(&e, "terminal_closed");
+    assert_eq!((opened.len(), closed.len()), (1, 1));
+    assert_eq!(opened[0]["by"]["name"], "desk");
+    assert_eq!(closed[0]["reason"], "exited");
+    assert!(closed[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("isn't shown here"));
+}
+
+#[tokio::test]
+async fn ending_it_from_here_is_asked_for_and_recorded() {
+    let b = Bench::new();
+    let (host, _pty) = b.host_with_terminals();
+    let s = spoken(&host).await;
+    open(&s).await;
+    in_screen(&b, 1).await;
+    s.take_back(true, who("phone")).await.unwrap();
+    assert_eq!(state(&s), LiveState::Parked);
+    assert_eq!(b.running("terminals"), 0);
+    let e = events(&s);
+    let closed = of_type(&e, "terminal_closed")[0];
+    assert_eq!(
+        (&closed["reason"], &closed["by"]["name"]),
+        (&json!("ended"), &json!("phone"))
+    );
+
+    // One that won't go when asked is made to. Until it has gone, the
+    // conversation stays there.
+    std::fs::write(b.work.join("stays"), "").unwrap();
+    open(&s).await;
+    in_screen(&b, 2).await;
+    s.take_back(true, who("phone")).await.unwrap();
+    assert_eq!(b.running("terminals"), 0);
+    prompt(&s, "a", "hi").await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+}
+
+#[tokio::test]
+async fn a_closed_terminal_gives_it_back_only_once_the_engine_has_gone() {
+    let b = Bench::new();
+    let (host, pty) = b.host_with_terminals();
+    let s = spoken(&host).await;
+    // A closed terminal tab.
+    let t = open(&s).await;
+    in_screen(&b, 1).await;
+    pty.kill(t.pty_id.as_ref().unwrap()).unwrap();
+    reaches(&s, LiveState::Parked).await;
+
+    // The installed command can be a script: it is gone, and the engine
+    // isn't yet.
+    std::fs::write(b.work.join("lingers"), "").unwrap();
+    let t = open(&s).await;
+    in_screen(&b, 2).await;
+    let pty_id = t.pty_id.unwrap();
+    pty.write(&pty_id, b"exit\n").unwrap();
+    pty.wait_for_exit(&pty_id).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(code(prompt(&s, "a", "hi").await), "in_terminal");
+    assert_eq!(
+        code(s.take_back(false, who("desk")).await),
+        "terminal_running"
+    );
+    reaches(&s, LiveState::Parked).await;
+    prompt(&s, "a", "hi").await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+}
+
+#[tokio::test]
+async fn a_terminal_is_refused_when_it_would_not_help() {
+    let b = Bench::new();
+    let (host, _pty) = b.host_with_terminals();
+    let s = host.create(new_session()).await.unwrap();
+    let open = || s.open_terminal(who("desk"), 24, 80);
+    assert_eq!(code(open().await), "nothing_to_resume");
+    prompt(&s, "a", "hold").await.unwrap();
+    assert_eq!(code(open().await), "busy");
+    std::fs::write(b.work.join("gate"), "").unwrap();
+    reaches(&s, LiveState::Idle).await;
+    s.archive(true).await.unwrap();
+    assert_eq!(code(open().await), "archived");
+    s.archive(false).await.unwrap();
+
+    // One that ends at once says why, and gives the conversation back.
+    std::fs::write(b.work.join("no-terminal"), "").unwrap();
+    open().await.unwrap();
+    reaches(&s, LiveState::Parked).await;
+    let e = events(&s);
+    let why = of_type(&e, "terminal_closed")[0]["message"]
+        .as_str()
+        .unwrap();
+    assert!(why.contains("couldn't continue"), "{why}");
+
+    // A host that has no terminals doesn't offer any.
+    let host = Bench::new();
+    let s = spoken(&host.host(quick())).await;
+    assert!(!s.capabilities.open_in_terminal);
+    assert_eq!(
+        code(s.open_terminal(who("desk"), 24, 80).await),
+        "unsupported"
+    );
+}
+
+#[tokio::test]
+async fn held_messages_stay_held_through_a_terminal() {
+    let b = Bench::new();
+    let (host, _pty) = b.host_with_terminals();
+    let s = host.create(new_session()).await.unwrap();
+    prompt(&s, "a", "slow").await.unwrap();
+    prompt(&s, "b", "later").await.unwrap();
+    s.cancel().await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+    let waiting = (vec!["b".to_string()], Some("cancelled"));
+    assert_eq!(held(&s), waiting);
+    open(&s).await;
+    assert_eq!(code(s.release_queue().await), "in_terminal");
+    assert_eq!(held(&s), waiting);
+    s.take_back(true, who("desk")).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!((state(&s), held(&s)), (LiveState::Parked, waiting));
+    s.release_queue().await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+    assert_eq!(held(&s), (vec![], None));
+}
+
+/// Watches the processes themselves: `true` once an engine of the host and
+/// one in a terminal were running at the same time.
+fn both_at_once(b: &Bench) -> (Arc<AtomicBool>, tokio::task::JoinHandle<()>) {
+    let seen = Arc::new(AtomicBool::new(false));
+    let (flag, work) = (seen.clone(), b.work.clone());
+    let watch = tokio::spawn(async move {
+        let running = |file: &str| {
+            let lines = std::fs::read_to_string(work.join(file)).unwrap_or_default();
+            let mut pids = lines
+                .lines()
+                .filter_map(|l| l.split(' ').next()?.parse().ok());
+            pids.any(alive)
+        };
+        loop {
+            // The second look rules out one that ended in between.
+            if running("starts") && running("terminals") && running("starts") {
+                flag.store(true, Ordering::SeqCst);
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    });
+    (seen, watch)
+}
+
+/// Two devices, and everything that moves a conversation between the two
+/// sides, all at once and in every order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_race_makes_both_sides_controllers() {
+    let b = Bench::new();
+    let (host, pty) = b.host_with_terminals();
+    let s = spoken(&host).await;
+    let (seen, watch) = both_at_once(&b);
+    // Pressed twice, on two devices, as a message goes out.
+    for round in 0..4 {
+        let message = format!("r{round}");
+        let (x, p, y) = tokio::join!(
+            s.open_terminal(who("desk"), 24, 80),
+            prompt(&s, &message, "hi"),
+            s.open_terminal(who("phone"), 24, 80),
+        );
+        match (&x, &y) {
+            (Ok(x), Ok(y)) => assert_eq!(x.terminal_id, y.terminal_id),
+            _ => {
+                for r in [&x, &y] {
+                    assert!(r.is_ok() || r.as_ref().unwrap_err().code == "busy", "{r:?}");
+                }
+            }
+        }
+        if let Err(e) = p {
+            assert_eq!(e.code, "in_terminal");
+        }
+        let settled = wait_for(|| async { !state(&s).is_busy() }).await;
+        assert!(settled);
+        s.take_back(true, who("phone")).await.unwrap();
+    }
+    let devices = (0..4u64).map(|device| {
+        let (s, pty) = (s.clone(), pty.clone());
+        tokio::spawn(async move {
+            for i in 0..12u64 {
+                match (device * 7 + i * 5) % 6 {
+                    0 | 1 => drop(s.open_terminal(who("d"), 24, 80).await),
+                    2 => drop(prompt(&s, &format!("p{device}-{i}"), "hi").await),
+                    3 => drop(s.take_back(true, who("d")).await),
+                    4 => drop(s.take_back(false, who("d")).await),
+                    _ => {
+                        let t = s.status.borrow().terminal.clone();
+                        if let Some(id) = t.and_then(|t| t.pty_id) {
+                            let _ = pty.kill(&id);
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(3 * device)).await;
+            }
+        })
+    });
+    for device in devices.collect::<Vec<_>>() {
+        device.await.unwrap();
+    }
+    s.take_back(true, who("desk")).await.unwrap();
+    let settled = wait_for(|| async { !state(&s).is_busy() && held(&s).0.is_empty() }).await;
+    assert!(settled, "{:?}", s.status.borrow());
+    prompt(&s, "last", "hi").await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+    watch.abort();
+    assert!(!seen.load(Ordering::SeqCst), "both sides had it at once");
+    assert!(b.lines("terminals").len() >= 3, "the terminals were real");
+    let e = events(&s);
+    let (opened, closed) = (
+        of_type(&e, "terminal_opened"),
+        of_type(&e, "terminal_closed"),
+    );
+    assert_eq!(opened.len(), closed.len());
+}
+
+#[tokio::test]
+async fn a_terminal_that_outlives_the_server_keeps_the_conversation() {
+    let b = Bench::new();
+    let (host, _pty) = b.host_with_terminals();
+    let s = spoken(&host).await;
+    let id = s.id.clone();
+    open(&s).await;
+    in_screen(&b, 1).await;
+    // The server is gone without a word. `_pty` stands for an engine that
+    // survived its terminal.
+    drop((s, host));
+
+    let (host, _) = b.host_with_terminals();
+    host.recover().await;
+    let s = host.get(&id).await.unwrap();
+    assert_eq!(state(&s), LiveState::InTerminal);
+    let t = s.status.borrow().terminal.clone().unwrap();
+    assert_eq!((t.pty_id, t.by.name.as_deref()), (None, Some("desk")));
+    assert_eq!(b.running("terminals"), 1, "a person's: not ended for them");
+    assert_eq!(code(prompt(&s, "a", "hi").await), "in_terminal");
+    assert_eq!(
+        code(s.take_back(false, who("desk")).await),
+        "terminal_running"
+    );
+    s.take_back(true, who("desk")).await.unwrap();
+    assert_eq!(b.running("terminals"), 0);
+    prompt(&s, "a", "hi").await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+}
+
+#[tokio::test]
+async fn a_restart_finds_the_terminal_gone_or_goes_on_waiting_for_it() {
+    let b = Bench::new();
+    let (host, pty) = b.host_with_terminals();
+    let s = spoken(&host).await;
+    let id = s.id.clone();
+    let t = open(&s).await;
+    in_screen(&b, 1).await;
+    drop((s, host));
+    let (host, _) = b.host_with_terminals();
+    let s = host.get(&id).await.unwrap();
+    assert_eq!(state(&s), LiveState::InTerminal);
+    // It leaves now. No terminal of this server's tells it so.
+    pty.kill(t.pty_id.as_ref().unwrap()).unwrap();
+    reaches(&s, LiveState::Parked).await;
+
+    let t = open(&s).await;
+    in_screen(&b, 2).await;
+    drop((s, host));
+    pty.kill(t.pty_id.as_ref().unwrap()).ok();
+    let last = b.pids("terminals")[1];
+    unsafe { libc::kill(last, libc::SIGKILL) };
+    assert!(wait_for(|| async { !alive(last) }).await);
+    let (host, _) = b.host_with_terminals();
+    let s = host.get(&id).await.unwrap();
+    assert_eq!(state(&s), LiveState::Parked);
+    let e = events(&s);
+    assert_eq!(
+        of_type(&e, "terminal_closed").last().unwrap()["reason"],
+        "lost"
+    );
+    prompt(&s, "a", "hi").await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+}
+
+#[tokio::test]
+async fn a_server_that_died_while_handing_over_looks_before_it_acts() {
+    let b = Bench::new();
+    let (host, _pty) = b.host_with_terminals();
+    let s = spoken(&host).await;
+    let id = s.id.clone();
+    host.shutdown().await;
+    let mut row = store::get(&b.db, &id).await.unwrap().unwrap();
+    drop((s, host));
+    // Written down, and then nothing: no pid, nothing in the log.
+    row.state = LiveState::InTerminal;
+    store::update(&b.db, &row).await.unwrap();
+
+    let external = row.external_id.clone().unwrap();
+    let mut screen = tokio::process::Command::new(stub_claude())
+        .args(["--resume", &external])
+        .current_dir(&b.work)
+        .stdin(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    in_screen(&b, 1).await;
+    let (host, _) = b.host_with_terminals();
+    let s = host.get(&id).await.unwrap();
+    assert_eq!(state(&s), LiveState::InTerminal, "somebody has it");
+    drop(screen.stdin.take());
+    screen.wait().await.unwrap();
+    reaches(&s, LiveState::Parked).await;
+    drop((s, host));
+
+    store::update(&b.db, &row).await.unwrap();
+    let (host, _) = b.host_with_terminals();
+    let s = host.get(&id).await.unwrap();
+    assert_eq!(state(&s), LiveState::Parked, "nobody has it");
+    prompt(&s, "a", "hi").await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+}
+
+#[tokio::test]
+async fn stopping_the_server_ends_the_terminal_and_says_so() {
+    let b = Bench::new();
+    let (host, _pty) = b.host_with_terminals();
+    let s = spoken(&host).await;
+    let id = s.id.clone();
+    open(&s).await;
+    in_screen(&b, 1).await;
+    host.shutdown().await;
+    assert_eq!(b.running("terminals"), 0);
+    drop((s, host));
+    let (host, _) = b.host_with_terminals();
+    let s = host.get(&id).await.unwrap();
+    assert_eq!(state(&s), LiveState::Parked);
+    let e = events(&s);
+    let closed = of_type(&e, "terminal_closed");
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0]["reason"], "lost");
+}
+
+#[tokio::test]
+async fn a_conversation_resumed_by_hand_is_left_to_whoever_did() {
+    let b = Bench::new();
+    let (host, _pty) = b.host_with_terminals();
+    let s = spoken(&host).await;
+    let external = s.status.borrow().session.external_id.clone().unwrap();
+    let ours = b.pid();
+    let mut by_hand = tokio::process::Command::new(stub_claude())
+        .args(["--resume", &external])
+        .current_dir(&b.work)
+        .stdin(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    in_screen(&b, 1).await;
+    assert_eq!(code(prompt(&s, "a", "hi").await), "open_elsewhere");
+    assert!(!alive(ours), "ours has missed what was said there");
+    assert_eq!(state(&s), LiveState::Parked);
+    let opened = s.open_terminal(who("desk"), 24, 80).await;
+    assert_eq!(code(opened), "open_elsewhere");
+    assert_eq!(b.lines("starts").len(), 1);
+    assert!(by_hand.try_wait().unwrap().is_none(), "not ours to end");
+    drop(by_hand.stdin.take());
+    by_hand.wait().await.unwrap();
+    assert_eq!(prompt(&s, "a", "hi").await, Ok(PromptOutcome::Running));
+    reaches(&s, LiveState::Idle).await;
+
+    // An Ikenga terminal asks first.
+    let cmd = |id: &str| {
+        vec![
+            "bash".to_string(),
+            "-c".into(),
+            format!("claude --resume '{id}'"),
+        ]
+    };
+    let ours = b.pid();
+    host.let_go_for(&cmd("another")).await.unwrap();
+    assert!(alive(ours));
+    host.let_go_for(&cmd(&external)).await.unwrap();
+    assert!(!alive(ours), "the engine that was idle here made way");
+    prompt(&s, "b", "slow").await.unwrap();
+    assert_eq!(
+        code(host.let_go_for(&cmd(&external)).await),
+        "open_in_conversation"
+    );
+    s.cancel().await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+    open(&s).await;
+    assert_eq!(
+        code(host.let_go_for(&cmd(&external)).await),
+        "open_in_conversation"
+    );
+}
+
+#[tokio::test]
+async fn what_began_in_a_terminal_continues_here_once_it_is_free() {
+    let b = Bench::new();
+    let (host, _pty) = b.host_with_terminals();
+    let external = uuid::Uuid::new_v4().to_string();
+    let adopt = || host.adopt("claude-code", &external, |_| Ok(()));
+    let code = |r: Result<Arc<SessionHandle>, HostError>| r.err().unwrap().code;
+    assert_eq!(code(adopt().await), "not_found");
+    assert_eq!(
+        code(host.adopt("opencode", "ses_x", |_| Ok(())).await),
+        "unsupported"
+    );
+    assert_eq!(
+        code(host.adopt("claude-code", "../x", |_| Ok(())).await),
+        "unsupported"
+    );
+
+    // The folder comes from Claude's own transcript, not from the caller.
+    let there = b.root.join("there");
+    let dir = b.work.join(".claude/projects/-there");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&there).unwrap();
+    let said = json!({
+        "type": "user", "sessionId": external, "cwd": there, "timestamp": "2026-12-22T10:00:00Z",
+        "message": { "role": "user", "content": "Fix the login page" },
+    });
+    std::fs::write(dir.join(format!("{external}.jsonl")), format!("{said}\n")).unwrap();
+    let refuse = |_: &str| Err(HostError::new("invalid_cwd", "no"));
+    assert_eq!(
+        code(host.adopt("claude-code", &external, refuse).await),
+        "invalid_cwd"
+    );
+
+    let mut screen = tokio::process::Command::new(stub_claude())
+        .args(["--resume", &external])
+        .current_dir(&b.work)
+        .stdin(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    in_screen(&b, 1).await;
+    assert_eq!(code(adopt().await), "terminal_running");
+    drop(screen.stdin.take());
+    screen.wait().await.unwrap();
+
+    // Two devices press it: one conversation.
+    let (x, y) = tokio::join!(adopt(), adopt());
+    let (s, y) = (x.unwrap(), y.unwrap());
+    assert_eq!(s.id, y.id);
+    let row = s.status.borrow().session.clone();
+    assert_eq!(row.cwd, there.to_string_lossy());
+    assert_eq!(row.title.as_deref(), Some("Fix the login page"));
+    assert_eq!(row.state, LiveState::Parked);
+    assert_eq!(events(&s)[0]["code"], "from_terminal");
+    prompt(&s, "a", "hi").await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+    let args = std::fs::read_to_string(there.join("starts")).unwrap();
+    assert!(args.contains(&format!("--resume {external}")));
 }

@@ -12,6 +12,7 @@ import type { SessionFile } from './files';
 import { MessageBox, useAboveKeyboard } from './message-box';
 import { Btn, EngineMark, engineName, openRequests } from './parts';
 import { Queue } from './queue';
+import { InTerminal } from './terminal';
 
 /** Instead of a composer: why there is none, and the way on. */
 function closedBecause(view: SessionView): {
@@ -19,6 +20,8 @@ function closedBecause(view: SessionView): {
 	title: string;
 	detail: string;
 	action?: { label: string; run: () => void };
+	/** Drawn in place of all that. */
+	body?: ReactNode;
 } | null {
 	const { session, can, problem, actions } = view;
 	const engine = engineName(session?.engine_id);
@@ -56,6 +59,7 @@ function closedBecause(view: SessionView): {
 			icon: <SquareTerminal aria-hidden="true" />,
 			title: 'This conversation is in a terminal',
 			detail: `Type there. You can continue here once ${engine} has exited.`,
+			body: <InTerminal view={view} />,
 		};
 	}
 	return null;
@@ -175,6 +179,7 @@ export function Composer({ view, touch }: ComposerProps) {
 		</footer>
 	);
 
+	if (closed?.body) return shell(closed.body);
 	if (closed) {
 		return shell(
 			<div className="cvw-closed" role="note">

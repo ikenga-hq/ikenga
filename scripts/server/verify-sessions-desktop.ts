@@ -5,7 +5,9 @@
 // account, no network, no cost. Linux only; needs Xvfb and dbus-run-session.
 //
 //   cargo build --bin ikenga-desktop      (in src-tauri)
-//   bun run scripts/server/verify-sessions-desktop.ts [path/to/ikenga-desktop] [claude|opencode]
+//   bun run scripts/server/verify-sessions-desktop.ts [path/to/ikenga-desktop] [claude|opencode] [only]
+//
+// `only` runs the checks whose names start with it, such as Terminal.
 //
 // Takes port 1420, where a debug build looks for its page.
 
@@ -15,11 +17,13 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { startMockModel } from '../engine-probe/mock-model';
 import { sessionEngine } from './session-engine';
+import { terminalChecks } from './session-terminal';
 
 type Json = any;
 const bin = resolve(process.argv[2] ?? 'src-tauri/target/debug/ikenga-desktop');
 if (!existsSync(bin)) throw new Error(`${bin} is not built`);
 const setUp = sessionEngine(process.argv[3]);
+const only = process.argv[4] ?? '';
 for (const need of ['Xvfb', 'xvfb-run', 'dbus-run-session'])
 	if (!Bun.which(need)) throw new Error(`${need} is not on PATH`);
 
@@ -160,6 +164,7 @@ function must(ok: unknown, why: unknown): asserts ok {
 }
 let failed = false;
 async function check(name: string, run: () => Promise<string>) {
+	if (!name.startsWith(only)) return;
 	if (failed) return console.log(`SKIP  ${name}`);
 	try {
 		console.log(`PASS  ${name}  ${await run()}`);
@@ -330,6 +335,69 @@ try {
 		must(told.after === told.before + 1, told);
 		return 'the turn went on, and its end was announced';
 	});
+	if (only) {
+		await inPage(
+			`await cmd.invoke('settings_write_field', { scope: 'personal', field: 'workspace.conversations', value: true })`
+		);
+	}
+	const json = JSON.stringify;
+	/** Follow `s` for one step, past its history, and send `text`. */
+	const sent = (s: string, text: string, then: string) =>
+		inPage(`
+			const start = got.length;
+			const c = follow(${json(s)});
+			try {
+				const hello = await until('hello', (m) => m.type === 'hello', start);
+				if (hello.last_seq) await until('the history', (m) => m.seq === hello.last_seq, start);
+				const from = got.length;
+				c.sendPrompt(${json(text)});
+				${then}
+			} finally { c.disconnect(); }`);
+	const crash = async () => {
+		for (const pid of app()) process.kill(Number(pid), 'SIGKILL');
+		await running.exited;
+		running = await start();
+	};
+	await terminalChecks(
+		check,
+		{
+			create: async (cwd) =>
+				(await inPage(`return cmd.sessionCreate(${json({ engineId: engine.id, cwd })})`)).id,
+			turn: (s, text) =>
+				sent(s, text, `await until('the end', ev('turn_ended'), from); return said(from);`),
+			refused: async (s, text) =>
+				(await sent(s, text, `return until('an answer', (m) => m.re === 'prompt', from);`)).code,
+			call: (cmd, args) => inPage(`return cmd.invoke(${json(cmd)}, ${json(args)})`),
+			type: (pty, data) => inPage(`await cmd.ptyWrite(${json(pty)}, ${json(data)})`),
+			crash,
+		},
+		{ engine, work, env, asked: model.requests }
+	);
+	await check('quitting ends the engine in a terminal too, and says so', async () => {
+		const s: string = await inPage(
+			`return cmd.sessionCreate(${json({ engineId: engine.id, cwd: work })}).then((r) => r.id)`
+		);
+		await sent(s, 'PROBE:text', `await until('the end', ev('turn_ended'), from);`);
+		await inPage(`await cmd.sessionOpenTerminal('${s}')`);
+		await sleep(1500);
+		must(processes(engine.resume).length > 0, 'no engine in the terminal');
+		inPage(`await cmd.invoke('plugin:process|exit', { code: 0 })`, 1000).catch(() => {});
+		await Promise.race([running.exited, sleep(20_000)]);
+		must(running.exitCode !== null, 'it did not quit');
+		must(processes(engine.resume).length === 0, `left: ${processes(engine.resume)}`);
+		running = await start();
+		const { events } = await inPage(`return cmd.sessionEvents('${s}')`);
+		const last = events.at(-1).event;
+		must(last.type === 'terminal_closed' && last.reason === 'lost', last);
+		await inPage(`await cmd.sessionDelete('${s}')`);
+		return last.message;
+	});
+	// The app has started again since: follow the first conversation anew.
+	if (!only) {
+		await inPage(`
+			window.chat = follow('${id}');
+			await until('hello', (m) => m.type === 'hello' && m.session.id === '${id}');`);
+	}
 	await check('quitting mid-turn ends the turn and leaves no engine', async () => {
 		await inPage(`
 			const from = got.length;

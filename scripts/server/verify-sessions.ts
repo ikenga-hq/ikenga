@@ -5,8 +5,9 @@
 // Throwaway home and data folder; no account, no network, no cost.
 //
 //   cargo build -p ikenga-server          (in src-tauri)
-//   bun run scripts/server/verify-sessions.ts [path/to/ikenga-server] [claude|opencode]
+//   bun run scripts/server/verify-sessions.ts [path/to/ikenga-server] [claude|opencode] [only]
 //
+// `only` runs the checks whose names start with it, such as Terminal.
 // Exit 1 if a check fails. The server's own output is kept on failure.
 
 import {
@@ -24,11 +25,13 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { CODEWORD, startMockModel } from '../engine-probe/mock-model';
 import { sessionEngine } from './session-engine';
+import { terminalChecks } from './session-terminal';
 
 type Json = any;
 const bin = resolve(process.argv[2] ?? 'src-tauri/target/debug/ikenga-server');
 if (!existsSync(bin)) throw new Error(`${bin} is not built`);
 const setUp = sessionEngine(process.argv[3]);
+const only = process.argv[4] ?? '';
 
 const TOKEN = 'verify-sessions-token';
 const root = mkdtempSync(join(tmpdir(), 'ikenga-sessions-'));
@@ -184,6 +187,7 @@ function must(ok: unknown, why: string): asserts ok {
 // failure is the only one that means anything.
 let failed = false;
 async function check(name: string, run: () => Promise<string | undefined>) {
+	if (!name.startsWith(only)) return;
 	if (failed) return console.log(`SKIP  ${name}`);
 	try {
 		console.log(`PASS  ${name}  ${(await run()) ?? ''}`);
@@ -462,6 +466,38 @@ try {
 		await d.event('turn_ended', 0);
 		return `${seqs.length} events`;
 	});
+	const over = new Map<string, Device>();
+	const on = async (s: string) => {
+		const open = over.get(s);
+		if (open?.ws.readyState === WebSocket.OPEN) return open;
+		const fresh = await Device.open(s);
+		const { last_seq } = fresh.got.find((m) => m.type === 'hello');
+		if (last_seq) await fresh.until('the history', 0, (m) => m.seq === last_seq);
+		over.set(s, fresh);
+		return fresh;
+	};
+	await terminalChecks(
+		check,
+		{
+			create: async (cwd) => (await create({ cwd })).id,
+			turn: async (s, text) => (await (await on(s)).turn(text)).said,
+			refused: async (s, text) => {
+				const o = await on(s);
+				return (await o.until('an answer', o.prompt(text), (m) => m.re === 'prompt')).code;
+			},
+			call: rpc,
+			type: (pty, data) => rpc('pty_write', { id: pty, data }),
+			crash: async () => {
+				server.kill('SIGKILL');
+				await server.exited;
+				server = await start();
+			},
+		},
+		{ engine, work, env, asked: model.requests }
+	);
+	d = await Device.open(id, { epoch, after_seq: d.seqs().at(-1) });
+	// The restart left the first conversation without an engine.
+	await d.turn('PROBE:text');
 	await check('a server stopped mid-turn says so, and picks up after', async () => {
 		const from = d.prompt('PROBE:slow');
 		await d.until('text', from, (m) => m.event?.sessionUpdate === 'agent_message_chunk');

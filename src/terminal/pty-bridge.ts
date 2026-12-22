@@ -17,6 +17,7 @@ import {
 	ptyListen,
 	ptyResize,
 	ptySpawn,
+	ptyTerminalList,
 	ptyWrite,
 	type DaemonInfo,
 	type ForegroundProcess,
@@ -36,6 +37,15 @@ export interface PtySpawnOpts extends RawPtySpawnOpts {
 	 *  For a PTY Rust must see — e.g. a Chi seat's terminal (G-SEATS P-10:
 	 *  daemon terminals can't be seated). */
 	forceEphemeral?: boolean;
+}
+
+async function isInProcess(id: string): Promise<boolean> {
+	try {
+		const own = await ptyTerminalList();
+		return own.some((t) => t.pty_id === id);
+	} catch {
+		return false;
+	}
 }
 
 export type PtyDataHandler = (bytes: Uint8Array) => void;
@@ -422,7 +432,9 @@ export class Pty {
 	 */
 	static async attach(id: string, label: string): Promise<Pty> {
 		const daemonInfo = await getDaemonInfo();
-		if (daemonInfo?.available) {
+		// The daemon doesn't have the ones this app opened itself: a seat's, or
+		// one a conversation moved to.
+		if (daemonInfo?.available && !(await isInProcess(id))) {
 			// Verify if the session still exists on the daemon before attaching.
 			try {
 				const res = await fetch(`${daemonInfo.httpUrl}/api/rpc`, {

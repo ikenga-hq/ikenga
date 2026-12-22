@@ -142,6 +142,8 @@ const NO_ACTIONS: SessionActions = {
 	setMode: nothing,
 	rename: never,
 	archive: never,
+	openTerminal: async () => null,
+	takeBack: never,
 	remove: never,
 };
 
@@ -183,6 +185,7 @@ export function TranscriptTimeline({
 			},
 			state: live ? 'running' : 'idle',
 			turnStartedAt: null,
+			terminal: null,
 			turns,
 			queue: [],
 			held: null,

@@ -407,13 +407,16 @@ fn permissions(around: &impl Surroundings) -> Value {
 
 impl<W: Wire, S: Surroundings> Device<'_, W, S> {
     fn state_message(&self, kind: &str, status: &Status) -> Value {
-        json!({
+        let mut message = json!({
             "type": kind,
             "session": status.session,
             "turn_started_at": status.turn_started_at,
-            // The terminal hand-off (§8) is not built: always this side.
-            "controller": "conversation",
-        })
+            "controller": status.controller(),
+        });
+        if self.around.share().is_none() {
+            message["terminal"] = json!(status.terminal);
+        }
+        message
     }
 
     fn queue_message(&self, status: &Status) -> Value {
@@ -507,7 +510,7 @@ pub fn event_message(ctx: Option<&AccessCtx>, logged: Logged) -> Value {
     } = logged;
     if let Some(ctx) = ctx.filter(|c| c.share.is_some()) {
         // Which of the owner's devices did something is theirs to know.
-        for key in ["from", "by"] {
+        for key in ["from", "by", "terminal_id"] {
             if let Some(map) = event.as_object_mut() {
                 map.remove(key);
             }

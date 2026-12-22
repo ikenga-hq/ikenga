@@ -2,7 +2,8 @@
 //! can prompt, interrupt, answer and stop, reporting through one channel.
 //! The host never looks at an engine's own wire format.
 
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use futures_util::future::BoxFuture;
 use serde::Serialize;
@@ -10,6 +11,7 @@ use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 
 use super::files::Attachment;
+use super::terminal::Procs;
 use crate::server::shared::acp_mode::AcpSessionMode;
 use crate::server::shared::chi_exec::ChiEnv;
 
@@ -38,6 +40,22 @@ pub struct StartSpec {
     /// The session's own attachments: readable without asking, and nothing
     /// else outside its folder is.
     pub attachments_dir: Option<PathBuf>,
+}
+
+/// The engine's own screen, continuing a conversation.
+pub struct TerminalStart<'a> {
+    pub cwd: &'a str,
+    pub model: Option<&'a str>,
+    pub mode: AcpSessionMode,
+    pub resume: &'a str,
+    /// `Terminals::claude_settings`, when the engine asked for them.
+    pub settings: Option<&'a Path>,
+}
+
+/// A conversation that began outside Ikenga, as the engine knows it.
+pub struct Found {
+    pub cwd: String,
+    pub title: Option<String>,
 }
 
 /// How a turn ended, as the engine tells it.
@@ -123,6 +141,39 @@ pub(crate) trait Driver: Send + Sync {
     /// long gone and the pid another program's, so only one that is
     /// recognisably this engine is touched.
     fn end_leftover(&self, pid: u32) -> BoxFuture<'_, ()>;
+
+    // The terminal side (docs/chat/spec.md §8), for an engine whose
+    // capabilities say `open_in_terminal`.
+
+    /// Whether it takes `Terminals::claude_settings`.
+    fn reports_to_ikenga(&self) -> bool {
+        false
+    }
+    /// The command that opens a conversation in the engine's own screen.
+    fn terminal_command<'a>(
+        &'a self,
+        _env: &'a ChiEnv,
+        _start: TerminalStart<'a>,
+    ) -> BoxFuture<'a, Result<Vec<String>, String>> {
+        Box::pin(async { Err(format!("{} can't be opened in a terminal.", self.name())) })
+    }
+    /// The processes that have the conversation `external_id` open, the
+    /// host's own included.
+    fn holders(&self, procs: &Procs, _env: &ChiEnv, external_id: &str) -> HashSet<u32>;
+    /// Look up a conversation that began in a terminal. `Err`: this engine
+    /// can't say.
+    fn find<'a>(
+        &'a self,
+        _env: &'a ChiEnv,
+        _external_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Found>, String>> {
+        Box::pin(async {
+            Err(format!(
+                "Conversations {} began in a terminal can't be continued here.",
+                self.name()
+            ))
+        })
+    }
 }
 
 /// A running engine process. Nothing here waits on the engine: every message

@@ -14,16 +14,20 @@ use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use super::driver::{Driver, DriverEvent, EventSink, LiveEngine, StartSpec, TurnEnd};
+use super::driver::{
+    Driver, DriverEvent, EventSink, LiveEngine, StartSpec, TerminalStart, TurnEnd,
+};
 use super::files::{self, Attachment, Making, PromptContent, SessionFiles, Staged};
 use super::log::{now_ms, EventLog, Scan};
 use super::store::{self, SessionRow};
+use super::terminal::{Procs, TerminalInfo, TerminalSpec, Terminals};
 use super::{
     asks, Actor, HostError, LiveState, PromptOutcome, QueuedPrompt, SessionHandle, Shared, Status,
 };
 use crate::access::KeepAlive;
 use crate::server::shared::acp_mode::AcpSessionMode;
 use crate::server::shared::chi_exec::{self, now_iso};
+use crate::server::shared::chi_runner;
 
 type Reply<T> = oneshot::Sender<Result<T, HostError>>;
 
@@ -92,6 +96,27 @@ pub(super) enum Command {
     },
     /// Another session needs this one's place.
     Park,
+    OpenTerminal {
+        by: Actor,
+        rows: u16,
+        cols: u16,
+        reply: Reply<TerminalInfo>,
+    },
+    /// The process in terminal `pty_id` has ended.
+    TerminalExited {
+        pty_id: String,
+        code: Option<i32>,
+    },
+    TakeBack {
+        end: bool,
+        by: Actor,
+        reply: Reply<()>,
+    },
+    /// A terminal is about to resume this conversation by hand: `Err` if it
+    /// must not, else this side has let go of it.
+    LetGo {
+        reply: Reply<()>,
+    },
     Shutdown {
         reply: Reply<()>,
     },
@@ -138,6 +163,23 @@ struct Open {
     questions: Value,
 }
 
+/// The terminal that has the conversation. While this is set, the host runs
+/// no engine of its own (docs/chat/spec.md §8).
+struct Handed {
+    info: TerminalInfo,
+    pid: Option<u32>,
+    /// Set once the process in the terminal has ended, to its exit code. The
+    /// engine can still be on its way out: the installed command may be a
+    /// script around the real one.
+    exit: Option<Option<i32>>,
+    /// When to look again whether it has gone.
+    look: Option<Instant>,
+    /// Who ended it from here.
+    ended_by: Option<Actor>,
+    /// It closed because this process is stopping.
+    lost: bool,
+}
+
 /// A tool call under way that may leave a file behind.
 struct Working {
     what: Making,
@@ -156,6 +198,13 @@ const MAX_ANSWER_BYTES: usize = 16 * 1024;
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 /// A streamed piece is written out once it reaches this size.
 const FLUSH_BYTES: usize = 2 * 1024;
+
+/// How often to look for an engine that nothing will report the end of.
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
+/// How long an engine gets to leave its terminal when told to.
+const TERMINAL_GRACE: Duration = Duration::from_secs(3);
+/// A terminal that failed this soon never really opened.
+const FAILED_AT_ONCE_MS: i64 = 5_000;
 
 const RESTARTED: &str = "The server stopped during this turn.";
 
@@ -177,6 +226,8 @@ struct Session {
     events: mpsc::Receiver<(u64, DriverEvent)>,
     /// The running process has named its session.
     named: bool,
+
+    terminal: Option<Handed>,
 
     turn: Option<Turn>,
     queue: VecDeque<QueuedPrompt>,
@@ -228,9 +279,11 @@ pub(super) async fn open(
         queue: Vec::new(),
         held: None,
         turn_started_at: None,
+        terminal: None,
     });
     let (status, status_rx) = watch::channel(status);
-    let capabilities = driver.capabilities();
+    let mut capabilities = driver.capabilities();
+    capabilities.open_in_terminal &= shared.terminals.is_some();
     let files = SessionFiles::new(&shared.env.cache_dir, &row.id);
     let handle = Arc::new(SessionHandle {
         id: row.id.clone(),
@@ -258,6 +311,7 @@ pub(super) async fn open(
         events_tx,
         events,
         named: false,
+        terminal: None,
         turn: None,
         queue: VecDeque::new(),
         held: None,
@@ -285,9 +339,16 @@ impl Session {
     // ── recovery ────────────────────────────────────────────────────────
 
     async fn recover(&mut self, scan: Scan, created: bool) {
-        // A server that crashed can leave its engine finishing the turn.
-        // One conversation, one engine: end it before anything resumes.
-        if let Ok(Some(pid)) = store::engine_pid(&self.shared.env.db, &self.row.id).await {
+        let pid = store::engine_pid(&self.shared.env.db, &self.row.id).await;
+        let was_in_terminal = scan.terminal.is_some() || self.row.state == LiveState::InTerminal;
+        if was_in_terminal {
+            // The terminal closed with the server, but its engine may not
+            // have. It is a person's, so it isn't ended for them.
+            self.find_terminal(scan.terminal.as_ref(), pid.ok().flatten())
+                .await;
+        } else if let Ok(Some(pid)) = pid {
+            // A server that crashed can leave its engine finishing the turn.
+            // One conversation, one engine: end it before anything resumes.
             self.driver.end_leftover(pid).await;
             self.record_pid(None).await;
         }
@@ -350,7 +411,16 @@ impl Session {
         self.accepted = scan.client_ids;
         self.carried = scan.attachments;
         let state = self.row.state;
-        if cut_short {
+        if self.terminal.is_some() {
+            self.row.state = LiveState::InTerminal;
+        } else if was_in_terminal {
+            self.row.state = LiveState::Parked;
+            if scan.terminal.is_some() {
+                self.emit(json!({
+                    "type": "terminal_closed", "reason": "lost", "message": self.lost(),
+                }));
+            }
+        } else if cut_short {
             self.row.state = LiveState::Interrupted;
             self.row.error = Some(RESTARTED.to_string());
         } else if state.is_busy() || (state == LiveState::Idle && self.log.last_seq() > 0) {
@@ -386,6 +456,10 @@ impl Session {
                                 "busy",
                                 "Stop the current turn before deleting this conversation.",
                             )));
+                            continue;
+                        }
+                        if let Err(e) = self.not_in_terminal() {
+                            let _ = reply.send(Err(e));
                             continue;
                         }
                         // Even when it fails halfway: what is left has to be
@@ -430,6 +504,7 @@ impl Session {
             self.idle_since
                 .filter(|_| self.engine.is_some())
                 .map(|t| t + limits.park_after),
+            self.terminal.as_ref().and_then(|t| t.look),
         ]
         .into_iter()
         .flatten()
@@ -476,6 +551,10 @@ impl Session {
         }
         if self.turn.is_none() && due(self.idle_since, limits.park_after) {
             self.park().await;
+        }
+        let look = self.terminal.as_ref().and_then(|t| t.look);
+        if due(look, Duration::ZERO) {
+            self.terminal_over().await;
         }
     }
 
@@ -548,6 +627,7 @@ impl Session {
             queue: self.queue.iter().cloned().collect(),
             held: self.held.map(End::as_str),
             turn_started_at: self.turn.as_ref().map(|t| t.started_at),
+            terminal: self.terminal.as_ref().map(|t| t.info.clone()),
         };
         self.status.send_if_modified(|s| {
             let changed = **s != status;
@@ -677,6 +757,13 @@ impl Session {
 
     async fn shutdown(&mut self) {
         let cut_short = self.turn.is_some();
+        if let Some(t) = &mut self.terminal {
+            t.lost = true;
+            // Terminals end with this process. Seeing it through here is
+            // what lets the next one start from a conversation that is free.
+            self.end_terminal().await;
+            self.terminal_over().await;
+        }
         self.stop_engine(cut_short).await;
         if cut_short {
             self.end_turn(End::Interrupted, Some(RESTARTED.into()), None, None)
@@ -725,6 +812,7 @@ impl Session {
     /// Start a turn. `Err` leaves nothing behind: the prompt was not taken
     /// and the same `client_id` can be sent again.
     async fn begin(&mut self, prompt: QueuedPrompt) -> Result<(), HostError> {
+        self.alone().await?;
         if self.engine.is_none() || !self.shared.slots.busy(&self.row.id) {
             // Its place was given away: that process must be gone before
             // another one resumes the same conversation.
@@ -946,11 +1034,358 @@ impl Session {
         if self.row.archived_at.is_some() {
             return Err(super::archived());
         }
-        if self.row.state == LiveState::InTerminal {
+        self.not_in_terminal()
+    }
+
+    fn not_in_terminal(&self) -> Result<(), HostError> {
+        if self.terminal.is_none() {
+            return Ok(());
+        }
+        Err(HostError::new(
+            "in_terminal",
+            "This conversation is open in a terminal. Take it back first.",
+        ))
+    }
+
+    // ── the terminal ────────────────────────────────────────────────────
+
+    /// `Err` when another process has this conversation open: somebody
+    /// resumed it by hand. Two at once would each miss what the other did.
+    async fn alone(&mut self) -> Result<(), HostError> {
+        let Some(id) = &self.row.external_id else {
+            return Ok(());
+        };
+        let procs = Procs::read().await;
+        let ours = self.engine.as_ref().and_then(|e| e.pid());
+        let mut others = self.driver.holders(&procs, &self.shared.env, id);
+        others.retain(|p| !ours.is_some_and(|ours| procs.is_from(*p, ours)));
+        if others.is_empty() {
+            return Ok(());
+        }
+        // Ours no longer knows the whole conversation.
+        self.park().await;
+        let name = self.driver.name();
+        Err(HostError::new(
+            "open_elsewhere",
+            format!(
+                "{name} has this conversation open in another terminal. Leave {name} there first."
+            ),
+        ))
+    }
+
+    fn kept_by_engine(&self) -> String {
+        format!(
+            "{} remembers what was said there. It isn't shown here.",
+            self.driver.name()
+        )
+    }
+
+    fn lost(&self) -> String {
+        format!(
+            "Back from the terminal, which closed when Ikenga stopped. {}",
+            self.kept_by_engine()
+        )
+    }
+
+    /// After a restart: whether the engine is still in its terminal.
+    async fn find_terminal(&mut self, opened: Option<&Value>, pid: Option<u32>) {
+        let Some(id) = &self.row.external_id else {
+            self.record_pid(None).await;
+            return;
+        };
+        let procs = Procs::read().await;
+        let holders = self.driver.holders(&procs, &self.shared.env, id);
+        // Without a pid the server stopped between opening it and noting
+        // it down: then whoever has the conversation counts.
+        let root = match pid {
+            Some(root) => holders
+                .iter()
+                .any(|p| procs.is_from(*p, root))
+                .then_some(root),
+            None => holders.iter().next().map(|p| procs.root_of(*p)),
+        };
+        self.record_pid(root).await;
+        if root.is_none() {
+            return;
+        }
+        let text = |k: &str| opened.and_then(|o| o[k].as_str()).map(str::to_string);
+        let by = opened.and_then(|o| serde_json::from_value(o["by"].clone()).ok());
+        self.terminal = Some(Handed {
+            info: TerminalInfo {
+                terminal_id: text("terminal_id").unwrap_or_default(),
+                pty_id: None,
+                since: opened
+                    .and_then(|o| o["since"].as_i64())
+                    .unwrap_or_else(now_ms),
+                by: by.unwrap_or_default(),
+            },
+            pid: root,
+            exit: Some(None),
+            look: Some(Instant::now() + LOOK_AGAIN),
+            ended_by: None,
+            lost: false,
+        });
+    }
+
+    /// Stop the host's own engine, then open the engine's own screen on the
+    /// same conversation. In that order, and with nothing else handled in
+    /// between: at no point are there two.
+    async fn open_terminal(
+        &mut self,
+        by: Actor,
+        rows: u16,
+        cols: u16,
+    ) -> Result<TerminalInfo, HostError> {
+        if let Some(t) = &self.terminal {
+            // Pressed twice, or on two devices: it is the same terminal.
+            return Ok(t.info.clone());
+        }
+        self.may_start()?;
+        let name = self.driver.name();
+        let terminals = self
+            .shared
+            .terminals
+            .clone()
+            .filter(|_| self.driver.capabilities().open_in_terminal)
+            .ok_or_else(|| {
+                HostError::new(
+                    "unsupported",
+                    format!("{name} can't be opened in a terminal here."),
+                )
+            })?;
+        if self.turn.is_some() {
             return Err(HostError::new(
-                "in_terminal",
-                "This conversation is open in a terminal.",
+                "busy",
+                format!("Wait until {name} has finished, or stop it first."),
             ));
+        }
+        let Some(external_id) = self.row.external_id.clone() else {
+            return Err(HostError::new(
+                "nothing_to_resume",
+                format!("{name} hasn't started on this conversation yet. Send a message first."),
+            ));
+        };
+        self.alone().await?;
+        self.park().await;
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let opened = self
+            .hand_over(&*terminals, &id, &external_id, rows, cols)
+            .await;
+        let (info, pid) = match opened {
+            Ok(opened) => (
+                TerminalInfo {
+                    terminal_id: id,
+                    pty_id: Some(opened.pty_id),
+                    since: now_ms(),
+                    by,
+                },
+                opened.pid,
+            ),
+            Err(e) => {
+                terminals.forget(&id);
+                self.row.state = LiveState::Parked;
+                self.changed().await;
+                return Err(HostError::new("terminal_failed", e));
+            }
+        };
+        self.record_pid(pid).await;
+        self.terminal = Some(Handed {
+            info: info.clone(),
+            pid,
+            exit: None,
+            look: None,
+            ended_by: None,
+            lost: false,
+        });
+        if let Some(pty_id) = info.pty_id.clone() {
+            let (exited, me) = (terminals.exited(pty_id.clone()), self.me.clone());
+            tokio::spawn(async move {
+                let code = exited.await;
+                if let Some(me) = me.upgrade() {
+                    let _ = me.send(Command::TerminalExited { pty_id, code });
+                }
+            });
+        }
+        self.emit(json!({
+            "type": "terminal_opened",
+            "terminal_id": info.terminal_id,
+            "since": info.since,
+            "by": info.by,
+            "message": format!("Continued in a terminal, in {name}'s own screen."),
+        }));
+        self.changed().await;
+        Ok(info)
+    }
+
+    async fn hand_over(
+        &mut self,
+        terminals: &dyn Terminals,
+        id: &str,
+        external_id: &str,
+        rows: u16,
+        cols: u16,
+    ) -> Result<super::terminal::Opened, String> {
+        let settings = if self.driver.reports_to_ikenga() {
+            terminals.claude_settings(id).await
+        } else {
+            None
+        };
+        let start = TerminalStart {
+            cwd: &self.row.cwd,
+            model: self.row.model.as_deref(),
+            mode: super::parse_mode(&self.row.mode).unwrap_or_default(),
+            resume: external_id,
+            settings: settings.as_deref(),
+        };
+        let cmd = self
+            .driver
+            .terminal_command(&self.shared.env, start)
+            .await?;
+        // Written down before it is true: a server that dies here must not
+        // come back thinking the conversation is its own.
+        self.row.state = LiveState::InTerminal;
+        self.row.error = None;
+        self.row.last_seen_at = Some(now_iso());
+        store::update(&self.shared.env.db, &self.row).await?;
+        self.saved = self.row.clone();
+        let title = self.row.title.clone();
+        let spec = TerminalSpec {
+            id: id.to_string(),
+            title: title.unwrap_or_else(|| self.driver.name().to_string()),
+            cwd: self.row.cwd.clone(),
+            cmd,
+            rows,
+            cols,
+        };
+        terminals.open(spec).await
+    }
+
+    /// Whether the terminal's engine has gone. If so, the conversation is
+    /// this side's again; if not, look again soon.
+    async fn terminal_over(&mut self) -> bool {
+        let Some(t) = &self.terminal else { return true };
+        if t.exit.is_none() {
+            return false;
+        }
+        if let (Some(root), Some(id)) = (t.pid, &self.row.external_id) {
+            let procs = Procs::read().await;
+            let holders = self.driver.holders(&procs, &self.shared.env, id);
+            if holders.iter().any(|p| procs.is_from(*p, root)) {
+                let wait = if t.info.pty_id.is_some() {
+                    Duration::from_millis(200)
+                } else {
+                    LOOK_AGAIN
+                };
+                if let Some(t) = &mut self.terminal {
+                    t.look = Some(Instant::now() + wait);
+                }
+                return false;
+            }
+        }
+        let Some(t) = self.terminal.take() else {
+            return true;
+        };
+        self.record_pid(None).await;
+        let ms = now_ms() - t.info.since;
+        let name = self.driver.name();
+        let code = t.exit.flatten();
+        // Later on, a code says little: a closed terminal gives one too.
+        let failed = code.filter(|c| *c != 0 && t.ended_by.is_none() && ms < FAILED_AT_ONCE_MS);
+        let message = match failed {
+            _ if t.lost => self.lost(),
+            Some(c) => format!("{name} couldn't continue this in a terminal (exit code {c})."),
+            None => format!("Back from the terminal. {}", self.kept_by_engine()),
+        };
+        let reason = match &t.ended_by {
+            _ if t.lost => "lost",
+            Some(_) => "ended",
+            None => "exited",
+        };
+        let mut event = json!({
+            "type": "terminal_closed",
+            "reason": reason,
+            "duration_ms": ms,
+            "message": message,
+        });
+        if let Some(by) = t.ended_by {
+            event["by"] = json!(by);
+        }
+        if let Some(code) = code {
+            event["exit_code"] = json!(code);
+        }
+        self.emit(event);
+        self.row.state = LiveState::Parked;
+        self.row.last_seen_at = Some(now_iso());
+        self.changed().await;
+        true
+    }
+
+    /// Tell the engine in the terminal to leave, and end it if it doesn't.
+    async fn end_terminal(&mut self) {
+        let Some(t) = &self.terminal else { return };
+        // It leads its session, so this reaches the engine inside a script.
+        // `terminal_over` decides whether that was enough.
+        if let Some(root) = t
+            .pid
+            .filter(|p| chi_runner::pid_owned_by_us(*p) || t.exit.is_some())
+        {
+            if let Err(e) = chi_runner::kill_process_group(root, TERMINAL_GRACE).await {
+                tracing::warn!("session {}: terminal not ended: {e}", self.row.id);
+            }
+        }
+        if let (None, Some(pty_id), Some(terminals)) =
+            (t.exit, t.info.pty_id.clone(), &self.shared.terminals)
+        {
+            let exited = terminals.exited(pty_id);
+            if let Ok(code) = tokio::time::timeout(TERMINAL_GRACE, exited).await {
+                if let Some(t) = &mut self.terminal {
+                    t.exit = Some(code);
+                }
+            }
+        }
+    }
+
+    async fn take_back(&mut self, end: bool, by: Actor) -> Result<(), HostError> {
+        if self.terminal_over().await {
+            return Ok(());
+        }
+        let name = self.driver.name();
+        let running = |what: &str| HostError::new("terminal_running", format!("{name} {what}"));
+        if !end {
+            return Err(running("is still running in the terminal."));
+        }
+        if let Some(t) = &mut self.terminal {
+            t.ended_by = Some(by);
+        }
+        self.end_terminal().await;
+        for _ in 0..10 {
+            if self.terminal_over().await {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if let Some(t) = &mut self.terminal {
+            t.ended_by = None;
+        }
+        Err(running("didn't stop. Close it in the terminal."))
+    }
+
+    async fn let_go(&mut self) -> Result<(), HostError> {
+        let taken = |where_: &str| {
+            HostError::new(
+                "open_in_conversation",
+                format!("Ikenga has this conversation open {where_}, so it can't be resumed here."),
+            )
+        };
+        if self.terminal.is_some() {
+            return Err(taken("in another terminal"));
+        }
+        if self.turn.is_some() {
+            return Err(taken("and is working in it"));
+        }
+        if self.engine.is_some() {
+            self.park().await;
         }
         Ok(())
     }
@@ -1348,6 +1783,36 @@ impl Session {
                 let r = self.answer_question(request_id, answers, by).await;
                 let _ = reply.send(r);
             }
+            Command::SetModel { reply, .. } if self.terminal.is_some() => {
+                let _ = reply.send(self.not_in_terminal());
+            }
+            Command::SetMode { reply, .. } if self.terminal.is_some() => {
+                let _ = reply.send(self.not_in_terminal());
+            }
+            Command::OpenTerminal {
+                by,
+                rows,
+                cols,
+                reply,
+            } => {
+                let r = self.open_terminal(by, rows, cols).await;
+                let _ = reply.send(r);
+            }
+            Command::TerminalExited { pty_id, code } => {
+                let Some(t) = &mut self.terminal else { return };
+                if t.info.pty_id.as_ref() == Some(&pty_id) {
+                    t.exit = Some(code);
+                    self.terminal_over().await;
+                }
+            }
+            Command::TakeBack { end, by, reply } => {
+                let r = self.take_back(end, by).await;
+                let _ = reply.send(r);
+            }
+            Command::LetGo { reply } => {
+                let r = self.let_go().await;
+                let _ = reply.send(r);
+            }
             Command::SetModel { model, reply } => {
                 if self.row.model.as_deref() != Some(&model) {
                     self.before_model = Some(self.row.model.replace(model.clone()));
@@ -1378,7 +1843,9 @@ impl Session {
                 let _ = reply.send(Ok(()));
             }
             Command::Archive { archived, reply } => {
-                let r = if archived && self.turn.is_some() {
+                let r = if archived && self.terminal.is_some() {
+                    self.not_in_terminal()
+                } else if archived && self.turn.is_some() {
                     Err(HostError::new(
                         "busy",
                         "Stop the current turn before archiving this conversation.",

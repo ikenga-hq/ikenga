@@ -9,6 +9,8 @@ export interface SessionEngine {
 	id: string;
 	/** In the command line of a process that holds a conversation. */
 	mark: string;
+	/** The flag its own screen is resumed with, in a terminal. */
+	resume: string;
 	env: Record<string, string>;
 	/** One of the scripted model's names, as this engine says it. */
 	model(name: string): string;
@@ -25,18 +27,34 @@ export function sessionEngine(
 type At = { home: string; work: string; modelUrl: string };
 
 const ENGINES = {
-	claude: ({ modelUrl }: At): SessionEngine => ({
-		id: 'claude-code',
-		mark: 'stream-json',
-		env: {
-			ANTHROPIC_BASE_URL: modelUrl,
-			ANTHROPIC_API_KEY: 'probe',
-			ANTHROPIC_MODEL: 'probe',
-			ANTHROPIC_SMALL_FAST_MODEL: 'probe',
-			CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-		},
-		model: (m) => m,
-	}),
+	claude: ({ home, work, modelUrl }: At): SessionEngine => {
+		// Its own screen asks these once, of everybody. Here they are answered.
+		const projects = Object.fromEntries(
+			[work, join(work, 'terminal')].map((p) => [p, { hasTrustDialogAccepted: true }])
+		);
+		writeFileSync(
+			join(home, '.claude.json'),
+			JSON.stringify({
+				hasCompletedOnboarding: true,
+				theme: 'dark',
+				customApiKeyResponses: { approved: ['probe'], rejected: [] },
+				projects,
+			})
+		);
+		return {
+			id: 'claude-code',
+			mark: 'stream-json',
+			resume: '--resume',
+			env: {
+				ANTHROPIC_BASE_URL: modelUrl,
+				ANTHROPIC_API_KEY: 'probe',
+				ANTHROPIC_MODEL: 'probe',
+				ANTHROPIC_SMALL_FAST_MODEL: 'probe',
+				CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+			},
+			model: (m) => m,
+		};
+	},
 	opencode: ({ home, work, modelUrl }: At): SessionEngine => {
 		// A person who lets it do anything but `rm`, and a project that goes
 		// further: Ikenga has to ask all the same.
@@ -70,6 +88,7 @@ const ENGINES = {
 		return {
 			id: 'opencode',
 			mark: '--hostname=127.0.0.1',
+			resume: '--session',
 			env: { OPENCODE_DISABLE_MODELS_FETCH: '1' },
 			model: (m) => `probe/${m}`,
 		};
