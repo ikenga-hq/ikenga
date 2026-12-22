@@ -141,7 +141,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 # .ikbak. armor disabled — bundle is binary already.
 age = { version = "0.10", default-features = false }
 which = "7"
-sysinfo = { version = "0.36.1", default-features = false, features = ["disk"] }
+sysinfo = { version = "0.36.1", default-features = false, features = ["disk", "system"] }
 # Embeds the starter `.claude/` templates (agents/skills/commands) directly
 # into the release binary so Phase 6's scaffolder doesn't need to shell out
 # to cc-config or carry loose files on disk. Source tree:

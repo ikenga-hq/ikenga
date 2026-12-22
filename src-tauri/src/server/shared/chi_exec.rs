@@ -1248,6 +1248,28 @@ pub(crate) fn engine_command(
     spec
 }
 
+/// The argv that runs `launch` with `args` in a terminal, for
+/// `pty::PtyManager`, which adds the env and finds a Windows shim's shell.
+pub(crate) fn terminal_argv(launch: &EngineLaunch, args: &[String], cwd: &str) -> Vec<String> {
+    let mut argv = match launch {
+        EngineLaunch::Native(path) => vec![path.to_string_lossy().into_owned()],
+        EngineLaunch::Wsl { binary, distro } => {
+            let script = std::iter::once(binary.as_str())
+                .chain(args.iter().map(String::as_str))
+                .map(sh_quote)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut argv = vec!["wsl.exe".to_string()];
+            argv.extend(super::wsl::distro_args(distro.as_deref()));
+            let cwd = wsl_cd(cwd);
+            argv.extend(["--cd", &cwd, "-e", "bash", "-l", "-c", &script].map(str::to_string));
+            return argv;
+        }
+    };
+    argv.extend(args.iter().cloned());
+    argv
+}
+
 /// The `--model` a Claude Code chi run launches with: the run's own model,
 /// else the catalog default for the `chi` role (WP-11).
 pub(crate) fn chi_claude_model(model: Option<&str>) -> Option<String> {

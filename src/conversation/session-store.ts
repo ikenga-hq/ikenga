@@ -3,12 +3,20 @@
 // comes in only at `use-session.ts`.
 
 import { parseAccessError, permissionDecide } from '@/lib/access/client';
-import { sessionArchive, sessionDelete, sessionEvents, sessionRename } from '@/lib/tauri-cmd';
+import {
+	sessionArchive,
+	sessionDelete,
+	sessionEvents,
+	sessionOpenTerminal,
+	sessionRename,
+	sessionTakeBack,
+} from '@/lib/tauri-cmd';
 import {
 	type ChatConnectionStatusInfo,
 	type ChatServerMessage,
 	ChatWebSocketClient,
 	type SessionEventMessage,
+	type SessionTerminal,
 } from '@/lib/transport/chat-client';
 import type { Goal, PastView, SessionActions, SessionView } from './contract';
 import { clearDraft } from './drafts';
@@ -73,6 +81,7 @@ export class SessionStore {
 			session: null,
 			state: null,
 			turnStartedAt: null,
+			terminal: null,
 			turns: [],
 			queue: [],
 			held: null,
@@ -191,6 +200,7 @@ export class SessionStore {
 					session: m.session,
 					state: m.session.state,
 					turnStartedAt: m.turn_started_at,
+					terminal: m.terminal ?? null,
 					capabilities: m.capabilities,
 					can: m.can,
 					problem: null,
@@ -216,6 +226,7 @@ export class SessionStore {
 					session: m.session,
 					state: m.session.state,
 					turnStartedAt: m.turn_started_at,
+					terminal: m.terminal ?? null,
 				});
 				return;
 			case 'queued':
@@ -510,6 +521,14 @@ export class SessionStore {
 					() => sessionArchive(this.id, archived),
 					() => this.patch({ archived_at: archived ? Date.now() : null })
 				),
+			openTerminal: async () => {
+				let opened: SessionTerminal | null = null;
+				await this.call(async () => {
+					opened = await sessionOpenTerminal(this.id);
+				});
+				return opened;
+			},
+			takeBack: () => this.call(() => sessionTakeBack(this.id, true)),
 			remove: () =>
 				this.call(
 					() => sessionDelete(this.id),

@@ -214,6 +214,62 @@ pub(super) async fn delete(state: &AppState, args: &Value) -> RpcResponse {
     answer("session_delete", r)
 }
 
+/// `{sessionId, rows?, cols?}` → the terminal that has the conversation from
+/// now on; the one it is in already, if it is.
+pub(super) async fn open_terminal(
+    state: &AppState,
+    ctx: Option<&AccessCtx>,
+    args: &Value,
+) -> RpcResponse {
+    let r = async {
+        require_enabled(state).await?;
+        let id = req_str(args, ID).map_err(bad)?;
+        let rows = opt_i64(args, &["rows"]).map_err(bad)?;
+        let cols = opt_i64(args, &["cols"]).map_err(bad)?;
+        let (rows, cols) = session_host::terminal::size(rows, cols);
+        let session = host(state)?.get(&id).await?;
+        Ok(json!(session.open_terminal(actor(ctx), rows, cols).await?))
+    }
+    .await;
+    answer("session_open_terminal", r)
+}
+
+/// `{sessionId, end?}`. `terminal_running` while the engine is still in its
+/// terminal, unless `end` says to end it. Works with conversations switched
+/// off: it starts nothing.
+pub(super) async fn take_back(
+    state: &AppState,
+    ctx: Option<&AccessCtx>,
+    args: &Value,
+) -> RpcResponse {
+    let r = async {
+        let id = req_str(args, ID).map_err(bad)?;
+        let end = opt_bool(args, &["end"]).map_err(bad)?.unwrap_or(false);
+        let session = host(state)?.get(&id).await?;
+        session.take_back(end, actor(ctx)).await?;
+        Ok(Value::Null)
+    }
+    .await;
+    answer("session_take_back", r)
+}
+
+/// `{engineId?, externalId}` → the conversation that began in a terminal
+/// under the engine's own id, as a session here.
+pub(super) async fn continue_here(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        require_enabled(state).await?;
+        let engine = opt_str(args, &["engineId", "engine_id"]).map_err(bad)?;
+        let external_id = req_str(args, &["externalId", "external_id"]).map_err(bad)?;
+        let engine = engine.as_deref().unwrap_or("claude-code");
+        let may_use = |cwd: &str| check_cwd(state, Some(cwd));
+        let session = host(state)?.adopt(engine, &external_id, may_use).await?;
+        let status = session.status.borrow().clone();
+        Ok(json!(status.session))
+    }
+    .await;
+    answer("session_continue", r)
+}
+
 /// Older events: `{sessionId, beforeSeq?, limit?}` → the page before
 /// `beforeSeq`, oldest first, as the socket would have sent them. `cwd` is
 /// what a share is narrowed by.

@@ -69,8 +69,8 @@ pub async fn insert(db: &PaDb, row: &SessionRow, output_path: &str) -> Result<()
     sqlx::query(
         "INSERT INTO chi_cache (run_id, engine_id, brief, cwd, model, mode, status, output_path, \
              output_truncated, owner, started_at, last_seen_at, \
-             session_mode, live_state, title, project_id, log_epoch) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'conversation', ?, ?, 'live', ?, ?, ?, ?)",
+             session_mode, live_state, title, project_id, log_epoch, external_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'conversation', ?, ?, 'live', ?, ?, ?, ?, ?)",
     )
     .bind(&row.id)
     .bind(&row.engine_id)
@@ -86,6 +86,7 @@ pub async fn insert(db: &PaDb, row: &SessionRow, output_path: &str) -> Result<()
     .bind(&row.title)
     .bind(&row.project_id)
     .bind(&row.log_epoch)
+    .bind(&row.external_id)
     .execute(&pool)
     .await
     .map_err(|e| format!("session insert: {e}"))?;
@@ -102,6 +103,24 @@ pub async fn get(db: &PaDb, id: &str) -> Result<Option<SessionRow>, String> {
     .await
     .map_err(|e| format!("session get: {e}"))?;
     Ok(row.as_ref().map(from_row))
+}
+
+/// The conversation with the engine's own id `external_id`, if there is one.
+pub async fn by_external_id(
+    db: &PaDb,
+    engine_id: &str,
+    external_id: &str,
+) -> Result<Option<String>, String> {
+    let pool = db.ensure_pool().await?;
+    sqlx::query_scalar(
+        "SELECT run_id FROM chi_cache WHERE session_mode = 'live' \
+         AND engine_id = ? AND external_id = ? ORDER BY last_seen_at DESC LIMIT 1",
+    )
+    .bind(engine_id)
+    .bind(external_id)
+    .fetch_optional(&pool)
+    .await
+    .map_err(|e| format!("session lookup: {e}"))
 }
 
 pub async fn list(db: &PaDb, archived: bool, limit: i64) -> Result<Vec<SessionRow>, String> {
@@ -202,7 +221,7 @@ pub async fn stale_ids(db: &PaDb) -> Result<Vec<String>, String> {
     let pool = db.ensure_pool().await?;
     sqlx::query_scalar(
         "SELECT run_id FROM chi_cache WHERE session_mode = 'live' \
-         AND live_state IN ('starting', 'running', 'needs_you', 'idle')",
+         AND live_state IN ('starting', 'running', 'needs_you', 'idle', 'in_terminal')",
     )
     .fetch_all(&pool)
     .await

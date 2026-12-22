@@ -246,6 +246,16 @@ pub async fn rpc_handler(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
+            // Resuming by hand a conversation that is open here: never both.
+            if let Some(sessions) = state.chi.sessions.get() {
+                if let Err(e) = sessions.let_go_for(&cmd).await {
+                    return Json(crate::access::postfilter(
+                        ctx.as_ref(),
+                        &payload.cmd,
+                        RpcResponse::error(format!("pty_spawn: {e}")),
+                    ));
+                }
+            }
             let grant = match (&settings_path, &terminal_id) {
                 (Some(path), Some(term_id)) => {
                     match state.term_hooks.wire(&state.config, term_id, path) {
@@ -660,6 +670,13 @@ pub async fn rpc_handler(
         "session_archive" => rpc_sessions::archive(&state, &payload.args).await,
         "session_delete" => rpc_sessions::delete(&state, &payload.args).await,
         "session_search" => rpc_sessions::search(&state, ctx.as_ref(), &payload.args).await,
+        "session_open_terminal" => {
+            rpc_sessions::open_terminal(&state, ctx.as_ref(), &payload.args).await
+        }
+        "session_take_back" => {
+            rpc_sessions::take_back(&state, ctx.as_ref(), &payload.args).await
+        }
+        "session_continue" => rpc_sessions::continue_here(&state, &payload.args).await,
         "session_events" => rpc_sessions::events(&state, ctx.as_ref(), &payload.args).await,
         "agent_ops_list_jobs" => rpc_local::agent_ops_list_jobs(&state).await,
         "agent_ops_tail_run" => rpc_local::agent_ops_tail_run(&state, &payload.args).await,

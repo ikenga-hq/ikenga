@@ -21,6 +21,7 @@ import type {
 	SessionCapabilities,
 	SessionEventMessage,
 	SessionRow,
+	SessionTerminal,
 } from './transport/chat-client';
 import { getFsSocketClient } from './transport/fs-socket';
 import { attachRemotePty } from './transport/pty-socket';
@@ -5568,6 +5569,7 @@ export async function sessionGet(sessionId: string): Promise<
 		/** Why the queue waits for a person; see `ChatServerMessage` `queued`. */
 		held: 'cancelled' | 'error' | 'interrupted' | 'expired' | null;
 		turn_started_at: number | null;
+		controller: 'conversation' | 'terminal';
 		epoch: string;
 		lastSeq: number;
 		capabilities: SessionCapabilities;
@@ -5620,6 +5622,30 @@ export async function sessionArchive(sessionId: string, archived = true): Promis
  *  engine's own transcript stays. Refused (`busy`) while a turn runs. */
 export async function sessionDelete(sessionId: string): Promise<void> {
 	await invoke('session_delete', { sessionId });
+}
+
+/** Continue in the engine's own screen, in a terminal. Answers with that
+ *  terminal, also when the conversation is in one already. */
+export async function sessionOpenTerminal(
+	sessionId: string,
+	size?: { rows: number; cols: number }
+): Promise<SessionTerminal> {
+	return invoke<SessionTerminal>('session_open_terminal', { sessionId, ...size });
+}
+
+/** Continue here again. Refused (`terminal_running`) while the engine is
+ *  still in its terminal, unless `end` says to end it: ask first. */
+export async function sessionTakeBack(sessionId: string, end = false): Promise<void> {
+	await invoke('session_take_back', { sessionId, end });
+}
+
+/** Continue here what began in a terminal. `externalId` is the engine's own
+ *  id for it, as its hooks reported it: never a guess. */
+export async function sessionContinue(
+	externalId: string,
+	engineId = 'claude-code'
+): Promise<SessionRow> {
+	return invoke<SessionRow>('session_continue', { externalId, engineId });
 }
 
 /** The page of events before `beforeSeq` (or the newest), oldest first. */

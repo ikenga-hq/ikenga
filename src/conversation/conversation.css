@@ -1167,7 +1167,8 @@ p.tl-more {
 	.tl-gl {
 		margin: 0 8px 0 0;
 	}
-	.tl-cost {
+	.tl-cost,
+	.tl-term {
 		display: none;
 	}
 }

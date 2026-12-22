@@ -5,7 +5,7 @@
 import { findLeaf, getActiveView, getLeafIdsInOrder } from '@/lib/panes/pane-reducer';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import type { PaneId, PaneNode, PaneView } from '@/lib/panes/types';
-import { sessionGet } from '@/lib/tauri-cmd';
+import { sessionContinue, sessionGet } from '@/lib/tauri-cmd';
 import { ChatWebSocketClient } from '@/lib/transport/chat-client';
 import { reclaimSurface, useDetachedSurfaces } from '@/lib/window/detached-surfaces';
 
@@ -65,6 +65,14 @@ export function replaceNewSession(view: PaneView): void {
 export function conversationStarted(sessionId: string): void {
 	rememberSessionKind('conversation');
 	replaceNewSession(conversationView(sessionId));
+	void refreshConversations();
+}
+
+/** Continue as a conversation what was said to Claude in a terminal that it
+ *  has left. `claudeSessionId` is what its hooks reported. */
+export async function continueFromTerminal(claudeSessionId: string): Promise<void> {
+	const row = await sessionContinue(claudeSessionId);
+	openConversation(row.id);
 	void refreshConversations();
 }
 
