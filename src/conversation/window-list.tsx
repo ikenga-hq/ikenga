@@ -10,6 +10,7 @@ import {
 	useLayoutEffect,
 	useReducer,
 	useRef,
+	useState,
 } from 'react';
 
 export interface Row {
@@ -42,6 +43,12 @@ const KEEP_ALL = 80;
 /** Ask for older rows this far from the top. */
 const NEAR_TOP = 1200;
 
+/** Where someone was reading: a row, and how far into it the screen started.
+ *  `null` is the end. */
+export interface ReadingPlace {
+	at: { key: string; into: number } | null;
+}
+
 interface Props<R extends Row> {
 	rows: R[];
 	render: (row: R) => ReactNode;
@@ -51,6 +58,9 @@ interface Props<R extends Row> {
 	onNearTop?: () => void;
 	/** Whether the end is followed, each time that changes or rows move. */
 	onPlace?: (atEnd: boolean) => void;
+	/** Start where this says, and keep it up to date: the workspace builds a
+	 *  pane anew when the panes around it change. */
+	place?: ReadingPlace;
 }
 
 export function WindowList<R extends Row>({
@@ -60,13 +70,17 @@ export function WindowList<R extends Row>({
 	handle,
 	onNearTop,
 	onPlace,
+	place,
 }: Props<R>) {
 	const [, redraw] = useReducer((n: number) => n + 1, 0);
 	const heights = useRef(new Map<string, number>());
 	const els = useRef(new Map<string, HTMLElement>());
 	/** Where each drawn row was, in the content, after the last layout. */
 	const tops = useRef(new Map<string, number>());
-	const follow = useRef(true);
+	const [back] = useState(() =>
+		place?.at && rows.some((r) => r.key === place.at?.key) ? place.at : null
+	);
+	const follow = useRef(back === null);
 	const lastTop = useRef(0);
 	const view = useRef(800);
 	const scroller = useRef<HTMLDivElement>(null);
@@ -75,10 +89,14 @@ export function WindowList<R extends Row>({
 	/** What the reader is looking at: the first row on screen, and how far
 	 *  into it the screen starts. */
 	const reading = useRef<{ keys: string[]; into: number } | null>(null);
-	const target = useRef<{ key: string; then?: (el: HTMLElement) => void } | null>(null);
+	const target = useRef<{
+		key: string;
+		into?: number;
+		then?: (el: HTMLElement) => void;
+	} | null>(back);
 	const focused = useRef(false);
-	const latest = useRef({ rows, onNearTop, onPlace });
-	latest.current = { rows, onNearTop, onPlace };
+	const latest = useRef({ rows, onNearTop, onPlace, place });
+	latest.current = { rows, onNearTop, onPlace, place };
 
 	// ── which rows to draw ───────────────────────────────────────────────
 	const offsets = new Float64Array(rows.length + 1);
@@ -160,7 +178,7 @@ export function WindowList<R extends Row>({
 			const el = els.current.get(goal.key);
 			if (el) {
 				target.current = null;
-				box.scrollTop = Math.max(0, el.offsetTop - 12);
+				box.scrollTop = Math.max(0, el.offsetTop + (goal.into ?? -12));
 				goal.then?.(el);
 			} else if (!rows.some((r) => r.key === goal.key)) target.current = null;
 		} else if (follow.current) {
@@ -199,6 +217,9 @@ export function WindowList<R extends Row>({
 		}
 		// None is on screen after a long jump: the scroll position says more.
 		reading.current = keys.length ? { keys, into } : null;
+		// Kept as it changes: the list that takes over is drawn before this one goes.
+		const { place } = latest.current;
+		if (place) place.at = !follow.current && keys.length ? { key: keys[0], into } : null;
 	};
 
 	/** Draw again if the screen is about to run out of rows. */
@@ -267,8 +288,11 @@ export function WindowList<R extends Row>({
 			const left = box.scrollHeight - box.clientHeight - top;
 			const up = top < lastTop.current - 1;
 			const was = follow.current;
+			// When the box above the composer changes size, the browser can move
+			// the text up before `settle` hears of it. Nobody scrolled then.
+			const resized = box.clientHeight !== view.current;
 			if (left <= 2) follow.current = true;
-			else if (up) follow.current = false;
+			else if (up && !resized) follow.current = false;
 			else if (left < 40 && top > lastTop.current) follow.current = true;
 			lastTop.current = top;
 			note();
