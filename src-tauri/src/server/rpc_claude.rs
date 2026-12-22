@@ -311,13 +311,23 @@ pub(super) async fn claude_list_sessions(state: &AppState, args: &Value) -> RpcR
 }
 
 /// One transcript, by session id, from inside `~/.claude/projects` only.
+/// `tail: n` answers only the last `n` conversation events, with heavy tool
+/// payloads clipped (`jsonl_reader::conversation_tail`); without it the whole
+/// transcript comes back as it always has.
 pub(super) async fn claude_read_jsonl(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let session_id: String = targ(args, &["sessionId", "session_id"])?;
+        let tail: Option<usize> = targ(args, &["tail"])?;
         let root = projects_root(state)?;
-        tokio::task::spawn_blocking(move || claude_sessions::read_session(&root, &session_id))
-            .await
-            .map_err(|e| format!("join failed: {e}"))?
+        tokio::task::spawn_blocking(move || {
+            let events = claude_sessions::read_session(&root, &session_id)?;
+            Ok(match tail {
+                Some(n) => claude_sessions::jsonl_reader::conversation_tail(events, n),
+                None => events,
+            })
+        })
+        .await
+        .map_err(|e| format!("join failed: {e}"))?
     }
     .await;
     respond("claude_read_jsonl", r)
@@ -1283,6 +1293,16 @@ mod tests {
         for args in [json!({ "sessionId": S1 }), json!({ "session_id": S1 })] {
             assert_eq!(ok(r, "claude_read_jsonl", args).await, expect);
         }
+        // `tail` counts conversation events after the leading session_init.
+        let tail = ok(
+            r,
+            "claude_read_jsonl",
+            json!({ "sessionId": S1, "tail": 1 }),
+        )
+        .await;
+        let tail = tail.as_array().unwrap();
+        assert_eq!(tail.len(), 2, "{tail:?}");
+        assert_eq!(tail[0]["kind"], "session_init");
         let e = err(r, "claude_read_jsonl", json!({ "sessionId": EVIL_FILE })).await;
         assert!(e.contains("not found on disk"), "{e}");
 

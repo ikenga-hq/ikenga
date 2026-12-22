@@ -109,8 +109,10 @@ pub(crate) const DIR_NAME: &str = "term-hooks";
 /// caller reads nothing.
 const MAX_BODY: usize = 8 * 1024 * 1024;
 
-/// Held asks at once. A runaway claude cannot have more than a handful in
-/// flight; past this a new gate is denied rather than parked.
+/// Held asks at once. A claude waits on the hooks it has in flight, so asks do
+/// not pile up over the (minutes-long) hold: this bounds parallel tool calls
+/// across every opted-in terminal, not a rate. Past it a new gate is denied
+/// rather than parked.
 const MAX_HELD: usize = 64;
 
 /// Largest statusline snapshot kept and broadcast. A real one is about a

@@ -122,7 +122,10 @@ A held `PreToolUse` answers with the decision in `hookSpecificOutput.permissionD
 - Claude Code also accepts `"ask"` for `permissionDecision` (hands the decision back to Claude Code's own
   prompt; from its hook documentation). Ikenga emits only `allow` and `deny`.
 - A hold is opt-in per terminal by the setting `permissions.hold_terminal_<id>` (`server/term_hooks.rs:55-56`,
-  `:708-715`). It lasts at most `GATE_HOLD_SECS` and an unanswered ask is denied, never allowed.
+  `:708-715`). It lasts at most `GATE_HOLD_SECS` (5 minutes) and an unanswered ask is denied, never allowed.
+- The hold is five minutes so that someone who gets the ask as a push has time to answer it. It is also the
+  push's TTL. Three timeouts must stay nested, hold (300 s) < `curl --max-time` (310 s) < Claude Code's hook
+  timeout (320 s), or the hook gives up first and the tool call runs unanswered.
 
 ---
 

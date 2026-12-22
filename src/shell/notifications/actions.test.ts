@@ -4,6 +4,8 @@
 // (`src-tauri/src/notifications/producers.rs`) plus the no-action /
 // unknown-kind fallbacks.
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NotificationRow } from '@/lib/tauri-cmd';
 
@@ -251,6 +253,17 @@ describe('notificationActionButtons', () => {
 		expect(notificationActionButtons(row({ action: decide }), HOOK_GATE_ANSWERABLE_MS + 1)).toEqual(
 			[]
 		);
+	});
+
+	it('keeps Allow / Deny up for the whole backend hold (GATE_HOLD_SECS)', () => {
+		const rust = readFileSync(
+			join(process.cwd(), 'src-tauri/src/server/shared/hook_settings.rs'),
+			'utf8'
+		);
+		const factors = /GATE_HOLD_SECS: u64 = ([\d* ]+);/.exec(rust)?.[1].split('*').map(Number) ?? [];
+		const holdMs = factors.reduce((a, b) => a * b, 1) * 1000;
+		expect(holdMs).toBeGreaterThanOrEqual(60_000);
+		expect(HOOK_GATE_ANSWERABLE_MS).toBeGreaterThan(holdMs);
 	});
 
 	it('isPermissionAskLive: read-but-pending stays live; an older row without resolvedAt uses read state', () => {

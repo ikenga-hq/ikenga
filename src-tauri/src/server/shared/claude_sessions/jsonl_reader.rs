@@ -122,12 +122,136 @@ pub fn read_jsonl(path: &Path) -> Result<Vec<ChatEvent>> {
 
     for entry in parsed {
         match entry {
-            Ok(v) => dispatch_envelope(&v, &mut events),
+            Ok(v) => {
+                if let Some(text) = typed_user_text(&v) {
+                    events.push(ChatEvent::UserText { text });
+                }
+                dispatch_envelope(&v, &mut events)
+            }
             Err(e) => events.push(e),
         }
     }
 
     Ok(events)
+}
+
+/// The text of a `user` envelope a person wrote, joined across its text
+/// blocks. `None` for tool results and for the user turns Claude Code writes
+/// itself: `isMeta` notes, compaction summaries and subagent prompts.
+fn typed_user_text(value: &Value) -> Option<String> {
+    let flag = |k: &str| value.get(k).and_then(Value::as_bool).unwrap_or(false);
+    if value.get("type").and_then(Value::as_str) != Some("user")
+        || flag("isMeta")
+        || flag("isSidechain")
+        || flag("isCompactSummary")
+        || value
+            .get("parent_tool_use_id")
+            .is_some_and(|p| !p.is_null())
+    {
+        return None;
+    }
+    let content = value.get("message").and_then(|m| m.get("content"))?;
+    let text = match content {
+        Value::String(s) => s.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// Longest string kept in a tool call's input or output by
+/// [`conversation_tail`], in characters.
+const TAIL_TOOL_CHARS: usize = 4_000;
+/// Longest user message kept by [`conversation_tail`] (a pasted file).
+const TAIL_USER_CHARS: usize = 8_000;
+
+/// The last `tail` conversation events of a transcript, small enough to send
+/// to a phone that asks again every few seconds: bookkeeping events (hooks,
+/// rate limits, unrecognised envelopes, a half-written last line) are dropped,
+/// long tool inputs and outputs are cut with a note saying how much is
+/// missing, and image bytes are left out. Assistant text is never cut. The
+/// leading `SessionInit` is kept and does not count towards `tail`, so a
+/// caller that gets `tail` other events back knows there may be earlier ones.
+pub fn conversation_tail(events: Vec<ChatEvent>, tail: usize) -> Vec<ChatEvent> {
+    let mut init: Option<ChatEvent> = None;
+    let mut kept: Vec<ChatEvent> = Vec::new();
+    for event in events {
+        match event {
+            ChatEvent::SessionInit { .. } => {
+                init.get_or_insert(event);
+            }
+            ChatEvent::UserText { .. }
+            | ChatEvent::Text { .. }
+            | ChatEvent::Thinking { .. }
+            | ChatEvent::ToolUse { .. }
+            | ChatEvent::ToolResult { .. } => kept.push(event),
+            _ => {}
+        }
+    }
+    let start = kept.len().saturating_sub(tail);
+    init.into_iter()
+        .chain(kept.drain(start..).map(clip_event))
+        .collect()
+}
+
+fn clip_event(event: ChatEvent) -> ChatEvent {
+    match event {
+        ChatEvent::UserText { text } => ChatEvent::UserText {
+            text: clip_text(text, TAIL_USER_CHARS),
+        },
+        ChatEvent::ToolUse {
+            id,
+            name,
+            input,
+            parent_tool_use_id,
+        } => ChatEvent::ToolUse {
+            id,
+            name,
+            input: clip_value(input),
+            parent_tool_use_id,
+        },
+        ChatEvent::ToolResult {
+            id,
+            output,
+            is_error,
+            parent_tool_use_id,
+        } => ChatEvent::ToolResult {
+            id,
+            output: clip_value(output),
+            is_error,
+            parent_tool_use_id,
+        },
+        other => other,
+    }
+}
+
+fn clip_value(value: Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(clip_text(s, TAIL_TOOL_CHARS)),
+        Value::Array(items) => Value::Array(items.into_iter().map(clip_value).collect()),
+        Value::Object(map) if map.get("type").and_then(Value::as_str) == Some("image") => {
+            serde_json::json!({ "type": "image" })
+        }
+        Value::Object(map) => {
+            Value::Object(map.into_iter().map(|(k, v)| (k, clip_value(v))).collect())
+        }
+        other => other,
+    }
+}
+
+fn clip_text(text: String, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        None => text,
+        Some((at, _)) => {
+            let missing = text[at..].chars().count();
+            format!("{}\n… [{missing} more characters]", &text[..at])
+        }
+    }
 }
 
 /// Cheap summary scan — first 16 envelopes + last envelope. Keeps list view
@@ -349,6 +473,68 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, vec!["hi back"]);
+    }
+
+    #[test]
+    fn user_text_is_what_the_person_typed_and_nothing_else() {
+        let f = write_jsonl(&[
+            r#"{"type":"user","sessionId":"abc","cwd":"/x","message":{"role":"user","content":"fix the test"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"and"},{"type":"text","text":"this"}]}}"#,
+            r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"caveat"}}"#,
+            r#"{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"summary"}}"#,
+            r#"{"type":"user","isSidechain":true,"message":{"role":"user","content":"subagent prompt"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#,
+        ]);
+        let events = read_jsonl(f.path()).unwrap();
+        let typed: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                ChatEvent::UserText { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(typed, vec!["fix the test", "and\nthis"]);
+        assert!(matches!(events.last(), Some(ChatEvent::ToolResult { .. })));
+    }
+
+    #[test]
+    fn a_tail_keeps_the_latest_conversation_and_clips_what_is_heavy() {
+        let long = "é".repeat(TAIL_TOOL_CHARS + 7);
+        let result = serde_json::json!({
+            "type": "user",
+            "message": { "role": "user", "content": [{
+                "type": "tool_result", "tool_use_id": "t1", "content": [
+                    { "type": "text", "text": long },
+                    { "type": "image", "source": { "type": "base64", "data": "AAAA" } },
+                ],
+            }] },
+        })
+        .to_string();
+        let f = write_jsonl(&[
+            r#"{"type":"user","sessionId":"abc","cwd":"/x","message":{"role":"user","content":"first"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"second"}]}}"#,
+            r#"{"type":"some-new-bookkeeping","blob":"x"}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
+            &result,
+            r#"{"type":"assistant","message":{"content":[{"type":"te"#,
+        ]);
+        let all = conversation_tail(read_jsonl(f.path()).unwrap(), 100);
+        assert_eq!(
+            all.len(),
+            5,
+            "init + 4, no bookkeeping, no half line: {all:?}"
+        );
+
+        let last = conversation_tail(read_jsonl(f.path()).unwrap(), 2);
+        assert_eq!(last.len(), 3);
+        assert!(matches!(last[0], ChatEvent::SessionInit { .. }));
+        assert!(matches!(last[1], ChatEvent::ToolUse { .. }));
+        let ChatEvent::ToolResult { output, .. } = &last[2] else {
+            panic!("{last:?}")
+        };
+        let text = output[0]["text"].as_str().unwrap();
+        assert!(text.ends_with("[7 more characters]"), "{text}");
+        assert_eq!(output[1], serde_json::json!({ "type": "image" }));
     }
 
     #[test]

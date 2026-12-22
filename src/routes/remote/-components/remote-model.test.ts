@@ -12,6 +12,7 @@ import {
 	foregroundRefusal,
 	inboxReadOnlyReason,
 	sessionRows,
+	terminalConversation,
 } from './remote-model';
 
 function status(
@@ -219,5 +220,67 @@ describe('sessionRows with no foreground snapshot', () => {
 		);
 		expect(rows.map((r) => r.label)).toEqual(['claude · session 1']);
 		expect(rows[0].target).not.toBeNull();
+	});
+});
+
+describe('terminalConversation', () => {
+	const wired = {
+		pid: 1,
+		name: 'claude',
+		args: ['claude', '--settings', '/data/claude-hooks-t1.json'],
+	};
+	const reports = { t1: { session_id: 'sess-1' } };
+
+	it('names the session a claude launched for this terminal reported', () => {
+		expect(terminalConversation('t1', 'claude', wired, reports)).toEqual({
+			source: { kind: 'claude', sessionId: 'sess-1' },
+		});
+	});
+
+	it('does not guess from a report another claude may have left', () => {
+		const byHand = { pid: 2, name: 'claude', args: ['claude'] };
+		const other = { ...wired, args: ['claude', '--settings', '/data/claude-hooks-t2.json'] };
+		for (const [fg, reps] of [
+			[byHand, reports],
+			[other, reports],
+			[wired, {}],
+			[wired, null],
+			[null, reports],
+		] as const) {
+			expect(terminalConversation('t1', 'claude', fg, reps)).toHaveProperty('reason');
+		}
+	});
+
+	it('says why a shell or another agent has nothing to show', () => {
+		expect(terminalConversation('t1', null, null, reports)).toEqual({
+			reason: 'No agent is running in this terminal.',
+		});
+		expect(terminalConversation('t1', 'codex', wired, reports)).toHaveProperty('reason');
+	});
+});
+
+describe('run rows', () => {
+	const run = (over: Partial<ChiCacheRow>) =>
+		({
+			run_id: 'r1',
+			engine_id: 'claude-code',
+			status: 'done',
+			external_id: null,
+			brief: 'x',
+			...over,
+		}) as ChiCacheRow;
+
+	it('reads a run by run id, and a Claude session that was never a run by session id', () => {
+		const [a, b] = sessionRows(
+			[],
+			[run({ external_id: 's9' }), run({ run_id: 's8', external_id: 's8' })]
+		);
+		expect(a.conversation).toEqual({ source: { kind: 'run', runId: 'r1' } });
+		expect(b.conversation).toEqual({ source: { kind: 'claude', sessionId: 's8' } });
+	});
+
+	it('says a run needs permission', () => {
+		const [r] = sessionRows([], [run({ status: 'awaiting_auth' })]);
+		expect(r).toMatchObject({ detail: 'needs permission', tone: 'warn' });
 	});
 });
