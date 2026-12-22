@@ -19,7 +19,7 @@ import {
 	type MemberRole,
 	ROLE_CHOICES,
 	roleSentence,
-	useRoleCaps,
+	useRoles,
 } from './members-model';
 import {
 	DIALOG,
@@ -107,13 +107,15 @@ export function InviteDialog({
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [issued, setIssued] = useState<Issued | null>(null);
-	const caps = useRoleCaps(projectId);
+	const roles = useRoles(projectId);
 	const whoRef = useRef<HTMLInputElement>(null);
 	const pathRef = useRef<HTMLInputElement>(null);
 	const ids = { who: useId(), whoHint: useId(), path: useId(), pathHint: useId(), ends: useId() };
 	const set = (change: Partial<InviteForm>) => setForm((f) => ({ ...f, ...change }));
 	const guest = form.role === 'guest';
 	const oneFile = guest || form.scope === 'artifact';
+	// What one file doesn't limit is said before the link is made.
+	const checking = oneFile && !roles.caps && !roles.failed;
 	const problems = tried ? inviteProblems(form) : {};
 	const who = form.who.trim() || 'They';
 
@@ -245,13 +247,11 @@ export function InviteDialog({
 							</div>
 						)}
 						<p className="m-0 text-muted-foreground" data-what-they-get="">
-							{oneFile || caps
-								? roleSentence(
-										who,
-										{ role: form.role, scope: oneFile ? 'artifact' : 'project' },
-										caps?.(form.role) ?? []
-									)
-								: 'What each role allows here is on Roles.'}{' '}
+							{roleSentence(
+								who,
+								{ role: form.role, scope: oneFile ? 'artifact' : 'project' },
+								roles
+							)}{' '}
 							Secrets are never shared with anyone.
 						</p>
 						{error && (
@@ -264,7 +264,7 @@ export function InviteDialog({
 						<PanelButton kind="quiet" disabled={busy} onClick={onClose}>
 							Cancel
 						</PanelButton>
-						<PanelButton kind="primary" type="submit" disabled={busy}>
+						<PanelButton kind="primary" type="submit" disabled={busy || checking}>
 							{busy ? 'Creating…' : 'Create link'}
 						</PanelButton>
 					</DialogFoot>

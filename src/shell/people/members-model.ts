@@ -73,7 +73,7 @@ export const ROLE_CHOICES: ReadonlyArray<{ id: MemberRole; label: string; sub: s
 		sub: 'Reads and changes files, watches sessions, answers requests',
 	},
 	{ id: 'reviewer', label: ROLE_NAMES.reviewer, sub: 'Reads files and sessions, and comments' },
-	{ id: 'guest', label: ROLE_NAMES.guest, sub: 'Sees one file, for a while' },
+	{ id: 'guest', label: ROLE_NAMES.guest, sub: 'Opens one file, for a while' },
 ];
 
 export const SOLO_DISABLED_REASON = 'Inviting people needs an Ikenga server.';
@@ -91,16 +91,39 @@ export function reach(m: Pick<MemberView, 'scope' | 'artifactPath'>, projectName
 	return m.scope === 'artifact' ? (m.artifactPath ?? 'One file') : `All of ${projectName}`;
 }
 
-/** What this person's role gives them here. For one file it says only what
- *  the file gives. */
+/** What this person's role gives them here. */
 export function roleSentence(
 	who: string,
 	m: { role: MemberRole; scope: 'project' | 'artifact' },
-	caps: readonly Cap[]
+	roles: Roles
 ): string {
-	if (m.scope === 'artifact') return `${who} can open this one file and comment on it.`;
+	const caps = roles.caps?.(m.role);
+	if (m.scope === 'artifact') {
+		const file = caps?.includes('dispatch')
+			? `${who} can open and change this one file, and comment on it.`
+			: `${who} can open this one file and comment on it.`;
+		const answers = oneFileAnswers(m.role, roles);
+		return answers ? `${file} ${answers}` : file;
+	}
+	if (!caps) return 'What this role allows here is on Roles.';
 	const { can, cannot } = projectAccess(caps);
 	return `${who} ${can ? `can ${can}` : 'can’t open anything yet'}. ${who} can’t ${cannot}.`;
+}
+
+/** One file limits which files someone opens. It doesn't limit which requests
+ *  they answer: a role that answers requests does so for the whole project. */
+export function oneFileAnswers(role: MemberRole, roles: Roles): string | null {
+	if (!roles.caps) {
+		return roles.failed
+			? 'Couldn’t check whether this role can also answer agents’ requests here.'
+			: null;
+	}
+	if (!roles.caps(role).includes('approve')) return null;
+	return `Can also answer agents’ requests for the whole project. ${
+		roles.ownerApproval
+			? 'Requests that involve secrets always go to the owner, and so do other sensitive ones, such as shell commands.'
+			: 'Requests that involve secrets always go to the owner.'
+	}`;
 }
 
 export function useAccessStatus(): {
@@ -158,18 +181,31 @@ export function useMembersList(projectId: string, enabled: boolean): Loaded<Memb
 	);
 }
 
-/** What each role may do in this project. `null` while it isn't known, so
- *  nothing claims the usual permissions for a project that changed them. */
-export function useRoleCaps(projectId: string | null): ((role: MemberRole) => Cap[]) | null {
-	const policy = useLoaded(projectId, () => accessPolicyGet(projectId ?? ''));
-	return useMemo(() => {
-		const matrix = policy.data?.matrix;
-		if (!matrix) return null;
-		return (role) =>
-			(Object.entries(matrix[role]) as [Cap, string][])
-				.filter(([, v]) => v === 'allowed')
-				.map(([c]) => c);
-	}, [policy.data]);
+/** What each role may do in this project. `caps` is `null` while that isn't
+ *  known, so nothing claims the usual permissions for a project that changed
+ *  them. */
+export interface Roles {
+	caps: ((role: MemberRole) => Cap[]) | null;
+	/** Sensitive requests go only to the owner. */
+	ownerApproval: boolean;
+	failed: boolean;
+}
+
+export function useRoles(projectId: string): Roles {
+	const { data, error } = useLoaded(projectId, () => accessPolicyGet(projectId));
+	return useMemo(
+		() => ({
+			caps: data
+				? (role) =>
+						(Object.entries(data.matrix[role]) as [Cap, string][])
+							.filter(([, v]) => v === 'allowed')
+							.map(([c]) => c)
+				: null,
+			ownerApproval: data?.ownerApprovalRequired ?? true,
+			failed: error !== null,
+		}),
+		[data, error]
+	);
 }
 
 /** A path inside the project, or what is wrong with it. */

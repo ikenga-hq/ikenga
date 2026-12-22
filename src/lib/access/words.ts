@@ -43,13 +43,13 @@ export const ROLE_NAMES: Readonly<Record<Role, string>> = {
 
 /** One permission, as a role in a shared project has it. */
 export const CAP_WORDS: Readonly<Record<Cap, { label: string; sub: string }>> = {
-	files: { label: 'Read files', sub: 'And comment on them. A Guest sees only their file' },
+	files: { label: 'Read files', sub: 'And comment on them. A Guest opens only their file' },
 	sessions: { label: 'Watch sessions', sub: 'See what agents are doing and have done' },
 	dispatch: {
 		label: 'Change files',
 		sub: 'Only the owner can start agents or tell them what to do',
 	},
-	approve: { label: 'Answer requests', sub: 'Allow or deny what an agent asks' },
+	approve: { label: 'Answer requests', sub: 'Allow or deny what agents ask, in the whole project' },
 	install: {
 		label: 'Manage Ngwa',
 		sub: 'Turn it on or off here, or remove it. Installing stays with the owner',

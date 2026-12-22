@@ -17,13 +17,11 @@ import { isLinksAdmin, linksOffered } from './file-link-model';
 import { D05_FOCUS } from './focus';
 import { ends, LINK_BUTTON, RoleMenu, seen, usePersonChanges } from './members';
 import {
-	type MembersList,
 	type MemberView,
 	personName,
 	reach,
 	roleSentence,
 	useMembersList,
-	useRoleCaps,
 	useTabProject,
 } from './members-model';
 import { EmptyCard, ListLoading, LoadFailed, serverName, whyFailed } from './parts';
@@ -41,6 +39,8 @@ export function PersonPage({
 	const list = useMembersList(projectId, true);
 	const name = list.data?.projectName ?? projectName;
 	const person = list.data?.members.find((m) => m.principalId === principalId);
+	// Up here, not with the person: Undo has to outlast their row.
+	const changes = usePersonChanges(projectId, name, list, status.data);
 	return (
 		<div data-state="person" className={D05_FOCUS}>
 			<SettingsBody className="pt-6">
@@ -58,12 +58,13 @@ export function PersonPage({
 					<Person
 						key={principalId}
 						person={person}
-						list={list}
-						projectId={projectId}
+						changes={changes}
+						canEdit={status.data?.adminStrength === true && !list.error}
 						projectName={name}
 						status={status.data}
 					/>
 				)}
+				{changes.dialogs}
 				{list.data && !person && (
 					<EmptyCard title={`This person has no access to ${name}`}>
 						They were removed, their access ended, or you’re in another project now.
@@ -76,22 +77,19 @@ export function PersonPage({
 
 function Person({
 	person,
-	list,
-	projectId,
+	changes,
+	canEdit,
 	projectName,
 	status,
 }: {
 	person: MemberView;
-	list: Loaded<MembersList>;
-	projectId: string;
+	changes: ReturnType<typeof usePersonChanges>;
+	canEdit: boolean;
 	projectName: string;
 	status: AccessStatus | null;
 }) {
 	const now = useNow(30_000);
-	const caps = useRoleCaps(projectId);
-	const changes = usePersonChanges(projectId, projectName, list);
 	const who = personName(person);
-	const canEdit = status?.adminStrength === true && !list.error;
 	const admin = isLinksAdmin(status);
 	return (
 		<>
@@ -116,15 +114,13 @@ function Person({
 				</PanelButton>
 			</div>
 			<SettingsCard title={`In ${projectName}`}>
-				<SettingsRow
-					label="Role"
-					desc={
-						person.scope === 'artifact' || caps
-							? roleSentence('They', person, caps?.(person.role) ?? [])
-							: 'What this role allows is on Roles.'
-					}
-				>
-					<RoleMenu member={person} disabled={!canEdit || changes.busy} onPick={changes.pickRole} />
+				<SettingsRow label="Role" desc={roleSentence('They', person, changes.roles)}>
+					<RoleMenu
+						member={person}
+						roles={changes.roles}
+						disabled={!canEdit || changes.busy}
+						onPick={changes.pickRole}
+					/>
 				</SettingsRow>
 				<SettingsRow label="Can reach">
 					<span className="text-[13px] [overflow-wrap:anywhere]">{reach(person, projectName)}</span>
@@ -134,7 +130,6 @@ function Person({
 				</SettingsRow>
 				{admin && linksOffered(status) && <TheirLinks person={person} />}
 			</SettingsCard>
-			{changes.dialogs}
 			{admin && person.username && (
 				<SettingsCard
 					title={`Folders on ${serverName()}`}

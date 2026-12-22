@@ -15,6 +15,8 @@ import { FloatingToastChip } from '@/components/ui/floating-toast-chip';
 import { cn } from '@/components/ui/utils';
 import {
 	type AccessStatus,
+	accessFileLinkAdminRevoke,
+	accessFileLinksAdminList,
 	accessInviteRevoke,
 	accessMemberRemove,
 	accessMemberRestore,
@@ -32,6 +34,7 @@ import { SELECT, SettingsBody, SettingsCard } from '@/shell/settings/section';
 
 import { isPhone } from './devices-model';
 import { PairSheet } from './devices-pair-sheet';
+import { isLinksAdmin } from './file-link-model';
 import { D05_FOCUS } from './focus';
 import { PeopleTabs } from './frame';
 import { InviteDialog } from './invite-dialog';
@@ -43,14 +46,16 @@ import {
 	type MemberRole,
 	type MembersList,
 	type MemberView,
+	oneFileAnswers,
 	personName,
 	reach,
 	ROLE_CHOICES,
+	type Roles,
 	roleSentence,
 	shareDisabledReason,
 	useAccessStatus,
 	useMembersList,
-	useRoleCaps,
+	useRoles,
 	useTabProject,
 } from './members-model';
 import {
@@ -293,6 +298,7 @@ function ProjectPeople({
 										data={list.data}
 										name={name}
 										projectId={projectId}
+										status={status}
 										canEdit={!share && status?.adminStrength === true && !list.error}
 									/>
 								)}
@@ -369,15 +375,22 @@ const lower = (s: string) => s.replace(/^All of/, 'all of');
 export function usePersonChanges(
 	projectId: string,
 	projectName: string,
-	list: Loaded<MembersList>
+	list: Loaded<MembersList>,
+	status: AccessStatus | null
 ) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [removing, setRemoving] = useState<MemberView | null>(null);
-	const [removed, setRemoved] = useState<MemberView | null>(null);
+	const [removed, setRemoved] = useState<{ member: MemberView; links: number } | null>(null);
+	const [linksToo, setLinksToo] = useState(false);
 	const [toGuest, setToGuest] = useState<MemberView | null>(null);
 	const [widening, setWidening] = useState<{ member: MemberView; role: MemberRole } | null>(null);
-	const caps = useRoleCaps(projectId);
+	const roles = useRoles(projectId);
+	const admin = isLinksAdmin(status);
+	const theirLinks = useLoaded(removing && admin ? removing.principalId : null, () =>
+		accessFileLinksAdminList({ ownerPrincipalId: removing!.principalId })
+	);
+	const linksOn = theirLinks.data?.links.length ?? 0;
 
 	const setRole = async (
 		m: MemberView,
@@ -414,11 +427,27 @@ export function usePersonChanges(
 				...l,
 				members: l.members.filter((x) => x.principalId !== m.principalId),
 			}));
-			setRemoving(null);
-			setRemoved(m);
 		} catch (e) {
 			setError(notDone(`${personName(m)} still has access.`, parseAccessError(e)));
+			setBusy(false);
+			void list.reload();
+			return;
+		}
+		// Their links are a separate change: it can fail after the removal worked.
+		let turnedOff = 0;
+		try {
+			if (linksToo && linksOn > 0) {
+				turnedOff = (await accessFileLinkAdminRevoke({ ownerPrincipalId: m.principalId })).revoked;
+				const left = await accessFileLinksAdminList({ ownerPrincipalId: m.principalId });
+				if (left.links.length > 0) throw new Error(`${left.links.length} are still on`);
+			}
+		} catch (e) {
+			setError(
+				`${personName(m)} no longer has access, but links they made may still be on. ${whyFailed(parseAccessError(e))} Check in Links to files.`
+			);
 		} finally {
+			setRemoving(null);
+			setRemoved({ member: m, links: turnedOff });
 			setBusy(false);
 			void list.reload();
 		}
@@ -438,9 +467,11 @@ export function usePersonChanges(
 
 	return {
 		busy,
+		roles,
 		pickRole,
 		askRemove: (m: MemberView) => {
 			setError(null);
+			setLinksToo(false);
 			setRemoving(m);
 		},
 		dialogs: (
@@ -466,9 +497,15 @@ export function usePersonChanges(
 						They lose access to this project at once, and anything they have open from it closes.
 					</p>
 					<p className="m-0 text-muted-foreground">
-						Their account on {serverName()} stays, and links they made to their own files keep
-						working. You can undo this for 10 seconds.
+						Their account on {serverName()} stays. You can undo this for 10 seconds.
 					</p>
+					<TheirLinks
+						admin={admin}
+						list={theirLinks}
+						ticked={linksToo}
+						disabled={busy}
+						onTick={setLinksToo}
+					/>
 				</ConfirmDialog>
 				<ConfirmDialog
 					open={widening !== null}
@@ -485,17 +522,11 @@ export function usePersonChanges(
 					{widening && (
 						<>
 							<p className="m-0">
-								{caps
-									? roleSentence(
-											'They',
-											{ role: widening.role, scope: 'project' },
-											caps(widening.role)
-										)
-									: `They get what the ${ROLE_NAMES[widening.role]} role allows, in the whole project. See Roles.`}
+								{roleSentence('They', { role: widening.role, scope: 'project' }, roles)}
 							</p>
 							<p className="m-0">
-								Today they see only {widening.member.artifactPath ?? 'one file'}, and their access
-								has an end date. That end date goes away.
+								Today the only file they can open is {widening.member.artifactPath ?? 'one file'},
+								and their access has an end date. That end date goes away.
 							</p>
 						</>
 					)}
@@ -503,6 +534,7 @@ export function usePersonChanges(
 				{toGuest && (
 					<GuestDialog
 						member={toGuest}
+						roles={roles}
 						busy={busy}
 						error={error}
 						onClose={() => setToGuest(null)}
@@ -516,8 +548,12 @@ export function usePersonChanges(
 						<FloatingToastChip
 							anchor="viewport-bottom-right"
 							className="text-[13px]"
-							label={`${personName(removed)} no longer has access.`}
-							action={{ label: 'Undo', onClick: () => void restore(removed) }}
+							label={`${personName(removed.member)} no longer has access.${
+								removed.links > 0
+									? ` ${removed.links} ${removed.links === 1 ? 'link is' : 'links are'} off, and Undo won’t turn ${removed.links === 1 ? 'it' : 'them'} on again.`
+									: ''
+							}`}
+							action={{ label: 'Undo', onClick: () => void restore(removed.member) }}
 							ttlMs={10_000}
 							onDismiss={() => setRemoved(null)}
 						/>
@@ -528,21 +564,78 @@ export function usePersonChanges(
 	};
 }
 
+/** Links someone made are theirs, not the project's, so removing them from it
+ *  leaves the links on unless you say otherwise. */
+function TheirLinks({
+	admin,
+	list,
+	ticked,
+	disabled,
+	onTick,
+}: {
+	admin: boolean;
+	list: Pick<Loaded<{ links: unknown[] }>, 'data' | 'error'>;
+	ticked: boolean;
+	disabled: boolean;
+	onTick: (on: boolean) => void;
+}) {
+	if (!admin) {
+		return (
+			<p className="m-0">
+				Links to files they made keep working. This page can’t tell how many are on: only a server
+				admin can see that.
+			</p>
+		);
+	}
+	if (list.error) {
+		return (
+			<p className="m-0">
+				Links to files they made keep working. Couldn’t read how many are on.{' '}
+				{whyFailed(list.error)}
+			</p>
+		);
+	}
+	if (!list.data) return <p className="m-0">Checking for links to files they made…</p>;
+	const n = list.data.links.length;
+	if (n === 0) return <p className="m-0">None of the links to files they made are on.</p>;
+	const links = n === 1 ? '1 link' : `${n} links`;
+	return (
+		<>
+			<p className="m-0">
+				{links} to files they made {n === 1 ? 'is' : 'are'} still on, counting every project. Anyone
+				with {n === 1 ? 'it' : 'one'} can open the file.
+			</p>
+			<label className="flex items-center gap-2">
+				<input
+					type="checkbox"
+					checked={ticked}
+					disabled={disabled}
+					onChange={(e) => onTick(e.target.checked)}
+					className="h-4 w-4 accent-[var(--fg)]"
+				/>
+				Also turn off {n === 1 ? 'that link' : `all ${n} links`}
+			</label>
+		</>
+	);
+}
+
 function PeopleTable({
 	list,
 	data,
 	name,
 	projectId,
+	status,
 	canEdit,
 }: {
 	list: Loaded<MembersList>;
 	data: MembersList;
 	name: string;
 	projectId: string;
+	status: AccessStatus | null;
 	canEdit: boolean;
 }) {
 	const now = useNow(30_000);
-	const changes = usePersonChanges(projectId, name, list);
+	const changes = usePersonChanges(projectId, name, list, status);
 	const inShare = currentShare() !== null;
 	return (
 		<>
@@ -588,7 +681,12 @@ function PeopleTable({
 						</td>
 						<td className={CELL}>
 							{canEdit ? (
-								<RoleMenu member={m} disabled={changes.busy} onPick={changes.pickRole} />
+								<RoleMenu
+									member={m}
+									roles={changes.roles}
+									disabled={changes.busy}
+									onPick={changes.pickRole}
+								/>
 							) : (
 								ROLE_NAMES[m.role]
 							)}
@@ -626,12 +724,25 @@ export function ends(expiresAt: number | null, now: number): string {
 	return expiresAt === null ? 'Never' : capital(until(expiresAt, now));
 }
 
+/** Someone limited to one file keeps it when their role changes, so each
+ *  choice says what it gives with one file. Leaving Guest opens the project. */
+function choicesFor(member: MemberView, roles: Roles) {
+	if (member.scope !== 'artifact' || member.role === 'guest') return ROLE_CHOICES;
+	return ROLE_CHOICES.map((c) =>
+		c.id === 'guest'
+			? c
+			: { ...c, sub: roleSentence('They', { role: c.id, scope: 'artifact' }, roles) }
+	);
+}
+
 export function RoleMenu({
 	member,
+	roles,
 	disabled,
 	onPick,
 }: {
 	member: MemberView;
+	roles: Roles;
 	disabled: boolean;
 	onPick: (m: MemberView, r: MemberRole) => void;
 }) {
@@ -649,7 +760,7 @@ export function RoleMenu({
 			</DropdownMenuTrigger>
 			<ChoiceMenu
 				value={member.role}
-				options={ROLE_CHOICES}
+				options={choicesFor(member, roles)}
 				onPick={(r) => onPick(member, r as MemberRole)}
 			/>
 		</DropdownMenu>
@@ -659,12 +770,14 @@ export function RoleMenu({
 /** A Guest gets one file and an end date; "Never" isn't offered. */
 function GuestDialog({
 	member,
+	roles,
 	busy,
 	error,
 	onClose,
 	onPick,
 }: {
 	member: MemberView;
+	roles: Roles;
 	busy: boolean;
 	error: string | null;
 	onClose: () => void;
@@ -675,11 +788,13 @@ function GuestDialog({
 	const [tried, setTried] = useState(false);
 	const ids = { path: useId(), ends: useId(), problem: useId() };
 	const problem = tried ? filePathProblem(path) : null;
+	const answers = oneFileAnswers('guest', roles);
+	const checking = !roles.caps && !roles.failed;
 	return (
 		<Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
 			<DialogContent data-state="members-guest" className={DIALOG}>
 				<DialogHead title={`Make ${personName(member)} a Guest`}>
-					A Guest sees one file, for a while. The rest of the project closes to them at once.
+					A Guest opens one file, for a while. The project’s other files close to them at once.
 				</DialogHead>
 				<form
 					onSubmit={(e) => {
@@ -726,6 +841,7 @@ function GuestDialog({
 								))}
 							</select>
 						</div>
+						{answers && <p className="m-0 text-muted-foreground">{answers}</p>}
 						{error && (
 							<p role="alert" className={FIELD_ERROR}>
 								{error}
@@ -736,7 +852,7 @@ function GuestDialog({
 						<PanelButton kind="quiet" disabled={busy} onClick={onClose}>
 							Cancel
 						</PanelButton>
-						<PanelButton kind="primary" type="submit" disabled={busy}>
+						<PanelButton kind="primary" type="submit" disabled={busy || checking}>
 							{busy ? 'Changing…' : 'Make Guest'}
 						</PanelButton>
 					</DialogFoot>

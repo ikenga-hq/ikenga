@@ -773,6 +773,7 @@ for (const mode of ['dark', 'light'] as const) {
 					access_member_restore: {},
 					access_invite_revoke: {},
 					access_shares_list: SHARES,
+					access_file_links_admin_list: { links: LINKS.slice(0, 2) },
 				},
 			});
 			await expect(page.getByRole('main')).toBeVisible({ timeout: MIN });
@@ -811,6 +812,9 @@ for (const mode of ['dark', 'light'] as const) {
 				remove.getByRole('heading', { name: 'Remove femi from royalti-co?' })
 			).toBeVisible();
 			await expect(remove.getByRole('button', { name: 'Keep them' })).toBeFocused();
+			await expect(
+				remove.getByRole('checkbox', { name: 'Also turn off all 2 links' })
+			).not.toBeChecked();
 			await page.screenshot({ path: shotPath(testInfo, `people-members-remove-${mode}.png`) });
 			mock.respond('access_members_list', {
 				...MEMBERS,
@@ -917,6 +921,15 @@ for (const mode of ['dark', 'light'] as const) {
 			await expect(form.locator('[data-what-they-get]')).toContainText(
 				'Lena Voss can read files and watch sessions.'
 			);
+			// One file limits files, not requests: said before the link is made.
+			await form.getByRole('radio', { name: 'Operator' }).check();
+			await form.getByText('One file', { exact: true }).click();
+			await expect(form.locator('[data-what-they-get]')).toContainText(
+				'Can also answer agents’ requests for the whole project.'
+			);
+			await page.screenshot({ path: shotPath(testInfo, `people-invite-onefile-${mode}.png`) });
+			await form.getByRole('radio', { name: 'Reviewer' }).check();
+			await form.getByText('All of royalti-co', { exact: true }).click();
 			const create = form.getByRole('button', { name: 'Create link' });
 			await expectFocusRing(page, create, { clear: true });
 			await page.mouse.move(0, 0);

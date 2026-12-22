@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
 	accessDevicesList: vi.fn(),
 	accessRoutingGet: vi.fn(),
 	accessFileLinksAdminList: vi.fn(),
+	accessFileLinkAdminRevoke: vi.fn(),
 }));
 
 vi.mock('@/lib/access/client', async (orig) => ({
@@ -27,6 +28,7 @@ vi.mock('@/lib/access/client', async (orig) => ({
 }));
 vi.mock('@tanstack/react-router', async () => (await import('./test-router')).linkOnly);
 
+import { CAPS } from '@/lib/access/caps.gen';
 import type { AccessStatus } from '@/lib/access/client';
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { Project } from '@/lib/tauri-cmd';
@@ -38,11 +40,12 @@ import {
 	type MembersList,
 	NO_FOLDER_REASON,
 	personName,
+	type Roles,
 	roleSentence,
 	SOLO_DISABLED_REASON,
 	shareDisabledReason,
 } from './members-model';
-import { cellEditable, defaultMatrix, PoliciesTab } from './policies';
+import { cellEditable, defaultMatrix, type Matrix, PoliciesTab } from './policies';
 import { setSearch } from './test-router';
 
 const OWNER = '01890a5d-ac96-774b-bcce-b302099a8057';
@@ -157,9 +160,56 @@ describe('who may do what', () => {
 		).toBeNull();
 	});
 
-	it('for one file, says only what the file gives', () => {
-		const said = roleSentence('Jo', { role: 'operator', scope: 'artifact' }, ['files']);
-		expect(said).toBe('Jo can open this one file and comment on it.');
+	const roles = (ownerApproval = true, change?: (m: Matrix) => void): Roles => {
+		const m = defaultMatrix();
+		change?.(m);
+		return {
+			caps: (role) => CAPS.filter((c) => m[role][c] === 'allowed'),
+			ownerApproval,
+			failed: false,
+		};
+	};
+	const one = (role: 'operator' | 'reviewer' | 'guest', r: Roles) =>
+		roleSentence('Jo', { role, scope: 'artifact' }, r);
+	const WHOLE = 'Can also answer agents’ requests for the whole project.';
+
+	it.each([
+		['an Operator', 'operator', roles(), true],
+		['a Reviewer', 'reviewer', roles(), false],
+		['a Guest', 'guest', roles(), false],
+		[
+			'a Guest where Guests answer requests',
+			'guest',
+			roles(true, (m) => {
+				m.guest.approve = 'allowed';
+			}),
+			true,
+		],
+		[
+			'an Operator where Operators don’t',
+			'operator',
+			roles(true, (m) => {
+				m.operator.approve = 'withheld';
+			}),
+			false,
+		],
+	] as const)('one file, %s: says they answer requests only when they do', (_n, role, r, yes) => {
+		expect(one(role, r).includes(WHOLE)).toBe(yes);
+	});
+
+	it('one file: says which requests stay with the owner', () => {
+		expect(one('operator', roles(true))).toContain(
+			'Requests that involve secrets always go to the owner, and so do other sensitive ones'
+		);
+		const off = one('operator', roles(false));
+		expect(off).toContain('Requests that involve secrets always go to the owner.');
+		expect(off).not.toContain('sensitive');
+	});
+
+	it('one file: says so when the role couldn’t be read, and claims nothing', () => {
+		const said = one('operator', { caps: null, ownerApproval: true, failed: true });
+		expect(said).toContain('Couldn’t check whether this role can also answer');
+		expect(said).not.toContain(WHOLE);
 	});
 });
 
@@ -177,6 +227,8 @@ describe('on one computer', () => {
 		);
 	});
 });
+
+const WHOLE_PROJECT = 'Can also answer agents’ requests for the whole project.';
 
 describe('on a server', () => {
 	it('lists the people, the fixed owner and the invitations', async () => {
@@ -215,7 +267,7 @@ describe('on a server', () => {
 		render(<MembersTab />);
 		fireEvent.click(await screen.findByRole('button', { name: 'Remove ada' }));
 		const dialog = await screen.findByRole('dialog', { name: 'Remove ada from royalti-co?' });
-		expect(dialog.textContent).toContain('links they made to their own files keep working');
+		expect(dialog.textContent).toContain('This page can’t tell how many are on');
 		fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
 		await waitFor(() =>
 			expect(mocks.accessMemberRemove).toHaveBeenCalledWith('default', LIST.members[0]!.principalId)
@@ -224,6 +276,101 @@ describe('on a server', () => {
 		expect(screen.queryByRole('button', { name: 'Remove ada' })).toBeNull();
 		fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
 		await waitFor(() => expect(mocks.accessMemberRestore).toHaveBeenCalled());
+	});
+
+	const admin = () => {
+		const s = t1Status();
+		return { ...s, principal: { ...s.principal, isAdmin: true } };
+	};
+	const askRemove = async () => {
+		render(<MembersTab />);
+		fireEvent.click(await screen.findByRole('button', { name: 'Remove ada' }));
+		return screen.findByRole('dialog');
+	};
+
+	it('an admin sees how many links stay on; turning them off is ticked by hand', async () => {
+		mocks.accessStatus.mockResolvedValue(admin());
+		mocks.accessFileLinksAdminList.mockResolvedValue({ links: [{}, {}] });
+		mocks.accessMemberRemove.mockResolvedValue({});
+		const dialog = await askRemove();
+		const tick = await within(dialog).findByRole('checkbox', { name: 'Also turn off all 2 links' });
+		expect((tick as HTMLInputElement).checked).toBe(false);
+		fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
+		expect(await screen.findByText('ada no longer has access.')).toBeTruthy();
+		expect(mocks.accessFileLinkAdminRevoke).not.toHaveBeenCalled();
+	});
+
+	it('turns the links off after the removal, and reads them again', async () => {
+		mocks.accessStatus.mockResolvedValue(admin());
+		mocks.accessFileLinksAdminList.mockResolvedValue({ links: [{}, {}] });
+		mocks.accessMemberRemove.mockResolvedValue({});
+		mocks.accessFileLinkAdminRevoke.mockImplementation(async () => {
+			mocks.accessFileLinksAdminList.mockResolvedValue({ links: [] });
+			return { revoked: 2 };
+		});
+		const dialog = await askRemove();
+		fireEvent.click(await within(dialog).findByRole('checkbox'));
+		fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
+		expect(await screen.findByText(/2 links are off, and Undo won’t turn them on/)).toBeTruthy();
+		expect(mocks.accessFileLinkAdminRevoke).toHaveBeenCalledWith({
+			ownerPrincipalId: LIST.members[0]!.principalId,
+		});
+	});
+
+	it('removed but the links failed: says each, and Undo is still there', async () => {
+		mocks.accessStatus.mockResolvedValue(admin());
+		mocks.accessFileLinksAdminList.mockResolvedValue({ links: [{}] });
+		mocks.accessMemberRemove.mockResolvedValue({});
+		mocks.accessFileLinkAdminRevoke.mockRejectedValue(new Error('internal: busy'));
+		const dialog = await askRemove();
+		fireEvent.click(
+			await within(dialog).findByRole('checkbox', { name: 'Also turn off that link' })
+		);
+		fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
+		expect((await screen.findByRole('alert')).textContent).toBe(
+			'ada no longer has access, but links they made may still be on. Busy. Check in Links to files.'
+		);
+		expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+	});
+
+	it('says when an admin’s count couldn’t be read', async () => {
+		mocks.accessStatus.mockResolvedValue(admin());
+		mocks.accessFileLinksAdminList.mockRejectedValue(new Error('internal: busy'));
+		const dialog = await askRemove();
+		expect(await within(dialog).findByText(/Couldn’t read how many are on/)).toBeTruthy();
+		expect(within(dialog).queryByRole('checkbox')).toBeNull();
+	});
+
+	it('on one person’s page, Undo outlasts them', async () => {
+		setSearch({ person: LIST.members[0]!.principalId });
+		mocks.accessMemberRemove.mockImplementation(async () => {
+			mocks.accessMembersList.mockResolvedValue({ ...LIST, members: LIST.members.slice(1) });
+			return {};
+		});
+		mocks.accessMemberRestore.mockResolvedValue({});
+		render(<MembersTab />);
+		fireEvent.click(await screen.findByRole('button', { name: 'Remove from royalti-co' }));
+		const dialog = await screen.findByRole('dialog');
+		fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
+		expect(await screen.findByText('This person has no access to royalti-co')).toBeTruthy();
+		fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(mocks.accessMemberRestore).toHaveBeenCalled());
+	});
+
+	it('someone limited to one file: each role in the menu says what it adds', async () => {
+		mocks.accessMembersList.mockResolvedValue({
+			...LIST,
+			members: [{ ...LIST.members[0]!, role: 'reviewer', scope: 'artifact', artifactPath: 'a.md' }],
+		});
+		render(<MembersTab />);
+		const menu = await screen.findByRole('button', { name: /role: Reviewer/ });
+		await waitFor(() => expect(mocks.accessPolicyGet).toHaveBeenCalled());
+		fireEvent.keyDown(menu, { key: 'Enter' });
+		const operator = await screen.findByRole('menuitemradio', { name: /^Operator/ });
+		await waitFor(() => expect(operator.textContent).toContain(WHOLE_PROJECT));
+		expect(screen.getByRole('menuitemradio', { name: /^Reviewer/ }).textContent).not.toContain(
+			WHOLE_PROJECT
+		);
 	});
 
 	it('a refused removal says they still have access, with no undo', async () => {
@@ -401,6 +548,23 @@ describe('inviting someone', () => {
 		expect(screen.getByText(/They need an account on/)).toBeTruthy();
 		expect(screen.getByText(/stops working in 7 days/)).toBeTruthy();
 		expect(onIssued).toHaveBeenCalled();
+	});
+
+	it('one file: says before the link is made that the role answers requests', async () => {
+		render(<InviteDialog projectId="p" projectName="p" onClose={() => {}} />);
+		fireEvent.click(screen.getByRole('radio', { name: 'Operator' }));
+		expect(screen.queryByText(new RegExp(WHOLE_PROJECT))).toBeNull();
+		fireEvent.click(screen.getByRole('radio', { name: 'One file' }));
+		expect(await screen.findByText(new RegExp(WHOLE_PROJECT))).toBeTruthy();
+		fireEvent.click(screen.getByRole('radio', { name: 'Reviewer' }));
+		expect(screen.queryByText(new RegExp(WHOLE_PROJECT))).toBeNull();
+	});
+
+	it('waits to know what the role allows before making a one-file link', () => {
+		mocks.accessPolicyGet.mockReturnValue(new Promise(() => {}));
+		render(<InviteDialog projectId="p" projectName="p" file="a.md" onClose={() => {}} />);
+		const create = screen.getByRole('button', { name: 'Create link' });
+		expect((create as HTMLButtonElement).disabled).toBe(true);
 	});
 
 	it('starts at seven days, and a Guest can’t have "Never"', () => {
