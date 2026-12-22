@@ -616,6 +616,7 @@ pub async fn post_open(
             | "artifact"
             | "artifact-grid"
             | "artifact-studio"
+            | "conversation"
             | "mini-app"
     ) {
         return Err((StatusCode::BAD_REQUEST, format!("invalid kind: {kind:?}")));

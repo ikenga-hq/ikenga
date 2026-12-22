@@ -1,0 +1,294 @@
+// Where conversations live (docs/chat/spec.md §9.3, §9.4), in the desktop
+// frame and on a paired phone, against a mocked host. What a conversation
+// looks like inside is not checked here.
+
+import { expect, type Page, test } from '@playwright/test';
+
+import { installRemoteMock } from './fixtures/remote-mock';
+import { installTauriMock } from './fixtures/tauri-mock';
+
+const NOW = Date.now();
+const SHOTS = process.env.IKENGA_E2E_SHOTS;
+
+const session = (id: string, over: Record<string, unknown>) => ({
+	id,
+	engine_id: 'claude-code',
+	title: id,
+	cwd: '/w/shop',
+	project_id: 'shop',
+	model: null,
+	mode: 'default',
+	state: 'idle',
+	error: null,
+	started_at: null,
+	last_seen_at: new Date(NOW - 4 * 60_000).toISOString(),
+	archived_at: null,
+	...over,
+});
+const SESSIONS = [
+	session('s1', { title: 'Fix login redirect', state: 'needs_you' }),
+	session('s2', { title: 'Weekly report', state: 'needs_you', project_id: 'reports' }),
+	session('s3', { title: 'Tidy the invoice exporter', state: 'running' }),
+	session('s4', {
+		title: 'Nightly import',
+		state: 'failed',
+		engine_id: 'codex',
+		error: 'usage limit reached',
+		project_id: 'reports',
+	}),
+	session('s5', { title: 'Rename the seats table', engine_id: 'opencode' }),
+	session('s6', { title: 'Slow search on large projects', state: 'in_terminal' }),
+];
+const project = (id: string, name: string) => ({
+	id,
+	display_name: name,
+	root_path: `/w/${id}`,
+	icon: null,
+	color: null,
+	description: null,
+	position: 0,
+	is_default: false,
+	created_at: 0,
+	archived_at: null,
+});
+const PROJECTS = [project('shop', 'web-app'), project('reports', 'reports')];
+const settings = (on: boolean) => ({ effective: { workspace: { conversations: on } } });
+
+const note = (id: number, over: Record<string, unknown>) => ({
+	id,
+	kind: 'permission',
+	title: 'Claude wants to use Bash',
+	body: null,
+	source: 'conversation',
+	dedupeKey: `k${id}`,
+	count: 1,
+	createdAt: NOW - 60_000 * id,
+	updatedAt: NOW - 60_000,
+	readAt: null,
+	resolvedAt: null,
+	can_decide: true,
+	waiting_on: null,
+	...over,
+});
+const COMMAND = 'git push --set-upstream origin fix/login-redirect && gh pr create --base main';
+const ASKS = [
+	note(3, {
+		body: 'git push … · Fix login redirect · shop',
+		action: {
+			kind: 'permission.decide',
+			via: 'session',
+			requestId: 'r1',
+			sessionId: 's1',
+			expiresAtMs: NOW + 3_600_000,
+		},
+	}),
+	note(2, {
+		title: 'Claude has a question',
+		body: 'Which date range should the report cover? · Weekly report · reports',
+		action: { kind: 'open.session', requestId: 'q', sessionId: 's2', expiresAtMs: NOW + 3_600_000 },
+	}),
+];
+
+async function phone(page: Page, on = true) {
+	await page.setViewportSize({ width: 390, height: 844 });
+	return installRemoteMock(page, {
+		tier: 't0',
+		responses: {
+			access_status: {
+				tier: 't0',
+				store: 'ok',
+				principal: { principalId: 'p', username: 'ada', isAdmin: false },
+				credential: { via: 'device', deviceId: 'd', tier: 'approve' },
+				caps: ['files', 'sessions', 'dispatch', 'approve'],
+				adminStrength: false,
+				publicUrl: null,
+				sharingEnabled: false,
+				share: null,
+			},
+			settings_read_file: settings(on),
+			session_list: SESSIONS,
+			session_events: {
+				cwd: '/w/shop',
+				epoch: 'e',
+				events: [
+					{
+						seq: 1,
+						event: {
+							sessionUpdate: 'tool_call',
+							toolCallId: 't',
+							kind: 'execute',
+							rawInput: { command: COMMAND, description: 'Push the fix and open a pull request' },
+						},
+					},
+					{
+						seq: 2,
+						event: { type: 'ask_opened', request_id: 'r1', tool: 'Bash', tool_call_id: 't' },
+					},
+				],
+			},
+			notifications_list: ASKS,
+			pty_terminal_list: [
+				{
+					terminal_id: 't1',
+					pty_id: 'p1',
+					label: 'dev server',
+					title: '',
+					argv: ['bash'],
+					status: 'running',
+				},
+			],
+			chi_list: [
+				{
+					run_id: 'r7',
+					engine_id: 'codex',
+					status: 'done',
+					brief: 'Dependency check',
+					cwd: '/w/shop',
+					owner: 'cli',
+				},
+			],
+			project_list: PROJECTS,
+			project_artifacts_walk: [
+				{
+					path: '/w/shop/redirect-flow.html',
+					name: 'Redirect flow, before and after',
+					modified_at: NOW,
+				},
+			],
+			pa_actions_list: [{ id: 'd1', status: 'awaiting' }],
+		},
+	});
+}
+
+/** Every control is big enough for a finger and inside the screen. */
+async function expectFits(page: Page) {
+	const wrong = await page
+		.locator('[data-state="remote-client"] :is(button, input, select)')
+		.evaluateAll((els) =>
+			els
+				.map((el) => {
+					const r = (el.closest('label, .rounded-md') ?? el).getBoundingClientRect();
+					return {
+						what: el.textContent || el.ariaLabel || el.tagName,
+						w: r.width,
+						h: r.height,
+						right: r.right,
+					};
+				})
+				.filter((r) => r.w > 0 && (r.h < 44 || r.w < 44 || r.right > window.innerWidth))
+				.map((r) => `${r.what}: ${r.w}×${r.h}, right ${r.right}`)
+		);
+	expect(wrong).toEqual([]);
+}
+
+async function shot(page: Page, name: string) {
+	if (SHOTS) await page.screenshot({ path: `${SHOTS}/conversations-${name}.png` });
+}
+
+for (const mode of ['dark', 'light'] as const) {
+	test(`phone: three tabs, and the open conversation in the address (${mode})`, async ({
+		page,
+	}) => {
+		const errors: string[] = [];
+		page.on('pageerror', (e) => errors.push(e.message));
+		await page.emulateMedia({ colorScheme: mode });
+		await page.addInitScript((m) => {
+			localStorage.setItem(
+				'ikenga.theme',
+				JSON.stringify({ state: { theme: 'A', mode: m, density: 'comfortable' }, version: 2 })
+			);
+		}, mode);
+		await phone(page);
+		await page.goto('/', { waitUntil: 'domcontentloaded' });
+
+		await expect(page.getByRole('tab', { name: /Needs you/ })).toContainText('4', {
+			timeout: 60_000,
+		});
+		await expect(page.getByText('Which date range should the report cover?')).toBeVisible();
+		await expectFits(page);
+		await shot(page, `needs-${mode}`);
+
+		await page.getByRole('tab', { name: 'Projects' }).click();
+		await expect(page.getByText('Redirect flow, before and after').first()).toBeVisible();
+		await expectFits(page);
+		await shot(page, `projects-${mode}`);
+
+		await page.getByRole('button', { name: 'More', exact: true }).click();
+		await expect(page.getByRole('button', { name: 'Forget this device' })).toBeVisible();
+		await expectFits(page);
+		await shot(page, `more-${mode}`);
+		await page.goBack();
+
+		await page.getByRole('tab', { name: 'Chats' }).click();
+		await expect(page.getByRole('region', { name: 'Terminals and runs' })).toContainText(
+			'dev server'
+		);
+		await expectFits(page);
+		await shot(page, `chats-${mode}`);
+		await page.getByRole('button', { name: /Fix login redirect/ }).click();
+		await expect(page).toHaveURL(/\/remote\?session=s1$/);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(page).toHaveURL(/\/remote\?session=s1$/);
+		await page.goBack();
+		await expect(page.getByRole('tab', { name: 'Chats' })).toHaveAttribute('aria-selected', 'true');
+		expect(errors).toEqual([]);
+	});
+}
+
+test('phone: a tap on an approval opens its conversation', async ({ page }) => {
+	await phone(page);
+	await page.goto('/?push=permission&ref=n:3', { waitUntil: 'domcontentloaded' });
+	await expect(page).toHaveURL(/\/remote\?session=s1$/, { timeout: 60_000 });
+});
+
+test('phone: the single screen while conversations are off', async ({ page }) => {
+	const mock = await phone(page, false);
+	await page.goto('/', { waitUntil: 'domcontentloaded' });
+	await expect(page.getByRole('region', { name: 'Permission inbox' })).toBeVisible({
+		timeout: 60_000,
+	});
+	await expect(page.getByRole('tab')).toHaveCount(0);
+	expect(mock.calls.some((c) => c.cmd === 'session_list')).toBe(false);
+});
+
+const desktop = (on: boolean) => ({
+	responses: {
+		settings_read_file: settings(on),
+		session_list: SESSIONS,
+		project_list: PROJECTS,
+		project_get_active: PROJECTS[0],
+	},
+});
+
+test('desktop: Explorer, the tab, the palette and a restart', async ({ page }) => {
+	await installTauriMock(page, desktop(true));
+	await page.goto('/', { waitUntil: 'domcontentloaded' });
+	const explorer = page.getByRole('navigation', { name: 'Explorer sidebar' });
+	await explorer.getByRole('button', { name: /Fix login redirect/ }).click({ timeout: 60_000 });
+	const tab = page.getByRole('tab', { name: /Fix login redirect/ });
+	await expect(tab).toBeVisible();
+	await expect(tab.getByRole('img', { name: 'Claude' })).toBeVisible();
+	await shot(page, 'desktop');
+
+	await explorer.getByTitle('New session: a conversation or a terminal').click();
+	await expect(page.getByRole('radio', { name: 'Conversation' })).toBeChecked();
+	await page.getByRole('radio', { name: 'Terminal' }).click();
+	await expect(page.getByRole('button', { name: 'Open terminal' })).toBeVisible();
+	await shot(page, 'desktop-new');
+
+	await page.getByRole('main').getByRole('button', { name: 'New tab' }).click();
+	await expect(page.getByText('New conversation')).toBeVisible();
+	await shot(page, 'desktop-new-tab');
+});
+
+test('desktop: nothing of it while conversations are off', async ({ page }) => {
+	await installTauriMock(page, desktop(false));
+	await page.goto('/', { waitUntil: 'domcontentloaded' });
+	const explorer = page.getByRole('navigation', { name: 'Explorer sidebar' });
+	await expect(explorer.getByText('No sessions in this project')).toBeVisible({ timeout: 60_000 });
+	await expect(explorer.getByTitle('New session: a conversation or a terminal')).toHaveCount(0);
+	const calls = await page.evaluate(
+		() => (window as any).__IKENGA_E2E__.calls.map((c: { cmd: string }) => c.cmd) as string[]
+	);
+	expect(calls).not.toContain('session_list');
+});

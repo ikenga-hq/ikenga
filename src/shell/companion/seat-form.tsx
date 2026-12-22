@@ -16,12 +16,23 @@ import { X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { cn } from '@/components/ui/utils';
 import { type SeatEngineInfo, type SeatView, seatsEngines } from '@/lib/tauri-cmd';
+import { useShellStore } from '@/lib/shell/shell-store';
+import {
+	conversationTitle,
+	inProject,
+	STATE_WORD,
+	useConversations,
+	useConversationsEnabled,
+} from '@/shell/conversations/store';
 import { closeSeatForm, copyText, createSeat, type CreateSeatStart, selectSeat, type SeatFormInit } from './seat-actions';
 import { checkSeatName, type CreateStart, engineShort, iykeSeatCreate, seatScope } from './seat-model';
 import type { SeatRoster, UnseatedSession } from './seat-roster';
 import { sessionName } from './seat-sessions';
 
-type StartKind = 'new' | 'resume' | 'open';
+type StartKind = 'new' | 'resume' | 'open' | 'conversation';
+
+/** The engine conversations run on so far (docs/chat/spec.md §11). */
+const CONVERSATION_ENGINE = 'claude-code';
 
 /** Vacant seats whose last session this engine can resume — the form's
  *  *resume a past session* list (DEC-69c: creating moves it out of there). */
@@ -147,13 +158,25 @@ export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormI
 	);
 	const past = pastSessionsFor(seats, engine);
 	const open: UnseatedSession[] = unseated.filter((u) => u.engineId === engine && u.status === 'running');
+	const conversationsOn = useConversationsEnabled() && engine === CONVERSATION_ENGINE;
+	const { rows: conversations } = useConversations();
+	const root = useShellStore((s) => s.projects.find((p) => p.id === projectId)?.root_path ?? null);
+	const seatedRuns = new Set(
+		seats.flatMap((s) => (s.session?.kind === 'run' ? [s.session.run_id] : []))
+	);
+	const free = conversations
+		.filter((c) => !seatedRuns.has(c.id) && inProject(c, { id: projectId, root_path: root }))
+		.slice(0, 8);
+	const [conversationId, setConversationId] = useState<string | null>(null);
 	const pastPick = past.find((p) => p.id === resumeFrom) ?? past[0];
 	const openPick = open.find((u) => u.id === openId) ?? open[0];
 	const info = engineList.find((e) => e.engine_id === engine);
 	const hasWrap = Boolean(info?.wrap_id) || (!engines.data && engine === 'claude-code');
 
 	const startOk =
-		start === 'new' || (start === 'resume' && Boolean(pastPick)) || (start === 'open' && Boolean(openPick));
+		start === 'new' ||
+		(start === 'conversation' && conversationsOn) ||
+		(start === 'resume' && Boolean(pastPick)) || (start === 'open' && Boolean(openPick));
 	const canCreate = check.ok && startOk && !busy && Boolean(info?.seatable ?? true);
 
 	const iykeStart: CreateStart =
@@ -169,7 +192,13 @@ export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormI
 							: null,
 					}
 				: { kind: 'new' };
-	const iyke = iykeSeatCreate(name, engine, iykeStart);
+	const iyke = iykeSeatCreate(
+		name,
+		engine,
+		start === 'conversation'
+			? { kind: 'open', ref: conversationId ?? '<conversation id>' }
+			: iykeStart
+	);
 	const disabledReasons = engineList
 		.filter((e) => !e.seatable)
 		.map((e) => `${e.engine_id}: ${e.reason ?? 'can’t hold a seat'}`)
@@ -179,6 +208,7 @@ export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormI
 		setEngine(id);
 		setError(null);
 		if (start === 'resume' && pastSessionsFor(seats, id).length === 0) setStart('new');
+		if (start === 'conversation' && id !== CONVERSATION_ENGINE) setStart('new');
 		if (start === 'open' && !unseated.some((u) => u.engineId === id && u.status === 'running')) {
 			setStart('new');
 			setOpenId(null);
@@ -203,6 +233,9 @@ export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormI
 					externalId: openPick.externalId,
 				},
 			};
+		}
+		if (start === 'conversation') {
+			createStart = { kind: 'conversation', sessionId: conversationId, cwd: root };
 		}
 		setBusy(true);
 		setError(null);
@@ -367,6 +400,33 @@ export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormI
 						>
 							new session
 						</RadioRow>
+						{conversationsOn && (
+							<RadioRow
+								on={start === 'conversation'}
+								onPick={() => setStart('conversation')}
+								detail="read and answer it in a conversation, here or on your phone"
+							>
+								conversation
+							</RadioRow>
+						)}
+						{start === 'conversation' && free.length > 0 && (
+							<>
+								<RadioRow sub on={conversationId === null} onPick={() => setConversationId(null)}>
+									a new one
+								</RadioRow>
+								{free.map((c) => (
+									<RadioRow
+										key={c.id}
+										sub
+										on={conversationId === c.id}
+										onPick={() => setConversationId(c.id)}
+										detail={STATE_WORD[c.state]}
+									>
+										{conversationTitle(c)}
+									</RadioRow>
+								))}
+							</>
+						)}
 						<RadioRow
 							on={start === 'resume'}
 							disabled={past.length === 0}

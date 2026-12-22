@@ -9,8 +9,10 @@ import { ExternalLink, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { EmptyState, ErrorState, LoadingState } from '@/components/states';
 import { usePaneStore } from '@/lib/panes/pane-store';
+import { useConversationsEnabled } from '@/shell/conversations/store';
 import { useAutomations } from './use-automations';
 import { ScheduleTable, ScheduleTableCaption } from './schedule-table';
+import { RecentRuns } from './recent-runs';
 import { RunHistoryDrawer } from './run-history-drawer';
 import { ScheduleEditSheet } from './schedule-edit-sheet';
 import type { AutomationRow } from './types';
@@ -22,6 +24,7 @@ export function AutomationsView() {
 		open: false,
 		row: null,
 	});
+	const conversationsOn = useConversationsEnabled();
 	const navigateFocused = usePaneStore((s) => s.navigateFocused);
 
 	return (
@@ -69,7 +72,8 @@ export function AutomationsView() {
 						heading="Nothing scheduled"
 						body="A schedule runs a skill, a workflow or a command on a clock, whether or not you are watching."
 						action={{ label: 'New schedule', onClick: () => setEditState({ open: true, row: null }) }}
-						fill
+						// Recent runs follow it while conversations are on.
+						fill={!conversationsOn}
 						data-state="empty"
 					/>
 				) : (
@@ -87,6 +91,7 @@ export function AutomationsView() {
 						</p>
 					</div>
 				)}
+				<RecentRuns />
 			</div>
 
 			<RunHistoryDrawer row={historyRow} onClose={() => setHistoryRow(null)} />

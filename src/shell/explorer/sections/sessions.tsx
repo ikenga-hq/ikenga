@@ -1,5 +1,5 @@
-import { useCallback } from 'react';
-import { LayoutGrid, TerminalSquare } from 'lucide-react';
+import { useCallback, useMemo } from 'react';
+import { LayoutGrid, Plus, TerminalSquare } from 'lucide-react';
 import { ListRow } from '@/components/ui/list-row';
 import { cn } from '@/components/ui/utils';
 import { usePaneStore } from '@/lib/panes/pane-store';
@@ -9,6 +9,20 @@ import { createTerminalSession } from '@/terminal/single-terminal';
 import { EmptyState } from '@/components/states';
 import { EffectiveContextMenu } from '@/shell/menu/effective-context-menu';
 import { handToChi } from '@/shell/companion/companion-store';
+import { currentShare } from '@/lib/transport';
+import type { SessionRow } from '@/lib/transport/chat-client';
+import { EngineMark, SessionStateMark } from '@/shell/conversations/marks';
+import { openConversation, openNewSession } from '@/shell/conversations/open';
+import {
+	byAttention,
+	conversationsEnabled,
+	conversationTitle,
+	inProject,
+	refreshConversations,
+	STATE_WORD,
+	useConversations,
+	useConversationsEnabled,
+} from '@/shell/conversations/store';
 import { boardIsShowing, openBoard } from '@/shell/chi-board/board-store';
 import type { ExplorerSectionContext } from '../section-registry';
 import { SectionErrorRow } from '../section-error-row';
@@ -47,7 +61,78 @@ export function SessionsSeatsLink(_ctx: ExplorerSectionContext) {
 	);
 }
 
-export function SessionsSection(_ctx: ExplorerSectionContext) {
+/** The Sessions header's "New" button, beside "Seats". Only while
+ *  conversations are on: before them, a session was always a terminal. */
+export function SessionsNewButton(_ctx: ExplorerSectionContext) {
+	const enabled = useConversationsEnabled();
+	if (!enabled || currentShare()) return null;
+	return (
+		<button
+			type="button"
+			onClick={() => openNewSession()}
+			title="New session: a conversation or a terminal"
+			className="inline-flex h-6 items-center gap-1 rounded-sm px-1.5 text-[11px] text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+		>
+			<Plus className="h-3 w-3" aria-hidden="true" />
+			<span className="@max-[15rem]/sechead:sr-only">New</span>
+		</button>
+	);
+}
+
+/** This project's conversations, what waits on the person first. */
+export function useProjectConversations(projectId: string): SessionRow[] {
+	const { rows } = useConversations();
+	const root = useShellStore((s) => s.projects.find((p) => p.id === projectId)?.root_path ?? null);
+	return useMemo(
+		() => byAttention(rows.filter((r) => inProject(r, { id: projectId, root_path: root }))),
+		[rows, projectId, root]
+	);
+}
+
+export function useSessionsCount({ projectId }: ExplorerSectionContext): number {
+	const terminals = useTerminalStore((s) => s.tabs.length);
+	return terminals + useProjectConversations(projectId).length;
+}
+
+function ConversationRows({ rows }: { rows: SessionRow[] }) {
+	const current = usePaneStore((s) => {
+		const view = s.focusedView();
+		return view?.kind === 'conversation' ? view.sessionId : null;
+	});
+	return rows.map((r) => (
+		<EffectiveContextMenu
+			key={r.id}
+			menuId="session"
+			builtinsNeedHandler
+			handlers={{
+				open: () => openConversation(r.id),
+				'open-to-side': () => openConversation(r.id, { toSide: true }),
+				'hand-to-chi': () => handToChi(conversationTitle(r)),
+			}}
+		>
+			<ListRow
+				size="sm"
+				selected={current === r.id}
+				aria-current={current === r.id ? 'true' : undefined}
+				onActivate={() => openConversation(r.id)}
+				title={`${conversationTitle(r)}\n${r.cwd}`}
+				className="w-full gap-1.5 px-2"
+			>
+				<SessionStateMark state={r.state} />
+				<EngineMark engine={r.engine_id} size={12} />
+				<span className="min-w-0 flex-1 truncate text-xs text-foreground">
+					{conversationTitle(r)}
+				</span>
+				<span className="shrink-0 text-[10px] text-muted-foreground">{STATE_WORD[r.state]}</span>
+			</ListRow>
+		</EffectiveContextMenu>
+	));
+}
+
+export function SessionsSection({ projectId }: ExplorerSectionContext) {
+	const conversationsOn = useConversationsEnabled();
+	const conversations = useProjectConversations(projectId);
+	const listError = useConversations().error;
 	const tabs = useTerminalStore((s) => s.tabs);
 	const restoreError = useTerminalStore((s) => s.restoreError);
 	const dismissRestoreError = useTerminalStore((s) => s.dismissRestoreError);
@@ -63,6 +148,10 @@ export function SessionsSection(_ctx: ExplorerSectionContext) {
 	}, []);
 
 	const handleStartSession = useCallback(() => {
+		if (conversationsEnabled() && !currentShare()) {
+			openNewSession();
+			return;
+		}
 		const sessionId = createTerminalSession();
 		const { focusedId, addTab } = usePaneStore.getState();
 		addTab(focusedId, { kind: 'terminal', sessionId });
@@ -79,17 +168,34 @@ export function SessionsSection(_ctx: ExplorerSectionContext) {
 		/>
 	) : null;
 
-	if (tabs.length === 0 && restoreRow) {
-		return <div className="py-1">{restoreRow}</div>;
+	const listRow = listError ? (
+		<SectionErrorRow
+			message="Couldn't read the conversations"
+			onRetry={() => void refreshConversations()}
+			actionLabel="Try again"
+		/>
+	) : null;
+
+	if (tabs.length === 0 && conversations.length === 0 && (restoreRow || listRow)) {
+		return (
+			<div className="py-1">
+				{restoreRow}
+				{listRow}
+			</div>
+		);
 	}
 
-	if (tabs.length === 0) {
+	if (tabs.length === 0 && conversations.length === 0) {
 		return (
 			<EmptyState
 				data-state="explorer-sessions-empty"
 				icon={TerminalSquare}
 				heading="No sessions in this project"
-				body="A session is a terminal with an engine in it. Starting one also starts the cost and tool feed."
+				body={
+					conversationsOn
+						? 'A session is Claude working on something. Start one as a conversation or in a terminal.'
+						: 'A session is a terminal with an engine in it. Starting one also starts the cost and tool feed.'
+				}
 				action={{ label: 'Start a session', onClick: handleStartSession }}
 			/>
 		);
@@ -98,6 +204,8 @@ export function SessionsSection(_ctx: ExplorerSectionContext) {
 	return (
 		<div className="py-1">
 			{restoreRow}
+			{listRow}
+			<ConversationRows rows={conversations} />
 			{tabs.map((tab) => {
 				const isRunning = tab.status === 'running';
 				const isSpawning = tab.status === 'spawning';

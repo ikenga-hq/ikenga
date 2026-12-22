@@ -17,7 +17,7 @@ const workerUrl = '/pdf.worker.min.mjs';
 import 'react-pdf/dist/Page/AnnotationLayer.css';
 import 'react-pdf/dist/Page/TextLayer.css';
 import { Button } from '@/components/ui/button';
-import { fsRead } from '@/lib/tauri-cmd';
+import { readViewerFile } from '../lib/read-file';
 import { isBrowserHost } from '@/lib/transport';
 import { downloadLabel, useDownloadFile } from '../chrome/download-file';
 import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
@@ -43,7 +43,7 @@ export function PdfView({ path }: PdfViewProps) {
 		let cancelled = false;
 		setState({ kind: 'loading' });
 		setPageNum(1);
-		fsRead(path)
+		readViewerFile(path)
 			.then((res) => {
 				if (cancelled) return;
 				setState({ kind: 'ready', data: new Uint8Array(res.bytes) });
