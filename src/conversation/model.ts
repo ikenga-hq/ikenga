@@ -6,7 +6,7 @@
 // only what an event touched, however long the conversation is.
 
 import type { SessionEvent, SessionEventMessage } from '@/lib/transport/chat-client';
-import type { Ask, Question, Step, Turn, TurnItem, Who } from './contract';
+import type { Answers, Ask, Question, Step, Turn, TurnItem, Who } from './contract';
 import type { SessionFile } from './files';
 import { exactText, plainOutput } from './text';
 
@@ -61,7 +61,7 @@ interface StepRecord {
 interface AskRecord {
 	r: 'ask';
 	seq: number;
-	ask: Omit<Ask, 'engine' | 'kind' | 'target' | 'claim' | 'diffs'>;
+	ask: Omit<Ask, 'engine' | 'kind' | 'target' | 'cwd' | 'claim' | 'diffs'>;
 	callId: string | null;
 	step: StepRecord | null;
 	drawn: TurnItem | null;
@@ -126,6 +126,13 @@ function whoOf(v: unknown): Who | null {
 	if (str(w.device_id)) who.device_id = str(w.device_id)!;
 	if (str(w.name)) who.name = str(w.name)!;
 	return who;
+}
+
+/** The host sends each answer as text. */
+function answersOf(v: unknown): Answers {
+	return Object.fromEntries(
+		Object.entries(obj(v)).filter((a): a is [string, string] => typeof a[1] === 'string')
+	);
 }
 
 const nameOf = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
@@ -296,7 +303,11 @@ export class ConversationModel {
 	/** The time of the event being applied. */
 	private now = 0;
 
-	constructor(private engine: string) {}
+	/** `cwd`: the session's folder, for its requests. */
+	constructor(
+		private engine: string,
+		private cwd: string | null = null
+	) {}
 
 	/** The first event held, or `null` with none. */
 	get firstSeq(): number | null {
@@ -308,9 +319,10 @@ export class ConversationModel {
 		return this.prompts.has(clientId);
 	}
 
-	setEngine(engine: string): void {
-		if (engine === this.engine) return;
+	setSession(engine: string, cwd: string | null): void {
+		if (engine === this.engine && cwd === this.cwd) return;
 		this.engine = engine;
+		this.cwd = cwd;
 		this.rebuild();
 	}
 
@@ -782,6 +794,7 @@ export class ConversationModel {
 			ask: {
 				id,
 				notificationId: num(e.notification_id),
+				askedAt: m.time,
 				expiresAt: num(e.expires_at),
 				resolved: null,
 				tool: str(e.tool) ?? '',
@@ -810,6 +823,7 @@ export class ConversationModel {
 			question: {
 				id,
 				notificationId: num(e.notification_id),
+				askedAt: m.time,
 				expiresAt: num(e.expires_at),
 				resolved: null,
 				questions: list(e.questions)
@@ -836,12 +850,7 @@ export class ConversationModel {
 		const e = m.event;
 		const id = str(e.request_id) ?? '';
 		const outcome = str(e.outcome) ?? 'cancelled';
-		const answers = Object.values(obj(e.answers)).filter((a) => typeof a === 'string');
-		const resolved = {
-			outcome: outcome === 'answered' && answers.length ? answers.join('; ') : outcome,
-			by: whoOf(e.by),
-			at: m.time,
-		};
+		const resolved = { outcome, by: whoOf(e.by), at: m.time };
 		const ask = this.asks.get(id);
 		if (ask) {
 			ask.rec.ask = { ...ask.rec.ask, resolved };
@@ -856,7 +865,11 @@ export class ConversationModel {
 		}
 		const question = this.questions.get(id);
 		if (question) {
-			question.rec.question = { ...question.rec.question, resolved };
+			question.rec.question = {
+				...question.rec.question,
+				resolved,
+				...(e.answers ? { answers: answersOf(e.answers) } : {}),
+			};
 			question.rec.drawn = null;
 			this.touch(question.turn, m.seq);
 		}
@@ -949,6 +962,7 @@ export class ConversationModel {
 						engine: this.engine,
 						kind: step?.kind ?? 'other',
 						target: step ? wholeTarget(step) : null,
+						cwd: this.cwd,
 						claim:
 							step?.tool === 'Bash' ? exactText(str(step.input.description) ?? '') || null : null,
 						diffs: step?.diffs ?? [],

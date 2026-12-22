@@ -160,7 +160,8 @@ export interface SessionActions {
 	unqueue(clientId: string): void;
 	releaseQueue(): void;
 	stop(): void;
-	/** Through `permission_decide`, like every other approval. */
+	/** Through `permission_decide`, like every other approval. Rejects with a
+	 *  sentence to show: the card says it, not `refused`. */
 	decide(ask: Ask, allow: boolean): Promise<void>;
 	answer(question: Question, answers: Answers): void;
 	setModel(model: string): void;

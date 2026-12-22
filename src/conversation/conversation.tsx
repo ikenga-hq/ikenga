@@ -32,11 +32,12 @@ import {
 import { Composer } from './composer';
 import type { ConversationProps, SessionView } from './contract';
 import './conversation.css';
+import { mentionInDraft } from './drafts';
 import { EngineLogo, engineName } from './engine-logo';
 import type { SessionFile } from './files';
 import { sessionStore } from './session-store';
 import { markOf, StateMark } from './state-mark';
-import { money } from './text';
+import { money, shortPath } from './text';
 import { openRequest, Timeline, type TimelineHandle } from './timeline';
 import { useSession } from './use-session';
 
@@ -180,6 +181,14 @@ function Opened({ sessionId, touch = false, onBack, onOpenFiles, onGone }: Conve
 						touch={touch}
 						onIndex={(index) => setFiles({ ...files, index })}
 						onClose={closeFiles}
+						onMention={
+							view.can?.send && session
+								? (file) => {
+										mentionInDraft(sessionId, shortPath(file.path, session.cwd));
+										closeFiles();
+									}
+								: undefined
+						}
 					/>
 				</Suspense>
 			)}
