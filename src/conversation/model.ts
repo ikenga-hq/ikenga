@@ -417,29 +417,39 @@ export class ConversationModel {
 				return;
 			}
 			case 'user_message':
-				return this.userMessage(m);
+				this.userMessage(m);
+				return;
 			case 'turn_ended':
-				return this.turnEnded(m);
+				this.turnEnded(m);
+				return;
 			case 'agent_message_chunk':
 			case 'agent_thought_chunk':
-				return this.chunk(m, type === 'agent_message_chunk');
+				this.chunk(m, type === 'agent_message_chunk');
+				return;
 			case 'tool_call':
 			case 'tool_call_update':
-				return this.toolCall(m, type === 'tool_call');
+				this.toolCall(m, type === 'tool_call');
+				return;
 			case 'file':
-				return this.file(m);
+				this.file(m);
+				return;
 			case 'ask_opened':
-				return this.askOpened(m);
+				this.askOpened(m);
+				return;
 			case 'question_opened':
-				return this.questionOpened(m);
+				this.questionOpened(m);
+				return;
 			case 'ask_resolved':
 			case 'question_resolved':
-				return this.resolved(m);
+				this.resolved(m);
+				return;
 			case 'notice':
-				return this.notice(m, str(e.code) ?? 'notice', str(e.message) ?? str(e.text) ?? '');
+				this.notice(m, str(e.code) ?? 'notice', str(e.message) ?? str(e.text) ?? '');
+				return;
 			case 'current_mode_update': {
 				const mode = str(e.currentModeId) ?? '';
-				return this.notice(m, 'mode_changed', `Mode changed to ${MODES[mode] ?? mode}.`);
+				this.notice(m, 'mode_changed', `Mode changed to ${MODES[mode] ?? mode}.`);
+				return;
 			}
 			case 'plan': {
 				const turn = this.current(m);
@@ -470,7 +480,8 @@ export class ConversationModel {
 			}
 			default:
 				if (SILENT.has(type)) return;
-				return this.unknown(m);
+				this.unknown(m);
+				return;
 		}
 	}
 
@@ -603,7 +614,10 @@ export class ConversationModel {
 
 	private chunk(m: SessionEventMessage, reply: boolean): void {
 		const content = obj(m.event.content);
-		if (content.type !== 'text') return this.unknown(m);
+		if (content.type !== 'text') {
+			this.unknown(m);
+			return;
+		}
 		const text = str(content.text) ?? '';
 		if (!text) return;
 		const turn = this.current(m);
@@ -628,7 +642,10 @@ export class ConversationModel {
 	private toolCall(m: SessionEventMessage, isCall: boolean): void {
 		const e = m.event;
 		const id = str(e.toolCallId);
-		if (!id) return this.unknown(m);
+		if (!id) {
+			this.unknown(m);
+			return;
+		}
 		let at = this.steps.get(id);
 		if (!at) {
 			const turn = this.current(m);
@@ -705,7 +722,10 @@ export class ConversationModel {
 
 	private file(m: SessionEventMessage): void {
 		const file = fileOf(m.event);
-		if (!file) return this.unknown(m);
+		if (!file) {
+			this.unknown(m);
+			return;
+		}
 		// A project file's event carries no id of its own.
 		file.attachmentId = str(m.event.attachmentId);
 		const call = str(m.event.tool_call_id);
@@ -751,7 +771,10 @@ export class ConversationModel {
 	private askOpened(m: SessionEventMessage): void {
 		const e = m.event;
 		const id = str(e.request_id);
-		if (!id) return this.unknown(m);
+		if (!id) {
+			this.unknown(m);
+			return;
+		}
 		const turn = this.current(m);
 		const rec: AskRecord = {
 			r: 'ask',
@@ -776,7 +799,10 @@ export class ConversationModel {
 	private questionOpened(m: SessionEventMessage): void {
 		const e = m.event;
 		const id = str(e.request_id);
-		if (!id) return this.unknown(m);
+		if (!id) {
+			this.unknown(m);
+			return;
+		}
 		const turn = this.current(m);
 		const rec: Rec & { r: 'question' } = {
 			r: 'question',
