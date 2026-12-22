@@ -732,6 +732,17 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
 /// app are not meant to share one `ikenga.db`. `server::run_server` warns at
 /// startup when its `--data-dir` already holds a desktop profile.
 async fn ensure_schema(pool: &sqlx::SqlitePool) -> Result<(), String> {
+    apply_migrations(pool, MIGRATIONS).await?;
+
+    // Post-migration bootstrap: ensure the Default project exists and
+    // backfill project_id on tables added by 0015. Idempotent.
+    bootstrap_default_project(pool).await
+}
+
+async fn apply_migrations(
+    pool: &sqlx::SqlitePool,
+    migrations: &[(i64, &str, &str)],
+) -> Result<(), String> {
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS _pa_migrations (
             id INTEGER PRIMARY KEY,
@@ -747,8 +758,6 @@ async fn ensure_schema(pool: &sqlx::SqlitePool) -> Result<(), String> {
         .await
         .map_err(|e| format!("read applied migrations: {e}"))?;
     let applied: std::collections::HashSet<i64> = applied.into_iter().collect();
-
-    let migrations: &[(i64, &str, &str)] = MIGRATIONS;
 
     for (id, name, sql) in migrations {
         if applied.contains(id) {
@@ -779,11 +788,6 @@ async fn ensure_schema(pool: &sqlx::SqlitePool) -> Result<(), String> {
             .map_err(|e| format!("record migration {name}: {e}"))?;
         tracing::info!("applied migration {name}");
     }
-
-    // Post-migration bootstrap: ensure the Default project exists and
-    // backfill project_id on tables added by 0015. Idempotent.
-    bootstrap_default_project(pool).await?;
-
     Ok(())
 }
 
@@ -831,6 +835,41 @@ async fn bootstrap_default_project(pool: &sqlx::SqlitePool) -> Result<(), String
     }
 
     Ok(())
+}
+
+/// A database at migration `version`, filled by `fill`, then updated to now.
+/// For testing what a migration does to rows that were already there.
+#[cfg(all(test, feature = "desktop"))]
+pub(crate) async fn pool_updated_from<F>(
+    version: i64,
+    fill: impl FnOnce(sqlx::SqlitePool) -> F,
+) -> (tempfile::TempDir, sqlx::SqlitePool)
+where
+    F: std::future::Future<Output = ()>,
+{
+    let dir = tempfile::tempdir().unwrap();
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(dir.path().join("old.db"))
+        .create_if_missing(true);
+    // One connection, as the app's writer has.
+    let old = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .unwrap();
+    let before: Vec<_> = MIGRATIONS
+        .iter()
+        .filter(|(id, ..)| *id <= version)
+        .copied()
+        .collect();
+    apply_migrations(&old, &before).await.unwrap();
+    fill(old.clone()).await;
+    old.close().await;
+    let updated = PaDb::new(dir.path().join("old.db"))
+        .ensure_pool()
+        .await
+        .unwrap();
+    (dir, updated)
 }
 
 fn split_statements(sql: &str) -> Vec<String> {

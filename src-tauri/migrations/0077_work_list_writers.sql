@@ -13,3 +13,10 @@ ALTER TABLE iyke_todos ADD COLUMN person_fields TEXT NOT NULL DEFAULT '[]';
 
 ALTER TABLE iyke_scratchpads ADD COLUMN updated_by TEXT;
 ALTER TABLE iyke_scratchpads ADD COLUMN person_wrote_at INTEGER;
+
+-- Nobody recorded who wrote what is already here. Losing the person's words is
+-- the worse mistake, so existing text counts as theirs until a writer that has
+-- read it replaces it.
+UPDATE iyke_scratchpads SET person_wrote_at = updated_at WHERE body <> '';
+UPDATE iyke_todos
+  SET person_fields = CASE WHEN COALESCE(body, '') = '' THEN '["title"]' ELSE '["title","body"]' END;

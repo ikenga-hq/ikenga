@@ -10,6 +10,9 @@
 //! 2. **A writer that doesn't say may not replace what the person wrote.** It
 //!    can still append, move a to-do along, and rewrite text no person touched.
 //!
+//! Text from before writers were recorded (migration 0077) counts as the
+//! person's, until a writer that has read it replaces it.
+//!
 //! `by` is the writer's own word for itself, not proof of who it is.
 //!
 //! Pool in, value out: `memory.rs` wraps these as `/iyke/scratchpad/*` and
@@ -157,7 +160,7 @@ fn check_pad(
         }
         (None, Some(p)) if replaces_text && p.person_wrote_at.is_some() && !is_person(by) => {
             changed(format!(
-                "the person wrote in \"{name}\" and this would replace it. Read it, then write \
+                "\"{name}\" may hold words the person wrote, and this would lose them. Read it, then write \
                  again with \"if_updated_at\": {}, or use /iyke/scratchpad/append",
                 p.updated_at
             ))
@@ -475,7 +478,7 @@ pub async fn change_todo(
             if let Some((field, _)) = unread {
                 return Err(Refusal::Changed {
                     message: format!(
-                        "the person set {field}. Read the to-do again, then repeat with \
+                        "the person may have set {field}. Read the to-do again, then repeat with \
                          \"expect\": {{\"{field}\": <the value you read>}}"
                     ),
                     current,
@@ -646,6 +649,91 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(current(r), Value::Null);
+    }
+
+    /// A database from the version before writers were recorded.
+    #[tokio::test]
+    async fn text_from_before_the_update_is_kept_from_agents_that_have_not_read_it() {
+        let (_d, p) = crate::db::pool_updated_from(76, |old| async move {
+            for (name, body) in [("full", "last week's words"), ("empty", "")] {
+                sqlx::query(
+                    "INSERT INTO iyke_scratchpads (id, scope, name, body, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, 5, 5)",
+                )
+                .bind(name)
+                .bind(S)
+                .bind(name)
+                .bind(body)
+                .execute(&old)
+                .await
+                .unwrap();
+            }
+            for (id, notes) in [("noted", Some("old notes")), ("bare", None)] {
+                sqlx::query(
+                    "INSERT INTO iyke_todos (id, scope, title, body, created_at, updated_at)
+                     VALUES (?, ?, 'old title', ?, 5, 5)",
+                )
+                .bind(id)
+                .bind(S)
+                .bind(notes)
+                .execute(&old)
+                .await
+                .unwrap();
+            }
+        })
+        .await;
+
+        // Unread: refused, and nobody is named as its author.
+        let now = current(
+            write_pad(&p, S, "full", "plan", LEAD, None, 9)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(
+            (&now["body"], &now["updated_by"]),
+            (&json!("last week's words"), &Value::Null)
+        );
+        assert!(delete_pad(&p, S, "full", LEAD, None).await.is_err());
+        write_pad(&p, S, "empty", "plan", LEAD, None, 9)
+            .await
+            .unwrap();
+        // Read: replaced, and from then on it is not the person's.
+        write_pad(&p, S, "full", "plan", LEAD, Some(5), 9)
+            .await
+            .unwrap();
+        write_pad(&p, S, "full", "plan 2", LEAD, None, 9)
+            .await
+            .unwrap();
+
+        let change = |id: &'static str, v: Value, seen: Option<Value>| {
+            let p = p.clone();
+            async move { change_todo(&p, id, &patch(v), LEAD, seen.map(map).as_ref(), 9).await }
+        };
+        for (id, v) in [
+            ("noted", json!({"title": "new"})),
+            ("noted", json!({"body": "new"})),
+            ("bare", json!({"title": "new"})),
+        ] {
+            assert!(change(id, v, None).await.is_err());
+        }
+        // The work itself goes on, and notes can be added where there were none.
+        change(
+            "noted",
+            json!({"status": "done", "assignee": "@lead"}),
+            None,
+        )
+        .await
+        .unwrap();
+        change("bare", json!({"body": "found it"}), None)
+            .await
+            .unwrap();
+        change(
+            "noted",
+            json!({"body": "new"}),
+            Some(json!({"body": "old notes"})),
+        )
+        .await
+        .unwrap();
     }
 
     fn patch(v: Value) -> TodoPatch {

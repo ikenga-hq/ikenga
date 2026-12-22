@@ -166,7 +166,7 @@ Three rules that will save you:
    and you get `409 {"error":"changed","message","current"}` with the text as it
    is now: merge, then write again. Without `if_updated_at` agents overwrite each
    other, but never the person: a write or delete that would remove text the
-   person typed gets the same 409. Still give each writer its own pad
+   person typed, or that is older than this rule, gets the same 409. Still give each writer its own pad
    (`phase2-spec` for the orchestrator, `phase2-worker-a` for worker A).
 2. **Scope defaults to `project:<active project id>`.** Pass `scope` explicitly
    for anything cross-project, or your pads silently follow whatever project the
