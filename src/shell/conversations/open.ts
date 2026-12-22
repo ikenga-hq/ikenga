@@ -6,18 +6,12 @@ import { findLeaf, getActiveView, getLeafIdsInOrder } from '@/lib/panes/pane-red
 import { usePaneStore } from '@/lib/panes/pane-store';
 import type { PaneId, PaneNode, PaneView } from '@/lib/panes/types';
 import { sessionContinue, sessionGet } from '@/lib/tauri-cmd';
-import {
-	ChatWebSocketClient,
-	type SessionRow,
-	type SessionTerminal,
-} from '@/lib/transport/chat-client';
+import { ChatWebSocketClient } from '@/lib/transport/chat-client';
 import { reclaimSurface, useDetachedSurfaces } from '@/lib/window/detached-surfaces';
-import { useTerminalStore } from '@/terminal/session-store';
 
 import {
 	conversationById,
 	conversationsEnabled,
-	conversationTitle,
 	NEW_CONVERSATION,
 	refreshConversations,
 	rememberSessionKind,
@@ -72,27 +66,6 @@ export function conversationStarted(sessionId: string): void {
 	rememberSessionKind('conversation');
 	replaceNewSession(conversationView(sessionId));
 	void refreshConversations();
-}
-
-/** Show the terminal a conversation is in (docs/chat/spec.md §8). The host
- *  opened it; this only gives it a tab, or goes to the one it has. */
-export function showConversationTerminal(
-	terminal: SessionTerminal,
-	session: SessionRow,
-	paneId?: PaneId
-): void {
-	if (!terminal.pty_id) return;
-	useTerminalStore
-		.getState()
-		.showHosted(
-			terminal.terminal_id,
-			terminal.pty_id,
-			{ cwd: session.cwd, cmd: [session.engine_id], conversationId: session.id },
-			conversationTitle(session)
-		);
-	const panes = usePaneStore.getState();
-	const view: PaneView = { kind: 'terminal', sessionId: terminal.terminal_id };
-	panes.addTab(paneId ?? panes.focusedId, view);
 }
 
 /** Continue as a conversation what was said to Claude in a terminal that it

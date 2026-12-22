@@ -366,7 +366,8 @@ try {
 			turn: (s, text) =>
 				sent(s, text, `await until('the end', ev('turn_ended'), from); return said(from);`),
 			refused: async (s, text) =>
-				(await sent(s, text, `return until('an answer', (m) => m.re === 'prompt', from);`)).code,
+				(await sent(s, text, `return await until('an answer', (m) => m.re === 'prompt', from);`))
+					.code,
 			call: (cmd, args) => inPage(`return cmd.invoke(${json(cmd)}, ${json(args)})`),
 			type: (pty, data) => inPage(`await cmd.ptyWrite(${json(pty)}, ${json(data)})`),
 			crash,

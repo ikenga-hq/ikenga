@@ -15,7 +15,10 @@ import { Queue } from './queue';
 import { InTerminal } from './terminal';
 
 /** Instead of a composer: why there is none, and the way on. */
-function closedBecause(view: SessionView): {
+function closedBecause(
+	view: SessionView,
+	touch: boolean
+): {
 	icon: ReactNode;
 	title: string;
 	detail: string;
@@ -59,7 +62,7 @@ function closedBecause(view: SessionView): {
 			icon: <SquareTerminal aria-hidden="true" />,
 			title: 'This conversation is in a terminal',
 			detail: `Type there. You can continue here once ${engine} has exited.`,
-			body: <InTerminal view={view} />,
+			body: <InTerminal view={view} touch={touch} />,
 		};
 	}
 	return null;
@@ -139,7 +142,7 @@ export function Composer({ view, touch }: ComposerProps) {
 	const engine = engineName(session?.engine_id);
 	const busy = state === 'running' || state === 'needs_you' || state === 'starting';
 	const connected = !problem && can !== null && session !== null;
-	const closed = closedBecause(view);
+	const closed = closedBecause(view, touch);
 
 	// A refused stop can be tried again; a new turn has its own.
 	const isStopping = busy && stopping !== null && stopping === view.turnStartedAt;

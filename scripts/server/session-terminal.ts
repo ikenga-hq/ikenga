@@ -71,8 +71,12 @@ export async function terminalChecks(
 	};
 	const open = async () => {
 		const t = await host.call('session_open_terminal', { sessionId: id });
-		const { here, terminal } = running();
+		const { here } = running();
 		must(here.length === 0, `the host's engine is still there: ${here}`);
+		// A process just started still has its parent's command line.
+		let { terminal } = running();
+		for (let i = 0; i < 100 && !terminal.length; i++, { terminal } = running()) await sleep(20);
+		must(terminal.length, 'no engine in the terminal');
 		const args = readFileSync(`/proc/${terminal[0]}/cmdline`, 'utf8').split('\0');
 		external = args[args.indexOf(engine.resume) + 1];
 		must((await get()).controller === 'terminal', await get());

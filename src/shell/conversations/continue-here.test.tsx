@@ -13,8 +13,8 @@ import type { SessionRow, SessionTerminal } from '@/lib/transport/chat-client';
 import { type TerminalTab, useTerminalStore } from '@/terminal/session-store';
 
 import { ContinueHere } from './continue-here';
-import { showConversationTerminal } from './open';
 import { resetConversationsForTests } from './store';
+import { showConversationTerminal } from './terminal';
 
 const show = (over: Partial<TerminalTab>) => {
 	const tab = {
@@ -95,5 +95,9 @@ it('gives the terminal a conversation moved to one tab', () => {
 	showConversationTerminal(terminal, session);
 	expect(tabs().slice(1)).toEqual([{ kind: 'terminal', sessionId: 't7' }]);
 	const tab = useTerminalStore.getState().tabs.find((t) => t.id === 't7');
-	expect(tab).toMatchObject({ ptyId: 'p7', title: 'Fix it', spec: { conversationId: 's1' } });
+	expect(tab).toMatchObject({
+		ptyId: 'p7',
+		title: 'Fix it (terminal)',
+		spec: { conversationId: 's1' },
+	});
 });

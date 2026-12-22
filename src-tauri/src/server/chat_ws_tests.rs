@@ -377,8 +377,12 @@ async fn a_dropped_connection_misses_and_repeats_nothing() {
 
     let last = seen.last().unwrap().0;
     let mut phone = d.attach(PHONE, &id, Some((&epoch, last))).await;
+    // The turn may have ended before it was back: then this says so.
+    let hello = phone.until_type("hello").await;
     phone.until_event("turn_ended").await;
-    phone.until("idle", state_is("idle")).await;
+    if hello["session"]["state"] != "idle" {
+        phone.until("idle", state_is("idle")).await;
+    }
     assert!(phone.got.iter().all(|v| v["type"] != "reset"));
     let all: Vec<_> = seen.into_iter().chain(phone.events()).collect();
     let seqs: Vec<u64> = all.iter().map(|(s, _)| *s).collect();

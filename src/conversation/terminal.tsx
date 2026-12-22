@@ -114,7 +114,7 @@ export function OpenTerminalDialog({
 }
 
 /** In place of the composer: where the conversation is, and the way back. */
-export function InTerminal({ view }: { view: SessionView }) {
+export function InTerminal({ view, touch }: { view: SessionView; touch: boolean }) {
 	const show = useContext(Show);
 	const [asking, setAsking] = useState(false);
 	const [ending, setEnding] = useState(false);
@@ -155,7 +155,11 @@ export function InTerminal({ view }: { view: SessionView }) {
 				</p>
 			)}
 			<Dialog open={asking} onOpenChange={setAsking}>
-				<DialogContent className="tl-pop sm:max-w-md" showCloseButton={false}>
+				<DialogContent
+					className="tl-pop sm:max-w-md"
+					data-touch={touch || undefined}
+					showCloseButton={false}
+				>
 					<DialogTitle>End {name} in the terminal?</DialogTitle>
 					<DialogDescription>
 						{name} is still running there. Ending it stops whatever it is doing now. It remembers

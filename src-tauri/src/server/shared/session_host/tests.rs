@@ -1494,6 +1494,9 @@ async fn no_race_makes_both_sides_controllers() {
         }
         let settled = wait_for(|| async { !state(&s).is_busy() }).await;
         assert!(settled);
+        // Really running there, however busy this machine is: only then can
+        // the watch see an overlap.
+        in_screen(&b, round + 1).await;
         s.take_back(true, who("phone")).await.unwrap();
     }
     let devices = (0..4u64).map(|device| {
@@ -1526,7 +1529,6 @@ async fn no_race_makes_both_sides_controllers() {
     reaches(&s, LiveState::Idle).await;
     watch.abort();
     assert!(!seen.load(Ordering::SeqCst), "both sides had it at once");
-    assert!(b.lines("terminals").len() >= 3, "the terminals were real");
     let e = events(&s);
     let (opened, closed) = (
         of_type(&e, "terminal_opened"),
