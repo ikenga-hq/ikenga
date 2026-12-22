@@ -812,6 +812,9 @@ impl Session {
     /// Start a turn. `Err` leaves nothing behind: the prompt was not taken
     /// and the same `client_id` can be sent again.
     async fn begin(&mut self, prompt: QueuedPrompt) -> Result<(), HostError> {
+        // The only place that starts the host's engine, so it is checked here
+        // too, whoever calls.
+        self.not_in_terminal()?;
         self.alone().await?;
         if self.engine.is_none() || !self.shared.slots.busy(&self.row.id) {
             // Its place was given away: that process must be gone before
