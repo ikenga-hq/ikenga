@@ -38,6 +38,22 @@ function disk(files: Record<string, string>, fail: number[] = []) {
 
 const FILES = { '/p/foo.html': 'main', '/p/foo-v2.html': 'v2' };
 
+it('on Windows, in whichever way the paths are spelled', async () => {
+	expect(mainOf('C:/p\\foo.html', 'C:/p\\foo-v2.html')).toBe('C:/p\\foo.html');
+	expect(mainOf('C:/p\\foo\\dark.html', 'C:\\p\\foo.html')).toBe('C:\\p\\foo.html');
+	expect(mainOf('C:/p\\a\\foo.html', 'C:/p\\b\\foo-v2.html')).toBeNull();
+	const calls: unknown[][] = [];
+	await swapWithMain('C:/p\\foo-v2.html', 'C:/p\\foo.html', async (from, name, dir) => {
+		calls.push([from, name.replace(/\d+$/, 'N'), dir]);
+		return `C:\\p\\${name}`;
+	});
+	expect(calls).toEqual([
+		['C:/p\\foo.html', '.foo.html.swap-N', undefined],
+		['C:/p\\foo-v2.html', 'foo.html', undefined],
+		[expect.stringMatching(/^C:\\p\\\.foo\.html\.swap-\d+$/), 'foo-v2.html', undefined],
+	]);
+});
+
 describe('swapWithMain', () => {
 	it('swaps the two names and leaves nothing else behind', async () => {
 		const d = disk(FILES);
