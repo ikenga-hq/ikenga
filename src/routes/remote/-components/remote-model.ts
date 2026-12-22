@@ -135,7 +135,8 @@ export interface SessionRow {
 	detail: string;
 	tone: 'live' | 'muted' | 'warn';
 	/** Where the dispatch bar may send to this session, or `null` when it may
-	 *  not (a plain shell, or any terminal not running an agent CLI). */
+	 *  not (a plain shell, any terminal not running an agent CLI, or a Claude
+	 *  session that was never a run). */
 	target: DispatchTarget | null;
 	/** What opening the row reads, or why there is nothing to read. */
 	conversation: { source: ConversationSource } | { reason: string };
@@ -219,20 +220,21 @@ export function sessionRows(
 			};
 		});
 	for (const r of runs.slice(0, 8)) {
+		// `chi_list` also lists Claude sessions that were never a run; their
+		// "run id" is the session id. `chi_status` and `chi_resume` don't know
+		// it, so such a session can be read but not sent to.
+		const isRun = r.external_id !== r.run_id;
 		const label = `${r.engine_id} · ${r.brief?.slice(0, 40) || r.run_id.slice(0, 8)}`;
 		rows.push({
 			id: `run:${r.run_id}`,
 			label,
 			detail: runStatusLabel(r.status),
 			tone: isRunLive(r.status) ? 'warn' : 'muted',
-			target: { kind: 'chi', key: `run:${r.run_id}`, runId: r.run_id, label: `Chi · ${label}` },
+			target: isRun
+				? { kind: 'chi', key: `run:${r.run_id}`, runId: r.run_id, label: `Chi · ${label}` }
+				: null,
 			conversation: {
-				// `chi_list` also lists Claude sessions that were never a run; their
-				// "run id" is the session id, and `chi_status` doesn't know it.
-				source:
-					r.external_id === r.run_id
-						? { kind: 'claude', sessionId: r.run_id }
-						: { kind: 'run', runId: r.run_id },
+				source: isRun ? { kind: 'run', runId: r.run_id } : { kind: 'claude', sessionId: r.run_id },
 			},
 		});
 	}
