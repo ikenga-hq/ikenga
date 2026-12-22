@@ -427,6 +427,9 @@ pub(crate) fn moved_under_us(e: &str) -> bool {
             "bad revision",
             "Not a valid object",
             "missing object",
+            // The files it lists and the lines it shows were read at two
+            // moments, and don't match (`changes::parts`).
+            "git's diff could not be read",
         ]
         .iter()
         .any(|w| e.contains(w))

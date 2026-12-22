@@ -783,8 +783,13 @@ impl Session {
         self.stop_engine(false).await;
         let (files, dir) = (self.files.clone(), self.shared.env.cache_dir.clone());
         let mine = format!("{}.", self.row.id);
+        let claude = self.row.external_id.clone();
+        let claude = claude.filter(|_| self.row.engine_id == "claude-code");
         // The log, one set aside as unreadable, and the output file.
         let erased = tokio::task::spawn_blocking(move || {
+            if let Some(id) = claude {
+                store::note_deleted(&dir, &id, now_ms())?;
+            }
             files.remove_all()?;
             for entry in std::fs::read_dir(dir)? {
                 let entry = entry?;

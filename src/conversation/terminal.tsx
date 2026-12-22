@@ -15,6 +15,7 @@ import {
 import type { ConversationProps, SessionView } from './contract';
 import { engineName } from './engine-logo';
 import { Btn, clock } from './parts';
+import { personOnly } from '@/lib/person-only';
 
 /** How this device shows a terminal; `null` when it can't. */
 const Show = createContext<ConversationProps['onShowTerminal'] | null>(null);
@@ -172,7 +173,7 @@ export function InTerminal({ view, touch }: { view: SessionView; touch: boolean 
 						<button type="button" className="tl-btn" onClick={() => setAsking(false)}>
 							Leave it running
 						</button>
-						<button type="button" className="tl-btn bad" onClick={() => void end()}>
+						<button type="button" className="tl-btn bad" {...personOnly} onClick={() => void end()}>
 							End it and continue here
 						</button>
 					</DialogFooter>

@@ -33,6 +33,8 @@ export function viewKey(view: PaneView): string {
 			return `studio:${view.path}:${view.density}:${view.vs ?? ''}`;
 		case 'scratchpad':
 			return `scratch:${view.scope}:${view.name}`;
+		case 'new':
+			return 'new';
 		case 'conversation':
 			return `conversation:${view.sessionId}`;
 	}

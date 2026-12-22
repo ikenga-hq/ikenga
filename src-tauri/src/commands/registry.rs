@@ -64,6 +64,7 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         sessions::session_rename,
         sessions::session_archive,
         sessions::session_events,
+        sessions::session_search,
         sessions::session_delete,
         sessions::session_open_terminal,
         sessions::session_take_back,
@@ -334,6 +335,7 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         iyke::iyke_terminal_read_done,
         iyke::iyke_terminal_spawn_done,
         iyke::iyke_action_done,
+        iyke::iyke_close_done,
         crate::iyke::browser_handlers::iyke_browser_reply,
         // viewer
         viewer::viewer_serve,

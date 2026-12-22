@@ -664,6 +664,8 @@ function viewTitle(view: PaneView, terminal: TerminalTab | null): string {
 			return 'artifact-studio';
 		case 'scratchpad':
 			return `${view.scope}/${view.name}`;
+		case 'new':
+			return 'New tab';
 		case 'conversation':
 			return conversationTabTitle(view.sessionId, useConversationsStore.getState().rows);
 	}

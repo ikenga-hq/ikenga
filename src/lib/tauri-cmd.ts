@@ -168,9 +168,26 @@ export interface TerminalDescriptor {
 	/** What the terminal is running RIGHT NOW (`claude`, `vim`, `bash`).
 	 *  Null on platforms that can't observe the foreground process group. */
 	foreground_command: ForegroundProcess | null;
+	/** Its shell waits for a command and nothing else runs in it, in the
+	 *  background either. `null`: that can't be told here. */
+	at_prompt?: boolean | null;
 	/** Agent currently holding the write lease, if any. */
 	owner_agent_id: string | null;
 }
+
+/** What closing a pane did, for whoever asked over the bridge. */
+export interface IykeCloseResult {
+	ok: boolean;
+	error?: string;
+	/** Out of sight, and still running. */
+	still_running: { terminal_id: string; name: string }[];
+	ended: { terminal_id: string; name: string }[];
+	/** Files whose unsaved edits were kept. */
+	unsaved: string[];
+}
+
+export const iykeCloseDone = (requestId: string, result: IykeCloseResult) =>
+	invoke<void>('iyke_close_done', { requestId, result });
 
 /** Every live terminal descriptor, oldest first. Backs terminal tab titles —
  *  see `src/terminal/terminal-title.ts`. */
@@ -5588,6 +5605,29 @@ export async function sessionList(opts?: {
 
 export async function sessionRename(sessionId: string, title: string): Promise<void> {
 	await invoke('session_rename', { sessionId, title });
+}
+
+/** A message that was looked for. */
+export interface FoundMessage {
+	/** The event it is in: where to open the conversation. */
+	seq: number;
+	time: number;
+	from: 'person' | 'engine';
+	/** The line that matches, in pieces; `hit` ones are the words. */
+	line: { text: string; hit?: boolean }[];
+}
+
+/** A conversation with such messages: the newest few, newest first. */
+export type FoundSession = SessionRow & { matches: FoundMessage[]; more: boolean };
+
+/** Search names and what was said, archived conversations included. One call
+ *  answers with a moment's work: go on with `next` until it is null. `titles`
+ *  are all in the first answer. */
+export async function sessionSearch(
+	query: string,
+	next?: string | null
+): Promise<{ titles: SessionRow[]; found: FoundSession[]; next: string | null }> {
+	return invoke('session_search', { query, ...(next ? { next } : {}) });
 }
 
 /** Hide one from the lists, or bring it back. */

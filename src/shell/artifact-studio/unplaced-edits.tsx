@@ -53,7 +53,8 @@ export function UnplacedEdits({
 			state="studio-unplaced"
 			actions={[
 				{ label: 'Copy text', run: () => void copyText(textOf(e.html)) },
-				{ label: 'Dismiss', run: () => onDismiss(e.id) },
+				// The words go with it.
+				{ label: 'Dismiss', run: () => onDismiss(e.id), personOnly: true },
 			]}
 		>
 			An edit couldn’t be put in the file, so it won’t be saved. {WHY[e.why]} You wrote: “

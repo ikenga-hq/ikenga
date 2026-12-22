@@ -27,6 +27,7 @@ import { shouldFocusTerminalOnMount } from './mount-focus';
 import { Pty, type PtySpawnOpts } from './pty-bridge';
 import { resyncPtySizeOnWindowFocus } from './resync-on-focus';
 import { readCaptureWithOffset } from './pty-output-buffer';
+import { onPutAway } from './put-away';
 import { useTerminalStore } from './session-store';
 import { allowAltScreenFor, attachLocalEcho, type LocalEchoHandle } from './local-echo/attach';
 
@@ -325,6 +326,9 @@ useTerminalStore.subscribe((state) => {
 		if (!liveIds.has(id)) evictXtermCache(id);
 	}
 });
+
+// Its last tab was closed and its process is over: only the record stays.
+onPutAway(evictXtermCache);
 
 // HMR: a code change to this module would otherwise leave cached `Terminal`
 // instances + their PTY listeners wired against closures from the previous

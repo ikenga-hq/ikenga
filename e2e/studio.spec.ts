@@ -141,7 +141,8 @@ test('half-typed text is there after another tab, and after a restart', async ({
 	await page.getByRole('tab', { name: /pulse.html/ }).click(BY_NAME);
 	await expect(page.getByText('Your unsaved edits are back.')).toBeVisible();
 
-	page.on('dialog', (d) => void d.accept());
+	// The page can be gone, and its "leave?" with it, before the answer arrives.
+	page.on('dialog', (d) => void d.accept().catch(() => {}));
 	await page.reload({ waitUntil: 'domcontentloaded' });
 	await expect(page.getByText('Your unsaved edits are back.')).toBeVisible({ timeout: 60_000 });
 	expect(disk[PATH]).toBe(html());

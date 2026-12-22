@@ -1,0 +1,320 @@
+//! A stand-in for Claude Code's screen, drawn as the real one was seen to draw
+//! it (see the module doc), and at the end the real one.
+
+use std::sync::Mutex;
+
+use super::*;
+
+const LINE: &str = "address pin #7 (artifact: /p/a.html · selector: h1)";
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Open {
+    Nothing,
+    /// A permission request that hides the input box (2.1.292 and before):
+    /// typing is ignored, Enter is Yes.
+    Request,
+    /// One above the input box, which still takes text (2.1.355).
+    RequestAndBox,
+    /// A question whose last choice takes the text, and Enter gives the answer.
+    Question,
+}
+
+struct Claude {
+    input: String,
+    open: Open,
+    /// Opens once text has been typed.
+    then: Option<Open>,
+    /// Whether the hook for what is open has been heard.
+    heard: Asking,
+    sent: Vec<String>,
+    answered: Vec<String>,
+    typed: usize,
+    ignores_enter: bool,
+}
+
+struct Fake(Mutex<Claude>);
+
+impl Fake {
+    fn new(edit: impl FnOnce(&mut Claude)) -> Self {
+        let mut c = Claude {
+            input: String::new(),
+            open: Open::Nothing,
+            then: None,
+            heard: Asking::No,
+            sent: vec![],
+            answered: vec![],
+            typed: 0,
+            ignores_enter: false,
+        };
+        edit(&mut c);
+        Self(Mutex::new(c))
+    }
+    fn end(self) -> Claude {
+        self.0.into_inner().unwrap()
+    }
+}
+
+impl Terminal for Fake {
+    fn write(&self, bytes: &[u8]) -> Result<(), Why> {
+        let mut c = self.0.lock().unwrap();
+        c.typed += 1;
+        let takes_text = c.open != Open::Request;
+        if bytes == b"\r" {
+            match c.open {
+                _ if c.ignores_enter => {}
+                Open::Request => c.answered.push("yes".into()),
+                Open::Question => {
+                    let answer = std::mem::take(&mut c.input);
+                    c.answered.push(answer);
+                }
+                _ => {
+                    let sent = std::mem::take(&mut c.input);
+                    c.sent.push(sent);
+                }
+            }
+        } else if bytes[0] == 0x7f {
+            for _ in bytes.iter().filter(|_| takes_text) {
+                c.input.pop();
+            }
+        } else {
+            let text = std::str::from_utf8(bytes).unwrap();
+            let text = text.strip_prefix(PASTE).unwrap();
+            if takes_text {
+                c.input.push_str(text.strip_suffix(PASTE_END).unwrap());
+            }
+            if let Some(open) = c.then.take() {
+                c.open = open;
+                if c.heard == Asking::No {
+                    c.heard = Asking::Yes;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn screen(&self) -> Result<String, Why> {
+        let c = self.0.lock().unwrap();
+        let said: String = c.sent.iter().map(|s| format!("❯ {s}\n● Sure.\n")).collect();
+        // It wraps at the terminal's width.
+        let (a, b) = c
+            .input
+            .split_at(c.input.char_indices().nth(30).map_or(0, |(i, _)| i));
+        let rule = "─".repeat(40);
+        let input = format!("{rule}\n❯\u{a0}{a}\n  {b}\n{rule}\n  ? for shortcuts");
+        Ok(match c.open {
+            Open::Nothing => format!("{said}{input}"),
+            Open::Request => format!("{said}Do you want to proceed?\n❯ 1. Yes\n  2. No"),
+            Open::RequestAndBox => format!("Do you want to proceed?\n  1. Yes\n  2. No\n{input}"),
+            Open::Question => format!("Which?\n  1. Red\n❯ 2. {}", c.input),
+        })
+    }
+
+    fn asking(&self) -> Asking {
+        self.0.lock().unwrap().heard
+    }
+}
+
+#[tokio::test]
+async fn a_free_session_gets_it_once() {
+    let t = Fake::new(|c| c.sent.push(LINE.into()));
+    assert_eq!(type_line(&t, LINE).await, Ok(()));
+    let c = t.end();
+    // The same words higher up are an earlier message, not the box.
+    assert_eq!(c.sent, [LINE, LINE]);
+    assert_eq!(c.input, "");
+}
+
+#[tokio::test]
+async fn nothing_is_typed_while_it_asks_or_when_that_is_unknown() {
+    for (heard, why) in [(Asking::Yes, Why::Asking), (Asking::Unknown, Why::Unknown)] {
+        let t = Fake::new(|c| c.heard = heard);
+        assert_eq!(type_line(&t, LINE).await, Err(why.into()));
+        assert_eq!(t.end().typed, 0);
+    }
+}
+
+/// The request opens right after the text: whatever it looks like, Enter is
+/// never pressed, and the caller hears whether text was left.
+#[tokio::test]
+async fn a_request_that_opens_meanwhile_is_never_answered() {
+    for (open, left) in [
+        (Open::Request, true),
+        (Open::RequestAndBox, false),
+        (Open::Question, true),
+    ] {
+        let t = Fake::new(|c| c.then = Some(open));
+        let why = Why::Asking;
+        assert_eq!(
+            type_line(&t, LINE).await,
+            Err(NotSent { why, left }),
+            "{open:?}"
+        );
+        let c = t.end();
+        assert_eq!((c.answered.len(), c.sent.len()), (0, 0), "{open:?}");
+        assert_eq!(c.input.is_empty(), !left, "{open:?}");
+    }
+}
+
+/// What no hook tells of (a menu, a prompt while starting) is seen on the screen.
+#[tokio::test]
+async fn something_open_that_no_hook_told_of_is_never_answered() {
+    for open in [Open::Request, Open::Question] {
+        let t = Fake::new(|c| c.open = open);
+        let not = type_line(&t, LINE).await.unwrap_err();
+        assert_eq!(
+            not,
+            NotSent {
+                why: Why::NotReady,
+                left: true
+            },
+            "{open:?}"
+        );
+        assert!(not.to_string().contains("may be left"), "{not}");
+        assert!(t.end().answered.is_empty(), "{open:?}");
+    }
+}
+
+#[tokio::test]
+async fn what_the_person_was_typing_is_neither_sent_nor_lost() {
+    let t = Fake::new(|c| c.input = "my draft ".into());
+    assert_eq!(type_line(&t, LINE).await, Err(Why::NotReady.into()));
+    let c = t.end();
+    assert_eq!(c.input, "my draft ");
+    assert!(c.sent.is_empty());
+}
+
+#[tokio::test]
+async fn typed_but_not_taken_is_said() {
+    let t = Fake::new(|c| c.ignores_enter = true);
+    assert_eq!(type_line(&t, LINE).await, Err(Why::Stuck.into()));
+}
+
+#[test]
+fn plain_text_cannot_act_on_a_terminal() {
+    assert_eq!(plain("a\x1b[201~\r\n b\u{9b}c\t"), "a [201~ b c");
+}
+
+/// The real Claude Code, against the engine probe's scripted model. Not run by
+/// default: `IKENGA_REAL_CLAUDE` is a script that starts it in a fresh home, with
+/// every hook appending its JSON as a line to the file in `$HOOKS`.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a claude binary and a scripted model"]
+async fn real_claude() {
+    use crate::pty::{PtyManager, SpawnOpts};
+    use std::sync::Arc;
+
+    let start = std::env::var("IKENGA_REAL_CLAUDE").expect("IKENGA_REAL_CLAUDE");
+    let pty = Arc::new(PtyManager::new());
+    let open = |name: &'static str| {
+        let (pty, start) = (pty.clone(), start.clone());
+        async move {
+            let dir = tempfile::tempdir().unwrap();
+            let hooks = dir.path().join("hooks");
+            std::fs::write(&hooks, "").unwrap();
+            let env = [("HOOKS", &hooks), ("BOX", &dir.path().to_path_buf())]
+                .map(|(k, v)| (k.to_string(), v.to_string_lossy().into_owned()));
+            let id = pty
+                .spawn_headless(SpawnOpts {
+                    terminal_id: Some(name.into()),
+                    title: None,
+                    cwd: dir.path().to_string_lossy().into_owned(),
+                    cmd: vec!["/bin/sh".into(), start],
+                    env: env.into_iter().collect(),
+                    rows: 40,
+                    cols: 110,
+                })
+                .await
+                .unwrap();
+            tokio::spawn(async move {
+                let mut seen = 0;
+                while let Ok(text) = std::fs::read_to_string(&hooks) {
+                    for line in text.lines().skip(seen) {
+                        seen += 1;
+                        let h: serde_json::Value = serde_json::from_str(line).unwrap();
+                        super::super::terminal_asks::heard(
+                            Some(name),
+                            h["hook_event_name"].as_str().unwrap(),
+                            h["tool_name"].as_str(),
+                            h.get("tool_input"),
+                        );
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            });
+            (id, dir)
+        }
+    };
+    let see = |id: String, what: &'static str| {
+        let pty = pty.clone();
+        async move {
+            for _ in 0..200 {
+                if pty.screen_text(&id).unwrap().contains(what) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("never saw {what:?} in:\n{}", pty.screen_text(&id).unwrap());
+        }
+    };
+    let to = |id: &str, name: &'static str| (id.to_string(), name);
+    let send = |(id, name): (String, &'static str), line: &'static str| {
+        let pty = pty.clone();
+        async move {
+            let t = Pty {
+                pty: &pty,
+                pty_id: &id,
+                terminal_id: name,
+            };
+            type_line(&t, line).await
+        }
+    };
+
+    // Free: it goes, and is answered.
+    let (id, _a) = open("real-free").await;
+    see(id.clone(), BOX).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        send(to(&id, "real-free"), "PROBE:text please").await,
+        Ok(())
+    );
+    see(id.clone(), "Hello from the scripted model").await;
+    // Working: it is queued.
+    assert_eq!(
+        send(to(&id, "real-free"), "PROBE:slow please").await,
+        Ok(())
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(send(to(&id, "real-free"), LINE).await, Ok(()));
+
+    // Asking: nothing is typed, and the command doesn't run.
+    let (id, dir) = open("real-asks").await;
+    see(id.clone(), BOX).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let ask = "PROBE:shell:touch asked.txt";
+    assert_eq!(send(to(&id, "real-asks"), ask).await, Ok(()));
+    see(id.clone(), "Do you want").await;
+    let before = pty.screen_text(&id).unwrap();
+    assert_eq!(
+        send(to(&id, "real-asks"), LINE).await,
+        Err(Why::Asking.into())
+    );
+    assert_eq!(pty.screen_text(&id).unwrap(), before);
+
+    // Sent at every moment around the request's appearance: it never runs.
+    for wait in (0..=300).step_by(25) {
+        let name: &'static str = Box::leak(format!("real-race-{wait}").into_boxed_str());
+        let (id, dir) = open(name).await;
+        see(id.clone(), BOX).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(send(to(&id, name), ask).await, Ok(()));
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        let got = send(to(&id, name), LINE).await;
+        see(id.clone(), "Do you want").await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        eprintln!("{wait} ms: {got:?}");
+        assert!(!dir.path().join("asked.txt").exists(), "{wait} ms: {got:?}");
+        let _ = pty.kill(&id);
+    }
+    assert!(!dir.path().join("asked.txt").exists());
+}

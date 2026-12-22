@@ -189,10 +189,11 @@ export function resolveTarget(target: CompanionTarget): ResolvedTarget {
 						const comment = isAgentTerminal(sessionId) ? null : contextCommentLine(context);
 						const data = `${comment ? `${comment}\r` : ''}${text}\r`;
 						if (live.persistent) {
-							// Persistent PTYs live in the daemon; the Pty object routes
-							// the write there (and falls back to `ptyWrite` itself).
+							// Persistent PTYs live in the daemon, which the Pty object asks.
+							// It rejects unless the daemon has the text.
 							const pty = getPty(sessionId);
-							if (pty) return pty.write(data);
+							if (pty) return pty.send(data);
+							throw new Error('That terminal isn’t connected yet. Try again in a moment.');
 						}
 						await ptyWrite(live.ptyId, data);
 					},
@@ -683,6 +684,8 @@ function describeView(view: PaneView | undefined): string | null {
 			return `scratchpad ${view.name}`;
 		case 'conversation':
 			return `conversation ${view.sessionId}`;
+		case 'new':
+			return null;
 		default:
 			return view.path;
 	}

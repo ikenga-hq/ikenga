@@ -8,6 +8,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useEditingStore } from '@/lib/editing/editing-store';
+import { saveSession } from './save-session';
 import { useTextDocument } from './use-text-document';
 
 const h = vi.hoisted(() => ({
@@ -128,5 +129,33 @@ describe('useTextDocument — Save checks the base the draft was typed on', () =
 		});
 		expect(result.current.conflict).toBeNull();
 		expect(h.disk.get('/w/s.md')).toBe('one\ntwo\nthree\n');
+	});
+});
+
+describe('saving as the tab closes', () => {
+	const key = 'p1\u0000/w/c.md';
+	it('says when it is on disk, and why when it isn’t', async () => {
+		const { result } = await open('/w/c.md', 'one\n');
+		act(() => result.current.startEdit());
+		act(() => result.current.setDraft('two\n'));
+		vi.mocked(tauri.fsWriteText).mockRejectedValueOnce(new Error('disk full'));
+		let said: string | null = '';
+		await act(async () => {
+			said = await saveSession(key);
+		});
+		expect(said).toBe('disk full');
+		await act(async () => {
+			said = await saveSession(key);
+		});
+		expect(said).toBeNull();
+		expect(h.disk.get('/w/c.md')).toBe('two\n');
+		// An agent wrote meanwhile: nothing is overwritten.
+		act(() => result.current.setDraft('three\n'));
+		h.disk.set('/w/c.md', 'theirs\n');
+		await act(async () => {
+			said = await saveSession(key);
+		});
+		expect(said).toMatch(/changed on disk/);
+		expect(h.disk.get('/w/c.md')).toBe('theirs\n');
 	});
 });

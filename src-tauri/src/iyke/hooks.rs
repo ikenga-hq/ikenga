@@ -22,6 +22,7 @@ use crate::commands::db::PaDb;
 use crate::iyke::hook_settings::GATE_HOLD_SECS;
 use crate::server::shared::hook_settings as hook_doc;
 use crate::server::shared::notifications::hook_ask;
+use crate::server::shared::terminal_asks;
 
 static HOOK_EVENTS_STORE: OnceLock<Arc<Mutex<Vec<HookPayload>>>> = OnceLock::new();
 
@@ -236,9 +237,14 @@ impl Drop for HoldGuard {
     fn drop(&mut self) {
         let still_held = get_held_requests()
             .lock()
-            .map(|mut m| m.remove(&self.request_id).is_some())
-            .unwrap_or(false);
-        if still_held {
+            .ok()
+            .and_then(|mut m| m.remove(&self.request_id));
+        if let Some(held) = still_held {
+            terminal_asks::settled(
+                held.terminal_id.as_deref(),
+                held.tool_name.as_deref(),
+                held.tool_input.as_ref(),
+            );
             conclude_hold(&self.app, &self.request_id, HoldEnd::HungUp);
         }
     }
@@ -306,6 +312,15 @@ pub async fn post_hook_event(
     if payload.ikenga_terminal_id.is_none() {
         payload.ikenga_terminal_id = query.terminal.clone();
     }
+
+    // First of all, before anything here waits: Claude draws its prompt once
+    // this has answered, and nobody may type into it from then on.
+    terminal_asks::heard(
+        payload.ikenga_terminal_id.as_deref(),
+        payload.hook_event_name.as_deref().unwrap_or(""),
+        payload.tool_name.as_deref(),
+        payload.tool_input.as_ref(),
+    );
 
     if let Ok(mut store) = get_events_store().lock() {
         store.push(payload.clone());
@@ -399,6 +414,13 @@ pub async fn post_hook_event(
         }
         drop(guard);
         conclude_hold(&app, &request_id, end);
+        if end.allowed().is_some() {
+            terminal_asks::settled(
+                payload.ikenga_terminal_id.as_deref(),
+                payload.tool_name.as_deref(),
+                payload.tool_input.as_ref(),
+            );
+        }
         if end == HoldEnd::TimedOut {
             // The terminal still asks, so Needs you still says so.
             record_terminal_prompt(&app, &payload);

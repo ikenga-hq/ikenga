@@ -79,6 +79,9 @@ export interface TerminalTab {
 	endedAt?: number;
 	owner: TerminalOwner;
 	wasRunning?: boolean;
+	/** Its last tab was closed. Once its process is over too, the record goes
+	 *  as soon as the tab can no longer be reopened (`terminal/closing.ts`). */
+	closed?: boolean;
 }
 
 export interface RestoreNotice {
@@ -111,6 +114,8 @@ interface TerminalState {
 	showHosted: (id: string, ptyId: string, spec: TerminalTab['spec'], title: string) => void;
 	setActive: (id: string) => void;
 	remove: (id: string) => void;
+	/** Whether its last tab was closed. */
+	setClosed: (id: string, closed: boolean) => void;
 	rename: (id: string, title: string) => void;
 	setPtyId: (id: string, ptyId: string | null, mode?: 'persistent' | 'ephemeral') => void;
 	setMode: (id: string, mode: 'persistent' | 'ephemeral') => void;
@@ -158,6 +163,7 @@ interface SerializedTab {
 	createdAt: number;
 	endedAt?: number;
 	owner?: TerminalOwner;
+	closed?: boolean;
 }
 
 /** ADR-013 §Addendum Decision 3 — drop credential-shaped env vars before a
@@ -197,6 +203,10 @@ export function canResumeTab(
 	return Boolean(tab.claudeSessionId ?? tab.lastClaudeSessionId);
 }
 
+/** Closed and over: kept only so that reopening its tab can say so. */
+export const isPutAway = (t: Pick<TerminalTab, 'closed' | 'status'>): boolean =>
+	t.closed === true && (t.status === 'exited' || t.status === 'error');
+
 function serialize(tabs: TerminalTab[]): SerializedTab[] {
 	return tabs.map(
 		({
@@ -212,6 +222,7 @@ function serialize(tabs: TerminalTab[]): SerializedTab[] {
 			createdAt,
 			endedAt,
 			owner,
+			closed,
 			wasRunning: prevWasRunning,
 		}) => {
 			const isCurrentlyRunning = status === 'running' || status === 'spawning';
@@ -238,6 +249,7 @@ function serialize(tabs: TerminalTab[]): SerializedTab[] {
 				createdAt,
 				endedAt,
 				owner,
+				closed,
 			};
 		}
 	);
@@ -772,6 +784,12 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 				};
 				visit(ps.root);
 			});
+		},
+
+		setClosed: (id, closed) => {
+			if (Boolean(get().tabs.find((t) => t.id === id)?.closed) === closed) return;
+			set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, closed } : t)) }));
+			persistDebounced();
 		},
 
 		rename: (id, title) => {

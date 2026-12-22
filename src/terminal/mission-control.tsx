@@ -1,7 +1,7 @@
 import { Cpu, DollarSign, LayoutGrid, Play, Send, Terminal } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { useTerminalStore } from '@/terminal/session-store';
+import { isPutAway, useTerminalStore } from '@/terminal/session-store';
 
 export interface MissionControlProps {
 	/** Mounted inside the Chi Companion (ADR-021 / spec §5.4): hide the
@@ -11,7 +11,7 @@ export interface MissionControlProps {
 }
 
 export function MissionControl({ embedded = false }: MissionControlProps = {}) {
-	const tabs = useTerminalStore((s) => s.tabs);
+	const tabs = useTerminalStore((s) => s.tabs).filter((t) => !isPutAway(t));
 	const setActive = useTerminalStore((s) => s.setActive);
 	const [globalPrompt, setGlobalPrompt] = useState('');
 	const [targetSession, setTargetSession] = useState<string>('all');
