@@ -1,0 +1,600 @@
+//! The session host (docs/chat/spec.md §4): conversations the server owns.
+//!
+//! A session runs whether or not anyone is watching. Devices attach to it,
+//! replay its log from wherever they left off, and leave again; none of that
+//! touches the engine. One task per session ([`session`]) owns its state, so
+//! prompts, approvals, cancels and engine output are handled one at a time.
+//!
+//! Compiled in the desktop and the daemon alike: nothing here knows about
+//! Tauri, axum or `AppState`. The daemon's socket is `server::chat_ws`.
+//!
+//! * [`log`] — the append-only event log every device reads from.
+//! * [`driver`] / [`claude`] — what an engine must do, and Claude doing it.
+//! * [`store`] — the session's `chi_cache` row.
+//! * [`asks`] — its approvals and questions in the notification centre.
+
+pub mod asks;
+pub mod claude;
+pub mod driver;
+pub mod log;
+mod session;
+pub mod store;
+#[cfg(all(test, unix))]
+pub(crate) mod tests;
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use self::driver::{Driver, DriverCaps};
+use self::log::EventLog;
+use self::session::Command;
+use self::store::SessionRow;
+use super::acp_mode::AcpSessionMode;
+use super::chi_exec::ChiEnv;
+
+// ─── vocabulary ─────────────────────────────────────────────────────────────
+
+/// docs/chat/spec.md §4.2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveState {
+    Starting,
+    Idle,
+    Running,
+    NeedsYou,
+    Failed,
+    Interrupted,
+    Parked,
+    InTerminal,
+}
+
+impl LiveState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            LiveState::Starting => "starting",
+            LiveState::Idle => "idle",
+            LiveState::Running => "running",
+            LiveState::NeedsYou => "needs_you",
+            LiveState::Failed => "failed",
+            LiveState::Interrupted => "interrupted",
+            LiveState::Parked => "parked",
+            LiveState::InTerminal => "in_terminal",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [
+            LiveState::Starting,
+            LiveState::Idle,
+            LiveState::Running,
+            LiveState::NeedsYou,
+            LiveState::Failed,
+            LiveState::Interrupted,
+            LiveState::Parked,
+            LiveState::InTerminal,
+        ]
+        .into_iter()
+        .find(|v| v.as_str() == s)
+    }
+
+    /// The `chi_cache.status` value existing readers understand.
+    pub const fn status(self) -> &'static str {
+        match self {
+            LiveState::Starting | LiveState::Running => "running",
+            LiveState::NeedsYou => "awaiting_auth",
+            LiveState::Failed | LiveState::Interrupted => "failed",
+            LiveState::Idle | LiveState::Parked | LiveState::InTerminal => "done",
+        }
+    }
+
+    /// A turn is under way.
+    pub const fn is_busy(self) -> bool {
+        matches!(
+            self,
+            LiveState::Starting | LiveState::Running | LiveState::NeedsYou
+        )
+    }
+}
+
+/// A refusal with a code the clients can rely on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl HostError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn internal(e: impl std::fmt::Display) -> Self {
+        Self::new("internal", e.to_string())
+    }
+
+    /// One answer for "doesn't exist" and "not yours to see".
+    pub fn not_found() -> Self {
+        Self::new("not_found", "There is no such conversation.")
+    }
+}
+
+impl std::fmt::Display for HostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+/// Who did something, as recorded in the log.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Actor {
+    /// `session` (signed-in browser), `device` (paired), `operator`.
+    pub via: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueuedPrompt {
+    pub client_id: String,
+    pub text: String,
+    /// In the log only: a share must not learn it from the queue.
+    #[serde(default, skip_serializing)]
+    pub from: Actor,
+}
+
+/// What every attached device shows beside the events.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Status {
+    #[serde(flatten)]
+    pub session: SessionRow,
+    pub queue: Vec<QueuedPrompt>,
+    /// Why the queue waits for a person instead of the turn: how the last
+    /// turn ended (`cancelled`, `error`, `interrupted`, `expired`).
+    pub held: Option<&'static str>,
+    /// ms; the running turn's start.
+    pub turn_started_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptOutcome {
+    Running,
+    Queued,
+    /// Already accepted under this `client_id`; nothing new was started.
+    Duplicate,
+}
+
+/// docs/chat/spec.md §4.2, §7, §10.
+#[derive(Debug, Clone)]
+pub struct Limits {
+    pub processes: usize,
+    pub queue: usize,
+    pub prompt_bytes: usize,
+    pub park_after: Duration,
+    pub ask_expires: Duration,
+    /// How long an interrupted engine gets to wind down.
+    pub cancel_grace: Duration,
+    /// Streamed text is gathered for this long before it becomes one event.
+    pub coalesce: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            processes: 6,
+            queue: 20,
+            prompt_bytes: 256 * 1024,
+            park_after: Duration::from_secs(10 * 60),
+            ask_expires: Duration::from_secs(12 * 60 * 60),
+            cancel_grace: Duration::from_secs(10),
+            coalesce: Duration::from_millis(60),
+        }
+    }
+}
+
+// ─── the process limit ──────────────────────────────────────────────────────
+
+struct Slot {
+    /// `None` while a turn runs.
+    idle_since: Option<Instant>,
+    /// Weak: holding a place must not keep a session's task alive.
+    owner: mpsc::WeakUnboundedSender<Command>,
+}
+
+/// Which sessions hold an engine process.
+#[derive(Default)]
+struct Slots(Mutex<HashMap<String, Slot>>);
+
+impl Slots {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Slot>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Take a place for `id`, parking the longest-idle session if they are
+    /// all taken. `Err`: every one of them is in the middle of a turn.
+    fn acquire(
+        &self,
+        id: &str,
+        max: usize,
+        owner: mpsc::WeakUnboundedSender<Command>,
+    ) -> Result<(), HostError> {
+        let mut slots = self.lock();
+        if !slots.contains_key(id) && slots.len() >= max {
+            let idlest = slots
+                .iter()
+                .filter_map(|(k, s)| s.idle_since.map(|t| (t, k.clone())))
+                .min()
+                .map(|(_, k)| k);
+            let Some(slot) = idlest.and_then(|k| slots.remove(&k)) else {
+                return Err(HostError::new(
+                    "too_many_running",
+                    format!("{max} conversations are already working. Wait for one to finish, or stop one."),
+                ));
+            };
+            if let Some(owner) = slot.owner.upgrade() {
+                let _ = owner.send(Command::Park);
+            }
+        }
+        slots.insert(
+            id.to_string(),
+            Slot {
+                idle_since: None,
+                owner,
+            },
+        );
+        Ok(())
+    }
+
+    /// Mark `id` as working. `false`: its place was given away meanwhile.
+    fn busy(&self, id: &str) -> bool {
+        match self.lock().get_mut(id) {
+            Some(s) => {
+                s.idle_since = None;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn idle(&self, id: &str) {
+        if let Some(s) = self.lock().get_mut(id) {
+            s.idle_since = Some(Instant::now());
+        }
+    }
+
+    fn release(&self, id: &str) {
+        self.lock().remove(id);
+    }
+}
+
+// ─── the host ───────────────────────────────────────────────────────────────
+
+/// What a session's task needs from its surroundings.
+struct Shared {
+    env: ChiEnv,
+    limits: Limits,
+    slots: Slots,
+    drivers: HashMap<&'static str, Arc<dyn Driver>>,
+}
+
+impl Shared {
+    fn driver(&self, engine_id: &str) -> Result<Arc<dyn Driver>, HostError> {
+        self.drivers.get(engine_id).cloned().ok_or_else(|| {
+            HostError::new(
+                "unsupported_engine",
+                format!("Conversations with \"{engine_id}\" aren't supported yet."),
+            )
+        })
+    }
+}
+
+pub struct NewSession {
+    pub engine_id: String,
+    pub cwd: Option<String>,
+    pub project_id: Option<String>,
+    pub title: Option<String>,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+}
+
+pub struct SessionHost {
+    shared: Arc<Shared>,
+    open: tokio::sync::Mutex<HashMap<String, Arc<SessionHandle>>>,
+}
+
+impl SessionHost {
+    pub(crate) fn new(env: ChiEnv, limits: Limits) -> Self {
+        let mut drivers: HashMap<&'static str, Arc<dyn Driver>> = HashMap::new();
+        drivers.insert("claude-code", Arc::new(claude::ClaudeDriver));
+        Self {
+            shared: Arc::new(Shared {
+                env,
+                limits,
+                slots: Slots::default(),
+                drivers,
+            }),
+            open: Default::default(),
+        }
+    }
+
+    /// After a restart: every session whose row says it was working (or had
+    /// a process) is opened, which closes what its log left open and marks
+    /// it interrupted or parked. Call once, at boot.
+    pub async fn recover(&self) {
+        let ids = match store::stale_ids(&self.shared.env.db).await {
+            Ok(ids) => ids,
+            Err(e) => {
+                tracing::warn!("session host: {e}");
+                return;
+            }
+        };
+        for id in ids {
+            if let Err(e) = self.get(&id).await {
+                tracing::warn!("session {id} not recovered: {e}");
+            }
+        }
+    }
+
+    /// Create a session. No engine is started until the first prompt.
+    pub async fn create(&self, new: NewSession) -> Result<Arc<SessionHandle>, HostError> {
+        let env = &self.shared.env;
+        self.shared.driver(&new.engine_id)?;
+        let mode = parse_mode(new.mode.as_deref().unwrap_or("default"))?;
+        let model = new.model.as_deref().map(check_model).transpose()?;
+        let title = new.title.as_deref().map(check_title).transpose()?;
+        let cwd = env.run_cwd(new.cwd.as_deref());
+        if !Path::new(&cwd).is_dir() {
+            return Err(HostError::new(
+                "invalid_cwd",
+                format!("There is no folder at {cwd}."),
+            ));
+        }
+        let project_id = match new.project_id {
+            Some(p) => Some(p),
+            None => asks::project_of(&env.db, &cwd).await.map(|(id, _)| id),
+        };
+        env.ensure_cache_dir().map_err(HostError::internal)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let (log, _, _) = EventLog::open(&env.cache_dir, &id).map_err(HostError::internal)?;
+        let now = super::chi_exec::now_iso();
+        let row = SessionRow {
+            id: id.clone(),
+            engine_id: new.engine_id,
+            title,
+            cwd,
+            project_id,
+            model,
+            mode: mode.as_acp_id().to_string(),
+            state: LiveState::Idle,
+            error: None,
+            started_at: Some(now.clone()),
+            last_seen_at: Some(now),
+            archived_at: None,
+            external_id: None,
+            log_epoch: Some(log.epoch().to_string()),
+        };
+        let output = env.run_output_path(&id).to_string_lossy().into_owned();
+        store::insert(&env.db, &row, &output)
+            .await
+            .map_err(HostError::internal)?;
+        self.get(&id).await
+    }
+
+    /// The session, opening it if this process hasn't yet.
+    pub async fn get(&self, id: &str) -> Result<Arc<SessionHandle>, HostError> {
+        if !log::safe_id(id) {
+            return Err(HostError::not_found());
+        }
+        let mut open = self.open.lock().await;
+        if let Some(h) = open.get(id) {
+            return Ok(h.clone());
+        }
+        let row = store::get(&self.shared.env.db, id)
+            .await
+            .map_err(HostError::internal)?
+            .ok_or_else(HostError::not_found)?;
+        let handle = session::open(self.shared.clone(), row)
+            .await
+            .map_err(HostError::internal)?;
+        open.insert(id.to_string(), handle.clone());
+        Ok(handle)
+    }
+
+    /// Newest activity first.
+    pub async fn list(&self, archived: bool, limit: i64) -> Result<Vec<SessionRow>, HostError> {
+        store::list(&self.shared.env.db, archived, limit)
+            .await
+            .map_err(HostError::internal)
+    }
+
+    pub fn capabilities(&self, engine_id: &str) -> Option<DriverCaps> {
+        self.shared.drivers.get(engine_id).map(|d| d.capabilities())
+    }
+
+    /// Stop every engine, recording turns cut short. Bounded.
+    pub async fn shutdown(&self) {
+        let handles: Vec<_> = self.open.lock().await.values().cloned().collect();
+        let stops = handles.iter().map(|h| h.shutdown());
+        let _ = tokio::time::timeout(
+            Duration::from_secs(8),
+            futures_util::future::join_all(stops),
+        )
+        .await;
+    }
+}
+
+/// One session, as devices and commands reach it. Cheap to clone the `Arc`;
+/// dropping it stops nothing.
+pub struct SessionHandle {
+    pub id: String,
+    /// Fixed for the life of the session: what a share is checked against.
+    pub cwd: String,
+    pub capabilities: DriverCaps,
+    pub log: Arc<EventLog>,
+    /// Changes after each append; the value is the last sequence number.
+    pub head: watch::Receiver<u64>,
+    pub status: watch::Receiver<Arc<Status>>,
+    tx: mpsc::UnboundedSender<Command>,
+    devices: Arc<AtomicUsize>,
+}
+
+/// Counts one attached device until dropped.
+pub struct Attached(Arc<AtomicUsize>);
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl SessionHandle {
+    pub fn attached(&self) -> Attached {
+        self.devices.fetch_add(1, Ordering::SeqCst);
+        Attached(self.devices.clone())
+    }
+
+    async fn call<T>(
+        &self,
+        make: impl FnOnce(oneshot::Sender<Result<T, HostError>>) -> Command,
+    ) -> Result<T, HostError> {
+        let gone = || HostError::new("internal", "The conversation stopped unexpectedly.");
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(make(tx)).map_err(|_| gone())?;
+        rx.await.map_err(|_| gone())?
+    }
+
+    pub async fn prompt(
+        &self,
+        client_id: String,
+        text: String,
+        from: Actor,
+    ) -> Result<PromptOutcome, HostError> {
+        let prompt = QueuedPrompt {
+            client_id,
+            text,
+            from,
+        };
+        self.call(|reply| Command::Prompt { prompt, reply }).await
+    }
+
+    pub async fn unqueue(&self, client_id: String) -> Result<(), HostError> {
+        self.call(|reply| Command::Unqueue { client_id, reply })
+            .await
+    }
+
+    /// Run a held queue. Fine when it isn't held; an error when it is empty.
+    pub async fn release_queue(&self) -> Result<(), HostError> {
+        self.call(|reply| Command::ReleaseQueue { reply }).await
+    }
+
+    /// `false`: nothing was running.
+    pub async fn cancel(&self) -> Result<bool, HostError> {
+        self.call(|reply| Command::Cancel { reply }).await
+    }
+
+    /// Only for the `permission_decide` resolver: an approval has no other
+    /// way in.
+    pub async fn answer_ask(
+        &self,
+        request_id: String,
+        allow: bool,
+        by: Actor,
+    ) -> Result<(), HostError> {
+        self.call(|reply| Command::AnswerAsk {
+            request_id,
+            allow,
+            by,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn answer_question(
+        &self,
+        request_id: String,
+        answers: Map<String, Value>,
+        by: Actor,
+    ) -> Result<(), HostError> {
+        self.call(|reply| Command::AnswerQuestion {
+            request_id,
+            answers,
+            by,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn set_model(&self, model: &str) -> Result<(), HostError> {
+        let model = check_model(model)?;
+        self.call(|reply| Command::SetModel { model, reply }).await
+    }
+
+    pub async fn set_mode(&self, mode: &str) -> Result<(), HostError> {
+        let mode = parse_mode(mode)?;
+        self.call(|reply| Command::SetMode { mode, reply }).await
+    }
+
+    pub async fn rename(&self, title: &str) -> Result<(), HostError> {
+        let title = check_title(title)?;
+        self.call(|reply| Command::Rename { title, reply }).await
+    }
+
+    pub async fn archive(&self, archived: bool) -> Result<(), HostError> {
+        self.call(|reply| Command::Archive { archived, reply })
+            .await
+    }
+
+    async fn shutdown(&self) {
+        let _ = self.call(|reply| Command::Shutdown { reply }).await;
+    }
+}
+
+// ─── input checks ───────────────────────────────────────────────────────────
+
+/// A mode the conversation view offers. Bypass is not one: it would let a
+/// phone switch off every later approval.
+fn parse_mode(mode: &str) -> Result<AcpSessionMode, HostError> {
+    match AcpSessionMode::from_acp_id(mode) {
+        Some(AcpSessionMode::BypassPermissions) | None => Err(HostError::new(
+            "invalid_mode",
+            "The mode must be plan, default or auto.",
+        )),
+        Some(m) => Ok(m),
+    }
+}
+
+/// A model name, never something the engine could read as a flag.
+fn check_model(model: &str) -> Result<String, HostError> {
+    let ok = !model.is_empty()
+        && model.len() <= 128
+        && !model.starts_with('-')
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/@[]-".contains(&b));
+    if ok {
+        Ok(model.to_string())
+    } else {
+        Err(HostError::new("invalid_model", "That isn't a model name."))
+    }
+}
+
+fn check_title(title: &str) -> Result<String, HostError> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.is_empty() || title.chars().count() > 200 {
+        return Err(HostError::new(
+            "invalid_title",
+            "A title needs between 1 and 200 characters.",
+        ));
+    }
+    Ok(title)
+}

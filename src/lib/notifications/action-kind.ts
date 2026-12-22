@@ -10,6 +10,7 @@ import type {
 
 export const KNOWN_NOTIFICATION_ACTION_KINDS = [
 	'permission.decide',
+	'open.session',
 	'open.thread',
 	'open.terminal',
 	'open.chi_run',
@@ -22,7 +23,8 @@ export const KNOWN_NOTIFICATION_ACTION_KINDS = [
 /**
  * The action as a narrowable `KnownNotificationAction`, or `null` when there
  * is none or its kind is unknown to this build. `permission.decide` is
- * hooks-only: one without a `via` is read as `'hooks'`, and a stray
+ * the hooks gate's or a conversation's (`via: 'session'`): any other `via`, or
+ * none, is read as `'hooks'`, and a stray
  * `via: 'acp'` (never answerable from here — no engine resolve path yet) is
  * read as the open-only `open.thread` it really is.
  */
@@ -40,7 +42,11 @@ export function asKnownNotificationAction(
 			requestId: String((action as Record<string, unknown>).requestId ?? ''),
 		};
 	}
-	if (action.kind === 'permission.decide' && action.via !== 'hooks') {
+	if (
+		action.kind === 'permission.decide' &&
+		action.via !== 'hooks' &&
+		action.via !== 'session'
+	) {
 		return { ...action, via: 'hooks' } as unknown as KnownNotificationAction;
 	}
 	return action as KnownNotificationAction;
