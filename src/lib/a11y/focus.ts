@@ -95,6 +95,13 @@ export function useFocusTrap(
 export function useFocusReturn(open: boolean): void {
 	const triggerRef = useRef<HTMLElement | null>(null);
 	const prevOpen = useRef(false);
+	// On the render that opens it the overlay isn't in the page yet, so focus is
+	// still on what was pressed. Nothing re-renders this hook when focus alone
+	// moves, so the check below can miss it.
+	if (open && !prevOpen.current && typeof document !== 'undefined') {
+		const ae = document.activeElement as HTMLElement | null;
+		if (ae && ae !== document.body) triggerRef.current = ae;
+	}
 	useLayoutEffect(() => {
 		const closing = prevOpen.current && !open;
 		// Track the trigger only while stably closed — never on the closing

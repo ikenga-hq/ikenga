@@ -49,7 +49,10 @@ export const queryKeys = {
 		list: (path: string) => ['fs', 'list', path] as const,
 		search: (root: string, query: string, showHidden: boolean, showIgnored: boolean) =>
 			['fs', 'search', root, query, showHidden, showIgnored] as const,
+		kind: (path: string) => ['fs', 'kind', path] as const,
 	},
+	/** ⌘K with nothing typed. */
+	recentFiles: () => ['viewer_recents', 'search'] as const,
 	claudeConfig: {
 		all: ['claude_config'] as const,
 		load: (projectRoots: readonly string[]) =>

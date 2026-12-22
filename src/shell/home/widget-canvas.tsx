@@ -441,7 +441,7 @@ function shellQuickActions(): Array<{
  * Quick actions — real commands, not a mock list. The always-available shell
  * verbs (new session / scratchpad) are local and instant; the rest are every
  * installed skill's dispatchable actions via the same `list_all_skill_actions`
- * query the ⌘K palette's `ActionsGroup` uses (`useAllSkillActions`,
+ * query ⌘K's actions use (`useAllSkillActions`,
  * `src/shell/palette-actions.tsx`). No `command_usage` table exists yet (per
  * shell memory / the design's honesty notes), so there is no real "recent" —
  * the shell verbs are simply always first, and skill actions follow in
