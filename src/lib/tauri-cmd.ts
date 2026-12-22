@@ -651,6 +651,22 @@ export type KnownNotificationAction =
 
 export type KnownNotificationActionKind = KnownNotificationAction['kind'];
 
+/**
+ * The whole request behind a `permission` row (`action.ask`, written by
+ * `hook_ask::ask_json`). The row's `body` is one clipped line; a surface that
+ * offers Allow / Deny shows this. Absent on rows from an older build.
+ */
+export interface NotificationAsk {
+	tool: string | null;
+	/** The command, then every other field of the call as `name: value`. */
+	text: string;
+	/** `text` was cut at the size limit: the rest is only in the session. */
+	clipped: boolean;
+	/** The engine's own description of the call: a claim, not the request. */
+	says: string | null;
+	cwd: string | null;
+}
+
 /** An action kind this build does not know (a newer producer). */
 export interface UnknownNotificationAction {
 	kind: string;
@@ -695,6 +711,16 @@ export interface NotificationRow {
 	 * optional only so older fixtures still type-check.
 	 */
 	resolvedAt?: number | null;
+	/** The project the row belongs to (`projects.id`), when its producer knew one. */
+	projectId?: string | null;
+	/**
+	 * Set on `permission` rows a daemon serves (a browser session): whether
+	 * THIS viewer may answer the request, and who it waits on when not.
+	 * Absent on the desktop, where the host's own routing decides.
+	 */
+	can_decide?: boolean;
+	waiting_on?: null | 'owner' | 'device' | 'approve';
+	can_allow_always?: boolean;
 }
 
 export interface NotificationsUnreadCount {
@@ -706,6 +732,11 @@ export interface NotificationsUnreadCount {
 	 * the daily address's "pending permissions". Always sent by Rust.
 	 */
 	pendingPermissions?: number;
+	/**
+	 * Rows waiting on a person: exactly how many rows
+	 * `notificationsList({ needsYou: true })` returns. Always sent by Rust.
+	 */
+	needsYou?: number;
 }
 
 export interface NotificationsMuteState {
@@ -716,6 +747,9 @@ export interface NotificationsMuteState {
 
 export interface NotificationsListOptions {
 	unreadOnly?: boolean;
+	/** Only rows waiting on a person: an open request or system problem, or an
+	 *  undismissed failure, blocked action or invite. The rule is Rust's. */
+	needsYou?: boolean;
 	kinds?: NotificationKind[];
 	limit?: number;
 	/** Cursor: rows with `updatedAt` strictly below this. */
@@ -753,6 +787,7 @@ export async function notificationsList(
 		limit: options.limit ?? null,
 		before: options.before ?? null,
 		includeMuted: options.includeMuted ?? null,
+		needsYou: options.needsYou ?? null,
 	});
 }
 

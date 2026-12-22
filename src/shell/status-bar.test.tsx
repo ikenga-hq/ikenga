@@ -1,7 +1,6 @@
-// WP-09 T2 / T3 / T6 — status-bar segments hide at zero, the permissions
-// segment carries the pending-approvals count (same query + 15 s poll the
-// rail's approvals button used) and deep-links /outbox/approvals, and the
-// bar is one keyboard tab stop with ←/→/Home/End roving.
+// WP-09 T2 / T6 — status-bar segments hide at zero, and the bar is one
+// keyboard tab stop with ←/→/Home/End roving. What waits on you is counted in
+// the title row only (`notifications/needs-you.test.tsx`).
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render as rtlRender, screen, waitFor } from '@testing-library/react';
@@ -21,13 +20,8 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	...(await orig<typeof import('@/lib/tauri-cmd')>()),
 	paActionsList: mocks.paActionsList,
 	pkgSidecarCall: mocks.pkgSidecarCall,
-	// WP-40b: the bell slot now mounts `NotificationsBell` (badge count via
-	// `notificationsUnreadCount`) and `NotificationToastBridge`
-	// (`useNotificationsLiveSync` → this module's own `listen`, which is a
-	// distinct function from `@/lib/transport`'s `listen` mocked below and
-	// so needs its own stub — real `getTransport().listen()` has no Tauri
-	// bridge to talk to in jsdom and would otherwise reject unhandled).
-	notificationsUnreadCount: () => Promise.resolve({ total: 0, byKind: {} }),
+	// Distinct from `@/lib/transport`'s `listen` mocked below: the real one
+	// has no Tauri bridge in jsdom and would reject unhandled.
 	listen: () => Promise.resolve(() => {}),
 }));
 vi.mock('@/lib/pkgs/use-derived', async (orig) => ({
@@ -51,7 +45,12 @@ import type { Project } from '@/lib/tauri-cmd';
 import { dismissToast, toast } from '@/lib/toast';
 import { useCompanionStore } from './companion/companion-store';
 import { UNREPORTED } from './companion/seat-model';
-import { APPROVALS_REFETCH_MS, APPROVALS_ROUTE, NGWA_LINKS, StatusBar } from './status-bar';
+import {
+	APPROVALS_REFETCH_MS,
+	NGWA_LINKS,
+	StatusBar,
+	usePendingApprovalsCount,
+} from './status-bar';
 
 const PROJECT = {
 	id: 'default',
@@ -123,7 +122,6 @@ function seg(id: string) {
 describe('<StatusBar /> — zero hides (T2)', () => {
 	it('renders no count segment when every count is zero', async () => {
 		render(<StatusBar />);
-		await waitFor(() => expect(mocks.paActionsList).toHaveBeenCalled());
 		for (const id of [
 			'branch',
 			'modified',
@@ -141,13 +139,15 @@ describe('<StatusBar /> — zero hides (T2)', () => {
 		// Always present: the read-only project item and the shortcuts button.
 		expect(seg('project')?.textContent).toContain('Default');
 		expect(seg('shortcuts')).not.toBeNull();
-		// WP-40b fills the bell slot: the bell is always present, with no count
-		// badge at zero.
-		const bell = screen.getByTestId('status-bar').querySelector('[data-slot="notifications-bell"]');
-		expect(bell).not.toBeNull();
-		expect(
-			bell?.querySelector('button[data-seg="notifications"]')?.getAttribute('aria-label')
-		).toBe('Notifications, none unread');
+	});
+
+	it('counts nothing that waits on you: that is the title row’s button', async () => {
+		mocks.paActionsList.mockResolvedValue([{ id: 'a' }, { id: 'b' }]);
+		render(<StatusBar />);
+		await waitFor(() => expect(seg('shortcuts')).not.toBeNull());
+		expect(seg('permissions')).toBeNull();
+		expect(seg('notifications')).toBeNull();
+		expect(screen.getByRole('status').textContent).toBe('');
 	});
 
 	it('hides each Ngwa segment independently and deep-links the rest', async () => {
@@ -187,51 +187,38 @@ describe('<StatusBar /> — zero hides (T2)', () => {
 	});
 });
 
-describe('<StatusBar /> — permissions (T3)', () => {
-	it('shows the pending-approvals count and deep-links /outbox/approvals', async () => {
-		mocks.paActionsList.mockResolvedValue([{ id: 'a' }, { id: 'b' }, { id: 'c' }]);
-		const user = userEvent.setup();
-		render(<StatusBar />);
-		await waitFor(() => expect(seg('permissions')).not.toBeNull());
-		expect(seg('permissions')?.textContent).toContain('3 permissions pending');
-		// Same query key the approvals route invalidates.
-		expect(client.getQueryData(queryKeys.paActions.list(undefined))).toHaveLength(3);
-		// Announced through the polite live region.
-		expect(screen.getByRole('status').textContent).toContain('3 permissions pending');
-		await user.click(seg('permissions') as HTMLElement);
-		expect(navigateFocused).toHaveBeenCalledWith(APPROVALS_ROUTE);
-		expect(APPROVALS_ROUTE).toBe('/outbox/approvals');
-	});
+function Probe() {
+	return <output>{usePendingApprovalsCount()}</output>;
+}
 
-	it('polls every 15 s, like the rail button it replaces', async () => {
+// The rail's Outbox key reads this (`activity-bar.tsx`).
+describe('usePendingApprovalsCount', () => {
+	it('counts the Outbox drafts and polls every 15 s', async () => {
 		expect(APPROVALS_REFETCH_MS).toBe(15_000);
 		vi.useFakeTimers({ shouldAdvanceTime: true });
-		mocks.paActionsList.mockResolvedValue([{ id: 'a' }]);
-		render(<StatusBar />);
-		await waitFor(() => expect(mocks.paActionsList).toHaveBeenCalledTimes(1));
+		mocks.paActionsList.mockResolvedValue([{ id: 'a' }, { id: 'b' }]);
+		render(<Probe />);
+		await waitFor(() => expect(screen.getByRole('status').textContent).toBe('2'));
+		// Same query key the approvals route invalidates.
+		expect(client.getQueryData(queryKeys.paActions.list(undefined))).toHaveLength(2);
 		await act(async () => {
 			await vi.advanceTimersByTimeAsync(APPROVALS_REFETCH_MS + 50);
 		});
 		await waitFor(() => expect(mocks.paActionsList).toHaveBeenCalledTimes(2));
-		expect(seg('permissions')?.textContent).toContain('1 permission pending');
 	});
 });
 
 describe('<StatusBar /> — keyboard (T6)', () => {
 	it('is one tab stop with arrow / Home / End roving over every button', async () => {
 		mocks.derived.mockReturnValue(derived({ installed: 4, updates: 1 }));
-		mocks.paActionsList.mockResolvedValue([{ id: 'a' }]);
 		const user = userEvent.setup();
 		render(<StatusBar />);
-		await waitFor(() => expect(seg('permissions')).not.toBeNull());
 
 		const bar = screen.getByRole('toolbar', { name: 'Status bar' });
 		const buttons = Array.from(bar.querySelectorAll('button'));
 		expect(buttons.map((b) => b.dataset.seg)).toEqual([
 			'ngwa-installed',
 			'ngwa-updates',
-			'notifications',
-			'permissions',
 			'shortcuts',
 		]);
 		expect(buttons.filter((b) => b.tabIndex === 0)).toHaveLength(1);
@@ -285,7 +272,6 @@ describe('<StatusBar /> — the selected seat’s cost (G-93)', () => {
 describe('<StatusBar /> — general toast host', () => {
 	it('mounts ToastHost once in the frame: toast() shows in the bar', async () => {
 		render(<StatusBar />);
-		await waitFor(() => expect(mocks.paActionsList).toHaveBeenCalled());
 		act(() => {
 			toast({ label: 'Hello from toast()', variant: 'info' });
 		});

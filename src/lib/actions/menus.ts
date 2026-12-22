@@ -212,6 +212,7 @@ export const DEFAULT_MENUS: Readonly<Record<string, readonly DefaultMenuEntry[]>
 		S,
 		i('explorer.toggle'),
 		i('companion.toggle'),
+		i('needs-you.open'),
 		i('palette.projects'),
 		i('shortcuts.open'),
 	],
@@ -222,6 +223,7 @@ export const DEFAULT_MENUS: Readonly<Record<string, readonly DefaultMenuEntry[]>
 	'native/view': [
 		i('explorer.toggle'),
 		i('palette.open'),
+		i('needs-you.open'),
 		i('companion.toggle'),
 		i('pane.split-right'),
 		i('pane.split-down'),

@@ -279,7 +279,7 @@ function RunsTile() {
 //
 // "Waiting on you" = permission rows whose ask is not over yet
 // (`resolvedAt == null`, WP-40) — independent of read state: a pending ask
-// the user glanced at in the bell is still waiting. The mock
+// the user glanced at in the Needs you panel is still waiting. The mock
 // (designs/onboarding.html `renderDash`) answers inline; here that is done
 // as far as the row's action allows:
 //   - `permission.decide` (the held hooks gate): Allow once / Deny, through

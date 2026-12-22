@@ -2,7 +2,7 @@
 //! (the two gaps `server::term_hooks`'s first cut left).
 //!
 //! On the desktop a held `PreToolUse` writes a `permission` row
-//! (`notifications::producers::permission_from_hook_gate`) that the bell, the
+//! (`notifications::producers::permission_from_hook_gate`) that the Needs you panel, the
 //! Companion cards, the home tile and Web Push all read, and that
 //! `permission_decide` answers through the shared decide core. A daemon
 //! terminal's gate now does the same, over the daemon's own `ikenga.db`:
@@ -15,7 +15,7 @@
 //!   and the push bridge sees a created `permission` row exactly as it does a
 //!   desktop mirror's. Under T1 this runs in the principal's own child, on the
 //!   principal's own `ikenga.db`: another principal's child never holds it.
-//! * **Answering** from the bell or a card is `permission_decide`, which
+//! * **Answering** from the panel or a card is `permission_decide`, which
 //!   claims the row (atomically, `decide_with`) and then asks
 //!   [`HookResolvers`] — the daemon's `AskKey::Hook` resolver — to answer the
 //!   held request through [`TermHooks::decide_held`](super::term_hooks). The

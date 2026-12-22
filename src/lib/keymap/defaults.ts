@@ -139,6 +139,17 @@ export const DEFAULT_KEYMAP: KeymapEntry[] = [
 		label: 'Lock now',
 	},
 
+	// --- Needs you (src/shell/notifications/needs-you.tsx registers it): the
+	// title-row panel of everything waiting on you. Pressed again, it closes.
+	// A / D / Enter and the arrows belong to the panel, on its focused row.
+	{
+		command: 'needs-you.open',
+		key: 'mod+shift+u',
+		when: '!inputFocus',
+		source: 'default',
+		label: 'Needs you',
+	},
+
 	// --- Command palette (src/shell/command-palette.tsx registers these).
 	// `palette.open` / `shortcuts.open` and `palette.close` /
 	// `palette.toggle-shortcuts` share a key with mutually exclusive `when`s

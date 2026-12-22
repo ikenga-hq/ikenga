@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@ikenga/tokens/tokens.css";
+@import "./status-colors.css";
 
 /* ---------------------------------------------------------------------------
  * Tailwind 4 alias map.

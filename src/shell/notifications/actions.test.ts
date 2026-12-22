@@ -101,7 +101,7 @@ describe('notificationActionButtons', () => {
 			}),
 			NOW
 		);
-		expect(buttons.map((b) => b.label)).toEqual(['Allow once', 'Deny']);
+		expect(buttons.map((b) => b.label)).toEqual(['Allow once', 'Deny', 'Open terminal']);
 		expect(buttons[0]?.variant).toBe('primary');
 		expect(buttons[1]?.variant).toBe('ghost');
 

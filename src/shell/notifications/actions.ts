@@ -1,7 +1,7 @@
 // WP-40b — maps a `NotificationRow.action` (WP-40's producer-authored JSON,
 // `{ kind, ...params }`, see `src-tauri/src/notifications/producers.rs` and
 // `NotificationAction` in `src/lib/tauri-cmd.ts`) to the button(s) a
-// popover row renders. Toasts (`components/ui/floating-toast-chip.tsx`) are
+// row renders, in the Needs you panel and in All activity. Toasts (`components/ui/floating-toast-chip.tsx`) are
 // text-only transient copies and carry no action. The action is narrowed at
 // runtime with WP-40's `asKnownNotificationAction` (an ACP
 // `permission.decide` becomes `open.thread`), and a hooks-gate
@@ -46,7 +46,7 @@ import { normalizeWslDistro } from '@/lib/wsl-health/tabs';
 
 // Duplicated from `src/shell/status-bar.tsx`'s `NGWA_LINKS` rather than
 // imported: this module is reached from the popover, and `status-bar.tsx`
-// pulls in the bell that pulls in the popover — importing `NGWA_LINKS` here
+// pulls in the popover — importing `NGWA_LINKS` here
 // would close that loop into a real import cycle. Two route strings, kept in
 // sync by hand.
 const NGWA_UPDATES_ROUTE = '/packages?filter=updates';
@@ -55,13 +55,31 @@ const NGWA_VIOLATIONS_ROUTE = '/packages?filter=review';
 const WSL_HEALTH_ROUTE = '/settings/engines';
 
 export interface NotificationActionButton {
+	/** What it means, for keys and tests: labels are words and change. */
+	id: 'allow' | 'always' | 'deny' | 'fix' | 'open';
 	label: string;
 	variant: 'primary' | 'ghost';
-	run: () => void;
+	/** A decision resolves to why it was refused, or `null` once it is taken. */
+	// biome-ignore lint/suspicious/noConfusingVoidType: openers return nothing, decisions return their refusal
+	run: () => void | Promise<string | null>;
 }
 
 function navigate(path: string): void {
 	usePaneStore.getState().navigateFocused(path);
+}
+
+/** "Open terminal", or nothing when the row names none. */
+function openTerminalButton(terminalId: string | null): NotificationActionButton[] {
+	return terminalId
+		? [
+				{
+					id: 'open',
+					label: 'Open terminal',
+					variant: 'ghost',
+					run: () => openTerminalPane(terminalId),
+				},
+			]
+		: [];
 }
 
 function openTerminalPane(sessionId: string): void {
@@ -252,6 +270,36 @@ export const ACP_ASK_ANSWERABLE_MS = 310_000;
  */
 export const HOOK_GATE_ANSWERABLE_MS = 320_000;
 
+/** How long the backend itself holds a request before it counts as Deny
+ *  (`GATE_HOLD_SECS`, `PERMISSION_TIMEOUT_SECS`): the two above minus slack. */
+export const ASK_HOLD_MS = 300_000;
+
+/**
+ * When an answerable request stops waiting and counts as Deny, or `null` for
+ * a row nobody can answer here (one asked in a terminal waits for ever).
+ */
+export function askDeadline(row: NotificationRow): number | null {
+	if (row.kind !== 'permission' || row.resolvedAt != null) return null;
+	const action = asKnownNotificationAction(row.action);
+	if (action?.kind !== 'permission.decide' && action?.kind !== 'open.thread') return null;
+	const expires = (action as { expiresAtMs?: unknown }).expiresAtMs;
+	return typeof expires === 'number' ? expires : row.createdAt + ASK_HOLD_MS;
+}
+
+/** Why a daemon-served row isn't this viewer's to answer (`can_decide`,
+ *  G-ACCESS §5.7), or `null`. Desktop rows carry no verdict. */
+function viewerBlock(row: NotificationRow, hostReason: string | null): string | null {
+	if (row.can_decide !== false) return null;
+	switch (row.waiting_on) {
+		case 'owner':
+			return 'Waiting for the owner of this project to answer';
+		case 'approve':
+			return "This device isn't allowed to answer requests";
+		default:
+			return hostReason ?? 'Answered on the device chosen for asks (this device only)';
+	}
+}
+
 /**
  * Whether a hooks-gate `permission.decide` row can still take Allow / Deny.
  * `resolvedAt` is authoritative (WP-40 sets it when the human decides, the
@@ -275,8 +323,9 @@ export function isPermissionAskLive(row: NotificationRow, now: number = Date.now
 export function notificationBlockedReason(
 	row: NotificationRow,
 	now: number = Date.now(),
-	block: string | null = hostDecideBlock()
+	hostReason: string | null = hostDecideBlock()
 ): string | null {
+	const block = viewerBlock(row, hostReason) ?? hostReason;
 	if (!block || row.kind !== 'permission') return null;
 	const action = asKnownNotificationAction(row.action);
 	if (action?.kind === 'permission.decide') return isPermissionAskLive(row, now) ? block : null;
@@ -289,58 +338,65 @@ export function notificationBlockedReason(
 export function notificationActionButtons(
 	row: NotificationRow,
 	now: number = Date.now(),
-	block: string | null = hostDecideBlock()
+	hostReason: string | null = hostDecideBlock()
 ): NotificationActionButton[] {
+	const block = viewerBlock(row, hostReason) ?? hostReason;
 	const action = asKnownNotificationAction(row.action);
-	if (!action) {
-		return row.kind === 'invite'
-			? [{ label: 'Open People', variant: 'ghost', run: () => navigate('/settings/people') }]
+	const invite: NotificationActionButton[] =
+		row.kind === 'invite'
+			? [
+					{
+						id: 'open',
+						label: 'Open People',
+						variant: 'ghost',
+						run: () => navigate('/settings/people'),
+					},
+				]
 			: [];
-	}
+	if (!action) return invite;
 
 	switch (action.kind) {
 		case 'permission.decide': {
 			// Resolved or expired: the decision is over, never offer a dead
 			// Allow / Deny. Fall back to opening the terminal that asked.
-			if (!isPermissionAskLive(row, now)) {
-				const terminalId = action.terminalId;
-				return terminalId
-					? [{ label: 'Open terminal', variant: 'ghost', run: () => openTerminalPane(terminalId) }]
-					: [];
-			}
+			const open = openTerminalButton(action.terminalId ?? null);
+			// Routed to another device (§5.1): no dead Allow / Deny here either.
+			if (!isPermissionAskLive(row, now) || block) return open;
 			const { requestId } = action;
-			// Routed to another device (§5.1): no dead Allow / Deny here.
-			if (block) {
-				const terminalId = action.terminalId;
-				return terminalId
-					? [{ label: 'Open terminal', variant: 'ghost', run: () => openTerminalPane(terminalId) }]
-					: [];
-			}
 			return [
 				{
+					id: 'allow',
 					label: 'Allow once',
 					variant: 'primary',
-					run: () => void decidePermissionRow(row.id, 'allow_once', requestId),
+					run: () => decidePermissionRow(row.id, 'allow_once', requestId),
 				},
 				{
+					id: 'deny',
 					label: 'Deny',
 					variant: 'ghost',
-					run: () => void decidePermissionRow(row.id, 'deny', requestId),
+					run: () => decidePermissionRow(row.id, 'deny', requestId),
 				},
+				...open,
 			];
 		}
 		case 'open.terminal': {
-			const sessionId = action.terminalId ?? action.sessionId;
-			return sessionId
-				? [{ label: 'Open terminal', variant: 'ghost', run: () => openTerminalPane(sessionId) }]
-				: [];
+			const [open] = openTerminalButton(action.terminalId ?? action.sessionId);
+			if (!open) return [];
+			return [row.resolvedAt == null ? { ...open, label: 'Answer in terminal' } : open];
 		}
 		case 'open.thread': {
 			// An ACP ask: the thread's own dialog answers it, and since WP-75
 			// so does `permission_decide` (§5.5) while the round-trip waits.
 			const { threadId } = action;
 			const open: NotificationActionButton[] = threadId
-				? [{ label: 'Open thread', variant: 'ghost', run: () => openTerminalPane(threadId) }]
+				? [
+						{
+							id: 'open',
+							label: 'Open thread',
+							variant: 'ghost',
+							run: () => openTerminalPane(threadId),
+						},
+					]
 				: [];
 			const live =
 				row.kind === 'permission' &&
@@ -349,35 +405,66 @@ export function notificationActionButtons(
 			if (!live || block) return open;
 			return [
 				{
+					id: 'allow',
 					label: 'Allow once',
 					variant: 'primary',
-					run: () => void decidePermissionRow(row.id, 'allow_once'),
+					run: () => decidePermissionRow(row.id, 'allow_once'),
 				},
 				{
+					id: 'always',
 					label: 'Always for this project',
 					variant: 'ghost',
-					run: () => void decidePermissionRow(row.id, 'allow_always_project'),
+					run: () => decidePermissionRow(row.id, 'allow_always_project'),
 				},
-				{ label: 'Deny', variant: 'ghost', run: () => void decidePermissionRow(row.id, 'deny') },
+				{
+					id: 'deny',
+					label: 'Deny',
+					variant: 'ghost',
+					run: () => decidePermissionRow(row.id, 'deny'),
+				},
 				...open,
 			];
 		}
 		case 'open.chi_run': {
 			const label = action.status === 'failed' ? 'Open log' : 'Open artifact';
-			return [{ label, variant: 'ghost', run: () => navigate('/automations?view=runs') }];
+			return [
+				{ id: 'open', label, variant: 'ghost', run: () => navigate('/automations?view=runs') },
+			];
 		}
 		case 'open.release_notes':
-			return [{ label: 'Release notes', variant: 'ghost', run: () => navigate('/settings/about') }];
+			return [
+				{
+					id: 'open',
+					label: 'Release notes',
+					variant: 'ghost',
+					run: () => navigate('/settings/about'),
+				},
+			];
 		case 'open.pkg_updates':
-			return [{ label: 'View update', variant: 'ghost', run: () => navigate(NGWA_UPDATES_ROUTE) }];
+			return [
+				{
+					id: 'open',
+					label: 'View update',
+					variant: 'ghost',
+					run: () => navigate(NGWA_UPDATES_ROUTE),
+				},
+			];
 		case 'open.violations':
-			return [{ label: 'Review', variant: 'primary', run: () => navigate(NGWA_VIOLATIONS_ROUTE) }];
+			return [
+				{
+					id: 'open',
+					label: 'Review',
+					variant: 'primary',
+					run: () => navigate(NGWA_VIOLATIONS_ROUTE),
+				},
+			];
 		case 'fix.wsl_network': {
 			// honest-failure-states WP-2. A resolved row is a past episode:
 			// WSL came back, no fix to offer. The fix goes through the shared
 			// flow (lazy: it pulls in the terminal store), which confirms the
 			// disruptive ones first and relaunches sessions after (D-5).
 			const details: NotificationActionButton = {
+				id: 'open',
 				label: 'Details',
 				variant: 'ghost',
 				run: () => navigate(WSL_HEALTH_ROUTE),
@@ -394,6 +481,7 @@ export function notificationActionButtons(
 			const distro = key;
 			return [
 				{
+					id: 'fix',
 					label: fix.label,
 					variant: 'primary',
 					run: () =>
@@ -405,8 +493,6 @@ export function notificationActionButtons(
 			];
 		}
 		default:
-			return row.kind === 'invite'
-				? [{ label: 'Open People', variant: 'ghost', run: () => navigate('/settings/people') }]
-				: [];
+			return invite;
 	}
 }

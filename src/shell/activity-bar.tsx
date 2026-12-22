@@ -589,7 +589,7 @@ function OutboxRailKey({
 	const { tabIndexFor, onItemFocus } = useContext(RovingContext);
 	const pending = usePendingApprovalsCount();
 	const label = 'Outbox approvals';
-	const detail = pending > 0 ? `${pending} pending` : null;
+	const detail = pending > 0 ? `${pending} draft${pending === 1 ? '' : 's'} waiting` : null;
 	return (
 		<RailTooltip label={detail ? `${label} · ${detail}` : label}>
 			<button
