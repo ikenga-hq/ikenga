@@ -4,12 +4,22 @@ import { getLeafIdsInOrder } from '@/lib/panes/pane-reducer';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { MAX_LEAVES, type PaneView } from '@/lib/panes/types';
 import { useShellStore } from '@/lib/shell/shell-store';
-import { fsKind } from '@/lib/tauri-cmd';
+import { fsKind, type SeatView } from '@/lib/tauri-cmd';
 import { toast } from '@/lib/toast';
+import { useDetachedSurfaces } from '@/lib/window/detached-surfaces';
+import { useCompanionStore } from '@/shell/companion/companion-store';
 import { currentDispatchContext, resolveTarget } from '@/shell/companion/resolve-target';
-import { mountTerminalAt, openSessionInPane } from '@/shell/companion/seat-actions';
+import {
+	mountOfTerminal,
+	mountTerminalAt,
+	openSessionInPane,
+	selectSeat,
+	selectSession,
+	showSessionList,
+} from '@/shell/companion/seat-actions';
 import { chiEngineForWrap } from '@/shell/companion/seat-model';
 import type { AgentEngineKind } from '@/terminal/claude-wrap';
+import { useTerminalStore } from '@/terminal/session-store';
 import { createClaudeTerminalSession } from '@/terminal/single-terminal';
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -29,13 +39,30 @@ export function openBeside(view: PaneView): void {
 	noRoom();
 }
 
-/** A terminal shows in one place, so one already in a pane moves. */
-export function openSessionBeside(terminalId: string): void {
+/** Shows a session in the Companion and brings its terminal up. One in its own
+ *  window stays there: finding it must not close the window it was moved to. */
+export function openSession(terminalId: string, seat: SeatView | undefined, beside: boolean): void {
+	if (seat) selectSeat(seat);
+	else selectSession(terminalId);
 	const { root, focusedId } = usePaneStore.getState();
-	const full = getLeafIdsInOrder(root).length >= MAX_LEAVES;
-	if (!full) mountTerminalAt(terminalId, focusedId, 'right', null);
+	const ptyId = useTerminalStore.getState().tabs.find((t) => t.id === terminalId)?.ptyId;
+	const windows = useDetachedSurfaces.getState().surfaceToWindow;
+	if (mountOfTerminal(terminalId, root, windows, ptyId).where === 'window') {
+		useCompanionStore.getState().setState('expanded');
+		return;
+	}
+	const full = beside && getLeafIdsInOrder(root).length >= MAX_LEAVES;
+	// A terminal shows in one place, so one already in a pane moves.
+	if (beside && !full) mountTerminalAt(terminalId, focusedId, 'right', null);
 	openSessionInPane(terminalId);
 	if (full) noRoom();
+}
+
+/** A seat with no terminal: the Companion and the Chi sidebar show it. */
+export function showSeat(seat: SeatView): void {
+	selectSeat(seat);
+	showSessionList();
+	useCompanionStore.getState().setState('expanded');
 }
 
 /** A file opens; a folder is shown in the sidebar's Files. */

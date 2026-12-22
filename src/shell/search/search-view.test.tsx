@@ -48,6 +48,9 @@ import { usePaneStore } from '@/lib/panes/pane-store';
 import { useFilesStore } from '@/lib/shell/files-store';
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { Project } from '@/lib/tauri-cmd';
+import { useDetachedSurfaces } from '@/lib/window/detached-surfaces';
+import { useCompanionStore } from '@/shell/companion/companion-store';
+import { useTerminalStore } from '@/terminal/session-store';
 import { placeLate, SearchView } from './search-view';
 
 const close = vi.fn();
@@ -329,6 +332,42 @@ describe('what it lists', () => {
 		await waitFor(() =>
 			expect(tabs()).toMatchObject([{ kind: 'route', path: '/settings/appearance' }])
 		);
+	});
+});
+
+describe('sessions', () => {
+	const terminal = (id: string, title: string) =>
+		({
+			id,
+			title,
+			ptyId: `pty-${id}`,
+			status: 'running',
+			mode: 'ephemeral',
+			createdAt: 1,
+			spec: { cwd: '/a', cmd: ['claude'], wrap: { engine: 'claude' } },
+		}) as never;
+	afterEach(() => {
+		useTerminalStore.setState({ tabs: [] });
+		useDetachedSurfaces.setState({ surfaceToWindow: {} });
+	});
+
+	it('opening one shows it in the Companion too, and leaves the target alone', async () => {
+		useTerminalStore.setState({ tabs: [terminal('t1', 'split rounding')] });
+		const target = useShellStore.getState().companion.activeTarget;
+		mount().type('@rounding');
+		await userEvent.click(await screen.findByRole('option', { name: /split rounding/ }));
+		await waitFor(() => expect(tabs()).toEqual([{ kind: 'terminal', sessionId: 't1' }]));
+		expect(useShellStore.getState().companion.activeTarget).toEqual(target);
+	});
+
+	it('one in its own window stays there', async () => {
+		useTerminalStore.setState({ tabs: [terminal('t1', 'split rounding')] });
+		useDetachedSurfaces.setState({ surfaceToWindow: { 'terminal:pty-t1': 'win-2' } });
+		mount().type('@rounding');
+		await userEvent.click(await screen.findByRole('option', { name: /split rounding/ }));
+		await waitFor(() => expect(useCompanionStore.getState().state).toBe('expanded'));
+		expect(tabs()).toEqual([{ kind: 'route', path: '/' }]);
+		expect(useDetachedSurfaces.getState().surfaceToWindow).toEqual({ 'terminal:pty-t1': 'win-2' });
 	});
 });
 

@@ -164,6 +164,8 @@ test('the title-row box opens it; nothing typed shows recent sessions and files'
 	await page.getByTestId('title-search').click();
 	await expect(group(page, 'sessions')).toContainText('Recent sessions');
 	await expect(row(page, /^@lead/)).toContainText('wants to run a command');
+	// A seat with a run and no terminal reads as it does in the sidebar.
+	await expect(row(page, /^@nightly/)).toContainText('working');
 	await expect(group(page, 'files')).toContainText('README.md');
 	await expect(group(page, 'actions')).toHaveCount(0);
 	await page.keyboard.press('Escape');

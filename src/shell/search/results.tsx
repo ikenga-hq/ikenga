@@ -22,10 +22,10 @@ import { useShellStore } from '@/lib/shell/shell-store';
 import { type ArtifactRow, fsKind, fsSearch } from '@/lib/tauri-cmd';
 import { toast } from '@/lib/toast';
 import { currentShare } from '@/lib/transport';
-import { openBoard } from '@/shell/chi-board/board-store';
-import { openSessionInPane, selectSeat } from '@/shell/companion/seat-actions';
+import { useNow } from '@/lib/use-now';
 import { atName, engineShort } from '@/shell/companion/seat-model';
 import { useSeatRoster } from '@/shell/companion/seat-roster';
+import { stateName, useSessionStates } from '@/shell/companion/session-state';
 import { useProjectSessions } from '@/shell/explorer/sections/sessions';
 import { type OpenSession, useSessions } from '@/shell/home/home-data';
 import { resumePast } from '@/shell/home/resume';
@@ -41,7 +41,7 @@ import { SETTINGS_SECTIONS } from '@/shell/settings/nav';
 import { useTerminalTitles } from '@/terminal/use-terminal-titles';
 import { listViewerRecents } from '@/viewer/lib/recents';
 import { fileName, folderIn, type GroupId, orderFiles, rank, type SearchText } from './match';
-import { openBeside, openHere, openPath, openSessionBeside } from './open';
+import { openBeside, openHere, openPath, openSession, showSeat } from './open';
 
 export interface Hit {
 	id: string;
@@ -111,13 +111,18 @@ function RowIcon({ icon: Icon }: { icon: LucideIcon }) {
 // ─── Sessions ───────────────────────────────────────────────────────────────
 
 function useSessionHits(close: () => void) {
-	const [now] = useState(() => Date.now());
+	const now = useNow(10_000);
 	const needs = useNeedsYou();
 	const sessions = useSessions(needs.rows, now);
 	const projectId = useShellStore((s) => s.activeProjectId);
 	const { mine } = useProjectSessions(projectId);
 	const roster = useSeatRoster();
+	const states = useSessionStates(roster);
 	const titleOf = useTerminalTitles();
+	const seatOf = (terminalId: string) =>
+		roster.seats.find(
+			(s) => s.session?.kind === 'terminal' && s.session.terminal_id === terminalId
+		);
 
 	const then = closingFirst(close);
 	const openHit = (s: OpenSession, detail: string, mark: ReactNode): Hit => {
@@ -131,12 +136,12 @@ function useSessionHits(close: () => void) {
 			verb: 'Open',
 			run: then(() =>
 				terminalId
-					? openSessionInPane(terminalId)
+					? openSession(terminalId, seatOf(terminalId), false)
 					: usePaneStore.getState().navigateFocused('/automations?view=runs')
 			),
 			beside: then(() =>
 				terminalId
-					? openSessionBeside(terminalId)
+					? openSession(terminalId, seatOf(terminalId), true)
 					: openBeside({ kind: 'route', path: '/automations?view=runs' })
 			),
 		};
@@ -168,51 +173,72 @@ function useSessionHits(close: () => void) {
 			also: `shell ${t.title} ${t.spec.cwd}`,
 			mark: <RowIcon icon={SquareTerminal} />,
 			verb: 'Open',
-			run: then(() => openSessionInPane(t.id)),
-			beside: then(() => openSessionBeside(t.id)),
+			run: then(() => openSession(t.id, undefined, false)),
+			beside: then(() => openSession(t.id, undefined, true)),
 		});
 	}
+	const past = new Set(sessions.past.map((p) => p.ref));
+	// Seats the lists above don't cover: a run between turns, or nothing at all.
+	const seats = roster.seats
+		.filter((seat) => {
+			const s = seat.session;
+			const ref = s && (s.kind === 'terminal' ? s.terminal_id : s.run_id);
+			return !(ref && (known.has(`session:${ref}`) || past.has(ref)));
+		})
+		.map((seat) => {
+			const state = states.of(`seat:${seat.id}`);
+			const hit: Hit = {
+				id: `seat:${seat.id}`,
+				label: state.task ? `${atName(seat.name)} · ${state.task}` : atName(seat.name),
+				detail: `${engineShort(seat.engine_id)} · ${stateName(state)}`,
+				also: 'seat session',
+				mark: (
+					<StateMark
+						kind={
+							state.failure
+								? 'failed'
+								: state.group === 'needs'
+									? 'waiting'
+									: state.group === 'working'
+										? 'working'
+										: 'done'
+						}
+					/>
+				),
+				verb: 'Show',
+				run: then(() => showSeat(seat)),
+			};
+			return { hit, over: state.group === 'quiet' && state.doing.kind === 'over' };
+		});
+	recent.push(...seats.filter((s) => !s.over).map((s) => s.hit));
 	for (const p of sessions.past) {
-		if (p.ref) known.add(`session:${p.ref}`);
+		const broke = 'seat' in p.resume && states.of(`seat:${p.resume.seat.id}`).failure !== null;
 		const failed = (e: unknown) =>
 			toast({ label: `Couldn't resume ${p.name}: ${errorText(e)}`, variant: 'error' });
 		recent.push({
 			id: `past:${p.key}`,
 			label: p.about ? `${p.name} · ${p.about}` : p.name,
-			detail: pastText(p, now),
+			detail: broke ? `failed · ${pastText(p, now)}` : pastText(p, now),
 			also: 'session resume',
-			mark: <StateMark kind="done" />,
+			mark: <StateMark kind={broke ? 'failed' : 'done'} />,
 			verb: 'Resume',
 			run: then(() => void resumePast(p).catch(failed)),
 			beside: then(
 				() =>
 					void resumePast(p)
-						.then((id) => id && openSessionBeside(id))
+						.then(
+							(id) => id && openSession(id, 'seat' in p.resume ? p.resume.seat : undefined, true)
+						)
 						.catch(failed)
 			),
 		});
 	}
-	// Seats with nothing to open or resume can still be found.
-	const empty: Hit[] = roster.seats
-		.filter((seat) => {
-			const s = seat.session;
-			const ref = s && (s.kind === 'terminal' ? s.terminal_id : s.run_id);
-			return !(ref && known.has(`session:${ref}`));
-		})
-		.map((seat) => ({
-			id: `seat:${seat.id}`,
-			label: atName(seat.name),
-			detail: `${engineShort(seat.engine_id)} · nothing running`,
-			also: 'seat session',
-			mark: <StateMark kind="done" />,
-			verb: 'Show',
-			run: then(() => {
-				selectSeat(seat);
-				openBoard();
-			}),
-		}));
-
-	return { recent, all: [...recent, ...empty], sessions, needs };
+	return {
+		recent,
+		all: [...recent, ...seats.filter((s) => s.over).map((s) => s.hit)],
+		sessions,
+		needs,
+	};
 }
 
 // ─── Files ──────────────────────────────────────────────────────────────────
