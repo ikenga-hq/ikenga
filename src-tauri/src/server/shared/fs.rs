@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::rename_new::rename_new;
+
 /// Resolves a caller's path to a canonical path inside the allowlist, or
 /// says why not.
 pub type Resolve<'a> = &'a (dyn Fn(&str) -> Result<PathBuf, String> + Sync);
@@ -380,7 +382,8 @@ pub async fn search_skipping(
 /// Rename `from` to the basename `to_name` — in its own folder, or, when
 /// `to_dir` is given, in that folder (a move; plans/file-editing F2). The
 /// source, the destination folder and the resolved destination must all be
-/// inside the allowlist. The destination must not already exist, and a folder
+/// inside the allowlist. The destination must not already exist (checked in one
+/// step with the rename, so nothing written meanwhile is replaced), and a folder
 /// cannot move into itself. Returns the resolved destination.
 pub async fn rename(
     resolve: Resolve<'_>,
@@ -410,13 +413,39 @@ pub async fn rename(
     if resolved_dest != resolved_from && resolved_dest.starts_with(&resolved_from) {
         return Err("cannot move a folder into itself".to_string());
     }
-    if tokio::fs::metadata(&resolved_dest).await.is_ok() {
-        return Err(format!("destination exists: {}", resolved_dest.display()));
+    // Where case doesn't count, `A.html` finds `a.html` itself: not in the way.
+    if recases(&resolved_from, &resolved_dest, &dest) {
+        tokio::fs::rename(&resolved_from, &dest)
+            .await
+            .map_err(|e| format!("rename failed: {e}"))?;
+        return Ok(path_string(&dest));
     }
-    tokio::fs::rename(&resolved_from, &resolved_dest)
+    let (src, dst) = (resolved_from, resolved_dest.clone());
+    tokio::task::spawn_blocking(move || rename_new(&src, &dst))
         .await
-        .map_err(|e| format!("rename failed: {e}"))?;
+        .map_err(|e| format!("rename failed: {e}"))?
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                format!("destination exists: {}", resolved_dest.display())
+            }
+            _ => format!("rename failed: {e}"),
+        })?;
     Ok(path_string(&resolved_dest))
+}
+
+/// `dest` is another spelling of `from`'s own name, in the same folder, and
+/// leads to that very file. (Not a link beside it, which can have such a name
+/// where case does count.)
+fn recases(from: &Path, resolved_dest: &Path, dest: &Path) -> bool {
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    let (Some(old), Some(new)) = (name(from), name(dest)) else {
+        return false;
+    };
+    resolved_dest == from
+        && old != new
+        && old.to_lowercase() == new.to_lowercase()
+        && from.parent() == dest.parent()
+        && dest.symlink_metadata().is_ok_and(|m| !m.is_symlink())
 }
 
 fn path_string(p: &Path) -> String {
@@ -950,6 +979,76 @@ mod trash_tests {
         let st = stat(&resolve, big.to_str().unwrap()).await.unwrap();
         assert_eq!(st.size, FS_PREVIEW_MAX_BYTES + 1);
         assert!(!st.is_dir);
-        assert!(stat(&resolve, tmp.path().to_str().unwrap()).await.unwrap().is_dir);
+        assert!(
+            stat(&resolve, tmp.path().to_str().unwrap())
+                .await
+                .unwrap()
+                .is_dir
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod rename_tests {
+    use super::*;
+    use std::fs;
+
+    fn as_is(p: &str) -> Result<PathBuf, String> {
+        Ok(PathBuf::from(p))
+    }
+
+    /// Several take one free name at the same moment. With the check and the
+    /// rename as two steps, more than one finds it free, and the last replaces
+    /// the others' files.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn of_several_renames_to_one_name_exactly_one_wins_and_no_file_is_lost() {
+        const EACH: usize = 8;
+        let tmp = tempfile::tempdir().unwrap();
+        for round in 0..100 {
+            let dir = tmp.path().join(round.to_string());
+            fs::create_dir(&dir).unwrap();
+            let start = std::sync::Arc::new(tokio::sync::Barrier::new(EACH));
+            let tasks: Vec<_> = (0..EACH)
+                .map(|i| {
+                    let from = dir.join(format!("from-{i}"));
+                    fs::write(&from, i.to_string()).unwrap();
+                    let start = start.clone();
+                    tokio::spawn(async move {
+                        start.wait().await;
+                        rename(&as_is, &from.to_string_lossy(), "to", None).await
+                    })
+                })
+                .collect();
+            let mut won = 0;
+            for t in tasks {
+                match t.await.unwrap() {
+                    Ok(_) => won += 1,
+                    Err(e) => assert!(e.starts_with("destination exists: "), "{e}"),
+                }
+            }
+            assert_eq!(won, 1, "round {round}");
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), EACH, "round {round}");
+        }
+    }
+
+    /// What `rename` lets through where case doesn't count. Here both names
+    /// exist, as they seem to there; a real one needs macOS or Windows.
+    #[test]
+    fn only_the_same_file_by_another_case_counts_as_recasing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |n: &str| tmp.path().join(n);
+        for n in ["a.html", "A.html", "b.html"] {
+            fs::write(at(n), n).unwrap();
+        }
+        std::os::unix::fs::symlink("a.html", at("A.HTML")).unwrap();
+        let from = at("a.html");
+        assert!(recases(&from, &from, &at("A.html")));
+        assert!(!recases(&from, &from, &at("a.html")), "the same name");
+        assert!(!recases(&from, &from, &at("b.html")), "another name");
+        assert!(!recases(&from, &from, &at("A.HTML")), "a link beside it");
+        assert!(
+            !recases(&from, &at("A.html"), &at("A.html")),
+            "another file"
+        );
     }
 }

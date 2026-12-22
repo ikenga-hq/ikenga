@@ -4,7 +4,7 @@
 //! called from inside an artifact), this command decides where the
 //! structured prompt should land:
 //!
-//! - **Terminal** — preferred when an active claude PTY exists. Writes a
+//! - **Terminal** — preferred when an active claude PTY exists. Types a
 //!   one-line prompt referencing the pin id; claude then pulls the full
 //!   payload via `mcp-iyke.read_pin(id)`.
 //! - **Chi** — spawns a headless one-off agent run (`chi_run`) seeded with
@@ -24,12 +24,10 @@
 //! Per-click override goes through the `override_sink` argument. Without
 //! it the dispatcher auto-detects.
 //!
-//! Failure modes:
-//! - **Busy PTY**: a future enhancement; v0 always writes immediately.
-//! - **No mcp-iyke**: handled implicitly — claude in the terminal will fail
-//!   the `read_pin` call and surface the error to the user.
-//! - **Dead PTY mid-write**: falls back to clipboard rather than dropping
-//!   the pin, and the recorded sink reflects what actually happened.
+//! When the session can't take it (it asks the person something, that can't be
+//! told, several run and none was chosen, or something else is typed in it),
+//! this fails with the reason and records nothing: see `shared::type_line`. With
+//! no session running claude at all, the clipboard gets it.
 
 use std::sync::Arc;
 
@@ -40,7 +38,7 @@ use super::comments::{comment_get, comment_record_routing};
 use super::db::PaDb;
 use crate::pty::PtyManager;
 pub use crate::server::shared::comment_route::{
-    parent_dir, pick_claude_pty, standalone_prompt, terminal_line, RouteResult, RouteSink,
+    parent_dir, standalone_prompt, type_into_claude, RouteResult, RouteSink, Typed,
 };
 
 /// Dispatch a pin to its routing sink. The FE typically invokes this
@@ -59,41 +57,26 @@ pub async fn comment_route(
 ) -> Result<RouteResult, String> {
     let comment = comment_get(db.clone(), id).await?;
 
-    // Pick the active claude PTY, if any. This is the auto-detect path.
-    let claude_pty = pick_claude_pty(&pty, preferred_pty_id.as_deref());
-
-    // Auto-detect prefers a live claude PTY (zero cost, immediate context)
-    // and otherwise falls back to clipboard — never to chi, because
-    // spawning an agent spends tokens and must stay an explicit choice.
-    let chosen = override_sink.unwrap_or(if claude_pty.is_some() {
-        RouteSink::Terminal
-    } else {
-        RouteSink::Clipboard
-    });
-
     let mut pty_id_used: Option<String> = None;
     let mut pty_foreground_used: Option<String> = None;
     let mut run_id_used: Option<String> = None;
     let mut clipboard_text: Option<String> = None;
 
-    match chosen {
-        RouteSink::Terminal => {
-            if let Some((pty_id, fg_name)) = &claude_pty {
-                if pty
-                    .write(pty_id, terminal_line(&comment).as_bytes())
-                    .is_ok()
-                {
-                    pty_id_used = Some(pty_id.clone());
-                    pty_foreground_used = Some(fg_name.clone());
-                }
+    // Automatic: a live claude session (no cost, and it knows the context), else
+    // the clipboard; never chi, which spends tokens and must be asked for.
+    let mut chosen = override_sink.unwrap_or(RouteSink::Terminal);
+    if chosen == RouteSink::Terminal {
+        // An error is the whole answer: it wasn't sent, and nothing is recorded.
+        match type_into_claude(&pty, preferred_pty_id.as_deref(), &comment).await? {
+            Typed::Into(id, name) => {
+                pty_id_used = Some(id);
+                pty_foreground_used = Some(name);
             }
-            // The PTY died between the snapshot and the write, or the caller
-            // forced `terminal` with nothing running. Degrade to clipboard so
-            // the pin is never silently dropped.
-            if pty_id_used.is_none() {
-                clipboard_text = Some(standalone_prompt(&comment));
-            }
+            Typed::Nowhere => chosen = RouteSink::Clipboard,
         }
+    }
+    match chosen {
+        RouteSink::Terminal => {}
         RouteSink::Chi => {
             let opts = ChiRunOpts {
                 engine_id: "claude-code".to_string(),
@@ -123,13 +106,7 @@ pub async fn comment_route(
         }
     }
 
-    // Record what actually happened, not what was asked for: a `terminal`
-    // request that fell through is audited as `clipboard`.
-    let recorded_sink = match chosen {
-        RouteSink::Terminal if pty_id_used.is_none() => RouteSink::Clipboard,
-        other => other,
-    };
-    let recorded_sink = recorded_sink.as_str();
+    let recorded_sink = chosen.as_str();
 
     let updated =
         comment_record_routing(db, comment.id, recorded_sink.to_string(), None, None).await?;
