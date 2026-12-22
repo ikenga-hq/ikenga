@@ -107,19 +107,19 @@ impl T1Access {
     /// unrevoked and at the resolution's `grant_epoch`, else `view` (fail
     /// closed): a tier change bumps the epoch, so a stale resolution never
     /// carries a stale (higher) tier.
-    async fn tier_of(&self, ctx: &PrincipalCtx, parts: &Parts) -> Tier {
+    async fn tier_of(&self, ctx: &PrincipalCtx, parts: &Parts) -> (Tier, Option<String>) {
         let device_id = match &ctx.via {
-            Credential::Session { .. } => return Tier::Full,
+            Credential::Session { .. } => return (Tier::Full, None),
             Credential::DeviceGrant { device_id } => device_id,
             // Never produced under T1 (§2.4); grant nothing beyond view.
-            Credential::OperatorBearer => return Tier::View,
+            Credential::OperatorBearer => return (Tier::View, None),
         };
         if let Some(ResolvedDevice {
             auth: DeviceAuth::Valid { row, .. },
         }) = parts.extensions.get::<ResolvedDevice>()
         {
             if &row.device_id == device_id {
-                return row.tier;
+                return (row.tier, Some(row.name.clone()));
             }
         }
         let epoch = parts.extensions.get::<Epochs>().and_then(|e| e.grant_epoch);
@@ -128,8 +128,10 @@ impl T1Access {
             Err(_) => None,
         };
         match row {
-            Some(r) if !r.is_revoked() && epoch.map_or(true, |e| e == r.grant_epoch) => r.tier,
-            _ => Tier::View,
+            Some(r) if !r.is_revoked() && epoch.map_or(true, |e| e == r.grant_epoch) => {
+                (r.tier, Some(r.name))
+            }
+            _ => (Tier::View, None),
         }
     }
 
@@ -144,7 +146,7 @@ impl T1Access {
         parts: &Parts,
     ) -> Result<BrokerCtx, AccessError> {
         let via = Via::from(&ctx.via);
-        let tier = self.tier_of(ctx, parts).await;
+        let (tier, device_name) = self.tier_of(ctx, parts).await;
         let device_id = ctx.via.device_id().map(str::to_string);
         let selected = super::share::broker_select(self, ctx, parts).await?;
         let routing_ok =
@@ -174,6 +176,7 @@ impl T1Access {
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string),
             routing_withheld_approve,
+            device_name,
             ..Default::default()
         }
         .with_host_from(&parts.headers);
@@ -566,6 +569,11 @@ impl Narrower for AccessNarrower {
             let mut pairs = vec![(CAPS_HEADER, b.access.caps.to_header())];
             if b.access.is_admin {
                 pairs.push((crate::server::broker::proxy::ADMIN_HEADER, "1".to_string()));
+            }
+            if let Some(name) = &b.access.meta.device_name {
+                let encoded =
+                    percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC);
+                pairs.push((super::DEVICE_NAME_HEADER, encoded.to_string()));
             }
             if let Some(share) = &b.access.share {
                 pairs.extend(super::share::to_child_headers(share));
@@ -1223,6 +1231,37 @@ mod tests {
         let mut p = with_epoch(1);
         p.extensions.insert(socket.clone());
         assert_eq!(t1.ctx_for(&ctx, &p).await.unwrap().access.tier, Tier::Full);
+    }
+
+    /// A child learns a device's name from the broker alone, whatever
+    /// characters it has.
+    #[tokio::test]
+    async fn a_device_name_reaches_the_child() {
+        let (_tmp, t1, ada) = setup().await;
+        let (row, tok) = pair(&t1, ada, Tier::Dispatch).await;
+        let name = "Adaeze’s téléphone, 100%";
+        sqlx::query("UPDATE devices SET name = ? WHERE device_id = ?")
+            .bind(name)
+            .bind(&row.device_id)
+            .execute(&t1.pool)
+            .await
+            .unwrap();
+        let parts = parts_with("authorization", &format!("Bearer {tok}"));
+        let Resolution::Resolved { ctx, .. } = DeviceGrantResolver(t1.clone())
+            .resolve(&parts)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let n = AccessNarrower(t1.clone())
+            .narrow(&ctx, &parts)
+            .await
+            .unwrap();
+        let headers: axum::http::HeaderMap = n.headers.into_iter().collect();
+        let child = crate::access::DaemonAccess::principal_child(Default::default());
+        let ctx = child.child_ctx(&headers, Default::default());
+        assert_eq!(ctx.meta.device_name.as_deref(), Some(name));
     }
 
     /// §4.5.2 hook site (review F-1): a share selection reaches

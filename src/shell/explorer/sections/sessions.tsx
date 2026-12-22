@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, LayoutGrid, TerminalSquare } from 'lucide-react';
+import { ChevronDown, ChevronRight, LayoutGrid, Plus, TerminalSquare } from 'lucide-react';
 import { ListRow } from '@/components/ui/list-row';
 import { cn } from '@/components/ui/utils';
 import { usePaneStore } from '@/lib/panes/pane-store';
@@ -10,6 +10,21 @@ import { createTerminalSession } from '@/terminal/single-terminal';
 import { EmptyState } from '@/components/states';
 import { EffectiveContextMenu } from '@/shell/menu/effective-context-menu';
 import { handToChi } from '@/shell/companion/companion-store';
+import { currentShare } from '@/lib/transport';
+import type { SessionRow } from '@/lib/transport/chat-client';
+import { EngineLogo } from '@/conversation/engine-logo';
+import { StateMark } from '@/conversation/state-mark';
+import { openConversation, openNewSession } from '@/shell/conversations/open';
+import {
+	byAttention,
+	conversationsEnabled,
+	conversationTitle,
+	inProject,
+	refreshConversations,
+	STATE_WORD,
+	useConversations,
+	useConversationsEnabled,
+} from '@/shell/conversations/store';
 import { boardIsShowing, openBoard } from '@/shell/chi-board/board-store';
 import type { ExplorerSectionContext } from '../section-registry';
 import { SectionErrorRow } from '../section-error-row';
@@ -38,7 +53,9 @@ export function SessionsSeatsLink(_ctx: ExplorerSectionContext) {
 				'inline-flex h-5 items-center gap-1 rounded-sm border bg-card px-2 text-[11px] text-muted-foreground @max-[15rem]/sechead:px-1',
 				'hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
 				// D-09 `.seclink[aria-current='page']` outranks its `:hover`.
-				onBoard ? 'border-primary text-foreground' : 'border-border-soft hover:border-[var(--border-strong)]'
+				onBoard
+					? 'border-primary text-foreground'
+					: 'border-border-soft hover:border-[var(--border-strong)]'
 			)}
 		>
 			<LayoutGrid className="h-3 w-3" aria-hidden="true" />
@@ -46,6 +63,87 @@ export function SessionsSeatsLink(_ctx: ExplorerSectionContext) {
 			<span className="@max-[15rem]/sechead:sr-only">Seats</span>
 		</button>
 	);
+}
+
+/** The Sessions header's "New" button, beside "Seats". Only while
+ *  conversations are on: before them, a session was always a terminal. */
+export function SessionsNewButton(_ctx: ExplorerSectionContext) {
+	const enabled = useConversationsEnabled();
+	if (!enabled || currentShare()) return null;
+	return (
+		<button
+			type="button"
+			onClick={() => openNewSession()}
+			title="New session: a conversation or a terminal"
+			className="inline-flex h-6 items-center gap-1 rounded-sm px-1.5 text-[11px] text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+		>
+			<Plus className="h-3 w-3" aria-hidden="true" />
+			<span className="@max-[15rem]/sechead:sr-only">New</span>
+		</button>
+	);
+}
+
+/** What Explorer lists: this project's conversations, and those in no project
+ *  at all, which would otherwise be nowhere. What waits on the person first. */
+export function useProjectConversations(projectId: string): {
+	own: SessionRow[];
+	loose: SessionRow[];
+} {
+	const { rows } = useConversations();
+	const projects = useShellStore((s) => s.projects);
+	return useMemo(() => {
+		const here = projects.find((p) => p.id === projectId) ?? { id: projectId, root_path: null };
+		return {
+			own: byAttention(rows.filter((r) => inProject(r, here))),
+			loose: byAttention(
+				rows.filter((r) => !inProject(r, here) && !projects.some((p) => inProject(r, p)))
+			),
+		};
+	}, [rows, projects, projectId]);
+}
+
+/** Counts what the section lists as this project's, and what is in none. */
+export function useSessionsCount({ projectId }: ExplorerSectionContext): number {
+	const { mine } = useProjectSessions(projectId);
+	const { own, loose } = useProjectConversations(projectId);
+	return mine.length + own.length + loose.length;
+}
+
+function ConversationRows({ rows }: { rows: SessionRow[] }) {
+	const current = usePaneStore((s) => {
+		const view = s.focusedView();
+		return view?.kind === 'conversation' ? view.sessionId : null;
+	});
+	return rows.map((r) => (
+		<EffectiveContextMenu
+			key={r.id}
+			menuId="session"
+			builtinsNeedHandler
+			handlers={{
+				open: () => openConversation(r.id),
+				'open-to-side': () => openConversation(r.id, { toSide: true }),
+				'hand-to-chi': () => handToChi(conversationTitle(r)),
+			}}
+		>
+			<ListRow
+				size="sm"
+				selected={current === r.id}
+				aria-current={current === r.id ? 'true' : undefined}
+				onActivate={() => openConversation(r.id)}
+				title={`${conversationTitle(r)}\n${r.cwd}`}
+				className="w-full gap-1.5 px-2"
+			>
+				<span aria-hidden="true" className="flex shrink-0">
+					<StateMark state={r.state} />
+				</span>
+				<EngineLogo engine={r.engine_id} size={12} />
+				<span className="min-w-0 flex-1 truncate text-xs text-foreground">
+					{conversationTitle(r)}
+				</span>
+				<span className="shrink-0 text-[10px] text-muted-foreground">{STATE_WORD[r.state]}</span>
+			</ListRow>
+		</EffectiveContextMenu>
+	));
 }
 
 /**
@@ -83,6 +181,10 @@ export function useProjectSessions(projectId: string): {
 }
 
 export function SessionsSection({ projectId }: ExplorerSectionContext) {
+	const conversationsOn = useConversationsEnabled();
+	const { own, loose } = useProjectConversations(projectId);
+	const listed = own.length + loose.length;
+	const listError = useConversations().error;
 	const { mine, elsewhere } = useProjectSessions(projectId);
 	const [showElsewhere, setShowElsewhere] = useState(false);
 	const restoreError = useTerminalStore((s) => s.restoreError);
@@ -99,6 +201,10 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 	}, []);
 
 	const handleStartSession = useCallback(() => {
+		if (conversationsEnabled() && !currentShare()) {
+			openNewSession();
+			return;
+		}
 		const sessionId = createTerminalSession();
 		const { focusedId, addTab } = usePaneStore.getState();
 		addTab(focusedId, { kind: 'terminal', sessionId });
@@ -115,10 +221,23 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 		/>
 	) : null;
 
-	const nothingOpen = mine.length === 0 && elsewhere.length === 0;
+	const listRow = listError ? (
+		<SectionErrorRow
+			message="Couldn't read the conversations"
+			onRetry={() => void refreshConversations()}
+			actionLabel="Try again"
+		/>
+	) : null;
 
-	if (nothingOpen && restoreRow) {
-		return <div className="py-1">{restoreRow}</div>;
+	const nothingOpen = mine.length === 0 && elsewhere.length === 0 && listed === 0;
+
+	if (nothingOpen && (restoreRow || listRow)) {
+		return (
+			<div className="py-1">
+				{restoreRow}
+				{listRow}
+			</div>
+		);
 	}
 
 	if (nothingOpen) {
@@ -127,7 +246,11 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 				data-state="explorer-sessions-empty"
 				icon={TerminalSquare}
 				heading="No sessions in this project"
-				body="A session is a terminal with an engine in it. Starting one also starts the cost and tool feed."
+				body={
+					conversationsOn
+						? 'A session is Claude working on something. Start one as a conversation or in a terminal.'
+						: 'A session is a terminal with an engine in it. Starting one also starts the cost and tool feed.'
+				}
 				action={{ label: 'Start a session', onClick: handleStartSession }}
 			/>
 		);
@@ -178,8 +301,10 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 	return (
 		<div className="py-1">
 			{restoreRow}
+			{listRow}
+			<ConversationRows rows={own} />
 			{mine.map(renderSession)}
-			{mine.length === 0 && (
+			{mine.length === 0 && own.length === 0 && (
 				<div className="flex items-center justify-between gap-2 px-2 py-1 text-xs text-muted-foreground">
 					<span>None in this project</span>
 					<button
@@ -190,6 +315,17 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 						Start a session
 					</button>
 				</div>
+			)}
+			{loose.length > 0 && (
+				<section aria-labelledby="explorer-loose-sessions">
+					<h3
+						id="explorer-loose-sessions"
+						className="m-0 px-2 pb-0.5 pt-2 text-[10px] font-medium text-muted-foreground"
+					>
+						Not in a project
+					</h3>
+					<ConversationRows rows={loose} />
+				</section>
 			)}
 			{elsewhere.length > 0 && (
 				<>

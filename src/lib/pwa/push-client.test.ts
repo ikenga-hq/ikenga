@@ -250,4 +250,15 @@ describe('deep link lookups', () => {
 		await handlePushOpen({ k: 'pairing', r: 'pair:p1' }, { navigate }, deps as never);
 		expect(navigate).toHaveBeenCalledWith('/settings/devices');
 	});
+
+	it('opens the run itself where a surface can show one, else the runs list', async () => {
+		const navigate = vi.fn();
+		const openRun = vi.fn();
+		for (const k of ['run_finished', 'run_failed', 'run_cancelled'] as const) {
+			await handlePushOpen({ k, r: 'run:abc' }, { openRun });
+		}
+		expect(openRun.mock.calls).toEqual([['abc'], ['abc'], ['abc']]);
+		await handlePushOpen({ k: 'run_finished', r: 'run:abc' }, { navigate });
+		expect(navigate).toHaveBeenCalledWith('/automations?view=runs');
+	});
 });

@@ -63,11 +63,13 @@ import { queryKeys } from '@/lib/query-keys';
 import { readSettingsFile } from '@/lib/settings/client';
 import { isDailyAddressEnabled } from '@/lib/settings/daily-address';
 import { useShellStore } from '@/lib/shell/shell-store';
+import { openConversation } from '@/shell/conversations/open';
+import { conversationsEnabled, useConversationsEnabled } from '@/shell/conversations/store';
 import { type ChiCacheRow, chiList, type NotificationRow } from '@/lib/tauri-cmd';
 import { installUnavailableReason } from '@/lib/desktop-only';
 import { confirm as confirmDialog } from '@/lib/transport/dialog-shim';
 import { useUpdater } from '@/lib/updater/use-updater';
-import { decideHookRequest } from '@/shell/notifications/actions';
+import { decideHookRequest, decidePermissionRow } from '@/shell/notifications/actions';
 import { runConsecrationAgain } from '@/shell/onboarding/run-again';
 
 /** Local (not UTC) calendar date, `YYYY-MM-DD`. Deliberately not
@@ -219,6 +221,7 @@ function useProjectRuns() {
 function RunsTile() {
 	const navigateFocused = usePaneStore((s) => s.navigateFocused);
 	const { runs, isLoading, isError, refetch } = useProjectRuns();
+	const conversationsOn = useConversationsEnabled();
 
 	if (isLoading) {
 		return <LoadingState data-state="daily-address-runs-loading" heading="Checking recent runs…" />;
@@ -269,6 +272,20 @@ function RunsTile() {
 					name={r.brief || r.run_id}
 					subtitle={r.engine_id}
 					timestamp={`${RUN_STATUS_LABEL[r.status] ?? r.status} · ${relativeTime(r.ended_at ?? r.last_seen_at ?? r.started_at)}`}
+					actions={
+						conversationsOn && r.owner === 'conversation' ? (
+							<Button
+								type="button"
+								size="sm"
+								variant="outline"
+								className="mr-1"
+								aria-label={`Open ${r.brief || 'conversation'}`}
+								onClick={() => openConversation(r.run_id)}
+							>
+								Open
+							</Button>
+						) : undefined
+					}
 				/>
 			))}
 		</Tile>
@@ -328,7 +345,12 @@ function PermissionActions({ row, onDecided }: { row: NotificationRow; onDecided
 				);
 				if (!ok) return;
 			}
-			const why = await decideHookRequest(decision.requestId, d);
+			// A conversation's ask is only ever its row; a hooks gate may be held
+			// before its row is recorded.
+			const why =
+				decision.via === 'session'
+					? await decidePermissionRow(row.id, d === 'denied' ? 'deny' : 'allow_once')
+					: await decideHookRequest(decision.requestId, d);
 			if (why) {
 				setRefused(why);
 				return;
@@ -364,6 +386,8 @@ function PermissionActions({ row, onDecided }: { row: NotificationRow; onDecided
 			if (id) return openTerminalPane(id);
 		} else if (action?.kind === 'open.thread' && action.threadId) {
 			return openTerminalPane(action.threadId);
+		} else if (action?.kind === 'open.session' && conversationsEnabled()) {
+			return openConversation(action.sessionId);
 		}
 		navigateFocused('/chi');
 	};

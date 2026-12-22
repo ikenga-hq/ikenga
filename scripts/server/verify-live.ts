@@ -3,7 +3,7 @@
  *
  * Nothing here is stubbed: every check drives the daemon's real HTTP and
  * WebSocket surface, against real PTYs and (for section 7) the real
- * antigravity CLI. It exists because the two worst defects in this work —
+ * claude CLI. It exists because the two worst defects in this work —
  * a `tokio::join!` that never returned, and a deleted stylesheet import —
  * both compiled clean and passed every offline gate.
  *
@@ -14,8 +14,9 @@
  *   IKENGA_VERIFY_URL=http://127.0.0.1:4477 IKENGA_AUTH_TOKEN=<token> \
  *     bun run scripts/server/verify-live.ts
  *
- * Section 7 needs `agy` on PATH; it reports a real error rather than a
- * silent pass when the CLI is absent.
+ * Section 7 needs a signed-in `claude` on PATH and spends one short turn; it
+ * reports a real error rather than a silent pass when the CLI is absent.
+ * `verify-sessions.ts` covers conversations in depth, with no account.
  */
 const BASE = process.env.IKENGA_VERIFY_URL ?? 'http://127.0.0.1:4477';
 const WS_BASE = BASE.replace(/^http/, 'ws');
@@ -251,137 +252,114 @@ const termId = `verify-term-${Date.now()}`;
 	} catch {}
 }
 
-console.log('\n=== 6. Chat WS: the join! deadlock (F-1) ===');
-{
-	const threadId = `verify-chat-${Date.now()}`;
-	const ws = new WebSocket(`${WS_BASE}/ws/chat/${threadId}?token=${TOKEN}`);
-	const updates: any[] = [];
+/** One device on a conversation (docs/chat/spec.md §6). */
+async function openChat(id: string, from?: { epoch: string; after_seq: number }) {
+	const ws = new WebSocket(`${WS_BASE}/ws/chat/${id}?token=${TOKEN}`);
+	const got: any[] = [];
+	let closed: number | null = null;
 	ws.addEventListener('message', (e: any) => {
 		try {
-			updates.push(JSON.parse(e.data));
+			got.push(JSON.parse(e.data));
 		} catch {}
+	});
+	ws.addEventListener('close', (e: any) => {
+		closed = e.code;
 	});
 	await new Promise<void>((res, rej) => {
 		ws.addEventListener('open', () => res());
 		ws.addEventListener('error', () => rej(new Error('chat ws failed to open')));
 	});
-
-	// Unknown engine: must terminate, and must say so rather than echoing.
-	ws.send(JSON.stringify({ type: 'prompt', prompt: 'hello', engine: 'no-such-engine' }));
-	const t0 = Date.now();
-	const settled = await (async () => {
-		while (Date.now() - t0 < 15000) {
-			if (
-				updates.some((u) => u?.params?.update?.status === 'idle' && u?.params?.update?.stop_reason)
-			)
-				return true;
-			await sleep(100);
-		}
-		return false;
-	})();
-	check(
-		'a turn reaches a terminal status instead of hanging the socket',
-		settled,
-		`${Date.now() - t0}ms, ${updates.length} updates`
-	);
-
-	const errUpdate = updates.find((u) => u?.params?.update?.type === 'error');
-	check(
-		'an unknown engine returns an error, not a fabricated reply',
-		!!errUpdate && /Unknown engine/i.test(errUpdate.params.update.error?.message ?? ''),
-		JSON.stringify(errUpdate?.params?.update)
-	);
-	const echoed = updates.some((u) =>
-		JSON.stringify(u?.params?.update ?? {}).includes('Received prompt for')
-	);
-	check('the old echo-stub response is gone', !echoed);
-
-	const stop = updates.find(
-		(u) => u?.params?.update?.status === 'idle' && u?.params?.update?.stop_reason
-	)?.params?.update?.stop_reason;
-	check(
-		'stop_reason is ACP snake_case, not Debug-formatted',
-		typeof stop === 'string' && /^[a-z_]+$/.test(stop) && stop !== 'endturn',
-		`stop_reason=${stop}`
-	);
-
-	// The socket must still be readable after a completed turn — that is the
-	// deadlock. A hung join! would leave this unanswered.
-	ws.send(JSON.stringify({ type: 'cancel' }));
-	const aliveAfter = await (async () => {
-		const before = updates.length;
+	const send = (m: Record<string, unknown>) => ws.send(JSON.stringify(m));
+	send({ type: 'attach', ...from });
+	const until = async (pred: (m: any) => boolean, ms: number) => {
 		const t = Date.now();
-		while (Date.now() - t < 5000) {
-			if (updates.length > before) return true;
-			await sleep(100);
+		while (Date.now() - t < ms) {
+			const hit = got.find(pred);
+			if (hit) return hit;
+			await sleep(50);
 		}
-		return false;
-	})();
-	check('socket still processes messages after a turn completes (no deadlock)', aliveAfter);
-	ws.close();
+		return null;
+	};
+	return { ws, got, send, until, closed: () => closed };
 }
 
-console.log('\n=== 7. Chat WS against the real antigravity CLI ===');
+console.log('\n=== 6. Conversations: the socket without an engine ===');
+const before = await rpc('settings_read_file', { scope: 'personal' });
+await rpc('settings_write_field', {
+	scope: 'personal',
+	field: 'workspace.conversations',
+	value: true,
+});
 {
-	const threadId = `verify-agy-${Date.now()}`;
-	const ws = new WebSocket(`${WS_BASE}/ws/chat/${threadId}?token=${TOKEN}`);
-	const updates: any[] = [];
-	ws.addEventListener('message', (e: any) => {
-		try {
-			updates.push(JSON.parse(e.data));
-		} catch {}
-	});
-	await new Promise<void>((res) => ws.addEventListener('open', () => res()));
-
-	ws.send(
-		JSON.stringify({
-			type: 'prompt',
-			prompt: 'Reply with exactly the word PONG and nothing else.',
-			engine: 'antigravity-cli',
-			cwd: '/tmp',
-		})
-	);
-
-	const t0 = Date.now();
-	const settled = await (async () => {
-		while (Date.now() - t0 < 90000) {
-			if (
-				updates.some((u) => u?.params?.update?.status === 'idle' && u?.params?.update?.stop_reason)
-			)
-				return true;
-			await sleep(200);
-		}
-		return false;
-	})();
-	const elapsed = Date.now() - t0;
+	const gone = await openChat(crypto.randomUUID());
+	const err = await gone.until((m) => m.type === 'error', 5000);
+	await sleep(300);
 	check(
-		`real antigravity turn terminates (${elapsed}ms)`,
-		settled,
-		`${updates.length} updates received`
+		'a conversation that is not there is refused for good',
+		err?.code === 'not_found' && gone.closed() === 4404,
+		`${JSON.stringify(err)} close=${gone.closed()}`
 	);
 
-	const stop = updates.find(
-		(u) => u?.params?.update?.status === 'idle' && u?.params?.update?.stop_reason
-	)?.params?.update?.stop_reason;
-	console.log(`        stop_reason=${stop}`);
-	const errs = updates.filter((u) => u?.params?.update?.type === 'error');
-	if (errs.length) console.log(`        error: ${JSON.stringify(errs[0].params.update.error)}`);
-	const deltas = updates.filter((u) => {
-		const s = JSON.stringify(u?.params?.update ?? {});
-		return (
-			s.includes('agent_message_chunk') || s.includes('AgentMessageChunk') || s.includes('text')
-		);
+	const made = await rpc('session_create', { cwd: '/tmp', title: 'verify-live' });
+	const id = made.body?.data?.id;
+	check('session_create answers with the conversation', !!id, JSON.stringify(made.body));
+	const chat = await openChat(id);
+	const hello = await chat.until((m) => m.type === 'hello', 5000);
+	check('attach is answered with hello', hello?.session?.id === id, JSON.stringify(hello));
+	chat.send({ type: 'no_such_message' });
+	const refused = await chat.until((m) => m.type === 'error', 5000);
+	check('an unknown message gets an error, not silence', refused?.re === 'no_such_message');
+	chat.send({ type: 'cancel' });
+	const ack = await chat.until((m) => m.type === 'ack' && m.re === 'cancel', 5000);
+	check('cancel with nothing running says so', ack?.was_running === false, JSON.stringify(ack));
+	chat.ws.close();
+	await rpc('session_archive', { sessionId: id });
+}
+
+console.log('\n=== 7. A turn on the real claude CLI, finished with nobody watching ===');
+{
+	const made = await rpc('session_create', { cwd: '/tmp', title: 'verify-live turn' });
+	const id = made.body?.data?.id;
+	const phone = await openChat(id);
+	const hello = await phone.until((m) => m.type === 'hello', 5000);
+	phone.send({
+		type: 'prompt',
+		client_id: 'verify-1',
+		content: [{ type: 'text', text: 'Reply with exactly the word PONG and nothing else.' }],
 	});
-	console.log(`        delta-bearing updates: ${deltas.length}`);
-	if (deltas.length)
-		console.log(`        first: ${JSON.stringify(deltas[0].params.update).slice(0, 240)}`);
+	const ack = await phone.until((m) => m.re === 'prompt', 10_000);
+	check('the prompt is accepted', ack?.type === 'ack', JSON.stringify(ack));
+	phone.ws.close();
+	await sleep(500);
 
+	const laptop = await openChat(id, { epoch: hello?.epoch, after_seq: 0 });
+	const end = await laptop.until((m) => m.event?.type === 'turn_ended', 90_000);
+	check('the turn ends without the device that sent it', !!end, `${laptop.got.length} messages`);
+	const seqs = laptop.got.filter((m) => m.type === 'event').map((m) => m.seq);
 	check(
-		'a real turn either streams deltas or reports a real error — never silent success',
-		deltas.length > 0 || errs.length > 0 || stop === 'refusal',
-		`stop=${stop} deltas=${deltas.length} errs=${errs.length}`
+		'another device replays all of it, once and in order',
+		seqs.length > 0 && seqs.every((s, i) => s === i + 1),
+		JSON.stringify(seqs)
 	);
-	ws.close();
+	const said = laptop.got
+		.filter((m) => m.event?.sessionUpdate === 'agent_message_chunk')
+		.map((m) => m.event.content?.text ?? '')
+		.join('');
+	console.log(`        ended: ${JSON.stringify(end?.event)}  said: ${said.slice(0, 80)}`);
+	check(
+		'it says something or reports why not — never silent success',
+		said.length > 0 || !!end?.event?.error || end?.event?.reason === 'error',
+		JSON.stringify(end?.event)
+	);
+	laptop.ws.close();
+	await rpc('session_archive', { sessionId: id });
+}
+if (before.body?.data?.settings?.workspace?.conversations !== true) {
+	await rpc('settings_write_field', {
+		scope: 'personal',
+		field: 'workspace.conversations',
+		value: false,
+	});
 }
 
 console.log(`\n${'='.repeat(60)}`);

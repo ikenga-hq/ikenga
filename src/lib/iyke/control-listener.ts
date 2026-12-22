@@ -26,6 +26,8 @@ import {
 	normalizeMode,
 	useShellStore,
 } from '@/lib/shell/shell-store';
+import { isSessionId } from '@/lib/panes/pane-address';
+import { conversationsEnabled, NEW_CONVERSATION } from '@/shell/conversations/store';
 import { createTerminalSession } from '@/terminal/single-terminal';
 
 interface GoPayload {
@@ -202,7 +204,7 @@ export function useIykeControlListener(): void {
  * Returns `null` for anything that doesn't match a known view kind —
  * the caller should drop the event and log a warning.
  */
-function paneViewFromOpenPayload(payload: unknown): PaneView | null {
+export function paneViewFromOpenPayload(payload: unknown): PaneView | null {
 	if (!payload || typeof payload !== 'object') {
 		console.warn('[iyke] iyke:open ignored — non-object payload:', payload);
 		return null;
@@ -259,6 +261,20 @@ function paneViewFromOpenPayload(payload: unknown): PaneView | null {
 					: 'loupe';
 		const vs = typeof p.vs === 'string' ? p.vs : undefined;
 		return { kind: 'artifact-studio', path, density, vs };
+	}
+
+	if (kind === 'conversation') {
+		// The person's own switch decides whether these exist at all.
+		if (!conversationsEnabled()) {
+			console.warn('[iyke] iyke:open conversation ignored — workspace.conversations is off');
+			return null;
+		}
+		const sessionId = p.session_id ?? p.sessionId ?? NEW_CONVERSATION;
+		if (!isSessionId(sessionId)) {
+			console.warn('[iyke] iyke:open conversation ignored — bad session_id:', sessionId);
+			return null;
+		}
+		return { kind: 'conversation', sessionId };
 	}
 
 	console.warn('[iyke] iyke:open ignored — unknown kind:', kind);

@@ -135,9 +135,11 @@ function isViewLive(view: PaneView, liveTerminalIds: Set<string>): boolean {
 		case 'artifact':
 		case 'artifact-studio':
 		case 'scratchpad':
-			// Scratchpad tabs hydrate on mount via /iyke/scratchpad/read.
-			// If the underlying scratchpad was deleted, the view shows a
-			// "not found" state but the tab itself stays restorable.
+		// Scratchpad tabs hydrate on mount via /iyke/scratchpad/read.
+		// If the underlying scratchpad was deleted, the view shows a
+		// "not found" state but the tab itself stays restorable.
+		case 'conversation':
+			// One that was deleted closes its own tab once the server says so.
 			return true;
 		case 'terminal':
 			return liveTerminalIds.has(view.sessionId);

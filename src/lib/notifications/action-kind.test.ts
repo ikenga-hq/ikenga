@@ -57,6 +57,17 @@ describe('asKnownNotificationAction', () => {
 		});
 	});
 
+	it("keeps a conversation's permission.decide as it is", () => {
+		const a = {
+			kind: 'permission.decide',
+			via: 'session',
+			requestId: 'req-4',
+			sessionId: 's-1',
+			expiresAtMs: 5,
+		};
+		expect(asKnownNotificationAction(a)).toEqual(a);
+	});
+
 	it('reads a permission.decide without a recognised via as hooks', () => {
 		const a = asKnownNotificationAction({
 			kind: 'permission.decide',

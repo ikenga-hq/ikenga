@@ -256,6 +256,14 @@ pub fn router(
         .route("/api/backup/export", get(proxy::backup_export_proxy))
         .route("/api/fs/download", get(proxy::fs_download_proxy))
         .route("/api/backup/import", post(proxy::backup_import_proxy))
+        .route(
+            "/api/sessions/:id/attachments",
+            post(proxy::session_files_proxy),
+        )
+        .route(
+            "/api/sessions/:id/attachments/:attachment",
+            get(proxy::session_files_proxy).delete(proxy::session_files_proxy),
+        )
         .route("/auth/logout", post(auth_mod::routes::logout))
         .route("/auth/me", get(auth_mod::routes::me))
         .route("/auth/password", post(auth_mod::routes::change_password))

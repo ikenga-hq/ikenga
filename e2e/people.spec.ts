@@ -924,3 +924,112 @@ for (const mode of ['dark', 'light'] as const) {
 		expect(pageErrors).toEqual([]);
 	});
 }
+
+// The phone client's other screens: a conversation opened from a session row,
+// a run opened from a notification tap, and the new-run form.
+for (const mode of ['dark', 'light'] as const) {
+	test(`remote-client: conversation, run and new-run screens at phone width (${mode})`, async ({
+		page,
+	}, testInfo) => {
+		const pageErrors = trackPageErrors(page);
+		await page.setViewportSize({ width: 390, height: 844 });
+		await seed(page, mode);
+		const run = {
+			run_id: 'run-nightly',
+			engine_id: 'codex',
+			status: 'done',
+			external_id: null,
+			brief: 'Summarise the nightly test results',
+		};
+		const mock = await installRemoteMock(page, {
+			tier: 't0',
+			responses: {
+				access_status: STATUS_DEVICE,
+				access_routing_get: { mode: 'any_approve', deviceId: null, deviceName: null },
+				notifications_list: [],
+				pty_terminal_list: [
+					{ terminal_id: 't1', pty_id: 'p1', label: 'api work', title: '', argv: ['claude'] },
+					{ terminal_id: 't2', pty_id: 'p2', label: 'shell', title: '', argv: ['bash'] },
+				].map((t) => ({ ...t, status: 'running', foreground_command: null })),
+				pty_foreground_snapshot: {
+					p1: { pid: 1, name: 'claude', args: ['claude', '--settings', '/d/claude-hooks-t1.json'] },
+					p2: { pid: 2, name: 'bash', args: ['bash'] },
+				},
+				term_hooks_statusline_snapshot: { t1: { session_id: 'sess-1' } },
+				chi_list: [run],
+				chi_status: { run_id: run.run_id, status: 'done', output: '**All 412 tests passed.**' },
+				claude_read_jsonl: [
+					{ kind: 'session_init', sessionId: 'sess-1' },
+					{ kind: 'user_text', text: 'Why does the login test fail?' },
+					{ kind: 'text', delta: 'I will run it first.' },
+					{ kind: 'tool_use', id: 'a', name: 'Bash', input: { command: 'bun test login' } },
+					{
+						kind: 'tool_result',
+						id: 'a',
+						output: '1 failed: expected 200, got 401',
+						isError: true,
+					},
+					{ kind: 'tool_use', id: 'b', name: 'Read', input: { file_path: 'src/auth/login.ts' } },
+					{ kind: 'tool_result', id: 'b', output: 'export function login() {}', isError: false },
+					{
+						kind: 'text',
+						delta:
+							'The token expires **before** the request is sent.\n\n1. `login()` reads a stale clock\n2. The server answers 401\n\n```ts\nconst now = Date.now();\n```',
+					},
+				],
+				detect_agents: [
+					{ id: 'claude-code', display: 'Claude Code', found: true, auth_status: 'signed_in' },
+					{ id: 'codex', display: 'Codex', found: true, auth_status: 'signed_in' },
+				],
+				project_list: [{ id: 'shop', display_name: 'Shop', root_path: '/w/shop' }],
+				project_get_active: { id: 'shop', display_name: 'Shop', root_path: '/w/shop' },
+				chi_run: { run_id: run.run_id, status: 'running' },
+			},
+		});
+		const shot = (name: string) =>
+			page.screenshot({ path: shotPath(testInfo, `people-remote-${name}-${mode}.png`) });
+
+		// A tap on "run finished", app closed.
+		await page.goto('/automations?view=runs&push=run_finished&ref=run:run-nightly', {
+			waitUntil: 'domcontentloaded',
+		});
+		const client = page.locator('[data-state="remote-client"]');
+		await expect(client).toContainText('All 412 tests passed.', { timeout: MIN });
+		await shot('run');
+		await page.goBack();
+
+		const sessions = client.getByRole('region', { name: 'Sessions' });
+		await sessions.getByRole('button', { name: /shell/ }).click();
+		await expect(sessions).toContainText('No agent is running in this terminal.');
+		await shot('sessions');
+
+		await sessions.getByRole('button', { name: /api work/ }).click();
+		const convo = client.locator('[data-section="conversation"]');
+		await expect(convo).toContainText('Why does the login test fail?');
+		await expect(convo.locator('details[open]')).toHaveCount(0);
+		await shot('conversation');
+		await convo.locator('summary').first().click();
+		await expect(convo).toContainText('expected 200, got 401');
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(convo).toContainText('Why does the login test fail?', { timeout: MIN });
+		expect(
+			await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+		).toBe(true);
+		await client.getByRole('button', { name: 'Back to sessions' }).click();
+
+		await sessions.getByRole('button', { name: 'New run' }).click();
+		const form = client.getByRole('form', { name: 'New run' });
+		await expect(form.getByRole('combobox', { name: 'Project' })).toHaveValue('shop');
+		await form.getByRole('textbox', { name: 'Prompt' }).fill('Update the changelog');
+		await shot('new-run');
+		mock.respond('chi_status', { run_id: run.run_id, status: 'awaiting_auth' });
+		await form.getByRole('button', { name: 'Start run' }).click();
+		await expect(client.getByRole('button', { name: 'Stop run' })).toBeVisible();
+		await expect(client).toContainText('This run asked for permission');
+		await shot('run-stuck');
+		expect(mock.calls.find((c) => c.cmd === 'chi_run')?.args).toEqual({
+			opts: { engineId: 'claude-code', prompt: 'Update the changelog', cwd: '/w/shop' },
+		});
+		expect(pageErrors).toEqual([]);
+	});
+}

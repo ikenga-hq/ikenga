@@ -107,6 +107,9 @@ pub fn chat_event_to_session_updates(event: &ChatEvent) -> Vec<SessionUpdate> {
         // mode/commands updates are separate (CurrentModeUpdate /
         // AvailableCommandsUpdate) and will be wired in Phase 5.
         ChatEvent::SessionInit { .. } => Vec::new(),
+        // Only a transcript read from disk carries these; the client already
+        // has the prompts it sent.
+        ChatEvent::UserText { .. } => Vec::new(),
 
         // Most hooks are diagnostic. Phase 9 will fork `Notification` +
         // `PermissionRequest` into OS notifications + ACP permission

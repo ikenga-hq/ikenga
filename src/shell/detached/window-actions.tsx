@@ -53,7 +53,8 @@ export default function WindowActions({ label, surfaceId }: { label: string; sur
 					Move back to main window
 				</DropdownMenuItem>
 				<DropdownMenuItem
-					disabled={!surfaceId}
+					// A conversation has its own message box.
+					disabled={!surfaceId || surfaceId.startsWith('conversation:')}
 					onSelect={() => {
 						if (!surfaceId) return;
 						setError(null);

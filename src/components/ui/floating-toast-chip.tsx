@@ -11,6 +11,8 @@ import {
 import * as React from 'react';
 import { cn } from '@/components/ui/utils';
 import { useNotificationsLiveSync } from '@/lib/queries/notifications';
+import { usePaneStore } from '@/lib/panes/pane-store';
+import { conversationsEnabled, notificationSessionId } from '@/shell/conversations/store';
 import type { NotificationKind, NotificationRow, NotificationsChangedEvent } from '@/lib/tauri-cmd';
 
 export type FloatingToastChipVariant = 'progress' | 'error' | 'notice' | 'info';
@@ -205,6 +207,15 @@ export function isToastWorthy(event: NotificationsChangedEvent): boolean {
 	return !event.muted && event.notification !== null;
 }
 
+/** Whether it is about the conversation the person is looking at, which says
+ *  the same thing itself. The row stays in the notification centre. */
+function isInFront(row: NotificationRow): boolean {
+	const sessionId = notificationSessionId(row.action);
+	if (!sessionId || !conversationsEnabled() || !document.hasFocus()) return false;
+	const view = usePaneStore.getState().focusedView();
+	return view?.kind === 'conversation' && view.sessionId === sessionId;
+}
+
 /** designs/system-flows.html's own toast demo: `later(i * 260, () => toast(..., { ms: 3200 }))`. */
 const NOTIFICATION_TOAST_TTL_MS = 3200;
 
@@ -223,8 +234,9 @@ export function NotificationToastBridge() {
 
 	useNotificationsLiveSync((event) => {
 		if (!isToastWorthy(event)) return;
-		notificationToastSeq += 1;
 		const row = event.notification as NotificationRow;
+		if (isInFront(row)) return;
+		notificationToastSeq += 1;
 		setQueue((q) => [...q, { key: notificationToastSeq, row }]);
 	});
 

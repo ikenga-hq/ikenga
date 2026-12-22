@@ -14,10 +14,10 @@ use super::rpc_exec;
 use super::rpc_files;
 use super::rpc_fs_roots;
 use super::rpc_local;
-use super::rpc_seats;
 use super::rpc_shell;
 use super::term_hooks;
 use super::AppState;
+use super::{rpc_seats, rpc_sessions};
 use crate::pty::SpawnOpts;
 
 /// Resolve a caller-supplied path against the user's FS allowlist — the same
@@ -651,6 +651,14 @@ pub async fn rpc_handler(
         "chi_cancel" => rpc_local::chi_cancel(&state, &payload.args).await,
         "chi_status" => rpc_local::chi_status(&state, &payload.args).await,
         "chi_list" => rpc_local::chi_list(&state, &payload.args).await,
+        // --- Conversations (docs/chat/spec.md §6.5) ---
+        "session_create" => rpc_sessions::create(&state, ctx.as_ref(), &payload.args).await,
+        "session_get" => rpc_sessions::get(&state, ctx.as_ref(), &payload.args).await,
+        "session_list" => rpc_sessions::list(&state, &payload.args).await,
+        "session_rename" => rpc_sessions::rename(&state, &payload.args).await,
+        "session_archive" => rpc_sessions::archive(&state, &payload.args).await,
+        "session_delete" => rpc_sessions::delete(&state, &payload.args).await,
+        "session_events" => rpc_sessions::events(&state, ctx.as_ref(), &payload.args).await,
         "agent_ops_list_jobs" => rpc_local::agent_ops_list_jobs(&state).await,
         "agent_ops_tail_run" => rpc_local::agent_ops_tail_run(&state, &payload.args).await,
         "agent_ops_upsert_job" => rpc_local::agent_ops_upsert_job(&state, &payload.args).await,

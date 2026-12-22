@@ -23,6 +23,8 @@ import { bootsIntoRemote, detectAccessStatus, UNREACHABLE } from '@/lib/transpor
 import { useReauthStore } from '@/lib/transport/reauth-store';
 import { fetchAuthMe, isT1Session } from '@/lib/transport/t1-session';
 import { initDetachedSurfaceTracking } from '@/lib/window/detached-surfaces';
+import { remoteBootUrl } from '@/routes/remote/-components/phone-model';
+import { refreshConversationsSetting } from '@/shell/conversations/store';
 import { installNativeMenu } from '@/shell/native-menu';
 import { SecretsUnlockSheetProvider } from '@/shell/secrets/unlock-sheet';
 import { AppLockOverlay } from '@/shell/people/app-lock-overlay';
@@ -123,13 +125,23 @@ export async function bootPrimary(): Promise<void> {
 			return;
 		}
 		if (bootsIntoRemote(access) || path === '/remote' || path === '/remote/') {
-			if (path !== '/remote') window.history.replaceState(null, '', '/remote');
-			await useAppLockStore.getState().refresh();
+			// Keep the state: the router's history re-initialises an entry without
+			// its key on the next load, dropping the screen the client stored there.
+			// The open conversation is in the address, `/remote?session=<id>`.
+			const at = remoteBootUrl(window.location);
+			if (path + window.location.search !== at) {
+				window.history.replaceState(window.history.state, '', at);
+			}
+			// Both decide what the first paint is.
+			await Promise.all([useAppLockStore.getState().refresh(), refreshConversationsSetting()]);
 			const { RemoteClient } = await import('@/routes/remote/-components/remote-client');
 			installIkengaDomSync();
 			createRoot(document.getElementById('root')!).render(
 				<React.StrictMode>
-					<RemoteClient />
+					{/* The conversation view and the file viewers may use queries. */}
+					<QueryClientProvider client={queryClient}>
+						<RemoteClient />
+					</QueryClientProvider>
 					<ReauthOverlay />
 					<AppLockOverlay />
 				</React.StrictMode>

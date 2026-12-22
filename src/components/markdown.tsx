@@ -9,7 +9,7 @@
  * surface later.)
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { isValidElement, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Check, Copy, FileText } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
@@ -21,6 +21,7 @@ import rehypeAutolinkHeadings from 'rehype-autolink-headings';
 // direct import broke once unified left node_modules. Use the
 // react-markdown type instead so we stay compatible with whatever
 // version comes through.
+type Components = NonNullable<React.ComponentProps<typeof ReactMarkdown>['components']>;
 type PluggableList = NonNullable<React.ComponentProps<typeof ReactMarkdown>['rehypePlugins']>;
 import { useTheme } from '@/lib/theme';
 import { loadHome } from '@/lib/home';
@@ -57,6 +58,15 @@ interface MarkdownProps {
 	 * leave images as written.
 	 */
 	resolveImageSrc?: (src: string) => string | null | undefined;
+	/** Turn file paths into buttons that open the viewer pane (default). Set
+	 *  `false` where there is no pane to open into: paths stay plain text. */
+	linkPaths?: boolean;
+	/** Never load images: show their alt text. For model-written text, where an
+	 *  image URL is a request the reader didn't ask to make. */
+	blockImages?: boolean;
+	/** Draw links or images another way. Must keep its identity between renders,
+	 *  or everything inside mounts again. */
+	overrides?: Pick<Components, 'a' | 'img'>;
 }
 
 /** Minimal hast shape — nodes carry `position` from remark-rehype, but
@@ -92,9 +102,18 @@ export function Markdown({
 	density = 'comfortable',
 	sourceLines = false,
 	resolveImageSrc,
+	linkPaths = true,
+	blockImages = false,
+	overrides,
 }: MarkdownProps) {
 	const isCompact = density === 'compact';
-	const components = useMemo(() => buildComponents(cwd, resolveImageSrc), [cwd, resolveImageSrc]);
+	const components = useMemo(
+		() => ({
+			...buildComponents(cwd, resolveImageSrc, linkPaths, blockImages),
+			...overrides,
+		}),
+		[cwd, resolveImageSrc, linkPaths, blockImages, overrides]
+	);
 	const autolinkOpts = {
 		behavior: 'append' as const,
 		properties: { className: 'heading-anchor', ariaHidden: 'true', tabIndex: -1 },
@@ -179,10 +198,22 @@ export function Markdown({
 
 // ─── Components ─────────────────────────────────────────────────────────────
 
-function buildComponents(cwd?: string, resolveImageSrc?: MarkdownProps['resolveImageSrc']) {
+function buildComponents(
+	cwd?: string,
+	resolveImageSrc?: MarkdownProps['resolveImageSrc'],
+	linkPaths = true,
+	blockImages = false
+) {
 	return {
 		img(props: React.ImgHTMLAttributes<HTMLImageElement>) {
 			const { src, alt, node: _node, ...rest } = props as typeof props & { node?: unknown };
+			if (blockImages) {
+				return (
+					<span data-state="image-blocked" className="text-xs text-muted-foreground">
+						[image: {alt || 'not shown'}]
+					</span>
+				);
+			}
 			if (!resolveImageSrc || typeof src !== 'string') return <img src={src} alt={alt} {...rest} />;
 			const resolved = resolveImageSrc(src);
 			if (resolved === null) {
@@ -211,7 +242,7 @@ function buildComponents(cwd?: string, resolveImageSrc?: MarkdownProps['resolveI
 			const text = String(children);
 			const isBlock = !!langMatch && text.includes('\n');
 			if (!isBlock) {
-				if (looksLikePath(text) && isLinkablePath(text, cwd)) {
+				if (linkPaths && looksLikePath(text) && isLinkablePath(text, cwd)) {
 					return <FilePathPill rawPath={text} cwd={cwd} display={text} />;
 				}
 				return (
@@ -224,13 +255,23 @@ function buildComponents(cwd?: string, resolveImageSrc?: MarkdownProps['resolveI
 		// emits its own <pre>, so we'd nest <pre><pre>. Render <pre>'s children
 		// as a fragment to flatten that.
 		pre(props: { children?: ReactNode }) {
+			// A fence with no language, or an indented block: `code` can't tell it
+			// from inline code, and would run its lines together.
+			const { children } = props;
+			if (isValidElement<{ className?: string; children?: ReactNode }>(children)) {
+				const { className, children: body } = children.props;
+				const text = typeof body === 'string' ? body : null;
+				if (text !== null && !(/language-\w/.test(className ?? '') && text.includes('\n'))) {
+					return <CodeFence code={text.replace(/\n$/, '')} lang="text" />;
+				}
+			}
 			return <>{props.children}</>;
 		},
 		a(props: { href?: string; children?: ReactNode }) {
 			const { href = '', children } = props;
 			// Local file links → open in viewer pane.
 			if (looksLikePath(href)) {
-				if (!isLinkablePath(href, cwd)) return <span>{children}</span>;
+				if (!linkPaths || !isLinkablePath(href, cwd)) return <span>{children}</span>;
 				return <FilePathPill rawPath={href} cwd={cwd} display={String(children)} />;
 			}
 			return (
@@ -298,7 +339,7 @@ function CodeFence({ code, lang }: { code: string; lang: string }) {
 					onClick={handleCopy}
 					className={cn(
 						'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] transition-colors',
-						'opacity-0 group-hover:opacity-100',
+						'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100',
 						'hover:bg-muted-foreground/10',
 						copied ? 'text-emerald-600 dark:text-emerald-400' : ''
 					)}

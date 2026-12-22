@@ -701,6 +701,13 @@ mod tests {
         let b64 = export_res["bytes_base64"]
             .as_str()
             .expect("bytes_base64 present");
+        // Nothing else of the data dir: conversations' logs and attachments
+        // hold whatever people and engines put there.
+        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64);
+        let zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.unwrap())).unwrap();
+        let mut names: Vec<_> = zip.file_names().collect();
+        names.sort_unstable();
+        assert_eq!(names, ["app.db", "installed-pkgs.json", "manifest.json"]);
 
         // 2. Modify live database: delete the project
         sqlx::query("DELETE FROM projects WHERE id = 'proj_roundtrip'")

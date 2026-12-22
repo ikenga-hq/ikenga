@@ -194,7 +194,7 @@ pub async fn post_hook_event(
         // WP-40: the held gate is a permission ask — record it so the
         // notification centre can offer Allow / Deny while it is held.
         // Spawned, not awaited: the hold below must start now. Its bound sits
-        // only 5 s under curl's --max-time, and a busy DB write (busy_timeout
+        // only 10 s under curl's --max-time, and a busy DB write (busy_timeout
         // is 5 s) must never eat that margin.
         //
         // G-ACCESS §5.7 / §5.5 (a) (WP-75): recorded with its attribution and

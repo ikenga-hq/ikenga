@@ -582,7 +582,7 @@ async fn claude_code_chi_run_defaults_to_the_chi_role_model() {
         None,
     ).await
     .unwrap();
-    assert_eq!(model_flags(&cmd), ["claude-sonnet-5-5"]);
+    assert_eq!(model_flags(&cmd), ["claude-sonnet-5-6"]);
 }
 
 #[tokio::test]
@@ -591,19 +591,19 @@ async fn claude_code_chi_run_explicit_model_wins_once() {
         &FakeResolver::native(&["claude"]),
         "claude-code",
         "/tmp",
-        Some("claude-opus-5-5"),
+        Some("claude-opus-5-6"),
         None,
         None,
     ).await
     .unwrap();
-    assert_eq!(model_flags(&cmd), ["claude-opus-5-5"]);
+    assert_eq!(model_flags(&cmd), ["claude-opus-5-6"]);
 }
 
 #[test]
 fn runner_conf_model_resolves_for_claude_only() {
     assert_eq!(
         runner_model("claude-code", None).as_deref(),
-        Some("claude-sonnet-5-5")
+        Some("claude-sonnet-5-6")
     );
     assert_eq!(
         runner_model("claude-code", Some("opus")).as_deref(),
@@ -2808,4 +2808,32 @@ async fn a_policy_run_that_is_asked_to_decide_fails_instead_of_parking() {
     );
     let row = cache_get(&env.db, &run_id).await.unwrap().unwrap();
     assert!(row.error.as_deref().unwrap().contains("never waits"), "{:?}", row.error);
+}
+
+/// A normal run whose claude asks (claude 2.1.x's `can_use_tool` shape) reads
+/// as `awaiting_auth`, not as plainly `running`: nothing can answer it, so the
+/// row has to say why it is not moving. It can still be cancelled.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_run_that_asks_for_permission_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let mut env = stub_env(&root);
+    env.resolver = Arc::new(StubResolver(asking_claude()));
+    let cwd = root.join("asked");
+    std::fs::create_dir_all(&cwd).unwrap();
+
+    let run_id = run_with_policy(&env, &cwd, false, None)
+        .await
+        .unwrap()
+        .run_id;
+    assert!(
+        wait_for(|| async { row_status(&env.db, &run_id).await == "awaiting_auth" }).await,
+        "status: {}",
+        row_status(&env.db, &run_id).await
+    );
+    cancel_run(&env.db, &env.runtime, &env.cache_dir, &run_id)
+        .await
+        .unwrap();
+    assert!(wait_for(|| async { row_status(&env.db, &run_id).await == "cancelled" }).await);
 }
