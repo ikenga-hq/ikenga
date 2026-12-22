@@ -607,7 +607,11 @@ impl AskResolvers for HookResolvers<'_> {
 
 /// The `AskKey::Session` resolver: tells the conversation that asked
 /// (docs/chat/spec.md §7).
-struct SessionResolvers<'a>(Option<&'a Arc<SessionHost>>);
+struct SessionResolvers<'a> {
+    host: Option<&'a Arc<SessionHost>>,
+    /// The decider's device, by name.
+    device: Option<String>,
+}
 
 impl AskResolvers for SessionResolvers<'_> {
     fn resolve<'a>(
@@ -623,13 +627,15 @@ impl AskResolvers for SessionResolvers<'_> {
         else {
             return None;
         };
-        let host = self.0?;
+        let host = self.host?;
+        let name = self.device.clone();
         Some(Box::pin(async move {
             let over = |e: HostError| AccessError::new(Code::Conflict, e.message);
             let session = host.get(session_id).await.map_err(over)?;
             let by = Actor {
                 via: by.via.to_string(),
                 device_id: by.device_id.clone(),
+                name: name.clone(),
             };
             session
                 .answer_ask(request_id.clone(), decision.allows(), by)
@@ -717,7 +723,10 @@ async fn decide_row(
             .map_err(AccessError::internal)?,
     };
     let hook = HookResolvers(&state.term_hooks);
-    let sessions = SessionResolvers(state.chi.sessions.get());
+    let sessions = SessionResolvers {
+        host: state.chi.sessions.get(),
+        device: ctx.meta.device_name.clone(),
+    };
     let own = Either(&hook, Some(&sessions));
     let relay_resolvers = relay.map(|rt| RelayResolvers(rt.relay.clone()));
     let resolvers = Either(

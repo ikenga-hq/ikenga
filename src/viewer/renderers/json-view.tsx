@@ -9,7 +9,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, ChevronDown, ChevronRight } from 'lucide-react';
 import { ErrorState, LoadingState } from '@/components/states';
-import { fsRead } from '@/lib/tauri-cmd';
+import { readViewerFile } from '../lib/read-file';
 import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
 import { isPreviewTooLarge } from '../lib/preview-cap';
 import { EditableTextFrame } from '../editing/editable-text-frame';
@@ -51,7 +51,7 @@ function JsonReadOnly({ path }: { path: string }) {
 	useEffect(() => {
 		let cancelled = false;
 		setState({ kind: 'loading' });
-		fsRead(path)
+		readViewerFile(path)
 			.then((res) => {
 				if (cancelled) return;
 				const text = new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(res.bytes));

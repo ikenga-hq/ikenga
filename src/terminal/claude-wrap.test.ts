@@ -254,9 +254,9 @@ describe('WP-11 launch options (role, appendSystemPrompt, pluginDirs)', () => {
 	});
 
 	it('resolves --model from the catalog by role', () => {
-		expect(flag(buildAgentArgs({ role: 'chi' }), '--model')).toBe('claude-sonnet-5-5');
-		expect(flag(buildAgentArgs({ role: 'pane' }), '--model')).toBe('claude-sonnet-5-5');
-		expect(flag(buildAgentArgs({ role: 'plan' }), '--model')).toBe('claude-opus-5-5');
+		expect(flag(buildAgentArgs({ role: 'chi' }), '--model')).toBe('claude-sonnet-5-6');
+		expect(flag(buildAgentArgs({ role: 'pane' }), '--model')).toBe('claude-sonnet-5-6');
+		expect(flag(buildAgentArgs({ role: 'plan' }), '--model')).toBe('claude-opus-5-6');
 	});
 
 	it('keeps an explicit model over the role default', () => {

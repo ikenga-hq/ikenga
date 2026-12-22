@@ -66,6 +66,7 @@ mod rpc_fs_roots;
 mod rpc_local;
 mod rpc_seats;
 mod rpc_sessions;
+mod session_files;
 mod rpc_shell;
 pub mod shared;
 pub mod static_files;
@@ -1084,6 +1085,9 @@ fn build_router(
                 shared::backups::MAX_BACKUP_SIZE_BYTES as usize,
             )),
         )
+        // A conversation's attachments (docs/chat/spec.md §6.6). An upload is
+        // streamed to disk and counted there, so no body limit applies.
+        .merge(session_files::routes())
         .route("/ws/pty/:id", get(pty_ws::pty_ws_handler))
         .route("/ws/chat/:id", get(chat_ws::chat_ws_handler))
         .route("/ws/fs", get(fs_ws::fs_ws_handler))
