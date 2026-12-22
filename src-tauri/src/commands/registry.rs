@@ -277,6 +277,7 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         projects::project_skills_list,
         projects::project_scaffold_claude,
         projects::project_artifacts_walk,
+        projects::project_artifacts_scan,
         // atelier skill files (WP-16b / WP-10) — generic reader for
         // <project_root>/.atelier/<skill>/<file>; the Tasks roster read is one caller.
         skill_roster::atelier_file_read,

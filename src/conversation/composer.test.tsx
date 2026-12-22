@@ -207,7 +207,7 @@ describe('sending', () => {
 
 describe('who can write', () => {
 	it.each([
-		[{ can: { send: false, set_mode: false, reason: 'view_only' as const } }, 'View only'],
+		[{ can: { send: false, set_mode: false, reason: 'view_only' as const } }, 'set to Watch'],
 		[{ can: { send: false, set_mode: false, reason: 'share_read_only' as const } }, 'shared'],
 		[{ state: 'in_terminal' as const }, 'in a terminal'],
 		[{ problem: { kind: 'gone' as const } }, 'no longer here'],

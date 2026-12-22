@@ -403,6 +403,12 @@ export async function fsWriteText(path: string, text: string): Promise<void> {
 	}
 }
 
+/** Write a file that must not exist yet. Rejects (`already exists: …`) in one step
+ *  with creating it, so it can never replace a file made meanwhile. */
+export async function fsWriteNew(path: string, bytes: Uint8Array): Promise<void> {
+	return invoke('fs_write', { path, bytes: Array.from(bytes), createNew: true });
+}
+
 /** Recursive mkdir. Idempotent — succeeds if the directory already exists. */
 export async function fsMkdir(path: string): Promise<void> {
 	return invoke('fs_mkdir', { path });
@@ -4846,6 +4852,23 @@ export interface ArtifactRow {
  *  (.git, node_modules, target, dist, etc.). Returns `[]` for null root. */
 export async function projectArtifactsWalk(rootPath: string | null): Promise<ArtifactRow[]> {
 	return invoke<ArtifactRow[]>('project_artifacts_walk', { rootPath });
+}
+
+export interface ArtifactScan {
+	/** `none`: the project has no folder. `missing`: it has one, and nothing is there. */
+	root: 'none' | 'missing' | 'unreadable' | 'read';
+	rows: ArtifactRow[];
+	/** There is more in the project than was looked at (`looked_at` entries). */
+	stopped_early: boolean;
+	looked_at: number;
+	/** Folders that couldn't be read: the first few by name, and how many. */
+	unreadable: string[];
+	unreadable_count: number;
+}
+
+/** The project's artifacts, with what is known to be missing from the list. */
+export async function projectArtifactsScan(rootPath: string | null): Promise<ArtifactScan> {
+	return invoke<ArtifactScan>('project_artifacts_scan', { rootPath });
 }
 
 /** Subscribe to project-switch events. The Rust side emits `projects:active-changed`

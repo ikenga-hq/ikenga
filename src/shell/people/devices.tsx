@@ -1,471 +1,478 @@
-// Devices tab — D-05 `devices` (`designs/people.html?state=devices`).
-// WP-72 shipped the read-only Remote access block; WP-74b (G-ACCESS §3) adds
-// pairing and the live devices table.
+// Settings › Phone and other devices: every paired device, what it may do,
+// when it was last seen, and how this computer is reached.
 //
-// - Remote access and Perimeter stay read-only: exposure is a daemon flag
-//   (§15 N-6, "Set by how the server was started").
-// - Who may answer requests moved to Settings › Permissions; a link stays.
-// - Devices: the access store's rows (`access_devices_list`): last seen,
-//   address, the capability menu (§1.3, `access_device_set_tier`), live
-//   sessions, and Revoke (§3.10: immediate, no Undo — D-5 / P-17).
-// - The shared bearer token is no longer presented as a way to connect: every
-//   remote device holds its own grant (§15 N-7).
+// The server decides who may change any of this. A device below full control
+// gets only its own row back, so this page never reads that as "no others".
 
-import { ChevronDown, Plus, RefreshCw } from 'lucide-react';
 import { Link } from '@tanstack/react-router';
-import { useCallback, useEffect, useState } from 'react';
+import { ChevronDown, Laptop, Plus, Smartphone } from 'lucide-react';
+import { useId, useRef, useState } from 'react';
 
-import { Button } from '@/components/ui/button';
-import {
-	Dialog,
-	DialogContent,
-	DialogDescription,
-	DialogFooter,
-	DialogHeader,
-	DialogTitle,
-} from '@/components/ui/dialog';
-import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuRadioGroup,
-	DropdownMenuRadioItem,
-	DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
-import { StatusChip } from '@/components/ui/status-chip';
-import { TIER_LABELS, type Tier } from '@/lib/access/caps.gen';
+import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { cn } from '@/components/ui/utils';
+import { TIER_CAPS, type Tier } from '@/lib/access/caps.gen';
 import {
 	accessDeviceRevoke,
 	accessDeviceSetTier,
-	accessDevicesList,
 	type DeviceView,
 	parseAccessError,
 } from '@/lib/access/client';
-import { type DaemonInfo, isRemoteWebSession, ptyDaemonInfo } from '@/lib/tauri-cmd';
+import { joinWords, TIER_CHOICES, TIER_WORDS } from '@/lib/access/words';
+import { isBrowserHost } from '@/lib/transport';
+import { useNow } from '@/lib/use-now';
+import { PanelButton } from '@/components/ui/panel-button';
+import { PageAction } from '@/shell/settings/header';
+import { SettingsBody, SettingsCard, SettingsRow, State } from '@/shell/settings/section';
 
 import {
-	buildDevicesView,
 	type DevicesView,
 	deviceSubLine,
 	EXPOSURE_COPY,
-	type ProbeResult,
+	isPhone,
+	onlyAnswerer,
+	openNow,
 	pairedCount,
-	probeDaemon,
-	relativeTime,
-	tierChoices,
+	UNUSED_DAYS,
 } from './devices-model';
-import { usePairWatch } from './devices-pair-confirm';
 import { PairSheet } from './devices-pair-sheet';
-import { D05_DANGER, D05_FOCUS } from './focus';
-import { CELL_MENU, Kv, PeopleBlock, PeopleFileBar, PeopleHeader, PeopleRow } from './frame';
+import { D05_FOCUS } from './focus';
+import {
+	CELL,
+	CELL_ACT,
+	CELL_MENU,
+	CELL_QUIET,
+	ChoiceMenu,
+	ConfirmDialog,
+	EmptyCard,
+	FIELD_ERROR,
+	HINT,
+	HowToReach,
+	ListLoading,
+	LoadFailed,
+	Note,
+	notDone,
+	ROW,
+	Table,
+} from './parts';
+import { routingNote } from './routing-policy';
+import { type DeviceFacts, useDevices, useDevicesView } from './use-devices';
+import type { Loaded } from './use-loaded';
+import { ago, capital } from './when';
+
+export const NEEDS_FULL_CONTROL = 'Only this computer or a device with full control can do this.';
 
 export function DevicesTab() {
+	const root = useRef<HTMLDivElement>(null);
 	const { view, refreshing, refresh } = useDevicesView();
-	const devices = useDevices();
+	const list = useDevices();
 	const [pairing, setPairing] = useState(false);
+	const mayChange = list.data !== null && !list.error && list.data.status?.adminStrength !== false;
+	const limited = list.data?.status?.adminStrength === false;
+	const alone = list.data !== null && pairedCount(list.data.devices) === 0;
+	const pair = (
+		<PanelButton kind="primary" disabled={!mayChange} onClick={() => setPairing(true)}>
+			<Plus aria-hidden className="mr-1.5 h-4 w-4" />
+			Pair a device
+		</PanelButton>
+	);
 	return (
-		<div data-state="devices" className={`${D05_FOCUS} w-full space-y-4 px-6 pt-2 pb-10`}>
-			<PeopleHeader tab="devices" />
-			<RemoteAccessBlock view={view} refreshing={refreshing} onRefresh={refresh} />
-			<DevicesTableBlock devices={devices} onPair={() => setPairing(true)} />
-			<PairSheet open={pairing} onOpenChange={setPairing} view={view} />
-			<PeopleFileBar />
+		<div ref={root} data-state="devices" className={D05_FOCUS}>
+			<SettingsBody>
+				<PageAction near={root}>{pair}</PageAction>
+				{view?.run === 'stopped' && (
+					<Note
+						tone="info"
+						data-remote-access="off"
+						title="Other devices can’t connect right now"
+						action={
+							<PanelButton kind="outline" disabled={refreshing} onClick={() => void refresh()}>
+								Check again
+							</PanelButton>
+						}
+					>
+						{view.runNote} Paired devices stay paired.
+					</Note>
+				)}
+				<SettingsCard
+					title="Paired devices"
+					anchor="devices"
+					flush
+					aside={list.at !== null && !list.error && <Checked at={list.at} />}
+				>
+					<div className="flex flex-col gap-2">
+						{limited && (
+							<Note tone="info" title="This device sees only itself">
+								It needs full control to see or change the others.
+							</Note>
+						)}
+						<LoadFailed what="your devices" list={list} />
+						{list.data ? (
+							<DeviceTable list={list} mayChange={mayChange} />
+						) : (
+							!list.error && <ListLoading what="your devices" slow={list.slow} />
+						)}
+						{alone && !list.error && !limited && (
+							<EmptyCard
+								title="No other devices"
+								action={
+									<PanelButton
+										kind="outline"
+										disabled={!mayChange}
+										onClick={() => setPairing(true)}
+									>
+										Pair a device
+									</PanelButton>
+								}
+							>
+								Pair your phone to watch agents and answer them away from this desk.
+							</EmptyCard>
+						)}
+						{!alone && list.data && (
+							<p className={HINT}>
+								A device nobody uses for {UNUSED_DAYS} days loses access and has to be paired again.
+							</p>
+						)}
+					</div>
+				</SettingsCard>
+				<Reaching view={view} refreshing={refreshing} onCheck={refresh} facts={list.data} />
+			</SettingsBody>
+			{view && <PairSheet open={pairing} onOpenChange={setPairing} view={view} />}
 		</div>
 	);
 }
 
-function useDevicesView() {
-	const [info, setInfo] = useState<DaemonInfo | null>(null);
-	const [probe, setProbe] = useState<ProbeResult>('skipped');
-	const [refreshing, setRefreshing] = useState(false);
-	const remote = isRemoteWebSession();
-
-	const refresh = useCallback(async () => {
-		setRefreshing(true);
-		try {
-			if (remote) {
-				setProbe(await probeDaemon(window.location.origin));
-				return;
-			}
-			const next = await ptyDaemonInfo();
-			setInfo(next);
-			if (next?.available && next.mode === 'persistent' && next.httpUrl) {
-				setProbe(await probeDaemon(next.httpUrl));
-			} else {
-				setProbe('skipped');
-			}
-		} finally {
-			setRefreshing(false);
-		}
-	}, [remote]);
-
-	useEffect(() => {
-		void refresh();
-	}, [refresh]);
-
-	const view = buildDevicesView(
-		remote ? null : info,
-		remote
-			? {
-					origin: window.location.origin,
-					hostname: window.location.hostname,
-					hasToken: true,
-				}
-			: null,
-		probe
-	);
-	return { view, refreshing, refresh };
+function Checked({ at }: { at: number }) {
+	const now = useNow(5_000);
+	const s = Math.max(0, Math.round((now - at) / 1000));
+	return <span>Checked {s < 5 || s >= 60 ? ago(at, now) : `${s} seconds ago`}</span>;
 }
 
-interface DevicesState {
-	rows: DeviceView[] | null;
-	error: string | null;
-	reload: () => Promise<void>;
+/** Whether `tier` takes something away from what `device` may do now. */
+function losesAnswer(device: DeviceView, tier: Tier): boolean {
+	return TIER_CAPS[device.tier].includes('approve') && !TIER_CAPS[tier].includes('approve');
 }
 
-function useDevices(): DevicesState {
-	const [rows, setRows] = useState<DeviceView[] | null>(null);
+function DeviceTable({ list, mayChange }: { list: Loaded<DeviceFacts>; mayChange: boolean }) {
+	const now = useNow(30_000);
+	const [removing, setRemoving] = useState<DeviceView | null>(null);
+	const [lowering, setLowering] = useState<{ device: DeviceView; tier: Tier } | null>(null);
+	const [saving, setSaving] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	const revision = usePairWatch((s) => s.revision);
-	const reload = useCallback(async () => {
-		try {
-			setRows(await accessDevicesList());
-			setError(null);
-		} catch (e) {
-			const { code, message } = parseAccessError(e);
-			setRows(null);
-			setError(
-				code === 'store_unavailable'
-					? "Paired devices live in the background server's access store, and it isn't available right now (no ikenga-server, or it runs without a data folder)."
-					: message
-			);
-		}
-	}, []);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `revision` is the refresh signal (a device was just paired)
-	useEffect(() => {
-		void reload();
-		const t = setInterval(() => void reload(), 15_000);
-		return () => clearInterval(t);
-	}, [reload, revision]);
-	return { rows, error, reload };
-}
-
-const RUN_TONE = { running: 'live', stopped: 'muted', unknown: 'warn' } as const;
-
-function RemoteAccessBlock({
-	view,
-	refreshing,
-	onRefresh,
-}: {
-	view: DevicesView;
-	refreshing: boolean;
-	onRefresh: () => void;
-}) {
-	const exposure = EXPOSURE_COPY[view.exposure];
-	const serving = view.run === 'running' && view.address !== null;
-	return (
-		<PeopleBlock
-			anchor="remote-access"
-			title="Remote access"
-			right={
-				<>
-					<Kv>daemon · {view.run}</Kv>
-					<Button
-						type="button"
-						variant="ghost"
-						size="icon-xs"
-						aria-label="Check again"
-						title="Check again"
-						disabled={refreshing}
-						onClick={onRefresh}
-					>
-						<RefreshCw className={refreshing ? 'animate-spin' : undefined} />
-					</Button>
-				</>
-			}
-		>
-			<PeopleRow
-				label="Reachable from elsewhere"
-				sub="Serves this workspace over HTTP + WebSocket from the machine it runs on."
-			>
-				<StatusChip tone={RUN_TONE[view.run]} dot>
-					{view.run}
-				</StatusChip>
-				<Kv className="break-all">{serving ? view.address : 'not serving'}</Kv>
-				<Kv className="basis-full">{view.runNote}</Kv>
-			</PeopleRow>
-			<PeopleRow
-				label="Perimeter"
-				sub="Who can reach the address at all, before any device is paired."
-			>
-				<StatusChip tone={exposure.tone}>{exposure.label}</StatusChip>
-				<Kv className="basis-full">
-					{view.address ? exposure.note : 'Nothing is listening, so nothing is exposed.'}
-				</Kv>
-				<Kv className="basis-full">Set by how the server was started.</Kv>
-			</PeopleRow>
-			<PeopleRow label="Tailnet address">
-				{view.tailnetAddress ? (
-					<Kv className="text-[var(--fg)]">{view.tailnetAddress}</Kv>
-				) : (
-					<>
-						<Kv>not on a tailnet</Kv>
-						<Kv className="basis-full">
-							To reach it from your other devices, run <code>ikenga-server --host</code> with this
-							machine's tailnet address, or put it behind <code>tailscale serve</code>.
-						</Kv>
-					</>
-				)}
-			</PeopleRow>
-			<PeopleRow label="Who may answer requests" sub="This computer, or any paired device.">
-				<Link
-					to="/settings/permissions"
-					search={{ show: 'who-may-answer' }}
-					className="text-[13px] text-[var(--fg)] underline underline-offset-2"
-				>
-					Open Permissions
-				</Link>
-			</PeopleRow>
-			{view.source === 'desktop' && (
-				<PeopleRow label="Process">
-					<Kv>
-						{view.mode === 'persistent' ? 'ikenga-server' : 'in-process (no daemon)'}
-						{view.pid !== null && ` · pid ${view.pid}`}
-					</Kv>
-				</PeopleRow>
-			)}
-		</PeopleBlock>
-	);
-}
-
-function DevicesTableBlock({ devices, onPair }: { devices: DevicesState; onPair: () => void }) {
-	const [now, setNow] = useState(() => Date.now());
-	const [revoking, setRevoking] = useState<DeviceView | null>(null);
-	const [rowError, setRowError] = useState<string | null>(null);
-	useEffect(() => {
-		const t = setInterval(() => setNow(Date.now()), 30_000);
-		return () => clearInterval(t);
-	}, []);
+	const [said, setSaid] = useState('');
+	const { devices, routing } = list.data!;
 
 	const setTier = async (d: DeviceView, tier: Tier) => {
-		setRowError(null);
+		setSaving(d.deviceId);
+		setError(null);
 		try {
 			await accessDeviceSetTier(d.deviceId, tier);
-			await devices.reload();
+			list.patch((f) => ({
+				...f,
+				devices: f.devices.map((x) => (x.deviceId === d.deviceId ? { ...x, tier } : x)),
+			}));
+			setSaid(`${d.name} may now ${TIER_WORDS[tier].may}.`);
+			setLowering(null);
 		} catch (e) {
-			setRowError(parseAccessError(e).message);
+			setError(notDone(`${d.name} wasn’t changed.`, parseAccessError(e)));
+		} finally {
+			setSaving(null);
+			void list.reload();
+		}
+	};
+	const pick = (device: DeviceView, tier: Tier) => {
+		if (tier === device.tier) return;
+		setError(null);
+		const locksItselfOut = device.thisDevice && device.tier === 'full';
+		const nobodyLeft = losesAnswer(device, tier) && onlyAnswerer(routing, device);
+		if (locksItselfOut || nobodyLeft) setLowering({ device, tier });
+		else void setTier(device, tier);
+	};
+	const remove = async (d: DeviceView) => {
+		setSaving(d.deviceId);
+		setError(null);
+		try {
+			await accessDeviceRevoke(d.deviceId);
+			list.patch((f) => ({ ...f, devices: f.devices.filter((x) => x.deviceId !== d.deviceId) }));
+			setSaid(`${d.name} no longer has access.`);
+			setRemoving(null);
+		} catch (e) {
+			setError(notDone(`${d.name} still has access.`, parseAccessError(e)));
+		} finally {
+			setSaving(null);
+			void list.reload();
 		}
 	};
 
-	const rows = devices.rows ?? [];
 	return (
-		<PeopleBlock
-			anchor="devices"
-			title={
-				<>
-					Devices
-					{devices.rows && <Kv>{pairedCount(rows)} paired</Kv>}
-				</>
-			}
-			right={
-				<Button
-					type="button"
-					variant="outline"
-					size="xs"
-					onClick={onPair}
-					disabled={devices.rows === null}
-					title={devices.rows === null ? (devices.error ?? undefined) : undefined}
-				>
-					<Plus /> Pair a device
-				</Button>
-			}
-		>
-			<div className="-mx-4 overflow-x-auto">
-				<table className="w-full border-collapse text-left text-[length:var(--text-caption,12px)]">
-					<thead>
-						<tr className="border-b border-[var(--border-soft)] text-[length:var(--text-micro)] uppercase tracking-[0.08em] text-[var(--fg-muted)]">
-							<th className="h-6 px-3 py-0 font-semibold">Device</th>
-							<th className="h-6 px-3 py-0 font-semibold">Last seen</th>
-							<th className="h-6 px-3 py-0 font-semibold">Address</th>
-							<th className="h-6 px-3 py-0 font-semibold">What it can do</th>
-							<th className="h-6 px-3 py-0 text-right font-semibold">Live sessions</th>
-							<th className="h-6 px-3 py-0 text-right font-semibold">
-								<span className="sr-only">Actions</span>
-							</th>
-						</tr>
-					</thead>
-					<tbody>
-						{rows.map((d) => (
-							<tr
-								key={d.deviceId}
-								data-device-kind={d.kind}
-								className="border-b border-[var(--border-soft)] last:border-b-0"
-							>
-								<td className="h-9 px-3 py-0">
-									<span className="block font-medium text-[var(--fg)]">{d.name}</span>
-									<span className="block text-[length:var(--text-micro)] text-[var(--fg-muted)]">
-										{deviceSubLine(d)}
+		<>
+			<Table
+				label="Paired devices"
+				columns={['Device', 'What it may do', 'Last seen', 'Open now', 'Change']}
+			>
+				{devices.map((d) => {
+					const Icon = isPhone(d) ? Smartphone : Laptop;
+					const host = d.kind === 'host';
+					return (
+						<tr key={d.deviceId} data-device-kind={d.kind} className={ROW}>
+							<td className={cn(CELL, 'min-w-40')}>
+								<span className="flex items-center gap-3">
+									<Icon aria-hidden className="h-4 w-4 shrink-0 text-muted-foreground" />
+									<span>
+										<span className="block font-medium">{d.name}</span>
+										<span className="block text-xs text-muted-foreground">
+											{deviceSubLine(d, now)}
+										</span>
 									</span>
-								</td>
-								<td className="h-9 px-3 py-0 text-[var(--fg-muted)]">
-									{d.kind === 'host' || d.thisDevice ? 'now' : relativeTime(d.lastSeenAt, now)}
-								</td>
-								<td className="h-9 px-3 py-0 font-mono text-[length:var(--text-micro)] text-[var(--fg-muted)]">
-									{d.kind === 'host' ? 'local' : (d.lastSeenAddr ?? '—')}
-								</td>
-								<td className="h-9 px-3 py-0">
-									<TierMenu device={d} onPick={(t) => void setTier(d, t)} />
-								</td>
-								<td className="h-9 px-3 py-0 text-right font-mono text-[var(--fg-muted)]">
-									{d.liveSockets > 0 ? d.liveSockets : '—'}
-								</td>
-								<td className="h-9 px-3 py-0 text-right">
-									{d.kind === 'host' || d.thisDevice ? (
-										<Kv>this device</Kv>
-									) : (
-										<Button
-											type="button"
-											variant="outline"
-											size="xs"
-											className={D05_DANGER}
-											onClick={() => setRevoking(d)}
-										>
-											Revoke
-										</Button>
-									)}
-								</td>
-							</tr>
-						))}
-						{devices.rows !== null && pairedCount(rows) === 0 && (
-							<tr>
-								<td colSpan={6} className="px-3 py-4 text-[var(--fg-muted)]">
-									No paired devices. Pair a phone or another computer to answer and instruct Chi
-									from it — each device gets its own grant, and you can revoke it on its own.
-								</td>
-							</tr>
-						)}
-						{devices.rows === null && (
-							<tr>
-								<td
-									colSpan={6}
-									className="px-3 py-4 text-[var(--fg-muted)]"
-									data-devices="unavailable"
-								>
-									{devices.error ?? 'Loading…'}
-								</td>
-							</tr>
-						)}
-					</tbody>
-				</table>
-			</div>
-			{rowError && (
-				<p role="alert" className="m-0 py-2 text-[12px] text-[var(--danger)]">
-					{rowError}
+								</span>
+							</td>
+							<td className={CELL}>
+								{host || !mayChange ? (
+									TIER_WORDS[d.tier].label
+								) : (
+									<TierMenu
+										device={d}
+										disabled={saving !== null}
+										onPick={(tier) => pick(d, tier)}
+									/>
+								)}
+							</td>
+							<td className={CELL}>
+								{d.thisDevice ? (
+									<State tone="quiet">Here now</State>
+								) : host ? (
+									'Always on it'
+								) : d.lastSeenAt ? (
+									capital(ago(d.lastSeenAt, now))
+								) : (
+									'Not since pairing'
+								)}
+								{!host && d.lastSeenAddr && (
+									<span className="block font-mono text-xs text-muted-foreground">
+										{d.lastSeenAddr}
+									</span>
+								)}
+							</td>
+							<td className={d.liveSockets > 0 ? CELL : CELL_QUIET}>{openNow(d)}</td>
+							<td className={CELL_ACT}>
+								{host || d.thisDevice ? (
+									'Fixed'
+								) : (
+									<PanelButton
+										kind="quiet"
+										disabled={!mayChange || saving !== null}
+										aria-label={`Remove ${d.name}`}
+										onClick={() => {
+											setError(null);
+											setRemoving(d);
+										}}
+									>
+										Remove
+									</PanelButton>
+								)}
+							</td>
+						</tr>
+					);
+				})}
+			</Table>
+			<p role="status" className="sr-only">
+				{said}
+			</p>
+			{error && !removing && !lowering && (
+				<p role="alert" className={FIELD_ERROR}>
+					{error}
 				</p>
 			)}
-			<RevokeConfirm
-				device={revoking}
-				onClose={() => setRevoking(null)}
-				onDone={() => void devices.reload()}
-			/>
-		</PeopleBlock>
+			<ConfirmDialog
+				open={removing !== null}
+				state="devices-revoke"
+				title={`Remove ${removing?.name ?? ''}?`}
+				keep="Keep it"
+				act="Remove"
+				acting="Removing…"
+				busy={saving !== null}
+				error={error}
+				onClose={() => setRemoving(null)}
+				onConfirm={() => removing && void remove(removing)}
+			>
+				<p className="m-0">
+					It loses access at once and its open connections close. Sessions it was watching keep
+					running here.
+				</p>
+				{removing && onlyAnswerer(routing, removing) && (
+					<p className="m-0">
+						It’s the only device that may answer requests. After this, nobody can answer from Ikenga
+						until you choose again in Permissions.
+					</p>
+				)}
+				<p className="m-0 text-muted-foreground">
+					There’s no undo. To use it again, pair it again.
+				</p>
+			</ConfirmDialog>
+			<ConfirmDialog
+				open={lowering !== null}
+				state="devices-lower"
+				title={
+					lowering?.device.thisDevice
+						? 'Take full control from this device?'
+						: `Stop ${lowering?.device.name ?? ''} answering requests?`
+				}
+				keep="Keep it as it is"
+				act="Change it"
+				acting="Changing…"
+				busy={saving !== null}
+				error={error}
+				onClose={() => setLowering(null)}
+				onConfirm={() => lowering && void setTier(lowering.device, lowering.tier)}
+			>
+				{lowering?.device.thisDevice && lowering.device.tier === 'full' && (
+					<p className="m-0">
+						You’re using this device now. It can’t give full control back to itself: you’d need the
+						computer Ikenga runs on, or another device with full control.
+					</p>
+				)}
+				{lowering &&
+					losesAnswer(lowering.device, lowering.tier) &&
+					onlyAnswerer(routing, lowering.device) && (
+						<p className="m-0">
+							It’s the only device that may answer requests. After this, nobody can answer from
+							Ikenga until you choose again in Permissions.
+						</p>
+					)}
+			</ConfirmDialog>
+		</>
 	);
 }
 
-function TierMenu({ device, onPick }: { device: DeviceView; onPick: (t: Tier) => void }) {
-	const label = TIER_LABELS[device.tier].label;
-	if (device.kind === 'host') {
-		return (
-			<span title="This device is where everything runs — it is always Full.">
-				<StatusChip tone="muted">{label}</StatusChip>
-			</span>
-		);
-	}
+function TierMenu({
+	device,
+	disabled,
+	onPick,
+}: {
+	device: DeviceView;
+	disabled: boolean;
+	onPick: (t: Tier) => void;
+}) {
 	return (
 		<DropdownMenu>
 			<DropdownMenuTrigger asChild>
-				<Button
+				<button
 					type="button"
-					variant="outline"
-					size="xs"
+					disabled={disabled}
 					className={CELL_MENU}
-					aria-label={`What ${device.name} can do`}
+					aria-label={`What ${device.name} may do: ${TIER_WORDS[device.tier].label}`}
 				>
-					{label} <ChevronDown />
-				</Button>
+					{TIER_WORDS[device.tier].label} <ChevronDown aria-hidden className="h-3.5 w-3.5" />
+				</button>
 			</DropdownMenuTrigger>
-			<DropdownMenuContent align="start" className="w-[300px]">
-				<DropdownMenuRadioGroup value={device.tier} onValueChange={(v) => onPick(v as Tier)}>
-					{tierChoices().map((t) => (
-						<DropdownMenuRadioItem key={t.id} value={t.id} className="flex-col items-start">
-							<span>{t.label}</span>
-							<span className="text-xs text-[var(--fg-muted)]">{t.long}</span>
-						</DropdownMenuRadioItem>
-					))}
-				</DropdownMenuRadioGroup>
-			</DropdownMenuContent>
+			<ChoiceMenu value={device.tier} options={TIER_CHOICES} onPick={(t) => onPick(t as Tier)} />
 		</DropdownMenu>
 	);
 }
 
-/** §3.10: revoke is immediate and final — no Undo (D-5, P-17). */
-function RevokeConfirm({
-	device,
-	onClose,
-	onDone,
+const RUN = {
+	running: { tone: 'live', word: 'On' },
+	stopped: { tone: 'quiet', word: 'Off' },
+	unknown: { tone: 'needs', word: 'Not known' },
+} as const;
+
+function Reaching({
+	view,
+	refreshing,
+	onCheck,
+	facts,
 }: {
-	device: DeviceView | null;
-	onClose: () => void;
-	onDone: () => void;
+	view: DevicesView | null;
+	refreshing: boolean;
+	onCheck: () => Promise<void>;
+	facts: DeviceFacts | null;
 }) {
-	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState<string | null>(null);
-	const revoke = async () => {
-		if (!device) return;
-		setBusy(true);
-		setError(null);
-		try {
-			await accessDeviceRevoke(device.deviceId);
-			onDone();
-			onClose();
-		} catch (e) {
-			setError(parseAccessError(e).message);
-		} finally {
-			setBusy(false);
-		}
-	};
+	const [open, setOpen] = useState(false);
+	const detailsId = useId();
 	return (
-		<Dialog open={device !== null} onOpenChange={(o) => !o && onClose()}>
-			<DialogContent
-				data-state="devices-revoke"
-				className={`${D05_FOCUS} bg-[var(--bg-surface)] text-[var(--fg)]`}
-			>
-				<DialogHeader>
-					<DialogTitle>Revoke {device?.name}?</DialogTitle>
-					<DialogDescription>
-						It loses access at once and its open connections drop. The session itself keeps running.
-						To use it again, pair it again.
-					</DialogDescription>
-				</DialogHeader>
-				{error && (
-					<p role="alert" className="m-0 text-[12px] text-[var(--danger)]">
-						{error}
-					</p>
-				)}
-				<DialogFooter>
-					<Button type="button" variant="outline" size="sm" onClick={onClose}>
-						Keep it
-					</Button>
-					<Button
-						type="button"
-						variant="destructive"
-						size="sm"
-						disabled={busy}
-						onClick={() => void revoke()}
+		<SettingsCard title="Reaching this computer" anchor="remote-access">
+			{view ? (
+				<>
+					<SettingsRow
+						label={
+							view.address
+								? EXPOSURE_COPY[view.exposure].label
+								: view.run === 'unknown'
+									? EXPOSURE_COPY.unknown.label
+									: 'Nothing is listening for other devices'
+						}
+						desc={
+							<>
+								{view.address && (
+									<span className="block font-mono text-foreground">{view.address}</span>
+								)}
+								Chosen when the server starts.
+							</>
+						}
 					>
-						Revoke
-					</Button>
-				</DialogFooter>
-			</DialogContent>
-		</Dialog>
+						<div className="flex flex-wrap items-center gap-2">
+							<span role="status" className="mr-1">
+								<State tone={RUN[view.run].tone}>{RUN[view.run].word}</State>
+							</span>
+							<PanelButton kind="outline" disabled={refreshing} onClick={() => void onCheck()}>
+								{refreshing ? 'Checking…' : 'Check again'}
+							</PanelButton>
+							<PanelButton
+								kind="quiet"
+								aria-expanded={open}
+								aria-controls={detailsId}
+								onClick={() => setOpen(!open)}
+							>
+								Details
+							</PanelButton>
+						</div>
+					</SettingsRow>
+					<div id={detailsId} hidden={!open} className="px-4 py-3">
+						<ul className="m-0 flex list-none flex-col gap-1 p-0 text-[13px] text-muted-foreground">
+							<li>{view.runNote}</li>
+							{view.address && <li>{EXPOSURE_COPY[view.exposure].note}</li>}
+							{view.source === 'desktop' && view.pid !== null && (
+								<li>
+									Process <span className="font-mono text-xs">ikenga-server {view.pid}</span>
+								</li>
+							)}
+							{!view.tailnetAddress && view.source === 'desktop' && (
+								<li>
+									<HowToReach />
+								</li>
+							)}
+						</ul>
+					</div>
+				</>
+			) : (
+				<SettingsRow label="Checking…" />
+			)}
+			<SettingsRow label="Who may answer requests" desc={<WhoMayAnswer facts={facts} />}>
+				<Link
+					to="/settings/permissions"
+					search={{ show: 'who-may-answer' }}
+					className="inline-flex h-8 items-center rounded-[var(--radius-sm)] border border-[var(--edge)] bg-[var(--bg-raised)] px-3 text-[13px] font-medium text-foreground hover:bg-[var(--bg-sunken)]"
+				>
+					Open Permissions
+				</Link>
+			</SettingsRow>
+		</SettingsCard>
 	);
+}
+
+function WhoMayAnswer({ facts }: { facts: DeviceFacts | null }) {
+	if (!facts?.routing) return <>Set in Permissions.</>;
+	const limited = facts.status?.adminStrength === false;
+	const note = routingNote(facts.routing, facts.devices, facts.status?.credential.deviceId ?? null);
+	if (note.kind === 'here') return <>Only {note.device}.</>;
+	if (note.kind === 'elsewhere') {
+		return note.device ? (
+			<>Only {note.device}.</>
+		) : (
+			<>Only a device that isn’t paired any more, so nobody can. Choose again in Permissions.</>
+		);
+	}
+	// A device below full control isn't told about the others.
+	if (limited) return <>This computer, and any paired device that may answer.</>;
+	const base = isBrowserHost() ? 'The computer Ikenga runs on' : 'This computer';
+	return <>{joinWords([base, ...note.approvers])}.</>;
 }

@@ -962,6 +962,31 @@ pub(super) async fn project_artifacts_walk(state: &AppState, args: &Value) -> Rp
     respond("project_artifacts_walk", r)
 }
 
+/// `project_artifacts_walk` with what its rows leave out. A root that is gone is
+/// said so here, where the walk reads it as empty.
+pub(super) async fn project_artifacts_scan(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let root_path: Option<String> = targ(args, &["rootPath", "root_path"])?;
+        let Some(raw) = root_path else {
+            return Ok(projects::ArtifactScan::nothing(
+                projects::ArtifactRoot::None,
+            ));
+        };
+        match project_root(state, &raw).await? {
+            Root::Walk(root) => {
+                tokio::task::spawn_blocking(move || projects::artifacts_scan(Some(root)))
+                    .await
+                    .map_err(|e| format!("artifact scan: {e}"))
+            }
+            Root::Missing => Ok(projects::ArtifactScan::nothing(
+                projects::ArtifactRoot::Missing,
+            )),
+        }
+    }
+    .await;
+    respond("project_artifacts_scan", r)
+}
+
 pub(super) fn project_scaffold_claude(state: &AppState, args: &Value) -> RpcResponse {
     let r = (|| {
         let root_path: String = targ(args, &["rootPath", "root_path"])?;
@@ -2053,6 +2078,9 @@ mod tests {
         );
         assert_eq!(walk[0]["name"], "Deck");
         assert_eq!(walk[0]["kind"], "deck");
+        let scan = ok(r, "project_artifacts_scan", json!({ "rootPath": root })).await;
+        assert_eq!((&scan["root"], &scan["rows"]), (&json!("read"), &walk));
+        assert_eq!(scan["stopped_early"], false);
     }
 
     /// The read arms walk only an active project's root inside the allowlist.
@@ -2079,6 +2107,7 @@ mod tests {
             ("project_inventory", json!({})),
             ("project_skills_list", json!({ "includeUserGlobal": false })),
             ("project_artifacts_walk", json!({})),
+            ("project_artifacts_scan", json!({})),
         ] {
             for (bad, want) in [
                 ("/".to_string(), "not the root of an active project"),
@@ -2220,6 +2249,8 @@ mod tests {
             ok(r, "project_artifacts_walk", json!({ "rootPath": root })).await,
             json!([])
         );
+        let scan = ok(r, "project_artifacts_scan", json!({ "rootPath": root })).await;
+        assert_eq!(scan["root"], "missing");
         assert_eq!(
             ok(
                 r,

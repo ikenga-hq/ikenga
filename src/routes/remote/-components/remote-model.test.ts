@@ -59,7 +59,7 @@ describe('inboxReadOnlyReason', () => {
 
 	it('D-7: a dispatch device reads the inbox with its reason', () => {
 		expect(inboxReadOnlyReason(row(), dispatch)).toBe(
-			"This device can't approve — it is View + dispatch"
+			"This device can’t answer requests: it is set to Watch and instruct"
 		);
 		expect(inboxReadOnlyReason(row({ can_decide: false, waiting_on: 'owner' }), approve)).toBe(
 			'Waiting on the Owner'

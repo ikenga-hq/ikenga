@@ -70,6 +70,12 @@ function SettingsLayout() {
 		},
 	});
 	const activeId = sectionIdFromPath(pathname);
+	// One person's page is named after them, not after the list they are on.
+	const onPerson = useRouterState({
+		select: (state) =>
+			state.location.pathname === '/settings/members' &&
+			typeof (state.location.search as { person?: unknown }).person === 'string',
+	});
 	const overrides = useMemo(
 		() => new Set(scope === 'project' ? (document.result?.overrides ?? []) : []),
 		[scope, document.result]
@@ -195,7 +201,7 @@ function SettingsLayout() {
 							</div>
 						) : (
 							<div className="min-h-0 flex-1 overflow-y-auto">
-								<SettingsSectionHeader sectionId={activeId} />
+								{!onPerson && <SettingsSectionHeader sectionId={activeId} />}
 								<Outlet />
 							</div>
 						)}

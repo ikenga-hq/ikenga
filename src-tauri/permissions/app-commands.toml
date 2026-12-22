@@ -277,6 +277,7 @@ commands.allow = [
   "pkg_webview_set_rect",
   "project_archive",
   "project_artifacts_walk",
+  "project_artifacts_scan",
   "project_create",
   "project_get_active",
   "project_inventory",

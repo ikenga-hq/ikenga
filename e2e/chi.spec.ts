@@ -5,6 +5,7 @@
 import path from 'node:path';
 import { expect, type Page, type TestInfo, test } from '@playwright/test';
 import {
+	artifactScan,
 	emitHostEvent,
 	installTauriMock,
 	invokedCommands,
@@ -59,7 +60,7 @@ const HOST: MockResponses = {
 	...seatResponses(),
 	...seatTerminalResponses(),
 	chi_list: [],
-	project_artifacts_walk: [],
+	project_artifacts_scan: artifactScan([]),
 	notifications_list: needs([ask(1, REVIEW, 'git push origin fix/split-rounding', 4)]),
 	term_hooks_statusline_snapshot: {},
 };

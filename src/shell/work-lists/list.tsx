@@ -7,7 +7,7 @@ import { type ReactNode, useEffect, useId, useState } from 'react';
 import { cn } from '@/components/ui/utils';
 import { onDay } from '@/lib/work-lists/words';
 import { CARD } from '@/shell/home/section';
-import { PanelButton } from '@/shell/notifications/needs-you-row';
+import { PanelButton } from '@/components/ui/panel-button';
 
 export function Group({
 	id,

@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/dialog';
 import { agentOpsTailRun } from '@/lib/tauri-cmd';
 import { honestRpcError } from '@/lib/transport/unavailable';
-import { PanelButton } from '@/shell/notifications/needs-you-row';
+import { PanelButton } from '@/components/ui/panel-button';
 import type { AutomationRow } from './types';
 
 /** A log is read in pieces of 256 KB; this is the most kept, from its end. */

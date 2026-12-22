@@ -46,7 +46,7 @@ function closedBecause(
 			detail:
 				can.reason === 'share_read_only'
 					? 'Not available in a shared project.'
-					: 'This device is View only.',
+					: 'This device is set to Watch.',
 		};
 	}
 	if (session?.archived_at) {
