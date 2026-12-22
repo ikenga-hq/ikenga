@@ -174,20 +174,44 @@ describe('changing one', () => {
 		expect(m.update).toHaveBeenLastCalledWith({ ...mine, status: 'done' }, { status: 'open' });
 	});
 
-	it('an agent got there first: nothing is written over, and trying again means it', async () => {
-		const now = { ...mine, status: 'blocked' as const, updated_by: '@docs' };
+	it('an agent got there first: it says so even as the row leaves, and can be insisted on', async () => {
+		const now = { ...mine, status: 'cancelled' as const, updated_by: '@docs' };
 		m.list.mockResolvedValue({ todos: [mine] });
 		m.update.mockRejectedValueOnce(new ChangedError('changed', now));
 		mount();
 		await screen.findByText('Title 1');
 		m.list.mockResolvedValue({ todos: [now] });
 		await user.click(row('1').getByRole('button', { name: 'Done: Title 1' }));
-		expect(
-			await screen.findByText('Couldn’t mark it done. @docs changed it to “blocked” meanwhile.')
-		).toBeTruthy();
-		await user.click(row('1').getByRole('button', { name: 'Try again: Title 1' }));
-		// This time it says it saw "blocked".
+		await waitFor(() => expect(screen.queryByText('Title 1')).toBeNull());
+		const said = useToastStore.getState().queue[0]!;
+		expect(said.label).toBe(
+			'“Title 1”: couldn’t mark it done. @docs changed it to “cancelled” meanwhile.'
+		);
+		void said.action!.run();
+		// This time it says it saw "cancelled".
 		expect(m.update).toHaveBeenLastCalledWith(now, { status: 'done' });
+	});
+
+	it('an agent that did the same thing first is no problem', async () => {
+		m.list.mockResolvedValue({ todos: [mine] });
+		m.update.mockRejectedValueOnce(new ChangedError('changed', { ...mine, status: 'done' }));
+		mount();
+		await screen.findByText('Title 1');
+		await user.click(row('1').getByRole('button', { name: 'Done: Title 1' }));
+		await waitFor(() => expect(m.list.mock.calls.length).toBeGreaterThan(1));
+		expect(useToastStore.getState().queue).toEqual([]);
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('a change that failed stays on its row and can be tried again', async () => {
+		m.list.mockResolvedValue({ todos: [mine] });
+		m.update.mockRejectedValueOnce(new Error('disk is full'));
+		mount();
+		await screen.findByText('Title 1');
+		await user.click(row('1').getByRole('button', { name: 'Done: Title 1' }));
+		expect(await row('1').findByText('Couldn’t mark it done. disk is full')).toBeTruthy();
+		await user.click(row('1').getByRole('button', { name: 'Try again: Title 1' }));
+		expect(m.update).toHaveBeenLastCalledWith(mine, { status: 'done' });
 	});
 });
 

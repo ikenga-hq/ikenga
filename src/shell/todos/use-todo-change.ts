@@ -60,21 +60,28 @@ export function useTodoChanges(): TodoChanges {
 				return true;
 			} catch (e) {
 				const doing = patch.status ? DOING[patch.status] : 'give it out';
-				const current = e instanceof ChangedError ? (e.current as Todo | null) : undefined;
-				const why =
-					current === undefined
-						? errorText(e)
-						: changedText(current, patch.status ? 'status' : 'assignee');
-				if (current !== null) {
+				if (e instanceof ChangedError) {
+					const now = e.current as Todo | null;
+					// Someone else did the same thing: that is what was asked for.
+					if (patch.status && now?.status === patch.status) return true;
+					// Its row is about to move or go, so this is said where it stays put.
+					toast({
+						label: `“${seen.title}”: couldn’t ${doing}. ${changedText(now, patch.status ? 'status' : 'assignee')}`,
+						variant: 'error',
+						...(now && {
+							// Having been told how it stands, pressing this means it.
+							action: { label: 'Do it anyway', run: () => void change(now, patch) },
+						}),
+					});
+				} else {
 					setProblems((p) => ({
 						...p,
 						[id]: {
-							text: `Couldn’t ${doing}. ${why}`,
-							// Having been told how it stands, trying again means it.
-							again: () => void change(current ?? seen, patch),
+							text: `Couldn’t ${doing}. ${errorText(e)}`,
+							again: () => void change(seen, patch),
 						},
 					}));
-				} else toast({ label: `Couldn’t ${doing}. ${why}`, variant: 'error' });
+				}
 				return false;
 			} finally {
 				setRunning((s) => {
