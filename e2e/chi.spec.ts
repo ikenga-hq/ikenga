@@ -265,7 +265,9 @@ test('a session asking in its terminal gets no text until it is answered', async
 	await expect(box(page)).toHaveAttribute('placeholder', 'Answer its request first');
 	await box(page).fill('carry on');
 	await box(page).press('Enter');
-	await expect(panel(page).getByRole('alert')).toHaveText('Answer its request first');
+	await expect(panel(page).getByRole('alert')).toHaveText(
+		'Not sent: Answer its request first'
+	);
 	await expect(box(page)).toHaveValue('carry on');
 	expect((await invokedCommands(page)).map((c) => c.cmd)).not.toContain('seats_resolve');
 	await expect(panel(page).getByRole('button', { name: 'Send', exact: true })).toBeDisabled();

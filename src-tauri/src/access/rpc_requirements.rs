@@ -36,8 +36,11 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("pty_terminal_list", req!(owner[Sessions])),
     ("pty_foreground", req!(owner[Sessions])),
     ("pty_foreground_snapshot", req!(owner[Sessions])),
+    // What `/ws/pty` shows.
+    ("pty_screen", req!(owner[Sessions])),
     ("pty_spawn", req!(owner[Dispatch])),
     ("pty_write", req!(owner[Dispatch])),
+    ("terminal_say", req!(owner[Dispatch])),
     ("pty_resize", req!(owner[Dispatch])),
     ("pty_kill", req!(owner[Dispatch])),
     // Claude terminal hooks (gap audit rank 11). Owner class: these are about

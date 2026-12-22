@@ -163,7 +163,12 @@ describe('the rows', () => {
 	it('says who the lock is for, here and on a server', async () => {
 		render(<AppLockBlock />);
 		const here = (await screen.findByText(/walks up to this computer/)).textContent;
-		for (const words of ['programs that run on it', 'aren’t encrypted', 'paired phone keeps']) {
+		for (const words of [
+			'programs that run on it',
+			'aren’t encrypted',
+			'paired phone keeps',
+			'Notifications still show their text while Ikenga is locked',
+		]) {
 			expect(here).toContain(words);
 		}
 		cleanup();
@@ -171,6 +176,8 @@ describe('the rows', () => {
 		render(<AppLockBlock />);
 		const there = (await screen.findByText(/locked in every browser/)).textContent;
 		expect(there).not.toContain('paired phone keeps');
+		// There a push has no text to show, and terminal output is held.
+		expect(there).not.toContain('Notifications');
 		expect(screen.getByText(/can take the lock off/)).toBeTruthy();
 	});
 

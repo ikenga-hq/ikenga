@@ -21,6 +21,7 @@ import { cn } from '@/components/ui/utils';
 import { isBrowserHost } from '@/lib/transport';
 import { CARD } from '@/shell/home/section';
 import { PanelButton } from '@/components/ui/panel-button';
+import { personOnly } from '@/lib/person-only';
 
 import { D05_FOCUS } from './focus';
 import type { Loaded } from './use-loaded';
@@ -412,6 +413,7 @@ export function ConfirmDialog({
 	acting,
 	busy,
 	error,
+	byPerson = false,
 	onClose,
 	onConfirm,
 }: {
@@ -425,6 +427,8 @@ export function ConfirmDialog({
 	acting: string;
 	busy: boolean;
 	error: string | null;
+	/** Can't be undone: a click by an agent or a package does nothing. */
+	byPerson?: boolean;
 	onClose: () => void;
 	onConfirm: () => void;
 }) {
@@ -453,7 +457,12 @@ export function ConfirmDialog({
 					<PanelButton ref={keepRef} kind="outline" disabled={busy} onClick={onClose}>
 						{keep}
 					</PanelButton>
-					<PanelButton kind="danger" disabled={busy} onClick={onConfirm}>
+					<PanelButton
+						{...(byPerson ? personOnly : {})}
+						kind="danger"
+						disabled={busy}
+						onClick={onConfirm}
+					>
 						{busy ? acting : act}
 					</PanelButton>
 				</DialogFoot>

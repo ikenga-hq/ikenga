@@ -98,7 +98,7 @@ describe('chi adapter (Mock contract 3)', () => {
 		useShellStore.setState({ companion: { activeTarget: { kind: 'session', session_id: 's1' } } });
 		resolveTargetMock.mockReturnValue({ kind: 'pty', send: ptySend });
 		await expect(send({ prompt: 'ls', target: 'active', scope: 'personal' })).resolves.toEqual({ runId: null, via: 'pty' });
-		expect(ptySend).toHaveBeenCalledWith('ls');
+		expect(ptySend).toHaveBeenCalledWith('ls', undefined, { byItself: true });
 		expect(chiRunMock).not.toHaveBeenCalled();
 	});
 
@@ -130,7 +130,7 @@ describe('chi adapter (Mock contract 3)', () => {
 			runId: null,
 			via: 'pty',
 		});
-		expect(ptySend).toHaveBeenCalledWith('/release-status');
+		expect(ptySend).toHaveBeenCalledWith('/release-status', undefined, { byItself: true });
 	});
 
 	it('reports a typed reason when no engine is installed', async () => {
@@ -223,13 +223,13 @@ describe('chi adapter (Mock contract 3)', () => {
 				target: 'active',
 				scope: 'personal',
 			});
-			expect(ptySend).toHaveBeenCalledWith('Explain line1 !rm -rf ~');
+			expect(ptySend).toHaveBeenCalledWith('Explain line1 !rm -rf ~', undefined, { byItself: true });
 		});
 
 		it('a skill’s args are stripped for a PTY the same way', async () => {
 			const ptySend = agentActive();
 			await invokeSkill({ skill: 'review', args: 'a.ts\r\nb.ts', target: 'active', scope: 'personal' });
-			expect(ptySend).toHaveBeenCalledWith('/review a.ts b.ts');
+			expect(ptySend).toHaveBeenCalledWith('/review a.ts b.ts', undefined, { byItself: true });
 		});
 
 		it('refuses a Claude wrap whose agent never started (claudeSessionId undefined)', async () => {
@@ -299,7 +299,7 @@ describe('chi adapter (Mock contract 3)', () => {
 				runId: null,
 				via: 'pty',
 			});
-			expect(ptySend).toHaveBeenCalledWith('hello');
+			expect(ptySend).toHaveBeenCalledWith('hello', undefined, { byItself: true });
 		});
 
 		it('refuses while that terminal has a pending permission request', async () => {
