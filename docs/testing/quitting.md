@@ -24,7 +24,12 @@ build of this version and a project you don't mind.
    process, then run `kill -STOP <its pid>` in Terminal. Press ⌘Q. After two
    seconds a system box asks. *Don't quit* leaves everything; press ⌘Q again and
    choose *Quit anyway*: Ikenga ends.
-9. Dock > Quit still ends everything without asking. That is known.
+9. **Dock.** With `sleep 600` running, choose Quit in the Dock. The question
+   shows and nothing ends. Cancel, then do it again and choose *Quit*: Ikenga
+   ends, without a crash report.
+10. With nothing running, Dock > Quit ends Ikenga at once.
+11. With `sleep 600` running, log out, and then once more with *Restart…*. No
+    question shows, and neither is held up.
 
 ## Windows
 

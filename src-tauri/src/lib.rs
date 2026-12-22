@@ -107,6 +107,8 @@ mod viewer_server;
 mod window;
 #[cfg(feature = "desktop")]
 pub mod quit;
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+mod quit_dock;
 // WP-37: `#[ignore]`d Phase 5a migration rehearsal against a copy of app data.
 #[cfg(all(test, feature = "desktop"))]
 mod rehearsal_5a;
@@ -1065,6 +1067,10 @@ pub fn run() {
             }
 
             quit::install_last_words(app.handle(), last_words(app.handle()));
+            #[cfg(target_os = "macos")]
+            if !quit_dock::install(app.handle()) {
+                log::warn!("[quit] Dock > Quit will not ask first");
+            }
 
             Ok(())
         })

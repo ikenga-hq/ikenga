@@ -7,8 +7,7 @@
 //! gets a system box in its place, so a page that hangs keeps nobody in.
 //!
 //! What can't wait never comes here: a shutdown, a log-out and a signal end the
-//! app as they always did. Neither does the Mac's Dock > Quit, which Tauri has
-//! no way to stop.
+//! app as they always did. The Mac's Dock > Quit comes by way of `quit_dock`.
 //!
 //! [`LastWords`] is the cleanup on the way out, once, whatever ends the app.
 
