@@ -301,6 +301,14 @@ test('search is worked from the keyboard, and marks what it finds', async ({ pag
 	await expect(setting(page, 'always-refused')).toBeVisible();
 });
 
+test('Ctrl+K takes a setting to its control too', async ({ page }) => {
+	await boot(page);
+	await page.keyboard.press('Control+k');
+	await page.keyboard.type('always refused');
+	await page.getByRole('option', { name: 'Always refused, Permissions' }).click();
+	await expect(setting(page, 'always-refused')).toHaveAttribute('data-marked', '');
+});
+
 test('old addresses land on the page that has the setting now', async ({ page }) => {
 	await boot(page);
 	for (const [old, label] of [
