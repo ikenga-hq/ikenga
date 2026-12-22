@@ -706,6 +706,12 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0076_work_list_writers",
         include_str!("../migrations/0076_work_list_writers.sql"),
     ),
+    // who changed which lines, from hook reports (Changes tab)
+    (
+        77,
+        "0077_change_authors",
+        include_str!("../migrations/0077_change_authors.sql"),
+    ),
 ];
 
 /// Embedded migration set, kept in lockstep with `migrations/*.sql`. Tracked
@@ -840,7 +846,7 @@ async fn bootstrap_default_project(pool: &sqlx::SqlitePool) -> Result<(), String
 /// A database with only the migrations `had` keeps, filled by `fill`, then
 /// updated to now.
 /// For testing what a migration does to rows that were already there.
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 pub(crate) async fn pool_updated_from<F>(
     had: impl Fn(i64) -> bool,
     fill: impl FnOnce(sqlx::SqlitePool) -> F,
@@ -1234,6 +1240,49 @@ mod tests {
             count2, MIGRATION_COUNT,
             "migration count must be stable across calls"
         );
+    }
+
+    /// 0077 on a database that stopped at 0076, and both on a fresh one. Two
+    /// branches once carried the same number: the second would never have run.
+    #[tokio::test]
+    async fn migration_0077_applies_after_0076_and_on_a_fresh_db() {
+        async fn has_both(pool: &sqlx::SqlitePool) {
+            let ids: Vec<i64> =
+                sqlx::query_scalar("SELECT id FROM _pa_migrations WHERE id IN (76, 77) ORDER BY id")
+                    .fetch_all(pool)
+                    .await
+                    .unwrap();
+            assert_eq!(ids, [76, 77]);
+            sqlx::query("SELECT path, who, lines, removed, last, updated_at FROM change_authors")
+                .fetch_all(pool)
+                .await
+                .expect("0077 made its table");
+            sqlx::query("SELECT updated_by FROM iyke_scratchpads")
+                .fetch_all(pool)
+                .await
+                .expect("0076 added its column");
+        }
+        let (_d, updated) = pool_updated_from(
+            |id| id <= 76,
+            |old| async move {
+                let there: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name = 'change_authors'",
+                )
+                .fetch_one(&old)
+                .await
+                .unwrap();
+                assert_eq!(there, 0);
+            },
+        )
+        .await;
+        has_both(&updated).await;
+        let (db, _tmp) = fresh_db().await;
+        has_both(&db.ensure_pool().await.unwrap()).await;
+
+        let mut ids: Vec<i64> = MIGRATIONS.iter().map(|m| m.0).collect();
+        ids.dedup();
+        assert_eq!(ids.len(), MIGRATIONS.len(), "a number is used twice");
+        assert!(ids.windows(2).all(|w| w[0] < w[1]), "out of order: {ids:?}");
     }
 
     /// WP-02 (G-SCHEMA): a representative sample of the new domain tables exist

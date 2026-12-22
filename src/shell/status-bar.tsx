@@ -78,7 +78,7 @@ import { openCommandPalette } from './command-palette';
 import { useCompanionStore } from './companion/companion-store';
 import { costLine, UNREPORTED } from './companion/seat-model';
 import { figuresOf } from './companion/seat-sessions';
-import { GIT_BRANCHES_ROUTE, GIT_CHANGES_ROUTE, useGitRepoSummary } from './title-row';
+import { changesRoute, openBranches, useGitRepoSummary } from './title-row';
 // WP-41 (D-07 update-flow) — the one status-bar edit this WP makes: swap the
 // plain engine segment for a component that also mirrors a live shell-update
 // download (see that file's header for why it needs its own store).
@@ -324,7 +324,7 @@ export function StatusBar() {
 				<SegButton
 					id="branch"
 					rovingId={rovingId}
-					onClick={() => navigateFocused(GIT_BRANCHES_ROUTE)}
+					onClick={() => void openBranches()}
 					label={`Branch ${git.branch} — open branches`}
 				>
 					<GitBranch aria-hidden className="h-3 w-3" />
@@ -335,7 +335,7 @@ export function StatusBar() {
 				<SegButton
 					id="modified"
 					rovingId={rovingId}
-					onClick={() => navigateFocused(GIT_CHANGES_ROUTE)}
+					onClick={() => navigateFocused(changesRoute())}
 					label={`${git.modified} modified — show changes`}
 					className="text-[var(--achievement)]"
 				>

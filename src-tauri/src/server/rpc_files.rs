@@ -666,15 +666,7 @@ pub(super) async fn git_status(state: &AppState, args: &Value) -> RpcResponse {
         }
 
         let guard = state.path_guard.clone();
-        let paths = match git::prepare_git_paths(canonical_root.clone(), move |p: &Path| {
-            guard.check(p).is_ok()
-        })
-        .await?
-        {
-            Some(p) => p,
-            None => return Ok(None),
-        };
-        git::run_hardened_git_status(&canonical_root, paths).await
+        git::read_git_status(&canonical_root, move |p: &Path| guard.check(p).is_ok()).await
     }
     .await;
     respond("git_status", r)

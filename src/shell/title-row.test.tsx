@@ -12,12 +12,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const sidecarMock = vi.hoisted(() => vi.fn());
 const isRemoteWebSessionMock = vi.hoisted(() => vi.fn(() => false));
 const gitStatusMock = vi.hoisted(() => vi.fn());
+const kernelMock = vi.hoisted(() => vi.fn());
 const openCommandPaletteMock = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	...(await orig<typeof import('@/lib/tauri-cmd')>()),
 	pkgSidecarCall: sidecarMock,
 	isRemoteWebSession: isRemoteWebSessionMock,
 	gitStatus: gitStatusMock,
+	pkgKernelStatus: kernelMock,
 	notificationsList: () => Promise.resolve([]),
 	listen: () => Promise.resolve(() => {}),
 }));
@@ -26,7 +28,7 @@ vi.mock('./command-palette', () => ({ openCommandPalette: openCommandPaletteMock
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { Project } from '@/lib/tauri-cmd';
-import { GIT_BRANCHES_ROUTE, parseRepoSnapshot, TitleRow } from './title-row';
+import { parseRepoSnapshot, TitleRow } from './title-row';
 
 function render(ui: ReactElement) {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -61,7 +63,9 @@ beforeEach(() => {
 	sidecarMock.mockReset();
 	isRemoteWebSessionMock.mockReset();
 	isRemoteWebSessionMock.mockReturnValue(false);
-	gitStatusMock.mockReset();
+	// Windows, where the app can't read git itself yet.
+	gitStatusMock.mockReset().mockRejectedValue(new Error('not available on this platform'));
+	kernelMock.mockReset().mockResolvedValue({ installed: [] });
 	useShellStore.setState({ projects: [PROJECT], activeProjectId: PROJECT.id });
 });
 afterEach(cleanup);
@@ -146,6 +150,14 @@ describe('<TitleRow />', () => {
 		isRemoteWebSessionMock.mockReturnValue(false);
 	});
 
+	it('reads git itself on the desktop, with no package', async () => {
+		gitStatusMock.mockResolvedValue({ branch: 'main', detached: false, modified: 2 });
+		render(<TitleRow mac />);
+		expect((await screen.findByTestId('title-branch-chip')).textContent).toContain('main');
+		expect(gitStatusMock).toHaveBeenCalledWith({ root: PROJECT.root_path });
+		expect(sidecarMock).not.toHaveBeenCalled();
+	});
+
 	it('hides the branch chip entirely when the git pkg is absent', async () => {
 		sidecarMock.mockResolvedValue({ ok: false, stdout: '' });
 		render(<TitleRow mac />);
@@ -170,7 +182,13 @@ describe('<TitleRow />', () => {
 		await user.tab();
 		expect(document.activeElement).toBe(screen.getByTestId('title-branch-chip'));
 		await user.keyboard('{Enter}');
-		expect(navigateFocused).toHaveBeenCalledWith(GIT_BRANCHES_ROUTE);
+		await waitFor(() => expect(navigateFocused).toHaveBeenCalledWith('/changes'));
+		// The git package has a page of branches; the Changes tab doesn't.
+		kernelMock.mockResolvedValue({ installed: [{ id: 'com.ikenga.git' }] });
+		await user.keyboard('{Enter}');
+		await waitFor(() =>
+			expect(navigateFocused).toHaveBeenCalledWith('/pkg/com.ikenga.git/branches')
+		);
 
 		// Project chip opens the switcher popover from the keyboard.
 		screen.getByTestId('title-project-chip').focus();

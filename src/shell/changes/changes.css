@@ -1,0 +1,82 @@
+/* The tick, and lines of a change. Everything else is utility classes. */
+.ch-tick {
+	appearance: none;
+	flex: none;
+	width: 16px;
+	height: 16px;
+	margin: 0;
+	border: 1.5px solid var(--fg-muted);
+	border-radius: var(--radius-xs);
+	background: var(--bg-sunken);
+}
+.ch-tick:checked {
+	border: 5px solid var(--fg);
+}
+.ch-tick:indeterminate {
+	border-color: var(--fg);
+	background:
+		linear-gradient(var(--fg), var(--fg)) center / 8px 2px no-repeat,
+		var(--bg-sunken);
+}
+.ch-tick:disabled {
+	opacity: 0.55;
+}
+.ch-tick:focus-visible {
+	outline: 2px solid var(--fg);
+	outline-offset: 2px;
+}
+.ch-code {
+	overflow-x: auto;
+	padding: 6px 0;
+	background: var(--bg-sunken);
+	font: 13px / 20px var(--font-mono);
+	font-variant-ligatures: none;
+	/* A long change is many parts; only those near the view are laid out. */
+	content-visibility: auto;
+	contain-intrinsic-size: auto 200px;
+}
+.ch-code:focus-visible {
+	outline: 2px solid var(--fg);
+	outline-offset: -2px;
+}
+.ch-code > pre {
+	width: max-content;
+	min-width: 100%;
+}
+.ch-code span[data-mark] {
+	display: flex;
+	padding-right: 14px;
+	color: var(--fg-muted);
+}
+.ch-code i {
+	flex: none;
+	width: 48px;
+	padding-right: 12px;
+	font-size: 12px;
+	font-style: normal;
+	text-align: right;
+	color: var(--fg-muted);
+	user-select: none;
+}
+.ch-code s {
+	flex: none;
+	width: 16px;
+	text-decoration: none;
+	user-select: none;
+}
+.ch-code span[data-mark="+"] {
+	background: var(--live-wash);
+	box-shadow: inset 2px 0 0 var(--live-mark);
+	color: var(--fg);
+}
+.ch-code span[data-mark="+"] s {
+	color: var(--live-text);
+}
+.ch-code span[data-mark="-"] {
+	background: var(--danger-wash);
+	box-shadow: inset 2px 0 0 var(--danger-mark);
+	color: var(--fg);
+}
+.ch-code span[data-mark="-"] s {
+	color: var(--danger-text);
+}

@@ -84,6 +84,15 @@ export function useGitStatus() {
 				}
 			}
 
+			// The app reads git itself. Where it can't yet (Windows), the git
+			// package's reading is used if it is installed.
+			try {
+				const res = await gitStatus({ root: repoRoot });
+				return res ? buildMapFromChanges(res) : { files: new Map(), dirtyFolders: new Set() };
+			} catch {
+				// Below.
+			}
+
 			const request = {
 				jsonrpc: '2.0',
 				id: 1,
