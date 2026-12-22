@@ -267,7 +267,9 @@ pub const KNOWN_AGENTS: &[AgentDef] = &[
         // path covers users who plug in an API key directly. Same false-
         // negative class the gemini fix tackled — without the file check, a
         // freshly-logged-in user shows as "OPENAI_API_KEY not set" even though
-        // `codex login status` reports `Logged in`.
+        // `codex login status` reports `Logged in`. Codex itself is asked
+        // last: it also knows of a sign-in kept in the system's keyring, or
+        // under another `CODEX_HOME`, where there is no such file.
         auth_check: Some(AuthCheck::Any {
             checks: &[
                 AuthCheck::FilePresent {
@@ -275,6 +277,11 @@ pub const KNOWN_AGENTS: &[AgentDef] = &[
                 },
                 AuthCheck::EnvVar {
                     name: "OPENAI_API_KEY",
+                },
+                AuthCheck::Exec {
+                    cmd: "codex",
+                    args: &["login", "status"],
+                    timeout_ms: 4000,
                 },
             ],
         }),
