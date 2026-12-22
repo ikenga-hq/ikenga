@@ -101,6 +101,8 @@ impl EventSink {
 }
 
 pub(crate) trait Driver: Send + Sync {
+    /// What people call it.
+    fn name(&self) -> &'static str;
     fn capabilities(&self) -> DriverCaps;
     fn start<'a>(
         &'a self,
@@ -108,6 +110,15 @@ pub(crate) trait Driver: Send + Sync {
         spec: StartSpec,
         out: EventSink,
     ) -> BoxFuture<'a, Result<Box<dyn LiveEngine>, String>>;
+    /// The models it can use in `cwd`, as `set_model` takes them. Empty for
+    /// an engine that can't say.
+    fn models<'a>(
+        &'a self,
+        _env: &'a ChiEnv,
+        _cwd: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<String>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
     /// End a process of an earlier server, by its recorded pid. It may be
     /// long gone and the pid another program's, so only one that is
     /// recognisably this engine is touched.

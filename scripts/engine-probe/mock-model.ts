@@ -8,6 +8,7 @@
 //   PROBE:text            stream a short reply
 //   PROBE:shell:<cmd>     call the engine's shell tool with <cmd>
 //   PROBE:read:<path>     call the engine's file-reading tool with <path>
+//   PROBE:tool:<name>:<input>  call any tool; <input> is its JSON in base64
 //   PROBE:look            say which pictures came with the message
 //   PROBE:question        call the engine's ask-the-user tool
 //   PROBE:slow            stream slowly for up to 60 s (for interrupts)
@@ -74,9 +75,11 @@ export function readRequest(api: ModelRequest['api'], body: Json): ModelRequest 
 			const d = lastDirective(flat(m.content));
 			if (d) {
 				directive = d;
-				pictures = blocks
-					.filter((b: Json) => b?.type === 'image')
-					.map((b: Json) => String(b.source?.media_type));
+				pictures = blocks.flatMap((b: Json) => {
+					if (b?.type === 'image') return [String(b.source?.media_type)];
+					const url = b?.type === 'image_url' ? String(b.image_url?.url) : '';
+					return /^data:([^;]+)/.exec(url)?.slice(1) ?? [];
+				});
 				toolResult = null;
 			}
 		}
@@ -104,7 +107,14 @@ function plan(r: ReturnType<typeof readRequest>): Plan {
 	}
 	if (d === 'look') return { kind: 'text', text: `PICTURES ${r.pictures.join(',') || 'none'}` };
 	if (d.startsWith('read:')) {
-		return { kind: 'tool', name: 'Read', input: { file_path: d.slice('read:'.length) } };
+		const path = d.slice('read:'.length);
+		return r.tools.includes('read')
+			? { kind: 'tool', name: 'read', input: { filePath: path } }
+			: { kind: 'tool', name: 'Read', input: { file_path: path } };
+	}
+	if (d.startsWith('tool:')) {
+		const [, name, input] = d.split(':');
+		return { kind: 'tool', name, input: JSON.parse(atob(input)) };
 	}
 	if (d.startsWith('shell:')) {
 		const cmd = d.slice('shell:'.length);

@@ -7,6 +7,7 @@ import { askOf, requestSentence } from '@/lib/queries/needs-you';
 import { formatRelativeTime } from '@/lib/relative-time';
 import type { NotificationRow } from '@/lib/tauri-cmd';
 import { ASK_HOLD_MS, askAfterDeadline, askDeadline, type NotificationActionButton } from './actions';
+import { engineOf } from './asker';
 
 export type RowButton = Omit<NotificationActionButton, 'id' | 'run'> & {
 	id: NotificationActionButton['id'] | 'dismiss';
@@ -236,7 +237,7 @@ export function NeedsYouRow({
 			)}
 			{isAsk && ask?.says && (
 				<p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
-					Claude says: {ask.says}
+					{engineOf(row)} says: {ask.says}
 				</p>
 			)}
 			{!isAsk && row.body && (

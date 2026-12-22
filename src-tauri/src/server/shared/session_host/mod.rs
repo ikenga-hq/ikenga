@@ -9,7 +9,8 @@
 //! Tauri, axum or `AppState`. The daemon's WebSocket is `server::chat_ws`.
 //!
 //! * [`log`] — the append-only event log every device reads from.
-//! * [`driver`] / [`claude`] — what an engine must do, and Claude doing it.
+//! * [`driver`] / [`claude`] / [`opencode`] — what an engine must do, and
+//!   each doing it.
 //! * [`store`] — the session's `chi_cache` row.
 //! * [`asks`] — its approvals and questions in the notification centre.
 //! * [`files`] — what people attach to it, and what the engine makes.
@@ -20,6 +21,7 @@ pub mod claude;
 pub mod driver;
 pub mod files;
 pub mod log;
+pub mod opencode;
 mod session;
 pub mod socket;
 pub mod store;
@@ -380,6 +382,7 @@ impl SessionHost {
     ) -> Self {
         let mut drivers: HashMap<&'static str, Arc<dyn Driver>> = HashMap::new();
         drivers.insert("claude-code", Arc::new(claude::ClaudeDriver));
+        drivers.insert("opencode", Arc::new(opencode::OpenCodeDriver));
         Self {
             shared: Arc::new(Shared {
                 env,
@@ -391,6 +394,20 @@ impl SessionHost {
             open: Default::default(),
             closing: AtomicBool::new(false),
         }
+    }
+
+    /// The models `engine_id` offers in `cwd`. Runs the engine's own command
+    /// for it, so ask only when somebody wants to choose.
+    pub async fn models(
+        &self,
+        engine_id: &str,
+        cwd: Option<&str>,
+    ) -> Result<Vec<String>, HostError> {
+        let env = &self.shared.env;
+        let driver = self.shared.driver(engine_id)?;
+        let cwd = env.run_cwd(cwd);
+        let models = driver.models(env, &cwd).await;
+        models.map_err(|e| HostError::new("engine_failed", e))
     }
 
     /// After a restart: every session whose row says it was working (or had

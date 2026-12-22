@@ -300,7 +300,10 @@ impl Session {
         if history_missing {
             self.emit(notice(
                 "history_missing",
-                "The earlier part of this conversation is no longer stored here. Claude still has it.",
+                &format!(
+                    "The earlier part of this conversation is no longer stored here. {} still has it.",
+                    self.driver.name()
+                ),
             ));
         }
         for id in &scan.open_asks {
@@ -1112,6 +1115,7 @@ impl Session {
         let recorded = asks::record_ask(
             &self.shared.env.db,
             &self.row,
+            self.driver.name(),
             &request_id,
             &tool,
             &input,
@@ -1172,6 +1176,7 @@ impl Session {
         let notification_id = asks::record_question(
             &self.shared.env.db,
             &self.row,
+            self.driver.name(),
             &request_id,
             &questions,
             expires_at,
@@ -1248,10 +1253,11 @@ impl Session {
                 self.end_turn(End::Cancelled, None, None, None).await
             }
             Some(_) => {
+                let name = self.driver.name();
                 let what = if resume_refused {
-                    "Claude couldn't pick this conversation up again"
+                    format!("{name} couldn't pick this conversation up again")
                 } else {
-                    "Claude stopped unexpectedly"
+                    format!("{name} stopped unexpectedly")
                 };
                 let error = match cause {
                     Some(c) => format!("{what}: {c}"),

@@ -654,6 +654,7 @@ pub async fn rpc_handler(
         "chi_list" => rpc_local::chi_list(&state, &payload.args).await,
         // --- Conversations (docs/chat/spec.md §6.5) ---
         "session_create" => rpc_sessions::create(&state, ctx.as_ref(), &payload.args).await,
+        "session_models" => rpc_sessions::models(&state, &payload.args).await,
         "session_get" => rpc_sessions::get(&state, ctx.as_ref(), &payload.args).await,
         "session_list" => rpc_sessions::list(&state, &payload.args).await,
         "session_rename" => rpc_sessions::rename(&state, &payload.args).await,

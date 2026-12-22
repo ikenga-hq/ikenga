@@ -31,14 +31,14 @@ pub const MAX_FIELD_BYTES: usize = 64 * 1024;
 
 /// A larger picture goes as its path. Claude shrinks what it is sent to what
 /// the API takes, so this only bounds one message.
-const MAX_PICTURE_BYTES: u64 = 10 * 1024 * 1024;
+pub(super) const MAX_PICTURE_BYTES: u64 = 10 * 1024 * 1024;
 
 const QUESTION_TOOL: &str = "AskUserQuestion";
 
 // ─── the wire, no I/O ───────────────────────────────────────────────────────
 
 /// Cut `s` to [`MAX_FIELD_BYTES`] on a character boundary.
-fn clip(s: &str) -> (&str, bool) {
+pub(super) fn clip(s: &str) -> (&str, bool) {
     if s.len() <= MAX_FIELD_BYTES {
         return (s, false);
     }
@@ -50,7 +50,7 @@ fn clip(s: &str) -> (&str, bool) {
 }
 
 /// Clip every string in `v`; `true` when something was cut.
-fn clip_value(v: &mut Value) -> bool {
+pub(super) fn clip_value(v: &mut Value) -> bool {
     match v {
         Value::String(s) => {
             let (kept, cut) = clip(s);
@@ -66,7 +66,7 @@ fn clip_value(v: &mut Value) -> bool {
 }
 
 /// The ACP `ToolKind` of a Claude tool (as `engines::claude_code::mapping`).
-fn tool_kind(name: &str) -> &'static str {
+pub(super) fn tool_kind(name: &str) -> &'static str {
     match name {
         "Read" => "read",
         "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => "edit",
@@ -79,7 +79,7 @@ fn tool_kind(name: &str) -> &'static str {
 }
 
 /// One line naming the call: the command's first line, the file, the pattern.
-fn tool_title(name: &str, input: &Value) -> String {
+pub(super) fn tool_title(name: &str, input: &Value) -> String {
     let field = |k: &str| input.get(k).and_then(Value::as_str);
     let target = match name {
         "Bash" => field("command"),
@@ -106,7 +106,7 @@ fn tool_title(name: &str, input: &Value) -> String {
 }
 
 /// The before/after of a file edit, as ACP `diff` content.
-fn tool_diffs(name: &str, input: &Value) -> Vec<Value> {
+pub(super) fn tool_diffs(name: &str, input: &Value) -> Vec<Value> {
     let field = |v: &Value, k: &str| {
         v.get(k)
             .and_then(Value::as_str)
@@ -406,7 +406,7 @@ impl Translator {
     }
 }
 
-fn chunk(
+pub(super) fn chunk(
     kind: &str,
     text: &str,
     message_id: Option<&str>,
@@ -557,11 +557,15 @@ fn rate_limit(v: &Value) -> Vec<DriverEvent> {
 pub(crate) struct ClaudeDriver;
 
 /// How long a process gets to finish after its input closes.
-const CLOSE_GRACE: Duration = Duration::from_secs(3);
+pub(super) const CLOSE_GRACE: Duration = Duration::from_secs(3);
 /// How long its process group gets between SIGTERM and SIGKILL.
-const KILL_GRACE: Duration = Duration::from_secs(2);
+pub(super) const KILL_GRACE: Duration = Duration::from_secs(2);
 
 impl Driver for ClaudeDriver {
+    fn name(&self) -> &'static str {
+        "Claude"
+    }
+
     fn capabilities(&self) -> DriverCaps {
         DriverCaps {
             approvals: true,
@@ -649,7 +653,7 @@ impl Driver for ClaudeDriver {
 }
 
 /// `path` as the engine opens it.
-fn engine_path(path: &Path, in_wsl: bool) -> String {
+pub(super) fn engine_path(path: &Path, in_wsl: bool) -> String {
     let path = path.to_string_lossy();
     if in_wsl {
         files::windows_to_wsl(&path)
@@ -851,7 +855,7 @@ impl ClaudeProcess {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 

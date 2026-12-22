@@ -4,8 +4,8 @@ import { ArrowLeft, ChevronDown, Info, Lock } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react';
 
 import { cn } from '@/components/ui/utils';
-import { type AccessStatus, accessStatus } from '@/lib/access/client';
 import { TIER_LABELS } from '@/lib/access/caps.gen';
+import { type AccessStatus, accessStatus } from '@/lib/access/client';
 import { agentUnavailableText } from '@/lib/agent-unavailable';
 import { type DetectedAgent, detectAgents } from '@/lib/tauri-cmd';
 import type { NewConversationProps } from './contract';
@@ -32,9 +32,11 @@ import {
 } from './start';
 
 /** What the server can hold a conversation with, and the modes each offers
- *  before one exists to ask (`session_host::claude`, `capabilities`). */
+ *  before one exists to ask (each driver's `capabilities` in
+ *  `session_host`). */
 const ENGINES: Record<string, { modes: string[]; setModel: boolean }> = {
 	'claude-code': { modes: ['default', 'plan', 'auto'], setModel: true },
+	opencode: { modes: ['default', 'plan', 'auto'], setModel: true },
 };
 /** The server lets anyone who may start one choose these. */
 const STRICT = new Set(['default', 'plan']);
@@ -48,22 +50,24 @@ function noEngine(found: DetectedAgent[]): { title: string; detail: string } | n
 	const unchecked = known.find((a) => a.unavailable);
 	if (unchecked) {
 		return {
-			title: 'Couldn’t check for Claude',
+			title: `Couldn’t check for ${engineName(unchecked.id)}`,
 			detail: agentUnavailableText(unchecked) ?? '',
 		};
 	}
 	if (known.length > 0) {
+		const { id, auth_hint } = known[0];
+		const command = id === 'opencode' ? 'opencode auth login' : 'claude';
 		return {
-			title: 'Claude isn’t signed in',
+			title: `${engineName(id)} isn’t signed in`,
 			detail:
-				known[0].auth_hint ??
-				'Run claude in a terminal on the computer that runs Ikenga, sign in, then check again.',
+				auth_hint ??
+				`Run ${command} in a terminal on the computer that runs Ikenga, sign in, then check again.`,
 		};
 	}
 	return {
-		title: 'Claude isn’t installed',
+		title: 'No engine is installed',
 		detail:
-			'Conversations need Claude Code on the computer that runs Ikenga. Install it there, then check again.',
+			'Conversations need Claude Code or OpenCode on the computer that runs Ikenga. Install one there, then check again.',
 	};
 }
 
@@ -219,7 +223,7 @@ export function NewConversation({
 						icon: <Lock aria-hidden="true" />,
 					}
 				: checkFailed
-					? { title: 'Couldn’t check for Claude', detail: checkFailed, again: true }
+					? { title: 'Couldn’t check for engines', detail: checkFailed, again: true }
 					: missing
 						? { ...missing, again: true }
 						: null;
@@ -318,6 +322,7 @@ export function NewConversation({
 							tools={
 								<EngineMenu
 									engine={engine}
+									cwd={where?.root ?? null}
 									model={model}
 									canSetModel={ENGINES[engine]?.setModel ?? false}
 									onModel={setModel}
@@ -335,7 +340,7 @@ export function NewConversation({
 							}
 							send="Start"
 							main
-							blocked={found && on !== null ? null : 'Still checking for Claude.'}
+							blocked={found && on !== null ? null : 'Still checking which engines are here.'}
 							busy={busy}
 							keys="Enter to start, Shift+Enter for a new line"
 							onSend={(text) => void start(text)}
