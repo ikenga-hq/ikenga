@@ -71,6 +71,63 @@ export function EngineMenu({
 	// Another engine's default is its own affair: it isn't named until chosen.
 	const current = canSetModel ? (using ? modelName(using) : 'Default model') : null;
 	const modeName = offered.length > 0 ? (MODES[mode]?.label ?? mode) : null;
+	// Its models come while the menu is open, and can be hundreds: the modes go
+	// above them, and nothing may move under the finger as they arrive.
+	const loads = canSetModel && !claude;
+	const modelPart = (
+		<>
+			{(models.length > 0 || note) && <DropdownMenuLabel>Model</DropdownMenuLabel>}
+			{note && (
+				<p className="note" role="status">
+					{note}
+				</p>
+			)}
+			{models.length > 0 && (
+				<DropdownMenuRadioGroup
+					value={using || ''}
+					onValueChange={(m) => m !== using && onModel(m)}
+				>
+					{byProvider(models).map(([provider, ids], _, all) => (
+						<Fragment key={provider}>
+							{all.length > 1 && provider && <DropdownMenuLabel>{provider}</DropdownMenuLabel>}
+							{ids.map((m) => (
+								<DropdownMenuRadioItem key={m} value={m}>
+									{modelName(m)}
+								</DropdownMenuRadioItem>
+							))}
+						</Fragment>
+					))}
+				</DropdownMenuRadioGroup>
+			)}
+		</>
+	);
+	const modePart = offered.length > 0 && (
+		<>
+			<DropdownMenuLabel>Mode</DropdownMenuLabel>
+			<DropdownMenuRadioGroup
+				value={mode}
+				onValueChange={(m) => m !== mode && !modeBlocked(m) && onMode(m)}
+			>
+				{offered.map((m) => {
+					const blocked = m === mode ? null : modeBlocked(m);
+					return (
+						// Not `disabled`: the keyboard would skip it, and its reason.
+						<DropdownMenuRadioItem
+							key={m}
+							value={m}
+							aria-disabled={blocked ? true : undefined}
+							onSelect={(e) => blocked && e.preventDefault()}
+						>
+							<span>
+								{MODES[m]?.label ?? m}
+								<small>{blocked ?? MODES[m]?.detail}</small>
+							</span>
+						</DropdownMenuRadioItem>
+					);
+				})}
+			</DropdownMenuRadioGroup>
+		</>
+	);
 	return (
 		<DropdownMenu {...sheet.menu}>
 			<DropdownMenuTrigger asChild disabled={disabled} {...sheet.trigger}>
@@ -90,61 +147,13 @@ export function EngineMenu({
 				</Btn>
 			</DropdownMenuTrigger>
 			<DropdownMenuContent
-				className={cn('cvw-menu', touch && 'cvw-touch')}
+				className={cn('cvw-menu', touch && 'cvw-touch', loads && 'loads')}
 				side="top"
 				align="start"
 			>
-				{(models.length > 0 || note) && <DropdownMenuLabel>Model</DropdownMenuLabel>}
-				{note && (
-					<p className="note" role="status">
-						{note}
-					</p>
-				)}
-				{models.length > 0 && (
-					<DropdownMenuRadioGroup
-						value={using || ''}
-						onValueChange={(m) => m !== using && onModel(m)}
-					>
-						{byProvider(models).map(([provider, ids], _, all) => (
-							<Fragment key={provider}>
-								{all.length > 1 && provider && <DropdownMenuLabel>{provider}</DropdownMenuLabel>}
-								{ids.map((m) => (
-									<DropdownMenuRadioItem key={m} value={m}>
-										{modelName(m)}
-									</DropdownMenuRadioItem>
-								))}
-							</Fragment>
-						))}
-					</DropdownMenuRadioGroup>
-				)}
+				{loads ? modePart : modelPart}
 				{(models.length > 0 || note) && offered.length > 0 && <DropdownMenuSeparator />}
-				{offered.length > 0 && (
-					<>
-						<DropdownMenuLabel>Mode</DropdownMenuLabel>
-						<DropdownMenuRadioGroup
-							value={mode}
-							onValueChange={(m) => m !== mode && !modeBlocked(m) && onMode(m)}
-						>
-							{offered.map((m) => {
-								const blocked = m === mode ? null : modeBlocked(m);
-								return (
-									// Not `disabled`: the keyboard would skip it, and its reason.
-									<DropdownMenuRadioItem
-										key={m}
-										value={m}
-										aria-disabled={blocked ? true : undefined}
-										onSelect={(e) => blocked && e.preventDefault()}
-									>
-										<span>
-											{MODES[m]?.label ?? m}
-											<small>{blocked ?? MODES[m]?.detail}</small>
-										</span>
-									</DropdownMenuRadioItem>
-								);
-							})}
-						</DropdownMenuRadioGroup>
-					</>
-				)}
+				{loads ? modelPart : modePart}
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);

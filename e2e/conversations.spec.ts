@@ -299,6 +299,7 @@ test('phone: a new conversation with OpenCode, and one of its many models', asyn
 	await page.getByRole('button', { name: /Default model/ }).click();
 	const last = page.getByRole('menuitemradio', { name: 'lab/model-59' });
 	await expect(last).toBeAttached();
+	await expect(page.getByRole('menuitemradio', { name: /Plan only/ })).toBeInViewport();
 	await shot(page, 'opencode-models');
 	await last.scrollIntoViewIfNeeded();
 	await last.click();

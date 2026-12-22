@@ -712,6 +712,12 @@
 	color: var(--fg-muted);
 	cursor: not-allowed;
 }
+.cvw-menu.loads {
+	height: min(420px, var(--radix-dropdown-menu-content-available-height));
+}
+.cvw-menu.cvw-touch.loads {
+	height: 80dvh;
+}
 .cvw-menu .note {
 	margin: 0;
 	padding: 4px 8px 6px;
