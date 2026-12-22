@@ -3,6 +3,8 @@
 
 import { TIER_LABELS } from '@/lib/access/caps.gen';
 import type { AccessStatus } from '@/lib/access/client';
+import { isRunLive } from '@/lib/conversation/model';
+import type { ConversationSource } from '@/lib/conversation/use-conversation';
 import type {
 	ChiCacheRow,
 	ForegroundProcess,
@@ -135,6 +137,50 @@ export interface SessionRow {
 	/** Where the dispatch bar may send to this session, or `null` when it may
 	 *  not (a plain shell, or any terminal not running an agent CLI). */
 	target: DispatchTarget | null;
+	/** What opening the row reads, or why there is nothing to read. */
+	conversation: { source: ConversationSource } | { reason: string };
+}
+
+/** The part of a claude statusline snapshot that names its session. */
+export type SessionReport = { session_id?: string };
+
+/**
+ * Which Claude session a terminal is showing. Two things must agree, or the
+ * row says it can't tell:
+ *
+ * - the process in front is a claude Ikenga launched with THIS terminal's hook
+ *   settings (`--settings …/claude-hooks-<terminal>.json` in its arguments);
+ * - that terminal's status line reported a session id.
+ *
+ * The report alone is not enough: it outlives the claude that made it, so
+ * after someone exits and types `claude` by hand it names the old session.
+ */
+export function terminalConversation(
+	terminalId: string,
+	agent: AgentCli | null,
+	fg: ForegroundProcess | null | undefined,
+	reports: Record<string, SessionReport> | null
+): SessionRow['conversation'] {
+	if (!agent) return { reason: 'No agent is running in this terminal.' };
+	if (agent !== 'claude') {
+		return {
+			reason: `Ikenga can't read a ${agent} terminal's conversation. Open the terminal in the full app.`,
+		};
+	}
+	const wired = (fg?.args ?? []).some((a) => a.endsWith(`claude-hooks-${terminalId}.json`));
+	const sessionId = reports?.[terminalId]?.session_id;
+	if (!wired || !sessionId) {
+		return {
+			reason:
+				"Can't tell which Claude session this terminal is running, so its conversation can't be shown here. Look for it by name further down the list.",
+		};
+	}
+	return { source: { kind: 'claude', sessionId } };
+}
+
+/** A run's state in the list. */
+export function runStatusLabel(status: string): string {
+	return status === 'awaiting_auth' ? 'needs permission' : status.replace(/_/g, ' ');
 }
 
 /**
@@ -146,7 +192,8 @@ export function sessionRows(
 	terms: TerminalDescriptor[],
 	runs: ChiCacheRow[],
 	// `null` when an older daemon doesn't serve the snapshot.
-	foreground: Record<string, ForegroundProcess> | null = {}
+	foreground: Record<string, ForegroundProcess> | null = {},
+	reports: Record<string, SessionReport> | null = {}
 ): SessionRow[] {
 	const rows: SessionRow[] = terms
 		.filter((t) => t.status === 'running')
@@ -168,17 +215,25 @@ export function sessionRows(
 							label: `${agent} · ${label}`,
 						}
 					: null,
+				conversation: terminalConversation(t.terminal_id, agent, fg, reports),
 			};
 		});
 	for (const r of runs.slice(0, 8)) {
-		const running = r.status === 'running' || r.status === 'starting';
 		const label = `${r.engine_id} · ${r.brief?.slice(0, 40) || r.run_id.slice(0, 8)}`;
 		rows.push({
 			id: `run:${r.run_id}`,
 			label,
-			detail: r.status,
-			tone: running ? 'warn' : 'muted',
+			detail: runStatusLabel(r.status),
+			tone: isRunLive(r.status) ? 'warn' : 'muted',
 			target: { kind: 'chi', key: `run:${r.run_id}`, runId: r.run_id, label: `Chi · ${label}` },
+			conversation: {
+				// `chi_list` also lists Claude sessions that were never a run; their
+				// "run id" is the session id, and `chi_status` doesn't know it.
+				source:
+					r.external_id === r.run_id
+						? { kind: 'claude', sessionId: r.run_id }
+						: { kind: 'run', runId: r.run_id },
+			},
 		});
 	}
 	return rows;
