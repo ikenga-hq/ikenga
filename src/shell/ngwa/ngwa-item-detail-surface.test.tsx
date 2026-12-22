@@ -1,12 +1,13 @@
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { NgwaItemDetailSurface } from './ngwa-item-detail-surface';
+import { NgwaItemDetailSurface, primitiveFile } from './ngwa-item-detail-surface';
 import type { NgwaItem } from '@ikenga/contract';
 import * as tauriCmd from '@/lib/tauri-cmd';
 import type { NgwaAct, NgwaItemActionSet } from '@/lib/ngwa/use-ngwa-actions';
 
 vi.mock('@/lib/tauri-cmd', () => ({
+	claudeConfigReadFile: vi.fn(),
 	pkgSettingsGet: vi.fn(),
 	pkgSettingsSet: vi.fn(),
 	pkgTrustGrant: vi.fn(),
@@ -198,6 +199,12 @@ describe('NgwaItemDetailSurface (WP-17 / D-08)', () => {
 			expect(screen.getByText('Enable Debug')).toBeDefined();
 		});
 
+		// One set of values per package, in the app database: no scope switch and
+		// no settings file to name or open.
+		expect(screen.queryByRole('group', { name: 'Settings scope' })).toBeNull();
+		expect(screen.queryByText(/pkg-settings/)).toBeNull();
+		expect(screen.queryByRole('button', { name: /Open file|Download file/ })).toBeNull();
+
 		// Switch to Permissions tab
 		fireEvent.click(screen.getByRole('tab', { name: 'Permissions' }));
 		expect(screen.getByText(/shell:exec · bun test/)).toBeDefined();
@@ -211,6 +218,61 @@ describe('NgwaItemDetailSurface (WP-17 / D-08)', () => {
 		// Switch to Versions tab
 		fireEvent.click(screen.getByRole('tab', { name: 'Versions' }));
 		expect(screen.getByText('Version status')).toBeDefined();
+	});
+
+	it('the Files tab names the folder and invents no files', () => {
+		renderWithClient(<NgwaItemDetailSurface item={makeItem({ id: 'pkg-studio', kind: 'app' })} />);
+		fireEvent.click(screen.getByRole('tab', { name: 'Files' }));
+		expect(screen.getByText('/home/.ikenga/pkgs/test-item')).toBeDefined();
+		expect(screen.queryByText('README.md')).toBeNull();
+		expect(screen.queryByText('src/')).toBeNull();
+	});
+
+	describe('primitive file tab', () => {
+		const path = '/home/u/.claude/skills/groundwork/SKILL.md';
+		const skill = (over: Partial<NgwaItem> = {}) =>
+			makeItem({
+				id: 'skill:personal:groundwork',
+				kind: 'skill',
+				name: 'groundwork',
+				placements: [{ ...makeItem({}).placements[0], path }],
+				...over,
+			});
+
+		it('shows the text of the real file', async () => {
+			vi.mocked(tauriCmd.claudeConfigReadFile).mockResolvedValue('---\nname: g\n---\nDo the thing.');
+			renderWithClient(<NgwaItemDetailSurface item={skill()} />);
+			fireEvent.click(screen.getByRole('tab', { name: 'SKILL.md' }));
+			expect(await screen.findByText(/Do the thing\./)).toBeDefined();
+			expect(tauriCmd.claudeConfigReadFile).toHaveBeenCalledWith(path);
+			expect(screen.getByText(path)).toBeDefined();
+		});
+
+		it('says why when the file cannot be read', async () => {
+			vi.mocked(tauriCmd.claudeConfigReadFile).mockRejectedValue('read failed: no such file');
+			renderWithClient(<NgwaItemDetailSurface item={skill()} />);
+			fireEvent.click(screen.getByRole('tab', { name: 'SKILL.md' }));
+			expect((await screen.findByRole('alert')).textContent).toContain('read failed: no such file');
+		});
+
+		it('has no such tab for a hook, which is a key in a settings file', () => {
+			renderWithClient(<NgwaItemDetailSurface item={makeItem({ kind: 'hook' })} />);
+			expect(screen.queryByRole('tab', { name: 'Body' })).toBeNull();
+		});
+
+		it('finds SKILL.md from a folder, and falls back to the store copy', () => {
+			const at = (p: string) => [{ ...makeItem({}).placements[0], path: p }];
+			expect(primitiveFile(skill({ placements: at('/x/.claude/skills/g') }))).toBe(
+				'/x/.claude/skills/g/SKILL.md'
+			);
+			expect(primitiveFile(skill({ placements: [], install_path: '/store/skills/g' }))).toBe(
+				'/store/skills/g/SKILL.md'
+			);
+			expect(primitiveFile(skill({ placements: [], install_path: null }))).toBeNull();
+			expect(primitiveFile(skill({ kind: 'agent', placements: at('/x/.claude/agents/a.md') }))).toBe(
+				'/x/.claude/agents/a.md'
+			);
+		});
 	});
 
 	it('D-08 header: a pkg shows Open view · Disable · ⋯ and no Uninstall / Update / Hand to Chi chips', () => {

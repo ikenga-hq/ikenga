@@ -186,8 +186,8 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 
 					<IconButton
 						onClick={() => togglePane('ledger')}
-						title={sidePaneMode === 'ledger' ? 'Hide Git Ledger' : 'Show Git Change Ledger (WP-09)'}
-						aria-label="Toggle Git Ledger"
+						title={sidePaneMode === 'ledger' ? 'Hide files changed' : 'Show files changed (WP-09)'}
+						aria-label="Toggle files changed"
 						className={
 							sidePaneMode === 'ledger'
 								? 'bg-emerald-950/80 text-emerald-300 border border-emerald-700/50'

@@ -1,167 +1,93 @@
-import { listen } from '@/lib/transport';
-import { Check, FileCode, GitBranch, GitCommit, RotateCcw } from 'lucide-react';
+import { FileCode, GitBranch } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { Button } from '@/components/ui/button';
+import { iykeFetch } from '@/lib/iyke/client';
+import { listen } from '@/lib/transport';
+import type { HookEventPayload } from './tool-call-feed';
 
-export interface GitLedgerItem {
-	path: string;
-	status: 'M' | 'A' | 'D' | 'U';
-	diff?: string;
-	staged: boolean;
+/** Tools that change a file. `Read`, `Grep` and `Glob` carry a path as well, so
+ *  the path alone does not mean the file was touched. Same set as
+ *  `artifact_watcher.rs::artifact_target`. */
+const EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+
+/** The file a hook event says was changed, or null when it changed none. */
+export function editedPath(p: HookEventPayload | null | undefined): string | null {
+	if (p?.hook_event_name !== 'PostToolUse' || !EDIT_TOOLS.has(p.tool_name ?? '')) return null;
+	const input = p.tool_input;
+	const path = input?.file_path ?? input?.notebook_path ?? input?.path;
+	return typeof path === 'string' && path ? path : null;
 }
 
+/** The files the agent in this terminal changed. A read-only list: it does not
+ *  look at Git, so it offers no stage, revert or commit. */
 export function GitLedger({ sessionId }: { sessionId: string }) {
-	const [touchedFiles, setTouchedFiles] = useState<Map<string, GitLedgerItem>>(new Map());
-	const [selectedFile, setSelectedFile] = useState<string | null>(null);
-	const [commitMsg, setCommitMsg] = useState('feat: changes from turn');
-	const [isCommitting, setIsCommitting] = useState(false);
+	const [files, setFiles] = useState<string[]>([]);
 
 	useEffect(() => {
+		let cancelled = false;
 		let unlisten: (() => void) | undefined;
+		setFiles([]);
 
-		listen<{
-			ikenga_terminal_id?: string;
-			hook_event_name?: string;
-			session_id?: string;
-			tool_name?: string;
-			tool_input?: { path?: string; target_file?: string };
-		}>('hooks://event', (event) => {
-			const p = event.payload;
-			if (!p || p.hook_event_name !== 'PostToolUse') return;
-			if (sessionId && p.ikenga_terminal_id && p.ikenga_terminal_id !== sessionId) return;
+		const record = (events: HookEventPayload[]) => {
+			const paths = events
+				.filter((p) => p?.ikenga_terminal_id === sessionId)
+				.map(editedPath)
+				.filter((p): p is string => p !== null);
+			if (cancelled || paths.length === 0) return;
+			setFiles((prev) => [...new Set([...prev, ...paths])]);
+		};
 
-			const filePath = p.tool_input?.path || p.tool_input?.target_file;
-			if (filePath) {
-				setTouchedFiles((prev) => {
-					const next = new Map(prev);
-					if (!next.has(filePath)) {
-						next.set(filePath, { path: filePath, status: 'M', staged: false });
-					}
-					return next;
-				});
-			}
-		})
+		// Edits made before this panel opened.
+		iykeFetch('/iyke/hooks/events')
+			.then((res) => (res.ok ? res.json() : []))
+			.then((events: unknown) => {
+				if (Array.isArray(events)) record(events as HookEventPayload[]);
+			})
+			.catch(() => {});
+
+		listen<HookEventPayload>('hooks://event', (event) => record([event.payload]))
 			.then((fn) => {
-				unlisten = fn;
+				if (cancelled) fn();
+				else unlisten = fn;
 			})
 			.catch(() => {});
 
 		return () => {
-			if (unlisten) unlisten();
+			cancelled = true;
+			unlisten?.();
 		};
 	}, [sessionId]);
 
-	const toggleStage = (path: string) => {
-		setTouchedFiles((prev) => {
-			const next = new Map(prev);
-			const item = next.get(path);
-			if (item) {
-				next.set(path, { ...item, staged: !item.staged });
-			}
-			return next;
-		});
-	};
-
-	const revertFile = (path: string) => {
-		setTouchedFiles((prev) => {
-			const next = new Map(prev);
-			next.delete(path);
-			if (selectedFile === path) setSelectedFile(null);
-			return next;
-		});
-	};
-
-	const filesArray = Array.from(touchedFiles.values());
-
-	if (filesArray.length === 0) {
+	if (files.length === 0) {
 		return (
 			<div className="flex h-full flex-col items-center justify-center p-6 text-center text-xs text-muted-foreground font-mono select-none">
 				<GitBranch className="mb-2 h-6 w-6 text-muted-foreground/40" />
-				<p className="font-semibold text-zinc-300">Per-Turn Git Change Ledger</p>
-				<p className="mt-1 text-[11px]">No files modified in current turn yet.</p>
+				<p className="font-semibold text-zinc-300">Files changed</p>
+				<p className="mt-1 text-[11px]">
+					Files the agent edits in this terminal are listed here. None so far.
+				</p>
 			</div>
 		);
 	}
 
 	return (
-		<div className="flex h-full flex-col bg-zinc-950 p-3 text-xs font-mono text-zinc-200 select-none">
-			{/* Top Bar: Summary & Commit */}
-			<div className="flex items-center justify-between border-b border-border/40 pb-2.5">
-				<div className="flex items-center gap-1.5 font-semibold text-sky-400">
-					<GitBranch className="h-3.5 w-3.5" />
-					<span>Ledger ({filesArray.length} files touched)</span>
-				</div>
-
-				<div className="flex items-center gap-1.5">
-					<input
-						type="text"
-						value={commitMsg}
-						onChange={(e) => setCommitMsg(e.target.value)}
-						className="h-6 w-44 rounded bg-zinc-900 border border-zinc-700 px-2 text-[10px] text-zinc-200 focus:outline-none"
-					/>
-					<Button
-						size="sm"
-						className="h-6 px-2 text-[10px] bg-emerald-600 hover:bg-emerald-500 text-white"
-						disabled={isCommitting}
-						onClick={() => {
-							setIsCommitting(true);
-							setTimeout(() => {
-								setIsCommitting(false);
-								setTouchedFiles(new Map());
-							}, 600);
-						}}
-					>
-						<GitCommit className="mr-1 h-3 w-3" />
-						Commit Turn
-					</Button>
-				</div>
+		<div className="flex h-full flex-col bg-zinc-950 p-3 text-xs font-mono text-zinc-200">
+			<div className="flex items-center gap-1.5 border-b border-border/40 pb-2.5 font-semibold text-sky-400">
+				<GitBranch className="h-3.5 w-3.5" />
+				<span>Files changed ({files.length})</span>
 			</div>
 
-			{/* File List */}
-			<div className="mt-2 flex-1 overflow-y-auto space-y-1">
-				{filesArray.map((item) => (
-					<div
-						key={item.path}
-						className={`flex items-center justify-between rounded p-2 border ${
-							selectedFile === item.path
-								? 'bg-zinc-900 border-sky-800/60'
-								: 'bg-zinc-900/40 border-zinc-800/40'
-						}`}
+			<ul className="mt-2 flex-1 space-y-1 overflow-y-auto">
+				{files.map((path) => (
+					<li
+						key={path}
+						title={path}
+						className="flex items-center gap-2 rounded border border-zinc-800/40 bg-zinc-900/40 p-2"
 					>
-						<div
-							className="flex items-center gap-2 cursor-pointer truncate"
-							onClick={() => setSelectedFile(item.path === selectedFile ? null : item.path)}
-						>
-							<FileCode className="h-3.5 w-3.5 text-zinc-400 shrink-0" />
-							<span className="truncate text-[11px] text-zinc-200">{item.path}</span>
-							<span className="rounded bg-sky-950 px-1 text-[9px] text-sky-400 font-bold">
-								{item.status}
-							</span>
-						</div>
-
-						<div className="flex items-center gap-1 shrink-0">
-							<Button
-								size="sm"
-								variant="ghost"
-								onClick={() => toggleStage(item.path)}
-								className={`h-5 px-1.5 text-[10px] ${item.staged ? 'text-emerald-400' : 'text-zinc-400'}`}
-							>
-								<Check className="mr-0.5 h-3 w-3" />
-								{item.staged ? 'Staged' : 'Stage'}
-							</Button>
-
-							<Button
-								size="sm"
-								variant="ghost"
-								onClick={() => revertFile(item.path)}
-								className="h-5 px-1.5 text-[10px] text-rose-400 hover:text-rose-300"
-							>
-								<RotateCcw className="mr-0.5 h-3 w-3" /> Revert
-							</Button>
-						</div>
-					</div>
+						<FileCode className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+						<span className="truncate text-[11px]">{path}</span>
+					</li>
 				))}
-			</div>
+			</ul>
 		</div>
 	);
 }

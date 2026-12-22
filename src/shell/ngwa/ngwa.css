@@ -690,38 +690,38 @@
 	flex: none;
 }
 
-/* Tree in Files Tab */
-.view-ngwa .tree {
-	font-family: var(--font-mono);
-	font-size: var(--text-caption);
-	line-height: 1.7;
-}
-
-.view-ngwa .tree .t {
+/* Path row on the Files and SKILL.md tabs, and the note under it */
+.view-ngwa .setscope {
 	display: flex;
 	align-items: center;
+	flex-wrap: wrap;
 	gap: var(--space-2);
+	margin-bottom: var(--space-2);
+	font-size: var(--text-caption);
 	color: var(--fg-muted);
-	padding: 1px var(--space-1);
-	border-radius: var(--radius-xs);
 }
 
-.view-ngwa .tree .t .f {
+.view-ngwa .setscope .path {
+	min-width: 0;
+	font-family: var(--font-mono);
 	color: var(--fg);
+	overflow-wrap: anywhere;
 }
 
-.view-ngwa .tree .t .c {
+.view-ngwa .setscope .rt {
 	margin-left: auto;
+}
+
+.view-ngwa .setscope .btn {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-1);
+}
+
+.view-ngwa .idinner > .help {
+	margin-bottom: var(--space-3);
+	font-size: var(--text-caption);
 	color: var(--fg-muted);
-	font-size: var(--text-micro);
-}
-
-.view-ngwa .tree .t:hover {
-	background: var(--bg-raised);
-}
-
-.view-ngwa .tree .t.dir {
-	cursor: pointer;
 }
 
 /* Store Surface */
