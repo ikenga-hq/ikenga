@@ -1,7 +1,7 @@
 // Files of a conversation: uploading, taking back and reading them
-// (docs/chat/spec.md §6.6; server: `server/session_files.rs`).
+// (docs/chat/spec.md §6.6; server: `server/session_files.rs`). In the desktop
+// app the host is the app itself: `session-files-desktop.ts`.
 
-import { fsRead } from '@/lib/tauri-cmd';
 import { currentShare, isBrowserHost, transportToken } from '@/lib/transport';
 import { fsDownloadUrl } from '@/lib/transport/fs-download';
 import { MAX_ATTACHMENT_BYTES, type SessionFile } from './files';
@@ -18,11 +18,9 @@ export class SessionFileError extends Error {
 	}
 }
 
-const gone = () => new SessionFileError('gone', 'This file is no longer there.');
+export const gone = () => new SessionFileError('gone', 'This file is no longer there.');
 const NO_CONNECTION = "Couldn't reach the server. Check your connection and try again.";
-/** The desktop's own commands for these are docs/chat/build.md's part 2. */
-const notHere = () =>
-	new SessionFileError('unavailable', "Attachments aren't available in the desktop app yet.");
+const desktop = () => import('./session-files-desktop');
 
 const url = (sessionId: string, attachmentId?: string) => {
 	const all = `/api/sessions/${encodeURIComponent(sessionId)}/attachments`;
@@ -69,10 +67,10 @@ export async function uploadAttachment(
 	file: File,
 	opts: { onProgress?: (fraction: number) => void; signal?: AbortSignal } = {}
 ): Promise<SessionFile> {
-	if (!isBrowserHost()) throw notHere();
 	const ready = (await isHeic(file)) ? await heicToJpeg(file) : file;
 	opts.signal?.throwIfAborted();
 	if (ready.size > MAX_ATTACHMENT_BYTES) throw tooLarge();
+	if (!isBrowserHost()) return (await desktop()).upload(sessionId, ready, opts);
 	const query = new URLSearchParams({ name: ready.name });
 	if (ready.type) query.set('mime', ready.type);
 	// `fetch` can't say how much has been sent.
@@ -105,7 +103,7 @@ export async function uploadAttachment(
 
 /** Take back an attachment that no message carries. */
 export async function removeAttachment(sessionId: string, attachmentId: string): Promise<void> {
-	if (!isBrowserHost()) throw notHere();
+	if (!isBrowserHost()) return (await desktop()).remove(sessionId, attachmentId);
 	const res = await ask(url(sessionId, attachmentId), { method: 'DELETE' });
 	// Gone already is what was wanted.
 	if (!res.ok && res.status !== 404) {
@@ -122,10 +120,9 @@ export async function readSessionFile(
 ): Promise<Blob> {
 	const type = blobType(file.mime);
 	if (!isBrowserHost()) {
-		if (file.attachmentId) throw notHere();
-		const { bytes } = await fsRead(file.path);
+		const bytes = await (await desktop()).read(sessionId, file);
 		signal?.throwIfAborted();
-		return new Blob([new Uint8Array(bytes)], { type });
+		return new Blob([bytes], { type });
 	}
 	const res = await ask(
 		file.attachmentId ? url(sessionId, file.attachmentId) : fsDownloadUrl(file.path),

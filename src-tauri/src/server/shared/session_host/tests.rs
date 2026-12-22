@@ -12,6 +12,8 @@ use crate::db::PaDb;
 use crate::server::shared::chi::OutputFiles;
 use crate::server::shared::chi_exec::tests::{wait_for, StubResolver};
 use crate::server::shared::chi_exec::{self, ChiRuntime, CwdExpansion};
+use crate::server::shared::notifications::routing::{self, Attribution};
+use crate::server::shared::notifications::Notification;
 
 /// A `claude` driven by words in the prompt. It works in the session's
 /// folder and leaves there `starts` (one line per process: pid and args) and
@@ -1067,4 +1069,92 @@ async fn deleting_a_conversation_leaves_nothing_of_it() {
     assert!(kept.path.exists());
     assert!(prompt(&s, "c", "hi").await.is_err());
     assert_eq!(host.list(false, 10).await.unwrap().len(), 1);
+}
+
+/// What the desktop's mirror was told: `(key, outcome)`, `None` for opened.
+#[derive(Default)]
+struct Mirror(std::sync::Mutex<Vec<(String, Option<&'static str>)>>);
+
+impl asks::AskMirror for Mirror {
+    fn opened(&self, row: &Notification, _: &Attribution, expires_at_ms: i64) {
+        assert!(expires_at_ms > chrono::Utc::now().timestamp_millis());
+        let key = row.dedupe_key.clone().unwrap();
+        self.0.lock().unwrap().push((key, None));
+    }
+
+    fn closed(&self, key: &str, outcome: &'static str) {
+        self.0.lock().unwrap().push((key.into(), Some(outcome)));
+    }
+}
+
+impl Mirror {
+    fn take(&self) -> Vec<(String, Option<&'static str>)> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+/// docs/chat/spec.md §7 on the desktop: a paired phone answers through the
+/// relay, and an approval that ends any other way leaves the phone too.
+#[tokio::test]
+async fn an_approval_is_mirrored_and_a_relayed_answer_reaches_the_engine() {
+    let b = Bench::new();
+    let mirror = Arc::new(Mirror::default());
+    let told = mirror.clone();
+    let host = SessionHost::with_mirror(b.env(stub_claude()), quick(), Some(told));
+    let host = Arc::new(host);
+    let s = host.create(new_session()).await.unwrap();
+    prompt(&s, "a", "ask").await.unwrap();
+    reaches(&s, LiveState::NeedsYou).await;
+    let key = b.open_rows("permission:session:").await[0].1.clone();
+    assert_eq!(mirror.take(), [(key.clone(), None)]);
+
+    let pool = b.db.ensure_pool().await.unwrap();
+    let relay = routing::Relay::new();
+    let hours = |h: i64| chrono::Utc::now().timestamp_millis() + h * 3_600_000;
+    let put = json!({ "key": key, "title": "t", "sensitive": 0, "expiresAtMs": hours(12) });
+    let id = relay.put(&pool, &put).await.unwrap()["id"].clone();
+    let action: String = sqlx::query_scalar("SELECT action FROM shell_notifications WHERE id = ?")
+        .bind(id.as_i64())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let action: Value = serde_json::from_str(&action).unwrap();
+    assert!(
+        action["expiresAtMs"].as_i64().unwrap() > hours(11),
+        "it stays open as long as the conversation waits"
+    );
+
+    let phone = json!({
+        "key": key, "decision": "allow_once",
+        "decidedVia": "device", "decidedDevice": "phone",
+    });
+    let resolvers = asks::SessionResolvers {
+        host: Some(&host),
+        device: Some("Ned's phone".into()),
+    };
+    let apply = || routing::apply_relayed(&pool, &resolvers, None, &phone);
+    assert!(apply().await.unwrap());
+    assert!(!apply().await.unwrap(), "single use");
+    reaches(&s, LiveState::Idle).await;
+    assert_eq!(said(&events(&s)), "Did it.");
+    let e = events(&s);
+    let by = &of_type(&e, "ask_resolved")[0]["by"];
+    assert_eq!(
+        by,
+        &json!({ "via": "device", "device_id": "phone", "name": "Ned's phone" })
+    );
+    mirror.take();
+
+    prompt(&s, "b", "ask").await.unwrap();
+    reaches(&s, LiveState::NeedsYou).await;
+    s.cancel().await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+    let key = mirror.take()[0].0.clone();
+    prompt(&s, "c", "ask").await.unwrap();
+    reaches(&s, LiveState::NeedsYou).await;
+    let next = b.open_rows("permission:session:").await[0].1.clone();
+    assert_ne!(key, next, "the stopped one is closed");
+    assert_eq!(mirror.take(), [(next.clone(), None)]);
+    host.shutdown().await;
+    assert_eq!(mirror.take(), [(next, Some("cancelled"))]);
 }

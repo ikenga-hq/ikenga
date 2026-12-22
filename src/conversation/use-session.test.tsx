@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
 	permissionDecide: vi.fn(),
 }));
 vi.mock('@/lib/transport/index', () => ({
+	isTauri: () => false,
 	transportToken: () => null,
 	withShareQuery: (u: string) => u,
 }));

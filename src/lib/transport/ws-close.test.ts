@@ -8,6 +8,7 @@ vi.mock('./reauth-store', () => ({
 	useReauthStore: { getState: () => ({ showReauth }) },
 }));
 vi.mock('./index', () => ({
+	isTauri: () => false,
 	transportToken: () => null,
 	withShareQuery: (u: string) => u,
 }));

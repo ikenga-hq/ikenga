@@ -2,8 +2,19 @@
 // order, and a prompt it had to send twice carries the same `client_id`.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('./index', () => ({ transportToken: () => null, withShareQuery: (u: string) => u }));
+const env = vi.hoisted(() => ({ tauri: false }));
+vi.mock('./index', () => ({
+	isTauri: () => env.tauri,
+	transportToken: () => null,
+	withShareQuery: (u: string) => u,
+}));
+vi.mock('../tauri-cmd', () => ({
+	sessionSocketOpen: (id: string, onFrame: (f: Frame) => void) => Desk.open(id, onFrame),
+	sessionSocketSend: (id: string, message: string) => Desk.sent(id, message),
+	sessionSocketClose: (id: string) => Desk.close(id),
+}));
 
+import type { SessionSocketFrame as Frame } from '../tauri-cmd';
 import { CHAT_CLOSE_NOT_FOUND, type ChatServerMessage, ChatWebSocketClient } from './chat-client';
 import { connectionStateStore } from './connection-state';
 
@@ -36,7 +47,60 @@ class FakeSocket {
 	}
 }
 
-const last = () => FakeSocket.all[FakeSocket.all.length - 1]!;
+/** The desktop's three commands, one per connection. */
+class Desk {
+	static all: Desk[] = [];
+	static closed: string[] = [];
+	sent: Record<string, unknown>[] = [];
+	id: string;
+	private opened!: (id: string) => void;
+	private refused!: (e: unknown) => void;
+	readonly ready: Promise<string>;
+	constructor(
+		readonly sessionId: string,
+		private readonly onFrame: (f: Frame) => void
+	) {
+		this.id = `socket-${Desk.all.push(this)}`;
+		this.ready = new Promise((ok, no) => {
+			this.opened = ok;
+			this.refused = no;
+		});
+	}
+	static open(id: string, onFrame: (f: Frame) => void) {
+		return new Desk(id, onFrame).ready;
+	}
+	/** Slower the earlier it was sent, as `invoke` may be. */
+	static async sent(id: string, message: string) {
+		const desk = Desk.all.find((d) => d.id === id)!;
+		if (desk.gone) throw new Error('session_socket_send: closed: This connection is closed.');
+		await new Promise((r) => setTimeout(r, Math.max(1, 5 - desk.sent.length)));
+		desk.sent.push(JSON.parse(message));
+	}
+	static async close(id: string) {
+		Desk.all.find((d) => d.id === id)!.gone = true;
+		Desk.closed.push(id);
+	}
+	gone = false;
+	open() {
+		this.opened(this.id);
+	}
+	refuse() {
+		this.refused(new Error('no such command'));
+	}
+	drop(code = 1006) {
+		this.gone = true;
+		this.onFrame({ kind: 'close', code, reason: '' });
+	}
+	say(message: unknown) {
+		this.onFrame({ kind: 'message', data: JSON.stringify(message) });
+	}
+}
+
+type Line = FakeSocket | Desk;
+const lines = (): Line[] => (env.tauri ? Desk.all : FakeSocket.all);
+const last = () => lines()[lines().length - 1]!;
+/** Let opening and sending finish: on the desktop both take a moment. */
+const settle = () => vi.advanceTimersByTimeAsync(env.tauri ? 50 : 0);
 const hello = (epoch: string, after_seq = 0, state = 'idle') => ({
 	type: 'hello',
 	epoch,
@@ -49,16 +113,21 @@ let got: ChatServerMessage[] = [];
 let chat: ChatWebSocketClient;
 const seqs = () => got.flatMap((m) => (m.type === 'event' ? [m.seq] : []));
 
-beforeEach(() => {
+async function start(tauri: boolean) {
+	env.tauri = tauri;
 	vi.useFakeTimers();
 	vi.stubGlobal('WebSocket', FakeSocket);
 	FakeSocket.all = [];
+	Desk.all = [];
+	Desk.closed = [];
 	connectionStateStore.__reset();
 	got = [];
 	chat = new ChatWebSocketClient('s1', (m) => got.push(m));
 	chat.connect();
+	await settle();
 	last().open();
-});
+	await settle();
+}
 
 afterEach(() => {
 	chat.disconnect();
@@ -70,16 +139,22 @@ async function reconnect() {
 	last().drop();
 	await vi.advanceTimersByTimeAsync(1000);
 	last().open();
+	await settle();
 }
 
-describe('ChatWebSocketClient', () => {
+describe.each([
+	{ over: 'the WebSocket', tauri: false },
+	{ over: 'the desktop channel', tauri: true },
+])('ChatWebSocketClient over $over', ({ tauri }) => {
+	beforeEach(() => start(tauri));
+
 	it('asks for what came after the last event it handed on', async () => {
 		expect(last().sent).toEqual([{ type: 'attach' }]);
 		last().say(hello('e1'));
 		last().say(event(1));
 		last().say(event(2));
 		await reconnect();
-		expect(FakeSocket.all).toHaveLength(2);
+		expect(lines()).toHaveLength(2);
 		expect(last().sent[0]).toEqual({ type: 'attach', epoch: 'e1', after_seq: 2 });
 		last().say(hello('e1', 2));
 		last().say(event(2));
@@ -118,13 +193,14 @@ describe('ChatWebSocketClient', () => {
 		expect(chat.cancel()).toBe(false);
 		await vi.advanceTimersByTimeAsync(1000);
 		last().open();
+		await settle();
 		expect(last().sent).toEqual([{ type: 'attach' }]);
 	});
 
 	it('gives up on a conversation that is not there', async () => {
 		last().drop(CHAT_CLOSE_NOT_FOUND);
 		await vi.advanceTimersByTimeAsync(60_000);
-		expect(FakeSocket.all).toHaveLength(1);
+		expect(lines()).toHaveLength(1);
 		expect(chat.connectionState).toBe('disconnected');
 	});
 
@@ -134,5 +210,58 @@ describe('ChatWebSocketClient', () => {
 		expect(turns()).toBe(1);
 		last().say({ type: 'state', session: { state: 'idle' } });
 		expect(turns()).toBe(0);
+	});
+
+	it('sends in the order it was told', async () => {
+		chat.sendPrompt('one', [], 'a');
+		chat.cancel();
+		await settle();
+		expect(last().sent.map((m) => m.type)).toEqual(['attach', 'prompt', 'cancel']);
+	});
+});
+
+describe('the desktop channel', () => {
+	beforeEach(() => start(true));
+
+	it('uses no WebSocket and says which conversation', () => {
+		expect(FakeSocket.all).toHaveLength(0);
+		expect(Desk.all.map((d) => d.sessionId)).toEqual(['s1']);
+	});
+
+	it('lets go of the connection when it leaves, after what it sent', async () => {
+		chat.sendPrompt('one');
+		chat.disconnect();
+		await settle();
+		expect(last().sent.map((m) => m.type)).toEqual(['attach', 'prompt']);
+		expect(Desk.closed).toEqual(['socket-1']);
+	});
+
+	it('lets go of one that opens after it left', async () => {
+		last().drop();
+		await vi.advanceTimersByTimeAsync(1000);
+		chat.disconnect();
+		last().open();
+		await settle();
+		expect(Desk.closed).toEqual(['socket-1', 'socket-2']);
+		expect(last().sent).toEqual([]);
+	});
+
+	it('reconnects when the host no longer has the connection', async () => {
+		(last() as Desk).gone = true;
+		const lost = chat.sendPrompt('one');
+		await settle();
+		expect(chat.connectionState).toBe('reconnecting');
+		await vi.advanceTimersByTimeAsync(1000);
+		last().open();
+		await settle();
+		expect(last().sent[1]).toMatchObject({ type: 'prompt', client_id: lost });
+	});
+
+	it('tries again when it could not be opened', async () => {
+		last().drop();
+		await vi.advanceTimersByTimeAsync(1000);
+		(last() as Desk).refuse();
+		await settle();
+		expect(chat.connectionState).toBe('reconnecting');
 	});
 });
