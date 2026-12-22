@@ -10,6 +10,8 @@ vi.mock('./explorer/explorer', () => ({
 	Explorer: ({ only }: { only?: string }) => <div data-testid="explorer" data-only={only ?? ''} />,
 }));
 
+vi.mock('./chi-sidebar', () => ({ ChiSidebar: () => <div data-testid="chi-sidebar" /> }));
+
 function mode(activeMode: string) {
 	(useShellStore as unknown as ReturnType<typeof vi.fn>).mockImplementation(
 		(selector: (s: { activeMode: string }) => unknown) => selector({ activeMode })
@@ -19,7 +21,7 @@ function mode(activeMode: string) {
 function renderIn(activeMode: string) {
 	mode(activeMode);
 	render(<Sidebar />);
-	return screen.getByTestId('explorer').getAttribute('data-only');
+	return screen.queryByTestId('explorer')?.getAttribute('data-only') ?? null;
 }
 
 describe('Sidebar body per rail mode (D-01, D-03)', () => {
@@ -29,8 +31,9 @@ describe('Sidebar body per rail mode (D-01, D-03)', () => {
 		expect(renderIn('project')).toBe('');
 	});
 
-	it('Chi shows the Sessions section', () => {
-		expect(renderIn('chi')).toBe('sessions');
+	it('Chi shows its session list', () => {
+		expect(renderIn('chi')).toBeNull();
+		expect(screen.getByTestId('chi-sidebar')).toBeTruthy();
 	});
 
 	it('Ngwa shows its own places and filters, and no Explorer', () => {

@@ -39,13 +39,21 @@ import {
 	usePaneDisplayNameResolver,
 	type PaneDisplayNameResolver,
 } from './panes/use-pane-display-names';
-import { routeLabelInfo } from './panes/pane-view-label';
+import { routeLabelInfo, viewLabel } from './panes/pane-view-label';
 import { leaveShare, openShare, pickOwnProject, ROLE_LABEL } from './people/shared-with-you';
 import {
 	useCurrentShare,
 	useOwnProjectsInShare,
 	useSharedProjects,
 } from './people/use-shared-projects';
+import { EngineLogo } from '@/conversation/engine-logo';
+import { openConversation, openNewSession } from './conversations/open';
+import {
+	conversationTitle,
+	STATE_WORD,
+	useConversations,
+	useConversationsEnabled,
+} from './conversations/store';
 import { ChromePickerDialog } from './chrome-picker/chrome-picker-dialog';
 import { ActionsGroup, ChiGroup, ManageGroup } from './palette-actions';
 import { OUTBOX_APPROVALS_ROUTE } from './outbox-deeplink';
@@ -277,6 +285,8 @@ export function CommandPalette({ open, mode, onOpenChange }: CommandPaletteProps
 											)}
 										</Command.Group>
 
+										<ConversationsGroup onClose={() => onOpenChange(false)} />
+
 										{mode === 'all' && <ActionsGroup onClose={() => onOpenChange(false)} />}
 
 										{mode === 'all' && (
@@ -411,6 +421,8 @@ function viewLabelShort(
 			return 'Artifact grid';
 		case 'scratchpad':
 			return `Scratchpad ${view.name}`;
+		case 'conversation':
+			return `Conversation · ${viewLabel(view)}`;
 	}
 }
 
@@ -453,6 +465,39 @@ function SwitcherGroup({ onClose }: { onClose: () => void }) {
 					No open tabs.
 				</div>
 			)}
+		</Command.Group>
+	);
+}
+
+/** Start a conversation, or find one by its title. */
+function ConversationsGroup({ onClose }: { onClose: () => void }) {
+	const enabled = useConversationsEnabled();
+	const { rows } = useConversations();
+	const share = useCurrentShare();
+	if (!enabled || (share && rows.length === 0)) return null;
+	const act = (run: () => void) => {
+		onClose();
+		setTimeout(run, 0);
+	};
+	return (
+		<Command.Group heading="Conversations" className="text-xs text-muted-foreground">
+			{!share && (
+				<PaletteItem
+					onSelect={() => act(() => openNewSession('conversation'))}
+					Icon={Plus}
+					label="New conversation"
+				/>
+			)}
+			{rows.map((r) => (
+				<PaletteItem
+					key={r.id}
+					value={`${conversationTitle(r)} conversation ${r.id}`}
+					onSelect={() => act(() => openConversation(r.id))}
+					leading={<EngineLogo engine={r.engine_id} size={16} />}
+					label={conversationTitle(r)}
+					detail={STATE_WORD[r.state]}
+				/>
+			))}
 		</Command.Group>
 	);
 }
@@ -612,6 +657,8 @@ function iconForView(view: PaneView): typeof Inbox {
 			return FolderOpen;
 		case 'scratchpad':
 			return FileText;
+		case 'conversation':
+			return MessageSquare;
 	}
 }
 

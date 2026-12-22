@@ -4,8 +4,8 @@
 //! - pty: input sent while locked is dropped (never run after the unlock), a
 //!   `?spawn=true` is refused, an attach gets no scrollback until the unlock,
 //!   and an open socket pauses and is re-sent a snapshot on unlock;
-//! - chat: a prompt sent while locked never runs, and the output of a turn
-//!   started before the lock is held until the unlock;
+//! - chat: see `chat_ws_tests` (`chat_prompt_sent_while_locked_…`,
+//!   `chat_output_of_a_turn_started_before_the_lock_…`);
 //! - events: control frames are answered while locked (nothing parks the
 //!   loop), a socket opened behind the lock screen sees the unlock, and an
 //!   event published during the lock is held until the unlock;
@@ -46,11 +46,11 @@ struct Daemon {
 }
 
 async fn daemon() -> Daemon {
-    daemon_with(Arc::new(crate::engines::EngineRegistry::new()), 0).await
+    daemon_with(0).await
 }
 
 /// `port` is only what the hook settings files name (nothing here binds it).
-async fn daemon_with(engines: Arc<crate::engines::EngineRegistry>, port: u16) -> Daemon {
+async fn daemon_with(port: u16) -> Daemon {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let work = root.join("work");
@@ -77,7 +77,7 @@ async fn daemon_with(engines: Arc<crate::engines::EngineRegistry>, port: u16) ->
     let router = crate::server::build_router(
         config,
         Arc::new(crate::pty::PtyManager::new()),
-        engines,
+        Arc::new(crate::engines::EngineRegistry::new()),
         None,
         None,
         None,
@@ -478,145 +478,6 @@ async fn pty_open_socket_pauses_while_locked_and_resends_a_snapshot() {
     kill(ws).await;
 }
 
-/// Round-5 new_blocking 1 (chat): a prompt sent while locked never runs.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn chat_prompt_sent_while_locked_never_runs_after_unlock() {
-    let d = daemon().await;
-    d.set_pin().await;
-    let mut ws = d.ws("/ws/chat/lock-thread").await;
-    let status = |f: &Frame, s: &str| {
-        matches!(f, Frame::Text(v) if v["params"]["update"]["type"] == "status"
-            && v["params"]["update"]["status"] == s)
-    };
-    until(&mut ws, Duration::from_secs(5), "idle", |f| {
-        status(f, "idle")
-    })
-    .await;
-
-    d.lock().await;
-    ws.send(tungstenite::Message::Text(
-        json!({ "type": "prompt", "prompt": "while locked" }).to_string(),
-    ))
-    .await
-    .unwrap();
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    d.unlock().await;
-    let after = frames(&mut ws, Duration::from_millis(1500)).await;
-    assert!(
-        !after.iter().any(|f| status(f, "running")),
-        "a prompt sent while locked ran after the unlock: {after:?}"
-    );
-
-    ws.send(tungstenite::Message::Text(
-        json!({ "type": "prompt", "prompt": "after unlock" }).to_string(),
-    ))
-    .await
-    .unwrap();
-    until(&mut ws, Duration::from_secs(5), "running", |f| {
-        status(f, "running")
-    })
-    .await;
-}
-
-/// A fake `agy` that holds its answer until the test creates `gate` in its
-/// cwd: it marks `started`, reads its stdin to EOF, waits for the gate, then
-/// speaks stream-json. That makes "a turn started before the lock, answering
-/// during it" deterministic.
-///
-/// Written once per test process: writing an executable while other test
-/// threads fork can make a concurrent exec of it fail with ETXTBSY.
-#[cfg(unix)]
-fn gated_agy() -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    static STUB: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    STUB.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("ikenga-lock-stub-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("agy");
-        std::fs::write(
-            &path,
-            r#"#!/bin/sh
-cat > /dev/null
-: > started
-while [ ! -e gate ]; do sleep 0.05; done
-printf '%s\n' '{"event":"init","conversation_id":"conv-lock"}'
-printf '%s\n' '{"event":"step_update","step_update":{"step_type":"response","text_delta":"PONG_FROM_LOCKED_TURN"}}'
-printf '%s\n' '{"event":"result","result":{"status":"SUCCESS"}}'
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    })
-    .clone()
-}
-
-/// WP-C round 6 (mutation CS): a turn started BEFORE the lock keeps running
-/// and answers during it. Its output (a delta and the closing `idle`) is held
-/// on the socket while locked and delivered after the unlock. Goes through
-/// the real `/ws/chat` socket and the real `app_lock_*` RPCs.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn chat_output_of_a_turn_started_before_the_lock_is_held_until_unlock() {
-    use crate::engines::antigravity_acp::AntigravityEngine;
-    use crate::engines::{EngineHandle, EngineRegistry};
-
-    let engines = Arc::new(EngineRegistry::new());
-    engines
-        .insert(
-            "antigravity-cli",
-            EngineHandle::Antigravity(Arc::new(AntigravityEngine::with_binary(gated_agy()))),
-        )
-        .await;
-    let d = daemon_with(engines, 0).await;
-    d.set_pin().await;
-
-    let status = |f: &Frame, s: &str| {
-        matches!(f, Frame::Text(v) if v["params"]["update"]["type"] == "status"
-            && v["params"]["update"]["status"] == s)
-    };
-    let answer =
-        |f: &Frame| matches!(f, Frame::Text(v) if v.to_string().contains("PONG_FROM_LOCKED_TURN"));
-
-    let mut ws = d.ws("/ws/chat/lock-turn").await;
-    until(&mut ws, Duration::from_secs(5), "idle", |f| {
-        status(f, "idle")
-    })
-    .await;
-    ws.send(tungstenite::Message::Text(
-        json!({ "type": "prompt", "prompt": "before the lock", "cwd": d.root.to_string_lossy() })
-            .to_string(),
-    ))
-    .await
-    .unwrap();
-    until(&mut ws, Duration::from_secs(5), "running", |f| {
-        status(f, "running")
-    })
-    .await;
-    assert!(
-        wait_for_file(&d.root.join("started"), Duration::from_secs(10)).await,
-        "the engine never started: the turn is not in flight"
-    );
-
-    // The turn is in flight. Lock, and only then let the engine answer.
-    d.lock().await;
-    std::fs::write(d.root.join("gate"), "go").unwrap();
-
-    let held = frames(&mut ws, Duration::from_millis(1500)).await;
-    assert!(
-        !held.iter().any(|f| answer(f) || status(f, "idle")),
-        "chat output of an in-flight turn was delivered while locked: {held:?}"
-    );
-
-    d.unlock().await;
-    until(&mut ws, Duration::from_secs(10), "the held answer", answer).await;
-    // The terminal status of the same turn follows the answer.
-    until(&mut ws, Duration::from_secs(5), "idle after unlock", |f| {
-        status(f, "idle")
-    })
-    .await;
-}
-
 /// The events socket never parks on the lock: a ping is answered while
 /// locked, and a socket opened behind the lock screen can subscribe and sees
 /// the unlock.
@@ -701,7 +562,7 @@ async fn an_event_published_while_locked_is_held_until_unlock() {
         header_file_name, terminal_file_name, DIR_NAME, STATUSLINE_PATH,
     };
 
-    let d = daemon_with(Arc::new(crate::engines::EngineRegistry::new()), 45873).await;
+    let d = daemon_with(45873).await;
     d.set_pin().await;
     let term = "lock-hud";
     let hooks_dir = d.data.join(DIR_NAME);
@@ -920,6 +781,8 @@ fn the_lock_gates_every_protected_path_but_the_named_ones() {
         "/ws/fs",
         "/api/backup/export",
         "/api/backup/import",
+        "/api/sessions/s1/attachments",
+        "/api/sessions/s1/attachments/a1",
         "/api/something-new",
     ] {
         assert!(gated(path), "{path}");

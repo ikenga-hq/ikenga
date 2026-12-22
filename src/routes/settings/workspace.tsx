@@ -1,11 +1,60 @@
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router';
 import { ArrowRight, Sparkles } from 'lucide-react';
+import { useState } from 'react';
 
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
+import { writeSettingsField } from '@/lib/settings/client';
+import { CONVERSATIONS_FIELD, setConversationsEnabled } from '@/shell/conversations/store';
 import { runConsecrationAgain } from '@/shell/onboarding/run-again';
+import { SettingsFieldRow, useSettingsSection } from '@/shell/settings/field';
 
 import { ActivityBarSectionBody } from './-components/activity-bar-body';
 import { ArtifactGridSectionBody } from './-components/artifact-grid-body';
+
+/** `workspace.conversations`: personal-only, default off (docs/chat/spec.md §11). */
+function ConversationsSectionBody() {
+	const { result, refresh } = useSettingsSection();
+	const saved = result?.effective?.workspace?.conversations === true;
+	const [error, setError] = useState<string | null>(null);
+
+	async function setEnabled(value: boolean) {
+		setError(null);
+		try {
+			await writeSettingsField({ scope: 'personal', field: CONVERSATIONS_FIELD, value });
+			setConversationsEnabled(value);
+		} catch (e) {
+			setError(e instanceof Error ? e.message : String(e));
+		}
+		refresh();
+	}
+
+	return (
+		<section className="overflow-hidden rounded-lg border border-[var(--border-soft)] bg-card">
+			<header className="border-b border-[var(--border-soft)] bg-[var(--bg-sunken)] px-4 py-2.5">
+				<h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+					Conversations
+				</h3>
+			</header>
+			<SettingsFieldRow
+				field={CONVERSATIONS_FIELD}
+				label="Talk to Claude in a conversation"
+				desc="Read and answer Claude in a conversation instead of a terminal, here and on your phone. Claude keeps working when you close it. Turning this off hides your conversations and deletes nothing. Personal setting."
+			>
+				<Switch
+					aria-label="Talk to Claude in a conversation"
+					checked={saved}
+					onCheckedChange={(v) => void setEnabled(v)}
+				/>
+			</SettingsFieldRow>
+			{error && (
+				<p role="alert" className="px-4 pb-3 text-xs text-destructive">
+					Couldn't save this: {error}
+				</p>
+			)}
+		</section>
+	);
+}
 
 function WorkspacePage() {
 	const navigate = useNavigate();
@@ -20,7 +69,7 @@ function WorkspacePage() {
 					Workspace
 				</h2>
 				<p className="max-w-prose text-sm leading-relaxed text-muted-foreground">
-					Rail pins, artifact grid behaviour and the consecration wizard.
+					Rail pins, artifact grid behaviour, conversations and the consecration wizard.
 				</p>
 			</header>
 
@@ -34,6 +83,8 @@ function WorkspacePage() {
 			</section>
 
 			<ArtifactGridSectionBody />
+
+			<ConversationsSectionBody />
 
 			<section className="overflow-hidden rounded-lg border border-[var(--border-soft)] bg-card">
 				<header className="border-b border-[var(--border-soft)] bg-[var(--bg-sunken)] px-4 py-2.5">

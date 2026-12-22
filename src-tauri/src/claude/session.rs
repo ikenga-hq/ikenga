@@ -1553,9 +1553,9 @@ mod tests {
     #[test]
     fn launch_opts_model_per_role() {
         for (role, want) in [
-            ("chi", "claude-sonnet-5-5"),
-            ("pane", "claude-sonnet-5-5"),
-            ("plan", "claude-opus-5-5"),
+            ("chi", "claude-sonnet-5-6"),
+            ("pane", "claude-sonnet-5-6"),
+            ("plan", "claude-opus-5-6"),
         ] {
             let opts = SessionOpts {
                 role: Some(role.into()),
@@ -1567,12 +1567,12 @@ mod tests {
         // An explicit model beats the role default.
         let opts = SessionOpts {
             role: Some("plan".into()),
-            model: Some("claude-sonnet-5-5".into()),
+            model: Some("claude-sonnet-5-6".into()),
             ..Default::default()
         };
         assert_eq!(
             flag_value(&launch_argv(&opts).0, "--model"),
-            Some("claude-sonnet-5-5")
+            Some("claude-sonnet-5-6")
         );
     }
 

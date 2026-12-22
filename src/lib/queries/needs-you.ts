@@ -95,6 +95,14 @@ export function terminalOf(row: NotificationRow): string | null {
 	return typeof id === 'string' && id ? id : null;
 }
 
+/** The session a request came from: its terminal, or its conversation. */
+export function sessionOf(row: NotificationRow): string | null {
+	const a = row.action as { kind?: unknown; via?: unknown; sessionId?: unknown } | null;
+	const inConversation =
+		a?.kind === 'open.session' || (a?.kind === 'permission.decide' && a.via === 'session');
+	return inConversation && typeof a?.sessionId === 'string' ? a.sessionId : terminalOf(row);
+}
+
 /** What the asker wants, as the rest of a sentence that starts with its name. */
 export function requestSentence(row: NotificationRow): string {
 	if ((row.action as { kind?: unknown } | null)?.kind === 'open.terminal') {

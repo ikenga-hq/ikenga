@@ -1,0 +1,779 @@
+//! The session host (docs/chat/spec.md §4): conversations the server owns.
+//!
+//! A session runs whether or not anyone is watching. Devices attach to it,
+//! replay its log from wherever they left off, and leave again; none of that
+//! touches the engine. One task per session ([`session`]) owns its state, so
+//! prompts, approvals, cancels and engine output are handled one at a time.
+//!
+//! Compiled in the desktop and the daemon alike: nothing here knows about
+//! Tauri, axum or `AppState`. The daemon's WebSocket is `server::chat_ws`.
+//!
+//! * [`log`] — the append-only event log every device reads from.
+//! * [`driver`] / [`claude`] — what an engine must do, and Claude doing it.
+//! * [`store`] — the session's `chi_cache` row.
+//! * [`asks`] — its approvals and questions in the notification centre.
+//! * [`files`] — what people attach to it, and what the engine makes.
+//! * [`socket`] — one device watching and steering one session.
+
+pub mod asks;
+pub mod claude;
+pub mod driver;
+pub mod files;
+pub mod log;
+mod session;
+pub mod socket;
+pub mod store;
+#[cfg(all(test, unix))]
+pub(crate) mod tests;
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use self::driver::{Driver, DriverCaps};
+use self::files::{Attachment, PromptContent, SessionFiles, Staged};
+use self::log::EventLog;
+use self::session::Command;
+use self::store::SessionRow;
+use super::acp_mode::AcpSessionMode;
+use super::chi_exec::ChiEnv;
+use super::settings::SettingsManager;
+use crate::access::AccessCtx;
+
+// ─── vocabulary ─────────────────────────────────────────────────────────────
+
+/// docs/chat/spec.md §4.2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveState {
+    Starting,
+    Idle,
+    Running,
+    NeedsYou,
+    Failed,
+    Interrupted,
+    Parked,
+    InTerminal,
+}
+
+impl LiveState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            LiveState::Starting => "starting",
+            LiveState::Idle => "idle",
+            LiveState::Running => "running",
+            LiveState::NeedsYou => "needs_you",
+            LiveState::Failed => "failed",
+            LiveState::Interrupted => "interrupted",
+            LiveState::Parked => "parked",
+            LiveState::InTerminal => "in_terminal",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [
+            LiveState::Starting,
+            LiveState::Idle,
+            LiveState::Running,
+            LiveState::NeedsYou,
+            LiveState::Failed,
+            LiveState::Interrupted,
+            LiveState::Parked,
+            LiveState::InTerminal,
+        ]
+        .into_iter()
+        .find(|v| v.as_str() == s)
+    }
+
+    /// The `chi_cache.status` value existing readers understand.
+    pub const fn status(self) -> &'static str {
+        match self {
+            LiveState::Starting | LiveState::Running => "running",
+            LiveState::NeedsYou => "awaiting_auth",
+            LiveState::Failed | LiveState::Interrupted => "failed",
+            LiveState::Idle | LiveState::Parked | LiveState::InTerminal => "done",
+        }
+    }
+
+    /// A turn is under way.
+    pub const fn is_busy(self) -> bool {
+        matches!(
+            self,
+            LiveState::Starting | LiveState::Running | LiveState::NeedsYou
+        )
+    }
+}
+
+/// A refusal with a code the clients can rely on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl HostError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn internal(e: impl std::fmt::Display) -> Self {
+        Self::new("internal", e.to_string())
+    }
+
+    /// One answer for "doesn't exist" and "not yours to see".
+    pub fn not_found() -> Self {
+        Self::new("not_found", "There is no such conversation.")
+    }
+}
+
+impl std::fmt::Display for HostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+/// The personal setting that lets conversations start. Off until the view
+/// ships (docs/chat/spec.md §11). Reading one never needs it.
+pub const SETTING: &str = "workspace.conversations";
+
+/// `Ok` when conversations may start work.
+pub fn require_enabled(settings: &SettingsManager) -> Result<(), HostError> {
+    let on = settings
+        .personal_field(SETTING)
+        .map_err(HostError::internal)?
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if on {
+        Ok(())
+    } else {
+        Err(HostError::new(
+            "disabled",
+            "Conversations are turned off (the setting workspace.conversations).",
+        ))
+    }
+}
+
+/// Who did something, as recorded in the log.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Actor {
+    /// `session` (signed-in browser), `device` (paired), `operator`.
+    pub via: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    /// What people call the device ("Ned's phone").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueuedPrompt {
+    pub client_id: String,
+    pub text: String,
+    #[serde(
+        default,
+        serialize_with = "without_paths",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub attachments: Vec<Attachment>,
+    /// In the log only: a share must not learn it from the queue.
+    #[serde(default, skip_serializing)]
+    pub from: Actor,
+}
+
+/// The queue goes to shares too, which aren't told where files are kept.
+fn without_paths<S: serde::Serializer>(files: &[Attachment], s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(
+        files.iter().map(
+            |a| serde_json::json!({ "id": a.id, "name": a.name, "mime": a.mime, "size": a.size }),
+        ),
+    )
+}
+
+/// What every attached device shows beside the events.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Status {
+    #[serde(flatten)]
+    pub session: SessionRow,
+    pub queue: Vec<QueuedPrompt>,
+    /// Why the queue waits for a person instead of the turn: how the last
+    /// turn ended (`cancelled`, `error`, `interrupted`, `expired`).
+    pub held: Option<&'static str>,
+    /// ms; the running turn's start.
+    pub turn_started_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptOutcome {
+    Running,
+    Queued,
+    /// Already accepted under this `client_id`; nothing new was started.
+    Duplicate,
+}
+
+/// docs/chat/spec.md §4.2, §7, §10.
+#[derive(Debug, Clone)]
+pub struct Limits {
+    pub processes: usize,
+    pub queue: usize,
+    pub prompt_bytes: usize,
+    pub park_after: Duration,
+    pub ask_expires: Duration,
+    /// How long an interrupted engine gets to wind down.
+    pub cancel_grace: Duration,
+    /// Streamed text is gathered for this long before it becomes one event.
+    pub coalesce: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            processes: 6,
+            queue: 20,
+            prompt_bytes: 256 * 1024,
+            park_after: Duration::from_secs(10 * 60),
+            ask_expires: Duration::from_secs(12 * 60 * 60),
+            cancel_grace: Duration::from_secs(10),
+            coalesce: Duration::from_millis(60),
+        }
+    }
+}
+
+// ─── the process limit ──────────────────────────────────────────────────────
+
+struct Slot {
+    /// `None` while a turn runs.
+    idle_since: Option<Instant>,
+    /// Weak: holding a place must not keep a session's task alive.
+    owner: mpsc::WeakUnboundedSender<Command>,
+}
+
+/// Which sessions hold an engine process.
+#[derive(Default)]
+struct Slots(Mutex<HashMap<String, Slot>>);
+
+impl Slots {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Slot>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Take a place for `id`, parking the longest-idle session if they are
+    /// all taken. `Err`: every one of them is in the middle of a turn.
+    fn acquire(
+        &self,
+        id: &str,
+        max: usize,
+        owner: mpsc::WeakUnboundedSender<Command>,
+    ) -> Result<(), HostError> {
+        let mut slots = self.lock();
+        if !slots.contains_key(id) && slots.len() >= max {
+            let idlest = slots
+                .iter()
+                .filter_map(|(k, s)| s.idle_since.map(|t| (t, k.clone())))
+                .min()
+                .map(|(_, k)| k);
+            let Some(slot) = idlest.and_then(|k| slots.remove(&k)) else {
+                return Err(HostError::new(
+                    "too_many_running",
+                    format!("{max} conversations are already working. Wait for one to finish, or stop one."),
+                ));
+            };
+            if let Some(owner) = slot.owner.upgrade() {
+                let _ = owner.send(Command::Park);
+            }
+        }
+        slots.insert(
+            id.to_string(),
+            Slot {
+                idle_since: None,
+                owner,
+            },
+        );
+        Ok(())
+    }
+
+    /// Mark `id` as working. `false`: its place was given away meanwhile.
+    fn busy(&self, id: &str) -> bool {
+        match self.lock().get_mut(id) {
+            Some(s) => {
+                s.idle_since = None;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn idle(&self, id: &str) {
+        if let Some(s) = self.lock().get_mut(id) {
+            s.idle_since = Some(Instant::now());
+        }
+    }
+
+    fn release(&self, id: &str) {
+        self.lock().remove(id);
+    }
+}
+
+// ─── the host ───────────────────────────────────────────────────────────────
+
+/// What a session's task needs from its surroundings.
+struct Shared {
+    env: ChiEnv,
+    limits: Limits,
+    slots: Slots,
+    drivers: HashMap<&'static str, Arc<dyn Driver>>,
+    mirror: Option<Arc<dyn asks::AskMirror>>,
+}
+
+impl Shared {
+    fn driver(&self, engine_id: &str) -> Result<Arc<dyn Driver>, HostError> {
+        self.drivers.get(engine_id).cloned().ok_or_else(|| {
+            HostError::new(
+                "unsupported_engine",
+                format!("Conversations with \"{engine_id}\" aren't supported yet."),
+            )
+        })
+    }
+}
+
+pub struct NewSession {
+    pub engine_id: String,
+    pub cwd: Option<String>,
+    pub project_id: Option<String>,
+    pub title: Option<String>,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+}
+
+impl NewSession {
+    /// A mode that answers later asks in advance: as for `set_mode`
+    /// (`access::ws::frame_needs`), choosing it needs `approve`.
+    pub fn loosens_approvals(&self) -> bool {
+        !matches!(self.mode.as_deref(), None | Some("default" | "plan"))
+    }
+}
+
+pub struct SessionHost {
+    shared: Arc<Shared>,
+    open: tokio::sync::Mutex<HashMap<String, Arc<SessionHandle>>>,
+    closing: AtomicBool,
+}
+
+impl SessionHost {
+    pub(crate) fn new(env: ChiEnv, limits: Limits) -> Self {
+        Self::with_mirror(env, limits, None)
+    }
+
+    pub(crate) fn with_mirror(
+        env: ChiEnv,
+        limits: Limits,
+        mirror: Option<Arc<dyn asks::AskMirror>>,
+    ) -> Self {
+        let mut drivers: HashMap<&'static str, Arc<dyn Driver>> = HashMap::new();
+        drivers.insert("claude-code", Arc::new(claude::ClaudeDriver));
+        Self {
+            shared: Arc::new(Shared {
+                env,
+                limits,
+                slots: Slots::default(),
+                drivers,
+                mirror,
+            }),
+            open: Default::default(),
+            closing: AtomicBool::new(false),
+        }
+    }
+
+    /// After a restart: every session whose row says it was working (or had
+    /// a process) is opened, which closes what its log left open and marks
+    /// it interrupted or parked. Call once, at boot.
+    pub async fn recover(&self) {
+        let ids = match store::stale_ids(&self.shared.env.db).await {
+            Ok(ids) => ids,
+            Err(e) => {
+                tracing::warn!("session host: {e}");
+                return;
+            }
+        };
+        for id in ids {
+            if let Err(e) = self.get(&id).await {
+                tracing::warn!("session {id} not recovered: {e}");
+            }
+        }
+    }
+
+    /// Create a session. No engine is started until the first prompt.
+    pub async fn create(&self, new: NewSession) -> Result<Arc<SessionHandle>, HostError> {
+        let env = &self.shared.env;
+        self.shared.driver(&new.engine_id)?;
+        let mode = parse_mode(new.mode.as_deref().unwrap_or("default"))?;
+        let model = new.model.as_deref().map(check_model).transpose()?;
+        let title = new.title.as_deref().map(check_title).transpose()?;
+        let cwd = env.run_cwd(new.cwd.as_deref());
+        if !Path::new(&cwd).is_dir() {
+            return Err(HostError::new(
+                "invalid_cwd",
+                format!("There is no folder at {cwd}."),
+            ));
+        }
+        let project_id = match new.project_id {
+            Some(p) => Some(p),
+            None => asks::project_of(&env.db, &cwd).await.map(|(id, _)| id),
+        };
+        env.ensure_cache_dir().map_err(HostError::internal)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let (log, _, _) = EventLog::open(&env.cache_dir, &id).map_err(HostError::internal)?;
+        let now = super::chi_exec::now_iso();
+        let row = SessionRow {
+            id: id.clone(),
+            engine_id: new.engine_id,
+            title,
+            cwd,
+            project_id,
+            model,
+            mode: mode.as_acp_id().to_string(),
+            state: LiveState::Idle,
+            error: None,
+            started_at: Some(now.clone()),
+            last_seen_at: Some(now),
+            archived_at: None,
+            external_id: None,
+            log_epoch: Some(log.epoch().to_string()),
+        };
+        let output = env.run_output_path(&id).to_string_lossy().into_owned();
+        store::insert(&env.db, &row, &output)
+            .await
+            .map_err(HostError::internal)?;
+        self.get(&id).await
+    }
+
+    /// The session, opening it if this process hasn't yet.
+    pub async fn get(&self, id: &str) -> Result<Arc<SessionHandle>, HostError> {
+        if !log::safe_id(id) {
+            return Err(HostError::not_found());
+        }
+        let mut open = self.open.lock().await;
+        if let Some(h) = open.get(id) {
+            // Its task ends when it is deleted. After `shutdown` a new one
+            // could start an engine nobody would stop.
+            if !h.tx.is_closed() || self.closing.load(Ordering::SeqCst) {
+                return Ok(h.clone());
+            }
+            open.remove(id);
+        }
+        let row = store::get(&self.shared.env.db, id)
+            .await
+            .map_err(HostError::internal)?
+            .ok_or_else(HostError::not_found)?;
+        let handle = session::open(self.shared.clone(), row)
+            .await
+            .map_err(HostError::internal)?;
+        open.insert(id.to_string(), handle.clone());
+        Ok(handle)
+    }
+
+    /// Remove a session for good: its attachments, log, output and
+    /// notifications, then its row. The engine's own transcript stays.
+    pub async fn delete(&self, id: &str) -> Result<(), HostError> {
+        let session = self.get(id).await?;
+        session.call(|reply| Command::Delete { reply }).await
+    }
+
+    /// Now and every hour, remove attachments that were never sent. Ends
+    /// with the host.
+    pub fn keep_tidy(self: &Arc<Self>) {
+        const EVERY: Duration = Duration::from_secs(60 * 60);
+        // A router built outside a runtime (a test's) has nothing to tidy.
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let host = Arc::downgrade(self);
+        rt.spawn(async move {
+            while let Some(host) = host.upgrade() {
+                host.tidy(log::now_ms()).await;
+                drop(host);
+                tokio::time::sleep(EVERY).await;
+            }
+        });
+    }
+
+    async fn tidy(&self, now: i64) {
+        let cache_dir = &self.shared.env.cache_dir;
+        let Ok(folders) = std::fs::read_dir(files::root_of(cache_dir)) else {
+            return;
+        };
+        for id in folders
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+        {
+            if !log::safe_id(&id) || !SessionFiles::new(cache_dir, &id).has_stale(now) {
+                continue;
+            }
+            match self.get(&id).await {
+                Ok(s) => {
+                    let _ = s.call(|reply| Command::Tidy { now, reply }).await;
+                }
+                // No row (an older database was restored): nobody can send
+                // these any more either.
+                Err(e) if e.code == "not_found" => {
+                    SessionFiles::new(cache_dir, &id).remove_stale(now)
+                }
+                Err(e) => tracing::warn!("session {id}: files not tidied: {e}"),
+            }
+        }
+    }
+
+    /// Newest activity first.
+    pub async fn list(&self, archived: bool, limit: i64) -> Result<Vec<SessionRow>, HostError> {
+        store::list(&self.shared.env.db, archived, limit)
+            .await
+            .map_err(HostError::internal)
+    }
+
+    pub fn capabilities(&self, engine_id: &str) -> Option<DriverCaps> {
+        self.shared.drivers.get(engine_id).map(|d| d.capabilities())
+    }
+
+    /// Stop every engine, recording turns cut short. Bounded.
+    pub async fn shutdown(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        let handles: Vec<_> = self.open.lock().await.values().cloned().collect();
+        let stops = handles.iter().map(|h| h.shutdown());
+        let _ = tokio::time::timeout(
+            Duration::from_secs(8),
+            futures_util::future::join_all(stops),
+        )
+        .await;
+    }
+}
+
+/// One session, as devices and commands reach it. Cheap to clone the `Arc`;
+/// dropping it stops nothing.
+pub struct SessionHandle {
+    pub id: String,
+    /// Fixed for the life of the session: what a share is checked against.
+    pub cwd: String,
+    pub capabilities: DriverCaps,
+    pub log: Arc<EventLog>,
+    /// Changes after each append; the value is the last sequence number.
+    pub head: watch::Receiver<u64>,
+    pub status: watch::Receiver<Arc<Status>>,
+    files: SessionFiles,
+    tx: mpsc::UnboundedSender<Command>,
+    devices: Arc<AtomicUsize>,
+}
+
+/// Counts one attached device until dropped.
+pub struct Attached(Arc<AtomicUsize>);
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl SessionHandle {
+    pub fn attached(&self) -> Attached {
+        self.devices.fetch_add(1, Ordering::SeqCst);
+        Attached(self.devices.clone())
+    }
+
+    #[cfg(all(test, unix, feature = "desktop"))]
+    pub(crate) fn watchers(&self) -> usize {
+        self.devices.load(Ordering::SeqCst)
+    }
+
+    /// What `session_get` answers.
+    pub fn describe(&self) -> Value {
+        let status = self.status.borrow().clone();
+        let mut out = json!(*status);
+        out["epoch"] = json!(self.log.epoch());
+        out["lastSeq"] = json!(self.log.last_seq());
+        out["capabilities"] = json!(self.capabilities);
+        out
+    }
+
+    /// What `session_events` answers: the page before `before` (or the
+    /// newest), oldest first, as `ctx` would have got it over its socket.
+    /// `cwd` is what a share is narrowed by.
+    pub fn events_before(
+        &self,
+        ctx: Option<&AccessCtx>,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Value, HostError> {
+        let before = before.map_or(u64::MAX, |b| b.max(0) as u64);
+        let events: Vec<Value> = self
+            .log
+            .read_before(before, limit.clamp(1, 500) as usize)
+            .map_err(HostError::internal)?
+            .into_iter()
+            .map(|l| socket::event_message(ctx, l))
+            .collect();
+        Ok(json!({ "cwd": self.cwd, "epoch": self.log.epoch(), "events": events }))
+    }
+
+    async fn call<T>(
+        &self,
+        make: impl FnOnce(oneshot::Sender<Result<T, HostError>>) -> Command,
+    ) -> Result<T, HostError> {
+        let gone = || HostError::new("internal", "The conversation stopped unexpectedly.");
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(make(tx)).map_err(|_| gone())?;
+        rx.await.map_err(|_| gone())?
+    }
+
+    pub async fn prompt(
+        &self,
+        client_id: String,
+        content: impl Into<PromptContent>,
+        from: Actor,
+    ) -> Result<PromptOutcome, HostError> {
+        let content = content.into();
+        self.call(|reply| Command::Prompt {
+            client_id,
+            content,
+            from,
+            reply,
+        })
+        .await
+    }
+
+    /// [`files::Upload::finish`].
+    async fn keep_upload(&self, staged: Staged) -> Result<Attachment, HostError> {
+        self.call(|reply| Command::Attach { staged, reply }).await
+    }
+
+    /// Take back an attachment that no message carries.
+    pub async fn remove_attachment(&self, id: &str) -> Result<(), HostError> {
+        let id = id.to_string();
+        self.call(|reply| Command::Detach { id, reply }).await
+    }
+
+    pub async fn unqueue(&self, client_id: String) -> Result<(), HostError> {
+        self.call(|reply| Command::Unqueue { client_id, reply })
+            .await
+    }
+
+    /// Run a held queue. Fine when it isn't held; an error when it is empty.
+    pub async fn release_queue(&self) -> Result<(), HostError> {
+        self.call(|reply| Command::ReleaseQueue { reply }).await
+    }
+
+    /// `false`: nothing was running.
+    pub async fn cancel(&self) -> Result<bool, HostError> {
+        self.call(|reply| Command::Cancel { reply }).await
+    }
+
+    /// Only for the `permission_decide` resolver: an approval has no other
+    /// way in.
+    pub async fn answer_ask(
+        &self,
+        request_id: String,
+        allow: bool,
+        by: Actor,
+    ) -> Result<(), HostError> {
+        self.call(|reply| Command::AnswerAsk {
+            request_id,
+            allow,
+            by,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn answer_question(
+        &self,
+        request_id: String,
+        answers: Map<String, Value>,
+        by: Actor,
+    ) -> Result<(), HostError> {
+        self.call(|reply| Command::AnswerQuestion {
+            request_id,
+            answers,
+            by,
+            reply,
+        })
+        .await
+    }
+
+    pub async fn set_model(&self, model: &str) -> Result<(), HostError> {
+        let model = check_model(model)?;
+        self.call(|reply| Command::SetModel { model, reply }).await
+    }
+
+    pub async fn set_mode(&self, mode: &str) -> Result<(), HostError> {
+        let mode = parse_mode(mode)?;
+        self.call(|reply| Command::SetMode { mode, reply }).await
+    }
+
+    pub async fn rename(&self, title: &str) -> Result<(), HostError> {
+        let title = check_title(title)?;
+        self.call(|reply| Command::Rename { title, reply }).await
+    }
+
+    pub async fn archive(&self, archived: bool) -> Result<(), HostError> {
+        self.call(|reply| Command::Archive { archived, reply })
+            .await
+    }
+
+    async fn shutdown(&self) {
+        let _ = self.call(|reply| Command::Shutdown { reply }).await;
+    }
+}
+
+fn archived() -> HostError {
+    HostError::new(
+        "archived",
+        "This conversation is archived. Restore it to continue.",
+    )
+}
+
+// ─── input checks ───────────────────────────────────────────────────────────
+
+/// A mode the conversation view offers. Bypass is not one: it would let a
+/// phone switch off every later approval.
+fn parse_mode(mode: &str) -> Result<AcpSessionMode, HostError> {
+    match AcpSessionMode::from_acp_id(mode) {
+        Some(AcpSessionMode::BypassPermissions) | None => Err(HostError::new(
+            "invalid_mode",
+            "The mode must be plan, default or auto.",
+        )),
+        Some(m) => Ok(m),
+    }
+}
+
+/// A model name, never something the engine could read as a flag.
+fn check_model(model: &str) -> Result<String, HostError> {
+    let ok = !model.is_empty()
+        && model.len() <= 128
+        && !model.starts_with('-')
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/@[]-".contains(&b));
+    if ok {
+        Ok(model.to_string())
+    } else {
+        Err(HostError::new("invalid_model", "That isn't a model name."))
+    }
+}
+
+fn check_title(title: &str) -> Result<String, HostError> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.is_empty() || title.chars().count() > 200 {
+        return Err(HostError::new(
+            "invalid_title",
+            "A title needs between 1 and 200 characters.",
+        ));
+    }
+    Ok(title)
+}

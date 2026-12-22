@@ -323,7 +323,7 @@ TARGET=x86_64-unknown-linux-gnu ./scripts/server/deploy.sh
 
 #### Verifying a running daemon
 
-`scripts/server/verify-live.ts` drives a daemon's real HTTP and WebSocket surface (real terminals, real reconnects, and a real `agy` turn) from a source checkout. Nothing in it is stubbed, which is the point: the two worst defects found in this subsystem (a `tokio::join!` that never returned, and a deleted stylesheet import) both compiled clean and passed every offline gate.
+`scripts/server/verify-live.ts` drives a daemon's real HTTP and WebSocket surface (real terminals, real reconnects, and a real `claude` turn) from a source checkout. Nothing in it is stubbed, which is the point: the two worst defects found in this subsystem (a `tokio::join!` that never returned, and a deleted stylesheet import) both compiled clean and passed every offline gate.
 
 ```bash
 IKENGA_VERIFY_URL=http://127.0.0.1:4477 IKENGA_AUTH_TOKEN=<token> \

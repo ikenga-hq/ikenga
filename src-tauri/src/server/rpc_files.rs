@@ -812,7 +812,11 @@ use super::shared::download::{content_disposition, file_stream, INLINE_MIMES};
 /// The `Content-Type` and whether the response may be `inline`.
 fn download_type(path: &Path, want_inline: bool) -> (String, bool) {
     let mime = mime_guess::from_path(path).first_or_octet_stream();
-    let essence = mime.essence_str();
+    served_type(mime.essence_str(), want_inline)
+}
+
+/// [`download_type`] for a type already known.
+pub(super) fn served_type(essence: &str, want_inline: bool) -> (String, bool) {
     if want_inline && INLINE_MIMES.contains(&essence) {
         let ct = if essence == "text/plain" {
             "text/plain; charset=utf-8".to_string()
@@ -836,7 +840,7 @@ fn download_refusal(status: axum::http::StatusCode, error: &str) -> axum::respon
 
 /// The HTTP status of an access refusal (`<code>: <message>`, the shape
 /// `access::AccessError` displays as).
-fn refusal_status(error: &str) -> axum::http::StatusCode {
+pub(super) fn refusal_status(error: &str) -> axum::http::StatusCode {
     use axum::http::StatusCode;
     match error.split(':').next().unwrap_or("") {
         "unauthenticated" | "expired" => StatusCode::UNAUTHORIZED,
@@ -862,8 +866,7 @@ pub(super) async fn http_fs_download(
     ctx: Option<axum::Extension<crate::access::AccessCtx>>,
     axum::extract::Query(q): axum::extract::Query<DownloadQuery>,
 ) -> axum::response::Response {
-    use axum::http::{header, HeaderValue, StatusCode};
-    use axum::response::IntoResponse;
+    use axum::http::StatusCode;
     let Some(path) = q.path.filter(|p| !p.is_empty()) else {
         return download_refusal(StatusCode::BAD_REQUEST, "path is required");
     };
@@ -899,12 +902,25 @@ pub(super) async fn http_fs_download(
     let len = meta.len();
 
     let want_inline = q.inline.as_deref() == Some("1");
-    let (content_type, inline) = download_type(&resolved, want_inline);
     let file_name = resolved
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let disposition = HeaderValue::from_str(&content_disposition(&file_name, inline))
+    file_response(file, len, &file_name, download_type(&resolved, want_inline))
+}
+
+/// An open file as a response: streamed, never sniffed, never cached, and
+/// inline only for the type `kind` ([`served_type`]) allows it for.
+pub(super) fn file_response(
+    file: tokio::fs::File,
+    len: u64,
+    file_name: &str,
+    kind: (String, bool),
+) -> axum::response::Response {
+    use axum::http::{header, HeaderValue};
+    use axum::response::IntoResponse;
+    let (content_type, inline) = kind;
+    let disposition = HeaderValue::from_str(&content_disposition(file_name, inline))
         .unwrap_or_else(|_| HeaderValue::from_static("attachment; filename=\"download\""));
 
     let stream = file_stream(file, len);

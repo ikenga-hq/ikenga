@@ -1,0 +1,441 @@
+# Conversation view: spec
+
+**Status:** accepted; steps 1 to 3 of §11 are built, still to be tried on a real phone, and §4.4 lists what is left out · **Date:** 2026-12-22 · **Decision record:** [`adr-conversation-view.md`](adr-conversation-view.md)
+
+Read and continue any agent session, from the desktop or a phone, whichever engine runs it.
+
+Code references are to `main` at `1ac6b629` (v0.32.3). **Verified** means checked in that code or against the real CLI for this draft. Anything else is marked as a proposal or as unverified.
+
+---
+
+## 1. Scope
+
+**First release (Claude Code):** start, read, continue and stop a session; answer its approvals and questions; do so on desktop and phone; close the device without stopping the work.
+
+**Next:** OpenCode, then Codex, then moving a session between the conversation and a terminal, then attachments.
+
+**Not in this spec:** native mobile apps, voice, a phone layout for the full workspace, a git worktree per session, one view across several servers, and switching engine inside a session. A session keeps the engine it started with.
+
+## 2. What exists today
+
+| Piece | State | Use |
+|---|---|---|
+| `claude/session.rs` | Keeps Claude's input open and handles follow-ups, approvals, questions, mode changes and interrupt. Needs a Tauri `AppHandle`, so desktop only | Move the core out and reuse it |
+| `/ws/chat/:id` (`server/chat_ws.rs`) | Drives Antigravity only; cancels the turn when the socket closes; has no replay | Keep the path, replace the protocol |
+| `src/lib/transport/chat-client.ts` | Client for that socket; no screen uses it | Rewrite |
+| `chi_run` / `chi_resume` | One prompt per process. Claude's input is closed after the prompt, so an approval request can't be answered | Keep for one-off and scheduled runs |
+| `chi_cache`, `iyke_seats` | Run record, and a named slot pointing at a run or a terminal | Extend `chi_cache`; seats work unchanged |
+| Ask routing (`notifications/routing.rs`) | Classifies, routes, audits and answers asks. `record_ask_for_thread` was written for daemon engines, and none uses it yet | Use as is |
+| `claude_read_jsonl` | Returns a Claude transcript as `ChatEvent`s, needs only `sessions` | Read-only history |
+| `src/components/markdown.tsx` | In-repo Markdown renderer, raw HTML off by default | Reuse |
+| `engines/opencode_acp/server.rs` | A stub: `handle_prompt` returns "done" without running anything | Replace |
+
+## 3. Terms
+
+- **Session:** one engine conversation in one project. Its id is the `chi_cache.run_id`.
+- **Live session:** a session whose engine process the server keeps ready between turns.
+- **Turn:** one prompt and everything the engine does until it stops.
+- **Driver:** the code that speaks one engine's protocol.
+- **Controller:** whichever of the conversation or the terminal may send input.
+
+## 4. Architecture
+
+```
+ desktop pane        phone (/remote)        iyke / MCP
+      |                     |                    |
+      +------ attach, prompt, cancel ------------+
+                            |
+                     Session host                     server::shared::session_host
+          state · event log · one turn at a time      (desktop and daemon builds)
+               |                         |
+            Drivers                  Ask routing ---> inbox, Web Push, audit
+   claude · acp · codex · turn-based
+```
+
+The host goes in `server::shared`, compiled into both builds, on the pattern `chi_exec` already follows. In a multi-user install it runs inside each person's own child process, so the existing isolation applies and no session can cross accounts.
+
+### 4.1 Rules
+
+1. A session has at most one turn running. A prompt sent during a turn is queued.
+2. A socket closing never cancels a turn. Only an explicit cancel, app shutdown or a revoked account does.
+3. Every event is written to the log before it is sent to any device.
+4. Approvals are answered only through `permission_decide`, never over the chat socket. That keeps routing, sharing rules and audit in one place.
+5. A running turn holds an `access::KeepAlive`. **Verified gap:** the idle watcher (`server/mod.rs`, near line 1431) counts terminals, open sockets, recent requests and pairing holds, but not in-process runs. Without this, a server started with an idle timeout can shut down mid-turn once the phone disconnects.
+6. App lock keeps today's behaviour: prompts that arrive while locked are dropped, and output waits for the unlock. The turn keeps running and logging.
+
+### 4.2 States
+
+```
+starting -> idle <-> running <-> needs_you
+              |          |
+              |          +-> failed | interrupted     (can be resumed)
+              +-> parked                               (process stopped, can be resumed)
+              +-> in_terminal                          (the terminal is the controller)
+```
+
+- **needs_you** covers approvals and questions.
+- **parked:** after 10 minutes idle the process is stopped. The next prompt resumes it.
+- **interrupted:** the server restarted, or the engine died, mid-turn. That turn is lost and the conversation is not. The view says so and offers to continue.
+
+Surviving a server restart in the middle of a turn is not in the first release. `chi-runner` survives a restart but builds its own command line and takes one prompt, so it can't host a live session as it stands.
+
+### 4.3 Storage
+
+Migration `0075` extends `chi_cache`:
+
+| Column | Meaning |
+|---|---|
+| `session_mode TEXT NOT NULL DEFAULT 'one-shot'` | `one-shot` (every row today) or `live` |
+| `live_state TEXT` | The §4.2 state; null for one-shot rows |
+| `title TEXT` | Editable; defaults to the first line of the first prompt |
+| `project_id TEXT` | Set at creation instead of inferred from `cwd` |
+| `log_epoch TEXT` | Changes whenever the log is rebuilt |
+| `archived_at INTEGER` | Hidden from lists. Only `session_delete` removes a session |
+| `engine_pid INTEGER` | Its engine process. If the server crashes, the next one ends that process before the conversation resumes, so two engines never write to one conversation |
+
+`status` keeps its current values, so existing readers keep working: `needs_you` is stored as `awaiting_auth`. Rows also get a one-hour `expires_at`. Nothing in this repository deletes rows by it, and nothing may start to for `live` rows.
+
+**Event log:** `<data-dir>/chi-cache/<run_id>.events.ndjson`, readable by the owner only. Each line has a sequence number starting at 1. When a log passes 20 MB or 30 days without use it may be removed and rebuilt from the engine's history under a new `log_epoch`.
+
+**Secrets:** a log holds whatever the engine printed. It gets the same protection as Claude's own transcripts, and it is left out of backups unless the person includes it.
+
+### 4.4 What is built
+
+The host is `server::shared::session_host`, with Claude. What is said over a socket is its `socket.rs`, the same for both builds: `ikenga-server` carries it in `server/chat_ws.rs` and `server/rpc_sessions.rs`, the desktop app in `commands/sessions.rs`. It is off unless the personal setting `workspace.conversations` is on.
+
+The view (§9) is `src/conversation/`: one renderer for the desktop pane and the phone, over `useSession`. Its places in the app are in `src/shell/conversations/`, `src/shell/panes/views/conversation-view.tsx` and `src/routes/remote/`. The looks are in [`design/`](design/README.md).
+
+`bun run scripts/server/verify-sessions.ts` runs the real server and the real `claude` against the scripted model: a reply, an approval, a denial, a question, an interrupt, a model change, a turn that finishes with nobody attached, a killed server and a clean stop; and an attachment read without asking, a picture, a file a command made, and a deleted conversation. `scripts/server/verify-sessions-desktop.ts` does the same for the desktop app in a virtual display, on Linux: its channel, approvals, attachments, a reloaded page, quitting and a crash.
+
+Files (§6.6) are in `session_host/files.rs`, `server/session_files.rs` and `src/conversation/session-files.ts`.
+
+Differences from this document, all deliberate:
+
+- **On the desktop**, the person at the computer may do everything, but not choose a looser mode while approvals are set to be answered on another device. Approvals go to paired phones through the relay the desktop's other asks use, for as long as the conversation waits; questions stay in the conversation. If the desktop's daemon restarts, the phone loses the ones open at that moment and the desktop keeps them.
+- **Asks are recorded by the host itself** (`session_host/asks.rs`), not through `record_ask_for_thread`. A session has an owner and a folder, so it needs no per-socket attribution.
+- **At the process limit** an idle session is parked to make room, so for a moment there can be one process more than the limit.
+- **Antigravity can't be reached through `/ws/chat`** until its driver exists (step 5). `chi_run` still runs it.
+
+The view leaves out, or does differently from the design:
+
+- An edit shows line numbers only for a new file: the engine doesn't say where an edit is.
+- `/` lists no commands: the engine doesn't report them here yet.
+- A previewed file outside the server's file roots can't be shown, and says so.
+- The viewer pane has no Previous and Next for a group of files; the viewer over a conversation has.
+- The phone's menu is a dropdown, not a bottom sheet, and outbox drafts are counted there, not reviewed.
+
+Not built yet:
+
+- Moving the desktop's `claude/session.rs` onto the host. Until then there are two Claude implementations.
+- The same verbs in `iyke` and the MCP server.
+- Trimming a log at 20 MB or 30 days, and rebuilding one from Claude's transcript (`history`). A missing log says so in the conversation, and Claude still has the history.
+- `session_open_terminal` / `session_take_back`.
+
+## 5. Drivers
+
+```rust
+trait SessionDriver {
+    fn capabilities(&self) -> DriverCaps;
+    async fn start(&self, spec: StartSpec, out: EventSink) -> Result<ExternalId>;
+    async fn resume(&self, id: &ExternalId, spec: StartSpec, out: EventSink) -> Result<()>;
+    async fn prompt(&self, turn: Turn) -> Result<()>;
+    async fn interrupt(&self) -> Result<()>;
+    async fn answer_ask(&self, request: &str, decision: Decision) -> Result<()>;
+    async fn answer_question(&self, request: &str, answers: Answers) -> Result<()>;
+    async fn set_model(&self, model: &str) -> Result<()>;
+    async fn set_mode(&self, mode: Mode) -> Result<()>;
+    async fn history(&self, id: &ExternalId) -> Result<Vec<SessionEvent>>;
+    async fn stop(&self) -> Result<()>;
+}
+```
+
+`DriverCaps` tells the view what to show: approvals, "always allow", questions, streaming text, model change, mode change, images, history and opening in a terminal. A control the engine can't honour is absent, not disabled.
+
+| Engine | Connection | Evidence | Release |
+|---|---|---|---|
+| Claude Code | `claude --print` with stream-json in and out, input kept open | Proven on 2.1.355, questions included | 1 |
+| OpenCode | `opencode serve` (HTTP and server-sent events) | Proven on 1.19.6, questions included. `opencode acp` also works, but can't ask questions | 2 |
+| Codex | `codex app-server` over stdio | Proven on 0.179.0. Questions work only with a feature flag that Codex calls "under development". The command's help marks it experimental | 3 |
+| Pi, Antigravity | One process per turn, resumed by id (today's Chi commands) | Working today, text only | 3 |
+
+**What "proven" means.** `bun run engine:probe` drives each real CLI through a whole conversation against a scripted model on the same machine. It needs no account and costs nothing. Results on 2026-12-22, on Linux:
+
+| Check | Claude | OpenCode, HTTP | OpenCode, ACP | Codex |
+|---|---|---|---|---|
+| Text streams | yes | yes | yes | yes |
+| Asks before a command, then runs it when allowed | yes | yes | yes | yes |
+| Doesn't run a denied command; the turn carries on | yes | yes | yes | yes |
+| Asks a question and uses the answer | yes | yes, with a setting | **no** | yes, with a setting |
+| Stops within 50 ms of an interrupt, then takes another prompt | yes | yes | yes | yes |
+| Honours an approval given 10 minutes late | yes | yes | yes | yes |
+| Resumes with its history after the process is killed | yes | yes | yes | yes |
+
+**What it doesn't prove:** how a real model behaves, sign-in, usage limits, macOS or Windows, or anything beyond one shell command and one question (no file edits, images, "always allow" or subagents).
+
+The recordings are in `src-tauri/src/server/shared/testdata/engine-wire/`. The Claude driver's tests replay `claude.ndjson`; the others wait for their drivers.
+
+### 5.1 Claude
+
+- Move `Session`, `spawn_streaming` and the control messages into `server::shared`, replacing `AppHandle` with the event sink. The desktop calls the moved code, so there is one implementation.
+- Spawn through `executor::current()`, so a multi-user server runs it as the right person.
+- Add `--include-partial-messages`. Without it, text arrives a block at a time. The stream parser deliberately doesn't use these messages today (`stream_parser.rs:149`), so it needs work to merge partial text with the final message and not show it twice. The recording gives the key: both carry the same `message.id`, and the whole message arrives before `content_block_stop`.
+- An interrupted turn ends with a `result` of `error_during_execution`. Show it as "Stopped", not as an error.
+- A question arrives as a permission request for `AskUserQuestion`. The reply allows it, with `answers` added to `updatedInput`.
+- Use `--replay-user-messages` to confirm a prompt was received.
+- **Login:** run the person's own, unmodified `claude`, signed in by them. Ikenga never shows a Claude sign-in of its own and never reads, stores or forwards their credentials. Anthropic's [terms](https://code.claude.com/docs/en/legal-and-compliance) don't let third-party apps offer Claude.ai login or route requests through users' plans. Whether a hosted, multi-user server fits those terms should be confirmed with Anthropic before it is advertised.
+
+### 5.2 OpenCode and other ACP engines
+
+**Use `opencode serve` for OpenCode, not ACP.** The first draft had this the other way round. The probe changed it:
+
+- Over ACP, OpenCode gives the model no question tool. Setting `OPENCODE_ENABLE_QUESTION_TOOL=1` turns it on, but the client is never told about the question and the turn hangs.
+- Over HTTP the same setting works: `question.asked` arrives as an event and `POST /question/{id}/reply` answers it.
+
+The server must listen on `127.0.0.1` only, on a random port, with a random `OPENCODE_SERVER_PASSWORD` for each process. Without the password it answers 401. On a multi-user server, other local users can reach that port, so the password is not optional.
+
+A generic ACP driver is still worth having for engines that offer nothing else. It is no longer needed for OpenCode, so it moves out of the first releases. When it is built, use protocol version 1 and the `agent-client-protocol` crate already in the repository (0.11).
+
+### 5.3 Codex
+
+Generate types from the pinned CLI version and check them in. Ignore unknown notifications, and answer unknown *requests* with an error so Codex isn't left waiting. Map "allow once" to `accept`, "deny" to `decline`.
+
+Codex refuses the question tool in its default mode unless `features.default_mode_request_user_input` is on. Set it for the processes Ikenga starts, and treat questions as optional: Codex calls the flag "under development". With a real model name (`gpt-5.5`), Codex answers the tool but doesn't list it up front; it offers a tool search instead. Whether a real model finds and uses it is unverified.
+
+Codex's `acceptForSession` lasts for a session, not a project, so it must not be labelled "Always for this project".
+
+## 6. Protocol
+
+The path stays `/ws/chat/:id`. The current messages are replaced outright, because the only users are the unused client and `scripts/server/verify-live.ts`; both change in the same pull request. The desktop carries the same messages over a Tauri command and channel: `session_socket_open` (a channel for what the server says), `session_socket_send` and `session_socket_close`. Both ends run one shared implementation, so they can't drift apart.
+
+### 6.1 Client to server
+
+| Message | Fields | Needs |
+|---|---|---|
+| `attach` | `epoch?`, `after_seq` | `sessions` |
+| `prompt` | `client_id`, `content[]` | `dispatch` |
+| `unqueue` | `client_id` | `dispatch` |
+| `release_queue` | | `dispatch` |
+| `cancel` | | `dispatch` |
+| `answer_question` | `request_id`, `answers` | `dispatch` |
+| `set_model` | `model` | `dispatch` |
+| `set_mode` | `mode` | `approve` |
+
+`client_id` makes a retry safe: a phone that reconnects and resends gets the first result, not a second turn.
+
+**The queue is held after a stop, a failure or a server restart.** Those prompts were written for work that didn't finish, so a person decides whether they still run: `queued` carries `held` with the reason, and `release_queue` ("Send now") runs them. Sending any other prompt releases them too, and they follow when that turn finishes. The queue and its hold survive a server restart.
+
+`set_mode` needs `approve` because a looser mode answers future asks in advance. `session_create` holds its `mode` to the same rule. The bypass mode is never offered in the conversation view.
+
+**Security fix required in the same change:** `access::ws::frame_needs` gives any chat message it doesn't recognise *no* required permission. With today's two message types that is harmless. With new ones it would let a view-only device use them. Unknown types must require `dispatch`, and only `attach` may need less. An existing test asserts today's behaviour (`{}` allowed for a view-only device, `access/ws.rs:129`) and changes with it.
+
+### 6.2 Server to client
+
+| Message | Meaning |
+|---|---|
+| `hello` | Session, state, capabilities, `epoch`, first and last sequence number |
+| `event` | `seq`, time and one event |
+| `reset` | The epoch changed or the requested events are gone; clear and replay |
+| `state` | New state, and who is the controller |
+| `queued` | The current prompt queue and why it is held, if it is, each time either may have changed |
+| `ack` / `error` | Reply to one client message, with a stable code |
+
+Field names are snake_case. `hello` also says what this device may do (`can`). An unknown or refused session answers `error` with `not_found` and closes with code 4404: don't reconnect. A session in someone else's account or outside the shared project looks exactly like one that doesn't exist. `src/lib/transport/chat-client.ts` has the types.
+
+### 6.3 Events
+
+Content uses ACP `SessionUpdate` shapes, already the project's cross-engine format: message text, reasoning, tool calls and their updates, plans, commands and usage. Ikenga adds:
+
+- `turn_started`, `turn_ended` (reason, duration, cost if known)
+- `prompt_queued`, `prompt_unqueued` (with why)
+- `user_message` (text and attachments, with `client_id` and which device sent it)
+- `ask_opened`, `ask_resolved` (the notification id, never a second copy of the ask; and who answered, by device name)
+- `question_opened`, `question_resolved`
+- `file` (§6.6)
+- `notice` (a `code` and a sentence: resumed, history missing, model changed or refused)
+- `unsupported` (something the engine sent that the host doesn't know)
+
+An unknown event shows as a collapsed "unsupported event" row. It is never dropped silently.
+
+### 6.4 Catching up
+
+1. The client keeps the last `epoch` and `seq` it drew.
+2. On reconnect it sends both. The server replays from there, then continues live with no gap.
+3. A device with nothing stored gets the most recent 200 events and loads older ones as the person scrolls up.
+4. A slow device never delays the engine or other devices. If it falls too far behind, its socket is closed and it reconnects from its last `seq`.
+
+### 6.5 Commands
+
+`session_create`, `session_get`, `session_list`, `session_rename`, `session_archive`, `session_delete` (§6.6), `session_events` (older pages), `session_open_terminal`, `session_take_back`.
+
+Each one needs the registry entry, permission grant, access requirement, typed wrapper and parity check described in `CLAUDE.md`. Following "CLI, MCP and GUI are equals", `iyke` and the MCP server get the same verbs.
+
+### 6.6 Files
+
+Viewing and attaching ship together, in step 3 (decided 2026-12-22).
+
+**Attachments**
+
+- Kept with the session in `<data-dir>/session-files/<session>/<attachment-id>/<name>`, readable by the owner only, outside the project, and deleted with the session (decided 2026-12-22). They are left out of backups, like the event log.
+- `POST /api/sessions/<id>/attachments?name=<name>&mime=<mime>` with the file as the body answers `{ attachmentId, path, name, mime, size }`. It needs `dispatch`, is refused in a share, while app-locked and while conversations are switched off, and stops reading at 25 MB (`413`, `too_large`). The name is reduced to a safe file name; the type is checked against the content for images. Progress is the browser's upload progress.
+- `DELETE /api/sessions/<id>/attachments/<attachment-id>` takes back one no message carries. One nobody sent within a day is removed.
+- A prompt carries `{ "type": "attachment", "id" }` blocks, at most 10. An unknown id is refused with `unknown_attachment` and the prompt is not taken. The `user_message` event has the same blocks with `path`, `name`, `mime` and `size` filled in.
+- **To the engine:** a PNG, JPEG, GIF or WebP goes as an image when `DriverCaps.images` is set and the file is within the engine's own limit (10 MB for Claude, which shrinks pictures itself). Everything else, and every file for an engine without images, goes as its path in the prompt. A picture's path goes with it, so the engine can also copy or convert it. The engine is allowed to read the session's own attachment folder and no other, so it doesn't ask each time.
+- A share gets an attachment's name in place of its `path`, and only attachments that a message carries.
+- iPhone photos (HEIC) are converted to JPEG by the device that sends them. One it can't convert is refused with a reason.
+
+**Files the engine made** arrive as an event: `{ "type": "file", "path", "name", "mime", "size", "tool_call_id" }`. One is sent when a tool call finishes, for:
+
+1. the file an edit or write changed; and
+2. a picture, video, audio file or document (the types `src/viewer/` can show, but not source code) that a command's text or output names, that exists inside the session's folder, and that changed after the command started. At most 20 for each command.
+
+Both paths are resolved first, so a link that leads out of the folder is not a file in it. Names are looked up from the session's folder, so a bare name printed by a command that first changed folder is missed. A file that was shown is not shown again in the same turn unless it changed. A share sees one only inside its project.
+
+**Reading:** `GET /api/sessions/<id>/attachments/<attachment-id>[?inline=1]` for attachments, needing `sessions`, with the download route's rules for types and headers. A person in a share may read an attachment of a session they can see. Project files use the existing file routes. Previews show the file as it is now.
+
+**Deleting:** `session_delete` removes the log, the row, the attachments and the session's notifications, after stopping an idle process. It needs `dispatch`, is refused in a share, and answers `busy` while a turn runs. The engine's own transcript stays, because Ikenga doesn't manage it. The view asks first.
+
+## 7. Approvals and questions
+
+1. The driver receives a request. The host records it under a new key, `permission:session:<session>:<request>`.
+2. Existing code classifies it, routes it, sends the push and decides who may answer.
+3. The conversation shows a card. The card, the inbox and the notification are the same row, so answering any one closes all three.
+4. `permission_decide` calls the driver through a new resolver.
+
+- **There is no 30-second limit here.** That limit belongs to the terminal hook (`GATE_HOLD_SECS`), where a stalled HTTP request is being held open. A live session waits for an answer.
+- After 12 hours unanswered, the ask is denied, the session is parked and the view says why.
+- Cancelling the turn, or the engine dying, closes its open asks.
+- "Always for this project" appears only when the engine supports it at project level and this person may save the rule.
+- **Questions** need text or choices, which `permission_decide` doesn't carry, so they use `answer_question`. They also raise a "needs you" notification. If two devices answer, the first wins and the second is told.
+
+## 8. Moving between conversation and terminal
+
+- **Open in terminal:** allowed when no turn is running. The host stops its process, then opens a terminal running the engine's own resume command. The conversation becomes read-only and says where control is.
+- **Take back:** allowed once the engine in that terminal has exited. Ikenga offers to end it and never kills it silently.
+- **Sessions started in a terminal:** readable where the engine has history. "Continue here" appears once the terminal's engine has exited. Until then the existing dispatch bar still types into the terminal.
+- The two are never both in control. Two processes resuming one conversation could split or damage its history.
+
+A Claude terminal reports its session id through the existing hooks. A terminal with no known id says its conversation can't be shown; it doesn't guess from the folder.
+
+## 9. The view
+
+One renderer, used by the desktop pane and the phone, in `src/conversation/`. It must not be imported from `src/shell/companion/`; that ban joins the conformance test.
+
+### 9.1 Elements
+
+| Element | Behaviour |
+|---|---|
+| Reply text | Markdown as it streams. Follows the bottom only if the person is already there; otherwise shows "Jump to latest" |
+| Reasoning | Collapsed to one line |
+| Tool calls | One line each: what, target, result. Consecutive ones group as "6 steps". Errors start open |
+| File edits | A diff, with a link to the file |
+| Commands | The command, then the last lines of output |
+| Subagents | One nested row with its own steps |
+| Artifacts | A card that opens in the viewer |
+| Approval | The action in plain words, then the exact command or path, then the choices. Never collapsed |
+| Question | Choices as buttons, plus free text |
+| Turn end | Duration and cost, when known and permitted |
+| Failure | What failed, and a way to continue |
+
+### 9.2 Composer
+
+- Send, stop, model and mode. The engine is chosen when the session starts and is then shown as a label.
+- While a turn runs, sending adds to a visible queue whose items can be removed.
+- Drafts are kept per session on the device.
+- `/` lists the engine's commands when the driver reports them; `@` finds project files.
+- When the person can't send, the composer says why, using the existing `disabledReason` wording.
+
+### 9.3 Desktop
+
+A new pane view, `{ kind: 'conversation', sessionId }`, so it splits, pops out and restores like a terminal. It opens from a seat, the seat board, the Explorer's Sessions section, the command palette and a run in Automations. New sessions can start as a conversation or a terminal; the last choice is remembered.
+
+### 9.4 Phone
+
+`/remote` gets three tabs:
+
+```
++-----------------------------+   +-----------------------------+
+| Needs you  Chats  Projects  |   | <  Fix login redirect    :  |
++-----------------------------+   |    Claude · web-app         |
+| Fix login redirect          |   +-----------------------------+
+| Wants to run: bun test      |   | You                         |
+| [Allow once]  [Deny]        |   | The redirect loops on ...   |
+|                             |   |                             |
+| Weekly report               |   | I found it in auth.ts ...   |
+| Asks: which date range?     |   | > 6 steps                   |
+| [Answer]                    |   | > auth.ts  +12 -4           |
+|                             |   |                             |
+| Nightly import     failed   |   | Wants to run: bun test      |
+| [Open]                      |   | [Allow once]  [Deny]        |
+|                             |   +-----------------------------+
+|                    [+ New]  |   | Message Claude...    [Stop] |
++-----------------------------+   +-----------------------------+
+```
+
+- **Needs you:** approvals, questions, failed runs, outbox items. Empty is the good state and says so.
+- **Chats:** every session across projects, newest activity first, with search and "New".
+- **Projects:** for each, running sessions, recent artifacts, recent runs.
+- A notification opens the exact session and card.
+- A paired phone renders `RemoteClient` directly, without the router (`src/boot/primary.tsx`), and any other path is rewritten to `/remote`. The open session therefore lives in the query, `/remote?session=<id>`, and boot must preserve it.
+- The composer stays above the keyboard, touch targets are at least 44 px, and Back returns to the list.
+- Offline, text already loaded stays readable. A message written offline remains a draft and is never sent without the person pressing Send again.
+
+The exact visual design needs its own pass against the design tokens. The sketch above fixes content and order, not looks.
+
+### 9.5 Accessibility
+
+WCAG 2.2 AA, as `PRODUCT.md` requires. Announce finished paragraphs, new asks and turn ends, not every streamed word. Every action works from the keyboard. Respect reduced motion.
+
+## 10. Access and safety
+
+| Device or person | Read | Send, stop, answer questions | Approve, change mode |
+|---|---|---|---|
+| View only | yes | no | no |
+| View + dispatch | yes | yes | no |
+| Dispatch + approve, Full | yes | yes | yes, subject to ask routing |
+| Someone in a share | as their role allows, without costs for Reviewers | **not in the first releases** | existing share rules |
+
+**Shares are read-only at first.** A guest's prompt would run as the owner, on the owner's engine login and files. `chi_run` already refuses shares; `/ws/chat` currently allows prompts from a share that has `dispatch`. The new protocol refuses them until §12's third question is settled. Only sessions inside the shared project are visible.
+
+**Treat model output as untrusted.** No raw HTML. Images from the web are not loaded automatically, because a crafted image address can leak conversation contents. Links show their real destination. Terminal control codes are stripped from command output.
+
+**Limits (proposed):** 6 live processes per person, parking the longest idle first; 20 queued prompts per session; 256 KB per prompt before attachments; tool output shown up to 64 KB with the rest on request.
+
+## 11. Delivery
+
+| Step | Contents | Done when |
+|---|---|---|
+| **0. Phone fixes** | Longer terminal approval window, working notification taps, read-only Claude conversation, starting a run | Under way separately on `claude/phone-client-fixes`. Its event model and renderer become the start of `src/conversation/` |
+| **1. Prove the engines** (done 2026-12-22) | A turn with an approval, a denial, a question, an interrupt and a resume, for Claude, OpenCode and Codex | Recordings are checked in and `engine:probe` covers each. §5 has the results |
+| **2. Session host + Claude** (done 2026-12-22, §4.4) | §4, §6, §7, migration, permission fix, keep-alive | A turn started on one device finishes with no device attached, and another device replays all of it |
+| **3. Conversation view** | §9 on desktop and phone, with Claude; files and attachments (§6.6); the host in the desktop app (built 2026-12-22) | The first-release scope in §1 works on a real phone over a real network |
+| **4. OpenCode** | HTTP driver | Same tests as Claude, driven by its recordings |
+| **5. Codex, turn-based engines** | App-server driver; Pi and Antigravity with reduced controls | As above |
+| **6. Terminal hand-off** | §8 | No test can make both sides controllers |
+| **7. Search** | Search across sessions | |
+
+Steps 2 and 3 ship behind a setting until step 3 is done.
+
+### 11.1 Tests that must exist
+
+- Disconnect mid-turn, reconnect: every event arrives once, in order.
+- The same `client_id` sent twice starts one turn.
+- Two devices attached: both see the same events; the first approval wins and the second gets a clear answer.
+- A view-only device is refused for every message except `attach`, including invented types.
+- One account can't see or attach to another's session, and can't tell that it exists.
+- App lock during a turn: nothing leaks while locked; output arrives after.
+- The engine is killed mid-turn: state is `interrupted`, asks are closed, and resume works.
+- The idle timeout never fires during a turn or an open ask.
+- A 10,000-event session opens on a phone without freezing.
+- Recorded Claude partial messages never produce doubled text.
+
+## 12. Decisions
+
+The first is settled. The rest are open; the plan follows the recommendation until someone says otherwise.
+
+| # | Question | Recommendation |
+|---|---|---|
+| 1 | Accept the change to "No chat UI"? | **Accepted 2026-12-22** |
+| 2 | Extend `chi_cache`, or add a sessions table? | Extend. Seats, lists and notifications already use it, and a second store is what failed before |
+| 3 | May someone in a share send prompts? | Not at first. Revisit with separate engine logins per person |
+| 4 | Which engine comes second? | OpenCode, over HTTP. It passed every check, questions included. Codex's interface is still marked experimental, and its questions depend on an unfinished flag |
+| 5 | Is losing the current turn on a server restart acceptable at first? | Yes, if the view says so. Fixing it means hosting engines outside the server process |

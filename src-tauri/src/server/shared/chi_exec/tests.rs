@@ -582,7 +582,7 @@ async fn claude_code_chi_run_defaults_to_the_chi_role_model() {
         None,
     ).await
     .unwrap();
-    assert_eq!(model_flags(&cmd), ["claude-sonnet-5-5"]);
+    assert_eq!(model_flags(&cmd), ["claude-sonnet-5-6"]);
 }
 
 #[tokio::test]
@@ -591,19 +591,19 @@ async fn claude_code_chi_run_explicit_model_wins_once() {
         &FakeResolver::native(&["claude"]),
         "claude-code",
         "/tmp",
-        Some("claude-opus-5-5"),
+        Some("claude-opus-5-6"),
         None,
         None,
     ).await
     .unwrap();
-    assert_eq!(model_flags(&cmd), ["claude-opus-5-5"]);
+    assert_eq!(model_flags(&cmd), ["claude-opus-5-6"]);
 }
 
 #[test]
 fn runner_conf_model_resolves_for_claude_only() {
     assert_eq!(
         runner_model("claude-code", None).as_deref(),
-        Some("claude-sonnet-5-5")
+        Some("claude-sonnet-5-6")
     );
     assert_eq!(
         runner_model("claude-code", Some("opus")).as_deref(),

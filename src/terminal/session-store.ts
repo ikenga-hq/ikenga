@@ -13,6 +13,7 @@ import { create } from 'zustand';
 import { currentShare, listen } from '@/lib/transport';
 import { ptyTerminalList, settingsGet, type TerminalDescriptor } from '@/lib/tauri-cmd';
 import { forgetActivity, recordActivity } from '@/terminal/agent-activity';
+import { recordEvent } from '@/terminal/session-log';
 import { RESUME_TERMINALS_KEY } from '@/lib/shell-profiles';
 import type { AgentWrapOpts } from './claude-wrap';
 import { loadClaudeSettingsPath } from './claude-settings';
@@ -985,6 +986,7 @@ export function applyAgentHook(p: AgentHookPayload | null | undefined): void {
 	if (!tab) return;
 	const event = p.hook_event_name ?? '';
 	recordActivity(tabId, event, p.tool_name ?? null);
+	recordEvent(tabId, p);
 
 	if (event === 'SessionStart' && p.session_id) {
 		if (tab.status === 'running') store.setClaudeSessionId(tabId, p.session_id);

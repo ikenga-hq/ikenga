@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, Loader2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { fsRead } from '@/lib/tauri-cmd';
+import { readViewerFile } from '../lib/read-file';
 import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
 import { isPreviewTooLarge } from '../lib/preview-cap';
 
@@ -25,7 +25,7 @@ export function ImageView({ path }: ImageViewProps) {
 		setScale(1);
 		setFailed(false);
 
-		fsRead(path)
+		readViewerFile(path)
 			.then((res) => {
 				if (cancelled) return;
 				const blob = new Blob([new Uint8Array(res.bytes)], {

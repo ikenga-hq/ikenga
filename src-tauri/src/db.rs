@@ -694,6 +694,12 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0074_pa_action_reject_reason",
         include_str!("../migrations/0074_pa_action_reject_reason.sql"),
     ),
+    // live conversations owned by the session host (docs/chat/spec.md §4.3)
+    (
+        75,
+        "0075_chi_cache_live_sessions",
+        include_str!("../migrations/0075_chi_cache_live_sessions.sql"),
+    ),
 ];
 
 /// Embedded migration set, kept in lockstep with `migrations/*.sql`. Tracked

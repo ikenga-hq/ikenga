@@ -5,7 +5,10 @@
 //!
 //! * `/ws/pty/:id` — every input frame (binary stdin, `Write`, `Resize`,
 //!   `Kill`, raw text) and `?spawn=true` need `dispatch`;
-//! * `/ws/chat/:id` — `Prompt` and `Cancel` need `dispatch`;
+//! * `/ws/chat/:id` — `attach` needs no more than the socket itself, `set_mode`
+//!   needs `approve` (a looser mode answers later asks in advance), and
+//!   everything else `dispatch`, an unknown or unreadable frame included: a
+//!   message added later must not be open to view-only devices by default;
 //! * `/ws/fs` — no frame needs more than the attach.
 //!
 //! A forbidden frame is **dropped** and answered with the control frame
@@ -68,11 +71,12 @@ pub fn frame_needs(route: Route, frame: Frame<'_>) -> CapSet {
                     .ok()
                     .and_then(|v| v.get("type").and_then(|k| k.as_str()).map(str::to_string));
                 match kind.as_deref() {
-                    Some("prompt") | Some("cancel") => dispatch,
-                    _ => CapSet::EMPTY,
+                    Some("attach") => CapSet::EMPTY,
+                    Some("set_mode") => CapSet::of(&[Cap::Approve]),
+                    _ => dispatch,
                 }
             }
-            Frame::Binary(_) => CapSet::EMPTY,
+            Frame::Binary(_) => dispatch,
         },
         Route::Fs | Route::Other => CapSet::EMPTY,
     }
@@ -95,7 +99,7 @@ pub fn refusal(missing: CapSet) -> String {
 }
 
 /// Whether this frame starts or steers work (the WP-77 dispatch-audit hook
-/// counts these, P-22).
+/// counts these, P-22). `set_mode` is held to `approve` instead.
 pub fn is_dispatch(route: Route, frame: Frame<'_>) -> bool {
     frame_needs(route, frame).contains(Cap::Dispatch)
 }
@@ -122,11 +126,39 @@ mod tests {
             );
             assert_eq!(check_frame(dispatch, Route::Pty, f), Ok(()));
         }
-        for t in [r#"{"type":"prompt","prompt":"hi"}"#, r#"{"type":"cancel"}"#] {
-            assert!(check_frame(view, Route::Chat, Frame::Text(t)).is_err());
+        // Everything but `attach`, and what no version defines (docs/chat/
+        // spec.md §6.1).
+        for t in [
+            r#"{"type":"prompt","client_id":"a","content":[]}"#,
+            r#"{"type":"cancel"}"#,
+            r#"{"type":"unqueue","client_id":"a"}"#,
+            r#"{"type":"release_queue"}"#,
+            r#"{"type":"answer_question","request_id":"r","answers":{}}"#,
+            r#"{"type":"set_model","model":"m"}"#,
+            r#"{"type":"from_the_future"}"#,
+            r#"{"type":7}"#,
+            "{}",
+            "not json",
+        ] {
+            assert_eq!(
+                check_frame(view, Route::Chat, Frame::Text(t)),
+                Err(CapSet::of(&[Cap::Dispatch])),
+                "{t}"
+            );
+            assert_eq!(check_frame(dispatch, Route::Chat, Frame::Text(t)), Ok(()));
             assert!(is_dispatch(Route::Chat, Frame::Text(t)));
         }
-        assert!(check_frame(view, Route::Chat, Frame::Text("{}")).is_ok());
+        assert!(check_frame(view, Route::Chat, Frame::Binary(b"x")).is_err());
+        let mode = Frame::Text(r#"{"type":"set_mode","mode":"auto"}"#);
+        for caps in [view, dispatch.without(Cap::Approve)] {
+            assert_eq!(
+                check_frame(caps, Route::Chat, mode),
+                Err(CapSet::of(&[Cap::Approve]))
+            );
+        }
+        let attach = Frame::Text(r#"{"type":"attach","after_seq":0}"#);
+        assert_eq!(check_frame(view, Route::Chat, attach), Ok(()));
+        assert!(!is_dispatch(Route::Chat, attach));
         assert!(check_frame(
             CapSet::EMPTY,
             Route::Fs,

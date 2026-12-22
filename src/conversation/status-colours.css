@@ -1,0 +1,88 @@
+/* Status colours that pass contrast as words, marks and washes, and the edge
+ * of controls: proposed for `@ikenga/tokens` by the Ikenga design system
+ * (docs/chat/design/README.md, "Colours for words and edges"). Here until they
+ * are in that package. */
+[data-theme="A"][data-mode="dark"] {
+	--achievement-text: #ead0a0;
+	--danger-text: #df9280;
+	--live-text: #92cfa6;
+	--info-text: #9dcae0;
+	--achievement-mark: #e8bf6e;
+	--danger-mark: #d6715c;
+	--live-mark: #77c998;
+	--edge: #7e756a;
+	--achievement-wash: #231d12;
+	--danger-wash: #221511;
+	--live-wash: #101c14;
+	--danger-fill: #ad3421;
+}
+[data-theme="A"][data-mode="light"] {
+	--achievement-text: #674d21;
+	--danger-text: #723020;
+	--live-text: #335a3b;
+	--info-text: #2e546a;
+	--achievement-mark: #936d20;
+	--danger-mark: #8d3321;
+	--live-mark: #306944;
+	--edge: #86796e;
+	--achievement-wash: #ede7db;
+	--danger-wash: #ecdfda;
+	--live-wash: #e1ebe5;
+	--danger-fill: #9e2f1e;
+}
+[data-theme="B"][data-mode="light"] {
+	--achievement-text: #68321e;
+	--danger-text: #6e2e1e;
+	--live-text: #346b39;
+	--info-text: #2f668a;
+	--achievement-mark: #993e21;
+	--danger-mark: #8a3220;
+	--live-mark: #318142;
+	--edge: #86796e;
+	--achievement-wash: #f0e5de;
+	--danger-wash: #eee1dc;
+	--live-wash: #e1efe4;
+	--danger-fill: #9e2f1e;
+}
+[data-theme="B"][data-mode="dark"] {
+	--achievement-text: #f1b59f;
+	--danger-text: #ec9b88;
+	--live-text: #8de29a;
+	--info-text: #8ecdf1;
+	--achievement-mark: #ec8b6d;
+	--danger-mark: #e67b65;
+	--live-mark: #6dde85;
+	--edge: #8b847a;
+	--achievement-wash: #2f241e;
+	--danger-wash: #30221d;
+	--live-wash: #142818;
+	--danger-fill: #c03d29;
+}
+[data-theme="C"][data-mode="dark"] {
+	--achievement-text: #e3d2b2;
+	--danger-text: #e99683;
+	--live-text: #8be098;
+	--info-text: #8ccbef;
+	--achievement-mark: #dec390;
+	--danger-mark: #e4755f;
+	--live-mark: #6cdd85;
+	--edge: #778585;
+	--achievement-wash: #262a25;
+	--danger-wash: #282220;
+	--live-wash: #0e271a;
+	--danger-fill: #bf3722;
+}
+[data-theme="C"][data-mode="light"] {
+	--achievement-text: #504730;
+	--danger-text: #6b342c;
+	--live-text: #276f44;
+	--info-text: #226993;
+	--achievement-mark: #785f2e;
+	--danger-mark: #8a3629;
+	--live-mark: #26834a;
+	--edge: #717c82;
+	--achievement-wash: #e4e4de;
+	--danger-wash: #e5dedc;
+	--live-wash: #ddeee4;
+	--danger-fill: #a02e1c;
+}

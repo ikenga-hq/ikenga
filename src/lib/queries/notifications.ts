@@ -209,7 +209,8 @@ export function isNotificationResolved(row: NotificationRow): boolean {
 /**
  * The row's inline Allow / Deny, or `null` when it has none to offer: not a
  * `permission.decide` action, or already resolved (a dead ask). Answer via
- * `/iyke/hooks/decision` with `requestId` — only the hooks gate emits one.
+ * `permission_decide`; the hooks gate (`via: 'hooks'`) also takes
+ * `/iyke/hooks/decision` with `requestId`.
  * ACP asks are open-only `open.thread` rows (inline decide is a follow-up).
  */
 export function notificationDecision(

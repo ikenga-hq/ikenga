@@ -8,16 +8,18 @@
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AppWindow, CalendarClock, FolderOpen } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { completeTodo } from '@/lib/iyke/memory';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useNeedsYou } from '@/lib/queries/needs-you';
 import { formatRelativeTime } from '@/lib/relative-time';
 import { isSidebarHidden, useShellStore } from '@/lib/shell/shell-store';
 import { toast } from '@/lib/toast';
+import { useNow } from '@/lib/use-now';
 import { openBoard } from '@/shell/chi-board/board-store';
 import { openSessionInPane, resumeSeat } from '@/shell/companion/seat-actions';
 import { useSessionFigures } from '@/shell/companion/seat-sessions';
+import { openConversation } from '@/shell/conversations/open';
 import { PanelButton, StateMark } from '@/shell/notifications/needs-you-row';
 import { useTerminalStore } from '@/terminal/session-store';
 import {
@@ -39,18 +41,14 @@ const MOST = 4;
 const go = (path: string) => usePaneStore.getState().navigateFocused(path);
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
-function useNow(everyMs: number): number {
-	const [now, setNow] = useState(() => Date.now());
-	useEffect(() => {
-		const t = setInterval(() => setNow(Date.now()), everyMs);
-		return () => clearInterval(t);
-	}, [everyMs]);
-	return now;
-}
-
 function SessionRow({ session, now }: { session: OpenSession; now: number }) {
 	const { amt } = useSessionFigures(session.terminalId);
-	const { doing, terminalId } = session;
+	const { doing, terminalId, conversationId } = session;
+	const [hint, open]: [string, () => void] = terminalId
+		? ['Open its terminal', () => openSessionInPane(terminalId)]
+		: conversationId
+			? ['Open the conversation', () => openConversation(conversationId)]
+			: ['Open runs in Automations', () => go('/automations?view=runs')];
 	return (
 		<Row
 			mark={<StateMark kind={doing.kind === 'working' ? 'working' : 'done'} />}
@@ -62,8 +60,8 @@ function SessionRow({ session, now }: { session: OpenSession; now: number }) {
 			}
 			detail={`${session.engine} · ${doingText(doing, now)}`}
 			aside={amt}
-			openHint={terminalId ? 'Open its terminal' : 'Open runs in Automations'}
-			onOpen={() => (terminalId ? openSessionInPane(terminalId) : go('/automations?view=runs'))}
+			openHint={hint}
+			onOpen={open}
 		/>
 	);
 }

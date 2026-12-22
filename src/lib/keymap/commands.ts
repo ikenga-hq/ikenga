@@ -327,7 +327,8 @@ export function ownerOf(command: string): CommandOwner | null {
 		command.startsWith('companion.permission-') ||
 		command.startsWith('studio.') ||
 		command.startsWith('markdown.') ||
-		command.startsWith('editor.')
+		command.startsWith('editor.') ||
+		command.startsWith('conversation.')
 	) {
 		return 'widget';
 	}

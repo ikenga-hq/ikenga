@@ -26,6 +26,7 @@
 		"fmt": "biome format --write .",
 		"lint": "biome lint .",
 		"engine:smoke": "bun run scripts/engine-wire-smoke.ts",
+		"engine:probe": "bun run scripts/engine-probe/run.ts",
 		"test:acl-parity": "bun run scripts/check-acl-parity.ts",
 		"test:e2e": "playwright test",
 		"probe:frame": "bun run scripts/frame-live-probe.ts"

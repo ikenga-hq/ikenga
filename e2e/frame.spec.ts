@@ -480,7 +480,7 @@ test.describe('explorer (WP-04)', () => {
 
 // ── Companion (WP-06) ───────────────────────────────────────────────────────
 test.describe('companion (WP-06)', () => {
-	test('renders dispatch bar, target picker, session tabs and panels; collapse and expand', async ({
+	test('renders the dispatch bar and leads to the session list; collapse and expand', async ({
 		page,
 	}) => {
 		await bootRail(page);
@@ -495,12 +495,10 @@ test.describe('companion (WP-06)', () => {
 		await stripBtn.click();
 		await expect(companion.getByPlaceholder('Dispatch an instruction…')).toBeVisible();
 
-		// Panels rendered
-		for (const panelName of ['Permissions', 'Cost', 'Tool feed', 'Runs']) {
-			await expect(
-				companion.getByRole('button', { name: new RegExp(`^${panelName}`) })
-			).toBeVisible();
-		}
+		// It shows one session, the selected one. None is yet, and it says where
+		// to pick one (`chi.spec.ts` covers a session's own panel).
+		await companion.getByRole('button', { name: 'Choose a session' }).click();
+		await expect(page.getByRole('navigation', { name: 'Chi sidebar' })).toBeVisible();
 
 		// Collapse Companion via header collapse button
 		const collapseBtn = companion.getByRole('button', { name: 'Collapse Companion' });

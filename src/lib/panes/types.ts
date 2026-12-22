@@ -25,6 +25,9 @@ export type PaneView = (
 			attachedTerminalId?: string;
 	  }
 	| { kind: 'scratchpad'; scope: string; name: string }
+	// A session the server owns (docs/chat/spec.md §9.3). `sessionId` is its
+	// run id, or `new` for the screen one is started from.
+	| { kind: 'conversation'; sessionId: string }
 ) & { pinned?: boolean };
 
 export type PaneDirection = 'horizontal' | 'vertical';
