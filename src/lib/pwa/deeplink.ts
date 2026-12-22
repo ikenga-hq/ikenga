@@ -108,10 +108,23 @@ export const usePushOpenStore = create<PushOpenState>((set) => ({
 	setNotice: (notice) => set({ notice }),
 }));
 
+/** The run a `run_*` push is about, or `null` for any other push. */
+export function pushRunId(msg: PushMessage): string | null {
+	return msg.k.startsWith('run_') && msg.r.startsWith('run:') ? msg.r.slice(4) || null : null;
+}
+
+/** How a surface moves to what a tap points at. */
+export interface PushOpenHandlers {
+	/** Go to a workspace route. */
+	navigate?: (path: string) => void;
+	/** Show one run. Without it a run tap goes to the runs list. */
+	openRun?: (runId: string) => void;
+}
+
 /** Act on one tap: look it up, then open the right surface or say why not. */
 export async function handlePushOpen(
 	msg: PushMessage,
-	opts: { navigate?: (path: string) => void } = {},
+	opts: PushOpenHandlers = {},
 	deps: ResolveDeps = DEFAULT_DEPS
 ): Promise<PushOpenOutcome> {
 	const outcome = await resolvePushOpen(msg, deps).catch(
@@ -121,7 +134,10 @@ export async function handlePushOpen(
 	if (outcome.kind === 'ask-open' || outcome.kind === 'invite') {
 		window.dispatchEvent(new CustomEvent(OPEN_NOTIFICATIONS_EVENT));
 	}
-	if (opts.navigate) {
+	const runId = pushRunId(msg);
+	if (runId && opts.openRun) {
+		opts.openRun(runId);
+	} else if (opts.navigate) {
 		if (outcome.kind === 'pairing-pending' || outcome.kind === 'pairing-gone') {
 			opts.navigate('/settings/devices');
 		} else if (msg.k.startsWith('run_')) {

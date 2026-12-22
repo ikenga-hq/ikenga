@@ -41,6 +41,8 @@ const BANNED_IMPORTS: RegExp[] = [
 	/^@mdx-js\//,
 	/^@lobehub\/ui/,
 	/^@\/components\/markdown$/, // in-repo markdown renderer
+	/^@\/(components|lib)\/conversation(\/|$)/, // the read-only conversation view
+	/^@\/conversation(\/|$)/, // the conversation view (docs/chat/spec.md §9)
 	/^@\/viewer\/renderers\/markdown/, // in-repo markdown formatter
 	/^@\/terminal\/transcript-replay$/, // replayed transcripts open as pane tabs, never here
 	/^@\/chat\//, // the retired chat surface (ADR-019)

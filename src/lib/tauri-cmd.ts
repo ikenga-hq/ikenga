@@ -15,6 +15,7 @@ import type {
 	SettingsWriteOptions,
 } from '@/lib/settings/types';
 import { getTransport, isRemoteWebSession, isTauri, type RpcTransport } from './transport';
+import type { SessionCapabilities, SessionEventMessage, SessionRow } from './transport/chat-client';
 import { getFsSocketClient } from './transport/fs-socket';
 import { attachRemotePty } from './transport/pty-socket';
 import { currentPrincipal, fetchAuthMe, isT1Session } from './transport/t1-session';
@@ -614,7 +615,10 @@ export type NotificationKind =
  *
  * `permission.decide` carries Allow / Deny inline and is only emitted for
  * the hooks gate (`via: 'hooks'` → `POST /iyke/hooks/decision { requestId,
- * decision }`). Hide the buttons once the row has `resolvedAt`.
+ * decision }`) and for a conversation the server owns (`via: 'session'`,
+ * decided by `permission_decide` alone; it waits until `expiresAtMs`, not for
+ * the hook gate's 30 s). Hide the buttons once the row has `resolvedAt`.
+ * `open.session` is a question asked in such a conversation, answered there.
  * `open.thread` (chat-engine / ACP asks) and `open.terminal` (Claude Code's
  * own terminal prompt) are open-only: the thread's dialog or the terminal
  * answers them. Inline Allow / Deny for ACP asks is a follow-up that needs a
@@ -627,6 +631,14 @@ export type KnownNotificationAction =
 			requestId: string;
 			terminalId: string | null;
 	  }
+	| {
+			kind: 'permission.decide';
+			via: 'session';
+			requestId: string;
+			sessionId: string;
+			expiresAtMs: number;
+	  }
+	| { kind: 'open.session'; requestId: string; sessionId: string; expiresAtMs: number }
 	| { kind: 'open.thread'; threadId: string; requestId: string }
 	| { kind: 'open.terminal'; terminalId: string | null; sessionId: string | null }
 	| {
@@ -5386,6 +5398,100 @@ export async function chiList(
 /** Cancel a Chi run. */
 export async function chiCancel(runId: string): Promise<ChiRunResult> {
 	return invoke<ChiRunResult>('chi_cancel', { runId });
+}
+
+// ─── Conversations (docs/chat/spec.md §6.5) ───────────────────────────────────
+// Sessions the server owns; following one live is `transport/chat-client.ts`.
+// Served by `ikenga-server` only for now (`server/rpc_sessions.rs`): on the
+// desktop these reject. Off unless `workspace.conversations` is set. Errors
+// read `session_<verb>: <code>: <message>`.
+
+/** Create one. No engine starts until its first prompt. */
+export async function sessionCreate(opts: {
+	engineId?: string;
+	cwd?: string;
+	projectId?: string;
+	title?: string;
+	model?: string;
+	mode?: string;
+}): Promise<SessionRow> {
+	return invoke<SessionRow>('session_create', { ...opts });
+}
+
+export async function sessionGet(sessionId: string): Promise<
+	SessionRow & {
+		queue: { client_id: string; text: string }[];
+		/** Why the queue waits for a person; see `ChatServerMessage` `queued`. */
+		held: 'cancelled' | 'error' | 'interrupted' | 'expired' | null;
+		turn_started_at: number | null;
+		epoch: string;
+		lastSeq: number;
+		capabilities: SessionCapabilities;
+	}
+> {
+	return invoke('session_get', { sessionId });
+}
+
+/** Newest activity first. `archived: true` lists only the archived ones. */
+export async function sessionList(opts?: {
+	archived?: boolean;
+	limit?: number;
+}): Promise<SessionRow[]> {
+	return invoke<SessionRow[]>('session_list', { ...opts });
+}
+
+export async function sessionRename(sessionId: string, title: string): Promise<void> {
+	await invoke('session_rename', { sessionId, title });
+}
+
+/** Hide one from the lists, or bring it back. */
+export async function sessionArchive(sessionId: string, archived = true): Promise<void> {
+	await invoke('session_archive', { sessionId, archived });
+}
+
+/** Delete Ikenga's copy for good: its log, its row and its attachments. The
+ *  engine's own transcript stays. Refused (`busy`) while a turn runs. */
+export async function sessionDelete(sessionId: string): Promise<void> {
+	await invoke('session_delete', { sessionId });
+}
+
+/** The page of events before `beforeSeq` (or the newest), oldest first. */
+export async function sessionEvents(
+	sessionId: string,
+	opts?: { beforeSeq?: number; limit?: number }
+): Promise<{ cwd: string; epoch: string; events: SessionEventMessage[] }> {
+	return invoke('session_events', { sessionId, ...opts });
+}
+
+// ─── Claude transcripts ───────────────────────────────────────────────────────
+
+/** One parsed transcript event. Mirrors the Rust `ChatEvent`
+ *  (`server/shared/claude_sessions/event.rs`); only the kinds a transcript
+ *  reader renders are typed, the rest arrive as the last arm. */
+export type ChatEvent =
+	| { kind: 'session_init'; sessionId: string; model: string | null; cwd: string | null }
+	| { kind: 'user_text'; text: string }
+	| { kind: 'text'; delta: string; messageId?: string }
+	| { kind: 'thinking'; delta: string; messageId?: string }
+	| { kind: 'tool_use'; id: string; name: string; input: unknown; parentToolUseId?: string }
+	| {
+			kind: 'tool_result';
+			id: string;
+			output: unknown;
+			isError?: boolean;
+			parentToolUseId?: string;
+	  }
+	| { kind: 'other' };
+
+/** A Claude session's transcript, by session id. `tail` asks for the last `n`
+ *  conversation events only, with heavy tool payloads clipped: use it for
+ *  anything that polls. A server older than `tail` ignores it and answers the
+ *  whole transcript. */
+export async function claudeReadJsonl(sessionId: string, tail?: number): Promise<ChatEvent[]> {
+	return invoke<ChatEvent[]>('claude_read_jsonl', {
+		sessionId,
+		...(tail === undefined ? {} : { tail }),
+	});
 }
 
 // ─── Chi seats (G-SEATS §9.2, WP-65) ──────────────────────────────────────────
