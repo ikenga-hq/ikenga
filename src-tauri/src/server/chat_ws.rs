@@ -1,597 +1,509 @@
-//! Multi-engine ACP chat WebSocket stream.
+//! `/ws/chat/:id` — one device watching (and steering) one conversation
+//! (docs/chat/spec.md §6).
 //!
-//! Accepts client prompts over `/ws/chat/:id`, looks up the requested engine in
-//! `AppState::engine_registry`, and streams ACP `session/update` JSON-RPC
-//! notifications as deltas arrive.
+//! The conversation belongs to the session host (`shared::session_host`), not
+//! to this socket: closing it stops nothing. The socket keeps one number, the
+//! last event it sent, and reads what comes after it from the session's log.
+//! So a device that is slow, locked or reconnecting is only behind, never
+//! missing something, and never holds up the engine or another device.
 //!
-//! The turn runs on its own task rather than inline in the socket's read loop.
-//! That is load-bearing: `session/cancel` arrives on the same socket, so a turn
-//! awaited inline would block the very read that is supposed to interrupt it —
-//! cancel would only ever be processed after the turn it was meant to stop.
+//! Client → server: `attach`, `prompt`, `unqueue`, `release_queue`, `cancel`,
+//! `answer_question`, `set_model`, `set_mode`. `access::ws` says what each
+//! needs. Server → client: `hello`, `reset`, `event`, `state`, `queued`,
+//! `ack`, `error`. Permission asks are NOT answered here but through
+//! `permission_decide`, which checks who may.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use agent_client_protocol::schema::SessionUpdate;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::response::IntoResponse;
 use axum::Extension;
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use tokio::sync::Mutex as TokioMutex;
+use serde_json::{json, Map, Value};
 use tracing::info;
 
 use super::pty_ws::{close_message, closed, SocketAccess};
-use super::AppState;
+use super::shared::session_host::{log::Logged, HostError, SessionHandle, Status};
+use super::{rpc_sessions, AppState};
+use crate::access::sockets::Close;
 use crate::access::ws::{Frame, Route};
-use crate::access::{AccessCtx, DaemonAccess};
-use crate::engines::EngineHandle;
-use crate::server::shared::app_lock::AppLockState;
-use crate::server::shared::notifications::routing;
+use crate::access::{AccessCtx, Cap, DaemonAccess};
 
-/// Engine used when the client doesn't name one.
-const DEFAULT_ENGINE: &str = "antigravity-cli";
+/// What a device with nothing stored gets; older events are paged in with
+/// `session_events`.
+const RECENT_EVENTS: u64 = 200;
+const PAGE: usize = 100;
+/// A device that takes nothing for this long is dropped. It comes back from
+/// where it was.
+const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
-type WsSink = Arc<TokioMutex<SplitSink<WebSocket, Message>>>;
+/// The conversation doesn't exist, or not for this account. Final: the
+/// client stops reconnecting.
+pub const CLOSE_NOT_FOUND: u16 = 4404;
+/// The server is stopping; reconnect.
+const CLOSE_GOING_AWAY: u16 = 1001;
 
 #[derive(Deserialize, Debug)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum ChatClientMessage {
-    Prompt {
-        prompt: String,
-        engine: Option<String>,
-        cwd: Option<String>,
-        model: Option<String>,
+enum ClientMessage {
+    Attach {
+        #[serde(default)]
+        epoch: Option<String>,
+        #[serde(default)]
+        after_seq: Option<u64>,
     },
+    Prompt {
+        client_id: String,
+        content: Vec<Value>,
+    },
+    Unqueue {
+        client_id: String,
+    },
+    ReleaseQueue,
     Cancel,
+    AnswerQuestion {
+        request_id: String,
+        answers: Map<String, Value>,
+    },
+    SetModel {
+        model: String,
+    },
+    SetMode {
+        mode: String,
+    },
 }
 
 pub async fn chat_ws_handler(
     State(state): State<Arc<AppState>>,
-    Path(thread_id): Path<String>,
+    Path(id): Path<String>,
     access: Option<Extension<Arc<DaemonAccess>>>,
     ctx: Option<Extension<AccessCtx>>,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
-    // G-ACCESS §1.6: attaching needs `sessions` (checked at the handshake);
-    // `Prompt` and `Cancel` need `dispatch`.
+    // G-ACCESS §1.6: attaching needs `sessions`, checked at the handshake.
     let guard = SocketAccess::new(access.map(|Extension(a)| a), ctx.map(|Extension(c)| c))
-        .with_target(format!("chat · {thread_id}"));
-    ws.on_upgrade(move |socket| {
-        super::activity::track_ws(handle_chat_socket(socket, state, thread_id, guard))
-    })
+        .with_target(format!("chat · {id}"));
+    ws.on_upgrade(move |socket| super::activity::track_ws(serve(socket, state, id, guard)))
 }
 
-/// One `session/update` envelope.
-fn update_envelope(thread_id: &str, update: serde_json::Value) -> serde_json::Value {
-    serde_json::json!({
-        "jsonrpc": "2.0",
-        "method": "session/update",
-        "params": { "thread_id": thread_id, "update": update }
-    })
+/// Why a socket stopped being served.
+enum End {
+    /// The other side went away, or takes nothing any more.
+    Gone,
+    Closed(Close),
 }
 
-fn update_event(thread_id: &str, update: serde_json::Value) -> String {
-    update_envelope(thread_id, update).to_string()
-}
-
-/// An engine `session/update` as this socket sends it, or `None` when the
-/// request's share drops it (G-ACCESS §4.5.4, WP-76 H-2): a Reviewer share
-/// loses `usage` updates and every cost key (`access::share::chat_event`).
-/// Own workspace and other share roles: unchanged.
-fn outbound_update(
-    ctx: Option<&AccessCtx>,
-    thread_id: &str,
-    update: serde_json::Value,
-) -> Option<String> {
-    let mut event = update_envelope(thread_id, update);
-    if ctx.is_some_and(|c| !crate::access::share::chat_event(c, &mut event)) {
-        return None;
-    }
-    Some(event.to_string())
-}
-
-fn status_event(thread_id: &str, status: &str, stop_reason: Option<&str>) -> String {
-    let mut update = serde_json::json!({ "type": "status", "status": status });
-    if let Some(reason) = stop_reason {
-        update["stop_reason"] = serde_json::Value::String(reason.to_string());
-    }
-    update_event(thread_id, update)
-}
-
-/// Acknowledges a `cancel` regardless of whether a turn was running, so the
-/// client can distinguish "cancel received" from "socket wedged".
-fn cancel_ack_event(thread_id: &str) -> String {
-    update_event(thread_id, serde_json::json!({ "type": "cancel_ack" }))
-}
-
-fn error_event(thread_id: &str, message: String) -> String {
-    update_event(
-        thread_id,
-        serde_json::json!({
-            "session_id": thread_id,
-            "type": "error",
-            "error": { "message": message }
-        }),
-    )
-}
-
-/// ACP's own snake_case wire form. Deriving it from serde rather than
-/// `format!("{:?}")` keeps this in step with the protocol — `{:?}` yields
-/// `EndTurn`/`endturn`, which is not a value any ACP client accepts, and
-/// `StopReason` is `#[non_exhaustive]` so a hand-written map would silently
-/// mis-render a variant added upstream.
-fn stop_reason_wire(reason: agent_client_protocol::schema::StopReason) -> String {
-    serde_json::to_value(reason)
-        .ok()
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .unwrap_or_else(|| "end_turn".to_string())
-}
-
-/// Turn output (WP-C, R4-6a): held while the account is locked and sent after
-/// the unlock. Only a turn's own task waits here, never the socket's loop.
-async fn send(app_lock: &AppLockState, ws_tx: &WsSink, payload: String) {
-    if app_lock.is_locked() {
-        app_lock.wait_unlocked().await;
-    }
-    let _ = ws_tx.lock().await.send(Message::Text(payload)).await;
-}
-
-/// A reply from the socket's own loop. It never waits on the lock: a loop
-/// parked until the unlock would read the frames sent behind the lock screen
-/// only after the unlock, and run them. A reply that would go out while
-/// locked is dropped instead.
-async fn reply(app_lock: &AppLockState, ws_tx: &WsSink, payload: String) {
-    if app_lock.is_locked() {
-        return;
-    }
-    let _ = ws_tx.lock().await.send(Message::Text(payload)).await;
-}
-
-/// Run a single turn to completion and emit its terminal status.
-///
-/// Spawned, never awaited inline — see the module docs.
-async fn run_turn(
-    state: Arc<AppState>,
-    ws_tx: WsSink,
-    thread_id: String,
-    engine_name: String,
-    prompt: String,
-    cwd: Option<String>,
-    model: Option<String>,
+struct Device {
+    tx: SplitSink<WebSocket, Message>,
+    session: Arc<SessionHandle>,
     ctx: Option<AccessCtx>,
-) {
-    send(
-        &state.app_lock,
-        &ws_tx,
-        status_event(&thread_id, "running", None),
-    )
-    .await;
+    /// Last event sent; `None` until the device attached.
+    cursor: Option<u64>,
+}
 
-    let Some(engine_handle) = state.engine_registry.get(&engine_name).await else {
-        send(
-            &state.app_lock,
-            &ws_tx,
-            error_event(&thread_id, format!("Unknown engine: {engine_name}")),
-        )
-        .await;
-        send(
-            &state.app_lock,
-            &ws_tx,
-            status_event(&thread_id, "idle", Some("refusal")),
-        )
-        .await;
-        return;
+/// `Err` ends the socket. Polls `close` too, so a revoked device is cut off
+/// even while a send to it is stuck.
+async fn send(
+    tx: &mut SplitSink<WebSocket, Message>,
+    close: &mut (impl std::future::Future<Output = Close> + Unpin),
+    message: &Value,
+) -> Result<(), End> {
+    tokio::select! {
+        biased;
+        c = close => Err(End::Closed(c)),
+        sent = tokio::time::timeout(SEND_TIMEOUT, tx.send(Message::Text(message.to_string()))) => {
+            match sent {
+                Ok(Ok(())) => Ok(()),
+                _ => Err(End::Gone),
+            }
+        }
+    }
+}
+
+fn error(e: &HostError) -> Value {
+    json!({ "type": "error", "code": e.code, "message": e.message })
+}
+
+async fn serve(socket: WebSocket, state: Arc<AppState>, id: String, mut guard: SocketAccess) {
+    let (mut tx, mut rx) = socket.split();
+    let close = closed(guard.take_closed());
+    tokio::pin!(close);
+    let mut shutdown = state.shutdown_tx.subscribe();
+
+    let session = match rpc_sessions::open_for(&state, guard.ctx.as_ref(), &id).await {
+        Ok(s) => s,
+        Err(e) => {
+            // Not even that much is said behind a lock screen.
+            state.app_lock.wait_unlocked().await;
+            if send(&mut tx, &mut close, &error(&e)).await.is_ok() {
+                let frame = CloseFrame {
+                    code: CLOSE_NOT_FOUND,
+                    reason: e.code.into(),
+                };
+                let _ = tx.send(Message::Close(Some(frame))).await;
+                // Read what it had sent already (its `attach`): hanging up on
+                // unread data can cost it the close code, and it would
+                // reconnect forever.
+                let drain = async { while let Some(Ok(_)) = rx.next().await {} };
+                let _ = tokio::time::timeout(Duration::from_secs(2), drain).await;
+            }
+            return;
+        }
     };
+    let _attached = session.attached();
+    let mut head = session.head.clone();
+    let mut status = session.status.clone();
+    let mut lock = state.app_lock.subscribe_lock();
+    let mut device = Device {
+        tx,
+        session,
+        ctx: guard.ctx.clone(),
+        cursor: None,
+    };
+    info!("chat {id}: device attached");
+    let mut dropped: u64 = 0;
+    // Set by `attach`, sent once the account is unlocked.
+    let mut hello: Option<Option<(String, u64)>> = None;
 
-    match engine_handle {
-        EngineHandle::Antigravity(engine) => {
-            if let Some(c) = &cwd {
-                engine.register_session(thread_id.clone(), c.clone()).await;
+    let end = loop {
+        let locked = *lock.borrow_and_update();
+        let mut behind = false;
+        if !locked {
+            let caught_up = async {
+                if let Some(from) = hello.take() {
+                    let now = status.borrow_and_update().clone();
+                    device.hello(&mut close, from, &now).await?;
+                }
+                head.borrow_and_update();
+                let more = device.events(&mut close, &state).await?;
+                // After the events that led to it: a device never hears
+                // "idle" before it has the end of the turn.
+                if !more && device.cursor.is_some() && status.has_changed().unwrap_or(false) {
+                    let now = status.borrow_and_update().clone();
+                    device.status(&mut close, &now).await?;
+                }
+                Ok::<bool, End>(more)
+            };
+            match caught_up.await {
+                Ok(more) => behind = more,
+                Err(end) => break end,
             }
-
-            let (tx_chan, mut rx_chan) = tokio::sync::mpsc::unbounded_channel::<SessionUpdate>();
-
-            // `on_update` owns the sender, so it MUST be scoped inside the
-            // prompt future. The drain below ends only when every sender has
-            // dropped; a callback that outlives the `join!` leaves the channel
-            // open forever and hangs the socket after the CLI has exited.
-            let prompt_fut = {
-                let thread_id = thread_id.clone();
-                let prompt = prompt.clone();
-                let model = model.clone();
-                let engine = engine.clone();
-                async move {
-                    let on_update = move |update: SessionUpdate| {
-                        let _ = tx_chan.send(update);
-                    };
-                    let cb: &(dyn Fn(SessionUpdate) + Send + Sync) = &on_update;
-                    engine
-                        .run_prompt(&thread_id, &prompt, model.as_deref(), Some(cb))
-                        .await
-                }
-            };
-
-            let drain = {
-                let ws_tx = ws_tx.clone();
-                let thread_id = thread_id.clone();
-                let state = state.clone();
-                async move {
-                    while let Some(update) = rx_chan.recv().await {
-                        let update =
-                            serde_json::to_value(&update).unwrap_or(serde_json::Value::Null);
-                        if let Some(event) = outbound_update(ctx.as_ref(), &thread_id, update) {
-                            send(&state.app_lock, &ws_tx, event).await;
-                        }
-                    }
-                }
-            };
-
-            let (prompt_res, ()) = tokio::join!(prompt_fut, drain);
-
-            let stop_reason = match prompt_res {
-                Ok(resp) => stop_reason_wire(resp.stop_reason),
-                Err(e) => {
-                    // The engine's failure is the only explanation the user
-                    // gets; reporting a bare `end_turn` here presents a failed
-                    // turn as a successful empty one.
-                    tracing::warn!(thread = %thread_id, "antigravity prompt failed: {e}");
-                    send(&state.app_lock, &ws_tx, error_event(&thread_id, e)).await;
-                    "refusal".to_string()
-                }
-            };
-
-            send(
-                &state.app_lock,
-                &ws_tx,
-                status_event(&thread_id, "idle", Some(&stop_reason)),
-            )
-            .await;
         }
-        // Only reachable in the desktop build; headless `EngineHandle` has the
-        // single Antigravity variant, so this arm would be an unreachable
-        // pattern there.
-        #[cfg(feature = "desktop")]
-        _ => {
-            // Remaining adapters have no headless driver yet. Say so rather
-            // than echoing the prompt back as though it were a reply.
-            tracing::warn!(
-                engine = %engine_name,
-                "engine has no headless daemon driver; refusing the turn"
-            );
-            send(
-                &state.app_lock,
-                &ws_tx,
-                error_event(
-                    &thread_id,
-                    format!(
-                        "Engine '{engine_name}' is registered but not yet drivable from the \
-                         headless daemon. Only '{DEFAULT_ENGINE}' is wired today."
-                    ),
-                ),
-            )
-            .await;
-            send(
-                &state.app_lock,
-                &ws_tx,
-                status_event(&thread_id, "idle", Some("refusal")),
-            )
-            .await;
-        }
-    }
-}
-
-/// Ask `engine_name`'s adapter to cancel the in-flight turn on `thread_id`.
-async fn cancel_turn(state: &AppState, engine_name: &str, thread_id: &str) {
-    if let Some(EngineHandle::Antigravity(engine)) = state.engine_registry.get(engine_name).await {
-        let _ = engine.handle_cancel(thread_id.to_string()).await;
-    }
-}
-
-async fn handle_chat_socket(
-    socket: WebSocket,
-    state: Arc<AppState>,
-    thread_id: String,
-    mut guard: SocketAccess,
-) {
-    let (ws_tx, mut ws_rx) = socket.split();
-    let ws_tx: WsSink = Arc::new(TokioMutex::new(ws_tx));
-    let closed_fut = closed(guard.take_closed());
-    tokio::pin!(closed_fut);
-
-    info!("Chat WebSocket connected for thread: {thread_id}");
-    // G-ACCESS §5.7 (WP-75): this socket's prompt attribution is kept under
-    // its own id, so another socket on the thread never overwrites it.
-    let prompt_socket = routing::prompt_socket();
-
-    reply(
-        &state.app_lock,
-        &ws_tx,
-        status_event(&thread_id, "idle", None),
-    )
-    .await;
-
-    // The engine driving the current turn, and its task handle. Tracking the
-    // engine (rather than assuming the default) means cancel reaches whichever
-    // adapter actually started the turn.
-    let mut in_flight: Option<(tokio::task::JoinHandle<()>, String)> = None;
-    let mut dropped_while_locked: u64 = 0;
-
-    loop {
-        let msg = tokio::select! {
-            // G-ACCESS §3.10: revoked (4401) / caps changed (4403). The turn
-            // in flight is cancelled below, as on any disconnect. Polled
-            // while locked too: nothing in this loop waits on the lock.
-            close = &mut closed_fut => {
-                let _ = ws_tx.lock().await.send(close_message(&close)).await;
-                break;
-            }
-            next = ws_rx.next() => match next {
-                Some(Ok(msg)) => msg,
-                _ => break,
+        let attached = device.cursor.is_some() && !locked;
+        let message = tokio::select! {
+            biased;
+            c = &mut close => break End::Closed(c),
+            _ = shutdown.recv() => break End::Closed(Close {
+                code: CLOSE_GOING_AWAY,
+                reason: "server stopping",
+            }),
+            next = rx.next() => match next {
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break End::Gone,
+                Some(Ok(m)) => m,
             },
+            _ = std::future::ready(()), if behind => continue,
+            changed = lock.changed() => {
+                if changed.is_err() { break End::Gone }
+                continue
+            }
+            changed = head.changed(), if attached => {
+                if changed.is_err() { break End::Gone }
+                continue
+            }
+            changed = status.changed(), if attached => {
+                if changed.is_err() { break End::Gone }
+                // Seen by `has_changed` at the top.
+                status.mark_changed();
+                continue
+            }
         };
-        if let Message::Close(_) = msg {
-            break;
-        }
-        // WP-C (R4-6a): a prompt or cancel that arrives while the account is
-        // locked is dropped, never queued — it must not run when someone
-        // later unlocks.
-        if state.app_lock.is_locked() {
-            dropped_while_locked += 1;
-            if dropped_while_locked.is_power_of_two() {
-                info!("chat {thread_id}: dropped {dropped_while_locked} frame(s) while locked");
+        let frame = match &message {
+            Message::Text(t) => Frame::Text(t),
+            Message::Binary(b) => Frame::Binary(b),
+            _ => continue,
+        };
+        let parsed = match frame {
+            Frame::Text(t) => serde_json::from_str::<ClientMessage>(t),
+            Frame::Binary(_) => serde_json::from_str("null"),
+        };
+        // WP-C (R4-6a): what arrives while the account is locked is dropped,
+        // never kept for later: it must not run when someone unlocks. Read
+        // from the lock itself, not from what the loop last saw. Attaching
+        // runs nothing, and nothing is sent back until the unlock.
+        if state.app_lock.is_locked() && !matches!(parsed, Ok(ClientMessage::Attach { .. })) {
+            dropped += 1;
+            if dropped.is_power_of_two() {
+                info!("chat {id}: dropped {dropped} frame(s) while locked");
             }
             continue;
         }
-        match msg {
-            Message::Text(text) => {
-                // G-ACCESS §1.6: `Prompt` / `Cancel` need `dispatch`; a
-                // refused frame is dropped and answered, the socket stays.
-                if let Err(refusal) = guard.check(Route::Chat, Frame::Text(&text)) {
-                    reply(&state.app_lock, &ws_tx, refusal).await;
-                    continue;
+        let reply = match guard.check(Route::Chat, frame) {
+            Err(refusal) => {
+                let mut v: Value = serde_json::from_str(&refusal).unwrap_or_default();
+                if let Frame::Text(t) = frame {
+                    name_request(&mut v, t);
                 }
-                let Ok(client_msg) = serde_json::from_str::<ChatClientMessage>(&text) else {
-                    continue;
-                };
-                match client_msg {
-                    ChatClientMessage::Prompt {
-                        prompt,
-                        engine,
-                        cwd,
-                        model,
-                    } => {
-                        // G-ACCESS §4.5.4 share hooks (WP-76 fills them): a
-                        // share's `cwd` is forced under the share root, and a
-                        // share-originated run gets no vault env (§4.5.1).
-                        let cwd = match guard
-                            .ctx
-                            .as_ref()
-                            .map(|c| crate::access::share::chat_cwd(c, cwd.clone()))
-                        {
-                            None => cwd,
-                            Some(Ok(cwd)) => cwd,
-                            Some(Err(e)) => {
-                                reply(
-                                    &state.app_lock,
-                                    &ws_tx,
-                                    error_event(&thread_id, e.to_string()),
-                                )
-                                .await;
-                                continue;
-                            }
-                        };
-                        if guard
-                            .ctx
-                            .as_ref()
-                            .is_some_and(|c| !crate::access::share::run_env(c))
-                        {
-                            // The daemon's engines inject no Ikenga vault env
-                            // today; WP-76 strips it here once one does.
-                            tracing::debug!("share-originated run: no vault env");
-                        }
-                        // Reap a finished turn so a completed one never looks
-                        // in-flight.
-                        if in_flight.as_ref().is_some_and(|(h, _)| h.is_finished()) {
-                            in_flight = None;
-                        }
-                        if in_flight.is_some() {
-                            reply(
-                                &state.app_lock,
-                                &ws_tx,
-                                error_event(
-                                    &thread_id,
-                                    "A turn is already running on this thread; cancel it first."
-                                        .to_string(),
-                                ),
-                            )
-                            .await;
-                            continue;
-                        }
-
-                        // G-ACCESS §5.7 (WP-75): capture who this turn's
-                        // asks are attributed to — the share's member and
-                        // project, or the own-workspace project from the cwd.
-                        let attribution =
-                            prompt_context(&state, guard.ctx.as_ref(), cwd.as_deref()).await;
-                        routing::set_prompt_context(&thread_id, prompt_socket, attribution);
-
-                        let engine_name = engine.unwrap_or_else(|| DEFAULT_ENGINE.to_string());
-                        info!("Running prompt on engine {engine_name} for thread {thread_id}");
-
-                        let handle = tokio::spawn(run_turn(
-                            state.clone(),
-                            ws_tx.clone(),
-                            thread_id.clone(),
-                            engine_name.clone(),
-                            prompt,
-                            cwd,
-                            model,
-                            guard.ctx.clone(),
-                        ));
-                        in_flight = Some((handle, engine_name));
-                    }
-                    ChatClientMessage::Cancel => {
-                        info!("Cancelled chat turn for thread {thread_id}");
-                        // Reap first. A finished-but-unreaped handle is not a
-                        // running turn, and treating it as one made cancel a
-                        // silent no-op: the client got no reply at all.
-                        if in_flight.as_ref().is_some_and(|(h, _)| h.is_finished()) {
-                            in_flight = None;
-                        }
-
-                        // The ack always goes out, so the client can tell
-                        // "received and acted on" from "socket is wedged".
-                        reply(&state.app_lock, &ws_tx, cancel_ack_event(&thread_id)).await;
-
-                        match in_flight.as_ref() {
-                            // A live turn owns its own terminal status —
-                            // emitting one here too would double-report the
-                            // end of the same turn.
-                            Some((_, engine_name)) => {
-                                cancel_turn(&state, engine_name, &thread_id).await;
-                            }
-                            // Nothing running, so nothing else will ever emit
-                            // a terminal status for this thread.
-                            None => {
-                                cancel_turn(&state, DEFAULT_ENGINE, &thread_id).await;
-                                reply(
-                                    &state.app_lock,
-                                    &ws_tx,
-                                    status_event(&thread_id, "idle", Some("cancelled")),
-                                )
-                                .await;
-                            }
-                        }
-                    }
-                }
+                v
             }
-            _ => {}
+            Ok(()) => match parsed {
+                Ok(ClientMessage::Attach { epoch, after_seq }) => {
+                    hello = Some(epoch.zip(after_seq));
+                    continue;
+                }
+                other => {
+                    let result = match other {
+                        Ok(m) => act(&state, &device.session, guard.ctx.as_ref(), m).await,
+                        Err(_) => Err(HostError::new(
+                            "invalid_request",
+                            "That message isn't one this server understands.",
+                        )),
+                    };
+                    let mut v = match result {
+                        Ok(extra) => {
+                            let mut v = json!({ "type": "ack" });
+                            if let (Some(to), Value::Object(from)) = (v.as_object_mut(), extra) {
+                                to.extend(from);
+                            }
+                            v
+                        }
+                        Err(e) => error(&e),
+                    };
+                    if let Frame::Text(t) = frame {
+                        name_request(&mut v, t);
+                    }
+                    v
+                }
+            },
+        };
+        if state.app_lock.is_locked() {
+            continue;
         }
-    }
-
-    // A dropped socket must not leave a CLI child running against a thread
-    // nobody is listening to.
-    if let Some((handle, engine_name)) = in_flight {
-        if !handle.is_finished() {
-            cancel_turn(&state, &engine_name, &thread_id).await;
-            handle.abort();
+        if let Err(end) = send(&mut device.tx, &mut close, &reply).await {
+            break end;
         }
+    };
+    if let End::Closed(c) = &end {
+        let _ =
+            tokio::time::timeout(Duration::from_secs(1), device.tx.send(close_message(c))).await;
     }
-
-    routing::clear_prompt_context(&thread_id, prompt_socket);
-    info!("Chat WebSocket disconnected for thread: {thread_id}");
+    info!("chat {id}: device left");
 }
 
-/// The attribution a `/ws/chat` prompt's asks carry (G-ACCESS §5.7): under a
-/// share, `X-Ikenga-Share-Principal` / `-Project` as captured at the
-/// handshake (narrowing / attribution only, never authorization), with the
-/// shared project's root; in the principal's own workspace, the project
-/// whose root holds the prompt's cwd (the Owner's own work: no
-/// `requested_by`). A daemon engine that raises asks records them through
-/// `routing::record_ask_for_thread`.
-async fn prompt_context(
-    state: &AppState,
-    ctx: Option<&AccessCtx>,
-    cwd: Option<&str>,
-) -> routing::PromptContext {
-    let pool = match &state.pa_db {
-        Some(db) => db.ensure_pool().await.ok(),
-        None => None,
+/// Say which message a reply is for: its type, and the id it carried.
+fn name_request(reply: &mut Value, request: &str) {
+    let Ok(request) = serde_json::from_str::<Value>(request) else {
+        return;
     };
-    if let Some(share) = ctx.and_then(|c| c.share.as_ref()) {
-        let root = match &pool {
-            Some(p) => crate::server::shared::projects::get_project(p, &share.project_id)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|p| p.root_path),
-            None => None,
-        };
-        return routing::PromptContext {
-            requested_by: share.member_principal_id.clone(),
-            project_id: Some(share.project_id.clone()),
-            project_root: root,
-        };
+    for (from, to) in [
+        ("type", "re"),
+        ("client_id", "client_id"),
+        ("request_id", "request_id"),
+    ] {
+        if let Some(s) = request.get(from).and_then(Value::as_str) {
+            reply[to] = json!(s.chars().take(128).collect::<String>());
+        }
     }
-    let found = match (&pool, cwd) {
-        (Some(p), Some(cwd)) => routing::project_for_path(p, cwd).await,
+}
+
+/// Do what a device asked. The caps were checked per message
+/// (`access::ws::frame_needs`); this checks what caps don't cover.
+async fn act(
+    state: &AppState,
+    session: &SessionHandle,
+    ctx: Option<&AccessCtx>,
+    message: ClientMessage,
+) -> Result<Value, HostError> {
+    // docs/chat/spec.md §9.2: a share watches. Its member's words must not
+    // run under the owner's login.
+    if ctx.is_some_and(|c| c.share.is_some()) {
+        return Err(HostError::new(
+            "share_read_only",
+            "Shared conversations can only be read.",
+        ));
+    }
+    let by = rpc_sessions::actor(ctx);
+    match message {
+        // Handled by the socket's own loop.
+        ClientMessage::Attach { .. } => Ok(json!({})),
+        ClientMessage::Prompt { client_id, content } => {
+            rpc_sessions::require_enabled(state).await?;
+            let outcome = session.prompt(client_id, text_of(&content)?, by).await?;
+            Ok(json!({ "status": outcome }))
+        }
+        ClientMessage::Unqueue { client_id } => {
+            session.unqueue(client_id).await.map(|()| json!({}))
+        }
+        ClientMessage::ReleaseQueue => {
+            rpc_sessions::require_enabled(state).await?;
+            session.release_queue().await.map(|()| json!({}))
+        }
+        ClientMessage::Cancel => session
+            .cancel()
+            .await
+            .map(|running| json!({ "was_running": running })),
+        ClientMessage::AnswerQuestion {
+            request_id,
+            answers,
+        } => session
+            .answer_question(request_id, answers, by)
+            .await
+            .map(|()| json!({})),
+        ClientMessage::SetModel { model } => session.set_model(&model).await.map(|()| json!({})),
+        ClientMessage::SetMode { mode } => session.set_mode(&mode).await.map(|()| json!({})),
+    }
+}
+
+/// A prompt's text blocks, joined. Anything else is refused, not left out.
+fn text_of(content: &[Value]) -> Result<String, HostError> {
+    let texts: Option<Vec<&str>> = content
+        .iter()
+        .map(|b| match b["type"].as_str() {
+            Some("text") => b["text"].as_str(),
+            _ => None,
+        })
+        .collect();
+    texts.map(|t| t.join("\n\n")).ok_or_else(|| {
+        HostError::new(
+            "unsupported_content",
+            "Only text can be sent for now, not images or files.",
+        )
+    })
+}
+
+/// What this person may do here, so the view can say so before they try.
+fn permissions(ctx: Option<&AccessCtx>) -> Value {
+    let may = |cap| ctx.is_some_and(|c| c.share.is_none() && c.caps.contains(cap));
+    let reason = match ctx {
+        Some(c) if c.share.is_some() => Some("share_read_only"),
+        _ if !may(Cap::Dispatch) => Some("view_only"),
         _ => None,
     };
-    routing::PromptContext {
-        requested_by: None,
-        project_root: found
+    json!({
+        "send": may(Cap::Dispatch),
+        "set_mode": may(Cap::Approve),
+        "reason": reason,
+    })
+}
+
+impl Device {
+    fn state_message(&self, kind: &str, status: &Status) -> Value {
+        json!({
+            "type": kind,
+            "session": status.session,
+            "turn_started_at": status.turn_started_at,
+            // The terminal hand-off (§8) is not built: always this side.
+            "controller": "conversation",
+        })
+    }
+
+    fn queue_message(&self, status: &Status) -> Value {
+        json!({ "type": "queued", "prompts": status.queue, "held": status.held })
+    }
+
+    async fn hello(
+        &mut self,
+        close: &mut (impl std::future::Future<Output = Close> + Unpin),
+        from: Option<(String, u64)>,
+        status: &Status,
+    ) -> Result<(), End> {
+        let log = &self.session.log;
+        let last = log.last_seq();
+        let resumed = from
             .as_ref()
-            .map(|(_, root)| root.clone())
-            .or_else(|| cwd.map(str::to_string)),
-        project_id: found.map(|(id, _)| id),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::access::{CapSet, Role, ShareCtx, Tier, Via};
-    use serde_json::json;
-
-    fn share_ctx(role: Role) -> AccessCtx {
-        AccessCtx {
-            principal_id: crate::executor::PrincipalId::new_v7(),
-            via: Via::Relayed,
-            device_id: None,
-            tier: Tier::View,
-            share: Some(ShareCtx {
-                project_key: "o/p".into(),
-                project_id: "p".into(),
-                member_principal_id: Some("m".into()),
-                member_device_id: None,
-                role: Some(role),
-                artifact_path: None,
-                owner_approval: true,
-            }),
-            share_headers: true,
-            caps: CapSet::ALL,
-            admin_strength: false,
-            is_admin: false,
-            meta: Default::default(),
+            .filter(|(epoch, after)| epoch == log.epoch() && *after <= last)
+            .map(|(_, after)| *after);
+        let cursor = resumed.unwrap_or_else(|| log.recent_start(RECENT_EVENTS));
+        let mut hello = self.state_message("hello", status);
+        hello["epoch"] = json!(log.epoch());
+        hello["first_seq"] = json!(if last == 0 { 0 } else { 1 });
+        hello["last_seq"] = json!(last);
+        hello["after_seq"] = json!(cursor);
+        hello["capabilities"] = json!(self.session.capabilities);
+        hello["can"] = permissions(self.ctx.as_ref());
+        send(&mut self.tx, close, &hello).await?;
+        if from.is_some() && resumed.is_none() {
+            let reset = json!({ "type": "reset", "epoch": log.epoch(), "after_seq": cursor });
+            send(&mut self.tx, close, &reset).await?;
         }
+        let queue = self.queue_message(status);
+        send(&mut self.tx, close, &queue).await?;
+        self.cursor = Some(cursor);
+        Ok(())
     }
 
-    /// WP-76 H-2: the engine stream to a Reviewer share drops `usage`
-    /// updates and strips cost keys; other roles, your own workspace and a
-    /// socket without a ctx send the update as the engine produced it.
-    #[test]
-    fn reviewer_share_stream_loses_usage_and_cost() {
-        let reviewer = share_ctx(Role::Reviewer);
-        let usage = json!({"sessionUpdate": "usage_update", "used": 10, "size": 100});
-        assert_eq!(outbound_update(Some(&reviewer), "t", usage.clone()), None);
+    async fn status(
+        &mut self,
+        close: &mut (impl std::future::Future<Output = Close> + Unpin),
+        status: &Status,
+    ) -> Result<(), End> {
+        let state = self.state_message("state", status);
+        send(&mut self.tx, close, &state).await?;
+        let queue = self.queue_message(status);
+        send(&mut self.tx, close, &queue).await
+    }
 
-        let chunk = json!({"sessionUpdate": "agent_message_chunk",
-            "content": {"type": "text", "text": "hi"}, "_meta": {"costUsd": 0.1}});
-        let sent: serde_json::Value =
-            serde_json::from_str(&outbound_update(Some(&reviewer), "t", chunk.clone()).unwrap())
-                .unwrap();
-        assert_eq!(sent["method"], "session/update");
-        assert_eq!(sent["params"]["thread_id"], "t");
-        assert_eq!(
-            sent["params"]["update"],
-            json!({"sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": "hi"}, "_meta": {}})
-        );
-
-        let unchanged = update_event("t", usage.clone());
-        let operator = share_ctx(Role::Operator);
-        let own = AccessCtx {
-            share: None,
-            ..share_ctx(Role::Reviewer)
+    /// Send the next page of events. `true`: there are more.
+    async fn events(
+        &mut self,
+        close: &mut (impl std::future::Future<Output = Close> + Unpin),
+        state: &AppState,
+    ) -> Result<bool, End> {
+        let Some(cursor) = self.cursor else {
+            return Ok(false);
         };
-        for ctx in [Some(&operator), Some(&own), None] {
-            assert_eq!(
-                outbound_update(ctx, "t", usage.clone()).as_deref(),
-                Some(unchanged.as_str())
-            );
+        let page = match self.session.log.read_after(cursor, PAGE) {
+            Ok(p) => p,
+            Err(e) => {
+                // It reconnects and tries again from the same place.
+                tracing::error!("chat {}: {e}", self.session.id);
+                return Err(End::Gone);
+            }
+        };
+        for logged in page {
+            // Checked per event: a lock takes effect at once, and the rest
+            // is still in the log after the unlock.
+            if state.app_lock.is_locked() {
+                return Ok(false);
+            }
+            let seq = logged.seq;
+            send(
+                &mut self.tx,
+                close,
+                &event_message(self.ctx.as_ref(), logged),
+            )
+            .await?;
+            self.cursor = Some(seq);
         }
+        Ok(self.cursor < Some(self.session.log.last_seq()))
     }
 }
+
+/// One logged event as this device may see it. An event a share must not
+/// see is replaced, not skipped, so its numbers still have no gaps.
+pub(super) fn event_message(ctx: Option<&AccessCtx>, logged: Logged) -> Value {
+    let Logged {
+        seq,
+        time,
+        mut event,
+    } = logged;
+    if let Some(ctx) = ctx.filter(|c| c.share.is_some()) {
+        // Which of the owner's devices did something is theirs to know.
+        for key in ["from", "by"] {
+            if let Some(map) = event.as_object_mut() {
+                map.remove(key);
+            }
+        }
+        if !crate::access::share::chat_event(ctx, &mut event) {
+            event = json!({ "type": "hidden" });
+        }
+    }
+    json!({ "type": "event", "seq": seq, "time": time, "event": event })
+}
+
+#[cfg(all(test, unix))]
+#[path = "chat_ws_tests.rs"]
+mod tests;

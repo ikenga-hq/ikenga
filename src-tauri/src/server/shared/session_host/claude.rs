@@ -1,0 +1,1095 @@
+//! The Claude Code driver: the person's own `claude`, signed in by them, run
+//! as `claude --print` with stream-json both ways and its input kept open.
+//! Ikenga never sees, stores or forwards their credentials.
+//!
+//! [`Translator`] is the wire half and does no I/O. It was written against
+//! the recording in `testdata/engine-wire/claude.ndjson` (`bun run
+//! engine:probe`), which its tests replay.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::future::BoxFuture;
+use serde_json::{json, Map, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{mpsc, watch};
+
+use super::driver::{Driver, DriverCaps, DriverEvent, EventSink, LiveEngine, StartSpec, TurnEnd};
+use crate::executor::PipedOpts;
+use crate::server::shared::acp_mode::AcpSessionMode;
+use crate::server::shared::chi_exec::{self, ChiEnv, ENGINE_PIPED_OPTS};
+use crate::server::shared::chi_liveness::{probe_pid, PidProbe};
+use crate::server::shared::chi_runner;
+
+/// Most of one text field kept in an event. The whole output is in Claude's
+/// own transcript.
+pub const MAX_FIELD_BYTES: usize = 64 * 1024;
+
+const QUESTION_TOOL: &str = "AskUserQuestion";
+
+// ─── the wire, no I/O ───────────────────────────────────────────────────────
+
+/// Cut `s` to [`MAX_FIELD_BYTES`] on a character boundary.
+fn clip(s: &str) -> (&str, bool) {
+    if s.len() <= MAX_FIELD_BYTES {
+        return (s, false);
+    }
+    let mut end = MAX_FIELD_BYTES;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&s[..end], true)
+}
+
+/// Clip every string in `v`; `true` when something was cut.
+fn clip_value(v: &mut Value) -> bool {
+    match v {
+        Value::String(s) => {
+            let (kept, cut) = clip(s);
+            if cut {
+                *s = kept.to_string();
+            }
+            cut
+        }
+        Value::Array(items) => items.iter_mut().fold(false, |c, i| clip_value(i) | c),
+        Value::Object(map) => map.values_mut().fold(false, |c, i| clip_value(i) | c),
+        _ => false,
+    }
+}
+
+/// The ACP `ToolKind` of a Claude tool (as `engines::claude_code::mapping`).
+fn tool_kind(name: &str) -> &'static str {
+    match name {
+        "Read" => "read",
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => "edit",
+        "Bash" | "BashOutput" | "KillBash" | "KillShell" => "execute",
+        "Glob" | "Grep" | "WebSearch" => "search",
+        "WebFetch" => "fetch",
+        "Task" | "Agent" | "ExitPlanMode" => "think",
+        _ => "other",
+    }
+}
+
+/// One line naming the call: the command's first line, the file, the pattern.
+fn tool_title(name: &str, input: &Value) -> String {
+    let field = |k: &str| input.get(k).and_then(Value::as_str);
+    let target = match name {
+        "Bash" => field("command"),
+        "Read" | "Write" | "Edit" | "MultiEdit" => field("file_path"),
+        "NotebookEdit" => field("notebook_path"),
+        "Glob" | "Grep" => field("pattern"),
+        "WebFetch" => field("url"),
+        "WebSearch" => field("query"),
+        "Task" | "Agent" => field("description"),
+        _ => None,
+    };
+    match target.and_then(|t| t.lines().find(|l| !l.trim().is_empty())) {
+        Some(t) => {
+            let short: String = t.trim().chars().take(120).collect();
+            let more = if t.trim().chars().count() > 120 {
+                "…"
+            } else {
+                ""
+            };
+            format!("{name}: {short}{more}")
+        }
+        None => name.to_string(),
+    }
+}
+
+/// The before/after of a file edit, as ACP `diff` content.
+fn tool_diffs(name: &str, input: &Value) -> Vec<Value> {
+    let field = |v: &Value, k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .map(|s| clip(s).0.to_string())
+    };
+    let Some(path) = field(input, "file_path") else {
+        return Vec::new();
+    };
+    let diff = |edit: &Value| {
+        Some(json!({
+            "type": "diff",
+            "path": path,
+            "oldText": field(edit, "old_string")?,
+            "newText": field(edit, "new_string")?,
+        }))
+    };
+    match name {
+        "Write" => field(input, "content")
+            .map(|new| json!({ "type": "diff", "path": path, "oldText": null, "newText": new }))
+            .into_iter()
+            .collect(),
+        "Edit" => diff(input).into_iter().collect(),
+        "MultiEdit" => input
+            .get("edits")
+            .and_then(Value::as_array)
+            .map(|edits| edits.iter().filter_map(diff).collect())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// A tool result as one text, whichever shape Claude used for it.
+fn result_text(content: Option<&Value>) -> String {
+    match content {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .map(|b| match b.get("type").and_then(Value::as_str) {
+                Some("text") => b["text"].as_str().unwrap_or_default().to_string(),
+                Some("image") => "[image]".to_string(),
+                _ => b.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// What has been streamed of a message and not yet seen in its final form.
+#[derive(Default)]
+struct Streamed {
+    text: String,
+    thinking: String,
+}
+
+/// The rest of `whole` after what `streamed` already delivered, which is
+/// used up. Claude sends every block twice: in pieces, then whole.
+fn remainder(streamed: &mut String, whole: &str) -> Option<String> {
+    if let Some(rest) = streamed.strip_prefix(whole) {
+        *streamed = rest.to_string();
+        return None;
+    }
+    let rest = whole.strip_prefix(streamed.as_str()).unwrap_or(whole);
+    let rest = (!rest.is_empty()).then(|| rest.to_string());
+    streamed.clear();
+    rest
+}
+
+/// Claude's stream-json output → driver events.
+#[derive(Default)]
+pub struct Translator {
+    /// `message.id` of the message being streamed.
+    current: Option<String>,
+    streamed: HashMap<String, Streamed>,
+    /// Question tool calls: shown as questions, not as tool calls.
+    questions: HashSet<String>,
+}
+
+impl Translator {
+    pub fn line(&mut self, line: &str) -> Vec<DriverEvent> {
+        let line = line.trim();
+        if line.is_empty() {
+            return Vec::new();
+        }
+        match serde_json::from_str::<Value>(line) {
+            Ok(v) => self.message(&v),
+            Err(_) => {
+                // Not logged: it is engine output, which can hold anything.
+                tracing::debug!("claude session: a non-JSON line was ignored");
+                Vec::new()
+            }
+        }
+    }
+
+    pub fn message(&mut self, v: &Value) -> Vec<DriverEvent> {
+        let str_of = |k: &str| v.get(k).and_then(Value::as_str);
+        match str_of("type").unwrap_or("") {
+            "system" => self.system(v),
+            "stream_event" => self.stream_event(v),
+            "assistant" => self.assistant(v),
+            "user" => self.user(v),
+            "control_request" => control_request(v),
+            "control_cancel_request" => str_of("request_id")
+                .map(|id| DriverEvent::Withdrawn {
+                    request_id: id.to_string(),
+                })
+                .into_iter()
+                .collect(),
+            "control_response" => control_response(v),
+            "result" => {
+                self.current = None;
+                self.streamed.clear();
+                vec![turn_ended(v)]
+            }
+            "rate_limit_event" => rate_limit(v),
+            "keep_alive" | "tool_progress" | "tool_use_summary" | "auth_status" => Vec::new(),
+            other => vec![DriverEvent::Event(
+                json!({ "type": "unsupported", "engine_type": clip(other).0 }),
+            )],
+        }
+    }
+
+    fn system(&mut self, v: &Value) -> Vec<DriverEvent> {
+        let mut out = Vec::new();
+        match v.get("subtype").and_then(Value::as_str) {
+            Some("init") => {
+                if let Some(id) = v.get("session_id").and_then(Value::as_str) {
+                    if !id.is_empty() {
+                        out.push(DriverEvent::Session {
+                            external_id: id.to_string(),
+                        });
+                    }
+                }
+            }
+            Some("compact_boundary") => out.push(DriverEvent::Event(json!({
+                "type": "notice",
+                "code": "compacted",
+                "message": "Claude summarised the earlier conversation to make room.",
+            }))),
+            _ => {}
+        }
+        if let Some(mode) = v
+            .get("permissionMode")
+            .and_then(Value::as_str)
+            .and_then(mode_from_claude)
+        {
+            out.push(DriverEvent::Mode(mode));
+        }
+        out
+    }
+
+    fn stream_event(&mut self, v: &Value) -> Vec<DriverEvent> {
+        // A subagent's partial text is not shown as it streams; its whole
+        // messages are, nested under the call that started it.
+        if v.get("parent_tool_use_id").is_some_and(|p| !p.is_null()) {
+            return Vec::new();
+        }
+        let event = &v["event"];
+        match event["type"].as_str() {
+            Some("message_start") => {
+                self.current = event["message"]["id"].as_str().map(str::to_string);
+                Vec::new()
+            }
+            Some("content_block_delta") => {
+                let Some(id) = self.current.clone() else {
+                    // Without an id the whole message couldn't be matched to
+                    // it, so it would show twice. It arrives whole anyway.
+                    return Vec::new();
+                };
+                let delta = &event["delta"];
+                let seen = self.streamed.entry(id.clone()).or_default();
+                let (kind, text) = match delta["type"].as_str() {
+                    Some("text_delta") => {
+                        let t = delta["text"].as_str().unwrap_or_default();
+                        seen.text.push_str(t);
+                        ("agent_message_chunk", t)
+                    }
+                    Some("thinking_delta") => {
+                        let t = delta["thinking"].as_str().unwrap_or_default();
+                        seen.thinking.push_str(t);
+                        ("agent_thought_chunk", t)
+                    }
+                    _ => return Vec::new(),
+                };
+                chunk(kind, text, Some(&id), None).into_iter().collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn assistant(&mut self, v: &Value) -> Vec<DriverEvent> {
+        let parent = v.get("parent_tool_use_id").and_then(Value::as_str);
+        let id = v["message"]["id"].as_str().map(str::to_string);
+        let mut out = Vec::new();
+        for block in v["message"]["content"].as_array().into_iter().flatten() {
+            match block["type"].as_str() {
+                Some(kind @ ("text" | "thinking")) => {
+                    let whole = block[kind].as_str().unwrap_or_default();
+                    let seen = id
+                        .as_ref()
+                        .filter(|_| parent.is_none())
+                        .and_then(|id| self.streamed.get_mut(id));
+                    let rest = match seen {
+                        Some(s) if kind == "text" => remainder(&mut s.text, whole),
+                        Some(s) => remainder(&mut s.thinking, whole),
+                        None => Some(whole.to_string()),
+                    };
+                    let update = if kind == "text" {
+                        "agent_message_chunk"
+                    } else {
+                        "agent_thought_chunk"
+                    };
+                    out.extend(rest.and_then(|t| chunk(update, &t, id.as_deref(), parent)));
+                }
+                Some("tool_use") => out.extend(self.tool_use(block, parent)),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn tool_use(&mut self, block: &Value, parent: Option<&str>) -> Option<DriverEvent> {
+        let call = block["id"].as_str()?;
+        let name = block["name"].as_str().unwrap_or("tool");
+        if name == QUESTION_TOOL {
+            self.questions.insert(call.to_string());
+            return None;
+        }
+        let mut input = block["input"].clone();
+        let mut update = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": call,
+            "title": tool_title(name, &input),
+            "kind": tool_kind(name),
+            "status": "pending",
+            "content": tool_diffs(name, &input),
+        });
+        let mut meta = Map::new();
+        meta.insert("toolName".into(), json!(name));
+        if clip_value(&mut input) {
+            meta.insert("truncated".into(), json!(true));
+        }
+        if let Some(p) = parent {
+            meta.insert("parentToolUseId".into(), json!(p));
+        }
+        update["rawInput"] = input;
+        update["_meta"] = json!({ "ikenga": meta });
+        Some(DriverEvent::Event(update))
+    }
+
+    /// Only tool results: a user message echoed back (`isReplay`) is the
+    /// prompt the host already logged, and any other text is Claude talking
+    /// to itself ("[Request interrupted by user]").
+    fn user(&mut self, v: &Value) -> Vec<DriverEvent> {
+        let parent = v.get("parent_tool_use_id").and_then(Value::as_str);
+        let mut out = Vec::new();
+        for block in v["message"]["content"].as_array().into_iter().flatten() {
+            if block["type"] != "tool_result" {
+                continue;
+            }
+            let Some(call) = block["tool_use_id"].as_str() else {
+                continue;
+            };
+            if self.questions.remove(call) {
+                continue;
+            }
+            let whole = result_text(block.get("content"));
+            let (text, cut) = clip(&whole);
+            let failed = block["is_error"].as_bool().unwrap_or(false);
+            let mut meta = Map::new();
+            if cut {
+                meta.insert("truncated".into(), json!(true));
+                meta.insert("fullBytes".into(), json!(whole.len()));
+            }
+            if let Some(p) = parent {
+                meta.insert("parentToolUseId".into(), json!(p));
+            }
+            let mut update = json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": call,
+                "status": if failed { "failed" } else { "completed" },
+                "content": [{ "type": "content", "content": { "type": "text", "text": text } }],
+            });
+            if !meta.is_empty() {
+                update["_meta"] = json!({ "ikenga": meta });
+            }
+            out.push(DriverEvent::Event(update));
+        }
+        out
+    }
+}
+
+fn chunk(
+    kind: &str,
+    text: &str,
+    message_id: Option<&str>,
+    parent: Option<&str>,
+) -> Option<DriverEvent> {
+    if text.is_empty() {
+        return None;
+    }
+    let mut update = json!({
+        "sessionUpdate": kind,
+        "content": { "type": "text", "text": text },
+    });
+    if let Some(id) = message_id {
+        update["messageId"] = json!(id);
+    }
+    if let Some(p) = parent {
+        update["_meta"] = json!({ "ikenga": { "parentToolUseId": p } });
+    }
+    Some(DriverEvent::Event(update))
+}
+
+fn mode_from_claude(flag: &str) -> Option<AcpSessionMode> {
+    match flag {
+        "plan" => Some(AcpSessionMode::Plan),
+        "default" => Some(AcpSessionMode::Default),
+        "acceptEdits" => Some(AcpSessionMode::Auto),
+        _ => None,
+    }
+}
+
+fn control_request(v: &Value) -> Vec<DriverEvent> {
+    let Some(id) = v.get("request_id").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    let req = &v["request"];
+    if req["subtype"] != "can_use_tool" {
+        // Answered with an error by the driver, so Claude isn't left waiting.
+        return vec![DriverEvent::ControlFailed {
+            what: UNKNOWN_REQUEST,
+            message: id.to_string(),
+        }];
+    }
+    let request_id = id.to_string();
+    let tool_call_id = req["tool_use_id"].as_str().map(str::to_string);
+    let input = req.get("input").cloned().unwrap_or(json!({}));
+    vec![match req["tool_name"].as_str().unwrap_or_default() {
+        QUESTION_TOOL => DriverEvent::Question {
+            request_id,
+            questions: input.get("questions").cloned().unwrap_or(json!([])),
+            tool_call_id,
+        },
+        tool => DriverEvent::Ask {
+            request_id,
+            tool: tool.to_string(),
+            input,
+            tool_call_id,
+        },
+    }]
+}
+
+/// Internal: a control request the driver itself answers. Never leaves it.
+const UNKNOWN_REQUEST: &str = "\0unknown-request";
+
+/// Our own controls carry their purpose in the request id, so a refusal can
+/// say what was refused.
+const CONTROL_PREFIX: &str = "ikenga-";
+
+fn control_response(v: &Value) -> Vec<DriverEvent> {
+    let res = &v["response"];
+    if res["subtype"] != "error" {
+        return Vec::new();
+    }
+    let what = match res["request_id"]
+        .as_str()
+        .and_then(|id| id.strip_prefix(CONTROL_PREFIX))
+        .and_then(|id| id.split('-').next())
+    {
+        Some("model") => "model",
+        Some("mode") => "mode",
+        Some("interrupt") => "interrupt",
+        _ => return Vec::new(),
+    };
+    vec![DriverEvent::ControlFailed {
+        what,
+        message: clip(res["error"].as_str().unwrap_or("refused"))
+            .0
+            .to_string(),
+    }]
+}
+
+fn turn_ended(v: &Value) -> DriverEvent {
+    let subtype = v["subtype"].as_str().unwrap_or_default();
+    let failed = v["is_error"].as_bool().unwrap_or(false) || subtype.starts_with("error");
+    // `terminal_reason: aborted_*` is an interrupt; `error_during_execution`
+    // alone is also what a real failure reports.
+    let aborted = v["terminal_reason"]
+        .as_str()
+        .is_some_and(|r| r.starts_with("aborted"));
+    let end = if aborted {
+        TurnEnd::Interrupted
+    } else if failed {
+        let message = v["result"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                let errors = v["errors"].as_array()?;
+                let joined: Vec<&str> = errors.iter().filter_map(Value::as_str).collect();
+                (!joined.is_empty()).then(|| joined.join("; "))
+            })
+            .unwrap_or_else(|| match subtype {
+                "error_max_turns" => "Claude reached its turn limit.".to_string(),
+                _ => "Claude reported an error.".to_string(),
+            });
+        TurnEnd::Failed(clip(&message).0.to_string())
+    } else {
+        TurnEnd::Done
+    };
+    DriverEvent::TurnEnded {
+        end,
+        total_cost_usd: v["total_cost_usd"].as_f64(),
+        usage: v.get("usage").filter(|u| u.is_object()).cloned(),
+    }
+}
+
+/// Only worth showing when it stops or is about to stop the person.
+fn rate_limit(v: &Value) -> Vec<DriverEvent> {
+    let info = &v["rate_limit_info"];
+    match info["status"].as_str() {
+        Some(status @ ("rejected" | "allowed_warning")) => {
+            vec![DriverEvent::Event(json!({
+                "type": "notice",
+                "code": "rate_limit",
+                "message": if status == "rejected" {
+                    "Claude's usage limit has been reached."
+                } else {
+                    "Claude's usage limit is close."
+                },
+                "resets_at": info["resetsAt"],
+            }))]
+        }
+        _ => Vec::new(),
+    }
+}
+
+// ─── the process ────────────────────────────────────────────────────────────
+
+pub(crate) struct ClaudeDriver;
+
+/// How long a process gets to finish after its input closes.
+const CLOSE_GRACE: Duration = Duration::from_secs(3);
+/// How long its process group gets between SIGTERM and SIGKILL.
+const KILL_GRACE: Duration = Duration::from_secs(2);
+
+impl Driver for ClaudeDriver {
+    fn capabilities(&self) -> DriverCaps {
+        DriverCaps {
+            approvals: true,
+            always_allow: false,
+            questions: true,
+            streaming: true,
+            set_model: true,
+            modes: &["plan", "default", "auto"],
+            images: false,
+            history: false,
+            open_in_terminal: false,
+        }
+    }
+
+    fn start<'a>(
+        &'a self,
+        env: &'a ChiEnv,
+        spec: StartSpec,
+        out: EventSink,
+    ) -> BoxFuture<'a, Result<Box<dyn LiveEngine>, String>> {
+        Box::pin(async move {
+            chi_exec::guard_identity()?;
+            let launch =
+                chi_exec::resolve_engine("claude", &env.reporting_resolver(), &spec.cwd).await?;
+            let mut args: Vec<String> = [
+                "--permission-prompt-tool",
+                "stdio",
+                "--permission-mode",
+                spec.mode.as_claude_flag(),
+                "--print",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--include-partial-messages",
+                "--replay-user-messages",
+            ]
+            .map(str::to_string)
+            .to_vec();
+            if let Some(id) = &spec.resume {
+                args.extend(["--resume".to_string(), id.clone()]);
+            }
+            if let Some(m) = chi_exec::chi_claude_model(spec.model.as_deref()) {
+                args.extend(["--model".to_string(), m]);
+            }
+            let cmd = chi_exec::engine_command(&launch, &args, &spec.cwd, true);
+            // Its own process group, so stopping it reaches the commands it
+            // started; killed with this process if that is ever dropped.
+            let opts = PipedOpts {
+                kill_on_drop: true,
+                new_process_group: true,
+                ..ENGINE_PIPED_OPTS
+            };
+            let engine = chi_exec::spawn_engine_child_with(cmd, opts)?;
+            Ok(Box::new(ClaudeProcess::run(engine, out)) as Box<dyn LiveEngine>)
+        })
+    }
+
+    fn end_leftover(&self, pid: u32) -> BoxFuture<'_, ()> {
+        // Linux sees the whole command line, others only the program's path.
+        let mark = if cfg!(target_os = "linux") {
+            "--replay-user-messages"
+        } else {
+            "claude"
+        };
+        Box::pin(async move {
+            if probe_pid(pid, mark) != PidProbe::Ours || !chi_runner::pid_owned_by_us(pid) {
+                return;
+            }
+            tracing::info!("claude session: ending pid {pid}, left by a server that stopped");
+            if let Err(e) = chi_runner::kill_process_group(pid, KILL_GRACE).await {
+                tracing::warn!("claude session: could not stop pid {pid}: {e}");
+            }
+        })
+    }
+}
+
+struct ClaudeProcess {
+    /// Lines for its input. `None` once closed. Unbounded, but only the host
+    /// writes here, a line per person's action.
+    input: Mutex<Option<mpsc::UnboundedSender<String>>>,
+    /// Inputs of open requests: the reply has to repeat them.
+    pending: Arc<Mutex<HashMap<String, Value>>>,
+    pid: Option<u32>,
+    exited: watch::Receiver<bool>,
+}
+
+impl ClaudeProcess {
+    fn run(engine: chi_exec::EngineChild, out: EventSink) -> Self {
+        let (mut child, mut stdin, stdout, stderr) = engine;
+        let pid = child.id();
+        let (input, mut lines) = mpsc::unbounded_channel::<String>();
+        tokio::spawn(async move {
+            while let Some(line) = lines.recv().await {
+                if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+                    // The reader reports the exit.
+                    break;
+                }
+            }
+        });
+        let pending: Arc<Mutex<HashMap<String, Value>>> = Default::default();
+        let (exited_tx, exited) = watch::channel(false);
+        let requests = pending.clone();
+        let reply = input.downgrade();
+        tokio::spawn(async move {
+            let stderr_tail = chi_exec::log_stderr("claude", stderr);
+            let mut translator = Translator::default();
+            let mut lines = BufReader::new(stdout).lines();
+            let mut gone = false;
+            loop {
+                let next = tokio::select! {
+                    next = lines.next_line() => next,
+                    // A command it started can hold the pipe open after
+                    // Claude itself is gone: read what is left, then stop.
+                    _ = child.wait(), if !gone => {
+                        gone = true;
+                        continue;
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(500)), if gone => break,
+                };
+                let Ok(Some(line)) = next else { break };
+                for event in translator.line(&line) {
+                    match &event {
+                        DriverEvent::ControlFailed { what, message }
+                            if *what == UNKNOWN_REQUEST =>
+                        {
+                            if let Some(tx) = reply.upgrade() {
+                                let _ = tx.send(line_of(&json!({
+                                    "type": "control_response",
+                                    "response": {
+                                        "subtype": "error",
+                                        "request_id": message,
+                                        "error": "Ikenga doesn't support this request.",
+                                    },
+                                })));
+                            }
+                            continue;
+                        }
+                        DriverEvent::Ask {
+                            request_id, input, ..
+                        } => {
+                            lock(&requests).insert(request_id.clone(), input.clone());
+                        }
+                        DriverEvent::Question {
+                            request_id,
+                            questions,
+                            ..
+                        } => {
+                            lock(&requests)
+                                .insert(request_id.clone(), json!({ "questions": questions }));
+                        }
+                        DriverEvent::Withdrawn { request_id } => {
+                            lock(&requests).remove(request_id);
+                        }
+                        _ => {}
+                    }
+                    if !out.send(event).await {
+                        // The session is gone: so is any reason to run.
+                        let _ = child.start_kill();
+                    }
+                }
+            }
+            // Its output closed. A process that closed only its output is
+            // no use to anyone.
+            if tokio::time::timeout(CLOSE_GRACE, child.wait())
+                .await
+                .is_err()
+            {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+            }
+            let cause = stderr_tail.cause().await;
+            let _ = exited_tx.send(true);
+            out.send(DriverEvent::Exited { cause }).await;
+        });
+        Self {
+            input: Mutex::new(Some(input)),
+            pending,
+            pid,
+            exited,
+        }
+    }
+
+    fn write(&self, v: &Value) -> Result<(), String> {
+        lock(&self.input)
+            .as_ref()
+            .and_then(|tx| tx.send(line_of(v)).ok())
+            .ok_or_else(|| "Claude is no longer running".to_string())
+    }
+
+    fn control(&self, name: &str, request: Value) -> Result<(), String> {
+        self.write(&json!({
+            "type": "control_request",
+            "request_id": format!("{CONTROL_PREFIX}{name}-{}", uuid::Uuid::new_v4()),
+            "request": request,
+        }))
+    }
+
+    fn respond(&self, request_id: &str, response: Value) -> Result<(), String> {
+        self.write(&json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": request_id, "response": response },
+        }))
+    }
+
+    fn take_pending(&self, request_id: &str) -> Result<Value, String> {
+        lock(&self.pending)
+            .remove(request_id)
+            .ok_or_else(|| "Claude is no longer waiting for this answer".to_string())
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn line_of(v: &Value) -> String {
+    format!("{v}\n")
+}
+
+impl LiveEngine for ClaudeProcess {
+    fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    fn prompt(&self, text: &str) -> Result<(), String> {
+        self.write(&json!({
+            "type": "user",
+            "message": { "role": "user", "content": text },
+        }))
+    }
+
+    fn interrupt(&self) -> Result<(), String> {
+        self.control("interrupt", json!({ "subtype": "interrupt" }))
+    }
+
+    fn answer_ask(&self, request_id: &str, allow: bool, reason: &str) -> Result<(), String> {
+        let input = self.take_pending(request_id)?;
+        self.respond(
+            request_id,
+            if allow {
+                json!({ "behavior": "allow", "updatedInput": input })
+            } else {
+                json!({ "behavior": "deny", "message": reason })
+            },
+        )
+    }
+
+    fn answer_question(
+        &self,
+        request_id: &str,
+        answers: &Map<String, Value>,
+    ) -> Result<(), String> {
+        let mut input = self.take_pending(request_id)?;
+        input["answers"] = Value::Object(answers.clone());
+        self.respond(
+            request_id,
+            json!({ "behavior": "allow", "updatedInput": input }),
+        )
+    }
+
+    fn set_model(&self, model: &str) -> Result<(), String> {
+        self.control("model", json!({ "subtype": "set_model", "model": model }))
+    }
+
+    fn set_mode(&self, mode: AcpSessionMode) -> Result<(), String> {
+        self.control(
+            "mode",
+            json!({ "subtype": "set_permission_mode", "mode": mode.as_claude_flag() }),
+        )
+    }
+
+    fn stop(&self, now: bool) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            // Closing its input is how `claude --print` is told to finish.
+            lock(&self.input).take();
+            let mut exited = self.exited.clone();
+            if !now {
+                let done = tokio::time::timeout(CLOSE_GRACE, exited.wait_for(|e| *e)).await;
+                if done.is_ok() {
+                    return;
+                }
+            }
+            if *self.exited.borrow() {
+                return;
+            }
+            if let Some(pid) = self.pid {
+                if let Err(e) = chi_runner::kill_process_group(pid, KILL_GRACE).await {
+                    tracing::warn!("claude session: could not stop pid {pid}: {e}");
+                }
+            }
+            let _ = tokio::time::timeout(KILL_GRACE, exited.wait_for(|e| *e)).await;
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RECORDING: &str = include_str!("../testdata/engine-wire/claude.ndjson");
+
+    /// Everything Claude said in the recorded run.
+    fn recorded() -> Vec<Value> {
+        RECORDING
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|l| l["dir"] == "out")
+            .map(|l| l["msg"].clone())
+            .collect()
+    }
+
+    fn updates(events: &[DriverEvent]) -> Vec<&Value> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                DriverEvent::Event(v) => Some(v),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Text per message id, as a view would draw it.
+    fn drawn(events: &[DriverEvent], kind: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for u in updates(events) {
+            if u["sessionUpdate"] != kind {
+                continue;
+            }
+            let id = u["messageId"].as_str().unwrap_or("").to_string();
+            let text = u["content"]["text"].as_str().unwrap();
+            match out.iter_mut().find(|(i, _)| *i == id) {
+                Some((_, t)) => t.push_str(text),
+                None => out.push((id, text.to_string())),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn recorded_partial_messages_never_produce_doubled_text() {
+        let recorded = recorded();
+        // What each message finally said, from the whole messages alone.
+        let mut whole: Vec<(String, String)> = Vec::new();
+        for m in &recorded {
+            if m["type"] != "assistant" {
+                continue;
+            }
+            let id = m["message"]["id"].as_str().unwrap().to_string();
+            for b in m["message"]["content"].as_array().unwrap() {
+                if b["type"] == "text" {
+                    whole.push((id.clone(), b["text"].as_str().unwrap().to_string()));
+                }
+            }
+        }
+        assert!(whole.len() >= 5, "the recording has replies in it");
+
+        let mut t = Translator::default();
+        let events: Vec<DriverEvent> = recorded.iter().flat_map(|m| t.message(m)).collect();
+        let drawn = drawn(&events, "agent_message_chunk");
+        for (id, text) in &whole {
+            let shown = drawn.iter().find(|(i, _)| i == id).map(|(_, t)| t);
+            assert_eq!(shown, Some(text), "message {id}");
+        }
+        // And it really streamed: more pieces than messages.
+        let pieces = updates(&events)
+            .iter()
+            .filter(|u| u["sessionUpdate"] == "agent_message_chunk")
+            .count();
+        assert!(pieces > whole.len(), "{pieces} pieces");
+    }
+
+    #[test]
+    fn the_recorded_run_translates_end_to_end() {
+        let mut t = Translator::default();
+        let events: Vec<DriverEvent> = recorded().iter().flat_map(|m| t.message(m)).collect();
+
+        let asks: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                DriverEvent::Ask { tool, input, .. } => {
+                    assert_eq!(tool, "Bash");
+                    input["command"].as_str()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            asks,
+            ["touch allowed.txt", "touch denied.txt", "touch late.txt"]
+        );
+        let questions = events
+            .iter()
+            .filter(|e| matches!(e, DriverEvent::Question { .. }))
+            .count();
+        assert_eq!(questions, 1);
+
+        let ends: Vec<TurnEnd> = events
+            .iter()
+            .filter_map(|e| match e {
+                DriverEvent::TurnEnded { end, .. } => Some(end.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends.len(), 8);
+        assert_eq!(
+            ends.iter().filter(|e| **e == TurnEnd::Interrupted).count(),
+            1,
+            "the interrupt reads as stopped, not failed: {ends:?}"
+        );
+        assert_eq!(ends.iter().filter(|e| **e == TurnEnd::Done).count(), 7);
+
+        let updates = updates(&events);
+        // The question is not also a tool call, and nothing was unknown.
+        assert!(updates.iter().all(|u| u["type"] != "unsupported"));
+        let calls: Vec<&str> = updates
+            .iter()
+            .filter(|u| u["sessionUpdate"] == "tool_call")
+            .map(|u| u["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                "Bash: touch allowed.txt",
+                "Bash: touch denied.txt",
+                "Bash: touch late.txt"
+            ]
+        );
+        let results: Vec<&str> = updates
+            .iter()
+            .filter(|u| u["sessionUpdate"] == "tool_call_update")
+            .map(|u| u["status"].as_str().unwrap())
+            .collect();
+        assert_eq!(results, ["completed", "failed", "completed"]);
+    }
+
+    fn assistant(id: &str, content: Value) -> Value {
+        json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":id,"content":content}})
+    }
+
+    fn delta(kind: &str, field: &str, text: &str) -> Value {
+        json!({"type":"stream_event","parent_tool_use_id":null,"event":{
+            "type":"content_block_delta","index":0,"delta":{"type":kind, field:text}}})
+    }
+
+    fn start(id: &str) -> Value {
+        json!({"type":"stream_event","parent_tool_use_id":null,
+               "event":{"type":"message_start","message":{"id":id}}})
+    }
+
+    #[test]
+    fn a_reply_that_was_only_partly_streamed_is_completed_once() {
+        let mut t = Translator::default();
+        let mut events = Vec::new();
+        for m in [
+            start("m1"),
+            delta("thinking_delta", "thinking", "Hm"),
+            delta("text_delta", "text", "Hel"),
+            assistant("m1", json!([{"type":"thinking","thinking":"Hmm."}])),
+            assistant("m1", json!([{"type":"text","text":"Hello"}])),
+            // A second block of the same message, never streamed.
+            assistant("m1", json!([{"type":"text","text":" there"}])),
+            // A message with no pieces at all.
+            assistant("m2", json!([{"type":"text","text":"Bye"}])),
+        ] {
+            events.extend(t.message(&m));
+        }
+        assert_eq!(
+            drawn(&events, "agent_message_chunk"),
+            [
+                ("m1".to_string(), "Hello there".to_string()),
+                ("m2".to_string(), "Bye".to_string())
+            ]
+        );
+        assert_eq!(
+            drawn(&events, "agent_thought_chunk"),
+            [("m1".to_string(), "Hmm.".to_string())]
+        );
+    }
+
+    #[test]
+    fn subagent_messages_are_nested_and_not_streamed() {
+        let mut t = Translator::default();
+        let mut m = assistant("s1", json!([{"type":"text","text":"found it"}]));
+        m["parent_tool_use_id"] = json!("toolu_9");
+        let mut d = delta("text_delta", "text", "found");
+        d["parent_tool_use_id"] = json!("toolu_9");
+        assert!(t.message(&d).is_empty());
+        let events = t.message(&m);
+        let u = updates(&events)[0];
+        assert_eq!(u["_meta"]["ikenga"]["parentToolUseId"], "toolu_9");
+        assert_eq!(u["content"]["text"], "found it");
+    }
+
+    #[test]
+    fn edits_carry_a_diff_and_huge_output_is_cut_and_says_so() {
+        let mut t = Translator::default();
+        let edit = t.message(&assistant(
+            "m",
+            json!([{"type":"tool_use","id":"c1","name":"Edit","input":{
+                "file_path":"/p/a.ts","old_string":"a","new_string":"b"}}]),
+        ));
+        assert_eq!(
+            updates(&edit)[0]["content"][0],
+            json!({"type":"diff","path":"/p/a.ts","oldText":"a","newText":"b"})
+        );
+        let long = "é".repeat(MAX_FIELD_BYTES);
+        let out = t.message(
+            &json!({"type":"user","parent_tool_use_id":null,"message":{"content":[
+            {"type":"tool_result","tool_use_id":"c1","content":long}]}}),
+        );
+        let u = updates(&out)[0];
+        assert!(u["content"][0]["content"]["text"].as_str().unwrap().len() <= MAX_FIELD_BYTES);
+        assert_eq!(u["_meta"]["ikenga"]["truncated"], true);
+        assert_eq!(u["_meta"]["ikenga"]["fullBytes"], long.len());
+    }
+
+    #[test]
+    fn unknown_messages_are_shown_as_unsupported() {
+        let mut t = Translator::default();
+        assert_eq!(
+            t.message(&json!({"type":"brand_new"})),
+            [DriverEvent::Event(
+                json!({"type":"unsupported","engine_type":"brand_new"})
+            )]
+        );
+        assert!(t.line("warning: not json").is_empty());
+    }
+
+    #[test]
+    fn a_failed_turn_says_why() {
+        let DriverEvent::TurnEnded { end, .. } = turn_ended(&json!({
+            "type":"result","subtype":"success","is_error":true,
+            "result":"API Error: 401 please run /login"
+        })) else {
+            panic!()
+        };
+        assert_eq!(
+            end,
+            TurnEnd::Failed("API Error: 401 please run /login".into())
+        );
+    }
+}

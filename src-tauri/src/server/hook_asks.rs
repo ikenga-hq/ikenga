@@ -56,6 +56,7 @@ use super::shared::notifications::routing::{
     self, AskKey, AskResolvers, AuditTo, DecidedBy, Decision, RelayResolvers,
 };
 use super::shared::notifications::{NewNotification, Notification};
+use super::shared::session_host::{Actor, HostError, SessionHost};
 use super::term_hooks::TermHooks;
 use super::AppState;
 use crate::access::audit::child::{self, Note, NoteKind};
@@ -604,6 +605,40 @@ impl AskResolvers for HookResolvers<'_> {
     }
 }
 
+/// The `AskKey::Session` resolver: tells the conversation that asked
+/// (docs/chat/spec.md §7).
+struct SessionResolvers<'a>(Option<&'a Arc<SessionHost>>);
+
+impl AskResolvers for SessionResolvers<'_> {
+    fn resolve<'a>(
+        &'a self,
+        key: &'a AskKey,
+        decision: Decision,
+        by: &'a DecidedBy,
+    ) -> Option<BoxFuture<'a, Result<(), AccessError>>> {
+        let AskKey::Session {
+            session_id,
+            request_id,
+        } = key
+        else {
+            return None;
+        };
+        let host = self.0?;
+        Some(Box::pin(async move {
+            let over = |e: HostError| AccessError::new(Code::Conflict, e.message);
+            let session = host.get(session_id).await.map_err(over)?;
+            let by = Actor {
+                via: by.via.to_string(),
+                device_id: by.device_id.clone(),
+            };
+            session
+                .answer_ask(request_id.clone(), decision.allows(), by)
+                .await
+                .map_err(over)
+        }))
+    }
+}
+
 /// Two resolver tables, first match wins.
 struct Either<'r>(&'r dyn AskResolvers, Option<&'r dyn AskResolvers>);
 
@@ -682,9 +717,11 @@ async fn decide_row(
             .map_err(AccessError::internal)?,
     };
     let hook = HookResolvers(&state.term_hooks);
+    let sessions = SessionResolvers(state.chi.sessions.get());
+    let own = Either(&hook, Some(&sessions));
     let relay_resolvers = relay.map(|rt| RelayResolvers(rt.relay.clone()));
     let resolvers = Either(
-        &hook,
+        &own,
         relay_resolvers.as_ref().map(|r| r as &dyn AskResolvers),
     );
     let asks = state.term_hooks.asks();

@@ -23,6 +23,7 @@ import {
 	AlertCircle,
 	FileText,
 } from 'lucide-react';
+import { MODEL_CATALOG } from '@/lib/model-catalog';
 import { pkgScaffold, type PkgScaffoldParams, type PkgScaffoldResult } from '@/lib/tauri-cmd';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { useCompanionStore } from '@/shell/companion/companion-store';
@@ -195,7 +196,12 @@ export const KIND_DEFS: KindDef[] = [
 		q2Placeholder: 'Generate git commit messages following Conventional Commits format based on git diff of staged files with concise bullet points.',
 		q4Title: 'Recommended model tier',
 		q4Desc: 'Default engine tier for expanding this command.',
-		chips: ['claude-sonnet-5-5', 'claude-opus-5-5', 'gemini-2.5-pro', 'gpt-4o'],
+		chips: [
+			MODEL_CATALOG.aliases.sonnet,
+			MODEL_CATALOG.aliases.opus,
+			'gemini-2.5-pro',
+			'gpt-6.3-astra',
+		],
 		files: [
 			{ name: 'command.md', role: 'slash prompt template + hints' },
 		],
