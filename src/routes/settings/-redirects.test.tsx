@@ -61,6 +61,7 @@ const MOVED: Array<[from: string, to: string, show?: string]> = [
 	['/settings/agent', '/settings/engines'],
 	['/settings/artifact-grid', '/settings/layout', 'workspace.artifact.defaultSink'],
 	['/settings/backup', '/settings/storage', 'backups'],
+	['/settings/data-health', '/settings/storage', 'data-health'],
 	['/settings/integrations', '/settings/services'],
 	['/settings/onboarding', '/settings/about', 'first-run'],
 	['/settings/people', '/settings/members'],
@@ -91,7 +92,7 @@ const KEPT = [
 	'/settings/terminal',
 ];
 
-const PACKAGES = ['/settings/data-health', '/settings/packages', '/settings/pkg-audit', '/settings/pkg-health'];
+const PACKAGES = ['/settings/packages', '/settings/pkg-audit', '/settings/pkg-health'];
 
 describe('old settings addresses', () => {
 	it('cover every file in the folder', () => {
