@@ -16,6 +16,10 @@
 //! is told when some may be left. A request can still open between the last look
 //! and the key. That takes microseconds where hooks tell of it, and as long as a
 //! program needs to draw where only the screen does; nothing here can rule it out.
+//! Codex and Gemini get a key then that answers nothing. OpenCode has none: tried
+//! 102 times around that moment, no request was answered, but when it asks varies
+//! by up to a second, so few of them hit it. Claude Code without hooks: 156 times,
+//! about 15 to 25 ms apart, and none.
 //!
 //! How each draws its input box, and a long paste in it ("[Pasted ..."), was seen
 //! in Claude Code 2.1.0, 2.1.176, 2.1.292 and 2.1.355, Codex 0.179.0, Gemini
