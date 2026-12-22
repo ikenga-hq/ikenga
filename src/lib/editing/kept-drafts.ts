@@ -7,12 +7,15 @@
 // happens: it follows the session in the store.
 
 import { create } from 'zustand';
+import { isDetachedWindow } from '@/lib/window/window-context';
 import { forgetText, keepText, keptText, keptTextKeys } from '@/lib/work-lists/kept-text';
 import { type StashedDraft, sessionKey, useEditingStore } from './editing-store';
 
 interface Kept extends StashedDraft {
 	path: string;
 	paneId: string | null;
+	/** When it was written. */
+	at?: number;
 }
 
 const PREFIX = 'draft.';
@@ -26,7 +29,7 @@ const waiting = new Map<string, { value: Kept; timer: ReturnType<typeof setTimeo
 
 function write(key: string, value: Kept) {
 	stopWaiting(key);
-	const ok = keepText(nameOf(value.path, value.paneId), value);
+	const ok = keepText(nameOf(value.path, value.paneId), { ...value, at: Date.now() });
 	const { [key]: was, ...rest } = useNotKept.getState();
 	if (!ok) useNotKept.setState({ [key]: true });
 	else if (was) useNotKept.setState(rest, true);
@@ -60,8 +63,8 @@ const isKept = (v: Kept | null): v is Kept =>
 	typeof v?.draft === 'string' && typeof v.base === 'string' && typeof v.meta?.eol === 'string';
 
 /** From here on this editor's draft is kept. One left by an earlier run goes
- *  into the store, where the editor claims it like any other: this pane's
- *  first, else one from a pane that isn't editing the file now. */
+ *  into the store, where the editor claims it like any other: the newest that
+ *  no other pane is editing now. */
 export function followDraft(path: string, paneId: string | null): void {
 	const key = sessionKey(path, paneId);
 	followed.set(key, nameOf(path, paneId));
@@ -70,8 +73,13 @@ export function followDraft(path: string, paneId: string | null): void {
 	if (sessions[key]?.stash || sessions[key]?.dirty) return;
 	const mine = nameOf(path, paneId);
 	const names = keptTextKeys(PREFIX).filter((n) => n.endsWith(`|${path}`));
-	for (const name of names.sort((a, b) => Number(b === mine) - Number(a === mine))) {
-		const kept = keptText<Kept>(name);
+	const found = names
+		.map((name) => ({ name, kept: keptText<Kept>(name) }))
+		.sort(
+			(a, b) =>
+				(b.kept?.at ?? 0) - (a.kept?.at ?? 0) || Number(b.name === mine) - Number(a.name === mine)
+		);
+	for (const { name, kept } of found) {
 		if (!isKept(kept) || kept.path !== path) continue;
 		const from = sessionKey(path, kept.paneId);
 		if (from !== key && sessions[from]) continue;
@@ -92,7 +100,33 @@ export function keepDraft(path: string, paneId: string | null, draft: StashedDra
 	const key = sessionKey(path, paneId);
 	stopWaiting(key);
 	const value = { ...draft, path, paneId };
+	// A window of its own can close at any moment, and says nothing as it goes.
+	if (isDetachedWindow()) {
+		write(key, value);
+		return;
+	}
 	waiting.set(key, { value, timer: setTimeout(() => write(key, value), 300) });
+}
+
+/**
+ * The file at `path` moved to a window of its own, and its draft goes along: it
+ * is in storage, where that window's editor finds it. Let go of it here, or
+ * this older one would be shown when the file comes back.
+ */
+export function handOverDraft(path: string): void {
+	const { sessions, remove } = useEditingStore.getState();
+	for (const [key, s] of Object.entries(sessions)) {
+		if (s.path !== path || s.mounted || !s.stash || !isDraftKept(key)) continue;
+		// Under the name that window's editor writes to, so there is only one.
+		const name = nameOf(path, s.paneId);
+		const alone = nameOf(path, null);
+		if (name !== alone) {
+			if (!keepText(alone, { ...s.stash, path, paneId: null, at: Date.now() })) continue;
+			forgetText(name);
+		}
+		followed.delete(key);
+		remove(key);
+	}
 }
 
 /** Whether a restart brings this session's draft back. Writes what waits. */

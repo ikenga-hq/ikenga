@@ -17,6 +17,8 @@ import { useTerminalStore } from '@/terminal/session-store';
 export function QuitDialog() {
 	const ask = useLeaveAsk((s) => s.ask);
 	const reply = useLeaveAsk((s) => s.reply);
+	const saving = useLeaveAsk((s) => s.saving);
+	const cancel = useLeaveAsk((s) => s.cancel);
 	useEffect(() => {
 		useLeaveAsk.setState((s) => ({ hosts: s.hosts + 1 }));
 		// While Ikenga is locked nothing here may be read, nor any name in it.
@@ -27,13 +29,45 @@ export function QuitDialog() {
 		return () => {
 			void off?.then((stop) => stop?.());
 			useLeaveAsk.getState().reply(null);
+			useLeaveAsk.getState().cancel();
 			useLeaveAsk.setState((s) => ({ hosts: s.hosts - 1 }));
 		};
 	}, []);
 	return (
-		<Dialog open={ask !== null} onOpenChange={(open) => !open && reply(null)}>
-			{ask && <Question ask={ask} reply={reply} />}
+		<Dialog
+			open={ask !== null || saving !== null}
+			onOpenChange={(open) => !open && (ask ? reply(null) : cancel())}
+		>
+			{ask ? (
+				<Question ask={ask} reply={reply} />
+			) : (
+				saving && <Saving names={saving} cancel={cancel} />
+			)}
 		</Dialog>
+	);
+}
+
+const BOX =
+	'max-w-[520px] gap-0 overflow-hidden rounded-[var(--radius-xl)] border-[var(--edge)] bg-[var(--bg-surface)] p-0 sm:max-w-[520px]';
+const TITLE =
+	'px-5 pt-5 text-xl font-medium leading-tight text-foreground [font-family:var(--font-display)] [overflow-wrap:anywhere]';
+
+/** In place of the question while it saves: a drive may take its time. */
+function Saving({ names, cancel }: { names: string[]; cancel: () => void }) {
+	return (
+		<DialogContent showCloseButton={false} className={BOX}>
+			<DialogTitle className={TITLE}>
+				Saving {names.length === 1 ? names[0] : count(names.length, 'file')}…
+			</DialogTitle>
+			<DialogDescription className="px-5 pb-4 pt-3 text-[13px] text-foreground">
+				Ikenga goes once that is done.
+			</DialogDescription>
+			<div className="flex justify-end border-t border-border px-5 py-3">
+				<PanelButton kind="primary" onClick={cancel}>
+					Cancel
+				</PanelButton>
+			</div>
+		</DialogContent>
 	);
 }
 
@@ -109,11 +143,9 @@ function Question({ ask, reply }: { ask: LeaveAsk; reply: (a: LeaveAnswer) => vo
 				e.preventDefault();
 				cancel.current?.focus();
 			}}
-			className="max-w-[520px] gap-0 overflow-hidden rounded-[var(--radius-xl)] border-[var(--edge)] bg-[var(--bg-surface)] p-0 sm:max-w-[520px]"
+			className={BOX}
 		>
-			<DialogTitle className="px-5 pt-5 text-xl font-medium leading-tight text-foreground [font-family:var(--font-display)] [overflow-wrap:anywhere]">
-				{titleOf(ask)}
-			</DialogTitle>
+			<DialogTitle className={TITLE}>{titleOf(ask)}</DialogTitle>
 			<DialogDescription asChild>
 				<div className="flex max-h-[50vh] flex-col gap-4 overflow-y-auto px-5 pb-4 pt-3 text-[13px] text-foreground">
 					{problems.length > 0 && (
