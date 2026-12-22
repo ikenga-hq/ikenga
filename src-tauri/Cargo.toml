@@ -37,6 +37,9 @@ tauri-plugin-sql = { version = "2", features = ["sqlite"] }
 tauri-plugin-stronghold = { version = "2", optional = true }
 tauri-plugin-fs = "2"
 tauri-plugin-dialog = "2"
+# The plugin's own backend, at its version and features: for the one box that has
+# to tell being closed from its second button (`src/quit.rs`).
+rfd = { version = "0.16", default-features = false, features = ["gtk3", "common-controls-v6"], optional = true }
 tauri-plugin-os = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-clipboard-manager = "2"
@@ -287,7 +290,7 @@ default = ["desktop"]
 # The webview runtime and its GTK/WebKit stack. Everything the DESKTOP app
 # needs and the headless daemon does not — `ikenga-server` builds with
 # --no-default-features so it links no browser engine.
-desktop = ["tauri/wry", "tauri/x11", "tauri/dbus", "tauri/common-controls-v6", "dep:keyring", "dep:tauri-plugin-stronghold"]
+desktop = ["tauri/wry", "tauri/x11", "tauri/dbus", "tauri/common-controls-v6", "dep:keyring", "dep:rfd", "dep:tauri-plugin-stronghold"]
 # this feature is used for production builds or when a dev server is not specified, DO NOT REMOVE!!
 custom-protocol = ["tauri/custom-protocol"]
 unstable_message_id = []

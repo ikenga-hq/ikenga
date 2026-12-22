@@ -19,7 +19,6 @@ use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
 /// How long the page has to say that it is asking.
 const PAGE_ANSWERS: Duration = Duration::from_secs(2);
@@ -141,37 +140,53 @@ pub fn attempt(app: &AppHandle) {
 
 fn ask_without_the_page(app: &AppHandle) {
     let handle = app.clone();
-    app.dialog()
-        .message(
-            "Ikenga can’t show what is still running or not saved.\n\n\
-             If you quit now, agents and commands that are running stop, and \
-             changes you haven’t saved are lost.",
-        )
-        .title("Quit Ikenga?")
-        .kind(MessageDialogKind::Warning)
-        .buttons(buttons(cfg!(target_os = "macos")))
-        .show_with_result(move |answer| {
-            if quits(&answer) {
+    // `rfd` itself, not the dialog plugin over it: the plugin tells a closed
+    // box as its second button, and one of the two quits.
+    let shown = app.run_on_main_thread(move || {
+        let answer = rfd::AsyncMessageDialog::new()
+            .set_level(rfd::MessageLevel::Warning)
+            .set_title("Quit Ikenga?")
+            .set_description(
+                "Ikenga can’t show what is still running or not saved.\n\n\
+                 If you quit now, agents and commands that are running stop, and \
+                 changes you haven’t saved are lost.\n\n\
+                 Quit anyway?",
+            )
+            .set_buttons(buttons())
+            .show();
+        std::thread::spawn(move || {
+            if quits(&tauri::async_runtime::block_on(answer)) {
                 leave(&handle, false);
             } else {
                 handle.state::<Quit>().gate().stay();
             }
         });
+    });
+    if let Err(e) = shown {
+        log::error!("[quit] could not ask: {e}");
+        app.state::<Quit>().gate().stay();
+    }
 }
 
-const STAY: &str = "Don’t quit";
 const QUIT: &str = "Quit anyway";
 
-/// Closing the box answers with the second button, so that is the one that
-/// stays. A Mac's can't be closed, and Return presses its first.
-fn buttons(mac: bool) -> MessageDialogButtons {
-    let (first, second) = if mac { (STAY, QUIT) } else { (QUIT, STAY) };
-    MessageDialogButtons::OkCancelCustom(first.into(), second.into())
+/// The one Return presses stays. Under GTK `rfd` tells a button with words of
+/// ours and a closed box alike, but not Yes, No and a closed one.
+fn buttons() -> rfd::MessageButtons {
+    if cfg!(target_os = "linux") {
+        rfd::MessageButtons::YesNo
+    } else {
+        rfd::MessageButtons::OkCancelCustom("Don’t quit".into(), QUIT.into())
+    }
 }
 
-/// Only the button that says so quits.
-fn quits(answer: &MessageDialogResult) -> bool {
-    matches!(answer, MessageDialogResult::Custom(label) if label == QUIT)
+/// Only the button that says so quits: not Escape, nor closing the box.
+fn quits(answer: &rfd::MessageDialogResult) -> bool {
+    match answer {
+        rfd::MessageDialogResult::Yes => true,
+        rfd::MessageDialogResult::Custom(label) => label == QUIT,
+        _ => false,
+    }
 }
 
 fn leave(app: &AppHandle, restart: bool) {
@@ -354,16 +369,12 @@ mod tests {
 
     #[test]
     fn closing_the_system_box_stays() {
-        use MessageDialogResult as R;
-        for other in [R::Cancel, R::Ok, R::No, R::Custom(STAY.into())] {
+        use rfd::MessageDialogResult as R;
+        for other in [R::Cancel, R::Ok, R::No, R::Custom("Don’t quit".into())] {
             assert!(!quits(&other), "{other:?}");
         }
         assert!(quits(&R::Custom(QUIT.into())));
-        // What the plugin makes of a closed box: the second button.
-        let MessageDialogButtons::OkCancelCustom(_, closed) = buttons(false) else {
-            unreachable!()
-        };
-        assert!(!quits(&R::Custom(closed)));
+        assert!(quits(&R::Yes));
     }
 
     #[test]
