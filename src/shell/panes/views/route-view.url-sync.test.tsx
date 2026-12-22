@@ -13,9 +13,34 @@ vi.mock('@/lib/transport', async (orig) => ({
 	isRemoteWebSession: () => h.web,
 }));
 
-vi.mock('@/routeTree.gen', async () => {
-	const { createRootRoute, createRoute, Link, Outlet } = await import('@tanstack/react-router');
-	const rootRoute = createRootRoute({ component: () => <Outlet /> });
+// The route tree imports the module under test, so it must not import it back.
+vi.mock('@/routeTree.gen', () => {
+	throw new Error('route-view must not import the route tree');
+});
+
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRoute,
+	createRouter,
+	Link,
+	Outlet,
+	RouterProvider,
+} from '@tanstack/react-router';
+import { makeLeaf, tabUid } from '@/lib/panes/pane-reducer';
+import { usePaneStore } from '@/lib/panes/pane-store';
+import type { LeafNode } from '@/lib/panes/types';
+import { RouteView, usePaneScope } from './route-view';
+
+let leaf: LeafNode;
+
+/** As `__root` does: the panes in the main router, the page in a pane's own. */
+function Root() {
+	return usePaneScope() ? <Outlet /> : <RouteView paneId={leaf.id} path="/ngwa/installed" />;
+}
+
+function mainRouter() {
+	const rootRoute = createRootRoute({ component: Root });
 	const installed = createRoute({
 		getParentRoute: () => rootRoute,
 		path: '/ngwa/installed',
@@ -31,15 +56,11 @@ vi.mock('@/routeTree.gen', async () => {
 		path: '/ngwa/store',
 		component: () => <span>store page</span>,
 	});
-	return { routeTree: rootRoute.addChildren([installed, store]) };
-});
-
-import { makeLeaf, tabUid } from '@/lib/panes/pane-reducer';
-import { usePaneStore } from '@/lib/panes/pane-store';
-import type { LeafNode } from '@/lib/panes/types';
-import { RouteView } from './route-view';
-
-let leaf: LeafNode;
+	return createRouter({
+		routeTree: rootRoute.addChildren([installed, store]),
+		history: createMemoryHistory({ initialEntries: ['/ngwa/installed'] }),
+	});
+}
 
 beforeEach(() => {
 	// TanStack's scroll restoration calls it on every resolve; jsdom lacks it.
@@ -50,7 +71,7 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 async function clickStore(): Promise<void> {
-	render(<RouteView paneId={leaf.id} path="/ngwa/installed" />);
+	render(<RouterProvider router={mainRouter() as never} />);
 	const link = await screen.findByText('Store');
 	await act(async () => {
 		fireEvent.click(link);
