@@ -1365,6 +1365,44 @@ async fn saved_copies_say_their_size_and_go_only_when_asked() {
     assert_eq!(f.read("b.txt"), "B\n");
 }
 
+#[tokio::test]
+async fn deleting_waits_for_a_revert_or_an_undo_that_is_under_way() {
+    let f = Fix::with(&[("a.txt", "a\n")]);
+    f.write("a.txt", "A\n");
+    let id = done(revert(&f.place, &[f.item("a.txt").await]).await)
+        .copy
+        .unwrap();
+    let busy = super::hold(&f.place.root).await;
+    let (place, ids) = (f.place.clone(), vec![id.clone()]);
+    let gone = tokio::spawn(async move { copies::delete(&place, &ids).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!gone.is_finished());
+    assert!(copies::load(&f.place, &id).is_ok(), "still whole");
+    drop(busy);
+    assert_eq!(gone.await.unwrap().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn copies_of_a_folder_that_is_gone_are_counted_and_can_be_deleted() {
+    let f = Fix::with(&[("a.txt", "a\n")]);
+    f.write("a.txt", "A\n");
+    done(revert(&f.place, &[f.item("a.txt").await]).await);
+    let root = f.place.root.to_string_lossy().into_owned();
+    let data = f.place.data.clone();
+    let all = copies::everywhere(&data).await.unwrap();
+    assert_eq!((all.len(), all[0].copies, all[0].gone), (1, 1, false));
+    assert!(all[0].bytes > 0 && all[0].root == root);
+    assert!(
+        copies::delete_left(&data, &root).await.is_err(),
+        "it is there"
+    );
+    assert!(copies::delete_left(&data, "/nowhere").await.is_err());
+    std::fs::rename(&f.place.root, f.place.root.with_extension("moved")).unwrap();
+    assert!(copies::everywhere(&data).await.unwrap()[0].gone);
+    assert_eq!(copies::delete_left(&data, &root).await.unwrap().len(), 0);
+    assert_eq!(f.copies_on_disk(), 0);
+}
+
 // ─── who may ask ─────────────────────────────────────────────────────────────
 
 /// Agents drive the iyke bridge. It may read changes and nothing more, and a
@@ -1391,6 +1429,7 @@ fn nothing_but_the_two_commands_can_write() {
         "changes::restore",
         "changes::start_tracking",
         "copies::delete",
+        "copies::delete_left",
     ];
     let mut callers = Vec::new();
     for f in files {

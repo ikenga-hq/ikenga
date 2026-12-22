@@ -198,3 +198,20 @@ pub async fn changes_delete_copies(
 ) -> Result<Vec<copies::CopyRow>, String> {
     copies::delete(&place(&app, &db, &root).await?, &ids).await
 }
+
+/// Saved copies of every project folder, for Settings.
+#[tauri::command]
+pub async fn changes_copies_everywhere(app: AppHandle) -> Result<Vec<copies::CopiesOf>, String> {
+    let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    copies::everywhere(&data).await
+}
+
+/// Delete the copies of a folder that is gone.
+#[tauri::command]
+pub async fn changes_delete_left_copies(
+    app: AppHandle,
+    root: String,
+) -> Result<Vec<copies::CopiesOf>, String> {
+    let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    copies::delete_left(&data, &root).await
+}

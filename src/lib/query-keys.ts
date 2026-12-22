@@ -18,6 +18,7 @@ export const queryKeys = {
 			['changes', 'details', root, 'file', path, seen] as const,
 		commit: (root: string, oid: string) => ['changes', 'details', root, 'commit', oid] as const,
 		copies: (root: string) => ['changes', 'details', root, 'copies'] as const,
+		everywhere: ['changes', 'copies-everywhere'] as const,
 	},
 	sessions: {
 		all: ['claude_sessions'] as const,

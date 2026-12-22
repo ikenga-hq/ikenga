@@ -1,4 +1,4 @@
--- 0077_change_authors.sql
+-- 0076_change_authors.sql
 -- Who changed which lines of a file, for the Changes tab
 -- (`server::shared::changes::authors`). Written from the edit reports of
 -- sessions' hooks; a line no report explains has no author.

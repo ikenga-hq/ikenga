@@ -82,8 +82,12 @@ pub struct CopyRow {
 }
 
 fn dir(place: &Place) -> PathBuf {
-    let key = hex(&Sha256::digest(place.root.to_string_lossy().as_bytes())[..12]);
-    place.data.join("change-copies").join(key)
+    dir_of(&place.data, &place.root)
+}
+
+fn dir_of(data: &Path, root: &Path) -> PathBuf {
+    let key = hex(&Sha256::digest(root.to_string_lossy().as_bytes())[..12]);
+    data.join("change-copies").join(key)
 }
 
 fn private_dirs(d: &Path) -> std::io::Result<()> {
@@ -253,13 +257,7 @@ pub async fn list(place: &Place) -> Result<Vec<CopyRow>, String> {
             .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
             .filter_map(|e| {
                 let b = std::fs::read(e.path().join("copy.json")).ok()?;
-                let bytes = std::fs::read_dir(e.path())
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .filter_map(|f| f.metadata().ok())
-                    .map(|m| m.len())
-                    .sum();
+                let bytes = size_of(&e.path());
                 Some((serde_json::from_slice::<SavedCopy>(&b).ok()?, bytes))
             })
             .map(|(c, bytes)| CopyRow {
@@ -276,6 +274,83 @@ pub async fn list(place: &Place) -> Result<Vec<CopyRow>, String> {
         rows
     })
     .await
+}
+
+/// The saved copies of one project folder, as Settings counts them.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopiesOf {
+    pub root: String,
+    /// The folder isn't there: deleted, moved, or on a disk that isn't
+    /// connected. Its Changes tab can't be opened to manage them.
+    pub gone: bool,
+    pub copies: u32,
+    pub bytes: u64,
+}
+
+fn size_of(d: &Path) -> u64 {
+    std::fs::read_dir(d)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|f| f.metadata().ok())
+        .map(|m| m.len())
+        .sum()
+}
+
+/// Every folder that has saved copies, the ones that are gone included.
+pub async fn everywhere(data: &Path) -> Result<Vec<CopiesOf>, String> {
+    let home = data.join("change-copies");
+    blocking(move || {
+        let mut all: Vec<CopiesOf> = Vec::new();
+        for project in std::fs::read_dir(&home).into_iter().flatten().flatten() {
+            let mut of: Option<CopiesOf> = None;
+            let saved = std::fs::read_dir(project.path())
+                .into_iter()
+                .flatten()
+                .flatten();
+            for e in saved.filter(|e| !e.file_name().to_string_lossy().starts_with('.')) {
+                let Some(copy) = std::fs::read(e.path().join("copy.json"))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<SavedCopy>(&b).ok())
+                else {
+                    continue;
+                };
+                let of = of.get_or_insert_with(|| CopiesOf {
+                    gone: !Path::new(&copy.root).is_dir(),
+                    root: copy.root,
+                    copies: 0,
+                    bytes: 0,
+                });
+                of.copies += 1;
+                of.bytes += size_of(&e.path());
+            }
+            all.extend(of);
+        }
+        all.sort_by(|a, b| a.root.cmp(&b.root));
+        all
+    })
+    .await
+}
+
+/// Delete the copies of a folder that is gone. Refused while it is there: its
+/// own Changes tab shows what would be lost.
+pub async fn delete_left(data: &Path, root: &str) -> Result<Vec<CopiesOf>, String> {
+    let at = PathBuf::from(root);
+    let _one = hold(&at).await;
+    if everywhere(data)
+        .await?
+        .iter()
+        .any(|c| c.root == root && c.gone)
+    {
+        let d = dir_of(data, &at);
+        blocking(move || std::fs::remove_dir_all(d))
+            .await?
+            .map_err(|e| format!("the saved copies could not be deleted: {e}"))?;
+    } else {
+        return Err("that folder is there again; delete its copies in its Changes tab".into());
+    }
+    everywhere(data).await
 }
 
 /// Delete saved copies for good, and list what is left. Only ever for a

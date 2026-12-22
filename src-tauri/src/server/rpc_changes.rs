@@ -203,6 +203,21 @@ pub(super) async fn delete_copies(state: &AppState, args: &Value) -> RpcResponse
     respond("changes_delete_copies", r)
 }
 
+pub(super) async fn copies_everywhere(state: &AppState) -> RpcResponse {
+    let r = async { copies::everywhere(data_dir(state, super::rpc::NO_DB)?).await }.await;
+    respond("changes_copies_everywhere", r)
+}
+
+/// `root` is only looked up among the saved copies, never opened.
+pub(super) async fn delete_left_copies(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let root: String = targ(args, &["root"])?;
+        copies::delete_left(data_dir(state, super::rpc::NO_DB)?, &root).await
+    }
+    .await;
+    respond("changes_delete_left_copies", r)
+}
+
 /// Report what a share member did to the Owner's files. Nothing for a refusal
 /// (nothing was done) or for the Owner's own work.
 fn audit<'a>(

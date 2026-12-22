@@ -7,6 +7,7 @@ import { create } from 'zustand';
 import { accessStatus, disabledReason } from '@/lib/access/client';
 import { queryKeys } from '@/lib/query-keys';
 import { useShellStore } from '@/lib/shell/shell-store';
+import { currentShare } from '@/lib/transport';
 import {
 	type ChangeRefusal,
 	type ChangesReply,
@@ -20,6 +21,9 @@ import { useSeatRoster } from '@/shell/companion/seat-roster';
 import { type SessionState, useSessionStates } from '@/shell/companion/session-state';
 
 const POLL_MS = 5000;
+
+/** Someone was shared one file of the project, not its changes. */
+export const isOneFileShare = () => currentShare()?.scope === 'artifact';
 
 /** The active project's folder, or `null` when it has none. */
 export function useChangesRoot(): string | null {
@@ -41,7 +45,14 @@ export function useChanges(root: string | null, on = true) {
 export const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** What this person may do. The host decides; this only says so beforehand. */
-export function useMay(): { write: boolean; commit: boolean; why: string } {
+export function useMay(): {
+	write: boolean;
+	commit: boolean;
+	/** Why not to `write`. */
+	why: string;
+	/** Why saved copies can't be deleted, or `null`. */
+	keep: string | null;
+} {
 	const remote = isRemoteWebSession();
 	const { data, isPending } = useQuery({
 		queryKey: ['access', 'status'],
@@ -52,14 +63,17 @@ export function useMay(): { write: boolean; commit: boolean; why: string } {
 	});
 	return useMemo(() => {
 		const why = 'Only an owner can let you commit or revert.';
-		if (!remote) return { write: true, commit: true, why };
-		if (!data) return { write: !isPending, commit: !isPending, why };
+		if (!remote) return { write: true, commit: true, why, keep: null };
+		if (!data) return { write: !isPending, commit: !isPending, why, keep: isPending ? '' : null };
 		const no = disabledReason('changes_stage', data);
 		return {
 			write: !no,
 			commit: !disabledReason('changes_commit', data),
 			// Outside a share it is this device or sign-in that is limited.
 			why: data.share || !no ? why : `${no}.`,
+			keep: data.share
+				? 'Only the owner can delete saved copies.'
+				: disabledReason('changes_delete_copies', data),
 		};
 	}, [remote, data, isPending]);
 }

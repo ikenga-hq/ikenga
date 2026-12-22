@@ -702,9 +702,9 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
     ),
     // who changed which lines, from hook reports (Changes tab)
     (
-        77,
-        "0077_change_authors",
-        include_str!("../migrations/0077_change_authors.sql"),
+        76,
+        "0076_change_authors",
+        include_str!("../migrations/0076_change_authors.sql"),
     ),
 ];
 

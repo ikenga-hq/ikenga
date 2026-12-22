@@ -79,6 +79,8 @@ commands.allow = [
   "changes_undo_commit",
   "changes_last_by",
   "changes_delete_copies",
+  "changes_copies_everywhere",
+  "changes_delete_left_copies",
   "actions_open_file",
   "actions_read_files",
   "actions_trust_grant",

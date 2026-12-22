@@ -51,6 +51,7 @@ import {
 import { type RevertAsk, RevertDialog } from './revert-dialog';
 import {
 	errorText,
+	isOneFileShare,
 	setDraft,
 	useChanges,
 	useChangesRoot,
@@ -68,6 +69,15 @@ export function Changes() {
 	const project = useShellStore(
 		(s) => s.projects.find((p) => p.id === s.activeProjectId)?.display_name
 	);
+	if (isOneFileShare()) {
+		return (
+			<Page info="Not shared with you">
+				<Empty title="This project’s changes aren’t shared with you">
+					You were given one file. Only an owner can share the whole project.
+				</Empty>
+			</Page>
+		);
+	}
 	// Another project is another page: nothing carries over.
 	return root ? (
 		<ChangesPage key={root} root={root} />
@@ -437,7 +447,7 @@ function ChangesPage({ root }: { root: string }) {
 							who={who}
 							disabled={stuck}
 							onRestore={may.write ? (c) => void restore(c.id) : null}
-							mayDelete={may.commit}
+							keep={may.keep}
 							onBack={back}
 							onClose={closeSide}
 						/>

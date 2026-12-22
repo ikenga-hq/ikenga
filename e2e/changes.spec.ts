@@ -504,11 +504,21 @@ test('saved copies can be put back after the toast is gone', async ({ page }, te
 	await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
 	await page.keyboard.press('Escape');
 	expect(await sent(page, 'changes_delete_copies')).toHaveLength(0);
-	await setMockResponse(page, 'changes_delete_copies', []);
-	await page.getByRole('button', { name: 'Delete all…' }).click();
-	await page.getByRole('button', { name: 'Delete all', exact: true }).click();
-	await expect(tab(page)).toContainText('No saved copies');
-	expect((await sent(page, 'changes_delete_copies'))[0].ids).toEqual(['c2', 'c1']);
+	const left = {
+		id: 'c2',
+		at: Date.now(),
+		why: 'revert',
+		who: [],
+		files: [TEST.path],
+		bytes: 5_200,
+		restoredAt: null,
+	};
+	await setMockResponse(page, 'changes_delete_copies', [left]);
+	await page.getByRole('button', { name: 'Delete all that were put back…' }).click();
+	await page.getByRole('button', { name: 'Delete copy' }).click();
+	await expect(tab(page)).toContainText('1, 5 KB in all');
+	expect((await sent(page, 'changes_delete_copies'))[0].ids).toEqual(['c1']);
+	await expect(page.getByRole('button', { name: 'Delete all that were put back…' })).toHaveCount(0);
 });
 
 test('someone who can only watch gets no ticks and no reverts', async ({ page }, testInfo) => {
@@ -537,6 +547,17 @@ test('someone who can only watch gets no ticks and no reverts', async ({ page },
 		responses: {
 			...HOST,
 			changes_view: changes([MIGRATION, ROUND, TEST]),
+			changes_copies: [
+				{
+					id: 'c1',
+					at: Date.now(),
+					why: 'revert',
+					who: [],
+					files: [TEST.path],
+					bytes: 9,
+					restoredAt: null,
+				},
+			],
 			access_status: {
 				tier: 't1',
 				store: 'ok',
@@ -558,11 +579,41 @@ test('someone who can only watch gets no ticks and no reverts', async ({ page },
 	await expect(tab(page)).toContainText('3 files changed');
 	await expect(tab(page).getByRole('checkbox')).toHaveCount(0);
 	await expect(page.getByRole('button', { name: /Revert|More for/ })).toHaveCount(0);
+	await page.getByRole('button', { name: 'Saved copies' }).click();
+	await expect(tab(page)).toContainText('Only the owner can delete saved copies.');
+	await expect(page.getByRole('button', { name: /Delete|Put back/ })).toHaveCount(0);
 	const commit = page.getByRole('button', { name: 'Commit', exact: true });
 	await expect(commit).toHaveAttribute('aria-disabled', 'true');
 	await commit.click({ force: true });
 	await shot(page, testInfo, 'changes-view-only.png');
 	expect(mock.calls.filter((c) => /changes_(stage|revert|commit$)/.test(c.cmd))).toHaveLength(0);
+});
+
+test('someone who was shared one file is told so, and nothing is asked', async ({ page }) => {
+	await look(page, 'dark');
+	await page.addInitScript((s) => sessionStorage.setItem('ikenga_share', JSON.stringify(s)), {
+		projectKey: `0190aaaa-0000-7000-8000-000000000001/${MOCK_SEAT_PROJECT.id}`,
+		projectId: MOCK_SEAT_PROJECT.id,
+		projectName: MOCK_SEAT_PROJECT.id,
+		ownerUsername: 'ned',
+		role: 'guest',
+		scope: 'artifact',
+		artifactPath: 'STATUS.md',
+	});
+	const mock = await installRemoteMock(page, {
+		tier: 't1',
+		me: { principal_id: '0190aaaa-0000-7000-8000-000000000002', username: 'ada', is_admin: false },
+		responses: HOST,
+	});
+	await page.goto('/', { waitUntil: 'domcontentloaded' });
+	await expect(page.getByRole('main')).toBeVisible({ timeout: 60_000 });
+	await expect(page.getByRole('tab', { name: 'Changed' })).toHaveCount(0);
+	const address = page.getByRole('main').getByRole('textbox').first();
+	await address.fill('/changes');
+	await address.press('Enter');
+	await expect(tab(page)).toContainText('This project’s changes aren’t shared with you');
+	await expect(tab(page)).not.toContainText('No files changed');
+	expect(mock.calls.filter((c) => c.cmd.startsWith('changes_'))).toHaveLength(0);
 });
 
 test('a narrow pane shows the list or the file, with a way back', async ({ page }, testInfo) => {

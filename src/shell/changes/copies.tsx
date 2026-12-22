@@ -15,7 +15,7 @@ export function CopiesDetail({
 	root,
 	who,
 	onRestore,
-	mayDelete,
+	keep,
 	disabled,
 	onBack,
 	onClose,
@@ -24,7 +24,8 @@ export function CopiesDetail({
 	who: WhoLooks;
 	/** Absent for someone who can only look. */
 	onRestore: ((copy: SavedCopy) => void) | null;
-	mayDelete: boolean;
+	/** Why these can't be deleted, or `null` when they can. */
+	keep: string | null;
 	disabled?: boolean;
 	onBack: () => void;
 	onClose: () => void;
@@ -38,6 +39,8 @@ export function CopiesDetail({
 	const [asked, setAsked] = useState<SavedCopy[] | null>(null);
 	const [failed, setFailed] = useState<string | null>(null);
 	const all = q.data ?? [];
+	/** Their contents are on disk again, or were. */
+	const back = all.filter((c) => c.restoredAt !== null);
 	const total = all.reduce((n, c) => n + c.bytes, 0);
 	const remove = async (copies: SavedCopy[]) => {
 		setAsked(null);
@@ -63,9 +66,9 @@ export function CopiesDetail({
 					</span>
 				)}
 				<span className="ml-auto flex shrink-0 gap-2">
-					{mayDelete && all.length > 1 && (
-						<SmallButton quiet disabled={disabled} onClick={() => setAsked(all)}>
-							Delete all…
+					{keep === null && back.length > 0 && (
+						<SmallButton quiet disabled={disabled} onClick={() => setAsked(back)}>
+							Delete all that were put back…
 						</SmallButton>
 					)}
 					<SmallButton quiet onClick={onClose}>
@@ -94,51 +97,56 @@ export function CopiesDetail({
 						When you revert something here, a copy is kept so you can put it back.
 					</Empty>
 				) : (
-					<ul className="divide-y divide-border-soft">
-						{q.data.map((c) => {
-							const names = c.files.map((p) => splitPath(p)[1]);
-							return (
-								<li key={c.id} className="flex items-center gap-3 px-3.5 py-2.5 text-[13px]">
-									<div className="min-w-0 flex-1">
-										<p title={c.files.join('\n')} className="truncate font-mono text-foreground">
-											{names.length > 3
-												? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`
-												: names.join(', ')}
-										</p>
-										<p className="text-xs text-muted-foreground">
-											{c.why === 'staged' ? 'Was ticked, then replaced' : 'Reverted'},{' '}
-											{formatRelativeTime(c.at, Date.now())}
-											{c.who.length > 0 && `, changed by ${who.nameOf(c.who)}`},{' '}
-											{sizeWords(c.bytes)}
-										</p>
-									</div>
-									{c.restoredAt ? (
-										<span className="shrink-0 text-xs text-muted-foreground">Already put back</span>
-									) : (
-										onRestore && (
+					<>
+						{keep && <p className="px-3.5 pt-3 text-xs text-muted-foreground">{keep}</p>}
+						<ul className="divide-y divide-border-soft">
+							{q.data.map((c) => {
+								const names = c.files.map((p) => splitPath(p)[1]);
+								return (
+									<li key={c.id} className="flex items-center gap-3 px-3.5 py-2.5 text-[13px]">
+										<div className="min-w-0 flex-1">
+											<p title={c.files.join('\n')} className="truncate font-mono text-foreground">
+												{names.length > 3
+													? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`
+													: names.join(', ')}
+											</p>
+											<p className="text-xs text-muted-foreground">
+												{c.why === 'staged' ? 'Was ticked, then replaced' : 'Reverted'},{' '}
+												{formatRelativeTime(c.at, Date.now())}
+												{c.who.length > 0 && `, changed by ${who.nameOf(c.who)}`},{' '}
+												{sizeWords(c.bytes)}
+											</p>
+										</div>
+										{c.restoredAt ? (
+											<span className="shrink-0 text-xs text-muted-foreground">
+												Already put back
+											</span>
+										) : (
+											onRestore && (
+												<SmallButton
+													disabled={disabled}
+													aria-label={`Put back ${filesWord(c.files.length)}: ${names.join(', ')}`}
+													onClick={() => onRestore(c)}
+												>
+													Put back
+												</SmallButton>
+											)
+										)}
+										{keep === null && (
 											<SmallButton
+												quiet
 												disabled={disabled}
-												aria-label={`Put back ${filesWord(c.files.length)}: ${names.join(', ')}`}
-												onClick={() => onRestore(c)}
+												aria-label={`Delete the copy of ${names.join(', ')}`}
+												onClick={() => setAsked([c])}
 											>
-												Put back
+												Delete…
 											</SmallButton>
-										)
-									)}
-									{mayDelete && (
-										<SmallButton
-											quiet
-											disabled={disabled}
-											aria-label={`Delete the copy of ${names.join(', ')}`}
-											onClick={() => setAsked([c])}
-										>
-											Delete…
-										</SmallButton>
-									)}
-								</li>
-							);
-						})}
-					</ul>
+										)}
+									</li>
+								);
+							})}
+						</ul>
+					</>
 				)}
 			</div>
 			<AskDialog
@@ -146,9 +154,9 @@ export function CopiesDetail({
 					asked &&
 					(asked.length === 1
 						? `Delete the copy of ${filesWord(asked[0]?.files.length ?? 0)}?`
-						: `Delete all ${asked.length} saved copies?`)
+						: `Delete the ${asked.length} copies that were put back?`)
 				}
-				act={asked?.length === 1 ? 'Delete copy' : 'Delete all'}
+				act={asked?.length === 1 ? 'Delete copy' : `Delete ${asked?.length ?? 0} copies`}
 				onAct={() => asked && void remove(asked)}
 				onCancel={() => setAsked(null)}
 			>

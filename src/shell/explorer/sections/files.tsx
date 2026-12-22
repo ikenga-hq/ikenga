@@ -58,6 +58,7 @@ import {
 import { useGitStatus } from '@/lib/shell/use-git-status';
 import { Segmented } from '@/components/ui/segmented';
 import { ChangedFiles } from './changed-files';
+import { isOneFileShare } from '@/shell/changes/use-changes';
 import { handToChi } from '@/shell/companion/companion-store';
 import { EmptyState } from '@/components/states';
 import { useEffectiveMenu } from '@/lib/actions/store';
@@ -1211,7 +1212,7 @@ export function FilesSection(_ctx: { projectId: string }) {
 	const setShowIgnored = useFilesStore((s) => s.setShowIgnored);
 	const scrollerRef = useRef<HTMLDivElement | null>(null);
 	// "Changed" is about the project's own folder; extra folders stay in All.
-	const changedRoot = activeProject?.root_path?.replace(/(.)\/+$/, '$1') || null;
+	const changedRoot = isOneFileShare() ? null : activeProject?.root_path?.replace(/(.)\/+$/, '$1') || null;
 	const [showing, setShowing] = useState<'all' | 'changed'>('all');
 	const changed = showing === 'changed' && changedRoot !== null;
 

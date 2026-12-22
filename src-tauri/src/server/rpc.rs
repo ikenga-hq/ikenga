@@ -926,6 +926,10 @@ pub async fn rpc_handler(
         "changes_commit_stop" => rpc_changes::commit_stop(&state, &payload.args).await,
         "changes_last_by" => rpc_changes::last_by(&state, &payload.args).await,
         "changes_delete_copies" => rpc_changes::delete_copies(&state, &payload.args).await,
+        "changes_copies_everywhere" => rpc_changes::copies_everywhere(&state).await,
+        "changes_delete_left_copies" => {
+            rpc_changes::delete_left_copies(&state, &payload.args).await
+        }
         "changes_undo_commit" => rpc_changes::undo_commit(&state, &payload.args).await,
 
         // --- Pin screenshots, agent-config scaffold, pkg manifest / workspace

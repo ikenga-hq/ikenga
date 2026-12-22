@@ -265,6 +265,8 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         changes::changes_undo_commit,
         changes::changes_last_by,
         changes::changes_delete_copies,
+        changes::changes_copies_everywhere,
+        changes::changes_delete_left_copies,
         // ── notifications ───────────────────────────────────────────────────
         // WP-40 aggregation table (D-07 notification centre)
         notifications::notifications_list,

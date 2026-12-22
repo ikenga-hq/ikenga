@@ -6143,6 +6143,17 @@ export const changesCommitStop = (root: string, id: string) =>
 /** Deletes saved copies for good; answers what is left. */
 export const changesDeleteCopies = (root: string, ids: string[]) =>
 	invoke<SavedCopy[]>('changes_delete_copies', { root, ids });
+/** The saved copies of one project folder. `gone`: the folder isn't there. */
+export interface CopiesOf {
+	root: string;
+	gone: boolean;
+	copies: number;
+	bytes: number;
+}
+export const changesCopiesEverywhere = () => invoke<CopiesOf[]>('changes_copies_everywhere', {});
+/** Deletes the copies of a folder that is gone; refused while it is there. */
+export const changesDeleteLeftCopies = (root: string) =>
+	invoke<CopiesOf[]>('changes_delete_left_copies', { root });
 /** Who last changed a file of the project (`path` from its root), and when.
  *  `null`: not recorded, which is also the answer once anything else has
  *  changed the file. For any surface, not only the Changes tab. */
