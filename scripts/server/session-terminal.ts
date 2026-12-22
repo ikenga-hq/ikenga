@@ -133,7 +133,11 @@ export async function terminalChecks(
 					await say(pty, 'PROBE:shell:cp /etc/hostname unasked.txt');
 					await sleep(1500);
 					must(!existsSync(join(work, 'unasked.txt')), 'it wrote without asking');
-					note = '; it could not write there without asking';
+					// But a command they saved a rule for runs, as the person is told.
+					await say(pty, 'PROBE:shell:touch by-rule.txt');
+					await sleep(1500);
+					must(existsSync(join(work, 'by-rule.txt')), 'it asked, so what it says is wrong');
+					note = '; it wrote there without asking only by a saved rule';
 				}
 				await sleep(1000);
 				await host.type(pty, '\x15/exit');
