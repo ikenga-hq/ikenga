@@ -10,5 +10,5 @@ A new studio page for working on one artifact.
 - You can answer the session's request beside the page.
 - Clicking a part that can't be pictured still lets you comment on it.
 - A text edit changes only that text in the file. Spacing elsewhere stays as it was.
-- Pages up to 10 MB can be edited in the studio.
+- Pages up to 10 MB can be edited in the studio. The desktop app showed any page over 4 MB as blank; it now shows it.
 - "Split into files" never replaces files in a folder that exists.
