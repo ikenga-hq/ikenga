@@ -428,6 +428,17 @@ function saveHeld(): boolean {
 	return useTerminalStore.getState().restoreError?.holdsSave === true;
 }
 
+/** `spec` without its opening prompt. */
+function withoutPrompt(spec: TerminalTab['spec']): TerminalTab['spec'] {
+	return spec.wrap?.prompt ? { ...spec, wrap: { ...spec.wrap, prompt: null } } : spec;
+}
+
+function forgetPrompt(id: string): void {
+	useTerminalStore.setState((s) => ({
+		tabs: s.tabs.map((t) => (t.id === id ? { ...t, spec: withoutPrompt(t.spec) } : t)),
+	}));
+}
+
 /**
  * The one way to get a tab's PTY: attaches when the tab carries a `ptyId`,
  * otherwise spawns. Single-flight per tab id (see `acquirePty`), so the
@@ -492,6 +503,9 @@ export function openTabPty(tab: TerminalTab, opts: { forceEphemeral?: boolean } 
 			// Tee PTY bytes into a per-session ring buffer so iyke can read the
 			// visible/scrollback content without screenshotting xterm's canvas.
 			attachCapture(tab.id, pty);
+			// The agent has its opening prompt now. A later start of this tab
+			// must not hand it over again.
+			if (!attachId) forgetPrompt(tab.id);
 			store.setPtyId(tab.id, pty.id, pty.mode);
 			store.setStatus(tab.id, 'running');
 		}
@@ -536,6 +550,10 @@ function toRestoredTab(
 
 	return {
 		...p,
+		// Saved with its prompt, by an older version or a quit mid-start: whether
+		// the agent got it is unknown, and doing the work twice is the worse
+		// mistake.
+		spec: withoutPrompt(p.spec),
 		ptyId: null,
 		mode: p.mode ?? 'ephemeral',
 		// Restored tabs that were active before app exit restart in 'spawning' status
