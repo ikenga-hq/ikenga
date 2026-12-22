@@ -173,8 +173,13 @@ function ChangesPage({ root }: { root: string }) {
 		setInDetail(false);
 	};
 
-	const committing = view?.committing != null;
-	const stuck = busy || committing || view?.blocked != null;
+	// Its result can be here before the list that no longer has it under way:
+	// nothing is running then, and nothing may start until that list is in.
+	const waiting = view?.committing != null;
+	const over =
+		progress !== null && progress.state !== 'running' && progress.id === view?.committing;
+	const committing = waiting && !over;
+	const stuck = busy || waiting || view?.blocked != null;
 	const tick = (of: readonly Row[], on: boolean) =>
 		void run((at) => changesStage(at, itemsOf(of), on)).then((r) => savedNote(r));
 	const savedNote = (r: ChangesReply | null) => {
@@ -418,11 +423,12 @@ function ChangesPage({ root }: { root: string }) {
 					{may.write ? (
 						<CommitBox
 							view={view}
+							committing={committing}
 							message={message}
 							onMessage={(m) => setDraft(root, m)}
 							block={commitBlock(view, message, may)}
 							progress={committing ? progress : null}
-							busy={busy}
+							busy={busy || waiting}
 							onCommit={commit}
 							onStop={() => view.committing && void changesCommitStop(root, view.committing)}
 						/>
@@ -578,6 +584,7 @@ function Failure({
 
 function CommitBox({
 	view,
+	committing,
 	message,
 	onMessage,
 	block,
@@ -587,6 +594,7 @@ function CommitBox({
 	onStop,
 }: {
 	view: ChangesView;
+	committing: boolean;
 	message: string;
 	onMessage: (m: string) => void;
 	block: string | null;
@@ -595,7 +603,6 @@ function CommitBox({
 	onCommit: () => void;
 	onStop: () => void;
 }) {
-	const committing = view.committing != null;
 	const n = tickedFiles(view).length;
 	return (
 		<div className="flex shrink-0 flex-col gap-1.5 border-t border-border px-3.5 py-3">
