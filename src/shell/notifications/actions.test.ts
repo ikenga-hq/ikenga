@@ -276,6 +276,16 @@ describe('notificationActionButtons', () => {
 		expect(isPermissionAskLive(legacyUnread, NOW)).toBe(true);
 	});
 
+	it('a request mirrored from a desktop can be answered until its own deadline', () => {
+		const mirrored = (expiresAtMs: number) =>
+			row({
+				action: { kind: 'permission.decide', via: 'relay', key: 'permission:session:s:r', expiresAtMs },
+			});
+		const later = NOW + 60 * 60_000;
+		expect(isPermissionAskLive(mirrored(later + 1), later)).toBe(true);
+		expect(isPermissionAskLive(mirrored(later), later)).toBe(false);
+	});
+
 	it('an ACP ask is answerable inline while the round-trip waits (WP-75), then open-only', () => {
 		const acp = {
 			kind: 'permission.decide',
