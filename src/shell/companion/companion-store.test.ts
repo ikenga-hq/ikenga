@@ -1,6 +1,6 @@
 // Companion store — C2 (auto-expand triggers, spec §5.2) and C3 (permission
 // card resolve + 5 s undo, spec §5.6), plus the session-tab contract
-// (selecting a tab sets panel scope AND G-STATE's activeTarget).
+// (selecting a tab sets what is shown, never where instructions go).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -140,16 +140,15 @@ describe('C2 — auto-expand triggers (§5.2)', () => {
 		expect(s.focusPending).toBe(true);
 	});
 
-	it('a tab dropped into the Companion expands and selects it (scope + target)', () => {
+	it('a tab dropped into the Companion expands and shows it, and leaves the target alone', () => {
+		const before = useShellStore.getState().companion.activeTarget;
 		useCompanionStore.getState().appendView({ kind: 'terminal', sessionId: 'term-a' });
 		const s = useCompanionStore.getState();
 		expect(s.state).toBe('expanded');
 		expect(s.tabs).toEqual([{ kind: 'terminal', sessionId: 'term-a' }]);
 		expect(s.panelScopeSessionId).toBe('term-a');
-		expect(useShellStore.getState().companion.activeTarget).toEqual({
-			kind: 'session',
-			session_id: 'term-a',
-		});
+		expect(s.railSelection).toEqual({ kind: 'session', session_id: 'term-a' });
+		expect(useShellStore.getState().companion.activeTarget).toEqual(before);
 	});
 
 	it('re-dropping the same session selects the existing tab instead of duplicating it', () => {
@@ -163,19 +162,17 @@ describe('C2 — auto-expand triggers (§5.2)', () => {
 });
 
 describe('session tabs', () => {
-	it('selecting a tab sets both the panel scope and companion.activeTarget', () => {
+	it('selecting a tab shows it without moving the target', () => {
 		useCompanionStore.setState({
 			tabs: [
 				{ kind: 'terminal', sessionId: 'a' },
 				{ kind: 'terminal', sessionId: 'b' },
 			],
 		});
+		const before = useShellStore.getState().companion.activeTarget;
 		useCompanionStore.getState().selectSession(1);
 		expect(useCompanionStore.getState().panelScopeSessionId).toBe('b');
-		expect(useShellStore.getState().companion.activeTarget).toEqual({
-			kind: 'session',
-			session_id: 'b',
-		});
+		expect(useShellStore.getState().companion.activeTarget).toEqual(before);
 	});
 
 	it('closing the scoped tab clears the scope (the PTY is not touched)', () => {

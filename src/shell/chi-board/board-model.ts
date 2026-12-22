@@ -82,13 +82,6 @@ export function countLine(seats: readonly SeatView[], unseatedCount: number): st
 	return parts.join(' · ');
 }
 
-/** The state cell's word (G-SEATS §2.1). No invented duration: an idle or
- *  run time the host doesn't report is not shown (D-09 revision 2). */
-export function stateWord(seat: Pick<SeatView, 'status' | 'agent'>): string {
-	if (seat.status === 'live' && seat.agent === 'starting') return 'live · starting';
-	return seat.status;
-}
-
 /** The mount readout a board cell shows — `short` in a normal pane, `long`
  *  when the pane is wide (a container query). Never part of the address. */
 export interface MountText {

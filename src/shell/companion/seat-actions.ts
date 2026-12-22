@@ -10,8 +10,8 @@ import { create } from 'zustand';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { findLeaf, getLeafIdsInOrder, type MoveTabMode } from '@/lib/panes/pane-reducer';
 import type { PaneNode } from '@/lib/panes/types';
-import { cachedSeat, cachedSeats, invalidateSeats, seatErrorOf, UI_SEAT_CLIENT } from '@/lib/queries/seats';
-import { type CompanionTarget, useShellStore } from '@/lib/shell/shell-store';
+import { cachedSeat, invalidateSeats, seatErrorOf, UI_SEAT_CLIENT } from '@/lib/queries/seats';
+import { type CompanionTarget, isSidebarHidden, useShellStore } from '@/lib/shell/shell-store';
 import {
 	chiCancel,
 	ptyKill,
@@ -96,13 +96,18 @@ export function openSeatForm(init: SeatFormInit = {}): void {
 export function closeSeatForm(opts: { returnFocus?: boolean } = {}): void {
 	useSeatUi.setState({ form: null });
 	if (opts.returnFocus === false) return;
-	// The rail remounts on the next commit; focus its button then.
+	// The panel remounts on the next commit; focus after that. With the Chi
+	// sidebar out of view there is no *New seat* button, so the box takes it.
 	setTimeout(() => {
-		document.querySelector<HTMLElement>('[data-new-seat]')?.focus();
+		document
+			.querySelector<HTMLElement>('[data-new-seat], [data-companion-dispatch]')
+			?.focus();
 	}, 0);
 }
 
+/** Rename in place, in the Chi sidebar: it comes into view first. */
 export function startRename(seatId: string): void {
+	showSessionList();
 	useSeatUi.setState({ renaming: seatId });
 }
 
@@ -110,7 +115,7 @@ export function cancelRename(): void {
 	useSeatUi.setState({ renaming: null });
 }
 
-// ─── Selection = target + panel scope (§9.1) ────────────────────────────────
+// ─── Selection (what the Companion shows) and target (who gets the text) ───
 
 export function selectSeat(seat: SeatView): void {
 	useCompanionStore.getState().selectRail({ kind: 'seat', seat_id: seat.id }, seatSessionRef(seat));
@@ -120,9 +125,35 @@ export function selectSession(sessionId: string): void {
 	useCompanionStore.getState().selectRail({ kind: 'session', session_id: sessionId }, sessionId);
 }
 
-/** *Make dispatch target* — the same act as selecting (D-09: selection ≡ target). */
+export function targetFor(sel: RailSelection): CompanionTarget {
+	return sel.kind === 'seat'
+		? { kind: 'seat', seat_id: sel.seat_id }
+		: { kind: 'session', session_id: sel.session_id };
+}
+
+/** *Make dispatch target*: instructions go here from now on, and it is shown. */
 export function makeTarget(sel: RailSelection, scope: string | null): void {
 	useCompanionStore.getState().selectRail(sel, scope);
+	useShellStore.getState().setCompanionTarget(targetFor(sel));
+}
+
+/** Put focus on the shown session's open request, once it has rendered. */
+export function focusRequest(sessionId: string | null): void {
+	setTimeout(() => {
+		const card = [...document.querySelectorAll<HTMLElement>('[data-permission-card]')].find(
+			(el) =>
+				el.dataset.status === 'pending' &&
+				(!sessionId || el.dataset.permissionSession === sessionId)
+		);
+		(card ?? document.querySelector<HTMLElement>('[data-request] button'))?.focus();
+	}, 0);
+}
+
+/** Bring the Chi sidebar's session list into view. */
+export function showSessionList(): void {
+	const shell = useShellStore.getState();
+	shell.setActiveMode('chi');
+	if (isSidebarHidden(shell)) shell.setSidebarCollapsed(false);
 }
 
 // ─── Where a session is mounted (a readout, never part of the address) ─────
@@ -370,10 +401,14 @@ export function removeSeat(seat: SeatView, next: { sel: RailSelection; scope: st
 	const wasTarget = target.kind === 'seat' && target.seat_id === seat.id;
 	useSeatUi.setState((s) => ({ removing: { ...s.removing, [seat.id]: true }, confirmRemove: null }));
 	if (wasSelected || wasTarget) {
-		if (next) companion.selectRail(next.sel, next.scope);
-		else {
-			useCompanionStore.setState({ railSelection: null, panelScopeSessionId: null });
-			useShellStore.getState().setCompanionTarget({ kind: 'new', engine_id: null });
+		if (wasSelected) {
+			if (next) companion.selectRail(next.sel, next.scope);
+			else useCompanionStore.setState({ railSelection: null, panelScopeSessionId: null });
+		}
+		if (wasTarget) {
+			useShellStore
+				.getState()
+				.setCompanionTarget(next ? targetFor(next.sel) : { kind: 'new', engine_id: null });
 		}
 	}
 	undoTimers.set(
@@ -396,6 +431,7 @@ export function removeSeat(seat: SeatView, next: { sel: RailSelection; scope: st
 				if (t) clearTimeout(t);
 				undoTimers.delete(key);
 				dropPending('remove', seat.id);
+				if (wasTarget) useShellStore.getState().setCompanionTarget(target);
 				selectSeat(seat);
 			},
 		},
@@ -464,7 +500,7 @@ export async function resumeSeat(seat: SeatView): Promise<string | null> {
 	if (cancelPendingClear(seat.id)) dropPending('clear', seat.id);
 	try {
 		const r = await occupyVacantSeat(seat.id, 'resume');
-		selectSeat(r.seat);
+		makeTarget({ kind: 'seat', seat_id: r.seat.id }, seatSessionRef(r.seat));
 		showSeatNotice(`Resumed ${label} in ${atName(seat.name)}`);
 		return r.terminalId;
 	} catch (err) {
@@ -478,7 +514,7 @@ export async function fillSeat(seat: SeatView): Promise<void> {
 		// Filling inside a Clear window: the history goes first, as the rail shows.
 		await flushPendingClear(seat.id);
 		const r = await occupyVacantSeat(seat.id, 'fill');
-		selectSeat(r.seat);
+		makeTarget({ kind: 'seat', seat_id: r.seat.id }, seatSessionRef(r.seat));
 		showSeatNotice(`Filled ${atName(seat.name)} with ${sessionName(r.terminalId)}`);
 	} catch (err) {
 		fail(err);
@@ -613,19 +649,7 @@ export function cycleIn(list: readonly CompanionTarget[], current: CompanionTarg
 	return list[(i + dir + list.length) % list.length] ?? null;
 }
 
-/** Apply a target from the picker / the cycle: seats and sessions select the
- *  rail row too; *New session on…* / *Persistent run* move only the chip. */
+/** Apply a target from the picker / the cycle. What the Companion shows stays. */
 export function applyTarget(t: CompanionTarget): void {
-	if (t.kind === 'seat') {
-		const projectId = useShellStore.getState().activeProject.id;
-		const seat = cachedSeats(projectId)?.find((s) => s.id === t.seat_id);
-		if (seat) selectSeat(seat);
-		else useShellStore.getState().setCompanionTarget(t);
-		return;
-	}
-	if (t.kind === 'session') {
-		selectSession(t.session_id);
-		return;
-	}
 	useShellStore.getState().setCompanionTarget(t);
 }

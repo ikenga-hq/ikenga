@@ -57,7 +57,7 @@ export function StateMark({ kind }: { kind: 'waiting' | 'failed' | 'working' | '
 }
 
 /** "4 min left to answer. After that it counts as Deny." */
-function TimeLeft({ row, now }: { row: NotificationRow; now: number }) {
+export function TimeLeft({ row, now }: { row: NotificationRow; now: number }) {
 	const deadline = askDeadline(row);
 	if (deadline == null) return null;
 	const left = deadline - now;
@@ -66,11 +66,7 @@ function TimeLeft({ row, now }: { row: NotificationRow; now: number }) {
 	// A conversation's request waits for hours, a terminal's for minutes.
 	const hours = Math.round(minutes / 60);
 	const time =
-		minutes < 1
-			? 'Less than a minute'
-			: minutes < 90
-				? `${minutes} min`
-				: `About ${hours} hours`;
+		minutes < 1 ? 'Less than a minute' : minutes < 90 ? `${minutes} min` : `About ${hours} hours`;
 	return (
 		<div className="flex flex-col gap-1.5">
 			<div aria-hidden="true" className="h-1 overflow-hidden rounded-full bg-[var(--border)]">
@@ -93,7 +89,7 @@ const LONG_CHARS = 900;
 
 /** The whole request. It wraps and is never cut; a long one scrolls, and then
  *  the box is a Tab stop so the keyboard can reach the rest. */
-function RequestText({ text }: { text: string }) {
+export function RequestText({ text }: { text: string }) {
 	const long = text.length > LONG_CHARS || text.split('\n').length > LONG_LINES;
 	const box =
 		'rounded-[var(--radius-sm)] border border-border bg-[var(--bg-sunken)] px-2.5 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring';

@@ -29,7 +29,7 @@ import {
 	copyText,
 	createSeat,
 	type CreateSeatStart,
-	selectSeat,
+	makeTarget,
 	type SeatFormInit,
 } from './seat-actions';
 import {
@@ -38,6 +38,7 @@ import {
 	engineShort,
 	iykeSeatCreate,
 	seatScope,
+	seatSessionRef,
 } from './seat-model';
 import type { SeatRoster, UnseatedSession } from './seat-roster';
 import { sessionName } from './seat-sessions';
@@ -281,7 +282,7 @@ export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormI
 			});
 			// Focus follows the selection to the new seat, not back to *New seat*.
 			closeSeatForm({ returnFocus: false });
-			selectSeat(seat);
+			makeTarget({ kind: 'seat', seat_id: seat.id }, seatSessionRef(seat));
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));
 		} finally {

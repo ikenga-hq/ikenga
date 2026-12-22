@@ -80,6 +80,18 @@ export function engineShort(engineId: string): string {
 	return engineId === 'claude-code' ? 'claude' : engineId;
 }
 
+const ENGINE_NAMES: Record<string, string> = {
+	'claude-code': 'Claude Code',
+	codex: 'Codex',
+	'antigravity-cli': 'Antigravity',
+	gemini: 'Gemini',
+};
+
+/** An engine's own name, for people (`claude-code` → `Claude Code`). */
+export function engineName(engineId: string | null): string {
+	return engineId ? (ENGINE_NAMES[engineId] ?? engineId) : 'Shell';
+}
+
 /** Terminal wrap engine → Chi engine id (§4.3). `gemini` has no Chi id. */
 export function chiEngineForWrap(wrap: string | null | undefined): string | null {
 	switch (wrap) {
