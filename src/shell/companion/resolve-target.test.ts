@@ -13,7 +13,15 @@ vi.mock('@/lib/tauri-cmd', () => ({
 	chiResume: (...a: unknown[]) => chiResume(...(a as [])),
 }));
 
-const ptys = new Map<string, { id: string; mode: 'ephemeral' | 'persistent'; exited: boolean }>();
+const ptys = new Map<
+	string,
+	{
+		id: string;
+		mode: 'ephemeral' | 'persistent';
+		exited: boolean;
+		send?: (data: string) => Promise<void>;
+	}
+>();
 vi.mock('@/terminal/pty-registry', () => ({
 	getPty: (id: string) => ptys.get(id),
 }));
@@ -85,6 +93,18 @@ describe('resolveTarget — live terminal (PTY inject)', () => {
 		);
 		expect(chiRun).not.toHaveBeenCalled();
 		expect(chiResume).not.toHaveBeenCalled();
+	});
+
+	it('a background terminal that didn’t take the text is an error', async () => {
+		const send = vi.fn(async (_: string) => {});
+		ptys.set('term-1', { id: 'pty-1', mode: 'persistent', exited: false, send });
+		await resolveTarget({ kind: 'session', session_id: 'term-1' }).send('hi');
+		expect(send).toHaveBeenCalledWith('hi\r');
+		send.mockRejectedValueOnce(new Error('unknown pty id'));
+		await expect(
+			resolveTarget({ kind: 'session', session_id: 'term-1' }).send('hi')
+		).rejects.toThrow('unknown pty id');
+		expect(ptyWrite).not.toHaveBeenCalled();
 	});
 
 	it('writes just the text when there is no context', async () => {

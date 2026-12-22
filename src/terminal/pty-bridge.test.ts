@@ -325,6 +325,43 @@ describe('Pty daemon proxy & continuity (WP-01 & WP-02)', () => {
 		fetchSpy.mockRestore();
 	});
 
+	it('send() resolves only once the daemon has the text', async () => {
+		vi.mocked(ptyDaemonInfo).mockResolvedValue({
+			available: true,
+			mode: 'persistent',
+			host: '127.0.0.1',
+			port: 4000,
+			token: 'test-token',
+			httpUrl: 'http://127.0.0.1:4000',
+			wsUrl: 'ws://127.0.0.1:4000',
+		});
+		resetDaemonInfoCache();
+		const answer = (body: unknown) => ({ ok: true, json: async () => body }) as Response;
+		const fetchSpy = vi
+			.spyOn(globalThis, 'fetch')
+			.mockResolvedValueOnce(answer({ ok: true, data: { pty_id: 'daemon-pty-3' } }));
+		const pty = await Pty.spawn({ cmd: ['bash'], cwd: '/tmp' });
+
+		fetchSpy.mockResolvedValueOnce(answer({ ok: true, data: true }));
+		await pty.send('hi\r');
+		expect(fetchSpy).toHaveBeenLastCalledWith(
+			'http://127.0.0.1:4000/api/rpc',
+			expect.objectContaining({
+				body: JSON.stringify({ cmd: 'pty_write', args: { id: 'daemon-pty-3', data: 'hi\r' } }),
+			})
+		);
+		fetchSpy.mockResolvedValueOnce(answer({ ok: false, error: 'unknown pty id: daemon-pty-3' }));
+		await expect(pty.send('hi\r')).rejects.toThrow('unknown pty id');
+		fetchSpy.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+		await expect(pty.send('hi\r')).rejects.toThrow('didn’t confirm it');
+		pty.exited = true;
+		await expect(pty.send('hi\r')).rejects.toThrow('has ended');
+
+		vi.mocked(ptyDaemonInfo).mockResolvedValue(null);
+		resetDaemonInfoCache();
+		fetchSpy.mockRestore();
+	});
+
 	it('routes kill() through daemon RPC for persistent PTYs', async () => {
 		vi.mocked(ptyDaemonInfo).mockResolvedValue({
 			available: true,
