@@ -3,11 +3,25 @@
 
 const PREFIX = 'ikenga.unsaved.';
 
-export function keepText(key: string, value: unknown): void {
+/** False when it couldn't be kept: storage is full or off. What is on screen is
+ *  still there to copy. */
+export function keepText(key: string, value: unknown): boolean {
 	try {
 		localStorage.setItem(PREFIX + key, JSON.stringify(value));
+		return true;
 	} catch {
-		// Storage is full or off: what is on screen is still there to copy.
+		return false;
+	}
+}
+
+/** The keys in use that start with `start`. */
+export function keptTextKeys(start: string): string[] {
+	try {
+		return Object.keys(localStorage)
+			.filter((k) => k.startsWith(PREFIX + start))
+			.map((k) => k.slice(PREFIX.length));
+	} catch {
+		return [];
 	}
 }
 
