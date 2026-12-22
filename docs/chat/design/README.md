@@ -150,7 +150,7 @@ New bindings go in the keymap registry under a new `conversationFocus` key. None
 
 ## Points for the spec
 
-The spec was not changed. These are gaps or tensions the design ran into.
+These are gaps or tensions the design ran into, written before the spec was merged. The spec now answers 3 (§6.1) and 8 to 12 (§6.6), and part of 1 (§6.3 says who answered, by device name). The rest are still open.
 
 1. **§6.3: who answered.** "Someone else already answered" needs the person, device, decision and time. `ask_resolved` is described as carrying only the notification id.
 2. **§7: the rule behind "Always".** The card needs the exact rule text. Claude sends it in `permission_suggestions`.
