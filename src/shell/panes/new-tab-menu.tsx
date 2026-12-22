@@ -1,13 +1,24 @@
+import { useQuery } from '@tanstack/react-query';
 import { Command } from 'cmdk';
-import { Hash, MessageSquarePlus, Terminal as TerminalIcon } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import {
+	FilePlus2,
+	LayoutGrid,
+	MessageSquarePlus,
+	RotateCcw,
+	Search,
+	Terminal as TerminalIcon,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { CommandRow, type CommandRowProps } from '@/components/ui/command-row';
+import { EngineLogo } from '@/conversation/engine-logo';
 import { labelFor } from '@/lib/keymap/registry';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import type { LeafNode, PaneView } from '@/lib/panes/types';
+import { isUnderProjectRoot } from '@/lib/paths/project-root';
+import { formatRelativeTime } from '@/lib/relative-time';
+import { useShellStore } from '@/lib/shell/shell-store';
 import { useDefaultShellProfile } from '@/lib/shell-profiles';
 import { currentShare } from '@/lib/transport';
-import { EngineLogo } from '@/conversation/engine-logo';
 import {
 	conversationTitle,
 	NEW_CONVERSATION,
@@ -17,14 +28,24 @@ import {
 	useConversationsEnabled,
 } from '@/shell/conversations/store';
 import { NAV_GROUPS } from '@/shell/nav-config';
+import type { AgentWrapOpts } from '@/terminal/claude-wrap';
 import { createClaudeTerminalSession, createTerminalSession } from '@/terminal/single-terminal';
-import { TerminalGlyph, useTerminalName, useUnseenTerminals } from './unseen-terminals';
+import { listViewerRecents } from '@/viewer/lib/recents';
+import { useTabLook } from './tab-look';
+import { useUnseenTerminals } from './unseen-terminals';
+
+export interface Anchor {
+	top: number;
+	left: number;
+	/** How tall the list may be. */
+	room: number;
+}
 
 interface NewTabMenuProps {
 	leaf: LeafNode;
 	open: boolean;
 	onClose: () => void;
-	anchor: { top: number; left: number } | null;
+	anchor: Anchor | null;
 }
 
 export function NewTabMenu({ leaf, open, onClose, anchor }: NewTabMenuProps) {
@@ -32,30 +53,43 @@ export function NewTabMenu({ leaf, open, onClose, anchor }: NewTabMenuProps) {
 	const focusPane = usePaneStore((s) => s.focusPane);
 	const { profiles, selectedProfile, readError } = useDefaultShellProfile();
 
+	// Read through a ref: callers hand over a new `onClose` on every render.
+	const close = useRef(onClose);
+	close.current = onClose;
 	// Click outside to close. Defer one tick so the click that opened the
 	// menu isn't itself caught here.
 	useEffect(() => {
 		if (!open) return;
-		const onDown = () => onClose();
-		const onKey = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') onClose();
-		};
-		const t = setTimeout(() => {
-			window.addEventListener('mousedown', onDown);
-			window.addEventListener('keydown', onKey);
-		}, 0);
+		const from = document.activeElement;
+		const onDown = () => close.current();
+		const t = setTimeout(() => window.addEventListener('mousedown', onDown), 0);
 		return () => {
 			clearTimeout(t);
 			window.removeEventListener('mousedown', onDown);
-			window.removeEventListener('keydown', onKey);
+			// Back to what opened it, unless something else has the keyboard now.
+			if (document.activeElement === document.body && from instanceof HTMLElement) from.focus();
 		};
-	}, [open, onClose]);
+	}, [open]);
 
 	const [search, setSearch] = useState('');
+	/** The shells or pages behind a row that names a few of them. */
+	const [shown, setShown] = useState<'shells' | 'pages' | null>(null);
+	useEffect(() => {
+		if (open) return;
+		setSearch('');
+		setShown(null);
+	}, [open]);
 	const conversationsOn = useConversationsEnabled();
 	const { rows: conversations } = useConversations();
 	const unseen = useUnseenTerminals();
-	const nameOf = useTerminalName();
+	const lookOf = useTabLook();
+	const root = useShellStore((s) => s.activeProject?.root_path ?? null);
+	const recents = useQuery({
+		queryKey: ['viewer-recents', 'new-tab'],
+		queryFn: () => listViewerRecents(50),
+		enabled: open && !currentShare(),
+	});
+	const canReopen = usePaneStore((s) => s.closedHistory.length > 0);
 
 	if (!open || !anchor) return null;
 
@@ -64,11 +98,34 @@ export function NewTabMenu({ leaf, open, onClose, anchor }: NewTabMenuProps) {
 		addTab(leaf.id, view);
 		onClose();
 	}
+	const openShell = (p: { cmd: string[]; label: string }) =>
+		commit({ kind: 'terminal', sessionId: createTerminalSession({ cmd: p.cmd, title: p.label }) });
+	const openAgent = (opts: AgentWrapOpts, title?: string) =>
+		commit({ kind: 'terminal', sessionId: createClaudeTerminalSession(opts, title) });
+
+	const typed = search.trim() !== '';
+	const otherShells = profiles.filter((p) => p.id !== selectedProfile.id);
+	const wsl = profiles.filter((p) => p.kind === 'wsl');
+	const pages = NAV_GROUPS.flatMap((g) => g.items);
+	const files = (recents.data ?? [])
+		.filter((r) => root !== null && isUnderProjectRoot(r.path, root))
+		.slice(0, typed ? 50 : 3);
+	const fewOf = (names: string[], n: number) =>
+		names.length > n
+			? `${names.slice(0, n).join(', ')}, ${names.length - n} more`
+			: names.join(', ');
 
 	return (
 		<div
+			role="dialog"
+			aria-label="New tab"
 			onMouseDown={(e) => e.stopPropagation()}
-			className="fixed z-50 w-80 overflow-hidden rounded-md border border-border bg-popover text-popover-foreground shadow-lg"
+			onKeyDown={(e) => {
+				if (e.key !== 'Escape') return;
+				e.stopPropagation();
+				onClose();
+			}}
+			className="fixed z-50 w-[340px] max-w-[calc(100vw-16px)] overflow-hidden rounded-[var(--radius-lg)] border border-[var(--edge)] bg-[var(--bg-surface)] text-[13px] text-popover-foreground shadow-lg"
 			style={{ top: anchor.top, left: anchor.left }}
 		>
 			<Command label="New tab" className="flex flex-col">
@@ -76,47 +133,113 @@ export function NewTabMenu({ leaf, open, onClose, anchor }: NewTabMenuProps) {
 					autoFocus
 					value={search}
 					onValueChange={setSearch}
-					placeholder="Open…"
-					className="w-full border-b border-border bg-transparent px-3 py-2 text-xs outline-none placeholder:text-muted-foreground"
+					placeholder="Open a session, file or page"
+					className="h-10 w-full border-b border-border bg-transparent px-3 text-[13px] text-foreground outline-none placeholder:text-muted-foreground"
 				/>
-				<Command.List className="max-h-72 overflow-y-auto p-1">
-					<Command.Empty className="py-4 text-center text-xs text-muted-foreground">
-						No matches.
-					</Command.Empty>
-
-					{unseen.length > 0 && (
-						<Command.Group
-							heading="Running, not open here"
-							className="text-xs text-muted-foreground"
-						>
-							{unseen.map((t) => (
+				<Command.List
+					style={{ maxHeight: anchor.room }}
+					className="overflow-y-auto p-1 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:text-muted-foreground"
+				>
+					<Command.Group heading="Start">
+						{conversationsOn && !currentShare() && (
+							<MenuItem
+								onSelect={() => {
+									rememberSessionKind('conversation');
+									commit({ kind: 'conversation', sessionId: NEW_CONVERSATION });
+								}}
+								Icon={MessageSquarePlus}
+								label="New conversation"
+							/>
+						)}
+						<MenuItem
+							onSelect={() => openAgent({})}
+							leading={<EngineLogo engine="claude-code" decorative />}
+							label="New Claude session"
+							shortcut={labelFor('pane.new-claude-terminal')}
+						/>
+						<MenuItem
+							// Plan, review and orchestrate work starts on the catalog's plan
+							// model (WP-11) unless one is chosen.
+							onSelect={() => openAgent({ role: 'plan' }, 'claude · plan')}
+							leading={<EngineLogo engine="claude-code" decorative />}
+							label="New Claude session, plan first"
+						/>
+						{(typed || shown === 'shells') &&
+							wsl.map((p) => (
 								<MenuItem
-									key={t.id}
-									value={`${nameOf(t.id)} ${t.id}`}
-									onSelect={() => commit({ kind: 'terminal', sessionId: t.id })}
-									leading={<TerminalGlyph tab={t} />}
-									label={nameOf(t.id)}
+									key={`claude-${p.id}`}
+									onSelect={() => openAgent({ shellTarget: 'wsl', wslDistro: p.distro })}
+									leading={<EngineLogo engine="claude-code" decorative />}
+									label={`New Claude session in ${p.label}`}
 								/>
 							))}
+						<MenuItem
+							onSelect={() => openAgent({ engine: 'codex' }, 'codex')}
+							leading={<EngineLogo engine="codex" decorative />}
+							label="New Codex session"
+						/>
+						{readError && (
+							// Couldn't read the saved default / custom shells: say the
+							// terminal below is a fallback instead of opening it silently.
+							<div
+								role="alert"
+								data-testid="new-tab-shell-read-error"
+								className="px-2 py-1.5 text-xs text-[var(--danger-text)]"
+							>
+								{readError}
+							</div>
+						)}
+						<MenuItem
+							onSelect={() => openShell(selectedProfile)}
+							Icon={TerminalIcon}
+							label="New terminal"
+							detail={selectedProfile.label}
+							shortcut={labelFor('pane.new-shell-terminal')}
+						/>
+						{!typed && shown !== 'shells' && otherShells.length > 0 && (
+							<MenuItem
+								onSelect={() => setShown('shells')}
+								Icon={TerminalIcon}
+								label="Other shells"
+								detail={fewOf(
+									otherShells.map((p) => p.label),
+									2
+								)}
+							/>
+						)}
+						{(typed || shown === 'shells') &&
+							otherShells.map((p) => (
+								<MenuItem
+									key={p.id}
+									onSelect={() => openShell(p)}
+									Icon={TerminalIcon}
+									label={p.label}
+									detail={p.cmd.join(' ')}
+								/>
+							))}
+					</Command.Group>
+
+					{unseen.length > 0 && (
+						<Command.Group heading="Running, not open here">
+							{unseen.map((t) => {
+								const look = lookOf({ kind: 'terminal', sessionId: t.id }, leaf.id);
+								return (
+									<MenuItem
+										key={t.id}
+										value={`${look.label} ${t.id}`}
+										onSelect={() => commit({ kind: 'terminal', sessionId: t.id })}
+										leading={look.glyph}
+										label={look.label}
+										detail={look.word ?? undefined}
+									/>
+								);
+							})}
 						</Command.Group>
 					)}
 
-					{conversationsOn && (
-						<Command.Group
-							heading="Conversations"
-							className="text-[10px] uppercase tracking-wider text-muted-foreground"
-						>
-							{!currentShare() && (
-								<MenuItem
-									onSelect={() => {
-										rememberSessionKind('conversation');
-										commit({ kind: 'conversation', sessionId: NEW_CONVERSATION });
-									}}
-									Icon={MessageSquarePlus}
-									label="New conversation"
-								/>
-							)}
-							{conversations.slice(0, search ? undefined : 5).map((c) => (
+					{conversationsOn && conversations.length > 0 && (
+						<Command.Group heading="Conversations">
+							{conversations.slice(0, typed ? undefined : 5).map((c) => (
 								<MenuItem
 									key={c.id}
 									value={`${conversationTitle(c)} ${c.id}`}
@@ -129,125 +252,79 @@ export function NewTabMenu({ leaf, open, onClose, anchor }: NewTabMenuProps) {
 						</Command.Group>
 					)}
 
-					<Command.Group
-						heading="Terminals & Shells"
-						className="text-[10px] uppercase tracking-wider text-muted-foreground"
-					>
-						{readError && (
-							// Couldn't read the saved default / custom shells: say the
-							// terminal below is a fallback instead of opening it silently.
-							<div
-								role="alert"
-								data-testid="new-tab-shell-read-error"
-								className="px-2 py-1.5 text-[11px] normal-case tracking-normal"
-								style={{ color: 'var(--danger)' }}
-							>
-								{readError}
-							</div>
-						)}
-						<MenuItem
-							onSelect={() =>
-								commit({
-									kind: 'terminal',
-									sessionId: createTerminalSession({
-										cmd: selectedProfile.cmd,
-										title: selectedProfile.label,
-									}),
-								})
-							}
-							Icon={TerminalIcon}
-							label={`Terminal (${selectedProfile.label})`}
-							shortcut={labelFor('pane.new-shell-terminal')}
-						/>
-						{profiles
-							.filter((p) => p.id !== selectedProfile.id)
-							.map((p) => (
-								<MenuItem
-									key={p.id}
-									onSelect={() =>
-										commit({
-											kind: 'terminal',
-											sessionId: createTerminalSession({
-												cmd: p.cmd,
-												title: p.label,
-											}),
-										})
-									}
-									Icon={TerminalIcon}
-									label={p.label}
-									detail={p.cmd.join(' ')}
-								/>
-							))}
-						<MenuItem
-							onSelect={() =>
-								commit({
-									kind: 'terminal',
-									sessionId: createClaudeTerminalSession(),
-								})
-							}
-							Icon={TerminalIcon}
-							label="Claude terminal"
-							shortcut={labelFor('pane.new-claude-terminal')}
-						/>
-						<MenuItem
-							onSelect={() =>
-								commit({
-									kind: 'terminal',
-									// WP-11: plan / review / orchestrate work launches on the
-									// catalog's plan model (Opus) unless a model is chosen.
-									sessionId: createClaudeTerminalSession({ role: 'plan' }, 'claude · plan'),
-								})
-							}
-							Icon={TerminalIcon}
-							label="Claude terminal (plan)"
-							detail="plan, review, orchestrate"
-						/>
-						{profiles
-							.filter((p) => p.kind === 'wsl')
-							.map((p) => (
-								<MenuItem
-									key={`claude-${p.id}`}
-									onSelect={() =>
-										commit({
-											kind: 'terminal',
-											sessionId: createClaudeTerminalSession({
-												shellTarget: 'wsl',
-												wslDistro: p.distro,
-											}),
-										})
-									}
-									Icon={TerminalIcon}
-									label={`Claude (${p.label})`}
-								/>
-							))}
-					</Command.Group>
+					{files.length > 0 && (
+						<Command.Group heading="Recent">
+							{files.map((r) => {
+								const view = { kind: 'artifact', path: r.path } as const;
+								const look = lookOf(view, leaf.id);
+								return (
+									<MenuItem
+										key={r.path}
+										value={r.path}
+										onSelect={() => commit(view)}
+										leading={look.glyph}
+										label={look.label}
+										detail={formatRelativeTime(r.last_opened)}
+									/>
+								);
+							})}
+						</Command.Group>
+					)}
 
-					<Command.Group
-						heading="Routes"
-						className="text-[10px] uppercase tracking-wider text-muted-foreground"
-					>
-						{NAV_GROUPS.flatMap((g) => g.items).map(({ to, label, Icon }) => (
+					<Command.Group className="mt-1 border-t border-border pt-1">
+						<MenuItem
+							onSelect={() => commit({ kind: 'route', path: '/projects/new-artifact' })}
+							Icon={FilePlus2}
+							label="New artifact"
+							shortcut={labelFor('pane.new-artifact')}
+						/>
+						{!typed && shown !== 'pages' && (
 							<MenuItem
-								key={to}
-								onSelect={() => commit({ kind: 'route', path: to })}
-								Icon={Icon}
-								label={label}
-								detail={to}
+								onSelect={() => setShown('pages')}
+								Icon={LayoutGrid}
+								label="Open a page"
+								detail={fewOf(
+									pages.map((p) => p.label),
+									2
+								)}
 							/>
-						))}
-					</Command.Group>
-
-					<Command.Group
-						heading="Files"
-						className="text-[10px] uppercase tracking-wider text-muted-foreground"
-					>
-						<Command.Item
-							onSelect={() => onClose()}
-							className="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-xs text-muted-foreground"
-						>
-							<Hash className="h-3.5 w-3.5" />
-							<span>Open via Files mode in the sidebar</span>
-						</Command.Item>
+						)}
+						{(typed || shown === 'pages') &&
+							pages.map(({ to, label, Icon }) => (
+								<MenuItem
+									key={to}
+									onSelect={() => commit({ kind: 'route', path: to })}
+									Icon={Icon}
+									label={label}
+								/>
+							))}
+						{!typed && canReopen && (
+							<MenuItem
+								onSelect={() => {
+									focusPane(leaf.id);
+									usePaneStore.getState().reopenLastClosed();
+									onClose();
+								}}
+								Icon={RotateCcw}
+								label="Reopen closed tab"
+								shortcut={labelFor('pane.reopen')}
+							/>
+						)}
+						{typed && (
+							<Command.Item
+								forceMount
+								value="search everything"
+								onSelect={() => {
+									onClose();
+									// Lazy: the palette lists panes and their tabs itself.
+									void import('@/shell/command-palette').then((m) => m.openCommandPalette());
+								}}
+								className="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-[13px] text-muted-foreground aria-selected:bg-[var(--bg-raised)] aria-selected:text-foreground"
+							>
+								<Search aria-hidden className="size-3.5" />
+								<span>Something else? Go to anything</span>
+							</Command.Item>
+						)}
 					</Command.Group>
 				</Command.List>
 			</Command>
@@ -258,11 +335,14 @@ export function NewTabMenu({ leaf, open, onClose, anchor }: NewTabMenuProps) {
 // New-tab rows share the consolidated `CommandRow` (size `sm`); thin alias
 // binds the size so the call sites above stay terse.
 function MenuItem(props: Omit<CommandRowProps, 'size' | 'as'>) {
-	return <CommandRow size="sm" {...props} />;
+	return <CommandRow size="sm" className="text-[13px]" {...props} />;
 }
 
+const MENU_WIDTH = 340;
+const MENU_HEIGHT = 520;
+
 export function useAnchorRect(open: boolean, ref: React.RefObject<HTMLElement | null>) {
-	const [rect, setRect] = useState<{ top: number; left: number } | null>(null);
+	const [rect, setRect] = useState<Anchor | null>(null);
 	useEffect(() => {
 		if (!open) {
 			setRect(null);
@@ -270,7 +350,11 @@ export function useAnchorRect(open: boolean, ref: React.RefObject<HTMLElement | 
 		}
 		if (!ref.current) return;
 		const r = ref.current.getBoundingClientRect();
-		setRect({ top: r.bottom + 2, left: Math.max(r.left - 240, 8) });
+		const top = Math.min(r.bottom + 2, Math.max(8, window.innerHeight - MENU_HEIGHT - 8));
+		// Under the button, to the side that has the room.
+		const fits = r.left + MENU_WIDTH + 8 <= window.innerWidth;
+		const left = Math.max(8, fits ? r.left : r.right - MENU_WIDTH);
+		setRect({ top, left, room: Math.min(MENU_HEIGHT - 42, window.innerHeight - top - 52) });
 	}, [open, ref]);
 	return rect;
 }

@@ -95,7 +95,10 @@ function Question({ ask, reply }: { ask: CloseAsk; reply: (a: CloseAnswer | null
 									value={left}
 									onChange={setLeft}
 									options={[
-										['keep', only || running.length === 1 ? 'Keep it running' : 'Keep them running'],
+										[
+											'keep',
+											only || running.length === 1 ? 'Keep it running' : 'Keep them running',
+										],
 										['end', running.length === 1 ? 'End it' : 'End them'],
 									]}
 								/>
@@ -168,7 +171,11 @@ function Question({ ask, reply }: { ask: CloseAsk; reply: (a: CloseAnswer | null
 					</>
 				) : (
 					<>
-						<PanelButton kind="danger" {...personOnly} onClick={() => answer({ unsaved: 'discard' })}>
+						<PanelButton
+							kind="danger"
+							{...personOnly}
+							onClick={() => answer({ unsaved: 'discard' })}
+						>
 							Discard
 						</PanelButton>
 						<PanelButton kind="outline" onClick={() => reply(null)}>

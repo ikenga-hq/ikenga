@@ -94,7 +94,9 @@ describe('the question before closing', () => {
 
 	it('says what couldn’t be saved', async () => {
 		ask({ unsaved: ['a.md'], problems: [{ name: 'a.md', why: 'The disk is full.' }] });
-		expect((await screen.findByRole('alert')).textContent).toMatch(/Nothing was closed.*a\.md: The disk is full\./);
+		expect((await screen.findByRole('alert')).textContent).toMatch(
+			/Nothing was closed.*a\.md: The disk is full\./
+		);
 	});
 
 	it('Escape is Cancel, and a second question while one is up is "no"', async () => {

@@ -33,6 +33,7 @@ export function getPaneAddress(view: PaneView): string | null {
 		case 'terminal':
 		case 'scratchpad':
 		case 'conversation':
+		case 'new':
 			return null;
 	}
 }

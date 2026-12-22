@@ -149,13 +149,16 @@ describe('unsaved-changes guard', () => {
 			expect(anyDirtySession()).toBe(true);
 		}
 
-		it('⌘W on the only tab of the only pane: no prompt, session intact', async () => {
+		it('the only tab of the only pane closes too, so it asks', async () => {
 			const { pane, key } = single();
-			askMock.mockResolvedValue(DISCARD);
 			await guardedCloseActiveTab();
-			expect(askMock).not.toHaveBeenCalled();
+			expect(askMock).toHaveBeenCalledTimes(1);
 			expect(tabs(pane)).toEqual(['/w/notes.md']);
 			expectStillGuarded(pane, key);
+			askMock.mockResolvedValueOnce(DISCARD);
+			await guardedCloseActiveTab();
+			expect(tabs(pane)).toEqual(['new']);
+			expect(anyDirtySession()).toBe(false);
 		});
 
 		it('closing the last pane: no prompt, session intact', async () => {

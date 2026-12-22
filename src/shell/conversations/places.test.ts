@@ -108,10 +108,10 @@ describe('the conversation pane', () => {
 		const leaf = makeLeaf(convo('s1'));
 		usePaneStore.setState({ root: leaf, focusedId: leaf.id });
 		closeConversation('s1');
-		expect(tabs()).toEqual([[{ kind: 'route', path: '/' }]]);
+		expect(tabs()).toEqual([[{ kind: 'new' }]]);
 		openConversation('s1');
 		closeConversation('s1');
-		expect(tabs()).toEqual([[{ kind: 'route', path: '/' }]]);
+		expect(tabs()).toEqual([[{ kind: 'new' }]]);
 		expect(usePaneStore.getState().closedHistory).toEqual([]);
 	});
 

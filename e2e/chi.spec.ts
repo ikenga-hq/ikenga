@@ -249,7 +249,7 @@ test('looking at a session opens it and never changes where instructions go', as
 	await page.keyboard.press('Control+2');
 	await row(page, 'lead').click();
 	await expect(panel(page).getByRole('heading', { name: '@lead' })).toBeVisible();
-	await expect(page.getByRole('main').getByRole('tab', { selected: true })).toContainText('claude');
+	await expect(page.getByRole('main').getByRole('tab', { selected: true })).toContainText('@lead');
 	await expect(page.getByRole('button', { name: /^Dispatch target: New session/ })).toBeVisible();
 	await panel(page).getByRole('button', { name: 'Send to @lead instead' }).click();
 	await row(page, 'docs').click();

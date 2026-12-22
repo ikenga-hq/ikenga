@@ -62,7 +62,10 @@ async function twoTerminals(page: Page) {
 		await more(page, 'Split right');
 		await expect(panes(page)).toHaveCount(n + 1);
 		await unseen(page).click();
-		await page.getByRole('button', { name: /^Open / }).first().click();
+		await page
+			.getByRole('dialog', { name: 'Running, not open here' })
+			.getByRole('button', { name: /^Open / })
+			.first().click();
 		await expect(terminals(page)).toHaveCount(n);
 	}
 	await expect(unseen(page)).toHaveCount(0);
@@ -210,7 +213,7 @@ test('a running agent is asked about, kept by default, and found again', async (
 
 	// It is in the + menu too, and opens as it was, without a second attach.
 	const attached = (await calls(page, 'pty_attach_begin')).length;
-	await page.locator('[data-focused="true"]').getByRole('button', { name: 'New tab' }).click();
+	await focused(page).getByRole('button', { name: 'New tab' }).click();
 	const list = page.getByRole('group', { name: 'Running, not open here' });
 	await list.getByRole('option').click();
 	await expect(terminals(page)).toHaveCount(1);
@@ -237,17 +240,20 @@ test('one question for a whole pane', async ({ page }, testInfo) => {
 	await more(page, 'Split right');
 	for (let left = 2; left > 0; left--) {
 		await unseen(page).click();
-		await page.getByRole('button', { name: /^Open / }).first().click();
+		await page
+			.getByRole('dialog', { name: 'Running, not open here' })
+			.getByRole('button', { name: /^Open / })
+			.first().click();
 	}
 	const before = await page.locator('[data-focused="true"]').getByRole('tab').count();
-	expect(before).toBe(3);
+	expect(before).toBe(2);
 	await more(page, 'Close pane');
 	const ask = page.getByRole('dialog');
 	await expect(ask).toContainText('2 of these are still running');
 	await expect(ask.getByRole('listitem')).toHaveCount(2);
 	await shot(page, testInfo, 'panes-closing-many.png');
 	await ask.getByRole('button', { name: 'Cancel' }).click();
-	await expect(page.locator('[data-focused="true"]').getByRole('tab')).toHaveCount(3);
+	await expect(page.locator('[data-focused="true"]').getByRole('tab')).toHaveCount(2);
 	await more(page, 'Close pane');
 	await page.keyboard.press('Enter');
 	await expect(panes(page)).toHaveCount(1);

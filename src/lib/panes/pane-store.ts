@@ -184,6 +184,8 @@ function viewsMatch(a: PaneView, b: PaneView): boolean {
 			const bb = b as Extract<PaneView, { kind: 'scratchpad' }>;
 			return a.scope === bb.scope && a.name === bb.name;
 		}
+		case 'new':
+			return true;
 		case 'conversation':
 			return a.sessionId === (b as Extract<PaneView, { kind: 'conversation' }>).sessionId;
 	}
@@ -222,7 +224,7 @@ function findExistingTabAnywhere(
 }
 
 function pushClosed(stack: PaneView[], views: PaneView[]): PaneView[] {
-	const next = [...stack, ...views];
+	const next = [...stack, ...views.filter((v) => v.kind !== 'new')];
 	return next.length > MAX_CLOSED_HISTORY ? next.slice(next.length - MAX_CLOSED_HISTORY) : next;
 }
 
@@ -373,7 +375,8 @@ export const usePaneStore = create<PaneStoreState>((set, get) => ({
 		const leafBefore = findLeaf(root, id);
 		const prevActive = leafBefore?.activeTabIdx ?? 0;
 		const next = addTab(root, id, view);
-		set({ root: switchTab(next, id, prevActive) });
+		const waiting = leafBefore?.tabs[prevActive]?.kind === 'new';
+		set({ root: waiting ? next : switchTab(next, id, prevActive) });
 	},
 
 	closeTab: (id, tabIdx, opts) => {
