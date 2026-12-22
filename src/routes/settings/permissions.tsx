@@ -4,6 +4,7 @@
 import { createFileRoute } from '@tanstack/react-router';
 
 import { RoutingPolicy } from '@/shell/people/routing-policy';
+import { PermissionRules } from '@/shell/settings/permission-rules';
 import { RecentAnswers } from '@/shell/settings/recent-answers';
 import { SettingsBody, SettingsCard, SettingsRow } from '@/shell/settings/section';
 
@@ -19,6 +20,7 @@ function PermissionsPage() {
 					<RoutingPolicy />
 				</SettingsRow>
 			</SettingsCard>
+			<PermissionRules />
 			<RecentAnswers />
 		</SettingsBody>
 	);

@@ -1,0 +1,4 @@
+{ "env": { "A": "1" },
+
+  "permissions": { "deny": ["Read(.env*)"], "allow": ["Bash(make:*)",   "Bash(make:*)", "Edit(docs/**)"] }
+}

@@ -779,6 +779,12 @@ pub async fn rpc_handler(
         // (https-only public sources, scrubbed env, deadlines, vetted trees).
         // Left allowlisted: `oba_install_local` (an unconfined read source) —
         // see `desktop_only.toml`.
+        "claude_permission_rules_read" => {
+            rpc_claude::claude_permission_rules_read(&state, &payload.args).await
+        }
+        "claude_permission_rule_edit" => {
+            rpc_claude::claude_permission_rule_edit(&state, &payload.args).await
+        }
         "claude_store_list" => rpc_claude::claude_store_list(&state, &payload.args).await,
         "claude_store_import" => rpc_claude::claude_store_import(&state, &payload.args).await,
         "claude_primitive_enable" => {

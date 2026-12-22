@@ -193,6 +193,14 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 				help: 'Any paired device, or this one only',
 				keywords: 'routing phone approve requests',
 			}),
+			row('Never asks', 'never-asks', {
+				help: 'What agents may do without asking',
+				keywords: 'allow rules permissions settings.json auto approve',
+			}),
+			row('Always refused', 'always-refused', {
+				help: 'What agents may never do',
+				keywords: 'deny block rules permissions settings.json secrets',
+			}),
 			row('Your last answers', 'answers', { keywords: 'allowed denied history' }),
 		],
 	},

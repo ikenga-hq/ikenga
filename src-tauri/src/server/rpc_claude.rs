@@ -503,6 +503,32 @@ pub(super) async fn claude_store_list(state: &AppState, args: &Value) -> RpcResp
     respond("claude_store_list", r)
 }
 
+pub(super) async fn claude_permission_rules_read(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let project_id: Option<String> = targ(args, &["projectId", "project_id"])?;
+        let db = pa_db(state)?;
+        daemon_vault!(state, v);
+        claude_store::permission_rules_read_in(&v, db, project_id).await
+    }
+    .await;
+    respond("claude_permission_rules_read", r)
+}
+
+pub(super) async fn claude_permission_rule_edit(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let project_id: Option<String> = targ(args, &["projectId", "project_id"])?;
+        let file: claude_store::RuleFile = targ(args, &["file"])?;
+        let list: claude_store::RuleList = targ(args, &["list"])?;
+        let op: claude_store::RuleOp = targ(args, &["op"])?;
+        let rule: String = targ(args, &["rule"])?;
+        let db = pa_db(state)?;
+        daemon_vault!(state, v);
+        claude_store::permission_rule_edit_in(&v, db, project_id, file, list, op, rule).await
+    }
+    .await;
+    respond("claude_permission_rule_edit", r)
+}
+
 pub(super) async fn claude_store_import(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let kind: String = targ(args, &["kind"])?;
