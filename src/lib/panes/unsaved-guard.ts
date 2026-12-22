@@ -14,17 +14,22 @@
 // later tab switch would drop them without asking. So a close that would be
 // refused is not asked about at all, and the discard follows the close.
 
-import { confirm } from '@/lib/transport/dialog-shim';
 import { dirtySessionKeys, useEditingStore } from '@/lib/editing/editing-store';
+import { confirm } from '@/lib/transport/dialog-shim';
 import { closeLeaf, closeTab, findLeaf } from './pane-reducer';
 import { usePaneStore } from './pane-store';
 import type { PaneView } from './types';
 
 type Target = { path: string; paneId: string | null };
 
+/** The tabs that edit a file: the viewer's editors, and the studio on one page. */
+function edits(v: PaneView): v is Extract<PaneView, { path: string }> {
+	return v.kind === 'artifact' || (v.kind === 'artifact-studio' && v.density !== 'grid');
+}
+
 function artifactTargets(paneId: string, views: PaneView[]): Target[] {
 	const out: Target[] = [];
-	for (const v of views) if (v.kind === 'artifact') out.push({ path: v.path, paneId });
+	for (const v of views) if (edits(v)) out.push({ path: v.path, paneId });
 	return out;
 }
 
@@ -61,7 +66,7 @@ export function discardClosedSessions(paneId: string, keys: string[]): void {
 	if (keys.length === 0) return;
 	const leaf = findLeaf(usePaneStore.getState().root, paneId);
 	const open = new Set<string>();
-	for (const t of leaf?.tabs ?? []) if (t.kind === 'artifact') open.add(t.path);
+	for (const t of leaf?.tabs ?? []) if (edits(t)) open.add(t.path);
 	const sessions = useEditingStore.getState().sessions;
 	const closed = keys.filter((k) => {
 		const s = sessions[k];
