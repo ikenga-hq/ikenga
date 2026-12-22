@@ -33,3 +33,6 @@
 # drives GitHub's diff view; `-diff` keeps them out of local diffs too.
 src/routeTree.gen.ts linguist-generated=true
 bun.lock             linguist-generated=true -diff
+
+# A sample with Windows line endings on purpose: an edit must keep them.
+src-tauri/src/server/shared/testdata/claude-settings/local-windows.json -text

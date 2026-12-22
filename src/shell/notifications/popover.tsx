@@ -4,7 +4,7 @@
 // read, per-kind mute (permission/violation excluded — D-07: "Permission
 // and violation cannot be muted; every other kind can"), and a link to the
 // Settings section that owns `workspace.notifications.mutedKinds`
-// (`src/shell/settings/nav.tsx` section `workspace`, per
+// (`src/shell/settings/nav.tsx` section `notifications`, per
 // `src/lib/settings/types.ts`).
 //
 // designs/system-flows.html?state=notifications

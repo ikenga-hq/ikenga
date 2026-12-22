@@ -6,6 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const transport = vi.hoisted(() => ({ tauri: true }));
 vi.mock('@/lib/transport', () => ({ isTauri: () => transport.tauri }));
 const api = vi.hoisted(() => ({ accessPushConfig: vi.fn(), accessPushList: vi.fn() }));
+vi.mock('@/shell/settings/in-app-notifications', () => ({
+	InAppNotifications: () => <p>In Ikenga</p>,
+}));
 vi.mock('@/lib/access/client', async (orig) => ({
 	...(await orig<typeof import('@/lib/access/client')>()),
 	...api,
@@ -48,5 +51,16 @@ describe('Settings › Notifications', () => {
 		expect(screen.getByText(/turn them on from Ikenga opened in that browser/)).toBeTruthy();
 		expect(api.accessPushConfig).not.toHaveBeenCalled();
 		expect(api.accessPushList).not.toHaveBeenCalled();
+		// What Ikenga itself lists is chosen here too.
+		expect(screen.getByText('In Ikenga')).toBeTruthy();
+	});
+
+	it('in a browser, a list that could not be read is not an empty one', async () => {
+		transport.tauri = false;
+		api.accessPushConfig.mockRejectedValue(new Error('server went away'));
+		api.accessPushList.mockRejectedValue(new Error('server went away'));
+		render(<NotificationsSettings />);
+		expect((await screen.findByRole('alert')).textContent).toContain('server went away');
+		expect(screen.queryByText('No device gets notifications yet')).toBeNull();
 	});
 });
