@@ -684,6 +684,8 @@ function describeView(view: PaneView | undefined): string | null {
 			return `scratchpad ${view.name}`;
 		case 'conversation':
 			return `conversation ${view.sessionId}`;
+		case 'new':
+			return null;
 		default:
 			return view.path;
 	}

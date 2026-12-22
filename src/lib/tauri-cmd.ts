@@ -168,8 +168,9 @@ export interface TerminalDescriptor {
 	/** What the terminal is running RIGHT NOW (`claude`, `vim`, `bash`).
 	 *  Null on platforms that can't observe the foreground process group. */
 	foreground_command: ForegroundProcess | null;
-	/** The process it was opened with. In front itself, a shell is at its prompt. */
-	child_pid?: number | null;
+	/** Its shell waits for a command and nothing else runs in it, in the
+	 *  background either. `null`: that can't be told here. */
+	at_prompt?: boolean | null;
 	/** Agent currently holding the write lease, if any. */
 	owner_agent_id: string | null;
 }

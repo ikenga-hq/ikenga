@@ -1,10 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
-import type { LeafNode, PaneView } from '@/lib/panes/types';
-import type { SessionRow } from '@/lib/transport/chat-client';
-import { EngineLogo } from '@/conversation/engine-logo';
-import { StateMark } from '@/conversation/state-mark';
-import { useConversations } from '@/shell/conversations/store';
+import type { LeafNode } from '@/lib/panes/types';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { guardedCloseTab, guardedCloseTabs } from '@/lib/panes/unsaved-guard';
 import { useDragState } from '@/lib/panes/drag-state';
@@ -12,8 +8,9 @@ import { beginPointerDrag, useDropTarget } from '@/lib/panes/pointer-drag';
 import { TabStrip, Tab } from '@/components/ui/tab-strip';
 import { EffectiveContextMenu } from '@/shell/menu/effective-context-menu';
 import { useTerminalTitles } from '@/terminal/use-terminal-titles';
-import { shouldCapitalizeLabel, viewLabel, viewSubtitle } from './pane-view-label';
-import { usePaneDisplayNameResolver } from './use-pane-display-names';
+import { viewSubtitle } from './pane-view-label';
+import { AllTabs, useCutOff } from './all-tabs';
+import { useTabLook } from './tab-look';
 import { viewWorkspace } from './tab-workspace';
 import { NewTabMenu, useAnchorRect } from './new-tab-menu';
 import { PinArtifactDialog } from './pin-artifact-dialog';
@@ -34,27 +31,6 @@ const TAB_MENU_LABELS: Readonly<Record<string, string>> = {
 	'tab.close-to-right': 'Close to the right',
 };
 
-/** A conversation's tab carries its engine's logo, after a mark when it is
- *  waiting for the person. */
-function tabGlyph(tab: PaneView, conversations: readonly SessionRow[]) {
-	if (tab.kind !== 'conversation') return undefined;
-	const row = conversations.find((r) => r.id === tab.sessionId);
-	if (!row) return undefined;
-	return (
-		<span className="flex shrink-0 items-center gap-1.5">
-			{row.state === 'needs_you' && (
-				<>
-					<span aria-hidden="true" className="flex shrink-0">
-						<StateMark state="needs_you" />
-					</span>
-					<span className="sr-only">Needs you:</span>
-				</>
-			)}
-			<EngineLogo engine={row.engine_id} />
-		</span>
-	);
-}
-
 interface PaneTabStripProps {
 	leaf: LeafNode;
 	isFocused: boolean;
@@ -71,19 +47,13 @@ export function PaneTabStrip({ leaf, isFocused }: PaneTabStripProps) {
 	// (null = dialog closed). Reuses the same PinArtifactDialog as the address bar.
 	const [pinPath, setPinPath] = useState<string | null>(null);
 
-	// Names terminal tabs by what they're running and where — `claude · shell`
-	// rather than N tabs all reading "Terminal".
+	const lookOf = useTabLook();
 	const resolveTerminal = useTerminalTitles();
-	// Names `/pkg/<id>` and `/ngwa/item/<id>` route tabs by their pkg manifest
-	// or ngwa display name — `Studio` rather than `com.ikenga.studio`.
-	const resolveDisplayName = usePaneDisplayNameResolver();
-	// Names a conversation's tab, and gives it its engine's logo and its state.
-	const { rows: conversations } = useConversations();
+	const box = useRef<HTMLDivElement | null>(null);
+	const cut = useCutOff(box, leaf.tabs.length);
 
-	const closeOthers = (keepIdx: number) =>
-		void guardedCloseTabs(leaf.id, (_, i) => i !== keepIdx);
-	const closeToRight = (fromIdx: number) =>
-		void guardedCloseTabs(leaf.id, (_, i) => i > fromIdx);
+	const closeOthers = (keepIdx: number) => void guardedCloseTabs(leaf.id, (_, i) => i !== keepIdx);
+	const closeToRight = (fromIdx: number) => void guardedCloseTabs(leaf.id, (_, i) => i > fromIdx);
 
 	const [menuOpen, setMenuOpen] = useState(false);
 	const addBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -168,6 +138,7 @@ export function PaneTabStrip({ leaf, isFocused }: PaneTabStripProps) {
 
 	return (
 		<div
+			ref={box}
 			className={cn(
 				'flex h-8 shrink-0 items-stretch border-b border-border bg-card',
 				isFocused ? 'opacity-100' : 'opacity-80'
@@ -175,7 +146,7 @@ export function PaneTabStrip({ leaf, isFocused }: PaneTabStripProps) {
 		>
 			<TabStrip
 				label="Open tabs"
-				className="flex-1"
+				className="min-w-0 flex-1"
 				activeIdx={leaf.activeTabIdx}
 				count={leaf.tabs.length}
 				onSwitch={activate}
@@ -187,7 +158,8 @@ export function PaneTabStrip({ leaf, isFocused }: PaneTabStripProps) {
 					const isActive = idx === leaf.activeTabIdx;
 					const isPinned = Boolean(tab.pinned);
 					const ws = viewWorkspace(tab);
-					const label = viewLabel(tab, resolveTerminal, resolveDisplayName);
+					const look = lookOf(tab, leaf.id);
+					const { label } = look;
 					const tabPath = tab.kind === 'artifact' || tab.kind === 'route' ? tab.path : undefined;
 					return (
 						<EffectiveContextMenu
@@ -235,25 +207,40 @@ export function PaneTabStrip({ leaf, isFocused }: PaneTabStripProps) {
 								active={isActive}
 								ws={ws}
 								label={label}
-								glyph={tabGlyph(tab, conversations)}
+								glyph={
+									<>
+										{look.glyph}
+										{look.word && look.word !== 'not saved' && (
+											<span className="sr-only">{`${look.word}: `}</span>
+										)}
+									</>
+								}
+								trailing={
+									look.unsaved && (
+										<span
+											role="img"
+											aria-label="Not saved"
+											title="Not saved"
+											className="size-2 shrink-0 rounded-full bg-[var(--fg)]"
+										/>
+									)
+								}
 								// See `shouldCapitalizeLabel`: terminal labels, resolved
 								// display names, and any dotted label (an unresolved
 								// reverse-DNS id, where CSS capitalize treats "." as a
 								// word boundary) all skip title-casing.
-								labelClassName={
-									shouldCapitalizeLabel(tab, label, resolveDisplayName) ? 'capitalize' : undefined
-								}
-								title={`${label}${isPinned ? ' (pinned)' : ''}\n${viewSubtitle(tab, resolveTerminal)}`}
+								labelClassName={look.capital ? 'capitalize' : undefined}
+								title={`${label}${look.word ? `, ${look.word}` : ''}${isPinned ? ' (pinned)' : ''}\n${viewSubtitle(tab, resolveTerminal)}`}
 								pinned={isPinned}
 								closable={!isPinned}
 								onActivate={() => activate(idx)}
 								onClose={() => void guardedCloseTab(leaf.id, idx)}
-								onTogglePin={() => toggleTabPinned(leaf.id, idx)}
+								onTogglePin={tab.kind === 'new' ? undefined : () => toggleTabPinned(leaf.id, idx)}
 								onMiddleClick={!isPinned ? () => void guardedCloseTab(leaf.id, idx) : undefined}
 								dropEdge={dropAt?.idx === idx ? dropAt.side : null}
 								className={cn(
-									'border-r border-border',
-									isPinned ? 'min-w-[32px] max-w-[140px] px-2' : 'min-w-[120px] max-w-[180px] px-3'
+									'border-r border-border text-[13px]',
+									isPinned ? 'min-w-[32px] max-w-[140px] px-2' : 'min-w-[96px] max-w-[200px] px-3'
 								)}
 								onDragPointerDown={
 									isPinned
@@ -273,20 +260,23 @@ export function PaneTabStrip({ leaf, isFocused }: PaneTabStripProps) {
 					);
 				})}
 			</TabStrip>
-			<button
-				ref={addBtnRef}
-				type="button"
-				onClick={(e) => {
-					e.stopPropagation();
-					handleAddClick();
-				}}
-				title="New tab in pane"
-				aria-label="New tab"
-				aria-expanded={menuOpen}
-				className="flex h-full w-8 items-center justify-center text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-			>
-				<Plus className="h-3.5 w-3.5" />
-			</button>
+			<AllTabs leaf={leaf} cut={cut} />
+			{leaf.tabs[leaf.activeTabIdx]?.kind !== 'new' && (
+				<button
+					ref={addBtnRef}
+					type="button"
+					onClick={(e) => {
+						e.stopPropagation();
+						handleAddClick();
+					}}
+					title="New tab in pane"
+					aria-label="New tab"
+					aria-expanded={menuOpen}
+					className="flex h-full w-8 items-center justify-center text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+				>
+					<Plus className="h-3.5 w-3.5" />
+				</button>
+			)}
 			<NewTabMenu leaf={leaf} open={menuOpen} onClose={() => setMenuOpen(false)} anchor={anchor} />
 			{pinPath !== null && (
 				<PinArtifactDialog

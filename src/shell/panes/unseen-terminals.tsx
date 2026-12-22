@@ -5,9 +5,9 @@ import { SquareTerminal } from 'lucide-react';
 import { type ReactNode, useMemo, useState } from 'react';
 import { EngineLogo } from '@/conversation/engine-logo';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { byAPerson } from '@/lib/by-a-person';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useDetachedSurfaces } from '@/lib/window/detached-surfaces';
+import { personOnly } from '@/lib/person-only';
 import { useCompanionStore } from '@/shell/companion/companion-store';
 import { showSeatNotice } from '@/shell/companion/seat-notice';
 import { terminalEngine, useSeatRoster } from '@/shell/companion/seat-roster';
@@ -114,7 +114,8 @@ export function UnseenTerminals({
 								<PanelButton
 									kind="quiet"
 									aria-label={`End ${nameOf(t.id)}`}
-									onClick={(e) => byAPerson(e) && end(t.id)}
+									{...personOnly}
+									onClick={() => end(t.id)}
 								>
 									End it
 								</PanelButton>

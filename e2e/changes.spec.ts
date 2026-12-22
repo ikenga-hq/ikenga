@@ -659,3 +659,33 @@ test('a file being written says so, and is looked at again soon', async ({ page 
 	// Well before the usual five seconds.
 	await expect(page.getByText('Lines 9 to 12')).toBeVisible({ timeout: 3000 });
 });
+
+test('a result that comes before the refreshed list is shown once', async ({ page }) => {
+	// The list goes on saying the commit is under way.
+	const stale = { ...FULL, committing: 'run-1' };
+	await boot(page, {
+		changes_view: stale,
+		changes_commit_progress: {
+			id: 'run-1',
+			state: 'failed',
+			reason: 'check',
+			output: 'round.ts:19\n',
+			seconds: 4,
+			oid: null,
+			files: 4,
+			changedByHook: [],
+			message: 'm',
+		},
+	});
+	await expect(page.getByRole('alert').filter({ hasText: 'Nothing was committed' })).toBeVisible();
+	await expect(page.getByRole('region', { name: 'What the checks printed' })).toHaveCount(1);
+	await expect(page.getByText('Running the project’s checks…')).toHaveCount(0);
+	// Nothing starts until the list is in.
+	await page.getByLabel('Message').fill('Again');
+	const commit = page.getByRole('button', { name: 'Commit 4 files' });
+	await expect(commit).toHaveAttribute('aria-disabled', 'true');
+	await commit.click({ force: true });
+	expect(await sent(page, 'changes_commit')).toEqual([]);
+	await setMockResponse(page, 'changes_view', FULL);
+	await expect(commit).not.toHaveAttribute('aria-disabled', 'true', { timeout: 10_000 });
+});

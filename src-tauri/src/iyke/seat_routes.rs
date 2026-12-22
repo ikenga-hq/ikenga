@@ -948,7 +948,7 @@ mod tests {
             status,
             pid: None,
             foreground_command: None,
-            child_pid: None,
+            at_prompt: None,
             created_at: 0,
             exited_at: None,
             exit_code: None,

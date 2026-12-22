@@ -41,6 +41,7 @@ describe('maximising a pane', () => {
 		store().splitFocused('horizontal');
 		expect(shown()).toBe('all');
 		store().toggleMaximised();
+		store().addTab(store().focusedId, { kind: 'artifact', path: '/w/a.md' });
 		store().addTab(store().focusedId, { kind: 'artifact', path: '/w/b.md' });
 		store().moveTab(store().focusedId, 0, store().focusedId, 'right');
 		expect(shown()).toBe('all');
