@@ -520,12 +520,15 @@ export async function fsUnwatch(watcherId: string): Promise<void> {
 	return invoke('fs_unwatch', { watcherId });
 }
 
+/** `onGap`: changes may have been missed, because the connection to the server
+ *  was lost and is back. Never on the desktop. */
 export async function fsListenWatch(
 	watcherId: string,
-	onChange: (change: FileChange) => void
+	onChange: (change: FileChange) => void,
+	onGap?: () => void
 ): Promise<UnlistenFn> {
 	const fs = remoteFsSocket();
-	if (fs) return fs.listen(watcherId, onChange);
+	if (fs) return fs.listen(watcherId, onChange, onGap);
 	return listen<FileChange>(`fs://${watcherId}`, (e) => onChange(e.payload));
 }
 

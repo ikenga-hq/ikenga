@@ -17,6 +17,7 @@ vi.mock('@/lib/tauri-cmd', () => fs);
 import { useFolderWatch } from './use-folder-watch';
 
 let tell: (change: FileChange) => void = () => {};
+let gap: () => void = () => {};
 const stop = vi.fn();
 let refreshed: MockInstance<QueryClient['invalidateQueries']>;
 
@@ -41,8 +42,9 @@ beforeEach(() => {
 	for (const f of [...Object.values(fs), stop]) f.mockReset();
 	fs.fsWatch.mockResolvedValue('w1');
 	fs.fsUnwatch.mockResolvedValue(undefined);
-	fs.fsListenWatch.mockImplementation(async (_id: string, on: typeof tell) => {
+	fs.fsListenWatch.mockImplementation(async (_id: string, on: typeof tell, onGap: () => void) => {
 		tell = on;
+		gap = onGap;
 		return stop;
 	});
 });
@@ -62,6 +64,13 @@ describe('useFolderWatch', () => {
 		tell({ kind: 'remove', path: '/p/a.txt' });
 		await vi.advanceTimersByTimeAsync(300);
 		expect(refreshed).toHaveBeenCalledTimes(3);
+	});
+
+	it('lists again when the connection was lost and is back', async () => {
+		await show();
+		gap();
+		await vi.advanceTimersByTimeAsync(300);
+		expect(refreshed).toHaveBeenCalledTimes(2);
 	});
 
 	it('ignores writing to a listed file, but not one that was moved in', async () => {
