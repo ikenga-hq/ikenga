@@ -160,9 +160,15 @@ export function conversationById(id: string): SessionRow | undefined {
 	return useConversationsStore.getState().rows.find((r) => r.id === id);
 }
 
-/** Conversation keys and actions stay out of the lists while they are off. */
+/** The conversation view answers these itself, on the keys the registry
+ *  lists, so they can be looked up but not changed. */
+export function isFixedCommand(command: string): boolean {
+	return command.startsWith('conversation.');
+}
+
+/** Conversation keys stay out of the shortcuts list while they are off. */
 export function commandHidden(command: string): boolean {
-	return command.startsWith('conversation.') && !conversationsEnabled();
+	return isFixedCommand(command) && !conversationsEnabled();
 }
 
 // ─── Words ───────────────────────────────────────────────────────────────────
@@ -224,23 +230,6 @@ export function inProject(
 	project: { id: string; root_path: string | null }
 ): boolean {
 	return row.project_id ? row.project_id === project.id : isUnder(row.cwd, project.root_path);
-}
-
-export function engineName(engineId: string): string {
-	switch (engineId) {
-		case 'claude-code':
-			return 'Claude';
-		case 'codex':
-			return 'Codex';
-		case 'opencode':
-			return 'OpenCode';
-		case 'antigravity-cli':
-			return 'Antigravity';
-		case 'pi':
-			return 'Pi';
-		default:
-			return engineId;
-	}
 }
 
 // ─── Conversation or terminal ────────────────────────────────────────────────

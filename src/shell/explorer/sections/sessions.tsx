@@ -11,7 +11,8 @@ import { EffectiveContextMenu } from '@/shell/menu/effective-context-menu';
 import { handToChi } from '@/shell/companion/companion-store';
 import { currentShare } from '@/lib/transport';
 import type { SessionRow } from '@/lib/transport/chat-client';
-import { EngineMark, SessionStateMark } from '@/shell/conversations/marks';
+import { EngineLogo } from '@/conversation/engine-logo';
+import { StateMark } from '@/conversation/state-mark';
 import { openConversation, openNewSession } from '@/shell/conversations/open';
 import {
 	byAttention,
@@ -118,8 +119,10 @@ function ConversationRows({ rows }: { rows: SessionRow[] }) {
 				title={`${conversationTitle(r)}\n${r.cwd}`}
 				className="w-full gap-1.5 px-2"
 			>
-				<SessionStateMark state={r.state} />
-				<EngineMark engine={r.engine_id} size={12} />
+				<span aria-hidden="true" className="flex shrink-0">
+<StateMark state={r.state} />
+</span>
+				<EngineLogo engine={r.engine_id} size={12} />
 				<span className="min-w-0 flex-1 truncate text-xs text-foreground">
 					{conversationTitle(r)}
 				</span>

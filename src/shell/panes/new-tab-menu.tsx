@@ -7,7 +7,7 @@ import { usePaneStore } from '@/lib/panes/pane-store';
 import type { LeafNode, PaneView } from '@/lib/panes/types';
 import { useDefaultShellProfile } from '@/lib/shell-profiles';
 import { currentShare } from '@/lib/transport';
-import { EngineMark } from '@/shell/conversations/marks';
+import { EngineLogo } from '@/conversation/engine-logo';
 import {
 	conversationTitle,
 	NEW_CONVERSATION,
@@ -101,7 +101,7 @@ export function NewTabMenu({ leaf, open, onClose, anchor }: NewTabMenuProps) {
 									key={c.id}
 									value={`${conversationTitle(c)} ${c.id}`}
 									onSelect={() => commit({ kind: 'conversation', sessionId: c.id })}
-									leading={<EngineMark engine={c.engine_id} />}
+									leading={<EngineLogo engine={c.engine_id} />}
 									label={conversationTitle(c)}
 									detail={STATE_WORD[c.state]}
 								/>

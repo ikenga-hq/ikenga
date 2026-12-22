@@ -46,7 +46,7 @@ import {
 	useOwnProjectsInShare,
 	useSharedProjects,
 } from './people/use-shared-projects';
-import { EngineMark } from './conversations/marks';
+import { EngineLogo } from '@/conversation/engine-logo';
 import { openConversation, openNewSession } from './conversations/open';
 import {
 	conversationTitle,
@@ -493,7 +493,7 @@ function ConversationsGroup({ onClose }: { onClose: () => void }) {
 					key={r.id}
 					value={`${conversationTitle(r)} conversation ${r.id}`}
 					onSelect={() => act(() => openConversation(r.id))}
-					leading={<EngineMark engine={r.engine_id} size={16} />}
+					leading={<EngineLogo engine={r.engine_id} size={16} />}
 					label={conversationTitle(r)}
 					detail={STATE_WORD[r.state]}
 				/>

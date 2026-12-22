@@ -59,6 +59,7 @@ export function askFromHookRow(row: NotificationRow): Ask | null {
 	return {
 		id: action.requestId,
 		notificationId: row.id,
+		askedAt: row.createdAt,
 		expiresAt: null,
 		resolved: null,
 		engine: 'claude-code',
@@ -82,11 +83,13 @@ export function rowSessionId(row: NotificationRow): string | null {
 export function askFromEvents(
 	events: readonly SessionEventMessage[],
 	requestId: string,
-	engine: string
+	engine: string,
+	cwd: string | null = null
 ): Ask | null {
-	const opened = events.find(
+	const asked = events.find(
 		(e) => e.event.type === 'ask_opened' && e.event.request_id === requestId
-	)?.event;
+	);
+	const opened = asked?.event;
 	const call = events.find(
 		(e) =>
 			e.event.sessionUpdate === 'tool_call' &&
@@ -114,6 +117,8 @@ export function askFromEvents(
 	return {
 		id: requestId,
 		notificationId: typeof opened.notification_id === 'number' ? opened.notification_id : null,
+		askedAt: asked?.time ?? null,
+		cwd,
 		expiresAt: typeof opened.expires_at === 'number' ? opened.expires_at : null,
 		resolved: null,
 		engine,
