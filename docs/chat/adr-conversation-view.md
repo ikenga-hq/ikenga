@@ -1,6 +1,6 @@
-# ADR (proposed): a session can be read and continued as a conversation
+# ADR: a session can be read and continued as a conversation
 
-**Status:** proposed, not accepted · **Date:** 2026-12-22 · **Amends:** ADR-019, ADR-021, `PRODUCT.md` ("Positioning")
+**Status:** accepted 2026-12-22, not built yet · **Amends:** ADR-019, ADR-021, `PRODUCT.md` ("Positioning")
 
 The ADR number is assigned in the workspace repository, where the other ADRs live. ADR-019 and ADR-021 are not in this repository; what is said about them here comes from `CLAUDE.md`, `PRODUCT.md`, `CHANGELOG.md` and the Companion's conformance test.
 
@@ -12,7 +12,7 @@ The ADR number is assigned in the workspace repository, where the other ADRs liv
 4. **The Companion does not change.** It shows state only. Its conformance test stays, and gains a ban on importing the conversation renderer.
 5. **The terminal remains a full way to work.** A person can move a session between the two views, with one of them in control at a time.
 
-`PRODUCT.md` would change from "No chat UI: the terminal is the conversation and the shell shows state around it" to: "The terminal and the conversation view are two ways into the same session. State, cost, permissions and outputs stay visible around both."
+`PRODUCT.md` changes from "No chat UI: the terminal is the conversation and the shell shows state around it" to: "The terminal and the conversation view are two ways into the same session. State, cost, permissions and outputs stay visible around both."
 
 ## Why reopen this
 
@@ -39,8 +39,8 @@ The chat surface was removed in v0.7.0, and Chi runs, seats and terminals replac
 
 ## Consequences
 
-- Ikenga takes on a session runtime, with drivers that have to follow changes in each engine's protocol. `scripts/engine-wire-smoke.ts` has to grow to cover them.
-- `PRODUCT.md`, `CLAUDE.md` and the README need updating together. `CLAUDE.md` still describes a `src/chat/` that no longer exists.
+- Ikenga takes on a session runtime, with drivers that have to follow changes in each engine's protocol. `bun run engine:probe` checks a new CLI version against what the drivers rely on.
+- `PRODUCT.md` and `CLAUDE.md` now point here. `CLAUDE.md`'s engine section still describes a `src/chat/` that no longer exists; rewrite it when the session host lands. The README still advertises a chat window and `⌘⇧T` for a new chat; both were removed.
 - Principle 2, "the agent's work is visible, never hidden in a chat", becomes a requirement on the view: tool calls, cost, approvals and artifacts show as their own elements.
 
 The design is in [`spec.md`](spec.md).

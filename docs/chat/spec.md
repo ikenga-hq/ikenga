@@ -120,30 +120,55 @@ trait SessionDriver {
 
 | Engine | Connection | Evidence | Release |
 |---|---|---|---|
-| Claude Code | `claude --print` with stream-json in and out, input kept open | The desktop driver exists. The current CLI (2.1.355) lists every flag needed | 1 |
-| OpenCode | `opencode acp` | 1.19.6 answered `initialize`, `session/new` and `session/list`. It advertises load, list, resume, fork and close, plus image input. Protocol version 1 | 2 |
-| Codex | `codex app-server` over stdio | The schema from 0.179.0 has thread start, resume, list and read; turn start, steer and interrupt; and approval and user-input requests sent to the client. The command's help marks it experimental | 3 |
+| Claude Code | `claude --print` with stream-json in and out, input kept open | Proven on 2.1.355, questions included | 1 |
+| OpenCode | `opencode serve` (HTTP and server-sent events) | Proven on 1.19.6, questions included. `opencode acp` also works, but can't ask questions | 2 |
+| Codex | `codex app-server` over stdio | Proven on 0.179.0. Questions work only with a feature flag that Codex calls "under development". The command's help marks it experimental | 3 |
 | Pi, Antigravity | One process per turn, resumed by id (today's Chi commands) | Working today, text only | 3 |
 
-No model was called for this draft, so **a full turn with an approval is unverified for every engine**. §11 makes that the first task.
+**What "proven" means.** `bun run engine:probe` drives each real CLI through a whole conversation against a scripted model on the same machine. It needs no account and costs nothing. Results on 2026-12-22, on Linux:
+
+| Check | Claude | OpenCode, HTTP | OpenCode, ACP | Codex |
+|---|---|---|---|---|
+| Text streams | yes | yes | yes | yes |
+| Asks before a command, then runs it when allowed | yes | yes | yes | yes |
+| Doesn't run a denied command; the turn carries on | yes | yes | yes | yes |
+| Asks a question and uses the answer | yes | yes, with a setting | **no** | yes, with a setting |
+| Stops within 50 ms of an interrupt, then takes another prompt | yes | yes | yes | yes |
+| Honours an approval given 10 minutes late | yes | yes | yes | yes |
+| Resumes with its history after the process is killed | yes | yes | yes | yes |
+
+**What it doesn't prove:** how a real model behaves, sign-in, usage limits, macOS or Windows, or anything beyond one shell command and one question (no file edits, images, "always allow" or subagents).
+
+The recordings are in `src-tauri/src/server/shared/testdata/engine-wire/`. No test reads them yet; the drivers' tests will.
 
 ### 5.1 Claude
 
 - Move `Session`, `spawn_streaming` and the control messages into `server::shared`, replacing `AppHandle` with the event sink. The desktop calls the moved code, so there is one implementation.
 - Spawn through `executor::current()`, so a multi-user server runs it as the right person.
-- Add `--include-partial-messages`. Without it, text arrives a block at a time. The stream parser deliberately doesn't use these messages today (`stream_parser.rs:149`), so it needs work to merge partial text with the final message and not show it twice.
+- Add `--include-partial-messages`. Without it, text arrives a block at a time. The stream parser deliberately doesn't use these messages today (`stream_parser.rs:149`), so it needs work to merge partial text with the final message and not show it twice. The recording gives the key: both carry the same `message.id`, and the whole message arrives before `content_block_stop`.
+- An interrupted turn ends with a `result` of `error_during_execution`. Show it as "Stopped", not as an error.
+- A question arrives as a permission request for `AskUserQuestion`. The reply allows it, with `answers` added to `updatedInput`.
 - Use `--replay-user-messages` to confirm a prompt was received.
 - **Login:** run the person's own, unmodified `claude`, signed in by them. Ikenga never shows a Claude sign-in of its own and never reads, stores or forwards their credentials. Anthropic's [terms](https://code.claude.com/docs/en/legal-and-compliance) don't let third-party apps offer Claude.ai login or route requests through users' plans. Whether a hosted, multi-user server fits those terms should be confirmed with Anthropic before it is advertised.
 
 ### 5.2 OpenCode and other ACP engines
 
-Write one ACP client driver and configure it per engine, instead of one adapter each. The repository uses the `agent-client-protocol` crate at 0.11. Stay on protocol version 1, and treat version 2 as a separate piece of work.
+**Use `opencode serve` for OpenCode, not ACP.** The first draft had this the other way round. The probe changed it:
 
-OpenCode also has an HTTP server (`opencode serve`) with explicit permission and question endpoints. It is the fallback if ACP can't carry questions.
+- Over ACP, OpenCode gives the model no question tool. Setting `OPENCODE_ENABLE_QUESTION_TOOL=1` turns it on, but the client is never told about the question and the turn hangs.
+- Over HTTP the same setting works: `question.asked` arrives as an event and `POST /question/{id}/reply` answers it.
+
+The server must listen on `127.0.0.1` only, on a random port, with a random `OPENCODE_SERVER_PASSWORD` for each process. Without the password it answers 401. On a multi-user server, other local users can reach that port, so the password is not optional.
+
+A generic ACP driver is still worth having for engines that offer nothing else. It is no longer needed for OpenCode, so it moves out of the first releases. When it is built, use protocol version 1 and the `agent-client-protocol` crate already in the repository (0.11).
 
 ### 5.3 Codex
 
-Generate types from the pinned CLI version and check them in. Ignore unknown notifications, and answer unknown *requests* with an error so Codex isn't left waiting. Map "allow once" to `accept`, "deny" to `decline`. Codex's `acceptForSession` lasts for a session, not a project, so it must not be labelled "Always for this project".
+Generate types from the pinned CLI version and check them in. Ignore unknown notifications, and answer unknown *requests* with an error so Codex isn't left waiting. Map "allow once" to `accept`, "deny" to `decline`.
+
+Codex refuses the question tool in its default mode unless `features.default_mode_request_user_input` is on. Set it for the processes Ikenga starts, and treat questions as optional: Codex calls the flag "under development". With a real model name (`gpt-5.5`), Codex answers the tool but doesn't list it up front; it offers a tool search instead. Whether a real model finds and uses it is unverified.
+
+Codex's `acceptForSession` lasts for a session, not a project, so it must not be labelled "Always for this project".
 
 ## 6. Protocol
 
@@ -315,15 +340,15 @@ WCAG 2.2 AA, as `PRODUCT.md` requires. Announce finished paragraphs, new asks an
 | Step | Contents | Done when |
 |---|---|---|
 | **0. Phone fixes** | Longer terminal approval window, working notification taps, read-only Claude conversation, starting a run | Under way separately on `claude/phone-client-fixes`. Its event model and renderer become the start of `src/conversation/` |
-| **1. Prove the engines** | A real turn with an approval, a denial, a question, an interrupt and a resume, for Claude, OpenCode and Codex | Recorded transcripts are checked in as test fixtures and `engine:smoke` covers each |
+| **1. Prove the engines** (done 2026-12-22) | A turn with an approval, a denial, a question, an interrupt and a resume, for Claude, OpenCode and Codex | Recordings are checked in and `engine:probe` covers each. §5 has the results |
 | **2. Session host + Claude** | §4, §6, §7, migration, permission fix, keep-alive | A turn started on one device finishes with no device attached, and another device replays all of it |
 | **3. Conversation view** | §9 on desktop and phone, with Claude | The first-release scope in §1 works on a real phone over a real network |
-| **4. OpenCode** | ACP driver | Same tests as Claude, driven by its fixtures |
+| **4. OpenCode** | HTTP driver | Same tests as Claude, driven by its recordings |
 | **5. Codex, turn-based engines** | App-server driver; Pi and Antigravity with reduced controls | As above |
 | **6. Terminal hand-off** | §8 | No test can make both sides controllers |
 | **7. Attachments, search** | Images and files; search across sessions | |
 
-Steps 2 and 3 ship behind a setting until step 3 is done. If a spike in step 1 fails, only that engine moves later.
+Steps 2 and 3 ship behind a setting until step 3 is done.
 
 ### 11.1 Tests that must exist
 
@@ -338,12 +363,14 @@ Steps 2 and 3 ship behind a setting until step 3 is done. If a spike in step 1 f
 - A 10,000-event session opens on a phone without freezing.
 - Recorded Claude partial messages never produce doubled text.
 
-## 12. Decisions needed
+## 12. Decisions
+
+The first is settled. The rest are open; the plan follows the recommendation until someone says otherwise.
 
 | # | Question | Recommendation |
 |---|---|---|
-| 1 | Accept the change to "No chat UI"? | Yes. Everything after step 0 depends on it |
+| 1 | Accept the change to "No chat UI"? | **Accepted 2026-12-22** |
 | 2 | Extend `chi_cache`, or add a sessions table? | Extend. Seats, lists and notifications already use it, and a second store is what failed before |
 | 3 | May someone in a share send prompts? | Not at first. Revisit with separate engine logins per person |
-| 4 | Which engine comes second? | OpenCode. One ACP driver should serve other engines too, and its ACP mode answered every call tried. Codex's interface is still marked experimental |
+| 4 | Which engine comes second? | OpenCode, over HTTP. It passed every check, questions included. Codex's interface is still marked experimental, and its questions depend on an unfinished flag |
 | 5 | Is losing the current turn on a server restart acceptable at first? | Yes, if the view says so. Fixing it means hosting engines outside the server process |
