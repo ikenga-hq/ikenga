@@ -96,8 +96,27 @@ const start = () =>
 
 describe('NewConversation', () => {
 	it('offers only engines the server can hold a conversation with', async () => {
+		const others = ['codex', 'opencode'].map((id) => ({ ...claude, id }));
+		cmd.detectAgents.mockResolvedValue([claude, ...others]);
 		await open();
-		expect([...select('Engine').options].map((o) => o.text)).toEqual(['Claude']);
+		expect([...select('Engine').options].map((o) => o.text)).toEqual(['Claude', 'OpenCode']);
+	});
+
+	it('starts one with the engine that was chosen', async () => {
+		cmd.detectAgents.mockResolvedValue([claude, { ...claude, id: 'opencode' }]);
+		await open();
+		fireEvent.change(select('Engine'), { target: { value: 'opencode' } });
+		expect(screen.getByLabelText('First message to OpenCode')).toBeTruthy();
+		write('Fix it');
+		await start();
+		expect(cmd.sessionCreate.mock.calls[0][0].engineId).toBe('opencode');
+	});
+
+	it('says how to sign in to the one engine there is', async () => {
+		cmd.detectAgents.mockResolvedValue([{ ...claude, id: 'opencode', authed: false }]);
+		await open();
+		expect(screen.getByRole('status').textContent).toContain('OpenCode isn’t signed in');
+		expect(screen.getByRole('status').textContent).toContain('opencode auth login');
 	});
 
 	it('creates it in the project, uploads, sends the message, then leaves', async () => {
@@ -167,7 +186,7 @@ describe('NewConversation', () => {
 	it('says why there is no engine', async () => {
 		cmd.detectAgents.mockResolvedValue([{ ...claude, id: 'codex' }]);
 		await open();
-		expect(screen.getByText('Claude isn’t installed')).toBeTruthy();
+		expect(screen.getByText('No engine is installed')).toBeTruthy();
 		cmd.detectAgents.mockResolvedValue([claude]);
 		await act(
 			async () => void fireEvent.click(screen.getByRole('button', { name: 'Check again' }))

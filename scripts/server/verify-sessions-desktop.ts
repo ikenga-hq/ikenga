@@ -1,11 +1,11 @@
 #!/usr/bin/env bun
 // Conversations in the desktop app, end to end (docs/chat/spec.md §6): the
 // real app in a virtual display, the app's own client in its webview, and the
-// real `claude` against the engine probe's scripted model. Throwaway home; no
+// real `claude` or `opencode` against the engine probe's scripted model. Throwaway home; no
 // account, no network, no cost. Linux only; needs Xvfb and dbus-run-session.
 //
 //   cargo build --bin ikenga-desktop      (in src-tauri)
-//   bun run scripts/server/verify-sessions-desktop.ts [path/to/ikenga-desktop]
+//   bun run scripts/server/verify-sessions-desktop.ts [path/to/ikenga-desktop] [claude|opencode]
 //
 // Takes port 1420, where a debug build looks for its page.
 
@@ -14,11 +14,13 @@ import { existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { startMockModel } from '../engine-probe/mock-model';
+import { sessionEngine } from './session-engine';
 
 type Json = any;
 const bin = resolve(process.argv[2] ?? 'src-tauri/target/debug/ikenga-desktop');
 if (!existsSync(bin)) throw new Error(`${bin} is not built`);
-for (const need of ['claude', 'Xvfb', 'xvfb-run', 'dbus-run-session'])
+const setUp = sessionEngine(process.argv[3]);
+for (const need of ['Xvfb', 'xvfb-run', 'dbus-run-session'])
 	if (!Bun.which(need)) throw new Error(`${need} is not on PATH`);
 
 const root = mkdtempSync(join(tmpdir(), 'ikenga-desktop-sessions-'));
@@ -26,6 +28,7 @@ const [home, work] = ['home', 'home/work'].map((d) => join(root, d));
 for (const d of [home, work]) mkdirSync(d, { recursive: true });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const model = startMockModel();
+const engine = setUp({ home, work, modelUrl: model.url });
 
 // ─── the page: the app's own modules, told what to do from here ─────────────
 
@@ -119,11 +122,7 @@ const env: Record<string, string> = {
 	PATH: process.env.PATH ?? '',
 	HOME: home,
 	XDG_RUNTIME_DIR: root,
-	ANTHROPIC_BASE_URL: model.url,
-	ANTHROPIC_API_KEY: 'probe',
-	ANTHROPIC_MODEL: 'probe',
-	ANTHROPIC_SMALL_FAST_MODEL: 'probe',
-	CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+	...engine.env,
 	WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: '1',
 	WEBKIT_DISABLE_COMPOSITING_MODE: '1',
 	LIBGL_ALWAYS_SOFTWARE: '1',
@@ -137,7 +136,7 @@ const processes = (mark: string) =>
 			return false;
 		}
 	});
-const engines = () => processes('stream-json');
+const engines = () => processes(engine.mark);
 const app = () =>
 	processes(bin).filter((pid) => readFileSync(`/proc/${pid}/cmdline`, 'utf8') === `${bin}\0`);
 
@@ -179,7 +178,11 @@ try {
 		await inPage(
 			`await cmd.invoke('settings_write_field', { scope: 'personal', field: 'workspace.conversations', value: true })`
 		);
-		id = (await inPage(`return cmd.sessionCreate({ cwd: ${JSON.stringify(work)} })`)).id;
+		id = (
+			await inPage(
+				`return cmd.sessionCreate({ engineId: '${engine.id}', cwd: ${JSON.stringify(work)} })`
+			)
+		).id;
 		return id;
 	});
 	await check('streams a reply over the channel', async () => {

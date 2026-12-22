@@ -13,6 +13,7 @@ import {
 	askDeadline,
 	type NotificationActionButton,
 } from './actions';
+import { engineOf } from './asker';
 
 export { PanelButton };
 
@@ -213,7 +214,7 @@ export function NeedsYouRow({
 			)}
 			{isAsk && ask?.says && (
 				<p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
-					Claude says: {ask.says}
+					{engineOf(row)} says: {ask.says}
 				</p>
 			)}
 			{!isAsk && row.body && (

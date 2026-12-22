@@ -227,6 +227,7 @@ export function Composer({ view, touch }: ComposerProps) {
 						{capabilities && (
 							<EngineMenu
 								engine={session.engine_id}
+								cwd={session.cwd}
 								model={session.model}
 								canSetModel={capabilities.set_model}
 								onModel={actions.setModel}

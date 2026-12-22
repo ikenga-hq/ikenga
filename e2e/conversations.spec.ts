@@ -277,6 +277,41 @@ test('inbox: A and D answer the card that has focus, and only it', async ({ page
 	expect(decided()[1]).toEqual({ notificationId: 6, decision: 'deny' });
 });
 
+test('phone: a new conversation with OpenCode, and one of its many models', async ({ page }) => {
+	const host = await phone(page);
+	const agent = (id: string) => ({ id, display: id, authed: true, unavailable: null });
+	host.respond('detect_agents', [agent('claude-code'), agent('opencode')]);
+	host.respond('settings_read_file', {
+		...settings(true),
+		personal: { workspace: { conversations: true } },
+	});
+	const models = Array.from({ length: 60 }, (_, i) => `openrouter/lab/model-${i}`);
+	host.respond('session_models', ['acme/large', ...models]);
+	await page.goto('/remote?view=chats', { waitUntil: 'domcontentloaded' });
+	await page.getByRole('tab', { name: 'Chats' }).click({ timeout: 60_000 });
+	await page.getByRole('button', { name: /New/ }).first().click();
+	await page.getByLabel('Project').selectOption({ label: 'web-app' });
+	await page.getByLabel('Engine').selectOption({ label: 'OpenCode' });
+	// The sheets cover their own button: the tap must not choose from them.
+	await page.getByRole('button', { name: 'Attach files' }).click();
+	await expect(page.getByRole('menuitem', { name: 'Take a photo' })).toBeVisible();
+	await page.keyboard.press('Escape');
+	await page.getByRole('button', { name: /Default model/ }).click();
+	const last = page.getByRole('menuitemradio', { name: 'lab/model-59' });
+	await expect(last).toBeAttached();
+	await expect(page.getByRole('menuitemradio', { name: /Plan only/ })).toBeInViewport();
+	await shot(page, 'opencode-models');
+	await last.scrollIntoViewIfNeeded();
+	await last.click();
+	await expect(
+		page.getByRole('button', { name: 'Model lab/model-59, mode Ask first' })
+	).toBeVisible();
+	await expectFits(page);
+	await shot(page, 'opencode-new');
+	const asked = host.calls.filter((c) => c.cmd === 'session_models');
+	expect(asked.map((c) => c.args)).toEqual([{ engineId: 'opencode', cwd: '/w/shop' }]);
+});
+
 test('phone: the single screen while conversations are off', async ({ page }) => {
 	const mock = await phone(page, false);
 	await page.goto('/', { waitUntil: 'domcontentloaded' });
