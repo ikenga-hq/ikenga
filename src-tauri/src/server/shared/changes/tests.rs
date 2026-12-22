@@ -1316,6 +1316,37 @@ async fn lines_git_read_between_two_saves_are_not_taken_for_what_is_there() {
     killed::next(&f.place.root, "", 0, 0);
 }
 
+/// Where a file system keeps whole seconds, two saves in one second look the
+/// same: a file is "being written" for two seconds after a change, without the
+/// list waiting for it.
+#[tokio::test]
+async fn times_in_whole_seconds_are_not_trusted_for_two() {
+    let f = Fix::with(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    f.write("a.txt", "A\n");
+    super::read::COARSE
+        .lock()
+        .unwrap()
+        .insert(f.place.root.clone());
+    let began = std::time::Instant::now();
+    let a = f.file("a.txt").await;
+    let took = began.elapsed();
+    assert_eq!(a.lock, Some("changing"));
+    assert!(took < Duration::from_millis(1500), "{took:?}");
+    let item = Item {
+        path: a.path,
+        seen: a.seen,
+        parts: None,
+    };
+    assert_eq!(refused(revert(&f.place, &[item]).await), "lockedFile");
+    assert_eq!(f.read("a.txt"), "A\n");
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    // One written just now doesn't hold up one that has been still.
+    f.write("b.txt", "B\n");
+    assert_eq!(f.file("a.txt").await.lock, None);
+    assert_eq!(f.file("b.txt").await.lock, Some("changing"));
+    super::read::COARSE.lock().unwrap().remove(&f.place.root);
+}
+
 /// What was done is said, with its way back, even when the list can't be read
 /// right after.
 #[tokio::test]
