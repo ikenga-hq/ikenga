@@ -146,7 +146,7 @@ function download(jsonl: string, name: string) {
 	setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
-export function AuditTab() {
+export function AuditTab({ kind = 'all' }: { kind?: ChipFilter['kind'] } = {}) {
 	const { status, loaded, reload: reloadStatus } = useStatus();
 	const { projectId, projectName } = useTabProject();
 	const tier = tierOf(status);
@@ -157,7 +157,7 @@ export function AuditTab() {
 		base,
 		loaded && readReason === null
 	);
-	const [chips, setChips] = useState<ChipFilter>(NO_CHIPS);
+	const [chips, setChips] = useState<ChipFilter>({ ...NO_CHIPS, kind });
 	const [toast, setToast] = useState<{ label: string; error?: boolean } | null>(null);
 	const [busy, setBusy] = useState(false);
 	const visible = useMemo(() => rows.filter((r) => matchesChips(r, chips)), [rows, chips]);
@@ -239,16 +239,12 @@ export function AuditTab() {
 	return (
 		<div
 			data-state="audit"
+			data-setting="audit"
 			data-audit={mode}
 			data-store={brokenAt === null ? 'ok' : 'degraded'}
-			className={`${D05_FOCUS} mx-auto w-full max-w-[960px] space-y-4 px-6 py-6`}
+			className={`${D05_FOCUS} w-full space-y-4 px-6 pt-2 pb-10`}
 		>
-			<PeopleHeader
-				tab="audit"
-				scope={scope}
-				onScope={setScope}
-				auditWhy={loaded ? readReason : null}
-			/>
+			<PeopleHeader tab="audit" scope={scope} onScope={setScope} />
 			{brokenAt !== null && (
 				<BrokenBanner seq={brokenAt} status={status} onReseal={() => void reseal()} busy={busy} />
 			)}

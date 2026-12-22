@@ -5,16 +5,7 @@
 // `actions`, the Menus tab deletes `menus`, the Keys tab deletes `bindings`;
 // never writes a default back).
 
-import {
-	Check,
-	Copy,
-	Download,
-	Ellipsis,
-	ExternalLink,
-	FileText,
-	RotateCcw,
-	Sparkles,
-} from 'lucide-react';
+import { Check, Copy, Download, Ellipsis, FileText, Plus, RotateCcw, Sparkles } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 
@@ -92,15 +83,22 @@ export interface ActionsHeaderProps {
 	scope: ActionsScope;
 	onScopeChange: (scope: ActionsScope) => void;
 	model: EffectiveModel;
+	/** What "Copy as an iyke command" copies on this view. */
+	iykeCommand: string;
 }
 
-export function ActionsHeader({ tab, scope, onScopeChange, model }: ActionsHeaderProps) {
+export function ActionsHeader({
+	tab,
+	scope,
+	onScopeChange,
+	model,
+	iykeCommand: iykeLine,
+}: ActionsHeaderProps) {
 	const navigate = useNavigate();
 	const [copied, setCopied] = useState(false);
 	const [writeError, setWriteError] = useState<string | null>(null);
 	const projectId = scope === 'project' ? model.projectId : null;
 	const pathLabel = actionsPathLabel(scope, model.projectRoot);
-	const iykeLine = `iyke actions list --scope ${scope}`;
 	const canReset = tab === 'actions' || tab === 'menus' || tab === 'keys';
 
 	async function handleCopy() {
@@ -128,7 +126,7 @@ export function ActionsHeader({ tab, scope, onScopeChange, model }: ActionsHeade
 	async function handleOpenFile() {
 		setWriteError(null);
 		try {
-			await openActionsFile('actions', scope, projectId);
+			await openActionsFile(tab === 'keys' ? 'keybindings' : 'actions', scope, projectId);
 		} catch (err) {
 			setWriteError(actionsErrorMessage(err));
 		}
@@ -146,7 +144,7 @@ export function ActionsHeader({ tab, scope, onScopeChange, model }: ActionsHeade
 			// deletes the scope's own authored actions — say exactly that, and
 			// exactly how many, before the user confirms a delete.
 			const ok = await confirmDialog(
-				`This deletes the ${n} action${n === 1 ? '' : 's'} you've written at ${scope} scope from ${pathLabel}. Built-in and package actions are not affected.`,
+				`This deletes the ${n} action${n === 1 ? '' : 's'} you wrote in ${pathLabel}. Built-in ones and those from packages stay.`,
 				{
 					title: `Reset ${label}`,
 					kind: 'warning',
@@ -164,7 +162,7 @@ export function ActionsHeader({ tab, scope, onScopeChange, model }: ActionsHeade
 		}
 		const file = tab === 'keys' ? keybindingsPathLabel(scope, model.projectRoot) : pathLabel;
 		const ok = await confirmDialog(
-			`Reset the ${label} tab at ${scope} scope? This rewrites ${file}.`,
+			`${label} go back to how they started${scope === 'project' ? ' in this project' : ''}. This rewrites ${file}.`,
 			{
 				title: `Reset ${label}`,
 				kind: 'warning',
@@ -184,13 +182,7 @@ export function ActionsHeader({ tab, scope, onScopeChange, model }: ActionsHeade
 	return (
 		<div className="vhead-wrap">
 			<div className="vhead">
-				<h1>
-					Actions, menus and keys{' '}
-					<span className="newchip" title="Not in the shipped shell">
-						new
-					</span>
-				</h1>
-				<span className="filepath">{pathLabel}</span>
+				<h1>Keys, menus and actions</h1>
 				<span className="rt">
 					<SettingsScopeSwitch
 						scope={scope}
@@ -205,19 +197,18 @@ export function ActionsHeader({ tab, scope, onScopeChange, model }: ActionsHeade
 						onClick={handleBriefChi}
 					>
 						<Sparkles className="h-3 w-3" />
-						Brief a Chi to make an action
+						Ask Chi to make one
 					</Button>
-					{canOpenFile && (
-						<Button
-							variant="outline"
-							size="sm"
-							className="min-h-[var(--btn-h-sm)] gap-1.5 text-xs"
-							onClick={() => void handleOpenFile()}
-						>
-							<ExternalLink className="h-3 w-3" />
-							Open file
-						</Button>
-					)}
+					<Button
+						size="sm"
+						className="min-h-[var(--btn-h-sm)] gap-1.5 text-xs"
+						onClick={() =>
+							void navigate({ to: '/settings/actions/$tab', params: { tab: 'editor' } })
+						}
+					>
+						<Plus className="h-3 w-3" />
+						New action
+					</Button>
 					<DropdownMenu>
 						<DropdownMenuTrigger asChild>
 							<Button
@@ -247,8 +238,8 @@ export function ActionsHeader({ tab, scope, onScopeChange, model }: ActionsHeade
 									<Copy className="mr-2 h-3.5 w-3.5" />
 								)}
 								<div className="flex min-w-0 flex-col">
-									<span>{copied ? 'Copied!' : 'Copy as iyke'}</span>
-									<span className="truncate font-mono text-[10px] text-muted-foreground">
+									<span>{copied ? 'Copied' : 'Copy as an iyke command'}</span>
+									<span className="truncate font-mono text-xs text-muted-foreground">
 										{iykeLine}
 									</span>
 								</div>
@@ -258,8 +249,8 @@ export function ActionsHeader({ tab, scope, onScopeChange, model }: ActionsHeade
 									<FileText className="mr-2 h-3.5 w-3.5" />
 									<div className="flex min-w-0 flex-col">
 										<span>Open file</span>
-										<span className="truncate font-mono text-[10px] text-muted-foreground">
-											{pathLabel}
+										<span className="truncate font-mono text-xs text-muted-foreground">
+											{tab === 'keys' ? keybindingsPathLabel(scope, model.projectRoot) : pathLabel}
 										</span>
 									</div>
 								</DropdownMenuItem>
@@ -271,7 +262,7 @@ export function ActionsHeader({ tab, scope, onScopeChange, model }: ActionsHeade
 								onSelect={() => void handleResetTab()}
 							>
 								<RotateCcw className="mr-2 h-3.5 w-3.5" />
-								Reset this tab
+								Reset {TAB_LABEL[tab].toLowerCase()}…
 							</DropdownMenuItem>
 						</DropdownMenuContent>
 					</DropdownMenu>

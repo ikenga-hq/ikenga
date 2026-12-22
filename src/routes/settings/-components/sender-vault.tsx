@@ -482,12 +482,11 @@ export function SenderVaultSection() {
 	if (!mayManageSenderVault()) return null;
 	const refresh = () => void queryClient.invalidateQueries({ queryKey: queryKeys.senderVault.all });
 	return (
-		<div data-testid="sender-vault">
-			<SettingGroup title="Sender (box)">
+		<div data-testid="sender-vault" data-setting="mailbox">
+			<SettingGroup title="Your sending mailbox">
 				<div className="px-4 py-3 text-xs leading-relaxed text-muted-foreground">
-					Logins and keys for the box's mail sender. They are stored in the sender's own vault,
-					never in your account, and are never shown again once saved. The terminal loaders on the
-					box stay as a fallback.
+					Outbound sends from it. Each person sets their own. Once saved, a password is never shown
+					again.
 				</div>
 				{q.isLoading && <div className="px-4 py-3 text-sm text-muted-foreground">Loading…</div>}
 				{q.data && !q.data.ok && (

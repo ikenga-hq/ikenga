@@ -37,8 +37,7 @@ export const CHANGE_PASSWORD_COPY =
 export const MIN_PASSWORD = 12;
 
 export type PasswordResult =
-	| { ok: true }
-	| { ok: false; reason: 'wrong' | 'policy' | 'throttled' | 'error'; message: string };
+	{ ok: true } | { ok: false; reason: 'wrong' | 'policy' | 'throttled' | 'error'; message: string };
 
 /** `POST /auth/password {current, new}` → 204 (the broker keeps this browser
  *  signed in on a fresh session id). */

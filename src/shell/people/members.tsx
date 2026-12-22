@@ -270,8 +270,9 @@ export function MembersTab() {
 
 	return (
 		<div
+			data-setting="members"
 			data-state={mode === 'shared' ? 'members-shared' : 'members'}
-			className={`${D05_FOCUS} mx-auto w-full max-w-[960px] space-y-4 px-6 py-6`}
+			className={`${D05_FOCUS} w-full space-y-4 px-6 pt-2 pb-10`}
 		>
 			<PeopleHeader tab="members" />
 			{tier === 't1' && share && !canList ? (
@@ -467,7 +468,7 @@ function PeopleTable({
 				</>
 			}
 		>
-			<div className="-mx-3 overflow-x-auto">
+			<div className="-mx-4 overflow-x-auto">
 				<table className="w-full border-collapse text-left text-[length:var(--text-caption,12px)]">
 					<thead>
 						<tr className="text-[length:var(--text-micro)] uppercase tracking-[0.08em] text-[var(--fg-muted)]">
@@ -808,7 +809,7 @@ function PendingInvites({
 	};
 	return (
 		<PeopleBlock title="Pending invites" right={<Kv>{pending}</Kv>}>
-			<div className="-mx-3 overflow-x-auto">
+			<div className="-mx-4 overflow-x-auto">
 				<table className="w-full border-collapse text-left text-[length:var(--text-caption,12px)]">
 					<thead>
 						<tr className="text-[length:var(--text-micro)] uppercase tracking-[0.08em] text-[var(--fg-muted)]">

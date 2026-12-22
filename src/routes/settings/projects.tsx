@@ -42,6 +42,9 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/components/ui/utils';
+import { Switch } from '@/components/ui/switch';
+import { confirm as confirmDialog } from '@/lib/transport/dialog-shim';
+import { SettingsBody, SettingsCard, SettingsEmpty, SettingsRow } from '@/shell/settings/section';
 import { useShellStore } from '@/lib/shell/shell-store';
 import {
 	type Project,
@@ -100,11 +103,12 @@ function ProjectsPage() {
 
 	async function handleArchive(project: Project) {
 		if (project.id === DEFAULT_ID) {
-			setError('The Default project cannot be archived.');
+			setError('The Default project can’t be archived.');
 			return;
 		}
-		const ok = window.confirm(
-			`Archive "${project.display_name}"? Its data is preserved but it will be hidden from the switcher.`
+		const ok = await confirmDialog(
+			'It leaves this list and the project switcher. Its files and everything Ikenga knows about it stay, but it can’t be brought back from here yet.',
+			{ title: `Archive ${project.display_name}?`, kind: 'warning', okLabel: 'Archive' }
 		);
 		if (!ok) return;
 		try {
@@ -143,13 +147,18 @@ function ProjectsPage() {
 			setPrefilledRoot(picked);
 			setAddMode('init');
 		} catch (e) {
-			setError(`Could not scaffold .claude/ in ${picked}: ${(e as Error).message}`);
+			setError(`Couldn’t set up ${picked}: ${(e as Error).message}`);
 		}
 	}
 
 	async function handleResetLayout(project: Project) {
-		const ok = window.confirm(
-			`Reset saved pane layout for "${project.display_name}"? The next time you switch to this project, it will adopt whatever pane arrangement is currently visible. Terminals, files, and other state are not affected.`
+		const ok = await confirmDialog(
+			'Next time you switch to it, it takes the panes you have open then. Terminals and files aren’t touched.',
+			{
+				title: `Forget the panes saved for ${project.display_name}?`,
+				kind: 'warning',
+				okLabel: 'Forget them',
+			}
 		);
 		if (!ok) return;
 		try {
@@ -161,124 +170,106 @@ function ProjectsPage() {
 	}
 
 	return (
-		<div className="mx-auto w-full max-w-[720px] space-y-6 px-6 py-6">
-			<header className="flex items-start justify-between gap-4">
-				<div className="space-y-1">
-					<h2
-						className="text-2xl font-semibold tracking-tight"
-						style={{ fontFamily: 'var(--font-display)' }}
-					>
-						Projects
-					</h2>
-					<p className="max-w-prose text-sm leading-relaxed text-muted-foreground">
-						First-class scoping containers for sessions, packages, layout, memory, and todos.
-						Switch the active project from the activity bar or with <kbd>⌘P</kbd>. The Default
-						project is built in and cannot be archived.
-					</p>
+		<SettingsBody>
+			{error && (
+				<div role="alert" className="text-xs text-[var(--danger-text)]">
+					{error}
 				</div>
-						<DropdownMenu>
-							<DropdownMenuTrigger asChild>
-								<Button size="sm">
-									<Plus className="mr-1 h-3.5 w-3.5" />
-									Add project
-									<ChevronDown className="ml-1 h-3.5 w-3.5" />
-								</Button>
-							</DropdownMenuTrigger>
-							<DropdownMenuContent align="end" className="w-64">
-								<DropdownMenuItem onSelect={() => void handleAdoptExisting()}>
-									<FolderOpen className="mr-2 h-3.5 w-3.5" />
-									<div className="flex flex-col">
-										<span>Adopt existing…</span>
-										<span className="text-[10px] text-muted-foreground">
-											Point at a folder that already has <code>.claude/</code>
-										</span>
-									</div>
-								</DropdownMenuItem>
-								<DropdownMenuItem onSelect={() => void handleInitialiseNew()}>
-									<Sparkles className="mr-2 h-3.5 w-3.5" />
-									<div className="flex flex-col">
-										<span>Initialise new…</span>
-										<span className="text-[10px] text-muted-foreground">
-											Pick a folder, scaffold <code>.claude/</code> + CLAUDE.md
-										</span>
-									</div>
-								</DropdownMenuItem>
-								<DropdownMenuItem
-									onSelect={() => {
-										setPrefilledRoot('');
-										setAddMode('manual');
-									}}
+			)}
+
+			<SettingsCard
+				title="Your projects"
+				anchor="projects"
+				aside={
+					<DropdownMenu>
+						<DropdownMenuTrigger asChild>
+							<Button size="sm">
+								<Plus className="mr-1 h-3.5 w-3.5" />
+								Add project
+								<ChevronDown className="ml-1 h-3.5 w-3.5" />
+							</Button>
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="end" className="w-64">
+							<DropdownMenuItem onSelect={() => void handleAdoptExisting()}>
+								<FolderOpen className="mr-2 h-3.5 w-3.5" />
+								<div className="flex flex-col">
+									<span>Use a folder you have…</span>
+									<span className="text-xs text-muted-foreground">Its files stay as they are</span>
+								</div>
+							</DropdownMenuItem>
+							<DropdownMenuItem onSelect={() => void handleInitialiseNew()}>
+								<Sparkles className="mr-2 h-3.5 w-3.5" />
+								<div className="flex flex-col">
+									<span>Start a new one…</span>
+									<span className="text-xs text-muted-foreground">
+										Adds a <code>CLAUDE.md</code> and an empty <code>.claude</code> folder
+									</span>
+								</div>
+							</DropdownMenuItem>
+							<DropdownMenuItem
+								onSelect={() => {
+									setPrefilledRoot('');
+									setAddMode('manual');
+								}}
+							>
+								<Pencil className="mr-2 h-3.5 w-3.5" />
+								<div className="flex flex-col">
+									<span>Type the details…</span>
+									<span className="text-xs text-muted-foreground">Name, folder and colour</span>
+								</div>
+							</DropdownMenuItem>
+						</DropdownMenuContent>
+					</DropdownMenu>
+				}
+			>
+				<ul className="divide-y divide-border">
+					{visible.length === 0 && (
+						<li>
+							<SettingsEmpty title="No projects to show">
+								There is always a Default one, so this list hasn’t loaded.{' '}
+								<button
+									type="button"
+									className="text-foreground underline"
+									onClick={() => void refreshProjects()}
 								>
-									<Pencil className="mr-2 h-3.5 w-3.5" />
-									<div className="flex flex-col">
-										<span>Manual…</span>
-										<span className="text-[10px] text-muted-foreground">
-											Fill out the form directly, no folder pre-flight
-										</span>
-									</div>
-								</DropdownMenuItem>
-							</DropdownMenuContent>
-						</DropdownMenu>
-					</header>
-
-					{error && (
-						<div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-							{error}
-						</div>
+									Try again
+								</button>
+							</SettingsEmpty>
+						</li>
 					)}
+					{visible.map((p) => (
+						<ProjectRow
+							key={p.id}
+							project={p}
+							isActive={p.id === activeProjectId}
+							onEdit={() => setEditing(p)}
+							onOpenInShell={() => void handleOpenInShell(p)}
+							onResetLayout={() => void handleResetLayout(p)}
+							onArchive={() => void handleArchive(p)}
+						/>
+					))}
+				</ul>
+			</SettingsCard>
 
-					<section className="overflow-hidden rounded-lg border border-[var(--border-soft)] bg-card">
-						<header className="grid grid-cols-[1.6fr_1.5fr_1.1fr_auto] items-center gap-3 border-b border-[var(--border-soft)] bg-[var(--bg-sunken)] px-4 py-2 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-							<span>Project</span>
-							<span>Root path</span>
-							<span>Claude assets</span>
-							<span className="sr-only">Actions</span>
-						</header>
-						<ul className="divide-y divide-border">
-							{visible.length === 0 && (
-								<li className="px-4 py-6 text-center text-sm text-muted-foreground">
-									Loading projects…
-								</li>
-							)}
-							{visible.map((p) => (
-								<ProjectRow
-									key={p.id}
-									project={p}
-									isActive={p.id === activeProjectId}
-									onEdit={() => setEditing(p)}
-									onOpenInShell={() => void handleOpenInShell(p)}
-									onResetLayout={() => void handleResetLayout(p)}
-									onArchive={() => void handleArchive(p)}
-								/>
-							))}
-						</ul>
-					</section>
+			<SettingsCard
+				title={`Other folders agents may use in ${projects.find((p) => p.id === activeProjectId)?.display_name ?? 'this project'}`}
+				anchor="projects.extraRoots"
+			>
+				<FileRootsSectionBody />
+			</SettingsCard>
 
-					<section className="overflow-hidden rounded-lg border border-[var(--border-soft)] bg-card">
-						<header className="border-b border-[var(--border-soft)] bg-[var(--bg-sunken)] px-4 py-2.5">
-							<h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-								Extra roots
-							</h3>
-						</header>
-						<FileRootsSectionBody />
-					</section>
-
-					<section className="overflow-hidden rounded-lg border border-[var(--border-soft)] bg-card">
-						<header className="border-b border-[var(--border-soft)] bg-[var(--bg-sunken)] px-4 py-2.5">
-							<h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-								Claude config
-							</h3>
-						</header>
-						<label className="flex items-center gap-2 px-4 py-3 text-xs text-muted-foreground">
-							<input
-								type="checkbox"
-								checked={claudeWatchEnabled}
-								onChange={(e) => setClaudeWatchEnabled(e.target.checked)}
-								className="h-3.5 w-3.5"
-							/>
-							Live-reload the <code>/claude</code> browser on file changes (uses the fs watcher)
-						</label>
-					</section>
+			<SettingsCard title="Agent files">
+				<SettingsRow
+					label="Watch agent files"
+					desc="The list of skills and commands updates when the files change."
+				>
+					<Switch
+						aria-label="Watch agent files"
+						checked={claudeWatchEnabled}
+						onCheckedChange={setClaudeWatchEnabled}
+					/>
+				</SettingsRow>
+			</SettingsCard>
 
 			{addMode !== null && (
 				<ProjectDialog
@@ -310,9 +301,10 @@ function ProjectsPage() {
 					}}
 				/>
 			)}
-		</div>
+		</SettingsBody>
 	);
 }
+
 interface ProjectDialogProps {
 	project: Project | null;
 	initialRootPath?: string;
@@ -404,25 +396,25 @@ function ProjectDialog({
 						{isEdit
 							? 'Edit project'
 							: addMode === 'adopt'
-								? 'Adopt existing project'
+								? 'Add a folder you have'
 								: addMode === 'init'
-									? 'Initialise new project'
+									? 'Start a new project'
 									: 'New project'}
 					</DialogTitle>
 					<DialogDescription>
 						{isEdit
-							? 'Update this project — slug is immutable.'
+							? 'Its short name can’t change.'
 							: addMode === 'init'
-								? 'A minimal .claude/ + CLAUDE.md stub was scaffolded. Confirm the name and slug.'
+								? 'A CLAUDE.md and an empty .claude folder are in place. Check the name.'
 								: addMode === 'adopt'
-									? 'Picked an existing folder. Confirm the name and slug.'
-									: 'Projects scope sessions, pkgs, layout, memory, and todos.'}
+									? 'Check the name.'
+									: 'Sessions, packages, layout and to-dos each belong to a project.'}
 					</DialogDescription>
 				</DialogHeader>
 
 				<div className="space-y-3">
 					<div className="space-y-1">
-						<label className="text-xs font-medium text-muted-foreground">Display name</label>
+						<label className="text-xs font-medium text-muted-foreground">Name</label>
 						<Input
 							value={displayName}
 							onChange={(e) => handleDisplayNameChange(e.target.value)}
@@ -433,7 +425,7 @@ function ProjectDialog({
 
 					<div className="space-y-1">
 						<label className="text-xs font-medium text-muted-foreground">
-							Slug{!isEdit && <span className="text-destructive"> *</span>}
+							Short name{!isEdit && <span className="text-destructive"> *</span>}
 						</label>
 						<Input
 							value={slug}
@@ -444,17 +436,15 @@ function ProjectDialog({
 							className="font-mono"
 						/>
 						{!isEdit && (
-							<p className="text-[11px] text-muted-foreground">
-								Lowercase letters, digits, <code>-</code>, <code>_</code>. Max 64 chars. Used as the
-								project id everywhere.
+							<p className="text-xs text-muted-foreground">
+								Lowercase letters, digits, <code>-</code>, <code>_</code>. 64 characters at most.
+								It’s used in links and can’t change.
 							</p>
 						)}
 					</div>
 
 					<div className="space-y-1">
-						<label className="text-xs font-medium text-muted-foreground">
-							Root path (optional)
-						</label>
+						<label className="text-xs font-medium text-muted-foreground">Folder (optional)</label>
 						<div className="flex gap-2">
 							<Input
 								value={rootPath}
@@ -509,7 +499,7 @@ function ProjectDialog({
 					</div>
 
 					<div className="space-y-1">
-						<label className="text-xs font-medium text-muted-foreground">Description</label>
+						<label className="text-xs font-medium text-muted-foreground">What it’s for</label>
 						<Input
 							value={description}
 							onChange={(e) => setDescription(e.target.value)}
@@ -517,7 +507,7 @@ function ProjectDialog({
 						/>
 					</div>
 
-					{error && <p className="text-xs text-red-700">{error}</p>}
+					{error && <p className="text-xs text-[var(--danger-text)]">{error}</p>}
 				</div>
 
 				<DialogFooter className="flex-row sm:justify-end">
@@ -568,19 +558,20 @@ function ProjectRow({
 		staleTime: 30_000,
 	});
 	const total = (inv.data?.skills ?? 0) + (inv.data?.commands ?? 0) + (inv.data?.mcp ?? 0);
-	const summary =
-		inv.isLoading || !inv.data
-			? '…'
+	const summary = inv.isLoading
+		? 'Counting…'
+		: !inv.data
+			? 'Couldn’t count its agent files'
 			: inv.data.root_path == null
-				? '(no root)'
+				? 'No folder'
 				: total === 0 && !inv.data.has_claude_dir
-					? 'no .claude/'
-					: `${inv.data.skills} skill${inv.data.skills === 1 ? '' : 's'} · ${inv.data.commands} cmd${inv.data.commands === 1 ? '' : 's'} · ${inv.data.mcp} mcp`;
+					? 'No agent files'
+					: `${inv.data.skills} skill${inv.data.skills === 1 ? '' : 's'} · ${inv.data.commands} command${inv.data.commands === 1 ? '' : 's'}`;
 
 	return (
 		<li
 			className={cn(
-				'grid grid-cols-[1.6fr_1.5fr_1.1fr_auto] items-center gap-3 px-4 py-2.5 text-sm',
+				'grid grid-cols-1 @min-[44rem]/settings:grid-cols-[1.6fr_1.5fr_1fr_auto] items-center gap-3 px-4 py-2.5 text-[13px]',
 				p.archived_at != null && 'opacity-60'
 			)}
 		>
@@ -594,22 +585,22 @@ function ProjectRow({
 					{p.icon && <span className="text-base leading-none">{p.icon}</span>}
 					<span className="truncate font-medium text-foreground">{p.display_name}</span>
 					{isActive && (
-						<span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] uppercase text-primary">
-							Active
+						<span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">
+							Open now
 						</span>
 					)}
 					{p.is_default && (
-						<span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">
+						<span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
 							Default
 						</span>
 					)}
 					{p.archived_at != null && (
-						<span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">
+						<span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
 							Archived
 						</span>
 					)}
 				</div>
-				<span className="truncate font-mono text-[10px] text-muted-foreground">{p.id}</span>
+				<span className="truncate font-mono text-xs text-muted-foreground">{p.id}</span>
 			</div>
 			<div
 				className="min-w-0 truncate font-mono text-xs text-muted-foreground"
@@ -617,15 +608,15 @@ function ProjectRow({
 			>
 				{p.root_path ?? <span className="italic">(none)</span>}
 			</div>
-			<div className="min-w-0 truncate font-mono text-[11px] text-muted-foreground">{summary}</div>
+			<div className="min-w-0 truncate font-mono text-xs text-muted-foreground">{summary}</div>
 			<div className="flex shrink-0 items-center gap-1">
 				<Button
 					variant="ghost"
 					size="sm"
 					onClick={onOpenInShell}
 					disabled={p.archived_at != null}
-					aria-label={`Open ${p.display_name} in shell`}
-					title="Switch active project and open the workspace"
+					aria-label={`Open ${p.display_name}`}
+					title="Open this project"
 				>
 					<LogIn className="h-3.5 w-3.5" />
 				</Button>
@@ -637,8 +628,8 @@ function ProjectRow({
 					size="sm"
 					onClick={onResetLayout}
 					disabled={p.archived_at != null}
-					aria-label={`Reset layout for ${p.display_name}`}
-					title="Reset saved pane layout for this project"
+					aria-label={`Forget the panes saved for ${p.display_name}`}
+					title="Forget its saved panes"
 				>
 					<RotateCcw className="h-3.5 w-3.5" />
 				</Button>
@@ -648,7 +639,7 @@ function ProjectRow({
 					onClick={onArchive}
 					disabled={p.is_default || p.archived_at != null}
 					aria-label={`Archive ${p.display_name}`}
-					className="text-muted-foreground hover:text-red-700"
+					className="text-muted-foreground hover:text-[var(--danger-text)]"
 				>
 					<Archive className="h-3.5 w-3.5" />
 				</Button>

@@ -374,7 +374,7 @@ describe('PoliciesTab', () => {
 		expect(screen.queryAllByRole('button', { pressed: true })).toHaveLength(0);
 	});
 
-	it('T1 Owner: clicking a cell sets it; turning approval off adds the D-15 line; spend cap is disabled', async () => {
+	it('T1 Owner: clicking a cell sets it; turning approval off adds the D-15 line; no spend cap until engines enforce one', async () => {
 		mocks.accessStatus.mockResolvedValue(t1Status());
 		mocks.accessMembersList.mockResolvedValue(LIST);
 		mocks.accessPolicyGet.mockResolvedValue({
@@ -404,8 +404,6 @@ describe('PoliciesTab', () => {
 			expect(mocks.accessPolicySetOwnerApproval).toHaveBeenCalledWith('default', false)
 		);
 		expect(screen.getByText(new RegExp(SECRETS_STILL_GO_TO_YOU))).toBeTruthy();
-		const cap = await screen.findByLabelText('Weekly spend cap for ada');
-		expect((cap as HTMLInputElement).disabled).toBe(true);
-		expect(screen.getAllByText('not enforced yet').length).toBeGreaterThan(0);
+		expect(screen.queryByText(/spend cap/i)).toBeNull();
 	});
 });

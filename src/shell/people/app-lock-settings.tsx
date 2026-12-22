@@ -43,7 +43,7 @@ export function AppLockBlock() {
 	const status = useAppLockStore((s) => s.status);
 
 	return (
-		<PeopleBlock title="App lock">
+		<PeopleBlock title="App lock" anchor="app-lock">
 			{status ? (
 				<AppLockRows status={status} />
 			) : (

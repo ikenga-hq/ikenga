@@ -1,234 +1,400 @@
+// The settings pages: sixteen of them, in four sidebar groups. This list is
+// the one source for the sidebar, the page headers and settings search, so a
+// page or a setting that isn't here can't be found, and `anchor` ties every
+// search result to a control on the page (`e2e/settings.spec.ts` opens each).
+
 import {
 	Bell,
 	Bot,
+	Database,
 	FolderKanban,
-	HardDrive,
 	Info,
+	Keyboard,
 	KeyRound,
-	Palette,
-	Plug,
-	SlidersHorizontal,
-	Users,
 	type LucideIcon,
+	Palette,
+	PanelsTopLeft,
+	Plug,
+	ScrollText,
+	ShieldCheck,
+	Smartphone,
+	SquareTerminal,
+	UserRound,
+	Users,
 } from 'lucide-react';
+import { useId, type KeyboardEvent } from 'react';
 
 import { Input } from '@/components/ui/input';
 import { cn } from '@/components/ui/utils';
 import type { SettingsField } from '@/lib/settings/types';
 
 export type SettingsSectionId =
+	| 'profile'
 	| 'appearance'
-	| 'projects'
-	| 'engines'
-	| 'workspace'
-	| 'secrets'
-	| 'integrations'
-	| 'people'
+	| 'actions'
 	| 'notifications'
+	| 'engines'
+	| 'permissions'
+	| 'terminal'
+	| 'services'
+	| 'secrets'
+	| 'devices'
+	| 'people'
+	| 'projects'
+	| 'layout'
+	| 'audit'
 	| 'storage'
 	| 'about';
 
 export type SettingsScopeId = 'personal' | 'project';
 
+/** Where a page lives. Most are `/settings/<id>`. */
+export type SettingsRoute = `/settings/${string}`;
+/** A page inside another, that a search result can land on. */
+export type SettingsFieldRoute = SettingsRoute;
+
 export interface SettingsFieldMeta {
-	/** Dotted schema path; `null` for informational rows that hold no value. */
+	/** Dotted schema path; `null` for a row that keeps nothing in the file. */
 	field: SettingsField | null;
 	label: string;
 	help?: string;
+	/** Other words people search for. Shown as "Also found as". */
 	keywords?: string;
-	/** Where a search hit lands when it isn't the section's own route (D-05's
-	 *  Profile tab lives under People at `/settings/profile`, WP-72). */
+	/** Where a hit lands when it isn't the page's own address. */
 	route?: SettingsFieldRoute;
+	/** The `data-setting` of its control. Defaults to `field`. */
+	anchor?: string;
+	/** Only there on some computers; elsewhere search says so. */
+	only?: 'windows' | 'browser' | 'desktop' | 'server';
 }
-
-/** Sub-routes a settings search hit can land on. */
-export type SettingsFieldRoute =
-	| '/settings/profile'
-	| '/settings/devices'
-	| '/settings/members'
-	| '/settings/policies'
-	| '/settings/audit';
 
 export interface SettingsSectionMeta {
 	id: SettingsSectionId;
 	label: string;
 	Icon: LucideIcon;
 	description: string;
-	/** Schema fields owned by the section — the reset-section + search surface. */
+	route?: SettingsRoute;
 	fields: SettingsFieldMeta[];
 }
 
+const row = (
+	label: string,
+	anchor: string,
+	extra: Omit<SettingsFieldMeta, 'field' | 'label' | 'anchor'> = {}
+): SettingsFieldMeta => ({ field: null, label, anchor, ...extra });
+
 export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
+	{
+		id: 'profile',
+		label: 'Profile and app lock',
+		Icon: UserRound,
+		description: 'Your name here, and what keeps others off your screen.',
+		fields: [
+			row('Your name', 'profile', { keywords: 'profile display name user' }),
+			row('App lock', 'app-lock', { keywords: 'pin passcode passphrase lock now idle away' }),
+		],
+	},
 	{
 		id: 'appearance',
 		label: 'Appearance',
 		Icon: Palette,
-		description: 'Theme, mode and density are the three knobs that scope every other token.',
+		description: 'How Ikenga looks. Changes show at once, in every pane.',
 		fields: [
-			{ field: 'appearance.theme', label: 'Theme', help: 'Dusk Wood, Kola Daylight, Bronze Shrine' },
-			{ field: 'appearance.mode', label: 'Mode', help: 'light, dark or system' },
-			{ field: 'appearance.density', label: 'Density', help: 'compact, comfortable, spacious' },
-			{ field: 'appearance.tintStrength', label: 'Tint strength', help: 'workspace tint' },
+			{
+				field: 'appearance.theme',
+				label: 'Look',
+				help: 'Dusk Wood, Kola Daylight or Bronze Shrine',
+				keywords: 'theme colour color',
+			},
+			{
+				field: 'appearance.mode',
+				label: 'Dark or light',
+				help: 'Or match this computer',
+				keywords: 'mode theme night day system',
+			},
+			{
+				field: 'appearance.density',
+				label: 'Space between rows',
+				help: 'Compact, comfortable or spacious',
+				keywords: 'density size',
+			},
+			{
+				field: 'appearance.tintStrength',
+				label: 'Colour behind icons',
+				help: 'Off, subtle or strong',
+				keywords: 'tint strength',
+			},
 		],
 	},
 	{
-		id: 'projects',
-		label: 'Projects',
-		Icon: FolderKanban,
-		description: 'First-class scoping containers for sessions, packages, layout and todos.',
-		fields: [{ field: 'projects.extraRoots', label: 'Extra roots', help: 'additional file roots' }],
+		id: 'actions',
+		label: 'Keys, menus and actions',
+		Icon: Keyboard,
+		description: 'What each key does, what menus hold, and the actions you add.',
+		route: '/settings/actions/keys',
+		fields: [
+			row('Keys', 'keys', {
+				keywords: 'shortcuts keybindings hotkeys conflicts',
+				route: '/settings/actions/keys',
+			}),
+			row('Menus', 'menus', {
+				keywords: 'right-click context menu',
+				route: '/settings/actions/menus',
+			}),
+			row('Actions', 'actions', { keywords: 'commands', route: '/settings/actions/actions' }),
+			row('Import actions', 'import', { route: '/settings/actions/import' }),
+		],
+	},
+	{
+		id: 'notifications',
+		label: 'Notifications',
+		Icon: Bell,
+		description: 'What tells you, and where. Nothing here stops an agent from asking.',
+		fields: [
+			row('Notifications in Ikenga', 'in-app', {
+				help: 'Choose what is listed under Needs you and Earlier today',
+				keywords: 'mute quiet bell',
+			}),
+			row('On your phone and browsers', 'push', {
+				help: 'Even when Ikenga is closed',
+				keywords: 'push web push approvals runs invites updates test',
+			}),
+			row('Devices that get them', 'push-devices', { only: 'browser' }),
+		],
 	},
 	{
 		id: 'engines',
 		label: 'Engines',
 		Icon: Bot,
-		description: 'Default engine, shells, agent execution target and terminal restore.',
+		description: 'The programs your agents run on. Ikenga finds the ones on this computer.',
 		fields: [
-			{ field: 'engines.defaultEngineId', label: 'Default engine', help: 'coding agent' },
-			{ field: 'engines.defaultShellId', label: 'Default interactive shell' },
-			{ field: 'engines.customShellProfiles', label: 'Custom shell profiles' },
-			{ field: 'engines.agentEnvironment', label: 'Agent execution target', help: 'native or wsl' },
-			{ field: 'engines.agentWslDistro', label: 'WSL distribution' },
 			{
-				field: null,
-				label: 'WSL health',
-				help: 'WSL network status and fixes',
-				keywords: 'wsl network dns offline internet mirrored nat resolv.conf repair restart',
+				field: 'engines.defaultEngineId',
+				label: 'Engine for new sessions',
+				keywords: 'default engine coding agent claude codex gemini',
 			},
-			{ field: 'engines.resumeTerminals', label: 'Resume terminals on start' },
+			row('Engines on this computer', 'engine-list', {
+				help: 'Version, sign-in and where each one is',
+				keywords: 'installed version path binary sign in auth',
+			}),
+			row('Agent files', 'agent-files', {
+				help: 'Skills, agents, commands and hooks',
+				keywords: 'claude config mcp',
+			}),
 		],
 	},
 	{
-		id: 'workspace',
-		label: 'Workspace',
-		Icon: SlidersHorizontal,
-		description: 'Rail pins, Explorer order, artifact grid behaviour and consecration.',
+		id: 'permissions',
+		label: 'Permissions',
+		Icon: ShieldCheck,
+		description: 'What agents may do without asking, and where you answer when they ask.',
 		fields: [
-			{ field: 'workspace.explorerSections', label: 'Explorer sections', help: 'order and visibility' },
-			{ field: 'workspace.sidebarCollapsed', label: 'Sidebar collapsed' },
-			{ field: 'workspace.artifact.defaultSink', label: 'Artifact default sink' },
-			{ field: 'workspace.artifact.stackMode', label: 'Artifact stack mode' },
-			{ field: 'workspace.artifact.terminalHandoff', label: 'Artifact terminal handoff' },
-			{ field: 'workspace.artifact.folderOverrides', label: 'Folder overrides' },
-			{ field: 'workspace.artifact.artifactSinkOverrides', label: 'Artifact sink overrides' },
-			{ field: 'workspace.artifact.showResolved', label: 'Show resolved' },
-			{ field: 'workspace.onboarding', label: 'Consecration', help: 'run the wizard again' },
+			row('Who may answer', 'who-may-answer', {
+				help: 'Any paired device, or this one only',
+				keywords: 'routing phone approve requests',
+			}),
+			row('Your last answers', 'answers', { keywords: 'allowed denied history' }),
+		],
+	},
+	{
+		id: 'terminal',
+		label: 'Terminal',
+		Icon: SquareTerminal,
+		description: 'The shell new terminals use, and what happens to them when you close Ikenga.',
+		fields: [
+			{ field: 'engines.defaultShellId', label: 'Shell', keywords: 'default interactive bash zsh' },
+			{
+				field: 'engines.resumeTerminals',
+				label: 'Open terminals again after a restart',
+				keywords: 'resume restore reopen',
+			},
+			row('Show typing before the server answers', 'local-echo', {
+				keywords: 'local echo latency slow connection',
+				only: 'browser',
+			}),
+			{
+				field: 'engines.agentEnvironment',
+				label: 'Agents run in Windows or WSL',
+				keywords: 'native linux execution target',
+				only: 'windows',
+			},
+			{
+				field: 'engines.agentWslDistro',
+				label: 'WSL distribution',
+				keywords: 'ubuntu linux',
+				only: 'windows',
+			},
+			row('WSL network', 'wsl-health', {
+				help: 'Its status, and how to fix it',
+				keywords: 'health dns offline internet mirrored nat resolv.conf repair restart',
+				only: 'windows',
+			}),
+			{
+				field: 'engines.customShellProfiles',
+				label: 'Shells you added',
+				keywords: 'custom profiles',
+			},
+		],
+	},
+	{
+		id: 'services',
+		label: 'Services',
+		Icon: Plug,
+		description: 'Everything Ikenga can talk to, what uses it, and whether it’s set up.',
+		fields: [
+			row('Services', 'services', {
+				help: 'Supabase, Resend, Listmonk, Twenty CRM and Stripe',
+				keywords: 'connectors integrations api keys email newsletter crm payments database',
+			}),
+			row('Iyke tools', 'iyke-tools', {
+				help: 'Lets agents drive this window',
+				keywords: 'mcp server binary path cursor claude desktop',
+			}),
+			row('Your sending mailbox', 'mailbox', { keywords: 'smtp imap sender', only: 'server' }),
 		],
 	},
 	{
 		id: 'secrets',
 		label: 'Secrets',
 		Icon: KeyRound,
-		description: 'OS keychain-backed vault — workspace, project and pkg scoped secrets.',
-		// Secrets values are never indexed (drafts/settings-schema.md §2.1: the
-		// `secrets` section "never contains secret values") — only the static
-		// row/control labels the page renders, same as any other section.
+		description:
+			'Keys and passwords, encrypted on this computer. Once saved, one is never shown again.',
+		// Only names of controls. A secret's name or value is never indexed.
 		fields: [
-			{ field: null, label: 'Vault lock state', help: 'locked, unlocked, unconfigured' },
-			{ field: null, label: 'Set passphrase' },
-			{ field: null, label: 'Lock now' },
-			{ field: null, label: 'Unlock' },
-			{ field: null, label: 'Workspace scope', help: 'vault scope tab' },
-			{ field: null, label: 'Project scope', help: 'vault scope tab' },
-			{ field: null, label: 'Pkg scope', help: 'vault scope tab' },
-			{ field: null, label: 'Add secret' },
+			row('Lock and unlock', 'vault-lock', { keywords: 'passphrase vault lock now unlock' }),
+			row('Secrets for every project, one project or one package', 'secret-scope', {
+				keywords: 'personal project scope',
+			}),
+			row('Add a secret', 'secret-scope', { keywords: 'api key password token vault' }),
 		],
 	},
 	{
-		id: 'integrations',
-		label: 'Integrations',
-		Icon: Plug,
-		description: 'Supabase, connectors, iyke MCP and bridge API keys.',
+		id: 'devices',
+		label: 'Phone and other devices',
+		Icon: Smartphone,
+		description: 'Use Ikenga from another screen. Your work stays on this computer.',
 		fields: [
-			{ field: null, label: 'Connectors', help: 'connector cards' },
-			{ field: null, label: 'Claude Code', help: 'CLI detection and auth' },
-			{ field: null, label: 'Iyke MCP', help: 'bundled MCP server binary path' },
-			{ field: null, label: 'Supabase project URL' },
-			{ field: null, label: 'Supabase anon key' },
-			{ field: null, label: 'API keys' },
-			{ field: null, label: 'Bridge API keys', help: 'iyke bridge bearer token' },
+			row('Paired devices', 'devices', { keywords: 'pair phone tablet remove' }),
+			row('Remote access', 'remote-access', { keywords: 'tailnet tailscale address server' }),
 		],
 	},
 	{
 		id: 'people',
-		label: 'People & devices',
+		label: 'People',
 		Icon: Users,
-		description: 'Who this workspace is shared with, and on which devices.',
+		description: 'Who can work in this project, and what each of them may do.',
+		route: '/settings/members',
 		fields: [
-			// WP-76 (G-ACCESS §4): /settings/members and /settings/policies.
-			{
-				field: null,
-				label: 'Members',
-				help: 'share kola, roles, shared with you',
+			row('People on this project', 'members', {
+				keywords: 'members share invite pending invites shared with you',
 				route: '/settings/members',
-			},
-			{
-				field: null,
-				label: 'Policies',
-				help: 'what each role may do, require Owner approval',
+			}),
+			row('Roles', 'roles', {
+				help: 'What each role may do',
+				keywords: 'policies owner operator reviewer guest approval',
 				route: '/settings/policies',
-			},
+			}),
+		],
+	},
+	{
+		id: 'projects',
+		label: 'Projects',
+		Icon: FolderKanban,
+		description: 'The folders you work in. Archiving hides one here and leaves its files alone.',
+		fields: [
+			row('Your projects', 'projects', { keywords: 'add folder archive bring back rename' }),
 			{
-				field: null,
-				label: 'Devices',
-				help: 'remote access, tailnet address, bearer token',
-				route: '/settings/devices',
-			},
-			{ field: null, label: 'Pending invites' },
-			// WP-77 (G-ACCESS §6): /settings/audit.
-			{
-				field: null,
-				label: 'Audit log',
-				help: 'who did what, export, append-only',
-				keywords: 'audit history log export',
-				route: '/settings/audit',
-			},
-			// WP-72 (D-05 local surfaces): /settings/profile.
-			{ field: null, label: 'Profile', help: 'display name, OS user', route: '/settings/profile' },
-			{
-				field: null,
-				label: 'App lock',
-				help: 'lock when idle, PIN, lock now',
-				keywords: 'passcode',
-				route: '/settings/profile',
+				field: 'projects.extraRoots',
+				label: 'Other folders agents may use',
+				keywords: 'extra roots',
 			},
 		],
 	},
 	{
-		// plans/pwa S4 §3: Web Push to this browser.
-		id: 'notifications',
-		label: 'Notifications',
-		Icon: Bell,
-		description: 'Push to this device: approvals, Chi runs, invites and pairing, server updates.',
+		id: 'layout',
+		label: 'Layout',
+		Icon: PanelsTopLeft,
+		description: 'What sits in the rail and the Project sidebar, and where things open.',
 		fields: [
-			{ field: null, label: 'Push to this device', keywords: 'push notifications web push phone' },
-			{ field: null, label: 'Approvals needed', help: 'permission requests' },
-			{ field: null, label: 'Chi runs', help: 'finished, failed, cancelled' },
-			{ field: null, label: 'Invites and pairing requests' },
-			{ field: null, label: 'Server updates', help: 'admins' },
-			{ field: null, label: 'Send a test' },
-			{ field: null, label: 'Devices getting notifications' },
+			row('Pinned in the rail', 'pins', { keywords: 'activity bar pins sections icons' }),
+			{
+				field: 'workspace.explorerSections',
+				label: 'In the Project sidebar',
+				help: 'Show, hide and reorder its sections',
+				keywords: 'explorer sections files sessions artifacts to-dos scratchpads automations views',
+			},
+			{
+				field: 'workspace.artifact.defaultSink',
+				label: 'Text sent from an artifact goes to',
+				keywords: 'sink pin clipboard',
+			},
+			{
+				field: 'workspace.artifact.stackMode',
+				label: 'Artifacts with several versions',
+				keywords: 'stack variants grid',
+			},
+			{
+				field: 'workspace.artifact.terminalHandoff',
+				label: 'When an agent finishes an artifact, its terminal',
+				keywords: 'handoff attach keep',
+			},
+			row('Put the layout back', 'reset-layout', { keywords: 'reset restore default panes' }),
 		],
+	},
+	{
+		id: 'audit',
+		label: 'Audit log',
+		Icon: ScrollText,
+		description: 'Who did what on this Ikenga. Nobody can edit or delete an entry, including you.',
+		fields: [row('Audit log', 'audit', { keywords: 'history log export who did what' })],
 	},
 	{
 		id: 'storage',
-		label: 'Storage & backup',
-		Icon: HardDrive,
-		description: 'Screenshot destination, caches, backup and restore, danger zone.',
+		label: 'Storage and backup',
+		Icon: Database,
+		description:
+			'What Ikenga keeps on this computer: settings, packages, layout and lists. Your project files stay where they are.',
 		fields: [
-			{ field: null, label: 'Folders you can open', help: 'file roots, fs allowlist' },
-			{ field: 'storage.screenshotDirectory', label: 'Screenshot directory' },
+			row('Backups', 'backups', {
+				help: 'Back up now, or restore',
+				keywords: 'export import ikbak',
+			}),
+			row('Folders you can open', 'folders', { keywords: 'file roots allowlist' }),
+			{
+				field: 'storage.screenshotDirectory',
+				label: 'Screenshots go to',
+				keywords: 'screenshot folder directory',
+			},
+			row('Remove everything Ikenga saved here', 'clear-data', {
+				keywords: 'clear local data reset',
+			}),
 		],
 	},
 	{
 		id: 'about',
-		label: 'Updates & about',
+		label: 'Updates and about',
 		Icon: Info,
-		description: 'Version, channel, update policy, licences and attribution.',
+		description: 'Which version you have, what’s new, and how updates arrive.',
 		fields: [
-			{ field: 'about.updates.autoCheck', label: 'Check for updates automatically' },
-			{ field: 'about.updates.autoInstallApp', label: 'Auto-install shell updates' },
-			{ field: 'about.updates.autoInstallPkgs', label: 'Auto-install package updates' },
+			row('Version', 'version', { keywords: 'about check for updates build' }),
+			{ field: 'about.updates.autoCheck', label: 'Look for updates', keywords: 'automatic check' },
+			{
+				field: 'about.updates.autoInstallPkgs',
+				label: 'Update packages by itself',
+				keywords: 'automatic install apps extensions',
+			},
+			{
+				field: 'about.updates.autoInstallApp',
+				label: 'Download Ikenga updates by itself',
+				keywords: 'automatic install shell',
+			},
+			row('What’s new', 'changelog', { keywords: 'changelog release notes' }),
+			{
+				field: 'workspace.onboarding',
+				label: 'Run first-time setup again',
+				keywords: 'onboarding wizard consecration start over',
+				anchor: 'first-run',
+			},
 		],
 	},
 ];
@@ -237,90 +403,127 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
 	label: string;
 	ids: readonly SettingsSectionId[];
 }> = [
-	{ label: 'Workspace', ids: ['appearance', 'projects', 'engines', 'workspace'] },
-	{ label: 'Access', ids: ['secrets', 'integrations', 'people', 'notifications'] },
-	{ label: 'System', ids: ['storage', 'about'] },
+	{ label: 'You', ids: ['profile', 'appearance', 'actions', 'notifications'] },
+	{ label: 'Agents', ids: ['engines', 'permissions', 'terminal'] },
+	{ label: 'Connections', ids: ['services', 'secrets', 'devices', 'people'] },
+	{ label: 'Ikenga', ids: ['projects', 'layout', 'audit', 'storage', 'about'] },
 ];
 
-/**
- * Routes that render inside another section. D-05's tabs are their own routes
- * (`/settings/profile`, `/settings/devices`, WP-72) but belong to People, so
- * the nav highlights People and the header and iyke line say People.
- */
+/** Addresses that belong to a page with another name. */
 const SECTION_ALIASES: Readonly<Record<string, SettingsSectionId>> = {
-	profile: 'people',
-	devices: 'people',
 	members: 'people',
 	policies: 'people',
-	audit: 'people',
 };
 
 export function settingsSection(id: string | undefined): SettingsSectionMeta {
 	const resolved =
-		id !== undefined && Object.prototype.hasOwnProperty.call(SECTION_ALIASES, id)
-			? SECTION_ALIASES[id]
-			: id;
-	return SETTINGS_SECTIONS.find((section) => section.id === resolved) ?? SETTINGS_SECTIONS[0];
+		id !== undefined && Object.hasOwn(SECTION_ALIASES, id) ? SECTION_ALIASES[id] : id;
+	return (
+		SETTINGS_SECTIONS.find((section) => section.id === resolved) ??
+		SETTINGS_SECTIONS.find((section) => section.id === 'appearance')!
+	);
+}
+
+export function settingsRoute(id: SettingsSectionId): SettingsRoute {
+	return settingsSection(id).route ?? `/settings/${id}`;
+}
+
+/** The `data-setting` a search result marks. */
+export function fieldAnchor(meta: SettingsFieldMeta): string {
+	return meta.anchor ?? meta.field ?? '';
 }
 
 export function settingsIykeLine(sectionId: string, scope: SettingsScopeId): string {
 	return `iyke settings open ${sectionId}${scope === 'project' ? ' --scope project' : ''}`;
 }
 
+const FOCUS =
+	'outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring';
+
 interface SettingsNavProps {
 	activeId: SettingsSectionId;
 	search: string;
 	onSearchChange: (value: string) => void;
+	/** Arrow keys, Enter and Escape, for the results list. */
+	onSearchKeyDown?: (e: KeyboardEvent<HTMLInputElement>) => void;
+	/** The highlighted result, for screen readers. */
+	activeResultId?: string;
+	resultsId?: string;
 	onSelect: (id: SettingsSectionId) => void;
+	className?: string;
 }
 
-export function SettingsNav({ activeId, search, onSearchChange, onSelect }: SettingsNavProps) {
+export function SettingsNav({
+	activeId,
+	search,
+	onSearchChange,
+	onSearchKeyDown,
+	activeResultId,
+	resultsId,
+	onSelect,
+	className,
+}: SettingsNavProps) {
+	const uid = useId();
+	const searching = search.trim().length > 0;
 	return (
 		<nav
 			aria-label="Settings sections"
-			className="flex h-full w-[200px] shrink-0 flex-col border-r border-border-soft bg-[var(--bg-sunken)]"
+			className={cn(
+				'flex h-full w-[232px] shrink-0 flex-col border-r border-border-soft bg-[var(--bg-sunken)]',
+				className
+			)}
 		>
-			<div className="border-b border-border-soft p-2">
+			<div className="p-3 pb-1">
 				<Input
 					type="search"
+					role="combobox"
 					value={search}
 					onChange={(e) => onSearchChange(e.target.value)}
+					onKeyDown={onSearchKeyDown}
 					placeholder="Search settings"
 					aria-label="Search settings"
-					className="h-7 bg-background font-mono text-xs"
+					aria-expanded={searching}
+					aria-controls={resultsId}
+					aria-activedescendant={activeResultId}
+					className="h-8 bg-background text-[13px] md:text-[13px]"
 				/>
 			</div>
-			<div className="flex-1 overflow-y-auto px-2 py-3">
+			<div className="flex-1 overflow-y-auto px-2 py-2">
 				{SETTINGS_NAV_GROUPS.map((group) => (
-					<div key={group.label} className="mb-4">
-						<div className="px-2 pb-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+					<div key={group.label} className="mb-3">
+						<h2
+							id={`${uid}-${group.label}`}
+							className="px-2 pb-1 text-xs font-medium text-muted-foreground"
+						>
 							{group.label}
-						</div>
-						{group.ids.map((id) => {
-							const section = settingsSection(id);
-							const Icon = section.Icon;
-							const active = id === activeId && !search.trim();
-							return (
-								<button
-									key={id}
-									type="button"
-									role="tab"
-									aria-selected={active}
-									data-nav={id}
-									onClick={() => onSelect(id)}
-									className={cn(
-										'mb-0.5 flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors',
-										'font-mono outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
-										active
-											? 'bg-accent text-accent-foreground'
-											: 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-									)}
-								>
-									<Icon className="h-3.5 w-3.5 shrink-0" />
-									<span className="truncate">{section.label}</span>
-								</button>
-							);
-						})}
+						</h2>
+						<ul aria-labelledby={`${uid}-${group.label}`}>
+							{group.ids.map((id) => {
+								const section = settingsSection(id);
+								const Icon = section.Icon;
+								const active = id === activeId && !searching;
+								return (
+									<li key={id}>
+										<button
+											type="button"
+											aria-current={active ? 'page' : undefined}
+											data-nav={id}
+											onClick={() => onSelect(id)}
+											className={cn(
+												'mb-0.5 flex min-h-8 w-full items-center gap-2.5 rounded-[var(--radius-md)] px-2 py-1 text-left text-[13px] transition-colors motion-reduce:transition-none',
+												FOCUS,
+												active
+													? 'bg-[var(--bg-raised)] font-medium text-foreground'
+													: 'text-muted-foreground hover:bg-[var(--bg-raised)] hover:text-foreground'
+											)}
+										>
+											<Icon aria-hidden strokeWidth={1.75} className="h-3.5 w-3.5 shrink-0" />
+											<span className="min-w-0">{section.label}</span>
+										</button>
+									</li>
+								);
+							})}
+						</ul>
 					</div>
 				))}
 			</div>

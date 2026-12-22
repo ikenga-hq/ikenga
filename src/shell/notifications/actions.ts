@@ -52,7 +52,7 @@ import { normalizeWslDistro } from '@/lib/wsl-health/tabs';
 const NGWA_UPDATES_ROUTE = '/packages?filter=updates';
 const NGWA_VIOLATIONS_ROUTE = '/packages?filter=review';
 /** Where the WSL health row (and its fixes) lives (WP-2, D-2). */
-const WSL_HEALTH_ROUTE = '/settings/engines';
+const WSL_HEALTH_ROUTE = '/settings/terminal?show=wsl-health';
 
 export interface NotificationActionButton {
 	/** What it means, for keys and tests: labels are words and change. */
@@ -349,7 +349,7 @@ export function notificationActionButtons(
 						id: 'open',
 						label: 'Open People',
 						variant: 'ghost',
-						run: () => navigate('/settings/people'),
+						run: () => navigate('/settings/members'),
 					},
 				]
 			: [];

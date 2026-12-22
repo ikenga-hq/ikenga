@@ -40,9 +40,8 @@ import {
 	refreshHostDecideBlock,
 } from './actions';
 
-/** Where the Workspace settings section (which owns
- *  `workspace.notifications.mutedKinds`) lives. */
-const NOTIFICATION_SETTINGS_ROUTE = '/settings/workspace';
+/** Where muting (`workspace.notifications.mutedKinds`) is set. */
+const NOTIFICATION_SETTINGS_ROUTE = '/settings/notifications';
 
 export const KIND_META: Record<NotificationKind, { label: string; fg: string; border: string }> = {
 	permission: { label: 'permission', fg: 'var(--achievement)', border: 'var(--achievement-soft)' },
