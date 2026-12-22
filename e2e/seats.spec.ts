@@ -450,10 +450,8 @@ for (const mode of ['dark', 'light'] as const) {
 			// WP-74b (G-ACCESS §15 N-7): each remote device holds its own grant, so the
 			// WP-72 shared-bearer "Not a security boundary" note is gone.
 			await expect(devices.getByRole('note', { name: 'Not a security boundary' })).toHaveCount(0);
-			await expect(devices.getByText('Set by how the server was started.')).toBeVisible();
-			await expect(devices.getByText(/No paired devices\. Pair a phone/)).toBeVisible();
-			// D-4 (G-ACCESS §11.2): the access-store file bar, no "Open file" (WP-77).
-			await expect(devices.locator('[data-filebar="access-store"]')).toBeVisible();
+			await expect(devices.getByText('Chosen when the server starts.')).toBeVisible();
+			await expect(devices.getByRole('heading', { name: 'No other devices' })).toBeVisible();
 			await page.screenshot({ path: shotPath(testInfo, `people-devices-${mode}.png`) });
 
 			// Who may answer requests is on Permissions; Devices leads there.

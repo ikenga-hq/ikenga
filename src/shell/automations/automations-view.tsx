@@ -15,7 +15,8 @@ import { useOnline } from '@/lib/pwa/use-online';
 import { isRemoteWebSession } from '@/lib/tauri-cmd';
 import { useNow } from '@/lib/use-now';
 import { dayAndTime, onDay } from '@/lib/work-lists/words';
-import { PanelButton, StateMark } from '@/shell/notifications/needs-you-row';
+import { PanelButton } from '@/components/ui/panel-button';
+import { StateMark } from '@/shell/notifications/needs-you-row';
 import {
 	CouldNotRead,
 	Empty,

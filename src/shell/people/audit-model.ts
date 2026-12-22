@@ -5,8 +5,8 @@
 // The rows come from `access_audit_list` (§9.1); the daemon / broker decides
 // what the caller may see (§6.7). Everything here is presentation.
 
-import { TIER_LABELS } from '@/lib/access/caps.gen';
 import type { AccessStatus, AuditFilter } from '@/lib/access/client';
+import { TIER_WORDS } from '@/lib/access/words';
 
 export type AuditCategory = NonNullable<AuditFilter['category']>;
 
@@ -298,9 +298,10 @@ export function auditReadReason(status: AccessStatus | null): string | null {
 	if (!status) return null;
 	if (status.share) return 'The audit log is read in your own workspace, not in a shared project';
 	if (status.caps.includes('settings')) return null;
-	const tier = TIER_LABELS[status.credential.tier].label;
-	const where = status.credential.via === 'device' ? `this device is ${tier}` : `you have ${tier}`;
-	return `Needs settings — ${where}. Open the audit log from a Full device or the host.`;
+	const tier = TIER_WORDS[status.credential.tier].label;
+	const where =
+		status.credential.via === 'device' ? `this device is set to ${tier}` : `you have ${tier}`;
+	return `Needs settings — ${where}. Open the audit log from a device with full control or the computer Ikenga runs on.`;
 }
 
 /** Whether this window may reseal (§6.4: T0, the operator bearer — the desktop). */

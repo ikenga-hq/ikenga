@@ -40,6 +40,7 @@ import {
 import { useState } from 'react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/components/ui/utils';
+import { ROLE_NAMES } from '@/lib/access/words';
 import { labelFor } from '@/lib/keymap/registry';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useShellStore } from '@/lib/shell/shell-store';
@@ -54,7 +55,7 @@ import { isWindows } from '@/lib/platform';
 import { openCommandPalette } from './command-palette';
 import { NativeMenuCascade } from './menu/cascade';
 import { NeedsYouButton } from './notifications/needs-you';
-import { leaveShare, openShare, pickOwnProject, ROLE_LABEL } from './people/shared-with-you';
+import { leaveShare, openShare, pickOwnProject } from './people/shared-with-you';
 import {
 	useCurrentShare,
 	useOwnProjectsInShare,
@@ -360,7 +361,7 @@ export function ProjectChip() {
 										<Users aria-hidden className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
 										<span className="flex-1 truncate">{s.projectName}</span>
 										<span className="max-w-[9rem] truncate text-xs text-muted-foreground">
-											{s.ownerUsername ?? 'someone'} · {ROLE_LABEL[s.role]}
+											{s.ownerUsername ?? 'someone'} · {ROLE_NAMES[s.role]}
 										</span>
 									</button>
 								</li>
