@@ -1,10 +1,11 @@
-import { useCallback, useMemo } from 'react';
-import { LayoutGrid, Plus, TerminalSquare } from 'lucide-react';
+import { useCallback, useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight, LayoutGrid, Plus, TerminalSquare } from 'lucide-react';
 import { ListRow } from '@/components/ui/list-row';
 import { cn } from '@/components/ui/utils';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useShellStore } from '@/lib/shell/shell-store';
-import { useTerminalStore } from '@/terminal/session-store';
+import { type ProjectFolders, projectIdForCwd } from '@/lib/paths/project-root';
+import { type TerminalTab, useTerminalStore } from '@/terminal/session-store';
 import { createTerminalSession } from '@/terminal/single-terminal';
 import { EmptyState } from '@/components/states';
 import { EffectiveContextMenu } from '@/shell/menu/effective-context-menu';
@@ -101,10 +102,11 @@ export function useProjectConversations(projectId: string): {
 	}, [rows, projects, projectId]);
 }
 
+/** Counts what the section lists as this project's, and what is in none. */
 export function useSessionsCount({ projectId }: ExplorerSectionContext): number {
-	const terminals = useTerminalStore((s) => s.tabs.length);
+	const { mine } = useProjectSessions(projectId);
 	const { own, loose } = useProjectConversations(projectId);
-	return terminals + own.length + loose.length;
+	return mine.length + own.length + loose.length;
 }
 
 function ConversationRows({ rows }: { rows: SessionRow[] }) {
@@ -144,12 +146,47 @@ function ConversationRows({ rows }: { rows: SessionRow[] }) {
 	));
 }
 
+/**
+ * The open sessions, split into this project's and the rest. A session
+ * belongs to the project whose folder it is in now (its live cwd). One in no
+ * project's folder belongs to a project without a root — that project's
+ * sessions start in the home folder — and to none otherwise.
+ */
+export function useProjectSessions(projectId: string): {
+	mine: TerminalTab[];
+	elsewhere: TerminalTab[];
+} {
+	const tabs = useTerminalStore((s) => s.tabs);
+	const projects = useShellStore((s) => s.projects);
+	const activeProject = useShellStore((s) => s.activeProject);
+	return useMemo(() => {
+		const folders: ProjectFolders[] = (projects ?? [])
+			.filter((p) => p.archived_at == null || p.id === projectId)
+			.map((p) => ({
+				id: p.id,
+				roots: [
+					...(p.root_path ? [p.root_path] : []),
+					...(p.id === activeProject?.id ? activeProject.extra_roots : []),
+				],
+			}));
+		const rootless = !projects?.find((p) => p.id === projectId)?.root_path;
+		const mine: TerminalTab[] = [];
+		const elsewhere: TerminalTab[] = [];
+		for (const tab of tabs) {
+			const owner = projectIdForCwd(tab.spec.cwd, folders);
+			(owner === projectId || (owner === null && rootless) ? mine : elsewhere).push(tab);
+		}
+		return { mine, elsewhere };
+	}, [tabs, projects, activeProject, projectId]);
+}
+
 export function SessionsSection({ projectId }: ExplorerSectionContext) {
 	const conversationsOn = useConversationsEnabled();
 	const { own, loose } = useProjectConversations(projectId);
 	const listed = own.length + loose.length;
 	const listError = useConversations().error;
-	const tabs = useTerminalStore((s) => s.tabs);
+	const { mine, elsewhere } = useProjectSessions(projectId);
+	const [showElsewhere, setShowElsewhere] = useState(false);
 	const restoreError = useTerminalStore((s) => s.restoreError);
 	const dismissRestoreError = useTerminalStore((s) => s.dismissRestoreError);
 
@@ -192,7 +229,9 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 		/>
 	) : null;
 
-	if (tabs.length === 0 && listed === 0 && (restoreRow || listRow)) {
+	const nothingOpen = mine.length === 0 && elsewhere.length === 0 && listed === 0;
+
+	if (nothingOpen && (restoreRow || listRow)) {
 		return (
 			<div className="py-1">
 				{restoreRow}
@@ -201,7 +240,7 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 		);
 	}
 
-	if (tabs.length === 0 && listed === 0) {
+	if (nothingOpen) {
 		return (
 			<EmptyState
 				data-state="explorer-sessions-empty"
@@ -217,59 +256,66 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 		);
 	}
 
+	const renderSession = (tab: TerminalTab) => {
+		const isRunning = tab.status === 'running';
+		const isSpawning = tab.status === 'spawning';
+		const pulseClass = isRunning
+			? 'bg-emerald-500'
+			: isSpawning
+			? 'bg-amber-500 animate-pulse'
+			: 'bg-muted-foreground/40';
+
+		return (
+			<EffectiveContextMenu
+				key={tab.id}
+				menuId="session"
+				// A-9: `rename` (it needed `window.prompt`; no dialog-shim
+				// prompt exists) and `kill-session` (removing the tab entry
+				// doesn't kill its PTY, and there is no tab→PTY kill API) are
+				// left out until they have real handlers.
+				builtinsNeedHandler
+				handlers={{
+					open: () => openSession(tab.id),
+					'open-to-side': () => openSessionSplit(tab.id),
+					'make-dispatch': () =>
+						useShellStore.getState().setCompanionTarget({ kind: 'session', session_id: tab.id }),
+					'hand-to-chi': () => handToChi(tab.title || tab.id),
+				}}
+			>
+				<ListRow
+					size="sm"
+					onActivate={() => openSession(tab.id)}
+					title={tab.title || tab.id}
+					className="w-full gap-1.5 px-2"
+				>
+					<span className={cn('size-1.5 shrink-0 rounded-full', pulseClass)} aria-hidden="true" />
+					<span className="flex-1 truncate text-xs">{tab.title || `Terminal (${tab.id.slice(0, 6)})`}</span>
+					<span className="text-[10px] text-muted-foreground font-mono">
+						{tab.spec.cmd?.[0] || 'sh'}
+					</span>
+				</ListRow>
+			</EffectiveContextMenu>
+		);
+	};
+
 	return (
 		<div className="py-1">
 			{restoreRow}
 			{listRow}
 			<ConversationRows rows={own} />
-			{tabs.map((tab) => {
-				const isRunning = tab.status === 'running';
-				const isSpawning = tab.status === 'spawning';
-				const pulseClass = isRunning
-					? 'bg-emerald-500'
-					: isSpawning
-						? 'bg-amber-500 animate-pulse'
-						: 'bg-muted-foreground/40';
-
-				return (
-					<EffectiveContextMenu
-						key={tab.id}
-						menuId="session"
-						// A-9: `rename` (it needed `window.prompt`; no dialog-shim
-						// prompt exists) and `kill-session` (removing the tab entry
-						// doesn't kill its PTY, and there is no tab→PTY kill API) are
-						// left out until they have real handlers.
-						builtinsNeedHandler
-						handlers={{
-							open: () => openSession(tab.id),
-							'open-to-side': () => openSessionSplit(tab.id),
-							'make-dispatch': () =>
-								useShellStore
-									.getState()
-									.setCompanionTarget({ kind: 'session', session_id: tab.id }),
-							'hand-to-chi': () => handToChi(tab.title || tab.id),
-						}}
+			{mine.map(renderSession)}
+			{mine.length === 0 && own.length === 0 && (
+				<div className="flex items-center justify-between gap-2 px-2 py-1 text-xs text-muted-foreground">
+					<span>None in this project</span>
+					<button
+						type="button"
+						onClick={handleStartSession}
+						className="rounded px-1.5 py-0.5 text-primary hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 					>
-						<ListRow
-							size="sm"
-							onActivate={() => openSession(tab.id)}
-							title={tab.title || tab.id}
-							className="w-full gap-1.5 px-2"
-						>
-							<span
-								className={cn('size-1.5 shrink-0 rounded-full', pulseClass)}
-								aria-hidden="true"
-							/>
-							<span className="flex-1 truncate text-xs">
-								{tab.title || `Terminal (${tab.id.slice(0, 6)})`}
-							</span>
-							<span className="text-[10px] text-muted-foreground font-mono">
-								{tab.spec.cmd?.[0] || 'sh'}
-							</span>
-						</ListRow>
-					</EffectiveContextMenu>
-				);
-			})}
+						Start a session
+					</button>
+				</div>
+			)}
 			{loose.length > 0 && (
 				<section aria-labelledby="explorer-loose-sessions">
 					<h3
@@ -280,6 +326,25 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 					</h3>
 					<ConversationRows rows={loose} />
 				</section>
+			)}
+			{elsewhere.length > 0 && (
+				<>
+					<ListRow
+						size="sm"
+						onActivate={() => setShowElsewhere((v) => !v)}
+						aria-expanded={showElsewhere}
+						className="w-full gap-1.5 px-2"
+						data-testid="explorer-sessions-elsewhere"
+					>
+						{showElsewhere ? (
+							<ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+						) : (
+							<ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+						)}
+						<span className="flex-1 truncate text-xs">{elsewhere.length} in other folders</span>
+					</ListRow>
+					{showElsewhere && elsewhere.map(renderSession)}
+				</>
 			)}
 		</div>
 	);

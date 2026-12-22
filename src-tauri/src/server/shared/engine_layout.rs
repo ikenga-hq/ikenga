@@ -472,9 +472,11 @@ fn codex_layout() -> EngineLayout {
             exists: true,
             status: KindStatus::Active,
             scopes: both_scopes(),
-            format: ConfigFormat::Toml,
+            // The write target is `hooks.json`, so the write format is JSON. Codex
+            // also reads inline `config.toml#hooks`; the scan covers that home,
+            // but nothing is written there.
+            format: ConfigFormat::JsonEmbedded,
             mechanism: Mechanism::SettingsKey,
-            // `~/.codex/hooks.json` OR inline `config.toml#hooks`
             location: "{user_root}/.codex/hooks.json",
             strict_keys: false,
         },
@@ -631,6 +633,11 @@ mod tests {
         );
         assert_eq!(cell(&cx, PrimitiveKind::Agent).format, ConfigFormat::Toml);
         assert_eq!(cell(&cx, PrimitiveKind::Mcp).format, ConfigFormat::Toml);
+        // hooks are written to `~/.codex/hooks.json`: JSON, not TOML.
+        assert_eq!(
+            cell(&cx, PrimitiveKind::Hook).format,
+            ConfigFormat::JsonEmbedded
+        );
         assert_eq!(
             cell(&cx, PrimitiveKind::Mcp).mechanism,
             Mechanism::SettingsKey

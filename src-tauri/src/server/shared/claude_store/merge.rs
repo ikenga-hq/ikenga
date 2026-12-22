@@ -387,8 +387,8 @@ pub fn disable_mcp(
 //   - Claude / Gemini hooks  → JSON `settings{,.local}.json#hooks`
 //   - Claude MCP             → JSON `.mcp.json` / `~/.claude.json#mcpServers`
 //   - Gemini MCP             → JSON `~/.gemini/settings.json#mcpServers` (STRICT)
-//   - Codex hooks            → JSON `~/.codex/hooks.json` (standalone JSON file)
-//                              *or* inline TOML `config.toml#hooks`
+//   - Codex hooks            → JSON `~/.codex/hooks.json` (standalone JSON file;
+//                              inline `config.toml#hooks` is read, never written)
 //   - Codex MCP              → TOML `~/.codex/config.toml#mcp_servers`
 //
 // All paths are per-engine confined (resolved from the layout's `location`
@@ -444,8 +444,8 @@ fn hook_target(
         EngineId::Gemini => gemini_settings_path()?,
         EngineId::Antigravity => antigravity_config_path()?,
         // Codex hooks: standalone `~/.codex/hooks.json` (JSON) per the layout
-        // `location`. (Inline `config.toml#hooks` is the alternate home handled
-        // by the TOML engine; the layout's canonical write target is hooks.json.)
+        // `location` and `format`. (Codex also reads inline `config.toml#hooks`;
+        // the scan reports those, but nothing is written there.)
         EngineId::Codex => codex_dir()?.join("hooks.json"),
     };
     Ok(WriteTarget {
@@ -1357,6 +1357,60 @@ mod tests {
             baseline,
             "config.toml byte-identical after Codex enable→disable"
         );
+    }
+
+    /// Codex hooks go to `~/.codex/hooks.json` as JSON. They used to go through
+    /// the TOML engine, which wrote TOML into that file, or refused one that
+    /// already held JSON.
+    #[test]
+    fn codex_hook_dispatch_writes_json_into_hooks_json() {
+        let _g = home_lock();
+        let home = HomeGuard::new();
+        let codex = home.home().join(".codex");
+        fs::create_dir_all(&codex).unwrap();
+        let hooks = codex.join("hooks.json");
+        let block =
+            json!([{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "guard" }] }]);
+        let enable = || {
+            enable_hook_for(
+                EngineId::Codex,
+                "workspace",
+                None,
+                HookFile::Shared,
+                "PreToolUse",
+                block.clone(),
+            )
+        };
+
+        // no file yet: the one created is JSON
+        enable().unwrap();
+        let v: Value = serde_json::from_slice(&fs::read(&hooks).unwrap()).unwrap();
+        assert_eq!(v.pointer("/hooks/PreToolUse"), Some(&block));
+
+        // a file the user already has: their hook stays, and enable then
+        // disable gives back the same content
+        fs::write(
+            &hooks,
+            r#"{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "mine" }] }] } }"#,
+        )
+        .unwrap();
+        let before: Value = serde_json::from_slice(&fs::read(&hooks).unwrap()).unwrap();
+        enable().unwrap();
+        let v: Value = serde_json::from_slice(&fs::read(&hooks).unwrap()).unwrap();
+        assert_eq!(v.pointer("/hooks/PreToolUse"), Some(&block));
+        assert_eq!(v.pointer("/hooks/Stop"), before.pointer("/hooks/Stop"));
+        disable_hook_for(
+            EngineId::Codex,
+            "workspace",
+            None,
+            HookFile::Shared,
+            "PreToolUse",
+            &block,
+        )
+        .unwrap();
+        let after: Value = serde_json::from_slice(&fs::read(&hooks).unwrap()).unwrap();
+        assert_eq!(after, before);
+        assert!(!codex.join("config.toml").exists());
     }
 
     /// The strict-key guard: Gemini's strict `settings.json` accepts `mcpServers`

@@ -49,6 +49,7 @@ import { cn } from '@/components/ui/utils';
 import { completeTodo, listTodos, type Todo } from '@/lib/iyke/memory';
 import { asKnownNotificationAction } from '@/lib/notifications/action-kind';
 import { usePaneStore } from '@/lib/panes/pane-store';
+import { isUnderProjectRoot } from '@/lib/paths/project-root';
 import { usePkgsDerived } from '@/lib/pkgs/use-derived';
 import { useUpdatePkgs } from '@/lib/pkgs/use-update-pkgs';
 import {
@@ -178,21 +179,6 @@ function isRecentOrActive(row: ChiCacheRow): boolean {
 	if (!stamp) return false;
 	const t = new Date(stamp).getTime();
 	return !Number.isNaN(t) && Date.now() - t <= RECENT_WINDOW_MS;
-}
-
-/** Forward slashes, no trailing separator — so `C:\a\b` and `/a/b/` compare. */
-function normalizePath(p: string): string {
-	const s = p.replace(/\\/g, '/');
-	return s.length > 1 ? s.replace(/\/+$/, '') : s;
-}
-
-/** `cwd` is the project root or somewhere beneath it (not a sibling that
- *  merely shares the prefix: `/code/app2` is not under `/code/app`). */
-export function isUnderProjectRoot(cwd: string | null | undefined, root: string): boolean {
-	if (!cwd) return false;
-	const c = normalizePath(cwd);
-	const r = normalizePath(root);
-	return c === r || c.startsWith(r.endsWith('/') ? r : `${r}/`);
 }
 
 /**

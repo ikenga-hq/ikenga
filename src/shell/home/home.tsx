@@ -26,6 +26,7 @@ import {
 	type Viewport,
 } from '@ikenga/contract/canvas';
 import { dispatchAction, isDispatchable } from '@/components/pkg/actions/action-runner';
+import { labelFor } from '@/lib/keymap/registry';
 import { dailyAddress, quoteOfTheDay, partOfDay } from '@/lib/lore';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import {
@@ -40,6 +41,7 @@ import {
 import { listScratchpads } from '@/lib/iyke/memory';
 import { useAllSkillActions } from '@/shell/palette-actions';
 import type { SkillAction } from '@/lib/tauri-cmd';
+import { createClaudeTerminalSession } from '@/terminal/single-terminal';
 
 // ───────────────────────── icons ─────────────────────────
 
@@ -401,12 +403,14 @@ const KBD_STYLE: CSSProperties = {
 /** Fixed shell verbs that are always dispatchable — no fetch, so no
  *  loading/error state applies to this half of the list (mirrors the design's
  *  "Quick actions has no error state — local in-memory registry" note). Real
- *  navigation, not decorative: each `go` is `usePaneStore`'s `navigateFocused`. */
-function shellQuickActions(go: (to: string) => void): Array<{
+ *  actions, not decorative. `command` names the keymap command that does the
+ *  same thing, so the row shows its live binding (rebinds and platform
+ *  included); a verb with no shortcut leaves it out and shows none. */
+function shellQuickActions(): Array<{
 	key: string;
 	label: string;
 	meta: string;
-	keybind: string;
+	command?: string;
 	onSelect: () => void;
 }> {
 	return [
@@ -414,15 +418,18 @@ function shellQuickActions(go: (to: string) => void): Array<{
 			key: 'new-session',
 			label: 'New Claude session',
 			meta: 'start',
-			keybind: '⌘ N',
-			onSelect: () => go('/sessions?new=1'),
+			command: 'pane.new-claude-terminal',
+			onSelect: () => {
+				const sessionId = createClaudeTerminalSession();
+				const { focusedId, addTab } = usePaneStore.getState();
+				addTab(focusedId, { kind: 'terminal', sessionId });
+			},
 		},
 		{
 			key: 'open-scratchpad',
 			label: 'Open scratchpad',
 			meta: 'start',
-			keybind: '⌘ ⇧ N',
-			onSelect: () => go('/scratchpads'),
+			onSelect: () => usePaneStore.getState().navigateFocused('/scratchpads'),
 		},
 	];
 }
@@ -437,21 +444,23 @@ function shellQuickActions(go: (to: string) => void): Array<{
  * the shell verbs are simply always first, and skill actions follow in
  * whatever order the host returns them.
  */
-function QuickBody() {
-	const navigateFocused = usePaneStore((s) => s.navigateFocused);
+export function QuickBody() {
 	const { data, isLoading, isError, refetch } = useAllSkillActions();
-	const shellActions = shellQuickActions((to) => navigateFocused(to));
+	const shellActions = shellQuickActions();
 	const skillActions = (data ?? []).filter(isDispatchable).slice(0, 4);
 
 	return (
 		<>
-			{shellActions.map((a) => (
-				<button key={a.key} type="button" style={QROW_STYLE} onClick={a.onSelect}>
-					<span>{a.label}</span>
-					<span style={QMETA_STYLE}>{a.meta}</span>
-					<span style={KBD_STYLE}>{a.keybind}</span>
-				</button>
-			))}
+			{shellActions.map((a) => {
+				const keybind = a.command ? labelFor(a.command) : '';
+				return (
+					<button key={a.key} type="button" style={QROW_STYLE} onClick={a.onSelect}>
+						<span>{a.label}</span>
+						<span style={QMETA_STYLE}>{a.meta}</span>
+						{keybind && <kbd style={KBD_STYLE}>{keybind}</kbd>}
+					</button>
+				);
+			})}
 			{isLoading && <SkeletonRows count={2} />}
 			{isError && (
 				<div style={{ ...QMETA_STYLE, padding: '6px 0' }}>

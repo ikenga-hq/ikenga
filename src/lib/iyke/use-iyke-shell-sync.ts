@@ -155,7 +155,7 @@ export function useIykeShellSync(): void {
 	// WP-28: `GET /iyke/explorer/sections`. `explorerSections` is replaced
 	// wholesale by reorder/collapse mutations, so the subscription fires
 	// exactly on change; the wire shape is the store's
-	// `ExplorerSectionState` field-for-field (G-STATE §1).
+	// `ExplorerSectionState` (G-STATE §1); the mirror ignores `hidden`.
 	const explorerSections = useShellStore((s) => s.explorerSections);
 	useEffect(() => {
 		iykeSetFrame({ explorerSections }).catch((err) => {

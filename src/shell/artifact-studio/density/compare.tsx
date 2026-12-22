@@ -12,7 +12,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
 import { cn } from '@/components/ui/utils';
 import { usePaneStore } from '@/lib/panes/pane-store';
-import { fsRename } from '@/lib/tauri-cmd';
+import { mainOf, swapWithMain } from '@/shell/artifact-studio/density/make-main';
 import { pickRenderer } from '@/shell/artifact-studio/renderers';
 import { RightRail, useRightRailTab } from '@/shell/artifact-studio/right-rail';
 
@@ -20,11 +20,6 @@ interface StudioCompareProps {
 	paneId: string;
 	a: string;
 	b: string;
-}
-
-function dirname(path: string): string {
-	const slash = path.lastIndexOf('/');
-	return slash >= 0 ? path.slice(0, slash) : '.';
 }
 
 function basename(path: string): string {
@@ -56,40 +51,23 @@ export function StudioCompare({ paneId, a, b }: StudioCompareProps) {
 		replaceView(paneId, { kind: 'artifact-studio', path: left, density: 'loupe' });
 	}, [paneId, left, replaceView]);
 
-	// Promote a side to canonical via a three-step swap on disk. The
-	// canonical name is taken to be the shorter of the two basenames —
-	// if neither side carries a `-vN` suffix, prefer the first side's
-	// name. Aborts on the first error; never partially leaves you with
-	// two files named the same thing.
-	const onMakeCanonical = useCallback(
-		async (variantPath: string, canonicalPath: string) => {
-			if (variantPath === canonicalPath) return;
+	// Which side is the main version. Null when neither is, and then there is
+	// nothing to promote to.
+	const main = useMemo(() => mainOf(a, b), [a, b]);
+
+	const onMakeMain = useCallback(
+		async (versionPath: string, mainPath: string) => {
 			setBusy(true);
 			setError(null);
 			try {
-				const dir = dirname(canonicalPath);
-				const canonicalName = basename(canonicalPath);
-				const variantName = basename(variantPath);
-				// 3-step move via a temp basename in the same dir:
-				//   1) canonical → temp
-				//   2) variant   → canonical
-				//   3) temp      → variantName
-				const tempName = `.${canonicalName}.swap-${Date.now()}`;
-				const tempPath = `${dir}/${tempName}`;
-
-				await fsRename(canonicalPath, tempName);
-				await fsRename(variantPath, canonicalName);
-				await fsRename(tempPath, variantName);
-
-				// After the swap: the file at `canonicalPath` is now the
-				// promoted variant. Open it in compare against the demoted
-				// (formerly canonical) sibling, so the user can review what
-				// they just did.
+				await swapWithMain(versionPath, mainPath);
+				// The file at `mainPath` is now the promoted version. Compare it
+				// with the former main version, so the user can review the swap.
 				replaceView(paneId, {
 					kind: 'artifact-studio',
-					path: canonicalPath,
+					path: mainPath,
 					density: 'compare',
-					vs: variantPath,
+					vs: versionPath,
 				});
 			} catch (e) {
 				setError(e instanceof Error ? e.message : String(e));
@@ -99,6 +77,12 @@ export function StudioCompare({ paneId, a, b }: StudioCompareProps) {
 		},
 		[paneId, replaceView]
 	);
+
+	const promoteFor = (path: string): PanePromote => {
+		if (!main) return { kind: 'no-main' };
+		if (path === main) return { kind: 'is-main' };
+		return { kind: 'version', busy, onPromote: () => void onMakeMain(path, main) };
+	};
 
 	return (
 		<div className="flex h-full w-full flex-col bg-background" data-pane-id={paneId}>
@@ -124,8 +108,7 @@ export function StudioCompare({ paneId, a, b }: StudioCompareProps) {
 									paneId={paneId}
 									sideLabel="left"
 									onClose={onCloseLeft}
-									onPromote={() => onMakeCanonical(left, right)}
-									promoteDisabled={busy || left === right}
+									promote={promoteFor(left)}
 								/>
 							</Panel>
 							<PanelResizeHandle className="w-px bg-border hover:bg-accent" />
@@ -136,8 +119,7 @@ export function StudioCompare({ paneId, a, b }: StudioCompareProps) {
 									paneId={paneId}
 									sideLabel="right"
 									onClose={onCloseRight}
-									onPromote={() => onMakeCanonical(right, left)}
-									promoteDisabled={busy || left === right}
+									promote={promoteFor(right)}
 								/>
 							</Panel>
 						</PanelGroup>
@@ -160,12 +142,17 @@ export function StudioCompare({ paneId, a, b }: StudioCompareProps) {
 			</div>
 			{error && (
 				<div className="shrink-0 border-t border-destructive/40 bg-destructive/10 px-3 py-1.5 font-mono text-[10px] text-destructive">
-					promote failed: {error}
+					Could not swap the names: {error}
 				</div>
 			)}
 		</div>
 	);
 }
+
+type PanePromote =
+	| { kind: 'is-main' }
+	| { kind: 'no-main' }
+	| { kind: 'version'; busy: boolean; onPromote: () => void };
 
 interface ComparePaneProps {
 	path: string;
@@ -178,37 +165,38 @@ interface ComparePaneProps {
 	paneId: string;
 	sideLabel: 'left' | 'right';
 	onClose: () => void;
-	onPromote: () => void;
-	promoteDisabled: boolean;
+	promote: PanePromote;
 }
 
-function ComparePane({
-	path,
-	Renderer,
-	paneId,
-	sideLabel,
-	onClose,
-	onPromote,
-	promoteDisabled,
-}: ComparePaneProps) {
+function ComparePane({ path, Renderer, paneId, sideLabel, onClose, promote }: ComparePaneProps) {
 	return (
 		<div className="flex h-full w-full flex-col">
 			<div className="flex shrink-0 items-center gap-1.5 border-b border-border bg-muted/10 px-2 py-1 text-xs">
 				<span className="font-mono text-foreground/80">{basename(path)}</span>
 				<span className="ml-auto flex items-center gap-1">
-					<button
-						type="button"
-						onClick={onPromote}
-						disabled={promoteDisabled}
-						title="Promote this side to canonical (swaps filenames on disk)"
-						className={cn(
-							'rounded border border-border px-1.5 py-0.5 font-mono text-[10px] transition-colors',
-							'text-muted-foreground hover:border-foreground/40 hover:text-foreground',
-							'disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-border disabled:hover:text-muted-foreground'
-						)}
-					>
-						◉ make canonical
-					</button>
+					{promote.kind === 'is-main' ? (
+						<span className="px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+							◉ main version
+						</span>
+					) : (
+						<button
+							type="button"
+							onClick={promote.kind === 'version' ? promote.onPromote : undefined}
+							disabled={promote.kind === 'no-main' || promote.busy}
+							title={
+								promote.kind === 'no-main'
+									? 'Compare this with the main version of the same file to swap them'
+									: 'Make this the main version (the two files swap names on disk)'
+							}
+							className={cn(
+								'rounded border border-border px-1.5 py-0.5 font-mono text-[10px] transition-colors',
+								'text-muted-foreground hover:border-foreground/40 hover:text-foreground',
+								'disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-border disabled:hover:text-muted-foreground'
+							)}
+						>
+							◉ make main
+						</button>
+					)}
 					<HeaderButton
 						onClick={onClose}
 						title={`Close ${sideLabel} side (drop to loupe on the other)`}

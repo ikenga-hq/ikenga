@@ -209,7 +209,7 @@ export function NgwaList({
 			<NgwaFacetBar items={items} facets={facets} onChange={setFacets} />
 
 			{/* ── Split List & Detail ── */}
-			<div className="split">
+			<div className="split itemsplit">
 				<div className="listcol">
 					<div className="lhead">
 						<span>Equipment</span>
