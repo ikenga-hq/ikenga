@@ -6,8 +6,7 @@ import { EngineLogo } from '@/conversation/engine-logo';
 import { StateMark } from '@/conversation/state-mark';
 import { useConversations } from '@/shell/conversations/store';
 import { usePaneStore } from '@/lib/panes/pane-store';
-import { findLeaf } from '@/lib/panes/pane-reducer';
-import { confirmDiscard, discardClosedSessions, guardedCloseTab } from '@/lib/panes/unsaved-guard';
+import { guardedCloseTab, guardedCloseTabs } from '@/lib/panes/unsaved-guard';
 import { useDragState } from '@/lib/panes/drag-state';
 import { beginPointerDrag, useDropTarget } from '@/lib/panes/pointer-drag';
 import { TabStrip, Tab } from '@/components/ui/tab-strip';
@@ -63,7 +62,6 @@ interface PaneTabStripProps {
 
 export function PaneTabStrip({ leaf, isFocused }: PaneTabStripProps) {
 	const switchTab = usePaneStore((s) => s.switchTab);
-	const closeTab = usePaneStore((s) => s.closeTab);
 	const focusPane = usePaneStore((s) => s.focusPane);
 	const toggleTabPinned = usePaneStore((s) => s.toggleTabPinned);
 	const reorderTab = usePaneStore((s) => s.reorderTab);
@@ -82,30 +80,10 @@ export function PaneTabStrip({ leaf, isFocused }: PaneTabStripProps) {
 	// Names a conversation's tab, and gives it its engine's logo and its state.
 	const { rows: conversations } = useConversations();
 
-	// Close every closable (non-pinned) tab except `keepIdx`. Ask once about
-	// unsaved edits across all of them (plans/file-editing), then read fresh
-	// state and close in DESCENDING index order so earlier closes never shift
-	// the indices of the ones still to close.
-	async function closeMany(pick: (i: number) => boolean) {
-		const lf = findLeaf(usePaneStore.getState().root, leaf.id);
-		if (!lf) return;
-		const views = lf.tabs.filter((t, i) => pick(i) && !t.pinned);
-		const keys = await confirmDiscard(leaf.id, views);
-		if (keys === null) return;
-		const now = findLeaf(usePaneStore.getState().root, leaf.id);
-		if (!now) return;
-		for (let i = now.tabs.length - 1; i >= 0; i--) {
-			if (views.includes(now.tabs[i])) closeTab(leaf.id, i);
-		}
-		// Only the tabs that really closed lose their edits.
-		discardClosedSessions(leaf.id, keys);
-	}
-	function closeOthers(keepIdx: number) {
-		void closeMany((i) => i !== keepIdx);
-	}
-	function closeToRight(fromIdx: number) {
-		void closeMany((i) => i > fromIdx);
-	}
+	const closeOthers = (keepIdx: number) =>
+		void guardedCloseTabs(leaf.id, (_, i) => i !== keepIdx);
+	const closeToRight = (fromIdx: number) =>
+		void guardedCloseTabs(leaf.id, (_, i) => i > fromIdx);
 
 	const [menuOpen, setMenuOpen] = useState(false);
 	const addBtnRef = useRef<HTMLButtonElement | null>(null);

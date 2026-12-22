@@ -16,7 +16,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
 
 import { getHomeSync } from '@/lib/home';
-import { ptyTerminalList, type TerminalDescriptor } from '@/lib/tauri-cmd';
+import type { TerminalDescriptor } from '@/lib/tauri-cmd';
+import { listTerminals } from '@/terminal/standing';
 import { useTerminalStore } from '@/terminal/session-store';
 import { formatTerminalTitle, type TerminalTitle } from '@/terminal/terminal-title';
 
@@ -50,7 +51,7 @@ function indexDescriptors(list: TerminalDescriptor[] | undefined): TerminalDescr
 export function useTerminalDescriptors(enabled = true): TerminalDescriptorIndex {
 	const query = useQuery({
 		queryKey: TERMINAL_LIST_QUERY_KEY,
-		queryFn: () => ptyTerminalList(),
+		queryFn: async () => (await listTerminals()).list,
 		// Stop polling once the command fails rather than retrying every few
 		// seconds forever. The one way this errors in practice is a frontend
 		// hot-reloaded against a Rust binary that predates `pty_terminal_list`;

@@ -1,7 +1,7 @@
-import { useCallback } from 'react';
+import { useCallback, useLayoutEffect, useRef } from 'react';
 import type { LeafNode } from '@/lib/panes/types';
 import { hasAddressBar } from '@/lib/panes/pane-address';
-import { usePaneStore } from '@/lib/panes/pane-store';
+import { isMaximised, usePaneHidden, usePaneStore } from '@/lib/panes/pane-store';
 import { PaneAddressBar } from './pane-address-bar';
 import { PaneIykeOverlay } from './pane-iyke-overlay';
 import { PaneTabStrip } from './pane-tab-strip';
@@ -25,6 +25,22 @@ export function Pane({ leaf }: PaneProps) {
 	const refreshTick = usePaneStore((s) => s.refreshTicks[leaf.id] ?? 0);
 	const activeTab = leaf.tabs[leaf.activeTabIdx];
 
+	// Maximising is style only: every pane stays mounted in its own slot, the
+	// shown one is laid over the tree, and the others keep their boxes. So
+	// nothing in them reloads, and a terminal out of sight keeps its size.
+	const hidden = usePaneHidden(leaf.id);
+	const maximised = usePaneStore((s) => s.focusedId === leaf.id && isMaximised(s));
+	const rootRef = useRef<HTMLDivElement>(null);
+	// Before anything else can be typed, so not a frame later.
+	useLayoutEffect(() => {
+		// The pane that had the keyboard went out of sight: bring it along.
+		if (!maximised) return;
+		const at = document.activeElement;
+		if (at && at !== document.body && !at.closest('[data-pane-hidden]')) return;
+		const el = rootRef.current;
+		(el?.querySelector<HTMLElement>('.xterm-helper-textarea') ?? el)?.focus();
+	}, [maximised]);
+
 	// §6A.3: a pane with exactly one tab draws a single merged row (address +
 	// tools); the tab strip returns as soon as a second tab exists.
 	const isSingleTab = leaf.tabs.length === 1;
@@ -37,13 +53,18 @@ export function Pane({ leaf }: PaneProps) {
 
 	return (
 		<div
+			ref={rootRef}
+			tabIndex={-1}
 			onMouseDownCapture={handleFocusCapture}
 			onFocusCapture={handleFocusCapture}
 			className={cn(
 				// `group/pane` names the hover/focus-within scope the pane-tools
 				// reveal (§6A.1) reacts to — see pane-toolbar.tsx.
-				'leaf group/pane flex h-full w-full flex-col overflow-hidden',
-				'bg-background',
+				'leaf pane-leaf-container group/pane flex h-full w-full flex-col overflow-hidden',
+				// `isolate`: what floats in a pane stays in it.
+				'isolate bg-background outline-none',
+				maximised && 'absolute inset-0 z-10',
+				hidden && 'invisible',
 				'ring-inset transition-shadow',
 				isFocused ? 'ring-1' : 'ring-0'
 			)}
@@ -61,6 +82,8 @@ export function Pane({ leaf }: PaneProps) {
 			}
 			data-pane-id={leaf.id}
 			data-focused={isFocused ? 'true' : 'false'}
+			data-pane-hidden={hidden ? '' : undefined}
+			data-maximised={maximised ? '' : undefined}
 		>
 			{isSingleTab && activeTab && hasAddressBar(activeTab) ? (
 				// §6A.3 merged row: the address (path or route), tab title as its

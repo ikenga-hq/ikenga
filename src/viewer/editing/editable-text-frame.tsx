@@ -153,6 +153,7 @@ export function TextDocumentFrame({
 			<EditorToolbar
 				mode={doc.mode}
 				dirty={doc.dirty}
+				notKept={doc.notKept}
 				saveState={doc.saveState}
 				busy={doc.busy}
 				blocked={doc.blocked}
@@ -246,6 +247,6 @@ export function EditableTextFrame({ paneId, validate, ...rest }: EditableTextFra
 		() => (validate === undefined ? validatorFor(rest.path) : validate),
 		[validate, rest.path]
 	);
-	const doc = useTextDocument({ path: rest.path, paneId, validate: validator });
+	const doc = useTextDocument({ path: rest.path, paneId, validate: validator, keep: true });
 	return <TextDocumentFrame doc={doc} {...rest} />;
 }

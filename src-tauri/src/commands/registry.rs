@@ -335,6 +335,7 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         iyke::iyke_terminal_read_done,
         iyke::iyke_terminal_spawn_done,
         iyke::iyke_action_done,
+        iyke::iyke_close_done,
         crate::iyke::browser_handlers::iyke_browser_reply,
         // viewer
         viewer::viewer_serve,
