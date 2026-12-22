@@ -557,7 +557,7 @@ impl Repo {
                     // that was only there for git has none.
                     let still = before
                         .get(&p)
-                        .is_some_and(|b| Some(b) == stamp(&root, &p).as_ref())
+                        .is_some_and(|b| matches!(stamp(&root, &p), Stamp::Sure(s) if s == *b))
                         && !(s.node == Node::Missing && seen_there);
                     Ok(settled(s, still))
                 })
@@ -726,39 +726,84 @@ pub const CHANGING: &str = "changing";
 
 /// Two writes this close together can carry the same time.
 const CLOCK_STEP: Duration = Duration::from_millis(10);
+/// The same where a file system keeps whole seconds only, or every other one
+/// (exFAT, HFS+, some network folders).
+const COARSE_STEP: Duration = Duration::from_secs(2);
+
+/// How long after a change at `when` (since 1970) its time says for sure that
+/// nothing else was written.
+fn step_of(when: Duration) -> Duration {
+    if when.subsec_nanos() == 0 {
+        COARSE_STEP
+    } else {
+        CLOCK_STEP
+    }
+}
+
+enum Stamp {
+    Sure(String),
+    /// Changed too recently to tell; sure after this long.
+    Soon(Duration),
+    /// Not a name that can be looked at.
+    Unknown,
+}
 
 /// What tells that a file was not written to: which one it is and when it last
-/// changed, `None` when that was too recent to tell. Its contents would not do:
-/// a file saved by emptying and filling it is empty again at every save, with
-/// something else for git to read in between.
-fn stamp(root: &Path, path: &[u8]) -> Option<String> {
-    let at = disk::inside(root, std::str::from_utf8(path).ok()?);
-    let Some(m) = at.ok().and_then(|p| std::fs::symlink_metadata(p).ok()) else {
-        return Some("-".into());
+/// changed. Its contents would not do: a file saved by emptying and filling it
+/// is empty again at every save, with something else for git to read in between.
+fn stamp(root: &Path, path: &[u8]) -> Stamp {
+    let Ok(name) = std::str::from_utf8(path) else {
+        return Stamp::Unknown;
+    };
+    let at = disk::inside(root, name).ok();
+    let Some(m) = at.and_then(|p| std::fs::symlink_metadata(p).ok()) else {
+        return Stamp::Sure("-".into());
     };
     #[cfg(unix)]
     let when = {
         use std::os::unix::fs::MetadataExt as _;
-        let since = Duration::new(m.ctime().max(0) as u64, m.ctime_nsec() as u32);
-        std::time::UNIX_EPOCH + since
+        Duration::new(m.ctime().max(0) as u64, m.ctime_nsec() as u32)
     };
     #[cfg(not(unix))]
-    let when = m.modified().ok()?;
-    match when.elapsed() {
-        Ok(ago) if ago < CLOCK_STEP => None,
-        _ => Some(format!("{}-{when:?}", disk::stat_print(&m))),
+    let when = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .unwrap_or_default();
+    #[cfg(test)]
+    let when = if COARSE.lock().unwrap().contains(root) {
+        Duration::from_secs(when.as_secs())
+    } else {
+        when
+    };
+    let step = step_of(when);
+    match (std::time::UNIX_EPOCH + when).elapsed() {
+        Ok(ago) if ago < step => Stamp::Soon(step - ago),
+        _ => Stamp::Sure(format!("{}-{when:?}", disk::stat_print(&m))),
     }
 }
 
-/// Each file's [`stamp`], after a short wait for those written just now.
+/// Folders whose files keep whole seconds only, in the tests.
+#[cfg(test)]
+pub static COARSE: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Each file's [`stamp`], after a short wait for those written just now. One
+/// that would take longer to be sure of has none: it shows as being written,
+/// and the next look settles it.
 fn stamps(root: &Path, paths: &[Vec<u8>]) -> HashMap<Vec<u8>, String> {
     let all = || paths.iter().map(|p| (p.clone(), stamp(root, p)));
     let mut out: HashMap<_, _> = all().collect();
-    if out.values().any(Option::is_none) {
+    let soon = |s: &Stamp| matches!(s, Stamp::Soon(d) if *d <= CLOCK_STEP);
+    if out.values().any(soon) {
         std::thread::sleep(CLOCK_STEP);
         out = all().collect();
     }
-    out.into_iter().filter_map(|(p, s)| Some((p, s?))).collect()
+    let sure = |(p, s)| match s {
+        Stamp::Sure(s) => Some((p, s)),
+        _ => None,
+    };
+    out.into_iter().filter_map(sure).collect()
 }
 
 fn node_at(root: &Path, path: &str) -> std::io::Result<(Node, Option<Vec<u8>>)> {
@@ -988,13 +1033,17 @@ async fn shown(place: &Place, f: &State) -> ChangedFile {
     }
 }
 
-/// After this many reads, a file that is still being written is shown as that
-/// and the rest of the list is not held up by it.
-const PATIENCE: usize = 2;
+/// How often to look before a file that is being written is taken for that. The
+/// list says it at once, isn't held up, and is asked for again soon after.
+const FOR_THE_LIST: usize = 1;
+const FOR_ONE_FILE: usize = 2;
 
 /// The repository and a state of it that hangs together: every file's lines,
 /// tick and fingerprint are of the same contents.
-async fn look_at(place: &Place) -> Result<Result<(Repo, Snapshot), Found>, String> {
+async fn look_at(
+    place: &Place,
+    patience: usize,
+) -> Result<Result<(Repo, Snapshot), Found>, String> {
     let waits = git::AGAIN_AFTER.iter().map(Some).chain([None]);
     let mut open: Option<Repo> = None;
     for (n, wait) in waits.enumerate() {
@@ -1017,7 +1066,7 @@ async fn look_at(place: &Place) -> Result<Result<(Repo, Snapshot), Found>, Strin
         let again = match &r {
             Ok(Ok((_, s))) => {
                 let changing = |f: &State| f.lock == Some(CHANGING);
-                n + 1 < PATIENCE && (s.apart || s.files.iter().any(changing))
+                s.apart && n == 0 || n + 1 < patience && s.files.iter().any(changing)
             }
             Ok(Err(_)) => false,
             Err(e) => git::moved_under_us(e),
@@ -1036,7 +1085,7 @@ async fn look_at(place: &Place) -> Result<Result<(Repo, Snapshot), Found>, Strin
 impl Repo {
     /// Open the repository and read its state, for a write.
     pub async fn look(place: &Place) -> Result<(Repo, Snapshot), Fail> {
-        look_at(place).await?.map_err(|_| no_repo())
+        look_at(place, FOR_ONE_FILE).await?.map_err(|_| no_repo())
     }
 }
 
@@ -1048,7 +1097,7 @@ pub async fn view(place: &Place) -> Result<ChangesView, String> {
             ..Default::default()
         });
     }
-    let (repo, s) = match look_at(place).await? {
+    let (repo, s) = match look_at(place, FOR_THE_LIST).await? {
         Ok(found) => found,
         Err(not) => {
             let state = match not {
@@ -1091,7 +1140,7 @@ fn row(mark: &'static str, n: u32, line: &[u8]) -> Row {
 
 /// One changed file with its lines. `None` when it no longer differs.
 pub async fn file(place: &Place, path: &str) -> Result<Option<FileView>, String> {
-    let Ok((repo, s)) = look_at(place).await? else {
+    let Ok((repo, s)) = look_at(place, FOR_ONE_FILE).await? else {
         return Ok(None);
     };
     let Some(f) = s.files.iter().find(|f| f.path == path) else {

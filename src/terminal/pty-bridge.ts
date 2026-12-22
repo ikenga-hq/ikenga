@@ -70,6 +70,20 @@ export function resetDaemonInfoCache(): void {
 	cachedDaemonInfo = undefined;
 }
 
+/** Ask the daemon that keeps terminals. `null` when there is none. */
+export async function daemonCall<T>(cmd: string, args: unknown = {}): Promise<T | null> {
+	const info = await getDaemonInfo();
+	if (!info?.available) return null;
+	const res = await fetch(`${info.httpUrl}/api/rpc`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${info.token}` },
+		body: JSON.stringify({ cmd, args }),
+	});
+	const body = (await res.json()) as { ok?: boolean; data?: T; error?: string };
+	if (!res.ok || !body.ok) throw new Error(body.error ?? `${cmd}: HTTP ${res.status}`);
+	return body.data ?? null;
+}
+
 /**
  * Re-exports of the raw command wrappers, in case anyone wants the imperative
  * API without the class.
@@ -694,24 +708,12 @@ export class Pty {
 		return ptyResize(this.id, rows, cols);
 	}
 
+	/** End the process. Rejects when that couldn't be asked. */
 	async kill(): Promise<void> {
 		if (this.disposed || this.exited) return;
-		if (this.mode === 'persistent') {
-			const daemonInfo = await getDaemonInfo();
-			if (daemonInfo?.available) {
-				await fetch(`${daemonInfo.httpUrl}/api/rpc`, {
-					method: 'POST',
-					headers: {
-						'Content-Type': 'application/json',
-						Authorization: `Bearer ${daemonInfo.token}`,
-					},
-					body: JSON.stringify({
-						cmd: 'pty_kill',
-						args: { id: this.id },
-					}),
-				}).catch(() => {});
-				return;
-			}
+		if (this.mode === 'persistent' && (await getDaemonInfo())?.available) {
+			await daemonCall('pty_kill', { id: this.id });
+			return;
 		}
 		return ptyKill(this.id);
 	}

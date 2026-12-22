@@ -211,6 +211,7 @@ export const DEFAULT_KEYMAP: KeymapEntry[] = [
 	// `always`: the shipped `\\` branch had no typing guard.
 	{ command: 'pane.split-right', key: 'mod+\\', when: 'always', source: 'default', label: 'Split right' },
 	{ command: 'pane.split-down', key: 'mod+shift+\\', when: 'always', source: 'default', label: 'Split down' },
+	{ command: 'pane.maximise', key: 'mod+shift+enter', when: 'always', source: 'default', label: 'Maximise this pane' },
 	// ⌘⇧T, macOS only for the same reason as `palette.views`: elsewhere
 	// `mod+shift+t` is Ctrl+Shift+T, `pane.new-claude-terminal`.
 	{

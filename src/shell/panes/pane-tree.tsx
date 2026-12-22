@@ -1,7 +1,7 @@
-import { Fragment } from 'react';
+import { Fragment, useEffect, useRef } from 'react';
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
 import { type PaneNode, type SplitNode } from '@/lib/panes/types';
-import { usePaneStore } from '@/lib/panes/pane-store';
+import { isMaximised, usePaneStore } from '@/lib/panes/pane-store';
 import { Pane } from './pane';
 import './panes.css';
 
@@ -24,6 +24,7 @@ function PaneTreeNode({ node, path }: PaneTreeNodeProps) {
 
 function PaneSplit({ node, path }: { node: SplitNode; path: number[] }) {
 	const setSplitSizes = usePaneStore((s) => s.setSplitSizes);
+	const maximised = usePaneStore(isMaximised);
 	// Key the PanelGroup by the structural fingerprint of its children. When
 	// the structure changes (split/close), the key changes, react-resizable-
 	// panels remounts with the fresh `defaultSize` props, sizes redistribute
@@ -46,6 +47,9 @@ function PaneSplit({ node, path }: { node: SplitNode; path: number[] }) {
 				<Fragment key={leafKey(child)}>
 					{i > 0 && (
 						<PanelResizeHandle
+							// Behind the maximised pane. Not `disabled`: that is drawn
+							// narrower, and every pane beside it would change size.
+							style={maximised ? { visibility: 'hidden' } : undefined}
 							className={
 								node.direction === 'horizontal'
 									? 'w-px bg-border data-[resize-handle-state=hover]:bg-primary/40 data-[resize-handle-state=drag]:bg-primary/60'
@@ -64,7 +68,6 @@ function PaneSplit({ node, path }: { node: SplitNode; path: number[] }) {
 						order={i}
 						defaultSize={node.sizes[i]}
 						minSize={10}
-						className="pane-leaf-container"
 					>
 						<PaneTreeNode node={child} path={[...path, i]} />
 					</Panel>
@@ -74,10 +77,35 @@ function PaneSplit({ node, path }: { node: SplitNode; path: number[] }) {
 	);
 }
 
+/** A pane is hard to use below this. */
+const PANE_MIN_PX = 300;
+
+/** How many panes stand side by side at the widest. */
+export function columnsOf(node: PaneNode): number {
+	if (node.type === 'leaf') return 1;
+	const each = node.children.map(columnsOf);
+	return node.direction === 'horizontal' ? each.reduce((a, b) => a + b, 0) : Math.max(...each);
+}
+
 export function PaneTree() {
 	const root = usePaneStore((s) => s.root);
+	const columns = columnsOf(root);
+	const ref = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		const el = ref.current;
+		if (!el || typeof ResizeObserver === 'undefined') return;
+		const measure = () => {
+			const { width } = el.getBoundingClientRect();
+			if (width > 0) usePaneStore.getState().setNarrow(columns > 1 && width < columns * PANE_MIN_PX);
+		};
+		measure();
+		const ro = new ResizeObserver(measure);
+		ro.observe(el);
+		return () => ro.disconnect();
+	}, [columns]);
 	return (
-		<div className="flex h-full w-full">
+		// What the maximised pane fills (pane.tsx).
+		<div ref={ref} data-pane-tree="" className="relative isolate flex h-full w-full">
 			<PaneTreeNode node={root} path={[]} />
 		</div>
 	);

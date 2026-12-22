@@ -19,7 +19,7 @@ use tauri::State;
 use tokio::sync::Mutex;
 
 use crate::iyke::handlers::{
-    ActionResult, DomResult, QueryCacheResult, TerminalReadResult, WaitResult,
+    ActionResult, CloseResult, DomResult, QueryCacheResult, TerminalReadResult, WaitResult,
 };
 use crate::iyke::rpc;
 use crate::iyke::state::{LogEntry, NetworkEntry};
@@ -161,6 +161,18 @@ pub async fn iyke_terminal_spawn_done(
     result: TerminalSpawnResult,
 ) -> Result<(), String> {
     rpc::resolve(&rpc_state.terminal_spawn, &request_id, result)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// FE callback for `post_close`: what closing the pane did.
+#[tauri::command]
+pub async fn iyke_close_done(
+    rpc_state: State<'_, IykeRpc>,
+    request_id: String,
+    result: CloseResult,
+) -> Result<(), String> {
+    rpc::resolve(&rpc_state.close, &request_id, result)
         .await
         .map_err(|e| format!("{e:#}"))
 }
