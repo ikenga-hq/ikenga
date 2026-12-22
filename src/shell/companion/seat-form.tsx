@@ -24,8 +24,21 @@ import {
 	useConversations,
 	useConversationsEnabled,
 } from '@/shell/conversations/store';
-import { closeSeatForm, copyText, createSeat, type CreateSeatStart, selectSeat, type SeatFormInit } from './seat-actions';
-import { checkSeatName, type CreateStart, engineShort, iykeSeatCreate, seatScope } from './seat-model';
+import {
+	closeSeatForm,
+	copyText,
+	createSeat,
+	type CreateSeatStart,
+	selectSeat,
+	type SeatFormInit,
+} from './seat-actions';
+import {
+	checkSeatName,
+	type CreateStart,
+	engineShort,
+	iykeSeatCreate,
+	seatScope,
+} from './seat-model';
 import type { SeatRoster, UnseatedSession } from './seat-roster';
 import { sessionName } from './seat-sessions';
 
@@ -38,7 +51,8 @@ const CONVERSATION_ENGINE = 'claude-code';
  *  *resume a past session* list (DEC-69c: creating moves it out of there). */
 export function pastSessionsFor(seats: readonly SeatView[], engineId: string): SeatView[] {
 	return seats.filter(
-		(s) => s.status === 'vacant' && s.session !== null && s.resume.resumable && s.engine_id === engineId
+		(s) =>
+			s.status === 'vacant' && s.session !== null && s.resume.resumable && s.engine_id === engineId
 	);
 }
 
@@ -77,7 +91,11 @@ function RadioRow({
 			// D-09 `.kindrow.on`: the active tint with a --primary edge.
 			style={
 				on
-					? { borderColor: 'var(--border-soft)', background: 'var(--tint-bg-active)', boxShadow: 'inset 2px 0 0 var(--primary)' }
+					? {
+							borderColor: 'var(--border-soft)',
+							background: 'var(--tint-bg-active)',
+							boxShadow: 'inset 2px 0 0 var(--primary)',
+						}
 					: { borderColor: 'var(--border-soft)' }
 			}
 		>
@@ -86,12 +104,18 @@ function RadioRow({
 				className="mt-[3px] size-3 shrink-0 rounded-full"
 				style={
 					on
-						? { background: 'var(--primary)', boxShadow: 'inset 0 0 0 1.5px var(--primary), inset 0 0 0 4px var(--bg-surface)' }
+						? {
+								background: 'var(--primary)',
+								boxShadow: 'inset 0 0 0 1.5px var(--primary), inset 0 0 0 4px var(--bg-surface)',
+							}
 						: { boxShadow: 'inset 0 0 0 1.5px var(--border-strong)' }
 				}
 			/>
 			<span className="min-w-0">
-				<span className="block text-[13px]" style={{ color: disabled ? 'var(--fg-muted)' : 'var(--fg)' }}>
+				<span
+					className="block text-[13px]"
+					style={{ color: disabled ? 'var(--fg-muted)' : 'var(--fg)' }}
+				>
 					{children}
 				</span>
 				{detail && (
@@ -106,7 +130,11 @@ function RadioRow({
 
 export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormInit }) {
 	const { seats, unseated, projectId, removingNames } = roster;
-	const engines = useQuery({ queryKey: ['seats', 'engines'], queryFn: seatsEngines, staleTime: 60_000 });
+	const engines = useQuery({
+		queryKey: ['seats', 'engines'],
+		queryFn: seatsEngines,
+		staleTime: 60_000,
+	});
 	const seated = init.seatSession ? unseated.find((u) => u.id === init.seatSession) : undefined;
 	const lockedEngine = seated?.engineId ?? null;
 
@@ -121,9 +149,12 @@ export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormI
 	}, [engines.data, lockedEngine]);
 
 	const firstSeatable =
-		engineList.find((e) => e.engine_id === 'claude-code' && e.seatable) ?? engineList.find((e) => e.seatable);
+		engineList.find((e) => e.engine_id === 'claude-code' && e.seatable) ??
+		engineList.find((e) => e.seatable);
 	const [name, setName] = useState('');
-	const [engine, setEngine] = useState<string>(lockedEngine ?? firstSeatable?.engine_id ?? 'claude-code');
+	const [engine, setEngine] = useState<string>(
+		lockedEngine ?? firstSeatable?.engine_id ?? 'claude-code'
+	);
 	const [start, setStart] = useState<StartKind>(seated ? 'open' : 'new');
 	const [openId, setOpenId] = useState<string | null>(seated?.id ?? null);
 	const [resumeFrom, setResumeFrom] = useState<string | null>(null);
@@ -157,7 +188,9 @@ export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormI
 		{ project: projectId, removing: removingNames }
 	);
 	const past = pastSessionsFor(seats, engine);
-	const open: UnseatedSession[] = unseated.filter((u) => u.engineId === engine && u.status === 'running');
+	const open: UnseatedSession[] = unseated.filter(
+		(u) => u.engineId === engine && u.status === 'running'
+	);
 	const conversationsOn = useConversationsEnabled() && engine === CONVERSATION_ENGINE;
 	const { rows: conversations } = useConversations();
 	const root = useShellStore((s) => s.projects.find((p) => p.id === projectId)?.root_path ?? null);
@@ -176,7 +209,8 @@ export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormI
 	const startOk =
 		start === 'new' ||
 		(start === 'conversation' && conversationsOn) ||
-		(start === 'resume' && Boolean(pastPick)) || (start === 'open' && Boolean(openPick));
+		(start === 'resume' && Boolean(pastPick)) ||
+		(start === 'open' && Boolean(openPick));
 	const canCreate = check.ok && startOk && !busy && Boolean(info?.seatable ?? true);
 
 	const iykeStart: CreateStart =
@@ -195,9 +229,7 @@ export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormI
 	const iyke = iykeSeatCreate(
 		name,
 		engine,
-		start === 'conversation'
-			? { kind: 'open', ref: conversationId ?? '<conversation id>' }
-			: iykeStart
+		start === 'conversation' ? { kind: 'open', ref: conversationId } : iykeStart
 	);
 	const disabledReasons = engineList
 		.filter((e) => !e.seatable)
@@ -240,7 +272,13 @@ export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormI
 		setBusy(true);
 		setError(null);
 		try {
-			const seat = await createSeat({ projectId, name: name.trim(), engineId: engine, hasWrap, start: createStart });
+			const seat = await createSeat({
+				projectId,
+				name: name.trim(),
+				engineId: engine,
+				hasWrap,
+				start: createStart,
+			});
 			// Focus follows the selection to the new seat, not back to *New seat*.
 			closeSeatForm({ returnFocus: false });
 			selectSeat(seat);
@@ -265,8 +303,14 @@ export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormI
 			className="flex min-h-0 flex-1 flex-col"
 			style={{ background: 'var(--bg-surface)' }}
 		>
-			<div className="flex h-[30px] shrink-0 items-center gap-2 border-b pl-3 pr-2" style={{ borderColor: 'var(--border-soft)' }}>
-				<span className="text-[11px] font-semibold uppercase tracking-[.1em]" style={{ color: 'var(--fg-muted)' }}>
+			<div
+				className="flex h-[30px] shrink-0 items-center gap-2 border-b pl-3 pr-2"
+				style={{ borderColor: 'var(--border-soft)' }}
+			>
+				<span
+					className="text-[11px] font-semibold uppercase tracking-[.1em]"
+					style={{ color: 'var(--fg-muted)' }}
+				>
 					New seat
 				</span>
 				<button
@@ -282,7 +326,11 @@ export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormI
 
 			<div className="min-h-0 flex-1 overflow-y-auto p-3">
 				<div className="mb-3">
-					<label htmlFor="seat-form-name" className="block text-[13px] font-medium" style={{ color: 'var(--fg)' }}>
+					<label
+						htmlFor="seat-form-name"
+						className="block text-[13px] font-medium"
+						style={{ color: 'var(--fg)' }}
+					>
 						Name
 					</label>
 					<span className="block text-[11px]" style={{ color: 'var(--fg-muted)' }}>
@@ -332,7 +380,11 @@ export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormI
 				</div>
 
 				<div className="mb-3">
-					<span id="seat-form-engine" className="block text-[13px] font-medium" style={{ color: 'var(--fg)' }}>
+					<span
+						id="seat-form-engine"
+						className="block text-[13px] font-medium"
+						style={{ color: 'var(--fg)' }}
+					>
 						Engine
 					</span>
 					<div
@@ -380,7 +432,11 @@ export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormI
 				</div>
 
 				<div className="mb-3">
-					<span id="seat-form-start" className="block text-[13px] font-medium" style={{ color: 'var(--fg)' }}>
+					<span
+						id="seat-form-start"
+						className="block text-[13px] font-medium"
+						style={{ color: 'var(--fg)' }}
+					>
 						Start with
 					</span>
 					<div
@@ -454,7 +510,9 @@ export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormI
 								>
 									<span className="font-mono">
 										{p.session
-											? sessionName(p.session.kind === 'terminal' ? p.session.terminal_id : p.session.run_id)
+											? sessionName(
+													p.session.kind === 'terminal' ? p.session.terminal_id : p.session.run_id
+												)
 											: 'session'}
 									</span>
 								</RadioRow>
@@ -495,43 +553,67 @@ export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormI
 					<span className="block text-[13px] font-medium" style={{ color: 'var(--fg)' }}>
 						Scratchpad
 					</span>
-					<div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]" style={{ color: 'var(--fg-muted)' }}>
-						<span className="font-mono text-[13px]" style={{ color: 'var(--fg)' }} data-seat-pad-preview="">
+					<div
+						className="mt-2 flex flex-wrap items-center gap-2 text-[11px]"
+						style={{ color: 'var(--fg-muted)' }}
+					>
+						<span
+							className="font-mono text-[13px]"
+							style={{ color: 'var(--fg)' }}
+							data-seat-pad-preview=""
+						>
 							{seatScope(projectId, name.trim() || '<name>')}
 						</span>
 						<span>created empty · shared through iyke scratchpad</span>
 					</div>
 				</div>
 				{error && (
-					<p role="alert" className="mt-2 text-[11px]" style={{ color: 'var(--color-text-danger)' }}>
+					<p
+						role="alert"
+						className="mt-2 text-[11px]"
+						style={{ color: 'var(--color-text-danger)' }}
+					>
 						{error}
 					</p>
 				)}
 			</div>
 
-			<div
-				className="flex min-h-7 shrink-0 items-center gap-2 border-t px-3 py-1 font-mono text-[11px]"
-				style={{ borderColor: 'var(--border-soft)', color: 'var(--fg-muted)' }}
-			>
-				<b className="font-semibold" style={{ color: 'var(--fg)' }}>
-					iyke
-				</b>
-				<span className="min-w-0 flex-1 break-all" style={{ color: 'var(--fg)' }} data-seat-form-iyke="">
-					{iyke}
-				</span>
-				<button
-					type="button"
-					onClick={() => copyText(`iyke ${iyke}`, `Copied iyke ${iyke}`)}
-					className="shrink-0 rounded-sm px-1 hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+			{/* A new conversation has no id yet, so no single command makes it. */}
+			{!(start === 'conversation' && conversationId === null) && (
+				<div
+					className="flex min-h-7 shrink-0 items-center gap-2 border-t px-3 py-1 font-mono text-[11px]"
+					style={{ borderColor: 'var(--border-soft)', color: 'var(--fg-muted)' }}
 				>
-					Copy
-				</button>
-			</div>
+					<b className="font-semibold" style={{ color: 'var(--fg)' }}>
+						iyke
+					</b>
+					<span
+						className="min-w-0 flex-1 break-all"
+						style={{ color: 'var(--fg)' }}
+						data-seat-form-iyke=""
+					>
+						{iyke}
+					</span>
+					<button
+						type="button"
+						onClick={() => copyText(`iyke ${iyke}`, `Copied iyke ${iyke}`)}
+						className="shrink-0 rounded-sm px-1 hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+					>
+						Copy
+					</button>
+				</div>
+			)}
 			<div className="flex shrink-0 items-center gap-2 p-3">
 				<button
 					type="button"
 					disabled={!canCreate}
-					title={check.ok ? (startOk ? `Create seat @${name.trim()}` : 'Choose what it starts with') : 'Name the seat first'}
+					title={
+						check.ok
+							? startOk
+								? `Create seat @${name.trim()}`
+								: 'Choose what it starts with'
+							: 'Name the seat first'
+					}
 					onClick={() => void create()}
 					className="h-[var(--btn-h,32px)] rounded-[var(--radius-sm)] border border-[var(--primary)] bg-[var(--primary)] px-4 text-[12px] font-medium text-[var(--primary-fg)] hover:opacity-90 disabled:cursor-not-allowed disabled:border-[var(--border-soft)] disabled:bg-transparent disabled:text-[var(--fg-faint)] disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 				>

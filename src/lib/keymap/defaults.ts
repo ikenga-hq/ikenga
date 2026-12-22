@@ -383,9 +383,8 @@ export const DEFAULT_KEYMAP: KeymapEntry[] = [
 
 	// --- Conversations (docs/chat/design/README.md "Keyboard"). They work
 	// while typing in the composer: `conversationFocus` holds anywhere in the
-	// conversation. Listed for the shortcuts view: the conversation view
-	// (`src/conversation/conversation.tsx`) handles the keys itself, so nothing
-	// registers these commands and they can't be rebound. `a` / `d` on a focused approval are the Companion's
+	// conversation. `src/conversation/keys.ts` sends each to
+	// the conversation that has focus. `a` / `d` on a focused approval are the Companion's
 	// `permission-*` commands above.
 	{
 		command: 'conversation.stop',

@@ -160,15 +160,9 @@ export function conversationById(id: string): SessionRow | undefined {
 	return useConversationsStore.getState().rows.find((r) => r.id === id);
 }
 
-/** The conversation view answers these itself, on the keys the registry
- *  lists, so they can be looked up but not changed. */
-export function isFixedCommand(command: string): boolean {
-	return command.startsWith('conversation.');
-}
-
-/** Conversation keys stay out of the shortcuts list while they are off. */
+/** Conversation keys and actions stay out of the lists while they are off. */
 export function commandHidden(command: string): boolean {
-	return isFixedCommand(command) && !conversationsEnabled();
+	return command.startsWith('conversation.') && !conversationsEnabled();
 }
 
 // ─── Words ───────────────────────────────────────────────────────────────────
