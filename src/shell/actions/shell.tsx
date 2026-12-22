@@ -78,7 +78,7 @@ export function ActionsShell({ tab }: ActionsShellProps) {
 		});
 	}
 
-	const surfaceProps: ActionsSurfaceProps = { scope, model, onNavigate };
+	const surfaceProps: ActionsSurfaceProps = { scope, model, onScopeChange: setScope, onNavigate };
 
 	function renderSurface() {
 		if (stillLoading) {

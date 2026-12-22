@@ -36,5 +36,7 @@ export function viewOf(tab: ActionsTabId): VisibleActionsTabId {
 export interface ActionsSurfaceProps {
 	scope: ActionsScope;
 	model: EffectiveModel;
+	/** For a change that has to be made in the other file. */
+	onScopeChange?: (scope: ActionsScope) => void;
 	onNavigate: (tab: ActionsTabId, opts?: { action?: string }) => void;
 }
