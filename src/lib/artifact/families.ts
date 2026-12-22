@@ -4,6 +4,7 @@
 // `board-2025` are "versions" there. With no `board` beside them, they are two
 // artifacts to anyone looking for one, and each gets its own row here.
 
+import { pathKey, splitPath } from '@/lib/paths/spelling';
 import type { ArtifactRow, FileEntry } from '@/lib/tauri-cmd';
 import { computeVersions, versionStem } from '@/shell/artifact-studio/version-strip';
 
@@ -16,12 +17,13 @@ export interface ArtifactFamily {
 	changedAt: number;
 }
 
+/** `dir` is a key, not a folder to open. */
 function parts(path: string) {
-	const slash = path.lastIndexOf('/');
-	const name = path.slice(slash + 1);
+	const { dir, name } = splitPath(pathKey(path));
 	const dot = name.lastIndexOf('.');
 	return {
-		dir: path.slice(0, slash),
+		dir,
+		name,
 		stem: versionStem(dot > 0 ? name.slice(0, dot) : name),
 		ext: dot > 0 ? name.slice(dot) : '',
 	};
@@ -29,7 +31,7 @@ function parts(path: string) {
 
 const entryOf = (r: ArtifactRow): FileEntry => ({
 	path: r.path,
-	name: r.path.slice(r.path.lastIndexOf('/') + 1),
+	name: splitPath(r.path).name,
 	isDir: false,
 	size: r.size_bytes,
 	modifiedMs: r.modified_at,
@@ -38,7 +40,7 @@ const entryOf = (r: ArtifactRow): FileEntry => ({
 const NAMED_VERSION = /[-_]v\d+/i;
 
 export function familiesOf(rows: readonly ArtifactRow[]): ArtifactFamily[] {
-	const byPath = new Map(rows.map((r) => [r.path, r]));
+	const byPath = new Map(rows.map((r) => [pathKey(r.path), r]));
 	const inDir = new Map<string, FileEntry[]>();
 	const groups = new Map<string, ArtifactRow[]>();
 	const push = <T>(map: Map<string, T[]>, key: string, item: T) => {
@@ -47,11 +49,11 @@ export function familiesOf(rows: readonly ArtifactRow[]): ArtifactFamily[] {
 		else map.set(key, [item]);
 	};
 	for (const r of rows) {
-		const { dir, stem, ext } = parts(r.path);
+		const { dir, name, stem, ext } = parts(r.path);
 		push(inDir, dir, entryOf(r));
 		const plain = `${dir}/${stem}${ext}`;
-		const isVersion = byPath.has(plain) || NAMED_VERSION.test(r.path.slice(dir.length + 1));
-		push(groups, isVersion ? plain : r.path, r);
+		const isVersion = byPath.has(plain) || NAMED_VERSION.test(name);
+		push(groups, isVersion ? plain : pathKey(r.path), r);
 	}
 	const found = [...groups].map(([key, group]) => {
 		const plain = byPath.get(key);
@@ -64,7 +66,7 @@ export function familiesOf(rows: readonly ArtifactRow[]): ArtifactFamily[] {
 		for (const e of inside) mine.add(e.path);
 		const versions = computeVersions(opened.path, inDir.get(dir) ?? [], inside)
 			.filter((v) => mine.has(v.path))
-			.map((v) => byPath.get(v.path) as ArtifactRow);
+			.map((v) => byPath.get(pathKey(v.path)) as ArtifactRow);
 		return { key, versions, group };
 	});
 	// Those in such a folder are that page's, not artifacts of their own.

@@ -17,6 +17,7 @@ import { type ArtifactFamily, familiesOf } from '@/lib/artifact/families';
 import { markArtifact } from '@/lib/artifact/marks';
 import { copyText } from '@/lib/clipboard';
 import { usePaneStore } from '@/lib/panes/pane-store';
+import { pathKey, splitPath } from '@/lib/paths/spelling';
 import { useOnline } from '@/lib/pwa/use-online';
 import { gapsText, useProjectArtifacts } from '@/lib/queries/project-artifacts';
 import { openArtifactGrid } from '@/lib/shell/artifact-grid-recents';
@@ -31,6 +32,7 @@ import { ArchetypeGlyph } from '@/shell/artifact-wizard/archetype-glyph';
 import { ARCHETYPES, findArchetype } from '@/shell/artifact-wizard/archetypes';
 import { useMayNot } from '@/shell/automations/use-access';
 import { PanelButton } from '@/shell/notifications/needs-you-row';
+import { folderIn } from '@/shell/search/match';
 import {
 	CouldNotRead,
 	Empty,
@@ -40,7 +42,7 @@ import {
 	Offline,
 	Reading,
 } from '@/shell/work-lists/list';
-import { FIELD, Facts, ListPage } from '@/shell/work-lists/page';
+import { Facts, FIELD, ListPage } from '@/shell/work-lists/page';
 import { HtmlFrame } from '@/viewer/renderers/html-frame';
 
 const NO_KIND = 'none';
@@ -54,14 +56,11 @@ const KindGlyph = ({ kind }: { kind: string }) => (
 	/>
 );
 
-const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+const nameOf = (path: string) => splitPath(path).name;
 
 /** The folder a file is in, from the project's own. */
-function folderOf(path: string, root: string): string {
-	const dir = path.slice(0, path.lastIndexOf('/'));
-	const base = root.replace(/\/+$/, '');
-	return dir === base ? 'The project’s own folder' : dir.replace(`${base}/`, '');
-}
+const folderOf = (path: string, root: string) =>
+	folderIn(pathKey(path), pathKey(root)) || 'The project’s own folder';
 
 export function sizeText(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`;
@@ -400,7 +399,7 @@ function List({
 			(!starred || f.main.starred) &&
 			(!wanted ||
 				f.versions.some((v) =>
-					`${v.name} ${v.path.slice(root.length)} ${kindLabel(kindOf(v))}`
+					`${v.name} ${folderIn(pathKey(v.path), pathKey(root))} ${nameOf(v.path)} ${kindLabel(kindOf(v))}`
 						.toLowerCase()
 						.includes(wanted)
 				))

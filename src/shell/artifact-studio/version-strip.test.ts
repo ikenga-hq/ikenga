@@ -11,8 +11,8 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	},
 }));
 
-import { computeVersions, copyAsNewVersion, nextVariantName, versionStem } from './version-strip';
 import type { FileEntry } from '@/lib/tauri-cmd';
+import { computeVersions, copyAsNewVersion, nextVariantName, versionStem } from './version-strip';
 
 function fe(path: string, opts: Partial<FileEntry> = {}): FileEntry {
 	const name = path.split('/').pop() ?? path;
@@ -50,6 +50,12 @@ describe('computeVersions', () => {
 			'cfo-daily-v3.html',
 			'cfo-daily-v2.html',
 		]);
+	});
+
+	it('on Windows finds the plain file, also when the open one is spelled another way', () => {
+		const at = (name: string) => ({ ...fe(name), path: `C:\\w\\${name}` });
+		const out = computeVersions('C:/w\\a-v2.html', [at('a-v2.html'), at('a.html')], []);
+		expect(out.map((v) => v.path)).toEqual(['C:\\w\\a.html', 'C:\\w\\a-v2.html']);
 	});
 
 	it('picks up variants inside `<basename>/` subdir', () => {
@@ -231,6 +237,11 @@ describe('copyAsNewVersion', () => {
 			'/w/a-v2.html': [9],
 			'/w/a-v3.html': [1, 2],
 		});
+	});
+
+	it('on Windows the copy lands in the same folder', async () => {
+		disk.files['C:/w\\a.html'] = [3];
+		expect(await copyAsNewVersion('C:/w\\a.html', 'a.html', ['a.html'])).toBe('C:/w\\a-v2.html');
 	});
 
 	it('two at once get two files', async () => {

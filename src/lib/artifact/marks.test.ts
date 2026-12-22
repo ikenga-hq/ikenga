@@ -1,13 +1,19 @@
 import { renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ remote: false, kv: null as string | null, fail: false }));
+const h = vi.hoisted(() => ({
+	remote: false,
+	kv: null as string | null,
+	fail: false,
+	aside: [] as string[],
+}));
 vi.mock('@/lib/tauri-cmd', () => ({
 	isRemoteWebSession: () => h.remote,
 	settingsGet: async () => h.kv,
-	settingsSet: async (_: string, v: string) => {
+	settingsSet: async (key: string, v: string) => {
 		if (h.fail) throw new Error('disk is full');
-		h.kv = v;
+		if (key === 'artifacts.marks') h.kv = v;
+		else h.aside.push(v);
 	},
 }));
 
@@ -15,7 +21,7 @@ import { markArtifact, moveMarks, resetMarksForTests, useArtifactMarks, withMark
 
 const stored = () => JSON.parse(h.kv ?? '{}');
 beforeEach(() => {
-	Object.assign(h, { remote: false, kv: null, fail: false });
+	Object.assign(h, { remote: false, kv: null, fail: false, aside: [] });
 	localStorage.clear();
 	resetMarksForTests();
 });
@@ -47,6 +53,31 @@ it('a rename or move carries them along, a folder’s contents too, and no neigh
 	await markArtifact('/p/older.html', { starred: true });
 	await moveMarks('/p/old', '/q/new');
 	expect(Object.keys(stored())).toEqual(['/q/new/a.html', '/p/older.html']);
+});
+
+it('on Windows a renamed folder’s stars go along, however its path is spelled', async () => {
+	// As the gallery has them: the project's folder, then what was found in it.
+	await markArtifact('C:/p\\old\\a.html', { starred: true });
+	await markArtifact('C:/p\\older.html', { starred: true });
+	// As a rename answers.
+	await moveMarks('C:/p\\old', '\\\\?\\C:\\p\\new');
+	const rows = ['C:/p\\new\\a.html', 'C:/p\\older.html', 'C:/p\\old\\a.html'].map(
+		(path) => ({ path, starred: false }) as never
+	);
+	expect(withMarks(rows, stored()).map((r) => r.starred)).toEqual([true, true, false]);
+});
+
+it('damaged marks are put aside before the first write, never lost', async () => {
+	for (const damaged of ['{"/p/a.html":{"star', '[1]']) {
+		Object.assign(h, { kv: damaged, fail: true, aside: [] });
+		await expect(markArtifact('/p/b.html', { starred: true })).rejects.toThrow('disk is full');
+		expect(h.kv).toBe(damaged);
+		h.fail = false;
+		await markArtifact('/p/b.html', { starred: true });
+		await markArtifact('/p/c.html', { starred: true });
+		expect(h.aside).toEqual([damaged]);
+		expect(Object.keys(stored())).toEqual(['/p/b.html', '/p/c.html']);
+	}
 });
 
 it('what the file says shows until it is changed here', () => {

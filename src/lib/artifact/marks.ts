@@ -3,7 +3,7 @@
 // someone who may only look. A star or kind the file itself carries still
 // shows, until it is changed here.
 //
-// They belong to a path. Renaming or moving in Ikenga carries them along
+// They belong to a path (its `pathKey`). Renaming or moving in Ikenga carries them along
 // (`moveMarks`); a rename made elsewhere loses them.
 //
 // Where they are stored is this module's business alone. The desktop keeps them
@@ -11,6 +11,7 @@
 
 import { useEffect } from 'react';
 import { create } from 'zustand';
+import { pathKey } from '@/lib/paths/spelling';
 import { type ArtifactRow, isRemoteWebSession, settingsGet, settingsSet } from '@/lib/tauri-cmd';
 
 export interface Mark {
@@ -23,18 +24,20 @@ const KEY = 'artifacts.marks';
 
 const disk = {
 	read: async () => (isRemoteWebSession() ? localStorage.getItem(KEY) : settingsGet(KEY)),
-	write: async (raw: string) => {
-		if (isRemoteWebSession()) localStorage.setItem(KEY, raw);
-		else await settingsSet(KEY, raw);
+	write: async (raw: string, key = KEY) => {
+		if (isRemoteWebSession()) localStorage.setItem(key, raw);
+		else await settingsSet(key, raw);
 	},
 };
 
-function parse(raw: string | null): Marks {
+/** `null` when something is stored and it can't be read as marks. */
+function parse(raw: string | null): Marks | null {
+	if (!raw) return {};
 	try {
-		const v: unknown = raw ? JSON.parse(raw) : null;
-		return v && typeof v === 'object' && !Array.isArray(v) ? (v as Marks) : {};
+		const v: unknown = JSON.parse(raw);
+		return v && typeof v === 'object' && !Array.isArray(v) ? (v as Marks) : null;
 	} catch {
-		return {};
+		return null;
 	}
 }
 
@@ -46,7 +49,7 @@ let queue: Promise<unknown> = Promise.resolve();
 const load = () => {
 	loading ??= disk
 		.read()
-		.then((raw) => useStore.setState({ marks: parse(raw) }))
+		.then((raw) => useStore.setState({ marks: parse(raw) ?? {} }))
 		// Unread, they simply don't show; the next mount tries again.
 		.catch(() => {
 			loading = null;
@@ -62,9 +65,18 @@ export function useArtifactMarks(): Marks {
 /** Rejects when it couldn't be stored; nothing changes on screen then. */
 function change(edit: (marks: Marks) => Marks): Promise<void> {
 	const turn = queue.then(async () => {
-		const before = parse(await disk.read());
+		const raw = await disk.read();
+		const read = parse(raw);
+		const before = read ?? {};
 		const after = edit(before);
 		if (after === before) return;
+		// Damaged marks are put aside before anything is written over them. If
+		// that fails, so does this change, and they stay where they are.
+		if (raw && !read) {
+			const aside = `${KEY}.damaged-${Date.now()}`;
+			await disk.write(raw, aside);
+			console.warn(`[artifacts] stars couldn't be read; what was stored is kept in ${aside}`);
+		}
 		await disk.write(JSON.stringify(after));
 		useStore.setState({ marks: after });
 	});
@@ -73,14 +85,18 @@ function change(edit: (marks: Marks) => Marks): Promise<void> {
 }
 
 export const markArtifact = (path: string, mark: Mark) =>
-	change((marks) => ({ ...marks, [path]: { ...marks[path], ...mark } }));
+	change((marks) => {
+		const key = pathKey(path);
+		return { ...marks, [key]: { ...marks[key], ...mark } };
+	});
 
 /** `from` was renamed or moved to `to`: it, and everything under it. */
 export const moveMarks = (from: string, to: string) =>
 	change((marks) => {
+		const [old, now] = [pathKey(from), pathKey(to)];
 		const moved = Object.entries(marks).map(([path, mark]) =>
-			path === from || path.startsWith(`${from}/`)
-				? ([to + path.slice(from.length), mark] as const)
+			path === old || path.startsWith(`${old}/`)
+				? ([now + path.slice(old.length), mark] as const)
 				: ([path, mark] as const)
 		);
 		return moved.some(([path], i) => path !== Object.keys(marks)[i])
@@ -90,7 +106,7 @@ export const moveMarks = (from: string, to: string) =>
 
 export function withMarks(rows: ArtifactRow[], marks: Marks): ArtifactRow[] {
 	return rows.map((r) => {
-		const mark = marks[r.path];
+		const mark = marks[pathKey(r.path)];
 		return mark ? { ...r, starred: mark.starred ?? r.starred, kind: mark.kind ?? r.kind } : r;
 	});
 }

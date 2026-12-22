@@ -1,9 +1,12 @@
-import { useCallback, useMemo, useState } from 'react';
-import { FileCode, Layers } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
+import { FileCode, Layers } from 'lucide-react';
+import { useCallback, useMemo, useState } from 'react';
+import { EmptyState } from '@/components/states';
 import { ListRow } from '@/components/ui/list-row';
+import { copyText } from '@/lib/clipboard';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { isUnderProjectRoot } from '@/lib/paths/project-root';
+import { splitPath } from '@/lib/paths/spelling';
 import { gapsText, useProjectArtifacts } from '@/lib/queries/project-artifacts';
 import {
 	loadRecentArtifacts,
@@ -12,12 +15,10 @@ import {
 import { usePathToManifestId } from '@/lib/shell/pins-store';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { handToChi } from '@/shell/companion/companion-store';
-import { EmptyState } from '@/components/states';
 import { EffectiveContextMenu } from '@/shell/menu/effective-context-menu';
 import { PinArtifactDialog } from '@/shell/panes/pin-artifact-dialog';
-import type { ExplorerSectionContext } from '../section-registry';
 import { SectionErrorRow } from '../section-error-row';
-import { copyText } from '@/lib/clipboard';
+import type { ExplorerSectionContext } from '../section-registry';
 
 const MAX_ROWS = 10;
 
@@ -141,7 +142,7 @@ export function ArtifactsSection({ projectId }: ExplorerSectionContext) {
 						className="w-full gap-1.5 px-2"
 					>
 						<FileCode className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-						<span className="flex-1 truncate text-xs">{art.path.split('/').pop()}</span>
+						<span className="flex-1 truncate text-xs">{splitPath(art.path).name}</span>
 					</ListRow>
 				</EffectiveContextMenu>
 			))}

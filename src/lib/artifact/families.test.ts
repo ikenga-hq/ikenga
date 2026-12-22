@@ -56,3 +56,20 @@ it('loses nothing: every file is in exactly one row', () => {
 			.sort()
 	).toEqual(rows.map((r) => r.path).sort());
 });
+
+it('groups Windows paths the same way', () => {
+	const w = (p: string) => row(`C:/p\\${p}`);
+	expect(
+		read(
+			w('x\\a.html'),
+			w('x\\a-v2.html'),
+			w('y\\a-v2.html'),
+			w('x\\a\\draft.html'),
+			w('b-v2\\c.html')
+		)
+	).toEqual([
+		['C:/p\\x\\a.html', 'C:/p\\x\\a-v2.html', 'C:/p\\x\\a\\draft.html'],
+		['C:/p\\y\\a-v2.html'],
+		['C:/p\\b-v2\\c.html'],
+	]);
+});

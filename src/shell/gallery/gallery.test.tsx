@@ -125,6 +125,18 @@ describe('states', () => {
 		expect(names()).toEqual(['/p/a.html']);
 	});
 
+	it('Windows paths are shortened to a name and a folder', async () => {
+		useShellStore.setState({
+			projects: [{ id: 'p', display_name: 'X', root_path: 'C:/p' }] as Project[],
+		});
+		const at = (path: string) => ({ ...row('a'), path: `C:/p\\${path}` });
+		scan([at('a.html'), at('decks\\q3\\b.html')]);
+		mount();
+		expect(await screen.findByText('No kind · The project’s own folder')).toBeTruthy();
+		await user.click(screen.getByText('No kind · decks/q3'));
+		expect(panel().getAllByText('b.html').length).toBeGreaterThan(0);
+	});
+
 	it('a project with no folder says so and reads nothing', () => {
 		useShellStore.setState({
 			projects: [{ id: 'p', display_name: 'X', root_path: null }] as Project[],
