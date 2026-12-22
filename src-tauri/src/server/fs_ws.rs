@@ -63,11 +63,15 @@ use crate::access::{AccessCtx, DaemonAccess};
 use crate::fs_watch::{FileChange, FsEventSink, FsWatchManager};
 use crate::server::shared::app_lock::{AppLockState, LOCKED_ERROR};
 
-/// Cap on live watchers for one socket. Each one is an OS watch plus a
-/// debouncer thread, and nothing in the UI needs more than a handful; the cap
-/// exists so a buggy client in a reconnect loop cannot exhaust inotify
-/// watches for the whole machine.
-const MAX_WATCHERS_PER_CONNECTION: usize = 64;
+/// Caps on live watches for one socket, so a buggy client in a reconnect loop
+/// cannot exhaust inotify watches for the whole machine.
+///
+/// A file, or a folder with everything below it: an OS watcher and its threads
+/// each, and nothing in the UI needs more than a handful.
+const MAX_DEEP: usize = 64;
+/// Folders watched alone: every folder open in the Files list. They share one
+/// OS watcher, except on macOS, where each still has its own (`fs_watch`).
+const MAX_SHALLOW: usize = if cfg!(target_os = "macos") { 256 } else { 2000 };
 
 #[derive(Deserialize, Debug)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -247,11 +251,17 @@ fn handle_control(
             path,
             shallow,
         } => {
-            if manager.len() >= MAX_WATCHERS_PER_CONNECTION {
+            let live = manager.counts();
+            let (held, most) = if shallow {
+                (live.shallow, MAX_SHALLOW)
+            } else {
+                (live.deep, MAX_DEEP)
+            };
+            if held >= most {
                 let _ = out.send(error_frame(
                     req_id.as_deref(),
                     &format!(
-                        "too many watchers on this connection (limit {MAX_WATCHERS_PER_CONNECTION}); \
+                        "too many watchers on this connection (limit {most}); \
                          unwatch something first"
                     ),
                 ));
