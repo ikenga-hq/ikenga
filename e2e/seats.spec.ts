@@ -92,11 +92,12 @@ async function boot(page: Page, opts: { mode?: Mode; seats?: unknown[]; response
 	return pageErrors;
 }
 
-/** The Companion rests at its strip on boot (§5.1); open it. */
-async function expandCompanion(page: Page) {
-	const strip = page.locator('aside[data-state="seats-rest"]');
-	await expect(strip).toBeVisible();
-	await strip.locator('button[aria-expanded="false"]').click();
+/** The Companion rests at its strip on boot (§5.1). Chi (Ctrl+2) opens it,
+ *  with the session list in the sidebar beside it. */
+async function openChi(page: Page) {
+	await expect(page.locator('aside[data-state="seats-rest"]')).toBeVisible();
+	await page.keyboard.press('Control+2');
+	await expect(page.getByRole('navigation', { name: 'Chi sidebar' })).toBeVisible();
 	await expect(page.getByRole('textbox', { name: 'Dispatch an instruction' })).toBeVisible();
 }
 
@@ -145,22 +146,25 @@ for (const mode of ['dark', 'light'] as const) {
 			expect(pageErrors).toEqual([]);
 		});
 
-		test(`roster: seats in order; selection targets and scopes; seat: literals are canonical (${mode})`, async ({
+		test(`roster: sessions by urgency; selection scopes, the target is its own choice; seat: literals are canonical (${mode})`, async ({
 			page,
 		}, testInfo) => {
 			const pageErrors = await boot(page, { mode });
-			await expandCompanion(page);
+			await openChi(page);
 			await expect(page.locator('[data-state="seats-roster"]')).toBeVisible();
-			expect(await rail(page).locator('[data-seat]').evaluateAll((els) => els.map((e) => e.getAttribute('data-seat')))).toEqual([
-				'seat-lead',
-				'seat-review',
-				'seat-nightly',
-				'seat-docs',
-			]);
-			await expect(rail(page).getByText('Unseated', { exact: true })).toBeVisible();
+			// By urgency: a turn or a run in flight, then the quiet ones, ended last.
+			const inGroup = (group: string) =>
+				rail(page)
+					.locator(`[data-session-group="${group}"] [data-seat]`)
+					.evaluateAll((els) => els.map((e) => e.getAttribute('data-seat')));
+			expect(await inGroup('working')).toEqual(['seat-lead', 'seat-nightly']);
+			expect(await inGroup('quiet')).toEqual(['seat-review', 'seat-docs']);
 
-			// Selecting @review targets it (the chip speaks in the seat) …
+			// Selecting @review shows it; sending to it is its own choice, after
+			// which the chip speaks in the seat …
 			await selectRow(page, 'review');
+			await expect(page.getByRole('button', { name: /^Dispatch target: New session/ })).toBeVisible();
+			await page.getByRole('button', { name: 'Send to @review instead' }).click();
 			await expect(page.getByRole('button', { name: /^Dispatch target: @review · codex · session \d+\./ })).toBeVisible();
 			// … and scopes the status bar's cost: codex reported nothing, so one
 			// "—" with the tooltip — never G-93's "session — — ctx".
@@ -168,8 +172,9 @@ for (const mode of ['dark', 'light'] as const) {
 			await expect(cost).toHaveText(/^session\s*—$/);
 			await expect(cost).toHaveAttribute('title', /not reported by this engine yet/);
 
-			// The selected row shows its scratchpad by its canonical scope (G-95).
-			await expect(seatRow(page, 'review')).toContainText(`seat:${MOCK_SEAT_PROJECT.id}/review`);
+			// The panel's Details show its scratchpad by its canonical scope (G-95).
+			await page.getByRole('button', { name: 'Details', exact: true }).click();
+			await expect(page.getByRole('region', { name: 'Details' })).toContainText(`seat:${MOCK_SEAT_PROJECT.id}/review`);
 			const literals = await seatLiterals(page);
 			expect(literals.length).toBeGreaterThan(0);
 			for (const lit of literals) expect(lit).toMatch(SEAT_SCOPE);
@@ -184,7 +189,7 @@ for (const mode of ['dark', 'light'] as const) {
 			page,
 		}, testInfo) => {
 			const pageErrors = await boot(page, { mode });
-			await expandCompanion(page);
+			await openChi(page);
 			await selectRow(page, 'docs');
 			const panel = page.locator('[data-state="seats-vacant"]');
 			await expect(panel).toBeVisible();
@@ -208,7 +213,7 @@ for (const mode of ['dark', 'light'] as const) {
 
 		test(`create: live validation, engines, canonical scratchpad; Esc cancels (${mode})`, async ({ page }, testInfo) => {
 			const pageErrors = await boot(page, { mode });
-			await expandCompanion(page);
+			await openChi(page);
 			await page.getByRole('button', { name: 'New seat', exact: true }).click();
 			const form = page.locator('[data-state="seats-create"]');
 			await expect(form).toBeVisible();
@@ -232,9 +237,10 @@ for (const mode of ['dark', 'light'] as const) {
 
 		test(`dispatch: the picker lists seats first (${mode})`, async ({ page }, testInfo) => {
 			const pageErrors = await boot(page, { mode });
-			await expandCompanion(page);
+			await openChi(page);
 			// A seat target resolves without an engine probe, so the input is live.
 			await selectRow(page, 'lead');
+			await page.getByRole('button', { name: 'Send to @lead instead' }).click();
 			await page.getByRole('textbox', { name: 'Dispatch an instruction' }).fill('run the release-status check');
 			await page.getByRole('button', { name: /^Dispatch target: @lead/ }).click();
 			const menu = page.locator('[data-state="seats-dispatch"]');
@@ -260,7 +266,7 @@ for (const mode of ['dark', 'light'] as const) {
 			page,
 		}, testInfo) => {
 			const pageErrors = await boot(page, { mode, responses: seatTerminalResponses() });
-			await expandCompanion(page);
+			await openChi(page);
 			await selectRow(page, 'review');
 			const row = seatRow(page, 'review');
 			// In no pane yet, and a first sighting is never "moved".
@@ -283,7 +289,8 @@ for (const mode of ['dark', 'light'] as const) {
 			expect(box && statusBar && box.y + box.height <= statusBar.y).toBe(true);
 			expect(box && box.x > 1440 / 2).toBe(true);
 			// The address is not the mount (D-09 rule 2): same row, same scope.
-			await expect(row).toContainText(`seat:${MOCK_SEAT_PROJECT.id}/review`);
+			await page.getByRole('button', { name: 'Details', exact: true }).click();
+			await expect(page.getByRole('region', { name: 'Details' })).toContainText(`seat:${MOCK_SEAT_PROJECT.id}/review`);
 			expect((await invokedCommands(page)).map((c) => c.cmd)).not.toContain('seats_move');
 			await page.screenshot({ path: shotPath(testInfo, `seats-popout-${mode}.png`) });
 
@@ -295,7 +302,7 @@ for (const mode of ['dark', 'light'] as const) {
 
 		test(`empty: one sentence, New seat and Seat this session… (${mode})`, async ({ page }, testInfo) => {
 			const pageErrors = await boot(page, { mode, seats: [] });
-			await expandCompanion(page);
+			await openChi(page);
 			const empty = page.locator('[data-state="seats-empty"]');
 			await expect(empty).toBeVisible();
 			await expect(empty.getByText('A seat keeps an agent’s name when its pane moves or its session ends.')).toBeVisible();
@@ -311,7 +318,7 @@ for (const mode of ['dark', 'light'] as const) {
 test.describe('D-09 seat rail — behaviour', () => {
 	test('Remove seat… confirms, Keep it keeps it, Undo restores it with no host call (G-102)', async ({ page }) => {
 		const pageErrors = await boot(page);
-		await expandCompanion(page);
+		await openChi(page);
 
 		const openRemove = async () => {
 			await seatRow(page, 'docs').click({ button: 'right', position: { x: 24, y: 14 } });
@@ -343,15 +350,16 @@ test.describe('D-09 seat rail — behaviour', () => {
 
 	test('↑/↓ rove and select (one tab stop) with a visible outline on the focused row', async ({ page }) => {
 		const pageErrors = await boot(page);
-		await expandCompanion(page);
+		await openChi(page);
 		await selectRow(page, 'lead');
 		await seatRow(page, 'lead').focus();
 		await page.keyboard.press('ArrowDown');
-		const review = seatRow(page, 'review');
-		await expect(review).toHaveAttribute('aria-selected', 'true');
-		await expect(review).toBeFocused();
+		// The next row down, by urgency.
+		const next = seatRow(page, 'nightly');
+		await expect(next).toHaveAttribute('aria-selected', 'true');
+		await expect(next).toBeFocused();
 		await expect(rail(page).locator('[role="option"][tabindex="0"]')).toHaveCount(1);
-		const outline = await review.evaluate((el) => {
+		const outline = await next.evaluate((el) => {
 			const cs = getComputedStyle(el);
 			return { style: cs.outlineStyle, width: cs.outlineWidth };
 		});
@@ -361,10 +369,9 @@ test.describe('D-09 seat rail — behaviour', () => {
 
 	test('switching project switches the roster (DEC-68)', async ({ page }) => {
 		const pageErrors = await boot(page);
-		await expandCompanion(page);
+		await openChi(page);
 		await expect(seatRow(page, 'lead')).toBeVisible();
-		const explorer = page.getByRole('navigation', { name: 'Explorer sidebar' });
-		await explorer.getByTestId('explorer-project-chip').click();
+		await page.getByTestId('title-project-chip').click();
 		const popover = page.locator('[role="dialog"], [data-radix-popper-content-wrapper]').first();
 		await expect(popover).toBeVisible();
 		await popover.getByText('Label Ops', { exact: true }).click();

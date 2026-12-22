@@ -36,6 +36,7 @@ import {
 import { formatClock } from '@/lib/relative-time';
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { NotificationRow } from '@/lib/tauri-cmd';
+import { useNow } from '@/lib/use-now';
 import { useAskerNames } from './asker';
 import { NeedsYouRow, type RowButton, StateMark } from './needs-you-row';
 import { NotificationsPopoverContent } from './popover';
@@ -47,15 +48,6 @@ const KEY_GUARD_MS = 500;
 const EARLIER_MAX = 5;
 const QUIET =
 	'inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-[13px] text-muted-foreground outline-none transition-colors motion-reduce:transition-none hover:bg-[var(--bg-raised)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset';
-
-function useNow(everyMs: number): number {
-	const [now, setNow] = useState(() => Date.now());
-	useEffect(() => {
-		const t = setInterval(() => setNow(Date.now()), everyMs);
-		return () => clearInterval(t);
-	}, [everyMs]);
-	return now;
-}
 
 function KeyHint({ keys, does }: { keys: string; does: string }) {
 	return (

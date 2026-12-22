@@ -8,13 +8,14 @@
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { AppWindow, CalendarClock, FolderOpen } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { completeTodo } from '@/lib/iyke/memory';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useNeedsYou } from '@/lib/queries/needs-you';
 import { formatRelativeTime } from '@/lib/relative-time';
 import { isSidebarHidden, useShellStore } from '@/lib/shell/shell-store';
 import { toast } from '@/lib/toast';
+import { useNow } from '@/lib/use-now';
 import { openBoard } from '@/shell/chi-board/board-store';
 import { openSessionInPane, resumeSeat } from '@/shell/companion/seat-actions';
 import { useSessionFigures } from '@/shell/companion/seat-sessions';
@@ -38,15 +39,6 @@ import { doingText, headingFor, pastText, sublineFor } from './words';
 const MOST = 4;
 const go = (path: string) => usePaneStore.getState().navigateFocused(path);
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
-
-function useNow(everyMs: number): number {
-	const [now, setNow] = useState(() => Date.now());
-	useEffect(() => {
-		const t = setInterval(() => setNow(Date.now()), everyMs);
-		return () => clearInterval(t);
-	}, [everyMs]);
-	return now;
-}
 
 function SessionRow({ session, now }: { session: OpenSession; now: number }) {
 	const { amt } = useSessionFigures(session.terminalId);

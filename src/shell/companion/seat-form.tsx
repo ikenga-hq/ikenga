@@ -16,8 +16,8 @@ import { X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { cn } from '@/components/ui/utils';
 import { type SeatEngineInfo, type SeatView, seatsEngines } from '@/lib/tauri-cmd';
-import { closeSeatForm, copyText, createSeat, type CreateSeatStart, selectSeat, type SeatFormInit } from './seat-actions';
-import { checkSeatName, type CreateStart, engineShort, iykeSeatCreate, seatScope } from './seat-model';
+import { closeSeatForm, copyText, createSeat, type CreateSeatStart, makeTarget, type SeatFormInit } from './seat-actions';
+import { checkSeatName, type CreateStart, engineShort, iykeSeatCreate, seatScope, seatSessionRef } from './seat-model';
 import type { SeatRoster, UnseatedSession } from './seat-roster';
 import { sessionName } from './seat-sessions';
 
@@ -210,7 +210,7 @@ export function SeatForm({ roster, init }: { roster: SeatRoster; init: SeatFormI
 			const seat = await createSeat({ projectId, name: name.trim(), engineId: engine, hasWrap, start: createStart });
 			// Focus follows the selection to the new seat, not back to *New seat*.
 			closeSeatForm({ returnFocus: false });
-			selectSeat(seat);
+			makeTarget({ kind: 'seat', seat_id: seat.id }, seatSessionRef(seat));
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));
 		} finally {

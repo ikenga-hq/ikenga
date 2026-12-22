@@ -60,6 +60,7 @@ import { useCompanionStore } from '@/shell/companion/companion-store';
 import { engineRunsInTerminal } from '@/shell/companion/resolve-target';
 import {
 	copyText,
+	focusRequest,
 	makeTarget,
 	type Mount,
 	mountOfTerminal,
@@ -79,6 +80,7 @@ import {
 	seatSessionRef,
 	UNREPORTED,
 } from '@/shell/companion/seat-model';
+import { type SessionState, stateName, useSessionStates } from '@/shell/companion/session-state';
 import { useRunAttachedTerminal } from '@/terminal/attach-run';
 import { formatSeatTime } from '@/shell/companion/seat-notice';
 import { seatMenuItems, sessionMenuItems } from '@/shell/companion/seat-rail';
@@ -104,7 +106,6 @@ import {
 	relativeTime,
 	rowKey,
 	selectionOf,
-	stateWord,
 	validSelection,
 } from './board-model';
 import { consumeBoardFocus, focusBesideBoard, selectBoardRow, useBoardUi } from './board-store';
@@ -250,9 +251,18 @@ function PendingCell({
 	);
 }
 
+const STATE_LOOK = { needs: 'needs', working: 'live', quiet: 'idle' } as const;
+
+/** The state in the sidebar's own words, so the two never disagree. */
+function StateCell({ state }: { state: SessionState }) {
+	const look = state.doing.kind === 'over' && state.group === 'quiet' ? 'vacant' : STATE_LOOK[state.group];
+	return <span className={`state s-${look}`}>{stateName(state)}</span>;
+}
+
 // ─── Rows ───────────────────────────────────────────────────────────────────
 
 interface RowCommon {
+	state: SessionState;
 	selected: boolean;
 	focusable: boolean;
 	mount: Mount;
@@ -327,7 +337,7 @@ function SeatBoardRow({ seat, ...p }: RowCommon & { seat: SeatView }) {
 				{sess}
 			</span>
 			<span className="c-state" role="gridcell">
-				<span className={`state s-${seat.status}`}>{stateWord(seat)}</span>
+				<StateCell state={p.state} />
 			</span>
 			<span className="c-ctx" role="gridcell">
 				{vacant ? (
@@ -346,7 +356,7 @@ function SeatBoardRow({ seat, ...p }: RowCommon & { seat: SeatView }) {
 				)}
 			</span>
 			<span className="c-pend" role="gridcell">
-				<PendingCell pending={vacant ? 0 : p.pending} seat={seat} />
+				<PendingCell pending={p.pending} seat={seat} />
 			</span>
 			<span className="c-pad" role="gridcell" title={`${seat.address} · ${pad.count}`}>
 				<FileEdit aria-hidden="true" />
@@ -400,7 +410,6 @@ function seatSessionTitle(u: UnseatedSession): string {
 
 function SessionBoardRow({ session, ...p }: RowCommon & { session: UnseatedSession }) {
 	const figures = useSessionFigures(session.id);
-	const live = session.status === 'running' || session.status === 'spawning';
 	const mount = mountText(p.mount, { isRun: false, vacant: false });
 	const name = sessionName(session.id);
 	return (
@@ -436,7 +445,7 @@ function SessionBoardRow({ session, ...p }: RowCommon & { session: UnseatedSessi
 				{name}
 			</span>
 			<span className="c-state" role="gridcell">
-				<span className={`state s-${live ? 'live' : 'idle'}`}>{live ? 'live' : 'idle'}</span>
+				<StateCell state={p.state} />
 			</span>
 			<span className="c-ctx" role="gridcell">
 				<Num value={figures.ctx} title={figures.ctx ? 'context, tokens' : undefined} />
@@ -534,17 +543,12 @@ function CopyAddress({ seat }: { seat: SeatView }) {
 function reviewPermission(seat: SeatView): void {
 	useCompanionStore.getState().setState('expanded');
 	selectSeat(seat);
-	const ref = seatSessionRef(seat);
-	setTimeout(() => {
-		const sel = ref
-			? `[data-permission-card][data-permission-session="${cssEscape(ref)}"]`
-			: '[data-permission-card][data-status="pending"]';
-		document.querySelector<HTMLElement>(sel)?.focus();
-	}, 0);
+	focusRequest(seatSessionRef(seat));
 }
 
 function SeatDetail({
 	seat,
+	state,
 	mount,
 	isTarget,
 	pending,
@@ -553,6 +557,7 @@ function SeatDetail({
 	onMenu,
 }: {
 	seat: SeatView;
+	state: SessionState;
 	mount: Mount;
 	isTarget: boolean;
 	pending: number;
@@ -598,7 +603,7 @@ function SeatDetail({
 			<div className="dhead">
 				<div className="dtitle">
 					<h2 className="mono">@{seat.name}</h2>
-					<span className={`state s-${seat.status}`}>{stateWord(seat)}</span>
+					<StateCell state={state} />
 					{isTarget && <span className="pchip tgt">dispatch target</span>}
 				</div>
 				<div className="dsub">
@@ -734,17 +739,18 @@ function SeatDetail({
 
 function SessionDetail({
 	session,
+	state,
 	mount,
 	isTarget,
 	projectLabel,
 }: {
 	session: UnseatedSession;
+	state: SessionState;
 	mount: Mount;
 	isTarget: boolean;
 	projectLabel: string;
 }) {
 	const figures = useSessionFigures(session.id);
-	const live = session.status === 'running' || session.status === 'spawning';
 	const mt = mountText(mount, { isRun: false, vacant: false });
 	const name = sessionName(session.id);
 	return (
@@ -752,7 +758,7 @@ function SessionDetail({
 			<div className="dhead">
 				<div className="dtitle">
 					<h2>{name}</h2>
-					<span className={`state s-${live ? 'live' : 'idle'}`}>{live ? 'live' : 'idle'}</span>
+					<StateCell state={state} />
 					{isTarget && <span className="pchip tgt">dispatch target</span>}
 				</div>
 				<div className="dsub">
@@ -797,7 +803,8 @@ type MenuState = { key: string; x: number; y: number };
 
 export function SeatBoard() {
 	const roster = useSeatRoster();
-	const { seats, unseated, state, error, pendingBySession, projectId } = roster;
+	const { seats, unseated, state, error, projectId } = roster;
+	const states = useSessionStates(roster);
 	const boardPaneId = usePaneScope();
 	const projectLabel = useShellStore(
 		(s) => s.projects.find((p) => p.id === projectId)?.display_name ?? projectId
@@ -960,13 +967,13 @@ export function SeatBoard() {
 
 	function rowProps(row: BoardRow): RowCommon {
 		const key = rowKey(row);
-		const ref = row.kind === 'seat' ? seatSessionRef(row.seat) : row.session.id;
 		return {
 			selected: key === selKey,
 			focusable: key === tabStopKey,
 			mount: mounts.get(key) ?? { where: 'none' },
 			moved: moved.has(key),
-			pending: ref ? (pendingBySession[ref] ?? 0) : 0,
+			state: states.of(key),
+			pending: states.of(key).requests.length,
 			isTarget:
 				row.kind === 'seat'
 					? target.kind === 'seat' && target.seat_id === row.seat.id
@@ -1098,10 +1105,8 @@ export function SeatBoard() {
 								seat={selRow.seat}
 								mount={mounts.get(rowKey(selRow)) ?? { where: 'none' }}
 								isTarget={target.kind === 'seat' && target.seat_id === selRow.seat.id}
-								pending={(() => {
-									const ref = seatSessionRef(selRow.seat);
-									return ref && selRow.seat.status !== 'vacant' ? (pendingBySession[ref] ?? 0) : 0;
-								})()}
+								state={states.of(rowKey(selRow))}
+								pending={states.of(rowKey(selRow)).requests.length}
 								projectLabel={projectLabel}
 								boardPaneId={boardPaneId}
 								onMenu={(x, y) => openMenu(rowKey(selRow), x, y)}
@@ -1109,6 +1114,7 @@ export function SeatBoard() {
 						) : (
 							<SessionDetail
 								session={selRow.session}
+								state={states.of(rowKey(selRow))}
 								mount={mounts.get(rowKey(selRow)) ?? { where: 'none' }}
 								isTarget={target.kind === 'session' && target.session_id === selRow.session.id}
 								projectLabel={projectLabel}
@@ -1213,15 +1219,6 @@ function BoardMenu({
 				...item,
 				run: () => {
 					focusBesideBoard(boardPaneId);
-					item.run();
-				},
-			};
-		}
-		if (item.label === 'Rename…') {
-			return {
-				...item,
-				run: () => {
-					useCompanionStore.getState().setState('expanded');
 					item.run();
 				},
 			};
