@@ -26,7 +26,10 @@ const CI = !!process.env.CI;
 // Uses the repo's own vite.config.ts unchanged; output goes under
 // node_modules/ so it is gitignored and never collides with `dist/`.
 // IKENGA_E2E_REUSE_BUILD=1 skips the rebuild for a fast local re-run.
-const VITE = 'node node_modules/vite/bin/vite.js';
+//
+// The build needs about 2.6 GB of heap, over Node's 2 GB default on CI, where
+// it crashed now and then. The same limit as release.yml.
+const VITE = 'node --max-old-space-size=4096 node_modules/vite/bin/vite.js';
 const OUT_DIR = 'node_modules/.cache/e2e-dist';
 const BUILD = `${VITE} build --outDir ${OUT_DIR} --emptyOutDir --logLevel error`;
 const PREVIEW = `${VITE} preview --outDir ${OUT_DIR} --port ${PORT} --strictPort --host 127.0.0.1`;

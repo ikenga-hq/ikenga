@@ -107,7 +107,16 @@ impl FsWatchManager {
     /// `path` is expected to have come through
     /// `path_allow::resolve_allowlisted` already — this call re-checks the
     /// paths the watcher *reports*, which is a different guarantee.
-    pub fn watch_with_sink(&self, path: &Path, sink: Arc<dyn FsEventSink>) -> Result<String> {
+    ///
+    /// A folder is watched with everything below it, unless `shallow`. A
+    /// recursive watch costs one OS watch per folder on Linux, so one over a
+    /// project with `node_modules` can use up the machine's limit.
+    pub fn watch_with_sink(
+        &self,
+        path: &Path,
+        shallow: bool,
+        sink: Arc<dyn FsEventSink>,
+    ) -> Result<String> {
         let id = Uuid::new_v4().to_string();
         let id_for_cb = id.clone();
         let watch_start = SystemTime::now();
@@ -147,14 +156,9 @@ impl FsWatchManager {
         })
         .context("create fs debouncer")?;
 
-        let mode = if path.is_dir() {
-            RecursiveMode::Recursive
-        } else {
-            RecursiveMode::NonRecursive
-        };
         debouncer
             .watcher()
-            .watch(path, mode)
+            .watch(path, mode_for(path, shallow))
             .with_context(|| format!("watch {}", path.display()))?;
 
         self.watchers.insert(
@@ -188,6 +192,14 @@ impl FsWatchManager {
 impl Default for FsWatchManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn mode_for(path: &Path, shallow: bool) -> RecursiveMode {
+    if path.is_dir() && !shallow {
+        RecursiveMode::Recursive
+    } else {
+        RecursiveMode::NonRecursive
     }
 }
 
@@ -238,6 +250,13 @@ pub struct AppHandleSink {
 }
 
 #[cfg(feature = "desktop")]
+impl AppHandleSink {
+    pub fn new(app: tauri::AppHandle) -> Self {
+        Self { app }
+    }
+}
+
+#[cfg(feature = "desktop")]
 impl FsEventSink for AppHandleSink {
     fn emit(&self, watcher_id: &str, change: FileChange) {
         use tauri::Emitter;
@@ -250,7 +269,7 @@ impl FsWatchManager {
     /// Desktop entry point, kept at its original name and signature so the
     /// `commands::fs` / `commands::claude_config` call sites are unchanged.
     pub fn watch(&self, app: tauri::AppHandle, path: &Path) -> Result<String> {
-        self.watch_with_sink(path, Arc::new(AppHandleSink { app }))
+        self.watch_with_sink(path, false, Arc::new(AppHandleSink::new(app)))
     }
 }
 
@@ -265,6 +284,16 @@ pub fn canonicalize_for_watch(path: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_folder_that_is_not_shallow_is_watched_all_the_way_down() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let file = tmp.path().join("f.txt");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(mode_for(tmp.path(), false), RecursiveMode::Recursive);
+        assert_eq!(mode_for(tmp.path(), true), RecursiveMode::NonRecursive);
+        assert_eq!(mode_for(&file, false), RecursiveMode::NonRecursive);
+    }
 
     #[test]
     fn a_missing_path_classifies_as_remove_and_leaves_seen() {
