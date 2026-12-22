@@ -6,8 +6,8 @@
 //! * [`wire`] — its events as driver events.
 //! * [`policy`] — what it may do without asking, and what needs a person.
 
-mod policy;
-mod wire;
+pub(super) mod policy;
+pub(super) mod wire;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -147,7 +147,7 @@ impl Driver for OpenCodeDriver {
 
 /// End the process and what it started: the installed command can be a
 /// script around the real one.
-async fn end_group(pid: Option<u32>) {
+pub(super) async fn end_group(pid: Option<u32>) {
     let Some(pid) = pid else { return };
     if let Err(e) = chi_runner::kill_process_group(pid, KILL_GRACE).await {
         tracing::warn!("opencode session: could not stop pid {pid}: {e}");
@@ -723,7 +723,7 @@ async fn work(
 
 /// A person's message. Every attachment is named by its path, so OpenCode
 /// can also copy or convert it; a picture is shown as well.
-async fn message(text: &str, attachments: &[Attachment], in_wsl: bool) -> Vec<Value> {
+pub(super) async fn message(text: &str, attachments: &[Attachment], in_wsl: bool) -> Vec<Value> {
     let mut parts = Vec::new();
     let mut list = String::from("Attached files:");
     for a in attachments {
