@@ -30,17 +30,9 @@ vi.mock('@/lib/access/client', async (orig) => ({
 	accessRoutingGet: () => Promise.resolve(null),
 	permissionDecide: mocks.permissionDecide,
 }));
-vi.mock('@/lib/panes/pane-store', () => ({
-	usePaneStore: Object.assign(() => undefined, {
-		getState: () => ({
-			focusedId: 'pane-1',
-			navigateFocused: mocks.navigateFocused,
-			addTab: mocks.addTab,
-		}),
-	}),
-}));
 
 import { runCommand } from '@/lib/keymap/commands';
+import { usePaneStore } from '@/lib/panes/pane-store';
 import { OPEN_NOTIFICATIONS_EVENT } from '@/lib/pwa/deeplink';
 import { orderNeedsYou } from '@/lib/queries/needs-you';
 import { useShellStore } from '@/lib/shell/shell-store';
@@ -138,6 +130,7 @@ beforeEach(() => {
 	});
 	mocks.seatsList.mockResolvedValue([]);
 	setHostDecideBlock(null);
+	usePaneStore.setState({ navigateFocused: mocks.navigateFocused, addTab: mocks.addTab });
 	useShellStore.setState({
 		projects: [
 			{ id: 'p1', display_name: 'Label Ops' },
