@@ -54,11 +54,11 @@ import { normalizeWslDistro } from '@/lib/wsl-health/tabs';
 const NGWA_UPDATES_ROUTE = '/packages?filter=updates';
 const NGWA_VIOLATIONS_ROUTE = '/packages?filter=review';
 /** Where the WSL health row (and its fixes) lives (WP-2, D-2). */
-const WSL_HEALTH_ROUTE = '/settings/engines';
+const WSL_HEALTH_ROUTE = '/settings/terminal?show=wsl-health';
 
 export interface NotificationActionButton {
 	/** What it means, for keys and tests: labels are words and change. */
-	id: 'allow' | 'always' | 'deny' | 'fix' | 'open';
+	id: 'allow' | 'deny' | 'fix' | 'open';
 	label: string;
 	variant: 'primary' | 'ghost';
 	/** A decision resolves to why it was refused, or `null` once it is taken. */
@@ -281,20 +281,20 @@ export const ACP_ASK_ANSWERABLE_MS = 310_000;
 
 /**
  * How long a held hooks-gate ask can possibly still be answerable, from its
- * row's `createdAt`: the backend parks the `PreToolUse` response for
+ * row's `createdAt`: the backend parks the `PermissionRequest` reply for
  * `GATE_HOLD_SECS` (5 min, `src-tauri/src/server/shared/hook_settings.rs`)
- * and curl gives up at 310 s. Past this the gate has answered itself (timed out as
- * deny) even if the row never got its `resolvedAt` — e.g. the app quit
+ * and curl gives up at 310 s. Past this the gate has let go (with
+ * nothing decided) even if the row never got its `resolvedAt` — e.g. the app quit
  * mid-hold. A little slack for clock skew between the DB write and render.
  */
 export const HOOK_GATE_ANSWERABLE_MS = 320_000;
 
-/** How long the backend itself holds a request before it counts as Deny
+/** How long the backend itself holds a request before it stops waiting
  *  (`GATE_HOLD_SECS`, `PERMISSION_TIMEOUT_SECS`): the two above minus slack. */
 export const ASK_HOLD_MS = 300_000;
 
 /**
- * When an answerable request stops waiting and counts as Deny, or `null` for
+ * When an answerable request stops waiting here, or `null` for
  * a row nobody can answer here (one asked in a terminal waits for ever).
  */
 export function askDeadline(row: NotificationRow): number | null {
@@ -303,6 +303,27 @@ export function askDeadline(row: NotificationRow): number | null {
 	if (action?.kind !== 'permission.decide' && action?.kind !== 'open.thread') return null;
 	const expires = (action as { expiresAtMs?: unknown }).expiresAtMs;
 	return typeof expires === 'number' ? expires : row.createdAt + ASK_HOLD_MS;
+}
+
+/** What happens to a request nobody answers in time. One from a terminal goes
+ *  back to that terminal's own question; a conversation or an engine thread
+ *  takes it as Deny. */
+export function askAfterDeadline(row: NotificationRow): 'terminal' | 'deny' {
+	const relay = relayed(row);
+	if (relay) return relay.key?.startsWith('permission:hook:') ? 'terminal' : 'deny';
+	const action = asKnownNotificationAction(row.action);
+	return action?.kind === 'permission.decide' && action.via !== 'session' ? 'terminal' : 'deny';
+}
+
+/** A request a desktop mirrored to its server: `key` is the desktop's own key
+ *  for it, which says what kind it is. `null` for any other row. */
+function relayed(row: NotificationRow): { key?: string; expiresAtMs?: number } | null {
+	const a = row.action as Record<string, unknown> | null;
+	if (a?.kind !== 'permission.decide' || a.via !== 'relay') return null;
+	return {
+		key: typeof a.key === 'string' ? a.key : undefined,
+		expiresAtMs: typeof a.expiresAtMs === 'number' ? a.expiresAtMs : undefined,
+	};
 }
 
 /** Why a daemon-served row isn't this viewer's to answer (`can_decide`,
@@ -325,7 +346,8 @@ function viewerBlock(row: NotificationRow, hostReason: string | null): string | 
  * gate times out, or the ask is otherwise over). A row from an older backend
  * without the field falls back to its read state — the gate marks its row
  * read when the ask ends. Either way an ask older than the hold window has
- * expired. A conversation's ask (`via: 'session'`) names its own deadline.
+ * expired. A conversation's ask (`via: 'session'`) and a mirrored one
+ * (`via: 'relay'`) name their own deadline.
  */
 export function isPermissionAskLive(row: NotificationRow, now: number = Date.now()): boolean {
 	if (row.resolvedAt != null) return false;
@@ -334,6 +356,8 @@ export function isPermissionAskLive(row: NotificationRow, now: number = Date.now
 	if (action?.kind === 'permission.decide' && action.via === 'session') {
 		return now < action.expiresAtMs;
 	}
+	const mirrored = relayed(row)?.expiresAtMs;
+	if (mirrored !== undefined) return now < mirrored;
 	return now - row.createdAt < HOOK_GATE_ANSWERABLE_MS;
 }
 
@@ -372,7 +396,7 @@ export function notificationActionButtons(
 						id: 'open',
 						label: 'Open People',
 						variant: 'ghost',
-						run: () => navigate('/settings/people'),
+						run: () => navigate('/settings/members'),
 					},
 				]
 			: [];
@@ -442,12 +466,6 @@ export function notificationActionButtons(
 					label: 'Allow once',
 					variant: 'primary',
 					run: () => decidePermissionRow(row.id, 'allow_once'),
-				},
-				{
-					id: 'always',
-					label: 'Always for this project',
-					variant: 'ghost',
-					run: () => decidePermissionRow(row.id, 'allow_always_project'),
 				},
 				{
 					id: 'deny',

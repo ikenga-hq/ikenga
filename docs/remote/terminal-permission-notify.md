@@ -83,8 +83,8 @@ is not free of it.
 - Today it is desktop only. The daemon publishes a `PermissionRequest` to the event bus and nothing more
   (`server/term_hooks.rs:19`, `:676`); it does not write a row for it (`server/hook_asks.rs:41-43`).
 - Porting it to the daemon means an in-terminal prompt gets a `permission` row, but the answer still
-  happens in the terminal: Claude Code's own prompt has no remote answer path. Only a held `PreToolUse`
-  can be answered remotely (§2.5).
+  happens in the terminal unless "Answer from Ikenga" is on: then the reply to the `PermissionRequest`
+  hook is held, and a decision made in the app is that reply (§2.5).
 
 ### 2.4 D. Hooks inside an Ikenga Claude Code plugin (WP-09): future, not built
 
@@ -103,29 +103,34 @@ is not free of it.
 
 ### 2.5 The hook protocol we rely on
 
-A held `PreToolUse` answers with the decision in `hookSpecificOutput.permissionDecision`
-(`iyke/hooks.rs:279-305` builds it for the desktop; the daemon answers with the desktop's exact response, `server/term_hooks.rs:61-62`):
+Claude Code runs its `PermissionRequest` hook when it is about to ask, and keeps its own prompt usable
+while the hook waits. A held one answers with the decision in `hookSpecificOutput.decision.behavior`
+(`request_reply` in `server/shared/hook_settings.rs`, one copy for the desktop and the daemon):
 
 ```json
 {
   "continue": true,
   "hookSpecificOutput": {
-    "hookEventName": "PreToolUse",
-    "permissionDecision": "allow" | "deny"
+    "hookEventName": "PermissionRequest",
+    "decision": { "behavior": "allow" | "deny" }
   }
 }
 ```
 
-- **`"continue": true` is required.** `"continue": false` ends the whole Claude session, not just the tool call
-  (comment at `iyke/hooks.rs:279-283`). A denial is `continue: true` with `permissionDecision: "deny"` and a
-  reason Claude can read.
-- Claude Code also accepts `"ask"` for `permissionDecision` (hands the decision back to Claude Code's own
-  prompt; from its hook documentation). Ikenga emits only `allow` and `deny`.
-- A hold is opt-in per terminal by the setting `permissions.hold_terminal_<id>` (`server/term_hooks.rs:55-56`,
-  `:708-715`). It lasts at most `GATE_HOLD_SECS` (5 minutes) and an unanswered ask is denied, never allowed.
+- **`"continue": true` is required.** `"continue": false` ends the whole Claude session, not just the tool
+  call. A denial is `continue: true` with `behavior: "deny"` and a message Claude can read.
+- **No decision means no `decision`.** On a timeout, or when the terminal was answered first, the reply is
+  `{"continue": true}` alone and the terminal's own prompt stays as it was. Ikenga never allows or denies for
+  someone who did not answer.
+- One setting for every terminal turns it on, `permissions.answer_from_ikenga` (Settings › Permissions,
+  "Answer from Ikenga"), off by default. It is read when the request arrives, so a change applies to
+  terminals that are already open. A question with choices (`AskUserQuestion`) or a plan (`ExitPlanMode`) is
+  never held: Allow or Deny is not a whole answer to it.
+- The terminal being answered first shows as the tool's own `PostToolUse`, or the turn moving on (`Stop`,
+  `UserPromptSubmit`, `SessionEnd`), or the hook's connection closing.
 - The hold is five minutes so that someone who gets the ask as a push has time to answer it. It is also the
   push's TTL. Three timeouts must stay nested, hold (300 s) < `curl --max-time` (310 s) < Claude Code's hook
-  timeout (320 s), or the hook gives up first and the tool call runs unanswered.
+  timeout (320 s), or the hook gives up first and a decision made in the app never reaches Claude Code.
 
 ---
 
@@ -169,7 +174,7 @@ by every child.
    HUD lie. Nobody can allow a tool call by posting to the hook endpoint.
 2. **Decisions are single use.** The held request is removed from the map before it is answered
    (`server/term_hooks.rs:58-60`), so a second answer gets `gated: false`.
-3. **Every outcome with no decider is audited** (§5), so a hold that timed out, a table that was full, a
+3. **Every outcome with no decider is audited** (§5), so a hold that timed out, a
    terminal that ended and a hook that hung up each leave a row.
 4. **What the audit row holds is small.** The `target` is the title `Claude wants to use <tool>` (at most 120
    characters; `server/shared/notifications/hook_ask.rs:66`, `routing.rs:1162`). The `detail` is names and ids
@@ -209,7 +214,8 @@ A member can work in an owner's project. The ask is recorded with the project id
 - **Sensitive asks (level 1) need the owner only if the project's `owner_approval_required` flag is on**
   (`share.owner_approval`, `:858`). That is a per-project setting, stored in `shared_projects`, default on
   (`access/policy.rs:73-83`), not an always-on rule.
-- A member cannot make an `allow_always_project` decision (`:862-864`).
+- No decision here saves a rule. An older client's `allow_always_project` is read, applied and audited as
+  `allow_once`.
 - **`requested_by` is always `None` for a terminal ask.** The terminal's asks are the owner's own work
   (`server/shared/notifications/hook_ask.rs:115-125`), so the row does not name a member as requester. The
   member who *decides* is recorded on the audit row (`Decider`, `routing.rs`), not the requester.
@@ -226,9 +232,9 @@ from notes a principal child queues (`access/audit/child.rs`). The desktop calls
 
 | Case | Where | What is recorded |
 |---|---|---|
-| A held ask times out, its table is full, its terminal ends or its hook hangs up (daemon) | `server/hook_asks.rs`, `Outcome` | `permission.decided {deny, outcome}` or `permission.refused {hook_disconnected}` |
+| A held ask times out, its terminal ends or its hook hangs up (daemon) | `server/hook_asks.rs`, `Outcome` | `permission.refused {outcome}`: nothing was decided |
 | An ask was open when the process died (daemon, boot sweep) | `sweep_orphans_before` `:302`, `audit_swept_ask` `:321` | `permission.refused {expired:restart}` |
-| A held ask times out (desktop) | `settle_gate` `iyke/hooks.rs:516`, `audit_hook_gate_timeout` `:543` | `permission.decided {deny, timed_out}` |
+| A held ask times out (desktop) | `conclude_hold` and `audit_unanswered`, `iyke/hooks.rs` | `permission.refused {not_applied, timed_out}` |
 | A decision with no open row (desktop) | `handle_no_row_decision` `iyke/hooks.rs:465` | `permission.decided` or `permission.refused {routing_refused}` |
 | An ask was open when the desktop died (boot sweep) | `sweep_orphans_with` `notifications/mod.rs:325` | `permission.refused {expired:restart}` |
 

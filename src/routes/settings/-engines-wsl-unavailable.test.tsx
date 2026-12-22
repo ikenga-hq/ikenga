@@ -1,15 +1,17 @@
 // D-18: Settings › Engines shows ONE "WSL unavailable — <reason>" notice above
-// the agent rows when WSL couldn't be asked; the selected agent's row shows only
-// a short dimmed "WSL unavailable" chip, not the reason again.
+// the engine rows when WSL couldn't be asked; each engine it couldn't check
+// shows only a short "WSL unavailable" chip, not the reason again.
 
 import type * as React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { DetectedAgent } from '@/lib/tauri-cmd';
 
 const detectAgents = vi.fn<() => Promise<DetectedAgent[]>>();
+const chosen: string[] = [];
 
 vi.mock('@/lib/tauri-cmd', () => ({
 	detectAgents: () => detectAgents(),
@@ -27,15 +29,23 @@ vi.mock('@/lib/shell/shell-store', () => {
 			steps: { engine: { payload: { agentId: 'claude-code', authed: true } } },
 		},
 		defaultEngineId: 'claude-code',
-		enterOnboardingEdit: () => {},
+		setDefaultEngineId: (id: string) => chosen.push(id),
+		setSelectedAgentId: () => {},
 	};
 	return { useShellStore: (sel: (s: typeof state) => unknown) => sel(state) };
 });
 vi.mock('@/shell/settings/field', () => ({
 	SettingsFieldRow: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-	useSettingsSection: () => ({}),
+	useSettingsSection: () => ({ scope: 'personal' }),
 }));
-vi.mock('@/lib/shell-profiles', () => ({}));
+vi.mock('@/lib/shell-profiles', () => ({ AGENT_ENV_KEY: 'a', AGENT_WSL_DISTRO_KEY: 'b' }));
+vi.mock('@/shell/onboarding/engine-logo', () => ({ EngineLogo: () => null }));
+vi.mock('@/shell/onboarding/engine-body', () => ({
+	SUPPORTED_ENGINES: [
+		{ id: 'claude-code', display: 'Claude Code', docsUrl: 'https://x.test' },
+		{ id: 'gemini', display: 'Gemini CLI', docsUrl: 'https://x.test', installCmd: 'npm i gemini' },
+	],
+}));
 vi.mock('@/lib/settings/client', () => ({ writeSettingsField: vi.fn() }));
 vi.mock('@/terminal/single-terminal', () => ({}));
 vi.mock('@/terminal/claude-wrap', () => ({ buildAgentWrappedCmd: vi.fn() }));
@@ -79,7 +89,7 @@ function renderSection() {
 }
 
 describe('Settings › Engines when WSL is unavailable (D-18)', () => {
-	it('shows one notice with the first reason and a short chip on the row', async () => {
+	it('shows one notice with the first reason and a short chip on each row', async () => {
 		detectAgents.mockResolvedValue([
 			agent('claude-code', 'Claude Code', { unavailable: { kind: 'wsl', reason: 'E_FAIL' } }),
 			agent('codex', 'Codex', { unavailable: { kind: 'wsl', reason: 'timed out' } }),
@@ -93,8 +103,8 @@ describe('Settings › Engines when WSL is unavailable (D-18)', () => {
 		);
 		expect(notices[0].textContent).toMatch(/wsl\.exe/);
 
-		const chip = screen.getByTestId('engine-auth-unavailable');
-		expect(chip.textContent).toBe('WSL unavailable');
+		const chips = screen.getAllByTestId('engine-auth-unavailable');
+		expect(chips.map((c) => c.textContent)).toEqual(['WSL unavailable', 'WSL unavailable']);
 		// The reason is in the notice only — not repeated in the page's text.
 		expect(document.body.textContent?.match(/E_FAIL/g)).toHaveLength(1);
 		expect(document.body.textContent).not.toMatch(/timed out/);
@@ -118,6 +128,54 @@ describe('Settings › Engines when WSL is unavailable (D-18)', () => {
 		renderSection();
 		const notice = await screen.findByTestId('wsl-unavailable-notice-text');
 		expect(notice.textContent).toBe('WSL unavailable — timed out');
-		expect(screen.queryByTestId('engine-auth-unavailable')).toBeNull();
+		expect(screen.getAllByTestId('engine-auth-unavailable')).toHaveLength(1);
+	});
+});
+
+describe('Settings › Engines', () => {
+	it('lists each engine in its own state, and what isn’t installed', async () => {
+		detectAgents.mockResolvedValue([
+			agent('claude-code', 'Claude Code', {
+				executable_path: '/bin/claude',
+				authed: true,
+				version: '2.1.355',
+			}),
+			agent('codex', 'Codex', { executable_path: '/bin/codex', authed: false }),
+			agent('opencode', 'OpenCode', { executable_path: '/bin/opencode' }),
+		]);
+		renderSection();
+		await screen.findByText('Signed in');
+		expect(screen.getByText('Nobody is signed in')).toBeTruthy();
+		expect(screen.getByText('Couldn’t tell if it’s signed in')).toBeTruthy();
+		expect(document.querySelector('[data-engine="claude-code"]')?.textContent).toMatch(
+			/Used for new sessions.*2\.1\.355/
+		);
+		// First-run setup calls it `gemini`; nothing detected it, so it can be installed.
+		await userEvent.click(screen.getByRole('button', { name: /How to install Gemini CLI/ }));
+		expect(screen.getByText('npm i gemini')).toBeTruthy();
+	});
+
+	it('changes the engine new sessions use', async () => {
+		detectAgents.mockResolvedValue([
+			agent('claude-code', 'Claude Code', { authed: true }),
+			agent('codex', 'Codex', { authed: true }),
+		]);
+		renderSection();
+		await waitFor(() =>
+			expect(screen.getByLabelText<HTMLSelectElement>('Engine for new sessions').disabled).toBe(
+				false
+			)
+		);
+		await userEvent.selectOptions(screen.getByLabelText('Engine for new sessions'), 'codex');
+		expect(chosen).toEqual(['codex']);
+	});
+
+	it('a failed look is not "no engines"', async () => {
+		detectAgents.mockRejectedValue(new Error('probe failed'));
+		renderSection();
+		expect((await screen.findByRole('alert')).textContent).toMatch(
+			/Couldn’t look for engines.*probe failed/
+		);
+		expect(screen.queryByText('No engines found')).toBeNull();
 	});
 });

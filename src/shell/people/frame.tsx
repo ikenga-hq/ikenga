@@ -1,26 +1,21 @@
 // D-05 People frame pieces shared by the People tabs (WP-72; WP-76 adds
 // Members and Policies; WP-77 adds Audit).
 //
-// The design's `.phead` title + `new` chip, the tab strip (`.ptabs`), and the
-// `.block` / `.srow2` settings rows (`designs/people.html`). Profile and
-// Devices are personal; Members and Policies are per project; Audit is both
-// (G-ACCESS §4, §11.1 "scope switch").
+// The People views' tab strip, the scope switch, and the `.block` / `.srow2`
+// settings rows (`designs/people.html`). Profile and Devices are personal;
+// Members and Policies are per project; Audit is both (G-ACCESS §4, §11.1).
 
-import { type ReactNode, useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 
 import { SegmentedLinks } from '@/components/ui/segmented';
 import { cn } from '@/components/ui/utils';
-import { accessStatus } from '@/lib/access/client';
 import { isT1Session } from '@/lib/transport/t1-session';
 
-import { auditReadReason } from './audit-model';
-
+/** The two views of Settings › People. The other pages here have their own
+ *  place in the Settings sidebar. */
 export const PEOPLE_TABS = [
-	{ to: '/settings/profile', label: 'Profile', exact: true },
-	{ to: '/settings/devices', label: 'Devices', exact: true },
-	{ to: '/settings/members', label: 'Members', exact: true },
-	{ to: '/settings/policies', label: 'Policies', exact: true },
-	{ to: '/settings/audit', label: 'Audit', exact: true },
+	{ to: '/settings/members', label: 'People', exact: true },
+	{ to: '/settings/policies', label: 'Roles', exact: true },
 ] as const;
 
 export type PeopleTab = 'profile' | 'devices' | 'members' | 'policies' | 'audit';
@@ -136,79 +131,28 @@ export function PeopleFileBar({ t1 = isT1Session() }: { t1?: boolean }) {
 	);
 }
 
-/** G-ACCESS §6.7: why this credential can't open the Audit tab (a phone
- *  below `full`, or inside a share), or `null`. `known` skips the fetch
- *  when the caller already has the status (`undefined` = fetch it). An
- *  unreachable store leaves the tab enabled: the view explains that. */
-function useAuditTabWhy(known: string | null | undefined): string | null {
-	const [fetched, setFetched] = useState<string | null>(null);
-	useEffect(() => {
-		if (known !== undefined) return;
-		let live = true;
-		accessStatus()
-			.then((s) => live && setFetched(auditReadReason(s)))
-			.catch(() => live && setFetched(null));
-		return () => {
-			live = false;
-		};
-	}, [known]);
-	return known !== undefined ? known : fetched;
-}
-
-/** The People tab strip. §6.7: phones below `full` can't open the Audit
- *  tab, and it is disabled with that reason (review m-4); the Audit view
- *  keeps the same reason for a direct URL. */
-function PeopleTabs({ auditWhy }: { auditWhy: string | null }) {
-	if (!auditWhy) return <SegmentedLinks items={[...PEOPLE_TABS]} ariaLabel="People sections" />;
-	const audit = PEOPLE_TABS.find((t) => t.to === '/settings/audit');
-	return (
-		<div className="flex min-w-0 items-center gap-1">
-			<SegmentedLinks items={PEOPLE_TABS.filter((t) => t !== audit)} ariaLabel="People sections" />
-			<button
-				type="button"
-				disabled
-				data-tab-disabled="audit"
-				title={auditWhy}
-				className="cursor-not-allowed whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium text-muted-foreground opacity-45"
-			>
-				{audit?.label ?? 'Audit'}
-			</button>
-		</div>
-	);
-}
-
+/** What sits under a page's name: the People views, and the scope a page's
+ *  rows are for. The name itself comes from the Settings page header. */
 export function PeopleHeader({
 	tab,
 	scope,
 	onScope,
-	auditWhy: knownAuditWhy,
 }: {
 	tab: PeopleTab;
 	scope?: PeopleScope;
 	onScope?: (scope: PeopleScope) => void;
-	/** The Audit tab's §6.7 reason when the caller knows the status. */
-	auditWhy?: string | null;
 }) {
-	const auditWhy = useAuditTabWhy(knownAuditWhy);
+	const views = tab === 'members' || tab === 'policies';
+	const both = TAB_SCOPES[tab].length > 1;
+	if (!views && !both) return null;
 	return (
-		<div className="space-y-3">
-			<header className="flex flex-wrap items-center gap-2">
-				<h2
-					className="text-2xl font-semibold tracking-tight"
-					style={{ fontFamily: 'var(--font-display)' }}
-				>
-					People, devices and access
-				</h2>
+		<div className="flex flex-wrap items-center gap-2">
+			{views && <SegmentedLinks items={[...PEOPLE_TABS]} ariaLabel="People views" />}
+			{both && (
 				<span className="ml-auto">
 					<PeopleScopeSwitch tab={tab} scope={scope} onScope={onScope} />
 				</span>
-			</header>
-			<div className="flex items-center gap-2 border-b border-[var(--border-soft)] pb-2">
-				<PeopleTabs auditWhy={auditWhy} />
-				<span className="ml-auto font-mono text-[11px] text-[var(--fg-muted)]">
-					/settings/{tab}
-				</span>
-			</div>
+			)}
 		</div>
 	);
 }
@@ -219,28 +163,30 @@ export function PeopleBlock({
 	right,
 	children,
 	className,
+	anchor,
 }: {
 	title: ReactNode;
 	right?: ReactNode;
 	children: ReactNode;
 	className?: string;
+	/** Where a settings search result lands. */
+	anchor?: string;
 }) {
 	return (
 		<section
+			data-setting={anchor}
 			className={cn(
-				'overflow-hidden rounded-[var(--radius-md,6px)] border border-[var(--border)] bg-[var(--bg-surface)]',
+				'overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border)] bg-[var(--bg-surface)]',
 				className
 			)}
 		>
-			<h3 className="m-0 flex h-[30px] items-center gap-2 border-b border-[var(--border-soft)] px-3 text-[length:var(--text-micro)] font-semibold uppercase tracking-[0.1em] text-[var(--fg-muted)]">
+			<h3 className="m-0 flex min-h-9 items-center gap-2 border-b border-[var(--border-soft)] px-4 py-1 text-[13px] font-semibold text-[var(--fg)]">
 				{title}
 				{right && (
-					<span className="ml-auto flex items-center gap-2 font-normal normal-case tracking-normal">
-						{right}
-					</span>
+					<span className="ml-auto flex items-center gap-2 font-normal text-xs">{right}</span>
 				)}
 			</h3>
-			<div className="px-3">{children}</div>
+			<div className="px-4">{children}</div>
 		</section>
 	);
 }

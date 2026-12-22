@@ -18,7 +18,12 @@ import type {
 	PackageKeyRequest,
 } from '@/lib/actions/store';
 import type { KeymapConflictPair, KeymapConflicts, KeymapPlatform } from '@/lib/keymap/registry';
-import { comparableKeySequence, entriesForPlatform, type EffectiveKeymapEntry } from '@/lib/keymap/registry';
+import {
+	comparableKeySequence,
+	type EffectiveKeymapEntry,
+	entriesForPlatform,
+	resolveKeypressWinner,
+} from '@/lib/keymap/registry';
 
 export type KeyRowKind = 'bound' | 'requested' | 'held' | 'unbound';
 
@@ -149,18 +154,50 @@ export function buildKeyRows(model: EffectiveModel, platform: KeymapPlatform, sc
 	return rows;
 }
 
-/** §6: the Keys tab's own "no focus condition" / "also in text fields"
- *  copy — display only, never fed back into a normalized comparison. */
+const PLACES: Readonly<Record<string, string>> = {
+	inputFocus: 'a text field',
+	terminalFocus: 'a terminal',
+	explorerFocus: 'the Project sidebar',
+	filesFocus: 'Files',
+	paneFocus: 'a pane',
+	sessionFocus: 'a session',
+	ngwaItemFocus: 'an item in Ngwa',
+	dispatchFocus: 'the instruction box',
+	paletteOpen: 'Search',
+	permissionCardFocus: 'a request',
+	approveGateFocus: 'the approval list',
+	approveGateDetailFocus: 'an approval',
+	loupeFocus: 'the artifact view',
+	pinComposerFocus: 'a comment',
+	markdownEditorFocus: 'the text editor',
+	textEditorFocus: 'the file editor',
+};
+
+/** Where a key works, in plain words. A condition with no plain reading is
+ *  shown as written: it came from someone's own file. */
 export function whenLabel(when: string): string {
-	if (when === 'always' || when === '') return 'always · also in text fields';
-	if (when === '!inputFocus') return 'no focus condition';
-	return when;
+	if (when === 'always' || when === '') return 'Anywhere';
+	const parts = when.split('&&').map((p) => p.trim());
+	const inside: string[] = [];
+	const outside: string[] = [];
+	for (const part of parts) {
+		const [, not, key] = part.match(/^(!?)(\w+)$/) ?? [];
+		const place = key ? PLACES[key] : undefined;
+		if (!place) return when;
+		(not ? outside : inside).push(place);
+	}
+	const words = [];
+	if (inside.length) words.push(`in ${inside.join(' and ')}`);
+	if (outside.length) words.push(`outside ${outside.join(' and ')}`);
+	const text = words.join(', ');
+	return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 export function matchesQuery(row: KeyRow, query: string): boolean {
 	if (!query.trim()) return true;
 	const q = query.toLowerCase();
-	const text = `${row.label} ${row.command} ${row.key ?? ''} ${row.when}`.toLowerCase();
+	const text =
+		`${row.label} ${row.command} ${row.key ?? ''} ${row.when} ${whenLabel(row.when)}`.toLowerCase();
 	return text.includes(q);
 }
 
@@ -198,3 +235,51 @@ export function conflictsForRow(row: KeyRow, conflicts: KeymapConflicts): RowCon
 export function otherEntry(pair: KeymapConflictPair, entry: EffectiveKeymapEntry): EffectiveKeymapEntry {
 	return pair.a === entry ? pair.b : pair.a;
 }
+
+export interface ConflictView {
+	/** Stable while the same two actions share the same key. */
+	id: string;
+	key: string;
+	winner: EffectiveKeymapEntry;
+	loser: EffectiveKeymapEntry;
+	winnerName: string;
+	loserName: string;
+	/** Which one wins and where, and what becomes of the other. */
+	says: string;
+}
+
+/** Every two actions that want the same key in the same place, with the one
+ *  that wins: the project's key, then yours, then a package's, then the
+ *  built-in one; within one of those, the later. */
+export function conflictViews(
+	model: EffectiveModel,
+	platform: KeymapPlatform,
+	projectName: string
+): ConflictView[] {
+	const entries = model.keymap.entries;
+	const name = (e: EffectiveKeymapEntry) => model.actionById.get(e.command)?.name ?? e.label;
+	return model.keymap.conflicts[platform].clashes.map((pair) => {
+		const winner = resolveKeypressWinner([pair.a, pair.b], entries) ?? pair.a;
+		const loser = winner === pair.a ? pair.b : pair.a;
+		const winnerName = name(winner);
+		const loserName = name(loser);
+		const onlyHere = winner.source === 'project' && loser.source !== 'project';
+		const place = whenLabel(winner.when);
+		const where = place === 'Anywhere' ? '' : ` ${place.charAt(0).toLowerCase()}${place.slice(1)}`;
+		const says = onlyHere
+			? `“${winnerName}” from ${projectName} wins${where} while that project is open. “${loserName}” still works in your other projects.`
+			: `“${winnerName}” wins${where}. “${loserName}” does nothing with this key there.`;
+		return {
+			id: `${pair.key}|${winner.command}|${loser.command}`,
+			key: winner.key,
+			winner,
+			loser,
+			winnerName,
+			loserName,
+			says,
+		};
+	});
+}
+
+/** Which rows a filter keeps. */
+export type KeyFilter = 'all' | 'changed' | 'conflicts';

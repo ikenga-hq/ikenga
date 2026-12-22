@@ -1,10 +1,9 @@
-// WP-35: activity-bar section body for Settings → Workspace. Moved verbatim
-// from the retired /settings/activity-bar route: rename / re-icon / delete
-// sections, drag-to-reorder pins within a section (and across to a different
-// section), unpin individual entries.
+// Settings › Layout: what is pinned in the rail. Rename, re-icon or remove a
+// group; move pins within a group (drag, or the arrow buttons) or into another
+// (drag); unpin.
 
 import { useEffect, useMemo, useState } from 'react';
-import { GripVertical, Pin as PinGlyph, Plus, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, GripVertical, Pin as PinGlyph, Plus, Trash2, X } from 'lucide-react';
 import { create } from 'zustand';
 
 import { Button } from '@/components/ui/button';
@@ -70,12 +69,12 @@ export function ActivityBarSectionBody() {
 
 	return (
 		<div className="space-y-3">
-			<div className="px-4 pt-3 text-xs leading-relaxed text-muted-foreground">
-				Sections group your pinned routes, artifacts, and links in the activity bar. Drag pins to
-				reorder within a section or to move them between sections.
+			<div className="text-xs leading-relaxed text-muted-foreground">
+				Pinned pages, artifacts and links sit below Ngwa, in groups. Drag a pin to move it, or use
+				its arrows.
 			</div>
 
-			{!hydrated && <p className="px-4 text-sm text-muted-foreground">Loading…</p>}
+			{!hydrated && <p className="text-[13px] text-muted-foreground">Loading…</p>}
 
 			{hydrated && (
 				<>
@@ -166,9 +165,9 @@ function SectionCard({ section, pins }: SectionCardProps) {
 
 	return (
 		<section
-			className="rounded-lg border border-border bg-card"
+			className="rounded-[var(--radius-lg)] border border-border bg-[var(--bg-surface)]"
 			data-section-id={sectionId}
-			aria-label={isVirtual ? 'No section' : `Section ${section.label}`}
+			aria-label={isVirtual ? 'No group' : `Group ${section.label}`}
 		>
 			<div className="flex items-center gap-2 border-b border-border px-4 py-3">
 				{!isVirtual && section.iconEmoji ? (
@@ -189,22 +188,20 @@ function SectionCard({ section, pins }: SectionCardProps) {
 								setEditingLabel(false);
 							}
 						}}
-						className="h-7 max-w-xs text-sm"
+						className="h-7 max-w-xs text-[13px]"
 					/>
 				) : (
 					<button
 						type="button"
 						onClick={() => !isVirtual && setEditingLabel(true)}
 						disabled={isVirtual}
-						className={cn('flex-1 text-left text-sm font-medium', !isVirtual && 'hover:underline')}
+						className={cn(
+							'flex-1 text-left text-[13px] font-medium',
+							!isVirtual && 'hover:underline'
+						)}
 						title={isVirtual ? undefined : 'Click to rename'}
 					>
-						{isVirtual ? 'No section' : section.label}
-						{!isVirtual && (
-							<span className="ml-2 text-[11px] font-normal text-muted-foreground">
-								(id: {section.id})
-							</span>
-						)}
+						{isVirtual ? 'No group' : section.label}
 					</button>
 				)}
 				<span className="text-xs text-muted-foreground">
@@ -226,7 +223,7 @@ function SectionCard({ section, pins }: SectionCardProps) {
 							size="sm"
 							className="text-destructive hover:text-destructive"
 							onClick={() => setConfirmDelete(true)}
-							aria-label={`Delete section ${section.label}`}
+							aria-label={`Remove the group ${section.label}`}
 						>
 							<Trash2 className="h-3.5 w-3.5" />
 						</Button>
@@ -237,22 +234,22 @@ function SectionCard({ section, pins }: SectionCardProps) {
 			{editingIcon && !isVirtual && (
 				<div className="flex items-end gap-3 border-b border-border bg-muted/30 px-4 py-3">
 					<label className="flex flex-col gap-1">
-						<span className="text-[11px] font-medium text-muted-foreground">Icon (lucide)</span>
+						<span className="text-xs font-medium text-muted-foreground">Icon name</span>
 						<Input
 							value={draftIconLucide}
 							onChange={(e) => setDraftIconLucide(e.target.value)}
 							placeholder="banknote"
-							className="h-7 w-44 text-sm"
+							className="h-7 w-44 text-[13px]"
 						/>
 					</label>
 					<label className="flex flex-col gap-1">
-						<span className="text-[11px] font-medium text-muted-foreground">Emoji</span>
+						<span className="text-xs font-medium text-muted-foreground">Emoji</span>
 						<Input
 							value={draftIconEmoji}
 							onChange={(e) => setDraftIconEmoji(e.target.value)}
 							placeholder="💰"
 							maxLength={4}
-							className="h-7 w-20 text-sm"
+							className="h-7 w-20 text-[13px]"
 						/>
 					</label>
 					<Button type="button" size="sm" onClick={commitIcon}>
@@ -342,7 +339,8 @@ function PinList({ sectionId, pins }: PinListProps) {
 				if (srcIdx < 0) return;
 				// Same-position no-op (drop adjacent to self with no movement).
 				if (srcIdx === dstIdx || srcIdx + 1 === dstIdx) return;
-				void commitDrop(srcIdx, dstIdx);
+				// `dstIdx` counts the dragged pin's own row; the list it lands in doesn't.
+				void commitDrop(srcIdx, dstIdx > srcIdx ? dstIdx - 1 : dstIdx);
 			} else {
 				void commitCrossSectionDrop(dropped.pinId, dstIdx);
 			}
@@ -407,18 +405,37 @@ function PinList({ sectionId, pins }: PinListProps) {
 							<PinIcon iconLucide={pin.iconLucide} iconEmoji={pin.iconEmoji} Fallback={PinGlyph} />
 						</div>
 						<div className="flex flex-1 flex-col">
-							<span className="truncate text-sm">{pin.label}</span>
-							<span className="truncate text-[11px] text-muted-foreground">
+							<span className="truncate text-[13px]">{pin.label}</span>
+							<span className="truncate text-xs text-muted-foreground">
 								{describePinTarget(pin)}
 							</span>
 						</div>
 						<Button
 							type="button"
 							variant="ghost"
+							size="icon-sm"
+							disabled={idx === 0}
+							onClick={() => void commitDrop(idx, idx - 1)}
+							aria-label={`Move ${pin.label} up`}
+						>
+							<ArrowUp className="h-3.5 w-3.5" />
+						</Button>
+						<Button
+							type="button"
+							variant="ghost"
+							size="icon-sm"
+							disabled={idx === pins.length - 1}
+							onClick={() => void commitDrop(idx, idx + 1)}
+							aria-label={`Move ${pin.label} down`}
+						>
+							<ArrowDown className="h-3.5 w-3.5" />
+						</Button>
+						<Button
+							type="button"
+							variant="ghost"
 							size="sm"
 							onClick={() => removePin(pin.id)}
 							aria-label={`Unpin ${pin.label}`}
-							className="opacity-0 group-hover:opacity-100"
 						>
 							<X className="h-3.5 w-3.5" />
 						</Button>
@@ -469,7 +486,7 @@ function EmptyDropZone({ sectionId, onDropPin }: EmptyDropZoneProps) {
 		>
 			{hover
 				? 'Drop to move pin here'
-				: 'No pins yet — add one below, or pin an artifact from its address bar.'}
+				: 'Nothing pinned here. Add one below, or pin an artifact from its address bar.'}
 		</div>
 	);
 }
@@ -501,7 +518,7 @@ function NewSectionForm({ existing }: NewSectionFormProps) {
 				onClick={() => setOpen(true)}
 			>
 				<Plus className="mr-1 h-4 w-4" />
-				New section
+				New group
 			</Button>
 		);
 	}
@@ -510,19 +527,19 @@ function NewSectionForm({ existing }: NewSectionFormProps) {
 		e.preventDefault();
 		const trimmed = label.trim();
 		if (!trimmed) {
-			setError('Label is required.');
+			setError('Give it a name.');
 			return;
 		}
 		if (!slug) {
-			setError('Label must contain at least one letter or digit.');
+			setError('Use at least one letter or number.');
 			return;
 		}
 		if (isReserved) {
-			setError(`'${slug}' is a reserved id (host-owned).`);
+			setError('Ikenga uses that name itself. Pick another.');
 			return;
 		}
 		if (collides) {
-			setError(`Section id '${slug}' already exists.`);
+			setError('There’s a group with that name already.');
 			return;
 		}
 		setSubmitting(true);
@@ -544,7 +561,7 @@ function NewSectionForm({ existing }: NewSectionFormProps) {
 			className="flex flex-col gap-2 rounded-lg border border-dashed border-border p-4"
 		>
 			<label className="flex flex-col gap-1">
-				<span className="text-xs font-medium text-muted-foreground">New section label</span>
+				<span className="text-xs font-medium text-muted-foreground">Name of the group</span>
 				<Input
 					autoFocus
 					value={label}
@@ -554,22 +571,15 @@ function NewSectionForm({ existing }: NewSectionFormProps) {
 					}}
 					placeholder="e.g. Finance"
 				/>
-				{slug && (
-					<span className="text-[11px] text-muted-foreground">
-						id: <code className="font-mono">{slug}</code>
-						{collides && <span className="ml-2 text-destructive">already exists</span>}
-						{isReserved && <span className="ml-2 text-destructive">reserved id</span>}
-					</span>
-				)}
 			</label>
 			{error && (
-				<div className="rounded border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+				<div className="rounded border border-destructive/40 bg-destructive/10 px-3 py-2 text-[13px] text-destructive">
 					{error}
 				</div>
 			)}
 			<div className="flex gap-2">
 				<Button type="submit" size="sm" disabled={submitting}>
-					{submitting ? 'Creating…' : 'Create section'}
+					{submitting ? 'Adding…' : 'Add group'}
 				</Button>
 				<Button
 					type="button"
@@ -593,8 +603,8 @@ interface NewPinFormProps {
 }
 
 const PIN_KIND_OPTIONS: Array<{ value: PinKind; label: string; placeholder: string }> = [
-	{ value: 'route', label: 'Route', placeholder: '/scratchpads' },
-	{ value: 'external', label: 'External URL', placeholder: 'https://example.com' },
+	{ value: 'route', label: 'Page', placeholder: '/scratchpads' },
+	{ value: 'external', label: 'Web page', placeholder: 'https://example.com' },
 	{ value: 'file', label: 'File', placeholder: '/absolute/path/to/file.html' },
 ];
 
@@ -629,7 +639,7 @@ function NewPinForm({ sectionId }: NewPinFormProps) {
 					onClick={() => setOpen(true)}
 				>
 					<Plus className="mr-1 h-3.5 w-3.5" />
-					New pin
+					Pin something
 				</Button>
 			</div>
 		);
@@ -640,23 +650,23 @@ function NewPinForm({ sectionId }: NewPinFormProps) {
 		const trimmedLabel = label.trim();
 		const trimmedTarget = target.trim();
 		if (!trimmedLabel) {
-			setError('Label is required.');
+			setError('Give it a name.');
 			return;
 		}
 		if (!trimmedTarget) {
-			setError('Target is required.');
+			setError('Give its address.');
 			return;
 		}
 		if (kind === 'route' && !trimmedTarget.startsWith('/')) {
-			setError('Route targets must start with "/".');
+			setError('A page’s address starts with /.');
 			return;
 		}
 		if (kind === 'external' && !/^https?:\/\//i.test(trimmedTarget)) {
-			setError('External targets must start with http:// or https://.');
+			setError('A web page’s address starts with http:// or https://.');
 			return;
 		}
 		if (kind === 'file' && !trimmedTarget.startsWith('/')) {
-			setError('File targets must be absolute paths.');
+			setError('Give the file’s full path, starting with /.');
 			return;
 		}
 		setSubmitting(true);
@@ -688,11 +698,11 @@ function NewPinForm({ sectionId }: NewPinFormProps) {
 		>
 			<div className="flex flex-wrap items-end gap-3">
 				<label className="flex flex-col gap-1">
-					<span className="text-[11px] font-medium text-muted-foreground">Kind</span>
+					<span className="text-xs font-medium text-muted-foreground">What</span>
 					<select
 						value={kind}
 						onChange={(e) => setKind(e.target.value as PinKind)}
-						className="h-8 rounded border border-input bg-background px-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+						className="h-8 rounded border border-input bg-background px-2 text-[13px] focus:outline-none focus:ring-2 focus:ring-ring"
 					>
 						{PIN_KIND_OPTIONS.map((o) => (
 							<option key={o.value} value={o.value}>
@@ -702,7 +712,7 @@ function NewPinForm({ sectionId }: NewPinFormProps) {
 					</select>
 				</label>
 				<label className="flex flex-1 flex-col gap-1" style={{ minWidth: 200 }}>
-					<span className="text-[11px] font-medium text-muted-foreground">Label</span>
+					<span className="text-xs font-medium text-muted-foreground">Name</span>
 					<Input
 						autoFocus
 						value={label}
@@ -711,12 +721,12 @@ function NewPinForm({ sectionId }: NewPinFormProps) {
 							if (error) setError(null);
 						}}
 						placeholder="Scratchpads"
-						className="h-8 text-sm"
+						className="h-8 text-[13px]"
 					/>
 				</label>
 			</div>
 			<label className="flex flex-col gap-1">
-				<span className="text-[11px] font-medium text-muted-foreground">Target</span>
+				<span className="text-xs font-medium text-muted-foreground">Address</span>
 				<Input
 					value={target}
 					onChange={(e) => {
@@ -724,38 +734,38 @@ function NewPinForm({ sectionId }: NewPinFormProps) {
 						if (error) setError(null);
 					}}
 					placeholder={placeholder}
-					className="h-8 font-mono text-sm"
+					className="h-8 font-mono text-[13px]"
 				/>
 			</label>
 			<div className="flex flex-wrap items-end gap-3">
 				<label className="flex flex-col gap-1">
-					<span className="text-[11px] font-medium text-muted-foreground">Icon (lucide name)</span>
+					<span className="text-xs font-medium text-muted-foreground">Icon name</span>
 					<Input
 						value={iconLucide}
 						onChange={(e) => setIconLucide(e.target.value)}
 						placeholder="file-text"
-						className="h-8 w-44 text-sm"
+						className="h-8 w-44 text-[13px]"
 					/>
 				</label>
 				<label className="flex flex-col gap-1">
-					<span className="text-[11px] font-medium text-muted-foreground">Emoji</span>
+					<span className="text-xs font-medium text-muted-foreground">Emoji</span>
 					<Input
 						value={iconEmoji}
 						onChange={(e) => setIconEmoji(e.target.value)}
 						placeholder="📝"
 						maxLength={4}
-						className="h-8 w-20 text-sm"
+						className="h-8 w-20 text-[13px]"
 					/>
 				</label>
 			</div>
 			{error && (
-				<div className="rounded border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+				<div className="rounded border border-destructive/40 bg-destructive/10 px-3 py-2 text-[13px] text-destructive">
 					{error}
 				</div>
 			)}
 			<div className="flex gap-2">
 				<Button type="submit" size="sm" disabled={submitting}>
-					{submitting ? 'Adding…' : 'Add pin'}
+					{submitting ? 'Adding…' : 'Pin it'}
 				</Button>
 				<Button
 					type="button"
@@ -785,14 +795,14 @@ function DeleteConfirmDialog({ section, pinCount, onCancel, onConfirm }: DeleteC
 		<Dialog open onOpenChange={(o) => !o && onCancel()}>
 			<DialogContent className="sm:max-w-md">
 				<DialogHeader>
-					<DialogTitle>Delete section "{section.label}"?</DialogTitle>
+					<DialogTitle>Remove the group “{section.label}”?</DialogTitle>
 					<DialogDescription>
 						{pinCount === 0 ? (
-							<>This section has no pins. It will be removed.</>
+							<>Nothing is pinned in it.</>
 						) : (
 							<>
 								Its {pinCount} {pinCount === 1 ? 'pin' : 'pins'} will move to{' '}
-								<strong>No section</strong> — they won't be deleted.
+								<strong>No group</strong>. They aren’t removed.
 							</>
 						)}
 					</DialogDescription>
@@ -806,7 +816,7 @@ function DeleteConfirmDialog({ section, pinCount, onCancel, onConfirm }: DeleteC
 						className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
 						onClick={onConfirm}
 					>
-						Delete section
+						Remove group
 					</Button>
 				</DialogFooter>
 			</DialogContent>

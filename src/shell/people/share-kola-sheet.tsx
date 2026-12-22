@@ -357,110 +357,110 @@ export function ShareKolaSheet({
 							{!showOutside && (
 								<>
 									<Row label="Who" htmlFor={ids.who}>
-								<input
-									id={ids.who}
-									type={mode === 'email' ? 'email' : 'text'}
-									value={who}
-									onChange={(e) => setWho(e.target.value)}
-									placeholder={
-										mode === 'email' ? 'name@example.com' : 'A note for the list (optional)'
-									}
-									className={cn(field, 'w-full max-w-[320px] font-mono')}
-								/>
-							</Row>
-							<Row label="Role" htmlFor={ids.role}>
-								<select
-									id={ids.role}
-									value={role}
-									onChange={(e) => setRole(e.target.value as MemberRole)}
-									className={field}
-								>
-									<option value="operator">Operator</option>
-									<option value="reviewer">Reviewer</option>
-									<option value="guest">Guest</option>
-								</select>
-							</Row>
-							<Row label="Scope" htmlFor={ids.scope}>
-								<select
-									id={ids.scope}
-									value={effectiveScope}
-									disabled={role === 'guest'}
-									onChange={(e) => setScope(e.target.value as InviteScope)}
-									className={field}
-								>
-									<option value="project">Whole project</option>
-									<option value="artifact">One artifact</option>
-								</select>
-								{effectiveScope === 'artifact' && (
-									<input
-										id={ids.path}
-										aria-label="Artifact path"
-										value={artifactPath}
-										onChange={(e) => setArtifactPath(e.target.value)}
-										placeholder="plans/shell/board.html"
-										className={cn(field, 'w-full max-w-[320px] font-mono')}
-									/>
-								)}
-							</Row>
-							<Row label="Expires" htmlFor={ids.expires}>
-								<select
-									id={ids.expires}
-									value={days === null ? 'never' : String(days)}
-									onChange={(e) =>
-										setDays(e.target.value === 'never' ? null : Number(e.target.value))
-									}
-									className={field}
-								>
-									{EXPIRY_CHOICES.map((c) => (
-										<option
-											key={c.label}
-											value={c.days === null ? 'never' : String(c.days)}
-											disabled={c.days === null && role === 'guest'}
+										<input
+											id={ids.who}
+											type={mode === 'email' ? 'email' : 'text'}
+											value={who}
+											onChange={(e) => setWho(e.target.value)}
+											placeholder={
+												mode === 'email' ? 'name@example.com' : 'A note for the list (optional)'
+											}
+											className={cn(field, 'w-full max-w-[320px] font-mono')}
+										/>
+									</Row>
+									<Row label="Role" htmlFor={ids.role}>
+										<select
+											id={ids.role}
+											value={role}
+											onChange={(e) => setRole(e.target.value as MemberRole)}
+											className={field}
 										>
-											{c.label}
-										</option>
-									))}
-								</select>
-							</Row>
+											<option value="operator">Operator</option>
+											<option value="reviewer">Reviewer</option>
+											<option value="guest">Guest</option>
+										</select>
+									</Row>
+									<Row label="Scope" htmlFor={ids.scope}>
+										<select
+											id={ids.scope}
+											value={effectiveScope}
+											disabled={role === 'guest'}
+											onChange={(e) => setScope(e.target.value as InviteScope)}
+											className={field}
+										>
+											<option value="project">Whole project</option>
+											<option value="artifact">One artifact</option>
+										</select>
+										{effectiveScope === 'artifact' && (
+											<input
+												id={ids.path}
+												aria-label="Artifact path"
+												value={artifactPath}
+												onChange={(e) => setArtifactPath(e.target.value)}
+												placeholder="plans/shell/board.html"
+												className={cn(field, 'w-full max-w-[320px] font-mono')}
+											/>
+										)}
+									</Row>
+									<Row label="Expires" htmlFor={ids.expires}>
+										<select
+											id={ids.expires}
+											value={days === null ? 'never' : String(days)}
+											onChange={(e) =>
+												setDays(e.target.value === 'never' ? null : Number(e.target.value))
+											}
+											className={field}
+										>
+											{EXPIRY_CHOICES.map((c) => (
+												<option
+													key={c.label}
+													value={c.days === null ? 'never' : String(c.days)}
+													disabled={c.days === null && role === 'guest'}
+												>
+													{c.label}
+												</option>
+											))}
+										</select>
+									</Row>
 								</>
 							)}
 						</div>
 						{!showOutside && (
-						<div>
-							<h4 className="m-0 mb-2 text-[length:var(--text-micro)] font-semibold uppercase tracking-[0.1em] text-[var(--fg-muted)]">
-								What they will be able to see
-							</h4>
-							<ul className="m-0 list-none space-y-2 p-0" data-see-list>
-								{see.map((item) => (
-									<li key={item.id} className="flex gap-2" data-allowed={item.allowed}>
-										<span className="mt-0.5 flex-none">
-											{item.id === 'secrets' ? (
-												<ShieldAlert className="h-3.5 w-3.5 text-[var(--danger)]" />
-											) : item.allowed ? (
-												<Check className="h-3.5 w-3.5 text-[var(--live)]" />
-											) : (
-												<Minus className="h-3.5 w-3.5 text-[var(--fg-muted)]" />
-											)}
-										</span>
-										<span>
-											<span
-												className={cn(
-													'block text-[length:var(--text-caption,12px)]',
-													item.allowed ? 'font-medium text-[var(--fg)]' : 'text-[var(--fg-muted)]'
+							<div>
+								<h4 className="m-0 mb-2 text-[length:var(--text-micro)] font-semibold uppercase tracking-[0.1em] text-[var(--fg-muted)]">
+									What they will be able to see
+								</h4>
+								<ul className="m-0 list-none space-y-2 p-0" data-see-list>
+									{see.map((item) => (
+										<li key={item.id} className="flex gap-2" data-allowed={item.allowed}>
+											<span className="mt-0.5 flex-none">
+												{item.id === 'secrets' ? (
+													<ShieldAlert className="h-3.5 w-3.5 text-[var(--danger)]" />
+												) : item.allowed ? (
+													<Check className="h-3.5 w-3.5 text-[var(--live)]" />
+												) : (
+													<Minus className="h-3.5 w-3.5 text-[var(--fg-muted)]" />
 												)}
-											>
-												{item.label}
 											</span>
-											{item.sub && (
-												<span className="block text-[length:var(--text-micro)] text-[var(--fg-muted)]">
-													{item.sub}
+											<span>
+												<span
+													className={cn(
+														'block text-[length:var(--text-caption,12px)]',
+														item.allowed ? 'font-medium text-[var(--fg)]' : 'text-[var(--fg-muted)]'
+													)}
+												>
+													{item.label}
 												</span>
-											)}
-										</span>
-									</li>
-								))}
-							</ul>
-						</div>
+												{item.sub && (
+													<span className="block text-[length:var(--text-micro)] text-[var(--fg-muted)]">
+														{item.sub}
+													</span>
+												)}
+											</span>
+										</li>
+									))}
+								</ul>
+							</div>
 						)}
 					</div>
 					{!showOutside && issued && (
@@ -469,7 +469,7 @@ export function ShareKolaSheet({
 							className="space-y-2 rounded-[var(--radius-md,6px)] border border-[var(--border)] bg-[var(--bg-sunken)] p-3"
 						>
 							<div className="flex items-center gap-2">
-								<code className="min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--fg)]">
+								<code className="min-w-0 flex-1 truncate font-mono text-xs text-[var(--fg)]">
 									{issued.url}
 								</code>
 								<Button type="button" size="xs" variant="outline" onClick={() => void copy()}>

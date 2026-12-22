@@ -110,6 +110,13 @@ describe('parsePaneAddress', () => {
 		});
 	});
 
+	it('reads a dot in a route’s query as part of the route, not a file', () => {
+		const path = '/settings/appearance?show=appearance.theme';
+		expect(parsePaneAddress(path)).toEqual({ kind: 'route', path });
+		const file = '/srv/what?.md';
+		expect(parsePaneAddress(file)).toEqual({ kind: 'artifact', path: file });
+	});
+
 	it('parses a leading-slash filesystem path with extension as artifact', () => {
 		expect(parsePaneAddress('/home/me/x.html')).toEqual({
 			kind: 'artifact',

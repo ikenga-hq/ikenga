@@ -175,14 +175,14 @@ export function ServerUpdateCard({
 				<div className="space-y-3 px-4 py-3.5 text-sm">
 					<div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
 						<span className="text-muted-foreground">This server runs</span>
-						<span className="rounded-sm border border-border bg-background px-1.5 py-0.5 font-mono text-[11px]">
+						<span className="rounded-sm border border-border bg-background px-1.5 py-0.5 font-mono text-xs">
 							v{view.current}
 						</span>
 						{available && (
 							<>
 								<span className="text-muted-foreground">→</span>
 								<span
-									className="rounded-sm border border-border bg-background px-1.5 py-0.5 font-mono text-[11px]"
+									className="rounded-sm border border-border bg-background px-1.5 py-0.5 font-mono text-xs"
 									data-testid="server-update-available"
 								>
 									v{available.version} available
@@ -192,7 +192,7 @@ export function ServerUpdateCard({
 										href={available.notes_url}
 										target="_blank"
 										rel="noopener noreferrer"
-										className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground hover:text-foreground"
+										className="inline-flex items-center gap-1 font-mono text-xs text-muted-foreground hover:text-foreground"
 									>
 										Release notes <ExternalLink className="size-3" />
 									</a>
@@ -202,7 +202,7 @@ export function ServerUpdateCard({
 					</div>
 
 					<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-						<span className="font-mono text-[11px] text-muted-foreground/80">
+						<span className="font-mono text-xs text-muted-foreground/80">
 							{checkPending ? (
 								'Checking for updates…'
 							) : (
@@ -392,17 +392,17 @@ function LastRun({ run }: { run: ServerUpdateRun }) {
 					{RUN_STATE_COPY[run.state] ?? run.state}
 				</span>
 				{run.from && run.to && (
-					<span className="font-mono text-[11px] text-muted-foreground">
+					<span className="font-mono text-xs text-muted-foreground">
 						v{run.from} → v{run.to}
 					</span>
 				)}
 				{run.rolled_back && (
-					<span className="rounded-sm border border-border bg-background px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+					<span className="rounded-sm border border-border bg-background px-1.5 py-0.5 font-mono text-xs uppercase tracking-wider text-muted-foreground">
 						rolled back
 					</span>
 				)}
 			</div>
-			<div className="font-mono text-[11px] text-muted-foreground/80">
+			<div className="font-mono text-xs text-muted-foreground/80">
 				{run.requested_by && <>by {run.requested_by} · </>}
 				started {isoRelative(run.started_at)}
 				{run.finished_at && <> · finished {isoRelative(run.finished_at)}</>}
@@ -410,11 +410,11 @@ function LastRun({ run }: { run: ServerUpdateRun }) {
 			{run.message && <p className="text-muted-foreground">{run.message}</p>}
 			{run.log_tail.length > 0 && (
 				<details>
-					<summary className="cursor-pointer font-mono text-[11px] text-muted-foreground">
+					<summary className="cursor-pointer font-mono text-xs text-muted-foreground">
 						Log ({run.log_tail.length} lines)
 					</summary>
 					<pre
-						className="mt-2 max-h-64 overflow-auto rounded-md border border-border bg-background p-3 font-mono text-[11px] leading-relaxed"
+						className="mt-2 max-h-64 overflow-auto rounded-md border border-border bg-background p-3 font-mono text-xs leading-relaxed"
 						data-testid="server-update-log"
 					>
 						{run.log_tail.join('\n')}

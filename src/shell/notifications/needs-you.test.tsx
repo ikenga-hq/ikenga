@@ -40,6 +40,7 @@ import type { Project } from '@/lib/tauri-cmd';
 import { resetConversationsForTests } from '@/shell/conversations/store';
 import { setHostDecideBlock } from './actions';
 import { NeedsYouButton } from './needs-you';
+import { TimeLeft } from './needs-you-row';
 
 const NOW = Date.now();
 const MIN = 60_000;
@@ -189,7 +190,19 @@ describe('a request', () => {
 		expect(r.getByText(LONG)).toBeTruthy();
 		expect(r.getByText('Claude says: Pushes the branch')).toBeTruthy();
 		expect(r.getByText('In Label Ops · /repo')).toBeTruthy();
-		expect(r.getByText(/^[34] min left to answer\. After that it counts as Deny\.$/)).toBeTruthy();
+		expect(r.getByText(/^[34] min left to answer here\. After that, answer in the terminal\.$/)).toBeTruthy();
+	});
+
+	const HOUR = 60 * MIN;
+	it.each([
+		['a terminal’s', 'permission:hook:h1', 4 * MIN, /left to answer here\. After that, answer in the terminal\.$/],
+		['a conversation’s', 'permission:session:s1:r1', 12 * HOUR, /^About 12 hours left to answer\. After that it counts as Deny\.$/],
+		['an engine thread’s', 'permission:acp:th:r1', 4 * MIN, /left to answer\. After that it counts as Deny\.$/],
+		['one that doesn’t say', undefined, 4 * MIN, /left to answer\. After that it counts as Deny\.$/],
+	])('mirrored from a desktop, %s says what happens after', (_kind, key, left, says) => {
+		const action = { kind: 'permission.decide', via: 'relay', key, expiresAtMs: NOW + left };
+		rtlRender(<TimeLeft row={row({ id: 21, createdAt: NOW - MIN, action: action as never })} now={NOW} />);
+		expect(screen.getByText(says)).toBeTruthy();
 	});
 
 	it('names the seat that holds its terminal', async () => {

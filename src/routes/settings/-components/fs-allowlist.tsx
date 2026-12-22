@@ -83,8 +83,8 @@ export function RootsEditor({ principal, readOnlyReason, askCopy, resetHint }: R
 
 	if (loadError) {
 		return (
-			<p className="text-xs text-red-600" role="alert" data-testid="fs-allowlist-error">
-				Couldn't read the folder list — {loadError}
+			<p className="text-xs text-[var(--danger-text)]" role="alert" data-testid="fs-allowlist-error">
+				Couldn't read the folder list: {loadError}
 			</p>
 		);
 	}
@@ -113,7 +113,7 @@ export function RootsEditor({ principal, readOnlyReason, askCopy, resetHint }: R
 								size="sm"
 								disabled={busy}
 								onClick={() => void run(() => fsRootsRemove(root, principal))}
-								className="h-7 px-2 text-muted-foreground hover:text-red-700"
+								className="h-7 px-2 text-muted-foreground hover:text-foreground"
 								aria-label={`Remove ${root}`}
 							>
 								<Trash2 className="h-3.5 w-3.5" />
@@ -123,13 +123,13 @@ export function RootsEditor({ principal, readOnlyReason, askCopy, resetHint }: R
 				))}
 				{roots.length === 0 && (
 					<li className="px-3 py-3 text-xs text-muted-foreground" data-testid="fs-allowlist-empty">
-						No folders — nothing can be opened until one is added.
+						No folders yet. Nothing can be opened until you add one.
 					</li>
 				)}
 			</ul>
 			{blocked ? (
 				<p className="text-xs text-muted-foreground" data-testid="fs-allowlist-ask">
-					{askCopy} <span className="text-[11px]">({blocked})</span>
+					{askCopy} <span className="text-xs">({blocked})</span>
 				</p>
 			) : (
 				<>
@@ -144,7 +144,7 @@ export function RootsEditor({ principal, readOnlyReason, askCopy, resetHint }: R
 							placeholder="/home/you/projects"
 							aria-label="Folder to add"
 							spellCheck={false}
-							className="flex-1 rounded-md border border-border bg-transparent px-2 py-1 font-mono text-xs outline-none"
+							className="flex-1 rounded-md border border-border bg-transparent px-2 py-1 font-mono text-xs outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-ring"
 						/>
 						<Button
 							variant="outline"
@@ -167,7 +167,7 @@ export function RootsEditor({ principal, readOnlyReason, askCopy, resetHint }: R
 						</Button>
 					</div>
 					{actionError && (
-						<p className="font-mono text-[11px] text-red-600" role="alert">
+						<p className="font-mono text-xs text-[var(--danger-text)]" role="alert">
 							{actionError}
 						</p>
 					)}
@@ -200,7 +200,7 @@ function OtherPersonRoots({ status }: { status: AccessStatus }) {
 					placeholder="username"
 					aria-label="Username"
 					spellCheck={false}
-					className="w-48 rounded-md border border-border bg-transparent px-2 py-1 text-xs outline-none"
+					className="w-48 rounded-md border border-border bg-transparent px-2 py-1 text-xs outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-ring"
 				/>
 				<Button
 					variant="outline"
@@ -250,7 +250,7 @@ export function FsAllowlistSectionBody() {
 	return (
 		<div className="space-y-3 px-4 py-3">
 			<p className="text-xs text-muted-foreground">
-				The folders you can open here — in the file browser, the folder picker and as projects.
+				The folders you can open here — in Files, when you pick a folder, and as projects.
 				{multiUser ? ' Your list started with your home folder.' : ''}
 			</p>
 			<RootsEditor
