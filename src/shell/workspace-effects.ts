@@ -12,7 +12,7 @@ import { initOsFileDrop } from '@/lib/dnd/os-file-drop';
 import { useIykeBridge } from '@/lib/iyke/bridge';
 import { useIykeControlListener } from '@/lib/iyke/control-listener';
 import { useIykeShellSync } from '@/lib/iyke/use-iyke-shell-sync';
-import { markLayoutRestored } from '@/lib/panes/layout-restored';
+import { markLayoutLeft, markLayoutRestored } from '@/lib/panes/layout-restored';
 import { loadPaneTree, persistPaneTree, type PaneTreeSnapshot } from '@/lib/panes/pane-persistence';
 import type { PaneNode } from '@/lib/panes/types';
 import { usePaneStore } from '@/lib/panes/pane-store';
@@ -241,6 +241,7 @@ export function useWorkspaceEffects(
 		})();
 		return () => {
 			cancelled = true;
+			markLayoutLeft();
 			if (unsubPersist) unsubPersist();
 		};
 	}, []);

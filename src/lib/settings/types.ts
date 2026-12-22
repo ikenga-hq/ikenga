@@ -56,7 +56,6 @@ export interface SettingsOnboarding {
 	startedAt: number | null;
 	completedAt: number | null;
 	mode: 'first_run' | 'edit';
-	activeIndex: number;
 	steps: Record<string, { status: string; completedAt?: number; payload?: unknown }>;
 	selectedAgentId: string | null;
 	loreGlossSeen: string[];

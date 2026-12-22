@@ -1,755 +1,347 @@
-// Step 2 (D-04 `engine`) — Chi picker. Renamed from the shipped `agent` step
-// (`agent-body.tsx`, retired by this file) as part of WP-38's re-map; see
-// the WP-38 PR body for the full old→new write map.
-//
-// Renders a fixed list of supported engines as cards with skeleton rows
-// while their PATH lookups resolve. Each engine probe fires independently
-// so the slowest one never blocks the fastest from revealing. `results` /
-// `refresh` come from the route (`engine.tsx`), which owns the single
-// `useAgentDetect` call so the D-04 `engine-none` state check and this
-// body's render share one probe instead of two.
-//
-// FIX (WP-38): the retired `agent-body.tsx`'s header comment claimed "The
-// chosen engineId is written through to settings_kv via `setDefaultEngineId`
-// so the choice survives Clear local data" — but the code never actually
-// called `setDefaultEngineId`, only `setSelectedAgentId` (onboarding-local)
-// and the step payload. `designs/onboarding.html`'s `WRITES.engine` says
-// this step "Writes engine.default and the engine pkg install", so this
-// version actually calls `setDefaultEngineId`, closing that gap.
-//
-// Tests rely on `OFFLINE_PAYLOAD`, `engineToPayload`, `shouldShowAuthWarning`,
-// and `findEngineNoopEntry` — keep those exports stable.
+// Part 1 of first run: is there a coding agent here, and is it signed in?
+// Says which of ready, signed out, none, couldn't check or still checking is
+// true, and offers the one thing that helps. The rules are in `engines.ts`.
 
-import { useMutation } from '@tanstack/react-query';
-import { openExternalUrl } from '@/lib/transport';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
-import { Button } from '@/components/ui/button';
-import { StatusChip } from '@/components/ui/status-chip';
-import { AuthPill } from './auth-pill';
-import { cn } from '@/components/ui/utils';
-import { WslUnavailableChip, WslUnavailableNotice } from '@/components/wsl-unavailable-notice';
+import { WslUnavailableNotice } from '@/components/wsl-unavailable-notice';
 import { firstAgentUnavailableText } from '@/lib/agent-unavailable';
-import {
-	fetchIndex,
-	fetchPkgDetail,
-	type RegistryEntry,
-	type RegistryIndex,
-	resolveInstallPlan,
-} from '@/lib/registry/client';
-import { openSettingsFile } from '@/lib/settings/client';
-import { useShellStore } from '@/lib/shell/shell-store';
-import {
-	computeAllMissing as baseComputeAllMissing,
-	type AgentDetectEntry,
-	type AgentDetectMap,
-} from '@/lib/shell/use-agent-detect';
-import { type DetectedAgent, pkgInstallFromRegistry, pkgKernelStatus } from '@/lib/tauri-cmd';
-import { WritesNote } from '@/shell/onboarding/footer';
-import { EngineLogo } from '@/shell/onboarding/engine-logo';
+import { copyText } from '@/lib/clipboard';
+import type { AgentDetectMap } from '@/lib/shell/use-agent-detect';
+import type { DetectedAgent } from '@/lib/tauri-cmd';
+import { openExternalUrl } from '@/lib/transport';
+import { honestRpcError } from '@/lib/transport/unavailable';
+import { PanelButton } from '@/shell/notifications/needs-you-row';
 
-import { installUnavailableReason } from '@/lib/desktop-only';
-import { offlineInstallErrorMessage } from './offline-install-error';
-import { useOnboardingStep } from './use-onboarding-step';
+import { EngineLogo } from './engine-logo';
+import {
+	customAgent,
+	CUSTOM_ENGINE,
+	ENGINE_IDS,
+	ENGINES,
+	type EngineState,
+	engineName,
+	engineWords,
+	type KnownEngine,
+} from './engines';
+import { Choice, FOCUS, LIST, QUIET, Row } from './row';
+import { SignIn } from './sign-in';
+import { closeTerminal, openSignIn } from './start-session';
 
-export interface EngineStepPayload {
-	agentId: string;
-	display?: string;
-	executablePath?: string;
-	version?: string | null;
-	authed?: boolean | null;
+const nameOf = (agent: DetectedAgent) =>
+	agent.id === CUSTOM_ENGINE ? agent.display : engineName(agent.id);
+
+function words(state: EngineState, remote: boolean): { title: string; detail: string } {
+	const here = remote ? 'on the server' : 'on this computer';
+	switch (state.kind) {
+		case 'checking':
+			return { title: 'Looking for a coding agent', detail: 'This can take a few seconds.' };
+		case 'ready': {
+			const { agent } = state;
+			if (agent.id === CUSTOM_ENGINE)
+				return { title: `Using ${agent.display}`, detail: agent.executable_path };
+			return {
+				title: `${nameOf(agent)} is ready`,
+				detail:
+					agent.authed === true
+						? `Found ${here} and signed in.`
+						: agent.auth_hint
+							? `Found ${here}. We couldn't tell if it's signed in. If it isn't, it asks when the session opens.`
+							: `Found ${here}.`,
+			};
+		}
+		case 'signed-out':
+			return {
+				title: `${nameOf(state.agent)} isn't signed in`,
+				detail: `Found ${here}. Sign in here, or start anyway and sign in when it asks.`,
+			};
+		case 'none':
+			return {
+				title: `No coding agent ${here} yet`,
+				detail: remote
+					? 'Install one on the server, then check again.'
+					: 'Install one in a terminal, then check again. Claude Code is a good first one.',
+			};
+		case 'unknown':
+			return { title: "Couldn't check for a coding agent", detail: state.why };
+	}
 }
 
-interface EngineBodyProps {
-	onContinue: () => void;
+export function EngineRow({
+	state: live,
+	results,
+	refresh,
+	onChoose,
+	remote,
+	cwd,
+	startOpen = false,
+}: {
+	state: EngineState;
 	results: AgentDetectMap;
 	refresh: () => void;
-}
+	onChoose: (agent: DetectedAgent) => void;
+	remote: boolean;
+	/** Where the sign-in runs. */
+	cwd: string;
+	startOpen?: boolean;
+}) {
+	// While checking again, keep what was on screen instead of blanking it.
+	const settled = useRef<EngineState | null>(null);
+	if (live.kind !== 'checking') settled.current = live;
+	const state = live.kind === 'checking' ? (settled.current ?? live) : live;
+	const again = live.kind === 'checking' && settled.current !== null;
 
-const OFFLINE_AGENT_ID = 'engine-noop';
-const ENGINE_NOOP_NPM_NAME = '@ikenga/pkg-engine-noop';
-const ENGINE_NOOP_PKG_ID = 'com.ikenga.engine-noop';
+	const [listOpen, setListOpen] = useState(startOpen);
+	const [signIn, setSignIn] = useState<{ terminalId: string; name: string } | null>(null);
+	const [note, setNote] = useState<string | null>(null);
+	const headingRef = useRef<HTMLHeadingElement | null>(null);
+	const listId = useId();
 
-// Stable display order. The Rust side already knows about these ids in
-// `KNOWN_AGENTS`; the wizard surfaces them whether the binary is present
-// or not so the user sees the full menu of supported engines.
-export const SUPPORTED_ENGINES: ReadonlyArray<{
-	id: string;
-	display: string;
-	description: string;
-	binaryHint: string;
-	docsUrl: string;
-	installCmd?: string;
-}> = [
-	{
-		id: 'claude-code',
-		display: 'Claude Code',
-		description: 'Anthropic — full ACP capabilities, MCP, thinking, resume.',
-		binaryHint: 'claude',
-		docsUrl: 'https://docs.anthropic.com/en/docs/claude-code',
-		installCmd: 'npm install -g @anthropic-ai/claude-code',
-	},
-	{
-		id: 'codex',
-		display: 'OpenAI Codex CLI',
-		description: 'OpenAI — streaming + tool use. No MCP yet.',
-		binaryHint: 'codex',
-		docsUrl: 'https://platform.openai.com/docs/guides/codex',
-		installCmd: 'npm install -g @openai/codex',
-	},
-	{
-		id: 'gemini',
-		display: 'Gemini CLI',
-		description: 'Google — streaming + tool use.',
-		binaryHint: 'gemini',
-		docsUrl: 'https://github.com/google-gemini/gemini-cli',
-		installCmd: 'npm install -g @google/gemini-cli',
-	},
-	{
-		id: 'cursor-agent',
-		display: 'Cursor Agent',
-		description: 'Cursor — streaming, tool use, MCP.',
-		binaryHint: 'cursor-agent',
-		docsUrl: 'https://docs.cursor.com/en/cli',
-	},
-	{
-		id: 'opencode',
-		display: 'OpenCode',
-		description: 'Open source — terminal coding agent, subagents, MCP, models.',
-		binaryHint: 'opencode',
-		docsUrl: 'https://opencode.ai',
-		installCmd: 'npm install -g opencode-ai',
-	},
-	{
-		id: 'pi',
-		display: 'Pi Coding Agent',
-		description: 'Minimalist coding harness — multi-provider, edit, bash tools.',
-		binaryHint: 'pi',
-		docsUrl: 'https://github.com/earendil-works/pi',
-		installCmd: 'npm install -g @earendil-works/pi-coding-agent',
-	},
-	{
-		id: 'ollama',
-		display: 'Ollama',
-		description: 'Local models — terminal use, no tool use yet.',
-		binaryHint: 'ollama',
-		docsUrl: 'https://ollama.com',
-	},
-];
-
-export const SUPPORTED_ENGINE_IDS = SUPPORTED_ENGINES.map((e) => e.id);
-
-/** Pure — exported so the route (`engine.tsx`) can compute the D-04
- *  `engine-none` chrome state from the same probe results this body
- *  renders, without re-running `useAgentDetect`. */
-export function computeAllMissing(results: AgentDetectMap): boolean {
-	return baseComputeAllMissing(results, SUPPORTED_ENGINE_IDS);
-}
-
-export function EngineBody({ onContinue, results, refresh }: EngineBodyProps) {
-	const { record, setPayload } = useOnboardingStep<EngineStepPayload>('engine');
-	const selectedAgentId = useShellStore((s) => s.onboarding.selectedAgentId);
-	const setSelectedAgentId = useShellStore((s) => s.setSelectedAgentId);
-	const setDefaultEngineId = useShellStore((s) => s.setDefaultEngineId);
-
-	const isOffline = selectedAgentId === OFFLINE_AGENT_ID;
-
-	// Pre-select the first detected engine the first time the user lands
-	// here. Honour any existing choice so re-entering from Settings keeps
-	// the user's prior pick highlighted.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `applySelection` closes over stable Zustand setters; including it would re-run on every render without changing behaviour.
+	// The button just pressed may be gone once the answer is in.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: they say when to look.
 	useEffect(() => {
-		if (selectedAgentId) return;
-		const firstDetected = SUPPORTED_ENGINE_IDS.find((id) => results[id]?.status === 'detected');
-		if (!firstDetected) return;
-		const agent = results[firstDetected]?.agent;
-		if (!agent) return;
-		applySelection(agent);
-	}, [results, selectedAgentId]);
+		if (settled.current && document.activeElement === document.body) headingRef.current?.focus();
+	}, [state.kind, signIn]);
 
-	function applySelection(agent: DetectedAgent) {
-		setSelectedAgentId(agent.id);
-		setDefaultEngineId(agent.id);
-		setPayload(engineToPayload(agent));
-	}
+	// Leaving the page ends a sign-in nobody can see any more.
+	const open = useRef<string | null>(null);
+	open.current = signIn?.terminalId ?? null;
+	useEffect(
+		() => () => {
+			if (open.current) closeTerminal(open.current);
+		},
+		[]
+	);
 
-	const handleSelect = (agent: DetectedAgent) => {
-		applySelection(agent);
+	const check = () => {
+		setNote(null);
+		refresh();
 	};
-
-	// ── Manual override ─────────────────────────────────────────────────
-	const [overridePath, setOverridePath] = useState('');
-	const [overrideError, setOverrideError] = useState<string | null>(null);
-	const [overrideBusy, setOverrideBusy] = useState(false);
-
-	async function handleOverrideApply() {
-		const path = overridePath.trim();
-		if (!path) {
-			setOverrideError('Enter an absolute path to the binary.');
-			return;
-		}
-		if (!path.startsWith('/') && !/^[A-Za-z]:\\/.test(path)) {
-			setOverrideError('Use an absolute path (start with / on Unix or a drive letter on Windows).');
-			return;
-		}
-		setOverrideBusy(true);
-		setOverrideError(null);
+	const endSignIn = (after: string | null) => {
+		if (signIn) closeTerminal(signIn.terminalId);
+		setSignIn(null);
+		setNote(after);
+		refresh();
+	};
+	const startSignIn = async (agent: DetectedAgent) => {
+		setNote(null);
+		onChoose(agent);
 		try {
-			// Spawn-and-respond is the only verification we owe the user — the
-			// engine adapter will surface a clear error if the binary fails on
-			// first send. Pin a generic 'custom' id and stash the path in the
-			// payload so the adapter can pick it up.
-			const customAgent: DetectedAgent = {
-				id: 'custom',
-				display: 'Custom binary',
-				executable_path: path,
-				version: null,
-				authed: null,
-				auth_hint: null,
-				capabilities: {
-					streaming: true,
-					tool_use: false,
-					thinking: false,
-					artifacts: false,
-					mcp: false,
-					session_resume: false,
-				},
-			};
-			applySelection(customAgent);
-		} finally {
-			setOverrideBusy(false);
+			setSignIn({ terminalId: await openSignIn(agent, cwd), name: nameOf(agent) });
+		} catch (err) {
+			setNote(`Couldn't open the sign-in: ${honestRpcError(err)}`);
 		}
-	}
-
-	// ── Offline fallback (engine-noop install) ──────────────────────────
-	const [offlineError, setOfflineError] = useState<string | null>(null);
-
-	const offlineMut = useMutation({
-		mutationFn: async () => {
-			const status = await pkgKernelStatus();
-			if (status.installed.some((p) => p.id === ENGINE_NOOP_PKG_ID)) return;
-
-			const { index, indexUrl } = await fetchIndex();
-			const entry = findEngineNoopEntry(index);
-			if (!entry) {
-				throw new Error('registry index has no @ikenga/pkg-engine-noop entry');
-			}
-
-			const detail = await fetchPkgDetail(indexUrl, entry);
-			const plan = await resolveInstallPlan(detail, (name) => fetchPkgDetail(indexUrl, { name }));
-
-			for (const step of plan) {
-				try {
-					await pkgInstallFromRegistry({
-						tarball: step.tarball,
-						integrity: step.integrity,
-						pkgId: step.pkgId,
-						sourceUrl: step.tarball,
-						// Signed-index publisher key (WP-06 will populate it;
-						// undefined today -> installs untrusted-for-elevated).
-						publisherKey: (step as { publisherKey?: string | null }).publisherKey ?? undefined,
-					});
-				} catch (e) {
-					const msg = String((e as Error).message ?? e).toLowerCase();
-					if (msg.includes('already installed') || msg.includes('already registered')) {
-						continue;
-					}
-					throw e;
-				}
-			}
-		},
-		onSuccess: () => {
-			setOfflineError(null);
-			setSelectedAgentId(OFFLINE_AGENT_ID);
-			setDefaultEngineId(null);
-			setPayload(OFFLINE_PAYLOAD);
-		},
-		onError: (e) => {
-			const raw = (e as Error).message ?? String(e);
-			if (/signature|sig|verify/i.test(raw)) {
-				console.error('[onboarding] engine-noop install: signature verification failed', e);
-			} else if (/integrity|sha-?512/i.test(raw)) {
-				console.error('[onboarding] engine-noop install: tarball integrity mismatch', e);
-			} else {
-				console.error('[onboarding] engine-noop install failed', e);
-			}
-			setOfflineError(offlineInstallErrorMessage(e));
-		},
-	});
-
-	const handleOffline = () => {
-		if (offlineMut.isPending) return;
-		setOfflineError(null);
-		offlineMut.mutate();
 	};
 
-	const anyDetected = SUPPORTED_ENGINE_IDS.some((id) => results[id]?.status === 'detected');
-	const anyPending = SUPPORTED_ENGINE_IDS.some((id) => results[id]?.status === 'pending');
-	const anyUnknown = SUPPORTED_ENGINE_IDS.some(
-		(id) => results[id]?.status === 'unknown' || results[id]?.status === 'unavailable'
-	);
-	const allMissing = computeAllMissing(results);
-	// D-18: one notice above the grid for every engine WSL couldn't check;
-	// the cards themselves carry only a short chip.
-	const wslNotice = firstAgentUnavailableText(
-		SUPPORTED_ENGINE_IDS.map((id) =>
-			results[id]?.status === 'unavailable' ? results[id]?.agent : null
-		)
-	);
-
-	// Gap audit rank 3: offline mode installs the engine-noop pkg, which the
-	// daemon can't do yet — say so up front instead of failing on click.
-	const offlineBlocked = installUnavailableReason();
-	const offlineButtonLabel = (long: boolean) => {
-		if (offlineBlocked && !isOffline) return offlineBlocked;
-		if (offlineMut.isPending) return 'Installing offline engine…';
-		if (isOffline) return 'Offline selected';
-		return long ? 'Use offline mode' : 'Continue offline';
-	};
-
+	const { title, detail } = words(state, remote);
+	const agent = state.kind === 'ready' || state.kind === 'signed-out' ? state.agent : null;
+	const known = agent ? ENGINES.find((e) => e.id === agent.id) : undefined;
+	const wsl = firstAgentUnavailableText(ENGINE_IDS.map((id) => results[id]?.agent));
+	const showList = listOpen && state.kind !== 'checking';
 	return (
-		<div className="mx-auto max-w-5xl">
-			<div className="mb-8 flex items-end justify-between gap-6">
-				<div>
-					<p
-						className="mb-2 text-xs font-semibold uppercase tracking-[0.04em]"
-						style={{ color: 'var(--primary)' }}
+		<Row
+			id="engine"
+			number={1}
+			done={state.kind === 'ready'}
+			title={title}
+			detail={detail}
+			headingRef={headingRef}
+			state={state.kind}
+			aside={
+				state.kind !== 'checking' && (
+					<PanelButton
+						kind="quiet"
+						aria-expanded={showList}
+						aria-controls={listId}
+						onClick={() => setListOpen((o) => !o)}
 					>
-						Choose your engine
-					</p>
-					<h1 className="font-display text-3xl font-bold leading-tight tracking-tight">
-						Pick your engine.
-					</h1>
-					<p className="mt-2 max-w-[60ch] text-sm" style={{ color: 'var(--fg-muted)' }}>
-						{anyPending
-							? 'Scanning your $PATH for each agent in parallel…'
-							: anyDetected
-								? 'Pick one to continue. You can change your engine later from Settings → Engines.'
-								: anyUnknown
-									? "Some engine checks couldn't be completed. Check the details below, point at a custom binary, or continue offline."
-									: "We couldn't find any engine on $PATH. Install one below, point at a custom binary, or continue offline — the shell is engine-optional."}
-					</p>
-				</div>
-				<Button variant="secondary" size="sm" onClick={() => refresh()} data-testid="agents-rescan">
-					Re-scan
-				</Button>
-			</div>
-
-			{wslNotice && (
-				<WslUnavailableNotice
-					text={wslNotice}
-					className="mb-4"
-					actions={
-						<Button variant="ghost" size="sm" onClick={() => refresh()}>
-							Re-check
-						</Button>
+						{showList ? 'Hide the list' : agent ? 'Use another engine' : 'See every engine'}
+					</PanelButton>
+				)
+			}
+		>
+			{state.kind === 'none' && !showList && ENGINES[0]?.install && (
+				<Command text={ENGINES[0].install} />
+			)}
+			{signIn ? (
+				<SignIn
+					terminalId={signIn.terminalId}
+					name={signIn.name}
+					onClosed={(started) =>
+						endSignIn(
+							started ? null : `Couldn't start ${signIn.name}'s sign-in. Try it in a terminal.`
+						)
 					}
+					onCancel={() => endSignIn(null)}
 				/>
+			) : (
+				(state.kind === 'none' || state.kind === 'unknown' || state.kind === 'signed-out') && (
+					<div className="mt-2 flex flex-wrap items-center gap-2">
+						{state.kind === 'signed-out' && known?.signIn && (
+							<PanelButton kind="outline" onClick={() => void startSignIn(state.agent)}>
+								Sign in to {nameOf(state.agent)}
+							</PanelButton>
+						)}
+						<PanelButton
+							kind={state.kind === 'signed-out' ? 'quiet' : 'outline'}
+							aria-disabled={again || undefined}
+							onClick={() => !again && check()}
+						>
+							{again ? 'Checking…' : 'Check again'}
+						</PanelButton>
+						{state.kind === 'none' && !showList && ENGINES[0] && <Guide engine={ENGINES[0]} />}
+					</div>
+				)
 			)}
-
-			{/* ── Engine grid (always 7 cards; status reveals per-engine) ── */}
-			<div className="grid gap-4 md:grid-cols-2" data-testid="agents-grid">
-				{SUPPORTED_ENGINES.map((engine) => {
-					const entry = results[engine.id] ?? { status: 'pending' as const };
-					return (
-						<EngineCard
-							key={engine.id}
-							meta={engine}
-							entry={entry}
-							selected={selectedAgentId === engine.id}
-							onSelect={() => {
-								if (entry.status === 'detected' && entry.agent) {
-									handleSelect(entry.agent);
-								}
-							}}
-							onOpenDocs={() => void openExternalUrl(engine.docsUrl).catch(() => {})}
-						/>
-					);
-				})}
-			</div>
-
-			{/* ── Custom binary override ──────────────────────────────── */}
-			<details
-				className="mt-6 rounded-md border p-4"
-				style={{ borderColor: 'var(--border-soft)', background: 'var(--bg-surface)' }}
-			>
-				<summary
-					className="cursor-pointer text-sm font-medium"
-					style={{ color: 'var(--fg-muted)' }}
-					data-testid="agents-override-toggle"
-				>
-					Pick another binary
-				</summary>
-				<div className="mt-3 grid gap-3">
-					<p className="text-xs" style={{ color: 'var(--fg-faint)' }}>
-						Absolute path to a coding-agent CLI. Use this when your install lives outside $PATH or
-						you're sandbox-testing a fork.
-					</p>
-					<div className="flex gap-2">
-						<input
-							type="text"
-							value={overridePath}
-							onChange={(e) => setOverridePath(e.target.value)}
-							placeholder="/usr/local/bin/my-agent"
-							className="flex-1 rounded-md border px-3 py-1.5 font-mono text-xs"
-							style={{
-								borderColor: 'var(--border-soft)',
-								background: 'var(--bg-raised)',
-								color: 'var(--fg)',
-							}}
-							data-testid="agents-override-input"
-						/>
-						<Button
-							variant="secondary"
-							size="sm"
-							onClick={() => void handleOverrideApply()}
-							disabled={overrideBusy}
-							data-testid="agents-override-apply"
-						>
-							{overrideBusy ? 'Verifying…' : 'Use this binary'}
-						</Button>
-					</div>
-					{overrideError && (
-						<div
-							className="rounded-md border p-2 text-xs"
-							style={{
-								borderColor: 'var(--danger)',
-								background: 'var(--danger-soft)',
-								color: 'var(--fg)',
-							}}
-							data-testid="agents-override-error"
-						>
-							{overrideError}
-						</div>
-					)}
-				</div>
-			</details>
-
-			{/* ── Offline-mode strip ──────────────────────────────────── */}
-			<div
-				className="mt-6 flex items-center gap-4 rounded-md border border-dashed p-4"
-				style={{ borderColor: 'var(--border-strong)' }}
-			>
-				<div
-					className="flex h-7 w-7 flex-none items-center justify-center rounded-full text-xs font-bold"
-					style={{
-						background: 'var(--info, var(--bg-raised))',
-						color: 'var(--info-fg, var(--fg))',
-					}}
-					aria-hidden="true"
-				>
-					i
-				</div>
-				<div className="flex-1">
-					<div className="text-[13px] font-semibold">
-						{allMissing
-							? 'No engine found on this machine — continue without one'
-							: 'Continue without an engine'}
-					</div>
-					<div className="mt-0.5 text-xs" style={{ color: 'var(--fg-muted)' }}>
-						Pkg management, files, terminal, and project routing still work. Your Ikenga can be
-						addressed once you connect one.
-					</div>
-				</div>
-				<Button
-					variant={isOffline ? 'default' : 'secondary'}
-					size="sm"
-					onClick={handleOffline}
-					disabled={offlineMut.isPending || (!!offlineBlocked && !isOffline)}
-					title={offlineBlocked || undefined}
-					data-testid="agents-offline-cta"
-				>
-					{offlineButtonLabel(false)}
-				</Button>
-			</div>
-			{offlineError && (
-				<div
-					role="alert"
-					className="mt-3 rounded-md border p-3 text-xs"
-					style={{
-						borderColor: 'var(--danger)',
-						background: 'var(--danger-soft)',
-						color: 'var(--fg)',
-					}}
-					data-testid="agents-offline-error"
-				>
-					{offlineError}
+			{note && (
+				<p role="alert" className="pt-1 text-[13px] text-[var(--danger-text)]">
+					{note}
+				</p>
+			)}
+			{showList && (
+				<div id={listId} className="flex flex-col gap-2">
+					{wsl && <WslUnavailableNotice text={wsl} className="mt-2.5" />}
+					<fieldset className={LIST} aria-label="Coding agents">
+						{ENGINES.map((e) => (
+							<EngineChoiceRow
+								key={e.id}
+								engine={e}
+								results={results}
+								checked={agent?.id === e.id}
+								onChoose={onChoose}
+							/>
+						))}
+						{agent?.id === CUSTOM_ENGINE && (
+							<Choice
+								name="first-run-engine"
+								checked
+								onChoose={() => {}}
+								mark={<EngineLogo engineId={CUSTOM_ENGINE} size={18} />}
+								title={agent.display}
+								detail={agent.executable_path}
+								mono
+							/>
+						)}
+					</fieldset>
+					<OtherProgram onUse={(path) => onChoose(customAgent(path))} />
 				</div>
 			)}
+		</Row>
+	);
+}
 
-			<WritesNote stepId="engine" onOpenFile={() => openSettingsFile('personal')} />
-
-			{/* ── Inline Continue ─────────────────────────────────────── */}
-			<div className="mt-8 flex items-center justify-end gap-3">
-				<Button
-					onClick={onContinue}
-					disabled={!selectedAgentId}
-					data-testid="agent-inline-continue"
-				>
-					{selectedAgentId ? 'Continue' : 'Pick an agent or use offline mode'}
-				</Button>
-			</div>
-
-			{record.payload?.agentId && record.payload.agentId !== selectedAgentId && (
-				<p
-					className="mt-3 text-right text-xs"
-					style={{ color: 'var(--fg-faint)' }}
-					data-testid="agent-record-hint"
-				>
-					Previously selected: {record.payload.display ?? record.payload.agentId}
+function EngineChoiceRow({
+	engine,
+	results,
+	checked,
+	onChoose,
+}: {
+	engine: KnownEngine;
+	results: AgentDetectMap;
+	checked: boolean;
+	onChoose: (agent: DetectedAgent) => void;
+}) {
+	const entry = results[engine.id];
+	const here = entry?.status === 'detected' ? entry.agent : undefined;
+	return (
+		<div className="flex flex-col">
+			<Choice
+				testId={`first-run-engine-${engine.id}`}
+				name="first-run-engine"
+				checked={checked}
+				disabled={!here}
+				onChoose={() => here && onChoose(here)}
+				mark={<EngineLogo engineId={engine.id} size={18} />}
+				title={engine.name}
+				detail={here?.version ? `${engine.about}, ${here.version}` : engine.about}
+				aside={engineWords(entry)}
+			/>
+			{entry?.status === 'missing' && (
+				<div className="flex flex-wrap items-center gap-2 pb-1.5 pl-[2.6rem] pr-3">
+					{engine.install && <Command text={engine.install} small />}
+					<Guide engine={engine} />
+				</div>
+			)}
+			{entry?.status === 'unknown' && entry.error && (
+				<p className="pb-1.5 pl-[2.6rem] pr-3 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+					{entry.error}
 				</p>
 			)}
 		</div>
 	);
 }
 
-interface EngineCardProps {
-	meta: (typeof SUPPORTED_ENGINES)[number];
-	entry: AgentDetectEntry;
-	selected: boolean;
-	onSelect: () => void;
-	onOpenDocs: () => void;
+function Guide({ engine }: { engine: KnownEngine }) {
+	return (
+		<button
+			type="button"
+			onClick={() => void openExternalUrl(engine.guide).catch(() => {})}
+			className={`rounded-[var(--radius-xs)] text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground ${FOCUS}`}
+		>
+			{engine.name} guide
+		</button>
+	);
 }
 
-/** Exported for tests. */
-export function EngineCard({ meta, entry, selected, onSelect, onOpenDocs }: EngineCardProps) {
-	const interactive = entry.status === 'detected';
-	// `div role="button"` (not a real <button>) so the "Docs →" affordance can
-	// nest inside — the HTML spec and React forbid <button> inside <button>.
-	const handleKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
-		if (!interactive) return;
-		if (e.key === 'Enter' || e.key === ' ') {
-			e.preventDefault();
-			onSelect();
-		}
-	};
+function Command({ text, small }: { text: string; small?: boolean }) {
 	return (
 		<div
-			role="button"
-			tabIndex={interactive ? 0 : -1}
-			aria-disabled={!interactive}
-			aria-pressed={selected}
-			onClick={interactive ? onSelect : undefined}
-			onKeyDown={handleKey}
-			className={cn(
-				'relative rounded-lg border p-5 text-left transition-colors',
-				selected
-					? 'shadow-sm'
-					: interactive
-						? 'hover:border-[var(--border-strong)] cursor-pointer'
-						: 'cursor-not-allowed'
-			)}
-			style={{
-				borderColor: selected ? 'var(--primary)' : 'var(--border-soft)',
-				background: 'var(--bg-surface)',
-				boxShadow: selected ? '0 0 0 1px var(--primary)' : undefined,
-				opacity: interactive ? 1 : 0.85,
-			}}
-			data-testid="agent-card"
-			data-agent-id={meta.id}
-			data-selected={selected}
-			data-status={entry.status}
+			className={`flex min-w-0 max-w-full items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-sunken)] py-1 pl-3 pr-1 ${small ? '' : 'mt-2 self-start'}`}
 		>
-			{selected && (
-				<span
-					className="absolute right-3 top-3 flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold"
-					style={{ background: 'var(--primary)', color: 'var(--primary-fg, white)' }}
-					aria-hidden="true"
-				>
-					✓
-				</span>
-			)}
-
-			<div className="mb-3 flex items-center gap-3">
-				<div
-					className="flex h-9 w-9 flex-none items-center justify-center overflow-hidden rounded-md"
-					style={{ background: 'var(--bg-raised)' }}
-					aria-hidden="true"
-				>
-					<EngineLogo engineId={meta.id} size={28} />
-				</div>
-				<div className="min-w-0">
-					<div className="truncate text-[15px] font-bold leading-tight">{meta.display}</div>
-					<div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--fg-faint)' }}>
-						{meta.description}
-					</div>
-				</div>
-			</div>
-
-			<div className="flex flex-wrap items-center gap-1.5">
-				<StatusPill entry={entry} />
-				{entry.status === 'detected' && entry.agent?.version && (
-					<Pill>
-						<span className="font-mono text-[11px]">{entry.agent.version}</span>
-					</Pill>
-				)}
-				{entry.status === 'detected' && (
-					<AuthPill authed={entry.agent?.authed ?? null} hint={entry.agent?.auth_hint ?? null} />
-				)}
-			</div>
-
-			{/* D-18: an unchecked card shows only its chip — the WSL reason is in
-			    the one notice above the grid. */}
-			{entry.status !== 'unavailable' && (
-				<div
-					className="mt-3 border-t border-dashed pt-3 text-xs"
-					style={{ borderColor: 'var(--border-soft)' }}
-				>
-					{entry.status === 'pending' ? (
-						<SkeletonRow />
-					) : entry.status === 'detected' && entry.agent ? (
-						<div className="flex gap-3">
-							<span className="w-20 flex-none" style={{ color: 'var(--fg-faint)' }}>
-								Binary
-							</span>
-							<span
-								className="truncate font-mono text-[11.5px]"
-								title={entry.agent.executable_path}
-							>
-								{entry.agent.executable_path}
-							</span>
-						</div>
-					) : entry.status === 'unknown' ? (
-						<div className="flex items-center justify-between gap-2">
-							<span
-								className="truncate text-[11.5px]"
-								style={{ color: 'var(--danger, #ef4444)' }}
-								title={entry.error}
-								data-testid="agent-probe-error"
-							>
-								{entry.error ? `Error: ${entry.error}` : "Couldn't check engine status"}
-							</span>
-						</div>
-					) : (
-						<div className="flex items-center justify-between gap-2">
-							<span style={{ color: 'var(--fg-faint)' }}>
-								Not on $PATH. Try:{' '}
-								<span className="font-mono text-[11.5px]">{meta.binaryHint}</span>
-							</span>
-							<button
-								type="button"
-								onClick={(e) => {
-									e.stopPropagation();
-									onOpenDocs();
-								}}
-								className="text-[11.5px] underline-offset-2 hover:underline"
-								style={{ color: 'var(--primary)' }}
-							>
-								Docs →
-							</button>
-						</div>
-					)}
-				</div>
-			)}
-			{entry.status === 'missing' && meta.installCmd && (
-				<div
-					className="mt-2 font-mono text-[11px]"
-					style={{ color: 'var(--fg-faint)' }}
-					data-testid="agent-install-cmd"
-				>
-					{meta.installCmd}
-				</div>
-			)}
+			<code className="min-w-0 font-mono text-xs text-foreground [overflow-wrap:anywhere]">
+				{text}
+			</code>
+			<button
+				type="button"
+				aria-label={`Copy ${text}`}
+				onClick={() => void copyText(text, { successLabel: 'Copied' })}
+				className={`h-6 flex-none rounded-[var(--radius-xs)] px-2 text-xs text-muted-foreground hover:bg-[var(--bg-raised)] hover:text-foreground ${FOCUS}`}
+			>
+				Copy
+			</button>
 		</div>
 	);
 }
 
-function SkeletonRow() {
-	return (
-		<div className="flex gap-3" aria-hidden="true" data-testid="agent-skeleton">
-			<span
-				className="block h-3 w-20 animate-pulse rounded"
-				style={{ background: 'var(--bg-raised)' }}
-			/>
-			<span
-				className="block h-3 flex-1 animate-pulse rounded"
-				style={{ background: 'var(--bg-raised)' }}
-			/>
-		</div>
-	);
-}
-
-function StatusPill({ entry }: { entry: AgentDetectEntry }) {
-	if (entry.status === 'pending') {
-		return (
-			<span data-testid="status-pill" data-status="pending">
-				<StatusChip tone="faint" dot className="animate-pulse">
-					Scanning…
-				</StatusChip>
-			</span>
-		);
-	}
-	if (entry.status === 'detected') {
-		return (
-			<span data-testid="status-pill" data-status="detected">
-				<StatusChip tone="live" dot>
-					Detected
-				</StatusChip>
-			</span>
-		);
-	}
-	if (entry.status === 'unavailable') {
-		return (
-			<span data-testid="status-pill" data-status="unavailable">
-				<WslUnavailableChip title={entry.error} />
-			</span>
-		);
-	}
-	if (entry.status === 'unknown') {
-		return (
-			<span data-testid="status-pill" data-status="unknown">
-				<StatusChip tone="warn" dot>
-					Check failed
-				</StatusChip>
-			</span>
-		);
-	}
-	return (
-		<span data-testid="status-pill" data-status="missing">
-			<StatusChip tone="faint">Not on PATH</StatusChip>
-		</span>
-	);
-}
-
-function Pill({ children }: { children: React.ReactNode }) {
-	return (
-		<span
-			className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
-			style={{ background: 'var(--bg-raised)', color: 'var(--fg-muted)' }}
-		>
-			{children}
-		</span>
-	);
-}
-
-// ── Pure helpers (testable without DOM) ─────────────────────────────────
-
-/** Decide whether the auth-warning banner should render for the given
- *  selected agent. */
-export function shouldShowAuthWarning(agent: DetectedAgent | null | undefined): boolean {
-	return !!agent && agent.authed === false;
-}
-
-/** Build the payload we persist when an agent card is selected. */
-export function engineToPayload(agent: DetectedAgent): EngineStepPayload {
-	return {
-		agentId: agent.id,
-		display: agent.display,
-		executablePath: agent.executable_path,
-		version: agent.version,
-		authed: agent.authed,
+/** A program that isn't on the search path: point at it. */
+function OtherProgram({ onUse }: { onUse: (path: string) => void }) {
+	const [path, setPath] = useState('');
+	const [error, setError] = useState<string | null>(null);
+	const id = useId();
+	const use = () => {
+		const p = path.trim();
+		if (!/^(\/|[A-Za-z]:[\\/]|\\\\)/.test(p)) {
+			setError('Give the full path, starting with / or a drive letter.');
+			return;
+		}
+		setError(null);
+		onUse(p);
 	};
-}
-
-/** The offline fallback payload — exported so the summary step and tests
- *  share the same constant. */
-export const OFFLINE_PAYLOAD: EngineStepPayload = Object.freeze({
-	agentId: OFFLINE_AGENT_ID,
-	display: 'Offline (no engine)',
-	authed: null,
-});
-
-/** Look up the engine-noop entry in a verified registry index. */
-export function findEngineNoopEntry(index: RegistryIndex): RegistryEntry | undefined {
-	return index.pkgs.find((p) => p.name === ENGINE_NOOP_NPM_NAME);
+	return (
+		<div className="flex flex-col gap-1.5">
+			<label htmlFor={id} className={QUIET}>
+				Is yours somewhere else? Give its full path.
+			</label>
+			<div className="flex gap-2">
+				<input
+					id={id}
+					value={path}
+					onChange={(e) => setPath(e.target.value)}
+					onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && use()}
+					placeholder="/usr/local/bin/my-agent"
+					spellCheck={false}
+					aria-describedby={error ? `${id}-error` : undefined}
+					className={`h-8 min-w-0 flex-1 rounded-[var(--radius-sm)] border border-[var(--edge)] bg-[var(--bg-sunken)] px-3 font-mono text-xs text-foreground placeholder:text-muted-foreground ${FOCUS}`}
+				/>
+				<PanelButton kind="outline" onClick={use}>
+					Use it
+				</PanelButton>
+			</div>
+			{error && (
+				<p id={`${id}-error`} role="alert" className="text-xs text-[var(--danger-text)]">
+					{error}
+				</p>
+			)}
+		</div>
+	);
 }

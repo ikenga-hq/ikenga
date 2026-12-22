@@ -117,8 +117,8 @@ export function EngineSectionBody() {
 	const wslNotice = firstAgentUnavailableText(detected ?? []);
 
 	function handleChange() {
-		enterOnboardingEdit('engine');
-		void navigate({ to: '/onboarding/engine' });
+		enterOnboardingEdit();
+		void navigate({ to: '/onboarding' });
 	}
 
 	return (
