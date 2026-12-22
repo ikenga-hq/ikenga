@@ -1,0 +1,165 @@
+// The work tree's state for one project folder, shared by the tab and the
+// sidebar, and what a person may do to it here.
+
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useMemo, useState } from 'react';
+import { create } from 'zustand';
+import { accessStatus, disabledReason } from '@/lib/access/client';
+import { queryKeys } from '@/lib/query-keys';
+import { useShellStore } from '@/lib/shell/shell-store';
+import {
+	type ChangeRefusal,
+	type ChangesReply,
+	type ChangeWho,
+	type ChangesView,
+	changesView,
+	isRemoteWebSession,
+} from '@/lib/tauri-cmd';
+import { sessionName } from '@/shell/companion/seat-sessions';
+import { useSeatRoster } from '@/shell/companion/seat-roster';
+import { type SessionState, useSessionStates } from '@/shell/companion/session-state';
+
+const POLL_MS = 5000;
+
+/** The active project's folder, or `null` when it has none. */
+export function useChangesRoot(): string | null {
+	const root = useShellStore((s) => s.activeProject?.root_path);
+	return root?.replace(/(.)\/+$/, '$1') || null;
+}
+
+export function useChanges(root: string | null, on = true) {
+	return useQuery({
+		queryKey: queryKeys.changes.view(root ?? ''),
+		queryFn: () => changesView(root as string),
+		enabled: on && root !== null,
+		refetchInterval: POLL_MS,
+		staleTime: 1000,
+		retry: false,
+	});
+}
+
+export const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** What this person may do. The host decides; this only says so beforehand. */
+export function useMay(): { write: boolean; commit: boolean; why: string } {
+	const remote = isRemoteWebSession();
+	const { data, isPending } = useQuery({
+		queryKey: ['access', 'status'],
+		queryFn: accessStatus,
+		enabled: remote,
+		staleTime: 60_000,
+		retry: false,
+	});
+	return useMemo(() => {
+		const why = 'Only an owner can let you commit or revert.';
+		if (!remote) return { write: true, commit: true, why };
+		if (!data) return { write: !isPending, commit: !isPending, why };
+		const no = disabledReason('changes_stage', data);
+		return {
+			write: !no,
+			commit: !disabledReason('changes_commit', data),
+			// Outside a share it is this device or sign-in that is limited.
+			why: data.share || !no ? why : `${no}.`,
+		};
+	}, [remote, data, isPending]);
+}
+
+/** Things to keep while the tab is closed and opened again. */
+export const useDraft = create<{ byRoot: Record<string, string> }>(() => ({ byRoot: {} }));
+export const setDraft = (root: string, message: string) =>
+	useDraft.setState((s) => ({ byRoot: { ...s.byRoot, [root]: message } }));
+
+/** Runs one request at a time and shows its outcome everywhere at once. */
+export function useRun(root: string | null) {
+	const qc = useQueryClient();
+	const [busy, setBusy] = useState(false);
+	const [refused, setRefused] = useState<ChangeRefusal | null>(null);
+	const show = useCallback(
+		(view: ChangesView) => {
+			if (!root) return;
+			qc.setQueryData(queryKeys.changes.view(root), view);
+			void qc.invalidateQueries({ queryKey: queryKeys.changes.details(root) });
+			void qc.invalidateQueries({ queryKey: ['git-status'] });
+		},
+		[qc, root]
+	);
+	/** The reply, or `null` when it was refused or failed (and said so). */
+	const run = useCallback(
+		async (ask: (root: string) => Promise<ChangesReply>): Promise<ChangesReply | null> => {
+			if (!root || busy) return null;
+			setBusy(true);
+			setRefused(null);
+			try {
+				// A read that began before the write must not land after it.
+				await qc.cancelQueries({ queryKey: queryKeys.changes.view(root) });
+				const reply = await ask(root);
+				show(reply.view);
+				if (reply.refused) {
+					setRefused(reply.refused);
+					return null;
+				}
+				return reply;
+			} catch (e) {
+				setRefused({ code: 'error', message: errorText(e) });
+				return null;
+			} finally {
+				setBusy(false);
+			}
+		},
+		[root, busy, qc, show]
+	);
+	return { run, busy, refused, setRefused, show };
+}
+
+export interface WhoLooks {
+	/** "@lead", "@lead and @review", "Not known". */
+	nameOf: (who: readonly ChangeWho[]) => string;
+	/** The mark for all of them: the most urgent one's. */
+	mark: (who: readonly ChangeWho[]) => 'waiting' | 'failed' | 'working' | 'done';
+	/** One of them is working right now. */
+	working: (who: readonly ChangeWho[]) => boolean;
+	/** Its terminal is open, so it can be opened and asked. */
+	live: (id: string) => boolean;
+	stateOf: (id: string) => SessionState | null;
+}
+
+export function useWho(): WhoLooks {
+	const roster = useSeatRoster();
+	const states = useSessionStates(roster);
+	return useMemo(() => {
+		const seatOf = (id: string) =>
+			roster.seats.find((s) => s.session?.kind === 'terminal' && s.session.terminal_id === id);
+		const loose = (id: string) => roster.unseated.find((u) => u.id === id);
+		const stateOf = (id: string) => {
+			const seat = seatOf(id);
+			if (seat) return states.of(`seat:${seat.id}`);
+			return loose(id) ? states.of(`session:${id}`) : null;
+		};
+		const one = (w: ChangeWho) => {
+			const seat = seatOf(w.id)?.name ?? w.seat;
+			if (seat) return `@${seat}`;
+			return loose(w.id) ? sessionName(w.id) : 'A session that ended';
+		};
+		return {
+			nameOf: (who) => {
+				const names = [...new Set(who.map(one))];
+				if (names.length === 0) return 'Not known';
+				return names.length === 1
+					? names[0]!
+					: `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+			},
+			mark: (who) => {
+				const all = who.map((w) => stateOf(w.id)).filter((s) => s !== null);
+				if (all.some((s) => s.requests.length > 0)) return 'waiting';
+				if (all.some((s) => s.failure)) return 'failed';
+				return all.some((s) => s.group === 'working') ? 'working' : 'done';
+			},
+			working: (who) => who.some((w) => stateOf(w.id)?.group === 'working'),
+			live: (id) => {
+				const s = stateOf(id);
+				return s !== null && s.doing.kind !== 'over';
+			},
+			stateOf,
+		};
+	}, [roster, states]);
+}

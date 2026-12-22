@@ -5910,3 +5910,164 @@ export interface PkgScaffoldResult {
 export async function pkgScaffold(params: PkgScaffoldParams): Promise<PkgScaffoldResult> {
 	return invoke<PkgScaffoldResult>('pkg_scaffold', { params });
 }
+
+// ─── Changes: stage, commit, revert, undo ────────────────────────────────────
+//
+// Mirrors `src-tauri/src/server/shared/changes/mod.rs`, which says how each
+// case behaves. A write names what the person saw (`seen`, `head`, `staged`);
+// when that is out of date it comes back `refused` and nothing was done.
+
+export interface ChangeWho {
+	/** Its terminal id. */
+	id: string;
+	/** The seat it sat in when it made the change. */
+	seat: string | null;
+}
+
+export interface ChangeRow {
+	mark: ' ' | '-' | '+';
+	n: number;
+	text: string;
+}
+
+export interface ChangePart {
+	id: string;
+	kind: 'lines' | 'mode';
+	oldStart: number;
+	oldLines: number;
+	newStart: number;
+	newLines: number;
+	ticked: boolean;
+	/** Empty: not known. */
+	who: ChangeWho[];
+	/** Only from `changesFile`. */
+	rows?: ChangeRow[];
+}
+
+export interface ChangedFile {
+	path: string;
+	kind: 'edited' | 'new' | 'removed' | 'conflict' | 'submodule' | 'repository';
+	seen: string;
+	tick: 'in' | 'part' | 'out';
+	/** The staged version isn't what is on disk, nor a part of it. */
+	differs: boolean;
+	added: number | null;
+	removed: number | null;
+	opaque: 'binary' | 'large' | null;
+	lock: 'filter' | 'submodule' | 'repository' | 'conflict' | 'name' | null;
+	byPart: boolean;
+	parts: ChangePart[];
+}
+
+export interface ChangesView {
+	state: 'ready' | 'untracked' | 'inside';
+	branch: string | null;
+	detached: boolean;
+	head: string | null;
+	blocked: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'conflict' | null;
+	identity: boolean;
+	locked: boolean;
+	files: ChangedFile[];
+	staged: string;
+	committing: string | null;
+}
+
+export interface ChangeRefusal {
+	code: string;
+	message: string;
+	path?: string;
+}
+
+export interface ChangesReply {
+	refused?: ChangeRefusal;
+	/** The saved copy that undoes it. */
+	copy?: string;
+	/** An undone commit's message. */
+	message?: string;
+	view: ChangesView;
+}
+
+export interface ChangeItem {
+	path: string;
+	seen: string;
+	/** Part ids; absent for the whole file. */
+	parts?: string[];
+}
+
+export interface CommitRequest {
+	message: string;
+	head: string | null;
+	branch: string | null;
+	staged: string;
+	files: ChangeItem[];
+}
+
+export interface CommitProgress {
+	id: string;
+	state: 'running' | 'committed' | 'failed' | 'stopped' | 'timedOut';
+	reason: 'check' | 'signing' | 'moved' | 'git' | null;
+	output: string;
+	seconds: number;
+	oid: string | null;
+	files: number;
+	changedByHook: string[];
+	message: string;
+}
+
+export interface CommitSummary {
+	oid: string;
+	subject: string;
+	author: string;
+	at: number;
+	files: string[];
+}
+
+export interface CommitView {
+	oid: string;
+	message: string;
+	author: string;
+	at: number;
+	files: {
+		path: string;
+		kind: 'edited' | 'new' | 'removed';
+		added: number | null;
+		removed: number | null;
+		rows: ChangeRow[];
+	}[];
+	clipped: boolean;
+}
+
+export interface SavedCopy {
+	id: string;
+	at: number;
+	why: 'revert' | 'staged';
+	who: ChangeWho[];
+	files: string[];
+	restoredAt: number | null;
+}
+
+export const changesView = (root: string) => invoke<ChangesView>('changes_view', { root });
+export const changesFile = (root: string, path: string) =>
+	invoke<{ file: ChangedFile; hiddenRows: number } | null>('changes_file', { root, path });
+export const changesCommitsSince = (root: string, since: string) =>
+	invoke<CommitSummary[] | null>('changes_commits_since', { root, since });
+export const changesShowCommit = (root: string, oid: string) =>
+	invoke<CommitView | null>('changes_show_commit', { root, oid });
+export const changesCopies = (root: string) => invoke<SavedCopy[]>('changes_copies', { root });
+export const changesStage = (root: string, items: ChangeItem[], on: boolean) =>
+	invoke<ChangesReply>('changes_stage', { root, items, on });
+export const changesRevert = (root: string, items: ChangeItem[]) =>
+	invoke<ChangesReply>('changes_revert', { root, items });
+export const changesRestore = (root: string, copy: string) =>
+	invoke<ChangesReply>('changes_restore', { root, copy });
+export const changesStartTracking = (root: string) =>
+	invoke<ChangesReply>('changes_start_tracking', { root });
+/** Runs the project's own hooks. Only from a press on Commit. */
+export const changesCommit = (root: string, request: CommitRequest) =>
+	invoke<ChangesReply>('changes_commit', { root, request });
+export const changesCommitProgress = (root: string, id: string) =>
+	invoke<CommitProgress | null>('changes_commit_progress', { root, id });
+export const changesCommitStop = (root: string, id: string) =>
+	invoke<boolean>('changes_commit_stop', { root, id });
+export const changesUndoCommit = (root: string, oid: string) =>
+	invoke<ChangesReply>('changes_undo_commit', { root, oid });

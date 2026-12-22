@@ -10,6 +10,15 @@
  */
 
 export const queryKeys = {
+	// The Changes tab: one view per project folder, details under it.
+	changes: {
+		view: (root: string) => ['changes', 'view', root] as const,
+		details: (root: string) => ['changes', 'details', root] as const,
+		file: (root: string, path: string, seen: string) =>
+			['changes', 'details', root, 'file', path, seen] as const,
+		commit: (root: string, oid: string) => ['changes', 'details', root, 'commit', oid] as const,
+		copies: (root: string) => ['changes', 'details', root, 'copies'] as const,
+	},
 	sessions: {
 		all: ['claude_sessions'] as const,
 		list: (projectDir?: string | null) => ['claude_sessions', 'list', projectDir ?? 'all'] as const,

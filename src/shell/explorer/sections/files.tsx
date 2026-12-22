@@ -56,6 +56,8 @@ import {
 	DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useGitStatus } from '@/lib/shell/use-git-status';
+import { Segmented } from '@/components/ui/segmented';
+import { ChangedFiles } from './changed-files';
 import { handToChi } from '@/shell/companion/companion-store';
 import { EmptyState } from '@/components/states';
 import { useEffectiveMenu } from '@/lib/actions/store';
@@ -1203,6 +1205,10 @@ export function FilesSection(_ctx: { projectId: string }) {
 	const setShowHidden = useFilesStore((s) => s.setShowHidden);
 	const setShowIgnored = useFilesStore((s) => s.setShowIgnored);
 	const scrollerRef = useRef<HTMLDivElement | null>(null);
+	// "Changed" is about the project's own folder; extra folders stay in All.
+	const changedRoot = activeProject?.root_path?.replace(/(.)\/+$/, '$1') || null;
+	const [showing, setShowing] = useState<'all' | 'changed'>('all');
+	const changed = showing === 'changed' && changedRoot !== null;
 
 	// Index of the open root; headers at/above it stick to the top, those below
 	// stick to the bottom. `-1` (none open) → everything sticks to the top.
@@ -1310,7 +1316,31 @@ export function FilesSection(_ctx: { projectId: string }) {
 					</DropdownMenuContent>
 				</DropdownMenu>
 			</div>
-			<div ref={scrollerRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto">
+			{changedRoot && (
+				<div className="px-2 py-1.5">
+					<Segmented
+						ariaLabel="Which files"
+						items={[
+							{ id: 'all', label: 'All' },
+							{ id: 'changed', label: 'Changed' },
+						]}
+						value={showing}
+						onValueChange={(id) => setShowing(id === 'changed' ? 'changed' : 'all')}
+					/>
+				</div>
+			)}
+			{changed && changedRoot && (
+				<div className="min-h-0 flex-1 overflow-y-auto">
+					<ChangedFiles root={changedRoot} />
+				</div>
+			)}
+			{/* Kept while "Changed" shows, so the tree comes back as it was. */}
+			<div
+				ref={scrollerRef}
+				onScroll={onScroll}
+				hidden={changed}
+				className={cn('min-h-0 flex-1 overflow-auto', changed && 'hidden')}
+			>
 				{shouldFallbackToHome && (homeLoading || allowlistLoading) ? (
 					<div className="px-3 py-2 text-xs text-muted-foreground italic">Loading files…</div>
 				) : roots.length === 0 ? (

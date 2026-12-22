@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AgentRunsRouteImport } from './routes/agent-runs'
 import { Route as AutomationsRouteImport } from './routes/automations'
+import { Route as ChangesRouteImport } from './routes/changes'
 import { Route as ClaudeRouteRouteImport } from './routes/claude/route'
 import { Route as CronRouteImport } from './routes/cron'
 import { Route as InstallRouteImport } from './routes/install'
@@ -107,6 +108,11 @@ const AgentRunsRoute = AgentRunsRouteImport.update({
 const AutomationsRoute = AutomationsRouteImport.update({
   id: '/automations',
   path: '/automations',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ChangesRoute = ChangesRouteImport.update({
+  id: '/changes',
+  path: '/changes',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ClaudeRouteRoute = ClaudeRouteRouteImport.update({
@@ -523,6 +529,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof SettingsRouteRouteWithChildren
   '/agent-runs': typeof AgentRunsRoute
   '/automations': typeof AutomationsRoute
+  '/changes': typeof ChangesRoute
   '/cron': typeof CronRoute
   '/install': typeof InstallRoute
   '/packages': typeof PackagesRoute
@@ -607,6 +614,7 @@ export interface FileRoutesByTo {
   '/outbox': typeof OutboxRouteRouteWithChildren
   '/agent-runs': typeof AgentRunsRoute
   '/automations': typeof AutomationsRoute
+  '/changes': typeof ChangesRoute
   '/cron': typeof CronRoute
   '/install': typeof InstallRoute
   '/packages': typeof PackagesRoute
@@ -693,6 +701,7 @@ export interface FileRoutesById {
   '/settings': typeof SettingsRouteRouteWithChildren
   '/agent-runs': typeof AgentRunsRoute
   '/automations': typeof AutomationsRoute
+  '/changes': typeof ChangesRoute
   '/cron': typeof CronRoute
   '/install': typeof InstallRoute
   '/packages': typeof PackagesRoute
@@ -781,6 +790,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/agent-runs'
     | '/automations'
+    | '/changes'
     | '/cron'
     | '/install'
     | '/packages'
@@ -865,6 +875,7 @@ export interface FileRouteTypes {
     | '/outbox'
     | '/agent-runs'
     | '/automations'
+    | '/changes'
     | '/cron'
     | '/install'
     | '/packages'
@@ -950,6 +961,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/agent-runs'
     | '/automations'
+    | '/changes'
     | '/cron'
     | '/install'
     | '/packages'
@@ -1037,6 +1049,7 @@ export interface RootRouteChildren {
   SettingsRouteRoute: typeof SettingsRouteRouteWithChildren
   AgentRunsRoute: typeof AgentRunsRoute
   AutomationsRoute: typeof AutomationsRoute
+  ChangesRoute: typeof ChangesRoute
   CronRoute: typeof CronRoute
   InstallRoute: typeof InstallRoute
   PackagesRoute: typeof PackagesRoute
@@ -1094,6 +1107,13 @@ declare module '@tanstack/react-router' {
       path: '/automations'
       fullPath: '/automations'
       preLoaderRoute: typeof AutomationsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/changes': {
+      id: '/changes'
+      path: '/changes'
+      fullPath: '/changes'
+      preLoaderRoute: typeof ChangesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/claude': {
@@ -1810,6 +1830,7 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsRouteRoute: SettingsRouteRouteWithChildren,
   AgentRunsRoute: AgentRunsRoute,
   AutomationsRoute: AutomationsRoute,
+  ChangesRoute: ChangesRoute,
   CronRoute: CronRoute,
   InstallRoute: InstallRoute,
   PackagesRoute: PackagesRoute,
