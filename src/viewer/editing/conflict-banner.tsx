@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, FileX2, Loader2 } from 'lucide-react';
 import { cn } from '@/components/ui/utils';
 import type { Conflict } from './use-text-document';
+import { personOnly } from '@/lib/person-only';
 
 interface ConflictBannerProps {
 	conflict: Conflict;
@@ -38,7 +39,7 @@ export function ConflictBanner({
 				<BannerButton onClick={onKeepMine} disabled={busy}>
 					Save anyway (recreate it)
 				</BannerButton>
-				<BannerButton onClick={onDiscard} disabled={busy}>
+				<BannerButton {...personOnly} onClick={onDiscard} disabled={busy}>
 					Discard my changes
 				</BannerButton>
 			</div>
@@ -57,7 +58,7 @@ export function ConflictBanner({
 				<BannerButton onClick={onKeepMine} disabled={busy}>
 					Keep mine (overwrite)
 				</BannerButton>
-				<BannerButton onClick={onLoadTheirs} disabled={busy}>
+				<BannerButton {...personOnly} onClick={onLoadTheirs} disabled={busy}>
 					Load theirs (discard my changes)
 				</BannerButton>
 				<BannerButton onClick={() => setShowDiff((v) => !v)} aria-expanded={showDiff}>
@@ -79,6 +80,7 @@ function BannerButton({
 	disabled?: boolean;
 	children: React.ReactNode;
 	'aria-expanded'?: boolean;
+	'data-person-only'?: '';
 }) {
 	return (
 		<button

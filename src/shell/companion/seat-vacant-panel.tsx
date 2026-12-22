@@ -13,6 +13,7 @@
 
 import { cn } from '@/components/ui/utils';
 import type { SeatView } from '@/lib/tauri-cmd';
+import { personOnly } from '@/lib/person-only';
 import { engineRunsInTerminal } from './resolve-target';
 import { clearSeat, copyText, fillSeat, openSeatScratchpad, resumeSeat } from './seat-actions';
 import { engineResumeFlag, iykeVacant, notResumableText, padText, seatSessionRef, UNREPORTED } from './seat-model';
@@ -126,6 +127,7 @@ export function SeatVacantPanel({ seat }: { seat: SeatView }) {
 						type="button"
 						disabled={!seat.session}
 						title={seat.session ? 'Forget its session history; the scratchpad stays' : 'Already cleared'}
+						{...personOnly}
 						onClick={() => clearSeat(seat)}
 						className="h-[26px] rounded-[var(--radius-sm)] border border-[var(--border)] px-3 text-[11px] font-medium text-[var(--fg-muted)] enabled:hover:bg-[var(--bg-raised)] enabled:hover:text-[var(--fg)] disabled:cursor-not-allowed disabled:border-[var(--border-soft)] disabled:text-[var(--fg-faint)] disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 					>

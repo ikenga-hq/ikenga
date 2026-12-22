@@ -9,11 +9,10 @@
 // Chi seat row, WP-67). Pointer events rather than HTML5 DnD: see
 // `lib/panes/pointer-drag.ts`.
 //
-// Edge inset is 25% of the pane's width/height. Outside that ring the
-// zone is `'center'` (move-as-tab). Inside it, `'left'` / `'right'`
-// split the pane horizontally (panes side-by-side); `'top'` / `'bottom'`
-// split vertically. Edge zones are blocked when the tree is at the
-// 6-leaf cap; center still works.
+// While the pointer is over a pane, all five zones are drawn and named, and the
+// one under it is lit. The top and the bottom run the whole width; left, middle
+// and right share the height between them. With six panes the four edges can't
+// split and say so; the middle still takes the tab.
 
 import { useState } from 'react';
 
@@ -21,21 +20,24 @@ import { useDragState } from '@/lib/panes/drag-state';
 import { useDropTarget } from '@/lib/panes/pointer-drag';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useCompanionStore } from '@/shell/companion/companion-store';
-import { MAX_LEAVES, type PaneId } from '@/lib/panes/types';
+import { findLeaf } from '@/lib/panes/pane-reducer';
+import type { PaneId } from '@/lib/panes/types';
 import { cn } from '@/components/ui/utils';
-import { FloatingToastChip } from '@/components/ui/floating-toast-chip';
-
-const EDGE_INSET = 0.25;
+import { useTabLook } from './tab-look';
 
 type Zone = 'center' | 'top' | 'right' | 'bottom' | 'left';
 
-function detectZone(rect: DOMRect, x: number, y: number): Zone {
+/** Shares of the pane: the top and bottom bars, then the left and right. */
+const BAR = 0.2;
+const SIDE = 0.25;
+
+export function detectZone(rect: DOMRect, x: number, y: number): Zone {
 	const relX = (x - rect.left) / rect.width;
 	const relY = (y - rect.top) / rect.height;
-	if (relX < EDGE_INSET) return 'left';
-	if (relX > 1 - EDGE_INSET) return 'right';
-	if (relY < EDGE_INSET) return 'top';
-	if (relY > 1 - EDGE_INSET) return 'bottom';
+	if (relY < BAR) return 'top';
+	if (relY > 1 - BAR) return 'bottom';
+	if (relX < SIDE) return 'left';
+	if (relX > 1 - SIDE) return 'right';
 	return 'center';
 }
 
@@ -45,10 +47,6 @@ export function PaneDropZones({ paneId }: { paneId: PaneId }) {
 	const placeView = usePaneStore((s) => s.placeView);
 	const canSplit = usePaneStore((s) => s.canSplit());
 	const [hoverZone, setHoverZone] = useState<Zone | null>(null);
-	// §4.3: the drag-to-edge split entry point is blocked at the 6-leaf cap
-	// (edge zones stay lit but disabled, above); a dropped edge attempt there
-	// also surfaces the shared floating toast so the reason isn't silent.
-	const [showCapToast, setShowCapToast] = useState(false);
 
 	// No-op self-drag of a pane's only tab (pane-source only — dock id can
 	// never collide with a pane id).
@@ -76,7 +74,6 @@ export function PaneDropZones({ paneId }: { paneId: PaneId }) {
 			const zone = detectZone(el.getBoundingClientRect(), x, y);
 			// Edge zones are blocked at the 6-leaf cap; `center` still works.
 			if (zone !== 'center' && !canSplit) {
-				setShowCapToast(true);
 				d.end();
 				return;
 			}
@@ -110,54 +107,81 @@ export function PaneDropZones({ paneId }: { paneId: PaneId }) {
 			)}
 			data-testid={`drop-zone-${paneId}`}
 		>
-			<ZoneIndicator
-				zone={hoverZone}
-				dimmed={sameAsSrc && hoverZone === 'center'}
-				disabled={hoverZone !== null && hoverZone !== 'center' && !canSplit}
-			/>
-			{showCapToast && (
-				<FloatingToastChip
-					variant="notice"
-					anchor="pane-corner"
-					label={`Pane limit reached (${MAX_LEAVES}).`}
-					onDismiss={() => setShowCapToast(false)}
-					ttlMs={2500}
-				/>
+			{drag.active && hoverZone && (
+				<Zones paneId={paneId} over={hoverZone} canSplit={canSplit} here={sameAsSrc} />
 			)}
 		</div>
 	);
 }
 
-interface ZoneIndicatorProps {
-	zone: Zone | null;
-	dimmed: boolean;
-	/** §4.3: an edge zone at the 6-leaf cap — stays visible, disabled
-	 *  treatment, so the cap is legible mid-drag instead of the zone just
-	 *  not lighting up. */
-	disabled: boolean;
-}
+const SPLIT: Readonly<Record<Exclude<Zone, 'center'>, string>> = {
+	top: 'Split up',
+	left: 'Split left',
+	right: 'Split right',
+	bottom: 'Split down',
+};
 
-function ZoneIndicator({ zone, dimmed, disabled }: ZoneIndicatorProps) {
-	if (!zone) return null;
-	const base = cn(
-		'absolute transition-opacity',
-		disabled
-			? 'border-2 border-muted-foreground/40 bg-muted-foreground/10 cursor-not-allowed'
-			: 'border-2 border-primary/70 bg-primary/15'
+function Zones({
+	paneId,
+	over,
+	canSplit,
+	here,
+}: {
+	paneId: PaneId;
+	over: Zone;
+	canSplit: boolean;
+	/** The tab is in this pane already. */
+	here: boolean;
+}) {
+	const lookOf = useTabLook();
+	const open = usePaneStore((s) => {
+		const leaf = findLeaf(s.root, paneId);
+		return leaf?.tabs[leaf.activeTabIdx] ?? null;
+	});
+	const beside = open && open.kind !== 'new' ? lookOf(open, paneId).label : null;
+	const zone = (z: Zone) => {
+		const blocked = z !== 'center' && !canSplit;
+		return (
+			<div
+				data-zone={z}
+				data-over={over === z || undefined}
+				className={cn(
+					'flex min-w-0 items-center justify-center overflow-hidden rounded-[var(--radius-md)] border-2 px-2 text-center text-[13px] leading-tight',
+					blocked
+						? 'border-transparent bg-[var(--bg-surface)] text-muted-foreground'
+						: over === z
+							? 'border-[var(--fg)] bg-[var(--bg-raised)] text-foreground'
+							: 'border-dashed border-[var(--fg-muted)] bg-[var(--bg-raised)] text-foreground'
+				)}
+			>
+				{z === 'center' ? (
+					<span className="min-w-0">
+						{here ? 'It’s here already' : 'Open here'}
+						{!here && beside && (
+							<span className="block truncate text-xs text-muted-foreground">beside {beside}</span>
+						)}
+					</span>
+				) : blocked ? (
+					z === 'bottom' ? (
+						`Six panes is the most. Close one to split again.`
+					) : (
+						'Can’t split'
+					)
+				) : (
+					SPLIT[z]
+				)}
+			</div>
+		);
+	};
+	return (
+		<div className="pointer-events-none grid h-full w-full grid-rows-[1fr_3fr_1fr] gap-2 bg-background p-2">
+			{zone('top')}
+			<div className="grid min-h-0 grid-cols-[1fr_2fr_1fr] gap-2">
+				{zone('left')}
+				{zone('center')}
+				{zone('right')}
+			</div>
+			{zone('bottom')}
+		</div>
 	);
-	const positional = (() => {
-		switch (zone) {
-			case 'center':
-				return 'inset-3 rounded-md';
-			case 'left':
-				return 'left-0 top-0 bottom-0 w-1/4 rounded-r-md';
-			case 'right':
-				return 'right-0 top-0 bottom-0 w-1/4 rounded-l-md';
-			case 'top':
-				return 'top-0 left-0 right-0 h-1/4 rounded-b-md';
-			case 'bottom':
-				return 'bottom-0 left-0 right-0 h-1/4 rounded-t-md';
-		}
-	})();
-	return <div className={cn(base, positional, dimmed && 'opacity-30')} />;
 }

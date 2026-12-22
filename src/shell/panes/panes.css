@@ -38,7 +38,12 @@
 	 * of overflowing the strip. */
 	.leaf [role='tab'] {
 		min-width: 0 !important;
-		max-width: 64px !important;
+		max-width: 120px !important;
+	}
+
+	/* The name needs the room more; pinning is in the tab's menu too. */
+	.leaf [role='tab'] [aria-label='Pin tab'] {
+		display: none;
 	}
 }
 

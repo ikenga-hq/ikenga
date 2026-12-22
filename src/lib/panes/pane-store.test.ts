@@ -42,12 +42,15 @@ describe('closedHistory', () => {
 		const newPaneId = usePaneStore.getState().focusedId;
 		store.addTab(newPaneId, { kind: 'route', path: '/a' });
 		store.addTab(newPaneId, { kind: 'route', path: '/b' });
-		// pane has [/, /a, /b] — splitFocused opens '/' in the new pane.
+		// pane has [/a, /b]: the first took the place of the empty tab.
 		usePaneStore.getState().closeFocusedPane();
 		const history = usePaneStore.getState().closedHistory;
-		// All three pushed, last-in-stack is /b.
-		expect(history).toHaveLength(3);
-		expect(history.map((v) => (v as { path?: string }).path)).toEqual(['/', '/a', '/b']);
+		// Both pushed, last-in-stack is /b.
+		expect(history.map((v) => (v as { path?: string }).path)).toEqual(['/a', '/b']);
+		// An empty pane is nothing to reopen.
+		usePaneStore.getState().splitFocused('horizontal');
+		usePaneStore.getState().closeFocusedPane();
+		expect(usePaneStore.getState().closedHistory).toHaveLength(2);
 	});
 });
 

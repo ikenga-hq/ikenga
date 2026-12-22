@@ -38,8 +38,8 @@ const kill = vi.fn();
 const route: PaneView = { kind: 'route', path: '/' };
 const view = (sessionId: string): PaneView => ({ kind: 'terminal', sessionId });
 
-/** `front`: what is in front of the shell with pid 10; `null` can't be seen. */
-function terminal(id: string, tab: Partial<TerminalTab> = {}, front?: [string, number] | null) {
+/** `atPrompt`: what the host says; `null` when it can't tell. */
+function terminal(id: string, tab: Partial<TerminalTab> = {}, atPrompt: boolean | null = true) {
 	useTerminalStore.setState((s) => ({
 		tabs: [
 			...s.tabs,
@@ -68,11 +68,7 @@ function terminal(id: string, tab: Partial<TerminalTab> = {}, front?: [string, n
 		terminal_id: id,
 		pty_id: `pty-${id}`,
 		status: 'running',
-		child_pid: 10,
-		foreground_command:
-			front === null
-				? null
-				: { name: front?.[0] ?? 'bash', pid: front?.[1] ?? 10, args: [], cwd: null },
+		at_prompt: atPrompt,
 	} as unknown as TerminalDescriptor);
 }
 let listed: TerminalDescriptor[] = [];
@@ -103,7 +99,7 @@ beforeEach(() => {
 
 describe('closing a tab', () => {
 	it('leaves a running agent running, and keeps its record', async () => {
-		terminal('a', agent);
+		terminal('a', agent, false);
 		open(view('a'));
 		expect(await closed()).toEqual({ running: ['a'], ended: [], failed: [] });
 		expect(kill).not.toHaveBeenCalled();
@@ -111,25 +107,19 @@ describe('closing a tab', () => {
 		expect(tab('a')).toMatchObject({ status: 'running', closed: true });
 	});
 
-	it('leaves an agent running even when its shell looks idle', async () => {
-		// The shell around the agent is in front as well. Only its hooks say
-		// that it has left.
-		terminal('a', agent, ['bash', 10]);
-		terminal('left', { ...agent, claudeSessionId: null, lastClaudeSessionId: 's' }, ['bash', 10]);
-		open(view('a'));
-		expect((await closed()).running).toEqual(['a']);
+	it('ends an agent’s terminal once the agent has left it', async () => {
+		terminal('left', agent, true);
 		open(view('left'));
 		expect((await closed()).ended).toEqual(['left']);
 	});
 
-	it.each<[string, Partial<TerminalTab>, [string, number] | null]>([
-		['a command in a shell', {}, ['node', 22]],
-		['a script by the same name as the shell', {}, ['bash', 22]],
-		['a terminal opened for a command', { spec: { cwd: '/w', cmd: ['ssh', 'box'] } }, ['ssh', 10]],
-		['a script it was opened with', { spec: { cwd: '/w', cmd: ['bash', 'x.sh'] } }, ['bash', 10]],
-		['one whose process can’t be seen', {}, null],
-	])('leaves %s running', async (_, t, front) => {
-		terminal('t', t, front);
+	it.each<[string, Partial<TerminalTab>, boolean | null]>([
+		['a command or a background job', {}, false],
+		['a script it was opened with', { spec: { cwd: '/w', cmd: ['bash', 'x.sh'] } }, true],
+		['a one-line script', { spec: { cwd: '/w', cmd: ['bash', '-lc', 'read x'] } }, true],
+		['one the host can’t tell about', {}, null],
+	])('leaves %s running', async (_, t, atPrompt) => {
+		terminal('t', t, atPrompt);
 		open(view('t'));
 		expect((await closed()).running).toEqual(['t']);
 		expect(kill).not.toHaveBeenCalled();
@@ -151,8 +141,8 @@ describe('closing a tab', () => {
 	});
 
 	it('ends what a person asked to end, and nothing beside it', async () => {
-		terminal('a', agent);
-		terminal('b', agent);
+		terminal('a', agent, false);
+		terminal('b', agent, false);
 		open(view('a'), view('b'));
 		const gone = vi.fn();
 		const off = onPutAway(gone);
@@ -166,7 +156,7 @@ describe('closing a tab', () => {
 	});
 
 	it('says so when one couldn’t be ended', async () => {
-		terminal('a', agent);
+		terminal('a', agent, false);
 		const pty = mocks.ptys.get('a');
 		if (pty) pty.kill = () => Promise.reject(new Error('gone away'));
 		open(view('a'));
@@ -217,7 +207,7 @@ describe('closing a tab', () => {
 	});
 
 	it('lets the studio go without ending its terminal', async () => {
-		terminal('t', { ...agent, owner: { kind: 'studio', paneId: 'p', artifactPath: '/x' } });
+		terminal('t', { ...agent, owner: { kind: 'studio', paneId: 'p', artifactPath: '/x' } }, false);
 		open({
 			kind: 'artifact-studio',
 			path: '/x.html',
@@ -250,9 +240,9 @@ describe('closing a tab', () => {
 describe('what to ask about', () => {
 	const after = makeLeaf(route);
 	it('is what would go on out of sight, and nothing else', async () => {
-		terminal('agent', agent);
+		terminal('agent', agent, false);
 		terminal('prompt');
-		terminal('dev', {}, ['node', 22]);
+		terminal('dev', {}, false);
 		terminal('over', { status: 'exited' });
 		terminal('hosted', { spec: { cwd: '/w', cmd: ['claude'], conversationId: 'c1' } });
 		const views = ['agent', 'prompt', 'dev', 'over', 'hosted'].map(view);
@@ -277,7 +267,7 @@ describe('reopening a closed terminal', () => {
 	};
 
 	it('shows the one that still runs again', async () => {
-		terminal('a', agent);
+		terminal('a', agent, false);
 		open(view('a'));
 		await closed();
 		await reopen();
@@ -286,7 +276,7 @@ describe('reopening a closed terminal', () => {
 	});
 
 	it('shows one that has ended since, so it can be resumed', async () => {
-		terminal('a', agent);
+		terminal('a', agent, false);
 		open(view('a'));
 		await closed(['a']);
 		await reopen();
@@ -295,7 +285,7 @@ describe('reopening a closed terminal', () => {
 	});
 
 	it('passes over one nothing is left of, and doesn’t open one twice', async () => {
-		terminal('a', agent);
+		terminal('a', agent, false);
 		open(view('a'));
 		usePaneStore.setState({ closedHistory: [route, view('gone')] });
 		await reopen();
@@ -306,8 +296,8 @@ describe('reopening a closed terminal', () => {
 	});
 
 	it('forgets an ended one once it can’t be reopened', async () => {
-		terminal('a', agent);
-		terminal('b', agent);
+		terminal('a', agent, false);
+		terminal('b', agent, false);
 		open(view('a'));
 		await closed(['a']);
 		expect(tab('a')).toBeDefined();

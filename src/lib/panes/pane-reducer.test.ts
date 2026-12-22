@@ -78,7 +78,7 @@ describe('splitLeaf', () => {
 		expect(leafCount(blocked.root)).toBe(6);
 	});
 
-	it('opens the home route in the new sibling instead of cloning the active tab', () => {
+	it('opens an empty pane beside it instead of cloning the active tab', () => {
 		const leaf = makeLeaf({ kind: 'route', path: '/inbox' });
 		const withSecondTab = addTab(leaf, leaf.id, { kind: 'route', path: '/finance' });
 		const switched = switchTab(withSecondTab, leaf.id, 1);
@@ -87,7 +87,7 @@ describe('splitLeaf', () => {
 		const split = r.root as SplitNode;
 		const newLeaf = split.children.find((c) => c.type === 'leaf' && c.id !== leaf.id) as LeafNode;
 		expect(newLeaf.tabs).toHaveLength(1);
-		expect(newLeaf.tabs[0]).toEqual({ kind: 'route', path: '/' });
+		expect(newLeaf.tabs[0]).toEqual({ kind: 'new' });
 	});
 });
 
@@ -198,10 +198,22 @@ describe('tabs', () => {
 		expect(leafCount(r.root)).toBe(1);
 	});
 
-	it('closeTab on the last tab of the only pane is rejected', () => {
+	it('closeTab on the last tab of the only pane leaves the pane empty', () => {
 		const root = newRoute('/a');
 		const r = closeTab(root, root.id, 0, root.id);
-		expect(r.ok).toBe(false);
+		expect(r).toMatchObject({ ok: true, paneClosed: false, focusedId: root.id });
+		expect(r.root).toEqual({ ...root, tabs: [{ kind: 'new' }], activeTabIdx: 0 });
+		// Nothing is left to close then.
+		expect(closeTab(r.root, root.id, 0, root.id).ok).toBe(false);
+	});
+
+	it('what opens takes the place of an empty tab', () => {
+		const root = closeTab(newRoute('/a'), 'x', 0, 'x').root as LeafNode;
+		const empty = { ...root, tabs: [{ kind: 'new' as const }] };
+		const file = { kind: 'artifact' as const, path: '/w/a.md' };
+		expect((addTab(empty, root.id, file) as LeafNode).tabs).toEqual([file]);
+		const nav = navigateFocused(empty, root.id, '/todos') as LeafNode;
+		expect(nav.tabs).toEqual([{ kind: 'route', path: '/todos' }]);
 	});
 });
 
@@ -289,8 +301,8 @@ describe('moveTab', () => {
 		const left = findLeaf(r.root, ids[0])!;
 		const right = findLeaf(r.root, ids[1])!;
 		expect(left.tabs).toHaveLength(1);
-		expect(right.tabs).toHaveLength(2);
-		expect((right.tabs[1] as { path: string }).path).toBe('/moved');
+		// It takes the place of the empty tab the split opened.
+		expect(right.tabs).toEqual([{ kind: 'route', path: '/moved' }]);
 	});
 
 	it('splits the dst pane and places the moved tab in the new sibling (right edge)', () => {
@@ -317,6 +329,7 @@ describe('moveTab', () => {
 		let root: PaneNode = newRoute('/a');
 		root = splitLeaf(root, (root as LeafNode).id, 'horizontal').root;
 		const ids = leafIds(root);
+		root = addTab(root, ids[1], { kind: 'route', path: '/stays' });
 		root = addTab(root, ids[1], { kind: 'route', path: '/payload' });
 
 		const r = moveTab(root, ids[1], 1, ids[0], 'left', ids[1]);
@@ -355,7 +368,7 @@ describe('moveTab', () => {
 		expect(r.ok).toBe(true);
 		expect(leafCount(r.root)).toBe(MAX_LEAVES); // no new pane
 		const dst = findLeaf(r.root, ids[1])!;
-		expect(dst.tabs).toHaveLength(2);
+		expect(dst.tabs).toEqual([{ kind: 'route', path: '/p' }]);
 	});
 
 	it('refuses same-pane single-tab move (would be no-op)', () => {
@@ -374,7 +387,7 @@ describe('moveTab', () => {
 		expect(leafCount(r.root)).toBe(1);
 		const surviving = r.root as LeafNode;
 		expect(surviving.id).toBe(ids[1]);
-		expect(surviving.tabs).toHaveLength(2);
+		expect(surviving.tabs).toEqual([{ kind: 'route', path: '/a' }]);
 	});
 });
 

@@ -120,7 +120,7 @@ export function splitLeaf(root: PaneNode, leafId: PaneId, direction: PaneDirecti
 	}
 	const target = findLeaf(root, leafId);
 	if (!target) return { root, newLeafId: null, ok: false };
-	const newLeaf = makeLeaf({ kind: 'route', path: '/' });
+	const newLeaf = makeLeaf({ kind: 'new' });
 	const newRoot = applySplit(root, leafId, direction, newLeaf);
 	return { root: newRoot, newLeafId: newLeaf.id, ok: true };
 }
@@ -238,12 +238,14 @@ export function setSplitSizes(root: PaneNode, path: number[], sizes: number[]): 
 	};
 }
 
+/** `leaf` with `view` as its last tab, shown. It takes the place of "New tab". */
+function withTab(leaf: LeafNode, view: PaneView): LeafNode {
+	const tabs = [...leaf.tabs.filter((t) => t.kind !== 'new'), view];
+	return { ...leaf, tabs, activeTabIdx: tabs.length - 1 };
+}
+
 export function addTab(root: PaneNode, leafId: PaneId, view: PaneView): PaneNode {
-	return mapLeaves(root, (leaf) =>
-		leaf.id === leafId
-			? { ...leaf, tabs: [...leaf.tabs, view], activeTabIdx: leaf.tabs.length }
-			: leaf
-	);
+	return mapLeaves(root, (leaf) => (leaf.id === leafId ? withTab(leaf, view) : leaf));
 }
 
 /** Replace the leaf's active tab with `view` (preserving its `pinned` flag).
@@ -366,6 +368,14 @@ export function closeTab(
 	if (leaf.tabs[tabIdx].pinned) {
 		// Pinned tabs stay put. Caller must unpin first.
 		return { root, focusedId: currentFocusedId, paneClosed: false, ok: false };
+	}
+	if (leaf.tabs.length === 1 && leafCount(root) === 1) {
+		// The last pane stays, with nothing open in it.
+		if (leaf.tabs[0]?.kind === 'new') {
+			return { root, focusedId: currentFocusedId, paneClosed: false, ok: false };
+		}
+		const empty: LeafNode = { ...leaf, tabs: [{ kind: 'new' }], activeTabIdx: 0 };
+		return { root: empty, focusedId: leaf.id, paneClosed: false, ok: true };
 	}
 	if (leaf.tabs.length === 1) {
 		const r = closeLeaf(root, leafId, currentFocusedId);
@@ -494,9 +504,7 @@ export function moveTab(
 	}
 
 	if (mode === 'append') {
-		newRoot = mapLeaves(newRoot, (l) =>
-			l.id === dstLeafId ? { ...l, tabs: [...l.tabs, movedView], activeTabIdx: l.tabs.length } : l
-		);
+		newRoot = addTab(newRoot, dstLeafId, movedView);
 		return { root: newRoot, focusedId: dstLeafId, ok: true };
 	}
 
@@ -561,7 +569,7 @@ export function navigateFocused(root: PaneNode, focusedId: PaneId, path: string)
 		// identity forward: this is a content swap of the same slot (global
 		// nav to a new path), not a new tab, so it shouldn't read as one to
 		// identity-keyed consumers (pane.tsx's PaneBody key).
-		if (active && active.kind === 'route') {
+		if (active && (active.kind === 'route' || active.kind === 'new')) {
 			const replacement = carryTabUid(active, { kind: 'route', path } as PaneView);
 			const tabs = leaf.tabs.map((t, i) => (i === leaf.activeTabIdx ? replacement : t));
 			return { ...leaf, tabs };

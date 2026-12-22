@@ -280,7 +280,12 @@ export function StudioLoupe({ path, paneId, attachedTerminalId }: StudioLoupePro
 				<StudioNotice
 					state="studio-blocked"
 					actions={[
-						{ label: 'Discard my edits', run: () => void doc.cancel(), disabled: busy !== null },
+						{
+							label: 'Discard my edits',
+							run: () => void doc.cancel(),
+							disabled: busy !== null,
+							personOnly: true,
+						},
 					]}
 				>
 					{doc.blocked}

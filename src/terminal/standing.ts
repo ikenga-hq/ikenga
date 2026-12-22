@@ -52,9 +52,6 @@ function isPromptShell(argv: readonly string[]): boolean {
 	return argv.slice(1).every((a) => a.startsWith('-') && !/^-[a-z]*c/.test(a));
 }
 
-const SHELL = /^-?(bash|zsh|sh|fish|dash|ksh|nu|csh|tcsh|pwsh|powershell|cmd)(\.exe)?$/i;
-const isShell = (name: string) => SHELL.test(name.split(/[/\\]/).pop() ?? '');
-
 export type Standing =
 	/** Its process is over. */
 	| 'over'
@@ -73,14 +70,7 @@ export function standingOf(tab: TerminalTab, listed: Listed | null): Standing {
 	const d = listed ? descriptorOf(tab, listed.list) : null;
 	if (!d) return listed?.whole && tab.ptyId ? 'over' : 'busy';
 	if (d.status === 'exited') return 'over';
-	const front = d.foreground_command;
-	if (!front || d.child_pid == null || front.pid !== d.child_pid || !isShell(front.name)) {
-		return 'busy';
-	}
-	if (tab.spec.wrap) {
-		// The shell around an agent is in front too while the agent runs. Only
-		// the agent's own word says that it has left.
-		return !tab.claudeSessionId && tab.lastClaudeSessionId ? 'idle' : 'busy';
-	}
-	return isPromptShell(tab.spec.cmd) ? 'idle' : 'busy';
+	// An agent's terminal is a shell around it: with the agent gone, one at its
+	// prompt like any other.
+	return d.at_prompt === true && (tab.spec.wrap || isPromptShell(tab.spec.cmd)) ? 'idle' : 'busy';
 }

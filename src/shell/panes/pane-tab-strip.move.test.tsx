@@ -4,7 +4,9 @@
 // alternative to drag-reorder that WCAG 2.5.7 requires — plus
 // "Move to new pane" right/down.
 
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // `PaneTabStrip` gets its label logic from `./pane-view-label` (not mocked
@@ -37,6 +39,10 @@ function hydrateTwoTabs() {
 	return leaf;
 }
 
+function inApp(ui: ReactElement) {
+	return render(<QueryClientProvider client={new QueryClient()}>{ui}</QueryClientProvider>);
+}
+
 beforeEach(() => {
 	document.body.innerHTML = '';
 });
@@ -44,7 +50,7 @@ beforeEach(() => {
 describe('PaneTabStrip context menu (§6A.2, §6A.10)', () => {
 	it('offers Move left/right and Move to new pane, and drops Split right/down', () => {
 		const leaf = hydrateTwoTabs();
-		render(<PaneTabStrip leaf={leaf} isFocused />);
+		inApp(<PaneTabStrip leaf={leaf} isFocused />);
 
 		const tabs = screen.getAllByRole('tab');
 		expect(tabs).toHaveLength(2);
@@ -69,7 +75,7 @@ describe('PaneTabStrip context menu (§6A.2, §6A.10)', () => {
 
 	it('reorders on "Move left"', () => {
 		const leaf = hydrateTwoTabs();
-		render(<PaneTabStrip leaf={leaf} isFocused />);
+		inApp(<PaneTabStrip leaf={leaf} isFocused />);
 
 		fireEvent.contextMenu(screen.getAllByRole('tab')[1]);
 		fireEvent.click(screen.getByText('Move left'));

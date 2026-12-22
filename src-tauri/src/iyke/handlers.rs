@@ -118,6 +118,9 @@ pub struct ClosedTerminal {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionResult {
     pub matched: bool,
+    /// Why it wasn't done although it was found.
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// HTTP response for the click/type/key endpoints. Mirrors the iframe bridge's
@@ -1191,7 +1194,7 @@ pub async fn post_click(
     } else {
         ActionResponse {
             ok: false,
-            error: Some("target not found".into()),
+            error: Some(result.error.unwrap_or_else(|| "target not found".into())),
         }
     }))
 }

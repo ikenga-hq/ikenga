@@ -672,6 +672,7 @@ export function seatMenuItems(
 	items.push(
 		{
 			label: 'End session',
+			personOnly: true,
 			sub: 'the seat stays',
 			disabled: vacant || conversation,
 			title: vacant
@@ -753,7 +754,7 @@ export function sessionMenuItems(session: UnseatedSession, isTarget: boolean, mo
 			{ label: 'Remove from Companion', run: () => useCompanionStore.getState().closeTab(idx) }
 		);
 	}
-	items.push({ sep: true }, { label: 'End session', disabled: !live, run: () => void endUnseatedSession(session.id) });
+	items.push({ sep: true }, { label: 'End session', personOnly: true, disabled: !live, run: () => void endUnseatedSession(session.id) });
 	return items;
 }
 

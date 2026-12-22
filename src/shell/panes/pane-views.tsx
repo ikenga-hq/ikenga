@@ -7,6 +7,7 @@ import { TerminalView } from './views/terminal-view';
 import { ArtifactView } from './views/artifact-view';
 import { ArtifactStudioView } from './views/artifact-studio-view';
 import { ScratchpadView } from './views/scratchpad-view';
+import { NewTabView } from './views/new-tab-view';
 
 // The transcript, composer and Markdown load with the first conversation.
 const ConversationPaneView = lazy(() => import('./views/conversation-view'));
@@ -42,6 +43,8 @@ export function PaneBody({ paneId, view }: PaneBodyProps) {
 					<ConversationPaneView paneId={paneId} sessionId={view.sessionId} />
 				</Suspense>
 			);
+		case 'new':
+			return <NewTabView paneId={paneId} />;
 	}
 }
 
