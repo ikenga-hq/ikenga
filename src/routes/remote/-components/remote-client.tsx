@@ -7,13 +7,14 @@
 // instructing, not for editing. A `full` device or a password session gets
 // the full shell and can still open `/remote` by hand.
 //
-// A session row opens its conversation read-only (`conversation-screen.tsx`),
-// a screen of this same page (`use-remote-view.ts`).
+// A session row opens its conversation read-only (`conversation-screen.tsx`)
+// and *New run* starts one (`new-run.tsx`); both are screens of this same page
+// (`use-remote-view.ts`).
 //
 // Every control that needs a cap this credential lacks is disabled with the
 // reason (`disabledReason`, §1.5); the daemon or broker decides regardless.
 
-import { ChevronRight, Send } from 'lucide-react';
+import { ChevronRight, Plus, Send } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 
 import { StatusChip } from '@/components/ui/status-chip';
@@ -45,6 +46,7 @@ import { PwaUpdateBanner } from '@/shell/pwa/pwa-update-banner';
 
 import { ConversationScreen } from './conversation-screen';
 import { RemoteInbox, SectionHead } from './inbox';
+import { NewRunScreen } from './new-run';
 import {
 	type AnnotatedRow,
 	credentialLine,
@@ -124,16 +126,30 @@ export function RemoteClient() {
 				className={`${D05_FOCUS} grid h-dvh justify-items-center bg-[var(--bg-base)] sm:py-6`}
 			>
 				<div className="flex h-full min-h-0 w-full max-w-[390px] flex-col overflow-hidden border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--fg)] sm:rounded-xl sm:border">
-					<ConversationScreen
-						key={JSON.stringify(view.source)}
-						source={view.source}
-						title={view.title}
-						sessionLive={isSessionLive(sessions, view.source)}
-						status={status}
-						pendingAsks={asks.filter((a) => !a.resolvedAt).length}
-						onBack={back}
-						onOpenInbox={goHome}
-					/>
+					{view.kind === 'new-run' ? (
+						<NewRunScreen
+							status={status}
+							onBack={back}
+							onStarted={(runId) => {
+								open(
+									{ kind: 'conversation', source: { kind: 'run', runId }, title: null },
+									{ replace: true }
+								);
+								void refresh();
+							}}
+						/>
+					) : (
+						<ConversationScreen
+							key={JSON.stringify(view.source)}
+							source={view.source}
+							title={view.title}
+							sessionLive={isSessionLive(sessions, view.source)}
+							status={status}
+							pendingAsks={asks.filter((a) => !a.resolvedAt).length}
+							onBack={back}
+							onOpenInbox={goHome}
+						/>
+					)}
 				</div>
 			</div>
 		);
@@ -179,6 +195,7 @@ export function RemoteClient() {
 							/>
 						))}
 					</ul>
+					{status && <NewRunButton status={status} onClick={() => open({ kind: 'new-run' })} />}
 				</section>
 
 				{status && <RemoteInbox rows={asks} status={status} onDecided={() => void refresh()} />}
@@ -255,6 +272,26 @@ export function SessionItem({
 				</p>
 			)}
 		</li>
+	);
+}
+
+function NewRunButton({ status, onClick }: { status: AccessStatus; onClick: () => void }) {
+	const blocked = disabledReason('chi_run', status);
+	return (
+		<div className="flex items-center gap-2 border-t border-[var(--border-soft)] px-3 py-2">
+			<button
+				type="button"
+				disabled={Boolean(blocked)}
+				onClick={onClick}
+				className="inline-flex min-h-9 flex-none items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] px-3 text-[length:var(--text-micro)] font-medium text-[var(--fg)] disabled:opacity-45"
+			>
+				<Plus aria-hidden className="size-3.5" />
+				New run
+			</button>
+			{blocked && (
+				<span className="text-[length:var(--text-micro)] text-[var(--fg-faint)]">{blocked}</span>
+			)}
+		</div>
 	);
 }
 

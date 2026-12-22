@@ -8,7 +8,9 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ConversationSource } from '@/lib/conversation/use-conversation';
 
 export type RemoteView =
-	{ kind: 'home' } | { kind: 'conversation'; source: ConversationSource; title: string | null };
+	| { kind: 'home' }
+	| { kind: 'new-run' }
+	| { kind: 'conversation'; source: ConversationSource; title: string | null };
 
 const HOME: RemoteView = { kind: 'home' };
 

@@ -1742,7 +1742,12 @@ async fn claude_one_off_task(
                         ChatEvent::AskUserQuestion { .. } if deny_prompts => {
                             policy_violation = Some(POLICY_PROMPT_ERROR);
                         }
-                        ChatEvent::ControlRequest { subtype, .. } if subtype == "permission" => {
+                        // Nobody can answer: stdin closed with the prompt. The
+                        // row says so until the run ends (it may carry on
+                        // without the tool, or sit there until cancelled).
+                        ChatEvent::ControlRequest { subtype, .. }
+                            if matches!(subtype.as_str(), "permission" | "can_use_tool") =>
+                        {
                             cache_update_status(&db, &run_id, "awaiting_auth", None)
                                 .await
                                 .ok();

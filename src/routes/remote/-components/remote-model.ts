@@ -244,7 +244,7 @@ export function dispatchTargets(rows: SessionRow[]): DispatchTarget[] {
 	return rows.flatMap((r) => (r.target ? [r.target] : []));
 }
 
-export const NO_AGENT_TARGET = 'No agent is running — start one from the full app';
+export const NO_AGENT_TARGET = 'No agent is running. Start a run above.';
 
 /** Why a terminal target is no longer safe to write to, or `null` when its
  *  foreground (re-read right before the write) is still an agent CLI. */

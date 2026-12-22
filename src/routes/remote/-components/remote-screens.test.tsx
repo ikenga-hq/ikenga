@@ -31,6 +31,7 @@ vi.mock('@/lib/access/client', async (importOriginal) => ({
 vi.mock('@/lib/iyke/terminal-hooks', () => ({ fetchStatuslineSnapshots: async () => ({}) }));
 
 import { PUSH_OPEN_STORAGE_KEY } from '@/lib/pwa/deeplink-capture';
+import { NewRunScreen } from './new-run';
 import { RemoteClient, SessionItem } from './remote-client';
 
 const status = (caps: AccessStatus['caps']): AccessStatus => ({
@@ -49,6 +50,7 @@ const status = (caps: AccessStatus['caps']): AccessStatus => ({
 	share: null,
 });
 const DISPATCH = status(['files', 'sessions', 'dispatch']);
+const VIEW = status(['files', 'sessions']);
 
 beforeEach(() => {
 	window.history.replaceState(null, '', '/remote');
@@ -94,6 +96,44 @@ describe('notification tap on a run', () => {
 		expect(await screen.findByText(/asked for permission/)).toBeTruthy();
 		await userEvent.click(screen.getByRole('button', { name: 'Stop run' }));
 		expect(cmd.chiCancel).toHaveBeenCalledWith('r1');
+	});
+});
+
+describe('NewRunScreen', () => {
+	it('starts in the active project, asks for no mode, and hands over the run', async () => {
+		const onStarted = vi.fn();
+		render(<NewRunScreen status={DISPATCH} onBack={() => {}} onStarted={onStarted} />);
+		const engine = (await screen.findByRole('combobox', { name: 'Engine' })) as HTMLSelectElement;
+		await waitFor(() => expect(engine.value).toBe('claude-code'));
+		expect(engine.options).toHaveLength(1);
+		const project = screen.getByRole('combobox', { name: 'Project' }) as HTMLSelectElement;
+		await waitFor(() => expect(project.value).toBe('p1'));
+		expect(project.options).toHaveLength(2);
+		expect(screen.getByText(/can't ask you for permission/)).toBeTruthy();
+		await userEvent.type(screen.getByRole('textbox', { name: 'Prompt' }), 'Tidy up');
+		await userEvent.click(screen.getByRole('button', { name: 'Start run' }));
+		await waitFor(() => expect(onStarted).toHaveBeenCalledWith('r2'));
+		expect(cmd.chiRun.mock.calls).toEqual([
+			[{ engineId: 'claude-code', prompt: 'Tidy up', cwd: '/w/shop' }],
+		]);
+	});
+
+	it('shows a start failure and stays on the form', async () => {
+		cmd.chiRun.mockResolvedValue({ run_id: 'r2', status: 'failed', error: 'no claude' });
+		const onStarted = vi.fn();
+		render(<NewRunScreen status={DISPATCH} onBack={() => {}} onStarted={onStarted} />);
+		await userEvent.type(await screen.findByRole('textbox', { name: 'Prompt' }), 'x');
+		await userEvent.click(screen.getByRole('button', { name: 'Start run' }));
+		expect((await screen.findByRole('alert')).textContent).toBe('no claude');
+		expect(onStarted).not.toHaveBeenCalled();
+	});
+
+	it('is off, with the reason, for a view-only device', async () => {
+		access.accessStatus.mockResolvedValue(VIEW);
+		render(<RemoteClient />);
+		const button = (await screen.findByRole('button', { name: 'New run' })) as HTMLButtonElement;
+		expect(button.disabled).toBe(true);
+		expect(button.parentElement?.textContent).not.toBe('New run');
 	});
 });
 
