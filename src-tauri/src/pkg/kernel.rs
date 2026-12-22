@@ -615,6 +615,17 @@ pub(crate) fn scope_wants_live(project_id: Option<&str>, active_project_id: &str
     }
 }
 
+/// Panics where `block_on` would ("Cannot start a runtime from within a
+/// runtime"), whether or not this pass gets as far as calling it. It asks by
+/// doing it: `tokio::task::try_id()` can't tell, being `Some` on the blocking
+/// pool too, where blocking is fine.
+#[cfg(debug_assertions)]
+fn assert_may_block() {
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.block_on(async {});
+    }
+}
+
 /// What one `reconcile_for_project` pass should do, computed from the
 /// installed scopes and the currently-live set. Pure, so it is tested
 /// without a kernel.
@@ -2245,16 +2256,10 @@ pub fn is_visible_under(&self, pkg_id: &str, active_project_id: &str) -> bool {
     /// We track which pkgs are currently "live" in `live` and compare on
     /// each reconcile to compute the delta.
     pub fn reconcile_for_project(&self, active_project_id: &str) -> Result<()> {
-        // This function drives registries that call `block_on` internally, so
-        // it must never run inside an async task on a tokio worker (issue #130:
-        // "Cannot start a runtime from within a runtime"). Callers hop it onto
-        // `spawn_blocking` or a plain thread. `tokio::task::try_id()` is `Some`
-        // only when polled as a task — it is `None` on blocking-pool threads,
-        // so `spawn_blocking` passes and an async caller trips this in dev.
-        debug_assert!(
-            tokio::task::try_id().is_none(),
-            "reconcile_for_project called from inside an async task — use spawn_blocking (issue #130)"
-        );
+        // Registries call `block_on`, so callers hop onto `spawn_blocking` or a
+        // plain thread (issue #130).
+        #[cfg(debug_assertions)]
+        assert_may_block();
         let _reconcile = self.reconcile_lock.lock().unwrap_or_else(|e| e.into_inner());
         // Read the installed set through the poison-tolerant path: an empty
         // list (the old `list_installed` fallback on a poisoned lock) would
@@ -2419,6 +2424,16 @@ mod tests {
     //! of `Arc<dyn Registry>` + a `Package`, so we test them directly.
 
     use super::*;
+
+    /// Switching projects reconciles on the blocking pool, which must pass;
+    /// an async caller must not (issue #130).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn blocking_is_allowed_on_the_blocking_pool_and_not_in_a_task() {
+        tokio::task::spawn_blocking(assert_may_block).await.unwrap();
+        std::thread::spawn(assert_may_block).join().unwrap();
+        let in_a_task = tokio::spawn(async { assert_may_block() }).await;
+        assert!(in_a_task.unwrap_err().is_panic());
+    }
     use crate::pkg::manifest::Manifest;
     use serde_json::Value;
     use std::sync::Mutex as StdMutex;
