@@ -64,6 +64,7 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         sessions::session_rename,
         sessions::session_archive,
         sessions::session_events,
+        sessions::session_search,
         sessions::session_delete,
         sessions::session_open_terminal,
         sessions::session_take_back,

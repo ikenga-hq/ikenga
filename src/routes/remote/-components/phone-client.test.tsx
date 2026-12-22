@@ -16,6 +16,7 @@ const cmd = vi.hoisted(() => ({
 	settingsReadFile: vi.fn(),
 	sessionList: vi.fn(),
 	sessionEvents: vi.fn(),
+	sessionSearch: vi.fn(),
 	chiList: vi.fn(async (): Promise<unknown[]> => []),
 	ptyTerminalList: vi.fn(async (): Promise<unknown[]> => []),
 	ptyForegroundSnapshot: vi.fn(async () => ({})),
@@ -66,6 +67,7 @@ vi.mock('@/conversation/ask-card', () => ({
 	),
 }));
 
+import { sessionStore } from '@/conversation/session-store';
 import { PUSH_OPEN_STORAGE_KEY } from '@/lib/pwa/deeplink-capture';
 import { resetConversationsForTests } from '@/shell/conversations/store';
 import { RemoteClient } from './remote-client';
@@ -128,6 +130,8 @@ beforeEach(() => {
 	resetConversationsForTests({ enabled: true });
 	cmd.settingsReadFile.mockResolvedValue({ effective: { workspace: { conversations: true } } });
 	cmd.sessionList.mockResolvedValue([session]);
+	cmd.chiList.mockResolvedValue([]);
+	cmd.sessionSearch.mockReset().mockResolvedValue({ titles: [], found: [], next: null });
 	cmd.sessionEvents.mockReset().mockResolvedValue({
 		cwd: '/w/shop',
 		epoch: 'e',
@@ -239,6 +243,37 @@ describe('the phone with conversations on', () => {
 		expect(screen.getByRole('button', { name: 'New run' })).toBeTruthy();
 		expect(screen.getByText(/Tool calls stay on the computer/)).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Forget this device' })).toBeTruthy();
+	});
+
+	it('finds what was said, opens it there, and Back returns to the results', async () => {
+		const old = { ...session, id: 's7', title: 'Old redirect', archived_at: 1, state: 'parked' };
+		const line = [{ text: 'It ' }, { text: 'loops', hit: true }];
+		cmd.sessionSearch.mockResolvedValue({
+			titles: [old],
+			found: [{ ...session, matches: [{ seq: 42, time: now, from: 'engine', line }], more: false }],
+			next: null,
+		});
+		cmd.chiList.mockResolvedValue([
+			{ run_id: 'u1', external_id: 'u1', engine_id: 'claude-code', status: 'done', brief: 'loops' },
+			{ run_id: 'u2', external_id: 'u2', engine_id: 'claude-code', status: 'done', brief: 'tax' },
+		]);
+		const goTo = vi.spyOn(sessionStore('s1'), 'goTo');
+		render(<RemoteClient />);
+		await userEvent.click(await tab(/Chats/));
+		const box = await screen.findByRole('searchbox', { name: 'Search sessions and messages' });
+		await userEvent.type(box, 'loops');
+		const messages = await screen.findByRole('region', { name: 'Messages' });
+		expect(within(messages).getByText(/^Claude in Fix login/)).toBeTruthy();
+		expect(screen.getByRole('button', { name: /Old redirect.*Archived/ })).toBeTruthy();
+		// A Claude session in a terminal, by its name.
+		const others = screen.getByRole('region', { name: 'Terminals and runs' });
+		await waitFor(() => expect(within(others).getAllByRole('listitem')).toHaveLength(1));
+		await userEvent.click(within(messages).getByRole('button', { name: /It loops/ }));
+		expect(await screen.findByLabelText('conversation s1')).toBeTruthy();
+		expect(goTo).toHaveBeenCalledWith(42, 'loops');
+		await userEvent.click(screen.getByRole('button', { name: 'Back' }));
+		expect(await screen.findByRole('region', { name: 'Messages' })).toBeTruthy();
+		expect(screen.getByRole('searchbox')).toHaveProperty('value', 'loops');
 	});
 
 	it('is the single screen it was while they are off', async () => {

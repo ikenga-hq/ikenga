@@ -670,6 +670,7 @@ pub async fn rpc_handler(
         "session_rename" => rpc_sessions::rename(&state, &payload.args).await,
         "session_archive" => rpc_sessions::archive(&state, &payload.args).await,
         "session_delete" => rpc_sessions::delete(&state, &payload.args).await,
+        "session_search" => rpc_sessions::search(&state, ctx.as_ref(), &payload.args).await,
         "session_open_terminal" => {
             rpc_sessions::open_terminal(&state, ctx.as_ref(), &payload.args).await
         }

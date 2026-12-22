@@ -70,6 +70,23 @@ export function usePhoneData(): PhoneData {
 	return { ...data, refresh };
 }
 
+/** Every run and terminal session the server lists, for looking one up by
+ *  name. Read once, when `wanted`; the newest 200 are all it gives. */
+export function useAllRuns(wanted: boolean): ChiCacheRow[] {
+	const [rows, setRows] = useState<ChiCacheRow[]>([]);
+	useEffect(() => {
+		if (!wanted) return;
+		let live = true;
+		chiList(null, 200)
+			.then((r) => live && setRows(r))
+			.catch(() => {});
+		return () => {
+			live = false;
+		};
+	}, [wanted]);
+	return rows;
+}
+
 /** Projects with a folder; `null` until read. */
 export function useProjects(): Project[] | null {
 	const [projects, setProjects] = useState<Project[] | null>(null);
