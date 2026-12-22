@@ -51,6 +51,9 @@ export interface SessionCapabilities {
 	open_in_terminal: boolean;
 }
 
+/** What a prompt carries. An attachment is uploaded first (spec §6.6). */
+export type PromptBlock = { type: 'text'; text: string } | { type: 'attachment'; id: string };
+
 /** One logged event: an ACP `SessionUpdate` (`sessionUpdate`), or one of
  *  Ikenga's own (`type`). Show an unknown one as such; never drop it. */
 export type SessionEvent = Record<string, unknown> & { sessionUpdate?: string; type?: string };
@@ -144,7 +147,7 @@ export class ChatWebSocketClient {
 	/** The log this device has drawn, and up to where. */
 	private position: { epoch: string; seq: number } | null = null;
 	/** `client_id` → the prompt, until the server answers it. */
-	private unanswered = new Map<string, string>();
+	private unanswered = new Map<string, PromptBlock[]>();
 
 	constructor(
 		private readonly sessionId: string,
@@ -201,7 +204,7 @@ export class ChatWebSocketClient {
 					? { type: 'attach', epoch: this.position.epoch, after_seq: this.position.seq }
 					: { type: 'attach' }
 			);
-			for (const [clientId, text] of this.unanswered) this.sendPromptFrame(clientId, text);
+			for (const [clientId, content] of this.unanswered) this.sendPromptFrame(clientId, content);
 		};
 
 		ws.onmessage = (event) => {
@@ -299,15 +302,21 @@ export class ChatWebSocketClient {
 		return true;
 	}
 
-	private sendPromptFrame(clientId: string, text: string): void {
-		this.send({ type: 'prompt', client_id: clientId, content: [{ type: 'text', text }] });
+	private sendPromptFrame(clientId: string, content: PromptBlock[]): void {
+		this.send({ type: 'prompt', client_id: clientId, content });
 	}
 
 	/** Send a prompt, now or on the next connection. The returned `client_id`
 	 *  is on its `ack` / `error` and on its `user_message` event. */
-	sendPrompt(text: string, clientId: string = crypto.randomUUID()): string {
-		this.unanswered.set(clientId, text);
-		this.sendPromptFrame(clientId, text);
+	sendPrompt(
+		text: string,
+		attachmentIds: string[] = [],
+		clientId: string = crypto.randomUUID()
+	): string {
+		const content: PromptBlock[] = attachmentIds.map((id) => ({ type: 'attachment', id }));
+		if (text) content.push({ type: 'text', text });
+		this.unanswered.set(clientId, content);
+		this.sendPromptFrame(clientId, content);
 		return clientId;
 	}
 

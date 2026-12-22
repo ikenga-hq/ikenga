@@ -5444,9 +5444,15 @@ export async function sessionRename(sessionId: string, title: string): Promise<v
 	await invoke('session_rename', { sessionId, title });
 }
 
-/** Hide one from the lists, or bring it back. Never deletes it. */
+/** Hide one from the lists, or bring it back. */
 export async function sessionArchive(sessionId: string, archived = true): Promise<void> {
 	await invoke('session_archive', { sessionId, archived });
+}
+
+/** Delete Ikenga's copy for good: its log, its row and its attachments. The
+ *  engine's own transcript stays. Refused (`busy`) while a turn runs. */
+export async function sessionDelete(sessionId: string): Promise<void> {
+	await invoke('session_delete', { sessionId });
 }
 
 /** The page of events before `beforeSeq` (or the newest), oldest first. */

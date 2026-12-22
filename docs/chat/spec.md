@@ -90,7 +90,7 @@ Migration `0075` extends `chi_cache`:
 | `title TEXT` | Editable; defaults to the first line of the first prompt |
 | `project_id TEXT` | Set at creation instead of inferred from `cwd` |
 | `log_epoch TEXT` | Changes whenever the log is rebuilt |
-| `archived_at INTEGER` | Hidden from lists, never deleted by Ikenga |
+| `archived_at INTEGER` | Hidden from lists. Only `session_delete` removes a session |
 | `engine_pid INTEGER` | Its engine process. If the server crashes, the next one ends that process before the conversation resumes, so two engines never write to one conversation |
 
 `status` keeps its current values, so existing readers keep working: `needs_you` is stored as `awaiting_auth`. Rows also get a one-hour `expires_at`. Nothing in this repository deletes rows by it, and nothing may start to for `live` rows.
@@ -192,7 +192,7 @@ Codex's `acceptForSession` lasts for a session, not a project, so it must not be
 
 ## 6. Protocol
 
-The path stays `/ws/chat/:id`. The current messages are replaced outright, because the only users are the unused client and `scripts/server/verify-live.ts`; both change in the same pull request. The desktop carries the same payloads over a Tauri command and event.
+The path stays `/ws/chat/:id`. The current messages are replaced outright, because the only users are the unused client and `scripts/server/verify-live.ts`; both change in the same pull request. The desktop carries the same messages over a Tauri command and channel: `session_socket_open` (a channel for what the server says), `session_socket_send` and `session_socket_close`. Both ends run one shared implementation, so they can't drift apart.
 
 ### 6.1 Client to server
 
@@ -234,10 +234,10 @@ Content uses ACP `SessionUpdate` shapes, already the project's cross-engine form
 
 - `turn_started`, `turn_ended` (reason, duration, cost if known)
 - `prompt_queued`, `prompt_unqueued` (with why)
-- `user_message` (with `client_id` and which device sent it)
-- `ask_opened`, `ask_resolved` (the notification id, never a second copy of the ask)
+- `user_message` (text and attachments, with `client_id` and which device sent it)
+- `ask_opened`, `ask_resolved` (the notification id, never a second copy of the ask; and who answered, by device name)
 - `question_opened`, `question_resolved`
-- `artifact` (not sent yet)
+- `file` (§6.6)
 - `notice` (a `code` and a sentence: resumed, history missing, model changed or refused)
 - `unsupported` (something the engine sent that the host doesn't know)
 
@@ -252,9 +252,33 @@ An unknown event shows as a collapsed "unsupported event" row. It is never dropp
 
 ### 6.5 Commands
 
-`session_create`, `session_get`, `session_list`, `session_rename`, `session_archive`, `session_events` (older pages), `session_open_terminal`, `session_take_back`.
+`session_create`, `session_get`, `session_list`, `session_rename`, `session_archive`, `session_delete` (§6.6), `session_events` (older pages), `session_open_terminal`, `session_take_back`.
 
 Each one needs the registry entry, permission grant, access requirement, typed wrapper and parity check described in `CLAUDE.md`. Following "CLI, MCP and GUI are equals", `iyke` and the MCP server get the same verbs.
+
+### 6.6 Files
+
+Viewing and attaching ship together, in step 3 (decided 2026-12-22).
+
+**Attachments**
+
+- Kept with the session in `<data-dir>/session-files/<session>/<attachment-id>/<name>`, readable by the owner only, outside the project, and deleted with the session (decided 2026-12-22). They are left out of backups, like the event log.
+- `POST /api/sessions/<id>/attachments?name=<name>&mime=<mime>` with the file as the body answers `{ attachmentId, path, name, mime, size }`. It needs `dispatch`, is refused in a share, while app-locked and while conversations are switched off, and stops reading at 25 MB (`413`, `too_large`). The name is reduced to a safe file name; the type is checked against the content for images. Progress is the browser's upload progress.
+- `DELETE /api/sessions/<id>/attachments/<attachment-id>` takes back one no message carries. One nobody sent within a day is removed.
+- A prompt carries `{ "type": "attachment", "id" }` blocks, at most 10. An unknown id is refused with `unknown_attachment` and the prompt is not taken. The `user_message` event has the same blocks with `path`, `name`, `mime` and `size` filled in.
+- **To the engine:** a PNG, JPEG, GIF or WebP goes as an image when `DriverCaps.images` is set and the file is within the engine's own limit. Everything else, and every file for an engine without images, goes as its path in the prompt. The engine is allowed to read the session's own attachment folder and no other, so it doesn't ask each time.
+- iPhone photos (HEIC) are converted to JPEG by the device that sends them. One it can't convert is refused with a reason.
+
+**Files the engine made** arrive as an event: `{ "type": "file", "path", "name", "mime", "size", "tool_call_id" }`. One is sent when a tool call finishes, for:
+
+1. the file an edit or write changed; and
+2. a picture, video, audio file or document (the types `src/viewer/` can show, but not source code) that a command's text or output names, that exists inside the session's folder, and that changed after the command started. At most 20 for each command.
+
+Both paths are resolved first, so a link that leads out of the folder is not a file in it. A share sees one only inside its project.
+
+**Reading:** `GET /api/sessions/<id>/attachments/<attachment-id>[?inline=1]` for attachments, needing `sessions`, with the download route's rules for types and headers. A person in a share may read an attachment of a session they can see. Project files use the existing file routes. Previews show the file as it is now.
+
+**Deleting:** `session_delete` removes the log, the row, the attachments and the session's notifications, after stopping an idle process. It needs `dispatch`, is refused in a share, and answers `busy` while a turn runs. The engine's own transcript stays, because Ikenga doesn't manage it. The view asks first.
 
 ## 7. Approvals and questions
 
@@ -369,11 +393,11 @@ WCAG 2.2 AA, as `PRODUCT.md` requires. Announce finished paragraphs, new asks an
 | **0. Phone fixes** | Longer terminal approval window, working notification taps, read-only Claude conversation, starting a run | Under way separately on `claude/phone-client-fixes`. Its event model and renderer become the start of `src/conversation/` |
 | **1. Prove the engines** (done 2026-12-22) | A turn with an approval, a denial, a question, an interrupt and a resume, for Claude, OpenCode and Codex | Recordings are checked in and `engine:probe` covers each. §5 has the results |
 | **2. Session host + Claude** (done 2026-12-22, §4.4) | §4, §6, §7, migration, permission fix, keep-alive | A turn started on one device finishes with no device attached, and another device replays all of it |
-| **3. Conversation view** | §9 on desktop and phone, with Claude | The first-release scope in §1 works on a real phone over a real network |
+| **3. Conversation view** | §9 on desktop and phone, with Claude; files and attachments (§6.6); the host in the desktop app. Split up in [`build.md`](build.md) | The first-release scope in §1 works on a real phone over a real network |
 | **4. OpenCode** | HTTP driver | Same tests as Claude, driven by its recordings |
 | **5. Codex, turn-based engines** | App-server driver; Pi and Antigravity with reduced controls | As above |
 | **6. Terminal hand-off** | §8 | No test can make both sides controllers |
-| **7. Attachments, search** | Images and files; search across sessions | |
+| **7. Search** | Search across sessions | |
 
 Steps 2 and 3 ship behind a setting until step 3 is done.
 
