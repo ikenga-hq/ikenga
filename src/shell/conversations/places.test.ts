@@ -40,6 +40,7 @@ import {
 	refreshConversations,
 	refreshConversationsSetting,
 	resetConversationsForTests,
+	updateConversation,
 	useConversationsStore,
 } from './store';
 
@@ -209,6 +210,21 @@ describe('the list', () => {
 			rows: [{ id: 's1' }],
 			error: 'offline',
 		});
+	});
+
+	it('follows an open conversation at once, whatever an older read says', async () => {
+		let answer: (rows: SessionRow[]) => void = () => {};
+		cmd.sessionList
+			.mockReturnValueOnce(new Promise((r) => (answer = r)))
+			.mockResolvedValue([row({ title: 'New name' })]);
+		const read = refreshConversations();
+		updateConversation(row({ title: 'New name' }));
+		expect(viewLabel(convo('s1'))).toBe('New name');
+		answer([row({ title: 'Fix login redirect' })]);
+		await read;
+		expect(viewLabel(convo('s1'))).toBe('New name');
+		updateConversation(row({ title: 'New name', archived_at: 1 }));
+		expect(useConversationsStore.getState().rows).toEqual([]);
 	});
 
 	it('tells a run that is a conversation from one that is not', async () => {

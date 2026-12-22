@@ -317,6 +317,78 @@ test('desktop: Explorer, the tab, the palette and a restart', async ({ page }) =
 	await shot(page, 'desktop-new-tab');
 });
 
+test('desktop: a rename reaches the tab at once, and files open where they can be read', async ({
+	page,
+}) => {
+	// A browser on a server: it follows the conversation over a socket.
+	await installRemoteMock(page, { tier: 't0', responses: desktop(true).responses });
+	const file = (name: string, over: object) => ({
+		path: `/w/shop/${name}`,
+		name,
+		mime: 'text/plain',
+		size: 12,
+		...over,
+	});
+	const events = [
+		{ type: 'turn_started', turn_id: 't1' },
+		{
+			type: 'user_message',
+			turn_id: 't1',
+			client_id: 'c',
+			content: [
+				{ type: 'text', text: 'Look at this' },
+				{ type: 'attachment', id: 'a1', ...file('attached.txt', {}) },
+			],
+		},
+		{ type: 'file', tool_call_id: 'x', ...file('made.txt', {}) },
+	];
+	await page.routeWebSocket(/\/ws\/chat\//, (ws) =>
+		ws.onMessage((m) => {
+			if (!String(m).includes('attach')) return;
+			ws.send(
+				JSON.stringify({
+					type: 'hello',
+					epoch: 'e',
+					first_seq: 1,
+					last_seq: events.length,
+					after_seq: 0,
+					turn_started_at: null,
+					controller: 'conversation',
+					session: SESSIONS[0],
+					capabilities: { modes: ['default'], images: true },
+					can: { send: true, set_mode: true, reason: null },
+				})
+			);
+			events.forEach((event, i) =>
+				ws.send(JSON.stringify({ type: 'event', seq: i + 1, time: NOW, event }))
+			);
+		})
+	);
+	await page.goto('/?token=x', { waitUntil: 'domcontentloaded' });
+	const explorer = page.getByRole('navigation', { name: 'Explorer sidebar' });
+	await explorer.getByRole('button', { name: /Fix login redirect/ }).click({ timeout: 60_000 });
+
+	const main = page.getByRole('main');
+	await main.getByRole('button', { name: 'Conversation actions' }).click();
+	await page.getByRole('menuitem', { name: /Rename/ }).click();
+	const name = page.getByRole('textbox', { name: 'Conversation name' });
+	await name.fill('Login fixed');
+	await name.press('Enter');
+	await expect(page.getByRole('tab', { name: /Login fixed/ })).toBeVisible({ timeout: 2_000 });
+	await expect(explorer.getByRole('button', { name: /Login fixed/ })).toBeVisible();
+
+	const panes = main.locator('[data-pane-id]');
+	const open = (file: string) => main.getByRole('button', { name: new RegExp(file) }).first();
+	await open('attached').click();
+	const viewer = main.getByRole('dialog', { name: 'attached.txt' });
+	await expect(viewer).toBeVisible();
+	await expect(panes).toHaveCount(1);
+	await viewer.press('Escape');
+	await expect(viewer).toHaveCount(0);
+	await open('made').click();
+	await expect(panes).toHaveCount(2);
+});
+
 test('desktop: nothing of it while conversations are off', async ({ page }) => {
 	await installTauriMock(page, desktop(false));
 	await page.goto('/', { waitUntil: 'domcontentloaded' });

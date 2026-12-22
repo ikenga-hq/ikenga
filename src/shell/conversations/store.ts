@@ -8,7 +8,8 @@
 import { useEffect } from 'react';
 import { create } from 'zustand';
 
-import { listen, sessionList, settingsReadFile } from '@/lib/tauri-cmd';
+import { asKnownNotificationAction } from '@/lib/notifications/action-kind';
+import { listen, type NotificationAction, sessionList, settingsReadFile } from '@/lib/tauri-cmd';
 import type { SessionRow, SessionState } from '@/lib/transport/chat-client';
 
 export const CONVERSATIONS_FIELD = 'workspace.conversations' as const;
@@ -97,10 +98,13 @@ export function useConversationsEnabled(): boolean {
 // ─── The list ────────────────────────────────────────────────────────────────
 
 let inFlight: Promise<void> | null = null;
+/** Something changed while a read was under way, so its answer may be older. */
+let overtaken = false;
 
 export function refreshConversations(): Promise<void> {
 	inFlight ??= sessionList({ limit: LIST_LIMIT })
 		.then((rows) => {
+			if (overtaken) return;
 			useConversationsStore.setState({
 				rows: Array.isArray(rows) ? rows : [],
 				loaded: true,
@@ -115,8 +119,30 @@ export function refreshConversations(): Promise<void> {
 		})
 		.finally(() => {
 			inFlight = null;
+			if (!overtaken) return;
+			overtaken = false;
+			return refreshConversations();
 		});
 	return inFlight;
+}
+
+/** Take in what an open conversation says about itself. */
+export function updateConversation(row: SessionRow): void {
+	const { rows } = useConversationsStore.getState();
+	const was = rows.find((r) => r.id === row.id);
+	const gone = row.archived_at !== null;
+	const same = was
+		? !gone && was.title === row.title && was.state === row.state && was.error === row.error
+		: gone;
+	if (same) return;
+	if (inFlight) overtaken = true;
+	useConversationsStore.setState({
+		rows: gone
+			? rows.filter((r) => r.id !== row.id)
+			: was
+				? rows.map((r) => (r.id === row.id ? row : r))
+				: [row, ...rows],
+	});
 }
 
 let watchers = 0;
@@ -171,7 +197,7 @@ export function commandHidden(command: string): boolean {
 export const NEW_CONVERSATION = 'new';
 
 export function conversationTitle(row: Pick<SessionRow, 'title'> | undefined): string {
-	return row?.title?.trim() || 'Untitled session';
+	return row?.title?.trim() || 'Untitled conversation';
 }
 
 /** A tab's name for a conversation. */
@@ -217,6 +243,17 @@ export function isUnder(path: string | null | undefined, root: string | null | u
 	return p === r || p.startsWith(`${r}/`);
 }
 
+/** The conversation a notification is about, if it is about one. */
+export function notificationSessionId(
+	action: NotificationAction | null | undefined
+): string | null {
+	const a = asKnownNotificationAction(action);
+	if (a?.kind === 'open.session') return a.sessionId;
+	if (a?.kind === 'permission.decide' && a.via === 'session') return a.sessionId;
+	// A conversation that finished or failed says so as a run does.
+	return a?.kind === 'open.chi_run' ? a.runId : null;
+}
+
 /** Whether a conversation belongs to a project: by the project it was started
  *  in, else by its folder. */
 export function inProject(
@@ -252,6 +289,7 @@ export function rememberSessionKind(kind: SessionKind): void {
 export function resetConversationsForTests(state: Partial<ConversationsState> = {}): void {
 	settingWatched = false;
 	inFlight = null;
+	overtaken = false;
 	useConversationsStore.setState({
 		enabled: false,
 		rows: [],

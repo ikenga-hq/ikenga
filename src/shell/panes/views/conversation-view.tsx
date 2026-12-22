@@ -27,6 +27,7 @@ import {
 	type SessionKind,
 	useConversationsEnabled,
 } from '@/shell/conversations/store';
+import { useConversationSync } from '@/shell/conversations/sync';
 import { createClaudeTerminalSession } from '@/terminal/single-terminal';
 
 import { DetachedSurfacePlaceholder } from './detached-placeholder';
@@ -41,6 +42,7 @@ export default function ConversationPaneView({
 	const enabled = useConversationsEnabled();
 	const surfaceId = conversationSurfaceId(sessionId);
 	const detached = useIsSurfaceDetached(surfaceId);
+	useConversationSync(enabled && !detached ? sessionId : null);
 
 	if (!enabled) {
 		return (
