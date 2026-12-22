@@ -123,6 +123,8 @@ async fn a_shell_and_an_agent_nobody_can_read_take_a_persons_words_only() {
 ///
 ///   AGENTS=claude,codex,gemini,opencode cargo test --lib real_agents -- --ignored --nocapture
 ///
+/// `RACES=40 RACES_ONLY=1` tries the moment a request opens, from `RACES_FROM` ms
+/// before it shows.
 /// `CLAUDE_BIN`, `CODEX_BIN`, `GEMINI_BIN` and `OPENCODE_BIN` pick another version.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
@@ -308,6 +310,7 @@ async fn real_agents() {
         }
 
         // At every moment around the request's appearance.
+        let span: u64 = std::env::var("RACES_FROM").map_or(500, |n| n.parse().unwrap());
         let races: u64 = std::env::var("RACES").map_or(6, |n| n.parse().unwrap());
         // The model works for 1.2 s before it asks. When that shows is measured;
         // the tries sweep across it.
@@ -318,7 +321,7 @@ async fn real_agents() {
         let asks_at = asked.elapsed().as_millis() as u64;
         let _ = pty.kill(&id);
         let mut answered = vec![];
-        for wait in (0..races).map(|i| asks_at.saturating_sub(500) + i * 600 / races) {
+        for wait in (0..races).map(|i| asks_at.saturating_sub(span) + i * (span + 100) / races) {
             let (id, dir) = open(110, 1200).await;
             assert_eq!(say(&id, ask).await, sent, "{agent}");
             pause(wait).await;
