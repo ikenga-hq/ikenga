@@ -53,6 +53,10 @@ struct FakeLauncher {
     /// What each child answers to `app_lock_status` (WP-C): its account is
     /// locked.
     locked: Arc<std::sync::atomic::AtomicBool>,
+    /// Bytes of an attachment upload that have reached a child so far.
+    uploaded: Arc<AtomicU64>,
+    /// How many of the next launches give a child that is already gone.
+    dead: AtomicUsize,
 }
 
 impl FakeLauncher {
@@ -104,6 +108,20 @@ impl ChildLauncher for FakeLauncher {
             );
             let (open, open_delay) = (self.open_terminals.clone(), self.open_delay_ms.clone());
             let locked = self.locked.clone();
+            if self
+                .dead
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                let addr = tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await?
+                    .local_addr()?;
+                return Ok(LaunchedChild {
+                    addr,
+                    process: Box::new(FakeProcess::default()),
+                });
+            }
+            let (uploaded, r7) = (self.uploaded.clone(), requests.clone());
             let app = Router::new()
                 .route(
                     "/api/rpc",
@@ -166,6 +184,23 @@ impl ChildLauncher for FakeLauncher {
                 .route(
                     "/api/fs/download",
                     get(move |req: Request<Body>| echo_http(r6.clone(), req)),
+                )
+                .route(
+                    "/api/sessions/*rest",
+                    any(move |req: Request<Body>| {
+                        let (uploaded, r7) = (uploaded.clone(), r7.clone());
+                        async move {
+                            let (parts, body) = req.into_parts();
+                            let mut pieces = body.into_data_stream();
+                            let mut all = Vec::new();
+                            while let Some(Ok(p)) = futures_util::StreamExt::next(&mut pieces).await
+                            {
+                                uploaded.fetch_add(p.len() as u64, Ordering::SeqCst);
+                                all.extend_from_slice(&p);
+                            }
+                            echo_http(r7, Request::from_parts(parts, Body::from(all))).await
+                        }
+                    }),
                 )
                 .route(
                     "/__viewer/*rest",
@@ -2076,11 +2111,7 @@ async fn viewer_token_routes_to_the_running_child_without_a_cookie_and_never_lau
         format!("/__viewer/{ada_tok}/../api/rpc"),
         format!("/__viewer/{ada_tok}/%2e%2e/api/rpc"),
     ] {
-        let (status, _, _) = send(
-            &h.app,
-            request("GET", &path).body(Body::empty()).unwrap(),
-        )
-        .await;
+        let (status, _, _) = send(&h.app, request("GET", &path).body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
     }
     let (status, _, _) = send(
@@ -2277,6 +2308,74 @@ async fn arm_level_backup_upload_body_read_times_out() {
     // The slot it held is free again.
     let (status, _, _) = send(&h.app, small_upload(&ada)).await;
     assert_eq!(status, StatusCode::OK);
+}
+
+/// docs/chat/spec.md §6.6 through the broker: an upload is passed on as it
+/// arrives, survives a child that went away in between, and nothing is
+/// passed on for someone who isn't signed in or for more than fits.
+#[tokio::test]
+async fn t1_broker_streams_attachment_uploads_to_the_child() {
+    let h = harness().await;
+    let id = insert_account(&h.pool, "ada", 20_001, false).await;
+    let cookie = login_cookie(&h.app, "ada").await;
+    let uri = "/api/sessions/s1/attachments?name=a%20b.txt&share=x%2Fy&token=t";
+    let one = "/api/sessions/s1/attachments/a1";
+
+    for (method, uri) in [("POST", uri), ("GET", one), ("DELETE", one)] {
+        let req = request(method, uri).body(Body::empty()).unwrap();
+        let (status, _, _) = send(&h.app, req).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method}");
+    }
+
+    h.launcher.dead.store(1, Ordering::SeqCst);
+    let uploaded = h.launcher.uploaded.clone();
+    // The second piece is only made once the child has the first.
+    let pieces = futures_util::stream::unfold(0, move |n| {
+        let uploaded = uploaded.clone();
+        async move {
+            while n == 1 && uploaded.load(Ordering::SeqCst) < 5 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let piece = *["first", "second"].get(n)?;
+            Some((Ok::<_, std::io::Error>(piece), n + 1))
+        }
+    });
+    let req = request("POST", uri)
+        .header("cookie", &cookie)
+        .header("x-ikenga-device-name", "forged")
+        .body(Body::from_stream(pieces))
+        .unwrap();
+    let (status, _, body) = tokio::time::timeout(Duration::from_secs(20), send(&h.app, req))
+        .await
+        .expect("the first piece never reached the child");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["body"], "firstsecond");
+    assert_eq!(h.launcher.launches.load(Ordering::SeqCst), 2);
+    let seen = h.launcher.seen_for(id).requests;
+    let (forwarded, headers, _) = seen.lock().unwrap().last().unwrap().clone();
+    assert_eq!(forwarded, "/api/sessions/s1/attachments?name=a%20b.txt");
+    assert!(headers.get("x-ikenga-device-name").is_none());
+
+    for method in ["GET", "DELETE"] {
+        let req = request(method, one).header("cookie", &cookie);
+        let (status, _, body) = send(&h.app, req.body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["path"], one);
+    }
+
+    let before = seen.lock().unwrap().len();
+    let too_big = request("POST", uri)
+        .header("cookie", &cookie)
+        .header("content-length", (25 * 1024 * 1024 + 1).to_string())
+        .body(Body::from("x"))
+        .unwrap();
+    let (status, _, body) = send(&h.app, too_big).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body["code"], "too_large");
+    let up = request("POST", "/api/sessions/%2e%2e/attachments").header("cookie", &cookie);
+    let (status, _, _) = send(&h.app, up.body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(seen.lock().unwrap().len(), before, "neither was passed on");
 }
 
 /// `/ws/events` under T1 (principal isolation through the proxy).

@@ -20,10 +20,13 @@ const NEAR_END = 80;
 export function ScreenHead({
 	title,
 	onBack,
+	touch,
 	children,
 }: {
 	title: string;
 	onBack: () => void;
+	/** The three-tab phone's sizes. */
+	touch?: boolean;
 	children?: React.ReactNode;
 }) {
 	return (
@@ -32,11 +35,13 @@ export function ScreenHead({
 				type="button"
 				aria-label="Back to sessions"
 				onClick={onBack}
-				className="grid size-9 flex-none place-items-center rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)]"
+				className={`${touch ? 'size-11' : 'size-9'} grid flex-none place-items-center rounded-[var(--radius-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)]`}
 			>
 				<ArrowLeft className="size-4" />
 			</button>
-			<h1 className="m-0 min-w-0 flex-1 truncate text-[length:var(--text-body-sm)] font-semibold">
+			<h1
+				className={`m-0 min-w-0 flex-1 truncate font-semibold ${touch ? 'text-[16px]' : 'text-[length:var(--text-body-sm)]'}`}
+			>
 				{title}
 			</h1>
 			{children}

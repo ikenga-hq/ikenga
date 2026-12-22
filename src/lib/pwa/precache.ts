@@ -76,9 +76,12 @@ export function collectPrecache(bundle: PrecacheBundle, opts: PrecacheOptions): 
 	if (entries.length === 0) throw new Error('pwa precache: the bundle has no entry chunk');
 
 	const suffix = normalize(opts.bootModuleSuffix);
-	const boot = [...chunks.values()].find(
-		(c) => c.facadeModuleId !== null && normalize(c.facadeModuleId).endsWith(suffix)
-	);
+	const isBoot = (id: string | null) => id !== null && normalize(id).endsWith(suffix);
+	// The chunk has no facade once a lazy screen imports something else out of
+	// it, so fall back to the one that holds the module.
+	const boot =
+		[...chunks.values()].find((c) => isBoot(c.facadeModuleId)) ??
+		[...chunks.values()].find((c) => c.moduleIds.some(isBoot));
 	if (!boot) {
 		throw new Error(`pwa precache: no chunk is built from ${opts.bootModuleSuffix}`);
 	}

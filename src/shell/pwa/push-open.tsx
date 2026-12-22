@@ -16,20 +16,22 @@ import {
 	usePushOpenStore,
 } from '@/lib/pwa/deeplink';
 import { isTauri } from '@/lib/transport';
+import { openConversation } from '@/shell/conversations/open';
+import { useConversationsEnabled } from '@/shell/conversations/store';
 
 /**
  * Consume taps. The workspace passes `navigate`; `/remote` has no routes to go
  * to and passes `openRun`. Both must keep their identity between renders.
  */
-export function usePushOpenHandling({ navigate, openRun }: PushOpenHandlers): void {
+export function usePushOpenHandling({ navigate, openRun, openSession }: PushOpenHandlers): void {
 	useEffect(() => {
 		if (isTauri()) return;
 		const first = takePushDeepLink();
 		// The tap's URL already opened the right route, so no `navigate`. On a
 		// phone boot replaced that route with `/remote`, so `openRun` still runs.
-		if (first) void handlePushOpen(first, { openRun });
-		return onPushOpenMessage((msg) => void handlePushOpen(msg, { navigate, openRun }));
-	}, [navigate, openRun]);
+		if (first) void handlePushOpen(first, { openRun, openSession });
+		return onPushOpenMessage((msg) => void handlePushOpen(msg, { navigate, openRun, openSession }));
+	}, [navigate, openRun, openSession]);
 }
 
 /** The "already answered elsewhere" line, if any. */
@@ -56,7 +58,11 @@ export function PushOpenNotice({ className }: { className?: string }) {
 export function PushOpenBanner() {
 	const notice = usePushOpenStore((s) => s.notice);
 	const clear = usePushOpenStore((s) => s.setNotice);
-	usePushOpenHandling({ navigate: navigateWorkspace });
+	const conversations = useConversationsEnabled();
+	usePushOpenHandling({
+		navigate: navigateWorkspace,
+		openSession: conversations ? openConversation : undefined,
+	});
 	if (!notice) return null;
 	return (
 		<Banner

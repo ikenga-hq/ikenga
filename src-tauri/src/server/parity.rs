@@ -65,8 +65,6 @@ const VALID_TAGS: &[&str] = &["WP-19", "WP-18b", "WP-20", "desktop-only-forever"
 /// * box-files WP-15: the five `access_file_link*` arms manage outside links,
 ///   which exist only on a T1 server (the desktop shows nothing), and
 ///   `file_link_resolve` is `internal` (broker → the creator's own child).
-/// * `session_*` — conversations the server owns (docs/chat/spec.md §6.5). The
-///   desktop gets them with its own host, a later step of that spec.
 const DAEMON_ONLY_VERBS: &[&str] = &[
     "access_file_link_admin_revoke",
     "access_file_link_create",
@@ -91,12 +89,6 @@ const DAEMON_ONLY_VERBS: &[&str] = &[
     "secrets_default_names",
     "server_health",
     "server_open_terminals",
-    "session_archive",
-    "session_create",
-    "session_events",
-    "session_get",
-    "session_list",
-    "session_rename",
     "share_project_info",
     "term_hooks_decide",
     "term_hooks_info",

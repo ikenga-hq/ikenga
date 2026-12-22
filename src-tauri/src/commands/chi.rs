@@ -67,6 +67,16 @@ impl ChiCache {
     fn env(&self, db: Arc<PaDb>, runtime: &Arc<ChiRuntime>) -> ChiEnv {
         ChiEnv::new(db, self.cache_dir(), runtime.clone())
     }
+
+    /// The same for conversations (`commands::sessions`), which start in the
+    /// home folder when none is named: the process's own is `/` when the app
+    /// was opened from the Dock or a menu.
+    pub(crate) fn conversation_env(&self, db: Arc<PaDb>, runtime: &Arc<ChiRuntime>) -> ChiEnv {
+        ChiEnv {
+            default_cwd: crate::platform::home_dir(),
+            ..self.env(db, runtime)
+        }
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════

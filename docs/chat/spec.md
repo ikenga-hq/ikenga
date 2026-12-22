@@ -1,6 +1,6 @@
 # Conversation view: spec
 
-**Status:** accepted; steps 1 and 2 of §11 are built, and §4.4 lists what step 2 left out · **Date:** 2026-12-22 · **Decision record:** [`adr-conversation-view.md`](adr-conversation-view.md)
+**Status:** accepted; steps 1 to 3 of §11 are built, still to be tried on a real phone, and §4.4 lists what is left out · **Date:** 2026-12-22 · **Decision record:** [`adr-conversation-view.md`](adr-conversation-view.md)
 
 Read and continue any agent session, from the desktop or a phone, whichever engine runs it.
 
@@ -101,22 +101,35 @@ Migration `0075` extends `chi_cache`:
 
 ### 4.4 What is built
 
-Step 2 is in `server::shared::session_host`, `server/chat_ws.rs` and `server/rpc_sessions.rs`, for `ikenga-server` with Claude. It is off unless the personal setting `workspace.conversations` is on; no screen uses it until step 3.
+The host is `server::shared::session_host`, with Claude. What is said over a socket is its `socket.rs`, the same for both builds: `ikenga-server` carries it in `server/chat_ws.rs` and `server/rpc_sessions.rs`, the desktop app in `commands/sessions.rs`. It is off unless the personal setting `workspace.conversations` is on.
 
-`bun run scripts/server/verify-sessions.ts` runs the real server and the real `claude` against the scripted model: a reply, an approval, a denial, a question, an interrupt, a model change, a turn that finishes with nobody attached, a killed server and a clean stop.
+The view (§9) is `src/conversation/`: one renderer for the desktop pane and the phone, over `useSession`. Its places in the app are in `src/shell/conversations/`, `src/shell/panes/views/conversation-view.tsx` and `src/routes/remote/`. The looks are in [`design/`](design/README.md).
+
+`bun run scripts/server/verify-sessions.ts` runs the real server and the real `claude` against the scripted model: a reply, an approval, a denial, a question, an interrupt, a model change, a turn that finishes with nobody attached, a killed server and a clean stop; and an attachment read without asking, a picture, a file a command made, and a deleted conversation. `scripts/server/verify-sessions-desktop.ts` does the same for the desktop app in a virtual display, on Linux: its channel, approvals, attachments, a reloaded page, quitting and a crash.
+
+Files (§6.6) are in `session_host/files.rs`, `server/session_files.rs` and `src/conversation/session-files.ts`.
 
 Differences from this document, all deliberate:
 
+- **On the desktop**, the person at the computer may do everything, but not choose a looser mode while approvals are set to be answered on another device. Approvals go to paired phones through the relay the desktop's other asks use, for as long as the conversation waits; questions stay in the conversation. If the desktop's daemon restarts, the phone loses the ones open at that moment and the desktop keeps them.
 - **Asks are recorded by the host itself** (`session_host/asks.rs`), not through `record_ask_for_thread`. A session has an owner and a folder, so it needs no per-socket attribution.
 - **At the process limit** an idle session is parked to make room, so for a moment there can be one process more than the limit.
 - **Antigravity can't be reached through `/ws/chat`** until its driver exists (step 5). `chi_run` still runs it.
 
+The view leaves out, or does differently from the design:
+
+- An edit shows line numbers only for a new file: the engine doesn't say where an edit is.
+- `/` lists no commands: the engine doesn't report them here yet.
+- A previewed file outside the server's file roots can't be shown, and says so.
+- The viewer pane has no Previous and Next for a group of files; the viewer over a conversation has.
+- The phone's menu is a dropdown, not a bottom sheet, and outbox drafts are counted there, not reviewed.
+
 Not built yet:
 
-- The desktop app: its command and event, and moving `claude/session.rs` onto the host. Until then there are two Claude implementations.
+- Moving the desktop's `claude/session.rs` onto the host. Until then there are two Claude implementations.
 - The same verbs in `iyke` and the MCP server.
 - Trimming a log at 20 MB or 30 days, and rebuilding one from Claude's transcript (`history`). A missing log says so in the conversation, and Claude still has the history.
-- Images, and `session_open_terminal` / `session_take_back`.
+- `session_open_terminal` / `session_take_back`.
 
 ## 5. Drivers
 
@@ -266,7 +279,8 @@ Viewing and attaching ship together, in step 3 (decided 2026-12-22).
 - `POST /api/sessions/<id>/attachments?name=<name>&mime=<mime>` with the file as the body answers `{ attachmentId, path, name, mime, size }`. It needs `dispatch`, is refused in a share, while app-locked and while conversations are switched off, and stops reading at 25 MB (`413`, `too_large`). The name is reduced to a safe file name; the type is checked against the content for images. Progress is the browser's upload progress.
 - `DELETE /api/sessions/<id>/attachments/<attachment-id>` takes back one no message carries. One nobody sent within a day is removed.
 - A prompt carries `{ "type": "attachment", "id" }` blocks, at most 10. An unknown id is refused with `unknown_attachment` and the prompt is not taken. The `user_message` event has the same blocks with `path`, `name`, `mime` and `size` filled in.
-- **To the engine:** a PNG, JPEG, GIF or WebP goes as an image when `DriverCaps.images` is set and the file is within the engine's own limit. Everything else, and every file for an engine without images, goes as its path in the prompt. The engine is allowed to read the session's own attachment folder and no other, so it doesn't ask each time.
+- **To the engine:** a PNG, JPEG, GIF or WebP goes as an image when `DriverCaps.images` is set and the file is within the engine's own limit (10 MB for Claude, which shrinks pictures itself). Everything else, and every file for an engine without images, goes as its path in the prompt. A picture's path goes with it, so the engine can also copy or convert it. The engine is allowed to read the session's own attachment folder and no other, so it doesn't ask each time.
+- A share gets an attachment's name in place of its `path`, and only attachments that a message carries.
 - iPhone photos (HEIC) are converted to JPEG by the device that sends them. One it can't convert is refused with a reason.
 
 **Files the engine made** arrive as an event: `{ "type": "file", "path", "name", "mime", "size", "tool_call_id" }`. One is sent when a tool call finishes, for:
@@ -274,7 +288,7 @@ Viewing and attaching ship together, in step 3 (decided 2026-12-22).
 1. the file an edit or write changed; and
 2. a picture, video, audio file or document (the types `src/viewer/` can show, but not source code) that a command's text or output names, that exists inside the session's folder, and that changed after the command started. At most 20 for each command.
 
-Both paths are resolved first, so a link that leads out of the folder is not a file in it. A share sees one only inside its project.
+Both paths are resolved first, so a link that leads out of the folder is not a file in it. Names are looked up from the session's folder, so a bare name printed by a command that first changed folder is missed. A file that was shown is not shown again in the same turn unless it changed. A share sees one only inside its project.
 
 **Reading:** `GET /api/sessions/<id>/attachments/<attachment-id>[?inline=1]` for attachments, needing `sessions`, with the download route's rules for types and headers. A person in a share may read an attachment of a session they can see. Project files use the existing file routes. Previews show the file as it is now.
 
@@ -393,7 +407,7 @@ WCAG 2.2 AA, as `PRODUCT.md` requires. Announce finished paragraphs, new asks an
 | **0. Phone fixes** | Longer terminal approval window, working notification taps, read-only Claude conversation, starting a run | Under way separately on `claude/phone-client-fixes`. Its event model and renderer become the start of `src/conversation/` |
 | **1. Prove the engines** (done 2026-12-22) | A turn with an approval, a denial, a question, an interrupt and a resume, for Claude, OpenCode and Codex | Recordings are checked in and `engine:probe` covers each. §5 has the results |
 | **2. Session host + Claude** (done 2026-12-22, §4.4) | §4, §6, §7, migration, permission fix, keep-alive | A turn started on one device finishes with no device attached, and another device replays all of it |
-| **3. Conversation view** | §9 on desktop and phone, with Claude; files and attachments (§6.6); the host in the desktop app. Split up in [`build.md`](build.md) | The first-release scope in §1 works on a real phone over a real network |
+| **3. Conversation view** | §9 on desktop and phone, with Claude; files and attachments (§6.6); the host in the desktop app (built 2026-12-22) | The first-release scope in §1 works on a real phone over a real network |
 | **4. OpenCode** | HTTP driver | Same tests as Claude, driven by its recordings |
 | **5. Codex, turn-based engines** | App-server driver; Pi and Antigravity with reduced controls | As above |
 | **6. Terminal hand-off** | §8 | No test can make both sides controllers |

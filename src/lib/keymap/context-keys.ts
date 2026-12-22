@@ -55,6 +55,8 @@ export const CONTEXT_KEYS = {
 	// matching the pre-WP-56 scoping of ⌘S / ⌘↵ (`onDetailKeyDown` was on
 	// `.ob-detail` alone; J/K stayed section-wide).
 	approveGateDetailFocus: 'boolean',
+	// docs/chat/design/README.md "Keyboard" (B-21): anywhere in a conversation.
+	conversationFocus: 'boolean',
 } as const;
 
 export type ContextKeyName = keyof typeof CONTEXT_KEYS;
@@ -82,6 +84,7 @@ export const FOCUS_CONTEXT_KEYS: readonly ContextKeyName[] = [
 	'markdownEditorFocus',
 	'textEditorFocus',
 	'approveGateDetailFocus',
+	'conversationFocus',
 ];
 
 /** The snapshot shape. Every key is present; `undefined` means "no value". */
@@ -109,7 +112,8 @@ export type FocusArea =
 	| 'loupe'
 	| 'pin-composer'
 	| 'markdown-editor'
-	| 'text-editor';
+	| 'text-editor'
+	| 'conversation';
 
 /** Spread onto a surface's root: `<div {...focusMarkerProps('dispatch')}>`. */
 export function focusMarkerProps(...areas: FocusArea[]): { [CTX_FOCUS_ATTR]: string } {
@@ -252,6 +256,7 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
 		pinComposerFocus: isFocusWithin(el, 'pin-composer'),
 		markdownEditorFocus: isFocusWithin(el, 'markdown-editor'),
 		textEditorFocus: isFocusWithin(el, 'text-editor'),
+		conversationFocus: isFocusWithin(el, 'conversation'),
 	};
 }
 

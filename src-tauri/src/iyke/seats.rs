@@ -660,6 +660,7 @@ mod tests {
             include_str!("../../migrations/0059_chi_cache.sql"),
             include_str!("../../migrations/0067_iyke_seats.sql"),
             include_str!("../../migrations/0068_chi_cache_runner_pid.sql"),
+            include_str!("../../migrations/0075_chi_cache_live_sessions.sql"),
         ] {
             for stmt in split_sql(sql) {
                 sqlx::query(&stmt).execute(&pool).await.unwrap();
@@ -889,6 +890,7 @@ mod tests {
             status: status.into(),
             external_id: ext.map(str::to_string),
             cwd: None,
+            live: false,
         }
     }
 

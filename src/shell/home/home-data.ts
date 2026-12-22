@@ -22,6 +22,7 @@ import { engineRunsInTerminal } from '@/shell/companion/resolve-target';
 import { atName, engineShort } from '@/shell/companion/seat-model';
 import { terminalEngine, useSeatRoster } from '@/shell/companion/seat-roster';
 import { sessionName } from '@/shell/companion/seat-sessions';
+import { useConversationsEnabled } from '@/shell/conversations/store';
 import { useBelongsToProject, useProjectSessions } from '@/shell/explorer/sections/sessions';
 import { type AgentActivity, useAgentActivityStore } from '@/terminal/agent-activity';
 import { canResumeTab, type TerminalTab } from '@/terminal/session-store';
@@ -84,6 +85,8 @@ export interface OpenSession {
 	doing: SessionDoing;
 	/** Terminal to open, or `null` for a run with no terminal. */
 	terminalId: string | null;
+	/** Conversation to open, when the run is one. */
+	conversationId: string | null;
 }
 
 export interface PastSession {
@@ -130,6 +133,7 @@ export function useSessions(needs: readonly NotificationRow[], now: number): Ses
 	const { mine } = useProjectSessions(projectId);
 	const isMine = useBelongsToProject(projectId);
 	const roster = useSeatRoster();
+	const conversationsOn = useConversationsEnabled();
 	const activity = useAgentActivityStore((s) => s.byTerminal);
 	const runsQuery = useQuery({
 		queryKey: queryKeys.home.runs(),
@@ -171,20 +175,25 @@ export function useSessions(needs: readonly NotificationRow[], now: number): Ses
 					engine: engine ? engineShort(engine) : (t.spec.wrap?.engine ?? 'claude'),
 					doing: doingOf(activity[t.id], now),
 					terminalId: t.id,
+					conversationId: null,
 				};
 			});
 		for (const r of runs ?? []) {
 			const since = Date.parse(r.started_at ?? '');
+			const conversation = conversationsOn && r.owner === 'conversation';
+			// Nobody knows an unseated conversation by its number: its title names it.
+			const titled = conversation && !seatOf.has(r.run_id);
 			open.push({
 				key: r.run_id,
-				name: nameOf(r.run_id),
-				about: r.brief ?? null,
+				name: titled ? r.brief || 'New conversation' : nameOf(r.run_id),
+				about: titled ? null : (r.brief ?? null),
 				engine: engineShort(r.engine_id),
 				doing:
 					r.status === 'running' && Number.isFinite(since)
 						? { kind: 'working', tool: null, since }
 						: { kind: 'open' },
 				terminalId: null,
+				conversationId: conversation ? r.run_id : null,
 			});
 		}
 		open.sort((a, b) => doingRank[a.doing.kind] - doingRank[b.doing.kind]);
@@ -230,7 +239,7 @@ export function useSessions(needs: readonly NotificationRow[], now: number): Ses
 			seats: { state: roster.state, error: roster.error },
 			retrySeats: () => void queryClient.invalidateQueries({ queryKey: seatsQueryKey(projectId) }),
 		};
-	}, [roster, mine, activity, needs, runs, runsQuery, now, projectId, queryClient]);
+	}, [roster, mine, activity, needs, runs, runsQuery, now, projectId, queryClient, conversationsOn]);
 }
 
 // ─── The rest ───────────────────────────────────────────────────────────────

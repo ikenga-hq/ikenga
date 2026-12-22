@@ -1105,7 +1105,10 @@ pub async fn apply_relayed(
     let parsed = Decision::parse(req_str(decision, "decision")?)
         .ok_or_else(|| AccessError::new(Code::InvalidRequest, "unknown decision"))?;
     let ask = AskKey::parse(key);
-    if !matches!(ask, AskKey::Hook { .. } | AskKey::Acp { .. }) {
+    if !matches!(
+        ask,
+        AskKey::Hook { .. } | AskKey::Acp { .. } | AskKey::Session { .. }
+    ) {
         return Err(AccessError::new(
             Code::InvalidRequest,
             "not a desktop ask key",
@@ -1208,6 +1211,9 @@ pub async fn try_append_audit(store: &AccessStore, ev: &Event) -> anyhow::Result
 
 /// Most a relay ask may stay open: the ACP bound (300 s) plus slack.
 const RELAY_MAX_TTL_MS: i64 = 10 * 60 * 1000;
+/// The same for a conversation's ask, which waits for a person: the session
+/// host's own bound (`session_host::Limits::ask_expires`, 12 h) plus slack.
+const RELAY_MAX_SESSION_TTL_MS: i64 = (12 * 60 + 10) * 60 * 1000;
 /// `permission_relay_take {waitMs}` cap (§9.1).
 pub const RELAY_MAX_WAIT_MS: u64 = 25_000;
 
@@ -1320,7 +1326,7 @@ impl Relay {
     ) -> Result<Value, AccessError> {
         let key = req_str(args, "key")?;
         match AskKey::parse(key) {
-            AskKey::Hook { .. } | AskKey::Acp { .. } => {}
+            AskKey::Hook { .. } | AskKey::Acp { .. } | AskKey::Session { .. } => {}
             AskKey::Terminal => {
                 return Err(AccessError::new(
                     Code::InvalidRequest,
@@ -1330,7 +1336,8 @@ impl Relay {
             _ => {
                 return Err(AccessError::new(
                     Code::InvalidRequest,
-                    "key must be a desktop permission key (permission:hook:… | permission:acp:…)",
+                    "key must be a desktop permission key (permission:hook:… | permission:acp:… | \
+                     permission:session:…)",
                 ))
             }
         }
@@ -1347,7 +1354,11 @@ impl Relay {
                 "the ask has already expired",
             ));
         }
-        let expires = expires.min(now + RELAY_MAX_TTL_MS);
+        let most = match AskKey::parse(key) {
+            AskKey::Session { .. } => RELAY_MAX_SESSION_TTL_MS,
+            _ => RELAY_MAX_TTL_MS,
+        };
+        let expires = expires.min(now + most);
         let sensitivity = match args.get("sensitive") {
             Some(Value::Bool(b)) => {
                 if *b {
@@ -2245,6 +2256,7 @@ pub fn annotate_with(ctx: &AccessCtx, rows: &mut Value, relay_live: &dyn Fn(&str
             if !can && ctx.share.is_some() {
                 if let Some(Value::Object(action)) = map.get_mut("action") {
                     action.remove("ask");
+                    action.remove("target");
                 }
             }
         }

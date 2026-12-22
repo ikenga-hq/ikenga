@@ -25,7 +25,11 @@ import {
 	seatsRemove,
 	seatsRename,
 	seatsResolve,
+	sessionCreate,
 } from '@/lib/tauri-cmd';
+import type { SessionRow } from '@/lib/transport/chat-client';
+import { conversationSurfaceId, openConversation } from '@/shell/conversations/open';
+import { conversationById, conversationsEnabled, refreshConversations } from '@/shell/conversations/store';
 import { reclaimSurface, useDetachedSurfaces } from '@/lib/window/detached-surfaces';
 import { requestBoardFocus } from '@/shell/chi-board/board-ui';
 import { getPty } from '@/terminal/pty-registry';
@@ -156,6 +160,29 @@ export function mountOfTerminal(
 }
 
 // ─── Panes ──────────────────────────────────────────────────────────────────
+
+/** The conversation in a seat, when that is what sits there. Read during
+ *  render by components that subscribe with `useConversations()`. */
+export function seatConversation(seat: Pick<SeatView, 'session'>): SessionRow | undefined {
+	const s = seat.session;
+	if (s?.kind !== 'run' || !conversationsEnabled()) return undefined;
+	return conversationById(s.run_id);
+}
+
+/** Where a conversation is mounted: popped out, in a pane, or nowhere. */
+export function mountOfConversation(
+	sessionId: string,
+	root: PaneNode,
+	surfaceToWindow: Record<string, string>
+): Mount {
+	const label = surfaceToWindow[conversationSurfaceId(sessionId)];
+	if (label) return { where: 'window', label };
+	const ids = getLeafIdsInOrder(root);
+	const at = ids.findIndex((id) =>
+		findLeaf(root, id)?.tabs.some((t) => t.kind === 'conversation' && t.sessionId === sessionId)
+	);
+	return at < 0 ? { where: 'none' } : { where: 'main', paneIndex: at + 1, leafId: ids[at] };
+}
 
 /** *Open in pane*: bring a popped-out terminal back, focus the pane that
  *  already holds it, or open it in the focused pane. */
@@ -477,7 +504,9 @@ export type CreateSeatStart =
 	/** A past session of another (vacant) seat — the move takes it (DEC-69c). */
 	| { kind: 'resume'; from: SeatView }
 	/** An open, unseated terminal (*Seat this session…*). */
-	| { kind: 'open'; session: SeatSessionRef };
+	| { kind: 'open'; session: SeatSessionRef }
+	/** A new conversation, or one that has no seat (`sessionId`). */
+	| { kind: 'conversation'; sessionId: string | null; cwd: string | null };
 
 /**
  * Create a seat, then occupy it the way *Start with* says. Resolves to the
@@ -493,6 +522,27 @@ export async function createSeat(req: {
 }): Promise<SeatView> {
 	const { projectId, name, engineId, start } = req;
 	try {
+		if (start.kind === 'conversation') {
+			const runId =
+				start.sessionId ??
+				(
+					await sessionCreate({
+						engineId,
+						projectId,
+						...(start.cwd ? { cwd: start.cwd } : {}),
+					})
+				).id;
+			const r = await seatsCreate(
+				{ projectId, name, engineId, start: { kind: 'session', session: { kind: 'run', runId } } },
+				ACTOR
+			);
+			await refreshConversations();
+			openConversation(runId);
+			showSeatNotice(
+				`Seat @${name} created with a conversation${leftSeatsText(r.from_seat_ids, projectId)} · scratchpad ${r.seat.address}`
+			);
+			return r.seat;
+		}
 		if (start.kind === 'open') {
 			const r = await seatsCreate(
 				{ projectId, name, engineId, start: { kind: 'session', session: start.session } },

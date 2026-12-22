@@ -18,6 +18,7 @@ import { toast } from '@/lib/toast';
 import { openBoard } from '@/shell/chi-board/board-store';
 import { openSessionInPane, resumeSeat } from '@/shell/companion/seat-actions';
 import { useSessionFigures } from '@/shell/companion/seat-sessions';
+import { openConversation } from '@/shell/conversations/open';
 import { PanelButton, StateMark } from '@/shell/notifications/needs-you-row';
 import { useTerminalStore } from '@/terminal/session-store';
 import {
@@ -50,7 +51,12 @@ function useNow(everyMs: number): number {
 
 function SessionRow({ session, now }: { session: OpenSession; now: number }) {
 	const { amt } = useSessionFigures(session.terminalId);
-	const { doing, terminalId } = session;
+	const { doing, terminalId, conversationId } = session;
+	const [hint, open]: [string, () => void] = terminalId
+		? ['Open its terminal', () => openSessionInPane(terminalId)]
+		: conversationId
+			? ['Open the conversation', () => openConversation(conversationId)]
+			: ['Open runs in Automations', () => go('/automations?view=runs')];
 	return (
 		<Row
 			mark={<StateMark kind={doing.kind === 'working' ? 'working' : 'done'} />}
@@ -62,8 +68,8 @@ function SessionRow({ session, now }: { session: OpenSession; now: number }) {
 			}
 			detail={`${session.engine} · ${doingText(doing, now)}`}
 			aside={amt}
-			openHint={terminalId ? 'Open its terminal' : 'Open runs in Automations'}
-			onOpen={() => (terminalId ? openSessionInPane(terminalId) : go('/automations?view=runs'))}
+			openHint={hint}
+			onOpen={open}
 		/>
 	);
 }
