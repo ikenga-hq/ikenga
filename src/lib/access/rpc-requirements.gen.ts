@@ -225,6 +225,7 @@ export const RPC_REQUIREMENTS: Readonly<Record<string, ArmRequirement>> = {
 	pkg_trust_list: { caps: ['files'], class: 'shared' },
 	pkg_trust_list_pending: { caps: ['files'], class: 'shared' },
 	project_archive: { caps: ['settings'], class: 'owner' },
+	project_artifacts_scan: { caps: ['files'], class: 'shared' },
 	project_artifacts_walk: { caps: ['files'], class: 'shared' },
 	project_create: { caps: ['settings'], class: 'owner' },
 	project_get_active: { caps: ['files'], class: 'shared' },

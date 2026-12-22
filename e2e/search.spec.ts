@@ -4,6 +4,7 @@
 import path from 'node:path';
 import { expect, type Page, type TestInfo, test } from '@playwright/test';
 import {
+	artifactScan,
 	installTauriMock,
 	invokedCommands,
 	MOCK_SEAT_PROJECT,
@@ -69,7 +70,7 @@ const HOST: MockResponses = {
 			fallback: [],
 		},
 	},
-	project_artifacts_walk: ['q3-splits-review', 'royalti-pulse'].map((name) => ({
+	project_artifacts_scan: artifactScan(['q3-splits-review', 'royalti-pulse'].map((name) => ({
 		path: `${ROOT}/artifacts/${name}.html`,
 		name,
 		kind: 'report',
@@ -78,7 +79,7 @@ const HOST: MockResponses = {
 		has_manifest: true,
 		modified_at: NOW - 70 * 60_000,
 		size_bytes: 1000,
-	})),
+	}))),
 	fs_search: {
 		__byArg: {
 			key: 'query',
