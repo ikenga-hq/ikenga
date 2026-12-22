@@ -21,6 +21,7 @@ use crate::server::shared::chi_exec::{self, ChiRuntime, CwdExpansion};
 /// * `slow` — starts answering, then waits to be interrupted.
 /// * `stubborn` — the same, but ignores the interrupt, with a child process.
 /// * `ask` / `question` — asks permission / a question.
+/// * `draw` — runs a command that makes `out.png`, and writes `notes.rs`.
 /// * `die` — exits in the middle of the answer.
 /// * anything else — answers `Hello there.`
 pub(crate) fn stub_claude() -> PathBuf {
@@ -74,6 +75,13 @@ while IFS= read -r line; do
         *slow*) delta "Hello " ;;
         *question*) tool AskUserQuestion '{"questions":[{"question":"Which one?","options":[{"label":"Red"},{"label":"Blue"}],"multiSelect":true}]}' ;;
         *ask*) tool Bash '{"command":"touch made"}' ;;
+        *draw*)
+          call() { out '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"'"$id"'","content":[{"type":"tool_use","id":"'"$1"'","name":"'"$2"'","input":'"$3"'}]}}'; }
+          done_() { out '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"'"$1"'","is_error":false,"content":"'"$2"'"}]}}'; }
+          call t1 Bash '{"command":"plot --to out.png"}'; echo png > out.png; done_ t1 "Saved out.png"
+          call t2 Bash '{"command":"ls"}'; done_ t2 "out.png"
+          call t3 Write '{"file_path":"'"$PWD"'/notes.rs","content":"x"}'; echo x > notes.rs; done_ t3 "ok"
+          whole "Drew it."; finish ;;
         *die*) delta "Hello "; exit 3 ;;
         *) delta "Hello "; delta "there."; whole "Hello there."; finish ;;
       esac ;;
@@ -176,7 +184,8 @@ fn new_session() -> NewSession {
 }
 
 async fn prompt(s: &SessionHandle, id: &str, text: &str) -> Result<PromptOutcome, HostError> {
-    s.prompt(id.into(), text.into(), Actor::default()).await
+    s.prompt(id.into(), text.to_string(), Actor::default())
+        .await
 }
 
 fn state(s: &SessionHandle) -> LiveState {
@@ -823,4 +832,239 @@ async fn the_log_is_private() {
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&dir), 0o700);
     assert_eq!(mode(&log::path_in(&dir, &s.id)), 0o600);
+}
+
+async fn attach(s: &SessionHandle, name: &str, mime: &str, bytes: &[u8]) -> Attachment {
+    let mut up = s.upload(name, Some(mime), None).await.unwrap();
+    for piece in bytes.chunks(7) {
+        up.write(piece).await.unwrap();
+    }
+    up.finish(s).await.unwrap()
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nnot really";
+
+async fn send(
+    s: &SessionHandle,
+    id: &str,
+    text: &str,
+    files: &[&Attachment],
+) -> Result<PromptOutcome, HostError> {
+    let content = PromptContent {
+        text: text.into(),
+        attachments: files.iter().map(|a| a.id.clone()).collect(),
+    };
+    s.prompt(id.into(), content, Actor::default()).await
+}
+
+#[tokio::test]
+async fn attachments_reach_the_engine_as_pictures_or_paths() {
+    let b = Bench::new();
+    let host = b.host(quick());
+    let s = host.create(new_session()).await.unwrap();
+    // What it says it is doesn't matter; what it is does.
+    let photo = attach(&s, "a photo.txt", "text/plain", PNG).await;
+    assert_eq!(photo.mime, "image/png");
+    assert_eq!(photo.size, PNG.len() as u64);
+    let fake = attach(&s, "fake.png", "image/png", b"hello").await;
+    assert_eq!(fake.mime, "application/octet-stream");
+    assert_eq!(std::fs::read(&photo.path).unwrap(), PNG);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&photo.path), 0o600);
+        for dir in photo.path.ancestors().skip(1).take(3) {
+            assert_eq!(mode(dir), 0o700, "{}", dir.display());
+        }
+    }
+
+    // Files alone are a message.
+    send(&s, "a", "", &[&photo, &fake]).await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+    let title = s.status.borrow().session.title.clone();
+    assert_eq!(title.as_deref(), Some("a photo.txt"));
+    let e = events(&s);
+    let said = of_type(&e, "user_message")[0];
+    assert_eq!(
+        said["content"][0],
+        json!({
+            "type": "attachment", "id": photo.id, "path": photo.path,
+            "name": "a photo.txt", "mime": "image/png", "size": photo.size,
+        })
+    );
+    assert_eq!(said["content"].as_array().unwrap().len(), 2);
+
+    let sent: Value = serde_json::from_str(&b.lines("input")[0]).unwrap();
+    let content = &sent["message"]["content"];
+    assert_eq!(content[0]["type"], "image");
+    assert_eq!(content[0]["source"]["media_type"], "image/png");
+    assert_eq!(content.as_array().unwrap().len(), 2);
+    let text = content[1]["text"].as_str().unwrap();
+    assert!(text.contains(fake.path.to_str().unwrap()), "{text}");
+    // Only this conversation's folder may be read without asking.
+    let folder = photo.path.parent().unwrap().parent().unwrap();
+    assert!(folder.ends_with(&s.id));
+    let rule = format!("--allowed-tools Read(/{}/**)", folder.display());
+    assert!(
+        b.lines("starts")[0].contains(&rule),
+        "{:?}",
+        b.lines("starts")
+    );
+}
+
+#[tokio::test]
+async fn an_attachment_is_sent_kept_or_taken_back() {
+    let b = Bench::new();
+    let host = b.host(quick());
+    let s = host.create(new_session()).await.unwrap();
+    let id = s.id.clone();
+    let code = |r: Result<PromptOutcome, HostError>| r.unwrap_err().code;
+    let (one, two) = (
+        attach(&s, "one.txt", "text/plain", b"1").await,
+        attach(&s, "two.txt", "text/plain", b"2").await,
+    );
+    assert!(s.attachment(&one.id, false).is_ok());
+    assert!(s.attachment(&one.id, true).is_err(), "nobody sent it yet");
+    let lost = Attachment {
+        id: uuid::Uuid::new_v4().to_string(),
+        ..one.clone()
+    };
+    assert_eq!(
+        code(send(&s, "x", "hi", &[&lost]).await),
+        "unknown_attachment"
+    );
+    assert!(events(&s).is_empty(), "the message was not taken");
+
+    send(&s, "a", "hold", &[&one]).await.unwrap();
+    // Waiting, twice; one of them has the running message's file too.
+    send(&s, "b", "later", &[&one, &two]).await.unwrap();
+    send(&s, "c", "later still", &[&two]).await.unwrap();
+    let queue = json!(s.status.borrow().queue);
+    assert_eq!(queue[0]["attachments"][1]["name"], "two.txt");
+    assert_eq!(queue[0]["attachments"][1].get("path"), None);
+    assert_eq!(
+        s.remove_attachment(&two.id).await.unwrap_err().code,
+        "attachment_sent"
+    );
+    s.unqueue("b".into()).await.unwrap();
+    assert!(s.remove_attachment(&two.id).await.is_err(), "`c` has it");
+    host.shutdown().await;
+    drop((s, host));
+
+    // The queue comes back with its files.
+    let host = b.host(quick());
+    let s = host.get(&id).await.unwrap();
+    assert_eq!(held(&s), (vec!["c".to_string()], Some("interrupted")));
+    assert_eq!(s.status.borrow().queue[0].attachments, [two.clone()]);
+    s.unqueue("c".into()).await.unwrap();
+    s.remove_attachment(&two.id).await.unwrap();
+    assert!(!two.path.exists());
+    assert_eq!(
+        s.remove_attachment(&one.id).await.unwrap_err().code,
+        "attachment_sent"
+    );
+    assert!(s.attachment(&one.id, true).is_ok());
+
+    // Too large is refused before it arrives, and while it does.
+    let max = files::MAX_BYTES;
+    assert_eq!(
+        s.upload("a", None, Some(max + 1)).await.err().unwrap().code,
+        "too_large"
+    );
+    let mut up = s.upload("a", None, None).await.unwrap();
+    let mb = vec![0u8; 1024 * 1024];
+    for _ in 0..25 {
+        up.write(&mb).await.unwrap();
+    }
+    assert_eq!(up.write(b"!").await.unwrap_err().code, "too_large");
+    drop(up);
+    let up = s.upload("a", None, None).await.unwrap();
+    assert_eq!(up.finish(&s).await.unwrap_err().code, "empty_file");
+
+    // A day later only what a message carries is left.
+    let three = attach(&s, "three.txt", "text/plain", b"3").await;
+    host.tidy(log::now_ms()).await;
+    assert!(three.path.exists());
+    host.tidy(log::now_ms() + 25 * 60 * 60 * 1000).await;
+    assert!(!three.path.exists() && one.path.exists());
+    let folder = one.path.parent().unwrap().parent().unwrap();
+    assert_eq!(
+        std::fs::read_dir(folder).unwrap().count(),
+        2,
+        "no leftovers"
+    );
+}
+
+#[tokio::test]
+async fn files_the_engine_makes_are_shown_once() {
+    let b = Bench::new();
+    let host = b.host(quick());
+    let s = host.create(new_session()).await.unwrap();
+    prompt(&s, "a", "draw").await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+    let e = events(&s);
+    let made = of_type(&e, "file");
+    let out = b.work.join("out.png");
+    assert_eq!(
+        *made[0],
+        json!({
+            "type": "file", "path": out, "name": "out.png", "mime": "image/png",
+            "size": 4, "tool_call_id": "t1",
+        })
+    );
+    let names: Vec<_> = made
+        .iter()
+        .map(|m| (&m["name"], &m["tool_call_id"]))
+        .collect();
+    assert_eq!(names[1], (&json!("notes.rs"), &json!("t3")));
+    assert_eq!(names.len(), 2, "`ls` only mentioned it");
+    let at = |p: &dyn Fn(&Value) -> bool| e.iter().position(p).unwrap();
+    let result = at(&|e| e["toolCallId"] == "t1" && e["status"] == "completed");
+    assert_eq!(at(&|e| e["type"] == "file"), result + 1);
+}
+
+#[tokio::test]
+async fn deleting_a_conversation_leaves_nothing_of_it() {
+    let b = Bench::new();
+    let host = b.host(quick());
+    let (s, other) = (
+        host.create(new_session()).await.unwrap(),
+        host.create(new_session()).await.unwrap(),
+    );
+    let kept = attach(&other, "kept.txt", "text/plain", b"k").await;
+    let file = attach(&s, "a.txt", "text/plain", b"a").await;
+    send(&s, "a", "ask", &[&file]).await.unwrap();
+    reaches(&s, LiveState::NeedsYou).await;
+    assert_eq!(host.delete(&s.id).await.unwrap_err().code, "busy");
+    s.cancel().await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+    prompt(&s, "b", "hello").await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+    let told = wait_for(|| async { !b.open_rows(&format!("run:{}", s.id)).await.is_empty() }).await;
+    assert!(told);
+    let pid = b.pid();
+
+    host.delete(&s.id).await.unwrap();
+    assert!(!alive(pid));
+    assert_eq!(host.get(&s.id).await.err().unwrap().code, "not_found");
+    assert_eq!(host.delete(&s.id).await.unwrap_err().code, "not_found");
+    let pool = b.db.ensure_pool().await.unwrap();
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM shell_notifications WHERE dedupe_key LIKE '%' || ?1 || '%') \
+         + (SELECT count(*) FROM chi_cache WHERE run_id = ?1)",
+    )
+    .bind(&s.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows, 0);
+    for dir in ["chi-cache", "session-files"] {
+        for entry in std::fs::read_dir(b.root.join(dir)).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            assert!(name.starts_with(&other.id), "left: {dir}/{name}");
+        }
+    }
+    assert!(kept.path.exists());
+    assert!(prompt(&s, "c", "hi").await.is_err());
+    assert_eq!(host.list(false, 10).await.unwrap().len(), 1);
 }

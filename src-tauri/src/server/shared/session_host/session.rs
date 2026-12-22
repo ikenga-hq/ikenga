@@ -5,15 +5,17 @@
 //! hold without locks.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::driver::{Driver, DriverEvent, EventSink, LiveEngine, StartSpec, TurnEnd};
+use super::files::{self, Attachment, Making, PromptContent, SessionFiles, Staged};
 use super::log::{now_ms, EventLog, Scan};
 use super::store::{self, SessionRow};
 use super::{
@@ -27,8 +29,25 @@ type Reply<T> = oneshot::Sender<Result<T, HostError>>;
 
 pub(super) enum Command {
     Prompt {
-        prompt: QueuedPrompt,
+        client_id: String,
+        content: PromptContent,
+        from: Actor,
         reply: Reply<PromptOutcome>,
+    },
+    /// An upload is whole.
+    Attach {
+        staged: Staged,
+        reply: Reply<Attachment>,
+    },
+    /// Take back an attachment.
+    Detach {
+        id: String,
+        reply: Reply<()>,
+    },
+    /// Remove attachments nobody sent.
+    Tidy {
+        now: i64,
+        reply: Reply<()>,
     },
     Unqueue {
         client_id: String,
@@ -66,6 +85,9 @@ pub(super) enum Command {
     },
     Archive {
         archived: bool,
+        reply: Reply<()>,
+    },
+    Delete {
         reply: Reply<()>,
     },
     /// Another session needs this one's place.
@@ -116,6 +138,12 @@ struct Open {
     questions: Value,
 }
 
+/// A tool call under way that may leave a file behind.
+struct Working {
+    what: Making,
+    started: SystemTime,
+}
+
 /// Streamed text waiting to become one event.
 struct Pending {
     /// The first piece, whose text grows.
@@ -137,6 +165,7 @@ struct Session {
     row: SessionRow,
     saved: SessionRow,
     log: Arc<EventLog>,
+    files: SessionFiles,
     head: watch::Sender<u64>,
     status: watch::Sender<Arc<Status>>,
     devices: Arc<AtomicUsize>,
@@ -160,6 +189,13 @@ struct Session {
     asks: HashMap<String, Open>,
     questions: HashMap<String, Open>,
     pending: Option<Pending>,
+    /// By tool call id, for this turn.
+    working: HashMap<String, Working>,
+    /// The state each file was last shown in this turn, so the next command
+    /// to mention it doesn't show it again.
+    shown: HashMap<PathBuf, SystemTime>,
+    /// Attachments in a message that was sent on to the engine.
+    carried: HashSet<String>,
     idle_since: Option<Instant>,
     total_cost: Option<f64>,
     /// A turn has finished in this conversation, so the engine has it.
@@ -195,6 +231,7 @@ pub(super) async fn open(
     });
     let (status, status_rx) = watch::channel(status);
     let capabilities = driver.capabilities();
+    let files = SessionFiles::new(&shared.env.cache_dir, &row.id);
     let handle = Arc::new(SessionHandle {
         id: row.id.clone(),
         cwd: row.cwd.clone(),
@@ -202,6 +239,7 @@ pub(super) async fn open(
         log: log.clone(),
         head: head_rx,
         status: status_rx,
+        files: files.clone(),
         tx: tx.clone(),
         devices: devices.clone(),
     });
@@ -210,6 +248,7 @@ pub(super) async fn open(
         saved: row.clone(),
         row,
         log,
+        files,
         head,
         status,
         devices,
@@ -226,6 +265,9 @@ pub(super) async fn open(
         asks: HashMap::new(),
         questions: HashMap::new(),
         pending: None,
+        working: HashMap::new(),
+        shown: HashMap::new(),
+        carried: HashSet::new(),
         idle_since: None,
         total_cost: None,
         established: false,
@@ -294,6 +336,7 @@ impl Session {
             }));
         }
         self.accepted = scan.client_ids;
+        self.carried = scan.attachments;
         let state = self.row.state;
         if cut_short {
             self.row.state = LiveState::Interrupted;
@@ -323,6 +366,21 @@ impl Session {
                     Some(Command::Shutdown { reply }) => {
                         self.shutdown().await;
                         let _ = reply.send(Ok(()));
+                        return;
+                    }
+                    Some(Command::Delete { reply }) => {
+                        if self.turn.is_some() {
+                            let _ = reply.send(Err(HostError::new(
+                                "busy",
+                                "Stop the current turn before deleting this conversation.",
+                            )));
+                            continue;
+                        }
+                        // Even when it fails halfway: what is left has to be
+                        // opened afresh.
+                        let r = self.delete().await;
+                        drop(commands);
+                        let _ = reply.send(r);
                         return;
                     }
                     Some(command) => self.command(command).await,
@@ -549,6 +607,7 @@ impl Session {
             // Checked again: the row can be written by `db_exec`.
             mode: super::parse_mode(&self.row.mode).unwrap_or_default(),
             resume: self.row.external_id.clone(),
+            attachments_dir: self.files.readable_dir(),
         };
         let sink = EventSink {
             generation: self.generation,
@@ -609,6 +668,36 @@ impl Session {
         }
     }
 
+    /// Everything Ikenga keeps of this conversation. The row goes last: as
+    /// long as anything else is left, there is something to delete again.
+    async fn delete(&mut self) -> Result<(), HostError> {
+        self.stop_engine(false).await;
+        let (files, dir) = (self.files.clone(), self.shared.env.cache_dir.clone());
+        let mine = format!("{}.", self.row.id);
+        // The log, one set aside as unreadable, and the output file.
+        let erased = tokio::task::spawn_blocking(move || {
+            files.remove_all()?;
+            for entry in std::fs::read_dir(dir)? {
+                let entry = entry?;
+                if entry.file_name().to_string_lossy().starts_with(&mine) {
+                    std::fs::remove_file(entry.path())?;
+                }
+            }
+            Ok::<_, std::io::Error>(())
+        });
+        erased
+            .await
+            .map_err(HostError::internal)?
+            .map_err(|e| HostError::new("internal", format!("It couldn't be deleted ({e}).")))?;
+        let db = &self.shared.env.db;
+        asks::forget(db, &self.row.id)
+            .await
+            .map_err(HostError::internal)?;
+        store::delete(db, &self.row.id)
+            .await
+            .map_err(HostError::internal)
+    }
+
     // ── turns ───────────────────────────────────────────────────────────
 
     /// Start a turn. `Err` leaves nothing behind: the prompt was not taken
@@ -626,16 +715,23 @@ impl Session {
         }
         self.accepted.insert(prompt.client_id.clone());
         if self.row.title.is_none() {
-            self.row.title = title_of(&prompt.text);
+            self.row.title = title_of(&prompt.text)
+                .or_else(|| prompt.attachments.first().map(|a| a.name.clone()));
         }
         let starting = self.engine.is_none();
+        let mut content: Vec<Value> = prompt.attachments.iter().map(|a| a.to_block()).collect();
+        if !prompt.text.is_empty() {
+            content.push(json!({ "type": "text", "text": prompt.text }));
+        }
         self.open_turn("prompt");
         self.emit(json!({
             "type": "user_message",
             "client_id": prompt.client_id,
-            "content": [{ "type": "text", "text": prompt.text }],
+            "content": content,
             "from": prompt.from,
         }));
+        self.carried
+            .extend(prompt.attachments.iter().map(|a| a.id.clone()));
         if starting {
             self.row.state = LiveState::Starting;
             self.changed().await;
@@ -652,8 +748,10 @@ impl Session {
         }
         self.changed().await;
         // A process that just died also reports it, which ends the turn.
-        if let Some(Err(e)) = self.engine.as_ref().map(|e| e.prompt(&prompt.text)) {
-            tracing::debug!("session {}: prompt not written: {e}", self.row.id);
+        if let Some(engine) = &self.engine {
+            if let Err(e) = engine.prompt(&prompt.text, &prompt.attachments).await {
+                tracing::debug!("session {}: prompt not written: {e}", self.row.id);
+            }
         }
         Ok(())
     }
@@ -694,6 +792,8 @@ impl Session {
     ) {
         let Some(turn) = self.turn.take() else { return };
         self.close_requests(end).await;
+        self.working.clear();
+        self.shown.clear();
         if end != End::Done {
             self.hold_queue(end);
         }
@@ -816,10 +916,7 @@ impl Session {
     /// Whether anything may be started here at all.
     fn may_start(&self) -> Result<(), HostError> {
         if self.row.archived_at.is_some() {
-            return Err(HostError::new(
-                "archived",
-                "This conversation is archived. Restore it to continue.",
-            ));
+            return Err(super::archived());
         }
         if self.row.state == LiveState::InTerminal {
             return Err(HostError::new(
@@ -916,9 +1013,53 @@ impl Session {
         }
         if text {
             self.stream(update);
-        } else {
-            self.emit(update);
+            return;
         }
+        if kind == "tool_call" {
+            if let (Some(id), Some(what)) = (update["toolCallId"].as_str(), Making::of(&update)) {
+                let started = SystemTime::now();
+                self.working
+                    .insert(id.to_string(), Working { what, started });
+            }
+        }
+        let made = self.made_by(&update).await;
+        self.emit(update);
+        for event in made {
+            self.emit(event);
+        }
+    }
+
+    /// The `file` events of a tool call that `update` says has finished.
+    async fn made_by(&mut self, update: &Value) -> Vec<Value> {
+        let failed = match update["status"].as_str() {
+            Some("completed") => false,
+            Some("failed") => true,
+            _ => return Vec::new(),
+        };
+        let id = update["toolCallId"].as_str().unwrap_or_default();
+        let Some(Working { what, started }) = self.working.remove(id) else {
+            return Vec::new();
+        };
+        let output: Vec<&str> = update["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c["content"]["text"].as_str())
+            .collect();
+        let (output, cwd) = (output.join("\n"), self.row.cwd.clone());
+        let edited = matches!(what, Making::Edit(_));
+        let made = tokio::task::spawn_blocking(move || {
+            files::made_by(&what, &output, &cwd, started, failed)
+        })
+        .await
+        .unwrap_or_default();
+        made.into_iter()
+            .filter(|m| {
+                let before = self.shown.insert(m.path.clone(), m.modified);
+                edited || before != Some(m.modified)
+            })
+            .map(|m| m.event(id))
+            .collect()
     }
 
     fn expires_at(&self) -> i64 {
@@ -1102,17 +1243,35 @@ impl Session {
 
     async fn command(&mut self, command: Command) {
         match command {
-            Command::Prompt { prompt, reply } => {
-                let r = self.prompt(prompt).await;
+            Command::Prompt {
+                client_id,
+                content,
+                from,
+                reply,
+            } => {
+                let r = self.prompt(client_id, content, from).await;
                 let _ = reply.send(r);
             }
+            Command::Attach { staged, reply } => {
+                let _ = reply.send(self.files.add(staged));
+            }
+            Command::Detach { id, reply } => {
+                let _ = reply.send(self.files.remove(&id));
+            }
+            Command::Tidy { now, reply } => {
+                self.files.remove_stale(now);
+                let _ = reply.send(Ok(()));
+            }
             Command::Unqueue { client_id, reply } => {
-                let before = self.queue.len();
-                self.queue.retain(|p| p.client_id != client_id);
+                let (taken, rest): (VecDeque<_>, _) = std::mem::take(&mut self.queue)
+                    .into_iter()
+                    .partition(|p| p.client_id == client_id);
+                self.queue = rest;
                 if self.queue.is_empty() {
                     self.held = None;
                 }
-                let r = if self.queue.len() < before {
+                let r = if let Some(taken) = taken.front() {
+                    self.release_attachments(&taken.attachments);
                     self.emit(json!({
                         "type": "prompt_unqueued", "client_id": client_id, "reason": "removed",
                     }));
@@ -1202,8 +1361,8 @@ impl Session {
                     self.park().await;
                 }
             }
-            // Handled by the loop, which it ends.
-            Command::Shutdown { .. } => {}
+            // Handled by the loop, which they end.
+            Command::Shutdown { .. } | Command::Delete { .. } => {}
         }
     }
 
@@ -1212,8 +1371,30 @@ impl Session {
         self.emit(json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode }));
     }
 
-    async fn prompt(&mut self, prompt: QueuedPrompt) -> Result<PromptOutcome, HostError> {
-        let id = &prompt.client_id;
+    /// A message that carried these won't be sent: unless another carries
+    /// them too, they can be taken back.
+    fn release_attachments(&self, attachments: &[Attachment]) {
+        let waiting = |id: &str| {
+            let mut queued = self.queue.iter().flat_map(|p| &p.attachments);
+            queued.any(|a| a.id == id)
+        };
+        let free = attachments
+            .iter()
+            .map(|a| a.id.as_str())
+            .filter(|id| !self.carried.contains(*id) && !waiting(id));
+        if let Err(e) = self.files.set_sent(free, false) {
+            // They stay until the conversation is deleted.
+            tracing::warn!("session {}: {e}", self.row.id);
+        }
+    }
+
+    async fn prompt(
+        &mut self,
+        client_id: String,
+        content: PromptContent,
+        from: Actor,
+    ) -> Result<PromptOutcome, HostError> {
+        let id = &client_id;
         if id.is_empty() || id.len() > MAX_CLIENT_ID {
             return Err(HostError::new(
                 "invalid_request",
@@ -1226,18 +1407,38 @@ impl Session {
             return Ok(PromptOutcome::Duplicate);
         }
         self.may_start()?;
-        if prompt.text.trim().is_empty() {
+        if content.text.trim().is_empty() && content.attachments.is_empty() {
             return Err(HostError::new("invalid_request", "The message is empty."));
         }
         let limits = &self.shared.limits;
-        if prompt.text.len() > limits.prompt_bytes {
+        if content.text.len() > limits.prompt_bytes {
             return Err(HostError::new(
                 "too_large",
                 format!("Messages can be up to {} KB.", limits.prompt_bytes / 1024),
             ));
         }
+        if self.turn.is_some() && self.queue.len() >= limits.queue {
+            return Err(HostError::new(
+                "queue_full",
+                format!("{} messages are already waiting.", limits.queue),
+            ));
+        }
+        let prompt = QueuedPrompt {
+            attachments: self.files.resolve(&content.attachments)?,
+            client_id,
+            text: content.text,
+            from,
+        };
+        // Before it is logged: a crash in between keeps a file for nothing,
+        // never the other way round.
+        self.files
+            .set_sent(content.attachments.iter().map(String::as_str), true)?;
         if self.turn.is_none() {
-            self.begin(prompt).await?;
+            let attachments = prompt.attachments.clone();
+            if let Err(e) = self.begin(prompt).await {
+                self.release_attachments(&attachments);
+                return Err(e);
+            }
             // Carrying on says the rest may follow, once this turn is done.
             // Unless it is over already: then it didn't start.
             if self.turn.is_some() {
@@ -1246,17 +1447,16 @@ impl Session {
             }
             return Ok(PromptOutcome::Running);
         }
-        if self.queue.len() >= limits.queue {
-            return Err(HostError::new(
-                "queue_full",
-                format!("{} messages are already waiting.", limits.queue),
-            ));
-        }
         self.accepted.insert(prompt.client_id.clone());
-        self.emit(json!({
+        let mut event = json!({
             "type": "prompt_queued", "client_id": prompt.client_id, "text": prompt.text,
             "from": prompt.from,
-        }));
+        });
+        if !prompt.attachments.is_empty() {
+            let blocks: Vec<Value> = prompt.attachments.iter().map(|a| a.to_block()).collect();
+            event["attachments"] = json!(blocks);
+        }
+        self.emit(event);
         self.held = None;
         self.queue.push_back(prompt);
         self.changed().await;

@@ -7,15 +7,18 @@
 //! engine:probe`), which its tests replay.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::Engine as _;
 use futures_util::future::BoxFuture;
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, watch};
 
 use super::driver::{Driver, DriverCaps, DriverEvent, EventSink, LiveEngine, StartSpec, TurnEnd};
+use super::files::{self, Attachment};
 use crate::executor::PipedOpts;
 use crate::server::shared::acp_mode::AcpSessionMode;
 use crate::server::shared::chi_exec::{self, ChiEnv, ENGINE_PIPED_OPTS};
@@ -25,6 +28,10 @@ use crate::server::shared::chi_runner;
 /// Most of one text field kept in an event. The whole output is in Claude's
 /// own transcript.
 pub const MAX_FIELD_BYTES: usize = 64 * 1024;
+
+/// A larger picture goes as its path. Claude shrinks what it is sent to what
+/// the API takes, so this only bounds one message.
+const MAX_PICTURE_BYTES: u64 = 10 * 1024 * 1024;
 
 const QUESTION_TOOL: &str = "AskUserQuestion";
 
@@ -346,6 +353,12 @@ impl Translator {
         if let Some(p) = parent {
             meta.insert("parentToolUseId".into(), json!(p));
         }
+        let path = ["file_path", "notebook_path"]
+            .iter()
+            .find_map(|k| input[*k].as_str());
+        if let Some(path) = path {
+            update["locations"] = json!([{ "path": path }]);
+        }
         update["rawInput"] = input;
         update["_meta"] = json!({ "ikenga": meta });
         Some(DriverEvent::Event(update))
@@ -557,7 +570,7 @@ impl Driver for ClaudeDriver {
             streaming: true,
             set_model: true,
             modes: &["plan", "default", "auto"],
-            images: false,
+            images: true,
             history: false,
             open_in_terminal: false,
         }
@@ -589,6 +602,14 @@ impl Driver for ClaudeDriver {
             ]
             .map(str::to_string)
             .to_vec();
+            let in_wsl = matches!(launch, chi_exec::EngineLaunch::Wsl { .. });
+            if let Some(rule) = spec
+                .attachments_dir
+                .as_deref()
+                .and_then(|dir| read_rule(&engine_path(dir, in_wsl)))
+            {
+                args.extend(["--allowed-tools".to_string(), rule]);
+            }
             if let Some(id) = &spec.resume {
                 args.extend(["--resume".to_string(), id.clone()]);
             }
@@ -604,7 +625,7 @@ impl Driver for ClaudeDriver {
                 ..ENGINE_PIPED_OPTS
             };
             let engine = chi_exec::spawn_engine_child_with(cmd, opts)?;
-            Ok(Box::new(ClaudeProcess::run(engine, out)) as Box<dyn LiveEngine>)
+            Ok(Box::new(ClaudeProcess::run(engine, in_wsl, out)) as Box<dyn LiveEngine>)
         })
     }
 
@@ -627,6 +648,72 @@ impl Driver for ClaudeDriver {
     }
 }
 
+/// `path` as the engine opens it.
+fn engine_path(path: &Path, in_wsl: bool) -> String {
+    let path = path.to_string_lossy();
+    if in_wsl {
+        files::windows_to_wsl(&path)
+    } else {
+        path.into_owned()
+    }
+}
+
+/// The permission rule that lets Claude read everything in `dir`, and only
+/// read. `None` when the path holds what a rule takes for a pattern: Claude
+/// then asks, which is better than a rule that also matches somewhere else.
+fn read_rule(dir: &str) -> Option<String> {
+    // Claude writes `C:\\x` as `/c/x` in rules; one more slash marks an
+    // absolute path.
+    let slashes = dir.replace('\\', "/");
+    let posix = match slashes.split_once(":/") {
+        Some((drive, tail)) if drive.len() == 1 => {
+            format!("/{}/{tail}", drive.to_ascii_lowercase())
+        }
+        _ => slashes,
+    };
+    let plain = posix.starts_with('/') && !posix.contains(['*', '?', '[', ']', '(', ')', '!']);
+    plain.then(|| format!("Read(/{posix}/**)"))
+}
+
+/// A person's message on Claude's input. Every attachment is named by its
+/// path, so Claude can also copy or convert it; a picture is shown as well.
+async fn user_message(text: &str, attachments: &[Attachment], in_wsl: bool) -> Value {
+    if attachments.is_empty() {
+        return json!(text);
+    }
+    let mut content = Vec::new();
+    let mut list = String::from("Attached files:");
+    for a in attachments {
+        let picture = if files::is_picture(&a.mime) && a.size <= MAX_PICTURE_BYTES {
+            tokio::fs::read(&a.path).await.ok()
+        } else {
+            None
+        };
+        let shown = if picture.is_some() {
+            ", shown above"
+        } else {
+            ""
+        };
+        list.push_str(&format!(
+            "\n- {} ({}{shown})",
+            engine_path(&a.path, in_wsl),
+            a.mime
+        ));
+        if let Some(bytes) = picture {
+            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+            content.push(json!({
+                "type": "image",
+                "source": { "type": "base64", "media_type": a.mime, "data": data },
+            }));
+        }
+    }
+    let text = [text.trim(), &list].map(str::to_string);
+    let text = text.iter().filter(|t| !t.is_empty());
+    let text: Vec<&str> = text.map(String::as_str).collect();
+    content.push(json!({ "type": "text", "text": text.join("\n\n") }));
+    json!(content)
+}
+
 struct ClaudeProcess {
     /// Lines for its input. `None` once closed. Unbounded, but only the host
     /// writes here, a line per person's action.
@@ -634,11 +721,12 @@ struct ClaudeProcess {
     /// Inputs of open requests: the reply has to repeat them.
     pending: Arc<Mutex<HashMap<String, Value>>>,
     pid: Option<u32>,
+    in_wsl: bool,
     exited: watch::Receiver<bool>,
 }
 
 impl ClaudeProcess {
-    fn run(engine: chi_exec::EngineChild, out: EventSink) -> Self {
+    fn run(engine: chi_exec::EngineChild, in_wsl: bool, out: EventSink) -> Self {
         let (mut child, mut stdin, stdout, stderr) = engine;
         let pid = child.id();
         let (input, mut lines) = mpsc::unbounded_channel::<String>();
@@ -729,6 +817,7 @@ impl ClaudeProcess {
             input: Mutex::new(Some(input)),
             pending,
             pid,
+            in_wsl,
             exited,
         }
     }
@@ -775,11 +864,18 @@ impl LiveEngine for ClaudeProcess {
         self.pid
     }
 
-    fn prompt(&self, text: &str) -> Result<(), String> {
-        self.write(&json!({
-            "type": "user",
-            "message": { "role": "user", "content": text },
-        }))
+    fn prompt<'a>(
+        &'a self,
+        text: &'a str,
+        attachments: &'a [Attachment],
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let content = user_message(text, attachments, self.in_wsl).await;
+            self.write(&json!({
+                "type": "user",
+                "message": { "role": "user", "content": content },
+            }))
+        })
     }
 
     fn interrupt(&self) -> Result<(), String> {

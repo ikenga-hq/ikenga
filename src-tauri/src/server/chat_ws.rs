@@ -27,7 +27,9 @@ use serde_json::{json, Map, Value};
 use tracing::info;
 
 use super::pty_ws::{close_message, closed, SocketAccess};
-use super::shared::session_host::{log::Logged, HostError, SessionHandle, Status};
+use super::shared::session_host::{
+    files::PromptContent, log::Logged, HostError, SessionHandle, Status,
+};
 use super::{rpc_sessions, AppState};
 use crate::access::sockets::Close;
 use crate::access::ws::{Frame, Route};
@@ -331,7 +333,9 @@ async fn act(
         ClientMessage::Attach { .. } => Ok(json!({})),
         ClientMessage::Prompt { client_id, content } => {
             rpc_sessions::require_enabled(state).await?;
-            let outcome = session.prompt(client_id, text_of(&content)?, by).await?;
+            let outcome = session
+                .prompt(client_id, PromptContent::parse(&content)?, by)
+                .await?;
             Ok(json!({ "status": outcome }))
         }
         ClientMessage::Unqueue { client_id } => {
@@ -355,23 +359,6 @@ async fn act(
         ClientMessage::SetModel { model } => session.set_model(&model).await.map(|()| json!({})),
         ClientMessage::SetMode { mode } => session.set_mode(&mode).await.map(|()| json!({})),
     }
-}
-
-/// A prompt's text blocks, joined. Anything else is refused, not left out.
-fn text_of(content: &[Value]) -> Result<String, HostError> {
-    let texts: Option<Vec<&str>> = content
-        .iter()
-        .map(|b| match b["type"].as_str() {
-            Some("text") => b["text"].as_str(),
-            _ => None,
-        })
-        .collect();
-    texts.map(|t| t.join("\n\n")).ok_or_else(|| {
-        HostError::new(
-            "unsupported_content",
-            "Only text can be sent for now, not images or files.",
-        )
-    })
 }
 
 /// What this person may do here, so the view can say so before they try.

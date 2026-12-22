@@ -239,6 +239,10 @@ pub const INTERNAL_CALL_HEADER: &str = "x-ikenga-internal-call";
 /// because that module is Linux-only and this one builds on every platform.
 pub const ADMIN_HEADER: &str = "x-ikenga-admin";
 
+/// The requesting device's name, percent-encoded, for the child to attribute
+/// what it did in a conversation. Set only by the broker, like the rest.
+pub const DEVICE_NAME_HEADER: &str = "x-ikenga-device-name";
+
 pub const DEFAULT_INVITE_TTL_DAYS: u32 = 7;
 pub const MAX_INVITE_TTL_DAYS: u32 = 30;
 
@@ -447,6 +451,7 @@ impl DaemonAccess {
                     CapSet::ALL,
                     routing_ok,
                 ),
+                device_name: Some(self.host.device_name()),
                 ..meta
             },
         }
@@ -484,6 +489,7 @@ impl DaemonAccess {
                     CapSet::ALL,
                     routing_ok,
                 ),
+                device_name: Some(row.name.clone()),
                 ..meta
             },
         }
@@ -529,7 +535,14 @@ impl DaemonAccess {
             caps,
             admin_strength: false,
             is_admin,
-            meta,
+            meta: RequestMeta {
+                device_name: header(DEVICE_NAME_HEADER).map(|n| {
+                    percent_encoding::percent_decode_str(&n)
+                        .decode_utf8_lossy()
+                        .into_owned()
+                }),
+                ..meta
+            },
         }
     }
 }
@@ -593,6 +606,10 @@ pub fn route_requirement(path: &str) -> Option<Requirement> {
     } else if path == "/api/fs/download" {
         // Same requirement as the `fs_read` arm it serves (`rpc_requirements`).
         Some(Requirement::shared(&[Cap::Files]))
+    } else if path.starts_with("/api/sessions/") {
+        // Attachments: reading. Adding and taking back need more, which the
+        // route checks by method (`server::session_files`).
+        Some(Requirement::shared(&[Cap::Sessions]))
     } else if path.starts_with("/ws/pty/") {
         Some(Requirement::owner(&[Cap::Sessions]))
     } else if path.starts_with("/ws/chat/") {
