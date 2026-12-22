@@ -43,7 +43,7 @@ import {
 	type MemberRole,
 	type MembersList,
 	type MemberView,
-	oneFileAnswers,
+	oneFileExtras,
 	personName,
 	reach,
 	ROLE_CHOICES,
@@ -72,6 +72,7 @@ import {
 	HINT,
 	Initial,
 	LABEL,
+	LINK_BUTTON,
 	ListLoading,
 	LoadFailed,
 	Note,
@@ -216,9 +217,6 @@ function JustYou() {
 		</div>
 	);
 }
-
-export const LINK_BUTTON =
-	'inline-flex h-8 items-center rounded-[var(--radius-sm)] border border-[var(--edge)] bg-[var(--bg-raised)] px-3 text-[13px] font-medium text-foreground hover:bg-[var(--bg-sunken)]';
 
 // ── a server with accounts ───────────────────────────────────────────────────
 
@@ -693,7 +691,7 @@ function GuestDialog({
 	const [tried, setTried] = useState(false);
 	const ids = { path: useId(), ends: useId(), problem: useId() };
 	const problem = tried ? filePathProblem(path) : null;
-	const answers = oneFileAnswers('guest', roles);
+	const extras = oneFileExtras('guest', roles);
 	const checking = !roles.caps && !roles.failed;
 	return (
 		<Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
@@ -746,7 +744,7 @@ function GuestDialog({
 								))}
 							</select>
 						</div>
-						{answers && <p className="m-0 text-muted-foreground">{answers}</p>}
+						{extras && <p className="m-0 text-muted-foreground">{extras}</p>}
 						{error && (
 							<p role="alert" className={FIELD_ERROR}>
 								{error}

@@ -31,7 +31,14 @@ vi.mock('@/lib/pkg/use-activity-bar-entries');
 // says otherwise.
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	...(await orig<typeof import('@/lib/tauri-cmd')>()),
-	projectArtifactsWalk: vi.fn(async () => []),
+	projectArtifactsScan: async () => ({
+		root: 'read',
+		rows: [],
+		stopped_early: false,
+		looked_at: 0,
+		unreadable: [],
+		unreadable_count: 0,
+	}),
 	pkgKernelStatus: vi.fn(async () => ({ installed: [], registries: {}, api_version: 5 })),
 	agentOpsListJobs: vi.fn(async () => ({ ok: true, daemon_up: true, daemon_pid: 1, jobs: [] })),
 }));

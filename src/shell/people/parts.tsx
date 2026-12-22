@@ -312,6 +312,10 @@ export function HowToReach() {
 	);
 }
 
+/** A link that leads to another page, in the look of a button. */
+export const LINK_BUTTON =
+	'inline-flex h-8 items-center rounded-[var(--radius-sm)] border border-[var(--edge)] bg-[var(--bg-raised)] px-3 text-[13px] font-medium text-foreground hover:bg-[var(--bg-sunken)]';
+
 export const FIELD =
 	'h-8 w-full rounded-[var(--radius-md)] border border-[var(--edge)] bg-[var(--bg-sunken)] px-2.5 text-[13px] text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60';
 export const LABEL = 'text-[13px] font-medium text-foreground';

@@ -196,6 +196,18 @@ describe('who may do what', () => {
 		expect(one(role, r).includes(WHOLE)).toBe(yes);
 	});
 
+	it('one file: says they can change the project’s settings only when they can', () => {
+		const SETTINGS = 'They can also change this project’s settings.';
+		const on = roles(true, (m) => {
+			m.reviewer.settings = 'allowed';
+			m.guest.settings = 'allowed';
+		});
+		expect(one('operator', roles())).not.toContain(SETTINGS);
+		expect(one('reviewer', on)).toBe(`Jo can open this one file and comment on it. ${SETTINGS}`);
+		expect(one('guest', on)).toContain(SETTINGS);
+		expect(one('operator', on)).not.toContain(SETTINGS);
+	});
+
 	it('one file: says which requests stay with the owner', () => {
 		expect(one('operator', roles(true))).toContain(
 			'Requests that involve secrets always go to the owner, and so do other sensitive ones'

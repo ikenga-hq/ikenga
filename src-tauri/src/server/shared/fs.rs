@@ -139,6 +139,39 @@ pub async fn write(resolve: Resolve<'_>, path: &str, bytes: &[u8]) -> Result<(),
         .map_err(|e| format!("write failed: {e}"))
 }
 
+/// Write a file that must not exist yet, creating missing parent folders. Refuses
+/// (`already exists`) in one step with creating it, so two writers can't both win.
+pub async fn write_new(resolve: Resolve<'_>, path: &str, bytes: &[u8]) -> Result<(), String> {
+    use tokio::io::AsyncWriteExt;
+    let resolved = resolve(path)?;
+    if let Some(parent) = resolved.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("mkdir failed: {e}"))?;
+    }
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&resolved)
+        .await
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => format!("already exists: {path}"),
+            _ => format!("write failed: {e}"),
+        })?;
+    let written = async {
+        file.write_all(bytes).await?;
+        file.flush().await
+    }
+    .await;
+    if let Err(e) = written {
+        // Half a file would look like a whole one.
+        drop(file);
+        let _ = tokio::fs::remove_file(&resolved).await;
+        return Err(format!("write failed: {e}"));
+    }
+    Ok(())
+}
+
 /// One row of a directory listing: the desktop's `FileEntry` (`commands::fs`), which is
 /// camelCase and carries size and mtime, plus `is_dir`, the spelling the daemon's original
 /// `fs_list` used. The file picker still reads it, so both keys are sent.
