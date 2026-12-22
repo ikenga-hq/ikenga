@@ -101,6 +101,8 @@ impl EventSink {
 }
 
 pub(crate) trait Driver: Send + Sync {
+    /// What people call it.
+    fn name(&self) -> &'static str;
     fn capabilities(&self) -> DriverCaps;
     fn start<'a>(
         &'a self,

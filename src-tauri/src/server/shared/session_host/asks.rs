@@ -113,10 +113,12 @@ fn row(title: String, body: Option<String>, action: Value, key: String) -> NewNo
 }
 
 /// Record an approval. Its id is what `permission_decide` takes; without one
-/// nobody could answer, so a failure here must refuse the tool call.
+/// nobody could answer, so a failure here must refuse the tool call. `who`
+/// is the engine, by name.
 pub async fn record_ask(
     db: &PaDb,
     session: &SessionRow,
+    who: &str,
     request: &str,
     tool: &str,
     input: &Value,
@@ -135,7 +137,7 @@ pub async fn record_ask(
         sensitivity: routing::classify(tool, input, root.or(Some(&session.cwd))),
     };
     let new = row(
-        format!("Claude wants to use {tool}"),
+        format!("{who} wants to use {tool}"),
         body(session, short_summary_of_input(Some(input))),
         json!({
             "kind": "permission.decide",
@@ -158,13 +160,14 @@ pub async fn record_ask(
 pub async fn record_question(
     db: &PaDb,
     session: &SessionRow,
+    who: &str,
     request: &str,
     questions: &Value,
     expires_at_ms: i64,
 ) -> Result<Option<i64>, String> {
     let pool = db.ensure_pool().await?;
     let new = row(
-        "Claude has a question".to_string(),
+        format!("{who} has a question"),
         body(
             session,
             short_summary_of_input(Some(&json!({ "questions": questions }))),
