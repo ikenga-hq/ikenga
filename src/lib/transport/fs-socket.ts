@@ -44,6 +44,8 @@ interface Handle {
 	/** The daemon's current id for it, or null while unattached. */
 	serverId: string | null;
 	handler: ((change: FileChange) => void) | null;
+	/** Watching again after a gap, in which changes went unseen. */
+	onGap: (() => void) | null;
 }
 
 interface Pending {
@@ -81,7 +83,7 @@ class FsSocketClient {
 
 	watch(path: string, shallow = false): Promise<string> {
 		const handleId = `fsw-${nextLocalId++}`;
-		this.handles.set(handleId, { path, shallow, serverId: null, handler: null });
+		this.handles.set(handleId, { path, shallow, serverId: null, handler: null, onGap: null });
 
 		return new Promise<string>((resolve, reject) => {
 			const reqId = `req-${handleId}`;
@@ -96,7 +98,7 @@ class FsSocketClient {
 		});
 	}
 
-	listen(handleId: string, handler: (change: FileChange) => void): () => void {
+	listen(handleId: string, handler: (change: FileChange) => void, onGap?: () => void): () => void {
 		const handle = this.handles.get(handleId);
 		// A handler registered against an unwatched (or already-torn-down)
 		// handle would never fire; say so rather than pretending.
@@ -105,9 +107,12 @@ class FsSocketClient {
 			return () => {};
 		}
 		handle.handler = handler;
+		handle.onGap = onGap ?? null;
 		return () => {
 			const current = this.handles.get(handleId);
-			if (current?.handler === handler) current.handler = null;
+			if (current?.handler !== handler) return;
+			current.handler = null;
+			current.onGap = null;
 		};
 	}
 
@@ -159,7 +164,7 @@ class FsSocketClient {
 					handleId,
 					// A re-watch has no caller waiting on it — the original
 					// promise already settled. Failures are logged, not thrown.
-					resolve: () => {},
+					resolve: () => handle.onGap?.(),
 					reject: (err) => console.warn(`[fs-socket] re-watch failed: ${err.message}`),
 					timer: setTimeout(() => this.pending.delete(reqId), WATCH_TIMEOUT_MS),
 				});
@@ -318,7 +323,11 @@ let client: FsSocketClient | null = null;
  */
 export function getFsSocketClient(openSocket: OpenFsSocket): {
 	watch: (path: string, shallow?: boolean) => Promise<string>;
-	listen: (handleId: string, handler: (change: FileChange) => void) => () => void;
+	listen: (
+		handleId: string,
+		handler: (change: FileChange) => void,
+		onGap?: () => void
+	) => () => void;
 	unwatch: (handleId: string) => void;
 } {
 	if (!client) client = new FsSocketClient(openSocket);

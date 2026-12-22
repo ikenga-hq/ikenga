@@ -78,6 +78,21 @@ describe('fs-socket client', () => {
 		expect(h.sockets[1].outbound()[1]).not.toHaveProperty('shallow');
 	});
 
+	it('says that changes were missed once it watches again, not at first', async () => {
+		const h = harness();
+		const p = h.client.watch('/tmp/a');
+		h.sockets[0].open();
+		grantWatch(h.sockets[0], 's1');
+		const onGap = vi.fn();
+		h.client.listen(await p, () => {}, onGap);
+		h.sockets[0].drop();
+		await vi.advanceTimersByTimeAsync(1000);
+		h.sockets[1].open();
+		expect(onGap).not.toHaveBeenCalled();
+		grantWatch(h.sockets[1], 's2');
+		expect(onGap).toHaveBeenCalledTimes(1);
+	});
+
 	it('queues the watch frame until the socket opens, then flushes it', async () => {
 		const h = harness();
 		const p = h.client.watch('/tmp/a');
