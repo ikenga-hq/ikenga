@@ -33,7 +33,7 @@ vi.mock('@/lib/tauri-cmd', () => ({
 }));
 
 import { desktopOnlyReason } from '@/lib/desktop-only';
-import { DESKTOP_ONLY_IYKE_MCP, IykeMcpSection } from './iyke-mcp';
+import { DESKTOP_ONLY_IYKE_MCP, IykeToolsRow } from './iyke-tools-row';
 import { DESKTOP_ONLY_SCREENSHOTS, ScreenshotDirSectionBody } from './screenshot-dir';
 
 function withQuery(node: ReactNode) {
@@ -69,16 +69,20 @@ describe('Screenshots section (gap rank 15)', () => {
 describe('Iyke MCP card (gap rank 15)', () => {
 	it('shows desktop-only copy and never calls iyke_mcp_info in a remote session', () => {
 		h.remote = true;
-		render(withQuery(<IykeMcpSection />));
+		render(withQuery(<IykeToolsRow />));
 		expect(screen.getByText(DESKTOP_ONLY_IYKE_MCP)).toBeTruthy();
-		expect(screen.queryByText(/normal install/)).toBeNull();
+		expect(screen.queryByText(/Couldn’t find them/)).toBeNull();
 		expect(h.iykeMcpInfo).not.toHaveBeenCalled();
 	});
 
 	it('resolves the binary path on the desktop', async () => {
-		render(withQuery(<IykeMcpSection />));
+		render(withQuery(<IykeToolsRow />));
 		await waitFor(() => expect(h.iykeMcpInfo).toHaveBeenCalledTimes(1));
-		await waitFor(() => expect(screen.getByDisplayValue('/opt/ikenga/mcp-iyke')).toBeTruthy());
+		await waitFor(() =>
+			expect(screen.getByRole('button', { name: 'Copy path' }).getAttribute('title')).toBe(
+				'/opt/ikenga/mcp-iyke'
+			)
+		);
 	});
 });
 

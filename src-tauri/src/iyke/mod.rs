@@ -29,6 +29,7 @@ pub mod mcp;
 pub mod memory;
 pub mod notifications;
 pub mod pa_actions;
+pub mod permission_rules;
 pub mod permissions_audit;
 pub mod pkg_db;
 pub mod pkg_dispatch;

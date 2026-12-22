@@ -1,0 +1,14 @@
+{
+	"model": "default",
+	"statusLine": {
+		"type": "command",
+		"command": "~/.claude/status.sh"
+	},
+	"permissions": {
+		"allow": [],
+		"defaultMode": "default"
+	},
+	"enabledPlugins": {
+		"formatter@team-tools": true
+	}
+}

@@ -115,7 +115,7 @@ describe('NotificationsPopoverContent', () => {
 
 		await userEvent.click(screen.getByRole('button', { name: 'Notification settings' }));
 		expect(onClose).toHaveBeenCalledOnce();
-		expect(mocks.navigateFocused).toHaveBeenCalledWith('/settings/workspace');
+		expect(mocks.navigateFocused).toHaveBeenCalledWith('/settings/notifications');
 	});
 
 	it('groups rows into Today / Earlier by updatedAt', async () => {

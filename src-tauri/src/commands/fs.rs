@@ -8,7 +8,7 @@ use serde::Serialize;
 use tauri::{AppHandle, State};
 
 use crate::commands::resolve_allowlisted;
-use crate::fs_watch::FsWatchManager;
+use crate::fs_watch::{AppHandleSink, FsWatchManager};
 use crate::server::shared::fs as shared_fs;
 
 pub use crate::server::shared::fs::FsSearchResult;
@@ -222,10 +222,12 @@ pub async fn fs_watch(
     app: AppHandle,
     manager: State<'_, Arc<FsWatchManager>>,
     path: String,
+    shallow: Option<bool>,
 ) -> Result<String, String> {
     let resolved = resolve_allowlisted(&path).map_err(|e| e.to_string())?;
+    let sink = Arc::new(AppHandleSink::new(app));
     manager
-        .watch(app, &resolved)
+        .watch_with_sink(&resolved, shallow.unwrap_or(false), sink)
         .map_err(|e| format!("watch failed: {e}"))
 }
 

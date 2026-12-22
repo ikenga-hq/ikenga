@@ -354,7 +354,7 @@ export function PairConfirm({
 export function NewChip() {
 	return (
 		<span
-			className="newchip inline-flex h-4 flex-none items-center rounded-full bg-[var(--achievement-soft)] px-1.5 font-mono text-[10px] font-medium uppercase tracking-[0.08em] text-[var(--on-achievement,var(--achievement))]"
+			className="newchip inline-flex h-4 flex-none items-center rounded-full bg-[var(--achievement-soft)] px-1.5 font-mono text-xs font-medium uppercase tracking-[0.08em] text-[var(--on-achievement,var(--achievement))]"
 			title="Proposed — nothing here exists in the shipped shell"
 		>
 			new

@@ -129,13 +129,12 @@ mod tests {
     /// The gate is only real if the three timeouts nest. Devin's first cut of
     /// ikenga#154 held the response for 60s while the hook curl still carried
     /// `--max-time 2`, so curl aborted 28 seconds before the human could
-    /// possibly answer, Claude Code saw an empty stdout, and the tool call ran
-    /// anyway. Every test in the suite still passed. Assert the ordering.
+    /// possibly answer and Claude Code saw an empty stdout: the answer was lost. Every test in the suite still passed. Assert the ordering.
     #[test]
     fn the_gate_timeouts_nest_so_the_decision_can_actually_arrive() {
         assert!(
             (GATE_HOLD_SECS as u32) < GATE_CURL_MAX_TIME_SECS,
-            "curl must outlast the server hold, else the gate silently passes tool calls through"
+            "curl must outlast the server hold, else an answer never reaches Claude Code"
         );
         assert!(
             GATE_CURL_MAX_TIME_SECS < GATE_HOOK_TIMEOUT_SECS,
@@ -143,27 +142,27 @@ mod tests {
         );
     }
 
-    /// `PreToolUse` is the gateable event and must carry the wide budget plus
-    /// an explicit timeout; every other hook keeps the fast one.
+    /// `PermissionRequest` is the event that may be held and must carry the
+    /// wide budget plus an explicit timeout; every other hook keeps the fast one.
     #[test]
-    fn only_pre_tool_use_gets_the_gate_budget() {
+    fn only_a_permission_request_gets_the_gate_budget() {
         let v = build_for_terminal(44945, "tok-abc123", Some("term-1"));
 
-        let pre = &v["hooks"]["PreToolUse"][0]["hooks"][0];
-        assert_eq!(pre["timeout"], GATE_HOOK_TIMEOUT_SECS);
+        let ask = &v["hooks"]["PermissionRequest"][0]["hooks"][0];
+        assert_eq!(ask["timeout"], GATE_HOOK_TIMEOUT_SECS);
         assert!(
-            pre["command"]
+            ask["command"]
                 .as_str()
                 .unwrap()
                 .contains(&format!("--max-time {GATE_CURL_MAX_TIME_SECS}")),
-            "PreToolUse must outlast the hold: {}",
-            pre["command"]
+            "PermissionRequest must outlast the hold: {}",
+            ask["command"]
         );
 
         let post = &v["hooks"]["PostToolUse"][0]["hooks"][0];
         assert!(
             post["timeout"].is_null(),
-            "only PreToolUse declares a timeout"
+            "only PermissionRequest declares a timeout"
         );
         assert!(
             post["command"]

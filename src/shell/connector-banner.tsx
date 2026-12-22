@@ -80,7 +80,7 @@ export function ConnectorBanner() {
 					onClick={() => {
 						// Refresh the badge state when the user returns from settings.
 						void queryClient.invalidateQueries({ queryKey: STATUS_QUERY_KEY });
-						navigate({ to: '/settings/integrations' });
+						navigate({ to: '/settings/services' });
 					}}
 					data-testid="connector-banner-cta"
 				>

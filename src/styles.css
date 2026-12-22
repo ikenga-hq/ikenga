@@ -555,3 +555,18 @@ body {
 	color: var(--fg-muted);
 	font-family: var(--font-mono);
 }
+
+/* The setting a search result or an old address led to (`shell/settings/mark.ts`). */
+.settings-page [data-marked] {
+	outline: 2px solid var(--ring);
+	outline-offset: 4px;
+	border-radius: var(--radius-md);
+}
+
+/* Settings text is 13px, buttons and fields included, and never under 12px. */
+.settings-page {
+	--text-micro: 12px;
+}
+.settings-page [data-slot="button"]:not([data-size^="icon"]) {
+	font-size: 13px;
+}

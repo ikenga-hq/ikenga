@@ -224,17 +224,22 @@ function Requests({ subject, state, now }: { subject: Subject; state: SessionSta
 	});
 	const answers = useAnswers({ rows });
 	usePermissionKeys(cards);
-	const textOf = (id: string) => {
+	const askFor = (id: string) => {
 		const row = state.requests.find(
 			(r) => (r.action as { requestId?: unknown } | null)?.requestId === id
 		);
-		return row ? (askOf(row)?.text ?? null) : null;
+		return row ? askOf(row) : null;
 	};
 	if (cards.length === 0 && answers.rows.length === 0) return null;
 	return (
 		<section aria-label="Its request" className="flex flex-col gap-2 px-4 pb-3.5">
 			{cards.map((card) => (
-				<PermissionCard key={card.id} card={card} text={textOf(card.id)} />
+				<PermissionCard
+					key={card.id}
+					card={card}
+					text={askFor(card.id)?.text ?? null}
+					clipped={askFor(card.id)?.clipped}
+				/>
 			))}
 			{answers.rows.map((row) => (
 				<Request key={row.id} row={row} now={now} answers={answers} />

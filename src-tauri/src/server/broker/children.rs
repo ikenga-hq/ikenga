@@ -716,14 +716,13 @@ pub(crate) mod tests {
         let port = listener.local_addr().unwrap().port();
         assert!(loopback_listener_uid_is(port, me));
         assert!(!loopback_listener_uid_is(port, me.wrapping_add(1)));
-        drop(listener);
-        // Another test forking just then holds a copy of the socket until its
-        // child execs, so the port can outlive the drop by a moment.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while loopback_listener_uid_is(port, me) && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(!loopback_listener_uid_is(port, me), "nobody listens now");
+        // Bound but not listening, so nobody else can take the port meanwhile.
+        // Dropping `listener` would not do: a process that another test is just
+        // starting holds a copy of it until it execs.
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = held.local_addr().unwrap().port();
+        assert!(!loopback_listener_uid_is(port, me), "nobody listens there");
     }
 
     #[tokio::test]

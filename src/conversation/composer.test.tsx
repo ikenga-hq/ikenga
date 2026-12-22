@@ -216,6 +216,12 @@ describe('who can write', () => {
 		expect(screen.getByRole('note').textContent).toContain(words);
 	});
 
+	it('says a paused one goes on with the next message, and guesses no reason', () => {
+		// Idle, making room, the app closed: the state doesn't say which.
+		show(view({ state: 'parked' }));
+		expect(screen.getByText('Claude is paused. Your next message starts it again.')).toBeTruthy();
+	});
+
 	it('an archived one can be brought back', () => {
 		const v = view({ session: row({ archived_at: 1 }) });
 		show(v);

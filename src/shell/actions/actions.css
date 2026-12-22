@@ -8,6 +8,31 @@
    `.view-acts` and only cover what `ngwa.css` does not already have.
 */
 
+/* These screens keep to 12px at the smallest, whatever the token says. */
+.view-acts {
+	--text-micro: 12px;
+}
+
+.view-acts .ntabs {
+	height: 36px;
+	padding: 0 12px;
+	background: transparent;
+}
+
+.view-acts .ntab {
+	font-size: 13px;
+	border-right: 0;
+}
+
+.view-acts .ntab.on {
+	background: transparent;
+	box-shadow: inset 0 -2px 0 var(--fg);
+}
+
+.view-acts .ntab .k {
+	font-size: 12px;
+}
+
 /* ── Header (`vhead`) — file path, scope switch, header actions ── */
 
 .view-acts .vhead {
@@ -15,15 +40,14 @@
 	display: flex;
 	align-items: center;
 	gap: var(--space-3);
-	padding: var(--space-3);
-	border-bottom: 1px solid var(--border-soft);
+	padding: 24px 24px 12px;
 	flex-wrap: wrap;
 	row-gap: var(--space-2);
 }
 
 .view-acts .vhead h1 {
 	font-family: var(--font-display);
-	font-size: var(--text-h3);
+	font-size: 24px;
 	font-weight: 600;
 	letter-spacing: -0.01em;
 	margin: 0;
@@ -34,7 +58,7 @@
 }
 
 .view-acts .newchip {
-	font-size: 10px;
+	font-size: 12px;
 	letter-spacing: 0.06em;
 	text-transform: uppercase;
 	font-weight: 600;
@@ -79,44 +103,6 @@
 	color: var(--danger);
 	font-size: var(--text-caption);
 	line-height: var(--lead-caption);
-}
-
-/* ── iyke footer line (product principle 5) ── */
-
-.view-acts .iykeline {
-	flex: none;
-	display: flex;
-	align-items: center;
-	gap: var(--space-2);
-	padding: var(--space-1) var(--space-3);
-	border-top: 1px solid var(--border-soft);
-	background: var(--bg-surface);
-	font-family: var(--font-mono);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-}
-
-/* Item 17: the "iyke" label reads muted and regular weight — the command
-   text after it (not this label) carries the emphasis. */
-.view-acts .iykeline b {
-	color: var(--fg-muted);
-	font-weight: 400;
-}
-
-.view-acts .iykeline .cp {
-	margin-left: auto;
-	background: transparent;
-	border: 1px solid var(--border);
-	border-radius: var(--radius-sm);
-	color: var(--fg-muted);
-	font-size: var(--text-micro);
-	padding: 1px 6px;
-	cursor: pointer;
-}
-
-.view-acts .iykeline .cp:hover {
-	color: var(--fg);
-	background: var(--bg-raised);
 }
 
 /* ── Issues banner (blocker 5) — per-file validation errors + model issues ── */
@@ -232,7 +218,7 @@ kbd.kbd.kbd-none {
 }
 
 .view-acts .pchip {
-	font-size: 10px;
+	font-size: 12px;
 	color: var(--fg-muted);
 	background: var(--bg-raised);
 	border: 1px solid var(--border-soft);

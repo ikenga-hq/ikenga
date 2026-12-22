@@ -11,7 +11,7 @@
  * one side must be renamed on the other, and a mismatch reads as `undefined`
  * rather than failing loudly.
  *
- * Out: `{type:'watch', reqId, path}` · `{type:'unwatch', watcherId}`
+ * Out: `{type:'watch', reqId, path, shallow?}` · `{type:'unwatch', watcherId}`
  * In:  `{type:'fs_ready'}` · `{type:'watched', reqId, watcherId, path}`
  *      `{type:'error', reqId, message}` · `{type:'change', watcherId, kind, path}`
  *
@@ -40,9 +40,12 @@ export type OpenFsSocket = () => WebSocket;
 interface Handle {
 	/** The path this handle asked for, replayed verbatim on reconnect. */
 	path: string;
+	shallow: boolean;
 	/** The daemon's current id for it, or null while unattached. */
 	serverId: string | null;
 	handler: ((change: FileChange) => void) | null;
+	/** Watching again after a gap, in which changes went unseen. */
+	onGap: (() => void) | null;
 }
 
 interface Pending {
@@ -53,6 +56,13 @@ interface Pending {
 }
 
 let nextLocalId = 1;
+
+const watchFrame = (reqId: string, path: string, shallow: boolean) => ({
+	type: 'watch',
+	reqId,
+	path,
+	...(shallow ? { shallow } : {}),
+});
 
 class FsSocketClient {
 	private ws: WebSocket | null = null;
@@ -71,9 +81,9 @@ class FsSocketClient {
 
 	constructor(private readonly openSocket: OpenFsSocket) {}
 
-	watch(path: string): Promise<string> {
+	watch(path: string, shallow = false): Promise<string> {
 		const handleId = `fsw-${nextLocalId++}`;
-		this.handles.set(handleId, { path, serverId: null, handler: null });
+		this.handles.set(handleId, { path, shallow, serverId: null, handler: null, onGap: null });
 
 		return new Promise<string>((resolve, reject) => {
 			const reqId = `req-${handleId}`;
@@ -83,12 +93,12 @@ class FsSocketClient {
 				reject(new Error(`fs watch timed out for ${path}`));
 			}, WATCH_TIMEOUT_MS);
 			this.pending.set(reqId, { resolve, reject, handleId, timer });
-			this.send({ type: 'watch', reqId, path });
+			this.send(watchFrame(reqId, path, shallow));
 			this.connect();
 		});
 	}
 
-	listen(handleId: string, handler: (change: FileChange) => void): () => void {
+	listen(handleId: string, handler: (change: FileChange) => void, onGap?: () => void): () => void {
 		const handle = this.handles.get(handleId);
 		// A handler registered against an unwatched (or already-torn-down)
 		// handle would never fire; say so rather than pretending.
@@ -97,9 +107,12 @@ class FsSocketClient {
 			return () => {};
 		}
 		handle.handler = handler;
+		handle.onGap = onGap ?? null;
 		return () => {
 			const current = this.handles.get(handleId);
-			if (current?.handler === handler) current.handler = null;
+			if (current?.handler !== handler) return;
+			current.handler = null;
+			current.onGap = null;
 		};
 	}
 
@@ -151,11 +164,11 @@ class FsSocketClient {
 					handleId,
 					// A re-watch has no caller waiting on it — the original
 					// promise already settled. Failures are logged, not thrown.
-					resolve: () => {},
+					resolve: () => handle.onGap?.(),
 					reject: (err) => console.warn(`[fs-socket] re-watch failed: ${err.message}`),
 					timer: setTimeout(() => this.pending.delete(reqId), WATCH_TIMEOUT_MS),
 				});
-				this.outbox.push(JSON.stringify({ type: 'watch', reqId, path: handle.path }));
+				this.outbox.push(JSON.stringify(watchFrame(reqId, handle.path, handle.shallow)));
 			}
 			const queued = this.outbox;
 			this.outbox = [];
@@ -309,8 +322,12 @@ let client: FsSocketClient | null = null;
  * daemon a connection per viewer pane.
  */
 export function getFsSocketClient(openSocket: OpenFsSocket): {
-	watch: (path: string) => Promise<string>;
-	listen: (handleId: string, handler: (change: FileChange) => void) => () => void;
+	watch: (path: string, shallow?: boolean) => Promise<string>;
+	listen: (
+		handleId: string,
+		handler: (change: FileChange) => void,
+		onGap?: () => void
+	) => () => void;
 	unwatch: (handleId: string) => void;
 } {
 	if (!client) client = new FsSocketClient(openSocket);

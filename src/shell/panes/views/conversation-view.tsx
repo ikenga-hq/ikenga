@@ -56,7 +56,7 @@ export default function ConversationPaneView({
 					<Button
 						size="sm"
 						onClick={() =>
-							usePaneStore.getState().addTab(paneId, { kind: 'route', path: '/settings/workspace' })
+							usePaneStore.getState().addTab(paneId, { kind: 'route', path: '/settings/engines?show=workspace.conversations' })
 						}
 					>
 						Open Settings

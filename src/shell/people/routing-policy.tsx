@@ -1,5 +1,4 @@
-// "Permission requests" — D-05 `devices` segmented control (G-ACCESS §5.1,
-// DEC-79; WP-75). Who may answer Chi's asks:
+// "Who may answer", on Settings › Permissions (G-ACCESS §5.1, DEC-79; WP-75):
 //
 // - "This device only" (`this_device`): only the device you set it from —
 //   on the desktop that is the host itself (D-05: ned-desktop). Every other
@@ -71,7 +70,7 @@ export function routingDisabledReason(status: AccessStatus | null): string | nul
 	if (!status) return null;
 	if (status.store !== 'ok') {
 		return status.store === 'degraded'
-			? 'The audit chain is broken — access changes are paused.'
+			? 'The audit log is damaged, so changes to access are paused.'
 			: 'No access store: start ikenga-server with a data directory.';
 	}
 	if (!status.adminStrength) {
@@ -146,7 +145,7 @@ export function RoutingPolicy() {
 				className="flex min-w-0 flex-col gap-2"
 			>
 				<Segmented
-					ariaLabel="Who may answer Chi's asks"
+					ariaLabel="Who may answer"
 					value="any_approve"
 					onValueChange={() => {}}
 					items={[
@@ -154,10 +153,8 @@ export function RoutingPolicy() {
 						{ id: 'any_approve', label: 'Any paired device', disabled: true },
 					]}
 				/>
-				<span className="text-[length:var(--text-micro)] text-[var(--fg-muted)]">
-					{loadError
-						? `Can't read who may answer asks: ${loadError}`
-						: 'Reading who may answer asks…'}
+				<span className="text-xs text-[var(--fg-muted)]">
+					{loadError ? `Couldn’t read who may answer: ${loadError}` : 'Reading who may answer…'}
 				</span>
 			</div>
 		);
@@ -172,7 +169,7 @@ export function RoutingPolicy() {
 	return (
 		<div data-routing={pref.mode} className="flex min-w-0 flex-col gap-2">
 			<Segmented
-				ariaLabel="Who may answer Chi's asks"
+				ariaLabel="Who may answer"
 				value={pref.mode}
 				onValueChange={(id) => void change(id)}
 				items={[
@@ -184,45 +181,40 @@ export function RoutingPolicy() {
 					{ id: 'any_approve', label: 'Any paired device', disabled: saving || disabled !== null },
 				]}
 			/>
-			<span
-				data-note={note.kind}
-				className="rounded-md border border-dashed border-[var(--border)] px-3 py-1.5 text-[length:var(--text-micro)] text-[var(--fg-muted)]"
-			>
+			<span data-note={note.kind} className="leading-relaxed text-xs text-[var(--fg-muted)]">
 				{note.kind === 'here' && (
 					<>
-						Asks are answered on <b className={b}>{note.device}</b> only. A remote client sees the
-						ask and who it is waiting on, and can do nothing about it.
+						Only <b className={b}>{note.device}</b>. Your other devices see a request, and can’t
+						answer it.
 					</>
 				)}
 				{note.kind === 'elsewhere' && (
 					<>
-						Asks are answered on{' '}
-						<b className={b}>{note.device ?? 'a device that is no longer paired'}</b> only.{' '}
+						Only <b className={b}>{note.device ?? 'a device that is no longer paired'}</b>.{' '}
 						{note.device
-							? 'Every other device, this one included, sees the ask read-only.'
+							? 'Your other devices, this one included, see a request and can’t answer it.'
 							: 'Nobody can answer until you choose again.'}
 					</>
 				)}
 				{note.kind === 'any' && (
 					<>
-						Any device with <b className={b}>approve</b> may answer.
-						{note.approvers.length > 0 && (
+						This computer
+						{note.approvers.length > 0 ? (
 							<>
 								{' '}
-								Right now that is <b className={b}>{joinNames(note.approvers)}</b>.
+								and <b className={b}>{joinNames(note.approvers)}</b>.
 							</>
-						)}{' '}
-						A device can never approve more than its own capability allows.
+						) : (
+							', and any device you pair and let answer.'
+						)}
 					</>
 				)}
 			</span>
 			{(disabled || (hereDisabled && pref.mode !== 'this_device')) && (
-				<span className="text-[length:var(--text-micro)] text-[var(--fg-muted)]">
-					{disabled ?? hereDisabled}
-				</span>
+				<span className="text-xs text-[var(--fg-muted)]">{disabled ?? hereDisabled}</span>
 			)}
 			{error && (
-				<span role="alert" className="text-[length:var(--text-micro)] text-[var(--danger)]">
+				<span role="alert" className="text-xs text-[var(--danger-text)]">
 					{error}
 				</span>
 			)}

@@ -43,7 +43,7 @@ export function AppLockBlock() {
 	const status = useAppLockStore((s) => s.status);
 
 	return (
-		<PeopleBlock title="App lock">
+		<PeopleBlock title="App lock" anchor="app-lock">
 			{status ? (
 				<AppLockRows status={status} />
 			) : (
@@ -146,7 +146,7 @@ function AppLockRows({ status }: { status: AppLockStatus }) {
 						placeholder={String(DEFAULT_IDLE_MINUTES)}
 						className="w-10 bg-transparent font-mono text-[length:var(--text-caption,12px)] text-[var(--fg)] outline-none"
 					/>
-					<span className="font-mono text-[11px] text-[var(--fg-muted)]">min</span>
+					<span className="font-mono text-xs text-[var(--fg-muted)]">min</span>
 				</span>
 				{noSecret && <Kv>Set a PIN below first.</Kv>}
 			</PeopleRow>

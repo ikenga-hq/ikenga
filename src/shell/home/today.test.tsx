@@ -127,6 +127,26 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it.each([
+	['a terminal’s', 'permission:hook:h1', / left to answer here/],
+	['a conversation’s', 'permission:session:s1:r1', / left, then it counts as Deny/],
+	['an engine thread’s', 'permission:acp:th:r1', / left, then it counts as Deny/],
+	['one that doesn’t say', undefined, / left, then it counts as Deny/],
+])('mirrored from a desktop, %s request says what happens after', async (_kind, key, says) => {
+	const row = ask(1, 'ls');
+	const action = {
+		...row.action,
+		via: 'relay',
+		requestId: undefined,
+		terminalId: undefined,
+		key,
+		expiresAtMs: NOW + 10 * 60_000,
+	};
+	mocks.notificationsList.mockResolvedValue([{ ...row, action }]);
+	mount();
+	expect(await screen.findByText(says)).toBeTruthy();
+});
+
 it('a working conversation is named by its title and opens as one', async () => {
 	resetConversationsForTests({ enabled: true });
 	const addTab = vi.fn();

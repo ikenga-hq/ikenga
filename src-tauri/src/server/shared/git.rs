@@ -1098,6 +1098,44 @@ fn sanitize_config(raw: &[u8]) -> Result<String, String> {
     Ok(out)
 }
 
+/// Whether git leaves `path` out of what it would commit. `Ok(None)`: `dir` is
+/// in no repository. A tracked file counts as not ignored, as git has it.
+///
+/// Unlike `git status` this has to see the person's own ignore file
+/// (`core.excludesFile`), so it reads the real config; the two settings that
+/// could start a program are turned off.
+pub async fn ignores(dir: &Path, path: &Path) -> Result<Option<bool>, String> {
+    let mut spec = crate::executor::SpawnSpec::new("git");
+    spec.current_dir(dir);
+    spec.env("GIT_OPTIONAL_LOCKS", "0");
+    spec.env("GIT_TERMINAL_PROMPT", "0");
+    spec.env("LC_ALL", "C");
+    spec.args([
+        OsStr::new("-c"),
+        OsStr::new("core.fsmonitor=false"),
+        OsStr::new("-c"),
+        OsStr::new("core.hooksPath=/dev/null"),
+        OsStr::new("check-ignore"),
+        OsStr::new("--quiet"),
+        OsStr::new("--"),
+        path.as_os_str(),
+    ]);
+    let out = run_capped(spec, 64 * 1024).await?;
+    if out.success {
+        return Ok(Some(true));
+    }
+    if is_not_a_repo(&out) {
+        return Ok(None);
+    }
+    // Git says "not ignored" by its exit code alone; anything it prints is why
+    // it couldn't tell.
+    let msg = out.stderr.trim();
+    if msg.is_empty() {
+        return Ok(Some(false));
+    }
+    Err(msg.chars().take(300).collect())
+}
+
 /// Run a hardened `git status --porcelain=v2 --branch` confined to `root`
 /// (`paths` from [`prepare_git_paths`]), against a private sandbox git dir (see
 /// [`GitSandbox`]). Returns `Ok(None)` if git says `root` is not a repository.

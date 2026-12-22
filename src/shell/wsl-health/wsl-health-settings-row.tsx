@@ -41,7 +41,8 @@ export function WslHealthSettingsRow({ distro }: { distro: string | null }) {
 	return (
 		<SettingsFieldRow
 			field={null}
-			label="WSL health"
+			anchor="wsl-health"
+			label="WSL network"
 			stacked
 			desc="Whether the WSL distribution above can reach the internet. Checked before each WSL launch and when a session reports a network error."
 		>

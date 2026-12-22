@@ -1,7 +1,6 @@
 import { Bell, Check, ShieldAlert, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { settingsGet, settingsSet } from '@/lib/tauri-cmd';
 import {
 	browserNotificationPermission,
 	isBrowserHost,
@@ -19,21 +18,19 @@ import {
 export interface PermissionRequestEntry {
 	id: string;
 	request_id: string;
-	event_type: 'permission' | 'tool_use';
 	tool_name: string;
 	tool_input?: Record<string, unknown>;
 	prompt?: string;
-	status: 'pending' | 'approved' | 'denied';
+	/** `ended`: over with nothing decided here (answered in the terminal, or
+	 *  nobody answered and the terminal still asks). */
+	status: 'pending' | 'approved' | 'denied' | 'ended';
+	/** Allow and Deny work here. Otherwise it is answered in the terminal. */
+	held: boolean;
 	timestamp: number;
-}
-
-function holdSettingKey(sessionId: string) {
-	return `permissions.hold_terminal_${sessionId}`;
 }
 
 export function PermissionInbox({ sessionId }: { sessionId: string }) {
 	const [requests, setRequests] = useState<PermissionRequestEntry[]>([]);
-	const [holdEnabled, setHoldEnabled] = useState(false);
 	// G-ACCESS §5.1 / §5.7 (WP-75): when asks are routed to another device,
 	// this inbox renders them read-only with the reason.
 	const [blocked, setBlocked] = useState<string | null>(hostDecideBlock());
@@ -72,11 +69,6 @@ export function PermissionInbox({ sessionId }: { sessionId: string }) {
 			})();
 		}
 
-		// Read whether this terminal has PreToolUse gating enabled.
-		settingsGet(holdSettingKey(sessionId))
-			.then((v) => setHoldEnabled(v === 'true' || v === '1'))
-			.catch(() => {});
-
 		let unlisten: (() => void) | undefined;
 
 		listen<{
@@ -94,10 +86,11 @@ export function PermissionInbox({ sessionId }: { sessionId: string }) {
 			if (sessionId && p.ikenga_terminal_id && p.ikenga_terminal_id !== sessionId) return;
 
 			if (p.hook_event_name === 'PermissionRequest') {
+				const id = p.request_id || `perm-${Date.now()}-${Math.random()}`;
 				const newEntry: PermissionRequestEntry = {
-					id: p.request_id || `perm-${Date.now()}-${Math.random()}`,
-					request_id: p.request_id || `perm-${Date.now()}-${Math.random()}`,
-					event_type: 'permission',
+					id,
+					request_id: id,
+					held: Boolean(p.held && p.request_id),
 					tool_name: p.tool_name || 'Action',
 					tool_input: p.tool_input,
 					prompt: p.prompt,
@@ -107,20 +100,6 @@ export function PermissionInbox({ sessionId }: { sessionId: string }) {
 
 				// No OS toast here: WP-40 records this ask as a `permission`
 				// notification row, and the notification centre's toast is its copy.
-				setRequests((prev) => [newEntry, ...prev]);
-			} else if (p.hook_event_name === 'PreToolUse' && p.held && p.request_id) {
-				const newEntry: PermissionRequestEntry = {
-					id: p.request_id,
-					request_id: p.request_id,
-					event_type: 'tool_use',
-					tool_name: p.tool_name || 'Tool use',
-					tool_input: p.tool_input,
-					prompt: p.prompt,
-					status: 'pending',
-					timestamp: Date.now(),
-				};
-
-				// Held gate: also a WP-40 `permission` row — no second OS toast.
 				setRequests((prev) => [newEntry, ...prev]);
 			} else if (p.hook_event_name === 'Notification') {
 				// Not Stop: WP-40 now registers it, and a raw OS toast every turn end would bypass the notification centre's mute.
@@ -144,7 +123,11 @@ export function PermissionInbox({ sessionId }: { sessionId: string }) {
 			setRequests((prev) =>
 				prev.map((r) =>
 					r.id === d.requestId
-						? { ...r, status: d.decision === 'approved' ? 'approved' : 'denied' }
+						? {
+								...r,
+								status:
+									d.decision === 'approved' || d.decision === 'denied' ? d.decision : 'ended',
+							}
 						: r
 				)
 			);
@@ -178,16 +161,6 @@ export function PermissionInbox({ sessionId }: { sessionId: string }) {
 		setRequests((prev) => prev.map((r) => (r.id === id ? { ...r, status: decision } : r)));
 	};
 
-	async function toggleHold() {
-		const next = !holdEnabled;
-		setHoldEnabled(next);
-		try {
-			await settingsSet(holdSettingKey(sessionId), next ? 'true' : 'false');
-		} catch {
-			setHoldEnabled((v) => !v);
-		}
-	}
-
 	return (
 		<div className="flex h-full flex-col bg-card p-3 text-xs font-mono text-foreground select-none overflow-y-auto space-y-2">
 			<div className="flex items-center justify-between gap-2 border-b border-border/40 pb-2">
@@ -197,15 +170,6 @@ export function PermissionInbox({ sessionId }: { sessionId: string }) {
 						Permission Inbox ({requests.filter((r) => r.status === 'pending').length} pending)
 					</span>
 				</div>
-				<label className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-					<input
-						type="checkbox"
-						checked={holdEnabled}
-						onChange={() => void toggleHold()}
-						className="h-3 w-3 rounded border-border bg-background"
-					/>
-					Hold PreToolUse
-				</label>
 			</div>
 
 			{canEnableNotifications && (
@@ -243,12 +207,14 @@ export function PermissionInbox({ sessionId }: { sessionId: string }) {
 								? 'bg-amber-950/20 border-amber-800/50'
 								: req.status === 'approved'
 									? 'bg-emerald-950/20 border-emerald-800/40 opacity-70'
-									: 'bg-rose-950/20 border-rose-800/40 opacity-70'
+									: req.status === 'ended'
+										? 'border-border opacity-70'
+										: 'bg-rose-950/20 border-rose-800/40 opacity-70'
 						}`}
 					>
 						<div className="flex items-center justify-between">
 							<span className="font-semibold text-foreground">
-								{req.event_type === 'tool_use' ? `Tool use: ${req.tool_name}` : req.tool_name}
+								{req.tool_name}
 							</span>
 							<span className="text-[10px] text-muted-foreground">
 								{new Date(req.timestamp).toLocaleTimeString()}
@@ -263,7 +229,13 @@ export function PermissionInbox({ sessionId }: { sessionId: string }) {
 							</pre>
 						)}
 
-						{req.status === 'pending' && blocked ? (
+						{req.status === 'pending' && !req.held ? (
+							<p className="mt-2 text-xs text-muted-foreground">Answer in the terminal.</p>
+						) : req.status === 'ended' ? (
+							<p className="mt-2 text-xs text-muted-foreground">
+								No longer waiting here. If the terminal still asks, answer there.
+							</p>
+						) : req.status === 'pending' && blocked ? (
 							<p data-waiting-on="device" className="mt-2 text-[10px] text-muted-foreground">
 								{blocked}
 							</p>

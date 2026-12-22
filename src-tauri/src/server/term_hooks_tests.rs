@@ -321,7 +321,11 @@ async fn spawn_writes_private_files_that_keep_the_secret_out_of_every_command() 
         doc.matches(&format!("@{}", header.display())).count()
     );
     let parsed: Value = serde_json::from_str(&doc).unwrap();
-    assert_eq!(parsed["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"], 320);
+    assert_eq!(
+        parsed["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"],
+        320
+    );
+    assert!(parsed["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"].is_null());
 }
 
 #[tokio::test]
@@ -728,16 +732,19 @@ async fn only_the_inbox_lifecycle_is_published_and_without_tool_output() {
 
 // ─── the permission gate ─────────────────────────────────────────────────────
 
-async fn hold_on(d: &Daemon, term: &str) {
+/// "Answer from Ikenga": one setting, every terminal.
+const ANSWER_ON: &str = "permissions.answer_from_ikenga";
+
+async fn hold_on(d: &Daemon) {
     ok(
         &d.router,
         "settings_set",
-        json!({ "key": format!("permissions.hold_terminal_{term}"), "value": "true" }),
+        json!({ "key": ANSWER_ON, "value": "true" }),
     )
     .await;
 }
 
-/// POST a `PreToolUse` and return the join handle of its (parked) response.
+/// POST a `PermissionRequest` and return the join handle of its (parked) response.
 fn gated_call(
     d: &Daemon,
     term: &str,
@@ -751,10 +758,9 @@ fn gated_call(
             &term,
             &secret,
             json!({
-                "hook_event_name": "PreToolUse",
+                "hook_event_name": "PermissionRequest",
                 "tool_name": "Bash",
                 "tool_input": { "command": "rm -rf /tmp/x" },
-                "tool_use_id": "tu-gate",
             }),
         )
         .await
@@ -765,12 +771,12 @@ fn gated_call(
 async fn an_approved_gate_allows_once_and_a_replayed_answer_takes_nothing() {
     let d = daemon().await;
     let secret = live(&d, "t-gate", 30).await;
-    hold_on(&d, "t-gate").await;
+    hold_on(&d).await;
     let mut ws = connect(d.addr).await;
 
     let call = gated_call(&d, "t-gate", &secret);
     let held = event(&mut ws, "hooks://event").await;
-    assert_eq!(held["hook_event_name"], "PreToolUse");
+    assert_eq!(held["hook_event_name"], "PermissionRequest");
     assert_eq!(held["held"], true);
     assert_eq!(held["ikenga_terminal_id"], "t-gate");
     assert_eq!(held["tool_input"], json!({ "command": "rm -rf /tmp/x" }));
@@ -792,11 +798,16 @@ async fn an_approved_gate_allows_once_and_a_replayed_answer_takes_nothing() {
 
     let (status, body) = call.await.unwrap();
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["hookSpecificOutput"]["permissionDecision"], "allow");
-    assert_eq!(body["hookSpecificOutput"]["hookEventName"], "PreToolUse");
-    assert_eq!(body["request_id"], request_id);
-    assert_eq!(body["gated"], true);
-    assert_eq!(body["continue"], true);
+    assert_eq!(
+        body,
+        json!({
+            "continue": true,
+            "hookSpecificOutput": {
+                "hookEventName": "PermissionRequest",
+                "decision": { "behavior": "allow" },
+            },
+        })
+    );
 
     // Single use: the same id again takes nothing, whichever way it points.
     for decision in ["approved", "denied"] {
@@ -819,7 +830,7 @@ async fn an_approved_gate_allows_once_and_a_replayed_answer_takes_nothing() {
 async fn a_denied_gate_blocks_the_tool_not_the_session() {
     let d = daemon().await;
     let secret = live(&d, "t-deny", 30).await;
-    hold_on(&d, "t-deny").await;
+    hold_on(&d).await;
     let mut ws = connect(d.addr).await;
 
     let call = gated_call(&d, "t-deny", &secret);
@@ -831,7 +842,7 @@ async fn a_denied_gate_blocks_the_tool_not_the_session() {
     )
     .await;
     let (_, body) = call.await.unwrap();
-    assert_eq!(body["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert_eq!(decision_of(&body), "deny");
     assert_eq!(
         body["continue"], true,
         "continue:false would end the session"
@@ -839,12 +850,12 @@ async fn a_denied_gate_blocks_the_tool_not_the_session() {
 }
 
 #[tokio::test]
-async fn an_unanswered_gate_times_out_to_the_desktops_deny() {
+async fn an_unanswered_gate_decides_nothing() {
     TEST_HOLD.with(|h| h.set(Some(Duration::from_millis(600))));
     let d = daemon().await;
     TEST_HOLD.with(|h| h.set(None));
     let secret = live(&d, "t-late", 30).await;
-    hold_on(&d, "t-late").await;
+    hold_on(&d).await;
     let mut ws = connect(d.addr).await;
 
     let call = gated_call(&d, "t-late", &secret);
@@ -853,16 +864,13 @@ async fn an_unanswered_gate_times_out_to_the_desktops_deny() {
 
     let (status, body) = call.await.unwrap();
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["hookSpecificOutput"]["permissionDecision"], "deny");
-    assert_eq!(
-        body["hookSpecificOutput"]["permissionDecisionReason"],
-        "Denied in the Ikenga permission inbox (or the request timed out)."
-    );
-    // The inbox is told it is over, as the desktop's synthetic timeout does.
+    // Never a deny nobody gave: Claude Code's own prompt is still up.
+    assert_eq!(body, json!({ "continue": true }));
+    // The inbox is told it is over, as the desktop's is.
     let decided = event(&mut ws, "hooks://decision").await;
     assert_eq!(
         decided,
-        json!({ "requestId": request_id, "decision": "denied" })
+        json!({ "requestId": request_id, "decision": "ended" })
     );
 
     // And a late "approve" cannot resurrect it.
@@ -876,20 +884,20 @@ async fn an_unanswered_gate_times_out_to_the_desktops_deny() {
 }
 
 #[tokio::test]
-async fn a_hook_that_hangs_up_is_denied_and_cannot_be_answered() {
+async fn a_hook_that_hangs_up_cannot_be_answered() {
     let d = daemon().await;
     let secret = live(&d, "t-hup", 30).await;
-    hold_on(&d, "t-hup").await;
+    hold_on(&d).await;
     let mut ws = connect(d.addr).await;
 
     let call = gated_call(&d, "t-hup", &secret);
     let held = event(&mut ws, "hooks://event").await;
     let request_id = held["request_id"].as_str().unwrap().to_string();
-    call.abort(); // curl gave up / claude died: the response future is dropped
+    call.abort(); // Esc in the terminal: the response future is dropped
     let _ = call.await;
 
     let decided = event(&mut ws, "hooks://decision").await;
-    assert_eq!(decided["decision"], "denied");
+    assert_eq!(decided["decision"], "ended");
     let res = ok(
         &d.router,
         "term_hooks_decide",
@@ -900,7 +908,7 @@ async fn a_hook_that_hangs_up_is_denied_and_cannot_be_answered() {
 }
 
 #[tokio::test]
-async fn a_terminal_that_dies_with_an_ask_parked_denies_it() {
+async fn a_terminal_that_dies_lets_its_parked_ask_go() {
     let d = daemon().await;
     let cmd = sleeper(60);
     let res = rpc(
@@ -914,7 +922,7 @@ async fn a_terminal_that_dies_with_an_ask_parked_denies_it() {
     .await;
     let pty_id = res["data"]["pty_id"].as_str().unwrap().to_string();
     let secret = secret_of(&d, "t-die");
-    hold_on(&d, "t-die").await;
+    hold_on(&d).await;
     let mut ws = connect(d.addr).await;
 
     let call = gated_call(&d, "t-die", &secret);
@@ -924,40 +932,79 @@ async fn a_terminal_that_dies_with_an_ask_parked_denies_it() {
     let decided = event(&mut ws, "hooks://decision").await;
     assert_eq!(
         decided,
-        json!({ "requestId": held["request_id"], "decision": "denied" })
+        json!({ "requestId": held["request_id"], "decision": "ended" })
     );
     let (_, body) = call.await.unwrap();
-    assert_eq!(body["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert_eq!(body, json!({ "continue": true }));
+}
+
+/// POST one hook and give it three seconds: it must not be held.
+async fn answered_at_once(d: &Daemon, term: &str, secret: &str, hook: Value) -> Value {
+    let (status, body) = tokio::time::timeout(
+        Duration::from_secs(3),
+        post_json(&d.router, EVENT_PATH, term, secret, hook.clone()),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("held: {hook}"));
+    assert_eq!(status, StatusCode::OK);
+    body
 }
 
 #[tokio::test]
-async fn the_hold_is_opt_in_per_terminal() {
+async fn only_a_request_it_can_answer_is_held_and_only_when_turned_on() {
     let d = daemon().await;
-    let on = live(&d, "t-on", 30).await;
-    let off = live(&d, "t-off", 30).await;
-    hold_on(&d, "t-on").await;
+    let secret = live(&d, "t-on", 30).await;
+    let hook = |event: &str, tool: &str| json!({ "hook_event_name": event, "tool_name": tool });
+    let nothing = json!({ "continue": true });
 
-    // The terminal without the setting is never parked.
-    let (status, body) = tokio::time::timeout(
-        Duration::from_secs(3),
-        post_json(
-            &d.router,
-            EVENT_PATH,
-            "t-off",
-            &off,
-            json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash" }),
-        ),
-    )
-    .await
-    .expect("an ungated PreToolUse answers at once");
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!({ "continue": true }));
+    let body = answered_at_once(&d, "t-on", &secret, hook("PermissionRequest", "Bash")).await;
+    assert_eq!(body, nothing, "off until someone turns it on");
 
-    // And one terminal's setting does not gate another.
-    let call = gated_call(&d, "t-on", &on);
+    hold_on(&d).await;
+    // Every tool call passes through `PreToolUse`: none of them waits.
+    let body = answered_at_once(&d, "t-on", &secret, hook("PreToolUse", "Bash")).await;
+    assert_eq!(body, nothing);
+    // Allow is no answer to a question with choices.
+    let q = hook("PermissionRequest", "AskUserQuestion");
+    assert_eq!(answered_at_once(&d, "t-on", &secret, q).await, nothing);
+
+    let call = gated_call(&d, "t-on", &secret);
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!call.is_finished(), "the opted-in terminal is parked");
+    assert!(!call.is_finished(), "a request waits");
     call.abort();
+}
+
+/// Yes in the terminal tells the waiting hook nothing. The tool running does.
+#[tokio::test]
+async fn a_request_answered_in_its_terminal_is_let_go() {
+    let a = t0().await;
+    let p = park_on(&a, &a.operator, "t-yes", 30, "Bash", Some("/")).await;
+    row_of(&a.operator, &p.request_id).await;
+    let secret = secret_of(&a.d, "t-yes");
+    let done = |command: &str| {
+        json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_input": { "command": command },
+        })
+    };
+    // A parallel call finishing is not this one's answer.
+    answered_at_once(&a.d, "t-yes", &secret, done("ls")).await;
+    assert!(!p.call.is_finished());
+    answered_at_once(&a.d, "t-yes", &secret, done("rm -rf /tmp/x")).await;
+    let (_, body) = p.call.await.unwrap();
+    assert_eq!(body, json!({ "continue": true }));
+    row_resolved(&a.operator, &p.request_id).await;
+    // Claude Code's own prompt decided it, so nothing here claims to have.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(a.audit().await, vec![]);
+
+    // No, or the next prompt: the turn moving on ends it too.
+    let p = park_on(&a, &a.operator, "t-no", 30, "Bash", Some("/")).await;
+    let secret = secret_of(&a.d, "t-no");
+    answered_at_once(&a.d, "t-no", &secret, json!({ "hook_event_name": "Stop" })).await;
+    let (_, body) = p.call.await.unwrap();
+    assert_eq!(body, json!({ "continue": true }));
 }
 
 #[tokio::test]
@@ -1301,7 +1348,7 @@ async fn park_with(
     caller
         .ok(
             "settings_set",
-            json!({ "key": format!("permissions.hold_terminal_{term}"), "value": "true" }),
+            json!({ "key": ANSWER_ON, "value": "true" }),
         )
         .await;
     let mut ws = connect_as(a.d.addr, &caller.headers).await;
@@ -1319,10 +1366,9 @@ async fn park_with(
             &term_s,
             &secret_s,
             json!({
-                "hook_event_name": "PreToolUse",
+                "hook_event_name": "PermissionRequest",
                 "tool_name": tool_s,
                 "tool_input": input,
-                "tool_use_id": "tu-gate",
                 "cwd": cwd_s,
             }),
         )
@@ -1368,9 +1414,9 @@ async fn row_resolved(caller: &Caller, request_id: &str) -> Value {
 }
 
 fn decision_of(body: &Value) -> &str {
-    body["hookSpecificOutput"]["permissionDecision"]
+    body["hookSpecificOutput"]["decision"]["behavior"]
         .as_str()
-        .unwrap_or("?")
+        .unwrap_or("none")
 }
 
 #[tokio::test]
@@ -1460,7 +1506,7 @@ async fn the_row_reaches_a_browsers_event_socket() {
     a.operator
         .ok(
             "settings_set",
-            json!({ "key": "permissions.hold_terminal_t-ws", "value": "true" }),
+            json!({ "key": ANSWER_ON, "value": "true" }),
         )
         .await;
     let call = gated_call(&a.d, "t-ws", &secret);
@@ -1497,7 +1543,6 @@ async fn answering_through_the_row_resolves_the_held_hook_exactly_once() {
     let (status, body) = p.call.await.unwrap();
     assert_eq!(status, StatusCode::OK);
     assert_eq!(decision_of(&body), "allow", "the SAME held request");
-    assert_eq!(body["request_id"], p.request_id);
 
     // The row flipped, attributed to the operator on this host.
     let done = row_resolved(&a.operator, &p.request_id).await;
@@ -1565,24 +1610,22 @@ async fn a_deny_through_the_row_blocks_the_tool_and_is_audited() {
     let audit = a.audit().await;
     assert_eq!(audit.len(), 1);
     assert_eq!(audit[0].4["decision"], "deny");
-    // The hook gate has no "always for this project" (§5.5).
-    let p2 = park_on(&a, &a.operator, "t-nope2", 30, "Bash", Some("/")).await;
+    // An older client's "always" allows this one time, and is recorded so.
+    let p2 = park_on(&a, &a.operator, "t-old", 30, "Bash", Some("/")).await;
     let id2 = row_of(&a.operator, &p2.request_id).await["id"]
         .as_i64()
         .unwrap();
-    let e = a
-        .operator
-        .err(
+    a.operator
+        .ok(
             "permission_decide",
             json!({ "notificationId": id2, "decision": "allow_always_project" }),
         )
         .await;
-    assert!(e.contains("invalid_request"), "{e}");
-    assert!(
-        !p2.call.is_finished(),
-        "a refused decision leaves the ask held"
-    );
-    p2.call.abort();
+    let (_, body) = p2.call.await.unwrap();
+    assert_eq!(decision_of(&body), "allow");
+    let audit = a.audit().await;
+    assert_eq!(audit.len(), 2);
+    assert!(audit.iter().any(|r| r.4["decision"] == "allow_once"));
 }
 
 #[tokio::test]
@@ -1609,7 +1652,7 @@ async fn the_legacy_arm_answers_through_the_row_when_there_is_one() {
 }
 
 #[tokio::test]
-async fn a_timeout_resolves_the_row_denies_and_is_audited() {
+async fn a_timeout_resolves_the_row_decides_nothing_and_is_audited() {
     TEST_HOLD.with(|h| h.set(Some(Duration::from_millis(700))));
     let a = t0().await;
     TEST_HOLD.with(|h| h.set(None));
@@ -1619,7 +1662,7 @@ async fn a_timeout_resolves_the_row_denies_and_is_audited() {
         .unwrap();
 
     let (_, body) = p.call.await.unwrap();
-    assert_eq!(decision_of(&body), "deny");
+    assert_eq!(decision_of(&body), "none");
     row_resolved(&a.operator, &p.request_id).await;
 
     // A late answer, through either door, takes nothing.
@@ -1640,7 +1683,8 @@ async fn a_timeout_resolves_the_row_denies_and_is_audited() {
         .await;
     assert_eq!(r["gated"], false);
 
-    // The deny the gate gave on its own is on the chain, as the system's.
+    // That nobody answered is on the chain, as the system's, and not as a
+    // decision.
     let audit = until(|| async {
         let rows = a.audit().await;
         (!rows.is_empty()).then_some(rows)
@@ -1648,11 +1692,12 @@ async fn a_timeout_resolves_the_row_denies_and_is_audited() {
     .await;
     assert_eq!(audit.len(), 1, "{audit:?}");
     let (kind, principal, via, target, detail) = &audit[0];
-    assert_eq!(kind, "permission.decided");
+    assert_eq!(kind, "permission.refused");
     assert_eq!(via, "system");
     assert!(principal.is_some());
     assert_eq!(target.as_deref(), Some("Claude wants to use Bash"));
-    assert_eq!(detail["decision"], "deny");
+    assert!(detail["decision"].is_null(), "{detail}");
+    assert_eq!(detail["reason"], "not_applied");
     assert_eq!(detail["outcome"], "timed_out");
 }
 
@@ -1715,7 +1760,7 @@ async fn an_ask_that_ends_instantly_never_leaves_a_pending_row() {
     a.operator
         .ok(
             "settings_set",
-            json!({ "key": "permissions.hold_terminal_t-fast", "value": "true" }),
+            json!({ "key": ANSWER_ON, "value": "true" }),
         )
         .await;
     let mut ws = connect(a.d.addr).await;
@@ -2171,7 +2216,7 @@ async fn a_child_timeout_is_a_note_for_the_broker_not_a_claimed_row() {
     let c = a.principal(owner);
     let p = park_on(&a, &c, "t-cto", 30, &tool, Some("/")).await;
     let (_, body) = p.call.await.unwrap();
-    assert_eq!(decision_of(&body), "deny");
+    assert_eq!(decision_of(&body), "none");
     row_resolved(&c, &p.request_id).await;
 
     let title = format!("Claude wants to use {tool}");
@@ -2189,7 +2234,7 @@ async fn a_child_timeout_is_a_note_for_the_broker_not_a_claimed_row() {
     })
     .await;
     assert_eq!(note.outcome.as_deref(), Some("timed_out"));
-    assert_eq!(note.decision.as_deref(), Some("deny"));
+    assert_eq!(note.decision, None);
     assert!(note.by.is_none(), "nobody decided it");
     let store = AccessStore::memory_t0().await;
     let ev = audit_child::accept(&store, owner, &note).await.unwrap();
@@ -2197,32 +2242,30 @@ async fn a_child_timeout_is_a_note_for_the_broker_not_a_claimed_row() {
     assert_eq!(ev.detail["outcome"], "timed_out");
 }
 
+/// Past the bound a new ask is left to its terminal: not held, not denied.
 #[tokio::test]
-async fn a_full_held_table_denies_unparked_and_still_records_the_deny() {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = Arc::new(PaDb::new(tmp.path().join("ikenga.db")));
-    db.ensure_pool().await.unwrap();
-    let outbox = Arc::new(audit_child::Outbox::new());
-    let asks =
-        crate::server::hook_asks::HookAsks::with_outbox(db, PrincipalId::new_v7(), outbox.clone());
-    asks.refused_unparked(
-        Some("Bash"),
-        Some(&json!({"command": "ls"})),
-        "t-full",
-        Some("/"),
-    );
-    let notes_out = until(|| {
-        let outbox = outbox.clone();
-        async move {
-            let b = outbox.take(Duration::from_millis(50)).await;
-            (!b.notes.is_empty()).then_some(b.notes)
-        }
-    })
-    .await;
-    assert_eq!(notes_out.len(), 1);
-    assert_eq!(notes_out[0].outcome.as_deref(), Some("held_table_full"));
-    assert_eq!(notes_out[0].decision.as_deref(), Some("deny"));
-    assert_eq!(notes_out[0].kind, Some(audit_child::NoteKind::Decided));
+async fn a_full_held_table_leaves_the_ask_to_its_terminal() {
+    let d = daemon().await;
+    let secret = live(&d, "t-full", 30).await;
+    hold_on(&d).await;
+    let mut ws = connect(d.addr).await;
+    let mut calls = Vec::new();
+    for _ in 0..MAX_HELD {
+        calls.push(gated_call(&d, "t-full", &secret));
+        event(&mut ws, "hooks://event").await;
+    }
+    let (_, body) = tokio::time::timeout(
+        Duration::from_secs(3),
+        gated_call(&d, "t-full", &secret),
+    )
+    .await
+    .expect("not held")
+    .unwrap();
+    assert_eq!(body, json!({ "continue": true }));
+    let told = event(&mut ws, "hooks://event").await;
+    assert_eq!(told["hook_event_name"], "PermissionRequest");
+    assert!(told.get("held").is_none(), "the inbox points at the terminal");
+    calls.iter().for_each(|c| c.abort());
 }
 
 /// The route the broker long-polls is `internal`: a principal's own relayed

@@ -27,12 +27,10 @@ export function ProfileTab() {
 	return (
 		<div
 			data-state={isT1Session() ? 'profile-account' : 'profile'}
-			className={`${D05_FOCUS} mx-auto w-full max-w-[960px] space-y-4 px-6 py-6`}
+			className={`${D05_FOCUS} w-full space-y-4 px-6 pt-2 pb-10`}
 		>
 			<PeopleHeader tab="profile" />
-			{/* D-05 draws the profile blocks narrower than the tables, under
-			    the same header as every other tab (it doesn't move). */}
-			<div className="max-w-[720px] space-y-4">
+			<div className="space-y-4">
 				<LocalProfileBlock />
 				{isT1Session() && <AccountBlock />}
 				{isT1Session() && <FileLinksBlock />}
@@ -80,7 +78,7 @@ function LocalProfileBlock() {
 	const osLine = [status?.host, status?.os].filter(Boolean).join(' · ');
 
 	return (
-		<PeopleBlock title="Local profile" right={<Kv>always present</Kv>}>
+		<PeopleBlock title="You" anchor="profile">
 			<div className="flex items-start gap-3 py-3">
 				<div
 					aria-hidden

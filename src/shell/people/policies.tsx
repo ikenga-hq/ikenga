@@ -8,7 +8,7 @@
 //   (`access_policy_set_cell`).
 // - Limits: "Require Owner approval" (`access_policy_set_owner_approval`,
 //   default on). Off adds "Asks that touch secrets still go to you." (D-15,
-//   N-10). The engine spend cap renders disabled, "not enforced yet" (D-11,
+//   N-10). The engine spend cap is left out until engines enforce it (D-11,
 //   N-3).
 // - T0 (§4.5.5): the default matrix read-only, with "Roles apply to people
 //   you share a project with on an Ikenga server."; the approval toggle is
@@ -39,7 +39,6 @@ import { D05_FOCUS } from './focus';
 import { Kv, PeopleBlock, PeopleFileBar, PeopleHeader, PeopleRow } from './frame';
 import {
 	type MembersList,
-	personName,
 	ROLE_TITLES,
 	useAccessStatus,
 	useMembersList,
@@ -142,14 +141,15 @@ export function PoliciesTab() {
 	return (
 		<div
 			data-state="policies"
-			className={`${D05_FOCUS} mx-auto w-full max-w-[960px] space-y-4 px-6 py-6`}
+			data-setting="roles"
+			className={`${D05_FOCUS} w-full space-y-4 px-6 pt-2 pb-10`}
 		>
 			<PeopleHeader tab="policies" />
 			<PeopleBlock
 				title="What each role may do"
 				right={<Kv>{share?.projectName ?? projectName}</Kv>}
 			>
-				<div className="-mx-3 overflow-x-auto">
+				<div className="-mx-4 overflow-x-auto">
 					<table
 						className="w-full border-collapse text-left text-[length:var(--text-caption,12px)]"
 						data-matrix
@@ -244,38 +244,6 @@ export function PoliciesTab() {
 								Operators may answer sensitive asks. {SECRETS_STILL_GO_TO_YOU}
 							</span>
 						)}
-					</PeopleRow>
-					<PeopleRow
-						label="Engine spend cap"
-						top
-						sub="Per member, per week. Stored, not enforced yet — engines run and bill as the Owner."
-					>
-						<div className="flex w-full flex-col gap-1.5" data-spend-cap>
-							{(list?.members ?? []).length === 0 ? (
-								<Kv>Nobody to cap yet.</Kv>
-							) : (
-								(list?.members ?? []).map((m) => (
-									<div key={m.principalId} className="flex items-center gap-3">
-										<span className="w-[180px] truncate font-mono text-[length:var(--text-micro)] text-[var(--fg)]">
-											{personName(m)}
-										</span>
-										<span className="w-[72px] text-[length:var(--text-micro)] text-[var(--fg-muted)]">
-											{ROLE_TITLES[m.role]}
-										</span>
-										<input
-											disabled
-											aria-label={`Weekly spend cap for ${personName(m)}`}
-											value={
-												m.weeklySpendCapCents === null ? '' : String(m.weeklySpendCapCents / 100)
-											}
-											placeholder="$ —"
-											className="h-7 w-[90px] rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-sunken)] px-2 font-mono text-[12px] text-[var(--fg-muted)] opacity-60"
-										/>
-										<Kv>not enforced yet</Kv>
-									</div>
-								))
-							)}
-						</div>
 					</PeopleRow>
 				</PeopleBlock>
 			)}
