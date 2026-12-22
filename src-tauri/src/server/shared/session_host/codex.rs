@@ -495,7 +495,7 @@ impl CodexProcess {
             stderr,
         } = server;
         let in_wsl = matches!(launch, EngineLaunch::Wsl { .. });
-        let place = Place {
+        let mut place = Place {
             cwd: engine_cwd(launch, &spec.cwd),
             attachments: spec
                 .attachments_dir
@@ -543,6 +543,10 @@ impl CodexProcess {
             }
         }
         let field = |k: &str| begun.as_ref().map_or(Value::Null, |b| b[k].clone());
+        // As Codex writes it: a folder can have more than one path.
+        if let Some(cwd) = field("cwd").as_str() {
+            place.cwd = cwd.to_string();
+        }
         let model = field("model").as_str().unwrap_or_default().to_string();
         let mut models: HashSet<String> = known.unwrap_or_default().into_iter().collect();
         if !models.is_empty() {
@@ -707,6 +711,7 @@ impl Conversation {
     async fn over(&self) {
         let cut_short = {
             let mut s = lock(&self.shared);
+            s.open.clear();
             s.allowed.clear();
             s.passed.clear();
             s.translator.take_cut_short()

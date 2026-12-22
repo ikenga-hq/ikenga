@@ -43,7 +43,9 @@ const flat = (c: Json): string =>
 	typeof c === 'string'
 		? c
 		: Array.isArray(c)
-			? c.map((p) => flat(p?.text ?? p?.content ?? p?.output ?? p?.encrypted_content ?? '')).join('\n')
+			? c
+					.map((p) => flat(p?.text ?? p?.content ?? p?.output ?? p?.encrypted_content ?? ''))
+					.join('\n')
 			: '';
 
 const lastDirective = (s: string): string | null => {
@@ -181,9 +183,7 @@ function plan(r: ReturnType<typeof readRequest>): Plan {
 		const q = { question: 'Which colour?', header: 'Colour', options };
 		return call(r, name, {
 			questions: [
-				name.endsWith('request_user_input')
-					? { ...q, id: 'colour' }
-					: { ...q, multiSelect: false },
+				name.endsWith('request_user_input') ? { ...q, id: 'colour' } : { ...q, multiSelect: false },
 			],
 		});
 	}

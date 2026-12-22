@@ -96,10 +96,14 @@ const start = () =>
 
 describe('NewConversation', () => {
 	it('offers only engines the server can hold a conversation with', async () => {
-		const others = ['codex', 'opencode'].map((id) => ({ ...claude, id }));
+		const others = ['gemini-cli', 'opencode', 'codex'].map((id) => ({ ...claude, id }));
 		cmd.detectAgents.mockResolvedValue([claude, ...others]);
 		await open();
-		expect([...select('Engine').options].map((o) => o.text)).toEqual(['Claude', 'OpenCode']);
+		expect([...select('Engine').options].map((o) => o.text)).toEqual([
+			'Claude',
+			'OpenCode',
+			'Codex',
+		]);
 	});
 
 	it('starts one with the engine that was chosen', async () => {
@@ -112,11 +116,14 @@ describe('NewConversation', () => {
 		expect(cmd.sessionCreate.mock.calls[0][0].engineId).toBe('opencode');
 	});
 
-	it('says how to sign in to the one engine there is', async () => {
-		cmd.detectAgents.mockResolvedValue([{ ...claude, id: 'opencode', authed: false }]);
+	it.each([
+		['opencode', 'OpenCode', 'opencode auth login'],
+		['codex', 'Codex', 'codex login'],
+	])('says how to sign in to %s when it is the one engine there is', async (id, name, command) => {
+		cmd.detectAgents.mockResolvedValue([{ ...claude, id, authed: false }]);
 		await open();
-		expect(screen.getByRole('status').textContent).toContain('OpenCode isn’t signed in');
-		expect(screen.getByRole('status').textContent).toContain('opencode auth login');
+		expect(screen.getByRole('status').textContent).toContain(`${name} isn’t signed in`);
+		expect(screen.getByRole('status').textContent).toContain(command);
 	});
 
 	it('creates it in the project, uploads, sends the message, then leaves', async () => {
@@ -184,7 +191,7 @@ describe('NewConversation', () => {
 	});
 
 	it('says why there is no engine', async () => {
-		cmd.detectAgents.mockResolvedValue([{ ...claude, id: 'codex' }]);
+		cmd.detectAgents.mockResolvedValue([{ ...claude, id: 'gemini-cli' }]);
 		await open();
 		expect(screen.getByText('No engine is installed')).toBeTruthy();
 		cmd.detectAgents.mockResolvedValue([claude]);

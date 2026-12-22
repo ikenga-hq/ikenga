@@ -22,10 +22,7 @@ const DIRECT = 'gpt-5.5';
 const SCRIPTED = 'gpt-6.1-sol';
 const PIXEL =
 	'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-const GATE = join(
-	import.meta.dir,
-	'../../src-tauri/src/server/shared/session_host/codex/gate.sh'
-);
+const GATE = join(import.meta.dir, '../../src-tauri/src/server/shared/session_host/codex/gate.sh');
 const HOOK = `{type="command",command='exec /bin/sh "$IKENGA_GATE/gate.sh"',timeout=604800,onFailure="block"}`;
 
 const isAsk = (m: Json) => /^item\/(commandExecution|fileChange)\/requestApproval$/.test(m.method);

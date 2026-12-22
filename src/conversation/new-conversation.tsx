@@ -37,7 +37,10 @@ import {
 const ENGINES: Record<string, { modes: string[]; setModel: boolean }> = {
 	'claude-code': { modes: ['default', 'plan', 'auto'], setModel: true },
 	opencode: { modes: ['default', 'plan', 'auto'], setModel: true },
+	codex: { modes: ['default', 'plan', 'auto'], setModel: true },
 };
+/** What to run in a terminal to sign in. */
+const SIGN_IN: Record<string, string> = { opencode: 'opencode auth login', codex: 'codex login' };
 /** The server lets anyone who may start one choose these. */
 const STRICT = new Set(['default', 'plan']);
 
@@ -56,7 +59,7 @@ function noEngine(found: DetectedAgent[]): { title: string; detail: string } | n
 	}
 	if (known.length > 0) {
 		const { id, auth_hint } = known[0];
-		const command = id === 'opencode' ? 'opencode auth login' : 'claude';
+		const command = SIGN_IN[id] ?? 'claude';
 		return {
 			title: `${engineName(id)} isn’t signed in`,
 			detail:
@@ -67,7 +70,7 @@ function noEngine(found: DetectedAgent[]): { title: string; detail: string } | n
 	return {
 		title: 'No engine is installed',
 		detail:
-			'Conversations need Claude Code or OpenCode on the computer that runs Ikenga. Install one there, then check again.',
+			'Conversations need Claude Code, OpenCode or Codex on the computer that runs Ikenga. Install one there, then check again.',
 	};
 }
 
