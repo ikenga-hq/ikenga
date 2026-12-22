@@ -1,6 +1,6 @@
 # Conversation view: spec
 
-**Status:** accepted; steps 1 and 2 of §11 are built, and §4.4 lists what step 2 left out · **Date:** 2026-12-22 · **Decision record:** [`adr-conversation-view.md`](adr-conversation-view.md)
+**Status:** accepted; steps 1 to 3 of §11 are built, still to be tried on a real phone, and §4.4 lists what is left out · **Date:** 2026-12-22 · **Decision record:** [`adr-conversation-view.md`](adr-conversation-view.md)
 
 Read and continue any agent session, from the desktop or a phone, whichever engine runs it.
 
@@ -101,7 +101,9 @@ Migration `0075` extends `chi_cache`:
 
 ### 4.4 What is built
 
-The host is `server::shared::session_host`, with Claude. What is said over a socket is its `socket.rs`, the same for both builds: `ikenga-server` carries it in `server/chat_ws.rs` and `server/rpc_sessions.rs`, the desktop app in `commands/sessions.rs`. It is off unless the personal setting `workspace.conversations` is on; no screen uses it until step 3.
+The host is `server::shared::session_host`, with Claude. What is said over a socket is its `socket.rs`, the same for both builds: `ikenga-server` carries it in `server/chat_ws.rs` and `server/rpc_sessions.rs`, the desktop app in `commands/sessions.rs`. It is off unless the personal setting `workspace.conversations` is on.
+
+The view (§9) is `src/conversation/`: one renderer for the desktop pane and the phone, over `useSession`. Its places in the app are in `src/shell/conversations/`, `src/shell/panes/views/conversation-view.tsx` and `src/routes/remote/`. The looks are in [`design/`](design/README.md).
 
 `bun run scripts/server/verify-sessions.ts` runs the real server and the real `claude` against the scripted model: a reply, an approval, a denial, a question, an interrupt, a model change, a turn that finishes with nobody attached, a killed server and a clean stop; and an attachment read without asking, a picture, a file a command made, and a deleted conversation. `scripts/server/verify-sessions-desktop.ts` does the same for the desktop app in a virtual display, on Linux: its channel, approvals, attachments, a reloaded page, quitting and a crash.
 
@@ -113,6 +115,14 @@ Differences from this document, all deliberate:
 - **Asks are recorded by the host itself** (`session_host/asks.rs`), not through `record_ask_for_thread`. A session has an owner and a folder, so it needs no per-socket attribution.
 - **At the process limit** an idle session is parked to make room, so for a moment there can be one process more than the limit.
 - **Antigravity can't be reached through `/ws/chat`** until its driver exists (step 5). `chi_run` still runs it.
+
+The view leaves out, or does differently from the design:
+
+- An edit shows line numbers only for a new file: the engine doesn't say where an edit is.
+- `/` lists no commands: the engine doesn't report them here yet.
+- A previewed file outside the server's file roots can't be shown, and says so.
+- The viewer pane has no Previous and Next for a group of files; the viewer over a conversation has.
+- The phone's menu is a dropdown, not a bottom sheet, and outbox drafts are counted there, not reviewed.
 
 Not built yet:
 
@@ -397,7 +407,7 @@ WCAG 2.2 AA, as `PRODUCT.md` requires. Announce finished paragraphs, new asks an
 | **0. Phone fixes** | Longer terminal approval window, working notification taps, read-only Claude conversation, starting a run | Under way separately on `claude/phone-client-fixes`. Its event model and renderer become the start of `src/conversation/` |
 | **1. Prove the engines** (done 2026-12-22) | A turn with an approval, a denial, a question, an interrupt and a resume, for Claude, OpenCode and Codex | Recordings are checked in and `engine:probe` covers each. §5 has the results |
 | **2. Session host + Claude** (done 2026-12-22, §4.4) | §4, §6, §7, migration, permission fix, keep-alive | A turn started on one device finishes with no device attached, and another device replays all of it |
-| **3. Conversation view** | §9 on desktop and phone, with Claude; files and attachments (§6.6); the host in the desktop app. Split up in [`build.md`](build.md) | The first-release scope in §1 works on a real phone over a real network |
+| **3. Conversation view** | §9 on desktop and phone, with Claude; files and attachments (§6.6); the host in the desktop app (built 2026-12-22) | The first-release scope in §1 works on a real phone over a real network |
 | **4. OpenCode** | HTTP driver | Same tests as Claude, driven by its recordings |
 | **5. Codex, turn-based engines** | App-server driver; Pi and Antigravity with reduced controls | As above |
 | **6. Terminal hand-off** | §8 | No test can make both sides controllers |

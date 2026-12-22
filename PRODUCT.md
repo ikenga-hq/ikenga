@@ -18,7 +18,7 @@ Ikenga is the open-source desktop home for a Claude Code setup: a Tauri 2 shell 
 
 ## Positioning
 
-A visible, composable home for your agent setup: skills, agents, commands, hooks, tools, apps, workflows, schedules and artifacts are objects you can see, install, scope, and edit, and agents and humans edit the same files on disk. Multi-engine by design (Claude Code default; Codex, Gemini, others as engine pkgs). The terminal and the conversation view are two ways into the same session. State, cost, permissions and outputs stay visible around both (ADR-019, amended 2026-12-22 by [`docs/chat/adr-conversation-view.md`](docs/chat/adr-conversation-view.md); the conversation view is not built yet).
+A visible, composable home for your agent setup: skills, agents, commands, hooks, tools, apps, workflows, schedules and artifacts are objects you can see, install, scope, and edit, and agents and humans edit the same files on disk. Multi-engine by design (Claude Code default; Codex, Gemini, others as engine pkgs). The terminal and the conversation view are two ways into the same session. State, cost, permissions and outputs stay visible around both (ADR-019, amended 2026-12-22 by [`docs/chat/adr-conversation-view.md`](docs/chat/adr-conversation-view.md); the conversation view is off by default).
 
 ## Operating Context
 
