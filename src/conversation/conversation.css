@@ -122,8 +122,10 @@
 [data-touch] .tl-btn.ico {
 	padding: 0;
 }
-/* One main button on screen: an open request comes first. */
-.tl[data-asking] .tl-fail .tl-btn.pri {
+/* One main button on screen: an open request comes first, then a message that
+ * is ready to send. */
+.tl[data-asking] .tl-fail .tl-btn.pri,
+.tl:has([data-send]:not([aria-disabled="true"])) .tl-fail .tl-btn.pri {
 	background: var(--bg-raised);
 	border-color: var(--edge);
 	color: var(--fg);
@@ -1074,6 +1076,16 @@ p.tl-more {
 	width: 100%;
 	max-height: 100%;
 	margin: auto;
+}
+.tl-vfoot {
+	flex: none;
+	display: flex;
+	align-items: center;
+	padding: 6px 12px calc(6px + env(safe-area-inset-bottom));
+	border-top: 1px solid var(--border-soft);
+}
+.tl-vfoot > .tl-btn {
+	margin-left: auto;
 }
 .tl-vpic {
 	padding: 16px;

@@ -4,7 +4,7 @@ import { toast } from '@/lib/toast';
 import { saveBlobAs } from '@/lib/transport/shims';
 import { downloadWithFeedback } from '@/viewer/chrome/download-file';
 import { MAX_ATTACHMENT_BYTES, type SessionFile } from './files';
-import { readSessionFile } from './session-files';
+import { readSessionFile, SessionFileError } from './session-files';
 import { fileSize } from './text';
 
 export type FileKind = 'image' | 'video' | 'audio' | 'document' | 'none';
@@ -59,12 +59,22 @@ export function kindOf(f: SessionFile): FileKind {
 	return kind === 'image' || kind === 'video' || kind === 'audio' ? kind : 'document';
 }
 
-export function isGone(e: unknown): boolean {
+function isGone(e: unknown): boolean {
 	const { code, message } = (e ?? {}) as { code?: unknown; message?: unknown };
 	return code === 'gone' || message === 'gone' || e === 'gone';
 }
 
-export const GONE = 'Moved or deleted since this turn.';
+/** What to say of a file that couldn't be read. */
+export function whyFailed(e: unknown, f: SessionFile): string {
+	if (isGone(e)) {
+		// For a project file the server doesn't say which: a folder it may not
+		// read looks the same as a file that isn't there.
+		return f.attachmentId
+			? 'No longer there.'
+			: 'Not found. It was moved or deleted, or Ikenga can’t read its folder.';
+	}
+	return e instanceof SessionFileError ? e.message : 'It couldn’t be loaded.';
+}
 
 export async function downloadSessionFile(sessionId: string, f: SessionFile): Promise<void> {
 	if (f.attachmentId === null) {

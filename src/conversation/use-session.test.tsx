@@ -244,8 +244,8 @@ describe('useSession', () => {
 		mocks.permissionDecide.mockRejectedValue(
 			new Error('permission_decide: conflict: Already answered.')
 		);
-		await act(() => view().actions.decide(ask, false));
-		expect(view().refused).toEqual({ code: 'conflict', message: 'Already answered.' });
+		await expect(view().actions.decide(ask, false)).rejects.toThrow(/^Already answered\.$/);
+		expect(view().refused).toBeNull();
 	});
 
 	it('renames, and is gone once deleted', async () => {

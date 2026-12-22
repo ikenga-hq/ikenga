@@ -211,6 +211,7 @@ describe('requests', () => {
 			target: 'git push',
 			claim: 'Push it',
 			notificationId: 7,
+			askedAt: 3000,
 			resolved: null,
 		});
 		expect(get(t, 'ask').ask.incomplete).toBeUndefined();
@@ -294,7 +295,8 @@ describe('requests', () => {
 				answers: { 'Which?': 'Red' },
 			},
 		]);
-		expect(get(a[0], 'question').question.resolved?.outcome).toBe('Red');
+		expect(get(a[0], 'question').question.resolved?.outcome).toBe('answered');
+		expect(get(a[0], 'question').question.answers).toEqual({ 'Which?': 'Red' });
 	});
 });
 

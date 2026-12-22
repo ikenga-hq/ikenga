@@ -1,31 +1,17 @@
 // Small things the composer, the request cards and the start form share.
-import Claude from '@lobehub/icons/es/Claude/components/Mono';
 import type { ComponentProps, ReactNode } from 'react';
 import { useEffect, useState } from 'react';
 
 import { cn } from '@/components/ui/utils';
 import type { Ask, Question, TurnItem, Who } from './contract';
+import { EngineLogo, engineName } from './engine-logo';
 import './writing.css';
 
-const ENGINE_NAMES: Record<string, string> = {
-	'claude-code': 'Claude',
-	claude: 'Claude',
-	codex: 'Codex',
-	opencode: 'OpenCode',
-	'antigravity-cli': 'Antigravity',
-	pi: 'Pi',
-};
-
-/** What to call an engine in a sentence. */
-export function engineName(id: string | null | undefined): string {
-	return (id && ENGINE_NAMES[id]) || id || 'The agent';
-}
+export { engineName };
 
 /** One colour, always beside the engine's name. */
 export function EngineMark({ engine }: { engine: string | null | undefined }) {
-	return engineName(engine) === 'Claude' ? (
-		<Claude size={14} className="cvw-mark" aria-hidden="true" />
-	) : null;
+	return engine ? <EngineLogo engine={engine} size={14} className="cvw-mark" decorative /> : null;
 }
 
 export function Btn({

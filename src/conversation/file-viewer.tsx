@@ -12,9 +12,8 @@ import {
 	describeFile,
 	downloadSessionFile,
 	fileBytes,
-	GONE,
-	isGone,
 	kindOf,
+	whyFailed,
 	whyNotShown,
 } from './file-kinds';
 import type { SessionFile } from './files';
@@ -82,7 +81,7 @@ function Attachment({ sessionId, file }: { sessionId: string; file: SessionFile 
 					setState('ready');
 				},
 				(e) => {
-					if (!left) setState({ why: isGone(e) ? GONE : 'It couldn’t be loaded.' });
+					if (!left) setState({ why: whyFailed(e, file) });
 				}
 			);
 		return () => {
@@ -108,6 +107,7 @@ export function FileViewer({
 	touch = false,
 	onIndex,
 	onClose,
+	onMention,
 }: {
 	sessionId: string;
 	files: SessionFile[];
@@ -115,6 +115,8 @@ export function FileViewer({
 	touch?: boolean;
 	onIndex: (index: number) => void;
 	onClose: () => void;
+	/** Add the file to the message being written. Absent when there is none. */
+	onMention?: (file: SessionFile) => void;
 }) {
 	const root = useRef<HTMLElement>(null);
 	const file = files[index];
@@ -142,6 +144,36 @@ export function FileViewer({
 			aria-label={`Close ${file.name}`}
 		>
 			{touch ? <ArrowLeft size={20} aria-hidden /> : <X size={16} aria-hidden />}
+		</button>
+	);
+	const flip = many && (
+		<span className="tl-flip">
+			<button
+				type="button"
+				className="tl-btn ghost ico"
+				disabled={index === 0}
+				onClick={() => go(index - 1)}
+				aria-label="Previous file"
+			>
+				<ArrowLeft size={16} aria-hidden />
+			</button>
+			<span aria-live="polite">
+				{index + 1} of {files.length}
+			</span>
+			<button
+				type="button"
+				className="tl-btn ghost ico"
+				disabled={index === files.length - 1}
+				onClick={() => go(index + 1)}
+				aria-label="Next file"
+			>
+				<ArrowRight size={16} aria-hidden />
+			</button>
+		</span>
+	);
+	const mention = onMention && (
+		<button type="button" className="tl-btn" onClick={() => onMention(file)}>
+			Mention
 		</button>
 	);
 	return (
@@ -173,31 +205,8 @@ export function FileViewer({
 					<h2>{file.name}</h2>
 					<p>{describeFile(file)}</p>
 				</div>
-				{many && (
-					<span className="tl-flip">
-						<button
-							type="button"
-							className="tl-btn ghost ico"
-							disabled={index === 0}
-							onClick={() => go(index - 1)}
-							aria-label="Previous file"
-						>
-							<ArrowLeft size={16} aria-hidden />
-						</button>
-						<span aria-live="polite">
-							{index + 1} of {files.length}
-						</span>
-						<button
-							type="button"
-							className="tl-btn ghost ico"
-							disabled={index === files.length - 1}
-							onClick={() => go(index + 1)}
-							aria-label="Next file"
-						>
-							<ArrowRight size={16} aria-hidden />
-						</button>
-					</span>
-				)}
+				{!touch && flip}
+				{!touch && mention}
 				{kind === 'image' && !touch && (
 					<span className="tl-flip">
 						<button
@@ -256,6 +265,12 @@ export function FileViewer({
 					)}
 				</Suspense>
 			</div>
+			{touch && (flip || mention) && (
+				<footer className="tl-vfoot">
+					{flip}
+					{mention}
+				</footer>
+			)}
 		</section>
 	);
 }
