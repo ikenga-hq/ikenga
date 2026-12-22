@@ -33,6 +33,7 @@ export function InterruptedSwap({ found }: { found: ReturnType<typeof useVersion
 					label: it.mainMissing ? `Put it back as ${it.mainName}` : 'Keep it as a version',
 					run: () => void run(),
 					disabled: busy,
+					personOnly: true,
 				},
 			]}
 		>

@@ -14,6 +14,7 @@ import { cn } from '@/components/ui/utils';
 import { useEditingStore } from '@/lib/editing/editing-store';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { splitPath } from '@/lib/paths/spelling';
+import { personOnly } from '@/lib/person-only';
 import { errorText, onDay, plural } from '@/lib/work-lists/words';
 import { useMayNot } from '@/shell/automations/use-access';
 import { useSeatRoster } from '@/shell/companion/seat-roster';
@@ -144,7 +145,7 @@ export function StudioCompare({ paneId, a, b }: { paneId: string; a: string; b: 
 				<StudioNotice
 					state="compare-swapped"
 					actions={[
-						{ label: 'Undo', run: undo, disabled: busy },
+						{ label: 'Undo', run: undo, disabled: busy, personOnly: true },
 						{ label: 'Dismiss', run: () => setSwapped(null) },
 					]}
 				>
@@ -246,6 +247,7 @@ function Side({
 				</div>
 				{use && (
 					<PanelButton
+						{...personOnly}
 						kind="outline"
 						disabled={use.busy}
 						aria-disabled={use.not !== null}

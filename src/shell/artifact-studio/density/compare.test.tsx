@@ -61,6 +61,7 @@ vi.mock('@/shell/companion/session-state', () => ({
 }));
 
 import { useEditingStore } from '@/lib/editing/editing-store';
+import { installPersonOnly } from '@/lib/person-only';
 import { StudioCompare } from './compare';
 
 const user = userEvent.setup();
@@ -103,6 +104,15 @@ it('two numbered versions have no such button', async () => {
 	show('/p/a-v2.html', '/p/a-v3.html');
 	await screen.findByText(/a-v2.html” is/);
 	expect(screen.queryByRole('button', { name: 'Use this version' })).toBeNull();
+});
+
+it('a click by an agent swaps nothing', async () => {
+	const off = installPersonOnly();
+	show('/p/a.html', '/p/a-v2.html');
+	(await useIt()).click();
+	await new Promise((r) => setTimeout(r, 50));
+	expect(read('/p/a.html')).toBe('<h1>a.html</h1>');
+	off();
 });
 
 it('swaps the two, and Undo swaps them back', async () => {
