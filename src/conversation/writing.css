@@ -1,0 +1,361 @@
+/* The composer, the queue, the request cards and the start form
+ * (docs/chat/design/README.md). Widths follow the element, not the window;
+ * `.cvw-touch` only sizes the controls. */
+
+.cvw-need,
+.cvw-foot,
+.cvw-new,
+.cvw-menu {
+	--cvw-meta: 12px;
+	--cvw-text: 14px;
+	--cvw-tap: 28px;
+	--cvw-btn: 32px;
+	font-size: var(--cvw-text);
+	line-height: 1.5;
+	color: var(--fg);
+}
+.cvw-touch {
+	--cvw-meta: 13px;
+	--cvw-text: 16px;
+	--cvw-tap: 44px;
+	--cvw-btn: 44px;
+}
+.cvw-need :is(h3, p, dl, dd, pre, fieldset, legend),
+.cvw-foot :is(p, ul),
+.cvw-new :is(h2, p) {
+	margin: 0;
+	padding: 0;
+}
+:is(.cvw-need, .cvw-foot, .cvw-new) :focus-visible,
+.cvw-need:focus-visible {
+	outline: 2px solid var(--fg);
+	outline-offset: 2px;
+}
+/* What runs must look exactly like what was sent. */
+:is(.cvw-need, .cvw-foot) :is(code, pre) {
+	font-family: var(--font-mono);
+	font-variant-ligatures: none;
+	font-feature-settings:
+		"liga" 0,
+		"calt" 0;
+	unicode-bidi: isolate;
+}
+.cvw-mark {
+	flex: none;
+	color: var(--fg-muted);
+}
+
+/* ── Buttons ─────────────────────────────────────────────────────────────── */
+.cvw-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	flex: none;
+	min-height: var(--cvw-btn);
+	padding: 0 12px;
+	background: var(--bg-raised);
+	border: 1px solid var(--edge);
+	border-radius: var(--radius-md);
+	color: var(--fg);
+	font: 500 13px / 1.3 var(--font-body);
+	cursor: pointer;
+}
+.cvw-touch .cvw-btn {
+	padding: 0 14px;
+	font-size: 15px;
+}
+.cvw-btn svg {
+	width: 16px;
+	height: 16px;
+	flex: none;
+}
+.cvw-btn:hover {
+	border-color: var(--fg-muted);
+}
+/* `--primary` in every theme, Bronze Shrine too (design decision 6). */
+.cvw-btn.main {
+	background: var(--primary);
+	border-color: var(--primary);
+	color: var(--primary-fg);
+}
+.cvw-btn.main:hover {
+	border-color: var(--fg);
+}
+.cvw-btn.ghost {
+	background: transparent;
+	border-color: transparent;
+	color: var(--fg-muted);
+}
+.cvw-btn.ghost:hover {
+	background: var(--bg-raised);
+	color: var(--fg);
+}
+.cvw-btn.icon {
+	width: var(--cvw-btn);
+	padding: 0;
+}
+.cvw-btn[aria-disabled="true"] {
+	background: transparent;
+	border-color: var(--border);
+	color: var(--fg-muted);
+	cursor: not-allowed;
+}
+.cvw-btn.ghost[aria-disabled="true"] {
+	border-color: transparent;
+}
+.cvw-btn .key {
+	font: 12px var(--font-mono);
+}
+
+/* ── Request cards ───────────────────────────────────────────────────────── */
+.cvw-need {
+	container-type: inline-size;
+	padding: 14px;
+	background: var(--achievement-wash);
+	border: 1px solid var(--achievement-mark);
+	border-radius: var(--radius-lg);
+	scroll-margin: 16px;
+}
+.cvw-need h3 {
+	font-size: var(--cvw-text);
+	font-weight: 600;
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+}
+.cvw-box {
+	margin-top: 10px;
+	overflow: hidden;
+	background: var(--bg-sunken);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+}
+.cvw-need .cvw-cmd {
+	padding: 8px 10px;
+	font-size: calc(var(--cvw-meta) + 1px);
+	line-height: 1.6;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.cvw-cmd.shell::before {
+	content: "$ " / "";
+	color: var(--fg-muted);
+}
+.cvw-boxh {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 6px 10px;
+	background: var(--bg-surface);
+	border-bottom: 1px solid var(--border-soft);
+	font-size: var(--cvw-meta);
+}
+.cvw-boxh svg {
+	flex: none;
+	width: 15px;
+	height: 15px;
+	margin-top: 2px;
+	color: var(--fg-muted);
+}
+.cvw-path {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.cvw-count {
+	flex: none;
+	font-family: var(--font-mono);
+}
+.cvw-count .add {
+	color: var(--live-text);
+}
+.cvw-count .del {
+	color: var(--danger-text);
+}
+.cvw-diff {
+	padding: 6px 0;
+	font-size: calc(var(--cvw-meta) + 1px);
+	line-height: 20px;
+}
+.cvw-diff > div {
+	display: grid;
+	grid-template-columns: 24px minmax(0, 1fr);
+	padding-right: 10px;
+	border-left: 2px solid transparent;
+}
+.cvw-diff > div > span {
+	text-align: center;
+	font-family: var(--font-mono);
+	color: var(--fg-muted);
+	user-select: none;
+}
+.cvw-diff code {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.cvw-diff .add {
+	background: var(--live-wash);
+	border-color: var(--live-mark);
+}
+.cvw-diff .add > span {
+	color: var(--live-text);
+}
+.cvw-diff .del {
+	background: var(--danger-wash);
+	border-color: var(--danger-mark);
+}
+.cvw-diff .del > span {
+	color: var(--danger-text);
+}
+.cvw-diff .skip {
+	display: block;
+	padding-left: 24px;
+	color: var(--fg-muted);
+}
+.cvw-need .cvw-facts {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 2px 12px;
+	margin-top: 10px;
+	font-size: calc(var(--cvw-meta) + 1px);
+}
+.cvw-facts:empty {
+	display: none;
+}
+.cvw-facts dt {
+	color: var(--fg-muted);
+}
+.cvw-facts dd {
+	overflow-wrap: anywhere;
+}
+.cvw-need .cvw-why {
+	display: flex;
+	gap: 8px;
+	margin-top: 10px;
+	font-size: var(--cvw-meta);
+}
+.cvw-why svg {
+	flex: none;
+	width: 14px;
+	height: 14px;
+	margin-top: 2px;
+}
+.cvw-why.bad {
+	color: var(--danger-text);
+}
+.cvw-acts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 12px;
+}
+.cvw-need fieldset {
+	min-width: 0;
+	margin-top: 12px;
+	border: 0;
+}
+.cvw-need legend {
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+.cvw-asked {
+	font-size: var(--cvw-meta);
+	color: var(--fg-muted);
+	overflow-wrap: anywhere;
+}
+.cvw-asked strong {
+	font-weight: 600;
+	color: var(--fg);
+}
+.cvw-opt {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	min-height: max(36px, var(--cvw-tap));
+	margin-top: 6px;
+	padding: 8px 12px;
+	background: var(--bg-surface);
+	border: 1px solid var(--edge);
+	border-radius: var(--radius-md);
+	cursor: pointer;
+}
+.cvw-opt:hover {
+	background: var(--bg-raised);
+}
+.cvw-opt:has(:checked) {
+	border-color: var(--fg);
+}
+.cvw-need fieldset:disabled .cvw-opt {
+	cursor: default;
+}
+.cvw-opt input {
+	appearance: none;
+	flex: none;
+	width: 16px;
+	height: 16px;
+	margin: 3px 0 0;
+	background: var(--bg-sunken);
+	border: 1.5px solid var(--fg-muted);
+	border-radius: 50%;
+}
+.cvw-opt input[type="checkbox"] {
+	border-radius: var(--radius-xs);
+}
+.cvw-opt input:checked {
+	border: 5px solid var(--fg);
+}
+.cvw-need .cvw-opt input:focus-visible {
+	outline: none;
+}
+.cvw-opt:has(:focus-visible) {
+	outline: 2px solid var(--fg);
+	outline-offset: 2px;
+}
+.cvw-opt span {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.cvw-opt small {
+	display: block;
+	font-size: var(--cvw-meta);
+	color: var(--fg-muted);
+}
+.cvw-own {
+	display: block;
+	field-sizing: content;
+	width: 100%;
+	min-height: max(36px, var(--cvw-tap));
+	max-height: 200px;
+	margin-top: 6px;
+	padding: 8px 12px;
+	background: var(--bg-sunken);
+	border: 1px solid var(--edge);
+	border-radius: var(--radius-md);
+	color: var(--fg);
+	font: inherit;
+	resize: none;
+}
+.cvw-need.done {
+	padding: 10px 14px;
+	background: transparent;
+	border-color: var(--border);
+}
+.cvw-done {
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+.cvw-done code {
+	font-size: 0.95em;
+	white-space: pre-wrap;
+}
+@container (max-width: 480px) {
+	.cvw-acts .cvw-btn {
+		flex: 1 1 40%;
+	}
+	.cvw-acts .cvw-btn.wide {
+		flex-basis: 100%;
+	}
+}
+:is(.cvw-need, .cvw-foot) ::placeholder {
+	color: var(--fg-muted);
+	opacity: 1;
+}

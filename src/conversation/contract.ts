@@ -86,6 +86,8 @@ interface Request {
 	id: string;
 	/** The row in the notification centre. */
 	notificationId: number | null;
+	/** When it was asked: the card says how long it has waited. */
+	askedAt?: number | null;
 	expiresAt: number | null;
 	/** `null` while open. */
 	resolved: { outcome: string; by: Who | null; at: number } | null;
@@ -98,6 +100,9 @@ export interface Ask extends Request {
 	kind: string;
 	/** The whole command, path or address. Never shorten it. */
 	target: string | null;
+	/** Where it would happen. With it, the card can say that a file is
+	 *  outside the project. */
+	cwd?: string | null;
 	/** The engine's own words for it: quoted, never stated as fact. */
 	claim: string | null;
 	diffs: Step['diffs'];
@@ -111,6 +116,8 @@ export interface Question extends Request {
 		multiSelect?: boolean;
 		options: { label: string; description?: string }[];
 	}[];
+	/** What was answered, once `resolved`: `question_resolved.answers`. */
+	answers?: Answers | null;
 }
 
 /** Question text → the choice, several choices, or free text. */
