@@ -5401,10 +5401,10 @@ export async function chiCancel(runId: string): Promise<ChiRunResult> {
 }
 
 // ─── Conversations (docs/chat/spec.md §6.5) ───────────────────────────────────
-// Sessions the server owns; following one live is `transport/chat-client.ts`.
-// Served by `ikenga-server` only for now (`server/rpc_sessions.rs`): on the
-// desktop these reject. Off unless `workspace.conversations` is set. Errors
-// read `session_<verb>: <code>: <message>`.
+// Sessions the host owns: the desktop app itself (`commands/sessions.rs`), or
+// `ikenga-server` (`server/rpc_sessions.rs`). Following one live is
+// `transport/chat-client.ts`. New work needs `workspace.conversations` on.
+// Errors read `session_<verb>: <code>: <message>`.
 
 /** Create one. No engine starts until its first prompt. */
 export async function sessionCreate(opts: {
@@ -5461,6 +5461,31 @@ export async function sessionEvents(
 	opts?: { beforeSeq?: number; limit?: number }
 ): Promise<{ cwd: string; epoch: string; events: SessionEventMessage[] }> {
 	return invoke('session_events', { sessionId, ...opts });
+}
+
+/** What a followed conversation says: a message of docs/chat/spec.md §6.2 as
+ *  JSON, or its end. Mirrors `SocketFrame` in `commands/sessions.rs`. */
+export type SessionSocketFrame =
+	{ kind: 'message'; data: string } | { kind: 'close'; code: number; reason: string };
+
+/** Desktop only, and only for `transport/chat-channel.ts`: follow a
+ *  conversation. The answer is the connection's id. */
+export async function sessionSocketOpen(
+	sessionId: string,
+	onFrame: (frame: SessionSocketFrame) => void
+): Promise<string> {
+	const { Channel } = await import('@tauri-apps/api/core');
+	const channel = new Channel<SessionSocketFrame>(onFrame);
+	return invoke<string>('session_socket_open', { sessionId, channel });
+}
+
+/** `message`: one of docs/chat/spec.md §6.1, as JSON. */
+export async function sessionSocketSend(socketId: string, message: string): Promise<void> {
+	await invoke('session_socket_send', { socketId, message });
+}
+
+export async function sessionSocketClose(socketId: string): Promise<void> {
+	await invoke('session_socket_close', { socketId });
 }
 
 // ─── Claude transcripts ───────────────────────────────────────────────────────

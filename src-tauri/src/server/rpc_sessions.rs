@@ -11,13 +11,10 @@ use serde_json::{json, Value};
 
 use super::rpc::RpcResponse;
 use super::rpc_local::{opt_bool, opt_i64, opt_str, req_str, respond, settings};
-use super::shared::session_host::{Actor, HostError, NewSession, SessionHandle, SessionHost};
+use super::shared::session_host::{self, Actor, HostError, NewSession, SessionHandle, SessionHost};
 use super::AppState;
 use crate::access::{AccessCtx, Cap};
 use crate::server::shared::notifications::routing::Decider;
-
-/// Personal, off until the conversation view ships (docs/chat/spec.md §11).
-pub(super) const SETTING: &str = "workspace.conversations";
 
 pub(super) fn host(state: &AppState) -> Result<&Arc<SessionHost>, HostError> {
     state.chi.sessions.get().ok_or_else(|| {
@@ -29,21 +26,9 @@ pub(super) fn host(state: &AppState) -> Result<&Arc<SessionHost>, HostError> {
 }
 
 pub(super) async fn require_enabled(state: &AppState) -> Result<(), HostError> {
-    let on = match settings(state).await {
-        Ok(s) => s
-            .personal_field(SETTING)
-            .map_err(|e| HostError::new("internal", e))?
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
-        Err(e) => return Err(HostError::new("unavailable", e)),
-    };
-    if on {
-        Ok(())
-    } else {
-        Err(HostError::new(
-            "disabled",
-            "Conversations are turned off (the setting workspace.conversations).",
-        ))
+    match settings(state).await {
+        Ok(s) => session_host::require_enabled(&s),
+        Err(e) => Err(HostError::new("unavailable", e)),
     }
 }
 

@@ -20,7 +20,7 @@ use super::shared::session_host::socket::{self, Incoming, Surroundings, Wire};
 use super::shared::session_host::{Actor, HostError};
 use super::{rpc_sessions, AppState};
 use crate::access::ws::{Frame, Route};
-use crate::access::{AccessCtx, DaemonAccess};
+use crate::access::{AccessCtx, Cap, DaemonAccess};
 
 pub async fn chat_ws_handler(
     State(state): State<Arc<AppState>>,
@@ -57,8 +57,12 @@ struct Around {
 }
 
 impl Surroundings for Around {
-    fn ctx(&self) -> Option<&AccessCtx> {
-        self.access.ctx.as_ref()
+    fn share(&self) -> Option<&AccessCtx> {
+        self.access.ctx.as_ref().filter(|c| c.share.is_some())
+    }
+
+    fn may(&self, cap: Cap) -> bool {
+        self.access.may(cap)
     }
 
     fn lock(&self) -> &AppLockState {
@@ -74,7 +78,7 @@ impl Surroundings for Around {
     }
 
     fn actor(&self) -> Actor {
-        rpc_sessions::actor(self.ctx())
+        rpc_sessions::actor(self.access.ctx.as_ref())
     }
 }
 

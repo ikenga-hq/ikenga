@@ -40,6 +40,7 @@ use self::session::Command;
 use self::store::SessionRow;
 use super::acp_mode::AcpSessionMode;
 use super::chi_exec::ChiEnv;
+use super::settings::SettingsManager;
 use crate::access::AccessCtx;
 
 // ─── vocabulary ─────────────────────────────────────────────────────────────
@@ -134,6 +135,27 @@ impl HostError {
 impl std::fmt::Display for HostError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+/// The personal setting that lets conversations start. Off until the view
+/// ships (docs/chat/spec.md §11). Reading one never needs it.
+pub const SETTING: &str = "workspace.conversations";
+
+/// `Ok` when conversations may start work.
+pub fn require_enabled(settings: &SettingsManager) -> Result<(), HostError> {
+    let on = settings
+        .personal_field(SETTING)
+        .map_err(HostError::internal)?
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if on {
+        Ok(())
+    } else {
+        Err(HostError::new(
+            "disabled",
+            "Conversations are turned off (the setting workspace.conversations).",
+        ))
     }
 }
 
@@ -288,6 +310,7 @@ struct Shared {
     limits: Limits,
     slots: Slots,
     drivers: HashMap<&'static str, Arc<dyn Driver>>,
+    mirror: Option<Arc<dyn asks::AskMirror>>,
 }
 
 impl Shared {
@@ -325,6 +348,14 @@ pub struct SessionHost {
 
 impl SessionHost {
     pub(crate) fn new(env: ChiEnv, limits: Limits) -> Self {
+        Self::with_mirror(env, limits, None)
+    }
+
+    pub(crate) fn with_mirror(
+        env: ChiEnv,
+        limits: Limits,
+        mirror: Option<Arc<dyn asks::AskMirror>>,
+    ) -> Self {
         let mut drivers: HashMap<&'static str, Arc<dyn Driver>> = HashMap::new();
         drivers.insert("claude-code", Arc::new(claude::ClaudeDriver));
         Self {
@@ -333,6 +364,7 @@ impl SessionHost {
                 limits,
                 slots: Slots::default(),
                 drivers,
+                mirror,
             }),
             open: Default::default(),
         }
@@ -472,6 +504,11 @@ impl SessionHandle {
     pub fn attached(&self) -> Attached {
         self.devices.fetch_add(1, Ordering::SeqCst);
         Attached(self.devices.clone())
+    }
+
+    #[cfg(all(test, unix, feature = "desktop"))]
+    pub(crate) fn watchers(&self) -> usize {
+        self.devices.load(Ordering::SeqCst)
     }
 
     /// What `session_get` answers.

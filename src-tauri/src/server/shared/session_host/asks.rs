@@ -9,14 +9,23 @@
 //!   or text, which `permission_decide` can't carry, so its row only points
 //!   at the conversation.
 
+use std::sync::Arc;
+
+use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 
 use super::store::SessionRow;
+use super::{Actor, HostError, SessionHost};
+use crate::access::{AccessError, Code};
 use crate::db::PaDb;
 use crate::server::shared::notifications::hook_ask::short_summary_of_input;
-use crate::server::shared::notifications::routing::{self, Attribution, Sensitivity};
+use crate::server::shared::notifications::routing::{
+    self, AskKey, AskResolvers, Attribution, DecidedBy, Decision, Sensitivity,
+};
 use crate::server::shared::notifications::run::{basename, join_parts, truncate, TITLE_MAX};
-use crate::server::shared::notifications::{self, Coalesce, NewNotification, NotificationKind};
+use crate::server::shared::notifications::{
+    self, Coalesce, NewNotification, Notification, NotificationKind,
+};
 
 pub const SOURCE: &str = "conversation";
 
@@ -26,6 +35,49 @@ pub fn ask_key(session: &str, request: &str) -> String {
 
 pub fn question_key(session: &str, request: &str) -> String {
     format!("question:session:{session}:{request}")
+}
+
+/// Told when an approval opens and is over, so it can be answered somewhere
+/// else too. The desktop puts it on its paired phones this way; the server
+/// needs none, being what they talk to.
+pub trait AskMirror: Send + Sync {
+    fn opened(&self, row: &Notification, attribution: &Attribution, expires_at_ms: i64);
+    /// `outcome`: `decided_on_host`, `timed_out` or `cancelled`.
+    fn closed(&self, key: &str, outcome: &'static str);
+}
+
+/// The `AskKey::Session` resolver: tells the conversation that asked
+/// (docs/chat/spec.md §7).
+pub(crate) struct SessionResolvers<'h>(pub Option<&'h Arc<SessionHost>>);
+
+impl AskResolvers for SessionResolvers<'_> {
+    fn resolve<'a>(
+        &'a self,
+        key: &'a AskKey,
+        decision: Decision,
+        by: &'a DecidedBy,
+    ) -> Option<BoxFuture<'a, Result<(), AccessError>>> {
+        let AskKey::Session {
+            session_id,
+            request_id,
+        } = key
+        else {
+            return None;
+        };
+        let host = self.0?;
+        Some(Box::pin(async move {
+            let over = |e: HostError| AccessError::new(Code::Conflict, e.message);
+            let session = host.get(session_id).await.map_err(over)?;
+            let by = Actor {
+                via: by.via.to_string(),
+                device_id: by.device_id.clone(),
+            };
+            session
+                .answer_ask(request_id.clone(), decision.allows(), by)
+                .await
+                .map_err(over)
+        }))
+    }
 }
 
 /// The project holding `cwd`: its id and root.
@@ -54,7 +106,7 @@ fn row(title: String, body: Option<String>, action: Value, key: String) -> NewNo
     }
 }
 
-/// Record an approval. The id is what `permission_decide` takes; without one
+/// Record an approval. Its id is what `permission_decide` takes; without one
 /// nobody could answer, so a failure here must refuse the tool call.
 pub async fn record_ask(
     db: &PaDb,
@@ -63,7 +115,7 @@ pub async fn record_ask(
     tool: &str,
     input: &Value,
     expires_at_ms: i64,
-) -> Result<i64, String> {
+) -> Result<(Notification, Attribution), String> {
     let pool = db.ensure_pool().await?;
     let project = routing::project_for_path(&pool, &session.cwd).await;
     let root = project.as_ref().map(|(_, root)| root.as_str());
@@ -90,7 +142,7 @@ pub async fn record_ask(
     );
     routing::record_ask(&pool, new, &attribution)
         .await?
-        .map(|n| n.id)
+        .map(|n| (n, attribution))
         .ok_or_else(|| "the approval was already recorded".to_string())
 }
 

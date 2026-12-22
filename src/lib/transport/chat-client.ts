@@ -1,5 +1,6 @@
+import { ChannelSocket, type ChatSocket } from './chat-channel';
 import { connectionStateStore } from './connection-state';
-import { transportToken, withShareQuery } from './index';
+import { isTauri, transportToken, withShareQuery } from './index';
 import { capsReconnectAllowed, handleAccessClose } from './ws-close';
 
 /** `?token=` for T0; nothing under T1, where the session cookie rides the
@@ -9,7 +10,7 @@ function tokenQuery(): string {
 	return token ? `?token=${encodeURIComponent(token)}` : '';
 }
 
-// ─── the wire (docs/chat/spec.md §6; server: `server/chat_ws.rs`) ────────────
+// ─── the wire (docs/chat/spec.md §6; `session_host/socket.rs`) ───────────────
 
 export type SessionState =
 	| 'starting'
@@ -117,6 +118,9 @@ export type ChatServerMessage =
 /** No such conversation, or not for this account. Reconnecting won't help. */
 export const CHAT_CLOSE_NOT_FOUND = 4404;
 
+/** `WebSocket.OPEN`. */
+const SOCKET_OPEN = 1;
+
 const BUSY: readonly SessionState[] = ['starting', 'running', 'needs_you'];
 
 export type ChatConnectionState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
@@ -128,16 +132,18 @@ export interface ChatConnectionStatusInfo {
 }
 
 /**
- * One device's view of a conversation over `/ws/chat/:id`.
+ * One device's view of a conversation: over the WebSocket `/ws/chat/:id` in a
+ * browser, over a Tauri channel in the desktop app, whose host is in the app
+ * itself. Everything below is the same for both.
  *
- * The turn runs on the server whether or not this is connected. After a
+ * The turn runs on the host whether or not this is connected. After a
  * reconnect the client asks for what came after the last event it handed on,
  * so `onMessage` sees every event once, in order; and it sends again any
  * prompt the server never answered, under the same `client_id`, which the
  * server runs at most once.
  */
 export class ChatWebSocketClient {
-	private ws: WebSocket | null = null;
+	private ws: ChatSocket | null = null;
 	private state: ChatConnectionState = 'disconnected';
 	private attempt = 0;
 	private nextRetryDelayMs = 1000;
@@ -178,17 +184,11 @@ export class ChatWebSocketClient {
 		this.isExplicitDisconnect = false;
 		this.setStatus(this.attempt > 0 ? 'reconnecting' : 'connecting');
 
-		const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-		// G-ACCESS §4.5.2 (WP-76): in share mode the socket selects the share.
-		const uri = withShareQuery(
-			`${protocol}//${window.location.host}/ws/chat/${encodeURIComponent(this.sessionId)}${tokenQuery()}`
-		);
-
-		let ws: WebSocket;
+		let ws: ChatSocket;
 		try {
-			ws = new WebSocket(uri);
+			ws = this.openSocket();
 		} catch (err) {
-			console.error('Failed to create Chat WebSocket:', err);
+			console.error('Failed to open a chat connection:', err);
 			this.scheduleReconnect();
 			return;
 		}
@@ -221,7 +221,7 @@ export class ChatWebSocketClient {
 		};
 
 		ws.onerror = (err) => {
-			console.warn('[chat-client] WebSocket error:', err);
+			console.warn('[chat-client] connection error:', err);
 		};
 
 		ws.onclose = (ev?: CloseEvent) => {
@@ -246,6 +246,16 @@ export class ChatWebSocketClient {
 			}
 			this.scheduleReconnect();
 		};
+	}
+
+	private openSocket(): ChatSocket {
+		if (isTauri()) return new ChannelSocket(this.sessionId);
+		const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+		// G-ACCESS §4.5.2 (WP-76): in share mode the socket selects the share.
+		const uri = withShareQuery(
+			`${protocol}//${window.location.host}/ws/chat/${encodeURIComponent(this.sessionId)}${tokenQuery()}`
+		);
+		return new WebSocket(uri);
 	}
 
 	/** Note what a message says about where this device is. `false`: an event
@@ -297,7 +307,7 @@ export class ChatWebSocketClient {
 	}
 
 	private send(message: Record<string, unknown>): boolean {
-		if (this.ws?.readyState !== WebSocket.OPEN) return false;
+		if (this.ws?.readyState !== SOCKET_OPEN) return false;
 		this.ws.send(JSON.stringify(message));
 		return true;
 	}

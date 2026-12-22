@@ -64,13 +64,18 @@ pub enum Incoming {
 
 /// Who is on the other end, and the process this runs in.
 pub trait Surroundings: Send + Sync {
-    /// `None` may do nothing but watch.
-    fn ctx(&self) -> Option<&AccessCtx>;
+    /// Set for someone in a share: they see less, and only watch.
+    fn share(&self) -> Option<&AccessCtx>;
+    fn may(&self, cap: Cap) -> bool;
     fn lock(&self) -> &AppLockState;
     /// Whether this device's caps cover `frame`; the refusal if not.
     fn check(&self, frame: Frame<'_>) -> Result<(), String>;
     /// Whether new work may start here (the setting).
     fn may_start(&self) -> BoxFuture<'_, Result<(), HostError>>;
+    /// Whether the permission mode may be changed here, beyond the caps.
+    fn may_set_mode(&self) -> BoxFuture<'_, Result<(), HostError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
     /// Who is acting, for the log.
     fn actor(&self) -> Actor;
 }
@@ -339,7 +344,7 @@ async fn act(
 ) -> Result<Value, HostError> {
     // docs/chat/spec.md §9.2: a share watches. Its member's words must not
     // run under the owner's login.
-    if around.ctx().is_some_and(|c| c.share.is_some()) {
+    if around.share().is_some() {
         return Err(HostError::new(
             "share_read_only",
             "Shared conversations can only be read.",
@@ -373,7 +378,10 @@ async fn act(
             .await
             .map(|()| json!({})),
         ClientMessage::SetModel { model } => session.set_model(&model).await.map(|()| json!({})),
-        ClientMessage::SetMode { mode } => session.set_mode(&mode).await.map(|()| json!({})),
+        ClientMessage::SetMode { mode } => {
+            around.may_set_mode().await?;
+            session.set_mode(&mode).await.map(|()| json!({}))
+        }
     }
 }
 
@@ -395,12 +403,15 @@ fn text_of(content: &[Value]) -> Result<String, HostError> {
 }
 
 /// What this person may do here, so the view can say so before they try.
-fn permissions(ctx: Option<&AccessCtx>) -> Value {
-    let may = |cap| ctx.is_some_and(|c| c.share.is_none() && c.caps.contains(cap));
-    let reason = match ctx {
-        Some(c) if c.share.is_some() => Some("share_read_only"),
-        _ if !may(Cap::Dispatch) => Some("view_only"),
-        _ => None,
+fn permissions(around: &impl Surroundings) -> Value {
+    let shared = around.share().is_some();
+    let may = |cap| !shared && around.may(cap);
+    let reason = if shared {
+        Some("share_read_only")
+    } else if !may(Cap::Dispatch) {
+        Some("view_only")
+    } else {
+        None
     };
     json!({
         "send": may(Cap::Dispatch),
@@ -443,7 +454,7 @@ impl<W: Wire, S: Surroundings> Device<'_, W, S> {
         hello["last_seq"] = json!(last);
         hello["after_seq"] = json!(cursor);
         hello["capabilities"] = json!(self.session.capabilities);
-        hello["can"] = permissions(self.around.ctx());
+        hello["can"] = permissions(self.around);
         send(&mut self.wire, close, &hello).await?;
         if from.is_some() && resumed.is_none() {
             let reset = json!({ "type": "reset", "epoch": log.epoch(), "after_seq": cursor });
@@ -492,7 +503,7 @@ impl<W: Wire, S: Surroundings> Device<'_, W, S> {
             send(
                 &mut self.wire,
                 close,
-                &event_message(self.around.ctx(), logged),
+                &event_message(self.around.share(), logged),
             )
             .await?;
             self.cursor = Some(seq);

@@ -507,12 +507,22 @@ impl Session {
         for key in self.request_keys() {
             asks::resolve(&self.shared.env.db, &key).await;
         }
+        for request in self.asks.keys() {
+            self.unmirror(request, "cancelled");
+        }
         self.asks.clear();
         self.questions.clear();
         self.row.state = LiveState::Failed;
         self.row.error = Some(format!("This conversation can't be saved ({error})."));
         self.changed().await;
         self.log_error = None;
+    }
+
+    /// An approval is over: it must not stay open on another device.
+    fn unmirror(&self, request: &str, outcome: &'static str) {
+        if let Some(mirror) = &self.shared.mirror {
+            mirror.closed(&asks::ask_key(&self.row.id, request), outcome);
+        }
     }
 
     fn request_keys(&self) -> Vec<String> {
@@ -756,6 +766,12 @@ impl Session {
             other => other.as_str(),
         };
         for (id, open) in std::mem::take(&mut self.asks) {
+            let gone = if end == End::Expired {
+                "timed_out"
+            } else {
+                "cancelled"
+            };
+            self.unmirror(&id, gone);
             self.emit(json!({
                 "type": "ask_resolved", "request_id": id,
                 "notification_id": open.notification_id, "outcome": outcome,
@@ -953,7 +969,12 @@ impl Session {
         )
         .await;
         let id = match recorded {
-            Ok(id) => id,
+            Ok((row, attribution)) => {
+                if let Some(mirror) = &self.shared.mirror {
+                    mirror.opened(&row, &attribution, expires_at);
+                }
+                row.id
+            }
             Err(e) => {
                 // Nobody could see it to answer it, so it is refused.
                 tracing::warn!("session {}: approval not recorded: {e}", self.row.id);
@@ -1036,6 +1057,7 @@ impl Session {
                 "type": "ask_resolved", "request_id": request_id,
                 "notification_id": open.notification_id, "outcome": outcome,
             }));
+            self.unmirror(request_id, "cancelled");
             let key = asks::ask_key(&self.row.id, request_id);
             asks::resolve(&self.shared.env.db, &key).await;
         } else if self.questions.remove(request_id).is_some() {
@@ -1293,6 +1315,7 @@ impl Session {
             .as_ref()
             .map(|e| e.answer_ask(&request_id, allow, "The person refused this."));
         let delivered = matches!(sent, Some(Ok(())));
+        self.unmirror(&request_id, "decided_on_host");
         self.emit(json!({
             "type": "ask_resolved",
             "request_id": request_id,
