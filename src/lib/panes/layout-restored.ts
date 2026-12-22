@@ -3,17 +3,23 @@
 // `useWorkspaceEffects` restores the layout asynchronously after boot and
 // then REPLACES the pane tree (`hydrate`). Anything that opens a tab at boot
 // (the share landing, share-landing.ts) must wait for that, or its tab is
-// wiped by the restore. Marked once per page load, whether or not a snapshot
-// was found.
+// wiped by the restore. Marked whether or not a snapshot was found, and
+// cleared when the workspace leaves the screen (first run opened again from
+// Settings), because coming back restores the layout once more.
 
 let restored = false;
 const waiters = new Set<() => void>();
 
-/** The workspace's layout restore has finished (called once, after hydrate). */
+/** The workspace's layout restore has finished (called after hydrate). */
 export function markLayoutRestored(): void {
 	restored = true;
 	for (const w of waiters) w();
 	waiters.clear();
+}
+
+/** The workspace unmounted: its next mount restores the layout again. */
+export function markLayoutLeft(): void {
+	restored = false;
 }
 
 /** Whether the layout restore has finished. */
