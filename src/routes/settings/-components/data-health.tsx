@@ -18,6 +18,7 @@ import { confirm as confirmDialog } from '@/lib/transport/dialog-shim';
 import { NOT_AVAILABLE_ON_SERVER_YET } from '@/lib/transport/unavailable';
 import { errorText, SettingsCard, SettingsRow, State } from '@/shell/settings/section';
 import { formatBytes } from './backup-body';
+import { SavedCopiesRow } from './saved-copies-row';
 
 const KEY = ['settings', 'data-health'] as const;
 
@@ -103,6 +104,7 @@ export function DataHealthSection() {
 					) : null
 				}
 			/>
+			<SavedCopiesRow />
 			<SettingsRow
 				label="Left by removed packages"
 				desc={

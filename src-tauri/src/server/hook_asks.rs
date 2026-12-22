@@ -77,6 +77,18 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Where this process queues audit notes for the broker, if it is a T1
+/// principal child.
+pub(crate) fn audit_outbox() -> Option<Arc<child::Outbox>> {
+    // A test routes a child's notes to a queue of its own: the process-global
+    // outbox is shared by every router in the run.
+    #[cfg(test)]
+    if let Some(o) = TEST_OUTBOX.with(|t| t.borrow().clone()) {
+        return Some(o);
+    }
+    child::outbox()
+}
+
 /// How a held ask ended. Whoever removes it from the held table owns this.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -210,15 +222,7 @@ impl HookAsks {
         let audit = match (access.mode, access.store()) {
             (DaemonMode::T0, Some(store)) => AuditSink::Store(store.clone()),
             (DaemonMode::PrincipalChild, _) => {
-                // A test routes a child's notes to a queue of its own: the
-                // process-global outbox is shared by every router in the run.
-                #[cfg(test)]
-                let outbox = TEST_OUTBOX
-                    .with(|t| t.borrow().clone())
-                    .or_else(child::outbox);
-                #[cfg(not(test))]
-                let outbox = child::outbox();
-                match outbox {
+                match audit_outbox() {
                     Some(o) => AuditSink::Outbox(o),
                     None => AuditSink::Off,
                 }

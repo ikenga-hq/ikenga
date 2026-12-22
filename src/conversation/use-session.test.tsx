@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
 	sessionRename: vi.fn(),
 	sessionArchive: vi.fn(),
 	sessionDelete: vi.fn(),
+	sessionOpenTerminal: vi.fn(),
+	sessionTakeBack: vi.fn(),
 	permissionDecide: vi.fn(),
 }));
 vi.mock('@/lib/transport/index', () => ({
@@ -115,6 +117,39 @@ describe('useSession', () => {
 		const c = renderHook(() => useSession(a.id));
 		expect(FakeSocket.all).toHaveLength(1);
 		expect(c.result.current.turns).toHaveLength(1);
+	});
+
+	it('says which terminal has it, and what a refusal to bring it back was', async () => {
+		const { id, view } = open();
+		const terminal = { terminal_id: 't', pty_id: 'p', since: 1, by: { via: 'operator' } };
+		act(() => socket().say(hello()));
+		expect(view().terminal).toBeNull();
+		mocks.sessionOpenTerminal.mockResolvedValue(terminal);
+		await act(async () => expect(await view().actions.openTerminal()).toBe(terminal));
+		expect(mocks.sessionOpenTerminal).toHaveBeenCalledWith(id);
+		const away = { session: row({ state: 'in_terminal' }), turn_started_at: null };
+		act(() =>
+			socket().say(event(1, { type: 'terminal_opened', message: 'Continued in a terminal.' }), {
+				type: 'state',
+				controller: 'terminal',
+				terminal,
+				...away,
+			})
+		);
+		expect(view()).toMatchObject({ state: 'in_terminal', terminal });
+		expect(view().turns[0].items[0]).toMatchObject({
+			type: 'notice',
+			code: 'terminal_opened',
+			text: 'Continued in a terminal.',
+		});
+		mocks.sessionTakeBack.mockRejectedValue(
+			new Error('session_take_back: terminal_running: Claude didn’t stop.')
+		);
+		await act(() => view().actions.takeBack());
+		expect(mocks.sessionTakeBack).toHaveBeenCalledWith(id, true);
+		expect(view().refused).toEqual({ code: 'terminal_running', message: 'Claude didn’t stop.' });
+		act(() => socket().say({ type: 'state', controller: 'conversation', ...away, session: row() }));
+		expect(view().terminal).toBeNull();
 	});
 
 	it('knows an empty conversation from one that is loading', () => {

@@ -79,7 +79,6 @@ const DAEMON_ONLY_VERBS: &[&str] = &[
     "access_push_update",
     "file_link_resolve",
     "fs_home",
-    "git_status",
     "notifications_record_access",
     "outbox_approvals_status",
     "permission_relay_put",

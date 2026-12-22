@@ -602,6 +602,52 @@ async fn a_statusline_posts_a_snapshot_the_hud_can_read_back() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "a snapshot is an object");
 }
 
+/// Changes tab: the two reports around an edit name the session for the lines
+/// it wrote, through the same endpoint Claude Code posts to.
+#[tokio::test]
+async fn an_edit_reported_by_hooks_names_its_session() {
+    use super::super::shared::changes;
+    let d = daemon().await;
+    let secret = live(&d, "t-edit", 31).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    std::fs::write(root.join("a.txt"), "a\nb\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "first"]);
+    let report = |event: &str| {
+        json!({
+            "hook_event_name": event,
+            "tool_name": "Edit",
+            "tool_input": {
+                "file_path": root.join("a.txt"), "old_string": "b", "new_string": "B",
+            },
+        })
+    };
+    post_json(&d.router, EVENT_PATH, "t-edit", &secret, report("PreToolUse")).await;
+    std::fs::write(root.join("a.txt"), "a\nB\n").unwrap();
+    post_json(&d.router, EVENT_PATH, "t-edit", &secret, report("PostToolUse")).await;
+    let db = PaDb::new(d.data.join("ikenga.db"));
+    let view = changes::view(&changes::Place {
+        root: root.clone(),
+        data: root.join("../unused"),
+        check: Arc::new(|_| Ok(())),
+        db: Some(db.ensure_pool().await.unwrap()),
+    })
+    .await
+    .unwrap();
+    assert_eq!(view.files[0].parts[0].who[0].id, "t-edit");
+}
+
 // ─── hook events ─────────────────────────────────────────────────────────────
 
 #[tokio::test]

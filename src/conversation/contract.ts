@@ -9,6 +9,7 @@ import type {
 	SessionCapabilities,
 	SessionRow,
 	SessionState,
+	SessionTerminal,
 } from '@/lib/transport/chat-client';
 import type { ConnectionProblem, SessionFile } from './files';
 
@@ -137,6 +138,8 @@ export interface SessionView {
 	session: SessionRow | null;
 	state: SessionState | null;
 	turnStartedAt: number | null;
+	/** The terminal it is in, while `state` is `in_terminal`. */
+	terminal: SessionTerminal | null;
 	turns: Turn[];
 	queue: Queued['prompts'];
 	held: Queued['held'];
@@ -168,6 +171,11 @@ export interface SessionActions {
 	setMode(mode: string): void;
 	rename(title: string): Promise<void>;
 	archive(archived: boolean): Promise<void>;
+	/** Move it to the engine's own screen in a terminal. Ask first: other
+	 *  permission rules apply there. `null`: refused. */
+	openTerminal(): Promise<SessionTerminal | null>;
+	/** Bring it back, ending the engine in the terminal. Ask first. */
+	takeBack(): Promise<void>;
 	/** Removes Ikenga's copy and its attachments. Ask first. */
 	remove(): Promise<void>;
 }
@@ -183,6 +191,9 @@ export interface ConversationProps {
 	onBack?: () => void;
 	/** Show files beside the conversation. Without it they open over it. */
 	onOpenFiles?: (files: SessionFile[], index: number) => void;
+	/** Show the terminal a conversation is in. Without it, this device has no
+	 *  terminals, and moving to one isn't offered. */
+	onShowTerminal?: (terminal: SessionTerminal, session: SessionRow) => void;
 	/** It was deleted, or is not there: leave. */
 	onGone?: () => void;
 }

@@ -458,6 +458,10 @@ export class ConversationModel {
 			case 'notice':
 				this.notice(m, str(e.code) ?? 'notice', str(e.message) ?? str(e.text) ?? '');
 				return;
+			case 'terminal_opened':
+			case 'terminal_closed':
+				this.notice(m, type, str(e.message) ?? 'It was in a terminal.');
+				return;
 			case 'current_mode_update': {
 				const mode = str(e.currentModeId) ?? '';
 				this.notice(m, 'mode_changed', `Mode changed to ${MODES[mode] ?? mode}.`);

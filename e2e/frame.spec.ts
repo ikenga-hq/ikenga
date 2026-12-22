@@ -573,29 +573,23 @@ test.describe('D-01 conformance (WP-12)', () => {
 	test('resting interactive controls table matches D-01 budget at default layout and 4-split', async ({
 		page,
 	}) => {
-		const gitSnapshotStdout = `${JSON.stringify({
-			jsonrpc: '2.0',
-			id: 1,
-			result: {
-				ok: true,
-				snapshot: {
-					branch: 'feat/phase-1-frame',
-					detached: false,
-					headSha: '87ac712aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-					staged: 1,
-					unstaged: 2,
-					untracked: 0,
-					conflicted: 0,
-				},
-			},
-		})}\n`;
+		const gitStatus = {
+			branch: 'feat/phase-1-frame',
+			detached: false,
+			headSha: '87ac712aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+			modified: 3,
+			staged: [{ path: 'a.ts' }],
+			unstaged: [{ path: 'b.ts' }, { path: 'c.ts' }],
+			untracked: [],
+			conflicted: [],
+		};
 
 		await installTauriMock(page, {
 			responses: {
 				project_get_active: MOCK_PROJECTS[1],
 				activity_pins_list: RAIL_PINS,
 				pkg_kernel_status: RAIL_KERNEL,
-				pkg_sidecar_call: { ok: true, stdout: gitSnapshotStdout, stderr: '', code: 0 },
+				git_status: gitStatus,
 			},
 		});
 		await page.goto('/', { waitUntil: 'domcontentloaded' });

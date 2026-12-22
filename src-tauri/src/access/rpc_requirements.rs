@@ -147,6 +147,11 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("session_rename", req!(owner[Dispatch])),
     ("session_archive", req!(owner[Dispatch])),
     ("session_delete", req!(owner[Dispatch])),
+    // The terminal's own rules apply there, but whoever may dispatch can
+    // open a terminal with the engine in it anyway (`pty_spawn`).
+    ("session_open_terminal", req!(owner[Dispatch])),
+    ("session_take_back", req!(owner[Dispatch])),
+    ("session_continue", req!(owner[Dispatch])),
     // ── Chi seats (owner-class: a share never reaches the seat store) ──
     ("seats_list", req!(owner[Sessions])),
     ("seats_get", req!(owner[Sessions])),
@@ -316,6 +321,28 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("action_git_branch", req!(shared[Files])),
     ("git_status", req!(shared[Files])),
     ("atelier_file_write", req!(shared[Files, Dispatch])),
+    // Changes tab. Staging and reverting are writes (P-2, as `fs_write`).
+    // Committing runs the project's hooks as the serving principal, and a
+    // member who can write files can write a hook, so it is owner-class like
+    // `action_exec`.
+    ("changes_view", req!(shared[Files])),
+    ("changes_file", req!(shared[Files])),
+    ("changes_commits_since", req!(shared[Files])),
+    ("changes_show_commit", req!(shared[Files])),
+    ("changes_copies", req!(shared[Files])),
+    ("changes_stage", req!(shared[Files, Dispatch])),
+    ("changes_revert", req!(shared[Files, Dispatch])),
+    ("changes_restore", req!(shared[Files, Dispatch])),
+    ("changes_start_tracking", req!(shared[Files, Dispatch])),
+    ("changes_commit", req!(owner[Files, Dispatch])),
+    ("changes_commit_progress", req!(owner[Files])),
+    ("changes_commit_stop", req!(owner[Files, Dispatch])),
+    ("changes_undo_commit", req!(owner[Files, Dispatch])),
+    ("changes_last_by", req!(shared[Files])),
+    // The copies are what a member's revert can be undone from.
+    ("changes_delete_copies", req!(owner[Files, Dispatch])),
+    ("changes_copies_everywhere", req!(owner[Files])),
+    ("changes_delete_left_copies", req!(owner[Files, Dispatch])),
     // ── slice 8 ──
     ("pin_screenshot_write", req!(shared[Files])),
     ("scaffold_agent_config", req!(owner[Settings])),
