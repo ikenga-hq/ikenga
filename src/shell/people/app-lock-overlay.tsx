@@ -2,8 +2,9 @@
 //
 // Mounted once per window, at the boot root (`boot/primary.tsx` and
 // `boot/detached.tsx`), outside the router, so it covers every route and every
-// pane. It renders into its own container on <body> and marks the app root
-// `inert` while locked, so nothing underneath takes clicks, keys or focus.
+// pane. It renders into its own container on <body> and marks everything else
+// on the page `inert` while locked, dialogs, menus and messages included, so
+// nothing behind it can be read, clicked or focused.
 //
 // FOCUS (the 1Password bug, research P7-29). 1Password's lock window takes
 // focus from the OS Touch ID sheet and blocks it. So this overlay never asks
@@ -14,22 +15,23 @@
 // always take focus and keep it; when the user returns, the field has focus
 // again.
 //
-// Unlock method: PIN or passphrase on every OS in this build. See the Rust
-// header in `commands/app_lock.rs` for the per-OS biometric decision. Where
-// the OS has a biometric (Windows Hello, Touch ID), D-05's second button is
-// drawn but disabled, with the reason.
+// It never shows how to remove a forgotten code: someone passing by could be
+// reading it. The steps are offered where the lock is turned on, and are in
+// docs/forgotten-app-lock.md.
 
-import { Fingerprint, ShieldCheck } from 'lucide-react';
+import { Lock } from 'lucide-react';
 import {
 	type FormEvent,
 	type RefObject,
 	useEffect,
+	useId,
 	useLayoutEffect,
 	useRef,
 	useState,
 } from 'react';
 import { createPortal } from 'react-dom';
 
+import { PanelButton } from '@/components/ui/panel-button';
 import {
 	type AppLockStatus,
 	appLockUnlock,
@@ -37,9 +39,17 @@ import {
 	chiList,
 	ptyTerminalList,
 } from '@/lib/tauri-cmd';
+import { isBrowserHost } from '@/lib/transport';
 
-import { countGoingRuns, lockMetaLine, retryLine, stillGoingLine } from './app-lock-model';
+import {
+	countGoingRuns,
+	lockMetaLine,
+	refusedLine,
+	stillGoingLine,
+	waitWords,
+} from './app-lock-model';
 import { startAppLockSync, useAppLockStore } from './app-lock-store';
+import { D05_FOCUS } from './focus';
 
 /** How many sessions and runs are still going, app-wide (every window's
  *  PTYs, every Chi run), read from the host once when the lock comes up. */
@@ -76,82 +86,20 @@ function LockedScreen({ status }: { status: AppLockStatus }) {
 	const container = useLockContainer();
 	const rootRef = useRef<HTMLDivElement | null>(null);
 	const inputRef = useRef<HTMLInputElement | null>(null);
-	const [secret, setSecret] = useState('');
-	const [error, setError] = useState<string | null>(null);
-	const [busy, setBusy] = useState(false);
-	const [now, setNow] = useState(() => Date.now());
-	const setStatus = useAppLockStore((s) => s.setStatus);
+	const forgotRef = useRef<HTMLButtonElement | null>(null);
+	const [forgot, setForgot] = useState(false);
 
-	// When the wait ends, relative to when this status arrived.
-	const retryUntil = useRetryDeadline(status.retryInMs);
-	const waiting = retryUntil !== null && retryUntil > now;
+	useHideBehind(container);
+	useFocusKeeper(rootRef, inputRef, container !== null, () => setForgot(false));
 
+	// Coming back from "Forgot your code?" returns to where it was opened.
+	const was = useRef(forgot);
 	useEffect(() => {
-		if (retryUntil === null) return;
-		const t = setInterval(() => setNow(Date.now()), 500);
-		return () => clearInterval(t);
-	}, [retryUntil]);
-
-	// When the wait ends: drop the stale "Wait 30 s" line and give the field
-	// focus back. While waiting the field and buttons were disabled, so nothing
-	// on the lock could hold focus. This is DOM focus only; it never asks the
-	// OS for focus.
-	const wasWaiting = useRef(waiting);
-	useEffect(() => {
-		if (wasWaiting.current && !waiting) {
-			setError(null);
-			inputRef.current?.focus({ preventScroll: true });
-		}
-		wasWaiting.current = waiting;
-	}, [waiting]);
-
-	useInertAppRoot(container !== null);
-	useFocusKeeper(rootRef, inputRef, container !== null);
-	const going = useStillGoing();
+		if (was.current && !forgot) forgotRef.current?.focus();
+		was.current = forgot;
+	}, [forgot]);
 
 	if (!container) return null;
-
-	const submit = async (e: FormEvent) => {
-		e.preventDefault();
-		if (busy || waiting) return;
-		if (!secret) {
-			setError('Enter your PIN or passphrase.');
-			inputRef.current?.focus();
-			return;
-		}
-		setBusy(true);
-		try {
-			const outcome = await appLockUnlock(secret);
-			setSecret('');
-			setStatus(outcome.status);
-			if (!outcome.ok) {
-				setError(outcome.error ?? 'Wrong PIN.');
-				inputRef.current?.focus();
-			}
-		} catch (err) {
-			setError(err instanceof Error ? err.message : String(err));
-		} finally {
-			setBusy(false);
-		}
-	};
-
-	const tryBiometric = async () => {
-		setBusy(true);
-		try {
-			const outcome = await appLockUnlockBiometric();
-			setStatus(outcome.status);
-			if (!outcome.ok) setError(outcome.error ?? `${status.biometric.label} didn't unlock.`);
-		} catch (err) {
-			setError(err instanceof Error ? err.message : String(err));
-		} finally {
-			setBusy(false);
-		}
-	};
-
-	const errorLine = waiting && retryUntil !== null ? retryLine(retryUntil - now) : error;
-	const showOs = status.biometric.kind !== 'none';
-	const osReady = status.biometric.available && status.method === 'os';
-
 	return createPortal(
 		<div
 			ref={rootRef}
@@ -159,96 +107,189 @@ function LockedScreen({ status }: { status: AppLockStatus }) {
 			role="dialog"
 			aria-modal="true"
 			aria-labelledby="app-lock-title"
-			aria-describedby="app-lock-meta"
-			className="fixed inset-0 z-[2147483000] flex flex-col items-center justify-center gap-4 overflow-auto bg-[var(--bg-base)] p-12 text-[var(--fg)]"
+			aria-describedby="app-lock-about"
+			// An open dialog underneath turns the mouse off for the whole page.
+			className={`${D05_FOCUS} pointer-events-auto fixed inset-0 z-[2147483000] flex overflow-auto bg-[var(--bg-base)] p-6 text-[13px] leading-relaxed text-foreground`}
 		>
-			<h1
-				id="app-lock-title"
-				className="m-0 font-semibold tracking-[-0.02em] text-[var(--fg)]"
-				style={{
-					fontFamily: 'var(--font-display)',
-					fontSize: 'var(--text-display, 40px)',
-					lineHeight: 'var(--lead-display, 1.08)',
-				}}
-			>
+			<div className="m-auto w-full max-w-[430px]">
+				{forgot ? (
+					<Forgot onBack={() => setForgot(false)} />
+				) : (
+					<Unlock
+						status={status}
+						inputRef={inputRef}
+						forgotRef={forgotRef}
+						onForgot={() => setForgot(true)}
+					/>
+				)}
+			</div>
+		</div>,
+		container
+	);
+}
+
+const TITLE = 'm-0 text-3xl font-semibold leading-tight tracking-tight text-foreground';
+
+function Unlock({
+	status,
+	inputRef,
+	forgotRef,
+	onForgot,
+}: {
+	status: AppLockStatus;
+	inputRef: RefObject<HTMLInputElement | null>;
+	forgotRef: RefObject<HTMLButtonElement | null>;
+	onForgot: () => void;
+}) {
+	const [secret, setSecret] = useState('');
+	const [error, setError] = useState<string | null>(null);
+	const [busy, setBusy] = useState(false);
+	const [now, setNow] = useState(() => Date.now());
+	const setStatus = useAppLockStore((s) => s.setStatus);
+	const going = useStillGoing();
+	const ids = { field: useId(), error: useId() };
+
+	// When the wait ends, relative to when this status arrived.
+	const retryUntil = useRetryDeadline(status.retryInMs);
+	const waiting = retryUntil !== null && retryUntil > now;
+	useEffect(() => {
+		if (retryUntil === null) return;
+		const t = setInterval(() => setNow(Date.now()), 500);
+		return () => clearInterval(t);
+	}, [retryUntil]);
+	const wasWaiting = useRef(waiting);
+	useEffect(() => {
+		if (wasWaiting.current && !waiting) setError(null);
+		wasWaiting.current = waiting;
+	}, [waiting]);
+
+	const run = async (unlock: () => ReturnType<typeof appLockUnlock>) => {
+		setBusy(true);
+		try {
+			const outcome = await unlock();
+			setSecret('');
+			setNow(Date.now());
+			if (!outcome.ok) setError(refusedLine(outcome.error, outcome.status));
+			setStatus(outcome.status);
+		} catch (err) {
+			setError(
+				`Couldn’t check the code. ${err instanceof Error ? err.message : String(err)} Try again.`
+			);
+		} finally {
+			setBusy(false);
+			inputRef.current?.focus();
+		}
+	};
+	const submit = (e: FormEvent) => {
+		e.preventDefault();
+		if (busy || waiting) return;
+		if (!secret) {
+			setError('Type your code first.');
+			inputRef.current?.focus();
+			return;
+		}
+		void run(() => appLockUnlock(secret));
+	};
+
+	// `now` ticks twice a second, so it can be a moment older than the answer.
+	const wait =
+		waiting && retryUntil !== null
+			? waitWords(Math.min(retryUntil - now, status.retryInMs ?? 0))
+			: null;
+	return (
+		<>
+			<Lock aria-hidden className="mb-3 h-6 w-6 text-muted-foreground" strokeWidth={1.6} />
+			<h1 id="app-lock-title" className={TITLE} style={{ fontFamily: 'var(--font-display)' }}>
 				Locked
 			</h1>
-			<p
-				id="app-lock-meta"
-				className="m-0 flex items-center justify-center gap-2 font-mono text-[length:var(--text-micro)] text-[var(--fg-muted)]"
-			>
-				<ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden />
-				<span>{lockMetaLine(status)}</span>
+			<p id="app-lock-about" className="m-0 pt-1 text-muted-foreground">
+				{lockMetaLine(status)}
 			</p>
-
-			<form className="flex w-[380px] max-w-full flex-col gap-3" onSubmit={submit}>
-				<span
-					className={
-						'flex h-[var(--btn-h-lg,40px)] items-center rounded-[var(--radius-sm)] border bg-[var(--bg-sunken)] px-3 focus-within:shadow-[0_0_0_2px_var(--primary-soft)] ' +
-						(error && !waiting
-							? 'border-[var(--danger)]'
-							: 'border-[var(--border)] focus-within:border-[var(--primary)]')
-					}
-				>
+			<form className="flex flex-col gap-1.5 pt-5" onSubmit={submit} noValidate>
+				<label htmlFor={ids.field} className="font-medium">
+					PIN or passphrase
+				</label>
+				<div className="flex gap-2">
 					<input
 						ref={inputRef}
+						id={ids.field}
 						type="password"
 						autoComplete="current-password"
 						spellCheck={false}
 						value={secret}
-						disabled={waiting}
+						// Not `disabled` during a wait: that would drop the keyboard's place.
+						readOnly={waiting}
 						onChange={(e) => {
 							setSecret(e.target.value);
 							setError(null);
 						}}
-						placeholder="PIN or passphrase"
-						aria-label="PIN or passphrase"
-						aria-invalid={Boolean(error) || undefined}
-						aria-describedby="app-lock-error"
-						className="h-full w-full bg-transparent font-mono text-[length:var(--text-body-sm,13px)] text-[var(--fg)] outline-none placeholder:text-[var(--fg-faint)] disabled:opacity-50"
+						aria-invalid={error !== null}
+						aria-describedby={ids.error}
+						className={`h-8 min-w-0 flex-1 rounded-[var(--radius-md)] border bg-[var(--bg-sunken)] px-2.5 text-[13px] text-foreground outline-none read-only:opacity-60 ${
+							error ? 'border-[var(--danger-mark)]' : 'border-[var(--edge)]'
+						}`}
 					/>
-				</span>
-				<div
-					id="app-lock-error"
-					role="alert"
-					className="min-h-4 text-[length:var(--text-micro)] text-[var(--on-danger,var(--danger))]"
-				>
-					{errorLine}
-				</div>
-				<button
-					type="submit"
-					disabled={busy || waiting}
-					className="flex h-[var(--btn-h-lg,40px)] items-center justify-center rounded-[var(--radius-sm)] bg-[var(--primary)] px-4 text-[length:var(--text-caption,12px)] font-medium text-[var(--primary-fg)] outline-none hover:opacity-90 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--primary)] disabled:opacity-50"
-				>
-					{busy ? 'Checking…' : 'Unlock'}
-				</button>
-				{showOs && (
-					<button
-						type="button"
-						disabled={!osReady || busy}
-						onClick={() => void tryBiometric()}
-						title={status.biometric.available ? undefined : status.biometric.reason}
-						aria-describedby={status.biometric.available ? undefined : 'app-lock-os-why'}
-						className="flex h-[var(--btn-h-lg,40px)] items-center justify-center gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-4 text-[length:var(--text-caption,12px)] text-[var(--fg)] outline-none hover:bg-[var(--bg-raised)] focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--primary)] disabled:cursor-not-allowed disabled:opacity-45"
+					<PanelButton
+						type="submit"
+						kind={waiting ? 'outline' : 'primary'}
+						aria-disabled={busy || waiting}
 					>
-						<Fingerprint className="h-4 w-4 shrink-0" aria-hidden />
-						Use {status.biometric.label}
-					</button>
-				)}
-				{showOs && !status.biometric.available && (
-					<span id="app-lock-os-why" className="sr-only">
-						{status.biometric.reason}
+						{busy ? 'Checking…' : 'Unlock'}
+					</PanelButton>
+				</div>
+				<div id={ids.error} className="min-h-5 text-xs text-[var(--danger-text)]">
+					{/* Read out once, as it was; the seconds then count down in silence. */}
+					<span role="alert" className={wait ? 'sr-only' : undefined}>
+						{error}
 					</span>
+					{wait && <span aria-hidden>That’s not the code. Try again in {wait}.</span>}
+				</div>
+				{status.biometric.available && status.method === 'os' && (
+					<PanelButton
+						kind="outline"
+						aria-disabled={busy}
+						onClick={() => {
+							if (!busy) void run(appLockUnlockBiometric);
+						}}
+					>
+						Use {status.biometric.label}
+					</PanelButton>
 				)}
 			</form>
+			<p className="m-0 pt-2 text-muted-foreground">{going}</p>
+			<div className="-ml-3 pt-4">
+				<PanelButton ref={forgotRef} kind="quiet" onClick={onForgot}>
+					Forgot your code?
+				</PanelButton>
+			</div>
+		</>
+	);
+}
 
-			<p className="m-0 max-w-[52ch] text-center text-[length:var(--text-micro)] leading-relaxed text-[var(--fg-muted)]">
-				<b className="font-medium text-[var(--fg)]">{going}</b> underneath. Locking hides the
-				window; it does not stop Chi, and it does not lock the vault — that has its own lock in
-				Settings › Secrets.
-			</p>
-		</div>,
-		container
+function Forgot({ onBack }: { onBack: () => void }) {
+	const back = useRef<HTMLButtonElement>(null);
+	useEffect(() => back.current?.focus(), []);
+	return (
+		<>
+			<h1 id="app-lock-title" className={TITLE} style={{ fontFamily: 'var(--font-display)' }}>
+				Forgot your code?
+			</h1>
+			<div id="app-lock-about" className="flex flex-col gap-3 pt-3 pb-4">
+				<p className="m-0">
+					Nobody can reset it from this screen, and Ikenga can’t send it to you.
+				</p>
+				<p className="m-0 text-muted-foreground">
+					{isBrowserHost()
+						? 'The person who runs this Ikenga server can take the lock off.'
+						: 'You can take the lock off from outside Ikenga, while signed in to this computer.'}{' '}
+					You were offered the steps when you turned the lock on. They’re also in the Ikenga guide,
+					under Forgotten app lock. Your work and secrets aren’t touched.
+				</p>
+			</div>
+			<PanelButton ref={back} kind="outline" onClick={onBack}>
+				Back
+			</PanelButton>
+		</>
 	);
 }
 
@@ -267,23 +308,38 @@ function useLockContainer(): HTMLElement | null {
 	return el;
 }
 
-/** While locked, the app root takes no input, focus or screen-reader reading. */
-function useInertAppRoot(active: boolean) {
+/**
+ * While locked, nothing else on the page can be read, clicked or focused: the
+ * app, and everything drawn beside it on <body> (dialogs, menus, tooltips,
+ * messages), whether it was there already or arrives later. Each element gets
+ * back exactly what it had.
+ */
+function useHideBehind(lock: HTMLElement | null) {
 	useLayoutEffect(() => {
-		if (!active) return;
-		const root = document.getElementById('root');
-		if (!root) return;
-		const hadInert = root.hasAttribute('inert');
-		const hadHidden = root.getAttribute('aria-hidden');
-		root.setAttribute('inert', '');
-		root.setAttribute('aria-hidden', 'true');
-		return () => {
-			if (!hadInert) root.removeAttribute('inert');
-			if (hadHidden === null) root.removeAttribute('aria-hidden');
-			else root.setAttribute('aria-hidden', hadHidden);
+		if (!lock) return;
+		const hidden = new Set<Element>();
+		const hide = () => {
+			for (const el of document.body.children) {
+				if (el === lock || hidden.has(el) || el.hasAttribute('inert')) continue;
+				el.setAttribute('inert', '');
+				hidden.add(el);
+			}
 		};
-	}, [active]);
+		hide();
+		const observer = new MutationObserver(hide);
+		observer.observe(document.body, { childList: true });
+		// What is underneath closes on a click or a focus outside it. The lock's
+		// own aren't those, so it stays as it was left.
+		const keep = (e: Event) => e.stopPropagation();
+		for (const type of KEPT_IN) lock.addEventListener(type, keep);
+		return () => {
+			observer.disconnect();
+			for (const type of KEPT_IN) lock.removeEventListener(type, keep);
+			for (const el of hidden) el.removeAttribute('inert');
+		};
+	}, [lock]);
 }
+const KEPT_IN = ['pointerdown', 'mousedown', 'touchstart', 'click', 'focusin'] as const;
 
 /**
  * Keep focus and keys on the lock without ever asking the OS for focus.
@@ -294,6 +350,8 @@ function useInertAppRoot(active: boolean) {
  *   prompt keep focus while it's up.
  * - A `focusin` outside the lock (something in the page taking focus) is
  *   sent back to the field.
+ * - Escape goes back from "Forgot your code?", and no further: a dialog
+ *   underneath would close on it.
  * - Keys aimed outside the lock are dropped. Keys inside it stop at
  *   <document>, so the window-level key dispatcher (⌘K, pane keys, …) never
  *   sees them.
@@ -301,8 +359,11 @@ function useInertAppRoot(active: boolean) {
 function useFocusKeeper(
 	rootRef: RefObject<HTMLDivElement | null>,
 	inputRef: RefObject<HTMLInputElement | null>,
-	active: boolean
+	active: boolean,
+	onEscape: () => void
 ) {
+	const escapeRef = useRef(onEscape);
+	escapeRef.current = onEscape;
 	useEffect(() => {
 		if (!active) return;
 		const inside = (node: EventTarget | null) =>
@@ -319,7 +380,14 @@ function useFocusKeeper(
 			if (!inside(e.target)) focusField();
 		};
 		const onKeyCapture = (e: KeyboardEvent) => {
-			if (inside(e.target)) return;
+			if (inside(e.target)) {
+				if (e.key === 'Escape') {
+					e.preventDefault();
+					e.stopImmediatePropagation();
+					escapeRef.current();
+				}
+				return;
+			}
 			e.preventDefault();
 			e.stopImmediatePropagation();
 			focusField();

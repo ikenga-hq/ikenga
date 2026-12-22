@@ -20,7 +20,7 @@ import {
 } from '@/lib/work-lists/scratchpads';
 import { projectScope } from '@/lib/work-lists/todos';
 import { ago, errorText, writerName } from '@/lib/work-lists/words';
-import { PanelButton } from '@/shell/notifications/needs-you-row';
+import { PanelButton } from '@/components/ui/panel-button';
 import { CouldNotRead, Empty, Reading } from '@/shell/work-lists/list';
 import { NotHere } from '@/shell/work-lists/not-here';
 import { FIELD } from '@/shell/work-lists/page';

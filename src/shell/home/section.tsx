@@ -22,7 +22,7 @@ export function Section<T>({
 }: {
 	id: string;
 	title: string;
-	part: Pick<Part<T>, 'rows' | 'state' | 'error' | 'retry'>;
+	part: Pick<Part<T>, 'rows' | 'state' | 'error' | 'note' | 'retry'>;
 	/** The count or "See all", opening the whole list. */
 	aside: string;
 	onAll: () => void;
@@ -30,7 +30,7 @@ export function Section<T>({
 	failed: string;
 	children: ReactNode;
 }) {
-	if (part.state === 'ready' && part.rows.length === 0 && !part.error) return null;
+	if (part.state === 'ready' && part.rows.length === 0 && !part.error && !part.note) return null;
 	return (
 		<section
 			aria-labelledby={`home-${id}`}
@@ -73,6 +73,14 @@ export function Section<T>({
 							/>
 						)}
 						<ul className="divide-y divide-border-soft">{children}</ul>
+						{part.note && (
+							<div role="status" className="border-t border-border-soft px-4 py-3 text-[13px]">
+								<p className="text-foreground">{part.note.what}</p>
+								<p className="pt-0.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+									{part.note.why}
+								</p>
+							</div>
+						)}
 					</>
 				)}
 			</div>

@@ -101,11 +101,11 @@ Migration `0075` extends `chi_cache`:
 
 ### 4.4 What is built
 
-The host is `server::shared::session_host`, with Claude (`claude.rs`) and OpenCode (`opencode.rs`, §5.2). What is said over a socket is its `socket.rs`, the same for both builds: `ikenga-server` carries it in `server/chat_ws.rs` and `server/rpc_sessions.rs`, the desktop app in `commands/sessions.rs`. It is off unless the personal setting `workspace.conversations` is on.
+The host is `server::shared::session_host`, with Claude (`claude.rs`), OpenCode (`opencode.rs`, §5.2) and Codex (`codex.rs`, §5.3). What is said over a socket is its `socket.rs`, the same for both builds: `ikenga-server` carries it in `server/chat_ws.rs` and `server/rpc_sessions.rs`, the desktop app in `commands/sessions.rs`. It is off unless the personal setting `workspace.conversations` is on.
 
 The view (§9) is `src/conversation/`: one renderer for the desktop pane and the phone, over `useSession`. Its places in the app are in `src/shell/conversations/`, `src/shell/panes/views/conversation-view.tsx` and `src/routes/remote/`. The looks are in [`design/`](design/README.md).
 
-`bun run scripts/server/verify-sessions.ts` runs the real server and the real `claude`, or `opencode` when it is named, against the scripted model: a reply, an approval, a denial, a question, an interrupt, a model change, a turn that finishes with nobody attached, a killed server and a clean stop; and an attachment read without asking, a picture, a file a command made, and a deleted conversation. For OpenCode it adds what §5.2 promises about permissions. `scripts/server/verify-sessions-desktop.ts` does the same for the desktop app in a virtual display, on Linux: its channel, approvals, attachments, a reloaded page, quitting and a crash.
+`bun run scripts/server/verify-sessions.ts` runs the real server and the real `claude`, or `opencode` or `codex` when it is named, against the scripted model: a reply, an approval, a denial, a question, an interrupt, a model change, a turn that finishes with nobody attached, a killed server and a clean stop; and an attachment read without asking, a picture, a file a command made, and a deleted conversation. For OpenCode and Codex it adds what §5.2 and §5.3 promise about permissions. `scripts/server/verify-sessions-desktop.ts` does the same for the desktop app in a virtual display, on Linux: its channel, approvals, attachments, a reloaded page, quitting and a crash.
 
 Files (§6.6) are in `session_host/files.rs`, `server/session_files.rs` and `src/conversation/session-files.ts`.
 
@@ -157,7 +157,7 @@ trait SessionDriver {
 |---|---|---|---|
 | Claude Code | `claude --print` with stream-json in and out, input kept open | Proven on 2.1.355, questions included | 1 |
 | OpenCode | `opencode serve` (HTTP and server-sent events) | Built, on 1.19.6, questions included. `opencode acp` also works, but can't ask questions | 2 |
-| Codex | `codex app-server` over stdio | Proven on 0.179.0. Questions work only with a feature flag that Codex calls "under development". The command's help marks it experimental | 3 |
+| Codex | `codex app-server` over stdio, with a hook in front of its tools | Built, on 0.179.0, questions included. Those need a feature flag that Codex calls "under development", and the command's help marks it experimental. Not on Windows itself yet | 3 |
 | Pi, Antigravity | One process per turn, resumed by id (today's Chi commands) | Working today, text only | 3 |
 
 **What "proven" means.** `bun run engine:probe` drives each real CLI through a whole conversation against a scripted model on the same machine. It needs no account and costs nothing. Results on 2026-12-22, on Linux:
@@ -172,9 +172,11 @@ trait SessionDriver {
 | Honours an approval given 10 minutes late | yes | yes | yes | yes |
 | Resumes with its history after the process is killed | yes | yes | yes | yes |
 
-**What it doesn't prove:** how a real model behaves, sign-in, usage limits, macOS or Windows, or "always allow". File edits, images and subagents are covered for OpenCode only, by the probe and `verify-sessions.ts`.
+For OpenCode over HTTP and for Codex the probe also covers edits, pictures and subagents, and for Codex the hook of §5.3.
 
-The recordings are in `src-tauri/src/server/shared/testdata/engine-wire/`. The drivers' tests replay `claude.ndjson` and `opencode-http.ndjson`; Codex's waits for its driver.
+**What it doesn't prove:** how a real model behaves, sign-in, usage limits, macOS or Windows, or "always allow". For Claude, file edits and subagents aren't covered.
+
+The recordings are in `src-tauri/src/server/shared/testdata/engine-wire/`. The drivers' tests replay `claude.ndjson`, `opencode-http.ndjson` and `codex.ndjson`.
 
 ### 5.1 Claude
 
@@ -221,11 +223,46 @@ A generic ACP driver is still worth having for engines that offer nothing else. 
 
 ### 5.3 Codex
 
-Generate types from the pinned CLI version and check them in. Ignore unknown notifications, and answer unknown *requests* with an error so Codex isn't left waiting. Map "allow once" to `accept`, "deny" to `decline`.
+One `codex app-server` for each conversation, JSON-RPC a line each, in `session_host/codex/`. Unknown notifications are ignored, and unknown *requests* are answered with an error so Codex isn't left waiting. "Allow once" is `accept` and "deny" is `decline`; nothing else is ever sent. `acceptForSession` lasts for a session, not a project, so it must not be labelled "Always for this project".
 
-Codex refuses the question tool in its default mode unless `features.default_mode_request_user_input` is on. Set it for the processes Ikenga starts, and treat questions as optional: Codex calls the flag "under development". With a real model name (`gpt-5.5`), Codex answers the tool but doesn't list it up front; it offers a tool search instead. Whether a real model finds and uses it is unverified.
+**Who answers when it asks.** Codex can be told to ask about everything (`approvalPolicy: "untrusted"`), but that isn't everything. On 0.179.0, against the real CLI:
 
-Codex's `acceptForSession` lasts for a session, not a project, so it must not be labelled "Always for this project".
+| What was tried | What Codex does by itself |
+|---|---|
+| Any command, `ls` included | asks. Older versions ran a list of "trusted" commands without a word |
+| A command a saved rule allows (`~/.codex/rules`, or a trusted project's `.codex/rules`) | **runs it** |
+| An MCP tool whose settings say `approve`, or that says it only reads | **runs it** |
+| `view_image`, any file on the computer | **opens it** |
+| Anything, when a `PermissionRequest` hook the person trusted says yes | **runs it** |
+| Typing into a program that is already running (`write_stdin`) | **types it**: one `bash` allowed is every command allowed |
+| `approval_policy`, `sandbox_mode` and `approvals_reviewer` in the person's or the project's `config.toml` | ours count |
+| A subagent, whatever its role's settings say | asks as its parent does |
+| A command a rule forbids | refuses it, also after a yes |
+| Starting a thread with a writable sandbox | **writes in the person's `config.toml` that the project is trusted**, and then loads the project's settings |
+| Interrupting a turn | ends the turn, **and leaves its command running** |
+
+So:
+
+- **A hook asks Ikenga before every tool call** (`gate.rs`, `gate.sh`). It is a `PreToolUse` hook, which comes before all of the above, given to that one process on its command line: the person's files are not touched. It blocks when it fails. Codex runs a hook only when told its hash, so the driver asks for that and starts again, once for each version.
+- `policy.rs` then decides by the conversation's mode, with the table of §5.2. Codex's own questions stay on behind it. They show more, such as which shell, so each is compared with what the person saw and asked again when it differs.
+- **Codex reads and searches with commands**, so asking about each would be asking all the time. A command that can only look, at things in the project or the attachments, isn't asked about: `ls`, `cat`, `head`, `tail`, `wc`, `nl`, `pwd`, `sed -n 'N,Mp'`, `grep` and `rg` in files that are named, `rg --files` and `find`, with the options known to be harmless, alone or joined by `|`, `&&`, `||` and `;`. Anything a shell would act on (variables, wildcards, redirections) or that isn't recognised is asked about. So is searching a whole folder: `rg` leaves hidden files such as `.env` out, but a project's own `.ignore` can bring them back. `git` is not on the list: a repository's settings can make it run programs.
+- While a call is held at the gate, Codex is told that the thread waits for something (`thread/increment_elicitation`). Otherwise a newer model's script gives up on the call after 30 seconds and the turn goes on, before anyone has picked up their phone.
+- Programs get no terminal (`features.unified_exec_tty=false`), so they can't be typed into.
+- A thread starts read-only, and each turn then has full access: what a person allows has to work, and nothing else runs. The sandbox is not what this relies on; it isn't there on every computer.
+- Stopping interrupts the subagents as well, then ends the commands that turn left running. A turn is over when its subagents are.
+- **It fails closed.** Codex doesn't start with a setting it doesn't know, so a version too old for these is refused. So is one whose organisation's rules overrule them. If Codex ever begins something the hook wasn't asked about, the process is ended.
+
+What a person's own rules or hooks forbid stays forbidden. Because the hook comes first, they can be asked about a command that Codex then refuses.
+
+Not covered: web searches run at OpenAI and aren't asked about; the `web_search` setting turns them off. A project the person trusted in Codex starts its MCP servers, as in a terminal.
+
+**Questions.** `features.default_mode_request_user_input` turns the tool on. Codex calls it "under development", so it is optional: without it the conversation works and can't ask. `gpt-5.5` has to find the tool by searching, and newer models also have one that asks without waiting; that question is shown as text and answered with a message. Whether a real model finds and uses them is unverified.
+
+**Newer models write scripts** that call the tools (`exec`), where older ones call them one by one. The calls inside a script come to the hook and to Codex's own questions one by one all the same. The checks cover both, and both of Codex's kinds of subagents.
+
+**Models** come from the app-server's `model/list`. **Cost** isn't reported, only tokens.
+
+**On Windows itself** the driver refuses to start: the hook is a shell script, and one for Windows would have to be written and tried there. In WSL it is written, not tested.
 
 ## 6. Protocol
 
@@ -451,7 +488,7 @@ WCAG 2.2 AA, as `PRODUCT.md` requires. Announce finished paragraphs, new asks an
 | **2. Session host + Claude** (done 2026-12-22, §4.4) | §4, §6, §7, migration, permission fix, keep-alive | A turn started on one device finishes with no device attached, and another device replays all of it |
 | **3. Conversation view** | §9 on desktop and phone, with Claude; files and attachments (§6.6); the host in the desktop app (built 2026-12-22) | The first-release scope in §1 works on a real phone over a real network |
 | **4. OpenCode** (built 2026-12-22, §5.2) | HTTP driver | Same tests as Claude, driven by its recordings |
-| **5. Codex, turn-based engines** | App-server driver; Pi and Antigravity with reduced controls | As above |
+| **5. Codex, turn-based engines** (Codex built 2026-12-22, §5.3) | App-server driver; Pi and Antigravity with reduced controls | As above |
 | **6. Terminal hand-off** | §8 | No test can make both sides controllers |
 | **7. Search** (built 2026-12-22, §6.7) | Search across sessions, by name and by what was said | A message far back is found from ⌘K and from the phone, opens where it was said, and nobody finds what they couldn't open |
 

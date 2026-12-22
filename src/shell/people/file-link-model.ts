@@ -3,13 +3,15 @@
 // 1..=365 days or never, a passcode of 6..=128 characters. The server decides;
 // these only explain a refusal before the round trip.
 
-import type { AccessStatus, FileLinkState, FileLinkView } from '@/lib/access/client';
+import type { AccessStatus, FileLinkView } from '@/lib/access/client';
+
+import { ago, capital, clock, lastTime, until } from './when';
 
 /** Expiry choices for "Get a link" (D-R1-8): default 7 days, "never" allowed. */
 export const LINK_EXPIRY_CHOICES: ReadonlyArray<{ days: number | null; label: string }> = [
-	{ days: 1, label: 'In 1 day' },
-	{ days: 7, label: 'In 7 days' },
-	{ days: 30, label: 'In 30 days' },
+	{ days: 1, label: '1 day' },
+	{ days: 7, label: '7 days' },
+	{ days: 30, label: '30 days' },
 	{ days: null, label: 'Never' },
 ];
 export const DEFAULT_LINK_DAYS = 7;
@@ -21,8 +23,8 @@ export const PASSCODE_MAX = 128;
 export function passcodeProblem(passcode: string): string | null {
 	if (passcode === '') return null;
 	const n = Array.from(passcode).length;
-	if (n < PASSCODE_MIN) return `A passcode needs at least ${PASSCODE_MIN} characters`;
-	if (n > PASSCODE_MAX) return `A passcode can be at most ${PASSCODE_MAX} characters`;
+	if (n < PASSCODE_MIN) return `Use at least ${PASSCODE_MIN} characters.`;
+	if (n > PASSCODE_MAX) return `Use ${PASSCODE_MAX} characters or fewer.`;
 	return null;
 }
 
@@ -40,19 +42,6 @@ export function createArgs(f: { path: string; days: number | null; passcode: str
 	};
 }
 
-/** Why "Create link" is disabled, or `null`. */
-export function linkBlocker(f: {
-	path: string;
-	days: number | null;
-	passcode: string;
-}): string | null {
-	if (!f.path.trim()) return 'Choose a file first';
-	if (f.days !== null && !(Number.isInteger(f.days) && f.days >= 1 && f.days <= 365)) {
-		return 'Choose when the link expires';
-	}
-	return passcodeProblem(f.passcode);
-}
-
 /** Whether to offer "Get a link" at all: only when the server turned it on and this is not a share. */
 export function linksOffered(
 	status: Pick<AccessStatus, 'fileLinksEnabled' | 'share'> | null | undefined
@@ -67,34 +56,44 @@ export function isLinksAdmin(
 	return Boolean(status?.principal.isAdmin && status.adminStrength);
 }
 
-export const LINK_STATE_LABEL: Readonly<Record<FileLinkState, string>> = {
-	live: 'Live',
-	expired: 'Expired',
-	revoked: 'Revoked',
-	locked: 'Locked',
-};
-
-/** "Never", "in 6 d", "in 3 h", or "ended". */
-export function expiryText(expiresAt: number | null, now: number): string {
-	if (expiresAt === null) return 'Never';
-	const ms = expiresAt - now;
-	if (ms <= 0) return 'Ended';
-	const h = Math.ceil(ms / 3_600_000);
-	if (h < 48) return `In ${h} h`;
-	return `In ${Math.ceil(h / 24)} d`;
+/** "On", "Locked until 15:10", "Expired", "Turned off by a server admin". */
+export function linkState(l: FileLinkView): string {
+	switch (l.state) {
+		case 'live':
+			return 'On';
+		case 'locked':
+			return l.lockedUntil ? `Locked until ${clock(l.lockedUntil)}` : 'Locked for a while';
+		case 'expired':
+			return 'Expired';
+		case 'revoked':
+			return l.revokedReason === 'admin' ? 'Turned off by a server admin' : 'Turned off';
+	}
 }
 
-/** Only a live or locked link can still be revoked. */
+/** When it stops working, or when it did. */
+export function stopsWorking(l: FileLinkView, now: number): string {
+	const end = l.revokedAt ?? l.expiresAt;
+	if (end === null) return 'Never';
+	return capital(end > now ? until(end, now) : ago(end, now));
+}
+
+/** "3 times, last at 09:41". The server counts opens, not people. */
+export function openedText(l: FileLinkView, now: number): string {
+	const locked = l.state === 'locked' ? '. Too many wrong passcodes' : '';
+	if (l.openCount === 0) return `Never${locked}`;
+	const times = l.openCount === 1 ? 'Once' : `${l.openCount} times`;
+	return `${times}${l.lastOpenedAt ? `, last ${lastTime(l.lastOpenedAt, now)}` : ''}${locked}`;
+}
+
+/** "reports, with a passcode", under the file's name. */
+export function linkSubLine(l: Pick<FileLinkView, 'path' | 'hasPasscode'>): string {
+	const folder = l.path.split('/').slice(0, -1).join('/') || '/';
+	return `${folder}, ${l.hasPasscode ? 'with a passcode' : 'no passcode'}`;
+}
+
+/** Only a live or locked link can still be turned off. */
 export function canRevoke(link: Pick<FileLinkView, 'state' | 'revokedAt'>): boolean {
 	return link.revokedAt === null && (link.state === 'live' || link.state === 'locked');
-}
-
-/** Admin filter by account: the rows of one owner (`null` = everyone). */
-export function filterByOwner<T extends { ownerPrincipalId: string }>(
-	links: readonly T[],
-	owner: string | null
-): T[] {
-	return owner === null ? [...links] : links.filter((l) => l.ownerPrincipalId === owner);
 }
 
 /** Distinct owners of the rows, for the filter menu, by username. */

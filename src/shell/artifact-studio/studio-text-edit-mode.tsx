@@ -2,9 +2,9 @@
 //
 // Twin of `studio-comment-mode.tsx` but instead of pinning the clicked
 // element as a terminal chip, it flips the element to `contentEditable`,
-// focuses it, and commits the new inner HTML back to the artifact file
-// on blur (or `Cmd+Enter`). `Escape` aborts and restores the original
-// markup.
+// focuses it, and puts the new inner HTML into the studio's unsaved text as
+// it is typed, so that leaving halfway keeps it. `Escape` puts the original
+// markup back.
 //
 // The iframe is NOT same-origin. It is sandboxed without
 // `allow-same-origin`, so its document has an opaque origin and
@@ -16,8 +16,10 @@
 // Write-back strategy: surgical find-and-replace via DOMParser on the
 // current source string. The selector that `deriveSelector` produces
 // for the clicked element is re-run against a parsed copy of the
-// on-disk HTML; the matched element's `innerHTML` is swapped for the
-// edited value; the whole document is serialized back. Comments and
+// HTML; the matched element's `innerHTML` is swapped for the
+// edited value, but only while it still holds what the person was shown: a page
+// a script drew, or one that changed since, has nowhere to put the edit, and
+// the parent is told instead (`onUnplaced`); the whole document is serialized back. Comments and
 // surrounding markup outside the target element are preserved by the
 // DOM round-trip; minor whitespace / attribute-ordering drift inside
 // the target is the documented tradeoff.
@@ -33,31 +35,80 @@ interface Rect {
 	height: number;
 }
 
-interface StudioTextEditModeProps {
-	paneId: string;
-	/** Current on-disk source. Used to compute the rewritten source via
-	 *  DOMParser; the loupe owns disk writes. */
-	source: string;
-	/** Called with the rewritten source when the user commits an edit.
-	 *  The loupe persists it (auto-save, like engine edits). */
-	onCommit: (nextSource: string) => void;
+export interface UnplacedEdit {
+	/** One for each time an element is picked. */
+	id: string;
+	/** What the person typed, as HTML. */
+	html: string;
+	why: 'missing' | 'different';
 }
 
-export function StudioTextEditMode({ paneId, source, onCommit }: StudioTextEditModeProps) {
+interface StudioTextEditModeProps {
+	paneId: string;
+	/** The page's text with any unsaved edits. The loupe owns it, and saving. */
+	source: string;
+	onEdit: (nextSource: string) => void;
+	/** Someone is typing in the page (or has stopped). */
+	onTyping: (typing: boolean) => void;
+	/** Edit `id` has no place in the file; null once it has, or when the person
+	 *  takes it back. */
+	onUnplaced: (id: string, edit: UnplacedEdit | null) => void;
+}
+
+export function StudioTextEditMode(props: StudioTextEditModeProps) {
+	const { paneId } = props;
 	const overlayRef = useRef<HTMLDivElement | null>(null);
 	const [highlight, setHighlight] = useState<Rect | null>(null);
-	// Keep `source` in a ref so the commit handler always sees the latest
-	// without re-binding listeners on every keystroke.
-	const sourceRef = useRef(source);
-	sourceRef.current = source;
-	const onCommitRef = useRef(onCommit);
-	onCommitRef.current = onCommit;
+	// The handlers below always see the latest without being bound again on
+	// every keystroke. `source` is moved on by hand after each edit: the next
+	// one can arrive before React renders.
+	const latest = useRef(props);
+	latest.current = props;
 
 	useEffect(() => {
 		const root = document.querySelector<HTMLElement>(`[data-pane-id="${paneId}"]`);
 		if (!root) return;
 		let cancelled = false;
 		let iframe: HTMLIFrameElement | null = null;
+		/** The element being edited: the text it had, and the page's text before
+		 *  and after the edit so far. Each change is made to `before`, so what a
+		 *  half-typed edit does to the markup never adds up. */
+		let placed: { selector: string; html: string; before: string; after: string } | null = null;
+
+		let original: { selector: string; html: string } | null = null;
+		let id = '';
+
+		const put = (selector: string, originalHtml: string, html: string) => {
+			const { source, onUnplaced, onEdit } = latest.current;
+			const mine = placed?.selector === selector ? placed : null;
+			const undisturbed = mine !== null && source === mine.after;
+			const before = undisturbed ? mine.before : source;
+			const from = mine && !undisturbed ? mine.html : originalHtml;
+			if (html === from) {
+				onUnplaced(id, null);
+				if (undisturbed) use(before);
+				placed = null;
+				return;
+			}
+			const result = placeTextEdit(before, selector, from, html);
+			if ('why' in result) {
+				onUnplaced(id, { id, html, why: result.why });
+				return;
+			}
+			placed = { selector, html: result.html, before, after: result.source };
+			onUnplaced(id, null);
+			use(result.source);
+
+			function use(next: string) {
+				latest.current = { ...latest.current, source: next };
+				onEdit(next);
+			}
+		};
+		const stopTyping = () => {
+			placed = null;
+			setHighlight(null);
+			latest.current.onTyping(false);
+		};
 
 		const postToChild = (msg: M.HostToChildMessage) => {
 			const cw = iframe?.contentWindow;
@@ -75,6 +126,8 @@ export function StudioTextEditMode({ paneId, source, onCommit }: StudioTextEditM
 
 		const onMessage = (e: MessageEvent) => {
 			if (!M.isIkengaHostMessage(e.data)) return;
+			// The page may be in a new frame since (another version was picked).
+			iframe = root.querySelector('iframe') ?? iframe;
 			if (e.source !== iframe?.contentWindow) return;
 			const m = (e.data as M.ChildMessageWrapper).data;
 
@@ -93,6 +146,10 @@ export function StudioTextEditMode({ paneId, source, onCommit }: StudioTextEditM
 					height: m.rect.height,
 				});
 			} else if (m.kind === 'text-edit-pick') {
+				placed = null;
+				id = `${m.selector} ${Date.now()}`;
+				original = { selector: m.selector, html: m.originalHtml };
+				latest.current.onTyping(true);
 				if (!iframe || !overlayRef.current) return;
 				const iframeRect = iframe.getBoundingClientRect();
 				const overlayRect = overlayRef.current.getBoundingClientRect();
@@ -103,16 +160,17 @@ export function StudioTextEditMode({ paneId, source, onCommit }: StudioTextEditM
 					height: m.rect.height,
 				});
 			} else if (m.kind === 'text-edit-commit') {
-				setHighlight(null);
-				if (m.innerHtml === m.originalHtml) return;
-				const rewritten = rewriteElementHtml(sourceRef.current, m.selector, m.innerHtml);
-				if (rewritten === null) {
-					console.warn('[text-edit] selector did not resolve in source', m.selector);
-					return;
-				}
-				onCommitRef.current(rewritten);
+				put(m.selector, m.originalHtml, m.innerHtml);
+				stopTyping();
+			} else if (m.kind === 'text-edit-change') {
+				put(m.selector, m.originalHtml, m.innerHtml);
 			} else if (m.kind === 'text-edit-cancel') {
-				setHighlight(null);
+				if (original?.selector === m.selector) put(m.selector, original.html, original.html);
+				stopTyping();
+			} else if (m.kind === 'ready') {
+				// The page loaded again: what it was told before is gone.
+				stopTyping();
+				postToChild({ kind: 'start-text-edit' });
 			}
 		};
 
@@ -127,6 +185,7 @@ export function StudioTextEditMode({ paneId, source, onCommit }: StudioTextEditM
 			window.clearTimeout(stop);
 			window.removeEventListener('message', onMessage);
 			postToChild({ kind: 'stop-text-edit' });
+			latest.current.onTyping(false);
 		};
 	}, [paneId]);
 
@@ -147,23 +206,27 @@ export function StudioTextEditMode({ paneId, source, onCommit }: StudioTextEditM
 	);
 }
 
-/** Surgical write-back via DOMParser. Returns the rewritten source string,
- *  or null if the selector failed to resolve in the parsed document. */
-export function rewriteElementHtml(
+/** Put `html` in the element at `selector`, if it still holds `from`. `html`
+ *  comes back as the file's element then holds it. */
+export function placeTextEdit(
 	source: string,
 	selector: string,
-	nextInnerHtml: string
-): string | null {
-	const parser = new DOMParser();
-	const doc = parser.parseFromString(source, 'text/html');
+	from: string,
+	html: string
+): { source: string; html: string } | { why: UnplacedEdit['why'] } {
+	const doc = new DOMParser().parseFromString(source, 'text/html');
 	const target = doc.querySelector(selector);
-	if (!target) return null;
-	target.innerHTML = nextInnerHtml;
+	if (!target) return { why: 'missing' };
+	if (target.innerHTML !== from) return { why: 'different' };
+	target.innerHTML = html;
 	// Preserve a DOCTYPE prelude — DOMParser drops it from outerHTML.
 	// We round-trip the first `<!doctype html>` (case-insensitive) from
 	// the source so the rewritten file stays valid HTML5. Falls back to
 	// the canonical `<!DOCTYPE html>` when missing.
 	const doctypeMatch = source.match(/<!doctype[^>]*>/i);
 	const doctype = doctypeMatch ? doctypeMatch[0] : '<!DOCTYPE html>';
-	return `${doctype}\n${doc.documentElement.outerHTML}\n`;
+	return {
+		source: `${doctype}\n${doc.documentElement.outerHTML}\n`,
+		html: target.innerHTML,
+	};
 }

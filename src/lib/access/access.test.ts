@@ -103,7 +103,7 @@ describe('rpc-requirements.gen (G-ACCESS §1.6)', () => {
 	it('derives disabled reasons for UI copy only', () => {
 		expect(missingCaps('pa_actions_commit', TIER_CAPS.dispatch)).toEqual(['approve']);
 		expect(disabledReason('pa_actions_commit', status())).toBe(
-			'Needs approve — this device is View + dispatch'
+			'Needs approve — this device is set to Watch and instruct'
 		);
 		expect(disabledReason('pty_write', status())).toBeNull();
 		expect(disabledReason('permission_relay_take', status())).toBe('Only the host can do this');

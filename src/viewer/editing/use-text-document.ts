@@ -55,6 +55,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type StashedDraft, sessionKey, useEditingStore } from '@/lib/editing/editing-store';
+import { followDraft, keepDraft } from '@/lib/editing/kept-drafts';
 import { fsListenWatch, fsRead, fsUnwatch, fsWatch, fsWriteText } from '@/lib/tauri-cmd';
 import type { UnlistenFn } from '@/lib/transport';
 import {
@@ -74,9 +75,7 @@ export type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'error';
 export type Conflict = { kind: 'changed'; theirs: string } | { kind: 'deleted' };
 
 export type LoadState =
-	| { kind: 'loading' }
-	| { kind: 'ready' }
-	| { kind: 'error'; message: string };
+	{ kind: 'loading' } | { kind: 'ready' } | { kind: 'error'; message: string };
 
 export type ValidationError = Extract<ValidationResult, { ok: false }>;
 
@@ -91,6 +90,8 @@ export interface UseTextDocumentOptions {
 	path: string;
 	paneId?: string | null;
 	validate?: Validator | null;
+	/** Keep unsaved edits through a restart too, not only while the app runs. */
+	keep?: boolean;
 }
 
 export interface TextDocument {
@@ -189,6 +190,7 @@ export function useTextDocument({
 	path,
 	paneId = null,
 	validate,
+	keep = false,
 }: UseTextDocumentOptions): TextDocument {
 	const [doc, setDoc] = useState<DocState>(INITIAL);
 	// The buffer and the origin it descends from, committed together so the
@@ -365,10 +367,24 @@ export function useTextDocument({
 	);
 
 	// ── Session registration (editing store) ────────────────────────────────
+	// Before anything reports on this session: a draft from an earlier run goes
+	// into the store first, where the load below claims it.
+	useEffect(() => {
+		if (keep) followDraft(path, paneId);
+	}, [keep, path, paneId]);
 	const upsert = useEditingStore((s) => s.upsert);
 	useEffect(() => {
 		upsert(key, { path, paneId, mounted: true, editing: mode === 'edit', dirty });
 	}, [upsert, key, path, paneId, mode, dirty]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `doc.base` moves the base of a draft typed on while it was being saved
+	useEffect(() => {
+		if (!keep || mode !== 'edit' || !dirty) return;
+		keepDraft(path, paneId, {
+			draft: draftState.text,
+			base: resolveOrigin(draftState.origin).base,
+			meta: metaRef.current,
+		});
+	}, [keep, path, paneId, mode, dirty, draftState, doc.base]);
 	// Declared before the load effect, so on unmount this runs first, while a
 	// stash the load has not consumed yet is still in `pendingStashRef`.
 	useEffect(() => {
@@ -500,7 +516,12 @@ export function useTextDocument({
 					loadedRef.current = true;
 					return;
 				}
-				if (stash) {
+				if (stash && stash.draft === dec.text) {
+					// The file already says what the draft does: nothing is unsaved.
+					useEditingStore
+						.getState()
+						.upsert(sKey, { path, paneId, mounted: true, dirty: false, stash: undefined });
+				} else if (stash) {
 					// Unsaved edits from before this remount: back into Edit with
 					// them, and raise the conflict choice if the file moved on.
 					restore(stash, dec.text);

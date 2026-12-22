@@ -4,8 +4,8 @@
 // read-only with the reason whenever `can_decide` is false (D-05
 // `remote-client` side note, D-7). The daemon decides — this only words it.
 
-import { TIER_LABELS } from '@/lib/access/caps.gen';
 import type { AccessStatus } from '@/lib/access/client';
+import { TIER_WORDS } from '@/lib/access/words';
 
 import { type AnnotatedRow, inboxReadOnlyReason } from './remote-model';
 
@@ -31,7 +31,7 @@ export function inboxCardReason(
 				? `Answer on ${routedDevice} (this device only)`
 				: 'Answer on the device chosen for asks (this device only)';
 		case 'approve':
-			return `This device can't approve — it is ${TIER_LABELS[status.credential.tier].label}`;
+			return `This device can’t answer requests: it is set to ${TIER_WORDS[status.credential.tier].label}`;
 		default:
 			break;
 	}

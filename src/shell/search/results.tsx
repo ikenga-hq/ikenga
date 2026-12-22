@@ -15,7 +15,7 @@ import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { isUnderProjectRoot } from '@/lib/paths/project-root';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { requestSentence, terminalOf, useNeedsYou } from '@/lib/queries/needs-you';
-import { projectArtifactsQueryOptions } from '@/lib/queries/project-artifacts';
+import { gapsText, useProjectArtifacts } from '@/lib/queries/project-artifacts';
 import { queryKeys } from '@/lib/query-keys';
 import { formatRelativeTime } from '@/lib/relative-time';
 import { useFilesStore } from '@/lib/shell/files-store';
@@ -520,9 +520,7 @@ function useFileHits(text: string, wanted: boolean, limit: number, close: () => 
 // ─── Artifacts ──────────────────────────────────────────────────────────────
 
 function useArtifacts(root: string | null) {
-	const query = useQuery({ ...projectArtifactsQueryOptions(root), enabled: root !== null });
-	// The query keeps the last project's rows while this one's load.
-	const rows = query.isPlaceholderData ? undefined : query.data?.rows;
+	const { rows, state, problem, gaps, retry } = useProjectArtifacts(root);
 	const items = useMemo(
 		() =>
 			[...(rows ?? [])]
@@ -530,7 +528,7 @@ function useArtifacts(root: string | null) {
 				.map((row) => ({ row, label: row.name || fileName(row.path), also: fileName(row.path) })),
 		[rows]
 	);
-	return { items, query, pending: root !== null && !rows && !query.isError };
+	return { items, state, problem, gaps, retry };
 }
 
 function artifactHit(
@@ -687,13 +685,18 @@ export function useResults({ only, text }: SearchText, options: PaletteActionsOp
 		});
 	}
 	if (files.trouble) troubles.push({ group: 'files', ...files.trouble });
-	if (text !== '' && artifacts.query.isError && !artifacts.query.data) {
+	if (text !== '' && artifacts.problem) {
 		troubles.push({
 			group: 'artifacts',
-			what: "Couldn't list this project's artifacts",
-			why: errorText(artifacts.query.error),
-			retry: () => void artifacts.query.refetch(),
+			what:
+				artifacts.state === 'failed'
+					? "Couldn't list this project's artifacts"
+					: "Couldn't look for new artifacts",
+			why: artifacts.problem,
+			retry: artifacts.retry,
 		});
+	} else if (text !== '' && artifacts.gaps) {
+		troubles.push({ group: 'artifacts', ...gapsText(artifacts.gaps), retry: artifacts.retry });
 	}
 	if (actions.error && (text !== '' || only === 'actions')) {
 		troubles.push({
@@ -709,7 +712,7 @@ export function useResults({ only, text }: SearchText, options: PaletteActionsOp
 	if (conversations.pending) pending.push('conversations');
 	if (files.pending) pending.push('files');
 	if (search.searching) pending.push('messages');
-	if (text !== '' && artifacts.pending) pending.push('artifacts');
+	if (text !== '' && artifacts.state === 'loading') pending.push('artifacts');
 
 	return {
 		groups,

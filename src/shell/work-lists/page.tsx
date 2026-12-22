@@ -4,7 +4,7 @@
 import { ArrowLeft } from 'lucide-react';
 import { type KeyboardEvent, type ReactNode, useEffect, useRef } from 'react';
 import { cn } from '@/components/ui/utils';
-import { PanelButton } from '@/shell/notifications/needs-you-row';
+import { PanelButton } from '@/components/ui/panel-button';
 
 export const FIELD =
 	'w-full rounded-[var(--radius-md)] border border-[var(--edge)] bg-[var(--bg-sunken)] px-3 text-[13px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60';

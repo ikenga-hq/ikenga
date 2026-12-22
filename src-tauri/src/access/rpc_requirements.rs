@@ -182,6 +182,7 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("project_inventory", req!(shared[Files])),
     ("project_skills_list", req!(shared[Files])),
     ("project_artifacts_walk", req!(shared[Files])),
+    ("project_artifacts_scan", req!(shared[Files])),
     ("project_create", req!(owner[Settings])),
     ("project_update", req!(owner[Settings])),
     ("project_archive", req!(owner[Settings])),

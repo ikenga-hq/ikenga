@@ -13,48 +13,44 @@
 // The helpers below format that table and compute the pairing QR's base
 // (§3.3 rule 2).
 
-import { TIER_LABELS, type Tier } from '@/lib/access/caps.gen';
+import type { Tier } from '@/lib/access/caps.gen';
 import type { DeviceView, PairTicket } from '@/lib/access/client';
 import type { DaemonInfo } from '@/lib/tauri-cmd';
+
+import { day } from './when';
 
 export type Exposure = 'loopback' | 'tailnet' | 'lan' | 'all-interfaces' | 'public' | 'unknown';
 
 export interface ExposureCopy {
 	label: string;
 	note: string;
-	tone: 'muted' | 'live' | 'warn' | 'danger';
 }
 
+/** Who can reach the address at all, before anything is paired. */
 export const EXPOSURE_COPY: Readonly<Record<Exposure, ExposureCopy>> = {
 	loopback: {
-		label: 'This machine only',
-		note: 'Bound to loopback. Nothing else can reach it, not even your tailnet.',
-		tone: 'muted',
+		label: 'Only this computer can connect',
+		note: 'Your other devices can’t reach it, even on the same network.',
 	},
 	tailnet: {
-		label: 'Tailscale only',
-		note: 'Only machines on your tailnet can see it. Nothing is published to the internet.',
-		tone: 'live',
+		label: 'Open to your Tailscale network only',
+		note: 'Only devices on your Tailscale network can reach it.',
 	},
 	lan: {
-		label: 'LAN',
-		note: 'Anyone on the same local network can reach the address. The token is the only gate.',
-		tone: 'warn',
+		label: 'Open to your local network',
+		note: 'Anyone on the same network can reach the address. They still have to pair or sign in.',
 	},
 	'all-interfaces': {
-		label: 'Every interface',
-		note: 'Bound to all interfaces: loopback, LAN and tailnet alike. The token is the only gate.',
-		tone: 'warn',
+		label: 'Open to every network this computer is on',
+		note: 'Anyone on those networks can reach the address. They still have to pair or sign in.',
 	},
 	public: {
-		label: 'Public address',
-		note: 'Bound to a public address. Anyone who can route to it is stopped only by the token.',
-		tone: 'danger',
+		label: 'On a public address',
+		note: 'Anyone who can reach the address gets as far as pairing or signing in.',
 	},
 	unknown: {
-		label: 'Unknown',
-		note: "The bind address isn't one this view recognises. Check how the daemon was started.",
-		tone: 'warn',
+		label: 'Can’t tell who can connect',
+		note: 'Ikenga doesn’t recognise the address. Check how the server was started.',
 	},
 };
 
@@ -143,7 +139,7 @@ export function buildDevicesView(
 		return {
 			source: 'remote',
 			run: 'running',
-			runNote: 'This page is being served by it.',
+			runNote: 'It’s serving this page.',
 			address: remote.origin,
 			host: remote.hostname,
 			exposure,
@@ -158,7 +154,7 @@ export function buildDevicesView(
 		return {
 			source: 'none',
 			run: 'unknown',
-			runNote: "This window can't read the daemon's state.",
+			runNote: 'Ikenga can’t tell whether its server is running.',
 			address: null,
 			host: null,
 			exposure: 'unknown',
@@ -175,16 +171,17 @@ export function buildDevicesView(
 	let runNote: string;
 	if (!persistent) {
 		run = 'stopped';
-		runNote = 'No daemon. Terminals run inside the app and nothing is served to other devices.';
+		runNote = 'The Ikenga server isn’t running. Terminals run inside the app.';
 	} else if (probe === 'down') {
 		run = 'stopped';
-		runNote = 'It was running at launch and has stopped answering (it idles out when unused).';
+		runNote =
+			'It was running when Ikenga opened and has stopped answering. It stops by itself when nothing uses it.';
 	} else if (probe === 'up') {
 		run = 'running';
-		runNote = 'Answered a health check just now.';
+		runNote = 'It answered just now.';
 	} else {
 		run = 'running';
-		runNote = 'Running at launch.';
+		runNote = 'It was running when Ikenga opened.';
 	}
 	return {
 		source: 'desktop',
@@ -266,20 +263,7 @@ export function insecureCookieWarning(
 		return null;
 	}
 	if (url.protocol !== 'http:' || classifyHost(url.hostname) === 'loopback') return null;
-	return "This address is plain HTTP, so a phone's browser won't keep the device credential and pairing won't stick. Pair over a Tailscale address, serve it over HTTPS, or start ikenga-server with --insecure-cookie.";
-}
-
-/** "now", "12 s ago", "4 min ago", "2 h ago", "3 d ago". */
-export function relativeTime(at: number | null | undefined, now: number): string {
-	if (!at) return '—';
-	const s = Math.max(0, Math.round((now - at) / 1000));
-	if (s < 5) return 'now';
-	if (s < 60) return `${s} s ago`;
-	const m = Math.round(s / 60);
-	if (m < 60) return `${m} min ago`;
-	const h = Math.round(m / 60);
-	if (h < 48) return `${h} h ago`;
-	return `${Math.round(h / 24)} d ago`;
+	return 'It isn’t encrypted, so a phone’s browser won’t stay signed in. Pair over your Tailscale address or an https address, or start ikenga-server with --insecure-cookie.';
 }
 
 /** `m:ss` until `expiresAt` (never negative). */
@@ -297,24 +281,48 @@ const PLATFORM_LABEL: Readonly<Record<string, string>> = {
 	chromeos: 'ChromeOS',
 };
 
-/** The table's sub-line: "Android · paired 18 Sep" / "Linux · this device". */
-export function deviceSubLine(d: DeviceView): string {
-	const platform = d.platform ? (PLATFORM_LABEL[d.platform] ?? d.platform) : null;
-	const when =
-		d.kind === 'host'
-			? 'this computer'
-			: `paired ${new Date(d.pairedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`;
-	return [platform, d.thisDevice ? 'this device' : when].filter(Boolean).join(' · ');
+/** "iPhone, paired 4 November", under a device's name. */
+export function deviceSubLine(d: DeviceView, now: number): string {
+	if (d.kind === 'host') return d.thisDevice ? 'This computer' : 'The computer Ikenga runs on';
+	const platform = d.platform
+		? (PLATFORM_LABEL[d.platform.toLowerCase()] ?? d.platform)
+		: 'Paired device';
+	const paired = `${platform}, paired ${day(d.pairedAt, now)}`;
+	return d.thisDevice ? `This device. ${paired}` : paired;
 }
+
+export function isPhone(d: Pick<DeviceView, 'platform'>): boolean {
+	return ['ios', 'android'].includes(d.platform?.toLowerCase() ?? '');
+}
+
+/** The server counts open connections, not sessions. */
+export function openNow(d: Pick<DeviceView, 'liveSockets'>): string {
+	if (d.liveSockets <= 0) return 'Nothing';
+	return `${d.liveSockets} connection${d.liveSockets === 1 ? '' : 's'}`;
+}
+
+/** The answer is limited to this one device (`access_routing_get`), so
+ *  nobody could answer requests once it is gone or may no longer answer. */
+export function onlyAnswerer(
+	pref: { mode: string; deviceId: string | null } | null,
+	d: Pick<DeviceView, 'deviceId'>
+): boolean {
+	return pref?.mode === 'this_device' && pref.deviceId === d.deviceId;
+}
+
+/** When a paused pairing opens again, from the server's refusal. */
+export function pausedUntil(message: string, now: number): number | null {
+	const ms = /retry_after_ms=(\d+)/.exec(message);
+	return ms ? now + Number(ms[1]) : null;
+}
+
+/** An unused device loses access after this long (Rust `devices::IDLE_EXPIRY`). */
+export const UNUSED_DAYS = 90;
 
 /** P-9: what `pair-confirm` offers (`full` only later, from the table). */
-export const PAIR_TIERS: readonly Exclude<Tier, 'full'>[] = ['view', 'dispatch', 'approve'];
-export const DEFAULT_PAIR_TIER: Exclude<Tier, 'full'> = 'dispatch';
-
-/** The tier menu's items (§1.3, D-05 `CAPS` copy). */
-export function tierChoices(): { id: Tier; label: string; long: string }[] {
-	return (Object.keys(TIER_LABELS) as Tier[]).map((id) => ({ id, ...TIER_LABELS[id] }));
-}
+export type PairTier = Exclude<Tier, 'full'>;
+export const PAIR_TIERS: readonly PairTier[] = ['view', 'dispatch', 'approve'];
+export const DEFAULT_PAIR_TIER: PairTier = 'dispatch';
 
 /** "N paired" (status bar / tab count): paired rows only, never the host. */
 export function pairedCount(devices: readonly DeviceView[]): number {

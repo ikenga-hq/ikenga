@@ -15,20 +15,29 @@ import { CodeEditor } from '@ikenga/ui-lib';
 interface StudioSourceEditorProps {
 	value: string;
 	onChange: (next: string) => void;
-	/** Read-only while the engine is mid-edit, prevents racing with auto-saves. */
 	readOnly?: boolean;
+	/** Why this file can't be edited here, or null. */
+	blocked?: string | null;
 }
 
-export function StudioSourceEditor({ value, onChange, readOnly }: StudioSourceEditorProps) {
+export function StudioSourceEditor({
+	value,
+	onChange,
+	readOnly,
+	blocked,
+}: StudioSourceEditorProps) {
 	return (
-		<div className="h-full w-full">
-			<CodeEditor
-				value={value}
-				onChange={onChange}
-				readOnly={readOnly}
-				language="html"
-				ariaLabel="Artifact source"
-			/>
+		<div className="flex h-full w-full flex-col">
+			{blocked && <p className="shrink-0 px-3 py-2 text-xs text-muted-foreground">{blocked}</p>}
+			<div className="min-h-0 flex-1">
+				<CodeEditor
+					value={value}
+					onChange={onChange}
+					readOnly={readOnly || Boolean(blocked)}
+					language="html"
+					ariaLabel="Artifact source"
+				/>
+			</div>
 		</div>
 	);
 }
