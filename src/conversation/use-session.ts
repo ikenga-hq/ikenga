@@ -1,7 +1,10 @@
-// Placeholder: docs/chat/build.md says who builds it.
+import { useMemo, useSyncExternalStore } from 'react';
 import type { SessionView } from './contract';
+import { sessionStore } from './session-store';
 
-/** Follow a conversation while mounted. */
-export function useSession(_sessionId: string): SessionView {
-	throw new Error('useSession is not built yet');
+/** Follow a conversation while mounted. Every view of the same one on this
+ *  device shares a connection. */
+export function useSession(sessionId: string): SessionView {
+	const store = useMemo(() => sessionStore(sessionId), [sessionId]);
+	return useSyncExternalStore(store.subscribe, store.getView);
 }

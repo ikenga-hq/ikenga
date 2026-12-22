@@ -116,6 +116,16 @@ pub async fn list(db: &PaDb, archived: bool, limit: i64) -> Result<Vec<SessionRo
     Ok(rows.iter().map(from_row).collect())
 }
 
+pub async fn delete(db: &PaDb, id: &str) -> Result<(), String> {
+    let pool = db.ensure_pool().await?;
+    sqlx::query("DELETE FROM chi_cache WHERE run_id = ? AND session_mode = 'live'")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .map_err(|e| format!("session delete: {e}"))?;
+    Ok(())
+}
+
 /// Ids whose row says a process should be there: after a restart, it isn't.
 pub async fn stale_ids(db: &PaDb) -> Result<Vec<String>, String> {
     let pool = db.ensure_pool().await?;

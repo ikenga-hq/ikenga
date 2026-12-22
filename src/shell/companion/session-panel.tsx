@@ -38,6 +38,7 @@ import {
 	copyText,
 	openSeatForm,
 	openSeatScratchpad,
+	seatConversation,
 	selectSeat,
 	selectSession,
 	showSessionList,
@@ -53,7 +54,7 @@ import {
 	seatSessionRef,
 } from './seat-model';
 import { formatSeatTime } from './seat-notice';
-import { IykeLine, useMount } from './seat-rail';
+import { IykeLine, useConversationMount, useMount } from './seat-rail';
 import type { SeatRoster, UnseatedSession } from './seat-roster';
 import { sessionName, useSessionFiguresStore } from './seat-sessions';
 import { SeatVacantPanel } from './seat-vacant-panel';
@@ -68,6 +69,8 @@ export interface Subject {
 	engineId: string | null;
 	seat?: SeatView;
 	session?: UnseatedSession;
+	/** It is a conversation: no hooks or statusline, so nothing is filed here. */
+	conversation?: boolean;
 }
 
 const NOBODY: Subject = { key: '', ref: null, name: '', engineId: null };
@@ -84,6 +87,7 @@ export function useSubject(roster: SeatRoster): Subject | null {
 			name: atName(seat.name),
 			engineId: seat.engine_id,
 			seat,
+			conversation: Boolean(seatConversation(seat)),
 		};
 	}
 	const session = roster.unseated.find((u) => u.id === sel.session_id);
@@ -122,10 +126,12 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
 const NOTE = 'text-xs text-muted-foreground [overflow-wrap:anywhere]';
 
 /** Whether this engine's hooks and statusline reach the app. */
-const reports = (engineId: string | null) => engineId === 'claude-code';
+const reports = ({ engineId, conversation }: Subject) =>
+	engineId === 'claude-code' && !conversation;
 
-function silence(engineId: string | null, what: string): string {
-	return reports(engineId)
+function silence({ engineId, conversation }: Subject, what: string): string {
+	if (conversation) return `A conversation doesn’t report ${what} here.`;
+	return engineId === 'claude-code'
 		? `${engineName(engineId)} hasn’t reported ${what} yet.`
 		: `${engineName(engineId)} doesn’t report ${what}.`;
 }
@@ -258,7 +264,7 @@ function ThisSession({ subject }: { subject: Subject }) {
 			{missing.length > 0 && (
 				<p className={NOTE}>
 					{silence(
-						subject.engineId,
+						subject,
 						missing.length === 1
 							? missing[0]!
 							: `${missing.slice(0, -1).join(', ')} or ${missing[missing.length - 1]}`
@@ -310,9 +316,7 @@ function ChangedFiles({ subject, log }: { subject: Subject; log: SessionLog }) {
 	return (
 		<Part title="Changed files">
 			{log.files.length === 0 && (
-				<p className={NOTE}>
-					{reports(subject.engineId) ? 'None so far.' : silence(subject.engineId, 'its edits')}
-				</p>
+				<p className={NOTE}>{reports(subject) ? 'None so far.' : silence(subject, 'its edits')}</p>
 			)}
 			{shown.length > 0 && (
 				<ul className="flex flex-col">
@@ -367,9 +371,7 @@ function RecentTools({ subject, log }: { subject: Subject; log: SessionLog }) {
 	return (
 		<Part title="Recent tools">
 			{log.tools.length === 0 && (
-				<p className={NOTE}>
-					{reports(subject.engineId) ? 'None so far.' : silence(subject.engineId, 'its tools')}
-				</p>
+				<p className={NOTE}>{reports(subject) ? 'None so far.' : silence(subject, 'its tools')}</p>
 			)}
 			<ul className="flex flex-col gap-1.5">
 				{log.tools.slice(0, MOST_TOOLS).map((t) => (
@@ -401,8 +403,11 @@ function Details({ subject, draft }: { subject: Subject; draft: string }) {
 	const [open, setOpen] = useState(false);
 	const { seat, ref } = subject;
 	const terminalId = seat ? (seat.session?.kind === 'terminal' ? ref : null) : ref;
-	const mount = useMount(terminalId);
-	const isRun = seat?.session?.kind === 'run';
+	const { conversation } = subject;
+	const terminalMount = useMount(terminalId);
+	const conversationMount = useConversationMount(conversation ? ref : null);
+	const mount = conversation ? conversationMount : terminalMount;
+	const isRun = seat?.session?.kind === 'run' && !conversation;
 	return (
 		<section aria-label="Details" className="border-t border-border-soft">
 			<button

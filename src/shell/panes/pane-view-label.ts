@@ -7,6 +7,11 @@
 
 import type { PaneView } from '@/lib/panes/types';
 import type { TerminalTitleResolver } from '@/terminal/use-terminal-titles';
+import {
+	NEW_CONVERSATION,
+	conversationTabTitle,
+	useConversationsStore,
+} from '@/shell/conversations/store';
 import type { PaneDisplayNameResolver } from './use-pane-display-names';
 
 // `/pkg/<id>` (optionally with a sub-path) and `/ngwa/item/<id>` are the two
@@ -87,6 +92,9 @@ export function viewLabel(
 		}
 		case 'scratchpad':
 			return view.name;
+		case 'conversation':
+			// Callers that draw it subscribe with `useConversations()`.
+			return conversationTabTitle(view.sessionId, useConversationsStore.getState().rows);
 	}
 }
 
@@ -107,7 +115,8 @@ export function shouldCapitalizeLabel(
 	label: string,
 	resolveDisplayName?: PaneDisplayNameResolver
 ): boolean {
-	if (view.kind === 'terminal') return false;
+	// A conversation's title is the person's own words.
+	if (view.kind === 'terminal' || view.kind === 'conversation') return false;
 	if (label.includes('.')) return false;
 	if (view.kind === 'route' && routeLabelInfo(view.path, resolveDisplayName).resolved) return false;
 	return true;
@@ -127,5 +136,10 @@ export function viewSubtitle(view: PaneView, resolveTerminal?: TerminalTitleReso
 			return view.density === 'compare' && view.vs ? `${view.path} ↔ ${view.vs}` : view.path;
 		case 'scratchpad':
 			return view.scope;
+		case 'conversation':
+			return view.sessionId === NEW_CONVERSATION
+				? 'Start a session'
+				: (useConversationsStore.getState().rows.find((r) => r.id === view.sessionId)?.cwd ??
+						`session: ${view.sessionId}`);
 	}
 }

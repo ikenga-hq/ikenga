@@ -14,6 +14,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { findEntry, getKeymap, type KeymapEntry, labelFor } from '@/lib/keymap/registry';
 import { isMacPlatform } from '@/lib/keymap/platform';
+import { commandHidden } from '@/shell/conversations/store';
 
 /** Region a command belongs to, keyed by its namespace (the part before the
  *  first `.`). Order here is the order the groups render in — frame regions
@@ -35,6 +36,7 @@ export const SHORTCUT_REGIONS: ReadonlyArray<{ id: string; label: string; namesp
 		{ id: 'markdown', label: 'Markdown editor', namespaces: ['markdown'] },
 		// plans/file-editing: the shared text editor's `editor.save`.
 		{ id: 'editor', label: 'Text editor', namespaces: ['editor'] },
+		{ id: 'conversation', label: 'Conversations', namespaces: ['conversation'] },
 		{ id: 'menu', label: 'Menu bar', namespaces: ['menu'] },
 		// WP-54 defaults: window zoom and the OS-wide `os.*` shortcuts.
 		{ id: 'window', label: 'Window', namespaces: ['zoom', 'os'] },
@@ -79,6 +81,7 @@ export function groupShortcuts(
 	for (const e of entries) {
 		if (seen.has(e.command)) continue;
 		seen.add(e.command);
+		if (commandHidden(e.command)) continue;
 		const entry = findEntry(e.command, { mac }) ?? e;
 		const region = regionFor(e.command);
 		let group = byRegion.get(region.id);

@@ -34,6 +34,7 @@ import type { SeatView } from '@/lib/tauri-cmd';
 import { useDetachedSurfaces } from '@/lib/window/detached-surfaces';
 import { mountSignature, movedToWindow } from '@/shell/chi-board/board-model';
 import { type RunAttachState, useRunAttachedTerminal } from '@/terminal/attach-run';
+import { openConversation } from '@/shell/conversations/open';
 import { useTerminalStore } from '@/terminal/session-store';
 import { type RailSelection, useCompanionStore } from './companion-store';
 import {
@@ -43,6 +44,7 @@ import {
 	endUnseatedSession,
 	makeTarget,
 	type Mount,
+	mountOfConversation,
 	mountOfTerminal,
 	mountTerminalAt,
 	openSeatBoard,
@@ -51,6 +53,7 @@ import {
 	openSessionInPane,
 	releaseSeat,
 	renameSeat,
+	seatConversation,
 	selectSeat,
 	selectSession,
 	startRename,
@@ -181,6 +184,15 @@ export function useMount(terminalId: string | null): Mount {
 	return useMemo(
 		() => (terminalId ? mountOfTerminal(terminalId, root, detached, ptyId) : { where: 'none' as const }),
 		[terminalId, root, detached, ptyId]
+	);
+}
+
+export function useConversationMount(sessionId: string | null): Mount {
+	const root = usePaneStore((s) => s.root);
+	const detached = useDetachedSurfaces((s) => s.surfaceToWindow);
+	return useMemo(
+		() => (sessionId ? mountOfConversation(sessionId, root, detached) : { where: 'none' as const }),
+		[sessionId, root, detached]
 	);
 }
 
@@ -441,7 +453,10 @@ function SeatRow({
 	onMenu: (x: number, y: number) => void;
 }) {
 	const terminalId = seat.session?.kind === 'terminal' ? seat.session.terminal_id : null;
-	const mount = useMount(seat.status === 'vacant' ? null : terminalId);
+	const conversation = seatConversation(seat);
+	const terminalMount = useMount(seat.status === 'vacant' ? null : terminalId);
+	const conversationMount = useConversationMount(conversation?.id ?? null);
+	const mount = conversation ? conversationMount : terminalMount;
 	const live = useTerminalLive(terminalId);
 	const held = holdText(seat.hold, formatSeatTime);
 	const canMount = seat.status !== 'vacant' && live && terminalId !== null;
@@ -592,6 +607,7 @@ export function seatMenuItems(
 	run: RunAttachState | undefined
 ): SeatMenuItem[] {
 	const vacant = seat.status === 'vacant';
+	const conversation = Boolean(seatConversation(seat));
 	const inWindow = mount.where === 'window';
 	// WP-69 (§4.4): a persistent-run seat opens / pops out a terminal attached
 	// to its tmux session; a one-off run stays "headless run — nothing to show".
@@ -657,8 +673,12 @@ export function seatMenuItems(
 		{
 			label: 'End session',
 			sub: 'the seat stays',
-			disabled: vacant,
-			title: vacant ? 'No session in this seat' : '',
+			disabled: vacant || conversation,
+			title: vacant
+				? 'No session in this seat'
+				: conversation
+					? 'A conversation doesn’t end. Stop its turn, or delete it, from the conversation'
+					: '',
 			run: () => void endSeatSession(seat),
 		},
 		{
@@ -760,7 +780,10 @@ export function SeatMenuHost({
 		seat?.session?.kind === 'terminal'
 			? seat.session.terminal_id
 			: (runAttach.terminalId ?? session?.id ?? null);
-	const mount = useMount(terminalId);
+	const conversation = seat ? seatConversation(seat) : undefined;
+	const terminalMount = useMount(terminalId);
+	const conversationMount = useConversationMount(conversation?.id ?? null);
+	const mount = conversation ? conversationMount : terminalMount;
 	const live = useTerminalLive(terminalId);
 	if (seat) {
 		const isTarget = target.kind === 'seat' && target.seat_id === seat.id;
@@ -821,6 +844,14 @@ function show(row: ListRow): void {
 function open(row: ListRow): void {
 	show(row);
 	useCompanionStore.getState().setState('expanded');
+	const { root } = usePaneStore.getState();
+	const { surfaceToWindow } = useDetachedSurfaces.getState();
+	const conversation = row.seat && seatConversation(row.seat);
+	if (conversation) {
+		const at = mountOfConversation(conversation.id, root, surfaceToWindow);
+		if (at.where !== 'window') openConversation(conversation.id);
+		return;
+	}
 	const id = row.seat
 		? row.seat.session?.kind === 'terminal' && row.seat.status !== 'vacant'
 			? row.seat.session.terminal_id
@@ -828,12 +859,7 @@ function open(row: ListRow): void {
 		: row.session.id;
 	const tab = useTerminalStore.getState().tabs.find((t) => t.id === id);
 	if (!id || !tab) return;
-	const mount = mountOfTerminal(
-		id,
-		usePaneStore.getState().root,
-		useDetachedSurfaces.getState().surfaceToWindow,
-		tab.ptyId
-	);
+	const mount = mountOfTerminal(id, root, surfaceToWindow, tab.ptyId);
 	if (mount.where !== 'window') openSessionInPane(id);
 }
 

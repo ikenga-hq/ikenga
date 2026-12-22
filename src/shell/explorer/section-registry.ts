@@ -13,7 +13,12 @@ import {
 
 import { FilesSection } from './sections/files';
 import { ArtifactsSection } from './sections/artifacts';
-import { SessionsSeatsLink, SessionsSection, useProjectSessions } from './sections/sessions';
+import {
+	SessionsNewButton,
+	SessionsSeatsLink,
+	SessionsSection,
+	useSessionsCount,
+} from './sections/sessions';
 import { NgwaProjectSection, useNgwaProjectRowCount } from './sections/ngwa-project';
 import { AutomationsSection } from './sections/automations';
 import { TodosSection } from './sections/todos';
@@ -71,8 +76,14 @@ export const builtInSections: ExplorerSectionDefinition[] = [
 		icon: TerminalSquare,
 		defaultOrder: 2,
 		render: (ctx) => React.createElement(SessionsSection, ctx),
-		useCount: (ctx) => useProjectSessions(ctx.projectId).mine.length,
-		headerActions: (ctx) => React.createElement(SessionsSeatsLink, ctx),
+		useCount: useSessionsCount,
+		headerActions: (ctx) =>
+			React.createElement(
+				React.Fragment,
+				null,
+				React.createElement(SessionsNewButton, ctx),
+				React.createElement(SessionsSeatsLink, ctx)
+			),
 	},
 	{
 		id: 'ngwa-project',

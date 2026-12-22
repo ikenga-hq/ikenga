@@ -467,7 +467,7 @@ pub fn sanitize(mut config: AppLockConfig) -> AppLockConfig {
 /// Cheap to share: the state lives behind an `Arc`, so a PIN check can run on
 /// its own task (see [`AppLockState::unlock`]) and finish even when the
 /// request that started it is dropped.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct AppLockState {
     core: Arc<Core>,
 }

@@ -87,6 +87,7 @@ function ctx(partial: Partial<ContextKeys> = {}): ContextKeys {
 		pinComposerFocus: false,
 		markdownEditorFocus: false,
 		textEditorFocus: false,
+		conversationFocus: false,
 		approveGateDetailFocus: false,
 		...partial,
 	};

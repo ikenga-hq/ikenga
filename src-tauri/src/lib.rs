@@ -475,6 +475,10 @@ pub fn run() {
             // WP-02: runtime state for live Chi children.
             app.manage(Arc::new(ChiRuntime::new()));
 
+            // Conversations (docs/chat/spec.md): the session host on this
+            // app's database and data folder.
+            commands::sessions::install(app.handle());
+
             // Wave 2: Desktop terminal daemon proxy & discovery
             let daemon_info = pty::daemon_client::init_daemon(Some(data_dir.clone()));
             let daemon_state = Arc::new(pty::daemon_client::DaemonState::new(daemon_info));
@@ -1059,6 +1063,21 @@ pub fn run() {
 
             Ok(())
         })
+        // A page that goes away can't close the conversations it follows.
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                if let Some(sockets) = webview.try_state::<commands::sessions::Sockets>() {
+                    sockets.close_webview(webview.label());
+                }
+            }
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                if let Some(sockets) = window.try_state::<commands::sessions::Sockets>() {
+                    sockets.close_webview(window.label());
+                }
+            }
+        })
         // The command list lives in `commands/registry.rs` (WP-19 final slice A).
         .invoke_handler(commands::registry::handler())
         .build(tauri::generate_context!())
@@ -1079,6 +1098,8 @@ pub fn run() {
                 #[cfg(feature = "desktop")]
                 {
                     use tauri::Manager;
+                    // Before the daemon, which relays their open approvals.
+                    commands::sessions::shutdown(_app);
                     if let Some(daemon_state) = _app.try_state::<Arc<pty::daemon_client::DaemonState>>() {
                         daemon_state.shutdown();
                     }

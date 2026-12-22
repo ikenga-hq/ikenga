@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { NotificationRow, SeatView } from '@/lib/tauri-cmd';
+import type { SessionRow } from '@/lib/transport/chat-client';
 import { byUrgency, doingOf, QUIET_AFTER_MS, readSession, stateName } from './session-state';
 
 const NOW = 1_000_000_000;
@@ -61,6 +62,32 @@ describe('readSession', () => {
 			terminalId: 't1',
 			ask: { tool: 'Bash', text: 'git push\norigin', clipped: false, says: null, cwd: null },
 		} as never,
+	});
+
+	it('a conversation is read from its own state, and its requests count as its own', () => {
+		const at = (state: string, needs: NotificationRow[] = []) => {
+			const s = read({
+				ref: 'c1',
+				seat: seat('run'),
+				conversation: { id: 'c1', title: 'Fix login', state } as SessionRow,
+				needs,
+			});
+			return [s.group, s.word, s.task];
+		};
+		expect(at('running')).toEqual(['working', 'working', 'Fix login']);
+		// The seat only says "run", which would read as working for ever.
+		expect(at('idle')).toEqual(['quiet', 'ready', 'Fix login']);
+		expect(at('failed')).toEqual(['quiet', 'failed', 'Fix login']);
+		expect(at('needs_you')).toEqual(['needs', 'needs you', 'Fix login']);
+		const asked = row({
+			action: {
+				...ask.action,
+				kind: 'permission.decide',
+				via: 'session',
+				sessionId: 'c1',
+			} as never,
+		});
+		expect(at('needs_you', [asked])).toEqual(['needs', '4 min', 'git push']);
 	});
 
 	it('a request outranks everything, and says how long it has waited and for what', () => {

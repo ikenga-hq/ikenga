@@ -5,15 +5,17 @@
 // Three sources, in this order:
 //   - what waits on you (`useNeedsYou`, the list the title row counts);
 //   - what the agent's hooks report (`agent-activity`, live);
-//   - the host's seat status, for what no hook has reported in this window
-//     yet. An engine that reports nothing reads "open", never "working".
+//   - the host's word: a conversation's own state, else the seat status, for
+//     what no hook has reported in this window yet. An engine that reports nothing reads "open", never "working".
 //
 // ADR-021: state and the user's own words only, never what a model said.
 
 import { useMemo } from 'react';
-import { askOf, type NeedsYou, terminalOf, useNeedsYou } from '@/lib/queries/needs-you';
+import { askOf, type NeedsYou, sessionOf, useNeedsYou } from '@/lib/queries/needs-you';
 import type { NotificationRow, SeatView } from '@/lib/tauri-cmd';
+import type { SessionRow } from '@/lib/transport/chat-client';
 import { useNow } from '@/lib/use-now';
+import { conversationTitle, STATE_WORD, useConversations } from '@/shell/conversations/store';
 import { type AgentActivity, useAgentActivityStore } from '@/terminal/agent-activity';
 import { NO_LOG, type SessionLog, useSessionLogStore } from '@/terminal/session-log';
 import { type TerminalTab, useTerminalStore } from '@/terminal/session-store';
@@ -57,6 +59,13 @@ export function doingOf(
 	// The host counts a Claude seat live only while a turn runs (§2.1).
 	if (seat?.agent === 'live') return { kind: 'working', tool: null, since: null };
 	return { kind: 'open' };
+}
+
+function conversationDoing({ state }: SessionRow): SessionDoing {
+	if (state === 'running' || state === 'starting') {
+		return { kind: 'working', tool: null, since: null };
+	}
+	return state === 'idle' ? { kind: 'idle', since: null } : { kind: 'open' };
 }
 
 /** "just now", "3 min", "2 h", "4 d". For a narrow column. */
@@ -112,21 +121,27 @@ export function readSession(from: {
 	seat?: SeatView;
 	/** An unseated session whose process is over. */
 	over?: boolean;
+	/** The conversation in it. The server owns it, so its state is the fact. */
+	conversation?: SessionRow;
 	needs: readonly NotificationRow[];
 	activity: AgentActivity | undefined;
 	log: SessionLog | undefined;
 	tab: TerminalTab | undefined;
 	now: number;
 }): SessionState {
-	const { ref, seat, needs, now } = from;
-	const requests = ref ? needs.filter((r) => r.kind === 'permission' && terminalOf(r) === ref) : [];
+	const { ref, seat, conversation, needs, now } = from;
+	const requests = ref ? needs.filter((r) => r.kind === 'permission' && sessionOf(r) === ref) : [];
 	const failure =
 		(ref &&
 			needs.find(
 				(r) => r.kind === 'run_failed' && (r.action as { runId?: unknown } | null)?.runId === ref
 			)) ||
 		null;
-	const doing: SessionDoing = from.over ? { kind: 'over' } : doingOf(from.activity, now, seat);
+	const doing: SessionDoing = from.over
+		? { kind: 'over' }
+		: conversation
+			? conversationDoing(conversation)
+			: doingOf(from.activity, now, seat);
 	const base = { requests, failure, doing };
 	const oldest = requests[0];
 	if (oldest) {
@@ -142,7 +157,15 @@ export function readSession(from: {
 	if (failure) {
 		return { ...base, group: 'needs', word: 'failed', spoken: 'failed', task: failure.title };
 	}
-	const task = taskOf(from.log, from.tab, from.name);
+	const task = conversation
+		? conversationTitle(conversation)
+		: taskOf(from.log, from.tab, from.name);
+	if (conversation && doing.kind === 'open') {
+		const word = STATE_WORD[conversation.state];
+		// Its request can arrive a moment after its state.
+		const group = conversation.state === 'needs_you' ? 'needs' : 'quiet';
+		return { ...base, group, word, spoken: word, task };
+	}
 	if (doing.kind === 'working') {
 		const time = doing.since == null ? null : shortly(now - doing.since);
 		return {
@@ -187,6 +210,7 @@ export function useSessionStates(roster: {
 	const activity = useAgentActivityStore((s) => s.byTerminal);
 	const logs = useSessionLogStore((s) => s.byTerminal);
 	const tabs = useTerminalStore((s) => s.tabs);
+	const { rows: conversations } = useConversations();
 	const { seats, unseated } = roster;
 	return useMemo(() => {
 		const states = new Map<string, SessionState>();
@@ -194,7 +218,7 @@ export function useSessionStates(roster: {
 			key: string,
 			ref: string | null,
 			name: string,
-			more: { seat?: SeatView; over?: boolean }
+			more: { seat?: SeatView; over?: boolean; conversation?: SessionRow }
 		) =>
 			states.set(
 				key,
@@ -210,7 +234,13 @@ export function useSessionStates(roster: {
 				})
 			);
 		for (const seat of seats)
-			read(`seat:${seat.id}`, seatSessionRef(seat), `@${seat.name}`, { seat });
+			read(`seat:${seat.id}`, seatSessionRef(seat), `@${seat.name}`, {
+				seat,
+				conversation:
+					seat.session?.kind === 'run'
+						? conversations.find((c) => c.id === seatSessionRef(seat))
+						: undefined,
+			});
 		for (const u of unseated) {
 			read(`session:${u.id}`, u.id, u.title, {
 				over: u.status !== 'running' && u.status !== 'spawning',
@@ -227,7 +257,7 @@ export function useSessionStates(roster: {
 			elsewhere: needs.rows.filter((r) => !here.has(r.id)).length,
 			now,
 		};
-	}, [seats, unseated, needs, activity, logs, tabs, now]);
+	}, [seats, unseated, needs, activity, logs, tabs, now, conversations]);
 }
 
 const UNKNOWN: SessionState = readSession({

@@ -39,6 +39,8 @@ import { asKnownNotificationAction } from '@/lib/notifications/action-kind';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { type NotificationRow, notificationsList } from '@/lib/tauri-cmd';
 import { isRemoteWebSession } from '@/lib/transport';
+import { openConversation, openRunConversation } from '@/shell/conversations/open';
+import { conversationsEnabled } from '@/shell/conversations/store';
 import { notificationFix } from '@/lib/wsl-health/copy';
 import { cachedWslHealth } from '@/lib/wsl-health/query';
 import { useWslHealthUi } from '@/lib/wsl-health/store';
@@ -85,6 +87,23 @@ function openTerminalButton(terminalId: string | null): NotificationActionButton
 function openTerminalPane(sessionId: string): void {
 	const { focusedId, addTab } = usePaneStore.getState();
 	addTab(focusedId, { kind: 'terminal', sessionId });
+}
+
+/** Nothing while conversations are off: the row then only says what it said
+ *  before they existed. */
+function openConversationButton(
+	sessionId: string,
+	label = 'Open conversation'
+): NotificationActionButton[] {
+	if (!conversationsEnabled()) return [];
+	return [
+		{
+			id: 'open',
+			label,
+			variant: label === 'Answer' ? 'primary' : 'ghost',
+			run: () => openConversation(sessionId),
+		},
+	];
 }
 
 /** What a decision that reached no live ask reads as (review WP78a-R5). */
@@ -363,7 +382,10 @@ export function notificationActionButtons(
 		case 'permission.decide': {
 			// Resolved or expired: the decision is over, never offer a dead
 			// Allow / Deny. Fall back to opening the terminal that asked.
-			const open = openTerminalButton(action.via === 'hooks' ? action.terminalId : null);
+			const open =
+				action.via === 'session'
+					? openConversationButton(action.sessionId)
+					: openTerminalButton(action.terminalId);
 			// Routed to another device (§5.1): no dead Allow / Deny here either.
 			if (!isPermissionAskLive(row, now) || block) return open;
 			// Only the hooks gate has a second way to be answered.
@@ -385,9 +407,11 @@ export function notificationActionButtons(
 			];
 		}
 		case 'open.session':
-			// A question in a conversation is answered there. The conversation
-			// view (docs/chat/spec.md §12, step 3) adds the button.
-			return [];
+			// A question in a conversation is answered there.
+			return openConversationButton(
+				action.sessionId,
+				row.resolvedAt == null && now < action.expiresAtMs ? 'Answer' : undefined
+			);
 		case 'open.terminal': {
 			const [open] = openTerminalButton(action.terminalId ?? action.sessionId);
 			if (!open) return [];
@@ -436,8 +460,21 @@ export function notificationActionButtons(
 		}
 		case 'open.chi_run': {
 			const label = action.status === 'failed' ? 'Open log' : 'Open artifact';
+			const { runId } = action;
 			return [
-				{ id: 'open', label, variant: 'ghost', run: () => navigate('/automations?view=runs') },
+				{
+					id: 'open',
+					label,
+					variant: 'ghost',
+					run: () => {
+						const toRuns = () => navigate('/automations?view=runs');
+						if (!conversationsEnabled()) return toRuns();
+						// A run that is a conversation opens as one.
+						void openRunConversation(runId).then((opened) => {
+							if (!opened) toRuns();
+						});
+					},
+				},
 			];
 		}
 		case 'open.release_notes':

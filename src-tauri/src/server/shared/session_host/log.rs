@@ -47,6 +47,8 @@ pub struct Scan {
     /// Every `client_id` ever accepted, so a resend after a restart is still
     /// recognised.
     pub client_ids: HashSet<String>,
+    /// Attachments of messages that ran.
+    pub attachments: HashSet<String>,
     /// `turn_id` of a turn that started and never ended.
     pub open_turn: Option<String>,
     /// Request ids of permission asks nobody answered.
@@ -88,6 +90,12 @@ impl Scan {
                     self.queued.retain(|q| q["client_id"] != id.as_str());
                     self.client_ids.insert(id);
                 }
+                let blocks = event["content"].as_array().into_iter().flatten();
+                self.attachments.extend(
+                    blocks
+                        .filter(|b| b["type"] == "attachment")
+                        .filter_map(|b| b["id"].as_str().map(str::to_string)),
+                );
             }
             Some("ask_opened") => self.open_asks.extend(text("request_id")),
             Some("ask_resolved") => {

@@ -393,8 +393,11 @@ impl DaemonChi {
         let env = self.env(db, data_dir, home);
         let seen_before = env.cache_dir.is_dir();
         let host = Arc::new(super::shared::session_host::SessionHost::new(env, limits));
-        if self.sessions.set(host.clone()).is_ok() && seen_before {
-            tokio::spawn(async move { host.recover().await });
+        if self.sessions.set(host.clone()).is_ok() {
+            host.keep_tidy();
+            if seen_before {
+                tokio::spawn(async move { host.recover().await });
+            }
         }
     }
 

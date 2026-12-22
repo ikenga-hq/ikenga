@@ -15,6 +15,7 @@
 import { create } from 'zustand';
 
 import { accessPairPending } from '@/lib/access/client';
+import { asKnownNotificationAction } from '@/lib/notifications/action-kind';
 import { type NotificationRow, notificationsList } from '@/lib/tauri-cmd';
 
 import { isPushOpenMessage, type PushMessage } from './sw-logic';
@@ -34,7 +35,7 @@ export function onPushOpenMessage(handler: (msg: PushMessage) => void): () => vo
 /** What a tap turned out to point at, after a live lookup. */
 export type PushOpenOutcome =
 	| { kind: 'ask-open'; row: NotificationRow }
-	| { kind: 'already-answered' }
+	| { kind: 'already-answered'; row?: NotificationRow }
 	| { kind: 'invite'; row: NotificationRow | null }
 	| { kind: 'pairing-pending' }
 	| { kind: 'pairing-gone' }
@@ -62,7 +63,8 @@ export async function resolvePushOpen(
 			if (id === null) return { kind: 'route' };
 			const rows = await deps.notificationsList({ kinds: ['permission'], limit: 200 });
 			const row = rows.find((n) => n.id === id);
-			if (!row || row.resolvedAt) return { kind: 'already-answered' };
+			if (!row) return { kind: 'already-answered' };
+			if (row.resolvedAt) return { kind: 'already-answered', row };
 			return { kind: 'ask-open', row };
 		}
 		case 'invite': {
@@ -119,6 +121,16 @@ export interface PushOpenHandlers {
 	navigate?: (path: string) => void;
 	/** Show one run. Without it a run tap goes to the runs list. */
 	openRun?: (runId: string) => void;
+	/** Open the conversation an approval or a question is in. */
+	openSession?: (sessionId: string) => void;
+}
+
+/** The conversation a tapped approval or question belongs to. */
+function outcomeSessionId(outcome: PushOpenOutcome): string | null {
+	if (outcome.kind !== 'ask-open' && outcome.kind !== 'already-answered') return null;
+	const action = asKnownNotificationAction(outcome.row?.action);
+	if (action?.kind === 'open.session') return action.sessionId;
+	return action?.kind === 'permission.decide' && action.via === 'session' ? action.sessionId : null;
 }
 
 /** Act on one tap: look it up, then open the right surface or say why not. */
@@ -130,6 +142,13 @@ export async function handlePushOpen(
 	const outcome = await resolvePushOpen(msg, deps).catch(
 		(): PushOpenOutcome => ({ kind: 'route' })
 	);
+	const sessionId = opts.openSession ? outcomeSessionId(outcome) : null;
+	if (sessionId && opts.openSession) {
+		// It says itself what is open there and who answered.
+		usePushOpenStore.getState().setNotice(null);
+		opts.openSession(sessionId);
+		return outcome;
+	}
 	usePushOpenStore.getState().setNotice(pushOpenNotice(outcome));
 	if (outcome.kind === 'ask-open' || outcome.kind === 'invite') {
 		window.dispatchEvent(new CustomEvent(OPEN_NOTIFICATIONS_EVENT));
