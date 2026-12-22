@@ -9,6 +9,8 @@ import type { DocOp, SaveState } from './use-text-document';
 interface EditorToolbarProps {
 	mode: 'view' | 'edit';
 	dirty: boolean;
+	/** A restart would lose the draft. */
+	notKept?: boolean;
 	saveState: SaveState;
 	/** A buffer operation is running or queued: Save, Cancel and Done wait. */
 	busy: DocOp | null;
@@ -27,6 +29,7 @@ interface EditorToolbarProps {
 export function EditorToolbar({
 	mode,
 	dirty,
+	notKept,
 	saveState,
 	busy,
 	blocked,
@@ -99,6 +102,11 @@ export function EditorToolbar({
 							>
 								<Loader2 className="h-3 w-3 animate-spin" />
 								Reading the file…
+							</span>
+						)}
+						{dirty && notKept && (
+							<span role="status" className="mr-1 text-xs text-muted-foreground">
+								Save soon: a restart would lose this
 							</span>
 						)}
 						{dirty && (

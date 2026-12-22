@@ -82,6 +82,7 @@ import { changesRoute, openBranches, useGitRepoSummary } from './title-row';
 // WP-41 (D-07 update-flow) — the one status-bar edit this WP makes: swap the
 // plain engine segment for a component that also mirrors a live shell-update
 // download (see that file's header for why it needs its own store).
+import { UnseenTerminals, useUnseenTerminals } from './panes/unseen-terminals';
 import { UpdaterStatusBarProgress } from './updater/status-bar-slot';
 
 /** Ngwa deep links. Phase 1 lands on the pkg surface's matching filter; the
@@ -222,6 +223,7 @@ export function StatusBar() {
 	const project = useShellStore((s) => s.projects.find((p) => p.id === s.activeProjectId) ?? null);
 	const pkgs = usePkgsDerived();
 	const runIds = useLiveRunIds();
+	const unseen = useUnseenTerminals();
 	const snaps = useStatuslineSnapshots();
 	const engine = useNextEngineId();
 	// Browser tabs only (empty on the desktop): this viewer's round trip to the server.
@@ -276,6 +278,7 @@ export function StatusBar() {
 		serverChip && 'server-health',
 		showConnection && 'connection',
 		runs > 0 && 'runs',
+		unseen.length > 0 && 'unseen',
 		'shortcuts',
 		statusMenuRows.length > 0 && 'status-menu',
 	].filter((v): v is string => typeof v === 'string');
@@ -413,6 +416,11 @@ export function StatusBar() {
 						<span>{plural(runs, 'run')}</span>
 					</SegButton>
 				)}
+				<UnseenTerminals
+					unseen={unseen}
+					className={BUTTON}
+					tabIndex={rovingId === 'unseen' ? 0 : -1}
+				/>
 				{scoped ? (
 					<ReadOnly
 						id="cost"

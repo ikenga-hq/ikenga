@@ -644,3 +644,18 @@ for (const mode of ['dark', 'light'] as const) {
 		await expect(tab(page)).toBeVisible();
 	});
 }
+
+test('a file being written says so, and is looked at again soon', async ({ page }) => {
+	const writing = { ...ROUND, lock: 'changing', parts: [], seen: 'changing-1' };
+	await boot(page, {
+		changes_view: changes([writing]),
+		changes_file: { file: writing },
+	});
+	await expect(row(page, 'round.ts')).toContainText('being written');
+	await row(page, 'round.ts').getByRole('button').click();
+	await expect(row(page, 'round.ts').getByRole('checkbox')).toBeDisabled();
+	await setMockResponse(page, 'changes_view', FULL);
+	await setMockResponse(page, 'changes_file', ROUND_DETAIL);
+	// Well before the usual five seconds.
+	await expect(page.getByText('Lines 9 to 12')).toBeVisible({ timeout: 3000 });
+});

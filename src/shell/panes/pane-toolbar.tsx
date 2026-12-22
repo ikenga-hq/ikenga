@@ -10,6 +10,8 @@ import {
 	History,
 	Link as LinkIcon,
 	Monitor,
+	Maximize2,
+	Minimize2,
 	MoreHorizontal,
 	Pin as PinIcon,
 	RefreshCw,
@@ -24,7 +26,8 @@ import {
 	ZoomOut,
 } from 'lucide-react';
 import type { PaneId, PaneView } from '@/lib/panes/types';
-import { usePaneStore } from '@/lib/panes/pane-store';
+import { labelFor } from '@/lib/keymap/registry';
+import { isMaximised, usePaneStore } from '@/lib/panes/pane-store';
 import { findLeaf } from '@/lib/panes/pane-reducer';
 import { guardedClosePane } from '@/lib/panes/unsaved-guard';
 import { hasAddressBar } from '@/lib/panes/pane-address';
@@ -81,6 +84,7 @@ const PANE_MENU_ICONS: Readonly<Record<string, ReactNode>> = {
 	'pane.forward': <ArrowRight className="h-3.5 w-3.5" />,
 	'pane.split-right': <SplitSquareHorizontal className="h-3.5 w-3.5" />,
 	'pane.split-down': <SplitSquareVertical className="h-3.5 w-3.5" />,
+	'pane.maximise': <Maximize2 className="h-3.5 w-3.5" />,
 	'viewer.open-in-browser': <ExternalLink className="h-3.5 w-3.5" />,
 	'viewer.toggle-source': <Code2 className="h-3.5 w-3.5" />,
 	'reveal-files': <FolderOpen className="h-3.5 w-3.5" />,
@@ -200,6 +204,7 @@ export function PaneTools({ paneId, onRefresh, history, onPinToArtifacts }: Pane
 			>
 				<RefreshCw className="h-3.5 w-3.5" />
 			</IconButton>
+			<MaximiseButton paneId={paneId} />
 			<DropdownMenu>
 				<DropdownMenuTrigger asChild>
 					<IconButton
@@ -240,6 +245,38 @@ export function PaneTools({ paneId, onRefresh, history, onPinToArtifacts }: Pane
 	);
 }
 
+/** One pane, or all of them again. Nothing to do with only one. */
+function MaximiseButton({ paneId }: { paneId: PaneId }) {
+	const toggle = usePaneStore((s) => s.toggleMaximised);
+	const count = usePaneStore((s) => s.leafCount());
+	const maximised = usePaneStore(isMaximised);
+	if (count < 2) return null;
+	const key = labelFor('pane.maximise');
+	if (maximised) {
+		return (
+			<button
+				type="button"
+				onClick={() => toggle(paneId)}
+				title={key}
+				className="flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-xs)] px-2 text-xs text-muted-foreground outline-none hover:bg-[var(--bg-raised)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+			>
+				<Minimize2 aria-hidden className="h-3.5 w-3.5" />
+				Show all {count} panes
+			</button>
+		);
+	}
+	return (
+		<IconButton
+			onClick={() => toggle(paneId)}
+			title={`Maximise this pane (${key})`}
+			aria-label="Maximise this pane"
+			className={cn(PANE_TOOLS_HOVER, PANE_TOOLS_FOCUS)}
+		>
+			<Maximize2 className="h-3.5 w-3.5" />
+		</IconButton>
+	);
+}
+
 /** The pane `⋯` menu (G-ACTIONS §1.3 `pane`), resolved from the effective
  *  model while it is open. */
 function PaneMenuBody({
@@ -257,6 +294,7 @@ function PaneMenuBody({
 		return leaf?.tabs[leaf.activeTabIdx];
 	});
 
+	const maximised = usePaneStore(isMaximised);
 	const splitDisabled = !canSplit;
 	const closeDisabled = leafCount <= 1;
 	const canCopyPath = Boolean(activeTab && hasAddressBar(activeTab));
@@ -296,6 +334,8 @@ function PaneMenuBody({
 				case 'pane.split-right':
 				case 'pane.split-down':
 					return splitDisabled ? 'Max 6 panes' : false;
+				case 'pane.maximise':
+					return leafCount < 2 ? 'This is the only pane' : false;
 				case 'viewer.open-in-browser':
 				case 'viewer.copy-url':
 					return isHtmlArtifact ? false : HTML_ONLY_REASON;
@@ -317,6 +357,7 @@ function PaneMenuBody({
 			'pane.forward': 'Forward',
 			'pane.split-right': 'Split right',
 			'pane.split-down': 'Split down',
+			'pane.maximise': maximised ? `Show all ${leafCount} panes` : 'Maximise this pane',
 			'copy-path': 'Copy path',
 			'files.download': downloadLabel(),
 			'files.share': 'Share…',
@@ -336,6 +377,7 @@ function PaneMenuBody({
 			...pkg.handlers,
 			'pane.split-right': () => splitPane(paneId, 'horizontal'),
 			'pane.split-down': () => splitPane(paneId, 'vertical'),
+			'pane.maximise': () => usePaneStore.getState().toggleMaximised(paneId),
 			'copy-path': () => {
 				if (tabPath !== undefined) void copyText(tabPath);
 			},

@@ -18,6 +18,7 @@ import {
 } from '@/shell/conversations/store';
 import { NAV_GROUPS } from '@/shell/nav-config';
 import { createClaudeTerminalSession, createTerminalSession } from '@/terminal/single-terminal';
+import { TerminalGlyph, useTerminalName, useUnseenTerminals } from './unseen-terminals';
 
 interface NewTabMenuProps {
 	leaf: LeafNode;
@@ -53,6 +54,8 @@ export function NewTabMenu({ leaf, open, onClose, anchor }: NewTabMenuProps) {
 	const [search, setSearch] = useState('');
 	const conversationsOn = useConversationsEnabled();
 	const { rows: conversations } = useConversations();
+	const unseen = useUnseenTerminals();
+	const nameOf = useTerminalName();
 
 	if (!open || !anchor) return null;
 
@@ -80,6 +83,23 @@ export function NewTabMenu({ leaf, open, onClose, anchor }: NewTabMenuProps) {
 					<Command.Empty className="py-4 text-center text-xs text-muted-foreground">
 						No matches.
 					</Command.Empty>
+
+					{unseen.length > 0 && (
+						<Command.Group
+							heading="Running, not open here"
+							className="text-xs text-muted-foreground"
+						>
+							{unseen.map((t) => (
+								<MenuItem
+									key={t.id}
+									value={`${nameOf(t.id)} ${t.id}`}
+									onSelect={() => commit({ kind: 'terminal', sessionId: t.id })}
+									leading={<TerminalGlyph tab={t} />}
+									label={nameOf(t.id)}
+								/>
+							))}
+						</Command.Group>
+					)}
 
 					{conversationsOn && (
 						<Command.Group

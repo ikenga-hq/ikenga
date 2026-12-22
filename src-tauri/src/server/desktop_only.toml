@@ -88,6 +88,10 @@ reason = "Resolves a pending actions/menus round trip that targets the main nati
 tag = "desktop-only-forever"
 reason = "Reply path for a native child-webview pane, round-tripping via Tauri IPC (child-webview-pane category)."
 
+[iyke_close_done]
+tag = "desktop-only-forever"
+reason = "FE callback telling the iyke bridge what closing a pane did; the bridge's pane routes exist only in the Tauri app process."
+
 [iyke_dom_done]
 tag = "desktop-only-forever"
 reason = "Resolves a pending DOM-query oneshot that was requested against the app's own rendered webview (window/webview inspection)."

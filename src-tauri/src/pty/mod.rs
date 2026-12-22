@@ -265,8 +265,12 @@ pub struct TerminalDescriptor {
     pub cwd: String,
     pub argv: Vec<String>,
     pub status: &'static str,
+    /// The process in front of it right now.
     pub pid: Option<i32>,
     pub foreground_command: Option<foreground::ForegroundProcess>,
+    /// The process it was opened with. In front itself, a shell is at its
+    /// prompt.
+    pub child_pid: Option<u32>,
     pub created_at: u64,
     pub exited_at: Option<u64>,
     pub exit_code: Option<i32>,
@@ -935,6 +939,7 @@ impl PtyManager {
                     .and_then(|master| master_process_group_leader(&**master))
                     .and_then(foreground::lookup)
             },
+            child_pid: session.pid,
             created_at: session.created_at,
             exited_at: exited.then(|| session.exited_at.load(Ordering::Relaxed)),
             exit_code: exited.then(|| session.exit_code.load(Ordering::Relaxed)),

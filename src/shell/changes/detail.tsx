@@ -102,6 +102,8 @@ export function FileDetail({
 		queryKey: queryKeys.changes.file(root, file.path, file.seen),
 		queryFn: () => changesFile(root, file.path),
 		staleTime: Number.POSITIVE_INFINITY,
+		// Read in the middle of a save: its lines come once that is done.
+		refetchInterval: (q) => (q.state.data?.file.lock === 'changing' ? 1000 : false),
 		// The lines stay up while a tick re-reads them.
 		placeholderData: (was) => (was?.file.path === file.path ? was : undefined),
 		retry: false,
