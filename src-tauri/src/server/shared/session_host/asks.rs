@@ -130,3 +130,17 @@ pub async fn record_question(
 pub async fn resolve(db: &PaDb, key: &str) {
     notifications::resolve_key_with_db(db, key).await;
 }
+
+/// Remove every notification of a session: its approvals, its questions and
+/// how its turns ended.
+pub async fn forget(db: &PaDb, session: &str) -> Result<(), String> {
+    let pool = db.ensure_pool().await?;
+    for prefix in [
+        ask_key(session, ""),
+        question_key(session, ""),
+        format!("run:{session}:"),
+    ] {
+        notifications::delete_with_key_prefix(&pool, &prefix).await?;
+    }
+    Ok(())
+}

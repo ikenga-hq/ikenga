@@ -93,6 +93,7 @@ const DAEMON_ONLY_VERBS: &[&str] = &[
     "server_open_terminals",
     "session_archive",
     "session_create",
+    "session_delete",
     "session_events",
     "session_get",
     "session_list",
