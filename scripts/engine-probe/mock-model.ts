@@ -9,6 +9,8 @@
 //   PROBE:shell:<cmd>     call the engine's shell tool with <cmd>
 //   PROBE:read:<path>     call the engine's file-reading tool with <path>
 //   PROBE:tool:<name>:<input>  call any tool; <input> is its JSON in base64
+//   PROBE:free:<name>:<input>  the same for a tool that takes plain text
+//   PROBE:say:<text>      reply with <text>, which is in base64
 //   PROBE:look            say which pictures came with the message
 //   PROBE:question        call the engine's ask-the-user tool
 //   PROBE:slow            stream slowly for up to 60 s (for interrupts)
@@ -33,13 +35,15 @@ export interface ModelRequest {
 type Plan =
 	| { kind: 'text'; text: string }
 	| { kind: 'slow' }
-	| { kind: 'tool'; name: string; input: Json };
+	| { kind: 'tool'; name: string; input: Json }
+	/** A tool that takes text, not JSON (Codex: `apply_patch`, `exec`). */
+	| { kind: 'free'; name: string; text: string };
 
 const flat = (c: Json): string =>
 	typeof c === 'string'
 		? c
 		: Array.isArray(c)
-			? c.map((p) => flat(p?.text ?? p?.content ?? p?.output ?? '')).join('\n')
+			? c.map((p) => flat(p?.text ?? p?.content ?? p?.output ?? p?.encrypted_content ?? '')).join('\n')
 			: '';
 
 const lastDirective = (s: string): string | null => {
@@ -51,7 +55,9 @@ const lastDirective = (s: string): string | null => {
 export function readRequest(api: ModelRequest['api'], body: Json): ModelRequest & { all: string } {
 	const items: Json[] = api === 'responses' ? asArray(body.input) : asArray(body.messages);
 	// Codex groups some tools in a namespace; list those as `namespace/name`.
-	const tools = asArray(body.tools)
+	// To its newer models it sends them all in the input instead.
+	const listed = items.filter((m) => m?.type === 'additional_tools').flatMap((m) => m.tools);
+	const tools = [...asArray(body.tools), ...listed]
 		.flatMap((t: Json) =>
 			t?.type === 'namespace'
 				? asArray(t.tools).map((x: Json) => `${t.name}/${x.name}`)
@@ -71,13 +77,18 @@ export function readRequest(api: ModelRequest['api'], body: Json): ModelRequest 
 		} else if (typeof m?.type === 'string' && m.type.endsWith('_call_output')) {
 			toolResult =
 				typeof m.output === 'string' ? m.output : flat(m.output) || JSON.stringify(m.output);
-		} else if (m?.role === 'user') {
+		} else if (m?.role === 'user' || m?.type === 'agent_message') {
 			const d = lastDirective(flat(m.content));
 			if (d) {
 				directive = d;
 				pictures = blocks.flatMap((b: Json) => {
 					if (b?.type === 'image') return [String(b.source?.media_type)];
-					const url = b?.type === 'image_url' ? String(b.image_url?.url) : '';
+					const url =
+						b?.type === 'image_url'
+							? String(b.image_url?.url)
+							: b?.type === 'input_image'
+								? String(b.image_url)
+								: '';
 					return /^data:([^;]+)/.exec(url)?.slice(1) ?? [];
 				});
 				toolResult = null;
@@ -89,6 +100,25 @@ export function readRequest(api: ModelRequest['api'], body: Json): ModelRequest 
 
 function asArray(v: Json): Json[] {
 	return Array.isArray(v) ? v : typeof v === 'string' ? [{ role: 'user', content: v }] : [];
+}
+
+/** Codex's newer models call most tools from a script they write (`exec`). */
+const SCRIPT_TOOL = 'functions/exec';
+
+/** A call by the name a script has for the tool, whichever way this model
+ *  has to make it. */
+function call(r: ModelRequest, name: string, input: Json): Plan {
+	const known = r.tools.find((t) =>
+		[t, t.replace('/', '__'), t.replace('functions/', '')].includes(name)
+	);
+	const direct = known?.replace('functions/', '');
+	if (direct || !r.tools.includes(SCRIPT_TOOL)) {
+		return typeof input === 'string'
+			? { kind: 'free', name: direct ?? name, text: input }
+			: { kind: 'tool', name: direct ?? name, input };
+	}
+	const run = `await tools.${name}(${JSON.stringify(input)})`;
+	return { kind: 'free', name: 'exec', text: `const r = ${run}; text(r?.output ?? r ?? 'done');` };
 }
 
 const SHELL_TOOLS = ['Bash', 'bash', 'exec_command', 'shell_command', 'shell', 'local_shell'];
@@ -105,20 +135,30 @@ function plan(r: ReturnType<typeof readRequest>): Plan {
 	if (d === 'recall') {
 		return { kind: 'text', text: r.all.includes(CODEWORD) ? 'RECALL yes' : 'RECALL no' };
 	}
+	if (d.startsWith('say:')) return { kind: 'text', text: atob(d.slice('say:'.length)) };
 	if (d === 'look') return { kind: 'text', text: `PICTURES ${r.pictures.join(',') || 'none'}` };
 	if (d.startsWith('read:')) {
 		const path = d.slice('read:'.length);
+		// Codex reads with commands.
+		if (r.tools.includes('exec_command') || r.tools.includes(SCRIPT_TOOL)) {
+			return call(r, 'exec_command', { cmd: `cat '${path}'` });
+		}
 		return r.tools.includes('read')
 			? { kind: 'tool', name: 'read', input: { filePath: path } }
 			: { kind: 'tool', name: 'Read', input: { file_path: path } };
 	}
 	if (d.startsWith('tool:')) {
 		const [, name, input] = d.split(':');
-		return { kind: 'tool', name, input: JSON.parse(atob(input)) };
+		return call(r, name, JSON.parse(atob(input)));
+	}
+	if (d.startsWith('free:')) {
+		const [, name, text] = d.split(':');
+		return call(r, name, atob(text));
 	}
 	if (d.startsWith('shell:')) {
 		const cmd = d.slice('shell:'.length);
-		const name = SHELL_TOOLS.find((t) => r.tools.includes(t));
+		const scripted = r.tools.includes(SCRIPT_TOOL);
+		const name = SHELL_TOOLS.find((t) => r.tools.includes(t) || (scripted && t === 'exec_command'));
 		if (!name) return { kind: 'text', text: `NO_SHELL_TOOL in ${r.tools.join(',')}` };
 		const input =
 			name === 'exec_command'
@@ -126,27 +166,26 @@ function plan(r: ReturnType<typeof readRequest>): Plan {
 				: name === 'shell'
 					? { command: ['bash', '-lc', cmd] }
 					: { command: cmd, description: 'probe command' };
-		return { kind: 'tool', name, input };
+		return call(r, name, input);
 	}
 	if (d === 'question') {
-		const name = r.tools.find((t) => QUESTION_TOOLS.includes(t.split('/').pop() ?? ''));
+		let name = r.tools.find((t) => QUESTION_TOOLS.includes(t.split('/').pop() ?? ''));
+		// Codex has it, and leaves its models to find it.
+		if (!name && r.tools.includes('tool_search')) name = 'message_user/request_user_input';
+		if (!name && r.tools.includes(SCRIPT_TOOL)) name = 'message_user__request_user_input';
 		if (!name) return { kind: 'text', text: `NO_QUESTION_TOOL in ${r.tools.join(',')}` };
 		const options = [
 			{ label: 'Red', description: 'the red one' },
 			{ label: 'Green', description: 'the green one' },
 		];
 		const q = { question: 'Which colour?', header: 'Colour', options };
-		return {
-			kind: 'tool',
-			name,
-			input: {
-				questions: [
-					name.endsWith('request_user_input')
-						? { ...q, id: 'colour' }
-						: { ...q, multiSelect: false },
-				],
-			},
-		};
+		return call(r, name, {
+			questions: [
+				name.endsWith('request_user_input')
+					? { ...q, id: 'colour' }
+					: { ...q, multiSelect: false },
+			],
+		});
 	}
 	return { kind: 'text', text: 'Hello from the scripted model.' };
 }
@@ -269,7 +308,21 @@ async function* responses(p: Plan, model: string): AsyncGenerator<[string, Json]
 	};
 	yield ['response.created', { type: 'response.created', response }];
 	let item: Json;
-	if (p.kind === 'tool') {
+	if (p.kind === 'free') {
+		item = {
+			type: 'custom_tool_call',
+			id: id('ctc'),
+			call_id: id('call'),
+			name: p.name,
+			input: p.text,
+			status: 'completed',
+		};
+		const added = { ...item, input: '', status: 'in_progress' };
+		yield [
+			'response.output_item.added',
+			{ type: 'response.output_item.added', output_index: 0, item: added },
+		];
+	} else if (p.kind === 'tool') {
 		const [name, namespace] = p.name.split('/').reverse();
 		item = {
 			type: 'function_call',

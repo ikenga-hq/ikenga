@@ -217,7 +217,7 @@ pub struct Place {
 }
 
 /// Files that decide what runs later. Changing one is never just an edit.
-fn sets_up_what_runs(path: &str) -> bool {
+pub fn sets_up_what_runs(path: &str) -> bool {
     const FOLDERS: &[&str] = &[
         ".git",
         ".opencode",
@@ -246,7 +246,7 @@ impl Place {
     }
 
     /// In the project, links followed, and not where keys are kept.
-    fn is_plain(&self, path: &str) -> bool {
+    pub fn is_plain(&self, path: &str) -> bool {
         classify("Read", &json!({ "file_path": path }), Some(&self.cwd)) == Sensitivity::NONE
     }
 
@@ -304,7 +304,7 @@ pub fn decide(
     }
 }
 
-fn self_or_attached(place: &Place, path: &str) -> bool {
+pub fn self_or_attached(place: &Place, path: &str) -> bool {
     !is_secret_path(path) && (place.is_plain(path) || place.is_attachment(path))
 }
 

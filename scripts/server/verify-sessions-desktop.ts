@@ -1,11 +1,11 @@
 #!/usr/bin/env bun
 // Conversations in the desktop app, end to end (docs/chat/spec.md §6): the
 // real app in a virtual display, the app's own client in its webview, and the
-// real `claude` or `opencode` against the engine probe's scripted model. Throwaway home; no
+// real `claude`, `opencode` or `codex` against the engine probe's scripted model. Throwaway home; no
 // account, no network, no cost. Linux only; needs Xvfb and dbus-run-session.
 //
 //   cargo build --bin ikenga-desktop      (in src-tauri)
-//   bun run scripts/server/verify-sessions-desktop.ts [path/to/ikenga-desktop] [claude|opencode]
+//   bun run scripts/server/verify-sessions-desktop.ts [path/to/ikenga-desktop] [claude|opencode|codex]
 //
 // Takes port 1420, where a debug build looks for its page.
 
