@@ -67,19 +67,19 @@ mod tests {
     fn role_resolves_from_catalog_when_model_unset() {
         assert_eq!(
             resolve_model(None, Some("chi")).as_deref(),
-            Some("claude-sonnet-5-5")
+            Some("claude-sonnet-5-6")
         );
         assert_eq!(
             resolve_model(None, Some("pane")).as_deref(),
-            Some("claude-sonnet-5-5")
+            Some("claude-sonnet-5-6")
         );
         assert_eq!(
             resolve_model(None, Some("plan")).as_deref(),
-            Some("claude-opus-5-5")
+            Some("claude-opus-5-6")
         );
         assert_eq!(
             resolve_model(Some(""), Some("plan")).as_deref(),
-            Some("claude-opus-5-5")
+            Some("claude-opus-5-6")
         );
     }
 

@@ -137,6 +137,14 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("chi_run", req!(owner[Dispatch])),
     ("chi_resume", req!(owner[Dispatch])),
     ("chi_cancel", req!(owner[Dispatch])),
+    // ── conversations (docs/chat/spec.md §9): a share reads the ones inside
+    // its project; it never starts or changes one. ──
+    ("session_get", req!(shared[Sessions])),
+    ("session_list", req!(shared[Sessions])),
+    ("session_events", req!(shared[Sessions])),
+    ("session_create", req!(owner[Dispatch])),
+    ("session_rename", req!(owner[Dispatch])),
+    ("session_archive", req!(owner[Dispatch])),
     // ── Chi seats (owner-class: a share never reaches the seat store) ──
     ("seats_list", req!(owner[Sessions])),
     ("seats_get", req!(owner[Sessions])),

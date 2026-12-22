@@ -27,6 +27,7 @@ pub const RESOLVED_DEFAULT_FIELDS: &[&str] = &[
     "workspace.artifact.showResolved",
     "workspace.notifications.mutedKinds",
     "workspace.dailyAddress",
+    "workspace.conversations",
     "storage.screenshotDirectory",
     "about.updates.autoCheck",
     "about.updates.autoInstallApp",
@@ -55,6 +56,7 @@ pub const PERSONAL_ONLY_FIELDS: &[&str] = &[
     "workspace.notifications",
     "workspace.notifications.mutedKinds",
     "workspace.dailyAddress",
+    "workspace.conversations",
     "storage.screenshotDirectory",
     "about.updates",
     "about.updates.autoCheck",
@@ -524,6 +526,7 @@ pub fn is_known_field(path: &str) -> bool {
             | "workspace.notifications"
             | "workspace.notifications.mutedKinds"
             | "workspace.dailyAddress"
+            | "workspace.conversations"
             | "storage.screenshotDirectory"
             | "about.updates"
             | "about.updates.autoCheck"
@@ -573,7 +576,8 @@ fn validate_field(path: &str, value: &Value) -> Result<(), String> {
         "workspace.claudeBrowserMode" => ensure_enum(value, &["layered", "roots"], &invalid),
         "workspace.claudeWatchEnabled"
         | "workspace.sidebarCollapsed"
-        | "workspace.dailyAddress" => ensure_bool(value, &invalid),
+        | "workspace.dailyAddress"
+        | "workspace.conversations" => ensure_bool(value, &invalid),
         "workspace.explorerSections" => ensure_array(value, &invalid),
         "workspace.onboarding"
         | "workspace.artifact"
@@ -702,6 +706,8 @@ pub fn default_value(path: &str) -> Option<Value> {
         "workspace.notifications.mutedKinds" => Some(Value::Array(Vec::new())),
         // WP-39 / D-04: the Project dashboard's day-start summary, on by default.
         "workspace.dailyAddress" => Some(Value::Bool(true)),
+        // docs/chat/spec.md §11: off until the conversation view ships.
+        "workspace.conversations" => Some(Value::Bool(false)),
         "storage.screenshotDirectory" => Some(Value::Null),
         "about.updates.autoCheck" => Some(Value::Bool(true)),
         "about.updates.autoInstallApp" => Some(Value::Bool(false)),
@@ -1464,6 +1470,24 @@ mod tests {
         let mut project = SettingsDocument::default();
         project.set_field(path, serde_json::json!(["update"])).unwrap();
         assert!(project.project_overlay().get_field(path).is_none());
+    }
+
+    /// docs/chat/spec.md §11: a project file must not switch it on.
+    #[test]
+    fn conversations_field_is_personal_bool_defaulting_off() {
+        let path = "workspace.conversations";
+        assert!(is_known_field(path));
+        assert!(is_personal_only_field(path));
+        assert_eq!(
+            SettingsDocument::default().resolved().get_field(path),
+            Some(&serde_json::json!(false))
+        );
+        let mut project = SettingsDocument::default();
+        project.set_field(path, serde_json::json!(true)).unwrap();
+        assert!(project.project_overlay().get_field(path).is_none());
+        assert!(
+            SettingsDocument::parse(br#"{"version":1,"workspace":{"conversations":1}}"#).is_err()
+        );
     }
 
     /// WP-39: `workspace.dailyAddress` — personal-only bool, default `true`.
