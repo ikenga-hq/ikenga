@@ -45,7 +45,7 @@ Not drawn: the button that replaces the sidebar below 1100 px.
 
 ## Images, video and documents
 
-Requested by the user on 2026-12-22. The details below are proposals. See `#media`, `#viewer`, `#document`, `#blocked` and `#attach`.
+Requested by the user on 2026-12-22, who also decided that viewing and attaching ship together. The other details below are proposals. See `#media`, `#viewer`, `#document`, `#blocked` and `#attach`.
 
 The app already has viewers for images, video, audio, PDF, Word (.docx), Excel, CSV, JSON, Markdown, HTML and code (`src/viewer/auto-router.tsx`). The conversation previews files and opens those viewers. It needs no new renderers.
 
@@ -152,7 +152,7 @@ The spec was not changed. These are gaps or tensions the design ran into.
 6. **§9.2: `disabledReason` wording.** "Needs dispatch — this device is View only" uses an internal word. The design adds a plain sentence above it.
 7. **§9.4: the phone header.** The current header shows the person, the server and "Forget this device". The design keeps the first two above the tabs and needs a home for the last.
 8. **§6.3: which files get a preview?** `artifact` is the only file event. A picture made by a command, such as a screenshot script, appears only as text in its output. The host needs a file event with path, type and size, or a rule for finding them.
-9. **§6.1: how a file gets to the server.** `prompt` has `content[]`, which can carry or point to a file, but no upload path, progress or storage place is defined. The spec leaves attachments to phase 7. Viewing files doesn't depend on that and could ship with the first view.
+9. **§6.1: how a file gets to the server.** `prompt` has `content[]`, which can carry or point to a file, but no upload path, progress or storage place is defined. The spec leaves attachments to phase 7, but viewing and attaching now ship together (decided by the user on 2026-12-22). So the spec needs to define the upload and move attachments to the same phase as viewing.
 10. **§5: `DriverCaps` covers images only.** Other attachments could be saved on the server and passed to the engine as a path. An engine without images would then get the path too, or refuse; the spec should say which.
 11. **Files change after a turn.** Previews show the file as it is now, not as it was. The design says so only when a file is gone.
 12. **iPhone photos are often HEIC,** which the viewer can't show. The upload should convert them to JPEG.
