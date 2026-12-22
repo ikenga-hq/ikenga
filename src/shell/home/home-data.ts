@@ -112,6 +112,8 @@ const doingRank = { working: 0, silent: 1, open: 2, idle: 3 } as const;
 export interface Sessions {
 	/** Working ones first. Those with a request waiting are not among them. */
 	open: OpenSession[];
+	/** Open, with a request waiting on you. */
+	waiting: OpenSession[];
 	/** Everything open, the ones waiting on you included. */
 	total: number;
 	/** Newest first; only what can really be resumed. */
@@ -159,20 +161,20 @@ export function useSessions(needs: readonly NotificationRow[], now: number): Ses
 		const agents = mine.filter((t) => isAgentTab(t) || seatOf.has(t.id));
 		const openTabs = agents.filter((t) => isOpenTab(t) && activity[t.id]?.state !== 'ended');
 
-		const open: OpenSession[] = openTabs
-			.filter((t) => !waiting.has(t.id) && !t.permissionPending)
-			.map((t) => {
-				const name = nameOf(t.id);
-				const engine = seatOf.get(t.id)?.engine_id ?? terminalEngine(t);
-				return {
-					key: t.id,
-					name,
-					about: aboutOf(t, name),
-					engine: engine ? engineShort(engine) : (t.spec.wrap?.engine ?? 'claude'),
-					doing: doingOf(activity[t.id], now),
-					terminalId: t.id,
-				};
-			});
+		const asks = (t: TerminalTab) => waiting.has(t.id) || Boolean(t.permissionPending);
+		const describe = (t: TerminalTab): OpenSession => {
+			const name = nameOf(t.id);
+			const engine = seatOf.get(t.id)?.engine_id ?? terminalEngine(t);
+			return {
+				key: t.id,
+				name,
+				about: aboutOf(t, name),
+				engine: engine ? engineShort(engine) : (t.spec.wrap?.engine ?? 'claude'),
+				doing: doingOf(activity[t.id], now),
+				terminalId: t.id,
+			};
+		};
+		const open = openTabs.filter((t) => !asks(t)).map(describe);
 		for (const r of runs ?? []) {
 			const since = Date.parse(r.started_at ?? '');
 			open.push({
@@ -224,6 +226,7 @@ export function useSessions(needs: readonly NotificationRow[], now: number): Ses
 
 		return {
 			open,
+			waiting: openTabs.filter(asks).map(describe),
 			total: openTabs.length + (runs?.length ?? 0),
 			past,
 			runs: partOf(runsQuery, runs),

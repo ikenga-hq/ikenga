@@ -16,10 +16,9 @@ import { formatRelativeTime } from '@/lib/relative-time';
 import { isSidebarHidden, useShellStore } from '@/lib/shell/shell-store';
 import { toast } from '@/lib/toast';
 import { openBoard } from '@/shell/chi-board/board-store';
-import { openSessionInPane, resumeSeat } from '@/shell/companion/seat-actions';
+import { openSessionInPane } from '@/shell/companion/seat-actions';
 import { useSessionFigures } from '@/shell/companion/seat-sessions';
 import { PanelButton, StateMark } from '@/shell/notifications/needs-you-row';
-import { useTerminalStore } from '@/terminal/session-store';
 import {
 	type OpenSession,
 	type Part,
@@ -32,6 +31,7 @@ import {
 import { useHomeView } from './home-view';
 import { InstructionBox } from './instruction-box';
 import { NeedsList } from './needs-list';
+import { resumePast } from './resume';
 import { Failed, Row, RowIcon, Section } from './section';
 import { doingText, headingFor, pastText, sublineFor } from './words';
 
@@ -68,24 +68,13 @@ function SessionRow({ session, now }: { session: OpenSession; now: number }) {
 	);
 }
 
-async function resume(past: PastSession): Promise<void> {
-	if ('seat' in past.resume) {
-		const terminalId = await resumeSeat(past.resume.seat);
-		if (terminalId) openSessionInPane(terminalId);
-		return;
-	}
-	const { terminalId } = past.resume;
-	useTerminalStore.getState().resumeConversation(terminalId);
-	openSessionInPane(terminalId);
-}
-
 function PastRow({ past, now }: { past: PastSession; now: number }) {
 	const { amt } = useSessionFigures(past.ref);
 	const [busy, setBusy] = useState(false);
 	const run = () => {
 		if (busy) return;
 		setBusy(true);
-		void resume(past).finally(() => setBusy(false));
+		void resumePast(past).finally(() => setBusy(false));
 	};
 	return (
 		<Row
