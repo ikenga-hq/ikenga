@@ -14,6 +14,7 @@ import { useIykeControlListener } from '@/lib/iyke/control-listener';
 import { useIykeShellSync } from '@/lib/iyke/use-iyke-shell-sync';
 import { markLayoutRestored } from '@/lib/panes/layout-restored';
 import { loadPaneTree, persistPaneTree, type PaneTreeSnapshot } from '@/lib/panes/pane-persistence';
+import type { PaneNode } from '@/lib/panes/types';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useRouterPaneSync } from '@/lib/panes/router-pane-sync';
 import { applyBootDeepLink, urlPathForView } from '@/lib/panes/url-sync';
@@ -46,18 +47,32 @@ function noop(): void {}
 
 const useDesktopIykeShellSync = pickIykeShellSync();
 
+/** One pane with one tab on `/`: what a fresh start shows. */
+function isJustHome(root: PaneNode): boolean {
+	const only = root.type === 'leaf' && root.tabs.length === 1 ? root.tabs[0] : null;
+	return only?.kind === 'route' && only.path === '/';
+}
+
 /**
  * Hydrate the pane store from the restored layout. In a remote web session
  * the first pane opened the page URL's route before the saved layout
  * arrived; keep that deep link over the restored layout (url-sync.ts). The
  * link is read from the store at hydrate time, so a navigation made while
  * the layout loaded survives too. Desktop hydrates the snapshot as saved.
+ *
+ * A snapshot that is only the starting page has nothing to restore, so panes
+ * and tabs already opened while it loaded are kept instead of wiped.
  */
 export function hydrateRestoredLayout(
 	snapshot: PaneTreeSnapshot,
 	web: boolean = isRemoteWebSession()
 ): void {
 	const store = usePaneStore.getState();
+	if (isJustHome(snapshot.root) && !isJustHome(store.root)) {
+		const { root, focusedId, closedHistory } = store;
+		store.hydrate({ root, focusedId, closedHistory: [...snapshot.closedHistory, ...closedHistory] });
+		return;
+	}
 	const deepLink = web ? urlPathForView(store.focusedView()) : null;
 	store.hydrate(applyBootDeepLink(snapshot, deepLink));
 }

@@ -11,3 +11,4 @@ A new Home. It opens on what needs you, then a place to give the next instructio
 - Home replaces the daily address, so its setting in Settings › Workspace and its button in the title row are gone.
 - In windows under 1100 px the sidebar folds away behind a "Files and sessions" button, and returns when there is room.
 - The status bar's cost now reads "in running sessions", which is what it always added up.
+- Panes opened in the first moments after start are no longer wiped when the saved layout turns out to be empty.
