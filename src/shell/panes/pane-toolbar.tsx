@@ -1,6 +1,7 @@
 import {
 	ArrowLeft,
 	ArrowRight,
+	ArrowUpRight,
 	Camera,
 	Code2,
 	Download,
@@ -57,6 +58,13 @@ import { type ReactNode, useState } from 'react';
 import { cn } from '@/components/ui/utils';
 import { handToChi } from '@/shell/companion/companion-store';
 import { usePinsStore } from '@/lib/shell/pins-store';
+import { useShellStore } from '@/lib/shell/shell-store';
+import { useIsSurfaceDetached } from '@/lib/window/detached-surfaces';
+import { canPopOut, popOutSurface } from '@/lib/window/window-two';
+import { showSeatNotice } from '@/shell/companion/seat-notice';
+import { conversationSurfaceId } from '@/shell/conversations/open';
+import { NEW_CONVERSATION } from '@/shell/conversations/store';
+import { viewLabel } from './pane-view-label';
 import { isHtmlArtifactPath, resolveHtmlViewerUrl } from '@/viewer/lib/viewer-url';
 import { type DeviceWidth, useViewerPaneState } from '@/viewer/viewer-pane-state';
 import { copyText } from '@/lib/clipboard';
@@ -183,6 +191,7 @@ export function PaneTools({ paneId, onRefresh, history, onPinToArtifacts }: Pane
 			)}
 		>
 			<WebviewSessionControl view={activeTab} paneId={paneId} />
+			<ConversationPopOut view={activeTab} />
 			<IconButton
 				onClick={reload}
 				title="Refresh pane content"
@@ -432,6 +441,38 @@ function PaneMenuBody({
 		);
 	}
 	return <>{out}</>;
+}
+
+/** A conversation fills its pane, so its Pop out sits with the pane's tools. */
+function ConversationPopOut({ view }: { view: PaneView | undefined }) {
+	const sessionId =
+		view?.kind === 'conversation' && view.sessionId !== NEW_CONVERSATION ? view.sessionId : null;
+	const surfaceId = sessionId ? conversationSurfaceId(sessionId) : null;
+	const detached = useIsSurfaceDetached(surfaceId);
+	if (!surfaceId || !view || detached || !canPopOut()) return null;
+	const name = viewLabel(view);
+	return (
+		<IconButton
+			title="Pop out to Window 2"
+			aria-label="Pop out conversation"
+			className={cn(PANE_TOOLS_HOVER, PANE_TOOLS_FOCUS)}
+			onClick={() => {
+				popOutSurface(surfaceId, {
+					projectId: useShellStore.getState().activeProject.id,
+					kind: 'conversation',
+				})
+					.then(() => showSeatNotice(`${name} moved to Window 2`))
+					.catch((err: unknown) =>
+						showSeatNotice(
+							`Couldn’t pop out ${name}: ${err instanceof Error ? err.message : String(err)}`,
+							{ variant: 'error' }
+						)
+					);
+			}}
+		>
+			<ArrowUpRight className="h-3.5 w-3.5" />
+		</IconButton>
+	);
 }
 
 // Kept as a pre-existing, always-visible control (not part of the §6A.1

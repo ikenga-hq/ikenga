@@ -74,6 +74,8 @@ describe('conflicts() — DEC-59', () => {
 				// WP-68 (G-SEATS §8.2): ⌘2 — `rail.chi` (`!inputFocus`) vs
 				// `chi.board` (`dispatchFocus`).
 				'chi.board + rail.chi',
+				// ⌘. in a conversation and in the Files list: focus is in one.
+				'conversation.stop + explorer.toggle-hidden',
 			].sort()
 		);
 	});
@@ -98,6 +100,8 @@ describe('conflicts() — DEC-59', () => {
 				// WP-68 (G-SEATS §8.2): ⌘2 — `rail.chi` (`!inputFocus`) vs
 				// `chi.board` (`dispatchFocus`).
 				'chi.board + rail.chi',
+				// ⌘. in a conversation and in the Files list: focus is in one.
+				'conversation.stop + explorer.toggle-hidden',
 			].sort()
 		);
 	});

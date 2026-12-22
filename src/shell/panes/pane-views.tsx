@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { pkgKernelStatus } from '@/lib/tauri-cmd';
 import type { PaneView } from '@/lib/panes/types';
@@ -6,6 +7,9 @@ import { TerminalView } from './views/terminal-view';
 import { ArtifactView } from './views/artifact-view';
 import { ArtifactStudioView } from './views/artifact-studio-view';
 import { ScratchpadView } from './views/scratchpad-view';
+
+// The transcript, composer and Markdown load with the first conversation.
+const ConversationPaneView = lazy(() => import('./views/conversation-view'));
 
 interface PaneBodyProps {
 	paneId: string;
@@ -32,6 +36,12 @@ export function PaneBody({ paneId, view }: PaneBodyProps) {
 			);
 		case 'scratchpad':
 			return <ScratchpadView scope={view.scope} name={view.name} />;
+		case 'conversation':
+			return (
+				<Suspense fallback={null}>
+					<ConversationPaneView paneId={paneId} sessionId={view.sessionId} />
+				</Suspense>
+			);
 	}
 }
 

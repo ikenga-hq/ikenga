@@ -36,6 +36,8 @@ import type { SeatStatus, SeatView } from '@/lib/tauri-cmd';
 import { useDetachedSurfaces } from '@/lib/window/detached-surfaces';
 import { mountSignature, movedToWindow } from '@/shell/chi-board/board-model';
 import { type RunAttachState, useRunAttachedTerminal } from '@/terminal/attach-run';
+import { openConversation } from '@/shell/conversations/open';
+import { useConversations } from '@/shell/conversations/store';
 import { useTerminalStore } from '@/terminal/session-store';
 import { type RailSelection, useCompanionStore } from './companion-store';
 import {
@@ -45,6 +47,7 @@ import {
 	endUnseatedSession,
 	makeTarget,
 	type Mount,
+	mountOfConversation,
 	mountOfTerminal,
 	mountTerminalAt,
 	openSeatBoard,
@@ -53,6 +56,7 @@ import {
 	openSessionInPane,
 	releaseSeat,
 	renameSeat,
+	seatConversation,
 	selectSeat,
 	selectSession,
 	startRename,
@@ -196,7 +200,7 @@ function Signal({
 
 /** The mount readout (never part of the address, D-09 rule 2). `moved`: the
  *  seat has just arrived in Window 2 (D-09 `popout`, `.sgl.moved`). */
-function mountSignal(mount: Mount, isRun: boolean, moved = false) {
+function mountSignal(mount: Mount, isRun: boolean, moved = false, conversation = false) {
 	if (mount.where === 'window') {
 		return (
 			<Signal
@@ -212,6 +216,7 @@ function mountSignal(mount: Mount, isRun: boolean, moved = false) {
 	if (mount.where === 'main') {
 		return <Signal title={`main window · pane ${mount.paneIndex}`}>{`pane ${mount.paneIndex}`}</Signal>;
 	}
+	if (conversation) return <Signal title="A conversation, open nowhere">not open</Signal>;
 	if (isRun) return <Signal title="Headless run — no pane; dispatch still reaches it">headless</Signal>;
 	return <Signal title="Live, in no pane — dispatch still reaches it">not mounted</Signal>;
 }
@@ -223,6 +228,15 @@ function useMount(terminalId: string | null): Mount {
 	return useMemo(
 		() => (terminalId ? mountOfTerminal(terminalId, root, detached, ptyId) : { where: 'none' as const }),
 		[terminalId, root, detached, ptyId]
+	);
+}
+
+function useConversationMount(sessionId: string | null): Mount {
+	const root = usePaneStore((s) => s.root);
+	const detached = useDetachedSurfaces((s) => s.surfaceToWindow);
+	return useMemo(
+		() => (sessionId ? mountOfConversation(sessionId, root, detached) : { where: 'none' as const }),
+		[sessionId, root, detached]
 	);
 }
 
@@ -419,7 +433,10 @@ function SeatRow({
 }) {
 	const terminalId = seat.session?.kind === 'terminal' ? seat.session.terminal_id : null;
 	const ref = seatSessionRef(seat);
-	const mount = useMount(seat.status === 'vacant' ? null : terminalId);
+	const conversation = seatConversation(seat);
+	const terminalMount = useMount(seat.status === 'vacant' ? null : terminalId);
+	const conversationMount = useConversationMount(conversation?.id ?? null);
+	const mount = conversation ? conversationMount : terminalMount;
 	const live = useTerminalLive(terminalId);
 	const figures = useSessionFigures(ref);
 	const name = ref ? sessionName(ref) : null;
@@ -452,7 +469,8 @@ function SeatRow({
 			}}
 			onDoubleClick={(e) => {
 				if ((e.target as HTMLElement).closest('button, input')) return;
-				if (terminalId && seat.status !== 'vacant') openSessionInPane(terminalId);
+				if (conversation) openConversation(conversation.id);
+				else if (terminalId && seat.status !== 'vacant') openSessionInPane(terminalId);
 			}}
 			onContextMenu={(e) => {
 				e.preventDefault();
@@ -503,7 +521,7 @@ function SeatRow({
 								{String(seat.inbox_count)}
 							</Signal>
 						)}
-						{seat.status !== 'vacant' && mountSignal(mount, seat.session?.kind === 'run', moved)}
+						{seat.status !== 'vacant' && mountSignal(mount, seat.session?.kind === 'run', moved, Boolean(conversation))}
 					</span>
 				)}
 			</div>
@@ -689,6 +707,7 @@ export function seatMenuItems(
 	run: RunAttachState | undefined
 ): SeatMenuItem[] {
 	const vacant = seat.status === 'vacant';
+	const conversation = Boolean(seatConversation(seat));
 	const inWindow = mount.where === 'window';
 	// WP-69 (§4.4): a persistent-run seat opens / pops out a terminal attached
 	// to its tmux session; a one-off run stays "headless run — nothing to show".
@@ -754,8 +773,12 @@ export function seatMenuItems(
 		{
 			label: 'End session',
 			sub: 'the seat stays',
-			disabled: vacant,
-			title: vacant ? 'No session in this seat' : '',
+			disabled: vacant || conversation,
+			title: vacant
+				? 'No session in this seat'
+				: conversation
+					? 'A conversation doesn’t end. Stop its turn, or delete it, from the conversation'
+					: '',
 			run: () => void endSeatSession(seat),
 		},
 		{
@@ -857,7 +880,10 @@ function SeatMenuHost({
 		seat?.session?.kind === 'terminal'
 			? seat.session.terminal_id
 			: (runAttach.terminalId ?? session?.id ?? null);
-	const mount = useMount(terminalId);
+	const conversation = seat ? seatConversation(seat) : undefined;
+	const terminalMount = useMount(terminalId);
+	const conversationMount = useConversationMount(conversation?.id ?? null);
+	const mount = conversation ? conversationMount : terminalMount;
 	const live = useTerminalLive(terminalId);
 	if (seat) {
 		const isTarget = target.kind === 'seat' && target.seat_id === seat.id;
@@ -905,6 +931,8 @@ export function nextAfterRemove(
 
 export function SeatRail({ roster }: { roster: SeatRoster }) {
 	const { seats, unseated, state, error, pendingBySession, removingNames } = roster;
+	// Redraw when a seat's conversation changes (`seatConversation`).
+	useConversations();
 	const sel = useCompanionStore((s) => s.railSelection);
 	const target = useShellStore((s) => s.companion.activeTarget);
 	const defaultEngine = useShellStore((s) => s.defaultEngineId);
@@ -996,6 +1024,11 @@ export function SeatRail({ roster }: { roster: SeatRoster }) {
 			pick(i);
 		} else if (e.key === 'Enter') {
 			e.preventDefault();
+			const conversation = o.seat ? seatConversation(o.seat) : undefined;
+			if (conversation) {
+				openConversation(conversation.id);
+				return;
+			}
 			const tid = o.seat
 				? o.seat.session?.kind === 'terminal' && o.seat.status !== 'vacant'
 					? o.seat.session.terminal_id

@@ -635,6 +635,10 @@ export type KnownNotificationAction =
 			via: 'hooks';
 			requestId: string;
 			terminalId: string | null;
+			/** The tool, and the exact command, path or address it acts on. No
+			 *  `target` when it is too long for the row, or on older rows. */
+			tool?: string;
+			target?: string | null;
 	  }
 	| {
 			kind: 'permission.decide';

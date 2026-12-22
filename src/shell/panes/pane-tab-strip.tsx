@@ -1,6 +1,9 @@
 import { useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
-import type { LeafNode } from '@/lib/panes/types';
+import type { LeafNode, PaneView } from '@/lib/panes/types';
+import type { SessionRow } from '@/lib/transport/chat-client';
+import { EngineMark, SessionStateMark } from '@/shell/conversations/marks';
+import { useConversations } from '@/shell/conversations/store';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { findLeaf } from '@/lib/panes/pane-reducer';
 import { confirmDiscard, discardClosedSessions, guardedCloseTab } from '@/lib/panes/unsaved-guard';
@@ -31,6 +34,25 @@ const TAB_MENU_LABELS: Readonly<Record<string, string>> = {
 	'tab.close-to-right': 'Close to the right',
 };
 
+/** A conversation's tab carries its engine's logo, after a mark when it is
+ *  waiting for the person. */
+function tabGlyph(tab: PaneView, conversations: readonly SessionRow[]) {
+	if (tab.kind !== 'conversation') return undefined;
+	const row = conversations.find((r) => r.id === tab.sessionId);
+	if (!row) return undefined;
+	return (
+		<span className="flex shrink-0 items-center gap-1.5">
+			{row.state === 'needs_you' && (
+				<>
+					<SessionStateMark state="needs_you" />
+					<span className="sr-only">Needs you:</span>
+				</>
+			)}
+			<EngineMark engine={row.engine_id} />
+		</span>
+	);
+}
+
 interface PaneTabStripProps {
 	leaf: LeafNode;
 	isFocused: boolean;
@@ -54,6 +76,8 @@ export function PaneTabStrip({ leaf, isFocused }: PaneTabStripProps) {
 	// Names `/pkg/<id>` and `/ngwa/item/<id>` route tabs by their pkg manifest
 	// or ngwa display name — `Studio` rather than `com.ikenga.studio`.
 	const resolveDisplayName = usePaneDisplayNameResolver();
+	// Names a conversation's tab, and gives it its engine's logo and its state.
+	const { rows: conversations } = useConversations();
 
 	// Close every closable (non-pinned) tab except `keepIdx`. Ask once about
 	// unsaved edits across all of them (plans/file-editing), then read fresh
@@ -230,6 +254,7 @@ export function PaneTabStrip({ leaf, isFocused }: PaneTabStripProps) {
 								active={isActive}
 								ws={ws}
 								label={label}
+								glyph={tabGlyph(tab, conversations)}
 								// See `shouldCapitalizeLabel`: terminal labels, resolved
 								// display names, and any dotted label (an unresolved
 								// reverse-DNS id, where CSS capitalize treats "." as a

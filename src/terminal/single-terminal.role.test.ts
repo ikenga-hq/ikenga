@@ -41,14 +41,14 @@ describe('createClaudeTerminalSession role wiring', () => {
 	it('defaults a Claude terminal to the pane role (catalog pane model)', () => {
 		createClaudeTerminalSession();
 		expect(added.at(-1)?.spec.wrap?.role).toBe('pane');
-		expect(modelFlags(lastWrapArgs())).toEqual(['claude-sonnet-5-5']);
+		expect(modelFlags(lastWrapArgs())).toEqual(['claude-sonnet-5-6']);
 		const script = added.at(-1)?.spec.cmd.join(' ') ?? '';
-		expect(script).toContain("'--model' 'claude-sonnet-5-5'");
+		expect(script).toContain("'--model' 'claude-sonnet-5-6'");
 	});
 
 	it('launches a plan terminal on the plan model', () => {
 		createClaudeTerminalSession({ role: 'plan' }, 'claude · plan');
-		expect(modelFlags(lastWrapArgs())).toEqual(['claude-opus-5-5']);
+		expect(modelFlags(lastWrapArgs())).toEqual(['claude-opus-5-6']);
 	});
 
 	it('keeps an explicit model over the role default, with one --model', () => {
@@ -58,6 +58,6 @@ describe('createClaudeTerminalSession role wiring', () => {
 		// The bash wrapper echoes the invocation before running it, so each
 		// flag appears twice in the script; the role default never does.
 		expect(script.match(/'--model'/g)).toHaveLength(2);
-		expect(script).not.toContain('claude-opus-5-5');
+		expect(script).not.toContain('claude-opus-5-6');
 	});
 });
