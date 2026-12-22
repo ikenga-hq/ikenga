@@ -465,7 +465,7 @@ test('every old address still opens the right page', async ({ page }) => {
 		await expect(h1, address).toHaveText(title);
 	}
 	await go(page, '/ngwa/health?section=data');
-	await expect(page.getByRole('heading', { name: 'Storage & backup' }).first()).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Storage and backup' }).first()).toBeVisible();
 });
 
 test('settings of a package are saved when the field is left', async ({ page }) => {

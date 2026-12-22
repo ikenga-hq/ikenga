@@ -189,7 +189,7 @@ describe('a request', () => {
 		expect(r.getByText(LONG)).toBeTruthy();
 		expect(r.getByText('Claude says: Pushes the branch')).toBeTruthy();
 		expect(r.getByText('In Label Ops · /repo')).toBeTruthy();
-		expect(r.getByText(/^[34] min left to answer\. After that it counts as Deny\.$/)).toBeTruthy();
+		expect(r.getByText(/^[34] min left to answer here\. After that, answer in the terminal\.$/)).toBeTruthy();
 	});
 
 	it('names the seat that holds its terminal', async () => {

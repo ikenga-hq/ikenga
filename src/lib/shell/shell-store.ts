@@ -805,8 +805,6 @@ interface ShellState {
 	enterOnboardingEdit: () => void;
 	/** Set up: the page never opens by itself again. */
 	finishOnboarding: () => void;
-	/** Back to a fresh first run (Settings, "Run again"). */
-	resetOnboarding: () => void;
 	/** Record that the user has seen the first-contact gloss for a Tier-1
 	 * lore term (Chi, Obi, Alusi…). Idempotent. */
 	markGlossSeen: (term: string) => void;
@@ -1329,8 +1327,6 @@ export const useShellStore = create<ShellState>()(
 					onboarding: { ...state.onboarding, mode: 'first_run', completedAt: Date.now() },
 				})),
 
-			resetOnboarding: () => set({ onboarding: createDefaultOnboardingState() }),
-
 			markGlossSeen: (term) =>
 				set((state) => {
 					const ob = state.onboarding;
@@ -1611,7 +1607,7 @@ export const useShellStore = create<ShellState>()(
 
 // Mirror the onboarding slice into settings_kv whenever it changes. Covers
 // every onboarding mutator (startOnboarding, setOnboardingPayload,
-// setSelectedAgentId, enterOnboardingEdit, finishOnboarding, resetOnboarding) without each
+// setSelectedAgentId, enterOnboardingEdit, finishOnboarding) without each
 // mutator having to opt in. Suppressed during `hydrateSettingsFromRust` so
 // we don't push the value we just pulled.
 useShellStore.subscribe((state, prev) => {

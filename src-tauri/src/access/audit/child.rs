@@ -109,8 +109,9 @@ pub struct Note {
 }
 
 const DECISIONS: &[&str] = &["allow_once", "allow_always_project", "deny"];
-/// How a hook ask ended. `answered` is a human's decision; the rest are the
-/// gate's own deny (§5.6: an unanswered ask is denied, never allowed).
+/// How a hook ask ended. `answered` is a human's decision; the rest decided
+/// nothing (§5.6: an unanswered ask is never allowed). `held_table_full` is
+/// only on rows from before an ask was left to its terminal.
 pub const OUTCOMES: &[&str] = &[
     "answered",
     "timed_out",

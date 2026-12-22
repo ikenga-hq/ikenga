@@ -5,14 +5,14 @@
 //   1. Header strip — shell name, current version, last check time, [Check now]
 //   1b. Server updates (browser admins / the T0 operator only, WP-P9)
 //   2. Available-update card (conditional) — vX → vY, release notes, [Update]
-//      → [Restart now] once installed, [Defer 24h]
+//      → [Restart now] once installed, [Remind me tomorrow]
 //   3. Changelog feed — last 20 releases, collapsible
 //
 // Update mutation routes through the existing `useUpdater` hook (Tauri's
 // plugin-updater) so the signing + bundle verification stays identical to
 // the legacy UpdaterBanner.
 
-import { createFileRoute } from '@tanstack/react-router';
+import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { BellOff, Download, ExternalLink, Loader2, RefreshCw } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -33,11 +33,14 @@ import { useUpdaterSnooze } from '@/lib/updater/snooze';
 
 import { ServerHealthPanel } from './-components/server-health-card';
 import { ServerUpdatePanel } from './-components/server-update-panel';
+import { runSetupAgain } from '@/shell/onboarding/run-again';
+import { SettingsBody } from '@/shell/settings/section';
 import { SettingGroup } from './-components/setting-group';
 import { SettingRow } from './-components/setting-row';
 import { formatRelative, UpdateStatus } from './-components/update-status';
 
 function AboutPage() {
+	const navigate = useNavigate();
 	const updater = useUpdater({ autoPoll: false });
 	const releases = useGitHubReleases();
 	const shellVersion = useShellVersion();
@@ -52,8 +55,8 @@ function AboutPage() {
 	const serverUpdate = useServerUpdate();
 
 	return (
-		<div className="mx-auto w-full max-w-[720px] space-y-5 px-6 py-6">
-			<SettingGroup title="Current build">
+		<SettingsBody>
+			<SettingGroup title="This copy" anchor="version">
 				<HeaderStrip
 					desktop={desktop}
 					currentVersion={currentVersion}
@@ -66,7 +69,11 @@ function AboutPage() {
 			{!desktop && serverUpdate.data && <ServerUpdatePanel />}
 
 			{/* Admin Server card (`server_health`): the box's memory, disk, backups, tunnels. */}
-			{!desktop && <ServerHealthPanel />}
+			{!desktop && (
+				<div data-setting="server-health">
+					<ServerHealthPanel />
+				</div>
+			)}
 
 			<AutoUpdateSettings />
 
@@ -103,7 +110,22 @@ function AboutPage() {
 				error={releases.error as Error | null}
 				currentVersion={currentVersion}
 			/>
-		</div>
+			<SettingGroup title="About">
+				<SettingRow
+					anchor="first-run"
+					label="Run first-time setup again"
+					desc="Your settings and projects stay."
+				>
+					<Button
+						variant="outline"
+						size="sm"
+						onClick={() => void runSetupAgain(() => void navigate({ to: '/onboarding' }))}
+					>
+						Run setup
+					</Button>
+				</SettingRow>
+			</SettingGroup>
+		</SettingsBody>
 	);
 }
 
@@ -120,26 +142,31 @@ function AutoUpdateSettings() {
 	return (
 		<SettingGroup title="Automatic updates">
 			<SettingRow
-				label="Check for updates automatically"
-				desc="Checks Ikenga, your apps and your extensions on launch and every 6 hours. Turn off to only check manually with the button above."
+				anchor="about.updates.autoCheck"
+				label="Look for updates"
+				desc="When Ikenga starts, and every 6 hours."
 			>
-				<Switch checked={autoCheck} onCheckedChange={setAutoCheck} />
+				<Switch aria-label="Look for updates" checked={autoCheck} onCheckedChange={setAutoCheck} />
 			</SettingRow>
 			<SettingRow
-				label="Install app and extension updates in the background"
-				desc="Apps and extensions are sandboxed and reload in place — no restart. Recommended on."
+				anchor="about.updates.autoInstallPkgs"
+				label="Update packages by itself"
+				desc="They reload without a restart. One that asks for more access waits for you."
 			>
 				<Switch
+					aria-label="Update packages by itself"
 					checked={autoInstallPkgs}
 					onCheckedChange={setAutoInstallPkgs}
 					disabled={!autoCheck}
 				/>
 			</SettingRow>
 			<SettingRow
-				label="Install app updates automatically"
-				desc="Off by default. When on, a new build downloads and installs in the background — Ikenga never restarts on its own, you press Restart when you're ready (deferring still works)."
+				anchor="about.updates.autoInstallApp"
+				label="Download Ikenga updates by itself"
+				desc="You still choose when to restart."
 			>
 				<Switch
+					aria-label="Download Ikenga updates by itself"
 					checked={autoInstallApp}
 					onCheckedChange={setAutoInstallApp}
 					disabled={!autoCheck}
@@ -172,12 +199,12 @@ function HeaderStrip({
 			<div className="min-w-0 flex-1">
 				<div className="flex items-baseline gap-2">
 					<span className="font-display text-base font-medium">Ikenga</span>
-					<span className="rounded-sm border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+					<span className="rounded-sm border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
 						v{currentVersion}
 					</span>
 				</div>
 				{desktop && (
-					<div className="font-mono text-[11px] text-muted-foreground/70">
+					<div className="font-mono text-xs text-muted-foreground">
 						Last checked {formatRelative(lastCheckedAt)}
 					</div>
 				)}
@@ -189,7 +216,7 @@ function HeaderStrip({
 					) : (
 						<RefreshCw className="mr-1.5 size-3.5" />
 					)}
-					{checking ? 'Checking…' : 'Check now'}
+					{checking ? 'Checking…' : 'Check again'}
 				</Button>
 			)}
 		</div>
@@ -237,21 +264,24 @@ function UpdateCard({
 		<section
 			className={cn(
 				'overflow-hidden rounded-lg border bg-card',
-				snoozed
-					? 'border-[var(--border-soft)] opacity-80'
-					: 'border-amber-500/40 shadow-[0_0_0_1px_rgba(217,119,6,0.15)]'
+				snoozed ? 'border-[var(--border-soft)] opacity-80' : 'border-[var(--achievement-mark)]'
 			)}
 		>
 			<header className="flex items-center gap-3 border-b border-[var(--border-soft)] bg-[var(--bg-sunken)] px-4 py-2.5">
-				<Download className={cn('size-4', snoozed ? 'text-muted-foreground' : 'text-amber-500')} />
+				<Download
+					className={cn(
+						'size-4',
+						snoozed ? 'text-muted-foreground' : 'text-[var(--achievement-mark)]'
+					)}
+				/>
 				<div className="flex items-baseline gap-2">
-					<span className="font-display text-sm font-semibold">Update available</span>
-					<span className="font-mono text-[11px] text-muted-foreground">
+					<span className="font-display text-[13px] font-semibold">Update available</span>
+					<span className="font-mono text-xs text-muted-foreground">
 						v{currentVersion} → v{availableVersion}
 					</span>
 					{snoozed && (
-						<span className="rounded-sm border border-border bg-background px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-							snoozed 24h
+						<span className="rounded-sm border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+							Until tomorrow
 						</span>
 					)}
 				</div>
@@ -260,7 +290,7 @@ function UpdateCard({
 						href={htmlUrl}
 						target="_blank"
 						rel="noreferrer"
-						className="ml-auto inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground hover:text-foreground"
+						className="ml-auto inline-flex items-center gap-1 font-mono text-xs text-muted-foreground hover:text-foreground"
 					>
 						GitHub release <ExternalLink className="size-3" />
 					</a>
@@ -273,18 +303,18 @@ function UpdateCard({
 						<Markdown content={notes} />
 					</div>
 				) : (
-					<p className="text-sm text-muted-foreground">No release notes published.</p>
+					<p className="text-[13px] text-muted-foreground">No release notes published.</p>
 				)}
 
 				{error && (
-					<div className="rounded-sm border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-500">
-						Update failed: {error}
+					<div className="rounded-sm border border-[var(--danger-mark)] bg-[var(--danger-wash)] px-3 py-2 text-[13px] text-[var(--danger-text)]">
+						Couldn’t update: {error}. You still have {currentVersion}.
 					</div>
 				)}
 
 				{installing && (
 					<div className="space-y-1.5">
-						<div className="flex items-center justify-between font-mono text-[11px] text-muted-foreground">
+						<div className="flex items-center justify-between font-mono text-xs text-muted-foreground">
 							<span>Downloading…</span>
 							<span>
 								{pct !== null ? `${pct}%` : `${(bytesDownloaded / 1024 / 1024).toFixed(1)} MB`}
@@ -292,7 +322,7 @@ function UpdateCard({
 						</div>
 						<div className="h-1.5 overflow-hidden rounded-full bg-muted">
 							<div
-								className="h-full bg-amber-500 transition-all"
+								className="h-full bg-primary transition-all motion-reduce:transition-none"
 								style={{ width: pct !== null ? `${pct}%` : '50%' }}
 							/>
 						</div>
@@ -300,18 +330,14 @@ function UpdateCard({
 				)}
 
 				{installed && (
-					<div className="rounded-sm border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-600 dark:text-emerald-400">
-						v{availableVersion} is installed. Restart Ikenga to finish updating.
+					<div className="rounded-sm border border-[var(--live-mark)] bg-[var(--live-wash)] px-3 py-2 text-[13px] text-foreground">
+						{availableVersion} is ready. Restart to use it; terminals open again where they were.
 					</div>
 				)}
 
 				<div className="flex items-center justify-end gap-2">
 					{installed ? (
-						<Button
-							size="sm"
-							className="bg-emerald-600 text-emerald-50 hover:bg-emerald-600/90"
-							onClick={onRestart}
-						>
+						<Button size="sm" onClick={onRestart}>
 							<RefreshCw className="mr-1.5 size-3.5" />
 							Restart now
 						</Button>
@@ -320,22 +346,17 @@ function UpdateCard({
 							{snoozed ? (
 								<Button size="sm" variant="ghost" onClick={onUnsnooze}>
 									<BellOff className="mr-1.5 size-3.5" />
-									Unsnooze
+									Show it now
 								</Button>
 							) : (
 								<Button size="sm" variant="ghost" onClick={onSnooze} disabled={installing}>
 									<BellOff className="mr-1.5 size-3.5" />
-									Defer 24h
+									Remind me tomorrow
 								</Button>
 							)}
-							<Button
-								size="sm"
-								className="bg-amber-500 text-amber-950 hover:bg-amber-500/90"
-								onClick={onInstall}
-								disabled={installing}
-							>
+							<Button size="sm" onClick={onInstall} disabled={installing}>
 								<Download className="mr-1.5 size-3.5" />
-								{installing ? 'Installing…' : 'Update & restart'}
+								{installing ? 'Downloading…' : 'Download'}
 							</Button>
 						</>
 					)}
@@ -359,22 +380,22 @@ function ChangelogFeed({
 	currentVersion: string;
 }) {
 	return (
-		<SettingGroup title="Changelog">
+		<SettingGroup title="What’s new" anchor="changelog" aside="Last 20 versions">
 			{loading ? (
-				<div className="flex items-center gap-2 px-4 py-3 text-sm text-muted-foreground">
+				<div className="flex items-center gap-2 px-4 py-3 text-[13px] text-muted-foreground">
 					<Loader2 className="size-3.5 animate-spin" />
-					Loading releases…
+					Loading what’s new…
 				</div>
 			) : error ? (
-				<div className="px-4 py-3 text-sm text-red-500">
-					Could not load releases: {error.message}
+				<div className="px-4 py-3 text-[13px] text-[var(--danger-text)]">
+					Couldn’t load what’s new: {error.message}
 				</div>
 			) : releases && releases.length > 0 ? (
 				releases.map((r) => (
 					<ChangelogEntry key={r.tagName} release={r} currentVersion={currentVersion} />
 				))
 			) : (
-				<div className="px-4 py-3 text-sm text-muted-foreground">No releases yet.</div>
+				<div className="px-4 py-3 text-[13px] text-muted-foreground">Nothing published yet.</div>
 			)}
 		</SettingGroup>
 	);
@@ -392,28 +413,28 @@ function ChangelogEntry({
 	return (
 		<details className="group px-4 py-3 [&_summary::-webkit-details-marker]:hidden">
 			<summary className="flex cursor-pointer items-center gap-3">
-				<span className="font-mono text-sm font-medium text-foreground">{release.tagName}</span>
-				<span className="font-mono text-[11px] text-muted-foreground">
+				<span className="font-mono text-[13px] font-medium text-foreground">{release.tagName}</span>
+				<span className="font-mono text-xs text-muted-foreground">
 					{formatDate(release.publishedAt)}
 				</span>
 				{release.prerelease && (
-					<span className="rounded-sm border border-border bg-background px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+					<span className="rounded-sm border border-border bg-background px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
 						pre-release
 					</span>
 				)}
 				{isCurrent && (
-					<span className="rounded-sm border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-emerald-500">
+					<span className="rounded-sm border border-border bg-background px-1.5 py-0.5 text-xs text-muted-foreground">
 						current
 					</span>
 				)}
-				<span className="ml-auto font-mono text-[11px] text-muted-foreground/70 group-open:hidden">
-					expand
+				<span className="ml-auto font-mono text-xs text-muted-foreground group-open:hidden">
+					Show
 				</span>
-				<span className="ml-auto font-mono text-[11px] text-muted-foreground/70 hidden group-open:inline">
-					collapse
+				<span className="ml-auto font-mono text-xs text-muted-foreground hidden group-open:inline">
+					Hide
 				</span>
 			</summary>
-			<div className="mt-3 rounded-md border border-border bg-background p-3 text-sm">
+			<div className="mt-3 rounded-md border border-border bg-background p-3 text-[13px]">
 				{release.body ? (
 					<Markdown content={release.body} />
 				) : (

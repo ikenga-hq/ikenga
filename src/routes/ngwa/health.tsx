@@ -36,7 +36,7 @@ function NgwaHealthPage() {
 					void navigate({ to: '/ngwa/item/$itemId', params: { itemId }, search: { tab } })
 				}
 				onOpenStorage={() => void navigate({ to: '/settings/storage' })}
-				onOpenServer={() => void navigate({ to: '/settings/about', hash: 'server-health' })}
+				onOpenServer={() => void navigate({ to: '/settings/about', search: { show: 'server-health' } })}
 				onOpenStore={() => void navigate({ to: '/ngwa/store', search: { kind: 'engines' } })}
 				onRecheck={refetch}
 			/>
@@ -49,6 +49,7 @@ export const Route = createFileRoute('/ngwa/health')({
 	component: NgwaHealthPage,
 	validateSearch: healthSearchSchema,
 	beforeLoad: ({ search }) => {
-		if (search.section === 'data') throw redirect({ to: '/settings/storage' });
+		if (search.section === 'data') 
+			throw redirect({ to: '/settings/storage', search: { show: 'data-health' } });
 	},
 });

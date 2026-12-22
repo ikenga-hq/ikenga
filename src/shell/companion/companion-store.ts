@@ -348,14 +348,20 @@ export const useCompanionStore = create<CompanionStoreState>()(
 				permissionDecided: (id, decision) => {
 					const card = get().permissions.find((p) => p.id === id);
 					if (!card || card.status === 'resolved') return;
-					// Someone else's decision (or the gate timeout) reached the engine
+					// Someone else's decision (or the end of the wait) reached the engine
 					// first: ours can no longer apply, and Undo would be a lie.
 					clearCommitTimer(id);
 					patchCard(id, {
 						status: 'resolved',
 						undoUntil: undefined,
 						appliedElsewhere: true,
-						decision: decision === 'approved' ? (card.decision ?? 'allow') : 'deny',
+						// `ended`: over with nothing decided, so it is neither.
+						decision:
+							decision === 'approved'
+								? (card.decision ?? 'allow')
+								: decision === 'denied'
+									? 'deny'
+									: undefined,
 					});
 				},
 			};

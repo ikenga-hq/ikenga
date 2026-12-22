@@ -70,13 +70,11 @@ function usePermissionFeed() {
 			listen<HookPayload>('hooks://event', (event) => {
 				const p = event.payload;
 				if (!p?.request_id) return;
-				const isPermission = p.hook_event_name === 'PermissionRequest';
-				const isHeldTool = p.hook_event_name === 'PreToolUse' && p.held;
-				if (!isPermission && !isHeldTool) return;
+				if (p.hook_event_name !== 'PermissionRequest') return;
 				useCompanionStore.getState().receivePermission({
 					id: p.request_id,
-					kind: isPermission ? 'permission' : 'tool_use',
-					toolName: p.tool_name || (isPermission ? 'Action' : 'Tool use'),
+					kind: 'permission',
+					toolName: p.tool_name || 'Action',
 					toolInput: p.tool_input,
 					prompt: p.prompt,
 					sessionId: p.ikenga_terminal_id,

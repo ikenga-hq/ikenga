@@ -18,7 +18,7 @@ vi.mock('@/shell/companion/resolve-target', () => ({
 
 import { useShellStore } from '@/lib/shell/shell-store';
 import { useCompanionStore, type PermissionCardEntry } from '@/shell/companion/companion-store';
-import { applyAgentHook, useTerminalStore, type TerminalTab } from '@/terminal/session-store';
+import { agentHookDecided, applyAgentHook, useTerminalStore, type TerminalTab } from '@/terminal/session-store';
 import {
 	ChiUnavailableError,
 	companionTargetFor,
@@ -349,20 +349,28 @@ describe('chi adapter (Mock contract 3)', () => {
 				expect(ptySend).not.toHaveBeenCalled();
 			});
 
-			it('a held PreToolUse blocks the inject too', async () => {
+			it('one the app can answer blocks too, until it is answered there', async () => {
 				const ptySend = agentActive();
-				applyAgentHook({
+				const held = {
 					ikenga_terminal_id: 's1',
-					hook_event_name: 'PreToolUse',
-					tool_use_id: 'toolu_1',
+					hook_event_name: 'PermissionRequest',
 					request_id: 'r1',
 					held: true,
 					...bash,
-				});
+				};
+				applyAgentHook(held);
+				await blocked();
+				// Nobody answered in time: the terminal still asks.
+				agentHookDecided('r1', 'ended');
+				await blocked();
+				agentHookDecided('r1', 'denied');
+				await expect(send({ prompt: 'x', target: 'active', scope: 'personal' })).resolves.toMatchObject({ via: 'pty' });
+				// Answered in the terminal instead: the tool ran.
+				applyAgentHook({ ...held, request_id: 'r2', tool_use_id: 'toolu_1' });
 				await blocked();
 				applyAgentHook({ ikenga_terminal_id: 's1', hook_event_name: 'PostToolUse', tool_use_id: 'toolu_1', ...bash });
 				await expect(send({ prompt: 'x', target: 'active', scope: 'personal' })).resolves.toMatchObject({ via: 'pty' });
-				expect(ptySend).toHaveBeenCalledTimes(1);
+				expect(ptySend).toHaveBeenCalledTimes(2);
 			});
 
 			for (const event of ['PostToolUse', 'PostToolUseFailure', 'Stop', 'SessionEnd', 'UserPromptSubmit']) {

@@ -190,13 +190,21 @@ test('opened again from Settings, and left again', async ({ page }) => {
 	const done = { ...COMPLETED_ONBOARDING, version: 3 };
 	await boot(
 		page,
-		{ settings_get_all: { ...MOCK_SETTINGS, 'onboarding.state': JSON.stringify(done) } },
-		{ url: '/settings/engines' }
+		{
+			settings_get_all: { ...MOCK_SETTINGS, 'onboarding.state': JSON.stringify(done) },
+			'plugin:dialog|message': 'Run setup',
+		},
+		{ url: '/settings/about' }
 	);
-	await page.getByRole('button', { name: 'Change agent' }).click();
+	const again = page.locator('[data-setting="first-run"]').getByRole('button');
+	await again.click();
 	await expect(firstRun(page).getByRole('heading', { level: 1 })).toHaveText('Set up again');
 	await page.getByRole('button', { name: 'Done' }).click();
-	await expect(page.getByRole('button', { name: 'Change agent' })).toBeVisible();
+	await expect(again).toBeVisible();
+	// It doesn't come back by itself.
+	await page.reload();
+	await expect(page.getByTestId('needs-you-button')).toBeVisible();
+	await expect(firstRun(page)).toHaveCount(0);
 	await expect(page.getByRole('toolbar', { name: 'Title row' })).toBeVisible();
 });
 

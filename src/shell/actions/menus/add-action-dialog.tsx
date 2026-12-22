@@ -39,9 +39,9 @@ export function AddActionDialog({ open, onOpenChange, candidates, onPick }: AddA
 							<ActionIcon icon={action.icon} className="h-3.5 w-3.5 shrink-0" />
 							<span className="flex min-w-0 flex-1 flex-col">
 								<span className="truncate">{action.name}</span>
-								<span className="truncate text-[10px] text-muted-foreground">{action.id}</span>
+								<span className="truncate text-xs text-muted-foreground">{action.id}</span>
 							</span>
-							<span className="text-[10px] text-muted-foreground">{SOURCE_LABEL[action.source] ?? action.source}</span>
+							<span className="text-xs text-muted-foreground">{SOURCE_LABEL[action.source] ?? action.source}</span>
 						</CommandItem>
 					))}
 				</CommandGroup>

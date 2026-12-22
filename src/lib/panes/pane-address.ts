@@ -146,7 +146,8 @@ function looksLikeFsPath(raw: string): boolean {
 	if (ID_ROUTES.some((p) => raw.startsWith(p))) return false;
 	if (FS_PREFIXES.some((p) => raw.startsWith(p))) return true;
 	// A trailing file extension on the last segment is a strong signal.
-	const last = raw.split('/').pop() ?? '';
+	// Only of the path: `/settings/appearance?show=appearance.theme` is a route.
+	const last = raw.replace(/\?[\w.-]+=.*$/, '').split('/').pop() ?? '';
 	if (/\.[a-zA-Z0-9]{1,8}$/.test(last)) return true;
 	return false;
 }

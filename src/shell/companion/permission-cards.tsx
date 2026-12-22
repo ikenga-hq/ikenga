@@ -133,7 +133,9 @@ export function PermissionCard({ card, text }: { card: PermissionCardEntry; text
 			{card.status === 'resolved' && (
 				<div className="mt-2 text-xs" style={{ color: 'var(--fg-muted)' }}>
 					{card.appliedElsewhere
-						? 'Already applied'
+						? card.decision
+							? 'Already applied'
+							: 'No longer waiting here. If the terminal still asks, answer there.'
 						: card.refused
 							? 'Not answered here'
 							: card.decision

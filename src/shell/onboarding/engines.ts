@@ -82,6 +82,10 @@ export const ENGINES: readonly KnownEngine[] = [
 ];
 
 export const ENGINE_IDS = ENGINES.map((e) => e.id);
+/** Looking for every engine at once calls Gemini `gemini-cli`; the app stores
+ *  and starts it as `gemini`. These go from one to the other. */
+export const storedEngineId = (id: string) => (id === 'gemini-cli' ? 'gemini' : id);
+export const listedEngineId = (id: string) => (id === 'gemini' ? 'gemini-cli' : id);
 /** A program the person pointed at by its path. */
 export const CUSTOM_ENGINE = 'custom';
 
@@ -148,9 +152,10 @@ const stateOf = (agent: DetectedAgent): EngineState => ({
  */
 export function engineState(
 	results: AgentDetectMap,
-	chosen: string | null,
+	stored: string | null,
 	custom: DetectedAgent | null
 ): EngineState {
+	const chosen = stored && storedEngineId(stored);
 	if (chosen === CUSTOM_ENGINE && custom) return { kind: 'ready', agent: custom };
 	if (chosen && ENGINE_IDS.includes(chosen)) {
 		if ((results[chosen]?.status ?? 'pending') === 'pending') return { kind: 'checking' };

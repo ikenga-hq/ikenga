@@ -1,0 +1,440 @@
+// Settings, end to end against the mocked host: sixteen pages in four groups,
+// old addresses, search that leads to a control, and the pages that change
+// something: permissions, services, keys, layout and notifications.
+
+import path from 'node:path';
+import { expect, type Page, type TestInfo, test } from '@playwright/test';
+import { fieldAnchor, SETTINGS_SECTIONS, settingsRoute } from '../src/shell/settings/nav';
+import {
+	installTauriMock,
+	invokedCommands,
+	MOCK_KERNEL_STATUS,
+	MOCK_SEAT_PROJECT,
+	type MockResponses,
+	seatResponses,
+	setMockResponse,
+} from './fixtures/tauri-mock';
+
+const NOW = Date.now();
+const MIN = 60_000;
+const ROOT = MOCK_SEAT_PROJECT.root_path;
+const HOME = '/home/e2e/.claude/settings.json';
+
+const rules = (shared: string[]) => ({
+	files: [
+		{
+			file: 'user',
+			path: HOME,
+			exists: true,
+			problem: null,
+			allow: ['WebFetch(domain:docs.stripe.com)'],
+			deny: ['Read(~/.ssh/**)'],
+		},
+		{
+			file: 'shared',
+			path: `${ROOT}/.claude/settings.json`,
+			exists: true,
+			problem: null,
+			allow: shared,
+			deny: ['Bash(git push --force:*)'],
+		},
+		{
+			file: 'local',
+			path: `${ROOT}/.claude/settings.local.json`,
+			exists: false,
+			problem: null,
+			allow: [],
+			deny: [],
+		},
+	],
+});
+
+const answer = (seq: number, target: string, over: object = {}) => ({
+	seq,
+	atMs: NOW - seq * 4 * MIN,
+	kind: 'permission.decided',
+	category: 'permission',
+	principalId: 'p-1',
+	actorName: 'E2E',
+	deviceId: 'host',
+	deviceName: 'studio-desktop',
+	via: 'operator',
+	subjectPrincipalId: null,
+	subjectName: null,
+	subjectDeviceId: null,
+	subjectDeviceName: null,
+	projectKey: null,
+	target,
+	remoteAddr: null,
+	userAgent: null,
+	detail: { decision: 'allow' },
+	...over,
+});
+
+type Scope = 'personal' | 'project';
+const keyFile = (kind: 'actions' | 'keybindings', scope: Scope, document: unknown) => ({
+	kind,
+	scope,
+	path: `/${scope}/.ikenga/${kind}.json`,
+	present: true,
+	document,
+	stale: false,
+	validation: { errors: [], warnings: [] },
+	error: null,
+});
+const keyScope = (scope: Scope, id: string, name: string) => ({
+	scope,
+	actions: keyFile('actions', scope, {
+		version: 1,
+		actions: [{ id, name, scope, run: { kind: 'open', url: '/home' } }],
+	}),
+	keybindings: keyFile('keybindings', scope, {
+		version: 1,
+		bindings: [{ key: 'mod+shift+u', command: id }],
+	}),
+});
+/** Your key and the project's are the same one, so only one of them runs. */
+const KEY_FILES = {
+	personal: keyScope('personal', 'resume', 'Resume last session'),
+	project: keyScope('project', 'checks', 'Run release checks'),
+	projectId: MOCK_SEAT_PROJECT.id,
+	projectRoot: ROOT,
+	projectKeybindingsTrust: { hash: 'h', ruleCount: 1, state: 'trusted' },
+	trustError: null,
+};
+
+const agent = (id: string, display: string, version: string, authed: boolean) => ({
+	id,
+	display,
+	executable_path: `/usr/local/bin/${id}`,
+	version,
+	authed,
+	auth_hint: authed ? null : 'Run it once to sign in',
+	capabilities: {},
+});
+
+const HOST: MockResponses = {
+	...seatResponses(),
+	access_status: {
+		tier: 't0',
+		store: 'ok',
+		principal: { principalId: 'p-1', username: 'e2e', isAdmin: false },
+		credential: { via: 'operator', deviceId: 'host', tier: 'full' },
+		caps: ['files', 'sessions', 'dispatch', 'approve', 'install', 'settings', 'secrets'],
+		adminStrength: true,
+		publicUrl: null,
+		sharingEnabled: false,
+		share: null,
+	},
+	access_devices_list: [],
+	access_routing_get: { mode: 'any_approve', deviceId: null, deviceName: null },
+	access_pair_pending: [],
+	access_members_list: { __error: 'requires_t1: sharing needs a T1 server' },
+	access_policy_get: { matrix: { owner: {}, operator: {}, reviewer: {}, guest: {} } },
+	access_audit_list: {
+		rows: [
+			answer(3, 'Claude wants to use Bash'),
+			answer(2, 'Claude wants to use Write', { detail: { decision: 'deny' } }),
+			answer(1, 'Claude wants to use WebFetch', {
+				kind: 'permission.refused',
+				actorName: null,
+				principalId: null,
+				via: 'system',
+				detail: { reason: 'not_applied', outcome: 'timed_out' },
+			}),
+		],
+		nextBefore: null,
+	},
+	claude_permission_rules_read: rules(['Bash(bun test:*)']),
+	claude_permission_rule_edit: rules(['Bash(bun test:*)', 'Bash(bun run lint:*)']),
+	actions_read_files: KEY_FILES,
+	os_shortcuts_apply: [],
+	project_artifacts_walk: [],
+	data_health_db_size: {
+		db_path: '/home/e2e/.local/share/app.ikenga/pa.db',
+		db_bytes: 18_400_000,
+		wal_bytes: 0,
+		shm_bytes: 32_768,
+	},
+	notifications_mute_state: { muted: ['update'], mutable: [] },
+	pkg_kernel_status: MOCK_KERNEL_STATUS,
+	pkg_preview_manifest: {
+		id: 'com.e2e.demo',
+		name: 'Demo Pkg',
+		permissions: { 'vault.keys': ['RESEND_API_KEY'] },
+	},
+	secrets_vault_status: {
+		available: true,
+		keychainBackend: 'e2e',
+		error: null,
+		mode: 'stronghold',
+		writable: true,
+		locked: false,
+		configured: true,
+		idleTimeoutSecs: 0,
+		lastActivityUnixMs: null,
+	},
+	secrets_lock_state: {
+		configured: true,
+		locked: false,
+		idle_timeout_secs: 0,
+		last_activity_unix_ms: null,
+	},
+	secrets_list_keys: ['STRIPE_SECRET_KEY'],
+	secrets_list_keys_scoped: ['STRIPE_SECRET_KEY'],
+	secrets_index_names: ['STRIPE_SECRET_KEY'],
+	secrets_default_names: [],
+	secrets_quarantined: [],
+	backup_list: [
+		{
+			path: '/home/e2e/backups/2026-12-20.ikbak',
+			created_at: new Date(NOW - 2 * 86_400_000).toISOString(),
+			size_bytes: 4_200_000,
+			schema_version: 1,
+			has_secrets: false,
+			pkg_count: 12,
+			path_mode: 'relative',
+		},
+	],
+	detect_agents: [
+		agent('claude-code', 'Claude Code', '2.1.0', true),
+		agent('codex', 'Codex', '0.40.0', false),
+	],
+};
+
+function shotPath(testInfo: TestInfo, name: string): string {
+	const dir = process.env.SETTINGS_SCREENSHOT_DIR;
+	return dir ? path.join(dir, name) : testInfo.outputPath(name);
+}
+
+async function boot(
+	page: Page,
+	responses: MockResponses = {},
+	opts: { mode?: 'dark' | 'light'; platform?: 'linux' | 'windows' } = {}
+) {
+	const mode = opts.mode ?? 'dark';
+	const errors: string[] = [];
+	page.on('pageerror', (e) => errors.push(e.message));
+	await page.emulateMedia({ colorScheme: mode, reducedMotion: 'reduce' });
+	await page.addInitScript((m) => {
+		localStorage.setItem(
+			'ikenga.theme',
+			JSON.stringify({ state: { theme: 'A', mode: m, density: 'comfortable' }, version: 2 })
+		);
+		localStorage.setItem('ikenga.gloss.seen', JSON.stringify(['ngwa', 'chi', 'obi']));
+	}, mode);
+	if (opts.platform === 'windows') {
+		await page.addInitScript(() =>
+			Object.defineProperty(navigator, 'platform', { get: () => 'Win32' })
+		);
+	}
+	await installTauriMock(page, {
+		responses: { ...HOST, ...responses },
+		platform: opts.platform,
+	});
+	await page.goto('/', { waitUntil: 'domcontentloaded' });
+	await expect(page.getByTestId('needs-you-button')).toBeVisible({ timeout: MIN });
+	return errors;
+}
+
+async function open(page: Page, address: string) {
+	const box = page.getByRole('textbox', { name: 'Address' });
+	await box.fill(address);
+	await box.press('Enter');
+}
+const calls = async (page: Page, cmd: string) =>
+	(await invokedCommands(page)).filter((c) => c.cmd === cmd).map((c) => c.args);
+const nav = (page: Page) => page.getByRole('navigation', { name: 'Settings sections' });
+const setting = (page: Page, anchor: string) => page.locator(`[data-setting="${anchor}"]`);
+
+test('sixteen pages in four groups, each with its own page', async ({ page }) => {
+	const errors = await boot(page);
+	await open(page, '/settings');
+	await expect(nav(page).getByRole('heading')).toHaveText([
+		'You',
+		'Agents',
+		'Connections',
+		'Ikenga',
+	]);
+	await expect(nav(page).getByRole('button')).toHaveCount(16);
+	for (const section of SETTINGS_SECTIONS) {
+		await nav(page).getByRole('button', { name: section.label, exact: true }).click();
+		await expect(nav(page).locator('[aria-current="page"]')).toHaveText(section.label);
+		await expect(
+			page.locator('.settings-page').getByRole('heading', { level: 1, name: section.label })
+		).toBeVisible();
+		await expect(page.getByText('Something went wrong')).toHaveCount(0);
+	}
+	expect(errors).toEqual([]);
+});
+
+for (const platform of ['linux', 'windows'] as const) {
+	test(`every search result leads to a control that is there (${platform})`, async ({ page }) => {
+		await boot(page, {}, { platform });
+		for (const section of SETTINGS_SECTIONS) {
+			for (const meta of section.fields) {
+				// A browser's or a server's own settings: search says so instead.
+				if (meta.only === 'browser' || meta.only === 'server') continue;
+				if (meta.only === 'windows' && platform !== 'windows') continue;
+				if (platform === 'windows' && meta.only !== 'windows') continue;
+				const anchor = fieldAnchor(meta);
+				const route = meta.route ?? settingsRoute(section.id);
+				await open(page, `${route}?show=${encodeURIComponent(anchor)}`);
+				await expect(setting(page, anchor), `${section.label}: ${meta.label}`).toBeVisible();
+			}
+		}
+	});
+}
+
+test('search is worked from the keyboard, and marks what it finds', async ({ page }) => {
+	await boot(page);
+	await open(page, '/settings/appearance');
+	const box = page.getByRole('combobox', { name: 'Search settings' });
+	await box.fill('deny block');
+	await box.press('Enter');
+	await expect(setting(page, 'always-refused')).toHaveAttribute('data-marked', '');
+	await expect(box).toHaveValue('');
+	// One that isn't on this computer says so, and Enter goes nowhere.
+	await box.fill('wsl network');
+	await expect(page.getByText('Only on Windows.').first()).toBeVisible();
+	await box.press('Escape');
+	await expect(setting(page, 'always-refused')).toBeVisible();
+});
+
+test('Ctrl+K takes a setting to its control too', async ({ page }) => {
+	await boot(page);
+	await page.keyboard.press('Control+k');
+	await page.keyboard.type('always refused');
+	await page.getByRole('option', { name: 'Always refused, Permissions' }).click();
+	await expect(setting(page, 'always-refused')).toHaveAttribute('data-marked', '');
+});
+
+test('old addresses land on the page that has the setting now', async ({ page }) => {
+	await boot(page);
+	for (const [old, label] of [
+		['data-health', 'Storage and backup'],
+		['backup', 'Storage and backup'],
+		['integrations', 'Services'],
+		['people', 'People'],
+		['workspace', 'Layout'],
+	]) {
+		await open(page, `/settings/${old}`);
+		await expect(nav(page).locator('[aria-current="page"]')).toHaveText(label);
+	}
+});
+
+test('data health opens at its card, from every address it ever had', async ({ page }) => {
+	await boot(page);
+	for (const old of ['/ngwa/health?section=data', '/settings/data-health']) {
+		await open(page, '/settings/appearance');
+		await open(page, old);
+		await expect(nav(page).locator('[aria-current="page"]')).toHaveText('Storage and backup');
+		await expect(setting(page, 'data-health')).toHaveAttribute('data-marked', '');
+	}
+	// Nothing on the page leads back to itself.
+	await expect(page.locator('.settings-page a[href*="section=data"]')).toHaveCount(0);
+});
+
+test('permissions: answers from Ikenga, and one rule at a time', async ({ page }) => {
+	await boot(page);
+	await open(page, '/settings/permissions');
+	const toggle = page.getByRole('switch', { name: 'Answer from Ikenga' });
+	await expect(toggle).not.toBeChecked();
+	await setMockResponse(page, 'settings_get', 'true');
+	await toggle.click();
+	await expect(toggle).toBeChecked();
+	expect(await calls(page, 'settings_set')).toContainEqual({
+		key: 'permissions.answer_from_ikenga',
+		value: 'true',
+	});
+	// Whose file each rule is in, in words.
+	const never = setting(page, 'never-asks');
+	await expect(never.getByText('Bash(bun test:*)', { exact: true })).toBeVisible();
+	await expect(never).toContainText('Shared in the repo');
+	await expect(never).toContainText('Only you, in every project');
+	// Nobody answering is not a refusal.
+	await expect(setting(page, 'answers')).toContainText('Nobody answered');
+	await expect(setting(page, 'answers')).toContainText('Denied permission');
+});
+
+test('a settings file that can’t be read is named, and its rules are not shown as none', async ({
+	page,
+}) => {
+	const broken = rules([]);
+	Object.assign(broken.files[1], {
+		allow: [],
+		deny: [],
+		problem: { message: 'expected a comma', line: 12, column: 4 },
+	});
+	await boot(page, { claude_permission_rules_read: broken });
+	await open(page, '/settings/permissions');
+	const problem = page.getByRole('alert').filter({ hasText: 'expected a comma' }).first();
+	await expect(problem).toContainText('12');
+});
+
+test('services: set up, key missing or not used, and never the key itself', async ({ page }) => {
+	await boot(page, {
+		secrets_get: 'sk_live_never_shown',
+		secrets_get_scoped: 'sk_live_never_shown',
+	});
+	await open(page, '/settings/services');
+	const services = setting(page, 'services');
+	await expect(services.getByText('Resend', { exact: true }).first()).toBeVisible();
+	await expect(services.getByText('Key missing').first()).toBeVisible();
+	await expect(services.getByRole('button', { name: 'Manage Stripe' })).toBeVisible();
+	await expect(services.getByText('Not used').first()).toBeVisible();
+	await expect(page.locator('body')).not.toContainText('sk_live_never_shown');
+});
+
+test('keys: conflicts first, and a pressed key finds what uses it', async ({ page }) => {
+	await boot(page);
+	await open(page, '/settings/actions/keys');
+	const list = page.locator('.settings-page');
+	await expect(list).toContainText('Resume last session');
+	await expect(list).toContainText('Run release checks');
+	const box = page.getByLabel('Find by name or key');
+	await box.focus();
+	await page.keyboard.press('Control+Shift+U');
+	await expect(list).toContainText('Run release checks');
+	// Looked up, not run.
+	await expect(nav(page).locator('[aria-current="page"]')).toHaveText('Keys, menus and actions');
+});
+
+test('notifications: what is listed is chosen here, in the desktop app too', async ({ page }) => {
+	await boot(page, { notifications_mute_kind: { muted: ['update', 'invite'], mutable: [] } });
+	await open(page, '/settings/notifications');
+	await expect(page.getByRole('switch', { name: 'Updates' })).not.toBeChecked();
+	await page.getByRole('switch', { name: 'Invites' }).click();
+	await expect.poll(() => calls(page, 'notifications_mute_kind')).toEqual([{ kind: 'invite' }]);
+	await expect(page.getByText('Always shown')).toBeVisible();
+});
+
+test('a narrow window shows the page, with the list one press away', async ({ page }) => {
+	await page.setViewportSize({ width: 1024, height: 768 });
+	await boot(page);
+	for (const section of SETTINGS_SECTIONS) {
+		await open(page, settingsRoute(section.id));
+		await expect(page.getByRole('heading', { level: 1, name: section.label })).toBeVisible();
+		const spill = await page.locator('.settings-page').evaluate((el) => {
+			const wide = [el, ...el.querySelectorAll<HTMLElement>('*')].find((n) => {
+				const x = getComputedStyle(n).overflowX;
+				return (x === 'auto' || x === 'scroll') && n.scrollWidth > n.clientWidth + 1;
+			});
+			return wide?.className ?? null;
+		});
+		expect(spill, `${section.label} scrolls sideways`).toBeNull();
+	}
+});
+
+for (const mode of ['dark', 'light'] as const) {
+	test(`what it looks like (${mode})`, async ({ page }, testInfo) => {
+		const errors = await boot(page, {}, { mode });
+		for (const section of SETTINGS_SECTIONS) {
+			await open(page, settingsRoute(section.id));
+			await expect(page.getByRole('heading', { level: 1, name: section.label })).toBeVisible();
+			await page.waitForTimeout(400);
+			await page.screenshot({ path: shotPath(testInfo, `${section.id}-${mode}.png`) });
+		}
+		expect(errors).toEqual([]);
+	});
+}

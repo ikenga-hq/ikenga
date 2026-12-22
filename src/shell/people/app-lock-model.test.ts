@@ -121,7 +121,15 @@ describe('stillGoingLine (D-05 `locked` fine print)', () => {
 	});
 
 	it('counts queued, running and awaiting-auth runs, not finished ones', () => {
-		const statuses = ['queued', 'running', 'awaiting_auth', 'done', 'failed', 'cancelled', 'timed_out'];
+		const statuses = [
+			'queued',
+			'running',
+			'awaiting_auth',
+			'done',
+			'failed',
+			'cancelled',
+			'timed_out',
+		];
 		expect(countGoingRuns(statuses.map((status) => ({ status })))).toBe(3);
 	});
 });

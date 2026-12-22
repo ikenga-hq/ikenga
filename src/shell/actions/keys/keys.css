@@ -10,8 +10,7 @@
 	display: flex;
 	align-items: center;
 	gap: var(--space-2);
-	padding: var(--space-2) var(--space-3);
-	border-bottom: 1px solid var(--border-soft);
+	padding: 12px 24px;
 	flex-wrap: wrap;
 	row-gap: var(--space-2);
 }
@@ -43,8 +42,10 @@
 	color: var(--fg);
 }
 
+
 .view-acts .platseg button.on {
-	background: var(--primary-soft);
+	background: var(--bg-raised);
+	font-weight: 500;
 	color: var(--fg);
 }
 
@@ -68,7 +69,7 @@
 .view-acts table.keys {
 	width: 100%;
 	border-collapse: collapse;
-	font-size: var(--text-caption);
+	font-size: 13px;
 }
 
 .view-acts table.keys thead th {
@@ -81,8 +82,6 @@
 	text-align: left;
 	font-size: var(--text-micro);
 	font-weight: 600;
-	letter-spacing: 0.1em;
-	text-transform: uppercase;
 	color: var(--fg-muted);
 	padding: 0 var(--space-3);
 }
@@ -96,6 +95,11 @@
 	padding: 4px var(--space-3);
 	height: var(--row-h);
 	vertical-align: middle;
+}
+
+.view-acts table.keys th:first-child,
+.view-acts table.keys td:first-child {
+	padding-left: 24px;
 }
 
 .view-acts table.keys tbody tr:hover {
@@ -119,8 +123,7 @@
 }
 
 .view-acts table.keys td.c-when {
-	font-family: var(--font-mono);
-	font-size: var(--text-micro);
+	font-size: var(--text-caption);
 	color: var(--fg-muted);
 	width: 220px;
 }
@@ -181,7 +184,7 @@
    folder) does not define `--on-danger` yet — the fallback keeps today's
    color until it lands; see the PR report. */
 .view-acts .pchip.danger {
-	color: var(--on-danger, var(--danger));
+	color: var(--danger-text);
 	background: var(--danger-soft);
 	border-color: transparent;
 }
@@ -190,7 +193,7 @@
 	margin: 0;
 	padding: var(--space-1) 0;
 	font-size: var(--text-micro);
-	color: var(--danger);
+	color: var(--danger-text);
 }
 
 .view-acts .clashnote {
@@ -198,7 +201,7 @@
 	align-items: center;
 	gap: var(--space-2);
 	font-size: var(--text-micro);
-	color: var(--on-danger, var(--danger));
+	color: var(--danger-text);
 	padding: 2px 0;
 }
 
@@ -219,4 +222,70 @@
 	color: var(--fg);
 	font-size: var(--text-micro);
 	min-width: 180px;
+}
+
+.view-acts .keysearch {
+	height: 32px;
+	flex: 1 1 260px;
+	border-color: var(--edge);
+	border-radius: var(--radius-md);
+}
+
+.view-acts .keysearch:focus-within {
+	outline: 2px solid var(--ring);
+	outline-offset: 2px;
+}
+
+.view-acts .keysearch input {
+	font-size: 13px;
+}
+
+.view-acts .clashlist {
+	margin: 0;
+	padding: 12px 24px 16px;
+	list-style: none;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.view-acts .clashcard {
+	padding: 12px 16px;
+	border: 1px solid var(--achievement-mark);
+	border-radius: var(--radius-lg);
+	background: var(--achievement-wash);
+	font-size: 13px;
+}
+
+.view-acts .clashtitle {
+	margin: 0;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-weight: 600;
+}
+
+.view-acts .clashsays {
+	margin: 4px 0 10px;
+	color: var(--fg);
+}
+
+.view-acts .clashacts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.view-acts .clashacts .chip,
+.view-acts table.keys .chip {
+	height: 28px;
+	font-size: 12px;
+	border-radius: var(--radius-md);
+}
+
+@media (max-width: 1100px) {
+	.view-acts table.keys td.c-src,
+	.view-acts table.keys th.c-src {
+		display: none;
+	}
 }

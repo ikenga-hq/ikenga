@@ -55,7 +55,7 @@ import { NgwaServerLimits } from './ngwa-server-limits';
 import type { ProblemActions } from './use-problem-actions';
 import './ngwa.css';
 
-/** `data` moved to Settings, under Storage and backup; the route sends it on. */
+/** `data` is in Settings, under Storage and backup; the route sends it on. */
 export type HealthSection =
 	| 'connection'
 	| 'violations'
@@ -64,13 +64,11 @@ export type HealthSection =
 	| 'trust'
 	| 'engines';
 
-export const HEALTH_KEYS = {
+const HEALTH_KEYS = {
 	violations: violationsQueryKey,
 	installs: pkgHealthQueryKey,
 	kernel: kernelQueryKey,
 	agentOps: jobsQueryKey,
-	orphans: ['data', 'health'] as const,
-	backups: ['backups', 'list'] as const,
 	probe: (id: string) => ['ngwa', 'engine-probe', id] as const,
 };
 
@@ -98,13 +96,6 @@ export interface NgwaHealthSurfaceProps {
 	/** Read what is installed again. */
 	onRecheck?: () => void;
 	now?: () => number;
-}
-
-export function fmtBytes(n: number | null): string {
-	if (n === null) return 'absent';
-	if (n < 1024) return `${n} B`;
-	if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-	return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 /** "02:04" today, "3 December, 02:04" before. `—` when there is no time. */

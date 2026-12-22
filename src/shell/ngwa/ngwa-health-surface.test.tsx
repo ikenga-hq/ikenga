@@ -7,7 +7,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import * as cmd from '@/lib/tauri-cmd';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { handToChi } from '@/shell/companion/companion-store';
-import { fmtBytes, when } from './ngwa-health-surface';
+import { when } from './ngwa-health-surface';
 import { Route as HealthRoute } from '@/routes/ngwa/health';
 import { NgwaScopesSurface, type NgwaScopeActions } from './ngwa-scopes-surface';
 import {
@@ -69,11 +69,9 @@ const actions: NgwaScopeActions = {
 	openStore: () => {},
 };
 
-describe('times and sizes', () => {
+describe('times', () => {
 	it('an unmeasured one is never a number', () => {
 		expect(when(null, Date.now())).toBe('—');
-		expect(fmtBytes(null)).toBe('absent');
-		expect(fmtBytes(0)).toBe('0 B');
 	});
 });
 

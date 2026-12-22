@@ -6,6 +6,7 @@ const t = vi.hoisted(() => ({
 	perm: 'default' as string,
 	request: vi.fn(),
 	granted: vi.fn(async () => false),
+	on: {} as Record<string, (e: { payload: unknown }) => void>,
 }));
 
 vi.mock('@/lib/transport', () => ({
@@ -14,11 +15,10 @@ vi.mock('@/lib/transport', () => ({
 	isNotificationPermissionGranted: t.granted,
 	requestNotificationPermission: t.request,
 	sendNotification: vi.fn(),
-	listen: vi.fn(async () => () => {}),
-}));
-vi.mock('@/lib/tauri-cmd', () => ({
-	settingsGet: vi.fn(async () => null),
-	settingsSet: vi.fn(async () => {}),
+	listen: vi.fn(async (name: string, cb: (e: { payload: unknown }) => void) => {
+		t.on[name] = cb;
+		return () => {};
+	}),
 }));
 vi.mock('@/shell/notifications/actions', () => ({
 	decideHookRequest: vi.fn(),
@@ -69,5 +69,47 @@ describe('PermissionInbox notification permission', () => {
 		});
 		expect(t.request).toHaveBeenCalledOnce();
 		expect(screen.queryByRole('button', { name: 'Enable notifications' })).toBeNull();
+	});
+});
+
+describe('PermissionInbox requests', () => {
+	const ask = (over: object) =>
+		act(async () => {
+			t.on['hooks://event']({
+				payload: {
+					hook_event_name: 'PermissionRequest',
+					ikenga_terminal_id: 's1',
+					tool_name: 'Bash',
+					...over,
+				},
+			});
+		});
+	const over = (decision: string) =>
+		act(async () => {
+			t.on['hooks://decision']({ payload: { requestId: 'r1', decision } });
+		});
+
+	it('offers no buttons for a request only the terminal can answer', async () => {
+		await act(async () => {
+			render(<PermissionInbox sessionId="s1" />);
+		});
+		await ask({});
+		expect(screen.getByText('Answer in the terminal.')).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+		expect(screen.queryByRole('checkbox')).toBeNull();
+	});
+
+	it('a held one can be answered here, and one that merely ended reads as neither', async () => {
+		await act(async () => {
+			render(<PermissionInbox sessionId="s1" />);
+		});
+		await ask({ request_id: 'r1', held: true });
+		expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy();
+		await over('ended');
+		expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+		expect(screen.getByText(/^No longer waiting here/)).toBeTruthy();
+		expect(screen.queryByText('denied')).toBeNull();
+		await over('denied');
+		expect(screen.getByText('denied')).toBeTruthy();
 	});
 });

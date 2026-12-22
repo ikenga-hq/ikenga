@@ -69,20 +69,20 @@ function EditablePathRow({
 						}
 					}}
 					className={cn(
-						'flex-1 bg-transparent font-mono text-xs text-foreground outline-none',
-						invalid && 'text-red-600'
+						'flex-1 bg-transparent font-mono text-xs text-foreground outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-ring',
+						invalid && 'text-[var(--danger-text)]'
 					)}
-					aria-label="Edit file root path"
+					aria-label="Folder path"
 				/>
 				{invalid && (
-					<span className="text-[10px] text-red-600">Unreachable or invalid path</span>
+					<span className="text-xs text-[var(--danger-text)]">Couldn’t open that folder</span>
 				)}
 			</div>
 			<Button
 				variant="ghost"
 				size="sm"
 				onClick={onRemove}
-				className="h-7 px-2 text-muted-foreground hover:text-red-700"
+				className="h-7 px-2 text-muted-foreground hover:text-foreground"
 				aria-label={removeLabel}
 			>
 				<Trash2 className="h-3.5 w-3.5" />
@@ -126,9 +126,8 @@ export function FileRootsSectionBody() {
 	return (
 		<div className="space-y-3 px-4 py-3">
 			<p className="text-xs text-muted-foreground">
-				Directories the file browser and editor are allowed to open. Changes take effect immediately
-				— the Rust resolver reads from the same list. Click any path to edit it; press{' '}
-				<kbd>Enter</kbd> to commit, <kbd>Esc</kbd> to revert.
+				Files and agents can open these besides the project’s own folder. Click a path to change it;
+				Enter saves, Esc puts it back.
 			</p>
 			<ul className="space-y-1 rounded-md border border-border bg-background">
 				{roots.map((root) => (
@@ -141,17 +140,17 @@ export function FileRootsSectionBody() {
 					/>
 				))}
 				{roots.length === 0 && (
-					<li className="px-3 py-3 text-xs text-muted-foreground">No extra roots configured.</li>
+					<li className="px-3 py-3 text-xs text-muted-foreground">No other folders.</li>
 				)}
 			</ul>
 			<div className="flex gap-2">
 				<Button variant="outline" size="sm" onClick={handleAdd}>
 					<FolderPlus className="mr-1 h-3.5 w-3.5" />
-					Add directory
+					Add folder
 				</Button>
 				<Button variant="ghost" size="sm" onClick={resetRoots}>
 					<RotateCcw className="mr-1 h-3.5 w-3.5" />
-					Reset to defaults
+					Remove all
 				</Button>
 			</div>
 		</div>

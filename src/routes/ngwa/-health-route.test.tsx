@@ -602,6 +602,8 @@ describe('System check: its links', () => {
 	it('?section=data, which moved, opens Storage in Settings; so does the button', async () => {
 		const old = mount('/ngwa/health?section=data');
 		await waitFor(() => expect(old.router.state.location.pathname).toBe('/settings/storage'));
+		// At the part it was about, not the top of the page.
+		expect(old.router.state.location.search).toEqual({ show: 'data-health' });
 		cleanup();
 		const { router } = mount();
 		fireEvent.click(await find('[data-act="storage"]'));

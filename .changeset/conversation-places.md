@@ -2,7 +2,7 @@
 "ikenga-desktop": minor
 ---
 
-Read and continue a Claude session as a conversation, on the desktop and the phone. Turn it on in Settings, under Workspace (off by default).
+Read and continue a Claude session as a conversation, on the desktop and the phone. Turn it on in Settings, under Engines (off by default).
 
 - Close the device and Claude keeps working; open it on another and carry on.
 - Approve commands and answer questions in place, or from the notification.

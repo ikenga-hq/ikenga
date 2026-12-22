@@ -121,7 +121,7 @@ export function FirstRun() {
 			}
 		}
 		finish();
-		void navigate({ to: again ? '/settings/engines' : '/' });
+		void navigate({ to: again ? '/settings/about' : '/' });
 		if (path) void openInWorkspace({ kind: 'route', path });
 	};
 

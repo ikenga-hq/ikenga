@@ -55,7 +55,7 @@ export interface TerminalTab {
 	 *  `SessionStart`. The WP-53 action runner injects only while it is true. */
 	agentLive?: boolean;
 	/** True while this tab shows a permission prompt the agent is waiting
-	 *  on: Claude Code's own `PermissionRequest` or a held `PreToolUse`
+	 *  on: Claude Code's own `PermissionRequest`
 	 *  (the store-level hooks listener below). In memory only — never
 	 *  persisted. The WP-53 action runner never injects while it is true:
 	 *  the inject's trailing Enter would answer the prompt. */
@@ -914,8 +914,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 
 // --- agent liveness + pending permission prompts (hooks bus) --------------
 
-/** The hook payload fields this listener reads; a held `PreToolUse` also
- *  carries `request_id` + `held` (`iyke/hooks.rs`). */
+/** The hook payload fields this listener reads; a `PermissionRequest` that can
+ *  be answered in the app also carries `request_id` + `held` (`iyke/hooks.rs`). */
 export type AgentHookPayload = HookEventPayload & { request_id?: string; held?: boolean };
 
 /** One prompt still up in a tab, matched against the tool call that
@@ -923,6 +923,8 @@ export type AgentHookPayload = HookEventPayload & { request_id?: string; held?: 
  *  by `tool_use_id` when both sides carry one, else tool name + input. */
 interface PendingPrompt {
 	toolUseId?: string;
+	/** Set when it can also be answered in the app. */
+	requestId?: string;
 	fingerprint: string;
 }
 
@@ -937,6 +939,7 @@ const MAX_PROMPTS_PER_TAB = 32;
 function pendingPrompt(p: AgentHookPayload): PendingPrompt {
 	return {
 		...(p.tool_use_id ? { toolUseId: p.tool_use_id } : {}),
+		...(p.request_id ? { requestId: p.request_id } : {}),
 		fingerprint: `${p.tool_name ?? ''}:${JSON.stringify(p.tool_input ?? null)}`,
 	};
 }
@@ -970,9 +973,9 @@ const ENDS_PROMPTS = new Set(['Stop', 'SessionEnd', 'UserPromptSubmit']);
  *   agent-process-exit signal: a `claude` killed without a `SessionEnd`
  *   stays live until the PTY exits.
  * - Permission prompts (mirrors Rust's `terminal_prompts`, `iyke/hooks.rs`):
- *   `PermissionRequest` (Claude's own in-terminal Yes/No — sent with no
- *   `request_id`, so the Companion queue never sees it) and a held
- *   `PreToolUse` set `permissionPending`. `PostToolUse` /
+ *   `PermissionRequest` (Claude's own in-terminal Yes/No; with a
+ *   `request_id` when the app can answer it too) sets `permissionPending`.
+ *   An answer in the app removes it (`agentHookDecided`). `PostToolUse` /
  *   `PostToolUseFailure` of the very tool call a prompt asked about
  *   removes that prompt (a parallel call finishing does not count);
  *   `Stop` / `SessionEnd` / `UserPromptSubmit` clear them all; PTY exit and
@@ -996,7 +999,7 @@ export function applyAgentHook(p: AgentHookPayload | null | undefined): void {
 		store.setClaudeSessionId(tabId, null);
 	}
 
-	if (event === 'PermissionRequest' || (event === 'PreToolUse' && (p.held === true || Boolean(p.request_id)))) {
+	if (event === 'PermissionRequest') {
 		const list = tab.permissionPending ? (pendingPrompts.get(tabId) ?? []) : [];
 		if (list.length >= MAX_PROMPTS_PER_TAB) list.shift();
 		list.push(pendingPrompt(p));
@@ -1014,6 +1017,19 @@ export function applyAgentHook(p: AgentHookPayload | null | undefined): void {
 	}
 }
 
+/** A request answered in the app is no longer up in its tab. One that merely
+ *  `ended` may still be: the terminal keeps asking when nobody answers. */
+export function agentHookDecided(requestId: string | undefined, decision: string | undefined): void {
+	if (!requestId || (decision !== 'approved' && decision !== 'denied')) return;
+	for (const [tabId, list] of pendingPrompts) {
+		const at = list.findIndex((q) => q.requestId === requestId);
+		if (at < 0) continue;
+		list.splice(at, 1);
+		if (list.length === 0) setPermissionPending(tabId, false);
+		return;
+	}
+}
+
 let agentHookListener: Promise<unknown> | null = null;
 
 /** Installs the one store-level `hooks://event` listener. Idempotent. */
@@ -1024,6 +1040,9 @@ export function installAgentHookListener(): void {
 	).catch(() => {
 		agentHookListener = null;
 	});
+	void listen<{ requestId?: string; decision?: string }>('hooks://decision', (event) =>
+		agentHookDecided(event.payload?.requestId, event.payload?.decision)
+	).catch(() => {});
 }
 
 if (typeof window !== 'undefined') installAgentHookListener();

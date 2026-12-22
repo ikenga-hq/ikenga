@@ -96,8 +96,8 @@ export async function termHooksStatuslineSnapshot(): Promise<Record<string, unkn
 	return invoke<Record<string, unknown>>('term_hooks_statusline_snapshot');
 }
 
-/** Answer a held `PreToolUse` gate. `gated: false`: nothing was waiting on it
- *  any more (answered already, or it timed out as a deny). */
+/** Answer a held `PermissionRequest`. `gated: false`: nothing was waiting on it
+ *  any more (answered already, or over). */
 export async function termHooksDecide(
 	requestId: string,
 	decision: 'approved' | 'denied'
@@ -2139,6 +2139,47 @@ function ngwaMockMutation(
 			: `${scopeRoot}/.claude/settings.json`,
 		linkTarget: fileBased ? store : null,
 	};
+}
+
+// ─── Claude Code's permission rules (Settings › Permissions) ─────────────────
+// Mirrors `server/shared/claude_store/rules.rs`.
+
+/** Whose settings file a rule is in: yours for every project, the repo's, or
+ *  yours for this project only. */
+export type PermissionRuleFile = 'user' | 'shared' | 'local';
+/** `allow` never asks; `deny` is always refused. */
+export type PermissionRuleList = 'allow' | 'deny';
+
+export interface PermissionRuleFileView {
+	file: PermissionRuleFile;
+	path: string;
+	exists: boolean;
+	/** Set when the file can't be read: its rules are then unknown, not none. */
+	problem: { message: string; line: number | null; column: number | null } | null;
+	allow: string[];
+	deny: string[];
+}
+
+export interface PermissionRulesView {
+	files: PermissionRuleFileView[];
+}
+
+export async function claudePermissionRulesRead(
+	projectId: string | null
+): Promise<PermissionRulesView> {
+	return invoke<PermissionRulesView>('claude_permission_rules_read', { projectId });
+}
+
+/** Adds or removes one rule. The rest of the file stays as it is, and a file
+ *  that can't be read is refused, never replaced. */
+export async function claudePermissionRuleEdit(edit: {
+	projectId: string | null;
+	file: PermissionRuleFile;
+	list: PermissionRuleList;
+	op: 'add' | 'remove';
+	rule: string;
+}): Promise<PermissionRulesView> {
+	return invoke<PermissionRulesView>('claude_permission_rule_edit', edit);
 }
 
 /**

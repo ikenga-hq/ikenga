@@ -236,6 +236,10 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("claude_primitive_disable_for", req!(shared[Install])),
     ("claude_primitive_remove_for", req!(shared[Install])),
     ("claude_store_import", req!(owner[Install])),
+    // Settings › Permissions: a rule lets every later session act without
+    // asking, so changing one takes both.
+    ("claude_permission_rules_read", req!(owner[Settings])),
+    ("claude_permission_rule_edit", req!(owner[Settings, Approve])),
     ("claude_primitive_enable", req!(owner[Install])),
     ("claude_primitive_disable", req!(owner[Install])),
     ("claude_primitive_remove", req!(owner[Install])),

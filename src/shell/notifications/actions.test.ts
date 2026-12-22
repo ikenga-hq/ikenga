@@ -407,7 +407,7 @@ describe('notificationActionButtons', () => {
 			expect(mocks.requestWslFix).toHaveBeenCalledWith('repair_dns', 'Ubuntu')
 		);
 		buttons[1]?.run();
-		expect(mocks.navigateFocused).toHaveBeenCalledWith('/settings/engines');
+		expect(mocks.navigateFocused).toHaveBeenCalledWith('/settings/terminal?show=wsl-health');
 	});
 
 	it('fix.wsl_network for the default distro asks for "default", never null', async () => {
@@ -456,7 +456,7 @@ describe('notificationActionButtons', () => {
 		const buttons = notificationActionButtons(row({ kind: 'invite', action: null }));
 		expect(buttons.map((b) => b.label)).toEqual(['Open People']);
 		buttons[0]?.run();
-		expect(mocks.navigateFocused).toHaveBeenCalledWith('/settings/people');
+		expect(mocks.navigateFocused).toHaveBeenCalledWith('/settings/members');
 	});
 
 	it('no action and a non-invite kind renders no buttons', () => {

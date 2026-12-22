@@ -17,7 +17,7 @@ import type {
 	TrustState,
 	UserAction,
 } from '@/lib/actions/types';
-import { buildKeyRows, conflictsForRow, isScopeOverride, matchesKey, matchesQuery, otherEntry, whenLabel } from './rows';
+import { buildKeyRows, conflictsForRow, conflictViews, isScopeOverride, matchesKey, matchesQuery, otherEntry, whenLabel } from './rows';
 
 // ─── Fixtures (mirrors `src/lib/actions/merge.test.ts`) ────────────────────
 
@@ -158,10 +158,12 @@ describe('buildKeyRows', () => {
 // ─── whenLabel (§6) ──────────────────────────────────────────────────────────
 
 describe('whenLabel', () => {
-	it('renders the §6 copy for the two "no focus condition" spellings', () => {
-		expect(whenLabel('always')).toBe('always · also in text fields');
-		expect(whenLabel('')).toBe('always · also in text fields');
-		expect(whenLabel('!inputFocus')).toBe('no focus condition');
+	it('says where a key works in plain words', () => {
+		expect(whenLabel('always')).toBe('Anywhere');
+		expect(whenLabel('')).toBe('Anywhere');
+		expect(whenLabel('!inputFocus')).toBe('Outside a text field');
+		expect(whenLabel('permissionCardFocus')).toBe('In a request');
+		expect(whenLabel('filesFocus && !inputFocus')).toBe('In Files, outside a text field');
 	});
 
 	it('passes any other `when` through unchanged', () => {
@@ -307,5 +309,73 @@ describe('buildKeyRows — unbound rows', () => {
 		});
 		const rows = buildKeyRows(m, 'mac', 'personal');
 		expect(rows.some((r) => r.kind === 'unbound')).toBe(false);
+	});
+});
+
+// ─── which action wins a conflict, and where ───────────────────────────────
+
+describe('conflictViews', () => {
+	const mine = { version: 1 as const, actions: [userAction('mine', 'personal')] };
+	const theirs = { version: 1 as const, actions: [userAction('checks', 'project')] };
+
+	it('your key beats the built-in one, everywhere', () => {
+		const m = model({
+			files: makeFiles({
+				personalActions: mine,
+				personalBindings: [{ key: 'mod+b', command: 'mine' }],
+			}),
+		});
+		const [c] = conflictViews(m, 'mac', 'p1');
+		expect(c?.winner.command).toBe('mine');
+		expect(c?.says).toMatch(/^“Action mine” wins\. “.+” does nothing with this key there\.$/);
+	});
+
+	it('a project’s key wins only while that project is open', () => {
+		const m = model({
+			files: makeFiles({
+				personalActions: mine,
+				personalBindings: [{ key: 'mod+shift+u', command: 'mine' }],
+				projectActions: theirs,
+				projectBindings: [{ key: 'mod+shift+u', command: 'checks' }],
+			}),
+		});
+		const c = conflictViews(m, 'mac', 'royalti-co').find((x) => x.loser.command === 'mine');
+		expect(c?.winner.command).toBe('checks');
+		expect(c?.says).toBe(
+			'“Action checks” from royalti-co wins while that project is open. “Action mine” still works in your other projects.'
+		);
+	});
+
+	it('says where, when the key works only there', () => {
+		const m = model({
+			files: makeFiles({
+				personalActions: {
+					version: 1,
+					actions: [userAction('one', 'personal'), userAction('two', 'personal')],
+				},
+				personalBindings: [
+					{ key: 'mod+shift+u', command: 'one', when: 'filesFocus' },
+					{ key: 'mod+shift+u', command: 'two', when: 'filesFocus' },
+				],
+			}),
+		});
+		const c = conflictViews(m, 'mac', 'p1').find((x) => x.loser.command === 'one');
+		expect(c?.says).toMatch(/^“Action two” wins in Files\./);
+	});
+
+	it('the same key in different places is no conflict', () => {
+		const m = model({
+			files: makeFiles({
+				personalActions: {
+					version: 1,
+					actions: [userAction('one', 'personal'), userAction('two', 'personal')],
+				},
+				personalBindings: [
+					{ key: 'mod+shift+u', command: 'one', when: 'filesFocus' },
+					{ key: 'mod+shift+u', command: 'two', when: 'terminalFocus' },
+				],
+			}),
+		});
+		expect(conflictViews(m, 'mac', 'p1').filter((c) => c.key.includes('shift+u'))).toEqual([]);
 	});
 });

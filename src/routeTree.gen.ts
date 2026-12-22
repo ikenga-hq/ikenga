@@ -68,17 +68,20 @@ import { Route as SettingsDataHealthRouteImport } from './routes/settings/data-h
 import { Route as SettingsDevicesRouteImport } from './routes/settings/devices'
 import { Route as SettingsEnginesRouteImport } from './routes/settings/engines'
 import { Route as SettingsIntegrationsRouteImport } from './routes/settings/integrations'
+import { Route as SettingsLayoutRouteImport } from './routes/settings/layout'
 import { Route as SettingsMembersRouteImport } from './routes/settings/members'
 import { Route as SettingsNotificationsRouteImport } from './routes/settings/notifications'
 import { Route as SettingsOnboardingRouteImport } from './routes/settings/onboarding'
 import { Route as SettingsPackagesRouteImport } from './routes/settings/packages'
 import { Route as SettingsPeopleRouteImport } from './routes/settings/people'
+import { Route as SettingsPermissionsRouteImport } from './routes/settings/permissions'
 import { Route as SettingsPkgAuditRouteImport } from './routes/settings/pkg-audit'
 import { Route as SettingsPkgHealthRouteImport } from './routes/settings/pkg-health'
 import { Route as SettingsPoliciesRouteImport } from './routes/settings/policies'
 import { Route as SettingsProfileRouteImport } from './routes/settings/profile'
 import { Route as SettingsProjectsRouteImport } from './routes/settings/projects'
 import { Route as SettingsSecretsRouteImport } from './routes/settings/secrets'
+import { Route as SettingsServicesRouteImport } from './routes/settings/services'
 import { Route as SettingsStorageRouteImport } from './routes/settings/storage'
 import { Route as SettingsTerminalRouteImport } from './routes/settings/terminal'
 import { Route as SettingsWorkspaceRouteImport } from './routes/settings/workspace'
@@ -383,6 +386,11 @@ const SettingsIntegrationsRoute = SettingsIntegrationsRouteImport.update({
   path: '/integrations',
   getParentRoute: () => SettingsRouteRoute,
 } as any)
+const SettingsLayoutRoute = SettingsLayoutRouteImport.update({
+  id: '/layout',
+  path: '/layout',
+  getParentRoute: () => SettingsRouteRoute,
+} as any)
 const SettingsMembersRoute = SettingsMembersRouteImport.update({
   id: '/members',
   path: '/members',
@@ -406,6 +414,11 @@ const SettingsPackagesRoute = SettingsPackagesRouteImport.update({
 const SettingsPeopleRoute = SettingsPeopleRouteImport.update({
   id: '/people',
   path: '/people',
+  getParentRoute: () => SettingsRouteRoute,
+} as any)
+const SettingsPermissionsRoute = SettingsPermissionsRouteImport.update({
+  id: '/permissions',
+  path: '/permissions',
   getParentRoute: () => SettingsRouteRoute,
 } as any)
 const SettingsPkgAuditRoute = SettingsPkgAuditRouteImport.update({
@@ -436,6 +449,11 @@ const SettingsProjectsRoute = SettingsProjectsRouteImport.update({
 const SettingsSecretsRoute = SettingsSecretsRouteImport.update({
   id: '/secrets',
   path: '/secrets',
+  getParentRoute: () => SettingsRouteRoute,
+} as any)
+const SettingsServicesRoute = SettingsServicesRouteImport.update({
+  id: '/services',
+  path: '/services',
   getParentRoute: () => SettingsRouteRoute,
 } as any)
 const SettingsStorageRoute = SettingsStorageRouteImport.update({
@@ -533,17 +551,20 @@ export interface FileRoutesByFullPath {
   '/settings/devices': typeof SettingsDevicesRoute
   '/settings/engines': typeof SettingsEnginesRoute
   '/settings/integrations': typeof SettingsIntegrationsRoute
+  '/settings/layout': typeof SettingsLayoutRoute
   '/settings/members': typeof SettingsMembersRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/onboarding': typeof SettingsOnboardingRoute
   '/settings/packages': typeof SettingsPackagesRoute
   '/settings/people': typeof SettingsPeopleRoute
+  '/settings/permissions': typeof SettingsPermissionsRoute
   '/settings/pkg-audit': typeof SettingsPkgAuditRoute
   '/settings/pkg-health': typeof SettingsPkgHealthRoute
   '/settings/policies': typeof SettingsPoliciesRoute
   '/settings/profile': typeof SettingsProfileRoute
   '/settings/projects': typeof SettingsProjectsRoute
   '/settings/secrets': typeof SettingsSecretsRoute
+  '/settings/services': typeof SettingsServicesRoute
   '/settings/storage': typeof SettingsStorageRoute
   '/settings/terminal': typeof SettingsTerminalRoute
   '/settings/workspace': typeof SettingsWorkspaceRoute
@@ -610,17 +631,20 @@ export interface FileRoutesByTo {
   '/settings/devices': typeof SettingsDevicesRoute
   '/settings/engines': typeof SettingsEnginesRoute
   '/settings/integrations': typeof SettingsIntegrationsRoute
+  '/settings/layout': typeof SettingsLayoutRoute
   '/settings/members': typeof SettingsMembersRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/onboarding': typeof SettingsOnboardingRoute
   '/settings/packages': typeof SettingsPackagesRoute
   '/settings/people': typeof SettingsPeopleRoute
+  '/settings/permissions': typeof SettingsPermissionsRoute
   '/settings/pkg-audit': typeof SettingsPkgAuditRoute
   '/settings/pkg-health': typeof SettingsPkgHealthRoute
   '/settings/policies': typeof SettingsPoliciesRoute
   '/settings/profile': typeof SettingsProfileRoute
   '/settings/projects': typeof SettingsProjectsRoute
   '/settings/secrets': typeof SettingsSecretsRoute
+  '/settings/services': typeof SettingsServicesRoute
   '/settings/storage': typeof SettingsStorageRoute
   '/settings/terminal': typeof SettingsTerminalRoute
   '/settings/workspace': typeof SettingsWorkspaceRoute
@@ -691,17 +715,20 @@ export interface FileRoutesById {
   '/settings/devices': typeof SettingsDevicesRoute
   '/settings/engines': typeof SettingsEnginesRoute
   '/settings/integrations': typeof SettingsIntegrationsRoute
+  '/settings/layout': typeof SettingsLayoutRoute
   '/settings/members': typeof SettingsMembersRoute
   '/settings/notifications': typeof SettingsNotificationsRoute
   '/settings/onboarding': typeof SettingsOnboardingRoute
   '/settings/packages': typeof SettingsPackagesRoute
   '/settings/people': typeof SettingsPeopleRoute
+  '/settings/permissions': typeof SettingsPermissionsRoute
   '/settings/pkg-audit': typeof SettingsPkgAuditRoute
   '/settings/pkg-health': typeof SettingsPkgHealthRoute
   '/settings/policies': typeof SettingsPoliciesRoute
   '/settings/profile': typeof SettingsProfileRoute
   '/settings/projects': typeof SettingsProjectsRoute
   '/settings/secrets': typeof SettingsSecretsRoute
+  '/settings/services': typeof SettingsServicesRoute
   '/settings/storage': typeof SettingsStorageRoute
   '/settings/terminal': typeof SettingsTerminalRoute
   '/settings/workspace': typeof SettingsWorkspaceRoute
@@ -773,17 +800,20 @@ export interface FileRouteTypes {
     | '/settings/devices'
     | '/settings/engines'
     | '/settings/integrations'
+    | '/settings/layout'
     | '/settings/members'
     | '/settings/notifications'
     | '/settings/onboarding'
     | '/settings/packages'
     | '/settings/people'
+    | '/settings/permissions'
     | '/settings/pkg-audit'
     | '/settings/pkg-health'
     | '/settings/policies'
     | '/settings/profile'
     | '/settings/projects'
     | '/settings/secrets'
+    | '/settings/services'
     | '/settings/storage'
     | '/settings/terminal'
     | '/settings/workspace'
@@ -850,17 +880,20 @@ export interface FileRouteTypes {
     | '/settings/devices'
     | '/settings/engines'
     | '/settings/integrations'
+    | '/settings/layout'
     | '/settings/members'
     | '/settings/notifications'
     | '/settings/onboarding'
     | '/settings/packages'
     | '/settings/people'
+    | '/settings/permissions'
     | '/settings/pkg-audit'
     | '/settings/pkg-health'
     | '/settings/policies'
     | '/settings/profile'
     | '/settings/projects'
     | '/settings/secrets'
+    | '/settings/services'
     | '/settings/storage'
     | '/settings/terminal'
     | '/settings/workspace'
@@ -930,17 +963,20 @@ export interface FileRouteTypes {
     | '/settings/devices'
     | '/settings/engines'
     | '/settings/integrations'
+    | '/settings/layout'
     | '/settings/members'
     | '/settings/notifications'
     | '/settings/onboarding'
     | '/settings/packages'
     | '/settings/people'
+    | '/settings/permissions'
     | '/settings/pkg-audit'
     | '/settings/pkg-health'
     | '/settings/policies'
     | '/settings/profile'
     | '/settings/projects'
     | '/settings/secrets'
+    | '/settings/services'
     | '/settings/storage'
     | '/settings/terminal'
     | '/settings/workspace'
@@ -1416,6 +1452,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsIntegrationsRouteImport
       parentRoute: typeof SettingsRouteRoute
     }
+    '/settings/layout': {
+      id: '/settings/layout'
+      path: '/layout'
+      fullPath: '/settings/layout'
+      preLoaderRoute: typeof SettingsLayoutRouteImport
+      parentRoute: typeof SettingsRouteRoute
+    }
     '/settings/members': {
       id: '/settings/members'
       path: '/members'
@@ -1449,6 +1492,13 @@ declare module '@tanstack/react-router' {
       path: '/people'
       fullPath: '/settings/people'
       preLoaderRoute: typeof SettingsPeopleRouteImport
+      parentRoute: typeof SettingsRouteRoute
+    }
+    '/settings/permissions': {
+      id: '/settings/permissions'
+      path: '/permissions'
+      fullPath: '/settings/permissions'
+      preLoaderRoute: typeof SettingsPermissionsRouteImport
       parentRoute: typeof SettingsRouteRoute
     }
     '/settings/pkg-audit': {
@@ -1491,6 +1541,13 @@ declare module '@tanstack/react-router' {
       path: '/secrets'
       fullPath: '/settings/secrets'
       preLoaderRoute: typeof SettingsSecretsRouteImport
+      parentRoute: typeof SettingsRouteRoute
+    }
+    '/settings/services': {
+      id: '/settings/services'
+      path: '/services'
+      fullPath: '/settings/services'
+      preLoaderRoute: typeof SettingsServicesRouteImport
       parentRoute: typeof SettingsRouteRoute
     }
     '/settings/storage': {
@@ -1611,17 +1668,20 @@ interface SettingsRouteRouteChildren {
   SettingsDevicesRoute: typeof SettingsDevicesRoute
   SettingsEnginesRoute: typeof SettingsEnginesRoute
   SettingsIntegrationsRoute: typeof SettingsIntegrationsRoute
+  SettingsLayoutRoute: typeof SettingsLayoutRoute
   SettingsMembersRoute: typeof SettingsMembersRoute
   SettingsNotificationsRoute: typeof SettingsNotificationsRoute
   SettingsOnboardingRoute: typeof SettingsOnboardingRoute
   SettingsPackagesRoute: typeof SettingsPackagesRoute
   SettingsPeopleRoute: typeof SettingsPeopleRoute
+  SettingsPermissionsRoute: typeof SettingsPermissionsRoute
   SettingsPkgAuditRoute: typeof SettingsPkgAuditRoute
   SettingsPkgHealthRoute: typeof SettingsPkgHealthRoute
   SettingsPoliciesRoute: typeof SettingsPoliciesRoute
   SettingsProfileRoute: typeof SettingsProfileRoute
   SettingsProjectsRoute: typeof SettingsProjectsRoute
   SettingsSecretsRoute: typeof SettingsSecretsRoute
+  SettingsServicesRoute: typeof SettingsServicesRoute
   SettingsStorageRoute: typeof SettingsStorageRoute
   SettingsTerminalRoute: typeof SettingsTerminalRoute
   SettingsWorkspaceRoute: typeof SettingsWorkspaceRoute
@@ -1641,17 +1701,20 @@ const SettingsRouteRouteChildren: SettingsRouteRouteChildren = {
   SettingsDevicesRoute: SettingsDevicesRoute,
   SettingsEnginesRoute: SettingsEnginesRoute,
   SettingsIntegrationsRoute: SettingsIntegrationsRoute,
+  SettingsLayoutRoute: SettingsLayoutRoute,
   SettingsMembersRoute: SettingsMembersRoute,
   SettingsNotificationsRoute: SettingsNotificationsRoute,
   SettingsOnboardingRoute: SettingsOnboardingRoute,
   SettingsPackagesRoute: SettingsPackagesRoute,
   SettingsPeopleRoute: SettingsPeopleRoute,
+  SettingsPermissionsRoute: SettingsPermissionsRoute,
   SettingsPkgAuditRoute: SettingsPkgAuditRoute,
   SettingsPkgHealthRoute: SettingsPkgHealthRoute,
   SettingsPoliciesRoute: SettingsPoliciesRoute,
   SettingsProfileRoute: SettingsProfileRoute,
   SettingsProjectsRoute: SettingsProjectsRoute,
   SettingsSecretsRoute: SettingsSecretsRoute,
+  SettingsServicesRoute: SettingsServicesRoute,
   SettingsStorageRoute: SettingsStorageRoute,
   SettingsTerminalRoute: SettingsTerminalRoute,
   SettingsWorkspaceRoute: SettingsWorkspaceRoute,

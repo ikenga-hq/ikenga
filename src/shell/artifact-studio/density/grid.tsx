@@ -1091,7 +1091,7 @@ function FolderSettingsModal({ path, settings, onClose, onChanged }: FolderSetti
 						type="button"
 						onClick={() => {
 							onClose();
-							navigateFocused('/settings/artifact-grid');
+							navigateFocused('/settings/layout?show=workspace.artifact.defaultSink');
 						}}
 						className="text-xs text-muted-foreground hover:text-foreground"
 					>

@@ -1,13 +1,14 @@
 // plans/pwa S4 §3 / Shape 3–4: Settings › Notifications.
 //
-// - "Push to this device": what this browser can do (`pushState`), a Turn on
+// - "In Ikenga": what is listed under Needs you (`in-app-notifications.tsx`).
+// - "On your phone and browsers": what this browser can do (`pushState`), a Turn on
 //   button — the only place besides the phone nudge that asks for
 //   permission, and only on a click — and per-event toggles.
 // - "Send a test".
-// - "Devices getting notifications": the caller's own subscriptions (host
+// - "Devices that get them": the caller's own subscriptions (host
 //   only, never the endpoint path), each removable.
 //
-// The desktop app shows one line: notifications reach other browsers, and the
+// The desktop app shows one line for push: notifications reach other browsers, and the
 // desktop never registers a service worker.
 
 import { Bell, BellOff, Send, Trash2 } from 'lucide-react';
@@ -31,8 +32,15 @@ import {
 import { currentPushEnv, pushMessage, pushState } from '@/lib/pwa/platform';
 import { disablePush, enablePush, readStoredSub, type StoredSub } from '@/lib/pwa/push-client';
 import { isTauri } from '@/lib/transport';
-import { SettingGroup } from '@/routes/settings/-components/setting-group';
-import { SettingRow } from '@/routes/settings/-components/setting-row';
+import { InAppNotifications } from '@/shell/settings/in-app-notifications';
+import {
+	SettingsBody,
+	SettingsCard,
+	SettingsEmpty,
+	SettingsFailed,
+	SettingsLoading,
+	SettingsRow,
+} from '@/shell/settings/section';
 
 /** The toggles, grouped the way people think about them. */
 export const PUSH_GROUPS: ReadonlyArray<{
@@ -44,12 +52,12 @@ export const PUSH_GROUPS: ReadonlyArray<{
 	{
 		id: 'approvals',
 		label: 'Approvals needed',
-		desc: 'A Chi is waiting for you to allow or deny something.',
+		desc: 'An agent is waiting for you to allow or deny something.',
 		kinds: ['permission'],
 	},
 	{
 		id: 'runs',
-		label: 'Chi runs',
+		label: 'Runs',
 		desc: 'A run finished, failed or was cancelled.',
 		kinds: ['run_finished', 'run_failed', 'run_cancelled'],
 	},
@@ -99,11 +107,9 @@ export function NotificationsSettings() {
 	if (tauri) {
 		return (
 			<Shell>
-				<SettingGroup title="Push notifications">
-					<SettingRow label="This computer" desc={pushMessage('tauri')}>
-						<StatusChip tone="muted">desktop app</StatusChip>
-					</SettingRow>
-				</SettingGroup>
+				<SettingsCard title="On your phone and browsers" anchor="push">
+					<SettingsRow label="This is the desktop app" desc={pushMessage('tauri')} />
+				</SettingsCard>
 			</Shell>
 		);
 	}
@@ -116,18 +122,18 @@ export function NotificationsSettings() {
 
 function Shell({ children }: { children: React.ReactNode }) {
 	return (
-		<div
-			data-state="notifications-settings"
-			className="mx-auto w-full max-w-[860px] space-y-4 px-6 py-6"
-		>
-			{children}
+		<div data-state="notifications-settings">
+			<SettingsBody>
+				<InAppNotifications />
+				{children}
+			</SettingsBody>
 		</div>
 	);
 }
 
 function BrowserPush({ state }: { state: ReturnType<typeof pushState> }) {
 	const [config, setConfig] = useState<PushConfig | null>(null);
-	const [rows, setRows] = useState<PushSubscriptionView[]>([]);
+	const [rows, setRows] = useState<PushSubscriptionView[] | null>(null);
 	const [stored, setStored] = useState<StoredSub | null>(() => readStoredSub());
 	const [busy, setBusy] = useState(false);
 	const [note, setNote] = useState<string | null>(null);
@@ -150,7 +156,7 @@ function BrowserPush({ state }: { state: ReturnType<typeof pushState> }) {
 	}, [refresh]);
 
 	const allowed = useMemo<PushKind[]>(() => (config?.enabled ? config.kinds : []), [config]);
-	const mine = rows.find((r) => r.subId === stored?.subId) ?? null;
+	const mine = rows?.find((r) => r.subId === stored?.subId) ?? null;
 	const on = mine !== null;
 	const message = pushMessage(state);
 
@@ -174,7 +180,9 @@ function BrowserPush({ state }: { state: ReturnType<typeof pushState> }) {
 	const setGroup = async (group: (typeof PUSH_GROUPS)[number], value: boolean) => {
 		if (!mine) return;
 		const next = toggleGroup(mine.kinds, group, value, allowed);
-		setRows((rs) => rs.map((r) => (r.subId === mine.subId ? { ...r, kinds: next } : r)));
+		setRows((rs) =>
+			rs?.map((r) => (r.subId === mine.subId ? { ...r, kinds: next } : r)) ?? null
+		);
 		try {
 			await accessPushUpdate(mine.subId, next);
 		} catch (e) {
@@ -206,19 +214,14 @@ function BrowserPush({ state }: { state: ReturnType<typeof pushState> }) {
 
 	return (
 		<>
-			{error && (
-				<Banner tone="warning" icon={<BellOff />}>
-					{error}
-				</Banner>
-			)}
 			{config && !config.enabled && (
 				<Banner tone="info" icon={<BellOff />}>
 					{config.reason ?? 'Push notifications are off on this server.'}
 				</Banner>
 			)}
-			<SettingGroup title="Push to this device">
-				<SettingRow
-					label="Notifications on this device"
+			<SettingsCard title="On your phone and browsers" anchor="push">
+				<SettingsRow
+					label="This browser"
 					desc={
 						message ??
 						(on
@@ -242,11 +245,11 @@ function BrowserPush({ state }: { state: ReturnType<typeof pushState> }) {
 							<Bell /> Turn on
 						</Button>
 					)}
-				</SettingRow>
+				</SettingsRow>
 				{visibleGroups(allowed).map((g) => {
 					const checked = mine ? g.kinds.some((k) => mine.kinds.includes(k)) : false;
 					return (
-						<SettingRow key={g.id} label={g.label} desc={g.desc}>
+						<SettingsRow key={g.id} label={g.label} desc={g.desc}>
 							<Switch
 								aria-label={g.label}
 								data-push-group={g.id}
@@ -254,29 +257,35 @@ function BrowserPush({ state }: { state: ReturnType<typeof pushState> }) {
 								disabled={!on}
 								onCheckedChange={(v) => void setGroup(g, v)}
 							/>
-						</SettingRow>
+						</SettingsRow>
 					);
 				})}
-				<SettingRow label="Send a test" desc="Check that notifications reach this device.">
+				<SettingsRow label="Send a test" desc="Check that notifications reach this device.">
 					<Button size="sm" variant="outline" disabled={!on} onClick={() => void sendTest()}>
 						<Send /> Send a test
 					</Button>
-				</SettingRow>
+				</SettingsRow>
 				{note && (
 					<p role="status" className="m-0 px-4 py-2 text-xs text-muted-foreground">
 						{note}
 					</p>
 				)}
-			</SettingGroup>
+			</SettingsCard>
 
-			<SettingGroup title="Devices getting notifications">
-				{rows.length === 0 && (
-					<p className="m-0 px-4 py-3 text-xs text-muted-foreground">
-						No device gets notifications yet.
-					</p>
+			<SettingsCard title="Devices that get them" anchor="push-devices">
+				{error && (
+					<SettingsFailed
+						what="Couldn’t read which devices get notifications"
+						why={error}
+						onRetry={() => void refresh()}
+					/>
 				)}
-				{rows.map((r) => (
-					<SettingRow
+				{!error && rows === null && <SettingsLoading label="Reading devices…" />}
+				{!error && rows?.length === 0 && (
+					<SettingsEmpty title="No device gets notifications yet" />
+				)}
+				{rows?.map((r) => (
+					<SettingsRow
 						key={r.subId}
 						label={
 							<span className="flex items-center gap-2">
@@ -294,9 +303,9 @@ function BrowserPush({ state }: { state: ReturnType<typeof pushState> }) {
 						>
 							<Trash2 /> Remove
 						</Button>
-					</SettingRow>
+					</SettingsRow>
 				))}
-			</SettingGroup>
+			</SettingsCard>
 		</>
 	);
 }

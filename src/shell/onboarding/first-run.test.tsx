@@ -326,7 +326,7 @@ it('opened again from Settings: Done goes back there and changes no folder', asy
 	mount();
 	await screen.findByText('Set up again');
 	fireEvent.click(button('Done'));
-	await waitFor(() => expect(h.navigate).toHaveBeenCalledWith({ to: '/settings/engines' }));
+	await waitFor(() => expect(h.navigate).toHaveBeenCalledWith({ to: '/settings/about' }));
 	expect(state().onboarding.mode).toBe('first_run');
 	expect(h.setActive).not.toHaveBeenCalled();
 });
