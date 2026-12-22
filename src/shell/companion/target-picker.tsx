@@ -11,8 +11,9 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { Bot, ChevronDown, ChevronRight, User } from 'lucide-react';
+import { Bot, ChevronDown, User } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { cn } from '@/components/ui/utils';
 import { EmptyState, ErrorState, OfflineState } from '@/components/states';
 import { agentUnavailableText } from '@/lib/agent-unavailable';
 import { type CompanionTarget, useShellStore } from '@/lib/shell/shell-store';
@@ -128,7 +129,14 @@ function Dot({ status }: { status: SeatStatus }) {
 	);
 }
 
-export function TargetPicker({ roster }: { roster: SeatRoster }) {
+export function TargetPicker({
+	roster,
+	look = 'companion',
+}: {
+	roster: SeatRoster;
+	/** `home`: the larger "To @scout" control in Home's instruction box. */
+	look?: 'companion' | 'home';
+}) {
 	const target = useShellStore((s) => s.companion.activeTarget);
 	const defaultEngineId = useShellStore((s) => s.defaultEngineId);
 	const terminals = useTerminalStore((s) => s.tabs);
@@ -405,7 +413,7 @@ export function TargetPicker({ roster }: { roster: SeatRoster }) {
 	}, [items]);
 
 	return (
-		<div className="relative mb-2 max-w-full">
+		<div className="relative min-w-0 max-w-full">
 			<button
 				ref={chipRef}
 				type="button"
@@ -432,9 +440,14 @@ export function TargetPicker({ roster }: { roster: SeatRoster }) {
 					setOpen('session');
 					setCursor(0);
 				}}
-				className="inline-flex border-[var(--border)] bg-[var(--bg-raised)] text-[var(--fg-muted)] hover:border-[var(--border-strong)] hover:text-[var(--fg)] aria-expanded:border-[var(--primary)] h-6 max-w-full items-center gap-1 rounded-full border px-2 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+				className={cn(
+					'inline-flex max-w-full items-center gap-1 border text-[var(--fg-muted)] hover:text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+					look === 'companion'
+						? 'h-7 rounded-[var(--radius-sm)] border-transparent px-1.5 text-[13px] hover:bg-[var(--bg-raised)] aria-expanded:bg-[var(--bg-raised)]'
+						: 'h-8 rounded-[var(--radius-sm)] border-transparent px-2 text-[13px] hover:bg-[var(--bg-raised)] aria-expanded:bg-[var(--bg-raised)]'
+				)}
 			>
-				<ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+				<span className="shrink-0">To</span>
 				<span className="truncate font-mono">
 					{at && (
 						<span className="font-medium" style={{ color: 'var(--fg)' }}>
@@ -452,7 +465,11 @@ export function TargetPicker({ roster }: { roster: SeatRoster }) {
 					aria-label={open === 'targets' ? 'Dispatch targets' : target.kind === 'seat' ? 'Seat actions' : 'Session actions'}
 					data-state={open === 'targets' ? 'seats-dispatch' : undefined}
 					onKeyDown={onMenuKey}
-					className="absolute left-0 top-full z-50 mt-1 max-h-80 w-72 overflow-y-auto rounded-md border py-1 shadow-lg"
+					className={cn(
+						'absolute left-0 z-50 max-h-80 w-72 overflow-y-auto rounded-md border py-1 shadow-lg',
+						// The Companion's box sits at the bottom of the window.
+						look === 'companion' ? 'bottom-full mb-1' : 'top-full mt-1'
+					)}
 					style={{ background: 'var(--bg-raised)', borderColor: 'var(--border)' }}
 				>
 					{open === 'targets' &&

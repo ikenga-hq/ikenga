@@ -2,7 +2,7 @@
 //
 // Driven by the same onboarding resolver as the wizard's step 5: walks
 // every installed pkg, derives which connectors are required, and
-// renders a card per connector that isn't already configured.
+// renders a card per connector, the ones still needing setup first.
 // Each card body is the same input set the wizard collected.
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -20,16 +20,18 @@ import {
 	type ConnectorTestResult,
 	findConnector,
 } from '@/lib/onboarding/connectors';
-import { resolveRequiredConnectors } from '@/lib/onboarding/resolve-connectors';
+import {
+	type ConnectorRequirement,
+	resolveRequiredConnectors,
+} from '@/lib/onboarding/resolve-connectors';
 import { useInstalledManifests } from '@/lib/onboarding/use-installed-manifests';
 
 const STATUS_QUERY_KEY = ['settings', 'connector-card-status'] as const;
 
 /**
- * Section that lists every connector required by an installed pkg.
- * Renders the same form the wizard collected during onboarding. Empty when
- * either (a) no connector-requiring pkgs are installed, or (b) every
- * required connector is already configured.
+ * Section that lists every connector required by an installed pkg, set up or
+ * not: a configured one stays listed so its values can be replaced. Renders
+ * the same form the wizard collected during onboarding.
  */
 export function ConnectorCardsSection() {
 	const installed = useInstalledManifests();
@@ -67,29 +69,37 @@ export function ConnectorCardsSection() {
 		enabled: requirements.length > 0,
 	});
 
-	if (installed.isLoading) return null;
-	if (requirements.length === 0) return null;
+	if (installed.isLoading || statuses.isLoading) {
+		return <p className="px-4 py-3 text-xs text-muted-foreground">Checking connectors…</p>;
+	}
+	if (installed.isError) {
+		return (
+			<p role="alert" className="px-4 py-3 text-xs text-muted-foreground">
+				Couldn't read your installed apps, so their connectors can't be listed.
+			</p>
+		);
+	}
+	if (requirements.length === 0) {
+		return (
+			<p className="px-4 py-3 text-xs text-muted-foreground">
+				None of your installed apps need a connector.
+			</p>
+		);
+	}
 
-	const missing = requirements.filter(
-		(r) => (statuses.data?.[r.connectorId] ?? 'not_configured') !== 'configured'
-	);
-	if (missing.length === 0) return null;
+	const isConfigured = (r: ConnectorRequirement) => statuses.data?.[r.connectorId] === 'configured';
+	const ordered = [
+		...requirements.filter((r) => !isConfigured(r)),
+		...requirements.filter(isConfigured),
+	];
 
 	return (
-		<section
-			className="rounded-md border"
-			style={{ borderColor: 'var(--border-soft)' }}
-			data-testid="connector-cards-section"
-		>
-			<header className="border-b px-4 py-2.5" style={{ borderColor: 'var(--border-soft)' }}>
-				<div className="text-[13px] font-semibold">Connectors required by installed packages</div>
-				<div className="mt-0.5 text-xs text-muted-foreground">
-					Pkgs you've installed declare these connectors. Configure them to enable the corresponding
-					features.
-				</div>
-			</header>
-			<div className="divide-y" style={{ borderColor: 'var(--border-soft)' }}>
-				{missing.map((req) => {
+		<div data-testid="connector-cards-section">
+			<p className="border-b border-[var(--border-soft)] px-4 py-2.5 text-xs text-muted-foreground">
+				Services your installed apps ask for.
+			</p>
+			<div className="divide-y divide-[var(--border-soft)]">
+				{ordered.map((req) => {
 					const def = findConnector(req.connectorId);
 					if (!def) return null;
 					const status = statuses.data?.[req.connectorId] ?? 'not_configured';
@@ -106,7 +116,7 @@ export function ConnectorCardsSection() {
 					);
 				})}
 			</div>
-		</section>
+		</div>
 	);
 }
 
@@ -134,6 +144,10 @@ function ConnectorCard({ connector, requiredBy, status, onSaved }: ConnectorCard
 		try {
 			await connector.write(values);
 			onSaved();
+			// Configured cards stay listed now, so don't keep the typed secrets
+			// (or a test result for them) around for the next Edit.
+			setValues({});
+			setTestResult(null);
 			setOpen(false);
 		} catch (e) {
 			setSaveError((e as Error).message ?? 'Save failed.');
@@ -186,6 +200,11 @@ function ConnectorCard({ connector, requiredBy, status, onSaved }: ConnectorCard
 					style={{ borderColor: 'var(--border-soft)' }}
 				>
 					<p className="text-xs text-muted-foreground">{connector.tagline}</p>
+					{status === 'configured' && (
+						<p className="text-xs text-muted-foreground">
+							Saved values aren't shown here. Saving replaces them.
+						</p>
+					)}
 					{connector.fields.map((field) => (
 						<FieldRow
 							key={field.id}

@@ -1,12 +1,12 @@
 // WP-09 — the title row (D-01, `designs/frame-workbench-v4.html` `.titlebar`;
 // spec §6A.4, which supersedes §3.2).
 //
-// Exactly two controls on macOS: the project chip (⌘P) and the branch chip.
-// Search is ⌘K; layout, the Companion toggle and notifications live in the
-// status bar; window controls stay OS-native. The row itself is the window
-// drag region.
+// On macOS: the project chip (⌘P), the branch chip, the search box (⌘K) and
+// the "Needs you" button (⌘⇧U), which is the one place that counts what waits
+// on you. Layout and the Companion toggle live in the status bar; window
+// controls stay OS-native. The row itself is the window drag region.
 //
-// WP-46 (D-08 `native-menu-win`) adds a third control at the far left on
+// WP-46 (D-08 `native-menu-win`) adds one more control at the far left on
 // Windows/Linux only: the `≡` button opening the native-menu tree as an
 // in-app cascading menu (`NativeMenuCascade`, `./menu/cascade.tsx`) — those
 // platforms get no OS application menu bar at all. `mac` is overridable
@@ -34,7 +34,7 @@ import {
 	GitBranch,
 	LogOut,
 	Plus,
-	Sunrise,
+	Search,
 	Users,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -44,8 +44,9 @@ import { labelFor } from '@/lib/keymap/registry';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { gitStatus, isRemoteWebSession, pkgSidecarCall, type Project } from '@/lib/tauri-cmd';
-import { todayLocalDate } from '@/shell/home/daily-address';
+import { openCommandPalette } from './command-palette';
 import { NativeMenuCascade } from './menu/cascade';
+import { NeedsYouButton } from './notifications/needs-you';
 import { leaveShare, openShare, pickOwnProject, ROLE_LABEL } from './people/shared-with-you';
 import {
 	useCurrentShare,
@@ -395,25 +396,26 @@ export function BranchChip() {
 	);
 }
 
-// ─── daily address reopen (WP-39, D-04) ────────────────────────────────────
-// The one control the title row gains beyond WP-09's project + branch chips
-// — but only while the day-start summary is dismissed. On a fresh profile
-// (or any day it hasn't been dismissed yet) this renders nothing, so WP-09's
-// "exactly two controls" contract holds unchanged for the common case.
+// ─── search ────────────────────────────────────────────────────────────────
 
-function DailyAddressReopenButton() {
-	const dismissedOn = useShellStore((s) => s.dailyAddressDismissedOn);
-	const setDailyAddressDismissed = useShellStore((s) => s.setDailyAddressDismissed);
-	if (dismissedOn !== todayLocalDate()) return null;
+/** Looks like a field, opens the palette: one search, with one set of keys. */
+function SearchBox() {
+	const key = labelFor('palette.open');
 	return (
 		<button
 			type="button"
-			data-testid="title-daily-address-reopen"
-			aria-label="Reopen today's daily address"
-			onClick={() => setDailyAddressDismissed(null)}
-			className={cn(CHIP, 'text-muted-foreground')}
+			data-testid="title-search"
+			onClick={() => openCommandPalette()}
+			aria-label={key ? `Go to anything (${key})` : 'Go to anything'}
+			className="flex h-7 w-[380px] min-w-[7rem] shrink items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--edge)] bg-[var(--bg-base)] px-2.5 text-[13px] text-muted-foreground outline-none transition-colors motion-reduce:transition-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
 		>
-			<Sunrise aria-hidden className="h-3.5 w-3.5" />
+			<Search aria-hidden className="h-3.5 w-3.5 shrink-0" />
+			<span className="min-w-0 flex-1 truncate text-left">Go to anything</span>
+			{key && (
+				<kbd aria-hidden className="shrink-0 font-mono text-xs">
+					{key}
+				</kbd>
+			)}
 		</button>
 	);
 }
@@ -427,12 +429,18 @@ export function TitleRow({ mac }: { mac?: boolean } = {}) {
 			aria-label="Title row"
 			data-testid="title-row"
 			data-tauri-drag-region
-			className="flex h-[38px] flex-none items-center gap-3 border-b border-border bg-[var(--bg-surface)] px-3"
+			className="flex h-11 flex-none items-center gap-3 border-b border-border bg-[var(--bg-surface)] px-3"
 		>
-			<NativeMenuCascade mac={mac} />
-			<ProjectChip />
-			<BranchChip />
-			<DailyAddressReopenButton />
+			{/* Equal flexible sides keep the search box centred in the window. */}
+			<div data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-3">
+				<NativeMenuCascade mac={mac} />
+				<ProjectChip />
+				<BranchChip />
+			</div>
+			<SearchBox />
+			<div data-tauri-drag-region className="flex flex-1 items-center justify-end">
+				<NeedsYouButton />
+			</div>
 		</div>
 	);
 }

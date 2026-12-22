@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ptySpawn, ptyTerminalList, settingsGet, type TerminalDescriptor } from '@/lib/tauri-cmd';
 import { __resetShareModeForTests, setShareMode } from '@/lib/transport';
-import { openTabPty, stripSecretEnv, useTerminalStore } from './session-store';
+import { canResumeTab, openTabPty, stripSecretEnv, useTerminalStore } from './session-store';
+import { buildSpawnOpts } from './spawn-opts';
 
 // The store loads the SQL shim lazily on persist; mocking it
 // keeps the tests offline. Failure to load falls back to localStorage
@@ -280,6 +281,47 @@ describe('rehydrateFromDb & auto-resume', () => {
 		expect(tab?.claudeSessionId).toBe('sess-789');
 		expect(tab?.spec.wrap).toMatchObject({ engine: 'claude', permissionMode: 'plan' });
 		expect(tab?.status).toBe('spawning');
+	});
+
+	it('an exited agent tab can still resume its conversation, after an app restart too', async () => {
+		const store = () => useTerminalStore.getState();
+		const id = store().add({
+			cwd: '/tmp',
+			cmd: ['claude'],
+			wrap: { engine: 'claude', prompt: 'Start the work' },
+		});
+		const tab = () => store().tabs.find((t) => t.id === id)!;
+		expect(canResumeTab(tab())).toBe(false);
+		store().setClaudeSessionId(id, 'sess-1');
+		// PTY exit, as `openTabPty` records it.
+		store().setClaudeSessionId(id, null);
+		store().setStatus(id, 'exited', 0);
+		expect(tab().claudeSessionId).toBeNull();
+		expect(canResumeTab(tab())).toBe(true);
+
+		await store().persistToDb();
+		useTerminalStore.setState({ tabs: [], activeId: null, rehydrated: false });
+		vi.mocked(ptyTerminalList).mockResolvedValueOnce([]);
+		await store().rehydrateFromDb();
+		expect(tab().status).toBe('exited');
+		expect(canResumeTab(tab())).toBe(true);
+
+		store().resumeConversation(id);
+		expect(tab()).toMatchObject({ status: 'spawning', agentLive: false, ptyId: null });
+		const script = buildSpawnOpts(tab(), id).cmd.join(' ');
+		expect(script).toMatch(/'--resume' 'sess-1'/);
+		// The opening prompt is not sent into the conversation a second time.
+		expect(script).not.toContain('Start the work');
+	});
+
+	it('offers no resume for a plain shell or an engine without a resume flag', () => {
+		const store = useTerminalStore.getState();
+		const shell = store.add({ cwd: '/tmp', cmd: ['bash'] });
+		const gemini = store.add({ cwd: '/tmp', cmd: ['gemini'], wrap: { engine: 'gemini' } });
+		for (const id of [shell, gemini]) {
+			store.setClaudeSessionId(id, 'sess-x');
+			expect(canResumeTab(useTerminalStore.getState().tabs.find((t) => t.id === id)!)).toBe(false);
+		}
 	});
 
 	it('preserves ptyId and mode for persistent tabs and restores them in running state', async () => {

@@ -12,6 +12,8 @@
 import { create } from 'zustand';
 import { currentShare, listen } from '@/lib/transport';
 import { ptyTerminalList, settingsGet, type TerminalDescriptor } from '@/lib/tauri-cmd';
+import { forgetActivity, recordActivity } from '@/terminal/agent-activity';
+import { recordEvent } from '@/terminal/session-log';
 import { RESUME_TERMINALS_KEY } from '@/lib/shell-profiles';
 import type { AgentWrapOpts } from './claude-wrap';
 import { loadClaudeSettingsPath } from './claude-settings';
@@ -44,6 +46,9 @@ export interface TerminalTab {
 	/** Claude session id captured from the `SessionStart` hook. Used to resume
 	 *  the conversation after an app restart. */
 	claudeSessionId?: string | null;
+	/** The last conversation this tab had. Unlike `claudeSessionId` it outlives
+	 *  the agent and the PTY, so an exited tab can still offer Resume. */
+	lastClaudeSessionId?: string | null;
 	/** True between this tab's Claude `SessionStart` and its `SessionEnd` /
 	 *  PTY exit (the store-level hooks listener below). In memory only —
 	 *  never persisted, so a restored tab reads not-live until a fresh
@@ -60,6 +65,9 @@ export interface TerminalTab {
 	status: 'spawning' | 'running' | 'exited' | 'error';
 	exitCode: number | null;
 	createdAt: number;
+	/** When the process ended, while it is over. Absent on a tab that ended
+	 *  before this was kept, or that was still running when the app closed. */
+	endedAt?: number;
 	owner: TerminalOwner;
 	wasRunning?: boolean;
 }
@@ -99,6 +107,8 @@ interface TerminalState {
 	/** A string id marks the agent live (`SessionStart`); `null` marks it
 	 *  ended (`SessionEnd`, PTY exit, restart). */
 	setClaudeSessionId: (id: string, sessionId: string | null) => void;
+	/** Respawn an exited tab into its last conversation (`canResumeTab`). */
+	resumeConversation: (id: string) => void;
 	updateCwd: (id: string, cwd: string) => void;
 
 	/** Attempt to attach `tabId` to an Artifact Studio pane. If the tab is
@@ -128,12 +138,14 @@ interface SerializedTab {
 	title: string;
 	spec: TerminalTab['spec'];
 	claudeSessionId?: string | null;
+	lastClaudeSessionId?: string | null;
 	ptyId?: string | null;
 	mode?: 'persistent' | 'ephemeral';
 	status: TerminalTab['status'];
 	wasRunning?: boolean;
 	exitCode: number | null;
 	createdAt: number;
+	endedAt?: number;
 	owner?: TerminalOwner;
 }
 
@@ -165,6 +177,15 @@ export function stripSecretEnv(
 	return stripped || Object.keys(env).length > 0 ? clean : env;
 }
 
+/** True when the tab has a conversation its engine can reopen: an agent tab with
+ *  a recorded session id. `buildAgentArgs` has no resume flag for Gemini. */
+export function canResumeTab(
+	tab: Pick<TerminalTab, 'spec' | 'claudeSessionId' | 'lastClaudeSessionId'>
+): boolean {
+	if (!tab.spec.wrap || tab.spec.wrap.engine === 'gemini') return false;
+	return Boolean(tab.claudeSessionId ?? tab.lastClaudeSessionId);
+}
+
 function serialize(tabs: TerminalTab[]): SerializedTab[] {
 	return tabs.map(
 		({
@@ -172,11 +193,13 @@ function serialize(tabs: TerminalTab[]): SerializedTab[] {
 			title,
 			spec,
 			claudeSessionId,
+			lastClaudeSessionId,
 			ptyId,
 			mode,
 			status,
 			exitCode,
 			createdAt,
+			endedAt,
 			owner,
 			wasRunning: prevWasRunning,
 		}) => {
@@ -195,12 +218,14 @@ function serialize(tabs: TerminalTab[]): SerializedTab[] {
 				// §Addendum Decision 3) — the restored tab is a durable on-disk record.
 				spec: { ...spec, env: stripSecretEnv(spec.env), wrap },
 				claudeSessionId,
+				lastClaudeSessionId,
 				ptyId: isPersistent ? ptyId : null,
 				mode: isPersistent ? 'persistent' : 'ephemeral',
 				status: isCurrentlyRunning ? (isPersistent && ptyId ? 'running' : 'exited') : status,
 				wasRunning,
 				exitCode,
 				createdAt,
+				endedAt,
 				owner,
 			};
 		}
@@ -455,7 +480,8 @@ export function openTabPty(tab: TerminalTab, opts: { forceEphemeral?: boolean } 
 			pty.onExit((code) => {
 				offErrno?.();
 				// Drop the dead PTY from the registry so a click-to-respawn finds
-				// a clean slate, and forget its resume id.
+				// a clean slate, and mark its agent ended (Resume keeps working:
+				// `lastClaudeSessionId` stays).
 				disposePty(tab.id);
 				const s = useTerminalStore.getState();
 				s.setPtyId(tab.id, null);
@@ -707,6 +733,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 		},
 
 		setStatus: (id, status, exitCode = null) => {
+			const over = status === 'exited' || status === 'error';
+			if (over || status === 'spawning') forgetActivity(id);
 			set((s) => ({
 				tabs: s.tabs.map((t) =>
 					t.id === id
@@ -714,6 +742,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 								...t,
 								status,
 								exitCode,
+								endedAt: over ? (t.endedAt ?? Date.now()) : undefined,
 								// PTY exit ends the agent and any prompt; a (re)spawn
 								// starts from neither until its own hooks say so.
 								...(status === 'exited' || status === 'error' || status === 'spawning'
@@ -736,11 +765,37 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 			set((s) => ({
 				tabs: s.tabs.map((t) =>
 					t.id === id
-						? { ...t, claudeSessionId: sessionId, agentLive: typeof sessionId === 'string' }
+						? {
+								...t,
+								claudeSessionId: sessionId,
+								lastClaudeSessionId: sessionId ?? t.lastClaudeSessionId,
+								agentLive: typeof sessionId === 'string',
+							}
 						: t
 				),
 			}));
 			persistDebounced();
+		},
+
+		resumeConversation: (id) => {
+			const tab = get().tabs.find((t) => t.id === id);
+			if (!tab || !canResumeTab(tab)) return;
+			const resumeId = tab.claudeSessionId ?? tab.lastClaudeSessionId;
+			set((s) => ({
+				tabs: s.tabs.map((t) =>
+					t.id === id
+						? {
+								...t,
+								claudeSessionId: resumeId,
+								ptyId: null,
+								// The opening prompt is already in the conversation; sending
+								// it again would start the same work a second time.
+								spec: { ...t.spec, wrap: { ...t.spec.wrap, prompt: null } },
+							}
+						: t
+				),
+			}));
+			get().setStatus(id, 'spawning');
 		},
 
 		updateCwd: (id, cwd) => {
@@ -930,12 +985,14 @@ export function applyAgentHook(p: AgentHookPayload | null | undefined): void {
 	const tab = store.tabs.find((t) => t.id === tabId);
 	if (!tab) return;
 	const event = p.hook_event_name ?? '';
+	recordActivity(tabId, event, p.tool_name ?? null);
+	recordEvent(tabId, p);
 
 	if (event === 'SessionStart' && p.session_id) {
 		if (tab.status === 'running') store.setClaudeSessionId(tabId, p.session_id);
 	} else if (event === 'SessionEnd') {
 		// The claude session ended; the PTY may keep going (the wrap's
-		// fallback shell) but there is no agent and nothing to resume.
+		// fallback shell) but there is no agent in it.
 		store.setClaudeSessionId(tabId, null);
 	}
 

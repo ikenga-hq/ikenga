@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { PanelGroup } from 'react-resizable-panels';
 import { useCommands } from '@/lib/keymap/dispatcher';
 import { findLeaf, getLeafIdsInOrder } from '@/lib/panes/pane-reducer';
@@ -6,7 +6,7 @@ import { usePaneStore } from '@/lib/panes/pane-store';
 import { guardedCloseActiveTab, guardedCloseFocusedPane } from '@/lib/panes/unsaved-guard';
 import { useFilesStore } from '@/lib/shell/files-store';
 import { persistPanelSizes } from '@/lib/shell/panel-sizes';
-import { useShellStore } from '@/lib/shell/shell-store';
+import { isSidebarHidden, SIDEBAR_FOLD_PX, useShellStore } from '@/lib/shell/shell-store';
 import { createClaudeTerminalSession, createTerminalSession } from '@/terminal/single-terminal';
 import { CommandPalette, useCommandPalette } from './command-palette';
 import { useCompanionStore } from './companion/companion-store';
@@ -81,11 +81,24 @@ export const WORKSPACE_COMMANDS: Readonly<Record<string, () => void>> = {
 	'companion.focus-dispatch': () => useCompanionStore.getState().focusDispatch(),
 };
 
+/** Folds the sidebar away while the window is narrower than it can afford. */
+function useSidebarFold(): void {
+	useEffect(() => {
+		const narrow = window.matchMedia?.(`(max-width: ${SIDEBAR_FOLD_PX - 1}px)`);
+		if (!narrow) return;
+		const apply = () => useShellStore.getState().setSidebarFolds(narrow.matches);
+		apply();
+		narrow.addEventListener('change', apply);
+		return () => narrow.removeEventListener('change', apply);
+	}, []);
+}
+
 export function Workspace() {
 	const [initialSizes, setInitialSizes] = useState<[number, number] | null>(null);
 	// Sidebar visibility is shared state (see shell-store): ⌘B and the
 	// activity-bar rail both drive it, so it can't live as local state here.
-	const navHidden = useShellStore((s) => s.sidebarCollapsed);
+	const navHidden = useShellStore(isSidebarHidden);
+	useSidebarFold();
 	const palette = useCommandPalette();
 
 	// App-level hooks/effects (iyke sync/bridge, router/pane sync, projects

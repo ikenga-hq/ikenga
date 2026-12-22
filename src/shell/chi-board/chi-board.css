@@ -455,6 +455,14 @@
 .chi-board .state.s-live {
 	color: var(--on-live, var(--live));
 }
+.chi-board .state.s-needs {
+	color: var(--achievement-text);
+}
+.chi-board .state.s-needs::before {
+	background: var(--achievement-mark);
+	border-radius: 1px;
+	transform: rotate(45deg);
+}
 .chi-board .state.s-idle::before {
 	background: var(--fg-faint);
 }

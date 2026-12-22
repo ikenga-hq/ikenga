@@ -480,7 +480,7 @@ test.describe('explorer (WP-04)', () => {
 
 // ── Companion (WP-06) ───────────────────────────────────────────────────────
 test.describe('companion (WP-06)', () => {
-	test('renders dispatch bar, target picker, session tabs and panels; collapse and expand', async ({
+	test('renders the dispatch bar and leads to the session list; collapse and expand', async ({
 		page,
 	}) => {
 		await bootRail(page);
@@ -495,12 +495,10 @@ test.describe('companion (WP-06)', () => {
 		await stripBtn.click();
 		await expect(companion.getByPlaceholder('Dispatch an instruction…')).toBeVisible();
 
-		// Panels rendered
-		for (const panelName of ['Permissions', 'Cost', 'Tool feed', 'Runs']) {
-			await expect(
-				companion.getByRole('button', { name: new RegExp(`^${panelName}`) })
-			).toBeVisible();
-		}
+		// It shows one session, the selected one. None is yet, and it says where
+		// to pick one (`chi.spec.ts` covers a session's own panel).
+		await companion.getByRole('button', { name: 'Choose a session' }).click();
+		await expect(page.getByRole('navigation', { name: 'Chi sidebar' })).toBeVisible();
 
 		// Collapse Companion via header collapse button
 		const collapseBtn = companion.getByRole('button', { name: 'Collapse Companion' });
@@ -558,9 +556,8 @@ test.describe('three-noun routes (WP-10)', () => {
 		// Navigate to /project/dashboard
 		await addressInput.fill('/project/dashboard');
 		await addressInput.press('Enter');
-		// Exactly one greeting: the D-04 daily address when it shows, else the
-		// Obi canvas's own greeting widget — never both.
-		await expect(page.locator('[data-state="daily-address"], .home-greeting')).toHaveCount(1);
+		// Home, the same page as `/`.
+		await expect(page.getByTestId('home-today')).toHaveCount(1);
 
 		// Legacy redirect /packages -> /ngwa/installed
 		await addressInput.fill('/packages');
@@ -657,10 +654,10 @@ test.describe('D-01 conformance (WP-12)', () => {
 		);
 
 		// Budget assertions (D-01 budget: whole window <= 132 resting controls):
-		// Title row: project chip + branch chip, plus WP-46's ≡ menu off macOS
-		// (D-08 native-menu-win).
+		// Title row: project chip, branch chip, search and Needs you, plus
+		// WP-46's ≡ menu off macOS (D-08 native-menu-win).
 		const isMac = await page.evaluate(() => /Mac/i.test(navigator.platform));
-		expect(titleRow).toBe(isMac ? 2 : 3);
+		expect(titleRow).toBe(isMac ? 4 : 5);
 		// Rail has exactly 7 items (Project, Chi, Ngwa, 3 pins, Settings). The
 		// project switcher is the title-row chip only (D-01 v4 #projChip).
 		expect(rail).toBe(7);

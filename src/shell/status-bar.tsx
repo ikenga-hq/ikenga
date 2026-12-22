@@ -3,16 +3,18 @@
 //
 //   left   branch · modified · project
 //   middle Ngwa: pkgs · updates · violations   (each a deep link)
-//   right  [notifications bell slot] · permissions · runs · session cost ·
-//          engine · shortcuts
+//   right  runs · session cost · engine · shortcuts
+//
+// What waits on you is not here: the title row's "Needs you" button is the one
+// place that counts it (`useNeedsYou()`).
 //
 // Counts render only when non-zero (§6A.8): a zero segment is not rendered at
 // all, and the Ngwa group disappears when all three are zero. Project, cost
 // and engine are read-only (P5 — they are switched 40px away, in the project
 // chip and the Companion's target chip), so they get no tab stop. The
 // buttons form one composite tab stop with ←/→/Home/End roving (§3.13). The
-// permission and run counts are also announced through a polite live region;
-// cost churns too fast to announce.
+// run count is also announced through a polite live region; cost churns too
+// fast to announce.
 //
 // Data sources — all existing, nothing new on the host:
 //   · branch / modified — `useGitRepoSummary()` (git pkg `repo.snapshot`)
@@ -23,15 +25,12 @@
 //     item count — it is labelled "N pkgs", not "N installed", and the Ngwa
 //     Installed tab's pkg sub-count (`selectPkgCount`, `lib/ngwa/pkg-count.ts`)
 //     is defined to agree with it.
-//   · permissions — the exact query + 15 s poll the rail's
-//     `ApprovalsRailButton` used (`paActionsListQueryOptions()`), moved here
-//     with the rail button's removal (WP-03)
 //   · runs — agent terminals whose PTY is running (terminal store)
 //   · session cost — the Claude statusline snapshots `CostHud` reads
 //   · engine — the Companion's next-dispatch target, else the default engine
 
 import { useQuery } from '@tanstack/react-query';
-import { Folder, GitBranch, HelpCircle, MoreHorizontal, Package, ShieldCheck } from 'lucide-react';
+import { Folder, GitBranch, HelpCircle, MoreHorizontal, Package } from 'lucide-react';
 import {
 	DropdownMenu,
 	DropdownMenuContent,
@@ -79,7 +78,6 @@ import { openCommandPalette } from './command-palette';
 import { useCompanionStore } from './companion/companion-store';
 import { costLine, UNREPORTED } from './companion/seat-model';
 import { figuresOf } from './companion/seat-sessions';
-import { NotificationsBell } from './notifications/bell';
 import { GIT_BRANCHES_ROUTE, GIT_CHANGES_ROUTE, useGitRepoSummary } from './title-row';
 // WP-41 (D-07 update-flow) — the one status-bar edit this WP makes: swap the
 // plain engine segment for a component that also mirrors a live shell-update
@@ -105,9 +103,10 @@ function plural(n: number, one: string, many = `${one}s`): string {
 
 // ─── data hooks ────────────────────────────────────────────────────────────
 
-/** Pending approve-gate drafts. Identical options to the rail's former
- *  `ApprovalsRailButton` — same key, so a `pa-action-paused` invalidation refreshes
- *  this count too (the pkg's own commits/rejects land on the next poll). */
+/** Drafts waiting in the Outbox, for the rail's Outbox key. They are the
+ *  Outbox package's own queue, not requests: they never count as "needs you".
+ *  Same query key as `pa-action-paused` invalidates (the pkg's own commits and
+ *  rejects land on the next poll). */
 export function usePendingApprovalsCount(): number {
 	const { data } = useQuery({
 		...paActionsListQueryOptions(),
@@ -217,24 +216,11 @@ function ReadOnly({ id, title, children }: { id: string; title: string; children
 	);
 }
 
-/** WP-40b (D-07): the notifications bell + popover, and the toast bridge it
- *  mounts alongside itself. See `src/shell/notifications/bell.tsx`. */
-export function NotificationsBellSlot({ rovingId }: { rovingId?: string | null } = {}) {
-	return (
-		<span data-slot="notifications-bell" className="contents">
-			<NotificationsBell
-				tabIndex={rovingId === undefined ? undefined : rovingId === 'notifications' ? 0 : -1}
-			/>
-		</span>
-	);
-}
-
 export function StatusBar() {
 	const navigateFocused = usePaneStore((s) => s.navigateFocused);
 	const git = useGitRepoSummary().data ?? null;
 	const project = useShellStore((s) => s.projects.find((p) => p.id === s.activeProjectId) ?? null);
 	const pkgs = usePkgsDerived();
-	const approvals = usePendingApprovalsCount();
 	const runIds = useLiveRunIds();
 	const snaps = useStatuslineSnapshots();
 	const engine = useNextEngineId();
@@ -287,11 +273,8 @@ export function StatusBar() {
 		git && 'branch',
 		git && git.modified > 0 && 'modified',
 		...ngwaSegments.map((seg) => seg.id),
-		// WP-40b's bell leads the right-hand cluster and joins the roving set.
 		serverChip && 'server-health',
 		showConnection && 'connection',
-		'notifications',
-		approvals > 0 && 'permissions',
 		runs > 0 && 'runs',
 		'shortcuts',
 		statusMenuRows.length > 0 && 'status-menu',
@@ -320,12 +303,7 @@ export function StatusBar() {
 		focusSeg(buttonIds[next]!);
 	}
 
-	const liveText = [
-		approvals > 0 ? `${plural(approvals, 'permission')} pending` : '',
-		runs > 0 ? `${plural(runs, 'run')} live` : '',
-	]
-		.filter(Boolean)
-		.join(', ');
+	const liveText = runs > 0 ? `${plural(runs, 'run')} live` : '';
 
 	return (
 		<div
@@ -423,19 +401,6 @@ export function StatusBar() {
 						<ConnectionSegmentBody summary={rtt} />
 					</SegButton>
 				)}
-				<NotificationsBellSlot rovingId={rovingId} />
-				{approvals > 0 && (
-					<SegButton
-						id="permissions"
-						rovingId={rovingId}
-						onClick={() => navigateFocused(APPROVALS_ROUTE)}
-						label={`${plural(approvals, 'permission')} pending — open approvals`}
-						className="text-foreground"
-					>
-						<ShieldCheck aria-hidden className="h-3 w-3 text-[var(--live)]" />
-						<span>{plural(approvals, 'permission')} pending</span>
-					</SegButton>
-				)}
 				{runs > 0 && (
 					<SegButton
 						id="runs"
@@ -462,9 +427,10 @@ export function StatusBar() {
 					</ReadOnly>
 				) : (
 					cost > 0 && (
-						<ReadOnly id="cost" title="Cost of the live agent sessions">
-							<span>session</span>
+						// Not "today": sessions that ended are not in it.
+						<ReadOnly id="cost" title="What the sessions running now have cost so far">
 							<span className="font-mono text-[var(--achievement)]">${cost.toFixed(2)}</span>
+							<span>in running sessions</span>
 						</ReadOnly>
 					)
 				)}

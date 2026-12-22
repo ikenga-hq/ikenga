@@ -29,6 +29,9 @@ export interface AutomationRow {
 	engine: string;
 	lastRun: string;
 	nextRun: string;
+	/** The same two facts unformatted, from the only source that has them. */
+	lastStatus?: string | null;
+	nextRunAtMs?: number | null;
 	/** File the row's definition lives in, shown per the "file path shown" DoD line. */
 	filePath: string;
 	paused: boolean;

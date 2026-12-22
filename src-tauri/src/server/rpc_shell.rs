@@ -741,6 +741,7 @@ pub(super) async fn notifications_list(state: &AppState, args: &Value) -> RpcRes
     let r = async {
         let list_args = notif::ListArgs {
             unread_only: targ(args, &["unreadOnly", "unread_only"])?,
+            needs_you: targ(args, &["needsYou", "needs_you"])?,
             kinds: targ(args, &["kinds"])?,
             limit: targ(args, &["limit"])?,
             before: targ(args, &["before"])?,
@@ -1609,6 +1610,13 @@ mod tests {
         assert_eq!(camel, snake);
         assert_eq!(camel.as_array().unwrap().len(), 1);
         assert_eq!(camel[0]["title"], "u1");
+
+        // `needsYou` lists the rows the count counts.
+        let waiting = ok(r, "notifications_list", json!({ "needsYou": true })).await;
+        let count = ok(r, "notifications_unread_count", json!({})).await;
+        assert_eq!(count["needsYou"], 1);
+        assert_eq!(waiting[0]["title"], "f1");
+        assert_eq!(waiting.as_array().unwrap().len(), 1);
 
         // Unknown kind: the desktop's parse error.
         let e = err(r, "notifications_list", json!({ "kinds": ["toast"] })).await;

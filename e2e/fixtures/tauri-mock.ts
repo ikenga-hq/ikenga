@@ -186,6 +186,7 @@ export const DEFAULT_RESPONSES: MockResponses = {
 	// Pkg kernel snapshot (rail pkg entries, sidebar pkg menus)
 	pkg_kernel_status: MOCK_KERNEL_STATUS,
 	pkg_list_installed: [],
+	notifications_list: [],
 	// PTY — the frame never needs a live pty to render; spawn hands back a
 	// stable id so a terminal tab can mount without a host.
 	pty_spawn: 'e2e-pty-1',

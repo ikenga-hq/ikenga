@@ -4,10 +4,11 @@
 // - Packages (app, engine, tool, sidecar, bundle):
 //     Overview · Settings · Permissions · Files · Activity · Versions
 // - Primitives (skill, agent, command, hook, workflow, schedule):
-//     Overview · Body/SKILL.md · Usage · Scope
+//     Overview · Body/SKILL.md (the real file; skills, agents and commands
+//     only) · Usage · Scope
 // - Generated settings form from `manifest.json -> settings.schema` (via pkgSettingsGet/Set)
 //   supporting string, number, bool, enum, path, and secret fields.
-// - Scope switch (Personal vs Project) with target configuration path preview.
+//   Values live in the app database, keyed by package only: no project scope.
 // - Tokens-only styling adhering to @ikenga/tokens and D-08 layout.
 // - Header (D-08): pkgs get Open view (apps with ui.views[]) · Disable/Enable ·
 //   ⋯; primitives get Brief a Chi (skills, commands) · ⋯. The ⋯ menu is
@@ -19,9 +20,7 @@ import { useCallback, useRef, useState } from 'react';
 import {
 	ArrowLeft,
 	Shield,
-	FileText,
 	Folder,
-	ChevronDown,
 	ChevronRight,
 	Play,
 	Pause,
@@ -51,6 +50,7 @@ import {
 	trustUnavailableReason,
 } from '@/lib/ngwa/enrichment';
 import {
+	claudeConfigReadFile,
 	pkgSettingsGet,
 	pkgSettingsSet,
 	pkgTrustGrant,
@@ -59,7 +59,7 @@ import {
 	type PkgSettingsSnapshot,
 } from '@/lib/tauri-cmd';
 import { toast } from '@/lib/toast';
-import { canOpenLocalPath, isBrowserHost, openLocalPath } from '@/lib/transport';
+import { canOpenLocalPath, openLocalPath } from '@/lib/transport';
 import { NOT_AVAILABLE_ON_SERVER_LABEL } from '@/lib/transport/unavailable';
 import type { NgwaAct, NgwaActionStatus, NgwaItemActionSet } from '@/lib/ngwa/use-ngwa-actions';
 import { NgwaFlowRenderer } from './ngwa-flow-renderer';
@@ -142,7 +142,10 @@ export function NgwaItemDetailSurface({
 	const isPkg = isPackageKind(item.kind);
 	const [activePkgTab, setActivePkgTab] = useState<PkgDetailTab>('overview');
 	const [activePrimTab, setActivePrimTab] = useState<PrimitiveDetailTab>('overview');
-	const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({ root: true });
+
+	const bodyFile = primitiveFile(item);
+	// The surface can be handed another item while the file tab is open.
+	const primTab = activePrimTab === 'body' && !bodyFile ? 'overview' : activePrimTab;
 
 	const trustFacet = resolveTrustFacet(item.trust);
 
@@ -155,10 +158,6 @@ export function NgwaItemDetailSurface({
 		item.install_path,
 	);
 	const showFlowTab = item.kind === 'workflow' || workflowGraphs.length > 0;
-
-	function toggleFolder(key: string) {
-		setOpenFolders((prev) => ({ ...prev, [key]: !prev[key] }));
-	}
 
 	return (
 		<div className="view-ngwa view-ngwa-detail flex-1 min-h-0 flex flex-col">
@@ -315,26 +314,28 @@ export function NgwaItemDetailSurface({
 						<button
 							type="button"
 							role="tab"
-							aria-selected={activePrimTab === 'overview'}
-							className={`idtab ${activePrimTab === 'overview' ? 'on' : ''}`}
+							aria-selected={primTab === 'overview'}
+							className={`idtab ${primTab === 'overview' ? 'on' : ''}`}
 							onClick={() => setActivePrimTab('overview')}
 						>
 							Overview
 						</button>
+						{bodyFile && (
+							<button
+								type="button"
+								role="tab"
+								aria-selected={primTab === 'body'}
+								className={`idtab ${primTab === 'body' ? 'on' : ''}`}
+								onClick={() => setActivePrimTab('body')}
+							>
+								{item.kind === 'skill' ? 'SKILL.md' : 'Body'}
+							</button>
+						)}
 						<button
 							type="button"
 							role="tab"
-							aria-selected={activePrimTab === 'body'}
-							className={`idtab ${activePrimTab === 'body' ? 'on' : ''}`}
-							onClick={() => setActivePrimTab('body')}
-						>
-							{item.kind === 'skill' ? 'SKILL.md' : 'Body'}
-						</button>
-						<button
-							type="button"
-							role="tab"
-							aria-selected={activePrimTab === 'usage'}
-							className={`idtab ${activePrimTab === 'usage' ? 'on' : ''}`}
+							aria-selected={primTab === 'usage'}
+							className={`idtab ${primTab === 'usage' ? 'on' : ''}`}
 							onClick={() => setActivePrimTab('usage')}
 						>
 							Usage
@@ -342,8 +343,8 @@ export function NgwaItemDetailSurface({
 						<button
 							type="button"
 							role="tab"
-							aria-selected={activePrimTab === 'scope'}
-							className={`idtab ${activePrimTab === 'scope' ? 'on' : ''}`}
+							aria-selected={primTab === 'scope'}
+							className={`idtab ${primTab === 'scope' ? 'on' : ''}`}
 							onClick={() => setActivePrimTab('scope')}
 						>
 							Scope
@@ -352,8 +353,8 @@ export function NgwaItemDetailSurface({
 							<button
 								type="button"
 								role="tab"
-								aria-selected={activePrimTab === 'flow'}
-								className={`idtab ${activePrimTab === 'flow' ? 'on' : ''}`}
+								aria-selected={primTab === 'flow'}
+								className={`idtab ${primTab === 'flow' ? 'on' : ''}`}
 								onClick={() => setActivePrimTab('flow')}
 							>
 								Flow
@@ -370,13 +371,7 @@ export function NgwaItemDetailSurface({
 						{activePkgTab === 'overview' && <PkgOverviewTab item={item} />}
 						{activePkgTab === 'settings' && <PkgSettingsTab item={item} />}
 						{activePkgTab === 'permissions' && <PkgPermissionsTab item={item} />}
-						{activePkgTab === 'files' && (
-							<PkgFilesTab
-								item={item}
-								openFolders={openFolders}
-								toggleFolder={toggleFolder}
-							/>
-						)}
+						{activePkgTab === 'files' && <PkgFilesTab item={item} />}
 						{activePkgTab === 'activity' && <PkgActivityTab item={item} />}
 						{activePkgTab === 'versions' && <PkgVersionsTab item={item} update={actions?.update} />}
 						{activePkgTab === 'flow' && (
@@ -385,11 +380,11 @@ export function NgwaItemDetailSurface({
 					</>
 				) : (
 					<>
-						{activePrimTab === 'overview' && <PrimitiveOverviewTab item={item} />}
-						{activePrimTab === 'body' && <PrimitiveBodyTab item={item} />}
-						{activePrimTab === 'usage' && <PrimitiveUsageTab item={item} />}
-						{activePrimTab === 'scope' && <PrimitiveScopeTab item={item} />}
-						{activePrimTab === 'flow' && (
+						{primTab === 'overview' && <PrimitiveOverviewTab item={item} />}
+						{primTab === 'body' && bodyFile && <PrimitiveBodyTab path={bodyFile} />}
+						{primTab === 'usage' && <PrimitiveUsageTab item={item} />}
+						{primTab === 'scope' && <PrimitiveScopeTab item={item} />}
+						{primTab === 'flow' && (
 							<FlowTab graphs={workflowGraphs} isLoading={workflowsLoading} />
 						)}
 					</>
@@ -595,7 +590,6 @@ function PkgOverviewTab({ item }: { item: NgwaItem }) {
 
 function PkgSettingsTab({ item }: { item: NgwaItem }) {
 	const qc = useQueryClient();
-	const [scope, setScope] = useState<'personal' | 'project'>('personal');
 
 	const settingsQuery = useQuery({
 		queryKey: ['pkg', 'settings', item.id],
@@ -615,52 +609,11 @@ function PkgSettingsTab({ item }: { item: NgwaItem }) {
 	const schema: PkgSettingsField[] = snapshot?.schema ?? [];
 	const values: Record<string, unknown> = snapshot?.values ?? {};
 
-	const settingsFilePath =
-		scope === 'project'
-			? `royalti-co/.ikenga/pkg-settings/${item.id}.json`
-			: `~/.ikenga/pkg-settings/${item.id}.json`;
-
 	return (
 		<div className="idinner">
-			<div className="setscope">
-				<span className="scopeseg" role="group" aria-label="Settings scope">
-					<button
-						type="button"
-						className={scope === 'personal' ? 'on' : ''}
-						onClick={() => setScope('personal')}
-					>
-						Personal
-					</button>
-					<button
-						type="button"
-						className={scope === 'project' ? 'on' : ''}
-						onClick={() => setScope('project')}
-					>
-						Project
-					</button>
-				</span>
-				<span>writes</span>
-				<span className="path">{settingsFilePath}</span>
-				<span className="rt">
-					<button
-						type="button"
-						className="btn ghost"
-						onClick={() =>
-							void openLocalPath(settingsFilePath, { kind: 'file' }).catch((e) =>
-								toast({
-									label: `Could not open the settings file: ${e instanceof Error ? e.message : String(e)}`,
-									variant: 'error',
-								})
-							)
-						}
-					>
-						<FileText className="h-3.5 w-3.5" /> {isBrowserHost() ? 'Download file' : 'Open file'}
-					</button>
-				</span>
-			</div>
-
 			<div className="help">
-				Generated from manifest.json → settings.schema. Pkg settings are persisted locally.
+				Ikenga keeps these settings itself, and they apply in every project. The package’s
+				manifest.json decides which ones there are.
 			</div>
 
 			{settingsQuery.isLoading && (
@@ -904,20 +857,18 @@ function PkgPermissionsTab({ item }: { item: NgwaItem }) {
 	);
 }
 
-function PkgFilesTab({
-	item,
-	openFolders,
-	toggleFolder,
-}: {
-	item: NgwaItem;
-	openFolders: Record<string, boolean>;
-	toggleFolder: (k: string) => void;
-}) {
+function PkgFilesTab({ item }: { item: NgwaItem }) {
 	return (
 		<div className="idinner">
 			<div className="setscope">
-				<span>install path: </span>
-				<span className="path">{item.install_path ?? '—'}</span>
+				{item.install_path ? (
+					<>
+						<span>Installed in</span>
+						<span className="path">{item.install_path}</span>
+					</>
+				) : (
+					<span>This package has no folder of its own.</span>
+				)}
 				<span className="rt">
 					{item.install_path && canOpenLocalPath('folder') && (
 						<button
@@ -938,37 +889,6 @@ function PkgFilesTab({
 				</span>
 			</div>
 
-			<div className="tree">
-				<div className="t d0 dir" onClick={() => toggleFolder('root')}>
-					<span className="tw">
-						<ChevronDown
-							className="h-3 w-3"
-							style={{
-								transform: openFolders['root'] === false ? 'rotate(-90deg)' : 'none',
-							}}
-						/>
-					</span>
-					<Folder className="h-3.5 w-3.5" />
-					<span className="f">{item.install_path ?? item.name}</span>
-				</div>
-				{openFolders['root'] !== false && (
-					<>
-						<div className="t d1" style={{ paddingLeft: '20px' }}>
-							<FileText className="h-3.5 w-3.5" />
-							<span className="f">manifest.json</span>
-							<span className="c">{item.version ?? '—'}</span>
-						</div>
-						<div className="t d1" style={{ paddingLeft: '20px' }}>
-							<FileText className="h-3.5 w-3.5" />
-							<span className="f">README.md</span>
-						</div>
-						<div className="t d1" style={{ paddingLeft: '20px' }}>
-							<Folder className="h-3.5 w-3.5" />
-							<span className="f">src/</span>
-						</div>
-					</>
-				)}
-			</div>
 		</div>
 	);
 }
@@ -1070,26 +990,42 @@ function PrimitiveOverviewTab({ item }: { item: NgwaItem }) {
 	);
 }
 
-function PrimitiveBodyTab({ item }: { item: NgwaItem }) {
+/** The Markdown (or TOML) file a skill, agent or command is, or null for a kind
+ *  that is not a file of its own: a hook is one key of a settings file. */
+export function primitiveFile(item: NgwaItem): string | null {
+	if (item.kind !== 'skill' && item.kind !== 'agent' && item.kind !== 'command') return null;
+	const present = item.placements.filter((p) => p.present && p.path);
+	const path =
+		(present.find((p) => p.engine === 'claude') ?? present[0])?.path ?? item.install_path;
+	if (!path) return null;
+	if (item.kind !== 'skill' || /[\\/]SKILL\.md$/i.test(path)) return path;
+	return `${path.replace(/[\\/]+$/, '')}/SKILL.md`;
+}
+
+function PrimitiveBodyTab({ path }: { path: string }) {
+	const file = useQuery({
+		queryKey: ['ngwa', 'primitive-file', path],
+		queryFn: () => claudeConfigReadFile(path),
+		staleTime: 0,
+	});
+
 	return (
 		<div className="idinner">
-			<div className="fm">
-				<span className="dim">---</span>
-				{'\n'}
-				<span className="key">id</span>: {item.id}
-				{'\n'}
-				<span className="key">name</span>: {item.name}
-				{'\n'}
-				<span className="key">kind</span>: {item.kind}
-				{'\n'}
-				<span className="key">scope</span>: {item.scope.kind}
-				{'\n'}
-				<span className="dim">---</span>
+			<div className="setscope">
+				<span className="path">{path}</span>
 			</div>
-			<div className="md">
-				<h2>{item.display_name || item.name}</h2>
-				<p>{item.description ?? 'No instruction documentation provided.'}</p>
-			</div>
+			{file.isLoading && <div className="empty">Reading the file…</div>}
+			{file.error && (
+				<div className="empty text-destructive" role="alert">
+					Could not read this file:{' '}
+					{file.error instanceof Error ? file.error.message : String(file.error)}
+				</div>
+			)}
+			{file.data !== undefined && !file.error && (
+				<pre className="fm" data-primitive-file>
+					{file.data || 'This file is empty.'}
+				</pre>
+			)}
 		</div>
 	);
 }

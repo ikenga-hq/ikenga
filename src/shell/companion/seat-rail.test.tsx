@@ -1,4 +1,4 @@
-// WP-67 — the seat rail (D-09 `seats-companion.html`): roster, empty,
+// The Chi sidebar's session list with the Companion beside it: groups, empty,
 // create, vacant, dispatch and rest, the seat menu, Remove/Clear with the
 // 8 s client-side Undo, ⌥↑/⌥↓, and the rest strip's surviving signals.
 
@@ -26,6 +26,7 @@ const m = vi.hoisted(() => ({
 	windowRemoveSurface: vi.fn(async () => [] as string[]),
 	chiList: vi.fn(async (): Promise<unknown[]> => []),
 	attachRunTerminal: vi.fn(async () => 'term-att'),
+	notificationsList: vi.fn(async (): Promise<unknown[]> => []),
 }));
 
 vi.mock('@/lib/transport', async (orig) => ({
@@ -50,6 +51,7 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	windowRemoveSurface: m.windowRemoveSurface,
 	listWindows: vi.fn(async () => []),
 	chiList: m.chiList,
+	notificationsList: m.notificationsList,
 	detectAgents: vi.fn(async () => []),
 	ptyTerminalList: vi.fn(async () => []),
 	settingsGet: vi.fn(async () => null),
@@ -73,6 +75,7 @@ import { popOutSurface } from '@/lib/window/window-two';
 import { queryClient } from '@/lib/query-client';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { useTerminalStore } from '@/terminal/session-store';
+import { ChiSidebar } from '../chi-sidebar';
 import { Companion } from './companion';
 import { __resetCompanionTimersForTests, useCompanionStore } from './companion-store';
 import { __resetSeatUndoForTests, clearSeat, removeSeat, useSeatUi } from './seat-actions';
@@ -163,10 +166,39 @@ function wrap(ui: ReactNode) {
 	return render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);
 }
 
+/** The two halves that show one session list: the sidebar and the panel. */
+function Chi() {
+	return (
+		<>
+			<ChiSidebar />
+			<Companion />
+		</>
+	);
+}
+
+/** A request waiting in `terminalId`, as the host's one list has it. */
+function waiting(id: number, terminalId: string, more: Record<string, unknown> = {}) {
+	return {
+		id,
+		kind: 'permission',
+		title: 'wants to read a file',
+		body: null,
+		action: { kind: 'open.terminal', terminalId },
+		source: 'iyke.hooks',
+		dedupeKey: null,
+		count: 1,
+		createdAt: Date.now() - id * 60_000,
+		updatedAt: Date.now(),
+		readAt: null,
+		resolvedAt: null,
+		...more,
+	};
+}
+
 async function mountRail(seats: SeatView[] = roster()) {
 	m.seatsList.mockResolvedValue(seats);
 	useCompanionStore.setState({ state: 'expanded' });
-	const r = wrap(<Companion />);
+	const r = wrap(<Chi />);
 	if (seats.length) await screen.findByRole('option', { name: /^@lead/ });
 	else await waitFor(() => expect(document.querySelector('[data-state="seats-empty"]')).not.toBeNull());
 	return r;
@@ -183,6 +215,7 @@ beforeEach(() => {
 		{ engine_id: 'codex', wrap_id: 'codex', engine_resume: 'durable', seatable: true },
 		{ engine_id: 'gemini', wrap_id: 'gemini', engine_resume: null, seatable: false, reason: 'not installed — Ngwa → Store' },
 	]);
+	m.notificationsList.mockReset().mockResolvedValue([]);
 	m.seatsRemove.mockClear();
 	m.seatsClear.mockClear();
 	m.seatsGet.mockReset();
@@ -233,24 +266,25 @@ afterEach(() => {
 });
 
 describe('roster (D-09 default state)', () => {
-	it('lists the seats in order, then the Unseated group', async () => {
+	it('groups the sessions: needs you by longest wait, then working, then quiet', async () => {
+		m.notificationsList.mockResolvedValue([waiting(2, 'term-3'), waiting(9, 'term-4')]);
 		await mountRail();
 		const rail = document.querySelector('[data-state="seats-roster"]') as HTMLElement;
-		expect(rail).not.toBeNull();
-		const options = within(rail).getAllByRole('option');
-		expect(options.map((o) => o.getAttribute('aria-label')?.split(',')[0])).toEqual([
-			'@lead',
-			'@review',
-			'@nightly',
-			'@docs',
-			`claude · session ${sessionNumber('term-4')}`,
-		]);
-		expect(within(rail).getByText('Unseated')).toBeTruthy();
-		// Signals: the mount readout, the inbox, the vacant ring.
-		const lead = within(rail).getByRole('option', { name: /^@lead/ });
-		expect(lead.textContent).toContain('pane 1');
-		expect(within(rail).getByRole('option', { name: /^@nightly/ }).querySelector('[data-signal="inbox"]')).not.toBeNull();
-		expect(within(rail).getByRole('option', { name: /^@docs/ }).querySelector('[data-status="vacant"]')).not.toBeNull();
+		const names = (group: string) =>
+			[...rail.querySelectorAll(`[data-session-group="${group}"] [role="option"]`)].map(
+				(o) => o.getAttribute('aria-label')?.split(',')[0]
+			);
+		await waitFor(() => expect(names('needs')).toEqual([`session ${sessionNumber('term-4')}`, '@lead']));
+		expect(names('working')).toEqual(['@nightly']);
+		// Codex says nothing about its turns: open, never "working". Ended last.
+		expect(names('quiet')).toEqual(['@review', '@docs']);
+		const word = (name: RegExp) =>
+			within(rail).getByRole('option', { name }).querySelector('[data-status-word]')?.textContent;
+		expect(word(/^@lead/)).toBe('2 min');
+		expect(word(/^@docs/)).toBe('ended');
+		expect(
+			within(rail).getByRole('option', { name: /^@nightly/ }).querySelector('[data-signal="inbox"]')
+		).not.toBeNull();
 	});
 
 	it('a terminal seated in ANOTHER project is not "Unseated" (§11.2)', async () => {
@@ -269,37 +303,69 @@ describe('roster (D-09 default state)', () => {
 		});
 		m.seatsList.mockImplementation(async (pid: string) => (pid === 'other-co' ? [elsewhere] : roster()));
 		useCompanionStore.setState({ state: 'expanded' });
-		wrap(<Companion />);
+		wrap(<Chi />);
 		await screen.findByRole('option', { name: /^@lead/ });
 		await waitFor(() => expect(queryClient.getQueryData(['seats', 'list', 'other-co'])).toBeDefined());
 		await waitFor(() => expect(document.querySelector('[data-session="term-4"]')).toBeNull());
 	});
 
-	it('selecting a seat targets it AND scopes the panels to its session (§9.1)', async () => {
+	it('selecting a session shows it and opens its terminal, and never moves the target', async () => {
 		await mountRail();
-		fireEvent.click(screen.getByRole('option', { name: /^@lead/ }));
-		expect(useShellStore.getState().companion.activeTarget).toEqual({ kind: 'seat', seat_id: 'seat-lead' });
-		expect(useCompanionStore.getState().panelScopeSessionId).toBe('term-3');
-		expect(useCompanionStore.getState().railSelection).toEqual({ kind: 'seat', seat_id: 'seat-lead' });
-		// The chip speaks in seats; the scratchpad line shows the canonical scope.
+		fireEvent.click(screen.getByRole('option', { name: /^@review/ }));
+		expect(useCompanionStore.getState().railSelection).toEqual({ kind: 'seat', seat_id: 'seat-review' });
+		expect(useCompanionStore.getState().panelScopeSessionId).toBe('term-1');
+		const root = usePaneStore.getState().root;
+		expect(root.type === 'leaf' && root.tabs[root.activeTabIdx]).toEqual({ kind: 'terminal', sessionId: 'term-1' });
+		expect(screen.getByRole('heading', { name: '@review' })).toBeTruthy();
+		expect(useShellStore.getState().companion.activeTarget).toEqual({ kind: 'new', engine_id: null });
+		// Writing to it is one click away, and said.
+		fireEvent.click(screen.getByRole('button', { name: 'Send to @review instead' }));
+		expect(useShellStore.getState().companion.activeTarget).toEqual({ kind: 'seat', seat_id: 'seat-review' });
 		const chip = screen.getByRole('button', { name: /^Dispatch target:/ });
-		expect(chip.textContent).toBe(`@lead · claude · session ${sessionNumber('term-3')}`);
-		expect(screen.getByRole('option', { name: /^@lead/ }).textContent).toContain('seat:royalti-co/lead');
+		expect(chip.textContent).toBe(`To@review · codex · session ${sessionNumber('term-1')}`);
+		expect(screen.queryByRole('button', { name: /^Send to/ })).toBeNull();
 	});
 
-	it('↑ / ↓ rove the rail and select (one tab stop)', async () => {
+	it('picking a session that is popped out leaves it in its own window', async () => {
+		useDetachedSurfaces.setState({ surfaceToWindow: { 'terminal:pty-term-1': 'detached-1' } });
+		await mountRail();
+		fireEvent.click(screen.getByRole('option', { name: /^@review/ }));
+		expect(useCompanionStore.getState().panelScopeSessionId).toBe('term-1');
+		const root = usePaneStore.getState().root;
+		expect(root.type === 'leaf' && root.tabs).toHaveLength(1);
+		expect(useDetachedSurfaces.getState().surfaceToWindow).toEqual({ 'terminal:pty-term-1': 'detached-1' });
+	});
+
+	it('↑ / ↓ move and show without opening anything (one tab stop); ↵ opens', async () => {
 		await mountRail();
 		const lead = screen.getByRole('option', { name: /^@lead/ });
 		fireEvent.click(lead);
-		fireEvent.keyDown(lead, { key: 'ArrowDown' });
-		expect(useShellStore.getState().companion.activeTarget).toEqual({ kind: 'seat', seat_id: 'seat-review' });
+		fireEvent.keyDown(lead, { key: 'End' });
+		expect(useCompanionStore.getState().railSelection).toEqual({ kind: 'seat', seat_id: 'seat-docs' });
 		const tabStops = screen.getAllByRole('option').filter((o) => o.getAttribute('tabindex') === '0');
 		expect(tabStops).toHaveLength(1);
+		fireEvent.keyDown(screen.getByRole('option', { name: /^@docs/ }), { key: 'Home' });
+		const tabs = () => {
+			const root = usePaneStore.getState().root;
+			return root.type === 'leaf' ? root.tabs.length : 0;
+		};
+		expect(tabs()).toBe(1);
+		fireEvent.keyDown(screen.getByRole('option', { name: /^@review/ }), { key: 'Enter' });
+		expect(tabs()).toBe(2);
+	});
+
+	it('a figure an engine never reports is a dash with the reason, not a zero', async () => {
+		await mountRail();
+		fireEvent.click(screen.getByRole('option', { name: /^@review/ }));
+		const facts = screen.getByRole('region', { name: 'This session' });
+		expect(facts.textContent).toContain('Cost—');
+		expect(facts.textContent).toContain('Codex doesn’t report time, cost or context used.');
+		expect(facts.textContent).not.toContain('0');
 	});
 
 	it('⌥↓ in the dispatch input cycles the target to the next seat', async () => {
 		await mountRail();
-		fireEvent.click(screen.getByRole('option', { name: /^@lead/ }));
+		act(() => useShellStore.getState().setCompanionTarget({ kind: 'seat', seat_id: 'seat-lead' }));
 		const input = screen.getByRole('textbox', { name: 'Dispatch an instruction' });
 		fireEvent.keyDown(input, { key: 'ArrowDown', altKey: true });
 		expect(useShellStore.getState().companion.activeTarget).toEqual({ kind: 'seat', seat_id: 'seat-review' });
@@ -313,22 +379,43 @@ describe('roster (D-09 default state)', () => {
 		fireEvent.change(screen.getByRole('textbox', { name: 'Dispatch an instruction' }), {
 			target: { value: 'run the release-status check' },
 		});
+		fireEvent.click(screen.getByRole('button', { name: 'Details' }));
 		expect(document.querySelector('[data-iyke-line]')?.textContent).toBe(
 			'terminal-send --seat lead "run the release-status check"'
 		);
 	});
 
-	it('a pending permission on @lead rides its row; other seats show where it is', async () => {
+	it('a request on @lead is in the list, and the panel of another session leads to it', async () => {
+		m.notificationsList.mockResolvedValue([
+			waiting(1, 'term-3', { action: { kind: 'permission.decide', requestId: 'p1', terminalId: 'term-3' } }),
+		]);
 		useCompanionStore
 			.getState()
 			.receivePermission({ id: 'p1', kind: 'permission', toolName: 'Read', sessionId: 'term-3' });
 		await mountRail();
-		expect(screen.getByRole('option', { name: /^@lead/ }).querySelector('[data-signal="ask"]')).not.toBeNull();
+		await screen.findByRole('option', { name: /^@lead, needs you, 1 min/ });
 		fireEvent.click(screen.getByRole('option', { name: /^@review/ }));
-		const elsewhere = await screen.findByRole('button', { name: '1 pending on @lead' });
-		fireEvent.click(elsewhere);
-		expect(useShellStore.getState().companion.activeTarget).toEqual({ kind: 'seat', seat_id: 'seat-lead' });
+		expect(screen.queryByRole('group', { name: 'Permission request: Read' })).toBeNull();
+		fireEvent.click(await screen.findByRole('button', { name: '@lead needs you' }));
+		expect(useCompanionStore.getState().railSelection).toEqual({ kind: 'seat', seat_id: 'seat-lead' });
+		// One request, one card: not the card and the list's row as well.
 		expect(await screen.findByRole('group', { name: 'Permission request: Read' })).toBeTruthy();
+		expect(document.querySelectorAll('[data-request]')).toHaveLength(0);
+	});
+
+	it('while a session asks in its terminal, nothing is sent to it', async () => {
+		m.notificationsList.mockResolvedValue([waiting(1, 'term-3')]);
+		useShellStore.getState().setCompanionTarget({ kind: 'seat', seat_id: 'seat-lead' });
+		await mountRail();
+		const box = screen.getByRole('textbox', { name: 'Dispatch an instruction' }) as HTMLInputElement;
+		await waitFor(() => expect(box.placeholder).toBe('Answer its request first'));
+		fireEvent.change(box, { target: { value: 'carry on' } });
+		expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
+		fireEvent.keyDown(box, { key: 'Enter' });
+		expect((await screen.findByRole('alert')).textContent).toBe('Answer its request first');
+		expect(m.seatsResolve).not.toHaveBeenCalled();
+		// What was typed is kept for after.
+		expect(box.value).toBe('carry on');
 	});
 });
 
@@ -360,7 +447,7 @@ describe('the seat menu', () => {
 		const held = roster();
 		held[0] = { ...held[0], hold: { client: 'iyke', since: Date.now(), expires_at: Date.now() + 60_000 } };
 		await mountRail(held);
-		expect(screen.getByRole('option', { name: /^@lead/ }).textContent).toMatch(/held by iyke since/);
+		expect(screen.getByRole('option', { name: /held by iyke since/ }).getAttribute('data-seat')).toBe('seat-lead');
 		fireEvent.contextMenu(screen.getByRole('option', { name: /^@lead/ }));
 		const first = within(screen.getByRole('menu')).getAllByRole('menuitem')[0];
 		expect(first.textContent).toMatch(/^Take over/);
@@ -677,8 +764,8 @@ describe('vacant (D-09 vacant state)', () => {
 		const resume = await screen.findByRole('button', { name: /^Resume session/ });
 		expect((resume as HTMLButtonElement).disabled).toBe(true);
 		expect(resume.getAttribute('title')).toBe('not resumable after restart');
-		// The flag is on the row at all times, not only when vacant.
-		expect(screen.getByRole('option', { name: /^@docs/ }).textContent).toContain('not resumable after restart');
+		// Said in the panel at all times, not only when vacant.
+		expect(document.querySelector('[data-seat-notices]')?.textContent).toContain('not resumable after restart');
 	});
 });
 
@@ -759,29 +846,23 @@ describe('dispatch (D-09 dispatch state)', () => {
 describe('rest (D-09 rest state)', () => {
 	it('the 36 px strip keeps the seat signals: a permission on @lead, the run pulse on @nightly', async () => {
 		m.seatsList.mockResolvedValue(roster());
-		useCompanionStore
-			.getState()
-			.receivePermission({ id: 'p1', kind: 'permission', toolName: 'Read', sessionId: 'term-3' });
-		// Collapsed by the user while a request is pending: §5.2's quiet
-		// period, so the second request below doesn't re-expand the Companion.
-		useCompanionStore.setState({ state: 'collapsed', quietSince: Date.now() });
-		wrap(<Companion />);
+		m.notificationsList.mockResolvedValue([waiting(1, 'term-3')]);
+		wrap(<Chi />);
 		const strip = await waitFor(() => {
 			const el = document.querySelector('[data-state="seats-rest"]') as HTMLElement | null;
 			expect(el?.querySelector('[data-mono="lead"]')).not.toBeNull();
 			return el as HTMLElement;
 		});
 		const lead = strip.querySelector('[data-mono="lead"]') as HTMLElement;
-		expect(lead.querySelector('[data-attention="permission"]')?.textContent).toBe('1');
+		await waitFor(() =>
+			expect(lead.querySelector('[data-attention="permission"]')?.textContent).toBe('1')
+		);
 		const nightly = strip.querySelector('[data-mono="nightly"]') as HTMLElement;
 		expect(nightly.querySelector('[data-dot="run"]')?.className).toContain('animate-pulse');
 		// A request on a session with no monogram (a plain terminal) still
 		// shows at rest, as the counted shield.
-		act(() => {
-			useCompanionStore
-				.getState()
-				.receivePermission({ id: 'p2', kind: 'permission', toolName: 'Bash', sessionId: 'term-plain' });
-		});
+		m.notificationsList.mockResolvedValue([waiting(1, 'term-3'), waiting(2, 'term-plain')]);
+		await act(() => queryClient.invalidateQueries({ queryKey: ['notifications'] }));
 		await waitFor(() => {
 			const shield = [...strip.querySelectorAll('[data-attention="permission"]')].find(
 				(el) => !el.closest('[data-mono], [data-mono-session]')
@@ -791,6 +872,6 @@ describe('rest (D-09 rest state)', () => {
 		// Clicking a monogram expands on that seat.
 		fireEvent.click(nightly);
 		expect(useCompanionStore.getState().state).toBe('expanded');
-		expect(useShellStore.getState().companion.activeTarget).toEqual({ kind: 'seat', seat_id: 'seat-nightly' });
+		expect(useCompanionStore.getState().railSelection).toEqual({ kind: 'seat', seat_id: 'seat-nightly' });
 	});
 });

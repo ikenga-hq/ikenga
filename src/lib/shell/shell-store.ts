@@ -208,6 +208,7 @@ function normalizeExplorerSections(value: unknown): ExplorerSectionState[] {
 			source: record.source,
 			order: record.order,
 			collapsed: record.collapsed,
+			...(record.hidden === true ? { hidden: true } : {}),
 		});
 	}
 	return sections.length > 0 ? sections : createDefaultExplorerSections();
@@ -531,6 +532,8 @@ export interface ExplorerSectionState {
 	/** Integer, ascending; built-ins 0..7 by default. */
 	order: number;
 	collapsed: boolean;
+	/** Hidden from the Explorer. Absent = shown. */
+	hidden?: boolean;
 }
 
 const DEFAULT_EXPLORER_LAYOUT: ReadonlyArray<readonly [BuiltinExplorerSectionId, boolean]> = [
@@ -769,7 +772,9 @@ interface ShellState {
 	explorerSections: ExplorerSectionState[];
 	settingsRecovery: SettingsRecovery | null;
 	setExplorerSectionCollapsed: (id: string, collapsed: boolean) => void;
-	/** Swap with the neighbour above (-1) or below (+1); orders renumbered 0..n-1. */
+	setExplorerSectionHidden: (id: string, hidden: boolean) => void;
+	/** Swap with the next shown section above (-1) or below (+1); orders
+	 *  renumbered 0..n-1. Hidden sections in between are stepped over. */
 	moveExplorerSection: (id: string, delta: -1 | 1) => void;
 
 	// ─── Companion (G-STATE) ─────────────────────────────────────────────
@@ -788,9 +793,17 @@ interface ShellState {
 	sidebarCollapsed: boolean;
 	setSidebarCollapsed: (v: boolean) => void;
 	toggleSidebar: () => void;
+	/** The window is too narrow to keep the sidebar beside everything else
+	 *  (`SIDEBAR_FOLD_PX`), so it folds away and opens on request. While it is,
+	 *  the two setters above drive `sidebarUnfolded` and leave the saved
+	 *  preference alone: widening the window puts back what the user chose.
+	 *  Neither is persisted. Ask `isSidebarHidden()`, not the parts. */
+	sidebarFolds: boolean;
+	sidebarUnfolded: boolean;
+	setSidebarFolds: (folds: boolean) => void;
 
 	// ─── User identity ───────────────────────────────────────────────────
-	// The user's display name — used by the daily-address greeting and any
+	// The user's display name — used by Home's widgets and any
 	// surface that needs to address the owner directly. Optional; empty
 	// string means "not yet provided" (the welcome step asks for it but
 	// allows skipping). Stored separately from Tauri-side identity so the
@@ -875,21 +888,16 @@ interface ShellState {
 	/** Pull the project list + active project id from Rust. Safe to call
 	 *  multiple times; rejects silently in non-Tauri test environments. */
 	refreshProjects: () => Promise<void>;
+}
 
-	// ─── Daily address (WP-39, D-04 `daily-address`) ─────────────────────
-	// Plain Zustand-persisted state — deliberately NOT routed through the
-	// settings.json client (unlike userName/sidebarCollapsed/etc above):
-	// this value changes at most once a day and both proposed persistence
-	// homes are equally valid per the WP-39 brief, so the one with no
-	// migrate-arm and no Rust/schema surface wins. Local date (YYYY-MM-DD)
-	// the day-start summary was last dismissed on the Project dashboard;
-	// `null` (or any date other than today) shows it. Included in the
-	// persisted blob by construction (absent from `NOT_PERSISTED` below) —
-	// no `migrateShellStore` version bump, a fresh install simply defaults
-	// to `null` via the same `{...current, ...blob}` merge every other
-	// additive field here relies on.
-	dailyAddressDismissedOn: string | null;
-	setDailyAddressDismissed: (date: string | null) => void;
+/** Below this window width the sidebar folds away. */
+export const SIDEBAR_FOLD_PX = 1100;
+
+/** Whether the sidebar is out of sight, for whichever reason. */
+export function isSidebarHidden(
+	s: Pick<ShellState, 'sidebarCollapsed' | 'sidebarFolds' | 'sidebarUnfolded'>
+): boolean {
+	return s.sidebarFolds ? !s.sidebarUnfolded : s.sidebarCollapsed;
 }
 
 /** Store keys kept out of the persisted blob (g-state.md §3). */
@@ -906,6 +914,8 @@ const NOT_PERSISTED: ReadonlySet<string> = new Set([
 	'claudeWatchEnabled',
 	'claudeBrowserMode',
 	'sidebarCollapsed',
+	'sidebarFolds',
+	'sidebarUnfolded',
 	'projectExtraRoots',
 	'carriedRoots',
 	'explorerSections',
@@ -1241,12 +1251,25 @@ export const useShellStore = create<ShellState>()(
 					if (get().explorerSections === next) set({ explorerSections: previous });
 				});
 			},
+			setExplorerSectionHidden: (id, hidden) => {
+				const previous = get().explorerSections;
+				const next = previous.map((sec) => {
+					if (sec.id !== id || (sec.hidden === true) === hidden) return sec;
+					const { hidden: _was, ...shown } = sec;
+					return hidden ? { ...shown, hidden: true } : shown;
+				});
+				set({ explorerSections: next });
+				persistWorkspaceField('workspace.explorerSections', next, () => {
+					if (get().explorerSections === next) set({ explorerSections: previous });
+				});
+			},
 			moveExplorerSection: (id, delta) => {
 				const current = get();
 				const previous = current.explorerSections;
 				const sorted = [...previous].sort((a, b) => a.order - b.order);
 				const idx = sorted.findIndex((sec) => sec.id === id);
-				const target = idx + delta;
+				let target = idx + delta;
+				while (sorted[target]?.hidden) target += delta;
 				if (idx < 0 || target < 0 || target >= sorted.length) return;
 				const moved = sorted[idx]!;
 				sorted[idx] = sorted[target]!;
@@ -1264,7 +1287,16 @@ export const useShellStore = create<ShellState>()(
 			setCompanionTarget: (activeTarget) => set({ companion: { activeTarget } }),
 
 			sidebarCollapsed: false,
+			sidebarFolds: false,
+			sidebarUnfolded: false,
+			setSidebarFolds: (sidebarFolds) => {
+				if (get().sidebarFolds !== sidebarFolds) set({ sidebarFolds, sidebarUnfolded: false });
+			},
 			setSidebarCollapsed: (sidebarCollapsed) => {
+				if (get().sidebarFolds) {
+					set({ sidebarUnfolded: !sidebarCollapsed });
+					return;
+				}
 				const previous = get().sidebarCollapsed;
 				set({ sidebarCollapsed });
 				persistWorkspaceField('workspace.sidebarCollapsed', sidebarCollapsed, () => {
@@ -1272,6 +1304,10 @@ export const useShellStore = create<ShellState>()(
 				});
 			},
 			toggleSidebar: () => {
+				if (get().sidebarFolds) {
+					set({ sidebarUnfolded: !get().sidebarUnfolded });
+					return;
+				}
 				const previous = get().sidebarCollapsed;
 				const sidebarCollapsed = !previous;
 				set({ sidebarCollapsed });
@@ -1342,8 +1378,6 @@ export const useShellStore = create<ShellState>()(
 				});
 			},
 
-			dailyAddressDismissedOn: null,
-			setDailyAddressDismissed: (date) => set({ dailyAddressDismissedOn: date }),
 
 			// ─── Onboarding actions ────────────────────────────────────────
 			onboarding: createDefaultOnboardingState(),

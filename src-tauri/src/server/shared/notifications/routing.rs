@@ -416,21 +416,15 @@ pub async fn record_ask(
         map.insert("routing".into(), routing_json(attribution));
     }
     new.action = Some(action);
-    let stored = match super::record(pool, new).await? {
+    let columns = super::RowAttribution {
+        requested_by: attribution.requested_by.clone(),
+        project_id: attribution.project_id.clone(),
+        sensitive: attribution.sensitivity.level(),
+    };
+    let stored = match super::record_attributed(pool, new, Some(&columns)).await? {
         RecordOutcome::Inserted(n) | RecordOutcome::Coalesced(n) | RecordOutcome::Updated(n) => n,
         RecordOutcome::Suppressed => return Ok(None),
     };
-    sqlx::query(
-        "UPDATE shell_notifications SET requested_by = ?, project_id = ?, sensitive = ? \
-         WHERE id = ?",
-    )
-    .bind(&attribution.requested_by)
-    .bind(&attribution.project_id)
-    .bind(attribution.sensitivity.level())
-    .bind(stored.id)
-    .execute(pool)
-    .await
-    .map_err(|e| format!("notifications attribution: {e}"))?;
     Ok(Some(stored))
 }
 
@@ -1383,17 +1377,23 @@ impl Relay {
             sensitivity,
         };
         let mirror = Self::mirror_key(key);
+        let mut action = json!({
+            "kind": "permission.decide",
+            "via": "relay",
+            "key": key,
+            "allowAlways": AskKey::parse(key).offers_always(),
+            "expiresAtMs": expires,
+        });
+        // The whole request (`hook_ask::ask_json`), so the device answering
+        // it can read all of it. Absent from an older desktop.
+        if let Some(ask) = args.get("ask").filter(|a| a.is_object()) {
+            action["ask"] = ask.clone();
+        }
         let new = NewNotification {
             kind: super::NotificationKind::Permission,
             title: title.chars().take(120).collect(),
             body: body.map(|b| b.chars().take(240).collect()),
-            action: Some(json!({
-                "kind": "permission.decide",
-                "via": "relay",
-                "key": key,
-                "allowAlways": AskKey::parse(key).offers_always(),
-                "expiresAtMs": expires,
-            })),
+            action: Some(action),
             source: "relay".into(),
             dedupe_key: Some(mirror.clone()),
             coalesce: Coalesce::Once,
@@ -1731,6 +1731,77 @@ pub async fn sweep_orphaned_asks(pool: &sqlx::SqlitePool, before_ms: i64) -> Vec
         super::publish(ChangeReason::Read, None);
     }
     swept
+}
+
+/// How old an in-terminal ask must be before [`resolve_dead_terminal_asks`]
+/// may close it: a terminal that has only just been spawned can raise an ask
+/// before the caller's list of live terminals includes it.
+const DEAD_TERMINAL_GRACE_MS: i64 = 10_000;
+
+/// Whether any `permission:terminal:*` ask is open. Lets the caller skip
+/// asking which terminals are alive when nothing depends on it.
+pub async fn has_open_terminal_asks(pool: &sqlx::SqlitePool) -> bool {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT EXISTS (SELECT 1 FROM shell_notifications \
+         WHERE kind = 'permission' AND resolved_at IS NULL \
+           AND dedupe_key LIKE 'permission:terminal:%')",
+    )
+    .fetch_one(pool)
+    .await
+    .is_ok_and(|n| n != 0)
+}
+
+/// Close every in-terminal ask whose terminal is gone. Claude's hooks close
+/// one when the prompt is answered or its session ends, but a terminal that
+/// is killed (or lost in a crash) sends no hook, and its ask would then wait
+/// for an answer nobody can give. `live` holds the ids of the terminals still
+/// running; an ask that names no terminal can never be opened again once the
+/// app has restarted, so it closes when it predates `booted_at`. Returns how
+/// many rows closed.
+pub async fn resolve_dead_terminal_asks(
+    pool: &sqlx::SqlitePool,
+    live: &HashSet<String>,
+    booted_at: i64,
+) -> Result<u64, String> {
+    let rows: Vec<(i64, Option<String>, i64)> = sqlx::query_as(
+        "SELECT id, action, updated_at FROM shell_notifications \
+         WHERE kind = 'permission' AND resolved_at IS NULL \
+           AND dedupe_key LIKE 'permission:terminal:%'",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("terminal asks: {e}"))?;
+    let now = now_ms();
+    let mut closed = 0;
+    for (id, action, updated_at) in rows {
+        let terminal = action
+            .and_then(|a| serde_json::from_str::<Value>(&a).ok())
+            .and_then(|a| a["terminalId"].as_str().map(str::to_string))
+            .filter(|t| !t.is_empty());
+        let dead = match terminal {
+            Some(t) => !live.contains(&t) && updated_at < now - DEAD_TERMINAL_GRACE_MS,
+            None => updated_at < booted_at,
+        };
+        if !dead {
+            continue;
+        }
+        closed += sqlx::query(
+            "UPDATE shell_notifications SET resolved_at = ?, read_at = COALESCE(read_at, ?) \
+             WHERE id = ? AND resolved_at IS NULL AND updated_at = ?",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(id)
+        .bind(updated_at)
+        .execute(pool)
+        .await
+        .map_err(|e| format!("terminal ask {id}: {e}"))?
+        .rows_affected();
+    }
+    if closed > 0 {
+        super::publish(ChangeReason::Read, None);
+    }
+    Ok(closed)
 }
 
 /// The daemon's resolver table: only the relay (§5.5).
@@ -2180,6 +2251,14 @@ pub fn annotate_with(ctx: &AccessCtx, rows: &mut Value, relay_live: &dyn Fn(&str
                 && key.offers_always()
                 && can_decide(&d, &row, Some(Decision::AllowAlwaysProject)).is_ok();
             map.insert("can_allow_always".into(), Value::Bool(always));
+            // The whole request is for whoever may answer it. A share member
+            // who may not sees the row's one-line summary, as before.
+            if !can && ctx.share.is_some() {
+                if let Some(Value::Object(action)) = map.get_mut("action") {
+                    action.remove("ask");
+                    action.remove("target");
+                }
+            }
         }
     }
 }
@@ -2189,6 +2268,96 @@ mod tests {
     use super::*;
     use crate::access::{RequestMeta, Role};
     use crate::executor::PrincipalId;
+
+    /// A killed terminal sends no hook, so its ask is closed by looking at
+    /// which terminals still run; a live terminal's ask is never touched.
+    #[tokio::test]
+    async fn asks_of_dead_terminals_close_and_live_ones_stay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::PaDb::new(tmp.path().join("ikenga.db"));
+        let pool = db.ensure_pool().await.unwrap();
+        let ask = |key: &str, terminal: Option<&str>| NewNotification {
+            kind: super::super::NotificationKind::Permission,
+            title: "Claude is asking to use Bash".into(),
+            body: None,
+            action: Some(json!({ "kind": "open.terminal", "terminalId": terminal })),
+            source: "iyke.hooks".into(),
+            dedupe_key: Some(format!("permission:terminal:{key}")),
+            coalesce: Coalesce::WhileUnread,
+        };
+        assert!(!has_open_terminal_asks(&pool).await);
+        for (key, terminal) in [
+            ("live", Some("live")),
+            ("dead", Some("dead")),
+            ("fresh", Some("fresh")),
+            ("sess", None),
+        ] {
+            record_ask(&pool, ask(key, terminal), &Attribution::default())
+                .await
+                .unwrap();
+        }
+        assert!(has_open_terminal_asks(&pool).await);
+        // All but `fresh` were raised a minute ago.
+        sqlx::query(
+            "UPDATE shell_notifications SET updated_at = updated_at - 60000 \
+             WHERE dedupe_key != 'permission:terminal:fresh'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let live: HashSet<String> = ["live".to_string()].into();
+
+        // Before the restart, an ask without a terminal id is left alone.
+        let closed = resolve_dead_terminal_asks(&pool, &live, 0).await.unwrap();
+        assert_eq!(closed, 1);
+        let open: Vec<String> = sqlx::query_scalar(
+            "SELECT dedupe_key FROM shell_notifications WHERE resolved_at IS NULL ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            open,
+            [
+                "permission:terminal:live",
+                "permission:terminal:fresh",
+                "permission:terminal:sess"
+            ]
+        );
+        // After it, that ask can never be opened: closed.
+        let closed = resolve_dead_terminal_asks(&pool, &live, now_ms()).await.unwrap();
+        assert_eq!(closed, 1);
+        assert_eq!(resolve_dead_terminal_asks(&pool, &live, now_ms()).await, Ok(0));
+    }
+
+    /// The project is on the row the moment it is announced, not written
+    /// after the event went out.
+    #[tokio::test]
+    async fn an_asks_project_is_on_the_returned_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::PaDb::new(tmp.path().join("ikenga.db"));
+        let pool = db.ensure_pool().await.unwrap();
+        let stored = record_ask(
+            &pool,
+            NewNotification {
+                kind: super::super::NotificationKind::Permission,
+                title: "t".into(),
+                body: None,
+                action: None,
+                source: "s".into(),
+                dedupe_key: Some("permission:hook:p1".into()),
+                coalesce: Coalesce::Once,
+            },
+            &Attribution {
+                project_id: Some("ikenga".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(stored.project_id.as_deref(), Some("ikenga"));
+    }
 
     // ── A-22: the classifier table ──
 

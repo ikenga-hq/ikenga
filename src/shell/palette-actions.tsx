@@ -1,28 +1,18 @@
-// WP-18a — the ⌘K palette "Actions" group.
+// The actions search can find: everything the action store says this window can
+// run, plus the skills' own actions and the pages packages provide.
 //
-// Pulls every installed skill's actions (the same `list_all_skill_actions`
-// Tauri command the skill-action button bar uses) up into the shipped command
-// palette as a first-class group that slots BETWEEN the pane-local group and
-// Navigate. cmdk owns ranking on a typed query; the group's position is only
-// the tiebreaker (pane creation stays top for muscle memory, verbs that do
-// work come next, raw route nav sinks to the bottom).
-//
-// ENTER routes through the *existing* `dispatchAction()` (action-runner.ts) —
-// NOT a fork. `confirm` seeds the New-Session dialog with the prompt template;
-// `approve` runs and its drafts pause at /outbox/approvals via the
-// `pa-action-paused` event. Both are dispatchable today; `streaming` / `form`
-// / `silent` render visible-but-disabled with a mode badge exactly like
-// `ActionButton` does, so the operator sees the capability is coming.
-//
-// Design: plans/atelier-parity/designs/parity-palette-actions.html.
+// Every row that opens or starts something closes search first and acts a tick
+// later, so search handing focus back never lands on top of what it opened.
 
 import { useQuery } from '@tanstack/react-query';
-import { Command } from 'cmdk';
 import {
+	AppWindow,
 	CheckSquare,
 	Columns2,
+	Diamond,
 	FileText,
 	FolderOpen,
+	Globe,
 	Keyboard,
 	LayoutGrid,
 	type LucideIcon,
@@ -31,34 +21,64 @@ import {
 	Monitor,
 	Moon,
 	PanelLeft,
+	Pin,
 	Plus,
 	RotateCcw,
 	Rows2,
 	Search,
 	Send,
+	Settings,
 	Sparkles,
 	Sun,
 	Target,
 	TrendingUp,
 	UserPlus,
 	Users,
+	Zap,
 } from 'lucide-react';
-import { CommandRow } from '@/components/ui/command-row';
 import { dispatchAction, isDispatchable } from '@/components/pkg/actions/action-runner';
+import { useEffectiveActions, useEffectiveMenu } from '@/lib/actions/store';
 import { type IkengaMode, useIkengaStore } from '@/lib/ikenga/theme-store';
-import { queryKeys } from '@/lib/query-keys';
-import { listAllSkillActions, type SkillAction } from '@/lib/tauri-cmd';
-import { useEffectiveMenu } from '@/lib/actions/store';
+import { hasCommandHandler, ownerOf, runCommand } from '@/lib/keymap/commands';
 import { labelFor } from '@/lib/keymap/registry';
+import { findLeaf, getLeafIdsInOrder } from '@/lib/panes/pane-reducer';
+import { usePaneStore } from '@/lib/panes/pane-store';
+import type { PaneView } from '@/lib/panes/types';
+import { usePkgActivityBarEntries } from '@/lib/pkg/use-activity-bar-entries';
+import { OUTBOUND_PKG_ID } from '@/lib/queries/outbox-approvals-active';
+import { queryKeys } from '@/lib/query-keys';
+import { isRemoteWebSession, listAllSkillActions } from '@/lib/tauri-cmd';
 import { openBoard } from '@/shell/chi-board/board-store';
 import { openSeatForm } from '@/shell/companion/seat-actions';
 import { type UnseatedSession, useSeatRoster } from '@/shell/companion/seat-roster';
 import { sessionName } from '@/shell/companion/seat-sessions';
-import { resolveMenuItems } from '@/shell/menu/resolve';
+import { openNewSession } from '@/shell/conversations/open';
+import { useConversationsEnabled } from '@/shell/conversations/store';
+import { resolveMenuItems, runMenuAction } from '@/shell/menu/resolve';
+import { useAppLockStore } from '@/shell/people/app-lock-store';
+import { useCurrentShare } from '@/shell/people/use-shared-projects';
+import { openBeside, openHere } from '@/shell/search/open';
+import { regionFor } from '@/shell/shortcuts-view';
+import { createClaudeTerminalSession, createTerminalSession } from '@/terminal/single-terminal';
 
-// Domain → leading glyph. Presentation-only (the manifest has no per-action
-// icon field); a design choice, not a data field. Unknown / absent domains
-// fall back to the generic skill spark. See the design's open questions.
+/** One action, as a search result. */
+export interface ActionHit {
+	id: string;
+	label: string;
+	/** Where it belongs, or what it acts on. */
+	detail?: string;
+	/** More words that find it. */
+	also?: string;
+	Icon: LucideIcon;
+	shortcut?: string;
+	/** Shown, but can't be chosen. `detail` says why. */
+	disabled?: boolean;
+	run: () => void;
+	/** For the ones that open something: opens it in a new pane. */
+	beside?: () => void;
+}
+
+// Domain → leading glyph. The manifest has no per-action icon.
 const DOMAIN_ICONS: Record<string, LucideIcon> = {
 	mail: Mail,
 	outbound: Send,
@@ -74,43 +94,6 @@ function iconForDomain(domain: string | undefined): LucideIcon {
 	return (domain && DOMAIN_ICONS[domain]) || Sparkles;
 }
 
-// ux_mode → chip colour, keyed to the mode's dispatch character. Anchored to
-// the live Dusk Wood tokens (--agent / --live / --achievement / --primary /
-// --systemic, all shipped in @ikenga/tokens). confirm+approve dispatch today;
-// the rest are the deferred (disabled) modes.
-const UX_MODE_TOKEN: Record<string, string> = {
-	confirm: '--agent',
-	approve: '--live',
-	streaming: '--achievement',
-	form: '--primary',
-	silent: '--systemic',
-};
-
-function UxModeChip({ uxMode, disabled }: { uxMode: string; disabled: boolean }) {
-	const token = UX_MODE_TOKEN[uxMode] ?? '--fg-muted';
-	return (
-		<span
-			className="shrink-0 rounded-[var(--radius-xs)] border px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wide"
-			style={{
-				color: `var(${token})`,
-				borderColor: `var(${token}-soft)`,
-				backgroundColor: `var(${token}-soft)`,
-			}}
-		>
-			{uxMode}
-			{disabled && <span className="ml-1 text-[8px] opacity-70">soon</span>}
-		</span>
-	);
-}
-
-function DomainChip({ domain }: { domain: string }) {
-	return (
-		<span className="shrink-0 rounded-[var(--radius-xs)] border border-border bg-muted px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wide text-muted-foreground">
-			{domain}
-		</span>
-	);
-}
-
 /**
  * Every installed skill's actions. No pkg-install Tauri event exists to
  * invalidate on, so this leans on a ~30s staleTime (design default). Refetches
@@ -124,71 +107,6 @@ export function useAllSkillActions() {
 		staleTime: 30_000,
 	});
 }
-
-/** Stable cmdk key / React key for an action — `skill/verb` is the same stable
- *  key the ActionBar uses; scope with pkgId so two pkgs sharing a skill dir
- *  never collide. */
-function actionKey(a: SkillAction): string {
-	return `${a.pkgId}::${a.skill}/${a.verb}`;
-}
-
-/**
- * The "Actions" group. Renders nothing when no installed skill contributes
- * actions (a fresh install with only builtin pkgs) — the header is omitted
- * entirely and the rest of the palette is untouched, mirroring `ActionBar`
- * returning null on an empty list. Only mounted in `mode: 'all'` by the caller.
- */
-export function ActionsGroup({ onClose }: { onClose: () => void }) {
-	const { data } = useAllSkillActions();
-	const actions = data ?? [];
-	if (actions.length === 0) return null;
-
-	function dispatch(action: SkillAction) {
-		// Close the palette first (like every other row via onClose →
-		// onOpenChange(false)); defer the dispatch a tick so the palette unmounts
-		// before the New-Session dialog grabs focus — same focus-ping-pong guard
-		// the `go()` navigations use. `dispatchAction` stamps the source
-		// (`skill-action` vs `approve-action`) and opens the shared dialog; for
-		// `approve` the run then pauses at the gate via `pa-action-paused`.
-		onClose();
-		setTimeout(() => {
-			void dispatchAction(action);
-		}, 0);
-	}
-
-	return (
-		<Command.Group heading="Actions" className="text-xs text-muted-foreground">
-			{actions.map((action) => {
-				const canDispatch = isDispatchable(action);
-				const Icon = iconForDomain(action.domain);
-				return (
-					<CommandRow
-						key={actionKey(action)}
-						size="md"
-						value={`${action.name} ${action.skill} ${action.verb} ${action.domain ?? ''}`}
-						Icon={Icon}
-						label={action.name}
-						detail={`${action.skill} / ${action.verb}`}
-						disabled={!canDispatch}
-						onSelect={canDispatch ? () => dispatch(action) : () => {}}
-						trailing={
-							<>
-								{action.domain && <DomainChip domain={action.domain} />}
-								<UxModeChip uxMode={action.uxMode} disabled={!canDispatch} />
-							</>
-						}
-					/>
-				);
-			})}
-		</Command.Group>
-	);
-}
-
-// ─── WP-09 — the palette "Manage" group (mode `all`) ─────────────────────────
-//
-// Frame-level commands that used to live as rail buttons. The theme toggle is
-// re-homed here from the rail (WP-03 / PR #215 removes `ThemeToggleButton`);
-// the cycle and labels are the rail's, unchanged: light → dark → system.
 
 export const THEME_CYCLE: Record<IkengaMode, IkengaMode> = {
 	light: 'dark',
@@ -208,132 +126,301 @@ export const THEME_LABEL: Record<IkengaMode, string> = {
 	system: 'System',
 };
 
-// The `palette` menu's canonical ids (G-ACTIONS §1.3) rendered here have no
-// per-action icon of their own (built-ins own their surface's glyph, per
-// `registry.ts`) — this is the local map.
+// Built-ins' glyphs belong to the surface that shows them.
 const PALETTE_MENU_ICON: Readonly<Record<string, LucideIcon>> = {
 	'pane.split-right': Columns2,
 	'pane.split-down': Rows2,
 	'pane.reopen': RotateCcw,
 	'explorer.toggle': PanelLeft,
 	'companion.toggle': MessageSquare,
+	'needs-you.open': Diamond,
 	'palette.projects': FolderOpen,
 	'shortcuts.open': Keyboard,
 };
-
-// Search keywords the shipped rows carried beyond their label.
-const PALETTE_MENU_SEARCH: Readonly<Record<string, string>> = {
-	'shortcuts.open': 'keyboard shortcuts keys bindings help',
-};
-
-/** `onShowShortcuts` switches the open palette to its Shortcuts view. It is
- *  injected so this module never imports `command-palette.tsx` (which
- *  imports this one). */
-export function ManageGroup({ onShowShortcuts }: { onShowShortcuts: () => void }) {
-	const mode = useIkengaStore((s) => s.mode);
-	const setMode = useIkengaStore((s) => s.setMode);
-	const next = THEME_CYCLE[mode];
-	const Icon = THEME_ICON[next];
-
-	// The `palette` menu (G-ACTIONS §1.3): pane creation / frame toggles, plus
-	// every package and user action placed here (§12, G-70) — order, hidden
-	// ids and appends already applied by the merge. Every default id here is
-	// already a global command (workspace.tsx, the rail, or this file's own
-	// `useCommands` below), so the generic fallback (`runMenuAction`) fires it
-	// correctly; only "Keyboard shortcuts" needs a local override, since its
-	// owner handler lives in the caller (`command-palette.tsx`) rather than
-	// the command table.
-	const paletteMenu = useEffectiveMenu('palette');
-	const rows = resolveMenuItems(paletteMenu, {
-		handlers: { 'shortcuts.open': onShowShortcuts },
-	});
-
-	return (
-		<Command.Group heading="Manage" className="text-xs text-muted-foreground">
-			<CommandRow
-				size="md"
-				value={`toggle theme appearance light dark system ${THEME_LABEL[next]}`}
-				Icon={Icon}
-				label={`Toggle theme: ${THEME_LABEL[mode]} → ${THEME_LABEL[next]}`}
-				onSelect={() => {
-					// The palette stays open: the theme flips live behind it and a
-					// second Enter keeps cycling, like repeated clicks on the old
-					// rail button.
-					setMode(next);
-				}}
-			/>
-			{rows.map((row) =>
-				row.kind === 'separator' ? null : (
-					<CommandRow
-						key={row.id}
-						size="md"
-						value={PALETTE_MENU_SEARCH[row.id] ?? row.label}
-						Icon={PALETTE_MENU_ICON[row.id] ?? Sparkles}
-						label={row.label}
-						shortcut={row.shortcut || undefined}
-						onSelect={row.run}
-					/>
-				)
-			)}
-		</Command.Group>
-	);
-}
-
-// ─── WP-68 — the palette "Chi" group (mode `all`, D-09 PALETTE) ─────────────
-//
-// "Chi: Open seat board" opens `/chi` in the focused pane (one tab), the same
-// act as `chi.board` (⌘2 again, from the dispatch input), the rail's "All
-// seats" ⊞ and the Explorer Sessions header's "Seats" link. "New seat" opens
-// the rail's own New-seat form in the Companion. Each closes the palette
-// first and acts a tick later, like `go()`, so the palette's focus return
-// never lands on top of the board's row or the form's name field.
-// "Seat this session…" (D-09 "Chi · Seats" group) opens the same form on the
-// first unseated session the rail's own *Seat this session…* would accept
-// (an engine, running); disabled when there is none.
 
 /** The rail's `sessionMenuItems` rule for *Seat this session…*. */
 export function firstSeatableSession(unseated: readonly UnseatedSession[]): UnseatedSession | null {
 	return unseated.find((u) => u.engineId !== null && u.status === 'running') ?? null;
 }
 
-export function ChiGroup({ onClose }: { onClose: () => void }) {
+/** Commands with nothing to do from here: search itself, and a second name for
+ *  one that is already in the list. */
+const NOT_HERE = new Set([
+	'palette.open',
+	'palette.close',
+	'palette.toggle-shortcuts',
+	'palette.views',
+	'shortcuts.open-quick',
+]);
+/** Owners whose commands work whatever has focus. */
+const ANYWHERE = new Set(['workspace', 'rail', 'title-row', 'palette', 'window', 'frame']);
+/** These turn search into something else, so it stays open. */
+const STAYS = (id: string) => id.startsWith('palette.') || id === 'shortcuts.open';
+
+const OUTBOX_PAGES: ReadonlyArray<readonly [string, string]> = [
+	['approvals', 'Outbox approvals'],
+	['email', 'Outbox email'],
+	['newsletter', 'Outbox newsletters'],
+	['social', 'Outbox social posts'],
+	['sent', 'Outbox sent'],
+];
+
+export interface PaletteActionsOptions {
+	close: () => void;
+	showShortcuts: () => void;
+	startPin: () => void;
+	attachChrome: () => void;
+}
+
+export interface PaletteActions {
+	hits: ActionHit[];
+	/** The skills' actions couldn't be read; the rest still work. */
+	error: { why: string; retry: () => void } | null;
+}
+
+export function usePaletteActions({
+	close,
+	showShortcuts,
+	startPin,
+	attachChrome,
+}: PaletteActionsOptions): PaletteActions {
+	const skills = useAllSkillActions();
+	const menu = useEffectiveMenu('palette');
+	const actions = useEffectiveActions();
+	const pkgs = usePkgActivityBarEntries();
 	const { unseated } = useSeatRoster();
 	const seatable = firstSeatableSession(unseated);
-	function after(run: () => void) {
-		onClose();
+	const mode = useIkengaStore((s) => s.mode);
+	const setMode = useIkengaStore((s) => s.setMode);
+	const panes = usePaneStore((s) => getLeafIdsInOrder(s.root).length);
+	const onPage = usePaneStore((s) => {
+		const leaf = findLeaf(s.root, s.focusedId);
+		return leaf?.tabs[leaf.activeTabIdx]?.kind === 'route';
+	});
+	const canLock = useAppLockStore((s) => Boolean(s.status?.secretSet)) && !isRemoteWebSession();
+
+	const share = useCurrentShare();
+	// Starting one inside someone else's share isn't allowed.
+	const canTalk = useConversationsEnabled() && !share;
+
+	const then = (run: () => void) => () => {
+		close();
 		setTimeout(run, 0);
-	}
-	return (
-		<Command.Group heading="Chi" className="text-xs text-muted-foreground">
-			<CommandRow
-				size="md"
-				value="Chi: Open seat board seats roster all seats chi board"
-				Icon={LayoutGrid}
-				label="Chi: Open seat board"
-				detail="from dispatch"
-				shortcut={labelFor('chi.board') || undefined}
-				onSelect={() => after(openBoard)}
-			/>
-			<CommandRow
-				size="md"
-				value="New seat chi seats create a seat"
-				Icon={Plus}
-				label="New seat"
-				onSelect={() => after(() => openSeatForm())}
-			/>
-			<CommandRow
-				size="md"
-				value="Seat this session chi seats seat an unseated session"
-				Icon={UserPlus}
-				label="Seat this session…"
-				detail={seatable ? sessionName(seatable.id) : 'no unseated session'}
-				disabled={!seatable}
-				onSelect={() => {
-					if (!seatable) return;
-					const id = seatable.id;
-					after(() => openSeatForm({ seatSession: id }));
-				}}
-			/>
-		</Command.Group>
+	};
+	const opens = (make: () => PaneView) => ({
+		run: then(() => openHere(make())),
+		beside: then(() => openBeside(make())),
+	});
+	const page = (path: string) => ({
+		run: then(() => usePaneStore.getState().navigateFocused(path)),
+		beside: then(() => openBeside({ kind: 'route', path })),
+	});
+
+	const hits: ActionHit[] = [];
+	const next = THEME_CYCLE[mode];
+	hits.push(
+		{
+			id: 'pane.new-shell-terminal',
+			label: 'New terminal',
+			also: 'shell session',
+			Icon: Plus,
+			shortcut: labelFor('pane.new-shell-terminal'),
+			...opens(() => ({ kind: 'terminal', sessionId: createTerminalSession() })),
+		},
+		{
+			id: 'pane.new-claude-terminal',
+			label: 'New Claude terminal',
+			also: 'agent session',
+			Icon: Plus,
+			shortcut: labelFor('pane.new-claude-terminal'),
+			...opens(() => ({ kind: 'terminal', sessionId: createClaudeTerminalSession() })),
+		},
+		...(canTalk
+			? [
+					{
+						id: 'conversation.new',
+						label: 'New conversation',
+						also: 'chat session agent',
+						Icon: Plus,
+						run: then(() => openNewSession('conversation')),
+					},
+				]
+			: []),
+		{
+			id: 'pane.new-artifact',
+			label: 'New artifact…',
+			Icon: Sparkles,
+			shortcut: labelFor('pane.new-artifact'),
+			...page('/projects/new-artifact'),
+		}
 	);
+
+	const starts = hits.length;
+
+	// What the palette menu holds, in the order it was arranged in Settings.
+	for (const row of resolveMenuItems(menu, { handlers: { 'shortcuts.open': showShortcuts } })) {
+		if (row.kind === 'separator') continue;
+		hits.push({
+			id: row.id,
+			label: row.label,
+			detail: row.id.includes('.') && !row.id.includes(':') ? regionFor(row.id).label : undefined,
+			also: row.id === 'shortcuts.open' ? 'keys bindings help' : undefined,
+			Icon: PALETTE_MENU_ICON[row.id] ?? Zap,
+			shortcut: row.shortcut || undefined,
+			run: STAYS(row.id) ? row.run : then(row.run),
+		});
+	}
+
+	hits.push(
+		{
+			id: 'theme.toggle',
+			label: `Toggle theme: ${THEME_LABEL[mode]} → ${THEME_LABEL[next]}`,
+			also: 'appearance light dark system',
+			Icon: THEME_ICON[next],
+			// Search stays open: the theme changes behind it, and Enter goes on.
+			run: () => setMode(next),
+		},
+		{
+			id: 'chi.board',
+			label: 'Open the seat board',
+			detail: 'Chi',
+			also: 'chi seats roster all',
+			Icon: LayoutGrid,
+			run: then(openBoard),
+			beside: then(() => openBeside({ kind: 'route', path: '/chi' })),
+		},
+		{
+			id: 'chi.new-seat',
+			label: 'New seat',
+			detail: 'Chi',
+			also: 'chi create',
+			Icon: Plus,
+			run: then(() => openSeatForm()),
+		},
+		{
+			id: 'chi.seat-session',
+			label: 'Seat this session…',
+			detail: seatable ? sessionName(seatable.id) : 'every session already has a seat',
+			also: 'chi unseated',
+			Icon: UserPlus,
+			disabled: !seatable,
+			run: then(() => seatable && openSeatForm({ seatSession: seatable.id })),
+		},
+		{
+			id: 'rail.pin-route',
+			label: 'Pin this page to the activity bar…',
+			also: 'focused route rail sidebar',
+			detail: onPage ? undefined : 'this pane shows a file or a session, not a page',
+			Icon: Pin,
+			disabled: !onPage,
+			run: startPin,
+		}
+	);
+	// Managed Chrome runs beside the desktop app; a browser session has nothing
+	// to attach it through (gap audit rank 16).
+	if (!isRemoteWebSession()) {
+		hits.push({
+			id: 'chrome.attach',
+			label: 'Attach a Chrome profile or tab…',
+			Icon: Globe,
+			run: attachChrome,
+		});
+	}
+	hits.push({
+		id: 'rail.settings',
+		label: 'Go to Settings',
+		Icon: Settings,
+		shortcut: labelFor('rail.settings'),
+		...page('/settings'),
+	});
+
+	// Pages come from the packages that provide them: no package, no row.
+	const enabled = (id: string) => pkgs.enabledPkgIds?.has(id) ?? true;
+	const views = pkgs.views.filter((v) => enabled(v.pkg_id));
+	for (const v of views) {
+		hits.push({
+			id: `page:${v.qualified_id}`,
+			label: `Go to ${v.title}`,
+			detail: v.title === v.pkg_name ? undefined : v.pkg_name,
+			Icon: AppWindow,
+			...page(v.pane_route),
+		});
+	}
+	if (pkgs.availablePkgIds?.has(OUTBOUND_PKG_ID) && enabled(OUTBOUND_PKG_ID)) {
+		for (const [view, name] of OUTBOX_PAGES) {
+			const own = `/pkg/${OUTBOUND_PKG_ID}/${view}`;
+			if (views.some((v) => v.pane_route === own)) continue;
+			hits.push({
+				id: `page:outbox/${view}`,
+				label: `Go to ${name}`,
+				Icon: view === 'approvals' ? CheckSquare : Send,
+				...page(`/outbox/${view}`),
+			});
+		}
+	}
+
+	// Everything else the store holds that works without something selected.
+	const listed = new Set(hits.map((h) => h.id));
+	for (const a of actions) {
+		if (listed.has(a.id) || menu?.hidden.includes(a.id)) continue;
+		const own = a.source === 'personal' || a.source === 'project';
+		if (!own) {
+			if (a.source !== 'builtin' || a.hosted || a.osOnly || NOT_HERE.has(a.id)) continue;
+			if (!hasCommandHandler(a.id) || !ANYWHERE.has(ownerOf(a.id) ?? '')) continue;
+			if (a.id === 'people.lock-now' && !canLock) continue;
+			const pane = /^pane\.focus-(\d)$/.exec(a.id);
+			if (pane && Number(pane[1]) > panes) continue;
+		}
+		const run = own
+			? () => runMenuAction(a.id)
+			: () => void runCommand({ command: a.id, source: 'palette' });
+		hits.push({
+			id: a.id,
+			label: a.name,
+			detail: own
+				? a.source === 'project'
+					? 'Project action'
+					: 'Your action'
+				: regionFor(a.id).label,
+			also: a.description,
+			Icon: Zap,
+			shortcut: labelFor(a.id) || undefined,
+			run: STAYS(a.id) ? run : then(run),
+		});
+	}
+
+	const skill = (skills.data ?? []).map((a): ActionHit => {
+		const can = isDispatchable(a);
+		const what = `${a.skill} / ${a.verb}`;
+		return {
+			// Two packages can carry the same skill, so the package is part of it.
+			id: `skill:${a.pkgId}::${a.skill}/${a.verb}`,
+			label: a.name,
+			detail: can ? what : `${what} · can't be run from here yet`,
+			also: a.domain,
+			Icon: iconForDomain(a.domain),
+			disabled: !can,
+			run: then(() => void dispatchAction(a)),
+		};
+	});
+	// Work first, then the shell's own; what can't run yet goes last.
+	const ready = [
+		...hits.slice(0, starts),
+		...skill.filter((h) => !h.disabled),
+		...hits.slice(starts),
+	];
+	return {
+		hits: [
+			...ready.filter((h) => !h.disabled),
+			...ready.filter((h) => h.disabled),
+			...skill.filter((h) => h.disabled),
+		],
+		error:
+			skills.isError && !skills.data
+				? {
+						why: skills.error instanceof Error ? skills.error.message : String(skills.error),
+						retry: () => void skills.refetch(),
+					}
+				: null,
+	};
 }

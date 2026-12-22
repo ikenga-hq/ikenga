@@ -23,6 +23,7 @@ export const SHORTCUT_REGIONS: ReadonlyArray<{ id: string; label: string; namesp
 	[
 		{ id: 'rail', label: 'Rail', namespaces: ['rail'] },
 		{ id: 'palette', label: 'Command palette', namespaces: ['palette'] },
+		{ id: 'needs-you', label: 'Needs you', namespaces: ['needs-you'] },
 		{ id: 'explorer', label: 'Explorer', namespaces: ['explorer'] },
 		{ id: 'panes', label: 'Panes and tabs', namespaces: ['pane', 'tab'] },
 		{ id: 'companion', label: 'Companion', namespaces: ['dock', 'companion', 'session'] },

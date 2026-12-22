@@ -18,7 +18,7 @@ use super::store::SessionRow;
 use super::{Actor, HostError, SessionHost};
 use crate::access::{AccessError, Code};
 use crate::db::PaDb;
-use crate::server::shared::notifications::hook_ask::short_summary_of_input;
+use crate::server::shared::notifications::hook_ask::{ask_json, short_summary_of_input};
 use crate::server::shared::notifications::routing::{
     self, AskKey, AskResolvers, Attribution, DecidedBy, Decision, Sensitivity,
 };
@@ -143,6 +143,8 @@ pub async fn record_ask(
             "requestId": request,
             "sessionId": session.id,
             "expiresAtMs": expires_at_ms,
+            // Whole: every surface that offers Allow has to be able to show it.
+            "ask": ask_json(Some(tool), Some(input), Some(&session.cwd)),
         }),
         ask_key(&session.id, request),
     );

@@ -1,6 +1,6 @@
 // Ngwa Top-Level Tab Strip (WP-15 / locked D-02 frame-workbench-v4.html)
 //
-// Surfaces: Installed (1) · Store (2) · Scopes (3) · Health (4) · Create (5)
+// Surfaces: Installed · Store · Scopes · Health · Create
 // Scopes and Health are WP-16; Create is WP-17.
 
 import { Link } from '@tanstack/react-router';
@@ -40,7 +40,6 @@ export function NgwaTabs({ activeTab, installedCount, pkgCount }: NgwaTabsProps)
 						· {pkgCount} {pkgCount === 1 ? 'pkg' : 'pkgs'}
 					</span>
 				)}
-				<span className="k">1</span>
 			</Link>
 
 			<Link
@@ -51,7 +50,6 @@ export function NgwaTabs({ activeTab, installedCount, pkgCount }: NgwaTabsProps)
 			>
 				<Store className="h-3.5 w-3.5" />
 				<span>Store</span>
-				<span className="k">2</span>
 			</Link>
 
 			<Link
@@ -62,7 +60,6 @@ export function NgwaTabs({ activeTab, installedCount, pkgCount }: NgwaTabsProps)
 			>
 				<Layers className="h-3.5 w-3.5" />
 				<span>Scopes</span>
-				<span className="k">3</span>
 			</Link>
 
 			<Link
@@ -73,7 +70,6 @@ export function NgwaTabs({ activeTab, installedCount, pkgCount }: NgwaTabsProps)
 			>
 				<HeartPulse className="h-3.5 w-3.5" />
 				<span>Health</span>
-				<span className="k">4</span>
 			</Link>
 
 			<Link
@@ -84,7 +80,6 @@ export function NgwaTabs({ activeTab, installedCount, pkgCount }: NgwaTabsProps)
 			>
 				<Plus className="h-3.5 w-3.5" />
 				<span>Create</span>
-				<span className="k">5</span>
 			</Link>
 		</div>
 	);
