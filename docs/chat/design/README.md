@@ -32,6 +32,10 @@ Two other directions were drawn and rejected. `#directions` shows all three.
 12. **Missing and blocked are different.** A control the engine lacks is absent. One this person can't use stays, with the reason. Costs a reviewer may not see are left out, with no placeholder.
 13. **Links show their host** in the text, because a phone has no hover.
 14. **Edits, commands, subagents and artifacts end a group.** Only reads and searches fold into "6 steps". A group containing a failure starts open.
+15. **The engine's logo sits beside the session name** in lists, tabs, the conversation header, the composer and the engine picker. Requested by the user on 2026-12-22. It comes after the state mark, because state matters more, and has the engine's name as its label. It is one colour: colour here means state, and Claude's orange would read as "needs you" or arriving text. Codex uses the ChatGPT logo, as asked.
+    The logos come from `@lobehub/icons`, which the app already uses (`src/shell/claude-config/engine-glyph.tsx`). That component draws coloured logos and has no OpenCode, so it needs a one-colour version and OpenCode. It also uses the Codex logo, not the ChatGPT one; pick one for the whole app.
+16. **One main button on screen.** While a request is open, it is "Allow once" or "Send answer", and "Send" is plain. After a failure, "Send it again" goes plain once you have typed a message.
+17. **A proposed edit wraps inside its request card,** so nothing you are asked to allow is hidden sideways. Elsewhere, code scrolls.
 
 ## Shared design system
 
@@ -39,7 +43,7 @@ At the user's request on 2026-12-22, this view uses the shared Ikenga design sys
 
 The frame's "Go to anything" search and "need you" button reopen a locked layout decision (D-01) that hasn't been approved yet. This view works without them.
 
-Nothing differs from it on purpose. These parts started here and are now in the system: the list in the request card (decisions 3 and 5), the whole command in an answered request (decision 4), the count on the phone's "Needs you" tab, and the still caret where a reply is arriving.
+Checked against its version of 2026-12-22 (`1797932424-a259`). Nothing differs from it on purpose. The engine logos are new here and not in the system yet. These parts started here and are now in the system: the list in the request card (decisions 3 and 5), the whole command in an answered request (decision 4), the count on the phone's "Needs you" tab, and the still caret where a reply is arriving.
 
 Not drawn: the button that replaces the sidebar below 1100 px.
 
@@ -68,12 +72,13 @@ Proposed for `src/conversation/`. Existing components are reused where named.
 |---|---|---|---|
 | `ConversationView` | `session`, `items`, `access` | loading, new, ready, not connected | `--bg-base`, `--body-size` |
 | `ConversationHeader` | `title`, `engine`, `project`, `state`, `cost?` | one per session state, renaming | `--border-soft`, `--text-h4` |
+| `EngineLogo` (one-colour version) | `engine`, `size` | Claude, OpenCode, Codex | `--fg-muted` |
 | `SessionStateMark` | `state` | needs you, working, ready, failed, interrupted, parked, in a terminal, offline, reconnecting | `--achievement-mark`, `--live-mark`, `--danger-mark`, `--fg-muted` |
 | `PromptBlock` | `text`, `device`, `at` | sent | `--bg-raised`, `--border`, `--radius-md` |
 | `ReplyText` (`markdown.tsx`) | `content`, `streaming` | streaming, done | `--font-body`, `--ember` for the caret |
 | `ReasoningRow` | `duration`, `text?` | closed, open; no arrow when the engine sends no text | `--fg-muted` |
 | `StepGroup`, `StepRow` | `steps`, `duration` | running, closed, open, failed (starts open) | `--border`, `--font-mono` |
-| `EditCard` | `path`, `hunks` | done, proposed | `--live-text`, `--danger-text`, `--bg-sunken` |
+| `EditCard` | `path`, `hunks` | done, proposed | `--live-wash`, `--live-mark`, `--danger-wash`, `--danger-mark`, `--bg-sunken` |
 | `CommandCard` | `command`, `tail`, `hiddenLines`, `exit` | running, passed, failed, stopped | `--bg-sunken`, `--font-mono` |
 | `SubagentRow` | `task`, `steps`, `result` | running, closed, open, failed | as `StepGroup` |
 | `FileRows` (also artifacts) | `files` | can open, can't preview, gone | `--bg-surface`, `--border`, `--radius-lg` |
@@ -105,7 +110,7 @@ The prototype uses the design system's proposed colours, one fixed value per the
 |---|---|
 | `--danger-text`, `--achievement-text`, `--live-text` | words |
 | `--danger-mark`, `--achievement-mark`, `--live-mark` | state marks, card edges |
-| `--danger-wash`, `--achievement-wash` | failed notice, request card |
+| `--danger-wash`, `--achievement-wash`, `--live-wash` | failed notice and removed lines, request card, added lines |
 | `--edge` | edges of controls |
 
 Focus is a 2 px `--fg` outline, as on the rail. `StatusChip` puts `--achievement` and `--danger` on text, so this view doesn't use it. That component needs the same fix.
@@ -133,11 +138,13 @@ New bindings go in the keymap registry under a new `conversationFocus` key. None
 ## Accessibility and motion
 
 - The message list has `role="log"` with its own announcements off. A separate polite region reads finished paragraphs, new approvals and questions, answers and turn ends.
+- The connection strip sits under the title row, because losing the connection affects the whole window. On the phone it sits under the header.
+- Loading shows nothing for 0.3 seconds, then still grey rows. After 10 seconds it says what is slow and offers "Try again".
 - With reduced motion, text appears a paragraph at a time, and the pulse and the ember line stop.
 - Scrolling up must stop following at once, before the next piece of text is drawn, or a reader is pulled back to the bottom.
 - When `Enter` closes a field and focus moves to a button, cancel the key press. Otherwise the same press clicks the button. The prototype's rename field had this bug.
 
-**Checked** in Chromium with a script: every state, in three themes, light and dark, at four widths. It found no text under 4.5:1, no control edge or state mark under 3:1, no phone target under 44 px, no desktop target under 24 px and no sideways overflow. The target check skips links inside prose, the contrast check skips disabled buttons, and the edge check skips filled primary buttons, whose labels carry them. Nineteen interaction tests passed. Dusk Wood was reviewed by eye on phone and desktop, light and dark, though not every state in every combination. Kola Daylight and Bronze Shrine were spot-checked by eye.
+**Checked** in Chromium with a script: every state, in three themes, light and dark, at four widths. It found no text under 4.5:1, no control edge or state mark under 3:1, no phone target under 44 px, no desktop target under 24 px and no sideways overflow. The target check skips links inside prose, the contrast check skips disabled buttons, and the edge check skips filled primary buttons, whose labels carry them. Twenty-two interaction tests passed. Dusk Wood was reviewed by eye on phone and desktop, light and dark, though not every state in every combination. Kola Daylight and Bronze Shrine were spot-checked by eye.
 
 **Not checked:** a screen reader, a real phone and its on-screen keyboard, Safari or Firefox, pinch zoom, playing real media, 200% text size, or very long sessions.
 
