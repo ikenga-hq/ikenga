@@ -64,11 +64,15 @@ function isGone(e: unknown): boolean {
 	return code === 'gone' || message === 'gone' || e === 'gone';
 }
 
-const GONE = 'Moved or deleted since this turn.';
-
 /** What to say of a file that couldn't be read. */
-export function whyFailed(e: unknown): string {
-	if (isGone(e)) return GONE;
+export function whyFailed(e: unknown, f: SessionFile): string {
+	if (isGone(e)) {
+		// For a project file the server doesn't say which: a folder it may not
+		// read looks the same as a file that isn't there.
+		return f.attachmentId
+			? 'No longer there.'
+			: 'Not found. It was moved or deleted, or Ikenga can’t read its folder.';
+	}
 	return e instanceof SessionFileError ? e.message : 'It couldn’t be loaded.';
 }
 

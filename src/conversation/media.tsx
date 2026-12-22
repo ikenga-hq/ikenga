@@ -77,7 +77,7 @@ export function useFileUrl(sessionId: string, file: SessionFile, wanted = true):
 				setState({ url });
 			},
 			(e) => {
-				if (!left) setState({ why: whyFailed(e) });
+				if (!left) setState({ why: whyFailed(e, file) });
 			}
 		);
 		return () => {

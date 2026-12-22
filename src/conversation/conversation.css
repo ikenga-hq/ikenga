@@ -1077,6 +1077,16 @@ p.tl-more {
 	max-height: 100%;
 	margin: auto;
 }
+.tl-vfoot {
+	flex: none;
+	display: flex;
+	align-items: center;
+	padding: 6px 12px calc(6px + env(safe-area-inset-bottom));
+	border-top: 1px solid var(--border-soft);
+}
+.tl-vfoot > .tl-btn {
+	margin-left: auto;
+}
 .tl-vpic {
 	padding: 16px;
 }

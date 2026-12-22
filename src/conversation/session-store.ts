@@ -11,8 +11,8 @@ import {
 	type SessionEventMessage,
 } from '@/lib/transport/chat-client';
 import type { SessionActions, SessionView } from './contract';
-import type { ConnectionProblem } from './files';
 import { clearDraft } from './drafts';
+import type { ConnectionProblem } from './files';
 import { ConversationModel } from './model';
 
 /** Streamed text is drawn at most this often. */
