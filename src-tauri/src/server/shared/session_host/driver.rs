@@ -2,11 +2,14 @@
 //! can prompt, interrupt, answer and stop, reporting through one channel.
 //! The host never looks at an engine's own wire format.
 
+use std::path::PathBuf;
+
 use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 
+use super::files::Attachment;
 use crate::server::shared::acp_mode::AcpSessionMode;
 use crate::server::shared::chi_exec::ChiEnv;
 
@@ -32,6 +35,9 @@ pub struct StartSpec {
     pub mode: AcpSessionMode,
     /// The engine's own session id, when there is a conversation to continue.
     pub resume: Option<String>,
+    /// The session's own attachments: readable without asking, and nothing
+    /// else outside its folder is.
+    pub attachments_dir: Option<PathBuf>,
 }
 
 /// How a turn ended, as the engine tells it.
@@ -112,7 +118,12 @@ pub(crate) trait Driver: Send + Sync {
 /// is queued to its input, so the host can't deadlock against a full pipe.
 pub trait LiveEngine: Send + Sync {
     fn pid(&self) -> Option<u32>;
-    fn prompt(&self, text: &str) -> Result<(), String>;
+    /// Reads the attachments first, hence the future.
+    fn prompt<'a>(
+        &'a self,
+        text: &'a str,
+        attachments: &'a [Attachment],
+    ) -> BoxFuture<'a, Result<(), String>>;
     fn interrupt(&self) -> Result<(), String>;
     fn answer_ask(&self, request_id: &str, allow: bool, reason: &str) -> Result<(), String>;
     fn answer_question(&self, request_id: &str, answers: &Map<String, Value>)

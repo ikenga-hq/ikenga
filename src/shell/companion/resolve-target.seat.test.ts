@@ -20,6 +20,13 @@ const m = vi.hoisted(() => ({
 	ensureSeatsLiveSync: vi.fn(),
 	openTabPty: vi.fn(async () => ({})),
 	buildAgentWrappedCmd: vi.fn(() => ['/bin/bash', '-i', '-c', 'agent']),
+	isConversation: vi.fn(async (_id: string) => false),
+	sendToConversation: vi.fn(async () => {}),
+}));
+
+vi.mock('@/shell/conversations/open', () => ({
+	isConversation: m.isConversation,
+	sendToConversation: m.sendToConversation,
 }));
 
 vi.mock('@/lib/tauri-cmd', () => ({
@@ -181,6 +188,14 @@ describe('resolveTarget — seat send (route decided at send time)', () => {
 		await resolveTarget(target).send('and the tests', { project: '/p' });
 		expect(m.chiResume).toHaveBeenCalledWith('run-1', 'and the tests\n\nContext: project /p');
 		expect(m.seatsQueue).not.toHaveBeenCalled();
+	});
+
+	it('a conversation takes the message itself, never through chi_resume', async () => {
+		m.isConversation.mockResolvedValueOnce(true);
+		m.seatsResolve.mockResolvedValue({ route: 'chi-resume', seat: seat({ status: 'run' }), run_id: 's1', busy: false });
+		await resolveTarget({ kind: 'seat', seat_id: 'seat-1' }).send('carry on');
+		expect(m.sendToConversation).toHaveBeenCalledWith('s1', 'carry on');
+		expect(m.chiResume).not.toHaveBeenCalled();
 	});
 
 	it('chi-resume, busy → seatsQueue (never chi_resume) and the queue notice (§4.5)', async () => {

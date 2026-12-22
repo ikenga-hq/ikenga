@@ -43,6 +43,7 @@ import {
 	Hourglass,
 	Inbox,
 	Lock,
+	MessageSquare,
 	Minus,
 	MoreHorizontal,
 	PanelRight,
@@ -62,11 +63,13 @@ import {
 	copyText,
 	makeTarget,
 	type Mount,
+	mountOfConversation,
 	mountOfTerminal,
 	openSeatForm,
 	openSeatScratchpad,
 	openSessionInPane,
 	resumeSeat,
+	seatConversation,
 	selectSeat,
 	useSeatUi,
 } from '@/shell/companion/seat-actions';
@@ -86,6 +89,8 @@ import { SeatRemoveDialog } from '@/shell/companion/seat-remove-dialog';
 import { type UnseatedSession, useSeatRoster } from '@/shell/companion/seat-roster';
 import { sessionName, useSessionFigures, useSessionFiguresStore } from '@/shell/companion/seat-sessions';
 import { SeatVacantPanel } from '@/shell/companion/seat-vacant-panel';
+import { openConversation } from '@/shell/conversations/open';
+import { conversationTitle, useConversations } from '@/shell/conversations/store';
 import { usePaneScope } from '@/shell/panes/pane-scope';
 import { useTerminalStore } from '@/terminal/session-store';
 import {
@@ -126,16 +131,23 @@ function useBoardMounts(seats: readonly SeatView[], unseated: readonly UnseatedS
 	const root = usePaneStore((s) => s.root);
 	const detached = useDetachedSurfaces((s) => s.surfaceToWindow);
 	const tabs = useTerminalStore((s) => s.tabs);
+	const { rows: conversations } = useConversations();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `seatConversation` reads `conversations`.
 	return useMemo(() => {
 		const ptyOf = (id: string) => tabs.find((t) => t.id === id)?.ptyId ?? null;
 		const out = new Map<string, Mount>();
 		for (const seat of seats) {
 			const tid = seat.session?.kind === 'terminal' && seat.status !== 'vacant' ? seat.session.terminal_id : null;
+			const conversation = seatConversation(seat);
+			if (conversation) {
+				out.set(`seat:${seat.id}`, mountOfConversation(conversation.id, root, detached));
+				continue;
+			}
 			out.set(`seat:${seat.id}`, tid ? mountOfTerminal(tid, root, detached, ptyOf(tid)) : { where: 'none' });
 		}
 		for (const u of unseated) out.set(`session:${u.id}`, mountOfTerminal(u.id, root, detached, ptyOf(u.id)));
 		return out;
-	}, [seats, unseated, root, detached, tabs]);
+	}, [seats, unseated, root, detached, tabs, conversations]);
 }
 
 /** Rows whose mount just became a second window: their Window 2 chip
@@ -268,14 +280,19 @@ function SeatBoardRow({ seat, ...p }: RowCommon & { seat: SeatView }) {
 	const ref = seatSessionRef(seat);
 	const figures = useSessionFigures(ref);
 	const vacant = seat.status === 'vacant';
-	const isRun = seat.session?.kind === 'run';
+	const conversation = seatConversation(seat);
+	const isRun = seat.session?.kind === 'run' && !conversation;
 	const mount = mountText(p.mount, { isRun, vacant });
 	const flag = engineResumeFlag(seat.engine_resume);
 	const pad = padLatest(seat);
 	const name = ref ? sessionName(ref) : null;
 	let sess: React.ReactNode;
 	if (!vacant) {
-		sess = isRun ? (
+		sess = conversation ? (
+			<span className="t" title={conversationTitle(conversation)}>
+				{conversationTitle(conversation)}
+			</span>
+		) : isRun ? (
 			<>
 				<span className="dim">run</span> {name}
 			</>
@@ -564,7 +581,8 @@ function SeatDetail({
 	const figures = useSessionFigures(ref);
 	const exactCtx = useSessionFiguresStore((s) => (ref ? s.snaps[ref]?.context_window?.total_input_tokens : undefined));
 	const vacant = seat.status === 'vacant';
-	const isRun = seat.session?.kind === 'run';
+	const conversation = seatConversation(seat);
+	const isRun = seat.session?.kind === 'run' && !conversation;
 	const terminalId = seat.session?.kind === 'terminal' ? seat.session.terminal_id : null;
 	const live = useTerminalStore((s) =>
 		terminalId ? s.tabs.some((t) => t.id === terminalId && t.status === 'running') : false
@@ -574,7 +592,7 @@ function SeatDetail({
 	const flag = engineResumeFlag(seat.engine_resume);
 	const mt = mountText(mount, { isRun, vacant });
 	const openLabel = mount.where === 'window' ? 'Open in pane — back to main window' : mount.where === 'main' ? 'Go to pane' : 'Open in pane';
-	const openBlocked = isRun ? 'Headless run — nothing to show in a pane' : !live ? 'Its terminal isn’t running' : null;
+	const openBlocked = conversation ? null : isRun ? 'Headless run — nothing to show in a pane' : !live ? 'Its terminal isn’t running' : null;
 
 	const more = (
 		<button
@@ -604,7 +622,7 @@ function SeatDetail({
 				<div className="dsub">
 					<span>
 						<b>{seat.engine_id}</b>
-						{name ? ` · ${vacant ? `last ${name}` : isRun ? `run · ${name}` : name}` : ''}
+						{conversation ? ' · conversation' : name ? ` · ${vacant ? `last ${name}` : isRun ? `run · ${name}` : name}` : ''}
 					</span>
 					<span>{projectLabel}</span>
 				</div>
@@ -625,16 +643,17 @@ function SeatDetail({
 							type="button"
 							className="iconbtn"
 							data-board-open=""
-							disabled={openBlocked !== null || !terminalId}
+							disabled={openBlocked !== null || !(terminalId || conversation)}
 							title={openBlocked ?? openLabel}
 							aria-label={openLabel}
 							onClick={() => {
-								if (!terminalId) return;
+								if (!terminalId && !conversation) return;
 								focusBesideBoard(boardPaneId);
-								openSessionInPane(terminalId);
+								if (conversation) openConversation(conversation.id);
+								else if (terminalId) openSessionInPane(terminalId);
 							}}
 						>
-							{mount.where === 'window' ? <AppWindow aria-hidden="true" /> : <TerminalSquare aria-hidden="true" />}
+							{mount.where === 'window' ? <AppWindow aria-hidden="true" /> : conversation ? <MessageSquare aria-hidden="true" /> : <TerminalSquare aria-hidden="true" />}
 						</button>
 					)}
 					{more}
@@ -661,7 +680,7 @@ function SeatDetail({
 				{!vacant && (
 					<>
 						<DRow k="Session">
-							{isRun ? `run · ${name ?? 'a run'}` : `${name ?? 'session'} · ${seat.engine_id}`}
+							{conversation ? conversationTitle(conversation) : isRun ? `run · ${name ?? 'a run'}` : `${name ?? 'session'} · ${seat.engine_id}`}
 						</DRow>
 						<DRow k="Mounted" title={mt.long}>
 							{mt.long}
@@ -900,6 +919,12 @@ export function SeatBoard() {
 				return;
 			}
 			const seat = row.seat;
+			const conversation = seatConversation(seat);
+			if (conversation) {
+				focusBesideBoard(boardPaneId);
+				openConversation(conversation.id);
+				return;
+			}
 			if (seat.status === 'vacant') {
 				// D-09: a vacant row's primary act resumes its last session —
 				// only where the rail's own *Resume* would (§6.2, E-1).

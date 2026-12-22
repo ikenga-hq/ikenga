@@ -781,6 +781,8 @@ fn the_lock_gates_every_protected_path_but_the_named_ones() {
         "/ws/fs",
         "/api/backup/export",
         "/api/backup/import",
+        "/api/sessions/s1/attachments",
+        "/api/sessions/s1/attachments/a1",
         "/api/something-new",
     ] {
         assert!(gated(path), "{path}");

@@ -126,10 +126,11 @@ Future workers should arrive as **registry pkgs** declaring `command: "bun"` + `
 ### Engine session integration
 
 > **Partly out of date.** The chat surface described here was removed in v0.7.0 (`src/chat/` is gone).
-> Its replacement is a conversation view on a server-owned session host: `docs/chat/spec.md` (§4.4 says
-> what is built) and `docs/chat/adr-conversation-view.md`. The host exists for Claude in
-> `ikenga-server` (`server/shared/session_host/`, off by default); the view does not yet. The
-> Companion rule above is unchanged: it still never renders a conversation.
+> Its replacement is a conversation view (`src/conversation/`) on a session host
+> (`src-tauri/src/server/shared/session_host/`) that runs in `ikenga-server` and in the desktop app, for
+> Claude, behind the setting `workspace.conversations` (off by default). See `docs/chat/spec.md` (§4.4
+> says what is built) and `docs/chat/adr-conversation-view.md`. The Companion rule above is unchanged:
+> it never renders a conversation, and must not import `src/conversation/`.
 
 Per [ADR-013](../docs/adr/013-multi-engine-runtime-wire-protocols.md) the chat layer is **multi-engine**. Each engine adapter lives under `src-tauri/src/engines/<engine>/` and is keyed by a stable id in the `EngineRegistry` (`engines/mod.rs`). The frontend sees **one wire** regardless of engine: ACP-shaped `SessionUpdate` envelopes on `chat://session/{thread_id}`. Whether the underlying CLI speaks ACP natively or the Rust adapter translates is invisible above the kernel boundary.
 

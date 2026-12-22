@@ -381,6 +381,40 @@ export const DEFAULT_KEYMAP: KeymapEntry[] = [
 		label: 'Italic (markdown editor)',
 	},
 
+	// --- Conversations (docs/chat/design/README.md "Keyboard"). They work
+	// while typing in the composer: `conversationFocus` holds anywhere in the
+	// conversation. `src/conversation/keys.ts` sends each to
+	// the conversation that has focus. `a` / `d` on a focused approval are the Companion's
+	// `permission-*` commands above.
+	{
+		command: 'conversation.stop',
+		key: 'mod+.',
+		when: 'conversationFocus',
+		source: 'default',
+		label: 'Stop the turn',
+	},
+	{
+		command: 'conversation.go-to-request',
+		key: 'alt+a',
+		when: 'conversationFocus',
+		source: 'default',
+		label: 'Go to the open approval or question',
+	},
+	{
+		command: 'conversation.previous-turn',
+		key: 'alt+arrowup',
+		when: 'conversationFocus',
+		source: 'default',
+		label: 'Previous turn',
+	},
+	{
+		command: 'conversation.next-turn',
+		key: 'alt+arrowdown',
+		when: 'conversationFocus',
+		source: 'default',
+		label: 'Next turn',
+	},
+
 	// --- Native menu (src/shell/native-menu.ts) — macOS-only accelerators.
 	// The OS menu fires them regardless of webview focus, hence `always`; the
 	// item handler is deduplicated against the dispatcher (DEC-58) so each
