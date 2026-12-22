@@ -88,6 +88,8 @@ const doingRank = { working: 0, silent: 1, starting: 2, open: 3, idle: 4, over: 
 export interface Sessions {
 	/** Working ones first. Those with a request waiting are not among them. */
 	open: OpenSession[];
+	/** Open, with a request waiting on you. */
+	waiting: OpenSession[];
 	/** Everything open, the ones waiting on you included. */
 	total: number;
 	/** Newest first; only what can really be resumed. */
@@ -139,21 +141,21 @@ export function useSessions(needs: readonly NotificationRow[], now: number): Ses
 			(t) => isOpenTab(t) && doingOf(activity[t.id], now, seatOf.get(t.id)).kind !== 'over'
 		);
 
-		const open: OpenSession[] = openTabs
-			.filter((t) => !waiting.has(t.id) && !t.permissionPending)
-			.map((t) => {
-				const name = nameOf(t.id);
-				const engine = seatOf.get(t.id)?.engine_id ?? terminalEngine(t);
-				return {
-					key: t.id,
-					name,
-					about: taskOf(logs[t.id], t, name),
-					engine: engine ? engineShort(engine) : (t.spec.wrap?.engine ?? 'claude'),
-					doing: doingOf(activity[t.id], now, seatOf.get(t.id)),
-					terminalId: t.id,
-					conversationId: null,
-				};
-			});
+		const asks = (t: TerminalTab) => waiting.has(t.id) || Boolean(t.permissionPending);
+		const describe = (t: TerminalTab): OpenSession => {
+			const name = nameOf(t.id);
+			const engine = seatOf.get(t.id)?.engine_id ?? terminalEngine(t);
+			return {
+				key: t.id,
+				name,
+				about: taskOf(logs[t.id], t, name),
+				engine: engine ? engineShort(engine) : (t.spec.wrap?.engine ?? 'claude'),
+				doing: doingOf(activity[t.id], now, seatOf.get(t.id)),
+				terminalId: t.id,
+				conversationId: null,
+			};
+		};
+		const open = openTabs.filter((t) => !asks(t)).map(describe);
 		for (const r of runs ?? []) {
 			const since = Date.parse(r.started_at ?? '');
 			const conversation = conversationsOn && r.owner === 'conversation';
@@ -209,6 +211,7 @@ export function useSessions(needs: readonly NotificationRow[], now: number): Ses
 
 		return {
 			open,
+			waiting: openTabs.filter(asks).map(describe),
 			total: openTabs.length + (runs?.length ?? 0),
 			past,
 			runs: partOf(runsQuery, runs),
