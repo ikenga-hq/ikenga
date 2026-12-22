@@ -33,7 +33,7 @@ use crate::server::shared::notifications::Notification;
 /// line like `starts` to `terminals`, and leaves when somebody types `exit`
 /// or the terminal closes. The files `no-terminal`, `stays` and `lingers`
 /// make it fail, ignore being told to leave, or leave a process behind that
-/// takes a second to go.
+/// goes when the file does.
 pub(crate) fn stub_claude() -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     static STUB: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -54,7 +54,7 @@ for a in "$@"; do [ "$prev" = "--resume" ] && sid="$a"; prev="$a"; done
 case " $* " in *" --print "*) ;; *)
   if [ -e no-terminal ]; then echo "No conversation found"; exit 1; fi
   if [ -e stays ]; then trap '' HUP TERM; fi
-  if [ -e lingers ]; then (trap '' HUP; exec sh -c 'sleep 1; :' claude "$@") & fi
+  if [ -e lingers ]; then (trap '' HUP; exec sh -c 'echo $$ > lingering; while [ -e lingers ]; do sleep 0.05; done' claude "$@") & fi
   printf '%s %s\n' "$$" "$*" >> terminals
   while IFS= read -r line; do case "$line" in exit*) exit 0 ;; esac; done
   while [ -e stays ]; do sleep 0.05; done
@@ -1389,6 +1389,9 @@ async fn a_closed_terminal_gives_it_back_only_once_the_engine_has_gone() {
     std::fs::write(b.work.join("lingers"), "").unwrap();
     let t = open(&s).await;
     in_screen(&b, 2).await;
+    // From here on it outlives its terminal. Before, closing that ends it.
+    assert!(wait_for(|| async { !b.lines("lingering").is_empty() }).await);
+    let left: i32 = b.lines("lingering")[0].parse().unwrap();
     let pty_id = t.pty_id.unwrap();
     pty.write(&pty_id, b"exit\n").unwrap();
     pty.wait_for_exit(&pty_id).await;
@@ -1398,6 +1401,8 @@ async fn a_closed_terminal_gives_it_back_only_once_the_engine_has_gone() {
         code(s.take_back(false, who("desk")).await),
         "terminal_running"
     );
+    assert!(alive(left));
+    std::fs::remove_file(b.work.join("lingers")).unwrap();
     reaches(&s, LiveState::Parked).await;
     prompt(&s, "a", "hi").await.unwrap();
     reaches(&s, LiveState::Idle).await;
