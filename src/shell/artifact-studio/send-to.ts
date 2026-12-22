@@ -6,7 +6,7 @@
 // answered (`useSendHeld`).
 
 import { useQuery } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { routePin } from '@/lib/artifact/route-pin';
 import { findLeaf } from '@/lib/panes/pane-reducer';
@@ -172,29 +172,61 @@ export function letGo(id: number) {
 }
 export const useHeld = () => useHeldStore((s) => s.held);
 
+/** Right after an answer, Claude often asks the next thing. */
+const QUIET_FOR_MS = 2_000;
+
 /** While the studio is open: send what was held for a session, once it has
- *  nothing left to ask. */
+ *  asked nothing for a moment, and one comment at a time. */
 export function useSendHeld(ids: readonly number[], place: (session: string) => SessionPlace) {
 	const held = useHeld();
 	const changed = useCommentsChanged();
-	const sending = useRef(new Set<number>());
+	const [sending, setSending] = useState(false);
+	/** Session → since when it could take one. */
+	const freeSince = useRef(new Map<string, number>());
+	const latest = useRef(place);
+	latest.current = place;
+
 	useEffect(() => {
-		for (const id of ids) {
-			const session = held[id];
-			if (session === undefined || sending.current.has(id)) continue;
-			const to = place(session);
-			if (asksYou(to) || !to.ready || to.unsure) continue;
-			sending.current.add(id);
-			letGo(id);
-			void sendComment(id, to)
-				.then((label) => toast({ label }))
-				.catch((e) => toast({ label: `Comment not sent: ${errorText(e)}`, variant: 'error' }))
-				.finally(() => {
-					sending.current.delete(id);
+		const free = (session: string) => {
+			const to = latest.current(session);
+			const can = to.ready && !to.unsure && !asksYou(to);
+			if (!can) freeSince.current.delete(session);
+			else if (!freeSince.current.has(session)) freeSince.current.set(session, Date.now());
+			return can;
+		};
+		const waiting = ids.filter((id) => held[id] !== undefined && free(held[id] as string));
+		if (sending || waiting.length === 0) return;
+		const due = (id: number) => (freeSince.current.get(held[id] as string) ?? 0) + QUIET_FOR_MS;
+		const id = waiting.reduce((a, b) => (due(b) < due(a) ? b : a));
+		const session = held[id] as string;
+		const timer = setTimeout(
+			async () => {
+				if (!free(session)) return;
+				setSending(true);
+				letGo(id);
+				try {
+					toast({ label: await sendComment(id, latest.current(session)) });
+				} catch (e) {
+					toast({ label: `Comment not sent: ${errorText(e)}`, variant: 'error' });
+				} finally {
+					// The next one waits as long again: this one may be asked about.
+					freeSince.current.set(session, Date.now());
+					setSending(false);
 					changed();
-				});
-		}
-	}, [ids, held, place, changed]);
+				}
+			},
+			Math.max(0, due(id) - Date.now())
+		);
+		return () => clearTimeout(timer);
+	}, [ids, held, place, sending, changed]);
+}
+
+/** Why a held comment is still here. */
+export function waitsBecause(to: SessionPlace): string {
+	if (!to.ready) return `Waits for Claude to run in ${to.name} again.`;
+	if (to.unsure) return `Waits: can’t tell whether ${to.name} is asking you something.`;
+	if (asksYou(to)) return `Goes to ${to.name} once you have answered it.`;
+	return `Goes to ${to.name} in a moment.`;
 }
 
 export function resetHeldForTests() {
