@@ -25,7 +25,7 @@ Two other directions were drawn and rejected. `#directions` shows all three.
 6. **Deny is a plain button, not a red one.** Denying is the safe choice. Red is kept for things that failed.
 7. **A question is sent in two steps:** choose, then "Send answer". The recorded question format allows several questions and multiple choice, which one-tap buttons can't express. It also makes a stray tap harmless.
 8. **Focus never moves to a new approval by itself.** Someone may be typing, and `A` means allow. It is announced, and "Jump to latest" becomes "Claude needs you".
-9. **Stop holds the queue.** Queued messages wait for "Send now" after a stop.
+9. **Stop holds the queue.** Queued messages wait for "Send now" after a stop. Decided by the user on 2026-12-22.
 10. **Stopped and parked are not errors,** so neither is red. Failed and interrupted are.
 11. **State is a shape and a word;** colour only repeats it.
 12. **Missing and blocked are different.** A control the engine lacks is absent. One this person can't use stays, with the reason. Costs a reviewer may not see are left out, with no placeholder.
@@ -110,7 +110,7 @@ The spec was not changed. These are gaps or tensions the design ran into.
 
 1. **§6.3: who answered.** "Someone else already answered" needs the person, device, decision and time. `ask_resolved` is described as carrying only the notification id.
 2. **§7: the rule behind "Always".** The card needs the exact rule text. Claude sends it in `permission_suggestions`.
-3. **§6.1: the queue after a stop, failure or restart** is undefined. The design holds it.
+3. **§6.1: the queue after a stop, failure or restart** is undefined. After a stop it is held (decided, see decision 9). The design does the same after a failure or restart, which is still to be confirmed.
 4. **§4.2: what Continue sends** is undefined. The design sends a visible "Continue where you left off."
 5. **§9.1: failures start open.** Agents often run a test that fails and then fix it, so long sessions may show many open failures. The design follows the spec. Closing them once a later run passes may read better.
 6. **§9.2: `disabledReason` wording.** "Needs dispatch — this device is View only" uses an internal word. The design adds a plain sentence above it.
@@ -120,9 +120,8 @@ The spec was not changed. These are gaps or tensions the design ran into.
 
 | # | Question | Recommendation |
 |---|---|---|
-| 1 | Should Stop hold queued messages, or send them? | Hold. Someone who presses Stop wants things to stop |
-| 2 | Is choosing and then sending an answer right, or should one tap answer a single question? | Two steps, everywhere |
-| 3 | Should Deny stop being red in the existing inbox too? | Yes, by sharing `AskCard` |
-| 4 | In Bronze Shrine the shell paints primary buttons in the danger colour, so "Allow once" would be red. Exempt it? | Yes. The prototype already does |
-| 5 | Should a denial be able to carry a reason? Claude accepts one; `permission_decide` has no field for it | Later |
-| 6 | Should starting a conversation get its own shortcut? | Not yet. The palette covers it |
+| 1 | Is choosing and then sending an answer right, or should one tap answer a single question? | Two steps, everywhere |
+| 2 | Should Deny stop being red in the existing inbox too? | Yes, by sharing `AskCard` |
+| 3 | In Bronze Shrine the shell paints primary buttons in the danger colour, so "Allow once" would be red. Exempt it? | Yes. The prototype already does |
+| 4 | Should a denial be able to carry a reason? Claude accepts one; `permission_decide` has no field for it | Later |
+| 5 | Should starting a conversation get its own shortcut? | Not yet. The palette covers it |
