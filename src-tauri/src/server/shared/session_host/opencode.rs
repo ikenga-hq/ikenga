@@ -19,7 +19,7 @@ use futures_util::StreamExt;
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, Notify};
 
 use self::policy::{Place, Rules, Verdict};
 use self::wire::{Out, Permission, Translator};
@@ -266,12 +266,12 @@ async fn asking_server(launch: &EngineLaunch, cwd: &str) -> Result<(Server, Rule
             match rules {
                 Ok(rules) => return Ok((server, rules)),
                 Err(e) => {
-                    end_group(server.pid).await;
+                    server.end().await;
                     return Err(e);
                 }
             }
         }
-        end_group(server.pid).await;
+        server.end().await;
         if !agents.is_empty() {
             return Err(format!(
                 "OpenCode's settings let the agent \"{}\" act without asking, and Ikenga \
@@ -284,6 +284,10 @@ async fn asking_server(launch: &EngineLaunch, cwd: &str) -> Result<(Server, Rule
 }
 
 impl Server {
+    async fn end(mut self) {
+        let _ = tokio::join!(end_group(self.pid), self.child.wait());
+    }
+
     async fn start(launch: &EngineLaunch, cwd: &str, agents: &[String]) -> Result<Self, String> {
         let args = ["serve", LISTEN_ARG, "--port=0"].map(str::to_string);
         let in_wsl = matches!(launch, EngineLaunch::Wsl { .. });
@@ -338,8 +342,7 @@ impl Server {
             _ = child.wait() => None,
         };
         let Some(base) = base else {
-            end_group(pid).await;
-            let _ = child.wait().await;
+            let _ = tokio::join!(end_group(pid), child.wait());
             return Err(match stderr.cause().await {
                 Some(cause) => format!("OpenCode didn't start: {cause}"),
                 None => "OpenCode didn't start. Run opencode in a terminal to see why.".into(),
@@ -443,6 +446,8 @@ struct OpenCodeProcess {
     plan: Option<String>,
     /// `provider/model`, all it knows. Empty: it wouldn't say.
     models: HashSet<String>,
+    /// Told to end. The reader does it, having the process.
+    stopping: Arc<Notify>,
     exited: watch::Receiver<bool>,
 }
 
@@ -521,6 +526,7 @@ impl OpenCodeProcess {
         }));
         let (jobs, queue) = mpsc::unbounded_channel();
         let (exited_tx, exited) = watch::channel(false);
+        let stopping = Arc::new(Notify::new());
         let process = Self {
             shared: shared.clone(),
             jobs: jobs.clone(),
@@ -530,6 +536,7 @@ impl OpenCodeProcess {
             main: rules.main.clone(),
             plan: rules.plan.clone(),
             models: models.unwrap_or_default(),
+            stopping: stopping.clone(),
             exited,
         };
         tokio::spawn(work(api, id.clone(), queue, shared.clone(), out.clone()));
@@ -544,6 +551,7 @@ impl OpenCodeProcess {
                 let event = tokio::select! {
                     event = events.next() => event,
                     _ = child.wait() => None,
+                    _ = stopping.notified() => None,
                 };
                 let Some(event) = event else { break };
                 // It is reading its settings again, perhaps other ones.
@@ -554,11 +562,15 @@ impl OpenCodeProcess {
                     going = going && out.send(event).await;
                 }
             }
-            end_group(pid).await;
-            if tokio::time::timeout(CLOSE_GRACE, child.wait())
-                .await
-                .is_err()
-            {
+            if in_wsl {
+                let _ = tokio::time::timeout(CLOSE_GRACE, child.wait()).await;
+            }
+            // Collected as it ends: until then its group isn't empty.
+            let (_, ended) = tokio::join!(
+                end_group(pid),
+                tokio::time::timeout(CLOSE_GRACE, child.wait())
+            );
+            if ended.is_err() {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
             }
@@ -834,13 +846,12 @@ impl LiveEngine for OpenCodeProcess {
         Box::pin(async move {
             // It keeps everything as it happens: nothing to wait for.
             lock(&self.stdin).take();
+            self.stopping.notify_one();
             let mut exited = self.exited.clone();
-            if self.in_wsl {
-                let _ = tokio::time::timeout(CLOSE_GRACE, exited.wait_for(|e| *e)).await;
-            }
-            if !*self.exited.borrow() {
+            let wait = CLOSE_GRACE * 2 + KILL_GRACE;
+            let gone = exited.wait_for(|e| *e);
+            if tokio::time::timeout(wait, gone).await.is_err() {
                 end_group(self.pid).await;
-                let _ = tokio::time::timeout(KILL_GRACE, exited.wait_for(|e| *e)).await;
             }
         })
     }

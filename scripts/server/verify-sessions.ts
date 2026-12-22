@@ -505,13 +505,14 @@ try {
 		return undefined;
 	});
 	await check('a server told to stop ends the turn and leaves no engine', async () => {
+		const at = Date.now();
 		const from = d.prompt('PROBE:slow');
 		await d.until('text', from, (m) => m.event?.sessionUpdate === 'agent_message_chunk');
 		server.kill('SIGTERM');
 		const code = await Promise.race([server.exited, sleep(15_000).then(() => 'still running')]);
 		must(code !== 'still running', 'it did not stop');
 		must(engines().length === 0, `left running: ${engines()}`);
-		return `exit ${code}`;
+		return `exit ${code}, in ${Date.now() - at} ms`;
 	});
 	await check('an idle timeout waits for an open ask, and only for that', async () => {
 		server = await start('--idle-timeout', '2');

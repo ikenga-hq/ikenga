@@ -2,7 +2,7 @@
 // (docs/chat/spec.md §5): what it can't do is absent, what this person can't do
 // stays, with the reason.
 import { SlidersHorizontal } from 'lucide-react';
-import { Fragment, useState } from 'react';
+import { Fragment } from 'react';
 
 import {
 	DropdownMenu,
@@ -17,6 +17,7 @@ import { cn } from '@/components/ui/utils';
 import { defaultModelForRole, findModel } from '@/lib/model-catalog';
 import { byProvider, modelName, useEngineModels } from './engine-models';
 import { Btn } from './parts';
+import { useSheet } from './use-sheet';
 
 const MODES: Record<string, { label: string; detail: string }> = {
 	default: { label: 'Ask first', detail: 'Asks before it runs commands or edits files.' },
@@ -56,9 +57,9 @@ export function EngineMenu({
 	touch: boolean;
 	disabled: boolean;
 }) {
-	const [open, setOpen] = useState(false);
+	const sheet = useSheet(touch);
 	const claude = engine === 'claude-code';
-	const known = useEngineModels(engine, cwd, open && canSetModel);
+	const known = useEngineModels(engine, cwd, sheet.open && canSetModel);
 	const listed = canSetModel ? known.models : [];
 	const using =
 		(model && (findModel(model)?.id ?? model)) || (claude && defaultModelForRole('chi'));
@@ -71,8 +72,8 @@ export function EngineMenu({
 	const current = canSetModel ? (using ? modelName(using) : 'Default model') : null;
 	const modeName = offered.length > 0 ? (MODES[mode]?.label ?? mode) : null;
 	return (
-		<DropdownMenu open={open} onOpenChange={setOpen}>
-			<DropdownMenuTrigger asChild disabled={disabled}>
+		<DropdownMenu {...sheet.menu}>
+			<DropdownMenuTrigger asChild disabled={disabled} {...sheet.trigger}>
 				<Btn
 					look="ghost"
 					className="cvw-engine"
