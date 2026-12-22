@@ -13,7 +13,7 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::commands::db::PaDb;
 use crate::server::shared::changes::{
-    self, commit, copies, ChangesView, CommitSummary, CommitView, FileView, Item, Place, Reply,
+    self, commit, copies, page_copy, ChangesView, CommitSummary, CommitView, FileView, Item, Place, Reply,
 };
 use crate::server::shared::git;
 
@@ -184,6 +184,29 @@ pub async fn changes_last_by(
     path: String,
 ) -> Result<Option<changes::authors::LastChange>, String> {
     changes::last_by(&place(&app, &db, &root).await?, &path).await
+}
+
+/// Keep a copy of the page in use, before another version gets its name.
+#[tauri::command]
+pub async fn page_copy_keep(
+    app: AppHandle,
+    db: State<'_, Arc<PaDb>>,
+    root: String,
+    path: String,
+) -> Result<String, String> {
+    page_copy::keep(&place(&app, &db, &root).await?, &path).await
+}
+
+/// Put such a copy back as a new file.
+#[tauri::command]
+pub async fn page_copy_put_back(
+    app: AppHandle,
+    db: State<'_, Arc<PaDb>>,
+    root: String,
+    id: String,
+    name: String,
+) -> Result<String, String> {
+    page_copy::put_back(&place(&app, &db, &root).await?, &id, &name).await
 }
 
 #[tauri::command]

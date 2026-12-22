@@ -243,6 +243,8 @@ commands.allow = [
   "pa_actions_reject",
   "pa_actions_retry",
   "pa_actions_update",
+  "page_copy_keep",
+  "page_copy_put_back",
   "permission_decide",
   "pin_screenshot_write",
   "pkg_activity_bar_set_badge",

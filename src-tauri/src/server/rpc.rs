@@ -953,6 +953,8 @@ pub async fn rpc_handler(
         "changes_commit_progress" => rpc_changes::commit_progress(&state, &payload.args).await,
         "changes_commit_stop" => rpc_changes::commit_stop(&state, &payload.args).await,
         "changes_last_by" => rpc_changes::last_by(&state, &payload.args).await,
+        "page_copy_keep" => rpc_changes::page_copy_keep(&state, &payload.args).await,
+        "page_copy_put_back" => rpc_changes::page_copy_put_back(&state, &payload.args).await,
         "changes_delete_copies" => rpc_changes::delete_copies(&state, &payload.args).await,
         "changes_copies_everywhere" => rpc_changes::copies_everywhere(&state).await,
         "changes_delete_left_copies" => {

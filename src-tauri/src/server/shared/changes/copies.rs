@@ -58,7 +58,8 @@ pub struct SavedCopy {
     pub root: String,
     /// ms.
     pub at: i64,
-    /// `revert` | `staged` | `overtaken` (written while a revert was replacing it).
+    /// `revert` | `staged` | `overtaken` (written while a revert was replacing it)
+    /// | `swapped` ([`super::page_copy`]).
     pub why: String,
     /// Whose changes they were, where known.
     pub who: Vec<Who>,
