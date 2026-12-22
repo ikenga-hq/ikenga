@@ -103,6 +103,30 @@ describe('useWorkspaceEffects layout restore', () => {
 		expect(usePaneStore.getState().focusedView()).toEqual({ kind: 'route', path: '/settings' });
 	});
 
+	it('is not ready for input until the layout is in place', async () => {
+		h.web = false;
+		h.loadDelayMs = 30;
+		const { result } = renderHook(() => useWorkspaceEffects(() => {}), { wrapper });
+		expect(result.current).toBe(false);
+		await waitFor(() => expect(result.current).toBe(true));
+		expect(usePaneStore.getState().focusedId).toBe(routePane.id);
+	});
+
+	it('keeps what was opened while the layout was loading', async () => {
+		h.web = false;
+		h.loadDelayMs = 30;
+		const { result } = renderHook(() => useWorkspaceEffects(() => {}), { wrapper });
+		const early = usePaneStore.getState();
+		early.addTab(early.focusedId, { kind: 'artifact', path: '/srv/proj/a.md' });
+		// Already in the saved layout, so it is shown there and not twice.
+		early.addTab(early.focusedId, { kind: 'terminal', sessionId: 's1' });
+		await waitFor(() => expect(result.current).toBe(true));
+		const s = usePaneStore.getState();
+		expect(findLeaf(s.root, routePane.id)?.tabs.map((t) => t.kind)).toEqual(['route', 'artifact']);
+		expect(findLeaf(s.root, termPane.id)?.tabs).toHaveLength(1);
+		expect(s.focusedId).toBe(termPane.id);
+	});
+
 	// Live defect D3: a Guest accepting an artifact invite reloads into the
 	// share and the landing opens the shared file at boot, while the layout is
 	// still being restored. The restore replaces the whole pane tree, so the

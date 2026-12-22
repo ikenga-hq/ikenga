@@ -63,6 +63,36 @@ describe('fs-socket client', () => {
 		resetFsSocketClient();
 	});
 
+	it('asks for a shallow watch, again after a reconnect, and only when told', async () => {
+		const h = harness();
+		const shallow = h.client.watch('/tmp/a', true);
+		h.sockets[0].open();
+		grantWatch(h.sockets[0], 's1');
+		await shallow;
+		expect(h.sockets[0].outbound()[0]).toMatchObject({ path: '/tmp/a', shallow: true });
+		h.sockets[0].drop();
+		await vi.advanceTimersByTimeAsync(1000);
+		h.sockets[1].open();
+		expect(h.sockets[1].outbound()[0]).toMatchObject({ path: '/tmp/a', shallow: true });
+		void h.client.watch('/tmp/b').catch(() => {});
+		expect(h.sockets[1].outbound()[1]).not.toHaveProperty('shallow');
+	});
+
+	it('says that changes were missed once it watches again, not at first', async () => {
+		const h = harness();
+		const p = h.client.watch('/tmp/a');
+		h.sockets[0].open();
+		grantWatch(h.sockets[0], 's1');
+		const onGap = vi.fn();
+		h.client.listen(await p, () => {}, onGap);
+		h.sockets[0].drop();
+		await vi.advanceTimersByTimeAsync(1000);
+		h.sockets[1].open();
+		expect(onGap).not.toHaveBeenCalled();
+		grantWatch(h.sockets[1], 's2');
+		expect(onGap).toHaveBeenCalledTimes(1);
+	});
+
 	it('queues the watch frame until the socket opens, then flushes it', async () => {
 		const h = harness();
 		const p = h.client.watch('/tmp/a');

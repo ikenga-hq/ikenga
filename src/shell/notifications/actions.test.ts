@@ -276,6 +276,16 @@ describe('notificationActionButtons', () => {
 		expect(isPermissionAskLive(legacyUnread, NOW)).toBe(true);
 	});
 
+	it('a request mirrored from a desktop can be answered until its own deadline', () => {
+		const mirrored = (expiresAtMs: number) =>
+			row({
+				action: { kind: 'permission.decide', via: 'relay', key: 'permission:session:s:r', expiresAtMs },
+			});
+		const later = NOW + 60 * 60_000;
+		expect(isPermissionAskLive(mirrored(later + 1), later)).toBe(true);
+		expect(isPermissionAskLive(mirrored(later), later)).toBe(false);
+	});
+
 	it('an ACP ask is answerable inline while the round-trip waits (WP-75), then open-only', () => {
 		const acp = {
 			kind: 'permission.decide',
@@ -286,12 +296,11 @@ describe('notificationActionButtons', () => {
 		const live = notificationActionButtons(row({ kind: 'permission', action: acp }), NOW);
 		expect(live.map((b) => b.label)).toEqual([
 			'Allow once',
-			'Always for this project',
 			'Deny',
 			'Open thread',
 		]);
-		live[1]?.run();
-		expect(mocks.permissionDecide).toHaveBeenCalledWith(1, 'allow_always_project');
+		live[0]?.run();
+		expect(mocks.permissionDecide).toHaveBeenCalledWith(1, 'allow_once');
 
 		const buttons = notificationActionButtons(
 			row({ kind: 'permission', action: acp, resolvedAt: 500 }),

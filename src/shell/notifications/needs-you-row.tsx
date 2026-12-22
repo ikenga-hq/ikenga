@@ -14,19 +14,17 @@ export type RowButton = Omit<NotificationActionButton, 'id' | 'run'> & {
 
 /** What became of an answer given here. */
 export type Outcome =
-	| { state: 'sending'; decision: 'allow' | 'always' | 'deny' | 'dismiss' }
-	| { state: 'done'; decision: 'allow' | 'always' | 'deny' | 'dismiss' }
+	| { state: 'sending'; decision: 'allow' | 'deny' | 'dismiss' }
+	| { state: 'done'; decision: 'allow' | 'deny' | 'dismiss' }
 	| { state: 'refused'; message: string };
 
 export const SENDING = {
 	allow: 'Allowing…',
-	always: 'Allowing…',
 	deny: 'Denying…',
 	dismiss: 'Dismissing…',
 };
 export const DONE = {
 	allow: 'Allowed',
-	always: 'Allowed for this project',
 	deny: 'Denied',
 	dismiss: 'Dismissed',
 };

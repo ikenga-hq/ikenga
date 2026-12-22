@@ -58,7 +58,7 @@ const WSL_HEALTH_ROUTE = '/settings/terminal?show=wsl-health';
 
 export interface NotificationActionButton {
 	/** What it means, for keys and tests: labels are words and change. */
-	id: 'allow' | 'always' | 'deny' | 'fix' | 'open';
+	id: 'allow' | 'deny' | 'fix' | 'open';
 	label: string;
 	variant: 'primary' | 'ghost';
 	/** A decision resolves to why it was refused, or `null` once it is taken. */
@@ -309,8 +309,21 @@ export function askDeadline(row: NotificationRow): number | null {
  *  back to that terminal's own question; a conversation or an engine thread
  *  takes it as Deny. */
 export function askAfterDeadline(row: NotificationRow): 'terminal' | 'deny' {
+	const relay = relayed(row);
+	if (relay) return relay.key?.startsWith('permission:hook:') ? 'terminal' : 'deny';
 	const action = asKnownNotificationAction(row.action);
 	return action?.kind === 'permission.decide' && action.via !== 'session' ? 'terminal' : 'deny';
+}
+
+/** A request a desktop mirrored to its server: `key` is the desktop's own key
+ *  for it, which says what kind it is. `null` for any other row. */
+function relayed(row: NotificationRow): { key?: string; expiresAtMs?: number } | null {
+	const a = row.action as Record<string, unknown> | null;
+	if (a?.kind !== 'permission.decide' || a.via !== 'relay') return null;
+	return {
+		key: typeof a.key === 'string' ? a.key : undefined,
+		expiresAtMs: typeof a.expiresAtMs === 'number' ? a.expiresAtMs : undefined,
+	};
 }
 
 /** Why a daemon-served row isn't this viewer's to answer (`can_decide`,
@@ -333,7 +346,8 @@ function viewerBlock(row: NotificationRow, hostReason: string | null): string | 
  * gate times out, or the ask is otherwise over). A row from an older backend
  * without the field falls back to its read state — the gate marks its row
  * read when the ask ends. Either way an ask older than the hold window has
- * expired. A conversation's ask (`via: 'session'`) names its own deadline.
+ * expired. A conversation's ask (`via: 'session'`) and a mirrored one
+ * (`via: 'relay'`) name their own deadline.
  */
 export function isPermissionAskLive(row: NotificationRow, now: number = Date.now()): boolean {
 	if (row.resolvedAt != null) return false;
@@ -342,6 +356,8 @@ export function isPermissionAskLive(row: NotificationRow, now: number = Date.now
 	if (action?.kind === 'permission.decide' && action.via === 'session') {
 		return now < action.expiresAtMs;
 	}
+	const mirrored = relayed(row)?.expiresAtMs;
+	if (mirrored !== undefined) return now < mirrored;
 	return now - row.createdAt < HOOK_GATE_ANSWERABLE_MS;
 }
 
@@ -450,12 +466,6 @@ export function notificationActionButtons(
 					label: 'Allow once',
 					variant: 'primary',
 					run: () => decidePermissionRow(row.id, 'allow_once'),
-				},
-				{
-					id: 'always',
-					label: 'Always for this project',
-					variant: 'ghost',
-					run: () => decidePermissionRow(row.id, 'allow_always_project'),
 				},
 				{
 					id: 'deny',

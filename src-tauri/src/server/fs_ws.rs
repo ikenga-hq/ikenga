@@ -10,7 +10,7 @@
 //!
 //! Client → server (JSON text):
 //! ```text
-//! {"type":"watch",  "reqId":"<opaque>", "path":"<path>"}
+//! {"type":"watch",  "reqId":"<opaque>", "path":"<path>", "shallow":true?}
 //! {"type":"unwatch","watcherId":"<id>"}
 //! ```
 //! Server → client (JSON text):
@@ -60,14 +60,28 @@ use super::pty_ws::{close_message, closed, SocketAccess};
 use super::rpc_shell::PathGuard;
 use super::AppState;
 use crate::access::{AccessCtx, DaemonAccess};
-use crate::fs_watch::{FileChange, FsEventSink, FsWatchManager};
+use crate::fs_watch::{Counts, FileChange, FsEventSink, FsWatchManager};
 use crate::server::shared::app_lock::{AppLockState, LOCKED_ERROR};
 
-/// Cap on live watchers for one socket. Each one is an OS watch plus a
-/// debouncer thread, and nothing in the UI needs more than a handful; the cap
-/// exists so a buggy client in a reconnect loop cannot exhaust inotify
-/// watches for the whole machine.
-const MAX_WATCHERS_PER_CONNECTION: usize = 64;
+/// Caps on live watches for one socket, so a buggy client in a reconnect loop
+/// cannot exhaust inotify watches for the whole machine.
+///
+/// A file, or a folder with everything below it: an OS watcher and its threads
+/// each, and nothing in the UI needs more than a handful.
+const MAX_DEEP: usize = 64;
+/// Folders watched alone: every folder open in the Files list. They share one
+/// OS watcher, except on macOS, where each still has its own (`fs_watch`).
+const MAX_SHALLOW: usize = if cfg!(target_os = "macos") { 256 } else { 2000 };
+
+/// The cap that one more watch of this kind would pass.
+fn limit_reached(live: Counts, shallow: bool) -> Option<usize> {
+    let (held, most) = if shallow {
+        (live.shallow, MAX_SHALLOW)
+    } else {
+        (live.deep, MAX_DEEP)
+    };
+    (held >= most).then_some(most)
+}
 
 #[derive(Deserialize, Debug)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -79,6 +93,9 @@ enum FsControlMessage {
         #[serde(default)]
         req_id: Option<String>,
         path: String,
+        /// Only what is directly in the folder, not everything below it.
+        #[serde(default)]
+        shallow: bool,
     },
     #[serde(rename_all = "camelCase")]
     Unwatch { watcher_id: String },
@@ -239,17 +256,11 @@ fn handle_control(
         FsControlMessage::Watch { req_id, .. } if app_lock.is_locked() => {
             let _ = out.send(error_frame(req_id.as_deref(), LOCKED_ERROR));
         }
-        FsControlMessage::Watch { req_id, path } => {
-            if manager.len() >= MAX_WATCHERS_PER_CONNECTION {
-                let _ = out.send(error_frame(
-                    req_id.as_deref(),
-                    &format!(
-                        "too many watchers on this connection (limit {MAX_WATCHERS_PER_CONNECTION}); \
-                         unwatch something first"
-                    ),
-                ));
-                return;
-            }
+        FsControlMessage::Watch {
+            req_id,
+            path,
+            shallow,
+        } => {
             // G-ACCESS §4.5.4 share hook (WP-76 fills it): under a share a
             // watch root is confined to the project (or the one artifact).
             if let Some(Err(e)) = ctx.map(|c| crate::access::share::fs_watch_root(c, &path)) {
@@ -266,7 +277,19 @@ fn handle_control(
                     return;
                 }
             };
-            match manager.watch_with_sink(&resolved, sink.clone()) {
+            // A file has a watcher of its own, whatever the client calls it.
+            let shallow = shallow && resolved.is_dir();
+            if let Some(most) = limit_reached(manager.counts(), shallow) {
+                let _ = out.send(error_frame(
+                    req_id.as_deref(),
+                    &format!(
+                        "too many watchers on this connection (limit {most}); \
+                         unwatch something first"
+                    ),
+                ));
+                return;
+            }
+            match manager.watch_with_sink(&resolved, shallow, sink.clone()) {
                 Ok(id) => {
                     let _ = out.send(Message::Text(
                         json!({
@@ -305,7 +328,12 @@ mod tests {
         let msg: FsControlMessage =
             serde_json::from_str(r#"{"type":"watch","reqId":"r1","path":"~/x"}"#).unwrap();
         match msg {
-            FsControlMessage::Watch { req_id, path } => {
+            FsControlMessage::Watch {
+                req_id,
+                path,
+                shallow,
+            } => {
+                assert!(!shallow, "an older client watches the whole tree");
                 assert_eq!(req_id.as_deref(), Some("r1"));
                 assert_eq!(path, "~/x");
             }
@@ -447,7 +475,7 @@ mod tests {
         });
 
         let manager = FsWatchManager::new();
-        let id = manager.watch_with_sink(&dir, sink).unwrap();
+        let id = manager.watch_with_sink(&dir, false, sink).unwrap();
         assert_eq!(manager.len(), 1);
 
         std::fs::write(dir.join("hello.txt"), b"hi").unwrap();
@@ -545,6 +573,36 @@ mod tests {
         let got = frames(&mut rx);
         assert_eq!(got[0]["type"], "watched", "{got:?}");
         assert_eq!(manager.len(), 1);
+    }
+
+    /// Calling a file's watch shallow must not get it past the lower cap: it
+    /// costs a whole OS watcher either way.
+    #[test]
+    fn a_file_counts_against_the_lower_cap_whatever_the_client_says() {
+        let (_tmp, root, guard) = reserving_guard();
+        std::fs::write(root.join("f.txt"), b"x").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let sink: Arc<dyn FsEventSink> = Arc::new(SocketSink {
+            tx: tx.clone(),
+            guard: Some(guard.clone()),
+            app_lock: None,
+        });
+        let manager = FsWatchManager::new();
+        for path in [root.join("f.txt"), root.clone()] {
+            let frame = json!({ "type": "watch", "path": path, "shallow": true }).to_string();
+            let lock = AppLockState::new();
+            handle_control(&lock, &frame, &guard, None, &manager, &sink, &tx);
+            assert_eq!(frames(&mut rx)[0]["type"], "watched");
+        }
+        let counts = |shallow, deep| Counts { shallow, deep };
+        assert_eq!(manager.counts(), counts(1, 1));
+        assert_eq!(limit_reached(counts(0, MAX_DEEP), false), Some(MAX_DEEP));
+        assert_eq!(limit_reached(counts(0, MAX_DEEP), true), None);
+        assert_eq!(
+            limit_reached(counts(MAX_SHALLOW, 0), true),
+            Some(MAX_SHALLOW)
+        );
+        assert_eq!(limit_reached(counts(MAX_SHALLOW, 0), false), None);
     }
 
     /// A watch on an ancestor of the data dir must not relay the names or

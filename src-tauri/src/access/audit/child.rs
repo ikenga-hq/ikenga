@@ -90,7 +90,7 @@ pub struct Note {
     pub kind: Option<NoteKind>,
     /// The ask's title (`Claude wants to use Bash`) — never its input.
     pub target: Option<String>,
-    /// `allow_once` | `allow_always_project` | `deny`.
+    /// `allow_once` | `deny`, or an older child's `allow_always_project`.
     pub decision: Option<String>,
     /// How the ask ended when nobody decided it: see [`OUTCOMES`].
     pub outcome: Option<String>,

@@ -1564,24 +1564,22 @@ async fn a_deny_through_the_row_blocks_the_tool_and_is_audited() {
     let audit = a.audit().await;
     assert_eq!(audit.len(), 1);
     assert_eq!(audit[0].4["decision"], "deny");
-    // The hook gate has no "always for this project" (§5.5).
-    let p2 = park_on(&a, &a.operator, "t-nope2", 30, "Bash", Some("/")).await;
+    // An older client's "always" allows this one time, and is recorded so.
+    let p2 = park_on(&a, &a.operator, "t-old", 30, "Bash", Some("/")).await;
     let id2 = row_of(&a.operator, &p2.request_id).await["id"]
         .as_i64()
         .unwrap();
-    let e = a
-        .operator
-        .err(
+    a.operator
+        .ok(
             "permission_decide",
             json!({ "notificationId": id2, "decision": "allow_always_project" }),
         )
         .await;
-    assert!(e.contains("invalid_request"), "{e}");
-    assert!(
-        !p2.call.is_finished(),
-        "a refused decision leaves the ask held"
-    );
-    p2.call.abort();
+    let (_, body) = p2.call.await.unwrap();
+    assert_eq!(decision_of(&body), "allow");
+    let audit = a.audit().await;
+    assert_eq!(audit.len(), 2);
+    assert!(audit.iter().any(|r| r.4["decision"] == "allow_once"));
 }
 
 #[tokio::test]

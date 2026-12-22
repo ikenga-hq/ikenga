@@ -8,6 +8,21 @@ const BASH_SCRIPT: &str = include_str!("../../../src/terminal/shell-integration/
 const ZSH_SCRIPT: &str = include_str!("../../../src/terminal/shell-integration/zsh.zsh");
 const FISH_SCRIPT: &str = include_str!("../../../src/terminal/shell-integration/fish.fish");
 
+/// Put `text` at `path` whole: every terminal start does this in one shared
+/// folder, and a shell starting at the same moment must never read a script
+/// that is still being written.
+fn write_script(path: &Path, text: &str) -> std::io::Result<()> {
+    if std::fs::read(path).is_ok_and(|now| now == text.as_bytes()) {
+        return Ok(());
+    }
+    let part = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let written = std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
+}
+
 /// Writes shell integration scripts to a deterministic directory on disk and
 /// returns that path.
 pub fn ensure_shell_integration_dir() -> std::io::Result<PathBuf> {
@@ -17,9 +32,9 @@ pub fn ensure_shell_integration_dir() -> std::io::Result<PathBuf> {
     let dir = base_dir.join("ikenga").join("shell-integration");
     std::fs::create_dir_all(&dir)?;
 
-    std::fs::write(dir.join("bash.sh"), BASH_SCRIPT)?;
-    std::fs::write(dir.join("zsh.zsh"), ZSH_SCRIPT)?;
-    std::fs::write(dir.join("fish.fish"), FISH_SCRIPT)?;
+    write_script(&dir.join("bash.sh"), BASH_SCRIPT)?;
+    write_script(&dir.join("zsh.zsh"), ZSH_SCRIPT)?;
+    write_script(&dir.join("fish.fish"), FISH_SCRIPT)?;
 
     let zsh_dir = dir.join("zsh");
     std::fs::create_dir_all(&zsh_dir)?;
@@ -38,7 +53,7 @@ if [ -f "$(dirname "$0")/../zsh.zsh" ]; then
     . "$(dirname "$0")/../zsh.zsh"
 fi
 "#;
-    std::fs::write(zsh_dir.join(".zshrc"), zsh_rc)?;
+    write_script(&zsh_dir.join(".zshrc"), zsh_rc)?;
 
     Ok(dir)
 }
@@ -104,5 +119,23 @@ mod tests {
         assert!(bash_content.contains("133;B"));
         assert!(bash_content.contains("133;C"));
         assert!(bash_content.contains("133;D"));
+    }
+    #[test]
+    fn a_script_is_never_seen_half_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("bash.sh");
+        // Two versions, so every write replaces the file.
+        let versions = ["a".repeat(200_000), "b".repeat(200_000)];
+        write_script(&path, &versions[0]).unwrap();
+        std::thread::scope(|s| {
+            for text in &versions {
+                s.spawn(|| (0..200).for_each(|_| write_script(&path, text).unwrap()));
+            }
+            for _ in 0..500 {
+                let seen = std::fs::read_to_string(&path).unwrap();
+                assert!(versions.contains(&seen), "{} bytes", seen.len());
+            }
+        });
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 }

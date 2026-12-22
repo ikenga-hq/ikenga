@@ -878,6 +878,7 @@ for (const mode of ['dark', 'light'] as const) {
 						resolvedAt: null,
 						can_decide: true,
 						waiting_on: null,
+						// An older server still says so; there is no such button.
 						can_allow_always: true,
 					},
 				],
@@ -893,7 +894,7 @@ for (const mode of ['dark', 'light'] as const) {
 		const card = client.locator('[data-card="live"]');
 		await expect(card).toContainText('claude wants to read');
 		await expect(card.getByRole('button', { name: 'Allow once' })).toBeVisible();
-		await expect(card.getByRole('button', { name: 'Always for this project' })).toBeVisible();
+		await expect(card.getByRole('button', { name: /always/i })).toHaveCount(0);
 		await expect(client.locator('form[data-dispatch="enabled"]')).toBeVisible();
 		await expectFocusRing(page, card.getByRole('button', { name: 'Allow once' }), { clear: true });
 		await expectFocusRing(page, card.getByRole('button', { name: 'Deny' }));

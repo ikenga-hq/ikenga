@@ -48,7 +48,7 @@ import { PwaUpdateBanner } from '@/shell/pwa/pwa-update-banner';
 
 import { ConversationScreen, ScreenHead } from './conversation-screen';
 import { InboxCard, useRoutedDevice } from './inbox';
-import { decideErrorCopy, inboxCardReason, needsRoutedDevice, offersAlways } from './inbox-model';
+import { decideErrorCopy, inboxCardReason, needsRoutedDevice } from './inbox-model';
 import { NewRunScreen } from './new-run';
 import {
 	type AskDetail,
@@ -660,8 +660,7 @@ function AskItem({
 			</>
 		);
 	}
-	// "Always for this project" is only on the earlier card.
-	if (typeof detail === 'object' && !offersAlways(row)) {
+	if (typeof detail === 'object') {
 		return frame(
 			<AskCard
 				ask={detail}

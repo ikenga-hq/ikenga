@@ -214,7 +214,7 @@ export function Composer({ view, touch }: ComposerProps) {
 					state === 'parked' && (
 						<>
 							<Pause aria-hidden="true" />
-							<span>Paused to free memory. Your next message starts {engine} again.</span>
+							<span>{engine} is paused. Your next message starts it again.</span>
 						</>
 					)
 				}

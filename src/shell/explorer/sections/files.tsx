@@ -19,7 +19,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { useFilesStore } from '@/lib/shell/files-store';
 import { usePaneStore } from '@/lib/panes/pane-store';
-import { fsList, fsRootsList, fsSearch, type FileEntry } from '@/lib/tauri-cmd';
+import { fsList, fsRootsList, type FileEntry } from '@/lib/tauri-cmd';
 import { currentShare, isRemoteWebSession } from '@/lib/transport';
 import { homeDir } from '@/lib/transport/path-shim';
 import { isDefaultProject } from '@/lib/ngwa/use-store-install';
@@ -66,6 +66,8 @@ import { copyText } from '@/lib/clipboard';
 import { downloadLabel, downloadWithFeedback } from '@/viewer/chrome/download-file';
 import { requestShareFile, useCanShareFile } from '@/shell/people/share-file';
 import { sharedArtifactEntry } from '@/shell/people/share-landing';
+import { useFileSearch } from './use-file-search';
+import { useFolderWatch } from './use-folder-watch';
 
 // Folders we never auto-list by default. The dot-file filter already catches
 // `.git`, `.next`, `.cache`, `.turbo`, etc.; this catches the un-prefixed ones
@@ -382,6 +384,8 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 		staleTime: 30_000,
 		select: selectSorted,
 	});
+
+	useFolderWatch(entry.path, entry.isDir && expanded);
 
 	// If the directory disappeared, prune it from expanded so we don't
 	// keep retrying on next mount.
@@ -856,12 +860,13 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 		select: selectSorted,
 	});
 
+	useFolderWatch(rootPath, isOpen && !sharedFile);
+
 	const searchActive = storedQuery.length > 0 && !sharedFile;
-	const searchQuery = useQuery({
-		queryKey: queryKeys.fs.search(rootPath, storedQuery, showHidden, showIgnored),
-		queryFn: () => fsSearch(rootPath, storedQuery, showHidden, showIgnored),
+	const searchQuery = useFileSearch(rootPath, storedQuery, {
+		showHidden,
+		showIgnored,
 		enabled: searchActive && isOpen,
-		staleTime: 30_000,
 	});
 
 	const matchSet = useMemo(() => {
@@ -1039,7 +1044,7 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 					{searchActive && searchQuery.isFetching && !searchQuery.data && (
 						<div className="px-3 py-1 text-xs text-muted-foreground italic">searching…</div>
 					)}
-					{searchActive && matchSet && matchSet.size === 0 && !searchQuery.isFetching && (
+					{searchActive && matchSet && matchSet.size === 0 && (
 						<div className="px-3 py-1 text-xs text-muted-foreground italic">No matches.</div>
 					)}
 					{dropError && (

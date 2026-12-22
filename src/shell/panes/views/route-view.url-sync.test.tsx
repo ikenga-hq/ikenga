@@ -1,7 +1,8 @@
 // An in-pane `<Link>` moves only the pane's memory router. In a remote web
 // session RouteView writes that navigation back into the pane store (which
 // the browser address bar follows via router-pane-sync). On the desktop it
-// does so only in Ngwa, whose sidebar reads its place from there. Real TanStack router, small stand-in tree.
+// does so only in Ngwa, whose sidebar reads its place from there. Real
+// TanStack router, small stand-in tree.
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,9 +14,36 @@ vi.mock('@/lib/transport', async (orig) => ({
 	isRemoteWebSession: () => h.web,
 }));
 
-vi.mock('@/routeTree.gen', async () => {
-	const { createRootRoute, createRoute, Link, Outlet } = await import('@tanstack/react-router');
-	const rootRoute = createRootRoute({ component: () => <Outlet /> });
+// The route tree imports the module under test, so it must not import it back.
+vi.mock('@/routeTree.gen', () => {
+	throw new Error('route-view must not import the route tree');
+});
+
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRoute,
+	createRouter,
+	Link,
+	Outlet,
+	RouterProvider,
+} from '@tanstack/react-router';
+import { makeLeaf, tabUid } from '@/lib/panes/pane-reducer';
+import { usePaneStore } from '@/lib/panes/pane-store';
+import type { LeafNode } from '@/lib/panes/types';
+import { RouteView, usePaneScope } from './route-view';
+
+let leaf: LeafNode;
+/** Where the pane starts. */
+const leafPath = () => (leaf.tabs[0] as { path: string }).path;
+
+/** As `__root` does: the panes in the main router, the page in a pane's own. */
+function Root() {
+	return usePaneScope() ? <Outlet /> : <RouteView paneId={leaf.id} path={leafPath()} />;
+}
+
+function mainRouter() {
+	const rootRoute = createRootRoute({ component: Root });
 	const installed = createRoute({
 		getParentRoute: () => rootRoute,
 		path: '/ngwa/installed',
@@ -31,25 +59,21 @@ vi.mock('@/routeTree.gen', async () => {
 		path: '/ngwa/store',
 		component: () => <span>store page</span>,
 	});
-	const other = createRoute({
+	const about = createRoute({
 		getParentRoute: () => rootRoute,
 		path: '/settings/about',
 		component: () => <Link to="/settings/storage">Storage</Link>,
 	});
-	const next = createRoute({
+	const storage = createRoute({
 		getParentRoute: () => rootRoute,
 		path: '/settings/storage',
 		component: () => <span>storage page</span>,
 	});
-	return { routeTree: rootRoute.addChildren([installed, store, other, next]) };
-});
-
-import { makeLeaf, tabUid } from '@/lib/panes/pane-reducer';
-import { usePaneStore } from '@/lib/panes/pane-store';
-import type { LeafNode } from '@/lib/panes/types';
-import { RouteView } from './route-view';
-
-let leaf: LeafNode;
+	return createRouter({
+		routeTree: rootRoute.addChildren([installed, store, about, storage]),
+		history: createMemoryHistory({ initialEntries: ['/ngwa/installed'] }),
+	});
+}
 
 beforeEach(() => {
 	// TanStack's scroll restoration calls it on every resolve; jsdom lacks it.
@@ -60,7 +84,7 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 async function clickStore(): Promise<void> {
-	render(<RouteView paneId={leaf.id} path="/ngwa/installed" />);
+	render(<RouterProvider router={mainRouter() as never} />);
 	const link = await screen.findByText('Store');
 	await act(async () => {
 		fireEvent.click(link);
@@ -83,7 +107,7 @@ describe('RouteView in-pane navigation write-back', () => {
 		h.web = false;
 		leaf = makeLeaf({ kind: 'route', path: '/settings/about' });
 		usePaneStore.getState().hydrate({ root: leaf, focusedId: leaf.id, closedHistory: [] });
-		render(<RouteView paneId={leaf.id} path="/settings/about" />);
+		render(<RouterProvider router={mainRouter() as never} />);
 		const link = await screen.findByText('Storage');
 		await act(async () => {
 			fireEvent.click(link);
