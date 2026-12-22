@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use super::rpc::RpcResponse;
 use super::rpc_local::{opt_bool, opt_i64, opt_str, req_str, respond, settings};
 use super::shared::session_host::{Actor, HostError, NewSession, SessionHandle, SessionHost};
-use super::{chat_ws, AppState};
+use super::AppState;
 use crate::access::{AccessCtx, Cap};
 use crate::server::shared::notifications::routing::Decider;
 
@@ -103,8 +103,7 @@ pub(super) async fn create(state: &AppState, ctx: Option<&AccessCtx>, args: &Val
         };
         // As for `set_mode` on the socket (`access::ws::frame_needs`): a
         // looser mode answers later asks in advance.
-        let strict = matches!(new.mode.as_deref(), None | Some("default" | "plan"));
-        if !strict && !ctx.is_some_and(|c| c.caps.contains(Cap::Approve)) {
+        if new.loosens_approvals() && !ctx.is_some_and(|c| c.caps.contains(Cap::Approve)) {
             return Err(HostError::new(
                 "forbidden",
                 "Choosing this mode needs permission to approve.",
@@ -132,13 +131,7 @@ pub(super) async fn create(state: &AppState, ctx: Option<&AccessCtx>, args: &Val
 pub(super) async fn get(state: &AppState, ctx: Option<&AccessCtx>, args: &Value) -> RpcResponse {
     let r = async {
         let id = req_str(args, ID).map_err(bad)?;
-        let session = open_for(state, ctx, &id).await?;
-        let status = session.status.borrow().clone();
-        let mut out = json!(*status);
-        out["epoch"] = json!(session.log.epoch());
-        out["lastSeq"] = json!(session.log.last_seq());
-        out["capabilities"] = json!(session.capabilities);
-        Ok(out)
+        Ok(open_for(state, ctx, &id).await?.describe())
     }
     .await;
     answer("session_get", r)
@@ -190,17 +183,9 @@ pub(super) async fn events(state: &AppState, ctx: Option<&AccessCtx>, args: &Val
         let id = req_str(args, ID).map_err(bad)?;
         let before = opt_i64(args, &["beforeSeq", "before_seq"]).map_err(bad)?;
         let limit = opt_i64(args, &["limit"]).map_err(bad)?.unwrap_or(200);
-        let session = open_for(state, ctx, &id).await?;
-        let before = before.map_or(u64::MAX, |b| b.max(0) as u64);
-        let page = session
-            .log
-            .read_before(before, limit.clamp(1, 500) as usize)
-            .map_err(|e| HostError::new("internal", e))?;
-        let events: Vec<Value> = page
-            .into_iter()
-            .map(|l| chat_ws::event_message(ctx, l))
-            .collect();
-        Ok(json!({ "cwd": session.cwd, "epoch": session.log.epoch(), "events": events }))
+        open_for(state, ctx, &id)
+            .await?
+            .events_before(ctx, before, limit)
     }
     .await;
     answer("session_events", r)
