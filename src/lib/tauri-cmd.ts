@@ -168,9 +168,25 @@ export interface TerminalDescriptor {
 	/** What the terminal is running RIGHT NOW (`claude`, `vim`, `bash`).
 	 *  Null on platforms that can't observe the foreground process group. */
 	foreground_command: ForegroundProcess | null;
+	/** The process it was opened with. In front itself, a shell is at its prompt. */
+	child_pid?: number | null;
 	/** Agent currently holding the write lease, if any. */
 	owner_agent_id: string | null;
 }
+
+/** What closing a pane did, for whoever asked over the bridge. */
+export interface IykeCloseResult {
+	ok: boolean;
+	error?: string;
+	/** Out of sight, and still running. */
+	still_running: { terminal_id: string; name: string }[];
+	ended: { terminal_id: string; name: string }[];
+	/** Files whose unsaved edits were kept. */
+	unsaved: string[];
+}
+
+export const iykeCloseDone = (requestId: string, result: IykeCloseResult) =>
+	invoke<void>('iyke_close_done', { requestId, result });
 
 /** Every live terminal descriptor, oldest first. Backs terminal tab titles —
  *  see `src/terminal/terminal-title.ts`. */

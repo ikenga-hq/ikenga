@@ -36,6 +36,7 @@ const QUERY_CACHE_TIMEOUT: Duration = Duration::from_secs(5);
 const WAIT_TIMEOUT_DEFAULT_MS: u64 = 10_000;
 const WAIT_TIMEOUT_MAX_MS: u64 = 60_000;
 const CLICK_TIMEOUT: Duration = Duration::from_secs(5);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 // --- types shared with the IykeRpc bundle ---------------------------------
 
@@ -88,6 +89,27 @@ pub struct WaitResult {
     pub elapsed_ms: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+}
+
+/// What closing a pane did, for whoever asked.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloseResult {
+    /// The pane is closed. Not so for the last one, or one that isn't there.
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Out of sight and still running, ready to be opened again.
+    pub still_running: Vec<ClosedTerminal>,
+    /// Shells that were at their prompt.
+    pub ended: Vec<ClosedTerminal>,
+    /// Files whose unsaved edits are kept for when they are opened again.
+    pub unsaved: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClosedTerminal {
+    pub terminal_id: String,
+    pub name: String,
 }
 
 /// FE → host result for a click/type/key round-trip: did the FE resolve the
@@ -670,16 +692,24 @@ pub async fn post_focus(
     Ok(ok())
 }
 
+/// Close a pane, and say what became of what was in it. Closing ends no agent
+/// or command that is running, and discards no unsaved edits.
 pub async fn post_close(
     Extension(app): Extension<AppHandle>,
+    Extension(rpc): Extension<IykeRpc>,
     JsonBody(body): JsonBody<CloseBody>,
-) -> Result<Json<OkResponse>, (StatusCode, String)> {
-    emit(
+) -> Result<Json<CloseResult>, (StatusCode, String)> {
+    let result = rpc::request_to(
         &app,
+        &rpc.close,
+        "main",
         "iyke:close",
-        serde_json::json!({ "pane_id": body.pane_id }),
-    )?;
-    Ok(ok())
+        CLOSE_TIMEOUT,
+        |request_id| serde_json::json!({ "request_id": request_id, "pane_id": body.pane_id }),
+    )
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    Ok(Json(result))
 }
 
 #[derive(Deserialize)]

@@ -11,6 +11,7 @@ import { createClaudeTerminalSession, createTerminalSession } from '@/terminal/s
 import { CommandPalette, useCommandPalette } from './command-palette';
 import { useCompanionStore } from './companion/companion-store';
 import { ShareFileHost } from './people/share-file-host';
+import { ClosingDialog } from './panes/closing-dialog';
 import { PwaUpdateBanner } from './pwa/pwa-update-banner';
 import { BannerSlot } from './slots/banner-slot';
 import { CompanionSlot } from './slots/companion-slot';
@@ -57,6 +58,7 @@ export const WORKSPACE_COMMANDS: Readonly<Record<string, () => void>> = {
 	'explorer.toggle-hidden': () => useFilesStore.getState().toggleShowHidden(),
 	'pane.split-right': () => usePaneStore.getState().splitFocused('horizontal'),
 	'pane.split-down': () => usePaneStore.getState().splitFocused('vertical'),
+	'pane.maximise': () => usePaneStore.getState().toggleMaximised(),
 	'pane.new-shell-terminal': () => addTerminalTab(false),
 	'pane.new-claude-terminal': () => addTerminalTab(true),
 	// ⌘⇧N — the artifact creation wizard, mounted by the
@@ -168,6 +170,7 @@ export function Workspace() {
 			<IframePoolOverlay />
 
 			<ShareFileHost />
+			<ClosingDialog />
 
 			<CommandPalette
 				open={palette.open}

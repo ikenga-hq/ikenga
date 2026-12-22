@@ -188,6 +188,7 @@ commands.allow = [
   "fs_watch",
   "fs_write",
   "iyke_action_done",
+  "iyke_close_done",
   "iyke_actions_request_done",
   "iyke_browser_reply",
   "iyke_dom_done",

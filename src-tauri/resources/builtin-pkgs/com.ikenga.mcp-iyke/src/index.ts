@@ -129,7 +129,7 @@ const TOOLS = [
   {
     name: 'iyke_close',
     description:
-      'Close a pane (or the focused pane if pane_id omitted). Closes the entire pane and all its tabs — to close a single tab from the in-app keyboard, use ⌘⇧W (⌘W closes the whole pane). Refuses to close the last remaining pane.',
+      'Close a pane (or the focused pane if pane_id omitted). Closes the entire pane and all its tabs — to close a single tab from the in-app keyboard, use ⌘⇧W (⌘W closes the whole pane). Refuses to close the last remaining pane (ok: false, with the reason in error). Closing never ends a running agent or command: the answer lists what goes on out of sight under still_running, what ended (shells at their prompt) under ended, and files whose unsaved edits were kept under unsaved.',
     inputSchema: {
       type: 'object',
       properties: {

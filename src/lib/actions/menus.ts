@@ -163,6 +163,7 @@ export const DEFAULT_MENUS: Readonly<Record<string, readonly DefaultMenuEntry[]>
 		S,
 		i('pane.split-right'),
 		i('pane.split-down'),
+		i('pane.maximise'),
 		S,
 		c('copy-path', 'artifact-or-route-tab'),
 		// artifact branch (artifact tab)
@@ -208,6 +209,7 @@ export const DEFAULT_MENUS: Readonly<Record<string, readonly DefaultMenuEntry[]>
 	palette: [
 		i('pane.split-right'),
 		i('pane.split-down'),
+		i('pane.maximise'),
 		i('pane.reopen'),
 		S,
 		i('explorer.toggle'),

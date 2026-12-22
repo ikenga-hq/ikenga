@@ -111,7 +111,7 @@ function EditableMarkdown({
 	line?: number;
 	col?: number;
 }) {
-	const doc = useTextDocument({ path, paneId });
+	const doc = useTextDocument({ path, paneId, keep: true });
 	const [formatNote, setFormatNote] = useState<{ error: boolean; text: string } | null>(null);
 	const editorRef = useRef<CodeEditorHandle>(null);
 	const previewRef = useRef<HTMLDivElement>(null);
