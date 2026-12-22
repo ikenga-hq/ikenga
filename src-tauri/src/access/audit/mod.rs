@@ -324,7 +324,7 @@ fn dispatch_window_opens(socket: u64, now_ms: i64) -> bool {
     true
 }
 
-/// Whether a client frame is a `Prompt` (chat) or a `Write` (PTY: binary
+/// Whether a client frame is a prompt or an answer (chat) or a `Write` (PTY: binary
 /// stdin, a `write` frame, or the raw-text write fallback) — §6.5's
 /// `dispatch.sent` trigger. Resize, kill and cancel are not.
 pub fn is_prompt_or_write(route: Route, frame: Frame<'_>) -> bool {
@@ -334,7 +334,9 @@ pub fn is_prompt_or_write(route: Route, frame: Frame<'_>) -> bool {
             .and_then(|v| v.get("type").and_then(Value::as_str).map(str::to_string))
     };
     match (route, frame) {
-        (Route::Chat, Frame::Text(t)) => kind(t).as_deref() == Some("prompt"),
+        (Route::Chat, Frame::Text(t)) => {
+            matches!(kind(t).as_deref(), Some("prompt" | "release_queue" | "answer_question"))
+        }
         (Route::Pty, Frame::Binary(_)) => true,
         (Route::Pty, Frame::Text(t)) => {
             !matches!(kind(t).as_deref(), Some("resize") | Some("kill"))

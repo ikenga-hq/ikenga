@@ -1088,7 +1088,7 @@ pub fn strip_costs(v: &mut Value) {
 /// Whether `cmd` is a `sessions`-cap read whose result a Reviewer share
 /// gets without cost fields.
 fn is_session_read(cmd: &str) -> bool {
-    ["chi_", "claude_", "studio_", "agent_ops_"]
+    ["chi_", "claude_", "session_", "studio_", "agent_ops_"]
         .iter()
         .any(|p| cmd.starts_with(p))
 }
@@ -1126,9 +1126,10 @@ pub fn filter(_ctx: &AccessCtx, share: &ShareCtx, cmd: &str, data: &mut Value) {
         "claude_list_sessions"
         | "claude_session_list"
         | "chi_list"
+        | "session_list"
         | "studio_thread_list_recent"
         | "comment_list" => retain(data, keep),
-        "comment_get" | "chi_status" | "studio_thread_get" => {
+        "comment_get" | "chi_status" | "session_get" | "session_events" | "studio_thread_get" => {
             if !keep(data) {
                 *data = Value::Null;
             }

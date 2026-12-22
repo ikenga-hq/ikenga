@@ -263,7 +263,7 @@ impl EngineResolver for HostResolver {
 /// `notifications` table (`fix.wsl_network`, D-21) — the same record /
 /// resolve the desktop's `wsl_health_probe` command does. Wraps the run's
 /// resolver for the spawn paths, which hold the run's `PaDb`.
-struct ReportingResolver<'a> {
+pub(crate) struct ReportingResolver<'a> {
     inner: &'a dyn EngineResolver,
     db: &'a PaDb,
 }
@@ -543,7 +543,7 @@ impl ChiEnv {
 
     /// The run's resolver, reporting its WSL pre-run probes (D-21) to the
     /// run's `notifications` table.
-    fn reporting_resolver(&self) -> ReportingResolver<'_> {
+    pub(crate) fn reporting_resolver(&self) -> ReportingResolver<'_> {
         ReportingResolver {
             inner: &*self.resolver,
             db: &self.db,
@@ -692,7 +692,7 @@ pub(crate) fn identity_refusal(tier: ExecutorTier, euid: Option<u32>) -> Option<
     })
 }
 
-fn guard_identity() -> Result<(), String> {
+pub(crate) fn guard_identity() -> Result<(), String> {
     #[cfg(unix)]
     let euid = Some(unsafe { libc::geteuid() });
     #[cfg(not(unix))]
@@ -1039,7 +1039,7 @@ async fn cache_finish(
 /// Best-effort. The run's artifacts ride along (count + first path) so the
 /// row can "Open artifact". On the daemon the row lands in this process's own
 /// `notifications` table — the principal's, under T1.
-async fn notify_run_terminal(
+pub(crate) async fn notify_run_terminal(
     db: &PaDb,
     run_id: &str,
     status: &str,
@@ -1431,8 +1431,16 @@ pub(crate) type EngineChild = (
 /// Spawns the engine child through the session executor and returns the
 /// (child, stdin, stdout, stderr).
 pub(crate) fn spawn_engine_child(spec: SpawnSpec) -> Result<EngineChild, String> {
+    spawn_engine_child_with(spec, ENGINE_PIPED_OPTS)
+}
+
+/// [`spawn_engine_child`] with other knobs. All three streams stay piped.
+pub(crate) fn spawn_engine_child_with(
+    spec: SpawnSpec,
+    opts: PipedOpts,
+) -> Result<EngineChild, String> {
     let mut child = crate::executor::current()
-        .spawn_piped(spec, ENGINE_PIPED_OPTS)
+        .spawn_piped(spec, opts)
         .map_err(|e| format!("spawn engine: {e}"))?;
     let stdin = child
         .stdin
@@ -1476,7 +1484,10 @@ pub(crate) async fn spawn_engine_or_fail(
 /// Log an engine's stderr at debug (it can carry prompts and paths, so never
 /// louder), keeping the last few lines in memory so a failed run can name its
 /// cause — see [`explain_failure`].
-fn log_stderr(engine: &'static str, stderr: Option<tokio::process::ChildStderr>) -> StderrTail {
+pub(crate) fn log_stderr(
+    engine: &'static str,
+    stderr: Option<tokio::process::ChildStderr>,
+) -> StderrTail {
     const KEEP: usize = 40;
     StderrTail(stderr.map(|stderr| {
         tokio::spawn(async move {
@@ -1495,12 +1506,12 @@ fn log_stderr(engine: &'static str, stderr: Option<tokio::process::ChildStderr>)
 }
 
 /// The tail of an engine's stderr, collected by [`log_stderr`].
-struct StderrTail(Option<tokio::task::JoinHandle<Vec<String>>>);
+pub(crate) struct StderrTail(Option<tokio::task::JoinHandle<Vec<String>>>);
 
 impl StderrTail {
     /// The infrastructure cause named in the tail, if any. Waits briefly for
     /// stderr to reach EOF — the child has usually exited by now.
-    async fn cause(self) -> Option<String> {
+    pub(crate) async fn cause(self) -> Option<String> {
         let lines = tokio::time::timeout(std::time::Duration::from_millis(500), self.0?)
             .await
             .ok()?
@@ -2220,6 +2231,28 @@ pub(crate) fn in_process_started(run_id: String, fallback_warning: Option<String
     }
 }
 
+/// Refuse to touch a conversation the session host owns: a second engine
+/// process on the same session would interleave two sets of answers in its
+/// transcript (docs/chat/spec.md §4.3). `id` is a run id or the engine's own.
+async fn refuse_hosted(db: &PaDb, what: &str, id: &str) -> Result<(), String> {
+    let pool = db.ensure_pool().await?;
+    let hosted: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM chi_cache WHERE session_mode = 'live' \
+         AND (run_id = ? OR external_id = ?) LIMIT 1",
+    )
+    .bind(id)
+    .bind(id)
+    .fetch_optional(&pool)
+    .await
+    .map_err(|e| format!("chi_cache: {e}"))?;
+    match hosted {
+        Some(_) => Err(format!(
+            "{what} {id} is a conversation Ikenga is running; use the conversation itself"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// `chi_run`: insert the row, then start the engine — in-process engine,
 /// detached chi-runner (`persistent`), or an in-process child — and return
 /// the run id immediately. `owner` tags the row (`cli`, `comment`, a seat).
@@ -2231,6 +2264,9 @@ pub(crate) async fn spawn_run(
 ) -> Result<ChiRunResult, String> {
     guard_identity()?;
     let mut opts = opts;
+    if let Some(id) = &opts.resume_session_id {
+        refuse_hosted(&env.db, "engine session", id).await?;
+    }
     // A malformed or misplaced policy fails the call before any row exists.
     if let Some(policy) = &opts.tool_policy {
         policy.validate()?;
@@ -2391,6 +2427,7 @@ pub(crate) async fn resume_run(
     prompt: String,
 ) -> Result<ChiRunResult, String> {
     guard_identity()?;
+    refuse_hosted(&env.db, "chi run", &run_id).await?;
     let mut row = cache_get(&env.db, &run_id)
         .await?
         .ok_or_else(|| format!("chi run not found: {run_id}"))?;
@@ -2495,6 +2532,7 @@ pub(crate) async fn cancel_run(
     run_id: &str,
 ) -> Result<ChiRunResult, String> {
     guard_identity()?;
+    refuse_hosted(db, "chi run", run_id).await?;
     let row = cache_get(db, run_id)
         .await?
         .ok_or_else(|| format!("chi run not found: {run_id}"))?;

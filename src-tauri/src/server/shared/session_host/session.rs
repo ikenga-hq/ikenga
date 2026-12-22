@@ -1,0 +1,1398 @@
+//! One session's task. It is the only thing that changes the session: every
+//! device action arrives as a [`Command`], every engine message as a
+//! [`DriverEvent`], and they are handled one after the other. That is what
+//! makes "one turn at a time", "first answer wins" and "logged before sent"
+//! hold without locks.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{json, Map, Value};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
+
+use super::driver::{Driver, DriverEvent, EventSink, LiveEngine, StartSpec, TurnEnd};
+use super::log::{now_ms, EventLog, Scan};
+use super::store::{self, SessionRow};
+use super::{
+    asks, Actor, HostError, LiveState, PromptOutcome, QueuedPrompt, SessionHandle, Shared, Status,
+};
+use crate::access::KeepAlive;
+use crate::server::shared::acp_mode::AcpSessionMode;
+use crate::server::shared::chi_exec::{self, now_iso};
+
+type Reply<T> = oneshot::Sender<Result<T, HostError>>;
+
+pub(super) enum Command {
+    Prompt {
+        prompt: QueuedPrompt,
+        reply: Reply<PromptOutcome>,
+    },
+    Unqueue {
+        client_id: String,
+        reply: Reply<()>,
+    },
+    ReleaseQueue {
+        reply: Reply<()>,
+    },
+    Cancel {
+        reply: Reply<bool>,
+    },
+    AnswerAsk {
+        request_id: String,
+        allow: bool,
+        by: Actor,
+        reply: Reply<()>,
+    },
+    AnswerQuestion {
+        request_id: String,
+        answers: Map<String, Value>,
+        by: Actor,
+        reply: Reply<()>,
+    },
+    SetModel {
+        model: String,
+        reply: Reply<()>,
+    },
+    SetMode {
+        mode: AcpSessionMode,
+        reply: Reply<()>,
+    },
+    Rename {
+        title: String,
+        reply: Reply<()>,
+    },
+    Archive {
+        archived: bool,
+        reply: Reply<()>,
+    },
+    /// Another session needs this one's place.
+    Park,
+    Shutdown {
+        reply: Reply<()>,
+    },
+}
+
+struct Turn {
+    id: String,
+    started: Instant,
+    started_at: i64,
+    /// When it was told to stop.
+    cancelled: Option<Instant>,
+    /// The reply so far, for the run's output file.
+    text: String,
+    _keep: KeepAlive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    Done,
+    Cancelled,
+    Failed,
+    /// The engine or the server went away.
+    Interrupted,
+    /// Nobody answered in time.
+    Expired,
+}
+
+impl End {
+    fn as_str(self) -> &'static str {
+        match self {
+            End::Done => "end_turn",
+            End::Cancelled => "cancelled",
+            End::Failed => "error",
+            End::Interrupted => "interrupted",
+            End::Expired => "expired",
+        }
+    }
+}
+
+struct Open {
+    notification_id: Option<i64>,
+    opened: Instant,
+    /// A question's `questions`; unused for an approval.
+    questions: Value,
+}
+
+/// Streamed text waiting to become one event.
+struct Pending {
+    /// The first piece, whose text grows.
+    update: Value,
+    since: Instant,
+}
+
+const MAX_CLIENT_ID: usize = 128;
+const MAX_ANSWER_BYTES: usize = 16 * 1024;
+const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+/// A streamed piece is written out once it reaches this size.
+const FLUSH_BYTES: usize = 2 * 1024;
+
+const RESTARTED: &str = "The server stopped during this turn.";
+
+struct Session {
+    shared: Arc<Shared>,
+    driver: Arc<dyn Driver>,
+    row: SessionRow,
+    saved: SessionRow,
+    log: Arc<EventLog>,
+    head: watch::Sender<u64>,
+    status: watch::Sender<Arc<Status>>,
+    devices: Arc<AtomicUsize>,
+    me: mpsc::WeakUnboundedSender<Command>,
+
+    engine: Option<Box<dyn LiveEngine>>,
+    generation: u64,
+    events_tx: mpsc::Sender<(u64, DriverEvent)>,
+    events: mpsc::Receiver<(u64, DriverEvent)>,
+    /// The running process has named its session.
+    named: bool,
+
+    turn: Option<Turn>,
+    queue: VecDeque<QueuedPrompt>,
+    /// Set after a turn that didn't finish: what waits was written expecting
+    /// it to, so a person decides whether it still runs. Never set while the
+    /// queue is empty.
+    held: Option<End>,
+    /// Every accepted `client_id`.
+    accepted: HashSet<String>,
+    asks: HashMap<String, Open>,
+    questions: HashMap<String, Open>,
+    pending: Option<Pending>,
+    idle_since: Option<Instant>,
+    total_cost: Option<f64>,
+    /// A turn has finished in this conversation, so the engine has it.
+    established: bool,
+    /// What to go back to if the engine refuses a change.
+    before_model: Option<Option<String>>,
+    before_mode: Option<String>,
+    log_error: Option<String>,
+}
+
+/// Load a session and start its task, first closing whatever a previous
+/// process left open.
+pub(super) async fn open(
+    shared: Arc<Shared>,
+    row: SessionRow,
+) -> Result<Arc<SessionHandle>, String> {
+    let driver = shared.driver(&row.engine_id).map_err(|e| e.message)?;
+    shared.env.ensure_cache_dir()?;
+    let (dir, id) = (shared.env.cache_dir.clone(), row.id.clone());
+    let (log, scan, created) = tokio::task::spawn_blocking(move || EventLog::open(&dir, &id))
+        .await
+        .map_err(|e| format!("open session log: {e}"))??;
+    let log = Arc::new(log);
+    let (tx, commands) = mpsc::unbounded_channel();
+    let (events_tx, events) = mpsc::channel(256);
+    let (head, head_rx) = watch::channel(log.last_seq());
+    let devices = Arc::new(AtomicUsize::new(0));
+    let status = Arc::new(Status {
+        session: row.clone(),
+        queue: Vec::new(),
+        held: None,
+        turn_started_at: None,
+    });
+    let (status, status_rx) = watch::channel(status);
+    let capabilities = driver.capabilities();
+    let handle = Arc::new(SessionHandle {
+        id: row.id.clone(),
+        cwd: row.cwd.clone(),
+        capabilities,
+        log: log.clone(),
+        head: head_rx,
+        status: status_rx,
+        tx: tx.clone(),
+        devices: devices.clone(),
+    });
+    let mut session = Session {
+        driver,
+        saved: row.clone(),
+        row,
+        log,
+        head,
+        status,
+        devices,
+        me: tx.downgrade(),
+        engine: None,
+        generation: 0,
+        events_tx,
+        events,
+        named: false,
+        turn: None,
+        queue: VecDeque::new(),
+        held: None,
+        accepted: HashSet::new(),
+        asks: HashMap::new(),
+        questions: HashMap::new(),
+        pending: None,
+        idle_since: None,
+        total_cost: None,
+        established: false,
+        before_model: None,
+        before_mode: None,
+        log_error: None,
+        shared,
+    };
+    session.recover(scan, created).await;
+    tokio::spawn(session.run(commands));
+    Ok(handle)
+}
+
+impl Session {
+    // ── recovery ────────────────────────────────────────────────────────
+
+    async fn recover(&mut self, scan: Scan, created: bool) {
+        // A server that crashed can leave its engine finishing the turn.
+        // One conversation, one engine: end it before anything resumes.
+        if let Ok(Some(pid)) = store::engine_pid(&self.shared.env.db, &self.row.id).await {
+            self.driver.end_leftover(pid).await;
+            self.record_pid(None).await;
+        }
+        let history_missing = created
+            && self.row.log_epoch.is_some()
+            && self.row.log_epoch.as_deref() != Some(self.log.epoch());
+        self.row.log_epoch = Some(self.log.epoch().to_string());
+        self.total_cost = scan.total_cost_usd;
+        self.established = self.log.last_seq() > 0 && scan.open_turn.is_none();
+        if history_missing {
+            self.emit(notice(
+                "history_missing",
+                "The earlier part of this conversation is no longer stored here. Claude still has it.",
+            ));
+        }
+        for id in &scan.open_asks {
+            // The row itself is closed, and its expiry audited, by the
+            // boot sweep (`routing::sweep_orphaned_asks`).
+            self.emit(json!({
+                "type": "ask_resolved", "request_id": id, "outcome": End::Interrupted.as_str(),
+            }));
+        }
+        for id in &scan.open_questions {
+            self.emit(json!({
+                "type": "question_resolved", "request_id": id,
+                "outcome": End::Interrupted.as_str(),
+            }));
+            asks::resolve(&self.shared.env.db, &asks::question_key(&self.row.id, id)).await;
+        }
+        self.queue = scan
+            .queued
+            .into_iter()
+            .filter_map(|q| serde_json::from_value(q).ok())
+            .collect();
+        self.hold_queue(match scan.last_end.as_deref() {
+            Some("cancelled") if scan.open_turn.is_none() => End::Cancelled,
+            Some("error") if scan.open_turn.is_none() => End::Failed,
+            Some("expired") if scan.open_turn.is_none() => End::Expired,
+            _ => End::Interrupted,
+        });
+        let cut_short = scan.open_turn.is_some();
+        if let Some(turn) = &scan.open_turn {
+            self.emit(json!({
+                "type": "turn_ended", "turn_id": turn,
+                "reason": End::Interrupted.as_str(), "error": RESTARTED,
+            }));
+        }
+        self.accepted = scan.client_ids;
+        let state = self.row.state;
+        if cut_short {
+            self.row.state = LiveState::Interrupted;
+            self.row.error = Some(RESTARTED.to_string());
+        } else if state.is_busy() || (state == LiveState::Idle && self.log.last_seq() > 0) {
+            self.row.state = LiveState::Parked;
+        }
+        self.changed().await;
+        if cut_short {
+            self.notify("failed").await;
+        }
+    }
+
+    // ── the loop ────────────────────────────────────────────────────────
+
+    async fn run(mut self, mut commands: mpsc::UnboundedReceiver<Command>) {
+        loop {
+            let deadline = self.deadline();
+            let timer = async {
+                match deadline {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                command = commands.recv() => match command {
+                    Some(Command::Shutdown { reply }) => {
+                        self.shutdown().await;
+                        let _ = reply.send(Ok(()));
+                        return;
+                    }
+                    Some(command) => self.command(command).await,
+                    // The host is gone.
+                    None => {
+                        self.stop_engine(true).await;
+                        return;
+                    }
+                },
+                Some((generation, event)) = self.events.recv() => {
+                    if generation == self.generation {
+                        self.engine_event(event).await;
+                    }
+                }
+                _ = timer => self.on_timer().await,
+            }
+            if let Some(e) = self.log_error.take() {
+                self.log_failed(e).await;
+            }
+            self.start_queued().await;
+        }
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        let limits = &self.shared.limits;
+        let oldest = |m: &HashMap<String, Open>| m.values().map(|o| o.opened).min();
+        [
+            self.pending.as_ref().map(|p| p.since + limits.coalesce),
+            self.turn
+                .as_ref()
+                .and_then(|t| t.cancelled)
+                .map(|t| t + limits.cancel_grace),
+            oldest(&self.asks).map(|t| t + limits.ask_expires),
+            oldest(&self.questions).map(|t| t + limits.ask_expires),
+            self.idle_since
+                .filter(|_| self.engine.is_some())
+                .map(|t| t + limits.park_after),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    async fn on_timer(&mut self) {
+        let now = Instant::now();
+        let limits = self.shared.limits.clone();
+        let due = |since: Option<Instant>, after: Duration| since.is_some_and(|t| t + after <= now);
+        if due(self.pending.as_ref().map(|p| p.since), limits.coalesce) {
+            self.flush();
+        }
+        if due(
+            self.turn.as_ref().and_then(|t| t.cancelled),
+            limits.cancel_grace,
+        ) {
+            // It didn't stop when asked, so it is stopped.
+            self.stop_engine(true).await;
+            self.end_turn(End::Cancelled, None, None, None).await;
+        }
+        let unanswered = self
+            .asks
+            .values()
+            .chain(self.questions.values())
+            .any(|o| due(Some(o.opened), limits.ask_expires));
+        if unanswered {
+            for (id, _) in self.asks.iter() {
+                if let Some(engine) = &self.engine {
+                    let _ = engine.answer_ask(id, false, "Nobody answered in time.");
+                }
+            }
+            self.stop_engine(true).await;
+            let hours = limits.ask_expires.as_secs() / 3600;
+            self.end_turn(
+                End::Expired,
+                Some(format!(
+                    "Nobody answered within {hours} hours, so the request was refused and the conversation was paused."
+                )),
+                None,
+                None,
+            )
+            .await;
+        }
+        if self.turn.is_none() && due(self.idle_since, limits.park_after) {
+            self.park().await;
+        }
+    }
+
+    // ── the log and the row ─────────────────────────────────────────────
+
+    /// Log an event, then let devices see it. Never the other way round.
+    fn emit(&mut self, event: Value) {
+        self.flush();
+        self.append(&event);
+    }
+
+    fn append(&mut self, event: &Value) {
+        match self.log.append(event) {
+            Ok(seq) => {
+                self.head.send_replace(seq);
+            }
+            Err(e) => self.log_error = Some(e),
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some(p) = self.pending.take() {
+            self.append(&p.update);
+        }
+    }
+
+    /// Streamed text arrives a word at a time; join the pieces of one
+    /// message that come close together.
+    fn stream(&mut self, update: Value) {
+        let same = |a: &Value, b: &Value| {
+            ["sessionUpdate", "messageId", "_meta"]
+                .iter()
+                .all(|k| a.get(*k) == b.get(*k))
+        };
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| !same(&p.update, &update))
+        {
+            self.flush();
+        }
+        let full = match &mut self.pending {
+            Some(p) => {
+                let mut text = p.update["content"]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                text.push_str(update["content"]["text"].as_str().unwrap_or_default());
+                let full = text.len() >= FLUSH_BYTES;
+                p.update["content"]["text"] = Value::String(text);
+                full
+            }
+            None => {
+                self.pending = Some(Pending {
+                    update,
+                    since: Instant::now(),
+                });
+                false
+            }
+        };
+        if full {
+            self.flush();
+        }
+    }
+
+    /// Tell devices, then store the row if it changed.
+    async fn changed(&mut self) {
+        let status = Status {
+            session: self.row.clone(),
+            queue: self.queue.iter().cloned().collect(),
+            held: self.held.map(End::as_str),
+            turn_started_at: self.turn.as_ref().map(|t| t.started_at),
+        };
+        self.status.send_if_modified(|s| {
+            let changed = **s != status;
+            if changed {
+                *s = Arc::new(status);
+            }
+            changed
+        });
+        if self.row != self.saved {
+            match store::update(&self.shared.env.db, &self.row).await {
+                Ok(()) => self.saved = self.row.clone(),
+                // The log is the conversation; the row catches up next time.
+                Err(e) => tracing::warn!("session {}: {e}", self.row.id),
+            }
+        }
+    }
+
+    /// The person can't be shown a turn that can't be recorded, so it ends.
+    async fn log_failed(&mut self, error: String) {
+        tracing::error!("session {}: {error}", self.row.id);
+        self.stop_engine(true).await;
+        self.pending = None;
+        self.turn = None;
+        self.queue.clear();
+        self.held = None;
+        self.idle_since = None;
+        for key in self.request_keys() {
+            asks::resolve(&self.shared.env.db, &key).await;
+        }
+        self.asks.clear();
+        self.questions.clear();
+        self.row.state = LiveState::Failed;
+        self.row.error = Some(format!("This conversation can't be saved ({error})."));
+        self.changed().await;
+        self.log_error = None;
+    }
+
+    fn request_keys(&self) -> Vec<String> {
+        let id = &self.row.id;
+        self.asks
+            .keys()
+            .map(|r| asks::ask_key(id, r))
+            .chain(self.questions.keys().map(|r| asks::question_key(id, r)))
+            .collect()
+    }
+
+    /// Only when nobody was there to see it.
+    async fn notify(&self, status: &str) {
+        if self.devices.load(Ordering::SeqCst) == 0 {
+            chi_exec::notify_run_terminal(
+                &self.shared.env.db,
+                &self.row.id,
+                status,
+                self.row.error.as_deref(),
+                None,
+            )
+            .await;
+        }
+    }
+
+    // ── the engine process ──────────────────────────────────────────────
+
+    async fn start_engine(&mut self) -> Result<(), String> {
+        self.generation += 1;
+        self.named = false;
+        let spec = StartSpec {
+            cwd: self.row.cwd.clone(),
+            model: self.row.model.clone(),
+            // Checked again: the row can be written by `db_exec`.
+            mode: super::parse_mode(&self.row.mode).unwrap_or_default(),
+            resume: self.row.external_id.clone(),
+        };
+        let sink = EventSink {
+            generation: self.generation,
+            tx: self.events_tx.clone(),
+        };
+        let engine = self.driver.start(&self.shared.env, spec, sink).await?;
+        self.record_pid(engine.pid()).await;
+        self.engine = Some(engine);
+        Ok(())
+    }
+
+    async fn record_pid(&self, pid: Option<u32>) {
+        if let Err(e) = store::set_engine_pid(&self.shared.env.db, &self.row.id, pid).await {
+            tracing::warn!("session {}: {e}", self.row.id);
+        }
+    }
+
+    /// End the process and give up its place. Its remaining output is
+    /// dropped: whatever it was doing is over.
+    async fn stop_engine(&mut self, now: bool) {
+        if let Some(engine) = self.engine.take() {
+            self.generation += 1;
+            let stopping = engine.stop(now);
+            tokio::pin!(stopping);
+            loop {
+                tokio::select! {
+                    _ = &mut stopping => break,
+                    // Keep its output moving, or it could never finish.
+                    Some(_) = self.events.recv() => {}
+                }
+            }
+            self.record_pid(None).await;
+        }
+        self.idle_since = None;
+        self.shared.slots.release(&self.row.id);
+    }
+
+    async fn park(&mut self) {
+        self.stop_engine(false).await;
+        if self.row.state == LiveState::Idle {
+            self.row.state = LiveState::Parked;
+        }
+        self.changed().await;
+    }
+
+    async fn shutdown(&mut self) {
+        let cut_short = self.turn.is_some();
+        self.stop_engine(cut_short).await;
+        if cut_short {
+            self.end_turn(End::Interrupted, Some(RESTARTED.into()), None, None)
+                .await;
+        } else {
+            self.flush();
+            if self.row.state == LiveState::Idle && self.log.last_seq() > 0 {
+                self.row.state = LiveState::Parked;
+            }
+            self.changed().await;
+        }
+    }
+
+    // ── turns ───────────────────────────────────────────────────────────
+
+    /// Start a turn. `Err` leaves nothing behind: the prompt was not taken
+    /// and the same `client_id` can be sent again.
+    async fn begin(&mut self, prompt: QueuedPrompt) -> Result<(), HostError> {
+        if self.engine.is_none() || !self.shared.slots.busy(&self.row.id) {
+            // Its place was given away: that process must be gone before
+            // another one resumes the same conversation.
+            self.stop_engine(false).await;
+            self.shared.slots.acquire(
+                &self.row.id,
+                self.shared.limits.processes,
+                self.me.clone(),
+            )?;
+        }
+        self.accepted.insert(prompt.client_id.clone());
+        if self.row.title.is_none() {
+            self.row.title = title_of(&prompt.text);
+        }
+        let starting = self.engine.is_none();
+        self.open_turn("prompt");
+        self.emit(json!({
+            "type": "user_message",
+            "client_id": prompt.client_id,
+            "content": [{ "type": "text", "text": prompt.text }],
+            "from": prompt.from,
+        }));
+        if starting {
+            self.row.state = LiveState::Starting;
+            self.changed().await;
+            let resuming = self.row.external_id.is_some();
+            if let Err(e) = self.start_engine().await {
+                self.stop_engine(true).await;
+                self.end_turn(End::Failed, Some(e), None, None).await;
+                return Ok(());
+            }
+            if resuming {
+                self.emit(notice("resumed", "The conversation was picked up again."));
+            }
+            self.row.state = LiveState::Running;
+        }
+        self.changed().await;
+        // A process that just died also reports it, which ends the turn.
+        if let Some(Err(e)) = self.engine.as_ref().map(|e| e.prompt(&prompt.text)) {
+            tracing::debug!("session {}: prompt not written: {e}", self.row.id);
+        }
+        Ok(())
+    }
+
+    fn open_turn(&mut self, origin: &str) {
+        let turn = Turn {
+            id: uuid::Uuid::new_v4().to_string(),
+            started: Instant::now(),
+            started_at: now_ms(),
+            cancelled: None,
+            text: String::new(),
+            _keep: KeepAlive::hold(),
+        };
+        self.emit(json!({ "type": "turn_started", "turn_id": turn.id, "origin": origin }));
+        self.turn = Some(turn);
+        self.idle_since = None;
+        self.row.state = LiveState::Running;
+        self.row.error = None;
+        self.row.last_seen_at = Some(now_iso());
+    }
+
+    /// The engine started working on its own (a background command it was
+    /// watching finished). That is a turn like any other.
+    async fn ensure_turn(&mut self) {
+        if self.turn.is_none() {
+            self.shared.slots.busy(&self.row.id);
+            self.open_turn("engine");
+            self.changed().await;
+        }
+    }
+
+    async fn end_turn(
+        &mut self,
+        end: End,
+        error: Option<String>,
+        total_cost: Option<f64>,
+        usage: Option<Value>,
+    ) {
+        let Some(turn) = self.turn.take() else { return };
+        self.close_requests(end).await;
+        if end != End::Done {
+            self.hold_queue(end);
+        }
+        let mut event = json!({
+            "type": "turn_ended",
+            "turn_id": turn.id,
+            "reason": end.as_str(),
+            "duration_ms": turn.started.elapsed().as_millis() as u64,
+        });
+        if let Some(e) = &error {
+            event["error"] = json!(e);
+        }
+        if let Some(total) = total_cost {
+            // The engine counts up over the whole conversation.
+            let before = self.total_cost.filter(|b| *b <= total).unwrap_or(0.0);
+            event["cost_usd"] = json!(total - before);
+            event["cost_total_usd"] = json!(total);
+            self.total_cost = Some(total);
+        }
+        if let Some(u) = usage {
+            event["usage"] = u;
+        }
+        self.emit(event);
+        if matches!(end, End::Done | End::Cancelled) {
+            self.established = true;
+        }
+        self.row.state = match end {
+            End::Failed => LiveState::Failed,
+            End::Interrupted => LiveState::Interrupted,
+            End::Expired => LiveState::Parked,
+            End::Done | End::Cancelled if self.engine.is_some() => LiveState::Idle,
+            End::Done | End::Cancelled => LiveState::Parked,
+        };
+        self.row.error = error;
+        self.row.last_seen_at = Some(now_iso());
+        if self.engine.is_some() {
+            self.idle_since = Some(Instant::now());
+            self.shared.slots.idle(&self.row.id);
+        }
+        let path = self.shared.env.run_output_path(&self.row.id);
+        if let Err(e) =
+            chi_exec::write_output_file(&path, &turn.text, self.row.error.as_deref()).await
+        {
+            tracing::warn!("session {}: {e}", self.row.id);
+        }
+        self.changed().await;
+        match end {
+            End::Done if self.queue.is_empty() => self.notify("done").await,
+            End::Failed | End::Interrupted | End::Expired => self.notify("failed").await,
+            End::Done | End::Cancelled => {}
+        }
+    }
+
+    /// Close every open request because the turn is over.
+    async fn close_requests(&mut self, end: End) {
+        let keys = self.request_keys();
+        let outcome = match end {
+            // The engine finished without waiting for the answer.
+            End::Done | End::Failed => End::Cancelled.as_str(),
+            other => other.as_str(),
+        };
+        for (id, open) in std::mem::take(&mut self.asks) {
+            self.emit(json!({
+                "type": "ask_resolved", "request_id": id,
+                "notification_id": open.notification_id, "outcome": outcome,
+            }));
+        }
+        for (id, _) in std::mem::take(&mut self.questions) {
+            self.emit(json!({
+                "type": "question_resolved", "request_id": id, "outcome": outcome,
+            }));
+        }
+        for key in keys {
+            asks::resolve(&self.shared.env.db, &key).await;
+        }
+    }
+
+    fn hold_queue(&mut self, end: End) {
+        self.held = (!self.queue.is_empty()).then_some(end);
+    }
+
+    async fn start_queued(&mut self) {
+        while self.turn.is_none() && self.held.is_none() && !self.queue.is_empty() {
+            if let Err(e) = self.start_next().await {
+                // It keeps its place; a person can try again.
+                self.emit(notice(e.code, &e.message));
+                self.changed().await;
+            }
+        }
+    }
+
+    /// Start the first waiting prompt. If it can't start, the queue is held.
+    async fn start_next(&mut self) -> Result<(), HostError> {
+        let Some(next) = self.queue.pop_front() else {
+            return Ok(());
+        };
+        let started = self.begin(next.clone()).await;
+        if started.is_err() {
+            self.queue.push_front(next);
+            self.hold_queue(End::Failed);
+        }
+        started
+    }
+
+    async fn release_queue(&mut self) -> Result<(), HostError> {
+        if self.queue.is_empty() {
+            return Err(HostError::new("not_queued", "No messages are waiting."));
+        }
+        self.may_start()?;
+        self.held = None;
+        if self.turn.is_none() {
+            let started = self.start_next().await;
+            self.changed().await;
+            return started;
+        }
+        self.changed().await;
+        Ok(())
+    }
+
+    /// Whether anything may be started here at all.
+    fn may_start(&self) -> Result<(), HostError> {
+        if self.row.archived_at.is_some() {
+            return Err(HostError::new(
+                "archived",
+                "This conversation is archived. Restore it to continue.",
+            ));
+        }
+        if self.row.state == LiveState::InTerminal {
+            return Err(HostError::new(
+                "in_terminal",
+                "This conversation is open in a terminal.",
+            ));
+        }
+        Ok(())
+    }
+
+    // ── what the engine says ────────────────────────────────────────────
+
+    async fn engine_event(&mut self, event: DriverEvent) {
+        match event {
+            DriverEvent::Session { external_id } => {
+                self.named = true;
+                if self.row.external_id.as_deref() != Some(&external_id) {
+                    self.row.external_id = Some(external_id);
+                    self.changed().await;
+                }
+            }
+            DriverEvent::Event(update) => self.content(update).await,
+            DriverEvent::Mode(mode) => {
+                if self.row.mode != mode.as_acp_id() {
+                    self.mode_is(mode.as_acp_id());
+                    self.changed().await;
+                }
+            }
+            DriverEvent::Ask {
+                request_id,
+                tool,
+                input,
+                tool_call_id,
+            } => self.ask(request_id, tool, input, tool_call_id).await,
+            DriverEvent::Question {
+                request_id,
+                questions,
+                tool_call_id,
+            } => self.question(request_id, questions, tool_call_id).await,
+            DriverEvent::Withdrawn { request_id } => self.withdrawn(&request_id).await,
+            DriverEvent::ControlFailed { what, message } => match what {
+                "model" => {
+                    if let Some(model) = self.before_model.take() {
+                        self.row.model = model;
+                    }
+                    self.emit(notice("model_refused", &message));
+                    self.changed().await;
+                }
+                "mode" => {
+                    if let Some(mode) = self.before_mode.take() {
+                        self.mode_is(&mode);
+                    }
+                    self.emit(notice("mode_refused", &message));
+                    self.changed().await;
+                }
+                // A refused interrupt is settled by the grace period.
+                _ => {}
+            },
+            DriverEvent::TurnEnded {
+                end,
+                total_cost_usd,
+                usage,
+            } => {
+                let cancelled = self.turn.as_ref().is_some_and(|t| t.cancelled.is_some());
+                let (end, error) = match end {
+                    TurnEnd::Done => (End::Done, None),
+                    TurnEnd::Interrupted => (End::Cancelled, None),
+                    TurnEnd::Failed(_) if cancelled => (End::Cancelled, None),
+                    TurnEnd::Failed(e) => (End::Failed, Some(e)),
+                };
+                self.end_turn(end, error, total_cost_usd, usage).await;
+            }
+            DriverEvent::Exited { cause } => self.exited(cause).await,
+        }
+    }
+
+    async fn content(&mut self, update: Value) {
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        let (text, content) = match kind {
+            "agent_message_chunk" | "agent_thought_chunk" => (true, true),
+            "tool_call" => (false, true),
+            _ => (false, false),
+        };
+        if content {
+            self.ensure_turn().await;
+        }
+        if kind == "agent_message_chunk" && update.get("_meta").is_none() {
+            if let Some(turn) = &mut self.turn {
+                let piece = update["content"]["text"].as_str().unwrap_or_default();
+                if turn.text.len() + piece.len() <= MAX_OUTPUT_BYTES {
+                    turn.text.push_str(piece);
+                }
+            }
+        }
+        if text {
+            self.stream(update);
+        } else {
+            self.emit(update);
+        }
+    }
+
+    fn expires_at(&self) -> i64 {
+        now_ms() + self.shared.limits.ask_expires.as_millis() as i64
+    }
+
+    async fn ask(
+        &mut self,
+        request_id: String,
+        tool: String,
+        input: Value,
+        tool_call_id: Option<String>,
+    ) {
+        self.ensure_turn().await;
+        let refuse = |s: &Self, why: &str| {
+            if let Some(engine) = &s.engine {
+                let _ = engine.answer_ask(&request_id, false, why);
+            }
+        };
+        if self.turn.as_ref().is_some_and(|t| t.cancelled.is_some()) {
+            refuse(self, "The person stopped this turn.");
+            return;
+        }
+        let expires_at = self.expires_at();
+        let recorded = asks::record_ask(
+            &self.shared.env.db,
+            &self.row,
+            &request_id,
+            &tool,
+            &input,
+            expires_at,
+        )
+        .await;
+        let id = match recorded {
+            Ok(id) => id,
+            Err(e) => {
+                // Nobody could see it to answer it, so it is refused.
+                tracing::warn!("session {}: approval not recorded: {e}", self.row.id);
+                refuse(self, "Ikenga couldn't ask the person, so this was refused.");
+                self.emit(notice(
+                    "ask_failed",
+                    "An approval couldn't be recorded, so it was refused.",
+                ));
+                return;
+            }
+        };
+        self.emit(json!({
+            "type": "ask_opened",
+            "request_id": request_id,
+            "notification_id": id,
+            "tool": tool,
+            "tool_call_id": tool_call_id,
+            "expires_at": expires_at,
+        }));
+        self.asks.insert(
+            request_id,
+            Open {
+                notification_id: Some(id),
+                opened: Instant::now(),
+                questions: Value::Null,
+            },
+        );
+        self.settle_state().await;
+    }
+
+    async fn question(
+        &mut self,
+        request_id: String,
+        questions: Value,
+        tool_call_id: Option<String>,
+    ) {
+        self.ensure_turn().await;
+        if self.turn.as_ref().is_some_and(|t| t.cancelled.is_some()) {
+            if let Some(engine) = &self.engine {
+                let _ = engine.answer_ask(&request_id, false, "The person stopped this turn.");
+            }
+            return;
+        }
+        let expires_at = self.expires_at();
+        let notification_id = asks::record_question(
+            &self.shared.env.db,
+            &self.row,
+            &request_id,
+            &questions,
+            expires_at,
+        )
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!("session {}: question not announced: {e}", self.row.id);
+            None
+        });
+        self.emit(json!({
+            "type": "question_opened",
+            "request_id": request_id,
+            "notification_id": notification_id,
+            "questions": questions,
+            "tool_call_id": tool_call_id,
+            "expires_at": expires_at,
+        }));
+        self.questions.insert(
+            request_id,
+            Open {
+                notification_id,
+                opened: Instant::now(),
+                questions,
+            },
+        );
+        self.settle_state().await;
+    }
+
+    async fn withdrawn(&mut self, request_id: &str) {
+        let outcome = End::Cancelled.as_str();
+        if let Some(open) = self.asks.remove(request_id) {
+            self.emit(json!({
+                "type": "ask_resolved", "request_id": request_id,
+                "notification_id": open.notification_id, "outcome": outcome,
+            }));
+            let key = asks::ask_key(&self.row.id, request_id);
+            asks::resolve(&self.shared.env.db, &key).await;
+        } else if self.questions.remove(request_id).is_some() {
+            self.emit(json!({
+                "type": "question_resolved", "request_id": request_id, "outcome": outcome,
+            }));
+            let key = asks::question_key(&self.row.id, request_id);
+            asks::resolve(&self.shared.env.db, &key).await;
+        }
+        self.settle_state().await;
+    }
+
+    /// `needs_you` while anything is open, else `running`.
+    async fn settle_state(&mut self) {
+        if self.turn.is_some() {
+            self.row.state = if self.asks.is_empty() && self.questions.is_empty() {
+                LiveState::Running
+            } else {
+                LiveState::NeedsYou
+            };
+        }
+        self.changed().await;
+    }
+
+    async fn exited(&mut self, cause: Option<String>) {
+        self.engine = None;
+        self.record_pid(None).await;
+        self.idle_since = None;
+        self.shared.slots.release(&self.row.id);
+        let resume_refused = !self.named && self.row.external_id.is_some();
+        if resume_refused && !self.established {
+            // The engine never kept this conversation, so there is nothing
+            // to resume: the next prompt starts it afresh.
+            self.row.external_id = None;
+        }
+        match &self.turn {
+            Some(t) if t.cancelled.is_some() => {
+                self.end_turn(End::Cancelled, None, None, None).await
+            }
+            Some(_) => {
+                let what = if resume_refused {
+                    "Claude couldn't pick this conversation up again"
+                } else {
+                    "Claude stopped unexpectedly"
+                };
+                let error = match cause {
+                    Some(c) => format!("{what}: {c}"),
+                    None => format!("{what}."),
+                };
+                self.end_turn(End::Interrupted, Some(error), None, None)
+                    .await;
+            }
+            None => {
+                self.flush();
+                if self.row.state == LiveState::Idle {
+                    self.row.state = LiveState::Parked;
+                }
+                self.changed().await;
+            }
+        }
+    }
+
+    // ── what people do ──────────────────────────────────────────────────
+
+    async fn command(&mut self, command: Command) {
+        match command {
+            Command::Prompt { prompt, reply } => {
+                let r = self.prompt(prompt).await;
+                let _ = reply.send(r);
+            }
+            Command::Unqueue { client_id, reply } => {
+                let before = self.queue.len();
+                self.queue.retain(|p| p.client_id != client_id);
+                if self.queue.is_empty() {
+                    self.held = None;
+                }
+                let r = if self.queue.len() < before {
+                    self.emit(json!({
+                        "type": "prompt_unqueued", "client_id": client_id, "reason": "removed",
+                    }));
+                    self.changed().await;
+                    Ok(())
+                } else {
+                    Err(HostError::new(
+                        "not_queued",
+                        "That message isn't waiting any more.",
+                    ))
+                };
+                let _ = reply.send(r);
+            }
+            Command::ReleaseQueue { reply } => {
+                let r = self.release_queue().await;
+                let _ = reply.send(r);
+            }
+            Command::Cancel { reply } => {
+                let r = self.cancel().await;
+                let _ = reply.send(Ok(r));
+            }
+            Command::AnswerAsk {
+                request_id,
+                allow,
+                by,
+                reply,
+            } => {
+                let r = self.answer_ask(request_id, allow, by).await;
+                let _ = reply.send(r);
+            }
+            Command::AnswerQuestion {
+                request_id,
+                answers,
+                by,
+                reply,
+            } => {
+                let r = self.answer_question(request_id, answers, by).await;
+                let _ = reply.send(r);
+            }
+            Command::SetModel { model, reply } => {
+                if self.row.model.as_deref() != Some(&model) {
+                    self.before_model = Some(self.row.model.replace(model.clone()));
+                    if let Some(engine) = &self.engine {
+                        let _ = engine.set_model(&model);
+                    }
+                    let mut event = notice("model_changed", &format!("Model changed to {model}."));
+                    event["model"] = json!(model);
+                    self.emit(event);
+                    self.changed().await;
+                }
+                let _ = reply.send(Ok(()));
+            }
+            Command::SetMode { mode, reply } => {
+                if self.row.mode != mode.as_acp_id() {
+                    self.before_mode = Some(self.row.mode.clone());
+                    if let Some(engine) = &self.engine {
+                        let _ = engine.set_mode(mode);
+                    }
+                    self.mode_is(mode.as_acp_id());
+                    self.changed().await;
+                }
+                let _ = reply.send(Ok(()));
+            }
+            Command::Rename { title, reply } => {
+                self.row.title = Some(title);
+                self.changed().await;
+                let _ = reply.send(Ok(()));
+            }
+            Command::Archive { archived, reply } => {
+                let r = if archived && self.turn.is_some() {
+                    Err(HostError::new(
+                        "busy",
+                        "Stop the current turn before archiving this conversation.",
+                    ))
+                } else {
+                    if archived {
+                        self.park().await;
+                    }
+                    self.row.archived_at = archived.then(now_ms);
+                    self.changed().await;
+                    Ok(())
+                };
+                let _ = reply.send(r);
+            }
+            Command::Park => {
+                if self.turn.is_none() && self.engine.is_some() {
+                    self.park().await;
+                }
+            }
+            // Handled by the loop, which it ends.
+            Command::Shutdown { .. } => {}
+        }
+    }
+
+    fn mode_is(&mut self, mode: &str) {
+        self.row.mode = mode.to_string();
+        self.emit(json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode }));
+    }
+
+    async fn prompt(&mut self, prompt: QueuedPrompt) -> Result<PromptOutcome, HostError> {
+        let id = &prompt.client_id;
+        if id.is_empty() || id.len() > MAX_CLIENT_ID {
+            return Err(HostError::new(
+                "invalid_request",
+                "`client_id` must be 1 to 128 characters.",
+            ));
+        }
+        // First: a resend of something already accepted always gets the same
+        // answer, whatever has happened since.
+        if self.accepted.contains(id) {
+            return Ok(PromptOutcome::Duplicate);
+        }
+        self.may_start()?;
+        if prompt.text.trim().is_empty() {
+            return Err(HostError::new("invalid_request", "The message is empty."));
+        }
+        let limits = &self.shared.limits;
+        if prompt.text.len() > limits.prompt_bytes {
+            return Err(HostError::new(
+                "too_large",
+                format!("Messages can be up to {} KB.", limits.prompt_bytes / 1024),
+            ));
+        }
+        if self.turn.is_none() {
+            self.begin(prompt).await?;
+            // Carrying on says the rest may follow, once this turn is done.
+            // Unless it is over already: then it didn't start.
+            if self.turn.is_some() {
+                self.held = None;
+                self.changed().await;
+            }
+            return Ok(PromptOutcome::Running);
+        }
+        if self.queue.len() >= limits.queue {
+            return Err(HostError::new(
+                "queue_full",
+                format!("{} messages are already waiting.", limits.queue),
+            ));
+        }
+        self.accepted.insert(prompt.client_id.clone());
+        self.emit(json!({
+            "type": "prompt_queued", "client_id": prompt.client_id, "text": prompt.text,
+            "from": prompt.from,
+        }));
+        self.held = None;
+        self.queue.push_back(prompt);
+        self.changed().await;
+        Ok(PromptOutcome::Queued)
+    }
+
+    async fn cancel(&mut self) -> bool {
+        let Some(turn) = &mut self.turn else {
+            return false;
+        };
+        let again = turn.cancelled.is_some();
+        turn.cancelled.get_or_insert_with(Instant::now);
+        self.hold_queue(End::Cancelled);
+        if !again {
+            self.close_requests(End::Cancelled).await;
+            if let Some(engine) = &self.engine {
+                let _ = engine.interrupt();
+            }
+        }
+        self.settle_state().await;
+        true
+    }
+
+    async fn answer_ask(
+        &mut self,
+        request_id: String,
+        allow: bool,
+        by: Actor,
+    ) -> Result<(), HostError> {
+        let over = || HostError::new("already_resolved", "This request is no longer open.");
+        let open = self.asks.remove(&request_id).ok_or_else(over)?;
+        let sent = self
+            .engine
+            .as_ref()
+            .map(|e| e.answer_ask(&request_id, allow, "The person refused this."));
+        let delivered = matches!(sent, Some(Ok(())));
+        self.emit(json!({
+            "type": "ask_resolved",
+            "request_id": request_id,
+            "notification_id": open.notification_id,
+            "outcome": match (delivered, allow) {
+                (false, _) => End::Cancelled.as_str(),
+                (true, true) => "allowed",
+                (true, false) => "denied",
+            },
+            "by": by,
+        }));
+        self.settle_state().await;
+        delivered.then_some(()).ok_or_else(over)
+    }
+
+    async fn answer_question(
+        &mut self,
+        request_id: String,
+        answers: Map<String, Value>,
+        by: Actor,
+    ) -> Result<(), HostError> {
+        let over = || {
+            HostError::new(
+                "already_resolved",
+                "This question was already answered, or is no longer open.",
+            )
+        };
+        let open = self.questions.get(&request_id).ok_or_else(over)?;
+        let answers = check_answers(&open.questions, answers)?;
+        let sent = self
+            .engine
+            .as_ref()
+            .map(|e| e.answer_question(&request_id, &answers));
+        self.questions.remove(&request_id);
+        let delivered = matches!(sent, Some(Ok(())));
+        self.emit(json!({
+            "type": "question_resolved",
+            "request_id": request_id,
+            "outcome": if delivered { "answered" } else { End::Cancelled.as_str() },
+            "answers": answers,
+            "by": by,
+        }));
+        let key = asks::question_key(&self.row.id, &request_id);
+        asks::resolve(&self.shared.env.db, &key).await;
+        self.settle_state().await;
+        delivered.then_some(()).ok_or_else(over)
+    }
+}
+
+/// Answers keyed by the question's own text, as text: several choices are
+/// joined, as Claude's own prompt does.
+fn check_answers(
+    questions: &Value,
+    answers: Map<String, Value>,
+) -> Result<Map<String, Value>, HostError> {
+    let bad = |m: &str| HostError::new("invalid_answer", m);
+    if answers.is_empty() {
+        return Err(bad("Answer at least one question."));
+    }
+    let asked: HashSet<&str> = questions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|q| q["question"].as_str())
+        .collect();
+    let mut out = Map::new();
+    for (question, answer) in answers {
+        if !asked.contains(question.as_str()) {
+            return Err(bad(
+                "One of the answers is for a question that wasn't asked.",
+            ));
+        }
+        let text = match &answer {
+            Value::String(s) => s.trim().to_string(),
+            Value::Array(items) => items
+                .iter()
+                .map(|i| i.as_str().map(str::trim))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| bad("An answer must be text, or a list of choices."))?
+                .join(", "),
+            _ => return Err(bad("An answer must be text, or a list of choices.")),
+        };
+        if text.is_empty() || text.len() > MAX_ANSWER_BYTES {
+            return Err(bad("An answer is empty or too long."));
+        }
+        out.insert(question, Value::String(text));
+    }
+    Ok(out)
+}
+
+fn notice(code: &str, message: &str) -> Value {
+    json!({ "type": "notice", "code": code, "message": message })
+}
+
+fn title_of(prompt: &str) -> Option<String> {
+    let line = prompt.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let short: String = line.chars().take(80).collect();
+    Some(if line.chars().count() > 80 {
+        format!("{short}…")
+    } else {
+        short
+    })
+}

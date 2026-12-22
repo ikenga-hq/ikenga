@@ -125,6 +125,12 @@ Future workers should arrive as **registry pkgs** declaring `command: "bun"` + `
 
 ### Engine session integration
 
+> **Partly out of date.** The chat surface described here was removed in v0.7.0 (`src/chat/` is gone).
+> Its replacement is a conversation view on a server-owned session host: `docs/chat/spec.md` (§4.4 says
+> what is built) and `docs/chat/adr-conversation-view.md`. The host exists for Claude in
+> `ikenga-server` (`server/shared/session_host/`, off by default); the view does not yet. The
+> Companion rule above is unchanged: it still never renders a conversation.
+
 Per [ADR-013](../docs/adr/013-multi-engine-runtime-wire-protocols.md) the chat layer is **multi-engine**. Each engine adapter lives under `src-tauri/src/engines/<engine>/` and is keyed by a stable id in the `EngineRegistry` (`engines/mod.rs`). The frontend sees **one wire** regardless of engine: ACP-shaped `SessionUpdate` envelopes on `chat://session/{thread_id}`. Whether the underlying CLI speaks ACP natively or the Rust adapter translates is invisible above the kernel boundary.
 
 Sessions persist to SQLite as `chat_sessions` (migration `0024` renamed it from `chat_threads` and added `engine_id TEXT NOT NULL DEFAULT 'claude-code'`). `engine_id` is the engine the thread was *created* with and stays pinned; the composer's per-turn engine swap routes a single send to a different engine without mutating the row. The `claude_session_id` column is reused as the **engine-native resume id** — its interpretation depends on `engine_id` (see ADR-013 §2). Engine + model are per-turn (ADR-011 §5–§6); the picker is a two-level Engine→Model popover.
@@ -142,7 +148,7 @@ Per-engine onboarding metadata (vault keys + auth command) is declared in each e
 
 Frontend session surfaces: `/sessions`, `/sessions/by-agent/$agent`, `/sessions/$sessionId`. Each engine requires its CLI on `$PATH`.
 
-**Wire smoke**: `bun run engine:smoke` (`scripts/engine-wire-smoke.ts`) probes the gemini `--acp` handshake + `codex exec --json` stream directly against the installed CLIs — no built shell required. It validates the exact wire the Rust adapters wrap, so a CLI upgrade that breaks the protocol is caught before it surfaces as a chat failure. Reports PASS / BLOCKED (auth or config prerequisite) / FAIL per engine; exits non-zero only on an unexpected wire FAIL. The in-shell ACP path (Claude) is exercised separately by `src/lib/dev/acp-smoke.ts` via iyke.
+**Wire smoke**: `bun run engine:smoke` (`scripts/engine-wire-smoke.ts`) probes the gemini `--acp` handshake + `codex exec --json` stream directly against the installed CLIs — no built shell required. It validates the exact wire the Rust adapters wrap, so a CLI upgrade that breaks the protocol is caught before it surfaces as a chat failure. Reports PASS / BLOCKED (auth or config prerequisite) / FAIL per engine; exits non-zero only on an unexpected wire FAIL. `bun run engine:probe` (`scripts/engine-probe/`) goes further for Claude, OpenCode and Codex: it runs whole conversations (approve, deny, question, interrupt, resume) through the real CLIs against a scripted local model, with no account or cost. The in-shell ACP path (Claude) is exercised separately by `src/lib/dev/acp-smoke.ts` via iyke.
 
 ### Iyke control bridge
 
