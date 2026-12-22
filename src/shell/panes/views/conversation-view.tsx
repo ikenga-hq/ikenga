@@ -135,7 +135,9 @@ function NewSession() {
 					))}
 				</div>
 			</div>
-			<div className="min-h-0 flex-1 overflow-y-auto">
+			{/* The tab and the choice above already say what this is, so the form's
+			    own title is only for screen readers here. */}
+			<div className="min-h-0 flex-1 [&_.cvw-new>header]:sr-only">
 				{kind === 'conversation' ? (
 					<NewConversation projectId={projectId} onCreated={conversationStarted} />
 				) : (

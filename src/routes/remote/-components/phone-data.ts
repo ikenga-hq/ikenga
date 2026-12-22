@@ -121,7 +121,7 @@ async function findAsk(sessionId: string, requestId: string, engine: string): Pr
 		const got = await sessionEvents(sessionId, before ? { beforeSeq: before } : undefined);
 		if (got.events.length === 0) break;
 		events = [...got.events, ...events];
-		const ask = askFromEvents(events, requestId, engine);
+		const ask = askFromEvents(events, requestId, engine, got.cwd);
 		if (ask) return ask;
 	}
 	return null;

@@ -2,7 +2,8 @@ import { useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import type { LeafNode, PaneView } from '@/lib/panes/types';
 import type { SessionRow } from '@/lib/transport/chat-client';
-import { EngineMark, SessionStateMark } from '@/shell/conversations/marks';
+import { EngineLogo } from '@/conversation/engine-logo';
+import { StateMark } from '@/conversation/state-mark';
 import { useConversations } from '@/shell/conversations/store';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { findLeaf } from '@/lib/panes/pane-reducer';
@@ -44,11 +45,13 @@ function tabGlyph(tab: PaneView, conversations: readonly SessionRow[]) {
 		<span className="flex shrink-0 items-center gap-1.5">
 			{row.state === 'needs_you' && (
 				<>
-					<SessionStateMark state="needs_you" />
+					<span aria-hidden="true" className="flex shrink-0">
+						<StateMark state="needs_you" />
+					</span>
 					<span className="sr-only">Needs you:</span>
 				</>
 			)}
-			<EngineMark engine={row.engine_id} />
+			<EngineLogo engine={row.engine_id} />
 		</span>
 	);
 }

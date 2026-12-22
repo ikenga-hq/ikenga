@@ -171,7 +171,7 @@ export function FileViewer({
 			</button>
 		</span>
 	);
-	const mention = onMention && (
+	const mention = onMention && file.attachmentId === null && (
 		<button type="button" className="tl-btn" onClick={() => onMention(file)}>
 			Mention
 		</button>

@@ -29,12 +29,15 @@ import {
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { focusMarkerProps } from '@/lib/keymap/context-keys';
+import { installKeyDispatcher } from '@/lib/keymap/dispatcher';
 import { Composer } from './composer';
 import type { ConversationProps, SessionView } from './contract';
 import './conversation.css';
 import { mentionInDraft } from './drafts';
 import { EngineLogo, engineName } from './engine-logo';
 import type { SessionFile } from './files';
+import { useConversationKeys } from './keys';
 import { sessionStore } from './session-store';
 import { markOf, StateMark } from './state-mark';
 import { money, shortPath } from './text';
@@ -62,6 +65,7 @@ export function Conversation(props: ConversationProps) {
 
 function Opened({ sessionId, touch = false, onBack, onOpenFiles, onGone }: ConversationProps) {
 	const view = useSession(sessionId);
+	const root = useRef<HTMLElement>(null);
 	const timeline = useRef<TimelineHandle>(null);
 	const [files, setFiles] = useState<{ files: SessionFile[]; index: number } | null>(null);
 	const opener = useRef<HTMLElement | null>(null);
@@ -78,26 +82,24 @@ function Opened({ sessionId, touch = false, onBack, onOpenFiles, onGone }: Conve
 	// The header is known before the history: until that comes, say so.
 	const loading = !session || (view.turns.length === 0 && view.hasEarlier);
 
-	const onKeyDown = (e: React.KeyboardEvent) => {
-		if (e.defaultPrevented || files) return;
-		const mod = e.metaKey || e.ctrlKey;
-		if (mod && !e.altKey && !e.shiftKey && e.key === '.') {
-			if (!view.state || !BUSY.has(view.state)) return;
-			e.preventDefault();
-			view.actions.stop();
-		} else if (e.altKey && !mod && !e.shiftKey) {
-			if (e.code === 'KeyA' && asking) {
-				e.preventDefault();
-				timeline.current?.toRequest();
-			} else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-				e.preventDefault();
-				timeline.current?.turn(e.key === 'ArrowUp' ? -1 : 1);
-			}
-		}
+	// Not while a file is over it: the keys are the viewer's then.
+	const unlessCovered = (act: () => void) => () => {
+		if (!files) act();
 	};
+	// The phone has no frame that would have done it.
+	useEffect(() => void installKeyDispatcher(), []);
+	useConversationKeys(root, {
+		'conversation.stop': unlessCovered(() => {
+			if (view.state && BUSY.has(view.state)) view.actions.stop();
+		}),
+		'conversation.go-to-request': unlessCovered(() => timeline.current?.toRequest()),
+		'conversation.previous-turn': unlessCovered(() => timeline.current?.turn(-1)),
+		'conversation.next-turn': unlessCovered(() => timeline.current?.turn(1)),
+	});
 
 	const openFiles = (list: SessionFile[], index: number) => {
-		if (onOpenFiles) return onOpenFiles(list, index);
+		// The app's own viewer panes can't read an attachment.
+		if (onOpenFiles && list[index]?.attachmentId === null) return onOpenFiles(list, index);
 		opener.current = document.activeElement as HTMLElement | null;
 		setFiles({ files: list, index });
 	};
@@ -145,14 +147,14 @@ function Opened({ sessionId, touch = false, onBack, onOpenFiles, onGone }: Conve
 	}
 
 	return (
-		// biome-ignore lint/a11y/noStaticElementInteractions: keys that work anywhere in the conversation.
 		<section
+			ref={root}
 			className="tl"
+			{...focusMarkerProps('conversation')}
 			data-touch={touch || undefined}
 			data-density={touch ? 'spacious' : undefined}
 			data-asking={asking || undefined}
 			aria-label={`Conversation: ${session ? titleOf(view) : 'loading'}`}
-			onKeyDown={onKeyDown}
 		>
 			{/* Not removed while a file is over it, so it keeps its place. */}
 			<div className="tl-under" inert={files !== null}>
@@ -185,7 +187,10 @@ function Opened({ sessionId, touch = false, onBack, onOpenFiles, onGone }: Conve
 							view.can?.send && session
 								? (file) => {
 										mentionInDraft(sessionId, shortPath(file.path, session.cwd));
-										closeFiles();
+										setFiles(null);
+										requestAnimationFrame(() =>
+											root.current?.querySelector('textarea')?.focus({ preventScroll: true })
+										);
 									}
 								: undefined
 						}
@@ -245,7 +250,7 @@ function Header({
 			{state && problem?.kind !== 'gone' && problem?.kind !== 'refused' && (
 				<StateMark state={markOf(state, problem)} word />
 			)}
-			{cost !== null && (
+			{cost !== null && problem?.kind !== 'gone' && (
 				<span className="tl-cost" title="Cost of this conversation so far">
 					{money(cost)}
 				</span>

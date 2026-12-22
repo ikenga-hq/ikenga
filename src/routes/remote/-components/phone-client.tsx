@@ -30,10 +30,10 @@ import { OPEN_NOTIFICATIONS_EVENT } from '@/lib/pwa/deeplink';
 import { useOnline } from '@/lib/pwa/use-online';
 import { type NotificationRow, notificationsMarkRead, type Project } from '@/lib/tauri-cmd';
 import type { SessionRow } from '@/lib/transport/chat-client';
-import { EngineMark, SessionStateMark } from '@/shell/conversations/marks';
+import { EngineLogo, engineName } from '@/conversation/engine-logo';
+import { StateMark } from '@/conversation/state-mark';
 import {
 	conversationTitle,
-	engineName,
 	inProject,
 	refreshConversations,
 	rememberSessionKind,
@@ -173,18 +173,16 @@ export default function PhoneClient() {
 	if (status && view.kind === 'new-session') {
 		return (
 			<Frame fixed>
-				<ScreenHead title="New session" onBack={back} touch />
-				<div className="min-h-0 flex-1 overflow-y-auto">
-					<NewConversation
-						touch
-						projectId={view.projectId ?? null}
-						onCreated={(sessionId) => {
-							rememberSessionKind('conversation');
-							open({ kind: 'session', sessionId }, { replace: true });
-							void refreshConversations();
-						}}
-					/>
-				</div>
+				<NewConversation
+					touch
+					projectId={view.projectId ?? null}
+					onCancel={back}
+					onCreated={(sessionId) => {
+						rememberSessionKind('conversation');
+						open({ kind: 'session', sessionId }, { replace: true });
+						void refreshConversations();
+					}}
+				/>
 			</Frame>
 		);
 	}
@@ -398,8 +396,8 @@ export default function PhoneClient() {
 const ENLARGE =
 	'[&_button]:min-h-11 [&_button]:min-w-11 [&_button]:text-[14px] [&_select]:min-h-11 [&_select]:!text-[16px] [&_input]:min-h-11 [&_input]:!text-[16px] [&_textarea]:!text-[16px] [&_form_p]:!text-[13px] [&_form_button]:grid [&_form_button]:place-items-center';
 
-/** The phone's own frame. `fixed` screens scroll inside themselves and shrink
- *  when the keyboard opens, so what is at the bottom stays above it. */
+/** The phone's own frame. `fixed` screens scroll inside themselves; the message
+ *  box keeps itself above the keyboard. */
 function Frame({
 	fixed,
 	enlarge,
@@ -411,13 +409,11 @@ function Frame({
 	enlarge?: boolean;
 	children: ReactNode;
 }) {
-	const visible = useVisibleHeight(Boolean(fixed));
 	return (
 		<div
 			data-state="remote-client"
 			data-density="spacious"
 			className={`${D05_FOCUS} ${enlarge ? ENLARGE : ''} flex flex-col items-center bg-[var(--bg-base)] text-[length:var(--body-size)] text-[var(--fg)] ${fixed ? 'h-dvh overflow-hidden' : 'min-h-dvh'}`}
-			style={visible}
 		>
 			<div
 				className={`flex w-full min-w-0 max-w-[480px] flex-col ${fixed ? 'h-full min-h-0 overflow-hidden' : 'min-h-dvh'}`}
@@ -426,35 +422,6 @@ function Frame({
 			</div>
 		</div>
 	);
-}
-
-/** What the on-screen keyboard leaves visible. `dvh` ignores it on iOS. */
-function useVisibleHeight(on: boolean): { height: string; transform: string } | undefined {
-	const [style, setStyle] = useState<{ height: string; transform: string }>();
-	useEffect(() => {
-		const vv = window.visualViewport;
-		if (!on || !vv) {
-			setStyle(undefined);
-			return;
-		}
-		const resize = () => {
-			// Pinch zoom also shrinks it; leave the page alone then.
-			const covered = vv.scale === 1 && window.innerHeight - vv.height > 1;
-			setStyle(
-				covered || vv.offsetTop > 0
-					? { height: `${vv.height}px`, transform: `translateY(${vv.offsetTop}px)` }
-					: undefined
-			);
-		};
-		resize();
-		vv.addEventListener('resize', resize);
-		vv.addEventListener('scroll', resize);
-		return () => {
-			vv.removeEventListener('resize', resize);
-			vv.removeEventListener('scroll', resize);
-		};
-	}, [on]);
-	return style;
 }
 
 function TabBar({
@@ -542,7 +509,7 @@ function Item({
 	return (
 		<li className="border-b border-[var(--border-soft)] pb-3.5 pt-3">
 			<div className="mb-2 flex items-center gap-2">
-				{engine && <EngineMark engine={engine} size={16} />}
+				{engine && <EngineLogo engine={engine} size={16} />}
 				<h2 className="m-0 min-w-0 flex-1 truncate text-[16px] font-semibold">{title}</h2>
 				{place && <span className="shrink-0 text-[13px] text-[var(--fg-muted)]">{place}</span>}
 			</div>
@@ -658,7 +625,6 @@ function AskItem({
 	onSession: (id: string) => void;
 	onChanged: () => void;
 }) {
-	const [error, setError] = useState<string | null>(null);
 	const sessionId = rowSessionId(row);
 	const isQuestion = asKnownNotificationAction(row.action)?.kind === 'open.session';
 	const parts = row.body?.split(' · ') ?? [];
@@ -676,11 +642,6 @@ function AskItem({
 			place={session ? projectName(session, projects) : parts.length > 1 ? parts.at(-1) : undefined}
 		>
 			{children}
-			{error && (
-				<p role="alert" className="m-0 mt-2 text-[14px] text-[var(--danger-text)]">
-					{error}
-				</p>
-			)}
 		</Item>
 	);
 	const open = sessionId ? () => onSession(sessionId) : undefined;
@@ -706,14 +667,15 @@ function AskItem({
 				blocked={inboxCardReason(row, status, routedDevice)}
 				onOpen={open}
 				onDecide={async (allow) => {
-					setError(null);
 					try {
 						await permissionDecide(row.id, allow ? 'allow_once' : 'deny');
 					} catch (e) {
 						const { code, message } = parseAccessError(e);
-						setError(decideErrorCopy(code, message));
+						// The card says it, and offers the buttons again.
+						throw new Error(decideErrorCopy(code, message));
+					} finally {
+						onChanged();
 					}
-					onChanged();
 				}}
 			/>
 		);
@@ -844,9 +806,11 @@ function ChatsTab({
 							onClick={() => onSession(r.id)}
 							className="grid min-h-16 w-full grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-x-2.5 py-2.5 text-left -outline-offset-2"
 						>
-							<SessionStateMark state={r.state} className="size-3" />
+							<span aria-hidden="true" className="flex shrink-0">
+								<StateMark state={r.state} />
+							</span>
 							<span className="flex min-w-0 items-center gap-2 text-[16px] font-medium">
-								<EngineMark engine={r.engine_id} size={16} />
+								<EngineLogo engine={r.engine_id} size={16} />
 								<span className="truncate">{conversationTitle(r)}</span>
 							</span>
 							<span className="text-[13px] text-[var(--fg-muted)]">{sessionTime(r)}</span>

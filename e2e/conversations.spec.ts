@@ -241,6 +241,42 @@ test('phone: a tap on an approval opens its conversation', async ({ page }) => {
 	await expect(page).toHaveURL(/\/remote\?session=s1$/, { timeout: 60_000 });
 });
 
+test('inbox: A and D answer the card that has focus, and only it', async ({ page }) => {
+	const mock = await phone(page);
+	const terminal = (id: number, target: string) =>
+		note(id, {
+			source: 'iyke.hooks',
+			body: `${target} · terminal t1 · shop`,
+			action: {
+				kind: 'permission.decide',
+				via: 'hooks',
+				requestId: `h${id}`,
+				terminalId: 't1',
+				tool: 'Bash',
+				target,
+			},
+		});
+	mock.respond('notifications_list', [...ASKS, terminal(5, 'bun test'), terminal(6, 'rm -r dist')]);
+	await page.goto('/remote', { waitUntil: 'domcontentloaded' });
+	const cards = page.getByRole('region', { name: /wants to run a command/ });
+	await expect(cards).toHaveCount(3, { timeout: 60_000 });
+	const decided = () =>
+		mock.calls
+			.filter((c) => c.cmd === 'permission_decide')
+			.map((c) => c.args as Record<string, unknown>);
+
+	// Nothing has focus: the letters do nothing.
+	await page.keyboard.press('a');
+	expect(decided()).toEqual([]);
+	await cards.filter({ hasText: 'bun test' }).focus();
+	await page.keyboard.press('a');
+	await expect.poll(decided).toEqual([{ notificationId: 5, decision: 'allow_once' }]);
+	await cards.filter({ hasText: 'rm -r dist' }).focus();
+	await page.keyboard.press('d');
+	await expect.poll(decided).toHaveLength(2);
+	expect(decided()[1]).toEqual({ notificationId: 6, decision: 'deny' });
+});
+
 test('phone: the single screen while conversations are off', async ({ page }) => {
 	const mock = await phone(page, false);
 	await page.goto('/', { waitUntil: 'domcontentloaded' });
