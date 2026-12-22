@@ -32,6 +32,8 @@ vi.mock('@/lib/pkg/use-activity-bar-entries');
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	...(await orig<typeof import('@/lib/tauri-cmd')>()),
 	projectArtifactsWalk: vi.fn(async () => []),
+	pkgKernelStatus: vi.fn(async () => ({ installed: [], registries: {}, api_version: 5 })),
+	agentOpsListJobs: vi.fn(async () => ({ ok: true, daemon_up: true, daemon_pid: 1, jobs: [] })),
 }));
 vi.mock('@/lib/shell/files-store', () => {
 	const filesState = {
@@ -133,7 +135,7 @@ describe('WP-04 Explorer DoD and Invariants', () => {
 		expect(screen.getByRole('button', { name: /Sessions/ })).toBeTruthy();
 		expect(screen.getByRole('button', { name: /Ngwa · project/ })).toBeTruthy();
 		expect(screen.getByRole('button', { name: /Automations/ })).toBeTruthy();
-		expect(screen.getByRole('button', { name: /Todos/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /To-dos/ })).toBeTruthy();
 		expect(screen.getByRole('button', { name: /Scratchpads/ })).toBeTruthy();
 		expect(screen.getByRole('button', { name: /Views/ })).toBeTruthy();
 	});
@@ -311,13 +313,13 @@ describe('WP-04 Explorer DoD and Invariants', () => {
 		// Test Automations empty state
 		const autoDef = builtInSections.find((s) => s.id === 'automations');
 		expect(autoDef).toBeTruthy();
-		const { getByText: getByTextAuto } = render(
+		const { getByText: getByTextAuto, findByText: findByTextAuto } = render(
 			<QueryClientProvider client={queryClient}>
 				{autoDef!.render({ projectId: 'royalti-co' })}
 			</QueryClientProvider>
 		);
-		expect(getByTextAuto('Nothing scheduled')).toBeTruthy();
-		expect(getByTextAuto('New schedule')).toBeTruthy();
+		expect(await findByTextAuto('Nothing scheduled')).toBeTruthy();
+		expect(getByTextAuto('Open automations')).toBeTruthy();
 	});
 
 	it('DoD 7: a11y line — single pointer Move up / Move down and WCAG 2.5.8 sizing', () => {

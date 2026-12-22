@@ -1966,8 +1966,8 @@ mod tests {
             assert_eq!(bad_up["code"], "io_error");
             assert_eq!(std::fs::read(&file).unwrap(), b"{ not json");
 
-            // The desktop policy is unchanged: a missing config is io_error,
-            // and its upsert creates nothing.
+            // `MissingConfig::Error`: a missing config is io_error, and its
+            // upsert creates nothing.
             std::fs::remove_dir_all(d.home.join(".atelier")).unwrap();
             let desk = agent_ops::list_jobs(Some(&d.home), MissingConfig::Error)
                 .await

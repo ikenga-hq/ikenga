@@ -30,7 +30,7 @@ export function Section<T>({
 	failed: string;
 	children: ReactNode;
 }) {
-	if (part.state === 'ready' && part.rows.length === 0) return null;
+	if (part.state === 'ready' && part.rows.length === 0 && !part.error) return null;
 	return (
 		<section
 			aria-labelledby={`home-${id}`}
@@ -64,7 +64,16 @@ export function Section<T>({
 				) : part.state === 'failed' ? (
 					<Failed what={failed} why={part.error} onRetry={part.retry} />
 				) : (
-					<ul className="divide-y divide-border-soft">{children}</ul>
+					<>
+						{part.error && (
+							<Failed
+								what={`${failed}. This may be out of date.`}
+								why={part.error}
+								onRetry={part.retry}
+							/>
+						)}
+						<ul className="divide-y divide-border-soft">{children}</ul>
+					</>
 				)}
 			</div>
 		</section>

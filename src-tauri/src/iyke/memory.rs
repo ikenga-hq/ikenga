@@ -24,6 +24,8 @@ use uuid::Uuid;
 use crate::commands::db::PaDb;
 use crate::commands::projects::get_active_project_id;
 
+use super::work_lists::{self, TodoPatch};
+
 /// Wake handle for the timer firing loop. When a new timer is scheduled
 /// or an existing one cancelled, the request handler calls `notify_one`
 /// so the loop re-reads the next-pending row without waiting for its
@@ -49,8 +51,6 @@ const MAX_SCRATCHPAD_BYTES: usize = 1_000_000;
 const MAX_KV_VALUE_BYTES: usize = 64_000;
 const NAME_PATTERN_MAX: usize = 120;
 const KV_KEY_MAX: usize = 200;
-const TITLE_MAX: usize = 300;
-const BODY_MAX: usize = 100_000;
 const LOCK_DEFAULT_TTL_MS: i64 = 60_000;
 const LOCK_MAX_TTL_MS: i64 = 600_000;
 const LOCK_WAIT_MAX_MS: u64 = 30_000;
@@ -219,6 +219,10 @@ pub struct ScratchpadWriteBody {
     pub scope: Option<String>,
     pub name: String,
     pub body: String,
+    /// Who is writing: "you" for the app, "@seat" for an agent.
+    pub by: Option<String>,
+    /// The `updated_at` the writer read; 0 when it must not exist yet.
+    pub if_updated_at: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -228,6 +232,7 @@ pub struct ScratchpadAppendBody {
     pub body: String,
     #[serde(default = "default_true")]
     pub with_separator: bool,
+    pub by: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -260,6 +265,7 @@ struct ScratchpadInfo {
     id: String,
     name: String,
     updated_at: i64,
+    updated_by: Option<String>,
     preview: String,
 }
 
@@ -280,45 +286,21 @@ pub async fn post_scratchpad_write(
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     validate_name(&body.name)?;
     let scope = resolve_scope(&pool, body.scope).await?;
-    let now = now_ms();
-    let id = Uuid::new_v4().to_string();
-    sqlx::query(
-        "INSERT INTO iyke_scratchpads (id, scope, name, body, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(scope, name) DO UPDATE SET
-             body = excluded.body,
-             updated_at = MAX(iyke_scratchpads.updated_at + 1, excluded.updated_at)",
+    let by = work_lists::writer(body.by.as_deref())?;
+    let (final_id, updated_at) = work_lists::write_pad(
+        &pool,
+        &scope,
+        &body.name,
+        &body.body,
+        by.as_deref(),
+        body.if_updated_at,
+        now_ms(),
     )
-    .bind(&id)
-    .bind(&scope)
-    .bind(&body.name)
-    .bind(&body.body)
-    .bind(now)
-    .bind(now)
-    .execute(&pool)
-    .await
-    .map_err(|e| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("scratchpad write: {e}"),
-        )
-    })?;
-    let (final_id, updated_at): (String, i64) =
-        sqlx::query_as("SELECT id, updated_at FROM iyke_scratchpads WHERE scope = ? AND name = ?")
-            .bind(&scope)
-            .bind(&body.name)
-            .fetch_one(&pool)
-            .await
-            .map_err(|e| {
-                err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("scratchpad lookup: {e}"),
-                )
-            })?;
+    .await?;
     scratchpad_changed(&scope, &body.name, updated_at, false);
     let _ = app.emit(
         "iyke://scratchpad-changed",
-        json!({ "scope": scope, "name": body.name, "action": "write", "updated_at": updated_at }),
+        json!({ "scope": scope, "name": body.name, "action": "write", "updated_at": updated_at, "by": by }),
     );
     Ok(Json(
         json!({ "id": final_id, "scope": scope, "updated_at": updated_at }),
@@ -343,6 +325,7 @@ pub async fn post_scratchpad_append(
             "body > 1 MB".to_string(),
         ));
     }
+    let by = work_lists::writer(body.by.as_deref())?;
     let now = now_ms();
     let separator = if body.with_separator {
         format!("\n\n---\n_{}_\n\n", chrono_like(now))
@@ -352,10 +335,11 @@ pub async fn post_scratchpad_append(
     let append_body = format!("{separator}{}", body.body);
     let id = Uuid::new_v4().to_string();
     let result: Option<(String, i64)> = sqlx::query_as(
-        "INSERT INTO iyke_scratchpads (id, scope, name, body, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+        "INSERT INTO iyke_scratchpads (id, scope, name, body, created_at, updated_at, updated_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(scope, name) DO UPDATE SET
              body = iyke_scratchpads.body || ?,
+             updated_by = excluded.updated_by,
              updated_at = MAX(iyke_scratchpads.updated_at + 1, excluded.updated_at)
          WHERE length(CAST(iyke_scratchpads.body AS BLOB)) + ? <= ?
          RETURNING id, updated_at",
@@ -366,6 +350,7 @@ pub async fn post_scratchpad_append(
     .bind(&body.body)
     .bind(now)
     .bind(now)
+    .bind(&by)
     .bind(&append_body)
     .bind(append_body.len() as i64)
     .bind(MAX_SCRATCHPAD_BYTES as i64)
@@ -386,7 +371,7 @@ pub async fn post_scratchpad_append(
     scratchpad_changed(&scope, &body.name, updated_at, false);
     let _ = app.emit(
         "iyke://scratchpad-changed",
-        json!({ "scope": scope, "name": body.name, "action": "append", "updated_at": updated_at }),
+        json!({ "scope": scope, "name": body.name, "action": "append", "updated_at": updated_at, "by": by }),
     );
     Ok(Json(
         json!({ "id": final_id, "scope": scope, "updated_at": updated_at }),
@@ -412,23 +397,8 @@ pub async fn get_scratchpad_read(
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     validate_name(&q.name)?;
     let scope = resolve_scope(&pool, q.scope).await?;
-    let row: Option<(String, String, i64)> = sqlx::query_as(
-        "SELECT id, body, updated_at FROM iyke_scratchpads WHERE scope = ? AND name = ?",
-    )
-    .bind(&scope)
-    .bind(&q.name)
-    .fetch_optional(&pool)
-    .await
-    .map_err(|e| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("scratchpad read: {e}"),
-        )
-    })?;
-    match row {
-        Some((id, body, updated_at)) => Ok(Json(json!({
-            "id": id, "scope": scope, "name": q.name, "body": body, "updated_at": updated_at
-        }))),
+    match work_lists::pad_json(&pool, &scope, &q.name).await? {
+        Some(pad) => Ok(Json(pad)),
         None => Err(err(
             StatusCode::NOT_FOUND,
             "scratchpad not found".to_string(),
@@ -523,7 +493,7 @@ pub async fn get_scratchpad_list(
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let scope = resolve_scope(&pool, q.scope).await?;
     let rows = sqlx::query(
-        "SELECT id, name, body, updated_at FROM iyke_scratchpads WHERE scope = ? ORDER BY updated_at DESC",
+        "SELECT id, name, body, updated_at, updated_by FROM iyke_scratchpads WHERE scope = ? ORDER BY updated_at DESC",
     )
     .bind(&scope)
     .fetch_all(&pool)
@@ -538,6 +508,7 @@ pub async fn get_scratchpad_list(
                 id: r.get("id"),
                 name: r.get("name"),
                 updated_at: r.get("updated_at"),
+                updated_by: r.get("updated_by"),
                 preview,
             }
         })
@@ -549,6 +520,8 @@ pub async fn get_scratchpad_list(
 pub struct ScratchpadDeleteBody {
     pub scope: Option<String>,
     pub name: String,
+    pub by: Option<String>,
+    pub if_updated_at: Option<i64>,
 }
 
 pub async fn post_scratchpad_delete(
@@ -561,22 +534,13 @@ pub async fn post_scratchpad_delete(
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let scope = resolve_scope(&pool, body.scope).await?;
-    sqlx::query("DELETE FROM iyke_scratchpads WHERE scope = ? AND name = ?")
-        .bind(&scope)
-        .bind(&body.name)
-        .execute(&pool)
-        .await
-        .map_err(|e| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("scratchpad delete: {e}"),
-            )
-        })?;
+    let by = work_lists::writer(body.by.as_deref())?;
+    work_lists::delete_pad(&pool, &scope, &body.name, by.as_deref(), body.if_updated_at).await?;
     let updated_at = next_scratchpad_version();
     scratchpad_changed(&scope, &body.name, updated_at, true);
     let _ = app.emit(
         "iyke://scratchpad-changed",
-        json!({ "scope": scope, "name": body.name, "action": "delete", "updated_at": updated_at }),
+        json!({ "scope": scope, "name": body.name, "action": "delete", "updated_at": updated_at, "by": by }),
     );
     Ok(Json(json!({ "ok": true })))
 }
@@ -992,6 +956,20 @@ pub async fn post_agent_register(
 // Todos
 // ═══════════════════════════════════════════════════════════════════════
 
+/// A to-do changed: every list showing it reads it again.
+fn todo_changed(app: &AppHandle, action: &str, todo: &Value) {
+    let _ = app.emit(
+        "iyke://todo-changed",
+        json!({
+            "scope": todo["scope"],
+            "id": todo["id"],
+            "action": action,
+            "updated_at": todo["updated_at"],
+            "by": todo["updated_by"],
+        }),
+    );
+}
+
 #[derive(Deserialize)]
 pub struct TodoCreateBody {
     pub scope: Option<String>,
@@ -1001,10 +979,13 @@ pub struct TodoCreateBody {
     pub tags: Vec<String>,
     pub assignee: Option<String>,
     pub blocker_id: Option<String>,
+    /// Who is adding it: "you" for the app, "@seat" for an agent.
+    pub by: Option<String>,
 }
 
 pub async fn post_todo_create(
     Extension(db): Extension<Arc<PaDb>>,
+    Extension(app): Extension<AppHandle>,
     Json(body): Json<TodoCreateBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
     let pool = db
@@ -1012,36 +993,22 @@ pub async fn post_todo_create(
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let scope = resolve_scope(&pool, body.scope).await?;
-    if body.title.is_empty() || body.title.chars().count() > TITLE_MAX {
-        return Err(err(StatusCode::BAD_REQUEST, "title length".to_string()));
-    }
-    if let Some(b) = &body.body {
-        if b.len() > BODY_MAX {
-            return Err(err(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "body > 100 KB".to_string(),
-            ));
-        }
-    }
-    let id = Uuid::new_v4().to_string();
+    let by = work_lists::writer(body.by.as_deref())?;
     let now = now_ms();
-    let tags_json = serde_json::to_string(&body.tags).unwrap_or_else(|_| "[]".to_string());
-    sqlx::query(
-        "INSERT INTO iyke_todos (id, scope, title, body, status, tags, blocker_id, assignee, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)",
-    )
-    .bind(&id)
-    .bind(&scope)
-    .bind(&body.title)
-    .bind(&body.body)
-    .bind(&tags_json)
-    .bind(&body.blocker_id)
-    .bind(&body.assignee)
-    .bind(now)
-    .bind(now)
-    .execute(&pool)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("todo create: {e}")))?;
+    let patch = TodoPatch {
+        title: Some(body.title),
+        body: body.body,
+        assignee: body.assignee,
+        blocker_id: body.blocker_id,
+        tags: Some(body.tags),
+        status: None,
+    };
+    let id = work_lists::create_todo(&pool, &scope, &patch, by.as_deref(), now).await?;
+    todo_changed(
+        &app,
+        "create",
+        &json!({ "scope": scope, "id": id, "updated_at": now, "updated_by": by }),
+    );
     Ok(Json(json!({ "id": id, "scope": scope, "created_at": now })))
 }
 
@@ -1062,51 +1029,14 @@ pub async fn get_todo_list(
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let scope = resolve_scope(&pool, q.scope).await?;
-    let mut sql = String::from(
-        "SELECT id, scope, title, body, status, tags, blocker_id, assignee, created_at, updated_at, completed_at
-         FROM iyke_todos WHERE scope = ?",
-    );
-    if q.status.is_some() {
-        sql.push_str(" AND status = ?");
-    }
-    if q.assignee.is_some() {
-        sql.push_str(" AND assignee = ?");
-    }
-    sql.push_str(" ORDER BY created_at DESC");
-    let mut qb = sqlx::query(&sql).bind(&scope);
-    if let Some(s) = &q.status {
-        qb = qb.bind(s);
-    }
-    if let Some(a) = &q.assignee {
-        qb = qb.bind(a);
-    }
-    let rows = qb
-        .fetch_all(&pool)
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("todo list: {e}")))?;
-    let mut todos: Vec<Value> = Vec::new();
-    for r in rows.iter() {
-        let tags_raw: String = r.get("tags");
-        let tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
-        if let Some(filter) = &q.tag {
-            if !tags.iter().any(|t| t == filter) {
-                continue;
-            }
-        }
-        todos.push(json!({
-            "id": r.get::<String, _>("id"),
-            "scope": r.get::<String, _>("scope"),
-            "title": r.get::<String, _>("title"),
-            "body": r.get::<Option<String>, _>("body"),
-            "status": r.get::<String, _>("status"),
-            "tags": tags,
-            "blocker_id": r.get::<Option<String>, _>("blocker_id"),
-            "assignee": r.get::<Option<String>, _>("assignee"),
-            "created_at": r.get::<i64, _>("created_at"),
-            "updated_at": r.get::<i64, _>("updated_at"),
-            "completed_at": r.get::<Option<i64>, _>("completed_at"),
-        }));
-    }
+    let todos = work_lists::list_todos(
+        &pool,
+        &scope,
+        q.status.as_deref(),
+        q.assignee.as_deref(),
+        q.tag.as_deref(),
+    )
+    .await?;
     Ok(Json(json!({ "scope": scope, "todos": todos })))
 }
 
@@ -1225,107 +1155,63 @@ pub async fn post_agent_inbox_ack(
 #[derive(Deserialize)]
 pub struct TodoIdBody {
     pub id: String,
+    pub by: Option<String>,
+    pub expect: Option<serde_json::Map<String, Value>>,
 }
 
 pub async fn post_todo_complete(
     Extension(db): Extension<Arc<PaDb>>,
+    Extension(app): Extension<AppHandle>,
     Json(body): Json<TodoIdBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let pool = db
-        .ensure_pool()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let now = now_ms();
-    let res = sqlx::query(
-        "UPDATE iyke_todos SET status = 'done', completed_at = ?, updated_at = ? WHERE id = ?",
-    )
-    .bind(now)
-    .bind(now)
-    .bind(&body.id)
-    .execute(&pool)
-    .await
-    .map_err(|e| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("todo complete: {e}"),
-        )
-    })?;
-    if res.rows_affected() == 0 {
-        return Err(err(StatusCode::NOT_FOUND, "todo not found".to_string()));
-    }
-    Ok(Json(json!({ "id": body.id, "completed_at": now })))
+    let done = TodoPatch {
+        status: Some("done".to_string()),
+        ..TodoPatch::default()
+    };
+    let todo = change_todo(&db, &app, &body.id, &done, body.by, body.expect).await?;
+    Ok(Json(
+        json!({ "id": body.id, "completed_at": todo["completed_at"] }),
+    ))
 }
 
 #[derive(Deserialize)]
 pub struct TodoUpdateBody {
     pub id: String,
-    pub status: Option<String>,
-    pub title: Option<String>,
-    pub body: Option<String>,
-    pub assignee: Option<String>,
-    pub blocker_id: Option<String>,
+    #[serde(flatten)]
+    pub patch: TodoPatch,
+    pub by: Option<String>,
+    /// `{field: the value the writer read}`; see `work_lists`.
+    pub expect: Option<serde_json::Map<String, Value>>,
 }
 
 pub async fn post_todo_update(
     Extension(db): Extension<Arc<PaDb>>,
+    Extension(app): Extension<AppHandle>,
     Json(body): Json<TodoUpdateBody>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
+    let todo = change_todo(&db, &app, &body.id, &body.patch, body.by, body.expect).await?;
+    Ok(Json(
+        json!({ "id": body.id, "updated_at": todo["updated_at"] }),
+    ))
+}
+
+async fn change_todo(
+    db: &PaDb,
+    app: &AppHandle,
+    id: &str,
+    patch: &TodoPatch,
+    by: Option<String>,
+    expect: Option<serde_json::Map<String, Value>>,
+) -> Result<Value, (StatusCode, String)> {
     let pool = db
         .ensure_pool()
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let mut sets: Vec<String> = Vec::new();
-    if body.status.is_some() {
-        sets.push("status = ?".to_string());
-    }
-    if body.title.is_some() {
-        sets.push("title = ?".to_string());
-    }
-    if body.body.is_some() {
-        sets.push("body = ?".to_string());
-    }
-    if body.assignee.is_some() {
-        sets.push("assignee = ?".to_string());
-    }
-    if body.blocker_id.is_some() {
-        sets.push("blocker_id = ?".to_string());
-    }
-    if sets.is_empty() {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "no fields to update".to_string(),
-        ));
-    }
-    sets.push("updated_at = ?".to_string());
-    let sql = format!("UPDATE iyke_todos SET {} WHERE id = ?", sets.join(", "));
-    let mut qb = sqlx::query(&sql);
-    if let Some(s) = &body.status {
-        qb = qb.bind(s);
-    }
-    if let Some(t) = &body.title {
-        qb = qb.bind(t);
-    }
-    if let Some(b) = &body.body {
-        qb = qb.bind(b);
-    }
-    if let Some(a) = &body.assignee {
-        qb = qb.bind(a);
-    }
-    if let Some(bk) = &body.blocker_id {
-        qb = qb.bind(bk);
-    }
-    let now = now_ms();
-    qb = qb.bind(now).bind(&body.id);
-    let res = qb.execute(&pool).await.map_err(|e| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("todo update: {e}"),
-        )
-    })?;
-    if res.rows_affected() == 0 {
-        return Err(err(StatusCode::NOT_FOUND, "todo not found".to_string()));
-    }
-    Ok(Json(json!({ "id": body.id, "updated_at": now })))
+    let by = work_lists::writer(by.as_deref())?;
+    let todo =
+        work_lists::change_todo(&pool, id, patch, by.as_deref(), expect.as_ref(), now_ms()).await?;
+    todo_changed(app, "update", &todo);
+    Ok(todo)
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1379,7 +1265,12 @@ pub async fn post_timer_schedule(
             .bind(agent_id)
             .fetch_optional(&pool)
             .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("timer agent: {e}")))?;
+            .map_err(|e| {
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("timer agent: {e}"),
+                )
+            })?;
         if known.is_none() {
             return Err(err(
                 StatusCode::BAD_REQUEST,
@@ -1944,21 +1835,21 @@ mod tests {
 
         for bad in [
             "seat:",
-            "seat:lead",             // no project
-            "seat:/lead",            // empty project
-            "seat:default/",         // trailing slash / empty name
-            "seat:default/lead/",    // trailing slash
-            "seat:default/a/b",      // extra '/'
-            "seat:a/b/c",            // extra '/'
-            "seat:Default/lead",     // uppercase project
-            "seat:default/Lead",     // uppercase name
-            "seat:-bad/lead",        // project must start [a-z0-9]
-            "seat:default/-lead",    // name must start [a-z0-9]
-            "seat:default/lead-",    // name must end [a-z0-9]
-            "seat:default/le_ad",    // '_' not in the seat charset
-            "seat:default/le.ad",    // '.' not in the seat charset
+            "seat:lead",          // no project
+            "seat:/lead",         // empty project
+            "seat:default/",      // trailing slash / empty name
+            "seat:default/lead/", // trailing slash
+            "seat:default/a/b",   // extra '/'
+            "seat:a/b/c",         // extra '/'
+            "seat:Default/lead",  // uppercase project
+            "seat:default/Lead",  // uppercase name
+            "seat:-bad/lead",     // project must start [a-z0-9]
+            "seat:default/-lead", // name must start [a-z0-9]
+            "seat:default/lead-", // name must end [a-z0-9]
+            "seat:default/le_ad", // '_' not in the seat charset
+            "seat:default/le.ad", // '.' not in the seat charset
             "seat:default/le ad",
-            "seat:de.fault/lead",    // '.' not in the project charset
+            "seat:de.fault/lead", // '.' not in the project charset
             "seat",
             "seats:default/lead",
         ] {

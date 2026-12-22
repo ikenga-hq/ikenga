@@ -53,7 +53,7 @@ pub async fn agent_ops_upsert_job(job: Value) -> Result<Value, String> {
     agent_ops::upsert_job(
         crate::platform::home_dir().as_deref(),
         job,
-        agent_ops::MissingConfig::Error,
+        agent_ops::MissingConfig::Empty,
     )
     .await
 }
@@ -70,7 +70,7 @@ pub async fn agent_ops_delete_job(job_id: String) -> Result<Value, String> {
 pub async fn agent_ops_list_jobs() -> Result<Value, String> {
     agent_ops::list_jobs(
         crate::platform::home_dir().as_deref(),
-        agent_ops::MissingConfig::Error,
+        agent_ops::MissingConfig::Empty,
     )
     .await
 }

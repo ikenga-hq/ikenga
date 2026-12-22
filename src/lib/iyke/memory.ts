@@ -7,15 +7,54 @@ import { listen, type UnlistenFn } from '@/lib/transport';
 
 import { iykeFetch } from './client';
 
+/** How the app signs what the person writes. Agents sign as their seat. */
+export const PERSON = 'you';
+
+/** The bridge answered, and said no. */
+export class BridgeError extends Error {
+	constructor(
+		readonly status: number,
+		readonly text: string
+	) {
+		super(text || `The local bridge answered ${status}`);
+		this.name = 'BridgeError';
+	}
+}
+
+/** Somebody else changed it first: nothing was written. */
+export class ChangedError<T> extends BridgeError {
+	constructor(
+		text: string,
+		/** What is stored now; `null` when it was deleted. */
+		readonly current: T | null
+	) {
+		super(409, text);
+		this.name = 'ChangedError';
+	}
+}
+
+async function refusal(res: Response): Promise<BridgeError> {
+	const text = await res.text();
+	if (res.status === 409) {
+		try {
+			const body = JSON.parse(text) as { error?: string; message?: string; current?: unknown };
+			if (body.error === 'changed') {
+				return new ChangedError(body.message ?? 'It changed', body.current ?? null);
+			}
+		} catch {
+			// Not the bridge's own refusal: reported as it came.
+		}
+	}
+	return new BridgeError(res.status, text);
+}
+
 async function postJson<T>(path: string, body: unknown): Promise<T> {
 	const res = await iykeFetch(path, {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify(body),
 	});
-	if (!res.ok) {
-		throw new Error(`iyke ${path} ${res.status}: ${await res.text()}`);
-	}
+	if (!res.ok) throw await refusal(res);
 	return (await res.json()) as T;
 }
 
@@ -33,7 +72,7 @@ async function getJson<T>(path: string, params?: Record<string, unknown>): Promi
 		if (res.status === 404) {
 			return null as unknown as T;
 		}
-		throw new Error(`iyke ${path} ${res.status}: ${await res.text()}`);
+		throw await refusal(res);
 	}
 	return (await res.json()) as T;
 }
@@ -44,6 +83,8 @@ export interface ScratchpadListEntry {
 	id: string;
 	name: string;
 	updated_at: number;
+	/** Who last wrote it, by their own word; `null` when they didn't say. */
+	updated_by?: string | null;
 	preview: string;
 }
 export interface ScratchpadListResponse {
@@ -55,6 +96,7 @@ export interface ScratchpadChangedEvent {
 	name: string;
 	action: 'write' | 'append' | 'delete';
 	updated_at?: number;
+	by?: string | null;
 }
 
 export interface ScratchpadReadResponse {
@@ -63,6 +105,7 @@ export interface ScratchpadReadResponse {
 	name: string;
 	body: string;
 	updated_at: number;
+	updated_by?: string | null;
 }
 
 export function listenScratchpadChanges(
@@ -79,15 +122,26 @@ export function listScratchpads(scope?: string) {
 export function readScratchpad(name: string, scope?: string) {
 	return getJson<ScratchpadReadResponse | null>('/iyke/scratchpad/read', { scope, name });
 }
-export function writeScratchpad(name: string, body: string, scope?: string) {
+/** Save what the person wrote. `readAt` is the version it was written over
+ *  (`0`: there was none); if that is no longer the stored one, nothing is
+ *  written and this throws `ChangedError`. */
+export function writeScratchpad(name: string, body: string, scope: string, readAt: number) {
 	return postJson<{ id: string; scope: string; updated_at: number }>('/iyke/scratchpad/write', {
-		scope: scope ?? null,
+		scope,
 		name,
 		body,
+		by: PERSON,
+		if_updated_at: readAt,
 	});
 }
-export function deleteScratchpad(name: string, scope?: string) {
-	return postJson<{ ok: boolean }>('/iyke/scratchpad/delete', { scope: scope ?? null, name });
+/** Throws `ChangedError` when it changed since `readAt`. */
+export function deleteScratchpad(name: string, scope: string, readAt: number) {
+	return postJson<{ ok: boolean }>('/iyke/scratchpad/delete', {
+		scope,
+		name,
+		by: PERSON,
+		if_updated_at: readAt,
+	});
 }
 
 // ── Todos ────────────────────────────────────────────────────────────
@@ -106,7 +160,29 @@ export interface Todo {
 	created_at: number;
 	updated_at: number;
 	completed_at: number | null;
+	/** By their own word; `null` when they didn't say. */
+	created_by?: string | null;
+	updated_by?: string | null;
 }
+
+/** What a change to a to-do can set. An empty string clears notes and assignee. */
+export type TodoPatch = Partial<Pick<Todo, 'status' | 'title' | 'tags'>> & {
+	body?: string;
+	assignee?: string;
+};
+
+export interface TodoChangedEvent {
+	scope: string;
+	id: string;
+	action: 'create' | 'update';
+}
+
+export function listenTodoChanges(
+	callback: (payload: TodoChangedEvent) => void
+): Promise<UnlistenFn> {
+	return listen<TodoChangedEvent>('iyke://todo-changed', (event) => callback(event.payload));
+}
+
 export interface TodoListResponse {
 	scope: string;
 	todos: Todo[];
@@ -121,37 +197,26 @@ export function listTodos(opts?: {
 	return getJson<TodoListResponse>('/iyke/todo/list', opts);
 }
 
-export function createTodo(args: {
-	scope?: string;
-	title: string;
-	body?: string;
-	tags?: string[];
-	assignee?: string;
-	blocker_id?: string;
-}) {
+export function createTodo(args: { scope: string; title: string; assignee?: string }) {
 	return postJson<{ id: string; scope: string; created_at: number }>('/iyke/todo/create', {
-		scope: args.scope ?? null,
-		title: args.title,
-		body: args.body ?? null,
-		tags: args.tags ?? [],
-		assignee: args.assignee ?? null,
-		blocker_id: args.blocker_id ?? null,
+		...args,
+		by: PERSON,
 	});
 }
 
-export function updateTodo(args: {
-	id: string;
-	status?: TodoStatus;
-	title?: string;
-	body?: string;
-	assignee?: string;
-	blocker_id?: string;
-}) {
-	return postJson<{ id: string; updated_at: number }>('/iyke/todo/update', args);
-}
-
-export function completeTodo(id: string) {
-	return postJson<{ id: string; completed_at: number }>('/iyke/todo/complete', { id });
+/** Change a to-do the person is looking at. `seen` is that to-do: if a field
+ *  being set is no longer what they saw, nothing is written and this throws
+ *  `ChangedError`. Other fields may have moved on. */
+export function updateTodo(seen: Todo, patch: TodoPatch) {
+	const expect = Object.fromEntries(
+		Object.keys(patch).map((k) => [k, seen[k as keyof TodoPatch] ?? null])
+	);
+	return postJson<{ id: string; updated_at: number }>('/iyke/todo/update', {
+		id: seen.id,
+		...patch,
+		by: PERSON,
+		expect,
+	});
 }
 
 // ── Timers ───────────────────────────────────────────────────────────
