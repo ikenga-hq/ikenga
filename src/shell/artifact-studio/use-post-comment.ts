@@ -6,7 +6,8 @@ import { commentCreate, pinScreenshotWrite } from '@/lib/tauri-cmd';
 import { errorText } from '@/lib/work-lists/words';
 import { useMayNot } from '@/shell/automations/use-access';
 import { useCommentsChanged } from './comments';
-import { asksYou, holdComment, type Place, sendComment } from './send-to';
+import { holdComment } from './held-comments';
+import { asksYou, type Place, sendComment } from './send-to';
 
 export interface NewComment {
 	selector: string;
@@ -45,7 +46,7 @@ export function usePostComment(path: string) {
 				changed();
 				if (mayNotSend) return { said: 'Saved for the others here.', sent: true };
 				if (to.kind === 'session' && asksYou(to)) {
-					holdComment(id, to.id);
+					await holdComment(id, to.id);
 					return { said: `Saved. It goes to ${to.name} once you have answered it.`, sent: true };
 				}
 				try {

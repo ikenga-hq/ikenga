@@ -25,7 +25,7 @@ import { domInspectorSlot } from '@/shell/artifact-studio/dom-inspector';
 import { InterruptedSwap } from '@/shell/artifact-studio/interrupted-swap';
 import type { PickResult } from '@/shell/artifact-studio/pick-result';
 import { pickRenderer } from '@/shell/artifact-studio/renderers';
-import { useSendHeld, useSendTo } from '@/shell/artifact-studio/send-to';
+import { useSendTo } from '@/shell/artifact-studio/send-to';
 import { SessionTab } from '@/shell/artifact-studio/session-tab';
 import { type Mode, SCREENS, type Screen, StudioBar } from '@/shell/artifact-studio/studio-bar';
 import { StudioCommentMode } from '@/shell/artifact-studio/studio-comment-mode';
@@ -104,11 +104,6 @@ export function StudioLoupe({ path, paneId }: StudioLoupeProps) {
 
 	const comments = useComments(path);
 	const sending = useSendTo(path, paneId);
-	const ids = useMemo(
-		() => (comments.all ?? []).filter((c) => c.status !== 'resolved').map((c) => c.id),
-		[comments.all]
-	);
-	useSendHeld(ids, sending.place);
 	const [picked, setPicked] = useState<number | null>(null);
 	const [missing, setMissing] = useState<number[]>([]);
 	const versions = useVersions(path);

@@ -24,6 +24,12 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 		if (h.readFails) throw new Error('database is locked');
 		return h.comments.map((c) => ({ ...c }));
 	},
+	commentGet: async (id: number) => {
+		if (h.readFails) throw new Error('database is locked');
+		const found = h.comments.find((c) => c.id === id);
+		if (!found) throw new Error(`comment ${id} not found`);
+		return { ...found };
+	},
 	commentCreate: async (c: Record<string, unknown>) => {
 		if (h.saveFails) throw new Error('disk is full');
 		const made = {
@@ -65,7 +71,8 @@ import { useToastStore } from '@/lib/toast';
 import { useTerminalStore } from '@/terminal/session-store';
 import { CommentCard } from './comment-card';
 import { useComments } from './comments';
-import { resetHeldForTests, useSendHeld, useSendTo } from './send-to';
+import { HeldComments, holdComment, letGo, resetHeldForTests } from './held-comments';
+import { useSendTo } from './send-to';
 import { SessionTab } from './session-tab';
 
 const PATH = '/p/a.html';
@@ -94,10 +101,6 @@ const asks = (terminal: string) => ({
 function Studio() {
 	const comments = useComments(PATH);
 	const sending = useSendTo(PATH, 'p1');
-	useSendHeld(
-		(comments.all ?? []).map((c) => c.id),
-		sending.place
-	);
 	return (
 		<SessionTab
 			path={PATH}
@@ -113,8 +116,15 @@ function Studio() {
 let client: QueryClient;
 const show = (what: React.ReactNode) => {
 	client = new QueryClient();
-	return render(<QueryClientProvider client={client}>{what}</QueryClientProvider>);
+	return render(app(what));
 };
+/** With the app's one sender, whatever is open. */
+const app = (what: React.ReactNode) => (
+	<QueryClientProvider client={client}>
+		{what}
+		<HeldComments />
+	</QueryClientProvider>
+);
 const comment = async (text: string) => {
 	const box = await screen.findByLabelText('Comment on the whole page');
 	await user.type(box, text);
@@ -182,11 +192,7 @@ it('waits while that session asks you something, and goes once it doesn’t', as
 	expect(h.route).not.toHaveBeenCalled();
 
 	h.needs = { rows: [], state: 'ready' };
-	rerender(
-		<QueryClientProvider client={client}>
-			<Studio />
-		</QueryClientProvider>
-	);
+	rerender(app(<Studio />));
 	// Not at once: it often asks the next thing right away.
 	expect(await screen.findByText(/^Goes to Session .* in a moment\.$/)).toBeTruthy();
 	expect(h.route).not.toHaveBeenCalled();
@@ -197,12 +203,7 @@ it('waits while that session asks you something, and goes once it doesn’t', as
 it('a next request within that moment holds it again, and several go one at a time', async () => {
 	h.needs = { rows: [asks('t1')], state: 'ready' };
 	const { rerender } = show(<Studio />);
-	const again = () =>
-		rerender(
-			<QueryClientProvider client={client}>
-				<Studio />
-			</QueryClientProvider>
-		);
+	const again = () => rerender(app(<Studio />));
 	await screen.findByLabelText(/^Send to: Session/);
 	await comment('One');
 	await screen.findByText(/^Goes to Session/);
@@ -232,11 +233,7 @@ it('a held comment says why it still waits, and can be copied instead', async ()
 	await comment('Bigger');
 	await screen.findByText(/^Goes to Session/);
 	h.needs = { rows: [], state: 'failed' };
-	rerender(
-		<QueryClientProvider client={client}>
-			<Studio />
-		</QueryClientProvider>
-	);
+	rerender(app(<Studio />));
 	expect(await screen.findByText(/^Waits: can’t tell whether Session .* is asking/)).toBeTruthy();
 	h.copied.mockRejectedValueOnce(new Error('denied'));
 	await user.click(screen.getByRole('button', { name: 'Copy instead' }));
@@ -340,3 +337,88 @@ it('beside the page: names the part, and Escape keeps what was typed', async () 
 	expect(h.comments[0]).toMatchObject({ selector: 'h1', text: 'Put this first' });
 	expect(Object.keys(localStorage).filter((k) => k.includes('comment.'))).toEqual([]);
 });
+
+const held = (n: number) =>
+	Array.from({ length: n }, (_, i) => ({
+		id: i + 1,
+		text: `Comment ${i + 1}`,
+		selector: 'p',
+		sink: null,
+		status: 'open',
+		createdAt: Date.now(),
+	}));
+
+it('held from the plain viewer, it is sent with no studio open', async () => {
+	h.needs = { rows: [asks('t1')], state: 'ready' };
+	const card = <CommentCard pick={PICK} at={{ x: 5, y: 5 }} path={PATH} onClose={() => {}} />;
+	const { rerender } = show(card);
+	await user.type(screen.getByLabelText('Your comment'), 'Bigger');
+	await user.click(await screen.findByRole('button', { name: 'Send' }));
+	await waitFor(() => expect(said()[0]).toMatch(/It goes to Session .* once/));
+	h.needs = { rows: [], state: 'ready' };
+	rerender(app(null));
+	await waitFor(() => expect(h.route).toHaveBeenCalledTimes(1), { timeout: 4_000 });
+	await waitFor(() => expect(said().at(-1)).toMatch(/^Sent to Session/));
+}, 10_000);
+
+it('two studios, and a second window: it is sent once', async () => {
+	h.comments = held(1);
+	await holdComment(1, 't1');
+	client = new QueryClient();
+	render(app(<Studio />));
+	render(app(<Studio />));
+	await waitFor(() => expect(h.route).toHaveBeenCalledTimes(1), { timeout: 4_000 });
+	await new Promise((r) => setTimeout(r, 1_000));
+	expect(h.route).toHaveBeenCalledTimes(1);
+	expect(said()).toHaveLength(1);
+}, 10_000);
+
+it('done, deleted or sent by hand while it was held: not sent', async () => {
+	h.comments = held(3);
+	for (const id of [1, 2, 3]) await holdComment(id, 't1');
+	Object.assign(h.comments[0] as object, { status: 'resolved' });
+	Object.assign(h.comments[2] as object, { sink: 'clipboard' });
+	h.comments.splice(1, 1);
+	show(null);
+	const left = () => Object.keys(localStorage).filter((k) => k.includes('comments-held'));
+	await waitFor(() => expect(left()).toEqual([]), { timeout: 8_000 });
+	expect(h.route).not.toHaveBeenCalled();
+	expect(said()).toEqual([]);
+}, 12_000);
+
+it('one that couldn’t be looked up stays held', async () => {
+	h.comments = held(1);
+	h.readFails = true;
+	await holdComment(1, 't1');
+	show(null);
+	await new Promise((r) => setTimeout(r, 2_600));
+	expect(h.route).not.toHaveBeenCalled();
+	expect(await letGo(1, 't1')).toBe(true);
+}, 10_000);
+
+it('another window’s changes count, and are not undone', async () => {
+	const key = 'ikenga.unsaved.comments-held';
+	h.comments = held(2);
+	h.needs = { rows: [asks('t1')], state: 'ready' };
+	await holdComment(1, 't1');
+	show(<Studio />);
+	expect(await screen.findByText(/^Goes to Session/)).toBeTruthy();
+	// It lets the first go and holds the second; this window hasn't heard yet.
+	localStorage.setItem(key, JSON.stringify({ 2: 't1' }));
+	expect(await letGo(1)).toBe(false);
+	await holdComment(7, 't9');
+	expect(JSON.parse(localStorage.getItem(key) ?? '')).toEqual({ 2: 't1', 7: 't9' });
+	localStorage.removeItem(key);
+	act(() => void window.dispatchEvent(new StorageEvent('storage', { key })));
+	await waitFor(() => expect(screen.queryByText(/^Goes to Session/)).toBeNull());
+});
+
+it('one that fails says which, wherever you are', async () => {
+	h.comments = held(1);
+	await holdComment(1, 't1');
+	h.route.mockRejectedValueOnce(new Error('It may be asking'));
+	show(null);
+	await waitFor(() => expect(said()).toEqual(['Comment “Comment 1” not sent: It may be asking']), {
+		timeout: 4_000,
+	});
+}, 10_000);

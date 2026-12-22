@@ -6,17 +6,8 @@ import { ago, errorText } from '@/lib/work-lists/words';
 import { useMayNot } from '@/shell/automations/use-access';
 import { CouldNotRead, Reading } from '@/shell/work-lists/list';
 import { type NumberedComment, type useComments, useCommentsChanged } from './comments';
-import {
-	asksYou,
-	holdComment,
-	letGo,
-	type Place,
-	placeName,
-	type SessionPlace,
-	sendComment,
-	useHeld,
-	waitsBecause,
-} from './send-to';
+import { holdComment, letGo, useHeld, waitsBecause } from './held-comments';
+import { asksYou, type Place, placeName, type SessionPlace, sendComment } from './send-to';
 
 /** What is known of a comment, and nothing more: a comment records the kind of
  *  place it went to, not which session. */
@@ -66,15 +57,22 @@ export function CommentList({
 
 	const send = async (id: number, where: Place = to) => {
 		if (where.kind === 'session' && asksYou(where)) {
-			holdComment(id, where.id);
+			await holdComment(id, where.id);
 			return;
 		}
 		setBusy(id);
+		// Claimed first: it may be due this moment.
+		const session = held[id];
+		const claimed = await letGo(id);
+		if (session !== undefined && !claimed) {
+			setBusy(null);
+			changed();
+			return;
+		}
 		try {
-			const label = await sendComment(id, where);
-			letGo(id);
-			toast({ label });
+			toast({ label: await sendComment(id, where) });
 		} catch (e) {
+			if (session !== undefined) await holdComment(id, session);
 			toast({ label: `Not sent: ${errorText(e)}`, variant: 'error' });
 		} finally {
 			setBusy(null);
@@ -180,7 +178,7 @@ export function CommentList({
 											<PanelButton
 												kind="quiet"
 												onClick={() => {
-													letGo(c.id);
+													void letGo(c.id);
 													void setStatus(c.id, c.status === 'resolved' ? 'open' : 'resolved');
 												}}
 											>

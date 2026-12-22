@@ -283,6 +283,7 @@ function lead(): MockResponses {
 		notifications_list: { __byArg: { key: 'needsYou', values: { true: [ASKING] }, fallback: [] } },
 		comment_list: COMMENTS,
 		comment_create: { ...COMMENTS[0], id: 14 },
+		comment_get: { ...COMMENTS[0], id: 14, status: 'open', sink: null },
 	};
 }
 const ASKING = {
@@ -312,7 +313,7 @@ const ASKING = {
 	},
 };
 
-test('a comment for a session that asks you something waits for your answer', async ({ page }) => {
+test('a comment for a session that asks you something waits for your answer, and goes with the page closed', async ({ page }) => {
 	await boot(page, lead());
 	const studio = page.getByTestId('studio');
 	await expect(studio.getByRole('tab', { name: '@lead' })).toBeVisible();
@@ -330,6 +331,9 @@ test('a comment for a session that asks you something waits for your answer', as
 		pty_id: 'e2e-pty-3',
 		comment: COMMENTS[3],
 	});
+	// Its page is closed meanwhile: it goes all the same.
+	await page.getByRole('tab', { name: /pulse.html/ }).click({ button: 'middle' });
+	await expect(studio).toHaveCount(0);
 	await setMockResponse(page, 'notifications_list', []);
 	await emitHostEvent(page, 'notifications://changed', {});
 	await expect
