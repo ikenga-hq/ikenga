@@ -389,10 +389,12 @@ impl DaemonChi {
         data_dir: &Path,
         home: Option<PathBuf>,
         limits: super::shared::session_host::Limits,
+        terminals: Arc<dyn super::shared::session_host::terminal::Terminals>,
     ) {
         let env = self.env(db, data_dir, home);
         let seen_before = env.cache_dir.is_dir();
-        let host = Arc::new(super::shared::session_host::SessionHost::new(env, limits));
+        let host = super::shared::session_host::SessionHost::new(env, limits);
+        let host = Arc::new(host.opening(terminals));
         if self.sessions.set(host.clone()).is_ok() {
             host.keep_tidy();
             if seen_before {

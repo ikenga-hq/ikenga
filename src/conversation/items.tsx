@@ -379,6 +379,9 @@ const NOTICE_ICONS: Record<string, IconType> = {
 	compacted: Archive,
 	rate_limit: AlertTriangle,
 	ask_failed: AlertTriangle,
+	from_terminal: SquareTerminal,
+	terminal_opened: SquareTerminal,
+	terminal_closed: SquareTerminal,
 };
 
 function unknownName(event: unknown): string {

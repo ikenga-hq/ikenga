@@ -147,6 +147,11 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("session_rename", req!(owner[Dispatch])),
     ("session_archive", req!(owner[Dispatch])),
     ("session_delete", req!(owner[Dispatch])),
+    // The terminal's own rules apply there, but whoever may dispatch can
+    // open a terminal with the engine in it anyway (`pty_spawn`).
+    ("session_open_terminal", req!(owner[Dispatch])),
+    ("session_take_back", req!(owner[Dispatch])),
+    ("session_continue", req!(owner[Dispatch])),
     // ── Chi seats (owner-class: a share never reaches the seat store) ──
     ("seats_list", req!(owner[Sessions])),
     ("seats_get", req!(owner[Sessions])),

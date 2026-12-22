@@ -25,9 +25,12 @@ use self::gate::{Gate, Installed, Waiting};
 use self::policy::{Place, Verdict};
 use self::wire::{Call, Out, Request, Shape, Translator};
 use super::claude::{clip, engine_path, lock, CLOSE_GRACE, KILL_GRACE};
-use super::driver::{Driver, DriverCaps, DriverEvent, EventSink, LiveEngine, StartSpec};
+use super::driver::{
+    Driver, DriverCaps, DriverEvent, EventSink, LiveEngine, StartSpec, TerminalStart,
+};
 use super::files::Attachment;
 use super::opencode::{self, end_group};
+use super::terminal::Procs;
 use crate::executor::PipedOpts;
 use crate::server::shared::acp_mode::AcpSessionMode;
 use crate::server::shared::chi_exec::{self, ChiEnv, EngineLaunch, StderrTail, ENGINE_PIPED_OPTS};
@@ -80,7 +83,7 @@ impl Driver for CodexDriver {
             modes: &["plan", "default", "auto"],
             images: true,
             history: false,
-            open_in_terminal: false,
+            open_in_terminal: true,
         }
     }
 
@@ -94,13 +97,7 @@ impl Driver for CodexDriver {
             chi_exec::guard_identity()?;
             let resolver = env.reporting_resolver();
             let launch = chi_exec::resolve_engine("codex", &resolver, &spec.cwd).await?;
-            if cfg!(windows) && matches!(launch, EngineLaunch::Native(_)) {
-                return Err(
-                    "Conversations with Codex don't work on Windows itself yet. \
-                            Install Codex in WSL, or use it in a terminal."
-                        .to_string(),
-                );
-            }
+            not_on_windows(&launch)?;
             let gate = Gate::new()?;
             let server = asking_server(&launch, &spec.cwd, &gate).await?;
             let pgid = server.pid;
@@ -147,6 +144,65 @@ impl Driver for CodexDriver {
             }
         })
     }
+
+    fn terminal_command<'a>(
+        &'a self,
+        env: &'a ChiEnv,
+        start: TerminalStart<'a>,
+    ) -> BoxFuture<'a, Result<Vec<String>, String>> {
+        Box::pin(async move {
+            let launch =
+                chi_exec::resolve_engine("codex", &env.reporting_resolver(), start.cwd).await?;
+            // It couldn't come back here.
+            not_on_windows(&launch)?;
+            let args = terminal_args(start.resume, start.model);
+            Ok(chi_exec::terminal_argv(&launch, &args, start.cwd))
+        })
+    }
+
+    /// The host's own server isn't among them: nothing on its command line
+    /// says which conversation it has.
+    fn holders(&self, procs: &Procs, _env: &ChiEnv, external_id: &str) -> HashSet<u32> {
+        procs.resuming("codex", external_id)
+    }
+}
+
+fn not_on_windows(launch: &EngineLaunch) -> Result<(), String> {
+    if cfg!(windows) && matches!(launch, EngineLaunch::Native(_)) {
+        return Err(
+            "Conversations with Codex don't work on Windows itself yet. \
+                    Install Codex in WSL, or use it in a terminal."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Codex's own screen has nothing as strict as the gate: "ask about
+/// everything" can't be set there any more. This is the strictest it takes,
+/// in every mode, whatever the person's or the project's settings say:
+/// nothing it runs can write or reach the network until they allow it.
+fn terminal_args(resume: &str, model: Option<&str>) -> Vec<String> {
+    let mut args = [
+        "resume",
+        resume,
+        "--sandbox",
+        "read-only",
+        "--ask-for-approval",
+        "on-request",
+        // A person answers, not a model.
+        "-c",
+        "approvals_reviewer=\"user\"",
+        // Its background server would go on with the conversation after the
+        // terminal has closed.
+        "--no-daemon",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    if let Some(m) = model {
+        args.extend(["--model".to_string(), m.to_string()]);
+    }
+    args
 }
 
 // ─── its process ────────────────────────────────────────────────────────────
@@ -1105,5 +1161,25 @@ impl LiveEngine for CodexProcess {
                 end_group(self.pid).await;
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Never looser than the conversation was, as far as Codex lets us say:
+    /// its settings may allow anything, and these come before them.
+    #[test]
+    fn its_own_screen_starts_as_strict_as_it_can() {
+        let args = terminal_args("id", Some("gpt-5.5"));
+        let after = |flag: &str| args[args.iter().position(|a| a == flag).unwrap() + 1].clone();
+        assert_eq!(args[..2], ["resume", "id"]);
+        assert_eq!(after("--sandbox"), "read-only");
+        assert_eq!(after("--ask-for-approval"), "on-request");
+        assert_eq!(after("-c"), "approvals_reviewer=\"user\"");
+        assert_eq!(after("--model"), "gpt-5.5");
+        assert!(args.contains(&"--no-daemon".to_string()));
+        assert!(!terminal_args("id", None).contains(&"--model".to_string()));
     }
 }

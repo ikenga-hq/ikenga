@@ -13,6 +13,7 @@
 //! another device, a looser permission mode can't be chosen here either.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
@@ -28,11 +29,17 @@ use crate::access::ws::Frame;
 use crate::access::{AccessCtx, Cap};
 use crate::commands::chi::{ChiCache, ChiRuntime};
 use crate::commands::db::PaDb;
+use crate::commands::iyke::IykeRuntimeState;
+use crate::iyke::hook_settings;
 use crate::notifications::{host_side, RelayMirror};
+use crate::pty::PtyManager;
 use crate::server::shared::app_lock::{AppLockState, LOCKED_ERROR};
 use crate::server::shared::notifications::routing::HostSide;
 use crate::server::shared::session_host::socket::{self, Incoming, Surroundings, Wire};
 use crate::server::shared::session_host::store::SessionRow;
+use crate::server::shared::session_host::terminal::{
+    self, Opened, TerminalInfo, TerminalSpec, Terminals,
+};
 use crate::server::shared::session_host::{
     self, files, Actor, HostError, NewSession, SessionHandle, SessionHost,
 };
@@ -49,11 +56,12 @@ pub fn install(app: &AppHandle) {
         app.state::<Arc<ChiRuntime>>().inner(),
     );
     let mirror = Arc::new(RelayMirror(app.clone()));
-    let host = Arc::new(SessionHost::with_mirror(
-        env,
-        Default::default(),
-        Some(mirror),
-    ));
+    let terminals = Arc::new(AppTerminals {
+        app: app.clone(),
+        pty: app.state::<Arc<PtyManager>>().inner().clone(),
+    });
+    let host = SessionHost::with_mirror(env, Default::default(), Some(mirror));
+    let host = Arc::new(host.opening(terminals));
     app.manage(host.clone());
     app.manage(Sockets::default());
     tauri::async_runtime::spawn(async move {
@@ -218,6 +226,112 @@ pub async fn session_delete(host: Host<'_>, session_id: String) -> Result<(), St
     said("session_delete", host.delete(&session_id).await)
 }
 
+// ─── terminals ──────────────────────────────────────────────────────────────
+
+/// This app's own terminals, not the daemon's: the host has to see when one
+/// closes. They end with the app.
+struct AppTerminals {
+    app: AppHandle,
+    pty: Arc<PtyManager>,
+}
+
+impl Terminals for AppTerminals {
+    fn claude_settings<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Option<PathBuf>> {
+        Box::pin(async move {
+            let runtime = self.app.try_state::<IykeRuntimeState>()?;
+            let guard = runtime.lock().await;
+            let rt = guard.as_ref()?;
+            let dir = rt.hooks_settings_dir();
+            hook_settings::write_for_terminal(dir, rt.port, &rt.token, Some(id))
+                .map_err(|e| tracing::warn!("terminal {id}: no claude hooks: {e:#}"))
+                .ok()
+        })
+    }
+
+    fn open(&self, spec: TerminalSpec) -> BoxFuture<'_, Result<Opened, String>> {
+        Box::pin(async move {
+            let opened = self.pty.spawn(self.app.clone(), terminal::opts(spec)).await;
+            let pty_id = opened.map_err(|e| format!("The terminal didn't open: {e}"))?;
+            let pid = self.pty.child_pid(&pty_id);
+            Ok(Opened { pty_id, pid })
+        })
+    }
+
+    fn exited(&self, pty_id: String) -> BoxFuture<'static, Option<i32>> {
+        terminal::exited(&self.pty, pty_id)
+    }
+}
+
+/// Continue in the engine's own screen. Answers with the terminal, also when
+/// it is in one already.
+#[tauri::command]
+pub async fn session_open_terminal(
+    host: Host<'_>,
+    settings: State<'_, Arc<SettingsManager>>,
+    lock: State<'_, AppLockState>,
+    session_id: String,
+    rows: Option<i64>,
+    cols: Option<i64>,
+) -> Result<TerminalInfo, String> {
+    let r = async {
+        session_host::require_enabled(&settings)?;
+        unlocked(&lock)?;
+        let (rows, cols) = terminal::size(rows, cols);
+        let session = host.get(&session_id).await?;
+        session.open_terminal(this_computer(), rows, cols).await
+    }
+    .await;
+    said("session_open_terminal", r)
+}
+
+/// `terminal_running` while the engine is still in its terminal, unless
+/// `end` says to end it.
+#[tauri::command]
+pub async fn session_take_back(
+    host: Host<'_>,
+    lock: State<'_, AppLockState>,
+    session_id: String,
+    end: Option<bool>,
+) -> Result<(), String> {
+    let r = async {
+        unlocked(&lock)?;
+        let session = host.get(&session_id).await?;
+        session
+            .take_back(end.unwrap_or(false), this_computer())
+            .await
+    }
+    .await;
+    said("session_take_back", r)
+}
+
+/// Continue here what began in a terminal under the engine's own id.
+#[tauri::command]
+pub async fn session_continue(
+    host: Host<'_>,
+    settings: State<'_, Arc<SettingsManager>>,
+    lock: State<'_, AppLockState>,
+    engine_id: Option<String>,
+    external_id: String,
+) -> Result<SessionRow, String> {
+    let r = async {
+        session_host::require_enabled(&settings)?;
+        unlocked(&lock)?;
+        let engine = engine_id.as_deref().unwrap_or("claude-code");
+        let session = host.adopt(engine, &external_id, |_| Ok(())).await?;
+        let row = session.status.borrow().session.clone();
+        Ok(row)
+    }
+    .await;
+    said("session_continue", r)
+}
+
+fn unlocked(lock: &AppLockState) -> Result<(), HostError> {
+    if lock.is_locked() {
+        return Err(HostError::new("locked", LOCKED_ERROR));
+    }
+    Ok(())
+}
+
 // ─── files ──────────────────────────────────────────────────────────────────
 
 /// Keep a file for a message that is about to be sent. In one piece, base64:
@@ -246,9 +360,7 @@ async fn attach(
     data: String,
 ) -> Result<Value, HostError> {
     session_host::require_enabled(settings)?;
-    if lock.is_locked() {
-        return Err(HostError::new("locked", LOCKED_ERROR));
-    }
+    unlocked(lock)?;
     let session = host.get(session_id).await?;
     // Base64 is 4 characters for 3 bytes: refused before it is decoded.
     if data.len() as u64 / 4 * 3 > files::MAX_BYTES + 3 {
@@ -436,11 +548,15 @@ impl Surroundings for Around {
     }
 
     fn actor(&self) -> Actor {
-        Actor {
-            via: "operator".to_string(),
-            device_id: None,
-            name: Some(HostIdentity::detect().device_name()),
-        }
+        this_computer()
+    }
+}
+
+fn this_computer() -> Actor {
+    Actor {
+        via: "operator".to_string(),
+        device_id: None,
+        name: Some(HostIdentity::detect().device_name()),
     }
 }
 
