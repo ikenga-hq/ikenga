@@ -52,6 +52,9 @@ function ownRules(engine: string, mode: string): string {
 	if (engine === 'claude-code') {
 		return `${theirs} It starts in the mode you have chosen here, and that can be changed in its own screen.`;
 	}
+	if (engine === 'codex') {
+		return `${theirs} It can read files and run commands without asking, but not change files or use the network unless you allow it there. Commands you have allowed in Codex before run as usual.`;
+	}
 	return `${theirs} It may do things there without asking that it asks about here.`;
 }
 

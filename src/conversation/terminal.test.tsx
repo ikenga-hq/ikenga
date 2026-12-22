@@ -109,6 +109,13 @@ describe('going to a terminal', () => {
 		expect(textContent).toContain('Your 2 waiting messages stay here');
 	});
 
+	it('says what Codex may do there without asking', () => {
+		mocks.view = view({}, { engine_id: 'codex' });
+		render(<Conversation sessionId="s" onShowTerminal={vi.fn()} />);
+		fireEvent.click(button('Open in terminal'));
+		expect(screen.getByRole('dialog').textContent).toContain('not change files or use the network');
+	});
+
 	it('shows nothing when it is refused', async () => {
 		openTerminal.mockResolvedValue(null);
 		mocks.view = view();

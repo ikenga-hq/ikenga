@@ -376,8 +376,9 @@ A conversation has one controller: the host, or the engine's own screen in a ter
 **Open in terminal** (`session_open_terminal`)
 
 - Allowed when no turn is running. An engine that has no id yet has nothing to resume, and Ikenga says so.
-- The view asks first, because in a terminal the engine's own permission rules apply, not Ikenga's. For OpenCode it says that it runs commands and edits files without asking, unless the person changed that.
-- The host stops its engine, stores `in_terminal`, and only then opens a terminal running `claude --resume <id>` or `opencode --session <id>` in the conversation's folder. The terminal belongs to the host's process. Claude starts there in the mode the conversation had, and with the hooks every Claude terminal of Ikenga gets.
+- The view asks first, because in a terminal the engine's own permission rules apply, not Ikenga's. For OpenCode it says that it runs commands and edits files without asking, unless the person changed that; for Codex, that it reads and runs commands without asking, but can't change files or use the network until it is allowed to.
+- The host stops its engine, stores `in_terminal`, and only then opens a terminal running `claude --resume <id>`, `opencode --session <id>` or `codex resume <id>` in the conversation's folder. The terminal belongs to the host's process. Claude starts there in the mode the conversation had, and with the hooks every Claude terminal of Ikenga gets.
+- Codex always starts there with a read-only sandbox, asking a person (`--sandbox read-only --ask-for-approval on-request`), whatever its settings or the conversation's mode say. Its own screen no longer offers "ask about everything", and Ikenga's hook isn't there, so reading and harmless commands go unasked: this is the strictest it takes. Commands a saved rule allows run as usual. `--no-daemon` keeps its background server from going on with the conversation after the terminal closes. On Windows itself it is refused, as the conversation is (§5.3).
 - The conversation is then read-only on every device: no prompts, no change of model or mode, no archiving or deleting. It can still be renamed. It says where it is and who opened it.
 - Asking again, from any device, gives the same terminal.
 - Waiting messages stay held (§6.1). Nothing sends them until a person does, after the conversation is back.
@@ -387,7 +388,7 @@ A conversation has one controller: the host, or the engine's own screen in a ter
 - When the engine in the terminal has exited, the conversation is back by itself. Nobody has to press anything. "Exited" means its processes are gone, not only the terminal: the installed command can be a script around the engine.
 - Until then, "Continue here" (`session_take_back`) offers to end it. It is refused with `terminal_running` unless the person agreed (`end`). It gets 3 seconds to leave before it is killed.
 - Closing the terminal's tab ends nothing. "Show terminal" brings it back.
-- **What was said there isn't shown.** The engine has it, and uses it from the next message on. The log records that a stretch happened in a terminal. Importing it is left out: the two engines store it differently, in files that are theirs to change, and a wrong import would be worse than none.
+- **What was said there isn't shown.** The engine has it, and uses it from the next message on. The log records that a stretch happened in a terminal. Importing it is left out: the engines store it differently, in files that are theirs to change, and a wrong import would be worse than none.
 
 **When something goes wrong**
 
@@ -396,13 +397,13 @@ A conversation has one controller: the host, or the engine's own screen in a ter
 - *The app or server is stopped:* it ends the engine in the terminal and says so in the conversation. On the desktop, these terminals live in the app, not in the daemon, so they end with it.
 - *Somebody resumes the conversation by hand in another terminal:* before each message and each move, the host looks for other processes that have it: by their command line, and for Claude also in its own list of what is running (`~/.claude/sessions`). If there is one, the message is refused with `open_elsewhere` and the host stops its own engine, which has missed what was said there. A terminal opened through the host's own process (`pty_spawn`) is refused while the conversation is working or in a terminal.
 
-**Limits of that last one.** It can't be seen when somebody resumes by hand *during* a turn, until the next message. Nor from Windows when it happens inside WSL, nor when OpenCode is switched to the conversation in its own menu. Most terminals of the desktop app run in its daemon, which doesn't know the app's conversations: there too it is noticed at the next message.
+**Limits of that last one.** It can't be seen when somebody resumes by hand *during* a turn, until the next message. Nor from Windows when it happens inside WSL, nor when OpenCode or Codex is switched to the conversation in its own menu. Most terminals of the desktop app run in its daemon, which doesn't know the app's conversations: there too it is noticed at the next message.
 
 **Sessions started in a terminal** (`session_continue`)
 
 - "Continue here" appears over a Claude terminal once Claude has exited in it, when its hooks reported the session id. The folder comes from Claude's own transcript of that id. Nothing is ever guessed from the folder.
 - It is refused while any process still has the conversation. Asked twice, it gives the same conversation.
-- OpenCode doesn't tell Ikenga which conversation its terminal has, so this isn't offered for it.
+- OpenCode and Codex don't tell Ikenga which conversation their terminal has, so this isn't offered for them.
 - Until the engine has exited, the existing dispatch bar still types into the terminal.
 
 **Who may:** `dispatch`, as for opening any terminal. Never in a share, which sees that the conversation is in a terminal and nothing else. View-only devices see where it is.

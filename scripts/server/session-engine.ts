@@ -9,7 +9,7 @@ export interface SessionEngine {
 	id: string;
 	/** In the command line of a process that holds a conversation. */
 	mark: string;
-	/** The flag its own screen is resumed with, in a terminal. */
+	/** What comes before the id when its own screen resumes one. */
 	resume: string;
 	env: Record<string, string>;
 	/** One of the scripted model's names, as this engine says it. */
@@ -124,6 +124,11 @@ const ENGINES = {
 				'stream_max_retries = 0',
 				`[projects."${work}"]`,
 				'trust_level = "trusted"',
+				// Its own screen asks and notes these once. Here they are answered.
+				'[tui]',
+				'screen_reader_detection_done = true',
+				'[notice.model_migrations]',
+				`"${CODEX_MODELS.probe}" = "gpt-6-sol"`,
 				'[mcp_servers.acme]',
 				`command = "${process.execPath}"`,
 				`args = ["${join(import.meta.dir, 'acme-mcp.ts')}", "${join(work, 'acme.log')}"]`,
@@ -143,6 +148,7 @@ const ENGINES = {
 		return {
 			id: 'codex',
 			mark: 'bin/codex\0app-server',
+			resume: 'resume',
 			env: { PROBE_KEY: 'probe' },
 			model: (m) => CODEX_MODELS[m] ?? m,
 		};

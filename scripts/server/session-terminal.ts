@@ -44,8 +44,9 @@ export async function terminalChecks(
 		for (const pid of readdirSync('/proc').filter((p) => /^\d+$/.test(p))) {
 			try {
 				if (readlinkSync(`/proc/${pid}/cwd`) !== work) continue;
-				const args = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
-				if (args.some((a) => a.includes(engine.mark))) found.here.push(Number(pid));
+				const line = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+				const args = line.split('\0');
+				if (line.includes(engine.mark)) found.here.push(Number(pid));
 				else if (args.includes(engine.resume)) found.terminal.push(Number(pid));
 			} catch {
 				// It has just ended.
@@ -127,6 +128,13 @@ export async function terminalChecks(
 					must(existsSync(join(work, 'unasked.txt')), 'it asked, so the warning is wrong');
 					note = '; it ran a command there without asking';
 				}
+				if (engine.id === 'codex') {
+					// The person's settings let it do anything. Not from here.
+					await say(pty, 'PROBE:shell:cp /etc/hostname unasked.txt');
+					await sleep(1500);
+					must(!existsSync(join(work, 'unasked.txt')), 'it wrote without asking');
+					note = '; it could not write there without asking';
+				}
 				await sleep(1000);
 				await host.type(pty, '\x15/exit');
 				await sleep(600);
@@ -151,7 +159,7 @@ export async function terminalChecks(
 			return `ended in ${ms} ms`;
 		});
 		await check('Terminal: leaves it to somebody who resumed it by hand', async () => {
-			const bin = engine.id === 'opencode' ? 'opencode' : 'claude';
+			const bin = engine.id === 'claude-code' ? 'claude' : engine.id;
 			// `script` gives it the terminal it wants.
 			const hand = Bun.spawn(
 				['script', '-qfec', `exec ${bin} ${engine.resume} ${external}`, '/dev/null'],
