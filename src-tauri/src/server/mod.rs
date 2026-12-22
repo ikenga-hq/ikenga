@@ -60,6 +60,7 @@ pub mod rpc;
 mod rpc_app_lock;
 mod rpc_backup;
 mod rpc_claude;
+mod rpc_changes;
 mod rpc_exec;
 mod rpc_files;
 mod rpc_fs_roots;

@@ -164,6 +164,19 @@ pub async fn post_hook_event(
         }
     }
 
+    // Who changed which lines (Changes tab). Before the answer goes out: the
+    // edit must not start until the file was seen as it stood.
+    if let (Some(terminal), Some(event), Some(tool), Some(input), Some(db)) = (
+        payload.ikenga_terminal_id.as_deref(),
+        payload.hook_event_name.as_deref(),
+        payload.tool_name.as_deref(),
+        payload.tool_input.as_ref(),
+        app_db(&app),
+    ) {
+        let cwd = payload.cwd.as_deref();
+        crate::server::shared::changes::authors::hear(&db, terminal, event, tool, input, cwd).await;
+    }
+
     // `PreToolUse` gating is opt-in per terminal. Only hold when the
     // `permissions.hold_terminal_<id>` setting is on. Without it, every
     // `PreToolUse` immediately returns `continue: true` and the inbox only

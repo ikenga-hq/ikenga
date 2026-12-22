@@ -139,6 +139,10 @@ pub async fn serve(
         .route("/iyke/menus/*menu_id", get(get_menu))
         .route("/iyke/keys/set", post(post_keys_set))
         .route("/iyke/keys/resolve", get(get_keys_resolve))
+        .route(
+            "/iyke/changes",
+            get(crate::iyke::changes::get_changes),
+        )
         .route("/iyke/go", post(post_go))
         .route("/iyke/mode", post(post_mode))
         .route("/iyke/sidebar", post(post_sidebar))

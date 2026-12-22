@@ -247,16 +247,16 @@ pub fn resolve_git_dir(
 }
 
 /// What a hardened git run returned.
-struct GitOut {
-    success: bool,
-    stdout: Vec<u8>,
-    stderr: String,
+pub(crate) struct GitOut {
+    pub(crate) success: bool,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: String,
 }
 
 /// The `-c` pairs and env every hardened invocation shares. `git_dir` is the
 /// private sandbox git directory (see [`GitSandbox`]), never the repository's
 /// own: the repo's config is not read at all.
-fn hardened_spec(root: &Path, git_dir: &Path, tail: &[&str]) -> crate::executor::SpawnSpec {
+pub(crate) fn hardened_spec(root: &Path, git_dir: &Path, tail: &[&str]) -> crate::executor::SpawnSpec {
     use crate::executor::SpawnSpec;
     let mut spec = SpawnSpec::new("git");
     spec.current_dir(root);
@@ -312,11 +312,25 @@ fn hardened_spec(root: &Path, git_dir: &Path, tail: &[&str]) -> crate::executor:
 /// Run `spec` with a timeout and a stdout cap. Output past `cap` kills git and
 /// is an error: a clipped status would read as a smaller, wrong one.
 async fn run_capped(spec: crate::executor::SpawnSpec, cap: u64) -> Result<GitOut, String> {
+    run_fed(spec, None, cap, GIT_STATUS_TIMEOUT_SECS).await
+}
+
+/// [`run_capped`] with bytes for git's stdin and a chosen timeout.
+pub(crate) async fn run_fed(
+    spec: crate::executor::SpawnSpec,
+    stdin: Option<Vec<u8>>,
+    cap: u64,
+    timeout_secs: u64,
+) -> Result<GitOut, String> {
     use crate::executor::{PipedOpts, StdioMode};
-    use tokio::io::AsyncReadExt as _;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let opts = PipedOpts {
-        stdin: StdioMode::Null,
+        stdin: if stdin.is_some() {
+            StdioMode::Piped
+        } else {
+            StdioMode::Null
+        },
         stdout: StdioMode::Piped,
         stderr: StdioMode::Piped,
         kill_on_drop: true,
@@ -332,7 +346,15 @@ async fn run_capped(spec: crate::executor::SpawnSpec, cap: u64) -> Result<GitOut
     let mut stderr_bytes = Vec::new();
     let mut overflow = false;
 
+    let mut feed = child.stdin.take().zip(stdin);
     let read_task = async {
+        let stdin_fut = async {
+            if let Some((mut to, bytes)) = feed.take() {
+                // A git that stopped reading says why on stderr.
+                let _ = to.write_all(&bytes).await;
+                let _ = to.shutdown().await;
+            }
+        };
         let stdout_fut = async {
             if let Some(mut out) = child.stdout.take() {
                 let mut limited = (&mut out).take(cap + 1);
@@ -345,7 +367,7 @@ async fn run_capped(spec: crate::executor::SpawnSpec, cap: u64) -> Result<GitOut
                 let _ = limited.read_to_end(&mut stderr_bytes).await;
             }
         };
-        tokio::join!(stdout_fut, stderr_fut);
+        tokio::join!(stdin_fut, stdout_fut, stderr_fut);
         if stdout_bytes.len() as u64 > cap {
             overflow = true;
             let _ = child.start_kill();
@@ -354,12 +376,12 @@ async fn run_capped(spec: crate::executor::SpawnSpec, cap: u64) -> Result<GitOut
     };
 
     let status =
-        match tokio::time::timeout(Duration::from_secs(GIT_STATUS_TIMEOUT_SECS), read_task).await {
+        match tokio::time::timeout(Duration::from_secs(timeout_secs), read_task).await {
             Ok(Ok(status)) => status,
             Ok(Err(e)) => return Err(format!("git wait: {e}")),
             Err(_) => {
                 let _ = child.start_kill();
-                return Err(format!("git timed out after {GIT_STATUS_TIMEOUT_SECS}s"));
+                return Err(format!("git timed out after {timeout_secs}s"));
             }
         };
     if overflow {
@@ -375,7 +397,7 @@ async fn run_capped(spec: crate::executor::SpawnSpec, cap: u64) -> Result<GitOut
 /// Only git's own "not a repository" message means "not a repository". Any
 /// other failure (a corrupt index, a missing object, a shallow repo we could
 /// not describe...) is an error, never a quiet "no chip".
-fn is_not_a_repo(out: &GitOut) -> bool {
+pub(crate) fn is_not_a_repo(out: &GitOut) -> bool {
     out.stderr.contains("not a git repository")
 }
 
@@ -384,7 +406,7 @@ fn is_not_a_repo(out: &GitOut) -> bool {
 /// on the open descriptor must say "regular file" and a size within `max`.
 /// A repository is untrusted input; `.git/HEAD` as a FIFO must not park a
 /// worker thread.
-fn read_regular_capped(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_regular_capped(path: &Path, max: u64) -> std::io::Result<Vec<u8>> {
     read_regular_capped_mtime(path, max).map(|(b, _)| b)
 }
 
@@ -485,7 +507,7 @@ fn names_alternates(body: &str) -> bool {
 }
 
 /// A path git must never be told to `lstat`: absolute, or climbing out with `..`.
-fn escapes_root(path: &[u8]) -> bool {
+pub(crate) fn escapes_root(path: &[u8]) -> bool {
     path.first() == Some(&b'/') || path.split(|b| *b == b'/').any(|c| c == b"..")
 }
 
@@ -624,6 +646,11 @@ pub struct GitPaths {
     /// refs, packed-refs, shallow, info/exclude, objects/pack and the loose
     /// fan-out directories.
     links: Vec<(String, PathBuf)>,
+    /// The repository's real object store, for the one writer of blobs
+    /// (`changes`); a sandbox itself never sees it whole.
+    pub(crate) objects: PathBuf,
+    /// The repository's `info/attributes`, where present.
+    pub(crate) attributes: Option<PathBuf>,
 }
 
 fn checked(p: &Path, may_read: &dyn Fn(&Path) -> bool) -> Result<Option<PathBuf>, String> {
@@ -704,6 +731,7 @@ pub fn resolve_git_paths(
             Err(e) => return Err(format!("read objects/{alt}: {e}")),
         }
     }
+    let store = objects.clone();
     let mut links: Vec<(String, PathBuf)> = vec![("refs".into(), refs)];
     let rd = std::fs::read_dir(&objects).map_err(|e| format!("read objects: {e}"))?;
     for entry in rd {
@@ -720,6 +748,17 @@ pub fn resolve_git_paths(
         if ft.is_dir() && (name == "pack" || is_fanout_dir(&name)) {
             scan_no_symlinks(&entry.path(), &mut budget, 0)?;
             links.push((format!("objects/{name}"), entry.path()));
+        }
+    }
+    // The other fan-out folders, for objects written from here on: a commit made
+    // while git reads puts its objects in a folder that may not exist yet, and
+    // `refs` is live, so git would see a branch whose commit it can't find.
+    // Until one is created its link leads nowhere, which git reads as empty.
+    let known: std::collections::HashSet<String> = links.iter().map(|(n, _)| n.clone()).collect();
+    for i in 0..=255u8 {
+        let name = format!("objects/{i:02x}");
+        if !known.contains(&name) {
+            links.push((name, store.join(format!("{i:02x}"))));
         }
     }
     for (name, p) in [
@@ -764,6 +803,8 @@ pub fn resolve_git_paths(
         config: checked_file(&common.join("config"), may_read)?,
         files,
         links,
+        objects: store,
+        attributes: checked_file(&common.join("info").join("attributes"), may_read)?,
     }))
 }
 
@@ -804,8 +845,101 @@ pub async fn prepare_git_paths(
 /// [`sanitize_config`]). With no driver defined anywhere, a `filter=x`
 /// attribute is inert, and there is no second run for the repo to change
 /// underneath.
-struct GitSandbox {
-    dir: PathBuf,
+pub(crate) struct GitSandbox {
+    pub(crate) dir: PathBuf,
+}
+
+/// The person's own settings that change what git reports, all data: what
+/// `changes` adds to a sandbox so its answers match the person's own git.
+/// Nothing here can name a program to run.
+#[derive(Default)]
+pub(crate) struct SandboxExtras {
+    /// `[core]` lines from their global config, before the repository's.
+    pub(crate) core: Vec<(String, String)>,
+    /// Their global ignore list, before the repository's `info/exclude`.
+    pub(crate) excludes: Vec<u8>,
+    /// The repository's `info/attributes`. Attributes only name drivers, and
+    /// no driver is defined in a sandbox.
+    pub(crate) attributes: Vec<u8>,
+}
+
+/// A private git directory over `paths` (see [`GitSandbox`]).
+pub(crate) async fn open_sandbox(
+    paths: GitPaths,
+    extras: SandboxExtras,
+) -> Result<GitSandbox, String> {
+    let sandbox = GitSandbox::create()?;
+
+    // Read the repo's config once, as data only: `--file` + `--no-includes` has
+    // git parse that one file and nothing else, and parsing runs no program.
+    let raw_config = match &paths.config {
+        Some(cfg) => {
+            let mut spec = crate::executor::SpawnSpec::new("git");
+            spec.current_dir(&sandbox.dir);
+            spec.env("GIT_CONFIG_NOSYSTEM", "1");
+            spec.env("GIT_CONFIG_GLOBAL", "/dev/null");
+            if let Some(tmp) = sandbox.dir.parent() {
+                spec.env("GIT_CEILING_DIRECTORIES", tmp);
+            }
+            spec.args([
+                OsStr::new("config"),
+                OsStr::new("--file"),
+                cfg.as_os_str(),
+                OsStr::new("--no-includes"),
+                OsStr::new("--list"),
+                OsStr::new("-z"),
+            ]);
+            let out = run_capped(spec, 1024 * 1024).await?;
+            if !out.success {
+                return Err("git could not read the repository config".to_string());
+            }
+            out.stdout
+        }
+        None => Vec::new(),
+    };
+    let mut raw = Vec::new();
+    for (k, v) in &extras.core {
+        raw.extend_from_slice(format!("core.{k}\n{v}\0").as_bytes());
+    }
+    raw.extend_from_slice(&raw_config);
+    let config = sanitize_config(&raw)?;
+    let dir = sandbox.dir.clone();
+    tokio::task::spawn_blocking(move || {
+        populate_sandbox(&dir, &paths, &config)?;
+        add_extras(&dir, &extras)
+    })
+    .await
+    .map_err(|e| format!("sandbox setup failed: {e}"))??;
+    Ok(sandbox)
+}
+
+fn add_extras(dir: &Path, extras: &SandboxExtras) -> Result<(), String> {
+    let info = dir.join("info");
+    let put = |name: &str, bytes: &[u8]| -> Result<(), String> {
+        std::fs::create_dir_all(&info).map_err(|e| format!("sandbox dir: {e}"))?;
+        std::fs::write(info.join(name), bytes).map_err(|e| format!("write info/{name}: {e}"))
+    };
+    if !extras.excludes.is_empty() {
+        let own = info.join("exclude");
+        let mut all = extras.excludes.clone();
+        all.push(b'\n');
+        if own.exists() {
+            all.extend(read_linked(&own)?);
+            // A link to the repository's file: replace the link, not the file.
+            std::fs::remove_file(&own).map_err(|e| format!("info/exclude: {e}"))?;
+        }
+        put("exclude", &all)?;
+    }
+    if !extras.attributes.is_empty() {
+        put("attributes", &extras.attributes)?;
+    }
+    Ok(())
+}
+
+/// The file a sandbox link names, capped.
+fn read_linked(link: &Path) -> Result<Vec<u8>, String> {
+    let target = link.canonicalize().map_err(|e| format!("read link: {e}"))?;
+    read_regular_capped(&target, 1024 * 1024).map_err(|e| format!("read exclude: {e}"))
 }
 
 impl GitSandbox {
@@ -928,7 +1062,13 @@ fn sanitize_config(raw: &[u8]) -> Result<String, String> {
             (
                 "core",
                 None,
-                "ignorecase" | "filemode" | "symlinks" | "precomposeunicode" | "autocrlf" | "eol",
+                "ignorecase"
+                | "filemode"
+                | "symlinks"
+                | "precomposeunicode"
+                | "autocrlf"
+                | "eol"
+                | "sharedrepository",
             ) => true,
             ("status", None, "showuntrackedfiles" | "aheadbehind") => true,
             ("branch", Some(_), "remote" | "merge") => true,
@@ -967,40 +1107,7 @@ pub async fn run_hardened_git_status(
     root: &Path,
     paths: GitPaths,
 ) -> Result<Option<GitStatusResult>, String> {
-    let sandbox = GitSandbox::create()?;
-
-    // Read the repo's config once, as data only: `--file` + `--no-includes` has
-    // git parse that one file and nothing else, and parsing runs no program.
-    let raw_config = match &paths.config {
-        Some(cfg) => {
-            let mut spec = crate::executor::SpawnSpec::new("git");
-            spec.current_dir(&sandbox.dir);
-            spec.env("GIT_CONFIG_NOSYSTEM", "1");
-            spec.env("GIT_CONFIG_GLOBAL", "/dev/null");
-            if let Some(tmp) = sandbox.dir.parent() {
-                spec.env("GIT_CEILING_DIRECTORIES", tmp);
-            }
-            spec.args([
-                OsStr::new("config"),
-                OsStr::new("--file"),
-                cfg.as_os_str(),
-                OsStr::new("--no-includes"),
-                OsStr::new("--list"),
-                OsStr::new("-z"),
-            ]);
-            let out = run_capped(spec, 1024 * 1024).await?;
-            if !out.success {
-                return Err("git could not read the repository config".to_string());
-            }
-            out.stdout
-        }
-        None => Vec::new(),
-    };
-    let config = sanitize_config(&raw_config)?;
-    let dir = sandbox.dir.clone();
-    tokio::task::spawn_blocking(move || populate_sandbox(&dir, &paths, &config))
-        .await
-        .map_err(|e| format!("sandbox setup failed: {e}"))??;
+    let sandbox = open_sandbox(paths, SandboxExtras::default()).await?;
 
     // `--ignore-submodules=all`: status would otherwise run `git status` inside
     // each submodule, under that submodule's own (hostile) config. The cost: a
@@ -1348,6 +1455,8 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.txt
         let sb = GitSandbox::create().unwrap();
         let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         let paths = GitPaths {
+                objects: PathBuf::new(),
+                attributes: None,
             config: None,
             files: vec![
                 ("HEAD".into(), b"ref: refs/heads/main\n".to_vec(), None),
@@ -1394,6 +1503,8 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.txt
         let pack = tmp.path().join("pack");
         std::fs::create_dir_all(&pack).unwrap();
         let paths = GitPaths {
+                objects: PathBuf::new(),
+                attributes: None,
             config: None,
             files: vec![("HEAD".into(), b"ref: refs/heads/main\n".to_vec(), None)],
             links: vec![("objects/pack".into(), pack)],

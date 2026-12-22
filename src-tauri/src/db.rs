@@ -700,6 +700,12 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0075_chi_cache_live_sessions",
         include_str!("../migrations/0075_chi_cache_live_sessions.sql"),
     ),
+    // who changed which lines, from hook reports (Changes tab)
+    (
+        76,
+        "0076_change_authors",
+        include_str!("../migrations/0076_change_authors.sql"),
+    ),
 ];
 
 /// Embedded migration set, kept in lockstep with `migrations/*.sql`. Tracked

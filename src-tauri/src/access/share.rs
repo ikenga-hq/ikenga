@@ -661,7 +661,7 @@ async fn prehook_inner(
             }
         }
         "project_get_active" => return project_row(state, &share.project_id).await,
-        "git_status" => {
+        c if c == "git_status" || c.starts_with("changes_") => {
             if let Some(pid) = str_arg(args, &["projectId", "project_id"]) {
                 if pid != share.project_id.as_str() {
                     return Err(forbidden(

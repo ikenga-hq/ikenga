@@ -580,6 +580,71 @@ async fn git_status_under_share_confinement() {
     }
 }
 
+/// Changes tab: a viewer reads, an operator stages and reverts, and nobody in
+/// a share commits (it runs the project's hooks as the Owner).
+#[tokio::test]
+async fn changes_under_a_share_follow_the_role() {
+    let c = child().await;
+    const WRITER: &str = "files,sessions,dispatch,approve";
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git")
+            .args(args)
+            .current_dir(&c.project)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "o"]);
+    git(&["config", "user.email", "o@example.com"]);
+    std::fs::write(c.project.join("new.txt"), "x\n").unwrap();
+    let root = json!({ "root": s(&c.project) });
+    let view = call(&c, Some("viewer"), "changes_view", root.clone()).await;
+    assert_eq!(view["ok"], true, "{view}");
+    let file = view["data"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == "new.txt")
+        .unwrap()
+        .clone();
+    let items = json!([{ "path": "new.txt", "seen": file["seen"] }]);
+    let stage = json!({ "root": s(&c.project), "items": items, "on": true });
+    let revert = json!({ "root": s(&c.project), "items": items });
+    for (cmd, args) in [("changes_stage", &stage), ("changes_revert", &revert)] {
+        let no = call(&c, Some("viewer"), cmd, args.clone()).await;
+        assert_eq!(no["ok"], false, "{cmd}: {no}");
+    }
+    assert!(c.project.join("new.txt").exists());
+    let ok = call_with_caps(&c, Some("operator"), WRITER, "changes_stage", stage).await;
+    assert_eq!(ok["ok"], true, "{ok}");
+    assert_eq!(ok["data"]["refused"], Value::Null, "{ok}");
+    let request = json!({
+        "message": "m", "head": null, "branch": ok["data"]["view"]["branch"],
+        "staged": ok["data"]["view"]["staged"], "files": [],
+    });
+    for role in ["viewer", "operator"] {
+        for (cmd, args) in [
+            ("changes_commit", json!({ "root": s(&c.project), "request": request })),
+            ("changes_commit_stop", json!({ "root": s(&c.project), "id": "x" })),
+            ("changes_undo_commit", json!({ "root": s(&c.project), "oid": "x" })),
+        ] {
+            let no = call_with_caps(&c, Some(role), WRITER, cmd, args).await;
+            assert_eq!(no["ok"], false, "{role} {cmd}: {no}");
+            assert!(no["error"].as_str().unwrap().contains("forbidden"), "{no}");
+        }
+    }
+    // Outside the shared project, or naming another one.
+    let outside = json!({ "root": s(c.outside.parent().unwrap()) });
+    let no = call(&c, Some("operator"), "changes_view", outside).await;
+    assert_eq!(no["ok"], false, "{no}");
+    let other = json!({ "root": s(&c.project), "projectId": "other-project" });
+    let no = call(&c, Some("operator"), "changes_view", other).await;
+    assert!(no["error"].as_str().unwrap().contains("must name the shared project"), "{no}");
+}
+
 /// A pkg view in a share reads its own manifest to check declared capabilities
 /// (`pkg-iframe-host` `checkPkgManifest`); that was owner-only, which broke every
 /// pkg view for an Operator in a shared project. An indexed pkg answers by exact

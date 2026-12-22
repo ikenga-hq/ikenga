@@ -755,6 +755,17 @@ async fn hook_event(
     let hooks = &state.term_hooks;
     let event = h.hook_event_name.as_deref().unwrap_or("");
 
+    // Who changed which lines (Changes tab), before the answer goes out: the
+    // edit must not start until the file was seen as it stood.
+    if let (Some(tool), Some(input), Some(db)) = (
+        h.tool_name.as_deref(),
+        h.tool_input.as_ref(),
+        state.pa_db.as_deref(),
+    ) {
+        let cwd = h.cwd.as_deref();
+        super::shared::changes::authors::hear(db, &terminal, event, tool, input, cwd).await;
+    }
+
     if event == "PreToolUse" && gate_enabled(&state, &terminal).await {
         let request_id = mint_request_id();
         let asks = hooks.asks();

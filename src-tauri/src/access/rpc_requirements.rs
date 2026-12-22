@@ -309,6 +309,23 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("action_git_branch", req!(shared[Files])),
     ("git_status", req!(shared[Files])),
     ("atelier_file_write", req!(shared[Files, Dispatch])),
+    // Changes tab. Staging and reverting are writes (P-2, as `fs_write`).
+    // Committing runs the project's hooks as the serving principal, and a
+    // member who can write files can write a hook, so it is owner-class like
+    // `action_exec`.
+    ("changes_view", req!(shared[Files])),
+    ("changes_file", req!(shared[Files])),
+    ("changes_commits_since", req!(shared[Files])),
+    ("changes_show_commit", req!(shared[Files])),
+    ("changes_copies", req!(shared[Files])),
+    ("changes_stage", req!(shared[Files, Dispatch])),
+    ("changes_revert", req!(shared[Files, Dispatch])),
+    ("changes_restore", req!(shared[Files, Dispatch])),
+    ("changes_start_tracking", req!(shared[Files, Dispatch])),
+    ("changes_commit", req!(owner[Files, Dispatch])),
+    ("changes_commit_progress", req!(owner[Files])),
+    ("changes_commit_stop", req!(owner[Files, Dispatch])),
+    ("changes_undo_commit", req!(owner[Files, Dispatch])),
     // ── slice 8 ──
     ("pin_screenshot_write", req!(shared[Files])),
     ("scaffold_agent_config", req!(owner[Settings])),
