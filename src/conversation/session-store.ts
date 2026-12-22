@@ -10,7 +10,7 @@ import {
 	ChatWebSocketClient,
 	type SessionEventMessage,
 } from '@/lib/transport/chat-client';
-import type { SessionActions, SessionView } from './contract';
+import type { Goal, PastView, SessionActions, SessionView } from './contract';
 import { clearDraft } from './drafts';
 import type { ConnectionProblem } from './files';
 import { ConversationModel } from './model';
@@ -20,6 +20,10 @@ const FLUSH_MS = 40;
 /** A view that is replaced by another (a moved tab) keeps the connection. */
 const LINGER_MS = 3000;
 const PAGE = 200;
+/** Events fetched after a message someone goes to; the rest of the page is
+ *  what came before it. */
+const AFTER_GOAL = 120;
+let goals = 0;
 
 /** What went wrong, without the command's name and code in front:
  *  `session_rename: not_found: No such conversation.` */
@@ -47,6 +51,13 @@ export class SessionStore {
 	private paging: Promise<void> | null = null;
 	/** Older pages stop here: the server had nothing before it. */
 	private noneBefore = false;
+	/** An older part, when what someone went to is far from the end. */
+	private past: ConversationModel | null = null;
+	private pastPaging: Promise<void> | null = null;
+	/** Where someone wants to go, until it is on screen. */
+	private wanted: { seq: number; words: string } | null = null;
+	/** The one of those being fetched. */
+	private fetching: object | null = null;
 	private connected = false;
 
 	constructor(
@@ -70,6 +81,8 @@ export class SessionStore {
 			problem: null,
 			hasEarlier: false,
 			loadEarlier: () => this.loadEarlier(),
+			past: null,
+			goal: null,
 			sending: [],
 			refused: null,
 			actions: this.actions(),
@@ -182,8 +195,11 @@ export class SessionStore {
 					can: m.can,
 					problem: null,
 				});
+				this.seek();
 				return;
 			case 'reset':
+				this.past = null;
+				this.wanted = null;
 				this.incoming = [];
 				this.model.clear();
 				this.epoch = m.epoch;
@@ -251,6 +267,7 @@ export class SessionStore {
 		this.incoming = [];
 		this.model.push(events);
 		this.publish({});
+		this.seek();
 	}
 
 	/** Hand out the model as it is, with what depends on it. */
@@ -265,6 +282,7 @@ export class SessionStore {
 		this.set({
 			...change,
 			turns: this.model.turns(),
+			past: this.past && this.pastView(this.past),
 			sending: sending.length === next.sending.length ? next.sending : sending,
 			hasEarlier: !this.noneBefore && this.lastSeq > 0 && oldest > this.firstSeq,
 		});
@@ -301,6 +319,108 @@ export class SessionStore {
 		});
 		this.paging = done;
 		// Published after `paging` is cleared, so the view can ask again.
+		return done.then(() => this.publish({}));
+	}
+
+	// ── going to a message ───────────────────────────────────────────────
+
+	/** Show the message that event `seq` is part of, and mark `words` in it.
+	 *  It can be anywhere: only what is around it is fetched. Works before the
+	 *  conversation is connected too. */
+	goTo(seq: number, words: string): void {
+		this.flush();
+		this.wanted = { seq, words };
+		this.seek();
+	}
+
+	private seek(): void {
+		const { wanted, epoch } = this;
+		// The newest events may still be on their way.
+		if (!wanted || epoch === null || wanted.seq > this.seen) return;
+		if (this.fetching === wanted) return;
+		const newest = this.model.firstSeq ?? this.seen + 1;
+		if (wanted.seq >= newest) {
+			this.past = null;
+			this.arrive(this.model);
+			return;
+		}
+		const { past } = this;
+		if (past && wanted.seq >= past.firstSeq! && wanted.seq <= past.lastSeq!) {
+			this.arrive(past);
+			return;
+		}
+		this.fetching = wanted;
+		sessionEvents(this.id, { beforeSeq: wanted.seq + AFTER_GOAL + 1, limit: PAGE })
+			.then((r) => {
+				if (this.wanted !== wanted) return;
+				if (r.epoch !== epoch || epoch !== this.epoch || !r.events.length) {
+					throw new Error('not there');
+				}
+				const session = this.view.session;
+				const part = new ConversationModel(session?.engine_id ?? '', session?.cwd ?? null, true);
+				part.push(r.events);
+				this.show(part);
+				this.arrive(this.past ?? this.model);
+			})
+			.catch(() => {
+				if (this.wanted !== wanted) return;
+				this.wanted = null;
+				this.refuse('not_loaded', 'That message couldn’t be loaded. Search for it again.');
+			});
+	}
+
+	/** Draw `part`, by itself or, when it reaches the newest, joined to them. */
+	private show(part: ConversationModel): void {
+		this.pastPaging = null;
+		const newest = this.model.firstSeq ?? this.seen + 1;
+		if ((part.lastSeq ?? 0) >= newest - 1) {
+			this.model.prepend(part.held());
+			this.past = null;
+		} else this.past = part;
+	}
+
+	private arrive(model: ConversationModel): void {
+		const { seq, words } = this.wanted!;
+		this.wanted = null;
+		const key = model.rowAt(seq);
+		const goal: Goal | null = key ? { key, words, n: ++goals } : null;
+		this.publish({ goal });
+		if (!goal) this.refuse('not_loaded', 'That message isn’t in this conversation any more.');
+	}
+
+	private pastView(part: ConversationModel): PastView {
+		const was = this.view.past;
+		const turns = part.turns();
+		if (was && was.turns === turns) return was;
+		return {
+			turns,
+			hasEarlier: part.firstSeq! > this.firstSeq,
+			loadEarlier: () => this.pagePast(part.firstSeq!),
+			loadLater: () => this.pagePast(part.lastSeq! + PAGE + 1),
+			leave: () => {
+				this.past = null;
+				this.publish({});
+			},
+		};
+	}
+
+	/** Add the page before `beforeSeq` to the part on screen. */
+	private pagePast(beforeSeq: number): Promise<void> {
+		if (this.pastPaging) return this.pastPaging;
+		const { past, epoch } = this;
+		if (!past || beforeSeq <= this.firstSeq) return Promise.resolve();
+		const page = sessionEvents(this.id, { beforeSeq, limit: PAGE }).then((r) => {
+			if (this.past !== past || r.epoch !== epoch) return;
+			const held = past.held().length;
+			past.prepend(r.events);
+			past.push(r.events);
+			if (past.held().length === held) throw new Error('nothing there');
+			this.show(past);
+		});
+		const done = page.finally(() => {
+			if (this.pastPaging === done) this.pastPaging = null;
+		});
+		this.pastPaging = done;
 		return done.then(() => this.publish({}));
 	}
 
@@ -344,7 +464,10 @@ export class SessionStore {
 				const ids = attachments.flatMap((f) => (f.attachmentId ? [f.attachmentId] : []));
 				if ((!text.trim() && !ids.length) || !this.ready()) return;
 				const clientId = crypto.randomUUID();
-				this.set({ sending: [...this.view.sending, { clientId, text }] });
+				// What was just sent is at the end, so that is where to be.
+				this.past = null;
+				this.wanted = null;
+				this.publish({ sending: [...this.view.sending, { clientId, text }] });
 				this.client.sendPrompt(text, ids, clientId);
 			},
 			unqueue: (clientId) => {

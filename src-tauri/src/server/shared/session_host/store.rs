@@ -1,6 +1,9 @@
 //! `chi_cache` rows of live sessions (migration 0075). The event log is the
 //! conversation; the row is what lists, seats and notifications read.
 
+use std::collections::HashSet;
+use std::path::Path;
+
 use serde::Serialize;
 use sqlx::Row;
 
@@ -116,6 +119,19 @@ pub async fn list(db: &PaDb, archived: bool, limit: i64) -> Result<Vec<SessionRo
     Ok(rows.iter().map(from_row).collect())
 }
 
+/// Every session, archived ones too, newest activity first.
+pub async fn all(db: &PaDb) -> Result<Vec<SessionRow>, String> {
+    let pool = db.ensure_pool().await?;
+    let rows = sqlx::query(&format!(
+        "SELECT {COLUMNS} FROM chi_cache WHERE session_mode = 'live' \
+         ORDER BY last_seen_at DESC"
+    ))
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| format!("session search: {e}"))?;
+    Ok(rows.iter().map(from_row).collect())
+}
+
 pub async fn delete(db: &PaDb, id: &str) -> Result<(), String> {
     let pool = db.ensure_pool().await?;
     sqlx::query("DELETE FROM chi_cache WHERE run_id = ? AND session_mode = 'live'")
@@ -124,6 +140,30 @@ pub async fn delete(db: &PaDb, id: &str) -> Result<(), String> {
         .await
         .map_err(|e| format!("session delete: {e}"))?;
     Ok(())
+}
+
+pub(super) const DELETED: &str = "deleted-claude-sessions";
+
+/// Note that the conversation Claude calls `external_id` was deleted here.
+/// Claude's own transcript stays, and has its name in it: whoever lists those
+/// leaves this one out. Only the id is kept, for the owner alone to read.
+pub fn note_deleted(cache_dir: &Path, external_id: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let line = format!("{external_id}\n");
+    opts.open(cache_dir.join(DELETED))?
+        .write_all(line.as_bytes())
+}
+
+pub fn deleted_claude_ids(cache_dir: &Path) -> HashSet<String> {
+    let ids = std::fs::read_to_string(cache_dir.join(DELETED)).unwrap_or_default();
+    ids.lines().map(str::to_string).collect()
 }
 
 /// Ids whose row says a process should be there: after a restart, it isn't.

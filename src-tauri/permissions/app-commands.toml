@@ -348,6 +348,7 @@ commands.allow = [
   "session_list",
   "session_models",
   "session_rename",
+  "session_search",
   "session_send",
   "session_socket_close",
   "session_socket_open",

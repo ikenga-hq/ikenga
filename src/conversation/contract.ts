@@ -146,11 +146,36 @@ export interface SessionView {
 	problem: ConnectionProblem | null;
 	hasEarlier: boolean;
 	loadEarlier(): Promise<void>;
+	/** Set while an older part is shown that doesn't reach the newest messages:
+	 *  what to draw instead of `turns`, which stay the newest. */
+	past?: PastView | null;
+	/** The message someone went to, from search. */
+	goal?: Goal | null;
 	/** Prompts sent and not yet answered by the server. */
 	sending: { clientId: string; text: string }[];
 	/** Why the last send, stop or change was refused; cleared by the next. */
 	refused: { code: string; message: string } | null;
 	actions: SessionActions;
+}
+
+/** A part of a long conversation, far from its end. */
+export interface PastView {
+	turns: Turn[];
+	hasEarlier: boolean;
+	loadEarlier(): Promise<void>;
+	/** The messages after these. Once they reach the newest, `past` ends. */
+	loadLater(): Promise<void>;
+	/** Back to the newest messages. */
+	leave(): void;
+}
+
+export interface Goal {
+	/** The row it is in, by its item's key. */
+	key: string;
+	/** What was looked for, to mark in it. */
+	words: string;
+	/** Another each time, so going to the same one twice works. */
+	n: number;
 }
 
 /** Each does nothing, and says so in `refused`, when it isn't possible. */

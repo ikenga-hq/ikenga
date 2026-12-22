@@ -1443,7 +1443,7 @@ mod tests {
         let root = d.projects();
         let merged = ok(r, "chi_list", json!({})).await;
         let expect = wire(
-            chi::list_merged(&d.db, None, None, Some(&root), FsReach::Follow)
+            chi::list_merged(&d.db, None, None, Some(&root), FsReach::Follow, None)
                 .await
                 .unwrap(),
         );
@@ -1459,6 +1459,21 @@ mod tests {
         assert_eq!(merged[2]["last_seen_at"], "2026-09-01T10:00:05Z");
         assert_eq!(merged[1]["engine_id"], "claude-code");
         assert_eq!(merged[1]["status"], "done");
+
+        // S2 was a conversation, deleted here: Claude's record of it stays on
+        // disk and out of the list.
+        let listed = |cache: PathBuf| {
+            let (db, root) = (d.db.clone(), root.clone());
+            async move {
+                let reach = FsReach::Follow;
+                let rows = chi::list_merged(&db, None, None, Some(&root), reach, Some(&cache));
+                rows.await.unwrap().iter().any(|r| r.run_id == S2)
+            }
+        };
+        let cache = tempfile::tempdir().unwrap();
+        assert!(listed(cache.path().into()).await);
+        crate::server::shared::session_host::store::note_deleted(cache.path(), S2).unwrap();
+        assert!(!listed(cache.path().into()).await);
 
         // An engine filter other than claude-code merges nothing.
         let codex = ok(r, "chi_list", json!({ "engineId": "codex" })).await;

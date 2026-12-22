@@ -264,6 +264,7 @@ export const RPC_REQUIREMENTS: Readonly<Record<string, ArmRequirement>> = {
 	session_list: { caps: ['sessions'], class: 'shared' },
 	session_models: { caps: ['dispatch'], class: 'owner' },
 	session_rename: { caps: ['dispatch'], class: 'owner' },
+	session_search: { caps: ['sessions'], class: 'shared' },
 	settings_clear_all: { caps: ['settings'], class: 'owner' },
 	settings_get: { caps: ['files'], class: 'shared' },
 	settings_get_all: { caps: ['files'], class: 'owner' },

@@ -106,6 +106,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "json"] }
 # Used by render::process to parse Remotion CLI progress lines.
 regex = "1"
+# Search across conversations (`session_host::find`): fast substring search, and
+# comparing letters that can be written more than one way.
+memchr = "2"
+unicode-normalization = "0.1"
 # YAML frontmatter parsing for `.claude/agents/*.md`, `.claude/skills/*/SKILL.md`,
 # `.claude/commands/*.md`. Frontmatter has multi-line list values (skills-used,
 # allowed-tools) so a real YAML parser is required.

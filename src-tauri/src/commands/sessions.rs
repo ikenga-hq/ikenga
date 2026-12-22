@@ -211,6 +211,18 @@ pub async fn session_events(
     said("session_events", r)
 }
 
+/// A moment's search through every conversation, archived ones too:
+/// `{titles, found, next}`. Call it again with `next` for the rest.
+#[tauri::command]
+pub async fn session_search(
+    host: Host<'_>,
+    query: String,
+    next: Option<String>,
+) -> Result<Value, String> {
+    let found = host.search(None, &query, next.as_deref()).await;
+    said("session_search", found)
+}
+
 /// For good: the row, the log, the attachments and the notifications. The
 /// engine's own transcript stays. `busy` while a turn runs.
 #[tauri::command]

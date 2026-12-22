@@ -226,13 +226,15 @@ pub(crate) async fn list(
 ///
 /// The desktop passes its process home's root and `FsReach::Follow`; the
 /// daemon (since WP-19 slice 5b, which serves `claude_list_sessions`) its
-/// router home's root and `FsReach::Confined`.
+/// router home's root and `FsReach::Confined`. `cache_dir` says which
+/// conversations were deleted.
 pub(crate) async fn list_merged(
     db: &PaDb,
     engine_id: Option<&str>,
     limit: Option<i64>,
     projects_root: Option<&Path>,
     reach: super::projects::FsReach,
+    cache_dir: Option<&Path>,
 ) -> Result<Vec<ChiCacheRow>, String> {
     let mut rows = list(db, engine_id, limit).await?;
 
@@ -249,7 +251,15 @@ pub(crate) async fn list_merged(
                 )
             });
         match sessions {
-            Ok(sessions) => merge_claude_sessions(&mut rows, sessions),
+            Ok(mut sessions) => {
+                // Claude keeps its own record of a conversation that was
+                // deleted here; its name must not come back through it.
+                if let Some(dir) = cache_dir {
+                    let deleted = super::session_host::store::deleted_claude_ids(dir);
+                    sessions.retain(|s| !deleted.contains(&s.session_id));
+                }
+                merge_claude_sessions(&mut rows, sessions)
+            }
             Err(e) => {
                 tracing::debug!(target: "ikenga::chi", "claude_list_sessions failed: {e}");
             }

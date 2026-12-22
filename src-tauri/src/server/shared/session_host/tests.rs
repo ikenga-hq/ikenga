@@ -1056,6 +1056,7 @@ async fn deleting_a_conversation_leaves_nothing_of_it() {
     let told = wait_for(|| async { !b.open_rows(&format!("run:{}", s.id)).await.is_empty() }).await;
     assert!(told);
     let pid = b.pid();
+    let external_id = s.status.borrow().session.external_id.clone();
 
     host.delete(&s.id).await.unwrap();
     assert!(!alive(pid));
@@ -1074,8 +1075,21 @@ async fn deleting_a_conversation_leaves_nothing_of_it() {
     for dir in ["chi-cache", "session-files"] {
         for entry in std::fs::read_dir(b.root.join(dir)).unwrap() {
             let name = entry.unwrap().file_name().into_string().unwrap();
+            if name == store::DELETED {
+                continue;
+            }
             assert!(name.starts_with(&other.id), "left: {dir}/{name}");
         }
+    }
+    // But for Claude's own id for it, and nothing else, so that Claude's
+    // record of it isn't listed either.
+    let note = b.root.join("chi-cache").join(store::DELETED);
+    let text = std::fs::read_to_string(&note).unwrap();
+    assert_eq!(text.lines().collect::<Vec<_>>(), [external_id.unwrap()]);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&note).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
     assert!(kept.path.exists());
     assert!(prompt(&s, "c", "hi").await.is_err());

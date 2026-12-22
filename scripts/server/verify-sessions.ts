@@ -486,12 +486,54 @@ try {
 		});
 		return 'SIGKILL, restart, resume; the queue was held, then followed';
 	});
+	/** Everything a search answers, however many steps it takes. */
+	const search = async (query: string) => {
+		const titles: Json[] = [];
+		const found: Json[] = [];
+		let next: string | null = null;
+		do {
+			const r: Json = await rpc('session_search', { query, next });
+			titles.push(...r.titles);
+			found.push(...r.found);
+			next = r.next;
+		} while (next);
+		return { titles, found };
+	};
+	await check('finds what was said, where it was said, and not what tools printed', async () => {
+		const t = await d.turn('PROBE:text PLATYPUS');
+		const { found } = await search('platypus');
+		const mine = found.find((f) => f.id === id);
+		must(mine?.matches[0].from === 'person', JSON.stringify(found));
+		const at = d.got.find((m) => m.type === 'event' && m.seq === mine.matches[0].seq);
+		must(at?.event.type === 'user_message', `event ${mine.matches[0].seq}: ${JSON.stringify(at)}`);
+		// Across the pieces it arrived in.
+		const words = t.said.trim();
+		must(words.length > 3, 'nothing was said');
+		const said = (await search(words)).found.find((f) => f.id === id);
+		must(said?.matches[0].from === 'engine', `"${words}" was not found`);
+		const from = d.got.length;
+		// Far enough in that the model, which repeats the start, doesn't say it.
+		await d.turn('PROBE:shell:printf %0400d%s%s 0 wal rus > w.txt; cat w.txt', (ask) =>
+			decide(ask, 'allow_once')
+		);
+		must(JSON.stringify(d.got.slice(from)).includes('walrus'), 'the command printed nothing');
+		must((await search('walrus')).found.length === 0, 'found in the output of a command');
+		return `"${words}"`;
+	});
 	await check('a deleted conversation is gone, and its files', async () => {
 		const other: string = (await create()).id;
 		await attach(other, 'a.txt', 'a');
 		const o = await Device.open(other);
-		await o.turn('PROBE:text');
+		await o.turn('PROBE:text AARDVARK');
+		await rpc('session_rename', { sessionId: other, title: 'Aardvark plans' });
+		const before = await search('aardvark');
+		must(before.titles.length === 1 && before.found.length === 1, JSON.stringify(before));
 		await rpc('session_delete', { sessionId: other });
+		const after = await search('aardvark');
+		must(after.titles.length + after.found.length === 0, JSON.stringify(after));
+		// Nor by the engine's own record of it.
+		const runs: Json[] = await rpc('chi_list', { limit: 200 });
+		must(!runs.some((r) => /aardvark/i.test(r.brief ?? '')), JSON.stringify(runs));
 		const gone = await rpc('session_get', { sessionId: other }).then(
 			() => 'still there',
 			(e) => String(e)
