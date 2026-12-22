@@ -12,6 +12,7 @@ import { CommandPalette, useCommandPalette } from './command-palette';
 import { useCompanionStore } from './companion/companion-store';
 import { ShareFileHost } from './people/share-file-host';
 import { ClosingDialog } from './panes/closing-dialog';
+import { QuitDialog } from './quit/quit-dialog';
 import { PwaUpdateBanner } from './pwa/pwa-update-banner';
 import { BannerSlot } from './slots/banner-slot';
 import { CompanionSlot } from './slots/companion-slot';
@@ -171,6 +172,7 @@ export function Workspace() {
 
 			<ShareFileHost />
 			<ClosingDialog />
+			<QuitDialog />
 
 			<CommandPalette
 				open={palette.open}

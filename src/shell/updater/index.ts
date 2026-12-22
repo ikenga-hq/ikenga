@@ -5,4 +5,3 @@ export { UpdaterBanner } from './updater-banner';
 export { UpdateSheet } from './update-sheet';
 export { PostRestartUpdateToast } from './post-restart-toast';
 export { UpdaterStatusBarProgress } from './status-bar-slot';
-export { RestartWarning } from './restart-warning';

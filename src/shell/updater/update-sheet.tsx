@@ -28,17 +28,15 @@ import {
 } from '@/components/ui/sheet';
 import { cn } from '@/components/ui/utils';
 import { TrustReviewModal } from '@/components/pkg/trust-review-modal';
+import { personOnly } from '@/lib/person-only';
 import { usePkgsDerived } from '@/lib/pkgs/use-derived';
 import { useUpdatePkgs, type UpdateFailure, type UpdateProgress } from '@/lib/pkgs/use-update-pkgs';
 import { plural, progressPct } from '@/lib/updater/updater-store';
-import { markPendingRestart } from '@/lib/updater/post-restart';
-import { useLiveSessionCount } from '@/lib/updater/restart-sessions';
 import { useUpdateSheetStore } from '@/lib/updater/sheet-store';
 import { useUpdater } from '@/lib/updater/use-updater';
 import { useGitHubReleases, findReleaseByVersion } from '@/lib/updater/use-github-releases';
 import type { PkgTrustReview } from '@/lib/tauri-cmd';
 import { installUnavailableReason } from '@/lib/desktop-only';
-import { RestartWarning } from './restart-warning';
 
 export function UpdateSheet() {
 	const open = useUpdateSheetStore((s) => s.open);
@@ -100,7 +98,6 @@ function ShellUpdatePanel() {
 	// boot check + 6h interval, same convention as `about.tsx`.
 	const updater = useUpdater({ autoPoll: false });
 	const releases = useGitHubReleases();
-	const liveSessions = useLiveSessionCount();
 
 	if (!updater.available) {
 		return <p className="text-sm text-muted-foreground">No shell update in progress.</p>;
@@ -113,24 +110,14 @@ function ShellUpdatePanel() {
 		return (
 			<div data-state="update-restart" className="space-y-4">
 				<h3 className="font-display text-sm font-semibold">
-					Installed · restart to finish <span className="font-mono">{updater.available.version}</span>
+					<span className="font-mono">{updater.available.version}</span> is ready
 				</h3>
 				<p className="text-sm text-muted-foreground">
-					{updater.available.version} is on disk and verified. Ikenga will not relaunch itself — a
-					surprise restart discards whatever is live in a terminal or a package pane.
+					Restart to use it. If an agent or a command is running, or a file isn’t saved, Ikenga asks
+					first. It never restarts by itself.
 				</p>
-				<RestartWarning />
 				<SheetFooter className="px-0">
-					<Button
-						onClick={() => {
-							markPendingRestart({
-								version: updater.available!.version,
-								notes,
-								sessionsBefore: liveSessions,
-							});
-							void updater.restart();
-						}}
-					>
+					<Button {...personOnly} onClick={() => void updater.restart(notes)}>
 						Restart now
 					</Button>
 					<Button variant="outline" onClick={() => useUpdateSheetStore.getState().close()}>
@@ -164,11 +151,7 @@ function ShellUpdatePanel() {
 					finishes. Nothing is installed until the signature verifies.
 				</p>
 				<SheetFooter className="px-0">
-					<Button
-						variant="outline"
-						disabled
-						title="Cancelling mid-download isn't supported yet"
-					>
+					<Button variant="outline" disabled title="Cancelling mid-download isn't supported yet">
 						Cancel the download
 					</Button>
 				</SheetFooter>
@@ -326,9 +309,7 @@ function PkgUpdatePanel() {
 								</span>
 							) : review ? (
 								<span className="flex shrink-0 items-center gap-2">
-									<span
-										className="flex items-center gap-1 text-[11px] text-warning"
-									>
+									<span className="flex items-center gap-1 text-[11px] text-warning">
 										<ShieldAlert className="h-3 w-3" /> needs approval
 									</span>
 									<Button

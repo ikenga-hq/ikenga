@@ -5,6 +5,7 @@
 import { ptyTerminalList, type TerminalDescriptor } from '@/lib/tauri-cmd';
 import { getHomeSync } from '@/lib/home';
 import { daemonCall } from './pty-bridge';
+import { hasPty } from './pty-registry';
 import type { TerminalTab } from './session-store';
 import { formatTerminalTitle } from './terminal-title';
 
@@ -12,6 +13,9 @@ export interface Listed {
 	list: TerminalDescriptor[];
 	/** Everything answered, so one that isn't in the list doesn't run. */
 	whole: boolean;
+	/** The daemon isn't there to answer. It stops by itself when it keeps
+	 *  nothing, so by itself that says nothing runs in it. */
+	daemonGone?: boolean;
 }
 
 /** The terminals of this process and of the daemon that keeps them. */
@@ -21,8 +25,9 @@ export async function listTerminals(): Promise<Listed> {
 		const kept = (await daemonCall<TerminalDescriptor[]>('pty_terminal_list')) ?? [];
 		const ids = new Set(own.map((t) => t.pty_id));
 		return { list: [...own, ...kept.filter((t) => !ids.has(t.pty_id))], whole: true };
-	} catch {
-		return { list: own, whole: false };
+	} catch (e) {
+		// `fetch` rejects with a TypeError when nothing listens.
+		return { list: own, whole: false, daemonGone: e instanceof TypeError };
 	}
 }
 
@@ -68,6 +73,8 @@ export function standingOf(tab: TerminalTab, listed: Listed | null): Standing {
 	// A window onto a tmux session, which goes on without it.
 	if (tab.spec.cmd[0] === 'tmux' && tab.spec.cmd.includes('attach-session')) return 'idle';
 	const d = listed ? descriptorOf(tab, listed.list) : null;
+	// Brought back by a restart, and not opened since: nothing was started.
+	if (!d && tab.status === 'spawning' && !tab.ptyId && !hasPty(tab.id)) return 'idle';
 	if (!d) return listed?.whole && tab.ptyId ? 'over' : 'busy';
 	if (d.status === 'exited') return 'over';
 	// An agent's terminal is a shell around it: with the agent gone, one at its
