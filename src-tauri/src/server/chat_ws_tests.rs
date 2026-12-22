@@ -70,6 +70,7 @@ impl Who {
             ("authorization", format!("Bearer {TOKEN}")),
             ("x-ikenga-principal", id()),
             ("x-ikenga-caps", self.caps.to_string()),
+            ("x-ikenga-device-name", "Ned%27s%20phone".to_string()),
         ];
         if let Some(role) = self.share {
             h.extend([
@@ -169,6 +170,35 @@ impl Daemon {
             .await
             .unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn http(
+        &self,
+        who: Who,
+        method: &str,
+        uri: &str,
+        body: impl Into<Body>,
+    ) -> (u16, axum::http::HeaderMap, Vec<u8>) {
+        let mut req = Request::builder().method(method).uri(uri);
+        for (k, v) in who.headers() {
+            req = req.header(k, v);
+        }
+        let req = req.body(body.into()).unwrap();
+        let res = self.router.clone().oneshot(req).await.unwrap();
+        let (status, headers) = (res.status().as_u16(), res.headers().clone());
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, headers, body.to_vec())
+    }
+
+    /// Upload as the phone.
+    async fn attachment(&self, id: &str, query: &str, body: &'static [u8]) -> Value {
+        let uri = format!("/api/sessions/{id}/attachments?{query}");
+        let (status, _, body) = self.http(PHONE, "POST", &uri, body).await;
+        let body = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, 200, "{body}");
+        body
     }
 
     async fn ok(&self, who: Who, cmd: &str, args: Value) -> Value {
@@ -504,7 +534,12 @@ async fn a_view_only_device_watches_and_nothing_else() {
         assert_eq!(e["code"], "forbidden", "{m} -> {e}");
         assert_eq!(e.get("re"), m.get("type"), "{m} -> {e}");
     }
-    for cmd in ["session_create", "session_rename", "session_archive"] {
+    for cmd in [
+        "session_create",
+        "session_rename",
+        "session_archive",
+        "session_delete",
+    ] {
         let args = json!({ "sessionId": id, "title": "t" });
         assert_eq!(d.rpc(VIEWER, cmd, args).await["ok"], false, "{cmd}");
     }
@@ -682,4 +717,226 @@ async fn what_it_cannot_do_is_said() {
         d.ok(PHONE, "session_list", json!({})).await == json!([])
     });
     assert!(gone.await);
+}
+
+fn code_of(body: &[u8]) -> String {
+    let v: Value = serde_json::from_slice(body).unwrap();
+    v["code"].as_str().unwrap_or_default().to_string()
+}
+
+/// docs/chat/spec.md §6.6: up, into a message, and back down.
+#[tokio::test]
+async fn an_attachment_goes_up_into_a_message_and_comes_back() {
+    let d = daemon().await;
+    d.enable().await;
+    let id = d.session(&d.project).await;
+    let png = b"\x89PNG\r\n\x1a\npicture";
+    let file = d
+        .attachment(&id, "name=a%20b.png&mime=text/plain", png)
+        .await;
+    assert_eq!(file["name"], "a b.png");
+    assert_eq!(file["mime"], "image/png");
+    assert_eq!(file["size"], png.len());
+    let at = |a: &Value| {
+        let a = a["attachmentId"].as_str().unwrap();
+        format!("/api/sessions/{id}/attachments/{a}")
+    };
+    let mut phone = d.attach(PHONE, &id, None).await;
+    let block = json!({ "type": "attachment", "id": file["attachmentId"] });
+    phone
+        .send(json!({ "type": "prompt", "client_id": "a", "content": [block] }))
+        .await;
+    let said = phone.until_event("user_message").await;
+    assert_eq!(said["content"][0]["path"], file["path"]);
+    assert_eq!(said["from"]["name"], "Ned's phone");
+    phone.until_event("turn_ended").await;
+    phone
+        .send(json!({ "type": "prompt", "client_id": "b",
+            "content": [{ "type": "attachment", "id": "nothing" }] }))
+        .await;
+    assert_eq!(
+        phone.until_type("error").await["code"],
+        "unknown_attachment"
+    );
+
+    let (status, h, body) = d.http(PHONE, "GET", &at(&file), "").await;
+    assert_eq!((status, body.as_slice()), (200, png.as_slice()));
+    assert_eq!(h["content-type"], "application/octet-stream");
+    assert_eq!(h["x-content-type-options"], "nosniff");
+    let (_, h, _) = d
+        .http(PHONE, "GET", &format!("{}?inline=1", at(&file)), "")
+        .await;
+    assert_eq!(h["content-type"], "image/png");
+    assert!(h["content-disposition"]
+        .to_str()
+        .unwrap()
+        .starts_with("inline"));
+    // A page is never shown on this server's own address.
+    let page = d
+        .attachment(&id, "name=x.html&mime=text/html", b"<p>")
+        .await;
+    let (_, h, _) = d
+        .http(PHONE, "GET", &format!("{}?inline=1", at(&page)), "")
+        .await;
+    assert_eq!(h["content-type"], "application/octet-stream");
+
+    let (status, _, body) = d.http(PHONE, "DELETE", &at(&file), "").await;
+    assert_eq!((status, code_of(&body).as_str()), (409, "attachment_sent"));
+    assert_eq!(d.http(PHONE, "DELETE", &at(&page), "").await.0, 200);
+    assert_eq!(d.http(PHONE, "GET", &at(&page), "").await.0, 404);
+
+    // Too much, said in advance or not.
+    let uri = format!("/api/sessions/{id}/attachments?name=big");
+    let big = vec![0u8; 25 * 1024 * 1024 + 1];
+    let (status, _, body) = d.http(PHONE, "POST", &uri, big.clone()).await;
+    assert_eq!((status, code_of(&body).as_str()), (413, "too_large"));
+    let pieces = futures_util::stream::iter(
+        big.chunks(1024 * 1024)
+            .map(|c| Ok::<_, std::io::Error>(c.to_vec()))
+            .collect::<Vec<_>>(),
+    );
+    let (status, _, _) = d.http(PHONE, "POST", &uri, Body::from_stream(pieces)).await;
+    assert_eq!(status, 413);
+    let folder = PathBuf::from(file["path"].as_str().unwrap());
+    let folder = folder.parent().unwrap().parent().unwrap();
+    assert_eq!(
+        std::fs::read_dir(folder).unwrap().count(),
+        2,
+        "no leftovers"
+    );
+}
+
+#[tokio::test]
+async fn attachments_follow_the_access_rules() {
+    let d = daemon().await;
+    d.enable().await;
+    let id = d.session(&d.project).await;
+    let outside = d.session(&d.other).await;
+    let uri = |id: &str| format!("/api/sessions/{id}/attachments?name=a.txt");
+    let at = |id: &str, a: &Value| {
+        let a = a["attachmentId"].as_str().unwrap();
+        format!("/api/sessions/{id}/attachments/{a}")
+    };
+    let sent = d.attachment(&id, "name=sent.txt", b"sent").await;
+    let unsent = d.attachment(&id, "name=unsent.txt", b"unsent").await;
+    let elsewhere = d.attachment(&outside, "name=else.txt", b"else").await;
+    for (id, file) in [(&id, &sent), (&outside, &elsewhere)] {
+        let mut phone = d.attach(PHONE, id, None).await;
+        let content = json!([
+            { "type": "attachment", "id": file["attachmentId"] },
+            { "type": "text", "text": "draw" },
+        ]);
+        phone
+            .send(json!({ "type": "prompt", "client_id": "a", "content": content }))
+            .await;
+        phone.until("idle", state_is("idle")).await;
+    }
+
+    // Watching doesn't let anyone add; reading does.
+    for who in [VIEWER, REVIEWER] {
+        assert_eq!(d.http(who, "POST", &uri(&id), "x").await.0, 403);
+        assert_eq!(d.http(who, "DELETE", &at(&id, &unsent), "").await.0, 403);
+        assert_eq!(d.http(who, "GET", &at(&id, &sent), "").await.2, b"sent");
+    }
+    assert_eq!(d.http(VIEWER, "GET", &at(&id, &unsent), "").await.0, 200);
+    let nothing = Who {
+        caps: "files",
+        share: None,
+    };
+    assert_eq!(d.http(nothing, "GET", &at(&id, &sent), "").await.0, 403);
+    let mut anyone = Request::builder().uri(at(&id, &sent));
+    anyone = anyone.header("authorization", "Bearer wrong");
+    let req = anyone.body(Body::empty()).unwrap();
+    assert_eq!(d.router.clone().oneshot(req).await.unwrap().status(), 401);
+
+    // A share sees neither what wasn't sent nor another project's, and each
+    // looks like nothing at all.
+    let missing = json!({ "attachmentId": uuid::Uuid::new_v4().to_string() });
+    let gone = d.http(REVIEWER, "GET", &at(&id, &missing), "").await;
+    assert_eq!(gone.0, 404);
+    let hidden = d.http(REVIEWER, "GET", &at(&id, &unsent), "").await;
+    assert_eq!((hidden.0, &hidden.2), (gone.0, &gone.2));
+    let no_session = d.http(REVIEWER, "GET", &at("nope", &sent), "").await;
+    let other = d.http(REVIEWER, "GET", &at(&outside, &elsewhere), "").await;
+    assert_eq!((other.0, &other.2), (no_session.0, &no_session.2));
+
+    // It sees the files made in its project, and not where the server keeps
+    // the ones attached.
+    let page = d
+        .ok(REVIEWER, "session_events", json!({ "sessionId": id }))
+        .await;
+    let all = page["events"].as_array().unwrap();
+    let of = |t: &str| -> Vec<&Value> {
+        all.iter()
+            .map(|e| &e["event"])
+            .filter(|e| e["type"] == t)
+            .collect()
+    };
+    assert_eq!(of("user_message")[0]["content"][0]["path"], "sent.txt");
+    assert!(!page.to_string().contains("session-files"));
+    assert!(!page.to_string().contains("Ned"));
+    assert_eq!(of("file").len(), 2);
+    assert_eq!(
+        d.rpc(REVIEWER, "session_delete", json!({ "sessionId": id }))
+            .await["ok"],
+        false
+    );
+
+    // Locked: nothing in or out.
+    d.ok(PHONE, "app_lock_set_secret", json!({ "next": PIN }))
+        .await;
+    d.ok(PHONE, "app_lock_lock", json!({})).await;
+    for (method, uri) in [
+        ("POST", uri(&id)),
+        ("GET", at(&id, &sent)),
+        ("DELETE", at(&id, &unsent)),
+    ] {
+        assert_eq!(d.http(PHONE, method, &uri, "x").await.0, 423, "{method}");
+    }
+    d.ok(PHONE, "app_lock_unlock", json!({ "secret": PIN }))
+        .await;
+
+    // Off: what is there can be read and deleted, nothing added.
+    let off = json!({ "scope": "personal", "field": "workspace.conversations", "value": false });
+    d.ok(PHONE, "settings_write_field", off).await;
+    let (status, _, body) = d.http(PHONE, "POST", &uri(&id), "x").await;
+    assert_eq!((status, code_of(&body).as_str()), (403, "disabled"));
+    assert_eq!(d.http(PHONE, "GET", &at(&id, &sent), "").await.0, 200);
+
+    // Deleting ends the socket of whoever was watching.
+    let mut watching = d.attach(LAPTOP, &id, None).await;
+    watching.until_type("hello").await;
+    d.ok(PHONE, "session_delete", json!({ "sessionId": id }))
+        .await;
+    while watching.next().await.is_some() {}
+    let mut again = d.attach(LAPTOP, &id, None).await;
+    while again.next().await.is_some() {}
+    assert_eq!(again.got.last().unwrap()["code"], super::CLOSE_NOT_FOUND);
+    assert_eq!(d.http(PHONE, "GET", &at(&id, &sent), "").await.0, 404);
+    assert!(!std::path::Path::new(sent["path"].as_str().unwrap()).exists());
+}
+
+/// A file made outside the shared project is not the member's to see.
+#[test]
+fn a_share_is_not_shown_files_elsewhere() {
+    let ctx = crate::access::AccessCtx {
+        share: Some(crate::access::ShareCtx {
+            project_key: "o/unresolved".into(),
+            project_id: "unresolved".into(),
+            member_principal_id: None,
+            member_device_id: None,
+            role: Some(crate::access::Role::Operator),
+            artifact_path: None,
+            owner_approval: false,
+        }),
+        ..DaemonAccess::principal_child(Default::default())
+            .child_ctx(&Default::default(), Default::default())
+    };
+    let logged = super::Logged {
+        seq: 3,
+        time: 0,
+        event: json!({ "type": "file", "path": "/etc/hosts", "name": "hosts" }),
+    };
+    let seen = super::event_message(Some(&ctx), logged);
+    assert_eq!(seen["event"], json!({ "type": "hidden" }));
 }

@@ -571,10 +571,8 @@ impl Narrower for AccessNarrower {
                 pairs.push((crate::server::broker::proxy::ADMIN_HEADER, "1".to_string()));
             }
             if let Some(name) = &b.access.meta.device_name {
-                let encoded = percent_encoding::utf8_percent_encode(
-                    name,
-                    percent_encoding::NON_ALPHANUMERIC,
-                );
+                let encoded =
+                    percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC);
                 pairs.push((super::DEVICE_NAME_HEADER, encoded.to_string()));
             }
             if let Some(share) = &b.access.share {
@@ -1233,6 +1231,37 @@ mod tests {
         let mut p = with_epoch(1);
         p.extensions.insert(socket.clone());
         assert_eq!(t1.ctx_for(&ctx, &p).await.unwrap().access.tier, Tier::Full);
+    }
+
+    /// A child learns a device's name from the broker alone, whatever
+    /// characters it has.
+    #[tokio::test]
+    async fn a_device_name_reaches_the_child() {
+        let (_tmp, t1, ada) = setup().await;
+        let (row, tok) = pair(&t1, ada, Tier::Dispatch).await;
+        let name = "Adaeze’s téléphone, 100%";
+        sqlx::query("UPDATE devices SET name = ? WHERE device_id = ?")
+            .bind(name)
+            .bind(&row.device_id)
+            .execute(&t1.pool)
+            .await
+            .unwrap();
+        let parts = parts_with("authorization", &format!("Bearer {tok}"));
+        let Resolution::Resolved { ctx, .. } = DeviceGrantResolver(t1.clone())
+            .resolve(&parts)
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let n = AccessNarrower(t1.clone())
+            .narrow(&ctx, &parts)
+            .await
+            .unwrap();
+        let headers: axum::http::HeaderMap = n.headers.into_iter().collect();
+        let child = crate::access::DaemonAccess::principal_child(Default::default());
+        let ctx = child.child_ctx(&headers, Default::default());
+        assert_eq!(ctx.meta.device_name.as_deref(), Some(name));
     }
 
     /// §4.5.2 hook site (review F-1): a share selection reaches

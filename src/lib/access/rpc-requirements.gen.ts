@@ -255,6 +255,7 @@ export const RPC_REQUIREMENTS: Readonly<Record<string, ArmRequirement>> = {
 	server_open_terminals: { caps: [], class: 'internal' },
 	session_archive: { caps: ['dispatch'], class: 'owner' },
 	session_create: { caps: ['dispatch'], class: 'owner' },
+	session_delete: { caps: ['dispatch'], class: 'owner' },
 	session_events: { caps: ['sessions'], class: 'shared' },
 	session_get: { caps: ['sessions'], class: 'shared' },
 	session_list: { caps: ['sessions'], class: 'shared' },
