@@ -156,19 +156,7 @@ export function Composer({ view, touch }: ComposerProps) {
 		.some((r) => ('questions' in r ? can?.send : can?.set_mode));
 
 	const shell = (children: ReactNode) => (
-		// biome-ignore lint/a11y/noStaticElementInteractions: a shortcut; Stop is a button too
-		<footer
-			ref={foot}
-			className={cn('cvw-foot', touch && 'cvw-touch')}
-			onKeyDown={(e) => {
-				// `Mod+.`: also a binding for the whole conversation, which then has
-				// prevented it already or finds it stopping.
-				if (e.key === '.' && (e.metaKey || e.ctrlKey) && !e.defaultPrevented && busy) {
-					e.preventDefault();
-					stop();
-				}
-			}}
-		>
+		<footer ref={foot} className={cn('cvw-foot', touch && 'cvw-touch')}>
 			<div className="in">
 				<Queue
 					view={view}
