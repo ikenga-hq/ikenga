@@ -50,10 +50,19 @@ pub(super) async fn require_enabled(state: &AppState) -> Result<(), HostError> {
 /// Who is acting, for the log.
 pub(super) fn actor(ctx: Option<&AccessCtx>) -> Actor {
     match ctx.map(Decider::from_ctx) {
-        Some(d) => Actor {
-            via: d.by.via.to_string(),
-            device_id: d.by.device_id,
-        },
+        Some(d) => {
+            let name = ctx.and_then(|c| c.meta.device_name.clone());
+            Actor {
+                // A child is told a device's name, not its id.
+                via: match (d.by.via, &name) {
+                    ("session", Some(_)) => "device",
+                    (via, _) => via,
+                }
+                .to_string(),
+                device_id: d.by.device_id,
+                name,
+            }
+        }
         None => Actor::default(),
     }
 }
@@ -180,6 +189,17 @@ pub(super) async fn archive(state: &AppState, args: &Value) -> RpcResponse {
     }
     .await;
     answer("session_archive", r)
+}
+
+/// For good. `busy` while a turn runs.
+pub(super) async fn delete(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let id = req_str(args, ID).map_err(bad)?;
+        host(state)?.delete(&id).await?;
+        Ok(Value::Null)
+    }
+    .await;
+    answer("session_delete", r)
 }
 
 /// Older events: `{sessionId, beforeSeq?, limit?}` → the page before

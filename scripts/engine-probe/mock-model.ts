@@ -7,6 +7,8 @@
 //
 //   PROBE:text            stream a short reply
 //   PROBE:shell:<cmd>     call the engine's shell tool with <cmd>
+//   PROBE:read:<path>     call the engine's file-reading tool with <path>
+//   PROBE:look            say which pictures came with the message
 //   PROBE:question        call the engine's ask-the-user tool
 //   PROBE:slow            stream slowly for up to 60 s (for interrupts)
 //   PROBE:recall          say whether CODEWORD is in the history it was sent
@@ -23,6 +25,8 @@ export interface ModelRequest {
 	tools: string[];
 	directive: string | null;
 	toolResult: string | null;
+	/** Types of the pictures in the message with the directive. */
+	pictures: string[];
 }
 
 type Plan =
@@ -55,6 +59,7 @@ export function readRequest(api: ModelRequest['api'], body: Json): ModelRequest 
 		.filter(Boolean);
 	let directive: string | null = null;
 	let toolResult: string | null = null;
+	let pictures: string[] = [];
 	for (const m of items) {
 		const blocks = Array.isArray(m?.content) ? m.content : [];
 		const result = blocks.find((b: Json) => b?.type === 'tool_result');
@@ -69,11 +74,14 @@ export function readRequest(api: ModelRequest['api'], body: Json): ModelRequest 
 			const d = lastDirective(flat(m.content));
 			if (d) {
 				directive = d;
+				pictures = blocks
+					.filter((b: Json) => b?.type === 'image')
+					.map((b: Json) => String(b.source?.media_type));
 				toolResult = null;
 			}
 		}
 	}
-	return { api, tools, directive, toolResult, all: JSON.stringify(items) };
+	return { api, tools, directive, toolResult, pictures, all: JSON.stringify(items) };
 }
 
 function asArray(v: Json): Json[] {
@@ -93,6 +101,10 @@ function plan(r: ReturnType<typeof readRequest>): Plan {
 	if (d === 'slow') return { kind: 'slow' };
 	if (d === 'recall') {
 		return { kind: 'text', text: r.all.includes(CODEWORD) ? 'RECALL yes' : 'RECALL no' };
+	}
+	if (d === 'look') return { kind: 'text', text: `PICTURES ${r.pictures.join(',') || 'none'}` };
+	if (d.startsWith('read:')) {
+		return { kind: 'tool', name: 'Read', input: { file_path: d.slice('read:'.length) } };
 	}
 	if (d.startsWith('shell:')) {
 		const cmd = d.slice('shell:'.length);

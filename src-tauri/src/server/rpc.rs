@@ -657,6 +657,7 @@ pub async fn rpc_handler(
         "session_list" => rpc_sessions::list(&state, &payload.args).await,
         "session_rename" => rpc_sessions::rename(&state, &payload.args).await,
         "session_archive" => rpc_sessions::archive(&state, &payload.args).await,
+        "session_delete" => rpc_sessions::delete(&state, &payload.args).await,
         "session_events" => rpc_sessions::events(&state, ctx.as_ref(), &payload.args).await,
         "agent_ops_list_jobs" => rpc_local::agent_ops_list_jobs(&state).await,
         "agent_ops_tail_run" => rpc_local::agent_ops_tail_run(&state, &payload.args).await,

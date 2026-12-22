@@ -103,7 +103,9 @@ Migration `0075` extends `chi_cache`:
 
 Step 2 is in `server::shared::session_host`, `server/chat_ws.rs` and `server/rpc_sessions.rs`, for `ikenga-server` with Claude. It is off unless the personal setting `workspace.conversations` is on; no screen uses it until step 3.
 
-`bun run scripts/server/verify-sessions.ts` runs the real server and the real `claude` against the scripted model: a reply, an approval, a denial, a question, an interrupt, a model change, a turn that finishes with nobody attached, a killed server and a clean stop.
+`bun run scripts/server/verify-sessions.ts` runs the real server and the real `claude` against the scripted model: a reply, an approval, a denial, a question, an interrupt, a model change, a turn that finishes with nobody attached, a killed server and a clean stop; and an attachment read without asking, a picture, a file a command made, and a deleted conversation.
+
+Files (§6.6) are in `session_host/files.rs`, `server/session_files.rs` and `src/conversation/session-files.ts`.
 
 Differences from this document, all deliberate:
 
@@ -116,7 +118,7 @@ Not built yet:
 - The desktop app: its command and event, and moving `claude/session.rs` onto the host. Until then there are two Claude implementations.
 - The same verbs in `iyke` and the MCP server.
 - Trimming a log at 20 MB or 30 days, and rebuilding one from Claude's transcript (`history`). A missing log says so in the conversation, and Claude still has the history.
-- Images, and `session_open_terminal` / `session_take_back`.
+- `session_open_terminal` / `session_take_back`.
 
 ## 5. Drivers
 
@@ -266,7 +268,8 @@ Viewing and attaching ship together, in step 3 (decided 2026-12-22).
 - `POST /api/sessions/<id>/attachments?name=<name>&mime=<mime>` with the file as the body answers `{ attachmentId, path, name, mime, size }`. It needs `dispatch`, is refused in a share, while app-locked and while conversations are switched off, and stops reading at 25 MB (`413`, `too_large`). The name is reduced to a safe file name; the type is checked against the content for images. Progress is the browser's upload progress.
 - `DELETE /api/sessions/<id>/attachments/<attachment-id>` takes back one no message carries. One nobody sent within a day is removed.
 - A prompt carries `{ "type": "attachment", "id" }` blocks, at most 10. An unknown id is refused with `unknown_attachment` and the prompt is not taken. The `user_message` event has the same blocks with `path`, `name`, `mime` and `size` filled in.
-- **To the engine:** a PNG, JPEG, GIF or WebP goes as an image when `DriverCaps.images` is set and the file is within the engine's own limit. Everything else, and every file for an engine without images, goes as its path in the prompt. The engine is allowed to read the session's own attachment folder and no other, so it doesn't ask each time.
+- **To the engine:** a PNG, JPEG, GIF or WebP goes as an image when `DriverCaps.images` is set and the file is within the engine's own limit (10 MB for Claude, which shrinks pictures itself). Everything else, and every file for an engine without images, goes as its path in the prompt. A picture's path goes with it, so the engine can also copy or convert it. The engine is allowed to read the session's own attachment folder and no other, so it doesn't ask each time.
+- A share gets an attachment's name in place of its `path`, and only attachments that a message carries.
 - iPhone photos (HEIC) are converted to JPEG by the device that sends them. One it can't convert is refused with a reason.
 
 **Files the engine made** arrive as an event: `{ "type": "file", "path", "name", "mime", "size", "tool_call_id" }`. One is sent when a tool call finishes, for:
@@ -274,7 +277,7 @@ Viewing and attaching ship together, in step 3 (decided 2026-12-22).
 1. the file an edit or write changed; and
 2. a picture, video, audio file or document (the types `src/viewer/` can show, but not source code) that a command's text or output names, that exists inside the session's folder, and that changed after the command started. At most 20 for each command.
 
-Both paths are resolved first, so a link that leads out of the folder is not a file in it. A share sees one only inside its project.
+Both paths are resolved first, so a link that leads out of the folder is not a file in it. Names are looked up from the session's folder, so a bare name printed by a command that first changed folder is missed. A file that was shown is not shown again in the same turn unless it changed. A share sees one only inside its project.
 
 **Reading:** `GET /api/sessions/<id>/attachments/<attachment-id>[?inline=1]` for attachments, needing `sessions`, with the download route's rules for types and headers. A person in a share may read an attachment of a session they can see. Project files use the existing file routes. Previews show the file as it is now.
 
