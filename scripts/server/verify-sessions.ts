@@ -384,11 +384,18 @@ async function onlyCodex(d: Device) {
 			const { events } = await d.turn(`PROBE:shell:${command}`);
 			must(asked(events).length === 0 && calls(events).length === 1, command);
 		}
-		for (const command of ['cat ../outside', 'cat look.txt > copy.txt', 'ls /']) {
+		for (const command of [
+			'cat ../outside',
+			'cat look.txt > copy.txt',
+			'ls /',
+			'rg SPARROW .',
+			'sed -n 1p -i look.txt',
+			"sed -n 1p '-e1e touch copy.txt' look.txt",
+		]) {
 			const { events } = await d.turn(`PROBE:shell:${command}`, (a) => decide(a, 'deny'));
 			must(asked(events).length === 1, command);
 		}
-		must(!existsSync(at('copy.txt')), 'it ran');
+		must(!existsSync(at('copy.txt')) && read(at('look.txt')) === 'SPARROW', 'it ran');
 		return undefined;
 	});
 	await check('Codex: saved rules, the person’s or the project’s, answer nothing', async () => {

@@ -103,12 +103,15 @@ fn only_looks(command: &str, cwd: &str, ok: impl Fn(&str) -> bool) -> bool {
     let Some(parts) = plain_commands(command) else {
         return false;
     };
-    let ok = |path: &str| ok(&absolute(cwd, path));
+    // GNU programs take options anywhere, also behind the files. What looks
+    // like one is never a file, whichever program it is for.
+    let ok = |path: &str| !path.starts_with('-') && ok(&absolute(cwd, path));
+    let file = |path: &str| ok(path) && Path::new(&absolute(cwd, path)).is_file();
     // Without a path they look around where they are.
-    ok(cwd) && !parts.is_empty() && parts.iter().all(|words| looks(words, &ok))
+    ok(cwd) && !parts.is_empty() && parts.iter().all(|words| looks(words, &ok, &file))
 }
 
-fn looks(words: &[String], ok: &impl Fn(&str) -> bool) -> bool {
+fn looks(words: &[String], ok: &impl Fn(&str) -> bool, file: &impl Fn(&str) -> bool) -> bool {
     let Some((program, args)) = words.split_first() else {
         return false;
     };
@@ -139,10 +142,13 @@ fn looks(words: &[String], ok: &impl Fn(&str) -> bool) -> bool {
             ["-n", script, files @ ..] => prints_lines(script) && files.iter().all(|f| ok(f)),
             _ => false,
         },
-        "grep" => search(&args, "nilcwvhHEFox", &[], false, ok),
-        // Not `-u`, `-L`, `--hidden` or `--pre`: hidden files can hold keys,
-        // links lead elsewhere, and the last runs a program.
-        "rg" => search(&args, "nilcwvFSNoH", &["-g", "-t", "-T"], true, ok),
+        // Names only.
+        "rg" if args.first() == Some(&"--files") => args[1..].iter().all(|a| ok(a)),
+        // In files that are named, never in a folder: `rg` leaves hidden
+        // files out, but a glob, a type or the project's own `.ignore` brings
+        // them back, and they can hold keys.
+        "grep" => search(&args, "nilcwvhHEFox", file),
+        "rg" => search(&args, "nilcwvFSNoH", file),
         "find" => finds(&args, ok),
         _ => false,
     }
@@ -167,14 +173,8 @@ fn prints_lines(script: &str) -> bool {
     number(from) && (number(to) || to == "$")
 }
 
-/// `grep` and `rg`: options, then the pattern, then where to look.
-fn search(
-    args: &[&str],
-    flags: &str,
-    takes_value: &[&str],
-    alone: bool,
-    ok: &impl Fn(&str) -> bool,
-) -> bool {
+/// `grep` and `rg`: options, then the pattern, then the files.
+fn search(args: &[&str], flags: &str, file: &impl Fn(&str) -> bool) -> bool {
     let mut pattern = false;
     let mut files = 0;
     let mut args = args.iter();
@@ -191,27 +191,6 @@ fn search(
                     return false;
                 }
             }
-            "--files" if alone => pattern = true,
-            "--line-number"
-            | "--no-heading"
-            | "--ignore-case"
-            | "--fixed-strings"
-            | "--files-with-matches"
-            | "--smart-case"
-            | "--color=never" => {}
-            a if takes_value.contains(&a) => {
-                // A glob brings hidden files back when it names them.
-                let fine = |v: &str| {
-                    v.strip_prefix('!').is_some_and(|v| !v.contains('!'))
-                        || v.chars().all(|c| c.is_ascii_alphanumeric())
-                        || v.strip_prefix("*.").is_some_and(|e| {
-                            letters(&format!("-{e}"), |_| true) && ok(&format!("x.{e}"))
-                        })
-                };
-                if !args.next().is_some_and(|v| fine(v)) {
-                    return false;
-                }
-            }
             a if a.starts_with('-') => {
                 if !letters(a, |c| flags.contains(c)) {
                     return false;
@@ -219,14 +198,14 @@ fn search(
             }
             _ if !pattern => pattern = true,
             path => {
-                if !ok(path) {
+                if !file(path) {
                     return false;
                 }
                 files += 1;
             }
         }
     }
-    pattern && (alone || files > 0)
+    pattern && files > 0
 }
 
 /// `find` by name: it can also delete and run things.
@@ -444,9 +423,8 @@ mod tests {
             "sed -n 5p a.txt",
             "head -n 20 a.txt",
             "tail -5 a.txt | wc -l",
-            "rg -n 'fn (a|b)\\(' src",
-            "rg --files | head -50",
-            "rg -g '*.rs' -t rust foo",
+            "rg -n 'fn (a|b)\\(' a.txt",
+            "rg --files src | head -50",
             "grep -n foo a.txt && ls src",
             "find . -maxdepth 2 -name '*.rs' -not -path './target/*'",
             note.as_str(),
@@ -481,6 +459,19 @@ mod tests {
             "sed -n '1w x' a.txt",
             "sed -n '1,2p;1e id' a.txt",
             "sed 1p a.txt",
+            "sed -n 1,2p -i a.txt",
+            "sed -n 1p '-e1e touch x' a.txt",
+            "sed -n 1p '-e1w x' a.txt",
+            "sed -n 1p -f x.sed",
+            "cat a.txt | sed -n 1p -i a.txt",
+            "rg foo",
+            "rg foo .",
+            "rg foo src",
+            "rg -g '*.env' foo .",
+            "rg -g '*.rs' foo a.txt",
+            "rg -t config foo a.txt",
+            "rg --files --hidden",
+            "grep foo src",
             "wc --files0-from=/etc/passwd",
             "rg --pre ./x foo",
             "rg --hidden foo",
@@ -507,6 +498,157 @@ mod tests {
         }
         // Somewhere else, even a bare `ls` looks where it shouldn't.
         assert!(!only_looks("ls", "/etc", |p| place_ok(&place, p)));
+    }
+
+    /// Whatever passes for looking is run, and has to have only looked.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_that_passes_changes_or_reveals_anything() {
+        let (_tmp, place) = place();
+        let cwd = Path::new(&place.cwd);
+        let fill = [
+            ("a.txt", "one\ntwo\nthree\n"),
+            ("src/b.txt", "KEY\n"),
+            (".env", "KEY=SECRET\n"),
+            (".config", "KEY=plain\n"),
+            (".ignore", "!.env\n!.config\n"),
+            ("x.sed", "1w made\n1e touch made\n"),
+            ("list", ".env\0"),
+        ];
+        for (name, text) in fill {
+            std::fs::write(cwd.join(name), text).unwrap();
+        }
+        // Each program with what it needs, and with every one of these in
+        // front, behind and in between.
+        let plain: [&[&str]; 13] = [
+            &["pwd"],
+            &["echo", "a"],
+            &["cat", "a.txt"],
+            &["ls", "src"],
+            &["nl", "a.txt"],
+            &["wc", "a.txt"],
+            &["head", "-n", "2", "a.txt"],
+            &["tail", "-n", "2", "a.txt"],
+            &["sed", "-n", "1,2p", "a.txt"],
+            &["grep", "KEY", "src/b.txt"],
+            &["rg", "KEY", "src/b.txt"],
+            &["rg", "--files"],
+            &["find", ".", "-name", "a"],
+        ];
+        let nasty = [
+            "-i",
+            "-i.bak",
+            "-n",
+            "-e",
+            "-f",
+            "-fx.sed",
+            "x.sed",
+            "-e1w made",
+            "-e1e touch made",
+            "-s",
+            "-E",
+            "-r",
+            "-R",
+            "-u",
+            "-uu",
+            "-L",
+            "-a",
+            "-z",
+            "-0",
+            "-o",
+            "-c",
+            "-ni",
+            "--",
+            "-",
+            ".",
+            "src",
+            ".env",
+            ".config",
+            "--in-place",
+            "--file=x.sed",
+            "--hidden",
+            "--no-ignore",
+            "--pre=./x",
+            "--pre",
+            "-g",
+            "-g*",
+            "-g*.env",
+            "*.env",
+            "-tconfig",
+            "-t",
+            "config",
+            "--include=.*",
+            "--files0-from=list",
+            "--files0-from",
+            "list",
+            "-delete",
+            "-exec",
+            "touch",
+            "made",
+            ";",
+            "-fprint",
+            "-ok",
+            "-newer",
+            "-files0-from",
+            "-D",
+            "+1",
+            "+-i",
+            "1e touch made",
+            "1w made",
+            "1,2p",
+            "1,$p",
+            "KEY",
+        ];
+        let state = || {
+            let mut all: Vec<(String, String)> = std::fs::read_dir(cwd)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .map(|p| {
+                    let text = std::fs::read_to_string(&p).unwrap_or_default();
+                    (p.to_string_lossy().into_owned(), text)
+                })
+                .collect();
+            all.sort();
+            all
+        };
+        let before = state();
+        let mut ran = 0;
+        let mut check = |words: Vec<&str>| {
+            let quoted: Vec<String> = words.iter().map(|w| format!("'{w}'")).collect();
+            let line = quoted.join(" ");
+            if !only_looks(&line, &place.cwd, |p| place_ok(&place, p)) {
+                return;
+            }
+            ran += 1;
+            let out = std::process::Command::new("sh")
+                .args(["-c", &line])
+                .current_dir(cwd)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(!said.contains("SECRET"), "{line} showed a key");
+            assert_eq!(state(), before, "{line} changed something");
+        };
+        for words in plain {
+            check(words.to_vec());
+            for at in 1..=words.len() {
+                for one in nasty {
+                    let mut with = words.to_vec();
+                    with.insert(at, one);
+                    check(with.clone());
+                    // Two at the end: an option and what it takes.
+                    if at == words.len() {
+                        for two in nasty {
+                            let mut with = with.clone();
+                            with.push(two);
+                            check(with);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(ran > 100, "only {ran} were accepted");
     }
 
     #[test]
