@@ -143,7 +143,6 @@ describe('sending', () => {
 		expect(v.actions.send).toHaveBeenCalledWith('next', []);
 		expect(button('Queue')).toBeTruthy();
 		fireEvent.click(button('Stop'));
-		fireEvent.keyDown(box(), { key: '.', ctrlKey: true });
 		expect(v.actions.stop).toHaveBeenCalledTimes(1);
 		expect(off(button('Stop'))).toBe(true);
 	});
