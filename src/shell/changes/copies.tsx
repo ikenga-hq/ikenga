@@ -11,6 +11,12 @@ import { DetailHead, Failed, Reading } from './detail';
 import { filesWord, sizeWords, splitPath } from './model';
 import { errorText, type WhoLooks } from './use-changes';
 
+const WHY: Record<SavedCopy['why'], string> = {
+	revert: 'Reverted',
+	staged: 'Was ticked, then replaced',
+	overtaken: 'Replaced by something newer during a revert',
+};
+
 export function CopiesDetail({
 	root,
 	who,
@@ -111,8 +117,7 @@ export function CopiesDetail({
 													: names.join(', ')}
 											</p>
 											<p className="text-xs text-muted-foreground">
-												{c.why === 'staged' ? 'Was ticked, then replaced' : 'Reverted'},{' '}
-												{formatRelativeTime(c.at, Date.now())}
+												{WHY[c.why]}, {formatRelativeTime(c.at, Date.now())}
 												{c.who.length > 0 && `, changed by ${who.nameOf(c.who)}`},{' '}
 												{sizeWords(c.bytes)}
 											</p>

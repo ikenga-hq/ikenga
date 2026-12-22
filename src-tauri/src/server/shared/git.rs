@@ -325,6 +325,12 @@ pub(crate) async fn run_fed(
     use crate::executor::{PipedOpts, StdioMode};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+    #[cfg(test)]
+    let spec = {
+        let mut spec = spec;
+        killed::apply(&mut spec);
+        spec
+    };
     let opts = PipedOpts {
         stdin: if stdin.is_some() {
             StdioMode::Piped
@@ -387,11 +393,139 @@ pub(crate) async fn run_fed(
     if overflow {
         return Err(format!("git output exceeded {cap} bytes"));
     }
+    // Not a kind of "no": git says those itself, with an exit code. The caps
+    // and the timeout above are the only times this ends git, and both have
+    // already returned.
+    #[cfg(unix)]
+    if let Some(n) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return Err(format!("{ENDED_BY}{n}"));
+    }
     Ok(GitOut {
         success: status.success(),
         stdout: stdout_bytes,
         stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
     })
+}
+
+const ENDED_BY: &str = "git was ended by signal ";
+
+/// The work tree or the object store changed while git read it.
+///
+/// Git maps a file into memory to compare it. One that is cut short at that
+/// moment (`std::fs::write` does it, and so does any editor that writes in
+/// place) ends git with SIGBUS and not a word; a small one is "short read"
+/// instead. A commit made meanwhile can put its objects where the sandbox
+/// hasn't looked. Each is a reason to read again, never an answer.
+pub(crate) fn moved_under_us(e: &str) -> bool {
+    e.contains(ENDED_BY) || cut_short(e) || {
+        [
+            "bad object",
+            "unable to read",
+            "bad revision",
+            "Not a valid object",
+            "missing object",
+        ]
+        .iter()
+        .any(|w| e.contains(w))
+    }
+}
+
+fn cut_short(e: &str) -> bool {
+    #[cfg(unix)]
+    if e.contains(ENDED_BY) && e.ends_with(&format!("{ENDED_BY}{}", libc::SIGBUS)) {
+        return true;
+    }
+    [
+        "short read while indexing",
+        "failed to insert into database",
+        "Unable to hash",
+        "unable to index file",
+        // Our own reads of the same files (`changes::disk`).
+        "grew while it was read",
+        "Too many levels of symbolic links",
+    ]
+    .iter()
+    .any(|w| e.contains(w))
+}
+
+/// What to say when reading again didn't help.
+pub(crate) fn gave_up(e: String) -> String {
+    if cut_short(&e) {
+        "The files here keep changing. Try again in a moment.".into()
+    } else {
+        e
+    }
+}
+
+/// Waits before each time something is read again, in ms.
+pub(crate) const AGAIN_AFTER: [u64; 5] = [20, 60, 150, 300, 500];
+
+/// Run `read` until nothing moves under it, a few times.
+pub(crate) async fn read_again<T, F, Fut>(mut read: F) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    for wait in AGAIN_AFTER {
+        match read().await {
+            Err(e) if moved_under_us(&e) => tokio::time::sleep(Duration::from_millis(wait)).await,
+            r => return r,
+        }
+    }
+    read().await.map_err(gave_up)
+}
+
+/// `git status` of the repository at `root`, or `None` where there is none.
+pub async fn read_git_status(
+    root: &Path,
+    may_read: impl Fn(&Path) -> bool + Clone + Send + 'static,
+) -> Result<Option<GitStatusResult>, String> {
+    read_again(|| {
+        let may_read = may_read.clone();
+        async move {
+            match prepare_git_paths(root.to_path_buf(), may_read).await? {
+                Some(paths) => run_hardened_git_status(root, paths).await,
+                None => Ok(None),
+            }
+        }
+    })
+    .await
+}
+
+/// Stand in for git in the tests: end the next runs of a subcommand in a
+/// folder with a signal.
+#[cfg(test)]
+pub(crate) mod killed {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex};
+
+    type Plan = HashMap<PathBuf, (String, i32, u32)>;
+    static PLAN: LazyLock<Mutex<Plan>> = LazyLock::new(Default::default);
+
+    pub fn next(root: &Path, subcommand: &str, signal: i32, times: u32) {
+        let plan = (subcommand.to_string(), signal, times);
+        PLAN.lock().unwrap().insert(root.to_path_buf(), plan);
+    }
+
+    /// How many are still to come.
+    pub fn left(root: &Path) -> u32 {
+        PLAN.lock().unwrap().get(root).map_or(0, |p| p.2)
+    }
+
+    pub fn apply(spec: &mut crate::executor::SpawnSpec) {
+        let Some(root) = &spec.cwd else { return };
+        let mut plan = PLAN.lock().unwrap();
+        let Some((sub, signal, times)) = plan.get_mut(root) else {
+            return;
+        };
+        if *times == 0 || !spec.args.iter().any(|a| a == sub.as_str()) {
+            return;
+        }
+        *times -= 1;
+        spec.program = "/bin/sh".into();
+        spec.args = vec!["-c".into(), format!("kill -{signal} $$").into()];
+    }
 }
 
 /// Only git's own "not a repository" message means "not a repository". Any

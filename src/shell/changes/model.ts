@@ -39,6 +39,7 @@ function factOf(file: ChangedFile, parts: ChangePart[] | null): string {
 	if (file.kind === 'submodule') return 'submodule';
 	if (file.kind === 'repository') return 'another git project';
 	if (file.kind === 'conflict') return 'conflict';
+	if (file.lock === 'changing') return 'being written';
 	const of = parts ?? file.parts;
 	const lines = file.opaque
 		? file.opaque
@@ -113,6 +114,8 @@ export function lockWords(file: ChangedFile): string | null {
 			return 'Another git project inside this one. Open it as its own project.';
 		case 'conflict':
 			return 'Has conflicts. Resolve them in a terminal.';
+		case 'changing':
+			return 'Still being written. It can be ticked or reverted once that stops.';
 		case 'name':
 			return 'Its name can’t be handled here.';
 		default:
@@ -206,6 +209,12 @@ export function failureWords(p: CommitProgress): { title: string; body: string }
 		return {
 			title: 'Nothing was committed',
 			body: `The project’s own check took more than 10 minutes, so it was stopped. ${kept}`,
+		};
+	}
+	if (p.reason === 'unsure') {
+		return {
+			title: 'Couldn’t tell whether it was committed',
+			body: 'Look at the list and the last commit before you try again. Your message is kept.',
 		};
 	}
 	const why = {

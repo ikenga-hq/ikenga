@@ -6029,7 +6029,8 @@ export interface ChangedFile {
 	added: number | null;
 	removed: number | null;
 	opaque: 'binary' | 'large' | null;
-	lock: 'filter' | 'submodule' | 'repository' | 'conflict' | 'name' | null;
+	/** `changing`: it is being written right now. */
+	lock: 'filter' | 'submodule' | 'repository' | 'conflict' | 'name' | 'changing' | null;
 	byPart: boolean;
 	parts: ChangePart[];
 }
@@ -6080,7 +6081,8 @@ export interface CommitRequest {
 export interface CommitProgress {
 	id: string;
 	state: 'running' | 'committed' | 'failed' | 'stopped' | 'timedOut';
-	reason: 'check' | 'signing' | 'moved' | 'git' | null;
+	/** `unsure`: it may have been made after all. */
+	reason: 'check' | 'signing' | 'moved' | 'git' | 'unsure' | null;
 	output: string;
 	seconds: number;
 	oid: string | null;
@@ -6115,7 +6117,8 @@ export interface CommitView {
 export interface SavedCopy {
 	id: string;
 	at: number;
-	why: 'revert' | 'staged';
+	/** `overtaken`: it was written while a revert was replacing it. */
+	why: 'revert' | 'staged' | 'overtaken';
 	who: ChangeWho[];
 	files: string[];
 	/** Space it takes on disk. */

@@ -176,6 +176,9 @@ fn locked_out(f: &State) -> Option<Fail> {
             "{} is another git project. Open it as its own project.",
             f.path
         ),
+        super::read::CHANGING => {
+            format!("{} is still being written. Try again in a moment.", f.path)
+        }
         "name" => format!("{} has a name that can’t be handled here.", f.path),
         _ => format!(
             "{} has conflicts. Resolve them in a terminal first.",
@@ -537,7 +540,14 @@ fn apply_steps(
     let mut failed = None;
     for s in &steps {
         let file = &mut copy.files[s.copy_at];
-        match disk::swap(&s.path, &s.from, s.full.as_deref(), &s.new) {
+        match swap(
+            place,
+            &file.path,
+            &s.path,
+            &s.from,
+            s.full.as_deref(),
+            &s.new,
+        ) {
             Ok(()) => {
                 let left = keep_of(&s.path);
                 done.push((s.path.clone(), s.copy_at));
@@ -550,7 +560,7 @@ fn apply_steps(
                     Err(e) => failed = Some(Fail::Error(format!("read {}: {e}", file.path))),
                 }
             }
-            Err(SwapErr::Changed) => failed = Some(changed(&file.path)),
+            Err(SwapErr::Changed | SwapErr::Overtaken(_)) => failed = Some(changed(&file.path)),
             Err(SwapErr::Io(e)) => failed = Some(Fail::Error(format!("revert {}: {e}", file.path))),
         }
         if failed.is_some() {
@@ -579,7 +589,7 @@ fn apply_steps(
     for (path, i) in done.iter().rev() {
         let f = &copy.files[*i];
         let back = match (&f.disk, &d) {
-            (Some((was, left)), Ok(d)) => put_back(path, was, left, d),
+            (Some((was, left)), Ok(d)) => put_back(place, &f.path, path, was, left, d),
             _ => Err(SwapErr::Changed),
         };
         if back.is_err() {
@@ -654,8 +664,52 @@ fn is_there(now: &Kept, want: &Kept) -> bool {
     }
 }
 
+/// [`disk::swap`], and a version it had to leave beside the file goes to Saved
+/// copies instead: nothing of ours stays in the project, and nothing is lost.
+fn swap(
+    place: &Place,
+    rel: &str,
+    path: &Path,
+    expect: &Node,
+    full: Option<&str>,
+    new: &New,
+) -> Result<(), SwapErr> {
+    let r = disk::swap(path, expect, full, new);
+    if let Err(SwapErr::Overtaken(aside)) = &r {
+        if let Err(e) = keep_overtaken(place, rel, path, aside) {
+            tracing::warn!("[changes] {} was left in the project: {e}", aside.display());
+        }
+    }
+    r
+}
+
+fn keep_overtaken(place: &Place, rel: &str, path: &Path, aside: &Path) -> Result<(), String> {
+    let (node, _) = disk::read(aside, 0).map_err(|e| e.to_string())?;
+    let before = Before {
+        path: rel.to_string(),
+        disk: Some((aside.to_path_buf(), node)),
+        index: (0, String::new()),
+        staged: None,
+    };
+    let mut copy = copies::save(place, "overtaken", Vec::new(), vec![before])?;
+    // It can be put back while what overtook it is still there.
+    let now = keep_of(path).map_err(|e| e.to_string())?;
+    if let Some(d) = copy.files.first_mut().and_then(|f| f.disk.as_mut()) {
+        d.1 = now;
+    }
+    copies::seal(place, &copy)?;
+    std::fs::remove_file(aside).map_err(|e| e.to_string())
+}
+
 /// `was` again at `path`, only if `left` is what is there.
-fn put_back(path: &Path, was: &Kept, left: &Kept, dir: &Path) -> Result<(), SwapErr> {
+fn put_back(
+    place: &Place,
+    rel: &str,
+    path: &Path,
+    was: &Kept,
+    left: &Kept,
+    dir: &Path,
+) -> Result<(), SwapErr> {
     let (node, _) = disk::read(path, 0)?;
     if !is_there(&keep_of(path)?, left) {
         return Err(SwapErr::Changed);
@@ -679,7 +733,7 @@ fn put_back(path: &Path, was: &Kept, left: &Kept, dir: &Path) -> Result<(), Swap
             New::CopyOf { file, exec: *exec }
         }
     };
-    disk::swap(path, &node, full, &new)
+    swap(place, rel, path, &node, full, &new)
 }
 
 /// Put a saved copy back, where nothing has changed since.
@@ -761,6 +815,7 @@ async fn restore_inner(place: &Place, id: &str) -> Result<Reply, Fail> {
     } else {
         Some(repo.write_index(index_lines(&to, oid_width(&snap))).await?)
     };
+    let p = place.clone();
     let done = blocking(move || {
         let mut done: Vec<&(PathBuf, FileCopy)> = Vec::new();
         let mut failed = None;
@@ -768,9 +823,9 @@ async fn restore_inner(place: &Place, id: &str) -> Result<Reply, Fail> {
             let Some((was, left)) = &t.1.disk else {
                 continue;
             };
-            match put_back(&t.0, was, left, &dir) {
+            match put_back(&p, &t.1.path, &t.0, was, left, &dir) {
                 Ok(()) => done.push(t),
-                Err(SwapErr::Changed) => failed = Some(changed(&t.1.path)),
+                Err(SwapErr::Changed | SwapErr::Overtaken(_)) => failed = Some(changed(&t.1.path)),
                 Err(SwapErr::Io(e)) => {
                     failed = Some(Fail::Error(format!("put {} back: {e}", t.1.path)))
                 }
@@ -838,6 +893,17 @@ pub async fn start_tracking(place: &Place) -> Result<Reply, String> {
 #[cfg(all(test, unix))]
 pub(super) mod tests_support {
     use super::*;
+
+    /// A swap of what is at `rel` now for `new`, as a revert makes it.
+    pub fn swap_now(place: &Place, rel: &str, new: &str) -> Result<(), SwapErr> {
+        let path = place.root.join(rel);
+        let shown = disk::read(&path, 0).unwrap().0;
+        let new = New::Bytes {
+            bytes: new.into(),
+            exec: false,
+        };
+        swap(place, rel, &path, &shown, None, &new)
+    }
 
     /// A revert whose last step, replacing the index, fails.
     pub async fn fail_after_files(place: &Place, files: &[(PathBuf, Node)]) {

@@ -48,6 +48,7 @@
 //! | Line endings | Git's own rules (`.gitattributes`, `core.autocrlf`, `core.eol`) |
 //! | Git filter (LFS, ...) | Shown, `lock: filter`: running it is not ours to do |
 //! | Submodule, nested repository | Shown, not touched; a staged submodule move can be unticked |
+//! | Written while it is read | Read again; if it goes on, `lock: changing` until it stops |
 //! | Merge, rebase, cherry-pick, revert, conflict | `blocked`: view only |
 //! | Detached HEAD | No commit (it could get lost); the rest works |
 
@@ -184,7 +185,7 @@ pub struct ChangedFile {
     /// Lines can't be shown: `binary` | `large`.
     pub opaque: Option<&'static str>,
     /// Why nothing can be done to it here: `filter` | `submodule` |
-    /// `repository` | `conflict` | `name`.
+    /// `repository` | `conflict` | `name` | `changing` (being written right now).
     pub lock: Option<&'static str>,
     /// Single parts can be ticked and reverted.
     pub by_part: bool,

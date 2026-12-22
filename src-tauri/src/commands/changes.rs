@@ -44,10 +44,7 @@ pub(crate) async fn place(app: &AppHandle, db: &PaDb, root: &str) -> Result<Plac
 #[tauri::command]
 pub async fn git_status(root: String) -> Result<Option<git::GitStatusResult>, String> {
     let root = folder(&root).await?;
-    match git::prepare_git_paths(root.clone(), |_| true).await? {
-        Some(paths) => git::run_hardened_git_status(&root, paths).await,
-        None => Ok(None),
-    }
+    git::read_git_status(&root, |_| true).await
 }
 
 #[tauri::command]

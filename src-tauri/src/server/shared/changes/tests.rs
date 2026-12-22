@@ -777,6 +777,32 @@ fn a_write_between_the_check_and_the_swap_survives() {
     );
 }
 
+/// Someone writes the file anew in the instant it is out of the way. Theirs
+/// stays, the version it replaced goes to Saved copies, and nothing of ours is
+/// left in the project.
+#[tokio::test]
+async fn a_version_overtaken_by_a_newer_one_goes_to_saved_copies() {
+    let f = Fix::with(&[("a.txt", "a\n")]);
+    f.write("a.txt", "shown\n");
+    super::disk::AFTER_ASIDE.with(|h| {
+        *h.borrow_mut() = Some(Box::new(|p| std::fs::write(p, "newer\n").unwrap()));
+    });
+    assert!(super::write::tests_support::swap_now(&f.place, "a.txt", "a\n").is_err());
+    assert_eq!(f.read("a.txt"), "newer\n");
+    let names = std::fs::read_dir(&f.place.root).unwrap().flatten();
+    let names: Vec<_> = names
+        .map(|e| e.file_name().into_string().unwrap())
+        .collect();
+    assert!(!names.iter().any(|n| n.starts_with(".ikenga")), "{names:?}");
+    let copy = &copies::list(&f.place).await.unwrap()[0];
+    assert_eq!(
+        (copy.why.as_str(), copy.files[0].as_str()),
+        ("overtaken", "a.txt")
+    );
+    done(restore(&f.place, &copy.id).await);
+    assert_eq!(f.read("a.txt"), "shown\n");
+}
+
 #[tokio::test]
 async fn a_revert_that_fails_half_way_puts_the_first_half_back() {
     let f = Fix::with(&[("a.txt", "a\n"), ("ro/b.txt", "b\n")]);
@@ -1177,6 +1203,197 @@ async fn reading_while_someone_commits_never_fails() {
     }
     agent.join().unwrap();
     assert!(reads > 3, "{reads}");
+}
+
+/// Git killed once in the middle of a read (SIGBUS is what a file cut short
+/// under its map does) is read again, whoever asked.
+#[tokio::test]
+async fn a_git_that_dies_reading_is_asked_again() {
+    use crate::server::shared::git::{killed, read_git_status};
+    let f = Fix::with(&[("a.txt", TEN), ("b.txt", "b\n")]);
+    let root = &f.place.root;
+    f.write("a.txt", &TEN.replace('3', "three"));
+    f.write("b.txt", "B\n");
+    let head = f.git(&["rev-parse", "HEAD"]);
+    for (sub, times) in [("status", 1), ("diff", 1), ("diff", 3), ("check-attr", 1)] {
+        killed::next(root, sub, libc::SIGBUS, times);
+        assert_eq!(f.view().await.files.len(), 2, "{sub}");
+        assert_eq!(killed::left(root), 0, "{sub}");
+    }
+    killed::next(root, "diff", libc::SIGBUS, 1);
+    let one = file(&f.place, "a.txt").await.unwrap().unwrap();
+    assert_eq!(one.file.parts.len(), 1);
+    killed::next(root, "status", libc::SIGBUS, 1);
+    let st = read_git_status(root, |_| true).await.unwrap().unwrap();
+    assert_eq!(st.unstaged.len(), 2);
+    killed::next(root, "log", libc::SIGBUS, 1);
+    assert!(show(&f.place, &head).await.unwrap().is_some());
+    // A killed "is it an ancestor?" is not a no.
+    killed::next(root, "merge-base", libc::SIGBUS, 1);
+    assert!(commits_since(&f.place, &head).await.unwrap().is_some());
+
+    // Writes read first, under the lock.
+    let (a, b) = (f.item("a.txt").await, f.item("b.txt").await);
+    killed::next(root, "diff", libc::SIGBUS, 1);
+    done(stage(&f.place, &[a], true).await);
+    assert_eq!(f.git(&["diff", "--cached", "--name-only"]), "a.txt");
+    killed::next(root, "status", libc::SIGBUS, 1);
+    done(revert(&f.place, &[b]).await);
+    assert_eq!(f.read("b.txt"), "b\n");
+}
+
+/// One that never comes back is a reason in words, and nothing was done.
+#[tokio::test]
+async fn nothing_is_written_on_a_state_that_could_not_be_read() {
+    use crate::server::shared::git::{killed, read_git_status};
+    let f = Fix::with(&[("a.txt", "a\n")]);
+    f.write("a.txt", "A\n");
+    let root = &f.place.root;
+    let item = f.item("a.txt").await;
+    let request = f.request("m").await;
+    let index = std::fs::read(f.path(".git/index")).unwrap();
+    for sub in ["status", "diff"] {
+        killed::next(root, sub, libc::SIGBUS, 1000);
+        let said = [
+            view(&f.place).await.unwrap_err(),
+            file(&f.place, "a.txt").await.unwrap_err(),
+            stage(&f.place, &[item.clone()], true).await.unwrap_err(),
+            revert(&f.place, &[item.clone()]).await.unwrap_err(),
+            start(&f.place, &request).await.unwrap_err(),
+        ];
+        for e in said {
+            assert!(e.contains("keep changing"), "{sub}: {e:?}");
+        }
+    }
+    killed::next(root, "status", libc::SIGBUS, 1000);
+    let e = read_git_status(root, |_| true).await.unwrap_err();
+    assert!(e.contains("keep changing"), "{e:?}");
+    // Another signal isn't blamed on the files, but it is named.
+    killed::next(root, "status", libc::SIGSEGV, 1000);
+    let e = view(&f.place).await.unwrap_err();
+    assert!(e.contains("signal 11"), "{e:?}");
+    killed::next(root, "status", 0, 0);
+    assert_eq!(f.read("a.txt"), "A\n");
+    assert_eq!(std::fs::read(f.path(".git/index")).unwrap(), index);
+    assert!(!f.path(".git/index.lock").exists());
+    assert_eq!(f.copies_on_disk(), 0);
+}
+
+/// Git committed, and then what it did couldn't be read: that is said, not
+/// "nothing was committed".
+#[tokio::test]
+async fn a_commit_that_cannot_be_found_is_not_called_undone() {
+    use crate::server::shared::git::killed;
+    let f = Fix::with(&[("a.txt", "a\n")]);
+    f.write("a.txt", "A\n");
+    f.tick("a.txt").await;
+    let request = f.request("m").await;
+    killed::next(&f.place.root, "rev-parse", libc::SIGBUS, 1000);
+    done(start(&f.place, &request).await);
+    let p = f.finish().await;
+    killed::next(&f.place.root, "", 0, 0);
+    assert_eq!(
+        (p.state, p.reason),
+        ("failed", Some("unsure")),
+        "{}",
+        p.output
+    );
+    assert_eq!(f.git(&["rev-list", "--count", "HEAD"]), "2");
+    // Once is not enough to be unsure.
+    f.write("a.txt", "AA\n");
+    f.tick("a.txt").await;
+    let request = f.request("m2").await;
+    killed::next(&f.place.root, "rev-parse", libc::SIGBUS, 1);
+    done(start(&f.place, &request).await);
+    assert_eq!(f.finish().await.state, "committed");
+}
+
+/// An agent rewriting a file in place, again and again: the list keeps
+/// coming, and whatever is ticked or taken out is what was shown, whole.
+#[tokio::test]
+async fn only_what_was_shown_is_acted_on_while_a_file_is_being_rewritten() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let body = |i: usize| format!("{i} is what this rather long line of text says\n").repeat(2200);
+    let f = Fix::with(&[("a.txt", &body(0)), ("calm.txt", "c\n")]);
+    f.write("calm.txt", "C\n");
+    let over = Arc::new(AtomicBool::new(false));
+    let writer = {
+        let (at, over) = (f.path("a.txt"), over.clone());
+        std::thread::spawn(move || {
+            let mut i = 0;
+            while !over.load(Ordering::SeqCst) {
+                i += 1;
+                // Cut short, then filled: what `fs::write` does.
+                std::fs::write(&at, body(i)).unwrap();
+                // Mostly without a break, now and then with one.
+                let ms = if i % 40 == 0 { 400 } else { 0 };
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+        })
+    };
+    let (mut views, mut held, mut acted, mut refusals) = (0, 0, 0, 0);
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < end {
+        let one = match file(&f.place, "a.txt").await {
+            Ok(Some(v)) => v.file,
+            Ok(None) => continue,
+            Err(e) => {
+                assert!(e.contains("keep changing"), "{e:?}");
+                continue;
+            }
+        };
+        views += 1;
+        if one.lock.is_some() {
+            assert_eq!((one.lock, one.parts.len()), (Some("changing"), 0));
+            held += 1;
+            continue;
+        }
+        let rows = one.parts.iter().flat_map(|p| &p.rows);
+        let shown: String = rows
+            .filter(|r| r.mark == "+")
+            .map(|r| format!("{}\n", r.text))
+            .collect();
+        // Cut in the middle of a line: compare without the last ending.
+        let same = |got: &str| {
+            let (got, shown) = (got.trim_end(), shown.trim_end());
+            let about = |s: &str| format!("{} bytes from {:?}", s.len(), s.lines().next());
+            assert!(got == shown, "{}, shown {}", about(got), about(shown));
+        };
+        let item = Item {
+            path: one.path,
+            seen: one.seen,
+            parts: None,
+        };
+        let r = if acted % 2 == 0 {
+            stage(&f.place, &[item], true).await
+        } else {
+            revert(&f.place, &[item]).await
+        };
+        match r {
+            Err(e) => assert!(e.contains("keep changing"), "{e:?}"),
+            Ok(r) if r.refused.is_some() => refusals += 1,
+            Ok(r) => {
+                acted += 1;
+                match r.copy {
+                    Some(id) => {
+                        let (_, dir) = copies::load(&f.place, &id).map_err(|_| ()).unwrap();
+                        same(&std::fs::read_to_string(dir.join("0")).unwrap());
+                    }
+                    None => same(&f.git(&["show", ":a.txt"])),
+                }
+            }
+        }
+    }
+    over.store(true, Ordering::SeqCst);
+    writer.join().unwrap();
+    println!("views {views}, held {held}, acted {acted}, refused {refusals}");
+    assert!(views > 5 && acted > 1, "views {views}, acted {acted}");
+    // Nothing of ours is left in the project.
+    f.write("a.txt", &body(1_000_000));
+    let left = f.git(&["status", "--porcelain", "--untracked-files=all"]);
+    assert!(!left.contains(".ikenga"), "{left}");
+    assert_eq!(f.file("calm.txt").await.tick, "out");
+    assert_eq!(f.file("a.txt").await.lock, None);
 }
 
 // ─── before the first commit ─────────────────────────────────────────────────

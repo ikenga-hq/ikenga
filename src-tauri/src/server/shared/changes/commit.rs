@@ -57,7 +57,8 @@ pub struct Progress {
     pub id: String,
     /// `running` | `committed` | `failed` | `stopped` | `timedOut`.
     pub state: &'static str,
-    /// For `failed`: `check` (a hook said no) | `signing` | `moved` | `git`.
+    /// For `failed`: `check` (a hook said no) | `signing` | `moved` | `git` |
+    /// `unsure` (it may have been made after all).
     pub reason: Option<&'static str>,
     /// What the hooks and git printed.
     pub output: String,
@@ -198,6 +199,16 @@ pub(super) fn check(snap: &Snapshot, req: &CommitRequest) -> Result<u32, Fail> {
         return Err(moved());
     }
     let ticked: Vec<_> = snap.files.iter().filter(|f| f.tick != "out").collect();
+    if let Some(f) = ticked
+        .iter()
+        .find(|f| f.lock == Some(super::read::CHANGING))
+    {
+        return Err(refuse_path(
+            "changed",
+            &f.path,
+            format!("{} is still being written. Nothing was committed.", f.path),
+        ));
+    }
     for f in &ticked {
         if !req
             .files
@@ -460,7 +471,17 @@ impl Job {
         }
 
         // What git did, not what it said: a stop can land after the commit.
-        let made = self.find(&index).await?;
+        let made = super::super::git::read_again(|| self.find(&index)).await;
+        let made = match made {
+            Ok(m) => m,
+            // It may well be there: saying it isn't could have it made twice.
+            Err(e) => {
+                return Ok(End {
+                    note: Some(e),
+                    ..failed("unsure")
+                })
+            }
+        };
         let Some((oid, parent)) = made else {
             let output =
                 String::from_utf8_lossy(&self.run.output.lock().unwrap_or_else(|e| e.into_inner()))

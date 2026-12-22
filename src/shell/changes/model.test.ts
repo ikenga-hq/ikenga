@@ -177,6 +177,17 @@ describe('words', () => {
 		]);
 	});
 
+	it('says when it isn’t known whether a commit was made', () => {
+		const p = { state: 'failed', reason: 'unsure' } as CommitProgress;
+		expect(failureWords(p).title).toBe('Couldn’t tell whether it was committed');
+	});
+
+	it('a file being written says so, and can’t be ticked yet', () => {
+		const f = file('a.log', { lock: 'changing', byPart: false, parts: [] });
+		expect(shape([f])).toEqual([['Not known', 'a.log out being written']]);
+		expect(canTick(f)).toBe(false);
+	});
+
 	it('cuts a long name in the middle', () => {
 		const cut = shortName('fix-three-way-split-drift-largest-remainder.test.ts', 30);
 		expect(cut).toHaveLength(30);

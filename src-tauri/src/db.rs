@@ -846,7 +846,7 @@ async fn bootstrap_default_project(pool: &sqlx::SqlitePool) -> Result<(), String
 /// A database with only the migrations `had` keeps, filled by `fill`, then
 /// updated to now.
 /// For testing what a migration does to rows that were already there.
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 pub(crate) async fn pool_updated_from<F>(
     had: impl Fn(i64) -> bool,
     fill: impl FnOnce(sqlx::SqlitePool) -> F,

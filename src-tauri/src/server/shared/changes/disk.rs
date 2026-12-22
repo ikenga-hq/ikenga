@@ -57,6 +57,9 @@ pub enum New {
 pub enum SwapErr {
     /// Not what was expected. Whatever is there now was left there.
     Changed,
+    /// The same, and what was moved aside could not go back: something new is
+    /// there already. It is at this path, beside the file.
+    Overtaken(PathBuf),
     Io(io::Error),
 }
 
@@ -128,7 +131,7 @@ fn is_exec(m: &std::fs::Metadata) -> bool {
     }
 }
 
-fn stat_print(m: &std::fs::Metadata) -> String {
+pub fn stat_print(m: &std::fs::Metadata) -> String {
     let mtime = m
         .modified()
         .ok()
@@ -168,7 +171,12 @@ pub fn read(path: &Path, keep: u64) -> io::Result<(Node, Option<Vec<u8>>)> {
     if !m.is_file() {
         return Ok((Node::Other, None));
     }
-    let mut f = open(path)?;
+    let mut f = match open(path) {
+        Ok(f) => f,
+        // Gone since the look above.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Node::Missing, None)),
+        Err(e) => return Err(e),
+    };
     let m = f.metadata()?;
     let exec = is_exec(&m);
     if m.len() > HASH_MAX {
@@ -269,6 +277,14 @@ fn same(path: &Path, expect: &Node, full: Option<&str>) -> io::Result<bool> {
     })
 }
 
+#[cfg(test)]
+type Then = Box<dyn FnOnce(&Path)>;
+#[cfg(test)]
+thread_local! {
+    /// Run on this thread's next swap, once the old file is out of the way.
+    pub static AFTER_ASIDE: std::cell::RefCell<Option<Then>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Replace what is at `path`, only if it is `expect` (`full`: the hash of a
 /// large file's contents).
 ///
@@ -307,14 +323,19 @@ pub fn swap(path: &Path, expect: &Node, full: Option<&str>, new: &New) -> Result
                 e.into()
             });
         }
+        #[cfg(test)]
+        AFTER_ASIDE.with(|f| {
+            if let Some(f) = f.borrow_mut().take() {
+                f(path);
+            }
+        });
         let matches = same(&to, expect, full);
         if !matches!(matches, Ok(true)) {
             drop_ready();
-            // Put it back. If something new is there already, that is newer
-            // than what we hold; ours stays beside it rather than being lost.
-            let _ = place(&to, path);
-            return Err(match matches {
-                Err(e) => e.into(),
+            return Err(match (place(&to, path), matches) {
+                // What is there now is newer than what we hold. Neither goes.
+                (Err(_), _) => SwapErr::Overtaken(to),
+                (_, Err(e)) => e.into(),
                 _ => SwapErr::Changed,
             });
         }
@@ -323,8 +344,10 @@ pub fn swap(path: &Path, expect: &Node, full: Option<&str>, new: &New) -> Result
     if let Some(r) = &ready {
         if let Err(e) = place(r, path) {
             drop_ready();
-            if let Some(a) = &aside {
-                let _ = place(a, path);
+            if let Some(a) = aside {
+                if place(&a, path).is_err() {
+                    return Err(SwapErr::Overtaken(a));
+                }
             }
             return Err(if e.kind() == io::ErrorKind::AlreadyExists {
                 SwapErr::Changed

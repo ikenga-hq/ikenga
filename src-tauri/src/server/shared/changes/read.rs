@@ -32,6 +32,8 @@ pub struct Repo {
     pub git_dir: PathBuf,
     sandbox: GitSandbox,
     objects: PathBuf,
+    /// The index as it was copied from.
+    copied: String,
     /// The person's own attributes file.
     attributes: Option<PathBuf>,
 }
@@ -76,6 +78,8 @@ impl State {
 }
 
 pub struct Snapshot {
+    /// The index moved before `HEAD` was read: worth another look.
+    apart: bool,
     pub branch: Option<String>,
     pub detached: bool,
     pub head: Option<String>,
@@ -179,6 +183,7 @@ impl Repo {
         let may = move |p: &Path| check(p).is_ok();
         let (r, m) = (root.clone(), may.clone());
         let git_dir = blocking(move || git::resolve_git_dir(&r, &m)).await??;
+        let copied = git_dir.as_deref().map(index_print).unwrap_or_default();
         let paths = git::prepare_git_paths(root.clone(), may).await?;
         let (Some(git_dir), Some(paths)) = (git_dir, paths) else {
             let inside = root
@@ -192,6 +197,7 @@ impl Repo {
         Ok(Found::Repo(Repo {
             sandbox: git::open_sandbox(paths, prefs.extras).await?,
             attributes: prefs.attributes,
+            copied,
             root,
             git_dir,
             objects,
@@ -202,7 +208,7 @@ impl Repo {
     pub async fn need(place: &Place) -> Result<Repo, Fail> {
         match Repo::open(place).await? {
             Found::Repo(r) => Ok(r),
-            _ => Err(refuse("gone", "This folder isn’t tracked by git.")),
+            _ => Err(no_repo()),
         }
     }
 
@@ -285,6 +291,10 @@ impl Repo {
         self.ok(&["update-index", "-z", "--index-info"], Some(lines), 4096)
             .await?;
         Ok(self.index_path())
+    }
+
+    fn index_print(&self) -> String {
+        index_print(&self.git_dir)
     }
 
     /// This sandbox's copy of the index.
@@ -374,9 +384,9 @@ impl Repo {
     }
 
     /// Whether git knows who commits. It would make a name up otherwise.
-    async fn identity(&self) -> bool {
+    async fn identity(&self) -> Result<bool, String> {
         if std::env::var_os("GIT_AUTHOR_EMAIL").is_some() {
-            return true;
+            return Ok(true);
         }
         let mut spec = plain_git(&self.root);
         spec.env("GIT_DIR", &self.git_dir).args([
@@ -385,35 +395,55 @@ impl Repo {
             "--get-regexp",
             r"^(user|author|committer)\.(name|email)$",
         ]);
-        let Ok(out) = git::run_fed(spec, None, 64 * 1024, 5).await else {
-            return false;
-        };
-        knows_who(&String::from_utf8_lossy(&out.stdout))
+        let out = git::run_fed(spec, None, 64 * 1024, 5).await?;
+        Ok(knows_who(&String::from_utf8_lossy(&out.stdout)))
+    }
+
+    async fn status(&self) -> Result<Vec<u8>, String> {
+        let args = [
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--branch",
+            "--no-renames",
+            "--untracked-files=all",
+            // `none` would run git inside each submodule, under its config.
+            "--ignore-submodules=all",
+        ];
+        self.ok(&args, None, LIST_CAP).await.map_err(too_many)
     }
 
     pub async fn snapshot(&self) -> Result<Snapshot, String> {
-        let status = self
-            .ok(
-                &[
-                    "status",
-                    "--porcelain=v2",
-                    "-z",
-                    "--branch",
-                    "--no-renames",
-                    "--untracked-files=all",
-                    // `none` would run git inside each submodule, under its config.
-                    "--ignore-submodules=all",
-                ],
-                None,
-                LIST_CAP,
-            )
-            .await
-            .map_err(too_many)?;
-        let mut st = parse_status(&status)?;
-        let base = match &st.head {
-            Some(h) => h.clone(),
+        // Listed once to know which files to look at, and again once they were.
+        // What git says about a file holds only if the file is the same before
+        // and after git read it; one that isn't is `CHANGING`.
+        let listed = parse_status(&self.status().await?)?;
+        if listed.entries.len() > MAX_FILES {
+            return Err(format!(
+                "{} files changed, more than can be shown here (the limit is {MAX_FILES}). A folder may be missing from .gitignore.",
+                listed.entries.len()
+            ));
+        }
+        let base = match &listed.head {
+            Some(h) => {
+                // From here on this sandbox is at that commit, wherever the
+                // branch goes meanwhile: everything below is about one state.
+                let at = self.sandbox.dir.join("HEAD");
+                std::fs::write(&at, format!("{h}\n")).map_err(|e| format!("pin HEAD: {e}"))?;
+                h.clone()
+            }
             None => self.empty_tree().await?,
         };
+        // The index was copied a moment before `HEAD` was read. A commit in
+        // between would make what it committed look staged the other way round.
+        let apart = self.index_print() != self.copied;
+        let paths: Vec<Vec<u8>> = listed.entries.into_keys().collect();
+        let root = self.root.clone();
+        let (paths, before) = blocking(move || {
+            let before = prints(&root, &paths);
+            (paths, before)
+        })
+        .await?;
         const DIFF: &[&str] = &[
             "--patch-with-raw",
             "-z",
@@ -432,10 +462,16 @@ impl Repo {
         let mut disk = vec!["diff", "--ignore-submodules=all"];
         disk.extend(DIFF);
         disk.extend([base.as_str(), "--"]);
-        let (cached, disk) = tokio::join!(
+        let (status, cached, disk, filtered, identity) = tokio::join!(
+            self.status(),
             self.ok(&cached, None, DIFF_CAP),
-            self.ok(&disk, None, DIFF_CAP)
+            self.ok(&disk, None, DIFF_CAP),
+            self.filtered(paths.iter()),
+            self.identity()
         );
+        let mut st = parse_status(&status?)?;
+        (st.head, st.branch, st.detached) = (listed.head, listed.branch, listed.detached);
+        let filtered = filtered?;
         let mut staged = by_path(parts::parse(&cached.map_err(too_many)?)?);
         let mut on_disk = by_path(parts::parse(&disk.map_err(too_many)?)?);
 
@@ -474,13 +510,6 @@ impl Repo {
                 );
             }
         }
-        if st.entries.len() > MAX_FILES {
-            return Err(format!(
-                "{} files changed, more than can be shown here (the limit is {MAX_FILES}). A folder may be missing from .gitignore.",
-                st.entries.len()
-            ));
-        }
-        let filtered = self.filtered(st.entries.keys()).await?;
         let root = self.root.clone();
         let entries = std::mem::take(&mut st.entries);
         let files = blocking(move || {
@@ -488,6 +517,7 @@ impl Repo {
                 .into_iter()
                 .map(|(p, e)| {
                     let f = filtered.contains(&p);
+                    let was = before.get(&p).cloned();
                     state_of(
                         &root,
                         p.clone(),
@@ -496,6 +526,7 @@ impl Repo {
                         on_disk.remove(&p),
                         f,
                     )
+                    .map(|s| settled(s, was))
                 })
                 .collect::<Result<Vec<_>, String>>()
         })
@@ -508,8 +539,9 @@ impl Repo {
             token.update(format!("{}\0{:?}\0", f.path, f.index));
         }
         Ok(Snapshot {
+            apart,
             blocked: self.under_way().or(conflict.then_some("conflict")),
-            identity: self.identity().await,
+            identity: identity?,
             branch: st.branch,
             detached: st.detached,
             head: st.head,
@@ -553,6 +585,15 @@ pub fn knows_who(names: &str) -> bool {
         one("user") || (one("author") && one("committer"))
     };
     has("name") && has("email")
+}
+
+/// Which index is there. Git replaces it whole, so its identity tells.
+fn index_print(git_dir: &Path) -> String {
+    std::fs::symlink_metadata(git_dir.join("index")).map_or(String::new(), |m| disk::stat_print(&m))
+}
+
+fn no_repo() -> Fail {
+    refuse("gone", "This folder isn’t tracked by git.")
 }
 
 fn too_many(e: String) -> String {
@@ -647,6 +688,51 @@ fn parse_status(out: &[u8]) -> Result<Status, String> {
     Ok(st)
 }
 
+/// Still being written: its lines and its contents were read at different times.
+pub const CHANGING: &str = "changing";
+
+/// What each file holds now. A path git couldn't mean is left out.
+fn prints(root: &Path, paths: &[Vec<u8>]) -> HashMap<Vec<u8>, String> {
+    paths
+        .iter()
+        .filter_map(|p| {
+            let node = node_at(root, std::str::from_utf8(p).ok()?).ok()?.0;
+            Some((p.clone(), node.print()))
+        })
+        .collect()
+}
+
+fn node_at(root: &Path, path: &str) -> std::io::Result<(Node, Option<Vec<u8>>)> {
+    if path.ends_with('/') {
+        return Ok((Node::Other, None));
+    }
+    match disk::inside(root, path) {
+        Ok(p) => disk::read(&p, LINES_MAX),
+        // Under a link or a file: git sees nothing there either.
+        Err(_) => Ok((Node::Missing, None)),
+    }
+}
+
+/// `s` as it is if the file is what it was before git read it; else nothing
+/// about its lines or its tick is to be believed yet.
+fn settled(s: State, before: Option<String>) -> State {
+    // Locked for good, or not read at all: nothing here depends on its contents.
+    if s.lock.is_some_and(|l| l != "filter") || before == Some(s.node.print()) {
+        return s;
+    }
+    State {
+        lock: Some(CHANGING),
+        tick: if s.index == s.head { "out" } else { "part" },
+        differs: false,
+        hunks: Vec::new(),
+        ticked: Vec::new(),
+        mode: None,
+        bytes: None,
+        seen: format!("{CHANGING}-{}", s.seen),
+        ..s
+    }
+}
+
 fn is_text(bytes: &[u8]) -> bool {
     !bytes[..bytes.len().min(8000)].contains(&0)
 }
@@ -663,14 +749,10 @@ fn state_of(
     let odd_name = named.is_err();
     let path = named.unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
     let nested = path.ends_with('/');
-    let (node, bytes) = if odd_name || nested {
+    let (node, bytes) = if odd_name {
         (Node::Other, None)
     } else {
-        match disk::inside(root, &path) {
-            Ok(p) => disk::read(&p, LINES_MAX).map_err(|e| format!("read {path}: {e}"))?,
-            // Under a link or a file: git sees nothing there either.
-            Err(_) => (Node::Missing, None),
-        }
+        node_at(root, &path).map_err(|e| format!("read {path}: {e}"))?
     };
     let gitlink = e.head.0 == GITLINK || e.index.0 == GITLINK;
     let kind = match () {
@@ -847,76 +929,69 @@ async fn shown(place: &Place, f: &State) -> ChangedFile {
     }
 }
 
-/// The sandbox links the object folders that exist when it is made, and a
-/// commit made a moment later can put its objects in a new one. That is a
-/// reason to look again, not to report a broken repository.
-fn moved_under_us(e: &str) -> bool {
-    [
-        "bad object",
-        "unable to read",
-        "bad revision",
-        "Not a valid object",
-        "missing object",
-    ]
-    .iter()
-    .any(|w| e.contains(w))
-}
+/// After this many reads, a file that is still being written is shown as that
+/// and the rest of the list is not held up by it.
+const PATIENCE: usize = 2;
 
-macro_rules! steady {
-    ($read:expr) => {{
-        let mut left = 4;
-        loop {
-            match $read {
-                Err(e) if left > 0 && moved_under_us(&e) => left -= 1,
-                r => break r,
+/// The repository and a state of it that hangs together: every file's lines,
+/// tick and fingerprint are of the same contents.
+async fn look_at(place: &Place) -> Result<Result<(Repo, Snapshot), Found>, String> {
+    let waits = git::AGAIN_AFTER.iter().map(Some).chain([None]);
+    for (n, wait) in waits.enumerate() {
+        let looked = async {
+            match Repo::open(place).await? {
+                Found::Repo(repo) => {
+                    let s = repo.snapshot().await?;
+                    Ok(Ok((repo, s)))
+                }
+                other => Ok(Err(other)),
             }
+        };
+        let r: Result<_, String> = looked.await;
+        let again = match &r {
+            Ok(Ok((_, s))) => {
+                let changing = |f: &State| f.lock == Some(CHANGING);
+                n + 1 < PATIENCE && (s.apart || s.files.iter().any(changing))
+            }
+            Ok(Err(_)) => false,
+            Err(e) => git::moved_under_us(e),
+        };
+        match wait {
+            Some(ms) if again => tokio::time::sleep(std::time::Duration::from_millis(*ms)).await,
+            _ => return r.map_err(git::gave_up),
         }
-    }};
+    }
+    unreachable!("the last read is returned")
 }
 
 impl Repo {
     /// Open the repository and read its state, for a write.
     pub async fn look(place: &Place) -> Result<(Repo, Snapshot), Fail> {
-        let mut left = 4;
-        loop {
-            let repo = Repo::need(place).await?;
-            match repo.snapshot().await {
-                Ok(s) => return Ok((repo, s)),
-                Err(e) if left > 0 && moved_under_us(&e) => left -= 1,
-                Err(e) => return Err(e.into()),
-            }
-        }
+        look_at(place).await?.map_err(|_| no_repo())
     }
 }
 
 /// Everything that changed since the last commit.
 pub async fn view(place: &Place) -> Result<ChangesView, String> {
-    steady!(view_once(place).await)
-}
-
-async fn view_once(place: &Place) -> Result<ChangesView, String> {
     if cfg!(not(unix)) {
         return Ok(ChangesView {
             state: "unsupported",
             ..Default::default()
         });
     }
-    let repo = match Repo::open(place).await? {
-        Found::Repo(r) => r,
-        Found::None => {
+    let (repo, s) = match look_at(place).await? {
+        Ok(found) => found,
+        Err(not) => {
+            let state = match not {
+                Found::Inside => "inside",
+                _ => "untracked",
+            };
             return Ok(ChangesView {
-                state: "untracked",
+                state,
                 ..Default::default()
-            })
-        }
-        Found::Inside => {
-            return Ok(ChangesView {
-                state: "inside",
-                ..Default::default()
-            })
+            });
         }
     };
-    let s = repo.snapshot().await?;
     let mut files = Vec::with_capacity(s.files.len());
     for f in &s.files {
         files.push(shown(place, f).await);
@@ -947,14 +1022,9 @@ fn row(mark: &'static str, n: u32, line: &[u8]) -> Row {
 
 /// One changed file with its lines. `None` when it no longer differs.
 pub async fn file(place: &Place, path: &str) -> Result<Option<FileView>, String> {
-    steady!(file_once(place, path).await)
-}
-
-async fn file_once(place: &Place, path: &str) -> Result<Option<FileView>, String> {
-    let Found::Repo(repo) = Repo::open(place).await? else {
+    let Ok((repo, s)) = look_at(place).await? else {
         return Ok(None);
     };
-    let s = repo.snapshot().await?;
     let Some(f) = s.files.iter().find(|f| f.path == path) else {
         return Ok(None);
     };
@@ -1012,7 +1082,7 @@ pub async fn commits_since(
     place: &Place,
     since: &str,
 ) -> Result<Option<Vec<CommitSummary>>, String> {
-    steady!(commits_since_once(place, since).await)
+    git::read_again(|| commits_since_once(place, since)).await
 }
 
 async fn commits_since_once(
@@ -1032,7 +1102,7 @@ async fn commits_since_once(
         // Exit 1 says nothing; an error says why.
         return match known.stderr.trim() {
             "" => Ok(None),
-            e if moved_under_us(e) => Err(e.to_string()),
+            e if git::moved_under_us(e) => Err(e.to_string()),
             _ => Ok(None),
         };
     }
@@ -1081,7 +1151,7 @@ async fn commits_since_once(
 
 /// One commit and what it changed.
 pub async fn show(place: &Place, oid: &str) -> Result<Option<CommitView>, String> {
-    steady!(show_once(place, oid).await)
+    git::read_again(|| show_once(place, oid)).await
 }
 
 async fn show_once(place: &Place, oid: &str) -> Result<Option<CommitView>, String> {
