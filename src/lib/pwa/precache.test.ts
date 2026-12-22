@@ -125,6 +125,14 @@ describe('collectPrecache', () => {
 		expect(() => collectPrecache(noEntry, OPTS)).toThrow(/no entry/);
 	});
 
+	it('finds the boot chunk by its modules when Rollup gives it no facade', () => {
+		const b = bundleOf(
+			chunk('assets/index-e1.js', { isEntry: true }),
+			chunk('assets/primary-p1.js', { moduleIds: ['/r/src/lib/x.ts', '/r/src/boot/primary.tsx'] })
+		);
+		expect(collectPrecache(b, OPTS)).toContain('/assets/primary-p1.js');
+	});
+
 	it('recognises Windows module paths for the boot chunk and Tauri modules', () => {
 		const b = bundleOf(
 			chunk('assets/index-e1.js', { isEntry: true }),

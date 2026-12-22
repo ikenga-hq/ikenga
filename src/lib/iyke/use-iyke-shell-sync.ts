@@ -17,6 +17,7 @@ import {
 	iykeSetFrame,
 	listen,
 } from '@/lib/tauri-cmd';
+import { conversationTabTitle, useConversationsStore } from '@/shell/conversations/store';
 import { type TerminalTab, useTerminalStore } from '@/terminal/session-store';
 import { formatTerminalTitle } from '@/terminal/terminal-title';
 
@@ -558,6 +559,8 @@ interface LeafSummary {
 		/** WP-69: the terminal is popped out to this window; the tab is only
 		 *  its placeholder, so it carries no `terminalId` / `ptyId`. */
 		detachedTo?: string;
+		/** A conversation tab's session. */
+		sessionId?: string;
 	}>;
 	/** Pkg id when the active tab is a /pkg/<id>/ route. */
 	pkg?: string;
@@ -608,6 +611,7 @@ export function buildPanesPayload(
 					kind: t.kind,
 					title: viewTitle(t, terminal ?? null),
 					...(t.pinned ? { pinned: true } : {}),
+					...(t.kind === 'conversation' ? { sessionId: t.sessionId } : {}),
 					...(detachedTo
 						? { detachedTo }
 						: {
@@ -660,5 +664,7 @@ function viewTitle(view: PaneView, terminal: TerminalTab | null): string {
 			return 'artifact-studio';
 		case 'scratchpad':
 			return `${view.scope}/${view.name}`;
+		case 'conversation':
+			return conversationTabTitle(view.sessionId, useConversationsStore.getState().rows);
 	}
 }

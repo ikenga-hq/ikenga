@@ -1,11 +1,21 @@
 import { Command } from 'cmdk';
-import { Hash, Terminal as TerminalIcon } from 'lucide-react';
+import { Hash, MessageSquarePlus, Terminal as TerminalIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { CommandRow, type CommandRowProps } from '@/components/ui/command-row';
 import { labelFor } from '@/lib/keymap/registry';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import type { LeafNode, PaneView } from '@/lib/panes/types';
 import { useDefaultShellProfile } from '@/lib/shell-profiles';
+import { currentShare } from '@/lib/transport';
+import { EngineMark } from '@/shell/conversations/marks';
+import {
+	conversationTitle,
+	NEW_CONVERSATION,
+	rememberSessionKind,
+	STATE_WORD,
+	useConversations,
+	useConversationsEnabled,
+} from '@/shell/conversations/store';
 import { NAV_GROUPS } from '@/shell/nav-config';
 import { createClaudeTerminalSession, createTerminalSession } from '@/terminal/single-terminal';
 
@@ -41,6 +51,8 @@ export function NewTabMenu({ leaf, open, onClose, anchor }: NewTabMenuProps) {
 	}, [open, onClose]);
 
 	const [search, setSearch] = useState('');
+	const conversationsOn = useConversationsEnabled();
+	const { rows: conversations } = useConversations();
 
 	if (!open || !anchor) return null;
 
@@ -68,6 +80,34 @@ export function NewTabMenu({ leaf, open, onClose, anchor }: NewTabMenuProps) {
 					<Command.Empty className="py-4 text-center text-xs text-muted-foreground">
 						No matches.
 					</Command.Empty>
+
+					{conversationsOn && (
+						<Command.Group
+							heading="Conversations"
+							className="text-[10px] uppercase tracking-wider text-muted-foreground"
+						>
+							{!currentShare() && (
+								<MenuItem
+									onSelect={() => {
+										rememberSessionKind('conversation');
+										commit({ kind: 'conversation', sessionId: NEW_CONVERSATION });
+									}}
+									Icon={MessageSquarePlus}
+									label="New conversation"
+								/>
+							)}
+							{conversations.slice(0, search ? undefined : 5).map((c) => (
+								<MenuItem
+									key={c.id}
+									value={`${conversationTitle(c)} ${c.id}`}
+									onSelect={() => commit({ kind: 'conversation', sessionId: c.id })}
+									leading={<EngineMark engine={c.engine_id} />}
+									label={conversationTitle(c)}
+									detail={STATE_WORD[c.state]}
+								/>
+							))}
+						</Command.Group>
+					)}
 
 					<Command.Group
 						heading="Terminals & Shells"
