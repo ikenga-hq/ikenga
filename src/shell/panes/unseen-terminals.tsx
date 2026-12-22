@@ -45,7 +45,6 @@ export function useUnseenTerminals(): TerminalTab[] {
 
 /** Show a terminal in the focused pane again. */
 export function openUnseen(id: string): void {
-	useTerminalStore.getState().setClosed(id, false);
 	const { focusedId, addTab } = usePaneStore.getState();
 	addTab(focusedId, { kind: 'terminal', sessionId: id });
 }

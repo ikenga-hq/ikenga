@@ -17,7 +17,6 @@ import {
 	useConversationsEnabled,
 } from '@/shell/conversations/store';
 import { NAV_GROUPS } from '@/shell/nav-config';
-import { useTerminalStore } from '@/terminal/session-store';
 import { createClaudeTerminalSession, createTerminalSession } from '@/terminal/single-terminal';
 import { TerminalGlyph, useTerminalName, useUnseenTerminals } from './unseen-terminals';
 
@@ -57,7 +56,6 @@ export function NewTabMenu({ leaf, open, onClose, anchor }: NewTabMenuProps) {
 	const { rows: conversations } = useConversations();
 	const unseen = useUnseenTerminals();
 	const nameOf = useTerminalName();
-	const setClosed = useTerminalStore((s) => s.setClosed);
 
 	if (!open || !anchor) return null;
 
@@ -95,10 +93,7 @@ export function NewTabMenu({ leaf, open, onClose, anchor }: NewTabMenuProps) {
 								<MenuItem
 									key={t.id}
 									value={`${nameOf(t.id)} ${t.id}`}
-									onSelect={() => {
-										setClosed(t.id, false);
-										commit({ kind: 'terminal', sessionId: t.id });
-									}}
+									onSelect={() => commit({ kind: 'terminal', sessionId: t.id })}
 									leading={<TerminalGlyph tab={t} />}
 									label={nameOf(t.id)}
 								/>

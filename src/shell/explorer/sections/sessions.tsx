@@ -5,7 +5,7 @@ import { cn } from '@/components/ui/utils';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { type ProjectFolders, projectIdForCwd } from '@/lib/paths/project-root';
-import { type TerminalTab, useTerminalStore } from '@/terminal/session-store';
+import { isPutAway, type TerminalTab, useTerminalStore } from '@/terminal/session-store';
 import { createTerminalSession } from '@/terminal/single-terminal';
 import { EmptyState } from '@/components/states';
 import { EffectiveContextMenu } from '@/shell/menu/effective-context-menu';
@@ -161,7 +161,9 @@ export function useProjectSessions(projectId: string): {
 	return useMemo(() => {
 		const mine: TerminalTab[] = [];
 		const elsewhere: TerminalTab[] = [];
-		for (const tab of tabs) (isMine(tab.spec.cwd) ? mine : elsewhere).push(tab);
+		for (const tab of tabs) {
+			if (!isPutAway(tab)) (isMine(tab.spec.cwd) ? mine : elsewhere).push(tab);
+		}
 		return { mine, elsewhere };
 	}, [tabs, isMine]);
 }

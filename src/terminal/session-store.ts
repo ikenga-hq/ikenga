@@ -203,6 +203,10 @@ export function canResumeTab(
 	return Boolean(tab.claudeSessionId ?? tab.lastClaudeSessionId);
 }
 
+/** Closed and over: kept only so that reopening its tab can say so. */
+export const isPutAway = (t: Pick<TerminalTab, 'closed' | 'status'>): boolean =>
+	t.closed === true && (t.status === 'exited' || t.status === 'error');
+
 function serialize(tabs: TerminalTab[]): SerializedTab[] {
 	return tabs.map(
 		({

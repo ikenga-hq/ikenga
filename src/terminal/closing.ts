@@ -11,7 +11,7 @@
 import type { PaneNode, PaneView } from '@/lib/panes/types';
 import { disposePty, getPty } from './pty-registry';
 import { putAway } from './put-away';
-import { openTabPty, type TerminalTab, useTerminalStore } from './session-store';
+import { isPutAway, openTabPty, type TerminalTab, useTerminalStore } from './session-store';
 import { type Listed, listTerminals, standingOf } from './standing';
 
 export interface CloseOutcome {
@@ -169,7 +169,7 @@ export async function settleClosed(
 /** Drop the records of closed terminals that are over and can't be reopened. */
 export async function forgetEnded(): Promise<void> {
 	const { tabs, remove } = useTerminalStore.getState();
-	const over = tabs.filter((t) => t.closed && (t.status === 'exited' || t.status === 'error'));
+	const over = tabs.filter(isPutAway);
 	if (over.length === 0) return;
 	const at = await places();
 	const keep = shownIds(at, tabs);
