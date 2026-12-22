@@ -245,12 +245,12 @@ export const ACP_ASK_ANSWERABLE_MS = 310_000;
 /**
  * How long a held hooks-gate ask can possibly still be answerable, from its
  * row's `createdAt`: the backend parks the `PreToolUse` response for
- * `GATE_HOLD_SECS` (30 s, `src-tauri/src/iyke/hook_settings.rs`) and curl
- * gives up at 35 s. Past this the gate has answered itself (timed out as
+ * `GATE_HOLD_SECS` (5 min, `src-tauri/src/server/shared/hook_settings.rs`)
+ * and curl gives up at 310 s. Past this the gate has answered itself (timed out as
  * deny) even if the row never got its `resolvedAt` — e.g. the app quit
  * mid-hold. A little slack for clock skew between the DB write and render.
  */
-export const HOOK_GATE_ANSWERABLE_MS = 40_000;
+export const HOOK_GATE_ANSWERABLE_MS = 320_000;
 
 /**
  * Whether a hooks-gate `permission.decide` row can still take Allow / Deny.

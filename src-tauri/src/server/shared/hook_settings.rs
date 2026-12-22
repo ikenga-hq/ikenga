@@ -17,16 +17,29 @@ use serde_json::json;
 /// How long the receiver parks a held `PreToolUse` response waiting for a
 /// human decision (ikenga#154). Must stay strictly below
 /// [`GATE_CURL_MAX_TIME_SECS`].
-pub const GATE_HOLD_SECS: u64 = 30;
+///
+/// Five minutes, because the person answering may be reached by Web Push: the
+/// phone has to buzz, be picked up and unlocked, and the app opened. It is the
+/// same wait a Claude Code ACP ask already gets (`PERMISSION_TIMEOUT_SECS`,
+/// `engines::claude_code::server`), so both kinds of ask live equally long. It
+/// also fits, unclamped, inside the two things that cap an ask's life at ten
+/// minutes: the push TTL (`push::PushKind::ttl_secs`) and the desktop→daemon
+/// relay (`RELAY_MAX_TTL_MS`). Nobody answering still denies.
+///
+/// The browser's idea of a live ask, `HOOK_GATE_ANSWERABLE_MS` in
+/// `src/shell/notifications/actions.ts`, follows this value (a test there
+/// reads it from this file).
+pub const GATE_HOLD_SECS: u64 = 5 * 60;
 
 /// `curl --max-time` for the gateable `PreToolUse` hook. Must outlast the
 /// hold so the decision actually reaches Claude Code, and stay below the hook
 /// timeout so curl is not killed mid-read.
-pub const GATE_CURL_MAX_TIME_SECS: u32 = 35;
+pub const GATE_CURL_MAX_TIME_SECS: u32 = 310;
 
-/// Explicit Claude Code hook timeout for `PreToolUse`. Claude Code defaults to
-/// 60s; we set it so the whole chain is declared in one place.
-pub const GATE_HOOK_TIMEOUT_SECS: u32 = 40;
+/// Explicit Claude Code hook timeout for `PreToolUse`. Claude Code's own
+/// default varies by version (60s in older ones, shorter than the hold); we set
+/// it so the whole chain is declared in one place.
+pub const GATE_HOOK_TIMEOUT_SECS: u32 = 320;
 
 /// `curl --max-time` for every hook that answers immediately.
 pub const FAST_HOOK_MAX_TIME_SECS: u32 = 2;
@@ -92,7 +105,7 @@ pub fn build(w: &Wiring<'_>) -> serde_json::Value {
     // `PreToolUse` gate parks the HTTP response for up to `GATE_HOLD_SECS`
     // while a human decides, so the three timeouts must nest strictly:
     //
-    //     receiver hold (30s)  <  curl --max-time (35s)  <  hook timeout (40s)
+    //     receiver hold (300s)  <  curl --max-time (310s)  <  hook timeout (320s)
     //
     // If curl gives up first it exits non-zero with empty stdout and Claude
     // Code proceeds with the tool call — the gate silently does nothing. If
@@ -128,8 +141,8 @@ pub fn build(w: &Wiring<'_>) -> serde_json::Value {
     let hook_block = json!([{ "type": "command", "command": post(w.hook_path) }]);
 
     // `PreToolUse` is the only gateable event, so it is the only one that gets
-    // the wide budget plus an explicit `timeout` (Claude Code defaults to 60s,
-    // which would outlive curl and leave the hold un-answered).
+    // the wide budget plus an explicit `timeout` (an older Claude Code defaults
+    // to 60s, which would kill curl long before the hold is answered).
     let gate_block = json!([{
         "type": "command",
         "command": post_with(w.hook_path, GATE_CURL_MAX_TIME_SECS),
@@ -182,6 +195,15 @@ mod tests {
     fn the_gate_timeouts_nest() {
         assert!((GATE_HOLD_SECS as u32) < GATE_CURL_MAX_TIME_SECS);
         assert!(GATE_CURL_MAX_TIME_SECS < GATE_HOOK_TIMEOUT_SECS);
+    }
+
+    /// Someone answering a push needs minutes, and the push must live as long
+    /// as the ask does: a hold past the push's TTL cap would leave an
+    /// answerable ask whose notification was already dropped.
+    #[test]
+    fn the_hold_is_minutes_and_fits_the_push_ttl() {
+        assert!(GATE_HOLD_SECS >= 2 * 60);
+        assert!(GATE_HOLD_SECS <= crate::server::push::PushKind::Permission.ttl_secs() as u64);
     }
 
     #[test]
