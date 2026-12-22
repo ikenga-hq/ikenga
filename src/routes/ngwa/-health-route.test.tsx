@@ -441,6 +441,17 @@ describe('System check: a place that failed is a failure', () => {
 		expect(q('[data-check-line]')?.textContent).toContain('4 of 6 places answered');
 	});
 
+	it('a check that answers with nothing at all failed; it isn’t an empty list', async () => {
+		m.pkgHealthScan.mockResolvedValue(null as never);
+		m.pkgPermissionViolationsList.mockResolvedValue(null as never);
+		m.ngwaSnapshot.mockResolvedValue(null as never);
+		mount();
+		for (const place of ['packages', 'stopped actions', 'signatures']) {
+			expect((await find(`[data-unanswered="${place}"]`)).textContent).toContain('no answer');
+		}
+		expect(title()).not.toBe('Nothing is broken');
+	});
+
 	it('services: the reason, not zero', async () => {
 		m.pkgKernelStatus.mockRejectedValue(new Error('no kernel'));
 		mount();

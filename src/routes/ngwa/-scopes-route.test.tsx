@@ -573,7 +573,7 @@ describe('/ngwa/scopes — destructive actions confirm first (DEC-30 / DEC-31)',
 		// The source is the path copy_core reads, from the path-mirror — not overridden_by.
 		expect(d.querySelector('[data-update-source]')?.textContent).toBe(`${P1_ROOT}/.claude/skills/groundwork`);
 		expect(d.textContent).not.toContain('SKILL.md');
-		expect(d.textContent).toContain('what it pointed at is left alone');
+		expect(d.textContent).toContain('What it pointed at is left alone');
 		fireEvent.click(within(d).getByRole('button', { name: 'Cancel' }));
 		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 		noWrites();

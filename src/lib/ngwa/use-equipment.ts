@@ -45,6 +45,16 @@ export interface SidecarEntry {
 	last_err: string | null;
 }
 
+/** An answer that isn't a list is a failed check, not an empty one: nothing
+ *  may read it as "nothing is wrong". */
+async function list<T>(ask: Promise<T[]>): Promise<T[]> {
+	const got = await ask;
+	if (!Array.isArray(got)) throw new Error('It gave no answer');
+	return got;
+}
+export const readInstallIssues = () => list(pkgHealthScan());
+export const readStopped = () => list(pkgPermissionViolationsList(undefined, 200));
+
 /** It ran and gave up, or never came up. */
 export const serviceStopped = (s: Pick<SidecarEntry, 'state'>): boolean =>
 	['crashed', 'blocked', 'parked'].includes(s.state);
@@ -57,13 +67,13 @@ export function jobFailed(j: AgentOpsRawJob): boolean {
 
 /** What System check looks at besides the snapshot. */
 export function useChecks() {
-	const installs = useQuery({ queryKey: pkgHealthQueryKey, queryFn: pkgHealthScan, retry: false });
+	const installs = useQuery({ queryKey: pkgHealthQueryKey, queryFn: readInstallIssues, retry: false });
 	const kernel = useQuery({ queryKey: kernelQueryKey, queryFn: pkgKernelStatus, retry: false });
 	const jobs = useQuery({
 		queryKey: jobsQueryKey,
 		queryFn: async () => {
 			const r = (await agentOpsListJobs()) as AgentOpsListJobsResult;
-			if (!r || typeof r !== 'object') throw new Error('no answer');
+			if (!r || typeof r !== 'object') throw new Error('It gave no answer');
 			if (!r.ok) throw new Error(`${r.code}: ${r.error}`);
 			return r;
 		},
@@ -90,10 +100,10 @@ export function useChecks() {
 export function useEquipment() {
 	const qc = useQueryClient();
 	const snap = useNgwaSnapshot();
-	const issues = useQuery({ queryKey: pkgHealthQueryKey, queryFn: pkgHealthScan, retry: false });
+	const issues = useQuery({ queryKey: pkgHealthQueryKey, queryFn: readInstallIssues, retry: false });
 	const violations = useQuery({
 		queryKey: violationsQueryKey,
-		queryFn: () => pkgPermissionViolationsList(undefined, 200),
+		queryFn: readStopped,
 		retry: false,
 	});
 	const kept = useKeptCopies((s) => s.kept);

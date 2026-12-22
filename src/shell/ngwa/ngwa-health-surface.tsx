@@ -26,6 +26,7 @@ import {
 	jobFailed,
 	jobsQueryKey,
 	kernelQueryKey,
+	readStopped,
 	type SidecarEntry,
 	serviceStopped,
 	useChecks,
@@ -42,7 +43,6 @@ import {
 	type PkgHealthIssue,
 	type PkgKernelStatus,
 	type PkgPermissionViolation,
-	pkgPermissionViolationsList,
 } from '@/lib/tauri-cmd';
 import { NOT_AVAILABLE_ON_SERVER_LABEL } from '@/lib/transport/unavailable';
 import { ConnectionPanel } from '@/shell/connection/connection-panel';
@@ -163,7 +163,7 @@ export function NgwaHealthSurface({
 
 	const stoppedQ = useQuery({
 		queryKey: HEALTH_KEYS.violations,
-		queryFn: () => pkgPermissionViolationsList(undefined, 200),
+		queryFn: readStopped,
 		retry: false,
 	});
 	const checks = useChecks();
