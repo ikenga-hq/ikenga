@@ -11,6 +11,7 @@ const open = (doing: OpenSession['doing']): OpenSession => ({
 	engine: 'claude',
 	doing,
 	terminalId: 't',
+	conversationId: null,
 });
 const past = (when: PastSession['when']): PastSession => ({
 	key: 'p',

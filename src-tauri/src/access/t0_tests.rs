@@ -46,6 +46,7 @@ async fn daemon() -> (Router, Arc<DaemonAccess>) {
         None,
         None,
         access.clone(),
+        None,
     );
     (router, access)
 }
@@ -450,6 +451,7 @@ async fn a_principal_child_takes_caps_only_from_the_broker_header() {
         None,
         None,
         access,
+        None,
     );
     let call_as = |broker_call: bool, caps: Option<&'static str>, cmd: &'static str| {
         let router = router.clone();
@@ -635,6 +637,7 @@ async fn encoded_spawn_forms_never_spawn_without_dispatch() {
         None,
         None,
         access.clone(),
+        None,
     );
     let (_, tok) = pair(access.store().unwrap(), Tier::View).await;
     let addr = serve(router).await;

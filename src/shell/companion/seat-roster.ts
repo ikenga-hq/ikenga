@@ -18,7 +18,7 @@
 
 import { useQueries } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import { terminalOf, useNeedsYou } from '@/lib/queries/needs-you';
+import { sessionOf, useNeedsYou } from '@/lib/queries/needs-you';
 import { seatsQueryOptions, useSeats } from '@/lib/queries/seats';
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { SeatView } from '@/lib/tauri-cmd';
@@ -164,7 +164,7 @@ export function useSeatRoster(): SeatRoster {
 		let none = 0;
 		for (const row of needs) {
 			if (row.kind !== 'permission') continue;
-			const id = terminalOf(row);
+			const id = sessionOf(row);
 			if (id) by[id] = (by[id] ?? 0) + 1;
 			else none += 1;
 		}

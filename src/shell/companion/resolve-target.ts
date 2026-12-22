@@ -70,6 +70,7 @@ import {
 	showSeatNotice,
 	vacantDispatchText,
 } from './seat-notice';
+import { isConversation, sendToConversation } from '@/shell/conversations/open';
 import { flushPendingClear } from './seat-pending';
 import { aliasSessionNumber, seatSessionNumberText, sessionNumber } from './seat-sessions';
 
@@ -338,6 +339,11 @@ export async function dispatchToSeat(
 			}
 			case 'chi-resume': {
 				const prompt = promptWithContext(text, context);
+				// A conversation takes messages itself, and queues them while it works.
+				if (await isConversation(route.run_id)) {
+					await sendToConversation(route.run_id, prompt);
+					return;
+				}
 				if (route.busy) {
 					// §4.5: never `chi_resume` over a turn in flight. E-4: be
 					// subscribed before queueing, so a dropped text is never silent.
@@ -675,6 +681,8 @@ function describeView(view: PaneView | undefined): string | null {
 			return `terminal ${view.sessionId}`;
 		case 'scratchpad':
 			return `scratchpad ${view.name}`;
+		case 'conversation':
+			return `conversation ${view.sessionId}`;
 		default:
 			return view.path;
 	}

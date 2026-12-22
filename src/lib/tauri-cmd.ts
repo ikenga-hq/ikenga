@@ -9,12 +9,19 @@
 // later phases just fill in the Rust side.
 
 import type { NgwaSnapshot, WindowDescriptor } from '@ikenga/contract';
+import type { SessionFile } from '@/conversation/files';
 import type {
 	SettingsFileResult,
 	SettingsScope,
 	SettingsWriteOptions,
 } from '@/lib/settings/types';
 import { getTransport, isRemoteWebSession, isTauri, type RpcTransport } from './transport';
+import type {
+	QueuedPrompt,
+	SessionCapabilities,
+	SessionEventMessage,
+	SessionRow,
+} from './transport/chat-client';
 import { getFsSocketClient } from './transport/fs-socket';
 import { attachRemotePty } from './transport/pty-socket';
 import { currentPrincipal, fetchAuthMe, isT1Session } from './transport/t1-session';
@@ -614,7 +621,10 @@ export type NotificationKind =
  *
  * `permission.decide` carries Allow / Deny inline and is only emitted for
  * the hooks gate (`via: 'hooks'` → `POST /iyke/hooks/decision { requestId,
- * decision }`). Hide the buttons once the row has `resolvedAt`.
+ * decision }`) and for a conversation the server owns (`via: 'session'`,
+ * decided by `permission_decide` alone; it waits until `expiresAtMs`, not for
+ * the hook gate's 30 s). Hide the buttons once the row has `resolvedAt`.
+ * `open.session` is a question asked in such a conversation, answered there.
  * `open.thread` (chat-engine / ACP asks) and `open.terminal` (Claude Code's
  * own terminal prompt) are open-only: the thread's dialog or the terminal
  * answers them. Inline Allow / Deny for ACP asks is a follow-up that needs a
@@ -626,7 +636,19 @@ export type KnownNotificationAction =
 			via: 'hooks';
 			requestId: string;
 			terminalId: string | null;
+			/** The tool, and the exact command, path or address it acts on. No
+			 *  `target` when it is too long for the row, or on older rows. */
+			tool?: string;
+			target?: string | null;
 	  }
+	| {
+			kind: 'permission.decide';
+			via: 'session';
+			requestId: string;
+			sessionId: string;
+			expiresAtMs: number;
+	  }
+	| { kind: 'open.session'; requestId: string; sessionId: string; expiresAtMs: number }
 	| { kind: 'open.thread'; threadId: string; requestId: string }
 	| { kind: 'open.terminal'; terminalId: string | null; sessionId: string | null }
 	| {
@@ -5422,6 +5444,119 @@ export async function chiList(
 /** Cancel a Chi run. */
 export async function chiCancel(runId: string): Promise<ChiRunResult> {
 	return invoke<ChiRunResult>('chi_cancel', { runId });
+}
+
+// ─── Conversations (docs/chat/spec.md §6.5) ───────────────────────────────────
+// Sessions the host owns: the desktop app itself (`commands/sessions.rs`), or
+// `ikenga-server` (`server/rpc_sessions.rs`). Following one live is
+// `transport/chat-client.ts`. New work needs `workspace.conversations` on.
+// Errors read `session_<verb>: <code>: <message>`.
+
+/** Create one. No engine starts until its first prompt. */
+export async function sessionCreate(opts: {
+	engineId?: string;
+	cwd?: string;
+	projectId?: string;
+	title?: string;
+	model?: string;
+	mode?: string;
+}): Promise<SessionRow> {
+	return invoke<SessionRow>('session_create', { ...opts });
+}
+
+export async function sessionGet(sessionId: string): Promise<
+	SessionRow & {
+		queue: QueuedPrompt[];
+		/** Why the queue waits for a person; see `ChatServerMessage` `queued`. */
+		held: 'cancelled' | 'error' | 'interrupted' | 'expired' | null;
+		turn_started_at: number | null;
+		epoch: string;
+		lastSeq: number;
+		capabilities: SessionCapabilities;
+	}
+> {
+	return invoke('session_get', { sessionId });
+}
+
+/** Newest activity first. `archived: true` lists only the archived ones. */
+export async function sessionList(opts?: {
+	archived?: boolean;
+	limit?: number;
+}): Promise<SessionRow[]> {
+	return invoke<SessionRow[]>('session_list', { ...opts });
+}
+
+export async function sessionRename(sessionId: string, title: string): Promise<void> {
+	await invoke('session_rename', { sessionId, title });
+}
+
+/** Hide one from the lists, or bring it back. */
+export async function sessionArchive(sessionId: string, archived = true): Promise<void> {
+	await invoke('session_archive', { sessionId, archived });
+}
+
+/** Delete Ikenga's copy for good: its log, its row and its attachments. The
+ *  engine's own transcript stays. Refused (`busy`) while a turn runs. */
+export async function sessionDelete(sessionId: string): Promise<void> {
+	await invoke('session_delete', { sessionId });
+}
+
+/** The page of events before `beforeSeq` (or the newest), oldest first. */
+export async function sessionEvents(
+	sessionId: string,
+	opts?: { beforeSeq?: number; limit?: number }
+): Promise<{ cwd: string; epoch: string; events: SessionEventMessage[] }> {
+	return invoke('session_events', { sessionId, ...opts });
+}
+
+/** Desktop only, as are the next two; a browser uses the server's attachment
+ *  routes. `conversation/session-files.ts` picks. `data` is base64. */
+export async function sessionAttach(
+	sessionId: string,
+	name: string,
+	mime: string | null,
+	data: string
+): Promise<SessionFile> {
+	return invoke<SessionFile>('session_attach', { sessionId, name, mime, data });
+}
+
+export async function sessionAttachmentRemove(
+	sessionId: string,
+	attachmentId: string
+): Promise<void> {
+	await invoke('session_attachment_remove', { sessionId, attachmentId });
+}
+
+export async function sessionAttachmentRead(
+	sessionId: string,
+	attachmentId: string
+): Promise<ArrayBuffer> {
+	return invoke<ArrayBuffer>('session_attachment_read', { sessionId, attachmentId });
+}
+
+/** What a followed conversation says: a message of docs/chat/spec.md §6.2 as
+ *  JSON, or its end. Mirrors `SocketFrame` in `commands/sessions.rs`. */
+export type SessionSocketFrame =
+	{ kind: 'message'; data: string } | { kind: 'close'; code: number; reason: string };
+
+/** Desktop only, and only for `transport/chat-channel.ts`: follow a
+ *  conversation. The answer is the connection's id. */
+export async function sessionSocketOpen(
+	sessionId: string,
+	onFrame: (frame: SessionSocketFrame) => void
+): Promise<string> {
+	const { Channel } = await import('@tauri-apps/api/core');
+	const channel = new Channel<SessionSocketFrame>(onFrame);
+	return invoke<string>('session_socket_open', { sessionId, channel });
+}
+
+/** `message`: one of docs/chat/spec.md §6.1, as JSON. */
+export async function sessionSocketSend(socketId: string, message: string): Promise<void> {
+	await invoke('session_socket_send', { socketId, message });
+}
+
+export async function sessionSocketClose(socketId: string): Promise<void> {
+	await invoke('session_socket_close', { socketId });
 }
 
 // ─── Claude transcripts ───────────────────────────────────────────────────────

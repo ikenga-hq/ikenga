@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Loader2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { fsRead } from '@/lib/tauri-cmd';
+import { readViewerFile } from '../lib/read-file';
 import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
 import { isPreviewTooLarge } from '../lib/preview-cap';
 import { CSV_ROW_CAP, renderedRowCount } from './csv-view';
@@ -48,7 +48,7 @@ export function XlsxView({ path }: XlsxViewProps) {
 	useEffect(() => {
 		let cancelled = false;
 		setState({ kind: 'loading' });
-		fsRead(path)
+		readViewerFile(path)
 			.then((res) => {
 				if (cancelled) return;
 				try {

@@ -1,10 +1,10 @@
-// Who a "Needs you" row is about: the seat holding its terminal, else the
+// Who a "Needs you" row is about: the seat holding its session, else the
 // session's own name, else the engine. Seats are per project and the list
 // spans all of them, so each project with a waiting row is looked up.
 
 import { useQueries } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import { terminalOf } from '@/lib/queries/needs-you';
+import { sessionOf } from '@/lib/queries/needs-you';
 import { seatsQueryOptions } from '@/lib/queries/seats';
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { NotificationRow } from '@/lib/tauri-cmd';
@@ -19,7 +19,7 @@ export function useAskerNames(rows: readonly NotificationRow[]): AskerOf {
 	const projectIds = useMemo(() => {
 		const ids = new Set<string>();
 		for (const row of rows) {
-			if (row.kind !== 'permission' || !terminalOf(row)) continue;
+			if (row.kind !== 'permission' || !sessionOf(row)) continue;
 			const id = row.projectId ?? activeProjectId;
 			if (id) ids.add(id);
 		}
@@ -27,19 +27,18 @@ export function useAskerNames(rows: readonly NotificationRow[]): AskerOf {
 	}, [rows, activeProjectId]);
 	const rosters = useQueries({ queries: projectIds.map((id) => seatsQueryOptions(id)) });
 
-	const seatByTerminal = new Map<string, string>();
+	const seatBySession = new Map<string, string>();
 	for (const roster of rosters) {
 		for (const seat of roster.data ?? []) {
-			if (seat.session?.kind === 'terminal') {
-				seatByTerminal.set(seat.session.terminal_id, `@${seat.name}`);
-			}
+			const s = seat.session;
+			if (s) seatBySession.set(s.kind === 'terminal' ? s.terminal_id : s.run_id, `@${seat.name}`);
 		}
 	}
 	return (row) => {
-		const terminal = terminalOf(row);
-		if (!terminal) return 'Claude';
-		const seat = seatByTerminal.get(terminal);
+		const session = sessionOf(row);
+		if (!session) return 'Claude';
+		const seat = seatBySession.get(session);
 		if (seat) return seat;
-		return tabs.some((t) => t.id === terminal) ? sessionName(terminal) : 'Claude';
+		return tabs.some((t) => t.id === session) ? sessionName(session) : 'Claude';
 	};
 }

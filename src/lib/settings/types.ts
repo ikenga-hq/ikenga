@@ -83,6 +83,8 @@ export interface SettingsWorkspace {
 	notifications: SettingsNotifications;
 	/** WP-39 / D-04: show the day-start summary on the Project dashboard. Default `true`. */
 	dailyAddress: boolean;
+	/** Conversations (docs/chat/spec.md). Off by default. */
+	conversations: boolean;
 }
 
 export interface SettingsAppearance {
@@ -185,6 +187,7 @@ export interface SettingsFieldValueMap {
 	'workspace.notifications': SettingsNotifications;
 	'workspace.notifications.mutedKinds': string[];
 	'workspace.dailyAddress': boolean;
+	'workspace.conversations': boolean;
 	'storage.screenshotDirectory': string | null;
 	'about.updates': SettingsUpdates;
 	'about.updates.autoCheck': boolean;
@@ -204,6 +207,7 @@ export type SettingsPersonalOnlyField =
 	| 'workspace.notifications'
 	| 'workspace.notifications.mutedKinds'
 	| 'workspace.dailyAddress'
+	| 'workspace.conversations'
 	| 'storage.screenshotDirectory'
 	| 'about.updates'
 	| 'about.updates.autoCheck'
@@ -276,6 +280,7 @@ export const PERSONAL_ONLY_FIELDS = [
 	'workspace.notifications',
 	'workspace.notifications.mutedKinds',
 	'workspace.dailyAddress',
+	'workspace.conversations',
 	'storage.screenshotDirectory',
 	'about.updates',
 	'about.updates.autoCheck',

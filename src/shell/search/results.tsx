@@ -26,7 +26,14 @@ import { useNow } from '@/lib/use-now';
 import { atName, engineShort } from '@/shell/companion/seat-model';
 import { useSeatRoster } from '@/shell/companion/seat-roster';
 import { stateName, useSessionStates } from '@/shell/companion/session-state';
-import { useProjectSessions } from '@/shell/explorer/sections/sessions';
+import { openConversation } from '@/shell/conversations/open';
+import {
+	conversationTitle,
+	refreshConversations,
+	STATE_WORD,
+	useConversations,
+} from '@/shell/conversations/store';
+import { useProjectConversations, useProjectSessions } from '@/shell/explorer/sections/sessions';
 import { type OpenSession, useSessions } from '@/shell/home/home-data';
 import { resumePast } from '@/shell/home/resume';
 import { doingText, pastText } from '@/shell/home/words';
@@ -87,6 +94,7 @@ export interface Results {
 
 const LIMIT: Readonly<Record<GroupId, number>> = {
 	sessions: 5,
+	conversations: 5,
 	files: 8,
 	artifacts: 5,
 	actions: 8,
@@ -118,6 +126,7 @@ function useSessionHits(close: () => void) {
 	const { mine } = useProjectSessions(projectId);
 	const roster = useSeatRoster();
 	const states = useSessionStates(roster);
+	const { rows: talks } = useConversations();
 	const titleOf = useTerminalTitles();
 	const seatOf = (terminalId: string) =>
 		roster.seats.find(
@@ -126,7 +135,7 @@ function useSessionHits(close: () => void) {
 
 	const then = closingFirst(close);
 	const openHit = (s: OpenSession, detail: string, mark: ReactNode): Hit => {
-		const { terminalId } = s;
+		const { terminalId, conversationId } = s;
 		return {
 			id: `session:${s.key}`,
 			label: s.about ? `${s.name} · ${s.about}` : s.name,
@@ -137,29 +146,39 @@ function useSessionHits(close: () => void) {
 			run: then(() =>
 				terminalId
 					? openSession(terminalId, seatOf(terminalId), false)
-					: usePaneStore.getState().navigateFocused('/automations?view=runs')
+					: conversationId
+						? openConversation(conversationId)
+						: usePaneStore.getState().navigateFocused('/automations?view=runs')
 			),
 			beside: then(() =>
 				terminalId
 					? openSession(terminalId, seatOf(terminalId), true)
-					: openBeside({ kind: 'route', path: '/automations?view=runs' })
+					: conversationId
+						? openBeside({ kind: 'conversation', sessionId: conversationId })
+						: openBeside({ kind: 'route', path: '/automations?view=runs' })
 			),
 		};
 	};
 
+	const seated = new Set(
+		roster.seats.map((s) => (s.session?.kind === 'run' ? s.session.run_id : null))
+	);
 	const recent: Hit[] = [
 		...sessions.waiting.map((s) => {
 			const ask = needs.rows.find((r) => terminalOf(r) === s.terminalId);
 			const says = ask ? requestSentence(ask).replace(/^is /, '') : 'asking in its terminal';
 			return openHit(s, says, <StateMark kind="waiting" />);
 		}),
-		...sessions.open.map((s) =>
-			openHit(
-				s,
-				`${s.engine} · ${doingText(s.doing, now)}`,
-				<StateMark kind={s.doing.kind === 'working' ? 'working' : 'done'} />
-			)
-		),
+		// A conversation in no seat has its own group.
+		...sessions.open
+			.filter((s) => !s.conversationId || seated.has(s.key))
+			.map((s) =>
+				openHit(
+					s,
+					`${s.engine} · ${doingText(s.doing, now)}`,
+					<StateMark kind={s.doing.kind === 'working' ? 'working' : 'done'} />
+				)
+			),
 	];
 	const known = new Set(recent.map((h) => h.id));
 	for (const t of mine) {
@@ -187,6 +206,8 @@ function useSessionHits(close: () => void) {
 		})
 		.map((seat) => {
 			const state = states.of(`seat:${seat.id}`);
+			const run = seat.session?.kind === 'run' ? seat.session.run_id : null;
+			const talk = run && talks.some((c) => c.id === run) ? run : null;
 			const hit: Hit = {
 				id: `seat:${seat.id}`,
 				label: state.task ? `${atName(seat.name)} · ${state.task}` : atName(seat.name),
@@ -205,8 +226,11 @@ function useSessionHits(close: () => void) {
 						}
 					/>
 				),
-				verb: 'Show',
-				run: then(() => showSeat(seat)),
+				verb: talk ? 'Open' : 'Show',
+				run: then(() => (talk ? openConversation(talk) : showSeat(seat))),
+				beside: talk
+					? then(() => openBeside({ kind: 'conversation', sessionId: talk }))
+					: undefined,
 			};
 			return { hit, over: state.group === 'quiet' && state.doing.kind === 'over' };
 		});
@@ -237,8 +261,46 @@ function useSessionHits(close: () => void) {
 		recent,
 		all: [...recent, ...seats.filter((s) => s.over).map((s) => s.hit)],
 		sessions,
-		needs,
+		seated,
 	};
+}
+
+// ─── Conversations ──────────────────────────────────────────────────────────
+
+/** The ones the sidebar lists for this project. None while they are off. */
+function useConversationHits(seated: ReadonlySet<string | null>, close: () => void) {
+	const projectId = useShellStore((s) => s.activeProjectId);
+	const { own, loose } = useProjectConversations(projectId);
+	const { loaded, error } = useConversations();
+	const then = closingFirst(close);
+	const hits = [...own, ...loose]
+		// One in a seat is already listed, under the seat's name.
+		.filter((r) => !seated.has(r.id))
+		.map(
+			(r): Hit => ({
+				id: `conversation:${r.id}`,
+				label: conversationTitle(r),
+				detail: `${engineShort(r.engine_id)} · ${STATE_WORD[r.state]}`,
+				also: 'conversation session',
+				mark: (
+					<StateMark
+						kind={
+							r.state === 'needs_you'
+								? 'waiting'
+								: r.state === 'failed'
+									? 'failed'
+									: r.state === 'running' || r.state === 'starting'
+										? 'working'
+										: 'done'
+						}
+					/>
+				),
+				verb: 'Open',
+				run: then(() => openConversation(r.id)),
+				beside: then(() => openBeside({ kind: 'conversation', sessionId: r.id })),
+			})
+		);
+	return { hits, pending: !loaded, error: hits.length === 0 ? error : null };
 }
 
 // ─── Files ──────────────────────────────────────────────────────────────────
@@ -421,10 +483,12 @@ function actionHits(actions: PaletteActions): Hit[] {
 
 export function useResults({ only, text }: SearchText, options: PaletteActionsOptions): Results {
 	const { close } = options;
-	const wants = (id: GroupId) => only === null || only === id;
-	const limitOf = (id: GroupId) => (only === id ? LIMIT_ALONE : LIMIT[id]);
+	const wants = (id: GroupId) =>
+		only === null || only === id || (only === 'sessions' && id === 'conversations');
+	const limitOf = (id: GroupId) => (only && wants(id) ? LIMIT_ALONE : LIMIT[id]);
 
 	const session = useSessionHits(close);
+	const conversations = useConversationHits(session.seated, close);
 	const files = useFileHits(text, wants('files'), limitOf('files'), close);
 	const artifacts = useArtifacts(files.root);
 	const actions = usePaletteActions(options);
@@ -437,10 +501,12 @@ export function useResults({ only, text }: SearchText, options: PaletteActionsOp
 	};
 	if (text === '') {
 		add('sessions', only ? 'Sessions' : 'Recent sessions', only ? session.all : session.recent);
+		add('conversations', only ? 'Conversations' : 'Recent conversations', conversations.hits);
 		add('files', 'Recent files', files.hits, files.total);
 		if (only === 'actions') add('actions', 'Actions', actionHits(actions));
 	} else {
 		add('sessions', 'Sessions', rank(session.all, text));
+		add('conversations', 'Conversations', rank(conversations.hits, text));
 		add('files', 'Files', files.hits, files.total, files.atLeast);
 		const found = rank(artifacts.items, text);
 		add(
@@ -471,6 +537,14 @@ export function useResults({ only, text }: SearchText, options: PaletteActionsOp
 			retry: sessions.runs.retry,
 		});
 	}
+	if (conversations.error) {
+		troubles.push({
+			group: 'conversations',
+			what: "Couldn't read your conversations",
+			why: conversations.error,
+			retry: () => void refreshConversations(),
+		});
+	}
 	if (files.trouble) troubles.push({ group: 'files', ...files.trouble });
 	if (text !== '' && artifacts.query.isError && !artifacts.query.data) {
 		troubles.push({
@@ -491,6 +565,7 @@ export function useResults({ only, text }: SearchText, options: PaletteActionsOp
 	const pending: GroupId[] = [];
 	if (sessions.seats.state === 'loading' || sessions.runs.state === 'loading')
 		pending.push('sessions');
+	if (conversations.pending) pending.push('conversations');
 	if (files.pending) pending.push('files');
 	if (text !== '' && artifacts.pending) pending.push('artifacts');
 

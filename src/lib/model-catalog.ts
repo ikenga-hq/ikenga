@@ -32,6 +32,8 @@ export interface ModelEntry {
 	tier: number;
 	contextTokens: number;
 	pricing: ModelPricing;
+	/** Prices of a whole request whose prompt is over `overTokens`. */
+	longPrompt?: { overTokens: number; pricing: ModelPricing };
 	pricingVerifiedAt: string;
 	source: string;
 	defaultFor?: ModelRole[];

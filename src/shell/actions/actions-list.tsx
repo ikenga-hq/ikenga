@@ -16,6 +16,7 @@ import {
 	type EffectiveAction,
 	type EffectiveModel,
 } from '@/lib/actions/store';
+import { commandHidden, useConversationsEnabled } from '@/shell/conversations/store';
 import {
 	ContextMenu,
 	ContextMenuContent,
@@ -141,7 +142,12 @@ export function ActionsListSurface({ model, scope }: ActionsListSurfaceProps) {
 		},
 	};
 
-	const actions = model.actions;
+	const conversations = useConversationsEnabled();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `commandHidden` reads `conversations`.
+	const actions = useMemo(
+		() => model.actions.filter((a) => !commandHidden(a.id)),
+		[model.actions, conversations]
+	);
 
 	// Blocker 3: a built-in's own `placements` is always `[]` — every
 	// placement (built-in, package, or user) is read from `model.menus`

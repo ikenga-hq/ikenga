@@ -17,6 +17,7 @@ import { type Group, type Hit, type Results, useHasFolder, useResults } from './
 
 const NAMES: Readonly<Record<GroupId, readonly [one: string, many: string]>> = {
 	sessions: ['session', 'sessions'],
+	conversations: ['conversation', 'conversations'],
 	files: ['file', 'files'],
 	artifacts: ['artifact', 'artifacts'],
 	actions: ['action', 'actions'],
@@ -24,10 +25,18 @@ const NAMES: Readonly<Record<GroupId, readonly [one: string, many: string]>> = {
 };
 const LOOKING: Partial<Record<GroupId, string>> = {
 	sessions: 'Reading sessions…',
+	conversations: 'Reading conversations…',
 	files: 'Searching files…',
 	artifacts: 'Reading artifacts…',
 };
-const ORDER: readonly GroupId[] = ['sessions', 'files', 'artifacts', 'actions', 'settings'];
+const ORDER: readonly GroupId[] = [
+	'sessions',
+	'conversations',
+	'files',
+	'artifacts',
+	'actions',
+	'settings',
+];
 /** Long enough that typing isn't talked over. */
 const ANNOUNCE_AFTER_MS = 500;
 

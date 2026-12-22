@@ -217,6 +217,7 @@ describe('DEC-58 single fire (native menu ↔ dispatcher)', () => {
 					pinComposerFocus: false,
 					markdownEditorFocus: false,
 					textEditorFocus: false,
+				conversationFocus: false,
 				}),
 			getEvalOptions: () => ({}),
 			run: (invocation) => {

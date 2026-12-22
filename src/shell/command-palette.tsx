@@ -7,6 +7,7 @@ import {
 	Layers,
 	LogOut,
 	type LucideIcon,
+	MessageSquare,
 	Pin as PinIconGlyph,
 	Plus,
 	Sparkles,
@@ -33,13 +34,21 @@ import {
 	usePaneDisplayNameResolver,
 	type PaneDisplayNameResolver,
 } from './panes/use-pane-display-names';
-import { routeLabelInfo } from './panes/pane-view-label';
+import { routeLabelInfo, viewLabel } from './panes/pane-view-label';
 import { leaveShare, openShare, pickOwnProject, ROLE_LABEL } from './people/shared-with-you';
 import {
 	useCurrentShare,
 	useOwnProjectsInShare,
 	useSharedProjects,
 } from './people/use-shared-projects';
+import { EngineLogo } from '@/conversation/engine-logo';
+import { openConversation, openNewSession } from './conversations/open';
+import {
+	conversationTitle,
+	STATE_WORD,
+	useConversations,
+	useConversationsEnabled,
+} from './conversations/store';
 import { ChromePickerDialog } from './chrome-picker/chrome-picker-dialog';
 import { SearchView } from './search/search-view';
 import { ShortcutsView } from './shortcuts-view';
@@ -223,54 +232,57 @@ export function CommandPalette({ open, mode, onOpenChange }: CommandPaletteProps
 								) : mode === 'projects' ? (
 									<ProjectsGroup onClose={() => onOpenChange(false)} />
 								) : (
-									<Command.Group
-										heading="In focused pane"
-										className="text-xs text-muted-foreground"
-									>
-										<PaletteItem
-											onSelect={() =>
-												addToFocused(() => ({
-													kind: 'terminal',
-													sessionId: createTerminalSession(),
-												}))
-											}
-											Icon={Plus}
-											label="New Terminal"
-											shortcut={labelFor('pane.new-shell-terminal')}
-										/>
-										<PaletteItem
-											onSelect={() =>
-												addToFocused(() => ({
-													kind: 'terminal',
-													sessionId: createClaudeTerminalSession(),
-												}))
-											}
-											Icon={Plus}
-											label="New Claude Terminal"
-											shortcut={labelFor('pane.new-claude-terminal')}
-										/>
-										<PaletteItem
-											onSelect={() => go('/projects/new-artifact')}
-											Icon={Sparkles}
-											label="New artifact…"
-											shortcut={labelFor('pane.new-artifact')}
-										/>
-										<PaletteItem
-											onSelect={startPinFlow}
-											Icon={PinIconGlyph}
-											label="Pin focused route to activity bar…"
-										/>
-										{/* Managed Chrome runs beside the desktop app; a browser
-										    session has no `iyke_endpoint` to attach it through
-										    (gap audit rank 16). */}
-										{!isRemoteWebSession() && (
+									<>
+										<Command.Group
+											heading="In focused pane"
+											className="text-xs text-muted-foreground"
+										>
 											<PaletteItem
-												onSelect={startAttachChrome}
-												Icon={Globe}
-												label="Attach Chrome profile / tab…"
+												onSelect={() =>
+													addToFocused(() => ({
+														kind: 'terminal',
+														sessionId: createTerminalSession(),
+													}))
+												}
+												Icon={Plus}
+												label="New Terminal"
+												shortcut={labelFor('pane.new-shell-terminal')}
 											/>
-										)}
-									</Command.Group>
+											<PaletteItem
+												onSelect={() =>
+													addToFocused(() => ({
+														kind: 'terminal',
+														sessionId: createClaudeTerminalSession(),
+													}))
+												}
+												Icon={Plus}
+												label="New Claude Terminal"
+												shortcut={labelFor('pane.new-claude-terminal')}
+											/>
+											<PaletteItem
+												onSelect={() => go('/projects/new-artifact')}
+												Icon={Sparkles}
+												label="New artifact…"
+												shortcut={labelFor('pane.new-artifact')}
+											/>
+											<PaletteItem
+												onSelect={startPinFlow}
+												Icon={PinIconGlyph}
+												label="Pin focused route to activity bar…"
+											/>
+											{/* Managed Chrome runs beside the desktop app; a browser
+											    session has no `iyke_endpoint` to attach it through
+											    (gap audit rank 16). */}
+											{!isRemoteWebSession() && (
+												<PaletteItem
+													onSelect={startAttachChrome}
+													Icon={Globe}
+													label="Attach Chrome profile / tab…"
+												/>
+											)}
+										</Command.Group>
+										<ConversationsGroup onClose={() => onOpenChange(false)} />
+									</>
 								)}
 							</Command.List>
 						</Command>
@@ -332,6 +344,8 @@ function viewLabelShort(
 			return 'Artifact grid';
 		case 'scratchpad':
 			return `Scratchpad ${view.name}`;
+		case 'conversation':
+			return `Conversation · ${viewLabel(view)}`;
 	}
 }
 
@@ -374,6 +388,39 @@ function SwitcherGroup({ onClose }: { onClose: () => void }) {
 					No open tabs.
 				</div>
 			)}
+		</Command.Group>
+	);
+}
+
+/** Start a conversation, or find one by its title. */
+function ConversationsGroup({ onClose }: { onClose: () => void }) {
+	const enabled = useConversationsEnabled();
+	const { rows } = useConversations();
+	const share = useCurrentShare();
+	if (!enabled || (share && rows.length === 0)) return null;
+	const act = (run: () => void) => {
+		onClose();
+		setTimeout(run, 0);
+	};
+	return (
+		<Command.Group heading="Conversations" className="text-xs text-muted-foreground">
+			{!share && (
+				<PaletteItem
+					onSelect={() => act(() => openNewSession('conversation'))}
+					Icon={Plus}
+					label="New conversation"
+				/>
+			)}
+			{rows.map((r) => (
+				<PaletteItem
+					key={r.id}
+					value={`${conversationTitle(r)} conversation ${r.id}`}
+					onSelect={() => act(() => openConversation(r.id))}
+					leading={<EngineLogo engine={r.engine_id} size={16} />}
+					label={conversationTitle(r)}
+					detail={STATE_WORD[r.state]}
+				/>
+			))}
 		</Command.Group>
 	);
 }
@@ -533,6 +580,8 @@ function iconForView(view: PaneView): LucideIcon {
 			return FolderOpen;
 		case 'scratchpad':
 			return FileText;
+		case 'conversation':
+			return MessageSquare;
 	}
 }
 

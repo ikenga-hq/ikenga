@@ -398,7 +398,7 @@ async fn forward(
     method: Method,
     path_and_query: &str,
     headers: &HeaderMap,
-    body: Bytes,
+    body: impl Into<Payload>,
 ) -> Response {
     let target = narrowing.target.as_ref().unwrap_or(&ctx.principal);
     forward_to(
@@ -408,9 +408,45 @@ async fn forward(
         method,
         path_and_query,
         headers,
-        body,
+        body.into(),
     )
     .await
+}
+
+/// A request body on its way to a child.
+enum Payload {
+    Whole(Bytes),
+    /// Passed on as it arrives. It can be sent once, so it is only taken when
+    /// the child's connection asks for it: a refused connection never does,
+    /// and the retry still has it.
+    Stream(Arc<std::sync::Mutex<Option<Body>>>),
+}
+
+impl From<Bytes> for Payload {
+    fn from(b: Bytes) -> Self {
+        Payload::Whole(b)
+    }
+}
+
+impl From<Body> for Payload {
+    fn from(b: Body) -> Self {
+        Payload::Stream(Arc::new(std::sync::Mutex::new(Some(b))))
+    }
+}
+
+impl Payload {
+    fn to_body(&self) -> reqwest::Body {
+        let slot = match self {
+            Payload::Whole(b) => return b.clone().into(),
+            Payload::Stream(slot) => slot.clone(),
+        };
+        let taken = futures_util::stream::once(async move {
+            let body = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+            body.map(Body::into_data_stream)
+                .ok_or_else(|| axum::Error::new("the upload was already sent"))
+        });
+        reqwest::Body::wrap_stream(futures_util::TryStreamExt::try_flatten(taken))
+    }
 }
 
 /// Which child a forwarded request goes to, and whether it may be started.
@@ -428,7 +464,7 @@ async fn forward_to(
     method: Method,
     path_and_query: &str,
     headers: &HeaderMap,
-    body: Bytes,
+    body: Payload,
 ) -> Response {
     let mut headers = upstream_headers(headers);
     for (name, value) in extra_headers {
@@ -459,7 +495,7 @@ async fn forward_to(
             .headers(headers.clone())
             .bearer_auth(&*endpoint.token)
             .header(PRINCIPAL_HEADER, &principal)
-            .body(body.clone())
+            .body(body.to_body())
             .send()
             .await;
         match sent {
@@ -959,6 +995,67 @@ pub async fn fs_download_proxy(
     .await
 }
 
+/// `/api/sessions/:id/attachments[/:attachment]` → the principal's (or, under
+/// a share, the owner's) child. An upload is passed on as it arrives, never
+/// held here.
+///
+/// Authorized as the `session_*` arm with the same rule
+/// (`session_files::acts_as`), so class, caps and audit are that arm's. The
+/// child re-checks, narrows, and enforces the size.
+pub async fn session_files_proxy(
+    State(state): State<Arc<BrokerState>>,
+    axum::extract::Path(at): axum::extract::Path<std::collections::HashMap<String, String>>,
+    Extension(ctx): Extension<PrincipalCtx>,
+    req: Request,
+) -> Response {
+    let (mut parts, body) = req.into_parts();
+    let Some(pq) = path_and_query(&parts.uri) else {
+        return bad_path();
+    };
+    let narrowing = match state.hooks.narrower.narrow(&ctx, &parts).await {
+        Ok(n) => n,
+        Err(r) => return refused(r),
+    };
+    parts.extensions.insert(narrowing.clone());
+    let cmd = crate::server::session_files::acts_as(&parts.method);
+    let args = serde_json::json!({ "sessionId": at.get("id") });
+    let authorizer = &state.hooks.authorizer;
+    if let Decision::Deny {
+        status,
+        code,
+        message,
+    } = authorizer.authorize_rpc(&ctx, &parts, cmd, &args).await
+    {
+        return json_error(status, code, &message);
+    }
+    let upload = parts.method == Method::POST;
+    // The child counts what arrives; this only answers before it all does.
+    let declared: Option<u64> = parts
+        .headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse().ok());
+    let max = crate::server::shared::session_host::files::MAX_BYTES;
+    if upload && declared.is_some_and(|n| n > max) {
+        let e = crate::server::shared::session_host::files::too_large();
+        return json_error(StatusCode::PAYLOAD_TOO_LARGE, e.code, &e.message);
+    }
+    let body = if upload {
+        Payload::from(body)
+    } else {
+        Payload::from(Bytes::new())
+    };
+    forward(
+        &state,
+        &narrowing,
+        &ctx,
+        parts.method.clone(),
+        &pq,
+        &parts.headers,
+        body,
+    )
+    .await
+}
+
 /// `GET /api/backup/export` → the principal's child.
 pub async fn backup_export_proxy(
     State(state): State<Arc<BrokerState>>,
@@ -1076,7 +1173,7 @@ pub async fn viewer_proxy(State(state): State<Arc<BrokerState>>, req: Request) -
         parts.method.clone(),
         &pq,
         &parts.headers,
-        Bytes::new(),
+        Bytes::new().into(),
     )
     .await
 }

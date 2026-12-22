@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 	listAllSkillActions: vi.fn(),
 	recents: vi.fn(),
 	startTerminal: vi.fn(),
+	sessionList: vi.fn(),
 }));
 
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
@@ -26,6 +27,8 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	notificationsList: () => Promise.resolve([]),
 	seatsList: () => Promise.resolve([]),
 	chiList: () => Promise.resolve([]),
+	sessionList: mocks.sessionList,
+	settingsReadFile: () => Promise.reject(new Error('no file')),
 	listen: () => Promise.resolve(() => {}),
 }));
 vi.mock('@/lib/transport', async (orig) => ({
@@ -50,6 +53,7 @@ import { useShellStore } from '@/lib/shell/shell-store';
 import type { Project } from '@/lib/tauri-cmd';
 import { useDetachedSurfaces } from '@/lib/window/detached-surfaces';
 import { useCompanionStore } from '@/shell/companion/companion-store';
+import { resetConversationsForTests } from '@/shell/conversations/store';
 import { useTerminalStore } from '@/terminal/session-store';
 import { placeLate, SearchView } from './search-view';
 
@@ -79,6 +83,7 @@ beforeEach(() => {
 	mocks.pkgKernelStatus.mockResolvedValue(kernel());
 	mocks.listAllSkillActions.mockResolvedValue([]);
 	mocks.recents.mockResolvedValue([]);
+	mocks.sessionList.mockResolvedValue([]);
 	mocks.startTerminal.mockReturnValue('t-new');
 	useShellStore.setState({
 		projects: [{ id: 'a', display_name: 'Label Ops', root_path: '/a' }] as Project[],
@@ -368,6 +373,65 @@ describe('sessions', () => {
 		await waitFor(() => expect(useCompanionStore.getState().state).toBe('expanded'));
 		expect(tabs()).toEqual([{ kind: 'route', path: '/' }]);
 		expect(useDetachedSurfaces.getState().surfaceToWindow).toEqual({ 'terminal:pty-t1': 'win-2' });
+	});
+});
+
+describe('conversations', () => {
+	const talk = (id: string, title: string, more = {}) =>
+		({
+			id,
+			title,
+			engine_id: 'claude-code',
+			cwd: '/a',
+			project_id: 'a',
+			state: 'idle',
+			archived_at: null,
+			...more,
+		}) as never;
+	const rows = [
+		talk('c1', 'Split rounding', { state: 'needs_you' }),
+		talk('c2', 'Split elsewhere', { project_id: 'b' }),
+	];
+	afterEach(() => resetConversationsForTests());
+
+	it('are found by title along with sessions, and open here or beside', async () => {
+		mocks.sessionList.mockResolvedValue(rows);
+		useShellStore.setState((s) => ({
+			projects: [...s.projects, { id: 'b', display_name: 'B', root_path: '/b' } as Project],
+		}));
+		resetConversationsForTests({ enabled: true, loaded: true, rows });
+		const { input, type } = mount();
+		type('@split');
+		await screen.findByRole('option', { name: /^Split rounding, .*needs you$/ });
+		expect(screen.queryByRole('option', { name: /Split elsewhere/ })).toBeNull();
+		expect(order()).toEqual(['conversations']);
+		fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+		await waitFor(() =>
+			expect(tabs()).toEqual([
+				{ kind: 'route', path: '/' },
+				{ kind: 'conversation', sessionId: 'c1' },
+			])
+		);
+	});
+
+	it('a list that could not be read says so', async () => {
+		mocks.sessionList.mockRejectedValue(new Error('server is down'));
+		resetConversationsForTests({ enabled: true });
+		mount();
+		expect((await screen.findByRole('alert')).textContent).toContain(
+			"Couldn't read your conversations"
+		);
+	});
+
+	it('"New conversation" is there only while they are on', async () => {
+		resetConversationsForTests({ enabled: true, loaded: true });
+		mount().type('>new conv');
+		await userEvent.click(await screen.findByRole('option', { name: 'New conversation' }));
+		await waitFor(() => expect(tabs()).toEqual([{ kind: 'conversation', sessionId: 'new' }]));
+		cleanup();
+		resetConversationsForTests();
+		mount().type('>new conv');
+		await screen.findByText(/Nothing matches/);
 	});
 });
 

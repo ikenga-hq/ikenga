@@ -9,7 +9,7 @@
  * surface later.)
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { isValidElement, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Check, Copy, FileText } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
@@ -21,6 +21,7 @@ import rehypeAutolinkHeadings from 'rehype-autolink-headings';
 // direct import broke once unified left node_modules. Use the
 // react-markdown type instead so we stay compatible with whatever
 // version comes through.
+type Components = NonNullable<React.ComponentProps<typeof ReactMarkdown>['components']>;
 type PluggableList = NonNullable<React.ComponentProps<typeof ReactMarkdown>['rehypePlugins']>;
 import { useTheme } from '@/lib/theme';
 import { loadHome } from '@/lib/home';
@@ -63,6 +64,9 @@ interface MarkdownProps {
 	/** Never load images: show their alt text. For model-written text, where an
 	 *  image URL is a request the reader didn't ask to make. */
 	blockImages?: boolean;
+	/** Draw links or images another way. Must keep its identity between renders,
+	 *  or everything inside mounts again. */
+	overrides?: Pick<Components, 'a' | 'img'>;
 }
 
 /** Minimal hast shape — nodes carry `position` from remark-rehype, but
@@ -100,11 +104,15 @@ export function Markdown({
 	resolveImageSrc,
 	linkPaths = true,
 	blockImages = false,
+	overrides,
 }: MarkdownProps) {
 	const isCompact = density === 'compact';
 	const components = useMemo(
-		() => buildComponents(cwd, resolveImageSrc, linkPaths, blockImages),
-		[cwd, resolveImageSrc, linkPaths, blockImages]
+		() => ({
+			...buildComponents(cwd, resolveImageSrc, linkPaths, blockImages),
+			...overrides,
+		}),
+		[cwd, resolveImageSrc, linkPaths, blockImages, overrides]
 	);
 	const autolinkOpts = {
 		behavior: 'append' as const,
@@ -247,6 +255,16 @@ function buildComponents(
 		// emits its own <pre>, so we'd nest <pre><pre>. Render <pre>'s children
 		// as a fragment to flatten that.
 		pre(props: { children?: ReactNode }) {
+			// A fence with no language, or an indented block: `code` can't tell it
+			// from inline code, and would run its lines together.
+			const { children } = props;
+			if (isValidElement<{ className?: string; children?: ReactNode }>(children)) {
+				const { className, children: body } = children.props;
+				const text = typeof body === 'string' ? body : null;
+				if (text !== null && !(/language-\w/.test(className ?? '') && text.includes('\n'))) {
+					return <CodeFence code={text.replace(/\n$/, '')} lang="text" />;
+				}
+			}
 			return <>{props.children}</>;
 		},
 		a(props: { href?: string; children?: ReactNode }) {
@@ -321,7 +339,7 @@ function CodeFence({ code, lang }: { code: string; lang: string }) {
 					onClick={handleCopy}
 					className={cn(
 						'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] transition-colors',
-						'opacity-0 group-hover:opacity-100',
+						'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100',
 						'hover:bg-muted-foreground/10',
 						copied ? 'text-emerald-600 dark:text-emerald-400' : ''
 					)}

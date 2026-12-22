@@ -55,9 +55,11 @@ vi.mock('@tanstack/react-router', async (orig) => ({
 	useNavigate: () => vi.fn(),
 }));
 
+import { usePaneStore } from '@/lib/panes/pane-store';
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { Project } from '@/lib/tauri-cmd';
 import { useCompanionStore } from '@/shell/companion/companion-store';
+import { resetConversationsForTests } from '@/shell/conversations/store';
 import { Today } from './today';
 
 const NOW = Date.now();
@@ -124,6 +126,30 @@ beforeEach(() => {
 	setProject('a');
 });
 afterEach(cleanup);
+
+it('a working conversation is named by its title and opens as one', async () => {
+	resetConversationsForTests({ enabled: true });
+	const addTab = vi.fn();
+	usePaneStore.setState({ addTab });
+	mocks.chiList.mockResolvedValue([
+		{
+			run_id: 'c-1',
+			engine_id: 'claude-code',
+			status: 'running',
+			owner: 'conversation',
+			brief: 'Fix the login page',
+			cwd: '/a',
+			started_at: new Date(NOW - 60_000).toISOString(),
+		},
+	]);
+	mount();
+	await userEvent.click(await screen.findByRole('button', { name: /Fix the login page/ }));
+	expect(addTab).toHaveBeenCalledWith(expect.anything(), {
+		kind: 'conversation',
+		sessionId: 'c-1',
+	});
+	resetConversationsForTests();
+});
 
 describe('states', () => {
 	it('loading: says it is checking, and claims nothing', async () => {

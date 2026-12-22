@@ -5,7 +5,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, renderHook, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	...(await orig<typeof import('@/lib/tauri-cmd')>()),
@@ -18,6 +18,7 @@ vi.mock('@/lib/transport', async (orig) => ({
 	fetchStatuslineSnapshots: () => Promise.resolve({}),
 }));
 
+import { resetConversationsForTests } from './conversations/store';
 import { DEFAULT_KEYMAP } from '@/lib/keymap/defaults';
 import { labelFor } from '@/lib/keymap/registry';
 import { useIkengaStore } from '@/lib/ikenga/theme-store';
@@ -43,6 +44,10 @@ function fireKeydown(init: KeyboardEventInit, target: EventTarget = document.bod
 	target.dispatchEvent(event);
 	return event;
 }
+
+// Conversations bring their keys only while they are on.
+beforeEach(() => resetConversationsForTests({ enabled: true }));
+afterEach(() => resetConversationsForTests());
 
 describe('groupShortcuts() — T5', () => {
 	it('covers every command in DEFAULT_KEYMAP exactly once', () => {

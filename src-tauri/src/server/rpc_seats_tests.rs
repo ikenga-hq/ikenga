@@ -70,6 +70,7 @@ fn daemon_with(resolver: Arc<dyn EngineResolver>) -> Daemon {
     let chi = Arc::new(DaemonChi {
         runtime: Arc::new(chi_exec::ChiRuntime::new()),
         resolver,
+        sessions: Default::default(),
     });
     let router =
         crate::server::router_with_chi(config(Some(data)), Some(db.clone()), Some(home), chi);

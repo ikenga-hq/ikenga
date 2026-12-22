@@ -52,8 +52,11 @@ import { openBoard } from '@/shell/chi-board/board-store';
 import { openSeatForm } from '@/shell/companion/seat-actions';
 import { type UnseatedSession, useSeatRoster } from '@/shell/companion/seat-roster';
 import { sessionName } from '@/shell/companion/seat-sessions';
+import { openNewSession } from '@/shell/conversations/open';
+import { useConversationsEnabled } from '@/shell/conversations/store';
 import { resolveMenuItems, runMenuAction } from '@/shell/menu/resolve';
 import { useAppLockStore } from '@/shell/people/app-lock-store';
+import { useCurrentShare } from '@/shell/people/use-shared-projects';
 import { openBeside, openHere } from '@/shell/search/open';
 import { regionFor } from '@/shell/shortcuts-view';
 import { createClaudeTerminalSession, createTerminalSession } from '@/terminal/single-terminal';
@@ -196,6 +199,10 @@ export function usePaletteActions({
 	});
 	const canLock = useAppLockStore((s) => Boolean(s.status?.secretSet)) && !isRemoteWebSession();
 
+	const share = useCurrentShare();
+	// Starting one inside someone else's share isn't allowed.
+	const canTalk = useConversationsEnabled() && !share;
+
 	const then = (run: () => void) => () => {
 		close();
 		setTimeout(run, 0);
@@ -228,6 +235,17 @@ export function usePaletteActions({
 			shortcut: labelFor('pane.new-claude-terminal'),
 			...opens(() => ({ kind: 'terminal', sessionId: createClaudeTerminalSession() })),
 		},
+		...(canTalk
+			? [
+					{
+						id: 'conversation.new',
+						label: 'New conversation',
+						also: 'chat session agent',
+						Icon: Plus,
+						run: then(() => openNewSession('conversation')),
+					},
+				]
+			: []),
 		{
 			id: 'pane.new-artifact',
 			label: 'New artifact…',
@@ -236,6 +254,8 @@ export function usePaletteActions({
 			...page('/projects/new-artifact'),
 		}
 	);
+
+	const starts = hits.length;
 
 	// What the palette menu holds, in the order it was arranged in Settings.
 	for (const row of resolveMenuItems(menu, { handlers: { 'shortcuts.open': showShortcuts } })) {
@@ -384,7 +404,11 @@ export function usePaletteActions({
 		};
 	});
 	// Work first, then the shell's own; what can't run yet goes last.
-	const ready = [...hits.slice(0, 3), ...skill.filter((h) => !h.disabled), ...hits.slice(3)];
+	const ready = [
+		...hits.slice(0, starts),
+		...skill.filter((h) => !h.disabled),
+		...hits.slice(starts),
+	];
 	return {
 		hits: [
 			...ready.filter((h) => !h.disabled),

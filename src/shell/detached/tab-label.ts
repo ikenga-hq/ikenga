@@ -12,6 +12,7 @@ export function surfaceSuffix(surfaceId: string): string {
 export function fallbackTabLabel(surfaceId: string): string {
 	const rest = surfaceSuffix(surfaceId);
 	if (surfaceId.startsWith('terminal:')) return `terminal ${rest.slice(0, 8)}`;
+	if (surfaceId.startsWith('conversation:')) return 'Conversation';
 	const base = rest.split('/').filter(Boolean).at(-1);
 	return base ?? rest;
 }

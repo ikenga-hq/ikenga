@@ -1,6 +1,6 @@
 // What search text means and how well something matches it. Pure.
 
-export type GroupId = 'sessions' | 'files' | 'artifacts' | 'actions' | 'settings';
+export type GroupId = 'sessions' | 'conversations' | 'files' | 'artifacts' | 'actions' | 'settings';
 
 const PREFIX: Readonly<Record<string, GroupId>> = {
 	'>': 'actions',
@@ -9,7 +9,7 @@ const PREFIX: Readonly<Record<string, GroupId>> = {
 };
 
 export interface SearchText {
-	/** The one group a leading `>`, `@` or `/` asks for. */
+	/** What a leading `>`, `@` or `/` asks for. Conversations come with sessions. */
 	only: GroupId | null;
 	/** What to look for, without that first character. */
 	text: string;
