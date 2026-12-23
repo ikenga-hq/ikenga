@@ -1,7 +1,7 @@
 // An exited Claude tab offers to go back to its conversation. "Restart the
 // session" used to be the only button, and it dropped the conversation.
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/transport/sql-shim', () => ({
@@ -19,9 +19,9 @@ vi.mock('@/lib/tauri-cmd', () => ({
 	ptyListen: vi.fn().mockResolvedValue(() => {}),
 	ptyKill: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock('./xterm-host', () => ({ XTermHost: () => null }));
+vi.mock('./xterm-host', () => ({ XTermHost: () => <pre>its text</pre> }));
 
-import { ptySpawn } from '@/lib/tauri-cmd';
+import { ptyListen, ptySpawn } from '@/lib/tauri-cmd';
 import { useTerminalStore, type TerminalTab } from './session-store';
 import { SingleTerminal } from './single-terminal';
 import { endedWords, lasted, overOf } from './terminal-over';
@@ -132,4 +132,24 @@ describe('what is said about one that is over', () => {
 		expect(words({ exitCode: null, endedAt: undefined })).toBe('Ended.');
 		expect([8_000, 60 * 60_000, 125 * 60_000].map(lasted)).toEqual(['8 s', '1 h', '2 h 5 min']);
 	});
+});
+
+it('keeps the text of one that ended, also after the pane showed something else', async () => {
+	let exit: (code: number) => void = () => {};
+	vi.mocked(ptySpawn).mockResolvedValueOnce('pty-1' as never);
+	vi.mocked(ptyListen).mockImplementationOnce(async (_id, _data, onExit) => {
+		exit = onExit as typeof exit;
+		return () => {};
+	});
+	exitedTab({ spec: { cwd: '/p', cmd: ['bash'] }, status: 'spawning', lastClaudeSessionId: null });
+	const { unmount } = render(<SingleTerminal sessionId="t1" />);
+	await screen.findByText('its text');
+	act(() => exit(3));
+	expect(screen.getByRole('status').textContent).toMatch(/^Ended with an error \(code 3\) today/);
+	unmount();
+	render(<SingleTerminal sessionId="t1" />);
+	expect(screen.getByText('its text')).toBeTruthy();
+	fireEvent.click(screen.getByRole('button', { name: 'Start again' }));
+	expect(screen.queryByText('its text')).toBeNull();
+	expect(tab()?.status).toBe('spawning');
 });

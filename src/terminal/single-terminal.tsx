@@ -114,10 +114,13 @@ export function SingleTerminal({
 		}
 	}, [tab?.status, pty, sessionId, setPtyId]);
 
-	// Its text stays readable when the pane shows something else for a while.
+	// Its text stays readable when the pane shows something else for a while. By
+	// the tab, not by the PTY's own exit: whoever hears of that first disposes it,
+	// and with it everyone else who listens.
+	const isOver = tab?.status === 'exited' || tab?.status === 'error';
 	useEffect(() => {
-		if (pty) return pty.onExit(() => void ended.set(sessionId, pty));
-	}, [pty, sessionId]);
+		if (pty && isOver) ended.set(sessionId, pty);
+	}, [pty, isOver, sessionId]);
 
 	// The claude session id (SessionStart / SessionEnd) is captured by the
 	// store-level hooks listener in session-store.ts, mounted or not.
