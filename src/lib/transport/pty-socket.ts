@@ -67,11 +67,6 @@ function banner(color: string, text: string): Uint8Array {
 	);
 }
 
-const retries = new Map<string, () => void>();
-
-/** Try to reach the terminal `id` again now, instead of after the wait. */
-export const retryPtySocket = (id: string): void => retries.get(id)?.();
-
 /**
  * Attach to a remote PTY over the daemon's WebSocket, with reconnect.
  *
@@ -131,13 +126,13 @@ export function attachRemotePty(
 
 	const finish = (code: number | null) => {
 		closedByCaller = true;
+		forgetRetry();
 		if (reconnectTimer) clearTimeout(reconnectTimer);
 		connectionStateStore.terminalClosed(id);
 		onExit(code);
 	};
 
 	const connect = () => {
-		reconnectTimer = null;
 		if (closedByCaller) return;
 		// Only the very first attach may create the session. A reconnect that
 		// spawns would silently replace a shell the user exited with a brand
@@ -191,7 +186,7 @@ export function attachRemotePty(
 				// "The client reconnects at once with its new caps."
 				attempt = 0;
 				connectionStateStore.terminalClosed(id);
-				reconnectTimer = setTimeout(connect, 0);
+				reconnectTimer = setTimeout(retry, 0);
 				return;
 			}
 			scheduleReconnect();
@@ -302,8 +297,8 @@ export function attachRemotePty(
 		emit(fresh);
 	};
 
+	// The shell is still the server's: only `finish` stops counting it.
 	const scheduleReconnect = () => {
-		connectionStateStore.terminalLost(id);
 		attempt += 1;
 
 		if (attempt > MAX_ATTEMPTS) {
@@ -324,8 +319,21 @@ export function attachRemotePty(
 			emitLocal(banner(YELLOW, `disconnected · ${timeStr}`));
 		}
 
-		reconnectTimer = setTimeout(connect, delay);
+		reconnectTimer = setTimeout(retry, delay);
 	};
+
+	const retry = () => {
+		reconnectTimer = null;
+		connect();
+	};
+	const forgetRetry = connectionStateStore.onRetryNow(id, () => {
+		if (!reconnectTimer) return false;
+		clearTimeout(reconnectTimer);
+		// A try asked for by hand doesn't use up one of the terminal's own.
+		attempt -= 1;
+		retry();
+		return true;
+	});
 
 	// Binary, never text: the daemon tries a text frame as a JSON control
 	// message first, and typed text must not be able to spell one.
@@ -341,19 +349,11 @@ export function attachRemotePty(
 	}
 	sinks.add(sink);
 
-	/** Not in `delay`, but now. */
-	const retry = () => {
-		if (closedByCaller || !reconnectTimer) return;
-		clearTimeout(reconnectTimer);
-		connect();
-	};
-	retries.set(id, retry);
-
 	connect();
 
 	return () => {
 		closedByCaller = true;
-		if (retries.get(id) === retry) retries.delete(id);
+		forgetRetry();
 		if (reconnectTimer) clearTimeout(reconnectTimer);
 		connectionStateStore.terminalClosed(id);
 		const own = inputSinks.get(id);

@@ -94,7 +94,7 @@ export function SingleTerminal({
 					setSessionLost(true);
 					setStatus(sessionId, 'error');
 				} else {
-					failStart(sessionId, err instanceof Error ? err.message : String(err));
+					failStart(sessionId, err);
 				}
 			});
 

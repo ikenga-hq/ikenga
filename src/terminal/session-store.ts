@@ -11,7 +11,8 @@
 
 import { create } from 'zustand';
 import { currentShare, listen } from '@/lib/transport';
-import { ptyTerminalList, settingsGet, type TerminalDescriptor } from '@/lib/tauri-cmd';
+import {
+	fsStat, ptyTerminalList, settingsGet, type TerminalDescriptor } from '@/lib/tauri-cmd';
 import { forgetActivity, recordActivity } from '@/terminal/agent-activity';
 import { recordEvent } from '@/terminal/session-log';
 import { RESUME_TERMINALS_KEY } from '@/lib/shell-profiles';
@@ -38,6 +39,12 @@ const SQL_DB_URL = 'sqlite:ikenga-terminal.sqlite';
 export type TerminalOwner =
 	| { kind: 'sidepane' }
 	| { kind: 'studio'; paneId: string; artifactPath: string };
+
+/** `folder`: how the folder it was to start in was found just before. */
+export interface StartError {
+	why: string;
+	folder: 'there' | 'missing' | 'unknown';
+}
 
 export interface TerminalTab {
 	id: string;
@@ -77,7 +84,7 @@ export interface TerminalTab {
 	 *  on. In memory only; `wasRunning` says it again after the next restart. */
 	waits?: boolean;
 	/** Why it couldn't be started. In memory only. */
-	startError?: string;
+	startError?: StartError;
 	/** When its process started, while it runs and after. In memory only. */
 	startedAt?: number;
 	createdAt: number;
@@ -128,7 +135,7 @@ interface TerminalState {
 	setMode: (id: string, mode: 'persistent' | 'ephemeral') => void;
 	setStatus: (id: string, status: TerminalTab['status'], exitCode?: number | null) => void;
 	/** It couldn't be started, and why. */
-	failStart: (id: string, why: string) => void;
+	failStart: (id: string, why: unknown) => void;
 	/** A string id marks the agent live (`SessionStart`); `null` marks it
 	 *  ended (`SessionEnd`, PTY exit, restart). */
 	setClaudeSessionId: (id: string, sessionId: string | null) => void;
@@ -471,6 +478,27 @@ function forgetPrompt(id: string): void {
 	}));
 }
 
+class NotStarted extends Error {
+	constructor(readonly found: StartError) {
+		super(found.why);
+	}
+}
+
+const startErrorOf = (e: unknown): StartError =>
+	e instanceof NotStarted ? e.found : { why: errText(e), folder: 'unknown' };
+
+/** Whether the folder of `tab` is there. A process whose folder is gone starts
+ *  in the home folder instead, and nobody says so: an agent would go to work in
+ *  the wrong place. `unknown`: one this can't look at, or inside WSL. */
+async function folderOf(tab: TerminalTab): Promise<StartError['folder']> {
+	if (isWslTab(tab)) return 'unknown';
+	try {
+		return (await fsStat(tab.spec.cwd)).isDir ? 'there' : 'missing';
+	} catch (e) {
+		return /os error [23]\b|does not exist/i.test(errText(e)) ? 'missing' : 'unknown';
+	}
+}
+
 /**
  * The one way to get a tab's PTY: attaches when the tab carries a `ptyId`,
  * otherwise spawns. Single-flight per tab id (see `acquirePty`), so the
@@ -501,7 +529,17 @@ export function openTabPty(tab: TerminalTab, opts: { forceEphemeral?: boolean } 
 			const spawnOpts = buildSpawnOpts(tab, tab.id);
 			// `forceEphemeral`: an in-process PTY Rust can see (a seat's terminal,
 			// G-SEATS P-10), never the daemon.
-			return Pty.spawn(opts.forceEphemeral ? { ...spawnOpts, forceEphemeral: true } : spawnOpts);
+			const folder = await folderOf(tab);
+			if (folder === 'missing') {
+				throw new NotStarted({ why: `${tab.spec.cwd} isn’t there.`, folder });
+			}
+			try {
+				return await Pty.spawn(
+					opts.forceEphemeral ? { ...spawnOpts, forceEphemeral: true } : spawnOpts
+				);
+			} catch (e) {
+				throw new NotStarted({ why: errText(e), folder });
+			}
 		},
 		(pty) => {
 			const store = useTerminalStore.getState();
@@ -638,7 +676,7 @@ async function respawnTab(tab: TerminalTab): Promise<void> {
 		await openTabPty(tab);
 	} catch (err) {
 		console.error('[session-store] auto-respawn failed for', tab.id, err);
-		useTerminalStore.getState().failStart(tab.id, errText(err));
+		useTerminalStore.getState().failStart(tab.id, err);
 	}
 }
 
@@ -869,7 +907,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 
 		failStart: (id, why) => {
 			get().setStatus(id, 'error');
-			set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, startError: why } : t)) }));
+			set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, startError: startErrorOf(why) } : t)) }));
 		},
 
 		setClaudeSessionId: (id, sessionId) => {

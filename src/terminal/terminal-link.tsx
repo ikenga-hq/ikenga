@@ -7,41 +7,35 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { accessStatus, disabledReason } from '@/lib/access/client';
 import { isRemoteWebSession } from '@/lib/transport';
 import { connectionStateStore } from '@/lib/transport/connection-state';
-import { retryPtySocket } from '@/lib/transport/pty-socket';
-import { onDay } from '@/lib/work-lists/words';
-import { Notice, SmallButton } from '@/shell/changes/bits';
 
-/** Over the terminal while its connection is down. It is running all the while. */
+/** As long as the line under the title bar waits (`connection-banner.tsx`): a
+ *  shorter drop isn't worth something that comes and goes. */
+const QUIET_MS = 1_500;
+
+/** Over the terminal while its connection is down. The line under the title bar
+ *  says when it is tried again and has the button; this only says what that
+ *  means here. */
 export function LostConnection({ ptyId, name }: { ptyId: string; name: string }) {
 	const down = useSyncExternalStore(connectionStateStore.subscribe, () =>
-		connectionStateStore.down(ptyId)
+		connectionStateStore.isDown(ptyId)
 	);
-	const [now, setNow] = useState(() => Date.now());
+	const [shown, setShown] = useState(false);
 	useEffect(() => {
+		setShown(false);
 		if (!down) return;
-		setNow(Date.now());
-		const t = setInterval(() => setNow(Date.now()), 1000);
-		return () => clearInterval(t);
+		const t = setTimeout(() => setShown(true), QUIET_MS);
+		return () => clearTimeout(t);
 	}, [down]);
-	// It gave up: the pane says so itself (`terminal-over.tsx`).
-	if (!down || down.nextAt === 0) return null;
-	const left = Math.ceil((down.nextAt - now) / 1000);
-	const where = isRemoteWebSession() ? window.location.hostname : null;
+	if (!down || !shown) return null;
 	return (
-		<div data-state="terminal-disconnected" className="shrink-0 border-b border-border p-3">
-			<Notice
-				kind="plain"
-				icon={WifiOff}
-				title={where ? `Lost the connection to ${where}` : `Lost the connection to ${name}`}
-				actions={<SmallButton onClick={() => retryPtySocket(ptyId)}>Try now</SmallButton>}
-			>
-				{name} keeps running{where ? ' there' : ''}. You can’t type until it is back. Lost{' '}
-				{onDay(down.since, now)}.{' '}
-				<span className="tabular-nums">
-					{left > 0 ? `Trying again in ${left} s.` : 'Trying again…'}
-				</span>
-			</Notice>
-		</div>
+		<p
+			role="status"
+			data-state="terminal-disconnected"
+			className="m-0 flex shrink-0 items-center gap-2 border-b border-border bg-[var(--bg-surface)] px-3 py-1.5 text-[13px] text-muted-foreground"
+		>
+			<WifiOff aria-hidden strokeWidth={1.75} className="size-4 shrink-0" />
+			Losing the connection doesn’t stop {name}. You can’t type here until it is back.
+		</p>
 	);
 }
 

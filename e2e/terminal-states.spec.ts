@@ -50,6 +50,7 @@ function saved(tab: object): MockResponses {
 		notifications_list: [],
 		git_status: null,
 		pty_terminal_list: [],
+		fs_stat: { size: 0, isDir: true, modifiedMs: 0, mime: '' },
 		'plugin:sql|select': {
 			__byArg: {
 				key: 'values',

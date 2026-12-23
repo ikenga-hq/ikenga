@@ -14,6 +14,7 @@ vi.mock('@/lib/transport/sql-shim', () => ({
 vi.mock('@/lib/tauri-cmd', () => ({
 	ptyTerminalList: vi.fn().mockResolvedValue([]),
 	settingsGet: vi.fn().mockResolvedValue(null),
+	fsStat: vi.fn(async () => ({ isDir: true, size: 0, modifiedMs: 0, mime: '' })),
 	// Never settles: these tests look at what a click asks for, not at a PTY.
 	ptySpawn: vi.fn(() => new Promise(() => {})),
 	ptyListen: vi.fn().mockResolvedValue(() => {}),
@@ -21,7 +22,7 @@ vi.mock('@/lib/tauri-cmd', () => ({
 }));
 vi.mock('./xterm-host', () => ({ XTermHost: () => <pre>its text</pre> }));
 
-import { ptyListen, ptySpawn } from '@/lib/tauri-cmd';
+import { fsStat, ptyListen, ptySpawn } from '@/lib/tauri-cmd';
 import { useTerminalStore, type TerminalTab } from './session-store';
 import { SingleTerminal } from './single-terminal';
 import { endedWords, lasted, overOf } from './terminal-over';
@@ -103,6 +104,45 @@ it('says what isn’t installed, and where to set it up', () => {
 	]);
 });
 
+const NONE = 'No such file or directory (os error 2)';
+
+it.each([
+	['stat failed: No such file or directory (os error 2)', 'its folder isn’t there', '/gone/shop'],
+	['path does not exist: /gone/shop', 'its folder isn’t there', '/gone/shop'],
+	// One this may not look at: it is started as ever, and says why it failed.
+	['path outside allowlist: /gone/shop', 'Couldn’t start Codex', NONE],
+])('folder: %s', async (stat, title, said) => {
+	vi.mocked(fsStat).mockRejectedValueOnce(new Error(stat));
+	vi.mocked(ptySpawn).mockClear();
+	vi.mocked(ptySpawn).mockRejectedValueOnce(new Error(NONE));
+	exitedTab({
+		spec: { cwd: '/gone/shop', cmd: ['codex'], wrap: { engine: 'codex' } },
+		status: 'spawning',
+		lastClaudeSessionId: null,
+	});
+	render(<SingleTerminal sessionId="t1" />);
+	const alert = await screen.findByRole('alert');
+	expect(alert.textContent).toContain(title);
+	expect(alert.textContent).toContain(said);
+	expect(alert.textContent).not.toContain('installed');
+	// Not in the home folder instead.
+	expect(ptySpawn).toHaveBeenCalledTimes(stat.includes('allowlist') ? 1 : 0);
+	vi.mocked(ptySpawn)
+		.mockReset()
+		.mockImplementation(() => new Promise(() => {}));
+});
+
+it('a program that isn’t there, in a folder that is', async () => {
+	vi.mocked(ptySpawn).mockRejectedValueOnce(new Error(NONE));
+	exitedTab({
+		spec: { cwd: '/p', cmd: ['codex'], wrap: { engine: 'codex' } },
+		status: 'spawning',
+		lastClaudeSessionId: null,
+	});
+	render(<SingleTerminal sessionId="t1" />);
+	expect((await screen.findByRole('alert')).textContent).toContain('codex isn’t installed');
+});
+
 describe('what is said about one that is over', () => {
 	const at = (over: Partial<TerminalTab>) => {
 		exitedTab(over);
@@ -114,8 +154,15 @@ describe('what is said about one that is over', () => {
 		// A plain shell whose last command wasn't found did start.
 		[{ exitCode: 127, spec: { cwd: '/p', cmd: ['bash'] } }, false, 'ended'],
 		[{ exitCode: 127 }, false, 'missing'],
-		[{ status: 'error', startError: 'spawn: No such file or directory' }, false, 'missing'],
-		[{ status: 'error', startError: 'too many open files' }, false, 'failed'],
+		[{ status: 'error', startError: { why: NONE, folder: 'there' } }, false, 'missing'],
+		[{ status: 'error', startError: { why: NONE, folder: 'missing' } }, false, 'folder'],
+		// The same words, and it isn't known which of the two they are about.
+		[{ status: 'error', startError: { why: NONE, folder: 'unknown' } }, false, 'failed'],
+		[
+			{ status: 'error', startError: { why: 'too many open files', folder: 'there' } },
+			false,
+			'failed',
+		],
 		[{ status: 'error', mode: 'persistent' }, false, 'gone'],
 		[{ status: 'error' }, true, 'gone'],
 	] as [Partial<TerminalTab>, boolean, string][])('%j', (over, lost, kind) => {

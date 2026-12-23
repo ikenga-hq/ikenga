@@ -3,12 +3,13 @@
 // The service worker can start the app shell with no network, but every byte
 // of data comes live from the server (no cached API responses, no offline
 // editing). When the boot probe can't reach the server at all, this says so —
-// instead of the pair/sign-in overlay, which would wrongly suggest the device
-// lost its credential. Retry re-runs the boot; coming back online does too.
+// instead of the pair/sign-in page, which would wrongly suggest the device
+// lost its access. Trying again re-runs the boot; coming back online does too.
 
-import { WifiOff } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { Button } from '@/components/ui/button';
+
+import { hostName, OutsidePage } from '@/components/ui/outside-page';
+import { PanelButton } from '@/components/ui/panel-button';
 
 export interface ServerUnreachableProps {
 	/** Re-run whatever failed. Defaults to a page reload (a fresh boot). */
@@ -41,25 +42,22 @@ export function ServerUnreachable({ onRetry }: ServerUnreachableProps) {
 	}, []);
 
 	return (
-		<div
-			data-state="server-unreachable"
-			role="alert"
-			className="grid min-h-dvh place-items-center bg-[var(--bg-base)] px-6 text-[var(--fg)]"
-		>
-			<div className="flex max-w-[360px] flex-col items-center gap-3 text-center">
-				<WifiOff aria-hidden className="size-6 text-[var(--fg-muted)]" />
-				<h1 className="text-[length:var(--text-body)] font-semibold">
-					Can't reach the Ikenga server
-				</h1>
-				<p className="text-[length:var(--text-body-sm)] text-[var(--fg-muted)]">
+		<OutsidePage
+			state="server-unreachable"
+			title={offline ? 'You’re offline' : `Couldn’t reach ${hostName()}`}
+			lede={
+				<p role="alert" className="m-0">
 					{offline
-						? 'This device is offline. Ikenga will try again when the network is back.'
-						: 'The server isn’t responding right now. It may be stopped or restarting, or on a network this device can’t reach.'}
+						? 'Ikenga needs its server for everything it shows. It tries again when you’re back online.'
+						: 'It may be off, asleep or restarting, or on a network this device can’t reach.'}
 				</p>
-				<Button size="sm" onClick={() => retry()}>
-					Retry
-				</Button>
+			}
+		>
+			<div>
+				<PanelButton kind="outline" onClick={() => retry()}>
+					Try again
+				</PanelButton>
 			</div>
-		</div>
+		</OutsidePage>
 	);
 }

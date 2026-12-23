@@ -1,13 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ retry: vi.fn(), caps: ['files', 'sessions'] as string[] }));
+const h = vi.hoisted(() => ({ caps: ['files', 'sessions'] as string[] }));
 vi.mock('@/lib/transport', async (o) => ({
 	...(await o<object>()),
 	isRemoteWebSession: () => true,
 }));
-vi.mock('@/lib/transport/pty-socket', () => ({ retryPtySocket: h.retry }));
 vi.mock('@/lib/access/client', async (o) => ({
 	...(await o<object>()),
 	accessStatus: async () => ({
@@ -24,7 +23,9 @@ vi.mock('@/lib/access/client', async (o) => ({
 }));
 
 import { connectionStateStore } from '@/lib/transport/connection-state';
+import type { TerminalTab } from './session-store';
 import { LostConnection, ViewOnlyBar } from './terminal-link';
+import { OverNotice } from './terminal-over';
 
 beforeEach(() => connectionStateStore.__reset());
 afterEach(() => {
@@ -32,22 +33,25 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-it('counts down, tries at once when asked, and goes when it is back', () => {
+it('says what a lost connection means for this terminal, and leaves the rest to the line', () => {
 	vi.useFakeTimers();
 	render(<LostConnection ptyId="p1" name="@docs" />);
+	act(() => connectionStateStore.socketDisconnected('p1', 1, 8000));
+	act(() => void vi.advanceTimersByTime(1400));
 	expect(screen.queryByRole('status')).toBeNull();
-	act(() => connectionStateStore.socketDisconnected('p1', 3, 8000));
-	const said = () => screen.getByRole('status').textContent;
-	expect(said()).toContain(`Lost the connection to ${window.location.hostname}`);
-	expect(said()).toContain('@docs keeps running there.');
-	expect(said()).toContain('Trying again in 8 s.');
-	act(() => void vi.advanceTimersByTime(3000));
-	expect(said()).toContain('Trying again in 5 s.');
-	fireEvent.click(screen.getByRole('button', { name: 'Try now' }));
-	expect(h.retry).toHaveBeenCalledWith('p1');
+	act(() => void vi.advanceTimersByTime(200));
+	expect(screen.getByRole('status').textContent).toBe(
+		'Losing the connection doesn’t stop @docs. You can’t type here until it is back.'
+	);
+	expect(screen.queryByRole('button')).toBeNull();
 	// Another terminal's trouble isn't this one's.
 	act(() => connectionStateStore.socketConnected('p1'));
 	act(() => connectionStateStore.socketDisconnected('p2', 1, 1000));
+	act(() => void vi.advanceTimersByTime(5000));
+	expect(screen.queryByRole('status')).toBeNull();
+	// Nor one that isn't tried any more: the pane itself says that.
+	act(() => connectionStateStore.socketDisconnected('p1', 11, 0));
+	act(() => void vi.advanceTimersByTime(5000));
 	expect(screen.queryByRole('status')).toBeNull();
 });
 
@@ -68,4 +72,26 @@ it('says so where this device may only look, and nothing where it may type', asy
 	const { container } = bar();
 	await act(async () => {});
 	expect(container.textContent).toBe('');
+});
+
+it('one that gave up may still run: a reload is offered before starting another', () => {
+	const tab = {
+		id: 't',
+		title: 'claude',
+		spec: { cwd: '/p', cmd: ['claude'], wrap: { engine: 'claude' } },
+		ptyId: null,
+		status: 'error',
+		exitCode: null,
+		createdAt: 1,
+		owner: { kind: 'sidepane' },
+	} as TerminalTab;
+	render(
+		<OverNotice over={{ kind: 'gone' }} tab={tab} name="@docs" resume={() => {}} fresh={() => {}} />
+	);
+	expect(screen.getByRole('alert').textContent).toContain('reloading brings it back');
+	expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual([
+		'Reload',
+		'Resume @docs',
+		'Start fresh',
+	]);
 });

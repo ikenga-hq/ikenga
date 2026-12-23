@@ -4,6 +4,7 @@
 import { RotateCcw } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { usePaneStore } from '@/lib/panes/pane-store';
+import { isRemoteWebSession } from '@/lib/transport';
 import { onDay } from '@/lib/work-lists/words';
 import { Notice, SmallButton } from '@/shell/changes/bits';
 import { PanelButton } from '@/shell/notifications/needs-you-row';
@@ -20,6 +21,7 @@ export type Over =
 	| { kind: 'restart' }
 	| { kind: 'ended'; code: number | null }
 	| { kind: 'missing'; program: string }
+	| { kind: 'folder'; path: string }
 	| { kind: 'failed'; why: string | null }
 	| { kind: 'gone' };
 
@@ -28,15 +30,19 @@ export function overOf(tab: TerminalTab, lost: boolean): Over | null {
 	if (tab.waits) return { kind: 'restart' };
 	if (lost) return { kind: 'gone' };
 	const program = tab.spec.wrap ? (tab.spec.wrap.engine ?? 'claude') : (tab.spec.cmd[0] ?? '');
-	// What a shell answers when there is no such program.
-	const missing = tab.spec.wrap && tab.exitCode === 127;
-	if (missing || /not found|no such file|cannot find/i.test(tab.startError ?? '')) {
-		return { kind: 'missing', program };
-	}
+	const { startError } = tab;
+	if (startError?.folder === 'missing') return { kind: 'folder', path: tab.spec.cwd };
+	// What a shell answers when there is no such program, or the system does. It
+	// says the same of a folder, so only where that was seen to be there.
+	const missing =
+		(tab.spec.wrap && tab.exitCode === 127) ||
+		(startError?.folder === 'there' &&
+			/not found|no such file|cannot find|os error 2\b/i.test(startError.why));
+	if (missing) return { kind: 'missing', program };
 	if (tab.status === 'error') {
-		return tab.mode === 'persistent' && !tab.startError
+		return tab.mode === 'persistent' && !startError
 			? { kind: 'gone' }
-			: { kind: 'failed', why: tab.startError ?? null };
+			: { kind: 'failed', why: startError?.why ?? null };
 	}
 	return tab.status === 'exited' ? { kind: 'ended', code: tab.exitCode } : null;
 }
@@ -96,7 +102,7 @@ export function EndedBar({
 						runs on, or isn’t where Ikenga looks.
 					</>
 				) : over.kind === 'gone' ? (
-					`${name} can’t be reached any more.`
+					`${name} can’t be reached any more. ${goneWords()}`
 				) : (
 					endedWords(tab, Date.now())
 				)}
@@ -104,10 +110,24 @@ export function EndedBar({
 			{over.kind === 'missing' && tab.spec.wrap && (
 				<SetUp engine={engineOf(tab.spec.wrap.engine)} />
 			)}
+			{over.kind === 'gone' && isRemoteWebSession() && <LookAgain />}
 			<Actions tab={tab} name={name} resume={resume} fresh={fresh} />
 		</div>
 	);
 }
+
+/** In a browser it may be the way there that failed. Starting it again would then
+ *  make a second one; a reload finds the first (`toRestoredTab`). */
+const goneWords = () =>
+	isRemoteWebSession()
+		? 'It ended, or the computer it runs on doesn’t answer. If it still runs there, reloading brings it back.'
+		: 'It ended, or what kept it running was restarted.';
+
+const LookAgain = () => (
+	<PanelButton kind="outline" onClick={() => window.location.reload()}>
+		Reload
+	</PanelButton>
+);
 
 function Actions({ tab, name, resume, fresh }: OverActions & { tab: TerminalTab; name: string }) {
 	if (!resume) {
@@ -194,6 +214,19 @@ export function OverNotice({
 					</Notice>
 				</Box>
 			);
+		case 'folder':
+			return (
+				<Box>
+					<Notice
+						kind="danger"
+						title={`Couldn’t start ${name}: its folder isn’t there`}
+						actions={<SmallButton onClick={resume ?? fresh}>Try again</SmallButton>}
+					>
+						<code className="font-mono [overflow-wrap:anywhere]">{over.path}</code> was moved or
+						deleted, or is on a disk that isn’t connected.
+					</Notice>
+				</Box>
+			);
 		case 'failed':
 			return (
 				<Box>
@@ -218,8 +251,17 @@ export function OverNotice({
 		case 'gone':
 			return (
 				<Box>
-					<Notice kind="warn" title={`${name} can’t be reached any more`} actions={again}>
-						Its terminal isn’t there: it ended, or what kept it running was restarted. {knows}
+					<Notice
+						kind="warn"
+						title={`${name} can’t be reached any more`}
+						actions={
+							<>
+								{isRemoteWebSession() && <LookAgain />}
+								{again}
+							</>
+						}
+					>
+						{goneWords()} {knows}
 					</Notice>
 				</Box>
 			);

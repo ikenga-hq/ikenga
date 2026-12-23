@@ -76,4 +76,36 @@ describe('connectionStateStore', () => {
 		expect(connectionStateStore.get().activeTerminals).toBe(1);
 		expect(connectionStateStore.get().activeAgentTurns).toBe(0);
 	});
+
+	it('keeps when the connection was lost until everything is back', () => {
+		vi.useFakeTimers({ now: 1_000 });
+		connectionStateStore.socketDisconnected('t1', 1, 1000);
+		vi.setSystemTime(9_000);
+		connectionStateStore.socketDisconnected('t2', 1, 1000);
+		connectionStateStore.socketConnected('t1');
+		expect(connectionStateStore.get().since).toBe(1_000);
+		connectionStateStore.socketConnected('t2');
+		expect(connectionStateStore.get().since).toBeNull();
+		vi.useRealTimers();
+	});
+
+	it('asks every waiting socket once, and not again right away', () => {
+		vi.useFakeTimers({ now: 100_000 });
+		const waiting = vi.fn(() => true);
+		const busy = vi.fn(() => false);
+		const forget = connectionStateStore.onRetryNow('a', busy);
+		expect(connectionStateStore.retryNow()).toBe(false);
+		connectionStateStore.onRetryNow('b', waiting);
+		expect([connectionStateStore.retryNow(), connectionStateStore.retryNow()]).toEqual([
+			true,
+			false,
+		]);
+		expect(waiting).toHaveBeenCalledTimes(1);
+		vi.setSystemTime(104_000);
+		forget();
+		busy.mockClear();
+		expect(connectionStateStore.retryNow()).toBe(true);
+		expect(busy).not.toHaveBeenCalled();
+		vi.useRealTimers();
+	});
 });

@@ -41,6 +41,7 @@ import type { ComponentType } from 'react';
 import { ConnectionBanner } from '@/shell/connection-banner';
 import { ConnectorBanner } from '@/shell/connector-banner';
 import { PkgAutoUpdater } from '@/shell/pkg-auto-updater';
+import { ShareStrip } from '@/shell/people/share-session';
 import { InstalledTokenBanner } from '@/shell/pwa/install-hint';
 import { PushOpenBanner } from '@/shell/pwa/push-open';
 import { TerminalRestoreBanner } from '@/shell/terminal-restore-banner';
@@ -123,24 +124,28 @@ export function BannerSlot() {
 	const more = eligible.length - 1;
 
 	return (
-		<div ref={ref} data-testid="banner-slot" className="flex flex-none items-stretch">
-			<div data-banner-stack className="min-w-0 flex-1">
-				{BANNER_QUEUE.map(({ id, tier, Component }) => (
-					<div key={id} data-banner={id} data-banner-tier={tier} hidden={id !== shown}>
-						<Component />
-					</div>
-				))}
+		<>
+			{/* Whose project this is: not a notice, so it is in no queue. */}
+			<ShareStrip />
+			<div ref={ref} data-testid="banner-slot" className="flex flex-none items-stretch">
+				<div data-banner-stack className="min-w-0 flex-1">
+					{BANNER_QUEUE.map(({ id, tier, Component }) => (
+						<div key={id} data-banner={id} data-banner-tier={tier} hidden={id !== shown}>
+							<Component />
+						</div>
+					))}
+				</div>
+				{more > 0 && (
+					<button
+						type="button"
+						onClick={() => setOffset((o) => (o + 1) % eligible.length)}
+						aria-label={`${more} more notice${more === 1 ? '' : 's'} — show next`}
+						className="flex-none border-b border-l border-border bg-[var(--bg-surface)] px-3 text-[length:var(--text-micro)] font-medium text-muted-foreground outline-none transition-colors duration-[var(--motion-fast)] ease-[var(--ease-calm)] motion-reduce:transition-none hover:bg-[var(--bg-raised)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+					>
+						+{more} more
+					</button>
+				)}
 			</div>
-			{more > 0 && (
-				<button
-					type="button"
-					onClick={() => setOffset((o) => (o + 1) % eligible.length)}
-					aria-label={`${more} more notice${more === 1 ? '' : 's'} — show next`}
-					className="flex-none border-b border-l border-border bg-[var(--bg-surface)] px-3 text-[length:var(--text-micro)] font-medium text-muted-foreground outline-none transition-colors duration-[var(--motion-fast)] ease-[var(--ease-calm)] motion-reduce:transition-none hover:bg-[var(--bg-raised)] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-				>
-					+{more} more
-				</button>
-			)}
-		</div>
+		</>
 	);
 }
