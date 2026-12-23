@@ -89,6 +89,17 @@ impl PermissionsRegistry {
         let pkg_data = app_data.join("pkgs").join(&pkg.manifest.id).join("data");
         let install = pkg.install_path.display().to_string();
 
+        // Refuse any `..` segment before expansion. A grant like
+        // `$pkg_data/../..` would otherwise resolve to a path above the
+        // sandbox; Tauri strips `..` from the capability scope, but this
+        // resolved path feeds other call sites that do not, so reject it at
+        // the source rather than relying on a downstream strip.
+        if crate::pkg::trust_state::has_parent_traversal(raw) {
+            return Err(anyhow!(
+                "fs scope `{raw}` contains a `..` segment, which is not allowed"
+            ));
+        }
+
         let expanded = raw
             .replace("$pkg_install", &install)
             .replace("$pkg_data", &pkg_data.display().to_string())

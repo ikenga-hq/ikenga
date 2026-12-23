@@ -83,6 +83,15 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     // ── pkg UI ──
     ("pkg_content_html", req!(shared[Files])),
     ("pkg_content_revoke", req!(shared[Files])),
+    // A package reads/writes its OWN scoped SQLite (host.dbQuery/dbExec) in a
+    // browser session. Given EXACTLY the rights of the operator `db_query` /
+    // `db_exec` so a package can do no more than the account already can and no
+    // less: owner-class, so a shared-project member or a reduced device is
+    // refused (same as the raw DB verbs). What it may TOUCH within that is
+    // confined to the package's declared `sqlite.tables` by the SQLite
+    // authorizer (`pkg::db_authorizer`); this is who-may-ask.
+    ("pkg_db_query", req!(owner[Files, Sessions, Settings])),
+    ("pkg_db_exec", req!(owner_all)),
     ("pkg_kernel_status", req!(shared[Files])),
     ("list_skill_actions", req!(shared[Files])),
     ("list_all_skill_actions", req!(shared[Files])),

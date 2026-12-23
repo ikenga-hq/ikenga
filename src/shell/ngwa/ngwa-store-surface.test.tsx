@@ -143,7 +143,6 @@ const studioLike = detailVersion({
 	},
 });
 
-
 // ── finding things on the page ──
 const row = (id: string) => document.querySelector(`li[data-id="${id}"]`) as HTMLElement;
 const pick = (id: string) => fireEvent.click(row(id).querySelector('[data-row]') as HTMLElement);
@@ -291,16 +290,14 @@ describe('the Store', () => {
 		renderWithClient(
 			<NgwaStoreSurface
 				catalog={mockCatalog}
-				loadDetail={vi.fn().mockResolvedValue(
-					detailVersion({ permissions: { net: ['*'] } })
-				)}
+				loadDetail={vi.fn().mockResolvedValue(detailVersion({ permissions: { net: ['*'] } }))}
 				onInstall={vi.fn()}
 			/>
 		);
 		pick(GW);
 		const sheet = await askInstall();
-		expect(within(sheet).getByText('Reach any website')).toBeDefined();
-		expect(within(sheet).getByText('*')).toBeDefined();
+		expect(within(sheet).getByText('Says it uses websites')).toBeDefined();
+		expect(within(sheet).getByText('any')).toBeDefined();
 	});
 
 	it('one that asks for nothing says Install, not Allow', async () => {
@@ -457,9 +454,7 @@ describe('the Store', () => {
 		expect(within(foot).getByRole('status').textContent).toContain('Installing');
 		expect(within(foot).getByRole('progressbar')).toBeDefined();
 		expect(openButton()).toBeNull();
-		expect(
-			row(GW).getAttribute('aria-busy')
-		).toBe('true');
+		expect(row(GW).getAttribute('aria-busy')).toBe('true');
 
 		reject(new Error('npm warn tar TAR_ENTRY_ERROR ENOSPC: no space left on device, write'));
 		const alert = await within(foot).findByRole('alert');
@@ -487,9 +482,7 @@ describe('the Store', () => {
 					reject = rej;
 				})
 		);
-		renderWithClient(
-			<NgwaStoreSurface catalog={mockCatalog} onUpdate={onUpdate} />
-		);
+		renderWithClient(<NgwaStoreSurface catalog={mockCatalog} onUpdate={onUpdate} />);
 
 		fireEvent.click(within(row(TASKS)).getByRole('button', { name: 'Update' }));
 		expect(onUpdate).toHaveBeenCalledWith(mockCatalog[0]);
@@ -636,7 +629,9 @@ describe('updates that ask for something new', () => {
 		fireEvent.click(within(held).getByTestId('trust-review-approve-@ikenga/pkg-tasks'));
 		await waitFor(() => expect(update).toHaveBeenCalledTimes(2));
 		expect(update.mock.calls[1]).toEqual([mockCatalog[0], { approved: true }]);
-		await waitFor(() => expect(screen.queryByText('This update asks for something new')).toBeNull());
+		await waitFor(() =>
+			expect(screen.queryByText('This update asks for something new')).toBeNull()
+		);
 		expect(document.querySelector('[data-update-approvals]')).toBeNull();
 	});
 
@@ -647,7 +642,9 @@ describe('updates that ask for something new', () => {
 		fireEvent.click(within(row(TASKS)).getByRole('button', { name: 'Update' }));
 		await screen.findByTestId('trust-review-row-@ikenga/pkg-tasks');
 		fireEvent.click(screen.getByTestId('trust-review-reject-@ikenga/pkg-tasks'));
-		await waitFor(() => expect(screen.queryByText('This update asks for something new')).toBeNull());
+		await waitFor(() =>
+			expect(screen.queryByText('This update asks for something new')).toBeNull()
+		);
 		expect(update).toHaveBeenCalledTimes(1);
 		expect(document.querySelector('[data-update-approvals]')).toBeNull();
 	});
@@ -686,16 +683,16 @@ describe('updates that ask for something new', () => {
 		expect(strip.querySelector('[data-update-approvals]')?.textContent).toContain(
 			'1 asks for something new'
 		);
-		expect(failed?.textContent).toContain(
-			'1 of 2 failed — pkg-notes: 404'
-		);
+		expect(failed?.textContent).toContain('1 of 2 failed — pkg-notes: 404');
 		expect(failed?.textContent).not.toMatch(/tasks/);
 
 		// Closing the modal keeps the hold; Review reopens it.
 		fireEvent.click(
 			screen.getAllByRole('button', { name: 'Close' }).find((b) => b.textContent === 'Close')!
 		);
-		await waitFor(() => expect(screen.queryByText('This update asks for something new')).toBeNull());
+		await waitFor(() =>
+			expect(screen.queryByText('This update asks for something new')).toBeNull()
+		);
 		fireEvent.click(within(strip).getByRole('button', { name: 'Review' }));
 		expect(await screen.findByText('This update asks for something new')).toBeDefined();
 	});
@@ -715,7 +712,7 @@ describe('the Store: snapshot failure is not a registry outage', () => {
 			'[data-state="ngwa-store-snapshot-error"]'
 		) as HTMLElement;
 		expect(state).not.toBeNull();
-		expect(state.textContent).toContain("Can’t tell what is installed");
+		expect(state.textContent).toContain('Can’t tell what is installed');
 		expect(state.textContent).toContain("Command 'ngwa_snapshot' failed: boom");
 		expect(screen.queryByText(/Can’t reach the Store/)).toBeNull();
 		fireEvent.click(within(state).getByRole('button', { name: 'Try again' }));

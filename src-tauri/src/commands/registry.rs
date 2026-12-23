@@ -401,6 +401,13 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         pkg_content::pkg_content_url,
         pkg_content::pkg_content_html,
         pkg_content::pkg_content_revoke,
+        pkg_storage::pkg_storage_read_all,
+        pkg_storage::pkg_storage_set,
+        pkg_storage::pkg_storage_remove,
+        pkg_storage::pkg_storage_clear,
+        pkg_storage::pkg_storage_seed_missing,
+        pkg_db::pkg_db_query,
+        pkg_db::pkg_db_exec,
         pkg::pkg_is_trusted_for_elevated,
         // trusted-pkg elevated verbs (ADR-017, WP-04/05)
         pkg_fetch::pkg_fetch,
@@ -443,6 +450,7 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         comments::comment_set_status,
         comments::comment_delete,
         comment_route::comment_route,
+        pkg_agent::pkg_send_to_agent,
         comments::pin_screenshot_write,
         // artifact-studio chat threads (one per folder, D3)
         studio_threads::studio_thread_get_or_create,

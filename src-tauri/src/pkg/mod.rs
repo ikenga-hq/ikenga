@@ -28,8 +28,11 @@
 
 #[cfg(feature = "desktop")]
 pub mod cap_snapshot;
-/// Host-side database sandbox for pkg backend processes (WP-23 / D-18).
-#[cfg(feature = "desktop")]
+/// Host-side database sandbox for pkg backend processes (WP-23 / D-18) and the
+/// package DB host verbs. Not desktop-gated: the daemon (`ikenga-server`) also
+/// serves the scoped `pkg_db_*` verbs, so the authorizer gate and its pure
+/// policy core compile in both builds (no webview/GTK deps).
+pub mod db_authorizer;
 pub mod db_scope;
 // WP-02 foundation: detection + launcher are standalone until the kernel/command
 // wiring lands in later WPs (WP-04 lifecycle, WP-07 routing). Allow dead-code so
