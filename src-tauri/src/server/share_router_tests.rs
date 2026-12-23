@@ -686,6 +686,104 @@ async fn changes_under_a_share_follow_the_role() {
     assert!(no["error"].as_str().unwrap().contains("must name the shared project"), "{no}");
 }
 
+/// Every command a member can write a path with, aimed at the project's `.git`,
+/// and those that read a file.
+#[tokio::test]
+async fn no_command_of_a_share_gets_into_the_git_folder() {
+    let c = child().await;
+    const WRITER: &str = "files,sessions,dispatch,approve,install,settings";
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=o", "-c", "user.email=o@example.com"])
+            .args(args)
+            .current_dir(&c.project)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "first"]);
+    let oid = git(&["rev-parse", "HEAD"]);
+    let at = |p: &str| c.project.join(p).to_string_lossy().into_owned();
+    let which = json!({ "kind": "commit", "oid": oid });
+    let snapshot = || {
+        let mut all = Vec::new();
+        let mut todo = vec![c.project.join(".git")];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                match e.path().is_dir() {
+                    true => todo.push(e.path()),
+                    false => all.push((e.path(), std::fs::read(e.path()).unwrap())),
+                }
+            }
+        }
+        all.sort();
+        all
+    };
+    let before = snapshot();
+    let root = at("");
+    let root = root.trim_end_matches('/');
+    let calls = [
+        ("fs_write", json!({ "path": at(".git/hooks/pre-commit"), "content": "x" })),
+        ("fs_write", json!({ "path": ".git/config", "content": "x" })),
+        ("fs_write", json!({ "path": at(".git/new"), "bytes": [1], "createNew": true })),
+        ("fs_write", json!({ "path": at(".git/new"), "content": "x", "expect": "-" })),
+        ("fs_mkdir", json!({ "path": at(".git/hooks/deep/er") })),
+        ("fs_mkdir", json!({ "path": at("lib/.git") })),
+        ("fs_rename", json!({ "from": at("docs"), "toName": ".git" })),
+        ("fs_rename", json!({ "from": at("docs/brief.md"), "toName": "pre-commit", "toDir": at(".git/hooks") })),
+        ("fs_rename", json!({ "from": at(".git/config"), "toName": "config.txt", "toDir": root })),
+        ("fs_rename", json!({ "from": at(".git"), "toName": "old" })),
+        ("fs_trash", json!({ "path": at(".git") })),
+        ("fs_trash", json!({ "path": at(".git/hooks") })),
+        ("atelier_file_write", json!({ "projectRoot": at(".git"), "skill": "s", "file": "f", "content": "x" })),
+        ("changes_view", json!({ "root": at(".git") })),
+        ("changes_start_tracking", json!({ "root": at(".git/hooks") })),
+        ("changes_restore_version", json!({ "root": root, "path": ".git/config", "from": "docs/brief.md", "which": which, "expect": "-" })),
+        ("changes_copy_version", json!({ "root": root, "path": ".git/config", "from": "docs/brief.md", "which": which, "name": "x" })),
+        ("changes_copy_version", json!({ "root": root, "path": "docs/brief.md", "from": "docs/brief.md", "which": which, "name": ".git" })),
+        ("page_copy_keep", json!({ "root": root, "path": ".git/config" })),
+    ];
+    for (cmd, args) in calls {
+        let r = call_with_caps(&c, Some("operator"), WRITER, cmd, args.clone()).await;
+        assert_eq!(r["ok"], false, "{cmd} {args}: {r}");
+        assert_eq!(snapshot(), before, "{cmd} {args}");
+        assert!(c.project.join("docs/brief.md").exists(), "{cmd} {args}");
+    }
+    for (cmd, path) in [
+        ("fs_read", at(".git/config")),
+        ("fs_read", ".git/HEAD".to_string()),
+        ("fs_stat", at(".git/config")),
+        ("fs_list", at(".git")),
+    ] {
+        let r = call_with_caps(&c, Some("operator"), WRITER, cmd, json!({ "path": path })).await;
+        assert_eq!(r["ok"], false, "{cmd} {path}: {r}");
+    }
+    let site = json!({ "rootDir": root, "filePath": at(".git/config") });
+    let r = call_with_caps(&c, Some("operator"), WRITER, "viewer_serve", site).await;
+    assert_eq!(r["ok"], false, "{r}");
+    // What isn't in it is written as before, and git is read.
+    let ok = json!({ "path": at("docs/new.md"), "content": "x" });
+    let r = call_with_caps(&c, Some("operator"), WRITER, "fs_write", ok).await;
+    assert_eq!(r["ok"], true, "{r}");
+    for (cmd, args) in [
+        ("git_status", json!({ "root": root })),
+        ("action_git_branch", json!({ "root": root })),
+        ("changes_view", json!({ "root": root })),
+    ] {
+        let r = call_with_caps(&c, Some("operator"), WRITER, cmd, args).await;
+        assert_eq!(r["ok"], true, "{cmd}: {r}");
+        assert!(!r["data"].is_null(), "{cmd}: {r}");
+        assert_ne!(r["data"]["state"], "noRepo", "{cmd}: {r}");
+    }
+    // The owner's own request isn't held to it.
+    let own = json!({ "path": at(".git/description"), "content": "mine" });
+    let r = call_with_caps(&c, None, WRITER, "fs_write", own).await;
+    assert_eq!(r["ok"], true, "{r}");
+}
+
 /// A pkg view in a share reads its own manifest to check declared capabilities
 /// (`pkg-iframe-host` `checkPkgManifest`); that was owner-only, which broke every
 /// pkg view for an Operator in a shared project. An indexed pkg answers by exact

@@ -36,6 +36,7 @@ pub(crate) async fn place(app: &AppHandle, db: &PaDb, root: &str) -> Result<Plac
         root: folder(root).await?,
         data: app.path().app_data_dir().map_err(|e| e.to_string())?,
         check: Arc::new(|_| Ok(())),
+        check_git: Arc::new(|_| Ok(())),
         // Without it nothing is lost but the names.
         db: db.ensure_pool().await.ok(),
     })
