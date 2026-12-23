@@ -280,7 +280,7 @@ pub async fn stage(place: &Place, items: &[Item], on: bool) -> Result<Reply, Str
     settle(place, r).await
 }
 
-fn not_while_committing(place: &Place) -> Result<(), Fail> {
+pub(super) fn not_while_committing(place: &Place) -> Result<(), Fail> {
     if commit::is_live(&place.root) {
         return Err(refuse(
             "busy",
@@ -738,7 +738,13 @@ fn put_back(
 
 /// Put a saved copy back, where nothing has changed since.
 pub async fn restore(place: &Place, id: &str) -> Result<Reply, String> {
-    let r = restore_inner(place, id).await;
+    // Replacing it touched one file and no index: the way back needs no git.
+    let restored = copies::load(place, id).is_ok_and(|(c, _)| c.why == put_version::WHY);
+    let r = if restored {
+        put_version::undo(place, id).await
+    } else {
+        restore_inner(place, id).await
+    };
     settle(place, r).await
 }
 

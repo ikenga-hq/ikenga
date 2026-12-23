@@ -33,7 +33,7 @@ describe('the rows of a history', () => {
 				}),
 				page({ versions: [commit('a', 10, 'Grace')] }),
 			],
-			{ base: 'b', draft: 'd' }
+			{ base: 'b', draft: 'd', meta: { eol: '\n', bom: false } }
 		);
 		expect(rows.map((r) => r.id)).toEqual([
 			'now',

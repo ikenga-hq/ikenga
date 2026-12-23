@@ -902,6 +902,16 @@ async fn a_one_file_member_gets_nothing_from_git() {
         ("changes_stage", json!({ "items": item, "on": true })),
         ("changes_revert", json!({ "items": item })),
         ("changes_restore", json!({ "copy": "0".repeat(32) })),
+        (
+            "changes_restore_version",
+            json!({ "path": "docs/brief.md", "from": "docs/brief.md", "expect": "-",
+                "which": { "kind": "commit", "oid": oid } }),
+        ),
+        (
+            "changes_copy_version",
+            json!({ "path": "docs/brief.md", "from": "docs/brief.md", "name": "b.md",
+                "which": { "kind": "commit", "oid": oid } }),
+        ),
         ("changes_start_tracking", json!({})),
         ("changes_commit", json!({ "request": request })),
         ("changes_commit_progress", json!({ "id": "x" })),

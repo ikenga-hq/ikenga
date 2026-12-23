@@ -349,6 +349,8 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("changes_stage", req!(shared[Files, Dispatch])),
     ("changes_revert", req!(shared[Files, Dispatch])),
     ("changes_restore", req!(shared[Files, Dispatch])),
+    ("changes_restore_version", req!(shared[Files, Dispatch])),
+    ("changes_copy_version", req!(shared[Files, Dispatch])),
     ("changes_start_tracking", req!(shared[Files, Dispatch])),
     ("changes_commit", req!(owner[Files, Dispatch])),
     ("changes_commit_progress", req!(owner[Files])),

@@ -39,7 +39,7 @@ export function FileNotices({
 					key={doc.other.path}
 					path={doc.other.path}
 					from={path}
-					whose={doc.other.whose}
+					title={`${doc.other.whose === 'mine' ? 'Your version' : 'The other version'} is in ${nameIn(doc.other.path)}`}
 					onClose={() => doc.tellOther(null)}
 				/>
 			)}
@@ -51,7 +51,7 @@ export function FileNotices({
 /** A free name beside `path` for each of `tags`, looked up again with `again`. */
 type Copy = { path: string; exposed: Exposed };
 
-function useCopyPaths(path: string, tag: string | null, again: unknown): Copy | null {
+export function useCopyPaths(path: string, tag: string | null, again: unknown): Copy | null {
 	const [found, setFound] = useState<Copy | null>(null);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `again` asks for another look
 	useEffect(() => {
@@ -137,7 +137,7 @@ function FileConflict({
 }
 
 /** The file is kept out of Git, and a copy of it wouldn't be. */
-function ExposedWarning({ path, copies }: { path: string; copies: Copy[] }) {
+export function ExposedWarning({ path, copies }: { path: string; copies: Copy[] }) {
 	const name = nameIn(path);
 	const open = copies.filter((c) => c.exposed === 'yes').map((c) => nameIn(c.path));
 	if (open.length === 0) {
@@ -156,16 +156,16 @@ function ExposedWarning({ path, copies }: { path: string; copies: Copy[] }) {
 }
 
 /** Where the version that wasn't used is: a build or a test may pick it up. */
-function OtherVersionNotice({
+export function OtherVersionNotice({
 	path,
 	from,
-	whose,
+	title,
 	onClose,
 }: {
 	path: string;
 	/** The file it is a version of. */
 	from: string;
-	whose: 'mine' | 'theirs';
+	title: string;
 	onClose: () => void;
 }) {
 	const [state, setState] = useState<'there' | 'deleting' | { failed: string }>('there');
@@ -185,7 +185,7 @@ function OtherVersionNotice({
 		<div data-state="editor-other-version" className="shrink-0 border-b border-border p-3">
 			<Notice
 				kind={exposed === 'yes' ? 'warn' : 'plain'}
-				title={`${whose === 'mine' ? 'Your version' : 'The other version'} is in ${nameIn(path)}`}
+				title={title}
 				actions={
 					<>
 						<SmallButton onClick={() => usePaneStore.getState().revealPath(path)}>

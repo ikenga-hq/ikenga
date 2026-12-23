@@ -59,6 +59,7 @@ pub mod page_copy;
 mod disk;
 mod parts;
 pub mod history;
+pub mod put_version;
 mod read;
 mod write;
 

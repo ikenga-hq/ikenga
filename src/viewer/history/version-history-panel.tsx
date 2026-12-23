@@ -1,7 +1,8 @@
 // File history: a file's commits and saved copies, what each changed, and how
-// it compares with what is on disk now. It only reads.
+// it compares with what is on disk now. `put-version.tsx` puts one
+// back.
 
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Archive, ChevronDown, GitCommitHorizontal, HardDrive, Save } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -27,10 +28,11 @@ import { dayAndTime, sizeText } from '@/lib/work-lists/words';
 import { Empty, Lines, SmallButton } from '@/shell/changes/bits';
 import { Failed, Reading } from '@/shell/changes/detail';
 import { useWho } from '@/shell/changes/use-changes';
-import { decodeForEdit, MAX_EDITABLE_BYTES } from '@/viewer/editing/text-document';
+import { decodeForEdit, MAX_EDITABLE_BYTES, NO_FILE } from '@/viewer/editing/text-document';
 import '@/shell/changes/changes.css';
 import { compare } from './compare';
 import { useFileProject } from './file-project';
+import { type Told, ToldNotice, VersionActs } from './put-version';
 import { authorsOf, type HistoryRow, notText, rowsOf } from './versions';
 
 interface VersionHistoryPanelProps {
@@ -126,10 +128,24 @@ function History({
 		(r) => author === '' || (r.kind === 'commit' && r.version.author === author)
 	);
 	const [picked, setPicked] = useState<string | null>(null);
+	const [told, setTold] = useState<Told | null>(null);
+	// One reading for what is compared and for what a restore may replace.
+	const disk = useQuery({
+		queryKey: [...queryKeys.changes.history(root, file), 'disk', changed],
+		queryFn: () => onDisk(path),
+		placeholderData: keepPreviousData,
+		retry: false,
+	});
 	const row =
 		shown.find((r) => r.id === picked) ??
 		shown.find((r) => r.kind === 'commit' || r.kind === 'copy') ??
 		shown[0];
+	// It stays the one that is picked when newer ones come in above it: the
+	// buttons act on it.
+	const rowId = row?.id;
+	useEffect(() => {
+		if (rowId) setPicked(rowId);
+	}, [rowId]);
 
 	if (q.isPending || q.isError) {
 		return (
@@ -211,6 +227,7 @@ function History({
 					</p>
 				)}
 			</Versions>
+			{told && <ToldNotice told={told} root={root} path={path} onTold={setTold} />}
 			{row && (
 				<Detail
 					key={row.id}
@@ -218,8 +235,9 @@ function History({
 					latest={first}
 					root={root}
 					file={file}
+					disk={disk}
 					path={path}
-					changed={changed}
+					onTold={setTold}
 				/>
 			)}
 		</>
@@ -239,10 +257,12 @@ function whyNone(h: FileHistory): string {
 	}
 }
 
-const COPY_WHY: Partial<Record<SavedCopy['why'], string>> = {
+const COPY_WHY: Record<SavedCopy['why'], string> = {
 	revert: 'Saved before its changes were reverted',
 	staged: 'Saved before what was ticked was replaced',
 	overtaken: 'Saved when something newer replaced it',
+	swapped: 'Saved before another version took its place',
+	restored: 'Saved before an earlier version was restored',
 };
 
 const ICON = { now: HardDrive, edit: Save, commit: GitCommitHorizontal, copy: Archive };
@@ -384,19 +404,32 @@ function Versions({
 
 const NOTHING: VersionContents = { kind: 'nothing' };
 
+interface OnDisk {
+	contents: VersionContents;
+	/** To write over that and nothing else. */
+	print: string | null;
+}
+
 /** What is on disk now, told like any other version. */
-async function onDisk(path: string): Promise<VersionContents> {
+async function onDisk(path: string): Promise<OnDisk> {
 	let bytes: number[];
+	let print: string | undefined;
 	try {
-		({ bytes } = await fsRead(path));
+		({ bytes, print } = await fsRead(path));
 	} catch (e) {
 		const why = e instanceof Error ? e.message : String(e);
-		if (/not found|no such file|os error [23]\b/i.test(why)) return NOTHING;
+		if (/not found|no such file|os error [23]\b/i.test(why)) {
+			return { contents: NOTHING, print: NO_FILE };
+		}
 		throw e;
 	}
 	const text = decodeForEdit(bytes);
-	if (text.ok) return { kind: 'text', text: text.text };
-	return { kind: bytes.length > MAX_EDITABLE_BYTES ? 'large' : 'binary', size: bytes.length };
+	return {
+		contents: text.ok
+			? { kind: 'text', text: text.text }
+			: { kind: bytes.length > MAX_EDITABLE_BYTES ? 'large' : 'binary', size: bytes.length },
+		print: print ?? null,
+	};
 }
 
 const textOf = (c: VersionContents) => (c.kind === 'text' ? c.text.replace(/\r\n/g, '\n') : '');
@@ -407,25 +440,28 @@ function Detail({
 	root,
 	file,
 	path,
-	changed,
+	disk,
+	onTold,
 }: {
 	row: HistoryRow;
 	latest: FileHistory;
 	root: string;
 	file: string;
 	path: string;
-	changed?: number;
+	disk: { data?: OnDisk; error: unknown; isPending: boolean; refetch: () => unknown };
+	onTold: (told: Told | null) => void;
 }) {
 	/** A saved copy has no "before": it can only be compared with now. */
 	const only = row.kind === 'copy';
 	const [withNow, setWithNow] = useState(only);
 	const last = latest.versions[0];
+	const needsDisk = withNow || row.kind === 'now';
 	const q = useQuery({
 		queryKey: [
 			...queryKeys.changes.version(root, file, row.id),
 			withNow,
 			// What was committed never changes. What is on disk does.
-			...(withNow || row.kind === 'now' ? [changed, last?.oid] : []),
+			...(needsDisk ? [disk.data?.print, disk.error ? 'failed' : 'read', last?.oid] : []),
 			...(row.kind === 'edit' ? [row.base, row.draft] : []),
 		],
 		queryFn: async () => {
@@ -438,8 +474,13 @@ function Detail({
 				gone: after.kind === 'nothing',
 			};
 		},
+		enabled: !needsDisk || !disk.isPending,
 		retry: false,
 	});
+	const now = () => {
+		if (!disk.data) throw disk.error;
+		return disk.data.contents;
+	};
 	async function sides(): Promise<[VersionContents, VersionContents]> {
 		switch (row.kind) {
 			case 'now': {
@@ -450,23 +491,23 @@ function Detail({
 								oid: last.oid,
 								was: last.was,
 							})
-						).then
+						).after
 					: NOTHING;
-				return [then, await onDisk(path)];
+				return [then, now()];
 			}
 			case 'edit':
 				return [
 					{ kind: 'text', text: row.base },
-					withNow ? await onDisk(path) : { kind: 'text', text: row.draft },
+					withNow ? now() : { kind: 'text', text: row.draft },
 				];
 			case 'copy': {
 				const v = await changesVersion(root, file, { kind: 'copy', id: row.copy.id });
-				return [v.then, await onDisk(path)];
+				return [v.after, now()];
 			}
 			case 'commit': {
 				const { oid, was, path: name } = row.version;
 				const v = await changesVersion(root, name, { kind: 'commit', oid, was });
-				return withNow ? [v.then, await onDisk(path)] : [v.before ?? NOTHING, v.then];
+				return withNow ? [v.after, now()] : [v.before ?? NOTHING, v.after];
 			}
 		}
 	}
@@ -499,11 +540,6 @@ function Detail({
 						{count && count.length > 0 && <span className="tabular-nums">, {count.join(' ')}</span>}
 					</p>
 				</div>
-				{!only && row.kind !== 'now' && (
-					<SmallButton aria-pressed={withNow} onClick={() => setWithNow((v) => !v)}>
-						{withNow ? 'What it changed' : 'Compare with now'}
-					</SmallButton>
-				)}
 			</div>
 			<div className="min-h-0 flex-1 overflow-y-auto">
 				{q.isPending ? (
@@ -512,7 +548,10 @@ function Detail({
 					<Failed
 						what="Couldn’t read this version"
 						error={q.error}
-						retry={() => void q.refetch()}
+						retry={() => {
+							if (disk.error) void disk.refetch();
+							else void q.refetch();
+						}}
 					/>
 				) : q.data.why ? (
 					<Note>{q.data.why}</Note>
@@ -538,6 +577,20 @@ function Detail({
 					</>
 				)}
 			</div>
+			<VersionActs
+				row={row}
+				root={root}
+				file={file}
+				path={path}
+				print={disk.data?.print ?? null}
+				onTold={onTold}
+			>
+				{!only && row.kind !== 'now' ? (
+					<SmallButton quiet aria-pressed={withNow} onClick={() => setWithNow((v) => !v)}>
+						{withNow ? 'What it changed' : 'Compare with now'}
+					</SmallButton>
+				) : null}
+			</VersionActs>
 		</>
 	);
 }

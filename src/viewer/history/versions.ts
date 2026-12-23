@@ -1,19 +1,20 @@
 // The rows of a file's history, and what each is compared with.
 
+import type { DocumentMeta } from '@/viewer/editing/text-document';
 import { pathKey } from '@/lib/paths/spelling';
 import type { FileHistory, FileVersion, VersionContents } from '@/lib/tauri-cmd';
 
 export type HistoryRow =
 	| { id: 'now'; kind: 'now' }
 	/** What an open edit started from. */
-	| { id: 'edit'; kind: 'edit'; base: string; draft: string }
+	| { id: 'edit'; kind: 'edit'; base: string; draft: string; meta: DocumentMeta }
 	| { id: string; kind: 'commit'; at: number; version: FileVersion }
 	| { id: string; kind: 'copy'; at: number; copy: FileHistory['copies'][number] };
 
 /** Newest first: the disk, an edit's start, then commits and copies by time. */
 export function rowsOf(
 	pages: readonly FileHistory[],
-	edit: { base: string; draft: string } | null
+	edit: { base: string; draft: string; meta: DocumentMeta } | null
 ): HistoryRow[] {
 	const copies = [...(pages[0]?.copies ?? [])];
 	const dated: HistoryRow[] = [];
