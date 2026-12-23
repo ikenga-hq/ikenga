@@ -83,6 +83,8 @@ const NOT_RECORDED: &[(&str, &[&str])] = &[
             "changes_undo_commit",
             "changes_delete_copies",
             "changes_delete_left_copies",
+            "page_copy_keep",
+            "page_copy_put_back",
         ],
     ),
     (
