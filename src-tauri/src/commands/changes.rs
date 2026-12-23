@@ -12,6 +12,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 
 use crate::commands::db::PaDb;
+use crate::server::shared::changes::history::{FileHistory, VersionView, Which};
 use crate::server::shared::changes::{
     self, commit, copies, page_copy, ChangesView, CommitSummary, CommitView, FileView, Item, Place, Reply,
 };
@@ -35,6 +36,7 @@ pub(crate) async fn place(app: &AppHandle, db: &PaDb, root: &str) -> Result<Plac
         root: folder(root).await?,
         data: app.path().app_data_dir().map_err(|e| e.to_string())?,
         check: Arc::new(|_| Ok(())),
+        check_git: Arc::new(|_| Ok(())),
         // Without it nothing is lost but the names.
         db: db.ensure_pool().await.ok(),
     })
@@ -84,6 +86,61 @@ pub async fn changes_show_commit(
     oid: String,
 ) -> Result<Option<CommitView>, String> {
     changes::show(&place(&app, &db, &root).await?, &oid).await
+}
+
+/// One file's commits and saved copies.
+#[tauri::command]
+pub async fn changes_history(
+    app: AppHandle,
+    db: State<'_, Arc<PaDb>>,
+    root: String,
+    path: String,
+    skip: Option<usize>,
+) -> Result<FileHistory, String> {
+    let place = place(&app, &db, &root).await?;
+    changes::history::of(&place, &path, skip.unwrap_or(0)).await
+}
+
+/// What one of them says.
+#[tauri::command]
+pub async fn changes_version(
+    app: AppHandle,
+    db: State<'_, Arc<PaDb>>,
+    root: String,
+    path: String,
+    which: Which,
+) -> Result<VersionView, String> {
+    changes::history::version(&place(&app, &db, &root).await?, &path, &which).await
+}
+
+/// Make the file say what a version did; a copy of it is saved first.
+#[tauri::command]
+pub async fn changes_restore_version(
+    app: AppHandle,
+    db: State<'_, Arc<PaDb>>,
+    root: String,
+    path: String,
+    from: String,
+    which: Which,
+    expect: String,
+) -> Result<Reply, String> {
+    let place = place(&app, &db, &root).await?;
+    changes::put_version::restore(&place, &path, &from, &which, &expect).await
+}
+
+/// Write a version as a new file beside it.
+#[tauri::command]
+pub async fn changes_copy_version(
+    app: AppHandle,
+    db: State<'_, Arc<PaDb>>,
+    root: String,
+    path: String,
+    from: String,
+    which: Which,
+    name: String,
+) -> Result<String, String> {
+    let place = place(&app, &db, &root).await?;
+    changes::put_version::beside(&place, &path, &from, &which, &name).await
 }
 
 #[tauri::command]

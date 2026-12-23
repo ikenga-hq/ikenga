@@ -349,6 +349,80 @@ async fn a_member_who_may_write_keeps_a_page_and_never_deletes_a_copy() {
     assert_eq!((&r["ok"], &r["data"]), (&json!(true), &json!([])), "{r}");
 }
 
+/// Unsaved text is shown only for who may save it: not to a role that reads,
+/// nor outside the share; and nobody can change or stop another's.
+#[tokio::test]
+async fn a_share_member_previews_unsaved_text_only_where_they_may_save_it() {
+    let c = child().await;
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let owner = PrincipalId::new_v7().to_string();
+    let (ada, bo) = (PrincipalId::new_v7(), PrincipalId::new_v7());
+    let ask = |who: Option<PrincipalId>, caps: &'static str, cmd: &'static str, args: Value| {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/api/rpc")
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .header("content-type", "application/json")
+            .header("x-ikenga-principal", owner.clone())
+            .header("x-ikenga-caps", caps);
+        if let Some(who) = who {
+            req = req
+                .header("x-ikenga-share-project", PROJECT)
+                .header("x-ikenga-share-principal", who.to_string())
+                .header("x-ikenga-share-device", "-")
+                .header("x-ikenga-share-role", "operator");
+        }
+        let req = req
+            .body(Body::from(json!({ "cmd": cmd, "args": args }).to_string()))
+            .unwrap();
+        let router = c.router.clone();
+        async move {
+            let res = router.oneshot(req).await.unwrap();
+            let body = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+            serde_json::from_slice::<Value>(&body).unwrap()
+        }
+    };
+    const MAY_SAVE: &str = "files,sessions,dispatch";
+    let page = c.project.join("docs/page.html");
+    write(&page, "<p>saved</p>");
+    let args = json!({ "rootDir": s(&c.project), "filePath": s(&page), "text": "<p>mine</p>", "token": null });
+
+    let made = ask(Some(ada), MAY_SAVE, "viewer_draft", args.clone()).await;
+    assert_eq!(made["ok"], true, "{made}");
+    let token = made["data"]["token"].clone();
+    let url = made["data"]["url"].as_str().unwrap().to_string();
+    assert_eq!(viewer_get(&c, &url, "docs/page.html").await, 200);
+
+    // Who only reads. The same person too, once they may no longer save.
+    let mut keep = args.clone();
+    keep["token"] = token.clone();
+    for (who, args) in [(bo, args.clone()), (ada, keep.clone())] {
+        let r = ask(Some(who), "files,sessions", "viewer_draft", args).await;
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(!r.to_string().contains("mine"), "{r}");
+    }
+    let outside = c.outside.with_extension("html");
+    write(&outside, "x");
+    let args = json!({ "rootDir": s(outside.parent().unwrap()), "filePath": s(&outside), "text": "x" });
+    let r = ask(Some(ada), MAY_SAVE, "viewer_draft", args).await;
+    assert_eq!(r["ok"], false, "{r}");
+
+    // Another member, and the Owner, with the token.
+    let stop = json!({ "token": token });
+    for who in [Some(bo), None] {
+        for (cmd, args) in [("viewer_draft", &keep), ("viewer_stop", &stop)] {
+            let r = ask(who, MAY_SAVE, cmd, args.clone()).await;
+            assert!(r["error"].as_str().unwrap().contains("has ended"), "{cmd}: {r}");
+        }
+    }
+    assert_eq!(viewer_get(&c, &url, "docs/page.html").await, 200);
+    let r = ask(Some(ada), MAY_SAVE, "viewer_draft", keep).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let r = ask(Some(ada), MAY_SAVE, "viewer_stop", stop).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_ne!(viewer_get(&c, &url, "docs/page.html").await, 200);
+}
+
 /// The same relay with an explicit caps header.
 async fn call_with_caps(
     c: &Child,
@@ -612,8 +686,8 @@ async fn git_status_under_share_confinement() {
     }
 }
 
-/// Changes tab: a viewer reads, an operator stages and reverts, and nobody in
-/// a share commits (it runs the project's hooks as the Owner).
+/// Changes tab: a viewer reads; an operator stages, reverts and commits, and
+/// undoes their own commit. No hook of the project runs for it.
 #[tokio::test]
 async fn changes_under_a_share_follow_the_role() {
     let c = child().await;
@@ -634,6 +708,7 @@ async fn changes_under_a_share_follow_the_role() {
     git(&["init", "-q"]);
     git(&["config", "user.name", "o"]);
     git(&["config", "user.email", "o@example.com"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "the owner's"]);
     std::fs::write(c.project.join("new.txt"), "x\n").unwrap();
     let root = json!({ "root": s(&c.project) });
     let view = call(&c, Some("viewer"), "changes_view", root.clone()).await;
@@ -661,22 +736,56 @@ async fn changes_under_a_share_follow_the_role() {
     assert_eq!(sent[0].kind.unwrap().as_str(), "changes.staged");
     assert_eq!(sent[0].target.as_deref(), Some("new.txt"));
     assert!(sent[0].by.as_ref().unwrap().principal_id.is_some());
-    let request = json!({
-        "message": "m", "head": null, "branch": ok["data"]["view"]["branch"],
-        "staged": ok["data"]["view"]["staged"], "files": [],
-    });
-    for role in ["viewer", "operator"] {
-        for (cmd, args) in [
-            ("changes_commit", json!({ "root": s(&c.project), "request": request })),
-            ("changes_commit_stop", json!({ "root": s(&c.project), "id": "x" })),
-            ("changes_delete_copies", json!({ "root": s(&c.project), "ids": [] })),
-            ("changes_undo_commit", json!({ "root": s(&c.project), "oid": "x" })),
-        ] {
-            let no = call_with_caps(&c, Some(role), WRITER, cmd, args).await;
-            assert_eq!(no["ok"], false, "{role} {cmd}: {no}");
-            assert!(no["error"].as_str().unwrap().contains("forbidden"), "{no}");
-        }
+    let view = &ok["data"]["view"];
+    let ticked: Vec<Value> = view["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["tick"] != "out")
+        .map(|f| json!({ "path": f["path"], "seen": f["seen"] }))
+        .collect();
+    let mut commit = json!({ "root": s(&c.project), "request": {
+        "message": "from a member", "head": view["head"], "branch": view["branch"],
+        "staged": view["staged"], "files": ticked,
+    } });
+    let on = json!({ "root": s(&c.project), "id": "x" });
+    let of = json!({ "root": s(&c.project), "oid": view["head"] });
+    let ids = json!({ "root": s(&c.project), "ids": [] });
+    // Whoever may only look can't; and only the Owner deletes copies.
+    for (role, caps, cmd, args) in [
+        ("viewer", "files,sessions", "changes_commit", commit.clone()),
+        ("viewer", "files,sessions", "changes_commit_stop", on),
+        ("viewer", "files,sessions", "changes_undo_commit", of.clone()),
+        ("operator", WRITER, "changes_delete_copies", ids),
+    ] {
+        let no = call_with_caps(&c, Some(role), caps, cmd, args).await;
+        assert_eq!(no["ok"], false, "{role} {cmd}: {no}");
+        assert!(no["error"].as_str().unwrap().contains("forbidden"), "{no}");
     }
+    // Not without a name: never the Owner's instead.
+    let no = call_with_caps(&c, Some("operator"), WRITER, "changes_commit", commit.clone()).await;
+    assert_eq!(no["ok"], false, "{no}");
+    commit["author"] = json!({ "name": "o" });
+    let no = call_with_caps(&c, Some("operator"), WRITER, "changes_commit", commit.clone()).await;
+    assert_eq!(no["data"]["refused"]["code"], "author", "{no}");
+    std::fs::create_dir_all(c.project.join(".git/hooks")).unwrap();
+    let hook = c.project.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\ntouch ran\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    commit["author"] = json!({ "name": "Ada" });
+    let made = call_with_caps(&c, Some("operator"), WRITER, "changes_commit", commit).await;
+    assert_eq!(made["data"]["committed"]["state"], "committed", "{made}");
+    assert!(!c.project.join("ran").exists());
+    // The Owner's own commit isn't the member's to undo. (`call` names a new
+    // member each time, so theirs isn't either: see `undo_for`'s own test.)
+    let no = call_with_caps(&c, Some("operator"), WRITER, "changes_undo_commit", of).await;
+    assert_eq!(no["data"]["refused"]["code"], "notYours", "{no}");
+    // The Owner's log has what it had before: nothing about commits.
+    assert!(notes.take(std::time::Duration::ZERO).await.notes.is_empty());
     // Outside the shared project, or naming another one.
     let outside = json!({ "root": s(c.outside.parent().unwrap()) });
     let no = call(&c, Some("operator"), "changes_view", outside).await;
@@ -684,6 +793,104 @@ async fn changes_under_a_share_follow_the_role() {
     let other = json!({ "root": s(&c.project), "projectId": "other-project" });
     let no = call(&c, Some("operator"), "changes_view", other).await;
     assert!(no["error"].as_str().unwrap().contains("must name the shared project"), "{no}");
+}
+
+/// Every command a member can write a path with, aimed at the project's `.git`,
+/// and those that read a file.
+#[tokio::test]
+async fn no_command_of_a_share_gets_into_the_git_folder() {
+    let c = child().await;
+    const WRITER: &str = "files,sessions,dispatch,approve,install,settings";
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=o", "-c", "user.email=o@example.com"])
+            .args(args)
+            .current_dir(&c.project)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "first"]);
+    let oid = git(&["rev-parse", "HEAD"]);
+    let at = |p: &str| c.project.join(p).to_string_lossy().into_owned();
+    let which = json!({ "kind": "commit", "oid": oid });
+    let snapshot = || {
+        let mut all = Vec::new();
+        let mut todo = vec![c.project.join(".git")];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                match e.path().is_dir() {
+                    true => todo.push(e.path()),
+                    false => all.push((e.path(), std::fs::read(e.path()).unwrap())),
+                }
+            }
+        }
+        all.sort();
+        all
+    };
+    let before = snapshot();
+    let root = at("");
+    let root = root.trim_end_matches('/');
+    let calls = [
+        ("fs_write", json!({ "path": at(".git/hooks/pre-commit"), "content": "x" })),
+        ("fs_write", json!({ "path": ".git/config", "content": "x" })),
+        ("fs_write", json!({ "path": at(".git/new"), "bytes": [1], "createNew": true })),
+        ("fs_write", json!({ "path": at(".git/new"), "content": "x", "expect": "-" })),
+        ("fs_mkdir", json!({ "path": at(".git/hooks/deep/er") })),
+        ("fs_mkdir", json!({ "path": at("lib/.git") })),
+        ("fs_rename", json!({ "from": at("docs"), "toName": ".git" })),
+        ("fs_rename", json!({ "from": at("docs/brief.md"), "toName": "pre-commit", "toDir": at(".git/hooks") })),
+        ("fs_rename", json!({ "from": at(".git/config"), "toName": "config.txt", "toDir": root })),
+        ("fs_rename", json!({ "from": at(".git"), "toName": "old" })),
+        ("fs_trash", json!({ "path": at(".git") })),
+        ("fs_trash", json!({ "path": at(".git/hooks") })),
+        ("atelier_file_write", json!({ "projectRoot": at(".git"), "skill": "s", "file": "f", "content": "x" })),
+        ("changes_view", json!({ "root": at(".git") })),
+        ("changes_start_tracking", json!({ "root": at(".git/hooks") })),
+        ("changes_restore_version", json!({ "root": root, "path": ".git/config", "from": "docs/brief.md", "which": which, "expect": "-" })),
+        ("changes_copy_version", json!({ "root": root, "path": ".git/config", "from": "docs/brief.md", "which": which, "name": "x" })),
+        ("changes_copy_version", json!({ "root": root, "path": "docs/brief.md", "from": "docs/brief.md", "which": which, "name": ".git" })),
+        ("page_copy_keep", json!({ "root": root, "path": ".git/config" })),
+    ];
+    for (cmd, args) in calls {
+        let r = call_with_caps(&c, Some("operator"), WRITER, cmd, args.clone()).await;
+        assert_eq!(r["ok"], false, "{cmd} {args}: {r}");
+        assert_eq!(snapshot(), before, "{cmd} {args}");
+        assert!(c.project.join("docs/brief.md").exists(), "{cmd} {args}");
+    }
+    for (cmd, path) in [
+        ("fs_read", at(".git/config")),
+        ("fs_read", ".git/HEAD".to_string()),
+        ("fs_stat", at(".git/config")),
+        ("fs_list", at(".git")),
+    ] {
+        let r = call_with_caps(&c, Some("operator"), WRITER, cmd, json!({ "path": path })).await;
+        assert_eq!(r["ok"], false, "{cmd} {path}: {r}");
+    }
+    let site = json!({ "rootDir": root, "filePath": at(".git/config") });
+    let r = call_with_caps(&c, Some("operator"), WRITER, "viewer_serve", site).await;
+    assert_eq!(r["ok"], false, "{r}");
+    // What isn't in it is written as before, and git is read.
+    let ok = json!({ "path": at("docs/new.md"), "content": "x" });
+    let r = call_with_caps(&c, Some("operator"), WRITER, "fs_write", ok).await;
+    assert_eq!(r["ok"], true, "{r}");
+    for (cmd, args) in [
+        ("git_status", json!({ "root": root })),
+        ("action_git_branch", json!({ "root": root })),
+        ("changes_view", json!({ "root": root })),
+    ] {
+        let r = call_with_caps(&c, Some("operator"), WRITER, cmd, args).await;
+        assert_eq!(r["ok"], true, "{cmd}: {r}");
+        assert!(!r["data"].is_null(), "{cmd}: {r}");
+        assert_ne!(r["data"]["state"], "noRepo", "{cmd}: {r}");
+    }
+    // The owner's own request isn't held to it.
+    let own = json!({ "path": at(".git/description"), "content": "mine" });
+    let r = call_with_caps(&c, None, WRITER, "fs_write", own).await;
+    assert_eq!(r["ok"], true, "{r}");
 }
 
 /// A pkg view in a share reads its own manifest to check declared capabilities
@@ -890,6 +1097,11 @@ async fn a_one_file_member_gets_nothing_from_git() {
         ("changes_file", json!({ "path": "docs/brief.md" })),
         ("changes_commits_since", json!({ "since": oid })),
         ("changes_show_commit", json!({ "oid": oid })),
+        ("changes_history", json!({ "path": "docs/brief.md" })),
+        (
+            "changes_version",
+            json!({ "path": "docs/brief.md", "which": { "kind": "commit", "oid": oid } }),
+        ),
         ("changes_copies", json!({})),
         ("changes_last_by", json!({ "path": "docs/brief.md" })),
         ("page_copy_keep", json!({ "path": "docs/brief.md" })),
@@ -897,8 +1109,18 @@ async fn a_one_file_member_gets_nothing_from_git() {
         ("changes_stage", json!({ "items": item, "on": true })),
         ("changes_revert", json!({ "items": item })),
         ("changes_restore", json!({ "copy": "0".repeat(32) })),
+        (
+            "changes_restore_version",
+            json!({ "path": "docs/brief.md", "from": "docs/brief.md", "expect": "-",
+                "which": { "kind": "commit", "oid": oid } }),
+        ),
+        (
+            "changes_copy_version",
+            json!({ "path": "docs/brief.md", "from": "docs/brief.md", "name": "b.md",
+                "which": { "kind": "commit", "oid": oid } }),
+        ),
         ("changes_start_tracking", json!({})),
-        ("changes_commit", json!({ "request": request })),
+        ("changes_commit", json!({ "request": request, "author": { "name": "Ada" } })),
         ("changes_commit_progress", json!({ "id": "x" })),
         ("changes_commit_stop", json!({ "id": "x" })),
         ("changes_undo_commit", json!({ "oid": oid })),

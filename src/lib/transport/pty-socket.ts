@@ -126,6 +126,7 @@ export function attachRemotePty(
 
 	const finish = (code: number | null) => {
 		closedByCaller = true;
+		forgetRetry();
 		if (reconnectTimer) clearTimeout(reconnectTimer);
 		connectionStateStore.terminalClosed(id);
 		onExit(code);
@@ -185,7 +186,7 @@ export function attachRemotePty(
 				// "The client reconnects at once with its new caps."
 				attempt = 0;
 				connectionStateStore.terminalClosed(id);
-				reconnectTimer = setTimeout(connect, 0);
+				reconnectTimer = setTimeout(retry, 0);
 				return;
 			}
 			scheduleReconnect();
@@ -296,8 +297,8 @@ export function attachRemotePty(
 		emit(fresh);
 	};
 
+	// The shell is still the server's: only `finish` stops counting it.
 	const scheduleReconnect = () => {
-		connectionStateStore.terminalClosed(id);
 		attempt += 1;
 
 		if (attempt > MAX_ATTEMPTS) {
@@ -318,8 +319,21 @@ export function attachRemotePty(
 			emitLocal(banner(YELLOW, `disconnected · ${timeStr}`));
 		}
 
-		reconnectTimer = setTimeout(connect, delay);
+		reconnectTimer = setTimeout(retry, delay);
 	};
+
+	const retry = () => {
+		reconnectTimer = null;
+		connect();
+	};
+	const forgetRetry = connectionStateStore.onRetryNow(id, () => {
+		if (!reconnectTimer) return false;
+		clearTimeout(reconnectTimer);
+		// A try asked for by hand doesn't use up one of the terminal's own.
+		attempt -= 1;
+		retry();
+		return true;
+	});
 
 	// Binary, never text: the daemon tries a text frame as a JSON control
 	// message first, and typed text must not be able to spell one.
@@ -339,6 +353,7 @@ export function attachRemotePty(
 
 	return () => {
 		closedByCaller = true;
+		forgetRetry();
 		if (reconnectTimer) clearTimeout(reconnectTimer);
 		connectionStateStore.terminalClosed(id);
 		const own = inputSinks.get(id);

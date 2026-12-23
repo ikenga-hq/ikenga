@@ -12,6 +12,7 @@ import { mimeFromExt, resolveMime } from './lib/mime';
 import { basename } from './lib/path';
 import { useFolderRefused } from './lib/folder-refused';
 import { recordViewerOpen, type ViewerRecentSource } from './lib/recents';
+import type { Unsaved } from './lib/unsaved-page';
 import { AudioView } from './renderers/audio-view';
 import { CsvView } from './renderers/csv-view';
 import { HtmlFrame } from './renderers/html-frame';
@@ -50,6 +51,8 @@ interface ViewerRouterProps {
 	source?: ViewerRecentSource;
 	/** Hide the filename header bar (when the host wants to render its own). */
 	chromeless?: boolean;
+	/** For an HTML page: text to show in place of the saved file's. */
+	unsaved?: Unsaved | null;
 	/** Forwarded to renderers that opt into iyke iframe bridging (HtmlFrame). */
 	paneId?: string;
 	/** Enable in-place editing for the text renderers (Markdown, Code, JSON,
@@ -144,6 +147,7 @@ export function ViewerRouter({
 	source = 'pane',
 	chromeless,
 	paneId,
+	unsaved,
 	editable,
 	line,
 	col,
@@ -209,7 +213,7 @@ export function ViewerRouter({
 	const body = (
 		<Suspense fallback={<RendererLoading />}>
 			{Renderer === HtmlFrame ? (
-				<HtmlFrame path={path} paneId={paneId} chromeless={chromeless} />
+				<HtmlFrame path={path} paneId={paneId} chromeless={chromeless} unsaved={unsaved} />
 			) : Renderer === MarkdownView ? (
 				<MarkdownView path={path} editable={canEdit} paneId={paneId} line={line} col={col} />
 			) : Renderer === CodeView ? (

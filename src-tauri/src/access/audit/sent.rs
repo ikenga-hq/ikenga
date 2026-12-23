@@ -77,6 +77,8 @@ const NOT_RECORDED: &[(&str, &[&str])] = &[
             "changes_stage",
             "changes_revert",
             "changes_restore",
+            "changes_restore_version",
+            "changes_copy_version",
             "changes_start_tracking",
             "changes_commit",
             "changes_commit_stop",
@@ -94,6 +96,10 @@ const NOT_RECORDED: &[(&str, &[&str])] = &[
             "agent_ops_delete_job",
             "agent_ops_set_enabled",
         ],
+    ),
+    (
+        "shows unsaved text to who typed it, and to nobody else",
+        &["viewer_draft"],
     ),
     (
         "keeps a note of something; sends it to no agent",

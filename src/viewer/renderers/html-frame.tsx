@@ -32,6 +32,7 @@ import { resolveMenuItems } from '@/shell/menu/resolve';
 import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
 import { encodeUrlPath } from '../lib/path';
 import { isPreviewTooLarge } from '../lib/preview-cap';
+import { type Unsaved, useUnsavedPage } from '../lib/unsaved-page';
 import { mountViewerRoot } from '../lib/viewer-root';
 
 function isHtmlPath(path: string): boolean {
@@ -47,6 +48,8 @@ interface HtmlFrameProps {
 	paneId?: string;
 	/** The page alone, without its address above it. */
 	chromeless?: boolean;
+	/** Text to show in place of the saved file's. */
+	unsaved?: Unsaved | null;
 }
 
 // Renders HTML artifacts in a sandboxed iframe served by the shared Rust
@@ -77,10 +80,10 @@ export function HtmlFrame(props: HtmlFrameProps) {
 	return <LocalHtmlFrame {...props} />;
 }
 
-function LocalHtmlFrame({ path, paneId, chromeless }: HtmlFrameProps) {
+function LocalHtmlFrame({ path, paneId, chromeless, unsaved }: HtmlFrameProps) {
 	const [state, setState] = useState<
 		| { kind: 'loading' }
-		| { kind: 'ready'; src: string; handle: ViewerHandle }
+		| { kind: 'ready'; base: string; src: string; handle: ViewerHandle }
 		| { kind: 'error'; message: string }
 	>({ kind: 'loading' });
 	const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -112,10 +115,10 @@ function LocalHtmlFrame({ path, paneId, chromeless }: HtmlFrameProps) {
 				// it cannot reach `window.parent`. `h.url` is a path relative to the
 				// viewer server's mount root; we prefix the bound viewer port so
 				// the child can fetch its own assets.
-				const src = isRemoteWebSession()
-					? `${window.location.origin}${h.url}${encodeUrlPath(file)}`
-					: `http://localhost:${port ?? 47821}${h.url}${encodeUrlPath(file)}`;
-				setState({ kind: 'ready', src, handle: h });
+				const base = isRemoteWebSession()
+					? window.location.origin
+					: `http://localhost:${port ?? 47821}`;
+				setState({ kind: 'ready', base, src: `${base}${h.url}${encodeUrlPath(file)}`, handle: h });
 			})
 			.catch((err) => {
 				if (cancelled) return;
@@ -133,6 +136,33 @@ function LocalHtmlFrame({ path, paneId, chromeless }: HtmlFrameProps) {
 		};
 	}, [path]);
 
+	const page = useUnsavedPage(path, unsaved);
+	const { active, again } = page;
+	// Where the page was scrolled to, and whether to go back there: it loads
+	// again while someone reads it.
+	const place = useRef<{ x: number; y: number; back: boolean } | null>(null);
+	const [view, setView] = useState<{ src: string; frame: number } | null>(null);
+	// Now and then the browser drops a new address that comes while the frame is
+	// loading, and stays on the old page. It gets a new frame then.
+	const loading = useRef(true);
+	const go = useCallback((src: string) => {
+		if (place.current) place.current.back = true;
+		const iframe = iframeRef.current;
+		const anew = !iframe || loading.current;
+		loading.current = true;
+		// Reassigning `src` re-fetches from the viewer-server, which has
+		// no caching. The user sees only the iframe blink, not the app.
+		if (!anew && iframe.src === src) iframe.src = src;
+		else setView((v) => ({ src, frame: (v?.frame ?? 0) + (anew ? 1 : 0) }));
+	}, []);
+	const reload = useCallback(() => {
+		if (iframeRef.current?.src) go(iframeRef.current.src);
+	}, [go]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: another page starts at its top
+	useEffect(() => {
+		place.current = null;
+	}, [path]);
+
 	// Hot-reload the iframe in place when the underlying file changes on disk.
 	// Watches the parent directory (the viewer-server's root) so edits to
 	// sibling assets (CSS/JS the page imports) also trigger a refresh, which
@@ -144,16 +174,13 @@ function LocalHtmlFrame({ path, paneId, chromeless }: HtmlFrameProps) {
 		let unlisten: (() => void) | null = null;
 		let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 		let waiting = false;
-		const reload = () => {
-			const iframe = iframeRef.current;
-			// Reassigning `src` re-fetches from the viewer-server, which has
-			// no caching. The user sees only the iframe blink, not the app.
-			if (iframe?.src) iframe.src = iframe.src;
-		};
+		// Unsaved text on the page stays there, and going back to the saved page
+		// loads it anyway.
+		const changed = () => (active() ? again() : reload());
 		const stopFollowing = useEditingStore.subscribe((s) => {
 			if (!waiting || isEditingPath(s.sessions, path, paneId)) return;
 			waiting = false;
-			reload();
+			changed();
 		});
 
 		void (async () => {
@@ -176,7 +203,7 @@ function LocalHtmlFrame({ path, paneId, chromeless }: HtmlFrameProps) {
 							waiting = true;
 							return;
 						}
-						reload();
+						changed();
 					}, 100);
 				});
 			} catch {
@@ -192,19 +219,44 @@ function LocalHtmlFrame({ path, paneId, chromeless }: HtmlFrameProps) {
 			if (unlisten) unlisten();
 			if (watcherId) void fsUnwatch(watcherId);
 		};
-	}, [path, paneId]);
+	}, [path, paneId, active, again, reload]);
 
 	// Register the iframe with iyke once the viewer-server is up and the
 	// iframe element exists. The viewer-server injects the iframe-side bridge
 	// into the served HTML, so iyke DOM/click/console/network calls flow
 	// through `iyke://iframe-message` for `--pane=<paneId>`.
-	const readySrc = state.kind === 'ready' ? state.src : null;
+	const base = state.kind === 'ready' ? state.base : null;
+	const waits = unsaved?.text != null && page.url === null && page.problem === null;
+	const wanted =
+		state.kind !== 'ready'
+			? null
+			: page.url !== null
+				? `${base}${page.url}`
+				: // Not the saved page first, when it opens with unsaved text.
+					waits && view === null
+					? null
+					: state.src;
+	const last = useRef({ src: null as string | null, loads: page.loads, unsaved });
 	useEffect(() => {
-		if (!paneId || !readySrc) return;
+		const before = last.current;
+		last.current = { src: wanted, loads: page.loads, unsaved };
+		if (wanted === null) {
+			if (before.src !== null) setView(null);
+		} else if (
+			before.src !== wanted ||
+			before.loads !== page.loads ||
+			// The saved page, asked for again: what was typed on it is gone.
+			(before.unsaved !== unsaved && unsaved?.text === null && !active())
+		) {
+			go(wanted);
+		}
+	}, [wanted, page.loads, unsaved, active, go]);
+	useEffect(() => {
+		if (!paneId || !view) return;
 		const el = iframeRef.current;
 		if (!el) return;
 		return registerIykeIframe(paneId, el, 'html-frame');
-	}, [paneId, readySrc]);
+	}, [paneId, view]);
 
 	// Pin composer state. Right-clicking an element inside the iframe pops
 	// the composer; the picker stays armed for the lifetime of the iframe.
@@ -248,7 +300,7 @@ function LocalHtmlFrame({ path, paneId, chromeless }: HtmlFrameProps) {
 	}, []);
 
 	useEffect(() => {
-		if (!paneId || !readySrc) return;
+		if (!paneId || !view) return;
 		const iframe = iframeRef.current;
 		if (!iframe) return;
 
@@ -271,7 +323,13 @@ function LocalHtmlFrame({ path, paneId, chromeless }: HtmlFrameProps) {
 						elementLabel: m.payload.elementLabel,
 					},
 				});
+			} else if (m.kind === 'scrolled') {
+				place.current = { x: m.x, y: m.y, back: place.current?.back ?? false };
 			} else if (m.kind === 'ready') {
+				if (place.current?.back) {
+					place.current.back = false;
+					postToChild({ kind: 'scroll-to', x: place.current.x, y: place.current.y });
+				}
 				postToChild({ kind: 'start-pick' });
 				syncThemeToChild();
 			}
@@ -315,15 +373,8 @@ function LocalHtmlFrame({ path, paneId, chromeless }: HtmlFrameProps) {
 			obs.disconnect();
 			postToChild({ kind: 'stop-pick' });
 		};
-	}, [paneId, readySrc, postToChild]);
+	}, [paneId, view, postToChild]);
 
-	if (state.kind === 'loading') {
-		return (
-			<div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-				<Loader2 className="mr-2 h-4 w-4 animate-spin" /> Spinning up viewer…
-			</div>
-		);
-	}
 	if (state.kind === 'error') {
 		if (isPreviewTooLarge(state.message)) {
 			return <CannotPreviewPlate path={path} message={state.message} />;
@@ -335,21 +386,41 @@ function LocalHtmlFrame({ path, paneId, chromeless }: HtmlFrameProps) {
 			</div>
 		);
 	}
+	if (!view) {
+		return (
+			<div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+				<Loader2 className="mr-2 h-4 w-4 animate-spin" /> Spinning up viewer…
+			</div>
+		);
+	}
+	const { src } = view;
 	return (
 		<div className="flex h-full flex-col">
+			{page.problem && (
+				<p
+					role="alert"
+					className="shrink-0 border-b border-border bg-[var(--bg-surface)] px-3 py-1.5 text-[13px] text-foreground [overflow-wrap:anywhere]"
+				>
+					Your latest edits aren’t on this page yet: {page.problem}
+				</p>
+			)}
 			{!chromeless && (
 				<div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/20 px-3 py-1.5 text-[11px] text-muted-foreground">
 					<ExternalLink className="h-3 w-3" />
-					<span className="truncate font-mono" title={state.src}>
-						{state.src}
+					<span className="truncate font-mono" title={src}>
+						{src}
 					</span>
 					{paneId && isHtmlPath(path) && <OpenInStudioButton paneId={paneId} path={path} />}
 				</div>
 			)}
 			<iframe
+				key={view.frame}
 				ref={iframeRef}
+				onLoad={() => {
+					loading.current = false;
+				}}
 				title={path}
-				src={state.src}
+				src={src}
 				sandbox="allow-scripts"
 				// Marks this frame as one the screenshot path must ask to render
 				// itself. Without `allow-same-origin` modern-screenshot cannot

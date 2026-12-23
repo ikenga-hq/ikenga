@@ -2,8 +2,8 @@
 //!
 //! One folder per copy under `<app data>/change-copies/<project>/<id>/`,
 //! outside the project and readable by its owner only: `copy.json` and the
-//! files it names. A copy is complete before it appears under its name, and is
-//! never cleaned up on its own.
+//! files it names. A copy is complete before it appears under its name. It is
+//! deleted after [`KEEP_DAYS`] ([`sweep`]), or when a person deletes it.
 
 use std::path::{Path, PathBuf};
 
@@ -59,7 +59,7 @@ pub struct SavedCopy {
     /// ms.
     pub at: i64,
     /// `revert` | `staged` | `overtaken` (written while a revert was replacing it)
-    /// | `swapped` ([`super::page_copy`]).
+    /// | `swapped` ([`super::page_copy`]) | `restored` ([`super::put_version`]).
     pub why: String,
     /// Whose changes they were, where known.
     pub who: Vec<Who>,
@@ -67,6 +67,10 @@ pub struct SavedCopy {
     /// When it was put back.
     pub restored_at: Option<i64>,
 }
+
+/// How long a copy is kept. Then [`sweep`] deletes it.
+pub const KEEP_DAYS: i64 = 60;
+const KEEP_MS: i64 = KEEP_DAYS * 24 * 3600 * 1000;
 
 /// A copy as a list shows it.
 #[derive(Debug, Clone, Serialize)]
@@ -80,6 +84,8 @@ pub struct CopyRow {
     /// Space it takes on disk.
     pub bytes: u64,
     pub restored_at: Option<i64>,
+    /// When it is deleted, ms.
+    pub until: i64,
 }
 
 fn dir(place: &Place) -> PathBuf {
@@ -259,9 +265,11 @@ pub async fn list(place: &Place) -> Result<Vec<CopyRow>, String> {
             .filter_map(|e| {
                 let b = std::fs::read(e.path().join("copy.json")).ok()?;
                 let bytes = size_of(&e.path());
-                Some((serde_json::from_slice::<SavedCopy>(&b).ok()?, bytes))
+                let copy = serde_json::from_slice::<SavedCopy>(&b).ok()?;
+                let until = until(&copy, &e.path());
+                Some((copy, bytes, until))
             })
-            .map(|(c, bytes)| CopyRow {
+            .map(|(c, bytes, until)| CopyRow {
                 bytes,
                 id: c.id,
                 at: c.at,
@@ -269,12 +277,80 @@ pub async fn list(place: &Place) -> Result<Vec<CopyRow>, String> {
                 who: c.who,
                 files: c.files.into_iter().map(|f| f.path).collect(),
                 restored_at: c.restored_at,
+                until,
             })
             .collect();
         rows.sort_by(|a, b| b.id.cmp(&a.id));
         rows
     })
     .await
+}
+
+/// This project's copies that hold `path` as it was on disk, or as it was staged
+/// where only that changed.
+pub(super) async fn holding(
+    place: &Place,
+    path: &str,
+) -> Result<Vec<super::history::CopyVersion>, String> {
+    let (home, path) = (dir(place), path.to_string());
+    blocking(move || {
+        let mut all: Vec<_> = std::fs::read_dir(home)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .filter_map(|e| std::fs::read(e.path().join("copy.json")).ok())
+            .filter_map(|b| serde_json::from_slice::<SavedCopy>(&b).ok())
+            .filter(|c| {
+                c.files
+                    .iter()
+                    .any(|f| f.path == path && blob_of(f).is_some())
+            })
+            .map(|c| super::history::CopyVersion {
+                id: c.id,
+                at: c.at,
+                why: c.why,
+                who: c.who,
+            })
+            .collect();
+        all.sort_by(|a, b| b.id.cmp(&a.id));
+        all
+    })
+    .await
+}
+
+fn blob_of(f: &FileCopy) -> Option<&str> {
+    match &f.disk {
+        Some((Kept::File { blob, .. }, _)) => blob.as_deref(),
+        Some(_) => None,
+        None => f.index.0.blob.as_deref(),
+    }
+}
+
+/// What a copy holds of `path`.
+pub(super) async fn contents_of(place: &Place, id: &str, path: &str) -> Result<Vec<u8>, String> {
+    let (copy, d) = load(place, id).map_err(|f| match f {
+        Fail::Refused(r) => r.message,
+        Fail::Error(e) => e,
+    })?;
+    let held = copy.files.iter().find(|f| f.path == path);
+    let sha = held.and_then(|f| match &f.disk {
+        Some((Kept::File { sha, .. }, _)) => Some(sha.clone()),
+        _ => None,
+    });
+    let blob = held
+        .and_then(blob_of)
+        // A plain name, whatever the file says.
+        .filter(|b| !b.contains(['/', '\\']) && *b != "..")
+        .ok_or("That copy doesn’t hold this file.")?;
+    let file = d.join(blob);
+    let bytes = blocking(move || std::fs::read(file))
+        .await?
+        .map_err(|e| format!("the saved copy could not be read: {e}"))?;
+    match sha {
+        Some(s) if s != hex(&Sha256::digest(&bytes)) => Err("the saved copy is damaged".into()),
+        _ => Ok(bytes),
+    }
 }
 
 /// The saved copies of one project folder, as Settings counts them.
@@ -285,6 +361,8 @@ pub struct CopiesOf {
     /// The folder isn't there: deleted, moved, or on a disk that isn't
     /// connected. Its Changes tab can't be opened to manage them.
     pub gone: bool,
+    /// How long each is kept.
+    pub keep_days: i64,
     pub copies: u32,
     pub bytes: u64,
 }
@@ -320,6 +398,7 @@ pub async fn everywhere(data: &Path) -> Result<Vec<CopiesOf>, String> {
                 let of = of.get_or_insert_with(|| CopiesOf {
                     gone: !Path::new(&copy.root).is_dir(),
                     root: copy.root,
+                    keep_days: KEEP_DAYS,
                     copies: 0,
                     bytes: 0,
                 });
@@ -370,6 +449,91 @@ pub async fn delete(place: &Place, ids: &[String]) -> Result<Vec<CopyRow>, Strin
             .map_err(|e| format!("a saved copy could not be deleted: {e}"))?;
     }
     list(place).await
+}
+
+/// When the copy in `dir` may go: [`KEEP_DAYS`] after the time it says it was
+/// made and after its folder was last written to, so that one wrong time isn't
+/// enough to lose it.
+fn until(copy: &SavedCopy, dir: &Path) -> i64 {
+    let written = std::fs::metadata(dir)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(i64::MAX, |d| d.as_millis() as i64);
+    copy.at.max(written).saturating_add(KEEP_MS)
+}
+
+/// The last time [`sweep`] ran, in ms.
+const SWEPT: &str = ".swept";
+/// A longer pause than this, and the copies get another day: the clock may have
+/// jumped, or the person was away and hasn't seen what is about to go.
+const PAUSE_MS: i64 = 7 * 24 * 3600 * 1000;
+
+/// Delete the copies of every project whose time is over at `now` (ms), and say
+/// how many. What can't be read as a copy is left: nothing says how old it is.
+pub async fn sweep(data: &Path, now: i64) -> usize {
+    let home = data.join("change-copies");
+    let old = blocking(move || {
+        let mark = home.join(SWEPT);
+        let last = std::fs::read_to_string(&mark)
+            .ok()
+            .and_then(|s| s.trim().parse::<i64>().ok());
+        if !home.is_dir() || std::fs::write(&mark, now.to_string()).is_err() {
+            return Vec::new();
+        }
+        if !last.is_some_and(|l| (0..=PAUSE_MS).contains(&(now - l))) {
+            return Vec::new();
+        }
+        let dirs = |d: &Path| {
+            let all = std::fs::read_dir(d).into_iter().flatten().flatten();
+            all.filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| e.path())
+                .collect::<Vec<_>>()
+        };
+        let all = dirs(&home);
+        all.iter()
+            .flat_map(|p| dirs(p))
+            .filter_map(|d| Some((over(&d, now)?, d)))
+            .collect()
+    })
+    .await
+    .unwrap_or_default();
+    let mut gone = 0;
+    for (root, d) in old {
+        // One that is being put back is waited for, and looked at again.
+        let _one = hold(&root).await;
+        let done = blocking(move || match over(&d, now) {
+            Some(_) => std::fs::remove_dir_all(d).map(|()| true),
+            None => Ok(false),
+        })
+        .await;
+        match done.and_then(|r| r.map_err(|e| e.to_string())) {
+            Ok(true) => gone += 1,
+            Ok(false) => {}
+            Err(e) => log::warn!("changes: an old copy could not be deleted: {e}"),
+        }
+    }
+    gone
+}
+
+/// The project of the copy in `dir`, if its time is over.
+fn over(dir: &Path, now: i64) -> Option<PathBuf> {
+    let copy = std::fs::read(dir.join("copy.json")).ok()?;
+    let copy: SavedCopy = serde_json::from_slice(&copy).ok()?;
+    (dir.file_name()? == copy.id.as_str() && until(&copy, dir) <= now)
+        .then(|| PathBuf::from(copy.root))
+}
+
+/// [`sweep`] now and once a day, for as long as the app runs.
+pub async fn sweep_daily(data: PathBuf) {
+    let mut day = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
+    loop {
+        day.tick().await;
+        let n = sweep(&data, now_ms()).await;
+        if n > 0 {
+            log::info!("changes: deleted {n} saved copies older than {KEEP_DAYS} days");
+        }
+    }
 }
 
 /// Put a copy of one file back as the new file `name`, beside where that file

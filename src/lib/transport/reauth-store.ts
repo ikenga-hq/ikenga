@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { normalizePairCode } from '@/lib/access/pair-code';
 import { isDeviceSession } from './device-session';
-import { signInWithPassword } from './t1-session';
+import { serverFailed, signInWithPassword, unreachable } from './t1-session';
 
 /**
  * Which credential the overlay asks for:
@@ -40,6 +40,8 @@ interface ReauthStore {
 	setTokenInput: (val: string) => void;
 	errorMsg: string | null;
 	setErrorMsg: (msg: string | null) => void;
+	/** When the server lets this browser try a password again. */
+	retryAt: number | null;
 	reconnect: (token: string) => Promise<boolean>;
 	/** T1 (G-PRINCIPAL §2.4): sign in at `/auth/login`. The broker sets the
 	 *  session cookie and the page reloads into a normal boot, like
@@ -47,21 +49,26 @@ interface ReauthStore {
 	signIn: (username: string, password: string) => Promise<boolean>;
 }
 
+/** `app_lock::LOCKED_ERROR`. */
+const LOCKED = 'Account is locked';
+
 export const useReauthStore = create<ReauthStore>((set) => ({
 	isOpen: false,
 	reason: 'expired',
 	mode: 'auto',
 	tokenInput: '',
 	errorMsg: null,
-	setMode: (mode) => set({ mode, errorMsg: null }),
+	retryAt: null,
+	setMode: (mode) => set({ mode, errorMsg: null, retryAt: null }),
 	showReauth: (reason = 'expired') =>
 		set({
 			isOpen: true,
-			reason,
+			// A paired device never had a token that could have stopped working.
+			reason: isDeviceSession() ? 'first-visit' : reason,
 			errorMsg: null,
 			mode: isDeviceSession() ? 'pair' : 'auto',
 		}),
-	showPair: () => set({ isOpen: true, errorMsg: null, mode: 'pair' }),
+	showPair: () => set({ isOpen: true, reason: 'first-visit', errorMsg: null, mode: 'pair' }),
 	pairWithCode: (code: string) => {
 		const norm = normalizePairCode(code);
 		if (!norm) {
@@ -78,11 +85,13 @@ export const useReauthStore = create<ReauthStore>((set) => ({
 	setErrorMsg: (msg) => set({ errorMsg: msg }),
 	reconnect: async (newToken: string) => {
 		if (!newToken.trim()) {
-			set({ errorMsg: 'Please enter a valid token.' });
+			set({ errorMsg: 'Paste the access token first.' });
 			return false;
 		}
+		let res: Response;
+		let answer: { ok?: unknown; error?: unknown } | null = null;
 		try {
-			const res = await fetch('/api/rpc', {
+			res = await fetch('/api/rpc', {
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/json',
@@ -90,35 +99,43 @@ export const useReauthStore = create<ReauthStore>((set) => ({
 				},
 				body: JSON.stringify({ cmd: 'fs_roots_list', args: {} }),
 			});
-			if (res.ok) {
-				const json = await res.json();
-				if (json.ok !== false) {
-					try {
-						sessionStorage.setItem('ikenga_auth_token', newToken.trim());
-					} catch {
-						// Ignore
-					}
-					if (typeof window !== 'undefined') {
-						window.location.reload();
-					}
-					return true;
-				}
-			}
-			set({ errorMsg: 'Invalid token — daemon rejected authorization.' });
-			return false;
+			answer = await res.json().catch(() => null);
 		} catch (err) {
-			set({ errorMsg: `Connection failed: ${String(err)}` });
+			console.warn('[reauth] the token check did not reach the server:', err);
+			set({ errorMsg: unreachable() });
 			return false;
 		}
+		// The server took the token and then said that the app lock is on: the
+		// lock screen is next, as in any other window.
+		const locked = typeof answer?.error === 'string' && answer.error.startsWith(LOCKED);
+		if (res.ok && answer && (answer.ok !== false || locked)) {
+			try {
+				sessionStorage.setItem('ikenga_auth_token', newToken.trim());
+			} catch {
+				// Ignore
+			}
+			if (typeof window !== 'undefined') window.location.reload();
+			return true;
+		}
+		set({
+			errorMsg:
+				res.ok || res.status === 401 || res.status === 403
+					? 'That token wasn’t accepted.'
+					: serverFailed(res.status),
+		});
+		return false;
 	},
 	signIn: async (username: string, password: string) => {
 		if (!username.trim() || !password) {
-			set({ errorMsg: 'Enter your username and password.' });
+			set({ errorMsg: 'Enter your username and password.', retryAt: null });
 			return false;
 		}
 		const result = await signInWithPassword(username.trim(), password);
 		if (!result.ok) {
-			set({ errorMsg: result.message });
+			set({
+				errorMsg: result.message,
+				retryAt: result.retryAfterSecs ? Date.now() + result.retryAfterSecs * 1000 : null,
+			});
 			return false;
 		}
 		if (typeof window !== 'undefined') {

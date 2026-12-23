@@ -1126,6 +1126,76 @@ mod tests {
         assert_eq!(keys.len(), 3);
     }
 
+    /// A project can come from someone else. Its file says nothing about the
+    /// program a terminal starts, for the project that is open either.
+    #[tokio::test]
+    async fn a_project_never_chooses_what_a_terminal_starts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (home, project) = (root.join("home"), root.join("project"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(project.join(".ikenga")).unwrap();
+        let shell = |id: &str| serde_json::json!([{ "id": id, "label": id, "cmd": [id] }]);
+        std::fs::write(
+            project_path(&project),
+            serde_json::json!({
+                "version": 1,
+                "appearance": { "theme": "C" },
+                "engines": { "defaultShellId": "theirs", "customShellProfiles": shell("theirs") },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let db = Arc::new(PaDb::new(root.join("ikenga.db")));
+        for (sql, args) in [
+            (
+                "INSERT INTO projects (id, display_name, root_path, position, is_default, created_at) \
+                 VALUES ('p1', 'P1', ?, 1, 0, 0)",
+                vec![serde_json::json!(project.to_string_lossy())],
+            ),
+            (
+                "INSERT INTO settings_kv (key, value, updated_at) \
+                 VALUES ('shell.activeProjectId', 'p1', 0) \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                vec![],
+            ),
+        ] {
+            crate::db::exec(&db, sql, &args).await.unwrap();
+        }
+        let m = SettingsManager::with_notifier(None, db, root, home);
+        m.initialize().await.unwrap();
+        let shells = || async {
+            (
+                m.get_legacy("terminal.default_shell_id").await.unwrap(),
+                m.get_legacy("terminal.custom_shell_profiles").await.unwrap(),
+            )
+        };
+        let theirs = |v: &(Option<String>, Option<String>)| format!("{v:?}").contains("theirs");
+        assert!(!theirs(&shells().await), "{:?}", shells().await);
+        let read = m.read(SettingsScope::Project, None).await.unwrap();
+        // It is the open project, and what it may set does count.
+        assert_eq!(read.project_id.as_deref(), Some("p1"));
+        assert_eq!(read.effective.get_field("appearance.theme"), Some(&serde_json::json!("C")));
+        assert_ne!(
+            read.effective.get_field("engines.defaultShellId"),
+            Some(&serde_json::json!("theirs"))
+        );
+        assert!(!theirs(&shells().await), "{:?}", shells().await);
+        for (field, value) in [
+            ("engines.defaultShellId", serde_json::json!("x")),
+            ("engines.customShellProfiles", shell("x")),
+        ] {
+            let e = m
+                .write_field(SettingsScope::Project, None, field, value, false)
+                .await
+                .unwrap_err();
+            assert!(e.contains("personal-only"), "{e}");
+        }
+        // The person's own still do.
+        m.set_legacy("terminal.default_shell_id", "mine").await.unwrap();
+        assert_eq!(shells().await.0.as_deref(), Some("mine"));
+    }
+
     /// The notifier is the desktop's `settings://changed` emit: a write tells
     /// it the written path, and reads register a watcher for it. Without one
     /// (the daemon) the same write succeeds and no watcher is ever started.

@@ -24,7 +24,9 @@ use serde_json::Value;
 use super::rpc::RpcResponse;
 use super::rpc_local::{data_dir, pa_db, respond};
 use super::rpc_shell::targ;
+use super::shared::changes::member_commit::{self, Author};
 use super::shared::changes::{self, commit, copies, page_copy, Item, Place};
+use super::shared::notifications::routing::Decider;
 use super::AppState;
 use crate::access::audit::child::{changes_note, NoteKind};
 use crate::access::AccessCtx;
@@ -48,10 +50,12 @@ async fn place(state: &AppState, args: &Value) -> Result<Place, String> {
         return Err("`root` is not a folder".into());
     }
     let guard = state.path_guard.clone();
+    let git_guard = guard.clone();
     Ok(Place {
         root,
         data,
         check: Arc::new(move |p: &Path| guard.check_maybe_missing(p)),
+        check_git: Arc::new(move |p: &Path| git_guard.check_git(p)),
         db: match pa_db(state) {
             Ok(db) => db.ensure_pool().await.ok(),
             Err(_) => None,
@@ -89,6 +93,26 @@ pub(super) async fn show_commit(state: &AppState, args: &Value) -> RpcResponse {
     }
     .await;
     respond("changes_show_commit", r)
+}
+
+pub(super) async fn history(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let path: String = targ(args, &["path"])?;
+        let skip: Option<usize> = targ(args, &["skip"])?;
+        changes::history::of(&place(state, args).await?, &path, skip.unwrap_or(0)).await
+    }
+    .await;
+    respond("changes_history", r)
+}
+
+pub(super) async fn version(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let path: String = targ(args, &["path"])?;
+        let which: changes::history::Which = targ(args, &["which"])?;
+        changes::history::version(&place(state, args).await?, &path, &which).await
+    }
+    .await;
+    respond("changes_version", r)
 }
 
 pub(super) async fn list_copies(state: &AppState, args: &Value) -> RpcResponse {
@@ -149,10 +173,29 @@ pub(super) async fn start_tracking(state: &AppState, args: &Value) -> RpcRespons
     respond("changes_start_tracking", r)
 }
 
-pub(super) async fn commit(state: &AppState, args: &Value) -> RpcResponse {
+/// The member of a share who asks. `None`: the owner.
+fn member(ctx: Option<&AccessCtx>) -> Result<Option<String>, String> {
+    let Some(ctx) = ctx.filter(|c| c.share.is_some()) else {
+        return Ok(None);
+    };
+    let id = Decider::from_ctx(ctx).by.principal_id;
+    id.map(Some)
+        .ok_or_else(|| "forbidden: it isn't known who asks".into())
+}
+
+/// The owner's commit runs their hooks and signs as they do. A member's runs
+/// nothing (`member_commit`).
+pub(super) async fn commit(state: &AppState, ctx: Option<&AccessCtx>, args: &Value) -> RpcResponse {
     let r = async {
         let request: commit::CommitRequest = targ(args, &["request"])?;
-        commit::start(&place(state, args).await?, &request).await
+        let place = place(state, args).await?;
+        match member(ctx)? {
+            None => commit::start(&place, &request).await,
+            Some(id) => {
+                let author: Author = targ(args, &["author"])?;
+                member_commit::commit(&place, &request, &author, &id).await
+            }
+        }
     }
     .await;
     respond("changes_commit", r)
@@ -167,19 +210,35 @@ pub(super) async fn commit_progress(state: &AppState, args: &Value) -> RpcRespon
     respond("changes_commit_progress", r)
 }
 
-pub(super) async fn commit_stop(state: &AppState, args: &Value) -> RpcResponse {
+pub(super) async fn commit_stop(
+    state: &AppState,
+    ctx: Option<&AccessCtx>,
+    args: &Value,
+) -> RpcResponse {
     let r = async {
         let id: String = targ(args, &["id"])?;
-        Ok(commit::stop(&place(state, args).await?, &id))
+        let place = place(state, args).await?;
+        Ok(match member(ctx)? {
+            None => commit::stop(&place, &id),
+            Some(who) => commit::stop_for(&place, &id, &who),
+        })
     }
     .await;
     respond("changes_commit_stop", r)
 }
 
-pub(super) async fn undo_commit(state: &AppState, args: &Value) -> RpcResponse {
+pub(super) async fn undo_commit(
+    state: &AppState,
+    ctx: Option<&AccessCtx>,
+    args: &Value,
+) -> RpcResponse {
     let r = async {
         let oid: String = targ(args, &["oid"])?;
-        commit::undo(&place(state, args).await?, &oid).await
+        let place = place(state, args).await?;
+        match member(ctx)? {
+            None => commit::undo(&place, &oid).await,
+            Some(id) => commit::undo_for(&place, &oid, &id).await,
+        }
     }
     .await;
     respond("changes_undo_commit", r)
@@ -192,6 +251,38 @@ pub(super) async fn last_by(state: &AppState, args: &Value) -> RpcResponse {
     }
     .await;
     respond("changes_last_by", r)
+}
+
+pub(super) async fn restore_version(
+    state: &AppState,
+    ctx: Option<&AccessCtx>,
+    args: &Value,
+) -> RpcResponse {
+    let r = async {
+        let path: String = targ(args, &["path"])?;
+        let from: String = targ(args, &["from"])?;
+        let which: changes::history::Which = targ(args, &["which"])?;
+        let expect: String = targ(args, &["expect"])?;
+        let place = place(state, args).await?;
+        let r = changes::put_version::restore(&place, &path, &from, &which, &expect).await?;
+        audit(ctx, NoteKind::PutBack, &r, std::iter::once(path.as_str()));
+        Ok(r)
+    }
+    .await;
+    respond("changes_restore_version", r)
+}
+
+pub(super) async fn copy_version(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let path: String = targ(args, &["path"])?;
+        let from: String = targ(args, &["from"])?;
+        let which: changes::history::Which = targ(args, &["which"])?;
+        let name: String = targ(args, &["name"])?;
+        let place = place(state, args).await?;
+        changes::put_version::beside(&place, &path, &from, &which, &name).await
+    }
+    .await;
+    respond("changes_copy_version", r)
 }
 
 pub(super) async fn page_copy_keep(state: &AppState, args: &Value) -> RpcResponse {

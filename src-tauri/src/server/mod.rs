@@ -1037,6 +1037,7 @@ fn build_router(
     }
     let app_lock = Arc::new(shared::app_lock::AppLockState::new());
     if let Some(ref data_dir) = config.data_dir {
+        tokio::spawn(shared::changes::copies::sweep_daily(data_dir.clone()));
         app_lock.configure(data_dir.join(shared::app_lock::CONFIG_FILENAME));
         let ticker_lock = Arc::clone(&app_lock);
         let ticker_events = events.clone();

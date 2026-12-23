@@ -56,7 +56,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type StashedDraft, sessionKey, useEditingStore } from '@/lib/editing/editing-store';
 import { followDraft, keepDraft, useNotKept } from '@/lib/editing/kept-drafts';
-import { fsListenWatch, fsRead, fsUnwatch, fsWatch, fsWriteText } from '@/lib/tauri-cmd';
+import { fsExists, fsListenWatch, fsRead, fsUnwatch, fsWatch, fsWriteText } from '@/lib/tauri-cmd';
 import type { UnlistenFn } from '@/lib/transport';
 import {
 	classifyReread,
@@ -64,9 +64,11 @@ import {
 	decodeForEdit,
 	decodeForView,
 	encodeForSave,
+	exactText,
 	MAX_EDITABLE_BYTES,
+	NO_FILE,
 } from './text-document';
-import { CHANGED_ON_DISK, offerSave } from './save-session';
+import { CHANGED_ON_DISK, KEEPS_CHANGING, offerSave, writeOver } from './save-session';
 import type { ValidationResult, Validator } from './validate';
 
 export type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'error'; message: string };
@@ -82,7 +84,17 @@ export type LoadState =
 export type ValidationError = Extract<ValidationResult, { ok: false }>;
 
 /** The buffer operations that run one at a time (see "Ordering" above). */
-export type DocOp = 'save' | 'load-theirs' | 'cancel' | 'reread' | 'transform';
+export type DocOp = 'save' | 'load-theirs' | 'cancel' | 'reread' | 'transform' | 'keep-both';
+
+/** Where the version that wasn't used is. */
+export interface OtherVersion {
+	path: string;
+	whose: 'mine' | 'theirs';
+}
+
+/** `taken`: something has the copy's name, and nothing was written. `changed`:
+ *  the file isn't what was shown any more, and `conflict` says what it is. */
+export type KeptBoth = 'done' | 'taken' | 'changed' | 'failed';
 
 /** What became of a `transform`: applied, dropped because the buffer changed
  *  while it ran, or not run (nothing editable). */
@@ -99,6 +111,7 @@ export interface UseTextDocumentOptions {
 }
 
 export interface TextDocument {
+	paneId: string | null;
 	load: LoadState;
 	/** What View mode renders: the disk text (lossy-decoded if it cannot be
 	 *  edited). */
@@ -132,6 +145,12 @@ export interface TextDocument {
 	keepMine: () => Promise<void>;
 	/** Conflict: replace the draft with the file on disk (re-read strictly). */
 	loadTheirs: () => Promise<void>;
+	/** Conflict: use one version, and keep the other as `copy`, a file that isn't
+	 *  there yet. The copy is on disk before anything else changes. */
+	keepBoth: (use: 'mine' | 'theirs', copy: string) => Promise<KeptBoth>;
+	/** The copy the last `keepBoth` made, until `tellOther(null)`. */
+	other: OtherVersion | null;
+	tellOther: (other: OtherVersion | null) => void;
 	/** Replace the draft with `fn(draft)` (Markdown's Format document). The
 	 *  result is dropped, not applied, if the buffer changed while `fn` ran —
 	 *  a reload, or the user typing. Errors from `fn` reject. */
@@ -253,6 +272,7 @@ export function useTextDocument({
 	const queueRef = useRef<Promise<unknown>>(Promise.resolve());
 	const queuedOpsRef = useRef(0);
 	const rereadRef = useRef<Promise<unknown> | null>(null);
+	const [other, setOther] = useState<OtherVersion | null>(null);
 
 	const dirty = doc.load.kind === 'ready' && draft !== doc.base;
 	const key = sessionKey(path, paneId);
@@ -454,6 +474,7 @@ export function useTextDocument({
 		setModeNow('view');
 		setSaveState({ kind: 'idle' });
 		raiseConflict(null);
+		setOther(null);
 		setValidation(null);
 		heldStashRef.current = null;
 		loadErrorRef.current = null;
@@ -605,58 +626,65 @@ export function useTextDocument({
 						}
 					}
 					if (op.live()) setValidation(null);
-					// Re-read even for a forced save: "Keep mine" / "Save anyway"
-					// overwrite the version the user was shown, or a missing file,
-					// by choice — never a newer one, and never a file that is no
-					// longer editable text.
-					let bytes: number[] | null = null;
-					try {
-						bytes = (await fsRead(path)).bytes;
-					} catch {
-						bytes = null;
-					}
-					if (op.live() && !op.current()) {
-						// The base was replaced while this save ran. `next` was
-						// made against the old one: write nothing, and show the
-						// conflict if the file differs from the base now shown.
-						const disk = bytes ? classifyReread(bytes, baseRef.current, maxBytes) : null;
-						if (disk?.kind === 'changed') raiseConflict({ kind: 'changed', theirs: disk.text });
-						return;
-					}
-					if (bytes === null) {
-						// Only "Save anyway (recreate it)" writes a missing file.
-						if (answered?.kind !== 'deleted') {
-							if (op.live()) raiseConflict({ kind: 'deleted' });
+					for (let tries = 0; ; tries++) {
+						// Re-read even for a forced save: "Keep mine" / "Save anyway"
+						// overwrite the version the user was shown, or a missing file,
+						// by choice — never a newer one, and never a file that is no
+						// longer editable text.
+						let bytes: number[] | null = null;
+						let print: string | undefined = NO_FILE;
+						try {
+							({ bytes, print } = await fsRead(path));
+						} catch {
+							bytes = null;
+						}
+						if (op.live() && !op.current()) {
+							// The base was replaced while this save ran. `next` was
+							// made against the old one: write nothing, and show the
+							// conflict if the file differs from the base now shown.
+							const disk = bytes ? classifyReread(bytes, baseRef.current, maxBytes) : null;
+							if (disk?.kind === 'changed') raiseConflict({ kind: 'changed', theirs: disk.text });
 							return;
 						}
-					} else {
-						const disk = classifyReread(bytes, base, maxBytes);
-						if (disk.kind === 'refused') {
-							if (op.live()) blockEditing(disk.reason, disk.viewText);
+						if (bytes === null) {
+							// Only "Save anyway (recreate it)" writes a missing file.
+							if (answered?.kind !== 'deleted') {
+								if (op.live()) raiseConflict({ kind: 'deleted' });
+								return;
+							}
+						} else {
+							const disk = classifyReread(bytes, base, maxBytes);
+							if (disk.kind === 'refused') {
+								if (op.live()) blockEditing(disk.reason, disk.viewText);
+								return;
+							}
+							// Keep mine overwrites exactly the "theirs" it was shown.
+							// A file that changed again — or one that came back after
+							// "Save anyway (recreate it)" was offered — is a new
+							// conflict, not something to overwrite unseen.
+							if (
+								disk.kind === 'changed' &&
+								!(answered?.kind === 'changed' && answered.theirs === disk.text)
+							) {
+								if (op.live()) raiseConflict({ kind: 'changed', theirs: disk.text });
+								return;
+							}
+							// Same text on disk: write it back in the file's current
+							// line ending and BOM, not the ones it had when opened.
+							if (disk.kind === 'unchanged') meta = disk.meta;
+						}
+						if (op.live() && (blockedRef.current !== null || !op.current())) return;
+						try {
+							const done = await writeOver(path, encodeForSave(next, meta), print);
+							// Written to since the look above: look again.
+							if (!done && tries < 3) continue;
+							if (!done) throw new Error(KEEPS_CHANGING);
+						} catch (err) {
+							failureRef.current = message(err);
+							outcome = { kind: 'error', message: message(err) };
 							return;
 						}
-						// Keep mine overwrites exactly the "theirs" it was shown.
-						// A file that changed again — or one that came back after
-						// "Save anyway (recreate it)" was offered — is a new
-						// conflict, not something to overwrite unseen.
-						if (
-							disk.kind === 'changed' &&
-							!(answered?.kind === 'changed' && answered.theirs === disk.text)
-						) {
-							if (op.live()) raiseConflict({ kind: 'changed', theirs: disk.text });
-							return;
-						}
-						// Same text on disk: write it back in the file's current
-						// line ending and BOM, not the ones it had when opened.
-						if (disk.kind === 'unchanged') meta = disk.meta;
-					}
-					if (op.live() && (blockedRef.current !== null || !op.current())) return;
-					try {
-						await fsWriteText(path, encodeForSave(next, meta));
-					} catch (err) {
-						failureRef.current = message(err);
-						outcome = { kind: 'error', message: message(err) };
-						return;
+						break;
 					}
 					if (!op.live()) {
 						// The editor unmounted while the write was under way; its
@@ -719,6 +747,108 @@ export function useTextDocument({
 			setSaveState({ kind: 'idle' });
 		});
 	}, [runOp, path, maxBytes, adoptDisk, blockEditing, unblockEditing, raiseConflict]);
+
+	const keepBoth = useCallback(
+		async (use: 'mine' | 'theirs', copy: string): Promise<KeptBoth> => {
+			const result = await runOp('keep-both', async (op): Promise<KeptBoth> => {
+				const shown = conflictRef.current;
+				if (!loadedRef.current || shown?.kind !== 'changed') return 'changed';
+				let outcome: SaveState = { kind: 'idle' };
+				setSaveState({ kind: 'saving' });
+				/** `false`: the name is taken. The first of these is the safe one:
+				 *  until it is done, nothing else has changed. */
+				const keep = async (text: string): Promise<{ print?: string } | null> => {
+					const done = await fsWriteText(copy, text, NO_FILE);
+					if (done && done.outcome !== 'saved') return null;
+					if (op.live()) setOther({ path: copy, whose: use === 'mine' ? 'theirs' : 'mine' });
+					return done ?? {};
+				};
+				try {
+					let bytes: number[];
+					let print: string | undefined;
+					try {
+						({ bytes, print } = await fsRead(path));
+					} catch {
+						if (op.current()) raiseConflict({ kind: 'deleted' });
+						return 'changed';
+					}
+					// A host too old to say what it read would also write over a file.
+					if (print === undefined && (await fsExists(copy))) return 'taken';
+					if (!op.current()) return 'changed';
+					const disk = classifyReread(bytes, baseRef.current, maxBytes);
+					if (disk.kind === 'refused') {
+						blockEditing(disk.reason, disk.viewText);
+						return 'changed';
+					}
+					if (disk.kind === 'unchanged' || disk.text !== shown.theirs) {
+						const theirs = disk.kind === 'changed' ? disk.text : null;
+						raiseConflict(theirs === null ? null : { kind: 'changed', theirs });
+						return 'changed';
+					}
+
+					if (use === 'theirs') {
+						let mine = draftRef.current;
+						let kept = await keep(encodeForSave(mine, metaRef.current));
+						if (!kept) return 'taken';
+						// Typed on while it was written: the copy gets that too.
+						while (draftRef.current !== mine) {
+							mine = draftRef.current;
+							const text = encodeForSave(mine, metaRef.current);
+							const done = await fsWriteText(copy, text, kept.print);
+							if (done && done.outcome !== 'saved') throw new Error(KEEPS_CHANGING);
+							kept = done ?? {};
+						}
+						if (!op.current()) return 'changed';
+						adoptDisk(disk.text, disk.meta, true);
+						unblockEditing();
+						setValidation(null);
+						raiseConflict(null);
+						return 'done';
+					}
+
+					const mine = draftRef.current;
+					const origin = resolveOrigin(draftOriginRef.current);
+					if (validate) {
+						const v = await validate(mine);
+						if (!v.ok) {
+							if (op.live()) setValidation(v);
+							return 'failed';
+						}
+						if (op.live()) setValidation(null);
+					}
+					if (!(await keep(exactText(bytes)))) return 'taken';
+					if (!(await writeOver(path, encodeForSave(mine, disk.meta), print))) {
+						// Written again since. That version is another one: ask again.
+						const again = await fsRead(path).then(
+							(r) => classifyReread(r.bytes, baseRef.current, maxBytes),
+							() => null
+						);
+						if (!op.current()) return 'changed';
+						if (again?.kind === 'refused') blockEditing(again.reason, again.viewText);
+						else if (again?.kind === 'changed') {
+							raiseConflict({ kind: 'changed', theirs: again.text });
+						} else raiseConflict(again ? null : { kind: 'deleted' });
+						return 'changed';
+					}
+					if (!op.live()) {
+						useEditingStore.getState().rebaseStash(key, origin.base, mine, disk.meta);
+						return 'done';
+					}
+					if (!op.current()) return 'changed';
+					origin.savedAs = adoptDisk(mine, disk.meta, false);
+					raiseConflict(null);
+					return 'done';
+				} catch (err) {
+					outcome = { kind: 'error', message: message(err) };
+					return 'failed';
+				} finally {
+					if (op.live()) setSaveState(outcome);
+				}
+			});
+			return result ?? 'changed';
+		},
+		[runOp, path, key, maxBytes, validate, adoptDisk, blockEditing, unblockEditing, raiseConflict]
+	);
 
 	const cancel = useCallback(async () => {
 		await runOp('cancel', async (op) => {
@@ -905,6 +1035,10 @@ export function useTextDocument({
 		save,
 		keepMine,
 		loadTheirs,
+		keepBoth,
+		paneId,
+		other,
+		tellOther: setOther,
 		transform,
 		dismissValidation,
 	};

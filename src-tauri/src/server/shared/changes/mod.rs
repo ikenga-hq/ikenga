@@ -58,6 +58,9 @@ pub mod copies;
 pub mod page_copy;
 mod disk;
 mod parts;
+pub mod history;
+pub mod member_commit;
+pub mod put_version;
 mod read;
 mod write;
 
@@ -85,6 +88,9 @@ pub struct Place {
     pub data: PathBuf,
     /// Everything on the desktop; the daemon's `PathGuard` there.
     pub check: Check,
+    /// The same for what git reads of the repository itself. A share's member
+    /// may see what changed, but [`Self::check`] refuses them its `.git`.
+    pub check_git: Check,
     /// For who changed what. Without it every change is "Not known".
     pub db: Option<sqlx::SqlitePool>,
 }
@@ -247,6 +253,9 @@ pub struct Reply {
     /// The undone commit's message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// A member's commit, which is there by now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub committed: Option<commit::Progress>,
     /// Absent when it couldn't be read just then: what was done, or refused,
     /// holds all the same.
     #[serde(skip_serializing_if = "Option::is_none")]

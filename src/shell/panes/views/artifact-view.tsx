@@ -1,12 +1,7 @@
-import { ArrowUpRight } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { IconButton } from '@/components/ui/icon-button';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { isEditingPath, useEditingStore } from '@/lib/editing/editing-store';
 import { handOverDraft } from '@/lib/editing/kept-drafts';
-import { useShellStore } from '@/lib/shell/shell-store';
 import { useIsSurfaceDetached } from '@/lib/window/detached-surfaces';
-import { canPopOut, popOutSurface } from '@/lib/window/window-two';
-import { showSeatNotice } from '@/shell/companion/seat-notice';
 import { ViewerRouter } from '@/viewer/auto-router';
 import { ArtifactInfoStrip } from '@/viewer/chrome/artifact-info-strip';
 import { ArtifactStoppedPlate } from '@/viewer/chrome/artifact-stopped-plate';
@@ -14,6 +9,7 @@ import { useArtifactDiskWatch } from '@/viewer/chrome/use-artifact-disk-watch';
 import { useViewerServerHealth } from '@/viewer/chrome/use-viewer-server-health';
 import { VersionHistoryPanel } from '@/viewer/history/version-history-panel';
 import { useViewerPaneState } from '@/viewer/viewer-pane-state';
+import { fileSurfaceId } from '../pop-out-file';
 import { DetachedSurfacePlaceholder } from './detached-placeholder';
 
 // Split out of the main bundle exactly like auto-router.tsx does — "Open
@@ -52,32 +48,13 @@ export function ArtifactView({ path, paneId, line, col }: ArtifactViewProps) {
 		}
 	}, [path, line, col]);
 
-	// Pop-out. The path is encoded in the surface_set entry ("viewer:<path>")
-	// so the detached ViewerSurface can extract it from ctx.surfaces[0].
-	// First-colon split only, so absolute paths starting with "/" survive.
-	//
-	// WP-71a (DEC-69d, G-SEATS §4.4): Pop out joins an open Window 2, as the
-	// seat menu's does, and spawns a thin `single-surface` viewer window
-	// (`detached-viewer-…`) only when none is open. `popOutSurface` marks the
-	// surface detached before the IPC (this pane swaps to its placeholder at
-	// once) and un-marks it and re-syncs on failure; the failure is said here.
-	const surfaceId = `viewer:${path}`;
+	// In a window of its own (the pane's ⋯ menu moves it there).
+	const surfaceId = fileSurfaceId(path);
 	const isDetached = useIsSurfaceDetached(surfaceId);
 	// Its editor here has just gone, and left its draft.
 	useEffect(() => {
 		if (isDetached) handOverDraft(path);
 	}, [isDetached, path]);
-	const handlePopOut = useCallback(() => {
-		const name = path.split('/').filter(Boolean).pop() ?? path;
-		popOutSurface(surfaceId, { projectId: useShellStore.getState().activeProject.id, kind: 'viewer' })
-			.then(() => showSeatNotice(`${name} moved to Window 2`))
-			.catch((err: unknown) => {
-				console.warn('pop-out viewer:', err);
-				showSeatNotice(`Couldn’t pop out ${name}: ${err instanceof Error ? err.message : String(err)}`, {
-					variant: 'error',
-				});
-			});
-	}, [path, surfaceId]);
 
 	// D-08 chrome state (designs/pane-chrome.html) — zoom / device preset /
 	// which variant (default renderer, source split, history drawer).
@@ -161,7 +138,12 @@ export function ArtifactView({ path, paneId, line, col }: ArtifactViewProps) {
 		content = <ArtifactStoppedPlate path={path} onRestart={restart} />;
 	} else if (variant === 'history') {
 		content = (
-			<VersionHistoryPanel path={path} onClose={() => setVariant(stateKey, 'default')} />
+			<VersionHistoryPanel
+				path={path}
+				paneId={paneId ?? null}
+				changed={diskReloadKey}
+				onClose={() => setVariant(stateKey, 'default')}
+			/>
 		);
 	} else {
 		content = (
@@ -184,23 +166,10 @@ export function ArtifactView({ path, paneId, line, col }: ArtifactViewProps) {
 		<div
 			className="relative flex h-full w-full flex-col"
 			// G-55 state map: D-08 `artifact` / `artifact-source` (history carries its own root).
-			data-state={variant === 'source' ? 'artifact-source' : variant === 'history' ? undefined : 'artifact'}
+			data-state={
+				variant === 'source' ? 'artifact-source' : variant === 'history' ? undefined : 'artifact'
+			}
 		>
-			{/* Pop-out affordance — floated top-right over the viewer chrome.
-			    Positioned absolute so it overlays the ViewerRouter's own header
-			    without requiring ViewerRouter to know about multi-window. */}
-			{canPopOut() && (
-				<div className="absolute right-2 top-1 z-10">
-					<IconButton
-						onClick={handlePopOut}
-						title="Pop out to Window 2"
-						aria-label="Pop out viewer"
-						className="bg-background/80 backdrop-blur-sm"
-					>
-						<ArrowUpRight className="h-3.5 w-3.5" />
-					</IconButton>
-				</div>
-			)}
 			{stopped && !stoppedStripDismissed && (
 				<ArtifactInfoStrip
 					kind="stopped"
@@ -274,7 +243,10 @@ function DeviceZoomFrame({
 
 	const width = device === '390' ? 390 : 768;
 	return (
-		<div data-state="artifact-device" className="flex h-full w-full flex-col overflow-hidden bg-muted/20">
+		<div
+			data-state="artifact-device"
+			className="flex h-full w-full flex-col overflow-hidden bg-muted/20"
+		>
 			{/* `height: '100%'` (not `min-h-[…]`) so the scaled child's own
 			    percentage-based compensation (see `inner` above) has a definite
 			    ancestor height to resolve against all the way up — a `min-h`/auto

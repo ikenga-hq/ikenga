@@ -357,6 +357,15 @@ export interface FileChange {
 export interface FileReadResult {
 	bytes: number[];
 	mime: string;
+	/** What `bytes` are, to save over them and nothing else (`fsWriteText`). */
+	print?: string;
+}
+
+/** What became of a save. All but `saved` wrote nothing. */
+export interface SaveOutcome {
+	outcome: 'saved' | 'changed' | 'missing';
+	/** Of what was saved: the `expect` of a save over it. */
+	print?: string;
 }
 
 export async function fsRead(path: string): Promise<FileReadResult> {
@@ -397,6 +406,12 @@ export async function fsKind(path: string): Promise<'file' | 'dir' | 'missing'> 
 	return invoke('fs_kind', { path });
 }
 
+/** For each of `names` in the folder `dir`, there or not: whether Git leaves it
+ *  out of a commit. `null`: no repository. Rejects when Git couldn't tell. */
+export async function fsIgnored(dir: string, names: string[]): Promise<(boolean | null)[]> {
+	return invoke('fs_ignored', { dir, names });
+}
+
 export async function fsWrite(path: string, bytes: Uint8Array): Promise<void> {
 	return invoke('fs_write', { path, bytes: Array.from(bytes) });
 }
@@ -420,13 +435,25 @@ const REMOTE_SAVE_TOO_LARGE =
  * saves to roughly 400 KB under the daemon's old 2 MB body default. The desktop
  * `fs_write` command takes `bytes` only, hence the gate. Either way a refused
  * save is loud and writes nothing — never a truncated file.
+ *
+ * With `expect` (the `print` of a read, or `-` for no file) it writes only over that,
+ * and says so when something else is there: comparing and writing are one step
+ * (`server/shared/save_text.rs`).
  */
-export async function fsWriteText(path: string, text: string): Promise<void> {
-	if (!isRemoteWebSession()) return fsWrite(path, new TextEncoder().encode(text));
+export async function fsWriteText(
+	path: string,
+	text: string,
+	expect?: string
+): Promise<SaveOutcome | null> {
+	const only = expect === undefined ? {} : { expect };
+	if (!isRemoteWebSession()) {
+		const bytes = Array.from(new TextEncoder().encode(text));
+		return invoke<SaveOutcome | null>('fs_write', { path, bytes, ...only });
+	}
 	const bodyBytes = new TextEncoder().encode(JSON.stringify(text)).byteLength;
 	if (bodyBytes + RPC_ENVELOPE_SLACK > RPC_BODY_LIMIT_BYTES) throw new Error(REMOTE_SAVE_TOO_LARGE);
 	try {
-		return await invoke<void>('fs_write', { path, content: text });
+		return await invoke<SaveOutcome | null>('fs_write', { path, content: text, ...only });
 	} catch (err) {
 		if (err instanceof Error && /\bHTTP RPC error: 413\b/.test(err.message)) {
 			throw new Error(REMOTE_SAVE_TOO_LARGE);
@@ -1340,6 +1367,25 @@ export interface ViewerHandle {
  */
 export async function viewerServe(rootDir: string, filePath: string): Promise<ViewerHandle> {
 	return invoke('viewer_serve', { rootDir, filePath });
+}
+
+/**
+ * Show the page `filePath` with `text` that isn't saved, as `viewerServe` shows
+ * the saved one. Allowed where the file may be written. With `token`: keep that
+ * one open, with new text if there is any. It ends 90 s after the last call, or
+ * with `viewerStop`.
+ */
+export async function viewerDraft(
+	rootDir: string,
+	filePath: string,
+	what: { text?: string; token?: string }
+): Promise<ViewerHandle> {
+	return invoke('viewer_draft', {
+		rootDir,
+		filePath,
+		text: what.text ?? null,
+		token: what.token ?? null,
+	});
 }
 
 export async function viewerStop(token: string): Promise<void> {
@@ -6271,6 +6317,8 @@ export interface ChangesReply {
 	copy?: string;
 	/** An undone commit's message. */
 	message?: string;
+	/** A commit by someone the project is shared with: it is there by now. */
+	committed?: CommitProgress;
 	/** Absent when it couldn't be read just then; what was done holds. */
 	view?: ChangesView;
 }
@@ -6331,12 +6379,14 @@ export interface SavedCopy {
 	at: number;
 	/** `overtaken`: it was written while a revert was replacing it. `swapped`: a
 	 *  page that was in use, from the studio. */
-	why: 'revert' | 'staged' | 'overtaken' | 'swapped';
+	why: 'revert' | 'staged' | 'overtaken' | 'swapped' | 'restored';
 	who: ChangeWho[];
 	files: string[];
 	/** Space it takes on disk. */
 	bytes: number;
 	restoredAt: number | null;
+	/** When it is deleted, ms. */
+	until: number;
 }
 
 export const changesView = (root: string) => invoke<ChangesView>('changes_view', { root });
@@ -6346,6 +6396,73 @@ export const changesCommitsSince = (root: string, since: string) =>
 	invoke<CommitSummary[] | null>('changes_commits_since', { root, since });
 export const changesShowCommit = (root: string, oid: string) =>
 	invoke<CommitView | null>('changes_show_commit', { root, oid });
+
+/** One commit that changed a file (`changesHistory`). */
+export interface FileVersion {
+	oid: string;
+	/** What the file was called then. */
+	path: string;
+	/** What it was called before that commit, when the commit renamed it. */
+	was: string | null;
+	author: string;
+	/** ms. */
+	at: number;
+	subject: string;
+	kind: 'new' | 'edited' | 'removed' | 'renamed';
+}
+export interface FileHistory {
+	/** `inside`: the project is a folder of a larger repository. */
+	repo: 'yes' | 'none' | 'inside';
+	/** Newest first. */
+	versions: FileVersion[];
+	more: boolean;
+	/** What is on disk isn't in a commit as it is. */
+	uncommitted: boolean;
+	/** Saved copies that hold the file. With the first page only. */
+	copies: { id: string; at: number; why: SavedCopy['why']; who: ChangeWho[] }[];
+}
+export type WhichVersion =
+	| { kind: 'commit'; oid: string; was: string | null }
+	| { kind: 'copy'; id: string }
+	/** Only to be put somewhere: what an edit began with. */
+	| { kind: 'text'; text: string };
+export type VersionContents =
+	| { kind: 'text'; text: string }
+	| { kind: 'nothing' }
+	| { kind: 'binary'; size: number }
+	| { kind: 'large'; size: number }
+	| { kind: 'other' };
+export interface VersionView {
+	after: VersionContents;
+	/** Before that commit. `null` for a saved copy. */
+	before: VersionContents | null;
+}
+/** A file's commits, past renames, and its saved copies. `path` from `root`. */
+export const changesHistory = (root: string, path: string, skip = 0) =>
+	invoke<FileHistory>('changes_history', { root, path, skip });
+/** What one of them says. `path`: what the file was called then. */
+export const changesVersion = (root: string, path: string, which: WhichVersion) =>
+	invoke<VersionView>('changes_version', { root, path, which });
+/** Make `path` say what a version did. `from`: what the file was called then.
+ *  `expect`: the `print` of what is on disk (`fsRead`), or `-` for no file; with
+ *  anything else there it is refused. The file is copied first, and
+ *  `changesRestore` of that `copy` undoes this. */
+export const changesRestoreVersion = (
+	root: string,
+	path: string,
+	from: string,
+	which: WhichVersion,
+	expect: string
+) => invoke<ChangesReply>('changes_restore_version', { root, path, from, which, expect });
+/** Write a version as the new file `name` beside `path`. "already exists" when
+ *  that name is taken. */
+export const changesCopyVersion = (
+	root: string,
+	path: string,
+	from: string,
+	which: WhichVersion,
+	name: string
+) => invoke<string>('changes_copy_version', { root, path, from, which, name });
 export const changesCopies = (root: string) => invoke<SavedCopy[]>('changes_copies', { root });
 export const changesStage = (root: string, items: ChangeItem[], on: boolean) =>
 	invoke<ChangesReply>('changes_stage', { root, items, on });
@@ -6356,8 +6473,15 @@ export const changesRestore = (root: string, copy: string) =>
 export const changesStartTracking = (root: string) =>
 	invoke<ChangesReply>('changes_start_tracking', { root });
 /** Runs the project's own hooks. Only from a press on Commit. */
-export const changesCommit = (root: string, request: CommitRequest) =>
-	invoke<ChangesReply>('changes_commit', { root, request });
+/** Who a commit in a shared project says made it. `email` may be empty. */
+export interface CommitAuthor {
+	name: string;
+	email: string;
+}
+/** The owner's runs the project's checks; follow `view.committing`. With `author`
+ *  it is a member's: nothing of the project runs, and `committed` says so. */
+export const changesCommit = (root: string, request: CommitRequest, author?: CommitAuthor) =>
+	invoke<ChangesReply>('changes_commit', { root, request, ...(author && { author }) });
 export const changesCommitProgress = (root: string, id: string) =>
 	invoke<CommitProgress | null>('changes_commit_progress', { root, id });
 export const changesCommitStop = (root: string, id: string) =>
@@ -6369,6 +6493,8 @@ export const changesDeleteCopies = (root: string, ids: string[]) =>
 export interface CopiesOf {
 	root: string;
 	gone: boolean;
+	/** Absent from an older host, which keeps them for good. */
+	keepDays?: number;
 	copies: number;
 	bytes: number;
 }

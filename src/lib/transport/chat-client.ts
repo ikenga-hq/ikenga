@@ -173,6 +173,7 @@ export class ChatWebSocketClient {
 	private attempt = 0;
 	private nextRetryDelayMs = 1000;
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+	private forgetRetry: (() => void) | null = null;
 	private isExplicitDisconnect = false;
 
 	/** The log this device has drawn, and up to where. */
@@ -329,6 +330,11 @@ export class ChatWebSocketClient {
 		this.reconnectTimer = setTimeout(() => {
 			this.connect();
 		}, delay);
+		this.forgetRetry ??= connectionStateStore.onRetryNow(`chat:${this.sessionId}`, () => {
+			if (!this.reconnectTimer) return false;
+			this.connect();
+			return true;
+		});
 	}
 
 	private send(message: Record<string, unknown>): boolean {
@@ -388,6 +394,8 @@ export class ChatWebSocketClient {
 
 	disconnect(): void {
 		this.isExplicitDisconnect = true;
+		this.forgetRetry?.();
+		this.forgetRetry = null;
 		connectionStateStore.agentTurnEnded(this.sessionId);
 		if (this.reconnectTimer) {
 			clearTimeout(this.reconnectTimer);

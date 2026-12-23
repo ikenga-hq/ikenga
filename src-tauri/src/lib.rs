@@ -62,6 +62,7 @@ pub mod server;
 pub mod transcript;
 // What a viewer preview mount may serve (root bound, single-file mode, credential
 // denylist). Pure path logic shared by the daemon and the desktop viewer server.
+pub mod viewer_draft;
 pub mod viewer_guard;
 
 // --- Desktop facades over the headless `server::shared` substrate ---
@@ -504,6 +505,11 @@ pub fn run() {
             let daemon_info = pty::daemon_client::init_daemon(Some(data_dir.clone()));
             let daemon_state = Arc::new(pty::daemon_client::DaemonState::new(daemon_info));
             app.manage(daemon_state);
+
+            // Saved copies of what was reverted or restored are kept 60 days.
+            tauri::async_runtime::spawn(server::shared::changes::copies::sweep_daily(
+                data_dir.clone(),
+            ));
 
             // Phase 1 (projects-first-class): expire-and-delete sweeper for
             // iyke_locks. 30s cadence; cheap.

@@ -70,6 +70,7 @@ import { PENDING_WINDOW_LABEL } from '@/lib/window/surfaces-topic';
 import { useSeatNotice } from '@/shell/companion/seat-notice';
 import { __resetSessionNumbersForTests } from '@/shell/companion/seat-sessions';
 import { useTerminalStore } from '@/terminal/session-store';
+import { popOutFile } from '../pop-out-file';
 import { ArtifactView } from './artifact-view';
 import { TerminalView } from './terminal-view';
 
@@ -204,7 +205,7 @@ describe('ArtifactView Pop out', () => {
 	it('joins an open Window 2 and spawns nothing', async () => {
 		m.windowJoinSurface.mockResolvedValue('detached-terminal-w2');
 		render(<ArtifactView path={FILE} paneId="L1" />);
-		fireEvent.click(screen.getByRole('button', { name: 'Pop out viewer' }));
+		void popOutFile(FILE);
 		await waitFor(() => expect(surfaceMap()[VIEWER_SURFACE]).toBe('detached-terminal-w2'));
 		expect(m.windowJoinSurface).toHaveBeenCalledWith(VIEWER_SURFACE, PROJECT);
 		expect(m.spawnWindow).not.toHaveBeenCalled();
@@ -213,7 +214,7 @@ describe('ArtifactView Pop out', () => {
 
 	it('spawns its own single-surface viewer window only when no Window 2 is open', async () => {
 		render(<ArtifactView path={FILE} paneId="L1" />);
-		fireEvent.click(screen.getByRole('button', { name: 'Pop out viewer' }));
+		void popOutFile(FILE);
 		await waitFor(() => expect(m.spawnWindow).toHaveBeenCalledTimes(1));
 		const d = m.spawnWindow.mock.calls[0][0] as unknown as Record<string, unknown>;
 		expect(d).toMatchObject({
@@ -227,9 +228,9 @@ describe('ArtifactView Pop out', () => {
 	it('a failed spawn un-marks the surface and says so', async () => {
 		m.spawnWindow.mockRejectedValue(new Error('no window'));
 		render(<ArtifactView path={FILE} paneId="L1" />);
-		fireEvent.click(screen.getByRole('button', { name: 'Pop out viewer' }));
+		void popOutFile(FILE);
 		await waitFor(() => expect(notice()?.variant).toBe('error'));
-		expect(notice()?.message).toBe('Couldn’t pop out readme.md: no window');
+		expect(notice()?.message).toBe('Couldn’t move readme.md to a new window: no window');
 		expect(VIEWER_SURFACE in surfaceMap()).toBe(false);
 		await waitFor(() => expect(screen.getByTestId('viewer')).toBeTruthy());
 	});
@@ -244,12 +245,6 @@ describe('Pop out in a remote browser session (gap rank 16)', () => {
 		render(<TerminalView sessionId="term-3" />);
 		expect(screen.queryByRole('button', { name: 'Pop out terminal' })).toBeNull();
 		expect(screen.getByTestId('xterm')).toBeTruthy();
-	});
-
-	it('ArtifactView offers no Pop out button', () => {
-		m.remote = true;
-		render(<ArtifactView path={FILE} paneId="L1" />);
-		expect(screen.queryByRole('button', { name: 'Pop out viewer' })).toBeNull();
 	});
 
 	it('a stray popOutSurface call rejects without calling the window commands or marking the surface', async () => {

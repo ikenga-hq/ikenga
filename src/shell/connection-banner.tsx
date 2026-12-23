@@ -1,123 +1,191 @@
-import { useEffect, useState } from 'react';
+// The line under the title bar when this browser can't hear from the server:
+// reconnecting, not reached for a while, offline, or its access changed. In the
+// desktop app only the terminals that Ikenga keeps running in the background
+// are reached this way, so there it speaks of those.
+//
+// It says only what is known. What ran on the server when the connection
+// dropped is counted, never assumed to run still. A session that ended isn't
+// said here: the sign-in page covers the window.
+
+import { LoaderCircle, Minus, X } from 'lucide-react';
+import { type ReactNode, useEffect, useState } from 'react';
+
+import { PanelButton } from '@/components/ui/panel-button';
 import { useOnline } from '@/lib/pwa/use-online';
-import { connectionStateStore, type RemoteConnectionInfo } from '@/lib/transport/connection-state';
+import { isBrowserHost } from '@/lib/transport';
+import {
+	connectionStateStore,
+	type RemoteConnectionInfo,
+	RETRY_NOW_GAP_MS,
+} from '@/lib/transport/connection-state';
+import { clock } from '@/shell/people/when';
 
-function plural(n: number, one: string, many: string): string {
-	return `${n} ${n === 1 ? one : many}`;
-}
+/** A drop shorter than this isn't worth a line that comes and goes. */
+const QUIET_MS = 1_500;
+/** After this long it is more than a hiccup. */
+export const LONG_MS = 60_000;
 
-/**
- * Build the "still running on the host" line from what is actually registered.
- *
- * Every number here is counted, never defaulted. An earlier revision fell back
- * to `count || 2` when nothing had registered, so the banner permanently told
- * the user that "2 terminals and 1 agent turns are still running" — a figure
- * taken from the design mockup and presented as live host state.
- */
-export function summarize(info: RemoteConnectionInfo): string {
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+/** "1 terminal and 2 agents were running.", from what is registered here. */
+export function wasRunning(
+	info: Pick<RemoteConnectionInfo, 'activeTerminals' | 'activeAgentTurns'>
+): string {
 	const parts: string[] = [];
-	if (info.activeTerminals > 0) parts.push(plural(info.activeTerminals, 'terminal', 'terminals'));
-	if (info.activeAgentTurns > 0)
-		parts.push(plural(info.activeAgentTurns, 'agent turn', 'agent turns'));
-
-	if (parts.length === 0) return 'Reconnecting to the host.';
-	const subject = parts.join(' and ');
-	const verb =
-		parts.length === 1 && info.activeTerminals + info.activeAgentTurns === 1 ? 'is' : 'are';
-	return `${subject} ${verb} still running on the host.`;
+	if (info.activeTerminals > 0) parts.push(plural(info.activeTerminals, 'terminal'));
+	if (info.activeAgentTurns > 0) parts.push(plural(info.activeAgentTurns, 'agent'));
+	if (parts.length === 0) return '';
+	const one = info.activeTerminals + info.activeAgentTurns === 1;
+	return `${parts.join(' and ')} ${one ? 'was' : 'were'} running.`;
 }
 
-/**
- * Global connection state banner matching locked design D-03
- * (connstate-b-marker.html). Displays when the remote connection is lost.
- */
+function useNow(every: number, on: boolean): number {
+	const [now, setNow] = useState(() => Date.now());
+	useEffect(() => {
+		if (!on) return;
+		setNow(Date.now());
+		const timer = setInterval(() => setNow(Date.now()), every);
+		return () => clearInterval(timer);
+	}, [every, on]);
+	return now;
+}
+
 export function ConnectionBanner() {
 	const [info, setInfo] = useState<RemoteConnectionInfo>(() => connectionStateStore.get());
-	const [countdown, setCountdown] = useState<number>(0);
-	// plans/pwa S1 (W2): offline is said as such — the host is fine, this
-	// device just can't reach it.
-	const online = useOnline();
-
+	/** When the next try is due. */
+	const [due, setDue] = useState(0);
+	const [asked, setAsked] = useState(0);
+	const inBrowser = isBrowserHost();
+	const online = useOnline() || !inBrowser;
+	const [offlineAt, setOfflineAt] = useState<number | null>(null);
+	useEffect(
+		() =>
+			connectionStateStore.subscribe((next) => {
+				setInfo(next);
+				setDue(Date.now() + next.nextRetryDelayMs);
+			}),
+		[]
+	);
 	useEffect(() => {
-		return connectionStateStore.subscribe((nextInfo) => {
-			setInfo(nextInfo);
-			setCountdown(Math.ceil(nextInfo.nextRetryDelayMs / 1000));
-		});
-	}, []);
+		setOfflineAt(online ? null : Date.now());
+		// Back on the network: no need to sit out the rest of the wait.
+		if (online) connectionStateStore.retryNow();
+	}, [online]);
 
-	useEffect(() => {
-		if (info.state !== 'reconnecting' || countdown <= 0) return;
-		const timer = setInterval(() => {
-			setCountdown((prev) => (prev > 1 ? prev - 1 : 0));
-		}, 1000);
-		return () => clearInterval(timer);
-	}, [info.state, countdown]);
+	const down = info.state !== 'connected';
+	const now = useNow(500, down);
+	const host = window.location.hostname;
+	const from = info.since ?? offlineAt;
+	const screen = from === null ? '' : ` This screen is from ${clock(from)}.`;
 
-	// G-ACCESS §3.10: a socket closed on purpose says so, not "reconnecting".
-	if (info.access) {
-		const revoked = info.access.kind === 'revoked';
+	if (info.access?.kind === 'revoked') return null;
+	if (!online) {
 		return (
-			<div
-				className="flex items-center gap-2.5 px-4 py-2 text-xs border-b"
-				style={{
-					background: revoked
-						? 'var(--danger-soft)'
-						: 'var(--warning-soft, rgba(234, 179, 8, 0.12))',
-					borderColor: 'var(--border-soft, rgba(234, 179, 8, 0.25))',
-					fontSize: 'var(--text-body-sm, 13px)',
-				}}
-				data-testid="connection-banner"
-				data-state={revoked ? 'connection-access-revoked' : 'connection-access-changed'}
-			>
-				<span
-					className="w-1.5 h-1.5 rounded-full flex-shrink-0"
-					style={{ background: revoked ? 'var(--danger)' : 'var(--warning, #eab308)' }}
-				/>
-				<b
-					className="font-semibold"
-					style={{ color: revoked ? 'var(--danger)' : 'var(--warning, #eab308)' }}
-				>
-					{revoked ? 'Signed out' : 'Access changed'}
-				</b>
-				<span className="text-muted-foreground">
-					{revoked
-						? "— this device's access was revoked or its session ended. Sign in again; your work keeps running on the host."
-						: "— reconnecting with this device's new permissions. If it doesn't come back, this device no longer has access here."}
-				</span>
-			</div>
+			<Line state="offline" mark={<Minus />} title="You’re offline.">
+				Agents on {host} don’t need this device to keep working.{screen}
+			</Line>
 		);
 	}
+	if (info.access) {
+		return (
+			<Line state="access-changed" mark={<Spin />} title="Your access changed.">
+				Reconnecting with what this device may do now.
+			</Line>
+		);
+	}
+	const gone = info.since === null ? 0 : now - info.since;
+	if (!down || gone < QUIET_MS) return null;
 
-	if (info.state === 'connected') return null;
+	const left = Math.max(0, Math.ceil((due - now) / 1000));
+	const trying = left === 0 || now - asked < RETRY_NOW_GAP_MS;
+	const next =
+		info.state === 'disconnected'
+			? ''
+			: trying
+				? ' Trying again now.'
+				: ` Trying again in ${left} s.`;
+	const button = (
+		<PanelButton
+			kind="outline"
+			aria-disabled={trying || undefined}
+			onClick={() => {
+				if (!trying && connectionStateStore.retryNow()) setAsked(Date.now());
+			}}
+		>
+			{gone < LONG_MS ? 'Try now' : 'Try again'}
+		</PanelButton>
+	);
+	if (gone < LONG_MS && info.state === 'reconnecting') {
+		return (
+			<Line
+				state="reconnecting"
+				mark={<Spin />}
+				title={inBrowser ? 'Reconnecting.' : 'Reconnecting to your terminals.'}
+				ticking={next}
+				action={button}
+			>
+				{wasRunning(info)}
+			</Line>
+		);
+	}
+	return (
+		<Line
+			state="unreachable"
+			mark={<X className="text-[var(--danger-mark)]" />}
+			title={
+				inBrowser
+					? `Couldn’t reach ${host}.`
+					: 'Couldn’t reach the part of Ikenga that keeps terminals running in the background.'
+			}
+			ticking={next}
+			action={info.state === 'reconnecting' ? button : null}
+		>
+			{inBrowser
+				? `It may be off or asleep.${screen}`
+				: from !== null && `What your terminals show is from ${clock(from)}.`}
+		</Line>
+	);
+}
 
+const Spin = () => <LoaderCircle className="animate-spin motion-reduce:animate-none" />;
+
+function Line({
+	state,
+	mark,
+	title,
+	ticking,
+	action,
+	children,
+}: {
+	state: string;
+	mark: ReactNode;
+	title: string;
+	/** Changes every second: seen, and not read out each time. */
+	ticking?: string;
+	action?: ReactNode;
+	children: ReactNode;
+}) {
 	return (
 		<div
-			className="flex items-center gap-2.5 px-4 py-2 text-xs border-b transition-colors"
-			style={{
-				background: 'var(--warning-soft, rgba(234, 179, 8, 0.12))',
-				borderColor: 'var(--border-soft, rgba(234, 179, 8, 0.25))',
-				fontSize: 'var(--text-body-sm, 13px)',
-			}}
 			data-testid="connection-banner"
+			data-state={`connection-${state}`}
+			className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-[var(--bg-raised)] px-4 py-1.5 text-[13px] text-foreground"
 		>
-			<span
-				className="w-1.5 h-1.5 rounded-full animate-pulse flex-shrink-0"
-				style={{ background: 'var(--warning, #eab308)' }}
-			/>
-			<b className="font-semibold" style={{ color: 'var(--warning, #eab308)' }}>
-				{!online ? 'Offline' : info.state === 'reconnecting' ? 'Reconnecting' : 'Disconnected'}
-			</b>
-			<span className="text-muted-foreground">
-				— {online ? summarize(info) : "Can't reach the Ikenga server from this device."}
+			<span aria-hidden className="shrink-0 text-muted-foreground [&>svg]:h-3.5 [&>svg]:w-3.5">
+				{mark}
 			</span>
-			<span
-				className="ml-auto font-mono text-[10px]"
-				style={{ color: 'var(--fg-faint, rgba(255, 255, 255, 0.4))' }}
-			>
-				{info.state === 'reconnecting'
-					? `attempt ${info.attempt} · next in ${countdown}s`
-					: 'connection dropped'}
-			</span>
+			<p className="m-0 min-w-0 flex-1 basis-48">
+				<span role="status">
+					<b className="font-semibold">{title}</b>{' '}
+					<span className="text-muted-foreground">{children}</span>
+				</span>
+				{ticking && (
+					<span aria-hidden className="text-muted-foreground">
+						{ticking}
+					</span>
+				)}
+			</p>
+			{action}
 		</div>
 	);
 }

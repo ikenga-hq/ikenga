@@ -69,6 +69,7 @@ class FsSocketClient {
 	private open = false;
 	private attempt = 0;
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+	private forgetRetry: (() => void) | null = null;
 
 	/** Handle id → handle. The id callers hold. */
 	private handles = new Map<string, Handle>();
@@ -288,13 +289,24 @@ class FsSocketClient {
 			return;
 		}
 		const delay = Math.min(1000 * 2 ** (this.attempt - 1), MAX_BACKOFF_MS);
-		this.reconnectTimer = setTimeout(() => {
-			this.reconnectTimer = null;
-			this.connect();
-		}, delay);
+		this.reconnectTimer = setTimeout(() => this.retry(), delay);
+		this.forgetRetry ??= connectionStateStore.onRetryNow('fs', () => {
+			if (!this.reconnectTimer) return false;
+			clearTimeout(this.reconnectTimer);
+			this.attempt -= 1;
+			this.retry();
+			return true;
+		});
+	}
+
+	private retry(): void {
+		this.reconnectTimer = null;
+		this.connect();
 	}
 
 	private close(): void {
+		this.forgetRetry?.();
+		this.forgetRetry = null;
 		if (this.reconnectTimer) {
 			clearTimeout(this.reconnectTimer);
 			this.reconnectTimer = null;

@@ -2,7 +2,7 @@
 //
 // `openShare` (shared-with-you.tsx) and the invite page reload the app into
 // share mode, so the intent is carried across the reload in sessionStorage
-// and consumed once by `ShareModeBanner` on the reloaded page (never on the
+// and consumed once by `ShareSession` on the reloaded page (never on the
 // page that set it), after the workspace has restored its layout.
 
 import { whenLayoutRestored } from '@/lib/panes/layout-restored';
@@ -66,7 +66,7 @@ function readMarker(): string | null {
 /**
  * The marker as this page load found it. The landing belongs to the NEXT
  * load: the invite page (and `openShare`) enter share mode, which the
- * already-mounted `ShareModeBanner` hears at once, then mark and reload.
+ * already-mounted `ShareSession` hears at once, then mark and reload.
  * Read live, the marker was consumed by that page, whose open was then
  * thrown away by its own reload, and the reloaded app never landed.
  */

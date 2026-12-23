@@ -13,6 +13,7 @@ import {
 	type ChangesReply,
 	type ChangeWho,
 	type ChangesView,
+	type CommitAuthor,
 	changesView,
 	isRemoteWebSession,
 } from '@/lib/tauri-cmd';
@@ -51,6 +52,8 @@ export const errorText = (e: unknown) => (e instanceof Error ? e.message : Strin
 export function useMay(): {
 	write: boolean;
 	commit: boolean;
+	/** Shared with this person: the account name to suggest for their commits. */
+	member: string | null;
 	/** Why not to `write`. */
 	why: string;
 	/** Why saved copies can't be deleted, or `null`. */
@@ -66,12 +69,20 @@ export function useMay(): {
 	});
 	return useMemo(() => {
 		const why = 'Only an owner can let you commit or revert.';
-		if (!remote) return { write: true, commit: true, why, keep: null };
-		if (!data) return { write: !isPending, commit: !isPending, why, keep: isPending ? '' : null };
+		if (!remote) return { write: true, commit: true, member: null, why, keep: null };
+		if (!data)
+			return {
+				write: !isPending,
+				commit: !isPending,
+				member: null,
+				why,
+				keep: isPending ? '' : null,
+			};
 		const no = disabledReason('changes_stage', data);
 		return {
 			write: !no,
 			commit: !disabledReason('changes_commit', data),
+			member: data.share ? data.principal.username : null,
 			// Outside a share it is this device or sign-in that is limited.
 			why: data.share || !no ? why : `${no}.`,
 			keep: data.share
@@ -180,4 +191,27 @@ export function useWho(): WhoLooks {
 			stateOf,
 		};
 	}, [roster, states]);
+}
+
+const AUTHOR_KEY = 'ikenga.commit-author';
+
+/** The name a member's commits carry, kept on this device. `null` for the owner. */
+export function useAuthor(member: string | null) {
+	const [kept, setKept] = useState<CommitAuthor | null>(() => {
+		try {
+			const v = JSON.parse(localStorage.getItem(AUTHOR_KEY) ?? 'null');
+			return typeof v?.name === 'string' && typeof v.email === 'string' ? v : null;
+		} catch {
+			return null;
+		}
+	});
+	const set = useCallback((author: CommitAuthor) => {
+		setKept(author);
+		try {
+			localStorage.setItem(AUTHOR_KEY, JSON.stringify(author));
+		} catch {
+			// Asked again next time.
+		}
+	}, []);
+	return { author: member === null ? null : (kept ?? { name: member, email: '' }), set };
 }
