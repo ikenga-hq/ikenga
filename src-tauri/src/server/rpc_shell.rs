@@ -138,7 +138,7 @@ pub(crate) const SHARE_REFUSAL: &str = "not_found: no such file or folder in thi
 
 /// Whether a resolution is for a read (which a file share's sibling
 /// directory admits), for git's own reading of a repository, or anything else.
-/// Under a share only the first two reach into a `.git`.
+/// Under a share only git itself reaches into a `.git`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
     Any,
@@ -589,13 +589,14 @@ impl PathGuard {
         self.check_reserved(canonical)
     }
 
-    /// People a project is shared with can't write into its `.git` folder. Git
-    /// takes its settings from there, and Changes doesn't show what is in it.
-    /// Asked of the path as the caller spelled it and of where it leads: a part
-    /// of either may be the `.git`, folder or file. Everything that isn't a
-    /// read counts as a write, so a new command has this without asking.
+    /// People a project is shared with don't get into its `.git` folder. Git
+    /// takes its settings from there, a remote's address may hold a password,
+    /// and Changes doesn't show what is in it. Asked of the path as the caller
+    /// spelled it and of where it leads: a part of either may be the `.git`,
+    /// folder or file. Only [`Self::check_git`] is let through, so a new command
+    /// has this without asking.
     fn check_spelling(&self, path: &Path, access: Access) -> Result<(), String> {
-        let (Some(narrow), Access::Any) = (self.narrow.as_deref(), access) else {
+        let (Some(narrow), Access::Any | Access::Read) = (self.narrow.as_deref(), access) else {
             return Ok(());
         };
         // Where the project itself is isn't the member's doing.
@@ -2872,7 +2873,7 @@ mod tests {
     }
 
     #[test]
-    fn a_share_never_writes_into_a_git_folder() {
+    fn a_share_never_gets_into_a_git_folder() {
         let (_tmp, project, _other, guard) = share_fixture();
         let s = |p: &str| project.join(p).to_string_lossy().into_owned();
         std::fs::create_dir_all(project.join(".git/hooks")).unwrap();
@@ -2904,6 +2905,8 @@ mod tests {
             for spelled in [p.to_string(), s(p)] {
                 assert!(tree.resolve(&spelled).is_err(), "{spelled}");
                 assert!(tree.resolve_deep(&spelled).is_err(), "{spelled}");
+                assert!(tree.resolve_read(&spelled).is_err(), "{spelled}");
+                assert!(tree.resolve_deep_read(&spelled).is_err(), "{spelled}");
             }
             assert!(tree.check_maybe_missing(&project.join(p)).is_err(), "{p}");
             assert!(tree.check(&project.join(p)).is_err() || p.starts_with("store"), "{p}");
@@ -2911,9 +2914,9 @@ mod tests {
         for p in [".gitignore", ".github/x.yml", "a.git/x", "git~x/y", "docs/git", "new/a"] {
             assert!(tree.resolve_deep(&s(p)).is_ok(), "{p}");
         }
-        // Git still reads it, and so does a file being looked at.
+        assert!(tree.resolve_read(&s(".gitignore")).is_ok());
+        // Git itself still reads it.
         assert!(tree.check_git(&project.join(".git/config")).is_ok());
-        assert!(tree.resolve_read(&s(".git/hooks")).is_ok());
         // Nor is a folder that holds one thrown away.
         assert!(tree.check_subtree_removable(&project.join("lib")).is_err());
         assert!(tree.check_subtree_removable(&project.join("docs")).is_ok());
