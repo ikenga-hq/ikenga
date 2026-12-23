@@ -25,7 +25,7 @@ use super::{
     asks, Actor, HostError, LiveState, PromptOutcome, QueuedPrompt, SessionHandle, Shared, Status,
 };
 use crate::access::KeepAlive;
-use crate::server::shared::acp_mode::AcpSessionMode;
+use crate::server::shared::acp_mode::{AcpSessionMode, MODE_DEFAULT};
 use crate::server::shared::chi_exec::{self, now_iso};
 use crate::server::shared::chi_runner;
 
@@ -261,9 +261,16 @@ struct Session {
 /// process left open.
 pub(super) async fn open(
     shared: Arc<Shared>,
-    row: SessionRow,
+    mut row: SessionRow,
 ) -> Result<Arc<SessionHandle>, String> {
     let driver = shared.driver(&row.engine_id).map_err(|e| e.message)?;
+    // The row can be written by `db_exec`: that must not be a way to skip
+    // everything, so nobody's choice of that outlives this process.
+    let stored = row.clone();
+    let stopped_skipping = super::skips_everything(&row.mode);
+    if stopped_skipping || super::parse_mode(&row.mode, driver.capabilities().modes).is_err() {
+        row.mode = MODE_DEFAULT.to_string();
+    }
     shared.env.ensure_cache_dir()?;
     let (dir, id) = (shared.env.cache_dir.clone(), row.id.clone());
     let (log, scan, created) = tokio::task::spawn_blocking(move || EventLog::open(&dir, &id))
@@ -298,7 +305,7 @@ pub(super) async fn open(
     });
     let mut session = Session {
         driver,
-        saved: row.clone(),
+        saved: stored,
         row,
         log,
         files,
@@ -331,6 +338,14 @@ pub(super) async fn open(
         shared,
     };
     session.recover(scan, created).await;
+    if stopped_skipping {
+        session.mode_is(MODE_DEFAULT);
+        session.emit(notice(
+            "asks_again",
+            "Ikenga was restarted, so this conversation asks first again.",
+        ));
+        session.changed().await;
+    }
     tokio::spawn(session.run(commands));
     Ok(handle)
 }
@@ -706,8 +721,7 @@ impl Session {
         let spec = StartSpec {
             cwd: self.row.cwd.clone(),
             model: self.row.model.clone(),
-            // Checked again: the row can be written by `db_exec`.
-            mode: super::parse_mode(&self.row.mode).unwrap_or_default(),
+            mode: self.mode(),
             resume: self.row.external_id.clone(),
             attachments_dir: self.files.readable_dir(),
         };
@@ -1242,7 +1256,7 @@ impl Session {
         let start = TerminalStart {
             cwd: &self.row.cwd,
             model: self.row.model.as_deref(),
-            mode: super::parse_mode(&self.row.mode).unwrap_or_default(),
+            mode: self.mode(),
             resume: external_id,
             settings: settings.as_deref(),
         };
@@ -1421,6 +1435,7 @@ impl Session {
                 tool,
                 input,
                 tool_call_id,
+                ..
             } => self.ask(request_id, tool, input, tool_call_id).await,
             DriverEvent::Question {
                 request_id,
@@ -1438,7 +1453,10 @@ impl Session {
                 }
                 "mode" => {
                     if let Some(mode) = self.before_mode.take() {
-                        self.mode_is(&mode);
+                        // The engine asks again from the moment it was told
+                        // to, whatever became of the mode that was to follow.
+                        let skipped = super::skips_everything(&mode);
+                        self.mode_is(if skipped { MODE_DEFAULT } else { &mode });
                     }
                     self.emit(notice("mode_refused", &message));
                     self.changed().await;
@@ -1876,6 +1894,10 @@ impl Session {
             // Handled by the loop, which they end.
             Command::Shutdown { .. } | Command::Delete { .. } => {}
         }
+    }
+
+    fn mode(&self) -> AcpSessionMode {
+        AcpSessionMode::from_acp_id(&self.row.mode).unwrap_or_default()
     }
 
     fn mode_is(&mut self, mode: &str) {

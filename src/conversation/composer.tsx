@@ -1,6 +1,15 @@
 // The foot of a conversation: the queue, and writing the next message
 // (docs/chat/spec.md §9.2).
-import { Archive, Info, Lock, Pause, Square, SquareTerminal, WifiOff } from 'lucide-react';
+import {
+	Archive,
+	Info,
+	Lock,
+	Pause,
+	ShieldOff,
+	Square,
+	SquareTerminal,
+	WifiOff,
+} from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 
 import { cn } from '@/components/ui/utils';
@@ -10,6 +19,7 @@ import { clearDraft, restoreDraft } from './drafts';
 import { EngineMenu } from './engine-menu';
 import type { SessionFile } from './files';
 import { MessageBox, useAboveKeyboard } from './message-box';
+import { NOT_FROM_HERE, SKIP } from './modes';
 import { Btn, EngineMark, engineName, openRequests } from './parts';
 import { Queue } from './queue';
 import { InTerminal } from './terminal';
@@ -171,6 +181,17 @@ export function Composer({ view, touch }: ComposerProps) {
 					editable={!closed}
 					onEmptied={() => input.current?.focus({ preventScroll: true })}
 				/>
+				{session?.mode === SKIP && (
+					<div className="cvw-skips" role="note">
+						<ShieldOff aria-hidden="true" />
+						<span>{engine} runs everything here without asking.</span>
+						{can?.set_mode && (
+							<Btn off={!connected} onClick={() => actions.setMode('default')}>
+								Ask first again
+							</Btn>
+						)}
+					</div>
+				)}
 				{children}
 				{view.refused && !closed && (
 					<p className="cvw-hint bad" role="alert">
@@ -241,9 +262,10 @@ export function Composer({ view, touch }: ComposerProps) {
 								onModel={actions.setModel}
 								mode={session.mode}
 								modes={capabilities.modes}
-								modeBlocked={() =>
-									can?.set_mode ? null : 'Changing this needs permission to approve.'
-								}
+								modeBlocked={(m) => {
+									if (!can?.set_mode) return 'Changing this needs permission to approve.';
+									return m === SKIP && !can.skip_everything ? NOT_FROM_HERE : null;
+								}}
 								onMode={actions.setMode}
 								touch={touch}
 								disabled={!connected}

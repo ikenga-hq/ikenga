@@ -52,6 +52,13 @@ pub(super) fn actor(ctx: Option<&AccessCtx>) -> Actor {
     }
 }
 
+/// [`session_host::skips_everything`]: signed in as themselves, not a linked
+/// device. Unknown is no.
+pub(super) fn may_skip_everything(ctx: Option<&AccessCtx>) -> bool {
+    ctx.is_some_and(|c| c.share.is_none())
+        && matches!(actor(ctx).via.as_str(), "session" | "operator")
+}
+
 /// The session, if this caller may see it. A share sees the ones inside the
 /// shared project; any other gets the answer a missing one gets.
 pub(super) async fn open_for(
@@ -116,6 +123,9 @@ pub(super) async fn create(state: &AppState, ctx: Option<&AccessCtx>, args: &Val
                 "forbidden",
                 "Choosing this mode needs permission to approve.",
             ));
+        }
+        if new.skips_everything() && !may_skip_everything(ctx) {
+            return Err(session_host::not_from_here());
         }
         check_cwd(state, new.cwd.as_deref())?;
         let session = host(state)?.create(new).await?;

@@ -50,21 +50,30 @@ struct Daemon {
 struct Who {
     caps: &'static str,
     share: Option<&'static str>,
+    /// A linked device, not somebody signed in.
+    linked: bool,
 }
 
 const PHONE: Who = Who {
     caps: FULL,
     share: None,
+    linked: true,
 };
 const LAPTOP: Who = PHONE;
+const SIGNED_IN: Who = Who {
+    linked: false,
+    ..PHONE
+};
 const VIEWER: Who = Who {
     caps: VIEW,
     share: None,
+    linked: true,
 };
 /// A share whose member's own caps are everything: the share is what stops it.
 const REVIEWER: Who = Who {
     caps: FULL,
     share: Some("reviewer"),
+    linked: true,
 };
 
 impl Who {
@@ -74,8 +83,10 @@ impl Who {
             ("authorization", format!("Bearer {TOKEN}")),
             ("x-ikenga-principal", id()),
             ("x-ikenga-caps", self.caps.to_string()),
-            ("x-ikenga-device-name", "Ned%27s%20phone".to_string()),
         ];
+        if self.linked {
+            h.push(("x-ikenga-device-name", "Ned%27s%20phone".to_string()));
+        }
         if let Some(role) = self.share {
             h.extend([
                 ("x-ikenga-share-project", shared.to_string()),
@@ -502,6 +513,7 @@ async fn a_device_that_cannot_approve_cannot_loosen_the_mode() {
     let sender = Who {
         caps: "files,sessions,dispatch",
         share: None,
+        linked: true,
     };
     let args = |mode: &str| json!({ "cwd": d.project.to_string_lossy(), "mode": mode });
     let res = d.rpc(sender, "session_create", args("auto")).await;
@@ -511,10 +523,50 @@ async fn a_device_that_cannot_approve_cannot_loosen_the_mode() {
     let mut dev = d.attach(sender, row["id"].as_str().unwrap(), None).await;
     assert_eq!(
         dev.until_type("hello").await["can"],
-        json!({"send": true, "set_mode": false, "reason": null})
+        json!({"send": true, "set_mode": false, "skip_everything": false, "reason": null})
     );
     dev.send(json!({"type": "set_mode", "mode": "auto"})).await;
     assert_eq!(dev.until_type("error").await["code"], "forbidden");
+}
+
+/// Whoever finds a phone can't switch off what protects from that.
+#[tokio::test]
+async fn only_somebody_signed_in_can_skip_everything() {
+    let d = daemon().await;
+    d.enable().await;
+    let mode = "bypassPermissions";
+    let args = json!({ "cwd": d.project.to_string_lossy(), "mode": mode });
+    for who in [PHONE, REVIEWER] {
+        let res = d.rpc(who, "session_create", args.clone()).await;
+        assert_eq!(res["ok"], false, "{res}");
+    }
+    let id = d.session(&d.project).await;
+    let mut phone = d.attach(PHONE, &id, None).await;
+    let can = phone.until_type("hello").await["can"].clone();
+    assert_eq!(can["set_mode"], true);
+    assert_eq!(can["skip_everything"], false);
+    let set = |mode: &str| json!({ "type": "set_mode", "mode": mode });
+    phone.send(set(mode)).await;
+    assert_eq!(phone.until_type("error").await["code"], "forbidden");
+
+    let mut desk = d.attach(SIGNED_IN, &id, None).await;
+    let hello = desk.until_type("hello").await;
+    assert_eq!(hello["can"]["skip_everything"], true);
+    assert_eq!(hello["session"]["mode"], "default");
+    desk.send(set(mode)).await;
+    desk.until_type("ack").await;
+    phone
+        .until("it on the phone", |v| v["session"]["mode"] == mode)
+        .await;
+    // Off is for everyone who may answer.
+    phone.send(set("default")).await;
+    phone.until_type("ack").await;
+    desk.until("it on the desk", |v| {
+        v["type"] == "state" && v["session"]["mode"] == "default"
+    })
+    .await;
+    let row = d.ok(SIGNED_IN, "session_create", args).await;
+    assert_eq!(row["mode"], mode);
 }
 
 #[tokio::test]
@@ -526,7 +578,7 @@ async fn a_view_only_device_watches_and_nothing_else() {
     let hello = tv.until_type("hello").await;
     assert_eq!(
         hello["can"],
-        json!({"send": false, "set_mode": false, "reason": "view_only"})
+        json!({"send": false, "set_mode": false, "skip_everything": false, "reason": "view_only"})
     );
     for m in [
         json!({"type":"prompt","client_id":"x","content":[{"type":"text","text":"hi"}]}),
@@ -705,6 +757,7 @@ async fn searching_needs_what_reading_needs() {
     let nobody = Who {
         caps: "files",
         share: None,
+        linked: true,
     };
     let args = json!({ "query": "walrus" });
     let refused = d.rpc(nobody, "session_search", args.clone()).await;
@@ -723,6 +776,7 @@ async fn a_conversation_in_a_terminal_is_read_only_everywhere() {
     let sender = Who {
         caps: "sessions,dispatch",
         share: None,
+        linked: true,
     };
     let d = daemon().await;
     d.enable().await;
@@ -876,10 +930,7 @@ async fn what_it_cannot_do_is_said() {
         ),
         (json!({"type":"prompt"}), "invalid_request"),
         (json!({"type":"made_up"}), "invalid_request"),
-        (
-            json!({"type":"set_mode","mode":"bypassPermissions"}),
-            "invalid_mode",
-        ),
+        (json!({"type":"set_mode","mode":"yolo"}), "invalid_mode"),
         (json!({"type":"unqueue","client_id":"zz"}), "not_queued"),
         (
             json!({"type":"answer_question","request_id":"zz","answers":{"a":"b"}}),
@@ -1026,6 +1077,7 @@ async fn attachments_follow_the_access_rules() {
     let nothing = Who {
         caps: "files",
         share: None,
+        linked: true,
     };
     assert_eq!(d.http(nothing, "GET", &at(&id, &sent), "").await.0, 403);
     let mut anyone = Request::builder().uri(at(&id, &sent));

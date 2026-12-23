@@ -1,9 +1,16 @@
 // The model and the mode, as far as the engine lets them change
 // (docs/chat/spec.md §5): what it can't do is absent, what this person can't do
 // stays, with the reason.
-import { SlidersHorizontal } from 'lucide-react';
-import { Fragment } from 'react';
+import { ShieldOff, SlidersHorizontal } from 'lucide-react';
+import { Fragment, useState } from 'react';
 
+import {
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogTitle,
+} from '@/components/ui/dialog';
 import {
 	DropdownMenu,
 	DropdownMenuContent,
@@ -15,18 +22,12 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/components/ui/utils';
 import { defaultModelForRole, findModel } from '@/lib/model-catalog';
+import { personOnly } from '@/lib/person-only';
 import { byProvider, modelName, useEngineModels } from './engine-models';
-import { Btn } from './parts';
+import { loosens, MODES, modeName, SKIP } from './modes';
+import { Btn, engineName } from './parts';
 import { useSheet } from './use-sheet';
 
-const MODES: Record<string, { label: string; detail: string }> = {
-	default: { label: 'Ask first', detail: 'Asks before it runs commands or edits files.' },
-	auto: {
-		label: 'Accept edits',
-		detail: 'Edits files in this project without asking. Still asks for commands.',
-	},
-	plan: { label: 'Plan only', detail: 'Reads and plans. Changes nothing.' },
-};
 const ORDER = Object.keys(MODES);
 
 export function EngineMenu({
@@ -58,6 +59,7 @@ export function EngineMenu({
 	disabled: boolean;
 }) {
 	const sheet = useSheet(touch);
+	const [asking, setAsking] = useState(false);
 	const claude = engine === 'claude-code';
 	const known = useEngineModels(engine, cwd, sheet.open && canSetModel);
 	const listed = canSetModel ? known.models : [];
@@ -70,7 +72,12 @@ export function EngineMenu({
 
 	// Another engine's default is its own affair: it isn't named until chosen.
 	const current = canSetModel ? (using ? modelName(using) : 'Default model') : null;
-	const modeName = offered.length > 0 ? (MODES[mode]?.label ?? mode) : null;
+	const inMode = offered.length > 0 ? modeName(mode) : null;
+	const choose = (m: string) => {
+		if (m === mode || modeBlocked(m)) return;
+		if (m === SKIP) setAsking(true);
+		else onMode(m);
+	};
 	// Its models come while the menu is open, and can be hundreds: the modes go
 	// above them, and nothing may move under the finger as they arrive.
 	const loads = canSetModel && !claude;
@@ -104,10 +111,7 @@ export function EngineMenu({
 	const modePart = offered.length > 0 && (
 		<>
 			<DropdownMenuLabel>Mode</DropdownMenuLabel>
-			<DropdownMenuRadioGroup
-				value={mode}
-				onValueChange={(m) => m !== mode && !modeBlocked(m) && onMode(m)}
-			>
+			<DropdownMenuRadioGroup value={mode} onValueChange={choose}>
 				{offered.map((m) => {
 					const blocked = m === mode ? null : modeBlocked(m);
 					return (
@@ -117,9 +121,10 @@ export function EngineMenu({
 							value={m}
 							aria-disabled={blocked ? true : undefined}
 							onSelect={(e) => blocked && e.preventDefault()}
+							{...(loosens(m) ? personOnly : {})}
 						>
 							<span>
-								{MODES[m]?.label ?? m}
+								{modeName(m)}
 								<small>{blocked ?? MODES[m]?.detail}</small>
 							</span>
 						</DropdownMenuRadioItem>
@@ -128,33 +133,70 @@ export function EngineMenu({
 			</DropdownMenuRadioGroup>
 		</>
 	);
+	const name = engineName(engine);
 	return (
-		<DropdownMenu {...sheet.menu}>
-			<DropdownMenuTrigger asChild disabled={disabled} {...sheet.trigger}>
-				<Btn
-					look="ghost"
-					className="cvw-engine"
-					aria-label={[
-						current && (using ? `Model ${current}` : current),
-						modeName && `mode ${modeName}`,
-					]
-						.filter(Boolean)
-						.join(', ')}
+		<>
+			<Dialog open={asking} onOpenChange={setAsking}>
+				<DialogContent
+					className={cn('cvw-sure sm:max-w-md', touch && 'cvw-touch')}
+					showCloseButton={false}
 				>
-					<SlidersHorizontal aria-hidden="true" />
-					{current && <span>{current}</span>}
-					{modeName && <span className="mode">{modeName}</span>}
-				</Btn>
-			</DropdownMenuTrigger>
-			<DropdownMenuContent
-				className={cn('cvw-menu', touch && 'cvw-touch', loads && 'loads')}
-				side="top"
-				align="start"
-			>
-				{loads ? modePart : modelPart}
-				{(models.length > 0 || note) && offered.length > 0 && <DropdownMenuSeparator />}
-				{loads ? modelPart : modePart}
-			</DropdownMenuContent>
-		</DropdownMenu>
+					<DialogTitle>Skip all permissions?</DialogTitle>
+					<DialogDescription className="text-foreground">
+						{name} will run every command and edit every file without asking, in this conversation
+						only. That includes deleting files, pushing code and sending data to the internet, also
+						when something it reads tells it to.
+					</DialogDescription>
+					<p className="text-muted-foreground text-sm">
+						What your own rules forbid stays forbidden. It asks first again when you change the mode
+						back, from any device, or when Ikenga restarts.
+					</p>
+					<DialogFooter>
+						<Btn onClick={() => setAsking(false)}>Keep asking</Btn>
+						<Btn
+							className="bad"
+							{...personOnly}
+							onClick={() => {
+								setAsking(false);
+								onMode(SKIP);
+							}}
+						>
+							Skip all permissions
+						</Btn>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+			<DropdownMenu {...sheet.menu}>
+				<DropdownMenuTrigger asChild disabled={disabled} {...sheet.trigger}>
+					<Btn
+						look="ghost"
+						className={cn('cvw-engine', mode === SKIP && 'skips')}
+						aria-label={[
+							current && (using ? `Model ${current}` : current),
+							inMode && `mode ${inMode}`,
+						]
+							.filter(Boolean)
+							.join(', ')}
+					>
+						{mode === SKIP ? (
+							<ShieldOff aria-hidden="true" />
+						) : (
+							<SlidersHorizontal aria-hidden="true" />
+						)}
+						{current && <span>{current}</span>}
+						{inMode && <span className="mode">{MODES[mode]?.short ?? inMode}</span>}
+					</Btn>
+				</DropdownMenuTrigger>
+				<DropdownMenuContent
+					className={cn('cvw-menu', touch && 'cvw-touch', loads && 'loads')}
+					side="top"
+					align="start"
+				>
+					{loads ? modePart : modelPart}
+					{(models.length > 0 || note) && offered.length > 0 && <DropdownMenuSeparator />}
+					{loads ? modelPart : modePart}
+				</DropdownMenuContent>
+			</DropdownMenu>
+		</>
 	);
 }

@@ -77,6 +77,10 @@ impl Surroundings for Around {
         Box::pin(rpc_sessions::require_enabled(&self.state))
     }
 
+    fn may_skip_everything(&self) -> bool {
+        rpc_sessions::may_skip_everything(self.access.ctx.as_ref())
+    }
+
     fn actor(&self) -> Actor {
         rpc_sessions::actor(self.access.ctx.as_ref())
     }
