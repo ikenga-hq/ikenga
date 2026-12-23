@@ -1,18 +1,17 @@
 // Thin typed wrapper over @tauri-apps/plugin-updater. The plugin's check()
 // hits the endpoint declared in tauri.conf.json plugins.updater.endpoints
 // (the GitHub Releases latest.json), verifies the bundle sig against the
-// embedded minisign pubkey, and exposes downloadAndInstall() + relaunch().
+// embedded minisign pubkey, and exposes download() + install().
 //
 // This file is the only allowed consumer of the update surface — it routes
 // through the transport shim so that browser sessions do not statically depend
 // on the Tauri plugin packages.
 
 import { recordShellUpdateAvailable } from '@/lib/notifications/record-update';
-import {
-	checkForUpdate as transportCheckForUpdate,
-	relaunchApp,
-	type UpdateInfo,
-} from '@/lib/transport';
+import { isWindows } from '@/lib/platform';
+import { restart, setInstallOnQuit } from '@/lib/quit/quit';
+import { quitGo } from '@/lib/tauri-cmd';
+import { checkForUpdate as transportCheckForUpdate, type UpdateInfo } from '@/lib/transport';
 
 export type { UpdateInfo } from '@/lib/transport';
 
@@ -31,31 +30,29 @@ export async function checkForUpdate(): Promise<UpdateInfo | null> {
 }
 
 /**
- * Download + install the update bundle. Does NOT relaunch — see `restartApp`.
+ * Download the update, and put it in place where that ends nothing.
  *
- * The relaunch is deliberately a separate step. On Linux especially, the
- * install applies through an elevated `pkexec`/`dpkg` step whose progress the
- * download callback can't see, so the byte-count bar freezes near the end;
- * if we then relaunch immediately the window tears down mid-flow and the whole
- * thing reads as a crash — even though the install actually succeeded. Letting
- * the UI hold at an explicit "installed — restart to finish" state before
- * calling `restartApp()` keeps the restart a deliberate, visible act.
+ * On Windows installing ends the app at once: the updater starts the installer
+ * and exits. So there it is only downloaded, and `restartApp` installs it.
+ * Elsewhere the files are replaced under the running app, and a restart takes
+ * them up. Either way nothing leaves the app but `restartApp` and a quit, both
+ * of which ask first (`lib/quit/`).
  *
- * `onProgress` reports total bytes downloaded so the UI can render a bar.
- * Tauri reports `started` / `progress` / `finished` events; we collapse
- * them to a running byte count.
+ * On Linux the install goes through an elevated `pkexec`/`dpkg` step whose
+ * progress the download can't show, so the bar stands still near the end.
  */
 export async function installUpdate(
 	info: UpdateInfo,
 	onProgress?: (bytesDownloaded: number, totalBytes: number | null) => void
 ): Promise<void> {
-	if (!info.handle?.downloadAndInstall) {
+	const update = info.handle;
+	if (!update?.download || !update.install) {
 		throw new Error('[updater] installUpdate called without a valid desktop update handle');
 	}
 
 	let downloaded = 0;
 	let total: number | null = null;
-	await info.handle.downloadAndInstall((event: any) => {
+	await update.download((event: any) => {
 		switch (event.event) {
 			case 'Started':
 				total = event.data.contentLength ?? null;
@@ -70,12 +67,16 @@ export async function installUpdate(
 				break;
 		}
 	});
+	if (isWindows) setInstallOnQuit(() => update.install({ restartAfterInstall: false }));
+	else await update.install();
 }
 
-/** Relaunch to complete an already-installed update. Kept separate from
- * `installUpdate` so it is always gated behind a user click — including on the
- * opt-in auto-install path, which installs in the background but still waits
- * for the user to press Restart. */
-export async function restartApp(): Promise<void> {
-	await relaunchApp();
+/** Take up the update that is ready. Asks first; `false` when the person
+ *  stays. `before` runs once they have agreed. */
+export function restartApp(info: UpdateInfo, before?: () => void): Promise<boolean> {
+	return restart(async () => {
+		before?.();
+		if (isWindows) await info.handle.install();
+		else await quitGo(true);
+	});
 }

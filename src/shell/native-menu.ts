@@ -95,6 +95,9 @@ function predefinedItemOption(
 	}
 }
 
+/** `quit::MENU_ID` in `src-tauri/src/quit.rs`. */
+export const QUIT_MENU_ID = 'ikenga-quit';
+
 // ─── Rebuild queue ────────────────────────────────────────────────────────
 
 /** Something `close()`-able a build created (Tauri `Resource`s). */
@@ -252,6 +255,13 @@ export async function installNativeMenu(): Promise<void> {
 
 			async function buildEntry(entry: ResolvedMenuEntry) {
 				if (entry.kind === 'separator') return track(await PredefinedMenuItem.new({ item: 'Separator' }));
+				// macOS's own Quit ends the app past any question, and can't be
+				// stopped. Rust answers this one, so it works when the page doesn't.
+				if (entry.source === 'role' && entry.predefined === 'quit') {
+					return track(
+						await MenuItem.new({ id: QUIT_MENU_ID, text: entry.label, accelerator: 'Cmd+Q' })
+					);
+				}
 				if (entry.source === 'role') {
 					return track(await PredefinedMenuItem.new({ item: predefinedItemOption(entry.predefined) }));
 				}

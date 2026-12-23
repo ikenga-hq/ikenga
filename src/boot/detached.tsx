@@ -20,6 +20,7 @@ import { installIkengaDomSync, useIkengaStore } from '@/lib/ikenga/theme-store';
 import { installKeyDispatcher } from '@/lib/keymap/dispatcher';
 import { windowContext } from '@/lib/window/window-context';
 import { DetachedRoot } from '@/shell/detached/detached-root';
+import { answerMainWindow } from '@/lib/quit/windows';
 import { AppLockOverlay } from '@/shell/people/app-lock-overlay';
 import { useAppLockStore } from '@/shell/people/app-lock-store';
 
@@ -45,6 +46,9 @@ export async function bootDetached(): Promise<void> {
 	// keys stay on the defaults.
 	installKeyDispatcher();
 	void startActionsStore().catch(() => {});
+
+	// Unsaved edits here count when the main window quits Ikenga.
+	answerMainWindow();
 
 	// WP-72: read the app lock before the first paint, as `boot/primary.tsx`
 	// does, so a window opened or restored while locked never shows its

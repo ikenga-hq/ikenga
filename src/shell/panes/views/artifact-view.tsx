@@ -2,6 +2,7 @@ import { ArrowUpRight } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { IconButton } from '@/components/ui/icon-button';
 import { isEditingPath, useEditingStore } from '@/lib/editing/editing-store';
+import { handOverDraft } from '@/lib/editing/kept-drafts';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { useIsSurfaceDetached } from '@/lib/window/detached-surfaces';
 import { canPopOut, popOutSurface } from '@/lib/window/window-two';
@@ -62,6 +63,10 @@ export function ArtifactView({ path, paneId, line, col }: ArtifactViewProps) {
 	// once) and un-marks it and re-syncs on failure; the failure is said here.
 	const surfaceId = `viewer:${path}`;
 	const isDetached = useIsSurfaceDetached(surfaceId);
+	// Its editor here has just gone, and left its draft.
+	useEffect(() => {
+		if (isDetached) handOverDraft(path);
+	}, [isDetached, path]);
 	const handlePopOut = useCallback(() => {
 		const name = path.split('/').filter(Boolean).pop() ?? path;
 		popOutSurface(surfaceId, { projectId: useShellStore.getState().activeProject.id, kind: 'viewer' })
