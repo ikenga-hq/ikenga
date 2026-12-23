@@ -254,7 +254,7 @@ describe('the page', () => {
 				200
 			)
 		);
-		expect(screen.getByText(/don’t say which project/)).toBeTruthy();
+		expect(await screen.findByText(/don’t say which project/)).toBeTruthy();
 	});
 
 	it('loads older entries under the loaded ones, and keeps those when it fails', async () => {
