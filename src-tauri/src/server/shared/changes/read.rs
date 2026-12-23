@@ -584,7 +584,7 @@ impl Repo {
     }
 
     /// Paths some attribute sends through a filter (LFS, encryption, ...).
-    async fn filtered(
+    pub async fn filtered(
         &self,
         paths: impl Iterator<Item = &Vec<u8>>,
     ) -> Result<HashSet<Vec<u8>>, String> {

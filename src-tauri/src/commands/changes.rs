@@ -112,6 +112,36 @@ pub async fn changes_version(
     changes::history::version(&place(&app, &db, &root).await?, &path, &which).await
 }
 
+/// Make the file say what a version did; a copy of it is saved first.
+#[tauri::command]
+pub async fn changes_restore_version(
+    app: AppHandle,
+    db: State<'_, Arc<PaDb>>,
+    root: String,
+    path: String,
+    from: String,
+    which: Which,
+    expect: String,
+) -> Result<Reply, String> {
+    let place = place(&app, &db, &root).await?;
+    changes::put_version::restore(&place, &path, &from, &which, &expect).await
+}
+
+/// Write a version as a new file beside it.
+#[tauri::command]
+pub async fn changes_copy_version(
+    app: AppHandle,
+    db: State<'_, Arc<PaDb>>,
+    root: String,
+    path: String,
+    from: String,
+    which: Which,
+    name: String,
+) -> Result<String, String> {
+    let place = place(&app, &db, &root).await?;
+    changes::put_version::beside(&place, &path, &from, &which, &name).await
+}
+
 #[tauri::command]
 pub async fn changes_copies(
     app: AppHandle,

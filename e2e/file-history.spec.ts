@@ -62,7 +62,12 @@ const HOST: MockResponses = {
 	project_artifacts_walk: [],
 	notifications_list: [],
 	git_status: null,
-	fs_read: { bytes: [...Buffer.from(NOW)], mime: 'text/plain' },
+	fs_read: { bytes: [...Buffer.from(NOW)], mime: 'text/plain', print: 'now' },
+	fs_kind: 'missing',
+	fs_ignored: [null, null, null, null],
+	changes_restore_version: { copy: 'e'.repeat(32) },
+	changes_copy_version: 'src/splits/round.a41c9e2.ts',
+	changes_restore: {},
 	db_query: [{ path: FILE, mime: 'text/plain', last_opened: Date.now(), source: null }],
 	changes_history: HISTORY,
 	changes_version: { then: text(THEN), before: text(BEFORE) },
@@ -167,5 +172,70 @@ test('changes that aren’t saved: what the edit began with', async ({ page }) =
 	await row.click();
 	await expect(history(page)).toContainText('What you have changed and not saved, +1');
 	await history(page).getByRole('button', { name: 'Close' }).click();
+	await expect(page.locator('.cm-content').first()).toContainText('// mine');
+});
+
+const asked = async (page: Page, cmd: string) =>
+	(await invokedCommands(page)).filter((c) => c.cmd === cmd).map((c) => c.args as any);
+
+test('restores a version, and undoes it', async ({ page }, info) => {
+	await open(page);
+	await versions(page).getByRole('option').nth(2).click();
+	await history(page).getByRole('button', { name: 'Restore this version' }).click();
+	await expect(history(page)).toContainText('round.ts is restored');
+	// Under the name it had then, and only over what is shown here.
+	expect(await asked(page, 'changes_restore_version')).toEqual([
+		{
+			root: ROOT,
+			path: ROUND.path,
+			from: ROUND.path,
+			which: { kind: 'commit', oid: oid('7d02b1f'), was: 'src/settle.ts' },
+			expect: 'now',
+		},
+	]);
+	await shot(page, info, 'history-restored.png');
+	await history(page).getByRole('button', { name: 'Undo' }).click();
+	await expect(history(page)).toContainText('round.ts is as it was before');
+	expect(await asked(page, 'changes_restore')).toEqual([{ root: ROOT, copy: 'e'.repeat(32) }]);
+});
+
+test('says why it wasn’t restored', async ({ page }) => {
+	const message = 'src/splits/round.ts changed since. Nothing was written.';
+	await open(page, { changes_restore_version: { refused: { code: 'changed', message } } });
+	await history(page).getByRole('button', { name: 'Restore this version' }).click();
+	await expect(history(page).getByRole('alert')).toContainText(message);
+	await expect(history(page).getByRole('button', { name: 'Undo' })).toHaveCount(0);
+});
+
+test('copies a version beside the file', async ({ page }) => {
+	await open(page);
+	await history(page).getByRole('button', { name: 'Copy to a new file' }).click();
+	await expect(history(page)).toContainText('This version is in round.a41c9e2.ts');
+	expect((await asked(page, 'changes_copy_version'))[0]).toMatchObject({
+		path: ROUND.path,
+		name: 'round.a41c9e2.ts',
+	});
+	expect(await asked(page, 'changes_restore_version')).toEqual([]);
+});
+
+test('asks first with changes that aren’t saved, and a script can’t restore', async ({ page }) => {
+	await open(page);
+	const restore = history(page).getByRole('button', { name: 'Restore this version' });
+	await expect(restore).toBeEnabled();
+	await restore.evaluate((b: HTMLElement) => b.click());
+	await history(page).getByRole('button', { name: 'Close' }).click();
+	await page.getByRole('button', { name: 'Edit', exact: true }).click();
+	await page.locator('.cm-content').first().click();
+	await page.keyboard.type('// mine ');
+	await page.getByRole('button', { name: 'More pane actions' }).click();
+	await page.getByRole('menuitem', { name: 'File history' }).click();
+	await restore.click();
+	const ask = page.getByRole('dialog', { name: /aren’t saved/ });
+	await ask.getByRole('button', { name: 'Cancel' }).click();
+	expect(await asked(page, 'changes_restore_version')).toEqual([]);
+	await restore.click();
+	await ask.getByRole('button', { name: 'Restore this version' }).click();
+	await expect(history(page)).toContainText('round.ts is restored');
+	await history(page).getByRole('button', { name: 'Close' }).first().click();
 	await expect(page.locator('.cm-content').first()).toContainText('// mine');
 });

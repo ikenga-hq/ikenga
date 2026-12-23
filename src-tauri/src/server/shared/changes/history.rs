@@ -63,6 +63,9 @@ pub struct CopyVersion {
 pub enum Which {
     Commit { oid: String, was: Option<String> },
     Copy { id: String },
+    /// Sent along: what an edit began with. Only to be put somewhere
+    /// ([`super::put_version`]).
+    Text { text: String },
 }
 
 /// What a version says, or why that can't be shown.
@@ -230,6 +233,7 @@ pub async fn version(place: &Place, path: &str, which: &Which) -> Result<Version
             then: contents(copies::contents_of(place, id, path).await?),
             before: None,
         }),
+        Which::Text { .. } => Err("that version is not kept here".into()),
         Which::Commit { oid, was } => {
             if !is_oid(oid) {
                 return Err("not a commit".into());
@@ -262,23 +266,36 @@ async fn committed(
     })
 }
 
-/// `path` in a commit, with the line endings it would have on disk.
-async fn at(repo: &Repo, oid: &str, path: &str) -> Result<Contents, String> {
+pub(super) struct Blob {
+    pub oid: String,
+    /// Not a link, nor a repository of its own.
+    pub is_file: bool,
+    pub size: u64,
+}
+
+pub(super) async fn blob_at(repo: &Repo, oid: &str, path: &str) -> Result<Option<Blob>, String> {
     let out = repo
         .ok(&["ls-tree", "-z", "-l", oid, "--", path], None, LIST_CAP)
         .await?;
     let line = String::from_utf8_lossy(&out);
     // `mode type oid size\tpath`
     let mut f = line.split('\t').next().unwrap_or("").split_whitespace();
-    let (Some(mode), Some(kind), Some(blob), size) = (f.next(), f.next(), f.next(), f.next())
-    else {
-        return Ok(Contents::Nothing);
+    let (Some(mode), Some(kind), Some(blob)) = (f.next(), f.next(), f.next()) else {
+        return Ok(None);
     };
-    if kind != "blob" || mode == "120000" {
-        return Ok(Contents::Other);
-    }
-    match size.and_then(|s| s.parse::<u64>().ok()) {
-        Some(size) if size > SHOW_MAX => Ok(Contents::Large { size }),
-        _ => Ok(contents(repo.checked_out(blob, path).await?)),
-    }
+    Ok(Some(Blob {
+        oid: blob.into(),
+        is_file: kind == "blob" && mode != "120000",
+        size: f.next().and_then(|s| s.parse().ok()).unwrap_or(0),
+    }))
+}
+
+/// `path` in a commit, with the line endings it would have on disk.
+async fn at(repo: &Repo, oid: &str, path: &str) -> Result<Contents, String> {
+    Ok(match blob_at(repo, oid, path).await? {
+        None => Contents::Nothing,
+        Some(b) if !b.is_file => Contents::Other,
+        Some(b) if b.size > SHOW_MAX => Contents::Large { size: b.size },
+        Some(b) => contents(repo.checked_out(&b.oid, path).await?),
+    })
 }

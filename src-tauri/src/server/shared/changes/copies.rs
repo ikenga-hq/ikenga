@@ -59,7 +59,7 @@ pub struct SavedCopy {
     /// ms.
     pub at: i64,
     /// `revert` | `staged` | `overtaken` (written while a revert was replacing it)
-    /// | `swapped` ([`super::page_copy`]).
+    /// | `swapped` ([`super::page_copy`]) | `restored` ([`super::put_version`]).
     pub why: String,
     /// Whose changes they were, where known.
     pub who: Vec<Who>,
@@ -320,18 +320,24 @@ pub(super) async fn contents_of(place: &Place, id: &str, path: &str) -> Result<V
         Fail::Refused(r) => r.message,
         Fail::Error(e) => e,
     })?;
-    let blob = copy
-        .files
-        .iter()
-        .find(|f| f.path == path)
+    let held = copy.files.iter().find(|f| f.path == path);
+    let sha = held.and_then(|f| match &f.disk {
+        Some((Kept::File { sha, .. }, _)) => Some(sha.clone()),
+        _ => None,
+    });
+    let blob = held
         .and_then(blob_of)
         // A plain name, whatever the file says.
         .filter(|b| !b.contains(['/', '\\']) && *b != "..")
         .ok_or("That copy doesn’t hold this file.")?;
     let file = d.join(blob);
-    blocking(move || std::fs::read(file))
+    let bytes = blocking(move || std::fs::read(file))
         .await?
-        .map_err(|e| format!("the saved copy could not be read: {e}"))
+        .map_err(|e| format!("the saved copy could not be read: {e}"))?;
+    match sha {
+        Some(s) if s != hex(&Sha256::digest(&bytes)) => Err("the saved copy is damaged".into()),
+        _ => Ok(bytes),
+    }
 }
 
 /// The saved copies of one project folder, as Settings counts them.

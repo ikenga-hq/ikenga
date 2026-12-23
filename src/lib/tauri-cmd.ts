@@ -6358,7 +6358,7 @@ export interface SavedCopy {
 	at: number;
 	/** `overtaken`: it was written while a revert was replacing it. `swapped`: a
 	 *  page that was in use, from the studio. */
-	why: 'revert' | 'staged' | 'overtaken' | 'swapped';
+	why: 'revert' | 'staged' | 'overtaken' | 'swapped' | 'restored';
 	who: ChangeWho[];
 	files: string[];
 	/** Space it takes on disk. */
@@ -6399,7 +6399,10 @@ export interface FileHistory {
 	copies: { id: string; at: number; why: SavedCopy['why']; who: ChangeWho[] }[];
 }
 export type WhichVersion =
-	{ kind: 'commit'; oid: string; was: string | null } | { kind: 'copy'; id: string };
+	| { kind: 'commit'; oid: string; was: string | null }
+	| { kind: 'copy'; id: string }
+	/** Only to be put somewhere: what an edit began with. */
+	| { kind: 'text'; text: string };
 export type VersionContents =
 	| { kind: 'text'; text: string }
 	| { kind: 'nothing' }
@@ -6417,6 +6420,26 @@ export const changesHistory = (root: string, path: string, skip = 0) =>
 /** What one of them says. `path`: what the file was called then. */
 export const changesVersion = (root: string, path: string, which: WhichVersion) =>
 	invoke<VersionView>('changes_version', { root, path, which });
+/** Make `path` say what a version did. `from`: what the file was called then.
+ *  `expect`: the `print` of what is on disk (`fsRead`), or `-` for no file; with
+ *  anything else there it is refused. The file is copied first, and
+ *  `changesRestore` of that `copy` undoes this. */
+export const changesRestoreVersion = (
+	root: string,
+	path: string,
+	from: string,
+	which: WhichVersion,
+	expect: string
+) => invoke<ChangesReply>('changes_restore_version', { root, path, from, which, expect });
+/** Write a version as the new file `name` beside `path`. "already exists" when
+ *  that name is taken. */
+export const changesCopyVersion = (
+	root: string,
+	path: string,
+	from: string,
+	which: WhichVersion,
+	name: string
+) => invoke<string>('changes_copy_version', { root, path, from, which, name });
 export const changesCopies = (root: string) => invoke<SavedCopy[]>('changes_copies', { root });
 export const changesStage = (root: string, items: ChangeItem[], on: boolean) =>
 	invoke<ChangesReply>('changes_stage', { root, items, on });

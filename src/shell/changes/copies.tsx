@@ -17,6 +17,7 @@ const WHY: Record<SavedCopy['why'], string> = {
 	staged: 'Was ticked, then replaced',
 	overtaken: 'Replaced by something newer during a revert',
 	swapped: 'Was in use, before another version took its place',
+	restored: 'Replaced by an earlier version',
 };
 
 export function CopiesDetail({

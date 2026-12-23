@@ -214,6 +214,38 @@ pub(super) async fn last_by(state: &AppState, args: &Value) -> RpcResponse {
     respond("changes_last_by", r)
 }
 
+pub(super) async fn restore_version(
+    state: &AppState,
+    ctx: Option<&AccessCtx>,
+    args: &Value,
+) -> RpcResponse {
+    let r = async {
+        let path: String = targ(args, &["path"])?;
+        let from: String = targ(args, &["from"])?;
+        let which: changes::history::Which = targ(args, &["which"])?;
+        let expect: String = targ(args, &["expect"])?;
+        let place = place(state, args).await?;
+        let r = changes::put_version::restore(&place, &path, &from, &which, &expect).await?;
+        audit(ctx, NoteKind::PutBack, &r, std::iter::once(path.as_str()));
+        Ok(r)
+    }
+    .await;
+    respond("changes_restore_version", r)
+}
+
+pub(super) async fn copy_version(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let path: String = targ(args, &["path"])?;
+        let from: String = targ(args, &["from"])?;
+        let which: changes::history::Which = targ(args, &["which"])?;
+        let name: String = targ(args, &["name"])?;
+        let place = place(state, args).await?;
+        changes::put_version::beside(&place, &path, &from, &which, &name).await
+    }
+    .await;
+    respond("changes_copy_version", r)
+}
+
 pub(super) async fn page_copy_keep(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let path: String = targ(args, &["path"])?;
