@@ -161,6 +161,30 @@ reason = "No spawn, but not servable as-is: `path` is an unconfined read source 
 tag = "desktop-only-forever"
 reason = "#[cfg(feature=\"desktop\")], registers OS-global keyboard shortcuts against the native `main` WebviewWindow (global shortcuts)."
 
+[pkg_send_to_agent]
+tag = "WP-19"
+reason = "Types a package's single-line prompt into a readable foreground agent (Claude/Codex/Gemini/OpenCode) via shared::terminal_say, which presses Enter only when the line stands alone and nothing is being asked. The daemon has PTYs and terminal_say, so it can serve this later — pending; browser-session packages fall back to Copy for now."
+
+[pkg_storage_clear]
+tag = "WP-19"
+reason = "Host-backed per-package localStorage for the desktop opaque-origin pkg frame (pkg_content shim). In a browser session the frontend keeps this state in the browser's own storage, per account and package (src/lib/pkg/pkg-storage-client.ts), and never calls this command, so it needs no arm."
+
+[pkg_storage_read_all]
+tag = "WP-19"
+reason = "Seeds the desktop opaque-origin pkg frame's synthetic localStorage from pkg_local_storage. In a browser session the frontend fills the empty seed from the browser's own storage, so there is no daemon arm."
+
+[pkg_storage_remove]
+tag = "WP-19"
+reason = "Delete one host-backed per-package localStorage key. Desktop-only for the same reason as pkg_storage_clear."
+
+[pkg_storage_seed_missing]
+tag = "WP-19"
+reason = "One-time carry-over of pre-opaque shell localStorage into pkg_local_storage, INSERT OR IGNORE only. Desktop-only: the daemon has no shell-window localStorage to carry over."
+
+[pkg_storage_set]
+tag = "WP-19"
+reason = "Persist one host-backed per-package localStorage write, size-capped. Desktop-only for the same reason as pkg_storage_clear."
+
 [pkg_content_url]
 tag = "WP-19"
 reason = "server.mint(&pkg_id) allocates a token/URL on the desktop pkg_content server; the daemon mounts via pkg_content_html."

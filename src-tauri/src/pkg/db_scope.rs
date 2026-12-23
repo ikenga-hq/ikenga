@@ -491,7 +491,7 @@ pub fn issue_grant(pkg_id: &str, install_path: &Path) -> String {
         existing.install_path = install_path.to_path_buf();
         return existing.token.clone();
     }
-    let token = crate::iyke::auth::random_token_hex(32);
+    let token = random_token_hex(32);
     g.push(Grant {
         pkg_id: pkg_id.to_string(),
         install_path: install_path.to_path_buf(),
@@ -514,11 +514,35 @@ pub fn resolve_grant(presented: &str) -> Option<Grant> {
     let g = grants().lock().expect("db_scope grants poisoned");
     let mut found: Option<Grant> = None;
     for e in g.iter() {
-        if crate::iyke::auth::constant_time_eq(presented.as_bytes(), e.token.as_bytes()) {
+        if constant_time_eq(presented.as_bytes(), e.token.as_bytes()) {
             found = Some(e.clone());
         }
     }
     found
+}
+
+/// A random hex token of `n` bytes. Kept here (rather than `iyke::auth`) so this
+/// module carries no desktop-only dependency and compiles in the daemon build,
+/// which also enforces the package DB scope.
+fn random_token_hex(n: usize) -> String {
+    use rand::RngCore;
+    let mut buf = vec![0u8; n];
+    rand::thread_rng().fill_bytes(&mut buf);
+    hex::encode(buf)
+}
+
+/// Length-checked, XOR-accumulating byte compare that does not short-circuit on
+/// the first differing byte, so the grant lookup can't be timed. Same semantics
+/// as `iyke::auth::constant_time_eq`.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 /// Layer the scoped-accessor env onto a pkg child process.

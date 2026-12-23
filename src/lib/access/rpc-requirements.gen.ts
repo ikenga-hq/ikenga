@@ -209,6 +209,11 @@ export const RPC_REQUIREMENTS: Readonly<Record<string, ArmRequirement>> = {
 	pkg_content_html: { caps: ['files'], class: 'shared' },
 	pkg_content_revoke: { caps: ['files'], class: 'shared' },
 	pkg_db_diag: { caps: ['settings'], class: 'owner' },
+	pkg_db_exec: {
+		caps: ['files', 'sessions', 'dispatch', 'approve', 'install', 'settings', 'secrets'],
+		class: 'owner',
+	},
+	pkg_db_query: { caps: ['files', 'sessions', 'settings'], class: 'owner' },
 	pkg_discover_workspace: { caps: ['files'], class: 'owner' },
 	pkg_health_scan: { caps: ['files'], class: 'shared' },
 	pkg_invoke: { caps: ['dispatch'], class: 'owner' },

@@ -35,7 +35,25 @@ vi.mock('@/lib/tauri-cmd', () => ({
 	pkgMcpCall: vi.fn(),
 	pkgSidecarCall: vi.fn(),
 	ptyWrite: vi.fn(),
+	ptyForegroundSnapshot: vi.fn(async () => ({})),
+	pkgSendToAgent: vi.fn(async () => ({ sent: true, pty_id: 'pty-123' })),
 }));
+
+// host.sendToActiveSession's new flow — the foreground pick and the confirm
+// dialog — is mocked at its module boundary so these tests drive the handler's
+// branches directly (the resolvers themselves are unit-tested in send-to-agent.test.ts).
+const sendMocks = vi.hoisted(() => ({
+	targets: vi.fn(async (_p?: unknown) => [] as Array<Record<string, string>>),
+	blocked: vi.fn(async (_p?: unknown) => null as string | null),
+	still: vi.fn(async (_id: string) => true),
+	confirm: vi.fn(async (_r?: unknown) => ({ action: 'cancel' }) as Record<string, unknown>),
+}));
+vi.mock('./send-to-agent', () => ({
+	readableAgentTargets: (p?: unknown) => sendMocks.targets(p),
+	blockedAgentName: (p?: unknown) => sendMocks.blocked(p),
+	stillReadableAgent: (id: string) => sendMocks.still(id),
+}));
+vi.mock('./pkg-send-confirm', () => ({ confirmPkgSend: (r?: unknown) => sendMocks.confirm(r) }));
 
 import {
 	type PaActionDraftRow,
@@ -47,6 +65,7 @@ import {
 	pkgKernelStatus,
 	pkgPreviewManifest,
 	ptyWrite,
+	pkgSendToAgent,
 } from '@/lib/tauri-cmd';
 import { useTerminalStore } from '@/terminal/session-store';
 import { dispatchHostCall } from './pkg-iframe-host';
@@ -59,6 +78,7 @@ const reject = vi.mocked(paActionsReject);
 const retry = vi.mocked(paActionsRetry);
 const update = vi.mocked(paActionsUpdate);
 const mockPtyWrite = vi.mocked(ptyWrite);
+const mockSend = vi.mocked(pkgSendToAgent);
 
 const PKG = 'com.ikenga.outbound';
 const DRAFT = 'draft-42';
@@ -414,39 +434,98 @@ describe('host.sendToActiveSession (Issue #127)', () => {
 		expect(mockPtyWrite).not.toHaveBeenCalled();
 	});
 
-	it('returns no-active-session when no terminal tabs exist', async () => {
+	it('returns no-active-session when no agent is running and the person does not copy', async () => {
 		withScope(true);
+		sendMocks.targets.mockResolvedValueOnce([]);
+		sendMocks.confirm.mockResolvedValueOnce({ action: 'cancel' });
 		const res = await dispatchHostCall(PKG, 'host.sendToActiveSession', { prompt: 'hello Chi' });
 		expect(res.structuredContent).toEqual({ ok: false, reason: 'no-active-session' });
 		expect(mockPtyWrite).not.toHaveBeenCalled();
 	});
 
-	it('writes bracketed prompt and returns threadId when active session exists', async () => {
+	// On Send, the host goes through the ONE command (pkgSendToAgent), which types
+	// via shared/type_line — it never presses Enter itself here. The command's
+	// "Enter only when the line stands alone and nothing is being asked" guarantee
+	// is covered by server/shared/type_line_tests.rs
+	// (a_request_that_opens_meanwhile_is_never_answered).
+	it('sends through the one host command and returns the tab id (not a claude session id)', async () => {
 		withScope(true);
-		useTerminalStore.setState({
-			tabs: [
-				{
-					id: 'tab-1',
-					ptyId: 'pty-123',
-					claudeSessionId: 'sess-abc',
-					status: 'running',
-					title: 'Terminal 1',
-					spec: { cwd: '/tmp', cmd: ['bash'] },
-					exitCode: null,
-					createdAt: 0,
-					owner: { kind: 'sidepane' },
-				},
-			],
-			activeId: 'tab-1',
-			rehydrated: true,
-		});
+		const target = {
+			sessionId: 'tab-1',
+			ptyId: 'pty-123',
+			title: 'Terminal 1',
+			foreground: 'claude',
+		};
+		sendMocks.targets.mockResolvedValueOnce([target]);
+		sendMocks.confirm.mockResolvedValueOnce({ action: 'send', target });
+		sendMocks.still.mockResolvedValueOnce(true);
+		mockSend.mockResolvedValueOnce({ sent: true, pty_id: 'pty-123' });
 
 		const res = await dispatchHostCall(PKG, 'host.sendToActiveSession', {
 			prompt: 'generate visual',
 		});
-		expect(res.isError).toBeFalsy();
-		expect(res.structuredContent).toEqual({ ok: true, threadId: 'sess-abc' });
-		expect(mockPtyWrite).toHaveBeenCalledWith('pty-123', '\x1b[200~generate visual\x1b[201~');
-		expect(mockPtyWrite).toHaveBeenCalledWith('pty-123', '\r');
+		expect(mockSend).toHaveBeenCalledWith({ prompt: 'generate visual', preferredPtyId: 'pty-123' });
+		expect(res.structuredContent).toEqual({ ok: true, threadId: 'tab-1' });
+		expect(mockPtyWrite).not.toHaveBeenCalled();
+	});
+
+	it('keeps the text and reports why when the command could not send it', async () => {
+		withScope(true);
+		const target = {
+			sessionId: 'tab-1',
+			ptyId: 'pty-123',
+			title: 'Terminal 1',
+			foreground: 'claude',
+		};
+		sendMocks.targets.mockResolvedValueOnce([target]);
+		sendMocks.confirm.mockResolvedValueOnce({ action: 'send', target });
+		sendMocks.still.mockResolvedValueOnce(true);
+		mockSend.mockResolvedValueOnce({
+			sent: false,
+			reason: 'That session may be waiting for your answer.',
+		});
+
+		const res = await dispatchHostCall(PKG, 'host.sendToActiveSession', { prompt: 'x' });
+		expect(res.structuredContent).toMatchObject({ ok: false, reason: 'not-sent' });
+	});
+
+	it('does not reach the command if the chosen session stopped being a readable agent', async () => {
+		withScope(true);
+		const target = {
+			sessionId: 'tab-1',
+			ptyId: 'pty-123',
+			title: 'Terminal 1',
+			foreground: 'claude',
+		};
+		sendMocks.targets.mockResolvedValueOnce([target]);
+		sendMocks.confirm.mockResolvedValueOnce({ action: 'send', target });
+		sendMocks.still.mockResolvedValueOnce(false);
+
+		const res = await dispatchHostCall(PKG, 'host.sendToActiveSession', { prompt: 'x' });
+		expect(res.structuredContent).toEqual({ ok: false, reason: 'session-changed' });
+		expect(mockSend).not.toHaveBeenCalled();
+		expect(mockPtyWrite).not.toHaveBeenCalled();
+	});
+
+	it('copies instead of sending, and does not type', async () => {
+		withScope(true);
+		sendMocks.targets.mockResolvedValueOnce([
+			{ sessionId: 'tab-1', ptyId: 'pty-123', title: 'T', foreground: 'claude' },
+		]);
+		sendMocks.confirm.mockResolvedValueOnce({ action: 'copy' });
+		const res = await dispatchHostCall(PKG, 'host.sendToActiveSession', { prompt: 'x' });
+		expect(res.structuredContent).toEqual({ ok: false, reason: 'copied-to-clipboard' });
+		expect(mockPtyWrite).not.toHaveBeenCalled();
+	});
+
+	it('reports cancelled (not no-active-session) when an agent was available', async () => {
+		withScope(true);
+		sendMocks.targets.mockResolvedValueOnce([
+			{ sessionId: 'tab-1', ptyId: 'pty-123', title: 'T', foreground: 'claude' },
+		]);
+		sendMocks.confirm.mockResolvedValueOnce({ action: 'cancel' });
+		const res = await dispatchHostCall(PKG, 'host.sendToActiveSession', { prompt: 'x' });
+		expect(res.structuredContent).toEqual({ ok: false, reason: 'cancelled' });
+		expect(mockPtyWrite).not.toHaveBeenCalled();
 	});
 });

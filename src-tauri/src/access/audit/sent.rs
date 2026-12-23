@@ -115,6 +115,10 @@ const NOT_RECORDED: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "writes a package's own scoped data, not an agent",
+        &["pkg_db_exec"],
+    ),
+    (
         "writes to the app's own database; needs every permission",
         &["db_exec"],
     ),

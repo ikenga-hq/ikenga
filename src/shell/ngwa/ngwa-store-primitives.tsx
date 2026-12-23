@@ -17,6 +17,7 @@ import { X } from 'lucide-react';
 import { cn } from '@/components/ui/utils';
 import type { NgwaCatalogRow } from '@/lib/ngwa/enrichment';
 import { kindWord } from '@/lib/ngwa/location';
+import { webAccessNote } from '@/lib/ngwa/permission-words';
 import type {
 	PrimitiveInstallOutcome,
 	PrimitiveInstallStage,
@@ -281,6 +282,12 @@ export function CatalogSheet({
 		],
 		[e.kind, closure, row.name]
 	);
+	// A hook or an MCP server runs a process of its own, so it can reach the web;
+	// the other primitive kinds (skill, command, agent, bundle) cannot.
+	const webNote = webAccessNote(
+		settingsKind,
+		consents.some((c) => c.id === 'net' || c.id.startsWith('net:'))
+	);
 	const busy = run.step === 'installing';
 	const blocked = onInstall ? null : (disabledReason ?? NOT_AVAILABLE_ON_SERVER_YET);
 
@@ -431,6 +438,7 @@ export function CatalogSheet({
 					subtitle={row.description}
 					about={about}
 					consents={consents}
+					webNote={webNote}
 					brings={
 						closure.length > consents.length - (settingsKind ? 1 : 0)
 							? `It brings along ${closure.map((d) => d.name).join(', ')}.`
@@ -914,6 +922,12 @@ export function AddUrlSheet({
 					subtitle={r.description}
 					about={`${kindWord(r.kind)} · unsigned · ${pinText}`}
 					consents={[...runsByItself(r.kind), ...extraConsents(closure, r.name)]}
+					webNote={webAccessNote(
+						r.kind === 'hook' || r.kind === 'mcp',
+						extraConsents(closure, r.name).some(
+							(c) => c.id === 'net' || c.id.startsWith('net:')
+						)
+					)}
 					projectLabel={projectLabel}
 					onInstall={(s) => void install(r, s)}
 					onClose={() => setAsking(false)}

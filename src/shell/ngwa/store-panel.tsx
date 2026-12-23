@@ -22,6 +22,7 @@ import {
 	InstallSheet,
 	manifestConsents,
 	manifestNotAsked,
+	manifestWebNote,
 } from './install-sheet';
 import { Fact, Note, SideHeading } from './ngwa-page';
 import { BringsAlong, extraConsents, ObaTrust, PanelHead } from './ngwa-store-primitives';
@@ -138,6 +139,7 @@ export function StorePanel({
 
 	const lines = manifest && !oba ? manifestLines(manifest.permissions) : [];
 	const notAsked = manifest && !oba ? manifestNotAsked(manifest) : null;
+	const webNote = manifest && !oba ? manifestWebNote(manifest) : null;
 	const with_ = manifest && !oba ? comesWith(manifest) : null;
 	const settings = manifest?.settings?.schema?.length ?? 0;
 	const about = [
@@ -352,6 +354,7 @@ export function StorePanel({
 						.join(' · ')}
 					consents={consents}
 					notAsked={notAsked}
+					webNote={webNote}
 					brings={with_ && `It brings along ${with_}.`}
 					projectLabel={projectLabel}
 					blocked={blocked}

@@ -444,6 +444,12 @@ pub(crate) fn app_lock_gates_path(path: &str) -> bool {
         || path == "/ws/events"
         || path == "/pkgs"
         || path.starts_with("/pkgs/")
+        // `/__pkg/*` is deliberately NOT here: it is gated while the app is
+        // locked, matching the viewer mounts (`/__viewer/*`, also gated). An
+        // open package pane must not pull new files from behind the lock
+        // screen. `/pkgs/*` stays exempt (pre-existing): it serves a package's
+        // own static code files only — never the person's account data — so
+        // loading them while locked exposes nothing of theirs.
         || path == "/api/shutdown"
         || path == "/api/server/update"
         || path == "/api/server/update/apply"
@@ -494,7 +500,21 @@ async fn auth_middleware(
             .strip_prefix("/__viewer/")
             .and_then(|tail| tail.split('/').next())
             .is_some_and(|token| state.viewer.has_token(token));
-    if !viewer_token_ok && !origin_permitted(&req, &state) {
+    // `/__pkg/<token>/…` is authorized the same way, and for the same reason: a
+    // package frame sandboxed without `allow-same-origin` has an opaque origin
+    // and cannot send the bearer or the `ikenga_pkgs` cookie on its subresource
+    // fetches, so the per-mount token minted by `pkg_content_html` is the
+    // credential. GET/HEAD/OPTIONS only; the handler answers with `ACAO: *`, so
+    // the `Origin: null` gate below must not reject it.
+    let pkg_mount_ok = req.uri().path().starts_with("/__pkg/")
+        && matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS)
+        && req
+            .uri()
+            .path()
+            .strip_prefix("/__pkg/")
+            .and_then(|tail| tail.split('/').next())
+            .is_some_and(|token| state.pkg_static.mount_pkg(token).is_some());
+    if !viewer_token_ok && !pkg_mount_ok && !origin_permitted(&req, &state) {
         warn!(
             "Cross-origin request to {} rejected (origin: {:?})",
             req.uri().path(),
@@ -630,6 +650,13 @@ async fn auth_middleware(
             DaemonMode::PrincipalChild => access.child_ctx(req.headers(), meta),
             DaemonMode::T0 => access.operator_ctx(meta).await,
         });
+    } else if ctx.is_none() && pkg_mount_ok {
+        // The per-mount token already proved this is a package's own file
+        // request (it was minted by an authorized `pkg_content_html`).
+        ctx = Some(match access.mode {
+            DaemonMode::PrincipalChild => access.child_ctx(req.headers(), meta),
+            DaemonMode::T0 => access.operator_ctx(meta).await,
+        });
     }
 
     let with_cookie = |mut res: Response, cookie: &Option<String>| {
@@ -653,8 +680,8 @@ async fn auth_middleware(
     // Non-RPC routes: their §1.6 requirement (RPCs are per command).
     // (A live viewer token already proved `Files` when `viewer_serve` minted it,
     // and a principal child sees no caps header on a capability request.)
-    let requirement =
-        crate::access::route_requirement(req.uri().path()).filter(|_| !viewer_token_ok);
+    let requirement = crate::access::route_requirement(req.uri().path())
+        .filter(|_| !viewer_token_ok && !pkg_mount_ok);
     if let Some(requirement) = requirement {
         if let Err(e) = crate::access::check(&ctx, requirement) {
             return Err(with_cookie(forbidden(&e), &set_cookie));
@@ -1104,8 +1131,9 @@ fn build_router(
         .route("/ws/fs", get(fs_ws::fs_ws_handler))
         .route("/ws/events", get(events_ws::events_ws_handler))
         // Installed pkg bundles, read-only. Inside the protected group on
-        // purpose: pkg content is code, and the bearer token is the whole
-        // trust boundary. No second per-mount token is minted.
+        // purpose: pkg content is code, authorized by the bearer header, the
+        // `/pkgs`-scoped `ikenga_pkgs` cookie, or — for an opaque frame that can
+        // send neither — a per-mount `/__pkg/<token>/` address (below).
         // All three forms are needed. `/*path` does NOT match an empty tail,
         // so without the explicit `/pkgs/:id/` route a trailing slash falls
         // through to the SPA fallback — which is OUTSIDE this auth layer, so
@@ -1114,6 +1142,15 @@ fn build_router(
         .route("/pkgs/:id", get(pkg_static::pkg_static_root_handler))
         .route("/pkgs/:id/", get(pkg_static::pkg_static_root_handler))
         .route("/pkgs/:id/*path", get(pkg_static::pkg_static_file_handler))
+        // Per-mount package-file address. Authorized by the mount token alone
+        // (see `auth_middleware`), served with CORS, so a package frame
+        // sandboxed without `allow-same-origin` — opaque origin, no cookie on
+        // its subresource fetches — can still load its `dist/` files.
+        .route("/__pkg/:token/", get(pkg_static::pkg_mount_root_handler))
+        .route(
+            "/__pkg/:token/*path",
+            get(pkg_static::pkg_mount_file_handler),
+        )
         // Authenticated viewer routes (gap audit rank 8).
         .route(
             "/__viewer/:token",

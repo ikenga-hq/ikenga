@@ -6,8 +6,17 @@
 // all of it. A list that couldn't be read keeps the button off.
 
 import { type ReactNode, useId, useState } from 'react';
-import { manifestLines, notAskedFor, type PermissionLine } from '@/lib/ngwa/permission-words';
-import { consentGroups, type StoreManifest } from '@/lib/ngwa/store-detail';
+import {
+	manifestLines,
+	notAskedFor,
+	type PermissionLine,
+	webAccessNote,
+} from '@/lib/ngwa/permission-words';
+import {
+	consentGroups,
+	manifestHasPageOrProcess,
+	type StoreManifest,
+} from '@/lib/ngwa/store-detail';
 import type { StoreInstallScope } from '@/lib/ngwa/use-store-install';
 import { PanelButton } from '@/shell/notifications/needs-you-row';
 import { ChoiceCard, SheetFrame } from './sheet-frame';
@@ -53,6 +62,14 @@ export function manifestNotAsked(manifest: StoreManifest): string | null {
 	return notAskedFor(manifestLines(manifest.permissions));
 }
 
+/** The web-access note for this package, or `null` when it has no page or
+ *  process (nothing that could reach the web). Shown whether or not it declares
+ *  a site — see `webAccessNote`. */
+export function manifestWebNote(manifest: StoreManifest): string | null {
+	const declaresNet = manifestLines(manifest.permissions).some((l) => l.kind === 'net');
+	return webAccessNote(manifestHasPageOrProcess(manifest), declaresNet);
+}
+
 export function InstallSheet({
 	name,
 	verb = 'Install',
@@ -60,6 +77,7 @@ export function InstallSheet({
 	about,
 	consents,
 	notAsked,
+	webNote,
 	brings,
 	projectLabel,
 	blocked = null,
@@ -73,6 +91,9 @@ export function InstallSheet({
 	consents: readonly InstallConsent[];
 	/** "It does not ask to…", when that is known. */
 	notAsked?: string | null;
+	/** The web-access note (`manifestWebNote`): shown for any package with a page
+	 *  or a process, declared sites or not. `null`/undefined → no note. */
+	webNote?: string | null;
 	/** What comes along with it. */
 	brings?: ReactNode;
 	/** The open project, or null when there is none to choose. */
@@ -137,7 +158,9 @@ export function InstallSheet({
 							>
 								<span className="flex min-w-0 flex-col gap-0.5">
 									<span className="font-medium text-foreground">{c.says}</span>
-									{c.detail && <span className="text-[13px] text-muted-foreground">{c.detail}</span>}
+									{c.detail && (
+										<span className="text-[13px] text-muted-foreground">{c.detail}</span>
+									)}
 								</span>
 								{c.exact && (
 									<span className="flex min-w-0 flex-col items-end gap-0.5">
@@ -155,6 +178,11 @@ export function InstallSheet({
 						))}
 					</ul>
 				</section>
+			)}
+			{webNote && (
+				<p data-web-note="" className="pb-3 pt-2 text-[13px] text-muted-foreground">
+					{webNote}
+				</p>
 			)}
 			{notAsked && (
 				<p

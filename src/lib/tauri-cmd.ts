@@ -10,11 +10,7 @@
 
 import type { NgwaSnapshot, WindowDescriptor } from '@ikenga/contract';
 import type { SessionFile } from '@/conversation/files';
-import type {
-	SettingsFileResult,
-	SettingsScope,
-	SettingsWriteOptions,
-} from '@/lib/settings/types';
+import type { SettingsFileResult, SettingsScope, SettingsWriteOptions } from '@/lib/settings/types';
 import { getTransport, isRemoteWebSession, isTauri, type RpcTransport } from './transport';
 import type {
 	QueuedPrompt,
@@ -601,7 +597,7 @@ export async function settingsClearAll(): Promise<void> {
 
 export async function settingsReadFile(
 	scope: SettingsScope = 'project',
-	projectId?: string | null,
+	projectId?: string | null
 ): Promise<SettingsFileResult> {
 	return invoke<SettingsFileResult>('settings_read_file', {
 		scope,
@@ -610,7 +606,7 @@ export async function settingsReadFile(
 }
 
 export async function settingsWriteField(
-	options: SettingsWriteOptions,
+	options: SettingsWriteOptions
 ): Promise<SettingsFileResult> {
 	return invoke<SettingsFileResult>('settings_write_field', {
 		scope: options.scope,
@@ -636,7 +632,7 @@ export function canOpenFilesWithOs(): boolean {
 
 export async function settingsOpenFile(
 	scope: SettingsScope,
-	projectId?: string | null,
+	projectId?: string | null
 ): Promise<string> {
 	return invoke<string>('settings_open_file', {
 		scope,
@@ -849,7 +845,7 @@ export interface NotificationsChangedEvent {
 export const NOTIFICATIONS_CHANGED_EVENT = 'notifications://changed';
 
 export async function notificationsList(
-	options: NotificationsListOptions = {},
+	options: NotificationsListOptions = {}
 ): Promise<NotificationRow[]> {
 	return invoke<NotificationRow[]>('notifications_list', {
 		unreadOnly: options.unreadOnly ?? null,
@@ -877,12 +873,14 @@ export async function notificationsMuteState(): Promise<NotificationsMuteState> 
 	return invoke<NotificationsMuteState>('notifications_mute_state');
 }
 
-export async function notificationsMuteKind(kind: NotificationKind): Promise<NotificationsMuteState> {
+export async function notificationsMuteKind(
+	kind: NotificationKind
+): Promise<NotificationsMuteState> {
 	return invoke<NotificationsMuteState>('notifications_mute_kind', { kind });
 }
 
 export async function notificationsUnmuteKind(
-	kind: NotificationKind,
+	kind: NotificationKind
 ): Promise<NotificationsMuteState> {
 	return invoke<NotificationsMuteState>('notifications_unmute_kind', { kind });
 }
@@ -900,7 +898,7 @@ export interface NotificationsRecordUpdateArgs {
  * the created row, or `null` when that version was already announced.
  */
 export async function notificationsRecordUpdate(
-	args: NotificationsRecordUpdateArgs,
+	args: NotificationsRecordUpdateArgs
 ): Promise<NotificationRow | null> {
 	return invoke<NotificationRow | null>('notifications_record_update', {
 		source: args.source,
@@ -949,7 +947,7 @@ export type WslFixOutcome =
 /** Probe WSL networking. `distro` omitted = `engines.agentWslDistro`; results
  *  are cached 30 s per distro unless `force`. */
 export async function wslHealthProbe(
-	args: { distro?: string | null; force?: boolean } = {},
+	args: { distro?: string | null; force?: boolean } = {}
 ): Promise<WslHealth> {
 	return invoke<WslHealth>('wsl_health_probe', {
 		distro: args.distro ?? null,
@@ -961,7 +959,7 @@ export async function wslHealthProbe(
  *  `switch_to_nat` shut WSL down — confirm first, relaunch sessions after. */
 export async function wslHealthFix(
 	action: WslFixAction,
-	distro?: string | null,
+	distro?: string | null
 ): Promise<WslFixOutcome> {
 	return invoke<WslFixOutcome>('wsl_health_fix', { action, distro: distro ?? null });
 }
@@ -3320,7 +3318,9 @@ export interface OsShortcutStatusResult {
 /** Replace the OS-wide shortcuts `lib.rs` registers with `rules` (the
  *  effective default + personal `scope: "os"` rules). Tolerant per rule: one
  *  failure is reported in its status and never blocks the others. */
-export async function osShortcutsApply(rules: OsShortcutRuleArg[]): Promise<OsShortcutStatusResult[]> {
+export async function osShortcutsApply(
+	rules: OsShortcutRuleArg[]
+): Promise<OsShortcutStatusResult[]> {
 	return invoke<OsShortcutStatusResult[]>('os_shortcuts_apply', { rules });
 }
 
@@ -4109,6 +4109,75 @@ export async function pkgInvoke(
 
 export async function pkgContentRevoke(token: string): Promise<void> {
 	return invoke('pkg_content_revoke', { token });
+}
+
+/** Result of `pkgSendToAgent` — the one command behind `host.sendToActiveSession`. */
+export interface PkgSendResult {
+	sent: boolean;
+	/** PTY the prompt was typed into, when sent. */
+	pty_id?: string | null;
+	/** Why it was not sent (a sentence for the person), when not. */
+	reason?: string | null;
+}
+
+/** Type a single-line `prompt` into the foreground Claude session via the safe
+ *  path (shared::type_line — Enter only once the line stands alone and nothing
+ *  is being asked). `preferredPtyId` is the agent the person chose. Desktop
+ *  only; browser sessions copy instead. */
+export async function pkgSendToAgent(args: {
+	prompt: string;
+	preferredPtyId?: string | null;
+}): Promise<PkgSendResult> {
+	return invoke<PkgSendResult>('pkg_send_to_agent', {
+		prompt: args.prompt,
+		preferredPtyId: args.preferredPtyId ?? null,
+	});
+}
+
+// Host-backed per-package localStorage (opaque package frames can't use the
+// browser's own). The `pkgId` is the one the host resolved for the frame; a
+// page never chooses it. See `commands/pkg_storage.rs`.
+export async function pkgStorageReadAll(pkgId: string): Promise<Record<string, string>> {
+	return invoke<Record<string, string>>('pkg_storage_read_all', { pkgId });
+}
+
+export async function pkgStorageSet(pkgId: string, key: string, value: string): Promise<void> {
+	return invoke('pkg_storage_set', { pkgId, key, value });
+}
+
+export async function pkgStorageRemove(pkgId: string, key: string): Promise<void> {
+	return invoke('pkg_storage_remove', { pkgId, key });
+}
+
+export async function pkgStorageClear(pkgId: string): Promise<void> {
+	return invoke('pkg_storage_clear', { pkgId });
+}
+
+// Package-scoped SQLite for the `host.dbQuery` / `host.dbExec` verbs. Unlike
+// the general `dbQuery` / `dbExec`, these re-enforce the package's declared
+// `sqlite.tables` in Rust against the `pkgId` the host resolved for the frame.
+// The frontend dispatcher keeps its own checks for a close error; this is the
+// authoritative second line.
+export async function pkgDbQuery(
+	pkgId: string,
+	sql: string,
+	params: SqlValue[]
+): Promise<unknown[]> {
+	return invoke<unknown[]>('pkg_db_query', { pkgId, sql, params });
+}
+
+export async function pkgDbExec(pkgId: string, sql: string, params: SqlValue[]): Promise<void> {
+	return invoke('pkg_db_exec', { pkgId, sql, params });
+}
+
+/** Seed host-backed storage with keys carried over from the pre-opaque shell
+ *  localStorage. Only writes keys the package has none for yet; returns how
+ *  many were taken. */
+export async function pkgStorageSeedMissing(
+	pkgId: string,
+	entries: Record<string, string>
+): Promise<number> {
+	return invoke<number>('pkg_storage_seed_missing', { pkgId, entries });
 }
 
 /** Per-folder Studio project-access trust gate (WP-04). Canonicalizes `path`,
@@ -5470,7 +5539,10 @@ export async function listWindows(): Promise<WindowDescriptor[]> {
  * Resolves to that window's label, or `null` when there is no Window 2 (then
  * spawn one with {@link spawnWindow}). The caller focuses the label.
  */
-export async function windowJoinSurface(surfaceId: string, projectId: string | null): Promise<string | null> {
+export async function windowJoinSurface(
+	surfaceId: string,
+	projectId: string | null
+): Promise<string | null> {
 	return invoke<string | null>('window_join_surface', { surfaceId, projectId });
 }
 
@@ -5479,7 +5551,11 @@ export async function windowJoinSurface(surfaceId: string, projectId: string | n
  * main window* when `moveBack`). The window closes when it held nothing else.
  * Resolves to its `surface_set` after the change.
  */
-export async function windowRemoveSurface(label: string, surfaceId: string, moveBack = false): Promise<string[]> {
+export async function windowRemoveSurface(
+	label: string,
+	surfaceId: string,
+	moveBack = false
+): Promise<string[]> {
 	return invoke<string[]>('window_remove_surface', { label, surfaceId, moveBack });
 }
 
@@ -5746,7 +5822,8 @@ export async function sessionAttachmentRead(
 /** What a followed conversation says: a message of docs/chat/spec.md §6.2 as
  *  JSON, or its end. Mirrors `SocketFrame` in `commands/sessions.rs`. */
 export type SessionSocketFrame =
-	{ kind: 'message'; data: string } | { kind: 'close'; code: number; reason: string };
+	| { kind: 'message'; data: string }
+	| { kind: 'close'; code: number; reason: string };
 
 /** Desktop only, and only for `transport/chat-channel.ts`: follow a
  *  conversation. The answer is the connection's id. */

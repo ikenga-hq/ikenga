@@ -3177,6 +3177,7 @@ dependencies = [
  "ipnet",
  "keyring",
  "libc",
+ "libsqlite3-sys",
  "log",
  "memchr",
  "mime_guess",

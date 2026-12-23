@@ -98,7 +98,8 @@ impl ChildLauncher for FakeLauncher {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
             }
             let requests = Arc::new(Mutex::new(Vec::new()));
-            let (r1, r2, r3, r4, r5, r6) = (
+            let (r1, r2, r3, r4, r5, r6, r_pkg) = (
+                requests.clone(),
                 requests.clone(),
                 requests.clone(),
                 requests.clone(),
@@ -205,6 +206,10 @@ impl ChildLauncher for FakeLauncher {
                 .route(
                     "/__viewer/*rest",
                     any(move |req: Request<Body>| echo_http(r3.clone(), req)),
+                )
+                .route(
+                    "/__pkg/*rest",
+                    any(move |req: Request<Body>| echo_http(r_pkg.clone(), req)),
                 )
                 .route(
                     "/ws/*rest",
@@ -2117,6 +2122,106 @@ async fn viewer_token_routes_to_the_running_child_without_a_cookie_and_never_lau
     let (status, _, _) = send(
         &h.app,
         request("POST", &format!("/__viewer/{ada_tok}/x"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+/// `/__pkg/<token>/…` behaves exactly like the viewer mount: the opaque package
+/// frame sends no cookie, the token's principal prefix routes it to that
+/// person's RUNNING child (never launching one), another person's token never
+/// reaches it, the forwarded request carries the child's bearer and no cookie,
+/// and a traversal / non-GET is refused at the broker.
+#[tokio::test]
+async fn pkg_mount_token_routes_to_the_running_child_without_a_cookie_and_never_launches() {
+    let h = harness().await;
+    let ada = insert_account(&h.pool, "ada", 21_001, false).await;
+    let bob = insert_account(&h.pool, "bob", 21_002, false).await;
+    // Same token shape the minting child produces (`<uuid-simple>_<random>`).
+    let (ada_tok, bob_tok) = (viewer_token_for(ada), viewer_token_for(bob));
+
+    // No child running → nothing to serve, nothing launched.
+    for tok in [&ada_tok, &bob_tok] {
+        let (status, _, _) = send(
+            &h.app,
+            request("GET", &format!("/__pkg/{tok}/app.js"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    // A malformed / hyphenated / unknown-principal token → 404.
+    for tok in [format!("{ada}_ab"), "nope".to_string()] {
+        let (status, _, _) = send(
+            &h.app,
+            request("GET", &format!("/__pkg/{tok}/app.js"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{tok}");
+    }
+    assert_eq!(h.launcher.launches.load(Ordering::SeqCst), 0);
+
+    // Ada's child comes up through her authenticated session.
+    let ada_cookie = login_cookie(&h.app, "ada").await;
+    assert_eq!(
+        rpc(&h.app, Some(&ada_cookie), json!({"cmd":"pty_list"})).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(h.launcher.launches.load(Ordering::SeqCst), 1);
+
+    // Her /__pkg token now reaches it with NO cookie, forwarded as her child's
+    // bearer and with no cookie/origin passed through.
+    let (status, _, body) = send(
+        &h.app,
+        request("GET", &format!("/__pkg/{ada_tok}/lib/x.js?v=1"))
+            .header("cookie", "ikenga_session=junk")
+            .header("origin", "null")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"]["path"], format!("/__pkg/{ada_tok}/lib/x.js"));
+    let ada_seen = h.launcher.seen_for(ada);
+    let (uri, headers, _) = ada_seen.requests.lock().unwrap().last().unwrap().clone();
+    assert_eq!(uri, format!("/__pkg/{ada_tok}/lib/x.js?v=1"));
+    assert_eq!(headers.get("authorization").unwrap(), &format!("Bearer {}", ada_seen.token));
+    assert!(headers.get("cookie").is_none() && headers.get("origin").is_none());
+    assert_eq!(h.launcher.launches.load(Ordering::SeqCst), 1);
+
+    // Bob's token while only Ada's child runs → still no launch, never her child.
+    let ada_before = h.launcher.seen_for(ada).requests.lock().unwrap().len();
+    let (status, _, _) = send(
+        &h.app,
+        request("GET", &format!("/__pkg/{bob_tok}/app.js"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(h.launcher.launches.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        h.launcher.seen_for(ada).requests.lock().unwrap().len(),
+        ada_before,
+        "bob's token must not reach ada's child"
+    );
+
+    // A traversal is refused at the broker; a non-GET method too.
+    for path in [
+        format!("/__pkg/{ada_tok}/../api/rpc"),
+        format!("/__pkg/{ada_tok}/%2e%2e/api/rpc"),
+    ] {
+        let (status, _, _) = send(&h.app, request("GET", &path).body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+    }
+    let (status, _, _) = send(
+        &h.app,
+        request("POST", &format!("/__pkg/{ada_tok}/app.js"))
             .body(Body::empty())
             .unwrap(),
     )
