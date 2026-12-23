@@ -64,6 +64,7 @@ import {
 	decodeForEdit,
 	decodeForView,
 	encodeForSave,
+	MAX_EDITABLE_BYTES,
 } from './text-document';
 import { CHANGED_ON_DISK, offerSave } from './save-session';
 import type { ValidationResult, Validator } from './validate';
@@ -93,6 +94,8 @@ export interface UseTextDocumentOptions {
 	validate?: Validator | null;
 	/** Keep unsaved edits through a restart too, not only while the app runs. */
 	keep?: boolean;
+	/** The largest file that can be edited here. */
+	maxBytes?: number;
 }
 
 export interface TextDocument {
@@ -194,6 +197,7 @@ export function useTextDocument({
 	paneId = null,
 	validate,
 	keep = false,
+	maxBytes = MAX_EDITABLE_BYTES,
 }: UseTextDocumentOptions): TextDocument {
 	const [doc, setDoc] = useState<DocState>(INITIAL);
 	// The buffer and the origin it descends from, committed together so the
@@ -499,7 +503,7 @@ export function useTextDocument({
 			(res) => {
 				if (!live()) return;
 				const stash = takeClaimed();
-				const dec = decodeForEdit(res.bytes);
+				const dec = decodeForEdit(res.bytes, maxBytes);
 				if (!dec.ok) {
 					// The lossy text is for View only; it never becomes the
 					// base or the buffer.
@@ -570,7 +574,7 @@ export function useTextDocument({
 			epochRef.current++;
 			loadedRef.current = false;
 		};
-	}, [path, paneId, setModeNow, raiseConflict, putDraft]);
+	}, [path, paneId, maxBytes, setModeNow, raiseConflict, putDraft]);
 
 	// ── Save (conditional, F3) ───────────────────────────────────────────────
 	const save = useCallback(
@@ -615,7 +619,7 @@ export function useTextDocument({
 						// The base was replaced while this save ran. `next` was
 						// made against the old one: write nothing, and show the
 						// conflict if the file differs from the base now shown.
-						const disk = bytes ? classifyReread(bytes, baseRef.current) : null;
+						const disk = bytes ? classifyReread(bytes, baseRef.current, maxBytes) : null;
 						if (disk?.kind === 'changed') raiseConflict({ kind: 'changed', theirs: disk.text });
 						return;
 					}
@@ -626,7 +630,7 @@ export function useTextDocument({
 							return;
 						}
 					} else {
-						const disk = classifyReread(bytes, base);
+						const disk = classifyReread(bytes, base, maxBytes);
 						if (disk.kind === 'refused') {
 							if (op.live()) blockEditing(disk.reason, disk.viewText);
 							return;
@@ -672,7 +676,7 @@ export function useTextDocument({
 				}
 			});
 		},
-		[runOp, path, key, validate, adoptDisk, blockEditing, raiseConflict]
+		[runOp, path, key, validate, maxBytes, adoptDisk, blockEditing, raiseConflict]
 	);
 
 	// Closing a tab can save it first, and has to know whether that worked.
@@ -702,7 +706,7 @@ export function useTextDocument({
 				return;
 			}
 			if (!op.current()) return;
-			const disk = classifyReread(bytes, baseRef.current);
+			const disk = classifyReread(bytes, baseRef.current, maxBytes);
 			if (disk.kind === 'refused') {
 				blockEditing(disk.reason, disk.viewText);
 				return;
@@ -714,7 +718,7 @@ export function useTextDocument({
 			setValidation(null);
 			setSaveState({ kind: 'idle' });
 		});
-	}, [runOp, path, adoptDisk, blockEditing, unblockEditing, raiseConflict]);
+	}, [runOp, path, maxBytes, adoptDisk, blockEditing, unblockEditing, raiseConflict]);
 
 	const cancel = useCallback(async () => {
 		await runOp('cancel', async (op) => {
@@ -748,7 +752,7 @@ export function useTextDocument({
 				setDoc({ ...INITIAL, load: { kind: 'error', message: readError } });
 				return;
 			}
-			const disk = classifyReread(bytes, baseRef.current);
+			const disk = classifyReread(bytes, baseRef.current, maxBytes);
 			if (disk.kind === 'refused') {
 				// As at load: the lossy text is shown, never edited.
 				adoptDisk('', INITIAL.meta, true);
@@ -760,7 +764,7 @@ export function useTextDocument({
 			blockedRef.current = null;
 			setDoc((d) => ({ ...d, blocked: null, held: false }));
 		});
-	}, [runOp, path, paneId, adoptDisk, raiseConflict, setModeNow]);
+	}, [runOp, path, paneId, maxBytes, adoptDisk, raiseConflict, setModeNow]);
 
 	const transform = useCallback(
 		async (fn: (text: string) => Promise<string>): Promise<TransformResult> => {
@@ -810,7 +814,7 @@ export function useTextDocument({
 			if (!op.current()) return;
 			// No "our last write" exception (see isConflict): after a save the
 			// base already is our write.
-			const disk = classifyReread(bytes, baseRef.current);
+			const disk = classifyReread(bytes, baseRef.current, maxBytes);
 			if (disk.kind === 'refused') {
 				blockEditing(disk.reason, disk.viewText);
 				return;
@@ -836,7 +840,7 @@ export function useTextDocument({
 		});
 		rereadRef.current = pending;
 		return pending;
-	}, [runOp, path, adoptDisk, blockEditing, unblockEditing, raiseConflict]);
+	}, [runOp, path, maxBytes, adoptDisk, blockEditing, unblockEditing, raiseConflict]);
 
 	const finishEdit = useCallback(() => {
 		if (draftRef.current !== baseRef.current) return;

@@ -19,9 +19,9 @@ use crate::server::broker::proxy::{Narrower, Narrowing, Refusal, CAPS_HEADER};
 use crate::server::ServerConfig;
 
 /// One real principal-child router per launch, rooted under `root/<id>/`.
-struct DaemonLauncher {
-    root: PathBuf,
-    homes: Mutex<HashMap<PrincipalId, PathBuf>>,
+pub(super) struct DaemonLauncher {
+    pub(super) root: PathBuf,
+    pub(super) homes: Mutex<HashMap<PrincipalId, PathBuf>>,
 }
 
 impl ChildLauncher for DaemonLauncher {

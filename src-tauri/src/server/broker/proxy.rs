@@ -65,6 +65,15 @@ pub trait RpcAuthorizer: Send + Sync {
         cmd: &'a str,
         args: &'a Value,
     ) -> BoxFuture<'a, Decision>;
+
+    /// Whether [`answered`](Self::answered) wants this command's answer.
+    fn follows(&self, _cmd: &str) -> bool {
+        false
+    }
+
+    /// The child answered an allowed command this hook [`follows`](Self::follows)
+    /// with `{ok, data, …}`. Must not wait: the answer is on its way back.
+    fn answered(&self, _narrowing: &Narrowing, _cmd: &str, _args: &Value, _reply: &Value) {}
 }
 
 /// The default: every resolved principal may call every arm of its own
@@ -656,6 +665,27 @@ impl crate::access::share::OwnerCalls for ShareChildCalls {
     }
 }
 
+/// A child's answer, read here and passed on unchanged. `None` when it is not
+/// JSON the broker can read.
+async fn read_reply(resp: Response) -> (Response, Option<Value>) {
+    let (parts, body) = resp.into_parts();
+    match axum::body::to_bytes(body, MAX_RPC_BODY).await {
+        Ok(bytes) => {
+            let reply = serde_json::from_slice(&bytes).ok();
+            (Response::from_parts(parts, Body::from(bytes)), reply)
+        }
+        Err(e) => {
+            tracing::warn!("a principal child's answer broke off: {e}");
+            let lost = json_error(
+                StatusCode::BAD_GATEWAY,
+                "bad_gateway",
+                "your workspace process did not answer",
+            );
+            (lost, None)
+        }
+    }
+}
+
 /// `POST /api/rpc` → R-3 → the principal's child.
 pub async fn rpc_proxy(
     State(state): State<Arc<BrokerState>>,
@@ -781,6 +811,41 @@ pub async fn rpc_proxy(
         )
         .await;
         return super::approvals::annotate_list(&state.approvals, resp, &view).await;
+    }
+    if state.hooks.authorizer.follows(&cmd) {
+        // On a task of its own: a client that goes away neither cuts the
+        // command short nor leaves it out of the audit log.
+        let sent = tokio::spawn(async move {
+            let mut headers = parts.headers;
+            headers.remove(axum::http::header::ACCEPT_ENCODING);
+            let resp = forward(
+                &state,
+                &narrowing,
+                &ctx,
+                Method::POST,
+                "/api/rpc",
+                &headers,
+                bytes,
+            )
+            .await;
+            let (resp, reply) = read_reply(resp).await;
+            match reply {
+                Some(reply) => state
+                    .hooks
+                    .authorizer
+                    .answered(&narrowing, &cmd, &args, &reply),
+                None => tracing::warn!("the answer to {cmd} was unreadable; not audited"),
+            }
+            resp
+        });
+        return sent.await.unwrap_or_else(|e| {
+            tracing::error!("rpc proxy: {e}");
+            json_error(
+                StatusCode::BAD_GATEWAY,
+                "bad_gateway",
+                "your workspace process did not answer",
+            )
+        });
     }
     forward(
         &state,

@@ -108,6 +108,40 @@ describe('an agent closing a pane', () => {
 		expect(kept.map((k) => k.stash?.draft)).toEqual(['x']);
 	});
 
+	it('gives back a session that the studio showed, and ends nothing', async () => {
+		single();
+		useTerminalStore.setState({
+			tabs: [
+				{
+					...running,
+					spec: { cwd: '/w/web', cmd: ['bash'], wrap: {} },
+					ptyId: 'p1',
+					createdAt: 1,
+					owner: { kind: 'sidepane' },
+				},
+			],
+		});
+		const s = usePaneStore.getState();
+		s.splitFocused('horizontal');
+		const pane = usePaneStore.getState().focusedId;
+		s.addTab(pane, {
+			kind: 'artifact-studio',
+			path: '/w/a.html',
+			density: 'loupe',
+			attachedTerminalId: 't1',
+		});
+		useTerminalStore.getState().attachToStudio('t1', pane, '/w/a.html');
+		expect(await closePaneForAgent(null)).toMatchObject({
+			ok: true,
+			still_running: [{ terminal_id: 't1' }],
+			ended: [],
+		});
+		expect(useTerminalStore.getState().tabs[0]).toMatchObject({
+			status: 'running',
+			owner: { kind: 'sidepane' },
+		});
+	});
+
 	it('is told when nothing was closed', async () => {
 		single();
 		expect(await closePaneForAgent(null)).toMatchObject({

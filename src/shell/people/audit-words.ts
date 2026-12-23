@@ -179,6 +179,32 @@ function senderKeys(r: AuditRow): Said {
 	};
 }
 
+/** The commands of `access::audit::sent`. Typing in an open terminal or
+ *  conversation has no command. */
+const SENT: Readonly<Record<string, string>> = {
+	pty_write: 'Typed in a terminal',
+	terminal_say: 'Sent a message to a terminal',
+	pty_spawn: 'Started a program in a terminal',
+	comment_route: 'Sent a comment to an agent',
+	chi_run: 'Started a run',
+	chi_resume: 'Sent a message to a run',
+	seats_fill: 'Started a run',
+	seats_resume: 'Sent a message to a run',
+	seats_queue: 'Left a message for a run to take up later',
+	action_exec: 'Ran an action',
+	agent_ops_run_now: 'Started a scheduled job',
+};
+
+function sent(r: AuditRow): Said {
+	const cmd = text(r, 'cmd');
+	const what =
+		own(SENT, cmd) ??
+		(r.target?.startsWith('chat') ? 'Wrote in a conversation' : 'Typed in a terminal');
+	// An action and a job have names; a terminal and a run only have ids.
+	const named = cmd === 'action_exec' || cmd === 'agent_ops_run_now';
+	return { what, about: named ? r.target?.split(' · ')[1] : undefined };
+}
+
 const at = (r: AuditRow, key: string) => {
 	const n = num(r, key);
 	return n === null ? '' : ` at entry ${n}`;
@@ -232,10 +258,7 @@ const WORDS: Readonly<Record<string, Say>> = {
 	'permission.decided': answered,
 	'permission.refused': unanswered,
 
-	'dispatch.sent': (r) =>
-		text(r, 'route') === 'chat' || r.target?.startsWith('chat')
-			? 'Wrote in a conversation'
-			: 'Typed in a terminal',
+	'dispatch.sent': sent,
 
 	'auth.login_ok': () => 'Signed in',
 	'auth.login_fail': wrongSignIn,

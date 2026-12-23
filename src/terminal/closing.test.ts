@@ -76,6 +76,12 @@ const agent = { spec: { cwd: '/w', cmd: ['bash', '-c', 'claude'], wrap: {} } };
 
 const tab = (id: string) => useTerminalStore.getState().tabs.find((t) => t.id === id);
 const pane = () => usePaneStore.getState().focusedId;
+const studio = (attachedTerminalId: string): PaneView => ({
+	kind: 'artifact-studio',
+	path: '/x.html',
+	density: 'loupe',
+	attachedTerminalId,
+});
 function open(...views: PaneView[]) {
 	const root = { ...makeLeaf(route), tabs: [route, ...views] };
 	usePaneStore.getState().hydrate({ root, focusedId: root.id, closedHistory: [] });
@@ -176,13 +182,10 @@ describe('closing a tab', () => {
 		['another tab', () => open(view('t'), view('t'))],
 		[
 			'the studio',
-			() =>
-				open(view('t'), {
-					kind: 'artifact-studio',
-					path: '/x.html',
-					density: 'loupe',
-					attachedTerminalId: 't',
-				}),
+			() => {
+				open(view('t'), studio('t'));
+				useTerminalStore.getState().attachToStudio('t', pane(), '/x.html');
+			},
 		],
 		[
 			'the Companion',
@@ -207,15 +210,24 @@ describe('closing a tab', () => {
 	});
 
 	it('lets the studio go without ending its terminal', async () => {
-		terminal('t', { ...agent, owner: { kind: 'studio', paneId: 'p', artifactPath: '/x' } }, false);
-		open({
-			kind: 'artifact-studio',
-			path: '/x.html',
-			density: 'loupe',
-			attachedTerminalId: 't',
-		});
-		expect((await closed()).running).toEqual(['t']);
-		expect(tab('t')?.owner.kind).toBe('sidepane');
+		terminal('t', agent, false);
+		open(studio('t'));
+		useTerminalStore.getState().attachToStudio('t', pane(), '/x.html');
+		expect(await closed()).toEqual({ running: ['t'], ended: [], failed: [] });
+		expect(tab('t')).toMatchObject({ owner: { kind: 'sidepane' }, closed: true });
+		expect(kill).not.toHaveBeenCalled();
+	});
+
+	it('a studio that only sends to a session neither shows it nor takes it along', async () => {
+		terminal('t', { ...agent, closed: true }, false);
+		terminal('own', agent, false);
+		open(studio('t'), view('own'));
+		const { root } = usePaneStore.getState();
+		const tabs = useTerminalStore.getState().tabs;
+		expect([...shownIds({ root, parked: [], detached: {} }, tabs)]).toEqual(['own']);
+		expect(await closed()).toEqual({ running: [], ended: [], failed: [] });
+		expect(tab('own')?.closed).toBeFalsy();
+		expect(kill).not.toHaveBeenCalled();
 	});
 
 	it('ends nothing when a tab is moved or switched away from', async () => {
