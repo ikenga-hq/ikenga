@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { connectionStateStore } from './connection-state';
-import { attachRemotePty } from './pty-socket';
+import { attachRemotePty, retryPtySocket } from './pty-socket';
 
 const showReauth = vi.fn();
 vi.mock('./reauth-store', () => ({
@@ -302,5 +302,39 @@ describe('attachRemotePty', () => {
 		await vi.advanceTimersByTimeAsync(1_000);
 		expect(h.sockets).toHaveLength(3);
 		h.detach();
+	});
+});
+
+describe('trying again by hand', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		connectionStateStore.__reset();
+	});
+	afterEach(() => vi.useRealTimers());
+
+	it('connects at once, and only while it waits to', () => {
+		const h = harness();
+		h.sockets[0]?.open();
+		retryPtySocket('term-1');
+		expect(h.sockets).toHaveLength(1);
+
+		h.sockets[0]?.drop();
+		const down = connectionStateStore.down('term-1');
+		expect(down?.nextAt).toBe(Date.now() + 1000);
+		retryPtySocket('term-1');
+		retryPtySocket('term-1');
+		expect(h.sockets).toHaveLength(2);
+		// The wait it replaced doesn't open a third.
+		vi.advanceTimersByTime(5000);
+		expect(h.sockets).toHaveLength(2);
+
+		// Lost since the first drop, whatever was tried meanwhile.
+		vi.advanceTimersByTime(3000);
+		h.sockets[1]?.drop();
+		expect(connectionStateStore.down('term-1')?.since).toBe(down?.since);
+		h.detach();
+		expect(connectionStateStore.down('term-1')).toBeNull();
+		retryPtySocket('term-1');
+		expect(h.sockets).toHaveLength(2);
 	});
 });

@@ -5,9 +5,18 @@
 // surface is marked detached before the IPC; a failure un-marks it and says
 // so. Written under DEC-50: not run here.
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SeatView } from '@/lib/tauri-cmd';
+
+const client = new QueryClient();
+const render = (ui: React.ReactElement) =>
+	rtlRender(ui, {
+		wrapper: ({ children }) => (
+			<QueryClientProvider client={client}>{children}</QueryClientProvider>
+		),
+	});
 
 const m = vi.hoisted(() => ({
 	// Gap audit rank 16: flips the page into a remote browser session.

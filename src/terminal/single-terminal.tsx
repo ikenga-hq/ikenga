@@ -68,9 +68,8 @@ export function SingleTerminal({
 	// 1. `tab.ptyId` set, no local pty — the PTY survived a refresh or was
 	//    restored from DB. Attach to the live PTY.
 	// 2. `tab.status === 'spawning'` — spawn a new PTY, rebuilding the claude
-	//    argv with `--resume <claudeSessionId>` if we have one. Not one that
-	//    `waits`: a restart of Ikenga stopped it, and going on is asked first.
-	// 3. Otherwise (exited/error) — say what happened (`terminal-over.tsx`).
+	//    argv with `--resume <claudeSessionId>` if we have one.
+	// 3. Otherwise (exited/error, or stopped by a restart of Ikenga) — say what happened (`terminal-over.tsx`).
 	//
 	// `openTabPty` is single-flight per tab and owns registration + exit
 	// wiring, so this effect re-running (it depends on `tab`, which every
@@ -80,7 +79,7 @@ export function SingleTerminal({
 	useEffect(() => {
 		if (!tab || pty) return;
 		const shouldAttach = Boolean(tab.ptyId);
-		if (!shouldAttach && (tab.status !== 'spawning' || tab.waits)) return;
+		if (!shouldAttach && tab.status !== 'spawning') return;
 
 		let cancelled = false;
 		openTabPty(tab)

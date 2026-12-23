@@ -161,7 +161,10 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 	return (
 		<div className="relative flex h-full w-full flex-col overflow-hidden">
 			{/* WP-03: Cost & Context Telemetry HUD */}
-			<CostHud sessionId={sessionId} />
+			{/* With nothing running there is nothing to measure. */}
+			{tab && tab.status !== 'exited' && tab.status !== 'error' && (
+				<CostHud sessionId={sessionId} />
+			)}
 
 			{/* honest-failure-states WP-2: WSL network banner (WSL tabs only) */}
 			<WslHealthBanner sessionId={sessionId} />

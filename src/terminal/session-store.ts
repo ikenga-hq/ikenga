@@ -73,8 +73,8 @@ export interface TerminalTab {
 	mode?: 'persistent' | 'ephemeral';
 	status: 'spawning' | 'running' | 'exited' | 'error';
 	exitCode: number | null;
-	/** Brought back by a restart of Ikenga and not started again: an agent
-	 *  waits to be told whether to go on. In memory only. */
+	/** Over because Ikenga restarted: an agent waits to be told whether to go
+	 *  on. In memory only; `wasRunning` says it again after the next restart. */
 	waits?: boolean;
 	/** Why it couldn't be started. In memory only. */
 	startError?: string;
@@ -213,8 +213,8 @@ export function canResumeTab(
 }
 
 /** Closed and over: kept only so that reopening its tab can say so. */
-export const isPutAway = (t: Pick<TerminalTab, 'closed' | 'status'>): boolean =>
-	t.closed === true && (t.status === 'exited' || t.status === 'error');
+export const isPutAway = (t: Pick<TerminalTab, 'closed' | 'status' | 'waits'>): boolean =>
+	t.closed === true && !t.waits && (t.status === 'exited' || t.status === 'error');
 
 function serialize(tabs: TerminalTab[]): SerializedTab[] {
 	return tabs.map(
@@ -616,7 +616,9 @@ function toRestoredTab(
 /** An agent that a restart stopped isn't started again by looking at it: going
  *  on costs, and what it should do next is the person's to say. A shell is. */
 const waitIfAgent = (t: TerminalTab): TerminalTab =>
-	t.status === 'spawning' && t.spec.wrap && !t.ptyId && !getPty(t.id) ? { ...t, waits: true } : t;
+	t.status === 'spawning' && t.spec.wrap && !t.ptyId && !getPty(t.id)
+		? { ...t, status: 'exited', exitCode: null, waits: true }
+		: t;
 
 /** Live PTYs by terminal id, or null when the list can't be read. */
 async function liveTerminalsById(): Promise<Map<string, TerminalDescriptor> | null> {
@@ -663,7 +665,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 		const { resume } = await readResumeSetting();
 		if (resume) {
 			for (const tab of restored) {
-				if (tab.status === 'spawning') void respawnTab(tab);
+				if (tab.status === 'spawning' || tab.waits) void respawnTab(tab);
 			}
 		}
 	};
@@ -989,7 +991,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 				// means unfocused panes also get a PTY immediately, not when the
 				// user switches to them. Skipped when the user turns the setting off.
 				const { resume, error: resumeError } = await readResumeSetting();
-				if (resumeError && restored.some((t) => t.status === 'spawning') && !get().restoreError) {
+				if (resumeError && restored.some((t) => t.status === 'spawning' || t.waits) && !get().restoreError) {
 					set({
 						restoreError: {
 							message: `Couldn't read the "resume terminals" setting (${resumeError}), so your previous terminals weren't restarted. Open one to start it.`,
@@ -999,7 +1001,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 				}
 				if (resume) {
 					for (const tab of restored) {
-						if (tab.status === 'spawning') {
+						if (tab.status === 'spawning' || tab.waits) {
 							void respawnTab(tab);
 						}
 					}

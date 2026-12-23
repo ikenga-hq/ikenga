@@ -6,6 +6,7 @@ import type { ReactNode } from 'react';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { onDay } from '@/lib/work-lists/words';
 import { Notice, SmallButton } from '@/shell/changes/bits';
+import { PanelButton } from '@/shell/notifications/needs-you-row';
 import { chiEngineForWrap, engineName } from '@/shell/companion/seat-model';
 import type { TerminalTab } from './session-store';
 
@@ -118,7 +119,9 @@ function Actions({ tab, name, resume, fresh }: OverActions & { tab: TerminalTab;
 	}
 	return (
 		<>
-			<SmallButton onClick={resume}>Resume {name}</SmallButton>
+			<PanelButton kind="primary" onClick={resume}>
+				Resume {name}
+			</PanelButton>
 			<SmallButton quiet onClick={fresh}>
 				Start fresh
 			</SmallButton>
@@ -127,14 +130,15 @@ function Actions({ tab, name, resume, fresh }: OverActions & { tab: TerminalTab;
 }
 
 const SetUp = ({ engine }: { engine: string }) => (
-	<SmallButton
+	<PanelButton
+		kind="primary"
 		onClick={() => {
 			const panes = usePaneStore.getState();
 			panes.addTab(panes.focusedId, { kind: 'route', path: '/settings/engines' });
 		}}
 	>
 		Set up {engine}
-	</SmallButton>
+	</PanelButton>
 );
 
 /** In an empty pane: there is no text to show it with. */
@@ -158,8 +162,9 @@ export function OverNotice({
 						title={`Ikenga started again ${onDay(STARTED, Date.now())}`}
 						actions={again}
 					>
-						{name} stopped when Ikenga did.{' '}
-						{knows ?? 'There is no conversation to go back to, so it starts from the beginning.'}
+						{resume
+							? 'It stopped when Ikenga did, and still knows the conversation.'
+							: 'It stopped when Ikenga did. There is no conversation to go back to, so it starts from the beginning.'}
 					</Notice>
 				</Box>
 			);

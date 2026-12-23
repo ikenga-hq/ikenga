@@ -102,7 +102,7 @@ export function useTabLook(): (view: PaneView, paneId: string) => TabLook {
 				return {
 					...plain,
 					label: name,
-					word: 'ended',
+					word: tab?.waits ? 'stopped' : 'ended',
 					ended: true,
 					glyph: <StateMark kind="done" />,
 				};

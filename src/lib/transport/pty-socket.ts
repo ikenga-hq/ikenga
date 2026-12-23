@@ -137,6 +137,7 @@ export function attachRemotePty(
 	};
 
 	const connect = () => {
+		reconnectTimer = null;
 		if (closedByCaller) return;
 		// Only the very first attach may create the session. A reconnect that
 		// spawns would silently replace a shell the user exited with a brand
@@ -342,9 +343,8 @@ export function attachRemotePty(
 
 	/** Not in `delay`, but now. */
 	const retry = () => {
-		if (closedByCaller || !reconnectTimer || ws?.readyState !== WebSocket.CLOSED) return;
+		if (closedByCaller || !reconnectTimer) return;
 		clearTimeout(reconnectTimer);
-		reconnectTimer = null;
 		connect();
 	};
 	retries.set(id, retry);
