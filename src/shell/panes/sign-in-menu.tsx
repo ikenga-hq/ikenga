@@ -6,6 +6,7 @@ import { KeyRound, LogOut } from 'lucide-react';
 import { useState } from 'react';
 import { IconButton } from '@/components/ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { signInAnswered } from '@/components/pkg/sign-in-question';
 import type { PaneId, PaneView } from '@/lib/panes/types';
 import { personOnly } from '@/lib/person-only';
 import {
@@ -58,7 +59,11 @@ function SignIn({ pkgId, paneId, onDone }: { pkgId: string; paneId: PaneId; onDo
 	});
 	const signOut = useMutation({
 		mutationFn: () => pkgWebviewClearSession(pkgId, paneId),
-		onSuccess: onDone,
+		onSuccess: () => {
+			// The question may still have been open.
+			signInAnswered(pkgId);
+			onDone();
+		},
 	});
 	const failed = now.error
 		? `Your choice couldn’t be read: ${said(now.error)}`

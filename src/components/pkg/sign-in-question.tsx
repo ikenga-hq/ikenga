@@ -10,6 +10,10 @@ import { type PkgWebviewWait, pkgWebviewSignInAnswer } from '@/lib/tauri-cmd';
 /** How often each package's question was answered, in any pane. */
 export const useSignInAnswers = create<Record<string, number>>(() => ({}));
 
+/** Each pane that waits for it tries again. */
+export const signInAnswered = (pkgId: string) =>
+	useSignInAnswers.setState((s) => ({ [pkgId]: (s[pkgId] ?? 0) + 1 }));
+
 export function SignInQuestion({
 	pkgId,
 	waits,
@@ -26,8 +30,7 @@ export function SignInQuestion({
 		setFailed(null);
 		try {
 			await pkgWebviewSignInAnswer(pkgId, stay);
-			// Each pane that waits, this one too, tries again.
-			useSignInAnswers.setState((s) => ({ [pkgId]: (s[pkgId] ?? 0) + 1 }));
+			signInAnswered(pkgId);
 		} catch (e) {
 			setFailed(e instanceof Error ? e.message : String(e));
 		} finally {
