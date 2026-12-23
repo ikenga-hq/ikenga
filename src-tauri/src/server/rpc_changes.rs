@@ -91,6 +91,26 @@ pub(super) async fn show_commit(state: &AppState, args: &Value) -> RpcResponse {
     respond("changes_show_commit", r)
 }
 
+pub(super) async fn history(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let path: String = targ(args, &["path"])?;
+        let skip: Option<usize> = targ(args, &["skip"])?;
+        changes::history::of(&place(state, args).await?, &path, skip.unwrap_or(0)).await
+    }
+    .await;
+    respond("changes_history", r)
+}
+
+pub(super) async fn version(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let path: String = targ(args, &["path"])?;
+        let which: changes::history::Which = targ(args, &["which"])?;
+        changes::history::version(&place(state, args).await?, &path, &which).await
+    }
+    .await;
+    respond("changes_version", r)
+}
+
 pub(super) async fn list_copies(state: &AppState, args: &Value) -> RpcResponse {
     let r = async { copies::list(&place(state, args).await?).await }.await;
     respond("changes_copies", r)

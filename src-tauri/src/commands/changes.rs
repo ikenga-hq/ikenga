@@ -12,6 +12,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 
 use crate::commands::db::PaDb;
+use crate::server::shared::changes::history::{FileHistory, VersionView, Which};
 use crate::server::shared::changes::{
     self, commit, copies, ChangesView, CommitSummary, CommitView, FileView, Item, Place, Reply,
 };
@@ -84,6 +85,31 @@ pub async fn changes_show_commit(
     oid: String,
 ) -> Result<Option<CommitView>, String> {
     changes::show(&place(&app, &db, &root).await?, &oid).await
+}
+
+/// One file's commits and saved copies.
+#[tauri::command]
+pub async fn changes_history(
+    app: AppHandle,
+    db: State<'_, Arc<PaDb>>,
+    root: String,
+    path: String,
+    skip: Option<usize>,
+) -> Result<FileHistory, String> {
+    let place = place(&app, &db, &root).await?;
+    changes::history::of(&place, &path, skip.unwrap_or(0)).await
+}
+
+/// What one of them says.
+#[tauri::command]
+pub async fn changes_version(
+    app: AppHandle,
+    db: State<'_, Arc<PaDb>>,
+    root: String,
+    path: String,
+    which: Which,
+) -> Result<VersionView, String> {
+    changes::history::version(&place(&app, &db, &root).await?, &path, &which).await
 }
 
 #[tauri::command]

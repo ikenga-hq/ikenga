@@ -6271,6 +6271,50 @@ export const changesCommitsSince = (root: string, since: string) =>
 	invoke<CommitSummary[] | null>('changes_commits_since', { root, since });
 export const changesShowCommit = (root: string, oid: string) =>
 	invoke<CommitView | null>('changes_show_commit', { root, oid });
+
+/** One commit that changed a file (`changesHistory`). */
+export interface FileVersion {
+	oid: string;
+	/** What the file was called then. */
+	path: string;
+	/** What it was called before that commit, when the commit renamed it. */
+	was: string | null;
+	author: string;
+	/** ms. */
+	at: number;
+	subject: string;
+	kind: 'new' | 'edited' | 'removed' | 'renamed';
+}
+export interface FileHistory {
+	/** `inside`: the project is a folder of a larger repository. */
+	repo: 'yes' | 'none' | 'inside';
+	/** Newest first. */
+	versions: FileVersion[];
+	more: boolean;
+	/** What is on disk isn't in a commit as it is. */
+	uncommitted: boolean;
+	/** Saved copies that hold the file. With the first page only. */
+	copies: { id: string; at: number; why: SavedCopy['why']; who: ChangeWho[] }[];
+}
+export type WhichVersion =
+	{ kind: 'commit'; oid: string; was: string | null } | { kind: 'copy'; id: string };
+export type VersionContents =
+	| { kind: 'text'; text: string }
+	| { kind: 'nothing' }
+	| { kind: 'binary'; size: number }
+	| { kind: 'large'; size: number }
+	| { kind: 'other' };
+export interface VersionView {
+	then: VersionContents;
+	/** Before that commit. `null` for a saved copy. */
+	before: VersionContents | null;
+}
+/** A file's commits, past renames, and its saved copies. `path` from `root`. */
+export const changesHistory = (root: string, path: string, skip = 0) =>
+	invoke<FileHistory>('changes_history', { root, path, skip });
+/** What one of them says. `path`: what the file was called then. */
+export const changesVersion = (root: string, path: string, which: WhichVersion) =>
+	invoke<VersionView>('changes_version', { root, path, which });
 export const changesCopies = (root: string) => invoke<SavedCopy[]>('changes_copies', { root });
 export const changesStage = (root: string, items: ChangeItem[], on: boolean) =>
 	invoke<ChangesReply>('changes_stage', { root, items, on });

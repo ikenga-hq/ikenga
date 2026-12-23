@@ -858,6 +858,11 @@ async fn a_one_file_member_gets_nothing_from_git() {
         ("changes_file", json!({ "path": "docs/brief.md" })),
         ("changes_commits_since", json!({ "since": oid })),
         ("changes_show_commit", json!({ "oid": oid })),
+        ("changes_history", json!({ "path": "docs/brief.md" })),
+        (
+            "changes_version",
+            json!({ "path": "docs/brief.md", "which": { "kind": "commit", "oid": oid } }),
+        ),
         ("changes_copies", json!({})),
         ("changes_last_by", json!({ "path": "docs/brief.md" })),
         ("changes_stage", json!({ "items": item, "on": true })),

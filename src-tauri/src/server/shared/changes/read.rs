@@ -261,7 +261,7 @@ impl Repo {
         git::run_fed(self.spec(args), stdin, cap, TIMEOUT_SECS).await
     }
 
-    async fn ok(&self, args: &[&str], stdin: Option<Vec<u8>>, cap: u64) -> Result<Vec<u8>, String> {
+    pub async fn ok(&self, args: &[&str], stdin: Option<Vec<u8>>, cap: u64) -> Result<Vec<u8>, String> {
         let out = self.git(args, stdin, cap).await?;
         if out.success {
             return Ok(out.stdout);

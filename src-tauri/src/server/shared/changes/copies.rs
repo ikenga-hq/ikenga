@@ -276,6 +276,63 @@ pub async fn list(place: &Place) -> Result<Vec<CopyRow>, String> {
     .await
 }
 
+/// This project's copies that hold `path` as it was on disk, or as it was staged
+/// where only that changed.
+pub(super) async fn holding(
+    place: &Place,
+    path: &str,
+) -> Result<Vec<super::history::CopyVersion>, String> {
+    let (home, path) = (dir(place), path.to_string());
+    blocking(move || {
+        let mut all: Vec<_> = std::fs::read_dir(home)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .filter_map(|e| std::fs::read(e.path().join("copy.json")).ok())
+            .filter_map(|b| serde_json::from_slice::<SavedCopy>(&b).ok())
+            .filter(|c| c.files.iter().any(|f| f.path == path && blob_of(f).is_some()))
+            .map(|c| super::history::CopyVersion {
+                id: c.id,
+                at: c.at,
+                why: c.why,
+                who: c.who,
+            })
+            .collect();
+        all.sort_by(|a, b| b.id.cmp(&a.id));
+        all
+    })
+    .await
+}
+
+fn blob_of(f: &FileCopy) -> Option<&str> {
+    match &f.disk {
+        Some((Kept::File { blob, .. }, _)) => blob.as_deref(),
+        Some(_) => None,
+        None => f.index.0.blob.as_deref(),
+    }
+}
+
+/// What a copy holds of `path`.
+pub(super) async fn contents_of(place: &Place, id: &str, path: &str) -> Result<Vec<u8>, String> {
+    let (copy, d) = load(place, id).map_err(|f| match f {
+        Fail::Refused(r) => r.message,
+        Fail::Error(e) => e,
+    })?;
+    let blob = copy
+        .files
+        .iter()
+        .find(|f| f.path == path)
+        .and_then(blob_of)
+        // A plain name, whatever the file says.
+        .filter(|b| !b.contains(['/', '\\']) && *b != "..")
+        .ok_or("That copy doesn’t hold this file.")?;
+    let file = d.join(blob);
+    blocking(move || std::fs::read(file))
+        .await?
+        .map_err(|e| format!("the saved copy could not be read: {e}"))
+}
+
 /// The saved copies of one project folder, as Settings counts them.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

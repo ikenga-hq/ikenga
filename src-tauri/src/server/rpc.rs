@@ -962,6 +962,8 @@ async fn serve(
         "changes_file" => rpc_changes::file(&state, &payload.args).await,
         "changes_commits_since" => rpc_changes::commits_since(&state, &payload.args).await,
         "changes_show_commit" => rpc_changes::show_commit(&state, &payload.args).await,
+        "changes_history" => rpc_changes::history(&state, &payload.args).await,
+        "changes_version" => rpc_changes::version(&state, &payload.args).await,
         "changes_copies" => rpc_changes::list_copies(&state, &payload.args).await,
         "changes_stage" => rpc_changes::stage(&state, ctx.as_ref(), &payload.args).await,
         "changes_revert" => rpc_changes::revert(&state, ctx.as_ref(), &payload.args).await,

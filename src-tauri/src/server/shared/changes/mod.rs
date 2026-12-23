@@ -57,6 +57,7 @@ pub mod commit;
 pub mod copies;
 mod disk;
 mod parts;
+pub mod history;
 mod read;
 mod write;
 
