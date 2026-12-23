@@ -252,6 +252,7 @@ test('narrow: the page and the tabs take turns, and nothing runs off the side', 
 function lead(): MockResponses {
 	const terminals = seatTerminalResponses();
 	// biome-ignore lint/suspicious/noExplicitAny: the fixture's own nested shape
+	const made = { ...COMMENTS[0], id: 14, status: 'open', sink: null };
 	const stored = (terminals['plugin:sql|select'] as any).__byArg.values;
 	return {
 		...seatResponses(),
@@ -266,8 +267,8 @@ function lead(): MockResponses {
 		pty_foreground_snapshot: { 'e2e-pty-3': { name: 'claude', pid: 1 } },
 		notifications_list: { __byArg: { key: 'needsYou', values: { true: [ASKING] }, fallback: [] } },
 		comment_list: COMMENTS,
-		comment_create: { ...COMMENTS[0], id: 14 },
-		comment_get: { ...COMMENTS[0], id: 14, status: 'open', sink: null },
+		comment_create: made,
+		comment_get: made,
 	};
 }
 const ASKING = {

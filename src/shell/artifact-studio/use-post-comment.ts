@@ -35,7 +35,7 @@ export function usePostComment(path: string) {
 				const screenshotPath = c.screenshotBase64
 					? await pinScreenshotWrite(c.screenshotBase64).catch(() => null)
 					: null;
-				const { id } = await commentCreate({
+				const made = await commentCreate({
 					artifactPath: path,
 					selector: c.selector,
 					text: c.text,
@@ -46,11 +46,11 @@ export function usePostComment(path: string) {
 				changed();
 				if (mayNotSend) return { said: 'Saved for the others here.', sent: true };
 				if (to.kind === 'session' && asksYou(to)) {
-					await holdComment(id, to.id);
+					await holdComment(made, to.id);
 					return { said: `Saved. It goes to ${to.name} once you have answered it.`, sent: true };
 				}
 				try {
-					return { said: await sendComment(id, to), sent: true };
+					return { said: await sendComment(made.id, to), sent: true };
 				} catch (e) {
 					return { said: `Saved, but not sent. ${errorText(e)}`, sent: false };
 				}
