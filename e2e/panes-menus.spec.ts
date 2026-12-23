@@ -2,7 +2,7 @@
 // against a mocked host.
 
 import path from 'node:path';
-import { expect, type Page, type TestInfo, test } from '@playwright/test';
+import { expect, type Locator, type Page, type TestInfo, test } from '@playwright/test';
 import {
 	installTauriMock,
 	invokedCommands,
@@ -139,6 +139,47 @@ test('the + menu starts, finds what runs, and lists this project’s recent file
 	await expect(m.getByRole('combobox')).toBeFocused();
 	await page.keyboard.press('Escape');
 	await expect(menu(page)).toHaveCount(0);
+});
+
+/** What lies on top anywhere over `el`, and isn't part of it. */
+const coveredBy = (el: Locator) =>
+	el.evaluate((node) => {
+		const r = node.getBoundingClientRect();
+		const over = new Set<string>();
+		for (let x = r.left + 6; x < r.right - 6; x += 12) {
+			for (let y = r.top + 6; y < r.bottom - 6; y += 12) {
+				const top = document.elementFromPoint(x, y);
+				if (top && !node.contains(top)) {
+					over.add(top.closest('[aria-label]')?.getAttribute('aria-label') ?? top.tagName);
+				}
+			}
+		}
+		return [...over];
+	});
+
+test('menus lie over the pane beside theirs, and over what floats in it', async ({ page }) => {
+	await boot(page);
+	await openFromMenu(page, 'terminal', /^New terminal/);
+	await split(page);
+	const left = panes(page).first();
+	const edge = (await left.boundingBox())!;
+	const plus = left.getByRole('button', { name: 'New tab' });
+	await plus.click();
+	await expect(menu(page)).toBeVisible();
+	const box = (await menu(page).boundingBox())!;
+	expect(box.x + box.width, 'it reaches into the pane beside').toBeGreaterThan(edge.x + edge.width);
+	expect(await coveredBy(menu(page))).toEqual([]);
+	await expect(plus).not.toHaveAttribute('title');
+	await page.keyboard.press('Escape');
+	await expect(menu(page)).toHaveCount(0);
+
+	// A terminal's own menu, near the edge.
+	await page.mouse.click(edge.x + edge.width - 30, edge.y + edge.height / 2, { button: 'right' });
+	const own = page.getByRole('menu', { name: 'Terminal Context Menu' });
+	await expect(own).toBeVisible();
+	expect(await coveredBy(own)).toEqual([]);
+	await page.keyboard.press('Escape');
+	await expect(own).toHaveCount(0);
 });
 
 test('a split opens empty, and what opens takes its place', async ({ page }) => {
