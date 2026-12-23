@@ -595,6 +595,10 @@ impl PathGuard {
     /// spelled it and of where it leads: a part of either may be the `.git`,
     /// folder or file. Only [`Self::check_git`] is let through, so a new command
     /// has this without asking.
+    ///
+    /// It goes by the name `.git`. A repository without one (a bare one, a git
+    /// folder kept elsewhere in the project, a project inside a git folder) isn't
+    /// told apart from other folders here.
     fn check_spelling(&self, path: &Path, access: Access) -> Result<(), String> {
         let (Some(narrow), Access::Any | Access::Read) = (self.narrow.as_deref(), access) else {
             return Ok(());
