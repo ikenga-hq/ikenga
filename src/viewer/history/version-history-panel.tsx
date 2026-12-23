@@ -491,7 +491,7 @@ function Detail({
 								oid: last.oid,
 								was: last.was,
 							})
-						).then
+						).after
 					: NOTHING;
 				return [then, now()];
 			}
@@ -502,12 +502,12 @@ function Detail({
 				];
 			case 'copy': {
 				const v = await changesVersion(root, file, { kind: 'copy', id: row.copy.id });
-				return [v.then, now()];
+				return [v.after, now()];
 			}
 			case 'commit': {
 				const { oid, was, path: name } = row.version;
 				const v = await changesVersion(root, name, { kind: 'commit', oid, was });
-				return withNow ? [v.then, now()] : [v.before ?? NOTHING, v.then];
+				return withNow ? [v.after, now()] : [v.before ?? NOTHING, v.after];
 			}
 		}
 	}

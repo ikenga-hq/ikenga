@@ -1851,12 +1851,12 @@ async fn a_files_history_goes_past_a_rename_and_says_what_each_version_was() {
     assert_eq!(h.versions[0].author, "Test");
 
     let v = look_at(&f, &h.versions[0]).await;
-    assert_eq!(v.then, text(&format!("{long}six\n")));
+    assert_eq!(v.after, text(&format!("{long}six\n")));
     assert_eq!(v.before, Some(text(long)));
     let v = look_at(&f, &h.versions[1]).await;
-    assert_eq!((v.then, v.before), (text(long), Some(text(long))));
+    assert_eq!((v.after, v.before), (text(long), Some(text(long))));
     let v = look_at(&f, &h.versions[2]).await;
-    assert_eq!((v.then, v.before), (text(long), Some(Contents::Nothing)));
+    assert_eq!((v.after, v.before), (text(long), Some(Contents::Nothing)));
 
     f.write("new.ts", "unsaved in git\n");
     assert!(
@@ -1915,7 +1915,7 @@ async fn versions_that_are_not_text_are_named_and_deleted_ones_are_nothing() {
     let all = versions(&f, "a").await;
     let mut then = Vec::new();
     for v in &all {
-        then.push(look_at(&f, v).await.then);
+        then.push(look_at(&f, v).await.after);
     }
     assert_eq!(
         then,
@@ -1943,7 +1943,7 @@ async fn a_reverted_change_is_in_the_history_as_a_saved_copy() {
         id: h.copies[0].id.clone(),
     };
     let v = history::version(&f.place, "a.md", &which).await.unwrap();
-    assert_eq!((v.then, v.before), (text("work\n"), None));
+    assert_eq!((v.after, v.before), (text("work\n"), None));
     // Not another file's, and nothing outside the copy.
     assert!(history::of(&f.place, "b.md", 0)
         .await
@@ -2070,7 +2070,7 @@ async fn nothing_is_put_over_a_file_that_changed_since() {
     assert_eq!(f.read("a.ts"), "newer\n");
     let c = Which::Copy { id: copy };
     let v = history::version(&f.place, "a.ts", &c).await.unwrap();
-    assert_eq!(v.then, text("an agent's\n"));
+    assert_eq!(v.after, text("an agent's\n"));
 }
 
 #[tokio::test]

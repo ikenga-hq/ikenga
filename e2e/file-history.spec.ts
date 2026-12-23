@@ -71,7 +71,7 @@ const HOST: MockResponses = {
 	changes_restore: {},
 	db_query: [{ path: FILE, mime: 'text/plain', last_opened: Date.now(), source: null }],
 	changes_history: HISTORY,
-	changes_version: { then: text(THEN), before: text(BEFORE) },
+	changes_version: { after: text(THEN), before: text(BEFORE) },
 	changes_last_by: { who: { id: 'e2e-term-3', seat: 'review' }, at: Date.now() - 600_000 },
 };
 
@@ -157,7 +157,7 @@ test('says why there is nothing to see', async ({ page }, info) => {
 	await shot(page, info, 'history-none.png');
 });
 test('a version that isn’t text', async ({ page }) => {
-	await open(page, { changes_version: { then: { kind: 'binary', size: 2048 }, before: text('') } });
+	await open(page, { changes_version: { after: { kind: 'binary', size: 2048 }, before: text('') } });
 	await expect(history(page)).toContainText('This version isn’t text (2 KB)');
 });
 

@@ -6410,7 +6410,7 @@ export type VersionContents =
 	| { kind: 'large'; size: number }
 	| { kind: 'other' };
 export interface VersionView {
-	then: VersionContents;
+	after: VersionContents;
 	/** Before that commit. `null` for a saved copy. */
 	before: VersionContents | null;
 }

@@ -90,7 +90,7 @@ pub enum Contents {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VersionView {
-    pub then: Contents,
+    pub after: Contents,
     /// Before that commit. `None` for a saved copy: nothing is known of it.
     pub before: Option<Contents>,
 }
@@ -230,7 +230,7 @@ pub async fn version(place: &Place, path: &str, which: &Which) -> Result<Version
     allowed(place, path)?;
     match which {
         Which::Copy { id } => Ok(VersionView {
-            then: contents(copies::contents_of(place, id, path).await?),
+            after: contents(copies::contents_of(place, id, path).await?),
             before: None,
         }),
         Which::Text { .. } => Err("that version is not kept here".into()),
@@ -258,7 +258,7 @@ async fn committed(
         .text(&["rev-parse", "--verify", "-q", &format!("{oid}^")])
         .await?;
     Ok(VersionView {
-        then: at(&repo, oid, path).await?,
+        after: at(&repo, oid, path).await?,
         before: Some(match parent {
             Some(p) => at(&repo, &p, before).await?,
             None => Contents::Nothing,
