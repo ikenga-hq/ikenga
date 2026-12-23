@@ -251,8 +251,8 @@ test('narrow: the page and the tabs take turns, and nothing runs off the side', 
 /** @lead runs Claude in a terminal, and asks to run a command. */
 function lead(): MockResponses {
 	const terminals = seatTerminalResponses();
-	// biome-ignore lint/suspicious/noExplicitAny: the fixture's own nested shape
 	const made = { ...COMMENTS[0], id: 14, status: 'open', sink: null };
+	// biome-ignore lint/suspicious/noExplicitAny: the fixture's own nested shape
 	const stored = (terminals['plugin:sql|select'] as any).__byArg.values;
 	return {
 		...seatResponses(),
