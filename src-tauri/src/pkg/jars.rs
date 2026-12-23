@@ -105,11 +105,17 @@ impl Folders {
             if !folder.file_type().is_ok_and(|t| t.is_dir())
                 || name.contains('.')
                 || names.contains(&name.to_lowercase())
-                || owner(&folder.path())?.is_some()
             {
                 continue;
             }
-            give(&folder.path(), "")?;
+            // One that can't be read is no reason to leave the others.
+            let marked = owner(&folder.path()).and_then(|whose| match whose {
+                None => give(&folder.path(), ""),
+                Some(_) => Ok(()),
+            });
+            if let Err(e) = marked {
+                log::warn!("[jars] {e:#}");
+            }
         }
         Ok(())
     }
@@ -243,6 +249,23 @@ mod tests {
             let f = known(&["com.z", next]);
             f.settle(dir.path());
             assert!(signed_in(&f, dir.path(), next));
+        }
+    }
+
+    #[test]
+    fn one_that_cant_be_read_doesnt_keep_the_others_from_being_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let jars = dir.path().join("webjars");
+        // Folders come in no order that can be relied on: many, so that some come
+        // after one of these wherever they are.
+        for n in 0..20 {
+            before(dir.path(), &format!("com.gone{n}"));
+            fs::create_dir_all(jars.join(format!("com-bad{n}")).join(OWNER)).unwrap();
+        }
+        known(&["com.z"]).settle(dir.path());
+        for n in 0..20 {
+            let whose = owner(&jars.join(format!("com-gone{n}"))).unwrap();
+            assert_eq!(whose.as_deref(), Some(""), "{n}");
         }
     }
 
