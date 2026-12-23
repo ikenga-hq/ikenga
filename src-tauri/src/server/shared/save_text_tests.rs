@@ -187,6 +187,46 @@ fn attributes_are_not_lost() {
     assert_eq!(d.all(), ["mine"]);
 }
 
+/// A new file takes the access list its folder hands out. Someone this file
+/// keeps out must not get in by a save.
+#[cfg(target_os = "linux")]
+#[test]
+fn who_may_read_it_stays_as_it_was() {
+    use std::ffi::CStr;
+    // As the kernel stores one: version 2, then tag, rights and id of each entry.
+    let list = |theirs: u16| {
+        let mut b = 2u32.to_le_bytes().to_vec();
+        let any = u32::MAX;
+        for (tag, rights, id) in [
+            (0x01u16, 6u16, any),
+            (0x02, theirs, 12345),
+            (0x04, 0, any),
+            (0x10, 4, any),
+            (0x20, 0, any),
+        ] {
+            b.extend(tag.to_le_bytes());
+            b.extend(rights.to_le_bytes());
+            b.extend(id.to_le_bytes());
+        }
+        b
+    };
+    let set = |p: &Path, name: &CStr, v: &[u8]| {
+        let p = c_path(p).unwrap();
+        (unsafe { libc::setxattr(p.as_ptr(), name.as_ptr(), v.as_ptr().cast(), v.len(), 0) }) == 0
+    };
+    let d = Dir::new();
+    if !set(d.0.path(), c"system.posix_acl_default", &list(4)) {
+        return; // A file system without them.
+    }
+    let p = d.file("shown");
+    assert!(set(&p, c"system.posix_acl_access", &list(0)));
+    let before = attributes(&p).unwrap();
+    assert!(before.contains_key(&b"system.posix_acl_access"[..]));
+    assert!(ok(save(&p, b"mine", &print(b"shown"))));
+    assert_eq!(attributes(&p).unwrap(), before);
+    assert_eq!(d.all(), ["mine"]);
+}
+
 /// The other half of "behaves as today": a folder that takes no new files.
 #[cfg(unix)]
 #[test]
