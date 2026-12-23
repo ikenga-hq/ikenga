@@ -68,6 +68,13 @@ pub async fn fs_kind(path: String) -> Result<&'static str, String> {
     Ok(shared_fs::kind(&allowlisted, &path).await)
 }
 
+/// Whether Git leaves these names in `dir` out of a commit; see
+/// `shared_fs::ignored`.
+#[tauri::command]
+pub async fn fs_ignored(dir: String, names: Vec<String>) -> Result<Vec<Option<bool>>, String> {
+    shared_fs::ignored(&allowlisted, &dir, &names).await
+}
+
 /// Cheap MIME lookup that doesn't read file contents. Used by the artifact
 /// viewer's auto-router as a fallback when the JS-side extension table doesn't
 /// recognize a file. The path must be allowlisted but does not need to exist —

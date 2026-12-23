@@ -37,6 +37,7 @@ const HOST: MockResponses = {
 	git_status: null,
 	fs_read: read(BASE),
 	fs_kind: 'missing',
+	fs_ignored: [null, null, null, null],
 	fs_write: { outcome: 'saved', print: 'x' },
 	fs_trash: null,
 	db_query: [{ path: FILE, mime: 'text/plain', last_opened: Date.now(), source: null }],

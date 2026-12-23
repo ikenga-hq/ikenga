@@ -410,6 +410,12 @@ export async function fsKind(path: string): Promise<'file' | 'dir' | 'missing'> 
 	return invoke('fs_kind', { path });
 }
 
+/** For each of `names` in the folder `dir`, there or not: whether Git leaves it
+ *  out of a commit. `null`: no repository. Rejects when Git couldn't tell. */
+export async function fsIgnored(dir: string, names: string[]): Promise<(boolean | null)[]> {
+	return invoke('fs_ignored', { dir, names });
+}
+
 export async function fsWrite(path: string, bytes: Uint8Array): Promise<void> {
 	return invoke('fs_write', { path, bytes: Array.from(bytes) });
 }

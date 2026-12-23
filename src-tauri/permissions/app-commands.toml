@@ -173,6 +173,7 @@ commands.allow = [
   "dev_release_port",
   "engine_layout",
   "fs_exists",
+  "fs_ignored",
   "fs_kind",
   "fs_list",
   "fs_mime",

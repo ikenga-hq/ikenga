@@ -7,16 +7,17 @@ import { forgetOtherDraft, type OtherDraft, otherDrafts } from '@/lib/editing/ke
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { splitPath } from '@/lib/paths/spelling';
 import { personOnly } from '@/lib/person-only';
-import { changesLastBy, fsKind, fsStat, fsTrash, fsWriteText } from '@/lib/tauri-cmd';
+import { changesLastBy, fsIgnored, fsKind, fsStat, fsTrash, fsWriteText } from '@/lib/tauri-cmd';
 import { errorText, onDay } from '@/lib/work-lists/words';
 import { Notice, SmallButton } from '@/shell/changes/bits';
 import { useWho } from '@/shell/changes/use-changes';
 import { useFileProject } from '@/viewer/history/file-project';
 import { ConflictBanner, DiffPanel, WRAPS } from './conflict-banner';
-import { copyPath, freeCopyPath, tagOf } from './copy-name';
+import { copyPath, type Exposed, exposedBy, freeCopyPath, tagOf } from './copy-name';
 import { encodeForSave, NO_FILE } from './text-document';
 import type { TextDocument } from './use-text-document';
 
+const ignored = async (dir: string, names: string[]) => fsIgnored(dir, names);
 const nameIn = (path: string) => splitPath(path).name;
 
 export function FileNotices({
@@ -37,6 +38,7 @@ export function FileNotices({
 				<OtherVersionNotice
 					key={doc.other.path}
 					path={doc.other.path}
+					from={path}
 					whose={doc.other.whose}
 					onClose={() => doc.tellOther(null)}
 				/>
@@ -47,16 +49,18 @@ export function FileNotices({
 }
 
 /** A free name beside `path` for each of `tags`, looked up again with `again`. */
-function useCopyPaths(path: string, tag: string | null, again: unknown): string | null {
-	const [found, setFound] = useState<string | null>(null);
+type Copy = { path: string; exposed: Exposed };
+
+function useCopyPaths(path: string, tag: string | null, again: unknown): Copy | null {
+	const [found, setFound] = useState<Copy | null>(null);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `again` asks for another look
 	useEffect(() => {
 		setFound(null);
 		if (tag === null) return;
 		let gone = false;
-		freeCopyPath(path, tag, async (p) => (await fsKind(p)) !== 'missing')
+		freeCopyPath(path, tag, async (p) => (await fsKind(p)) !== 'missing', ignored)
 			// The save itself never writes over a file, so a guess is safe.
-			.catch(() => copyPath(path, tag))
+			.catch(() => ({ path: copyPath(path, tag), exposed: 'unknown' as const }))
 			.then((p) => !gone && setFound(p));
 		return () => {
 			gone = true;
@@ -112,7 +116,7 @@ function FileConflict({
 		const copy = use === 'mine' ? theirs : mine;
 		if (!copy) return;
 		// Taken a moment ago: nothing was written, and the next name is shown.
-		void doc.keepBoth(use, copy).then((r) => r !== 'done' && setTries((n) => n + 1));
+		void doc.keepBoth(use, copy.path).then((r) => r !== 'done' && setTries((n) => n + 1));
 	};
 	return (
 		<ConflictBanner
@@ -122,7 +126,8 @@ function FileConflict({
 			dirty={doc.dirty}
 			who={saved?.name}
 			at={saved?.at}
-			names={mine && theirs ? { mine: nameIn(mine), theirs: nameIn(theirs) } : null}
+			names={mine && theirs ? { mine: nameIn(mine.path), theirs: nameIn(theirs.path) } : null}
+			warning={mine && theirs && <ExposedWarning path={path} copies={[mine, theirs]} />}
 			onKeepBoth={both}
 			onKeepMine={() => void doc.keepMine()}
 			onLoadTheirs={() => void doc.loadTheirs()}
@@ -131,17 +136,47 @@ function FileConflict({
 	);
 }
 
+/** The file is kept out of Git, and a copy of it wouldn't be. */
+function ExposedWarning({ path, copies }: { path: string; copies: Copy[] }) {
+	const name = nameIn(path);
+	const open = copies.filter((c) => c.exposed === 'yes').map((c) => nameIn(c.path));
+	if (open.length === 0) {
+		if (!copies.some((c) => c.exposed === 'unknown')) return null;
+		return (
+			<span className="block">
+				Couldn’t check whether Git ignores {name}. If it does, a copy could still be committed.
+			</span>
+		);
+	}
+	return (
+		<strong className="block font-medium text-foreground">
+			Git ignores {name}, but not {open.join(' or ')}. Whatever is secret in it could be committed.
+		</strong>
+	);
+}
+
 /** Where the version that wasn't used is: a build or a test may pick it up. */
 function OtherVersionNotice({
 	path,
+	from,
 	whose,
 	onClose,
 }: {
 	path: string;
+	/** The file it is a version of. */
+	from: string;
 	whose: 'mine' | 'theirs';
 	onClose: () => void;
 }) {
 	const [state, setState] = useState<'there' | 'deleting' | { failed: string }>('there');
+	const [exposed, setExposed] = useState<Exposed>('no');
+	useEffect(() => {
+		let gone = false;
+		void exposedBy(from, path, ignored).then((e) => !gone && setExposed(e));
+		return () => {
+			gone = true;
+		};
+	}, [from, path]);
 	const remove = () => {
 		setState('deleting');
 		fsTrash(path).then(onClose, (e) => setState({ failed: errorText(e) }));
@@ -149,7 +184,7 @@ function OtherVersionNotice({
 	return (
 		<div data-state="editor-other-version" className="shrink-0 border-b border-border p-3">
 			<Notice
-				kind="plain"
+				kind={exposed === 'yes' ? 'warn' : 'plain'}
 				title={`${whose === 'mine' ? 'Your version' : 'The other version'} is in ${nameIn(path)}`}
 				actions={
 					<>
@@ -166,6 +201,7 @@ function OtherVersionNotice({
 				}
 			>
 				It’s an ordinary file beside this one. Delete it when you no longer need it.
+				<ExposedWarning path={from} copies={[{ path, exposed }]} />
 				{typeof state === 'object' && (
 					<span role="alert" className="block text-[var(--danger-text)]">
 						Couldn’t delete it: {state.failed}
@@ -205,9 +241,9 @@ function OtherDraftNotice({
 		if (!copy) return;
 		setFailed(null);
 		try {
-			const done = await fsWriteText(copy, encodeForSave(draft, meta), NO_FILE);
+			const done = await fsWriteText(copy.path, encodeForSave(draft, meta), NO_FILE);
 			if (done && done.outcome !== 'saved') return setTries((n) => n + 1);
-			doc.tellOther({ path: copy, whose: 'mine' });
+			doc.tellOther({ path: copy.path, whose: 'mine' });
 			letGo();
 		} catch (e) {
 			setFailed(errorText(e));
@@ -221,7 +257,7 @@ function OtherDraftNotice({
 				actions={
 					<>
 						<SmallButton className={WRAPS} disabled={!copy} onClick={() => void keep()}>
-							Save it{copy && ` as ${nameIn(copy)}`}
+							Save it{copy && ` as ${nameIn(copy.path)}`}
 						</SmallButton>
 						<SmallButton quiet aria-expanded={show} onClick={() => setShow((v) => !v)}>
 							{show ? 'Hide what differs' : 'Show what differs'}
@@ -234,6 +270,7 @@ function OtherDraftNotice({
 			>
 				You typed it in another window or before a restart
 				{other.at ? `, ${onDay(other.at, Date.now())}` : ''}. The newest is in the editor.
+				{copy && <ExposedWarning path={path} copies={[copy]} />}
 				{failed && (
 					<span role="alert" className="block text-[var(--danger-text)]">
 						Couldn’t save it: {failed}

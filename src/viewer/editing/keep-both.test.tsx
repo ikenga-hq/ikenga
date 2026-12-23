@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
 	before: null as null | ((path: string) => void),
 	by: null as unknown,
 	order: [] as string[],
+	ignored: [] as string[],
 }));
 vi.mock('@/lib/tauri-cmd', async (actual) => ({
 	...(await actual<object>()),
@@ -36,6 +37,7 @@ vi.mock('@/lib/tauri-cmd', async (actual) => ({
 		return { outcome: 'saved', print: `p:${text}` };
 	}),
 	fsKind: vi.fn(async (path: string) => (h.disk.has(path) ? 'file' : 'missing')),
+	fsIgnored: vi.fn(async (_: string, names: string[]) => names.map((n) => h.ignored.includes(n))),
 	fsStat: vi.fn(async () => ({ size: 1, isDir: false, modifiedMs: Date.now(), mime: '' })),
 	fsTrash: vi.fn(async (path: string) => void h.disk.delete(path)),
 	fsWatch: vi.fn(async () => 'w1'),
@@ -52,6 +54,7 @@ beforeEach(() => {
 	h.before = null;
 	h.by = null;
 	h.order = [];
+	h.ignored = [];
 	localStorage.clear();
 	useEditingStore.setState({ sessions: {} });
 	useShellStore.setState({ projects: [{ id: 'w', name: 'w', root_path: '/w' }] as never });
@@ -209,6 +212,22 @@ describe('what the person sees', () => {
 		await press('Move it to the trash');
 		await waitFor(() => expect(screen.queryByText(/Your version is in/)).toBeNull());
 		expect(h.disk.has('/w/round.mine-2.ts')).toBe(false);
+	});
+
+	it('warns before a copy that Git would take in, and after', async () => {
+		h.disk.set(PATH, 'base\n');
+		h.ignored = ['round.ts'];
+		show();
+		await screen.findByText('base');
+		await press('edit');
+		await press('type');
+		h.disk.set(PATH, 'theirs\n');
+		await press('save');
+		await screen.findByText(/Git ignores round\.ts, but not round\.mine\.ts or round\.theirs\.ts/);
+		expect(h.order).toEqual([]);
+		await press(/keep mine as round\.mine\.ts/);
+		await screen.findByText('Your version is in round.mine.ts');
+		await screen.findByText(/Git ignores round\.ts, but not round\.mine\.ts\./);
 	});
 
 	it('says only "something else" when nobody is recorded', async () => {

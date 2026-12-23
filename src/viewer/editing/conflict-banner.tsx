@@ -1,7 +1,7 @@
 // The file changed, or went missing, on disk while it was being edited. Nothing
 // is written until the person picks, and both versions can stay.
 
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { personOnly } from '@/lib/person-only';
 import { onDay } from '@/lib/work-lists/words';
 import { Lines, Notice, SmallButton } from '@/shell/changes/bits';
@@ -21,6 +21,8 @@ export interface ConflictBannerProps {
 	at?: number | null;
 	/** What each version would be called beside the file. `null`: not known yet. */
 	names: { mine: string; theirs: string } | null;
+	/** What to know before a copy is made. */
+	warning?: ReactNode;
 	/** Use one, and keep the other under its name. */
 	onKeepBoth: (use: 'mine' | 'theirs') => void;
 	onKeepMine: () => void;
@@ -39,6 +41,7 @@ export function ConflictBanner({
 	who = null,
 	at = null,
 	names,
+	warning,
 	onKeepBoth,
 	onKeepMine,
 	onLoadTheirs,
@@ -128,6 +131,7 @@ export function ConflictBanner({
 			>
 				{at !== null && `${sentence(onDay(at, Date.now()))}. `}
 				Nothing of yours is lost: your changes are still here, not saved.
+				{warning}
 			</Notice>
 			{showDiff && (
 				<DiffPanel
