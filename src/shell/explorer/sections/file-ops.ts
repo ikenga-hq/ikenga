@@ -13,11 +13,12 @@
 
 import { create } from 'zustand';
 import { RPC_REQUIREMENTS } from '@/lib/access/rpc-requirements.gen';
-import { useEditingStore } from '@/lib/editing/editing-store';
 import { moveMarks } from '@/lib/artifact/marks';
+import { useEditingStore } from '@/lib/editing/editing-store';
+import { isWindowsPath, pathKey, splitPath } from '@/lib/paths/spelling';
 import { fsKind, fsMkdir, fsRename, fsTrash, fsWriteText } from '@/lib/tauri-cmd';
-import { isUnavailableOnServer } from '@/lib/transport/unavailable';
 import { isRemoteWebSession } from '@/lib/transport';
+import { isUnavailableOnServer } from '@/lib/transport/unavailable';
 
 export type CreateKind = 'file' | 'folder';
 
@@ -39,20 +40,26 @@ export function nameError(raw: string): string | null {
 }
 
 export function joinPath(dir: string, name: string): string {
-	return dir.endsWith('/') ? `${dir}${name}` : `${dir}/${name}`;
+	const { sep } = splitPath(dir);
+	return dir.endsWith(sep) || dir.endsWith('/') ? `${dir}${name}` : `${dir}${sep}${name}`;
+}
+
+/** Without slashes at its end, but for the top of a disk: `/`, `C:\\`. */
+function trimEnd(path: string): string {
+	const trimmed = path.replace(isWindowsPath(path) ? /[/\\]+$/ : /\/+$/, '');
+	return trimmed === '' || /^[a-z]:$/i.test(trimmed) ? path : trimmed;
 }
 
 /** The folder holding `path` (no trailing slash). */
 export function dirOf(path: string): string {
-	const p = path.length > 1 ? path.replace(/\/+$/, '') : path;
-	const idx = p.lastIndexOf('/');
-	return idx > 0 ? p.slice(0, idx) : '/';
+	const p = trimEnd(path);
+	const { dir, sep } = splitPath(p);
+	return dir === '' || dir === '.' ? '/' : /^[a-z]:$/i.test(dir) ? `${dir}${sep}` : dir;
 }
 
 /** The last segment of `path`. */
 export function baseName(path: string): string {
-	const p = path.length > 1 ? path.replace(/\/+$/, '') : path;
-	return p.slice(p.lastIndexOf('/') + 1);
+	return splitPath(trimEnd(path)).name;
 }
 
 /**
@@ -76,8 +83,12 @@ export function resolveTarget(
 	if (!last || last === '.' || last === '..') {
 		return { error: 'End the path with a file or folder name.' };
 	}
-	const start = value.startsWith('/') ? [] : fromDir.split('/').filter(Boolean);
-	const parts = [...start];
+	// On Windows the disk, or the share, stays: it isn't a folder to leave.
+	const from = pathKey(fromDir);
+	const share = from.startsWith('//');
+	const segments = from.split('/').filter(Boolean);
+	const disk = isWindowsPath(fromDir) ? segments.splice(0, share ? 2 : 1).join('/') : '';
+	const parts = value.startsWith('/') ? [] : segments;
 	for (const seg of value.split('/')) {
 		if (!seg || seg === '.') continue;
 		if (seg === '..') {
@@ -89,7 +100,7 @@ export function resolveTarget(
 	if (!name) return { error: 'Enter a name.' };
 	const err = nameError(name);
 	if (err) return { error: err };
-	return { dir: `/${parts.join('/')}`, name };
+	return { dir: `${share && disk ? '//' : ''}${disk}/${parts.join('/')}`, name };
 }
 
 /**
@@ -125,12 +136,13 @@ export async function createFolder(dir: string, rawName: string): Promise<string
 /** True when an editor holds unsaved edits for `path` or (for a folder)
  *  anything under it — mounted or stashed. */
 export function hasUnsavedEditsUnder(path: string): boolean {
-	const prefix = path.endsWith('/') ? path : `${path}/`;
+	const at = pathKey(trimEnd(path));
+	const prefix = at.endsWith('/') ? at : `${at}/`;
 	return Object.values(useEditingStore.getState().sessions).some(
 		(s) =>
 			!s.discarded &&
 			(s.dirty || s.stash !== undefined) &&
-			(s.path === path || s.path.startsWith(prefix))
+			(pathKey(s.path) === at || pathKey(s.path).startsWith(prefix))
 	);
 }
 
@@ -155,19 +167,20 @@ export async function moveEntry(path: string, destDir: string, rawName?: string)
 	const name = (rawName ?? baseName(path)).trim();
 	const err = nameError(name);
 	if (err) throw new Error(err);
-	const from = path.length > 1 ? path.replace(/\/+$/, '') : path;
-	const dir = destDir.length > 1 ? destDir.replace(/\/+$/, '') : destDir;
-	if (dir === from || dir.startsWith(`${from}/`)) {
+	const from = trimEnd(path);
+	const dir = trimEnd(destDir);
+	const [fromKey, dirKey] = [pathKey(from), pathKey(dir)];
+	if (dirKey === fromKey || dirKey.startsWith(`${fromKey}/`)) {
 		throw new Error('A folder can’t be moved into itself.');
 	}
 	if (hasUnsavedEditsUnder(path)) throw new Error(SAVE_OR_DISCARD_FIRST);
-	const sameFolder = dir === dirOf(from);
+	const sameFolder = dirKey === pathKey(dirOf(from));
 	if (sameFolder && name === baseName(from)) return from;
 	try {
 		const dest = sameFolder ? await fsRename(from, name) : await fsRename(from, name, dir);
 		// A server that predates `toDir` would rename in place instead; say so
 		// rather than report a move that did not happen.
-		if (!sameFolder && dirOf(dest) === dirOf(from)) {
+		if (!sameFolder && pathKey(dirOf(dest)) === pathKey(dirOf(from))) {
 			throw new Error('This server can’t move files yet; the item was renamed in place.');
 		}
 		// Stars and kinds kept for it, or for anything in it, go along.

@@ -24,19 +24,19 @@ describe('what a package may do, in words', () => {
 		).toEqual([
 			['Run a program on this computer', 'git'],
 			['Write files outside its own folder', '~/Downloads'],
-			['Reach a website', 'api.github.com'],
-			['Reach any website', '*'],
-			['Reach a website', '127.0.0.1:8080/x'],
+			['Says it uses a website', 'api.github.com'],
+			['Says it uses websites', 'any'],
+			['Says it uses a website', '127.0.0.1:8080/x'],
 			['Read a saved key, by name', 'GITHUB_TOKEN'],
 		]);
 	});
 
 	it.each(['*', 'https://*', 'https://*/*', 'https://*/**', '*:*'])('%s is any website', (net) => {
-		expect(manifestLines({ net: [net] })[0]?.says).toBe('Reach any website');
+		expect(manifestLines({ net: [net] })[0]?.says).toBe('Says it uses websites');
 	});
 	it('a wildcard inside one site is still one site', () => {
 		expect(says(manifestLines({ net: ['https://*.github.com'] }))).toEqual([
-			['Reach a website', '*.github.com'],
+			['Says it uses a website', '*.github.com'],
 		]);
 	});
 
@@ -93,7 +93,7 @@ describe('what a package may do, in words', () => {
 			caps({ net: ['https://a.com'], 'vault.keys': ['K'] }),
 			caps({ net: ['https://a.com', 'https://api.linear.app'], 'vault.keys': ['K'] })
 		);
-		expect(says(lines)).toEqual([['Reach a website', 'api.linear.app']]);
+		expect(says(lines)).toEqual([['Says it uses a website', 'api.linear.app']]);
 		expect(other).toBe(false);
 	});
 
@@ -115,15 +115,17 @@ describe('what a package may do, in words', () => {
 		expect(newlyAsked(of({ net: ['a.com'] }), of({ net: ['a.com'] })).fewer).toBe(false);
 	});
 
-	it.each(['$pkg_data/../..', '$pkg_data/../../**', '$pkg_data\\..\\x', '$pkg_data/a/../../b'])(
-		'%s climbs out of its own folder',
-		(path) => {
-			expect(says(manifestLines({ 'fs.write': [path], 'fs.read': [path] }))).toEqual([
-				['Write files outside its own folder', path],
-				['Read files outside its own folder', path],
-			]);
-		}
-	);
+	it.each([
+		'$pkg_data/../..',
+		'$pkg_data/../../**',
+		'$pkg_data\\..\\x',
+		'$pkg_data/a/../../b',
+	])('%s climbs out of its own folder', (path) => {
+		expect(says(manifestLines({ 'fs.write': [path], 'fs.read': [path] }))).toEqual([
+			['Write files outside its own folder', path],
+			['Read files outside its own folder', path],
+		]);
+	});
 
 	it('a name with dots in it stays inside', () => {
 		expect(manifestLines({ 'fs.write': ['$pkg_data/a..b/**'] })[0]?.says).toBe(

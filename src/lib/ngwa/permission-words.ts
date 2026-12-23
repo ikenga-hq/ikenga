@@ -5,7 +5,34 @@
 import type { NgwaPermsSummary } from '@ikenga/contract';
 
 export type PermissionKind =
-	'shell' | 'write' | 'net' | 'key' | 'files' | 'data' | 'agent' | 'notify' | 'other';
+	| 'shell'
+	| 'write'
+	| 'net'
+	| 'key'
+	| 'files'
+	| 'data'
+	| 'agent'
+	| 'notify'
+	| 'other';
+
+/**
+ * The web-access line for a package that has a page or a process of its own —
+ * the only packages whose code can reach the web at all. It can contact any
+ * website (Ikenga doesn't limit that), so this is said whether or not the
+ * package declares any site: the package that declares NOTHING is where a
+ * person would most wrongly assume it reaches nothing. When it declares sites
+ * they are named ("It says it uses: …"); otherwise it says it names none.
+ * Returns `null` for a package with neither a page nor a process — it has
+ * nothing that could reach the web, so no line is shown.
+ */
+export function webAccessNote(hasPageOrProcess: boolean, declaresNet: boolean): string | null {
+	if (!hasPageOrProcess) return null;
+	const base = "It can contact any website. Ikenga doesn't limit that.";
+	// When it declares sites, the `net` lines beside this note already name them
+	// ("Says it uses a website: …"); when it declares none, say so here so the
+	// package that names nothing is not mistaken for one that reaches nothing.
+	return declaresNet ? base : `${base} It doesn't say which it uses.`;
+}
 
 export interface PermissionLine {
 	id: string;
@@ -31,12 +58,16 @@ export function writeLine(exact: string): PermissionLine {
 	return { id: `write:${exact}`, kind: 'write', says: 'Write files outside its own folder', exact };
 }
 export function siteLine(raw: string): PermissionLine {
+	// Ikenga does not limit which websites a package's page can contact, so a
+	// declared site is a DISCLOSURE ("what it says it uses"), not a limit. (The
+	// one place `net` is enforced is the mediated backend fetch, host.fetch, for
+	// trusted packages — see the install sheet's note.)
 	const any = ANY_SITE.test(raw.trim());
 	return {
 		id: `net:${raw}`,
 		kind: 'net',
-		says: any ? 'Reach any website' : 'Reach a website',
-		exact: any ? '*' : siteOf(raw),
+		says: any ? 'Says it uses websites' : 'Says it uses a website',
+		exact: any ? 'any' : siteOf(raw),
 	};
 }
 export function keyLine(exact: string): PermissionLine {
@@ -118,10 +149,12 @@ export function manifestLines(permissions: unknown): PermissionLine[] {
 	return out;
 }
 
+// `net` is deliberately NOT here: a package's page can contact any website
+// whether or not it declares one, so "it does not ask to reach websites" would
+// be untrue. Only the kinds Ikenga actually gates belong in this list.
 const NOT_ASKED: ReadonlyArray<[PermissionKind, string]> = [
 	['shell', 'run programs'],
 	['write', 'write files outside its own folder'],
-	['net', 'reach websites'],
 	['key', 'read your saved keys'],
 ];
 

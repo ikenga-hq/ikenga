@@ -240,7 +240,7 @@ function PkgRouteCatchAll() {
 				<ActionBar pkgId={state.entry.pkg_id} />
 			</div>
 			<div className="min-h-0 flex-1">
-				<PkgIframeHost pkgId={state.entry.pkg_id} source={state.entry.source} />
+				<PkgIframeHost pkgId={state.entry.pkg_id} source={state.entry.source} route={routePath} />
 			</div>
 		</div>
 	);

@@ -661,7 +661,7 @@ async fn prehook_inner(
             }
         }
         "project_get_active" => return project_row(state, &share.project_id).await,
-        c if c == "git_status" || c.starts_with("changes_") => {
+        c if c == "git_status" || c.starts_with("changes_") || c.starts_with("page_copy_") => {
             // One shared file is not the project's history. The path guard
             // refuses every folder too; this says so before any is looked at.
             if share.artifact_path.is_some() {

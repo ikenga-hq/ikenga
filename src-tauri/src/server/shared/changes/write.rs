@@ -749,6 +749,12 @@ async fn restore_inner(place: &Place, id: &str) -> Result<Reply, Fail> {
     if copy.restored_at.is_some() {
         return Err(refuse("gone", "That copy was already put back."));
     }
+    if copy.why == page_copy::WHY {
+        return Err(refuse(
+            "swapped",
+            "That page’s name is in use for another version. Put it back as a new version.",
+        ));
+    }
     let git_dir = Repo::need(place).await?.git_dir.clone();
     let lock = IndexLock::take(&git_dir)?;
     let (repo, snap) = Repo::look(place).await?;

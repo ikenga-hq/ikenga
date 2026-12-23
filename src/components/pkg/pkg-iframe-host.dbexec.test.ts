@@ -11,6 +11,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@/lib/tauri-cmd', () => ({
 	dbQuery: vi.fn(),
 	dbExec: vi.fn(),
+	pkgDbQuery: vi.fn(),
+	pkgDbExec: vi.fn(),
 	pkgKernelStatus: vi.fn(),
 	pkgPreviewManifest: vi.fn(),
 	pkgContentHtml: vi.fn(),
@@ -19,12 +21,12 @@ vi.mock('@/lib/tauri-cmd', () => ({
 	pkgSidecarCall: vi.fn(),
 }));
 
-import { dbExec, pkgKernelStatus, pkgPreviewManifest } from '@/lib/tauri-cmd';
+import { pkgDbExec, pkgKernelStatus, pkgPreviewManifest } from '@/lib/tauri-cmd';
 import { dispatchHostCall } from './pkg-iframe-host';
 
 const kernelStatus = vi.mocked(pkgKernelStatus);
 const previewManifest = vi.mocked(pkgPreviewManifest);
-const exec = vi.mocked(dbExec);
+const exec = vi.mocked(pkgDbExec);
 
 const PKG = 'com.ikenga.tasks';
 
@@ -59,7 +61,7 @@ describe('host.dbExec (pkg-iframe write path)', () => {
 		const params = ['completed', '2026-05-28T00:00:00.000Z', 'task-1'];
 		const res = await dispatchHostCall(PKG, 'host.dbExec', { sql, params });
 
-		expect(exec).toHaveBeenCalledWith(sql, params);
+		expect(exec).toHaveBeenCalledWith(PKG, sql, params);
 		expect(res.isError).toBeUndefined();
 		expect(res.structuredContent).toEqual({ ok: true });
 	});

@@ -107,6 +107,11 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # private internals. This is the cleanest path until tauri-plugin-sql exposes
 # its pool publicly. Keep features minimal.
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "json"] }
+# Direct handle to libsqlite3 for the per-package DB sandbox's `sqlite3_set_authorizer`
+# (pkg/db_authorizer.rs). Pinned to the exact version sqlx 0.8.6 already resolves
+# (sqlx-sqlite → libsqlite3-sys 0.30.1), so there is one linked copy of sqlite3,
+# not two — a second would be a separate C library and the handles wouldn't match.
+libsqlite3-sys = "0.30.1"
 # Used by render::process to parse Remotion CLI progress lines.
 regex = "1"
 # Search across conversations (`session_host::find`): fast substring search, and

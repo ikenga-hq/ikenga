@@ -11,6 +11,18 @@ import type { NgwaKind } from '@ikenga/contract';
 
 export type StoreManifest = StorePkgVersion['manifest'];
 
+/**
+ * Whether a package has a page (an iframe UI route) or a process of its own (a
+ * sidecar or an MCP server) — the only packages whose own code can reach the
+ * web. Used to decide whether to show the "it can contact any website" note
+ * (`webAccessNote`): a package with neither has nothing that could, so no note.
+ */
+export function manifestHasPageOrProcess(manifest: StoreManifest): boolean {
+	const hasPage = (manifest.ui?.routes?.length ?? 0) > 0;
+	const hasProcess = (manifest.sidecars?.length ?? 0) > 0 || (manifest.mcp?.length ?? 0) > 0;
+	return hasPage || hasProcess;
+}
+
 function plural(n: number, one: string, many = `${one}s`): string {
 	return `${n} ${n === 1 ? one : many}`;
 }

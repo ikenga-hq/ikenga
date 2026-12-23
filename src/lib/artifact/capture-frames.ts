@@ -23,9 +23,19 @@ import * as M from './bridge-messages';
  */
 const FRAME_CAPTURE_TIMEOUT_MS = 2500;
 
-/** Every artifact frame under `root`, walkable or not. */
+/**
+ * Every frame under `root` that can render itself for the screenshot clone,
+ * walkable or not. Covers artifact frames (`data-artifact-frame`) and package
+ * frames (`data-capturable-frame`): both are sandboxed to an opaque origin and
+ * answer the same `capture` → `capture-result` protocol, so both are swapped
+ * for their own rendering the same way.
+ */
 export function findArtifactFrames(root: HTMLElement): HTMLIFrameElement[] {
-	return Array.from(root.querySelectorAll<HTMLIFrameElement>('iframe[data-artifact-frame="true"]'));
+	return Array.from(
+		root.querySelectorAll<HTMLIFrameElement>(
+			'iframe[data-artifact-frame="true"], iframe[data-capturable-frame="true"]'
+		)
+	);
 }
 
 /**

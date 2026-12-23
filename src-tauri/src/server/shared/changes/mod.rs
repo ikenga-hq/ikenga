@@ -55,6 +55,7 @@
 pub mod authors;
 pub mod commit;
 pub mod copies;
+pub mod page_copy;
 mod disk;
 mod parts;
 pub mod history;
