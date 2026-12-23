@@ -1,5 +1,7 @@
 // The line under the title bar when this browser can't hear from the server:
-// reconnecting, not reached for a while, offline, or its access changed.
+// reconnecting, not reached for a while, offline, or its access changed. In the
+// desktop app only the terminals that Ikenga keeps running in the background
+// are reached this way, so there it speaks of those.
 //
 // It says only what is known. What ran on the server when the connection
 // dropped is counted, never assumed to run still. A session that ended isn't
@@ -53,7 +55,8 @@ export function ConnectionBanner() {
 	/** When the next try is due. */
 	const [due, setDue] = useState(0);
 	const [asked, setAsked] = useState(0);
-	const online = useOnline() || !isBrowserHost();
+	const inBrowser = isBrowserHost();
+	const online = useOnline() || !inBrowser;
 	const [offlineAt, setOfflineAt] = useState<number | null>(null);
 	useEffect(
 		() =>
@@ -117,7 +120,7 @@ export function ConnectionBanner() {
 			<Line
 				state="reconnecting"
 				mark={<Spin />}
-				title="Reconnecting."
+				title={inBrowser ? 'Reconnecting.' : 'Reconnecting to your terminals.'}
 				ticking={next}
 				action={button}
 			>
@@ -129,11 +132,17 @@ export function ConnectionBanner() {
 		<Line
 			state="unreachable"
 			mark={<X className="text-[var(--danger-mark)]" />}
-			title={`Couldn’t reach ${host}.`}
+			title={
+				inBrowser
+					? `Couldn’t reach ${host}.`
+					: 'Couldn’t reach the part of Ikenga that keeps terminals running in the background.'
+			}
 			ticking={next}
 			action={info.state === 'reconnecting' ? button : null}
 		>
-			It may be off or asleep.{screen}
+			{inBrowser
+				? `It may be off or asleep.${screen}`
+				: from !== null && `What your terminals show is from ${clock(from)}.`}
 		</Line>
 	);
 }

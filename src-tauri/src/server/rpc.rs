@@ -1002,7 +1002,8 @@ async fn serve(
             let pid = ctx.as_ref().map(|c| *c.principal_id.as_uuid());
             rpc_files::viewer_serve(&state, &payload.args, pid).await
         }
-        "viewer_stop" => rpc_files::viewer_stop(&state, &payload.args).await,
+        "viewer_draft" => rpc_files::viewer_draft(&state, &payload.args, ctx.as_ref()).await,
+        "viewer_stop" => rpc_files::viewer_stop(&state, &payload.args, ctx.as_ref()).await,
         "actions_read_files" => rpc_files::actions_read_files(&state, &payload.args).await,
         "actions_write" => rpc_files::actions_write(&state, &payload.args).await,
         "keybindings_write" => rpc_files::keybindings_write(&state, &payload.args).await,

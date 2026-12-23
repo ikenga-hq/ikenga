@@ -43,9 +43,9 @@ export function DifferenceList({
 			<div className="min-h-0 overflow-y-auto rounded-[var(--radius-lg)] border border-border bg-[var(--bg-surface)] text-[13px]">
 				{tooDifferent && (
 					<p className="px-4 py-3 text-muted-foreground">
-						The two are too different to list each text. {leftName} has{' '}
-						{plural(tooDifferent.left, 'text')}, {rightName} has{' '}
-						{plural(tooDifferent.right, 'text')}.
+						The two are too different to list each text. There are{' '}
+						{plural(tooDifferent.left, 'text')} in {leftName}, and {tooDifferent.right} in{' '}
+						{rightName}.
 					</p>
 				)}
 				{!tooDifferent && texts.length === 0 && also.length === 0 && (

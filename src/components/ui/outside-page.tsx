@@ -18,14 +18,12 @@ import { createPortal } from 'react-dom';
 
 import { cn } from '@/components/ui/utils';
 import { COVER, useCoverContainer, useCoverFocus } from '@/lib/cover';
+import { hostName } from '@/lib/transport/host-name';
 import { D05_FOCUS } from '@/shell/people/focus';
 
 import { PanelButton } from './panel-button';
 
-/** The server, as these pages can name it. */
-export function hostName(): string {
-	return typeof window === 'undefined' ? 'this server' : window.location.hostname;
-}
+export { hostName };
 
 type PageProps = {
 	/** Names the page for tests and `iyke`. */

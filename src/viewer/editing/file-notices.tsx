@@ -24,16 +24,21 @@ export function FileNotices({
 	path,
 	doc,
 	asking,
+	pages,
 }: {
 	path: string;
 	doc: TextDocument;
 	/** There is something of the person's to choose about. */
 	asking: boolean;
+	/** Shows both versions as pages, below this. For a file that is one. */
+	pages?: { shown: boolean; toggle: () => void };
 }) {
 	return (
 		// In a small pane the text stays in view.
 		<div className="max-h-[60%] shrink-0 overflow-y-auto empty:hidden">
-			{asking && doc.conflict && <FileConflict path={path} doc={doc} conflict={doc.conflict} />}
+			{asking && doc.conflict && (
+				<FileConflict path={path} doc={doc} conflict={doc.conflict} pages={pages} />
+			)}
 			{doc.other && (
 				<OtherVersionNotice
 					key={doc.other.path}
@@ -70,7 +75,7 @@ export function useCopyPaths(path: string, tag: string | null, again: unknown): 
 }
 
 /** Who saved what is on disk now, when a hook reported it, and when. */
-function useSavedBy(path: string, text: string | null) {
+export function useSavedBy(path: string, text: string | null) {
 	const project = useFileProject(path);
 	const root = project?.root;
 	const file = project?.file;
@@ -101,10 +106,12 @@ function FileConflict({
 	path,
 	doc,
 	conflict,
+	pages,
 }: {
 	path: string;
 	doc: TextDocument;
 	conflict: NonNullable<TextDocument['conflict']>;
+	pages?: { shown: boolean; toggle: () => void };
 }) {
 	const text = conflict.kind === 'changed' ? conflict.theirs : null;
 	const saved = useSavedBy(path, text);
@@ -128,6 +135,7 @@ function FileConflict({
 			at={saved?.at}
 			names={mine && theirs ? { mine: nameIn(mine.path), theirs: nameIn(theirs.path) } : null}
 			warning={mine && theirs && <ExposedWarning path={path} copies={[mine, theirs]} />}
+			pages={pages}
 			onKeepBoth={both}
 			onKeepMine={() => void doc.keepMine()}
 			onLoadTheirs={() => void doc.loadTheirs()}

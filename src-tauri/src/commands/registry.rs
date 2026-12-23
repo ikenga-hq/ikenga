@@ -355,6 +355,7 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         // viewer
         viewer::viewer_serve,
         viewer::viewer_stop,
+        viewer::viewer_draft,
         viewer::viewer_port,
         // ── pkg trust + permissions ─────────────────────────────────────────
         // trust gating (Phase 9)

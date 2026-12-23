@@ -6,7 +6,7 @@ import path from 'node:path';
 import { expect, type Page, type TestInfo, test, type WebSocketRoute } from '@playwright/test';
 
 import { installRemoteMock, type RemoteMockOptions } from './fixtures/remote-mock';
-import { seatResponses } from './fixtures/tauri-mock';
+import { installTauriMock, seatResponses } from './fixtures/tauri-mock';
 
 type Mode = 'dark' | 'light';
 const MIN = 60_000;
@@ -362,3 +362,17 @@ for (const mode of ['dark', 'light'] as const) {
 		expect(errors).toEqual([]);
 	});
 }
+
+test('in the desktop app, an invitation page names no address and leads back', async ({ page }) => {
+	await installTauriMock(page);
+	await page.goto('/', { waitUntil: 'domcontentloaded' });
+	const address = page.getByRole('textbox', { name: 'Address' });
+	await expect(address).toBeVisible({ timeout: MIN });
+	await address.fill('/remote/invite');
+	await address.press('Enter');
+	const cover = page.locator('[data-page-cover]');
+	await expect(cover).toContainText('Ikenga on this computer');
+	await cover.getByRole('button', { name: 'Open Ikenga' }).click();
+	await expect(cover).toHaveCount(0, { timeout: MIN });
+	await expect(address).toBeVisible({ timeout: MIN });
+});
