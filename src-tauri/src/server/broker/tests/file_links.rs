@@ -1491,6 +1491,24 @@ async fn counters(h: &H, link_id: &str) -> (i64, i64, Option<i64>, Option<i64>) 
     .unwrap()
 }
 
+/// Wait (bounded) until at least so many opens and downloads are counted: each
+/// is counted only after its audit row is written.
+async fn wait_counters(
+    h: &H,
+    link_id: &str,
+    opens: i64,
+    downloads: i64,
+) -> (i64, i64, Option<i64>, Option<i64>) {
+    for _ in 0..200 {
+        let now = counters(h, link_id).await;
+        if now.0 >= opens && now.1 >= downloads {
+            return now;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    counters(h, link_id).await
+}
+
 /// LS-23: a view and a download write exactly the listed kinds, the owner is
 /// the subject, the address and agent are kept, the token is nowhere, repeats
 /// in the hour coalesce, and the counters follow the written rows.
@@ -1528,7 +1546,7 @@ async fn ls23_opens_are_audited_coalesced_and_counted() {
         assert!(!r.5.contains(&t), "the token is never in a row");
     }
     assert!(rows2[0].5.contains("\"mode\":\"view\""));
-    let (opens, downloads, first, last) = counters(&h, &link_id).await;
+    let (opens, downloads, first, last) = wait_counters(&h, &link_id, 1, 1).await;
     assert_eq!((opens, downloads), (1, 1));
     assert!(first.is_some() && last.is_some());
 }
@@ -1542,16 +1560,7 @@ async fn ls23_a_page_view_and_a_lock_are_audited() {
     let rows = wait_rows(&h, 1).await;
     assert_eq!(rows[0].0, "link.opened");
     assert!(rows[0].5.contains("\"mode\":\"page\""));
-    // The counter is written after the audit row; wait for it rather than read at once.
-    let mut opens = 0;
-    for _ in 0..200 {
-        opens = counters(&h, &link_id).await.0;
-        if opens == 1 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(opens, 1);
+    assert_eq!(wait_counters(&h, &link_id, 1, 0).await.0, 1);
 
     let (pt, plink) = passcode_link(&h, "p.pdf").await;
     // 20 wrong guesses across addresses lock the link (LS-11's recipe).
@@ -1653,7 +1662,7 @@ async fn a04_head_is_not_an_open() {
         assert_eq!(without_date(&heads[i]), without_date(&hd), "{suffix}");
     }
     wait_rows(&h, 3).await;
-    let (opens, downloads, first, _) = counters(&h, &link_id).await;
+    let (opens, downloads, first, _) = wait_counters(&h, &link_id, 2, 1).await;
     assert_eq!((opens, downloads), (2, 1));
     assert!(first.is_some());
     for _ in 0..200 {
