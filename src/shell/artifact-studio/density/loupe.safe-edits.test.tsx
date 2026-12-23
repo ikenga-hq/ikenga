@@ -162,9 +162,9 @@ it('with unsaved edits, an agent’s save is never written over without asking',
 	await agentSaves(page('Theirs'));
 	await save();
 	expect(onDisk()).toBe(page('Theirs'));
-	expect(screen.getByText(/Nothing has been saved/)).toBeTruthy();
+	expect(screen.getByText(/Nothing of yours is lost/)).toBeTruthy();
 	expect(code().value).toBe(page('Mine'));
-	fireEvent.click(screen.getByText('Keep mine (overwrite)'));
+	fireEvent.click(screen.getByText('Overwrite with mine'));
 	await waitFor(() => expect(onDisk()).toBe(page('Mine')));
 });
 
@@ -205,7 +205,7 @@ it('edits are there again after leaving the pane, and after a restart', async ()
 	h.disk.set(PATH, page('Theirs'));
 	await open();
 	expect(code().value).toBe(page('Mine'));
-	expect(screen.getByText(/Nothing has been saved/)).toBeTruthy();
+	expect(screen.getByText(/Nothing of yours is lost/)).toBeTruthy();
 	expect(onDisk()).toBe(page('Theirs'));
 });
 
@@ -216,7 +216,7 @@ it('a save that landed just as the app closed leaves nothing unsaved', async () 
 	h.disk.set(PATH, page('Mine'));
 	await open();
 	expect(screen.queryByLabelText('Unsaved changes')).toBeNull();
-	expect(screen.queryByText(/Nothing has been saved/)).toBeNull();
+	expect(screen.queryByText(/Nothing of yours is lost/)).toBeNull();
 	await agentSaves(page('Theirs'));
 	expect(code().value).toBe(page('Theirs'));
 });

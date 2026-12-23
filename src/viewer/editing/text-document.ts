@@ -37,6 +37,11 @@ export function formatBytes(n: number): string {
 	return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** The bytes as text and back again without a change: BOM and line endings too.
+ *  Throws when they aren't UTF-8. */
+export const exactText = (bytes: number[] | Uint8Array): string =>
+	new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(toU8(bytes));
+
 /** Lossy decode for *viewing* only — never for a buffer that will be saved. */
 export function decodeForView(bytes: number[] | Uint8Array): string {
 	return new TextDecoder('utf-8', { fatal: false }).decode(toU8(bytes));

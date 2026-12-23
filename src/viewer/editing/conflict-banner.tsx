@@ -1,167 +1,203 @@
-// The F3 conflict choice (plans/file-editing Shape 2): the file changed (or
-// went missing) on disk since the editor loaded it. Nothing is written until
-// the user picks — a save never silently overwrites a newer file.
+// The file changed, or went missing, on disk while it was being edited. Nothing
+// is written until the person picks, and both versions can stay.
 
 import { useEffect, useState } from 'react';
-import { AlertTriangle, FileX2, Loader2 } from 'lucide-react';
-import { cn } from '@/components/ui/utils';
-import type { Conflict } from './use-text-document';
 import { personOnly } from '@/lib/person-only';
+import { onDay } from '@/lib/work-lists/words';
+import { Lines, Notice, SmallButton } from '@/shell/changes/bits';
+import '@/shell/changes/changes.css';
+import { type Compared, compare } from '@/viewer/history/compare';
+import type { Conflict } from './use-text-document';
 
-interface ConflictBannerProps {
+export interface ConflictBannerProps {
 	conflict: Conflict;
 	mine: string;
 	busy: boolean;
+	/** There are changes that aren't saved. */
+	dirty: boolean;
+	/** Who saved the one on disk, when that is recorded: "@review". */
+	who?: string | null;
+	/** When, in ms. */
+	at?: number | null;
+	/** What each version would be called beside the file. `null`: not known yet. */
+	names: { mine: string; theirs: string } | null;
+	/** Use one, and keep the other under its name. */
+	onKeepBoth: (use: 'mine' | 'theirs') => void;
 	onKeepMine: () => void;
 	onLoadTheirs: () => void;
 	onDiscard: () => void;
 }
 
+/** A button with a file's name in it, in a narrow pane. */
+export const WRAPS = 'h-auto min-h-[26px] max-w-full shrink text-left [overflow-wrap:anywhere]';
+
 export function ConflictBanner({
 	conflict,
 	mine,
 	busy,
+	dirty,
+	who = null,
+	at = null,
+	names,
+	onKeepBoth,
 	onKeepMine,
 	onLoadTheirs,
 	onDiscard,
 }: ConflictBannerProps) {
-	const [showDiff, setShowDiff] = useState(false);
+	const [showDiff, setShowDiff] = useState(true);
 
 	if (conflict.kind === 'deleted') {
 		return (
-			<div
-				role="alert"
-				data-state="editor-conflict-deleted"
-				className="flex flex-wrap items-center gap-2 border-b border-amber-500/40 bg-amber-500/10 px-4 py-1.5 text-[11px] text-amber-700 dark:text-amber-300"
-			>
-				<FileX2 className="h-3 w-3 shrink-0" />
-				<span>This file was moved or deleted. Your changes have not been saved.</span>
-				<BannerButton onClick={onKeepMine} disabled={busy}>
-					Save anyway (recreate it)
-				</BannerButton>
-				<BannerButton {...personOnly} onClick={onDiscard} disabled={busy}>
-					Discard my changes
-				</BannerButton>
+			<div data-state="editor-conflict-deleted" className="shrink-0 border-b border-border p-3">
+				<Notice
+					kind="warn"
+					title="This file was moved or deleted"
+					actions={
+						<>
+							<SmallButton onClick={onKeepMine} disabled={busy}>
+								Save it again
+							</SmallButton>
+							<SmallButton quiet {...personOnly} onClick={onDiscard} disabled={busy}>
+								Discard my changes
+							</SmallButton>
+						</>
+					}
+				>
+					Nothing of yours is lost: your changes are still here, not saved.
+				</Notice>
 			</div>
 		);
 	}
 
-	return (
-		<div
-			role="alert"
-			data-state="editor-conflict"
-			className="flex flex-col border-b border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-700 dark:text-amber-300"
-		>
-			<div className="flex flex-wrap items-center gap-2 px-4 py-1.5">
-				<AlertTriangle className="h-3 w-3 shrink-0" />
-				<span>This file changed on disk since you opened it. Nothing has been saved.</span>
-				<BannerButton onClick={onKeepMine} disabled={busy}>
-					Keep mine (overwrite)
-				</BannerButton>
-				<BannerButton {...personOnly} onClick={onLoadTheirs} disabled={busy}>
-					Load theirs (discard my changes)
-				</BannerButton>
-				<BannerButton onClick={() => setShowDiff((v) => !v)} aria-expanded={showDiff}>
-					{showDiff ? 'Hide diff' : 'Show diff'}
-				</BannerButton>
+	if (!dirty) {
+		return (
+			<div data-state="editor-conflict" className="shrink-0 border-b border-border p-3">
+				<Notice
+					kind="warn"
+					title={`${who ?? 'Something else'} saved this file while you had it open`}
+					actions={
+						<SmallButton onClick={onLoadTheirs} disabled={busy}>
+							Show the new version
+						</SmallButton>
+					}
+				>
+					You haven’t changed anything. What you see here is the version before that.
+				</Notice>
 			</div>
-			{showDiff && <DiffPanel theirs={conflict.theirs} mine={mine} />}
+		);
+	}
+
+	const theirs = who ? `${who}’s` : 'the one on disk';
+	return (
+		<div data-state="editor-conflict" className="shrink-0 border-b border-border p-3">
+			<Notice
+				kind="warn"
+				title={`${who ?? 'Something else'} saved this file while you were editing`}
+				actions={
+					<>
+						<SmallButton
+							{...personOnly}
+							className={WRAPS}
+							onClick={() => onKeepBoth('theirs')}
+							disabled={busy || !names}
+						>
+							Use {theirs}, keep mine{names && ` as ${names.mine}`}
+						</SmallButton>
+						<SmallButton
+							{...personOnly}
+							className={WRAPS}
+							onClick={() => onKeepBoth('mine')}
+							disabled={busy || !names}
+						>
+							Use mine, keep {theirs}
+							{names && ` as ${names.theirs}`}
+						</SmallButton>
+						<span className="flex flex-wrap gap-x-1">
+							<SmallButton quiet onClick={() => setShowDiff((v) => !v)} aria-expanded={showDiff}>
+								{showDiff ? 'Hide what differs' : 'Show what differs'}
+							</SmallButton>
+							<SmallButton quiet {...personOnly} onClick={onKeepMine} disabled={busy}>
+								Overwrite with mine
+							</SmallButton>
+							<SmallButton quiet {...personOnly} onClick={onLoadTheirs} disabled={busy}>
+								Discard mine
+							</SmallButton>
+						</span>
+					</>
+				}
+			>
+				{at !== null && `${sentence(onDay(at, Date.now()))}. `}
+				Nothing of yours is lost: your changes are still here, not saved.
+			</Notice>
+			{showDiff && (
+				<DiffPanel
+					theirs={conflict.theirs}
+					mine={mine}
+					theirsLabel={who ? `${who}’s` : 'on disk'}
+				/>
+			)}
 		</div>
 	);
 }
 
-function BannerButton({
-	onClick,
-	disabled,
-	children,
-	...rest
+const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** The lines two versions differ in: "theirs" against "mine". */
+export function DiffPanel({
+	theirs,
+	mine,
+	theirsLabel,
+	mineLabel = 'yours, not saved',
 }: {
-	onClick: () => void;
-	disabled?: boolean;
-	children: React.ReactNode;
-	'aria-expanded'?: boolean;
-	'data-person-only'?: '';
+	theirs: string;
+	mine: string;
+	theirsLabel: string;
+	mineLabel?: string;
 }) {
-	return (
-		<button
-			type="button"
-			onClick={onClick}
-			disabled={disabled}
-			className="rounded px-1.5 py-0.5 font-medium underline-offset-2 hover:underline disabled:cursor-not-allowed disabled:opacity-50"
-			{...rest}
-		>
-			{children}
-		</button>
-	);
-}
-
-type DiffLine = { id: number; kind: 'same' | 'theirs' | 'mine'; text: string };
-
-/** Unified line diff, the file on disk ("theirs") against the draft ("mine").
- *  `diff` (Myers) is loaded on first open. */
-export function DiffPanel({ theirs, mine }: { theirs: string; mine: string }) {
-	const [lines, setLines] = useState<DiffLine[] | null>(null);
-	const [error, setError] = useState<string | null>(null);
-
+	const [found, setFound] = useState<Compared | 'reading' | 'too-different' | 'failed'>('reading');
 	useEffect(() => {
-		let cancelled = false;
-		setLines(null);
-		import('diff')
-			.then(({ diffLines }) => {
-				if (cancelled) return;
-				const out: DiffLine[] = [];
-				for (const part of diffLines(theirs, mine)) {
-					const kind: DiffLine['kind'] = part.added ? 'mine' : part.removed ? 'theirs' : 'same';
-					const body = part.value.endsWith('\n') ? part.value.slice(0, -1) : part.value;
-					for (const text of body.split('\n')) out.push({ id: out.length, kind, text });
-				}
-				setLines(out);
-			})
-			.catch((err) => {
-				if (!cancelled) setError(err instanceof Error ? err.message : String(err));
-			});
+		let gone = false;
+		// Not at every keystroke.
+		const wait = setTimeout(() => {
+			compare(theirs, mine).then(
+				(r) => !gone && setFound(r ?? 'too-different'),
+				() => !gone && setFound('failed')
+			);
+		}, 150);
 		return () => {
-			cancelled = true;
+			gone = true;
+			clearTimeout(wait);
 		};
 	}, [theirs, mine]);
 
 	return (
-		<div
-			data-state="editor-conflict-diff"
-			className="max-h-64 overflow-auto border-t border-amber-500/30 bg-background font-mono text-[11px] text-foreground"
-		>
-			<div className="flex gap-4 border-b border-border px-3 py-1 text-[10px] text-muted-foreground">
-				<span>
-					<span className="text-destructive">−</span> on disk (theirs)
-				</span>
-				<span>
-					<span className="text-emerald-600 dark:text-emerald-400">+</span> your edits (mine)
-				</span>
-			</div>
-			{error ? (
-				<div className="px-3 py-2 text-destructive">Couldn’t compute the diff: {error}</div>
-			) : lines === null ? (
-				<div className="flex items-center px-3 py-2 text-muted-foreground">
-					<Loader2 className="mr-2 h-3 w-3 animate-spin" /> Comparing…
-				</div>
-			) : (
-				<pre className="m-0 px-0 py-1">
-					{lines.map((l) => (
-						<div
-							key={l.id}
-							data-diff={l.kind}
-							className={cn(
-								'whitespace-pre-wrap px-3',
-								l.kind === 'theirs' && 'bg-destructive/10 text-destructive',
-								l.kind === 'mine' && 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-							)}
-						>
-							{l.kind === 'theirs' ? '− ' : l.kind === 'mine' ? '+ ' : '  '}
-							{l.text}
+		<div data-state="editor-conflict-diff" className="pt-3 text-[13px]">
+			<p className="flex flex-wrap gap-x-4 pb-1.5 text-xs text-muted-foreground">
+				<span>− {theirsLabel}</span>
+				<span>+ {mineLabel}</span>
+			</p>
+			<div className="max-h-56 overflow-y-auto border border-border">
+				{typeof found === 'string' ? (
+					<p role="status" className="px-3 py-2 text-muted-foreground">
+						{found === 'reading'
+							? 'Comparing…'
+							: found === 'failed'
+								? 'Couldn’t compare them.'
+								: 'The two have too little in common to be compared line by line.'}
+					</p>
+				) : found.parts.length === 0 ? (
+					<p className="px-3 py-2 text-muted-foreground">The two are the same.</p>
+				) : (
+					found.parts.map((rows, i) => (
+						<div key={rows[0]?.n ?? i} className={i > 0 ? 'border-t border-border' : undefined}>
+							<Lines rows={rows} label={`Difference ${i + 1} of ${found.parts.length}`} />
 						</div>
-					))}
-				</pre>
-			)}
+					))
+				)}
+				{typeof found !== 'string' && found.clipped && (
+					<p className="px-3 py-2 text-muted-foreground">There is more than can be shown here.</p>
+				)}
+			</div>
 		</div>
 	);
 }

@@ -368,6 +368,8 @@ export interface FileReadResult {
 /** What became of a save. All but `saved` wrote nothing. */
 export interface SaveOutcome {
 	outcome: 'saved' | 'changed' | 'missing';
+	/** Of what was saved: the `expect` of a save over it. */
+	print?: string;
 }
 
 export async function fsRead(path: string): Promise<FileReadResult> {
