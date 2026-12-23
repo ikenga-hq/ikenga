@@ -14,6 +14,9 @@
  *  escaping, and keeps CodeMirror responsive. */
 export const MAX_EDITABLE_BYTES = 2 * 1024 * 1024;
 
+/** What a save expects where no file is (`fsWriteText`). */
+export const NO_FILE = '-';
+
 export type Eol = '\n' | '\r\n';
 
 export interface DocumentMeta {
