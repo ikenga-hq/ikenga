@@ -55,6 +55,7 @@ mod tests {
             root,
             data: base.join("data"),
             check: Arc::new(|_| Ok(())),
+            check_git: Arc::new(|_| Ok(())),
             db: None,
         };
         (tmp, place)
