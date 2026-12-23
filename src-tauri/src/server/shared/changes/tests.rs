@@ -1795,3 +1795,177 @@ fn nothing_but_the_two_commands_can_write() {
     callers.sort();
     assert_eq!(callers, ["commands/changes.rs", "server/rpc_changes.rs"]);
 }
+
+// ─── one file's history ─────────────────────────────────────────────────────
+
+use super::history::{self, Contents, Which};
+
+fn text(t: &str) -> Contents {
+    Contents::Text { text: t.into() }
+}
+
+async fn versions(f: &Fix, p: &str) -> Vec<history::FileVersion> {
+    history::of(&f.place, p, 0).await.unwrap().versions
+}
+
+async fn look_at(f: &Fix, v: &history::FileVersion) -> history::VersionView {
+    let which = Which::Commit {
+        oid: v.oid.clone(),
+        was: v.was.clone(),
+    };
+    history::version(&f.place, &v.path, &which).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_files_history_goes_past_a_rename_and_says_what_each_version_was() {
+    let long = "one\ntwo\nthree\nfour\nfive\n";
+    let f = Fix::with(&[("old name.ts", long), ("other.ts", "x\n")]);
+    f.git(&["mv", "old name.ts", "new.ts"]);
+    f.git(&["commit", "-qm", "rename it"]);
+    f.write("new.ts", &format!("{long}six\n"));
+    f.write("other.ts", "y\n");
+    f.git(&["commit", "-qam", "add six"]);
+
+    let h = history::of(&f.place, "new.ts", 0).await.unwrap();
+    assert_eq!((h.repo, h.more, h.uncommitted), ("yes", false, false));
+    let told: Vec<_> = h
+        .versions
+        .iter()
+        .map(|v| (v.subject.as_str(), v.kind, v.path.as_str(), v.was.as_deref()))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("add six", "edited", "new.ts", None),
+            ("rename it", "renamed", "new.ts", Some("old name.ts")),
+            ("first", "new", "old name.ts", None),
+        ]
+    );
+    assert_eq!(h.versions[0].author, "Test");
+
+    let v = look_at(&f, &h.versions[0]).await;
+    assert_eq!(v.then, text(&format!("{long}six\n")));
+    assert_eq!(v.before, Some(text(long)));
+    let v = look_at(&f, &h.versions[1]).await;
+    assert_eq!((v.then, v.before), (text(long), Some(text(long))));
+    let v = look_at(&f, &h.versions[2]).await;
+    assert_eq!((v.then, v.before), (text(long), Some(Contents::Nothing)));
+
+    f.write("new.ts", "unsaved in git\n");
+    assert!(history::of(&f.place, "new.ts", 0).await.unwrap().uncommitted);
+}
+
+#[tokio::test]
+async fn a_long_history_comes_in_pages() {
+    let f = Fix::with(&[("a.md", "0\n")]);
+    for n in 1..=history::PAGE + 4 {
+        f.write("a.md", &format!("{n}\n"));
+        f.git(&["commit", "-qam", &n.to_string()]);
+    }
+    let first = history::of(&f.place, "a.md", 0).await.unwrap();
+    assert_eq!((first.versions.len(), first.more), (history::PAGE, true));
+    let rest = history::of(&f.place, "a.md", history::PAGE).await.unwrap();
+    assert_eq!((rest.versions.len(), rest.more), (5, false));
+    assert_eq!(rest.versions[4].subject, "first");
+}
+
+#[tokio::test]
+async fn what_has_no_history_says_why() {
+    // No repository; nothing committed; not tracked; a folder of a larger one.
+    let f = Fix::empty();
+    f.write("sub/a.md", "a\n");
+    let h = history::of(&f.place, "sub/a.md", 0).await.unwrap();
+    assert_eq!((h.repo, h.versions.len(), h.uncommitted), ("yes", 0, true));
+    let sub = Place {
+        root: f.path("sub"),
+        ..f.place.clone()
+    };
+    assert_eq!(history::of(&sub, "a.md", 0).await.unwrap().repo, "inside");
+    std::fs::remove_dir_all(f.path(".git")).unwrap();
+    assert_eq!(history::of(&f.place, "sub/a.md", 0).await.unwrap().repo, "none");
+}
+
+#[tokio::test]
+async fn versions_that_are_not_text_are_named_and_deleted_ones_are_nothing() {
+    let f = Fix::with(&[("a", "text\n")]);
+    std::fs::write(f.path("a"), [0u8, 1, 2]).unwrap();
+    f.git(&["commit", "-qam", "binary"]);
+    std::fs::write(f.path("a"), vec![b'x'; history::SHOW_MAX as usize + 1]).unwrap();
+    f.git(&["commit", "-qam", "large"]);
+    std::fs::remove_file(f.path("a")).unwrap();
+    symlink("b", f.path("a")).unwrap();
+    f.git(&["commit", "-qam", "link"]);
+    f.git(&["rm", "-q", "a"]);
+    f.git(&["commit", "-qm", "gone"]);
+    let all = versions(&f, "a").await;
+    let mut then = Vec::new();
+    for v in &all {
+        then.push(look_at(&f, v).await.then);
+    }
+    assert_eq!(
+        then,
+        [
+            Contents::Nothing,
+            Contents::Other,
+            Contents::Large { size: history::SHOW_MAX + 1 },
+            Contents::Binary { size: 3 },
+            text("text\n"),
+        ]
+    );
+    assert_eq!(all[0].kind, "removed");
+}
+
+#[tokio::test]
+async fn a_reverted_change_is_in_the_history_as_a_saved_copy() {
+    let f = Fix::with(&[("a.md", "base\n"), ("b.md", "base\n")]);
+    f.write("a.md", "work\n");
+    done(revert(&f.place, &[f.item("a.md").await]).await);
+    let h = history::of(&f.place, "a.md", 0).await.unwrap();
+    assert_eq!((h.copies.len(), h.copies[0].why.as_str()), (1, "revert"));
+    let which = Which::Copy {
+        id: h.copies[0].id.clone(),
+    };
+    let v = history::version(&f.place, "a.md", &which).await.unwrap();
+    assert_eq!((v.then, v.before), (text("work\n"), None));
+    // Not another file's, and nothing outside the copy.
+    assert!(history::of(&f.place, "b.md", 0).await.unwrap().copies.is_empty());
+    assert!(history::version(&f.place, "b.md", &which).await.is_err());
+    let odd = Which::Copy { id: "../x".into() };
+    assert!(history::version(&f.place, "a.md", &odd).await.is_err());
+}
+
+#[tokio::test]
+async fn history_reads_nothing_it_may_not_and_changes_nothing() {
+    let f = Fix::with(&[("secret/a.md", "one\ntwo\nthree\n")]);
+    f.git(&["mv", "secret/a.md", "a.md"]);
+    f.git(&["commit", "-qm", "move out"]);
+    f.write("a.md", "one\ntwo\nthree\nfour\n");
+    let index = std::fs::read(f.path(".git/index")).unwrap();
+    let guarded = Place {
+        check: Arc::new(|p| match p.to_string_lossy().contains("/secret") {
+            true => Err("forbidden".into()),
+            false => Ok(()),
+        }),
+        ..f.place.clone()
+    };
+    let h = history::of(&guarded, "a.md", 0).await.unwrap();
+    assert_eq!(h.versions.len(), 1, "not the ones from before the move");
+    let v = &h.versions[0];
+    let which = Which::Commit {
+        oid: v.oid.clone(),
+        was: v.was.clone(),
+    };
+    assert!(history::version(&guarded, "a.md", &which).await.is_err());
+    for bad in ["../x", "/etc/passwd", ".git/config", "", "-p"] {
+        let r = history::of(&f.place, bad, 0).await;
+        assert!(r.is_err() || r.unwrap().versions.is_empty(), "{bad}");
+    }
+    let oid = Which::Commit {
+        oid: "--output=x".into(),
+        was: None,
+    };
+    assert!(history::version(&f.place, "a.md", &oid).await.is_err());
+    // A name with git's own signs in it is a name.
+    assert!(versions(&f, ":(glob)**").await.is_empty());
+    assert_eq!(std::fs::read(f.path(".git/index")).unwrap(), index);
+}

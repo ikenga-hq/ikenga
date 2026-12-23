@@ -265,6 +265,8 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         changes::changes_file,
         changes::changes_commits_since,
         changes::changes_show_commit,
+        changes::changes_history,
+        changes::changes_version,
         changes::changes_copies,
         changes::changes_stage,
         changes::changes_revert,

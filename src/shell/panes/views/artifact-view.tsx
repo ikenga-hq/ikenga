@@ -138,7 +138,12 @@ export function ArtifactView({ path, paneId, line, col }: ArtifactViewProps) {
 		content = <ArtifactStoppedPlate path={path} onRestart={restart} />;
 	} else if (variant === 'history') {
 		content = (
-			<VersionHistoryPanel path={path} onClose={() => setVariant(stateKey, 'default')} />
+			<VersionHistoryPanel
+				path={path}
+				paneId={paneId ?? null}
+				changed={diskReloadKey}
+				onClose={() => setVariant(stateKey, 'default')}
+			/>
 		);
 	} else {
 		content = (
@@ -161,7 +166,9 @@ export function ArtifactView({ path, paneId, line, col }: ArtifactViewProps) {
 		<div
 			className="relative flex h-full w-full flex-col"
 			// G-55 state map: D-08 `artifact` / `artifact-source` (history carries its own root).
-			data-state={variant === 'source' ? 'artifact-source' : variant === 'history' ? undefined : 'artifact'}
+			data-state={
+				variant === 'source' ? 'artifact-source' : variant === 'history' ? undefined : 'artifact'
+			}
 		>
 			{stopped && !stoppedStripDismissed && (
 				<ArtifactInfoStrip
@@ -236,7 +243,10 @@ function DeviceZoomFrame({
 
 	const width = device === '390' ? 390 : 768;
 	return (
-		<div data-state="artifact-device" className="flex h-full w-full flex-col overflow-hidden bg-muted/20">
+		<div
+			data-state="artifact-device"
+			className="flex h-full w-full flex-col overflow-hidden bg-muted/20"
+		>
 			{/* `height: '100%'` (not `min-h-[…]`) so the scaled child's own
 			    percentage-based compensation (see `inner` above) has a definite
 			    ancestor height to resolve against all the way up — a `min-h`/auto
