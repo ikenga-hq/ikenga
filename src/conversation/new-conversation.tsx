@@ -20,6 +20,7 @@ import {
 } from './drafts';
 import { EngineMenu } from './engine-menu';
 import { MessageBox, useAboveKeyboard } from './message-box';
+import { loosens, NOT_FROM_HERE, SKIP } from './modes';
 import { Btn, EngineMark, engineName } from './parts';
 import {
 	conversationsOn,
@@ -35,14 +36,12 @@ import {
  *  before one exists to ask (each driver's `capabilities` in
  *  `session_host`). */
 const ENGINES: Record<string, { modes: string[]; setModel: boolean }> = {
-	'claude-code': { modes: ['default', 'plan', 'auto'], setModel: true },
-	opencode: { modes: ['default', 'plan', 'auto'], setModel: true },
-	codex: { modes: ['default', 'plan', 'auto'], setModel: true },
+	'claude-code': { modes: ['default', 'plan', 'auto', 'autoReview', SKIP], setModel: true },
+	opencode: { modes: ['default', 'plan', 'auto', SKIP], setModel: true },
+	codex: { modes: ['default', 'plan', 'auto', SKIP], setModel: true },
 };
 /** What to run in a terminal to sign in. */
 const SIGN_IN: Record<string, string> = { opencode: 'opencode auth login', codex: 'codex login' };
-/** The server lets anyone who may start one choose these. */
-const STRICT = new Set(['default', 'plan']);
 
 type Projects = Awaited<ReturnType<typeof startProjects>>['projects'];
 
@@ -331,11 +330,13 @@ export function NewConversation({
 									onModel={setModel}
 									mode={mode}
 									modes={ENGINES[engine]?.modes ?? []}
-									modeBlocked={(m) =>
-										mayLoosen || STRICT.has(m)
-											? null
-											: 'Needs permission to approve, which you don’t have here.'
-									}
+									modeBlocked={(m) => {
+										if (loosens(m) && !mayLoosen) {
+											return 'Needs permission to approve, which you don’t have here.';
+										}
+										const linked = status?.credential.via === 'device';
+										return m === SKIP && linked ? NOT_FROM_HERE : null;
+									}}
 									onMode={setMode}
 									touch={touch}
 									disabled={busy}

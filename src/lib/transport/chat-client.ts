@@ -102,7 +102,13 @@ export type ChatServerMessage =
 			 *  stored in a long conversation: page back with `sessionEvents`. */
 			after_seq: number;
 			capabilities: SessionCapabilities;
-			can: { send: boolean; set_mode: boolean; reason: 'share_read_only' | 'view_only' | null };
+			can: {
+				send: boolean;
+				set_mode: boolean;
+				/** Whether the mode that asks nothing may be turned on from here. */
+				skip_everything?: boolean;
+				reason: 'share_read_only' | 'view_only' | null;
+			};
 	  } & SessionStateFields)
 	| ({ type: 'state' } & SessionStateFields)
 	/** What was drawn no longer matches the log: clear, then draw what follows. */

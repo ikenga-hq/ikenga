@@ -559,6 +559,10 @@ impl Surroundings for Around {
         Box::pin(may_loosen(&*self.side))
     }
 
+    fn may_skip_everything(&self) -> bool {
+        true
+    }
+
     fn actor(&self) -> Actor {
         this_computer()
     }

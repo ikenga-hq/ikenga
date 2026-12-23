@@ -77,6 +77,9 @@ pub trait Surroundings: Send + Sync {
     fn may_set_mode(&self) -> BoxFuture<'_, Result<(), HostError>> {
         Box::pin(std::future::ready(Ok(())))
     }
+    /// Whether this person may choose the mode that asks nothing
+    /// ([`super::skips_everything`]).
+    fn may_skip_everything(&self) -> bool;
     /// Who is acting, for the log.
     fn actor(&self) -> Actor;
 }
@@ -382,6 +385,9 @@ async fn act(
         ClientMessage::SetModel { model } => session.set_model(&model).await.map(|()| json!({})),
         ClientMessage::SetMode { mode } => {
             around.may_set_mode().await?;
+            if super::skips_everything(&mode) && !around.may_skip_everything() {
+                return Err(super::not_from_here());
+            }
             session.set_mode(&mode).await.map(|()| json!({}))
         }
     }
@@ -401,6 +407,7 @@ fn permissions(around: &impl Surroundings) -> Value {
     json!({
         "send": may(Cap::Dispatch),
         "set_mode": may(Cap::Approve),
+        "skip_everything": may(Cap::Approve) && around.may_skip_everything(),
         "reason": reason,
     })
 }

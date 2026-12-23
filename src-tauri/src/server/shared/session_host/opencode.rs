@@ -63,7 +63,7 @@ impl Driver for OpenCodeDriver {
             questions: true,
             streaming: true,
             set_model: true,
-            modes: &["plan", "default", "auto"],
+            modes: &["plan", "default", "auto", "bypassPermissions"],
             images: true,
             history: false,
             open_in_terminal: true,
@@ -689,6 +689,7 @@ fn ask(p: Permission) -> DriverEvent {
         tool: p.tool,
         input,
         tool_call_id: p.call,
+        only_a_person: false,
     }
 }
 

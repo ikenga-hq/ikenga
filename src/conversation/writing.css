@@ -5,6 +5,7 @@
 .cvw-need,
 .cvw-foot,
 .cvw-new,
+.cvw-sure,
 .cvw-menu {
 	--cvw-meta: 12px;
 	--cvw-text: 14px;
@@ -81,6 +82,10 @@
 }
 .cvw-btn.main:hover {
 	border-color: var(--fg);
+}
+.cvw-btn.bad {
+	color: var(--danger-text);
+	border-color: currentColor;
 }
 .cvw-btn.ghost {
 	background: transparent;
@@ -510,6 +515,29 @@
 	width: 14px;
 	height: 14px;
 	margin-top: 2px;
+}
+.cvw-foot .cvw-skips {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 0 0 8px;
+	padding: 6px 6px 6px 12px;
+	font-size: var(--cvw-meta);
+	color: var(--danger-text);
+	border: 1px solid currentColor;
+	border-radius: var(--radius-md);
+}
+.cvw-skips span {
+	flex: 1;
+	min-width: 0;
+}
+.cvw-skips > svg {
+	flex: none;
+	width: 14px;
+	height: 14px;
+}
+.cvw-engine.skips :is(svg, .mode) {
+	color: var(--danger-text);
 }
 .cvw-closed {
 	display: flex;
