@@ -1,6 +1,6 @@
 // Small pieces the Changes tab is made of.
 
-import { AlertTriangle, CircleAlert, Info } from 'lucide-react';
+import { AlertTriangle, CircleAlert, Info, type LucideIcon } from 'lucide-react';
 import type { ComponentProps, ReactNode } from 'react';
 import { cn } from '@/components/ui/utils';
 import type { ChangedFile, ChangeRow } from '@/lib/tauri-cmd';
@@ -58,13 +58,16 @@ export function Notice({
 	title,
 	children,
 	actions,
+	icon,
 }: {
 	kind: 'danger' | 'warn' | 'plain';
 	title: string;
+	/** Instead of the one for its kind. */
+	icon?: LucideIcon;
 	children?: ReactNode;
 	actions?: ReactNode;
 }) {
-	const Icon = ICON[kind];
+	const Icon = icon ?? ICON[kind];
 	return (
 		<div
 			role={kind === 'plain' ? 'status' : 'alert'}
