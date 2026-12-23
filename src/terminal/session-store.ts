@@ -73,6 +73,13 @@ export interface TerminalTab {
 	mode?: 'persistent' | 'ephemeral';
 	status: 'spawning' | 'running' | 'exited' | 'error';
 	exitCode: number | null;
+	/** Brought back by a restart of Ikenga and not started again: an agent
+	 *  waits to be told whether to go on. In memory only. */
+	waits?: boolean;
+	/** Why it couldn't be started. In memory only. */
+	startError?: string;
+	/** When its process started, while it runs and after. In memory only. */
+	startedAt?: number;
 	createdAt: number;
 	/** When the process ended, while it is over. Absent on a tab that ended
 	 *  before this was kept, or that was still running when the app closed. */
@@ -120,6 +127,8 @@ interface TerminalState {
 	setPtyId: (id: string, ptyId: string | null, mode?: 'persistent' | 'ephemeral') => void;
 	setMode: (id: string, mode: 'persistent' | 'ephemeral') => void;
 	setStatus: (id: string, status: TerminalTab['status'], exitCode?: number | null) => void;
+	/** It couldn't be started, and why. */
+	failStart: (id: string, why: string) => void;
 	/** A string id marks the agent live (`SessionStart`); `null` marks it
 	 *  ended (`SessionEnd`, PTY exit, restart). */
 	setClaudeSessionId: (id: string, sessionId: string | null) => void;
@@ -604,6 +613,11 @@ function toRestoredTab(
 	};
 }
 
+/** An agent that a restart stopped isn't started again by looking at it: going
+ *  on costs, and what it should do next is the person's to say. A shell is. */
+const waitIfAgent = (t: TerminalTab): TerminalTab =>
+	t.status === 'spawning' && t.spec.wrap && !t.ptyId && !getPty(t.id) ? { ...t, waits: true } : t;
+
 /** Live PTYs by terminal id, or null when the list can't be read. */
 async function liveTerminalsById(): Promise<Map<string, TerminalDescriptor> | null> {
 	try {
@@ -617,11 +631,12 @@ async function liveTerminalsById(): Promise<Map<string, TerminalDescriptor> | nu
 
 async function respawnTab(tab: TerminalTab): Promise<void> {
 	if (tab.ptyId || getPty(tab.id)) return;
+	if (tab.waits) useTerminalStore.getState().setStatus(tab.id, 'spawning');
 	try {
 		await openTabPty(tab);
 	} catch (err) {
 		console.error('[session-store] auto-respawn failed for', tab.id, err);
-		useTerminalStore.getState().setStatus(tab.id, 'error');
+		useTerminalStore.getState().failStart(tab.id, errText(err));
 	}
 }
 
@@ -638,7 +653,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 		const openIds = new Set(get().tabs.map((t) => t.id));
 		const restored = saved
 			.filter((p) => !openIds.has(p.id))
-			.map((p) => toRestoredTab(p, liveByTerminalId));
+			.map((p) => waitIfAgent(toRestoredTab(p, liveByTerminalId)));
 		set((s) => ({
 			tabs: [...s.tabs, ...restored],
 			activeId: s.activeId ?? restored[0]?.id ?? null,
@@ -824,6 +839,14 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 								status,
 								exitCode,
 								endedAt: over ? (t.endedAt ?? Date.now()) : undefined,
+								startedAt:
+									status === 'running'
+										? (t.status === 'running' ? t.startedAt : Date.now())
+										: status === 'spawning'
+											? undefined
+											: t.startedAt,
+								waits: undefined,
+								startError: undefined,
 								// PTY exit ends the agent and any prompt; a (re)spawn
 								// starts from neither until its own hooks say so.
 								...(status === 'exited' || status === 'error' || status === 'spawning'
@@ -840,6 +863,11 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 				),
 			}));
 			persistDebounced();
+		},
+
+		failStart: (id, why) => {
+			get().setStatus(id, 'error');
+			set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, startError: why } : t)) }));
 		},
 
 		setClaudeSessionId: (id, sessionId) => {
@@ -947,7 +975,9 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 				// Reconcile against the live PTY list before deciding to respawn.
 				const liveByTerminalId = await liveTerminalsById();
 
-				const restored = persisted.map((p) => toRestoredTab(p, liveByTerminalId));
+				// Waiting from the start: a pane that shows one must not start it
+				// before the setting below is read.
+				const restored = persisted.map((p) => waitIfAgent(toRestoredTab(p, liveByTerminalId)));
 				set({
 					tabs: restored,
 					activeId: restored[0]?.id ?? null,

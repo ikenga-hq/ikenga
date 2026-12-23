@@ -67,6 +67,11 @@ function banner(color: string, text: string): Uint8Array {
 	);
 }
 
+const retries = new Map<string, () => void>();
+
+/** Try to reach the terminal `id` again now, instead of after the wait. */
+export const retryPtySocket = (id: string): void => retries.get(id)?.();
+
 /**
  * Attach to a remote PTY over the daemon's WebSocket, with reconnect.
  *
@@ -297,7 +302,7 @@ export function attachRemotePty(
 	};
 
 	const scheduleReconnect = () => {
-		connectionStateStore.terminalClosed(id);
+		connectionStateStore.terminalLost(id);
 		attempt += 1;
 
 		if (attempt > MAX_ATTEMPTS) {
@@ -335,10 +340,20 @@ export function attachRemotePty(
 	}
 	sinks.add(sink);
 
+	/** Not in `delay`, but now. */
+	const retry = () => {
+		if (closedByCaller || !reconnectTimer || ws?.readyState !== WebSocket.CLOSED) return;
+		clearTimeout(reconnectTimer);
+		reconnectTimer = null;
+		connect();
+	};
+	retries.set(id, retry);
+
 	connect();
 
 	return () => {
 		closedByCaller = true;
+		if (retries.get(id) === retry) retries.delete(id);
 		if (reconnectTimer) clearTimeout(reconnectTimer);
 		connectionStateStore.terminalClosed(id);
 		const own = inputSinks.get(id);

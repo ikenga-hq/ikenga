@@ -24,6 +24,9 @@ type ConnectionListener = (info: RemoteConnectionInfo) => void;
 interface SocketEntry {
 	attempt: number;
 	nextRetryDelayMs: number;
+	/** When it was lost, and when it is tried again (0: not any more). ms. */
+	since: number;
+	nextAt: number;
 }
 
 /**
@@ -99,6 +102,12 @@ export const connectionStateStore = {
 		return currentInfo;
 	},
 
+	/** How the socket `id` stands while it is down. The same object until that
+	 *  changes. `null`: it isn't. */
+	down(id: string): Readonly<SocketEntry> | null {
+		return disconnected.get(id) ?? null;
+	},
+
 	/** Register a live terminal socket so the banner can count it. */
 	terminalOpened(id: string) {
 		liveTerminals.add(id);
@@ -108,6 +117,11 @@ export const connectionStateStore = {
 		liveTerminals.delete(id);
 		disconnected.delete(id);
 		publish();
+	},
+
+	/** Its socket went down; `socketDisconnected` says how that stands. */
+	terminalLost(id: string) {
+		liveTerminals.delete(id);
 	},
 
 	/** Register an in-flight agent turn so the banner can count it. */
@@ -122,7 +136,12 @@ export const connectionStateStore = {
 
 	/** This socket lost its connection and will retry in `nextRetryDelayMs`. */
 	socketDisconnected(id: string, attempt: number, nextRetryDelayMs: number) {
-		disconnected.set(id, { attempt, nextRetryDelayMs });
+		disconnected.set(id, {
+			attempt,
+			nextRetryDelayMs,
+			since: disconnected.get(id)?.since ?? Date.now(),
+			nextAt: nextRetryDelayMs > 0 ? Date.now() + nextRetryDelayMs : 0,
+		});
 		publish();
 	},
 	/** This socket is back. Clears only its own entry — and any access
