@@ -628,7 +628,7 @@ pub(super) async fn action_git_branch(state: &AppState, args: &Value) -> RpcResp
         }
         state.path_guard.check_maybe_missing(&root)?;
         let guard = state.path_guard.clone();
-        let may_read = move |p: &Path| p.canonicalize().is_ok_and(|c| guard.check(&c).is_ok());
+        let may_read = move |p: &Path| p.canonicalize().is_ok_and(|c| guard.check_git(&c).is_ok());
         Ok(
             tokio::task::spawn_blocking(move || git::git_branch_at_with(&root, &may_read))
                 .await
@@ -687,7 +687,7 @@ pub(super) async fn git_status(state: &AppState, args: &Value) -> RpcResponse {
         }
 
         let guard = state.path_guard.clone();
-        git::read_git_status(&canonical_root, move |p: &Path| guard.check(p).is_ok()).await
+        git::read_git_status(&canonical_root, move |p: &Path| guard.check_git(p).is_ok()).await
     }
     .await;
     respond("git_status", r)

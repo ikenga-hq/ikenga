@@ -642,6 +642,7 @@ async fn an_edit_reported_by_hooks_names_its_session() {
         root: root.clone(),
         data: root.join("../unused"),
         check: Arc::new(|_| Ok(())),
+        check_git: Arc::new(|_| Ok(())),
         db: Some(db.ensure_pool().await.unwrap()),
     })
     .await

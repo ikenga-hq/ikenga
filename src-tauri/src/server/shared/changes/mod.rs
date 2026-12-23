@@ -87,6 +87,9 @@ pub struct Place {
     pub data: PathBuf,
     /// Everything on the desktop; the daemon's `PathGuard` there.
     pub check: Check,
+    /// The same for what git reads of the repository itself. A share's member
+    /// may see what changed, but [`Self::check`] refuses them its `.git`.
+    pub check_git: Check,
     /// For who changed what. Without it every change is "Not known".
     pub db: Option<sqlx::SqlitePool>,
 }
