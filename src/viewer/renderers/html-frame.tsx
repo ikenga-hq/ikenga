@@ -26,7 +26,8 @@ import {
 	viewerPort,
 	viewerStop,
 } from '@/lib/tauri-cmd';
-import { type PickResult, PinComposer } from '@/shell/artifact-studio/pin-composer';
+import { CommentCard } from '@/shell/artifact-studio/comment-card';
+import type { PickResult } from '@/shell/artifact-studio/pick-result';
 import { resolveMenuItems } from '@/shell/menu/resolve';
 import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
 import { encodeUrlPath } from '../lib/path';
@@ -44,6 +45,8 @@ interface HtmlFrameProps {
 	 * target the previewed page (DOM, screenshot, console). The artifact pane
 	 * threads this through; standalone usages can omit it. */
 	paneId?: string;
+	/** The page alone, without its address above it. */
+	chromeless?: boolean;
 }
 
 // Renders HTML artifacts in a sandboxed iframe served by the shared Rust
@@ -74,7 +77,7 @@ export function HtmlFrame(props: HtmlFrameProps) {
 	return <LocalHtmlFrame {...props} />;
 }
 
-function LocalHtmlFrame({ path, paneId }: HtmlFrameProps) {
+function LocalHtmlFrame({ path, paneId, chromeless }: HtmlFrameProps) {
 	const [state, setState] = useState<
 		| { kind: 'loading' }
 		| { kind: 'ready'; src: string; handle: ViewerHandle }
@@ -208,7 +211,7 @@ function LocalHtmlFrame({ path, paneId }: HtmlFrameProps) {
 	// Skipped when there's no `paneId` because grid thumbnails (which have
 	// `pointer-events-none` and pass no paneId) shouldn't be capturing
 	// contextmenu events.
-	const [pick, setPick] = useState<PickResult | null>(null);
+	const [pick, setPick] = useState<{ pick: PickResult; at: { x: number; y: number } } | null>(null);
 	// Right-clicking inside the artifact opens a host context menu anchored at
 	// the cursor; "Add pin / comment here" is one item (it opens the composer
 	// with the captured `pick`). Replaces the old behaviour of jumping straight
@@ -219,7 +222,7 @@ function LocalHtmlFrame({ path, paneId }: HtmlFrameProps) {
 	// `ViewerFrameMenuItems`, mounted only while it is open.
 	const viewerFrameHandlers: Record<string, () => void> = {
 		'viewer.add-pin': () => {
-			if (menu) setPick(menu.pick);
+			if (menu) setPick({ pick: menu.pick, at: menu });
 		},
 		'copy-path': () => void copyText(path),
 		'viewer.open-in-studio': () => {
@@ -334,13 +337,15 @@ function LocalHtmlFrame({ path, paneId }: HtmlFrameProps) {
 	}
 	return (
 		<div className="flex h-full flex-col">
-			<div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/20 px-3 py-1.5 text-[11px] text-muted-foreground">
-				<ExternalLink className="h-3 w-3" />
-				<span className="truncate font-mono" title={state.src}>
-					{state.src}
-				</span>
-				{paneId && isHtmlPath(path) && <OpenInStudioButton paneId={paneId} path={path} />}
-			</div>
+			{!chromeless && (
+				<div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/20 px-3 py-1.5 text-[11px] text-muted-foreground">
+					<ExternalLink className="h-3 w-3" />
+					<span className="truncate font-mono" title={state.src}>
+						{state.src}
+					</span>
+					{paneId && isHtmlPath(path) && <OpenInStudioButton paneId={paneId} path={path} />}
+				</div>
+			)}
 			<iframe
 				ref={iframeRef}
 				title={path}
@@ -355,12 +360,7 @@ function LocalHtmlFrame({ path, paneId }: HtmlFrameProps) {
 				data-artifact-frame="true"
 				className="h-full w-full flex-1 border-0 bg-background"
 			/>
-			<PinComposer
-				open={pick !== null}
-				pick={pick}
-				artifactPath={path}
-				onClose={() => setPick(null)}
-			/>
+			{pick && <CommentCard {...pick} path={path} paneId={paneId} onClose={() => setPick(null)} />}
 			{/* Right-click on an iframe-internal element can't use a real DOM
 			    contextmenu-on-trigger anchor (the event fires in the iframe's own
 			    document), so this is a controlled DropdownMenu with a hidden,

@@ -58,7 +58,7 @@ import { IykeLine, useConversationMount, useMount } from './seat-rail';
 import type { SeatRoster, UnseatedSession } from './seat-roster';
 import { sessionName, useSessionFiguresStore } from './seat-sessions';
 import { SeatVacantPanel } from './seat-vacant-panel';
-import { byUrgency, type SessionState, shortly, type SessionStates } from './session-state';
+import { byUrgency, type SessionState, type SessionStates, shortly } from './session-state';
 
 /** What is selected, with everything the panel needs to know about it. */
 export interface Subject {
@@ -71,6 +71,8 @@ export interface Subject {
 	session?: UnseatedSession;
 	/** It is a conversation: no hooks or statusline, so nothing is filed here. */
 	conversation?: boolean;
+	/** The folder its paths are shown from, when neither of the above has it. */
+	root?: string;
 }
 
 const NOBODY: Subject = { key: '', ref: null, name: '', engineId: null };
@@ -211,7 +213,15 @@ function Request({
  * Always for this project, Deny, a moment to undo); the rest are answered as
  * in the Needs you panel. A request is one or the other, never both.
  */
-function Requests({ subject, state, now }: { subject: Subject; state: SessionState; now: number }) {
+export function Requests({
+	subject,
+	state,
+	now,
+}: {
+	subject: Subject;
+	state: SessionState;
+	now: number;
+}) {
 	const all = useCompanionStore((s) => s.permissions);
 	const mine = all.filter((c) => c.sessionId === subject.ref || !c.sessionId);
 	// Answered ones step aside, except the last, whose outcome may need reading.
@@ -316,7 +326,7 @@ function relative(path: string, root: string | null | undefined): string {
 
 function ChangedFiles({ subject, log }: { subject: Subject; log: SessionLog }) {
 	const [all, setAll] = useState(false);
-	const root = subject.seat?.session?.cwd ?? subject.session?.cwd;
+	const root = subject.seat?.session?.cwd ?? subject.session?.cwd ?? subject.root;
 	const shown = all ? log.files : log.files.slice(0, MOST_FILES);
 	return (
 		<Part title="Changed files">
@@ -371,8 +381,8 @@ const TOOL_VERBS: Record<string, string> = {
 	WebSearch: 'Search',
 };
 
-function RecentTools({ subject, log }: { subject: Subject; log: SessionLog }) {
-	const root = subject.seat?.session?.cwd ?? subject.session?.cwd;
+export function RecentTools({ subject, log }: { subject: Subject; log: SessionLog }) {
+	const root = subject.seat?.session?.cwd ?? subject.session?.cwd ?? subject.root;
 	return (
 		<Part title="Recent tools">
 			{log.tools.length === 0 && (
