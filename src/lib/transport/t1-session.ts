@@ -25,6 +25,21 @@ export interface AuthMe {
 	is_admin: boolean;
 }
 
+/** This server, by name. */
+const host = () => (typeof window === 'undefined' ? 'the server' : window.location.hostname);
+
+/** Why a request got no answer at all. */
+export function unreachable(): string {
+	return typeof navigator !== 'undefined' && navigator.onLine === false
+		? 'You’re offline.'
+		: `Couldn’t reach ${host()}. It may be off, asleep or restarting.`;
+}
+
+/** An answer that says nothing about what was typed. */
+export function serverFailed(status: number): string {
+	return `Something went wrong on ${host()} (HTTP ${status}). Try again in a moment.`;
+}
+
 export type SignInResult =
 	| { ok: true }
 	| {
@@ -106,7 +121,8 @@ export async function signInWithPassword(
 			body: JSON.stringify({ username, password }),
 		});
 	} catch (err) {
-		return { ok: false, reason: 'error', message: `Connection failed: ${String(err)}` };
+		console.warn('[t1-session] sign-in did not reach the server:', err);
+		return { ok: false, reason: 'error', message: unreachable() };
 	}
 	if (res.ok) return { ok: true };
 	if (res.status === 401) {
@@ -119,12 +135,12 @@ export async function signInWithPassword(
 			ok: false,
 			reason: 'throttled',
 			message: retryAfterSecs
-				? `Too many attempts. Try again in ${retryAfterSecs} s.`
-				: 'Too many attempts. Try again later.',
+				? `Too many tries. Try again in ${retryAfterSecs} ${retryAfterSecs === 1 ? 'second' : 'seconds'}.`
+				: 'Too many tries. Try again later.',
 			retryAfterSecs,
 		};
 	}
-	return { ok: false, reason: 'error', message: `Sign-in failed (HTTP ${res.status}).` };
+	return { ok: false, reason: 'error', message: serverFailed(res.status) };
 }
 
 /** Test-only: set the detected state directly. */

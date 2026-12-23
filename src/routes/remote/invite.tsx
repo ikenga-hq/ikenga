@@ -1,9 +1,27 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { type FormEvent, useEffect, useId, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
+
+import {
+	CoverPage,
+	Field,
+	hostName,
+	Problem,
+	WideButton,
+	Working,
+} from '@/components/ui/outside-page';
+import { PanelButton } from '@/components/ui/panel-button';
+import { ROLE_NAMES } from '@/lib/access/words';
+import { Choice } from '@/shell/settings/section';
 
 import { markShareLanding } from '@/shell/people/share-landing';
 import { type ShareSelection, setShareMode } from '@/lib/transport';
-import { type AuthMe, fetchAuthMe, signInWithPassword } from '@/lib/transport/t1-session';
+import {
+	type AuthMe,
+	fetchAuthMe,
+	serverFailed,
+	signInWithPassword,
+	unreachable,
+} from '@/lib/transport/t1-session';
 
 // `/remote/invite#t=<token>` — accepting a "Share kola" invite (G-ACCESS §7.3,
 // WP-76; T1 only). The token rides the fragment, so it never reaches a server
@@ -43,11 +61,20 @@ export interface AcceptedShare {
 	artifactPath?: string | null;
 }
 
-const ROLE_LINE: Record<InviteInfo['role'], string> = {
-	operator: 'Operator — can dispatch to Chi and answer its asks',
-	reviewer: 'Reviewer — reads files and transcripts, comments, cannot dispatch',
-	guest: 'Guest — one artifact, for a while',
+/** What a role normally gives. The owner can change it for their project, and
+ *  an invitation doesn't say whether they did. */
+const NORMALLY: Record<InviteInfo['role'], string> = {
+	operator: 'read and change files, watch sessions and answer agents’ requests',
+	reviewer: 'read files and sessions, and comment',
+	guest: 'open and comment on what was shared, for a while',
 };
+
+const day = (ms: number) =>
+	new Date(ms).toLocaleDateString(undefined, {
+		day: 'numeric',
+		month: 'long',
+		...(new Date(ms).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }),
+	});
 
 /** The token in `#t=…`, or null. */
 export function tokenFromHash(hash: string): string | null {
@@ -74,19 +101,86 @@ export function __resetInviteTokenForTests() {
 	capturedToken = null;
 }
 
-/** An `{ok:false, error, message}` body → the line the page shows. */
-export function inviteErrorCopy(
+/** What stopped an invitation: the whole page says it, or one field does. */
+export type InviteProblem =
+	| { at: 'page'; title: string; text: string; go?: 'app' | 'retry' }
+	| { at: 'username' | 'password' | 'form'; text: string };
+
+const UNREACHABLE = (): InviteProblem => ({
+	at: 'page',
+	title: 'Couldn’t open the invitation',
+	text: unreachable(),
+	go: 'retry',
+});
+
+/** An `{ok:false, error, message}` body, in the page's words. The server gives
+ *  one answer for an invitation that ran out, was used or was cancelled. */
+export function inviteProblem(
 	status: number,
 	body: { error?: string; message?: string } | null
-): string {
-	if (status === 410)
-		return 'This invite link is not valid: it was used, revoked or has expired. Ask for a new one.';
-	if (status === 429) return 'Too many tries from this address. Wait a few minutes.';
-	if (status === 409)
-		return body?.message ?? 'This account already has access, or the name is taken.';
-	if (status === 401) return 'Sign in to accept this invite.';
-	return body?.message ?? `Something went wrong (HTTP ${status}).`;
+): InviteProblem {
+	const said = body?.message ?? '';
+	if (status === 410) {
+		return {
+			at: 'page',
+			title: 'This invitation doesn’t work any more',
+			text: 'It may have expired, been used or been cancelled. Ask the person who invited you for a new one. If you already joined, sign in.',
+			go: 'app',
+		};
+	}
+	if (status === 429) {
+		return {
+			at: 'page',
+			title: 'Too many tries',
+			text: 'Invitations were tried too often from this network. Wait a few minutes, then open the link again.',
+			go: 'retry',
+		};
+	}
+	if (status === 409) {
+		if (/already have access/.test(said)) {
+			return {
+				at: 'page',
+				title: 'You already have access',
+				text: 'This account is already on that project. It’s in People, under Shared with you.',
+				go: 'app',
+			};
+		}
+		if (/your own project/.test(said)) {
+			return {
+				at: 'page',
+				title: 'This is your own project',
+				text: 'The invitation is for someone else. You don’t need it.',
+				go: 'app',
+			};
+		}
+		return { at: 'username', text: 'That name isn’t available. Choose another.' };
+	}
+	if (status === 400) {
+		if (/password/.test(said)) {
+			return {
+				at: 'password',
+				text: /at most/.test(said)
+					? 'Use a shorter password.'
+					: `Use ${MIN_PASSWORD} characters or more.`,
+			};
+		}
+		if (/username/.test(said)) return { at: 'username', text: NAME_RULE };
+	}
+	if (status === 403 && /max_accounts/.test(said)) {
+		return {
+			at: 'form',
+			text: `${hostName()} has no room for another account. Ask the person who runs it.`,
+		};
+	}
+	if (status === 403) {
+		return { at: 'form', text: 'This invitation is only for someone who already has an account.' };
+	}
+	if (status === 401) return { at: 'form', text: 'You were signed out. Sign in to join.' };
+	return { at: 'form', text: serverFailed(status) };
 }
+
+const MIN_PASSWORD = 12;
+const NAME_RULE = 'Use letters, digits and hyphens, starting with a letter. 26 characters at most.';
 
 async function post(
 	path: string,
@@ -134,27 +228,58 @@ function enter(share: AcceptedShare | undefined) {
 
 type Phase =
 	| { kind: 'loading' }
-	| { kind: 'error'; message: string }
+	| { kind: 'stopped'; problem: Extract<InviteProblem, { at: 'page' }> }
 	| { kind: 'ready'; info: InviteInfo; me: AuthMe | null }
 	| { kind: 'accepted'; projectName: string };
+
+/** Who invited you, as what, to what, and until when. */
+function About({ info }: { info: InviteInfo }) {
+	return (
+		<>
+			<p className="m-0 text-foreground">
+				{info.owner_username ?? 'Someone'} invited you as {info.role === 'operator' ? 'an' : 'a'}{' '}
+				<b className="font-semibold">{ROLE_NAMES[info.role]}</b>
+				{info.scope === 'artifact' && (
+					<>
+						, for one file:{' '}
+						<span className="font-mono text-xs">
+							{info.artifact_path ?? 'its name isn’t known'}
+						</span>
+					</>
+				)}
+				.
+			</p>
+			<p className="m-0 pt-1">
+				Normally that means you can {NORMALLY[info.role]}.
+				{info.member_expires_at ? ` Access ends on ${day(info.member_expires_at)}.` : ''}
+			</p>
+		</>
+	);
+}
 
 export function InvitePage() {
 	const [token] = useState(() =>
 		typeof window === 'undefined' ? null : captureInviteToken(window.location.hash)
 	);
 	const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
+	const [tries, setTries] = useState(0);
 	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState<string | null>(null);
+	const [problem, setProblem] = useState<Exclude<InviteProblem, { at: 'page' }> | null>(null);
 	const [form, setForm] = useState<'signin' | 'create'>('signin');
 	const [username, setUsername] = useState('');
 	const [password, setPassword] = useState('');
-	const ids = { user: useId(), pass: useId() };
+	const first = useRef<HTMLInputElement | null>(null);
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `tries` is "Try again"
 	useEffect(() => {
 		if (!token) {
 			setPhase({
-				kind: 'error',
-				message: 'This invite link is incomplete. Open the whole link you were sent.',
+				kind: 'stopped',
+				problem: {
+					at: 'page',
+					title: 'This link isn’t complete',
+					text: 'Part of it is missing. Open the whole link you were sent, or ask for it again.',
+				},
 			});
 			return;
 		}
@@ -165,190 +290,215 @@ export function InvitePage() {
 			// Leave the URL as it is.
 		}
 		let cancelled = false;
+		setPhase({ kind: 'loading' });
 		void (async () => {
-			const [inspected, me] = await Promise.all([
-				post('/access/invite/inspect', { token }),
-				fetchAuthMe(),
-			]);
-			if (cancelled) return;
-			if (inspected.status !== 200 || !inspected.json) {
-				setPhase({ kind: 'error', message: inviteErrorCopy(inspected.status, inspected.json) });
-				return;
+			let next: Phase;
+			try {
+				const [inspected, me] = await Promise.all([
+					post('/access/invite/inspect', { token }),
+					fetchAuthMe(),
+				]);
+				if (inspected.status === 200 && inspected.json) {
+					const info = inspected.json as unknown as InviteInfo;
+					if (!cancelled) setForm(info.allow_new_account ? 'create' : 'signin');
+					next = { kind: 'ready', info, me };
+				} else {
+					const p = inviteProblem(inspected.status, inspected.json);
+					next = {
+						kind: 'stopped',
+						problem:
+							p.at === 'page'
+								? p
+								: { at: 'page', title: 'Couldn’t open the invitation', text: p.text, go: 'retry' },
+					};
+				}
+			} catch {
+				next = { kind: 'stopped', problem: UNREACHABLE() as { at: 'page' } & InviteProblem };
 			}
-			const info = inspected.json as unknown as InviteInfo;
-			setForm(info.allow_new_account ? 'create' : 'signin');
-			setPhase({ kind: 'ready', info, me });
+			if (!cancelled) setPhase(next);
 		})();
 		return () => {
 			cancelled = true;
 		};
-	}, [token]);
+	}, [token, tries]);
 
 	const accept = async (body: Record<string, unknown>) => {
-		const r = await post('/access/invite/accept', { token, ...body });
+		let r: Awaited<ReturnType<typeof post>>;
+		try {
+			r = await post('/access/invite/accept', { token, ...body });
+		} catch {
+			// It may have arrived with only the answer lost.
+			setProblem({
+				at: 'form',
+				text: `${unreachable()} If you try again and the invitation no longer works, you may have joined already: sign in.`,
+			});
+			return;
+		}
 		if (r.status === 200 && r.json?.ok) {
 			const share = r.json.share as AcceptedShare | undefined;
 			setPhase({ kind: 'accepted', projectName: share?.projectName ?? 'the project' });
 			enter(share);
-			return true;
+			return;
 		}
-		setError(inviteErrorCopy(r.status, r.json));
-		return false;
+		const p = inviteProblem(r.status, r.json);
+		if (p.at === 'page') setPhase({ kind: 'stopped', problem: p });
+		else setProblem(p);
 	};
 
 	const submit = async (e: FormEvent) => {
 		e.preventDefault();
-		if (busy) return;
+		if (busy || phase.kind !== 'ready') return;
+		setProblem(null);
+		if (!phase.me) {
+			if (!username.trim()) return setProblem({ at: 'username', text: 'Enter a username.' });
+			if (form === 'create' && password.length < MIN_PASSWORD) {
+				return setProblem({ at: 'password', text: `Use ${MIN_PASSWORD} characters or more.` });
+			}
+			if (!password) return setProblem({ at: 'password', text: 'Enter your password.' });
+		}
 		setBusy(true);
-		setError(null);
 		try {
-			if (phase.kind === 'ready' && phase.me) {
+			if (phase.me) {
 				await accept({ existing: true });
 			} else if (form === 'signin') {
-				const signed = await signInWithPassword(username, password);
+				const signed = await signInWithPassword(username.trim(), password);
 				if (!signed.ok) {
-					setError(signed.message);
+					setPassword('');
+					setProblem({ at: 'password', text: signed.message });
 					return;
 				}
+				// Signed in, whatever happens to the invitation next.
+				const me = await fetchAuthMe();
+				if (me) setPhase({ ...phase, me });
 				await accept({ existing: true });
 			} else {
-				if (password.length < 12) {
-					setError('Use at least 12 characters.');
-					return;
-				}
-				await accept({ username, password });
+				await accept({ username: username.trim(), password });
 			}
 		} finally {
 			setBusy(false);
 		}
 	};
 
-	const field =
-		'w-full rounded-md border border-[var(--border)] bg-[var(--bg-sunken)] px-3 py-2 text-[length:var(--text-body-sm)] text-[var(--fg)] outline-none focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--primary-soft)]';
-	const primary =
-		'w-full rounded-md bg-[var(--primary)] px-5 py-2 font-semibold text-[length:var(--text-body-sm)] text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-50 cursor-pointer';
-
-	return (
-		<div
-			data-state={phase.kind === 'accepted' ? 'invite-accepted' : 'invite'}
-			className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-[var(--bg-base)] p-6 text-[var(--fg)]"
-		>
-			<div className="w-full max-w-[420px] space-y-4 text-center">
-				<h1
-					className="m-0 text-[34px] font-semibold tracking-tight"
-					style={{ fontFamily: 'var(--font-display)' }}
-				>
-					Ikenga
-				</h1>
-				{phase.kind === 'loading' && (
-					<p className="m-0 text-[var(--fg-muted)]">Opening the invite…</p>
-				)}
-				{phase.kind === 'error' && (
-					<p role="alert" className="m-0 text-[length:var(--text-body-sm)] text-[var(--danger)]">
-						{phase.message}
+	if (phase.kind === 'loading') {
+		return (
+			<CoverPage key="loading" state="invite" title="Your invitation">
+				<Working>Opening it…</Working>
+			</CoverPage>
+		);
+	}
+	if (phase.kind === 'accepted') {
+		return (
+			<CoverPage key="accepted" state="invite-accepted" title="You’re in">
+				<Working>Opening {phase.projectName}…</Working>
+			</CoverPage>
+		);
+	}
+	if (phase.kind === 'stopped') {
+		const { title, text, go } = phase.problem;
+		return (
+			<CoverPage
+				key="stopped"
+				state="invite-stopped"
+				title={title}
+				lede={
+					<p role="alert" className="m-0">
+						{text}
 					</p>
+				}
+			>
+				{go && (
+					<div>
+						<PanelButton
+							kind="outline"
+							onClick={() =>
+								go === 'retry' ? setTries((n) => n + 1) : window.location.assign('/')
+							}
+						>
+							{go === 'retry' ? 'Try again' : 'Open Ikenga'}
+						</PanelButton>
+					</div>
 				)}
-				{phase.kind === 'accepted' && (
-					<p className="m-0 text-[var(--fg-muted)]">You're in. Opening {phase.projectName}…</p>
-				)}
-				{phase.kind === 'ready' && (
-					<form onSubmit={submit} aria-label="Accept invite" className="space-y-3 text-left">
-						<p className="m-0 text-center text-[length:var(--text-body-sm)] leading-relaxed text-[var(--fg-muted)]">
-							<b className="text-[var(--fg)]">{phase.info.owner_username ?? 'Someone'}</b> shared{' '}
-							<b className="text-[var(--fg)]">{phase.info.project_name}</b> with you on{' '}
-							{window.location.host}.
-						</p>
-						<ul className="m-0 list-none space-y-1 rounded-md border border-[var(--border)] bg-[var(--bg-surface)] p-3 text-[length:var(--text-caption,12px)]">
-							<li>{ROLE_LINE[phase.info.role]}</li>
-							<li className="text-[var(--fg-muted)]">
-								{phase.info.scope === 'artifact'
-									? `Scope: ${phase.info.artifact_path ?? 'one artifact'}`
-									: 'Scope: the whole project'}
-							</li>
-							{phase.info.member_expires_at && (
-								<li className="text-[var(--fg-muted)]">
-									Access ends {new Date(phase.info.member_expires_at).toLocaleString()}
-								</li>
-							)}
-							<li className="text-[var(--fg-muted)]">Secrets are never shared.</li>
-						</ul>
-						{phase.me ? (
-							<button type="submit" disabled={busy} className={primary}>
-								{busy ? 'Accepting…' : `Accept as ${phase.me.username}`}
-							</button>
+			</CoverPage>
+		);
+	}
+
+	const { info, me } = phase;
+	const create = form === 'create';
+	const at = (where: 'username' | 'password') => (problem?.at === where ? problem.text : undefined);
+	return (
+		<CoverPage
+			key="ready"
+			state="invite"
+			first={first}
+			title={`Join ${info.project_name}`}
+			lede={<About info={info} />}
+		>
+			<form
+				onSubmit={submit}
+				aria-label="Accept the invitation"
+				noValidate
+				className="flex flex-col gap-4"
+			>
+				{me ? (
+					<p className="m-0">You’re signed in as {me.username}.</p>
+				) : (
+					<>
+						{info.allow_new_account ? (
+							<div>
+								<Choice
+									label="Account"
+									value={form}
+									options={[
+										{ value: 'create', label: 'Make an account' },
+										{ value: 'signin', label: 'I have one' },
+									]}
+									onChange={(f) => {
+										setForm(f);
+										setProblem(null);
+									}}
+								/>
+							</div>
 						) : (
-							<>
-								{phase.info.allow_new_account && (
-									<div className="flex justify-center gap-1 text-[length:var(--text-micro)]">
-										{(['create', 'signin'] as const).map((f) => (
-											<button
-												key={f}
-												type="button"
-												aria-pressed={form === f}
-												onClick={() => setForm(f)}
-												className={
-													form === f
-														? 'rounded px-2 py-1 font-semibold text-[var(--fg)] underline underline-offset-4'
-														: 'rounded px-2 py-1 text-[var(--fg-muted)]'
-												}
-											>
-												{f === 'create' ? 'Create an account' : 'I have an account'}
-											</button>
-										))}
-									</div>
-								)}
-								<label
-									htmlFor={ids.user}
-									className="block text-[length:var(--text-micro)] text-[var(--fg-muted)]"
-								>
-									Username
-								</label>
-								<input
-									id={ids.user}
-									autoComplete="username"
-									value={username}
-									onChange={(e) => setUsername(e.target.value)}
-									className={field}
-									spellCheck={false}
-									autoCapitalize="none"
-								/>
-								<label
-									htmlFor={ids.pass}
-									className="block text-[length:var(--text-micro)] text-[var(--fg-muted)]"
-								>
-									Password{form === 'create' ? ' (at least 12 characters)' : ''}
-								</label>
-								<input
-									id={ids.pass}
-									type="password"
-									autoComplete={form === 'create' ? 'new-password' : 'current-password'}
-									value={password}
-									onChange={(e) => setPassword(e.target.value)}
-									className={field}
-								/>
-								<button type="submit" disabled={busy || !username || !password} className={primary}>
-									{busy
-										? 'Working…'
-										: form === 'create'
-											? 'Create account and join'
-											: 'Sign in to accept'}
-								</button>
-								{!phase.info.allow_new_account && (
-									<p className="m-0 text-center text-[length:var(--text-micro)] text-[var(--fg-muted)]">
-										This invite is for an existing account on this server. No account? Ask an admin
-										to create one.
-									</p>
-								)}
-							</>
-						)}
-						{error && (
-							<p role="alert" className="m-0 font-mono text-[12px] text-[var(--danger)]">
-								{error}
+							<p className="m-0">
+								This invitation is for someone who already has an account on {hostName()}.
 							</p>
 						)}
-					</form>
+						<Field
+							ref={first}
+							label="Username"
+							autoComplete="username"
+							value={username}
+							onChange={(e) => setUsername(e.target.value)}
+							problem={at('username')}
+						/>
+						<Field
+							label="Password"
+							type="password"
+							autoComplete={create ? 'new-password' : 'current-password'}
+							value={password}
+							onChange={(e) => setPassword(e.target.value)}
+							hint={
+								create
+									? `${MIN_PASSWORD} characters or more. The account is only for ${hostName()}.`
+									: undefined
+							}
+							problem={at('password')}
+						/>
+					</>
 				)}
-			</div>
-		</div>
+				{problem?.at === 'form' && <Problem>{problem.text}</Problem>}
+				<div className="pt-1">
+					<WideButton type="submit" kind="primary" aria-disabled={busy || undefined}>
+						{busy
+							? 'Joining…'
+							: me
+								? `Join as ${me.username}`
+								: create
+									? 'Make account and join'
+									: 'Sign in and join'}
+					</WideButton>
+				</div>
+			</form>
+		</CoverPage>
 	);
 }

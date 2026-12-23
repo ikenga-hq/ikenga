@@ -6,7 +6,7 @@ export interface RemoteConnectionInfo {
 	attempt: number;
 	/** Soonest scheduled retry, in ms, across those sockets. */
 	nextRetryDelayMs: number;
-	/** Terminals whose PTY socket is currently down. */
+	/** Terminals attached here, connected or trying to be. */
 	activeTerminals: number;
 	/** Agent turns in flight when the connection dropped. */
 	activeAgentTurns: number;
@@ -17,6 +17,8 @@ export interface RemoteConnectionInfo {
 	 * any socket gets back in. `null` otherwise.
 	 */
 	access: { kind: 'revoked' | 'caps_changed'; reason: string | null } | null;
+	/** When the first of the sockets that are down now lost its connection. */
+	since: number | null;
 }
 
 type ConnectionListener = (info: RemoteConnectionInfo) => void;
@@ -43,6 +45,11 @@ const liveTerminals = new Set<string>();
 const liveAgentTurns = new Set<string>();
 const listeners = new Set<ConnectionListener>();
 let accessState: RemoteConnectionInfo['access'] = null;
+let downSince: number | null = null;
+const retries = new Map<string, () => boolean>();
+/** The least time between two tries asked for by hand. */
+export const RETRY_NOW_GAP_MS = 3_000;
+let lastRetryNow = Number.NEGATIVE_INFINITY;
 
 let currentInfo: RemoteConnectionInfo = {
 	state: 'connected',
@@ -51,6 +58,7 @@ let currentInfo: RemoteConnectionInfo = {
 	activeTerminals: 0,
 	activeAgentTurns: 0,
 	access: null,
+	since: null,
 };
 
 function recompute(): RemoteConnectionInfo {
@@ -62,6 +70,7 @@ function recompute(): RemoteConnectionInfo {
 			activeTerminals: liveTerminals.size,
 			activeAgentTurns: liveAgentTurns.size,
 			access: accessState,
+			since: null,
 		};
 	}
 	let attempt = 0;
@@ -80,10 +89,13 @@ function recompute(): RemoteConnectionInfo {
 		activeTerminals: liveTerminals.size,
 		activeAgentTurns: liveAgentTurns.size,
 		access: accessState,
+		since: downSince,
 	};
 }
 
 function publish() {
+	if (disconnected.size === 0) downSince = null;
+	else downSince ??= Date.now();
 	currentInfo = recompute();
 	for (const listener of listeners) {
 		try {
@@ -133,6 +145,26 @@ export const connectionStateStore = {
 		if (disconnected.delete(id) || hadAccess) publish();
 	},
 
+	/** How a socket tries again before its timer. `retry` returns `false` when
+	 *  it isn't waiting: connected, or a try is already under way. */
+	onRetryNow(id: string, retry: () => boolean): () => void {
+		retries.set(id, retry);
+		return () => {
+			if (retries.get(id) === retry) retries.delete(id);
+		};
+	},
+
+	/** Someone asked to try again. One try for each waiting socket, and none at
+	 *  all right after the last one, however often they ask. */
+	retryNow(): boolean {
+		const now = Date.now();
+		if (now - lastRetryNow < RETRY_NOW_GAP_MS) return false;
+		let tried = false;
+		for (const retry of [...retries.values()]) tried = retry() || tried;
+		if (tried) lastRetryNow = now;
+		return tried;
+	},
+
 	/** A socket was closed with 4401 / 4403 (G-ACCESS §3.10). */
 	accessLost(kind: 'revoked' | 'caps_changed', reason?: string) {
 		accessState = { kind, reason: reason || null };
@@ -153,6 +185,9 @@ export const connectionStateStore = {
 		liveTerminals.clear();
 		liveAgentTurns.clear();
 		accessState = null;
+		downSince = null;
+		retries.clear();
+		lastRetryNow = Number.NEGATIVE_INFINITY;
 		publish();
 	},
 };
