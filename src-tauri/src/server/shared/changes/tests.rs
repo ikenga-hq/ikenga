@@ -2234,3 +2234,197 @@ async fn one_wrong_clock_deletes_nothing() {
     assert_eq!(sweep(late).await, 0);
     assert_eq!(sweep(late + DAY).await, 1);
 }
+
+// ─── a commit by someone the project is shared with ─────────────────────────
+
+use super::commit::{stop_for, undo_for};
+use super::member_commit::{self, Author};
+
+fn ada() -> Author {
+    Author {
+        name: " Ada Obi ".into(),
+        email: "".into(),
+    }
+}
+
+async fn member_commits(f: &Fix, author: &Author) -> Result<Reply, String> {
+    let req = f.request("theirs\n\nwith a body").await;
+    member_commit::commit(&f.place, &req, author, "ada").await
+}
+
+#[tokio::test]
+async fn a_members_commit_starts_no_program_whatever_is_set_up() {
+    let f = Fix::with(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let ran = f.place.data.parent().unwrap().join("ran");
+    let script = f.place.data.parent().unwrap().join("program");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\ncat\n", ran.display()),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    let run = || std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(&script, run()).unwrap();
+    let program = script.to_string_lossy().into_owned();
+    let hooks = [
+        "pre-commit",
+        "prepare-commit-msg",
+        "commit-msg",
+        "post-commit",
+        "post-index-change",
+        "reference-transaction",
+        "post-rewrite",
+    ];
+    for dir in [".git/hooks", "own-hooks"] {
+        std::fs::create_dir_all(f.path(dir)).unwrap();
+        for h in hooks {
+            std::fs::copy(&script, f.path(&format!("{dir}/{h}"))).unwrap();
+        }
+    }
+    f.git(&["add", "own-hooks"]);
+    f.git(&["commit", "-qm", "hooks", "--no-verify"]);
+    let own = f.path("own-hooks").to_string_lossy().into_owned();
+    for (k, v) in [
+        ("core.fsmonitor", program.as_str()),
+        ("core.editor", &program),
+        ("core.pager", &program),
+        ("core.sshCommand", &program),
+        ("core.askPass", &program),
+        ("credential.helper", &program),
+        ("diff.external", &program),
+        ("diff.x.textconv", &program),
+        ("diff.x.command", &program),
+        ("commit.gpgSign", "true"),
+        ("gpg.program", &program),
+        ("gpg.ssh.program", &program),
+        ("filter.x.clean", &program),
+        ("filter.x.smudge", &program),
+        ("filter.x.process", &program),
+        ("trailer.x.command", &program),
+        ("alias.commit-tree", &format!("!{program}")),
+        ("core.hooksPath", &own),
+    ] {
+        f.git(&["config", k, v]);
+    }
+    f.write("a.txt", "changed\n");
+    f.tick("a.txt").await;
+    let _ = std::fs::remove_file(&ran);
+    let r = done(member_commits(&f, &ada()).await);
+    assert!(!ran.exists(), "{:?}", std::fs::read_to_string(&ran));
+    let made = r.committed.unwrap();
+    assert_eq!((made.state, made.files), ("committed", 1));
+    done(undo_for(&f.place, &made.oid.unwrap(), "ada").await);
+    assert!(!ran.exists(), "{:?}", std::fs::read_to_string(&ran));
+
+    // The traps do work: the owner's own commit sets them off.
+    let _ = f.commit("the owner's").await;
+    assert!(ran.exists());
+
+    // A file that goes through a filter isn't committed at all.
+    f.write(".gitattributes", "b.txt filter=x diff=x\n");
+    f.git(&["-c", "filter.x.clean=cat", "-c", "filter.x.process=", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "reset", "-q"]);
+    f.write("b.txt", "changed\n");
+    f.git(&["-c", "filter.x.clean=cat", "-c", "filter.x.process=", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "add", "b.txt"]);
+    let _ = std::fs::remove_file(&ran);
+    assert_eq!(refused(member_commits(&f, &ada()).await), "filter");
+    assert!(!ran.exists(), "{:?}", std::fs::read_to_string(&ran));
+}
+
+#[tokio::test]
+async fn a_members_commit_says_who_and_holds_exactly_what_is_ticked() {
+    let f = Fix::with(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let first = f.git(&["rev-parse", "HEAD"]).trim().to_string();
+    f.write("a.txt", "changed\n");
+    f.write("b.txt", "not ticked\n");
+    f.tick("a.txt").await;
+    let r = done(member_commits(&f, &ada()).await);
+    let oid = r.committed.unwrap().oid.unwrap();
+    let said = f.git(&["log", "-1", "--format=%H|%an|%ae|%cn|%ce|%P|%G?|%B"]);
+    assert_eq!(
+        said.trim(),
+        format!("{oid}|Ada Obi||Ada Obi||{first}|N|theirs\n\nwith a body")
+    );
+    assert_eq!(f.committed(), ["a.txt"]);
+    assert_eq!(f.git(&["status", "--porcelain"]).trim(), "M b.txt");
+    f.git(&["fsck", "--strict"]);
+    assert!(f.git(&["reflog", "-1"]).contains("commit: theirs"));
+
+    let with = Author {
+        name: "Ada".into(),
+        email: "ada@example.org".into(),
+    };
+    f.tick("b.txt").await;
+    done(member_commits(&f, &with).await);
+    assert_eq!(f.git(&["log", "-1", "--format=%an <%ae>"]).trim(), "Ada <ada@example.org>");
+}
+
+#[tokio::test]
+async fn a_member_never_commits_as_the_owner_or_as_nobody() {
+    let f = Fix::with(&[("a.txt", "a\n")]);
+    let first = f.git(&["rev-parse", "HEAD"]);
+    f.write("a.txt", "changed\n");
+    f.tick("a.txt").await;
+    // The fixture's owner is Test <test@example.com>.
+    for (name, email) in [
+        ("Test", ""),
+        (" t E s T ", ""),
+        ("Ada", "TEST@example.com"),
+        ("", ""),
+        ("...", ""),
+        ("Ada\nCommitter: x", ""),
+        ("Ada <x@y.z>", ""),
+        ("Ada", "not an address"),
+        ("Ada", "a@b@c"),
+    ] {
+        let a = Author {
+            name: name.into(),
+            email: email.into(),
+        };
+        assert_eq!(refused(member_commits(&f, &a).await), "author", "{name:?} {email:?}");
+    }
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), first);
+}
+
+#[tokio::test]
+async fn a_member_commits_only_on_top_of_what_they_saw() {
+    let f = Fix::empty();
+    f.write("a.txt", "a\n");
+    f.tick("a.txt").await;
+    // The first commit of all.
+    done(member_commits(&f, &ada()).await);
+    f.write("a.txt", "b\n");
+    f.tick("a.txt").await;
+    let req = f.request("m").await;
+    f.git(&["commit", "-q", "--allow-empty", "-m", "someone's"]);
+    let head = f.git(&["rev-parse", "HEAD"]);
+    let r = member_commit::commit(&f.place, &req, &ada(), "ada").await;
+    assert_eq!(refused(r), "moved");
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), head);
+    std::fs::write(f.path(".git/index.lock"), "").unwrap();
+    let r = member_commits(&f, &ada()).await;
+    assert!(r.unwrap().refused.is_some());
+}
+
+#[tokio::test]
+async fn a_member_undoes_and_stops_only_their_own() {
+    let f = Fix::with(&[("a.txt", "a\n")]);
+    let first = f.git(&["rev-parse", "HEAD"]).trim().to_string();
+    f.write("a.txt", "b\n");
+    f.tick("a.txt").await;
+    let oid = done(member_commits(&f, &ada()).await).committed.unwrap().oid.unwrap();
+    assert_eq!(refused(undo_for(&f.place, &oid, "grace").await), "notYours");
+    let back = done(undo_for(&f.place, &oid, "ada").await);
+    assert_eq!(back.message.as_deref(), Some("theirs\n\nwith a body"));
+    assert_eq!(f.git(&["rev-parse", "HEAD"]).trim(), first);
+    assert_eq!(refused(undo_for(&f.place, &first, "ada").await), "notYours");
+
+    // The owner's, while its hook runs and afterwards.
+    f.hook("pre-commit", "sleep 1");
+    done(start(&f.place, &f.request("the owner's").await).await);
+    let id = run_id(&f.place);
+    assert!(!stop_for(&f.place, &id, "ada"));
+    assert_eq!(refused(member_commits(&f, &ada()).await), "busy");
+    let end = f.finish().await;
+    assert_eq!(end.state, "committed");
+    assert_eq!(refused(undo_for(&f.place, &end.oid.unwrap(), "ada").await), "notYours");
+}

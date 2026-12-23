@@ -363,6 +363,26 @@ impl Repo {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
+    /// `git commit-tree`, which runs no hook and signs nothing.
+    pub async fn commit_tree(
+        &self,
+        args: &[&str],
+        message: String,
+        by: &super::member_commit::Author,
+    ) -> Result<String, String> {
+        let mut spec = self.spec(args);
+        spec.env("GIT_OBJECT_DIRECTORY", &self.objects);
+        for who in ["AUTHOR", "COMMITTER"] {
+            spec.env(format!("GIT_{who}_NAME"), &by.name);
+            spec.env(format!("GIT_{who}_EMAIL"), &by.email);
+        }
+        let out = git::run_fed(spec, Some(message.into_bytes()), 4096, TIMEOUT_SECS).await?;
+        if !out.success {
+            return Err(format!("git commit-tree failed: {}", out.stderr.trim()));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
     async fn empty_tree(&self) -> Result<String, String> {
         let out = self
             .ok(

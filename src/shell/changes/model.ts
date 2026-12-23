@@ -182,16 +182,19 @@ export function partName(p: ChangePart): string {
 export function commitBlock(
 	view: ChangesView,
 	message: string,
-	may: { commit: boolean }
+	may: { commit: boolean },
+	author: { name: string } | null = null
 ): string | null {
-	if (!may.commit) return 'Only the owner can commit: it runs this project’s own checks.';
+	if (!may.commit) return 'You can only look at this project’s changes.';
 	if (view.blocked) return blockedWords(view.blocked);
 	if (view.detached || !view.branch) {
 		return 'You’re not on a branch, so a commit here could get lost. Switch to one in a terminal.';
 	}
-	if (!view.identity) return 'Git doesn’t know your name and email yet.';
+	// A member's commit carries a name of its own.
+	if (!author && !view.identity) return 'Git doesn’t know your name and email yet.';
 	if (tickedFiles(view).length === 0) return 'Tick what goes in the next commit.';
 	if (!message.trim()) return 'Write a message.';
+	if (author && !author.name.trim()) return 'Say what name the commit carries.';
 	return null;
 }
 

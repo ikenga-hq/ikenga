@@ -493,8 +493,11 @@ test('saved copies can be put back after the toast is gone', async ({ page }, te
 	});
 	await page.getByRole('button', { name: 'Saved copies' }).click();
 	await expect(tab(page)).toContainText('changed by @lead');
-	await expect(tab(page)).toContainText('Each copy is deleted 60 days after it was made.');
-	await expect(tab(page)).toContainText(/3\.2 MB, deleted /);
+	await expect(tab(page)).toContainText('Copies are deleted by themselves after 60 days.');
+	await expect(tab(page)).toContainText(/3\.2 MB, will be deleted /);
+	await page.getByRole('button', { name: 'Delete all…' }).click();
+	await expect(page.getByRole('dialog', { name: 'Delete all 2 copies?' })).toBeVisible();
+	await page.keyboard.press('Escape');
 	await shot(page, testInfo, 'changes-copies.png');
 	await setMockResponse(page, 'changes_restore', { view: FULL });
 	await page.getByRole('button', { name: /^Put back 1 file/ }).click();
@@ -519,11 +522,11 @@ test('saved copies can be put back after the toast is gone', async ({ page }, te
 		until: Date.now() + 59 * 86_400_000,
 	};
 	await setMockResponse(page, 'changes_delete_copies', [left]);
-	await page.getByRole('button', { name: 'Delete all that were put back…' }).click();
+	await page.getByRole('button', { name: 'Delete those put back…' }).click();
 	await page.getByRole('button', { name: 'Delete copy' }).click();
 	await expect(tab(page)).toContainText('1, 5 KB in all');
 	expect((await sent(page, 'changes_delete_copies'))[0].ids).toEqual(['c1']);
-	await expect(page.getByRole('button', { name: 'Delete all that were put back…' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Delete those put back…' })).toHaveCount(0);
 });
 
 test('someone who can only watch gets no ticks and no reverts', async ({ page }, testInfo) => {
@@ -593,6 +596,74 @@ test('someone who can only watch gets no ticks and no reverts', async ({ page },
 	await commit.click({ force: true });
 	await shot(page, testInfo, 'changes-view-only.png');
 	expect(mock.calls.filter((c) => /changes_(stage|revert|commit$)/.test(c.cmd))).toHaveLength(0);
+});
+
+test('someone who may change a shared project commits under their own name', async ({
+	page,
+}, testInfo) => {
+	await look(page, 'dark');
+	const share = {
+		projectKey: `0190aaaa-0000-7000-8000-000000000001/${MOCK_SEAT_PROJECT.id}`,
+		projectId: MOCK_SEAT_PROJECT.id,
+		projectName: MOCK_SEAT_PROJECT.id,
+		ownerUsername: 'ned',
+		role: 'operator',
+		scope: 'project',
+		artifactPath: null,
+	};
+	await page.addInitScript((x) => sessionStorage.setItem('ikenga_share', JSON.stringify(x)), share);
+	const me = { principal_id: '0190aaaa-0000-7000-8000-000000000002', username: 'ada' };
+	const oid = 'c'.repeat(40);
+	const mock = await installRemoteMock(page, {
+		tier: 't1',
+		me: { ...me, is_admin: false },
+		responses: {
+			...HOST,
+			changes_view: { ...FULL, identity: false },
+			changes_commit: {
+				view: { ...FULL, head: oid, files: [] },
+				committed: {
+					id: 'x',
+					state: 'committed',
+					reason: null,
+					output: '',
+					seconds: 0,
+					oid,
+					files: 1,
+					changedByHook: [],
+					message: 'Mine',
+				},
+			},
+			access_status: {
+				tier: 't1',
+				store: 'ok',
+				principal: { principalId: me.principal_id, username: 'ada', isAdmin: false },
+				credential: { via: 'session', deviceId: null, tier: 'full' },
+				caps: ['files', 'sessions', 'dispatch', 'approve'],
+				adminStrength: false,
+				publicUrl: null,
+				sharingEnabled: true,
+				share,
+			},
+		},
+	});
+	await page.goto('/', { waitUntil: 'domcontentloaded' });
+	await page.getByRole('tab', { name: 'Changed' }).click({ timeout: 60_000 });
+	await page.getByRole('button', { name: 'Open Changes' }).click();
+	const name = page.getByRole('textbox', { name: 'Your name on it' });
+	await expect(name).toHaveValue('ada');
+	await expect(tab(page)).toContainText('own checks don’t run for your commit');
+	await page.getByRole('textbox', { name: 'Message' }).fill('Mine');
+	await name.fill('Ada Obi');
+	await expect(tab(page)).not.toContainText('stays in the project’s history');
+	await page.getByRole('textbox', { name: /E-mail/ }).fill('ada@example.org');
+	await expect(tab(page)).toContainText('stays in the project’s history');
+	await shot(page, testInfo, 'changes-member.png');
+	await page.getByRole('button', { name: /^Commit \d/ }).click();
+	await expect(page.getByText(/^Committed 1 file as ccccccc/)).toBeVisible();
+	const sent = mock.calls.filter((c) => c.cmd === 'changes_commit');
+	expect(sent).toHaveLength(1);
+	expect((sent[0]?.args as any).author).toEqual({ name: 'Ada Obi', email: 'ada@example.org' });
 });
 
 test('someone who was shared one file is told so, and nothing is asked', async ({ page }) => {

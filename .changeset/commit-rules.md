@@ -2,4 +2,4 @@
 "ikenga-desktop": minor
 ---
 
-In a shared project, everyone who may change files there can now commit too, and undo a commit they made. A commit still runs the project's checks as the owner, and it is written to the owner's log. A commit may take 30 minutes instead of 10. Saved copies are deleted after 60 days; the list says so, and shows the day when it is near.
+In a shared project, everyone who may change files there can now commit. Their commit carries the name they give it, runs none of the project's own checks and isn't signed; they can undo it while it is the last one made. A commit's checks may now take 30 minutes instead of 10. Saved copies are deleted by themselves after 60 days, and Changes and Settings each have buttons to delete one or all of them sooner.

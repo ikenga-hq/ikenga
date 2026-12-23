@@ -14,6 +14,7 @@ import { useShellStore } from '@/lib/shell/shell-store';
 import {
 	type ChangesReply,
 	type ChangesView,
+	type CommitAuthor,
 	type CommitProgress,
 	changesCommit,
 	changesCommitStop,
@@ -59,6 +60,7 @@ import {
 	useChanges,
 	useChangesRoot,
 	useDraft,
+	useAuthor,
 	useMay,
 	useRun,
 	useWho,
@@ -112,6 +114,7 @@ function ChangesPage({ root }: { root: string }) {
 	const query = useChanges(root);
 	const view = query.data;
 	const may = useMay();
+	const { author, set: setAuthor } = useAuthor(may.member);
 	const who = useWho();
 	const { run, busy, refused, setRefused } = useRun(root);
 	const { taken, clear: clearTaken, ours } = useTaken(root, view);
@@ -230,10 +233,12 @@ function ChangesPage({ root }: { root: string }) {
 		else void revert(a);
 	};
 	const commit = () => {
-		if (!view || commitBlock(view, message, may) || stuck) return;
+		if (!view || commitBlock(view, message, may, author) || stuck) return;
 		clearProgress();
 		clearTaken();
-		void run((at) => changesCommit(at, requestOf(view, message)));
+		void run((at) => changesCommit(at, requestOf(view, message), author ?? undefined)).then(
+			(r) => r?.committed && onEnd(r.committed)
+		);
 	};
 
 	if (!view) {
@@ -325,7 +330,7 @@ function ChangesPage({ root }: { root: string }) {
 			{failure && (
 				<Failure
 					p={failure}
-					onAgain={commitBlock(view, message, may) || stuck ? null : commit}
+					onAgain={commitBlock(view, message, may, author) || stuck ? null : commit}
 					ask={whoToAsk(view, who, failure.output)}
 					onClose={clearProgress}
 				/>
@@ -438,7 +443,9 @@ function ChangesPage({ root }: { root: string }) {
 							committing={committing}
 							message={message}
 							onMessage={(m) => setDraft(root, m)}
-							block={commitBlock(view, message, may)}
+							author={author}
+							onAuthor={setAuthor}
+							block={commitBlock(view, message, may, author)}
 							progress={committing ? progress : null}
 							busy={busy || waiting}
 							onCommit={commit}
@@ -598,11 +605,37 @@ function Failure({
 	);
 }
 
+function AuthorField({
+	label,
+	value,
+	autoComplete,
+	onChange,
+}: {
+	label: string;
+	value: string;
+	autoComplete: string;
+	onChange: (value: string) => void;
+}) {
+	return (
+		<label className="flex min-w-40 flex-1 flex-col gap-1 text-xs text-muted-foreground">
+			{label}
+			<input
+				value={value}
+				autoComplete={autoComplete}
+				onChange={(e) => onChange(e.target.value)}
+				className="h-7 rounded-[var(--radius-md)] border border-[var(--edge)] bg-[var(--bg-sunken)] px-2.5 text-[13px] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+			/>
+		</label>
+	);
+}
+
 function CommitBox({
 	view,
 	committing,
 	message,
 	onMessage,
+	author,
+	onAuthor,
 	block,
 	progress,
 	busy,
@@ -613,6 +646,9 @@ function CommitBox({
 	committing: boolean;
 	message: string;
 	onMessage: (m: string) => void;
+	/** Who a member's commit says made it; `null` for the owner. */
+	author: CommitAuthor | null;
+	onAuthor: (author: CommitAuthor) => void;
 	block: string | null;
 	progress: CommitProgress | null;
 	busy: boolean;
@@ -654,9 +690,36 @@ function CommitBox({
 						}}
 						className="min-h-[52px] resize-none rounded-[var(--radius-md)] border border-[var(--edge)] bg-[var(--bg-sunken)] px-2.5 py-1.5 text-[13px] text-foreground outline-none [field-sizing:content] max-h-40 focus-visible:ring-2 focus-visible:ring-ring"
 					/>
+					{author && (
+						<>
+							<div className="flex flex-wrap gap-x-3 gap-y-1.5">
+								<AuthorField
+									label="Your name on it"
+									value={author.name}
+									autoComplete="name"
+									onChange={(name) => onAuthor({ ...author, name })}
+								/>
+								<AuthorField
+									label="E-mail address, if you like"
+									value={author.email}
+									autoComplete="email"
+									onChange={(email) => onAuthor({ ...author, email })}
+								/>
+							</div>
+							<p className="text-xs text-muted-foreground">
+								{author.email.trim()
+									? 'The address stays in the project’s history, for everyone who has it. '
+									: ''}
+								This project’s own checks don’t run for your commit, and it isn’t signed.
+							</p>
+						</>
+					)}
 					<div className="flex items-center gap-2.5">
 						<span id="changes-commit-note" className="flex-1 text-xs text-muted-foreground">
-							{block ?? `To ${view.branch}, on this computer. Nothing is pushed.`}
+							{block ??
+								(author
+									? `To ${view.branch}, on the owner’s computer. Nothing is pushed.`
+									: `To ${view.branch}, on this computer. Nothing is pushed.`)}
 						</span>
 						<PanelButton
 							kind="primary"
