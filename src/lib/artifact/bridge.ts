@@ -363,14 +363,20 @@ async function makePickPayload(
 	clientX: number,
 	clientY: number
 ): Promise<M.PickPayload> {
-	const [shot, pos] = await Promise.all([capturePng(el), Promise.resolve(computePosition(el))]);
+	const pos = computePosition(el);
+	// The picture only helps. A page whose parts can't be drawn, or take long to,
+	// can be commented on all the same.
+	const shot = await Promise.race([
+		capturePng(el),
+		new Promise<null>((done) => setTimeout(() => done(null), 1500)),
+	]).catch(() => null);
 	return {
 		selector: deriveSelector(el),
 		positionX: pos.x,
 		positionY: pos.y,
-		screenshotBase64: shot.base64,
-		screenshotWidth: shot.width,
-		screenshotHeight: shot.height,
+		screenshotBase64: shot?.base64 ?? '',
+		screenshotWidth: shot?.width ?? 0,
+		screenshotHeight: shot?.height ?? 0,
 		elementLabel: labelFor(el),
 		clientX,
 		clientY,

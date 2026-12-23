@@ -9,8 +9,15 @@
 import { ViewerRouter } from '@/viewer/auto-router';
 import type { Renderer, RendererMountProps } from './types';
 
-function PdfRendererComponent({ path, paneId, source }: RendererMountProps) {
-	return <ViewerRouter path={path} source={source ?? 'pane'} paneId={paneId} />;
+function PdfRendererComponent({ path, paneId, density, source }: RendererMountProps) {
+	return (
+		<ViewerRouter
+			path={path}
+			source={source ?? 'pane'}
+			paneId={paneId}
+			chromeless={density === 'loupe'}
+		/>
+	);
 }
 
 export const pdfRenderer: Renderer = {

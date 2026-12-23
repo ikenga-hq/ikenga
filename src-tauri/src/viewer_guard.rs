@@ -19,6 +19,12 @@
 
 use std::path::{Component, Path, PathBuf};
 
+/// The largest page the bridge scripts are added to: the studio edits pages up
+/// to 10 MB (`MAX_BYTES` in `density/loupe.tsx`), and commenting and editing on
+/// the page need them. The rest is room for the scripts themselves, which the
+/// second one added counts too. A larger page is served as it is.
+pub const HTML_INJECT_MAX_BYTES: usize = 12 * 1024 * 1024;
+
 /// Why `viewer_serve` refused a root. Names neither the project root nor any
 /// path it was not handed: the caller already knows what it asked for.
 pub const ROOT_ABOVE_PROJECT: &str =
