@@ -612,8 +612,8 @@ async fn git_status_under_share_confinement() {
     }
 }
 
-/// Changes tab: a viewer reads; an operator stages, reverts, commits, and undoes
-/// their own commit.
+/// Changes tab: a viewer reads, an operator stages and reverts, and nobody in
+/// a share commits (it runs the project's hooks as the Owner).
 #[tokio::test]
 async fn changes_under_a_share_follow_the_role() {
     let c = child().await;
@@ -634,7 +634,6 @@ async fn changes_under_a_share_follow_the_role() {
     git(&["init", "-q"]);
     git(&["config", "user.name", "o"]);
     git(&["config", "user.email", "o@example.com"]);
-    git(&["commit", "-q", "--allow-empty", "-m", "the owner's"]);
     std::fs::write(c.project.join("new.txt"), "x\n").unwrap();
     let root = json!({ "root": s(&c.project) });
     let view = call(&c, Some("viewer"), "changes_view", root.clone()).await;
@@ -662,58 +661,22 @@ async fn changes_under_a_share_follow_the_role() {
     assert_eq!(sent[0].kind.unwrap().as_str(), "changes.staged");
     assert_eq!(sent[0].target.as_deref(), Some("new.txt"));
     assert!(sent[0].by.as_ref().unwrap().principal_id.is_some());
-    let view = &ok["data"]["view"];
-    let ticked: Vec<Value> = view["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|f| f["tick"] != "out")
-        .map(|f| json!({ "path": f["path"], "seen": f["seen"] }))
-        .collect();
-    let commit = json!({ "root": s(&c.project), "request": {
-        "message": "from a member", "head": view["head"], "branch": view["branch"],
-        "staged": view["staged"], "files": ticked,
-    } });
-    // Whoever may only look can't commit; nobody but the Owner deletes copies.
-    for (role, caps, cmd, args) in [
-        ("viewer", "files", "changes_commit", commit.clone()),
-        ("viewer", "files", "changes_commit_stop", json!({ "root": s(&c.project), "id": "x" })),
-        ("viewer", "files", "changes_undo_commit", json!({ "root": s(&c.project), "oid": "x" })),
-        ("operator", WRITER, "changes_delete_copies", json!({ "root": s(&c.project), "ids": [] })),
-    ] {
-        let no = call_with_caps(&c, Some(role), caps, cmd, args).await;
-        assert_eq!(no["ok"], false, "{role} {cmd}: {no}");
-        assert!(no["error"].as_str().unwrap().contains("forbidden"), "{no}");
-    }
-    let head = view["head"].as_str().map(String::from);
-    let began = call_with_caps(&c, Some("operator"), WRITER, "changes_commit", commit).await;
-    let id = began["data"]["view"]["committing"].clone();
-    assert!(id.is_string() || began["data"]["refused"].is_null(), "{began}");
-    let mut made = Value::Null;
-    for _ in 0..200 {
-        let v = call(&c, Some("viewer"), "changes_view", json!({ "root": s(&c.project) })).await;
-        let now = v["data"]["head"].as_str().map(String::from);
-        if v["data"]["committing"].is_null() && now != head {
-            made = v["data"]["head"].clone();
-            break;
+    let request = json!({
+        "message": "m", "head": null, "branch": ok["data"]["view"]["branch"],
+        "staged": ok["data"]["view"]["staged"], "files": [],
+    });
+    for role in ["viewer", "operator"] {
+        for (cmd, args) in [
+            ("changes_commit", json!({ "root": s(&c.project), "request": request })),
+            ("changes_commit_stop", json!({ "root": s(&c.project), "id": "x" })),
+            ("changes_delete_copies", json!({ "root": s(&c.project), "ids": [] })),
+            ("changes_undo_commit", json!({ "root": s(&c.project), "oid": "x" })),
+        ] {
+            let no = call_with_caps(&c, Some(role), WRITER, cmd, args).await;
+            assert_eq!(no["ok"], false, "{role} {cmd}: {no}");
+            assert!(no["error"].as_str().unwrap().contains("forbidden"), "{no}");
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    assert!(made.is_string(), "the member's commit is there");
-    // The Owner's older commit isn't theirs to undo; this one is.
-    {
-        let older = head.as_ref().unwrap();
-        let no = json!({ "root": s(&c.project), "oid": older });
-        let no = call_with_caps(&c, Some("operator"), WRITER, "changes_undo_commit", no).await;
-        assert_eq!(no["data"]["refused"]["code"], "notYours", "{no}");
-        let undo = json!({ "root": s(&c.project), "oid": made });
-        let ok = call_with_caps(&c, Some("operator"), WRITER, "changes_undo_commit", undo).await;
-        assert!(ok["data"]["refused"].is_null(), "{ok}");
-        assert_eq!(ok["data"]["view"]["head"], *older);
-    }
-    let sent = notes.take(std::time::Duration::ZERO).await.notes;
-    let kinds: Vec<_> = sent.iter().map(|n| n.kind.unwrap().as_str()).collect();
-    assert_eq!(kinds, ["changes.committed", "changes.commit_undone"]);
     // Outside the shared project, or naming another one.
     let outside = json!({ "root": s(c.outside.parent().unwrap()) });
     let no = call(&c, Some("operator"), "changes_view", outside).await;

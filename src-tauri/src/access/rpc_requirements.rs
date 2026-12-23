@@ -337,9 +337,8 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("atelier_file_write", req!(shared[Files, Dispatch])),
     // Changes tab. Staging and reverting are writes (P-2, as `fs_write`).
     // Committing runs the project's hooks as the serving principal, and a
-    // member who can write files can write such a hook. The user decided that
-    // whoever may change a shared project may commit there all the same
-    // (2026-12-23). A member undoes only their own commit (`commit::undo_for`).
+    // member who can write files can write a hook, so it is owner-class like
+    // `action_exec`.
     ("changes_view", req!(shared[Files])),
     ("changes_file", req!(shared[Files])),
     ("changes_commits_since", req!(shared[Files])),
@@ -353,10 +352,10 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("changes_restore_version", req!(shared[Files, Dispatch])),
     ("changes_copy_version", req!(shared[Files, Dispatch])),
     ("changes_start_tracking", req!(shared[Files, Dispatch])),
-    ("changes_commit", req!(shared[Files, Dispatch])),
-    ("changes_commit_progress", req!(shared[Files])),
-    ("changes_commit_stop", req!(shared[Files, Dispatch])),
-    ("changes_undo_commit", req!(shared[Files, Dispatch])),
+    ("changes_commit", req!(owner[Files, Dispatch])),
+    ("changes_commit_progress", req!(owner[Files])),
+    ("changes_commit_stop", req!(owner[Files, Dispatch])),
+    ("changes_undo_commit", req!(owner[Files, Dispatch])),
     ("changes_last_by", req!(shared[Files])),
     ("page_copy_keep", req!(shared[Files, Dispatch])),
     ("page_copy_put_back", req!(shared[Files, Dispatch])),

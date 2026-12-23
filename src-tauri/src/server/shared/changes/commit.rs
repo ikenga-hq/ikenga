@@ -73,8 +73,6 @@ pub struct Progress {
 struct Run {
     id: String,
     message: String,
-    /// Who asked for it, when it wasn't the owner.
-    member: Option<String>,
     files: u32,
     started: Instant,
     output: Mutex<Vec<u8>>,
@@ -170,31 +168,12 @@ pub async fn start(place: &Place, req: &CommitRequest) -> Result<Reply, String> 
     start_within(place, req, TIME_LIMIT).await
 }
 
-/// Someone the project is shared with.
-pub struct Member {
-    /// Their principal.
-    pub id: String,
-    /// Called once, when the commit is there.
-    pub made: Box<dyn FnOnce() + Send>,
-}
-
-/// [`start`] for a member of a share. The commit is made as the owner, whose
-/// hooks and name it uses.
-pub async fn start_for(
-    place: &Place,
-    req: &CommitRequest,
-    member: Member,
-) -> Result<Reply, String> {
-    let r = start_inner(place, req, TIME_LIMIT, Some(member)).await;
-    settle(place, r).await
-}
-
 pub(super) async fn start_within(
     place: &Place,
     req: &CommitRequest,
     limit: Duration,
 ) -> Result<Reply, String> {
-    let r = start_inner(place, req, limit, None).await;
+    let r = start_inner(place, req, limit).await;
     settle(place, r).await
 }
 
@@ -261,12 +240,7 @@ pub(super) fn check(snap: &Snapshot, req: &CommitRequest) -> Result<u32, Fail> {
     Ok(ticked.len() as u32)
 }
 
-async fn start_inner(
-    place: &Place,
-    req: &CommitRequest,
-    limit: Duration,
-    member: Option<Member>,
-) -> Result<Reply, Fail> {
+async fn start_inner(place: &Place, req: &CommitRequest, limit: Duration) -> Result<Reply, Fail> {
     let _one = hold(&place.root).await;
     if is_live(&place.root) {
         return Err(refuse("busy", "A commit is already running."));
@@ -290,7 +264,6 @@ async fn start_inner(
     let run = Arc::new(Run {
         id: uuid::Uuid::new_v4().simple().to_string(),
         message: message.to_string(),
-        member: member.as_ref().map(|m| m.id.clone()),
         files,
         started: Instant::now(),
         output: Default::default(),
@@ -320,14 +293,10 @@ async fn start_inner(
                 ..failed("git")
             },
         };
-        let made = end.state == "committed";
         *run.end.lock().unwrap_or_else(|e| e.into_inner()) = Some(End {
             seconds: run.started.elapsed().as_secs(),
             ..end
         });
-        if let (true, Some(m)) = (made, member) {
-            (m.made)();
-        }
     });
     Ok(Reply::default())
 }
@@ -731,21 +700,6 @@ async fn real_git(root: &Path, git_dir: &Path, args: &[&str]) -> Result<Option<S
 pub async fn undo(place: &Place, oid: &str) -> Result<Reply, String> {
     let r = undo_inner(place, oid).await;
     settle(place, r).await
-}
-
-/// [`undo`] for a member of a share: only what they committed here themselves.
-pub async fn undo_for(place: &Place, oid: &str, member: &str) -> Result<Reply, String> {
-    let theirs = run_of(&place.root).is_some_and(|r| {
-        r.member.as_deref() == Some(member) && r.ended().and_then(|e| e.oid).as_deref() == Some(oid)
-    });
-    if !theirs {
-        let no = refuse(
-            "notYours",
-            "Only the owner can undo a commit that someone else made, or an older one.",
-        );
-        return settle(place, Err(no)).await;
-    }
-    undo(place, oid).await
 }
 
 async fn undo_inner(place: &Place, oid: &str) -> Result<Reply, Fail> {

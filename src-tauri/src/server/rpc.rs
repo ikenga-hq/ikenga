@@ -1055,7 +1055,7 @@ async fn serve(
         }
         "changes_copy_version" => rpc_changes::copy_version(&state, &payload.args).await,
         "changes_start_tracking" => rpc_changes::start_tracking(&state, &payload.args).await,
-        "changes_commit" => rpc_changes::commit(&state, ctx.as_ref(), &payload.args).await,
+        "changes_commit" => rpc_changes::commit(&state, &payload.args).await,
         "changes_commit_progress" => rpc_changes::commit_progress(&state, &payload.args).await,
         "changes_commit_stop" => rpc_changes::commit_stop(&state, &payload.args).await,
         "changes_last_by" => rpc_changes::last_by(&state, &payload.args).await,
@@ -1066,9 +1066,7 @@ async fn serve(
         "changes_delete_left_copies" => {
             rpc_changes::delete_left_copies(&state, &payload.args).await
         }
-        "changes_undo_commit" => {
-            rpc_changes::undo_commit(&state, ctx.as_ref(), &payload.args).await
-        }
+        "changes_undo_commit" => rpc_changes::undo_commit(&state, &payload.args).await,
 
         // --- Pin screenshots, agent-config scaffold, pkg manifest / workspace
         //     / scaffold helpers (WP-19 slice 8) ---

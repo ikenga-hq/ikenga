@@ -2178,40 +2178,7 @@ async fn links_filters_and_forbidden_places_are_left_alone() {
     assert_eq!(f.read("b.ts"), "b\n");
 }
 
-// ─── members of a share, and old copies ─────────────────────────────────────
-
-#[tokio::test]
-async fn a_member_undoes_only_the_commit_they_made() {
-    use super::commit::{start_for, undo_for, Member};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let f = Fix::with(&[("a.txt", "a\n")]);
-    let first = f.git(&["rev-parse", "HEAD"]).trim().to_string();
-    let told = Arc::new(AtomicBool::new(false));
-    f.write("a.txt", "b\n");
-    f.tick("a.txt").await;
-    let t = told.clone();
-    let member = Member {
-        id: "ada".into(),
-        made: Box::new(move || t.store(true, Ordering::SeqCst)),
-    };
-    done(start_for(&f.place, &f.request("theirs").await, member).await);
-    let oid = f.finish().await.oid.unwrap();
-    for _ in 0..100 {
-        if told.load(Ordering::SeqCst) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(told.load(Ordering::SeqCst));
-    assert_eq!(refused(undo_for(&f.place, &oid, "grace").await), "notYours");
-    done(undo_for(&f.place, &oid, "ada").await);
-    assert_eq!(f.git(&["rev-parse", "HEAD"]).trim(), first);
-    assert_eq!(refused(undo_for(&f.place, &first, "ada").await), "notYours");
-
-    // One the Owner makes afterwards isn't theirs, and nothing is told of it.
-    let oid = f.commit("the owner's").await.oid.unwrap();
-    assert_eq!(refused(undo_for(&f.place, &oid, "ada").await), "notYours");
-}
+// ─── old copies ─────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn a_copy_is_deleted_after_sixty_days_and_not_before() {

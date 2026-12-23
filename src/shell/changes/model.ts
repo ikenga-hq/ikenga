@@ -184,7 +184,7 @@ export function commitBlock(
 	message: string,
 	may: { commit: boolean }
 ): string | null {
-	if (!may.commit) return 'You can only look at this project’s changes.';
+	if (!may.commit) return 'Only the owner can commit: it runs this project’s own checks.';
 	if (view.blocked) return blockedWords(view.blocked);
 	if (view.detached || !view.branch) {
 		return 'You’re not on a branch, so a commit here could get lost. Switch to one in a terminal.';

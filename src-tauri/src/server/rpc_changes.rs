@@ -26,9 +26,8 @@ use super::rpc_local::{data_dir, pa_db, respond};
 use super::rpc_shell::targ;
 use super::shared::changes::{self, commit, copies, page_copy, Item, Place};
 use super::AppState;
-use crate::access::audit::child::{changes_note, Note, NoteKind};
+use crate::access::audit::child::{changes_note, NoteKind};
 use crate::access::AccessCtx;
-use crate::server::shared::notifications::routing::Decider;
 
 async fn place(state: &AppState, args: &Value) -> Result<Place, String> {
     let root: String = targ(args, &["root"])?;
@@ -170,28 +169,10 @@ pub(super) async fn start_tracking(state: &AppState, args: &Value) -> RpcRespons
     respond("changes_start_tracking", r)
 }
 
-/// The member of a share who asks, if one does. The owner is `None`.
-fn member(ctx: Option<&AccessCtx>) -> Result<Option<String>, String> {
-    let Some(ctx) = ctx.filter(|c| c.share.is_some()) else {
-        return Ok(None);
-    };
-    let id = Decider::from_ctx(ctx).by.principal_id;
-    id.map(Some)
-        .ok_or_else(|| "forbidden: it isn't known who asks".into())
-}
-
-pub(super) async fn commit(state: &AppState, ctx: Option<&AccessCtx>, args: &Value) -> RpcResponse {
+pub(super) async fn commit(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let request: commit::CommitRequest = targ(args, &["request"])?;
-        let place = place(state, args).await?;
-        let Some(id) = member(ctx)? else {
-            return commit::start(&place, &request).await;
-        };
-        // Said once it is there: a check of the project's may still say no.
-        let paths = request.files.iter().map(|f| f.path.as_str());
-        let note = ctx.and_then(|c| changes_note(c, NoteKind::Committed, paths));
-        let made = Box::new(move || report(note));
-        commit::start_for(&place, &request, commit::Member { id, made }).await
+        commit::start(&place(state, args).await?, &request).await
     }
     .await;
     respond("changes_commit", r)
@@ -215,25 +196,10 @@ pub(super) async fn commit_stop(state: &AppState, args: &Value) -> RpcResponse {
     respond("changes_commit_stop", r)
 }
 
-pub(super) async fn undo_commit(
-    state: &AppState,
-    ctx: Option<&AccessCtx>,
-    args: &Value,
-) -> RpcResponse {
+pub(super) async fn undo_commit(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let oid: String = targ(args, &["oid"])?;
-        let place = place(state, args).await?;
-        let Some(id) = member(ctx)? else {
-            return commit::undo(&place, &oid).await;
-        };
-        let r = commit::undo_for(&place, &oid, &id).await?;
-        audit(
-            ctx,
-            NoteKind::CommitUndone,
-            &r,
-            std::iter::once(oid.get(..7).unwrap_or(&oid)),
-        );
-        Ok(r)
+        commit::undo(&place(state, args).await?, &oid).await
     }
     .await;
     respond("changes_undo_commit", r)
@@ -334,11 +300,10 @@ fn audit<'a>(
     if done.refused.is_some() {
         return;
     }
-    report(ctx.and_then(|c| changes_note(c, kind, paths)));
-}
-
-fn report(note: Option<Note>) {
-    if let (Some(note), Some(outbox)) = (note, super::hook_asks::audit_outbox()) {
+    if let (Some(note), Some(outbox)) = (
+        ctx.and_then(|c| changes_note(c, kind, paths)),
+        super::hook_asks::audit_outbox(),
+    ) {
         outbox.push(note);
     }
 }
