@@ -3,7 +3,8 @@
 // pane is in Edit that remount must not happen — it threw the user out of Edit
 // on their own save and silently dropped unsaved edits on an outside write.
 
-import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, render as rtlRender, renderHook, screen } from '@testing-library/react';
 import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sessionKey, useEditingStore } from '@/lib/editing/editing-store';
@@ -51,6 +52,14 @@ vi.mock('@/shell/companion/seat-notice', () => ({ showSeatNotice: vi.fn() }));
 
 import { useViewerPaneState } from '@/viewer/viewer-pane-state';
 import { ArtifactView, useEditAwareReloadKey } from './artifact-view';
+
+const client = new QueryClient();
+const render = (ui: React.ReactElement) =>
+	rtlRender(ui, {
+		wrapper: ({ children }) => (
+			<QueryClientProvider client={client}>{children}</QueryClientProvider>
+		),
+	});
 
 function setEditing(editing: boolean) {
 	act(() => {

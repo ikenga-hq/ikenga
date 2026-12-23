@@ -9,6 +9,7 @@ import { useArtifactDiskWatch } from '@/viewer/chrome/use-artifact-disk-watch';
 import { useViewerServerHealth } from '@/viewer/chrome/use-viewer-server-health';
 import { VersionHistoryPanel } from '@/viewer/history/version-history-panel';
 import { useViewerPaneState } from '@/viewer/viewer-pane-state';
+import { FileNotFound, useFileMissing } from '../not-found';
 import { fileSurfaceId } from '../pop-out-file';
 import { DetachedSurfacePlaceholder } from './detached-placeholder';
 
@@ -47,6 +48,8 @@ export function ArtifactView({ path, paneId, line, col }: ArtifactViewProps) {
 			);
 		}
 	}, [path, line, col]);
+
+	const missing = useFileMissing(path);
 
 	// In a window of its own (the pane's ⋯ menu moves it there).
 	const surfaceId = fileSurfaceId(path);
@@ -101,6 +104,8 @@ export function ArtifactView({ path, paneId, line, col }: ArtifactViewProps) {
 	if (isDetached) {
 		return <DetachedSurfacePlaceholder surfaceId={surfaceId} noun="file" />;
 	}
+
+	if (missing) return <FileNotFound path={path} paneId={paneId ?? null} />;
 
 	let content: React.ReactNode;
 	// "Open source" is checked before `stopped`: the source editor reads and
