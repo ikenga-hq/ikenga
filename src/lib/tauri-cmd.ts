@@ -6465,6 +6465,8 @@ export const changesDeleteCopies = (root: string, ids: string[]) =>
 export interface CopiesOf {
 	root: string;
 	gone: boolean;
+	/** Absent from an older host, which keeps them for good. */
+	keepDays?: number;
 	copies: number;
 	bytes: number;
 }

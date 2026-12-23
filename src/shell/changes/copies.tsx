@@ -1,6 +1,7 @@
 // Saved copies: what a revert took out, the space it uses, and the way back.
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { personOnly } from '@/lib/person-only';
 import { queryKeys } from '@/lib/query-keys';
@@ -22,6 +23,8 @@ const WHY: Record<SavedCopy['why'], string> = {
 };
 
 const DAY_MS = 86_400_000;
+/** As the host does (`copies.rs`), which says the day of each. */
+const KEEP_DAYS = 60;
 
 export function CopiesDetail({
 	root,
@@ -78,9 +81,15 @@ export function CopiesDetail({
 					</span>
 				)}
 				<span className="ml-auto flex shrink-0 gap-2">
-					{keep === null && back.length > 0 && (
+					{keep === null && back.length > 0 && back.length < all.length && (
 						<SmallButton quiet disabled={disabled} onClick={() => setAsked(back)}>
-							Delete all that were put back…
+							Delete those put back…
+						</SmallButton>
+					)}
+					{keep === null && all.length > 0 && (
+						<SmallButton disabled={disabled} onClick={() => setAsked(all)}>
+							<Trash2 aria-hidden className="size-3.5" />
+							Delete all…
 						</SmallButton>
 					)}
 					<SmallButton quiet onClick={onClose}>
@@ -113,8 +122,7 @@ export function CopiesDetail({
 						{/* An older host keeps them for good, and says nothing of it. */}
 						{q.data[0]?.until && (
 							<p className="px-3.5 pt-3 text-xs text-muted-foreground">
-								Each copy is deleted {Math.round((q.data[0].until - q.data[0].at) / DAY_MS)} days after it
-								was made.
+								Copies are deleted by themselves after {KEEP_DAYS} days.
 							</p>
 						)}
 						{keep && <p className="px-3.5 pt-3 text-xs text-muted-foreground">{keep}</p>}
@@ -134,7 +142,7 @@ export function CopiesDetail({
 												{c.who.length > 0 && `, changed by ${who.nameOf(c.who)}`},{' '}
 												{sizeWords(c.bytes)}
 												{c.until - Date.now() < 7 * DAY_MS &&
-													`, deleted ${onDay(c.until, Date.now())}`}
+													`, will be deleted ${onDay(c.until, Date.now())}`}
 											</p>
 										</div>
 										{c.restoredAt ? (
@@ -155,11 +163,11 @@ export function CopiesDetail({
 										)}
 										{keep === null && (
 											<SmallButton
-												quiet
 												disabled={disabled}
 												aria-label={`Delete the copy of ${names.join(', ')}`}
 												onClick={() => setAsked([c])}
 											>
+												<Trash2 aria-hidden className="size-3.5" />
 												Delete…
 											</SmallButton>
 										)}
@@ -175,7 +183,9 @@ export function CopiesDetail({
 					asked &&
 					(asked.length === 1
 						? `Delete the copy of ${filesWord(asked[0]?.files.length ?? 0)}?`
-						: `Delete the ${asked.length} copies that were put back?`)
+						: asked.every((c) => c.restoredAt !== null)
+							? `Delete the ${asked.length} copies that were put back?`
+							: `Delete all ${asked.length} copies?`)
 				}
 				act={asked?.length === 1 ? 'Delete copy' : `Delete ${asked?.length ?? 0} copies`}
 				onAct={() => asked && void remove(asked)}

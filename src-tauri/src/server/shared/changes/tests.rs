@@ -2180,32 +2180,55 @@ async fn links_filters_and_forbidden_places_are_left_alone() {
 
 // ─── old copies ─────────────────────────────────────────────────────────────
 
+const DAY: i64 = 24 * 3600 * 1000;
+
 #[tokio::test]
 async fn a_copy_is_deleted_after_sixty_days_and_not_before() {
     let f = Fix::with(&[("a.md", "base\n")]);
     f.write("a.md", "work\n");
     done(revert(&f.place, &[f.item("a.md").await]).await);
     let row = copies::list(&f.place).await.unwrap().remove(0);
-    assert_eq!(row.until - row.at, 60 * 24 * 3600 * 1000);
+    assert!((row.until - row.at - 60 * DAY).abs() < DAY);
     // What isn't a copy, or can't be read, stays.
     let home = f.place.data.join("change-copies");
-    let of = std::fs::read_dir(&home)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let of = std::fs::read_dir(&home).unwrap().next().unwrap().unwrap().path();
     std::fs::create_dir(of.join("odd")).unwrap();
     std::fs::write(of.join("odd/copy.json"), "{").unwrap();
 
-    assert_eq!(copies::sweep(&f.place.data, row.until - 1).await, 0);
+    let sweep = |now: i64| copies::sweep(&f.place.data, now);
+    // Every few days, as an app that is in use does.
+    assert_eq!(sweep(row.until - 2 * DAY).await, 0);
+    assert_eq!(sweep(row.until - 1).await, 0);
     assert_eq!(copies::list(&f.place).await.unwrap().len(), 1);
-    assert_eq!(copies::sweep(&f.place.data, row.until).await, 1);
+    assert_eq!(sweep(row.until).await, 1);
     assert!(copies::list(&f.place).await.unwrap().is_empty());
     assert!(of.join("odd").exists());
     assert_eq!(f.read("a.md"), "base\n");
-    assert_eq!(
-        copies::sweep(&f.place.data.join("none"), row.until).await,
-        0
-    );
+    assert_eq!(copies::sweep(&f.place.data.join("none"), row.until).await, 0);
+}
+
+#[tokio::test]
+async fn one_wrong_clock_deletes_nothing() {
+    let f = Fix::with(&[("a.md", "base\n")]);
+    f.write("a.md", "work\n");
+    done(revert(&f.place, &[f.item("a.md").await]).await);
+    let row = copies::list(&f.place).await.unwrap().remove(0);
+    let sweep = |now: i64| copies::sweep(&f.place.data, now);
+
+    // The time it says it was made is wrong: its folder's isn't.
+    let (mut copy, _) = copies::load(&f.place, &row.id).map_err(|_| ()).unwrap();
+    copy.at = 0;
+    copies::seal(&f.place, &copy).unwrap();
+    assert_eq!(sweep(row.at).await, 0);
+    assert_eq!(sweep(row.at + DAY).await, 0);
+
+    // The computer's own clock jumps, or nobody was here for months: another day.
+    let late = row.at + 400 * DAY;
+    assert_eq!(sweep(late).await, 0);
+    assert_eq!(copies::list(&f.place).await.unwrap().len(), 1);
+    // And back again: it is as new as it was.
+    assert_eq!(sweep(row.at + 2 * DAY).await, 0);
+    assert_eq!(sweep(row.at + 3 * DAY).await, 0);
+    assert_eq!(sweep(late).await, 0);
+    assert_eq!(sweep(late + DAY).await, 1);
 }
