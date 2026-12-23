@@ -73,6 +73,10 @@ pub enum NoteKind {
     Reverted,
     #[serde(rename = "changes.put_back")]
     PutBack,
+    #[serde(rename = "changes.committed")]
+    Committed,
+    #[serde(rename = "changes.commit_undone")]
+    CommitUndone,
 }
 
 impl NoteKind {
@@ -84,6 +88,8 @@ impl NoteKind {
             NoteKind::Unstaged => "changes.unstaged",
             NoteKind::Reverted => "changes.reverted",
             NoteKind::PutBack => "changes.put_back",
+            NoteKind::Committed => "changes.committed",
+            NoteKind::CommitUndone => "changes.commit_undone",
         }
     }
 

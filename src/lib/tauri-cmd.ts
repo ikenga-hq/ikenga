@@ -6364,6 +6364,8 @@ export interface SavedCopy {
 	/** Space it takes on disk. */
 	bytes: number;
 	restoredAt: number | null;
+	/** When it is deleted, ms. */
+	until: number;
 }
 
 export const changesView = (root: string) => invoke<ChangesView>('changes_view', { root });

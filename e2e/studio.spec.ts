@@ -402,6 +402,7 @@ for (const mode of ['dark', 'light'] as const) {
 					files: ['pulse.html'],
 					bytes: 48_000,
 					restoredAt: null,
+					until: Date.now() + 59 * 86_400_000,
 				},
 			],
 			fs_list: {

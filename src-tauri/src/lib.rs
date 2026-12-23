@@ -505,6 +505,11 @@ pub fn run() {
             let daemon_state = Arc::new(pty::daemon_client::DaemonState::new(daemon_info));
             app.manage(daemon_state);
 
+            // Saved copies of what was reverted or restored are kept 60 days.
+            tauri::async_runtime::spawn(server::shared::changes::copies::sweep_daily(
+                data_dir.clone(),
+            ));
+
             // Phase 1 (projects-first-class): expire-and-delete sweeper for
             // iyke_locks. 30s cadence; cheap.
             iyke::memory::spawn_lock_sweeper(pa_db.clone());

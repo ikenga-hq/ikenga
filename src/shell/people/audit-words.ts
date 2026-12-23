@@ -315,6 +315,8 @@ const WORDS: Readonly<Record<string, Say>> = {
 	'changes.unstaged': (r) => ({ what: 'Unticked changes', about: r.target ?? undefined }),
 	'changes.reverted': (r) => ({ what: 'Reverted changes', about: r.target ?? undefined }),
 	'changes.put_back': (r) => ({ what: 'Put changes back', about: r.target ?? undefined }),
+	'changes.committed': (r) => ({ what: 'Committed changes', about: r.target ?? undefined }),
+	'changes.commit_undone': (r) => ({ what: 'Undid a commit', about: r.target ?? undefined }),
 };
 
 export const hasWords = (kind: string): boolean => Object.hasOwn(WORDS, kind);

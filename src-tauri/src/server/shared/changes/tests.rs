@@ -2123,7 +2123,9 @@ async fn a_deleted_file_comes_back_with_its_folder() {
         async move { put_version::restore(&p, "dir/a.ts", "dir/a.ts", &which, expect).await }
     };
     // Text that is sent along is put back like any other.
-    let sent = Which::Text { text: "sent\n".into() };
+    let sent = Which::Text {
+        text: "sent\n".into(),
+    };
     let r = put_version::beside(&f.place, "dir/a.ts", "dir/a.ts", &sent, "b.ts").await;
     assert_eq!(r.unwrap(), "dir/b.ts");
     assert_eq!(f.read("dir/b.ts"), "sent\n");
@@ -2174,4 +2176,69 @@ async fn links_filters_and_forbidden_places_are_left_alone() {
     let r = put_version::restore(&f.place, "a.ts", "a.ts", &which, &shown).await;
     assert_eq!(refused(r), "link");
     assert_eq!(f.read("b.ts"), "b\n");
+}
+
+// ─── members of a share, and old copies ─────────────────────────────────────
+
+#[tokio::test]
+async fn a_member_undoes_only_the_commit_they_made() {
+    use super::commit::{start_for, undo_for, Member};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let f = Fix::with(&[("a.txt", "a\n")]);
+    let first = f.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let told = Arc::new(AtomicBool::new(false));
+    f.write("a.txt", "b\n");
+    f.tick("a.txt").await;
+    let t = told.clone();
+    let member = Member {
+        id: "ada".into(),
+        made: Box::new(move || t.store(true, Ordering::SeqCst)),
+    };
+    done(start_for(&f.place, &f.request("theirs").await, member).await);
+    let oid = f.finish().await.oid.unwrap();
+    for _ in 0..100 {
+        if told.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(told.load(Ordering::SeqCst));
+    assert_eq!(refused(undo_for(&f.place, &oid, "grace").await), "notYours");
+    done(undo_for(&f.place, &oid, "ada").await);
+    assert_eq!(f.git(&["rev-parse", "HEAD"]).trim(), first);
+    assert_eq!(refused(undo_for(&f.place, &first, "ada").await), "notYours");
+
+    // One the Owner makes afterwards isn't theirs, and nothing is told of it.
+    let oid = f.commit("the owner's").await.oid.unwrap();
+    assert_eq!(refused(undo_for(&f.place, &oid, "ada").await), "notYours");
+}
+
+#[tokio::test]
+async fn a_copy_is_deleted_after_sixty_days_and_not_before() {
+    let f = Fix::with(&[("a.md", "base\n")]);
+    f.write("a.md", "work\n");
+    done(revert(&f.place, &[f.item("a.md").await]).await);
+    let row = copies::list(&f.place).await.unwrap().remove(0);
+    assert_eq!(row.until - row.at, 60 * 24 * 3600 * 1000);
+    // What isn't a copy, or can't be read, stays.
+    let home = f.place.data.join("change-copies");
+    let of = std::fs::read_dir(&home)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::create_dir(of.join("odd")).unwrap();
+    std::fs::write(of.join("odd/copy.json"), "{").unwrap();
+
+    assert_eq!(copies::sweep(&f.place.data, row.until - 1).await, 0);
+    assert_eq!(copies::list(&f.place).await.unwrap().len(), 1);
+    assert_eq!(copies::sweep(&f.place.data, row.until).await, 1);
+    assert!(copies::list(&f.place).await.unwrap().is_empty());
+    assert!(of.join("odd").exists());
+    assert_eq!(f.read("a.md"), "base\n");
+    assert_eq!(
+        copies::sweep(&f.place.data.join("none"), row.until).await,
+        0
+    );
 }

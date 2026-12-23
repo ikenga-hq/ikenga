@@ -184,7 +184,7 @@ export function commitBlock(
 	message: string,
 	may: { commit: boolean }
 ): string | null {
-	if (!may.commit) return 'Only the owner can commit: it runs this project’s own checks.';
+	if (!may.commit) return 'You can only look at this project’s changes.';
 	if (view.blocked) return blockedWords(view.blocked);
 	if (view.detached || !view.branch) {
 		return 'You’re not on a branch, so a commit here could get lost. Switch to one in a terminal.';
@@ -208,7 +208,7 @@ export function failureWords(p: CommitProgress): { title: string; body: string }
 	if (p.state === 'timedOut') {
 		return {
 			title: 'Nothing was committed',
-			body: `The project’s own check took more than 10 minutes, so it was stopped. ${kept}`,
+			body: `The project’s own check took more than 30 minutes, so it was stopped. ${kept}`,
 		};
 	}
 	if (p.reason === 'unsure') {

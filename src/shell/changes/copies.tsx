@@ -6,6 +6,7 @@ import { personOnly } from '@/lib/person-only';
 import { queryKeys } from '@/lib/query-keys';
 import { formatRelativeTime } from '@/lib/relative-time';
 import { changesCopies, changesDeleteCopies, type SavedCopy } from '@/lib/tauri-cmd';
+import { onDay } from '@/lib/work-lists/words';
 import { AskDialog } from './ask-dialog';
 import { Empty, Notice, SmallButton } from './bits';
 import { DetailHead, Failed, Reading } from './detail';
@@ -19,6 +20,8 @@ const WHY: Record<SavedCopy['why'], string> = {
 	swapped: 'Was in use, before another version took its place',
 	restored: 'Replaced by an earlier version',
 };
+
+const DAY_MS = 86_400_000;
 
 export function CopiesDetail({
 	root,
@@ -107,6 +110,13 @@ export function CopiesDetail({
 					</Empty>
 				) : (
 					<>
+						{/* An older host keeps them for good, and says nothing of it. */}
+						{q.data[0]?.until && (
+							<p className="px-3.5 pt-3 text-xs text-muted-foreground">
+								Each copy is deleted {Math.round((q.data[0].until - q.data[0].at) / DAY_MS)} days after it
+								was made.
+							</p>
+						)}
 						{keep && <p className="px-3.5 pt-3 text-xs text-muted-foreground">{keep}</p>}
 						<ul className="divide-y divide-border-soft">
 							{q.data.map((c) => {
@@ -123,6 +133,8 @@ export function CopiesDetail({
 												{WHY[c.why]}, {formatRelativeTime(c.at, Date.now())}
 												{c.who.length > 0 && `, changed by ${who.nameOf(c.who)}`},{' '}
 												{sizeWords(c.bytes)}
+												{c.until - Date.now() < 7 * DAY_MS &&
+													`, deleted ${onDay(c.until, Date.now())}`}
 											</p>
 										</div>
 										{c.restoredAt ? (

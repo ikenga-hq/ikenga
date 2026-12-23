@@ -68,6 +68,10 @@ pub struct SavedCopy {
     pub restored_at: Option<i64>,
 }
 
+/// How long a copy is kept. Then [`sweep`] deletes it.
+pub const KEEP_DAYS: i64 = 60;
+const KEEP_MS: i64 = KEEP_DAYS * 24 * 3600 * 1000;
+
 /// A copy as a list shows it.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,6 +84,8 @@ pub struct CopyRow {
     /// Space it takes on disk.
     pub bytes: u64,
     pub restored_at: Option<i64>,
+    /// When it is deleted, ms.
+    pub until: i64,
 }
 
 fn dir(place: &Place) -> PathBuf {
@@ -269,6 +275,7 @@ pub async fn list(place: &Place) -> Result<Vec<CopyRow>, String> {
                 who: c.who,
                 files: c.files.into_iter().map(|f| f.path).collect(),
                 restored_at: c.restored_at,
+                until: c.at.saturating_add(KEEP_MS),
             })
             .collect();
         rows.sort_by(|a, b| b.id.cmp(&a.id));
@@ -292,7 +299,11 @@ pub(super) async fn holding(
             .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
             .filter_map(|e| std::fs::read(e.path().join("copy.json")).ok())
             .filter_map(|b| serde_json::from_slice::<SavedCopy>(&b).ok())
-            .filter(|c| c.files.iter().any(|f| f.path == path && blob_of(f).is_some()))
+            .filter(|c| {
+                c.files
+                    .iter()
+                    .any(|f| f.path == path && blob_of(f).is_some())
+            })
             .map(|c| super::history::CopyVersion {
                 id: c.id,
                 at: c.at,
@@ -433,6 +444,58 @@ pub async fn delete(place: &Place, ids: &[String]) -> Result<Vec<CopyRow>, Strin
             .map_err(|e| format!("a saved copy could not be deleted: {e}"))?;
     }
     list(place).await
+}
+
+/// Delete the copies of every project that are older than [`KEEP_DAYS`] at `now`
+/// (ms), and say how many. One that can't be read, or is of a folder that isn't
+/// its own, is left: nothing says how old it is.
+pub async fn sweep(data: &Path, now: i64) -> usize {
+    let home = data.join("change-copies");
+    let old = blocking(move || {
+        let dirs = |d: &Path| {
+            let all = std::fs::read_dir(d).into_iter().flatten().flatten();
+            all.filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| e.path())
+                .collect::<Vec<_>>()
+        };
+        let mut old = Vec::new();
+        for d in dirs(&home).iter().flat_map(|p| dirs(p)) {
+            let copy = std::fs::read(d.join("copy.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<SavedCopy>(&b).ok());
+            if let Some(c) = copy.filter(|c| c.at.saturating_add(KEEP_MS) <= now) {
+                if d.file_name().is_some_and(|n| n == c.id.as_str()) {
+                    old.push((PathBuf::from(c.root), d));
+                }
+            }
+        }
+        old
+    })
+    .await
+    .unwrap_or_default();
+    let mut gone = 0;
+    for (root, d) in old {
+        // Not while it is being put back.
+        let _one = hold(&root).await;
+        let done = blocking(move || std::fs::remove_dir_all(d).map_err(|e| e.to_string())).await;
+        match done.and_then(|r| r) {
+            Ok(()) => gone += 1,
+            Err(e) => log::warn!("changes: an old copy could not be deleted: {e}"),
+        }
+    }
+    gone
+}
+
+/// [`sweep`] now and once a day, for as long as the app runs.
+pub async fn sweep_daily(data: PathBuf) {
+    let mut day = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
+    loop {
+        day.tick().await;
+        let n = sweep(&data, now_ms()).await;
+        if n > 0 {
+            log::info!("changes: deleted {n} saved copies older than {KEEP_DAYS} days");
+        }
+    }
 }
 
 /// Put a copy of one file back as the new file `name`, beside where that file

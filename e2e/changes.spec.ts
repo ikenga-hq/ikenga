@@ -477,20 +477,24 @@ test('saved copies can be put back after the toast is gone', async ({ page }, te
 				files: [TEST.path],
 				bytes: 5_200,
 				restoredAt: null,
+				until: Date.now() - 60_000 + 60 * 86_400_000,
 			},
 			{
 				id: 'c1',
-				at: Date.now() - 9e6,
+				at: Date.now() - 57 * 86_400_000,
 				why: 'staged',
 				who: [],
 				files: [ROUND.path],
 				bytes: 3_400_000,
 				restoredAt: Date.now(),
+				until: Date.now() + 3 * 86_400_000,
 			},
 		],
 	});
 	await page.getByRole('button', { name: 'Saved copies' }).click();
 	await expect(tab(page)).toContainText('changed by @lead');
+	await expect(tab(page)).toContainText('Each copy is deleted 60 days after it was made.');
+	await expect(tab(page)).toContainText(/3\.2 MB, deleted /);
 	await shot(page, testInfo, 'changes-copies.png');
 	await setMockResponse(page, 'changes_restore', { view: FULL });
 	await page.getByRole('button', { name: /^Put back 1 file/ }).click();
@@ -512,6 +516,7 @@ test('saved copies can be put back after the toast is gone', async ({ page }, te
 		files: [TEST.path],
 		bytes: 5_200,
 		restoredAt: null,
+		until: Date.now() + 59 * 86_400_000,
 	};
 	await setMockResponse(page, 'changes_delete_copies', [left]);
 	await page.getByRole('button', { name: 'Delete all that were put back…' }).click();
@@ -556,6 +561,7 @@ test('someone who can only watch gets no ticks and no reverts', async ({ page },
 					files: [TEST.path],
 					bytes: 9,
 					restoredAt: null,
+					until: Date.now() + 59 * 86_400_000,
 				},
 			],
 			access_status: {
