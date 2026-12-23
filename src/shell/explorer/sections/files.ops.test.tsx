@@ -114,7 +114,7 @@ beforeEach(() => {
 		'/root/src': [{ name: 'index.ts', path: '/root/src/index.ts', isDir: false }],
 	};
 	fs.fsKind.mockResolvedValue('missing');
-	fs.fsWriteText.mockResolvedValue(undefined);
+	fs.fsWriteText.mockResolvedValue(null);
 	fs.fsMkdir.mockResolvedValue(undefined);
 	fs.fsTrash.mockResolvedValue(undefined);
 	useEditingStore.setState({ sessions: {} });

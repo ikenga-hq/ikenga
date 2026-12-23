@@ -357,6 +357,13 @@ export interface FileChange {
 export interface FileReadResult {
 	bytes: number[];
 	mime: string;
+	/** What `bytes` are, to save over them and nothing else (`fsWriteText`). */
+	print?: string;
+}
+
+/** What became of a save. All but `saved` wrote nothing. */
+export interface SaveOutcome {
+	outcome: 'saved' | 'changed' | 'missing';
 }
 
 export async function fsRead(path: string): Promise<FileReadResult> {
@@ -420,13 +427,25 @@ const REMOTE_SAVE_TOO_LARGE =
  * saves to roughly 400 KB under the daemon's old 2 MB body default. The desktop
  * `fs_write` command takes `bytes` only, hence the gate. Either way a refused
  * save is loud and writes nothing — never a truncated file.
+ *
+ * With `expect` (the `print` of a read, or `-` for no file) it writes only over that,
+ * and says so when something else is there: comparing and writing are one step
+ * (`server/shared/save_text.rs`).
  */
-export async function fsWriteText(path: string, text: string): Promise<void> {
-	if (!isRemoteWebSession()) return fsWrite(path, new TextEncoder().encode(text));
+export async function fsWriteText(
+	path: string,
+	text: string,
+	expect?: string
+): Promise<SaveOutcome | null> {
+	const only = expect === undefined ? {} : { expect };
+	if (!isRemoteWebSession()) {
+		const bytes = Array.from(new TextEncoder().encode(text));
+		return invoke<SaveOutcome | null>('fs_write', { path, bytes, ...only });
+	}
 	const bodyBytes = new TextEncoder().encode(JSON.stringify(text)).byteLength;
 	if (bodyBytes + RPC_ENVELOPE_SLACK > RPC_BODY_LIMIT_BYTES) throw new Error(REMOTE_SAVE_TOO_LARGE);
 	try {
-		return await invoke<void>('fs_write', { path, content: text });
+		return await invoke<SaveOutcome | null>('fs_write', { path, content: text, ...only });
 	} catch (err) {
 		if (err instanceof Error && /\bHTTP RPC error: 413\b/.test(err.message)) {
 			throw new Error(REMOTE_SAVE_TOO_LARGE);

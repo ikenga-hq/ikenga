@@ -56,7 +56,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type StashedDraft, sessionKey, useEditingStore } from '@/lib/editing/editing-store';
 import { followDraft, keepDraft, useNotKept } from '@/lib/editing/kept-drafts';
-import { fsListenWatch, fsRead, fsUnwatch, fsWatch, fsWriteText } from '@/lib/tauri-cmd';
+import { fsListenWatch, fsRead, fsUnwatch, fsWatch } from '@/lib/tauri-cmd';
 import type { UnlistenFn } from '@/lib/transport';
 import {
 	classifyReread,
@@ -65,8 +65,9 @@ import {
 	decodeForView,
 	encodeForSave,
 	MAX_EDITABLE_BYTES,
+	NO_FILE,
 } from './text-document';
-import { CHANGED_ON_DISK, offerSave } from './save-session';
+import { CHANGED_ON_DISK, KEEPS_CHANGING, offerSave, writeOver } from './save-session';
 import type { ValidationResult, Validator } from './validate';
 
 export type SaveState = { kind: 'idle' } | { kind: 'saving' } | { kind: 'error'; message: string };
@@ -605,58 +606,65 @@ export function useTextDocument({
 						}
 					}
 					if (op.live()) setValidation(null);
-					// Re-read even for a forced save: "Keep mine" / "Save anyway"
-					// overwrite the version the user was shown, or a missing file,
-					// by choice — never a newer one, and never a file that is no
-					// longer editable text.
-					let bytes: number[] | null = null;
-					try {
-						bytes = (await fsRead(path)).bytes;
-					} catch {
-						bytes = null;
-					}
-					if (op.live() && !op.current()) {
-						// The base was replaced while this save ran. `next` was
-						// made against the old one: write nothing, and show the
-						// conflict if the file differs from the base now shown.
-						const disk = bytes ? classifyReread(bytes, baseRef.current, maxBytes) : null;
-						if (disk?.kind === 'changed') raiseConflict({ kind: 'changed', theirs: disk.text });
-						return;
-					}
-					if (bytes === null) {
-						// Only "Save anyway (recreate it)" writes a missing file.
-						if (answered?.kind !== 'deleted') {
-							if (op.live()) raiseConflict({ kind: 'deleted' });
+					for (let tries = 0; ; tries++) {
+						// Re-read even for a forced save: "Keep mine" / "Save anyway"
+						// overwrite the version the user was shown, or a missing file,
+						// by choice — never a newer one, and never a file that is no
+						// longer editable text.
+						let bytes: number[] | null = null;
+						let print: string | undefined = NO_FILE;
+						try {
+							({ bytes, print } = await fsRead(path));
+						} catch {
+							bytes = null;
+						}
+						if (op.live() && !op.current()) {
+							// The base was replaced while this save ran. `next` was
+							// made against the old one: write nothing, and show the
+							// conflict if the file differs from the base now shown.
+							const disk = bytes ? classifyReread(bytes, baseRef.current, maxBytes) : null;
+							if (disk?.kind === 'changed') raiseConflict({ kind: 'changed', theirs: disk.text });
 							return;
 						}
-					} else {
-						const disk = classifyReread(bytes, base, maxBytes);
-						if (disk.kind === 'refused') {
-							if (op.live()) blockEditing(disk.reason, disk.viewText);
+						if (bytes === null) {
+							// Only "Save anyway (recreate it)" writes a missing file.
+							if (answered?.kind !== 'deleted') {
+								if (op.live()) raiseConflict({ kind: 'deleted' });
+								return;
+							}
+						} else {
+							const disk = classifyReread(bytes, base, maxBytes);
+							if (disk.kind === 'refused') {
+								if (op.live()) blockEditing(disk.reason, disk.viewText);
+								return;
+							}
+							// Keep mine overwrites exactly the "theirs" it was shown.
+							// A file that changed again — or one that came back after
+							// "Save anyway (recreate it)" was offered — is a new
+							// conflict, not something to overwrite unseen.
+							if (
+								disk.kind === 'changed' &&
+								!(answered?.kind === 'changed' && answered.theirs === disk.text)
+							) {
+								if (op.live()) raiseConflict({ kind: 'changed', theirs: disk.text });
+								return;
+							}
+							// Same text on disk: write it back in the file's current
+							// line ending and BOM, not the ones it had when opened.
+							if (disk.kind === 'unchanged') meta = disk.meta;
+						}
+						if (op.live() && (blockedRef.current !== null || !op.current())) return;
+						try {
+							const done = await writeOver(path, encodeForSave(next, meta), print);
+							// Written to since the look above: look again.
+							if (!done && tries < 3) continue;
+							if (!done) throw new Error(KEEPS_CHANGING);
+						} catch (err) {
+							failureRef.current = message(err);
+							outcome = { kind: 'error', message: message(err) };
 							return;
 						}
-						// Keep mine overwrites exactly the "theirs" it was shown.
-						// A file that changed again — or one that came back after
-						// "Save anyway (recreate it)" was offered — is a new
-						// conflict, not something to overwrite unseen.
-						if (
-							disk.kind === 'changed' &&
-							!(answered?.kind === 'changed' && answered.theirs === disk.text)
-						) {
-							if (op.live()) raiseConflict({ kind: 'changed', theirs: disk.text });
-							return;
-						}
-						// Same text on disk: write it back in the file's current
-						// line ending and BOM, not the ones it had when opened.
-						if (disk.kind === 'unchanged') meta = disk.meta;
-					}
-					if (op.live() && (blockedRef.current !== null || !op.current())) return;
-					try {
-						await fsWriteText(path, encodeForSave(next, meta));
-					} catch (err) {
-						failureRef.current = message(err);
-						outcome = { kind: 'error', message: message(err) };
-						return;
+						break;
 					}
 					if (!op.live()) {
 						// The editor unmounted while the write was under way; its

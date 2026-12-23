@@ -10,6 +10,7 @@ use tauri::{AppHandle, State};
 use crate::commands::resolve_allowlisted;
 use crate::fs_watch::{AppHandleSink, FsWatchManager};
 use crate::server::shared::fs as shared_fs;
+use crate::server::shared::save_text::Saved;
 
 pub use crate::server::shared::fs::FsSearchResult;
 
@@ -17,12 +18,6 @@ pub use crate::server::shared::fs::FsSearchResult;
 /// against the process-global root set, error text unchanged.
 fn allowlisted(path: &str) -> Result<std::path::PathBuf, String> {
     resolve_allowlisted(path).map_err(|e| e.to_string())
-}
-
-#[derive(Serialize)]
-pub struct FileReadResult {
-    pub bytes: Vec<u8>,
-    pub mime: String,
 }
 
 #[derive(Serialize)]
@@ -37,21 +32,8 @@ pub struct FileEntry {
 }
 
 #[tauri::command]
-pub async fn fs_read(path: String) -> Result<FileReadResult, String> {
-    let resolved = resolve_allowlisted(&path).map_err(|e| e.to_string())?;
-    // Over the preview cap: the typed refusal the viewers turn into a Download plate.
-    let meta = tokio::fs::metadata(&resolved)
-        .await
-        .map_err(|e| format!("read failed: {e}"))?;
-    shared_fs::check_preview_size(meta.len())?;
-    let bytes = tokio::fs::read(&resolved)
-        .await
-        .map_err(|e| format!("read failed: {e}"))?;
-    let mime = mime_guess::from_path(&resolved)
-        .first_or_octet_stream()
-        .essence_str()
-        .to_string();
-    Ok(FileReadResult { bytes, mime })
+pub async fn fs_read(path: String) -> Result<shared_fs::FsReadResult, String> {
+    shared_fs::read(&allowlisted, &path).await
 }
 
 /// Size, kind, mtime and MIME of an allowlisted path, without reading it.
@@ -114,10 +96,16 @@ pub async fn fs_write(
     path: String,
     bytes: Vec<u8>,
     create_new: Option<bool>,
-) -> Result<(), String> {
+    expect: Option<String>,
+) -> Result<Option<Saved>, String> {
+    if let Some(expect) = expect {
+        return shared_fs::save(&allowlisted, &path, bytes, expect)
+            .await
+            .map(Some);
+    }
     if create_new == Some(true) {
-        let resolve = |p: &str| resolve_allowlisted(p).map_err(|e| e.to_string());
-        return crate::server::shared::fs::write_new(&resolve, &path, &bytes).await;
+        shared_fs::write_new(&allowlisted, &path, &bytes).await?;
+        return Ok(None);
     }
     let resolved = resolve_allowlisted(&path).map_err(|e| e.to_string())?;
     if let Some(parent) = resolved.parent() {
@@ -128,7 +116,7 @@ pub async fn fs_write(
     tokio::fs::write(&resolved, &bytes)
         .await
         .map_err(|e| format!("write failed: {e}"))?;
-    Ok(())
+    Ok(None)
 }
 
 #[tauri::command]
