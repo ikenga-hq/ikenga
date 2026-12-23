@@ -6317,6 +6317,8 @@ export interface ChangesReply {
 	copy?: string;
 	/** An undone commit's message. */
 	message?: string;
+	/** A commit by someone the project is shared with: it is there by now. */
+	committed?: CommitProgress;
 	/** Absent when it couldn't be read just then; what was done holds. */
 	view?: ChangesView;
 }
@@ -6383,6 +6385,8 @@ export interface SavedCopy {
 	/** Space it takes on disk. */
 	bytes: number;
 	restoredAt: number | null;
+	/** When it is deleted, ms. */
+	until: number;
 }
 
 export const changesView = (root: string) => invoke<ChangesView>('changes_view', { root });
@@ -6469,8 +6473,15 @@ export const changesRestore = (root: string, copy: string) =>
 export const changesStartTracking = (root: string) =>
 	invoke<ChangesReply>('changes_start_tracking', { root });
 /** Runs the project's own hooks. Only from a press on Commit. */
-export const changesCommit = (root: string, request: CommitRequest) =>
-	invoke<ChangesReply>('changes_commit', { root, request });
+/** Who a commit in a shared project says made it. `email` may be empty. */
+export interface CommitAuthor {
+	name: string;
+	email: string;
+}
+/** The owner's runs the project's checks; follow `view.committing`. With `author`
+ *  it is a member's: nothing of the project runs, and `committed` says so. */
+export const changesCommit = (root: string, request: CommitRequest, author?: CommitAuthor) =>
+	invoke<ChangesReply>('changes_commit', { root, request, ...(author && { author }) });
 export const changesCommitProgress = (root: string, id: string) =>
 	invoke<CommitProgress | null>('changes_commit_progress', { root, id });
 export const changesCommitStop = (root: string, id: string) =>
@@ -6482,6 +6493,8 @@ export const changesDeleteCopies = (root: string, ids: string[]) =>
 export interface CopiesOf {
 	root: string;
 	gone: boolean;
+	/** Absent from an older host, which keeps them for good. */
+	keepDays?: number;
 	copies: number;
 	bytes: number;
 }

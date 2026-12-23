@@ -29,10 +29,13 @@ afterEach(() => {
 	useReauthStore.setState({ isOpen: false, errorMsg: null });
 });
 
-function fill(username: string, password: string) {
+/** Waits for the button: after a failure it says so a moment before it is ready
+ *  again, and the password is cleared in between. */
+async function fill(username: string, password: string) {
+	const go = await screen.findByRole('button', { name: 'Sign in' });
 	fireEvent.change(screen.getByLabelText('Username'), { target: { value: username } });
 	fireEvent.change(screen.getByLabelText('Password'), { target: { value: password } });
-	fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+	fireEvent.click(go);
 }
 
 describe('ReauthOverlay under T1', () => {
@@ -51,7 +54,7 @@ describe('ReauthOverlay under T1', () => {
 			new Response(JSON.stringify({ ok: false, code: 'invalid_credentials' }), { status: 401 })
 		);
 		render(<ReauthOverlay />);
-		fill('ada', 'wrong');
+		await fill('ada', 'wrong');
 		await waitFor(() =>
 			expect(screen.getByRole('alert').textContent).toBe('Wrong username or password.')
 		);
@@ -60,7 +63,9 @@ describe('ReauthOverlay under T1', () => {
 		expect(init).toMatchObject({ method: 'POST', credentials: 'same-origin' });
 		expect(JSON.parse(String(init?.body))).toEqual({ username: 'ada', password: 'wrong' });
 		// The password field is cleared for the next try; the name stays.
-		expect((screen.getByLabelText('Password') as HTMLInputElement).value).toBe('');
+		await waitFor(() =>
+			expect((screen.getByLabelText('Password') as HTMLInputElement).value).toBe('')
+		);
 		expect((screen.getByLabelText('Username') as HTMLInputElement).value).toBe('ada');
 	});
 
@@ -72,7 +77,7 @@ describe('ReauthOverlay under T1', () => {
 		render(<ReauthOverlay />);
 		const said: Array<string | null> = [];
 		for (const name of ['ada', 'nobody-here']) {
-			fill(name, 'wrong');
+			await fill(name, 'wrong');
 			await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in' })).toBeTruthy());
 			said.push((await screen.findByRole('alert')).textContent);
 		}
@@ -93,7 +98,7 @@ describe('ReauthOverlay under T1', () => {
 				new Response('{}', { status: 429, headers: { 'Retry-After': '20' } })
 			);
 			render(<ReauthOverlay />);
-			fill('ada', 'wrong');
+			await fill('ada', 'wrong');
 			expect((await screen.findByRole('alert')).textContent).toBe(
 				'Too many tries. Try again in 20 seconds.'
 			);
@@ -113,10 +118,10 @@ describe('ReauthOverlay under T1', () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
 		fetchMock.mockRejectedValueOnce(new TypeError('failed to fetch'));
 		render(<ReauthOverlay />);
-		fill('ada', 'right');
+		await fill('ada', 'right');
 		expect((await screen.findByRole('alert')).textContent).toMatch(/Couldn’t reach localhost/);
 		fetchMock.mockResolvedValueOnce(new Response('', { status: 502 }));
-		fill('ada', 'right');
+		await fill('ada', 'right');
 		await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/HTTP 502/));
 	});
 
@@ -130,7 +135,7 @@ describe('ReauthOverlay under T1', () => {
 	it('refuses an empty form without a request', async () => {
 		__setT1SessionForTests(true);
 		render(<ReauthOverlay />);
-		fill('', '');
+		await fill('', '');
 		await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
 		expect(fetchMock).not.toHaveBeenCalled();
 	});

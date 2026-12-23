@@ -150,7 +150,7 @@ describe('words', () => {
 		expect(commitBlock({ ...ok, identity: false }, 'm', may)).toContain('name and email');
 		expect(commitBlock({ ...ok, branch: null, detached: true }, 'm', may)).toContain('get lost');
 		expect(commitBlock({ ...ok, blocked: 'rebase' }, 'm', may)).toContain('A rebase is under way');
-		expect(commitBlock(ok, 'm', { commit: false })).toContain('Only the owner');
+		expect(commitBlock(ok, 'm', { commit: false })).toContain('only look');
 	});
 
 	it('never says a stopped or failed commit was made', () => {

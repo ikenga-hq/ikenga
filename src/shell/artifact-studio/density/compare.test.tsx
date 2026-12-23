@@ -41,6 +41,7 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 			files: [c.page],
 			bytes: 5,
 			restoredAt: null,
+			until: Date.now() + 59 * 86_400_000,
 		})),
 	changesDeleteCopies: async (_: string, ids: string[]) => {
 		for (const id of ids) h.copies.delete(id);

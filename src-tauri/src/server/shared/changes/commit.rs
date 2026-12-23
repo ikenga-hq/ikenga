@@ -29,14 +29,14 @@ use super::*;
 use crate::executor::{PipedOpts, SpawnSpec, StdioMode};
 
 /// How long hooks and signing may take in all.
-pub const TIME_LIMIT: Duration = Duration::from_secs(10 * 60);
+pub const TIME_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// Between asking a stopped commit to end and ending it.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 /// How long a hook's leftovers may hold the output open.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 /// Only the end of a long output is kept.
 const OUTPUT_KEEP: usize = 128 * 1024;
-const MESSAGE_MAX: usize = 64 * 1024;
+pub(super) const MESSAGE_MAX: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,6 +73,8 @@ pub struct Progress {
 struct Run {
     id: String,
     message: String,
+    /// The member of a share who made it; the owner is `None`.
+    member: Option<String>,
     files: u32,
     started: Instant,
     output: Mutex<Vec<u8>>,
@@ -135,6 +137,32 @@ fn run_of(root: &Path) -> Option<Arc<Run>> {
 
 pub(super) fn is_live(root: &Path) -> bool {
     run_of(root).is_some_and(|r| r.ended().is_none())
+}
+
+/// Remember a member's commit that is there, so they can undo it.
+pub(super) fn known(root: &Path, member: &str, message: &str, files: u32, oid: String) -> Progress {
+    let run = Arc::new(Run {
+        id: uuid::Uuid::new_v4().simple().to_string(),
+        message: message.to_string(),
+        member: Some(member.to_string()),
+        files,
+        started: Instant::now(),
+        output: Default::default(),
+        stop: tokio::sync::Notify::new(),
+        stopping: AtomicBool::new(false),
+        end: Mutex::new(Some(End {
+            state: "committed",
+            reason: None,
+            oid: Some(oid),
+            changed_by_hook: Vec::new(),
+            seconds: 0,
+            note: None,
+        })),
+    });
+    RUNS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(root.to_path_buf(), run.clone());
+    run.progress()
 }
 
 /// The running commit's id, so a window opened meanwhile can show it.
@@ -264,6 +292,7 @@ async fn start_inner(place: &Place, req: &CommitRequest, limit: Duration) -> Res
     let run = Arc::new(Run {
         id: uuid::Uuid::new_v4().simple().to_string(),
         message: message.to_string(),
+        member: None,
         files,
         started: Instant::now(),
         output: Default::default(),
@@ -343,7 +372,7 @@ struct Job {
 }
 
 /// Git's own variables would point it at another repository or index.
-fn persons_git(root: &Path) -> SpawnSpec {
+pub(super) fn persons_git(root: &Path) -> SpawnSpec {
     let mut spec = SpawnSpec::new("git");
     spec.env_clear().current_dir(root);
     for (k, v) in super::super::chi_exec::scrubbed_env(std::env::vars_os()) {
@@ -676,7 +705,11 @@ impl Job {
 
 /// Git on the real git directory, for the few things a sandbox can't do (its
 /// refs). Hooks, fsmonitor and the person's config are off.
-async fn real_git(root: &Path, git_dir: &Path, args: &[&str]) -> Result<Option<String>, String> {
+pub(super) async fn real_git(
+    root: &Path,
+    git_dir: &Path,
+    args: &[&str],
+) -> Result<Option<String>, String> {
     let mut spec = super::super::git::hardened_spec(root, git_dir, args);
     for (k, v) in [
         ("GIT_COMMITTER_NAME", "Ikenga"),
@@ -700,6 +733,28 @@ async fn real_git(root: &Path, git_dir: &Path, args: &[&str]) -> Result<Option<S
 pub async fn undo(place: &Place, oid: &str) -> Result<Reply, String> {
     let r = undo_inner(place, oid).await;
     settle(place, r).await
+}
+
+/// [`undo`] for a member of a share: only what they committed here themselves,
+/// last of all.
+pub async fn undo_for(place: &Place, oid: &str, member: &str) -> Result<Reply, String> {
+    let theirs = run_of(&place.root).is_some_and(|r| {
+        r.member.as_deref() == Some(member) && r.ended().and_then(|e| e.oid).as_deref() == Some(oid)
+    });
+    if !theirs {
+        let no = refuse(
+            "notYours",
+            "Only the owner can undo this commit: someone else made it, or it isn’t the last one made here.",
+        );
+        return settle(place, Err(no)).await;
+    }
+    undo(place, oid).await
+}
+
+/// [`stop`] for a member: theirs are made in a moment, so what runs is the
+/// owner's, and goes on.
+pub fn stop_for(place: &Place, id: &str, member: &str) -> bool {
+    run_of(&place.root).is_some_and(|r| r.member.as_deref() == Some(member)) && stop(place, id)
 }
 
 async fn undo_inner(place: &Place, oid: &str) -> Result<Reply, Fail> {
