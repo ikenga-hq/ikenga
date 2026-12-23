@@ -11,11 +11,40 @@ const h = vi.hoisted(() => ({
 	watch: [] as (() => unknown)[],
 	failRename: 0,
 	show: vi.fn(),
+	/** What the app's own data holds: id → page, contents. */
+	copies: new Map<string, { page: string; text: string }>(),
+	keepFails: null as string | null,
+	mayNot: {} as Record<string, string>,
 }));
 const PATHS = ['/p/a.html', '/p/a-v2.html', '/p/a-v3.html'] as const;
 const nameOf = (p: string) => p.slice(p.lastIndexOf('/') + 1);
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	...(await orig<typeof import('@/lib/tauri-cmd')>()),
+	pageCopyKeep: async (root: string, page: string) => {
+		if (h.keepFails) throw new Error(h.keepFails);
+		const id = `c${h.copies.size + 1}-${Math.random()}`;
+		h.copies.set(id, { page, text: h.disk.get(`${root}/${page}`) as string });
+		return id;
+	},
+	pageCopyPutBack: async (root: string, id: string, name: string) => {
+		if (h.disk.has(`${root}/${name}`)) throw new Error(`already exists: ${name}`);
+		h.disk.set(`${root}/${name}`, h.copies.get(id)?.text ?? '');
+		return name;
+	},
+	changesCopies: async () =>
+		[...h.copies].reverse().map(([id, c]) => ({
+			id,
+			at: 1,
+			why: 'swapped',
+			who: [],
+			files: [c.page],
+			bytes: 5,
+			restoredAt: null,
+		})),
+	changesDeleteCopies: async (_: string, ids: string[]) => {
+		for (const id of ids) h.copies.delete(id);
+		return [];
+	},
 	fsRead: async (p: string) => {
 		const s = h.disk.get(p);
 		if (s === undefined) throw new Error(`not found: ${p}`);
@@ -52,7 +81,9 @@ vi.mock('@/lib/panes/pane-store', () => ({
 		pick({ replaceActiveViewAndPushHistory: h.show }),
 }));
 vi.mock('../renderers', () => ({ pickRenderer: () => ({ Component: () => null }) }));
-vi.mock('@/shell/automations/use-access', () => ({ useMayNot: () => () => null }));
+vi.mock('@/shell/automations/use-access', () => ({
+	useMayNot: () => (cmd: string) => h.mayNot[cmd] ?? null,
+}));
 vi.mock('@/shell/companion/seat-roster', () => ({
 	useSeatRoster: () => ({ seats: [], unseated: [] }),
 }));
@@ -62,6 +93,7 @@ vi.mock('@/shell/companion/session-state', () => ({
 
 import { useEditingStore } from '@/lib/editing/editing-store';
 import { installPersonOnly } from '@/lib/person-only';
+import { KeptCopy } from '../kept-copy';
 import { StudioCompare } from './compare';
 
 const user = userEvent.setup();
@@ -78,6 +110,9 @@ beforeEach(() => {
 	h.disk = new Map(PATHS.map((p) => [p, `<h1>${nameOf(p)}</h1>`]));
 	h.watch = [];
 	h.failRename = 0;
+	h.copies = new Map();
+	h.keepFails = null;
+	h.mayNot = {};
 	h.show.mockReset();
 	useEditingStore.setState({ sessions: {} });
 });
@@ -204,4 +239,104 @@ it('the differences follow the files, and one that can’t be read isn’t "the 
 	});
 	expect(await screen.findByText(/Couldn’t compare them/)).toBeTruthy();
 	expect(screen.queryByText(/are the same/)).toBeNull();
+});
+
+const kept = () => [...h.copies.values()].map((c) => [c.page, c.text]);
+
+it('keeps one copy of the page that was in use, which an agent can’t write over', async () => {
+	h.copies.set('older', { page: 'a.html', text: 'older' });
+	h.copies.set('other page', { page: 'b.html', text: 'b' });
+	show('/p/a.html', '/p/a-v2.html');
+	await user.click(await useIt());
+	expect(await screen.findByText(/A copy of the earlier a is kept/)).toBeTruthy();
+	await waitFor(() =>
+		expect(kept()).toEqual([
+			['b.html', 'b'],
+			['a.html', '<h1>a.html</h1>'],
+		])
+	);
+	h.disk.set('/p/a-v2.html', 'the agent’s');
+	h.disk.set('/p/a.html', 'the agent’s');
+	expect(kept()).toHaveLength(2);
+});
+
+it('Undo works without the copy, and leaves it alone', async () => {
+	show('/p/a.html', '/p/a-v2.html');
+	await user.click(await useIt());
+	await user.click(await screen.findByRole('button', { name: 'Undo' }));
+	await waitFor(() => expect(read('/p/a.html')).toBe('<h1>a.html</h1>'));
+	expect(kept()).toEqual([['a.html', '<h1>a.html</h1>']]);
+
+	await user.click(await useIt());
+	await screen.findByRole('button', { name: 'Undo' });
+	h.copies.clear();
+	await user.click(screen.getByRole('button', { name: 'Undo' }));
+	await waitFor(() => expect(read('/p/a.html')).toBe('<h1>a.html</h1>'));
+});
+
+it('no copy, no swap: the reason is said', async () => {
+	h.keepFails = 'the copy could not be saved: No space left on device';
+	h.copies.set('older', { page: 'a.html', text: 'older' });
+	show('/p/a.html', '/p/a-v2.html');
+	await user.click(await useIt());
+	expect(
+		await screen.findByText(/weren’t swapped\. the copy could not be saved: No space/)
+	).toBeTruthy();
+	expect(read('/p/a.html')).toBe('<h1>a.html</h1>');
+	expect(kept()).toEqual([['a.html', 'older']]);
+});
+
+it('a swap that breaks off after the copy keeps the older copy too', async () => {
+	h.copies.set('older', { page: 'a.html', text: 'older' });
+	show('/p/a.html', '/p/a-v2.html');
+	const button = await useIt();
+	h.failRename = 1;
+	await user.click(button);
+	await screen.findByText(/weren’t swapped/);
+	expect(kept()).toEqual([
+		['a.html', 'older'],
+		['a.html', '<h1>a.html</h1>'],
+	]);
+});
+
+it('a member’s swap never deletes a copy; who may not write can’t swap', async () => {
+	h.mayNot = { changes_delete_copies: 'Only the owner can do this.' };
+	h.copies.set('older', { page: 'a.html', text: 'older' });
+	show('/p/a.html', '/p/a-v2.html');
+	await user.click(await useIt());
+	await screen.findByRole('button', { name: 'Undo' });
+	expect(kept().map(([, text]) => text)).toEqual(['older', '<h1>a.html</h1>']);
+	cleanup();
+
+	h.mayNot = { page_copy_keep: 'You can only look at this project.' };
+	show('/p/a.html', '/p/a-v2.html');
+	expect(await screen.findByText('You can only look at this project.')).toBeTruthy();
+	const before = read('/p/a.html');
+	await user.click(await useIt());
+	expect(read('/p/a.html')).toBe(before);
+	expect(kept()).toHaveLength(2);
+});
+
+it('put back: a new version, never over one that is there; deleting asks first', async () => {
+	h.copies.set('c', { page: 'a.html', text: 'the old page' });
+	const place = { root: '/p', rel: 'a.html', inProject: true };
+	const { rerender } = render(<div />);
+	const client = new QueryClient();
+	rerender(
+		<QueryClientProvider client={client}>
+			<KeptCopy place={place} now={2} />
+		</QueryClientProvider>
+	);
+	await user.click(await screen.findByRole('button', { name: 'Put it back' }));
+	await waitFor(() => expect(read('/p/a-v4.html')).toBe('the old page'));
+	for (const p of PATHS) expect(read(p)).toBe(`<h1>${nameOf(p)}</h1>`);
+	await waitFor(() =>
+		expect((screen.getByRole('button', { name: 'Delete…' }) as HTMLButtonElement).disabled).toBe(
+			false
+		)
+	);
+	await user.click(screen.getByRole('button', { name: 'Delete…' }));
+	expect(kept()).toHaveLength(1);
+	await user.click(await screen.findByRole('button', { name: 'Delete copy' }));
+	await waitFor(() => expect(kept()).toHaveLength(0));
 });

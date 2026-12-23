@@ -5,12 +5,23 @@
 // and nothing here can stop that. So Undo looks first: it only swaps back what
 // the swap left.
 //
-// Keeping a copy of the version before the swap would be one more step at the
-// marked place in `takeIntoUse`; nothing else here depends on it.
+// The page that was in use is copied to the app's own data first (`kept-copy.tsx`
+// shows it). Undo needs no copy and leaves it alone.
 
 import { pathKey, splitPath } from '@/lib/paths/spelling';
-import { type FileEntry, fsRead, fsRename } from '@/lib/tauri-cmd';
+import {
+	changesCopies,
+	changesDeleteCopies,
+	type FileEntry,
+	fsList,
+	fsRead,
+	fsRename,
+	pageCopyKeep,
+	pageCopyPutBack,
+	type SavedCopy,
+} from '@/lib/tauri-cmd';
 import { swapWithMain } from './density/make-main';
+import type { PagePlace } from './page-place';
 import { nextVariantName } from './version-strip';
 
 const nameOf = (path: string) => splitPath(path).name;
@@ -25,12 +36,59 @@ export interface Swapped {
 	holds: { main: Uint8Array; version: Uint8Array };
 }
 
-/** `version` gets the main page's name, and the main page the version's. */
-export async function takeIntoUse(version: string, main: string): Promise<Swapped> {
+/** `version` gets the main page's name, and the main page the version's. Rejects,
+ *  with nothing swapped, when the main page couldn't be copied first. */
+export async function takeIntoUse(
+	version: string,
+	main: string,
+	{ root, rel }: PagePlace,
+	/** False for a member of a shared project: only its owner deletes copies. */
+	mayDeleteCopies: boolean
+): Promise<Swapped> {
+	const copy = await pageCopyKeep(root, rel);
 	const [v, m] = await Promise.all([bytesOf(version), bytesOf(main)]);
-	// A copy to keep would be made here.
 	await swapWithMain(version, main);
+	// One is kept. The older one goes only now: had the swap failed, it would be
+	// the only copy of an earlier page. If this fails there are two, until the
+	// next swap.
+	if (mayDeleteCopies) {
+		try {
+			const older = copiesOf(await changesCopies(root), rel).filter((c) => c.id !== copy);
+			if (older.length > 0) {
+				await changesDeleteCopies(
+					root,
+					older.map((c) => c.id)
+				);
+			}
+		} catch (e) {
+			console.warn('[studio] an older copy is still there', e);
+		}
+	}
 	return { main, version, holds: { main: v, version: m } };
+}
+
+/** The copies kept of this page, newest first. */
+export const copiesOf = (all: readonly SavedCopy[], rel: string): SavedCopy[] =>
+	all.filter((c) => c.why === 'swapped' && c.files.length === 1 && c.files[0] === rel);
+
+/** Put a kept copy back as the next free version. Never over a file. Resolves to
+ *  its name. */
+export async function putCopyBack(root: string, copy: SavedCopy): Promise<string> {
+	const page = copy.files[0] ?? '';
+	const { dir, name: mainName } = splitPath(page);
+	const top = root.replace(/[\\/]+$/, '');
+	const taken = (await fsList(page.includes('/') ? `${top}/${dir}` : root)).map((e) => e.name);
+	for (let tries = 0; tries < 50; tries++) {
+		const name = nextVariantName(mainName, taken);
+		try {
+			await pageCopyPutBack(root, copy.id, name);
+			return name;
+		} catch (e) {
+			if (!String(e instanceof Error ? e.message : e).includes('already exists')) throw e;
+			taken.push(name);
+		}
+	}
+	throw new Error('No free name was found.');
 }
 
 /** Rejects, with nothing changed, when either file was written since. */

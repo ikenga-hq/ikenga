@@ -268,6 +268,7 @@ export function StudioLoupe({ path, paneId }: StudioLoupeProps) {
 				{tab === 'details' && (
 					<DetailsTab
 						path={path}
+						mainPath={versions.versions.find((v) => v.isCanonical)?.path ?? path}
 						file={versions.versions.find(
 							(v) => versions.known && pathKey(v.path) === pathKey(path)
 						)}

@@ -21,6 +21,7 @@ import { useSeatRoster } from '@/shell/companion/seat-roster';
 import { useSessionStates } from '@/shell/companion/session-state';
 import { hasUnsavedEditsUnder } from '@/shell/explorer/sections/file-ops';
 import { DifferenceList } from '../difference-list';
+import { usePlaceOf } from '../page-place';
 import { InterruptedSwap } from '../interrupted-swap';
 import { pickRenderer } from '../renderers';
 import { StudioNotice } from '../studio-notice';
@@ -43,7 +44,8 @@ export function StudioCompare({ paneId, a, b }: { paneId: string; a: string; b: 
 		...roster.seats.map((s) => `seat:${s.id}`),
 		...roster.unseated.map((u) => `session:${u.id}`),
 	].some((key) => of(key).group === 'working');
-	const mayNotWrite = useMayNot()('fs_rename');
+	const mayNot = useMayNot();
+	const mayNotWrite = mayNot('fs_rename') ?? mayNot('page_copy_keep');
 	// Subscribed to for the check below: it reads the same store.
 	useEditingStore((s) => s.sessions);
 	const [busy, setBusy] = useState(false);
@@ -58,6 +60,8 @@ export function StudioCompare({ paneId, a, b }: { paneId: string; a: string; b: 
 
 	const main = mainOf(a, b);
 	const version = main === null ? null : samePath(main, a) ? b : a;
+	const place = usePlaceOf(main ?? a);
+	const mayDeleteCopies = mayNot('changes_delete_copies') === null;
 	const unsaved = [a, b].filter(hasUnsavedEditsUnder).map(nameOf);
 	const mayNotSwap =
 		mayNotWrite ??
@@ -80,7 +84,7 @@ export function StudioCompare({ paneId, a, b }: { paneId: string; a: string; b: 
 	const use = () => {
 		if (!version || !main || mayNotSwap || busy) return;
 		void act(
-			async () => setSwapped(await takeIntoUse(version, main)),
+			async () => setSwapped(await takeIntoUse(version, main, place, mayDeleteCopies)),
 			'The names weren’t swapped.'
 		);
 	};
@@ -150,7 +154,8 @@ export function StudioCompare({ paneId, a, b }: { paneId: string; a: string; b: 
 					]}
 				>
 					{nameOf(swapped.main)} is now what {nameOf(swapped.version)} was, and the other way round.
-					Comments stay with the name.
+					Comments stay with the name. A copy of the earlier {nameOf(swapped.main)} is kept: see its
+					Details.
 				</StudioNotice>
 			)}
 			<div
@@ -171,7 +176,7 @@ export function StudioCompare({ paneId, a, b }: { paneId: string; a: string; b: 
 				</div>
 				{version && (
 					<p className="shrink-0 text-xs text-muted-foreground">
-						“Use this version” swaps the two names. Nothing is deleted.
+						“Use this version” swaps the two names, and keeps a copy of the page in use first.
 						{working &&
 							' An agent is working now. If it is changing this page, wait until it is done: it can still save over the name it knows.'}
 					</p>

@@ -314,7 +314,9 @@ const ASKING = {
 	},
 };
 
-test('a comment for a session that asks you something waits for your answer, and goes with the page closed', async ({ page }) => {
+test('a comment for a session that asks you something waits for your answer, and goes with the page closed', async ({
+	page,
+}) => {
 	await boot(page, lead());
 	const studio = page.getByTestId('studio');
 	await expect(studio.getByRole('tab', { name: '@lead' })).toBeVisible();
@@ -388,6 +390,18 @@ for (const mode of ['dark', 'light'] as const) {
 		});
 		const { disk } = await boot(page, {
 			comment_list: [],
+			page_copy_keep: 'c1',
+			changes_copies: [
+				{
+					id: 'c1',
+					at: Date.now(),
+					why: 'swapped',
+					who: [],
+					files: ['pulse.html'],
+					bytes: 48_000,
+					restoredAt: null,
+				},
+			],
 			fs_list: {
 				__byArg: {
 					key: 'dir',
@@ -413,12 +427,21 @@ for (const mode of ['dark', 'light'] as const) {
 		await compare.getByRole('button', { name: 'Use this version' }).click();
 		await expect.poll(() => disk[PATH]).toContain('Splits to check');
 		expect(disk[V2]).toContain('Splits needing review');
+		await expect(compare.getByText(/A copy of the earlier pulse is kept/)).toBeVisible();
 		await compare.getByRole('button', { name: 'Undo' }).click();
 		await expect.poll(() => disk[PATH]).toContain('Splits needing review');
 
 		await page.setViewportSize({ width: 800, height: 700 });
 		expect(await compare.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+		await page.setViewportSize({ width: 1440, height: 900 });
 		await compare.getByRole('button', { name: 'Close pulse-v2' }).click();
-		await expect(page.getByTestId('studio')).toBeVisible();
+		await page.getByTestId('studio').getByRole('tab', { name: 'Details' }).click();
+		const kept = page.getByRole('region', { name: 'Kept copy' });
+		await expect(kept.getByRole('button', { name: 'Put it back' })).toBeVisible();
+		await page.screenshot({
+			path: dir
+				? path.join(dir, `kept-copy-${mode}.png`)
+				: info.outputPath(`kept-copy-${mode}.png`),
+		});
 	});
 }
