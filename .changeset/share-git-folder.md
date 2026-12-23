@@ -2,4 +2,4 @@
 "ikenga-desktop": patch
 ---
 
-People you share a project with can't write into its .git folder.
+People you share a project with can't open or change its .git folder.

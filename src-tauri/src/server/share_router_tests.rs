@@ -721,9 +721,10 @@ async fn changes_under_a_share_follow_the_role() {
     assert!(no["error"].as_str().unwrap().contains("must name the shared project"), "{no}");
 }
 
-/// Every command a member can write a path with, aimed at the project's `.git`.
+/// Every command a member can write a path with, aimed at the project's `.git`,
+/// and those that read a file.
 #[tokio::test]
-async fn no_command_of_a_share_writes_into_the_git_folder() {
+async fn no_command_of_a_share_gets_into_the_git_folder() {
     let c = child().await;
     const WRITER: &str = "files,sessions,dispatch,approve,install,settings";
     let git = |args: &[&str]| {
@@ -786,6 +787,18 @@ async fn no_command_of_a_share_writes_into_the_git_folder() {
         assert_eq!(snapshot(), before, "{cmd} {args}");
         assert!(c.project.join("docs/brief.md").exists(), "{cmd} {args}");
     }
+    for (cmd, path) in [
+        ("fs_read", at(".git/config")),
+        ("fs_read", ".git/HEAD".to_string()),
+        ("fs_stat", at(".git/config")),
+        ("fs_list", at(".git")),
+    ] {
+        let r = call_with_caps(&c, Some("operator"), WRITER, cmd, json!({ "path": path })).await;
+        assert_eq!(r["ok"], false, "{cmd} {path}: {r}");
+    }
+    let site = json!({ "rootDir": root, "filePath": at(".git/config") });
+    let r = call_with_caps(&c, Some("operator"), WRITER, "viewer_serve", site).await;
+    assert_eq!(r["ok"], false, "{r}");
     // What isn't in it is written as before, and git is read.
     let ok = json!({ "path": at("docs/new.md"), "content": "x" });
     let r = call_with_caps(&c, Some("operator"), WRITER, "fs_write", ok).await;
