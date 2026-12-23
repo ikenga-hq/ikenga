@@ -278,6 +278,39 @@ pub async fn kind(resolve: Resolve<'_>, path: &str) -> &'static str {
     }
 }
 
+/// For each of `names` in the folder `dir`, there or not: whether Git leaves it
+/// out of a commit. `None`: no repository, or no Git here. An error: it couldn't
+/// tell. Answers about names only, so a link in the folder isn't followed.
+pub async fn ignored(
+    resolve: Resolve<'_>,
+    dir: &str,
+    names: &[String],
+) -> Result<Vec<Option<bool>>, String> {
+    use std::path::Component;
+    let dir = resolve(dir)?;
+    if names.len() > 16 {
+        return Err("too many names".into());
+    }
+    let mut out = Vec::with_capacity(names.len());
+    for name in names {
+        let mut parts = Path::new(name).components();
+        if !matches!(
+            (parts.next(), parts.next()),
+            (Some(Component::Normal(_)), None)
+        ) {
+            return Err(format!("not a file name: {name}"));
+        }
+        // `./`: a name is never one of git's own signs.
+        out.push(
+            match super::git::ignores(&dir, &Path::new(".").join(name)).await {
+                Err(e) if e.starts_with("spawn git") => None,
+                r => r?,
+            },
+        );
+    }
+    Ok(out)
+}
+
 /// The desktop `fs_exists` contract: `true` only for a regular file the
 /// resolver accepts. A refused path is `false` whether or not it exists, so
 /// the answer outside the allowlist (or inside the daemon's own state) is a

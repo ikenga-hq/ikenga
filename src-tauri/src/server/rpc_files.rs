@@ -262,6 +262,17 @@ pub(super) async fn fs_kind(state: &AppState, args: &Value) -> RpcResponse {
     respond("fs_kind", r)
 }
 
+pub(super) async fn fs_ignored(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let dir: String = targ(args, &["dir"])?;
+        let names: Vec<String> = targ(args, &["names"])?;
+        state.path_guard.ready()?;
+        shared_fs::ignored(&read_resolver(state), &dir, &names).await
+    }
+    .await;
+    respond("fs_ignored", r)
+}
+
 /// The desktop's `fs_exists`: `true` for an allowlisted regular file, and
 /// `false` — not an error — for a refused path, exactly as the desktop
 /// command folds `resolve_allowlisted` failures (gap audit 2026-10-06 rank
@@ -1953,6 +1964,39 @@ mod tests {
     }
 
     // ── fs_kind / fs_mime ──────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn fs_ignored_says_what_git_leaves_out_of_a_commit() {
+        let d = daemon();
+        let r = &d.router;
+        let dir = s(&d.allowed);
+        let ask = |names: Value| json!({ "dir": dir, "names": names });
+        assert_eq!(ok(r, "fs_ignored", ask(json!([".env"]))).await, json!([null]));
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&d.allowed)
+            .status();
+        assert!(init.unwrap().success());
+        std::fs::write(d.allowed.join(".gitignore"), ".env\n*.local\n").unwrap();
+        assert_eq!(
+            ok(
+                r,
+                "fs_ignored",
+                ask(json!([".env", ".env.mine", ".env.mine.local", ":(glob)*"]))
+            )
+            .await,
+            json!([true, false, true, false])
+        );
+        for (dir, name) in [
+            (dir.clone(), "../outside/x"),
+            (dir.clone(), ".."),
+            (dir.clone(), ""),
+            (s(&d.outside), "secret.txt"),
+        ] {
+            let args = json!({ "dir": dir, "names": [name] });
+            err(r, "fs_ignored", args).await;
+        }
+    }
 
     #[tokio::test]
     async fn fs_kind_answers_the_desktop_kinds_and_missing_for_refusals() {

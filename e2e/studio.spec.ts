@@ -127,11 +127,11 @@ test('typing on the page waits for Save, and an agent’s save doesn’t take it
 
 	disk[PATH] = html(undefined, 'Checked today at 14:06');
 	await changed();
-	await expect(page.getByText(/Nothing has been saved/)).toBeVisible();
+	await expect(page.getByText(/Nothing of yours is lost/)).toBeVisible();
 	await page.waitForTimeout(300);
 	await expect(frame.getByRole('heading')).toContainText('Splits to check');
 
-	await page.getByRole('button', { name: 'Load theirs (discard my changes)' }).click();
+	await page.getByRole('button', { name: 'Discard mine' }).click();
 	await expect(frame.getByText('Checked today at 14:06')).toBeVisible();
 	await expect(frame.getByRole('heading')).toHaveText('Splits needing review');
 	await expect(unsaved(page)).toHaveCount(0);

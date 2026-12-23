@@ -13,10 +13,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/components/ui/utils';
 import { sessionKey, useEditingStore } from '@/lib/editing/editing-store';
-import { projectIdForCwd } from '@/lib/paths/project-root';
-import { pathKey } from '@/lib/paths/spelling';
 import { queryKeys } from '@/lib/query-keys';
-import { useShellStore } from '@/lib/shell/shell-store';
 import {
 	changesHistory,
 	changesLastBy,
@@ -33,19 +30,8 @@ import { useWho } from '@/shell/changes/use-changes';
 import { decodeForEdit, MAX_EDITABLE_BYTES } from '@/viewer/editing/text-document';
 import '@/shell/changes/changes.css';
 import { compare } from './compare';
-import { authorsOf, fromRoot, type HistoryRow, notText, rowsOf } from './versions';
-
-/** The project a file is in, and the file from there. */
-function useFileProject(path: string): { root: string; file: string } | null {
-	const projects = useShellStore((s) => s.projects);
-	const id = projectIdForCwd(
-		pathKey(path),
-		projects.map((p) => ({ id: p.id, roots: p.root_path ? [p.root_path] : [] }))
-	);
-	const root = projects.find((p) => p.id === id)?.root_path ?? null;
-	const file = fromRoot(path, root);
-	return root && file ? { root, file } : null;
-}
+import { useFileProject } from './file-project';
+import { authorsOf, type HistoryRow, notText, rowsOf } from './versions';
 
 interface VersionHistoryPanelProps {
 	path: string;

@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sessionKey, useEditingStore } from './editing-store';
-import { followDraft, handOverDraft, keepDraft, useNotKept } from './kept-drafts';
+import {
+	followDraft,
+	forgetOtherDraft,
+	handOverDraft,
+	keepDraft,
+	otherDrafts,
+	useNotKept,
+} from './kept-drafts';
 
 const PATH = '/w/a.html';
 const KEY = sessionKey(PATH, 'p1');
@@ -117,4 +124,12 @@ it('of two copies the newest is shown', () => {
 	put('', 'newer', 2);
 	followDraft(PATH, 'p1');
 	expect(store().claimStash(KEY, PATH, 'p1')?.draft).toBe('newer');
+	// The older one is offered, also after typing on, and until it is let go.
+	keepDraft(PATH, 'p1', { ...draft, draft: 'newer still' });
+	vi.advanceTimersByTime(300);
+	const others = otherDrafts(PATH, 'p1');
+	expect(others.map((o) => [o.draft.draft, o.at])).toEqual([['older', 1]]);
+	forgetOtherDraft(others[0] as (typeof others)[number]);
+	expect(otherDrafts(PATH, 'p1')).toEqual([]);
+	expect(kept()).toHaveLength(1);
 });

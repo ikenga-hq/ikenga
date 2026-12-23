@@ -2,10 +2,24 @@
 // (plans/file-editing): the read-only render is unchanged, and editing still
 // has the split live preview, the formatting controls and save.
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render as rtlRender,
+	screen,
+	waitFor,
+} from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useEditingStore } from '@/lib/editing/editing-store';
 import { MarkdownView } from './markdown-view';
+
+const client = new QueryClient();
+const wrapper = ({ children }: { children: React.ReactNode }) => (
+	<QueryClientProvider client={client}>{children}</QueryClientProvider>
+);
+const render = (ui: React.ReactElement) => rtlRender(ui, { wrapper });
 
 const h = vi.hoisted(() => ({
 	disk: new Map<string, string>(),
@@ -191,11 +205,11 @@ describe('MarkdownView — Format document and the file changing on disk', () =>
 		await flush();
 		// The formatted text is now unsaved edits on the old version, and the
 		// reload that followed sees the file moved on: the conflict choice.
-		await screen.findByText(/changed on disk since you opened it/);
+		await screen.findByText(/saved this file while you were editing/);
 		expect(src.value).toBe('# Notes\n\nold line\n');
 		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 		await flush();
-		await screen.findByText(/changed on disk since you opened it/);
+		await screen.findByText(/saved this file while you were editing/);
 		expect(tauri.fsWriteText).not.toHaveBeenCalled();
 		expect(h.disk.get('/d/n.md')).toBe('# Notes\n\nold line   \nAGENT ADDED THIS\n');
 	});

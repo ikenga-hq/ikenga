@@ -147,6 +147,7 @@ export const RPC_REQUIREMENTS: Readonly<Record<string, ArmRequirement>> = {
 	file_link_resolve: { caps: [], class: 'internal' },
 	fs_exists: { caps: ['files'], class: 'shared' },
 	fs_home: { caps: ['files'], class: 'owner' },
+	fs_ignored: { caps: ['files'], class: 'shared' },
 	fs_kind: { caps: ['files'], class: 'shared' },
 	fs_list: { caps: ['files'], class: 'shared' },
 	fs_mime: { caps: ['files'], class: 'shared' },

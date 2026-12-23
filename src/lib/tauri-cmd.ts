@@ -364,6 +364,8 @@ export interface FileReadResult {
 /** What became of a save. All but `saved` wrote nothing. */
 export interface SaveOutcome {
 	outcome: 'saved' | 'changed' | 'missing';
+	/** Of what was saved: the `expect` of a save over it. */
+	print?: string;
 }
 
 export async function fsRead(path: string): Promise<FileReadResult> {
@@ -402,6 +404,12 @@ export async function fsExists(path: string): Promise<boolean> {
  *  both not-found and allowlist-rejected. */
 export async function fsKind(path: string): Promise<'file' | 'dir' | 'missing'> {
 	return invoke('fs_kind', { path });
+}
+
+/** For each of `names` in the folder `dir`, there or not: whether Git leaves it
+ *  out of a commit. `null`: no repository. Rejects when Git couldn't tell. */
+export async function fsIgnored(dir: string, names: string[]): Promise<(boolean | null)[]> {
+	return invoke('fs_ignored', { dir, names });
 }
 
 export async function fsWrite(path: string, bytes: Uint8Array): Promise<void> {

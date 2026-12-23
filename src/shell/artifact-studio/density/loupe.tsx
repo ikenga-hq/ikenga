@@ -38,7 +38,7 @@ import { useWide } from '@/shell/artifact-studio/use-wide';
 import { useVersions, VersionStrip } from '@/shell/artifact-studio/version-strip';
 import { useMayNot } from '@/shell/automations/use-access';
 import { useTerminalStore } from '@/terminal/session-store';
-import { ConflictBanner } from '@/viewer/editing/conflict-banner';
+import { FileNotices } from '@/viewer/editing/file-notices';
 import { useTextDocument } from '@/viewer/editing/use-text-document';
 
 /** Pages carry their pictures inside them, so they get past the text editor's
@@ -331,16 +331,7 @@ export function StudioLoupe({ path, paneId }: StudioLoupeProps) {
 				]}
 				panel={wide ? null : { open: showTabs, toggle: () => setShowTabs((v) => !v) }}
 			/>
-			{doc.conflict && (dirty || typing) && (
-				<ConflictBanner
-					conflict={doc.conflict}
-					mine={doc.draft}
-					busy={busy !== null}
-					onKeepMine={() => void doc.keepMine()}
-					onLoadTheirs={() => void doc.loadTheirs()}
-					onDiscard={() => void doc.cancel()}
-				/>
-			)}
+			<FileNotices path={path} doc={doc} asking={dirty || typing} />
 			{doc.saveState.kind === 'error' && (
 				<StudioNotice
 					state="studio-save-error"
