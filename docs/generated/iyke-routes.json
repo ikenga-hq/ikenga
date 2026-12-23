@@ -4,7 +4,7 @@
   "stability": "unstable",
   "source": {
     "repo": "ikenga-hq/ikenga",
-    "version": "0.33.0",
+    "version": "0.34.0",
     "producer": "scripts/docs/iyke-routes.mjs",
     "path": "src-tauri/src/iyke/server.rs"
   },
@@ -262,6 +262,19 @@
         {
           "method": "POST",
           "path": "/iyke/focus"
+        }
+      ]
+    },
+    {
+      "group": "fs-roots",
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/iyke/fs-roots"
+        },
+        {
+          "method": "POST",
+          "path": "/iyke/fs-roots/add"
         }
       ]
     },
