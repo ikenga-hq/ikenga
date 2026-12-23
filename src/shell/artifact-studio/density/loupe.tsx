@@ -22,6 +22,7 @@ import { CommentPins } from '@/shell/artifact-studio/comment-pins';
 import { useComments } from '@/shell/artifact-studio/comments';
 import { DetailsTab } from '@/shell/artifact-studio/details-tab';
 import { domInspectorSlot } from '@/shell/artifact-studio/dom-inspector';
+import { InterruptedSwap } from '@/shell/artifact-studio/interrupted-swap';
 import type { PickResult } from '@/shell/artifact-studio/pick-result';
 import { pickRenderer } from '@/shell/artifact-studio/renderers';
 import { useSendTo } from '@/shell/artifact-studio/send-to';
@@ -33,6 +34,7 @@ import { StudioPromoteDialog } from '@/shell/artifact-studio/studio-promote-dial
 import { StudioSourceEditor } from '@/shell/artifact-studio/studio-source-editor';
 import { StudioTextEditMode } from '@/shell/artifact-studio/studio-text-edit-mode';
 import { UnplacedEdits, useUnplacedEdits } from '@/shell/artifact-studio/unplaced-edits';
+import { useWide } from '@/shell/artifact-studio/use-wide';
 import { useVersions, VersionStrip } from '@/shell/artifact-studio/version-strip';
 import { useMayNot } from '@/shell/automations/use-access';
 import { useTerminalStore } from '@/terminal/session-store';
@@ -50,21 +52,6 @@ type TabId = 'session' | 'code' | 'parts' | 'details';
 interface StudioLoupeProps {
 	path: string;
 	paneId: string;
-}
-
-function useWide() {
-	const [wide, setWide] = useState(true);
-	const seen = useRef<ResizeObserver | null>(null);
-	// A callback: the studio's box comes only once its page is read.
-	const box = useCallback((el: HTMLDivElement | null) => {
-		seen.current?.disconnect();
-		if (!el || typeof ResizeObserver === 'undefined') return;
-		seen.current = new ResizeObserver(
-			() => el.clientWidth > 0 && setWide(el.clientWidth >= BESIDE_FROM)
-		);
-		seen.current.observe(el);
-	}, []);
-	return { box, wide };
 }
 
 export function StudioLoupe({ path, paneId }: StudioLoupeProps) {
@@ -113,7 +100,7 @@ export function StudioLoupe({ path, paneId }: StudioLoupeProps) {
 	const [showTabs, setShowTabs] = useState(false);
 	const [splitOpen, setSplitOpen] = useState(false);
 	const [pick, setPick] = useState<{ pick: PickResult; at: { x: number; y: number } } | null>(null);
-	const { box, wide } = useWide();
+	const { box, wide } = useWide(BESIDE_FROM);
 
 	const comments = useComments(path);
 	const sending = useSendTo(path, paneId);
@@ -281,6 +268,7 @@ export function StudioLoupe({ path, paneId }: StudioLoupeProps) {
 				{tab === 'details' && (
 					<DetailsTab
 						path={path}
+						mainPath={versions.versions.find((v) => v.isCanonical)?.path ?? path}
 						file={versions.versions.find(
 							(v) => versions.known && pathKey(v.path) === pathKey(path)
 						)}
@@ -387,6 +375,7 @@ export function StudioLoupe({ path, paneId }: StudioLoupeProps) {
 					There’s no room to keep these edits if Ikenga closes. Save them soon.
 				</StudioNotice>
 			)}
+			<InterruptedSwap found={versions} />
 			<UnplacedEdits edits={unplaced.edits} onDismiss={(id) => unplaced.set(id, null)} />
 			<div className="min-h-0 flex-1 overflow-hidden">
 				<PanelGroup direction="horizontal" autoSaveId="studio-page">

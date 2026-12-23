@@ -111,6 +111,33 @@ impl PaDb {
             .synchronous(SqliteSynchronous::Normal)
     }
 
+    /// Open a fresh, dedicated connection to the same database file, for the
+    /// per-package DB sandbox (`pkg/db_authorizer.rs`). It is used once, has an
+    /// `sqlite3_set_authorizer` installed on it, runs one package statement, and
+    /// is dropped — so the authorizer can never leak onto a pooled connection
+    /// that other shell code reuses. `read_only` opens it read-only (the query
+    /// path) so a write is impossible even before the authorizer sees it; the
+    /// write path opens it read-write. WAL + `busy_timeout` are the same as the
+    /// pools, so a write serialises against the writer pool via SQLite's own WAL
+    /// lock rather than deadlocking. The schema/WAL are guaranteed because the
+    /// writer pool is initialised first.
+    pub(crate) async fn scoped_connection(
+        &self,
+        read_only: bool,
+    ) -> Result<sqlx::sqlite::SqliteConnection, String> {
+        use sqlx::Connection;
+        // Make sure WAL + schema are in place (writer pool owns that).
+        self.ensure_pool().await?;
+        let opts = self
+            .connect_options()
+            .read_only(read_only)
+            // A dedicated connection never creates the file; the writer did.
+            .create_if_missing(false);
+        sqlx::sqlite::SqliteConnection::connect_with(&opts)
+            .await
+            .map_err(|e| format!("sqlite scoped connect: {e}"))
+    }
+
     /// Return the serialized **writer** pool, lazily building it (and applying
     /// migrations) on first use. Signature is unchanged from the pre-WP-01
     /// single-pool design — every existing caller keeps working, and writes are
@@ -712,6 +739,12 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0077_change_authors",
         include_str!("../migrations/0077_change_authors.sql"),
     ),
+    // host-backed per-package storage
+    (
+        78,
+        "0078_pkg_local_storage",
+        include_str!("../migrations/0078_pkg_local_storage.sql"),
+    ),
 ];
 
 /// Embedded migration set, kept in lockstep with `migrations/*.sql`. Tracked
@@ -923,7 +956,7 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn bind_params<'q>(
+pub(crate) fn bind_params<'q>(
     mut q: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>>,
     params: &'q [Value],
 ) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>> {
@@ -1019,8 +1052,6 @@ pub struct ExecResult {
 /// pool, then runs on the dedicated multi-connection reader pool so reads run
 /// concurrently with the serialized writer (WP-01).
 pub async fn query_json(db: &PaDb, sql: &str, params: &[Value]) -> Result<Vec<Value>, String> {
-    use sqlx::{Column, Row, TypeInfo, ValueRef};
-
     // Read-only guard: `db_query` must never mutate. Reject anything that isn't
     // a SELECT/WITH read before it touches the reader pool.
     if !is_read_only_sql(sql) {
@@ -1036,46 +1067,44 @@ pub async fn query_json(db: &PaDb, sql: &str, params: &[Value]) -> Result<Vec<Va
 
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        let mut obj = Map::new();
-        for (i, col) in row.columns().iter().enumerate() {
-            let name = col.name().to_string();
-            let raw = row.try_get_raw(i).map_err(|e| format!("get_raw: {e}"))?;
-            let val = if raw.is_null() {
-                Value::Null
-            } else {
-                match raw.type_info().name() {
-                    "INTEGER" | "INT" | "BIGINT" => row
-                        .try_get::<i64, _>(i)
-                        .ok()
-                        .map(Value::from)
-                        .unwrap_or(Value::Null),
-                    "REAL" | "FLOAT" | "DOUBLE" => row
-                        .try_get::<f64, _>(i)
-                        .ok()
-                        .and_then(|v| serde_json::Number::from_f64(v).map(Value::Number))
-                        .unwrap_or(Value::Null),
-                    "BOOLEAN" => row
-                        .try_get::<bool, _>(i)
-                        .ok()
-                        .map(Value::Bool)
-                        .unwrap_or(Value::Null),
-                    "BLOB" => row
-                        .try_get::<Vec<u8>, _>(i)
-                        .ok()
-                        .map(|b| Value::Array(b.into_iter().map(Value::from).collect()))
-                        .unwrap_or(Value::Null),
-                    _ => row
-                        .try_get::<String, _>(i)
-                        .ok()
-                        .map(Value::String)
-                        .unwrap_or(Value::Null),
-                }
-            };
-            obj.insert(name, val);
-        }
-        out.push(Value::Object(obj));
+        out.push(row_to_json(&row)?);
     }
     Ok(out)
+}
+
+/// One SQLite row → a JSON object keyed by column name. Shared by `query_json`
+/// and the per-package authorized query path (`pkg/db_authorizer.rs`) so the two
+/// never drift in how they type-map a value.
+pub(crate) fn row_to_json(row: &sqlx::sqlite::SqliteRow) -> Result<Value, String> {
+    use sqlx::{Column, Row, TypeInfo, ValueRef};
+    let mut obj = Map::new();
+    for (i, col) in row.columns().iter().enumerate() {
+        let name = col.name().to_string();
+        let raw = row.try_get_raw(i).map_err(|e| format!("get_raw: {e}"))?;
+        let val = if raw.is_null() {
+            Value::Null
+        } else {
+            match raw.type_info().name() {
+                "INTEGER" | "INT" | "BIGINT" => {
+                    row.try_get::<i64, _>(i).ok().map(Value::from).unwrap_or(Value::Null)
+                }
+                "REAL" | "FLOAT" | "DOUBLE" => row
+                    .try_get::<f64, _>(i)
+                    .ok()
+                    .and_then(|v| serde_json::Number::from_f64(v).map(Value::Number))
+                    .unwrap_or(Value::Null),
+                "BOOLEAN" => row.try_get::<bool, _>(i).ok().map(Value::Bool).unwrap_or(Value::Null),
+                "BLOB" => row
+                    .try_get::<Vec<u8>, _>(i)
+                    .ok()
+                    .map(|b| Value::Array(b.into_iter().map(Value::from).collect()))
+                    .unwrap_or(Value::Null),
+                _ => row.try_get::<String, _>(i).ok().map(Value::String).unwrap_or(Value::Null),
+            }
+        };
+        obj.insert(name, val);
+    }
+    Ok(Value::Object(obj))
 }
 
 /// Run a statement on the serialized writer pool. No read-only guard — this

@@ -147,19 +147,14 @@ describe('the approval sheet', () => {
 	it('a review says each thing it asks for, with exactly what', () => {
 		const item = makeItem();
 		renderWithClient(
-			<NgwaTrustSheet
-				open={true}
-				onOpenChange={vi.fn()}
-				item={item}
-				mode="review"
-			/>
+			<NgwaTrustSheet open={true} onOpenChange={vi.fn()} item={item} mode="review" />
 		);
 
 		const sheet = screen.getByRole('dialog', { name: 'Allow Test Package to run?' });
 		for (const [says, exact] of [
 			['Run a program on this computer', 'cargo build'],
 			['Write files outside its own folder', '/var/log'],
-			['Reach a website', 'api.github.com'],
+			['Says it uses a website', 'api.github.com'],
 			['Read a saved key, by name', 'SECRET_TOKEN'],
 		]) {
 			expect(within(sheet).getByText(says)).toBeDefined();
@@ -205,7 +200,9 @@ describe('the approval sheet', () => {
 			/>
 		);
 
-		expect(screen.getByRole('dialog', { name: 'Test Package tried something it may not' })).toBeDefined();
+		expect(
+			screen.getByRole('dialog', { name: 'Test Package tried something it may not' })
+		).toBeDefined();
 		const tried = document.querySelector('[data-violation-target]');
 		expect(tried?.textContent).toContain('run a program');
 		expect(tried?.textContent).toContain('rm -rf /');
@@ -321,7 +318,9 @@ describe('the approval sheet on a server that doesn’t check packages', () => {
 		expect(screen.queryByRole('heading', { name: 'It will be able to' })).toBeNull();
 		expect(screen.getByText('git *')).toBeDefined();
 
-		const grant = document.body.querySelector<HTMLButtonElement>('[data-act="grant"]') as HTMLButtonElement;
+		const grant = document.body.querySelector<HTMLButtonElement>(
+			'[data-act="grant"]'
+		) as HTMLButtonElement;
 		expect(grant.disabled).toBe(true);
 		expect(grant.title).toMatch(/Not available on this server/);
 		fireEvent.click(grant);
@@ -338,19 +337,28 @@ describe('the approval sheet on a server that doesn’t check packages', () => {
 			'we don’t know what it asks for'
 		);
 		expect(document.body.textContent).not.toContain('does not ask');
-		expect(document.body.querySelector<HTMLButtonElement>('[data-act="grant"]')?.disabled).toBe(true);
+		expect(document.body.querySelector<HTMLButtonElement>('[data-act="grant"]')?.disabled).toBe(
+			true
+		);
 	});
 
 	it('one that asks for nothing says so', () => {
 		const item = makeItem({
-			trust: unavailableTrust({ shell_execute: [], fs_write_outside_sandbox: [], net: [], vault_keys: [] }),
+			trust: unavailableTrust({
+				shell_execute: [],
+				fs_write_outside_sandbox: [],
+				net: [],
+				vault_keys: [],
+			}),
 		});
 		renderWithClient(
 			<NgwaTrustSheet open={true} onOpenChange={vi.fn()} item={item} mode="review" />
 		);
 		expect(document.body.textContent).toMatch(
-			/It does not ask to run programs, to write files outside its own folder, to reach websites or to read your saved keys/
+			/It does not ask to run programs, to write files outside its own folder or to read your saved keys/
 		);
-		expect(document.body.querySelector<HTMLButtonElement>('[data-act="grant"]')?.disabled).toBe(true);
+		expect(document.body.querySelector<HTMLButtonElement>('[data-act="grant"]')?.disabled).toBe(
+			true
+		);
 	});
 });

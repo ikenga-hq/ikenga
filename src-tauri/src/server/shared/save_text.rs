@@ -245,26 +245,48 @@ fn like(old: &Path, new: &Path) -> io::Result<bool> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn like(old: &Path, new: &Path) -> io::Result<bool> {
-    // Access lists are among these. A label the system puts on every new file
-    // is on both.
-    let of = |p: &Path| -> io::Result<Vec<u8>> {
-        let p = c_path(p)?;
-        // SAFETY: `p` is NUL-terminated; a null buffer of size 0 asks for the size.
-        let n = unsafe { libc::listxattr(p.as_ptr(), std::ptr::null_mut(), 0) };
-        if n <= 0 {
-            // None, or a file system without them.
-            return Ok(Vec::new());
-        }
-        let mut names = vec![0u8; n as usize];
-        // SAFETY: the buffer is as long as said.
-        let n = unsafe { libc::listxattr(p.as_ptr(), names.as_mut_ptr().cast(), names.len()) };
+    // Access lists are among these, and a new file can get one from its folder
+    // that lets in other people than this file's own does. So what each says
+    // counts, not only that it is there.
+    Ok(attributes(old)? == attributes(new)?)
+}
+
+/// Every attribute of `p` with its value, in the order of their names.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn attributes(p: &Path) -> io::Result<std::collections::BTreeMap<Vec<u8>, Vec<u8>>> {
+    let p = c_path(p)?;
+    // Asked for its size first, and an error if it grew since.
+    let read = |ask: &dyn Fn(*mut libc::c_void, usize) -> isize| -> io::Result<Vec<u8>> {
+        let n = ask(std::ptr::null_mut(), 0);
         if n < 0 {
             return Err(io::Error::last_os_error());
         }
-        names.truncate(n as usize);
-        Ok(names)
+        let mut b = vec![0u8; n as usize];
+        if n > 0 {
+            let n = ask(b.as_mut_ptr().cast(), b.len());
+            if n < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            b.truncate(n as usize);
+        }
+        Ok(b)
     };
-    Ok(of(old)? == of(new)?)
+    // SAFETY: `p` is NUL-terminated, and the buffer is as long as said.
+    let names = match read(&|b, n| unsafe { libc::listxattr(p.as_ptr(), b.cast(), n) }) {
+        // A file system without them.
+        Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => return Ok(Default::default()),
+        names => names?,
+    };
+    names
+        .split(|b| *b == 0)
+        .filter(|n| !n.is_empty())
+        .map(|name| {
+            let c = std::ffi::CString::new(name)?;
+            // SAFETY: as above, and so is `c`.
+            let value = read(&|b, n| unsafe { libc::getxattr(p.as_ptr(), c.as_ptr(), b, n) })?;
+            Ok((name.to_vec(), value))
+        })
+        .collect()
 }
 
 #[cfg(unix)]

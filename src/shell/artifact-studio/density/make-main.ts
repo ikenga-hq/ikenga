@@ -1,6 +1,7 @@
 // "Make main" at compare density: swap the file names of a version and the
 // main version of its family, on disk.
 
+import { pathKey, splitPath } from '@/lib/paths/spelling';
 import { fsRename } from '@/lib/tauri-cmd';
 import { versionStem } from '@/shell/artifact-studio/version-strip';
 
@@ -12,11 +13,11 @@ interface PathParts {
 }
 
 function split(path: string): PathParts {
-	const slash = path.lastIndexOf('/');
-	const name = slash >= 0 ? path.slice(slash + 1) : path;
+	// One spelling for the folder: it is compared, and Windows has several.
+	const { dir, name } = splitPath(pathKey(path));
 	const dot = name.lastIndexOf('.');
 	return {
-		dir: slash >= 0 ? path.slice(0, slash) : '.',
+		dir,
 		name,
 		stem: dot > 0 ? name.slice(0, dot) : name,
 		ext: dot > 0 ? name.slice(dot) : '',

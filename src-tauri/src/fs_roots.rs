@@ -16,12 +16,12 @@ use std::sync::{Arc, OnceLock, RwLock};
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 
-/// Defaults seeded into the JSON file on first run.
+/// What a set loaded without a seed starts from: nothing.
 ///
-/// Empty by design: a fresh install has no FS allowlist until the user
-/// adds a root via the onboarding wizard's "Project & file roots" step or
-/// Settings → Storage → File roots. The empty-state UI in
-/// `routes/onboarding/roots-body.tsx` already explains the consequence.
+/// Every real caller passes a seed instead ([`FsRoots::load_seeded`]): the
+/// desktop and a T1 principal child seed the user's home folder, and only T0
+/// (a server shared by whoever holds its token) keeps no seed. Users widen or
+/// narrow the list in Settings → Storage → Folders you can open.
 pub const DEFAULT_ROOTS: &[&str] = &[];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +45,29 @@ struct Entry {
     /// (e.g. a brand-new project dir the user is about to create), and
     /// `canonicalize` errors in that case.
     resolved: PathBuf,
+    /// Whether `resolved` is what the OS calls it. False while the folder isn't
+    /// there: not made yet, or on a drive that comes up after Ikenga did. The
+    /// paths checked against it are always canonical (`\\?\B:\work` on
+    /// Windows), so until then it matches none of them ([`FsRoots::settle`]).
+    settled: bool,
+}
+
+impl Entry {
+    fn of(input: &str) -> Result<Self> {
+        let named = expand_input(input)?;
+        // Best-effort canonicalize so /private symlink prefixes on macOS (where
+        // /Users canonicalizes through /System/Volumes/Data) line up with the
+        // paths returned by `canonicalize` inside `resolve_allowlisted`.
+        let (resolved, settled) = match named.canonicalize() {
+            Ok(p) => (p, true),
+            Err(_) => (named, false),
+        };
+        Ok(Self {
+            input: input.to_string(),
+            resolved,
+            settled,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -59,6 +82,8 @@ pub struct FsRoots {
     /// What [`FsRoots::reset`] restores: the seed this set was loaded with,
     /// or [`DEFAULT_ROOTS`] when it had none.
     defaults: Vec<String>,
+    /// See [`FsRoots::seeded_on_load`].
+    seeded_on_load: bool,
     state: RwLock<State>,
 }
 
@@ -66,39 +91,31 @@ static CURRENT: OnceLock<Arc<FsRoots>> = OnceLock::new();
 
 /// Resolve `~/` / env vars and turn into an absolute path. Does *not* require
 /// the path to exist (defaults seed paths the user may not have created yet).
-fn resolve_input(input: &str) -> Result<PathBuf> {
+fn expand_input(input: &str) -> Result<PathBuf> {
     let expanded = shellexpand::full(input)
         .map(|c| c.into_owned())
         .map_err(|e| anyhow!("expand {input}: {e}"))?;
-    let mut p = PathBuf::from(&expanded);
-    if !p.is_absolute() {
-        p = std::env::current_dir()
-            .context("current_dir for relative root")?
-            .join(p);
+    let p = PathBuf::from(&expanded);
+    if p.is_absolute() {
+        return Ok(p);
     }
-    // Best-effort canonicalize so /private symlink prefixes on macOS (where
-    // /Users canonicalizes through /System/Volumes/Data) line up with the
-    // paths returned by `canonicalize` inside `resolve_allowlisted`.
-    Ok(p.canonicalize().unwrap_or(p))
+    Ok(std::env::current_dir()
+        .context("current_dir for relative root")?
+        .join(p))
 }
 
 fn entries_of<S: AsRef<str>>(inputs: &[S]) -> Vec<Entry> {
     inputs
         .iter()
-        .filter_map(|s| {
-            let resolved = resolve_input(s.as_ref()).ok()?;
-            Some(Entry {
-                input: s.as_ref().to_string(),
-                resolved,
-            })
-        })
+        .filter_map(|s| Entry::of(s.as_ref()).ok())
         .collect()
 }
 
 impl FsRoots {
-    /// Load from disk, seeding defaults if the file is missing. The desktop's
-    /// loader; the daemon always goes through [`FsRoots::load_seeded`].
-    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    /// Load from disk with no seed ([`DEFAULT_ROOTS`]). Both the desktop and
+    /// the daemon go through [`FsRoots::load_seeded`] now; this stays for
+    /// tests and any caller that wants an unseeded set.
+    #[allow(dead_code)]
     pub fn load(file: PathBuf) -> Result<Self> {
         Self::load_seeded(file, Vec::new())
     }
@@ -125,7 +142,8 @@ impl FsRoots {
         } else {
             seed
         };
-        let (inputs, initialized) = if !initialized && inputs.is_empty() && !defaults.is_empty() {
+        let seeded_on_load = !initialized && inputs.is_empty() && !defaults.is_empty();
+        let (inputs, initialized) = if seeded_on_load {
             tracing::info!("[fs_roots] seeding {} with {defaults:?}", file.display());
             (defaults.clone(), true)
         } else {
@@ -135,6 +153,7 @@ impl FsRoots {
         let roots = Self {
             file,
             defaults,
+            seeded_on_load,
             state: RwLock::new(State {
                 entries: entries_of(&inputs),
                 initialized,
@@ -161,8 +180,24 @@ impl FsRoots {
         guard.entries.iter().map(|e| e.input.clone()).collect()
     }
 
+    /// Look again at the roots that weren't there when they were read.
+    fn settle(&self) {
+        let waits = |s: &State| s.entries.iter().any(|e| !e.settled);
+        if !waits(&self.state.read().expect("fs_roots state poisoned")) {
+            return;
+        }
+        let mut guard = self.state.write().expect("fs_roots state poisoned");
+        for e in guard.entries.iter_mut().filter(|e| !e.settled) {
+            if let Ok(now) = e.resolved.canonicalize() {
+                e.resolved = now;
+                e.settled = true;
+            }
+        }
+    }
+
     /// Return true if `path` (already canonicalized) is under any active root.
     pub fn is_allowed(&self, path: &Path) -> bool {
+        self.settle();
         let guard = self.state.read().expect("fs_roots state poisoned");
         guard.entries.iter().any(|e| path.starts_with(&e.resolved))
     }
@@ -172,6 +207,7 @@ impl FsRoots {
     /// `fs_trash`) on such a path would move a whole root away; `is_allowed`
     /// alone cannot see that, because a root counts as inside itself.
     pub fn root_within(&self, path: &Path) -> Option<PathBuf> {
+        self.settle();
         let guard = self.state.read().expect("fs_roots state poisoned");
         guard
             .entries
@@ -187,19 +223,37 @@ impl FsRoots {
         if trimmed.is_empty() {
             return Err(anyhow!("path is empty"));
         }
-        let resolved = resolve_input(trimmed)?;
+        let new = Entry::of(trimmed)?;
         self.mutate(|entries| {
             if entries
                 .iter()
-                .any(|e| e.input == trimmed || e.resolved == resolved)
+                .any(|e| e.input == trimmed || e.resolved == new.resolved)
             {
                 return;
             }
-            entries.push(Entry {
-                input: trimmed.to_string(),
-                resolved,
-            });
+            entries.push(new);
         })
+    }
+
+    /// Whether this load applied the seed: the list had never been set up,
+    /// so this boot is its first. The desktop uses it to add project folders
+    /// that sit outside the seed exactly once, never on a later boot, where
+    /// it would undo a removal the user made.
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    pub fn seeded_on_load(&self) -> bool {
+        self.seeded_on_load
+    }
+
+    /// Whether the folder `input` names (expanded like [`FsRoots::add`]
+    /// expands it) is already inside an active root, the root itself
+    /// included. Blank input is never covered.
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    pub fn covers(&self, input: &str) -> Result<bool> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        Ok(self.is_allowed(&Entry::of(trimmed)?.resolved))
     }
 
     /// Remove a root by its user-input string (the same string the UI shows).
@@ -419,6 +473,80 @@ mod tests {
         assert!(roots.add(&extra.to_string_lossy()).is_err());
         assert!(roots.list_inputs().is_empty());
         assert!(!roots.is_allowed(&extra.canonicalize().unwrap()));
+    }
+
+    /// The desktop's first boot on an install that never set its list up
+    /// (`{"roots": []}`, no flag): the home seed applies and the load says
+    /// so; the next boot, and a set that was already configured, do not.
+    #[test]
+    fn seeded_on_load_is_true_only_on_the_seeding_boot() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let seed = vec![home.to_string_lossy().to_string()];
+        let file = dir.path().join("fs_roots.json");
+        std::fs::write(&file, r#"{"roots": []}"#).unwrap();
+
+        let first = FsRoots::load_seeded(file.clone(), seed.clone()).unwrap();
+        assert!(first.seeded_on_load());
+        assert_eq!(first.list_inputs(), seed);
+        drop(first);
+        let second = FsRoots::load_seeded(file, seed.clone()).unwrap();
+        assert!(!second.seeded_on_load());
+
+        let configured = dir.path().join("configured.json");
+        std::fs::write(&configured, r#"{"roots": ["/work"]}"#).unwrap();
+        assert!(!FsRoots::load_seeded(configured, seed)
+            .unwrap()
+            .seeded_on_load());
+        let unseeded = FsRoots::load(dir.path().join("t0.json")).unwrap();
+        assert!(!unseeded.seeded_on_load());
+    }
+
+    /// A drive that comes up after the app: the root was read while it wasn't
+    /// there, and is under another name once it is (a link here; `\\?\B:\` for
+    /// `B:\` on Windows). It counts from then on, without a restart.
+    #[cfg(unix)]
+    #[test]
+    fn a_root_that_appears_later_counts_from_then_on() {
+        let dir = TempDir::new().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let real = base.join("real");
+        std::fs::create_dir_all(real.join("work")).unwrap();
+        let drive = base.join("drive");
+        let file = base.join("fs_roots.json");
+        let root = drive.join("work").to_string_lossy().to_string();
+        std::fs::write(&file, serde_json::json!({ "roots": [root] }).to_string()).unwrap();
+        let roots = FsRoots::load(file).unwrap();
+        let asked = real.join("work/a.txt");
+        assert!(!roots.is_allowed(&asked));
+
+        std::os::unix::fs::symlink(&real, &drive).unwrap();
+        assert!(roots.is_allowed(&asked));
+        assert_eq!(roots.root_within(&real), Some(real.join("work")));
+        assert!(!roots.is_allowed(&real.join("other")));
+        assert_eq!(roots.list_inputs(), vec![root], "spelled as it was");
+    }
+
+    /// `covers` answers "is this folder already allowed?" for the bridge's
+    /// add (no prompt needed) and the project backfill (nothing to add).
+    #[test]
+    fn covers_a_root_and_what_is_under_it_only() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let sub = root.join("sub");
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let roots = FsRoots::load(dir.path().join("fs_roots.json")).unwrap();
+        roots.add(&root.to_string_lossy()).unwrap();
+
+        assert!(roots.covers(&root.to_string_lossy()).unwrap());
+        assert!(roots
+            .covers(&format!(" {} ", sub.to_string_lossy()))
+            .unwrap());
+        assert!(!roots.covers(&other.to_string_lossy()).unwrap());
+        assert!(!roots.covers("  ").unwrap(), "blank is never covered");
     }
 
     #[test]

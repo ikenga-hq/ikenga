@@ -3,6 +3,8 @@ import { splitPath } from '@/lib/paths/spelling';
 import { onDay, sizeText } from '@/lib/work-lists/words';
 import { Facts } from '@/shell/work-lists/page';
 import { useLastChangedBy } from './last-changed-by';
+import { KeptCopy } from './kept-copy';
+import { usePlaceOf } from './page-place';
 import { StudioManifestEditor } from './studio-manifest-editor';
 import type { VersionEntry } from './version-strip';
 
@@ -10,6 +12,7 @@ const Code = ({ text }: { text: string }) => <span className="font-mono text-xs"
 
 export function DetailsTab({
 	path,
+	mainPath,
 	file,
 	now,
 	manifest,
@@ -17,6 +20,8 @@ export function DetailsTab({
 	onChange,
 }: {
 	path: string;
+	/** The page of its family that is in use. */
+	mainPath: string;
 	/** As its folder lists it; `undefined` until read. */
 	file: VersionEntry | undefined;
 	now: number;
@@ -25,6 +30,7 @@ export function DetailsTab({
 	onChange: (next: ArtifactManifest) => void;
 }) {
 	const { dir, name } = splitPath(path);
+	const mainPlace = usePlaceOf(mainPath);
 	const lastBy = useLastChangedBy(path);
 	const listed = file && file.modifiedMs > 0 ? file : null;
 	return (
@@ -38,6 +44,7 @@ export function DetailsTab({
 					['Changed', listed ? onDay(listed.modifiedMs, now) : 'Not known'],
 				]}
 			/>
+			<KeptCopy place={mainPlace} now={now} />
 			<StudioManifestEditor manifest={manifest} mayNotEdit={mayNotEdit} onChange={onChange} />
 		</div>
 	);
