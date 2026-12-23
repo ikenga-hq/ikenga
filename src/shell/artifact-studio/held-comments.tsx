@@ -17,8 +17,19 @@ import { errorText } from '@/lib/work-lists/words';
 import { useCommentsChanged } from './comments';
 import { asksYou, type SessionPlace, sendComment, usePlaces } from './send-to';
 
-/** Comment id → the session it is for. */
-type Held = Readonly<Record<string, string>>;
+/** `was`: how the comment stood when it was held. One that was sent before can be
+ *  sent again; only a change since then means that somebody dealt with it. */
+export interface HeldFor {
+	session: string;
+	was: string;
+}
+/** By comment id. */
+type Held = Readonly<Record<string, HeldFor>>;
+
+const standing = (c: Comment): string =>
+	JSON.stringify([c.status, c.sink, c.openingSessionId, c.acknowledgedAt]);
+/** Of a comment that nobody has sent or started. */
+const FRESH = JSON.stringify(['open', null, null, null]);
 
 /** Numbers are per workspace, and a shared one is someone else's. */
 function key(): string {
@@ -26,7 +37,16 @@ function key(): string {
 	return share ? `comments-held.${share}` : 'comments-held';
 }
 
-const stored = (): Held => keptText<Held>(key()) ?? {};
+function stored(): Held {
+	const all = keptText<Record<string, HeldFor | string>>(key()) ?? {};
+	return Object.fromEntries(
+		Object.entries(all).map(([id, h]) => [
+			id,
+			// Only the session was kept at first, and only of new ones.
+			typeof h === 'string' ? { session: h, was: FRESH } : h,
+		])
+	);
+}
 const useHeldStore = create<{ held: Held }>(() => ({ held: stored() }));
 const reread = () => useHeldStore.setState({ held: stored() });
 onKeptText(key, reread);
@@ -47,8 +67,8 @@ async function change(edit: (held: Held) => Held): Promise<void> {
 	else run();
 }
 
-export const holdComment = (id: number, session: string) =>
-	change((held) => ({ ...held, [id]: session }));
+export const holdComment = (c: Comment, session: string) =>
+	change((held) => ({ ...held, [c.id]: { session, was: standing(c) } }));
 
 /** Take a comment out. False when it wasn't held for `session` (any, if not
  *  given): somebody else has taken it, or let it go. */
@@ -56,7 +76,7 @@ export async function letGo(id: number, session?: string): Promise<boolean> {
 	let was = false;
 	await change((held) => {
 		const { [id]: at, ...rest } = held;
-		was = at !== undefined && (session === undefined || at === session);
+		was = at !== undefined && (session === undefined || at.session === session);
 		return was ? rest : held;
 	});
 	return was;
@@ -89,10 +109,12 @@ function useSendHeld() {
 			else if (!freeSince.current.has(session)) freeSince.current.set(session, Date.now());
 			return can;
 		};
-		const waiting = Object.entries(held).filter(([, session]) => free(session));
+		const waiting = Object.entries(held).filter(([, h]) => free(h.session));
 		if (sending || waiting.length === 0) return;
 		const due = (session: string) => (freeSince.current.get(session) ?? 0) + QUIET_FOR_MS;
-		const [key, session] = waiting.reduce((a, b) => (due(b[1]) < due(a[1]) ? b : a));
+		const [key, { session, was }] = waiting.reduce((a, b) =>
+			due(b[1].session) < due(a[1].session) ? b : a
+		);
 		const id = Number(key);
 
 		const send = async () => {
@@ -104,8 +126,8 @@ function useSendHeld() {
 				else freeSince.current.set(session, Date.now() + AGAIN_MS);
 				return;
 			}
-			// Done, or sent by hand, meanwhile.
-			if (comment.status !== 'open' || comment.sink) {
+			// Somebody has done it, started on it or sent it since.
+			if (comment.status === 'resolved' || standing(comment) !== was) {
 				await letGo(id, session);
 				return;
 			}

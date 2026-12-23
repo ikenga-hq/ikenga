@@ -55,14 +55,15 @@ export function CommentList({
 		row?.scrollIntoView?.({ block: 'nearest' });
 	}, [picked]);
 
-	const send = async (id: number, where: Place = to) => {
+	const send = async (c: NumberedComment, where: Place = to) => {
+		const { id } = c;
 		if (where.kind === 'session' && asksYou(where)) {
-			await holdComment(id, where.id);
+			await holdComment(c, where.id);
 			return;
 		}
 		setBusy(id);
 		// Claimed first: it may be due this moment.
-		const session = held[id];
+		const session = held[id]?.session;
 		const claimed = await letGo(id);
 		if (session !== undefined && !claimed) {
 			setBusy(null);
@@ -72,7 +73,7 @@ export function CommentList({
 		try {
 			toast({ label: await sendComment(id, where) });
 		} catch (e) {
-			if (session !== undefined) await holdComment(id, session);
+			if (session !== undefined) await holdComment(c, session);
 			toast({ label: `Not sent: ${errorText(e)}`, variant: 'error' });
 		} finally {
 			setBusy(null);
@@ -113,7 +114,7 @@ export function CommentList({
 				>
 					{all.map((c) => {
 						const isPicked = picked === c.id;
-						const heldFor = held[c.id];
+						const heldFor = held[c.id]?.session;
 						const unsent = c.status === 'open' && !c.sink && heldFor === undefined;
 						return (
 							<li
@@ -158,7 +159,7 @@ export function CommentList({
 											<PanelButton
 												kind="outline"
 												disabled={busy === c.id}
-												onClick={() => void send(c.id, { kind: 'copy' })}
+												onClick={() => void send(c, { kind: 'copy' })}
 											>
 												Copy instead
 											</PanelButton>
@@ -167,7 +168,7 @@ export function CommentList({
 											<PanelButton
 												kind={unsent ? 'outline' : 'quiet'}
 												disabled={busy === c.id}
-												onClick={() => void send(c.id)}
+												onClick={() => void send(c)}
 											>
 												{to.kind === 'copy'
 													? 'Copy'

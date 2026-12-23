@@ -67,6 +67,7 @@ vi.mock('@/shell/automations/use-access', () => ({
 }));
 vi.mock('./studio-terminal', () => ({ StudioTerminal: () => null }));
 
+import type { Comment } from '@/lib/tauri-cmd';
 import { useToastStore } from '@/lib/toast';
 import { useTerminalStore } from '@/terminal/session-store';
 import { CommentCard } from './comment-card';
@@ -338,12 +339,20 @@ it('beside the page: names the part, and Escape keeps what was typed', async () 
 	expect(Object.keys(localStorage).filter((k) => k.includes('comment.'))).toEqual([]);
 });
 
+const one = (id: number) =>
+	({
+		openingSessionId: null,
+		acknowledgedAt: null,
+		...(h.comments.find((c) => c.id === id) ?? { id }),
+	}) as unknown as Comment;
 const held = (n: number) =>
 	Array.from({ length: n }, (_, i) => ({
 		id: i + 1,
 		text: `Comment ${i + 1}`,
 		selector: 'p',
 		sink: null,
+		openingSessionId: null,
+		acknowledgedAt: null,
 		status: 'open',
 		createdAt: Date.now(),
 	}));
@@ -363,7 +372,7 @@ it('held from the plain viewer, it is sent with no studio open', async () => {
 
 it('two studios, and a second window: it is sent once', async () => {
 	h.comments = held(1);
-	await holdComment(1, 't1');
+	await holdComment(one(1), 't1');
 	client = new QueryClient();
 	render(app(<Studio />));
 	render(app(<Studio />));
@@ -375,7 +384,7 @@ it('two studios, and a second window: it is sent once', async () => {
 
 it('done, deleted or sent by hand while it was held: not sent', async () => {
 	h.comments = held(3);
-	for (const id of [1, 2, 3]) await holdComment(id, 't1');
+	for (const id of [1, 2, 3]) await holdComment(one(id), 't1');
 	Object.assign(h.comments[0] as object, { status: 'resolved' });
 	Object.assign(h.comments[2] as object, { sink: 'clipboard' });
 	h.comments.splice(1, 1);
@@ -389,7 +398,7 @@ it('done, deleted or sent by hand while it was held: not sent', async () => {
 it('one that couldn’t be looked up stays held', async () => {
 	h.comments = held(1);
 	h.readFails = true;
-	await holdComment(1, 't1');
+	await holdComment(one(1), 't1');
 	show(null);
 	await new Promise((r) => setTimeout(r, 2_600));
 	expect(h.route).not.toHaveBeenCalled();
@@ -400,14 +409,17 @@ it('another window’s changes count, and are not undone', async () => {
 	const key = 'ikenga.unsaved.comments-held';
 	h.comments = held(2);
 	h.needs = { rows: [asks('t1')], state: 'ready' };
-	await holdComment(1, 't1');
+	await holdComment(one(1), 't1');
 	show(<Studio />);
 	expect(await screen.findByText(/^Goes to Session/)).toBeTruthy();
 	// It lets the first go and holds the second; this window hasn't heard yet.
 	localStorage.setItem(key, JSON.stringify({ 2: 't1' }));
 	expect(await letGo(1)).toBe(false);
-	await holdComment(7, 't9');
-	expect(JSON.parse(localStorage.getItem(key) ?? '')).toEqual({ 2: 't1', 7: 't9' });
+	await holdComment(one(7), 't9');
+	expect(JSON.parse(localStorage.getItem(key) ?? '')).toMatchObject({
+		2: { session: 't1' },
+		7: { session: 't9' },
+	});
 	localStorage.removeItem(key);
 	act(() => void window.dispatchEvent(new StorageEvent('storage', { key })));
 	await waitFor(() => expect(screen.queryByText(/^Goes to Session/)).toBeNull());
@@ -415,10 +427,59 @@ it('another window’s changes count, and are not undone', async () => {
 
 it('one that fails says which, wherever you are', async () => {
 	h.comments = held(1);
-	await holdComment(1, 't1');
+	await holdComment(one(1), 't1');
 	h.route.mockRejectedValueOnce(new Error('It may be asking'));
 	show(null);
 	await waitFor(() => expect(said()).toEqual(['Comment “Comment 1” not sent: It may be asking']), {
 		timeout: 4_000,
 	});
+}, 10_000);
+
+it('sent before, or in progress: Send again waits too, and goes once', async () => {
+	h.comments = held(2);
+	Object.assign(h.comments[0] as object, { sink: 'terminal', openingSessionId: 'pty1' });
+	Object.assign(h.comments[1] as object, {
+		sink: 'terminal',
+		status: 'acknowledged',
+		acknowledgedAt: 5,
+	});
+	h.needs = { rows: [asks('t1')], state: 'ready' };
+	function Picked() {
+		const comments = useComments(PATH);
+		const sending = useSendTo(PATH, 'p1');
+		return [1, 2].map((picked) => (
+			<SessionTab
+				key={picked}
+				path={PATH}
+				paneId="p1"
+				comments={comments}
+				sending={sending}
+				picked={picked}
+				missing={[]}
+				onPick={() => {}}
+			/>
+		));
+	}
+	const { rerender } = show(<Picked />);
+	for (const b of await screen.findAllByRole('button', { name: /^Send again to Session/ })) {
+		await user.click(b);
+	}
+	expect((await screen.findAllByText(/^Goes to Session .* once/)).length).toBe(4);
+	expect(h.route).not.toHaveBeenCalled();
+	h.needs = { rows: [], state: 'ready' };
+	rerender(app(<Picked />));
+	await waitFor(() => expect(h.route).toHaveBeenCalledTimes(2), { timeout: 8_000 });
+	expect(h.route.mock.calls.map(([c]) => c.id).sort()).toEqual([1, 2]);
+	await new Promise((r) => setTimeout(r, 2_500));
+	expect(h.route).toHaveBeenCalledTimes(2);
+}, 20_000);
+
+it('sent before, held to go again, and started on meanwhile: not sent', async () => {
+	h.comments = held(1);
+	Object.assign(h.comments[0] as object, { sink: 'terminal' });
+	await holdComment(one(1), 't1');
+	Object.assign(h.comments[0] as object, { status: 'acknowledged', acknowledgedAt: 9 });
+	show(null);
+	await waitFor(() => expect(localStorage.length).toBe(0), { timeout: 5_000 });
+	expect(h.route).not.toHaveBeenCalled();
 }, 10_000);
