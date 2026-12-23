@@ -12,6 +12,14 @@ vi.mock('@/lib/tauri-cmd', async (o) => ({
 	pkgWebviewSetRect: async () => {},
 	pkgWebviewSignInAnswer: h.answer,
 }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
+vi.stubGlobal(
+	'ResizeObserver',
+	class {
+		observe() {}
+		disconnect() {}
+	}
+);
 
 import { PkgWebviewHost } from './pkg-webview-host';
 

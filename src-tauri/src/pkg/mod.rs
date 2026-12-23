@@ -48,6 +48,7 @@ pub mod file_watcher;
 pub mod http_proxy;
 #[cfg(feature = "desktop")]
 pub mod jars;
+#[cfg(feature = "desktop")]
 pub mod keep_awake;
 #[cfg(feature = "desktop")]
 pub mod kernel;
@@ -76,6 +77,7 @@ pub mod registry;
 pub mod settings_values;
 #[cfg(feature = "desktop")]
 pub mod sign_in;
+#[cfg(feature = "desktop")]
 pub mod signature;
 pub mod skill_actions;
 pub mod source;
