@@ -318,7 +318,8 @@ describe('what isn’t recorded', () => {
 		render(<AuditTab />);
 		const gaps = await screen.findByRole('region', { name: 'What isn’t recorded' });
 		expect(gaps.textContent).toMatch(/App lock in a browser/);
-		expect(gaps.textContent).toMatch(/Not every message has an entry/);
+		expect(gaps.textContent).toMatch(/recorded from this version on/);
+		expect(gaps.textContent).not.toMatch(/Not every message/);
 		const note = 'Not recorded: locking and unlocking Ikenga in a browser.';
 		expect(screen.queryByText(note)).toBeNull();
 		fireEvent.change(screen.getByLabelText('Search the log'), { target: { value: 'lock' } });

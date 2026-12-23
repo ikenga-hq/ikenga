@@ -41,7 +41,7 @@ export interface AuditPage {
 
 export const AUDIT_CATEGORIES: ReadonlyArray<{ id: AuditCategory; label: string }> = [
 	{ id: 'permission', label: 'Answers to requests' },
-	{ id: 'dispatch', label: 'Typing and messages' },
+	{ id: 'dispatch', label: 'Messages, runs and actions' },
 	{ id: 'people', label: 'People, roles and links' },
 	{ id: 'pairing', label: 'Devices' },
 	{ id: 'access', label: 'Sign-ins, locks and files' },
