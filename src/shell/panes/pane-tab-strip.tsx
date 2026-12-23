@@ -269,7 +269,7 @@ export function PaneTabStrip({ leaf, isFocused }: PaneTabStripProps) {
 						e.stopPropagation();
 						handleAddClick();
 					}}
-					title="New tab in pane"
+					title={menuOpen ? undefined : 'New tab in pane'}
 					aria-label="New tab"
 					aria-expanded={menuOpen}
 					className="flex h-full w-8 items-center justify-center text-muted-foreground hover:bg-accent hover:text-accent-foreground"

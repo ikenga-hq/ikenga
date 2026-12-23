@@ -315,6 +315,9 @@ pub fn router(
 
     let viewer_routes = Router::new()
         .route("/__viewer/*rest", any(proxy::viewer_proxy))
+        // Package static files for an opaque frame (no cookie); principal read
+        // from the token, forwarded to that person's already-running child.
+        .route("/__pkg/*rest", any(proxy::pkg_mount_proxy))
         .with_state(state.clone());
 
     let app = Router::new()

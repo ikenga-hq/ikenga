@@ -45,6 +45,7 @@ import { openArtifactGrid } from '@/lib/shell/artifact-grid-recents';
 import { PinArtifactDialog } from '@/shell/panes/pin-artifact-dialog';
 import { queryKeys } from '@/lib/query-keys';
 import { ListRow, RowAction } from '@/components/ui/list-row';
+import { FolderRefused, isFolderRefusal } from '@/components/folder-refused';
 import { cn } from '@/components/ui/utils';
 import {
 	DropdownMenu,
@@ -863,7 +864,8 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 		select: selectSorted,
 	});
 
-	useFolderWatch(rootPath, isOpen && !sharedFile);
+	// Once it could be read: a folder that is allowed only now is watched too.
+	useFolderWatch(rootPath, isOpen && !sharedFile && rootQuery.data !== undefined);
 
 	const searchActive = storedQuery.length > 0 && !sharedFile;
 	const searchQuery = useFileSearch(rootPath, storedQuery, {
@@ -1033,14 +1035,17 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 							</span>
 						</div>
 					)}
-					{error && (
-						<div className="flex items-start gap-1 px-3 py-1 text-xs text-destructive">
-							<AlertCircle className="h-3 w-3 shrink-0 mt-0.5" />
-							<span className="break-all" title={error}>
-								{error}
-							</span>
-						</div>
-					)}
+					{error &&
+						(isFolderRefusal(error) ? (
+							<FolderRefused folder={rootPath} />
+						) : (
+							<div className="flex items-start gap-1 px-3 py-1 text-xs text-destructive">
+								<AlertCircle className="h-3 w-3 shrink-0 mt-0.5" />
+								<span className="break-all" title={error}>
+									{error}
+								</span>
+							</div>
+						))}
 					{!entries && !error && (
 						<div className="px-3 py-1 text-xs text-muted-foreground italic">loading…</div>
 					)}

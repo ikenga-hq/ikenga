@@ -164,16 +164,29 @@ async fn handle(
         }
     );
 
+    // Enforcement is SQLite's own authorizer, not the `tables` the regex above
+    // guessed: run the statement on a dedicated connection that denies any table
+    // outside `scope`, so a comma-join or a sub-select cannot reach past it. The
+    // `authorize` call above stays as the first answer (its frozen wire reason,
+    // the log line), but it is no longer what protects.
     match mode {
-        DbMode::Read => match crate::db::query_json(&db, &req.sql, &req.params).await {
-            Ok(rows) => Json(json!({ "ok": true, "rows": rows })).into_response(),
-            Err(e) => (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "ok": false, "reason": "query-failed", "error": e })),
-            )
-                .into_response(),
-        },
-        DbMode::Write => match crate::db::exec(&db, &req.sql, &req.params).await {
+        DbMode::Read => {
+            match crate::pkg::db_authorizer::run_scoped_query(&db, &scope, &req.sql, &req.params)
+                .await
+            {
+                Ok(rows) => Json(json!({ "ok": true, "rows": rows })).into_response(),
+                Err(e) => (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "reason": "query-failed", "error": e })),
+                )
+                    .into_response(),
+            }
+        }
+        DbMode::Write => match crate::pkg::db_authorizer::run_scoped_exec(
+            &db, &scope, &req.sql, &req.params,
+        )
+        .await
+        {
             Ok(r) => Json(json!({
                 "ok": true,
                 "rowsAffected": r.rows_affected,

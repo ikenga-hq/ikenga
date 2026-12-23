@@ -27,13 +27,17 @@
 // session a pkg's open-link / download-file requests are mediated by the host
 // instead — see `host-mediated.ts`.
 //
-// Sandbox: `allow-scripts allow-same-origin`. With `srcdoc`, the iframe
-// inherits the parent origin only when the sandbox includes `allow-same-origin`;
-// without it, the frame is opaque. `allow-same-origin` is kept so AppBridge can
-// use same-origin optimizations (note: artifact iframes in
-// src/viewer/renderers/html-frame.tsx are now sandboxed without it). CSP is
-// enforced on the subresource-server response, not via the iframe sandbox
-// attribute.
+// Sandbox: `allow-scripts allow-forms`, never `allow-same-origin`. The frame has an opaque origin, so a package
+// page cannot read `window.parent` or reach the Tauri command surface, and one
+// package cannot reach another's frame. Everything the package needs from the
+// shell flows over postMessage: the AppBridge data wire (its transport posts
+// with `'*'` and authenticates incoming messages by source window, not origin),
+// plus the host shim the content server injects for theme, readiness, idle-lock
+// activity and CSP reporting. The host authenticates every message from a frame
+// by `e.source === iframe.contentWindow`; a package id inside a message is never
+// trusted. Same containment as the artifact renderer
+// (src/viewer/renderers/html-frame.tsx). CSP is enforced on the
+// subresource-server response, not via the iframe sandbox attribute.
 //
 // Strict-mode safety per feedback_react_listener_strict_mode.md — bridge
 // instance is keyed by ref and torn down + recreated cleanly on each effect
@@ -43,7 +47,9 @@ import type { OperatorIdentity } from '@ikenga/contract/host-context';
 import type { HostRefusalReason } from '@ikenga/contract/rpc';
 import { AppBridge, PostMessageTransport } from '@modelcontextprotocol/ext-apps/app-bridge';
 import { useEffect, useRef, useState } from 'react';
-import { hostDownloadFile, hostOpenLink } from './host-mediated';
+import { hostDownloadFile, hostOpenLink, type PkgLinkContext } from './host-mediated';
+import { confirmPkgSend } from './pkg-send-confirm';
+import { blockedAgentName, readableAgentTargets, stillReadableAgent } from './send-to-agent';
 import {
 	draftActionErrorMessage,
 	paActionPatchFromArgs,
@@ -68,6 +74,14 @@ import {
 import { findLeaf, tabUid } from '@/lib/panes/pane-reducer';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { mintPkgToken } from '@/lib/pkg/auth-token';
+import { ensurePkgStorageCarryover } from '@/lib/pkg/storage-carryover';
+import {
+	safeSeedJson,
+	storeClear,
+	storeReadAll,
+	storeRemove,
+	storeSet,
+} from '@/lib/pkg/pkg-storage-client';
 import { buildHostContext, type HostActiveProject, type TasksRoster } from '@/lib/pkg/host-context';
 import { type PkgMenuItem, usePkgMenuStore } from '@/lib/pkg/pkg-menu-store';
 import { useShellStore } from '@/lib/shell/shell-store';
@@ -78,8 +92,6 @@ import {
 	agentOpsSetEnabled,
 	agentOpsTailRun,
 	agentOpsUpsertJob,
-	dbExec,
-	dbQuery,
 	isRemoteWebSession,
 	osUsername,
 	paActionsCommit,
@@ -97,12 +109,14 @@ import {
 	pkgMcpCall,
 	pkgPreviewManifest,
 	pkgSidecarCall,
+	pkgDbExec,
+	pkgDbQuery,
 	pkgStudioRequestProjectAccess,
 	pkgSupervisorRestart,
 	type PkgTrustReview,
 	pkgTrustApprove,
+	pkgSendToAgent,
 	pkgTrustListPending,
-	ptyWrite,
 	type SqlValue,
 	skillRosterRead,
 } from '@/lib/tauri-cmd';
@@ -115,7 +129,6 @@ import {
 	sendNotification,
 } from '@/lib/transport/shims';
 import { usePaneScope } from '@/shell/panes/pane-scope';
-import { useTerminalStore } from '@/terminal/session-store';
 import {
 	PkgBlockedState,
 	PkgConsentState,
@@ -150,7 +163,46 @@ interface PkgIframeHostProps {
 	 *  does — it's the mechanism that makes the toolbar refresh button
 	 *  actually reboot a pooled pkg iframe instead of being a no-op. */
 	refreshTick?: number;
+	/** The pkg sub-route this pane is mounted at (catch-all `routePath`, e.g.
+	 *  `/runs` or `/`). Injected into the frame as `window.__ikengaPkgRoute` so a
+	 *  package can pick its initial sub-view — the opaque-origin frame can no
+	 *  longer read `window.parent.location.pathname`. */
+	route?: string;
 }
+
+// The `<html>` attributes the package document mirrors for theming. Pushed to
+// the opaque-origin frame over postMessage (it can no longer read the shell's
+// `<html>` itself); the injected host shim applies them. Kept in sync with the
+// shim's own list in `pkg_content::HOST_SHIM_JS`.
+const APPEARANCE_ATTRS = [
+	'data-theme',
+	'data-mode',
+	'data-density',
+	'data-workspace',
+	'data-tint-strength',
+] as const;
+
+/** Post the shell's current appearance to a package frame. No-op if the frame
+ *  window is gone. Uses `'*'` because the frame's origin is `"null"`; the shim
+ *  authenticates the message by `e.source === window.parent`. */
+function postThemeToFrame(iframe: HTMLIFrameElement | null): void {
+	const cw = iframe?.contentWindow;
+	if (!cw) return;
+	const root = document.documentElement;
+	const attrs: Record<string, string> = {};
+	for (const k of APPEARANCE_ATTRS) {
+		const v = root.getAttribute(k);
+		if (v != null) attrs[k] = v;
+	}
+	try {
+		cw.postMessage({ __ikenga_pkg_theme: attrs }, '*');
+	} catch {
+		// frame detached mid-teardown
+	}
+}
+
+const PKG_STORAGE_SYNC_EVENT = 'ikenga:pkg-storage-sync';
+let pkgHostInstanceCounter = 0;
 
 const HOST_INFO = { name: 'ikenga-desktop', version: '0.1.0' };
 const HOST_CAPABILITIES = {
@@ -204,7 +256,10 @@ interface HostCallResult {
 // `'check-unavailable'` when the check couldn't run, so a pkg isn't told
 // "scope not declared" because of a transient kernel error. Pkgs map either
 // to its RPC code with `hostRefusalCode()`. See `capRefusal`.
-export type CapCheck = { kind: 'granted' } | { kind: 'denied' } | { kind: 'unavailable'; detail: string };
+export type CapCheck =
+	| { kind: 'granted' }
+	| { kind: 'denied' }
+	| { kind: 'unavailable'; detail: string };
 
 const GRANTED: CapCheck = { kind: 'granted' };
 const DENIED: CapCheck = { kind: 'denied' };
@@ -232,7 +287,29 @@ async function checkPkgManifest(
 	return pred(manifest) ? GRANTED : DENIED;
 }
 
-async function pkgDeclaresScope(pkgId: string, resource: string, action: string): Promise<CapCheck> {
+// The context the link handler needs for this package: its display name (for
+// the rate-limit notice) and its id (the rate-limit key). Read from the
+// kernel/manifest, never from the frame; the id stands in for the name if the
+// manifest can't be read.
+async function pkgLinkContext(pkgId: string): Promise<PkgLinkContext> {
+	try {
+		const status = await pkgKernelStatus();
+		const entry = status.installed.find((p) => p.id === pkgId);
+		if (!entry) return { pkgId, pkgName: pkgId };
+		const manifest = await pkgPreviewManifest(entry.install_path);
+		const name = typeof manifest.name === 'string' && manifest.name ? manifest.name : pkgId;
+		return { pkgId, pkgName: name };
+	} catch (e) {
+		console.warn(`[pkg-host] link context for ${pkgId} failed:`, e);
+		return { pkgId, pkgName: pkgId };
+	}
+}
+
+async function pkgDeclaresScope(
+	pkgId: string,
+	resource: string,
+	action: string
+): Promise<CapCheck> {
 	return checkPkgManifest(pkgId, `scope ${resource}:${action}`, (manifest) => {
 		const actions = (manifest.permissions as Record<string, unknown> | undefined)?.[resource];
 		return Array.isArray(actions) && actions.includes(action);
@@ -360,7 +437,9 @@ async function pkgSqliteTables(pkgId: string): Promise<string[] | { unavailable:
 	const check = await checkPkgManifest(pkgId, 'sqlite.tables', (manifest) => {
 		const perms = manifest.permissions as Record<string, unknown> | undefined;
 		const declared = perms?.['sqlite.tables'];
-		tables = Array.isArray(declared) ? declared.filter((t): t is string => typeof t === 'string') : [];
+		tables = Array.isArray(declared)
+			? declared.filter((t): t is string => typeof t === 'string')
+			: [];
 		return true;
 	});
 	return check.kind === 'unavailable' ? { unavailable: check.detail } : tables;
@@ -570,7 +649,7 @@ export async function dispatchHostCall(
 		if (readScopeErr) return readScopeErr;
 		const params = Array.isArray(args.params) ? (args.params as SqlValue[]) : [];
 		try {
-			const rows = await dbQuery(sql, params);
+			const rows = await pkgDbQuery(pkgId, sql, params);
 			return {
 				content: [{ type: 'text', text: `${rows.length} row(s)` }],
 				structuredContent: { ok: true, rows },
@@ -611,7 +690,7 @@ export async function dispatchHostCall(
 		if (writeScopeErr) return writeScopeErr;
 		const params = Array.isArray(args.params) ? (args.params as SqlValue[]) : [];
 		try {
-			await dbExec(sql, params);
+			await pkgDbExec(pkgId, sql, params);
 			return {
 				content: [{ type: 'text', text: 'ok' }],
 				structuredContent: { ok: true },
@@ -855,50 +934,101 @@ export async function dispatchHostCall(
 		}
 
 		try {
+			// Choose by what is RUNNING, not by which tab is focused: a prompt may
+			// only be typed into a live agent Ikenga can read (Claude, Codex, Gemini,
+			// OpenCode), never a shell (where it would run as a command) or an agent
+			// whose asking-state can't be told. The focused terminal is only a default
+			// the person can change.
 			const focusedView = usePaneStore.getState().focusedView();
-			let targetSessionId: string | null = null;
-			if (focusedView && focusedView.kind === 'terminal') {
-				targetSessionId = focusedView.sessionId;
-			}
-			if (!targetSessionId) {
-				targetSessionId = useTerminalStore.getState().activeId;
-			}
-			if (!targetSessionId) {
-				const tabs = useTerminalStore.getState().tabs;
-				if (tabs.length > 0) {
-					targetSessionId = tabs[0].id;
-				}
-			}
+			const preferredSessionId =
+				focusedView && focusedView.kind === 'terminal' ? focusedView.sessionId : null;
+			const targets = await readableAgentTargets(preferredSessionId);
+			const blockedAgent = targets.length === 0 ? await blockedAgentName(preferredSessionId) : null;
+			const { pkgName } = await pkgLinkContext(pkgId);
 
-			if (!targetSessionId) {
-				return {
-					content: [{ type: 'text', text: 'host.sendToActiveSession: no active session' }],
-					structuredContent: { ok: false, reason: 'no-active-session' },
-				};
-			}
+			// The host can type safely only on the desktop (the daemon has no
+			// agent-typing command yet) and only a single line (a multi-line prompt
+			// is flattened by the safe-typing path, losing its meaning). Otherwise
+			// the dialog offers Copy. A running agent is also required.
+			const canSend = !isBrowserHost() && !prompt.includes('\n') && targets.length > 0;
 
-			const tab = useTerminalStore.getState().tabs.find((t) => t.id === targetSessionId);
-			if (!tab?.ptyId) {
+			// Nothing is typed without the person's own click in this dialog.
+			const decision = await confirmPkgSend({
+				pkgId,
+				pkgName,
+				prompt,
+				targets,
+				blockedAgent,
+				canSend,
+			});
+			if (decision.action === 'cancel') {
+				// With no agent to send to, the package still learns `no-active-session`
+				// (the dialog only offered Copy); a real agent that the person declined
+				// is `cancelled`.
+				const reason = targets.length > 0 ? 'cancelled' : 'no-active-session';
 				return {
 					content: [
 						{
 							type: 'text',
-							text: 'host.sendToActiveSession: target terminal session has no active PTY',
+							text:
+								reason === 'cancelled'
+									? 'host.sendToActiveSession: cancelled'
+									: 'host.sendToActiveSession: no active session',
 						},
 					],
-					structuredContent: { ok: false, reason: 'no-active-session' },
+					structuredContent: { ok: false, reason },
+				};
+			}
+			if (decision.action === 'copy') {
+				return {
+					content: [
+						{
+							type: 'text',
+							text: 'Copied the prompt to the clipboard; it was not sent to an agent.',
+						},
+					],
+					structuredContent: { ok: false, reason: 'copied-to-clipboard' },
 				};
 			}
 
-			// Bracketed paste signals to the TUI input that multi-line payload is a single pasted block,
-			// followed by carriage return to submit.
-			await ptyWrite(tab.ptyId, `\x1b[200~${prompt}\x1b[201~`);
-			await ptyWrite(tab.ptyId, '\r');
+			// Re-read the chosen terminal's foreground right before typing — it must
+			// still be a readable agent, or the keystrokes could land in a shell.
+			const { target } = decision;
+			if (!(await stillReadableAgent(target.ptyId))) {
+				return {
+					content: [
+						{
+							type: 'text',
+							text: 'host.sendToActiveSession: that session is no longer a readable agent',
+						},
+					],
+					structuredContent: { ok: false, reason: 'session-changed' },
+				};
+			}
 
-			const threadId = tab.claudeSessionId ?? targetSessionId;
+			// The one host command: it types via shared/terminal_say, which presses
+			// Enter only once the line stands alone in the agent's input box and
+			// nothing is being asked — so it can never answer an open permission
+			// request. It re-reads the live foreground and only types a readable
+			// agent (never a shell), so this is authoritative.
+			const result = await pkgSendToAgent({ prompt, preferredPtyId: target.ptyId });
+			if (result.sent) {
+				return {
+					content: [{ type: 'text', text: `prompt sent to ${target.title}` }],
+					structuredContent: { ok: true, threadId: target.sessionId },
+				};
+			}
+			// Not sent: keep the text for the person (clipboard) and tell the
+			// package why, in the host's words.
+			const why = result.reason ?? 'It could not be sent.';
+			try {
+				await navigator.clipboard?.writeText(prompt);
+			} catch {
+				// Best effort; the message still explains what happened.
+			}
 			return {
-				content: [{ type: 'text', text: `prompt sent to active session ${threadId}` }],
-				structuredContent: { ok: true, threadId },
+				content: [{ type: 'text', text: `${why} The prompt was copied to the clipboard instead.` }],
+				structuredContent: { ok: false, reason: 'not-sent', message: why },
 			};
 		} catch (e) {
 			const msg = (e as Error).message ?? String(e);
@@ -1045,7 +1175,11 @@ export async function dispatchHostCall(
 		}
 		const agentOpsCap = await pkgDeclaresAgentOps(pkgId);
 		if (agentOpsCap.kind !== 'granted') {
-			return capRefusal('host.agentOps.tailRun', agentOpsCap, "pkg lacks the 'agentOps' capability");
+			return capRefusal(
+				'host.agentOps.tailRun',
+				agentOpsCap,
+				"pkg lacks the 'agentOps' capability"
+			);
 		}
 		try {
 			const offset = typeof args.offset === 'number' ? args.offset : undefined;
@@ -1076,7 +1210,11 @@ export async function dispatchHostCall(
 		}
 		const agentOpsCap = await pkgDeclaresAgentOps(pkgId);
 		if (agentOpsCap.kind !== 'granted') {
-			return capRefusal('host.agentOps.setEnabled', agentOpsCap, "pkg lacks the 'agentOps' capability");
+			return capRefusal(
+				'host.agentOps.setEnabled',
+				agentOpsCap,
+				"pkg lacks the 'agentOps' capability"
+			);
 		}
 		try {
 			const res = (await agentOpsSetEnabled(jobId, args.enabled)) as Record<string, unknown>;
@@ -1099,7 +1237,11 @@ export async function dispatchHostCall(
 	if (name === 'host.agentOps.listJobs') {
 		const agentOpsCap = await pkgDeclaresAgentOps(pkgId);
 		if (agentOpsCap.kind !== 'granted') {
-			return capRefusal('host.agentOps.listJobs', agentOpsCap, "pkg lacks the 'agentOps' capability");
+			return capRefusal(
+				'host.agentOps.listJobs',
+				agentOpsCap,
+				"pkg lacks the 'agentOps' capability"
+			);
 		}
 		try {
 			const res = (await agentOpsListJobs()) as Record<string, unknown>;
@@ -1125,7 +1267,11 @@ export async function dispatchHostCall(
 		}
 		const agentOpsCap = await pkgDeclaresAgentOps(pkgId);
 		if (agentOpsCap.kind !== 'granted') {
-			return capRefusal('host.agentOps.upsertJob', agentOpsCap, "pkg lacks the 'agentOps' capability");
+			return capRefusal(
+				'host.agentOps.upsertJob',
+				agentOpsCap,
+				"pkg lacks the 'agentOps' capability"
+			);
 		}
 		try {
 			const res = (await agentOpsUpsertJob(job)) as Record<string, unknown>;
@@ -1150,7 +1296,11 @@ export async function dispatchHostCall(
 		}
 		const agentOpsCap = await pkgDeclaresAgentOps(pkgId);
 		if (agentOpsCap.kind !== 'granted') {
-			return capRefusal('host.agentOps.deleteJob', agentOpsCap, "pkg lacks the 'agentOps' capability");
+			return capRefusal(
+				'host.agentOps.deleteJob',
+				agentOpsCap,
+				"pkg lacks the 'agentOps' capability"
+			);
 		}
 		try {
 			const res = (await agentOpsDeleteJob(jobId)) as Record<string, unknown>;
@@ -1284,7 +1434,9 @@ function errResult(message: string, reason?: HostRefusalReason): HostCallResult 
 	return {
 		content: [{ type: 'text', text: message }],
 		isError: true,
-		structuredContent: reason ? { ok: false, error: message, reason } : { ok: false, error: message },
+		structuredContent: reason
+			? { ok: false, error: message, reason }
+			: { ok: false, error: message },
 	};
 }
 
@@ -1299,10 +1451,18 @@ function errResult(message: string, reason?: HostRefusalReason): HostCallResult 
 export function PkgIframeHostInner({
 	pkgId,
 	source,
+	route,
 	onInitialized,
 	refreshTick,
 }: PkgIframeHostProps) {
 	const iframeRef = useRef<HTMLIFrameElement>(null);
+	// The pkg sub-route this pane mounted at (e.g. `/runs`), captured in a ref so
+	// the fetch effect can read the latest without a reload on every sub-route
+	// change. The opaque frame can't read `window.parent.location`, so the shell
+	// injects this as `window.__ikengaPkgRoute` for packages that deep-link a
+	// sub-view (e.g. agent-ops /schedule vs /runs).
+	const routeRef = useRef(route);
+	routeRef.current = route;
 	const [srcDoc, setSrcDoc] = useState<string | null>(null);
 	const [baseUrl, setBaseUrl] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
@@ -1344,6 +1504,9 @@ export function PkgIframeHostInner({
 	const bridgeRef = useRef<AppBridge | null>(null);
 	// We mint the auth token once per mount and reuse it across re-renders.
 	const authTokenRef = useRef<string>('');
+	// Stable id for this host instance, so the cross-pane storage relay can tell
+	// a write it originated from one it should push into its own frame.
+	const hostInstanceId = useRef(++pkgHostInstanceCounter).current;
 	// Resolved by the host when the pkg declared `capabilities.supabase`.
 	// Stored in a ref so theme-flip rebuilds reuse the same value without
 	// forcing the bridge to reconnect.
@@ -1511,6 +1674,10 @@ export function PkgIframeHostInner({
 		consentBusyRef.current = false;
 		(async () => {
 			try {
+				// One-time carry-over of saved package state into the host store. The
+				// page is filled from that store, so it has to be there first.
+				await ensurePkgStorageCarryover();
+				if (dropped) return;
 				const handle = await pkgContentHtml(pkgId, source);
 				if (dropped) {
 					// Effect re-ran before we got the HTML back; drop this one.
@@ -1521,7 +1688,44 @@ export function PkgIframeHostInner({
 				secretsConfigRef.current = handle.secrets ?? null;
 				setTokenForRevoke(handle.token);
 				setBaseUrl(handle.baseUrl);
-				setSrcDoc(handle.html);
+				// Seed the page's synthetic localStorage before its code runs. On
+				// desktop the content server already baked the seed from the SQLite
+				// store. In a browser session the daemon has no per-package store, so
+				// it baked an empty placeholder — fill it here from the host page's
+				// own localStorage (the storage client's browser backend), escaped
+				// the same way, so a browser-session package keeps its saved state.
+				let html = handle.html;
+				if (isBrowserHost()) {
+					try {
+						const seed = await storeReadAll(pkgId);
+						if (!dropped) {
+							// A FUNCTION replacement: a string replacement would treat `$&`,
+							// `$'`, `` $` `` and `$n` in the seeded value as pattern refs
+							// (safeSeedJson escapes `<>&` and the line separators, not `$`),
+							// so a stored value containing `$'` would splice the rest of the
+							// page into the script. A replacer function's return is inserted
+							// verbatim, with no `$` substitution.
+							const seedScript = `window.__ikengaPkgStorageSeed=${safeSeedJson(seed)}`;
+							html = html.replace('window.__ikengaPkgStorageSeed={}', () => seedScript);
+						}
+					} catch {
+						// leave the empty placeholder; the page starts with no stored keys
+					}
+					if (dropped) {
+						await pkgContentRevoke(handle.token).catch(() => {});
+						return;
+					}
+				}
+				// Tell the frame which sub-route it mounted at. The opaque origin
+				// blocks `window.parent.location`, so a package that keys its initial
+				// view off the path (agent-ops /schedule vs /runs) reads this global
+				// instead. Injected right after <head>, before the package bundle at
+				// the bottom of <body> runs. `<` escaped so a value can't close the
+				// tag (routePath is shell-controlled, but escape regardless).
+				const routeLit = JSON.stringify(routeRef.current ?? '/').replace(/</g, '\\u003c');
+				const routeScript = `<script>window.__ikengaPkgRoute=${routeLit};</script>`;
+				html = html.replace(/<head(\s[^>]*)?>/i, (m) => `${m}${routeScript}`);
+				setSrcDoc(html);
 			} catch (e) {
 				if (!dropped) setError((e as Error).message ?? String(e));
 			}
@@ -1689,8 +1893,9 @@ export function PkgIframeHostInner({
 			if (isBrowserHost()) {
 				// The sandbox has no allow-popups / allow-downloads (see the header
 				// note), so a pkg's link or export goes through the host.
-				bridge.onopenlink = async (params) => hostOpenLink(params.url);
-				bridge.ondownloadfile = async (params) => hostDownloadFile(params.contents);
+				bridge.onopenlink = async (params) => hostOpenLink(params.url, await pkgLinkContext(pkgId));
+				bridge.ondownloadfile = async (params) =>
+					hostDownloadFile(params.contents, await pkgLinkContext(pkgId));
 			}
 			bridge.addEventListener('initialized', () => {
 				handshakeDoneRef.current = true;
@@ -1698,6 +1903,11 @@ export function PkgIframeHostInner({
 				onInitializedRef.current?.();
 			});
 			bridgeRef.current = bridge;
+			// The frame is opaque-origin and cannot read the shell's `<html>`
+			// to mirror the theme, so push it over postMessage now (and again on
+			// every change, in the Step-3 repush effect). The injected host shim
+			// applies it to the package document.
+			postThemeToFrame(iframe);
 			// Capture the connect promise so teardown can close AFTER it settles
 			// (see the state comment above). The separate `.catch` surfaces a
 			// connect failure without producing an unhandled rejection on this
@@ -1710,18 +1920,42 @@ export function PkgIframeHostInner({
 			});
 		};
 
-		// Race: WebKit fires `load` synchronously when srcDoc is assigned during
-		// React's commit phase, BEFORE this post-commit effect runs. So we check
-		// readyState first; if the doc is already complete we invoke onLoad
-		// ourselves. Listener is still added for the (rare) async case.
-		if (iframe.contentDocument?.readyState === 'complete') {
-			onLoad();
-		}
+		// Attach the host side of the AppBridge transport as early as possible.
+		// `onLoad()` only installs a `window` message listener and never posts
+		// into the frame until the view sends `ui/initialize`, so it is safe to
+		// run before the frame finishes parsing — and it must, because the
+		// opaque frame's view script may send `ui/initialize` as soon as its
+		// module evaluates, and postMessage is not buffered: if the host is not
+		// already listening the handshake is lost and times out. `onLoad` is
+		// idempotent via `didConnect`, so the `load`/`ready` triggers below are
+		// harmless redundancy.
+		onLoad();
+
+		// WebKit fires `load` synchronously when srcDoc is assigned during
+		// React's commit phase, and the frame is opaque so we cannot read
+		// `contentDocument.readyState`. The injected host shim posts
+		// `{__ikenga_pkg:'ready'}` once it is live, and replies 'ready' to a
+		// `probe` we post now; either rebuilds the bridge only if the eager
+		// `onLoad()` above somehow did not (contentWindow briefly absent).
+		const onReadyMessage = (e: MessageEvent) => {
+			if (e.source !== iframe.contentWindow) return;
+			const d = e.data as { __ikenga_pkg?: string } | null;
+			if (d && d.__ikenga_pkg === 'ready') onLoad();
+		};
+		window.addEventListener('message', onReadyMessage);
 		iframe.addEventListener('load', onLoad);
+		// Nudge the shim in case it was already live before this effect ran.
+		try {
+			iframe.contentWindow?.postMessage({ __ikenga_host: 'probe' }, '*');
+		} catch {
+			// contentWindow not ready yet; the 'load' listener and the shim's
+			// own unsolicited 'ready' still cover it.
+		}
 		teardown = () => {
-			// Remove the stale `load` listener FIRST so the next srcDoc
-			// assignment can't retrigger this effect's onLoad after teardown.
+			// Remove the stale listeners FIRST so the next srcDoc assignment
+			// can't retrigger this effect's onLoad after teardown.
 			iframe.removeEventListener('load', onLoad);
+			window.removeEventListener('message', onReadyMessage);
 			disposed = true;
 			// Closing the bridge tears down the postMessage transport and
 			// unhooks the window `message` listener. But `connect()` adds that
@@ -1752,19 +1986,32 @@ export function PkgIframeHostInner({
 		};
 	}, [srcDoc, pkgId]);
 
-	// Step 2b (WP-45, `pkg-blocked`): the srcdoc iframe is same-origin, so
-	// CSP violations inside it fire `securitypolicyviolation` on its
-	// document, which the host can observe directly — no kernel event
-	// needed. A navigation-directive violation, or a script block before the
-	// view initialised, replaces the view with `pkg-blocked`; resource-level
-	// violations are logged and the view keeps running (`isBlockingViolation`).
+	// Step 2b (WP-45, `pkg-blocked`): the package frame is opaque-origin, so the
+	// host can no longer read its `contentDocument` to observe CSP violations
+	// directly. The injected host shim listens for `securitypolicyviolation` on
+	// the package document and forwards each one over postMessage; we match it
+	// by source window (the frame's origin is `"null"`). A navigation-directive
+	// violation, or a script block before the view initialised, replaces the
+	// view with `pkg-blocked`; resource-level violations are logged and the view
+	// keeps running (`isBlockingViolation`).
 	useEffect(() => {
 		if (!srcDoc) return;
 		const iframe = iframeRef.current;
 		if (!iframe) return;
-		let doc: Document | null = null;
-		const onViolation = (e: Event) => {
-			const v = e as SecurityPolicyViolationEvent;
+		const onMessage = (e: MessageEvent) => {
+			if (e.source !== iframe.contentWindow) return;
+			const d = e.data as {
+				__ikenga_pkg?: string;
+				violatedDirective?: string;
+				blockedURI?: string;
+				disposition?: string;
+			} | null;
+			if (!d || d.__ikenga_pkg !== 'csp') return;
+			const v = {
+				violatedDirective: d.violatedDirective ?? '',
+				blockedURI: d.blockedURI ?? '',
+				disposition: d.disposition ?? 'enforce',
+			} as SecurityPolicyViolationEvent;
 			const info = blockedInfoFromViolation(v);
 			if (isBlockingViolation(v, handshakeDoneRef.current)) {
 				setBlocked(info);
@@ -1772,20 +2019,101 @@ export function PkgIframeHostInner({
 				console.warn(`[pkg-host] ${pkgId} CSP ${info.scope} blocked ${info.target}`);
 			}
 		};
-		const attach = () => {
-			const next = iframe.contentDocument;
-			if (!next || next === doc) return;
-			doc?.removeEventListener('securitypolicyviolation', onViolation, true);
-			doc = next;
-			doc.addEventListener('securitypolicyviolation', onViolation, true);
-		};
-		attach();
-		iframe.addEventListener('load', attach);
+		window.addEventListener('message', onMessage);
 		return () => {
-			iframe.removeEventListener('load', attach);
-			doc?.removeEventListener('securitypolicyviolation', onViolation, true);
+			window.removeEventListener('message', onMessage);
 		};
 	}, [srcDoc, pkgId]);
+
+	// External links. The sandbox has no allow-popups and the opaque origin
+	// stops a package reaching `window.parent` to ask the host, so the injected
+	// shim redefines `window.open` to post the URL here instead. The host
+	// validates it (http/https/mailto only) and opens it in the user's browser —
+	// on desktop via the Tauri shell opener, in a browser session via a real
+	// `window.open` from the shell page (not the sandboxed frame). Matched by
+	// source window, never by anything the message carries.
+	useEffect(() => {
+		if (!srcDoc) return;
+		const iframe = iframeRef.current;
+		if (!iframe) return;
+		const onMessage = (e: MessageEvent) => {
+			if (e.source !== iframe.contentWindow) return;
+			const d = e.data as { __ikenga_pkg?: string; url?: unknown } | null;
+			if (d?.__ikenga_pkg !== 'openlink') return;
+			const url = typeof d.url === 'string' ? d.url : '';
+			if (!url) return;
+			void (async () => hostOpenLink(url, await pkgLinkContext(pkgId)))();
+		};
+		window.addEventListener('message', onMessage);
+		return () => {
+			window.removeEventListener('message', onMessage);
+		};
+	}, [srcDoc, pkgId]);
+
+	// Step 2e: persist the package's synthetic-localStorage writes, and relay
+	// each write to the package's OTHER open panes. The opaque frame's own
+	// localStorage throws, so the injected shim backs it with the host store
+	// and posts each write here. Matched by source window (the frame's origin
+	// is "null"); `pkgId` is the host's own value for this frame, never anything
+	// the message carries, so a page can only ever write its own store.
+	// Persistence goes through the storage client (SQLite on desktop, the host
+	// page's own localStorage in a browser session); it is immediate per write
+	// (no debounce), so a page closed right after typing does not lose its last
+	// write. The cross-pane relay rides a window CustomEvent tagged with this
+	// host instance, so the originating pane does not echo to itself.
+	useEffect(() => {
+		if (!srcDoc) return;
+		const iframe = iframeRef.current;
+		if (!iframe) return;
+		const myOrigin = hostInstanceId;
+		const onMessage = (e: MessageEvent) => {
+			if (e.source !== iframe.contentWindow) return;
+			const d = e.data as {
+				__ikenga_pkg_storage?: { op?: string; key?: string; value?: string };
+			} | null;
+			const s = d?.__ikenga_pkg_storage;
+			if (!s) return;
+			const failed = (e: unknown) =>
+				console.warn(`[pkg-host] ${pkgId}: a change to its saved state was not stored:`, e);
+			if (s.op === 'set' && typeof s.key === 'string' && typeof s.value === 'string') {
+				void storeSet(pkgId, s.key, s.value).catch(failed);
+			} else if (s.op === 'remove' && typeof s.key === 'string') {
+				void storeRemove(pkgId, s.key).catch(failed);
+			} else if (s.op === 'clear') {
+				void storeClear(pkgId).catch(failed);
+			}
+			window.dispatchEvent(
+				new CustomEvent(PKG_STORAGE_SYNC_EVENT, {
+					detail: { pkgId, origin: myOrigin, op: s.op, key: s.key, value: s.value },
+				})
+			);
+		};
+		// Relay a sibling pane's write into this frame (never one we originated).
+		const onSync = (e: Event) => {
+			const detail = (e as CustomEvent).detail as {
+				pkgId?: string;
+				origin?: number;
+				op?: string;
+				key?: string;
+				value?: string;
+			} | null;
+			if (!detail || detail.pkgId !== pkgId || detail.origin === myOrigin) return;
+			try {
+				iframe.contentWindow?.postMessage(
+					{ __ikenga_pkg_storage_sync: { op: detail.op, key: detail.key, value: detail.value } },
+					'*'
+				);
+			} catch {
+				// frame gone
+			}
+		};
+		window.addEventListener('message', onMessage);
+		window.addEventListener(PKG_STORAGE_SYNC_EVENT, onSync);
+		return () => {
+			window.removeEventListener('message', onMessage);
+			window.removeEventListener(PKG_STORAGE_SYNC_EVENT, onSync);
+		};
+	}, [srcDoc, pkgId, hostInstanceId]);
 
 	// Step 2c (WP-45, `pkg-loading`): let the handshake overlay step aside
 	// if the view never answers `ui/initialize` — after a short grace once
@@ -1837,6 +2165,10 @@ export function PkgIframeHostInner({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: rosterGen/operatorGen re-push after the roster/operator fetch resolves (values read from rosterRef/operatorRef); activeProjectId/Name re-push on a project switch (activeProject itself is rebuilt each render, so it can't be a stable dep — its primitive sources stand in).
 	useEffect(() => {
 		const repush = () => {
+			// Theme rides a separate postMessage channel (the shim applies it to
+			// the package document) and must fire even before the AppBridge
+			// handshake completes, so do it before the bridge-null guard.
+			postThemeToFrame(iframeRef.current);
 			const bridge = bridgeRef.current;
 			if (!bridge) return;
 			try {
@@ -2003,9 +2335,7 @@ export function PkgIframeHostInner({
 	// shell injects none), which no host-side grant can lift — so no Allow
 	// host… / trust sheet here; the state's action is Reload view.
 	if (blocked) {
-		return (
-			<PkgBlockedState pkgId={pkgId} blocked={blocked} onReload={reloadView} />
-		);
+		return <PkgBlockedState pkgId={pkgId} blocked={blocked} onReload={reloadView} />;
 	}
 
 	if (error) {
@@ -2041,9 +2371,21 @@ export function PkgIframeHostInner({
 					ref={iframeRef}
 					srcDoc={srcDoc}
 					data-pkg-id={pkgId}
+					// Opaque origin: unwalkable by the DOM-to-PNG screenshot path, so it
+					// renders itself and the host stands the result in (see
+					// `capture-frames.ts` + `pkg/frame-capture-responder.ts`).
+					data-capturable-frame="true"
 					className="w-full h-full border-0"
 					style={{ flex: 1, minHeight: 0 }}
-					sandbox="allow-scripts allow-same-origin"
+					// `allow-forms` lets a form inside the page submit (by button and
+					// by Enter) — in Chromium/WebView2 a submit is blocked BEFORE the
+					// `submit` event without it, so React onSubmit never fires and forms
+					// are dead. It does NOT add `allow-same-origin`, so the frame stays
+					// opaque; a form can only do what the page already can (navigate its
+					// own frame, reach any site). Mirrored in `PKG_DOC_CSP` on the daemon
+					// so the served document's own sandbox (intersected with this one)
+					// permits it too.
+					sandbox="allow-scripts allow-forms"
 					title={`Package ${pkgId}`}
 				/>
 				{!handshakeDone && !handshakeTimedOut && (

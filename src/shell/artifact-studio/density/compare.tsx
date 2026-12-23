@@ -1,235 +1,294 @@
-// Compare density — two artifacts side by side.
-//
-// Layout: header chrome / [left renderer | right renderer | right rail] /
-//   footer with swap + close-left + close-right + per-side promote.
-//
-// Right rail is Terminal-only at compare density (per the unified plan;
-// Code / DOM / Manifest need a single focused artifact — open either
-// side in loupe to use them).
+// Two versions of a page side by side, and what is different between them.
 
-import { ArrowLeftRight, GitCompare, X } from 'lucide-react';
-import { useCallback, useMemo, useState } from 'react';
-import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
+import { ArrowLeft, ArrowLeftRight, ChevronDown, X } from 'lucide-react';
+import { useState } from 'react';
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuRadioGroup,
+	DropdownMenuRadioItem,
+	DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { PanelButton } from '@/components/ui/panel-button';
 import { cn } from '@/components/ui/utils';
+import { useEditingStore } from '@/lib/editing/editing-store';
 import { usePaneStore } from '@/lib/panes/pane-store';
-import { mainOf, swapWithMain } from '@/shell/artifact-studio/density/make-main';
-import { pickRenderer } from '@/shell/artifact-studio/renderers';
-import { RightRail, useRightRailTab } from '@/shell/artifact-studio/right-rail';
+import { splitPath } from '@/lib/paths/spelling';
+import { personOnly } from '@/lib/person-only';
+import { errorText, onDay, plural } from '@/lib/work-lists/words';
+import { useMayNot } from '@/shell/automations/use-access';
+import { useSeatRoster } from '@/shell/companion/seat-roster';
+import { useSessionStates } from '@/shell/companion/session-state';
+import { hasUnsavedEditsUnder } from '@/shell/explorer/sections/file-ops';
+import { DifferenceList } from '../difference-list';
+import { usePlaceOf } from '../page-place';
+import { InterruptedSwap } from '../interrupted-swap';
+import { pickRenderer } from '../renderers';
+import { StudioNotice } from '../studio-notice';
+import { useFileText } from '../use-file-text';
+import { useWide } from '../use-wide';
+import { useVersions, type VersionEntry, withoutEnding } from '../version-strip';
+import { type Swapped, samePath, takeIntoUse, undoSwap } from '../versions-swap';
+import { mainOf } from './make-main';
 
-interface StudioCompareProps {
-	paneId: string;
-	a: string;
-	b: string;
-}
+const BESIDE_FROM = 760;
+const nameOf = (path: string) => withoutEnding(splitPath(path).name);
 
-function basename(path: string): string {
-	const slash = path.lastIndexOf('/');
-	return slash >= 0 ? path.slice(slash + 1) : path;
-}
-
-export function StudioCompare({ paneId, a, b }: StudioCompareProps) {
+export function StudioCompare({ paneId, a, b }: { paneId: string; a: string; b: string }) {
 	const replaceView = usePaneStore((s) => s.replaceActiveViewAndPushHistory);
-	const [rightTab, setRightTab] = useRightRailTab('terminal');
-	// Local swap — flipping the slots is purely presentational; the
-	// canonical / variant promotion has its own button that renames on
-	// disk. `swapped: true` renders `b` on the left and `a` on the right.
-	const [swapped, setSwapped] = useState(false);
+	const found = useVersions(a);
+	const { box, wide } = useWide(BESIDE_FROM);
+	const roster = useSeatRoster();
+	const { of, now } = useSessionStates(roster);
+	const working = [
+		...roster.seats.map((s) => `seat:${s.id}`),
+		...roster.unseated.map((u) => `session:${u.id}`),
+	].some((key) => of(key).group === 'working');
+	const mayNot = useMayNot();
+	const mayNotWrite = mayNot('fs_rename') ?? mayNot('page_copy_keep');
+	// Subscribed to for the check below: it reads the same store.
+	useEditingStore((s) => s.sessions);
 	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState<string | null>(null);
+	const [problem, setProblem] = useState<string | null>(null);
+	const [swapped, setSwapped] = useState<Swapped | null>(null);
+	const texts = { a: useFileText(a), b: useFileText(b) };
 
-	const [left, right] = swapped ? [b, a] : [a, b];
+	const show = (left: string, right: string) =>
+		replaceView(paneId, { kind: 'artifact-studio', path: left, density: 'compare', vs: right });
+	const open = (path: string) =>
+		replaceView(paneId, { kind: 'artifact-studio', path, density: 'loupe' });
 
-	const LeftRenderer = useMemo(() => pickRenderer(left).Component, [left]);
-	const RightRenderer = useMemo(() => pickRenderer(right).Component, [right]);
+	const main = mainOf(a, b);
+	const version = main === null ? null : samePath(main, a) ? b : a;
+	const place = usePlaceOf(main ?? a);
+	const mayDeleteCopies = mayNot('changes_delete_copies') === null;
+	const unsaved = [a, b].filter(hasUnsavedEditsUnder).map(nameOf);
+	const mayNotSwap =
+		mayNotWrite ??
+		(unsaved.length > 0
+			? `${unsaved.join(' and ')} ${unsaved.length > 1 ? 'have' : 'has'} unsaved edits. Save or discard them first.`
+			: null);
 
-	const onSwap = useCallback(() => setSwapped((v) => !v), []);
-
-	const onCloseLeft = useCallback(() => {
-		replaceView(paneId, { kind: 'artifact-studio', path: right, density: 'loupe' });
-	}, [paneId, right, replaceView]);
-	const onCloseRight = useCallback(() => {
-		replaceView(paneId, { kind: 'artifact-studio', path: left, density: 'loupe' });
-	}, [paneId, left, replaceView]);
-
-	// Which side is the main version. Null when neither is, and then there is
-	// nothing to promote to.
-	const main = useMemo(() => mainOf(a, b), [a, b]);
-
-	const onMakeMain = useCallback(
-		async (versionPath: string, mainPath: string) => {
-			setBusy(true);
-			setError(null);
-			try {
-				await swapWithMain(versionPath, mainPath);
-				// The file at `mainPath` is now the promoted version. Compare it
-				// with the former main version, so the user can review the swap.
-				replaceView(paneId, {
-					kind: 'artifact-studio',
-					path: mainPath,
-					density: 'compare',
-					vs: versionPath,
-				});
-			} catch (e) {
-				setError(e instanceof Error ? e.message : String(e));
-			} finally {
-				setBusy(false);
-			}
-		},
-		[paneId, replaceView]
-	);
-
-	const promoteFor = (path: string): PanePromote => {
-		if (!main) return { kind: 'no-main' };
-		if (path === main) return { kind: 'is-main' };
-		return { kind: 'version', busy, onPromote: () => void onMakeMain(path, main) };
+	const act = async (what: () => Promise<void>, failed: string) => {
+		setBusy(true);
+		setProblem(null);
+		try {
+			await what();
+		} catch (e) {
+			setProblem(`${failed} ${errorText(e)}`);
+		} finally {
+			setBusy(false);
+			found.refresh();
+		}
 	};
+	const use = () => {
+		if (!version || !main || mayNotSwap || busy) return;
+		void act(
+			async () => setSwapped(await takeIntoUse(version, main, place, mayDeleteCopies)),
+			'The names weren’t swapped.'
+		);
+	};
+	const undo = () => {
+		if (!swapped || busy) return;
+		void act(async () => {
+			await undoSwap(swapped);
+			setSwapped(null);
+		}, 'Not undone.');
+	};
+	const undoable =
+		swapped && [swapped.main, swapped.version].every((p) => samePath(p, a) || samePath(p, b));
 
+	const side = (path: string, where: 'left' | 'right') => {
+		const other = where === 'left' ? b : a;
+		return (
+			<Side
+				key={where}
+				path={path}
+				where={where}
+				paneId={paneId}
+				inUse={main !== null && samePath(main, path)}
+				listed={found.versions.find((v) => samePath(v.path, path))}
+				comments={found.openComments?.[path]}
+				now={now}
+				choices={found.versions.filter((v) => !samePath(v.path, other))}
+				onChange={(p) => (where === 'left' ? show(p, b) : show(a, p))}
+				onClose={() => open(other)}
+				use={version === path ? { run: use, not: mayNotSwap, busy } : null}
+			/>
+		);
+	};
 	return (
-		<div className="flex h-full w-full flex-col bg-background" data-pane-id={paneId}>
-			<div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/20 px-3 py-1.5 text-xs">
-				<GitCompare className="h-3.5 w-3.5 text-muted-foreground" />
-				<span className="font-mono">{basename(left)}</span>
-				<span className="text-muted-foreground">↔</span>
-				<span className="font-mono">{basename(right)}</span>
-				<span className="ml-auto flex items-center gap-1">
-					<HeaderButton onClick={onSwap} title="Swap sides" aria-label="Swap left and right">
-						<ArrowLeftRight className="h-3.5 w-3.5" />
-					</HeaderButton>
-				</span>
-			</div>
-			<div className="flex-1 min-h-0 overflow-hidden">
-				<PanelGroup direction="horizontal" autoSaveId={`studio-compare:${a}|${b}`}>
-					<Panel defaultSize={70} minSize={30}>
-						<PanelGroup direction="horizontal" autoSaveId={`studio-compare-split:${a}|${b}`}>
-							<Panel defaultSize={50} minSize={20}>
-								<ComparePane
-									path={left}
-									Renderer={LeftRenderer}
-									paneId={paneId}
-									sideLabel="left"
-									onClose={onCloseLeft}
-									promote={promoteFor(left)}
-								/>
-							</Panel>
-							<PanelResizeHandle className="w-px bg-border hover:bg-accent" />
-							<Panel defaultSize={50} minSize={20}>
-								<ComparePane
-									path={right}
-									Renderer={RightRenderer}
-									paneId={paneId}
-									sideLabel="right"
-									onClose={onCloseRight}
-									promote={promoteFor(right)}
-								/>
-							</Panel>
-						</PanelGroup>
-					</Panel>
-					<PanelResizeHandle className="w-px bg-border hover:bg-accent" />
-					<Panel defaultSize={30} minSize={20}>
-						<RightRail
-							tab={rightTab}
-							onChangeTab={setRightTab}
-							slots={{
-								terminal: (
-									<div className="flex h-full items-center justify-center p-4 text-xs text-muted-foreground">
-										Attach a terminal in loupe view to use it here.
-									</div>
-								),
-							}}
-						/>
-					</Panel>
-				</PanelGroup>
-			</div>
-			{error && (
-				<div className="shrink-0 border-t border-destructive/40 bg-destructive/10 px-3 py-1.5 font-mono text-[10px] text-destructive">
-					Could not swap the names: {error}
-				</div>
-			)}
-		</div>
-	);
-}
-
-type PanePromote =
-	| { kind: 'is-main' }
-	| { kind: 'no-main' }
-	| { kind: 'version'; busy: boolean; onPromote: () => void };
-
-interface ComparePaneProps {
-	path: string;
-	Renderer: React.ComponentType<{
-		path: string;
-		paneId: string;
-		density: 'grid' | 'loupe' | 'compare';
-		source?: 'pane';
-	}>;
-	paneId: string;
-	sideLabel: 'left' | 'right';
-	onClose: () => void;
-	promote: PanePromote;
-}
-
-function ComparePane({ path, Renderer, paneId, sideLabel, onClose, promote }: ComparePaneProps) {
-	return (
-		<div className="flex h-full w-full flex-col">
-			<div className="flex shrink-0 items-center gap-1.5 border-b border-border bg-muted/10 px-2 py-1 text-xs">
-				<span className="font-mono text-foreground/80">{basename(path)}</span>
-				<span className="ml-auto flex items-center gap-1">
-					{promote.kind === 'is-main' ? (
-						<span className="px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-							◉ main version
-						</span>
-					) : (
-						<button
-							type="button"
-							onClick={promote.kind === 'version' ? promote.onPromote : undefined}
-							disabled={promote.kind === 'no-main' || promote.busy}
-							title={
-								promote.kind === 'no-main'
-									? 'Compare this with the main version of the same file to swap them'
-									: 'Make this the main version (the two files swap names on disk)'
-							}
-							className={cn(
-								'rounded border border-border px-1.5 py-0.5 font-mono text-[10px] transition-colors',
-								'text-muted-foreground hover:border-foreground/40 hover:text-foreground',
-								'disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-border disabled:hover:text-muted-foreground'
-							)}
-						>
-							◉ make main
-						</button>
-					)}
-					<HeaderButton
-						onClick={onClose}
-						title={`Close ${sideLabel} side (drop to loupe on the other)`}
-						aria-label={`Close ${sideLabel} side`}
-					>
-						<X className="h-3.5 w-3.5" />
-					</HeaderButton>
-				</span>
-			</div>
-			<div className="flex-1 min-h-0">
-				<Renderer path={path} paneId={paneId} density="compare" source="pane" />
-			</div>
-		</div>
-	);
-}
-
-interface HeaderButtonProps {
-	onClick: () => void;
-	title?: string;
-	'aria-label': string;
-	children: React.ReactNode;
-}
-
-function HeaderButton({ onClick, title, children, ...rest }: HeaderButtonProps) {
-	return (
-		<button
-			type="button"
-			onClick={onClick}
-			title={title}
-			aria-label={rest['aria-label']}
-			className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+		<div
+			ref={box}
+			data-pane-id={paneId}
+			data-testid="compare"
+			className="flex h-full w-full flex-col bg-background"
 		>
-			{children}
-		</button>
+			<div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
+				<PanelButton kind="quiet" onClick={() => open(a)}>
+					<ArrowLeft aria-hidden className="mr-1.5 h-4 w-4" />
+					Back to the page
+				</PanelButton>
+				<span className="flex-1" />
+				<PanelButton kind="outline" onClick={() => show(b, a)}>
+					<ArrowLeftRight aria-hidden className="mr-1.5 h-4 w-4" />
+					Swap sides
+				</PanelButton>
+			</div>
+			<InterruptedSwap found={found} />
+			{problem && (
+				<StudioNotice
+					state="compare-problem"
+					tone="error"
+					actions={[{ label: 'Dismiss', run: () => setProblem(null) }]}
+				>
+					{problem}
+				</StudioNotice>
+			)}
+			{undoable && (
+				<StudioNotice
+					state="compare-swapped"
+					actions={[
+						{ label: 'Undo', run: undo, disabled: busy, personOnly: true },
+						{ label: 'Dismiss', run: () => setSwapped(null) },
+					]}
+				>
+					{nameOf(swapped.main)} is now what {nameOf(swapped.version)} was, and the other way round.
+					Comments stay with the name. A copy of the earlier {nameOf(swapped.main)} is kept: see its
+					Details.
+				</StudioNotice>
+			)}
+			<div
+				className={cn(
+					'flex min-h-0 flex-1 flex-col gap-4 p-4',
+					// Stacked, they need more height than there is.
+					!wide && 'overflow-y-auto'
+				)}
+			>
+				<div
+					className={cn(
+						'grid gap-4',
+						wide ? 'min-h-0 flex-[3] grid-cols-2' : 'shrink-0 auto-rows-[24rem]'
+					)}
+				>
+					{side(a, 'left')}
+					{side(b, 'right')}
+				</div>
+				{version && (
+					<p className="shrink-0 text-xs text-muted-foreground">
+						“Use this version” swaps the two names, and keeps a copy of the page in use first.
+						{working &&
+							' An agent is working now. If it is changing this page, wait until it is done: it can still save over the name it knows.'}
+					</p>
+				)}
+				<div className={cn('flex flex-col', wide ? 'min-h-0 flex-[2]' : 'shrink-0')}>
+					<Differences {...texts} leftName={nameOf(a)} rightName={nameOf(b)} />
+				</div>
+			</div>
+		</div>
+	);
+}
+
+function Differences({
+	a,
+	b,
+	leftName,
+	rightName,
+}: Record<'a' | 'b', ReturnType<typeof useFileText>> & { leftName: string; rightName: string }) {
+	const problem = a.problem ?? b.problem;
+	if (problem) {
+		return (
+			<p role="alert" className="text-[13px] text-foreground">
+				Couldn’t compare them: {problem}
+			</p>
+		);
+	}
+	if (a.text === null || b.text === null) {
+		return <p className="text-[13px] text-muted-foreground">Comparing…</p>;
+	}
+	return <DifferenceList left={a.text} right={b.text} leftName={leftName} rightName={rightName} />;
+}
+
+function Side({
+	path,
+	where,
+	paneId,
+	inUse,
+	listed,
+	comments,
+	now,
+	choices,
+	onChange,
+	onClose,
+	use,
+}: {
+	path: string;
+	where: 'left' | 'right';
+	paneId: string;
+	inUse: boolean;
+	listed: VersionEntry | undefined;
+	comments: number | undefined;
+	now: number;
+	choices: readonly VersionEntry[];
+	onChange: (path: string) => void;
+	onClose: () => void;
+	/** For a version of the page in use. */
+	use: { run: () => void; not: string | null; busy: boolean } | null;
+}) {
+	const { Component } = pickRenderer(path);
+	const facts = [
+		inUse && 'In use',
+		listed && listed.modifiedMs > 0 && `Changed ${onDay(listed.modifiedMs, now)}`,
+		comments ? plural(comments, 'open comment') : null,
+	].filter(Boolean);
+	return (
+		<section aria-label={`On the ${where}`} className="flex min-h-0 min-w-0 flex-col gap-2">
+			<div className="flex min-w-0 flex-wrap items-center gap-2">
+				<div className="min-w-0 flex-1">
+					<h2 className="truncate text-sm font-semibold text-foreground" title={path}>
+						{nameOf(path)}
+					</h2>
+					<p className="truncate text-xs text-muted-foreground">{facts.join('. ')}</p>
+				</div>
+				{use && (
+					<PanelButton
+						{...personOnly}
+						kind="outline"
+						disabled={use.busy}
+						aria-disabled={use.not !== null}
+						title={use.not ?? undefined}
+						onClick={use.run}
+					>
+						{use.busy ? 'Swapping…' : 'Use this version'}
+					</PanelButton>
+				)}
+				{choices.length > 1 && (
+					<DropdownMenu>
+						<DropdownMenuTrigger asChild>
+							<PanelButton kind="quiet" aria-label={`Change the version on the ${where}`}>
+								Change
+								<ChevronDown aria-hidden className="ml-1 h-4 w-4" />
+							</PanelButton>
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="end" className="text-[13px]">
+							<DropdownMenuRadioGroup value={path} onValueChange={onChange}>
+								{choices.map((v) => (
+									<DropdownMenuRadioItem key={v.path} value={v.path}>
+										{withoutEnding(v.name)}
+									</DropdownMenuRadioItem>
+								))}
+							</DropdownMenuRadioGroup>
+						</DropdownMenuContent>
+					</DropdownMenu>
+				)}
+				<PanelButton kind="quiet" aria-label={`Close ${nameOf(path)}`} onClick={onClose}>
+					<X aria-hidden className="h-4 w-4" />
+				</PanelButton>
+			</div>
+			{use?.not && <p className="text-xs text-muted-foreground">{use.not}</p>}
+			<div className="min-h-0 flex-1 overflow-hidden rounded-[var(--radius-md)] border border-border bg-[var(--bg-sunken)]">
+				<Component path={path} paneId={paneId} density="compare" source="pane" />
+			</div>
+		</section>
 	);
 }

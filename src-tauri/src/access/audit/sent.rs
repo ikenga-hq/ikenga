@@ -83,6 +83,8 @@ const NOT_RECORDED: &[(&str, &[&str])] = &[
             "changes_undo_commit",
             "changes_delete_copies",
             "changes_delete_left_copies",
+            "page_copy_keep",
+            "page_copy_put_back",
         ],
     ),
     (
@@ -111,6 +113,10 @@ const NOT_RECORDED: &[(&str, &[&str])] = &[
             "pkg_sidecar_rpc_send",
             "pkg_sidecar_rpc_shutdown",
         ],
+    ),
+    (
+        "writes a package's own scoped data, not an agent",
+        &["pkg_db_exec"],
     ),
     (
         "writes to the app's own database; needs every permission",

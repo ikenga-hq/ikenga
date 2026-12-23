@@ -9,6 +9,7 @@ import {
 	Terminal as TerminalIcon,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { CommandRow, type CommandRowProps } from '@/components/ui/command-row';
 import { EngineLogo } from '@/conversation/engine-logo';
 import { labelFor } from '@/lib/keymap/registry';
@@ -115,7 +116,9 @@ export function NewTabMenu({ leaf, open, onClose, anchor }: NewTabMenuProps) {
 			? `${names.slice(0, n).join(', ')}, ${names.length - n} more`
 			: names.join(', ');
 
-	return (
+	// In the page, not in the pane: a pane keeps what floats in it to itself, and
+	// the pane beside it would cover the menu.
+	return createPortal(
 		<div
 			role="dialog"
 			aria-label="New tab"
@@ -328,7 +331,8 @@ export function NewTabMenu({ leaf, open, onClose, anchor }: NewTabMenuProps) {
 					</Command.Group>
 				</Command.List>
 			</Command>
-		</div>
+		</div>,
+		document.body
 	);
 }
 

@@ -5,7 +5,7 @@
 // No git plumbing, no DB versioning. The filesystem is the version
 // store, per locked decision D5 in the unified plan.
 
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { PanelButton } from '@/components/ui/panel-button';
@@ -14,6 +14,7 @@ import { pathKey, splitPath } from '@/lib/paths/spelling';
 import { commentList, type FileEntry, fsList, fsRead, fsWriteNew } from '@/lib/tauri-cmd';
 import { toast } from '@/lib/toast';
 import { errorText, plural } from '@/lib/work-lists/words';
+import { interruptedSwap } from './versions-swap';
 
 /** Pure: given an artifact path and the file lists at its parent dir +
  *  variant subdir, return the ordered version set with the canonical
@@ -170,6 +171,7 @@ export function useVersions(path: string) {
 	// Opening `foo-v2.html` still finds what is in `foo/`.
 	const stem = versionStem(dot > 0 ? openedName.slice(0, dot) : openedName);
 	const variantSubDir = `${parentDir}${sep}${stem}`;
+	const qc = useQueryClient();
 
 	const parentQuery = useQuery({
 		queryKey: ['artifact-studio', 'versions', 'parent', parentDir],
@@ -206,10 +208,12 @@ export function useVersions(path: string) {
 		problem: parentQuery.isError ? errorText(parentQuery.error) : null,
 		openComments: openComments.data,
 		canonicalName: `${stem}${extension}`,
+		interrupted: interruptedSwap(parentQuery.data ?? [], `${stem}${extension}`, Date.now()),
+		refresh: () => void qc.invalidateQueries({ queryKey: ['artifact-studio', 'versions'] }),
 	};
 }
 
-const withoutEnding = (name: string) => name.replace(/\.html?$/i, '');
+export const withoutEnding = (name: string) => name.replace(/\.html?$/i, '');
 
 export function VersionStrip({
 	path,

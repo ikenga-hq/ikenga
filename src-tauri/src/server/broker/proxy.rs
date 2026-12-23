@@ -1243,6 +1243,53 @@ pub async fn viewer_proxy(State(state): State<Arc<BrokerState>>, req: Request) -
     .await
 }
 
+/// `GET /__pkg/<token>/…` — a package's own static files for its opaque frame,
+/// which sends no cookie, so this is outside `require_principal` just like the
+/// viewer mounts. Routing works exactly the same way: the token is prefixed
+/// `<principal-uuid-simple>_<random>` by the minting child, so the principal is
+/// read straight from it; the request is forwarded to that person's child only
+/// if it is ALREADY running (`Reach::RunningOnly`) — never launched, so a stale
+/// token cannot start a child. The child authorizes the token itself
+/// (`pkg_static::mount_pkg`) and serves with CORS. GET/HEAD/OPTIONS only; a
+/// traversal in the path is refused by the child's `safe_join`, the same guard
+/// the viewer mounts rely on.
+///
+/// Device revoke: the broker (not the child) answers `access_device_revoke`, so
+/// the child's `revoke_mounts_for` never runs for a broker-fronted session; a
+/// `/__pkg` address therefore survives a revoke until it idles out (~1h). It
+/// serves only that package's own static code — never account data — so the
+/// window is acceptable, and the child still stops serving once it idles the
+/// mount out or the child is not running.
+pub async fn pkg_mount_proxy(State(state): State<Arc<BrokerState>>, req: Request) -> Response {
+    let (parts, _body) = req.into_parts();
+    if !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    let Some(pq) = path_and_query(&parts.uri) else {
+        return bad_path();
+    };
+    let token = parts
+        .uri
+        .path()
+        .strip_prefix("/__pkg/")
+        .and_then(|tail| tail.split('/').next());
+    // Same token shape as the viewer mounts, so the same parser reads the
+    // principal; an unprefixed or malformed token resolves to nobody → 404.
+    let Some(pid) = token.and_then(viewer_token_principal) else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
+    forward_to(
+        &state,
+        Reach::RunningOnly(pid),
+        &[],
+        parts.method.clone(),
+        &pq,
+        &parts.headers,
+        Bytes::new().into(),
+    )
+    .await
+}
+
 /// How long the broker waits for a child to accept a WebSocket handshake.
 pub const UPSTREAM_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 

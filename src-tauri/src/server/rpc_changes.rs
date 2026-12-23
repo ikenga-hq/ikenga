@@ -24,7 +24,7 @@ use serde_json::Value;
 use super::rpc::RpcResponse;
 use super::rpc_local::{data_dir, pa_db, respond};
 use super::rpc_shell::targ;
-use super::shared::changes::{self, commit, copies, Item, Place};
+use super::shared::changes::{self, commit, copies, page_copy, Item, Place};
 use super::AppState;
 use crate::access::audit::child::{changes_note, NoteKind};
 use crate::access::AccessCtx;
@@ -212,6 +212,25 @@ pub(super) async fn last_by(state: &AppState, args: &Value) -> RpcResponse {
     }
     .await;
     respond("changes_last_by", r)
+}
+
+pub(super) async fn page_copy_keep(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let path: String = targ(args, &["path"])?;
+        page_copy::keep(&place(state, args).await?, &path).await
+    }
+    .await;
+    respond("page_copy_keep", r)
+}
+
+pub(super) async fn page_copy_put_back(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let id: String = targ(args, &["id"])?;
+        let name: String = targ(args, &["name"])?;
+        copies::put_back_as_new(&place(state, args).await?, &id, &name).await
+    }
+    .await;
+    respond("page_copy_put_back", r)
 }
 
 pub(super) async fn delete_copies(state: &AppState, args: &Value) -> RpcResponse {

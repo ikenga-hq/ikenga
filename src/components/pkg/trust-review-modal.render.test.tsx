@@ -35,7 +35,7 @@ describe('an update that asks for more', () => {
 			/>
 		);
 		const row = screen.getByTestId('trust-review-row-com.x.git');
-		expect(within(row).getByText('Reach a website')).toBeTruthy();
+		expect(within(row).getByText('Says it uses a website')).toBeTruthy();
 		expect(within(row).getByText('api.linear.app')).toBeTruthy();
 		expect(within(row).queryByText('api.github.com')).toBeNull();
 	});

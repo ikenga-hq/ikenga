@@ -18,12 +18,14 @@ import {
 	changesCommit,
 	changesCommitStop,
 	changesRestore,
+	type SavedCopy,
 	changesRevert,
 	changesStage,
 	changesStartTracking,
 	changesUndoCommit,
 } from '@/lib/tauri-cmd';
 import { toast } from '@/lib/toast';
+import { putCopyBack } from '@/shell/artifact-studio/versions-swap';
 import { personOnly } from '@/lib/person-only';
 import { openSessionInPane } from '@/shell/companion/seat-actions';
 import { PanelButton } from '@/shell/notifications/needs-you-row';
@@ -189,6 +191,15 @@ function ChangesPage({ root }: { root: string }) {
 	const restore = async (copy: string) => {
 		const r = await run((at) => changesRestore(at, copy));
 		if (r) toast({ label: 'Put back.' });
+	};
+	/** A page from the studio: its name is taken by now, so beside it. */
+	const putPageBack = async (copy: SavedCopy) => {
+		try {
+			toast({ label: `Put back as ${await putCopyBack(root, copy)}.` });
+			void query.refetch();
+		} catch (e) {
+			toast({ label: `Couldn’t put it back: ${errorText(e)}`, variant: 'error' });
+		}
 	};
 	const revert = async (a: RevertAsk) => {
 		setAsk(null);
@@ -453,7 +464,11 @@ function ChangesPage({ root }: { root: string }) {
 							root={root}
 							who={who}
 							disabled={stuck}
-							onRestore={may.write ? (c) => void restore(c.id) : null}
+							onRestore={
+								may.write
+									? (c) => void (c.why === 'swapped' ? putPageBack(c) : restore(c.id))
+									: null
+							}
 							keep={may.keep}
 							onBack={back}
 							onClose={closeSide}
