@@ -43,12 +43,25 @@ it('moves aside for a menu over it, and comes back', async () => {
 	expect(screen.getByText('shown')).toBeTruthy();
 });
 
-it('sees one that is put in its place only later', async () => {
+it('sees one that is put in its place a moment later', async () => {
 	render(<Page />);
 	const menu = add('<div role="dialog" data-rect="0,-900,200,200"></div>');
-	await soon();
-	expect(screen.getByText('shown')).toBeTruthy();
 	menu.firstElementChild?.setAttribute('data-rect', '150,150,200,200');
+	await soon();
+	expect(screen.getByText('aside')).toBeTruthy();
+});
+
+it('sees one inside the layout, and rests while a list is always there', async () => {
+	render(<Page />);
+	const inside = add('<div><div role="listbox" data-rect="600,0,99,99"></div><p></p></div>');
+	await act(() => new Promise((r) => setTimeout(r, 400)));
+	const looks = vi.spyOn(document, 'querySelectorAll');
+	await act(() => new Promise((r) => setTimeout(r, 400)));
+	expect(looks).not.toHaveBeenCalled();
+	const palette = document.createElement('div');
+	palette.setAttribute('role', 'dialog');
+	palette.setAttribute('data-rect', '100,100,300,50');
+	inside.querySelector('p')?.append(palette);
 	await soon();
 	expect(screen.getByText('aside')).toBeTruthy();
 });

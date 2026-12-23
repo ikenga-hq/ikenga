@@ -29,24 +29,30 @@ export function isCovered(el: Element): boolean {
 export function useCovered(ref: RefObject<Element | null>): boolean {
 	const [covered, setCovered] = useState(false);
 	useEffect(() => {
-		let timer: ReturnType<typeof setInterval> | null = null;
-		const look = () => {
-			setCovered(ref.current ? isCovered(ref.current) : false);
-			// They are placed only after they are added, and may move or grow.
-			const any = document.querySelector(OVER) !== null;
-			if (any && timer === null) timer = setInterval(look, 100);
-			if (!any && timer !== null) {
-				clearInterval(timer);
-				timer = null;
+		const look = () => setCovered(ref.current ? isCovered(ref.current) : false);
+		// They are placed a moment after they are added. No standing timer: some
+		// lists that match are always there.
+		const timers = new Map<number, ReturnType<typeof setTimeout>>();
+		const lookSoon = () => {
+			for (const ms of [0, 100, 300]) {
+				if (timers.has(ms)) continue;
+				timers.set(
+					ms,
+					setTimeout(() => {
+						timers.delete(ms);
+						look();
+					}, ms)
+				);
 			}
 		};
-		// All of them are added to the end of the page.
-		const added = new MutationObserver(look);
-		added.observe(document.body, { childList: true });
+		const changed = new MutationObserver(lookSoon);
+		changed.observe(document.body, { childList: true, subtree: true });
+		window.addEventListener('resize', lookSoon);
 		look();
 		return () => {
-			added.disconnect();
-			if (timer !== null) clearInterval(timer);
+			changed.disconnect();
+			window.removeEventListener('resize', lookSoon);
+			for (const t of timers.values()) clearTimeout(t);
 		};
 	}, [ref]);
 	return covered;
