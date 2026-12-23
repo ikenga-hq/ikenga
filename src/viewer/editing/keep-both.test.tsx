@@ -70,12 +70,16 @@ async function inConflict(theirs = 'theirs\n') {
 	return result;
 }
 
+const keepBoth = (
+	doc: Awaited<ReturnType<typeof inConflict>>,
+	use: 'mine' | 'theirs',
+	at: string
+) => act(() => doc.current.keepBoth(use, at));
+
 describe('use theirs, keep mine', () => {
 	it('writes the copy, then shows theirs', async () => {
 		const doc = await inConflict();
-		let r: unknown;
-		await act(async () => void (r = await doc.current.keepBoth('theirs', MINE)));
-		expect(r).toBe('done');
+		expect(await keepBoth(doc, 'theirs', MINE)).toBe('done');
 		expect(Object.fromEntries(h.disk)).toEqual({ [PATH]: 'theirs\n', [MINE]: 'mine\n' });
 		expect(doc.current.draft).toBe('theirs\n');
 		expect(doc.current.conflict).toBeNull();
@@ -86,14 +90,11 @@ describe('use theirs, keep mine', () => {
 	it('changes nothing when the name is taken, or the copy can’t be written', async () => {
 		const doc = await inConflict();
 		h.disk.set(MINE, 'someone’s\n');
-		let r: unknown;
-		await act(async () => void (r = await doc.current.keepBoth('theirs', MINE)));
-		expect(r).toBe('taken');
+		expect(await keepBoth(doc, 'theirs', MINE)).toBe('taken');
 		h.before = () => {
 			throw new Error('disk full');
 		};
-		await act(async () => void (r = await doc.current.keepBoth('theirs', '/w/x.ts')));
-		expect(r).toBe('failed');
+		expect(await keepBoth(doc, 'theirs', '/w/x.ts')).toBe('failed');
 		expect(h.disk.get(MINE)).toBe('someone’s\n');
 		expect(doc.current.draft).toBe('mine\n');
 		expect(doc.current.conflict).toEqual({ kind: 'changed', theirs: 'theirs\n' });
@@ -107,7 +108,7 @@ describe('use theirs, keep mine', () => {
 			h.before = null;
 			act(() => doc.current.setDraft('mine, and more\n'));
 		};
-		await act(async () => void (await doc.current.keepBoth('theirs', MINE)));
+		await keepBoth(doc, 'theirs', MINE);
 		expect(h.disk.get(MINE)).toBe('mine, and more\n');
 		expect(doc.current.draft).toBe('theirs\n');
 	});
@@ -116,7 +117,7 @@ describe('use theirs, keep mine', () => {
 describe('use mine, keep theirs', () => {
 	it('writes the copy first, byte for byte, then mine', async () => {
 		const doc = await inConflict('\uFEFFtheirs\r\nmixed\n');
-		await act(async () => void (await doc.current.keepBoth('mine', THEIRS)));
+		await keepBoth(doc, 'mine', THEIRS);
 		expect(h.order).toEqual([THEIRS, PATH]);
 		expect(h.disk.get(THEIRS)).toBe('\uFEFFtheirs\r\nmixed\n');
 		expect(h.disk.get(PATH)).toContain('mine');
@@ -129,9 +130,7 @@ describe('use mine, keep theirs', () => {
 		h.before = (p) => {
 			if (p === PATH) h.disk.set(PATH, 'theirs again\n');
 		};
-		let r: unknown;
-		await act(async () => void (r = await doc.current.keepBoth('mine', THEIRS)));
-		expect(r).toBe('changed');
+		expect(await keepBoth(doc, 'mine', THEIRS)).toBe('changed');
 		expect(h.disk.get(PATH)).toBe('theirs again\n');
 		expect(h.disk.get(THEIRS)).toBe('theirs\n');
 		expect(doc.current.draft).toBe('mine\n');
@@ -144,7 +143,7 @@ describe('use mine, keep theirs', () => {
 	it('writes nothing at all when it isn’t what was shown any more', async () => {
 		const doc = await inConflict();
 		h.disk.set(PATH, 'theirs again\n');
-		await act(async () => void (await doc.current.keepBoth('mine', THEIRS)));
+		await keepBoth(doc, 'mine', THEIRS);
 		expect(h.order).toEqual([]);
 		expect(doc.current.conflict).toEqual({ kind: 'changed', theirs: 'theirs again\n' });
 	});
@@ -154,7 +153,7 @@ describe('use mine, keep theirs', () => {
 		h.before = (p) => {
 			if (p === PATH) throw new Error('read-only');
 		};
-		await act(async () => void (await doc.current.keepBoth('mine', THEIRS)));
+		await keepBoth(doc, 'mine', THEIRS);
 		expect(h.disk.get(PATH)).toBe('theirs\n');
 		expect(doc.current.draft).toBe('mine\n');
 		expect(doc.current.conflict).not.toBeNull();
@@ -163,25 +162,26 @@ describe('use mine, keep theirs', () => {
 	});
 });
 
+function Editor() {
+	const doc = useTextDocument({ path: PATH, paneId: 'p', keep: true });
+	return (
+		<>
+			<button type="button" onClick={doc.startEdit}>
+				edit
+			</button>
+			<button type="button" onClick={() => doc.setDraft('mine\n')}>
+				type
+			</button>
+			<button type="button" onClick={() => void doc.save()}>
+				save
+			</button>
+			<output>{doc.draft}</output>
+			<FileNotices path={PATH} doc={doc} asking={doc.mode === 'edit'} />
+		</>
+	);
+}
+
 describe('what the person sees', () => {
-	function Editor() {
-		const doc = useTextDocument({ path: PATH, paneId: 'p', keep: true });
-		return (
-			<>
-				<button type="button" onClick={doc.startEdit}>
-					edit
-				</button>
-				<button type="button" onClick={() => doc.setDraft('mine\n')}>
-					type
-				</button>
-				<button type="button" onClick={() => void doc.save()}>
-					save
-				</button>
-				<output>{doc.draft}</output>
-				<FileNotices path={PATH} doc={doc} asking={doc.mode === 'edit'} />
-			</>
-		);
-	}
 	const show = () =>
 		render(
 			<QueryClientProvider client={new QueryClient()}>
