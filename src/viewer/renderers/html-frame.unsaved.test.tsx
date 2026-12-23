@@ -44,6 +44,11 @@ import { HtmlFrame } from './html-frame';
 const wait = (ms = 0) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
 const at = (text: string | null) => <HtmlFrame path="/p/a.html" unsaved={{ text }} />;
 const frame = () => document.querySelector('iframe') as HTMLIFrameElement;
+/** jsdom never says that a frame has loaded. */
+const loaded = async () => {
+	await wait();
+	act(() => void frame().dispatchEvent(new Event('load')));
+};
 const where = () => new URL(frame().src).pathname;
 
 beforeEach(() => {
@@ -67,14 +72,14 @@ afterEach(() => {
 
 it('shows the text, the next one at the same address, and the saved page again', async () => {
 	const r = render(at(null));
-	await wait();
+	await loaded();
 	expect(where()).toBe('/v/s/a.html');
 	r.rerender(at('one'));
-	await wait();
+	await loaded();
 	expect(where()).toBe('/v/d1/a.html');
 	expect(frame().getAttribute('sandbox')).toBe('allow-scripts');
 	r.rerender(at('two'));
-	await wait();
+	await loaded();
 	expect(where()).toBe('/v/d1/a.html');
 	expect(h.open.get('d1')).toBe('two');
 	expect(h.loads.at(-1)).toBe('/v/d1/a.html');
@@ -182,10 +187,34 @@ it('another page’s unsaved text is never shown for this one', async () => {
 
 it('a style the page uses changed: it loads again with the unsaved text', async () => {
 	render(at('one'));
-	await wait();
+	await loaded();
 	h.loads = [];
 	h.watch?.();
 	await wait(200);
 	expect(h.loads).toEqual(['/v/d1/a.html']);
 	expect(h.open.get('d1')).toBe('one');
+});
+
+it('a new address while the frame is loading gets a new frame; one that has loaded is kept', async () => {
+	const r = render(at(null));
+	await wait();
+	const first = frame();
+	act(() => void first.dispatchEvent(new Event('load')));
+	r.rerender(at('one'));
+	await wait();
+	expect(frame()).toBe(first);
+	// Not loaded yet.
+	r.rerender(at('two'));
+	await wait();
+	expect(frame()).not.toBe(first);
+	expect(where()).toBe('/v/d1/a.html');
+});
+
+it('opened with unsaved text, the saved page isn’t shown first', async () => {
+	h.slow = 1_000;
+	render(at('one'));
+	await wait(500);
+	expect(frame()).toBeNull();
+	await wait(1_000);
+	expect(where()).toBe('/v/d1/a.html');
 });

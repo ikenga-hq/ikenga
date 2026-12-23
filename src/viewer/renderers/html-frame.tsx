@@ -141,15 +141,23 @@ function LocalHtmlFrame({ path, paneId, chromeless, unsaved }: HtmlFrameProps) {
 	// Where the page was scrolled to, and whether to go back there: it loads
 	// again while someone reads it.
 	const place = useRef<{ x: number; y: number; back: boolean } | null>(null);
-	const reload = useCallback(() => {
-		const iframe = iframeRef.current;
-		if (!iframe?.src) return;
+	const [view, setView] = useState<{ src: string; frame: number } | null>(null);
+	// Now and then the browser drops a new address that comes while the frame is
+	// loading, and stays on the old page. It gets a new frame then.
+	const loading = useRef(true);
+	const go = useCallback((src: string) => {
 		if (place.current) place.current.back = true;
+		const iframe = iframeRef.current;
+		const anew = !iframe || loading.current;
+		loading.current = true;
 		// Reassigning `src` re-fetches from the viewer-server, which has
 		// no caching. The user sees only the iframe blink, not the app.
-		const { src } = iframe;
-		iframe.src = src;
+		if (!anew && iframe.src === src) iframe.src = src;
+		else setView((v) => ({ src, frame: (v?.frame ?? 0) + (anew ? 1 : 0) }));
 	}, []);
+	const reload = useCallback(() => {
+		if (iframeRef.current?.src) go(iframeRef.current.src);
+	}, [go]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: another page starts at its top
 	useEffect(() => {
 		place.current = null;
@@ -217,30 +225,38 @@ function LocalHtmlFrame({ path, paneId, chromeless, unsaved }: HtmlFrameProps) {
 	// iframe element exists. The viewer-server injects the iframe-side bridge
 	// into the served HTML, so iyke DOM/click/console/network calls flow
 	// through `iyke://iframe-message` for `--pane=<paneId>`.
-	const readySrc =
-		state.kind !== 'ready' ? null : page.url === null ? state.src : `${state.base}${page.url}`;
-	const last = useRef({ src: readySrc, loads: page.loads, unsaved });
+	const base = state.kind === 'ready' ? state.base : null;
+	const waits = unsaved?.text != null && page.url === null && page.problem === null;
+	const wanted =
+		state.kind !== 'ready'
+			? null
+			: page.url !== null
+				? `${base}${page.url}`
+				: // Not the saved page first, when it opens with unsaved text.
+					waits && view === null
+					? null
+					: state.src;
+	const last = useRef({ src: null as string | null, loads: page.loads, unsaved });
 	useEffect(() => {
 		const before = last.current;
-		last.current = { src: readySrc, loads: page.loads, unsaved };
-		if (!readySrc || !before.src) return;
-		if (before.src !== readySrc) {
-			// It is loading already.
-			if (place.current) place.current.back = true;
+		last.current = { src: wanted, loads: page.loads, unsaved };
+		if (wanted === null) {
+			if (before.src !== null) setView(null);
 		} else if (
+			before.src !== wanted ||
 			before.loads !== page.loads ||
 			// The saved page, asked for again: what was typed on it is gone.
 			(before.unsaved !== unsaved && unsaved?.text === null && !active())
 		) {
-			reload();
+			go(wanted);
 		}
-	}, [readySrc, page.loads, unsaved, active, reload]);
+	}, [wanted, page.loads, unsaved, active, go]);
 	useEffect(() => {
-		if (!paneId || !readySrc) return;
+		if (!paneId || !view) return;
 		const el = iframeRef.current;
 		if (!el) return;
 		return registerIykeIframe(paneId, el, 'html-frame');
-	}, [paneId, readySrc]);
+	}, [paneId, view]);
 
 	// Pin composer state. Right-clicking an element inside the iframe pops
 	// the composer; the picker stays armed for the lifetime of the iframe.
@@ -284,7 +300,7 @@ function LocalHtmlFrame({ path, paneId, chromeless, unsaved }: HtmlFrameProps) {
 	}, []);
 
 	useEffect(() => {
-		if (!paneId || !readySrc) return;
+		if (!paneId || !view) return;
 		const iframe = iframeRef.current;
 		if (!iframe) return;
 
@@ -357,15 +373,8 @@ function LocalHtmlFrame({ path, paneId, chromeless, unsaved }: HtmlFrameProps) {
 			obs.disconnect();
 			postToChild({ kind: 'stop-pick' });
 		};
-	}, [paneId, readySrc, postToChild]);
+	}, [paneId, view, postToChild]);
 
-	if (state.kind === 'loading') {
-		return (
-			<div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-				<Loader2 className="mr-2 h-4 w-4 animate-spin" /> Spinning up viewer…
-			</div>
-		);
-	}
 	if (state.kind === 'error') {
 		if (isPreviewTooLarge(state.message)) {
 			return <CannotPreviewPlate path={path} message={state.message} />;
@@ -377,7 +386,14 @@ function LocalHtmlFrame({ path, paneId, chromeless, unsaved }: HtmlFrameProps) {
 			</div>
 		);
 	}
-	const src = readySrc ?? state.src;
+	if (!view) {
+		return (
+			<div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+				<Loader2 className="mr-2 h-4 w-4 animate-spin" /> Spinning up viewer…
+			</div>
+		);
+	}
+	const { src } = view;
 	return (
 		<div className="flex h-full flex-col">
 			{page.problem && (
@@ -398,7 +414,11 @@ function LocalHtmlFrame({ path, paneId, chromeless, unsaved }: HtmlFrameProps) {
 				</div>
 			)}
 			<iframe
+				key={view.frame}
 				ref={iframeRef}
+				onLoad={() => {
+					loading.current = false;
+				}}
 				title={path}
 				src={src}
 				sandbox="allow-scripts"
