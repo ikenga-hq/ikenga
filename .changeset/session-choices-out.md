@@ -2,4 +2,8 @@
 "ikenga-desktop": patch
 ---
 
-The session menu on web pages shown by a package no longer offers "Keep signed in", "Clear on exit" and "Ask each time". They did nothing: a page stayed signed in whatever was chosen. The menu now says so, and "Clear session now" still signs you out. On a Mac it tells you if clearing fails, where before it said nothing.
+Web pages shown by a package:
+
+- The session menu can be used again. The page was drawn on top of it, as it was on every other menu and dialog that opened over it.
+- "Clear session now" signs you out at once. On Linux you stayed signed in until Ikenga was restarted. If it can't be cleared, the menu says so.
+- "Keep signed in", "Clear on exit" and "Ask each time" are gone: a page stayed signed in whatever was chosen. The menu now says that it does.

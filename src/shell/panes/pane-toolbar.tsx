@@ -609,8 +609,6 @@ export function WebviewSessionControl({
 		try {
 			await pkgWebviewClearSession(webviewEntry.pkg_id, paneId);
 			setIsOpen(false);
-			// The page was closed for it.
-			usePaneStore.getState().refreshPane(paneId);
 		} catch (e) {
 			setClearError(e instanceof Error ? e.message : String(e));
 		}
