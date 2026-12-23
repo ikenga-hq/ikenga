@@ -15,7 +15,8 @@
 //! * [`verify_boot`] — the reseal-aware full walk every start, verify and
 //!   export runs (§6.4), and `ikenga-server audit verify`;
 //! * [`absorb`] — `access/0002_absorb_auth_events` (§6.6, §8.3);
-//! * [`on_client_frame`] — `dispatch.sent` (§6.5, P-22);
+//! * [`on_client_frame`] — `dispatch.sent` (§6.5, P-22) for a socket, and
+//!   [`sent`] for a command;
 //! * [`child`] — a T1 principal child's audit outbox, which the broker (the
 //!   chain's one writer) drains: the daemon's held-hook asks end inside a
 //!   child.
@@ -26,6 +27,7 @@ pub mod child;
 pub mod export;
 pub mod list;
 pub mod reseal;
+pub mod sent;
 pub mod verify_boot;
 
 use std::collections::HashMap;
@@ -385,7 +387,16 @@ pub fn on_client_frame(
     if !is_prompt_or_write(route, frame) {
         return;
     }
-    if !dispatch_window_opens(socket, chain::now_ms()) {
+    let now = chain::now_ms();
+    if !dispatch_window_opens(socket, now) {
+        return;
+    }
+    if sent::covered_by_command(ctx, target, now) {
+        // Ask again on the next frame: that window can end before this one's.
+        dispatch_seen()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&socket);
         return;
     }
     let Ok(rt) = tokio::runtime::Handle::try_current() else {

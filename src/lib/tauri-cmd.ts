@@ -5544,6 +5544,16 @@ export interface ChiRunOpts extends Record<string, unknown> {
 	toolPolicy?: ChiToolPolicy;
 }
 
+/** Desktop only: the way out of the app (`src-tauri/src/quit.rs`). Nothing but
+ *  `lib/quit/` calls these. */
+export const QUIT_ASK = 'quit://ask';
+export const quitHeard = (seq: number): Promise<void> => invoke('quit_heard', { seq });
+export const quitStay = (): Promise<void> => invoke('quit_stay');
+export const quitGo = (restart: boolean): Promise<void> => invoke('quit_go', { restart });
+/** Schedules of packages at work now. They end with the app. */
+export const quitSchedules = (): Promise<{ pkg_id: string; cron_id: string }[]> =>
+	invoke('quit_schedules');
+
 /** Start a new Chi run. The engine child is spawned in WP-02; WP-01 mints
  *  a run id and persists a cache row. The Rust command takes a single
  *  `opts: ChiRunOpts` argument, and Tauri 2 reads arguments by name — so the

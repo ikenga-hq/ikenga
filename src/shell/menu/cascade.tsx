@@ -9,7 +9,7 @@
 // no OS menu to delegate to here, so this file gives each a best-effort
 // fallback (`runPredefined`) — `document.execCommand` for text editing (the
 // same degraded-but-functional approach most Electron/Tauri apps take absent
-// a native edit menu) and `@tauri-apps/api/window` / `plugin-process` for
+// a native edit menu) and `@tauri-apps/api/window` / `lib/quit` for
 // window/app lifecycle. "Hide" has no Windows/Linux analogue and is filtered
 // out (`macOnly`).
 //
@@ -34,6 +34,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { IconButton } from '@/components/ui/icon-button';
 import { useEffectiveModel } from '@/lib/actions/store';
+import { personOnly } from '@/lib/person-only';
 import { isMac } from '@/lib/platform';
 import { toast } from '@/lib/toast';
 import { isBrowserHost, isTauri } from '@/lib/transport';
@@ -131,8 +132,8 @@ export async function runPredefined(kind: PredefinedKind): Promise<void> {
 	if (kind === 'hide') return; // macOnly — never reached, see tree.tsx
 	if (!isTauri()) return;
 	if (kind === 'quit') {
-		const { exit } = await import('@tauri-apps/plugin-process');
-		await exit(0);
+		const { quit } = await import('@/lib/quit/quit');
+		await quit();
 		return;
 	}
 	const { getCurrentWindow } = await import('@tauri-apps/api/window');
@@ -186,7 +187,11 @@ export function NativeMenuCascade({ mac }: { mac?: boolean } = {}) {
 									}
 									if (entry.source === 'role') {
 										return (
-											<DropdownMenuItem key={entry.id} onSelect={() => void runPredefined(entry.predefined)}>
+											<DropdownMenuItem
+												key={entry.id}
+												{...(entry.predefined === 'quit' ? personOnly : {})}
+												onSelect={() => void runPredefined(entry.predefined)}
+											>
 												{entry.label}
 											</DropdownMenuItem>
 										);

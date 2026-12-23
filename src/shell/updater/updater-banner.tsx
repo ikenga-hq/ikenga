@@ -19,13 +19,12 @@ import { useEffect } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
+import { personOnly } from '@/lib/person-only';
 import { findLeaf } from '@/lib/panes/pane-reducer';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { useUpdateSheetStore } from '@/lib/updater/sheet-store';
-import { markPendingRestart } from '@/lib/updater/post-restart';
-import { plural, progressPct } from '@/lib/updater/updater-store';
-import { useLiveSessionCount } from '@/lib/updater/restart-sessions';
+import { progressPct } from '@/lib/updater/updater-store';
 import { useUpdater } from '@/lib/updater/use-updater';
 import { useUpdaterSnooze } from '@/lib/updater/snooze';
 
@@ -39,7 +38,6 @@ export function UpdaterBanner() {
 	const snooze = useUpdaterSnooze();
 	const isSnoozed = snooze.isSnoozed(available?.version ?? null);
 	const openSheet = useUpdateSheetStore((s) => s.openSheet);
-	const liveSessions = useLiveSessionCount();
 
 	// Opt-in (default off): when `updates.autoInstallApp` is on, a detected
 	// binary update downloads + installs without a click — but it still stops
@@ -65,17 +63,6 @@ export function UpdaterBanner() {
 		})
 	);
 
-	function doRestart() {
-		if (available) {
-			markPendingRestart({
-				version: available.version,
-				notes: available.notes ?? '',
-				sessionsBefore: liveSessions,
-			});
-		}
-		void restart();
-	}
-
 	if (onAboutPage) return null;
 	if (!available && !error) return null;
 	// A snoozed update still surfaces once it's installed — the restart is the
@@ -99,20 +86,14 @@ export function UpdaterBanner() {
 						>
 							What's changing →
 						</button>
-						<Button size="sm" onClick={doRestart}>
+						<Button size="sm" {...personOnly} onClick={() => void restart()}>
 							Restart now
 						</Button>
 					</>
 				}
 			>
 				<span className="font-medium">Ikenga {available?.version}</span>
-				<span className="text-muted-foreground"> is installed — restart to finish updating.</span>
-				{liveSessions > 0 && (
-					<span className="text-muted-foreground">
-						{' '}
-						· {plural(liveSessions, 'live session')} will be resumed
-					</span>
-				)}
+				<span className="text-muted-foreground"> is ready. Restart to use it.</span>
 			</Banner>
 		);
 	}

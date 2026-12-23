@@ -6,7 +6,12 @@ vi.mock('./updater', () => ({
 	restartApp: vi.fn(),
 }));
 
-import { _resetUpdaterPollingForTests, ensureUpdaterPolling, plural, progressPct } from './updater-store';
+import {
+	_resetUpdaterPollingForTests,
+	ensureUpdaterPolling,
+	plural,
+	progressPct,
+} from './updater-store';
 
 describe('progressPct', () => {
 	it('returns null when the total is unknown (never invents a number)', () => {

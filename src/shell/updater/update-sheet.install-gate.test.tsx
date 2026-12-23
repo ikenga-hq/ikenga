@@ -27,7 +27,6 @@ vi.mock('@/lib/updater/use-github-releases', () => ({
 	useGitHubReleases: () => ({ data: [] }),
 	findReleaseByVersion: () => undefined,
 }));
-vi.mock('@/lib/updater/restart-sessions', () => ({ useLiveSessionCount: () => 0 }));
 vi.mock('@/components/pkg/trust-review-modal', () => ({ TrustReviewModal: () => null }));
 
 import { useUpdateSheetStore } from '@/lib/updater/sheet-store';

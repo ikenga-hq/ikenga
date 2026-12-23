@@ -417,3 +417,19 @@ reason = "Probes the local WSL VM (wsl.exe), the Windows Application event log (
 [secrets_quarantined]
 tag = "desktop-only-forever"
 reason = "Lists names left over from the one-time Stronghold-to-keychain migration; the daemon never ran that migration and has no quarantine."
+
+[quit_go]
+tag = "desktop-only-forever"
+reason = "Ends the desktop app. A browser tab closes itself, and the daemon is stopped by its operator."
+
+[quit_heard]
+tag = "desktop-only-forever"
+reason = "The page tells the desktop app that it is asking before quitting."
+
+[quit_schedules]
+tag = "desktop-only-forever"
+reason = "Package schedules at work inside the desktop app process, read before quitting it."
+
+[quit_stay]
+tag = "desktop-only-forever"
+reason = "The person chose not to quit the desktop app."

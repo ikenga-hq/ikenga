@@ -99,6 +99,8 @@ mod fs_roots_router_tests;
 #[cfg(test)]
 pub(crate) mod parity;
 #[cfg(test)]
+mod sent_router_tests;
+#[cfg(test)]
 mod share_router_tests;
 
 use std::net::SocketAddr;

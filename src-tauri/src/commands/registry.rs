@@ -57,6 +57,10 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         chi::chi_list,
         chi::chi_cancel,
         // conversations the session host owns (docs/chat/spec.md §6)
+        crate::quit::quit_heard,
+        crate::quit::quit_stay,
+        crate::quit::quit_go,
+        crate::quit::quit_schedules,
         sessions::session_create,
         sessions::session_models,
         sessions::session_get,
