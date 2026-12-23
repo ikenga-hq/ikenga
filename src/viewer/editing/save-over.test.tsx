@@ -9,19 +9,19 @@ const PATH = '/w/n.md';
 const h = vi.hoisted(() => ({
 	disk: new Map<string, string>(),
 	/** Runs once after the next read, before its reader can write. */
-	then: null as null | (() => void),
+	next: null as null | (() => void),
 }));
 vi.mock('@/lib/tauri-cmd', () => ({
 	fsRead: vi.fn(async (path: string) => {
 		const text = h.disk.get(path);
-		const then = h.then;
-		h.then = null;
+		const next = h.next;
+		h.next = null;
 		if (text === undefined) {
-			then?.();
+			next?.();
 			throw new Error('not found');
 		}
 		const read = { bytes: [...new TextEncoder().encode(text)], mime: '', print: `p:${text}` };
-		then?.();
+		next?.();
 		return read;
 	}),
 	fsWriteText: vi.fn(async (path: string, text: string, expect?: string) => {
@@ -42,7 +42,7 @@ import { useTextDocument } from './use-text-document';
 
 beforeEach(() => {
 	h.disk.clear();
-	h.then = null;
+	h.next = null;
 	useEditingStore.setState({ sessions: {} });
 });
 afterEach(cleanup);
@@ -59,13 +59,13 @@ async function edited(from: string, to: string) {
 describe('a write between the look and the save', () => {
 	it('is there afterwards, and the person is asked', async () => {
 		const doc = await edited('base\n', 'mine\n');
-		h.then = () => h.disk.set(PATH, 'theirs\n');
+		h.next = () => h.disk.set(PATH, 'theirs\n');
 		await act(() => doc.current.save());
 		expect(h.disk.get(PATH)).toBe('theirs\n');
 		expect(doc.current.conflict).toEqual({ kind: 'changed', theirs: 'theirs\n' });
 		expect(doc.current.draft).toBe('mine\n');
 		// Mine, over that one and no other.
-		h.then = () => h.disk.set(PATH, 'theirs again\n');
+		h.next = () => h.disk.set(PATH, 'theirs again\n');
 		await act(() => doc.current.keepMine());
 		expect(h.disk.get(PATH)).toBe('theirs again\n');
 		expect(doc.current.conflict).toEqual({ kind: 'changed', theirs: 'theirs again\n' });
@@ -76,7 +76,7 @@ describe('a write between the look and the save', () => {
 
 	it('that only changed the line endings isn’t a conflict: they are kept', async () => {
 		const doc = await edited('base\n', 'mine\n');
-		h.then = () => h.disk.set(PATH, 'base\r\n');
+		h.next = () => h.disk.set(PATH, 'base\r\n');
 		await act(() => doc.current.save());
 		expect(h.disk.get(PATH)).toBe('mine\r\n');
 		expect(doc.current.conflict).toBeNull();
@@ -87,7 +87,7 @@ describe('a write between the look and the save', () => {
 		h.disk.delete(PATH);
 		await act(() => doc.current.save());
 		expect(doc.current.conflict).toEqual({ kind: 'deleted' });
-		h.then = () => h.disk.set(PATH, 'back\n');
+		h.next = () => h.disk.set(PATH, 'back\n');
 		await act(() => doc.current.keepMine());
 		expect(h.disk.get(PATH)).toBe('back\n');
 		expect(doc.current.conflict).toEqual({ kind: 'changed', theirs: 'back\n' });
@@ -99,9 +99,9 @@ describe('a write between the look and the save', () => {
 		const again = () => {
 			crlf = !crlf;
 			h.disk.set(PATH, crlf ? 'base\r\n' : 'base\n');
-			h.then = again;
+			h.next = again;
 		};
-		h.then = again;
+		h.next = again;
 		await act(() => doc.current.save());
 		expect(doc.current.saveState).toEqual({ kind: 'error', message: KEEPS_CHANGING });
 		expect(doc.current.draft).toBe('mine\n');
@@ -117,7 +117,7 @@ describe('a write between the look and the save', () => {
 			dirty: true,
 			stash: { draft: 'mine\n', base: 'base\n', meta: { eol: '\n', bom: false } },
 		});
-		h.then = () => h.disk.set(PATH, 'theirs\n');
+		h.next = () => h.disk.set(PATH, 'theirs\n');
 		expect(await saveSession(key)).toBe(CHANGED_ON_DISK);
 		expect(h.disk.get(PATH)).toBe('theirs\n');
 		expect(useEditingStore.getState().sessions[key]?.stash?.draft).toBe('mine\n');
