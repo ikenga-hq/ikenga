@@ -196,21 +196,25 @@ test('an edit under Code is on the page before it is saved, which stays where it
 	page,
 }) => {
 	const { disk, frame, changed } = await boot(page);
-	const long = html(undefined, 'Checked at 14:02</p><div style="height:3000px"></div><p>The end');
+	// On a line of its own: Home goes to where the editor broke the line, and that
+	// depends on the machine's fonts.
+	const long = html(undefined, 'Checked at 14:02</p><div style="height:3000px"></div>\n<p>The end');
 	disk[PATH] = long;
 	await changed();
 	await expect(frame.getByText('The end')).toBeAttached();
 	await frame.getByText('The end').scrollIntoViewIfNeeded();
 	// The page says where it is a moment after it was scrolled.
 	await page.waitForTimeout(300);
+	const scrolledTo = () => frame.locator('html').evaluate(() => window.scrollY);
+	const place = await scrolledTo();
+	expect(place).toBeGreaterThan(1000);
 
 	await page.getByRole('tab', { name: 'Code' }).click();
 	await page.locator('.cm-content').getByText('The end').dblclick();
-	await page.keyboard.press('End');
 	await page.keyboard.press('Home');
 	await page.keyboard.type('<p>Typed under Code</p>');
 	await expect(frame.getByText('Typed under Code')).toBeVisible();
-	await expect(frame.getByText('The end')).toBeInViewport();
+	await expect.poll(scrolledTo).toBe(place);
 	expect(disk[PATH]).toBe(long);
 	const attrs = page.locator('iframe[data-artifact-frame]');
 	await expect(attrs).toHaveAttribute('sandbox', 'allow-scripts');
@@ -219,7 +223,7 @@ test('an edit under Code is on the page before it is saved, which stays where it
 	await expect.poll(() => disk[PATH]).toContain('Typed under Code');
 	await changed();
 	await expect(attrs).toHaveAttribute('src', /\/v\/pulse\.html$/);
-	await expect(frame.getByText('The end')).toBeInViewport();
+	await expect.poll(scrolledTo).toBe(place);
 });
 
 test('text a script drew can’t be saved in the file: it says so and keeps it', async ({ page }) => {
