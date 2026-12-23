@@ -58,7 +58,8 @@ pub struct SavedCopy {
     pub root: String,
     /// ms.
     pub at: i64,
-    /// `revert` | `staged` | `overtaken` (written while a revert was replacing it).
+    /// `revert` | `staged` | `overtaken` (written while a revert was replacing it)
+    /// | `swapped` ([`super::page_copy`]).
     pub why: String,
     /// Whose changes they were, where known.
     pub who: Vec<Who>,
@@ -369,4 +370,72 @@ pub async fn delete(place: &Place, ids: &[String]) -> Result<Vec<CopyRow>, Strin
             .map_err(|e| format!("a saved copy could not be deleted: {e}"))?;
     }
     list(place).await
+}
+
+/// Put a copy of one file back as the new file `name`, beside where that file
+/// was, and return its path in the project. Never over anything: it fails with
+/// "already exists" when that name is taken. Needs no git, and the copy stays.
+pub async fn put_back_as_new(place: &Place, id: &str, name: &str) -> Result<String, String> {
+    if name.is_empty()
+        || name.starts_with('.')
+        || name.contains(|c: char| matches!(c, '/' | '\\' | ':') || c.is_control())
+    {
+        return Err("that can't be a file name".into());
+    }
+    let _one = hold(&place.root).await;
+    let (copy, dir) = load(place, id).map_err(|e| match e {
+        Fail::Refused(r) => r.message,
+        Fail::Error(e) => e,
+    })?;
+    let [FileCopy {
+        path,
+        disk:
+            Some((
+                Kept::File {
+                    sha,
+                    exec,
+                    blob: Some(blob),
+                    ..
+                },
+                _,
+            )),
+        ..
+    }] = copy.files.as_slice()
+    else {
+        return Err("that copy is not of one file".into());
+    };
+    let rel = match path.rsplit_once('/') {
+        Some((folder, _)) => format!("{folder}/{name}"),
+        None => name.to_string(),
+    };
+    let to = disk::inside(&place.root, &rel)?;
+    (place.check)(&to)?;
+    let (from, sha, exec) = (dir.join(blob), sha.clone(), *exec);
+    blocking(move || {
+        let fail = |e: std::io::Error| format!("it could not be put back: {e}");
+        // Whole before it has its name.
+        let ready = to.with_file_name(format!(".{}.back", uuid::Uuid::new_v4().simple()));
+        let done = (|| {
+            if disk::copy_out(&from, &ready).map_err(fail)? != sha {
+                return Err("the saved copy is damaged".to_string());
+            }
+            #[cfg(unix)]
+            {
+                // The copy was private; this is an ordinary file.
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = if exec { 0o755 } else { 0o644 };
+                std::fs::set_permissions(&ready, std::fs::Permissions::from_mode(mode))
+                    .map_err(fail)?;
+            }
+            crate::server::shared::rename_new::rename_new(&ready, &to).map_err(|e| match e.kind() {
+                std::io::ErrorKind::AlreadyExists => format!("already exists: {rel}"),
+                _ => fail(e),
+            })
+        })();
+        if done.is_err() {
+            let _ = std::fs::remove_file(&ready);
+        }
+        done.map(|()| rel)
+    })
+    .await?
 }

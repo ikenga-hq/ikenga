@@ -1,5 +1,70 @@
 # ikenga-desktop
 
+## 0.34.0
+
+### Minor Changes
+
+- acf9d24: The audit log, in sentences
+  - Each entry says in words what happened, who did it, from where and when, grouped by day. "Your last answers" in Permissions uses the same sentences.
+  - On a server with accounts it opens on everything you may see: what you did, what was about you, and what happened in projects you own. Who may see what hasn't changed.
+  - The page says what isn't recorded, such as app lock in a browser.
+  - "Export all that match" exports every matching entry, not only the loaded ones.
+  - When the log can't be read, it says so instead of looking empty. A damaged log can only be repaired by a person, after a question.
+- d685451: Compare shows what is different between two versions of a page, and using one is safe to try.
+  - The texts that were changed, added, taken out or moved are listed in words, and whether styles, scripts or pictures differ.
+  - Either side can be changed to another version, and the sides swapped.
+  - "Use this version" can be undone. If either file was written since, Undo says so and changes nothing. It is off while one of them has unsaved edits.
+  - The page that was in use is kept as a copy in the app's own data first, one for each page. You find it under Details and in Saved copies, and can put it back as a new version.
+  - A swap that was interrupted is said, and the hidden page can be put back.
+  - On Windows, moving a file to another folder and using a version now work.
+- 273e55a: Packages are kept apart from Ikenga and from each other.
+  - A package's page runs on its own and reaches Ikenga only through the functions made for packages. It can use only the database tables it declares.
+  - What a package saved for itself (views, drafts, settings) is kept, and moves along the first time you open one after the update.
+  - Before a package sends text to an agent, Ikenga shows you the text and asks which agent should get it. It never goes in as an answer to something the agent is asking.
+  - The install page says that a package with a page or a program of its own can contact any website, and which ones it names. Ikenga doesn't limit that.
+  - Forms inside packages now also work in the Windows app, with the button and with Enter.
+  - The browser package needs version 0.1.1 or newer. Ikenga says so if yours is older.
+- a2ffc01: - Quitting from the menu, with ⌘Q or by closing the main window asks first when agents, commands, conversations, runs or automations are still running, or a file isn't saved. With nothing running and nothing unsaved it quits at once. On a Mac, Quit in the Dock still ends everything without asking.
+  - Closing the main window quits Ikenga, other windows included. Before, a second window stayed open with no way back.
+  - An update never ends anything by itself. On Windows, installing one used to close Ikenga at once; it is now only downloaded, and installed when you restart or quit. Restarting asks the same question.
+  - If Ikenga's window stops responding, a system box still lets you quit.
+  - When a second window closes, the file you were editing in it comes back as you left it there, not as an older draft.
+- 61e0b20: The audit log records more of what people send to agents
+  - From a browser or a paired device, messages sent without opening the terminal now have an entry, such as those from the phone's remote page and the Companion. So do starting and resuming runs, sending a comment to an agent, running an action, starting a program in a terminal and starting a scheduled job.
+  - An entry says who, from which device, when and to which terminal or run. Never the words. At most one every 10 minutes for each terminal or run.
+  - Only what was accepted is recorded. Nothing is recorded for the desktop app itself, as before.
+  - A message sent from a phone still arrives when the phone goes offline before the answer.
+- 937bd9d: A new studio page for working on one artifact.
+  - Look, Comment and Edit text are three plain modes, with the page at desktop, tablet or phone width, its versions along the bottom, and comments, code, page parts and details beside it.
+  - Comments are numbered the same on the page and in the list, and say where they stand: not sent, sent, being worked on, done. Done ones can be reopened. You can also comment on the page as a whole.
+  - A comment says where it goes before you send it: a session running Claude by name, a new run, or the clipboard. If that session is waiting for your answer, the comment waits too and goes afterwards, so it can't be taken for the answer.
+  - You can answer the session's request beside the page. A comment that has to wait says why, goes out by itself afterwards even if you've closed the page, and can be copied instead.
+  - Details, and the gallery, say which agent last changed the page, when the project has a record of it.
+  - Clicking a part that can't be pictured still lets you comment on it.
+  - A text edit changes only that text in the file. Spacing elsewhere stays as it was.
+  - Pages up to 10 MB can be edited in the studio. The desktop app showed any page over 4 MB as blank; it now shows it.
+  - "Split into files" never replaces files in a folder that exists.
+
+### Patch Changes
+
+- 19b0b68: The desktop app can open your files again. Since roots moved onto projects (WP-05), a project's folder and its extra roots showed in the file browser but every read was refused ("path outside allowlist"), because nothing added them to the list of folders Ikenga may open.
+  - A list you never set up now starts with your home folder (as a multi-user server account's does), plus any project folders outside it; Reset goes back to home. A list you edited is left as it is.
+  - Creating a project or adding a root to it adds that folder.
+  - Settings → Storage → Folders you can open has a folder picker on the desktop and accepts `~` paths.
+  - Agents and the iyke CLI can ask for a folder: `GET /iyke/fs-roots` lists them and `POST /iyke/fs-roots/add {path, reason?}` shows you an Allow / Deny prompt; nothing is added unless you allow it. Bridge API 6.
+  - Where a folder is refused, in Files, a viewer or the studio, "Allow this folder" adds it. An agent can't press that button, nor Allow in the prompt.
+  - A folder on a drive that comes up after Ikenga started opens without a restart.
+- acf9d24: Settings and the "Forgotten app lock" guide say that notifications still show their text while Ikenga is locked on your computer.
+- 151712e: - With panes side by side, the "New tab" menu, a terminal's right-click menu and a seat's menu are no longer cut off by the pane beside them, and nothing in the pane shows through them.
+  - Esc closes a terminal's right-click menu, and no longer reaches the agent or command that runs there.
+- fd7d939: A message to an agent is only sent when the agent can take it.
+  - The Companion's bar, the remote page, "Ask to fix" and `iyke` seat sends all check first, for Claude Code, Codex, Gemini and OpenCode. If the agent may be asking you something, or something else is typed in its box, the message stays with you and you're told why.
+  - Messages now reach Codex and Gemini. One sent to Codex while it works is queued and doesn't stop it, and the bar says "Queued".
+  - OpenCode is only sent to when it's free. While it works, the text stays with you.
+  - Several lines arrive as one message.
+  - For an agent Ikenga can't read (Antigravity, Pi), the bar says so beside the message.
+  - An agent, action or automation no longer types into a plain shell. Only you can.
+
 ## 0.33.0
 
 ### Minor Changes

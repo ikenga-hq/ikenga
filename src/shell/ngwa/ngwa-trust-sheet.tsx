@@ -239,6 +239,10 @@ function PkgTrustSheet({
 	const lines = permissionLines(perms);
 	const none = perms ? notAskedFor(lines) : null;
 	const added = addedPermissions.map(lineFromText);
+	// A kernel pkg is code-bearing — it has a page or a process of its own, the
+	// thing that can reach the web — where a vault item (id with a `:`) is a
+	// skill/command/agent with none. Drives the web-access note on the list.
+	const kernel = !item.id.includes(':');
 	// The host does not evaluate trust at all (the headless daemon): nothing
 	// here can be granted or revoked, and `perms` is only what the manifest
 	// declares (null when it could not be read) — never "none requested".
@@ -309,7 +313,7 @@ function PkgTrustSheet({
 					<h3 id="trust-new" className="pb-1 text-sm font-semibold">
 						New in this version
 					</h3>
-					<PermissionList lines={added} fresh />
+					<PermissionList lines={added} fresh hasPageOrProcess={kernel} />
 					{lines.length > 0 && (
 						<p className="pt-2 text-[13px] text-muted-foreground">
 							What you already allow stays the same.
@@ -357,7 +361,7 @@ function PkgTrustSheet({
 							We couldn’t read what it asks for, so it can’t be allowed yet.
 						</p>
 					) : (
-						<PermissionList lines={lines} />
+						<PermissionList lines={lines} hasPageOrProcess={kernel} />
 					)}
 					{none && <p className="pt-2 text-[13px] text-muted-foreground">{none}</p>}
 				</section>

@@ -334,9 +334,20 @@ pub async fn pkg_content_html(
         }
     };
 
+    // Seed the page's synthetic localStorage from the host-backed per-package
+    // store (the opaque frame can't use the browser's own). Best-effort: a read
+    // failure just means the page starts with empty storage, not a failed mount.
+    let storage_seed = match crate::commands::pkg_storage::read_all(db.inner(), &pkg_id).await {
+        Ok(map) => serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_string()),
+        Err(e) => {
+            tracing::warn!("[pkg_content] pkg `{pkg_id}` storage seed read failed: {e}");
+            "{}".to_string()
+        }
+    };
+
     let h = server
         .0
-        .mint_html(&pkg_id, &source)
+        .mint_html(&pkg_id, &source, &storage_seed)
         .map_err(|e| format!("{e:#}"))?;
     Ok(PkgContentHtmlHandle {
         html: h.html,

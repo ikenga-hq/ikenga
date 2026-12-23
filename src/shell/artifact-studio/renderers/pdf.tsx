@@ -15,7 +15,7 @@ function PdfRendererComponent({ path, paneId, density, source }: RendererMountPr
 			path={path}
 			source={source ?? 'pane'}
 			paneId={paneId}
-			chromeless={density === 'loupe'}
+			chromeless={density !== 'grid'}
 		/>
 	);
 }
