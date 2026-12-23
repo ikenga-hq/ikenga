@@ -149,10 +149,18 @@ pub(super) async fn fs_write(state: &AppState, args: &Value) -> RpcResponse {
         let resolve = |p: &str| state.path_guard.resolve_deep(p);
         // `createNew`: refuse instead of replacing a file that is already there.
         let create_new: Option<bool> = targ(args, &["createNew", "create_new"])?;
-        if create_new == Some(true) {
-            shared_fs::write_new(&resolve, &path, &data).await
-        } else {
-            shared_fs::write(&resolve, &path, &data).await
+        // `expect`: refuse, by saying so, when it isn't what the caller read.
+        let expect: Option<String> = targ(args, &["expect"])?;
+        match (create_new, expect) {
+            (_, Some(expect)) => shared_fs::save(&resolve, &path, data, expect).await.map(Some),
+            (Some(true), None) => {
+                shared_fs::write_new(&resolve, &path, &data).await?;
+                Ok(None)
+            }
+            _ => {
+                shared_fs::write(&resolve, &path, &data).await?;
+                Ok(None)
+            }
         }
     }
     .await;

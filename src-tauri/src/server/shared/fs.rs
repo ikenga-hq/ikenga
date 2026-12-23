@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::rename_new::rename_new;
+use super::save_text::{self, Saved};
 
 /// Resolves a caller's path to a canonical path inside the allowlist, or
 /// says why not.
@@ -41,6 +42,8 @@ pub struct FsSearchResult {
 pub struct FsReadResult {
     pub bytes: Vec<u8>,
     pub mime: String,
+    /// What `bytes` are, for [`save`] to tell whether they still are.
+    pub print: String,
 }
 
 /// The largest file `fs_read` will return (25 MiB). Over it the read is refused with
@@ -90,7 +93,8 @@ pub async fn read(resolve: Resolve<'_>, path: &str) -> Result<FsReadResult, Stri
         .first_or_octet_stream()
         .essence_str()
         .to_string();
-    Ok(FsReadResult { bytes, mime })
+    let print = save_text::print(&bytes);
+    Ok(FsReadResult { bytes, mime, print })
 }
 
 /// What `fs_stat` answers: size, kind, mtime and extension-based MIME, without reading the
@@ -139,6 +143,25 @@ pub async fn write(resolve: Resolve<'_>, path: &str, bytes: &[u8]) -> Result<(),
     tokio::fs::write(&resolved, bytes)
         .await
         .map_err(|e| format!("write failed: {e}"))
+}
+
+/// Write `bytes` to `path` only if it still is what [`read`] gave with `expect`
+/// ([`save_text::NOTHING`]: only if there is no file). A link is followed.
+pub async fn save(
+    resolve: Resolve<'_>,
+    path: &str,
+    bytes: Vec<u8>,
+    expect: String,
+) -> Result<Saved, String> {
+    let resolved = resolve(path)?;
+    tokio::task::spawn_blocking(move || {
+        if let (save_text::NOTHING, Some(parent)) = (expect.as_str(), resolved.parent()) {
+            std::fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+        }
+        save_text::save(&resolved, &bytes, &expect).map_err(|e| format!("write failed: {e}"))
+    })
+    .await
+    .map_err(|e| format!("write failed: {e}"))?
 }
 
 /// Write a file that must not exist yet, creating missing parent folders. Refuses
