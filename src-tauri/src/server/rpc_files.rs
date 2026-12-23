@@ -371,41 +371,8 @@ pub(super) async fn viewer_serve(
     principal_id: Option<uuid::Uuid>,
 ) -> RpcResponse {
     let r = async {
-        let root_dir: String = targ(args, &["rootDir", "root_dir"])?;
-        let file_path: String = targ(args, &["filePath", "file_path"]).map_err(|_| {
-            "viewer_serve needs filePath (the page being previewed); reload the app".to_string()
-        })?;
-        state.path_guard.ready()?;
-        // The read variants: under an artifact-scope share the mount may sit in
-        // the folder that holds the shared file (WP-12), never above it.
-        let canonical = state.path_guard.resolve_deep_read(&root_dir)?;
-        if !canonical.is_dir() {
-            return Err(format!("not a directory: {}", canonical.display()));
-        }
-        let file = state.path_guard.resolve_deep_read(&file_path)?;
-        if !file.is_file() {
-            return Err(format!("not a file: {}", file.display()));
-        }
-        let projects = super::viewer::project_roots(state).await;
-        let home = state.home.as_ref().and_then(|h| h.canonicalize().ok());
-        let scope = match crate::viewer_guard::resolve_mount(
-            &canonical,
-            &file,
-            &projects,
-            home.as_deref(),
-        ) {
-            // A share member's mount serves no more than its guard reads.
-            Ok(scope) => state.path_guard.share_mount_scope(&canonical, scope),
-            Err(e) => {
-                tracing::warn!(
-                    "viewer_serve: refused root {} for {}: {e}",
-                    canonical.display(),
-                    file.display()
-                );
-                return Err(e);
-            }
-        };
-        let (url, token) = state.viewer.register(canonical, scope, principal_id);
+        let (root, _, scope) = viewer_root(state, args).await?;
+        let (url, token) = state.viewer.register(root, scope, principal_id);
         Ok(serde_json::json!({
             "url": url,
             "token": token,
@@ -415,11 +382,105 @@ pub(super) async fn viewer_serve(
     respond("viewer_serve", r)
 }
 
-/// Unregister a viewer mount (gap audit rank 8).
-pub(super) async fn viewer_stop(state: &AppState, args: &Value) -> RpcResponse {
+/// The checks of [`viewer_serve`]: the mount's root, the page, and what the
+/// mount may serve.
+async fn viewer_root(
+    state: &AppState,
+    args: &Value,
+) -> Result<(PathBuf, PathBuf, crate::viewer_guard::MountScope), String> {
+    let root_dir: String = targ(args, &["rootDir", "root_dir"])?;
+    let file_path: String = targ(args, &["filePath", "file_path"]).map_err(|_| {
+        "viewer_serve needs filePath (the page being previewed); reload the app".to_string()
+    })?;
+    state.path_guard.ready()?;
+    // The read variants: under an artifact-scope share the mount may sit in
+    // the folder that holds the shared file (WP-12), never above it.
+    let canonical = state.path_guard.resolve_deep_read(&root_dir)?;
+    if !canonical.is_dir() {
+        return Err(format!("not a directory: {}", canonical.display()));
+    }
+    let file = state.path_guard.resolve_deep_read(&file_path)?;
+    if !file.is_file() {
+        return Err(format!("not a file: {}", file.display()));
+    }
+    let projects = super::viewer::project_roots(state).await;
+    let home = state.home.as_ref().and_then(|h| h.canonicalize().ok());
+    match crate::viewer_guard::resolve_mount(&canonical, &file, &projects, home.as_deref()) {
+        // A share member's mount serves no more than its guard reads.
+        Ok(scope) => {
+            let scope = state.path_guard.share_mount_scope(&canonical, scope);
+            Ok((canonical, file, scope))
+        }
+        Err(e) => {
+            tracing::warn!(
+                "viewer_serve: refused root {} for {}: {e}",
+                canonical.display(),
+                file.display()
+            );
+            Err(e)
+        }
+    }
+}
+
+/// Who made a draft: the person, and what they came in with.
+fn draft_maker(ctx: Option<&crate::access::AccessCtx>) -> String {
+    ctx.map_or_else(String::new, |c| {
+        let member = c
+            .share
+            .as_ref()
+            .map(|s| (&s.project_key, &s.member_principal_id, &s.member_device_id));
+        format!("{}|{:?}|{:?}|{member:?}", c.principal_id, c.via, c.device_id)
+    })
+}
+
+/// Show a page with unsaved `text` ([`crate::viewer_draft`]). With `token`: keep
+/// that one open, with `text` if there is any. Every call passes the checks of
+/// reading the page this way, and of writing it: it is the text of an edit.
+pub(super) async fn viewer_draft(
+    state: &AppState,
+    args: &Value,
+    ctx: Option<&crate::access::AccessCtx>,
+) -> RpcResponse {
+    let r = async {
+        let text: Option<String> = targ(args, &["text"])?;
+        let token: Option<String> = targ(args, &["token"])?;
+        let (root, file, scope) = viewer_root(state, args).await?;
+        state.path_guard.resolve_deep(&file.to_string_lossy())?;
+        let maker = draft_maker(ctx);
+        let drafts = &state.viewer.drafts;
+        let token = match token {
+            Some(token) => {
+                drafts.keep(&maker, &token, &file, text)?;
+                token
+            }
+            None => {
+                let text = text.ok_or("viewer_draft: `text` is required")?;
+                let token = super::viewer::new_token(ctx.map(|c| *c.principal_id.as_uuid()));
+                drafts.make(&maker, token.clone(), root, scope, file, text)?;
+                token
+            }
+        };
+        Ok(serde_json::json!({
+            "url": format!("{}/{token}/", super::viewer::VIEWER_PATH_PREFIX),
+            "token": token,
+        }))
+    }
+    .await;
+    respond("viewer_draft", r)
+}
+
+/// Unregister a viewer mount (gap audit rank 8), or a draft its caller made.
+pub(super) async fn viewer_stop(
+    state: &AppState,
+    args: &Value,
+    ctx: Option<&crate::access::AccessCtx>,
+) -> RpcResponse {
     let r = async {
         let token: String = targ(args, &["token"])?;
-        state.viewer.unregister(&token);
+        match state.viewer.drafts.stop(&draft_maker(ctx), &token) {
+            Some(stopped) => stopped?,
+            None => state.viewer.unregister(&token),
+        }
         Ok(serde_json::json!(()))
     }
     .await;

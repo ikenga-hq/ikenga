@@ -41,6 +41,7 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 			files: [c.page],
 			bytes: 5,
 			restoredAt: null,
+			until: Date.now() + 59 * 86_400_000,
 		})),
 	changesDeleteCopies: async (_: string, ids: string[]) => {
 		for (const id of ids) h.copies.delete(id);
@@ -82,7 +83,13 @@ vi.mock('@/lib/panes/pane-store', () => ({
 	usePaneStore: (pick: (s: unknown) => unknown) =>
 		pick({ replaceActiveViewAndPushHistory: h.show }),
 }));
-vi.mock('../renderers', () => ({ pickRenderer: () => ({ Component: () => null }) }));
+vi.mock('../renderers', () => ({
+	pickRenderer: () => ({
+		Component: (p: { unsaved?: { text: string | null } }) => (
+			<i>shows {p.unsaved?.text ?? 'file'}</i>
+		),
+	}),
+}));
 vi.mock('@/shell/automations/use-access', () => ({
 	useMayNot: () => (cmd: string) => h.mayNot[cmd] ?? null,
 }));
@@ -123,19 +130,16 @@ afterEach(cleanup);
 it.each([
 	['/p/a.html', '/p/a-v2.html', 'On the right'],
 	['/p/a-v2.html', '/p/a.html', 'On the left'],
-])(
-	'offers "Use this version" only on the version of the page in use (%s, %s)',
-	async (a, b, at) => {
-		show(a, b);
-		expect(within(screen.getByRole('region', { name: at })).getByText('a-v2')).toBeTruthy();
-		expect(
-			await within(screen.getByRole('region', { name: at })).findByRole('button', {
-				name: 'Use this version',
-			})
-		).toBeTruthy();
-		expect(screen.getAllByRole('button', { name: 'Use this version' })).toHaveLength(1);
-	}
-);
+])('offers "Use this version" only on the version of the page in use (%s, %s)', async (a, b, at) => {
+	show(a, b);
+	expect(within(screen.getByRole('region', { name: at })).getByText('a-v2')).toBeTruthy();
+	expect(
+		await within(screen.getByRole('region', { name: at })).findByRole('button', {
+			name: 'Use this version',
+		})
+	).toBeTruthy();
+	expect(screen.getAllByRole('button', { name: 'Use this version' })).toHaveLength(1);
+});
 
 it('two numbered versions have no such button', async () => {
 	show('/p/a-v2.html', '/p/a-v3.html');
@@ -358,3 +362,24 @@ it('while an agent keeps saving, they are compared once it stops', async () => {
 	expect(await screen.findByText(/“Save 5” is/, {}, { timeout: 3_000 })).toBeTruthy();
 	expect(h.reads).toBe(1);
 }, 10_000);
+
+it('a page with unsaved edits is shown and compared with them, and one that another pane edits as saved', async () => {
+	const meta = { eol: '\n' as const, bom: false };
+	useEditingStore.getState().upsert('p1\0/p/a.html', {
+		path: '/p/a.html',
+		paneId: 'p1',
+		dirty: true,
+		stash: { draft: '<h1>typed</h1>', base: '', meta },
+	});
+	useEditingStore
+		.getState()
+		.upsert('p2\0/p/a-v2.html', { path: '/p/a-v2.html', paneId: 'p2', mounted: true, dirty: true });
+	show('/p/a.html', '/p/a-v2.html');
+	expect(await screen.findByText('“typed” is “a-v2.html” in a-v2')).toBeTruthy();
+	const left = within(screen.getByRole('region', { name: 'On the left' }));
+	expect(left.getByText('shows <h1>typed</h1>')).toBeTruthy();
+	expect(left.getByText(/With your unsaved edits/)).toBeTruthy();
+	const right = within(screen.getByRole('region', { name: 'On the right' }));
+	expect(right.getByText('shows file')).toBeTruthy();
+	expect(right.getByText(/As saved: it has unsaved edits in another pane/)).toBeTruthy();
+});

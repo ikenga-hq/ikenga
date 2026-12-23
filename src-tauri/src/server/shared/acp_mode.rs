@@ -12,8 +12,10 @@ pub const MODE_PLAN: &str = "plan";
 pub const MODE_DEFAULT: &str = "default";
 pub const MODE_AUTO: &str = "auto";
 pub const MODE_BYPASS: &str = "bypassPermissions";
+/// Claude's own `auto`. That name was taken here, by its `acceptEdits`.
+pub const MODE_AUTO_REVIEW: &str = "autoReview";
 
-/// The four canonical ACP session modes we expose. `Default` is the
+/// The ACP session modes we expose. `Default` is the
 /// safest starting state — every tool invocation goes through the
 /// permission round-trip (Phase 4). Sessions opt in to more permissive
 /// modes explicitly via `session/set_mode`.
@@ -25,6 +27,9 @@ pub enum AcpSessionMode {
     Default,
     Auto,
     BypassPermissions,
+    /// Claude decides, with a second model checking what is risky. Only in
+    /// conversations (`session_host`).
+    AutoReview,
 }
 
 impl AcpSessionMode {
@@ -36,6 +41,7 @@ impl AcpSessionMode {
             Self::Default => MODE_DEFAULT,
             Self::Auto => MODE_AUTO,
             Self::BypassPermissions => MODE_BYPASS,
+            Self::AutoReview => MODE_AUTO_REVIEW,
         }
     }
 
@@ -48,6 +54,7 @@ impl AcpSessionMode {
             Self::Default => "default",
             Self::Auto => "acceptEdits",
             Self::BypassPermissions => "bypassPermissions",
+            Self::AutoReview => "auto",
         }
     }
 
@@ -59,6 +66,7 @@ impl AcpSessionMode {
             MODE_DEFAULT => Some(Self::Default),
             MODE_AUTO => Some(Self::Auto),
             MODE_BYPASS => Some(Self::BypassPermissions),
+            MODE_AUTO_REVIEW => Some(Self::AutoReview),
             _ => None,
         }
     }

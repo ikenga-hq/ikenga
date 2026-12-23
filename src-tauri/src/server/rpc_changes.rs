@@ -24,7 +24,9 @@ use serde_json::Value;
 use super::rpc::RpcResponse;
 use super::rpc_local::{data_dir, pa_db, respond};
 use super::rpc_shell::targ;
+use super::shared::changes::member_commit::{self, Author};
 use super::shared::changes::{self, commit, copies, page_copy, Item, Place};
+use super::shared::notifications::routing::Decider;
 use super::AppState;
 use crate::access::audit::child::{changes_note, NoteKind};
 use crate::access::AccessCtx;
@@ -171,10 +173,29 @@ pub(super) async fn start_tracking(state: &AppState, args: &Value) -> RpcRespons
     respond("changes_start_tracking", r)
 }
 
-pub(super) async fn commit(state: &AppState, args: &Value) -> RpcResponse {
+/// The member of a share who asks. `None`: the owner.
+fn member(ctx: Option<&AccessCtx>) -> Result<Option<String>, String> {
+    let Some(ctx) = ctx.filter(|c| c.share.is_some()) else {
+        return Ok(None);
+    };
+    let id = Decider::from_ctx(ctx).by.principal_id;
+    id.map(Some)
+        .ok_or_else(|| "forbidden: it isn't known who asks".into())
+}
+
+/// The owner's commit runs their hooks and signs as they do. A member's runs
+/// nothing (`member_commit`).
+pub(super) async fn commit(state: &AppState, ctx: Option<&AccessCtx>, args: &Value) -> RpcResponse {
     let r = async {
         let request: commit::CommitRequest = targ(args, &["request"])?;
-        commit::start(&place(state, args).await?, &request).await
+        let place = place(state, args).await?;
+        match member(ctx)? {
+            None => commit::start(&place, &request).await,
+            Some(id) => {
+                let author: Author = targ(args, &["author"])?;
+                member_commit::commit(&place, &request, &author, &id).await
+            }
+        }
     }
     .await;
     respond("changes_commit", r)
@@ -189,19 +210,35 @@ pub(super) async fn commit_progress(state: &AppState, args: &Value) -> RpcRespon
     respond("changes_commit_progress", r)
 }
 
-pub(super) async fn commit_stop(state: &AppState, args: &Value) -> RpcResponse {
+pub(super) async fn commit_stop(
+    state: &AppState,
+    ctx: Option<&AccessCtx>,
+    args: &Value,
+) -> RpcResponse {
     let r = async {
         let id: String = targ(args, &["id"])?;
-        Ok(commit::stop(&place(state, args).await?, &id))
+        let place = place(state, args).await?;
+        Ok(match member(ctx)? {
+            None => commit::stop(&place, &id),
+            Some(who) => commit::stop_for(&place, &id, &who),
+        })
     }
     .await;
     respond("changes_commit_stop", r)
 }
 
-pub(super) async fn undo_commit(state: &AppState, args: &Value) -> RpcResponse {
+pub(super) async fn undo_commit(
+    state: &AppState,
+    ctx: Option<&AccessCtx>,
+    args: &Value,
+) -> RpcResponse {
     let r = async {
         let oid: String = targ(args, &["oid"])?;
-        commit::undo(&place(state, args).await?, &oid).await
+        let place = place(state, args).await?;
+        match member(ctx)? {
+            None => commit::undo(&place, &oid).await,
+            Some(id) => commit::undo_for(&place, &oid, &id).await,
+        }
     }
     .await;
     respond("changes_undo_commit", r)

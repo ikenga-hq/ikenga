@@ -29,6 +29,7 @@ use dashmap::DashMap;
 use tower::util::ServiceExt;
 use tower_http::services::ServeFile;
 
+use crate::viewer_draft::{Draft, Drafts};
 use crate::viewer_guard::{self, MountScope, HTML_INJECT_MAX_BYTES};
 
 /// Iyke iframe bridge, bundled from `src/lib/iyke/iframe-bridge.entry.ts`
@@ -102,10 +103,31 @@ struct Mount {
     root: PathBuf,
     /// What the mount may serve under `root` (see [`viewer_guard`]).
     scope: MountScope,
+    draft: Option<Draft>,
+}
+
+/// What the routes look a token up in.
+#[derive(Clone, Default)]
+struct Open {
+    mounts: Arc<DashMap<String, Mount>>,
+    drafts: Drafts,
+}
+
+impl Open {
+    fn mount(&self, token: &str) -> Option<Mount> {
+        if let Some(draft) = self.drafts.get(token) {
+            return Some(Mount {
+                root: draft.root.clone(),
+                scope: draft.scope.clone(),
+                draft: Some(draft),
+            });
+        }
+        self.mounts.get(token).map(|m| m.clone())
+    }
 }
 
 pub struct ViewerServerManager {
-    mounts: Arc<DashMap<String, Mount>>,
+    open: Open,
     /// Set once at startup by `start`.
     bound_port: RwLock<Option<u16>>,
 }
@@ -113,7 +135,7 @@ pub struct ViewerServerManager {
 impl ViewerServerManager {
     pub fn new() -> Self {
         Self {
-            mounts: Arc::new(DashMap::new()),
+            open: Open::default(),
             bound_port: RwLock::new(None),
         }
     }
@@ -124,11 +146,12 @@ impl ViewerServerManager {
     /// (Vite in dev, localhost-plugin in prod), reached via proxy/route.
     pub fn register(&self, root: PathBuf, scope: MountScope) -> (String, String) {
         let token = random_token_hex(32);
-        self.mounts.insert(
+        self.open.mounts.insert(
             token.clone(),
             Mount {
                 root: root.clone(),
                 scope,
+                draft: None,
             },
         );
         let url = format!("{VIEWER_PATH_PREFIX}/{}/", token);
@@ -141,8 +164,12 @@ impl ViewerServerManager {
         (url, token)
     }
 
+    pub fn drafts(&self) -> &Drafts {
+        &self.open.drafts
+    }
+
     pub fn unregister(&self, token: &str) {
-        if self.mounts.remove(token).is_some() {
+        if self.open.mounts.remove(token).is_some() {
             tracing::info!("viewer mount: unregistered token {}", &token[..8]);
         }
     }
@@ -164,7 +191,7 @@ impl ViewerServerManager {
             .layer(middleware::from_fn(inject_artifact_bridge))
             .layer(middleware::from_fn(inject_iyke_bridge))
             .layer(middleware::from_fn(inject_security_headers))
-            .with_state(self.mounts.clone())
+            .with_state(self.open.clone())
     }
 
     /// Spawn the singleton server. Idempotent: subsequent calls are no-ops
@@ -284,22 +311,22 @@ fn serve_frontend_asset<R: tauri::Runtime>(
 }
 
 async fn serve_handler(
-    State(mounts): State<Arc<DashMap<String, Mount>>>,
+    State(open): State<Open>,
     AxumPath((token, path)): AxumPath<(String, String)>,
     req: Request<Body>,
 ) -> Response {
-    let Some(mount) = mounts.get(&token).map(|m| m.clone()) else {
+    let Some(mount) = open.mount(&token) else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
     serve_file(&mount, &path, req).await
 }
 
 async fn serve_handler_root(
-    State(mounts): State<Arc<DashMap<String, Mount>>>,
+    State(open): State<Open>,
     AxumPath(token): AxumPath<String>,
     req: Request<Body>,
 ) -> Response {
-    let Some(mount) = mounts.get(&token).map(|m| m.clone()) else {
+    let Some(mount) = open.mount(&token) else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
     serve_file(&mount, "index.html", req).await
@@ -350,6 +377,19 @@ async fn serve_file(mount: &Mount, rel_path: &str, req: Request<Body>) -> Respon
         return not_found();
     }
 
+    if let Some(d) = mount.draft.as_ref().filter(|d| d.file == target) {
+        // As ServeFile answers for the saved page; the layers add the rest.
+        return (
+            [
+                (header::CONTENT_TYPE, HeaderValue::from_static("text/html")),
+                (header::CONTENT_LENGTH, HeaderValue::from(d.text.len())),
+                (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+            ],
+            d.text.clone(),
+        )
+            .into_response();
+    }
+
     // ServeFile sets Last-Modified/ETag but no Cache-Control, which lets the
     // webview apply *heuristic* freshness and serve a stale artifact from
     // memory — no request, so no revalidation, so an edited file never
@@ -364,8 +404,14 @@ async fn serve_file(mount: &Mount, rel_path: &str, req: Request<Body>) -> Respon
     match ServeFile::new(&target).oneshot(req).await {
         Ok(resp) => {
             let mut resp = resp.into_response();
-            resp.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(if mount.draft.is_some() {
+                    "no-store"
+                } else {
+                    "no-cache"
+                }),
+            );
             resp
         }
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "serve failed").into_response(),
@@ -661,13 +707,14 @@ mod tests {
     /// Build the same router shape as `ViewerServerManager::start` so we
     /// exercise the real middleware ordering. Pass `root` as the only mount.
     fn router_for(token: &str, root: PathBuf) -> Router {
-        let mounts: Arc<DashMap<String, Mount>> = Arc::new(DashMap::new());
+        let open = Open::default();
         let root = root.canonicalize().unwrap();
-        mounts.insert(
+        open.mounts.insert(
             token.to_string(),
             Mount {
                 root,
                 scope: MountScope::Tree,
+                draft: None,
             },
         );
         Router::new()
@@ -676,7 +723,7 @@ mod tests {
             .layer(middleware::from_fn(inject_artifact_bridge))
             .layer(middleware::from_fn(inject_iyke_bridge))
             .layer(middleware::from_fn(inject_security_headers))
-            .with_state(mounts)
+            .with_state(open)
     }
 
     /// Smallest viable artifact: declares an `id`, the inline polyfill

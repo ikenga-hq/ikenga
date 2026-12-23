@@ -211,6 +211,41 @@ async function setMode(d: Device, mode: string) {
 	await d.until('the mode', from, (m) => m.re === 'set_mode' && m.type === 'ack');
 }
 
+/** Claude's own auto mode. Its safety check runs at Anthropic, so what it
+ *  allows and stops can't be tried here: only that it is in that mode, and
+ *  that without the check nothing risky runs. */
+async function onlyClaude() {
+	const made = await create({ model: 'claude-opus-5-6', mode: 'autoReview' });
+	const d = await Device.open(made.id);
+	await check('Claude: Auto works in the project, and runs nothing risky unchecked', async () => {
+		const { events, said } = await d.turn('PROBE:shell:touch auto.txt');
+		must(asked(events).length === 0 && existsSync(join(work, 'auto.txt')), said);
+		const path = join(home, 'auto.txt');
+		// Without the check Claude calls the turn failed.
+		const from = d.prompt(tool('Write', { file_path: path, content: 'x' }));
+		const why = (await d.until('why', from, (m) => m.event?.code === 'engine_warning')).event;
+		await d.event('turn_ended', from);
+		must(!existsSync(path), 'it wrote outside the project');
+		must(why.message.includes('Auto mode'), why.message);
+		const { mode } = await rpc('session_get', { sessionId: made.id });
+		must(mode === 'autoReview', `it is in ${mode}`);
+		return why.message.slice(0, 60);
+	});
+	await check('Claude: a model without Auto says so, and keeps the mode it was in', async () => {
+		await setMode(d, 'default');
+		d.send({ type: 'set_model', model: 'claude-3-5-haiku-20241022' });
+		const from = d.got.length;
+		d.send({ type: 'set_mode', mode: 'autoReview' });
+		const { message } = (await d.until('a refusal', from, (m) => m.event?.code === 'mode_refused'))
+			.event;
+		const { mode } = await rpc('session_get', { sessionId: made.id });
+		must(mode === 'default', `it is in ${mode}`);
+		return message;
+	});
+	d.ws.close();
+	await rpc('session_delete', { sessionId: made.id });
+}
+
 /** What Ikenga itself has to see to with OpenCode, which left alone asks
  *  about almost nothing (`session_host::opencode::policy`). */
 async function onlyOpenCode(d: Device) {
@@ -690,6 +725,26 @@ try {
 		must(model === engine.model('probe-two'), `kept a refused model: ${model}`);
 		return 'and drops a model it refuses';
 	});
+	await check('skips all permissions while told to, and asks again after', async () => {
+		await setMode(d, 'bypassPermissions');
+		const beside = join(home, 'skipped.txt');
+		const { events, said } = await d.turn(`PROBE:shell:touch skipped.txt '${beside}'`);
+		must(asked(events).length === 0, `it asked: ${JSON.stringify(asked(events))}`);
+		must(existsSync(join(work, 'skipped.txt')) && existsSync(beside), `did not run: ${said}`);
+		// A question to the person is still theirs.
+		await d.turn('PROBE:question', (a) => {
+			must(a.type === 'question_opened', JSON.stringify(a));
+			const answers = { 'Which colour?': 'Red' };
+			d.send({ type: 'answer_question', request_id: a.request_id, answers });
+		});
+		const { mode } = await rpc('session_get', { sessionId: id });
+		must(mode === 'bypassPermissions', `it is in ${mode}`);
+		await setMode(d, 'default');
+		const after = await d.turn('PROBE:shell:touch after.txt', (a) => decide(a, 'deny'));
+		must(asked(after.events).length === 1 && !existsSync(join(work, 'after.txt')), after.said);
+		return undefined;
+	});
+	if (engine.id === 'claude-code') await onlyClaude();
 	if (engine.id === 'opencode') await onlyOpenCode(d);
 	if (engine.id === 'codex') {
 		// In one of their own: the checks below replay all of `d`, and a device

@@ -348,7 +348,7 @@ fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-const NOT_AVAILABLE: &str = "This link isn&#39;t available";
+const NOT_AVAILABLE: &str = "This link doesn’t work any more";
 
 fn without_date(h: &HeaderMap) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = h
@@ -1410,8 +1410,8 @@ async fn the_page_shows_the_file_and_nothing_about_its_owner() {
     let page = text(&b);
     assert!(page.contains("<h1>r.pdf</h1>"), "{page}");
     assert!(page.contains("10 bytes"));
-    assert!(page.contains("Shared from box.example."));
-    assert!(page.contains("Expires "));
+    assert!(page.contains("shared from box.example. You can look at it, not change it."));
+    assert!(page.contains("This link stops working on "));
     assert!(page.contains(&format!(
         "<object data=\"/s/{t}/view\" type=\"application/pdf\">"
     )));

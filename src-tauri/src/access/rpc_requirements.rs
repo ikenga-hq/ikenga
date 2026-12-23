@@ -73,6 +73,8 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     // Viewer mount management (gap audit rank 8).
     ("viewer_serve", req!(shared[Files])),
     ("viewer_stop", req!(shared[Files])),
+    // Text that isn't saved yet: for who may save it.
+    ("viewer_draft", req!(shared[Files, Dispatch])),
     // ── fs write (P-2: files + dispatch) ──
     ("fs_write", req!(shared[Files, Dispatch])),
     ("fs_trash", req!(shared[Files, Dispatch])),
@@ -336,9 +338,10 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("git_status", req!(shared[Files])),
     ("atelier_file_write", req!(shared[Files, Dispatch])),
     // Changes tab. Staging and reverting are writes (P-2, as `fs_write`).
-    // Committing runs the project's hooks as the serving principal, and a
-    // member who can write files can write a hook, so it is owner-class like
-    // `action_exec`.
+    // The owner's commit runs the project's hooks as the serving principal, and
+    // a member who can write files can write a hook. So a member's commit runs
+    // nothing at all (`changes::member_commit`), and they stop and undo only
+    // their own.
     ("changes_view", req!(shared[Files])),
     ("changes_file", req!(shared[Files])),
     ("changes_commits_since", req!(shared[Files])),
@@ -352,10 +355,10 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("changes_restore_version", req!(shared[Files, Dispatch])),
     ("changes_copy_version", req!(shared[Files, Dispatch])),
     ("changes_start_tracking", req!(shared[Files, Dispatch])),
-    ("changes_commit", req!(owner[Files, Dispatch])),
-    ("changes_commit_progress", req!(owner[Files])),
-    ("changes_commit_stop", req!(owner[Files, Dispatch])),
-    ("changes_undo_commit", req!(owner[Files, Dispatch])),
+    ("changes_commit", req!(shared[Files, Dispatch])),
+    ("changes_commit_progress", req!(shared[Files])),
+    ("changes_commit_stop", req!(shared[Files, Dispatch])),
+    ("changes_undo_commit", req!(shared[Files, Dispatch])),
     ("changes_last_by", req!(shared[Files])),
     ("page_copy_keep", req!(shared[Files, Dispatch])),
     ("page_copy_put_back", req!(shared[Files, Dispatch])),

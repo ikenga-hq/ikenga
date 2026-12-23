@@ -6,6 +6,7 @@ import {
 	AppWindow,
 	FileCode2,
 	FileText,
+	FileX2,
 	Image as ImageIcon,
 	LayoutGrid,
 	type LucideIcon,
@@ -19,6 +20,7 @@ import { StateMark as ConversationMark } from '@/conversation/state-mark';
 import { EngineLogo } from '@/conversation/engine-logo';
 import { sessionKey, useEditingStore } from '@/lib/editing/editing-store';
 import type { PaneView } from '@/lib/panes/types';
+import { useMissingFiles } from './not-found';
 import { useSeatRoster } from '@/shell/companion/seat-roster';
 import { stateName, useSessionStates } from '@/shell/companion/session-state';
 import { useConversations } from '@/shell/conversations/store';
@@ -80,6 +82,7 @@ export function useTabLook(): (view: PaneView, paneId: string) => TabLook {
 	const states = useSessionStates(roster);
 	const terminals = useTerminalStore((s) => s.tabs);
 	const edits = useEditingStore((s) => s.sessions);
+	const missing = useMissingFiles((s) => s.paths);
 
 	return (view, paneId) => {
 		const label = viewLabel(view, title, nameOfItem);
@@ -102,7 +105,7 @@ export function useTabLook(): (view: PaneView, paneId: string) => TabLook {
 				return {
 					...plain,
 					label: name,
-					word: 'ended',
+					word: tab?.waits ? 'stopped' : 'ended',
 					ended: true,
 					glyph: <StateMark kind="done" />,
 				};
@@ -139,6 +142,13 @@ export function useTabLook(): (view: PaneView, paneId: string) => TabLook {
 						<EngineLogo engine={row.engine_id} />
 					</span>
 				),
+			};
+		}
+		if (view.kind === 'artifact' && missing[view.path]) {
+			return {
+				...plain,
+				label: 'Page not found',
+				glyph: <FileX2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />,
 			};
 		}
 		if (view.kind === 'artifact' || view.kind === 'artifact-studio') {

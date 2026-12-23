@@ -266,6 +266,27 @@ Not covered: web searches run at OpenAI and aren't asked about; the `web_search`
 
 **On Windows itself** the driver refuses to start: the hook is a shell script, and one for Windows would have to be written and tried there. In WSL it is written, not tested.
 
+### 5.4 Not asking: Auto, and Skip all permissions
+
+Added 2026-12-23 at the owner's request; until then bypass was never offered here.
+
+**Auto** (`autoReview`; the id `auto` was taken by "Accept edits") is Claude's own auto mode, `--permission-mode auto`. Claude works without asking and a second model checks what is risky. It is Claude's only, and set like any other mode, from a phone as well. Against the real CLI (2.1.357):
+
+- The check runs at Anthropic. Where it isn't reached (a gateway, another provider), Claude refuses what needs it and says why; that is shown (`engine_warning`). What it lets through and stops with a real account is untested.
+- A model without it refuses the mode, and the conversation keeps the one it had.
+- Questions to the person still come. So wide a removal as `rm -rf ~` is refused.
+
+**Skip all permissions** (`bypassPermissions`) works with all three engines. **Ikenga answers, the engine isn't told.** Claude's own bypass has to be chosen when it starts, and Claude refuses it as root, which a server can be. So Claude runs in its default mode and `claude.rs` allows what it asks; for OpenCode and Codex `policy.rs` does. It counts at once, both ways.
+
+- What the person's rules *deny* stays denied, with every engine.
+- With Claude these are still asked, as in its own bypass: what the person's rules say to ask about, a plan to approve, its questions, and a removal that Claude lets only a person allow. The request says which it is. OpenCode and Codex don't, so there only their questions are left.
+- In a terminal (§8) Claude gets its own bypass, except as root, where it asks.
+
+**Who may turn it on.** `approve`, and not from a linked device: the desktop app, or somebody signed in on the server (`Surroundings::may_skip_everything`, `can.skip_everything`). Whoever finds a phone must not be able to switch off what protects from that. A phone that is signed in with the password, not linked, counts as signed in. Turning it off needs only `approve`.
+
+- The view asks before it turns it on, says so above the message box for as long as it lasts, and has the way back there. The buttons are `personOnly`: an agent can't press them over the bridge.
+- **It ends with the process.** After a restart the conversation asks first and says so (`asks_again`). The mode in `chi_cache` can be written by `db_exec`, so it is never taken from there.
+
 ## 6. Protocol
 
 The path stays `/ws/chat/:id`. The current messages are replaced outright, because the only users are the unused client and `scripts/server/verify-live.ts`; both change in the same pull request. The desktop carries the same messages over a Tauri command and channel: `session_socket_open` (a channel for what the server says), `session_socket_send` and `session_socket_close`. Both ends run one shared implementation, so they can't drift apart.
@@ -287,7 +308,7 @@ The path stays `/ws/chat/:id`. The current messages are replaced outright, becau
 
 **The queue is held after a stop, a failure or a server restart.** Those prompts were written for work that didn't finish, so a person decides whether they still run: `queued` carries `held` with the reason, and `release_queue` ("Send now") runs them. Sending any other prompt releases them too, and they follow when that turn finishes. The queue and its hold survive a server restart.
 
-`set_mode` needs `approve` because a looser mode answers future asks in advance. `session_create` holds its `mode` to the same rule. The bypass mode is never offered in the conversation view.
+`set_mode` needs `approve` because a looser mode answers future asks in advance. `session_create` holds its `mode` to the same rule. Skipping all permissions needs more (§5.4).
 
 **Security fix required in the same change:** `access::ws::frame_needs` gives any chat message it doesn't recognise *no* required permission. With today's two message types that is harmless. With new ones it would let a view-only device use them. Unknown types must require `dispatch`, and only `attach` may need less. An existing test asserts today's behaviour (`{}` allowed for a view-only device, `access/ws.rs:129`) and changes with it.
 

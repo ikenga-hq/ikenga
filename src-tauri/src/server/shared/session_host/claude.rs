@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -252,6 +253,16 @@ impl Translator {
                 "code": "compacted",
                 "message": "Claude summarised the earlier conversation to make room.",
             }))),
+            // Why auto mode refuses everything here.
+            Some("informational") if v["level"] == "warning" => {
+                if let Some(text) = v["content"].as_str() {
+                    out.push(DriverEvent::Event(json!({
+                        "type": "notice",
+                        "code": "engine_warning",
+                        "message": clip(text).0,
+                    })));
+                }
+            }
             _ => {}
         }
         if let Some(mode) = v
@@ -436,10 +447,47 @@ pub(super) fn chunk(
 fn mode_from_claude(flag: &str) -> Option<AcpSessionMode> {
     match flag {
         "plan" => Some(AcpSessionMode::Plan),
-        "default" => Some(AcpSessionMode::Default),
+        "default" | "manual" => Some(AcpSessionMode::Default),
         "acceptEdits" => Some(AcpSessionMode::Auto),
+        "auto" => Some(AcpSessionMode::AutoReview),
         _ => None,
     }
+}
+
+/// The mode Claude itself is in. When everything is skipped it still asks, and
+/// is answered here ([`needs_a_person`]): its own way has to be chosen when it
+/// starts, and it refuses that as root.
+fn asks_us(mode: AcpSessionMode) -> AcpSessionMode {
+    match mode {
+        AcpSessionMode::BypassPermissions => AcpSessionMode::Default,
+        other => other,
+    }
+}
+
+/// In its own screen nobody answers for it. As root it wouldn't start.
+fn in_terminal(mode: AcpSessionMode) -> AcpSessionMode {
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } == 0 {
+        return asks_us(mode);
+    }
+    mode
+}
+
+/// Whether to ask even when everything is skipped: the person's own rules say
+/// so, it is a plan or something else only a person can answer, or a removal
+/// so wide that Claude lets nothing but a person allow it. The same as in
+/// Claude's own bypass mode.
+fn needs_a_person(req: &Value) -> bool {
+    req["tool_name"] == "ExitPlanMode"
+        || req["requires_user_interaction"] == true
+        || match req["decision_reason_type"].as_str() {
+            Some("rule") => true,
+            // Several commands in one. Claude has rules to suggest for each,
+            // unless one of the person's own is why it asks.
+            Some("subcommandResults") => req.get("permission_suggestions").is_none(),
+            Some("safetyCheck") => req["classifier_approvable"] != true,
+            _ => false,
+        }
 }
 
 fn control_request(v: &Value) -> Vec<DriverEvent> {
@@ -468,6 +516,7 @@ fn control_request(v: &Value) -> Vec<DriverEvent> {
             tool: tool.to_string(),
             input,
             tool_call_id,
+            only_a_person: needs_a_person(req),
         },
     }]
 }
@@ -578,7 +627,7 @@ impl Driver for ClaudeDriver {
             questions: true,
             streaming: true,
             set_model: true,
-            modes: &["plan", "default", "auto"],
+            modes: &["plan", "default", "auto", "autoReview", "bypassPermissions"],
             images: true,
             history: false,
             open_in_terminal: true,
@@ -599,7 +648,7 @@ impl Driver for ClaudeDriver {
                 "--permission-prompt-tool",
                 "stdio",
                 "--permission-mode",
-                spec.mode.as_claude_flag(),
+                asks_us(spec.mode).as_claude_flag(),
                 "--print",
                 "--input-format",
                 "stream-json",
@@ -634,7 +683,8 @@ impl Driver for ClaudeDriver {
                 ..ENGINE_PIPED_OPTS
             };
             let engine = chi_exec::spawn_engine_child_with(cmd, opts)?;
-            Ok(Box::new(ClaudeProcess::run(engine, in_wsl, out)) as Box<dyn LiveEngine>)
+            let skip = spec.mode == AcpSessionMode::BypassPermissions;
+            Ok(Box::new(ClaudeProcess::run(engine, in_wsl, skip, out)) as Box<dyn LiveEngine>)
         })
     }
 
@@ -671,7 +721,7 @@ impl Driver for ClaudeDriver {
             let in_wsl = matches!(launch, chi_exec::EngineLaunch::Wsl { .. });
             // The mode the person chose here is the one it starts in. Its
             // own default may be a looser one.
-            let mode = start.mode.as_claude_flag();
+            let mode = in_terminal(start.mode).as_claude_flag();
             let mut args = ["--resume", start.resume, "--permission-mode", mode]
                 .map(str::to_string)
                 .to_vec();
@@ -794,11 +844,13 @@ struct ClaudeProcess {
     pending: Arc<Mutex<HashMap<String, Value>>>,
     pid: Option<u32>,
     in_wsl: bool,
+    /// Everything is allowed that doesn't need a person.
+    skip: Arc<AtomicBool>,
     exited: watch::Receiver<bool>,
 }
 
 impl ClaudeProcess {
-    fn run(engine: chi_exec::EngineChild, in_wsl: bool, out: EventSink) -> Self {
+    fn run(engine: chi_exec::EngineChild, in_wsl: bool, skip: bool, out: EventSink) -> Self {
         let (mut child, mut stdin, stdout, stderr) = engine;
         let pid = child.id();
         let (input, mut lines) = mpsc::unbounded_channel::<String>();
@@ -814,6 +866,8 @@ impl ClaudeProcess {
         let (exited_tx, exited) = watch::channel(false);
         let requests = pending.clone();
         let reply = input.downgrade();
+        let skip = Arc::new(AtomicBool::new(skip));
+        let skipping = skip.clone();
         tokio::spawn(async move {
             let stderr_tail = chi_exec::log_stderr("claude", stderr);
             let mut translator = Translator::default();
@@ -831,8 +885,23 @@ impl ClaudeProcess {
                     _ = tokio::time::sleep(Duration::from_millis(500)), if gone => break,
                 };
                 let Ok(Some(line)) = next else { break };
+                let skip = skipping.load(Ordering::SeqCst);
                 for event in translator.line(&line) {
                     match &event {
+                        // It is in a mode of its own, which says nothing.
+                        DriverEvent::Mode(_) if skip => continue,
+                        DriverEvent::Ask {
+                            request_id,
+                            input,
+                            only_a_person: false,
+                            ..
+                        } if skip => {
+                            if let Some(tx) = reply.upgrade() {
+                                let allow = json!({ "behavior": "allow", "updatedInput": input });
+                                let _ = tx.send(line_of(&answer_to(request_id, allow)));
+                            }
+                            continue;
+                        }
                         DriverEvent::ControlFailed { what, message }
                             if *what == UNKNOWN_REQUEST =>
                         {
@@ -890,6 +959,7 @@ impl ClaudeProcess {
             pending,
             pid,
             in_wsl,
+            skip,
             exited,
         }
     }
@@ -910,10 +980,7 @@ impl ClaudeProcess {
     }
 
     fn respond(&self, request_id: &str, response: Value) -> Result<(), String> {
-        self.write(&json!({
-            "type": "control_response",
-            "response": { "subtype": "success", "request_id": request_id, "response": response },
-        }))
+        self.write(&answer_to(request_id, response))
     }
 
     fn take_pending(&self, request_id: &str) -> Result<Value, String> {
@@ -925,6 +992,13 @@ impl ClaudeProcess {
 
 pub(super) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn answer_to(request_id: &str, response: Value) -> Value {
+    json!({
+        "type": "control_response",
+        "response": { "subtype": "success", "request_id": request_id, "response": response },
+    })
 }
 
 fn line_of(v: &Value) -> String {
@@ -984,9 +1058,11 @@ impl LiveEngine for ClaudeProcess {
     }
 
     fn set_mode(&self, mode: AcpSessionMode) -> Result<(), String> {
+        let skip = mode == AcpSessionMode::BypassPermissions;
+        self.skip.store(skip, Ordering::SeqCst);
         self.control(
             "mode",
-            json!({ "subtype": "set_permission_mode", "mode": mode.as_claude_flag() }),
+            json!({ "subtype": "set_permission_mode", "mode": asks_us(mode).as_claude_flag() }),
         )
     }
 
@@ -1196,6 +1272,50 @@ mod tests {
             drawn(&events, "agent_thought_chunk"),
             [("m1".to_string(), "Hmm.".to_string())]
         );
+    }
+
+    /// Each as Claude 2.1.357 says it.
+    #[test]
+    fn some_things_are_asked_even_when_everything_is_skipped() {
+        let of = |tool: &str, more: Value| {
+            let mut req = json!({ "subtype": "can_use_tool", "tool_name": tool, "input": {} });
+            let more = more.as_object().unwrap().clone();
+            req.as_object_mut().unwrap().extend(more);
+            needs_a_person(&req)
+        };
+        let suggested = json!([{ "type": "addRules" }]);
+        for (tool, more) in [
+            ("ExitPlanMode", json!({})),
+            ("mcp__a__form", json!({ "requires_user_interaction": true })),
+            ("Bash", json!({ "decision_reason_type": "rule" })),
+            (
+                "Bash",
+                json!({ "decision_reason_type": "subcommandResults" }),
+            ),
+            (
+                "Bash",
+                json!({ "decision_reason_type": "safetyCheck", "classifier_approvable": false }),
+            ),
+        ] {
+            assert!(of(tool, more.clone()), "{tool} {more}");
+        }
+        for (tool, more) in [
+            ("Bash", json!({ "permission_suggestions": suggested })),
+            (
+                "Bash",
+                json!({
+                    "decision_reason_type": "subcommandResults",
+                    "permission_suggestions": suggested,
+                }),
+            ),
+            (
+                "Write",
+                json!({ "decision_reason_type": "safetyCheck", "classifier_approvable": true }),
+            ),
+            ("Bash", json!({ "decision_reason_type": "other" })),
+        ] {
+            assert!(!of(tool, more.clone()), "{tool} {more}");
+        }
     }
 
     #[test]

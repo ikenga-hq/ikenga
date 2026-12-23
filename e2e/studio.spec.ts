@@ -57,6 +57,13 @@ async function boot(page: Page, more: MockResponses = {}) {
 			...more,
 		},
 	});
+	const drafts = new Map<string, string>();
+	await page.exposeFunction('e2eDraft', (token: string | null, text: string | null) => {
+		const t = token ?? `draft-${drafts.size + 1}`;
+		if (token && !drafts.has(token)) return null;
+		if (text !== null) drafts.set(t, text);
+		return { token: t, url: `/${t}/` };
+	});
 	await page.exposeFunction('e2eRead', (p: string) => disk[p] ?? null);
 	await page.exposeFunction('e2eWrite', (p: string, bytes: number[]) => {
 		disk[p] = Buffer.from(bytes).toString('utf8');
@@ -86,18 +93,24 @@ async function boot(page: Page, more: MockResponses = {}) {
 				if (to === null) throw new Error('destination exists');
 				return to;
 			}
+			if (cmd === 'viewer_draft') {
+				const made = await w.e2eDraft(args.token, args.text);
+				if (made === null) throw new Error('That preview has ended.');
+				return made;
+			}
 			return invoke(cmd, args);
 		};
 	});
-	await page.route(`http://localhost:${PORT}/**`, (route) =>
-		route.fulfill({
+	await page.route(`http://localhost:${PORT}/**`, (route) => {
+		const [token, name] = new URL(route.request().url()).pathname.split('/').slice(-2);
+		return route.fulfill({
 			contentType: 'text/html; charset=utf-8',
-			body: disk[`${DIR}/${route.request().url().split('/').pop()}`]?.replace(
+			body: (drafts.get(token ?? '') ?? disk[`${DIR}/${name}`])?.replace(
 				'<head>',
 				() => `<head><script>${BRIDGE}</script>`
 			),
-		})
-	);
+		});
+	});
 	await page.goto('/', { waitUntil: 'domcontentloaded' });
 	const frame = page.frameLocator('iframe[data-artifact-frame]');
 	await expect(frame.getByRole('heading')).toBeVisible({ timeout: 60_000 });
@@ -166,15 +179,51 @@ test('half-typed text is there after another tab, and after a restart', async ({
 	await expect(page.locator('iframe[data-artifact-frame]')).toHaveCount(0);
 	await page.getByRole('tab', { name: /pulse.html/ }).click(BY_NAME);
 	await expect(page.getByText('Your unsaved edits are back.')).toBeVisible();
+	await expect(frame.getByText('Half a sen')).toBeVisible();
 
 	await restart(page);
 	await expect(page.getByText('Your unsaved edits are back.')).toBeVisible({ timeout: 60_000 });
+	await expect(frame.getByText('Half a sen')).toBeVisible();
 	expect(disk[PATH]).toBe(html());
 	await save(page);
 	await expect.poll(() => disk[PATH]).toContain('<p>Half a sen</p>');
 	// The host reports our own write like any other: the page then shows it.
 	await changed();
 	await expect(frame.getByText('Half a sen')).toBeVisible();
+});
+
+test('an edit under Code is on the page before it is saved, which stays where it was scrolled to', async ({
+	page,
+}) => {
+	const { disk, frame, changed } = await boot(page);
+	// On a line of its own: Home goes to where the editor broke the line, and that
+	// depends on the machine's fonts.
+	const long = html(undefined, 'Checked at 14:02</p><div style="height:3000px"></div>\n<p>The end');
+	disk[PATH] = long;
+	await changed();
+	await expect(frame.getByText('The end')).toBeAttached();
+	await frame.getByText('The end').scrollIntoViewIfNeeded();
+	// The page says where it is a moment after it was scrolled.
+	await page.waitForTimeout(300);
+	const scrolledTo = () => frame.locator('html').evaluate(() => window.scrollY);
+	const place = await scrolledTo();
+	expect(place).toBeGreaterThan(1000);
+
+	await page.getByRole('tab', { name: 'Code' }).click();
+	await page.locator('.cm-content').getByText('The end').dblclick();
+	await page.keyboard.press('Home');
+	await page.keyboard.type('<p>Typed under Code</p>');
+	await expect(frame.getByText('Typed under Code')).toBeVisible();
+	await expect.poll(scrolledTo).toBe(place);
+	expect(disk[PATH]).toBe(long);
+	const attrs = page.locator('iframe[data-artifact-frame]');
+	await expect(attrs).toHaveAttribute('sandbox', 'allow-scripts');
+
+	await save(page);
+	await expect.poll(() => disk[PATH]).toContain('Typed under Code');
+	await changed();
+	await expect(attrs).toHaveAttribute('src', /\/v\/pulse\.html$/);
+	await expect.poll(scrolledTo).toBe(place);
 });
 
 test('text a script drew can’t be saved in the file: it says so and keeps it', async ({ page }) => {
@@ -376,6 +425,55 @@ for (const mode of ['dark', 'light'] as const) {
 }
 
 for (const mode of ['dark', 'light'] as const) {
+	test(`changed while you were editing: both pages, from the notice (${mode})`, async ({
+		page,
+	}, info) => {
+		await page.addInitScript((m) => {
+			localStorage.setItem(
+				'ikenga.theme',
+				JSON.stringify({ state: { theme: 'A', mode: m, density: 'comfortable' }, version: 2 })
+			);
+		}, mode);
+		const { disk, frame, changed } = await boot(page, { fs_kind: 'missing' });
+		await textMode(page);
+		await frame.getByRole('heading').click();
+		await page.keyboard.press('ControlOrMeta+a');
+		await page.keyboard.type('Splits to check today');
+		disk[PATH] = html(undefined, 'Checked today at 14:06');
+		await changed();
+		const dir = process.env.STUDIO_SCREENSHOT_DIR;
+		const shot = (name: string) =>
+			page.screenshot({
+				path: dir ? path.join(dir, `${name}-${mode}.png`) : info.outputPath(`${name}-${mode}.png`),
+			});
+		await page.getByRole('button', { name: 'Show both pages' }).click();
+		const both = page.getByTestId('both-pages');
+		const frames = page.frameLocator('iframe[data-artifact-frame]');
+		await expect(frames.nth(0).getByText('Checked today at 14:06')).toBeVisible();
+		await expect(frames.nth(0).getByRole('heading')).toHaveText('Splits needing review');
+		await expect(frames.nth(1).getByRole('heading')).toHaveText('Splits to check today');
+		await expect(
+			both.getByText('“Splits needing review” is “Splits to check today” in yours')
+		).toBeVisible();
+		await shot('both-pages');
+		await page.setViewportSize({ width: 760, height: 800 });
+		expect(await both.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+		await shot('both-pages-narrow');
+		await page.setViewportSize({ width: 1440, height: 900 });
+
+		// Saved again meanwhile: that is what is shown, and still nothing is decided.
+		disk[PATH] = html(undefined, 'Checked today at 14:09');
+		await changed();
+		await expect(frames.nth(0).getByText('Checked today at 14:09')).toBeVisible();
+		await page.getByRole('button', { name: 'Hide both pages' }).click();
+		await expect(frame.getByRole('heading')).toHaveText('Splits to check today');
+		await page.getByRole('button', { name: 'Overwrite with mine' }).click();
+		await expect.poll(() => disk[PATH]).toContain('Splits to check today');
+		await expect(unsaved(page)).toHaveCount(0);
+	});
+}
+
+for (const mode of ['dark', 'light'] as const) {
 	test(`compare: two versions, what differs, and using one (${mode})`, async ({ page }, info) => {
 		await page.addInitScript((m) => {
 			localStorage.setItem(
@@ -402,6 +500,7 @@ for (const mode of ['dark', 'light'] as const) {
 					files: ['pulse.html'],
 					bytes: 48_000,
 					restoredAt: null,
+					until: Date.now() + 59 * 86_400_000,
 				},
 			],
 			fs_list: {

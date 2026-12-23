@@ -26,6 +26,7 @@ import {
 	useIsSurfaceDetached,
 } from '@/lib/window/detached-surfaces';
 import { canPopOut } from '@/lib/window/window-two';
+import { useSeatRoster } from '@/shell/companion/seat-roster';
 import { popOutTerminal, terminalToastName } from '@/shell/companion/seat-menu';
 import { ContinueHere } from '@/shell/conversations/continue-here';
 import { CostHud } from '@/terminal/cost-hud';
@@ -33,6 +34,8 @@ import { GitLedger } from '@/terminal/git-ledger';
 import { PermissionInbox } from '@/terminal/permission-inbox';
 import { type TerminalTab, useTerminalStore } from '@/terminal/session-store';
 import { SingleTerminal } from '@/terminal/single-terminal';
+import { LostConnection, ViewOnlyBar } from '@/terminal/terminal-link';
+import { nameInWords } from '@/terminal/terminal-over';
 import { ToolCallFeed } from '@/terminal/tool-call-feed';
 import { TranscriptReplay } from '@/terminal/transcript-replay';
 import { WslHealthBanner } from '@/shell/wsl-health/wsl-health-banner';
@@ -63,6 +66,10 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 	// id) in the surface_set so the detached TerminalSurface can attach over
 	// the shared `pty://<id>` stream. (plans/multi-window WP-08.)
 	const ptyId = tab?.ptyId ?? null;
+	const roster = useSeatRoster();
+	const seatName =
+		roster.seats.find((s) => s.session?.kind === 'terminal' && s.session.terminal_id === sessionId)
+			?.name ?? null;
 	const surfaceId = ptyId ? `terminal:${ptyId}` : null;
 	const isDetached = useIsSurfaceDetached(surfaceId);
 
@@ -154,12 +161,19 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 	return (
 		<div className="relative flex h-full w-full flex-col overflow-hidden">
 			{/* WP-03: Cost & Context Telemetry HUD */}
-			<CostHud sessionId={sessionId} />
+			{/* With nothing running there is nothing to measure. */}
+			{tab && tab.status !== 'exited' && tab.status !== 'error' && (
+				<CostHud sessionId={sessionId} />
+			)}
 
 			{/* honest-failure-states WP-2: WSL network banner (WSL tabs only) */}
 			<WslHealthBanner sessionId={sessionId} />
 
 			<ContinueHere sessionId={sessionId} />
+
+			{ptyId && tab?.status === 'running' && (
+				<LostConnection ptyId={ptyId} name={nameInWords(tab, seatName)} />
+			)}
 
 			<div className="relative flex-1 flex h-full w-full overflow-hidden">
 				<div className="absolute right-1.5 top-1.5 z-50 flex items-center gap-1">
@@ -222,7 +236,9 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 						<IconButton
 							onClick={handlePopOut}
 							disabled={tab?.status !== 'running'}
-							title={tab?.status === 'running' ? 'Pop out to Window 2' : 'Its terminal isn’t running'}
+							title={
+								tab?.status === 'running' ? 'Pop out to Window 2' : 'Its terminal isn’t running'
+							}
 							aria-label="Pop out terminal"
 						>
 							<ArrowUpRight className="h-3.5 w-3.5" />
@@ -235,6 +251,7 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 						sessionId={sessionId}
 						isFocused={isFocused}
 						nudgeOnAttach={nudgeOnAttach}
+						seatName={seatName}
 					/>
 				</div>
 
@@ -248,6 +265,7 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 					</div>
 				)}
 			</div>
+			{tab?.status === 'running' && <ViewOnlyBar />}
 		</div>
 	);
 }

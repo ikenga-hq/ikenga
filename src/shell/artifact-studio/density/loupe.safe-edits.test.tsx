@@ -11,6 +11,11 @@ const h = vi.hoisted(() => ({
 	watch: [] as (() => unknown)[],
 	full: false,
 	save: null as null | (() => void),
+	/** The unsaved text each page was asked to show. */
+	shown: [] as (string | null)[],
+	two: false,
+	/** The pages that were asked to show unsaved text. */
+	under: new Set<string>(),
 }));
 const text = (bytes: ArrayLike<number>) => new TextDecoder().decode(Uint8Array.from(bytes));
 vi.mock('@/lib/tauri-cmd', async (orig) => {
@@ -48,7 +53,11 @@ vi.mock('@/lib/shell/artifact-grid-recent-artifacts', () => ({
 	useRecordRecentArtifact: () => {},
 }));
 vi.mock('@/shell/artifact-studio/renderers', () => {
-	const Component = () => <iframe title="page" />;
+	const Component = ({ path, unsaved }: { path: string; unsaved?: { text: string | null } }) => {
+		if (unsaved?.text) h.under.add(path);
+		h.shown.push(unsaved?.text ?? null);
+		return <iframe title={unsaved === undefined || !h.two ? 'page' : 'one of two'} />;
+	};
 	return { pickRenderer: () => ({ Component }) };
 });
 vi.mock('@/shell/artifact-studio/version-strip', () => ({
@@ -131,6 +140,9 @@ beforeEach(() => {
 	h.full = false;
 	h.watch = [];
 	h.save = null;
+	h.shown = [];
+	h.two = false;
+	h.under.clear();
 	h.disk = new Map([[PATH, page()]]);
 	useEditingStore.setState({ sessions: {} });
 });
@@ -307,3 +319,96 @@ it('a page over 2 MB can be edited here, and one over 10 MB can’t', async () =
 		'true'
 	);
 }, 30_000);
+
+const pause = () => act(async () => void (await new Promise((r) => setTimeout(r, 500))));
+
+it('the page shows an edit made under Code, and the file again once it is saved', async () => {
+	await open();
+	expect(h.shown.at(-1)).toBeNull();
+	fireEvent.change(code(), { target: { value: page('Mi') } });
+	fireEvent.change(code(), { target: { value: page('Mine') } });
+	await pause();
+	expect(h.shown.at(-1)).toBe(page('Mine'));
+	// Not at every keystroke.
+	expect(h.shown).not.toContain(page('Mi'));
+	await save();
+	await settle();
+	expect(h.shown.at(-1)).toBeNull();
+});
+
+it('what is typed on the page doesn’t load it again, and goes along with a later edit elsewhere', async () => {
+	await open();
+	textMode();
+	await editText('h1', 'Old', 'Mine');
+	await pause();
+	expect(h.shown.every((t) => t === null)).toBe(true);
+	fireEvent.change(code(), { target: { value: page('Mine', 'And this') } });
+	// Typing on the page: what the page shows waits.
+	await say({ kind: 'text-edit-pick', selector: 'p', rect, originalHtml: 'Line' });
+	await pause();
+	expect(h.shown.every((t) => t === null)).toBe(true);
+	await say({ kind: 'text-edit-cancel', selector: 'p' });
+	await pause();
+	expect(h.shown.at(-1)).toBe(page('Mine', 'And this'));
+});
+
+it('edits that are brought back are on the page at once', async () => {
+	await open();
+	fireEvent.change(code(), { target: { value: page('Mine') } });
+	await settle();
+	cleanup();
+	h.shown = [];
+	await open();
+	expect(screen.getByText('Your unsaved edits are back.')).toBeTruthy();
+	expect(h.shown.at(-1)).toBe(page('Mine'));
+});
+
+it('both pages: opened from the notice, which stays the place to choose', async () => {
+	await open();
+	fireEvent.change(code(), { target: { value: page('Mine') } });
+	await agentSaves(page('Theirs'));
+	h.two = true;
+	fireEvent.click(screen.getByRole('button', { name: 'Show both pages' }));
+	await settle();
+	expect(screen.getByRole('region', { name: 'The saved page' })).toBeTruthy();
+	expect(screen.getByRole('region', { name: 'Yours' })).toBeTruthy();
+	expect(h.shown.slice(-2)).toEqual([null, page('Mine')]);
+	expect(screen.getByText('“Theirs” is “Mine” in yours')).toBeTruthy();
+	expect(screen.getByText('Overwrite with mine')).toBeTruthy();
+	expect(onDisk()).toBe(page('Theirs'));
+
+	h.two = false;
+	fireEvent.click(screen.getByRole('button', { name: 'Hide both pages' }));
+	await settle();
+	expect(h.shown.at(-1)).toBe(page('Mine'));
+	fireEvent.click(screen.getByRole('button', { name: 'Show both pages' }));
+	fireEvent.click(screen.getByText('Discard mine'));
+	await waitFor(() => expect(screen.queryByTestId('both-pages')).toBeNull());
+	await settle();
+	expect(h.shown.at(-1)).toBeNull();
+	expect(code().value).toBe(page('Theirs'));
+});
+
+it('another version is picked: the unsaved text stays with its own page', async () => {
+	const at = (path: string) => (
+		<QueryClientProvider client={client}>
+			<StudioLoupe path={path} paneId="p1" />
+		</QueryClientProvider>
+	);
+	const client = new QueryClient();
+	h.disk.set('/p/b.html', page('B'));
+	const r = render(at(PATH));
+	await screen.findByTitle('page');
+	await settle();
+	fireEvent.change(code(), { target: { value: page('Mine') } });
+	await pause();
+	r.rerender(at('/p/b.html'));
+	await settle();
+	await pause();
+	expect(code().value).toBe(page('B'));
+	expect([...h.under]).toEqual([PATH]);
+	r.rerender(at(PATH));
+	await settle();
+	await settle();
+	expect(h.shown.at(-1)).toBe(page('Mine'));
+});

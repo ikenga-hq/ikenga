@@ -4,7 +4,7 @@
 
 import { useMemo } from 'react';
 
-import type { Cap, Role } from '@/lib/access/caps.gen';
+import { type Cap, ROLE_DEFAULT_CAPS, type Role } from '@/lib/access/caps.gen';
 import {
 	type AccessStatus,
 	accessMembersList,
@@ -75,6 +75,40 @@ export const ROLE_CHOICES: ReadonlyArray<{ id: MemberRole; label: string; sub: s
 	{ id: 'reviewer', label: ROLE_NAMES.reviewer, sub: 'Reads files and sessions, and comments' },
 	{ id: 'guest', label: ROLE_NAMES.guest, sub: 'Opens one file, for a while' },
 ];
+
+/** What changing files comes to: the owner, and the owner's agents, run some of
+ *  them. An Operator who invites someone is told whose they are. */
+export function filesTrust(scope: 'project' | 'artifact'): string {
+	const share = currentShare();
+	const [run, whose] = share
+		? ['the owner or their agents run', 'the owner’s account']
+		: ['you or your agents run', 'your account'];
+	return scope === 'artifact'
+		? `If ${run} that file, choose this only for someone you’d trust with ${whose}.`
+		: `The files include scripts ${run}, so choose this only for people you’d trust with ${whose}.`;
+}
+
+/** That, for a role that can change files here, else `null`. While the roles
+ *  aren't known it goes by what a role usually may do. */
+export function roleTrust(
+	role: MemberRole,
+	scope: 'project' | 'artifact',
+	roles: Roles
+): string | null {
+	const caps = roles.caps?.(role) ?? ROLE_DEFAULT_CAPS[role];
+	// One file is readable whatever the role; in a project the server checks both.
+	const changes = caps.includes('dispatch') && (scope === 'artifact' || caps.includes('files'));
+	return changes ? filesTrust(scope) : null;
+}
+
+/** The roles to choose from, each with what its file access comes to. A Guest
+ *  always has one file. */
+export function roleChoices(scope: 'project' | 'artifact', roles: Roles) {
+	return ROLE_CHOICES.map((c) => {
+		const trust = roleTrust(c.id, c.id === 'guest' ? 'artifact' : scope, roles);
+		return trust ? { ...c, sub: `${c.sub}. ${trust}` } : c;
+	});
+}
 
 export const SOLO_DISABLED_REASON = 'Inviting people needs an Ikenga server.';
 /** Sharing is confined to the project's folder, so a project without one, the

@@ -20,18 +20,11 @@
 // docs/forgotten-app-lock.md.
 
 import { Lock } from 'lucide-react';
-import {
-	type FormEvent,
-	type RefObject,
-	useEffect,
-	useId,
-	useLayoutEffect,
-	useRef,
-	useState,
-} from 'react';
+import { type FormEvent, type RefObject, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { PanelButton } from '@/components/ui/panel-button';
+import { COVER, useCoverContainer, useCoverFocus } from '@/lib/cover';
 import {
 	type AppLockStatus,
 	appLockUnlock,
@@ -83,14 +76,12 @@ export function AppLockOverlay() {
 }
 
 function LockedScreen({ status }: { status: AppLockStatus }) {
-	const container = useLockContainer();
-	const rootRef = useRef<HTMLDivElement | null>(null);
+	const container = useCoverContainer(COVER.lock, 'data-app-lock');
 	const inputRef = useRef<HTMLInputElement | null>(null);
 	const forgotRef = useRef<HTMLButtonElement | null>(null);
 	const [forgot, setForgot] = useState(false);
 
-	useHideBehind(container);
-	useFocusKeeper(rootRef, inputRef, container !== null, () => setForgot(false));
+	useCoverFocus(container, inputRef, { always: true, onEscape: () => setForgot(false) });
 
 	// Coming back from "Forgot your code?" returns to where it was opened.
 	const was = useRef(forgot);
@@ -102,7 +93,6 @@ function LockedScreen({ status }: { status: AppLockStatus }) {
 	if (!container) return null;
 	return createPortal(
 		<div
-			ref={rootRef}
 			data-state="locked"
 			role="dialog"
 			aria-modal="true"
@@ -291,123 +281,6 @@ function Forgot({ onBack }: { onBack: () => void }) {
 			</PanelButton>
 		</>
 	);
-}
-
-/** A dedicated container on <body>, outside the (inert) app root. */
-function useLockContainer(): HTMLElement | null {
-	const [el, setEl] = useState<HTMLElement | null>(null);
-	useLayoutEffect(() => {
-		const node = document.createElement('div');
-		node.setAttribute('data-app-lock', '');
-		document.body.appendChild(node);
-		setEl(node);
-		return () => {
-			node.remove();
-		};
-	}, []);
-	return el;
-}
-
-/**
- * While locked, nothing else on the page can be read, clicked or focused: the
- * app, and everything drawn beside it on <body> (dialogs, menus, tooltips,
- * messages), whether it was there already or arrives later. Each element gets
- * back exactly what it had.
- */
-function useHideBehind(lock: HTMLElement | null) {
-	useLayoutEffect(() => {
-		if (!lock) return;
-		const hidden = new Set<Element>();
-		const hide = () => {
-			for (const el of document.body.children) {
-				if (el === lock || hidden.has(el) || el.hasAttribute('inert')) continue;
-				el.setAttribute('inert', '');
-				hidden.add(el);
-			}
-		};
-		hide();
-		const observer = new MutationObserver(hide);
-		observer.observe(document.body, { childList: true });
-		// What is underneath closes on a click or a focus outside it. The lock's
-		// own aren't those, so it stays as it was left.
-		const keep = (e: Event) => e.stopPropagation();
-		for (const type of KEPT_IN) lock.addEventListener(type, keep);
-		return () => {
-			observer.disconnect();
-			for (const type of KEPT_IN) lock.removeEventListener(type, keep);
-			for (const el of hidden) el.removeAttribute('inert');
-		};
-	}, [lock]);
-}
-const KEPT_IN = ['pointerdown', 'mousedown', 'touchstart', 'click', 'focusin'] as const;
-
-/**
- * Keep focus and keys on the lock without ever asking the OS for focus.
- *
- * - The field is focused when the lock mounts, and again whenever the window
- *   gets focus back by itself (`window` `focus`). The OS decides when that
- *   happens, which is what lets a Windows Hello / Touch ID / password-manager
- *   prompt keep focus while it's up.
- * - A `focusin` outside the lock (something in the page taking focus) is
- *   sent back to the field.
- * - Escape goes back from "Forgot your code?", and no further: a dialog
- *   underneath would close on it.
- * - Keys aimed outside the lock are dropped. Keys inside it stop at
- *   <document>, so the window-level key dispatcher (⌘K, pane keys, …) never
- *   sees them.
- */
-function useFocusKeeper(
-	rootRef: RefObject<HTMLDivElement | null>,
-	inputRef: RefObject<HTMLInputElement | null>,
-	active: boolean,
-	onEscape: () => void
-) {
-	const escapeRef = useRef(onEscape);
-	escapeRef.current = onEscape;
-	useEffect(() => {
-		if (!active) return;
-		const inside = (node: EventTarget | null) =>
-			node instanceof Node && rootRef.current !== null && rootRef.current.contains(node);
-		const focusField = () => {
-			const input = inputRef.current;
-			if (input && !input.disabled) input.focus({ preventScroll: true });
-			else rootRef.current?.querySelector<HTMLElement>('button:not([disabled])')?.focus();
-		};
-
-		const raf = requestAnimationFrame(focusField);
-		const onWindowFocus = () => focusField();
-		const onFocusIn = (e: FocusEvent) => {
-			if (!inside(e.target)) focusField();
-		};
-		const onKeyCapture = (e: KeyboardEvent) => {
-			if (inside(e.target)) {
-				if (e.key === 'Escape') {
-					e.preventDefault();
-					e.stopImmediatePropagation();
-					escapeRef.current();
-				}
-				return;
-			}
-			e.preventDefault();
-			e.stopImmediatePropagation();
-			focusField();
-		};
-		const onKeyBubble = (e: KeyboardEvent) => {
-			if (inside(e.target)) e.stopPropagation();
-		};
-
-		window.addEventListener('focus', onWindowFocus);
-		document.addEventListener('focusin', onFocusIn, true);
-		window.addEventListener('keydown', onKeyCapture, true);
-		document.addEventListener('keydown', onKeyBubble);
-		return () => {
-			cancelAnimationFrame(raf);
-			window.removeEventListener('focus', onWindowFocus);
-			document.removeEventListener('focusin', onFocusIn, true);
-			window.removeEventListener('keydown', onKeyCapture, true);
-			document.removeEventListener('keydown', onKeyBubble);
-		};
-	}, [active, rootRef, inputRef]);
 }
 
 /** Turn a relative `retryInMs` into an absolute deadline, once per status. */

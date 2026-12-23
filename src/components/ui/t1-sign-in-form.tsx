@@ -1,21 +1,21 @@
-// The T1 sign-in surface — D-05 `sign-in` (`designs/people.html`), restyled
-// by WP-76 (G-ACCESS §2.2, G-98, P-25) over WP-20's minimal username /
-// password form (G-PRINCIPAL §2.4, OD-12). `ReauthOverlay` renders it in place
-// of the token field when the server reports tier t1.
+// Signing in to a server with accounts: a username and a password, or a
+// pairing code (G-ACCESS §2.2; G-PRINCIPAL §2.4). There is no other way in.
 //
-// Deviation D-1 (forced by DEC-75 / G-98 / P-25): the mockup's "account
-// optional" lede, email field, "Continue without an account" and sync fine
-// print become: a Username field, "Sign in to <host>. Your files, sessions and
-// secrets stay on this server.", and **Pair this device with a code** with
-// the same weight as Sign in (→ the "Pair this device" mode, `/remote/pair`).
+// `ReauthOverlay` shows it when a browser has no session, and when one ended.
+// What went wrong never says whether the account exists: the server doesn't
+// either, and takes as long to answer.
 
-import { type FormEvent, useId, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
+
 import { useReauthStore } from '@/lib/transport/reauth-store';
 import { currentPrincipal } from '@/lib/transport/t1-session';
-import { D05_FOCUS } from '@/shell/people/focus';
+import { waitWords } from '@/shell/people/app-lock-model';
+
+import { CoverPage, Field, hostName, useWait, WideButton } from './outside-page';
 
 export function T1SignInForm() {
 	const errorMsg = useReauthStore((s) => s.errorMsg);
+	const retryAt = useReauthStore((s) => s.retryAt);
 	const signIn = useReauthStore((s) => s.signIn);
 	const setMode = useReauthStore((s) => s.setMode);
 	// A session that ended mid-use (expired, signed out elsewhere, password
@@ -24,104 +24,78 @@ export function T1SignInForm() {
 	const [username, setUsername] = useState(previous?.username ?? '');
 	const [password, setPassword] = useState('');
 	const [loading, setLoading] = useState(false);
-	const host = typeof window !== 'undefined' ? window.location.host : '';
-	const ids = { user: useId(), pass: useId() };
+	const first = useRef<HTMLInputElement | null>(null);
+	const secret = useRef<HTMLInputElement | null>(null);
+	const left = useWait(retryAt);
+	const waiting = left > 0;
+
+	// The wait is over: what it said no longer holds.
+	const waited = useRef(false);
+	useEffect(() => {
+		if (waited.current && !waiting) useReauthStore.setState({ errorMsg: null, retryAt: null });
+		waited.current = waiting;
+	}, [waiting]);
 
 	const submit = async (e: FormEvent) => {
 		e.preventDefault();
-		if (loading) return;
+		if (loading || waiting) return;
 		setLoading(true);
 		try {
-			const ok = await signIn(username, password);
-			if (!ok) setPassword('');
+			if (!(await signIn(username, password))) {
+				setPassword('');
+				secret.current?.focus();
+			}
 		} finally {
 			setLoading(false);
 		}
 	};
 
-	const field =
-		'w-full rounded-md border border-[var(--border)] bg-[var(--bg-sunken)] px-3 py-2 text-[length:var(--text-body-sm)] text-[var(--fg)] outline-none focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--primary-soft)]';
-	const wide =
-		'w-full rounded-md px-5 py-2 text-[length:var(--text-body-sm)] cursor-pointer disabled:opacity-50';
-
 	return (
-		<div
-			data-state="sign-in"
-			className={`${D05_FOCUS} fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-[var(--bg-base)] p-6 text-[var(--fg)]`}
+		<CoverPage
+			state="sign-in"
+			first={first}
+			title={previous ? 'Sign in again' : 'Sign in'}
+			lede={
+				previous
+					? `Your session ended. Agents on ${hostName()} keep working.`
+					: `Use your account on ${hostName()}.`
+			}
 		>
-			<form
-				onSubmit={submit}
-				aria-label="Sign in"
-				className="flex w-full max-w-[420px] flex-col gap-3"
-			>
-				<h1
-					className="m-0 mb-1 text-center text-[34px] font-semibold tracking-tight"
-					style={{ fontFamily: 'var(--font-display)' }}
-				>
-					Ikenga
-				</h1>
-				<h2 className="sr-only">{previous ? 'Sign in again' : 'Sign in'}</h2>
-				<p className="m-0 mb-1 text-center text-[length:var(--text-body-sm)] leading-relaxed text-[var(--fg-muted)]">
-					{previous
-						? 'Your session ended. Your work is untouched — sign in to pick it back up.'
-						: `Sign in to ${host}. Your files, sessions and secrets stay on this server.`}
-				</p>
-				<label htmlFor={ids.user} className="sr-only">
-					Username
-				</label>
-				<input
-					id={ids.user}
+			<form onSubmit={submit} aria-label="Sign in" noValidate className="flex flex-col gap-4">
+				<Field
+					ref={previous ? undefined : first}
+					label="Username"
 					name="username"
 					autoComplete="username"
-					placeholder="Username"
 					value={username}
 					onChange={(e) => setUsername(e.target.value)}
-					className={field}
-					spellCheck={false}
-					autoCapitalize="none"
 				/>
-				<label htmlFor={ids.pass} className="sr-only">
-					Password
-				</label>
-				<input
-					id={ids.pass}
+				<Field
+					ref={(el) => {
+						secret.current = el;
+						if (previous) first.current = el;
+					}}
+					label="Password"
 					name="password"
 					type="password"
 					autoComplete="current-password"
-					placeholder="Password"
 					value={password}
 					onChange={(e) => setPassword(e.target.value)}
-					className={field}
+					problem={errorMsg}
 				/>
-				<button
-					type="submit"
-					disabled={loading}
-					className={`${wide} border border-[var(--primary)] bg-[var(--primary)] font-semibold text-[var(--primary-fg)] hover:opacity-90`}
-				>
-					{loading ? 'Signing in...' : 'Sign in'}
-				</button>
-				{errorMsg && (
-					<div role="alert" className="text-center font-mono text-[12px] text-[var(--danger)]">
-						{errorMsg}
-					</div>
-				)}
-				<div className="flex items-center gap-3 text-[length:var(--text-micro)] text-[var(--fg-faint)]">
-					<span className="h-px flex-1 bg-[var(--border-soft)]" />
-					or
-					<span className="h-px flex-1 bg-[var(--border-soft)]" />
+				<div className="flex flex-col gap-3 pt-1">
+					<WideButton type="submit" kind="primary" aria-disabled={loading || waiting || undefined}>
+						{loading ? 'Signing in…' : waiting ? `Wait ${waitWords(left)}` : 'Sign in'}
+					</WideButton>
+					<WideButton kind="outline" onClick={() => setMode('pair')}>
+						Pair with a code instead
+					</WideButton>
 				</div>
-				<button
-					type="button"
-					onClick={() => setMode('pair')}
-					className={`${wide} border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--fg)] hover:bg-[var(--bg-sunken)]`}
-				>
-					Pair this device with a code
-				</button>
-				<p className="m-0 pt-2 text-center text-[length:var(--text-micro)] leading-relaxed text-[var(--fg-muted)]">
-					Accounts on this server are created by its operator, or by an invite someone shared with
-					you. Nothing here is synced anywhere else.
-				</p>
 			</form>
-		</div>
+			<p className="m-0 text-xs text-muted-foreground">
+				No account? The person who runs {hostName()} can make one, or someone who works here can
+				invite you.
+			</p>
+		</CoverPage>
 	);
 }

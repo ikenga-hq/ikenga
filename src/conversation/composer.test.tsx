@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./session-files', () => ({
@@ -242,6 +242,54 @@ describe('who can write', () => {
 		expect(v.actions.setModel).toHaveBeenCalledWith(expect.stringContaining('opus'));
 		again({ ...v, capabilities: { ...v.capabilities!, set_model: false, modes: [] } });
 		await waitFor(() => expect(screen.queryByRole('button', { name: /Model/ })).toBeNull());
+	});
+});
+
+describe('skipping all permissions', () => {
+	const modes = ['plan', 'default', 'auto', 'autoReview', 'bypassPermissions'];
+	const v = (can: SessionView['can'], mode = 'default') => {
+		const it = view({ can, session: row({ mode }) });
+		return { ...it, capabilities: { ...it.capabilities!, modes } };
+	};
+	const may = { send: true, set_mode: true, skip_everything: true, reason: null };
+	const open = async () => {
+		fireEvent.keyDown(button(/mode Ask first/), { key: 'Enter' });
+		return screen.findByRole('menuitemradio', { name: /Skip all permissions/ });
+	};
+
+	it('is turned on only after it is confirmed', async () => {
+		const s = v(may);
+		show(s);
+		fireEvent.click(await open());
+		const sure = await screen.findByRole('dialog', { name: 'Skip all permissions?' });
+		expect(s.actions.setMode).not.toHaveBeenCalled();
+		const yes = within(sure).getByRole('button', { name: 'Skip all permissions' });
+		// Nothing but a person's own press gets this far (`lib/person-only`).
+		expect(yes.hasAttribute('data-person-only')).toBe(true);
+		fireEvent.click(yes);
+		expect(s.actions.setMode).toHaveBeenCalledWith('bypassPermissions');
+	});
+
+	it('can’t be turned on from a linked phone, and Auto can', async () => {
+		const s = v({ ...may, skip_everything: false });
+		show(s);
+		const skip = await open();
+		expect(skip.textContent).toContain('Only on the computer');
+		fireEvent.click(skip);
+		expect(screen.queryByRole('dialog')).toBeNull();
+		fireEvent.click(screen.getByRole('menuitemradio', { name: /^Auto/ }));
+		expect(s.actions.setMode).toHaveBeenCalledWith('autoReview');
+	});
+
+	it('is said for as long as it is on, and any device that may answer ends it', () => {
+		const s = v({ ...may, skip_everything: false }, 'bypassPermissions');
+		const again = show(s);
+		expect(screen.getByText(/runs everything here without asking/)).toBeTruthy();
+		fireEvent.click(button('Ask first again'));
+		expect(s.actions.setMode).toHaveBeenCalledWith('default');
+		again({ ...s, can: { send: true, set_mode: false, reason: null } });
+		expect(screen.getByText(/runs everything here without asking/)).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Ask first again' })).toBeNull();
 	});
 });
 

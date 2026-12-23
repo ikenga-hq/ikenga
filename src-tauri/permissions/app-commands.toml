@@ -423,6 +423,7 @@ commands.allow = [
   "supabase_config_set",
   "terminal_detect_shells",
   "terminal_say",
+  "viewer_draft",
   "viewer_port",
   "viewer_serve",
   "viewer_stop",

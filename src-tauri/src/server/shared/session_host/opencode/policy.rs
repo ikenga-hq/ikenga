@@ -275,7 +275,7 @@ pub fn decide(
             "Not while planning: the person chose a mode that changes nothing.",
         );
     }
-    if settled {
+    if settled || mode == AcpSessionMode::BypassPermissions {
         return Verdict::Allow;
     }
     let looking = matches!(p.tool.as_str(), "Read" | "Glob" | "Grep" | "list");
@@ -500,6 +500,8 @@ mod tests {
         }
         let write = asks("external_directory", "Write", file(note));
         assert_eq!(decide(&write, Auto, &place, &rules, false), Verdict::Ask);
+        let skip = AcpSessionMode::BypassPermissions;
+        assert_eq!(decide(&write, skip, &place, &rules, false), Verdict::Allow);
 
         // A link that leads out of the project counts as outside.
         #[cfg(unix)]

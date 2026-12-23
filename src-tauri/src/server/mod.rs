@@ -1037,6 +1037,7 @@ fn build_router(
     }
     let app_lock = Arc::new(shared::app_lock::AppLockState::new());
     if let Some(ref data_dir) = config.data_dir {
+        tokio::spawn(shared::changes::copies::sweep_daily(data_dir.clone()));
         app_lock.configure(data_dir.join(shared::app_lock::CONFIG_FILENAME));
         let ticker_lock = Arc::clone(&app_lock);
         let ticker_events = events.clone();
@@ -1285,33 +1286,42 @@ struct SingleTenant {
     push: push::PushOptions,
 }
 
-/// Resolves on SIGINT, SIGTERM or a message on `shutdown_rx`.
-pub(crate) async fn shutdown_signal(mut shutdown_rx: tokio::sync::broadcast::Receiver<()>) {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
+/// Resolves on SIGINT, SIGTERM or a message on `shutdown_rx`. It listens from this
+/// call on, not from the first poll: call it before anyone is told that the server
+/// is there, or a stop that comes right then kills it with nothing cleaned up.
+pub(crate) fn shutdown_signal(
+    mut shutdown_rx: tokio::sync::broadcast::Receiver<()>,
+) -> impl std::future::Future<Output = ()> {
     #[cfg(unix)]
-    let terminate = async {
-        if let Ok(mut sig) =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        {
-            sig.recv().await;
-        } else {
-            std::future::pending::<()>().await;
-        }
+    let (interrupt, terminate) = {
+        use tokio::signal::unix::{signal, SignalKind};
+        let on = |kind| {
+            let sig = signal(kind).map_err(|e| warn!("can't listen for a stop signal: {e}"));
+            async move {
+                match sig {
+                    Ok(mut sig) => drop(sig.recv().await),
+                    Err(()) => std::future::pending().await,
+                }
+            }
+        };
+        (on(SignalKind::interrupt()), on(SignalKind::terminate()))
     };
     #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = ctrl_c => {
-            info!("Received SIGINT (Ctrl+C), shutting down daemon");
-        }
-        _ = terminate => {
-            info!("Received SIGTERM, shutting down daemon");
-        }
-        _ = shutdown_rx.recv() => {
-            info!("Received shutdown signal, shutting down daemon");
+    let (interrupt, terminate) = (
+        async { drop(tokio::signal::ctrl_c().await) },
+        std::future::pending::<()>(),
+    );
+    async move {
+        tokio::select! {
+            _ = interrupt => {
+                info!("Received SIGINT (Ctrl+C), shutting down daemon");
+            }
+            _ = terminate => {
+                info!("Received SIGTERM, shutting down daemon");
+            }
+            _ = shutdown_rx.recv() => {
+                info!("Received shutdown signal, shutting down daemon");
+            }
         }
     }
 }
@@ -1532,6 +1542,8 @@ async fn serve_single_tenant(mut config: ServerConfig, mode: SingleTenant) -> an
     // `listener` is bound above, so the discovery files carry the real port (a
     // principal child binds port 0 and reports it this way, P-7).
 
+    let stop = shutdown_signal(shutdown_tx.subscribe());
+
     // Write daemon discovery metadata files. They carry the bearer token, so
     // they are owner-only and the temp copy is per user (`discovery.rs`).
     let temp_meta_path = discovery::user_temp_path();
@@ -1577,7 +1589,7 @@ async fn serve_single_tenant(mut config: ServerConfig, mode: SingleTenant) -> an
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
-        shutdown_signal(shutdown_tx.subscribe()).await;
+        stop.await;
         // Whatever the cause, tell the conversation sockets too: an open
         // socket holds the shutdown back, and they know how to come back.
         let _ = shutdown_tx.send(());

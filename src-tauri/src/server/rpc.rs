@@ -1002,7 +1002,8 @@ async fn serve(
             let pid = ctx.as_ref().map(|c| *c.principal_id.as_uuid());
             rpc_files::viewer_serve(&state, &payload.args, pid).await
         }
-        "viewer_stop" => rpc_files::viewer_stop(&state, &payload.args).await,
+        "viewer_draft" => rpc_files::viewer_draft(&state, &payload.args, ctx.as_ref()).await,
+        "viewer_stop" => rpc_files::viewer_stop(&state, &payload.args, ctx.as_ref()).await,
         "actions_read_files" => rpc_files::actions_read_files(&state, &payload.args).await,
         "actions_write" => rpc_files::actions_write(&state, &payload.args).await,
         "keybindings_write" => rpc_files::keybindings_write(&state, &payload.args).await,
@@ -1055,9 +1056,13 @@ async fn serve(
         }
         "changes_copy_version" => rpc_changes::copy_version(&state, &payload.args).await,
         "changes_start_tracking" => rpc_changes::start_tracking(&state, &payload.args).await,
-        "changes_commit" => rpc_changes::commit(&state, &payload.args).await,
+        "changes_commit" => {
+            rpc_changes::commit(&state, ctx.as_ref(), &payload.args).await
+        }
         "changes_commit_progress" => rpc_changes::commit_progress(&state, &payload.args).await,
-        "changes_commit_stop" => rpc_changes::commit_stop(&state, &payload.args).await,
+        "changes_commit_stop" => {
+            rpc_changes::commit_stop(&state, ctx.as_ref(), &payload.args).await
+        }
         "changes_last_by" => rpc_changes::last_by(&state, &payload.args).await,
         "page_copy_keep" => rpc_changes::page_copy_keep(&state, &payload.args).await,
         "page_copy_put_back" => rpc_changes::page_copy_put_back(&state, &payload.args).await,
@@ -1066,7 +1071,9 @@ async fn serve(
         "changes_delete_left_copies" => {
             rpc_changes::delete_left_copies(&state, &payload.args).await
         }
-        "changes_undo_commit" => rpc_changes::undo_commit(&state, &payload.args).await,
+        "changes_undo_commit" => {
+            rpc_changes::undo_commit(&state, ctx.as_ref(), &payload.args).await
+        }
 
         // --- Pin screenshots, agent-config scaffold, pkg manifest / workspace
         //     / scaffold helpers (WP-19 slice 8) ---
