@@ -48,7 +48,7 @@ function versionOf(row: HistoryRow, file: string) {
 				from: path,
 				which: { kind: 'commit', oid, was } as WhichVersion,
 				tag: oid.slice(0, 7),
-				name: subject || oid.slice(0, 7),
+				name: `“${subject || oid.slice(0, 7)}”`,
 			};
 		}
 	}
@@ -243,8 +243,8 @@ export function ToldNotice({
 					? told.why
 					: told.kind === 'restored' &&
 						(copy
-							? `To: ${told.name}. What it said until now is a saved copy in this list.`
-							: `To: ${told.name}. There was no file, so there was nothing to save first.`)}
+							? `It’s back to ${told.name}. What it said until now is a saved copy in this list.`
+							: `It’s back to ${told.name}. There was no file, so there was nothing to save first.`)}
 			</Notice>
 		</div>
 	);

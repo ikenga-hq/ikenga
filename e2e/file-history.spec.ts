@@ -11,6 +11,7 @@ import {
 	type MockResponses,
 	seatResponses,
 	seatTerminalResponses,
+	setMockResponse,
 } from './fixtures/tauri-mock';
 
 const ROOT = MOCK_SEAT_PROJECT.root_path;
@@ -197,6 +198,22 @@ test('restores a version, and undoes it', async ({ page }, info) => {
 	await history(page).getByRole('button', { name: 'Undo' }).click();
 	await expect(history(page)).toContainText('round.ts is as it was before');
 	expect(await asked(page, 'changes_restore')).toEqual([{ root: ROOT, copy: 'e'.repeat(32) }]);
+});
+
+test('stays on the version that is picked when a newer one comes in', async ({ page }) => {
+	await open(page);
+	const saved = { id: 'e'.repeat(32), at: Date.now(), why: 'restored', who: [] };
+	await setMockResponse(page, 'changes_history', {
+		...HISTORY,
+		copies: [saved, ...HISTORY.copies],
+	});
+	// The first commit is picked by itself, not by a click.
+	await history(page).getByRole('button', { name: 'Restore this version' }).click();
+	const rows = versions(page).getByRole('option');
+	await expect(rows).toHaveCount(6);
+	await expect(rows.nth(1)).toContainText('Saved before an earlier version was restored');
+	await expect(rows.nth(2)).toHaveAttribute('aria-selected', 'true');
+	await expect(rows.nth(2)).toContainText('Round by largest remainder');
 });
 
 test('says why it wasn’t restored', async ({ page }) => {

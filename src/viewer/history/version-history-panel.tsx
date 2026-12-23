@@ -140,6 +140,12 @@ function History({
 		shown.find((r) => r.id === picked) ??
 		shown.find((r) => r.kind === 'commit' || r.kind === 'copy') ??
 		shown[0];
+	// It stays the one that is picked when newer ones come in above it: the
+	// buttons act on it.
+	const rowId = row?.id;
+	useEffect(() => {
+		if (rowId) setPicked(rowId);
+	}, [rowId]);
 
 	if (q.isPending || q.isError) {
 		return (
