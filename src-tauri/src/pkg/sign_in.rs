@@ -64,9 +64,9 @@ const FILE: &str = "sign-ins.json";
 
 fn read(base: &Path) -> Result<Choices> {
     match fs::read(base.join("webjars").join(FILE)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).context("read what you chose"),
+        Ok(bytes) => serde_json::from_slice(&bytes).context(FILE),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(Choices::default()),
-        Err(e) => Err(e).context("read what you chose"),
+        Err(e) => Err(e).context(FILE),
     }
 }
 

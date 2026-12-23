@@ -66,11 +66,11 @@ export function SignInQuestion({
 			: waits.kind === 'not-signed-out'
 				? [
 						'You couldn’t be signed out of this page',
-						`You chose to be signed out when Ikenga closes, so it wasn’t opened. ${waits.why}`,
+						`You chose to be signed out when Ikenga closes, so it wasn’t opened.`,
 					]
 				: [
 						'Your sign-in choices couldn’t be read',
-						`You may have chosen to be signed out of this page, so it wasn’t opened. ${START_OVER_MEANS} ${waits.why}`,
+						`You may have chosen to be signed out of this page, so it wasn’t opened. ${START_OVER_MEANS}`,
 					];
 	return (
 		<section
@@ -81,6 +81,9 @@ export function SignInQuestion({
 			<div className="flex flex-col gap-1">
 				<h3 className="m-0 font-semibold">{title}</h3>
 				<p className="m-0 text-muted-foreground [overflow-wrap:anywhere]">{text}</p>
+				{waits.kind !== 'ask' && (
+					<p className="m-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{waits.why}</p>
+				)}
 			</div>
 			<div className="flex flex-wrap gap-2">
 				{!ask && (
