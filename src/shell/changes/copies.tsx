@@ -2,6 +2,7 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { personOnly } from '@/lib/person-only';
 import { queryKeys } from '@/lib/query-keys';
 import { formatRelativeTime } from '@/lib/relative-time';
 import { changesCopies, changesDeleteCopies, type SavedCopy } from '@/lib/tauri-cmd';
@@ -15,6 +16,7 @@ const WHY: Record<SavedCopy['why'], string> = {
 	revert: 'Reverted',
 	staged: 'Was ticked, then replaced',
 	overtaken: 'Replaced by something newer during a revert',
+	swapped: 'Was in use, before another version took its place',
 };
 
 export function CopiesDetail({
@@ -129,6 +131,7 @@ export function CopiesDetail({
 										) : (
 											onRestore && (
 												<SmallButton
+													{...(c.why === 'swapped' ? personOnly : {})}
 													disabled={disabled}
 													aria-label={`Put back ${filesWord(c.files.length)}: ${names.join(', ')}`}
 													onClick={() => onRestore(c)}

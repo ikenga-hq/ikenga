@@ -275,6 +275,8 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         changes::changes_commit_stop,
         changes::changes_undo_commit,
         changes::changes_last_by,
+        changes::page_copy_keep,
+        changes::page_copy_put_back,
         changes::changes_delete_copies,
         changes::changes_copies_everywhere,
         changes::changes_delete_left_copies,

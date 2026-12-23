@@ -317,6 +317,38 @@ async fn a_share_member_cannot_widen_a_viewer_root_past_the_shared_project() {
     assert_eq!(outside["ok"], false, "{outside}");
 }
 
+/// On a server: who may write in a shared project can keep a page and put it
+/// back, but not delete a copy; who only reads can do neither.
+#[tokio::test]
+async fn a_member_who_may_write_keeps_a_page_and_never_deletes_a_copy() {
+    let c = child().await;
+    let root = c.project.to_string_lossy().into_owned();
+    write(&c.project.join("docs/page.html"), "old");
+    let keep = json!({ "root": root, "path": "docs/page.html" });
+    const WRITES: &str = "files,sessions,dispatch";
+
+    let r = call_with_caps(&c, Some("guest"), "files", "page_copy_keep", keep.clone()).await;
+    assert_eq!(r["ok"], false, "{r}");
+    let r = call_with_caps(&c, Some("operator"), WRITES, "page_copy_keep", keep).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let id = r["data"].clone();
+    write(&c.project.join("docs/page.html"), "new");
+
+    let back = json!({ "root": root, "id": id, "name": "page-v2.html" });
+    let r = call_with_caps(&c, Some("guest"), "files", "page_copy_put_back", back.clone()).await;
+    assert_eq!(r["ok"], false, "{r}");
+    let r = call_with_caps(&c, Some("operator"), WRITES, "page_copy_put_back", back).await;
+    assert_eq!(r["data"], "docs/page-v2.html", "{r}");
+    let put = std::fs::read_to_string(c.project.join("docs/page-v2.html")).unwrap();
+    assert_eq!(put, "old");
+
+    let delete = json!({ "root": root, "ids": [id] });
+    let r = call_with_caps(&c, Some("operator"), WRITES, "changes_delete_copies", delete.clone()).await;
+    assert_eq!(r["ok"], false, "{r}");
+    let r = call_with_caps(&c, None, WRITES, "changes_delete_copies", delete).await;
+    assert_eq!((&r["ok"], &r["data"]), (&json!(true), &json!([])), "{r}");
+}
+
 /// The same relay with an explicit caps header.
 async fn call_with_caps(
     c: &Child,
@@ -860,6 +892,8 @@ async fn a_one_file_member_gets_nothing_from_git() {
         ("changes_show_commit", json!({ "oid": oid })),
         ("changes_copies", json!({})),
         ("changes_last_by", json!({ "path": "docs/brief.md" })),
+        ("page_copy_keep", json!({ "path": "docs/brief.md" })),
+        ("page_copy_put_back", json!({ "id": "0".repeat(32), "name": "b.md" })),
         ("changes_stage", json!({ "items": item, "on": true })),
         ("changes_revert", json!({ "items": item })),
         ("changes_restore", json!({ "copy": "0".repeat(32) })),
@@ -875,7 +909,7 @@ async fn a_one_file_member_gets_nothing_from_git() {
     // A new command has to be added here.
     let served = crate::access::rpc_requirements::RPC_REQUIREMENTS
         .iter()
-        .filter(|(n, _)| n.starts_with("changes_"))
+        .filter(|(n, _)| n.starts_with("changes_") || n.starts_with("page_copy_"))
         .count();
     assert_eq!(calls.len(), served + 1);
     let everything = "files,sessions,dispatch,approve,install,settings,secrets";

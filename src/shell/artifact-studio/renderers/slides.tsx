@@ -18,7 +18,7 @@ function SlidesRendererComponent({ path, paneId, density, source }: RendererMoun
 			path={path}
 			source={source ?? 'pane'}
 			paneId={paneId}
-			chromeless={density === 'loupe'}
+			chromeless={density !== 'grid'}
 		/>
 	);
 }

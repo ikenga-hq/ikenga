@@ -6252,8 +6252,9 @@ export interface CommitView {
 export interface SavedCopy {
 	id: string;
 	at: number;
-	/** `overtaken`: it was written while a revert was replacing it. */
-	why: 'revert' | 'staged' | 'overtaken';
+	/** `overtaken`: it was written while a revert was replacing it. `swapped`: a
+	 *  page that was in use, from the studio. */
+	why: 'revert' | 'staged' | 'overtaken' | 'swapped';
 	who: ChangeWho[];
 	files: string[];
 	/** Space it takes on disk. */
@@ -6303,5 +6304,13 @@ export const changesDeleteLeftCopies = (root: string) =>
  *  changed the file. For any surface, not only the Changes tab. */
 export const changesLastBy = (root: string, path: string) =>
 	invoke<{ who: ChangeWho; at: number } | null>('changes_last_by', { root, path });
+/** Keep a copy of the page in use (`path` from `root`) before another version
+ *  gets its name. When this rejects, nothing may be swapped. */
+export const pageCopyKeep = (root: string, path: string) =>
+	invoke<string>('page_copy_keep', { root, path });
+/** Put it back as the new file `name` beside where it was. "already exists" when
+ *  that name is taken. */
+export const pageCopyPutBack = (root: string, id: string, name: string) =>
+	invoke<string>('page_copy_put_back', { root, id, name });
 export const changesUndoCommit = (root: string, oid: string) =>
 	invoke<ChangesReply>('changes_undo_commit', { root, oid });

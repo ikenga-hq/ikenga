@@ -343,6 +343,8 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("changes_commit_stop", req!(owner[Files, Dispatch])),
     ("changes_undo_commit", req!(owner[Files, Dispatch])),
     ("changes_last_by", req!(shared[Files])),
+    ("page_copy_keep", req!(shared[Files, Dispatch])),
+    ("page_copy_put_back", req!(shared[Files, Dispatch])),
     // The copies are what a member's revert can be undone from.
     ("changes_delete_copies", req!(owner[Files, Dispatch])),
     ("changes_copies_everywhere", req!(owner[Files])),

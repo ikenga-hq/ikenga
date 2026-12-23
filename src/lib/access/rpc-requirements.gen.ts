@@ -198,6 +198,8 @@ export const RPC_REQUIREMENTS: Readonly<Record<string, ArmRequirement>> = {
 	pa_actions_reject: { caps: ['approve'], class: 'shared' },
 	pa_actions_retry: { caps: ['approve'], class: 'owner' },
 	pa_actions_update: { caps: ['approve'], class: 'shared' },
+	page_copy_keep: { caps: ['files', 'dispatch'], class: 'shared' },
+	page_copy_put_back: { caps: ['files', 'dispatch'], class: 'shared' },
 	permission_decide: { caps: ['approve'], class: 'shared' },
 	permission_relay_put: { caps: [], class: 'operator' },
 	permission_relay_resolve: { caps: [], class: 'operator' },

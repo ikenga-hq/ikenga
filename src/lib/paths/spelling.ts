@@ -5,6 +5,8 @@
 
 const WINDOWS = /^(?:[a-z]:[\\/]|\\\\|\/\/[^/]+\/)/i;
 
+export const isWindowsPath = (path: string) => WINDOWS.test(path);
+
 /** For comparing paths and storing things under them; not for opening one. */
 export function pathKey(path: string): string {
 	if (!WINDOWS.test(path)) return path;
