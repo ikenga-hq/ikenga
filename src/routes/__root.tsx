@@ -3,6 +3,7 @@ import { Outlet, createRootRoute, useLocation, useNavigate } from '@tanstack/rea
 
 import { HeldComments } from '@/shell/artifact-studio/held-comments';
 import { Workspace } from '@/shell/workspace';
+import { PageNotFound } from '@/shell/panes/not-found';
 import { usePaneScope } from '@/shell/panes/views/route-view';
 import { OnboardingIykeMount } from '@/shell/onboarding-iyke-mount';
 import { startIykeTimerBridge } from '@/lib/notifications/iyke-timer-bridge';
@@ -81,6 +82,12 @@ function RootRoute() {
 	);
 }
 
+function NoSuchPage() {
+	const { pathname } = useLocation();
+	return <PageNotFound path={pathname} paneId={usePaneScope()} />;
+}
+
 export const Route = createRootRoute({
 	component: RootRoute,
+	notFoundComponent: NoSuchPage,
 });

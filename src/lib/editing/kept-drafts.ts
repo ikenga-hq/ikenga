@@ -86,6 +86,10 @@ export function otherDrafts(path: string, paneId: string | null): OtherDraft[] {
 		.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
 }
 
+/** Whether a draft of `path` is kept from any pane, window or earlier run. */
+export const hasKeptDraft = (path: string): boolean =>
+	keptTextKeys(PREFIX).some((n) => n.endsWith(`|${path}`) && isKept(keptText<Kept>(n)));
+
 export const forgetOtherDraft = (d: OtherDraft) => forgetText(d.name);
 
 /** What is kept under this editor's name is about to be written over by a newer
