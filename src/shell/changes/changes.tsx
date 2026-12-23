@@ -548,7 +548,7 @@ function Notices({
 				</Notice>
 			)}
 			{view.blocked && <Notice kind="warn" title={blockedWords(view.blocked)} />}
-			{!view.identity && !view.blocked && (
+			{!author && !view.identity && !view.blocked && (
 				<Notice kind="plain" title="Git doesn’t know your name and email yet">
 					A commit carries both. Set them once in a terminal:
 					<code className="mt-2 block whitespace-pre-wrap rounded-[var(--radius-md)] border border-border bg-[var(--bg-sunken)] px-2.5 py-2 font-mono text-foreground">

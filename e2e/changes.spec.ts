@@ -619,9 +619,9 @@ test('someone who may change a shared project commits under their own name', asy
 		me: { ...me, is_admin: false },
 		responses: {
 			...HOST,
-			changes_view: { ...FULL, identity: false },
+			changes_view: { ...changes([{ ...TEST, tick: 'in' }, ROUND]), identity: false },
 			changes_commit: {
-				view: { ...FULL, head: oid, files: [] },
+				view: { ...changes([]), head: oid },
 				committed: {
 					id: 'x',
 					state: 'committed',
@@ -649,10 +649,11 @@ test('someone who may change a shared project commits under their own name', asy
 	});
 	await page.goto('/', { waitUntil: 'domcontentloaded' });
 	await page.getByRole('tab', { name: 'Changed' }).click({ timeout: 60_000 });
-	await page.getByRole('button', { name: 'Open Changes' }).click();
+	await page.getByRole('button', { name: 'Review and commit' }).click();
 	const name = page.getByRole('textbox', { name: 'Your name on it' });
 	await expect(name).toHaveValue('ada');
 	await expect(tab(page)).toContainText('own checks don’t run for your commit');
+	await expect(tab(page)).not.toContainText('Git doesn’t know your name');
 	await page.getByRole('textbox', { name: 'Message' }).fill('Mine');
 	await name.fill('Ada Obi');
 	await expect(tab(page)).not.toContainText('stays in the project’s history');
