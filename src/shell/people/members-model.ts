@@ -76,6 +76,24 @@ export const ROLE_CHOICES: ReadonlyArray<{ id: MemberRole; label: string; sub: s
 	{ id: 'guest', label: ROLE_NAMES.guest, sub: 'Opens one file, for a while' },
 ];
 
+/** What it comes to when an Operator changes files: the owner, and the owner's
+ *  agents, run some of them. `null` where Operators can't change files. */
+export function operatorTrust(scope: 'project' | 'artifact', roles: Roles): string | null {
+	const caps = roles.caps?.('operator');
+	if (caps && !(caps.includes('files') && caps.includes('dispatch'))) return null;
+	return scope === 'artifact'
+		? 'If you or your agents run that file, choose this only for someone you’d trust with your account.'
+		: 'The files include scripts you or your agents run, so choose this only for people you’d trust with your account.';
+}
+
+/** The roles to choose from, with what an Operator's file access comes to. */
+export function roleChoices(scope: 'project' | 'artifact', roles: Roles) {
+	const trust = operatorTrust(scope, roles);
+	return ROLE_CHOICES.map((c) =>
+		c.id === 'operator' && trust ? { ...c, sub: `${c.sub}. ${trust}` } : c
+	);
+}
+
 export const SOLO_DISABLED_REASON = 'Inviting people needs an Ikenga server.';
 /** Sharing is confined to the project's folder, so a project without one, the
  *  built-in Default, can't be shared. The server answers the same. */

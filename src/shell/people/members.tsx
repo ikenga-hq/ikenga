@@ -46,7 +46,9 @@ import {
 	oneFileExtras,
 	personName,
 	reach,
+	operatorTrust,
 	ROLE_CHOICES,
+	roleChoices,
 	type Roles,
 	roleSentence,
 	shareDisabledReason,
@@ -486,7 +488,8 @@ export function usePersonChanges(
 					{widening && (
 						<>
 							<p className="m-0">
-								{roleSentence('They', { role: widening.role, scope: 'project' }, roles)}
+								{roleSentence('They', { role: widening.role, scope: 'project' }, roles)}{' '}
+								{widening.role === 'operator' && operatorTrust('project', roles)}
 							</p>
 							<p className="m-0">
 								Today the only file they can open is {widening.member.artifactPath ?? 'one file'},
@@ -630,12 +633,13 @@ export function ends(expiresAt: number | null, now: number): string {
 /** Someone limited to one file keeps it when their role changes, so each
  *  choice says what it gives with one file. Leaving Guest opens the project. */
 function choicesFor(member: MemberView, roles: Roles) {
-	if (member.scope !== 'artifact' || member.role === 'guest') return ROLE_CHOICES;
-	return ROLE_CHOICES.map((c) =>
-		c.id === 'guest'
-			? c
-			: { ...c, sub: roleSentence('They', { role: c.id, scope: 'artifact' }, roles) }
-	);
+	if (member.scope !== 'artifact' || member.role === 'guest') return roleChoices('project', roles);
+	const trust = operatorTrust('artifact', roles);
+	return ROLE_CHOICES.map((c) => {
+		if (c.id === 'guest') return c;
+		const sub = roleSentence('They', { role: c.id, scope: 'artifact' }, roles);
+		return { ...c, sub: c.id === 'operator' && trust ? `${sub} ${trust}` : sub };
+	});
 }
 
 export function RoleMenu({

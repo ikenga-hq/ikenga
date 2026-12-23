@@ -507,6 +507,28 @@ describe('inviting someone', () => {
 		expect(onIssued).toHaveBeenCalled();
 	});
 
+	it('says what Operator comes to, only there, and not where Operators can’t change files', async () => {
+		const TRUST = /scripts you or your agents run.*trust with your account/;
+		const { unmount } = render(<InviteDialog projectId="p" projectName="p" onClose={() => {}} />);
+		const about = (role: string) => {
+			const radio = screen.getByRole('radio', { name: role });
+			return document.getElementById(radio.getAttribute('aria-describedby') ?? '')?.textContent;
+		};
+		expect(about('Operator')).toMatch(TRUST);
+		expect(about('Reviewer')).not.toMatch(/trust/);
+		expect(about('Guest')).not.toMatch(/trust/);
+		fireEvent.click(screen.getByRole('radio', { name: 'One file' }));
+		expect(about('Operator')).toMatch(/run that file/);
+		unmount();
+		const policy = await mocks.accessPolicyGet();
+		mocks.accessPolicyGet.mockResolvedValue({
+			...policy,
+			matrix: { ...policy.matrix, operator: { ...policy.matrix.operator, dispatch: 'off' } },
+		});
+		render(<InviteDialog projectId="p2" projectName="p2" onClose={() => {}} />);
+		await waitFor(() => expect(about('Operator')).not.toMatch(/trust/));
+	});
+
 	it('one file: says before the link is made that the role answers requests', async () => {
 		render(<InviteDialog projectId="p" projectName="p" onClose={() => {}} />);
 		fireEvent.click(screen.getByRole('radio', { name: 'Operator' }));
