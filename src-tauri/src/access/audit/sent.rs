@@ -98,6 +98,10 @@ const NOT_RECORDED: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "shows unsaved text to who typed it, and to nobody else",
+        &["viewer_draft"],
+    ),
+    (
         "keeps a note of something; sends it to no agent",
         &[
             "comment_record_routing",

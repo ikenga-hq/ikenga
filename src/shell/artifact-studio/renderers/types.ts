@@ -15,6 +15,7 @@
 // storyboard route lands separately per WP-07.
 
 import type { ComponentType } from 'react';
+import type { Unsaved } from '@/viewer/lib/unsaved-page';
 
 export type Density = 'grid' | 'loupe' | 'compare';
 
@@ -28,6 +29,8 @@ export interface RendererMountProps {
 	 *  tracking. Loupe / compare mount as `'pane'`; the grid density mounts
 	 *  its own bare iframe so it doesn't need a value here. */
 	source?: 'pane';
+	/** Text to show in place of the saved file's, where the kind can. */
+	unsaved?: Unsaved | null;
 }
 
 export interface Renderer {
