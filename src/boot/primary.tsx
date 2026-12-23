@@ -143,7 +143,7 @@ export async function bootPrimary(): Promise<void> {
 					<QueryClientProvider client={queryClient}>
 						<RemoteClient />
 					</QueryClientProvider>
-					<ReauthOverlay />
+					<ReauthOverlay strip />
 					<AppLockOverlay />
 				</React.StrictMode>
 			);

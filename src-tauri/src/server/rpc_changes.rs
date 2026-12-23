@@ -48,10 +48,12 @@ async fn place(state: &AppState, args: &Value) -> Result<Place, String> {
         return Err("`root` is not a folder".into());
     }
     let guard = state.path_guard.clone();
+    let git_guard = guard.clone();
     Ok(Place {
         root,
         data,
         check: Arc::new(move |p: &Path| guard.check_maybe_missing(p)),
+        check_git: Arc::new(move |p: &Path| git_guard.check_git(p)),
         db: match pa_db(state) {
             Ok(db) => db.ensure_pool().await.ok(),
             Err(_) => None,

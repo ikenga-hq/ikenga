@@ -880,7 +880,8 @@ pub async fn start_tracking(place: &Place) -> Result<Reply, String> {
         if std::fs::symlink_metadata(place.root.join(".git")).is_ok() {
             return Err(refuse("changed", "This folder is already tracked by git."));
         }
-        (place.check)(&place.root.join(".git"))?;
+        // Git makes it, from no template: nothing in it is the caller's.
+        (place.check_git)(&place.root.join(".git"))?;
         let mut spec = crate::executor::SpawnSpec::new("git");
         super::super::chi_exec::inherit_scrubbed_env(&mut spec);
         spec.current_dir(&place.root)
