@@ -107,6 +107,30 @@ describe('ConnectionBanner', () => {
 		expect(line()).toBeNull();
 	});
 
+	it('in the desktop app it names the part that keeps terminals, never an address', () => {
+		browser.on = false;
+		const retry = vi.fn(() => true);
+		render(<ConnectionBanner />);
+		connectionStateStore.onRetryNow('t', retry);
+		act(() => {
+			connectionStateStore.terminalOpened('t');
+			connectionStateStore.socketDisconnected('t', 3, 8000);
+		});
+		pass(3000);
+		expect(line()?.textContent).toMatch(
+			/^Reconnecting to your terminals\. 1 terminal was running\. Trying again in 5 s\.Try now/
+		);
+		act(() => connectionStateStore.socketDisconnected('t', 7, 90_000));
+		pass(LONG_MS);
+		expect(line()?.textContent).toMatch(
+			/^Couldn’t reach the part of Ikenga that keeps terminals running in the background\. What your terminals show is from .* Trying again in \d+ s\./
+		);
+		expect(line()?.textContent).not.toMatch(/localhost|asleep|\boff\b/);
+		retry.mockClear();
+		fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+		expect(retry).toHaveBeenCalledTimes(1);
+	});
+
 	it('4403 says the access changed; 4401 leaves it to the sign-in page', () => {
 		render(<ConnectionBanner />);
 		act(() => connectionStateStore.accessLost('caps_changed'));
