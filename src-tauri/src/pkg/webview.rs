@@ -564,9 +564,10 @@ impl WebviewPanesRegistry {
             #[cfg(target_os = "macos")]
             {
                 if let PaneSurface::InWindow(w) = &handle.surface {
-                    if let Err(e) = w.clear_all_browsing_data() {
-                        log::warn!("[pkg_webview] clear_all_browsing_data failed on macOS: {e}");
-                    }
+                    // The only thing that clears it here: a failure means the
+                    // person is still signed in, and they have to hear so.
+                    w.clear_all_browsing_data()
+                        .context("clear what the page keeps")?;
                 }
             }
 

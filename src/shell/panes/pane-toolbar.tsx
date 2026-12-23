@@ -9,6 +9,7 @@ import {
 	ExternalLink,
 	FolderOpen,
 	History,
+	KeyRound,
 	Link as LinkIcon,
 	Monitor,
 	Maximize2,
@@ -32,6 +33,7 @@ import { isMaximised, usePaneStore } from '@/lib/panes/pane-store';
 import { findLeaf } from '@/lib/panes/pane-reducer';
 import { guardedClosePane } from '@/lib/panes/unsaved-guard';
 import { hasAddressBar } from '@/lib/panes/pane-address';
+import { Button } from '@/components/ui/button';
 import { IconButton } from '@/components/ui/icon-button';
 import { useEffectiveMenu } from '@/lib/actions/store';
 import { resolveMenuItems, type RenderableMenuItem } from '@/shell/menu/resolve';
@@ -152,7 +154,8 @@ interface PaneToolbarProps {
 // arbitrary-value Tailwind class so `cn`/`twMerge` drops IconButton's own
 // `hover:bg-accent`/`hover:text-accent-foreground` instead of losing to them
 // on cascade order.
-const PANE_TOOLS_HOVER = 'hover:bg-[color-mix(in_srgb,var(--fg)_65%,transparent)] hover:text-background';
+const PANE_TOOLS_HOVER =
+	'hover:bg-[color-mix(in_srgb,var(--fg)_65%,transparent)] hover:text-background';
 
 // §a11y line (WCAG 1.4.11, non-text contrast ≥ 3:1) — focus-visible state.
 // IconButton's shared `focus-visible:ring-ring` (→ `--primary`, the Dusk
@@ -313,7 +316,9 @@ function PaneMenuBody({
 	const closeDisabled = leafCount <= 1;
 	const canCopyPath = Boolean(activeTab && hasAddressBar(activeTab));
 	const tabPath =
-		activeTab && (activeTab.kind === 'artifact' || activeTab.kind === 'route') ? activeTab.path : undefined;
+		activeTab && (activeTab.kind === 'artifact' || activeTab.kind === 'route')
+			? activeTab.path
+			: undefined;
 
 	// D-08 artifact `⋯` menu (designs/pane-chrome.html?state=artifact).
 	const artifactPath = activeTab?.kind === 'artifact' ? activeTab.path : undefined;
@@ -395,7 +400,8 @@ function PaneMenuBody({
 			'viewer.zoom-in': 'Zoom in',
 			'viewer.zoom-out': 'Zoom out',
 			'viewer.zoom-reset': `Reset zoom (${viewerState.zoom}%)`,
-			'viewer.toggle-history': viewerState.variant === 'history' ? 'Close file history' : 'File history',
+			'viewer.toggle-history':
+				viewerState.variant === 'history' ? 'Close file history' : 'File history',
 			'pane.close': 'Close pane',
 		},
 		icons: { ...PANE_MENU_ICONS, ...pkg.icons },
@@ -418,7 +424,8 @@ function PaneMenuBody({
 						.then((url) => openExternalUrl(url))
 						.catch(() => {});
 			},
-			'viewer.toggle-source': () => setVariant(paneId, viewerState.variant === 'source' ? 'default' : 'source'),
+			'viewer.toggle-source': () =>
+				setVariant(paneId, viewerState.variant === 'source' ? 'default' : 'source'),
 			'reveal-files': () => {
 				if (artifactPath) revealPath(artifactPath);
 			},
@@ -523,7 +530,9 @@ function PaneMenuBody({
 		if (sub) i--;
 		if (!sub || (group.length < 2 && !sub.body)) {
 			// On its own it has to say what it copies.
-			out.push(itemOf(sub?.label === 'Copy' ? { ...row, label: `Copy ${row.label.toLowerCase()}` } : row));
+			out.push(
+				itemOf(sub?.label === 'Copy' ? { ...row, label: `Copy ${row.label.toLowerCase()}` } : row)
+			);
 			continue;
 		}
 		out.push(
@@ -533,7 +542,9 @@ function PaneMenuBody({
 					<span className="flex-1">{sub.label}</span>
 					{sub.detail && <span className="text-xs text-muted-foreground">{sub.detail}</span>}
 				</DropdownMenuSubTrigger>
-				<DropdownMenuSubContent>{sub.body ? sub.body(group) : group.map(itemOf)}</DropdownMenuSubContent>
+				<DropdownMenuSubContent>
+					{sub.body ? sub.body(group) : group.map(itemOf)}
+				</DropdownMenuSubContent>
 			</DropdownMenuSub>
 		);
 	}
@@ -585,7 +596,6 @@ export function WebviewSessionControl({
 }) {
 	const webviewEntry = useWebviewRoute(view);
 	const [isOpen, setIsOpen] = useState(false);
-	const [persistence, setPersistence] = useState<'keep' | 'clear-on-exit' | 'ask'>('ask');
 	const [clearError, setClearError] = useState<string | null>(null);
 
 	// Native webviews are desktop-only forever (gap audit rank 20): no session
@@ -599,6 +609,8 @@ export function WebviewSessionControl({
 		try {
 			await pkgWebviewClearSession(webviewEntry.pkg_id, paneId);
 			setIsOpen(false);
+			// The page was closed for it.
+			usePaneStore.getState().refreshPane(paneId);
 		} catch (e) {
 			setClearError(e instanceof Error ? e.message : String(e));
 		}
@@ -607,152 +619,25 @@ export function WebviewSessionControl({
 	return (
 		<Popover open={isOpen} onOpenChange={setIsOpen}>
 			<PopoverTrigger asChild>
-				<button
-					title={`Session: ${persistence}`}
-					aria-label={`Session: ${persistence}`}
-					className={cn(
-						'relative flex h-[26px] w-[26px] items-center justify-center rounded-[4px] text-muted-foreground transition-all hover:bg-muted hover:text-foreground',
-						isOpen && 'bg-muted text-foreground'
-					)}
-				>
-					{persistence === 'keep' && (
-						<svg
-							viewBox="0 0 24 24"
-							aria-hidden="true"
-							className="h-[14px] w-[14px] fill-none stroke-current stroke-[1.75px] [stroke-linecap:round] [stroke-linejoin:round]"
-						>
-							<path d="M6 8h12v9a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4z" />
-							<path d="M5 5h14v3H5z" />
-							<path d="M9 13h6" />
-						</svg>
-					)}
-					{persistence === 'clear-on-exit' && (
-						<svg
-							viewBox="0 0 24 24"
-							aria-hidden="true"
-							className="h-[14px] w-[14px] fill-none stroke-current stroke-[1.75px] [stroke-linecap:round] [stroke-linejoin:round]"
-						>
-							<path d="M6 8h12v9a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4z" strokeDasharray="2.5 2.5" />
-							<path d="M5 5h14v3H5z" />
-							<path d="m9.5 12.5 5 5" />
-							<path d="m14.5 12.5-5 5" />
-						</svg>
-					)}
-					{persistence === 'ask' && (
-						<svg
-							viewBox="0 0 24 24"
-							aria-hidden="true"
-							className="h-[14px] w-[14px] fill-none stroke-current stroke-[1.75px] [stroke-linecap:round] [stroke-linejoin:round]"
-						>
-							<path d="M6 8h12v9a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4z" />
-							<path d="M5 5h14v3H5z" />
-							<path d="M10.4 13.2a1.7 1.7 0 1 1 2.1 1.9v1.1" />
-							<path d="M12.5 18.2h.01" />
-						</svg>
-					)}
-					<span
-						className={cn(
-							'absolute bottom-[1px] right-[1px] h-[7px] w-[7px] rounded-full border-[1.5px] border-background',
-							persistence === 'keep' && 'bg-[#30a46c]', // var(--live) equivalent
-							persistence === 'clear-on-exit' && 'bg-[#d97706]', // var(--achievement) equivalent
-							persistence === 'ask' && 'bg-[#3b82f6]' // var(--info) equivalent
-						)}
-					/>
-				</button>
+				<IconButton title="Sign-in for this page" aria-label="Sign-in for this page">
+					<KeyRound className="h-3.5 w-3.5" />
+				</IconButton>
 			</PopoverTrigger>
-			<PopoverContent align="end" className="w-72 p-4">
-				<h4 className="mb-1 text-[11.5px] font-semibold">Session</h4>
-				<div className="mb-3 font-mono text-[11px] text-muted-foreground break-all">
-					{webviewEntry.pkg_id}
-				</div>
-
-				<div className="flex flex-col gap-1" role="radiogroup">
-					<PersistenceOption
-						selected={persistence === 'keep'}
-						onClick={() => setPersistence('keep')}
-						title="Keep signed in"
-						desc="Cookies persist across restarts."
-						colorClass="border-[#30a46c] after:bg-[#30a46c]"
-					/>
-					<PersistenceOption
-						selected={persistence === 'clear-on-exit'}
-						onClick={() => setPersistence('clear-on-exit')}
-						title="Clear on exit"
-						desc="Jar is wiped when Ikenga quits."
-						colorClass="border-[#d97706] after:bg-[#d97706]"
-					/>
-					<PersistenceOption
-						selected={persistence === 'ask'}
-						onClick={() => setPersistence('ask')}
-						title="Ask each time"
-						desc="Prompt on first open of a session."
-						colorClass="border-[#3b82f6] after:bg-[#3b82f6]"
-					/>
-				</div>
-
-				<div className="my-3 -mx-4 h-px bg-border" />
-
-				<button
-					onClick={handleClearSession}
-					className="flex h-8 w-full items-center justify-center gap-2 rounded-md border border-destructive/20 bg-destructive/10 text-[11.5px] font-semibold text-destructive transition-colors hover:border-destructive hover:bg-destructive hover:text-destructive-foreground"
-				>
-					<svg
-						viewBox="0 0 24 24"
-						className="h-[13px] w-[13px] fill-none stroke-current stroke-[1.75px] [stroke-linecap:round] [stroke-linejoin:round]"
-					>
-						<path d="M3 6h18" />
-						<path d="M8 6V4h8v2" />
-						<path d="M19 6l-1 14H6L5 6" />
-					</svg>
+			<PopoverContent align="end" className="w-72 p-4 text-[13px]">
+				<h4 className="font-semibold">Sign-in for this page</h4>
+				<p className="mt-1 mb-3 text-muted-foreground">Stays signed in until you clear it.</p>
+				<Button variant="outline" size="sm" className="w-full" onClick={handleClearSession}>
 					Clear session now
-				</button>
+				</Button>
 				{clearError && (
-					<p role="alert" className="mt-2 text-[11px] leading-tight text-destructive">
-						Couldn't clear the session: {clearError}
+					<p role="alert" className="mt-2 text-destructive">
+						Couldn’t clear the session: {clearError}
 					</p>
 				)}
-				<p className="mt-2 text-[11px] leading-tight text-muted-foreground">
-					Wipes <code>webjars/{webviewEntry.pkg_id}/default/</code> after the webview is destroyed.
-					Forces re-login.
+				<p className="mt-2 text-xs text-muted-foreground">
+					Deletes what this page keeps on this computer, its sign-in included, and loads it again.
 				</p>
 			</PopoverContent>
 		</Popover>
-	);
-}
-
-function PersistenceOption({
-	selected,
-	onClick,
-	title,
-	desc,
-	colorClass,
-}: {
-	selected: boolean;
-	onClick: () => void;
-	title: string;
-	desc: string;
-	colorClass: string;
-}) {
-	return (
-		<button
-			role="radio"
-			aria-checked={selected}
-			onClick={onClick}
-			className={cn(
-				'flex w-full cursor-pointer gap-3 rounded-md border border-transparent p-2 px-3 text-left transition-colors hover:bg-muted',
-				selected && 'border-border bg-muted'
-			)}
-		>
-			<span
-				className={cn(
-					"mt-[3px] flex h-[13px] w-[13px] shrink-0 items-center justify-center rounded-full border-[1.5px] border-muted-foreground/30 transition-colors after:h-1.5 after:w-1.5 after:rounded-full after:content-['']",
-					selected && colorClass
-				)}
-			/>
-			<div>
-				<b className="block text-[11.5px] font-semibold">{title}</b>
-				<small className="mt-[1px] block text-[11px] leading-tight text-muted-foreground">{desc}</small>
-			</div>
-		</button>
 	);
 }
