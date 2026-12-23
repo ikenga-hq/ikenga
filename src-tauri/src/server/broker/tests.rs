@@ -2389,3 +2389,6 @@ mod share_outreach;
 
 /// box-files WP-16: the outside-link routes, `/s/*` (06-file-links LS tests).
 mod file_links;
+
+/// `dispatch.sent` for commands: written here, once, for what a child accepted.
+mod sent;

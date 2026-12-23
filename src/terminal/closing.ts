@@ -8,6 +8,7 @@
 // The record of one that is over stays while its tab can be reopened, so that
 // says it has ended and offers what can still be done.
 
+import { findLeaf } from '@/lib/panes/pane-reducer';
 import type { PaneNode, PaneView } from '@/lib/panes/types';
 import { disposePty, getPty } from './pty-registry';
 import { putAway } from './put-away';
@@ -30,12 +31,16 @@ function eachView(node: PaneNode, fn: (v: PaneView) => void): void {
 	else for (const c of node.children) eachView(c, fn);
 }
 
-const terminalOf = (v: PaneView): string | null =>
-	v.kind === 'terminal'
-		? v.sessionId
-		: v.kind === 'artifact-studio'
-			? (v.attachedTerminalId ?? null)
-			: null;
+/** Whether the studio shows this terminal: it owns it then. A studio that only
+ *  sends its comments to a session names that in `attachedTerminalId` too. */
+function inStudio(root: PaneNode, { id, owner }: TerminalTab): boolean {
+	if (owner.kind !== 'studio') return false;
+	return (
+		findLeaf(root, owner.paneId)?.tabs.some(
+			(v) => v.kind === 'artifact-studio' && v.attachedTerminalId === id
+		) ?? false
+	);
+}
 
 export interface Places {
 	root: PaneNode;
@@ -52,12 +57,13 @@ export function shownIds(
 ): Set<string> {
 	const ids = new Set<string>();
 	const add = (v: PaneView) => {
-		const id = terminalOf(v);
-		if (id) ids.add(id);
+		if (v.kind === 'terminal') ids.add(v.sessionId);
 	};
 	eachView(root, add);
 	parked.forEach(add);
-	for (const t of tabs) if (t.ptyId && detached[`terminal:${t.ptyId}`]) ids.add(t.id);
+	for (const t of tabs) {
+		if ((t.ptyId && detached[`terminal:${t.ptyId}`]) || inStudio(root, t)) ids.add(t.id);
+	}
 	return ids;
 }
 
@@ -123,12 +129,16 @@ export async function settleClosed(
 ): Promise<CloseOutcome> {
 	const out: CloseOutcome = { running: [], ended: [], failed: [] };
 	const store = () => useTerminalStore.getState();
+	const ids = new Set(views.flatMap((v) => (v.kind === 'terminal' ? [v.sessionId] : [])));
+	// A studio that showed one hands it back.
+	const { root } = await places();
 	for (const v of views) {
-		if (v.kind === 'artifact-studio' && v.attachedTerminalId) {
-			store().detachFromStudio(v.attachedTerminalId);
-		}
+		if (v.kind !== 'artifact-studio' || !v.attachedTerminalId) continue;
+		const tab = terminalTab(v.attachedTerminalId);
+		if (tab?.owner.kind !== 'studio' || inStudio(root, tab)) continue;
+		store().detachFromStudio(tab.id);
+		ids.add(tab.id);
 	}
-	const ids = new Set(views.flatMap((v) => terminalOf(v) ?? []));
 	let listed: Listed | null | undefined;
 	for (const id of ids) {
 		if (await isShown(id)) continue;

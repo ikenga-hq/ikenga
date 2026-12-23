@@ -29,7 +29,7 @@ use dashmap::DashMap;
 use tower::util::ServiceExt;
 use tower_http::services::ServeFile;
 
-use crate::viewer_guard::{self, MountScope};
+use crate::viewer_guard::{self, MountScope, HTML_INJECT_MAX_BYTES};
 
 /// Iyke iframe bridge, bundled from `src/lib/iyke/iframe-bridge.entry.ts`
 /// via `bun run iyke:bundle` (chained from `bun run dev` and `bun run
@@ -64,11 +64,6 @@ const ARTIFACT_INJECT_MARKER: &str = "<!-- ikenga-artifact-bridge-injected -->";
 /// Inline (not a `<link>`) so there's no extra fetch and no flash; `<style>`
 /// inline is permitted by `VIEWER_CSP`.
 const IKENGA_TOKENS_CSS: &str = include_str!("../../resources/ikenga-tokens.css");
-
-/// Cap the buffered body before injection. Anything bigger gets returned
-/// untouched — viewer pages are hand-written HTML, megabyte-sized payloads
-/// would be a data file mislabeled as HTML.
-const HTML_INJECT_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 /// Content-Security-Policy injected on every viewer-served response.
 ///
@@ -413,6 +408,15 @@ fn find_head_insert(html: &str) -> Option<usize> {
     None
 }
 
+/// Too large to read whole and add to: such a page is shown as it is. (Read
+/// anyway, it came out empty.)
+fn over_inject_limit(resp: &Response) -> bool {
+    resp.headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<usize>().ok())
+        .is_some_and(|len| len > HTML_INJECT_MAX_BYTES)
+}
+
 async fn inject_artifact_bridge(req: Request<Body>, next: Next) -> Response {
     // Scope to viewer routes only. In prod the same server also handles the
     // shell's frontend dist via the asset-resolver fallback — those HTML
@@ -428,7 +432,7 @@ async fn inject_artifact_bridge(req: Request<Body>, next: Next) -> Response {
         .and_then(|v| v.to_str().ok())
         .map(|v| v.to_ascii_lowercase().starts_with("text/html"))
         .unwrap_or(false);
-    if !is_html {
+    if !is_html || over_inject_limit(&resp) {
         return resp;
     }
     let (mut parts, body) = resp.into_parts();
@@ -506,7 +510,7 @@ async fn inject_iyke_bridge(req: Request<Body>, next: Next) -> Response {
         .and_then(|v| v.to_str().ok())
         .map(|v| v.to_ascii_lowercase().starts_with("text/html"))
         .unwrap_or(false);
-    if !is_html {
+    if !is_html || over_inject_limit(&resp) {
         return resp;
     }
     let (mut parts, body) = resp.into_parts();
@@ -770,6 +774,35 @@ mod tests {
         );
         // The bridge script must still co-exist in the same injected block.
         assert!(html.contains(ARTIFACT_INJECT_MARKER));
+    }
+
+    /// A page the studio can edit gets both scripts, up to its 10 MB; a larger
+    /// one is shown whole and as it is, never blank.
+    #[tokio::test]
+    async fn large_pages_get_the_bridge_and_larger_ones_are_served_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = router_for("tok_l", dir.path().to_path_buf());
+        for (mb, bridged) in [(10, true), (13, false)] {
+            let page = format!(
+                "<html><head></head><body>{}</body></html>",
+                "x".repeat(mb * 1024 * 1024 - 40)
+            );
+            fs::write(dir.path().join("big.html"), &page).unwrap();
+            let req = Request::builder()
+                .uri("/__viewer/tok_l/big.html")
+                .body(Body::empty())
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let html = std::str::from_utf8(&body).unwrap();
+            assert!(html.ends_with("x</body></html>"), "{mb} MB came whole");
+            for marker in [ARTIFACT_INJECT_MARKER, IYKE_INJECT_MARKER] {
+                assert_eq!(html.contains(marker), bridged, "{mb} MB, {marker}");
+            }
+            if !bridged {
+                assert_eq!(html.len(), page.len());
+            }
+        }
     }
 
     /// Non-HTML responses (e.g. JSON data files served alongside an

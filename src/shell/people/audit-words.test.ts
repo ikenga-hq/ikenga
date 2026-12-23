@@ -175,6 +175,27 @@ describe('the words of the audit log', () => {
 		);
 	});
 
+	it('has words for every command Rust records as sent, and says no text', () => {
+		const rs = readFileSync('src-tauri/src/access/audit/sent.rs', 'utf8');
+		const list = rs.slice(
+			rs.indexOf('const RECORDED'),
+			rs.indexOf('];', rs.indexOf('const RECORDED'))
+		);
+		const cmds = [...list.matchAll(/^\s*"([a-z_]+)",/gm)].map((m) => m[1]);
+		expect(cmds.length).toBeGreaterThan(9);
+		const said = cmds.map((cmd) => say('dispatch.sent', { target: 'x · 1', detail: { cmd } }));
+		// Only `pty_write` is typing; a new command would fall back to it.
+		expect(said.filter((w) => w === 'Typed in a terminal')).toHaveLength(1);
+		expect(
+			inWords(
+				row({ kind: 'dispatch.sent', target: 'action · deploy', detail: { cmd: 'action_exec' } })
+			)
+		).toEqual({ what: 'Ran an action', about: 'deploy' });
+		expect(
+			inWords(row({ kind: 'dispatch.sent', target: 'pty · 3', detail: { cmd: 'terminal_say' } }))
+		).toEqual({ what: 'Sent a message to a terminal', about: undefined });
+	});
+
 	it('says that a change to a sending key failed', () => {
 		const keys = (action: string, result: string) =>
 			say('sender.vault_changed', { detail: { action, result, group: 'buffer' } });

@@ -5,7 +5,7 @@ import { useCallback, useState } from 'react';
 import { copyText } from '@/lib/clipboard';
 import { forgetText, keepText, keptText } from '@/lib/work-lists/kept-text';
 import { StudioNotice } from './studio-notice';
-import type { UnplacedEdit } from './studio-text-edit-mode';
+import type { UnplacedEdit } from './place-text-edit';
 
 export function useUnplacedEdits(path: string) {
 	const key = `unplaced.${path}`;
@@ -53,7 +53,8 @@ export function UnplacedEdits({
 			state="studio-unplaced"
 			actions={[
 				{ label: 'Copy text', run: () => void copyText(textOf(e.html)) },
-				{ label: 'Dismiss', run: () => onDismiss(e.id) },
+				// The words go with it.
+				{ label: 'Dismiss', run: () => onDismiss(e.id), personOnly: true },
 			]}
 		>
 			An edit couldn’t be put in the file, so it won’t be saved. {WHY[e.why]} You wrote: “

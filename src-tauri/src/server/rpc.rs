@@ -1,5 +1,4 @@
 use axum::extract::State;
-use axum::response::IntoResponse;
 use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -152,7 +151,26 @@ pub async fn rpc_handler(
     access: Option<Extension<Arc<crate::access::DaemonAccess>>>,
     ctx: Option<Extension<crate::access::AccessCtx>>,
     Json(payload): Json<RpcRequest>,
-) -> impl IntoResponse {
+) -> Json<RpcResponse> {
+    if !crate::access::audit::sent::is_recorded(&payload.cmd) {
+        return serve(state, access, ctx, payload).await;
+    }
+    // On a task of its own: a phone that goes away while a message is being
+    // sent neither cuts the message short nor leaves it out of the audit log.
+    tokio::spawn(serve(state, access, ctx, payload))
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!("rpc: {e}");
+            Json(RpcResponse::error("Something went wrong in Ikenga."))
+        })
+}
+
+async fn serve(
+    state: Arc<AppState>,
+    access: Option<Extension<Arc<crate::access::DaemonAccess>>>,
+    ctx: Option<Extension<crate::access::AccessCtx>>,
+    payload: RpcRequest,
+) -> Json<RpcResponse> {
     debug!("RPC request: cmd={}", payload.cmd);
 
     // WP-C: Server-side app lock enforcement (DECIDED 2026-10-12, ENFORCE R4-6a)
@@ -1134,6 +1152,18 @@ pub async fn rpc_handler(
             ))
         }
     };
+
+    // §6.5 `dispatch.sent`. T0 only: a principal child has no store, and the
+    // broker in front of it writes the row (`access::audit::sent`).
+    if let (true, Some(ctx)) = (res.ok, ctx.as_ref()) {
+        crate::access::audit::sent::on_command(
+            access.as_deref().and_then(|a| a.store()),
+            ctx,
+            &payload.cmd,
+            &payload.args,
+            res.data.as_ref().unwrap_or(&Value::Null),
+        );
+    }
 
     // G-ACCESS §9.2 post-hook: share filtering (WP-76) and the permission
     // rows' `can_decide` / `waiting_on` (WP-75).

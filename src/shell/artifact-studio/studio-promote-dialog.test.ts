@@ -83,7 +83,7 @@ describe('promoteToFolder', () => {
 	it('respects options: only splits what the user asked for', () => {
 		const r = promoteToFolder({
 			source: SAMPLE_HTML,
-			options: { splitCss: false, splitJsx: true, extractMockData: false, copyLinkedImages: false },
+			options: { splitCss: false, splitJsx: true, extractMockData: false },
 			manifest: SAMPLE_MANIFEST,
 		});
 		expect(r.stylesCss).toBeNull();

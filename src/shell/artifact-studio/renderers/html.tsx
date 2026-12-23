@@ -6,8 +6,15 @@
 import { ViewerRouter } from '@/viewer/auto-router';
 import type { Renderer, RendererMountProps } from './types';
 
-function HtmlRendererComponent({ path, paneId, source }: RendererMountProps) {
-	return <ViewerRouter path={path} source={source ?? 'pane'} paneId={paneId} />;
+function HtmlRendererComponent({ path, paneId, density, source }: RendererMountProps) {
+	return (
+		<ViewerRouter
+			path={path}
+			source={source ?? 'pane'}
+			paneId={paneId}
+			chromeless={density === 'loupe'}
+		/>
+	);
 }
 
 export const htmlRenderer: Renderer = {

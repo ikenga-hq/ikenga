@@ -370,7 +370,7 @@ function Filters({
 	}
 	if (project) {
 		notes.push(
-			`Only entries that say they belong to ${projectName}. Sign-ins, pairings, and typing in your own terminals and conversations don’t say which project, so they aren’t here.`
+			`Only entries that say they belong to ${projectName}. Sign-ins, pairings, and typing and messages in your own workspace don’t say which project, so they aren’t here.`
 		);
 	}
 	if (q) {
@@ -647,9 +647,15 @@ function Gaps() {
 					App lock in a browser. Only the desktop app records when Ikenga is locked and unlocked.
 				</li>
 				<li>
-					What someone told an agent. An entry says that someone typed or wrote, at most once every
-					10 minutes, and never the words. Not every message has an entry, and the desktop app’s
-					have none.
+					What someone told an agent. An entry says that they typed, sent a message or started
+					something, never the words, and at most once every 10 minutes for each terminal or run.
+				</li>
+				<li>
+					Typing and messages in the desktop app, or in a browser that uses the server’s own token.
+				</li>
+				<li>
+					Older messages sent without opening the terminal, such as those from the phone’s remote
+					page. They are recorded from this version on.
 				</li>
 				<li>What agents do by themselves, and what they are allowed to do without asking.</li>
 				<li>

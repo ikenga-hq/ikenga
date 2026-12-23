@@ -13,34 +13,25 @@
 // `start-text-edit` / `text-edit-pick` / `text-edit-commit` over the
 // postMessage bridge (`src/lib/artifact/bridge-messages.ts`).
 //
-// Write-back strategy: surgical find-and-replace via DOMParser on the
-// current source string. The selector that `deriveSelector` produces
-// for the clicked element is re-run against a parsed copy of the
-// HTML; the matched element's `innerHTML` is swapped for the
-// edited value, but only while it still holds what the person was shown: a page
-// a script drew, or one that changed since, has nowhere to put the edit, and
-// the parent is told instead (`onUnplaced`); the whole document is serialized back. Comments and
-// surrounding markup outside the target element are preserved by the
-// DOM round-trip; minor whitespace / attribute-ordering drift inside
-// the target is the documented tradeoff.
+// Where the text goes in the file is `place-text-edit.ts`'s business. A page a
+// script drew, or one that changed since, has no place for it, and the parent
+// is told instead (`onUnplaced`).
 
 import { useEffect, useRef, useState } from 'react';
 import * as M from '@/lib/artifact/bridge-messages';
 import { wrapHostMessage } from '@/lib/artifact/bridge-messages';
+import {
+	continueEdit,
+	type PlacedEdit,
+	placeTextEdit,
+	type UnplacedEdit,
+} from '@/shell/artifact-studio/place-text-edit';
 
 interface Rect {
 	top: number;
 	left: number;
 	width: number;
 	height: number;
-}
-
-export interface UnplacedEdit {
-	/** One for each time an element is picked. */
-	id: string;
-	/** What the person typed, as HTML. */
-	html: string;
-	why: 'missing' | 'different';
 }
 
 interface StudioTextEditModeProps {
@@ -73,7 +64,13 @@ export function StudioTextEditMode(props: StudioTextEditModeProps) {
 		/** The element being edited: the text it had, and the page's text before
 		 *  and after the edit so far. Each change is made to `before`, so what a
 		 *  half-typed edit does to the markup never adds up. */
-		let placed: { selector: string; html: string; before: string; after: string } | null = null;
+		let placed: {
+			selector: string;
+			html: string;
+			at: PlacedEdit['at'];
+			before: string;
+			after: string;
+		} | null = null;
 
 		let original: { selector: string; html: string } | null = null;
 		let id = '';
@@ -90,12 +87,16 @@ export function StudioTextEditMode(props: StudioTextEditModeProps) {
 				placed = null;
 				return;
 			}
-			const result = placeTextEdit(before, selector, from, html);
+			const typedOn = undisturbed ? continueEdit(before, mine.at, html) : null;
+			const result: ReturnType<typeof placeTextEdit> =
+				typedOn !== null && mine
+					? { source: typedOn, html, at: mine.at }
+					: placeTextEdit(before, selector, from, html);
 			if ('why' in result) {
 				onUnplaced(id, { id, html, why: result.why });
 				return;
 			}
-			placed = { selector, html: result.html, before, after: result.source };
+			placed = { selector, html: result.html, at: result.at, before, after: result.source };
 			onUnplaced(id, null);
 			use(result.source);
 
@@ -189,11 +190,20 @@ export function StudioTextEditMode(props: StudioTextEditModeProps) {
 		};
 	}, [paneId]);
 
+	// Another screen size moves everything: the outline would be somewhere else.
+	useEffect(() => {
+		const el = overlayRef.current;
+		if (!el || typeof ResizeObserver === 'undefined') return;
+		const seen = new ResizeObserver(() => setHighlight(null));
+		seen.observe(el);
+		return () => seen.disconnect();
+	}, []);
+
 	return (
 		<div ref={overlayRef} className="pointer-events-none absolute inset-0 z-10">
 			{highlight && (
 				<div
-					className="absolute rounded-sm border-2 border-sky-500 bg-sky-500/10 transition-all duration-75"
+					className="absolute rounded-sm border-2 border-[var(--live-mark)] transition-all duration-75 motion-reduce:transition-none"
 					style={{
 						top: highlight.top,
 						left: highlight.left,
@@ -204,29 +214,4 @@ export function StudioTextEditMode(props: StudioTextEditModeProps) {
 			)}
 		</div>
 	);
-}
-
-/** Put `html` in the element at `selector`, if it still holds `from`. `html`
- *  comes back as the file's element then holds it. */
-export function placeTextEdit(
-	source: string,
-	selector: string,
-	from: string,
-	html: string
-): { source: string; html: string } | { why: UnplacedEdit['why'] } {
-	const doc = new DOMParser().parseFromString(source, 'text/html');
-	const target = doc.querySelector(selector);
-	if (!target) return { why: 'missing' };
-	if (target.innerHTML !== from) return { why: 'different' };
-	target.innerHTML = html;
-	// Preserve a DOCTYPE prelude — DOMParser drops it from outerHTML.
-	// We round-trip the first `<!doctype html>` (case-insensitive) from
-	// the source so the rewritten file stays valid HTML5. Falls back to
-	// the canonical `<!DOCTYPE html>` when missing.
-	const doctypeMatch = source.match(/<!doctype[^>]*>/i);
-	const doctype = doctypeMatch ? doctypeMatch[0] : '<!DOCTYPE html>';
-	return {
-		source: `${doctype}\n${doc.documentElement.outerHTML}\n`,
-		html: target.innerHTML,
-	};
 }
