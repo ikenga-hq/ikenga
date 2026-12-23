@@ -14,6 +14,8 @@
 // `ArtifactStudio` (component) — never the bare word "Studio" in copy since
 // that collides with pkgs/studio/.
 
+import { FolderRefused } from '@/components/folder-refused';
+import { useFolderRefused } from '@/viewer/lib/folder-refused';
 import { StudioCompare } from './density/compare';
 import { StudioGrid } from './density/grid';
 import { StudioLoupe } from './density/loupe';
@@ -27,7 +29,12 @@ interface ArtifactStudioProps {
 	vs?: string;
 }
 
-export function ArtifactStudio({ path, paneId, density, vs }: ArtifactStudioProps) {
+export function ArtifactStudio(props: ArtifactStudioProps) {
+	const refused = useFolderRefused(props.path);
+	return refused ? <FolderRefused folder={refused} /> : <Studio {...props} />;
+}
+
+function Studio({ path, paneId, density, vs }: ArtifactStudioProps) {
 	switch (density) {
 		case 'grid':
 			return <StudioGrid path={path} paneId={paneId} />;

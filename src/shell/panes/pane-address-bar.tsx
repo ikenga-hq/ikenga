@@ -275,7 +275,7 @@ export function PaneAddressBar({ paneId, view, leaf, mergedTools }: PaneAddressB
 							focusPane(leaf.id);
 							setNewTabOpen((v) => !v);
 						}}
-						title="New tab in pane"
+						title={newTabOpen ? undefined : 'New tab in pane'}
 						aria-label="New tab"
 						aria-expanded={newTabOpen}
 						className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-accent-foreground"

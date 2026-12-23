@@ -6,9 +6,11 @@ import {
 	isRemoteWebSession,
 	type ShareSelection,
 } from '@/lib/transport';
+import { FolderRefused } from '@/components/folder-refused';
 import { CannotPreviewPlate } from './chrome/cannot-preview-plate';
 import { mimeFromExt, resolveMime } from './lib/mime';
 import { basename } from './lib/path';
+import { useFolderRefused } from './lib/folder-refused';
 import { recordViewerOpen, type ViewerRecentSource } from './lib/recents';
 import { AudioView } from './renderers/audio-view';
 import { CsvView } from './renderers/csv-view';
@@ -181,9 +183,12 @@ export function ViewerRouter({
 		void recordViewerOpen(path, mime, source);
 	}, [path, mime, source]);
 
+	const refused = useFolderRefused(path);
+
 	if (relativeInRemote) {
 		return <RelativePathNotice path={path} />;
 	}
+	if (refused) return <FolderRefused folder={refused} />;
 
 	if (mime === null) {
 		return (
