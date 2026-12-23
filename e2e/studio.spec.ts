@@ -225,6 +225,8 @@ test('comments: numbers on the page match the list, and a click on the page make
 	await frame.getByRole('heading').click();
 	const card = page.getByRole('dialog', { name: 'Comment on “Splits needing review”' });
 	await expect(card).toBeVisible();
+	// It has the keyboard by itself; a key pressed before that goes elsewhere.
+	await expect(card.getByRole('textbox')).toBeFocused();
 	await page.keyboard.type('Bigger');
 	await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
 	await card.getByRole('button', { name: 'Copy' }).click();

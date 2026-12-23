@@ -178,8 +178,11 @@ test('menus lie over the pane beside theirs, and over what floats in it', async 
 	const own = page.getByRole('menu', { name: 'Terminal Context Menu' });
 	await expect(own).toBeVisible();
 	expect(await coveredBy(own)).toEqual([]);
+	// Escape closes it, and doesn't reach what runs in the terminal.
+	const before = (await calls(page, 'pty_write')).length;
 	await page.keyboard.press('Escape');
 	await expect(own).toHaveCount(0);
+	expect((await calls(page, 'pty_write')).slice(before)).toEqual([]);
 });
 
 test('a split opens empty, and what opens takes its place', async ({ page }) => {
