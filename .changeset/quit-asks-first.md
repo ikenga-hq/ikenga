@@ -6,3 +6,4 @@
 - Closing the main window quits Ikenga, other windows included. Before, a second window stayed open with no way back.
 - An update never ends anything by itself. On Windows, installing one used to close Ikenga at once; it is now only downloaded, and installed when you restart or quit. Restarting asks the same question.
 - If Ikenga's window stops responding, a system box still lets you quit.
+- When a second window closes, the file you were editing in it comes back as you left it there, not as an older draft.
