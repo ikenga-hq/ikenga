@@ -186,8 +186,12 @@ pub async fn post_browser_open(
         use tauri::Manager;
         app.path().app_data_dir().map_err(err500)?
     };
-    let part = body.partition.as_deref().unwrap_or("default");
-    if panes.sign_ins.before_page(&base, &body.pkg_id, part).is_some() {
+    let (ins, pkg) = (panes.clone(), body.pkg_id.clone());
+    let part = body.partition.clone().unwrap_or_else(|| "default".into());
+    // It reads and deletes files, and may wait for them.
+    let waits =
+        tokio::task::spawn_blocking(move || ins.sign_ins.before_page(&base, &pkg, &part));
+    if waits.await.map_err(err500)?.is_some() {
         return Err((
             StatusCode::CONFLICT,
             "the person has to say first whether this page stays signed in: they are asked when they open it".into(),

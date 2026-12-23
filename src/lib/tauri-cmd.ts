@@ -941,7 +941,12 @@ export async function notificationsRecordUpdate(
 // fix `failed`.
 
 export type WslHealthState =
-	'ok' | 'host_offline' | 'no_route' | 'dns_only' | 'wsl_down' | 'not_installed';
+	| 'ok'
+	| 'host_offline'
+	| 'no_route'
+	| 'dns_only'
+	| 'wsl_down'
+	| 'not_installed';
 
 export interface WslHealth {
 	state: WslHealthState;
@@ -1035,7 +1040,9 @@ export async function secretsDefaultNames(): Promise<string[]> {
  *  Serde tags this enum with `kind` and snake-cases the variants, so the
  *  wire shape is `{ kind: "workspace" } | { kind: "project", id } | ...`. */
 export type VaultScope =
-	{ kind: 'workspace' } | { kind: 'project'; id: string } | { kind: 'pkg'; id: string };
+	| { kind: 'workspace' }
+	| { kind: 'project'; id: string }
+	| { kind: 'pkg'; id: string };
 
 export async function secretsGetScoped(scope: VaultScope, key: string): Promise<string | null> {
 	return invoke('secrets_get_scoped', { scope, key });
@@ -4237,7 +4244,10 @@ export interface PkgWebviewCreateResult {
 
 /** What a person has to answer before the page is made: whether to stay signed
  *  in, or what to do when it couldn't be signed out. */
-export type PkgWebviewWait = { kind: 'ask' } | { kind: 'not-signed-out'; why: string };
+export type PkgWebviewWait =
+	| { kind: 'ask' }
+	| { kind: 'not-signed-out'; why: string }
+	| { kind: 'unreadable'; why: string };
 
 export type PkgSignInChoice = 'stay' | 'out-on-close' | 'ask';
 
@@ -4253,6 +4263,12 @@ export async function pkgWebviewSignInChoose(
 	choice: PkgSignInChoice
 ): Promise<void> {
 	return invoke('pkg_webview_sign_in_choose', { pkgId, choice });
+}
+
+/** Put choices that can't be read aside. Every page then stays signed in, until
+ *  another is chosen. */
+export async function pkgWebviewSignInStartOver(): Promise<void> {
+	return invoke('pkg_webview_sign_in_start_over');
 }
 
 /** The answer to `waits`: stay signed in, or start signed out. */
@@ -5608,7 +5624,13 @@ export async function windowRemoveSurface(
 // ── Chi-first agent surface (plans/2026-08-08-ikenga-chi-first WP-01) ─────────
 
 export type ChiRunStatus =
-	'queued' | 'running' | 'awaiting_auth' | 'done' | 'failed' | 'cancelled' | 'timed_out';
+	| 'queued'
+	| 'running'
+	| 'awaiting_auth'
+	| 'done'
+	| 'failed'
+	| 'cancelled'
+	| 'timed_out';
 
 export interface ChiRunResult {
 	run_id: string;
@@ -5862,7 +5884,8 @@ export async function sessionAttachmentRead(
 /** What a followed conversation says: a message of docs/chat/spec.md §6.2 as
  *  JSON, or its end. Mirrors `SocketFrame` in `commands/sessions.rs`. */
 export type SessionSocketFrame =
-	{ kind: 'message'; data: string } | { kind: 'close'; code: number; reason: string };
+	| { kind: 'message'; data: string }
+	| { kind: 'close'; code: number; reason: string };
 
 /** Desktop only, and only for `transport/chat-channel.ts`: follow a
  *  conversation. The answer is the connection's id. */

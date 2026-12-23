@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
 	remote: false,
+	broken: false,
 	now: { choice: 'stay', canChoose: true },
 	clear: vi.fn(),
 	choose: vi.fn(),
@@ -12,7 +13,13 @@ const h = vi.hoisted(() => ({
 vi.mock('@/lib/tauri-cmd', async (o) => ({
 	...(await o<object>()),
 	isRemoteWebSession: () => h.remote,
-	pkgWebviewSignIn: async () => h.now,
+	pkgWebviewSignIn: async () => {
+		if (h.broken) throw new Error('expected value at line 1');
+		return h.now;
+	},
+	pkgWebviewSignInStartOver: async () => {
+		h.broken = false;
+	},
 	pkgWebviewSignInChoose: h.choose,
 	pkgWebviewClearSession: h.clear,
 }));
@@ -102,6 +109,20 @@ it('starts on what is chosen, so a second Enter signs nobody out', async () => {
 	);
 	await user.keyboard('{Enter}');
 	expect(h.clear).not.toHaveBeenCalled();
+});
+
+it('choices that can’t be read can be set again', async () => {
+	h.broken = true;
+	show();
+	const user = userEvent.setup();
+	await user.click(screen.getByRole('button', { name: 'Sign-in for this page' }));
+	expect((await screen.findByRole('alert')).textContent).toMatch(
+		/couldn’t be read.*every page stays signed in until you choose otherwise/
+	);
+	expect(screen.queryAllByRole('radio')).toEqual([]);
+	await user.click(screen.getByRole('button', { name: 'Set the choices again' }));
+	await waitFor(() => expect(screen.getAllByRole('radio')).toHaveLength(3));
+	expect(screen.queryByRole('alert')).toBeNull();
 });
 
 it('leaves all of it to the person', async () => {

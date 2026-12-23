@@ -98,6 +98,16 @@ pub async fn pkg_webview_sign_in_choose(
     .map_err(|e| format!("{e:#}"))
 }
 
+#[tauri::command]
+pub async fn pkg_webview_sign_in_start_over(
+    app: AppHandle,
+    state: State<'_, WebviewPanesState>,
+) -> Result<(), String> {
+    with_sign_ins(&app, &state, |s, base| s.start_over(base))
+        .await?
+        .map_err(|e| format!("{e:#}"))
+}
+
 /// The answer to a page that `waits`: stay signed in, or start signed out.
 #[tauri::command]
 pub async fn pkg_webview_sign_in_answer(

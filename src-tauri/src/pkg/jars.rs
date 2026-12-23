@@ -74,17 +74,44 @@ impl Folders {
         }
     }
 
-    /// Say of each folder from before whose it is, while those that are installed
-    /// now are the only ones there have been.
+    /// Say of each folder from before whose it is, before another package comes. One
+    /// that none of those installed can have was a removed package's: nobody's.
     pub fn settle(&self, base: &Path) {
         let known = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        for id in known.into_iter().flatten() {
-            if base.join("webjars").join(name_of(&id)).is_dir() {
-                if let Err(e) = self.own(base, &id, "default") {
+        let Some(known) = known else { return };
+        for id in &known {
+            if base.join("webjars").join(name_of(id)).is_dir() {
+                if let Err(e) = self.own(base, id, "default") {
                     log::warn!("[jars] `{id}`: {e:#}");
                 }
             }
         }
+        if let Err(e) = self.disown_the_rest(base, &known) {
+            log::warn!("[jars] {e:#}");
+        }
+    }
+
+    fn disown_the_rest(&self, base: &Path, known: &BTreeSet<String>) -> Result<()> {
+        let _one_at_a_time = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let names: BTreeSet<_> = known.iter().map(|id| name_of(id).to_lowercase()).collect();
+        let all = match fs::read_dir(base.join("webjars")) {
+            Ok(all) => all,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e).context("list the folders of pages"),
+        };
+        for folder in all.flatten() {
+            let name = folder.file_name().to_string_lossy().into_owned();
+            // One with a dot is a package's own, and never from before.
+            if !folder.file_type().is_ok_and(|t| t.is_dir())
+                || name.contains('.')
+                || names.contains(&name.to_lowercase())
+                || owner(&folder.path())?.is_some()
+            {
+                continue;
+            }
+            give(&folder.path(), "")?;
+        }
+        Ok(())
     }
 
     /// The folder of one partition. The package's own is made if there is none.
@@ -195,6 +222,37 @@ mod tests {
         let f = known(&["com.none"]);
         f.settle(dir.path());
         assert!(!dir.path().join("webjars/com-none").exists());
+    }
+
+    #[test]
+    fn what_a_removed_package_left_goes_to_no_one() {
+        // Another comes, or the same one comes back.
+        for next in [B, A] {
+            let dir = tempfile::tempdir().unwrap();
+            before(dir.path(), A);
+            before(dir.path(), "com.z");
+            let f = known(&["com.z"]);
+            f.settle(dir.path());
+            f.add(next);
+            assert!(!signed_in(&f, dir.path(), next), "{next}");
+            assert!(signed_in(&f, dir.path(), "com.z"));
+            // Nor after the next start. What the package has since is its own.
+            let own = f.own(dir.path(), next, "default").unwrap();
+            fs::create_dir_all(&own).unwrap();
+            fs::write(own.join("cookies"), "new").unwrap();
+            let f = known(&["com.z", next]);
+            f.settle(dir.path());
+            assert!(signed_in(&f, dir.path(), next));
+        }
+    }
+
+    #[test]
+    fn nothing_is_marked_when_the_ids_cant_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        before(dir.path(), A);
+        Folders::default().settle(dir.path());
+        assert_eq!(owner(&dir.path().join("webjars/com-x-y")).unwrap(), None);
+        assert!(signed_in(&known(&[A]), dir.path(), A));
     }
 
     #[test]

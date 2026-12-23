@@ -40,6 +40,8 @@ pub enum Wait {
     Ask,
     /// It should be signed out, and couldn't be.
     NotSignedOut { why: String },
+    /// What was chosen can't be read, for this page or any (`start_over`).
+    Unreadable { why: String },
 }
 
 type Jar = (String, String);
@@ -131,6 +133,21 @@ impl SignIns {
             .map_err(|e| anyhow!(e))
     }
 
+    /// Put choices that can't be read aside, so that they can be made again. The
+    /// file is kept; one that can be read is left as it is.
+    pub fn start_over(&self, base: &Path) -> Result<()> {
+        let _one_at_a_time = self.opened();
+        if read(base).is_ok() {
+            return Ok(());
+        }
+        let jars = base.join("webjars");
+        let aside = (0..)
+            .map(|n| jars.join(format!("sign-ins.unreadable-{n}.json")))
+            .find(|p| fs::symlink_metadata(p).is_err())
+            .context("a name for the old file")?;
+        fs::rename(jars.join(FILE), aside).context("put the old file aside")
+    }
+
     /// Called before each page is made. `Some`: don't make it yet.
     pub fn before_page(&self, base: &Path, pkg: &str, partition: &str) -> Option<Wait> {
         if !can_choose() {
@@ -161,7 +178,11 @@ impl SignIns {
                     Err(e) => return failed(e),
                 }
             }
-            Err(e) => return failed(e),
+            Err(e) => {
+                return Some(Wait::Unreadable {
+                    why: format!("{e:#}"),
+                })
+            }
         }
         opened.insert(jar);
         None
@@ -400,12 +421,30 @@ mod tests {
         let run = Run::new();
         run.choose(Choice::OutOnClose);
         fs::write(run.base().join("webjars").join(FILE), "{").unwrap();
-        assert!(matches!(run.page(P, D), Some(Wait::NotSignedOut { .. })));
+        assert!(matches!(run.page(P, D), Some(Wait::Unreadable { .. })));
         // Nor written over.
         assert!(run.ins.choose(run.base(), P, D, Choice::Ask).is_err());
         // The person may open it all the same.
         run.ins.answer(run.base(), P, D, true).unwrap();
         assert_eq!(run.page(P, D), None);
+    }
+
+    #[test]
+    fn starting_over_keeps_the_broken_file_and_only_that() {
+        let run = Run::new();
+        run.choose(Choice::OutOnClose);
+        run.ins.start_over(run.base()).unwrap();
+        assert_eq!(run.ins.choice(run.base(), P, D).unwrap(), Choice::OutOnClose);
+        let jars = run.base().join("webjars");
+        for (n, broken) in ["{", "[]"].iter().enumerate() {
+            fs::write(jars.join(FILE), broken).unwrap();
+            run.ins.start_over(run.base()).unwrap();
+            let aside = jars.join(format!("sign-ins.unreadable-{n}.json"));
+            assert_eq!(fs::read_to_string(aside).unwrap(), *broken);
+        }
+        assert_eq!(run.page(P, D), None);
+        run.choose(Choice::Ask);
+        assert_eq!(run.ins.choice(run.base(), P, D).unwrap(), Choice::Ask);
     }
 
     #[test]

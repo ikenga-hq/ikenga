@@ -309,6 +309,10 @@ reason = "The person's answer before a native child webview is created; child-we
 tag = "desktop-only-forever"
 reason = "Sets whether a native child webview stays signed in; child-webview-panes category."
 
+[pkg_webview_sign_in_start_over]
+tag = "desktop-only-forever"
+reason = "Puts unreadable sign-in choices of native child webviews aside; child-webview-panes category."
+
 [pty_attach_arm]
 tag = "desktop-only-forever"
 reason = "Step 2 of the same native window-attach handshake as pty_attach_begin; no daemon/browser meaning."

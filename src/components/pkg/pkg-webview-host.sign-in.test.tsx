@@ -4,13 +4,14 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ create: vi.fn(), answer: vi.fn() }));
+const h = vi.hoisted(() => ({ create: vi.fn(), answer: vi.fn(), startOver: vi.fn() }));
 vi.mock('@/lib/tauri-cmd', async (o) => ({
 	...(await o<object>()),
 	pkgWebviewCreate: h.create,
 	pkgWebviewDestroy: async () => {},
 	pkgWebviewSetRect: async () => {},
 	pkgWebviewSignInAnswer: h.answer,
+	pkgWebviewSignInStartOver: h.startOver,
 }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
 vi.stubGlobal(
@@ -81,4 +82,24 @@ it('says when you couldn’t be signed out, and doesn’t open it by itself', as
 	h.create.mockResolvedValue(MADE);
 	await userEvent.click(await screen.findByRole('button', { name: 'Open it as it is' }));
 	expect(h.answer).toHaveBeenCalledWith('com.x.portal', true);
+});
+
+it('choices that can’t be read: says so, and setting them again serves every package', async () => {
+	h.create.mockResolvedValue(waits({ kind: 'unreadable', why: 'line 1' }));
+	h.startOver.mockImplementation(async () => {
+		h.create.mockResolvedValue(MADE);
+	});
+	render([
+		pane('p1'),
+		<PkgWebviewHost key="o" pkgId="com.x.other" paneId="p2" source="https://c.d/" />,
+	]);
+	await waitFor(() =>
+		expect(screen.getAllByText('Your sign-in choices couldn’t be read')).toHaveLength(2)
+	);
+	expect(screen.queryByText(/You chose to be signed out/)).toBeNull();
+	await userEvent.click(
+		screen.getAllByRole('button', { name: 'Set the choices again' })[0] as HTMLElement
+	);
+	await waitFor(() => expect(screen.queryByText(/couldn’t be read/)).toBeNull());
+	expect(h.answer).not.toHaveBeenCalled();
 });

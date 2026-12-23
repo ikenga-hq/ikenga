@@ -6,7 +6,7 @@ import { KeyRound, LogOut } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { IconButton } from '@/components/ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { signInAnswered } from '@/components/pkg/sign-in-question';
+import { signInAnswered, START_OVER, START_OVER_MEANS } from '@/components/pkg/sign-in-question';
 import type { PaneId, PaneView } from '@/lib/panes/types';
 import { personOnly } from '@/lib/person-only';
 import {
@@ -15,7 +15,9 @@ import {
 	pkgWebviewClearSession,
 	pkgWebviewSignIn,
 	pkgWebviewSignInChoose,
+	pkgWebviewSignInStartOver,
 } from '@/lib/tauri-cmd';
+import { SmallButton } from '@/shell/changes/bits';
 import { useWebviewRoute } from './pane-views';
 
 const CHOICES: { id: PkgSignInChoice; label: string; detail?: string }[] = [
@@ -65,8 +67,15 @@ function SignIn({ pkgId, paneId, onDone }: { pkgId: string; paneId: PaneId; onDo
 			onDone();
 		},
 	});
-	const failed = now.error
-		? `Your choice couldn’t be read: ${said(now.error)}`
+	const startOver = useMutation({
+		mutationFn: pkgWebviewSignInStartOver,
+		onSuccess: () => {
+			signInAnswered();
+			return client.invalidateQueries({ queryKey: ['pkg-sign-in'] });
+		},
+	});
+	const failed = startOver.error
+		? `That didn’t work: ${said(startOver.error)}`
 		: choose.error
 			? `Your choice wasn’t kept: ${said(choose.error)}`
 			: signOut.error
@@ -110,6 +119,21 @@ function SignIn({ pkgId, paneId, onDone }: { pkgId: string; paneId: PaneId; onDo
 				now.data && (
 					<p className="m-0 mb-1 text-muted-foreground">Stays signed in until you sign out.</p>
 				)
+			)}
+			{now.error && (
+				<div className="mb-1 flex flex-col items-start gap-2">
+					<p role="alert" className="m-0 [overflow-wrap:anywhere]">
+						Your sign-in choices couldn’t be read. {START_OVER_MEANS}{' '}
+						<span className="text-muted-foreground">{said(now.error)}</span>
+					</p>
+					<SmallButton
+						{...personOnly}
+						disabled={startOver.isPending}
+						onClick={() => startOver.mutate()}
+					>
+						{START_OVER}
+					</SmallButton>
+				</div>
 			)}
 			<button
 				type="button"

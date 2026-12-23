@@ -126,7 +126,7 @@ export function PkgWebviewHost({ pkgId, paneId, source, partition }: PkgWebviewH
 		setMountKey((k) => k + 1);
 	};
 	// Another pane with this package's page may have been answered.
-	const answered = useSignInAnswers((s) => s[pkgId]);
+	const answered = useSignInAnswers(pkgId);
 	const waiting = useRef(false);
 	waiting.current = waits !== null;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `answered` is what sets it off.
