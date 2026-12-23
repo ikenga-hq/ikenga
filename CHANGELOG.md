@@ -1,5 +1,42 @@
 # ikenga-desktop
 
+## 0.35.0
+
+### Minor Changes
+
+- 97a6221: In a shared project, everyone who may change files there can now commit. Their commit carries the name they give it, runs none of the project's own checks and isn't signed; they can undo it while it is the last one made. A commit's checks may now take 30 minutes instead of 10. Saved copies are deleted by themselves after 60 days, and Changes and Settings each have buttons to delete one or all of them sooner.
+- 3e58c94: File history, in a file's ⋯ menu, shows its versions: every commit that changed it, also from before it was renamed, and the copies Ikenga saved. For each you see what it changed, and how it compares with what is on disk now. It used to open an empty page.
+- a0c559e: When an agent, or anything else, saves a file you are editing, you can keep both versions. Use theirs and keep yours as `round.mine.ts`, or use yours and keep theirs as `round.review.ts`. The copy is written first and never over a file that is there. Ikenga says who saved it when that is recorded, shows the lines that differ, and tells you where the copy is, with a way to show it in Files or move it to the trash. If there are two unsaved versions of one file, from two windows or an earlier run, the older one is now offered instead of being dropped. If Git ignores the file, the copy gets a name that is ignored too, or Ikenga warns you before you make it.
+- d895e8f: Signing in, invitations, pairing and shared files have new pages. They look alike, fit a phone, and say what went wrong beside the field it is about.
+  - When a session ends, the sign-in page now covers the whole app, for a screen reader and the keyboard too.
+  - An invitation page says so when the server can't be reached, and has "Try again".
+  - Pairing a browser shows the four words large, and you can stop waiting.
+  - When the connection drops, a line says so, counts down to the next try, and has "Try now". It now also shows when no terminal is open.
+  - When your access to someone else's project ends, the app covers it and leads back to your own projects.
+  - Settings, Profile says who is signed in, and puts each password problem at its field.
+  - With the app lock on, a correct access token is no longer refused.
+  - Choosing a role that can change files now says what it comes to: the files include scripts that you or your agents run. Roles says it too, where you turn that on.
+- 1a6efc9: An address with nothing at it says "No file at this address" or "No page at this address" and lists close matches, so a typing mistake is one click to put right. An address without a leading slash is now looked for in the open project.
+- 8ccc0d7: File history can bring a version back. "Restore this version" first saves the file as it is now, refuses if the file changed since you looked, and offers Undo. "Copy to a new file" puts the version beside the file and never writes over anything. Both work for saved copies too, also in a folder without Git.
+- 0430f19: A terminal that isn't running says what happened and what you can do. With "Open terminals again after a restart" on (Settings, Terminal; it is on unless you turned it off), terminals and agents still start by themselves after a restart. With it off, an agent now waits for you to choose "Resume" or "Start fresh" instead of starting when you open its tab. One that ended keeps its text, with how and when it ended below it. An agent that isn't installed says so and leads to its setup. A terminal whose folder is gone says which, instead of starting in your home folder. While the connection to another computer is down, a terminal says that this doesn't stop it. On a device that may only look, the terminal says so.
+- eac27cd: The studio shows a page with your edits before you save them.
+  - What you change under Code or Details is on the page a moment later, and so are edits that are brought back after a restart. The page stays where you had scrolled to.
+  - When somebody else saved the page while you were editing, "Show both pages" puts theirs and yours side by side, with what is different in words. You still choose in the same notice.
+  - Compare shows a page with the edits you haven't saved, and says so.
+  - Unsaved text is only kept in memory for this, for you alone, and goes soon after you close the page. Only who may save the page can see it this way.
+
+### Patch Changes
+
+- 42cac49: A file moves to a new window from its pane's ⋯ menu. The arrow for it used to cover part of the Save button.
+- 997fcb8: An open file keeps following changes on disk after a program replaced it, as many agents do. On Linux only the first such change was noticed.
+- 43054a8: Which shell a new terminal starts comes only from your own settings, and no longer from a project's settings file.
+- 997fcb8: Saving a file never overwrites a change you haven't seen, even one an agent writes at the same moment. Ikenga then asks which version to keep, as before.
+- b0a5059: Web pages shown by a package:
+  - The session menu can be used again. The page was drawn on top of it, as it was on every other menu and dialog that opened over it.
+  - "Clear session now" signs you out at once. On Linux you stayed signed in until Ikenga was restarted. If it can't be cleared, the menu says so. That is always so on macOS 13, where these pages share their data with Ikenga itself.
+  - "Keep signed in", "Clear on exit" and "Ask each time" are gone: a page stayed signed in whatever was chosen. The menu now says that it does.
+- c0d8be1: People you share a project with can't open or change its .git folder.
+
 ## 0.34.0
 
 ### Minor Changes
