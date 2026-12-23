@@ -612,6 +612,8 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
         if insecure_cookie { "IN" } else { "" }
     );
 
+    let stop = super::shutdown_signal(shutdown_tx.subscribe());
+
     // §4: the broker's discovery file is operator/daemon.json — never
     // <root>/daemon.json, which is a T0 marker the next boot would refuse.
     let meta_path = root.operator_dir().join("daemon.json");
@@ -631,7 +633,7 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(super::shutdown_signal(shutdown_tx.subscribe()))
+    .with_graceful_shutdown(stop)
     .await?;
 
     tracing::info!("t1 broker shutting down: stopping principal children");
