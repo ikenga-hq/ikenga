@@ -232,6 +232,19 @@ impl PaneSurface {
     }
 }
 
+/// Whether a page's data is apart from Ikenga's. Before macOS 14 it isn't, and
+/// clearing it would take what Ikenga keeps there too, kept drafts included.
+#[cfg(target_os = "macos")]
+fn has_own_store() -> bool {
+    let v = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
+    v.majorVersion >= 14
+}
+
+#[cfg(not(target_os = "macos"))]
+fn has_own_store() -> bool {
+    true
+}
+
 /// See `clear_session`.
 const CLEARED_WHEN_GONE: &str = "ikenga_clearing";
 
@@ -619,6 +632,9 @@ impl WebviewPanesRegistry {
     /// answer when it is done, so a cookie of ours is put in first and waited for.
     /// Not on the main thread: each step needs that one to go on.
     pub fn clear_session(&self, pkg_id: &str, pane_id: &str) -> Result<()> {
+        if !has_own_store() {
+            return Err(anyhow!("this needs macOS 14 or later"));
+        }
         let partition = self
             .lookup(pkg_id, pane_id)
             .ok_or_else(|| anyhow!("no webview pane for ({pkg_id}, {pane_id})"))?
