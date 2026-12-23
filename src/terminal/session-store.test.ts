@@ -262,6 +262,25 @@ describe('rehydrateFromDb & auto-resume', () => {
 		expect(tab?.ptyId).toBeNull();
 	});
 
+	it('after a restart an agent waits to be asked, also after a second one', async () => {
+		const id = useTerminalStore
+			.getState()
+			.add({ cwd: '/tmp', cmd: ['claude'], wrap: { engine: 'claude' } });
+		useTerminalStore.getState().setStatus(id, 'running');
+		for (let restart = 0; restart < 2; restart++) {
+			await useTerminalStore.getState().persistToDb();
+			useTerminalStore.setState({ tabs: [], activeId: null, rehydrated: false });
+			vi.mocked(settingsGet).mockResolvedValueOnce('false');
+			await useTerminalStore.getState().rehydrateFromDb();
+			expect(useTerminalStore.getState().tabs[0]).toMatchObject({
+				status: 'exited',
+				waits: true,
+			});
+		}
+		useTerminalStore.getState().setStatus(id, 'spawning');
+		expect(useTerminalStore.getState().tabs[0]?.waits).toBeUndefined();
+	});
+
 	it('persists and restores claudeSessionId + wrap opts for resume', async () => {
 		const id = useTerminalStore.getState().add({
 			cwd: '/tmp',
@@ -280,7 +299,7 @@ describe('rehydrateFromDb & auto-resume', () => {
 		const tab = useTerminalStore.getState().tabs.find((t) => t.id === id);
 		expect(tab?.claudeSessionId).toBe('sess-789');
 		expect(tab?.spec.wrap).toMatchObject({ engine: 'claude', permissionMode: 'plan' });
-		expect(tab?.status).toBe('spawning');
+		expect(tab).toMatchObject({ status: 'exited', waits: true });
 	});
 
 	it('an exited agent tab can still resume its conversation, after an app restart too', async () => {
@@ -344,7 +363,7 @@ describe('rehydrateFromDb & auto-resume', () => {
 		useTerminalStore.setState({ tabs: [], activeId: null, rehydrated: false });
 		vi.mocked(ptyTerminalList).mockResolvedValueOnce([]);
 		await store().rehydrateFromDb();
-		expect(store().tabs.find((t) => t.id === waiting)?.status).toBe('spawning');
+		expect(store().tabs.find((t) => t.id === waiting)?.waits).toBe(true);
 		expect(script(waiting)).toMatch(/'--resume' 'sess-9'/);
 		expect(script(waiting)).not.toContain('Deploy it');
 	});
@@ -498,8 +517,22 @@ describe('rehydrate: a failed read is not "no saved terminals"', () => {
 			throw new Error('store locked');
 		});
 		const saved = [
-			{ id: 'saved-1', title: 'one', spec: { cwd: '/a', cmd: ['bash'] }, status: 'exited', exitCode: 0, createdAt: 1 },
-			{ id: 'saved-2', title: 'two', spec: { cwd: '/b', cmd: ['bash'] }, status: 'exited', exitCode: 0, createdAt: 2 },
+			{
+				id: 'saved-1',
+				title: 'one',
+				spec: { cwd: '/a', cmd: ['bash'] },
+				status: 'exited',
+				exitCode: 0,
+				createdAt: 1,
+			},
+			{
+				id: 'saved-2',
+				title: 'two',
+				spec: { cwd: '/b', cmd: ['bash'] },
+				status: 'exited',
+				exitCode: 0,
+				createdAt: 2,
+			},
 		];
 		localStorage.setItem('terminal.tabs', JSON.stringify(saved));
 		await useTerminalStore.getState().rehydrateFromDb();

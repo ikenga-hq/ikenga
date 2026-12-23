@@ -32,6 +32,7 @@ import {
 } from '@/lib/pkg/pkg-view-state';
 import { usePkgBlockedStore } from '@/lib/pkg/pkg-blocked-store';
 import { PkgBlockedState, PkgBlockedTrustSheet, useAllowHostSheet } from './pkg-view-states';
+import { useCovered } from './use-covered';
 import { useAppLocked, useAppLockStore } from '@/shell/people/app-lock-store';
 
 import {
@@ -113,6 +114,8 @@ export function PkgWebviewHost({ pkgId, paneId, source, partition }: PkgWebviewH
 	// So it is behind a maximised pane.
 	const appLocked = useAppLocked();
 	const paneHidden = usePaneHidden(paneId);
+	// And while a menu or dialog lies over it.
+	const covered = useCovered(placeholderRef);
 
 	// Subscribed before the mount effect's first-frame wait resolves, so a
 	// create-time rejection is caught. Covers both cases: a create that the
@@ -207,7 +210,7 @@ export function PkgWebviewHost({ pkgId, paneId, source, partition }: PkgWebviewH
 	// from the pane ⋯ menu.
 	useEffect(() => {
 		if (!mounted) return;
-		const park = Boolean(blocked) || appLocked || paneHidden;
+		const park = Boolean(blocked) || appLocked || paneHidden || covered;
 		if (park && !parkedRef.current) {
 			parkedRef.current = true;
 			pkgWebviewSetRect(pkgId, paneId, PARKED_RECT).catch((e) => {
@@ -223,7 +226,7 @@ export function PkgWebviewHost({ pkgId, paneId, source, partition }: PkgWebviewH
 				});
 			}
 		}
-	}, [blocked, appLocked, paneHidden, mounted, pkgId, paneId]);
+	}, [blocked, appLocked, paneHidden, covered, mounted, pkgId, paneId]);
 
 	// "Keep blocking" (pane ⋯ menu) — only for a live, parked pane: drops the
 	// state and brings the previous page back.

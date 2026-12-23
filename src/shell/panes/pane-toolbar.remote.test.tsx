@@ -45,10 +45,20 @@ describe('WebviewSessionControl (gap rank 20)', () => {
 		h.clearSession.mockRejectedValue(new Error('jar locked'));
 		const user = userEvent.setup();
 		render(<WebviewSessionControl view={VIEW} paneId="p1" />);
-		await user.click(screen.getByRole('button', { name: /Session:/ }));
+		await user.click(screen.getByRole('button', { name: 'Sign-in for this page' }));
 		await user.click(await screen.findByRole('button', { name: /Clear session now/ }));
 		await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/jar locked/));
 		expect(h.clearSession).toHaveBeenCalledWith('com.x.browser', 'p1');
+	});
+
+	it('offers no choice it can’t keep, and says what is true', async () => {
+		const user = userEvent.setup();
+		render(<WebviewSessionControl view={VIEW} paneId="p1" />);
+		await user.click(screen.getByRole('button', { name: 'Sign-in for this page' }));
+		expect(await screen.findByText('Stays signed in until you clear it.')).toBeTruthy();
+		expect(screen.queryAllByRole('radio')).toEqual([]);
+		await user.click(screen.getByRole('button', { name: 'Clear session now' }));
+		await waitFor(() => expect(screen.queryByText(/Stays signed in/)).toBeNull());
 	});
 });
 

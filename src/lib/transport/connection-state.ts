@@ -111,6 +111,11 @@ export const connectionStateStore = {
 		return currentInfo;
 	},
 
+	/** Whether the socket `id` is down, and tried again by itself. */
+	isDown(id: string): boolean {
+		return (disconnected.get(id)?.nextRetryDelayMs ?? 0) > 0;
+	},
+
 	/** Register a live terminal socket so the banner can count it. */
 	terminalOpened(id: string) {
 		liveTerminals.add(id);

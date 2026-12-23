@@ -153,6 +153,48 @@ impl PaneSurface {
         }
     }
 
+    fn url(&self) -> tauri::Result<url::Url> {
+        match self {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            Self::InWindow(w) => w.url(),
+            #[cfg(target_os = "linux")]
+            Self::TopLevel(w) => w.url(),
+        }
+    }
+
+    fn clear(&self) -> tauri::Result<()> {
+        match self {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            Self::InWindow(w) => w.clear_all_browsing_data(),
+            #[cfg(target_os = "linux")]
+            Self::TopLevel(w) => w.clear_all_browsing_data(),
+        }
+    }
+
+    fn cookie_names(&self) -> tauri::Result<Vec<String>> {
+        let cookies = match self {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            Self::InWindow(w) => w.cookies(),
+            #[cfg(target_os = "linux")]
+            Self::TopLevel(w) => w.cookies(),
+        }?;
+        Ok(cookies.iter().map(|c| c.name().to_string()).collect())
+    }
+
+    /// One that belongs to no site.
+    fn set_cookie(&self, name: &str) -> tauri::Result<()> {
+        let cookie = tauri::webview::Cookie::build((name.to_string(), "1"))
+            .domain("ikenga.invalid")
+            .path("/")
+            .build();
+        match self {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            Self::InWindow(w) => w.set_cookie(cookie),
+            #[cfg(target_os = "linux")]
+            Self::TopLevel(w) => w.set_cookie(cookie),
+        }
+    }
+
     fn close(&self) -> tauri::Result<()> {
         match self {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -188,6 +230,32 @@ impl PaneSurface {
             Self::TopLevel(_) => "top-level",
         }
     }
+}
+
+/// Whether a page's data is apart from Ikenga's. Before macOS 14 it isn't, and
+/// clearing it would take what Ikenga keeps there too, kept drafts included.
+#[cfg(target_os = "macos")]
+fn has_own_store() -> bool {
+    let v = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion();
+    v.majorVersion >= 14
+}
+
+#[cfg(not(target_os = "macos"))]
+fn has_own_store() -> bool {
+    true
+}
+
+/// See `clear_session`.
+const CLEARED_WHEN_GONE: &str = "ikenga_clearing";
+
+fn wait_until(or: &str, is: impl Fn() -> tauri::Result<bool>) -> Result<()> {
+    for _ in 0..50 {
+        if is()? {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err(anyhow!("{or}"))
 }
 
 struct PaneHandle {
@@ -555,40 +623,60 @@ impl WebviewPanesRegistry {
         Ok(prev)
     }
 
-    pub fn clear_session(&self, app: &AppHandle, pkg_id: &str, pane_id: &str) -> Result<()> {
-        let (_partition, data_dir) = {
-            let handle = self
-                .lookup(pkg_id, pane_id)
-                .ok_or_else(|| anyhow!("no webview pane for ({pkg_id}, {pane_id})"))?;
-            
-            #[cfg(target_os = "macos")]
-            {
-                if let PaneSurface::InWindow(w) = &handle.surface {
-                    if let Err(e) = w.clear_all_browsing_data() {
-                        log::warn!("[pkg_webview] clear_all_browsing_data failed on macOS: {e}");
-                    }
+    /// Sign out of everything this pane's partition holds, and reload the pages
+    /// that use it. An error means it couldn't be made sure of: the pages are then
+    /// back as they were.
+    ///
+    /// The engine does it, not a deleted folder: it keeps cookies in memory for as
+    /// long as Ikenga runs, and went on sending them (seen on Linux). It gives no
+    /// answer when it is done, so a cookie of ours is put in first and waited for.
+    /// Not on the main thread: each step needs that one to go on.
+    pub fn clear_session(&self, pkg_id: &str, pane_id: &str) -> Result<()> {
+        if !has_own_store() {
+            return Err(anyhow!("this needs macOS 14 or later"));
+        }
+        let partition = self
+            .lookup(pkg_id, pane_id)
+            .ok_or_else(|| anyhow!("no webview pane for ({pkg_id}, {pane_id})"))?
+            .partition
+            .clone();
+        let pages: Vec<_> = self
+            .panes
+            .read()
+            .map_err(|_| anyhow!("panes lock poisoned"))?
+            .iter()
+            .filter(|((pkg, _), h)| pkg == pkg_id && h.partition == partition)
+            .map(|(_, h)| h.clone())
+            .collect();
+        let done = Self::clear_pages(&pages);
+        for page in &pages {
+            let url = page.current_url.read().ok().and_then(|u| u.clone());
+            if let Some(url) = url.and_then(|u| url::Url::parse(&u).ok()) {
+                if let Err(e) = page.surface.navigate(url) {
+                    log::warn!("[pkg_webview] reload `{}` after clearing: {e}", page.label);
                 }
             }
+        }
+        done
+    }
 
-            let partition = handle.partition.clone();
-            let data_dir = partition_dir(app, pkg_id, &partition)?;
-            (partition, data_dir)
+    fn clear_pages(pages: &[Arc<PaneHandle>]) -> Result<()> {
+        // An open page could write its sign-in back.
+        let blank = url::Url::parse("about:blank")?;
+        for page in pages {
+            page.surface.navigate(blank.clone())?;
+        }
+        for page in pages {
+            wait_until("the page didn't close", || Ok(page.surface.url()? == blank))?;
+        }
+        let Some(page) = pages.first() else {
+            return Ok(());
         };
-
-        // Ordering constraint (G-23): Destroy webview and release network process before unlinking
-        if let Err(e) = self.destroy(pkg_id, pane_id) {
-            log::warn!("[pkg_webview] clear_session destroy failed for ({pkg_id}, {pane_id}): {e}");
-        }
-
-        // Wipe session storage on disk
-        if std::fs::metadata(&data_dir).is_ok() {
-            #[cfg(any(target_os = "linux", target_os = "windows"))]
-            {
-                std::fs::remove_dir_all(&data_dir)
-                    .with_context(|| format!("remove webjars dir {}", data_dir.display()))?;
-            }
-        }
-        Ok(())
+        page.surface.set_cookie(CLEARED_WHEN_GONE)?;
+        page.surface.clear()?;
+        wait_until("it is still there", || {
+            Ok(page.surface.cookie_names()?.is_empty())
+        })
     }
 
     pub fn cleanup_clear_on_exit(&self, app: &AppHandle) {
@@ -1081,7 +1169,18 @@ fn partition_dir(app: &AppHandle, pkg_id: &str, partition: &str) -> Result<PathB
         .path()
         .app_data_dir()
         .map_err(|e| anyhow!("app_data_dir: {e}"))?;
+    jar_dir(&base, pkg_id, partition)
+}
+
+/// Where a page's data is kept, always a folder of the package's own: it is
+/// written to and deleted, so neither name may lead anywhere else.
+fn jar_dir(base: &std::path::Path, pkg_id: &str, partition: &str) -> Result<PathBuf> {
     let pkg_slug = pkg_id.replace('.', "-");
+    for name in [pkg_slug.as_str(), partition] {
+        if name.trim_matches(['.', ' ']).is_empty() || name.contains(['/', '\\', ':', '\0']) {
+            return Err(anyhow!("`{name}` can't be used as the name of a partition"));
+        }
+    }
     Ok(base.join("webjars").join(pkg_slug).join(partition))
 }
 
@@ -1116,6 +1215,20 @@ where
 
 #[cfg(test)]
 mod origin_tests {
+    #[test]
+    fn a_page_keeps_its_data_in_a_folder_of_its_package() {
+        let base = std::path::Path::new("/data");
+        assert_eq!(
+            super::jar_dir(base, "com.x.portal", "default").unwrap(),
+            base.join("webjars").join("com-x-portal").join("default")
+        );
+        assert!(super::jar_dir(base, "com.x.portal", "me@label.com").is_ok());
+        for bad in ["", ".", "..", ". .", "../other", "/etc", "a/b", "a\\b", "C:", "a\0b"] {
+            assert!(super::jar_dir(base, "com.x.portal", bad).is_err(), "{bad:?}");
+        }
+        assert!(super::jar_dir(base, "a/../b", "default").is_err());
+    }
+
     use super::{
         normalize_grant_origin, origin_allowed, origin_matches, OriginBlocked,
         WebviewPanesRegistry,

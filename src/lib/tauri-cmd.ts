@@ -6472,13 +6472,13 @@ export const changesRestore = (root: string, copy: string) =>
 	invoke<ChangesReply>('changes_restore', { root, copy });
 export const changesStartTracking = (root: string) =>
 	invoke<ChangesReply>('changes_start_tracking', { root });
-/** Runs the project's own hooks. Only from a press on Commit. */
 /** Who a commit in a shared project says made it. `email` may be empty. */
 export interface CommitAuthor {
 	name: string;
 	email: string;
 }
-/** The owner's runs the project's checks; follow `view.committing`. With `author`
+/** Only from a press on Commit. The owner's runs the project's own hooks; follow
+ *  `view.committing`. With `author`
  *  it is a member's: nothing of the project runs, and `committed` says so. */
 export const changesCommit = (root: string, request: CommitRequest, author?: CommitAuthor) =>
 	invoke<ChangesReply>('changes_commit', { root, request, ...(author && { author }) });

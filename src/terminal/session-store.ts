@@ -11,7 +11,8 @@
 
 import { create } from 'zustand';
 import { currentShare, listen } from '@/lib/transport';
-import { ptyTerminalList, settingsGet, type TerminalDescriptor } from '@/lib/tauri-cmd';
+import {
+	fsStat, ptyTerminalList, settingsGet, type TerminalDescriptor } from '@/lib/tauri-cmd';
 import { forgetActivity, recordActivity } from '@/terminal/agent-activity';
 import { recordEvent } from '@/terminal/session-log';
 import { RESUME_TERMINALS_KEY } from '@/lib/shell-profiles';
@@ -38,6 +39,12 @@ const SQL_DB_URL = 'sqlite:ikenga-terminal.sqlite';
 export type TerminalOwner =
 	| { kind: 'sidepane' }
 	| { kind: 'studio'; paneId: string; artifactPath: string };
+
+/** `folder`: how the folder it was to start in was found just before. */
+export interface StartError {
+	why: string;
+	folder: 'there' | 'missing' | 'unknown';
+}
 
 export interface TerminalTab {
 	id: string;
@@ -73,6 +80,13 @@ export interface TerminalTab {
 	mode?: 'persistent' | 'ephemeral';
 	status: 'spawning' | 'running' | 'exited' | 'error';
 	exitCode: number | null;
+	/** Over because Ikenga restarted: an agent waits to be told whether to go
+	 *  on. In memory only; `wasRunning` says it again after the next restart. */
+	waits?: boolean;
+	/** Why it couldn't be started. In memory only. */
+	startError?: StartError;
+	/** When its process started, while it runs and after. In memory only. */
+	startedAt?: number;
 	createdAt: number;
 	/** When the process ended, while it is over. Absent on a tab that ended
 	 *  before this was kept, or that was still running when the app closed. */
@@ -120,6 +134,8 @@ interface TerminalState {
 	setPtyId: (id: string, ptyId: string | null, mode?: 'persistent' | 'ephemeral') => void;
 	setMode: (id: string, mode: 'persistent' | 'ephemeral') => void;
 	setStatus: (id: string, status: TerminalTab['status'], exitCode?: number | null) => void;
+	/** It couldn't be started, and why. */
+	failStart: (id: string, why: unknown) => void;
 	/** A string id marks the agent live (`SessionStart`); `null` marks it
 	 *  ended (`SessionEnd`, PTY exit, restart). */
 	setClaudeSessionId: (id: string, sessionId: string | null) => void;
@@ -204,8 +220,8 @@ export function canResumeTab(
 }
 
 /** Closed and over: kept only so that reopening its tab can say so. */
-export const isPutAway = (t: Pick<TerminalTab, 'closed' | 'status'>): boolean =>
-	t.closed === true && (t.status === 'exited' || t.status === 'error');
+export const isPutAway = (t: Pick<TerminalTab, 'closed' | 'status' | 'waits'>): boolean =>
+	t.closed === true && !t.waits && (t.status === 'exited' || t.status === 'error');
 
 function serialize(tabs: TerminalTab[]): SerializedTab[] {
 	return tabs.map(
@@ -462,6 +478,27 @@ function forgetPrompt(id: string): void {
 	}));
 }
 
+class NotStarted extends Error {
+	constructor(readonly found: StartError) {
+		super(found.why);
+	}
+}
+
+const startErrorOf = (e: unknown): StartError =>
+	e instanceof NotStarted ? e.found : { why: errText(e), folder: 'unknown' };
+
+/** Whether the folder of `tab` is there. A process whose folder is gone starts
+ *  in the home folder instead, and nobody says so: an agent would go to work in
+ *  the wrong place. `unknown`: one this can't look at, or inside WSL. */
+async function folderOf(tab: TerminalTab): Promise<StartError['folder']> {
+	if (isWslTab(tab)) return 'unknown';
+	try {
+		return (await fsStat(tab.spec.cwd)).isDir ? 'there' : 'missing';
+	} catch (e) {
+		return /os error [23]\b|does not exist/i.test(errText(e)) ? 'missing' : 'unknown';
+	}
+}
+
 /**
  * The one way to get a tab's PTY: attaches when the tab carries a `ptyId`,
  * otherwise spawns. Single-flight per tab id (see `acquirePty`), so the
@@ -492,7 +529,17 @@ export function openTabPty(tab: TerminalTab, opts: { forceEphemeral?: boolean } 
 			const spawnOpts = buildSpawnOpts(tab, tab.id);
 			// `forceEphemeral`: an in-process PTY Rust can see (a seat's terminal,
 			// G-SEATS P-10), never the daemon.
-			return Pty.spawn(opts.forceEphemeral ? { ...spawnOpts, forceEphemeral: true } : spawnOpts);
+			const folder = await folderOf(tab);
+			if (folder === 'missing') {
+				throw new NotStarted({ why: `${tab.spec.cwd} isn’t there.`, folder });
+			}
+			try {
+				return await Pty.spawn(
+					opts.forceEphemeral ? { ...spawnOpts, forceEphemeral: true } : spawnOpts
+				);
+			} catch (e) {
+				throw new NotStarted({ why: errText(e), folder });
+			}
 		},
 		(pty) => {
 			const store = useTerminalStore.getState();
@@ -604,6 +651,13 @@ function toRestoredTab(
 	};
 }
 
+/** An agent that a restart stopped isn't started again by looking at it: going
+ *  on costs, and what it should do next is the person's to say. A shell is. */
+const waitIfAgent = (t: TerminalTab): TerminalTab =>
+	t.status === 'spawning' && t.spec.wrap && !t.ptyId && !getPty(t.id)
+		? { ...t, status: 'exited', exitCode: null, waits: true }
+		: t;
+
 /** Live PTYs by terminal id, or null when the list can't be read. */
 async function liveTerminalsById(): Promise<Map<string, TerminalDescriptor> | null> {
 	try {
@@ -617,11 +671,12 @@ async function liveTerminalsById(): Promise<Map<string, TerminalDescriptor> | nu
 
 async function respawnTab(tab: TerminalTab): Promise<void> {
 	if (tab.ptyId || getPty(tab.id)) return;
+	if (tab.waits) useTerminalStore.getState().setStatus(tab.id, 'spawning');
 	try {
 		await openTabPty(tab);
 	} catch (err) {
 		console.error('[session-store] auto-respawn failed for', tab.id, err);
-		useTerminalStore.getState().setStatus(tab.id, 'error');
+		useTerminalStore.getState().failStart(tab.id, err);
 	}
 }
 
@@ -638,7 +693,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 		const openIds = new Set(get().tabs.map((t) => t.id));
 		const restored = saved
 			.filter((p) => !openIds.has(p.id))
-			.map((p) => toRestoredTab(p, liveByTerminalId));
+			.map((p) => waitIfAgent(toRestoredTab(p, liveByTerminalId)));
 		set((s) => ({
 			tabs: [...s.tabs, ...restored],
 			activeId: s.activeId ?? restored[0]?.id ?? null,
@@ -648,7 +703,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 		const { resume } = await readResumeSetting();
 		if (resume) {
 			for (const tab of restored) {
-				if (tab.status === 'spawning') void respawnTab(tab);
+				if (tab.status === 'spawning' || tab.waits) void respawnTab(tab);
 			}
 		}
 	};
@@ -824,6 +879,14 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 								status,
 								exitCode,
 								endedAt: over ? (t.endedAt ?? Date.now()) : undefined,
+								startedAt:
+									status === 'running'
+										? (t.status === 'running' ? t.startedAt : Date.now())
+										: status === 'spawning'
+											? undefined
+											: t.startedAt,
+								waits: undefined,
+								startError: undefined,
 								// PTY exit ends the agent and any prompt; a (re)spawn
 								// starts from neither until its own hooks say so.
 								...(status === 'exited' || status === 'error' || status === 'spawning'
@@ -840,6 +903,11 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 				),
 			}));
 			persistDebounced();
+		},
+
+		failStart: (id, why) => {
+			get().setStatus(id, 'error');
+			set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, startError: startErrorOf(why) } : t)) }));
 		},
 
 		setClaudeSessionId: (id, sessionId) => {
@@ -947,7 +1015,9 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 				// Reconcile against the live PTY list before deciding to respawn.
 				const liveByTerminalId = await liveTerminalsById();
 
-				const restored = persisted.map((p) => toRestoredTab(p, liveByTerminalId));
+				// Waiting from the start: a pane that shows one must not start it
+				// before the setting below is read.
+				const restored = persisted.map((p) => waitIfAgent(toRestoredTab(p, liveByTerminalId)));
 				set({
 					tabs: restored,
 					activeId: restored[0]?.id ?? null,
@@ -959,7 +1029,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 				// means unfocused panes also get a PTY immediately, not when the
 				// user switches to them. Skipped when the user turns the setting off.
 				const { resume, error: resumeError } = await readResumeSetting();
-				if (resumeError && restored.some((t) => t.status === 'spawning') && !get().restoreError) {
+				if (resumeError && restored.some((t) => t.status === 'spawning' || t.waits) && !get().restoreError) {
 					set({
 						restoreError: {
 							message: `Couldn't read the "resume terminals" setting (${resumeError}), so your previous terminals weren't restarted. Open one to start it.`,
@@ -969,7 +1039,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 				}
 				if (resume) {
 					for (const tab of restored) {
-						if (tab.status === 'spawning') {
+						if (tab.status === 'spawning' || tab.waits) {
 							void respawnTab(tab);
 						}
 					}
