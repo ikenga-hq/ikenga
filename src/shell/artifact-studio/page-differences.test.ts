@@ -49,12 +49,36 @@ it('a sentence with bold words in it is one text', () => {
 
 it('says what else differs, and never "nothing" when something does', () => {
 	const css = (c: string) => page('<p>a</p>', `<style>p{color:${c}}</style>`);
-	expect(differencesOf(css('red'), css('blue'))).toEqual({ texts: [], also: ['Styles'] });
+	expect(differencesOf(css('red'), css('blue'))).toEqual({
+		texts: [],
+		tooDifferent: null,
+		also: ['Styles'],
+	});
 	const js = (n: number) => page(`<p>a</p><script>draw(${n})</script>`);
-	expect(differencesOf(js(1), js(2))).toEqual({ texts: [], also: ['Scripts'] });
+	expect(differencesOf(js(1), js(2))).toEqual({ texts: [], tooDifferent: null, also: ['Scripts'] });
 	expect(differencesOf(page('<img src="a.png">'), page('<img src="b.png">')).also).toEqual([
 		'Pictures',
 	]);
 	expect(differencesOf(page('<p id="a">a</p>'), page('<p id="b">a</p>')).also).toEqual(['Markup']);
-	expect(differencesOf(page('<p>a</p>'), page('<p>a</p>'))).toEqual({ texts: [], also: [] });
+	expect(differencesOf(page('<p>a</p>'), page('<p>a</p>'))).toEqual({
+		texts: [],
+		tooDifferent: null,
+		also: [],
+	});
 });
+
+it('gives up on two that share nothing, and still says what it knows', () => {
+	const cells = (of: string) =>
+		page(
+			`<table>${Array.from({ length: 8_000 }, (_, i) => `<tr><td>${of}${i}</td></tr>`).join('')}</table>`,
+			`<style>p{content:'${of}'}</style>`
+		);
+	const [a, b] = [cells('a'), cells('b')];
+	expect(differencesOf(a, b)).toEqual({
+		texts: [],
+		tooDifferent: { left: 8_000, right: 8_000 },
+		also: ['Styles'],
+	});
+	// As many texts, but few that differ: listed.
+	expect(differencesOf(a, a.replace('>a5<', '>x<')).texts).toHaveLength(1);
+}, 60_000);

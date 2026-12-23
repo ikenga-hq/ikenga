@@ -3,7 +3,11 @@ import { fsListenWatch, fsRead, fsUnwatch, fsWatch } from '@/lib/tauri-cmd';
 import { errorText } from '@/lib/work-lists/words';
 import { decodeForView } from '@/viewer/editing/text-document';
 
-/** The file's text to look at, read again whenever it changes. */
+/** An agent saves many times in a row. */
+const QUIET_FOR_MS = 1_000;
+
+/** The file's text to look at, read again once it has changed and then been left
+ *  alone for a moment. */
 export function useFileText(path: string): { text: string | null; problem: string | null } {
 	const [state, setState] = useState<{ path: string; text: string | null; problem: string | null }>(
 		{ path, text: null, problem: null }
@@ -12,6 +16,7 @@ export function useFileText(path: string): { text: string | null; problem: strin
 		let on = true;
 		let stop = () => {};
 		let turn = 0;
+		let quiet: ReturnType<typeof setTimeout> | undefined;
 		const read = async () => {
 			const mine = ++turn;
 			const next = await fsRead(path).then(
@@ -24,7 +29,10 @@ export function useFileText(path: string): { text: string | null; problem: strin
 		void (async () => {
 			try {
 				const id = await fsWatch(path);
-				const unlisten = await fsListenWatch(id, () => void read());
+				const unlisten = await fsListenWatch(id, () => {
+					clearTimeout(quiet);
+					if (on) quiet = setTimeout(() => void read(), QUIET_FOR_MS);
+				});
 				stop = () => {
 					unlisten();
 					void fsUnwatch(id);
@@ -36,6 +44,7 @@ export function useFileText(path: string): { text: string | null; problem: strin
 		})();
 		return () => {
 			on = false;
+			clearTimeout(quiet);
 			stop();
 		};
 	}, [path]);

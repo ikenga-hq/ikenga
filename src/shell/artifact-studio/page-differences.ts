@@ -16,6 +16,8 @@ export interface Difference {
 
 export interface Differences {
 	texts: Difference[];
+	/** How many texts each has, when they were too different to list. */
+	tooDifferent: { left: number; right: number } | null;
 	/** Not texts: "Styles", "Scripts", "Pictures". */
 	also: string[];
 }
@@ -59,12 +61,22 @@ function piecesOf(doc: Document): Piece[] {
 		out.push({ tag, text, under: heading ? null : under });
 		if (heading) under = text;
 	};
+	// The elements with something in them that stands on its own, found from the
+	// inside out: each is marked once, however deep the page is.
+	const splits = new Set<Element>();
+	/** The same, where a line break counts too. */
+	const breaks = new Set<Element>();
+	for (const el of doc.body?.querySelectorAll('*') ?? []) {
+		if (INLINE.has(el.localName)) continue;
+		const marks = el.localName === 'br' ? [breaks] : [breaks, splits];
+		for (const marked of marks) {
+			for (let up = el.parentElement; up && !marked.has(up); up = up.parentElement) marked.add(up);
+		}
+	}
 	const walk = (el: Element) => {
 		const tag = el.localName;
 		// Whole, when nothing in it stands on its own.
-		if (
-			![...el.querySelectorAll('*')].some((c) => !INLINE.has(c.localName) && c.localName !== 'br')
-		) {
+		if (!splits.has(el)) {
 			add(tag, el.textContent ?? '');
 			return;
 		}
@@ -73,10 +85,7 @@ function piecesOf(doc: Document): Piece[] {
 			if (n.nodeType === Node.TEXT_NODE) loose += n.textContent ?? '';
 			else if (n.nodeType === Node.ELEMENT_NODE) {
 				const child = n as Element;
-				const inline =
-					INLINE.has(child.localName) &&
-					![...child.querySelectorAll('*')].some((c) => !INLINE.has(c.localName));
-				if (inline && tidy(loose)) {
+				if (INLINE.has(child.localName) && !breaks.has(child) && tidy(loose)) {
 					loose += child.textContent ?? '';
 					continue;
 				}
@@ -95,8 +104,12 @@ function piecesOf(doc: Document): Piece[] {
 const all = (doc: Document, selector: string, of: (el: Element) => string) =>
 	[...doc.querySelectorAll(selector)].map(of).join('\n');
 
+/** Finding them takes time that grows with the square of what differs, and the
+ *  window stands still meanwhile. */
+const LIST_WITHIN_MS = 800;
+
 export function differencesOf(leftHtml: string, rightHtml: string): Differences {
-	if (leftHtml === rightHtml) return { texts: [], also: [] };
+	if (leftHtml === rightHtml) return { texts: [], tooDifferent: null, also: [] };
 	const read = (html: string) => {
 		const doc = new DOMParser().parseFromString(html, 'text/html');
 		const own = (el: Element) => tidy(el.textContent);
@@ -114,7 +127,7 @@ export function differencesOf(leftHtml: string, rightHtml: string): Differences 
 			styles,
 			scripts,
 			pictures,
-			rest: doc.documentElement.outerHTML,
+			rest: () => doc.documentElement.outerHTML,
 		};
 	};
 	const [l, r] = [read(leftHtml), read(rightHtml)];
@@ -133,16 +146,28 @@ export function differencesOf(leftHtml: string, rightHtml: string): Differences 
 		};
 	};
 
-	const gone: Piece[] = [];
+	let gone: Piece[] = [];
 	const flush = (come: Piece[]) => {
 		// What went and what came in one place, in order: the same part, changed.
-		while (gone.length > 0 || come.length > 0) {
-			const [a, b] = [gone[0], come[0]];
-			if (a && b && a.tag === b.tag) texts.push(describe('changed', gone.shift()!, come.shift()!));
-			else if (a && (!b || !come.some((c) => c.tag === a.tag)))
-				texts.push(describe('left', gone.shift()!, null));
-			else texts.push(describe('right', null, come.shift()!));
+		const ahead = new Map<string, number>();
+		for (const p of come) ahead.set(p.tag, (ahead.get(p.tag) ?? 0) + 1);
+		let [i, k] = [0, 0];
+		const next = () => {
+			const p = come[k++] as Piece;
+			ahead.set(p.tag, (ahead.get(p.tag) ?? 0) - 1);
+			return p;
+		};
+		while (i < gone.length || k < come.length) {
+			const [a, b] = [gone[i], come[k]];
+			if (a && b && a.tag === b.tag) {
+				texts.push(describe('changed', a, next()));
+				i++;
+			} else if (a && !ahead.get(a.tag)) {
+				texts.push(describe('left', a, null));
+				i++;
+			} else texts.push(describe('right', null, next()));
 		}
+		gone = [];
 	};
 	// One text that left one place and is in another has moved. Only if there is
 	// no doubt which: the same words twice could be anything.
@@ -151,7 +176,16 @@ export function differencesOf(leftHtml: string, rightHtml: string): Differences 
 		for (const p of ps) n.set(key(p), (n.get(key(p)) ?? 0) + 1);
 		return n;
 	};
-	const parts = diffArrays(l.pieces, r.pieces, { comparator: same });
+	const also = [
+		l.styles !== r.styles && 'Styles',
+		l.scripts !== r.scripts && 'Scripts',
+		l.pictures !== r.pictures && 'Pictures',
+	].filter((x): x is string => Boolean(x));
+
+	const parts = diffArrays(l.pieces, r.pieces, { comparator: same, timeout: LIST_WITHIN_MS });
+	if (!parts) {
+		return { texts, tooDifferent: { left: l.pieces.length, right: r.pieces.length }, also };
+	}
 	const [out, into] = [
 		count(parts.filter((p) => p.removed).flatMap((p) => p.value)),
 		count(parts.filter((p) => p.added).flatMap((p) => p.value)),
@@ -173,11 +207,6 @@ export function differencesOf(leftHtml: string, rightHtml: string): Differences 
 	}
 	flush([]);
 
-	const also = [
-		l.styles !== r.styles && 'Styles',
-		l.scripts !== r.scripts && 'Scripts',
-		l.pictures !== r.pictures && 'Pictures',
-	].filter((x): x is string => Boolean(x));
-	if (texts.length === 0 && also.length === 0 && l.rest !== r.rest) also.push('Markup');
-	return { texts, also };
+	if (texts.length === 0 && also.length === 0 && l.rest() !== r.rest()) also.push('Markup');
+	return { texts, tooDifferent: null, also };
 }

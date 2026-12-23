@@ -31,7 +31,7 @@ export function DifferenceList({
 	leftName: string;
 	rightName: string;
 }) {
-	const { texts, also } = useMemo(() => differencesOf(left, right), [left, right]);
+	const { texts, tooDifferent, also } = useMemo(() => differencesOf(left, right), [left, right]);
 	return (
 		<section aria-label="What’s different" className="flex min-h-0 flex-col gap-2">
 			<div className="flex items-baseline justify-between gap-2">
@@ -41,7 +41,14 @@ export function DifferenceList({
 				</span>
 			</div>
 			<div className="min-h-0 overflow-y-auto rounded-[var(--radius-lg)] border border-border bg-[var(--bg-surface)] text-[13px]">
-				{texts.length === 0 && also.length === 0 && (
+				{tooDifferent && (
+					<p className="px-4 py-3 text-muted-foreground">
+						The two are too different to list each text. {leftName} has{' '}
+						{plural(tooDifferent.left, 'text')}, {rightName} has{' '}
+						{plural(tooDifferent.right, 'text')}.
+					</p>
+				)}
+				{!tooDifferent && texts.length === 0 && also.length === 0 && (
 					<p className="px-4 py-3 text-muted-foreground">Nothing. The two files are the same.</p>
 				)}
 				{texts.length > 0 && (
@@ -65,7 +72,7 @@ export function DifferenceList({
 				)}
 				{also.length > 0 && (
 					<p className="border-t border-border-soft px-4 py-2 text-muted-foreground first:border-t-0">
-						{texts.length === 0 && 'The texts are the same. '}
+						{!tooDifferent && texts.length === 0 && 'The texts are the same. '}
 						Also different: {also.join(', ').toLowerCase()}.
 					</p>
 				)}

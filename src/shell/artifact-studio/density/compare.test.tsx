@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
 	disk: new Map<string, string>(),
 	watch: [] as (() => unknown)[],
+	reads: 0,
 	failRename: 0,
 	show: vi.fn(),
 	/** What the app's own data holds: id → page, contents. */
@@ -46,6 +47,7 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 		return [];
 	},
 	fsRead: async (p: string) => {
+		h.reads++;
 		const s = h.disk.get(p);
 		if (s === undefined) throw new Error(`not found: ${p}`);
 		return { bytes: Array.from(new TextEncoder().encode(s)), mime: 'text/html' };
@@ -232,12 +234,14 @@ it('the differences follow the files, and one that can’t be read isn’t "the 
 	await act(async () => {
 		for (const cb of h.watch) await cb();
 	});
-	expect(await screen.findByText('Nothing. The two files are the same.')).toBeTruthy();
+	expect(
+		await screen.findByText('Nothing. The two files are the same.', {}, { timeout: 3_000 })
+	).toBeTruthy();
 	h.disk.delete('/p/a.html');
 	await act(async () => {
 		for (const cb of h.watch) await cb();
 	});
-	expect(await screen.findByText(/Couldn’t compare them/)).toBeTruthy();
+	expect(await screen.findByText(/Couldn’t compare them/, {}, { timeout: 3_000 })).toBeTruthy();
 	expect(screen.queryByText(/are the same/)).toBeNull();
 });
 
@@ -340,3 +344,17 @@ it('put back: a new version, never over one that is there; deleting asks first',
 	await user.click(await screen.findByRole('button', { name: 'Delete copy' }));
 	await waitFor(() => expect(kept()).toHaveLength(0));
 });
+
+it('while an agent keeps saving, they are compared once it stops', async () => {
+	show('/p/a.html', '/p/a-v2.html');
+	await screen.findByText(/“a\.html” is “a-v2\.html” in a-v2/);
+	h.reads = 0;
+	for (let i = 0; i < 6; i++) {
+		h.disk.set('/p/a.html', `<h1>Save ${i}</h1>`);
+		h.watch[0]?.();
+		await new Promise((r) => setTimeout(r, 300));
+	}
+	expect(h.reads).toBe(0);
+	expect(await screen.findByText(/“Save 5” is/, {}, { timeout: 3_000 })).toBeTruthy();
+	expect(h.reads).toBe(1);
+}, 10_000);
