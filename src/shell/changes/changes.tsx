@@ -324,6 +324,7 @@ function ChangesPage({ root }: { root: string }) {
 	const notices = (
 		<Notices
 			view={view}
+			member={author !== null}
 			stale={query.isError ? { why: errorText(query.error), at: query.dataUpdatedAt } : null}
 			retry={() => void query.refetch()}
 		>
@@ -526,11 +527,14 @@ function nameOfRows(rows: readonly Row[]): string {
 
 function Notices({
 	view,
+	member,
 	stale,
 	retry,
 	children,
 }: {
 	view: ChangesView;
+	/** Commits here carry a name of their own. */
+	member: boolean;
 	stale: { why: string; at: number } | null;
 	retry: () => void;
 	children: ReactNode;
@@ -548,7 +552,7 @@ function Notices({
 				</Notice>
 			)}
 			{view.blocked && <Notice kind="warn" title={blockedWords(view.blocked)} />}
-			{!author && !view.identity && !view.blocked && (
+			{!member && !view.identity && !view.blocked && (
 				<Notice kind="plain" title="Git doesn’t know your name and email yet">
 					A commit carries both. Set them once in a terminal:
 					<code className="mt-2 block whitespace-pre-wrap rounded-[var(--radius-md)] border border-border bg-[var(--bg-sunken)] px-2.5 py-2 font-mono text-foreground">
