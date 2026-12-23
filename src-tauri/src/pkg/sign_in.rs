@@ -21,7 +21,7 @@ use std::sync::{Mutex, MutexGuard};
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use super::webview::jar_dir;
+use super::jars::Folders;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -49,6 +49,7 @@ type Choices = BTreeMap<String, BTreeMap<String, Choice>>;
 
 #[derive(Default)]
 pub struct SignIns {
+    pub folders: Folders,
     /// Those a page was made on in this run. What they hold is in use.
     opened: Mutex<HashSet<Jar>>,
 }
@@ -68,8 +69,8 @@ fn read(base: &Path) -> Result<Choices> {
 }
 
 /// Delete what is kept for one. Links in it are removed, not followed.
-fn delete(base: &Path, (pkg, partition): &Jar) -> Result<()> {
-    let dir = jar_dir(base, pkg, partition)?;
+fn delete(folders: &Folders, base: &Path, (pkg, partition): &Jar) -> Result<()> {
+    let dir = folders.own(base, pkg, partition)?;
     for folder in [dir.parent(), Some(dir.as_path())].into_iter().flatten() {
         match fs::symlink_metadata(folder) {
             Ok(m) if m.is_dir() => {}
@@ -82,15 +83,15 @@ fn delete(base: &Path, (pkg, partition): &Jar) -> Result<()> {
 }
 
 /// On Windows the engine of the run before can hold its files for a moment.
-fn delete_soon(base: &Path, jar: &Jar) -> Result<()> {
+fn delete_soon(folders: &Folders, base: &Path, jar: &Jar) -> Result<()> {
     let tries = if cfg!(windows) { 10 } else { 1 };
-    let mut last = delete(base, jar);
+    let mut last = delete(folders, base, jar);
     for _ in 1..tries {
         if last.is_ok() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
-        last = delete(base, jar);
+        last = delete(folders, base, jar);
     }
     last
 }
@@ -116,7 +117,7 @@ impl SignIns {
         if !can_choose() {
             return Err(anyhow!("there is no such choice on a Mac yet"));
         }
-        jar_dir(base, pkg, partition)?;
+        super::jars::check(partition)?;
         let _one_at_a_time = self.opened();
         let mut all = read(base)?;
         let of_pkg = all.entry(pkg.to_string()).or_default();
@@ -148,14 +149,16 @@ impl SignIns {
         match self.choice(base, pkg, partition) {
             Ok(Choice::Stay) => {}
             Ok(Choice::OutOnClose) => {
-                if let Err(e) = delete_soon(base, &jar) {
+                if let Err(e) = delete_soon(&self.folders, base, &jar) {
                     return failed(e);
                 }
             }
             Ok(Choice::Ask) => {
                 // Nothing is kept: there is nothing to ask.
-                if jar_dir(base, pkg, partition).is_ok_and(|d| d.exists()) {
-                    return Some(Wait::Ask);
+                match self.folders.own(base, pkg, partition) {
+                    Ok(dir) if dir.exists() => return Some(Wait::Ask),
+                    Ok(_) => {}
+                    Err(e) => return failed(e),
                 }
             }
             Err(e) => return failed(e),
@@ -173,10 +176,19 @@ impl SignIns {
             return Ok(());
         }
         if !stay {
-            delete_soon(base, &jar)?;
+            delete_soon(&self.folders, base, &jar)?;
         }
         opened.insert(jar);
         Ok(())
+    }
+
+    /// Sign out while no page is made yet, the question still open. False if one
+    /// was: then the engine has to do it (`clear_session`).
+    pub fn sign_out_unopened(&self, base: &Path, pkg: &str, partition: &str) -> Result<bool> {
+        if !can_choose() || self.opened().contains(&jar(pkg, partition)) {
+            return Ok(false);
+        }
+        self.answer(base, pkg, partition, false).map(|()| true)
     }
 
     /// Sign out of those that are to be when Ikenga closes: as it starts (it may not
@@ -197,7 +209,7 @@ impl SignIns {
                 if !closing && opened.contains(&jar) {
                     continue;
                 }
-                if let Err(e) = delete(base, &jar) {
+                if let Err(e) = delete(&self.folders, base, &jar) {
                     log::warn!("[sign_in] sign out of `{pkg}`: {e:#}");
                 }
             }
@@ -212,6 +224,12 @@ mod tests {
     const P: &str = "com.x.portal";
     const D: &str = "default";
 
+    fn ins() -> SignIns {
+        let ins = SignIns::default();
+        ins.folders.know([P, "com.x.other"].map(String::from));
+        ins
+    }
+
     struct Run {
         base: tempfile::TempDir,
         ins: SignIns,
@@ -220,7 +238,7 @@ mod tests {
         fn new() -> Self {
             Run {
                 base: tempfile::tempdir().unwrap(),
-                ins: SignIns::default(),
+                ins: ins(),
             }
         }
         fn base(&self) -> &Path {
@@ -229,7 +247,7 @@ mod tests {
         /// Ikenga is started again, however it ended.
         fn again(self) -> Self {
             Run {
-                ins: SignIns::default(),
+                ins: ins(),
                 ..self
             }
         }
@@ -237,14 +255,14 @@ mod tests {
         fn page(&self, pkg: &str, part: &str) -> Option<Wait> {
             let wait = self.ins.before_page(self.base(), pkg, part);
             if wait.is_none() {
-                let dir = jar_dir(self.base(), pkg, part).unwrap();
+                let dir = self.ins.folders.own(self.base(), pkg, part).unwrap();
                 fs::create_dir_all(&dir).unwrap();
                 fs::write(dir.join("cookies"), "sid").unwrap();
             }
             wait
         }
         fn signed_in(&self, pkg: &str, part: &str) -> bool {
-            let dir = jar_dir(self.base(), pkg, part).unwrap();
+            let dir = self.ins.folders.own(self.base(), pkg, part).unwrap();
             dir.join("cookies").exists()
         }
         fn choose(&self, c: Choice) {
@@ -309,7 +327,7 @@ mod tests {
         assert_eq!(run.page(P, D), None, "nothing is kept yet");
         for (stay, kept) in [(true, true), (false, false)] {
             let run = Run {
-                ins: SignIns::default(),
+                ins: ins(),
                 base: tempfile::tempdir().unwrap(),
             };
             run.choose(Choice::Ask);
@@ -321,6 +339,19 @@ mod tests {
             assert_eq!(run.signed_in(P, D), kept);
             assert_eq!(run.ins.before_page(run.base(), P, D), None);
         }
+    }
+
+    #[test]
+    fn signing_out_now_answers_the_question() {
+        let run = Run::new();
+        run.page(P, D);
+        run.choose(Choice::Ask);
+        assert!(!run.ins.sign_out_unopened(run.base(), P, D).unwrap());
+        assert!(run.signed_in(P, D), "the engine's to do");
+        let run = run.again();
+        assert!(run.ins.sign_out_unopened(run.base(), P, D).unwrap());
+        assert!(!run.signed_in(P, D));
+        assert_eq!(run.ins.before_page(run.base(), P, D), None);
     }
 
     #[test]
@@ -341,7 +372,7 @@ mod tests {
         // In the folder: the link goes, not what it leads to.
         run.page(P, D);
         run.choose(Choice::OutOnClose);
-        let dir = jar_dir(run.base(), P, D).unwrap();
+        let dir = run.ins.folders.own(run.base(), P, D).unwrap();
         std::os::unix::fs::symlink(&mine, dir.join("link")).unwrap();
         let run = run.again();
         assert_eq!(run.ins.before_page(run.base(), P, D), None);
@@ -354,7 +385,7 @@ mod tests {
             if at != dir {
                 fs::create_dir_all(mine.join(D)).unwrap();
             }
-            let ins = SignIns::default();
+            let ins = ins();
             assert!(matches!(
                 ins.before_page(run.base(), P, D),
                 Some(Wait::NotSignedOut { .. })

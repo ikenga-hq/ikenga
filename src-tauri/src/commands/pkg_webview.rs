@@ -260,12 +260,19 @@ pub async fn pkg_webview_set_rect(
 
 #[tauri::command]
 pub async fn pkg_webview_clear_session(
+    app: AppHandle,
     state: State<'_, WebviewPanesState>,
     pkg_id: String,
     pane_id: String,
 ) -> Result<(), String> {
     let panes = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || panes.clear_session(&pkg_id, &pane_id))
+    let base = data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if panes.sign_ins.sign_out_unopened(&base, &pkg_id, DEFAULT)? {
+            return Ok(());
+        }
+        panes.clear_session(&pkg_id, &pane_id)
+    })
         .await
         .map_err(|e| format!("{e}"))?
         .map_err(|e| format!("{e:#}"))

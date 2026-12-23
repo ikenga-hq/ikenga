@@ -47,6 +47,7 @@ pub mod file_watcher;
 #[cfg(feature = "desktop")]
 pub mod http_proxy;
 #[cfg(feature = "desktop")]
+pub mod jars;
 pub mod keep_awake;
 #[cfg(feature = "desktop")]
 pub mod kernel;

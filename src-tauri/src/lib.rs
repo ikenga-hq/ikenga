@@ -818,6 +818,17 @@ pub fn run() {
             if let Err(e) = kernel.boot() {
                 log::warn!("[pkg_kernel] boot failed (continuing): {e:#}");
             }
+            // Before any other can be installed: see `pkg::jars`.
+            match kernel.installed_ids() {
+                Ok(ids) => {
+                    let folders = &webview_panes_reg.sign_ins.folders;
+                    folders.know(ids);
+                    if let Ok(base) = app.path().app_data_dir() {
+                        folders.settle(&base);
+                    }
+                }
+                Err(e) => log::warn!("[jars] {e:#}"),
+            }
             // Auto-install bundled built-in packages (com.ikenga.iyke, …).
             // Skips anything already in pkg_installed, so this runs every
             // boot but only does work on first launch / after uninstall.
