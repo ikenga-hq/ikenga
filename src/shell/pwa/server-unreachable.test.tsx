@@ -14,8 +14,8 @@ describe('<ServerUnreachable />', () => {
 	it('says the server is unreachable, and retries on click', async () => {
 		const onRetry = vi.fn();
 		render(<ServerUnreachable onRetry={onRetry} />);
-		expect(screen.getByRole('alert').textContent).toMatch(/Can't reach the Ikenga server/);
-		await userEvent.setup().click(screen.getByRole('button', { name: 'Retry' }));
+		expect(screen.getByRole('heading', { name: 'Couldn’t reach localhost' })).toBeTruthy();
+		await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }));
 		expect(onRetry).toHaveBeenCalledTimes(1);
 	});
 
@@ -23,11 +23,11 @@ describe('<ServerUnreachable />', () => {
 		vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
 		const onRetry = vi.fn();
 		render(<ServerUnreachable onRetry={onRetry} />);
-		expect(screen.getByRole('alert').textContent).toMatch(/This device is offline/);
+		expect(screen.getByRole('heading', { name: 'You’re offline' })).toBeTruthy();
 		act(() => {
 			window.dispatchEvent(new Event('online'));
 		});
 		expect(onRetry).toHaveBeenCalledTimes(1);
-		expect(screen.getByRole('alert').textContent).not.toMatch(/This device is offline/);
+		expect(screen.queryByRole('heading', { name: 'You’re offline' })).toBeNull();
 	});
 });

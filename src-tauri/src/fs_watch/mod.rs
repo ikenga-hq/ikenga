@@ -542,6 +542,8 @@ mod tests {
                 Ok(file.to_str().unwrap()),
                 "replaced {n} times"
             );
+            // The debouncer may tell of one change twice, a window apart.
+            while rx.recv_timeout(DEBOUNCE_WINDOW * 3).is_ok() {}
         }
         std::fs::write(root.join("other.ts"), "1").unwrap();
         assert!(

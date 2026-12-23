@@ -37,12 +37,22 @@ export async function mountViewerRoot(
 	path: string,
 	html: string
 ): Promise<{ handle: ViewerHandle; file: string }> {
+	const { handle, file } = await mountRoot(path, html, (root) => viewerServe(root, path));
+	return { handle, file };
+}
+
+/** The same, for any way to mount a root. */
+export async function mountRoot(
+	path: string,
+	html: string,
+	mount: (root: string) => Promise<ViewerHandle>
+): Promise<{ handle: ViewerHandle; file: string; root: string }> {
 	const { root, file } = await resolveViewerRoot(path, html);
 	try {
-		return { handle: await viewerServe(root, path), file };
+		return { handle: await mount(root), file, root };
 	} catch (err) {
 		const own = dirname(path);
 		if (root === own) throw err;
-		return { handle: await viewerServe(own, path), file: basename(path) };
+		return { handle: await mount(own), file: basename(path), root: own };
 	}
 }

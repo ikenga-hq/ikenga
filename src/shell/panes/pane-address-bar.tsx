@@ -15,6 +15,7 @@ import { IconButton } from '@/components/ui/icon-button';
 import { Input } from '@/components/ui/input';
 import { EffectiveContextMenu } from '@/shell/menu/effective-context-menu';
 import { formatPaneAddressForDisplay, parsePaneAddress } from '@/lib/panes/pane-address';
+import { inProject } from '@/lib/panes/close-matches';
 import { resolveArtifactAddress } from '@/lib/panes/pane-address-resolver';
 import type { LeafNode, PaneId, PaneView } from '@/lib/panes/types';
 import { usePaneHistory } from '@/lib/panes/use-pane-history';
@@ -22,12 +23,14 @@ import { usePaneStore } from '@/lib/panes/pane-store';
 import { guardedCloseTab } from '@/lib/panes/unsaved-guard';
 import { useDragState } from '@/lib/panes/drag-state';
 import { beginPointerDrag } from '@/lib/panes/pointer-drag';
+import { useShellStore } from '@/lib/shell/shell-store';
 import { usePathToManifestId, usePinsStore } from '@/lib/shell/pins-store';
 import { PinArtifactDialog } from './pin-artifact-dialog';
 import { PaneTools } from './pane-toolbar';
 import { viewLabel } from './pane-view-label';
 import { usePaneDisplayNameResolver } from './use-pane-display-names';
 import { AllTabs } from './all-tabs';
+import { useMissingFiles } from './not-found';
 import { NewTabMenu, useAnchorRect } from './new-tab-menu';
 import { copyText } from '@/lib/clipboard';
 
@@ -58,6 +61,7 @@ export function PaneAddressBar({ paneId, view, leaf, mergedTools }: PaneAddressB
 	const address = formatPaneAddressForDisplay(view, pathToManifestId) ?? '';
 	const [draft, setDraft] = useState(address);
 	const [invalid, setInvalid] = useState(false);
+	const missing = useMissingFiles((s) => view.kind === 'artifact' && s.paths[view.path] === true);
 	const inputRef = useRef<HTMLInputElement | null>(null);
 
 	// External navigations (sidebar click, command palette, back/forward)
@@ -83,7 +87,14 @@ export function PaneAddressBar({ paneId, view, leaf, mergedTools }: PaneAddressB
 		// `ikenga://artifact/<id>` keeps the literal URI in `path` after
 		// parsing — resolve to the on-disk path before navigating. Other
 		// address shapes pass through unchanged.
-		const { view: resolved, resolved: needed } = await resolveArtifactAddress(parsed);
+		const here =
+			parsed.kind === 'artifact'
+				? {
+						...parsed,
+						path: inProject(parsed.path, useShellStore.getState().activeProject?.root_path),
+					}
+				: parsed;
+		const { view: resolved, resolved: needed } = await resolveArtifactAddress(here);
 		if (!resolved) {
 			// Resolver only returns null when it actually tried (an `ikenga://`
 			// id with no matching pin). Treat that the same as a parse fail.
@@ -233,10 +244,11 @@ export function PaneAddressBar({ paneId, view, leaf, mergedTools }: PaneAddressB
 					spellCheck={false}
 					autoCorrect="off"
 					autoCapitalize="off"
-					aria-invalid={invalid || undefined}
+					aria-invalid={invalid || missing || undefined}
 					aria-label="Address"
 					className={cn(
 						'pane-address-text ml-1 h-6 flex-1 rounded-sm px-2 py-0 font-mono text-xs',
+						missing && 'border-[var(--danger-mark)]',
 						invalid && 'border-destructive ring-2 ring-destructive/40'
 					)}
 				/>

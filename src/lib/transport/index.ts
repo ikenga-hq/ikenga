@@ -199,6 +199,27 @@ export function onShareModeChange(listener: (s: ShareSelection | null) => void):
 	return () => shareListeners.delete(listener);
 }
 
+let endedShare: ShareSelection | null = null;
+const shareEndListeners = new Set<(s: ShareSelection) => void>();
+
+/** Be told when the server says that this tab's share no longer exists for this
+ *  person (now, if it already has). Returns the unsubscribe. */
+export function onShareEnded(listener: (s: ShareSelection) => void): () => void {
+	shareEndListeners.add(listener);
+	if (endedShare) listener(endedShare);
+	return () => shareEndListeners.delete(listener);
+}
+
+/** The broker's words when a membership was removed, or ran out
+ *  (`access::share::select_membership`). */
+const SHARE_GONE = /no such shared project|access to this shared project has expired/;
+
+function noteShareRefusal(share: ShareSelection, status: number, error: string): void {
+	if (endedShare || (status !== 404 && status !== 403) || !SHARE_GONE.test(error)) return;
+	endedShare = share;
+	for (const l of shareEndListeners) l(share);
+}
+
 /** `share=<owner>/<project>` for a WebSocket URL, or `''` outside a share. */
 export function shareQueryParam(): string {
 	const s = currentShare();
@@ -216,6 +237,8 @@ export function withShareQuery(url: string): string {
 export function __resetShareModeForTests(): void {
 	shareSelection = undefined;
 	shareListeners.clear();
+	endedShare = null;
+	shareEndListeners.clear();
 }
 
 export class TauriTransport implements RpcTransport {
@@ -307,6 +330,7 @@ export class WebRemoteTransport implements RpcTransport {
 			// HTML 502 from a proxy, a plain-text 413, a bodiless reply).
 			const refusal = await readRefusal(res);
 			if (refusal) {
+				if (share) noteShareRefusal(share, res.status, refusal.error);
 				const err = new Error(refusal.error);
 				if (refusal.errorData) Object.assign(err, refusal.errorData);
 				throw err;

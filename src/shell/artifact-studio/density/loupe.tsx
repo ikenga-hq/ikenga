@@ -17,6 +17,7 @@ import { useCommands } from '@/lib/keymap/dispatcher';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { pathKey } from '@/lib/paths/spelling';
 import { useRecordRecentArtifact } from '@/lib/shell/artifact-grid-recent-artifacts';
+import { BothPages } from '@/shell/artifact-studio/both-pages';
 import { CommentCard } from '@/shell/artifact-studio/comment-card';
 import { CommentPins } from '@/shell/artifact-studio/comment-pins';
 import { useComments } from '@/shell/artifact-studio/comments';
@@ -34,6 +35,7 @@ import { StudioPromoteDialog } from '@/shell/artifact-studio/studio-promote-dial
 import { StudioSourceEditor } from '@/shell/artifact-studio/studio-source-editor';
 import { StudioTextEditMode } from '@/shell/artifact-studio/studio-text-edit-mode';
 import { UnplacedEdits, useUnplacedEdits } from '@/shell/artifact-studio/unplaced-edits';
+import { usePageText } from '@/shell/artifact-studio/use-page-text';
 import { useWide } from '@/shell/artifact-studio/use-wide';
 import { useVersions, VersionStrip } from '@/shell/artifact-studio/version-strip';
 import { useMayNot } from '@/shell/automations/use-access';
@@ -66,6 +68,7 @@ export function StudioLoupe({ path, paneId }: StudioLoupeProps) {
 	const source = dirty || !doc.blocked ? doc.draft : doc.viewText;
 	const [typing, setTyping] = useState(false);
 	const unplaced = useUnplacedEdits(path);
+	const onPage = usePageText(path, doc, typing);
 	const edit = (next: string) => {
 		if (doc.blocked) return;
 		doc.startEdit();
@@ -79,8 +82,7 @@ export function StudioLoupe({ path, paneId }: StudioLoupeProps) {
 	useEffect(() => {
 		if (typing) startEdit();
 	}, [typing, startEdit]);
-	// Edits from before (another tab, a restart) are here, but the page on
-	// screen is the file.
+	// Edits from before: another tab, a restart.
 	const loaded = doc.load.kind === 'ready';
 	const [broughtBack, setBroughtBack] = useState(false);
 	const dirtyRef = useRef(dirty);
@@ -101,6 +103,17 @@ export function StudioLoupe({ path, paneId }: StudioLoupeProps) {
 	const [splitOpen, setSplitOpen] = useState(false);
 	const [pick, setPick] = useState<{ pick: PickResult; at: { x: number; y: number } } | null>(null);
 	const { box, wide } = useWide(BESIDE_FROM);
+	const theirs = dirty && doc.conflict?.kind === 'changed' ? doc.conflict.theirs : null;
+	const [pagesAsked, setPagesAsked] = useState(false);
+	const both = pagesAsked && theirs !== null;
+	const { anew } = onPage;
+	const wasBoth = useRef(false);
+	useEffect(() => {
+		if (theirs === null) setPagesAsked(false);
+		// The page itself is on screen again, without what was typed on it.
+		if (wasBoth.current && !both) anew();
+		wasBoth.current = both;
+	}, [theirs, both, anew]);
 
 	const comments = useComments(path);
 	const sending = useSendTo(path, paneId);
@@ -191,7 +204,13 @@ export function StudioLoupe({ path, paneId }: StudioLoupeProps) {
 				}
 				style={{ width: SCREENS[screen].width ?? undefined }}
 			>
-				<Renderer path={path} paneId={paneId} density="loupe" source="pane" />
+				<Renderer
+					path={path}
+					paneId={paneId}
+					density="loupe"
+					source="pane"
+					unsaved={onPage.unsaved}
+				/>
 				<CommentPins
 					key={path}
 					comments={comments.all ?? []}
@@ -212,7 +231,10 @@ export function StudioLoupe({ path, paneId }: StudioLoupeProps) {
 						key={path}
 						paneId={paneId}
 						source={source}
-						onEdit={edit}
+						onEdit={(next) => {
+							onPage.typed(next);
+							edit(next);
+						}}
 						onTyping={setTyping}
 						onUnplaced={unplaced.set}
 					/>
@@ -331,7 +353,12 @@ export function StudioLoupe({ path, paneId }: StudioLoupeProps) {
 				]}
 				panel={wide ? null : { open: showTabs, toggle: () => setShowTabs((v) => !v) }}
 			/>
-			<FileNotices path={path} doc={doc} asking={dirty || typing} />
+			<FileNotices
+				path={path}
+				doc={doc}
+				asking={dirty || typing}
+				pages={{ shown: both, toggle: () => setPagesAsked((v) => !v) }}
+			/>
 			{doc.saveState.kind === 'error' && (
 				<StudioNotice
 					state="studio-save-error"
@@ -357,9 +384,7 @@ export function StudioLoupe({ path, paneId }: StudioLoupeProps) {
 				</StudioNotice>
 			)}
 			{broughtBack && dirty && !doc.conflict && (
-				<StudioNotice state="studio-brought-back">
-					Your unsaved edits are back. The page shows them after you save.
-				</StudioNotice>
+				<StudioNotice state="studio-brought-back">Your unsaved edits are back.</StudioNotice>
 			)}
 			{notKept && dirty && (
 				<StudioNotice state="studio-not-kept">
@@ -369,37 +394,41 @@ export function StudioLoupe({ path, paneId }: StudioLoupeProps) {
 			<InterruptedSwap found={versions} />
 			<UnplacedEdits edits={unplaced.edits} onDismiss={(id) => unplaced.set(id, null)} />
 			<div className="min-h-0 flex-1 overflow-hidden">
-				<PanelGroup direction="horizontal" autoSaveId="studio-page">
-					{/* Both stay mounted in a narrow pane: hiding the page would lose
+				{theirs !== null && both ? (
+					<BothPages path={path} paneId={paneId} wide={wide} theirs={theirs} mine={doc.draft} />
+				) : (
+					<PanelGroup direction="horizontal" autoSaveId="studio-page">
+						{/* Both stay mounted in a narrow pane: hiding the page would lose
 					    what is being typed in it. */}
-					<Panel
-						id="page"
-						order={1}
-						defaultSize={66}
-						minSize={30}
-						className={!wide && showTabs ? 'hidden' : undefined}
-						style={wide ? undefined : { flex: '1 1 100%' }}
-					>
-						{page}
-					</Panel>
-					<PanelResizeHandle
-						className={
-							wide
-								? 'w-px bg-border outline-none hover:bg-[var(--edge)] focus-visible:bg-ring'
-								: 'hidden'
-						}
-					/>
-					<Panel
-						id="about"
-						order={2}
-						defaultSize={34}
-						minSize={22}
-						className={!wide && !showTabs ? 'hidden' : undefined}
-						style={wide ? undefined : { flex: '1 1 100%' }}
-					>
-						{rail}
-					</Panel>
-				</PanelGroup>
+						<Panel
+							id="page"
+							order={1}
+							defaultSize={66}
+							minSize={30}
+							className={!wide && showTabs ? 'hidden' : undefined}
+							style={wide ? undefined : { flex: '1 1 100%' }}
+						>
+							{page}
+						</Panel>
+						<PanelResizeHandle
+							className={
+								wide
+									? 'w-px bg-border outline-none hover:bg-[var(--edge)] focus-visible:bg-ring'
+									: 'hidden'
+							}
+						/>
+						<Panel
+							id="about"
+							order={2}
+							defaultSize={34}
+							minSize={22}
+							className={!wide && !showTabs ? 'hidden' : undefined}
+							style={wide ? undefined : { flex: '1 1 100%' }}
+						>
+							{rail}
+						</Panel>
+					</PanelGroup>
+				)}
 			</div>
 			<VersionStrip path={path} found={versions} mayNotWrite={mayNotEdit} onPick={openHere} />
 			<StudioPromoteDialog

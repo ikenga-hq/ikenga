@@ -49,6 +49,8 @@ import { capsReconnectAllowed, handleAccessClose } from './ws-close';
  *  are mounted for the life of the page, so a socket that stopped retrying
  *  would silently kill every live view. */
 const MAX_BACKOFF_MS = 30_000;
+/** This socket in the connection line's state. */
+const SOCKET_ID = 'events';
 
 export type OpenEventsSocket = () => WebSocket;
 export type EventHandler = (event: { event: string; payload: unknown }) => void;
@@ -87,6 +89,7 @@ export class EventsSocketClient {
 	private open = false;
 	private attempt = 0;
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+	private forgetRetry: (() => void) | null = null;
 	/** Whether this client has been connected before — a later open is a
 	 *  reconnect, after which missed events are hinted. */
 	private connectedOnce = false;
@@ -211,7 +214,7 @@ export class EventsSocketClient {
 			this.open = true;
 			this.attempt = 0;
 			this.pingUnsupported = false;
-			connectionStateStore.socketConnected('events');
+			connectionStateStore.socketConnected(SOCKET_ID);
 			const names = [...this.listeners.keys()];
 			if (names.length > 0) ws.send(JSON.stringify({ type: 'subscribe', events: names }));
 			if (this.connectedOnce) this.dispatch(NOTIFICATIONS_EVENT, NOTIFICATIONS_REFETCH);
@@ -312,13 +315,26 @@ export class EventsSocketClient {
 		if (this.reconnectTimer) return;
 		this.attempt += 1;
 		const delay = Math.min(1000 * 2 ** (this.attempt - 1), MAX_BACKOFF_MS);
-		this.reconnectTimer = setTimeout(() => {
-			this.reconnectTimer = null;
-			this.connect();
-		}, delay);
+		// Only once it has worked: a server too old for this channel isn't down.
+		if (this.connectedOnce) connectionStateStore.socketDisconnected(SOCKET_ID, this.attempt, delay);
+		this.reconnectTimer = setTimeout(() => this.retry(), delay);
+		this.forgetRetry ??= connectionStateStore.onRetryNow(SOCKET_ID, () => {
+			if (!this.reconnectTimer) return false;
+			clearTimeout(this.reconnectTimer);
+			this.retry();
+			return true;
+		});
+	}
+
+	private retry(): void {
+		this.reconnectTimer = null;
+		this.connect();
 	}
 
 	private close(): void {
+		this.forgetRetry?.();
+		this.forgetRetry = null;
+		if (this.connectedOnce) connectionStateStore.socketConnected(SOCKET_ID);
 		if (this.reconnectTimer) {
 			clearTimeout(this.reconnectTimer);
 			this.reconnectTimer = null;

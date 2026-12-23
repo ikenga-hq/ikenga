@@ -6,13 +6,14 @@
 import { ViewerRouter } from '@/viewer/auto-router';
 import type { Renderer, RendererMountProps } from './types';
 
-function HtmlRendererComponent({ path, paneId, density, source }: RendererMountProps) {
+function HtmlRendererComponent({ path, paneId, density, source, unsaved }: RendererMountProps) {
 	return (
 		<ViewerRouter
 			path={path}
 			source={source ?? 'pane'}
 			paneId={paneId}
 			chromeless={density !== 'grid'}
+			unsaved={unsaved}
 		/>
 	);
 }

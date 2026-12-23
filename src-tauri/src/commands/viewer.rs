@@ -36,18 +36,62 @@ pub async fn viewer_serve(
     #[allow(non_snake_case)] rootDir: String,
     #[allow(non_snake_case)] filePath: String,
 ) -> Result<ViewerHandle, String> {
-    let resolved = resolve_allowlisted(&rootDir).map_err(|e| e.to_string())?;
+    let (root, file, projects, home) = checked(&db, &rootDir, &filePath).await?;
+    let (url, token) = register_checked(&manager, root, &file, &projects, home.as_deref())?;
+    Ok(ViewerHandle { url, token })
+}
+
+type Checked = (PathBuf, PathBuf, Vec<PathBuf>, Option<PathBuf>);
+
+/// The root and the page, allowed and there; the project roots; the home.
+async fn checked(db: &PaDb, root_dir: &str, file_path: &str) -> Result<Checked, String> {
+    let resolved = resolve_allowlisted(root_dir).map_err(|e| e.to_string())?;
     if !resolved.is_dir() {
         return Err(format!("not a directory: {}", resolved.display()));
     }
-    let file = resolve_allowlisted(&filePath).map_err(|e| e.to_string())?;
+    let file = resolve_allowlisted(file_path).map_err(|e| e.to_string())?;
     if !file.is_file() {
         return Err(format!("not a file: {}", file.display()));
     }
-    let projects = viewer_guard::project_roots(&db).await;
+    let projects = viewer_guard::project_roots(db).await;
     let home = crate::platform::home_dir().and_then(|h| h.canonicalize().ok());
-    let (url, token) = register_checked(&manager, resolved, &file, &projects, home.as_deref())?;
-    Ok(ViewerHandle { url, token })
+    Ok((resolved, file, projects, home))
+}
+
+/// The person at this computer; the daemon tells its callers apart.
+const HERE: &str = "";
+
+/// Show a page with unsaved `text` ([`crate::viewer_draft`]). With `token`: keep
+/// that one open, with `text` if there is any.
+#[tauri::command]
+pub async fn viewer_draft(
+    manager: State<'_, Arc<ViewerServerManager>>,
+    db: State<'_, Arc<PaDb>>,
+    #[allow(non_snake_case)] rootDir: String,
+    #[allow(non_snake_case)] filePath: String,
+    text: Option<String>,
+    token: Option<String>,
+) -> Result<ViewerHandle, String> {
+    let (root, file, projects, home) = checked(&db, &rootDir, &filePath).await?;
+    let scope = viewer_guard::resolve_mount(&root, &file, &projects, home.as_deref())?;
+    let token = match token {
+        Some(token) => {
+            manager.drafts().keep(HERE, &token, &file, text)?;
+            token
+        }
+        None => {
+            let text = text.ok_or("viewer_draft: `text` is required")?;
+            let token = crate::server::viewer::random_token_hex(32);
+            manager
+                .drafts()
+                .make(HERE, token.clone(), root, scope, file, text)?;
+            token
+        }
+    };
+    Ok(ViewerHandle {
+        url: format!("{}/{token}/", crate::viewer_server::VIEWER_PATH_PREFIX),
+        token,
+    })
 }
 
 /// Bound `root` for the page `file` (both canonical) and register the mount.
@@ -74,8 +118,13 @@ pub async fn viewer_stop(
     manager: State<'_, Arc<ViewerServerManager>>,
     token: String,
 ) -> Result<(), String> {
-    manager.unregister(&token);
-    Ok(())
+    match manager.drafts().stop(HERE, &token) {
+        Some(stopped) => stopped,
+        None => {
+            manager.unregister(&token);
+            Ok(())
+        }
+    }
 }
 
 /// Bound port of the shared viewer server. Returned to the FE so dev mode
@@ -131,6 +180,64 @@ mod tests {
         fs::write(home.join("proj/.ssh/x"), "SECRET").unwrap();
         fs::write(home.join("proj/sub/.claude/y"), "SECRET").unwrap();
         World { _dir: dir, home }
+    }
+
+    /// The unsaved page gets exactly what the saved one gets, but for the text
+    /// and what is about caching a file.
+    #[tokio::test]
+    async fn a_draft_is_served_as_the_saved_page_is() {
+        let w = world();
+        let m = ViewerServerManager::new();
+        let (proj, page) = (w.home.join("proj"), w.home.join("proj/pages/p.html"));
+        let url = mount(&m, &proj, &page, &[proj.clone()], &w.home).unwrap();
+        m.drafts()
+            .make(
+                HERE,
+                "draft".into(),
+                proj,
+                viewer_guard::MountScope::Tree,
+                page,
+                "<head></head><p>unsaved</p>".into(),
+            )
+            .unwrap();
+        let app = m.viewer_router();
+        let headers = |uri: String| {
+            let app = app.clone();
+            async move {
+                let req = Request::builder()
+                    .uri(uri)
+                    .header("host", "localhost:47821")
+                    .body(Body::empty())
+                    .unwrap();
+                let mut h = app.oneshot(req).await.unwrap().headers().clone();
+                let cache = h.remove("cache-control").unwrap();
+                for of_a_file in ["etag", "last-modified", "accept-ranges", "content-length"] {
+                    h.remove(of_a_file);
+                }
+                (h, cache)
+            }
+        };
+        let (saved, _) = headers(format!("{url}pages/p.html")).await;
+        let (draft, cache) = headers("/__viewer/draft/pages/p.html".into()).await;
+        assert_eq!(draft, saved);
+        assert!(saved.contains_key("content-security-policy"));
+        assert_eq!(saved["referrer-policy"], "no-referrer");
+        assert_eq!(cache, "no-store");
+
+        let (_, body) = status(&app, "/__viewer/draft/pages/p.html").await;
+        assert!(body.contains("unsaved") && body.contains("ikenga-artifact-bridge-injected"));
+        // Its styles come from disk, and what a mount hides stays hidden.
+        let (_, css) = status(&app, "/__viewer/draft/_shared/t.css").await;
+        assert_eq!(css, "a{}");
+        assert_eq!(
+            status(&app, "/__viewer/draft/.env").await.0,
+            StatusCode::NOT_FOUND
+        );
+        m.drafts().stop(HERE, "draft").unwrap().unwrap();
+        assert_eq!(
+            status(&app, "/__viewer/draft/pages/p.html").await.0,
+            StatusCode::NOT_FOUND
+        );
     }
 
     fn mount(

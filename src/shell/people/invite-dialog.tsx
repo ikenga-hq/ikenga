@@ -17,7 +17,7 @@ import {
 	filePathProblem,
 	type InviteView,
 	type MemberRole,
-	ROLE_CHOICES,
+	roleChoices,
 	roleSentence,
 	useRoles,
 } from './members-model';
@@ -177,7 +177,7 @@ export function InviteDialog({
 						<RadioCards
 							legend="Role"
 							value={form.role}
-							options={ROLE_CHOICES}
+							options={roleChoices(form.scope, roles)}
 							// A Guest's access always ends, so "Never" goes when Guest is chosen.
 							onChange={(role) =>
 								set({

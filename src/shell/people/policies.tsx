@@ -24,7 +24,7 @@ import { SettingsBody, SettingsCard, SettingsRow } from '@/shell/settings/sectio
 
 import { D05_FOCUS } from './focus';
 import { PeopleTabs } from './frame';
-import { useAccessStatus, useTabProject } from './members-model';
+import { filesTrust, useAccessStatus, useTabProject } from './members-model';
 import {
 	CELL,
 	CELL_QUIET,
@@ -210,7 +210,11 @@ function RoleTable({
 					<tr key={cap} className={ROW}>
 						<th scope="row" className={cn(CELL, 'min-w-52 font-normal')}>
 							<span className="block font-medium">{CAP_WORDS[cap].label}</span>
-							<span className="block text-xs text-muted-foreground">{CAP_WORDS[cap].sub}</span>
+							<span className="block text-xs text-muted-foreground">
+								{CAP_WORDS[cap].sub}
+								{/* Said before it is turned on, as that applies at once. */}
+								{cap === 'dispatch' && onToggle && `. ${filesTrust('project')}`}
+							</span>
 						</th>
 						{ROLES.map((role) => {
 							const value = matrix[role][cap];

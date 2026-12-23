@@ -1327,6 +1327,39 @@ pub(crate) mod tests {
             assert_eq!(e.code, Code::Gone);
         }
 
+        /// Someone without a live invitation learns nothing about names: one
+        /// that is taken and one that is free get the same answer.
+        #[tokio::test]
+        async fn without_an_invitation_a_taken_name_reads_like_a_free_one() {
+            let f = fx().await;
+            let meta = RequestMeta::default();
+            accept(&f.host, &token(&f, true).await, new_form("tomi"), &meta, now_ms())
+                .await
+                .unwrap();
+            // The live invitation is the only thing that tells them apart.
+            let live = token(&f, true).await;
+            let taken = accept(&f.host, &live, new_form("tomi"), &meta, now_ms())
+                .await
+                .unwrap_err();
+            assert_eq!(taken.code, Code::Conflict);
+            let revoked = token(&f, true).await;
+            sqlx::query("UPDATE invites SET revoked_at = 1 WHERE accepted_at IS NULL")
+                .execute(f.host.store.pool())
+                .await
+                .unwrap();
+            for dead in [revoked.as_str(), live.as_str(), "iki1.nope", ""] {
+                let mut answers = Vec::new();
+                for name in ["tomi", "nobody-yet"] {
+                    let e = accept(&f.host, dead, new_form(name), &meta, now_ms())
+                        .await
+                        .unwrap_err();
+                    answers.push((e.code, e.message.clone()));
+                }
+                assert_eq!(answers[0].0, Code::Gone, "{dead}");
+                assert_eq!(answers[0], answers[1], "{dead}");
+            }
+        }
+
         /// A-26: a failure after `create_in` rolls everything back — no
         /// account row, no host user, the invite unaccepted.
         #[tokio::test]
