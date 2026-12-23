@@ -11,7 +11,9 @@ import { useEffect, useState } from 'react';
 
 import { ActionBar } from '@/components/pkg/actions/action-bar';
 import { PkgIframeHost } from '@/components/pkg/pkg-iframe-host';
+import { PkgWebviewRoute } from '@/components/pkg/pkg-webview-route';
 import { listSkillActions, pkgKernelStatus } from '@/lib/tauri-cmd';
+import { usePaneScope } from '@/shell/panes/views/route-view';
 
 export const Route = createFileRoute('/pkg/$pkgId/')({
 	component: PkgRouteIndex,
@@ -28,6 +30,7 @@ interface UiRouteEntry {
 type State =
 	| { kind: 'loading' }
 	| { kind: 'iframe'; entry: UiRouteEntry }
+	| { kind: 'webview'; entry: UiRouteEntry }
 	| { kind: 'unmountable'; entry: UiRouteEntry }
 	// WP-13: a `kind: skill` pkg has no UI route but contributes actions.
 	// We render its action buttons as the pkg's landing surface.
@@ -36,6 +39,7 @@ type State =
 
 function PkgRouteIndex() {
 	const { pkgId } = Route.useParams() as { pkgId: string };
+	const paneScope = usePaneScope();
 	const [state, setState] = useState<State>({ kind: 'loading' });
 
 	useEffect(() => {
@@ -68,7 +72,9 @@ function PkgRouteIndex() {
 					return;
 				}
 				setState(
-					entry.kind === 'iframe' ? { kind: 'iframe', entry } : { kind: 'unmountable', entry }
+					entry.kind === 'iframe' || entry.kind === 'webview'
+						? { kind: entry.kind, entry }
+						: { kind: 'unmountable', entry }
 				);
 			} catch (e) {
 				// eslint-disable-next-line no-console
@@ -101,11 +107,14 @@ function PkgRouteIndex() {
 				<div className="font-semibold mb-1">Package route is not mountable</div>
 				<div className="opacity-70">
 					<code>{state.entry.virtual_path}</code> declares
-					<code> kind: "{state.entry.kind}"</code>. Only <code>kind: "iframe"</code> is supported
-					for installable packages.
+					<code> kind: "{state.entry.kind}"</code>. Only <code>kind: "iframe"</code> and{' '}
+					<code>kind: "webview"</code> are supported for installable packages.
 				</div>
 			</div>
 		);
+	}
+	if (state.kind === 'webview') {
+		return <PkgWebviewRoute entry={state.entry} paneId={paneScope ?? `${pkgId}:/`} />;
 	}
 	if (state.kind === 'skill_actions') {
 		// WP-13: a skill pkg's landing surface is its action toolbar. Later WPs

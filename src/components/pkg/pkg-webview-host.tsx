@@ -32,6 +32,7 @@ import {
 } from '@/lib/pkg/pkg-view-state';
 import { usePkgBlockedStore } from '@/lib/pkg/pkg-blocked-store';
 import { PkgBlockedState, PkgBlockedTrustSheet, useAllowHostSheet } from './pkg-view-states';
+import { SignInQuestion, useSignInAnswers } from './sign-in-question';
 import { useCovered } from './use-covered';
 import { useAppLocked, useAppLockStore } from '@/shell/people/app-lock-store';
 
@@ -41,6 +42,7 @@ import {
 	pkgWebviewNavigate,
 	pkgWebviewSetRect,
 	type PkgWebviewRect,
+	type PkgWebviewWait,
 } from '@/lib/tauri-cmd';
 
 // Tauri event payload emitted by `Kernel::reload_pkg`. The FE only cares about
@@ -102,6 +104,8 @@ export function PkgWebviewHost({ pkgId, paneId, source, partition }: PkgWebviewH
 	// WP-45 `pkg-blocked`: set from the kernel's `pkg://navigation-blocked`
 	// broadcast (`pkg/webview.rs::emit_if_origin_blocked`) for this pane.
 	const [blocked, setBlocked] = useState<PkgBlockedInfo | null>(null);
+	// It isn't made before the person has said whether to stay signed in.
+	const [waits, setWaits] = useState<PkgWebviewWait | null>(null);
 	const allowHost = useAllowHostSheet();
 	// Bumped to re-run the mount effect after a create-time block was allowed.
 	const [mountKey, setMountKey] = useState(0);
@@ -116,6 +120,19 @@ export function PkgWebviewHost({ pkgId, paneId, source, partition }: PkgWebviewH
 	const paneHidden = usePaneHidden(paneId);
 	// And while a menu or dialog lies over it.
 	const covered = useCovered(placeholderRef);
+
+	const again = () => {
+		setWaits(null);
+		setMountKey((k) => k + 1);
+	};
+	// Another pane with this package's page may have been answered.
+	const answered = useSignInAnswers((s) => s[pkgId]);
+	const waiting = useRef(false);
+	waiting.current = waits !== null;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `answered` is what sets it off.
+	useEffect(() => {
+		if (waiting.current) again();
+	}, [answered]);
 
 	// Subscribed before the mount effect's first-frame wait resolves, so a
 	// create-time rejection is caught. Covers both cases: a create that the
@@ -172,7 +189,11 @@ export function PkgWebviewHost({ pkgId, paneId, source, partition }: PkgWebviewH
 			parkedRef.current = lockedNow;
 
 			try {
-				await pkgWebviewCreate(pkgId, paneId, source, rect, partition ?? null);
+				const made = await pkgWebviewCreate(pkgId, paneId, source, rect, partition ?? null);
+				if (made.waits) {
+					if (!dropped) setWaits(made.waits);
+					return;
+				}
 				if (dropped) {
 					// Strict-mode double-effect: cleanup ran while create() was
 					// in flight. Clean up the orphan we just created.
@@ -362,7 +383,8 @@ export function PkgWebviewHost({ pkgId, paneId, source, partition }: PkgWebviewH
 					/>
 				</div>
 			)}
-			{!mounted && !blocked && (
+			{waits && <SignInQuestion pkgId={pkgId} waits={waits} onAgain={again} />}
+			{!mounted && !blocked && !waits && (
 				<div className="p-4 text-xs opacity-60" style={{ pointerEvents: 'none' }}>
 					Mounting browser…
 				</div>

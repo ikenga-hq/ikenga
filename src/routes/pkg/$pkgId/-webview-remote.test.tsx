@@ -31,6 +31,7 @@ vi.mock('@/lib/tauri-cmd', () => ({
 			},
 		},
 	}),
+	listSkillActions: async () => [],
 	pkgTrustApprove: vi.fn(),
 	pkgTrustListPending: async () => [],
 }));
@@ -43,15 +44,20 @@ vi.mock('@/components/pkg/pkg-view-states', () => ({ PkgConsentState: () => null
 vi.mock('@/shell/panes/views/route-view', () => ({ usePaneScope: () => null }));
 
 import { Route } from './$';
+import { Route as IndexRoute } from './index';
 
 afterEach(() => {
 	cleanup();
 	h.remote = false;
 });
 
-const Page = (Route as unknown as { component: () => React.ReactNode }).component;
+const page = (r: unknown) => (r as { component: () => React.ReactNode }).component;
 
-describe('/pkg/$pkgId webview route (gap rank 20)', () => {
+// The router gives the bare address to the index, every other to the splat.
+describe.each([
+	['index', page(IndexRoute)],
+	['splat', page(Route)],
+])('/pkg/$pkgId webview route, %s (gap rank 20)', (_, Page) => {
 	it('shows "Desktop app only" in a browser session and never mounts the webview', async () => {
 		h.remote = true;
 		render(<Page />);
