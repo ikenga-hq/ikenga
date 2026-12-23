@@ -1,5 +1,4 @@
 use axum::extract::State;
-use axum::response::IntoResponse;
 use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -152,7 +151,26 @@ pub async fn rpc_handler(
     access: Option<Extension<Arc<crate::access::DaemonAccess>>>,
     ctx: Option<Extension<crate::access::AccessCtx>>,
     Json(payload): Json<RpcRequest>,
-) -> impl IntoResponse {
+) -> Json<RpcResponse> {
+    if !crate::access::audit::sent::is_recorded(&payload.cmd) {
+        return serve(state, access, ctx, payload).await;
+    }
+    // On a task of its own: a phone that goes away while a message is being
+    // sent neither cuts the message short nor leaves it out of the audit log.
+    tokio::spawn(serve(state, access, ctx, payload))
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!("rpc: {e}");
+            Json(RpcResponse::error("Something went wrong in Ikenga."))
+        })
+}
+
+async fn serve(
+    state: Arc<AppState>,
+    access: Option<Extension<Arc<crate::access::DaemonAccess>>>,
+    ctx: Option<Extension<crate::access::AccessCtx>>,
+    payload: RpcRequest,
+) -> Json<RpcResponse> {
     debug!("RPC request: cmd={}", payload.cmd);
 
     // WP-C: Server-side app lock enforcement (DECIDED 2026-10-12, ENFORCE R4-6a)
@@ -333,6 +351,14 @@ pub async fn rpc_handler(
                 Err(e) => RpcResponse::error(e.to_string()),
             }
         }
+        "pty_screen" => {
+            let id = payload.args.get("id").and_then(|v| v.as_str());
+            match state.pty_manager.screen_text(id.unwrap_or_default()) {
+                Ok(text) => RpcResponse::success(text),
+                Err(e) => RpcResponse::error(format!("pty_screen: {e}")),
+            }
+        }
+        "terminal_say" => rpc_exec::terminal_say(&state, &payload.args).await,
         "pty_resize" => {
             let id = payload
                 .args
@@ -444,6 +470,60 @@ pub async fn rpc_handler(
             None => RpcResponse::error(NO_DB),
         },
 
+        // Package-scoped DB for `host.dbQuery` / `host.dbExec` in a browser
+        // session. The desktop path uses the `pkg_db_*` Tauri commands; in a
+        // browser session the host dispatcher invokes these over RPC instead, so
+        // a package keeps its database (without them it would lose it here — a
+        // regression against the general `db_query`/`db_exec` main used to call).
+        // The allow-list is the package's declared `sqlite.tables`, read from
+        // the manifest in `pkg_static`'s roots, and the statement runs under the
+        // same SQLite authorizer (`pkg::db_authorizer`) the desktop command uses,
+        // so what it may touch is identical. `pkgId` is the value the host
+        // resolved for the frame; even a forged one is confined to that
+        // package's own declared tables.
+        "pkg_db_query" => match state.pa_db.as_deref() {
+            Some(db) => {
+                let pkg_id = payload.args.get("pkgId").and_then(|v| v.as_str()).unwrap_or("");
+                let (sql, params) = match db_args(&payload.args) {
+                    Ok(v) => v,
+                    Err(e) => return Json(RpcResponse::error(format!("pkg_db_query: {e}"))),
+                };
+                match state.pkg_static.declared_sqlite_tables(pkg_id) {
+                    Some(allowed) => {
+                        match crate::pkg::db_authorizer::run_scoped_query(db, &allowed, &sql, &params)
+                            .await
+                        {
+                            Ok(rows) => RpcResponse::success(rows),
+                            Err(e) => RpcResponse::error(e),
+                        }
+                    }
+                    None => RpcResponse::error(format!("pkg `{pkg_id}` lacks the 'sqlite' capability")),
+                }
+            }
+            None => RpcResponse::error(NO_DB),
+        },
+        "pkg_db_exec" => match state.pa_db.as_deref() {
+            Some(db) => {
+                let pkg_id = payload.args.get("pkgId").and_then(|v| v.as_str()).unwrap_or("");
+                let (sql, params) = match db_args(&payload.args) {
+                    Ok(v) => v,
+                    Err(e) => return Json(RpcResponse::error(format!("pkg_db_exec: {e}"))),
+                };
+                match state.pkg_static.declared_sqlite_tables(pkg_id) {
+                    Some(allowed) => {
+                        match crate::pkg::db_authorizer::run_scoped_exec(db, &allowed, &sql, &params)
+                            .await
+                        {
+                            Ok(res) => RpcResponse::success(res),
+                            Err(e) => RpcResponse::error(e),
+                        }
+                    }
+                    None => RpcResponse::error(format!("pkg `{pkg_id}` lacks the 'sqlite' capability")),
+                }
+            }
+            None => RpcResponse::error(NO_DB),
+        },
+
         // --- Pkg iframe mount (WP-12b / W4) ---
         //
         // `<PkgIframeHost>` calls this on mount and puts `html` in the
@@ -474,18 +554,45 @@ pub async fn rpc_handler(
                 .get("source")
                 .and_then(|v| v.as_str())
                 .unwrap_or("index.html");
-            match state.pkg_static.mint_html(pkg_id, source) {
+            // Tag the mount with who minted it — the caller's device id, or
+            // their principal id when there is no device — so a later revoke
+            // can drop exactly their addresses (`revoke_mounts_for`).
+            let minter = ctx.as_ref().map(|c| {
+                c.device_id
+                    .clone()
+                    .unwrap_or_else(|| c.principal_id.to_string())
+            });
+            // The token is prefixed with the caller's principal (uuid simple
+            // form) so a multi-user broker in front can read it from the
+            // cookieless `/__pkg/<token>/` request and route to this person's
+            // child (see `broker::proxy::pkg_mount_proxy`). Harmless on the
+            // single-user daemon, where `mount_pkg` looks the whole token up.
+            let principal = ctx.as_ref().map(|c| c.principal_id.as_uuid().simple().to_string());
+            match state
+                .pkg_static
+                .mint_html(pkg_id, source, minter.as_deref(), principal.as_deref())
+            {
                 Ok(handle) => RpcResponse::success(handle),
                 Err(e) => RpcResponse::error(e),
             }
         }
-        // Nothing to revoke: the daemon mints no per-mount credential (the
-        // bearer token is the whole boundary — see `server::pkg_static`). This
-        // is a deliberate success, not the unknown-command fallthrough: the
-        // frontend calls it on every iframe unmount and swallows the result
-        // with `.catch(() => {})`, so a refusal here would be an invisible
-        // error on a path that is working exactly as designed.
-        "pkg_content_revoke" => RpcResponse::success(true),
+        // Drop the per-mount `/__pkg/<token>/` address minted by
+        // `pkg_content_html`, so a package's files stop being reachable the
+        // moment its iframe unmounts (the idle TTL is only a backstop). The
+        // frontend calls this on every unmount and swallows the result with
+        // `.catch(() => {})`; an unknown/absent token is a no-op, so this is
+        // always a success, never the unknown-command fallthrough.
+        "pkg_content_revoke" => {
+            if let Some(token) = payload
+                .args
+                .get("token")
+                .and_then(|v| v.as_str())
+                .filter(|t| !t.is_empty())
+            {
+                state.pkg_static.revoke_mount(token);
+            }
+            RpcResponse::success(true)
+        }
 
         // --- Pkg kernel read parity (WP-19) ---
         //
@@ -945,6 +1052,8 @@ pub async fn rpc_handler(
         "changes_commit_progress" => rpc_changes::commit_progress(&state, &payload.args).await,
         "changes_commit_stop" => rpc_changes::commit_stop(&state, &payload.args).await,
         "changes_last_by" => rpc_changes::last_by(&state, &payload.args).await,
+        "page_copy_keep" => rpc_changes::page_copy_keep(&state, &payload.args).await,
+        "page_copy_put_back" => rpc_changes::page_copy_put_back(&state, &payload.args).await,
         "changes_delete_copies" => rpc_changes::delete_copies(&state, &payload.args).await,
         "changes_copies_everywhere" => rpc_changes::copies_everywhere(&state).await,
         "changes_delete_left_copies" => {
@@ -1085,8 +1194,30 @@ pub async fn rpc_handler(
         | "permission_relay_resolve"
         | "notifications_record_access"
         | "share_project_info") => {
-            crate::access::rpc::serve_daemon(access.as_deref(), ctx.as_ref(), cmd, &payload.args)
-                .await
+            let resp = crate::access::rpc::serve_daemon(
+                access.as_deref(),
+                ctx.as_ref(),
+                cmd,
+                &payload.args,
+            )
+            .await;
+            // When a paired device is revoked, drop its per-mount package
+            // addresses at once (its sockets are already closed inside
+            // `serve_daemon`). The mounts were tagged with the minting device
+            // id, so a revoked device's package files stop being reachable
+            // immediately rather than idling out — what someone who revokes a
+            // device expects.
+            if cmd == "access_device_revoke" && resp.ok {
+                if let Some(device_id) = payload.args.get("deviceId").and_then(|v| v.as_str()) {
+                    let dropped = state.pkg_static.revoke_mounts_for(device_id);
+                    if dropped > 0 {
+                        tracing::info!(
+                            "[pkg_static] dropped {dropped} mount(s) for revoked device"
+                        );
+                    }
+                }
+            }
+            resp
         }
 
         // --- WP-P9: in-app updates ---
@@ -1126,6 +1257,18 @@ pub async fn rpc_handler(
             ))
         }
     };
+
+    // §6.5 `dispatch.sent`. T0 only: a principal child has no store, and the
+    // broker in front of it writes the row (`access::audit::sent`).
+    if let (true, Some(ctx)) = (res.ok, ctx.as_ref()) {
+        crate::access::audit::sent::on_command(
+            access.as_deref().and_then(|a| a.store()),
+            ctx,
+            &payload.cmd,
+            &payload.args,
+            res.data.as_ref().unwrap_or(&Value::Null),
+        );
+    }
 
     // G-ACCESS §9.2 post-hook: share filtering (WP-76) and the permission
     // rows' `can_decide` / `waiting_on` (WP-75).

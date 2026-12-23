@@ -12,8 +12,15 @@
 import { ViewerRouter } from '@/viewer/auto-router';
 import type { Renderer, RendererMountProps } from './types';
 
-function SlidesRendererComponent({ path, paneId, source }: RendererMountProps) {
-	return <ViewerRouter path={path} source={source ?? 'pane'} paneId={paneId} />;
+function SlidesRendererComponent({ path, paneId, density, source }: RendererMountProps) {
+	return (
+		<ViewerRouter
+			path={path}
+			source={source ?? 'pane'}
+			paneId={paneId}
+			chromeless={density !== 'grid'}
+		/>
+	);
 }
 
 export const slidesRenderer: Renderer = {

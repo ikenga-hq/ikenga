@@ -1,0 +1,205 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+import type { AuditRow } from './audit-model';
+import { inWords, from, hasWords, who } from './audit-words';
+
+const ME = '01890a5d-ac96-774b-bcce-b302099a8057';
+
+function row(over: Partial<AuditRow>): AuditRow {
+	return {
+		seq: 1,
+		atMs: Date.now(),
+		kind: 'app.locked',
+		category: 'access',
+		principalId: ME,
+		actorName: 'ada',
+		deviceId: null,
+		deviceName: null,
+		via: 'session',
+		subjectPrincipalId: null,
+		subjectName: null,
+		subjectDeviceId: null,
+		subjectDeviceName: null,
+		projectKey: null,
+		target: null,
+		remoteAddr: null,
+		userAgent: null,
+		detail: {},
+		...over,
+	};
+}
+const say = (kind: string, over: Partial<AuditRow> = {}) => inWords(row({ kind, ...over })).what;
+
+/** The closed list of kinds, from the Rust that writes them. */
+function rustKinds(): string[] {
+	const rs = readFileSync('src-tauri/src/access/audit/mod.rs', 'utf8');
+	const list = rs.slice(rs.indexOf('const KINDS:'), rs.indexOf('\n];', rs.indexOf('const KINDS:')));
+	return [...list.matchAll(/^\s*\("([a-z_.]+)",/gm)].map((m) => m[1]);
+}
+
+describe('the words of the audit log', () => {
+	it('has a sentence for every kind Rust can write', () => {
+		const kinds = rustKinds();
+		expect(kinds.length).toBeGreaterThan(55);
+		expect(kinds.filter((k) => !hasWords(k))).toEqual([]);
+	});
+
+	it('says something whole even when an entry has no details', () => {
+		for (const kind of rustKinds()) {
+			for (const detail of [{}, null]) {
+				const { what } = inWords(row({ kind, detail }));
+				expect(what, kind).toMatch(/^[A-Z]/);
+				expect(what, kind).not.toMatch(/undefined|null|NaN|\bpair\.|\bauth\./);
+			}
+		}
+	});
+
+	it('shows an unknown kind by its own name, and never as an object’s own word', () => {
+		expect(inWords(row({ kind: 'new.thing', target: 'x' }))).toEqual({
+			what: 'new.thing',
+			about: 'x',
+		});
+		expect(say('toString')).toBe('toString');
+		expect(say('policy.changed', { detail: { role: 'constructor', cap: 'toString' } })).toBe(
+			'Changed what A role allows'
+		);
+	});
+
+	it('tells an answer, a refusal by a person and no answer apart', () => {
+		const target = 'Claude wants to use Bash';
+		const decided = (decision: string) =>
+			inWords(row({ kind: 'permission.decided', target, detail: { decision } }));
+		expect(decided('allow_once')).toEqual({ what: 'Let Claude use Bash' });
+		expect(decided('deny')).toEqual({ what: 'Didn’t let Claude use Bash' });
+		expect(
+			inWords(row({ kind: 'permission.decided', target: 'Deploy?', detail: { decision: 'deny' } }))
+		).toEqual({ what: 'Refused a request', about: 'Deploy?' });
+
+		const ended = row({
+			kind: 'permission.refused',
+			via: 'system',
+			target,
+			detail: { reason: 'not_applied', outcome: 'timed_out' },
+		});
+		expect(inWords(ended).what).toBe('Nobody answered a request in time');
+		expect(who(ended)).toEqual({ name: 'Nobody', known: false });
+		const barred = row({ kind: 'permission.refused', detail: { reason: 'routing_refused' } });
+		expect(inWords(barred).what).toMatch(/wasn’t accepted/);
+		expect(who(barred).name).toBe('ada');
+	});
+
+	it('never says the owner of an account typed its wrong password', () => {
+		const r = row({
+			kind: 'auth.login_fail',
+			via: 'system',
+			subjectPrincipalId: ME,
+			subjectName: 'ada',
+			remoteAddr: '203.0.113.9',
+			userAgent: 'Mozilla/5.0 Firefox/130.0',
+			detail: { reason: 'bad_password', username_tried: 'ada' },
+		});
+		expect(inWords(r).what).toBe('A wrong password was typed for ada');
+		expect(who(r)).toEqual({ name: 'Unknown', known: false });
+		expect(from(r)).toEqual({ name: 'Firefox', address: '203.0.113.9' });
+	});
+
+	it('names a root command’s account as the one it was done to', () => {
+		const r = row({ kind: 'auth.account_disabled', via: 'cli', subjectName: 'ada' });
+		expect(inWords(r).what).toBe('Turned off the account ada');
+		expect(who(r).name).toBe('Server administrator');
+		expect(from(r).name).toBe('The server’s terminal');
+	});
+
+	it('says what a pairing gave, from the level that is stored', () => {
+		expect(say('pair.allowed', { target: 'Pixel 9', detail: { tier: 'approve' } })).toBe(
+			'Paired Pixel 9. It may watch, instruct and answer'
+		);
+		expect(
+			say('device.tier_changed', { target: 'pixel', detail: { from: 'full', to: 'view' } })
+		).toBe('pixel may now watch. Before, it could do everything this computer can');
+		expect(say('pair.failed', { detail: { reason: 'wrong_code' } })).toBe(
+			'A wrong pairing code was typed'
+		);
+	});
+
+	it('says people, roles and invites without inventing the file', () => {
+		expect(
+			say('member.role_changed', {
+				target: 'jo → Reviewer',
+				detail: { from: 'operator', to: 'reviewer' },
+			})
+		).toBe('Changed jo from Operator to Reviewer');
+		expect(
+			say('member.role_changed', { target: 'jo → Guest', detail: { from: 'guest', to: 'guest' } })
+		).toBe('Changed what jo may open, or until when');
+		expect(
+			say('invite.issued', {
+				target: 'Jo Winter · guest',
+				detail: { role: 'guest', scope: 'artifact' },
+			})
+		).toBe('Made an invite for Jo Winter: Guest, for one file');
+		expect(say('invite.issued', { target: 'link · operator', detail: { role: 'operator' } })).toBe(
+			'Made an invite: Operator'
+		);
+		expect(say('member.added', { target: 'jo → operator', detail: { role: 'operator' } })).toBe(
+			'jo joined as an Operator'
+		);
+		expect(
+			say('policy.changed', { detail: { role: 'reviewer', cap: 'approve', allowed: true } })
+		).toBe('Turned on “Answer requests” for Reviewer');
+	});
+
+	it('says a link was opened, not by whom', () => {
+		const r = row({
+			kind: 'link.opened',
+			via: 'system',
+			principalId: null,
+			actorName: null,
+			target: '01J9LINKID',
+			remoteAddr: '198.51.100.4',
+			userAgent: 'Mozilla/5.0 Version/18 Safari/605',
+			detail: { name: 'cover-draft.png', mode: 'view' },
+		});
+		expect(inWords(r)).toEqual({ what: 'Opened a link to cover-draft.png' });
+		expect(who(r)).toEqual({ name: 'Someone with the link', known: false });
+		expect(from(r)).toEqual({ name: 'Safari', address: '198.51.100.4' });
+	});
+
+	it('doesn’t claim an instruction or its agent', () => {
+		expect(say('dispatch.sent', { target: 'pty · 3', detail: { route: 'pty' } })).toBe(
+			'Typed in a terminal'
+		);
+		expect(say('dispatch.sent', { target: 'chat · 9', detail: { route: 'chat' } })).toBe(
+			'Wrote in a conversation'
+		);
+	});
+
+	it('has words for every command Rust records as sent, and says no text', () => {
+		const rs = readFileSync('src-tauri/src/access/audit/sent.rs', 'utf8');
+		const list = rs.slice(
+			rs.indexOf('const RECORDED'),
+			rs.indexOf('];', rs.indexOf('const RECORDED'))
+		);
+		const cmds = [...list.matchAll(/^\s*"([a-z_]+)",/gm)].map((m) => m[1]);
+		expect(cmds.length).toBeGreaterThan(9);
+		const said = cmds.map((cmd) => say('dispatch.sent', { target: 'x · 1', detail: { cmd } }));
+		// Only `pty_write` is typing; a new command would fall back to it.
+		expect(said.filter((w) => w === 'Typed in a terminal')).toHaveLength(1);
+		expect(
+			inWords(
+				row({ kind: 'dispatch.sent', target: 'action · deploy', detail: { cmd: 'action_exec' } })
+			)
+		).toEqual({ what: 'Ran an action', about: 'deploy' });
+		expect(
+			inWords(row({ kind: 'dispatch.sent', target: 'pty · 3', detail: { cmd: 'terminal_say' } }))
+		).toEqual({ what: 'Sent a message to a terminal', about: undefined });
+	});
+
+	it('says that a change to a sending key failed', () => {
+		const keys = (action: string, result: string) =>
+			say('sender.vault_changed', { detail: { action, result, group: 'buffer' } });
+		expect(keys('vault.set', 'ok')).toBe('Saved keys for sending');
+		expect(keys('vault.clear', 'sender_down')).toBe('Tried to change keys for sending. It failed');
+	});
+});

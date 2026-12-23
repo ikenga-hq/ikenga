@@ -11,9 +11,10 @@
 //   - on pointer, key or wheel input, call `app_lock_touch`, at most once per
 //     `ACTIVITY_THROTTLE_MS` plus one trailing send at the end of the window
 //     if input came after the last send, and never while locked;
-//   - input inside a pkg iframe counts too. The iframes are same-origin
-//     (`sandbox="allow-scripts allow-same-origin"` + srcDoc), so when focus
-//     moves into one the same listeners are attached to its window.
+//   - input inside a pkg iframe counts too. The iframes are opaque-origin
+//     (no `allow-same-origin`, srcDoc), so their window cannot be listened
+//     to from here; the injected host shim posts a throttled activity ping on
+//     input instead, which this store counts as activity (see `onPkgActivity`).
 //
 // Known gap: native pkg webviews (`pkg-webview-host.tsx`) are separate OS
 // webviews, so input inside them never reaches this window. The idle-lock
@@ -169,12 +170,38 @@ function install(): () => void {
 		}, 0);
 	};
 
+	// Package panes are opaque-origin iframes, so their window is not
+	// same-origin-listenable (the `onBlur` path above throws and skips them).
+	// Their injected host shim instead posts a throttled activity ping on
+	// input. A package could forge this ping, so the host trusts it only to
+	// POSTPONE the idle lock — never to unlock, and never to cancel a lock the
+	// user asked for (`onActivity` is a no-op while locked). We also gate it so
+	// only the pane the person is actually in can count: this OS window must be
+	// frontmost (`document.hasFocus()`) AND the message must come from the
+	// window of the FOCUSED frame — `e.source === document.activeElement.contentWindow`
+	// — not merely from some frame while a frame has focus. The shim already
+	// throttles to at most once per second; `onActivity`'s own throttle applies
+	// on top. Residual, not solved here: a package whose own pane holds the focus
+	// can still postpone the lock by pinging without real input — it cannot
+	// unlock, and losing focus stops it.
+	const onPkgActivity = (e: MessageEvent) => {
+		const d = e.data as { __ikenga_pkg?: string } | null;
+		if (!d || d.__ikenga_pkg !== 'activity') return;
+		if (!document.hasFocus()) return;
+		const focused = document.activeElement;
+		if (!(focused instanceof HTMLIFrameElement)) return;
+		if (e.source !== focused.contentWindow) return;
+		onActivity();
+	};
+	window.addEventListener('message', onPkgActivity);
+
 	listenOn(window);
 	window.addEventListener('blur', onBlur);
 	window.addEventListener('focus', onWake);
 	document.addEventListener('visibilitychange', onWake);
 
 	return () => {
+		window.removeEventListener('message', onPkgActivity);
 		disposed = true;
 		unlisten?.();
 		if (trailing !== null) clearTimeout(trailing);

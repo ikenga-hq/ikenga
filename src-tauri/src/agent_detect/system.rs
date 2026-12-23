@@ -340,7 +340,7 @@ fn best_mount_free_gb<'a>(
 }
 
 #[cfg(windows)]
-fn strip_windows_verbatim(p: &Path) -> PathBuf {
+pub(crate) fn strip_windows_verbatim(p: &Path) -> PathBuf {
     let s = p.to_string_lossy();
     if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
         return PathBuf::from(format!(r"\\{rest}"));
@@ -352,7 +352,7 @@ fn strip_windows_verbatim(p: &Path) -> PathBuf {
 }
 
 #[cfg(not(windows))]
-fn strip_windows_verbatim(p: &Path) -> PathBuf {
+pub(crate) fn strip_windows_verbatim(p: &Path) -> PathBuf {
     p.to_path_buf()
 }
 

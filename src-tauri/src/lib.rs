@@ -105,6 +105,8 @@ mod viewer_server;
 // (WP-02) + the window registry / spawn-close-list commands (WP-03).
 #[cfg(feature = "desktop")]
 mod window;
+#[cfg(feature = "desktop")]
+pub mod quit;
 // WP-37: `#[ignore]`d Phase 5a migration rehearsal against a copy of app data.
 #[cfg(all(test, feature = "desktop"))]
 mod rehearsal_5a;
@@ -282,6 +284,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_sql::Builder::default().build())
+        .manage(quit::Quit::new())
         .manage(pty_manager.clone())
         .manage(fs_watch_manager)
         .manage(viewer_manager)
@@ -381,7 +384,13 @@ pub fn run() {
             // User-configurable FS allowlist. Must be installed before the
             // first call to `commands::resolve_allowlisted` (which fs_*,
             // viewer_serve, and a handful of other commands depend on).
-            match fs_roots::FsRoots::load(data_dir.join("fs_roots.json")) {
+            // A list nobody has set up yet starts with the user's home folder,
+            // as a T1 principal's does; `reset` goes back to it. A list the
+            // user edited, even to empty, is left as it is.
+            let home_seed = platform::home_dir()
+                .map(|h| vec![h.to_string_lossy().into_owned()])
+                .unwrap_or_default();
+            match fs_roots::FsRoots::load_seeded(data_dir.join("fs_roots.json"), home_seed) {
                 Ok(roots) => {
                     let arc = Arc::new(roots);
                     if let Err(e) = fs_roots::install(arc) {
@@ -418,6 +427,18 @@ pub fn run() {
             let db_path = data_dir.join(main_db_name);
             let pa_db = Arc::new(PaDb::new(db_path));
             app.manage(pa_db.clone());
+
+            // On the boot that first seeds the fs allowlist, project folders
+            // outside home are added too (the WP-05 gap, `commands::projects`).
+            {
+                let db = pa_db.clone();
+                tauri::async_runtime::spawn(async move {
+                    match db.ensure_pool().await {
+                        Ok(pool) => commands::projects::allow_project_folders_once(&pool).await,
+                        Err(e) => log::warn!("[fs_roots] project backfill: no db: {e}"),
+                    }
+                });
+            }
 
             let settings_manager = Arc::new(settings::SettingsManager::new(
                 app.handle().clone(),
@@ -1061,6 +1082,8 @@ pub fn run() {
                 });
             }
 
+            quit::install_last_words(app.handle(), last_words(app.handle()));
+
             Ok(())
         })
         // A page that goes away can't close the conversations it follows.
@@ -1071,7 +1094,20 @@ pub fn run() {
                 }
             }
         })
+        .on_menu_event(|app, event| {
+            if event.id() == quit::MENU_ID {
+                quit::attempt(app);
+            }
+        })
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // The app is its main window: without it the others are left
+                // with no way back to it.
+                if window.label() == "main" {
+                    api.prevent_close();
+                    quit::attempt(window.app_handle());
+                }
+            }
             if let tauri::WindowEvent::Destroyed = event {
                 if let Some(sockets) = window.try_state::<commands::sessions::Sockets>() {
                     sockets.close_webview(window.label());
@@ -1083,32 +1119,49 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, event| {
-            // Phase 14: best-effort cleanup of the runtime env-vault file
-            // when the app is shutting down. Not critical (the file lives
-            // in $XDG_RUNTIME_DIR / $TMPDIR, both per-user-volatile, or the
-            // per-user %LOCALAPPDATA% on Windows), but keeps the surface tidy.
-            if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
-                // WP-34: with a passphrase configured, the env-vault files
-                // (including the durable one) are plaintext only while
-                // unlocked — overwrite them and drop the DEK on exit, the
-                // same invalidation an explicit lock performs. No-op without
-                // a passphrase (WP-33 durable-file contract).
-                commands::secrets::wipe_env_vaults_on_exit(_app);
-                commands::secrets::cleanup_runtime_file();
-                #[cfg(feature = "desktop")]
+            match event {
+                // Nobody may leave past the question. A restart can't be
+                // stopped here; `quit::quit_go` is what starts one. With no
+                // window left there is no one to ask.
+                tauri::RunEvent::ExitRequested { code: Some(code), api, .. }
+                    if code != tauri::RESTART_EXIT_CODE
+                        && !_app.state::<quit::Quit>().is_open() =>
                 {
-                    use tauri::Manager;
-                    // Before the daemon, which relays their open approvals.
-                    commands::sessions::shutdown(_app);
-                    if let Some(daemon_state) = _app.try_state::<Arc<pty::daemon_client::DaemonState>>() {
-                        daemon_state.shutdown();
-                    }
-                    if let Some(state) = _app.try_state::<commands::pkg_webview::WebviewPanesState>() {
-                        state.0.cleanup_clear_on_exit(_app);
+                    api.prevent_exit();
+                    quit::attempt(_app);
+                }
+                tauri::RunEvent::Exit => {
+                    if let Some(words) = _app.try_state::<Arc<quit::LastWords>>() {
+                        words.say();
                     }
                 }
+                _ => {}
             }
         });
+}
+
+/// What is done before the process ends, however it does (`quit::LastWords`).
+#[cfg(feature = "desktop")]
+fn last_words(app: &tauri::AppHandle) -> Arc<quit::LastWords> {
+    let app = app.clone();
+    quit::LastWords::new(move || {
+        // WP-34: with a passphrase configured, the env-vault files (including
+        // the durable one) are plaintext only while unlocked — overwrite them
+        // and drop the DEK on exit, the same invalidation an explicit lock
+        // performs. No-op without a passphrase (WP-33 durable-file contract).
+        commands::secrets::wipe_env_vaults_on_exit(&app);
+        // Phase 14: the runtime env-vault file. It lives in a per-user,
+        // volatile folder; this keeps that tidy.
+        commands::secrets::cleanup_runtime_file();
+        // Before the daemon, which relays their open approvals.
+        commands::sessions::shutdown(&app);
+        if let Some(daemon) = app.try_state::<Arc<pty::daemon_client::DaemonState>>() {
+            daemon.shutdown();
+        }
+        if let Some(state) = app.try_state::<commands::pkg_webview::WebviewPanesState>() {
+            state.0.cleanup_clear_on_exit(&app);
+        }
+    })
 }
 
 /// Set up tracing → stderr + a rolling file in the platform log dir. Best

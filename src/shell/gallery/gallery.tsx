@@ -26,7 +26,8 @@ import { type ArtifactRow, commentList, isRemoteWebSession } from '@/lib/tauri-c
 import { toast } from '@/lib/toast';
 import { open as openDialog } from '@/lib/transport/dialog-shim';
 import { useNow } from '@/lib/use-now';
-import { ago, errorText, onDay, plural } from '@/lib/work-lists/words';
+import { ago, errorText, onDay, plural, sizeText } from '@/lib/work-lists/words';
+import { useLastChangedBy } from '@/shell/artifact-studio/last-changed-by';
 import { copyAsNewVersion } from '@/shell/artifact-studio/version-strip';
 import { ArchetypeGlyph } from '@/shell/artifact-wizard/archetype-glyph';
 import { ARCHETYPES, findArchetype } from '@/shell/artifact-wizard/archetypes';
@@ -61,12 +62,6 @@ const nameOf = (path: string) => splitPath(path).name;
 /** The folder a file is in, from the project's own. */
 const folderOf = (path: string, root: string) =>
 	folderIn(pathKey(path), pathKey(root)) || 'The project’s own folder';
-
-export function sizeText(bytes: number): string {
-	if (bytes < 1024) return `${bytes} B`;
-	const kb = bytes / 1024;
-	return kb < 1024 ? `${Math.round(kb)} KB` : `${(kb / 1024).toFixed(1)} MB`;
-}
 
 const go = (path: string) => usePaneStore.getState().navigateFocused(path);
 function openStudio(path: string, vs?: string) {
@@ -186,6 +181,7 @@ function Detail({
 }) {
 	const { main, versions } = family;
 	const comments = useOpenComments(versions.map((v) => v.path));
+	const lastBy = useLastChangedBy(main.path);
 	const mayNotWrite = useMayNot()('fs_write');
 	const [making, setMaking] = useState(false);
 	const other = versions[1];
@@ -270,7 +266,7 @@ function Detail({
 			</div>
 			<Facts
 				rows={[
-					['Made by', 'Not recorded'],
+					['Last changed by', lastBy],
 					['Folder', <Code key="f" text={folderOf(main.path, root)} />],
 					['File', <Code key="n" text={nameOf(main.path)} />],
 					['Size', sizeText(main.size_bytes)],

@@ -1,12 +1,14 @@
-// D-05 `audit` (`designs/people.html` §7 "audit") — the pure half of the
-// Audit tab (WP-77, G-ACCESS §6): row shape, the action / who / device /
-// when columns, the filter chips and the scope → `access_audit_list` filter.
+// The audit log: which entries to ask for, and how the loaded ones are
+// filtered, grouped and joined. What each entry says is in `audit-words.ts`.
 //
-// The rows come from `access_audit_list` (§9.1); the daemon / broker decides
-// what the caller may see (§6.7). Everything here is presentation.
+// The daemon or the server decides what the reader may see (G-ACCESS §6.7);
+// everything here is presentation.
 
 import type { AccessStatus, AuditFilter } from '@/lib/access/client';
 import { TIER_WORDS } from '@/lib/access/words';
+
+import { browserName, inWords, from, who } from './audit-words';
+import { clock, day } from './when';
 
 export type AuditCategory = NonNullable<AuditFilter['category']>;
 
@@ -37,158 +39,32 @@ export interface AuditPage {
 	nextBefore: number | null;
 }
 
-/** D-05 `AUDIT_KINDS` (the Kind chips), in the design's order. */
 export const AUDIT_CATEGORIES: ReadonlyArray<{ id: AuditCategory; label: string }> = [
-	{ id: 'permission', label: 'Permissions' },
-	{ id: 'dispatch', label: 'Dispatch' },
-	{ id: 'access', label: 'Access' },
-	{ id: 'pairing', label: 'Pairing' },
-	{ id: 'people', label: 'People' },
+	{ id: 'permission', label: 'Answers to requests' },
+	{ id: 'dispatch', label: 'Messages, runs and actions' },
+	{ id: 'people', label: 'People, roles and links' },
+	{ id: 'pairing', label: 'Devices' },
+	{ id: 'access', label: 'Sign-ins, locks and files' },
 ];
 
-/** The Action column (§6.5's closed kind list, in D-05's words). */
-const ACTION_LABELS: Readonly<Record<string, string>> = {
-	'pair.started': 'Started pairing',
-	'pair.failed': 'Pairing failed',
-	'pair.denied': 'Denied pairing',
-	'pair.allowed': 'Paired device',
-	'pair.cancelled': 'Cancelled pairing',
-	'device.tier_changed': 'Changed device capability',
-	'device.revoked': 'Revoked device',
-	'device.expired': 'Device expired',
-	'routing.changed': 'Changed approval policy',
-	'member.added': 'Added member',
-	'member.role_changed': 'Changed role',
-	'member.removed': 'Removed member',
-	'member.restored': 'Restored member',
-	'member.expired': 'Membership expired',
-	'invite.issued': 'Created invite',
-	'invite.revoked': 'Revoked invite',
-	'invite.accepted': 'Accepted invite',
-	'policy.changed': 'Changed role policy',
-	'policy.owner_approval_changed': 'Changed Owner approval',
-	'ownership.offered': 'Offered ownership',
-	'ownership.accepted': 'Accepted ownership',
-	'permission.decided': 'Allowed permission',
-	'permission.refused': 'Refused permission',
-	'dispatch.sent': 'Dispatched',
-	'auth.login_ok': 'Signed in',
-	'auth.login_fail': 'Sign-in failed',
-	'auth.login_throttled': 'Sign-in paused',
-	'auth.logout': 'Signed out',
-	'auth.password_changed': 'Changed password',
-	'auth.account_created': 'Created account',
-	'auth.account_disabled': 'Disabled account',
-	'auth.account_enabled': 'Enabled account',
-	'auth.sessions_revoked': 'Signed out everywhere',
-	'auth.provision_failed': 'Account setup failed',
-	'auth.probe_failed': 'Server check failed',
-	'share.artifact_viewed': 'Viewed artifact',
-	'app.locked': 'App locked',
-	'app.unlocked': 'App unlocked',
-	'vault.locked': 'Vault locked',
-	'vault.unlocked': 'Vault unlocked',
-	'store.created': 'Created the access store',
-	'audit.verified': 'Verified the audit log',
-	'audit.exported': 'Exported the audit log',
-	'audit.chain_broken': 'Audit chain broken',
-	'audit.resealed': 'Resealed the audit chain',
-	'secrets.kek_rotated': 'Rotated the secrets key',
-	'server.update_requested': 'Requested a server update',
-	'sender.vault_changed': 'Changed a sender credential',
-	'changes.staged': 'Ticked changes',
-	'changes.unstaged': 'Unticked changes',
-	'changes.reverted': 'Reverted changes',
-	'changes.put_back': 'Put changes back',
-};
-
-/** The Action column for one row. */
-export function actionLabel(row: Pick<AuditRow, 'kind' | 'detail'>): string {
-	if (row.kind === 'permission.decided' && row.detail?.decision === 'deny') {
-		return 'Denied permission';
-	}
-	// Over with nothing decided: nobody was refused anything.
-	if (row.kind === 'permission.refused' && typeof row.detail?.outcome === 'string') {
-		return row.detail.outcome === 'timed_out' ? 'Nobody answered' : 'Ended without an answer';
-	}
-	return ACTION_LABELS[row.kind] ?? row.kind;
-}
-
-/** First 8 chars of an id, for a principal with no name on record. */
-function shortId(id: string): string {
-	return id.slice(0, 8);
-}
-
-/** The Who column: the actor (§6.1 `principal_id`). A root-CLI row
- *  (`via = cli`) keeps the account in `principal_id` for the G-PRINCIPAL
- *  §6.1 view, but its actor is the server operator (review m-3). */
-export function whoLabel(row: AuditRow): string {
-	if (row.via === 'cli') return 'server operator';
-	if (row.actorName) return row.actorName;
-	if (row.principalId) return shortId(row.principalId);
-	return 'system';
-}
-
-/** "Firefox" / "Chrome" / "Safari" / "Edge" from a User-Agent, else "browser". */
-export function uaFamily(ua: string | null): string {
-	if (!ua) return 'browser';
-	if (/Edg\//.test(ua)) return 'Edge';
-	if (/Firefox\//.test(ua)) return 'Firefox';
-	if (/Chrome\//.test(ua)) return 'Chrome';
-	if (/Safari\//.test(ua)) return 'Safari';
-	return 'browser';
-}
-
-/** The Device column: the actor's device; a T1 password session reads
- *  "Browser session · <UA family> · <session_ref>" (review C-19). */
-export function deviceLabel(row: AuditRow): string {
-	if (row.via === 'cli') return 'server CLI';
-	if (row.deviceName) return row.deviceName;
-	if (row.via === 'session') {
-		const ref = typeof row.detail?.session_ref === 'string' ? row.detail.session_ref : null;
-		return ['Browser session', uaFamily(row.userAgent), ref].filter(Boolean).join(' · ');
-	}
-	if (row.deviceId) return shortId(row.deviceId);
-	return '—';
-}
-
-/** The Target column: the row's display target, else who / what it is about. */
-export function targetLabel(row: AuditRow): string {
-	return row.target ?? row.subjectName ?? row.subjectDeviceName ?? '—';
-}
-
-function pad(n: number): string {
-	return String(n).padStart(2, '0');
-}
-
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-/** The When column, as D-05 draws it: `10:42`, `Yest 14:05`, `Sep 18 09:00`. */
-export function whenLabel(atMs: number, now: number): string {
-	const at = new Date(atMs);
-	const today = new Date(now);
-	const hm = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-	const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-	if (atMs >= startOfToday) return hm;
-	if (atMs >= startOfToday - 86_400_000) return `Yest ${hm}`;
-	return `${MONTHS[at.getMonth()]} ${at.getDate()} ${hm}`;
-}
-
-/** The chip filters (D-05 `S.auditFilter`), applied to the loaded rows. */
-export interface ChipFilter {
-	/** A principal id (actor or subject), or `all`. */
+/** The filters over the loaded entries. */
+export interface LogFilter {
+	/** A principal id, or `all`. */
 	who: string;
-	/** A device id (actor's or subject), or `all`. */
+	/** A device id, or `all`. */
 	device: string;
 	kind: AuditCategory | 'all';
 	q: string;
 }
 
-export const NO_CHIPS: ChipFilter = { who: 'all', device: 'all', kind: 'all', q: '' };
+export const NO_FILTER: LogFilter = { who: 'all', device: 'all', kind: 'all', q: '' };
 
-/** Whether a row passes the chips — the same reading `access_audit_list`'s
- *  filter has (who / device match the actor **or** the subject). */
-export function matchesChips(row: AuditRow, f: ChipFilter): boolean {
+export const isFiltered = (f: LogFilter): boolean =>
+	f.who !== 'all' || f.device !== 'all' || f.kind !== 'all' || f.q.trim() !== '';
+
+/** Whether an entry passes. Person and device match who did it or whom it is
+ *  about, as the server's own filter does. Search looks at the words shown. */
+export function matches(row: AuditRow, f: LogFilter): boolean {
 	if (f.who !== 'all' && row.principalId !== f.who && row.subjectPrincipalId !== f.who) {
 		return false;
 	}
@@ -198,122 +74,149 @@ export function matchesChips(row: AuditRow, f: ChipFilter): boolean {
 	if (f.kind !== 'all' && row.category !== f.kind) return false;
 	const q = f.q.trim().toLowerCase();
 	if (!q) return true;
-	const hay = [
-		actionLabel(row),
-		row.kind,
-		targetLabel(row),
-		whoLabel(row),
-		deviceLabel(row),
-		row.detail ? JSON.stringify(row.detail) : '',
+	const said = inWords(row);
+	const place = from(row);
+	return [
+		said.what,
+		said.about,
+		who(row).name,
+		place.name,
+		place.address,
+		browserName(row.userAgent),
 	]
+		.filter(Boolean)
 		.join(' ')
-		.toLowerCase();
-	return hay.includes(q);
+		.toLowerCase()
+		.includes(q);
 }
 
-export interface ChipOption {
+export interface Option {
 	id: string;
 	label: string;
-	count: number;
 }
 
-/** The Who chips: every actor on the loaded rows, most active first. */
-export function whoOptions(rows: readonly AuditRow[]): ChipOption[] {
-	const by = new Map<string, ChipOption>();
-	for (const r of rows) {
-		// A root-CLI row's `principal_id` is the account it acted on.
-		if (!r.principalId || r.via === 'cli') continue;
-		const o = by.get(r.principalId) ?? { id: r.principalId, label: whoLabel(r), count: 0 };
-		o.count += 1;
-		by.set(r.principalId, o);
+function options(pairs: Iterable<[string | null, string | null]>): Option[] {
+	const names = new Map<string, string>();
+	for (const [id, name] of pairs) {
+		if (id && (name || !names.has(id))) names.set(id, name ?? id.slice(0, 8));
 	}
-	return [...by.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+	return [...names]
+		.map(([id, label]) => ({ id, label }))
+		.sort((a, b) => a.label.localeCompare(b.label));
 }
 
-/** The Device chips: every actor device on the loaded rows. */
-export function deviceOptions(rows: readonly AuditRow[]): ChipOption[] {
-	const by = new Map<string, ChipOption>();
+/** The people in these entries: who did something, or whom it was about. */
+export const peopleIn = (rows: readonly AuditRow[]): Option[] =>
+	options(
+		rows.flatMap(
+			(r): Array<[string | null, string | null]> => [
+				[r.principalId, r.actorName],
+				[r.subjectPrincipalId, r.subjectName],
+			]
+		)
+	);
+
+export const devicesIn = (rows: readonly AuditRow[]): Option[] =>
+	options(
+		rows.flatMap(
+			(r): Array<[string | null, string | null]> => [
+				[r.deviceId, r.deviceName],
+				[r.subjectDeviceId, r.subjectDeviceName],
+			]
+		)
+	);
+
+export interface Day {
+	title: string;
+	rows: AuditRow[];
+}
+
+/** By calendar day, in the order they came: newest first. */
+export function byDay(rows: readonly AuditRow[], now: number): Day[] {
+	const days: Array<Day & { key: number }> = [];
+	const today = new Date(now).setHours(0, 0, 0, 0);
+	const yesterday = new Date(today).setDate(new Date(today).getDate() - 1);
 	for (const r of rows) {
-		if (!r.deviceId) continue;
-		const o = by.get(r.deviceId) ?? { id: r.deviceId, label: deviceLabel(r), count: 0 };
-		o.count += 1;
-		by.set(r.deviceId, o);
+		const key = new Date(r.atMs).setHours(0, 0, 0, 0);
+		const last = days[days.length - 1];
+		if (last?.key === key) {
+			last.rows.push(r);
+			continue;
+		}
+		const title = key === today ? 'Today' : key === yesterday ? 'Yesterday' : day(r.atMs, now);
+		days.push({ key, title, rows: [r] });
 	}
-	return [...by.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+	return days;
 }
 
-/** Rows per category, for the Kind chips' counts. */
-export function categoryCounts(rows: readonly AuditRow[]): Record<AuditCategory, number> {
-	const out: Record<AuditCategory, number> = {
-		permission: 0,
-		dispatch: 0,
-		access: 0,
-		pairing: 0,
-		people: 0,
-	};
-	for (const r of rows) out[r.category] = (out[r.category] ?? 0) + 1;
+/** "14:32", "yesterday, 14:05" or "18 September, 09:00". */
+export function whenLabel(atMs: number, now: number): string {
+	const [{ title }] = byDay([{ atMs } as AuditRow], now);
+	return title === 'Today' ? clock(atMs) : `${title}, ${clock(atMs)}`;
+}
+
+/** A fresh first page, with the older entries already loaded kept under it.
+ *  When the two don't meet, some would be missing in between, so only the fresh
+ *  ones stay. */
+export function refreshed(kept: AuditPage | null, fresh: AuditPage): AuditPage {
+	const newest = kept?.rows[0]?.seq;
+	const oldest = fresh.rows[fresh.rows.length - 1]?.seq;
+	if (!kept || newest === undefined || oldest === undefined || fresh.nextBefore === null) {
+		return fresh;
+	}
+	if (oldest > newest) return fresh;
+	const older = kept.rows.filter((r) => r.seq < oldest);
+	return older.length > 0
+		? { rows: [...fresh.rows, ...older], nextBefore: kept.nextBefore }
+		: fresh;
+}
+
+export const olderAdded = (kept: AuditPage, older: AuditPage): AuditPage => ({
+	rows: [...kept.rows, ...older.rows],
+	nextBefore: older.nextBefore,
+});
+
+/** What to ask the server for. Without a project: everything the reader may
+ *  see, which the server decides. */
+export function projectFilter(status: AccessStatus, projectId: string | null): AuditFilter {
+	return projectId ? { projectKey: `${status.principal.principalId}/${projectId}` } : {};
+}
+
+/** What an export asks for: every entry that matches, loaded or not. */
+export function exportFilter(base: AuditFilter, f: LogFilter): AuditFilter {
+	const out: AuditFilter = { ...base };
+	if (f.who !== 'all') out.who = f.who;
+	if (f.device !== 'all') out.device = f.device;
+	if (f.kind !== 'all') out.category = f.kind;
+	if (f.q.trim()) out.q = f.q.trim();
 	return out;
 }
 
-export type AuditScope = 'personal' | 'project';
+const pad = (n: number) => String(n).padStart(2, '0');
 
-/**
- * D-05 `#scopeSw` on Audit (G-ACCESS §11.1): both scopes are live.
- * *project* sets `projectKey` to the active project; *personal* lists rows
- * where you are the actor or the subject — on T1 that is `who: me`; on T0
- * every row is the one owner's, so it is the whole log (§6.7).
- */
-export function scopeFilter(
-	scope: AuditScope,
-	status: AccessStatus | null,
-	projectId: string
-): AuditFilter {
-	if (!status) return {};
-	const me = status.principal.principalId;
-	if (scope === 'project') return { projectKey: `${me}/${projectId}` };
-	return status.tier === 't1' ? { who: me } : {};
-}
-
-/** What `access_audit_export` is sent: the scope plus the chips (§6.8). */
-export function exportFilter(base: AuditFilter, chips: ChipFilter): AuditFilter {
-	const f: AuditFilter = { ...base };
-	if (chips.who !== 'all') f.who = chips.who;
-	if (chips.device !== 'all') f.device = chips.device;
-	if (chips.kind !== 'all') f.category = chips.kind;
-	if (chips.q.trim()) f.q = chips.q.trim();
-	return f;
-}
-
-/** D-05's default export name: `ikenga-audit-<YYYY-MM-DD>.jsonl`. */
+/** `ikenga-audit-<YYYY-MM-DD>.jsonl`. */
 export function exportFileName(now: number): string {
 	const d = new Date(now);
 	return `ikenga-audit-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.jsonl`;
 }
 
-/**
- * §6.7 / P-14: reading the log needs effective `settings` in your own
- * workspace — a `full` device or a session. Below that the tab says why.
- */
+/** Why this reader can't open the log, or `null`. Reading needs `settings` in
+ *  your own workspace: a sign-in, or a device with full control. */
 export function auditReadReason(status: AccessStatus | null): string | null {
 	if (!status) return null;
-	if (status.share) return 'The audit log is read in your own workspace, not in a shared project';
+	if (status.share) {
+		return 'The audit log is part of your own workspace. This is a project someone shared with you.';
+	}
 	if (status.caps.includes('settings')) return null;
-	const tier = TIER_WORDS[status.credential.tier].label;
-	const where =
-		status.credential.via === 'device' ? `this device is set to ${tier}` : `you have ${tier}`;
-	return `Needs settings — ${where}. Open the audit log from a device with full control or the computer Ikenga runs on.`;
+	const needs =
+		'The audit log needs full control. Open it on the computer Ikenga runs on, or on a device with full control.';
+	return status.credential.via === 'device'
+		? `This device may ${TIER_WORDS[status.credential.tier].may}. ${needs}`
+		: needs;
 }
 
-/** Whether this window may reseal (§6.4: T0, the operator bearer — the desktop). */
+/** Whether a damaged log can be repaired from here (§6.4: one person's Ikenga,
+ *  and its own window). */
 export function canReseal(status: AccessStatus | null): boolean {
 	return status?.tier === 't0' && status.credential.via === 'operator';
 }
-
-/** The degraded banner (§6.4), verbatim. */
-export function brokenBanner(seq: number): string {
-	return `The audit chain is broken at #${seq} — access changes are paused. An operator must reseal it.`;
-}
-
-/** The rule box (D-05 `#s-audit .rulebox`), verbatim. */
-export const AUDIT_RULE =
-	'Append-only. Rows are written by the host and never edited or deleted from here; export writes a copy, it does not clear the log.';

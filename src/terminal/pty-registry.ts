@@ -61,6 +61,10 @@ export function acquirePty(
 	return opening;
 }
 
+/** One is there, or on its way. */
+export const hasPty = (sessionId: string): boolean =>
+	registry.has(sessionId) || inflight.has(sessionId);
+
 export function disposePty(sessionId: string): void {
 	if (inflight.has(sessionId)) disposedWhilePending.add(sessionId);
 	const pty = registry.get(sessionId);

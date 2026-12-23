@@ -66,4 +66,5 @@ It keeps someone who walks up to your screen from seeing or using Ikenga. It isn
 - It doesn't stop other people who can sign in to the computer, or programs that run on it. They can delete the file too.
 - Your files on disk aren't encrypted by it.
 - In the desktop app, a paired phone keeps working while the computer's screen is locked.
+- In the desktop app, notifications still show their text while Ikenga is locked.
 - Your secrets have their own lock, in Settings, Secrets.

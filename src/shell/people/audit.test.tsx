@@ -1,17 +1,17 @@
-// WP-77: D-05 `audit` (G-ACCESS §6.4 degraded banner, §6.5 kinds, §6.7
-// visibility, §6.8 export, §11.1 scope switch).
+// Settings › Audit log: what is asked of the server, what is only filtered
+// here, and the states that must not be mixed up.
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
 	accessStatus: vi.fn(),
 	accessAuditList: vi.fn(),
 	accessAuditExport: vi.fn(),
 	accessAuditReseal: vi.fn(),
-	confirm: vi.fn(),
 	save: vi.fn(),
 	isTauri: vi.fn(() => false),
+	isBrowserHost: vi.fn(() => false),
 }));
 
 vi.mock('@/lib/access/client', async (orig) => ({
@@ -21,41 +21,31 @@ vi.mock('@/lib/access/client', async (orig) => ({
 	accessAuditExport: mocks.accessAuditExport,
 	accessAuditReseal: mocks.accessAuditReseal,
 }));
-vi.mock('@/lib/transport/dialog-shim', () => ({ confirm: mocks.confirm, save: mocks.save }));
+vi.mock('@/lib/transport/dialog-shim', () => ({ confirm: vi.fn(), save: mocks.save }));
 vi.mock('@/lib/transport', async (orig) => ({
 	...(await orig<typeof import('@/lib/transport')>()),
 	isTauri: mocks.isTauri,
-}));
-vi.mock('./frame', async (orig) => ({
-	...(await orig<typeof import('./frame')>()),
-	PeopleHeader: ({ onScope }: { onScope?: (s: 'personal' | 'project') => void }) => (
-		<button type="button" onClick={() => onScope?.('project')}>
-			project scope
-		</button>
-	),
+	isBrowserHost: mocks.isBrowserHost,
 }));
 
 import type { AccessStatus } from '@/lib/access/client';
+import { installPersonOnly } from '@/lib/person-only';
 
 import { AuditTab } from './audit';
 import {
 	type AuditRow,
-	actionLabel,
 	auditReadReason,
-	brokenBanner,
+	byDay,
 	canReseal,
-	categoryCounts,
-	deviceLabel,
 	exportFileName,
 	exportFilter,
-	matchesChips,
-	NO_CHIPS,
-	scopeFilter,
-	targetLabel,
-	uaFamily,
+	matches,
+	NO_FILTER,
+	olderAdded,
+	peopleIn,
+	projectFilter,
+	refreshed,
 	whenLabel,
-	whoLabel,
-	whoOptions,
 } from './audit-model';
 
 const OWNER = '01890a5d-ac96-774b-bcce-b302099a8057';
@@ -114,7 +104,7 @@ const ROWS: AuditRow[] = [
 		seq: 4,
 		kind: 'permission.decided',
 		category: 'permission',
-		target: 'royalti-server-v2.6/.env',
+		target: 'Claude wants to use Bash',
 		detail: { decision: 'allow_once' },
 	}),
 	row({
@@ -124,7 +114,7 @@ const ROWS: AuditRow[] = [
 		principalId: ADA,
 		actorName: 'ada',
 		deviceId: 'pixel',
-		deviceName: 'Pixel 9 · Chrome',
+		deviceName: 'Pixel 9',
 		via: 'device',
 		target: 'pty · 3',
 	}),
@@ -132,156 +122,131 @@ const ROWS: AuditRow[] = [
 		seq: 2,
 		kind: 'pair.allowed',
 		category: 'pairing',
-		target: 'Pixel 9 · Chrome',
+		target: 'Pixel 9',
 		subjectDeviceId: 'pixel',
+		detail: { tier: 'view' },
 	}),
 	row({ seq: 1, kind: 'vault.locked', category: 'access', target: 'workspace' }),
 ];
+const page = (rows: AuditRow[], nextBefore: number | null = null) => ({ rows, nextBefore });
+const seqs = () =>
+	[...document.querySelectorAll('[data-seq]')].map((e) => e.getAttribute('data-seq'));
+const button = (name: string | RegExp) => screen.getByRole('button', { name });
 
+beforeEach(() => {
+	mocks.accessStatus.mockResolvedValue(t0Status());
+	mocks.accessAuditList.mockResolvedValue(page(ROWS));
+	URL.createObjectURL = vi.fn(() => 'blob:x');
+	URL.revokeObjectURL = vi.fn();
+});
 afterEach(() => {
 	cleanup();
-	vi.clearAllMocks();
+	vi.resetAllMocks();
+	mocks.isTauri.mockReturnValue(false);
+	mocks.isBrowserHost.mockReturnValue(false);
 });
 
-describe('audit model', () => {
-	it('names actions from the closed kind list, in D-05 words', () => {
-		expect(actionLabel(row({ kind: 'pair.allowed' }))).toBe('Paired device');
-		expect(actionLabel(row({ kind: 'dispatch.sent' }))).toBe('Dispatched');
-		expect(actionLabel(row({ kind: 'member.role_changed' }))).toBe('Changed role');
-		expect(actionLabel(row({ kind: 'vault.locked' }))).toBe('Vault locked');
-		expect(actionLabel(row({ kind: 'routing.changed' }))).toBe('Changed approval policy');
-		expect(actionLabel(row({ kind: 'device.tier_changed' }))).toBe('Changed device capability');
-		expect(
-			actionLabel(row({ kind: 'permission.decided', detail: { decision: 'allow_once' } }))
-		).toBe('Allowed permission');
-		expect(actionLabel(row({ kind: 'permission.decided', detail: { decision: 'deny' } }))).toBe(
-			'Denied permission'
+describe('the entries', () => {
+	it('groups by calendar day, newest first', () => {
+		const now = new Date(2026, 2, 10, 12).getTime();
+		const at = (d: number, h: number) => row({ atMs: new Date(2026, 2, d, h).getTime() });
+		const days = byDay([at(10, 9), at(10, 1), at(9, 23), at(3, 5)], now);
+		expect(days.map((d) => d.rows.length)).toEqual([2, 1, 1]);
+		expect(days.map((d) => d.title).slice(0, 2)).toEqual(['Today', 'Yesterday']);
+		expect(days[2].title).toMatch(/3/);
+		expect(whenLabel(at(9, 23).atMs, now)).toMatch(/^Yesterday, /);
+	});
+
+	it('matches who did it and whom it was about, and searches the words shown', () => {
+		const about = row({ principalId: ADA, actorName: 'ada', subjectPrincipalId: OWNER });
+		expect(matches(about, { ...NO_FILTER, who: OWNER })).toBe(true);
+		expect(matches(about, { ...NO_FILTER, who: 'x' })).toBe(false);
+		expect(matches(ROWS[2], { ...NO_FILTER, device: 'pixel' })).toBe(true);
+		expect(matches(ROWS[1], { ...NO_FILTER, kind: 'pairing' })).toBe(false);
+		expect(matches(ROWS[0], { ...NO_FILTER, q: 'let claude' })).toBe(true);
+		expect(matches(ROWS[0], { ...NO_FILTER, q: 'allow_once' })).toBe(false);
+		expect(new Set(peopleIn([about]).map((o) => o.id))).toEqual(new Set([ADA, OWNER]));
+	});
+
+	it('keeps older entries on a refresh only when nothing is missing in between', () => {
+		const r = (seq: number) => row({ seq, atMs: seq });
+		const kept = page([r(9), r(8), r(3), r(2)], 2);
+		expect(refreshed(kept, page([r(10), r(9)], 9))).toEqual(
+			page([r(10), r(9), r(8), r(3), r(2)], 2)
 		);
-		expect(actionLabel(row({ kind: 'something.new' }))).toBe('something.new');
+		const gap = page([r(30), r(29)], 29);
+		expect(refreshed(kept, gap)).toBe(gap);
+		const whole = page([r(9), r(8)], null);
+		expect(refreshed(kept, whole)).toBe(whole);
+		expect(refreshed(null, gap)).toBe(gap);
+		expect(olderAdded(page([r(3)], 3), page([r(2)], null))).toEqual(page([r(3), r(2)], null));
 	});
 
-	it('renders a T1 password session as "Browser session · UA · session_ref" (C-19)', () => {
-		const r = row({
-			deviceId: null,
-			deviceName: null,
-			via: 'session',
-			userAgent: 'Mozilla/5.0 (X11; Linux) Gecko/20100101 Firefox/131.0',
-			detail: { session_ref: 'a1b2c3d4' },
-		});
-		expect(deviceLabel(r)).toBe('Browser session · Firefox · a1b2c3d4');
-		expect(uaFamily('Mozilla/5.0 Chrome/129 Safari/537')).toBe('Chrome');
-		expect(uaFamily(null)).toBe('browser');
-		expect(deviceLabel(row({ deviceId: null, deviceName: null, via: 'cli' }))).toBe('server CLI');
-		expect(whoLabel(row({ principalId: null, actorName: null, via: 'system' }))).toBe('system');
-		expect(whoLabel(row({ principalId: ADA, actorName: null }))).toBe('01890a5d');
-		// A root-CLI row keeps the account in principal_id; its actor is the
-		// server operator (review m-3).
-		expect(whoLabel(row({ principalId: ADA, actorName: 'ada', via: 'cli' }))).toBe(
-			'server operator'
-		);
-		expect(whoOptions([row({ principalId: ADA, via: 'cli' })])).toEqual([]);
-		expect(targetLabel(row({ target: null, subjectName: 'ada' }))).toBe('ada');
-	});
-
-	it('formats When as D-05 does', () => {
-		const now = new Date(2026, 9, 2, 12, 0).getTime();
-		expect(whenLabel(new Date(2026, 9, 2, 10, 42).getTime(), now)).toBe('10:42');
-		expect(whenLabel(new Date(2026, 9, 1, 14, 5).getTime(), now)).toBe('Yest 14:05');
-		expect(whenLabel(new Date(2026, 8, 18, 9, 0).getTime(), now)).toBe('Sep 18 09:00');
-		expect(exportFileName(now)).toBe('ikenga-audit-2026-10-02.jsonl');
-	});
-
-	it('filters like access_audit_list: who / device are actor or subject', () => {
-		expect(ROWS.filter((r) => matchesChips(r, { ...NO_CHIPS, who: ADA }))).toHaveLength(1);
-		expect(ROWS.filter((r) => matchesChips(r, { ...NO_CHIPS, device: 'pixel' }))).toHaveLength(2);
-		expect(ROWS.filter((r) => matchesChips(r, { ...NO_CHIPS, kind: 'pairing' }))).toHaveLength(1);
-		expect(ROWS.filter((r) => matchesChips(r, { ...NO_CHIPS, q: 'VAULT' }))).toHaveLength(1);
-		expect(categoryCounts(ROWS)).toEqual({
-			permission: 1,
-			dispatch: 1,
-			access: 1,
-			pairing: 1,
-			people: 0,
-		});
-		expect(whoOptions(ROWS).map((o) => [o.label, o.count])).toEqual([
-			['nedjamez', 3],
-			['ada', 1],
-		]);
+	it('asks for one project by the reader’s own key, and for all without a filter', () => {
+		expect(projectFilter(t0Status(), 'site')).toEqual({ projectKey: `${OWNER}/site` });
+		expect(projectFilter(t0Status({ tier: 't1' }), null)).toEqual({});
 		expect(
-			exportFilter({ projectKey: 'k' }, { who: ADA, device: 'all', kind: 'pairing', q: ' x ' })
-		).toEqual({ projectKey: 'k', who: ADA, category: 'pairing', q: 'x' });
+			exportFilter({ projectKey: 'k' }, { who: ADA, device: 'd', kind: 'people', q: ' x ' })
+		).toEqual({ projectKey: 'k', who: ADA, device: 'd', category: 'people', q: 'x' });
+		expect(exportFileName(new Date(2026, 0, 5).getTime())).toBe('ikenga-audit-2026-01-05.jsonl');
 	});
 
-	it('maps the scope switch onto the list filter (§11.1)', () => {
-		expect(scopeFilter('project', t0Status(), 'royalti-co')).toEqual({
-			projectKey: `${OWNER}/royalti-co`,
-		});
-		expect(scopeFilter('personal', t0Status(), 'p')).toEqual({});
-		expect(scopeFilter('personal', t0Status({ tier: 't1' }), 'p')).toEqual({ who: OWNER });
-		expect(scopeFilter('personal', null, 'p')).toEqual({});
-	});
-
-	it('needs settings to read, and only the desktop operator reseals (§6.7, §6.4)', () => {
+	it('is read with full control in one’s own workspace; only the desktop repairs it', () => {
 		expect(auditReadReason(t0Status())).toBeNull();
 		const phone = t0Status({
-			credential: { via: 'device', deviceId: 'pixel', tier: 'approve' },
-			caps: ['files', 'sessions', 'dispatch', 'approve'],
+			caps: ['sessions'],
+			credential: { via: 'device', deviceId: 'p', tier: 'view' },
 		});
-		expect(auditReadReason(phone)).toMatch(
-			/^Needs settings — this device is set to Watch, instruct and answer/
-		);
+		expect(auditReadReason(phone)).toMatch(/^This device may watch\. .*full control/);
 		expect(canReseal(t0Status())).toBe(true);
 		expect(canReseal(phone)).toBe(false);
-		expect(
-			canReseal(
-				t0Status({ tier: 't1', credential: { via: 'session', deviceId: null, tier: 'full' } })
-			)
-		).toBe(false);
-		expect(brokenBanner(42)).toBe(
-			'The audit chain is broken at #42 — access changes are paused. An operator must reseal it.'
-		);
+		expect(canReseal(t0Status({ tier: 't1' }))).toBe(false);
 	});
 });
 
-describe('AuditTab', () => {
-	it('lists rows newest first with D-05 columns and narrows with the chips', async () => {
-		mocks.accessStatus.mockResolvedValue(t0Status());
-		mocks.accessAuditList.mockResolvedValue({ rows: ROWS, nextBefore: null });
+describe('the page', () => {
+	it('opens on everything the reader may see, in sentences', async () => {
+		mocks.accessStatus.mockResolvedValue(t0Status({ tier: 't1' }));
 		render(<AuditTab />);
-		const view = await screen.findByText('Paired device');
-		const root = view.closest('[data-state="audit"]') as HTMLElement;
-		expect(root.dataset.audit).toBe('rows');
-		expect(root.dataset.store).toBe('ok');
-		const table = within(root).getByRole('table');
-		expect(
-			within(table)
-				.getAllByRole('columnheader')
-				.map((h) => h.textContent)
-		).toEqual(['Who', 'Device', 'Action', 'Target', 'When']);
-		expect(within(table).getByText('Allowed permission')).toBeTruthy();
-		expect(within(table).getByText('pty · 3')).toBeTruthy();
-		// Kind → Pairing.
-		fireEvent.click(
-			within(screen.getByRole('group', { name: 'Kind' })).getByRole('button', { name: /^Pairing/ })
-		);
-		expect(within(table).queryByText('Dispatched')).toBeNull();
-		expect(within(table).getByText('Paired device')).toBeTruthy();
-		// Search with nothing left.
-		fireEvent.change(screen.getByLabelText('Search the audit log'), { target: { value: 'zzz' } });
-		expect(within(table).getByText('Nothing matches. Clear a filter.')).toBeTruthy();
-		expect(screen.getByText(/^Append-only\. Rows are written by the host/)).toBeTruthy();
-		// D-4: the access-store file bar, no "Open file".
-		expect(root.querySelector('[data-filebar="access-store"]')).toBeTruthy();
-		expect(screen.queryByText('Open file')).toBeNull();
+		const table = await screen.findByRole('table', { name: 'Today' });
 		expect(mocks.accessAuditList).toHaveBeenCalledWith({}, undefined, 200);
+		expect(within(table).getByText('Let Claude use Bash')).toBeTruthy();
+		expect(within(table).getByText('Paired Pixel 9. It may watch')).toBeTruthy();
+		expect(seqs()).toEqual(['4', '3', '2', '1']);
+		expect(screen.getByText(/what happened in projects you own/)).toBeTruthy();
+		expect(screen.getByRole('status').textContent).toBe('All 4 entries are loaded.');
 	});
 
-	it('switches to the project scope with projectKey', async () => {
-		mocks.accessStatus.mockResolvedValue(t0Status());
-		mocks.accessAuditList.mockResolvedValue({ rows: [], nextBefore: null });
+	it('says “not known” of a person’s device, and nothing for what Ikenga did', async () => {
+		const bare = { deviceId: null, deviceName: null, via: 'system' } as const;
+		mocks.accessAuditList.mockResolvedValue(
+			page([row({ seq: 2, ...bare }), row({ seq: 1, kind: 'store.created', ...bare })])
+		);
 		render(<AuditTab />);
-		await screen.findByText('Nothing recorded yet.');
-		fireEvent.click(screen.getByText('project scope'));
+		await screen.findByRole('table');
+		const cell = (seq: number) => document.querySelector(`[data-seq="${seq}"]`)?.children[2];
+		expect(cell(2)?.textContent).toBe('Not known');
+		expect(cell(1)?.textContent).toBe('');
+	});
+
+	it('filters the loaded entries without asking again, and can be cleared', async () => {
+		render(<AuditTab kind="pairing" />);
+		await waitFor(() => expect(seqs()).toEqual(['2']));
+		fireEvent.change(screen.getByLabelText('Search the log'), { target: { value: 'zzz' } });
+		expect(screen.getByText('Nothing matches')).toBeTruthy();
+		fireEvent.click(button('Clear the filters'));
+		expect(seqs()).toHaveLength(4);
+		fireEvent.change(screen.getByLabelText('Person'), { target: { value: ADA } });
+		expect(seqs()).toEqual(['3']);
+		expect(mocks.accessAuditList).toHaveBeenCalledTimes(1);
+	});
+
+	it('asks the server for one project, and says what that leaves out', async () => {
+		render(<AuditTab />);
+		await screen.findByRole('table');
+		fireEvent.click(
+			within(screen.getByRole('group', { name: 'Project' })).getAllByRole('radio')[1]
+		);
 		await waitFor(() =>
 			expect(mocks.accessAuditList).toHaveBeenLastCalledWith(
 				{ projectKey: `${OWNER}/default` },
@@ -289,113 +254,162 @@ describe('AuditTab', () => {
 				200
 			)
 		);
+		expect(screen.getByText(/don’t say which project/)).toBeTruthy();
 	});
 
-	it('pages older rows with nextBefore', async () => {
-		mocks.accessStatus.mockResolvedValue(t0Status());
-		mocks.accessAuditList
-			.mockResolvedValueOnce({ rows: ROWS.slice(0, 2), nextBefore: 3 })
-			.mockResolvedValueOnce({ rows: ROWS.slice(2), nextBefore: null });
+	it('loads older entries under the loaded ones, and keeps those when it fails', async () => {
+		mocks.accessAuditList.mockResolvedValueOnce(page(ROWS.slice(0, 2), 3));
 		render(<AuditTab />);
-		fireEvent.click(await screen.findByRole('button', { name: 'Load older' }));
-		await screen.findByText('Vault locked');
+		await screen.findByRole('table');
+		expect(screen.getByText('2 entries loaded')).toBeTruthy();
+		mocks.accessAuditList.mockRejectedValueOnce(new Error('internal: broken pipe'));
+		fireEvent.click(button('Load older entries'));
+		expect((await screen.findByRole('alert')).textContent).toMatch(/Couldn’t load older entries/);
+		expect(seqs()).toEqual(['4', '3']);
+		mocks.accessAuditList.mockResolvedValueOnce(page(ROWS.slice(2)));
+		fireEvent.click(button('Load older entries'));
+		await waitFor(() => expect(seqs()).toEqual(['4', '3', '2', '1']));
 		expect(mocks.accessAuditList).toHaveBeenLastCalledWith({}, 3, 200);
-		expect(screen.queryByRole('button', { name: 'Load older' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Load older entries' })).toBeNull();
+		await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('status')));
 	});
 
-	it('says why below settings instead of listing (§6.7)', async () => {
-		mocks.accessStatus.mockResolvedValue(
-			t0Status({
-				credential: { via: 'device', deviceId: 'pixel', tier: 'dispatch' },
-				caps: ['files', 'sessions', 'dispatch'],
-			})
-		);
+	it('never says "nothing recorded" when the log couldn’t be read', async () => {
+		mocks.accessAuditList.mockRejectedValue(new Error('store_unavailable: no store'));
 		render(<AuditTab />);
-		await screen.findByText(/^Needs settings — this device is set to Watch and instruct/);
-		expect(document.querySelector('[data-state="audit"]')?.getAttribute('data-audit')).toBe(
-			'forbidden'
-		);
+		expect((await screen.findByRole('alert')).textContent).toMatch(/Couldn’t load the audit log/);
+		expect(screen.queryByText('Nothing recorded yet')).toBeNull();
+		expect(screen.queryByRole('button', { name: /Export/ })).toBeNull();
+		mocks.accessAuditList.mockResolvedValue(page([]));
+		fireEvent.click(button('Try again'));
+		expect(await screen.findByText('Nothing recorded yet')).toBeTruthy();
+	});
+
+	it('says the same when Ikenga can’t tell who is reading', async () => {
+		mocks.accessStatus.mockRejectedValue(new Error('store_unavailable: no store'));
+		render(<AuditTab />);
+		expect((await screen.findByRole('alert')).textContent).toMatch(/Couldn’t load the audit log/);
 		expect(mocks.accessAuditList).not.toHaveBeenCalled();
 	});
 
-	it('shows the degraded banner and reseals from the desktop (§6.4)', async () => {
-		mocks.accessStatus
-			.mockResolvedValueOnce(t0Status({ store: 'degraded', brokenAtSeq: 7 }))
-			.mockResolvedValue(t0Status());
-		mocks.accessAuditList.mockResolvedValue({ rows: ROWS, nextBefore: null });
-		mocks.confirm.mockResolvedValue(true);
-		mocks.accessAuditReseal.mockResolvedValue({});
+	it('keeps the loaded entries when a refresh fails, and says how old they are', async () => {
 		render(<AuditTab />);
-		const banner = await screen.findByRole('alert');
-		expect(banner.textContent).toContain(brokenBanner(7));
-		expect(document.querySelector('[data-state="audit"]')?.getAttribute('data-store')).toBe(
-			'degraded'
-		);
-		fireEvent.click(within(banner).getByRole('button', { name: 'Reseal…' }));
-		await waitFor(() => expect(mocks.accessAuditReseal).toHaveBeenCalledWith(7));
-		await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+		await screen.findByRole('table');
+		mocks.accessAuditList.mockRejectedValue(new Error('internal: gone away'));
+		fireEvent.click(button('Refresh'));
+		expect((await screen.findByRole('alert')).textContent).toMatch(/These entries are from/);
+		expect(seqs()).toHaveLength(4);
 	});
 
-	it('tells a T1 session to reseal on the server, with no button', async () => {
+	it('says why it can’t be opened, and asks for nothing', async () => {
 		mocks.accessStatus.mockResolvedValue(
-			t0Status({
-				tier: 't1',
-				store: 'degraded',
-				brokenAtSeq: 3,
-				credential: { via: 'session', deviceId: null, tier: 'full' },
-			})
+			t0Status({ caps: ['sessions'], credential: { via: 'device', deviceId: 'p', tier: 'view' } })
 		);
-		mocks.accessAuditList.mockResolvedValue({ rows: [], nextBefore: null });
 		render(<AuditTab />);
-		const banner = await screen.findByRole('alert');
-		expect(banner.textContent).toContain('ikenga-server audit reseal --ack 3');
-		expect(within(banner).queryByRole('button')).toBeNull();
+		expect(await screen.findByText('You can’t open the audit log here')).toBeTruthy();
+		expect(mocks.accessAuditList).not.toHaveBeenCalled();
+		expect(screen.queryByRole('button')).toBeNull();
+	});
+});
+
+describe('what isn’t recorded', () => {
+	it('is always listed, and app lock is named where someone would look for it', async () => {
+		mocks.isBrowserHost.mockReturnValue(true);
+		render(<AuditTab />);
+		const gaps = await screen.findByRole('region', { name: 'What isn’t recorded' });
+		expect(gaps.textContent).toMatch(/App lock in a browser/);
+		expect(gaps.textContent).toMatch(/recorded from this version on/);
+		expect(gaps.textContent).not.toMatch(/Not every message/);
+		const note = 'Not recorded: locking and unlocking Ikenga in a browser.';
+		expect(screen.queryByText(note)).toBeNull();
+		fireEvent.change(screen.getByLabelText('Search the log'), { target: { value: 'lock' } });
+		expect(screen.getByText(note)).toBeTruthy();
+		fireEvent.change(screen.getByLabelText('Search the log'), { target: { value: '' } });
+		fireEvent.change(screen.getByLabelText('What happened'), { target: { value: 'access' } });
+		expect(screen.getByText(note)).toBeTruthy();
 	});
 
-	it('downloads the export in a browser, never naming a path (§6.8)', async () => {
-		mocks.accessStatus.mockResolvedValue(
-			t0Status({ tier: 't1', credential: { via: 'session', deviceId: null, tier: 'full' } })
-		);
-		mocks.accessAuditList.mockResolvedValue({ rows: ROWS, nextBefore: null });
+	it('the desktop app, which records app lock, doesn’t say so', async () => {
+		render(<AuditTab kind="access" />);
+		await screen.findByRole('table');
+		expect(screen.queryByText(/^Not recorded:/)).toBeNull();
+	});
+});
+
+describe('export', () => {
+	it('sends every filter, names no path in a browser, and says what search means there', async () => {
 		mocks.accessAuditExport.mockResolvedValue({
-			jsonl: '{"seq":1}\n{"seq":2}\n{"type":"manifest"}\n',
-			truncated: false,
+			jsonl: '{"m":1}\n{"a":1}\n{"a":2}\n',
+			truncated: true,
 		});
-		const createObjectURL = vi.fn(() => 'blob:x');
-		Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() });
-		render(<AuditTab />);
-		await screen.findByText('Paired device');
-		fireEvent.click(screen.getByRole('button', { name: /Export/ }));
-		await waitFor(() => expect(mocks.accessAuditExport).toHaveBeenCalledWith({ who: OWNER }));
+		render(<AuditTab kind="pairing" />);
+		await screen.findByRole('table');
+		fireEvent.change(screen.getByLabelText('Search the log'), { target: { value: 'pixel' } });
+		expect(screen.getByText(/in the raw record, not in these sentences/)).toBeTruthy();
+		fireEvent.click(button('Export all that match'));
+		expect(await screen.findByText(/^Exported the newest 2 entries to ikenga-audit-/)).toBeTruthy();
+		expect(mocks.accessAuditExport).toHaveBeenCalledWith({ category: 'pairing', q: 'pixel' });
 		expect(mocks.save).not.toHaveBeenCalled();
-		await screen.findByText(/^Exported 2 rows to ikenga-audit-\d{4}-\d{2}-\d{2}\.jsonl$/);
 	});
 
-	it('writes the export to a picked file on the desktop', async () => {
+	it('writes to the picked file on the desktop, and does nothing when none is picked', async () => {
 		mocks.isTauri.mockReturnValue(true);
-		mocks.accessStatus.mockResolvedValue(t0Status());
-		mocks.accessAuditList.mockResolvedValue({ rows: ROWS, nextBefore: null });
-		mocks.save.mockResolvedValue('/home/ned/ikenga-audit.jsonl');
-		mocks.accessAuditExport.mockResolvedValue({ path: '/home/ned/ikenga-audit.jsonl', rows: 12 });
 		render(<AuditTab />);
-		await screen.findByText('Paired device');
-		fireEvent.click(screen.getByRole('button', { name: /Export/ }));
-		await waitFor(() =>
-			expect(mocks.accessAuditExport).toHaveBeenCalledWith({}, '/home/ned/ikenga-audit.jsonl')
-		);
-		expect(mocks.save.mock.calls[0][0].defaultPath).toMatch(/^ikenga-audit-.*\.jsonl$/);
-		// The daemon's count of the file's rows, not the 4 rows on screen (m-7).
-		await screen.findByText('Exported 12 rows to /home/ned/ikenga-audit.jsonl');
-		mocks.isTauri.mockReturnValue(false);
+		await screen.findByRole('table');
+		mocks.save.mockResolvedValueOnce(null);
+		fireEvent.click(button('Export all'));
+		await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1));
+		expect(mocks.accessAuditExport).not.toHaveBeenCalled();
+		mocks.save.mockResolvedValueOnce('/tmp/a.jsonl');
+		mocks.accessAuditExport.mockResolvedValue({ path: '/tmp/a.jsonl', rows: 812 });
+		await waitFor(() => expect((button('Export all') as HTMLButtonElement).disabled).toBe(false));
+		fireEvent.click(button('Export all'));
+		expect(await screen.findByText('Exported 812 entries to /tmp/a.jsonl')).toBeTruthy();
 	});
 
-	it('explains an unavailable store', async () => {
-		mocks.accessStatus.mockRejectedValue(new Error('store_unavailable: no daemon'));
-		mocks.accessAuditList.mockRejectedValue(new Error('store_unavailable: no daemon'));
+	it('a failed export says so and claims nothing', async () => {
+		mocks.accessAuditExport.mockRejectedValue(new Error('internal: disk full'));
 		render(<AuditTab />);
-		await screen.findByText(/access store, and it isn't available right now/);
-		expect(document.querySelector('[data-state="audit"]')?.getAttribute('data-audit')).toBe(
-			'unavailable'
-		);
+		await screen.findByRole('table');
+		fireEvent.click(button('Export all'));
+		expect((await screen.findByRole('alert')).textContent).toMatch(/wasn’t exported.*Disk full/);
+		expect(screen.queryByText(/^Exported/)).toBeNull();
+	});
+});
+
+describe('a damaged log', () => {
+	const damaged = { store: 'degraded', brokenAtSeq: 7 } as const;
+
+	it('is repaired from the desktop, after a question, and only by a person', async () => {
+		const stop = installPersonOnly();
+		mocks.accessStatus.mockResolvedValue(t0Status(damaged));
+		render(<AuditTab />);
+		const banner = await screen.findByRole('alert');
+		expect(banner.textContent).toMatch(/damaged at entry 7/);
+		// A script's click: nothing happens.
+		fireEvent.click(button('Repair the log…'));
+		expect(screen.queryByRole('dialog')).toBeNull();
+		stop();
+		fireEvent.click(button('Repair the log…'));
+		const dialog = await screen.findByRole('dialog');
+		const act_ = within(dialog).getByRole('button', { name: 'Repair the log' });
+		expect(act_.hasAttribute('data-person-only')).toBe(true);
+		mocks.accessAuditReseal.mockRejectedValueOnce(new Error('internal: locked'));
+		fireEvent.click(act_);
+		expect((await within(dialog).findByRole('alert')).textContent).toMatch(/still damaged/);
+		mocks.accessAuditReseal.mockResolvedValue({});
+		mocks.accessStatus.mockResolvedValue(t0Status());
+		await act(async () => {
+			fireEvent.click(act_);
+		});
+		expect(mocks.accessAuditReseal).toHaveBeenLastCalledWith(7);
+		await waitFor(() => expect(screen.queryByText(/damaged at entry 7/)).toBeNull());
+	});
+
+	it('on a server with accounts it names the command, with no button', async () => {
+		mocks.accessStatus.mockResolvedValue(t0Status({ ...damaged, tier: 't1' }));
+		render(<AuditTab />);
+		expect(await screen.findByText('ikenga-server audit reseal --ack 7')).toBeTruthy();
+		expect(screen.queryByRole('button', { name: /Repair/ })).toBeNull();
 	});
 });

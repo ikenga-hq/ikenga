@@ -407,6 +407,27 @@ impl RpcAuthorizer for AccessAuthorizer {
             }
         })
     }
+
+    fn follows(&self, cmd: &str) -> bool {
+        super::audit::sent::is_recorded(cmd)
+    }
+
+    /// §6.5 `dispatch.sent` for a command. The child has no store, so this is
+    /// the only place on a server with accounts that writes it.
+    fn answered(&self, narrowing: &Narrowing, cmd: &str, args: &Value, reply: &Value) {
+        let Some(b) = narrowing.snapshot::<BrokerCtx>() else {
+            return;
+        };
+        if reply.get("ok") == Some(&Value::Bool(true)) {
+            super::audit::sent::on_command(
+                Some(&self.0.store),
+                &b.access,
+                cmd,
+                args,
+                reply.get("data").unwrap_or(&Value::Null),
+            );
+        }
+    }
 }
 
 /// The broker's [`SocketControl`]: its `ws_registry`.

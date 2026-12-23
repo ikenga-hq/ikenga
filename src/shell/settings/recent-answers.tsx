@@ -8,20 +8,16 @@ import { queryClient } from '@/lib/query-client';
 import {
 	type AuditPage,
 	type AuditRow,
-	actionLabel,
 	auditReadReason,
-	deviceLabel,
-	targetLabel,
 	whenLabel,
-	whoLabel,
 } from '@/shell/people/audit-model';
+import { inWords, from, who } from '@/shell/people/audit-words';
 import {
 	SettingsCard,
 	SettingsEmpty,
 	SettingsFailed,
 	SettingsLoading,
 	SettingsRow,
-	State,
 } from '@/shell/settings/section';
 
 const SHOWN = 5;
@@ -80,15 +76,16 @@ export function RecentAnswers() {
 				</SettingsEmpty>
 			)}
 			{answers.data?.rows.map((r) => {
-				const allowed = r.kind === 'permission.decided' && r.detail?.decision !== 'deny';
+				const said = inWords(r);
+				const place = from(r);
 				return (
 					<SettingsRow
 						key={r.seq}
-						label={targetLabel(r)}
-						desc={`${whoLabel(r)} · ${deviceLabel(r)} · ${whenLabel(r.atMs, now)}`}
-					>
-						<State tone={allowed ? 'live' : 'quiet'}>{actionLabel(r)}</State>
-					</SettingsRow>
+						label={said.what}
+						desc={[said.about, who(r).name, place.name ?? place.address, whenLabel(r.atMs, now)]
+							.filter(Boolean)
+							.join(' · ')}
+					/>
 				);
 			})}
 		</SettingsCard>

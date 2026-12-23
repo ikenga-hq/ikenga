@@ -17,6 +17,7 @@
 // calls `restartApp`; only `restart()` does.
 
 import { create } from 'zustand';
+import { markPendingRestart } from './post-restart';
 import { checkForUpdate, installUpdate, restartApp, type UpdateInfo } from './updater';
 
 export interface UpdaterStoreState {
@@ -30,7 +31,8 @@ export interface UpdaterStoreState {
 	lastCheckedAt: number | null;
 	check: () => Promise<void>;
 	install: () => Promise<void>;
-	restart: () => Promise<void>;
+	/** Asks first when anything runs or isn't saved. */
+	restart: (notes?: string) => Promise<void>;
 }
 
 export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
@@ -70,11 +72,16 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
 		}
 	},
 
-	restart: async () => {
+	restart: async (notes) => {
+		const { available } = get();
+		if (!available) return;
 		try {
-			await restartApp();
+			await restartApp(available, () =>
+				markPendingRestart({ version: available.version, notes: notes ?? available.notes ?? '' })
+			);
 		} catch (e) {
-			set({ error: e instanceof Error ? e.message : String(e) });
+			// It isn't ready after all: offer the download again, with the reason.
+			set({ installed: false, error: e instanceof Error ? e.message : String(e) });
 		}
 	},
 }));

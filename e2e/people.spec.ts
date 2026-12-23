@@ -659,9 +659,7 @@ for (const mode of ['dark', 'light'] as const) {
 }
 
 test.describe('D-05 header controls', () => {
-	test('one scope says so by having no switch; no file or iyke controls (D-4, D-10)', async ({
-		page,
-	}) => {
+	test('no scope switch, and no file or iyke controls (D-4, D-10)', async ({ page }) => {
 		const pageErrors = await bootDesktop(page, 'dark', {
 			access_audit_list: { rows: [], nextBefore: null },
 		});
@@ -674,19 +672,12 @@ test.describe('D-05 header controls', () => {
 		] as const) {
 			await go(page, `/settings/${tab}`);
 			await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
-			const sw = page.locator('#scopeSw');
-			await expect(sw).toHaveCount(tab === 'audit' ? 1 : 0);
+			await expect(page.locator('#scopeSw')).toHaveCount(0);
 			// D-4: access data is not a file a principal opens; D-10: no iyke
 			// verbs for People yet (§15 N-5).
 			await expect(page.getByRole('button', { name: 'Open file' })).toHaveCount(0);
 			await expect(page.getByRole('button', { name: 'Page menu' })).toHaveCount(0);
 		}
-		// Audit: both scopes live; Project filters to the active project.
-		const sw = page.locator('#scopeSw');
-		await expect(sw).toHaveAttribute('data-scope', 'personal');
-		await expectFocusRing(page, sw.locator('button[data-scope="personal"]'), { unclipped: true });
-		await sw.locator('button[data-scope="project"]').click();
-		await expect(sw).toHaveAttribute('data-scope', 'project');
 		// People, Links to files and Roles are three views of one page.
 		await go(page, '/settings/policies');
 		await expect(page.locator('[data-state="policies"]')).toBeVisible();
@@ -700,6 +691,188 @@ test.describe('D-05 header controls', () => {
 		expect(pageErrors).toEqual([]);
 	});
 });
+
+// ── Audit log ──────────────────────────────────────────────────────────────
+
+const noon = new Date().setHours(12, 0, 0, 0);
+let auditSeq = 40;
+const entry = (kind: string, category: string, over: Record<string, unknown> = {}) => ({
+	seq: auditSeq--,
+	atMs: noon - (40 - auditSeq) * 60_000,
+	kind,
+	category,
+	principalId: 'p-ada',
+	actorName: 'ada',
+	deviceId: 'd-iphone',
+	deviceName: 'Ada’s iPhone',
+	via: 'device',
+	subjectPrincipalId: null,
+	subjectName: null,
+	subjectDeviceId: null,
+	subjectDeviceName: null,
+	projectKey: null,
+	target: null,
+	remoteAddr: null,
+	userAgent: null,
+	detail: {},
+	...over,
+});
+const CHROME = 'Mozilla/5.0 (X11; Linux x86_64) Chrome/140.0 Safari/537.36';
+const inBrowser = {
+	principalId: 'p-tobi',
+	actorName: 'tobi',
+	deviceId: null,
+	deviceName: null,
+	via: 'session',
+	userAgent: CHROME,
+	remoteAddr: '100.84.7.9',
+};
+const nobody = {
+	principalId: null,
+	actorName: null,
+	deviceId: null,
+	deviceName: null,
+	via: 'system',
+};
+const yesterday = noon - 86_400_000;
+const AUDIT_ROWS = [
+	entry('permission.decided', 'permission', {
+		target: 'Claude wants to use Bash',
+		detail: { decision: 'allow_once' },
+	}),
+	entry('permission.decided', 'permission', {
+		...inBrowser,
+		target: 'Read ~/.ssh/config, outside the project',
+		detail: { decision: 'deny' },
+	}),
+	entry('dispatch.sent', 'dispatch', { ...inBrowser, target: 'pty · 3', detail: { route: 'pty' } }),
+	entry('invite.issued', 'people', {
+		target: 'Jo Winter · guest',
+		detail: { role: 'guest', scope: 'artifact' },
+	}),
+	entry('pair.allowed', 'pairing', { target: 'Ada’s iPhone', detail: { tier: 'approve' } }),
+	entry('pair.failed', 'pairing', {
+		...nobody,
+		atMs: yesterday,
+		remoteAddr: '100.84.7.3',
+		detail: { reason: 'wrong_code' },
+	}),
+	entry('member.role_changed', 'people', {
+		atMs: yesterday - 60_000,
+		target: 'maximiliana.featherstone-oyelaran-de-la-cruz → Reviewer',
+		detail: { from: 'operator', to: 'reviewer' },
+	}),
+	entry('link.opened', 'access', {
+		...nobody,
+		atMs: yesterday - 120_000,
+		target: '01J9LINK',
+		remoteAddr: '198.51.100.24',
+		userAgent: 'Mozilla/5.0 (iPhone) Version/18.0 Safari/604.1',
+		detail: { name: 'cover-draft.png', mode: 'view' },
+	}),
+];
+const AUDIT_OLDER = [
+	entry('auth.login_fail', 'access', {
+		...nobody,
+		atMs: yesterday - 3 * 86_400_000,
+		principalId: 'p-ada',
+		actorName: 'ada',
+		remoteAddr: '203.0.113.200',
+		userAgent: CHROME,
+		detail: { reason: 'bad_password', username_tried: 'ada' },
+	}),
+];
+
+for (const mode of ['dark', 'light'] as const) {
+	test(`audit log on a server: sentences, older entries, filters and gaps (${mode})`, async ({
+		page,
+	}, testInfo) => {
+		const { pageErrors, mock } = await bootT1(page, mode, {
+			responses: { access_audit_list: { rows: AUDIT_ROWS, nextBefore: 33 } },
+		});
+		await go(page, '/settings/audit');
+		const audit = page.locator('[data-state="audit"]');
+		await expect(audit.locator('[data-seq]')).toHaveCount(8);
+		await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
+		const today = audit.getByRole('table', { name: 'Today' });
+		await expect(today.getByText('Let Claude use Bash')).toBeVisible();
+		await expect(
+			today.getByText('Made an invite for Jo Winter: Guest, for one file')
+		).toBeVisible();
+		const link = audit.getByRole('row', { name: /cover-draft\.png/ });
+		await expect(link).toContainText('Someone with the link');
+		await expect(link).toContainText('198.51.100.24');
+		await expect(audit.getByText('3 entries loaded')).toBeVisible();
+		await page.screenshot({ path: shotPath(testInfo, `audit-t1-${mode}.png`) });
+
+		// Nothing smaller than 12 px on the page.
+		const small = await audit.evaluate(
+			(el) =>
+				[...el.querySelectorAll('*')].filter(
+					(n) =>
+						[...n.childNodes].some((c) => c.nodeType === 3 && c.textContent?.trim()) &&
+						Number.parseFloat(getComputedStyle(n).fontSize) < 12
+				).length
+		);
+		expect(small).toBe(0);
+
+		mock.respond('access_audit_list', { rows: AUDIT_OLDER, nextBefore: null });
+		const more = audit.getByRole('button', { name: 'Load older entries' });
+		await more.focus();
+		await page.keyboard.press('Enter');
+		await expect(audit.locator('[data-seq]')).toHaveCount(9);
+		await expect(more).toHaveCount(0);
+		await expect(audit.getByRole('status')).toBeFocused();
+		await expect(audit.getByText('A wrong password was typed for ada')).toBeVisible();
+
+		// Where someone looks for app lock, the page says it isn't there.
+		await audit.getByLabel('Search the log').fill('lock');
+		await expect(audit.getByText('Nothing matches')).toBeVisible();
+		await expect(
+			audit.getByText('Not recorded: locking and unlocking Ikenga in a browser.')
+		).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Export all that match' })).toBeVisible();
+		await page.screenshot({ path: shotPath(testInfo, `audit-gaps-${mode}.png`) });
+		expect(pageErrors).toEqual([]);
+	});
+
+	test(`audit log: a damaged one, and the question before a repair (${mode})`, async ({
+		page,
+	}, testInfo) => {
+		const pageErrors = await bootDesktop(page, mode, {
+			access_status: {
+				tier: 't0',
+				store: 'degraded',
+				brokenAtSeq: 33,
+				principal: { principalId: 'p-ada', username: 'ada', isAdmin: false },
+				credential: { via: 'operator', deviceId: 'host', tier: 'full' },
+				caps: ['files', 'sessions', 'dispatch', 'approve', 'install', 'settings', 'secrets'],
+				adminStrength: true,
+				publicUrl: null,
+				sharingEnabled: false,
+				share: null,
+			},
+			access_audit_list: { rows: AUDIT_ROWS, nextBefore: null },
+			access_audit_reseal: {},
+		});
+		await go(page, '/settings/audit');
+		const audit = page.locator('[data-state="audit"]');
+		await expect(audit.getByRole('alert')).toContainText('This log is damaged at entry 33');
+		const open = audit.getByRole('button', { name: 'Repair the log…' });
+		// A script's click does nothing; a real one asks.
+		await open.evaluate((b: HTMLElement) => b.click());
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+		await open.click();
+		const dialog = page.getByRole('dialog', { name: 'Repair the log?' });
+		await expect(dialog.getByRole('button', { name: 'Not now' })).toBeFocused();
+		await page.screenshot({ path: shotPath(testInfo, `audit-damaged-${mode}.png`) });
+		await page.keyboard.press('Tab');
+		await page.keyboard.press('Enter');
+		await expect(dialog).toHaveCount(0);
+		await expect(page.getByText('The log is repaired.', { exact: false })).toBeVisible();
+		expect(pageErrors).toEqual([]);
+	});
+}
 
 // ── T1 browser ─────────────────────────────────────────────────────────────
 

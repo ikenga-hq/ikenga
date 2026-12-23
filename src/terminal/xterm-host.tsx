@@ -4,6 +4,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { type ITheme, Terminal } from '@xterm/xterm';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { OS_FILE_DROP_EVENT, type OsFileDropDetail } from '@/lib/dnd/os-file-drop';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { fileUrlToPath, resolvePath } from '@/lib/paths/file-paths';
@@ -1336,7 +1337,8 @@ export function XTermHost({
 					onDismiss={() => setPasteHint(null)}
 				/>
 			)}
-			{contextMenu && (
+			{/* In the page: a pane keeps what floats in it to itself. */}
+			{contextMenu && createPortal(
 				<div
 					role="menu"
 					aria-label="Terminal Context Menu"
@@ -1484,7 +1486,8 @@ export function XTermHost({
 						<span>Find…</span>
 						<span style={{ fontSize: 10, opacity: 0.6 }}>{terminalKeyLabel('find')}</span>
 					</button>
-				</div>
+				</div>,
+				document.body
 			)}
 			{searchOpen && (
 				<div

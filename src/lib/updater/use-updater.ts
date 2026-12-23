@@ -41,7 +41,7 @@ export type UpdaterState = {
 	 *  the restart stays a user-driven act that can't discard in-flight work. */
 	install: () => Promise<void>;
 	/** Relaunch to complete an installed update. */
-	restart: () => Promise<void>;
+	restart: (notes?: string) => Promise<void>;
 };
 
 export interface UseUpdaterOptions {

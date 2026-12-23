@@ -36,8 +36,9 @@ import {
 	ptyForeground,
 	ptyForegroundSnapshot,
 	ptyTerminalList,
-	ptyWrite,
+	terminalSay,
 } from '@/lib/tauri-cmd';
+import { CANT_TELL, cantTell } from '@/terminal/agent-cli';
 import { useConversationsEnabled } from '@/shell/conversations/store';
 import { D05_FOCUS } from '@/shell/people/focus';
 import { InstallHint } from '@/shell/pwa/install-hint';
@@ -353,7 +354,18 @@ export function DispatchBar({
 					setNote(refusal);
 					return;
 				}
-				await ptyWrite(chosen.ptyId, `${text}\r`);
+				const { queued } = await terminalSay(chosen.ptyId, {
+					text,
+					context: null,
+					launched: chosen.agent,
+					person: true,
+				});
+				if (queued) {
+					setText('');
+					setTarget('');
+					setNote(`Queued for ${chosen.label}.`);
+					return;
+				}
 			} else {
 				const res = await chiResume(chosen.runId, text);
 				if (res.status === 'failed' || res.error) {
@@ -376,7 +388,9 @@ export function DispatchBar({
 		: blocked
 			? blocked
 			: chosen
-				? `↵ send to ${chosen.label}`
+				? chosen.kind === 'pty' && cantTell(chosen.agent)
+					? CANT_TELL
+					: `↵ send to ${chosen.label}`
 				: 'Choose an agent to send to';
 
 	return (

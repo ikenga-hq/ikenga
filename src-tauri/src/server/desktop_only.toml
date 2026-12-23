@@ -104,6 +104,10 @@ reason = "Emits iyke://dom-request to the main Tauri window to introspect a rend
 tag = "desktop-only-forever"
 reason = "Returns the desktop-only iyke bridge's own port/token; iyke is not mounted in the daemon, so it has no daemon-side meaning. Never serve it: the token grants the whole bridge. What a browser needed it for (claude hook settings, statusline snapshots, the permission gate) is served by the daemon's own term_hooks_info / term_hooks_statusline_snapshot / term_hooks_decide arms."
 
+[iyke_fs_roots_request_done]
+tag = "desktop-only-forever"
+reason = "Resolves the Allow / Deny prompt a POST /iyke/fs-roots/add raised in the main native window; the network server has its own fs_roots_* arms."
+
 [iyke_log_push]
 tag = "desktop-only-forever"
 reason = "Feeds the FE's own console-log ring buffer for the iyke bridge's /iyke/logs, part of the desktop-only CLI-drives-UI bridge."
@@ -156,6 +160,30 @@ reason = "No spawn, but not servable as-is: `path` is an unconfined read source 
 [os_shortcuts_apply]
 tag = "desktop-only-forever"
 reason = "#[cfg(feature=\"desktop\")], registers OS-global keyboard shortcuts against the native `main` WebviewWindow (global shortcuts)."
+
+[pkg_send_to_agent]
+tag = "WP-19"
+reason = "Types a package's single-line prompt into a readable foreground agent (Claude/Codex/Gemini/OpenCode) via shared::terminal_say, which presses Enter only when the line stands alone and nothing is being asked. The daemon has PTYs and terminal_say, so it can serve this later — pending; browser-session packages fall back to Copy for now."
+
+[pkg_storage_clear]
+tag = "WP-19"
+reason = "Host-backed per-package localStorage for the desktop opaque-origin pkg frame (pkg_content shim). In a browser session the frontend keeps this state in the browser's own storage, per account and package (src/lib/pkg/pkg-storage-client.ts), and never calls this command, so it needs no arm."
+
+[pkg_storage_read_all]
+tag = "WP-19"
+reason = "Seeds the desktop opaque-origin pkg frame's synthetic localStorage from pkg_local_storage. In a browser session the frontend fills the empty seed from the browser's own storage, so there is no daemon arm."
+
+[pkg_storage_remove]
+tag = "WP-19"
+reason = "Delete one host-backed per-package localStorage key. Desktop-only for the same reason as pkg_storage_clear."
+
+[pkg_storage_seed_missing]
+tag = "WP-19"
+reason = "One-time carry-over of pre-opaque shell localStorage into pkg_local_storage, INSERT OR IGNORE only. Desktop-only: the daemon has no shell-window localStorage to carry over."
+
+[pkg_storage_set]
+tag = "WP-19"
+reason = "Persist one host-backed per-package localStorage write, size-capped. Desktop-only for the same reason as pkg_storage_clear."
 
 [pkg_content_url]
 tag = "WP-19"
@@ -417,3 +445,19 @@ reason = "Probes the local WSL VM (wsl.exe), the Windows Application event log (
 [secrets_quarantined]
 tag = "desktop-only-forever"
 reason = "Lists names left over from the one-time Stronghold-to-keychain migration; the daemon never ran that migration and has no quarantine."
+
+[quit_go]
+tag = "desktop-only-forever"
+reason = "Ends the desktop app. A browser tab closes itself, and the daemon is stopped by its operator."
+
+[quit_heard]
+tag = "desktop-only-forever"
+reason = "The page tells the desktop app that it is asking before quitting."
+
+[quit_schedules]
+tag = "desktop-only-forever"
+reason = "Package schedules at work inside the desktop app process, read before quitting it."
+
+[quit_stay]
+tag = "desktop-only-forever"
+reason = "The person chose not to quit the desktop app."

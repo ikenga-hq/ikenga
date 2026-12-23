@@ -243,7 +243,10 @@ impl PkgContentServer {
     /// inject a `<base href>` pointing at the per-token subresource URL.
     /// Used by the iframe host's `srcdoc=` path — see the Linux/WebKitGTK
     /// note in `commands/pkg_content.rs`.
-    pub fn mint_html(&self, pkg_id: &str, source: &str) -> Result<MintedHtml> {
+    /// `storage_seed` is a JSON object literal of the package's host-backed
+    /// localStorage keys (`{}` when empty / none), baked into the page so the
+    /// synthetic `localStorage` is populated before the package's code runs.
+    pub fn mint_html(&self, pkg_id: &str, source: &str, storage_seed: &str) -> Result<MintedHtml> {
         let entry = self
             .pkgs
             .get(pkg_id)
@@ -310,6 +313,7 @@ impl PkgContentServer {
         };
         let html = inject_base_href(&html, &content_base);
         let html = inject_error_capture(&html);
+        let html = crate::pkg_html::inject_host_bridges(&html, storage_seed);
         let html = absolutize_relative_urls(&html, &content_base);
         Ok(MintedHtml {
             html,

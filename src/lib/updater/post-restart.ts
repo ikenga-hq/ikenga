@@ -1,6 +1,5 @@
 // Post-restart "Updated to X" toast state (`designs/system-flows.html`
-// `update-flow` step 4 / `paintUpdate`'s final `upRestart()` toast: "Updated
-// to 0.9.1 · 2 sessions resumed").
+// `update-flow` step 4).
 //
 // `restartApp()` (`src/lib/updater/updater.ts`) tears the whole process down
 // and relaunches it — nothing in memory (Zustand stores included) survives
@@ -23,8 +22,6 @@ const STORAGE_KEY = 'ikenga.updater.pending-restart';
 export interface PendingRestart {
 	version: string;
 	notes: string;
-	/** Live (persistent) session count captured just before the restart. */
-	sessionsBefore: number;
 	at: number;
 }
 

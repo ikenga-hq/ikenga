@@ -2,8 +2,18 @@
 // The disk is here, outside the page, so that it outlives a reload.
 
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { expect, type Page, test } from '@playwright/test';
-import { COMPLETED_ONBOARDING, emitHostEvent, installTauriMock } from './fixtures/tauri-mock';
+import {
+	COMPLETED_ONBOARDING,
+	emitHostEvent,
+	installTauriMock,
+	invokedCommands,
+	type MockResponses,
+	seatResponses,
+	seatTerminalResponses,
+	setMockResponse,
+} from './fixtures/tauri-mock';
 
 const DIR = '/home/e2e/label-ops';
 const PATH = `${DIR}/pulse.html`;
@@ -12,22 +22,24 @@ const BRIDGE = readFileSync('src-tauri/resources/artifact-iframe-bridge.js', 'ut
 const html = (h1 = 'Splits needing review', p = 'Checked at 14:02') =>
 	`<!DOCTYPE html>\n<html><head><title>Pulse</title></head><body style="font:20px sans-serif"><h1>${h1}</h1><p>${p}</p><div id="n"></div><script>document.getElementById('n').textContent = 'Drawn'</script></body></html>\n`;
 
-async function boot(page: Page) {
+const V2 = `${DIR}/pulse-v2.html`;
+const LAYOUT = {
+	version: 1,
+	root: {
+		type: 'leaf',
+		id: 'pane-1',
+		tabs: [
+			{ kind: 'artifact-studio', path: PATH, density: 'loupe' },
+			{ kind: 'route', path: '/todos' },
+		],
+		activeTabIdx: 0,
+	},
+	focusedId: 'pane-1',
+	closedHistory: [],
+};
+
+async function boot(page: Page, more: MockResponses = {}) {
 	const disk = { [PATH]: html() } as Record<string, string>;
-	const layout = {
-		version: 1,
-		root: {
-			type: 'leaf',
-			id: 'pane-1',
-			tabs: [
-				{ kind: 'artifact-studio', path: PATH, density: 'loupe' },
-				{ kind: 'route', path: '/todos' },
-			],
-			activeTabIdx: 0,
-		},
-		focusedId: 'pane-1',
-		closedHistory: [],
-	};
 	await installTauriMock(page, {
 		responses: {
 			onboarding_state: COMPLETED_ONBOARDING,
@@ -38,15 +50,23 @@ async function boot(page: Page) {
 			'plugin:sql|select': {
 				__byArg: {
 					key: 'values',
-					values: { '["workspace.pane-tree"]': [{ value: JSON.stringify(layout) }] },
+					values: { '["workspace.pane-tree"]': [{ value: JSON.stringify(LAYOUT) }] },
 					fallback: [],
 				},
 			},
+			...more,
 		},
 	});
 	await page.exposeFunction('e2eRead', (p: string) => disk[p] ?? null);
 	await page.exposeFunction('e2eWrite', (p: string, bytes: number[]) => {
 		disk[p] = Buffer.from(bytes).toString('utf8');
+	});
+	await page.exposeFunction('e2eRename', (from: string, toName: string) => {
+		const to = `${DIR}/${toName}`;
+		if (disk[to] !== undefined) return null;
+		disk[to] = disk[from] as string;
+		delete disk[from];
+		return to;
 	});
 	await page.addInitScript(() => {
 		// biome-ignore lint/suspicious/noExplicitAny: the mock's own seam
@@ -61,13 +81,21 @@ async function boot(page: Page) {
 				return { bytes: Array.from(new TextEncoder().encode(s)), mime: 'text/html' };
 			}
 			if (cmd === 'fs_write') return w.e2eWrite(args.path, args.bytes);
+			if (cmd === 'fs_rename') {
+				const to = await w.e2eRename(args.from, args.toName);
+				if (to === null) throw new Error('destination exists');
+				return to;
+			}
 			return invoke(cmd, args);
 		};
 	});
 	await page.route(`http://localhost:${PORT}/**`, (route) =>
 		route.fulfill({
-			contentType: 'text/html',
-			body: disk[PATH]?.replace('<head>', () => `<head><script>${BRIDGE}</script>`),
+			contentType: 'text/html; charset=utf-8',
+			body: disk[`${DIR}/${route.request().url().split('/').pop()}`]?.replace(
+				'<head>',
+				() => `<head><script>${BRIDGE}</script>`
+			),
 		})
 	);
 	await page.goto('/', { waitUntil: 'domcontentloaded' });
@@ -80,9 +108,9 @@ async function boot(page: Page) {
 
 /** On a tab's name: its pin and close buttons fill the rest. */
 const BY_NAME = { position: { x: 20, y: 12 } };
-const textMode = (page: Page) => page.getByLabel('Toggle text-edit mode').click();
+const textMode = (page: Page) => page.getByRole('button', { name: 'Edit text' }).click();
 const unsaved = (page: Page) => page.getByRole('status', { name: 'Unsaved changes' });
-const save = (page: Page) => page.getByRole('button', { name: 'Save artifact' }).click();
+const save = (page: Page) => page.getByRole('button', { name: 'Save', exact: true }).click();
 
 test('typing on the page waits for Save, and an agent’s save doesn’t take it away', async ({
 	page,
@@ -118,6 +146,16 @@ test('typing on the page waits for Save, and an agent’s save doesn’t take it
 	await expect(unsaved(page)).toHaveCount(0);
 });
 
+/** Load the page again, and say yes to its "leave?". Now and then the browser
+ *  closes that question itself, with "stay", some 15 ms after it asked and before
+ *  anyone can answer. The page is still there then, so it is asked again. */
+async function restart(page: Page) {
+	page.on('dialog', (d) => void d.accept().catch(() => {}));
+	await expect(() => page.reload({ waitUntil: 'domcontentloaded', timeout: 5_000 })).toPass({
+		timeout: 40_000,
+	});
+}
+
 test('half-typed text is there after another tab, and after a restart', async ({ page }) => {
 	const { disk, frame, changed } = await boot(page);
 	await textMode(page);
@@ -129,8 +167,7 @@ test('half-typed text is there after another tab, and after a restart', async ({
 	await page.getByRole('tab', { name: /pulse.html/ }).click(BY_NAME);
 	await expect(page.getByText('Your unsaved edits are back.')).toBeVisible();
 
-	page.on('dialog', (d) => void d.accept());
-	await page.reload({ waitUntil: 'domcontentloaded' });
+	await restart(page);
 	await expect(page.getByText('Your unsaved edits are back.')).toBeVisible({ timeout: 60_000 });
 	expect(disk[PATH]).toBe(html());
 	await save(page);
@@ -150,3 +187,263 @@ test('text a script drew can’t be saved in the file: it says so and keeps it',
 	await expect(page.getByText(/couldn’t be put in the file/)).toContainText('Drawn by hand');
 	expect(disk[PATH]).toBe(html());
 });
+
+const COMMENTS = [
+	{
+		id: 11,
+		selector: 'p',
+		text: 'Show the date, not only the time',
+		status: 'open',
+		sink: 'terminal',
+	},
+	{ id: 12, selector: '#gone', text: 'Needs a unit', status: 'in_progress', sink: 'terminal' },
+	{
+		id: 13,
+		selector: 'h1',
+		text: 'Show only this week’s releases',
+		status: 'resolved',
+		sink: 'chi',
+	},
+	{ id: 14, selector: 'h1', text: 'Say what kind of splits', status: 'open', sink: null },
+].map((c) => ({
+	artifactPath: PATH,
+	screenshotPath: null,
+	positionX: 0,
+	positionY: 0,
+	threadId: null,
+	openingSessionId: null,
+	createdAt: Date.now() - 600_000,
+	acknowledgedAt: null,
+	resolvedAt: null,
+	...c,
+}));
+
+test('comments: numbers on the page match the list, and a click on the page makes one', async ({
+	page,
+}) => {
+	const { frame } = await boot(page, {
+		comment_list: COMMENTS,
+		comment_create: { ...COMMENTS[0], id: 15 },
+		pin_screenshot_write: '/shot.png',
+		comment_route: { sink: 'clipboard', clipboard_text: 'x', comment: COMMENTS[0] },
+	});
+	const studio = page.getByTestId('studio');
+	await expect(studio.getByText('3 open, 1 done')).toBeVisible();
+	await expect(
+		studio.getByText('Being worked on. Its part isn’t on the page any more.')
+	).toBeVisible();
+	const one = page.getByRole('button', { name: 'Comment 1: Show the date, not only the time' });
+	await expect(one).toBeVisible();
+	await one.click();
+	await expect(studio.getByRole('button', { name: 'Mark as done' })).toBeVisible();
+
+	await page.getByRole('button', { name: 'Comment', exact: true }).click();
+	await frame.getByRole('heading').click();
+	const card = page.getByRole('dialog', { name: 'Comment on “Splits needing review”' });
+	await expect(card).toBeVisible();
+	// It has the keyboard by itself; a key pressed before that goes elsewhere.
+	await expect(card.getByRole('textbox')).toBeFocused();
+	await page.keyboard.type('Bigger');
+	await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+	await card.getByRole('button', { name: 'Copy' }).click();
+	await expect(card).toHaveCount(0);
+	const made = (await invokedCommands(page)).find((c) => c.cmd === 'comment_create');
+	expect(made?.args).toMatchObject({ selector: expect.stringContaining('h1'), text: 'Bigger' });
+});
+
+test('narrow: the page and the tabs take turns, and nothing runs off the side', async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 760, height: 800 });
+	await boot(page, { comment_list: COMMENTS });
+	const studio = page.getByTestId('studio');
+	const list = studio.getByText('3 open, 1 done');
+	await expect(list).toBeHidden();
+	await studio.getByRole('button', { name: 'Comments and more' }).click();
+	await expect(list).toBeVisible();
+	expect(await studio.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+	await studio.getByRole('button', { name: 'Show the page' }).click();
+	await expect(page.locator('iframe[data-artifact-frame]')).toBeVisible();
+});
+
+/** @lead runs Claude in a terminal, and asks to run a command. */
+function lead(): MockResponses {
+	const terminals = seatTerminalResponses();
+	const made = { ...COMMENTS[0], id: 14, status: 'open', sink: null };
+	// biome-ignore lint/suspicious/noExplicitAny: the fixture's own nested shape
+	const stored = (terminals['plugin:sql|select'] as any).__byArg.values;
+	return {
+		...seatResponses(),
+		...terminals,
+		'plugin:sql|select': {
+			__byArg: {
+				key: 'values',
+				values: { ...stored, '["workspace.pane-tree"]': [{ value: JSON.stringify(LAYOUT) }] },
+				fallback: [],
+			},
+		},
+		pty_foreground_snapshot: { 'e2e-pty-3': { name: 'claude', pid: 1 } },
+		notifications_list: { __byArg: { key: 'needsYou', values: { true: [ASKING] }, fallback: [] } },
+		comment_list: COMMENTS,
+		comment_create: made,
+		comment_get: made,
+	};
+}
+const ASKING = {
+	id: 1,
+	kind: 'permission',
+	title: 'claude wants to run a command',
+	body: '',
+	source: 'iyke.hooks',
+	dedupeKey: null,
+	count: 1,
+	createdAt: Date.now() - 120_000,
+	updatedAt: Date.now() - 120_000,
+	readAt: null,
+	resolvedAt: null,
+	projectId: 'royalti-co',
+	action: {
+		kind: 'permission.decide',
+		requestId: 'r-1',
+		terminalId: 'e2e-term-3',
+		ask: {
+			tool: 'Bash',
+			text: 'bun run db:migrate',
+			clipped: false,
+			says: 'Add the column this page reads.',
+			cwd: '/work/royalti',
+		},
+	},
+};
+
+test('a comment for a session that asks you something waits for your answer, and goes with the page closed', async ({
+	page,
+}) => {
+	await boot(page, lead());
+	const studio = page.getByTestId('studio');
+	await expect(studio.getByRole('tab', { name: '@lead' })).toBeVisible();
+	await expect(studio.getByText('bun run db:migrate')).toBeVisible();
+	const box = studio.getByLabel('Comment on the whole page');
+	await box.fill('Say what kind of splits');
+	await box.press('Enter');
+	await expect(studio.getByText('Goes to @lead once you have answered it.')).toBeVisible();
+	const routed = async () =>
+		(await invokedCommands(page)).filter((c) => c.cmd === 'comment_route').map((c) => c.args);
+	expect(await routed()).toEqual([]);
+
+	await setMockResponse(page, 'comment_route', {
+		sink: 'terminal',
+		pty_id: 'e2e-pty-3',
+		comment: COMMENTS[3],
+	});
+	// Its page is closed meanwhile: it goes all the same.
+	await page.getByRole('tab', { name: /pulse.html/ }).click({ button: 'middle' });
+	await expect(studio).toHaveCount(0);
+	await setMockResponse(page, 'notifications_list', []);
+	await emitHostEvent(page, 'notifications://changed', {});
+	await expect
+		.poll(routed, { timeout: 15_000 })
+		.toEqual([expect.objectContaining({ id: 14, preferredPtyId: 'e2e-pty-3' })]);
+});
+
+for (const mode of ['dark', 'light'] as const) {
+	test(`pictures (${mode})`, async ({ page }, info) => {
+		const dir = process.env.STUDIO_SCREENSHOT_DIR;
+		const shot = (name: string) =>
+			page.screenshot({
+				path: dir ? path.join(dir, `${name}-${mode}.png`) : info.outputPath(`${name}-${mode}.png`),
+			});
+		await page.addInitScript((m) => {
+			localStorage.setItem(
+				'ikenga.theme',
+				JSON.stringify({ state: { theme: 'A', mode: m, density: 'comfortable' }, version: 2 })
+			);
+		}, mode);
+		const { frame } = await boot(page, lead());
+		const studio = page.getByTestId('studio');
+		await expect(studio.getByText('3 open, 1 done')).toBeVisible();
+		await page.getByRole('button', { name: 'Comment', exact: true }).click();
+		await frame.getByRole('heading').click();
+		await expect(page.getByRole('dialog')).toBeVisible();
+		await page.keyboard.type('Put this first. Missing splits hold up payment.');
+		await shot('studio-comment');
+		await page.keyboard.press('Escape');
+		await studio.getByRole('tab', { name: 'Details' }).click();
+		await page.getByRole('button', { name: /^Screen size/ }).click();
+		await page.getByRole('menuitemradio', { name: /Phone/ }).click();
+		await shot('studio-details');
+	});
+}
+
+for (const mode of ['dark', 'light'] as const) {
+	test(`compare: two versions, what differs, and using one (${mode})`, async ({ page }, info) => {
+		await page.addInitScript((m) => {
+			localStorage.setItem(
+				'ikenga.theme',
+				JSON.stringify({ state: { theme: 'A', mode: m, density: 'comfortable' }, version: 2 })
+			);
+		}, mode);
+		const entry = (path: string, modifiedMs: number) => ({
+			path,
+			name: path.split('/').pop(),
+			isDir: false,
+			size: 900,
+			modifiedMs,
+		});
+		const { disk } = await boot(page, {
+			comment_list: [],
+			page_copy_keep: 'c1',
+			changes_copies: [
+				{
+					id: 'c1',
+					at: Date.now(),
+					why: 'swapped',
+					who: [],
+					files: ['pulse.html'],
+					bytes: 48_000,
+					restoredAt: null,
+				},
+			],
+			fs_list: {
+				__byArg: {
+					key: 'dir',
+					values: { [DIR]: [entry(PATH, Date.now()), entry(V2, Date.now() - 5_000_000)] },
+					fallback: [],
+				},
+			},
+		});
+		disk[V2] = html('Splits to check', 'Checked at 14:02, in tracks');
+		await page.getByTestId('studio').getByRole('button', { name: 'Compare' }).click();
+		const compare = page.getByTestId('compare');
+		await expect(
+			compare.getByText('“Splits needing review” is “Splits to check” in pulse-v2')
+		).toBeVisible();
+		const frames = page.frameLocator('iframe[data-artifact-frame]');
+		await expect(frames.nth(0).getByRole('heading')).toHaveText('Splits needing review');
+		await expect(frames.nth(1).getByRole('heading')).toHaveText('Splits to check');
+		const dir = process.env.STUDIO_SCREENSHOT_DIR;
+		await page.screenshot({
+			path: dir ? path.join(dir, `compare-${mode}.png`) : info.outputPath(`compare-${mode}.png`),
+		});
+
+		await compare.getByRole('button', { name: 'Use this version' }).click();
+		await expect.poll(() => disk[PATH]).toContain('Splits to check');
+		expect(disk[V2]).toContain('Splits needing review');
+		await expect(compare.getByText(/A copy of the earlier pulse is kept/)).toBeVisible();
+		await compare.getByRole('button', { name: 'Undo' }).click();
+		await expect.poll(() => disk[PATH]).toContain('Splits needing review');
+
+		await page.setViewportSize({ width: 800, height: 700 });
+		expect(await compare.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await compare.getByRole('button', { name: 'Close pulse-v2' }).click();
+		await page.getByTestId('studio').getByRole('tab', { name: 'Details' }).click();
+		const kept = page.getByRole('region', { name: 'Kept copy' });
+		await expect(kept.getByRole('button', { name: 'Put it back' })).toBeVisible();
+		await page.screenshot({
+			path: dir
+				? path.join(dir, `kept-copy-${mode}.png`)
+				: info.outputPath(`kept-copy-${mode}.png`),
+		});
+	});
+}

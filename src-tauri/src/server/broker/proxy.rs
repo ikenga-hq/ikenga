@@ -65,6 +65,15 @@ pub trait RpcAuthorizer: Send + Sync {
         cmd: &'a str,
         args: &'a Value,
     ) -> BoxFuture<'a, Decision>;
+
+    /// Whether [`answered`](Self::answered) wants this command's answer.
+    fn follows(&self, _cmd: &str) -> bool {
+        false
+    }
+
+    /// The child answered an allowed command this hook [`follows`](Self::follows)
+    /// with `{ok, data, …}`. Must not wait: the answer is on its way back.
+    fn answered(&self, _narrowing: &Narrowing, _cmd: &str, _args: &Value, _reply: &Value) {}
 }
 
 /// The default: every resolved principal may call every arm of its own
@@ -656,6 +665,27 @@ impl crate::access::share::OwnerCalls for ShareChildCalls {
     }
 }
 
+/// A child's answer, read here and passed on unchanged. `None` when it is not
+/// JSON the broker can read.
+async fn read_reply(resp: Response) -> (Response, Option<Value>) {
+    let (parts, body) = resp.into_parts();
+    match axum::body::to_bytes(body, MAX_RPC_BODY).await {
+        Ok(bytes) => {
+            let reply = serde_json::from_slice(&bytes).ok();
+            (Response::from_parts(parts, Body::from(bytes)), reply)
+        }
+        Err(e) => {
+            tracing::warn!("a principal child's answer broke off: {e}");
+            let lost = json_error(
+                StatusCode::BAD_GATEWAY,
+                "bad_gateway",
+                "your workspace process did not answer",
+            );
+            (lost, None)
+        }
+    }
+}
+
 /// `POST /api/rpc` → R-3 → the principal's child.
 pub async fn rpc_proxy(
     State(state): State<Arc<BrokerState>>,
@@ -781,6 +811,41 @@ pub async fn rpc_proxy(
         )
         .await;
         return super::approvals::annotate_list(&state.approvals, resp, &view).await;
+    }
+    if state.hooks.authorizer.follows(&cmd) {
+        // On a task of its own: a client that goes away neither cuts the
+        // command short nor leaves it out of the audit log.
+        let sent = tokio::spawn(async move {
+            let mut headers = parts.headers;
+            headers.remove(axum::http::header::ACCEPT_ENCODING);
+            let resp = forward(
+                &state,
+                &narrowing,
+                &ctx,
+                Method::POST,
+                "/api/rpc",
+                &headers,
+                bytes,
+            )
+            .await;
+            let (resp, reply) = read_reply(resp).await;
+            match reply {
+                Some(reply) => state
+                    .hooks
+                    .authorizer
+                    .answered(&narrowing, &cmd, &args, &reply),
+                None => tracing::warn!("the answer to {cmd} was unreadable; not audited"),
+            }
+            resp
+        });
+        return sent.await.unwrap_or_else(|e| {
+            tracing::error!("rpc proxy: {e}");
+            json_error(
+                StatusCode::BAD_GATEWAY,
+                "bad_gateway",
+                "your workspace process did not answer",
+            )
+        });
     }
     forward(
         &state,
@@ -1166,6 +1231,53 @@ pub async fn viewer_proxy(State(state): State<Arc<BrokerState>>, req: Request) -
     };
     // OPTIONS (CORS preflight from the sandboxed page) is answered by the
     // child too, so one code path owns the viewer's headers.
+    forward_to(
+        &state,
+        Reach::RunningOnly(pid),
+        &[],
+        parts.method.clone(),
+        &pq,
+        &parts.headers,
+        Bytes::new().into(),
+    )
+    .await
+}
+
+/// `GET /__pkg/<token>/…` — a package's own static files for its opaque frame,
+/// which sends no cookie, so this is outside `require_principal` just like the
+/// viewer mounts. Routing works exactly the same way: the token is prefixed
+/// `<principal-uuid-simple>_<random>` by the minting child, so the principal is
+/// read straight from it; the request is forwarded to that person's child only
+/// if it is ALREADY running (`Reach::RunningOnly`) — never launched, so a stale
+/// token cannot start a child. The child authorizes the token itself
+/// (`pkg_static::mount_pkg`) and serves with CORS. GET/HEAD/OPTIONS only; a
+/// traversal in the path is refused by the child's `safe_join`, the same guard
+/// the viewer mounts rely on.
+///
+/// Device revoke: the broker (not the child) answers `access_device_revoke`, so
+/// the child's `revoke_mounts_for` never runs for a broker-fronted session; a
+/// `/__pkg` address therefore survives a revoke until it idles out (~1h). It
+/// serves only that package's own static code — never account data — so the
+/// window is acceptable, and the child still stops serving once it idles the
+/// mount out or the child is not running.
+pub async fn pkg_mount_proxy(State(state): State<Arc<BrokerState>>, req: Request) -> Response {
+    let (parts, _body) = req.into_parts();
+    if !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    let Some(pq) = path_and_query(&parts.uri) else {
+        return bad_path();
+    };
+    let token = parts
+        .uri
+        .path()
+        .strip_prefix("/__pkg/")
+        .and_then(|tail| tail.split('/').next());
+    // Same token shape as the viewer mounts, so the same parser reads the
+    // principal; an unprefixed or malformed token resolves to nobody → 404.
+    let Some(pid) = token.and_then(viewer_token_principal) else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
     forward_to(
         &state,
         Reach::RunningOnly(pid),
