@@ -8,6 +8,7 @@ import { __resetShareModeForTests, currentShare, withShareQuery } from '@/lib/tr
 import { __setT1SessionForTests } from '@/lib/transport/t1-session';
 
 import { AccountBlock, changePassword } from './account';
+import { filesTrust } from './members-model';
 import { roleLine, ShareSession, ShareStrip } from './share-session';
 import { type ShareView, selectionOf } from './shared-with-you';
 
@@ -184,6 +185,15 @@ describe('share mode', () => {
 			await new WebRemoteTransport().invoke('fs_list', {}).catch(() => {});
 		});
 		expect(await screen.findByRole('button', { name: 'Back to my projects' })).toBeTruthy();
+	});
+
+	it('in someone else’s project, the scripts and the account are the owner’s', async () => {
+		const { setShareMode } = await import('@/lib/transport');
+		expect(filesTrust('project')).toMatch(/you or your agents run.*with your account/);
+		setShareMode(selectionOf({ ...view, role: 'operator' }));
+		expect(filesTrust('project')).toMatch(
+			/the owner or their agents run.*with the owner’s account/
+		);
 	});
 
 	it('refuses a malformed selection', async () => {

@@ -11,4 +11,4 @@ Signing in, invitations, pairing and shared files have new pages. They look alik
 - When your access to someone else's project ends, the app covers it and leads back to your own projects.
 - Settings, Profile says who is signed in, and puts each password problem at its field.
 - With the app lock on, a correct access token is no longer refused.
-- Choosing Operator for someone now says what it comes to: they can change scripts that you or your agents run.
+- Choosing a role that can change files now says what it comes to: the files include scripts that you or your agents run. Roles says it too, where you turn that on.

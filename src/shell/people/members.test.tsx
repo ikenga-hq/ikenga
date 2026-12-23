@@ -507,7 +507,7 @@ describe('inviting someone', () => {
 		expect(onIssued).toHaveBeenCalled();
 	});
 
-	it('says what Operator comes to, only there, and not where Operators can’t change files', async () => {
+	it('says what changing files comes to, for each role that can here', async () => {
 		const TRUST = /scripts you or your agents run.*trust with your account/;
 		const { unmount } = render(<InviteDialog projectId="p" projectName="p" onClose={() => {}} />);
 		const about = (role: string) => {
@@ -523,10 +523,17 @@ describe('inviting someone', () => {
 		const policy = await mocks.accessPolicyGet();
 		mocks.accessPolicyGet.mockResolvedValue({
 			...policy,
-			matrix: { ...policy.matrix, operator: { ...policy.matrix.operator, dispatch: 'off' } },
+			matrix: {
+				...policy.matrix,
+				operator: { ...policy.matrix.operator, dispatch: 'withheld' },
+				reviewer: { ...policy.matrix.reviewer, dispatch: 'allowed' },
+				guest: { ...policy.matrix.guest, dispatch: 'allowed' },
+			},
 		});
 		render(<InviteDialog projectId="p2" projectName="p2" onClose={() => {}} />);
 		await waitFor(() => expect(about('Operator')).not.toMatch(/trust/));
+		expect(about('Reviewer')).toMatch(TRUST);
+		expect(about('Guest')).toMatch(/run that file/);
 	});
 
 	it('one file: says before the link is made that the role answers requests', async () => {
@@ -588,6 +595,9 @@ describe('roles', () => {
 		render(<PoliciesTab />);
 		const cell = await screen.findByRole('checkbox', { name: 'Reviewer: Change files' });
 		await waitFor(() => expect(screen.getAllByRole('checkbox')).toHaveLength(18));
+		// Said before it is turned on, beside the permission it is about.
+		expect(cell.closest('tr')?.textContent).toMatch(/scripts you or your agents run/);
+		expect(screen.getAllByText(/scripts you or your agents run/)).toHaveLength(1);
 		fireEvent.click(cell);
 		await waitFor(() =>
 			expect(mocks.accessPolicySetCell).toHaveBeenCalledWith(
