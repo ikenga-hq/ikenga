@@ -74,6 +74,7 @@ pub mod registry;
 // desktop `pkg_settings_*` commands and the daemon's RPC arms (WP-19).
 pub mod settings_values;
 #[cfg(feature = "desktop")]
+pub mod sign_in;
 pub mod signature;
 pub mod skill_actions;
 pub mod source;

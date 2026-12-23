@@ -297,6 +297,18 @@ reason = "Navigates a native child webview pane; child-webview-panes category."
 tag = "desktop-only-forever"
 reason = "Repositions/resizes a native child webview pane on the main thread."
 
+[pkg_webview_sign_in]
+tag = "desktop-only-forever"
+reason = "Reads whether a native child webview stays signed in; there is no such page in a browser."
+
+[pkg_webview_sign_in_answer]
+tag = "desktop-only-forever"
+reason = "The person's answer before a native child webview is created; child-webview-panes category."
+
+[pkg_webview_sign_in_choose]
+tag = "desktop-only-forever"
+reason = "Sets whether a native child webview stays signed in; child-webview-panes category."
+
 [pty_attach_arm]
 tag = "desktop-only-forever"
 reason = "Step 2 of the same native window-attach handshake as pty_attach_begin; no daemon/browser meaning."

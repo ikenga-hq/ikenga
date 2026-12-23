@@ -916,6 +916,11 @@ pub fn run() {
             app.manage(StreamingSidecarManagerState(Arc::new(
                 StreamingSidecarManager::new(),
             )));
+            if let Ok(base) = app.path().app_data_dir() {
+                // Ikenga may not have closed as it should.
+                let panes = webview_panes_reg.clone();
+                std::thread::spawn(move || panes.sign_ins.sign_out_closed(&base, false));
+            }
             app.manage(WebviewPanesState(webview_panes_reg));
             // Playwright reverse-proxy — managed as the bare Arc so the iyke
             // Extension layer and any Tauri command resolve the same handle.
@@ -1159,7 +1164,9 @@ fn last_words(app: &tauri::AppHandle) -> Arc<quit::LastWords> {
             daemon.shutdown();
         }
         if let Some(state) = app.try_state::<commands::pkg_webview::WebviewPanesState>() {
-            state.0.cleanup_clear_on_exit(&app);
+            if let Ok(base) = app.path().app_data_dir() {
+                state.0.sign_ins.sign_out_closed(&base, true);
+            }
         }
     })
 }

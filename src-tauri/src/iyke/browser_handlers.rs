@@ -181,6 +181,18 @@ pub async fn post_browser_open(
     let rect = body
         .rect
         .ok_or_else(|| err400("rect required for webkit panes"))?;
+    // The answer is the person's, never an agent's.
+    let base = {
+        use tauri::Manager;
+        app.path().app_data_dir().map_err(err500)?
+    };
+    let part = body.partition.as_deref().unwrap_or("default");
+    if panes.sign_ins.before_page(&base, &body.pkg_id, part).is_some() {
+        return Err((
+            StatusCode::CONFLICT,
+            "the person has to say first whether this page stays signed in: they are asked when they open it".into(),
+        ));
+    }
     let app_for_main = app.clone();
     let panes_for_main = panes.clone();
     let pkg_id = body.pkg_id.clone();

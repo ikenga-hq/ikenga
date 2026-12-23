@@ -292,6 +292,8 @@ pub struct WebviewPanesRegistry {
     /// `trust::WEBVIEW_ORIGIN_SCOPE_KIND` rows and re-seeded by
     /// `pkg_webview_create`; cleared on unregister.
     granted_origins: RwLock<HashMap<String, HashSet<String>>>,
+    /// Whether each page stays signed in.
+    pub sign_ins: super::sign_in::SignIns,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -677,31 +679,6 @@ impl WebviewPanesRegistry {
         wait_until("it is still there", || {
             Ok(page.surface.cookie_names()?.is_empty())
         })
-    }
-
-    pub fn cleanup_clear_on_exit(&self, app: &AppHandle) {
-        // macOS: We cannot easily wipe WKWebView data store for a specific identifier without the webview running.
-        // For now, we rely on the fact that WKWebView stores its data in the app's Library/WebKit directory,
-        // but since we can't target the exact `clear-on-exit` partition easily without the webview, we only
-        // clear the Linux/Windows data directories here.
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        {
-            if let Ok(app_data) = app.path().app_data_dir() {
-                let webjars_dir = app_data.join("webjars");
-                if let Ok(entries) = std::fs::read_dir(&webjars_dir) {
-                    for entry in entries.flatten() {
-                        let clear_on_exit_dir = entry.path().join("clear-on-exit");
-                        if std::fs::metadata(&clear_on_exit_dir).is_ok() {
-                            if let Err(e) = std::fs::remove_dir_all(&clear_on_exit_dir) {
-                                log::warn!("[pkg_webview] failed to wipe clear-on-exit dir {}: {e}", clear_on_exit_dir.display());
-                            } else {
-                                log::info!("[pkg_webview] wiped clear-on-exit partition at {}", clear_on_exit_dir.display());
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 
     pub fn is_paused(&self, pkg_id: &str, pane_id: &str) -> Result<bool> {
@@ -1174,7 +1151,7 @@ fn partition_dir(app: &AppHandle, pkg_id: &str, partition: &str) -> Result<PathB
 
 /// Where a page's data is kept, always a folder of the package's own: it is
 /// written to and deleted, so neither name may lead anywhere else.
-fn jar_dir(base: &std::path::Path, pkg_id: &str, partition: &str) -> Result<PathBuf> {
+pub(super) fn jar_dir(base: &std::path::Path, pkg_id: &str, partition: &str) -> Result<PathBuf> {
     let pkg_slug = pkg_id.replace('.', "-");
     for name in [pkg_slug.as_str(), partition] {
         if name.trim_matches(['.', ' ']).is_empty() || name.contains(['/', '\\', ':', '\0']) {
