@@ -226,6 +226,26 @@ test('the ⋯ menu: what a file offers, with zoom, width and copy folded in', as
 	await expect(page.getByRole('menu')).toHaveCount(0);
 });
 
+test('a file moves to a window from the menu, and nothing covers its Save', async ({ page }) => {
+	await boot(page, 'dark', { window_join_surface: null, window_spawn: 'detached-viewer-1' });
+	await openFromMenu(page, 'STATUS', /STATUS\.md/);
+	await focused(page).getByRole('button', { name: 'Edit', exact: true }).click();
+	const save = focused(page).getByRole('button', { name: 'Save' });
+	const covered = await save.evaluate((el) => {
+		const r = el.getBoundingClientRect();
+		return [r.left + 2, r.right - 2].some(
+			(x) => !el.contains(document.elementFromPoint(x, r.top + r.height / 2))
+		);
+	});
+	expect(covered).toBe(false);
+	await dots(page);
+	await page.getByRole('menuitem', { name: 'Move to a new window' }).click();
+	await expect(focused(page).getByText('This file is open in a separate window.')).toBeVisible();
+	expect(await calls(page, 'window_spawn')).toHaveLength(1);
+	await dots(page);
+	await expect(page.getByRole('menuitem', { name: 'Move to a new window' })).toHaveCount(0);
+});
+
 test('more tabs than fit, and every tab while one pane fills the window', async ({
 	page,
 }, info) => {

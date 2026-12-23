@@ -48,10 +48,12 @@ async fn place(state: &AppState, args: &Value) -> Result<Place, String> {
         return Err("`root` is not a folder".into());
     }
     let guard = state.path_guard.clone();
+    let git_guard = guard.clone();
     Ok(Place {
         root,
         data,
         check: Arc::new(move |p: &Path| guard.check_maybe_missing(p)),
+        check_git: Arc::new(move |p: &Path| git_guard.check_git(p)),
         db: match pa_db(state) {
             Ok(db) => db.ensure_pool().await.ok(),
             Err(_) => None,
@@ -89,6 +91,26 @@ pub(super) async fn show_commit(state: &AppState, args: &Value) -> RpcResponse {
     }
     .await;
     respond("changes_show_commit", r)
+}
+
+pub(super) async fn history(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let path: String = targ(args, &["path"])?;
+        let skip: Option<usize> = targ(args, &["skip"])?;
+        changes::history::of(&place(state, args).await?, &path, skip.unwrap_or(0)).await
+    }
+    .await;
+    respond("changes_history", r)
+}
+
+pub(super) async fn version(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let path: String = targ(args, &["path"])?;
+        let which: changes::history::Which = targ(args, &["which"])?;
+        changes::history::version(&place(state, args).await?, &path, &which).await
+    }
+    .await;
+    respond("changes_version", r)
 }
 
 pub(super) async fn list_copies(state: &AppState, args: &Value) -> RpcResponse {
@@ -192,6 +214,38 @@ pub(super) async fn last_by(state: &AppState, args: &Value) -> RpcResponse {
     }
     .await;
     respond("changes_last_by", r)
+}
+
+pub(super) async fn restore_version(
+    state: &AppState,
+    ctx: Option<&AccessCtx>,
+    args: &Value,
+) -> RpcResponse {
+    let r = async {
+        let path: String = targ(args, &["path"])?;
+        let from: String = targ(args, &["from"])?;
+        let which: changes::history::Which = targ(args, &["which"])?;
+        let expect: String = targ(args, &["expect"])?;
+        let place = place(state, args).await?;
+        let r = changes::put_version::restore(&place, &path, &from, &which, &expect).await?;
+        audit(ctx, NoteKind::PutBack, &r, std::iter::once(path.as_str()));
+        Ok(r)
+    }
+    .await;
+    respond("changes_restore_version", r)
+}
+
+pub(super) async fn copy_version(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let path: String = targ(args, &["path"])?;
+        let from: String = targ(args, &["from"])?;
+        let which: changes::history::Which = targ(args, &["which"])?;
+        let name: String = targ(args, &["name"])?;
+        let place = place(state, args).await?;
+        changes::put_version::beside(&place, &path, &from, &which, &name).await
+    }
+    .await;
+    respond("changes_copy_version", r)
 }
 
 pub(super) async fn page_copy_keep(state: &AppState, args: &Value) -> RpcResponse {

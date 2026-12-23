@@ -98,8 +98,8 @@ enum WatcherEntry {
         _debouncer: Debouncer<RecommendedWatcher>,
         shallow: bool,
     },
-    /// One of the folders in [`FsWatchManager::shared`].
-    Shared(PathBuf),
+    /// One of the folders in [`FsWatchManager::shared`], or one file in it.
+    Shared { folder: PathBuf, file: bool },
 }
 
 /// Who asked for a watch, and what it has reported.
@@ -108,6 +108,8 @@ struct Watching {
     sink: Arc<dyn FsEventSink>,
     since: SystemTime,
     seen: HashSet<PathBuf>,
+    /// The one file it is about, as the OS names it. `None`: all in the folder.
+    only: Option<PathBuf>,
 }
 
 impl Watching {
@@ -117,6 +119,7 @@ impl Watching {
             sink,
             since: SystemTime::now(),
             seen: HashSet::new(),
+            only: None,
         }
     }
 
@@ -139,7 +142,11 @@ pub struct Counts {
     pub deep: usize,
 }
 
+/// The per-event check (see the module docs).
+type Check = fn(&Path) -> Result<PathBuf>;
+
 pub struct FsWatchManager {
+    check: Check,
     watchers: DashMap<String, WatcherEntry>,
     folders: Folders,
     /// Made for the first folder, dropped with the last.
@@ -153,6 +160,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// A debouncer that hands `report` each changed path, as the OS named it and
 /// in the canonical form that passed the allowlist.
 fn debounced(
+    check: Check,
     mut report: impl FnMut(&Path, &Path) + Send + 'static,
 ) -> Result<Debouncer<RecommendedWatcher>> {
     new_debouncer(DEBOUNCE_WINDOW, move |res: DebounceEventResult| {
@@ -167,7 +175,7 @@ fn debounced(
             // Per-event allowlist re-check. See the module docs — the
             // watch root's canonicalisation does not cover the paths the
             // kernel reports underneath it.
-            match crate::path_allow::check_allowlisted(&ev.path) {
+            match check(&ev.path) {
                 Ok(canonical) => report(&ev.path, &canonical),
                 Err(e) => {
                     tracing::debug!("[fs_watch] dropping event for {}: {e}", ev.path.display())
@@ -182,13 +190,16 @@ fn debounced(
 fn route(folders: &Mutex<HashMap<PathBuf, Vec<Watching>>>, raw: &Path, canonical: &Path) {
     let Some(folder) = raw.parent() else { return };
     for w in lock(folders).get_mut(folder).into_iter().flatten() {
-        w.report(canonical);
+        if w.only.as_deref().is_none_or(|f| f == raw) {
+            w.report(canonical);
+        }
     }
 }
 
 impl FsWatchManager {
     pub fn new() -> Self {
         Self {
+            check: crate::path_allow::check_allowlisted,
             watchers: DashMap::new(),
             folders: Default::default(),
             shared: Mutex::new(None),
@@ -202,7 +213,8 @@ impl FsWatchManager {
     /// `path_allow::resolve_allowlisted` already — this call re-checks the
     /// paths the watcher *reports*, which is a different guarantee.
     ///
-    /// A folder is watched with everything below it, unless `shallow`. A
+    /// A file is still watched after another took its place under its name. A
+    /// folder is watched with everything below it, unless `shallow`. A
     /// recursive watch costs one OS watch per folder on Linux, so one over a
     /// project with `node_modules` can use up the machine's limit.
     pub fn watch_with_sink(
@@ -215,11 +227,28 @@ impl FsWatchManager {
         let id = watching.id.clone();
         if SHARE && shallow && path.is_dir() {
             self.watch_folder(path, watching)?;
-            self.watchers
-                .insert(id.clone(), WatcherEntry::Shared(path.to_path_buf()));
+            let folder = path.to_path_buf();
+            self.watchers.insert(
+                id.clone(),
+                WatcherEntry::Shared {
+                    folder,
+                    file: false,
+                },
+            );
             return Ok(id);
         }
-        let mut debouncer = debounced(move |_, canonical| watching.report(canonical))?;
+        // A file, by way of its folder. To Linux a watched file is that one on
+        // disk, whatever its name: replaced, as editors and agents do and our
+        // own save does, it would be the last change we heard of.
+        if let (true, true, Some(folder)) = (SHARE, path.is_file(), path.parent()) {
+            watching.only = Some(path.to_path_buf());
+            self.watch_folder(folder, watching)?;
+            let folder = folder.to_path_buf();
+            self.watchers
+                .insert(id.clone(), WatcherEntry::Shared { folder, file: true });
+            return Ok(id);
+        }
+        let mut debouncer = debounced(self.check, move |_, canonical| watching.report(canonical))?;
         debouncer
             .watcher()
             .watch(path, mode_for(path, shallow))
@@ -240,7 +269,7 @@ impl FsWatchManager {
             Some(d) => d,
             none => {
                 let folders = self.folders.clone();
-                none.insert(debounced(move |raw, canonical| {
+                none.insert(debounced(self.check, move |raw, canonical| {
                     route(&folders, raw, canonical)
                 })?)
             }
@@ -287,8 +316,8 @@ impl FsWatchManager {
         match self.watchers.remove(id) {
             // Dropping the entry drops the debouncer, which stops the watch.
             Some((_, WatcherEntry::Own { .. })) => Ok(()),
-            Some((_, WatcherEntry::Shared(path))) => {
-                self.unwatch_folder(&path, id);
+            Some((_, WatcherEntry::Shared { folder, .. })) => {
+                self.unwatch_folder(&folder, id);
                 Ok(())
             }
             None => Err(anyhow!("unknown watcher id: {id}")),
@@ -303,7 +332,8 @@ impl FsWatchManager {
             .filter(|w| {
                 matches!(
                     **w,
-                    WatcherEntry::Shared(_) | WatcherEntry::Own { shallow: true, .. }
+                    WatcherEntry::Shared { file: false, .. }
+                        | WatcherEntry::Own { shallow: true, .. }
                 )
             })
             .count();
@@ -477,6 +507,57 @@ mod tests {
         assert_eq!(mode_for(tmp.path(), false), RecursiveMode::Recursive);
         assert_eq!(mode_for(tmp.path(), true), RecursiveMode::NonRecursive);
         assert_eq!(mode_for(&file, false), RecursiveMode::NonRecursive);
+    }
+
+    /// A file is replaced, not written into, by many editors and agents, and by
+    /// our own save. The one that comes after is still the file being watched.
+    #[test]
+    fn a_file_is_still_watched_after_it_was_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let file = root.join("round.ts");
+        std::fs::write(&file, "0").unwrap();
+        std::fs::write(root.join("other.ts"), "0").unwrap();
+        let m = FsWatchManager {
+            check: |p| Ok(p.to_path_buf()),
+            ..FsWatchManager::new()
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        struct To(std::sync::Mutex<std::sync::mpsc::Sender<String>>);
+        impl FsEventSink for To {
+            fn emit(&self, _: &str, c: FileChange) {
+                let _ = self.0.lock().unwrap().send(c.path);
+            }
+        }
+        let id = m
+            .watch_with_sink(&file, false, Arc::new(To(std::sync::Mutex::new(tx))))
+            .unwrap();
+        for n in 1..4 {
+            let new = root.join(".new");
+            std::fs::write(&new, n.to_string()).unwrap();
+            std::fs::rename(&new, &file).unwrap();
+            let told = rx.recv_timeout(Duration::from_secs(5));
+            assert_eq!(
+                told.as_deref(),
+                Ok(file.to_str().unwrap()),
+                "replaced {n} times"
+            );
+        }
+        std::fs::write(root.join("other.ts"), "1").unwrap();
+        assert!(
+            rx.recv_timeout(Duration::from_millis(900)).is_err(),
+            "only that file"
+        );
+        assert_eq!(
+            m.counts(),
+            Counts {
+                shallow: 0,
+                deep: 1
+            }
+        );
+        m.unwatch(&id).unwrap();
+        std::fs::write(&file, "9").unwrap();
+        assert!(rx.recv_timeout(Duration::from_millis(900)).is_err());
     }
 
     #[test]

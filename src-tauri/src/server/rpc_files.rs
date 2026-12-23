@@ -149,10 +149,20 @@ pub(super) async fn fs_write(state: &AppState, args: &Value) -> RpcResponse {
         let resolve = |p: &str| state.path_guard.resolve_deep(p);
         // `createNew`: refuse instead of replacing a file that is already there.
         let create_new: Option<bool> = targ(args, &["createNew", "create_new"])?;
-        if create_new == Some(true) {
-            shared_fs::write_new(&resolve, &path, &data).await
-        } else {
-            shared_fs::write(&resolve, &path, &data).await
+        // `expect`: refuse, by saying so, when it isn't what the caller read.
+        let expect: Option<String> = targ(args, &["expect"])?;
+        match (create_new, expect) {
+            (_, Some(expect)) => shared_fs::save(&resolve, &path, data, expect)
+                .await
+                .map(Some),
+            (Some(true), None) => {
+                shared_fs::write_new(&resolve, &path, &data).await?;
+                Ok(None)
+            }
+            _ => {
+                shared_fs::write(&resolve, &path, &data).await?;
+                Ok(None)
+            }
         }
     }
     .await;
@@ -250,6 +260,17 @@ pub(super) async fn fs_kind(state: &AppState, args: &Value) -> RpcResponse {
     }
     .await;
     respond("fs_kind", r)
+}
+
+pub(super) async fn fs_ignored(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let dir: String = targ(args, &["dir"])?;
+        let names: Vec<String> = targ(args, &["names"])?;
+        state.path_guard.ready()?;
+        shared_fs::ignored(&read_resolver(state), &dir, &names).await
+    }
+    .await;
+    respond("fs_ignored", r)
 }
 
 /// The desktop's `fs_exists`: `true` for an allowlisted regular file, and
@@ -607,7 +628,7 @@ pub(super) async fn action_git_branch(state: &AppState, args: &Value) -> RpcResp
         }
         state.path_guard.check_maybe_missing(&root)?;
         let guard = state.path_guard.clone();
-        let may_read = move |p: &Path| p.canonicalize().is_ok_and(|c| guard.check(&c).is_ok());
+        let may_read = move |p: &Path| p.canonicalize().is_ok_and(|c| guard.check_git(&c).is_ok());
         Ok(
             tokio::task::spawn_blocking(move || git::git_branch_at_with(&root, &may_read))
                 .await
@@ -666,7 +687,7 @@ pub(super) async fn git_status(state: &AppState, args: &Value) -> RpcResponse {
         }
 
         let guard = state.path_guard.clone();
-        git::read_git_status(&canonical_root, move |p: &Path| guard.check(p).is_ok()).await
+        git::read_git_status(&canonical_root, move |p: &Path| guard.check_git(p).is_ok()).await
     }
     .await;
     respond("git_status", r)
@@ -1375,6 +1396,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fs_write_with_expect_replaces_only_what_was_read() {
+        let d = daemon();
+        let r = &d.router;
+        let file = d.allowed.join("note.md");
+        std::fs::write(&file, "base").unwrap();
+        // By way of a link: the file it leads to is saved, and it stays a link.
+        #[cfg(unix)]
+        let path = {
+            let link = d.allowed.join("link.md");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            s(&link)
+        };
+        #[cfg(not(unix))]
+        let path = s(&file);
+        let read = ok(r, "fs_read", json!({ "path": path })).await;
+        let save =
+            |text: &str, expect: &Value| json!({ "path": path, "content": text, "expect": expect });
+        let done = ok(r, "fs_write", save("mine", &read["print"])).await;
+        assert_eq!(done["outcome"], "saved");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+        #[cfg(unix)]
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_symlink());
+        // The print it answers with is the one a read would give.
+        let again = ok(r, "fs_read", json!({ "path": path })).await;
+        assert_eq!(done["print"], again["print"]);
+
+        let late = ok(r, "fs_write", save("late", &read["print"])).await;
+        assert_eq!(late["outcome"], "changed");
+        let new = ok(r, "fs_write", save("new", &json!("-"))).await;
+        assert_eq!(new["outcome"], "changed", "`-` is for no file at all");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+        let left: Vec<_> = std::fs::read_dir(&d.allowed)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with(".ikenga"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+
+        // Nothing new is reached this way.
+        std::fs::write(d.outside.join("x.md"), "base").unwrap();
+        let x =
+            json!({ "path": s(&d.outside.join("x.md")), "content": "y", "expect": read["print"] });
+        assert!(err(r, "fs_write", x).await.contains("outside allowlist"));
+        assert_eq!(std::fs::read(d.outside.join("x.md")).unwrap(), b"base");
+    }
+
+    #[tokio::test]
     async fn fs_write_still_takes_content_for_older_callers() {
         let d = daemon();
         let p = s(&d.allowed.join("c.txt"));
@@ -1896,6 +1964,39 @@ mod tests {
     }
 
     // ── fs_kind / fs_mime ──────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn fs_ignored_says_what_git_leaves_out_of_a_commit() {
+        let d = daemon();
+        let r = &d.router;
+        let dir = s(&d.allowed);
+        let ask = |names: Value| json!({ "dir": dir, "names": names });
+        assert_eq!(ok(r, "fs_ignored", ask(json!([".env"]))).await, json!([null]));
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&d.allowed)
+            .status();
+        assert!(init.unwrap().success());
+        std::fs::write(d.allowed.join(".gitignore"), ".env\n*.local\n").unwrap();
+        assert_eq!(
+            ok(
+                r,
+                "fs_ignored",
+                ask(json!([".env", ".env.mine", ".env.mine.local", ":(glob)*"]))
+            )
+            .await,
+            json!([true, false, true, false])
+        );
+        for (dir, name) in [
+            (dir.clone(), "../outside/x"),
+            (dir.clone(), ".."),
+            (dir.clone(), ""),
+            (s(&d.outside), "secret.txt"),
+        ] {
+            let args = json!({ "dir": dir, "names": [name] });
+            err(r, "fs_ignored", args).await;
+        }
+    }
 
     #[tokio::test]
     async fn fs_kind_answers_the_desktop_kinds_and_missing_for_refusals() {

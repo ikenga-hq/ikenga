@@ -4,7 +4,15 @@
 // ⌘S. The CodeMirror editor is replaced by a textarea that, like it, takes a
 // new value in an effect after the render; the fs wrappers by an in-memory disk.
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render as rtlRender,
+	screen,
+	waitFor,
+} from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	anyDirtySession,
@@ -15,6 +23,12 @@ import {
 import { isMacPlatform } from '@/lib/keymap/platform';
 import { EditableTextFrame } from './editable-text-frame';
 import { MAX_EDITABLE_BYTES } from './text-document';
+
+const client = new QueryClient();
+const wrapper = ({ children }: { children: React.ReactNode }) => (
+	<QueryClientProvider client={client}>{children}</QueryClientProvider>
+);
+const render = (ui: React.ReactElement) => rtlRender(ui, { wrapper });
 
 const h = vi.hoisted(() => ({
 	disk: new Map<string, Uint8Array>(),
@@ -260,7 +274,7 @@ describe('EditableTextFrame — conditional save (F3)', () => {
 		type(ed, 'mine\n');
 		h.disk.set('/w/a.ts', enc('theirs\n'));
 		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		await screen.findByText(/changed on disk since you opened it/);
+		await screen.findByText(/saved this file while you were editing/);
 		expect(fsWriteText).not.toHaveBeenCalled();
 		expect(diskText('/w/a.ts')).toBe('theirs\n');
 	});
@@ -272,12 +286,12 @@ describe('EditableTextFrame — conditional save (F3)', () => {
 		type(ed, 'mine\n');
 		h.disk.set('/w/a.ts', enc('theirs\n'));
 		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		await screen.findByText(/changed on disk/);
+		await screen.findByText(/saved this file while you were editing/);
 		expect(fsWriteText).not.toHaveBeenCalled();
-		fireEvent.click(screen.getByRole('button', { name: /Keep mine/ }));
+		fireEvent.click(screen.getByRole('button', { name: /Overwrite with mine/ }));
 		await waitFor(() => expect(fsWriteText).toHaveBeenCalledTimes(1));
 		expect(diskText('/w/a.ts')).toBe('mine\n');
-		await waitFor(() => expect(screen.queryByText(/changed on disk/)).toBeNull());
+		await waitFor(() => expect(screen.queryByText(/saved this file while you were editing/)).toBeNull());
 	});
 
 	it('Load theirs replaces the draft and writes nothing', async () => {
@@ -287,8 +301,8 @@ describe('EditableTextFrame — conditional save (F3)', () => {
 		type(ed, 'mine\n');
 		h.disk.set('/w/a.ts', enc('theirs\n'));
 		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		await screen.findByText(/changed on disk/);
-		fireEvent.click(screen.getByRole('button', { name: /Load theirs/ }));
+		await screen.findByText(/saved this file while you were editing/);
+		fireEvent.click(screen.getByRole('button', { name: /Discard mine/ }));
 		await waitFor(() =>
 			expect((screen.getByLabelText('File source') as HTMLTextAreaElement).value).toBe('theirs\n')
 		);
@@ -303,11 +317,10 @@ describe('EditableTextFrame — conditional save (F3)', () => {
 		type(ed, 'same\nmine\n');
 		h.disk.set('/w/a.ts', enc('same\ntheirs\n'));
 		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		await screen.findByText(/changed on disk/);
-		fireEvent.click(screen.getByRole('button', { name: 'Show diff' }));
-		await waitFor(() => expect(document.querySelector('[data-diff="mine"]')).not.toBeNull());
-		expect(document.querySelector('[data-diff="mine"]')?.textContent).toContain('mine');
-		expect(document.querySelector('[data-diff="theirs"]')?.textContent).toContain('theirs');
+		await screen.findByText(/saved this file while you were editing/);
+		await waitFor(() => expect(document.querySelector('[data-mark="+"]')).not.toBeNull());
+		expect(document.querySelector('[data-mark="+"]')?.textContent).toContain('mine');
+		expect(document.querySelector('[data-mark="-"]')?.textContent).toContain('theirs');
 		expect(fsWriteText).not.toHaveBeenCalled();
 	});
 
@@ -320,7 +333,7 @@ describe('EditableTextFrame — conditional save (F3)', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 		await screen.findByText(/moved or deleted/);
 		expect(fsWriteText).not.toHaveBeenCalled();
-		fireEvent.click(screen.getByRole('button', { name: /Save anyway/ }));
+		fireEvent.click(screen.getByRole('button', { name: /Save it again/ }));
 		await waitFor(() => expect(fsWriteText).toHaveBeenCalledTimes(1));
 		expect(diskText('/w/a.ts')).toBe('mine');
 	});
@@ -335,7 +348,7 @@ describe('EditableTextFrame — watcher', () => {
 		type(ed, 'mine');
 		h.disk.set('/w/a.ts', enc('theirs'));
 		await act(async () => h.watchCb?.({ kind: 'modify', path: '/w/a.ts' }));
-		await screen.findByText(/changed on disk since you opened it/);
+		await screen.findByText(/saved this file while you were editing/);
 		expect(ed.value).toBe('mine');
 	});
 
@@ -365,12 +378,10 @@ describe('EditableTextFrame — watcher', () => {
 			expect(document.querySelector('[data-state="editor-conflict"]')).not.toBeNull()
 		);
 		expect(ed.value).toBe('base');
-		expect(button(/Load theirs/)).toBeTruthy();
-		expect(button(/Keep mine/)).toBeTruthy();
-		expect(button('Show diff')).toBeTruthy();
+		// Nothing of one's own to keep or lose.
+		expect(screen.queryByRole('button', { name: /mine/ })).toBeNull();
 		expect(fsWriteText).not.toHaveBeenCalled();
-		// Load theirs takes it.
-		fireEvent.click(button(/Load theirs/));
+		fireEvent.click(button('Show the new version'));
 		await waitFor(() => expect(ed.value).toBe('theirs'));
 		expect(document.querySelector('[data-state="editor-conflict"]')).toBeNull();
 		expect(fsWriteText).not.toHaveBeenCalled();
@@ -440,7 +451,7 @@ describe('EditableTextFrame — watcher', () => {
 		await waitFor(() => expect(fsWriteText).toHaveBeenCalledTimes(1));
 		type(ed, 'mine and more');
 		await act(async () => h.watchCb?.({ kind: 'modify', path: '/w/a.ts' }));
-		expect(screen.queryByText(/changed on disk/)).toBeNull();
+		expect(screen.queryByText(/saved this file while you were editing/)).toBeNull();
 		expect(ed.value).toBe('mine and more');
 	});
 });
@@ -568,7 +579,7 @@ describe('EditableTextFrame — a stashed draft whose file changed shape', () =>
 		expect(ed.value).toBe('mine');
 		expect(screen.getByText(/moved or deleted/)).toBeTruthy();
 		expect(screen.queryByText(/Couldn't read this file/)).toBeNull();
-		fireEvent.click(screen.getByRole('button', { name: /Save anyway/ }));
+		fireEvent.click(screen.getByRole('button', { name: /Save it again/ }));
 		await waitFor(() => expect(fsWriteText).toHaveBeenCalledTimes(1));
 		expect(diskText('/w/plan.md')).toBe('mine');
 	});
@@ -620,16 +631,16 @@ describe('EditableTextFrame — a revert to our own earlier save is a conflict',
 		// An agent writes A2; the user takes it.
 		h.disk.set('/w/a.ts', enc('A2'));
 		await act(async () => h.watchCb?.({ kind: 'modify', path: '/w/a.ts' }));
-		fireEvent.click(await screen.findByRole('button', { name: /Load theirs/ }));
+		fireEvent.click(await screen.findByRole('button', { name: 'Show the new version' }));
 		await waitFor(() => expect(ed.value).toBe('A2'));
 		type(ed, 'D');
 		// The agent reverts the file to A1.
 		h.disk.set('/w/a.ts', enc('A1'));
 		await act(async () => h.watchCb?.({ kind: 'modify', path: '/w/a.ts' }));
-		await screen.findByText(/changed on disk since you opened it/);
+		await screen.findByText(/saved this file while you were editing/);
 		fsWriteText.mockClear();
 		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		await screen.findByText(/changed on disk since you opened it/);
+		await screen.findByText(/saved this file while you were editing/);
 		expect(fsWriteText).not.toHaveBeenCalled();
 		expect(diskText('/w/a.ts')).toBe('A1');
 	});
@@ -694,7 +705,7 @@ describe('EditableTextFrame — bytes that turn uneditable while open', () => {
 		expect(ed.value).toBe('café\nmore\n');
 		expect(ed.readOnly).toBe(true);
 		// No conflict choice offering a lossy "theirs".
-		expect(screen.queryByRole('button', { name: /Load theirs/ })).toBeNull();
+		expect(screen.queryByRole('button', { name: /Discard mine/ })).toBeNull();
 		await expectNoSave('/w/c.txt', Array.from(LATIN1));
 
 		// The file comes back as the text the draft is based on: Save is on again.
@@ -716,7 +727,7 @@ describe('EditableTextFrame — bytes that turn uneditable while open', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 		await screen.findByText(/not valid UTF-8/);
 		expect(ed.value).toBe('mine\n');
-		expect(screen.queryByText(/changed on disk since you opened it/)).toBeNull();
+		expect(screen.queryByText(/saved this file while you were editing/)).toBeNull();
 		await expectNoSave('/w/c.txt', Array.from(LATIN1));
 	});
 
@@ -727,14 +738,14 @@ describe('EditableTextFrame — bytes that turn uneditable while open', () => {
 		type(ed, 'mine\n');
 		h.disk.set('/w/c.txt', enc('theirs\n'));
 		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		await screen.findByText(/changed on disk since you opened it/);
+		await screen.findByText(/saved this file while you were editing/);
 		// Rewritten again, with no watcher event, before the user picks.
 		h.disk.set('/w/c.txt', LATIN1);
-		fireEvent.click(screen.getByRole('button', { name: /Load theirs/ }));
+		fireEvent.click(screen.getByRole('button', { name: /Discard mine/ }));
 		await screen.findByText(/not valid UTF-8/);
 		expect(ed.value).toBe('mine\n');
 		expect(ed.value).not.toContain('�');
-		expect(screen.queryByText(/changed on disk since you opened it/)).toBeNull();
+		expect(screen.queryByText(/saved this file while you were editing/)).toBeNull();
 		await expectNoSave('/w/c.txt', Array.from(LATIN1));
 	});
 
@@ -745,10 +756,10 @@ describe('EditableTextFrame — bytes that turn uneditable while open', () => {
 		type(ed, 'mine\n');
 		h.disk.set('/w/c.txt', enc('theirs\n'));
 		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		await screen.findByText(/changed on disk since you opened it/);
+		await screen.findByText(/saved this file while you were editing/);
 		const BIN = [0x89, 0x50, 0x4e, 0x47, 0x00, 0x01];
 		h.disk.set('/w/c.txt', new Uint8Array(BIN));
-		fireEvent.click(screen.getByRole('button', { name: /Keep mine/ }));
+		fireEvent.click(screen.getByRole('button', { name: /Overwrite with mine/ }));
 		await screen.findByText(/looks binary/);
 		await expectNoSave('/w/c.txt', BIN);
 	});
@@ -926,16 +937,16 @@ describe('EditableTextFrame — Save during Load theirs', () => {
 		type(ed, 'mine\n');
 		h.disk.set('/w/a.ts', enc('theirs\n'));
 		fireEvent.click(button('Save'));
-		await screen.findByText(/changed on disk since you opened it/);
+		await screen.findByText(/saved this file while you were editing/);
 
 		h.holdReads = true;
-		fireEvent.click(button(/Load theirs/));
+		fireEvent.click(button(/Discard mine/));
 		await waitFor(() => expect(h.heldReads).toHaveLength(1));
 		// Busy: nothing else that changes the buffer can start.
 		expect(button('Save').disabled).toBe(true);
 		expect(button('Cancel').disabled).toBe(true);
-		expect(button(/Keep mine/).disabled).toBe(true);
-		expect(button(/Load theirs/).disabled).toBe(true);
+		expect(button(/Overwrite with mine/).disabled).toBe(true);
+		expect(button(/Discard mine/).disabled).toBe(true);
 		expect(ed.readOnly).toBe(true);
 		expect(screen.getByText(/Reading the file/)).toBeTruthy();
 		// ⌘S is not a button: it is queued, and must not start meanwhile.
@@ -971,10 +982,10 @@ describe('EditableTextFrame — Cancel / Discard reload the file', () => {
 		type(ed, 'mine J\n');
 		h.disk.set('/w/u.txt', enc('ext J\n'));
 		await fireWatchEvent('/w/u.txt');
-		await screen.findByText(/changed on disk since you opened it/);
+		await screen.findByText(/saved this file while you were editing/);
 		fireEvent.click(button('Cancel'));
 		await waitFor(() => expect(screen.getByTestId('view').textContent).toBe('ext J\n'));
-		expect(screen.queryByText(/changed on disk/)).toBeNull();
+		expect(screen.queryByText(/saved this file while you were editing/)).toBeNull();
 		// Editing again starts from the file, and saves with no conflict.
 		const again = await startEditing();
 		expect(again.value).toBe('ext J\n');
@@ -1081,7 +1092,7 @@ describe('EditableTextFrame — buffer operations run one at a time', () => {
 		expect(fsWriteText).toHaveBeenCalledTimes(1);
 		expect(diskText('/w/s.txt')).toBe('mine\n');
 		// The watcher's re-read saw our own write: no conflict, nothing dirty.
-		expect(screen.queryByText(/changed on disk/)).toBeNull();
+		expect(screen.queryByText(/saved this file while you were editing/)).toBeNull();
 		expect(screen.queryByLabelText('Unsaved changes')).toBeNull();
 	});
 
@@ -1092,19 +1103,18 @@ describe('EditableTextFrame — buffer operations run one at a time', () => {
 		type(ed, 'mine\n');
 		h.disk.set('/w/k.txt', enc('theirs 1\n'));
 		fireEvent.click(button('Save'));
-		await screen.findByText(/changed on disk since you opened it/);
+		await screen.findByText(/saved this file while you were editing/);
 		// Changed again, with no watcher event, before the user picks.
 		h.disk.set('/w/k.txt', enc('theirs 2\n'));
-		fireEvent.click(button(/Keep mine/));
+		fireEvent.click(button(/Overwrite with mine/));
 		await flush();
 		expect(fsWriteText).not.toHaveBeenCalled();
 		expect(diskText('/w/k.txt')).toBe('theirs 2\n');
 		// The banner now shows the newer version; choosing again overwrites it.
-		fireEvent.click(button('Show diff'));
 		await waitFor(() =>
-			expect(document.querySelector('[data-diff="theirs"]')?.textContent).toContain('theirs 2')
+			expect(document.querySelector('[data-mark="-"]')?.textContent).toContain('theirs 2')
 		);
-		fireEvent.click(button(/Keep mine/));
+		fireEvent.click(button(/Overwrite with mine/));
 		await waitFor(() => expect(fsWriteText).toHaveBeenCalledTimes(1));
 		expect(diskText('/w/k.txt')).toBe('mine\n');
 	});
@@ -1119,8 +1129,8 @@ describe('EditableTextFrame — buffer operations run one at a time', () => {
 		await screen.findByText(/moved or deleted/);
 		h.missing.delete('/w/r.txt');
 		h.disk.set('/w/r.txt', enc('restored by git\n'));
-		fireEvent.click(button(/Save anyway/));
-		await screen.findByText(/changed on disk since you opened it/);
+		fireEvent.click(button(/Save it again/));
+		await screen.findByText(/saved this file while you were editing/);
 		expect(fsWriteText).not.toHaveBeenCalled();
 		expect(diskText('/w/r.txt')).toBe('restored by git\n');
 	});
@@ -1144,6 +1154,6 @@ describe('EditableTextFrame — buffer operations run one at a time', () => {
 		mount('/w/q.txt');
 		await ready();
 		expect(screen.getByTestId('view').textContent).toBe('mine\n');
-		expect(screen.queryByText(/changed on disk/)).toBeNull();
+		expect(screen.queryByText(/saved this file while you were editing/)).toBeNull();
 	});
 });

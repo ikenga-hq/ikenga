@@ -71,6 +71,7 @@ import { showSeatNotice } from '@/shell/companion/seat-notice';
 import { conversationSurfaceId } from '@/shell/conversations/open';
 import { NEW_CONVERSATION } from '@/shell/conversations/store';
 import { viewLabel } from './pane-view-label';
+import { fileSurfaceId, popOutFile } from './pop-out-file';
 import { isHtmlArtifactPath, resolveHtmlViewerUrl } from '@/viewer/lib/viewer-url';
 import { type DeviceWidth, useViewerPaneState } from '@/viewer/viewer-pane-state';
 import { copyText } from '@/lib/clipboard';
@@ -89,6 +90,7 @@ const PANE_MENU_ICONS: Readonly<Record<string, ReactNode>> = {
 	'pane.split-right': <SplitSquareHorizontal className="h-3.5 w-3.5" />,
 	'pane.split-down': <SplitSquareVertical className="h-3.5 w-3.5" />,
 	'pane.maximise': <Maximize2 className="h-3.5 w-3.5" />,
+	'pane.move-to-window': <ArrowUpRight className="h-3.5 w-3.5" />,
 	'viewer.open-in-browser': <ExternalLink className="h-3.5 w-3.5" />,
 	'viewer.toggle-source': <Code2 className="h-3.5 w-3.5" />,
 	'reveal-files': <FolderOpen className="h-3.5 w-3.5" />,
@@ -326,6 +328,7 @@ function PaneMenuBody({
 		artifactPath ? (s.pins.some((p) => p.target === artifactPath) ?? false) : false
 	);
 
+	const inOwnWindow = useIsSurfaceDetached(artifactPath ? fileSurfaceId(artifactPath) : null);
 	const canShare = useCanShareFile(artifactPath);
 	const paneMenu = useEffectiveMenu('pane');
 	const resolvedRows = resolveMenuItems(paneMenu, {
@@ -337,6 +340,7 @@ function PaneMenuBody({
 			reloadable:
 				pkg === NO_PKG_PANE_MENU && activeTab?.kind !== 'terminal' && activeTab?.kind !== 'new',
 			'artifact-tab': isArtifact,
+			'own-window': isArtifact && !inOwnWindow && canPopOut(),
 			shareable: isArtifact && canShare,
 			'artifact-or-route-tab': canCopyPath && tabPath !== undefined,
 			...pkg.conditions,
@@ -404,6 +408,7 @@ function PaneMenuBody({
 			'pane.split-right': () => splitPane(paneId, 'horizontal'),
 			'pane.split-down': () => splitPane(paneId, 'vertical'),
 			'pane.maximise': () => usePaneStore.getState().toggleMaximised(paneId),
+			'pane.move-to-window': () => artifactPath && void popOutFile(artifactPath),
 			'copy-path': () => {
 				if (tabPath !== undefined) void copyText(tabPath);
 			},

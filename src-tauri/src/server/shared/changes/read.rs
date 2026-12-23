@@ -189,7 +189,7 @@ pub enum Found {
 impl Repo {
     pub async fn open(place: &Place) -> Result<Found, String> {
         let root = place.root.clone();
-        let check = place.check.clone();
+        let check = place.check_git.clone();
         let may = move |p: &Path| check(p).is_ok();
         let (r, m) = (root.clone(), may.clone());
         let git_dir = blocking(move || git::resolve_git_dir(&r, &m)).await??;
@@ -218,7 +218,7 @@ impl Repo {
     /// Look at the same repository again, as it is now, without opening it anew.
     async fn refresh(&mut self, place: &Place) -> Result<(), String> {
         let copied = index_print(&self.git_dir);
-        let check = place.check.clone();
+        let check = place.check_git.clone();
         let may = move |p: &Path| check(p).is_ok();
         let paths = git::prepare_git_paths(self.root.clone(), may).await?;
         let paths = paths.ok_or("bad object: the repository went away")?;
@@ -261,7 +261,7 @@ impl Repo {
         git::run_fed(self.spec(args), stdin, cap, TIMEOUT_SECS).await
     }
 
-    async fn ok(&self, args: &[&str], stdin: Option<Vec<u8>>, cap: u64) -> Result<Vec<u8>, String> {
+    pub async fn ok(&self, args: &[&str], stdin: Option<Vec<u8>>, cap: u64) -> Result<Vec<u8>, String> {
         let out = self.git(args, stdin, cap).await?;
         if out.success {
             return Ok(out.stdout);
@@ -584,7 +584,7 @@ impl Repo {
     }
 
     /// Paths some attribute sends through a filter (LFS, encryption, ...).
-    async fn filtered(
+    pub async fn filtered(
         &self,
         paths: impl Iterator<Item = &Vec<u8>>,
     ) -> Result<HashSet<Vec<u8>>, String> {

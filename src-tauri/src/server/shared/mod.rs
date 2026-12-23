@@ -58,6 +58,7 @@ pub mod pkg_scaffold;
 pub mod pkg_workspace;
 pub mod projects;
 pub mod rename_new;
+pub mod save_text;
 pub mod seat_grammar;
 pub mod seats;
 pub mod session_host;

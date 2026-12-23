@@ -197,6 +197,8 @@ export interface SettingsFieldValueMap {
 export type SettingsField = keyof SettingsFieldValueMap;
 
 export type SettingsPersonalOnlyField =
+	| 'engines.defaultShellId'
+	| 'engines.customShellProfiles'
 	| 'workspace.userName'
 	| 'workspace.claudeBrowserMode'
 	| 'workspace.claudeWatchEnabled'
@@ -270,6 +272,8 @@ export type SettingsWriteOptions =
 export type SettingsWriteEntry = SettingsWriteOptions;
 
 export const PERSONAL_ONLY_FIELDS = [
+	'engines.defaultShellId',
+	'engines.customShellProfiles',
 	'workspace.userName',
 	'workspace.claudeBrowserMode',
 	'workspace.claudeWatchEnabled',

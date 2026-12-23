@@ -7,8 +7,20 @@ import { fsRead, fsWriteText } from '@/lib/tauri-cmd';
 import { classifyReread, encodeForSave } from './text-document';
 import type { Validator } from './validate';
 
-export const CHANGED_ON_DISK =
-	'It changed on disk since. Open it to choose which version to keep.';
+export const CHANGED_ON_DISK = 'It changed on disk since. Open it to choose which version to keep.';
+
+export const KEEPS_CHANGING =
+	'It keeps changing on disk. Nothing was written, and your changes are still here.';
+
+/** Write `text` over what was read with `print` (`NO_FILE`: over nothing), and
+ *  only that. `false`: something else is there now, and nothing was written. */
+export async function writeOver(path: string, text: string, print?: string): Promise<boolean> {
+	// An older host doesn't say what it read.
+	const done = await (print === undefined
+		? fsWriteText(path, text)
+		: fsWriteText(path, text, print));
+	return !done || done.outcome === 'saved';
+}
 
 /** Resolves to `null` when it is on disk, else to why it isn't. */
 type Save = () => Promise<string | null>;
@@ -32,14 +44,16 @@ export async function saveSession(key: string): Promise<string | null> {
 	const { sessions, discard } = useEditingStore.getState();
 	const s = sessions[key];
 	if (!s) return null;
-	if (s.mounted) return (await mounted.get(key)?.()) ?? (mounted.has(key) ? null : 'It couldn’t be saved.');
+	if (s.mounted)
+		return (await mounted.get(key)?.()) ?? (mounted.has(key) ? null : 'It couldn’t be saved.');
 	const stash = s.stash;
 	if (!stash) return null;
 	const checked = await validators.get(key)?.(stash.draft);
 	if (checked && !checked.ok) return checked.message;
 	let bytes: number[];
+	let print: string | undefined;
 	try {
-		bytes = (await fsRead(s.path)).bytes;
+		({ bytes, print } = await fsRead(s.path));
 	} catch {
 		return 'It isn’t on disk any more. Open it to save it again.';
 	}
@@ -47,7 +61,8 @@ export async function saveSession(key: string): Promise<string | null> {
 	if (disk.kind === 'refused') return disk.reason;
 	if (disk.kind === 'changed') return CHANGED_ON_DISK;
 	try {
-		await fsWriteText(s.path, encodeForSave(stash.draft, disk.meta));
+		const text = encodeForSave(stash.draft, disk.meta);
+		if (!(await writeOver(s.path, text, print))) return CHANGED_ON_DISK;
 	} catch (e) {
 		return text(e);
 	}

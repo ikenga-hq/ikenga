@@ -87,6 +87,7 @@ const BUILTIN_NAMES: ReadonlyArray<readonly [string, string, boolean?]> = [
 	['tab.close-to-right', 'Close tabs to the right'],
 	// Pane ⋯ — artifact branch
 	['viewer.open-in-browser', 'Open in browser'],
+	['pane.move-to-window', 'Move to a new window'],
 	['viewer.toggle-source', 'Open / close source'],
 	['viewer.copy-url', 'Copy viewer URL'],
 	['viewer.zoom-in', 'Zoom in (viewer)'],
@@ -460,6 +461,8 @@ export type MenuItemCondition =
 	| 'artifact-or-route-tab'
 	/** The pane shows something that can be read again. */
 	| 'reloadable'
+	/** What the pane shows can move to a window of its own. */
+	| 'own-window'
 	| 'html-in-pane'
 	| 'sectioned-pin'
 	/** The account may create shares and the file is inside the project folder. */

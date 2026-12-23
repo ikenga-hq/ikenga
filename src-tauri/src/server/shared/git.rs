@@ -17,6 +17,29 @@ pub fn git_branch_at(root: &Path) -> Option<String> {
     git_branch_at_with(root, &|_| true)
 }
 
+/// Whether a file system may take `name` for `.git`: in other letter cases,
+/// with what Windows drops from the end of a name, as its short name (`GIT~1`)
+/// or a stream of it (`.git::$INDEX_ALLOCATION`), and with the characters macOS
+/// ignores. Git refuses the same names in a commit (`core.protectNTFS`,
+/// `core.protectHFS`).
+pub fn is_git_name(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    let plain: String = name
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| {
+            !matches!(*c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{206a}'..='\u{206f}' | '\u{feff}')
+        })
+        .collect::<String>()
+        .to_lowercase();
+    let plain = plain.trim_end_matches([' ', '.']);
+    let short = plain.strip_prefix("git~");
+    plain == ".git" || short.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// [`git_branch_at`], consulting `may_read` before touching `<root>/.git`
 /// and before reading the `HEAD` it resolves to (which, for a worktree or
 /// submodule, is wherever the `.git` file's `gitdir:` line points — a path the

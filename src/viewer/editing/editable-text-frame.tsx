@@ -25,7 +25,7 @@ import { focusMarkerProps } from '@/lib/keymap/context-keys';
 import { useCommands } from '@/lib/keymap/dispatcher';
 import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
 import { isPreviewTooLarge } from '../lib/preview-cap';
-import { ConflictBanner } from './conflict-banner';
+import { FileNotices } from './file-notices';
 import { EditorToolbar } from './editor-toolbar';
 import { type EditorLanguage, editorLanguageFor } from './language';
 import { type TextDocument, useTextDocument } from './use-text-document';
@@ -164,16 +164,7 @@ export function TextDocumentFrame({
 				onSave={() => void doc.save()}
 				extras={toolbarExtras}
 			/>
-			{editing && doc.conflict && (
-				<ConflictBanner
-					conflict={doc.conflict}
-					mine={doc.draft}
-					busy={doc.busy !== null}
-					onKeepMine={() => void doc.keepMine()}
-					onLoadTheirs={() => void doc.loadTheirs()}
-					onDiscard={() => void doc.cancel()}
-				/>
-			)}
+			<FileNotices path={path} doc={doc} asking={editing} />
 			{editing && doc.blocked && (
 				<div
 					role="alert"

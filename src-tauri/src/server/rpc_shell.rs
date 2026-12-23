@@ -137,11 +137,13 @@ impl Siblings {
 pub(crate) const SHARE_REFUSAL: &str = "not_found: no such file or folder in this share";
 
 /// Whether a resolution is for a read (which a file share's sibling
-/// directory admits) or anything else.
+/// directory admits), for git's own reading of a repository, or anything else.
+/// Under a share only git itself reaches into a `.git`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
     Any,
     Read,
+    Git,
 }
 
 /// What [`PathGuard::narrowed_to`] confines a guard to (canonical).
@@ -433,6 +435,7 @@ impl PathGuard {
                 return Err(e.to_string());
             }
         };
+        self.check_spelling(&abs, access)?;
         self.check_as(&canonical, access)?;
         Ok(canonical)
     }
@@ -464,6 +467,7 @@ impl PathGuard {
             return Err("path is required".to_string());
         }
         let abs = self.expand(input).map_err(|e| format!("expand path: {e}"))?;
+        self.check_spelling(&abs, access)?;
         if let Ok(canonical) = crate::path_allow::canonical_for_check(&abs) {
             self.check_as(&canonical, access)?;
             return Ok(canonical);
@@ -503,16 +507,23 @@ impl PathGuard {
         self.resolve_maybe_missing(path).map(|_| ())
     }
 
+    /// [`Self::check_maybe_missing`] for what git itself reads of a repository.
+    /// Never for a path a caller asks to write.
+    pub(crate) fn check_git(&self, path: &Path) -> Result<(), String> {
+        let r = self.resolve_maybe_missing_as(path, Access::Git);
+        self.quiet(&path.to_string_lossy(), r).map(|_| ())
+    }
+
     /// [`Self::check_maybe_missing`], returning the path it checked: the
     /// canonical nearest existing ancestor with the missing tail re-attached.
     /// A body that then creates under it works on that form, so no symlink in
     /// the existing part of the caller's spelling is left to follow later.
     pub(crate) fn resolve_maybe_missing(&self, path: &Path) -> Result<PathBuf, String> {
-        let r = self.resolve_maybe_missing_inner(path);
+        let r = self.resolve_maybe_missing_as(path, Access::Any);
         self.quiet(&path.to_string_lossy(), r)
     }
 
-    fn resolve_maybe_missing_inner(&self, path: &Path) -> Result<PathBuf, String> {
+    fn resolve_maybe_missing_as(&self, path: &Path, access: Access) -> Result<PathBuf, String> {
         use std::path::Component;
         if !path.is_absolute() {
             return Err(format!("path is not absolute: {}", path.display()));
@@ -520,6 +531,7 @@ impl PathGuard {
         if path.components().any(|c| matches!(c, Component::ParentDir)) {
             return Err(format!("path may not contain `..`: {}", path.display()));
         }
+        self.check_spelling(path, access)?;
         // `symlink_metadata`, not `exists`: a dangling symlink is present, and
         // must fail to canonicalize below rather than be skipped as missing
         // (its name would otherwise be re-attached uncanonicalized).
@@ -536,7 +548,7 @@ impl PathGuard {
             .strip_prefix(ancestor)
             .map_err(|_| format!("failed to resolve {}", path.display()))?;
         let resolved = canonical.join(tail);
-        self.check(&resolved)?;
+        self.check_as(&resolved, access)?;
         Ok(resolved)
     }
 
@@ -573,7 +585,31 @@ impl PathGuard {
                 ));
             }
         }
+        self.check_spelling(canonical, access)?;
         self.check_reserved(canonical)
+    }
+
+    /// People a project is shared with don't get into its `.git` folder. Git
+    /// takes its settings from there, a remote's address may hold a password,
+    /// and Changes doesn't show what is in it. Asked of the path as the caller
+    /// spelled it and of where it leads: a part of either may be the `.git`,
+    /// folder or file. Only [`Self::check_git`] is let through, so a new command
+    /// has this without asking.
+    fn check_spelling(&self, path: &Path, access: Access) -> Result<(), String> {
+        let (Some(narrow), Access::Any | Access::Read) = (self.narrow.as_deref(), access) else {
+            return Ok(());
+        };
+        // Where the project itself is isn't the member's doing.
+        let inside = match narrow {
+            Narrow::Tree(root) => path.strip_prefix(root).unwrap_or(path),
+            Narrow::File(_) => path,
+        };
+        if inside.components().any(|c| {
+            matches!(c, std::path::Component::Normal(n) if super::shared::git::is_git_name(n))
+        }) {
+            return Err(format!("forbidden: in a .git folder: {}", path.display()));
+        }
+        Ok(())
     }
 
     /// Refuse the daemon's own state (the data dir and everything in it, the
@@ -624,6 +660,9 @@ impl PathGuard {
                     canonical.display()
                 ));
             }
+            if holds_git(canonical) {
+                return Err(format!("path holds a .git: {}", canonical.display()));
+            }
         }
         match self.reserved.snapshot().holds_reason(canonical) {
             Some(reason) => Err(format!("{reason}: {}", canonical.display())),
@@ -642,6 +681,28 @@ impl PathGuard {
     pub(crate) fn reserved_snapshot(&self) -> super::reserved::Snapshot {
         self.reserved.snapshot()
     }
+}
+
+/// Whether a `.git` is anywhere under `dir`. Links aren't followed; what can't
+/// be read counts as one.
+fn holds_git(dir: &Path) -> bool {
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        if !std::fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            return true;
+        };
+        for e in entries {
+            let Ok(e) = e else { return true };
+            if super::shared::git::is_git_name(&e.file_name()) {
+                return true;
+            }
+            todo.push(e.path());
+        }
+    }
+    false
 }
 
 /// An absolute, existing directory inside the allowlist, canonicalized.
@@ -2809,6 +2870,66 @@ mod tests {
         assert!(file.resolve(&s(&project.join("notes.md"))).is_err());
         assert!(tree.narrowed_to(&other).is_err(), "narrowing only shrinks");
         assert!(guard.narrowed_to(&project.join("missing")).is_err());
+    }
+
+    #[test]
+    fn a_share_never_gets_into_a_git_folder() {
+        let (_tmp, project, _other, guard) = share_fixture();
+        let s = |p: &str| project.join(p).to_string_lossy().into_owned();
+        std::fs::create_dir_all(project.join(".git/hooks")).unwrap();
+        std::fs::create_dir_all(project.join("lib/deep")).unwrap();
+        std::fs::write(project.join("lib/deep/.git"), "gitdir: ../../.git/modules/x\n").unwrap();
+        std::fs::write(project.join(".gitignore"), "x\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(project.join(".git"), project.join("store")).unwrap();
+        let tree = guard.narrowed_to(&project).unwrap();
+        let refused = [
+            ".git",
+            ".git/config",
+            ".git/hooks/pre-commit",
+            ".git/new/deep/file",
+            "lib/deep/.git",
+            "new/.git/config",
+            ".GIT/config",
+            ".git./config",
+            ".git /config",
+            ".git::$INDEX_ALLOCATION/config",
+            "GIT~1/config",
+            ".g\u{200c}it/config",
+            #[cfg(unix)]
+            "store/config",
+            #[cfg(unix)]
+            "store/hooks/pre-commit",
+        ];
+        for p in refused {
+            for spelled in [p.to_string(), s(p)] {
+                assert!(tree.resolve(&spelled).is_err(), "{spelled}");
+                assert!(tree.resolve_deep(&spelled).is_err(), "{spelled}");
+                assert!(tree.resolve_read(&spelled).is_err(), "{spelled}");
+                assert!(tree.resolve_deep_read(&spelled).is_err(), "{spelled}");
+            }
+            assert!(tree.check_maybe_missing(&project.join(p)).is_err(), "{p}");
+            assert!(tree.check(&project.join(p)).is_err() || p.starts_with("store"), "{p}");
+        }
+        for p in [".gitignore", ".github/x.yml", "a.git/x", "git~x/y", "docs/git", "new/a"] {
+            assert!(tree.resolve_deep(&s(p)).is_ok(), "{p}");
+        }
+        assert!(tree.resolve_read(&s(".gitignore")).is_ok());
+        // Git itself still reads it.
+        assert!(tree.check_git(&project.join(".git/config")).is_ok());
+        // Nor is a folder that holds one thrown away.
+        assert!(tree.check_subtree_removable(&project.join("lib")).is_err());
+        assert!(tree.check_subtree_removable(&project.join("docs")).is_ok());
+
+        // The owner's own guard is as it was.
+        for p in refused.iter().filter(|p| !p.contains(['~', ':'])) {
+            assert!(guard.resolve_deep(&s(p)).is_ok(), "{p}");
+        }
+        assert!(guard.check_subtree_removable(&project.join("lib")).is_ok());
+        // Where the project itself is isn't the member's doing.
+        let inner = project.join(".git/hooks");
+        let odd = guard.narrowed_to(&inner).unwrap();
+        assert!(odd.resolve_deep(&inner.join("x").to_string_lossy()).is_ok());
     }
 
     fn share_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathGuard) {

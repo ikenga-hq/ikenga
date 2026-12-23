@@ -62,16 +62,56 @@ useEditingStore.subscribe((now, before) => {
 const isKept = (v: Kept | null): v is Kept =>
 	typeof v?.draft === 'string' && typeof v.base === 'string' && typeof v.meta?.eol === 'string';
 
+/** Another draft of the same file: from an earlier run, or another window. */
+export interface OtherDraft {
+	name: string;
+	at: number | null;
+	draft: StashedDraft;
+}
+
+/** Drafts of `path` that no editor of this window holds, newest first. */
+export function otherDrafts(path: string, paneId: string | null): OtherDraft[] {
+	const { sessions } = useEditingStore.getState();
+	const mine = sessionKey(path, paneId);
+	return keptTextKeys(PREFIX)
+		.filter((n) => n.endsWith(`|${path}`))
+		.flatMap((name) => {
+			const kept = keptText<Kept>(name);
+			if (!isKept(kept) || kept.path !== path) return [];
+			const key = sessionKey(path, kept.paneId);
+			if (key === mine || sessions[key]) return [];
+			const { draft, base, meta, at } = kept;
+			return draft === base ? [] : [{ name, at: at ?? null, draft: { draft, base, meta } }];
+		})
+		.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+}
+
+export const forgetOtherDraft = (d: OtherDraft) => forgetText(d.name);
+
+/** What is kept under this editor's name is about to be written over by a newer
+ *  draft: give it a name of its own. */
+function setAside(name: string, path: string, by: string | undefined) {
+	const kept = keptText<Kept>(name);
+	if (!isKept(kept) || kept.path !== path || kept.draft === by) return;
+	const paneId = `aside-${kept.at ?? 0}-${Math.random().toString(36).slice(2, 8)}`;
+	if (keepText(nameOf(path, paneId), { ...kept, paneId })) forgetText(name);
+}
+
 /** From here on this editor's draft is kept. One left by an earlier run goes
  *  into the store, where the editor claims it like any other: the newest that
  *  no other pane is editing now. */
 export function followDraft(path: string, paneId: string | null): void {
 	const key = sessionKey(path, paneId);
-	followed.set(key, nameOf(path, paneId));
-	const { sessions, upsert } = useEditingStore.getState();
-	if (Object.values(sessions).some((s) => s.path === path && s.stash && !s.mounted)) return;
-	if (sessions[key]?.stash || sessions[key]?.dirty) return;
 	const mine = nameOf(path, paneId);
+	const known = followed.has(key);
+	followed.set(key, mine);
+	const { sessions, upsert } = useEditingStore.getState();
+	if (sessions[key]?.stash || sessions[key]?.dirty) return;
+	const away = Object.values(sessions).find((s) => s.path === path && s.stash && !s.mounted);
+	if (away) {
+		if (!known) setAside(mine, path, away.stash?.draft);
+		return;
+	}
 	const names = keptTextKeys(PREFIX).filter((n) => n.endsWith(`|${path}`));
 	const found = names
 		.map((name) => ({ name, kept: keptText<Kept>(name) }))
@@ -83,6 +123,7 @@ export function followDraft(path: string, paneId: string | null): void {
 		if (!isKept(kept) || kept.path !== path) continue;
 		const from = sessionKey(path, kept.paneId);
 		if (from !== key && sessions[from]) continue;
+		if (name !== mine) setAside(mine, path, kept.draft);
 		followed.set(from, name);
 		upsert(from, {
 			path,

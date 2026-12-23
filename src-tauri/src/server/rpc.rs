@@ -993,6 +993,7 @@ async fn serve(
         "fs_trash" => rpc_files::fs_trash(&state, &payload.args).await,
         "fs_list" => rpc_files::fs_list(&state, &payload.args).await,
         "fs_kind" => rpc_files::fs_kind(&state, &payload.args).await,
+        "fs_ignored" => rpc_files::fs_ignored(&state, &payload.args).await,
         "fs_stat" => rpc_files::fs_stat(&state, &payload.args).await,
         "fs_mime" => rpc_files::fs_mime(&state, &payload.args),
         "fs_search" => rpc_files::fs_search(&state, &payload.args).await,
@@ -1043,10 +1044,16 @@ async fn serve(
         "changes_file" => rpc_changes::file(&state, &payload.args).await,
         "changes_commits_since" => rpc_changes::commits_since(&state, &payload.args).await,
         "changes_show_commit" => rpc_changes::show_commit(&state, &payload.args).await,
+        "changes_history" => rpc_changes::history(&state, &payload.args).await,
+        "changes_version" => rpc_changes::version(&state, &payload.args).await,
         "changes_copies" => rpc_changes::list_copies(&state, &payload.args).await,
         "changes_stage" => rpc_changes::stage(&state, ctx.as_ref(), &payload.args).await,
         "changes_revert" => rpc_changes::revert(&state, ctx.as_ref(), &payload.args).await,
         "changes_restore" => rpc_changes::restore(&state, ctx.as_ref(), &payload.args).await,
+        "changes_restore_version" => {
+            rpc_changes::restore_version(&state, ctx.as_ref(), &payload.args).await
+        }
+        "changes_copy_version" => rpc_changes::copy_version(&state, &payload.args).await,
         "changes_start_tracking" => rpc_changes::start_tracking(&state, &payload.args).await,
         "changes_commit" => rpc_changes::commit(&state, &payload.args).await,
         "changes_commit_progress" => rpc_changes::commit_progress(&state, &payload.args).await,
