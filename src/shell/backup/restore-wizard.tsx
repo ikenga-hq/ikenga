@@ -42,7 +42,8 @@ import {
 	type ImportResult,
 } from '@/lib/tauri-cmd';
 import { open as openFileDialog } from '@/lib/transport/dialog-shim';
-import { restartApp } from '@/lib/updater/updater';
+import { personOnly } from '@/lib/person-only';
+import { restart } from '@/lib/quit/quit';
 
 const STEP_LABELS = [
 	'Pick a file',
@@ -244,7 +245,12 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 									/>
 								))
 							)}
-							<Button variant="outline" className="h-11" disabled={busy} onClick={() => void pickFile()}>
+							<Button
+								variant="outline"
+								className="h-11"
+								disabled={busy}
+								onClick={() => void pickFile()}
+							>
 								<FileArchive className="mr-2 h-4 w-4" />
 								Choose a file…
 							</Button>
@@ -305,8 +311,8 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 										onClick={() => setPathsOpen((v) => !v)}
 									>
 										{preview.manifest.path_warnings.length} path
-										{preview.manifest.path_warnings.length === 1 ? '' : 's'} outside $HOME, kept
-										raw — {pathsOpen ? 'hide' : 'show'}
+										{preview.manifest.path_warnings.length === 1 ? '' : 's'} outside $HOME, kept raw
+										— {pathsOpen ? 'hide' : 'show'}
 									</button>
 									{pathsOpen && (
 										<ul className="space-y-0.5 rounded border border-border p-2 font-mono text-[11px]">
@@ -382,9 +388,7 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 								onClick={() =>
 									setStep(
 										(s) =>
-											(s === 2 && !preview?.manifest.has_secrets
-												? 0
-												: Math.max(0, s - 1)) as Step
+											(s === 2 && !preview?.manifest.has_secrets ? 0 : Math.max(0, s - 1)) as Step
 									)
 								}
 							>
@@ -418,7 +422,7 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 								<Button variant="outline" className="h-11" onClick={() => onOpenChange(false)}>
 									I&rsquo;ll restart later
 								</Button>
-								<Button className="h-11" onClick={() => void restartApp()}>
+								<Button className="h-11" {...personOnly} onClick={() => void restart()}>
 									Restart to finish
 								</Button>
 							</>
@@ -479,7 +483,13 @@ function BackupPickRow({
 					{b.has_secrets ? ' · has secrets' : ''}
 				</div>
 			</div>
-			<Button size="sm" variant="outline" className="h-11 shrink-0" disabled={busy} onClick={onPick}>
+			<Button
+				size="sm"
+				variant="outline"
+				className="h-11 shrink-0"
+				disabled={busy}
+				onClick={onPick}
+			>
 				Use this one
 			</Button>
 		</div>
@@ -530,8 +540,16 @@ function StepWhatIsReplaced({
 						: `Stronghold vault — entries in the bundle overwrite yours by key name (${currentSecretNames.length} key${currentSecretNames.length === 1 ? '' : 's'} today)`
 				}
 			/>
-			<ReplaceRow tone="ok" label="Untouched" body="Everything on disk outside the app: your projects, your .claude/ folders, your artifacts" />
-			<ReplaceRow tone="ok" label="Untouched" body="Project settings inside each repo <project>/.ikenga/" />
+			<ReplaceRow
+				tone="ok"
+				label="Untouched"
+				body="Everything on disk outside the app: your projects, your .claude/ folders, your artifacts"
+			/>
+			<ReplaceRow
+				tone="ok"
+				label="Untouched"
+				body="Project settings inside each repo <project>/.ikenga/"
+			/>
 			<p className="pt-1 text-xs text-muted-foreground">
 				A safety copy of the current database is written first, so this is reversible until you next
 				export.

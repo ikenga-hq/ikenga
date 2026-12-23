@@ -76,9 +76,9 @@ describe('answering a daemon terminal ask from a browser session', () => {
 		expect(mocks.permissionDecide).toHaveBeenLastCalledWith(7, 'deny');
 	});
 
-	it('the bell’s Allow / Deny on a live daemon row call permission_decide on that row', () => {
+	it('the panel’s Allow / Deny on a live daemon row call permission_decide on that row', () => {
 		const buttons = notificationActionButtons(daemonRow(), 1_000, null);
-		expect(buttons.map((b) => b.label)).toEqual(['Allow once', 'Deny']);
+		expect(buttons.map((b) => b.label)).toEqual(['Allow once', 'Deny', 'Open terminal']);
 		buttons[0]?.run();
 		expect(mocks.permissionDecide).toHaveBeenCalledWith(7, 'allow_once');
 	});

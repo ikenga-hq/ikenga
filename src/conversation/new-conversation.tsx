@@ -1,0 +1,362 @@
+// Start a conversation: where, with what, and the first message
+// (docs/chat/design, `#create`). It exists once that message is sent.
+import { ArrowLeft, ChevronDown, Info, Lock } from 'lucide-react';
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react';
+
+import { cn } from '@/components/ui/utils';
+import { type AccessStatus, accessStatus } from '@/lib/access/client';
+import { TIER_WORDS } from '@/lib/access/words';
+import { agentUnavailableText } from '@/lib/agent-unavailable';
+import { type DetectedAgent, detectAgents } from '@/lib/tauri-cmd';
+import type { NewConversationProps } from './contract';
+import {
+	clearDraft,
+	getDraft,
+	holdAgain,
+	NEW,
+	readyFiles,
+	restoreDraft,
+	uploadHeld,
+} from './drafts';
+import { EngineMenu } from './engine-menu';
+import { MessageBox, useAboveKeyboard } from './message-box';
+import { Btn, EngineMark, engineName } from './parts';
+import {
+	conversationsOn,
+	create,
+	discardEmpty,
+	type StartOptions,
+	sendFirst,
+	startProjects,
+	toStartError,
+} from './start';
+
+/** What the server can hold a conversation with, and the modes each offers
+ *  before one exists to ask (each driver's `capabilities` in
+ *  `session_host`). */
+const ENGINES: Record<string, { modes: string[]; setModel: boolean }> = {
+	'claude-code': { modes: ['default', 'plan', 'auto'], setModel: true },
+	opencode: { modes: ['default', 'plan', 'auto'], setModel: true },
+	codex: { modes: ['default', 'plan', 'auto'], setModel: true },
+};
+/** What to run in a terminal to sign in. */
+const SIGN_IN: Record<string, string> = { opencode: 'opencode auth login', codex: 'codex login' };
+/** The server lets anyone who may start one choose these. */
+const STRICT = new Set(['default', 'plan']);
+
+type Projects = Awaited<ReturnType<typeof startProjects>>['projects'];
+
+/** Why no engine can be used, from what detection found. */
+function noEngine(found: DetectedAgent[]): { title: string; detail: string } | null {
+	const known = found.filter((a) => a.id in ENGINES);
+	if (known.some((a) => a.authed !== false && !a.unavailable)) return null;
+	const unchecked = known.find((a) => a.unavailable);
+	if (unchecked) {
+		return {
+			title: `Couldn’t check for ${engineName(unchecked.id)}`,
+			detail: agentUnavailableText(unchecked) ?? '',
+		};
+	}
+	if (known.length > 0) {
+		const { id, auth_hint } = known[0];
+		const command = SIGN_IN[id] ?? 'claude';
+		return {
+			title: `${engineName(id)} isn’t signed in`,
+			detail:
+				auth_hint ??
+				`Run ${command} in a terminal on the computer that runs Ikenga, sign in, then check again.`,
+		};
+	}
+	return {
+		title: 'No engine is installed',
+		detail:
+			'Conversations need Claude Code, OpenCode or Codex on the computer that runs Ikenga. Install one there, then check again.',
+	};
+}
+
+/** Why this device or person can't start one, in plain words. */
+function cannotStart(status: AccessStatus | null): string | null {
+	if (!status) return null;
+	if (status.share) return 'Not available in a shared project.';
+	if (status.caps.includes('dispatch')) return null;
+	return status.credential.via === 'device'
+		? `This device is set to ${TIER_WORDS[status.credential.tier].label}.`
+		: 'You can read here, not send.';
+}
+
+export function NewConversation({
+	touch = false,
+	projectId,
+	onCreated,
+	onCancel,
+}: NewConversationProps) {
+	const id = useId();
+	const foot = useRef<HTMLElement>(null);
+	const input = useRef<HTMLTextAreaElement>(null);
+	const [on, setOn] = useState<boolean | null>(null);
+	const [found, setFound] = useState<DetectedAgent[] | null>(null);
+	const [checkFailed, setCheckFailed] = useState<string | null>(null);
+	const [status, setStatus] = useState<AccessStatus | null>(null);
+	const [projects, setProjects] = useState<Projects>([]);
+	const [project, setProject] = useState<string | null>(null);
+	const [picked, setPicked] = useState<string | null>(null);
+	const [model, setModel] = useState<string | null>(null);
+	const [mode, setMode] = useState('default');
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	useAboveKeyboard(foot, touch);
+
+	const mounted = useRef(true);
+	/** Made, but its first message was refused: used again, or taken back. */
+	const spare = useRef<{ sessionId: string; made: string } | null>(null);
+	useEffect(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+			if (spare.current) {
+				discardEmpty(spare.current.sessionId);
+				holdAgain(NEW);
+			}
+			spare.current = null;
+		};
+	}, []);
+
+	const check = useCallback(() => {
+		setFound(null);
+		setCheckFailed(null);
+		conversationsOn().then((x) => mounted.current && setOn(x));
+		detectAgents().then(
+			(x) => mounted.current && setFound(x),
+			(e) => mounted.current && setCheckFailed(toStartError(e).message)
+		);
+	}, []);
+	useEffect(() => {
+		check();
+		accessStatus().then(
+			(s) => mounted.current && setStatus(s),
+			// The server decides; this only explains.
+			() => {}
+		);
+		startProjects().then(
+			(p) => {
+				if (!mounted.current) return;
+				setProjects(p.projects);
+				setProject((was) => was ?? projectId ?? p.active);
+			},
+			// Without projects it starts in the home folder.
+			() => {}
+		);
+	}, [check, projectId]);
+
+	const where = projects.find((p) => p.id === project);
+	const usable = (found ?? []).filter(
+		(a) => a.id in ENGINES && a.authed !== false && !a.unavailable
+	);
+	const engine = (usable.find((a) => a.id === picked) ?? usable[0])?.id ?? 'claude-code';
+	const who = engineName(engine);
+
+	const start = async (text: string) => {
+		setBusy(true);
+		setError(null);
+		const options: StartOptions = {
+			engineId: engine,
+			projectId: where?.id ?? null,
+			cwd: where?.root ?? null,
+			model,
+			mode,
+		};
+		const made = JSON.stringify(options);
+		try {
+			if (spare.current && spare.current.made !== made) {
+				discardEmpty(spare.current.sessionId);
+				spare.current = null;
+				holdAgain(NEW);
+			}
+			const sessionId = spare.current?.sessionId ?? (await create(options));
+			spare.current = null;
+			const keep = () => {
+				if (mounted.current) spare.current = { sessionId, made };
+				else discardEmpty(sessionId);
+			};
+			if (!(await uploadHeld(NEW, sessionId))) {
+				keep();
+				setError('Some files couldn’t be attached. Press Start to go on without them.');
+				return;
+			}
+			const files = readyFiles(getDraft(NEW));
+			try {
+				await sendFirst(
+					sessionId,
+					text,
+					files.flatMap((f) => (f.attachmentId ? [f.attachmentId] : []))
+				);
+			} catch (e) {
+				if (toStartError(e).code !== 'unsent') {
+					keep();
+					throw e;
+				}
+				// It exists, and may even be running. Go there with the message as a
+				// draft, where the person can see which.
+				restoreDraft(sessionId, text, files);
+			}
+			clearDraft(NEW);
+			if (mounted.current) onCreated(sessionId);
+		} catch (e) {
+			const refused = toStartError(e);
+			if (refused.code === 'disabled') setOn(false);
+			setError(refused.message);
+		} finally {
+			if (mounted.current) setBusy(false);
+		}
+	};
+
+	const denied = cannotStart(status);
+	const missing = found ? noEngine(found) : null;
+	const stopped: { title: string; detail: string; again?: boolean; icon?: ReactNode } | null =
+		on === false
+			? {
+					title: 'Conversations are turned off',
+					detail: 'Turn them on in Settings to start one here.',
+					again: true,
+				}
+			: denied
+				? {
+						title: 'You can’t start a conversation here',
+						detail: denied,
+						icon: <Lock aria-hidden="true" />,
+					}
+				: checkFailed
+					? { title: 'Couldn’t check for engines', detail: checkFailed, again: true }
+					: missing
+						? { ...missing, again: true }
+						: null;
+
+	const mayLoosen = !status || status.caps.includes('approve');
+
+	return (
+		<section
+			className={cn('cvw-new', touch && 'cvw-touch')}
+			aria-labelledby={`${id}t`}
+			aria-busy={busy}
+		>
+			<header>
+				{onCancel && (
+					<Btn look="icon" aria-label="Back" onClick={onCancel}>
+						<ArrowLeft aria-hidden="true" />
+					</Btn>
+				)}
+				<h2 id={`${id}t`}>New conversation</h2>
+			</header>
+			<div className="scroll">
+				{stopped ? (
+					<div className="form" role="status">
+						<h3>{stopped.title}</h3>
+						<p className="about">
+							{stopped.icon}
+							{stopped.detail}
+						</p>
+						{stopped.again && <Btn onClick={check}>Check again</Btn>}
+					</div>
+				) : (
+					<div className="form">
+						<h3>What needs doing{where && !touch ? ` in ${where.name}` : ''}?</h3>
+						<p className="about">
+							{who} works on the computer that runs Ikenga, so you can close this and come back to
+							it.
+						</p>
+						<label>
+							<span>Project</span>
+							<span className="pick">
+								<select
+									value={where?.id ?? ''}
+									disabled={busy}
+									onChange={(e) => setProject(e.target.value)}
+								>
+									<option value="">No project (home folder)</option>
+									{projects.map((p) => (
+										<option key={p.id} value={p.id}>
+											{p.name}
+										</option>
+									))}
+								</select>
+								<ChevronDown aria-hidden="true" />
+							</span>
+						</label>
+						<label>
+							<span>Engine</span>
+							<span className="pick marked">
+								<EngineMark engine={engine} />
+								<select
+									value={found ? engine : ''}
+									disabled={busy || !found}
+									aria-describedby={`${id}e`}
+									onChange={(e) => {
+										setPicked(e.target.value);
+										setModel(null);
+										setMode('default');
+									}}
+								>
+									{!found && <option value="">Checking…</option>}
+									{usable.map((a) => (
+										<option key={a.id} value={a.id}>
+											{engineName(a.id)}
+										</option>
+									))}
+								</select>
+								<ChevronDown aria-hidden="true" />
+							</span>
+							<small id={`${id}e`}>Stays the same for the whole conversation.</small>
+						</label>
+					</div>
+				)}
+			</div>
+			{!stopped && (
+				<footer ref={foot} className={cn('cvw-foot', touch && 'cvw-touch')}>
+					<div className="in">
+						<MessageBox
+							draftId={NEW}
+							sessionId={null}
+							root={where?.root ?? null}
+							foot={foot}
+							input={input}
+							touch={touch}
+							label={`First message to ${who}`}
+							placeholder={`What should ${who} do?`}
+							tools={
+								<EngineMenu
+									engine={engine}
+									cwd={where?.root ?? null}
+									model={model}
+									canSetModel={ENGINES[engine]?.setModel ?? false}
+									onModel={setModel}
+									mode={mode}
+									modes={ENGINES[engine]?.modes ?? []}
+									modeBlocked={(m) =>
+										mayLoosen || STRICT.has(m)
+											? null
+											: 'Needs permission to approve, which you don’t have here.'
+									}
+									onMode={setMode}
+									touch={touch}
+									disabled={busy}
+								/>
+							}
+							send="Start"
+							main
+							blocked={found && on !== null ? null : 'Still checking which engines are here.'}
+							busy={busy}
+							keys="Enter to start, Shift+Enter for a new line"
+							onSend={(text) => void start(text)}
+						/>
+						{error && (
+							<p className="cvw-hint bad" role="alert">
+								<Info aria-hidden="true" />
+								<span>{error}</span>
+							</p>
+						)}
+					</div>
+				</footer>
+			)}
+		</section>
+	);
+}

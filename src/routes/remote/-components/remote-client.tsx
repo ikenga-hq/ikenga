@@ -7,11 +7,15 @@
 // instructing, not for editing. A `full` device or a password session gets
 // the full shell and can still open `/remote` by hand.
 //
+// A session row opens its conversation read-only (`conversation-screen.tsx`)
+// and *New run* starts one (`new-run.tsx`); both are screens of this same page
+// (`use-remote-view.ts`).
+//
 // Every control that needs a cap this credential lacks is disabled with the
 // reason (`disabledReason`, §1.5); the daemon or broker decides regardless.
 
-import { Send } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { ChevronRight, Plus, Send } from 'lucide-react';
+import { type FormEvent, lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 
 import { StatusChip } from '@/components/ui/status-chip';
 import {
@@ -21,6 +25,9 @@ import {
 	disabledReason,
 	parseAccessError,
 } from '@/lib/access/client';
+import { fetchStatuslineSnapshots } from '@/lib/iyke/terminal-hooks';
+import { closeResolvedNotifications, OPEN_NOTIFICATIONS_EVENT } from '@/lib/pwa/deeplink';
+import type { ConversationSource } from '@/lib/conversation/use-conversation';
 import { useOnline } from '@/lib/pwa/use-online';
 import {
 	chiList,
@@ -29,29 +36,41 @@ import {
 	ptyForeground,
 	ptyForegroundSnapshot,
 	ptyTerminalList,
-	ptyWrite,
+	terminalSay,
 } from '@/lib/tauri-cmd';
+import { CANT_TELL, cantTell } from '@/terminal/agent-cli';
+import { useConversationsEnabled } from '@/shell/conversations/store';
 import { D05_FOCUS } from '@/shell/people/focus';
-import { closeResolvedNotifications } from '@/lib/pwa/deeplink';
 import { InstallHint } from '@/shell/pwa/install-hint';
 import { PushNudge } from '@/shell/pwa/push-nudge';
 import { PushOpenNotice, usePushOpenHandling } from '@/shell/pwa/push-open';
 import { PwaUpdateBanner } from '@/shell/pwa/pwa-update-banner';
 
+import { ConversationScreen } from './conversation-screen';
 import { RemoteInbox, SectionHead } from './inbox';
+import { NewRunScreen } from './new-run';
 import {
 	type AnnotatedRow,
 	credentialLine,
 	dispatchTargets,
 	foregroundRefusal,
 	NO_AGENT_TARGET,
+	type SessionReport,
 	type SessionRow,
 	sessionRows,
 } from './remote-model';
+import { useRemoteView } from './use-remote-view';
 
 const POLL_MS = 3000;
 
-function useRemoteData() {
+export const TOOL_FEED_NOTE =
+	'Tool calls stay on the computer for now; they reach paired devices with the ask relay.';
+
+// Loads with the first phone that has conversations on; it reuses the pieces
+// below, so it can't be a static import.
+const PhoneClient = lazy(() => import('./phone-client'));
+
+export function useRemoteData() {
 	const [status, setStatus] = useState<AccessStatus | null>(null);
 	const [sessions, setSessions] = useState<SessionRow[]>([]);
 	const [asks, setAsks] = useState<AnnotatedRow[]>([]);
@@ -63,13 +82,14 @@ function useRemoteData() {
 			const st = await accessStatus();
 			setStatus(st);
 			setConnected(true);
-			const [terms, runs, rows, foreground] = await Promise.all([
+			const [terms, runs, rows, foreground, reports] = await Promise.all([
 				ptyTerminalList().catch(() => []),
 				chiList(null, 20).catch(() => []),
 				notificationsList({ kinds: ['permission'], limit: 20 }).catch(() => []),
 				ptyForegroundSnapshot().catch(() => ({})),
+				fetchStatuslineSnapshots<SessionReport>().catch(() => null),
 			]);
-			setSessions(sessionRows(terms, runs, foreground));
+			setSessions(sessionRows(terms, runs, foreground, reports));
 			setAsks(rows as AnnotatedRow[]);
 			// plans/pwa S4 §7: drop "Approval needed" notifications for asks
 			// already answered (here or on another device).
@@ -90,12 +110,70 @@ function useRemoteData() {
 	return { status, sessions, asks, error, connected, refresh };
 }
 
+/** Three tabs while conversations are on; the single screen otherwise. */
 export function RemoteClient() {
+	const conversations = useConversationsEnabled();
+	if (!conversations) return <ClassicRemoteClient />;
+	return (
+		<Suspense fallback={null}>
+			<PhoneClient />
+		</Suspense>
+	);
+}
+
+function ClassicRemoteClient() {
 	const { status, sessions, asks, error, connected, refresh } = useRemoteData();
 	const online = useOnline();
 	const host = typeof window === 'undefined' ? '' : window.location.host;
-	// A notification tap lands here on a phone; the inbox is the target.
-	usePushOpenHandling();
+	const { view, open, goHome } = useRemoteView();
+	// A notification tap lands here on a phone: a run's opens that run, an
+	// ask's goes to the inbox (which is on the home screen).
+	const openRun = useCallback(
+		(runId: string) => open({ kind: 'conversation', source: { kind: 'run', runId }, title: null }),
+		[open]
+	);
+	usePushOpenHandling({ openRun });
+	useEffect(() => {
+		window.addEventListener(OPEN_NOTIFICATIONS_EVENT, goHome);
+		return () => window.removeEventListener(OPEN_NOTIFICATIONS_EVENT, goHome);
+	}, [goHome]);
+
+	if (status && (view.kind === 'new-run' || view.kind === 'conversation')) {
+		const back = () => window.history.back();
+		return (
+			<div
+				data-state="remote-client"
+				className={`${D05_FOCUS} grid h-dvh justify-items-center bg-[var(--bg-base)] sm:py-6`}
+			>
+				<div className="flex h-full min-h-0 w-full max-w-[390px] flex-col overflow-hidden border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--fg)] sm:rounded-xl sm:border">
+					{view.kind === 'new-run' ? (
+						<NewRunScreen
+							status={status}
+							onBack={back}
+							onStarted={(runId) => {
+								open(
+									{ kind: 'conversation', source: { kind: 'run', runId }, title: null },
+									{ replace: true }
+								);
+								void refresh();
+							}}
+						/>
+					) : (
+						<ConversationScreen
+							key={JSON.stringify(view.source)}
+							source={view.source}
+							title={view.title}
+							sessionLive={isSessionLive(sessions, view.source)}
+							status={status}
+							pendingAsks={asks.filter((a) => !a.resolvedAt).length}
+							onBack={back}
+							onOpenInbox={goHome}
+						/>
+					)}
+				</div>
+			</div>
+		);
+	}
 
 	return (
 		<div
@@ -130,19 +208,14 @@ export function RemoteClient() {
 							</li>
 						)}
 						{sessions.map((s) => (
-							<li
+							<SessionItem
 								key={s.id}
-								className="flex items-center gap-2 border-b border-[var(--border-soft)] px-3 py-2 font-mono text-[length:var(--text-micro)] last:border-b-0"
-							>
-								<span
-									aria-hidden
-									className={`h-1.5 w-1.5 flex-none rounded-full ${s.tone === 'live' ? 'bg-[var(--live)]' : s.tone === 'warn' ? 'bg-[var(--warning,var(--danger))]' : 'bg-[var(--fg-faint)]'}`}
-								/>
-								<span className="truncate text-[var(--fg)]">{s.label}</span>
-								<span className="ml-auto flex-none text-[var(--fg-muted)]">{s.detail}</span>
-							</li>
+								row={s}
+								onOpen={(source) => open({ kind: 'conversation', source, title: s.label })}
+							/>
 						))}
 					</ul>
+					{status && <NewRunButton status={status} onClick={() => open({ kind: 'new-run' })} />}
 				</section>
 
 				{status && <RemoteInbox rows={asks} status={status} onDecided={() => void refresh()} />}
@@ -150,7 +223,7 @@ export function RemoteClient() {
 				<section data-section="tool-feed" aria-label="Tool feed">
 					<SectionHead title="Tool feed" />
 					<p className="m-0 px-3 py-2 text-[length:var(--text-micro)] leading-relaxed text-[var(--fg-muted)]">
-						Tool calls stay on the computer for now; they reach paired devices with the ask relay.
+						{TOOL_FEED_NOTE}
 					</p>
 				</section>
 
@@ -172,12 +245,87 @@ export function RemoteClient() {
 	);
 }
 
+/** Whether a terminal is still running the session on screen. */
+export function isSessionLive(sessions: SessionRow[], source: ConversationSource): boolean {
+	return sessions.some(
+		(s) =>
+			s.tone === 'live' &&
+			'source' in s.conversation &&
+			s.conversation.source.kind === 'claude' &&
+			source.kind === 'claude' &&
+			s.conversation.source.sessionId === source.sessionId
+	);
+}
+
+/** One session. Opens its conversation, or says why it can't. */
+export function SessionItem({
+	row,
+	onOpen,
+	touch,
+}: {
+	row: SessionRow;
+	/** The three-tab phone's sizes. */
+	touch?: boolean;
+	onOpen: (source: ConversationSource) => void;
+}) {
+	const [explain, setExplain] = useState(false);
+	const { conversation } = row;
+	const readable = 'source' in conversation;
+	return (
+		<li className="border-b border-[var(--border-soft)] last:border-b-0">
+			<button
+				type="button"
+				aria-expanded={readable ? undefined : explain}
+				onClick={() => (readable ? onOpen(conversation.source) : setExplain((v) => !v))}
+				className={`flex w-full items-center gap-2 px-3 py-2 text-left font-mono -outline-offset-2 ${touch ? 'min-h-12 text-[13px]' : 'min-h-10 text-[length:var(--text-micro)]'}`}
+			>
+				<span
+					aria-hidden
+					className={`h-1.5 w-1.5 flex-none rounded-full ${row.tone === 'live' ? 'bg-[var(--live)]' : row.tone === 'warn' ? 'bg-[var(--warning,var(--danger))]' : 'bg-[var(--fg-faint)]'}`}
+				/>
+				<span className="truncate text-[var(--fg)]">{row.label}</span>
+				<span className="ml-auto flex-none text-[var(--fg-muted)]">{row.detail}</span>
+				{readable && (
+					<ChevronRight aria-hidden className="size-3.5 flex-none text-[var(--fg-faint)]" />
+				)}
+			</button>
+			{!readable && explain && (
+				<p className="m-0 px-3 pb-2 text-[length:var(--text-micro)] text-[var(--fg-muted)]">
+					{conversation.reason}
+				</p>
+			)}
+		</li>
+	);
+}
+
+export function NewRunButton({ status, onClick }: { status: AccessStatus; onClick: () => void }) {
+	const blocked = disabledReason('chi_run', status);
+	return (
+		<div className="flex items-center gap-2 border-t border-[var(--border-soft)] px-3 py-2">
+			<button
+				type="button"
+				disabled={Boolean(blocked)}
+				onClick={onClick}
+				className="inline-flex min-h-9 flex-none items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] px-3 text-[length:var(--text-micro)] font-medium text-[var(--fg)] disabled:opacity-45"
+			>
+				<Plus aria-hidden className="size-3.5" />
+				New run
+			</button>
+			{blocked && (
+				<span className="text-[length:var(--text-micro)] text-[var(--fg-faint)]">{blocked}</span>
+			)}
+		</div>
+	);
+}
+
 export function DispatchBar({
 	status,
 	sessions,
+	placeholder = 'Dispatch an instruction…',
 }: {
 	status: AccessStatus;
 	sessions: SessionRow[];
+	placeholder?: string;
 }) {
 	const targets = useMemo(() => dispatchTargets(sessions), [sessions]);
 	// No implicit default: the user picks a target for every send.
@@ -206,7 +354,18 @@ export function DispatchBar({
 					setNote(refusal);
 					return;
 				}
-				await ptyWrite(chosen.ptyId, `${text}\r`);
+				const { queued } = await terminalSay(chosen.ptyId, {
+					text,
+					context: null,
+					launched: chosen.agent,
+					person: true,
+				});
+				if (queued) {
+					setText('');
+					setTarget('');
+					setNote(`Queued for ${chosen.label}.`);
+					return;
+				}
 			} else {
 				const res = await chiResume(chosen.runId, text);
 				if (res.status === 'failed' || res.error) {
@@ -229,7 +388,9 @@ export function DispatchBar({
 		: blocked
 			? blocked
 			: chosen
-				? `↵ send to ${chosen.label}`
+				? chosen.kind === 'pty' && cantTell(chosen.agent)
+					? CANT_TELL
+					: `↵ send to ${chosen.label}`
 				: 'Choose an agent to send to';
 
 	return (
@@ -261,7 +422,7 @@ export function DispatchBar({
 					aria-label="Dispatch an instruction"
 					value={text}
 					onChange={(e) => setText(e.target.value)}
-					placeholder={blocked ?? 'Dispatch an instruction…'}
+					placeholder={blocked ?? placeholder}
 					disabled={Boolean(blocked) || empty}
 					className="min-w-0 flex-1 bg-transparent py-2 text-[length:var(--text-body-sm)] text-[var(--fg)] outline-none"
 				/>
@@ -281,7 +442,7 @@ export function DispatchBar({
 	);
 }
 
-function ForgetDevice({ status }: { status: AccessStatus }) {
+export function ForgetDevice({ status }: { status: AccessStatus }) {
 	const [confirming, setConfirming] = useState(false);
 	const id = status.credential.deviceId;
 	if (status.credential.via !== 'device' || !id) return null;

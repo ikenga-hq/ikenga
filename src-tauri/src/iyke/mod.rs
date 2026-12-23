@@ -14,6 +14,7 @@
 pub mod actions_routes;
 pub mod auth;
 pub mod browser_handlers;
+pub mod changes;
 pub mod browser_rpc;
 pub mod browser_sessions;
 pub mod claude;
@@ -29,6 +30,7 @@ pub mod mcp;
 pub mod memory;
 pub mod notifications;
 pub mod pa_actions;
+pub mod permission_rules;
 pub mod permissions_audit;
 pub mod pkg_db;
 pub mod pkg_dispatch;
@@ -45,6 +47,7 @@ pub mod statusline;
 pub mod tasks;
 pub mod terminal;
 pub mod trust;
+pub mod work_lists;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -69,6 +72,7 @@ pub struct IykeRpc {
     /// Click/type/key match round-trips. Shared across the three action verbs
     /// (each request_id is a UUID, so concurrent in-flight actions coexist).
     pub action: Pending<handlers::ActionResult>,
+    pub close: Pending<handlers::CloseResult>,
     /// Terminal spawn/kill round-trips. Distinct from `action` because the
     /// frontend has to hand back the `terminal_id` it minted — `ActionResult`
     /// only carries a match flag. Per WP-08 the frontend owns terminal
@@ -84,6 +88,7 @@ impl IykeRpc {
             wait: new_pending(),
             terminal_read: new_pending(),
             action: new_pending(),
+            close: new_pending(),
             terminal_spawn: new_pending(),
         }
     }

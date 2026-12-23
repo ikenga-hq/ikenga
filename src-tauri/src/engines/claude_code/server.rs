@@ -136,7 +136,7 @@ impl ClaudeCodeEngine {
     /// G-ACCESS §5.5 (WP-75): the decide core's ACP resolver — the first
     /// production caller of the parked round-trip. Answers `request_id` with
     /// the engine option for `decision` (`allow_once` → Allow once,
-    /// `allow_always_project` → Allow always, `deny` → Reject once).
+    /// `deny` → Reject once).
     /// `false` when nothing is parked under it any more (answered, cancelled
     /// or timed out — §5.6: never revived).
     pub async fn answer_permission(
@@ -961,13 +961,10 @@ fn resolve_project_id(meta: Option<&serde_json::Map<String, serde_json::Value>>)
 pub fn option_for_decision(
     decision: crate::server::shared::notifications::routing::Decision,
 ) -> &'static str {
-    use crate::engines::claude_code::permission::{
-        OPT_ALLOW_ALWAYS, OPT_ALLOW_ONCE, OPT_REJECT_ONCE,
-    };
+    use crate::engines::claude_code::permission::{OPT_ALLOW_ONCE, OPT_REJECT_ONCE};
     use crate::server::shared::notifications::routing::Decision;
     match decision {
         Decision::AllowOnce => OPT_ALLOW_ONCE,
-        Decision::AllowAlwaysProject => OPT_ALLOW_ALWAYS,
         Decision::Deny => OPT_REJECT_ONCE,
     }
 }
@@ -1143,13 +1140,13 @@ mod tests {
             .insert("req_a".into(), tx);
         assert!(
             server
-                .answer_permission("req_a", Decision::AllowAlwaysProject)
+                .answer_permission("req_a", Decision::AllowOnce)
                 .await
         );
         match rx.await.expect("fires").outcome {
             RequestPermissionOutcome::Selected(s) => assert_eq!(
                 s.option_id.0.as_ref(),
-                crate::engines::claude_code::permission::OPT_ALLOW_ALWAYS
+                crate::engines::claude_code::permission::OPT_ALLOW_ONCE
             ),
             _ => panic!("expected Selected"),
         }

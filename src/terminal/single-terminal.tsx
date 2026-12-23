@@ -6,7 +6,13 @@ import { activeProjectCwd } from '@/lib/shell/active-project-cwd';
 import { buildClaudeWrappedCmd, type AgentWrapOpts } from './claude-wrap';
 import type { Pty } from './pty-bridge';
 import { getPty } from './pty-registry';
-import { makeTerminalId, openTabPty, useTerminalStore, type TerminalTab } from './session-store';
+import {
+	canResumeTab,
+	makeTerminalId,
+	openTabPty,
+	useTerminalStore,
+	type TerminalTab,
+} from './session-store';
 import { XTermHost } from './xterm-host';
 
 interface SingleTerminalProps {
@@ -38,6 +44,12 @@ export function SingleTerminal({ sessionId, isFocused, nudgeOnAttach }: SingleTe
 	const setStatus = useTerminalStore((s) => s.setStatus);
 	const setPtyId = useTerminalStore((s) => s.setPtyId);
 	const setClaudeSessionId = useTerminalStore((s) => s.setClaudeSessionId);
+	const resumeConversation = useTerminalStore((s) => s.resumeConversation);
+
+	const setClosed = useTerminalStore((s) => s.setClosed);
+
+	// It is in view again, whichever way it was opened.
+	useEffect(() => setClosed(sessionId, false), [sessionId, setClosed]);
 
 	const [pty, setPty] = useState<Pty | null>(() => getPty(sessionId) ?? null);
 	const [sessionLost, setSessionLost] = useState(false);
@@ -103,17 +115,56 @@ export function SingleTerminal({ sessionId, isFocused, nudgeOnAttach }: SingleTe
 				setClaudeSessionId(sessionId, null);
 				setStatus(sessionId, 'spawning');
 			};
+			const resumable = canResumeTab(tab);
+			const resume = () => {
+				setSessionLost(false);
+				resumeConversation(sessionId);
+			};
+			const { conversationId } = tab.spec;
+			if (conversationId) {
+				return (
+					<EmptyState
+						data-state="terminal-exited"
+						icon={TerminalSquare}
+						heading="This terminal has closed"
+						body="Its conversation is back in Ikenga, and goes on there."
+						fill
+						action={{
+							label: 'Open the conversation',
+							onClick: () =>
+								void import('@/shell/conversations/open').then((m) =>
+									m.openConversation(conversationId)
+								),
+						}}
+					/>
+				);
+			}
 			// Plain exit (not a lost session, not a spawn failure) is the D-07
-			// `states` "terminal exited" cell — one action, restart.
+			// `states` "terminal exited" cell — one action: resume the conversation
+			// when there is one, else restart. Starting over is a quiet link, so it
+			// is never what a plain click on the button does to a conversation.
 			if (!isLost && tab.status !== 'error') {
 				return (
 					<EmptyState
 						data-state="terminal-exited"
 						icon={TerminalSquare}
 						heading={`Process exited · code ${tab.exitCode ?? '?'}`}
-						body="The scrollback is kept. Restarting reuses the same working directory and the same engine."
+						body={
+							resumable ? (
+								<>
+									Resuming reopens the same conversation in the same folder. Or{' '}
+									<StartFresh onClick={restart} />.
+								</>
+							) : (
+								'Restarting uses the same folder and the same engine.'
+							)
+						}
 						fill
-						action={{ label: 'Restart the session', onClick: restart }}
+						action={
+							resumable
+								? { label: 'Resume the conversation', onClick: resume }
+								: { label: 'Restart the session', onClick: restart }
+						}
 					/>
 				);
 			}
@@ -133,11 +184,22 @@ export function SingleTerminal({ sessionId, isFocused, nudgeOnAttach }: SingleTe
 						)}
 						<button
 							type="button"
-							onClick={restart}
+							onClick={resumable ? resume : restart}
 							className="mt-2 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent hover:text-accent-foreground transition-colors"
 						>
-							Restart <code className="ml-1 font-mono">{displayCmd(tab).join(' ')}</code>
+							{resumable ? (
+								'Resume the conversation'
+							) : (
+								<>
+									Restart <code className="ml-1 font-mono">{displayCmd(tab).join(' ')}</code>
+								</>
+							)}
 						</button>
+						{resumable && (
+							<div className="text-xs text-muted-foreground">
+								Or <StartFresh onClick={restart} />.
+							</div>
+						)}
 					</div>
 				</Centered>
 			);
@@ -146,6 +208,18 @@ export function SingleTerminal({ sessionId, isFocused, nudgeOnAttach }: SingleTe
 	}
 	return (
 		<XTermHost pty={pty} sessionId={sessionId} focused={isFocused} nudgeOnAttach={nudgeOnAttach} />
+	);
+}
+
+function StartFresh({ onClick }: { onClick: () => void }) {
+	return (
+		<button
+			type="button"
+			onClick={onClick}
+			className="underline underline-offset-2 hover:text-foreground"
+		>
+			start a new conversation
+		</button>
 	);
 }
 

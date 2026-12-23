@@ -1,27 +1,23 @@
 import { Command } from 'cmdk';
 import {
-	CheckSquare,
 	FileText,
 	FolderKanban,
 	FolderOpen,
 	Globe,
-	Inbox,
 	Layers,
 	LogOut,
-	Mail,
+	type LucideIcon,
 	MessageSquare,
-	Newspaper,
 	Pin as PinIconGlyph,
 	Plus,
-	RefreshCw,
-	Settings,
 	Sparkles,
 	Terminal as TerminalIcon,
 	Users,
-	Wallet,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { CommandRow, type CommandRowProps } from '@/components/ui/command-row';
+import { cn } from '@/components/ui/utils';
+import { ROLE_NAMES } from '@/lib/access/words';
 import { useFocusReturn, useFocusTrap } from '@/lib/a11y/focus';
 import { setPaletteOpen } from '@/lib/keymap/context-keys';
 import { useCommands } from '@/lib/keymap/dispatcher';
@@ -39,16 +35,23 @@ import {
 	usePaneDisplayNameResolver,
 	type PaneDisplayNameResolver,
 } from './panes/use-pane-display-names';
-import { routeLabelInfo } from './panes/pane-view-label';
-import { leaveShare, openShare, pickOwnProject, ROLE_LABEL } from './people/shared-with-you';
+import { routeLabelInfo, viewLabel } from './panes/pane-view-label';
+import { leaveShare, openShare, pickOwnProject } from './people/shared-with-you';
 import {
 	useCurrentShare,
 	useOwnProjectsInShare,
 	useSharedProjects,
 } from './people/use-shared-projects';
+import { EngineLogo } from '@/conversation/engine-logo';
+import { openConversation, openNewSession } from './conversations/open';
+import {
+	conversationTitle,
+	STATE_WORD,
+	useConversations,
+	useConversationsEnabled,
+} from './conversations/store';
 import { ChromePickerDialog } from './chrome-picker/chrome-picker-dialog';
-import { ActionsGroup, ChiGroup, ManageGroup } from './palette-actions';
-import { OUTBOX_APPROVALS_ROUTE } from './outbox-deeplink';
+import { SearchView } from './search/search-view';
 import { ShortcutsView } from './shortcuts-view';
 
 export type PaletteMode = 'all' | 'views' | 'switcher' | 'projects' | 'shortcuts';
@@ -110,7 +113,7 @@ export function CommandPalette({ open, mode, onOpenChange }: CommandPaletteProps
 		const focusedId = usePaneStore.getState().focusedId;
 		const leaf = findLeaf(usePaneStore.getState().root, focusedId);
 		const tab = leaf?.tabs[leaf.activeTabIdx];
-		if (!tab || tab.kind !== 'route') {
+		if (tab?.kind !== 'route') {
 			onOpenChange(false);
 			return;
 		}
@@ -151,26 +154,31 @@ export function CommandPalette({ open, mode, onOpenChange }: CommandPaletteProps
 
 	if (!open) return chromePicker;
 
+	const searching = mode === 'all' && pinTarget === null;
 	const placeholder =
 		mode === 'views'
 			? 'Open in focused pane…'
 			: mode === 'switcher'
 				? 'Switch to open tab…'
-				: mode === 'projects'
-					? 'Switch project…'
-					: 'Type a command or search…';
+				: 'Switch project…';
 
 	return (
 		<>
 			{chromePicker}
+			{/* biome-ignore lint/a11y/noStaticElementInteractions: a click outside closes; the key for it is Escape */}
+			{/* biome-ignore lint/a11y/useKeyWithClickEvents: as above */}
 			<div
-				className="fixed inset-0 z-50 flex items-start justify-center pt-[15vh]"
+				className={cn(
+					'fixed inset-0 z-50 flex items-start justify-center px-3',
+					searching ? 'pt-14' : 'pt-[15vh]'
+				)}
 				onClick={() => onOpenChange(false)}
 			>
 				<div
 					className="absolute inset-0 bg-black/50 transition-opacity duration-[var(--motion-fast)] ease-[var(--ease-calm)]"
 					aria-hidden
 				/>
+				{/* biome-ignore lint/a11y/useKeyWithClickEvents: only keeps clicks inside from counting as outside */}
 				<div
 					ref={panelRef}
 					role="dialog"
@@ -184,7 +192,10 @@ export function CommandPalette({ open, mode, onOpenChange }: CommandPaletteProps
 					}
 					tabIndex={-1}
 					data-open={entered ? 'true' : 'false'}
-					className="relative w-full max-w-xl overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-2xl outline-none transition-[opacity,transform] duration-[var(--motion-fast)] ease-[var(--ease-calm)] data-[open=false]:-translate-y-2 data-[open=false]:opacity-0 data-[open=true]:translate-y-0 data-[open=true]:opacity-100"
+					className={cn(
+						searching ? 'max-w-[680px]' : 'max-w-xl',
+						'relative w-full overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-2xl outline-none transition-[opacity,transform] duration-[var(--motion-fast)] ease-[var(--ease-calm)] data-[open=false]:-translate-y-2 data-[open=false]:opacity-0 data-[open=true]:translate-y-0 data-[open=true]:opacity-100'
+					)}
 					onClick={(e) => e.stopPropagation()}
 				>
 					{mode === 'shortcuts' ? (
@@ -197,6 +208,13 @@ export function CommandPalette({ open, mode, onOpenChange }: CommandPaletteProps
 								onOpenChange(false);
 							}}
 							onCancel={() => setPinTarget(null)}
+						/>
+					) : mode === 'all' ? (
+						<SearchView
+							close={() => onOpenChange(false)}
+							showShortcuts={() => openCommandPalette('shortcuts')}
+							startPin={startPinFlow}
+							attachChrome={startAttachChrome}
 						/>
 					) : (
 						<Command label="Command palette" className="flex flex-col">
@@ -249,18 +267,6 @@ export function CommandPalette({ open, mode, onOpenChange }: CommandPaletteProps
 												shortcut={labelFor('pane.new-artifact')}
 											/>
 											<PaletteItem
-												onSelect={() => onOpenChange(false)}
-												disabled={true}
-												Icon={RefreshCw}
-												label="Switch Adapter (coming soon)"
-												shortcut={labelFor('session.switch-adapter')}
-											/>
-											<PaletteItem
-												onSelect={() => onOpenChange(false)}
-												Icon={FolderOpen}
-												label="Open File (use Files mode for now)"
-											/>
-											<PaletteItem
 												onSelect={startPinFlow}
 												Icon={PinIconGlyph}
 												label="Pin focused route to activity bar…"
@@ -276,79 +282,7 @@ export function CommandPalette({ open, mode, onOpenChange }: CommandPaletteProps
 												/>
 											)}
 										</Command.Group>
-
-										{mode === 'all' && <ActionsGroup onClose={() => onOpenChange(false)} />}
-
-										{mode === 'all' && (
-											<ManageGroup onShowShortcuts={() => openCommandPalette('shortcuts')} />
-										)}
-
-										{mode === 'all' && <ChiGroup onClose={() => onOpenChange(false)} />}
-
-										{mode === 'all' && (
-											<Command.Group heading="Navigate" className="text-xs text-muted-foreground">
-												<PaletteItem
-													onSelect={() => go('/mail/inbox')}
-													Icon={Inbox}
-													label="Go to Inbox"
-												/>
-												<PaletteItem
-													onSelect={() => go('/mail/triage')}
-													Icon={Inbox}
-													label="Go to Triage"
-												/>
-												<PaletteItem
-													onSelect={() => go('/mail/drafts')}
-													Icon={Mail}
-													label="Go to Reply Drafts"
-												/>
-												<PaletteItem
-													onSelect={() => go('/tasks')}
-													Icon={CheckSquare}
-													label="Go to Tasks"
-												/>
-												<PaletteItem
-													onSelect={() => go('/pkg/com.ikenga.work/delegations')}
-													Icon={Users}
-													label="Go to Delegations"
-												/>
-												<PaletteItem
-													onSelect={() => go('/finance')}
-													Icon={Wallet}
-													label="Go to Finance"
-												/>
-												<PaletteItem
-													onSelect={() => go('/outbox/email')}
-													Icon={Mail}
-													label="Go to Outbox · Email"
-												/>
-												<PaletteItem
-													onSelect={() => go('/outbox/newsletter')}
-													Icon={Newspaper}
-													label="Go to Outbox · Newsletter"
-												/>
-												<PaletteItem
-													onSelect={() => go('/outbox/social')}
-													Icon={MessageSquare}
-													label="Go to Outbox · Social"
-												/>
-												<PaletteItem
-													onSelect={() => go('/outbox/sent')}
-													Icon={Mail}
-													label="Go to Outbox · Sent"
-												/>
-												<PaletteItem
-													onSelect={() => go(OUTBOX_APPROVALS_ROUTE)}
-													Icon={CheckSquare}
-													label="Go to Outbox · Approvals"
-												/>
-												<PaletteItem
-													onSelect={() => go('/settings')}
-													Icon={Settings}
-													label="Go to Settings"
-												/>
-											</Command.Group>
-										)}
+										<ConversationsGroup onClose={() => onOpenChange(false)} />
 									</>
 								)}
 							</Command.List>
@@ -411,6 +345,10 @@ function viewLabelShort(
 			return 'Artifact grid';
 		case 'scratchpad':
 			return `Scratchpad ${view.name}`;
+		case 'new':
+			return 'New tab';
+		case 'conversation':
+			return `Conversation · ${viewLabel(view)}`;
 	}
 }
 
@@ -453,6 +391,39 @@ function SwitcherGroup({ onClose }: { onClose: () => void }) {
 					No open tabs.
 				</div>
 			)}
+		</Command.Group>
+	);
+}
+
+/** Start a conversation, or find one by its title. */
+function ConversationsGroup({ onClose }: { onClose: () => void }) {
+	const enabled = useConversationsEnabled();
+	const { rows } = useConversations();
+	const share = useCurrentShare();
+	if (!enabled || (share && rows.length === 0)) return null;
+	const act = (run: () => void) => {
+		onClose();
+		setTimeout(run, 0);
+	};
+	return (
+		<Command.Group heading="Conversations" className="text-xs text-muted-foreground">
+			{!share && (
+				<PaletteItem
+					onSelect={() => act(() => openNewSession('conversation'))}
+					Icon={Plus}
+					label="New conversation"
+				/>
+			)}
+			{rows.map((r) => (
+				<PaletteItem
+					key={r.id}
+					value={`${conversationTitle(r)} conversation ${r.id}`}
+					onSelect={() => act(() => openConversation(r.id))}
+					leading={<EngineLogo engine={r.engine_id} size={16} />}
+					label={conversationTitle(r)}
+					detail={STATE_WORD[r.state]}
+				/>
+			))}
 		</Command.Group>
 	);
 }
@@ -584,7 +555,7 @@ function ProjectsGroup({ onClose }: { onClose: () => void }) {
 							label={s.projectName}
 							trailing={
 								<span className="shrink-0 text-[10px] uppercase text-muted-foreground">
-									{s.ownerUsername ?? 'someone'} · {ROLE_LABEL[s.role]}
+									{s.ownerUsername ?? 'someone'} · {ROLE_NAMES[s.role]}
 								</span>
 							}
 						/>
@@ -600,7 +571,7 @@ function ProjectsGroup({ onClose }: { onClose: () => void }) {
 	);
 }
 
-function iconForView(view: PaneView): typeof Inbox {
+function iconForView(view: PaneView): LucideIcon {
 	switch (view.kind) {
 		case 'route':
 			return Layers;
@@ -612,6 +583,10 @@ function iconForView(view: PaneView): typeof Inbox {
 			return FolderOpen;
 		case 'scratchpad':
 			return FileText;
+		case 'new':
+			return Plus;
+		case 'conversation':
+			return MessageSquare;
 	}
 }
 

@@ -1,31 +1,29 @@
-// Ngwa In-Shell Scaffolding Surface (WP-24 / locked D-02).
-//
-// 12-kind adaptive 4-question interview matching locked design D-02 (ngwa-create.png)
-// with live tri-pane preview of destination tree, manifest.json, and head file.
+// Create: name it, say what it does, choose where it works. What will be
+// written is on the right the whole time, and nothing is until Create.
 
-import { useState, useId, useMemo } from 'react';
+import { useId, useMemo, useState } from 'react';
 import {
-	Zap,
-	User,
-	Terminal,
-	ShieldCheck,
-	RefreshCw,
-	Clock,
-	FileCode,
 	AppWindow,
+	Clock,
 	Code2,
 	Cpu,
-	PlaySquare,
+	FileCode,
 	Folder,
-	Plus,
-	Sparkles,
-	Check,
-	AlertCircle,
-	FileText,
+	PlaySquare,
+	RefreshCw,
+	ShieldCheck,
+	Terminal,
+	User,
+	Zap,
 } from 'lucide-react';
+import { cn } from '@/components/ui/utils';
+import { MODEL_CATALOG } from '@/lib/model-catalog';
 import { pkgScaffold, type PkgScaffoldParams, type PkgScaffoldResult } from '@/lib/tauri-cmd';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { useCompanionStore } from '@/shell/companion/companion-store';
+import { PanelButton } from '@/shell/notifications/needs-you-row';
+import { FOCUS, NgwaPage, Note, SideHeading } from './ngwa-page';
+import { ChoiceCard } from './sheet-frame';
 
 export type EquipmentKind =
 	| 'skill'
@@ -60,14 +58,14 @@ export const KIND_DEFS: KindDef[] = [
 	{
 		kind: 'artifact',
 		name: 'Artifact',
-		desc: 'One HTML page an agent writes and you read in a pane.',
+		desc: 'A page an agent writes and you read in a pane.',
 		icon: FileCode,
 		templateBadge: '_blueprints/artifact',
 		headFile: 'index.html',
-		q2Title: 'What does this artifact present?',
+		q2Title: 'What it shows',
 		q2Placeholder: 'Interactive dependency graph visualization mapping package imports and circular dependencies with zoomable canvas.',
-		q4Title: 'What libraries or features does it use?',
-		q4Desc: 'Injected script wrappers and presentation capabilities.',
+		q4Title: 'What it uses',
+		q4Desc: 'Added to the page for it.',
 		chips: ['iframe-sandbox', 'd3-charts', 'svg-export', 'dark-mode', 'tailwind-cdn'],
 		files: [
 			{ name: 'index.html', role: 'interactive HTML container' },
@@ -77,14 +75,14 @@ export const KIND_DEFS: KindDef[] = [
 	{
 		kind: 'app',
 		name: 'App',
-		desc: 'An iframe or native-webview mini-app the shell mounts.',
+		desc: 'A small app that opens in a pane.',
 		icon: AppWindow,
 		templateBadge: '_templates/ui-iframe',
 		headFile: 'manifest.json',
-		q2Title: 'What does this mini-app provide?',
+		q2Title: 'What it does',
 		q2Placeholder: 'Database inspector mini-app querying local SQLite tables with pagination, schema visualizer, and row editing.',
-		q4Title: 'What permissions does it require?',
-		q4Desc: 'Shell IPC and host capabilities granted by the user.',
+		q4Title: 'What it asks for',
+		q4Desc: 'Whoever installs it has to allow these.',
 		chips: ['db_query', 'fs_read', 'viewer_mount', 'clipboard', 'storage'],
 		files: [
 			{ name: 'manifest.json', role: 'id, kind, permissions, entry' },
@@ -95,15 +93,15 @@ export const KIND_DEFS: KindDef[] = [
 	},
 	{
 		kind: 'tool',
-		name: 'Tool (MCP)',
-		desc: 'A headless MCP server exposing tools to every engine.',
+		name: 'Tool',
+		desc: 'Something every engine can call while it works.',
 		icon: Code2,
 		templateBadge: '_templates/mcp',
 		headFile: 'manifest.json',
-		q2Title: 'What tools does this server provide?',
+		q2Title: 'What it does',
 		q2Placeholder: 'Local Git MCP server providing git_status, git_diff, and git_log tools over stdio JSON-RPC.',
-		q4Title: 'Transport & permissions',
-		q4Desc: 'RPC transport and host capabilities requested by the server.',
+		q4Title: 'How it is reached, and what it asks for',
+		q4Desc: 'Whoever installs it has to allow these.',
 		chips: ['stdio', 'http', 'shell_execute', 'fs_read', 'net'],
 		files: [
 			{ name: 'manifest.json', role: 'mcp config, transport, schema' },
@@ -115,14 +113,14 @@ export const KIND_DEFS: KindDef[] = [
 	{
 		kind: 'engine',
 		name: 'Engine',
-		desc: 'An adapter wrapping a CLI as an AI backend.',
+		desc: 'Lets Ikenga run another agent program.',
 		icon: Cpu,
 		templateBadge: '_templates/engine',
 		headFile: 'manifest.json',
-		q2Title: 'What CLI or runtime does this engine wrap?',
+		q2Title: 'Which program it runs',
 		q2Placeholder: 'Custom LLM orchestrator streaming token events and tool calls from local vLLM or Ollama instance.',
-		q4Title: 'Streaming capabilities',
-		q4Desc: 'Protocol features supported by this engine adapter.',
+		q4Title: 'What it can do',
+		q4Desc: 'Ikenga only offers what the engine can do.',
 		chips: ['streaming', 'tool-calls', 'json-logs', 'context-window', 'cancellation'],
 		files: [
 			{ name: 'manifest.json', role: 'engine id, binary, capabilities' },
@@ -132,15 +130,15 @@ export const KIND_DEFS: KindDef[] = [
 	},
 	{
 		kind: 'sidecar',
-		name: 'Sidecar',
-		desc: 'A supervised background process with restart-on-save.',
+		name: 'Service',
+		desc: 'Runs in the background and is started again if it stops.',
 		icon: PlaySquare,
 		templateBadge: '_templates/sidecar',
 		headFile: 'manifest.json',
-		q2Title: 'What background daemon does it supervise?',
+		q2Title: 'What it does',
 		q2Placeholder: 'Fast file-watcher and build sidecar that generates TypeScript declarations and notifies the shell on file change.',
-		q4Title: 'Supervision & signals',
-		q4Desc: 'Restart policy, health check, and IPC pipes.',
+		q4Title: 'How it is looked after',
+		q4Desc: 'When it is started again and how it is watched.',
 		chips: ['restart-on-save', 'health-probe', 'stdout-tail', 'auto-restart', 'ipc-pipe'],
 		files: [
 			{ name: 'manifest.json', role: 'daemon config, restart policy' },
@@ -151,14 +149,14 @@ export const KIND_DEFS: KindDef[] = [
 	{
 		kind: 'skill',
 		name: 'Skill',
-		desc: 'Knowledge an engine loads on demand. No process, no UI.',
+		desc: 'Instructions an agent reads when it needs them.',
 		icon: Zap,
 		templateBadge: '_templates/skill',
 		headFile: 'SKILL.md',
-		q2Title: 'What does it know?',
+		q2Title: 'What it does',
 		q2Placeholder: "Turn a range of merged PRs into release notes in this repo's voice: group by user-visible change, drop refactors, link each line to its PR.",
-		q4Title: 'What does it need to read?',
-		q4Desc: 'Declared as intent in the frontmatter. A skill never grants itself anything.',
+		q4Title: 'Tools it may use',
+		q4Desc: 'It can only ask. The session’s own limits still apply.',
 		chips: ['Read', 'Grep', 'Glob', 'Bash', 'Write', 'Edit', 'WebFetch', 'Agent', 'Skill'],
 		files: [
 			{ name: 'manifest.json', role: 'id, kind, empty permissions' },
@@ -170,14 +168,14 @@ export const KIND_DEFS: KindDef[] = [
 	{
 		kind: 'agent',
 		name: 'Agent',
-		desc: 'A persona with its own prompt, tools and model tier.',
+		desc: 'An agent with its own instructions and tools.',
 		icon: User,
 		templateBadge: '_blueprints/agent',
 		headFile: 'agent.md',
-		q2Title: 'What is its role and persona?',
+		q2Title: 'What it does',
 		q2Placeholder: 'Autonomous test runner that inspects modified files, executes relevant unit tests, and formats concise regression reports.',
-		q4Title: 'What capabilities can it invoke?',
-		q4Desc: 'Tools available to this persona during invocation.',
+		q4Title: 'Tools it may use',
+		q4Desc: 'It can’t use any others.',
 		chips: ['Read', 'Grep', 'Glob', 'Bash', 'Write', 'Edit', 'WebFetch', 'Mcp', 'Chi'],
 		files: [
 			{ name: 'agent.md', role: 'frontmatter, system prompt, tools' },
@@ -187,15 +185,20 @@ export const KIND_DEFS: KindDef[] = [
 	{
 		kind: 'command',
 		name: 'Command',
-		desc: 'A slash command that expands into a prompt.',
+		desc: 'Something you type after a slash.',
 		icon: Terminal,
 		templateBadge: '_blueprints/command',
 		headFile: 'command.md',
-		q2Title: 'What prompt does this command expand to?',
+		q2Title: 'What it asks the agent to do',
 		q2Placeholder: 'Generate git commit messages following Conventional Commits format based on git diff of staged files with concise bullet points.',
-		q4Title: 'Recommended model tier',
-		q4Desc: 'Default engine tier for expanding this command.',
-		chips: ['claude-sonnet-5-5', 'claude-opus-5-5', 'gemini-2.5-pro', 'gpt-4o'],
+		q4Title: 'Model',
+		q4Desc: 'Used when someone runs it.',
+		chips: [
+			MODEL_CATALOG.aliases.sonnet,
+			MODEL_CATALOG.aliases.opus,
+			'gemini-2.5-pro',
+			'gpt-6.3-astra',
+		],
 		files: [
 			{ name: 'command.md', role: 'slash prompt template + hints' },
 		],
@@ -203,14 +206,14 @@ export const KIND_DEFS: KindDef[] = [
 	{
 		kind: 'hook',
 		name: 'Hook',
-		desc: 'A script the engine runs at a lifecycle point.',
+		desc: 'Runs by itself before or after something an agent does.',
 		icon: ShieldCheck,
 		templateBadge: '_blueprints/hook',
 		headFile: 'hook.sh',
-		q2Title: 'When does it run and what does it do?',
+		q2Title: 'What it does',
 		q2Placeholder: 'Lint staged TypeScript files with Biome before tool execution and format modified files automatically.',
-		q4Title: 'Lifecycle event',
-		q4Desc: 'Which engine event triggers this hook.',
+		q4Title: 'When it runs',
+		q4Desc: 'It runs without asking you each time.',
 		chips: ['PostToolUse', 'PreToolUse', 'SessionStart', 'SessionEnd'],
 		files: [
 			{ name: 'hook.sh', role: 'executable shell hook' },
@@ -219,14 +222,14 @@ export const KIND_DEFS: KindDef[] = [
 	{
 		kind: 'workflow',
 		name: 'Workflow',
-		desc: 'A sequence of phases, imported rather than invented.',
+		desc: 'Steps an agent follows in order.',
 		icon: RefreshCw,
 		templateBadge: '_blueprints/workflow',
 		headFile: 'workflow.md',
-		q2Title: 'What multi-step process does it guide?',
+		q2Title: 'What it does',
 		q2Placeholder: 'Three-phase release verification: automated test pass, changelog draft compilation, and semver tag check.',
-		q4Title: 'Workflow phases',
-		q4Desc: 'Sequential phases defining the workflow graph.',
+		q4Title: 'Its steps',
+		q4Desc: 'In this order.',
 		chips: ['research', 'plan', 'build', 'verify', 'deploy'],
 		files: [
 			{ name: 'workflow.md', role: 'step markdown with auto-fences' },
@@ -235,14 +238,14 @@ export const KIND_DEFS: KindDef[] = [
 	{
 		kind: 'schedule',
 		name: 'Schedule',
-		desc: 'A cron entry that starts a run without you.',
+		desc: 'Starts a run at a set time.',
 		icon: Clock,
 		templateBadge: '_blueprints/schedule',
 		headFile: 'schedule.json',
-		q2Title: 'What task runs on schedule?',
+		q2Title: 'What it does',
 		q2Placeholder: 'Nightly health audit scanning dependencies for security advisories and outdated npm packages.',
-		q4Title: 'Schedule cadence',
-		q4Desc: 'Cron timing expression preset.',
+		q4Title: 'How often',
+		q4Desc: 'You can change the time later.',
 		chips: ['daily 05:00', 'hourly', 'weekdays 09:00', 'weekly Mon', 'monthly 1st'],
 		files: [
 			{ name: 'schedule.json', role: 'cron config and prompt' },
@@ -251,14 +254,14 @@ export const KIND_DEFS: KindDef[] = [
 	{
 		kind: 'project',
 		name: 'Project',
-		desc: 'A new container with its own .claude and explorer.',
+		desc: 'A folder with its own instructions and tools.',
 		icon: Folder,
 		templateBadge: '_blueprints/project',
 		headFile: 'CLAUDE.md',
-		q2Title: 'What repository or project context does it set?',
+		q2Title: 'What it is',
 		q2Placeholder: 'Frontend component library with Tailwind design tokens, Storybook stories, and Vitest test suite.',
-		q4Title: 'Starter equipment',
-		q4Desc: 'Initial configuration seeded inside the project container.',
+		q4Title: 'Start it with',
+		q4Desc: 'Put in the folder for you.',
 		chips: ['claude-md', 'rules', 'agents', 'skills'],
 		files: [
 			{ name: 'CLAUDE.md', role: 'repo instructions & auto-fences' },
@@ -267,12 +270,30 @@ export const KIND_DEFS: KindDef[] = [
 	},
 ];
 
+/** One file is ready to use as it is; a package has to be built first. */
+const KIND_GROUPS: ReadonlyArray<{ label: string; kinds: readonly EquipmentKind[] }> = [
+	{ label: 'One file', kinds: ['skill', 'agent', 'command', 'hook'] },
+	{ label: 'Package', kinds: ['app', 'tool', 'engine', 'sidecar', 'workflow', 'schedule'] },
+	{ label: 'For a project', kinds: ['artifact', 'project'] },
+];
+
 export interface NgwaCreateSurfaceProps {
 	initialKind?: string;
 	initialScope?: string;
+	/** What is installed, so a name that is taken is caught here. */
+	taken?: ReadonlyArray<{ id: string; kind: string; name: string }>;
+	/** Something was written: read what is installed again. */
+	onCreated?: () => void;
+	onOpenItem?: (id: string) => void;
 }
 
-export function NgwaCreateSurface({ initialKind, initialScope }: NgwaCreateSurfaceProps) {
+export function NgwaCreateSurface({
+	initialKind,
+	initialScope,
+	taken = [],
+	onOpenItem,
+	onCreated,
+}: NgwaCreateSurfaceProps) {
 	const nameInputId = useId();
 	const descInputId = useId();
 
@@ -280,7 +301,7 @@ export function NgwaCreateSurface({ initialKind, initialScope }: NgwaCreateSurfa
 	const projects = useShellStore((s) => s.projects);
 	const activeProjectId = useShellStore((s) => s.activeProjectId);
 	const activeProject = projects.find((p) => p.id === activeProjectId) ?? projects[0];
-	const projectName = activeProject?.display_name || activeProject?.id || 'royalti-co';
+	const projectName = activeProject?.display_name || activeProject?.id || 'this project';
 
 	// Selected kind
 	const [selectedKind, setSelectedKind] = useState<EquipmentKind>(() => {
@@ -294,10 +315,8 @@ export function NgwaCreateSurface({ initialKind, initialScope }: NgwaCreateSurfa
 	);
 
 	// Form values
-	const [slug, setSlug] = useState('release-notes');
-	const [description, setDescription] = useState(
-		activeDef.q2Placeholder
-	);
+	const [slug, setSlug] = useState('');
+	const [description, setDescription] = useState('');
 	const [scope, setScope] = useState<'personal' | 'project'>(() => {
 		return initialScope === 'personal' ? 'personal' : 'project';
 	});
@@ -316,14 +335,14 @@ export function NgwaCreateSurface({ initialKind, initialScope }: NgwaCreateSurfa
 	}, [slug]);
 
 	const isDescValid = description.trim().length >= 20;
-	const isValid = isSlugValid && isDescValid;
+	const same = taken.find((t) => t.kind === selectedKind && t.name === slug.trim());
+	const isValid = isSlugValid && isDescValid && !same;
 
 	// Update defaults when kind switches
 	const handleKindChange = (newKind: EquipmentKind) => {
 		setSelectedKind(newKind);
 		const def = KIND_DEFS.find((d) => d.kind === newKind);
 		if (def) {
-			setDescription(def.q2Placeholder);
 			setSelectedChips(def.chips.slice(0, 3));
 		}
 		setError(null);
@@ -431,6 +450,10 @@ only rewrites between the fences.
 		try {
 			const result = await pkgScaffold(params);
 			setLastResult(result);
+			// Ready for another; the one just made is in the list from now on.
+			setSlug('');
+			setDescription('');
+			onCreated?.();
 
 			if (briefChi) {
 				// WP-26: Brief a Chi dispatch handoff
@@ -452,314 +475,266 @@ only rewrites between the fences.
 		}
 	};
 
+	const input =
+		'w-full rounded-[var(--radius-sm)] border border-[var(--edge)] bg-[var(--bg-base)] px-2.5 text-[13px] text-foreground placeholder:text-muted-foreground';
+	const label = 'text-[13px] font-medium';
+	const hint = 'text-xs text-muted-foreground';
+	const wrong = 'text-xs text-[var(--danger-text)]';
+	const noun = activeDef.name.toLowerCase();
+	const why = !slug.trim()
+		? 'Give it a name first.'
+		: same || !isSlugValid
+			? 'Change the name first.'
+			: !isDescValid
+				? 'Say what it does first.'
+				: null;
+
 	return (
-		<div className="ngwa-create-container flex flex-1 min-h-0 overflow-hidden" data-testid="ngwa-create-surface">
-			{/* Subhead bar. Create reads no snapshot (it scaffolds from local
-			    templates), so it claims none; the kind count is the real list. */}
-			<div className="ngwa-create-subhead flex items-center justify-between px-4 py-2 border-b border-[var(--border-subtle)] bg-[var(--surface-base)] text-xs text-[var(--fg-muted)]">
-				<div className="flex items-center gap-2">
-					<span className="font-mono text-[var(--fg-base)]">/ngwa/create</span>
-					<span>·</span>
-					<span data-kind-count>{KIND_DEFS.length} kinds</span>
-					<span>·</span>
-					<span>scaffold-first</span>
-				</div>
-			</div>
-
-			{/* 3-Column Work Area */}
-			<div className="ngwa-create-workarea flex flex-1 min-h-0 overflow-hidden">
-				{/* ── Left Column: 12 Kinds Picker ── */}
-				<aside
-					className="ngwa-create-kinds-col w-72 flex-shrink-0 border-r border-[var(--border-subtle)] bg-[var(--surface-base)] overflow-y-auto p-2 flex flex-col gap-1"
-					aria-label="Equipment Kinds"
-				>
-					{KIND_DEFS.map((def) => {
-						const Icon = def.icon;
-						const isSelected = def.kind === selectedKind;
-						return (
-							<button
-								key={def.kind}
-								type="button"
-								onClick={() => handleKindChange(def.kind)}
-								className={`ngwa-create-kind-item flex items-start gap-3 p-2.5 rounded-md text-left transition-colors cursor-pointer border ${
-									isSelected
-										? 'bg-[var(--surface-raised)] border-[var(--border-focus)] text-[var(--fg-base)] shadow-sm'
-										: 'border-transparent text-[var(--fg-muted)] hover:bg-[var(--surface-overlay)] hover:text-[var(--fg-base)]'
-								}`}
-								data-testid={`kind-select-${def.kind}`}
-								aria-selected={isSelected}
-							>
-								<div
-									className={`p-1.5 rounded flex items-center justify-center ${
-										isSelected
-											? 'bg-[var(--accent-subtle)] text-[var(--accent-fg)]'
-											: 'bg-[var(--surface-sunken)] text-[var(--fg-muted)]'
-									}`}
-								>
-									<Icon className="h-4 w-4" />
-								</div>
-								<div className="flex flex-col flex-1 min-w-0">
-									<span className="text-xs font-medium text-[var(--fg-base)]">{def.name}</span>
-									<span className="text-[11px] text-[var(--fg-muted)] leading-snug line-clamp-2 mt-0.5">
-										{def.desc}
-									</span>
-								</div>
-							</button>
-						);
-					})}
-				</aside>
-
-				{/* ── Middle Column: Adaptive 4-Question Interview ── */}
-				<main className="ngwa-create-form-col flex-1 min-w-0 overflow-y-auto p-6 flex flex-col justify-between">
-					<div className="space-y-6 max-w-2xl">
-						{error && (
-							<div className="p-3 rounded border border-[var(--color-danger-border)] bg-[var(--color-danger-subtle)] text-[var(--color-danger)] text-xs flex items-center gap-2">
-								<AlertCircle className="h-4 w-4 flex-shrink-0" />
-								<span>{error}</span>
-							</div>
-						)}
-
-						{lastResult && (
-							<div className="p-3 rounded border border-[var(--border-focus)] bg-[var(--surface-raised)] text-xs flex items-center gap-2" data-testid="scaffold-success-banner">
-								<Check className="h-4 w-4 text-[var(--accent-fg)] flex-shrink-0" />
-								<div className="flex-1">
-									<span className="font-semibold text-[var(--fg-base)]">Scaffolded successfully: </span>
-									<span className="text-[var(--fg-muted)]">
-										Created {lastResult.filesWritten.length} files for {lastResult.kind} "{lastResult.slug}" in <code>{lastResult.targetFolder}</code>
-									</span>
-								</div>
-							</div>
-						)}
-
-						{/* Question 1: Name / Slug */}
-						<div className="space-y-2">
-							<div className="flex items-baseline justify-between">
-								<h2 className="text-sm font-semibold text-[var(--fg-base)] flex items-center gap-2">
-									<span className="text-[var(--accent-fg)]">1</span> What is it called?
-								</h2>
-							</div>
-							<p className="text-xs text-[var(--fg-muted)]">
-								Becomes the folder name, the id and the slug in every template file.
-							</p>
-							<div className="relative flex items-center">
-								<input
-									id={nameInputId}
-									type="text"
-									value={slug}
-									onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/\s+/g, '-'))}
-									placeholder="e.g. release-notes"
-									className={`w-full px-3 py-2 text-xs font-mono rounded border bg-[var(--surface-input)] text-[var(--fg-base)] placeholder-[var(--fg-subtle)] focus:outline-none focus:ring-1 ${
-										isSlugValid
-											? 'border-[var(--border-subtle)] focus:border-[var(--border-focus)] focus:ring-[var(--border-focus)]'
-											: 'border-[var(--color-danger)] focus:ring-[var(--color-danger)]'
-									}`}
-									data-testid="input-slug"
-								/>
-								<span className="absolute right-3 text-xs font-mono text-[var(--fg-subtle)] pointer-events-none select-none">
-									{pkgId}
-								</span>
-							</div>
-							{!isSlugValid && (
-								<p className="text-[11px] text-[var(--color-danger)]">
-									Slug must contain lowercase letters, numbers, and hyphens (e.g. <code>release-notes</code>).
-								</p>
-							)}
-							<p className="text-[11px] text-[var(--fg-muted)]">
-								Folder, id and every <code>{`{{slug}}`}</code> in the template resolve to {slug || 'unnamed'}.
-							</p>
-						</div>
-
-						{/* Question 2: Description */}
-						<div className="space-y-2">
-							<h2 className="text-sm font-semibold text-[var(--fg-base)] flex items-center gap-2">
-								<span className="text-[var(--accent-fg)]">2</span> {activeDef.q2Title}
-							</h2>
-							<p className="text-xs text-[var(--fg-muted)]">
-								One paragraph. It becomes the description an engine matches against when deciding to load this {activeDef.kind}.
-							</p>
-							<textarea
-								id={descInputId}
-								rows={3}
-								value={description}
-								onChange={(e) => setDescription(e.target.value)}
-								placeholder={activeDef.q2Placeholder}
-								className={`w-full px-3 py-2 text-xs rounded border bg-[var(--surface-input)] text-[var(--fg-base)] placeholder-[var(--fg-subtle)] focus:outline-none focus:ring-1 resize-none ${
-									isDescValid
-										? 'border-[var(--border-subtle)] focus:border-[var(--border-focus)] focus:ring-[var(--border-focus)]'
-										: 'border-[var(--color-warning)] focus:ring-[var(--color-warning)]'
-								}`}
-								data-testid="input-description"
-							/>
-							<div className="flex justify-between items-center text-[11px]">
-								<span className={isDescValid ? 'text-[var(--fg-muted)]' : 'text-[var(--color-warning)]'}>
-									{description.trim().length} characters — {isDescValid ? 'enough for an engine to match against.' : 'minimum 20 characters required.'}
-								</span>
-							</div>
-						</div>
-
-						{/* Question 3: Scope */}
-						<div className="space-y-2">
-							<h2 className="text-sm font-semibold text-[var(--fg-base)] flex items-center gap-2">
-								<span className="text-[var(--accent-fg)]">3</span> Where does it live?
-							</h2>
-							<p className="text-xs text-[var(--fg-muted)]">
-								Project scope keeps it with the repo and shadows any personal copy of the same name.
-							</p>
-							<div className="flex gap-3">
-								<button
-									type="button"
-									onClick={() => setScope('personal')}
-									className={`px-3 py-1.5 rounded text-xs border transition-colors cursor-pointer ${
-										scope === 'personal'
-											? 'border-[var(--border-focus)] bg-[var(--surface-raised)] text-[var(--fg-base)] font-medium'
-											: 'border-[var(--border-subtle)] bg-[var(--surface-sunken)] text-[var(--fg-muted)] hover:text-[var(--fg-base)]'
-									}`}
-									data-testid="scope-personal-btn"
-								>
-									personal · ~/.claude
-								</button>
-								<button
-									type="button"
-									onClick={() => setScope('project')}
-									className={`px-3 py-1.5 rounded text-xs border transition-colors cursor-pointer ${
-										scope === 'project'
-											? 'border-[var(--border-focus)] bg-[var(--surface-raised)] text-[var(--fg-base)] font-medium'
-											: 'border-[var(--border-subtle)] bg-[var(--surface-sunken)] text-[var(--fg-muted)] hover:text-[var(--fg-base)]'
-									}`}
-									data-testid="scope-project-btn"
-								>
-									project · {projectName}
-								</button>
-							</div>
-						</div>
-
-						{/* Question 4: Capabilities / Chips */}
-						<div className="space-y-2">
-							<h2 className="text-sm font-semibold text-[var(--fg-base)] flex items-center gap-2">
-								<span className="text-[var(--accent-fg)]">4</span> {activeDef.q4Title}
-							</h2>
-							<p className="text-xs text-[var(--fg-muted)]">
-								{activeDef.q4Desc}
-							</p>
-							<div className="flex flex-wrap gap-2 pt-1">
-								{activeDef.chips.map((chip) => {
-									const isChipSelected = selectedChips.includes(chip);
-									return (
-										<button
-											key={chip}
-											type="button"
-											onClick={() => toggleChip(chip)}
-											className={`px-2.5 py-1 rounded text-xs font-mono border transition-colors cursor-pointer flex items-center gap-1.5 ${
-												isChipSelected
-													? 'border-[var(--accent-border)] bg-[var(--accent-subtle)] text-[var(--accent-fg)] font-medium'
-													: 'border-[var(--border-subtle)] bg-[var(--surface-sunken)] text-[var(--fg-muted)] hover:border-[var(--border-base)] hover:text-[var(--fg-base)]'
-											}`}
-											data-testid={`chip-${chip}`}
-										>
-											{isChipSelected && <Check className="h-3 w-3" />}
-											<span>{chip}</span>
-										</button>
-									);
-								})}
-							</div>
-						</div>
-					</div>
-
-					{/* Action Bar */}
-					<div className="pt-6 border-t border-[var(--border-subtle)] mt-8 flex flex-col gap-3">
-						<div className="flex items-center gap-3">
-							<button
-								type="button"
-								disabled={!isValid || isSubmitting}
-								onClick={() => handleScaffold(false)}
-								className={`px-4 py-2 rounded text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer ${
-									isValid && !isSubmitting
-										? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white shadow-sm'
-										: 'bg-[var(--surface-disabled)] text-[var(--fg-disabled)] cursor-not-allowed opacity-60'
-								}`}
-								data-testid="scaffold-submit-btn"
-							>
-								<Plus className="h-3.5 w-3.5" />
-								<span>{isSubmitting ? 'Scaffolding...' : 'Scaffold'}</span>
-							</button>
-
-							<button
-								type="button"
-								disabled={!isValid || isSubmitting}
-								onClick={() => handleScaffold(true)}
-								className={`px-4 py-2 rounded text-xs font-medium border flex items-center gap-2 transition-colors cursor-pointer ${
-									isValid && !isSubmitting
-										? 'border-[var(--border-base)] bg-[var(--surface-raised)] text-[var(--fg-base)] hover:bg-[var(--surface-overlay)]'
-										: 'border-[var(--border-subtle)] text-[var(--fg-disabled)] cursor-not-allowed opacity-60'
-								}`}
-								data-testid="scaffold-brief-btn"
-							>
-								<Sparkles className="h-3.5 w-3.5 text-[var(--accent-fg)]" />
-								<span>Scaffold + brief a Chi</span>
-							</button>
-						</div>
-
-						<p className="text-[11px] text-[var(--fg-subtle)] leading-relaxed">
-							Everything here is a folder you can edit; fenced regions are what a Chi may regenerate. Scaffold writes the files, registers them, and opens the tree in a pane.
-						</p>
-					</div>
-				</main>
-
-				{/* ── Right Column: Live Tri-Pane Preview ── */}
-				<aside
-					className="ngwa-create-preview-col w-96 flex-shrink-0 border-l border-[var(--border-subtle)] bg-[var(--surface-base)] flex flex-col overflow-hidden"
-					aria-label="Live Template Preview"
-					data-testid="ngwa-create-preview-col"
-				>
-					{/* Pane 1: File Tree */}
-					<div className="flex-1 min-h-0 border-b border-[var(--border-subtle)] flex flex-col">
-						<div className="flex items-center justify-between px-3 py-2 bg-[var(--surface-raised)] border-b border-[var(--border-subtle)] text-[11px]">
-							<span className="font-semibold text-[var(--fg-base)] tracking-wider">SCAFFOLD</span>
-							<span className="font-mono text-[var(--fg-subtle)]">{activeDef.templateBadge}</span>
-						</div>
-						<div className="p-3 overflow-y-auto font-mono text-[11px] space-y-1 text-[var(--fg-base)]">
-							<div className="text-[var(--accent-fg)] font-medium truncate mb-2">
-								{folderDisplay}
-							</div>
-							{activeDef.files.map((f) => (
-								<div key={f.name} className="flex items-baseline justify-between gap-2 py-0.5">
-									<span className="text-[var(--fg-base)] flex items-center gap-1.5 truncate">
-										<FileText className="h-3 w-3 text-[var(--fg-subtle)] flex-shrink-0" />
-										{f.name}
-									</span>
-									<span className="text-[10px] text-[var(--fg-subtle)] truncate text-right">
-										{f.role}
-									</span>
-								</div>
-							))}
-						</div>
-					</div>
-
-					{/* Pane 2: Manifest JSON */}
-					<div className="flex-1 min-h-0 border-b border-[var(--border-subtle)] flex flex-col">
-						<div className="flex items-center justify-between px-3 py-2 bg-[var(--surface-raised)] border-b border-[var(--border-subtle)] text-[11px]">
-							<span className="font-semibold text-[var(--fg-base)] tracking-wider">MANIFEST.JSON</span>
-							<span className="font-mono text-[var(--fg-subtle)]">{`{{slug}} substituted`}</span>
-						</div>
-						<pre className="flex-1 min-h-0 p-3 overflow-y-auto font-mono text-[11px] text-[var(--fg-base)] bg-[var(--surface-sunken)] leading-tight whitespace-pre-wrap selection:bg-[var(--accent-subtle)]">
-							{manifestPreview}
-						</pre>
-					</div>
-
-					{/* Pane 3: Head File Preview */}
-					<div className="flex-1 min-h-0 flex flex-col">
-						<div className="flex items-center justify-between px-3 py-2 bg-[var(--surface-raised)] border-b border-[var(--border-subtle)] text-[11px]">
-							<span className="font-semibold text-[var(--fg-base)] tracking-wider uppercase">
-								{activeDef.headFile}
-							</span>
-							<span className="font-mono text-[var(--fg-subtle)]">head</span>
-						</div>
-						<pre className="flex-1 min-h-0 p-3 overflow-y-auto font-mono text-[11px] text-[var(--fg-base)] bg-[var(--surface-sunken)] leading-tight whitespace-pre-wrap selection:bg-[var(--accent-subtle)]">
+		<NgwaPage
+			testId="ngwa-create-surface"
+			title="Create"
+			subtitle="Nothing is written until you press Create."
+			sideLabel="What will be written"
+			side={
+				<div className="min-h-0 flex-1 overflow-y-auto px-5 py-5" data-testid="ngwa-create-preview-col">
+					<h2 className="text-xl font-medium [font-family:var(--font-display)]">What will be written</h2>
+					<p className="pt-1 text-muted-foreground">
+						{activeDef.files.length} {activeDef.files.length === 1 ? 'file' : 'files'} in{' '}
+						<code className="font-mono text-xs [overflow-wrap:anywhere]">{folderDisplay}</code>
+					</p>
+					<ul className="pt-3">
+						{activeDef.files.map((f) => (
+							<li key={f.name} className="flex justify-between gap-3 py-0.5">
+								<code className="font-mono text-xs">{f.name}</code>
+							</li>
+						))}
+					</ul>
+					<div className="pt-5">
+						<SideHeading>{activeDef.headFile}</SideHeading>
+						<pre className="overflow-x-auto whitespace-pre-wrap rounded-[var(--radius-sm)] border border-border bg-[var(--bg-base)] p-3 font-mono text-xs [overflow-wrap:anywhere]">
 							{headFilePreview}
 						</pre>
+						<p className="pt-1.5 text-xs text-muted-foreground">
+							An agent may only rewrite what is between the two marked lines.
+						</p>
+						{activeDef.files.some((f) => f.name === 'manifest.json') && activeDef.headFile !== 'manifest.json' && (
+							<>
+								<SideHeading>manifest.json</SideHeading>
+								<pre className="overflow-x-auto whitespace-pre-wrap rounded-[var(--radius-sm)] border border-border bg-[var(--bg-base)] p-3 font-mono text-xs [overflow-wrap:anywhere]">
+									{manifestPreview}
+								</pre>
+							</>
+						)}
+						{activeDef.headFile === 'manifest.json' && (
+							<pre className="mt-3 overflow-x-auto whitespace-pre-wrap rounded-[var(--radius-sm)] border border-border bg-[var(--bg-base)] p-3 font-mono text-xs [overflow-wrap:anywhere]">
+								{manifestPreview}
+							</pre>
+						)}
 					</div>
-				</aside>
+				</div>
+			}
+		>
+			<div className="flex flex-col gap-6 px-6 pb-8 @min-[46rem]/ngwa:flex-row">
+				<nav
+					aria-label="What to create"
+					className="flex flex-none flex-row flex-wrap gap-x-6 gap-y-3 @min-[46rem]/ngwa:w-44 @min-[46rem]/ngwa:flex-col"
+				>
+					{KIND_GROUPS.map((g) => (
+						<div key={g.label}>
+							<h2 className="px-2 pb-1 text-sm font-semibold">{g.label}</h2>
+							<ul className="flex flex-row flex-wrap @min-[46rem]/ngwa:flex-col">
+								{g.kinds.map((k) => {
+									const def = KIND_DEFS.find((d) => d.kind === k) as KindDef;
+									const Icon = def.icon;
+									const on = k === selectedKind;
+									return (
+										<li key={k}>
+											<button
+												type="button"
+												onClick={() => handleKindChange(k)}
+												data-testid={`kind-select-${k}`}
+												aria-current={on ? 'true' : undefined}
+												className={cn(
+													'flex h-[30px] w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2 text-left text-[13px] hover:bg-[var(--bg-raised)]',
+													FOCUS,
+													on && 'bg-[var(--bg-raised)] font-medium'
+												)}
+											>
+												<Icon className="h-4 w-4 flex-none text-muted-foreground" />
+												{def.name}
+											</button>
+										</li>
+									);
+								})}
+							</ul>
+						</div>
+					))}
+				</nav>
+
+				<form
+					className="flex min-w-0 max-w-[560px] flex-1 flex-col gap-5"
+					onSubmit={(e) => {
+						e.preventDefault();
+						void handleScaffold(false);
+					}}
+				>
+					<p className="text-muted-foreground">{activeDef.desc}</p>
+					{error && (
+						<Note tone="danger" title="Nothing was created">
+							{error}
+						</Note>
+					)}
+					{lastResult && (
+						<Note title={`${lastResult.slug} is ready`} data-testid="scaffold-success-banner">
+							{lastResult.filesWritten.length}{' '}
+							{lastResult.filesWritten.length === 1 ? 'file was' : 'files were'} written to{' '}
+							<code className="font-mono text-xs">{lastResult.targetFolder}</code>.
+						</Note>
+					)}
+
+					<div className="flex flex-col gap-1.5">
+						<label htmlFor={nameInputId} className={label}>
+							Name
+						</label>
+						<input
+							id={nameInputId}
+							type="text"
+							value={slug}
+							onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/\s+/g, '-'))}
+							placeholder="release-notes"
+							autoComplete="off"
+							spellCheck={false}
+							aria-invalid={(slug !== '' && !isSlugValid) || Boolean(same) || undefined}
+							aria-describedby={`${nameInputId}-hint`}
+							className={cn(
+								input,
+								'h-[34px]',
+								FOCUS,
+								((slug !== '' && !isSlugValid) || same) && 'border-[var(--danger-mark)]'
+							)}
+							data-testid="input-slug"
+						/>
+						<span
+							id={`${nameInputId}-hint`}
+							className={same || (slug !== '' && !isSlugValid) ? wrong : hint}
+						>
+							{same ? (
+								<>
+									You already have {/^[aeiou]/.test(noun) ? 'an' : 'a'} {noun} called {same.name}. Pick
+									another name{onOpenItem ? ', or ' : '.'}
+									{onOpenItem && (
+										<button
+											type="button"
+											onClick={() => onOpenItem(same.id)}
+											className={cn('rounded-[var(--radius-xs)] underline underline-offset-2', FOCUS)}
+										>
+											open that one
+										</button>
+									)}
+								</>
+							) : (
+								'Small letters, numbers and hyphens.'
+							)}
+						</span>
+					</div>
+
+					<div className="flex flex-col gap-1.5">
+						<label htmlFor={descInputId} className={label}>
+							{activeDef.q2Title}
+						</label>
+						<textarea
+							id={descInputId}
+							rows={4}
+							value={description}
+							onChange={(e) => setDescription(e.target.value)}
+							placeholder={activeDef.q2Placeholder}
+							aria-describedby={`${descInputId}-hint`}
+							className={cn(input, 'py-2', FOCUS)}
+							data-testid="input-description"
+						/>
+						<span
+							id={`${descInputId}-hint`}
+							className={description !== '' && !isDescValid ? wrong : hint}
+						>
+							{description !== '' && !isDescValid
+								? `A little more: ${20 - description.trim().length} more characters.`
+								: 'Agents read this to decide when to use it.'}
+						</span>
+					</div>
+
+					<fieldset className="m-0 border-0 p-0">
+						<legend className={cn(label, 'pb-1.5')}>{activeDef.q4Title}</legend>
+						<div className="flex flex-wrap gap-2">
+							{activeDef.chips.map((chip) => (
+								<label
+									key={chip}
+									className="flex h-[34px] cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--edge)] px-2.5 text-[13px] has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
+								>
+									<input
+										type="checkbox"
+										checked={selectedChips.includes(chip)}
+										onChange={() => toggleChip(chip)}
+										data-testid={`chip-${chip}`}
+										className="h-3.5 w-3.5 accent-[var(--primary)] outline-none"
+									/>
+									{chip}
+								</label>
+							))}
+						</div>
+						<p className={cn(hint, 'pt-1.5')}>{activeDef.q4Desc}</p>
+					</fieldset>
+
+					<fieldset className="m-0 border-0 p-0">
+						<legend className={cn(label, 'pb-1.5')}>Where it works</legend>
+						<div className="flex flex-wrap gap-3">
+							<span data-testid="scope-project-btn" className="flex flex-1 basis-52">
+								<ChoiceCard
+									name={`${nameInputId}-where`}
+									checked={scope === 'project'}
+									title={`Only ${projectName}`}
+									detail="Kept in the project’s folder"
+									onChoose={() => setScope('project')}
+								/>
+							</span>
+							<span data-testid="scope-personal-btn" className="flex flex-1 basis-52">
+								<ChoiceCard
+									name={`${nameInputId}-where`}
+									checked={scope === 'personal'}
+									title="Every project"
+									detail="Kept in your home folder"
+									onChoose={() => setScope('personal')}
+								/>
+							</span>
+						</div>
+					</fieldset>
+
+					{selectedKind === 'hook' && (
+						<Note tone="waiting" title="It runs without asking">
+							A hook runs without asking you each time, with everything your account can do.
+						</Note>
+					)}
+
+					<div className="flex flex-wrap items-center gap-2">
+						<PanelButton
+							kind="primary"
+							type="submit"
+							disabled={!isValid || isSubmitting}
+							data-testid="scaffold-submit-btn"
+						>
+							{isSubmitting ? 'Creating…' : `Create ${noun}`}
+						</PanelButton>
+						<PanelButton
+							kind="outline"
+							disabled={!isValid || isSubmitting}
+							onClick={() => void handleScaffold(true)}
+							data-testid="scaffold-brief-btn"
+						>
+							Create and hand to Chi
+						</PanelButton>
+						{why && <span className={hint}>{why}</span>}
+					</div>
+				</form>
 			</div>
-		</div>
+		</NgwaPage>
 	);
 }

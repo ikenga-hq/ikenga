@@ -342,6 +342,7 @@ async fn run_sidecar_cron(
         return;
     }
 
+    let _at_work = crate::quit::at_work(&pkg_id, &cron_id);
     log::info!(
         "[pkg.cron] firing `{pkg_id}::{cron_id}` → {} {subcommand}",
         entry.bin_path.display()

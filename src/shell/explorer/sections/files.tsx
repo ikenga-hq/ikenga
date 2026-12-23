@@ -19,8 +19,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { useFilesStore } from '@/lib/shell/files-store';
 import { usePaneStore } from '@/lib/panes/pane-store';
-import { fsList, fsRootsList, fsSearch, type FileEntry } from '@/lib/tauri-cmd';
-import { isRemoteWebSession } from '@/lib/transport';
+import { fsList, fsRootsList, type FileEntry } from '@/lib/tauri-cmd';
+import { currentShare, isRemoteWebSession } from '@/lib/transport';
 import { homeDir } from '@/lib/transport/path-shim';
 import { isDefaultProject } from '@/lib/ngwa/use-store-install';
 import { accessStatus } from '@/lib/access/client';
@@ -45,6 +45,7 @@ import { openArtifactGrid } from '@/lib/shell/artifact-grid-recents';
 import { PinArtifactDialog } from '@/shell/panes/pin-artifact-dialog';
 import { queryKeys } from '@/lib/query-keys';
 import { ListRow, RowAction } from '@/components/ui/list-row';
+import { FolderRefused, isFolderRefusal } from '@/components/folder-refused';
 import { cn } from '@/components/ui/utils';
 import {
 	DropdownMenu,
@@ -56,6 +57,9 @@ import {
 	DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useGitStatus } from '@/lib/shell/use-git-status';
+import { Segmented } from '@/components/ui/segmented';
+import { ChangedFiles } from './changed-files';
+import { isOneFileShare } from '@/shell/changes/use-changes';
 import { handToChi } from '@/shell/companion/companion-store';
 import { EmptyState } from '@/components/states';
 import { useEffectiveMenu } from '@/lib/actions/store';
@@ -63,6 +67,11 @@ import { confirm as confirmDialog } from '@/lib/transport/dialog-shim';
 import { resolveMenuItems } from '@/shell/menu/resolve';
 import { EffectiveContextMenu } from '@/shell/menu/effective-context-menu';
 import { copyText } from '@/lib/clipboard';
+import { downloadLabel, downloadWithFeedback } from '@/viewer/chrome/download-file';
+import { requestShareFile, useCanShareFile } from '@/shell/people/share-file';
+import { sharedArtifactEntry } from '@/shell/people/share-landing';
+import { useFileSearch } from './use-file-search';
+import { useFolderWatch } from './use-folder-watch';
 
 // Folders we never auto-list by default. The dot-file filter already catches
 // `.git`, `.next`, `.cache`, `.turbo`, etc.; this catches the un-prefixed ones
@@ -380,6 +389,8 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 		select: selectSorted,
 	});
 
+	useFolderWatch(entry.path, entry.isDir && expanded);
+
 	// If the directory disappeared, prune it from expanded so we don't
 	// keep retrying on next mount.
 	useEffect(() => {
@@ -543,6 +554,7 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 	// is open (`EffectiveContextMenu`). The target is this row: a placement
 	// `when` (a package's `file` glob) reads its path, and a user action run
 	// from here gets it as `file.path`.
+	const canShare = useCanShareFile(entry.isDir ? undefined : entry.path);
 	const menuHandlers = {
 		'new-file': () => {
 			keepFocusOnMenuClose.current = true;
@@ -563,6 +575,8 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 		'hand-to-chi': () => handToChi(entry.path),
 		'copy-path': copyPath,
 		'copy-name': () => void copyText(entry.name),
+		'files.download': () => void downloadWithFeedback(entry.path),
+		'files.share': () => void requestShareFile(entry.path),
 		rename: () => {
 			keepFocusOnMenuClose.current = true;
 			startRename();
@@ -579,11 +593,11 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 			<EffectiveContextMenu
 				menuId="files"
 				target={{ resource: entry.path }}
-				conditions={entry.isDir ? DIR_ROW : FILE_ROW}
+				conditions={entry.isDir ? DIR_ROW : { ...FILE_ROW, shareable: canShare }}
 				handlers={menuHandlers}
 				disabled={filesMenuDisabled}
 				onCloseAutoFocus={onMenuCloseAutoFocus}
-				labels={FILES_MENU_LABELS}
+				labels={{ ...FILES_MENU_LABELS, 'files.download': downloadLabel() }}
 				icons={FILES_MENU_ICONS}
 			>
 					<ListRow
@@ -839,20 +853,25 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 		() => (list: FileEntry[]) => sortEntries(list, { showHidden, showIgnored }),
 		[showHidden, showIgnored]
 	);
+	// An artifact-scope share may not list the project: the tree is the one
+	// shared file (fixed for the page's life — entering a share reloads).
+	const sharedFile = useMemo(() => sharedArtifactEntry(rootPath, currentShare()), [rootPath]);
 	const rootQuery = useQuery({
 		queryKey: queryKeys.fs.list(rootPath),
 		queryFn: () => fsList(rootPath),
-		enabled: isOpen,
+		enabled: isOpen && !sharedFile,
 		staleTime: 30_000,
 		select: selectSorted,
 	});
 
-	const searchActive = storedQuery.length > 0;
-	const searchQuery = useQuery({
-		queryKey: queryKeys.fs.search(rootPath, storedQuery, showHidden, showIgnored),
-		queryFn: () => fsSearch(rootPath, storedQuery, showHidden, showIgnored),
+	// Once it could be read: a folder that is allowed only now is watched too.
+	useFolderWatch(rootPath, isOpen && !sharedFile && rootQuery.data !== undefined);
+
+	const searchActive = storedQuery.length > 0 && !sharedFile;
+	const searchQuery = useFileSearch(rootPath, storedQuery, {
+		showHidden,
+		showIgnored,
 		enabled: searchActive && isOpen,
-		staleTime: 30_000,
 	});
 
 	const matchSet = useMemo(() => {
@@ -880,7 +899,10 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 			? rootQuery.error.message
 			: String(rootQuery.error)
 		: null;
-	const entries = rootQuery.data;
+	const entries = useMemo(
+		() => (sharedFile ? [sharedFile] : rootQuery.data),
+		[sharedFile, rootQuery.data]
+	);
 
 	const visibleEntries = useMemo(() => {
 		if (!entries) return entries;
@@ -1013,21 +1035,24 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 							</span>
 						</div>
 					)}
-					{error && (
-						<div className="flex items-start gap-1 px-3 py-1 text-xs text-destructive">
-							<AlertCircle className="h-3 w-3 shrink-0 mt-0.5" />
-							<span className="break-all" title={error}>
-								{error}
-							</span>
-						</div>
-					)}
+					{error &&
+						(isFolderRefusal(error) ? (
+							<FolderRefused folder={rootPath} />
+						) : (
+							<div className="flex items-start gap-1 px-3 py-1 text-xs text-destructive">
+								<AlertCircle className="h-3 w-3 shrink-0 mt-0.5" />
+								<span className="break-all" title={error}>
+									{error}
+								</span>
+							</div>
+						))}
 					{!entries && !error && (
 						<div className="px-3 py-1 text-xs text-muted-foreground italic">loading…</div>
 					)}
 					{searchActive && searchQuery.isFetching && !searchQuery.data && (
 						<div className="px-3 py-1 text-xs text-muted-foreground italic">searching…</div>
 					)}
-					{searchActive && matchSet && matchSet.size === 0 && !searchQuery.isFetching && (
+					{searchActive && matchSet && matchSet.size === 0 && (
 						<div className="px-3 py-1 text-xs text-muted-foreground italic">No matches.</div>
 					)}
 					{dropError && (
@@ -1191,6 +1216,10 @@ export function FilesSection(_ctx: { projectId: string }) {
 	const setShowHidden = useFilesStore((s) => s.setShowHidden);
 	const setShowIgnored = useFilesStore((s) => s.setShowIgnored);
 	const scrollerRef = useRef<HTMLDivElement | null>(null);
+	// "Changed" is about the project's own folder; extra folders stay in All.
+	const changedRoot = isOneFileShare() ? null : activeProject?.root_path?.replace(/(.)\/+$/, '$1') || null;
+	const [showing, setShowing] = useState<'all' | 'changed'>('all');
+	const changed = showing === 'changed' && changedRoot !== null;
 
 	// Index of the open root; headers at/above it stick to the top, those below
 	// stick to the bottom. `-1` (none open) → everything sticks to the top.
@@ -1298,7 +1327,31 @@ export function FilesSection(_ctx: { projectId: string }) {
 					</DropdownMenuContent>
 				</DropdownMenu>
 			</div>
-			<div ref={scrollerRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto">
+			{changedRoot && (
+				<div className="px-2 py-1.5">
+					<Segmented
+						ariaLabel="Which files"
+						items={[
+							{ id: 'all', label: 'All' },
+							{ id: 'changed', label: 'Changed' },
+						]}
+						value={showing}
+						onValueChange={(id) => setShowing(id === 'changed' ? 'changed' : 'all')}
+					/>
+				</div>
+			)}
+			{changed && changedRoot && (
+				<div className="min-h-0 flex-1 overflow-y-auto">
+					<ChangedFiles root={changedRoot} />
+				</div>
+			)}
+			{/* Kept while "Changed" shows, so the tree comes back as it was. */}
+			<div
+				ref={scrollerRef}
+				onScroll={onScroll}
+				hidden={changed}
+				className={cn('min-h-0 flex-1 overflow-auto', changed && 'hidden')}
+			>
 				{shouldFallbackToHome && (homeLoading || allowlistLoading) ? (
 					<div className="px-3 py-2 text-xs text-muted-foreground italic">Loading files…</div>
 				) : roots.length === 0 ? (

@@ -10,6 +10,16 @@
  */
 
 export const queryKeys = {
+	// The Changes tab: one view per project folder, details under it.
+	changes: {
+		view: (root: string) => ['changes', 'view', root] as const,
+		details: (root: string) => ['changes', 'details', root] as const,
+		file: (root: string, path: string, seen: string) =>
+			['changes', 'details', root, 'file', path, seen] as const,
+		commit: (root: string, oid: string) => ['changes', 'details', root, 'commit', oid] as const,
+		copies: (root: string) => ['changes', 'details', root, 'copies'] as const,
+		everywhere: ['changes', 'copies-everywhere'] as const,
+	},
 	sessions: {
 		all: ['claude_sessions'] as const,
 		list: (projectDir?: string | null) => ['claude_sessions', 'list', projectDir ?? 'all'] as const,
@@ -24,6 +34,7 @@ export const queryKeys = {
 			kinds?: readonly string[];
 			limit?: number;
 			includeMuted?: boolean;
+			needsYou?: boolean;
 		} = {}) =>
 			[
 				'notifications',
@@ -32,6 +43,7 @@ export const queryKeys = {
 				[...(filter.kinds ?? [])].sort().join(',') || 'all',
 				filter.limit ?? null,
 				filter.includeMuted ?? false,
+				filter.needsYou ?? false,
 			] as const,
 		unreadCount: () => ['notifications', 'unread-count'] as const,
 		muteState: () => ['notifications', 'mute-state'] as const,
@@ -47,7 +59,10 @@ export const queryKeys = {
 		list: (path: string) => ['fs', 'list', path] as const,
 		search: (root: string, query: string, showHidden: boolean, showIgnored: boolean) =>
 			['fs', 'search', root, query, showHidden, showIgnored] as const,
+		kind: (path: string) => ['fs', 'kind', path] as const,
 	},
+	/** ⌘K with nothing typed. */
+	recentFiles: () => ['viewer_recents', 'search'] as const,
 	claudeConfig: {
 		all: ['claude_config'] as const,
 		load: (projectRoots: readonly string[]) =>
@@ -82,11 +97,8 @@ export const queryKeys = {
 		inbox: () => ['home', 'inbox'] as const,
 		finance: () => ['home', 'finance'] as const,
 		boardsPkgStatus: () => ['home', 'boards', 'pkg-status'] as const,
-	},
-	// WP-39 — the Project dashboard's daily address widget row.
-	dailyAddress: {
-		runs: () => ['daily-address', 'runs'] as const,
-		todos: (projectId: string) => ['daily-address', 'todos', projectId] as const,
+		// The new Home (`src/shell/home/today.tsx`).
+		runs: () => ['home', 'runs'] as const,
 	},
 	// WP-P9 in-app server updates (browser sessions only; admins / T0 operator).
 	serverUpdate: {

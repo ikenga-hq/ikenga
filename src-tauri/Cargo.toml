@@ -1,6 +1,6 @@
 [package]
 name = "ikenga-desktop"
-version = "0.31.4"
+version = "0.33.0"
 description = "PA Desktop — Tauri + xterm + portable-pty"
 authors = ["Ikenga"]
 edition = "2021"
@@ -37,6 +37,9 @@ tauri-plugin-sql = { version = "2", features = ["sqlite"] }
 tauri-plugin-stronghold = { version = "2", optional = true }
 tauri-plugin-fs = "2"
 tauri-plugin-dialog = "2"
+# The plugin's own backend, at its version and features: for the one box that has
+# to tell being closed from its second button (`src/quit.rs`).
+rfd = { version = "0.16", default-features = false, features = ["gtk3", "common-controls-v6"], optional = true }
 tauri-plugin-os = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-clipboard-manager = "2"
@@ -106,6 +109,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "json"] }
 # Used by render::process to parse Remotion CLI progress lines.
 regex = "1"
+# Search across conversations (`session_host::find`): fast substring search, and
+# comparing letters that can be written more than one way.
+memchr = "2"
+unicode-normalization = "0.1"
 # YAML frontmatter parsing for `.claude/agents/*.md`, `.claude/skills/*/SKILL.md`,
 # `.claude/commands/*.md`. Frontmatter has multi-line list values (skills-used,
 # allowed-tools) so a real YAML parser is required.
@@ -137,7 +144,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 # .ikbak. armor disabled — bundle is binary already.
 age = { version = "0.10", default-features = false }
 which = "7"
-sysinfo = { version = "0.36.1", default-features = false, features = ["disk"] }
+sysinfo = { version = "0.36.1", default-features = false, features = ["disk", "system"] }
 # Embeds the starter `.claude/` templates (agents/skills/commands) directly
 # into the release binary so Phase 6's scaffolder doesn't need to shell out
 # to cc-config or carry loose files on disk. Source tree:
@@ -216,6 +223,7 @@ agent-client-protocol = { version = "0.11", features = ["unstable"] }
 # before splitting on newlines so the parser can spot real content lines.
 strip-ansi-escapes = "0.2"
 vt100 = "0.15"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 
 # macOS-only: NSProcessInfo.beginActivity App-Nap inhibitor. Held while a
 # browser MCP tool call is in flight to keep eval round-trips fast even when
@@ -282,7 +290,7 @@ default = ["desktop"]
 # The webview runtime and its GTK/WebKit stack. Everything the DESKTOP app
 # needs and the headless daemon does not — `ikenga-server` builds with
 # --no-default-features so it links no browser engine.
-desktop = ["tauri/wry", "tauri/x11", "tauri/dbus", "tauri/common-controls-v6", "dep:keyring", "dep:tauri-plugin-stronghold"]
+desktop = ["tauri/wry", "tauri/x11", "tauri/dbus", "tauri/common-controls-v6", "dep:keyring", "dep:rfd", "dep:tauri-plugin-stronghold"]
 # this feature is used for production builds or when a dev server is not specified, DO NOT REMOVE!!
 custom-protocol = ["tauri/custom-protocol"]
 unstable_message_id = []

@@ -1,0 +1,374 @@
+// The audit log in words: one sentence for each kind of entry, who did it and
+// from where. The kinds are Rust's (`access::audit::KINDS`), and the test reads
+// that list, so a new kind without words fails.
+//
+// A sentence says only what the entry holds. Where an entry can't tell, the
+// words don't guess: a wrong password was typed by someone, not by the owner of
+// the account.
+
+import type { Cap, Tier } from '@/lib/access/caps.gen';
+import { CAP_WORDS, ROLE_NAMES, TIER_WORDS } from '@/lib/access/words';
+
+import type { AuditRow } from './audit-model';
+import { clock } from './when';
+
+/** What happened, and the name, path or request it was about. */
+export interface Said {
+	what: string;
+	about?: string;
+}
+
+type Say = (r: AuditRow) => string | Said;
+
+const text = (r: AuditRow, key: string): string | null => {
+	const v = r.detail?.[key];
+	return typeof v === 'string' && v ? v : null;
+};
+const num = (r: AuditRow, key: string): number | null => {
+	const v = r.detail?.[key];
+	return typeof v === 'number' ? v : null;
+};
+const own = <T>(words: Readonly<Record<string, T>>, key: string | null): T | null =>
+	key !== null && Object.hasOwn(words, key) ? words[key] : null;
+
+const role = (r: AuditRow, key: string) => own(ROLE_NAMES, text(r, key));
+const may = (r: AuditRow, key: string) =>
+	own<(typeof TIER_WORDS)[Tier]>(TIER_WORDS, text(r, key))?.may ?? null;
+const asA = (name: string | null) =>
+	name ? ` as ${/^[AEIOU]/.test(name) ? 'an' : 'a'} ${name}` : '';
+
+const shortId = (id: string) => id.slice(0, 8);
+const device = (r: AuditRow) => r.target ?? r.subjectDeviceName ?? 'a device';
+/** `target` may go on with " → Role"; the role has its own place. */
+const person = (r: AuditRow) => r.subjectName ?? r.target?.split(' → ')[0] ?? 'someone';
+/** The same at the start of a sentence. A username keeps its own letters. */
+const starts = (r: AuditRow) => (r.subjectName || r.target ? person(r) : 'Someone');
+const account = (r: AuditRow) =>
+	r.subjectName ??
+	text(r, 'username_tried') ??
+	(r.subjectPrincipalId ? `account ${shortId(r.subjectPrincipalId)}` : 'an account');
+const file = (r: AuditRow) => text(r, 'name') ?? 'a file';
+const oneFile = (r: AuditRow) => (text(r, 'scope') === 'artifact' ? ', for one file' : '');
+
+/** "Claude wants to use Bash": who asks, and for what. */
+const ASKS = /^(.+) wants to use (.+)$/s;
+
+function answered(r: AuditRow): Said {
+	const denied = text(r, 'decision') === 'deny';
+	const asks = r.target?.match(ASKS);
+	if (asks) {
+		const [, who, tool] = asks;
+		return { what: denied ? `Didn’t let ${who} use ${tool}` : `Let ${who} use ${tool}` };
+	}
+	return {
+		what: denied ? 'Refused a request' : 'Allowed a request',
+		about: r.target ?? undefined,
+	};
+}
+
+/** Nobody was refused by a person here: the request ended without an answer,
+ *  or an answer wasn't accepted. */
+function unanswered(r: AuditRow): Said {
+	const about = r.target ?? undefined;
+	switch (text(r, 'outcome') ?? text(r, 'reason')) {
+		case 'timed_out':
+			return { what: 'Nobody answered a request in time', about };
+		case 'terminal_ended':
+			return { what: 'A request ended with its terminal, unanswered', about };
+		case 'hook_disconnected':
+			return { what: 'A request ended before anyone answered', about };
+		case 'held_table_full':
+			return { what: 'Too many requests were waiting, so one couldn’t be answered here', about };
+		case 'expired:restart':
+			return { what: 'A request ended unanswered when Ikenga restarted', about };
+		case 'routing_refused':
+			return { what: 'An answer wasn’t accepted: another device answers requests', about };
+		case 'owner_approval_required':
+			return { what: 'An answer wasn’t accepted: only the owner may give it', about };
+		case 'forbidden':
+			return { what: 'An answer wasn’t accepted: not allowed to answer requests', about };
+		default:
+			return { what: 'An answer to a request didn’t take effect', about };
+	}
+}
+
+function pairingFailed(r: AuditRow): string {
+	switch (text(r, 'reason')) {
+		case 'wrong_code':
+			return 'A wrong pairing code was typed';
+		case 'second_hello':
+			return 'A second device tried to use the same pairing code';
+		case 'expired':
+			return 'A pairing ran out of time';
+		case 'throttled':
+			return r.remoteAddr
+				? 'Pairing failed too often from one address, so it has to wait'
+				: 'Pairing failed too often, so it was paused for every device';
+		default:
+			return 'Pairing failed';
+	}
+}
+
+function deviceRemoved(r: AuditRow): string {
+	switch (text(r, 'reason')) {
+		case 'undelivered':
+			return `Removed ${device(r)}: it never received its access`;
+		case 'sessions_revoked':
+			return `Removed ${device(r)}, because the account was signed out everywhere`;
+		default:
+			return `Removed ${device(r)}`;
+	}
+}
+
+function roleChanged(r: AuditRow): string {
+	const [from, to] = [role(r, 'from'), role(r, 'to')];
+	if (from && to && from !== to) return `Changed ${person(r)} from ${from} to ${to}`;
+	return `Changed what ${person(r)} may open, or until when`;
+}
+
+function inviteMade(r: AuditRow): string {
+	const label = r.target?.replace(/ · [a-z]+$/, '');
+	const whom = label && label !== 'link' ? ` for ${label}` : '';
+	const as = role(r, 'role');
+	return `Made an invite${whom}${as ? `: ${as}` : ''}${oneFile(r)}`;
+}
+
+function inviteEnded(r: AuditRow): string {
+	const whom = r.target && r.target !== 'link' ? ` for ${r.target}` : '';
+	return text(r, 'reason') === 'dismissed'
+		? `Cleared an expired invite${whom}`
+		: `Cancelled the invite${whom}`;
+}
+
+function roleAllows(r: AuditRow): string {
+	const who = role(r, 'role') ?? 'A role';
+	const cap = own<(typeof CAP_WORDS)[Cap]>(CAP_WORDS, text(r, 'cap'));
+	if (!cap) return `Changed what ${who} allows`;
+	return `Turned ${r.detail?.allowed === true ? 'on' : 'off'} “${cap.label}” for ${who}`;
+}
+
+function wrongSignIn(r: AuditRow): string {
+	const who = account(r);
+	if (text(r, 'via') === 'password_change')
+		return `A wrong current password was typed while changing it for ${who}`;
+	switch (text(r, 'reason')) {
+		case 'bad_password':
+			return `A wrong password was typed for ${who}`;
+		case 'unknown_user':
+			return `Someone tried to sign in as ${who}, which isn’t an account`;
+		case 'no_password':
+			return `Someone tried to sign in as ${who}, which has no password yet`;
+		case 'disabled':
+			return `Someone tried to sign in as ${who}, which is turned off`;
+		default:
+			return `A sign-in as ${who} failed`;
+	}
+}
+
+function senderKeys(r: AuditRow): Said {
+	const verb =
+		{ set: 'Saved', clear: 'Removed', test: 'Tested' }[
+			(text(r, 'action') ?? '').replace(/^vault\./, '')
+		] ?? 'Changed';
+	const failed = text(r, 'result') !== 'ok';
+	return {
+		what: failed
+			? `${verb === 'Tested' ? 'Tested' : 'Tried to change'} keys for sending. It failed`
+			: `${verb} keys for sending`,
+		about: text(r, 'group') ?? undefined,
+	};
+}
+
+/** The commands of `access::audit::sent`. Typing in an open terminal or
+ *  conversation has no command. */
+const SENT: Readonly<Record<string, string>> = {
+	pty_write: 'Typed in a terminal',
+	terminal_say: 'Sent a message to a terminal',
+	pty_spawn: 'Started a program in a terminal',
+	comment_route: 'Sent a comment to an agent',
+	chi_run: 'Started a run',
+	chi_resume: 'Sent a message to a run',
+	seats_fill: 'Started a run',
+	seats_resume: 'Sent a message to a run',
+	seats_queue: 'Left a message for a run to take up later',
+	action_exec: 'Ran an action',
+	agent_ops_run_now: 'Started a scheduled job',
+};
+
+function sent(r: AuditRow): Said {
+	const cmd = text(r, 'cmd');
+	const what =
+		own(SENT, cmd) ??
+		(r.target?.startsWith('chat') ? 'Wrote in a conversation' : 'Typed in a terminal');
+	// An action and a job have names; a terminal and a run only have ids.
+	const named = cmd === 'action_exec' || cmd === 'agent_ops_run_now';
+	return { what, about: named ? r.target?.split(' · ')[1] : undefined };
+}
+
+const at = (r: AuditRow, key: string) => {
+	const n = num(r, key);
+	return n === null ? '' : ` at entry ${n}`;
+};
+
+const WORDS: Readonly<Record<string, Say>> = {
+	'pair.started': () => 'Started pairing a device',
+	'pair.failed': pairingFailed,
+	'pair.denied': (r) => `Didn’t let ${device(r)} pair`,
+	'pair.allowed': (r) => {
+		const can = may(r, 'tier');
+		return `Paired ${device(r)}${can ? `. It may ${can}` : ''}`;
+	},
+	'pair.cancelled': (r) =>
+		text(r, 'reason') === 'replaced'
+			? 'Made a new pairing code, so the one before stopped working'
+			: 'Cancelled a pairing',
+	'device.tier_changed': (r) => {
+		const [from, to] = [may(r, 'from'), may(r, 'to')];
+		if (!to) return `Changed what ${device(r)} may do`;
+		return `${r.target ?? r.subjectDeviceName ?? 'A device'} may now ${to}${from ? `. Before, it could ${from}` : ''}`;
+	},
+	'device.revoked': deviceRemoved,
+	'device.expired': (r) => `Removed ${device(r)}, which hadn’t been used for a long time`,
+	'routing.changed': (r) =>
+		text(r, 'mode') === 'this_device'
+			? `Only ${r.subjectDeviceName ?? 'one device'} may answer requests now`
+			: 'Every device that may answer requests can do so again',
+
+	'member.added': (r) => `${starts(r)} joined${asA(role(r, 'role'))}${oneFile(r)}`,
+	'member.role_changed': roleChanged,
+	'member.removed': (r) => `Removed ${person(r)} from the project`,
+	'member.restored': (r) => `Gave ${person(r)} access again${asA(role(r, 'role'))}`,
+	'member.expired': (r) => `${starts(r)}’s access ran out`,
+	'invite.issued': inviteMade,
+	'invite.revoked': inviteEnded,
+	'invite.accepted': (r) =>
+		`${starts(r)} accepted an invite${r.detail?.new_account === true ? ' and made an account' : ''}`,
+	'policy.changed': roleAllows,
+	'policy.owner_approval_changed': (r) =>
+		r.detail?.required === true
+			? 'Sensitive requests now come only to the owner'
+			: 'Sensitive requests, except those about secrets, no longer come only to the owner',
+	'ownership.offered': (r) => `Offered the project to ${person(r)}`,
+	'ownership.accepted': () => 'Took over the project',
+	'link.created': (r) =>
+		`Made a link to ${file(r)}${r.detail?.passcode === true ? ', with a passcode' : ''}`,
+	'link.revoked': (r) =>
+		`Turned off the link to ${file(r)}${text(r, 'by') === 'admin' ? ', as an administrator' : ''}`,
+
+	'permission.decided': answered,
+	'permission.refused': unanswered,
+
+	'dispatch.sent': sent,
+
+	'auth.login_ok': () => 'Signed in',
+	'auth.login_fail': wrongSignIn,
+	'auth.login_throttled': (r) => `Too many tries to sign in as ${account(r)}, so it has to wait`,
+	'auth.logout': () => 'Signed out',
+	'auth.password_changed': (r) => `Changed the password of ${account(r)}`,
+	'auth.account_created': (r) =>
+		`Made the account ${account(r)}${r.detail?.is_admin === true ? ', an administrator' : ''}`,
+	'auth.account_disabled': (r) => `Turned off the account ${account(r)}`,
+	'auth.account_enabled': (r) => `Turned the account ${account(r)} back on`,
+	'auth.sessions_revoked': (r) => `Signed ${account(r)} out everywhere`,
+	'auth.provision_failed': (r) =>
+		text(r, 'reason') === 'max_accounts'
+			? `Couldn’t make the account ${account(r)}: this server has no room for another`
+			: `Couldn’t make the account ${account(r)}`,
+	'auth.probe_failed': (r) => ({
+		what: 'The server failed a check when it started',
+		about: text(r, 'check') ?? undefined,
+	}),
+	'share.artifact_viewed': (r) => ({
+		what: 'Opened something in a shared project',
+		about: r.target ?? undefined,
+	}),
+	'app.locked': (r) =>
+		text(r, 'reason') === 'idle' ? 'Ikenga locked itself after time away' : 'Locked Ikenga',
+	'app.unlocked': () => 'Unlocked Ikenga',
+	'vault.locked': () => 'Locked the secrets',
+	'vault.unlocked': () => 'Unlocked the secrets',
+	'store.created': () => 'This log started',
+	'audit.verified': (r) =>
+		r.detail?.ok === false
+			? `Checked this log and found damage${at(r, 'broken_at_seq')}`
+			: 'Checked this log and found no damage',
+	'audit.exported': (r) => {
+		const n = num(r, 'rows');
+		if (n === null) return 'Exported this log';
+		return `Exported ${n} ${n === 1 ? 'entry' : 'entries'} of this log`;
+	},
+	'audit.chain_broken': (r) => `This log was found damaged${at(r, 'broken_at_seq')}`,
+	'audit.resealed': () => 'Repaired this log. The damage stays marked in it',
+	'secrets.kek_rotated': () => 'Replaced the key that protects saved secrets',
+	'server.update_requested': (r) => {
+		const to = text(r, 'to');
+		return `Asked for a server update${to ? ` to ${to}` : ''}`;
+	},
+	'sender.vault_changed': senderKeys,
+	'link.opened': (r) => `Opened a link to ${file(r)}`,
+	'link.downloaded': (r) => `Downloaded ${file(r)} from a link`,
+	'link.locked': (r) => {
+		const until = num(r, 'until');
+		return `Too many wrong passcodes locked the link to ${file(r)}${until ? ` until ${clock(until)}` : ''}`;
+	},
+	'changes.staged': (r) => ({ what: 'Ticked changes to commit', about: r.target ?? undefined }),
+	'changes.unstaged': (r) => ({ what: 'Unticked changes', about: r.target ?? undefined }),
+	'changes.reverted': (r) => ({ what: 'Reverted changes', about: r.target ?? undefined }),
+	'changes.put_back': (r) => ({ what: 'Put changes back', about: r.target ?? undefined }),
+};
+
+export const hasWords = (kind: string): boolean => Object.hasOwn(WORDS, kind);
+
+/** What an entry says. A kind this version doesn't know shows its own name. */
+export function inWords(r: AuditRow): Said {
+	const said = own(WORDS, r.kind)?.(r) ?? { what: r.kind, about: r.target ?? undefined };
+	return typeof said === 'string' ? { what: said } : said;
+}
+
+/** Kinds nobody did: a time that ran out, or something Ikenga found. */
+const BY_ITSELF: ReadonlySet<string> = new Set([
+	'device.expired',
+	'member.expired',
+	'store.created',
+	'audit.chain_broken',
+	'auth.probe_failed',
+]);
+const BY_VISITOR: ReadonlySet<string> = new Set(['link.opened', 'link.downloaded', 'link.locked']);
+
+/** Who did it, and whether that is a name or only a description. */
+export function who(r: AuditRow): { name: string; known: boolean } {
+	const not = (name: string) => ({ name, known: false });
+	// Its `principalId` is the account it was done to.
+	if (r.via === 'cli') return not('Server administrator');
+	if (BY_VISITOR.has(r.kind)) return not('Someone with the link');
+	if (r.kind === 'pair.failed')
+		return not(text(r, 'reason') === 'expired' ? 'Ikenga' : 'Unknown device');
+	// The account that was tried is not who tried it.
+	if (r.kind === 'auth.login_fail' || r.kind === 'auth.login_throttled') return not('Unknown');
+	if (BY_ITSELF.has(r.kind)) return not('Ikenga');
+	if (r.kind === 'app.locked' && text(r, 'reason') === 'idle') return not('Ikenga');
+	if (r.kind === 'permission.refused' && text(r, 'outcome') !== null) return not('Nobody');
+	if (r.kind === 'device.revoked' && r.via === 'system') return not('Ikenga');
+	if (r.actorName) return { name: r.actorName, known: true };
+	if (r.principalId) return { name: `Account ${shortId(r.principalId)}`, known: true };
+	return not('Ikenga');
+}
+
+/** "Firefox", "Chrome", "Safari" or "Edge". */
+export function browserName(ua: string | null): string | null {
+	if (!ua) return null;
+	if (/Edg\//.test(ua)) return 'Edge';
+	if (/Firefox\//.test(ua)) return 'Firefox';
+	if (/Chrome\//.test(ua)) return 'Chrome';
+	if (/Safari\//.test(ua)) return 'Safari';
+	return null;
+}
+
+/** The device it came from, or what is known instead: a browser, an address. */
+export function from(r: AuditRow): { name: string | null; address: string | null } {
+	if (r.via === 'cli') return { name: 'The server’s terminal', address: null };
+	if (r.deviceName) return { name: r.deviceName, address: null };
+	if (r.deviceId) return { name: `Device ${shortId(r.deviceId)}`, address: null };
+	const browser = browserName(r.userAgent) ?? (r.via === 'session' ? 'A browser' : null);
+	return { name: browser, address: r.remoteAddr };
+}

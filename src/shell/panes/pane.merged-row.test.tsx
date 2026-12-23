@@ -15,7 +15,9 @@
 // (`.toBeNull()`, `.textContent`, `.hasAttribute(...)`, etc.), matching every
 // other component test here.
 
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, within } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // `PaneBody`/`useWebviewRoute` are the only things this slice still needs
@@ -56,6 +58,10 @@ function hydrateSingleLeaf(...tabs: PaneView[]) {
 	return leaf;
 }
 
+function inApp(ui: ReactElement) {
+	return render(<QueryClientProvider client={new QueryClient()}>{ui}</QueryClientProvider>);
+}
+
 beforeEach(() => {
 	document.body.innerHTML = '';
 });
@@ -63,7 +69,7 @@ beforeEach(() => {
 describe('Pane merged row (§6A.3)', () => {
 	it('draws one row (no tablist) for a single address-bearing tab, with New tab + tools', () => {
 		const leaf = hydrateSingleLeaf(routeView);
-		render(<Pane leaf={leaf} />);
+		inApp(<Pane leaf={leaf} />);
 
 		// No tab strip — the merged row replaces it.
 		expect(screen.queryByRole('tablist')).toBeNull();
@@ -77,14 +83,15 @@ describe('Pane merged row (§6A.3)', () => {
 		// always reachable on the pane, regardless of tab count).
 		expect(screen.getByRole('button', { name: 'New tab' })).toBeTruthy();
 
-		// Tools slot: exactly the reserved `⟳ + ⋯` pair.
-		expect(screen.getByRole('button', { name: 'Refresh pane' })).toBeTruthy();
+		// Tools slot: Reload is in the ⋯ menu, and one pane has nothing to maximise.
+		expect(screen.queryByRole('button', { name: 'Refresh pane' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Maximise this pane' })).toBeNull();
 		expect(screen.getByRole('button', { name: 'More pane actions' })).toBeTruthy();
 	});
 
 	it('draws the tab strip once a second tab exists', () => {
 		const leaf = hydrateSingleLeaf(routeView, terminalView);
-		render(<Pane leaf={leaf} />);
+		inApp(<Pane leaf={leaf} />);
 
 		const tablists = screen.getAllByRole('tablist');
 		expect(tablists.length).toBeGreaterThan(0);
@@ -94,13 +101,13 @@ describe('Pane merged row (§6A.3)', () => {
 
 	it('merges an address-less single tab (terminal) into one row too', () => {
 		const leaf = hydrateSingleLeaf(terminalView);
-		render(<Pane leaf={leaf} />);
+		inApp(<Pane leaf={leaf} />);
 
 		// Address-less kinds never had a second row (no address bar); the
 		// tab strip itself is that one merged row, tools included.
 		expect(screen.getAllByRole('tablist').length).toBeGreaterThan(0);
 		expect(screen.getAllByRole('tab')).toHaveLength(1);
-		expect(screen.getByRole('button', { name: 'Refresh pane' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'More pane actions' })).toBeTruthy();
 	});
 
 	it('never conditionally unmounts the pane-tools slot (§6A.1 opacity reveal, not display)', () => {
@@ -109,7 +116,7 @@ describe('Pane merged row (§6A.3)', () => {
 		// whether or not this pane happens to be focused.
 		const leaf = hydrateSingleLeaf(routeView, terminalView);
 		usePaneStore.setState({ focusedId: 'some-other-pane-id' });
-		render(<Pane leaf={leaf} />);
+		inApp(<Pane leaf={leaf} />);
 
 		const tools = document.querySelector('.pane-tools');
 		expect(tools).not.toBeNull();

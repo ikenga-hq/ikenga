@@ -20,6 +20,7 @@ const m = vi.hoisted(() => ({
 	seatsCreate: vi.fn(),
 	seatsMove: vi.fn(),
 	spawnWindow: vi.fn(async () => 'w2'),
+	notificationsList: vi.fn(async (): Promise<unknown[]> => []),
 }));
 
 vi.mock('@/lib/transport', async (orig) => ({
@@ -30,6 +31,7 @@ vi.mock('@/lib/iyke/client', () => ({ iykeFetch: vi.fn(async () => ({ ok: false,
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	...(await orig<typeof import('@/lib/tauri-cmd')>()),
 	seatsList: m.seatsList,
+	notificationsList: m.notificationsList,
 	seatsEngines: m.seatsEngines,
 	seatsRemove: m.seatsRemove,
 	seatsClear: m.seatsClear,
@@ -178,6 +180,7 @@ beforeEach(() => {
 	__resetFiguresFeedForTests();
 	__resetBoardUiForTests();
 	m.seatsList.mockReset();
+	m.notificationsList.mockReset().mockResolvedValue([]);
 	useSeatNotice.setState({ notice: null });
 	useDetachedSurfaces.setState({ surfaceToWindow: {} });
 	// Project first: switching it resets the Companion target and the rail
@@ -249,7 +252,7 @@ describe('roster (D-09 default state)', () => {
 		await mountBoard();
 		const lead = row('seat:seat-lead');
 		expect(lead.textContent).toContain(`session ${sessionNumber('term-3')}`);
-		expect(lead.querySelector('.state.s-live')?.textContent).toBe('live');
+		expect(lead.querySelector('.state.s-live')?.textContent).toBe('working');
 		expect(lead.textContent).toContain('seat:royalti-co/lead');
 		expect(lead.textContent).toContain('“WP-64 brief drafted”');
 		expect(lead.textContent).toContain('pane 1');
@@ -280,13 +283,27 @@ describe('roster (D-09 default state)', () => {
 	});
 
 	it('a pending permission rides the row and the detail offers Review', async () => {
-		useCompanionStore
-			.getState()
-			.receivePermission({ id: 'p1', kind: 'permission', toolName: 'Read', sessionId: 'term-3' });
+		m.notificationsList.mockResolvedValue([
+			{
+				id: 1,
+				kind: 'permission',
+				title: 'Read',
+				action: { kind: 'open.terminal', terminalId: 'term-1' },
+				count: 1,
+				createdAt: Date.now(),
+				updatedAt: Date.now(),
+			},
+		]);
 		await mountBoard();
-		expect(row('seat:seat-lead').querySelector('.c-pend .pp')?.getAttribute('title')).toBe('1 permission pending');
+		await waitFor(() =>
+			expect(row('seat:seat-review').querySelector('.c-pend .pp')?.getAttribute('title')).toBe('1 permission pending')
+		);
+		expect(row('seat:seat-review').querySelector('.state')?.textContent).toBe('needs you');
+		fireEvent.click(row('seat:seat-review'));
 		fireEvent.click(document.querySelector('[data-board-review]') as HTMLElement);
 		expect(useCompanionStore.getState().state).toBe('expanded');
+		// Reviewing shows it; instructions still go where they went.
+		expect(useCompanionStore.getState().railSelection).toEqual({ kind: 'seat', seat_id: 'seat-review' });
 		expect(useShellStore.getState().companion.activeTarget).toEqual({ kind: 'seat', seat_id: 'seat-lead' });
 	});
 
@@ -380,12 +397,12 @@ describe('the rail’s menu and actions, from the board', () => {
 		expect(findLeaf(root, 'L2')?.tabs).toEqual([{ kind: 'route', path: '/chi' }]);
 	});
 
-	it('Rename… goes to the rail’s inline rename (the Companion comes forward)', async () => {
+	it('Rename… goes to the sidebar’s inline rename (the session list comes into view)', async () => {
 		useCompanionStore.setState({ state: 'collapsed' });
 		await mountBoard();
 		fireEvent.contextMenu(row('seat:seat-review'));
 		fireEvent.click(screen.getByRole('menuitem', { name: /Rename…/ }));
-		expect(useCompanionStore.getState().state).toBe('expanded');
+		expect(useShellStore.getState().activeMode).toBe('chi');
 		expect(useSeatUi.getState().renaming).toBe('seat-review');
 		// Not a pane-opening item: pane focus stays on the board's pane.
 		expect(usePaneStore.getState().focusedId).toBe('L2');

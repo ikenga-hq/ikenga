@@ -14,11 +14,12 @@
 // `./use-shared-projects` — and reuses `openShare` / `leaveShare` below
 // rather than owning any share-mode logic of its own.
 
-import { ExternalLink, LogOut, Users } from 'lucide-react';
+import { Folder, LogOut, Users } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
-import { accessSharesList, parseAccessError } from '@/lib/access/client';
+import { accessSharesList } from '@/lib/access/client';
+import { ROLE_NAMES } from '@/lib/access/words';
 import { projectSetActive } from '@/lib/tauri-cmd';
 import {
 	currentShare,
@@ -27,8 +28,13 @@ import {
 	setShareMode,
 } from '@/lib/transport';
 
-import { D05_FOCUS } from './focus';
-import { Kv, PeopleBlock } from './frame';
+import { PanelButton } from '@/components/ui/panel-button';
+import { SettingsCard } from '@/shell/settings/section';
+
+import { LoadFailed, PersonRow } from './parts';
+import { consumeShareLanding, markShareLanding, openSharedArtifact } from './share-landing';
+import { useLoaded } from './use-loaded';
+import { day } from './when';
 
 /** `access_shares_list`'s `ShareView` (§9.1). */
 export interface ShareView {
@@ -43,12 +49,6 @@ export interface ShareView {
 	expiresAt: number | null;
 	addedAt: number;
 }
-
-export const ROLE_LABEL: Record<ShareView['role'], string> = {
-	operator: 'Operator',
-	reviewer: 'Reviewer',
-	guest: 'Guest',
-};
 
 /** The transport's selection for a share. */
 export function selectionOf(v: ShareView): ShareSelection {
@@ -67,7 +67,7 @@ export function selectionOf(v: ShareView): ShareSelection {
 export function bannerLine(s: ShareSelection): string {
 	const by = s.ownerUsername ? ` · shared by ${s.ownerUsername}` : '';
 	const what = s.scope === 'artifact' && s.artifactPath ? ` · ${s.artifactPath}` : '';
-	return `${s.projectName}${by} · ${ROLE_LABEL[s.role]}${what}`;
+	return `${s.projectName}${by} · ${ROLE_NAMES[s.role]}${what}`;
 }
 
 /** Open a share: select it, then land on the project (a full reload, so
@@ -75,6 +75,8 @@ export function bannerLine(s: ShareSelection): string {
 export function openShare(v: ShareView | ShareSelection): void {
 	const sel = 'ownerPrincipalId' in v ? selectionOf(v) : v;
 	setShareMode(sel);
+	// An artifact-scope share lands on its file once the app has reloaded.
+	markShareLanding(sel.projectKey, sel.scope);
 	if (typeof window !== 'undefined') window.location.assign('/');
 }
 
@@ -107,53 +109,38 @@ export async function pickOwnProject(
 	if (typeof window !== 'undefined') window.location.assign('/');
 }
 
+/** Nothing shared, no section. Couldn't read it: it says so. */
 export function SharedWithYou() {
-	const [shares, setShares] = useState<ShareView[] | null>(null);
-	const [error, setError] = useState<string | null>(null);
-	useEffect(() => {
-		let cancelled = false;
-		accessSharesList()
-			.then((v) => {
-				if (!cancelled) setShares(v as ShareView[]);
-			})
-			.catch((e) => {
-				if (!cancelled) setError(parseAccessError(e).message);
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, []);
-	if (!error && (shares === null || shares.length === 0)) return null;
+	const shares = useLoaded('shares', () => accessSharesList() as Promise<ShareView[]>);
+	if (!shares.error && !shares.data?.length) return null;
+	const now = Date.now();
 	return (
-		<PeopleBlock title="Shared with you" right={<Kv>{shares?.length ?? 0}</Kv>}>
-			<div
-				data-state="shared-with-you"
-				className={`${D05_FOCUS} divide-y divide-[var(--border-soft)]`}
-			>
-				{(shares ?? []).map((s) => (
-					<div key={s.projectKey} className="flex flex-wrap items-center gap-3 py-2">
-						<Users className="h-3.5 w-3.5 text-[var(--fg-muted)]" />
-						<span className="min-w-0 flex-1">
-							<span className="block font-medium text-[length:var(--text-caption,12px)] text-[var(--fg)]">
-								{s.projectName}
-							</span>
-							<Kv>
-								shared by {s.ownerUsername ?? 'someone'} · {ROLE_LABEL[s.role]}
-								{s.scope === 'artifact' && s.artifactPath ? ` · ${s.artifactPath}` : ''}
-							</Kv>
-						</span>
-						<Button type="button" size="xs" variant="outline" onClick={() => openShare(s)}>
-							<ExternalLink /> Open
-						</Button>
-					</div>
+		<div data-state="shared-with-you">
+			<SettingsCard title="Shared with you" flush={!shares.data?.length}>
+				{shares.error && <LoadFailed what="what others shared with you" list={shares} />}
+				{(shares.data ?? []).map((s) => (
+					<PersonRow
+						key={s.projectKey}
+						mark={<Folder aria-hidden className="h-4 w-4 text-muted-foreground" />}
+						title={s.projectName}
+						action={
+							<PanelButton
+								kind="outline"
+								aria-label={`Open ${s.projectName}`}
+								onClick={() => openShare(s)}
+							>
+								Open
+							</PanelButton>
+						}
+					>
+						From {s.ownerUsername ?? 'someone on this server'}. You’re{' '}
+						{s.role === 'operator' ? 'an' : 'a'} {ROLE_NAMES[s.role]}
+						{s.scope === 'artifact' && s.artifactPath ? ` on ${s.artifactPath}` : ''}
+						{s.expiresAt ? `, until ${day(s.expiresAt, now)}` : ''}.
+					</PersonRow>
 				))}
-				{error && (
-					<p role="alert" className="m-0 py-2 text-[12px] text-[var(--danger)]">
-						{error}
-					</p>
-				)}
-			</div>
-		</PeopleBlock>
+			</SettingsCard>
+		</div>
 	);
 }
 
@@ -161,6 +148,12 @@ export function SharedWithYou() {
 export function ShareModeBanner() {
 	const [share, setShare] = useState<ShareSelection | null>(() => currentShare());
 	useEffect(() => onShareModeChange(setShare), []);
+	const landKey = share?.scope === 'artifact' ? share.artifactPath : null;
+	const landProject = share?.projectKey;
+	useEffect(() => {
+		if (!landKey || !landProject) return;
+		if (consumeShareLanding(landProject)) void openSharedArtifact(landKey).catch(() => {});
+	}, [landKey, landProject]);
 	if (!share) return null;
 	return (
 		<div

@@ -1,14 +1,7 @@
-// WP-09 T1 / T6 — the title row has exactly two controls (project chip +
-// branch chip), both keyboard-reachable; the branch chip reads the git pkg's
-// `repo.snapshot` through `pkgSidecarCall` and hides when that fails.
-//
-// WP-46 amendment: "exactly two controls" held unconditionally because
-// nothing in the row was ever platform-gated. Now that the `≡` native-menu
-// cascade button (D-08 `native-menu-win`) mounts on Windows/Linux only, T1
-// and the "hides branch chip" test below pin `mac={true}` explicitly so they
-// keep proving what they always proved (macOS: exactly two/one controls).
-// The new `<NativeMenuCascade />` describe block below covers the non-mac
-// third control.
+// WP-09 T1 / T6 — what the title row holds and in which order, on the
+// keyboard: project chip, branch chip, search, Needs you; plus the `≡` menu on
+// Windows/Linux only (hence `mac` pinned below). The branch chip reads the git
+// pkg's `repo.snapshot` through `pkgSidecarCall` and hides when that fails.
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, render as rtlRender, screen, waitFor } from '@testing-library/react';
@@ -19,18 +12,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const sidecarMock = vi.hoisted(() => vi.fn());
 const isRemoteWebSessionMock = vi.hoisted(() => vi.fn(() => false));
 const gitStatusMock = vi.hoisted(() => vi.fn());
+const kernelMock = vi.hoisted(() => vi.fn());
+const openCommandPaletteMock = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	...(await orig<typeof import('@/lib/tauri-cmd')>()),
 	pkgSidecarCall: sidecarMock,
 	isRemoteWebSession: isRemoteWebSessionMock,
 	gitStatus: gitStatusMock,
+	pkgKernelStatus: kernelMock,
+	notificationsList: () => Promise.resolve([]),
+	listen: () => Promise.resolve(() => {}),
 }));
+vi.mock('./command-palette', () => ({ openCommandPalette: openCommandPaletteMock }));
 
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { Project } from '@/lib/tauri-cmd';
-import { todayLocalDate } from '@/shell/home/daily-address';
-import { GIT_BRANCHES_ROUTE, parseRepoSnapshot, TitleRow } from './title-row';
+import { parseRepoSnapshot, TitleRow } from './title-row';
 
 function render(ui: ReactElement) {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -65,7 +63,9 @@ beforeEach(() => {
 	sidecarMock.mockReset();
 	isRemoteWebSessionMock.mockReset();
 	isRemoteWebSessionMock.mockReturnValue(false);
-	gitStatusMock.mockReset();
+	// Windows, where the app can't read git itself yet.
+	gitStatusMock.mockReset().mockRejectedValue(new Error('not available on this platform'));
+	kernelMock.mockReset().mockResolvedValue({ installed: [] });
 	useShellStore.setState({ projects: [PROJECT], activeProjectId: PROJECT.id });
 });
 afterEach(cleanup);
@@ -104,7 +104,7 @@ describe('parseRepoSnapshot', () => {
 });
 
 describe('<TitleRow />', () => {
-	it('T1: renders exactly two controls on macOS — project chip and branch chip', async () => {
+	it('T1: holds project, branch, search and Needs you on macOS, and nothing else', async () => {
 		sidecarMock.mockResolvedValue({
 			ok: true,
 			stdout: snapshotStdout({ branch: 'main', detached: false, staged: 0, unstaged: 3 }),
@@ -113,7 +113,12 @@ describe('<TitleRow />', () => {
 		await screen.findByTestId('title-branch-chip');
 		const row = screen.getByTestId('title-row');
 		expect(screen.queryByTestId('native-menu-cascade')).toBeNull();
-		expect(tabbables(row)).toHaveLength(2);
+		expect([...tabbables(row)].map((el) => el.getAttribute('data-testid'))).toEqual([
+			'title-project-chip',
+			'title-branch-chip',
+			'title-search',
+			'needs-you-button',
+		]);
 		expect(screen.getByTestId('title-project-chip').textContent).toContain('Label Ops');
 		expect(screen.getByTestId('title-branch-chip').textContent).toContain('main');
 		// The sidecar was asked for `repo.snapshot` on the active project's root.
@@ -145,12 +150,20 @@ describe('<TitleRow />', () => {
 		isRemoteWebSessionMock.mockReturnValue(false);
 	});
 
+	it('reads git itself on the desktop, with no package', async () => {
+		gitStatusMock.mockResolvedValue({ branch: 'main', detached: false, modified: 2 });
+		render(<TitleRow mac />);
+		expect((await screen.findByTestId('title-branch-chip')).textContent).toContain('main');
+		expect(gitStatusMock).toHaveBeenCalledWith({ root: PROJECT.root_path });
+		expect(sidecarMock).not.toHaveBeenCalled();
+	});
+
 	it('hides the branch chip entirely when the git pkg is absent', async () => {
 		sidecarMock.mockResolvedValue({ ok: false, stdout: '' });
 		render(<TitleRow mac />);
 		await waitFor(() => expect(sidecarMock).toHaveBeenCalledTimes(2));
 		expect(screen.queryByTestId('title-branch-chip')).toBeNull();
-		expect(tabbables(screen.getByTestId('title-row'))).toHaveLength(1);
+		expect(tabbables(screen.getByTestId('title-row'))).toHaveLength(3);
 	});
 
 	it('T6: both chips are reachable by Tab and operable by keyboard', async () => {
@@ -169,7 +182,13 @@ describe('<TitleRow />', () => {
 		await user.tab();
 		expect(document.activeElement).toBe(screen.getByTestId('title-branch-chip'));
 		await user.keyboard('{Enter}');
-		expect(navigateFocused).toHaveBeenCalledWith(GIT_BRANCHES_ROUTE);
+		await waitFor(() => expect(navigateFocused).toHaveBeenCalledWith('/changes'));
+		// The git package has a page of branches; the Changes tab doesn't.
+		kernelMock.mockResolvedValue({ installed: [{ id: 'com.ikenga.git' }] });
+		await user.keyboard('{Enter}');
+		await waitFor(() =>
+			expect(navigateFocused).toHaveBeenCalledWith('/pkg/com.ikenga.git/branches')
+		);
 
 		// Project chip opens the switcher popover from the keyboard.
 		screen.getByTestId('title-project-chip').focus();
@@ -178,58 +197,32 @@ describe('<TitleRow />', () => {
 	});
 });
 
-// WP-39 — the one control the title row gains beyond T1's two: hidden by
-// default (T1 above still sees exactly two), shown only while the daily
-// address is dismissed for today.
-describe('daily address reopen (WP-39)', () => {
-	beforeEach(() => {
-		useShellStore.setState({ dailyAddressDismissedOn: null });
-	});
-
-	it('is absent when not dismissed today — T1 still holds', async () => {
-		sidecarMock.mockResolvedValue({ ok: false, stdout: '' });
-		render(<TitleRow mac />);
-		await waitFor(() => expect(sidecarMock).toHaveBeenCalled());
-		expect(screen.queryByTestId('title-daily-address-reopen')).toBeNull();
-	});
-
-	it('appears once dismissed today, and reopening clears the dismissal', async () => {
-		useShellStore.setState({ dailyAddressDismissedOn: todayLocalDate() });
+describe('search', () => {
+	it('opens the command palette from the keyboard', async () => {
 		sidecarMock.mockResolvedValue({ ok: false, stdout: '' });
 		const user = userEvent.setup();
 		render(<TitleRow mac />);
-		await waitFor(() => expect(sidecarMock).toHaveBeenCalled());
-
-		const reopen = screen.getByTestId('title-daily-address-reopen');
-		expect(reopen).toBeTruthy();
-		await user.click(reopen);
-		expect(useShellStore.getState().dailyAddressDismissedOn).toBeNull();
-	});
-
-	it('stays absent for a past dismissal date (only today suppresses it)', async () => {
-		useShellStore.setState({ dailyAddressDismissedOn: '2000-01-01' });
-		sidecarMock.mockResolvedValue({ ok: false, stdout: '' });
-		render(<TitleRow mac />);
-		await waitFor(() => expect(sidecarMock).toHaveBeenCalled());
-		expect(screen.queryByTestId('title-daily-address-reopen')).toBeNull();
+		const search = screen.getByRole('button', { name: /^Go to anything/ });
+		search.focus();
+		await user.keyboard('{Enter}');
+		expect(openCommandPaletteMock).toHaveBeenCalledWith();
 	});
 });
 
-// WP-46 — D-08 `native-menu-win`: the `≡` cascade button is the title row's
-// third control on Windows/Linux (macOS keeps the OS menu bar and renders
-// none of this — see the T1 amendment above).
+// WP-46 — D-08 `native-menu-win`: the `≡` cascade button comes first in the
+// row on Windows/Linux (macOS keeps the OS menu bar and renders none of this).
 describe('<TitleRow /> — native-menu cascade (non-mac)', () => {
 	beforeEach(() => {
 		sidecarMock.mockResolvedValue({ ok: false, stdout: '' });
 	});
 
-	it('mounts the ≡ button with the D-08 state marker, as the row’s third control', async () => {
+	it('mounts the ≡ button with the D-08 state marker, first in the row', async () => {
 		render(<TitleRow mac={false} />);
 		const button = await screen.findByTestId('native-menu-button');
 		expect(button).toBeTruthy();
 		const wrapper = screen.getByTestId('native-menu-cascade');
 		expect(wrapper.getAttribute('data-state')).toBe('native-menu-win');
-		expect(tabbables(screen.getByTestId('title-row')).length).toBeGreaterThanOrEqual(1);
+		expect(tabbables(screen.getByTestId('title-row'))[0]).toBe(button);
 	});
 
 	it('opens the same nine-menu tree as a cascading menu', async () => {

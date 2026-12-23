@@ -11,8 +11,9 @@
 //   editor; an unmount with unsaved edits stashes the draft here instead of
 //   losing it.
 //
-// Client state only, never persisted: a reload or app restart is covered by
-// the `beforeunload` prompt below, not by restoring drafts.
+// Client state only: a reload or app restart is covered by the `beforeunload`
+// prompt below. An editor that asks for it also keeps its draft through one
+// (`kept-drafts.ts`).
 
 import { create } from 'zustand';
 
@@ -171,11 +172,14 @@ export function dirtySessionKeys(
 	return out;
 }
 
-export function anyDirtySession(): boolean {
-	return Object.values(useEditingStore.getState().sessions).some(
-		(s) => !s.discarded && (s.dirty || s.stash !== undefined)
-	);
+/** Every session of this window that holds unsaved edits. */
+export function dirtyKeys(): string[] {
+	return Object.entries(useEditingStore.getState().sessions)
+		.filter(([, s]) => !s.discarded && (s.dirty || s.stash !== undefined))
+		.map(([k]) => k);
 }
+
+export const anyDirtySession = (): boolean => dirtyKeys().length > 0;
 
 // Reload / window close with unsaved edits anywhere — mounted or stashed.
 // A browser shows its own "leave site?" prompt; a Tauri window close does not

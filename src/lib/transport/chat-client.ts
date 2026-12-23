@@ -1,5 +1,6 @@
+import { ChannelSocket, type ChatSocket } from './chat-channel';
 import { connectionStateStore } from './connection-state';
-import { transportToken, withShareQuery } from './index';
+import { isTauri, transportToken, withShareQuery } from './index';
 import { capsReconnectAllowed, handleAccessClose } from './ws-close';
 
 /** `?token=` for T0; nothing under T1, where the session cookie rides the
@@ -9,29 +10,138 @@ function tokenQuery(): string {
 	return token ? `?token=${encodeURIComponent(token)}` : '';
 }
 
-export interface ChatSessionUpdate {
-	jsonrpc: '2.0';
-	method: 'session/update';
-	params: {
-		thread_id: string;
-		update: {
-			session_id?: string;
-			type: string;
-			delta?: {
-				type: string;
-				text?: string;
-			};
-			status?: string;
-			stop_reason?: string;
-		};
-	};
+// ─── the wire (docs/chat/spec.md §6; `session_host/socket.rs`) ───────────────
+
+export type SessionState =
+	| 'starting'
+	| 'idle'
+	| 'running'
+	| 'needs_you'
+	| 'failed'
+	| 'interrupted'
+	| 'parked'
+	| 'in_terminal';
+
+/** A conversation the server owns. Snake_case, like `ChiCacheRow`. */
+export interface SessionRow {
+	id: string;
+	engine_id: string;
+	title: string | null;
+	cwd: string;
+	project_id: string | null;
+	model: string | null;
+	mode: string;
+	state: SessionState;
+	/** Why it is failed, interrupted or paused. */
+	error: string | null;
+	started_at: string | null;
+	last_seen_at: string | null;
+	archived_at: number | null;
 }
 
-/**
- * NOTE: `/ws/chat/:id` now drives the engine registry for real (WP-11b).
- * Only `antigravity-cli` has a headless driver today; any other registered
- * engine answers with an `error` update rather than a fabricated reply.
- */
+/** What the engine can do. Leave out a control it can't honour. */
+export interface SessionCapabilities {
+	approvals: boolean;
+	always_allow: boolean;
+	questions: boolean;
+	streaming: boolean;
+	set_model: boolean;
+	modes: string[];
+	images: boolean;
+	history: boolean;
+	open_in_terminal: boolean;
+}
+
+/** What a prompt carries. An attachment is uploaded first (spec §6.6). */
+export type PromptBlock = { type: 'text'; text: string } | { type: 'attachment'; id: string };
+
+/** A prompt waiting its turn. `path` is left out of its attachments. */
+export interface QueuedPrompt {
+	client_id: string;
+	text: string;
+	attachments?: { id: string; name: string; mime: string; size: number }[];
+}
+
+/** One logged event: an ACP `SessionUpdate` (`sessionUpdate`), or one of
+ *  Ikenga's own (`type`). Show an unknown one as such; never drop it. */
+export type SessionEvent = Record<string, unknown> & { sessionUpdate?: string; type?: string };
+
+export interface SessionEventMessage {
+	type: 'event';
+	seq: number;
+	/** ms */
+	time: number;
+	event: SessionEvent;
+}
+
+/** The terminal that has a conversation (docs/chat/spec.md §8). */
+export interface SessionTerminal {
+	terminal_id: string;
+	/** `null`: opened before the server restarted, so it has no screen now. */
+	pty_id: string | null;
+	/** ms */
+	since: number;
+	by: { via: string; device_id?: string; name?: string };
+}
+
+interface SessionStateFields {
+	session: SessionRow;
+	turn_started_at: number | null;
+	controller: 'conversation' | 'terminal';
+	/** While `controller` is `terminal`. Not said in a share. */
+	terminal?: SessionTerminal | null;
+}
+
+export type ChatServerMessage =
+	| ({
+			type: 'hello';
+			epoch: string;
+			first_seq: number;
+			last_seq: number;
+			/** Events follow from the next one. Above 0 for a device with nothing
+			 *  stored in a long conversation: page back with `sessionEvents`. */
+			after_seq: number;
+			capabilities: SessionCapabilities;
+			can: { send: boolean; set_mode: boolean; reason: 'share_read_only' | 'view_only' | null };
+	  } & SessionStateFields)
+	| ({ type: 'state' } & SessionStateFields)
+	/** What was drawn no longer matches the log: clear, then draw what follows. */
+	| { type: 'reset'; epoch: string; after_seq: number }
+	| SessionEventMessage
+	| {
+			type: 'queued';
+			prompts: QueuedPrompt[];
+			/** Set when they wait for a person (`releaseQueue`), not for the turn:
+			 *  how the last turn ended. */
+			held: 'cancelled' | 'error' | 'interrupted' | 'expired' | null;
+	  }
+	| {
+			type: 'ack';
+			re?: string;
+			client_id?: string;
+			request_id?: string;
+			/** For a prompt. `duplicate`: this `client_id` was accepted before. */
+			status?: 'running' | 'queued' | 'duplicate';
+			was_running?: boolean;
+	  }
+	| {
+			type: 'error';
+			code: string;
+			message?: string;
+			missing?: string[];
+			re?: string;
+			client_id?: string;
+			request_id?: string;
+	  };
+
+/** No such conversation, or not for this account. Reconnecting won't help. */
+export const CHAT_CLOSE_NOT_FOUND = 4404;
+
+/** `WebSocket.OPEN`. */
+const SOCKET_OPEN = 1;
+
+const BUSY: readonly SessionState[] = ['starting', 'running', 'needs_you'];
+
 export type ChatConnectionState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
 
 export interface ChatConnectionStatusInfo {
@@ -41,30 +151,34 @@ export interface ChatConnectionStatusInfo {
 }
 
 /**
- * ChatWebSocketClient — WebSocket transport client for `/ws/chat/:thread_id`.
- * Features automatic reconnect lifecycle with exponential backoff and connection state tracking.
+ * One device's view of a conversation: over the WebSocket `/ws/chat/:id` in a
+ * browser, over a Tauri channel in the desktop app, whose host is in the app
+ * itself. Everything below is the same for both.
+ *
+ * The turn runs on the host whether or not this is connected. After a
+ * reconnect the client asks for what came after the last event it handed on,
+ * so `onMessage` sees every event once, in order; and it sends again any
+ * prompt the server never answered, under the same `client_id`, which the
+ * server runs at most once.
  */
 export class ChatWebSocketClient {
-	private ws: WebSocket | null = null;
-	private threadId: string;
-	private onUpdate: (update: ChatSessionUpdate) => void;
-	private onStatusChange?: (info: ChatConnectionStatusInfo) => void;
-
+	private ws: ChatSocket | null = null;
 	private state: ChatConnectionState = 'disconnected';
 	private attempt = 0;
 	private nextRetryDelayMs = 1000;
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 	private isExplicitDisconnect = false;
 
+	/** The log this device has drawn, and up to where. */
+	private position: { epoch: string; seq: number } | null = null;
+	/** `client_id` → the prompt, until the server answers it. */
+	private unanswered = new Map<string, PromptBlock[]>();
+
 	constructor(
-		threadId: string,
-		onUpdate: (update: ChatSessionUpdate) => void,
-		onStatusChange?: (info: ChatConnectionStatusInfo) => void
-	) {
-		this.threadId = threadId;
-		this.onUpdate = onUpdate;
-		this.onStatusChange = onStatusChange;
-	}
+		private readonly sessionId: string,
+		private readonly onMessage: (message: ChatServerMessage) => void,
+		private readonly onStatusChange?: (info: ChatConnectionStatusInfo) => void
+	) {}
 
 	public get connectionState(): ChatConnectionState {
 		return this.state;
@@ -89,50 +203,50 @@ export class ChatWebSocketClient {
 		this.isExplicitDisconnect = false;
 		this.setStatus(this.attempt > 0 ? 'reconnecting' : 'connecting');
 
-		const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-		// G-ACCESS §4.5.2 (WP-76): in share mode the socket selects the share.
-		const uri = withShareQuery(
-			`${protocol}//${window.location.host}/ws/chat/${encodeURIComponent(this.threadId)}${tokenQuery()}`
-		);
-
+		let ws: ChatSocket;
 		try {
-			this.ws = new WebSocket(uri);
+			ws = this.openSocket();
 		} catch (err) {
-			console.error('Failed to create Chat WebSocket:', err);
+			console.error('Failed to open a chat connection:', err);
 			this.scheduleReconnect();
 			return;
 		}
+		this.ws = ws;
 
-		this.ws.onopen = () => {
+		ws.onopen = () => {
 			this.attempt = 0;
 			this.nextRetryDelayMs = 1000;
 			this.setStatus('connected');
-			connectionStateStore.socketConnected(`chat:${this.threadId}`);
+			connectionStateStore.socketConnected(`chat:${this.sessionId}`);
+			this.send(
+				this.position
+					? { type: 'attach', epoch: this.position.epoch, after_seq: this.position.seq }
+					: { type: 'attach' }
+			);
+			for (const [clientId, content] of this.unanswered) this.sendPromptFrame(clientId, content);
 		};
 
-		this.ws.onmessage = (event) => {
-			if (typeof event.data === 'string') {
-				try {
-					const parsed = JSON.parse(event.data);
-					// `status: idle` is the turn's terminal event; drop the
-					// in-flight registration so the count reflects reality
-					// even when the turn ended in an error or a cancel.
-					if (parsed?.params?.update?.status === 'idle') {
-						connectionStateStore.agentTurnEnded(this.threadId);
-					}
-					this.onUpdate(parsed);
-				} catch (e) {
-					console.error('Failed to parse chat update:', e);
-				}
+		ws.onmessage = (event) => {
+			// A socket this client has replaced has nothing more to say.
+			if (this.ws !== ws || typeof event.data !== 'string') return;
+			let message: ChatServerMessage;
+			try {
+				message = JSON.parse(event.data);
+			} catch (e) {
+				console.error('Failed to parse chat message:', e);
+				return;
 			}
+			if (this.track(message)) this.onMessage(message);
 		};
 
-		this.ws.onerror = (err) => {
-			console.warn('[chat-client] WebSocket error:', err);
+		ws.onerror = (err) => {
+			console.warn('[chat-client] connection error:', err);
 		};
 
-		this.ws.onclose = (ev?: CloseEvent) => {
-			if (this.isExplicitDisconnect) {
+		ws.onclose = (ev?: CloseEvent) => {
+			if (this.ws !== ws && this.ws !== null) return;
+			if (this.isExplicitDisconnect || ev?.code === CHAT_CLOSE_NOT_FOUND) {
+				connectionStateStore.agentTurnEnded(this.sessionId);
 				this.setStatus('disconnected', 0, 1000);
 				return;
 			}
@@ -153,6 +267,54 @@ export class ChatWebSocketClient {
 		};
 	}
 
+	private openSocket(): ChatSocket {
+		if (isTauri()) return new ChannelSocket(this.sessionId);
+		const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+		// G-ACCESS §4.5.2 (WP-76): in share mode the socket selects the share.
+		const uri = withShareQuery(
+			`${protocol}//${window.location.host}/ws/chat/${encodeURIComponent(this.sessionId)}${tokenQuery()}`
+		);
+		return new WebSocket(uri);
+	}
+
+	/** Note what a message says about where this device is. `false`: an event
+	 *  already handed on. */
+	private track(message: ChatServerMessage): boolean {
+		switch (message.type) {
+			case 'hello':
+				// Sent before any `reset`, so only a first attach starts here.
+				this.position ??= { epoch: message.epoch, seq: message.after_seq };
+				this.countTurn(message.session.state);
+				break;
+			case 'reset':
+				this.position = { epoch: message.epoch, seq: message.after_seq };
+				break;
+			case 'event':
+				if (this.position) {
+					if (message.seq <= this.position.seq) return false;
+					this.position.seq = message.seq;
+				}
+				break;
+			case 'state':
+				this.countTurn(message.session.state);
+				break;
+			case 'ack':
+			case 'error':
+				if (message.re === 'prompt' && message.client_id) {
+					this.unanswered.delete(message.client_id);
+				}
+				break;
+		}
+		return true;
+	}
+
+	/** So the connection banner can say how many turns are running from
+	 *  something it counted. */
+	private countTurn(state: SessionState): void {
+		if (BUSY.includes(state)) connectionStateStore.agentTurnStarted(this.sessionId);
+		else connectionStateStore.agentTurnEnded(this.sessionId);
+	}
+
 	private scheduleReconnect(): void {
 		this.attempt += 1;
 		const delay = Math.min(1000 * 2 ** (this.attempt - 1), 16000);
@@ -163,33 +325,64 @@ export class ChatWebSocketClient {
 		}, delay);
 	}
 
-	sendPrompt(prompt: string, engine = 'antigravity-cli', cwd?: string, model?: string): void {
-		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-			throw new Error('Chat WebSocket is not connected');
-		}
-		this.ws.send(
-			JSON.stringify({
-				type: 'prompt',
-				prompt,
-				engine,
-				cwd,
-				model,
-			})
-		);
-		// Registered so the connection banner can state how many agent turns
-		// are in flight from something it counted, rather than a constant.
-		connectionStateStore.agentTurnStarted(this.threadId);
+	private send(message: Record<string, unknown>): boolean {
+		if (this.ws?.readyState !== SOCKET_OPEN) return false;
+		this.ws.send(JSON.stringify(message));
+		return true;
 	}
 
-	cancel(): void {
-		if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-			this.ws.send(JSON.stringify({ type: 'cancel' }));
-		}
+	private sendPromptFrame(clientId: string, content: PromptBlock[]): void {
+		this.send({ type: 'prompt', client_id: clientId, content });
+	}
+
+	/** Send a prompt, now or on the next connection. The returned `client_id`
+	 *  is on its `ack` / `error` and on its `user_message` event. */
+	sendPrompt(
+		text: string,
+		attachmentIds: string[] = [],
+		clientId: string = crypto.randomUUID()
+	): string {
+		const content: PromptBlock[] = attachmentIds.map((id) => ({ type: 'attachment', id }));
+		if (text) content.push({ type: 'text', text });
+		this.unanswered.set(clientId, content);
+		this.sendPromptFrame(clientId, content);
+		return clientId;
+	}
+
+	/** Take back a prompt that hasn't run: from here if the server never
+	 *  answered it, else from its queue. */
+	unqueue(clientId: string): void {
+		this.unanswered.delete(clientId);
+		this.send({ type: 'unqueue', client_id: clientId });
+	}
+
+	/** The rest act on what is on screen, so they are not kept for later:
+	 *  `false` when not connected. */
+	cancel(): boolean {
+		return this.send({ type: 'cancel' });
+	}
+
+	/** Run a held queue. Sending any prompt releases it too, after that turn. */
+	releaseQueue(): boolean {
+		return this.send({ type: 'release_queue' });
+	}
+
+	/** `answers`: question text → the choice, several choices, or free text. */
+	answerQuestion(requestId: string, answers: Record<string, string | string[]>): boolean {
+		return this.send({ type: 'answer_question', request_id: requestId, answers });
+	}
+
+	setModel(model: string): boolean {
+		return this.send({ type: 'set_model', model });
+	}
+
+	setMode(mode: string): boolean {
+		return this.send({ type: 'set_mode', mode });
 	}
 
 	disconnect(): void {
 		this.isExplicitDisconnect = true;
-		connectionStateStore.agentTurnEnded(this.threadId);
+		connectionStateStore.agentTurnEnded(this.sessionId);
 		if (this.reconnectTimer) {
 			clearTimeout(this.reconnectTimer);
 			this.reconnectTimer = null;

@@ -12,10 +12,12 @@
 //!
 //! What a child may say, and what the broker believes:
 //!
-//! * `kind` is one of the two `permission.*` kinds; `decision`, `outcome` and
+//! * `kind` is one of the two `permission.*` kinds or the four `changes.*`
+//!   ones (a share member staging or reverting in the Owner's project); `decision`, `outcome` and
 //!   `reason` are closed vocabularies (anything else drops the note);
 //!   `target` and `requested_by` are length-bounded. No tool input, command,
-//!   path or token has a field to ride in (§6.2).
+//!   path or token has a field to ride in (§6.2). A `changes.*` note's target
+//!   is file names without their folders, as `link.created` records.
 //! * The **actor** is the deciding credential as the child saw it (the broker
 //!   put it in `X-Ikenga-*`). A child can only ever have been handed its own
 //!   principal's credential, or a share member's. The broker takes a reported
@@ -56,13 +58,21 @@ pub const MAX_WAIT: Duration = Duration::from_secs(25);
 const TARGET_MAX: usize = 120;
 const ID_MAX: usize = 64;
 
-/// The two audit kinds a child may report.
+/// The audit kinds a child may report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NoteKind {
     #[serde(rename = "permission.decided")]
     Decided,
     #[serde(rename = "permission.refused")]
     Refused,
+    #[serde(rename = "changes.staged")]
+    Staged,
+    #[serde(rename = "changes.unstaged")]
+    Unstaged,
+    #[serde(rename = "changes.reverted")]
+    Reverted,
+    #[serde(rename = "changes.put_back")]
+    PutBack,
 }
 
 impl NoteKind {
@@ -70,7 +80,16 @@ impl NoteKind {
         match self {
             NoteKind::Decided => "permission.decided",
             NoteKind::Refused => "permission.refused",
+            NoteKind::Staged => "changes.staged",
+            NoteKind::Unstaged => "changes.unstaged",
+            NoteKind::Reverted => "changes.reverted",
+            NoteKind::PutBack => "changes.put_back",
         }
+    }
+
+    /// What a member did to files, rather than an answer to an ask.
+    const fn is_change(self) -> bool {
+        !matches!(self, NoteKind::Decided | NoteKind::Refused)
     }
 }
 
@@ -90,7 +109,7 @@ pub struct Note {
     pub kind: Option<NoteKind>,
     /// The ask's title (`Claude wants to use Bash`) — never its input.
     pub target: Option<String>,
-    /// `allow_once` | `allow_always_project` | `deny`.
+    /// `allow_once` | `deny`, or an older child's `allow_always_project`.
     pub decision: Option<String>,
     /// How the ask ended when nobody decided it: see [`OUTCOMES`].
     pub outcome: Option<String>,
@@ -108,9 +127,50 @@ pub struct Note {
     pub ack_id: Option<i64>,
 }
 
+/// What a share member did to files of the project shared with them, as a note
+/// for the Owner's chain. `None` outside a share: the Owner's own work, like
+/// every other file they write, is not audited.
+pub fn changes_note<'a>(
+    ctx: &crate::access::AccessCtx,
+    kind: NoteKind,
+    paths: impl Iterator<Item = &'a str>,
+) -> Option<Note> {
+    const NAMED: usize = 3;
+    let share = ctx.share.as_ref()?;
+    let names: Vec<&str> = paths
+        .map(|p| p.trim_end_matches('/').rsplit('/').next().unwrap_or(p))
+        .collect();
+    let mut target = names[..names.len().min(NAMED)].join(", ");
+    // Cut first, so the count is never what gets lost.
+    let more = names.len().saturating_sub(NAMED);
+    let tail = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    if target.chars().count() + tail.len() > TARGET_MAX {
+        target = target.chars().take(TARGET_MAX - tail.len() - 1).collect();
+        target.push('…');
+    }
+    target.push_str(&tail);
+    let by = crate::server::shared::notifications::routing::Decider::from_ctx(ctx).by;
+    Some(Note {
+        kind: Some(kind),
+        target: Some(target),
+        project_key: Some(share.project_key.clone()),
+        by: Some(NoteBy {
+            principal_id: by.principal_id,
+            via: by.via.to_string(),
+            device_id: by.device_id,
+        }),
+        ..Note::default()
+    })
+}
+
 const DECISIONS: &[&str] = &["allow_once", "allow_always_project", "deny"];
-/// How a hook ask ended. `answered` is a human's decision; the rest are the
-/// gate's own deny (§5.6: an unanswered ask is denied, never allowed).
+/// How a hook ask ended. `answered` is a human's decision; the rest decided
+/// nothing (§5.6: an unanswered ask is never allowed). `held_table_full` is
+/// only on rows from before an ask was left to its terminal.
 pub const OUTCOMES: &[&str] = &[
     "answered",
     "timed_out",
@@ -332,6 +392,7 @@ fn build_event(
     match kind {
         NoteKind::Decided if decision.is_none() => return None,
         NoteKind::Refused if reason.is_none() => return None,
+        k if k.is_change() && note.target.is_none() => return None,
         _ => {}
     }
 
@@ -369,6 +430,7 @@ fn build_event(
         NoteKind::Refused => {
             detail.insert("reason".into(), reason.into());
         }
+        _ => {}
     }
     if let Some(o) = outcome {
         detail.insert("outcome".into(), o.into());
@@ -638,6 +700,27 @@ mod tests {
         ] {
             assert!(accept(&store, me, &bad).await.is_none(), "{bad:?}");
         }
+    }
+
+    /// A member's work on shared files names the files, never their folders,
+    /// and is refused without a name.
+    #[tokio::test]
+    async fn a_members_change_says_what_and_in_which_project() {
+        let store = AccessStore::memory_t0().await;
+        let me = PrincipalId::new_v7();
+        let n = Note {
+            kind: Some(NoteKind::Reverted),
+            target: Some("round.ts, STATUS.md and 4 more".into()),
+            project_key: Some(format!("{me}/site")),
+            ..Note::default()
+        };
+        let ev = accept(&store, me, &n).await.unwrap();
+        assert_eq!(ev.kind, "changes.reverted");
+        assert_eq!(ev.target.as_deref(), Some("round.ts, STATUS.md and 4 more"));
+        assert_eq!(ev.project_key, Some(format!("{me}/site")));
+        assert_eq!(crate::access::audit::category_of(ev.kind), Some(crate::access::audit::Category::Access));
+        let nameless = Note { target: None, ..n };
+        assert!(accept(&store, me, &nameless).await.is_none());
     }
 
     #[tokio::test]

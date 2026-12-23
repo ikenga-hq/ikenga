@@ -192,7 +192,7 @@ describe('Outbox approvals rail icon (R-1)', () => {
 		first.unmount();
 		h.pending = 4;
 		mount();
-		const btn = await screen.findByLabelText('Outbox approvals (4 pending)');
+		const btn = await screen.findByLabelText('Outbox approvals (4 drafts waiting)');
 		expect(screen.getByTestId('outbox-pending-badge').textContent).toBe('4');
 		expect(btn.getAttribute('data-rail-item')).toBe('outbox-approvals');
 	});

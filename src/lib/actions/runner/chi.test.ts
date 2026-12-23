@@ -18,7 +18,7 @@ vi.mock('@/shell/companion/resolve-target', () => ({
 
 import { useShellStore } from '@/lib/shell/shell-store';
 import { useCompanionStore, type PermissionCardEntry } from '@/shell/companion/companion-store';
-import { applyAgentHook, useTerminalStore, type TerminalTab } from '@/terminal/session-store';
+import { agentHookDecided, applyAgentHook, useTerminalStore, type TerminalTab } from '@/terminal/session-store';
 import {
 	ChiUnavailableError,
 	companionTargetFor,
@@ -98,7 +98,7 @@ describe('chi adapter (Mock contract 3)', () => {
 		useShellStore.setState({ companion: { activeTarget: { kind: 'session', session_id: 's1' } } });
 		resolveTargetMock.mockReturnValue({ kind: 'pty', send: ptySend });
 		await expect(send({ prompt: 'ls', target: 'active', scope: 'personal' })).resolves.toEqual({ runId: null, via: 'pty' });
-		expect(ptySend).toHaveBeenCalledWith('ls');
+		expect(ptySend).toHaveBeenCalledWith('ls', undefined, { byItself: true });
 		expect(chiRunMock).not.toHaveBeenCalled();
 	});
 
@@ -130,7 +130,7 @@ describe('chi adapter (Mock contract 3)', () => {
 			runId: null,
 			via: 'pty',
 		});
-		expect(ptySend).toHaveBeenCalledWith('/release-status');
+		expect(ptySend).toHaveBeenCalledWith('/release-status', undefined, { byItself: true });
 	});
 
 	it('reports a typed reason when no engine is installed', async () => {
@@ -223,13 +223,13 @@ describe('chi adapter (Mock contract 3)', () => {
 				target: 'active',
 				scope: 'personal',
 			});
-			expect(ptySend).toHaveBeenCalledWith('Explain line1 !rm -rf ~');
+			expect(ptySend).toHaveBeenCalledWith('Explain line1 !rm -rf ~', undefined, { byItself: true });
 		});
 
 		it('a skill’s args are stripped for a PTY the same way', async () => {
 			const ptySend = agentActive();
 			await invokeSkill({ skill: 'review', args: 'a.ts\r\nb.ts', target: 'active', scope: 'personal' });
-			expect(ptySend).toHaveBeenCalledWith('/review a.ts b.ts');
+			expect(ptySend).toHaveBeenCalledWith('/review a.ts b.ts', undefined, { byItself: true });
 		});
 
 		it('refuses a Claude wrap whose agent never started (claudeSessionId undefined)', async () => {
@@ -299,7 +299,7 @@ describe('chi adapter (Mock contract 3)', () => {
 				runId: null,
 				via: 'pty',
 			});
-			expect(ptySend).toHaveBeenCalledWith('hello');
+			expect(ptySend).toHaveBeenCalledWith('hello', undefined, { byItself: true });
 		});
 
 		it('refuses while that terminal has a pending permission request', async () => {
@@ -349,20 +349,28 @@ describe('chi adapter (Mock contract 3)', () => {
 				expect(ptySend).not.toHaveBeenCalled();
 			});
 
-			it('a held PreToolUse blocks the inject too', async () => {
+			it('one the app can answer blocks too, until it is answered there', async () => {
 				const ptySend = agentActive();
-				applyAgentHook({
+				const held = {
 					ikenga_terminal_id: 's1',
-					hook_event_name: 'PreToolUse',
-					tool_use_id: 'toolu_1',
+					hook_event_name: 'PermissionRequest',
 					request_id: 'r1',
 					held: true,
 					...bash,
-				});
+				};
+				applyAgentHook(held);
+				await blocked();
+				// Nobody answered in time: the terminal still asks.
+				agentHookDecided('r1', 'ended');
+				await blocked();
+				agentHookDecided('r1', 'denied');
+				await expect(send({ prompt: 'x', target: 'active', scope: 'personal' })).resolves.toMatchObject({ via: 'pty' });
+				// Answered in the terminal instead: the tool ran.
+				applyAgentHook({ ...held, request_id: 'r2', tool_use_id: 'toolu_1' });
 				await blocked();
 				applyAgentHook({ ikenga_terminal_id: 's1', hook_event_name: 'PostToolUse', tool_use_id: 'toolu_1', ...bash });
 				await expect(send({ prompt: 'x', target: 'active', scope: 'personal' })).resolves.toMatchObject({ via: 'pty' });
-				expect(ptySend).toHaveBeenCalledTimes(1);
+				expect(ptySend).toHaveBeenCalledTimes(2);
 			});
 
 			for (const event of ['PostToolUse', 'PostToolUseFailure', 'Stop', 'SessionEnd', 'UserPromptSubmit']) {

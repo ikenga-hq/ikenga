@@ -3,10 +3,10 @@
 //   resolveTarget(target) → { send(text, context) }
 //
 // Two implementations behind one shape:
-//   • PTY inject — a `session` target with a live PTY: write the text into
-//     that PTY (`ptyWrite`, the same command `POST /iyke/terminal/send` uses),
-//     with the context PREPENDED as a comment line so a human reading the
-//     terminal sees where the text came from.
+//   • PTY inject — a `session` target with a live PTY: `terminalSay`, which
+//     gives an agent the text when it can take it, and rejects when it can't.
+//     A shell gets the context PREPENDED as a comment line, so a human reading
+//     it sees where the text came from.
 //   • Chi runtime — a `session` target with no live PTY (a headless Chi run)
 //     resumes the run (`chiResume`); a `new` / `persistent` target starts one
 //     (`chiRun`). The context is APPENDED to the prompt.
@@ -39,7 +39,6 @@ import {
 import {
 	chiResume,
 	chiRun,
-	ptyWrite,
 	type SeatActor,
 	type SeatRoute,
 	type SeatSession,
@@ -48,6 +47,7 @@ import {
 	seatsQueue,
 	seatsResolve,
 	seatsResume,
+	terminalSay,
 } from '@/lib/tauri-cmd';
 import type { ModelRole } from '@/lib/model-catalog';
 import {
@@ -70,6 +70,7 @@ import {
 	showSeatNotice,
 	vacantDispatchText,
 } from './seat-notice';
+import { isConversation, sendToConversation } from '@/shell/conversations/open';
 import { flushPendingClear } from './seat-pending';
 import { aliasSessionNumber, seatSessionNumberText, sessionNumber } from './seat-sessions';
 
@@ -85,6 +86,12 @@ export interface DispatchContext {
 
 export type ResolvedKind = 'pty' | 'chi-resume' | 'chi-run' | 'seat' | 'none';
 
+export interface SendOpts {
+	/** Nobody pressed Send: an action or an automation. It never types into a
+	 *  shell, nor into an agent that may be asking something. */
+	byItself?: boolean;
+}
+
 export interface ResolvedTarget {
 	kind: ResolvedKind;
 	/** Engine a chi run starts on (chi-run), or the seat's engine (seat). */
@@ -94,7 +101,7 @@ export interface ResolvedTarget {
 	seat?: SeatView;
 	/** Why nothing resolves — the dispatch input's disabled `title`. */
 	disabledReason?: string;
-	send: (text: string, context?: DispatchContext) => Promise<void>;
+	send: (text: string, context?: DispatchContext, opts?: SendOpts) => Promise<void>;
 }
 
 export const NO_ENGINE_REASON = 'No engine installed — open Ngwa → Store';
@@ -123,25 +130,21 @@ export function promptWithContext(text: string, ctx?: DispatchContext): string {
 	return `${text}\n\nContext: ${parts.join('; ')}`;
 }
 
-/** Terminals that run an agent TUI rather than a shell (a `wrap` spec). A
- *  leading `# …` line typed into an agent's prompt is not a comment — Claude
- *  Code, for one, reads it as an instruction — so the context line is only
- *  prepended for plain shells. */
-function isAgentTerminal(sessionId: string): boolean {
+/** The agent a terminal was opened with, or `null` for a shell. */
+export function launchedAgent(sessionId: string): string | null {
 	const tab = useTerminalStore.getState().tabs.find((t) => t.id === sessionId);
-	return Boolean(tab?.spec.wrap);
+	return tab?.spec.wrap ? (tab.spec.wrap.engine ?? 'claude') : null;
 }
 
 /** The core PTY id for a terminal session, if its PTY is live. */
-function livePtyFor(sessionId: string): { ptyId: string; persistent: boolean } | null {
+function livePtyFor(sessionId: string): string | null {
 	const pty = getPty(sessionId);
-	if (pty && !pty.exited) return { ptyId: pty.id, persistent: pty.mode === 'persistent' };
+	if (pty && !pty.exited) return pty.id;
 	const tab = useTerminalStore.getState().tabs.find((t) => t.id === sessionId);
-	if (tab?.ptyId && tab.status === 'running') {
-		return { ptyId: tab.ptyId, persistent: tab.mode === 'persistent' };
-	}
-	return null;
+	return tab?.ptyId && tab.status === 'running' ? tab.ptyId : null;
 }
+
+export const QUEUED_TEXT = 'Queued. It takes this up when it is done with what it is doing.';
 
 function engineFor(engineId: string | null): string | null {
 	return engineId ?? useShellStore.getState().defaultEngineId ?? null;
@@ -181,19 +184,17 @@ export function resolveTarget(target: CompanionTarget): ResolvedTarget {
 			if (livePtyFor(sessionId)) {
 				return {
 					kind: 'pty',
-					send: async (text, context) => {
+					send: async (text, context, opts) => {
 						// Re-resolve at send time: the PTY may have exited or respawned.
 						const live = livePtyFor(sessionId);
 						if (!live) throw new Error('That terminal is no longer running');
-						const comment = isAgentTerminal(sessionId) ? null : contextCommentLine(context);
-						const data = `${comment ? `${comment}\r` : ''}${text}\r`;
-						if (live.persistent) {
-							// Persistent PTYs live in the daemon; the Pty object routes
-							// the write there (and falls back to `ptyWrite` itself).
-							const pty = getPty(sessionId);
-							if (pty) return pty.write(data);
-						}
-						await ptyWrite(live.ptyId, data);
+						const { queued } = await terminalSay(live, {
+							text,
+							context: contextCommentLine(context),
+							launched: launchedAgent(sessionId),
+							person: !opts?.byItself,
+						});
+						if (queued) showSeatNotice(QUEUED_TEXT);
 					},
 				};
 			}
@@ -338,6 +339,11 @@ export async function dispatchToSeat(
 			}
 			case 'chi-resume': {
 				const prompt = promptWithContext(text, context);
+				// A conversation takes messages itself, and queues them while it works.
+				if (await isConversation(route.run_id)) {
+					await sendToConversation(route.run_id, prompt);
+					return;
+				}
 				if (route.busy) {
 					// §4.5: never `chi_resume` over a turn in flight. E-4: be
 					// subscribed before queueing, so a dropped text is never silent.
@@ -675,6 +681,10 @@ function describeView(view: PaneView | undefined): string | null {
 			return `terminal ${view.sessionId}`;
 		case 'scratchpad':
 			return `scratchpad ${view.name}`;
+		case 'conversation':
+			return `conversation ${view.sessionId}`;
+		case 'new':
+			return null;
 		default:
 			return view.path;
 	}

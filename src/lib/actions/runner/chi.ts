@@ -31,7 +31,7 @@
 //   liveness signal, so they are never injected into (`no-target`).
 // - Not while that terminal shows a permission prompt — Claude's own
 //   in-terminal `PermissionRequest` (tracked per tab by the store's hooks
-//   listener) or a held `PreToolUse` in the Companion queue: the inject's
+//   listener) or a `PermissionRequest` card in the Companion queue: the inject's
 //   trailing Enter would answer it (`permission-pending`).
 // - The injected text comes with every C0 control character (bar tab)
 //   stripped from each variable value before interpolation (`ptyPrompt`,
@@ -181,10 +181,10 @@ export function isNonClaudeAgent(sessionId: string): boolean {
 /** Whether terminal `sessionId` shows a permission prompt — fail-closed,
  *  either source counts:
  *  - the store's per-tab `permissionPending` (the store-level hooks
- *    listener): Claude Code's own in-terminal `PermissionRequest`, which
- *    Rust emits with no `request_id` and so never reaches the Companion
- *    queue, and a held `PreToolUse`;
- *  - a pending card in the Companion's queue (held `PreToolUse` asks). A
+ *    listener): Claude Code's own `PermissionRequest`. One that only the
+ *    terminal can answer has no `request_id`, so it never reaches the
+ *    Companion queue;
+ *  - a pending card in the Companion's queue (asks the app can answer). A
  *    pending card with no terminal id could be this one, so it counts too. */
 export function hasPendingPermission(sessionId: string): boolean {
 	const tab = useTerminalStore.getState().tabs.find((t) => t.id === sessionId);
@@ -323,7 +323,7 @@ async function sendToSeat(request: ChiSendRequest, seat: SeatAddress, retried = 
 				if (route.agent !== 'live') throw new ChiUnavailableError('no-target', NON_CLAUDE_AGENT_REASON);
 				const inject = resolveTarget({ kind: 'session', session_id: route.terminal_id });
 				if (inject.kind !== 'pty') throw new ChiUnavailableError('no-target', AGENT_NOT_LIVE_REASON);
-				await inject.send(text);
+				await inject.send(text, undefined, { byItself: true });
 				return { runId: null, via: 'pty' };
 			}
 			case 'chi-resume': {
@@ -376,7 +376,7 @@ export async function send(request: ChiSendRequest): Promise<ChiSendResult> {
 			// DEC-55 (module note). The dispatch path's own PTY write (context
 			// line omitted: the action's template is the whole message).
 			const text = guardPtyInject(request, target.kind === 'session' ? target.session_id : null);
-			await resolved.send(text);
+			await resolved.send(text, undefined, { byItself: true });
 			return { runId: null, via: 'pty' };
 		}
 		case 'chi-resume': {

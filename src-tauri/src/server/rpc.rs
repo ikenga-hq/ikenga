@@ -1,5 +1,4 @@
 use axum::extract::State;
-use axum::response::IntoResponse;
 use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,13 +10,14 @@ use super::rpc_app_lock;
 use super::rpc_backup;
 use super::rpc_claude;
 use super::rpc_exec;
+use super::rpc_changes;
 use super::rpc_files;
 use super::rpc_fs_roots;
 use super::rpc_local;
-use super::rpc_seats;
 use super::rpc_shell;
 use super::term_hooks;
 use super::AppState;
+use super::{rpc_seats, rpc_sessions};
 use crate::pty::SpawnOpts;
 
 /// Resolve a caller-supplied path against the user's FS allowlist — the same
@@ -151,7 +151,26 @@ pub async fn rpc_handler(
     access: Option<Extension<Arc<crate::access::DaemonAccess>>>,
     ctx: Option<Extension<crate::access::AccessCtx>>,
     Json(payload): Json<RpcRequest>,
-) -> impl IntoResponse {
+) -> Json<RpcResponse> {
+    if !crate::access::audit::sent::is_recorded(&payload.cmd) {
+        return serve(state, access, ctx, payload).await;
+    }
+    // On a task of its own: a phone that goes away while a message is being
+    // sent neither cuts the message short nor leaves it out of the audit log.
+    tokio::spawn(serve(state, access, ctx, payload))
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!("rpc: {e}");
+            Json(RpcResponse::error("Something went wrong in Ikenga."))
+        })
+}
+
+async fn serve(
+    state: Arc<AppState>,
+    access: Option<Extension<Arc<crate::access::DaemonAccess>>>,
+    ctx: Option<Extension<crate::access::AccessCtx>>,
+    payload: RpcRequest,
+) -> Json<RpcResponse> {
     debug!("RPC request: cmd={}", payload.cmd);
 
     // WP-C: Server-side app lock enforcement (DECIDED 2026-10-12, ENFORCE R4-6a)
@@ -246,6 +265,16 @@ pub async fn rpc_handler(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
+            // Resuming by hand a conversation that is open here: never both.
+            if let Some(sessions) = state.chi.sessions.get() {
+                if let Err(e) = sessions.let_go_for(&cmd).await {
+                    return Json(crate::access::postfilter(
+                        ctx.as_ref(),
+                        &payload.cmd,
+                        RpcResponse::error(format!("pty_spawn: {e}")),
+                    ));
+                }
+            }
             let grant = match (&settings_path, &terminal_id) {
                 (Some(path), Some(term_id)) => {
                     match state.term_hooks.wire(&state.config, term_id, path) {
@@ -322,6 +351,14 @@ pub async fn rpc_handler(
                 Err(e) => RpcResponse::error(e.to_string()),
             }
         }
+        "pty_screen" => {
+            let id = payload.args.get("id").and_then(|v| v.as_str());
+            match state.pty_manager.screen_text(id.unwrap_or_default()) {
+                Ok(text) => RpcResponse::success(text),
+                Err(e) => RpcResponse::error(format!("pty_screen: {e}")),
+            }
+        }
+        "terminal_say" => rpc_exec::terminal_say(&state, &payload.args).await,
         "pty_resize" => {
             let id = payload
                 .args
@@ -651,6 +688,23 @@ pub async fn rpc_handler(
         "chi_cancel" => rpc_local::chi_cancel(&state, &payload.args).await,
         "chi_status" => rpc_local::chi_status(&state, &payload.args).await,
         "chi_list" => rpc_local::chi_list(&state, &payload.args).await,
+        // --- Conversations (docs/chat/spec.md §6.5) ---
+        "session_create" => rpc_sessions::create(&state, ctx.as_ref(), &payload.args).await,
+        "session_models" => rpc_sessions::models(&state, &payload.args).await,
+        "session_get" => rpc_sessions::get(&state, ctx.as_ref(), &payload.args).await,
+        "session_list" => rpc_sessions::list(&state, &payload.args).await,
+        "session_rename" => rpc_sessions::rename(&state, &payload.args).await,
+        "session_archive" => rpc_sessions::archive(&state, &payload.args).await,
+        "session_delete" => rpc_sessions::delete(&state, &payload.args).await,
+        "session_search" => rpc_sessions::search(&state, ctx.as_ref(), &payload.args).await,
+        "session_open_terminal" => {
+            rpc_sessions::open_terminal(&state, ctx.as_ref(), &payload.args).await
+        }
+        "session_take_back" => {
+            rpc_sessions::take_back(&state, ctx.as_ref(), &payload.args).await
+        }
+        "session_continue" => rpc_sessions::continue_here(&state, &payload.args).await,
+        "session_events" => rpc_sessions::events(&state, ctx.as_ref(), &payload.args).await,
         "agent_ops_list_jobs" => rpc_local::agent_ops_list_jobs(&state).await,
         "agent_ops_tail_run" => rpc_local::agent_ops_tail_run(&state, &payload.args).await,
         "agent_ops_upsert_job" => rpc_local::agent_ops_upsert_job(&state, &payload.args).await,
@@ -694,6 +748,7 @@ pub async fn rpc_handler(
         "project_inventory" => rpc_shell::project_inventory(&state, &payload.args).await,
         "project_skills_list" => rpc_shell::project_skills_list(&state, &payload.args).await,
         "project_artifacts_walk" => rpc_shell::project_artifacts_walk(&state, &payload.args).await,
+        "project_artifacts_scan" => rpc_shell::project_artifacts_scan(&state, &payload.args).await,
         "project_scaffold_claude" => rpc_shell::project_scaffold_claude(&state, &payload.args),
         "activity_sections_list" => rpc_shell::activity_sections_list(&state).await,
         "activity_sections_create" => {
@@ -779,6 +834,15 @@ pub async fn rpc_handler(
         // (https-only public sources, scrubbed env, deadlines, vetted trees).
         // Left allowlisted: `oba_install_local` (an unconfined read source) —
         // see `desktop_only.toml`.
+        "claude_permission_always_offer" => {
+            rpc_claude::claude_permission_always_offer(&state, &payload.args).await
+        }
+        "claude_permission_rules_read" => {
+            rpc_claude::claude_permission_rules_read(&state, &payload.args).await
+        }
+        "claude_permission_rule_edit" => {
+            rpc_claude::claude_permission_rule_edit(&state, &payload.args).await
+        }
         "claude_store_list" => rpc_claude::claude_store_list(&state, &payload.args).await,
         "claude_store_import" => rpc_claude::claude_store_import(&state, &payload.args).await,
         "claude_primitive_enable" => {
@@ -848,6 +912,7 @@ pub async fn rpc_handler(
         "fs_trash" => rpc_files::fs_trash(&state, &payload.args).await,
         "fs_list" => rpc_files::fs_list(&state, &payload.args).await,
         "fs_kind" => rpc_files::fs_kind(&state, &payload.args).await,
+        "fs_stat" => rpc_files::fs_stat(&state, &payload.args).await,
         "fs_mime" => rpc_files::fs_mime(&state, &payload.args),
         "fs_search" => rpc_files::fs_search(&state, &payload.args).await,
         "fs_rename" => rpc_files::fs_rename(&state, &payload.args).await,
@@ -891,6 +956,27 @@ pub async fn rpc_handler(
         "atelier_file_write" => rpc_files::atelier_file_write(&state, &payload.args),
         "action_git_branch" => rpc_files::action_git_branch(&state, &payload.args).await,
         "git_status" => rpc_files::git_status(&state, &payload.args).await,
+        // Changes tab (`server::rpc_changes`). The four `commit` arms are
+        // owner-class: they run the project's hooks.
+        "changes_view" => rpc_changes::view(&state, &payload.args).await,
+        "changes_file" => rpc_changes::file(&state, &payload.args).await,
+        "changes_commits_since" => rpc_changes::commits_since(&state, &payload.args).await,
+        "changes_show_commit" => rpc_changes::show_commit(&state, &payload.args).await,
+        "changes_copies" => rpc_changes::list_copies(&state, &payload.args).await,
+        "changes_stage" => rpc_changes::stage(&state, ctx.as_ref(), &payload.args).await,
+        "changes_revert" => rpc_changes::revert(&state, ctx.as_ref(), &payload.args).await,
+        "changes_restore" => rpc_changes::restore(&state, ctx.as_ref(), &payload.args).await,
+        "changes_start_tracking" => rpc_changes::start_tracking(&state, &payload.args).await,
+        "changes_commit" => rpc_changes::commit(&state, &payload.args).await,
+        "changes_commit_progress" => rpc_changes::commit_progress(&state, &payload.args).await,
+        "changes_commit_stop" => rpc_changes::commit_stop(&state, &payload.args).await,
+        "changes_last_by" => rpc_changes::last_by(&state, &payload.args).await,
+        "changes_delete_copies" => rpc_changes::delete_copies(&state, &payload.args).await,
+        "changes_copies_everywhere" => rpc_changes::copies_everywhere(&state).await,
+        "changes_delete_left_copies" => {
+            rpc_changes::delete_left_copies(&state, &payload.args).await
+        }
+        "changes_undo_commit" => rpc_changes::undo_commit(&state, &payload.args).await,
 
         // --- Pin screenshots, agent-config scaffold, pkg manifest / workspace
         //     / scaffold helpers (WP-19 slice 8) ---
@@ -1001,6 +1087,11 @@ pub async fn rpc_handler(
         | "access_policy_set_owner_approval"
         | "access_invite_issue"
         | "access_invite_revoke"
+        | "access_file_link_create"
+        | "access_file_links_list"
+        | "access_file_link_revoke"
+        | "access_file_links_admin_list"
+        | "access_file_link_admin_revoke"
         | "access_shares_list"
         | "access_audit_list"
         | "access_audit_verify"
@@ -1045,6 +1136,14 @@ pub async fn rpc_handler(
             }))
         }
 
+        // --- box-files WP-15: outside file links ---
+        //
+        // `internal` (only the T1 broker's own call reaches it): resolve a
+        // path this account wants to publish by an outside link, against
+        // this child's own unnarrowed guard (06-file-links §4.1). Blocking
+        // fs work, so it runs on the blocking pool.
+        "file_link_resolve" => super::file_link_resolve::arm(&state, &payload.args).await,
+
         // --- Unknown Command Fallback ---
         other => {
             debug!("Unimplemented or pass-through RPC command: {other}");
@@ -1053,6 +1152,18 @@ pub async fn rpc_handler(
             ))
         }
     };
+
+    // §6.5 `dispatch.sent`. T0 only: a principal child has no store, and the
+    // broker in front of it writes the row (`access::audit::sent`).
+    if let (true, Some(ctx)) = (res.ok, ctx.as_ref()) {
+        crate::access::audit::sent::on_command(
+            access.as_deref().and_then(|a| a.store()),
+            ctx,
+            &payload.cmd,
+            &payload.args,
+            res.data.as_ref().unwrap_or(&Value::Null),
+        );
+    }
 
     // G-ACCESS §9.2 post-hook: share filtering (WP-76) and the permission
     // rows' `can_decide` / `waiting_on` (WP-75).

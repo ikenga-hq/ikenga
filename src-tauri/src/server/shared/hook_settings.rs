@@ -7,26 +7,48 @@
 //! the desktop bakes the bridge bearer into each command, the daemon points
 //! curl at a 0600 header file so the per-terminal secret never appears in a
 //! process argument list another user could read. Everything else (the event
-//! list, the matcher shapes, and the nested timeouts of the held
-//! `PreToolUse` gate) is one copy here so the two cannot drift.
+//! list, the matcher shapes, the nested timeouts of a held request, and what
+//! the receiver answers one with) is one copy here so the two cannot drift.
+//!
+//! # Answering from Ikenga
+//!
+//! Claude Code runs its `PermissionRequest` hook when it is about to ask, and
+//! keeps its own prompt usable in the terminal while the hook waits. With
+//! [`ANSWER_KEY`] on, the receiver parks that hook's reply for
+//! [`GATE_HOLD_SECS`] so Allow and Deny can come from the app. It decides only
+//! what someone decided: on a timeout, or when the terminal was answered
+//! first, the reply carries **no** decision and the prompt stays as it was.
 
 use std::path::Path;
 
 use serde_json::json;
 
-/// How long the receiver parks a held `PreToolUse` response waiting for a
+/// How long the receiver parks a held `PermissionRequest` reply waiting for a
 /// human decision (ikenga#154). Must stay strictly below
 /// [`GATE_CURL_MAX_TIME_SECS`].
-pub const GATE_HOLD_SECS: u64 = 30;
+///
+/// Five minutes, because the person answering may be reached by Web Push: the
+/// phone has to buzz, be picked up and unlocked, and the app opened. It is the
+/// same wait a Claude Code ACP ask already gets (`PERMISSION_TIMEOUT_SECS`,
+/// `engines::claude_code::server`), so both kinds of ask live equally long. It
+/// also fits, unclamped, inside the two things that cap an ask's life at ten
+/// minutes: the push TTL (`push::PushKind::ttl_secs`) and the desktop→daemon
+/// relay (`RELAY_MAX_TTL_MS`). Nobody answering decides nothing.
+///
+/// The browser's idea of a live ask, `HOOK_GATE_ANSWERABLE_MS` in
+/// `src/shell/notifications/actions.ts`, follows this value (a test there
+/// reads it from this file).
+pub const GATE_HOLD_SECS: u64 = 5 * 60;
 
-/// `curl --max-time` for the gateable `PreToolUse` hook. Must outlast the
+/// `curl --max-time` for the `PermissionRequest` hook. Must outlast the
 /// hold so the decision actually reaches Claude Code, and stay below the hook
 /// timeout so curl is not killed mid-read.
-pub const GATE_CURL_MAX_TIME_SECS: u32 = 35;
+pub const GATE_CURL_MAX_TIME_SECS: u32 = 310;
 
-/// Explicit Claude Code hook timeout for `PreToolUse`. Claude Code defaults to
-/// 60s; we set it so the whole chain is declared in one place.
-pub const GATE_HOOK_TIMEOUT_SECS: u32 = 40;
+/// Explicit Claude Code hook timeout for `PermissionRequest`. Claude Code's own
+/// default varies by version (60s in older ones, shorter than the hold); we set
+/// it so the whole chain is declared in one place.
+pub const GATE_HOOK_TIMEOUT_SECS: u32 = 320;
 
 /// `curl --max-time` for every hook that answers immediately.
 pub const FAST_HOOK_MAX_TIME_SECS: u32 = 2;
@@ -53,6 +75,37 @@ pub const HOOK_EVENTS: &[&str] = &[
     "Stop",
     "PostToolUseFailure",
 ];
+
+/// The setting behind "Answer from Ikenga" (Settings › Permissions), one for
+/// every terminal. Off unless it says `true`.
+pub const ANSWER_KEY: &str = "permissions.answer_from_ikenga";
+
+pub fn answers_from_ikenga(setting: Option<&str>) -> bool {
+    matches!(setting, Some("true") | Some("1"))
+}
+
+/// Whether Allow or Deny is a whole answer to this request. A question with
+/// choices, or a plan to pick a mode for, is answered in its terminal.
+pub fn can_answer(tool_name: Option<&str>) -> bool {
+    !matches!(tool_name, Some("AskUserQuestion") | Some("ExitPlanMode"))
+}
+
+/// What the receiver replies to a `PermissionRequest`: the decision someone
+/// made, or nothing decided, which leaves the terminal's prompt to it.
+pub fn request_reply(allowed: Option<bool>) -> serde_json::Value {
+    let decision = match allowed {
+        None => return json!({ "continue": true }),
+        Some(true) => json!({ "behavior": "allow" }),
+        Some(false) => json!({ "behavior": "deny", "message": "Denied in Ikenga." }),
+    };
+    json!({
+        "continue": true,
+        "hookSpecificOutput": {
+            "hookEventName": "PermissionRequest",
+            "decision": decision,
+        },
+    })
+}
 
 /// How a hook command proves who it is.
 pub enum Auth<'a> {
@@ -89,14 +142,14 @@ pub fn build(w: &Wiring<'_>) -> serde_json::Value {
     // that hangs stalls the session.
     //
     // The budget is NOT uniform, and the ordering is load-bearing. A held
-    // `PreToolUse` gate parks the HTTP response for up to `GATE_HOLD_SECS`
+    // `PermissionRequest` parks the HTTP response for up to `GATE_HOLD_SECS`
     // while a human decides, so the three timeouts must nest strictly:
     //
-    //     receiver hold (30s)  <  curl --max-time (35s)  <  hook timeout (40s)
+    //     receiver hold (300s)  <  curl --max-time (310s)  <  hook timeout (320s)
     //
-    // If curl gives up first it exits non-zero with empty stdout and Claude
-    // Code proceeds with the tool call — the gate silently does nothing. If
-    // Claude Code's own hook timeout fires first it kills curl, same outcome.
+    // If curl gives up first it exits non-zero with empty stdout, and an Allow
+    // or Deny given in the app never arrives. If Claude Code's own hook
+    // timeout fires first it kills curl, same outcome.
     // Every other hook keeps the tight 2s budget.
     let auth = match &w.auth {
         Auth::Bearer(token) => format!("-H 'Authorization: Bearer {token}'"),
@@ -127,9 +180,10 @@ pub fn build(w: &Wiring<'_>) -> serde_json::Value {
 
     let hook_block = json!([{ "type": "command", "command": post(w.hook_path) }]);
 
-    // `PreToolUse` is the only gateable event, so it is the only one that gets
-    // the wide budget plus an explicit `timeout` (Claude Code defaults to 60s,
-    // which would outlive curl and leave the hold un-answered).
+    // `PermissionRequest` is the only event that is ever held, so it is the
+    // only one that gets the wide budget plus an explicit `timeout` (an older
+    // Claude Code defaults to 60s, which would kill curl long before the hold
+    // is answered). `PreToolUse` runs before every tool call and stays fast.
     let gate_block = json!([{
         "type": "command",
         "command": post_with(w.hook_path, GATE_CURL_MAX_TIME_SECS),
@@ -150,7 +204,7 @@ pub fn build(w: &Wiring<'_>) -> serde_json::Value {
                 | "PermissionRequest"
                 | "PreCompact"
         ) {
-            let hooks = if *event == "PreToolUse" {
+            let hooks = if *event == "PermissionRequest" {
                 &gate_block
             } else {
                 &hook_block
@@ -182,6 +236,58 @@ mod tests {
     fn the_gate_timeouts_nest() {
         assert!((GATE_HOLD_SECS as u32) < GATE_CURL_MAX_TIME_SECS);
         assert!(GATE_CURL_MAX_TIME_SECS < GATE_HOOK_TIMEOUT_SECS);
+    }
+
+    /// Only the request itself waits; every tool call would, on `PreToolUse`.
+    #[test]
+    fn only_a_permission_request_gets_the_long_budget() {
+        let doc = build(&Wiring {
+            base_url: "http://127.0.0.1:1",
+            hook_path: "/h",
+            statusline_path: "/s",
+            auth: Auth::Bearer("t"),
+            terminal_id: Some("t1"),
+        });
+        for event in HOOK_EVENTS {
+            let hook = &doc["hooks"][*event][0]["hooks"][0];
+            let long = *event == "PermissionRequest";
+            let max = if long { GATE_CURL_MAX_TIME_SECS } else { FAST_HOOK_MAX_TIME_SECS };
+            assert!(
+                hook["command"].as_str().unwrap().contains(&format!("--max-time {max} ")),
+                "{event}: {hook}"
+            );
+            assert_eq!(hook["timeout"].is_number(), long, "{event}");
+        }
+    }
+
+    #[test]
+    fn nobody_answering_decides_nothing() {
+        assert_eq!(request_reply(None), json!({ "continue": true }));
+        let allow = request_reply(Some(true));
+        assert_eq!(allow["hookSpecificOutput"]["hookEventName"], "PermissionRequest");
+        assert_eq!(allow["hookSpecificOutput"]["decision"], json!({ "behavior": "allow" }));
+        let deny = request_reply(Some(false));
+        assert_eq!(deny["hookSpecificOutput"]["decision"]["behavior"], "deny");
+        // Denying one request never ends the session.
+        assert_eq!(deny["continue"], true);
+    }
+
+    #[test]
+    fn answering_from_ikenga_is_off_until_turned_on() {
+        assert!(!answers_from_ikenga(None));
+        assert!(!answers_from_ikenga(Some("false")));
+        assert!(answers_from_ikenga(Some("true")));
+        assert!(can_answer(Some("Bash")) && can_answer(None));
+        assert!(!can_answer(Some("AskUserQuestion")) && !can_answer(Some("ExitPlanMode")));
+    }
+
+    /// Someone answering a push needs minutes, and the push must live as long
+    /// as the ask does: a hold past the push's TTL cap would leave an
+    /// answerable ask whose notification was already dropped.
+    #[test]
+    fn the_hold_is_minutes_and_fits_the_push_ttl() {
+        assert!(GATE_HOLD_SECS >= 2 * 60);
+        assert!(GATE_HOLD_SECS <= crate::server::push::PushKind::Permission.ttl_secs() as u64);
     }
 
     #[test]

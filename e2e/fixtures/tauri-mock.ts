@@ -30,6 +30,17 @@ import type { Page } from '@playwright/test';
  *  is matched by its JSON (e.g. SQLite `values` `["terminal.tabs"]`). */
 export type MockResponses = Record<string, unknown>;
 
+/** What `project_artifacts_scan` answers for a project with these artifacts. */
+export const artifactScan = (rows: unknown[], more: object = {}) => ({
+	root: 'read',
+	rows,
+	stopped_early: false,
+	looked_at: rows.length,
+	unreadable: [],
+	unreadable_count: 0,
+	...more,
+});
+
 export interface TauriMockOptions {
 	/** Merged over `DEFAULT_RESPONSES`. */
 	responses?: MockResponses;
@@ -186,10 +197,12 @@ export const DEFAULT_RESPONSES: MockResponses = {
 	// Pkg kernel snapshot (rail pkg entries, sidebar pkg menus)
 	pkg_kernel_status: MOCK_KERNEL_STATUS,
 	pkg_list_installed: [],
+	notifications_list: [],
 	// PTY — the frame never needs a live pty to render; spawn hands back a
 	// stable id so a terminal tab can mount without a host.
 	pty_spawn: 'e2e-pty-1',
 	pty_write: null,
+	terminal_say: { queued: false },
 	pty_resize: null,
 	pty_kill: null,
 	pty_list: [],

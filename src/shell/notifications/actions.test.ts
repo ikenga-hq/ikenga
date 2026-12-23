@@ -4,6 +4,8 @@
 // (`src-tauri/src/notifications/producers.rs`) plus the no-action /
 // unknown-kind fallbacks.
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NotificationRow } from '@/lib/tauri-cmd';
 
@@ -99,7 +101,7 @@ describe('notificationActionButtons', () => {
 			}),
 			NOW
 		);
-		expect(buttons.map((b) => b.label)).toEqual(['Allow once', 'Deny']);
+		expect(buttons.map((b) => b.label)).toEqual(['Allow once', 'Deny', 'Open terminal']);
 		expect(buttons[0]?.variant).toBe('primary');
 		expect(buttons[1]?.variant).toBe('ghost');
 
@@ -108,6 +110,28 @@ describe('notificationActionButtons', () => {
 		buttons[1]?.run();
 		expect(mocks.permissionDecide).toHaveBeenLastCalledWith(1, 'deny');
 		await Promise.resolve();
+		expect(mocks.iykeFetch).not.toHaveBeenCalled();
+	});
+
+	it('a conversation ask is answerable until its own deadline, and never through the hooks route', async () => {
+		const ask = row({
+			kind: 'permission',
+			action: {
+				kind: 'permission.decide',
+				via: 'session',
+				requestId: 'req-1',
+				sessionId: 's-1',
+				expiresAtMs: NOW + 1000,
+			},
+			createdAt: NOW - 20 * 60_000,
+		});
+		const buttons = notificationActionButtons(ask, NOW);
+		expect(buttons.map((b) => b.label)).toEqual(['Allow once', 'Deny']);
+		expect(notificationActionButtons(ask, NOW + 1000)).toEqual([]);
+		mocks.permissionDecide.mockRejectedValueOnce(new Error('internal: not running'));
+		buttons[1]?.run();
+		expect(mocks.permissionDecide).toHaveBeenLastCalledWith(1, 'deny');
+		await new Promise((r) => setTimeout(r));
 		expect(mocks.iykeFetch).not.toHaveBeenCalled();
 	});
 
@@ -231,6 +255,17 @@ describe('notificationActionButtons', () => {
 		);
 	});
 
+	it('keeps Allow / Deny up for the whole backend hold (GATE_HOLD_SECS)', () => {
+		const rust = readFileSync(
+			join(process.cwd(), 'src-tauri/src/server/shared/hook_settings.rs'),
+			'utf8'
+		);
+		const factors = /GATE_HOLD_SECS: u64 = ([\d* ]+);/.exec(rust)?.[1].split('*').map(Number) ?? [];
+		const holdMs = factors.reduce((a, b) => a * b, 1) * 1000;
+		expect(holdMs).toBeGreaterThanOrEqual(60_000);
+		expect(HOOK_GATE_ANSWERABLE_MS).toBeGreaterThan(holdMs);
+	});
+
 	it('isPermissionAskLive: read-but-pending stays live; an older row without resolvedAt uses read state', () => {
 		expect(isPermissionAskLive(row({ readAt: 500, resolvedAt: null }), NOW)).toBe(true);
 		const legacy = row({ readAt: 500 });
@@ -239,6 +274,16 @@ describe('notificationActionButtons', () => {
 		const legacyUnread = row({});
 		delete (legacyUnread as Partial<NotificationRow>).resolvedAt;
 		expect(isPermissionAskLive(legacyUnread, NOW)).toBe(true);
+	});
+
+	it('a request mirrored from a desktop can be answered until its own deadline', () => {
+		const mirrored = (expiresAtMs: number) =>
+			row({
+				action: { kind: 'permission.decide', via: 'relay', key: 'permission:session:s:r', expiresAtMs },
+			});
+		const later = NOW + 60 * 60_000;
+		expect(isPermissionAskLive(mirrored(later + 1), later)).toBe(true);
+		expect(isPermissionAskLive(mirrored(later), later)).toBe(false);
 	});
 
 	it('an ACP ask is answerable inline while the round-trip waits (WP-75), then open-only', () => {
@@ -251,12 +296,11 @@ describe('notificationActionButtons', () => {
 		const live = notificationActionButtons(row({ kind: 'permission', action: acp }), NOW);
 		expect(live.map((b) => b.label)).toEqual([
 			'Allow once',
-			'Always for this project',
 			'Deny',
 			'Open thread',
 		]);
-		live[1]?.run();
-		expect(mocks.permissionDecide).toHaveBeenCalledWith(1, 'allow_always_project');
+		live[0]?.run();
+		expect(mocks.permissionDecide).toHaveBeenCalledWith(1, 'allow_once');
 
 		const buttons = notificationActionButtons(
 			row({ kind: 'permission', action: acp, resolvedAt: 500 }),
@@ -372,7 +416,7 @@ describe('notificationActionButtons', () => {
 			expect(mocks.requestWslFix).toHaveBeenCalledWith('repair_dns', 'Ubuntu')
 		);
 		buttons[1]?.run();
-		expect(mocks.navigateFocused).toHaveBeenCalledWith('/settings/engines');
+		expect(mocks.navigateFocused).toHaveBeenCalledWith('/settings/terminal?show=wsl-health');
 	});
 
 	it('fix.wsl_network for the default distro asks for "default", never null', async () => {
@@ -421,7 +465,7 @@ describe('notificationActionButtons', () => {
 		const buttons = notificationActionButtons(row({ kind: 'invite', action: null }));
 		expect(buttons.map((b) => b.label)).toEqual(['Open People']);
 		buttons[0]?.run();
-		expect(mocks.navigateFocused).toHaveBeenCalledWith('/settings/people');
+		expect(mocks.navigateFocused).toHaveBeenCalledWith('/settings/members');
 	});
 
 	it('no action and a non-invite kind renders no buttons', () => {

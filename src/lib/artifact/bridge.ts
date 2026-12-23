@@ -363,14 +363,20 @@ async function makePickPayload(
 	clientX: number,
 	clientY: number
 ): Promise<M.PickPayload> {
-	const [shot, pos] = await Promise.all([capturePng(el), Promise.resolve(computePosition(el))]);
+	const pos = computePosition(el);
+	// The picture only helps. A page whose parts can't be drawn, or take long to,
+	// can be commented on all the same.
+	const shot = await Promise.race([
+		capturePng(el),
+		new Promise<null>((done) => setTimeout(() => done(null), 1500)),
+	]).catch(() => null);
 	return {
 		selector: deriveSelector(el),
 		positionX: pos.x,
 		positionY: pos.y,
-		screenshotBase64: shot.base64,
-		screenshotWidth: shot.width,
-		screenshotHeight: shot.height,
+		screenshotBase64: shot?.base64 ?? '',
+		screenshotWidth: shot?.width ?? 0,
+		screenshotHeight: shot?.height ?? 0,
 		elementLabel: labelFor(el),
 		clientX,
 		clientY,
@@ -432,7 +438,7 @@ function setupHostBridge(themeHandle: ThemeHandle): void {
 	function stopTextEdit(): void {
 		const cur = editingRef.current;
 		if (cur) {
-			cur.el.innerHTML = cur.originalHtml;
+			// The host already has the text (`text-edit-change`), so it stays.
 			cur.el.contentEditable = 'inherit';
 			editingRef.current = null;
 		}
@@ -516,6 +522,8 @@ function setupHostBridge(themeHandle: ThemeHandle): void {
 				return;
 			}
 			case 'start-text-edit': {
+				// Sent again when the page says it's ready: once is enough.
+				if (textClickHandler) return;
 				stopHover();
 				hoverHandler = (ev: MouseEvent) => {
 					const el = elementFromEventTarget(ev);
@@ -644,6 +652,13 @@ function setupHostBridge(themeHandle: ThemeHandle): void {
 				postToHost({ kind: 'text-edit-cancel', selector: cur.selector });
 				return;
 			}
+			if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.isComposing) {
+				// A new block inside a paragraph is not valid: read back from the
+				// file it would be a different page.
+				e.preventDefault();
+				document.execCommand('insertLineBreak');
+				return;
+			}
 			if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
 				e.preventDefault();
 				const newHtml = cur.el.innerHTML;
@@ -656,6 +671,21 @@ function setupHostBridge(themeHandle: ThemeHandle): void {
 					originalHtml: cur.originalHtml,
 				});
 			}
+		},
+		true
+	);
+
+	document.addEventListener(
+		'input',
+		() => {
+			const cur = editingRef.current;
+			if (!cur) return;
+			postToHost({
+				kind: 'text-edit-change',
+				selector: cur.selector,
+				innerHtml: cur.el.innerHTML,
+				originalHtml: cur.originalHtml,
+			});
 		},
 		true
 	);

@@ -36,8 +36,11 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("pty_terminal_list", req!(owner[Sessions])),
     ("pty_foreground", req!(owner[Sessions])),
     ("pty_foreground_snapshot", req!(owner[Sessions])),
+    // What `/ws/pty` shows.
+    ("pty_screen", req!(owner[Sessions])),
     ("pty_spawn", req!(owner[Dispatch])),
     ("pty_write", req!(owner[Dispatch])),
+    ("terminal_say", req!(owner[Dispatch])),
     ("pty_resize", req!(owner[Dispatch])),
     ("pty_kill", req!(owner[Dispatch])),
     // Claude terminal hooks (gap audit rank 11). Owner class: these are about
@@ -52,6 +55,7 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("fs_read", req!(shared[Files])),
     ("fs_list", req!(shared[Files])),
     ("fs_kind", req!(shared[Files])),
+    ("fs_stat", req!(shared[Files])),
     ("fs_mime", req!(shared[Files])),
     ("fs_search", req!(shared[Files])),
     ("fs_roots_list", req!(owner[Files])),
@@ -136,6 +140,22 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("chi_run", req!(owner[Dispatch])),
     ("chi_resume", req!(owner[Dispatch])),
     ("chi_cancel", req!(owner[Dispatch])),
+    // ── conversations (docs/chat/spec.md §9): a share reads the ones inside
+    // its project; it never starts or changes one. ──
+    ("session_get", req!(shared[Sessions])),
+    ("session_list", req!(shared[Sessions])),
+    ("session_events", req!(shared[Sessions])),
+    ("session_search", req!(shared[Sessions])),
+    ("session_create", req!(owner[Dispatch])),
+    ("session_models", req!(owner[Dispatch])),
+    ("session_rename", req!(owner[Dispatch])),
+    ("session_archive", req!(owner[Dispatch])),
+    ("session_delete", req!(owner[Dispatch])),
+    // The terminal's own rules apply there, but whoever may dispatch can
+    // open a terminal with the engine in it anyway (`pty_spawn`).
+    ("session_open_terminal", req!(owner[Dispatch])),
+    ("session_take_back", req!(owner[Dispatch])),
+    ("session_continue", req!(owner[Dispatch])),
     // ── Chi seats (owner-class: a share never reaches the seat store) ──
     ("seats_list", req!(owner[Sessions])),
     ("seats_get", req!(owner[Sessions])),
@@ -170,6 +190,7 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("project_inventory", req!(shared[Files])),
     ("project_skills_list", req!(shared[Files])),
     ("project_artifacts_walk", req!(shared[Files])),
+    ("project_artifacts_scan", req!(shared[Files])),
     ("project_create", req!(owner[Settings])),
     ("project_update", req!(owner[Settings])),
     ("project_archive", req!(owner[Settings])),
@@ -226,6 +247,11 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("claude_primitive_disable_for", req!(shared[Install])),
     ("claude_primitive_remove_for", req!(shared[Install])),
     ("claude_store_import", req!(owner[Install])),
+    // Settings › Permissions: a rule lets every later session act without
+    // asking, so changing one takes both.
+    ("claude_permission_always_offer", req!(owner[Settings])),
+    ("claude_permission_rules_read", req!(owner[Settings])),
+    ("claude_permission_rule_edit", req!(owner[Settings, Approve])),
     ("claude_primitive_enable", req!(owner[Install])),
     ("claude_primitive_disable", req!(owner[Install])),
     ("claude_primitive_remove", req!(owner[Install])),
@@ -299,6 +325,28 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("action_git_branch", req!(shared[Files])),
     ("git_status", req!(shared[Files])),
     ("atelier_file_write", req!(shared[Files, Dispatch])),
+    // Changes tab. Staging and reverting are writes (P-2, as `fs_write`).
+    // Committing runs the project's hooks as the serving principal, and a
+    // member who can write files can write a hook, so it is owner-class like
+    // `action_exec`.
+    ("changes_view", req!(shared[Files])),
+    ("changes_file", req!(shared[Files])),
+    ("changes_commits_since", req!(shared[Files])),
+    ("changes_show_commit", req!(shared[Files])),
+    ("changes_copies", req!(shared[Files])),
+    ("changes_stage", req!(shared[Files, Dispatch])),
+    ("changes_revert", req!(shared[Files, Dispatch])),
+    ("changes_restore", req!(shared[Files, Dispatch])),
+    ("changes_start_tracking", req!(shared[Files, Dispatch])),
+    ("changes_commit", req!(owner[Files, Dispatch])),
+    ("changes_commit_progress", req!(owner[Files])),
+    ("changes_commit_stop", req!(owner[Files, Dispatch])),
+    ("changes_undo_commit", req!(owner[Files, Dispatch])),
+    ("changes_last_by", req!(shared[Files])),
+    // The copies are what a member's revert can be undone from.
+    ("changes_delete_copies", req!(owner[Files, Dispatch])),
+    ("changes_copies_everywhere", req!(owner[Files])),
+    ("changes_delete_left_copies", req!(owner[Files, Dispatch])),
     // ── slice 8 ──
     ("pin_screenshot_write", req!(shared[Files])),
     ("scaffold_agent_config", req!(owner[Settings])),
@@ -344,6 +392,12 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("access_policy_set_owner_approval", req!(access)),
     ("access_invite_issue", req!(access)),
     ("access_invite_revoke", req!(access)),
+    // ── outside file links (box-files WP-15) ──
+    ("access_file_link_create", req!(access)),
+    ("access_file_links_list", req!(access)),
+    ("access_file_link_revoke", req!(access)),
+    ("access_file_links_admin_list", req!(access)),
+    ("access_file_link_admin_revoke", req!(access)),
     ("access_shares_list", req!(access)),
     ("access_audit_list", req!(access)),
     ("access_audit_verify", req!(access)),
@@ -367,6 +421,9 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("outbox_approvals_status", req!(access)),
     // WP-P9: the broker's cross-principal open-terminal count.
     ("server_open_terminals", req!(internal)),
+    // box-files WP-15: the broker asks the creator's own child to resolve a
+    // path for an outside link (06-file-links §4.1).
+    ("file_link_resolve", req!(internal)),
     ("permission_relay_put", req!(operator)),
     ("permission_relay_take", req!(operator)),
     ("permission_relay_resolve", req!(operator)),

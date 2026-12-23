@@ -1,8 +1,8 @@
-// WP-76: D-05 `members` / `members-shared` / `share-kola` / `policies`
-// (G-ACCESS §4, §4.5.5, §7.2, §11.2 D-9, D-11, D-12, D-15, D-16).
+// People, one person, inviting and roles (G-ACCESS §4, §4.5.5, §7.2): what each
+// page shows, and what it may say when a read or a change didn't work.
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
 	accessStatus: vi.fn(),
@@ -16,39 +16,36 @@ const mocks = vi.hoisted(() => ({
 	accessPolicySetCell: vi.fn(),
 	accessPolicySetOwnerApproval: vi.fn(),
 	accessSharesList: vi.fn(),
+	accessDevicesList: vi.fn(),
+	accessRoutingGet: vi.fn(),
+	accessFileLinksAdminList: vi.fn(),
 }));
 
 vi.mock('@/lib/access/client', async (orig) => ({
 	...(await orig<typeof import('@/lib/access/client')>()),
 	...mocks,
 }));
-vi.mock('./frame', async (orig) => ({
-	...(await orig<typeof import('./frame')>()),
-	PeopleHeader: () => null,
-}));
+vi.mock('@tanstack/react-router', async () => (await import('./test-router')).linkOnly);
 
+import { CAPS } from '@/lib/access/caps.gen';
 import type { AccessStatus } from '@/lib/access/client';
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { Project } from '@/lib/tauri-cmd';
+import { setShareMode } from '@/lib/transport';
 
+import { InviteDialog, inviteArgs, inviteProblems } from './invite-dialog';
+import { MembersTab } from './members';
 import {
-	expiryLabel,
 	type MembersList,
-	MembersTab,
-	membersMode,
 	NO_FOLDER_REASON,
 	personName,
+	type Roles,
+	roleSentence,
 	SOLO_DISABLED_REASON,
 	shareDisabledReason,
-} from './members';
-import {
-	cellEditable,
-	defaultMatrix,
-	PoliciesTab,
-	roleCount,
-	SECRETS_STILL_GO_TO_YOU,
-} from './policies';
-import { issueBlocker, NEEDS_ACCOUNT_COPY, ShareKolaSheet, seeList } from './share-kola-sheet';
+} from './members-model';
+import { cellEditable, defaultMatrix, type Matrix, PoliciesTab } from './policies';
+import { setSearch } from './test-router';
 
 const OWNER = '01890a5d-ac96-774b-bcce-b302099a8057';
 
@@ -113,21 +110,29 @@ const LIST: MembersList = {
 	],
 };
 
+beforeEach(() => {
+	setSearch({});
+	mocks.accessStatus.mockResolvedValue(t1Status());
+	mocks.accessMembersList.mockResolvedValue(LIST);
+	mocks.accessSharesList.mockResolvedValue([]);
+	mocks.accessPolicyGet.mockResolvedValue({
+		matrix: defaultMatrix(),
+		ownerApprovalRequired: true,
+	});
+	mocks.accessRoutingGet.mockResolvedValue({ mode: 'any_approve', deviceId: null });
+});
 afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
+	setShareMode(null);
 });
 
-describe('members model', () => {
-	it('labels expiries and people', () => {
-		expect(expiryLabel(null, 0)).toBeNull();
-		expect(expiryLabel(4 * 86_400_000, 0)).toBe('expires in 4 d');
-		expect(expiryLabel(90 * 60_000, 0)).toBe('expires in 2 h');
-		expect(expiryLabel(10, 20)).toBe('expired');
-		expect(personName({ username: null, principalId: OWNER })).toBe('01890a5d…');
+describe('who may do what', () => {
+	it('names people the server has no username for', () => {
+		expect(personName({ username: null, principalId: OWNER })).toBe('Account 01890a5d');
 	});
 
-	it('decides the Share kola blocker, T0 first so the desktop never changes', () => {
+	it('decides who may invite, one computer first', () => {
 		const base = {
 			tier: 't1' as const,
 			adminStrength: true,
@@ -142,76 +147,224 @@ describe('members model', () => {
 			SOLO_DISABLED_REASON
 		);
 		expect(shareDisabledReason({ ...base, adminStrength: false, hasFolder: false })).toBe(
-			'Needs a password session or a Full device'
+			'Sign in with your password, or use a device with full control.'
 		);
 		// Status not loaded yet: not a blocker.
 		expect(shareDisabledReason({ ...base, adminStrength: null })).toBeNull();
 		expect(shareDisabledReason({ ...base, inShare: true, shareRole: 'reviewer' })).toBe(
-			'Only the Owner and Operators can invite'
+			'Only the owner and operators can invite people.'
 		);
 		expect(
 			shareDisabledReason({ ...base, inShare: true, shareRole: 'operator', hasFolder: false })
 		).toBeNull();
 	});
 
-	it('is solo on T0 and on T1 with nobody shared', () => {
-		expect(membersMode('t0', LIST)).toBe('solo');
-		expect(membersMode('t1', { ...LIST, members: [], invites: [] })).toBe('solo');
-		expect(membersMode('t1', LIST)).toBe('shared');
+	const roles = (ownerApproval = true, change?: (m: Matrix) => void): Roles => {
+		const m = defaultMatrix();
+		change?.(m);
+		return {
+			caps: (role) => CAPS.filter((c) => m[role][c] === 'allowed'),
+			ownerApproval,
+			failed: false,
+		};
+	};
+	const one = (role: 'operator' | 'reviewer' | 'guest', r: Roles) =>
+		roleSentence('Jo', { role, scope: 'artifact' }, r);
+	const WHOLE = 'They can also answer agents’ requests for the whole project.';
+
+	it.each([
+		['an Operator', 'operator', roles(), true],
+		['a Reviewer', 'reviewer', roles(), false],
+		['a Guest', 'guest', roles(), false],
+		[
+			'a Guest where Guests answer requests',
+			'guest',
+			roles(true, (m) => {
+				m.guest.approve = 'allowed';
+			}),
+			true,
+		],
+		[
+			'an Operator where Operators don’t',
+			'operator',
+			roles(true, (m) => {
+				m.operator.approve = 'withheld';
+			}),
+			false,
+		],
+	] as const)('one file, %s: says they answer requests only when they do', (_n, role, r, yes) => {
+		expect(one(role, r).includes(WHOLE)).toBe(yes);
+	});
+
+	it('one file: says they can change the project’s settings only when they can', () => {
+		const SETTINGS = 'They can also change this project’s settings.';
+		const on = roles(true, (m) => {
+			m.reviewer.settings = 'allowed';
+			m.guest.settings = 'allowed';
+		});
+		expect(one('operator', roles())).not.toContain(SETTINGS);
+		expect(one('reviewer', on)).toBe(`Jo can open this one file and comment on it. ${SETTINGS}`);
+		expect(one('guest', on)).toContain(SETTINGS);
+		expect(one('operator', on)).not.toContain(SETTINGS);
+	});
+
+	it('one file: says which requests stay with the owner', () => {
+		expect(one('operator', roles(true))).toContain(
+			'Requests that involve secrets always go to the owner, and so do other sensitive ones'
+		);
+		const off = one('operator', roles(false));
+		expect(off).toContain('Requests that involve secrets always go to the owner.');
+		expect(off).not.toContain('sensitive');
+	});
+
+	it('one file: the role isn’t known, so nothing narrow is claimed', () => {
+		for (const failed of [false, true]) {
+			const unknown: Roles = { caps: null, ownerApproval: true, failed };
+			expect(one('operator', unknown)).toBe('What this role allows here is on Roles.');
+			expect(one('reviewer', unknown)).toBe('What this role allows here is on Roles.');
+			expect(one('guest', unknown)).toBe(
+				'Jo can open this one file and comment on it. What else this role allows here is on Roles.'
+			);
+		}
+	});
+	it('one file: changing it goes with the role', () => {
+		expect(one('operator', roles())).toMatch(/^Jo can open and change this one file/);
+		expect(one('reviewer', roles())).toBe('Jo can open this one file and comment on it.');
 	});
 });
 
-describe('MembersTab', () => {
-	it('T0: "Just you.", Share kola disabled with the T1 reason, the rule box as drawn (§4.5.5)', async () => {
+describe('on one computer', () => {
+	it('shows you, and that inviting needs a server; the list is never asked for', async () => {
 		mocks.accessStatus.mockRejectedValue(new Error('store_unavailable: no store'));
-		const { container } = render(<MembersTab />);
-		expect(await screen.findByText('Just you.')).toBeTruthy();
-		const share = screen.getByRole('button', { name: /Share kola/ });
-		expect((share as HTMLButtonElement).disabled).toBe(true);
-		expect(screen.getByText(SOLO_DISABLED_REASON)).toBeTruthy();
-		expect(screen.getByText(/Sharing needs an account/)).toBeTruthy();
-		expect(container.querySelector('[data-state="members"]')).toBeTruthy();
+		mocks.accessDevicesList.mockRejectedValue(new Error('store_unavailable: no store'));
+		render(<MembersTab />);
+		expect(await screen.findByText('Inviting people needs an Ikenga server')).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Invite someone' })).toBeNull();
 		expect(mocks.accessMembersList).not.toHaveBeenCalled();
-		// D-4: the file bar names the access store, with no Open file button.
-		expect(container.querySelector('[data-filebar]')?.textContent).toContain(
-			'access store · <data-dir>/access.db'
+		// The devices couldn't be read: it says so.
+		expect((await screen.findByRole('alert')).textContent).toContain(
+			'Couldn’t read your paired devices'
 		);
-		expect(screen.queryByRole('button', { name: /Open file/ })).toBeNull();
 	});
+});
 
-	it('T1: the people table, the fixed Owner row, Remove with Undo, pending invites', async () => {
-		mocks.accessStatus.mockResolvedValue(t1Status());
-		mocks.accessMembersList.mockResolvedValue(LIST);
-		mocks.accessSharesList.mockResolvedValue([]);
-		mocks.accessMemberRemove.mockResolvedValue({});
+const WHOLE_PROJECT = 'They can also answer agents’ requests for the whole project.';
+
+describe('on a server', () => {
+	it('lists the people, the fixed owner and the invitations', async () => {
 		const { container } = render(<MembersTab />);
 		expect(await screen.findByText('ada')).toBeTruthy();
-		expect(container.querySelector('[data-state="members-shared"]')).toBeTruthy();
+		expect(screen.getByText('3 people')).toBeTruthy();
 		const owner = container.querySelector('[data-member="owner"]');
 		expect(owner?.textContent).toContain('nedjamez');
-		expect(owner?.textContent).toContain('you · this device');
-		expect(container.querySelector('[data-filebar]')?.textContent).toContain(
-			'access store · server operator database'
-		);
-		expect(screen.getByText('plans/shell/board.html')).toBeTruthy();
-		expect(screen.getByText('expires in 4 d')).toBeTruthy();
+		expect(owner?.textContent).toContain('Fixed');
+		const guest = container.querySelector('[data-member="guest"]');
+		expect(guest?.textContent).toContain('plans/shell/board.html');
+		expect(guest?.textContent).toContain('In 4 days');
+		expect(guest?.textContent).toContain('not here yet');
 		expect(screen.getByText('tomi@example.com')).toBeTruthy();
-		expect(screen.getByText(/Secrets are not on this list/)).toBeTruthy();
+	});
 
-		fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0]!);
-		const dialog = await screen.findByRole('dialog');
+	it('a failed read is never "only you"', async () => {
+		mocks.accessMembersList.mockRejectedValue(new Error('internal: broken'));
+		render(<MembersTab />);
+		expect(await screen.findByText('Couldn’t load who has access')).toBeTruthy();
+		expect(screen.queryByText('Only you so far')).toBeNull();
+	});
+
+	it('says so when there is only you', async () => {
+		mocks.accessMembersList.mockResolvedValue({ ...LIST, members: [], invites: [] });
+		render(<MembersTab />);
+		expect(await screen.findByText('Only you so far')).toBeTruthy();
+	});
+
+	it('removes someone after a question, with ten seconds to undo', async () => {
+		mocks.accessMemberRemove.mockImplementation(async () => {
+			mocks.accessMembersList.mockResolvedValue({ ...LIST, members: LIST.members.slice(1) });
+			return {};
+		});
+		mocks.accessMemberRestore.mockResolvedValue({});
+		render(<MembersTab />);
+		fireEvent.click(await screen.findByRole('button', { name: 'Remove ada' }));
+		const dialog = await screen.findByRole('dialog', { name: 'Remove ada from royalti-co?' });
+		expect(dialog.textContent).toContain('links they made to their own files keep working');
 		fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
 		await waitFor(() =>
 			expect(mocks.accessMemberRemove).toHaveBeenCalledWith('default', LIST.members[0]!.principalId)
 		);
-		expect(await screen.findByText('Removed ada')).toBeTruthy();
-		expect(screen.getByRole('button', { name: /Undo/ })).toBeTruthy();
+		expect(await screen.findByText('ada no longer has access.')).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Remove ada' })).toBeNull();
+		fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(mocks.accessMemberRestore).toHaveBeenCalled());
+	});
+
+	it('on one person’s page, Undo outlasts them', async () => {
+		setSearch({ person: LIST.members[0]!.principalId });
+		mocks.accessMemberRemove.mockImplementation(async () => {
+			mocks.accessMembersList.mockResolvedValue({ ...LIST, members: LIST.members.slice(1) });
+			return {};
+		});
+		mocks.accessMemberRestore.mockResolvedValue({});
+		render(<MembersTab />);
+		fireEvent.click(await screen.findByRole('button', { name: 'Remove from royalti-co' }));
+		const dialog = await screen.findByRole('dialog');
+		fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
+		expect(await screen.findByText('This person has no access to royalti-co')).toBeTruthy();
+		fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+		await waitFor(() => expect(mocks.accessMemberRestore).toHaveBeenCalled());
+	});
+
+	it('someone limited to one file: each role in the menu says what it adds', async () => {
+		mocks.accessMembersList.mockResolvedValue({
+			...LIST,
+			members: [{ ...LIST.members[0]!, role: 'reviewer', scope: 'artifact', artifactPath: 'a.md' }],
+		});
+		render(<MembersTab />);
+		const menu = await screen.findByRole('button', { name: /role: Reviewer/ });
+		await waitFor(() => expect(mocks.accessPolicyGet).toHaveBeenCalled());
+		fireEvent.keyDown(menu, { key: 'Enter' });
+		const operator = await screen.findByRole('menuitemradio', { name: /^Operator/ });
+		await waitFor(() => expect(operator.textContent).toContain(WHOLE_PROJECT));
+		expect(screen.getByRole('menuitemradio', { name: /^Reviewer/ }).textContent).not.toContain(
+			WHOLE_PROJECT
+		);
+	});
+
+	it('a refused removal says they still have access, with no undo', async () => {
+		mocks.accessMemberRemove.mockRejectedValue(new Error('audit_unavailable: broken'));
+		render(<MembersTab />);
+		fireEvent.click(await screen.findByRole('button', { name: 'Remove ada' }));
+		const dialog = await screen.findByRole('dialog');
+		fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
+		expect((await within(dialog).findByRole('alert')).textContent).toMatch(
+			/^ada still has access\. The audit log is damaged/
+		);
+		expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+	});
+
+	it('asks before a Guest gets the whole project and loses the end date', async () => {
+		mocks.accessMemberSetRole.mockResolvedValue({});
+		render(<MembersTab />);
+		const menu = await screen.findByRole('button', { name: /role: Guest/ });
+		fireEvent.keyDown(menu, { key: 'Enter' });
+		fireEvent.click(await screen.findByRole('menuitemradio', { name: /^Reviewer/ }));
+		const dialog = await screen.findByRole('dialog', { name: /Open all of royalti-co/ });
+		expect(dialog.textContent).toContain('That end date goes away');
+		expect(mocks.accessMemberSetRole).not.toHaveBeenCalled();
+		fireEvent.click(within(dialog).getByRole('button', { name: 'Make Reviewer' }));
+		await waitFor(() =>
+			expect(mocks.accessMemberSetRole).toHaveBeenCalledWith({
+				projectId: 'default',
+				principalId: LIST.members[1]!.principalId,
+				role: 'reviewer',
+			})
+		);
 	});
 
 	// Gap audit 2026-10-06 rank 2: a share is confined to the project's folder
 	// (G-ACCESS §4.5.4), so the folderless Default can't be shared — say so
 	// up front instead of failing the invite.
-	it('T1: Share kola is disabled on a project with no folder, with the reason', async () => {
+	it('T1: inviting is off on a project with no folder, with the reason', async () => {
 		const project = (id: string, root_path: string | null): Project => ({
 			id,
 			display_name: id === 'default' ? 'Default' : id,
@@ -234,9 +387,10 @@ describe('MembersTab', () => {
 			mocks.accessMembersList.mockResolvedValue({ ...LIST, members: [], invites: [] });
 			mocks.accessSharesList.mockResolvedValue([]);
 			render(<MembersTab />);
-			expect(await screen.findByText(NO_FOLDER_REASON)).toBeTruthy();
-			const share = screen.getByRole('button', { name: /Share kola/ });
-			expect((share as HTMLButtonElement).disabled).toBe(true);
+			expect(await screen.findByText(new RegExp(NO_FOLDER_REASON))).toBeTruthy();
+			for (const button of screen.getAllByRole('button', { name: 'Invite someone' })) {
+				expect((button as HTMLButtonElement).disabled).toBe(true);
+			}
 		} finally {
 			useShellStore.setState({
 				activeProjectId: before.activeProjectId,
@@ -245,107 +399,144 @@ describe('MembersTab', () => {
 		}
 	});
 
-	it('revokes an invite with no Undo (D-6)', async () => {
-		mocks.accessStatus.mockResolvedValue(t1Status());
-		mocks.accessMembersList.mockResolvedValue(LIST);
-		mocks.accessSharesList.mockResolvedValue([]);
-		mocks.accessInviteRevoke.mockResolvedValue({});
+	it('cancels an invitation, and says when it couldn’t', async () => {
+		mocks.accessInviteRevoke.mockRejectedValueOnce(
+			new Error('conflict: the invite was already accepted')
+		);
 		render(<MembersTab />);
-		fireEvent.click(await screen.findByRole('button', { name: 'Revoke invite' }));
-		await waitFor(() => expect(mocks.accessInviteRevoke).toHaveBeenCalledWith('inv-1'));
-		expect(screen.queryByRole('button', { name: /Undo/ })).toBeNull();
+		const cancel = await screen.findByRole('button', {
+			name: 'Cancel invitation for tomi@example.com',
+		});
+		fireEvent.click(cancel);
+		expect((await screen.findByRole('alert')).textContent).toBe(
+			'This changed in the meantime. The invite was already accepted.'
+		);
+		mocks.accessInviteRevoke.mockResolvedValue({});
+		fireEvent.click(cancel);
+		await waitFor(() => expect(mocks.accessInviteRevoke).toHaveBeenLastCalledWith('inv-1'));
+		expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+	});
+
+	it('a Reviewer in someone else’s project sees only themselves, and why', async () => {
+		setShareMode({
+			projectKey: `${OWNER}/p`,
+			projectId: 'p',
+			projectName: 'harbour-site',
+			ownerUsername: 'mina',
+			role: 'reviewer',
+			scope: 'project',
+		});
+		render(<MembersTab />);
+		expect(await screen.findByText('You can’t see who else has access')).toBeTruthy();
+		expect(screen.getByText(/Ask mina to change your role/)).toBeTruthy();
+		expect(mocks.accessMembersList).not.toHaveBeenCalled();
+		expect(screen.queryByRole('button', { name: 'Invite someone' })).toBeNull();
+	});
+
+	it('?person= opens one of them; folders and links are for server admins', async () => {
+		setSearch({ person: LIST.members[0]!.principalId });
+		render(<MembersTab />);
+		expect(await screen.findByRole('heading', { level: 1, name: 'ada' })).toBeTruthy();
+		expect(
+			await screen.findByText(/They can read files, watch sessions, change files and answer/)
+		).toBeTruthy();
+		expect(screen.queryByText(/^Folders on/)).toBeNull();
+		expect(mocks.accessFileLinksAdminList).not.toHaveBeenCalled();
 	});
 });
 
-describe('Share kola', () => {
-	it('"What they will be able to see" comes from the role row', () => {
-		const reviewer = seeList('reviewer', 'project', ['files', 'sessions']);
-		expect(reviewer.find((i) => i.id === 'files')).toMatchObject({
-			allowed: true,
-			sub: 'Read-only.',
-		});
-		expect(reviewer.find((i) => i.id === 'sessions')?.sub).toBe(
-			'Read-only transcripts. No cost figures.'
-		);
-		expect(reviewer.find((i) => i.id === 'dispatch')).toMatchObject({
-			allowed: false,
-			sub: 'They can comment, not instruct.',
-		});
-		expect(reviewer.find((i) => i.id === 'secrets')).toMatchObject({
-			allowed: false,
-			sub: 'Never.',
-		});
-		const operator = seeList('operator', 'project', ['files', 'sessions', 'dispatch', 'approve']);
-		expect(operator.find((i) => i.id === 'files')?.sub).toBe('Read and write.');
-		const guest = seeList('guest', 'artifact', []);
-		expect(guest.find((i) => i.id === 'files')).toMatchObject({
-			allowed: true,
-			label: 'One artifact',
-		});
-		expect(guest.filter((i) => i.allowed).map((i) => i.id)).toEqual(['files']);
-	});
-
-	it('blocks a bad form', () => {
-		const base = {
-			mode: 'email' as const,
-			who: 'tomi@example.com',
-			role: 'reviewer' as const,
-			scope: 'project' as const,
-			artifactPath: '',
-			days: 7,
-		};
-		expect(issueBlocker(base)).toBeNull();
-		expect(issueBlocker({ ...base, who: 'tomi' })).toMatch(/email/);
-		expect(
-			issueBlocker({ ...base, role: 'guest', scope: 'artifact', artifactPath: 'a.md', days: null })
-		).toMatch(/expire/);
-		expect(issueBlocker({ ...base, scope: 'artifact', artifactPath: '../x' })).toMatch(/relative/);
-		expect(issueBlocker({ ...base, mode: 'link', who: '' })).toBeNull();
-	});
-
-	it('creates the invite, shows the link to copy and, without allowNewAccount, the D-16 line', async () => {
-		mocks.accessPolicyGet.mockResolvedValue({
-			matrix: defaultMatrix(),
-			ownerApprovalRequired: true,
-		});
-		mocks.accessInviteIssue.mockResolvedValue({
-			inviteId: 'inv-2',
-			url: '/remote/invite#t=iki1.x.y',
-			expiresAt: 1,
-			allowNewAccount: false,
-		});
-		const onIssued = vi.fn();
-		render(
-			<ShareKolaSheet
-				open
-				onOpenChange={() => {}}
-				projectId="default"
-				projectName="royalti-co"
-				onIssued={onIssued}
-			/>
-		);
-		fireEvent.change(screen.getByLabelText('Who'), { target: { value: 'tomi@example.com' } });
-		fireEvent.click(screen.getByRole('button', { name: 'Create invite' }));
-		await waitFor(() => expect(mocks.accessInviteIssue).toHaveBeenCalled());
-		expect(mocks.accessInviteIssue.mock.calls[0]![0]).toMatchObject({
-			projectId: 'default',
+describe('inviting someone', () => {
+	const form = {
+		who: 'tomi@example.com',
+		role: 'reviewer' as const,
+		scope: 'project' as const,
+		path: '',
+		days: 7,
+	};
+	it('asks the server for exactly what was chosen', () => {
+		expect(inviteArgs(form, 'p', 1_000)).toEqual({
+			projectId: 'p',
 			mode: 'email',
 			inviteeLabel: 'tomi@example.com',
 			role: 'reviewer',
 			scope: 'project',
+			memberExpiresAt: 1_000 + 7 * 86_400_000,
 		});
-		expect(await screen.findByText(NEEDS_ACCOUNT_COPY)).toBeTruthy();
-		expect(screen.getByText(/iki1\.x\.y/)).toBeTruthy();
-		expect(
-			screen.getByText('Invite created for tomi@example.com — copy the link to send it.')
-		).toBeTruthy();
-		expect(screen.queryByRole('button', { name: /Send invite/ })).toBeNull();
+		const never = inviteArgs({ ...form, who: ' Tomi ', days: null }, 'p', 1_000);
+		expect(never).toMatchObject({ mode: 'link', inviteeLabel: 'Tomi' });
+		expect(never).not.toHaveProperty('memberExpiresAt');
+		// A Guest gets one file, whatever was chosen before.
+		expect(inviteArgs({ ...form, role: 'guest', path: ' a.md ' }, 'p', 0)).toMatchObject({
+			scope: 'artifact',
+			artifactPath: 'a.md',
+		});
+	});
+	it('names what is missing', () => {
+		expect(inviteProblems(form)).toEqual({});
+		expect(inviteProblems({ ...form, who: ' ' }).who).toBeTruthy();
+		expect(inviteProblems({ ...form, role: 'guest' }).path).toMatch(/Which file/);
+		expect(inviteProblems({ ...form, scope: 'artifact', path: '../x' }).path).toMatch(/folder/);
+	});
+
+	it('shows the link once, and that they need an account first', async () => {
+		mocks.accessInviteIssue.mockResolvedValue({
+			inviteId: 'inv-2',
+			url: '/remote/invite#t=iki1.x.y',
+			expiresAt: Date.now() + 7 * 86_400_000,
+			allowNewAccount: false,
+		});
+		const onIssued = vi.fn();
+		render(
+			<InviteDialog
+				projectId="default"
+				projectName="royalti-co"
+				onClose={() => {}}
+				onIssued={onIssued}
+			/>
+		);
+		fireEvent.click(screen.getByRole('button', { name: 'Create link' }));
+		expect(mocks.accessInviteIssue).not.toHaveBeenCalled();
+		fireEvent.change(screen.getByLabelText('Who is it for?'), { target: { value: 'Tomi' } });
+		fireEvent.click(screen.getByRole('button', { name: 'Create link' }));
+		expect(await screen.findByRole('dialog', { name: 'Send this link to Tomi' })).toBeTruthy();
+		expect((screen.getByLabelText('Invitation link') as HTMLInputElement).value).toMatch(
+			/iki1\.x\.y$/
+		);
+		expect(screen.getByText(/They need an account on/)).toBeTruthy();
+		expect(screen.getByText(/stops working in 7 days/)).toBeTruthy();
 		expect(onIssued).toHaveBeenCalled();
+	});
+
+	it('one file: says before the link is made that the role answers requests', async () => {
+		render(<InviteDialog projectId="p" projectName="p" onClose={() => {}} />);
+		fireEvent.click(screen.getByRole('radio', { name: 'Operator' }));
+		expect(screen.queryByText(new RegExp(WHOLE_PROJECT))).toBeNull();
+		fireEvent.click(screen.getByRole('radio', { name: 'One file' }));
+		expect(await screen.findByText(new RegExp(WHOLE_PROJECT))).toBeTruthy();
+		fireEvent.click(screen.getByRole('radio', { name: 'Reviewer' }));
+		expect(screen.queryByText(new RegExp(WHOLE_PROJECT))).toBeNull();
+	});
+
+	it('waits to know what the role allows before making a one-file link', () => {
+		mocks.accessPolicyGet.mockReturnValue(new Promise(() => {}));
+		render(<InviteDialog projectId="p" projectName="p" file="a.md" onClose={() => {}} />);
+		const create = screen.getByRole('button', { name: 'Create link' });
+		expect((create as HTMLButtonElement).disabled).toBe(true);
+	});
+
+	it('starts at seven days, and a Guest can’t have "Never"', () => {
+		render(<InviteDialog projectId="p" projectName="p" onClose={() => {}} />);
+		const select = screen.getByLabelText('Access ends') as HTMLSelectElement;
+		expect(select.value).toBe('7');
+		fireEvent.change(select, { target: { value: 'never' } });
+		fireEvent.click(screen.getByRole('radio', { name: 'Guest' }));
+		expect(select.value).toBe('7');
+		expect(within(select).queryByText('Never')).toBeNull();
 	});
 });
 
-describe('PoliciesTab', () => {
-	it('the default matrix: Owner all seven, secrets never for everyone else', () => {
+describe('roles', () => {
+	it('the usual table: the owner may do all, secrets never for anyone else', () => {
 		const m = defaultMatrix();
 		expect(Object.values(m.owner).every((v) => v === 'allowed')).toBe(true);
 		expect([m.operator.secrets, m.reviewer.secrets, m.guest.secrets]).toEqual([
@@ -356,39 +547,25 @@ describe('PoliciesTab', () => {
 		expect(cellEditable('owner', 'files')).toBe(false);
 		expect(cellEditable('operator', 'secrets')).toBe(false);
 		expect(cellEditable('reviewer', 'dispatch')).toBe(true);
-		expect(roleCount(LIST, 'operator')).toBe('1 person');
-		expect(roleCount(LIST, 'reviewer')).toBe('0 people');
 	});
 
-	it('T0: read-only with the §4.5.5 note and no Require Owner approval', async () => {
+	it('on one computer: an example, with nothing to change', async () => {
 		mocks.accessStatus.mockRejectedValue(new Error('store_unavailable: x'));
-		mocks.accessPolicyGet.mockResolvedValue({
-			matrix: defaultMatrix(),
-			ownerApprovalRequired: true,
-		});
 		render(<PoliciesTab />);
-		expect(
-			await screen.findByText('Roles apply to people you share a project with on an Ikenga server.')
-		).toBeTruthy();
-		expect(screen.queryByLabelText('Require Owner approval')).toBeNull();
-		expect(screen.queryAllByRole('button', { pressed: true })).toHaveLength(0);
+		expect(await screen.findByText('Roles need an Ikenga server')).toBeTruthy();
+		expect(screen.queryByRole('switch')).toBeNull();
+		expect(screen.queryByRole('checkbox')).toBeNull();
+		expect(mocks.accessPolicyGet).not.toHaveBeenCalled();
 	});
 
-	it('T1 Owner: clicking a cell sets it; turning approval off adds the D-15 line; spend cap is disabled', async () => {
-		mocks.accessStatus.mockResolvedValue(t1Status());
-		mocks.accessMembersList.mockResolvedValue(LIST);
-		mocks.accessPolicyGet.mockResolvedValue({
-			matrix: defaultMatrix(),
-			ownerApprovalRequired: true,
-		});
+	it('the owner changes one permission, and who answers sensitive requests', async () => {
 		const next = defaultMatrix();
 		next.reviewer.dispatch = 'allowed';
 		mocks.accessPolicySetCell.mockResolvedValue(next);
 		mocks.accessPolicySetOwnerApproval.mockResolvedValue({});
 		render(<PoliciesTab />);
-		const cell = await screen.findByRole('button', {
-			name: 'Reviewer · Dispatch to Chi: withheld',
-		});
+		const cell = await screen.findByRole('checkbox', { name: 'Reviewer: Change files' });
+		await waitFor(() => expect(screen.getAllByRole('checkbox')).toHaveLength(18));
 		fireEvent.click(cell);
 		await waitFor(() =>
 			expect(mocks.accessPolicySetCell).toHaveBeenCalledWith(
@@ -398,14 +575,34 @@ describe('PoliciesTab', () => {
 				true
 			)
 		);
-		expect(screen.queryByRole('button', { name: /Read secrets/ })).toBeNull();
-		fireEvent.click(screen.getByLabelText('Require Owner approval'));
+		await waitFor(() => expect((cell as HTMLInputElement).checked).toBe(true));
+		expect(screen.queryByRole('checkbox', { name: /Read secrets/ })).toBeNull();
+		fireEvent.click(
+			screen.getByRole('switch', { name: 'Sensitive requests come only to the owner' })
+		);
 		await waitFor(() =>
 			expect(mocks.accessPolicySetOwnerApproval).toHaveBeenCalledWith('default', false)
 		);
-		expect(screen.getByText(new RegExp(SECRETS_STILL_GO_TO_YOU))).toBeTruthy();
-		const cap = await screen.findByLabelText('Weekly spend cap for ada');
-		expect((cap as HTMLInputElement).disabled).toBe(true);
-		expect(screen.getAllByText('not enforced yet').length).toBeGreaterThan(0);
+		expect(screen.getByText(/can answer all of these except secrets/)).toBeTruthy();
+		// Nothing enforces a spending cap, so none is offered, not even greyed out.
+		expect(screen.queryByText(/spend/i)).toBeNull();
+	});
+
+	it('a refused change goes back, and says so', async () => {
+		mocks.accessPolicySetCell.mockRejectedValue(new Error('forbidden: owner only'));
+		render(<PoliciesTab />);
+		const cell = await screen.findByRole('checkbox', { name: 'Guest: Read files' });
+		fireEvent.click(cell);
+		expect((await screen.findByRole('alert')).textContent).toBe(
+			'Guest, read files wasn’t changed. Owner only.'
+		);
+		expect((cell as HTMLInputElement).checked).toBe(false);
+	});
+
+	it('doesn’t show the usual table when this project’s couldn’t be read', async () => {
+		mocks.accessPolicyGet.mockRejectedValue(new Error('internal: broken'));
+		render(<PoliciesTab />);
+		expect(await screen.findByText('Couldn’t load what each role may do')).toBeTruthy();
+		expect(screen.queryByRole('table')).toBeNull();
 	});
 });

@@ -8,43 +8,49 @@ import { useCallback, useMemo } from 'react';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { z } from 'zod';
 import { installSourceBlock, pkgInstallUnavailableReason } from '@/lib/desktop-only';
-import { markBrokenEntries, registryNameMatches, useBrokenPkgs } from '@/lib/ngwa/broken-pkgs';
-import { mergeCatalogIntoStore } from '@/lib/ngwa/enrichment';
+import { registryNameMatches } from '@/lib/ngwa/broken-pkgs';
+import { groupFromParam } from '@/lib/ngwa/location';
 import { useNgwaSnapshot } from '@/lib/ngwa/use-ngwa-snapshot';
 import { useStoreInstall } from '@/lib/ngwa/use-store-install';
+import { type StoreFilter, useStoreRows } from '@/lib/ngwa/use-store-rows';
 import { useUpdateApprovals } from '@/lib/ngwa/use-update-approvals';
-import { useVaultEntries } from '@/lib/ngwa/use-vault-entries';
 import { useObaAutoUpdateOnMount } from '@/lib/queries/claude-config';
 import { fetchPkgVersionForStore } from '@/lib/registry/client';
-import { catalogPins, usePrimitiveCatalogResult } from '@/lib/registry/primitives';
+import { catalogPins } from '@/lib/registry/primitives';
 import { useRegistryIndex } from '@/lib/registry/use-registry';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { NgwaStoreSurface, type StoreDetailLoader } from '@/shell/ngwa/ngwa-store-surface';
-import { NgwaTabs } from '@/shell/ngwa/ngwa-tabs';
 import '@/shell/ngwa/ngwa.css';
 
+/** The router reads `search=12` as a number. */
+const text = z.coerce.string().optional().catch(undefined);
 const searchSchema = z.object({
-	filter: z.string().optional(),
-	install: z.string().optional(),
-	surface: z.string().optional(),
-	scope: z.string().optional(),
-	kind: z.string().optional(),
-	sys: z.string().optional(),
-	search: z.string().optional(),
+	kind: text,
+	/** Where it comes from: `registry`, `git` or `npx`. */
+	from: text,
+	trust: text,
+	search: text,
 	/** `ngwa.add-from-url`: open the Add from URL sheet. */
 	addurl: z.union([z.string(), z.number(), z.boolean()]).optional(),
-	/** A pkg id (or registry name): open its sheet. Health's "Reinstall from
-	 *  registry" lands here so the reinstall goes through the sheet's consent. */
-	pkg: z.string().optional(),
+	/** A pkg id (or registry name): open its sheet. "Reinstall" lands here so
+	 *  the reinstall goes through the sheet's consent. */
+	pkg: text,
+	// Carried in by links to the old packages page; nothing reads them here.
+	filter: text,
+	install: text,
+	surface: text,
+	scope: text,
+	sys: text,
 });
 
 function NgwaStorePage() {
-	const { addurl, pkg } = Route.useSearch();
+	const { addurl, pkg, kind, from, trust, search } = Route.useSearch();
 	const navigate = useNavigate();
-	const { items, storeCatalog, isLoading, error, refetch } = useNgwaSnapshot();
+	const { storeCatalog, isLoading, error, refetch } = useNgwaSnapshot();
 	// The install sheet lazily reads the selected pkg's detail file, relative
 	// to the verified index URL (same query the snapshot hook already holds).
-	const indexUrl = useRegistryIndex().data?.indexUrl;
+	const index = useRegistryIndex();
+	const indexUrl = index.data?.indexUrl;
 	const loadDetail = useCallback<StoreDetailLoader>(
 		(entry, signal) => {
 			if (!indexUrl) throw new Error('Registry index not loaded');
@@ -65,15 +71,18 @@ function NgwaStorePage() {
 	});
 
 	// R57 · the signed catalog. A verify failure is an error, never the seed.
-	const catalogQuery = usePrimitiveCatalogResult();
+	// On disk but failed to load → the row reads Reinstall.
+	const { registry, primitives, catalogQuery, vault } = useStoreRows(storeCatalog);
 	const catalogEntries = catalogQuery.data?.entries ?? [];
-	const vault = useVaultEntries();
-	// On disk but failed to register → the row reads Reinstall (install health).
-	const broken = useBrokenPkgs();
-	const { registry, primitives } = useMemo(() => {
-		const merged = mergeCatalogIntoStore(storeCatalog, catalogEntries, vault.entries);
-		return { ...merged, registry: markBrokenEntries(merged.registry, broken) };
-	}, [storeCatalog, catalogEntries, vault.entries, broken]);
+	const filter = useMemo<StoreFilter>(
+		() => ({
+			group: groupFromParam(kind),
+			from: from === 'registry' || from === 'git' || from === 'npx' ? from : null,
+			trust: trust === 'signed' || trust === 'unsigned' ? trust : null,
+			search,
+		}),
+		[kind, from, trust, search]
+	);
 	const initialSelectedId = useMemo(
 		() => (pkg ? (storeCatalog.find((e) => registryNameMatches(e.name, pkg))?.id ?? pkg) : null),
 		[pkg, storeCatalog]
@@ -111,12 +120,16 @@ function NgwaStorePage() {
 	const installBlocked = installReason !== false;
 
 	return (
-		<div className="view-ngwa flex-1 min-h-0 flex flex-col">
-			<NgwaTabs activeTab="store" installedCount={items.length} />
+		<>
 			<NgwaStoreSurface
+				filter={filter}
+				indexError={index.error}
+				indexCheckedAt={index.data ? index.dataUpdatedAt : null}
+				onRecheckIndex={() => void index.refetch()}
+				onCreate={() => void navigate({ to: '/ngwa/create' })}
 				catalog={registry}
 				disabledReason={installReason || undefined}
-				isLoading={isLoading}
+				isLoading={isLoading || (index.isLoading && storeCatalog.length === 0)}
 				error={error}
 				onRetry={refetch}
 				loadDetail={indexUrl ? loadDetail : undefined}
@@ -150,7 +163,7 @@ function NgwaStorePage() {
 				initialSelectedId={initialSelectedId}
 			/>
 			{approvals.element}
-		</div>
+		</>
 	);
 }
 

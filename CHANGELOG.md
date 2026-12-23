@@ -1,5 +1,234 @@
 # ikenga-desktop
 
+## 0.33.0
+
+### Minor Changes
+
+- 2bd501b: "Always for this project" on a request card now covers only the exact request. It used to allow the whole tool, so saying Always to one command allowed every command, for everyone who has the repo.
+  - The rule is for that one command, that one file, or that one connected tool. For a web page it covers the site, which is as narrow as Claude Code's rules go, and the card says so.
+  - The card shows the exact rule and its file before you choose. Afterwards it says what was saved, or why it wasn't.
+  - It is saved in your own file for the project the request came from (`.claude/settings.local.json`), not in the file shared through the repo. If Git doesn't ignore that file, the card says so.
+  - When a request can't be written as a rule for just itself, such as a command with `*` in it, only Allow once and Deny are offered.
+  - A settings file that can't be read is never written to.
+  - Rules saved before stay as they are. See and remove them in Settings › Permissions.
+  - Requests from engine threads no longer offer Always, in Needs you, on Home or on the phone. It saved nothing there and worked like Allow once.
+- 4fb8620: App lock, in plain words
+  - The lock screen hides everything behind it, and says how long to wait after too many wrong codes.
+  - "Forgot your code?" explains what to do without showing the steps to someone passing by.
+  - Turning the lock on offers a copy of the steps for a forgotten code. They are also in a new guide, "Forgotten app lock".
+  - Settings says who the lock is for, and what it doesn't protect.
+- 016229f: A terminal permission ask now waits five minutes for an answer instead of 30 seconds, so there is time to act on the notification from a phone. An ask nobody answers is never allowed for you.
+- 3e17795: A new Artifacts page: every page in the project in one list, with search, a filter for each kind, stars and a preview.
+  - An artifact and its versions are one row. Picking it shows each version with its open comments, and offers Open, Compare and New version.
+  - Stars, and a kind you set, are kept in the app and never change the file. Renaming or moving a file in Ikenga takes them along; renaming it elsewhere loses them.
+  - A project folder that is missing or can't be read says so. It no longer looks like a project with nothing in it.
+  - When some artifacts may be missing, because a project is very large or a folder can't be read, the page, Home, the sidebar and search all say it. Four times as many files are looked at, starting with those nearest the top of the project.
+  - Making a new version never replaces a file that appeared meanwhile, and says when it fails.
+  - Old links to one kind of artifact open the new page with that filter on.
+- 92c808c: A Changes tab: see what changed in a project, choose what goes in the next commit, commit it, and revert what you don't want.
+  - Files are listed under the session that changed them, where its hooks reported the edit and the lines still match. Everything else is under "Not known". A file two sessions changed is listed under both, each with its own lines.
+  - Tick a file, or single parts of it, to put it in the next commit. A tick is Git's own staging, so what you stage in a terminal shows here too.
+  - Commit runs your project's own hooks and signing, shows what they print, and can be stopped. Nothing is pushed. What an agent stages while the hooks run stays out of the commit.
+  - Reverting a file, a part, or everything one session changed saves a full copy first. Undo puts it back, and so does "Saved copies" later on. It never overwrites a newer change. Copies are kept until you delete them, and the list says how much space they use. Settings, under Storage and backup, counts them all and clears the ones whose project folder is gone.
+  - A commit can be undone while it is the newest one and hasn't been pushed.
+  - If something changed since you looked, nothing is done and the list is refreshed. During a merge or a rebase the tab only shows.
+  - In a shared project, people who can write may tick and revert, which the audit log records, and only the owner commits.
+  - The sidebar's Files has "All" and "Changed", and its badges no longer need the git package on macOS and Linux. The branch and the count of changes in the status bar open the tab. On Windows the tab isn't available yet, and says so.
+- 03e4d44: Chi shows your sessions by urgency, and one at a time in detail.
+  - The Chi sidebar lists every session under Needs you, Working or Quiet, with what it is about and one status word. The longest wait comes first.
+  - Picking a session opens its terminal and fills the right panel: its open request, time, cost and context, the files it changed and its last tools. Its address, scratchpad, full tool feed and runs are under Details.
+  - Picking a session no longer changes where your instructions go. The box always says who it writes to, with one click to write to the session you are looking at.
+  - While a session is asking for permission in its terminal, nothing is sent to it: the text would have answered the question. Your draft is kept.
+  - What an engine doesn't report shows as a dash with the reason, never as zero.
+  - The seat board is still there as "All seats", and says the same about each session as the sidebar, Home and the resting strip.
+  - The sidebar starts a little wider, for people who have not set its width.
+- 57cc381: Read and continue a Claude session as a conversation, on the desktop and the phone. Turn it on in Settings, under Engines (off by default).
+  - Close the device and Claude keeps working; open it on another and carry on.
+  - Approve commands and answer questions in place, or from the notification.
+  - Attach pictures and files, up to 25 MB each, and see the files Claude makes.
+  - Conversations open as panes from the Explorer, the command palette, the new-tab menu, seats, Automations and notifications. The phone gets three tabs: Needs you, Chats and Projects.
+  - Deleting a conversation removes Ikenga's copy and its attachments. Claude's own record stays.
+- 6ef2f9b: A conversation can continue in a terminal, in the own screen of Claude, OpenCode or Codex, and come back when you leave it there. While it is in the terminal, every device can read it but not write to it. Before it moves, Ikenga tells you that the engine's own permission rules apply there. You can bring it back from any device that may send, including your phone; Ikenga asks before it ends anything.
+
+  Claude sessions you started in a terminal can continue as a conversation once Claude has exited.
+- 4929cc1: Conversations can run on Codex too, on the server and in the desktop app, with your own `codex` and its models. Commands, edits and tool servers ask first, whatever rules you saved in Codex, and so does anything a subagent does. Looking around in the project doesn't ask. Tried with Codex 0.179; on Windows itself it needs WSL.
+
+  Also fixed: Codex shows as signed in when it keeps its sign-in in the system's keyring.
+
+  Also fixed: with the desktop app installed, Codex refused to start, in a terminal too ("invalid transport"). The app had added its own tool server to `~/.codex/config.toml` under a name Codex can't read. It corrects that the next time it starts.
+- 3b896cf: Conversations can run on OpenCode as well as Claude, on the server and in the desktop app, with your own `opencode` and its own models. Commands and edits ask first, whatever the project's settings say, and so does anything a subagent does.
+
+  Also fixed: on a phone, tapping the model button or the attach button could choose whatever appeared under your finger, such as another permission mode.
+- 49bb632: Ikenga starts Claude with the current models: Sonnet 5.6 for Chi and terminals, Opus 5.6 for planning. A model you picked yourself is left as it is.
+- 1750205: One place for what needs you. A button in the title row counts every request, problem and failure waiting on you, across all projects, and opens a panel to deal with them (Ctrl/⌘ Shift U).
+  - The panel shows the whole command behind a request, not a shortened line, with what Claude says about it kept apart, and how long you have left to answer.
+  - It works from the keyboard: arrows move, A allows, D denies, Enter opens, Escape puts you back where you were. An answer that comes too late says so instead of vanishing.
+  - A request answered in its terminal, or whose terminal was closed, leaves by itself.
+  - The bell and "permissions pending" in the status bar are gone; everything the bell listed is under All activity. Outbox drafts are counted on the Outbox icon only.
+  - The title row also has a search box that opens the command palette.
+- 359ac6e: A new Home. It opens on what needs you, then a place to give the next instruction, then what is working, what came out today, what is next and what is scheduled. With nothing going on it leads with "What should happen next?" and the sessions you can resume.
+  - Requests can be answered right there. One too long to read in full opens in the Needs you panel instead of offering Allow.
+  - "Working now" says what each agent is doing and for how long. An agent whose engine doesn't report that reads "open", never "working".
+  - Each part says when it is loading or couldn't load, and disappears when it is empty.
+  - The widget canvas is behind **Customize**. If you had arranged yours, it stays your Home until you choose the new one, and your layout is kept either way.
+  - Home replaces the daily address, so its setting in Settings › Workspace and its button in the title row are gone.
+  - In windows under 1100 px the sidebar folds away behind a "Files and sessions" button, and returns when there is room.
+  - The status bar's cost now reads "in running sessions", which is what it always added up.
+  - Panes opened in the first moments after start are no longer wiped when the saved layout turns out to be empty.
+- ed81e57: Ngwa is one list instead of five tabs. What needs attention is on top, each item once with everything wrong with it, and the rest is grouped by kind. Filters, the Store and System check are in the sidebar.
+  - Installing asks on one sheet: what the package will be able to do, in plain words with the exact program, folder, site or key beside each, and whether it works in this project or in every project. There are no boxes to tick: **Allow and install** agrees to everything listed. If the list can't be read in full, you can't install. An update that asks for something new shows only that.
+  - An item's page says what it does, what it can do, what came with it and where it works. When there are two copies of a skill, you can compare them side by side and keep both or remove one.
+  - Replacing or removing a copy says it can't be undone before it happens. Taking back a package's access asks first too.
+  - **Compare across projects** shows what is on in each project, or in each engine, and can show only what differs.
+  - **System check** says what is broken, what Ikenga stopped, and which places couldn't be checked. A place that didn't answer is never counted as fine.
+  - Without a connection the Store still shows the last list it had. A list that fails its signature is never shown.
+  - Create starts empty and tells you when a name is already taken.
+  - Package settings in Ngwa look like the rest of the app, and an item's address typed in the address bar opens the item.
+  - Old links into Ngwa still open the right place.
+- ed81e57: First run is one page: check your engine, choose a folder, and start a session, with a first instruction if you like. You can sign in on the page, or look around without an engine.
+  - If you already finished setup you won't see it again. If you were part-way, your engine and folder are kept.
+  - Theme, shortcuts and packages are no longer part of first run. They are in Settings and Ngwa.
+  - Opening an old setup link once you're set up no longer freezes the window.
+- b69ed24: Closing a tab no longer ends what runs in it, and one pane can fill the window.
+  - Closing a tab or a pane with an agent or a command still running asks first: keep it running, end it, or cancel. Closing several asks once, with one list of what is running and what isn't saved, and Cancel changes nothing. A shell at its prompt closes as before.
+  - What you keep running is under "Running, not open here", in the status bar and in the + menu, where you can open it again or end it.
+  - An agent that closes a pane can't end anything: what runs in it goes on, and the agent is told so.
+  - "Reopen last closed tab" brings a running terminal back as it was. One that has ended says so and offers to start again.
+  - Closing a file with unsaved changes offers Save, next to Discard and Keep editing. If it can't be saved, nothing closes. Text and Markdown files now keep unsaved changes through a restart as well.
+  - Maximise a pane with ⌘⇧↩ (Ctrl+Shift+Enter), its button or its ⋯ menu, and bring the others back the same way. The others keep running, and terminals keep their size. In a narrow window, one pane is shown at a time.
+  - Opening a panel no longer takes the keyboard back from a button you had already moved to.
+  - In Changes, a file on a drive that keeps times in whole seconds shows as being written for two seconds after a change.
+- fbbfa1e: Panes: the + menu searches sessions, files and pages, starts a Claude or Codex session or a terminal, and lists what is running but not open. The ⋯ menu is in one order, with zoom, width and copy folded in. A strip that can't show every tab has a searchable list of all of them, including those in hidden panes, and can close the ones that ended. A split opens an empty pane, and the last tab can be closed. While you drag a tab, each drop zone says what it does.
+- c1ff552: People, devices and links to files, in plain words
+  - Phone and other devices shows what each device may do, when it was last seen and what it has open, and warns before a change that would leave nobody able to answer requests.
+  - Pairing is one dialog: the code, then four words to check, then what the device may do.
+  - People has three views: People, Links to files and Roles. Links moved there from Profile, and each person has a page.
+  - On one computer, People shows you and your devices, and says that inviting people needs an Ikenga server.
+  - A list that couldn't be read is never shown as empty, and a removal that failed never looks done.
+  - Someone with one file whose role answers requests can answer them for the whole project. The invitation and their page now say so, with what stays with the owner.
+- 016229f: Tap a session on the phone to read its conversation: prompts, replies, and each tool call folded to one line. Claude sessions and runs show every step; runs on other engines show their text output. A terminal whose session can't be identified says so.
+- 016229f: Start a run from the phone: choose the engine and project, write the prompt, and Ikenga opens the run. A run can't ask you for permission, so one that does ask now reads "needs permission" and can be stopped from its screen.
+- dbc67a2: Search finds what was said in your conversations, not only their names.
+  - On the desktop, Search (Ctrl/⌘ K) has a Messages group. On the phone, the search box in Chats does the same. Both show the line that matches.
+  - Opening a result goes to that message, however far back it is, with the words marked. Scroll on from there, or press "Jump to latest".
+  - It covers every conversation in every project, with any engine. Archived ones are included and marked.
+  - It looks at your messages and the agent's answers. Commands, their output and the agent's reasoning are not searched. Neither is what was said while a conversation was open in a terminal.
+  - Capitals don't matter, and "cafe" finds "café". It works in any script.
+  - Claude sessions that ran in a terminal are found by name. On the desktop, choosing one resumes it.
+  - Someone you share a project with finds only what is in that project.
+  - A deleted conversation is gone from search at once. Claude's own record of it also no longer shows up in the lists of runs, unless you go on with that session yourself.
+- c1b59dd: Search (Ctrl/⌘ K, or the box in the title row) finds sessions, files, artifacts, actions and settings in one list. It used to be mostly a list of commands.
+  - Enter opens. Ctrl/⌘ Enter opens in a new pane beside this one. Shift Enter starts a session with what you typed.
+  - Start with `>` for actions only, `@` for sessions or `/` for files. `>` on its own lists every action. With nothing typed you see recent sessions and files.
+  - While conversations are on, they are listed too, with "New conversation" among the actions.
+  - Files follow the sidebar's "show hidden" and "show ignored" switches. A slow or failed file search says so and leaves everything else working, and files that arrive late never move the row you are on.
+  - Mail, finance and outbox pages are listed only when a package provides them. "Open File" and "Switch Adapter", which did nothing, are gone.
+  - Screen readers hear how many results there are and which one is selected, Tab stays inside the window, and closing it puts you back where you were.
+- b48e8c8: `ikenga-server` can own a Claude conversation: a turn keeps running with no device connected, and any device can pick it up. Off by default. The chat socket's old Antigravity-only messages are gone.
+- 2bd501b: Settings has sixteen pages in four groups, You, Agents, Connections and Ikenga, each using the full width. Old addresses lead to the page that has the setting now, and search takes you to the control itself.
+  - **Permissions** is new. It lists what Claude Code never asks about and what it always refuses, says which settings file each rule is in, and adds or removes one at a time without touching the rest of the file. Changing a file shared through the repo asks first. A file that isn't valid JSON is reported and never written.
+  - **Answer from Ikenga** replaces "Hold PreToolUse" in each terminal, with one switch for all of them. Only real permission requests are held, and one nobody answers in five minutes stays in the terminal: it is no longer refused for you. It is off until you turn it on, also for terminals where the old switch was on.
+  - **Services** shows every service, what uses it, and whether it is set up, missing a key or not used. A saved key is never shown; you can only replace or remove it.
+  - **Keys** puts conflicts on top and says which action wins and where. Press a key in the search box to find what uses it.
+  - **Layout** shows, hides and reorders the sections of the Project sidebar.
+  - **Notifications** chooses what is listed under Needs you, in the desktop app too.
+  - The **Conversations** switch is on the Engines page.
+  - **Storage and backup** has backups, data health and folders in one place.
+  - The Project scope switch works again when you start from Personal.
+  - An address with a dot after its question mark, such as `/settings/appearance?show=appearance.theme`, opens the page instead of looking for a file.
+- c296335: New pages for to-dos, scratchpads and automations. Home, the sidebar and each page now read the same list, so they can't disagree.
+  - **To-dos** are grouped by blocked, in progress and open. A to-do says who has it and what it waits for, and offers Answer when its agent is waiting on you. Done and Cancel can be undone.
+  - **Scratchpads** open beside their list. If an agent writes in one while you type, both texts stay and you choose: keep both, yours or theirs. What you typed is kept through a failed save, a closed tab and a restart. Making one with a name that exists no longer empties it.
+  - **Automations** puts what failed first, with what the last run printed. Editing opens with the automation in it and keeps the settings the form doesn't show, such as retries. A new automation works on a computer that has none yet.
+  - An agent can no longer replace words you wrote in a to-do or scratchpad without having read them. Everything written before this update is protected the same way, since nobody recorded who wrote it: an agent that overwrites an older scratchpad, or an older to-do's words, without reading it first is now refused and told what to send. Agents can sign what they write, and you see who added and changed it.
+  - A list that couldn't be read says so and offers to try again. It no longer looks empty.
+  - The Outbox page tells apart not installed, turned off, not running and couldn't be read.
+  - In the browser version, to-dos and scratchpads say they are in the desktop app.
+
+### Patch Changes
+
+- f534a97: A comment sent to a Claude session arrives, and is never taken for an answer.
+  - The line was typed into the session without being sent. It now goes as a message.
+  - While the session asks you something, or when Ikenga can't tell, nothing is typed. The comment is kept and you hear why.
+  - What you were typing in that session is neither sent nor lost.
+  - With several Claude sessions running and none chosen, Ikenga asks which one instead of picking.
+- 8a8771f: The Explorer's Files list updates by itself when files are added, renamed or removed. A terminal that starts at the same moment as another no longer risks missing its shell integration.
+- 1859aeb: The Explorer's Files list keeps up in more cases: search results update by themselves, files made while a browser was disconnected appear once it is back, and more than 64 folders can be open at once.
+- 0bf7b99: Eight fixes around Home, the sidebar, Ngwa and Settings. "New Claude session" on Home opens a session instead of a "Not Found" page, and Home shows only shortcuts that really work. The sidebar's Artifacts list shows what is on disk, not only what you opened before. Its Sessions list shows this project's sessions first, with sessions in other folders one click away. Sections you hide in the sidebar stay hidden after a restart, and a new Sections button brings them back. In Ngwa, item names stay readable in a split pane, and the 1 to 5 hints that did nothing are gone. In Settings, connectors stay listed after you set them up, so you can change them.
+- a840b4a: A package keeps its settings when it updates, when you turn it off and on, and when you switch projects. Before, each of these put them back to the defaults. Uninstalling still clears them, and an update that fails goes back to the version you had.
+- 503c30a: A message to a terminal stays in the box until the terminal has it.
+  - If a background terminal can't be reached, or has ended, the text is kept and you're told why.
+  - What you type while a message is on its way is kept too, and pressing Enter twice sends it once.
+- 8a8771f: Splits, tabs and addresses made in the first moments after Ikenga opens are no longer lost. The workspace now appears once your saved layout is in place, instead of showing a default pane first and replacing it.
+- 4fb8620: Inviting someone to one file now says when their role also lets them change the project's settings.
+- d627932: An agent started with an instruction, such as with Shift+Enter in search, no longer gets that instruction again when the app restarts or you start its tab again.
+- fbbfa1e: - An agent can no longer press a button that ends a session, discards unsaved work or commits. It is told that only a person can.
+  - Closing a shell with a job still running in the background asks first. On macOS, a shell waiting at its prompt closes without asking.
+  - In Changes, what a failed check printed is shown once.
+- 016229f: Tapping a "run finished", "run failed" or "run cancelled" notification on a phone now opens that run. It used to do nothing there.
+- 17be45c: The phone's "send to" list no longer offers past Claude sessions that can't take a message; sending to one always failed. You can still open and read them.
+- 7fcaf69: Renaming or moving a file never replaces one that appeared at that name a moment before. Changing only the case of a name ("a.html" to "A.html") now works on macOS and Windows.
+- 0bf7b99: Six controls now do what they say. A Claude terminal that has exited can resume its conversation; starting a new one is a separate link. The terminal's change list shows the files the agent edited, including earlier ones, and no longer has Stage, Revert and Commit buttons that did nothing. In Ngwa, the SKILL.md tab shows the real file, the Files tab no longer lists made-up files, and package settings no longer offer a project scope that did not exist. When comparing two versions of an artifact, "make main" appears only on the other version, and a swap that fails puts both file names back. Turning on a hook for Codex writes JSON into `hooks.json`, not TOML.
+- cd68a63: Editing a page in the studio no longer loses your edits or an agent's.
+  - What an agent saves shows at once. If you have unsaved edits, the studio asks which to keep instead of saving over the file.
+  - Edits made on the page now wait for Save, like edits to its code.
+  - Unsaved edits are still there after a failed save, another tab, or a restart. Closing the tab asks first.
+  - An edit that can't be put in the file, such as text a script draws, is kept and shown so you can copy it.
+  - The manifest form keeps fields it doesn't know.
+  - Files over 2 MB, or that aren't plain text, can be looked at but not edited in the studio, as in the file editor.
+- b689f31: A conversation in a terminal comes back to Ikenga only once its engine has really gone, also when Ikenga looks at the very moment the engine is replacing its own program.
+
+## 0.32.3
+
+### Patch Changes
+
+- 3ff079f: An outside link to a markdown file now shows it as a readable document (headings, lists, tables, code, front matter) instead of its source. The file's own HTML is shown as text, links show their address as plain text, and only images stored inside the file are shown.
+- 3ff079f: A teammate with a read-only share now sees files as plain rendered views, with no Edit button. The Share sheet's three tabs are now "Email invite", "Invite link" and "Outside link", so two of them no longer read "Link".
+
+## 0.32.2
+
+### Patch Changes
+
+- d5d4f2a: A shared file that sits in its project's top folder now loads the images and styles beside it, and nothing in the folders below.
+- d5d4f2a: Accepting an invite to one shared file now opens that file, and the Files panel lists it instead of showing an error.
+- d5d4f2a: A teammate given one shared file can now open it by its project-relative path, such as `notes.md`.
+
+## 0.32.1
+
+### Patch Changes
+
+- 2b9df11: The provisioner now writes `IKENGA_FILE_LINKS=true`. It wrote `1`, which the server rejects at startup, so turning outside links on with `FILE_LINKS="1"` in a profile would have stopped the server from starting.
+- 2b9df11: Checking an outside link without fetching it no longer counts as someone opening it. A HEAD request, which link scanners and chat previews often send, used to raise the open and download counts, write an "opened" entry in the activity log and send you a "Someone opened your link" notification even though no file was sent. It now gets the same answer as before and records nothing.
+- 2b9df11: An outside link can no longer point at a file that has more than one name (a hard link). A hard link placed in a normal folder could expose a file from a hidden folder or from the account's own internal data.
+- 2b9df11: Outside links now answer every unusual request the same way. An OPTIONS request to a link address got an empty "OK" from the server instead of the usual "This link isn't available" page, and the refusal of a passcode sent from another website lacked the headers that keep link pages out of search engines, browser caches and referrer logs. Both now get the same treatment as every other link answer.
+- 2b9df11: An outside link can now only point at a file your own account owns. Before, an account could add a system folder such as `/etc` to its file roots and then share files it did not own, like `/etc/passwd`. The server now checks who owns the file both when the link is made and every time someone opens it, and a file that fails the check gets the same "not available" answer as any other link that can't be opened.
+- 2b9df11: The Share sheet no longer breaks its layout when an invite link is shown. A long link stretched the sheet's contents past its edge, pushing the "What they will be able to see" list and the Done button outside it.
+
+## 0.32.0
+
+### Minor Changes
+
+- e82a7f6: Word documents (.docx) now preview in the viewer as a readable page, with headings, lists, tables and images. Older .doc, PowerPoint and OpenDocument text files show a clear "can't preview" note with a Download button instead of a blank unknown-file view.
+- e82a7f6: When a server has outside file links turned on (`--file-links` / `IKENGA_FILE_LINKS`), a link now opens a simple page at `/s/…` on the server's own address: the file's name and size, a preview for PDFs, images and plain text, and a Download button. A link with a passcode asks for it first and remembers it for an hour. Expired, revoked or unknown links all show the same "This link isn't available" page, repeated wrong passcodes lock the link for an hour, and an installed app no longer catches `/s/` links. With the setting off, every `/s/` address shows the "not available" page. Making links from the app comes in a later release.
+- e82a7f6: Servers with accounts can now be set up to let people share one of their own files with someone who has no account, by an outside link. This release adds the groundwork only: where links are kept, the setting that turns them on (`--file-links` / `IKENGA_FILE_LINKS`, off by default, and `FILE_LINKS=1` in the provisioner for public HTTPS hosts), and the requests to create, list and revoke links, including an administrator view of every account's links. The public link page and the controls in the app come in a later release, so nothing changes for anyone until both have shipped and the setting is turned on.
+- e82a7f6: You can now make an outside link to a file from the app. When the server has file links turned on, a file's Share… menu (in Files and in the viewer) has a "Get a link" option: pick how long it lasts (1, 7 or 30 days, or never) and an optional passcode, and the link is shown once with a Copy button. It can't be shown again, so copy it then. Settings, People, Profile has a new Links panel listing the links you made, how often each was opened and downloaded, and a Revoke button. Admins also get an All links view to filter by account, revoke one link, or revoke all of an account's links. Nothing shows unless the server turned file links on.
+- e82a7f6: Download any file from the Files list or from a viewer. Right-click a file and choose Download, or use the same item in the viewer's menu. In a browser the file is saved straight from the server, so big files no longer have to load into the page first. On the desktop app the control still says "Open in default app".
+- e82a7f6: Add a streamed file download route to the server (`GET /api/fs/download`). It saves a file straight from disk to the browser without loading it into memory first, follows the same access rules as opening a file (including inside a shared project), refuses folders, and only shows PDFs, common images and plain text inline.
+- e82a7f6: When someone opens a file you shared with them, the file now opens straight away, and a shared web page or Markdown file loads its own images and stylesheets from the folder it sits in. Nothing outside that folder, and nothing in it beyond reading, is opened up.
+- e82a7f6: Share a single file from where you see it. Right-click a file in the Files list, or open the viewer's menu, and choose Share…. The invite sheet opens with "One artifact" selected and the file's path already filled in. The item only appears when you can invite people, and not while you are inside a project someone shared with you.
+
+### Patch Changes
+
+- e82a7f6: Outside file links now record who opened them. Each open or download of a link appears in the owner's audit list (once per visitor and hour, with the visitor's address and browser), the link's open and download counts and last-opened time update, and the owner gets a notification, and a push on an installed app, the first time anyone opens the file. Still off unless the server's file links setting is on.
+- e82a7f6: Images referenced by a relative path in a Markdown file (for example `![](./chart.png)`) now show up in the viewer, in the desktop app and in a browser session. Images outside the document's folder are refused, and web and inline images are unchanged.
+- e82a7f6: Images, audio and video that can't be shown no longer leave a black or empty box. The viewer now says what went wrong and offers a Download button. HEIC, HEIF and TIFF images go straight to that message instead of failing to load.
+- e82a7f6: Fix the PDF viewer's **Download** button in a browser session. It did nothing (or saved an empty file) once the PDF had rendered, because the PDF renderer had taken the loaded bytes for itself. Downloads now save the full file.
+- e82a7f6: Very large files no longer freeze the viewer. A file over 25 MB now shows a "too large to preview" message with a Download button instead of trying to load it. Other files open exactly as before, and the generic file view now reads the size without loading the file.
+- e82a7f6: In a browser session, a refused request now says why (for example "expired: this share has ended") instead of a bare "HTTP RPC error: 403 Forbidden".
+- e82a7f6: In a shared project, a file path without a leading slash now opens relative to the shared folder, and a refused path no longer reveals folder names on the host. A missing file and a file you may not see now give the same short answer.
+- e82a7f6: Audio, video and HTML previews now open files whose names contain `#`, `?`, `%` or spaces (for example `Report #2 50%.html`). Previously the name was put into the preview address unescaped and the file failed to load.
+- e82a7f6: Spreadsheets in the viewer now show dates and numbers the way Excel does (real dates and formatted amounts instead of raw serial numbers). Very long sheets show the first 2,000 rows with a "showing first N of M rows" note instead of freezing the pane.
+
 ## 0.31.4
 
 ### Patch Changes
@@ -30,7 +259,6 @@
 ### Minor Changes
 
 - 9c13d38: **Check now** for server updates. Settings › About › Server updates gets a button that asks the box to look for a release at once, instead of waiting for the daily check.
-  
   - New admin-only route `POST /api/server/update/check`, with the same access rules as `/apply`. It writes `update-check-request.json` next to the apply request, at most once a minute. The view adds `check_pending`, `check_stalled` and `can_check`.
   - `provision.sh` adds the `check-request` action and two units, `ikenga-update-check-request.path` and `.service`. The service removes the request when it stops, and skips the check if one ran in the last minute.
   - **Operators:** upgrades don't refresh `provision.sh` or its units. Run `sudo scripts/server/provision.sh install-update-units` once from a checkout of this release to enable the button. Until then, the panel says the check was never picked up.
@@ -40,11 +268,9 @@
 ### Minor Changes
 
 - 2c144d3: Outbox round 2 (plans/outbox-redesign D-15, D-16, G-CONTRACT r2).
-  
   - **Email attachments.** `host.paActions.update` accepts `attachments`: up to 20 `{ url, name? }` entries, each URL https. The key is type-checked by the iframe host and by the Rust store (also in the box broker, before the row lookup), merged into `edited_json`, and folded into `item.attachments` on approve.
   - **Social-queue posts are edited at the source.** An edit to a draft whose item carries `social` no longer touches `edited_json`. The patch (`body`, `firstComment`, `media`, `scheduledIso` only) is applied to `item.social`, the Buffer fields are re-derived exactly as the sender's `buildSocialItem` derives them, and the draft (`awaiting` → `edited`) and its linked `social_queue` row (`content`, `media_url`, `scheduled_for`) are written in one transaction. Edits are checked against the sender's rules and refused as `social_refused: <code>: …` using the sender's problem codes (`over_280`, `x_no_first_comment`, `bad_media_url`, `bad_scheduled_for`, …). X threads are read-only. Golden fixtures generated from the sender's own code pin the derivation.
 - 4e7a593: The Outbox is now one inbox in the outbound pkg. The shell's approve-gate panel is retired, and `/outbox/approvals` (plus the rail, status bar, ⌘K and menu entries) deep-links into the pkg.
-  
   - **Saved edits merge.** They no longer replace earlier edits.
   - **Reschedule** moves `scheduled_at`.
   - **Approving folds every saved edit into the payload**, so the send worker sends what the reviewer saw.
@@ -97,7 +323,7 @@
 ### Minor Changes
 
 - 8d0c57b: Approve drafts from inside a share. In a share of an agent's project (on the box: Ruby jobs) an Operator can open `/outbox/approvals`, edit, approve and reject the owner's drafts. A Reviewer or Guest gets a clear "needs the Operator role" message and nothing else.
-  
+
   Approving records a ledger approval as the authenticated viewer, written by the broker (root), never by the owner's daemon: the broker checks the role, asks the sender's approvals socket for the draft, recomputes the canonical hash of the row the viewer was shown (contract v1, pinned by its test vectors) and only then sends the `source: "shell"` approve message and tells the owner's daemon to commit. No sender socket, a refusal, or a draft that changed since it was shown means nothing is approved and the error appears on the draft. Socket path: `IKENGA_APPROVALS_SOCKET` (default `/run/ikenga-sender/approvals.sock`). `pa_actions_list/update/commit/reject` are now share-reachable (same capabilities as before); `pause` and `retry` stay owner-only. Desktop and own-workspace behaviour is unchanged.
 
 ## 0.26.13
@@ -223,7 +449,7 @@
 
 - b35c077: Pkg capability refusals now follow `@ikenga/contract` 0.23.0: every confirmed denial on a `host.*` verb carries `reason: 'scope-denied'`, and a check the shell couldn't run carries `reason: 'check-unavailable'`, so pkgs can map either to its RPC code with `hostRefusalCode()` instead of matching message text. Message text is unchanged.
 - 8fa53fc: Permission asks from a terminal on a server now show up where the desktop's do. When a Claude terminal on an Ikenga server holds a tool call for approval, the server records the same notification the desktop does, so the bell, the Companion cards, the home "Waiting on you" tile and Web Push all see it, and answering Allow or Deny from any of them in a browser answers that very request, once. The notification closes itself when the ask is answered, times out (denied), its terminal exits, or the hook gives up, so a dead ask is never left looking pending. On a shared server each person's asks live in their own account: nobody else sees or can answer them, and a project member can only answer asks that belong to the project they were invited to.
-  
+
   Each of those outcomes is also recorded in the access audit log, best effort: who allowed or denied the ask, or that the server denied it on a timeout, or that the terminal ended or the hook gave up with the ask still waiting. A decision that did not take effect is never recorded as one. On a multi-account server each account's process hands its audit records to the server's main process, which writes them; if that process stops before the hand-off, that one record is lost.
 - e9e774e: Server provisioning now keeps the agent CLIs current. `provision.sh` installs a daily `ikenga-agent-cli-update.timer` that runs `npm install -g <pkg>@latest` as root for each npm-installed CLI in the profile's `AGENT_CLIS` (claude, codex, opencode, pi). They are installed system-wide, so a person's own `claude` could not self-update and showed "Auto-update failed" in every terminal. Existing servers can add it with `provision.sh install-agent-cli-updates`.
 - 994e250: Remote small fixes:
@@ -232,7 +458,6 @@
   - Terminal hooks: `term_hooks_statusline_snapshot` on a daemon without `--data-dir` reports an honest reason why it is unavailable, which is displayed in CostHud.
   - Artifact comments routing: migration 0071 widens the `artifact_comments.sink` CHECK constraint to allow `'clipboard'` and `'chi'`, preventing routing audit failures after delivery on desktop and daemon.
 - 5befed6: Honest failure states: a check that couldn't run no longer shows up as a confident "no".
-  
   - Settings › Engines: if your saved custom shells can't be read, Ikenga says so and pauses adding/removing them, instead of showing none and then overwriting the saved list on the next add. If the saved value is corrupt (rather than temporarily unreadable), "Reset custom shells" copies it to a backup setting (`terminal.custom_shell_profiles.corrupt-<time>`), then starts an empty list so you can add shells again; it reads the value again first and leaves it alone if it has been fixed in the meantime. The "Resume terminals on start" setting shows a read error instead of an unchecked box. If your default shell or custom shells can't be read, Settings and the new-tab menu say which shell is being used as a fallback instead of silently opening a different one.
   - Explorer: Todos, Automations and Sessions show a short error row with the reason when their data can't be loaded, instead of an empty state. A package whose manifest can't be read is listed as unreadable, and an unreadable saved terminal list pauses saving (with a workspace banner) until you choose Resume saving, so it isn't overwritten. Resume saving first copies the unreadable list to `terminal.tabs.unreadable-<time>` next to it and tells you where; if that copy can't be made, saving stays paused. If the list reads fine by the time you press Resume saving (the first read only failed briefly), its terminals are restored instead.
   - Chi target picker: when engine detection fails it says "Couldn't check installed engines" with a Retry, instead of "No engine installed". The signed-out copy no longer guesses the cause.
@@ -245,7 +470,6 @@
 ### Minor Changes
 
 - 33d6d31: Multi-user servers (T1):
-  
   - **Per-account secrets reach everything an account runs.** The server loads each account's `/etc/ikenga/secrets/<account>.env` into that account's sessions, so its terminals, Chi runs, engine CLIs and package sidecars see its secrets — and only its own. The file must be root-owned and group-owned by the account; dangerous names (`LD_*`, `PATH`, `IKENGA_*`, …) are refused.
   - **`provision.sh sync-accounts`:** shared project downloads (one root-owned, read-only mirror per project; each account gets its own clone on its own branch, sharing objects on disk) and one root-only, scoped secrets file (`everyone` / `agents` / a named account) that hands each account only what it may have.
 
@@ -254,11 +478,10 @@
 ### Minor Changes
 
 - b3c057d: WSL network health. Before a WSL terminal or agent launches, and when a WSL session prints a network error such as `EAI_AGAIN`, Ikenga checks whether WSL can reach the network. The check results are cached for 30 seconds, and nothing polls in the background. When the network is broken, the check names the cause, including a failed mirrored-networking setup (for example `0x8007054f`) read from the Windows event log. The affected terminal pane shows a banner, one notification is raised for each problem episode, and Settings › Engines gains a "WSL health" row. The notification uses a new **system** kind for environment problems, which you can mute on its own from the notification menu. If the problem changes during an episode (for example from no network to WSL not starting), the existing notification is updated in place without a second toast. Each surface offers the fitting fix:
-  
   - **Repair DNS** rewrites `/etc/resolv.conf` and backs up the old file first.
   - **Restart WSL networking** opens a single administrator prompt, then shuts WSL down and restarts the Host Network Service.
   - **Switch to NAT** first explains the trade-off for LAN and Tailscale access. It backs up `.wslconfig` with a timestamp, sets `networkingMode=nat` without disturbing other lines, and keeps the file's encoding.
-  
+
   After a fix that restarts WSL, Ikenga reopens the WSL sessions it closed and resumes their Claude conversations.
 
 ### Patch Changes
@@ -271,7 +494,7 @@
 - 8281e8f: The onboarding preflight and the Claude store now name the real cause when a check fails. The secrets row tells a damaged secrets index, a locked vault, a vault with no passphrase set up yet, a locked or unreachable keychain, a missing keychain backend and a store disabled at startup apart, each with its own fix, instead of always saying "unlock the keychain". When the free-space check can't match the app-data folder to a volume, it says it couldn't tell (a warning) instead of reporting 0 GB free and failing. Installing from the Claude store with a missing (or non-folder) working directory now says so rather than claiming `git` or `npx` isn't installed.
 - 047c95b: When WSL can't be asked, engine detection now says so instead of reporting the engine as missing. The onboarding engine step and Settings › Engines show one "WSL unavailable — <reason>" notice above the engine list (the reason from the first affected engine, with a hint to check that WSL starts), and each affected engine carries only a short dimmed "WSL unavailable" chip; Ngwa's Health › Engines panel and the Companion target picker say "WSL unavailable" too, rather than "Not on PATH" or "not installed". Such an engine can't be picked in onboarding and no longer counts toward "no engine installed". Your default engine stays available in the Companion target picker, tagged "WSL unavailable", so a run on it fails with the WSL reason instead of the engine disappearing; other unchecked engines aren't offered. Detection results gain an optional `unavailable: { kind, reason }` field; it is omitted for every engine that was checked, so older consumers see the same shape as before.
 - cbefdc2: Chi runs on an engine that lives inside WSL now check WSL's network before they start. If WSL has no network, can't resolve names, or answers with an error, the run fails at once with "Can't start the engine in WSL — <cause>" instead of launching an engine that can't sign in, and the same WSL health notification the terminal raises appears with its fixes (once per problem, not once per run). The check reuses a result from the last 30 seconds, waits at most 20 seconds, and engines installed on Windows itself are never checked. The run still starts when the check can't tell: when Windows itself is offline, when the check runs out of time, or when `wsl.exe` only timed out (it had just answered the engine lookup).
-  
+
   A persistent Chi run of an engine installed only inside WSL no longer goes to the detached runner, which launches engines from the Windows PATH and can't start it: it runs in-process instead (through WSL, with the same pre-run check) and its result carries the warning "<engine> is installed only inside WSL, which persistent runs don't support yet. This run will NOT survive quitting the app." A persistent run whose engine can't start at all now fails at once with the reason.
 
 ## 0.21.3
@@ -287,13 +510,12 @@
 - 1daa56e: Browser sessions now get five things that were desktop-only: the title-row git branch chip and the Explorer's git-status badges (`pkg_sidecar_call`), project and personal shell actions (`action_exec`), pin routing to a terminal, Chi or the clipboard (`comment_route`), the schedule table's "Run now" (`agent_ops_run_now`), and pkg settings edits (`pkg_settings_set`). On a multi-user server each of these runs as the signed-in person and stays inside their own files. A sidecar runs only from its own pkg's folder. An action or pin runs only in a folder the server's allowlist covers. "Run now" fires only your own jobs, through your own agent-ops daemon. Settings writes go to your own database, and only for keys the pkg declares. Enabling, uninstalling or restarting a pkg is still desktop-only, because the server has no pkg kernel.
 - 2aacb83: Remote daemon: serve Ngwa (`ngwa_snapshot`, `pkg_health_scan`, `pkg_trust_list`). What the daemon cannot evaluate — trust, pkg runtime, usage, install records — reads "Not available on this server" instead of empty or healthy. The Store no longer blames the registry for a snapshot failure, and the Create tab's hardcoded "live" label is gone.
 - aff7984: Chi seats now work in a browser connected to `ikenga-server`. The seat rail no longer shows a permanent error, and you can create, rename, clear, remove, hold and release seats. Dispatching to a seat resumes or fills it with a headless Chi run on the server, and a text queued behind a running turn is sent when that turn ends.
-  
+
   Under multi-user (T1) servers, each person sees and changes only their own seats. Things the server can't do are labelled as such rather than failing silently:
-  
   - Terminal sessions can't be seated on a server. A seat there runs headless Chi runs instead.
   - `openrouter` seats need the desktop app.
   - An engine missing from the server reads "not installed on this server".
-  
+
   The seat roster also refreshes after your own changes without needing live events.
 - e8ff6fd: Browser sessions on a headless server stop offering or claiming what the server cannot do. Native-webview pkgs and the webview "Clear session" control, "Open in browser" / "Copy viewer URL", and the Backup export/restore controls are hidden or read "Not available on this server yet"; HTML, audio and video panes say "Preview not available in the browser yet" instead of a broken localhost frame; package install and update buttons (Store, update sheet, banners, onboarding) are disabled before the click, and the onboarding Done step now counts only installs that actually succeeded and lists the ones that did not (the offline-engine failure names its real cause instead of blaming the registry). The statusline HUD says telemetry isn't available in the browser, Claude-config queries refetch on window focus in place of live watcher events, and "Run now" (Automations), the webview "Clear session" action and the pin composer surface their failures instead of swallowing them.
 - e7e8e9e: Browser sessions: the address bar follows the focused pane (in-pane links included), deep links open in the focused pane on load, and a restored terminal no longer steals focus from a deep-linked route.
@@ -311,7 +533,6 @@
 ### Minor Changes
 
 - 6ef1436: Remote server and browser:
-  
   - **In-app server updates:** admins see when a new stable server release is available (banner + Settings › Server) and can update from the browser, with the open-terminal count and a health check with rollback (notify-only by default).
   - **Installable app + push:** the browser client is an installable PWA (cached shell, live data) with push notifications for permission requests, finished/failed runs, available updates (admins) and invites/pairing.
   - **Phone dispatch** sends only to agent CLIs or as a Chi follow-up, never into a plain shell.
@@ -336,7 +557,7 @@
 
 - 756b921: Claude sessions can now be launched with a role, extra system prompt text and plugin folders. A chat or terminal session given the `chi` or `pane` role starts on Claude Sonnet 5.5, and a `plan` session starts on Claude Opus 5.5, unless a model is chosen explicitly. `appendSystemPrompt` is passed to Claude Code as `--append-system-prompt`, and `pluginDirs` reaches it as `CLAUDE_CODE_PLUGIN_DIRS`. Sessions that set none of these launch exactly as before. The model ids and prices come from a copy of the `@ikenga/contract` model catalog. The built-in Claude Code engine's default model setting is now `claude-sonnet-5-5`, and stale model names in the agent editors and Mission Control are updated.
 - 4347de2: Claude sessions now launch on the model for their role when no model is chosen. Claude terminals and Claude seats are `pane` sessions and start on Claude Sonnet 5.5. A new "Claude terminal (plan)" entry in the new-tab menu starts a `plan` session on Claude Opus 5.5.
-  
+
   **Behaviour change:** Chi runs on Claude Code (`iyke chi run`, pinned and persistent runs) used to start on Claude Code's own default model. They now start on Claude Sonnet 5.5, the catalog default for Chi. A model passed with `--model` still wins, and other engines are unchanged.
 
 ### Patch Changes
@@ -378,7 +599,6 @@
 ### Minor Changes
 
 - 88024bc: **Phase 7 Part B: people, devices and access.** One Ikenga can now be shared safely, with your own phone or laptop and with the people you work with.
-  
   - **Accounts on an Ikenga server (T1).** A server can hold several local accounts. Each person signs in with a username and password, and a broker runs their workspace as that person, never as anyone else. Signing out, changing a password or revoking sessions closes that person's live connections.
   - **Device pairing.** Pair a phone or laptop with a short code (or its QR). Both screens show the same four-word fingerprint, and you confirm on this machine before the device is let in. **Settings → Devices** lists every paired device with where and when it was last seen.
   - **Per-device capabilities.** Each device has its own level (View only, View + dispatch, Dispatch + approve, or Full). Change it or revoke the device at any time; a revoke takes effect at once. A paired device below Full opens a compact remote client: sessions, the permission inbox and a dispatch bar.
@@ -423,7 +643,6 @@
 ### Patch Changes
 
 - 6a18239: Fix the Ngwa **Installed** tab being stuck on "Scanning equipment catalogue…" forever. Building the snapshot called `Kernel::status()` from async code. The settings registry's `snapshot()` reads `pkg_settings` with a blocking `block_on`, so as soon as any installed pkg declared a settings schema (e.g. Meetings 0.2.1), every snapshot panicked with "Cannot start a runtime from within a runtime". The panic affected both the `ngwa_snapshot` command and `GET /iyke/ngwa/snapshot`.
-  
   - Both callers now take the kernel status on the blocking pool.
   - The settings registry reads values safely from any context: no runtime, a multi-thread runtime (`block_in_place`), or a current-thread runtime, where it degrades to schema-only instead of panicking.
 
@@ -432,7 +651,6 @@
 ### Patch Changes
 
 - 0995128: Uninstalling or reinstalling a pkg now stops its running processes first.
-  
   - Uninstall stops the pkg's long-lived MCP server or supervised sidecar and waits for it to exit before it moves the pkg's folder. The wait is bounded. A process that ignores the stop is killed; on Windows its whole process tree is killed. Before this fix, a running process could keep the folder locked, so the uninstall only half-completed and a reinstall then failed with "os error 32".
   - Reinstalling from the registry stops the running copy of the pkg before replacing its folder. The folder move retries briefly. If the folder is still locked, the error now names the holder, for example "a Meetings process is still running (pid N)".
   - A pkg that is parked or uninstalled while its MCP server is still starting is now stopped. Before, it was marked running and left orphaned.
@@ -443,7 +661,6 @@
 ### Patch Changes
 
 - e35b1cf: Ngwa Health now matches its D-02 design, and removing broken pkgs works.
-  
   - The six panels (Violations, Sidecars, Cron, Data, Trust, Engines) grow to fit their rows, and the page scrolls. Panels no longer clip their rows or hide buttons such as "Last backup" and "Reinstall from registry".
   - Violation rows carry their actions inline. A pkg in the pkgs folder that failed to load offers Reinstall from registry (when the registry lists it), Remove… and Hand to Chi.
   - Trust is its own panel.
@@ -468,9 +685,8 @@
 ### Minor Changes
 
 - 066c821: **The Store installs git and npx primitives, pinned to what you reviewed (D-02 addendum, Round 57).**
-  
   - **Signed-catalog rows in the Store.** The curated `primitives.json` entries list beside the registry pkgs, with **Source** chips (registry · git · npx) and a `hook` kind. When a catalog entry and a registry pkg share a kind and name, one row shows: the registry row, with an `also: npx` note. A catalog row's sheet shows the **requires** closure before consent, one Share-kola box per dependency that isn't in the catalog, the trust facts, and **Install to \<project\> ▾**.
-  - **Add from URL…** beside the search box (and from an empty search, carrying the query): paste a git URL or an `owner/repo` spec, **Resolve** to see the kind, commit, files and closure *before* anything is written, acknowledge the unsigned source, then install — exactly the commit that was resolved.
+  - **Add from URL…** beside the search box (and from an empty search, carrying the query): paste a git URL or an `owner/repo` spec, **Resolve** to see the kind, commit, files and closure _before_ anything is written, acknowledge the unsigned source, then install — exactly the commit that was resolved.
   - **Pinned installs.** Catalog entries can now carry a pinned commit (`ref`) and content `hash`. Catalog installs follow the catalog's pin instead of HEAD, and join the Updates strip when the pin moves. An install or update that no longer matches the reviewed commit or content is refused, and nothing is written.
   - **Installed: Update and Remove… for git/npx items.** Update shows `<installed> → <remote>` and confirms before fetching exactly that commit. Remove… is dependents-aware: it lists every link and every item that requires it, then lets you unlink and delete, relink to another copy and delete, or forget the record and keep every file (the item then shows as `local`).
   - **Hooks and MCP servers install from git** (as settings fragments), from the catalog or a URL.
@@ -481,7 +697,6 @@
 ### Minor Changes
 
 - 1e2452c: **The Ngwa Store works, and matches its design (D-02).**
-  
   - **Layout:** the install sheet no longer squeezes the result list away (#324), and the **Install ▾** scope menu is a proper popover that closes on Escape or a click outside.
   - **Kinds are right** (#325). The `@ikenga/mcp-*` servers show as **tool**, and embedded and windowed pkgs as **app**. Installed pkgs use the kernel's own kind, so every registry entry now lands under a Kind chip.
   - **Full install sheet** (#326):
@@ -490,7 +705,7 @@
     - **permissions** with one consent checkbox per group; Install stays disabled until every box is ticked;
     - trust and provenance;
     - a sticky "Install to <project>" foot.
-  
+
     Rows show what each pkg pulls in and asks for, and the manifest is fetched only for the row you open.
   - **Install and Update actually run.** The Store now installs through the same signed-plan registry path as the other install surfaces:
     - one install per closure step;
@@ -516,7 +731,6 @@
 ### Minor Changes
 
 - dc77f24: **Phase 7 Part A: Chi seats, and local app lock.** A **seat** is a named, per-project slot for an agent session: `seat:<project>/<name>`, for example `seat:royalti-co/lead`. You dispatch to the seat, not to whichever session happens to hold it. The seat keeps its name, its scratchpad and its address when that session ends.
-  
   - **The seat rail (D-09).** The Companion lists the active project's seats, followed by an "Unseated" group.
     - Selecting a seat targets dispatch to it and scopes the permission, cost and tool-feed panels to it.
     - Each row shows the seat's status (live, idle, running or vacant), its session, a scratchpad line and where it is mounted.
@@ -546,7 +760,6 @@
 ### Minor Changes
 
 - 42205c9: **Phase 6: actions, menus and keys.** Every menu item, key and shortcut in the shell is now data that you can see, rebind, reorder and extend. It lives in two files at two scopes: `~/.ikenga/{actions,keybindings}.json` for personal, and `<project>/.ikenga/…` for project.
-  
   - **One key dispatcher.** The registry is the single place keys fire from. It covers the workspace, the rail, the palette, zoom, the terminal chord table and the leftover widget handlers.
     - Chords wait up to 900 ms, and only when a chord starting with ⌘K is actually bound; otherwise ⌘K opens the palette immediately.
     - Typing and IME never fire a shortcut.
@@ -569,7 +782,6 @@
 ### Patch Changes
 
 - df6d123: **Duplicate and blank surfaces from the 0.14 re-architecture.**
-  
   - **Settings** lists its nine sections once. The nav sits inside the pane (D-03), and the sidebar stays the Explorer.
   - **Chi and Ngwa sidebars are no longer blank.** Chi shows Sessions and Ngwa shows the project's equipment (D-01). Clicking Ngwa now lands on `/ngwa/installed` instead of `/claude`.
   - **One project switcher.** The rail-foot copy is gone; the title-row chip does the job.
@@ -582,11 +794,10 @@
 ### Minor Changes
 
 - a9cd840: **Phase 5b: flows, viewer and pane chrome.**
-  
   - **Onboarding (D-04).** Consecration is rebuilt as seven steps: welcome, engine, project, equipment, look, shortcuts, done. It has a step rail, resume/offline/engine-none states, and a Personal/Project scope switch. It never scaffolds into `~/.claude/` implicitly.
   - **Daily address.** It sits on the Project dashboard. It shows project-scoped runs and unresolved permissions, is dismissible once a day, and has a real Workspace setting.
   - **Notifications.** A notifications table (`shell_notifications`, migration 0066) records permission, run, update and violation rows. Rows keep a resolved state that is separate from read. Terminal prompts resolve on `Stop`, `PostToolUseFailure` and the next `UserPromptSubmit`. Per-kind mutes live in `settings.json`. The status-bar bell and a notification centre show the rows, toasts are text-only copies of them, and the iyke bridge serves `GET /iyke/notifications`.
-  - **Updater (D-07).** One updater flow covers the app and packages: release notes, status-bar progress, restart with a live-session warning, and a package batch that holds any update requesting a new permission for review *before* installing it.
+  - **Updater (D-07).** One updater flow covers the app and packages: release notes, status-bar progress, restart with a live-session warning, and a package batch that holds any update requesting a new permission for review _before_ installing it.
   - **Automations and restore (D-07).** There is a `/automations` view. A restore wizard covers the whole restore, from picking the file to done, and lists secret names only. Shared Empty, Loading, Error and Offline states each offer exactly one next action.
   - **Viewer and panes (D-08).** The artifact viewer gets new chrome, variants, and CSV and JSON renderers. Package panes get states for loading, consent, crashed, sidecar-down and blocked, with a working "Allow host…". Native menu parity: the macOS tree, plus a `≡` cascade on Windows/Linux, with keys taken from the keymap registry.
   - **New commands:** `notifications_*`, `pkg_trust_preview_incoming` and `secrets_index_names`. Each has its ACL entry.
@@ -632,14 +843,13 @@
 ### Minor Changes
 
 - ae96cff: Phase 1 of the shell UX rearchitecture: the workspace is now organised around three nouns — Project, Chi and Ngwa.
-  
   - **Rail** is exactly Project · Chi · Ngwa · pins · Settings. The old per-pkg activity modes are gone; a v15 persisted store migrates to v16 (unknown modes snap to `project`, file roots fold into the active project, and the pre-migration blob is kept under a `__v15_backup` key). Rail pins are seeded once from the kernel activity-bar registry at upgrade.
   - **Project** gets an Explorer sidebar scoped to the active project, with a section registry and eight built-in sections (files, artifacts, sessions, ngwa-project, automations, todos, scratchpads, views), single-action empty states and a project switcher. Location collapses onto the active project rather than being tracked separately.
   - **Chi** gets a Companion panel: dispatch bar with target picker, session tabs, permission cards, cost HUD, tool feed and a collapsed resting strip. Dispatching with no terminal focused starts a headless `chi_run`.
   - **Ngwa** gets a single `/ngwa/*` route family with an in-route facet bar (kind, system, scope) instead of rail entries. Legacy routes redirect.
   - **Frame chrome**: a title row with exactly two controls, one banner slot, a status bar, a merged single-tab pane row with a tools reveal, and a Shortcuts view generated from a new read-only keymap registry.
   - **Bridge**: `iyke state` reports `active_project` and `bridge_api`, and `GET /iyke/keys` exposes the keymap.
-  
+
   Verified against the locked D-01 design: 32 resting interactive controls at the default layout against a budget of 132, WCAG 2.5.7 / 2.5.8 / 1.4.11 / 1.4.13 checks green in the browser-mode e2e harness.
 
 ### Patch Changes
@@ -675,7 +885,6 @@
 ### Minor Changes
 
 - f001bfb: Terminal overhaul (Waves 1-4), OpenRouter engine, and pkg-trust relay.
-  
   - Terminal: desktop PtyManager daemon proxy and session continuity (WP-01, WP-02); deep linking and navigation (WP-05, WP-07); OSC 133 semantic prompts (WP-08); live foreground CWD, rich search options and renderer hygiene (WP-182, WP-183, WP-185).
   - Engines: OpenRouter HTTP engine — the shell half of WP-20.
   - Iyke: pkg-trust relay endpoint for studio project access (WP-04).
@@ -697,11 +906,10 @@
 ### Patch Changes
 
 - b315b6d: Make `claude --ide` actually work, and stop the IDE lock leaking the bridge token.
-  
+
   #155 wired `write_ide_lock_file` into `iyke::start`, but the lock was malformed,
   world-readable, and pointed at a server that did not exist. Verified end to end
   against a real `claude --ide` session this time, not by unit test.
-  
   - **The lock is now the shape Claude Code reads** — `pid`, `workspaceFolders`,
     `ideName`, `transport: "ws"`, `runningInWindows`, `authToken`, with the port
     as the file name. It previously wrote `{port, authToken, pid, lock_path}`,
@@ -726,15 +934,14 @@
     read as dead.
 - 5d3f558: Make the terminal's live view of a Claude session actually receive events —
   cost HUD, tool-call feed, permission inbox, git ledger (#149).
-  
+
   All four are mounted in `shell/panes/views/terminal-view.tsx` and none had ever
   received a single event, for three independent reasons:
-  
   1. **Nothing was posting.** The hooks and `statusLine` were installed by the
      `CLAUDE_CONFIG_DIR` overlay, which hardcoded `port: 0` — so every hook fired
      `curl … http://127.0.0.1:0/iyke/hooks/event`. The overlay is gone; the wiring
      now rides `claude --settings <file>`, documented by the CLI as loading
-     *additional* settings, layered over user/project/local rather than replacing
+     _additional_ settings, layered over user/project/local rather than replacing
      them. The user's real `~/.claude` is discovered natively and never written.
   2. **Nothing could read.** `tool-call-feed.tsx`, `cost-hud.tsx` and
      `permission-inbox.tsx` each hardcoded `http://127.0.0.1:4000`, a port the
@@ -743,7 +950,7 @@
   3. **One route did not exist.** `permission-inbox.tsx` POSTed to
      `/iyke/hooks/decision`, which was never registered, so the operator's
      approve/deny 404'd. Added as record-and-broadcast.
-  
+
   The settings document is written by `iyke::hook_settings` at bridge start —
   the one moment the real port and token both exist — beside `control.json`, 0600
   because it carries a bearer token, and removed alongside it on clean shutdown
@@ -753,7 +960,7 @@
   is therefore impossible by construction rather than merely unlikely, and every
   curl in the document is authenticated. Only terminals Ikenga launches are wired;
   a `claude` started by hand in a plain shell is untouched.
-  
+
   Two limits stated plainly. `/iyke/hooks/decision` is **record-only**: the
   `PreToolUse` hook has already returned `{"continue": true}` by the time a human
   sees the request, so it cannot retroactively gate the call — a real gate means
@@ -764,7 +971,6 @@
 - b4b45b6: Close the follow-ups left open by the terminal-continuity work: a permission
   gate that can actually gate, working `claude --ide` discovery, visible parked
   packages, and an opt-in terminal resume.
-  
   - **A real `PreToolUse` gate (#154).** `/iyke/hooks/event` now holds the hook
     response open while a human decides in the permission inbox, opt-in per
     terminal via `permissions.hold_terminal_<id>` (default off). The three
@@ -789,7 +995,6 @@
     waiting for someone to look at the pane.
 - 5d3f558: Make Ikenga-launched Claude terminals continuous across refreshes and restarts,
   and fix hook attribution so each terminal tab sees only its own events.
-  
   - **Per-terminal hook settings.** The `claude --settings` file is now written at
     PTY-spawn time (`claude-hooks-<terminalId>.json`) rather than once at bridge
     start, and every hook/statusline URL carries `?terminal=<id>`. Rust adds
@@ -822,7 +1027,7 @@
 
 - ceb9398: Stop pointing terminals at a throwaway `CLAUDE_CONFIG_DIR` overlay, so `claude`
   in an Ikenga terminal uses your real `~/.claude` (#149).
-  
+
   Every PTY the shell spawned got `CLAUDE_CONFIG_DIR` set to
   `$XDG_RUNTIME_DIR/ikenga/claude-overlay`, with the user's real assets symlinked
   in. Two of those symlinks silently never happened: the builder looked for
@@ -834,7 +1039,7 @@
   real machine that meant a 2 KB / 0-project config shadowing a 116 KB /
   23-project one, and because `$XDG_RUNTIME_DIR` is wiped on reboot, a fresh login
   after every restart.
-  
+
   The overlay's one legitimate purpose was seeding `settings.json` so the shell
   could inject its statusline and hooks invisibly. That never worked either:
   `ensure_claude_overlay_dir` hardcoded `port: 0` and no token, so it wrote
@@ -842,7 +1047,7 @@
   `PreToolUse` / `PostToolUse` / `SessionStart` / `SessionEnd` /
   `UserPromptSubmit`. A failing curl on every tool call is worse than no
   injection, so nothing of value is lost by removing it.
-  
+
   Terminals now use the user's real config natively — which is what the
   2026-07-20 overlay retirement already did for the chat path and missed here.
   `src/pty/overlay.rs` and the two `configure_overlay_*` writers are deleted;
@@ -850,7 +1055,7 @@
   the overlay passing `port: 0` and a literal `"ikenga-token"`, meaning IDE
   lock-file discovery has never actually worked. Re-wiring it must pass the live
   iyke bridge port and bearer token.
-  
+
   A caller that sets `CLAUDE_CONFIG_DIR` explicitly (via `opts.env` or the app's
   own environment) is still honoured.
 
@@ -861,18 +1066,18 @@
 - 944031f: Fix the dead iyke FE⇄backend channel: grant the app's own commands in the Tauri
   ACL (#140), and stop the smoke gate confusing "bridge broken" with "app is on
   onboarding" (#147).
-  
+
   **#140.** In v0.8.0 no terminal could spawn, the shell never published its
   state, and `iyke` could not drive the app. Cause: `7ccf4e87`, a Dependabot
   advisory sweep, moved us from tauri 2.11.0 to 2.11.5. The ACL gate in
   `tauri/src/webview/mod.rs` changed in 2.11.2 from
-  
+
       if (plugin_command.is_some() || has_app_acl_manifest)
-  
+
   to
-  
+
       if (plugin_command.is_some() || has_app_acl_manifest || !is_local)
-  
+
   — hardening so that "remote content can never reach custom commands unless an
   explicit `remote` capability has been configured for them". The shell's main
   window loads remote content by design: it is built with
@@ -886,7 +1091,7 @@
   Local; the regression was therefore invisible in `tauri dev` and to every
   compile-time gate. v0.7.2 predates the bump, which is why it works; v0.7.3 was
   the first build to carry it and was never shipped.
-  
+
   Fixed by adding `src-tauri/permissions/app-commands.toml`, which declares the
   app ACL manifest and grants `allow-app-commands` to the `main` and `detached-*`
   windows. `pkg-*` child webviews — the pkg-browser's arbitrary partner portals,
@@ -894,13 +1099,13 @@
   `allow-iyke-browser-reply`, so the tauri hardening is kept rather than worked
   around: partner-site JS now genuinely cannot reach `pty_*`, `secrets_*` or
   `db_exec`, which before 2.11.2 it could.
-  
+
   Because the file exists, app commands are now ACL-gated on local origins too, so
   an omission fails identically in `tauri dev` and in a release build. On top of
   that, `bun run test:acl-parity` asserts that the grant list and
   `tauri::generate_handler!` are the same set, and runs first in CI — it takes
   milliseconds and is the check that would have caught this.
-  
+
   **#147.** The launch smoke gate could not tell a dead bridge from a healthy app
   parked on the onboarding wizard: both produce `/iyke/dom` timeouts and a null
   `shell.mode`/`route`, because onboarding renders edge-to-edge without the
@@ -913,7 +1118,7 @@
   explicit "the bridge is alive, the seed did not take" rather than blaming #140.
 - 4ee85fe: Add a launch smoke gate to the release pipeline, and stop the iyke bridge
   swallowing its own failures.
-  
+
   **The gate.** Every check in the pipeline verified that the code compiles and
   its units pass; none of them ever started the app. That is how v0.8.0 shipped
   with a dead iyke FE⇄backend channel and no terminal able to spawn, while
@@ -925,7 +1130,7 @@
   passes on v0.7.2, fails on v0.8.0 with `iyke://dom-request timed out after
   5000ms`. A smoke failure fails the build job, so the release stays a draft and
   never becomes `Latest`.
-  
+
   Two things the gate has to work around, both of which would otherwise make it
   lie. A virgin data dir is a first run, and a first run renders `/onboarding`
   without the Workspace chrome that mounts the bridge — so it boots once to let
@@ -933,14 +1138,14 @@
   probes that second boot. And `control.json` outlives the process it describes,
   so it is deleted before the relaunch; otherwise the probe dials a dead port and
   reports a connection error indistinguishable from a hung frontend.
-  
+
   **Diagnosability.** Every `.catch(() => {})` around an iyke resolve now names
   the failing command, so "the listener never registered" and "the listener ran
   and could not answer" stop producing an identical backend timeout. The console
   instrumentation is installed at frame 0 in `main.tsx` rather than by
   `useIykeBridge`, which removes the circularity that left `/iyke/logs` empty and
   healthy-looking precisely when the bridge was broken.
-  
+
   **Capability snapshots.** `pkg_capability_snapshots` rows are now torn down with
   the install record, so a dev mount's implicit approval can no longer outlive the
   mount and silently pre-approve a later real install of the same pkg id (#144).
@@ -951,16 +1156,16 @@
 
 - d3f02ae: Remote-access wave 2: the headless server surface, plus two terminal fixes and
   a credential-leak fix.
-  
+
   **Security — the daemon no longer leaks its own credentials into every PTY.**
   `pty::spawn_inner` inherited the parent environment wholesale, and
   `bin/ikenga-server.rs` has clap read `IKENGA_AUTH_TOKEN` from the environment,
   which systemd populates from `/opt/ikenga/.env`. Anyone who could open one
   terminal could read the bearer token that grants terminals — a credential that
-  outlives the session and survives revoking the client. Privilege *persistence*
+  outlives the session and survives revoking the client. Privilege _persistence_
   rather than escalation (holding the token already implies shell access), which
   is why this ships as a fix.
-  
+
   Two layers: `ikenga-server` scrubs `IKENGA_AUTH_TOKEN` / `IKENGA_VAULT_KEY`
   from its own environment once clap has read them, and `pty::is_host_only_env`
   denylists those plus `IKENGA_SECRET_*`. The `env_clear()` before the inherit
@@ -971,7 +1176,7 @@
   terminal holding the box's agent auth is the point of the design. The split is:
   unprefixed env reaches agent CLIs, `IKENGA_*` host credentials never reach a
   shell.
-  
+
   **Terminal labels can no longer collide.** `/iyke/terminal/spawn` rejected a
   duplicate label by scanning for `status == "running"`, which cannot see a
   terminal that has been spawned but has not yet reached `running` — so two
@@ -979,13 +1184,13 @@
   with `PtyManager::reserve_label`, which takes the name under a lock and holds
   it until `set_label` succeeds; `LabelReservation`'s `Drop` releases it on every
   early return so a failed spawn doesn't strand the name.
-  
+
   **Popped-out terminals no longer fight over the PTY size.** Two windows
   attached to one PTY at different sizes drove conflicting resizes and corrupted
   the reflow. Attached non-owning viewers now skip `ptyResize` while their window
   is unfocused (active viewer wins), and an unchanged size is a no-op on the Rust
   side.
-  
+
   Also lands the headless server surface behind it: static pkg serving with
   lexical-then-canonical traversal checks, the fs-socket transport, and the
   symlink-escape fix in the watcher allowlist.
@@ -994,47 +1199,47 @@
 
 - fe3554e: Bump the pinned Bun runtime from 1.3.14 to 1.4.0, and add native
   `windows-aarch64` (Windows on ARM) as a supported Bun target.
-  
+
   `BUN_VERSION` and the per-target sha256 table in `src-tauri/src/runtime.rs` are
   the source of truth for both the runtime fetch path and the system-Bun
   acceptance floor (`IKENGA_BUN_PATH` → system Bun ≥ pin → SHA-pinned fetch).
   `scripts/fetch-bun.sh` mirrors both, and the `pin_table_matches_fetch_bun_script`
   test asserts the two stay in lockstep — so this updates them together.
-  
+
   All five per-target sha256s come from the published `SHASUMS256.txt` for
   `bun-v1.4.0`; the linux-x64 zip was additionally downloaded and hashed locally
   to confirm the manifest, and `fetch-bun.sh --target linux-x64` was run
   end-to-end (download → sha verify → unzip → `bun --version` reports 1.4.0).
-  
+
   `windows-aarch64` is new: `BUN_TARGET` previously fell through to `unsupported`
   on Windows/ARM, so those hosts never got a fetched Bun and fell back to PATH.
   Its sha256 is covered by the lockstep test — verified by deliberately corrupting
   it and confirming the test fails naming that target.
-  
+
   Note the raised floor: a system Bun older than 1.4.0 is now rejected and falls
   through to the fetched copy.
 - 92d615a: Move the headless `ikenga-server` daemon into its own crate so it is no longer
   bundled into the desktop app — fixing macOS universal releases, which had been
   failing outright.
-  
+
   Tauri's bundler enumerates every `[[bin]]` target of the Tauri crate and copies
   each one into the app bundle, with no config to opt a binary out. While the
   daemon was a second `[[bin]]` of `ikenga-desktop` it was silently shipped inside
   every `.app`, `.deb`, `.AppImage` and `.exe`, and on `universal-apple-darwin` it
-  broke the build: Tauri `lipo`s only the *main* binary into the universal target
+  broke the build: Tauri `lipo`s only the _main_ binary into the universal target
   directory, so the bundler then looked for a
   `target/universal-apple-darwin/release/ikenga-server` that was never created.
-  
+
   That is what left v0.7.3 a draft with 7 of 10 assets. The `[[bin]]` arrived in
   `5c8d19a7` (#98) and is not in v0.7.2, which is why the pipeline was green until
   then — and why every subsequent release would have failed the same way.
-  
+
   `src-tauri/server/` is now its own crate and a workspace member, depending on
   `ikenga-desktop` with `default-features = false`. The bundler never sees it, and
   the daemon ships the way it is actually deployed: built by
   `scripts/server/deploy.sh` and run under systemd on its own host. Desktop
   bundles lose a binary they never needed.
-  
+
   `scripts/sync-version.mjs` now propagates the version into the new crate and its
   `Cargo.lock` entry, so `ikenga-server --version` stays in lockstep; it fails
   loudly if either pattern stops matching.
@@ -1053,14 +1258,14 @@
 ### Patch Changes
 
 - 1485bb4: Fix the approve gate silently discarding Reject / Approve / Retry clicks.
-  
+
   Two independent bugs combined into a single silent failure: `pausedDraftFromRow`
   never copied `row.id` onto the view model, so every action invoked with
   `draftId: undefined`, and `pa_actions_reject`'s WHERE clause refused the
   `failed` rows the panel actually offers Reject on. The panel optimistically
   marked the row resolved and removed it either way, so the gate looked like it
   had worked while the database was untouched.
-  
+
   Cherry-picked to main from `spike/sandbox-containment`, where it was blocked
   behind unrelated artifact-sandbox work.
 
@@ -1078,7 +1283,6 @@
   pane, they do not carry forward.
 
   In its place:
-
   - **Chi agent runtime.** New `chi_run` / `chi_resume` / `chi_cache` plumbing
     (migration 0059) drives real coding-agent sessions from the shell, with a
     local cache so history survives restarts. The Claude Code engine merges its
@@ -1099,7 +1303,6 @@
     to.
 
   Fixed:
-
   - The sidebar's active section now re-syncs to whatever pkg route the focused
     pane is actually on, on both navigation and cold start — deep links and
     restored sessions no longer snap back to the generic "app" mode and lose
@@ -1115,7 +1318,6 @@
   work in, read what their timers fired, and link that runtime work to the durable
   task board — the three gaps that made the multi-agent story unreachable from
   outside the app.
-
   - **Terminal lifecycle** — `POST /iyke/terminal/{spawn,kill}`. Spawn round-trips
     through the frontend so an agent's terminal is an ordinary visible tab you can
     watch, pop out, or take over, rather than an invisible Rust-local PTY. The
@@ -1157,7 +1359,6 @@
 ### Minor Changes
 
 - 3c60f59: Terminal ergonomics, app-wide zoom, and a collapsible sidebar.
-
   - **Shift+Enter inserts a soft newline** in the terminal instead of submitting.
     A bare terminal can't distinguish Shift+Enter and sends a carriage return for
     both, so multi-line input in the `claude` CLI (and other TUIs that accept it)
@@ -1198,7 +1399,6 @@
 - ad7a62d: Retire the per-session `CLAUDE_CONFIG_DIR` overlay; chat sessions now use claude's own discovery.
 
   **Chat / transcripts**
-
   - Chat sessions reach exact parity with a plain terminal: 143 skills, 33 agents, 298 commands, 23 MCP servers (was 129 / 33 / 271 / 8 under the overlay).
   - Transcripts land in `~/.claude/projects` and are resumable with `claude --resume`, both inside and outside the app. 19 pre-existing transcripts were migrated.
   - Transcript retention pinned rather than left unset, so the 30-day sweep no longer eats history.
@@ -1206,7 +1406,6 @@
   - Claude child processes shut down gracefully on SIGTERM.
 
   **Terminal**
-
   - Pop-out no longer shows blank scrollback: buffered output is held until a live chunk actually lands, and the PTY attach seam is closed in Rust rather than deduped in JS.
   - PTY reader-thread panic guard plus a live-session cap.
   - Terminal PTY is disposed and the xterm/webgl context evicted on tab close.
@@ -1218,14 +1417,12 @@
     line-mode shells are unaffected by the nudge.
 
   **Pkgs / kernel**
-
   - Settings-secret env is injected into sidecars from Stronghold at both spawn sites.
   - Pane lifecycle: xterm cache, stable tab keys, pooled pkg iframes, pkg-MCP event relay.
   - Two-line pkg menu header with subtitles on `PkgMenuItem`.
   - Studio: nested-route subresource inlining, `host.openFolder` trust wiring, dev-reload sidecar reap, per-folder trust gate.
 
   **Fixes**
-
   - `~/`-rooted paths are now detected by the terminal path linkifier, unblocking `resolvePath`'s previously unreachable tilde-expansion branch.
   - Artifact `file:` data sources resolve against the artifact mount instead of falling through to mock.
   - Dock ⌘J can no longer strand the dock in `hidden`.
@@ -1259,7 +1456,6 @@
 ### Patch Changes
 
 - e1bd064: 0.2.9 — release the 12 commits accumulated since v0.2.8:
-
   - **AskUserQuestion inline turn** (ADR-011 Phase 3) in chat
   - **Pkg orphan/broken-install detection** with one-click cleanup
   - **DB migrations 0052/0053/0054** — social_queue `media_url` + `hashtags`; atelier wave-4 research + strategy domains

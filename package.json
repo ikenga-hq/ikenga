@@ -1,7 +1,7 @@
 {
 	"name": "ikenga-desktop",
 	"private": true,
-	"version": "0.31.4",
+	"version": "0.33.0",
 	"license": "Apache-2.0",
 	"type": "module",
 	"description": "Ikenga — Tauri 2 desktop app (control plane for terminals, chat, viewer)",
@@ -26,6 +26,7 @@
 		"fmt": "biome format --write .",
 		"lint": "biome lint .",
 		"engine:smoke": "bun run scripts/engine-wire-smoke.ts",
+		"engine:probe": "bun run scripts/engine-probe/run.ts",
 		"test:acl-parity": "bun run scripts/check-acl-parity.ts",
 		"test:e2e": "playwright test",
 		"probe:frame": "bun run scripts/frame-live-probe.ts"
@@ -74,6 +75,7 @@
 		"d3-zoom": "^3.0.0",
 		"dagre": "^0.8.5",
 		"diff": "^8.0.4",
+		"dompurify": "3.4.2",
 		"@xterm/addon-fit": "^0.10.0",
 		"@xterm/addon-search": "^0.16.0",
 		"@xterm/addon-unicode11": "^0.8.0",
@@ -97,6 +99,7 @@
 		"react": "^19.0.0",
 		"react-dom": "^19.0.0",
 		"react-jsx-parser": "^2.4.1",
+		"mammoth": "1.13.0",
 		"react-markdown": "^10.1.0",
 		"react-pdf": "^10.4.1",
 		"react-resizable-panels": "^2.1.7",

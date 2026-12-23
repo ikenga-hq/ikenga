@@ -4,10 +4,11 @@ use std::sync::Arc;
 
 use base64::Engine;
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::commands::IykeRuntimeState;
 use crate::iyke::hook_settings;
+use crate::server::shared::session_host::SessionHost;
 use crate::pty::{foreground::ForegroundProcess, PtyManager, SpawnOpts, TerminalDescriptor};
 
 /// Trailing scrollback handed to a window that is attaching to a live PTY,
@@ -40,6 +41,16 @@ pub async fn pty_spawn(
 ) -> Result<String, String> {
     if cmd.is_empty() {
         return Err("cmd must contain at least one element".into());
+    }
+
+    // Resuming by hand a conversation that is open here: never both. Only for
+    // terminals of this process; the daemon's are not seen from here.
+    if let Some(sessions) = app.try_state::<Arc<SessionHost>>() {
+        let sessions = sessions.inner().clone();
+        sessions
+            .let_go_for(&cmd)
+            .await
+            .map_err(|e| format!("spawn failed: {e}"))?;
     }
 
     // Write the per-terminal claude hook settings file before the child
@@ -102,6 +113,12 @@ pub async fn pty_write(
     manager
         .write(&id, data.as_bytes())
         .map_err(|e| format!("write failed: {e}"))
+}
+
+/// The text a terminal shows now.
+#[tauri::command]
+pub async fn pty_screen(manager: State<'_, Arc<PtyManager>>, id: String) -> Result<String, String> {
+    manager.screen_text(&id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

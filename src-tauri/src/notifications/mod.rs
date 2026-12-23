@@ -63,12 +63,13 @@ pub fn spawn_event_forwarder(app: tauri::AppHandle) {
     });
 }
 
-pub use routing_desktop::{host_side, record_permission, relay_resolved};
+pub use routing_desktop::{host_side, record_permission, relay_resolved, RelayMirror};
 
 /// The desktop half of permission routing (G-ACCESS §5.5, WP-75; DEC-83):
 ///
 /// * the resolvers `permission_decide` dispatches through in this process —
-///   the held hook gate (`iyke::hooks`) and the Claude Code ACP round-trip;
+///   the held hook gate (`iyke::hooks`), the Claude Code ACP round-trip and
+///   the conversations the session host owns;
 /// * [`HostSide`](crate::server::shared::notifications::routing::HostSide):
 ///   the host's routing preference (§5.1) and `access_audit_record_local`,
 ///   both through the local daemon (the access store's one opener, P-20);
@@ -86,6 +87,7 @@ mod routing_desktop {
     use serde_json::{json, Value};
     use tauri::{AppHandle, Manager};
 
+    use crate::access::ctx::HostIdentity;
     use crate::access::{AccessError, Code};
     use crate::commands::db::PaDb;
     use crate::pty::daemon_client::DaemonState;
@@ -93,6 +95,9 @@ mod routing_desktop {
         self as core, AskKey, AskResolvers, Attribution, DecidedBy, Decision, HostRouting,
         HostSide, LocalRouting,
     };
+
+    use crate::server::shared::session_host::asks::{AskMirror, SessionResolvers};
+    use crate::server::shared::session_host::SessionHost;
 
     use super::producers::AskFacts;
     use super::{NewNotification, Notification};
@@ -135,7 +140,7 @@ mod routing_desktop {
             &'a self,
             key: &'a AskKey,
             decision: Decision,
-            _by: &'a DecidedBy,
+            by: &'a DecidedBy,
         ) -> Option<BoxFuture<'a, Result<(), AccessError>>> {
             let gone = || {
                 AccessError::new(
@@ -164,8 +169,61 @@ mod routing_desktop {
                         Err(gone())
                     }
                 })),
+                AskKey::Session { .. } => {
+                    let host = self.app.try_state::<Arc<SessionHost>>()?;
+                    let host = host.inner().clone();
+                    Some(Box::pin(async move {
+                        let resolvers = SessionResolvers {
+                            host: Some(&host),
+                            device: device_name(&self.app, by).await,
+                        };
+                        let answered = resolvers.resolve(key, decision, by);
+                        match answered {
+                            Some(answered) => answered.await,
+                            None => Err(gone()),
+                        }
+                    }))
+                }
                 _ => None,
             }
+        }
+    }
+
+    /// What people call the device `by` decided on, for the conversation to
+    /// show. Only the daemon knows a paired one; a slow answer isn't waited
+    /// for.
+    async fn device_name(app: &AppHandle, by: &DecidedBy) -> Option<String> {
+        if by.via == "operator" {
+            return Some(HostIdentity::detect().device_name());
+        }
+        let id = by.device_id.as_deref()?;
+        let listed = daemon_rpc(app, "access_devices_list", json!({}));
+        let listed = tokio::time::timeout(Duration::from_secs(2), listed).await;
+        name_in(&listed.ok()?.ok()?, id)
+    }
+
+    /// `id`'s name in an `access_devices_list` answer.
+    fn name_in(listed: &Value, id: &str) -> Option<String> {
+        let row = listed.as_array()?.iter().find(|d| d["deviceId"] == id)?;
+        row["name"].as_str().map(str::to_string)
+    }
+
+    /// A conversation's approvals on the paired devices, through the relay
+    /// the desktop's other asks use.
+    pub struct RelayMirror(pub AppHandle);
+
+    impl AskMirror for RelayMirror {
+        fn opened(&self, row: &Notification, attribution: &Attribution, expires_at_ms: i64) {
+            let (app, row, attribution) = (self.0.clone(), row.clone(), attribution.clone());
+            // Before the daemon is asked: it may be over before that answers.
+            track(&row);
+            tauri::async_runtime::spawn(async move {
+                relay_put(&app, &row, &attribution, expires_at_ms).await;
+            });
+        }
+
+        fn closed(&self, key: &str, outcome: &'static str) {
+            relay_resolved(&self.0, key, outcome);
         }
     }
 
@@ -278,8 +336,61 @@ mod routing_desktop {
             let app = app.clone();
             tauri::async_runtime::spawn(async move { sweep_orphans(app, db, booted_at).await });
         }
+        {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { terminal_ask_loop(app, booted_at).await });
+        }
         let app = app.clone();
         tauri::async_runtime::spawn(async move { relay_loop(app).await });
+    }
+
+    /// How often open in-terminal asks are checked against live terminals.
+    const TERMINAL_ASK_CHECK: Duration = Duration::from_secs(15);
+
+    /// Close the asks of terminals that died without a hook
+    /// ([`core::resolve_dead_terminal_asks`]), from the last run or this one.
+    /// Asks which terminals live only while such an ask is open.
+    async fn terminal_ask_loop(app: AppHandle, booted_at: i64) {
+        loop {
+            tokio::time::sleep(TERMINAL_ASK_CHECK).await;
+            let Some(db) = pa_db(&app) else { continue };
+            let Ok(pool) = db.ensure_pool().await else {
+                continue;
+            };
+            if !core::has_open_terminal_asks(&pool).await {
+                continue;
+            }
+            let Some(live) = live_terminals(&app).await else {
+                continue;
+            };
+            if let Err(e) = core::resolve_dead_terminal_asks(&pool, &live, booted_at).await {
+                log::warn!(target: "ikenga::notifications", "{e}");
+            }
+        }
+    }
+
+    /// Ids of the terminals running in this process and in the daemon, or
+    /// `None` when the daemon should be asked but didn't answer: not knowing
+    /// must never read as "they are all gone".
+    async fn live_terminals(app: &AppHandle) -> Option<std::collections::HashSet<String>> {
+        let info = app.try_state::<Arc<DaemonState>>()?.get_info();
+        let mut live: std::collections::HashSet<String> = app
+            .try_state::<Arc<crate::pty::PtyManager>>()
+            .map(|m| m.list_terminals())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| t.status == "running")
+            .map(|t| t.terminal_id)
+            .collect();
+        if info.available && info.mode == "persistent" {
+            let listed = daemon_rpc(app, "pty_terminal_list", json!({})).await.ok()?;
+            live.extend(listed.as_array()?.iter().filter_map(|t| {
+                (t["status"] == "running")
+                    .then(|| t["terminal_id"].as_str().map(str::to_string))
+                    .flatten()
+            }));
+        }
+        Some(live)
     }
 
     /// The host side (§5.1) without the installed runtime: the same
@@ -488,24 +599,34 @@ mod routing_desktop {
             }
         };
         if let Some(expires) = relay_expires_at_ms {
+            track(&row);
             relay_put(app, &row, &attribution, expires).await;
         }
         Some(row)
     }
 
-    async fn relay_put(app: &AppHandle, row: &Notification, a: &Attribution, expires: i64) {
-        let Some(key) = row.dedupe_key.clone() else {
-            return;
-        };
-        if !matches!(
-            AskKey::parse(&key),
-            AskKey::Hook { .. } | AskKey::Acp { .. }
-        ) {
-            return;
-        }
-        if let Ok(mut p) = pending().lock() {
+    /// The key of an ask a paired device can answer, else `None`.
+    fn relayable(row: &Notification) -> Option<&String> {
+        row.dedupe_key.as_ref().filter(|key| {
+            matches!(
+                AskKey::parse(key),
+                AskKey::Hook { .. } | AskKey::Acp { .. } | AskKey::Session { .. }
+            )
+        })
+    }
+
+    /// Count `row` as mirrored. Before [`relay_put`], so that an ask that
+    /// ends while the daemon is being told is seen to be over.
+    fn track(row: &Notification) {
+        if let (Some(key), Ok(mut p)) = (relayable(row), pending().lock()) {
             p.insert(key.clone());
         }
+    }
+
+    async fn relay_put(app: &AppHandle, row: &Notification, a: &Attribution, expires: i64) {
+        let Some(key) = relayable(row).cloned() else {
+            return;
+        };
         let args = json!({
             "key": key,
             "title": row.title,
@@ -514,9 +635,17 @@ mod routing_desktop {
             "sensitive": a.sensitivity.level(),
             "requestedBy": a.requested_by,
             "expiresAtMs": expires,
+            "ask": row.action.as_ref().and_then(|x| x.get("ask")),
         });
         match daemon_rpc(app, "permission_relay_put", args).await {
-            Ok(_) => wake().notify_one(),
+            Ok(_) if pending().lock().is_ok_and(|p| p.contains(&key)) => wake().notify_one(),
+            // Over while the daemon was being told: its mirror must go too.
+            Ok(_) => {
+                let args = json!({ "key": key, "outcome": "cancelled" });
+                if let Err(e) = daemon_rpc(app, "permission_relay_resolve", args).await {
+                    log::debug!(target: "ikenga::notifications", "relay resolve {key}: {e}");
+                }
+            }
             Err(e) => {
                 if let Ok(mut p) = pending().lock() {
                     p.remove(&key);

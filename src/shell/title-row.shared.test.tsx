@@ -39,6 +39,8 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	pkgSidecarCall: vi.fn().mockResolvedValue({ ok: false, stdout: '' }),
 	isRemoteWebSession: vi.fn(() => false),
 	gitStatus: vi.fn(),
+	notificationsList: () => Promise.resolve([]),
+	listen: () => Promise.resolve(() => {}),
 }));
 
 import { useShellStore } from '@/lib/shell/shell-store';

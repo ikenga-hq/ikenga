@@ -9,12 +9,20 @@
 // later phases just fill in the Rust side.
 
 import type { NgwaSnapshot, WindowDescriptor } from '@ikenga/contract';
+import type { SessionFile } from '@/conversation/files';
 import type {
 	SettingsFileResult,
 	SettingsScope,
 	SettingsWriteOptions,
 } from '@/lib/settings/types';
 import { getTransport, isRemoteWebSession, isTauri, type RpcTransport } from './transport';
+import type {
+	QueuedPrompt,
+	SessionCapabilities,
+	SessionEventMessage,
+	SessionRow,
+	SessionTerminal,
+} from './transport/chat-client';
 import { getFsSocketClient } from './transport/fs-socket';
 import { attachRemotePty } from './transport/pty-socket';
 import { currentPrincipal, fetchAuthMe, isT1Session } from './transport/t1-session';
@@ -89,8 +97,8 @@ export async function termHooksStatuslineSnapshot(): Promise<Record<string, unkn
 	return invoke<Record<string, unknown>>('term_hooks_statusline_snapshot');
 }
 
-/** Answer a held `PreToolUse` gate. `gated: false`: nothing was waiting on it
- *  any more (answered already, or it timed out as a deny). */
+/** Answer a held `PermissionRequest`. `gated: false`: nothing was waiting on it
+ *  any more (answered already, or over). */
 export async function termHooksDecide(
 	requestId: string,
 	decision: 'approved' | 'denied'
@@ -100,6 +108,25 @@ export async function termHooksDecide(
 
 export async function ptyWrite(id: string, data: string): Promise<void> {
 	return invoke('pty_write', { id, data });
+}
+
+export interface TerminalMessage {
+	text: string;
+	/** For someone reading a shell; no agent gets it. */
+	context: string | null;
+	/** The agent the terminal was opened with, if any. */
+	launched: string | null;
+	/** A person pressed Send. Nobody else types into a shell. */
+	person: boolean;
+}
+
+/** A message for what runs in a terminal. An agent gets it only when it can take
+ *  it. Rejects, with words for the person, when it wasn't sent. */
+export async function terminalSay(
+	id: string,
+	message: TerminalMessage
+): Promise<{ queued: boolean }> {
+	return invoke('terminal_say', { id, message });
 }
 
 export async function ptyResize(id: string, rows: number, cols: number): Promise<void> {
@@ -160,9 +187,26 @@ export interface TerminalDescriptor {
 	/** What the terminal is running RIGHT NOW (`claude`, `vim`, `bash`).
 	 *  Null on platforms that can't observe the foreground process group. */
 	foreground_command: ForegroundProcess | null;
+	/** Its shell waits for a command and nothing else runs in it, in the
+	 *  background either. `null`: that can't be told here. */
+	at_prompt?: boolean | null;
 	/** Agent currently holding the write lease, if any. */
 	owner_agent_id: string | null;
 }
+
+/** What closing a pane did, for whoever asked over the bridge. */
+export interface IykeCloseResult {
+	ok: boolean;
+	error?: string;
+	/** Out of sight, and still running. */
+	still_running: { terminal_id: string; name: string }[];
+	ended: { terminal_id: string; name: string }[];
+	/** Files whose unsaved edits were kept. */
+	unsaved: string[];
+}
+
+export const iykeCloseDone = (requestId: string, result: IykeCloseResult) =>
+	invoke<void>('iyke_close_done', { requestId, result });
 
 /** Every live terminal descriptor, oldest first. Backs terminal tab titles —
  *  see `src/terminal/terminal-title.ts`. */
@@ -323,6 +367,20 @@ export async function fsRead(path: string): Promise<FileReadResult> {
 	return invoke('fs_read', { path });
 }
 
+/** Size, kind, mtime and MIME of an allowlisted path, without reading it. */
+export interface FileStat {
+	size: number;
+	isDir: boolean;
+	modifiedMs: number;
+	mime: string;
+}
+
+/** Stat without reading — use this, not `fsRead`, to learn how big a file is. `fsRead` refuses
+ *  files over the 25 MiB preview cap (see `viewer/lib/preview-cap.ts`). */
+export async function fsStat(path: string): Promise<FileStat> {
+	return invoke('fs_stat', { path });
+}
+
 /** Cheap MIME lookup that doesn't read file contents. Used by the artifact
  * viewer's auto-router as a fallback when JS extension lookup misses. */
 export async function fsMime(path: string): Promise<string> {
@@ -381,6 +439,12 @@ export async function fsWriteText(path: string, text: string): Promise<void> {
 	}
 }
 
+/** Write a file that must not exist yet. Rejects (`already exists: …`) in one step
+ *  with creating it, so it can never replace a file made meanwhile. */
+export async function fsWriteNew(path: string, bytes: Uint8Array): Promise<void> {
+	return invoke('fs_write', { path, bytes: Array.from(bytes), createNew: true });
+}
+
 /** Recursive mkdir. Idempotent — succeeds if the directory already exists. */
 export async function fsMkdir(path: string): Promise<void> {
 	return invoke('fs_mkdir', { path });
@@ -430,11 +494,14 @@ export async function fsSearch(
  * id is a client-side handle — see `transport/fs-socket.ts` for why it has to
  * be ours rather than the daemon's. Either way the id is opaque and must be
  * passed back to `fsListenWatch` / `fsUnwatch` unchanged.
+ *
+ * A folder is watched with everything below it, unless `shallow`: then only
+ * what is directly in it.
  */
-export async function fsWatch(path: string): Promise<string> {
+export async function fsWatch(path: string, opts: { shallow?: boolean } = {}): Promise<string> {
 	const fs = remoteFsSocket();
-	if (fs) return fs.watch(path);
-	return invoke('fs_watch', { path });
+	if (fs) return fs.watch(path, opts.shallow);
+	return invoke('fs_watch', opts.shallow ? { path, shallow: true } : { path });
 }
 
 /** The `/ws/fs` client, or null when this session should use Tauri events. */
@@ -496,12 +563,15 @@ export async function fsUnwatch(watcherId: string): Promise<void> {
 	return invoke('fs_unwatch', { watcherId });
 }
 
+/** `onGap`: changes may have been missed, because the connection to the server
+ *  was lost and is back. Never on the desktop. */
 export async function fsListenWatch(
 	watcherId: string,
-	onChange: (change: FileChange) => void
+	onChange: (change: FileChange) => void,
+	onGap?: () => void
 ): Promise<UnlistenFn> {
 	const fs = remoteFsSocket();
-	if (fs) return fs.listen(watcherId, onChange);
+	if (fs) return fs.listen(watcherId, onChange, onGap);
 	return listen<FileChange>(`fs://${watcherId}`, (e) => onChange(e.payload));
 }
 
@@ -600,7 +670,10 @@ export type NotificationKind =
  *
  * `permission.decide` carries Allow / Deny inline and is only emitted for
  * the hooks gate (`via: 'hooks'` → `POST /iyke/hooks/decision { requestId,
- * decision }`). Hide the buttons once the row has `resolvedAt`.
+ * decision }`) and for a conversation the server owns (`via: 'session'`,
+ * decided by `permission_decide` alone; it waits until `expiresAtMs`, not for
+ * the hook gate's 30 s). Hide the buttons once the row has `resolvedAt`.
+ * `open.session` is a question asked in such a conversation, answered there.
  * `open.thread` (chat-engine / ACP asks) and `open.terminal` (Claude Code's
  * own terminal prompt) are open-only: the thread's dialog or the terminal
  * answers them. Inline Allow / Deny for ACP asks is a follow-up that needs a
@@ -612,7 +685,19 @@ export type KnownNotificationAction =
 			via: 'hooks';
 			requestId: string;
 			terminalId: string | null;
+			/** The tool, and the exact command, path or address it acts on. No
+			 *  `target` when it is too long for the row, or on older rows. */
+			tool?: string;
+			target?: string | null;
 	  }
+	| {
+			kind: 'permission.decide';
+			via: 'session';
+			requestId: string;
+			sessionId: string;
+			expiresAtMs: number;
+	  }
+	| { kind: 'open.session'; requestId: string; sessionId: string; expiresAtMs: number }
 	| { kind: 'open.thread'; threadId: string; requestId: string }
 	| { kind: 'open.terminal'; terminalId: string | null; sessionId: string | null }
 	| {
@@ -636,6 +721,22 @@ export type KnownNotificationAction =
 	  };
 
 export type KnownNotificationActionKind = KnownNotificationAction['kind'];
+
+/**
+ * The whole request behind a `permission` row (`action.ask`, written by
+ * `hook_ask::ask_json`). The row's `body` is one clipped line; a surface that
+ * offers Allow / Deny shows this. Absent on rows from an older build.
+ */
+export interface NotificationAsk {
+	tool: string | null;
+	/** The command, then every other field of the call as `name: value`. */
+	text: string;
+	/** `text` was cut at the size limit: the rest is only in the session. */
+	clipped: boolean;
+	/** The engine's own description of the call: a claim, not the request. */
+	says: string | null;
+	cwd: string | null;
+}
 
 /** An action kind this build does not know (a newer producer). */
 export interface UnknownNotificationAction {
@@ -681,6 +782,15 @@ export interface NotificationRow {
 	 * optional only so older fixtures still type-check.
 	 */
 	resolvedAt?: number | null;
+	/** The project the row belongs to (`projects.id`), when its producer knew one. */
+	projectId?: string | null;
+	/**
+	 * Set on `permission` rows a daemon serves (a browser session): whether
+	 * THIS viewer may answer the request, and who it waits on when not.
+	 * Absent on the desktop, where the host's own routing decides.
+	 */
+	can_decide?: boolean;
+	waiting_on?: null | 'owner' | 'device' | 'approve';
 }
 
 export interface NotificationsUnreadCount {
@@ -689,9 +799,14 @@ export interface NotificationsUnreadCount {
 	byKind: Partial<Record<NotificationKind, number>>;
 	/**
 	 * `permission` rows still awaiting an answer (unresolved), read or not —
-	 * the daily address's "pending permissions". Always sent by Rust.
+	 * the requests alone, without failures. Always sent by Rust.
 	 */
 	pendingPermissions?: number;
+	/**
+	 * Rows waiting on a person: exactly how many rows
+	 * `notificationsList({ needsYou: true })` returns. Always sent by Rust.
+	 */
+	needsYou?: number;
 }
 
 export interface NotificationsMuteState {
@@ -702,6 +817,9 @@ export interface NotificationsMuteState {
 
 export interface NotificationsListOptions {
 	unreadOnly?: boolean;
+	/** Only rows waiting on a person: an open request or system problem, or an
+	 *  undismissed failure, blocked action or invite. The rule is Rust's. */
+	needsYou?: boolean;
 	kinds?: NotificationKind[];
 	limit?: number;
 	/** Cursor: rows with `updatedAt` strictly below this. */
@@ -739,6 +857,7 @@ export async function notificationsList(
 		limit: options.limit ?? null,
 		before: options.before ?? null,
 		includeMuted: options.includeMuted ?? null,
+		needsYou: options.needsYou ?? null,
 	});
 }
 
@@ -2070,6 +2189,70 @@ function ngwaMockMutation(
 	};
 }
 
+// ─── Claude Code's permission rules (Settings › Permissions) ─────────────────
+// Mirrors `server/shared/claude_store/rules.rs`.
+
+/** Whose settings file a rule is in: yours for every project, the repo's, or
+ *  yours for this project only. */
+export type PermissionRuleFile = 'user' | 'shared' | 'local';
+/** `allow` never asks; `deny` is always refused. */
+export type PermissionRuleList = 'allow' | 'deny';
+
+export interface PermissionRuleFileView {
+	file: PermissionRuleFile;
+	path: string;
+	exists: boolean;
+	/** Set when the file can't be read: its rules are then unknown, not none. */
+	problem: { message: string; line: number | null; column: number | null } | null;
+	allow: string[];
+	deny: string[];
+}
+
+export interface PermissionRulesView {
+	files: PermissionRuleFileView[];
+}
+
+export async function claudePermissionRulesRead(
+	projectId: string | null
+): Promise<PermissionRulesView> {
+	return invoke<PermissionRulesView>('claude_permission_rules_read', { projectId });
+}
+
+/** What "Always for this project" would save for one request. */
+export interface PermissionAlwaysOffer {
+	/** Covers exactly what was asked, or as near as a rule can. */
+	rule: string;
+	/** What it covers beyond this request, when a rule can't be narrower. */
+	covers: string | null;
+	/** The project the request came from, whichever is open. */
+	projectId: string;
+	project: string;
+	/** Your own file for that project. */
+	path: string;
+	git: 'ignored' | 'not_ignored' | 'no_repository' | 'unknown';
+}
+
+/** An offer, or why there is none. Writes nothing. */
+export async function claudePermissionAlwaysOffer(request: {
+	toolName: string;
+	toolInput: Record<string, unknown> | null;
+	cwd: string | null;
+}): Promise<{ offer: PermissionAlwaysOffer | null; why: string | null }> {
+	return invoke('claude_permission_always_offer', request);
+}
+
+/** Adds or removes one rule. The rest of the file stays as it is, and a file
+ *  that can't be read is refused, never replaced. */
+export async function claudePermissionRuleEdit(edit: {
+	projectId: string | null;
+	file: PermissionRuleFile;
+	list: PermissionRuleList;
+	op: 'add' | 'remove';
+	rule: string;
+}): Promise<PermissionRulesView> {
+	return invoke<PermissionRulesView>('claude_permission_rule_edit', edit);
+}
+
 /**
  * List the catalog of canonical primitives in the central store (Ọba).
  * Optionally filter by kind. WP-02 owns the Rust body.
@@ -2996,8 +3179,9 @@ export interface IykeKeymapEntry {
 }
 
 /** WP-28: one `GET /iyke/explorer/sections` row — mirrors
- *  `ExplorerSectionInfo` in `src-tauri/src/iyke/handlers.rs`, which is the
- *  store's `ExplorerSectionState` field-for-field. */
+ *  `ExplorerSectionInfo` in `src-tauri/src/iyke/handlers.rs`: the store's
+ *  `ExplorerSectionState` without its optional `hidden`, which the mirror
+ *  doesn't carry. */
 export interface IykeExplorerSection {
 	id: string;
 	source: string;
@@ -4722,6 +4906,23 @@ export async function projectArtifactsWalk(rootPath: string | null): Promise<Art
 	return invoke<ArtifactRow[]>('project_artifacts_walk', { rootPath });
 }
 
+export interface ArtifactScan {
+	/** `none`: the project has no folder. `missing`: it has one, and nothing is there. */
+	root: 'none' | 'missing' | 'unreadable' | 'read';
+	rows: ArtifactRow[];
+	/** There is more in the project than was looked at (`looked_at` entries). */
+	stopped_early: boolean;
+	looked_at: number;
+	/** Folders that couldn't be read: the first few by name, and how many. */
+	unreadable: string[];
+	unreadable_count: number;
+}
+
+/** The project's artifacts, with what is known to be missing from the list. */
+export async function projectArtifactsScan(rootPath: string | null): Promise<ArtifactScan> {
+	return invoke<ArtifactScan>('project_artifacts_scan', { rootPath });
+}
+
 /** Subscribe to project-switch events. The Rust side emits `projects:active-changed`
  *  with `{ id }` payload whenever `project_set_active` succeeds. Consumers
  *  typically just call `queryClient.invalidateQueries({ queryKey: ['project-scoped'] })`.
@@ -5359,6 +5560,16 @@ export interface ChiRunOpts extends Record<string, unknown> {
 	toolPolicy?: ChiToolPolicy;
 }
 
+/** Desktop only: the way out of the app (`src-tauri/src/quit.rs`). Nothing but
+ *  `lib/quit/` calls these. */
+export const QUIT_ASK = 'quit://ask';
+export const quitHeard = (seq: number): Promise<void> => invoke('quit_heard', { seq });
+export const quitStay = (): Promise<void> => invoke('quit_stay');
+export const quitGo = (restart: boolean): Promise<void> => invoke('quit_go', { restart });
+/** Schedules of packages at work now. They end with the app. */
+export const quitSchedules = (): Promise<{ pkg_id: string; cron_id: string }[]> =>
+	invoke('quit_schedules');
+
 /** Start a new Chi run. The engine child is spawned in WP-02; WP-01 mints
  *  a run id and persists a cache row. The Rust command takes a single
  *  `opts: ChiRunOpts` argument, and Tauri 2 reads arguments by name — so the
@@ -5388,6 +5599,204 @@ export async function chiList(
 /** Cancel a Chi run. */
 export async function chiCancel(runId: string): Promise<ChiRunResult> {
 	return invoke<ChiRunResult>('chi_cancel', { runId });
+}
+
+// ─── Conversations (docs/chat/spec.md §6.5) ───────────────────────────────────
+// Sessions the host owns: the desktop app itself (`commands/sessions.rs`), or
+// `ikenga-server` (`server/rpc_sessions.rs`). Following one live is
+// `transport/chat-client.ts`. New work needs `workspace.conversations` on.
+// Errors read `session_<verb>: <code>: <message>`.
+
+/** Create one. No engine starts until its first prompt. */
+export async function sessionCreate(opts: {
+	engineId?: string;
+	cwd?: string;
+	projectId?: string;
+	title?: string;
+	model?: string;
+	mode?: string;
+}): Promise<SessionRow> {
+	return invoke<SessionRow>('session_create', { ...opts });
+}
+
+/** The models an engine offers in `cwd`, as `sessionCreate` takes them. Empty
+ *  when it can't say. Runs the engine's own command, so only when needed. */
+export async function sessionModels(engineId: string, cwd?: string | null): Promise<string[]> {
+	return invoke<string[]>('session_models', { engineId, ...(cwd ? { cwd } : {}) });
+}
+
+export async function sessionGet(sessionId: string): Promise<
+	SessionRow & {
+		queue: QueuedPrompt[];
+		/** Why the queue waits for a person; see `ChatServerMessage` `queued`. */
+		held: 'cancelled' | 'error' | 'interrupted' | 'expired' | null;
+		turn_started_at: number | null;
+		controller: 'conversation' | 'terminal';
+		epoch: string;
+		lastSeq: number;
+		capabilities: SessionCapabilities;
+	}
+> {
+	return invoke('session_get', { sessionId });
+}
+
+/** Newest activity first. `archived: true` lists only the archived ones. */
+export async function sessionList(opts?: {
+	archived?: boolean;
+	limit?: number;
+}): Promise<SessionRow[]> {
+	return invoke<SessionRow[]>('session_list', { ...opts });
+}
+
+export async function sessionRename(sessionId: string, title: string): Promise<void> {
+	await invoke('session_rename', { sessionId, title });
+}
+
+/** A message that was looked for. */
+export interface FoundMessage {
+	/** The event it is in: where to open the conversation. */
+	seq: number;
+	time: number;
+	from: 'person' | 'engine';
+	/** The line that matches, in pieces; `hit` ones are the words. */
+	line: { text: string; hit?: boolean }[];
+}
+
+/** A conversation with such messages: the newest few, newest first. */
+export type FoundSession = SessionRow & { matches: FoundMessage[]; more: boolean };
+
+/** Search names and what was said, archived conversations included. One call
+ *  answers with a moment's work: go on with `next` until it is null. `titles`
+ *  are all in the first answer. */
+export async function sessionSearch(
+	query: string,
+	next?: string | null
+): Promise<{ titles: SessionRow[]; found: FoundSession[]; next: string | null }> {
+	return invoke('session_search', { query, ...(next ? { next } : {}) });
+}
+
+/** Hide one from the lists, or bring it back. */
+export async function sessionArchive(sessionId: string, archived = true): Promise<void> {
+	await invoke('session_archive', { sessionId, archived });
+}
+
+/** Delete Ikenga's copy for good: its log, its row and its attachments. The
+ *  engine's own transcript stays. Refused (`busy`) while a turn runs. */
+export async function sessionDelete(sessionId: string): Promise<void> {
+	await invoke('session_delete', { sessionId });
+}
+
+/** Continue in the engine's own screen, in a terminal. Answers with that
+ *  terminal, also when the conversation is in one already. */
+export async function sessionOpenTerminal(
+	sessionId: string,
+	size?: { rows: number; cols: number }
+): Promise<SessionTerminal> {
+	return invoke<SessionTerminal>('session_open_terminal', { sessionId, ...size });
+}
+
+/** Continue here again. Refused (`terminal_running`) while the engine is
+ *  still in its terminal, unless `end` says to end it: ask first. */
+export async function sessionTakeBack(sessionId: string, end = false): Promise<void> {
+	await invoke('session_take_back', { sessionId, end });
+}
+
+/** Continue here what began in a terminal. `externalId` is the engine's own
+ *  id for it, as its hooks reported it: never a guess. */
+export async function sessionContinue(
+	externalId: string,
+	engineId = 'claude-code'
+): Promise<SessionRow> {
+	return invoke<SessionRow>('session_continue', { externalId, engineId });
+}
+
+/** The page of events before `beforeSeq` (or the newest), oldest first. */
+export async function sessionEvents(
+	sessionId: string,
+	opts?: { beforeSeq?: number; limit?: number }
+): Promise<{ cwd: string; epoch: string; events: SessionEventMessage[] }> {
+	return invoke('session_events', { sessionId, ...opts });
+}
+
+/** Desktop only, as are the next two; a browser uses the server's attachment
+ *  routes. `conversation/session-files.ts` picks. `data` is base64. */
+export async function sessionAttach(
+	sessionId: string,
+	name: string,
+	mime: string | null,
+	data: string
+): Promise<SessionFile> {
+	return invoke<SessionFile>('session_attach', { sessionId, name, mime, data });
+}
+
+export async function sessionAttachmentRemove(
+	sessionId: string,
+	attachmentId: string
+): Promise<void> {
+	await invoke('session_attachment_remove', { sessionId, attachmentId });
+}
+
+export async function sessionAttachmentRead(
+	sessionId: string,
+	attachmentId: string
+): Promise<ArrayBuffer> {
+	return invoke<ArrayBuffer>('session_attachment_read', { sessionId, attachmentId });
+}
+
+/** What a followed conversation says: a message of docs/chat/spec.md §6.2 as
+ *  JSON, or its end. Mirrors `SocketFrame` in `commands/sessions.rs`. */
+export type SessionSocketFrame =
+	{ kind: 'message'; data: string } | { kind: 'close'; code: number; reason: string };
+
+/** Desktop only, and only for `transport/chat-channel.ts`: follow a
+ *  conversation. The answer is the connection's id. */
+export async function sessionSocketOpen(
+	sessionId: string,
+	onFrame: (frame: SessionSocketFrame) => void
+): Promise<string> {
+	const { Channel } = await import('@tauri-apps/api/core');
+	const channel = new Channel<SessionSocketFrame>(onFrame);
+	return invoke<string>('session_socket_open', { sessionId, channel });
+}
+
+/** `message`: one of docs/chat/spec.md §6.1, as JSON. */
+export async function sessionSocketSend(socketId: string, message: string): Promise<void> {
+	await invoke('session_socket_send', { socketId, message });
+}
+
+export async function sessionSocketClose(socketId: string): Promise<void> {
+	await invoke('session_socket_close', { socketId });
+}
+
+// ─── Claude transcripts ───────────────────────────────────────────────────────
+
+/** One parsed transcript event. Mirrors the Rust `ChatEvent`
+ *  (`server/shared/claude_sessions/event.rs`); only the kinds a transcript
+ *  reader renders are typed, the rest arrive as the last arm. */
+export type ChatEvent =
+	| { kind: 'session_init'; sessionId: string; model: string | null; cwd: string | null }
+	| { kind: 'user_text'; text: string }
+	| { kind: 'text'; delta: string; messageId?: string }
+	| { kind: 'thinking'; delta: string; messageId?: string }
+	| { kind: 'tool_use'; id: string; name: string; input: unknown; parentToolUseId?: string }
+	| {
+			kind: 'tool_result';
+			id: string;
+			output: unknown;
+			isError?: boolean;
+			parentToolUseId?: string;
+	  }
+	| { kind: 'other' };
+
+/** A Claude session's transcript, by session id. `tail` asks for the last `n`
+ *  conversation events only, with heavy tool payloads clipped: use it for
+ *  anything that polls. A server older than `tail` ignores it and answers the
+ *  whole transcript. */
+export async function claudeReadJsonl(sessionId: string, tail?: number): Promise<ChatEvent[]> {
+	return invoke<ChatEvent[]>('claude_read_jsonl', {
+		sessionId,
+		...(tail === undefined ? {} : { tail }),
+	});
 }
 
 // ─── Chi seats (G-SEATS §9.2, WP-65) ──────────────────────────────────────────
@@ -5710,3 +6119,189 @@ export interface PkgScaffoldResult {
 export async function pkgScaffold(params: PkgScaffoldParams): Promise<PkgScaffoldResult> {
 	return invoke<PkgScaffoldResult>('pkg_scaffold', { params });
 }
+
+// ─── Changes: stage, commit, revert, undo ────────────────────────────────────
+//
+// Mirrors `src-tauri/src/server/shared/changes/mod.rs`, which says how each
+// case behaves. A write names what the person saw (`seen`, `head`, `staged`);
+// when that is out of date it comes back `refused` and nothing was done.
+
+export interface ChangeWho {
+	/** Its terminal id. */
+	id: string;
+	/** The seat it sat in when it made the change. */
+	seat: string | null;
+}
+
+export interface ChangeRow {
+	mark: ' ' | '-' | '+';
+	n: number;
+	text: string;
+}
+
+export interface ChangePart {
+	id: string;
+	kind: 'lines' | 'mode';
+	oldStart: number;
+	oldLines: number;
+	newStart: number;
+	newLines: number;
+	ticked: boolean;
+	/** Empty: not known. */
+	who: ChangeWho[];
+	/** Only from `changesFile`. */
+	rows?: ChangeRow[];
+}
+
+export interface ChangedFile {
+	path: string;
+	kind: 'edited' | 'new' | 'removed' | 'conflict' | 'submodule' | 'repository';
+	seen: string;
+	tick: 'in' | 'part' | 'out';
+	/** The staged version isn't what is on disk, nor a part of it. */
+	differs: boolean;
+	added: number | null;
+	removed: number | null;
+	opaque: 'binary' | 'large' | null;
+	/** `changing`: it is being written right now. */
+	lock: 'filter' | 'submodule' | 'repository' | 'conflict' | 'name' | 'changing' | null;
+	byPart: boolean;
+	parts: ChangePart[];
+}
+
+export interface ChangesView {
+	state: 'ready' | 'untracked' | 'inside' | 'unsupported';
+	branch: string | null;
+	detached: boolean;
+	head: string | null;
+	blocked: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'conflict' | null;
+	identity: boolean;
+	locked: boolean;
+	files: ChangedFile[];
+	staged: string;
+	committing: string | null;
+}
+
+export interface ChangeRefusal {
+	code: string;
+	message: string;
+	path?: string;
+}
+
+export interface ChangesReply {
+	refused?: ChangeRefusal;
+	/** The saved copy that undoes it. */
+	copy?: string;
+	/** An undone commit's message. */
+	message?: string;
+	/** Absent when it couldn't be read just then; what was done holds. */
+	view?: ChangesView;
+}
+
+export interface ChangeItem {
+	path: string;
+	seen: string;
+	/** Part ids; absent for the whole file. */
+	parts?: string[];
+}
+
+export interface CommitRequest {
+	message: string;
+	head: string | null;
+	branch: string | null;
+	staged: string;
+	files: ChangeItem[];
+}
+
+export interface CommitProgress {
+	id: string;
+	state: 'running' | 'committed' | 'failed' | 'stopped' | 'timedOut';
+	/** `unsure`: it may have been made after all. */
+	reason: 'check' | 'signing' | 'moved' | 'git' | 'unsure' | null;
+	output: string;
+	seconds: number;
+	oid: string | null;
+	files: number;
+	changedByHook: string[];
+	message: string;
+}
+
+export interface CommitSummary {
+	oid: string;
+	subject: string;
+	author: string;
+	at: number;
+	files: string[];
+}
+
+export interface CommitView {
+	oid: string;
+	message: string;
+	author: string;
+	at: number;
+	files: {
+		path: string;
+		kind: 'edited' | 'new' | 'removed';
+		added: number | null;
+		removed: number | null;
+		rows: ChangeRow[];
+	}[];
+	clipped: boolean;
+}
+
+export interface SavedCopy {
+	id: string;
+	at: number;
+	/** `overtaken`: it was written while a revert was replacing it. */
+	why: 'revert' | 'staged' | 'overtaken';
+	who: ChangeWho[];
+	files: string[];
+	/** Space it takes on disk. */
+	bytes: number;
+	restoredAt: number | null;
+}
+
+export const changesView = (root: string) => invoke<ChangesView>('changes_view', { root });
+export const changesFile = (root: string, path: string) =>
+	invoke<{ file: ChangedFile; hiddenRows: number } | null>('changes_file', { root, path });
+export const changesCommitsSince = (root: string, since: string) =>
+	invoke<CommitSummary[] | null>('changes_commits_since', { root, since });
+export const changesShowCommit = (root: string, oid: string) =>
+	invoke<CommitView | null>('changes_show_commit', { root, oid });
+export const changesCopies = (root: string) => invoke<SavedCopy[]>('changes_copies', { root });
+export const changesStage = (root: string, items: ChangeItem[], on: boolean) =>
+	invoke<ChangesReply>('changes_stage', { root, items, on });
+export const changesRevert = (root: string, items: ChangeItem[]) =>
+	invoke<ChangesReply>('changes_revert', { root, items });
+export const changesRestore = (root: string, copy: string) =>
+	invoke<ChangesReply>('changes_restore', { root, copy });
+export const changesStartTracking = (root: string) =>
+	invoke<ChangesReply>('changes_start_tracking', { root });
+/** Runs the project's own hooks. Only from a press on Commit. */
+export const changesCommit = (root: string, request: CommitRequest) =>
+	invoke<ChangesReply>('changes_commit', { root, request });
+export const changesCommitProgress = (root: string, id: string) =>
+	invoke<CommitProgress | null>('changes_commit_progress', { root, id });
+export const changesCommitStop = (root: string, id: string) =>
+	invoke<boolean>('changes_commit_stop', { root, id });
+/** Deletes saved copies for good; answers what is left. */
+export const changesDeleteCopies = (root: string, ids: string[]) =>
+	invoke<SavedCopy[]>('changes_delete_copies', { root, ids });
+/** The saved copies of one project folder. `gone`: the folder isn't there. */
+export interface CopiesOf {
+	root: string;
+	gone: boolean;
+	copies: number;
+	bytes: number;
+}
+export const changesCopiesEverywhere = () => invoke<CopiesOf[]>('changes_copies_everywhere', {});
+/** Deletes the copies of a folder that is gone; refused while it is there. */
+export const changesDeleteLeftCopies = (root: string) =>
+	invoke<CopiesOf[]>('changes_delete_left_copies', { root });
+/** Who last changed a file of the project (`path` from its root), and when.
+ *  `null`: not recorded, which is also the answer once anything else has
+ *  changed the file. For any surface, not only the Changes tab. */
+export const changesLastBy = (root: string, path: string) =>
+	invoke<{ who: ChangeWho; at: number } | null>('changes_last_by', { root, path });
+export const changesUndoCommit = (root: string, oid: string) =>
+	invoke<ChangesReply>('changes_undo_commit', { root, oid });

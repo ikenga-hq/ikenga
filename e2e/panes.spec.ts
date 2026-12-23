@@ -33,7 +33,8 @@ test.describe('pane chrome (§4, §6A.1–6A.3)', () => {
 
 		// Add a second tab via the new-tab menu → a route.
 		await pane.getByRole('button', { name: 'New tab' }).click();
-		await page.locator('.fixed.z-50').getByText('Todos', { exact: true }).click();
+		await page.getByRole('dialog', { name: 'New tab' }).getByRole('combobox').fill('To-dos');
+		await page.getByRole('option', { name: 'To-dos' }).click();
 
 		// Tab strip returns.
 		await expect(pane.getByRole('tablist')).toHaveCount(1);
@@ -310,8 +311,8 @@ test.describe('pane chrome (§4, §6A.1–6A.3)', () => {
 		// keypress (not `.focus()`, which Chromium doesn't reliably treat as
 		// a keyboard interaction for `:focus-visible`) so the ring actually
 		// paints.
-		const refreshButton = focusedPane.getByRole('button', { name: 'Refresh pane' });
-		await refreshButton.focus();
+		const beforeIt = focusedPane.getByRole('button', { name: 'New tab' });
+		await beforeIt.focus();
 		await page.keyboard.press('Tab');
 		await expect(moreButton).toBeFocused();
 		expect(await moreButton.evaluate((el) => el.matches(':focus-visible'))).toBe(true);

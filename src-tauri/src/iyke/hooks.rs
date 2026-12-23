@@ -20,6 +20,9 @@ use tokio::time::{timeout, Duration};
 
 use crate::commands::db::PaDb;
 use crate::iyke::hook_settings::GATE_HOLD_SECS;
+use crate::server::shared::hook_settings as hook_doc;
+use crate::server::shared::notifications::hook_ask;
+use crate::server::shared::terminal_asks;
 
 static HOOK_EVENTS_STORE: OnceLock<Arc<Mutex<Vec<HookPayload>>>> = OnceLock::new();
 
@@ -55,7 +58,7 @@ pub struct HookPayload {
     pub session_title: Option<String>,
     #[serde(default, rename = "stopReason")]
     pub stop_reason: Option<String>,
-    /// Backend-assigned request id for held `PreToolUse` gates. The frontend
+    /// Backend-assigned request id for a held `PermissionRequest`. The frontend
     /// uses this id to post a decision back to `/iyke/hooks/decision`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
@@ -73,13 +76,17 @@ pub struct HookEventQuery {
 pub struct HookDecision {
     #[serde(rename = "requestId")]
     pub request_id: String,
-    /// `approved` | `denied`.
+    /// `approved` | `denied`; on `hooks://decision` also `ended`, for a request
+    /// that is over with nothing decided in the app.
     pub decision: String,
 }
 
-/// Pending decision for a held `PreToolUse` hook.
+/// A `PermissionRequest` whose reply is parked. Dropping `tx` lets it go with
+/// nothing decided.
 struct HeldRequest {
     tx: oneshot::Sender<HookDecision>,
+    terminal_id: Option<String>,
+    session_id: Option<String>,
     tool_name: Option<String>,
     tool_input: Option<serde_json::Value>,
     cwd: Option<String>,
@@ -100,33 +107,182 @@ fn terminal_prompts() -> &'static Mutex<crate::notifications::producers::Termina
     TERMINAL_PROMPTS.get_or_init(Default::default)
 }
 
-fn hold_setting_key(terminal_id: &str) -> String {
-    format!("permissions.hold_terminal_{terminal_id}")
-}
-
-async fn pre_tool_use_gate_enabled(app: &AppHandle, terminal_id: Option<&str>) -> bool {
-    let Some(terminal_id) = terminal_id else {
+/// "Answer from Ikenga" (Settings › Permissions). A setting that can't be read
+/// is off: the terminal's own prompt is always there.
+async fn answers_from_ikenga(app: &AppHandle) -> bool {
+    let Some(db) = app_db(app) else { return false };
+    let Ok(pool) = db.ensure_pool().await else {
         return false;
     };
-
-    let db: Arc<PaDb> = match app.try_state::<Arc<PaDb>>() {
-        Some(db) => db.inner().clone(),
-        None => return false,
-    };
-
-    let pool = match db.ensure_pool().await {
-        Ok(pool) => pool,
-        Err(_) => return false,
-    };
-
     let row: Option<(String,)> = sqlx::query_as("SELECT value FROM settings_kv WHERE key = ?")
-        .bind(hold_setting_key(terminal_id))
+        .bind(hook_doc::ANSWER_KEY)
         .fetch_optional(&pool)
         .await
         .ok()
         .flatten();
+    hook_doc::answers_from_ikenga(row.as_ref().map(|r| r.0.as_str()))
+}
 
-    matches!(row.map(|r| r.0).as_deref(), Some("true") | Some("1"))
+/// Let go of held requests that `payload` shows were answered in the terminal:
+/// the tool they asked about ran, or the turn moved on. (Claude Code tells the
+/// waiting hook nothing when someone picks Yes there.)
+fn release_answered_in_terminal(payload: &HookPayload) {
+    let event = payload.hook_event_name.as_deref().unwrap_or("");
+    let Ok(mut map) = get_held_requests().lock() else {
+        return;
+    };
+    let finished = (payload.tool_name.as_deref(), payload.tool_input.as_ref());
+    let over: Vec<String> = map
+        .iter()
+        .filter(|(_, held)| {
+            let same = match (&held.terminal_id, &payload.ikenga_terminal_id) {
+                (Some(a), Some(b)) => a == b,
+                _ => held.session_id.is_some() && held.session_id == payload.session_id,
+            };
+            same && hook_ask::answered_in_terminal(
+                (held.tool_name.as_deref(), held.tool_input.as_ref()),
+                event,
+                finished,
+            )
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut one_only = hook_ask::finishes_terminal_tool(event);
+    for id in over {
+        map.remove(&id);
+        // One finished call answers one request, however many look alike.
+        if std::mem::take(&mut one_only) {
+            break;
+        }
+    }
+}
+
+/// How a held request ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HoldEnd {
+    /// Someone answered in the app. The bool is Allow.
+    Decided(bool),
+    /// The terminal was answered first.
+    InTerminal,
+    /// Nobody answered in time; the terminal still asks.
+    TimedOut,
+    /// Claude Code hung up (Esc in the terminal).
+    HungUp,
+}
+
+impl HoldEnd {
+    fn of(
+        wait: &Result<
+            Result<HookDecision, oneshot::error::RecvError>,
+            tokio::time::error::Elapsed,
+        >,
+    ) -> Self {
+        match wait {
+            Ok(Ok(d)) => HoldEnd::Decided(d.decision == "approved"),
+            Ok(Err(_)) => HoldEnd::InTerminal,
+            Err(_) => HoldEnd::TimedOut,
+        }
+    }
+
+    fn allowed(self) -> Option<bool> {
+        match self {
+            HoldEnd::Decided(allowed) => Some(allowed),
+            _ => None,
+        }
+    }
+
+    /// The daemon mirror's word for it (`permission_relay_resolve`).
+    fn relay_outcome(self) -> &'static str {
+        match self {
+            HoldEnd::Decided(_) => "decided_on_host",
+            HoldEnd::TimedOut => "timed_out",
+            HoldEnd::InTerminal | HoldEnd::HungUp => "cancelled",
+        }
+    }
+}
+
+/// Close everything that offers a held request once it is over: its row, the
+/// daemon's mirror, and the inboxes. Spawned where it writes, so the hook's
+/// reply never waits on the database.
+fn conclude_hold(app: &AppHandle, request_id: &str, end: HoldEnd) {
+    let key = crate::notifications::producers::hook_gate_key(request_id);
+    if let Some(db) = app_db(app) {
+        let key = key.clone();
+        tauri::async_runtime::spawn(async move {
+            crate::notifications::resolve_key_with_db(&db, &key).await;
+        });
+    }
+    // A no-op when a paired device decided it: that path already took it off.
+    crate::notifications::relay_resolved(app, &key, end.relay_outcome());
+    // A decision announced itself (`resolve_held`).
+    if end.allowed().is_none() {
+        let _ = app.emit(
+            "hooks://decision",
+            &HookDecision {
+                request_id: request_id.to_string(),
+                decision: "ended".into(),
+            },
+        );
+    }
+}
+
+/// Concludes a held request whose hook went away: Esc in the terminal drops
+/// the connection, and with it the handler that was waiting.
+struct HoldGuard {
+    app: AppHandle,
+    request_id: String,
+}
+
+impl Drop for HoldGuard {
+    fn drop(&mut self) {
+        let still_held = get_held_requests()
+            .lock()
+            .ok()
+            .and_then(|mut m| m.remove(&self.request_id));
+        if let Some(held) = still_held {
+            terminal_asks::settled(
+                held.terminal_id.as_deref(),
+                held.tool_name.as_deref(),
+                held.tool_input.as_ref(),
+            );
+            conclude_hold(&self.app, &self.request_id, HoldEnd::HungUp);
+        }
+    }
+}
+
+/// Record a request that is answered in its terminal: the row points there.
+/// Spawned, so the hook reply is never held on a database write.
+fn record_terminal_prompt(app: &AppHandle, payload: &HookPayload) {
+    if let Ok(mut prompts) = terminal_prompts().lock() {
+        prompts.requested(
+            &crate::notifications::producers::terminal_permission_key(
+                payload.ikenga_terminal_id.as_deref(),
+                payload.session_id.as_deref(),
+            ),
+            payload.tool_use_id.as_deref(),
+            payload.tool_name.as_deref(),
+            payload.tool_input.as_ref(),
+        );
+    }
+    let app = app.clone();
+    let new = crate::notifications::producers::permission_from_hook_request(
+        payload.tool_name.as_deref(),
+        payload.tool_input.as_ref(),
+        payload.ikenga_terminal_id.as_deref(),
+        payload.session_id.as_deref(),
+        payload.cwd.as_deref(),
+    );
+    // Attributed (§5.7) but never relayed: a terminal prompt is answered in
+    // its terminal (`answer_in_terminal`, §5.5).
+    let facts = crate::notifications::producers::ask_facts(
+        payload.tool_name.as_deref(),
+        payload.tool_input.as_ref(),
+        payload.cwd.as_deref(),
+        true,
+    );
+    tauri::async_runtime::spawn(async move {
+        crate::notifications::record_permission(&app, new, facts, None).await;
+    });
 }
 
 /// The app's `PaDb`, if managed yet.
@@ -157,6 +313,15 @@ pub async fn post_hook_event(
         payload.ikenga_terminal_id = query.terminal.clone();
     }
 
+    // First of all, before anything here waits: Claude draws its prompt once
+    // this has answered, and nobody may type into it from then on.
+    terminal_asks::heard(
+        payload.ikenga_terminal_id.as_deref(),
+        payload.hook_event_name.as_deref().unwrap_or(""),
+        payload.tool_name.as_deref(),
+        payload.tool_input.as_ref(),
+    );
+
     if let Ok(mut store) = get_events_store().lock() {
         store.push(payload.clone());
         if store.len() > 200 {
@@ -164,38 +329,56 @@ pub async fn post_hook_event(
         }
     }
 
-    // `PreToolUse` gating is opt-in per terminal. Only hold when the
-    // `permissions.hold_terminal_<id>` setting is on. Without it, every
-    // `PreToolUse` immediately returns `continue: true` and the inbox only
-    // records the event for audit.
-    let should_gate = payload.hook_event_name.as_deref() == Some("PreToolUse")
-        && pre_tool_use_gate_enabled(&app, payload.ikenga_terminal_id.as_deref()).await;
+    // Whatever this event is, it may show that a held request is over.
+    release_answered_in_terminal(&payload);
 
-    if should_gate {
+    // Who changed which lines (Changes tab). Before the answer goes out: the
+    // edit must not start until the file was seen as it stood.
+    if let (Some(terminal), Some(event), Some(tool), Some(input), Some(db)) = (
+        payload.ikenga_terminal_id.as_deref(),
+        payload.hook_event_name.as_deref(),
+        payload.tool_name.as_deref(),
+        payload.tool_input.as_ref(),
+        app_db(&app),
+    ) {
+        let cwd = payload.cwd.as_deref();
+        crate::server::shared::changes::authors::hear(&db, terminal, event, tool, input, cwd).await;
+    }
+
+    let asks = payload.hook_event_name.as_deref() == Some("PermissionRequest");
+    if asks && hook_doc::can_answer(payload.tool_name.as_deref()) && answers_from_ikenga(&app).await
+    {
         let request_id = mint_request_id();
         payload.request_id = Some(request_id.clone());
         payload.held = Some(true);
 
         let (tx, rx) = oneshot::channel::<HookDecision>();
-        {
-            let held = HeldRequest {
-                tx,
-                tool_name: payload.tool_name.clone(),
-                tool_input: payload.tool_input.clone(),
-                cwd: payload.cwd.clone(),
-            };
-            if let Ok(mut map) = get_held_requests().lock() {
-                map.insert(request_id.clone(), held);
-            }
+        if let Ok(mut map) = get_held_requests().lock() {
+            map.insert(
+                request_id.clone(),
+                HeldRequest {
+                    tx,
+                    terminal_id: payload.ikenga_terminal_id.clone(),
+                    session_id: payload.session_id.clone(),
+                    tool_name: payload.tool_name.clone(),
+                    tool_input: payload.tool_input.clone(),
+                    cwd: payload.cwd.clone(),
+                },
+            );
         }
+        // Armed before anything can end this future.
+        let guard = HoldGuard {
+            app: app.clone(),
+            request_id: request_id.clone(),
+        };
 
         let _ = app.emit("hooks://event", &payload);
 
-        // WP-40: the held gate is a permission ask — record it so the
-        // notification centre can offer Allow / Deny while it is held.
-        // Spawned, not awaited: the hold below must start now. Its bound sits
-        // only 5 s under curl's --max-time, and a busy DB write (busy_timeout
-        // is 5 s) must never eat that margin.
+        // WP-40: the held request is a permission ask — record it so Needs you
+        // can offer Allow / Deny while it is held. Spawned, not awaited: the
+        // hold below must start now. Its bound sits only 10 s under curl's
+        // --max-time, and a busy DB write (busy_timeout is 5 s) must never eat
+        // that margin.
         //
         // G-ACCESS §5.7 / §5.5 (a) (WP-75): recorded with its attribution and
         // mirrored to the daemon, so a paired device can answer inside the
@@ -221,126 +404,46 @@ pub async fn post_hook_event(
             });
         }
 
-        // Hold the hook response open until the human decides, bounded by
-        // `GATE_HOLD_SECS`. That bound is not arbitrary: it must stay strictly
-        // below the `curl --max-time` and the Claude Code hook timeout that
-        // `hook_settings` writes for this event, or curl gives up first, the
-        // decision never reaches Claude Code, and the gate silently passes the
-        // tool call through. See the nesting comment in `hook_settings`.
-        let decision = timeout(Duration::from_secs(GATE_HOLD_SECS), rx).await;
-
-        // Clean up the pending request regardless of outcome.
-        let _ = get_held_requests()
-            .lock()
-            .map(|mut map| map.remove(&request_id));
-
-        // WP-40: answered or timed out, the ask is over — resolve its row
-        // (`resolvedAt`, and read) so the centre does not keep offering a
-        // dead Allow / Deny. Spawned for
-        // the same reason as the record above: never delay the hook reply.
-        let key = crate::notifications::producers::hook_gate_key(&request_id);
-        if let Some(db) = app_db(&app) {
-            let key = key.clone();
-            tauri::async_runtime::spawn(async move {
-                crate::notifications::resolve_key_with_db(&db, &key).await;
-            });
+        // Hold the reply until someone decides, bounded by `GATE_HOLD_SECS`,
+        // which must stay strictly below the `curl --max-time` and the hook
+        // timeout that `hook_settings` writes for this event, or curl gives up
+        // first and the decision never reaches Claude Code.
+        let end = HoldEnd::of(&timeout(Duration::from_secs(GATE_HOLD_SECS), rx).await);
+        if let Ok(mut map) = get_held_requests().lock() {
+            map.remove(&request_id);
         }
-        // §5.5 (a): close the daemon's mirror (a no-op when a paired device
-        // decided it — that path already took it off the relay).
-        crate::notifications::relay_resolved(
-            &app,
-            &key,
-            if matches!(decision, Ok(Ok(_))) {
-                "decided_on_host"
-            } else {
-                "timed_out"
-            },
-        );
-
-        let (allowed, _audit) = settle_gate(
-            decision,
-            Arc::new(crate::notifications::host_side(&app)),
-            payload.tool_name.clone(),
-            payload.tool_input.clone(),
-            payload.cwd.clone(),
-            || {
-                // Timeout or channel closed. Emit a synthetic timeout so the
-                // permission inbox can mark the request as closed.
-                let _ = app.emit(
-                    "hooks://decision",
-                    &HookDecision {
-                        request_id: request_id.clone(),
-                        decision: "denied".into(),
-                    },
-                );
-            },
-        );
-
-        // Deny is expressed as a `PreToolUse` permission decision, NOT as
-        // `continue: false`. `continue: false` stops the entire Claude session
-        // — denying one Bash call would end the conversation. The
-        // `hookSpecificOutput.permissionDecision` field blocks just this tool
-        // call and hands Claude a reason it can respond to.
-        let (permission_decision, reason) = if allowed {
-            ("allow", "Approved in the Ikenga permission inbox.")
-        } else {
-            (
-                "deny",
-                "Denied in the Ikenga permission inbox (or the request timed out).",
-            )
-        };
-
-        return (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "continue": true,
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": permission_decision,
-                    "permissionDecisionReason": reason,
-                },
-                "request_id": request_id,
-                "gated": true,
-            })),
-        );
-    }
-
-    let _ = app.emit("hooks://event", &payload);
-
-    // WP-40: Claude Code's own permission prompt in an Ikenga terminal. The
-    // answer happens in the terminal; the row points there.
-    // Spawned so the hook reply is never held on a DB write.
-    if payload.hook_event_name.as_deref() == Some("PermissionRequest") {
-        if let Ok(mut prompts) = terminal_prompts().lock() {
-            prompts.requested(
-                &crate::notifications::producers::terminal_permission_key(
-                    payload.ikenga_terminal_id.as_deref(),
-                    payload.session_id.as_deref(),
-                ),
-                payload.tool_use_id.as_deref(),
+        drop(guard);
+        conclude_hold(&app, &request_id, end);
+        if end.allowed().is_some() {
+            terminal_asks::settled(
+                payload.ikenga_terminal_id.as_deref(),
                 payload.tool_name.as_deref(),
                 payload.tool_input.as_ref(),
             );
         }
-        let app = app.clone();
-        let new = crate::notifications::producers::permission_from_hook_request(
-            payload.tool_name.as_deref(),
-            payload.tool_input.as_ref(),
-            payload.ikenga_terminal_id.as_deref(),
-            payload.session_id.as_deref(),
-            payload.cwd.as_deref(),
-        );
-        // Attributed (§5.7) but never relayed: a terminal prompt is answered
-        // in its terminal (`answer_in_terminal`, §5.5).
-        let facts = crate::notifications::producers::ask_facts(
-            payload.tool_name.as_deref(),
-            payload.tool_input.as_ref(),
-            payload.cwd.as_deref(),
-            true,
-        );
-        tauri::async_runtime::spawn(async move {
-            crate::notifications::record_permission(&app, new, facts, None).await;
-        });
+        if end == HoldEnd::TimedOut {
+            // The terminal still asks, so Needs you still says so.
+            record_terminal_prompt(&app, &payload);
+            let host = crate::notifications::host_side(&app);
+            tokio::spawn(async move {
+                audit_unanswered(
+                    &host,
+                    payload.tool_name.as_deref(),
+                    payload.tool_input.as_ref(),
+                    payload.cwd.as_deref(),
+                )
+                .await;
+            });
+        }
+        return (StatusCode::OK, Json(hook_doc::request_reply(end.allowed())));
+    }
+
+    let _ = app.emit("hooks://event", &payload);
+
+    // WP-40: Claude Code's own permission prompt in an Ikenga terminal, with
+    // nobody but the terminal to answer it.
+    if asks {
+        record_terminal_prompt(&app, &payload);
     }
 
     // WP-40: resolve a terminal's pending `PermissionRequest` row once the
@@ -397,7 +500,7 @@ pub async fn post_hook_event(
 /// Post route handler: POST /iyke/hooks/decision
 ///
 /// The permission inbox posts the operator's approve/deny here. If the
-/// `PreToolUse` hook was held, the decision is forwarded to the pending
+/// `PermissionRequest` was held, the decision is forwarded to the pending
 /// receiver and the HTTP response is recorded. If no pending request exists,
 /// the decision is still emitted as an event so callers can observe it.
 ///
@@ -507,40 +610,9 @@ async fn handle_no_row_decision(
     }
 }
 
-/// What the held gate's wait meant. An answer is the human's (`approved`
-/// allows, anything else denies). No answer — the hold ran out or the channel
-/// closed — denies, runs `on_unanswered` (the synthetic `hooks://decision`),
-/// and puts the deny on the audit trail ([`audit_hook_gate_timeout`]), spawned
-/// so the hook reply is never held on the daemon. The handle is for the tests;
-/// the caller drops it.
-fn settle_gate(
-    decision: Result<Result<HookDecision, oneshot::error::RecvError>, tokio::time::error::Elapsed>,
-    host: Arc<dyn crate::server::shared::notifications::routing::HostSide>,
-    tool_name: Option<String>,
-    tool_input: Option<serde_json::Value>,
-    cwd: Option<String>,
-    on_unanswered: impl FnOnce(),
-) -> (bool, Option<tokio::task::JoinHandle<()>>) {
-    match decision {
-        Ok(Ok(HookDecision { decision, .. })) => (decision == "approved", None),
-        _ => {
-            on_unanswered();
-            let audit = tokio::spawn(async move {
-                audit_hook_gate_timeout(
-                    host.as_ref(),
-                    tool_name.as_deref(),
-                    tool_input.as_ref(),
-                    cwd.as_deref(),
-                )
-                .await;
-            });
-            (false, Some(audit))
-        }
-    }
-}
-
-/// Audit a desktop hook gate timeout (§5.5, review WP-D).
-pub(crate) async fn audit_hook_gate_timeout(
+/// Put a request nobody answered on the audit trail (§5.5, review WP-D). It is
+/// not a decision: nothing was allowed or denied, and the terminal still asks.
+pub(crate) async fn audit_unanswered(
     host: &dyn crate::server::shared::notifications::routing::HostSide,
     tool_name: Option<&str>,
     tool_input: Option<&serde_json::Value>,
@@ -552,16 +624,14 @@ pub(crate) async fn audit_hook_gate_timeout(
         120,
     );
     let facts = crate::notifications::producers::ask_facts(tool_name, tool_input, cwd, false);
-    let sensitive = crate::server::shared::notifications::hook_ask::attribution(&facts, None)
-        .sensitivity
-        .level();
+    let sensitive = hook_ask::attribution(&facts, None).sensitivity.level();
     let detail = serde_json::json!({
-        "decision": "deny",
+        "reason": "not_applied",
         "outcome": "timed_out",
         "sensitive": sensitive,
         "requested_by": null,
     });
-    host.audit_local("permission.decided", target, detail).await;
+    host.audit_local("permission.refused", target, detail).await;
 }
 
 /// The no-row fallback (review WP75-RV1): reads the host's routing from
@@ -617,9 +687,9 @@ async fn held_row_id(app: &AppHandle, request_id: &str) -> Option<i64> {
     None
 }
 
-/// Answer a held `PreToolUse` gate (the decide core's hook resolver, §5.5,
+/// Answer a held `PermissionRequest` (the decide core's hook resolver, §5.5,
 /// and the direct fallback above). `false` when nothing is held under
-/// `request_id` any more (answered, or timed out as deny). Emits
+/// `request_id` any more (answered, or over). Emits
 /// `hooks://decision` so every inbox marks it either way.
 pub fn resolve_held(app: &AppHandle, request_id: &str, approved: bool) -> bool {
     let decision = HookDecision {
@@ -629,7 +699,7 @@ pub fn resolve_held(app: &AppHandle, request_id: &str, approved: bool) -> bool {
     let was_gated = match get_held_requests().lock() {
         Ok(mut map) => match map.remove(request_id) {
             // If the receiver is already gone (timeout), the send fails;
-            // the gate has denied on its own.
+            // nothing was decided.
             Some(held) => held.tx.send(decision.clone()).is_ok(),
             None => false,
         },
@@ -758,6 +828,8 @@ mod tests {
             "perm-123".into(),
             HeldRequest {
                 tx,
+                terminal_id: None,
+                session_id: None,
                 tool_name: None,
                 tool_input: None,
                 cwd: None,
@@ -874,98 +946,108 @@ mod tests {
         );
     }
 
-    /// Run [`settle_gate`] over a fake host. Returns whether it allowed, whether
-    /// `on_unanswered` ran, and what reached the audit trail.
-    async fn settled(
-        decision: Result<
-            Result<HookDecision, oneshot::error::RecvError>,
-            tokio::time::error::Elapsed,
-        >,
-    ) -> (bool, bool, Vec<(&'static str, String, serde_json::Value)>) {
-        let audited = Arc::new(Mutex::new(Vec::new()));
-        let fake = Arc::new(AuditingFake {
-            routing: Ok(Default::default()),
-            audited: audited.clone(),
-        });
-        let emitted = std::cell::Cell::new(false);
-        let (allowed, audit) = settle_gate(
-            decision,
-            fake,
-            Some("Bash".into()),
-            Some(serde_json::json!({ "command": "cargo test" })),
-            Some("/tmp/project".into()),
-            || emitted.set(true),
+    // ── how a held request ends ──────────────────────────────────────────
+
+    fn hold(id: &str, terminal: &str, command: &str) -> oneshot::Receiver<HookDecision> {
+        let (tx, rx) = oneshot::channel();
+        get_held_requests().lock().unwrap().insert(
+            id.into(),
+            HeldRequest {
+                tx,
+                terminal_id: Some(terminal.into()),
+                session_id: None,
+                tool_name: Some("Bash".into()),
+                tool_input: Some(serde_json::json!({ "command": command })),
+                cwd: None,
+            },
         );
-        if let Some(audit) = audit {
-            audit.await.unwrap();
+        rx
+    }
+
+    fn hook(terminal: &str, event: &str, command: &str) -> HookPayload {
+        HookPayload {
+            ikenga_terminal_id: Some(terminal.into()),
+            hook_event_name: Some(event.into()),
+            tool_name: Some("Bash".into()),
+            tool_input: Some(serde_json::json!({ "command": command })),
+            ..Default::default()
         }
-        let entries = audited.lock().unwrap().clone();
-        (allowed, emitted.get(), entries)
     }
 
-    /// The gate's hold ran out: denied, announced, and on the audit trail.
-    /// (The audit call is in `settle_gate`, which `post_hook_event` calls.)
+    fn held(id: &str) -> bool {
+        get_held_requests().lock().unwrap().contains_key(id)
+    }
+
+    /// Yes in the terminal: the tool runs, and the request about that very
+    /// call is let go with nothing decided. Others keep waiting.
     #[tokio::test]
-    async fn a_gate_that_times_out_is_denied_and_audited() {
+    async fn a_request_answered_in_its_terminal_is_let_go() {
+        let rx = hold("rel-1", "rel-a", "cargo test");
+        let _other_call = hold("rel-2", "rel-a", "cargo build");
+        let _other_terminal = hold("rel-3", "rel-b", "cargo test");
+        release_answered_in_terminal(&hook("rel-a", "PreToolUse", "cargo test"));
+        assert!(held("rel-1"), "asking is not answering");
+        release_answered_in_terminal(&hook("rel-a", "PostToolUse", "cargo test"));
+        assert!(!held("rel-1") && held("rel-2") && held("rel-3"));
+        let end = HoldEnd::of(&timeout(Duration::from_secs(5), rx).await);
+        assert_eq!(end, HoldEnd::InTerminal);
+        assert_eq!(end.allowed(), None);
+
+        // The turn moving on ends what is left in that terminal only.
+        release_answered_in_terminal(&hook("rel-a", "Stop", ""));
+        assert!(!held("rel-2") && held("rel-3"));
+    }
+
+    /// Two requests that look the same: one finished call answers one.
+    #[test]
+    fn one_finished_call_lets_one_request_go() {
+        let _a = hold("twin-1", "twin", "ls");
+        let _b = hold("twin-2", "twin", "ls");
+        release_answered_in_terminal(&hook("twin", "PostToolUse", "ls"));
+        assert_eq!([held("twin-1"), held("twin-2")].iter().filter(|h| **h).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn nobody_answering_decides_nothing() {
         let (_tx, rx) = oneshot::channel::<HookDecision>();
-        let timed_out = timeout(Duration::from_millis(10), rx).await;
-        assert!(timed_out.is_err());
-        let (allowed, emitted, entries) = settled(timed_out).await;
-        assert!(!allowed);
-        assert!(emitted, "the synthetic hooks://decision still goes out");
-        assert_eq!(entries.len(), 1, "{entries:?}");
-        assert_eq!(entries[0].0, "permission.decided");
-        assert_eq!(entries[0].1, "Claude wants to use Bash");
-        assert_eq!(entries[0].2["decision"], "deny");
-        assert_eq!(entries[0].2["outcome"], "timed_out");
+        let end = HoldEnd::of(&timeout(Duration::from_millis(10), rx).await);
+        assert_eq!(end, HoldEnd::TimedOut);
+        assert_eq!(hook_doc::request_reply(end.allowed()), serde_json::json!({ "continue": true }));
     }
 
-    #[tokio::test]
-    async fn a_gate_whose_channel_closed_is_denied_and_audited() {
-        let (tx, rx) = oneshot::channel::<HookDecision>();
-        drop(tx);
-        let closed = timeout(Duration::from_secs(5), rx).await;
-        let (allowed, _, entries) = settled(closed).await;
-        assert!(!allowed);
-        assert_eq!(entries.len(), 1, "{entries:?}");
-        assert_eq!(entries[0].2["decision"], "deny");
-    }
-
-    /// A human's answer is audited by the decide path, not here, and
     /// `approved` is the only thing that allows.
     #[tokio::test]
-    async fn an_answered_gate_is_not_audited_as_a_timeout() {
-        for (answer, expect_allowed) in [("approved", true), ("denied", false)] {
+    async fn an_answer_is_passed_on_as_given() {
+        for (answer, allowed) in [("approved", true), ("denied", false), ("ended", false)] {
             let (tx, rx) = oneshot::channel::<HookDecision>();
             tx.send(HookDecision {
                 request_id: "perm-1".into(),
                 decision: answer.into(),
             })
             .unwrap();
-            let got = timeout(Duration::from_secs(5), rx).await;
-            let (allowed, emitted, entries) = settled(got).await;
-            assert_eq!(allowed, expect_allowed, "{answer}");
-            assert!(!emitted, "{answer}");
-            assert!(entries.is_empty(), "{answer}: {entries:?}");
+            let end = HoldEnd::of(&timeout(Duration::from_secs(5), rx).await);
+            assert_eq!(end, HoldEnd::Decided(allowed), "{answer}");
         }
     }
 
+    /// An unanswered request is on the audit trail, and not as a decision.
     #[tokio::test]
-    async fn hook_gate_timeout_audits_permission_decided_with_timed_out() {
+    async fn an_unanswered_request_is_audited_as_unanswered() {
         let audited = Arc::new(Mutex::new(Vec::new()));
         let fake = AuditingFake {
             routing: Ok(Default::default()),
             audited: audited.clone(),
         };
         let input = serde_json::json!({ "command": "cargo test" });
-        audit_hook_gate_timeout(&fake, Some("Bash"), Some(&input), Some("/tmp/project")).await;
+        audit_unanswered(&fake, Some("Bash"), Some(&input), Some("/tmp/project")).await;
 
         let entries = audited.lock().unwrap().clone();
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].0, "permission.decided");
+        assert_eq!(entries[0].0, "permission.refused");
         assert_eq!(entries[0].1, "Claude wants to use Bash");
-        assert_eq!(entries[0].2["decision"], "deny");
         assert_eq!(entries[0].2["outcome"], "timed_out");
+        assert_eq!(entries[0].2["reason"], "not_applied");
+        assert!(entries[0].2.get("decision").is_none());
         assert_eq!(entries[0].2["sensitive"], 1);
     }
 }

@@ -387,8 +387,8 @@ pub fn disable_mcp(
 //   - Claude / Gemini hooks  → JSON `settings{,.local}.json#hooks`
 //   - Claude MCP             → JSON `.mcp.json` / `~/.claude.json#mcpServers`
 //   - Gemini MCP             → JSON `~/.gemini/settings.json#mcpServers` (STRICT)
-//   - Codex hooks            → JSON `~/.codex/hooks.json` (standalone JSON file)
-//                              *or* inline TOML `config.toml#hooks`
+//   - Codex hooks            → JSON `~/.codex/hooks.json` (standalone JSON file;
+//                              inline `config.toml#hooks` is read, never written)
 //   - Codex MCP              → TOML `~/.codex/config.toml#mcp_servers`
 //
 // All paths are per-engine confined (resolved from the layout's `location`
@@ -444,8 +444,8 @@ fn hook_target(
         EngineId::Gemini => gemini_settings_path()?,
         EngineId::Antigravity => antigravity_config_path()?,
         // Codex hooks: standalone `~/.codex/hooks.json` (JSON) per the layout
-        // `location`. (Inline `config.toml#hooks` is the alternate home handled
-        // by the TOML engine; the layout's canonical write target is hooks.json.)
+        // `location` and `format`. (Codex also reads inline `config.toml#hooks`;
+        // the scan reports those, but nothing is written there.)
         EngineId::Codex => codex_dir()?.join("hooks.json"),
     };
     Ok(WriteTarget {
@@ -709,6 +709,15 @@ fn hook_path(scope: &str, project_root: Option<&Path>, file: HookFile) -> Result
     Ok(claude_dir(scope, project_root)?.join(name))
 }
 
+/// The settings file under `dir` (a home or a project root).
+pub(super) fn hook_path_in(dir: &Path, file: HookFile) -> PathBuf {
+    let name = match file {
+        HookFile::Shared => "settings.json",
+        HookFile::Local => "settings.local.json",
+    };
+    dir.join(".claude").join(name)
+}
+
 fn mcp_path(scope: &str, project_root: Option<&Path>) -> Result<PathBuf> {
     match validate_scope(scope)? {
         // User-scope MCP servers live in the home `~/.claude.json` that Claude
@@ -808,17 +817,26 @@ fn read_object(path: &Path) -> Result<Map<String, Value>> {
     }
 }
 
-/// Atomic write: serialize → temp file in the same dir → fsync-free rename.
+/// Serialize, then [`write_text`].
 /// Pretty-printed with a trailing newline to match the engine adapter's
 /// `write_settings` output (byte equivalence across the two write sites).
 fn write_object(path: &Path, root: &Map<String, Value>) -> Result<()> {
+    let mut pretty = serde_json::to_string_pretty(&Value::Object(root.clone()))
+        .map_err(|e| anyhow!("serialize claude settings: {e}"))?;
+    pretty.push('\n');
+    write_text(path, &pretty)
+}
+
+/// Atomic write of a settings file's text: a temp file beside it, renamed over
+/// it. A link (a dotfile-managed `settings.json`) is followed, so the file it
+/// names is replaced and the link stays; an existing file keeps its mode.
+pub(super) fn write_text(path: &Path, text: &str) -> Result<()> {
+    let resolved = std::fs::canonicalize(path).ok();
+    let path = resolved.as_deref().unwrap_or(path);
     let parent = path
         .parent()
         .ok_or_else(|| anyhow!("settings path has no parent"))?;
     std::fs::create_dir_all(parent).with_context(|| format!("mkdir {}", parent.display()))?;
-    let mut pretty = serde_json::to_string_pretty(&Value::Object(root.clone()))
-        .map_err(|e| anyhow!("serialize claude settings: {e}"))?;
-    pretty.push('\n');
     let tmp_name = format!(
         ".{}.{}.{}.tmp",
         path.file_name()
@@ -831,7 +849,10 @@ fn write_object(path: &Path, root: &Map<String, Value>) -> Result<()> {
             .unwrap_or(0)
     );
     let tmp = parent.join(tmp_name);
-    std::fs::write(&tmp, pretty).with_context(|| format!("write {}", tmp.display()))?;
+    std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
+    if let Ok(meta) = std::fs::metadata(path) {
+        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    }
     std::fs::rename(&tmp, path)
         .with_context(|| format!("rename {} -> {}", tmp.display(), path.display()))?;
     Ok(())
@@ -1357,6 +1378,60 @@ mod tests {
             baseline,
             "config.toml byte-identical after Codex enable→disable"
         );
+    }
+
+    /// Codex hooks go to `~/.codex/hooks.json` as JSON. They used to go through
+    /// the TOML engine, which wrote TOML into that file, or refused one that
+    /// already held JSON.
+    #[test]
+    fn codex_hook_dispatch_writes_json_into_hooks_json() {
+        let _g = home_lock();
+        let home = HomeGuard::new();
+        let codex = home.home().join(".codex");
+        fs::create_dir_all(&codex).unwrap();
+        let hooks = codex.join("hooks.json");
+        let block =
+            json!([{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "guard" }] }]);
+        let enable = || {
+            enable_hook_for(
+                EngineId::Codex,
+                "workspace",
+                None,
+                HookFile::Shared,
+                "PreToolUse",
+                block.clone(),
+            )
+        };
+
+        // no file yet: the one created is JSON
+        enable().unwrap();
+        let v: Value = serde_json::from_slice(&fs::read(&hooks).unwrap()).unwrap();
+        assert_eq!(v.pointer("/hooks/PreToolUse"), Some(&block));
+
+        // a file the user already has: their hook stays, and enable then
+        // disable gives back the same content
+        fs::write(
+            &hooks,
+            r#"{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "mine" }] }] } }"#,
+        )
+        .unwrap();
+        let before: Value = serde_json::from_slice(&fs::read(&hooks).unwrap()).unwrap();
+        enable().unwrap();
+        let v: Value = serde_json::from_slice(&fs::read(&hooks).unwrap()).unwrap();
+        assert_eq!(v.pointer("/hooks/PreToolUse"), Some(&block));
+        assert_eq!(v.pointer("/hooks/Stop"), before.pointer("/hooks/Stop"));
+        disable_hook_for(
+            EngineId::Codex,
+            "workspace",
+            None,
+            HookFile::Shared,
+            "PreToolUse",
+            &block,
+        )
+        .unwrap();
+        let after: Value = serde_json::from_slice(&fs::read(&hooks).unwrap()).unwrap();
+        assert_eq!(after, before);
+        assert!(!codex.join("config.toml").exists());
     }
 
     /// The strict-key guard: Gemini's strict `settings.json` accepts `mcpServers`

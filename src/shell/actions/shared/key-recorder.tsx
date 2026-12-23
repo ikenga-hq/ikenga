@@ -47,7 +47,7 @@ const CHORD_WINDOW_MS = 900;
  * only valid encoding is the two literal modifiers, `ctrl+meta`, never
  * `mod+ctrl` or `mod+meta`.
  */
-function toCanonical(resolvedStroke: string, mac: boolean): string {
+export function toCanonical(resolvedStroke: string, mac: boolean): string {
 	const parts = resolvedStroke.split('+');
 	const key = parts[parts.length - 1];
 	const mods = new Set(parts.slice(0, -1));

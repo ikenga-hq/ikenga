@@ -26,9 +26,11 @@ import type { SeatView } from '@/lib/tauri-cmd';
 import { onMakeTargetRequested, onSurfacesReturned, type SurfacesReturned } from '@/lib/window/detached-surfaces';
 import { isDetachedWindow } from '@/lib/window/window-context';
 import { forgetWindowTwoLabel, isWindowTwoLabel, popOutSurface } from '@/lib/window/window-two';
+import { personOnly } from '@/lib/person-only';
 import { attachRunTerminal, isRunAttachCmd, type RunAttachState, runSessionOf } from '@/terminal/attach-run';
 import { type TerminalTab, useTerminalStore } from '@/terminal/session-store';
-import { makeTarget, mountOfTerminal, openSessionInPane } from './seat-actions';
+import { conversationSurfaceId, openConversation } from '@/shell/conversations/open';
+import { makeTarget, mountOfConversation, mountOfTerminal, openSessionInPane, seatConversation } from './seat-actions';
 import { seatSessionRef } from './seat-model';
 import { showSeatNotice } from './seat-notice';
 import { sessionName } from './seat-sessions';
@@ -82,6 +84,7 @@ export function popOutTerminal(terminalId: string, name: string): void {
 export function seatPaneBlocker(seat: SeatView, live: boolean, run?: RunAttachState): string {
 	if (seat.status === 'vacant' || !seat.session) return 'Vacant — resume or fill it first';
 	if (seat.session.kind === 'terminal') return live ? '' : 'Its terminal isn’t running';
+	if (seatConversation(seat)) return '';
 	// A run seat: only a persistent run in flight has a tmux session to attach.
 	if (run?.kind === 'headless') return HEADLESS_RUN_REASON;
 	if (seat.status !== 'run') return 'The run has finished — nothing to attach to';
@@ -104,6 +107,21 @@ async function seatTerminal(seat: SeatView, run: RunAttachState | undefined): Pr
 
 /** *Pop out* on a seat (§4.4). `run`: a run seat's attach state. */
 export function popOutSeat(seat: SeatView, run?: RunAttachState): void {
+	const conversation = seatConversation(seat);
+	if (conversation) {
+		popOutSurface(conversationSurfaceId(conversation.id), {
+			projectId: useShellStore.getState().activeProject.id,
+			kind: 'conversation',
+		})
+			.then(() => showSeatNotice(`${seat.name} moved to Window 2 — its address is unchanged`))
+			.catch((err: unknown) =>
+				showSeatNotice(
+					`Couldn’t pop out ${seat.name}: ${err instanceof Error ? err.message : String(err)}`,
+					{ variant: 'error' }
+				)
+			);
+		return;
+	}
 	void seatTerminal(seat, run)
 		.then((terminalId) => popOutTerminal(terminalId, seat.name))
 		.catch((err: unknown) =>
@@ -117,6 +135,11 @@ export function popOutSeat(seat: SeatView, run?: RunAttachState): void {
  *  the pane holding it, or opens it in the focused pane. `run`: a run
  *  seat's attach state. */
 export function openSeatInPane(seat: SeatView, run?: RunAttachState): void {
+	const conversation = seatConversation(seat);
+	if (conversation) {
+		openConversation(conversation.id);
+		return;
+	}
 	void seatTerminal(seat, run)
 		.then((terminalId) => openSessionInPane(terminalId))
 		.catch((err: unknown) =>
@@ -180,6 +203,16 @@ export function handleSurfacesReturned(e: SurfacesReturned): void {
 	// Anything else (a viewer) was popped out from a pane, whose placeholder
 	// shows it live again: it came back too, so the count includes it.
 	let returned = e.surfaceIds.filter((id) => !id.startsWith('terminal:')).length;
+	for (const id of e.surfaceIds) {
+		// A conversation popped out straight from a seat has no pane to return
+		// to; `addTab` goes to the one that holds it, or opens one.
+		if (!id.startsWith('conversation:')) continue;
+		const panes = usePaneStore.getState();
+		const view = { kind: 'conversation' as const, sessionId: id.slice('conversation:'.length) };
+		if (e.reason === 'move-back' || mountOfConversation(view.sessionId, panes.root, {}).where === 'none') {
+			panes.addTab(panes.focusedId, view);
+		}
+	}
 	for (const t of terminals) {
 		const panes = usePaneStore.getState();
 		const view = { kind: 'terminal' as const, sessionId: t.id };
@@ -249,6 +282,8 @@ export type SeatMenuItem =
 			/** Why it is disabled, or what it does. */
 			title?: string;
 			danger?: boolean;
+			/** Ends something for good: no script may press it. */
+			personOnly?: boolean;
 			run: () => void;
 	  };
 
@@ -338,6 +373,7 @@ export function SeatMenu({
 						type="button"
 						role="menuitem"
 						tabIndex={-1}
+						{...(item.personOnly ? personOnly : {})}
 						disabled={item.disabled}
 						title={item.title || undefined}
 						onClick={() => {

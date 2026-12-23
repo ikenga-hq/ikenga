@@ -16,6 +16,9 @@ vi.mock('@/lib/queries/notifications', () => ({
 	},
 }));
 
+import { makeLeaf } from '@/lib/panes/pane-reducer';
+import { usePaneStore } from '@/lib/panes/pane-store';
+import { resetConversationsForTests } from '@/shell/conversations/store';
 import { NotificationToastBridge } from './floating-toast-chip';
 
 const ROW: NotificationRow = {
@@ -61,5 +64,39 @@ describe('NotificationToastBridge', () => {
 		render(<NotificationToastBridge />);
 		fire({ reason: 'created', notification: ROW, muted: false });
 		expect(screen.getByText('WSL has no network · Ubuntu')).toBeTruthy();
+	});
+
+	it('stays quiet about the conversation in front of the person, and only that one', () => {
+		resetConversationsForTests({ enabled: true });
+		const leaf = makeLeaf({ kind: 'conversation', sessionId: 's1' });
+		usePaneStore.setState({ root: leaf, focusedId: leaf.id });
+		const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+		render(<NotificationToastBridge />);
+		const about = (id: number, sessionId: string, title: string): NotificationRow => ({
+			...ROW,
+			id,
+			title,
+			action: { kind: 'open.session', requestId: 'r', sessionId, expiresAtMs: 9e15 },
+		});
+		const failed: NotificationRow = {
+			...ROW,
+			title: 'It failed',
+			action: { kind: 'open.chi_run', runId: 's1', status: 'failed' },
+		};
+		fire({ reason: 'created', notification: about(2, 's1', 'Asked here'), muted: false });
+		fire({ reason: 'created', notification: failed, muted: false });
+		expect(screen.queryByText('Asked here')).toBeNull();
+		expect(screen.queryByText('It failed')).toBeNull();
+		fire({ reason: 'created', notification: about(3, 's2', 'Asked elsewhere'), muted: false });
+		expect(screen.getByText('Asked elsewhere')).toBeTruthy();
+		cleanup();
+
+		// The window is behind another one: say it.
+		focus.mockReturnValue(false);
+		render(<NotificationToastBridge />);
+		fire({ reason: 'created', notification: about(4, 's1', 'Asked while away'), muted: false });
+		expect(screen.getByText('Asked while away')).toBeTruthy();
+		focus.mockRestore();
+		resetConversationsForTests();
 	});
 });

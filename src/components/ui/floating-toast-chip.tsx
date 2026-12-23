@@ -11,6 +11,8 @@ import {
 import * as React from 'react';
 import { cn } from '@/components/ui/utils';
 import { useNotificationsLiveSync } from '@/lib/queries/notifications';
+import { usePaneStore } from '@/lib/panes/pane-store';
+import { conversationsEnabled, notificationSessionId } from '@/shell/conversations/store';
 import type { NotificationKind, NotificationRow, NotificationsChangedEvent } from '@/lib/tauri-cmd';
 
 export type FloatingToastChipVariant = 'progress' | 'error' | 'notice' | 'info';
@@ -75,6 +77,8 @@ export interface FloatingToastChipProps {
 	onDismiss?: () => void;
 	/** Auto-dismiss after this many ms (generic transient path; fires `onDismiss`). */
 	ttlMs?: number;
+	/** Something else already announces this: show it, don't read it out too. */
+	silent?: boolean;
 	className?: string;
 }
 
@@ -94,6 +98,7 @@ export function FloatingToastChip({
 	action,
 	onDismiss,
 	ttlMs,
+	silent = false,
 	className,
 }: FloatingToastChipProps) {
 	// Callers pass an inline `onDismiss`, so its identity changes on every parent
@@ -111,7 +116,7 @@ export function FloatingToastChip({
 
 	const isError = variant === 'error';
 	return (
-		<div className={WRAP[anchor]} role={VARIANT_ROLE[variant]}>
+		<div className={WRAP[anchor]} role={silent ? undefined : VARIANT_ROLE[variant]}>
 			<div
 				className={cn(
 					floatingChipPill(anchor),
@@ -156,7 +161,7 @@ export function FloatingToastChip({
 // "A toast is gone in three seconds and the banner slot holds one notice.
 // This is the list behind both — a toast becomes a transient copy of a row
 // that stays." (designs/system-flows.html?state=notifications) The row
-// itself lives in the `notifications` table / the bell popover
+// itself lives in the `notifications` table / the Needs you panel
 // (`src/shell/notifications/`); this renders a 3.2s `FloatingToastChip`
 // copy of whatever `notifications://changed` just created, then discards it.
 // Text-only, like the design's `toast(text, { ms: 3200 })`: no CTA. A live
@@ -171,7 +176,7 @@ export function FloatingToastChip({
 // This is the ONE place in the app that calls `useNotificationsLiveSync()`
 // (`src/lib/queries/notifications.ts` asks for exactly one mount "near the
 // shell root"). It is mounted once, at the top level of
-// `src/shell/notifications/bell.tsx` — a sibling of the `Popover`, not
+// `src/shell/notifications/needs-you.tsx` — a sibling of the `Popover`, not
 // inside `PopoverContent` (which unmounts on close and would stop hearing
 // events, and would defeat the badge count staying live while the popover
 // is shut).
@@ -205,6 +210,15 @@ export function isToastWorthy(event: NotificationsChangedEvent): boolean {
 	return !event.muted && event.notification !== null;
 }
 
+/** Whether it is about the conversation the person is looking at, which says
+ *  the same thing itself. The row stays in the notification centre. */
+function isInFront(row: NotificationRow): boolean {
+	const sessionId = notificationSessionId(row.action);
+	if (!sessionId || !conversationsEnabled() || !document.hasFocus()) return false;
+	const view = usePaneStore.getState().focusedView();
+	return view?.kind === 'conversation' && view.sessionId === sessionId;
+}
+
 /** designs/system-flows.html's own toast demo: `later(i * 260, () => toast(..., { ms: 3200 }))`. */
 const NOTIFICATION_TOAST_TTL_MS = 3200;
 
@@ -223,8 +237,9 @@ export function NotificationToastBridge() {
 
 	useNotificationsLiveSync((event) => {
 		if (!isToastWorthy(event)) return;
-		notificationToastSeq += 1;
 		const row = event.notification as NotificationRow;
+		if (isInFront(row)) return;
+		notificationToastSeq += 1;
 		setQueue((q) => [...q, { key: notificationToastSeq, row }]);
 	});
 
@@ -245,6 +260,8 @@ export function NotificationToastBridge() {
 			label={shown.row.title}
 			onDismiss={() => dismiss(shown.key)}
 			ttlMs={NOTIFICATION_TOAST_TTL_MS}
+			// A request is announced once, by the Needs you button.
+			silent={shown.row.kind === 'permission'}
 		/>
 	);
 }

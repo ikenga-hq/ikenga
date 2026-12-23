@@ -12,6 +12,8 @@
 import { create } from 'zustand';
 import { currentShare, listen } from '@/lib/transport';
 import { ptyTerminalList, settingsGet, type TerminalDescriptor } from '@/lib/tauri-cmd';
+import { forgetActivity, recordActivity } from '@/terminal/agent-activity';
+import { recordEvent } from '@/terminal/session-log';
 import { RESUME_TERMINALS_KEY } from '@/lib/shell-profiles';
 import type { AgentWrapOpts } from './claude-wrap';
 import { loadClaudeSettingsPath } from './claude-settings';
@@ -40,17 +42,29 @@ export type TerminalOwner =
 export interface TerminalTab {
 	id: string;
 	title: string;
-	spec: { cwd: string; cmd: string[]; env?: Record<string, string>; wrap?: AgentWrapOpts };
+	spec: {
+		cwd: string;
+		cmd: string[];
+		env?: Record<string, string>;
+		wrap?: AgentWrapOpts;
+		/** Set on a terminal that a conversation moved to: its id. The host
+		 *  opened it and decides when there may be another, so this tab only
+		 *  ever attaches (docs/chat/spec.md §8). */
+		conversationId?: string;
+	};
 	/** Claude session id captured from the `SessionStart` hook. Used to resume
 	 *  the conversation after an app restart. */
 	claudeSessionId?: string | null;
+	/** The last conversation this tab had. Unlike `claudeSessionId` it outlives
+	 *  the agent and the PTY, so an exited tab can still offer Resume. */
+	lastClaudeSessionId?: string | null;
 	/** True between this tab's Claude `SessionStart` and its `SessionEnd` /
 	 *  PTY exit (the store-level hooks listener below). In memory only —
 	 *  never persisted, so a restored tab reads not-live until a fresh
 	 *  `SessionStart`. The WP-53 action runner injects only while it is true. */
 	agentLive?: boolean;
 	/** True while this tab shows a permission prompt the agent is waiting
-	 *  on: Claude Code's own `PermissionRequest` or a held `PreToolUse`
+	 *  on: Claude Code's own `PermissionRequest`
 	 *  (the store-level hooks listener below). In memory only — never
 	 *  persisted. The WP-53 action runner never injects while it is true:
 	 *  the inject's trailing Enter would answer the prompt. */
@@ -60,8 +74,14 @@ export interface TerminalTab {
 	status: 'spawning' | 'running' | 'exited' | 'error';
 	exitCode: number | null;
 	createdAt: number;
+	/** When the process ended, while it is over. Absent on a tab that ended
+	 *  before this was kept, or that was still running when the app closed. */
+	endedAt?: number;
 	owner: TerminalOwner;
 	wasRunning?: boolean;
+	/** Its last tab was closed. Once its process is over too, the record goes
+	 *  as soon as the tab can no longer be reopened (`terminal/closing.ts`). */
+	closed?: boolean;
 }
 
 export interface RestoreNotice {
@@ -90,8 +110,12 @@ interface TerminalState {
 	resumeSaving: () => Promise<void>;
 
 	add: (spec: TerminalTab['spec'], title?: string, id?: string) => string;
+	/** Show a terminal the host opened, `ptyId`, as tab `id`. */
+	showHosted: (id: string, ptyId: string, spec: TerminalTab['spec'], title: string) => void;
 	setActive: (id: string) => void;
 	remove: (id: string) => void;
+	/** Whether its last tab was closed. */
+	setClosed: (id: string, closed: boolean) => void;
 	rename: (id: string, title: string) => void;
 	setPtyId: (id: string, ptyId: string | null, mode?: 'persistent' | 'ephemeral') => void;
 	setMode: (id: string, mode: 'persistent' | 'ephemeral') => void;
@@ -99,6 +123,8 @@ interface TerminalState {
 	/** A string id marks the agent live (`SessionStart`); `null` marks it
 	 *  ended (`SessionEnd`, PTY exit, restart). */
 	setClaudeSessionId: (id: string, sessionId: string | null) => void;
+	/** Respawn an exited tab into its last conversation (`canResumeTab`). */
+	resumeConversation: (id: string) => void;
 	updateCwd: (id: string, cwd: string) => void;
 
 	/** Attempt to attach `tabId` to an Artifact Studio pane. If the tab is
@@ -128,13 +154,16 @@ interface SerializedTab {
 	title: string;
 	spec: TerminalTab['spec'];
 	claudeSessionId?: string | null;
+	lastClaudeSessionId?: string | null;
 	ptyId?: string | null;
 	mode?: 'persistent' | 'ephemeral';
 	status: TerminalTab['status'];
 	wasRunning?: boolean;
 	exitCode: number | null;
 	createdAt: number;
+	endedAt?: number;
 	owner?: TerminalOwner;
+	closed?: boolean;
 }
 
 /** ADR-013 §Addendum Decision 3 — drop credential-shaped env vars before a
@@ -165,6 +194,19 @@ export function stripSecretEnv(
 	return stripped || Object.keys(env).length > 0 ? clean : env;
 }
 
+/** True when the tab has a conversation its engine can reopen: an agent tab with
+ *  a recorded session id. `buildAgentArgs` has no resume flag for Gemini. */
+export function canResumeTab(
+	tab: Pick<TerminalTab, 'spec' | 'claudeSessionId' | 'lastClaudeSessionId'>
+): boolean {
+	if (!tab.spec.wrap || tab.spec.wrap.engine === 'gemini') return false;
+	return Boolean(tab.claudeSessionId ?? tab.lastClaudeSessionId);
+}
+
+/** Closed and over: kept only so that reopening its tab can say so. */
+export const isPutAway = (t: Pick<TerminalTab, 'closed' | 'status'>): boolean =>
+	t.closed === true && (t.status === 'exited' || t.status === 'error');
+
 function serialize(tabs: TerminalTab[]): SerializedTab[] {
 	return tabs.map(
 		({
@@ -172,12 +214,15 @@ function serialize(tabs: TerminalTab[]): SerializedTab[] {
 			title,
 			spec,
 			claudeSessionId,
+			lastClaudeSessionId,
 			ptyId,
 			mode,
 			status,
 			exitCode,
 			createdAt,
+			endedAt,
 			owner,
+			closed,
 			wasRunning: prevWasRunning,
 		}) => {
 			const isCurrentlyRunning = status === 'running' || status === 'spawning';
@@ -195,13 +240,16 @@ function serialize(tabs: TerminalTab[]): SerializedTab[] {
 				// §Addendum Decision 3) — the restored tab is a durable on-disk record.
 				spec: { ...spec, env: stripSecretEnv(spec.env), wrap },
 				claudeSessionId,
+				lastClaudeSessionId,
 				ptyId: isPersistent ? ptyId : null,
 				mode: isPersistent ? 'persistent' : 'ephemeral',
 				status: isCurrentlyRunning ? (isPersistent && ptyId ? 'running' : 'exited') : status,
 				wasRunning,
 				exitCode,
 				createdAt,
+				endedAt,
 				owner,
+				closed,
 			};
 		}
 	);
@@ -403,6 +451,17 @@ function saveHeld(): boolean {
 	return useTerminalStore.getState().restoreError?.holdsSave === true;
 }
 
+/** `spec` without its opening prompt. */
+function withoutPrompt(spec: TerminalTab['spec']): TerminalTab['spec'] {
+	return spec.wrap?.prompt ? { ...spec, wrap: { ...spec.wrap, prompt: null } } : spec;
+}
+
+function forgetPrompt(id: string): void {
+	useTerminalStore.setState((s) => ({
+		tabs: s.tabs.map((t) => (t.id === id ? { ...t, spec: withoutPrompt(t.spec) } : t)),
+	}));
+}
+
 /**
  * The one way to get a tab's PTY: attaches when the tab carries a `ptyId`,
  * otherwise spawns. Single-flight per tab id (see `acquirePty`), so the
@@ -415,6 +474,8 @@ export function openTabPty(tab: TerminalTab, opts: { forceEphemeral?: boolean } 
 		tab.id,
 		async () => {
 			if (attachId) return Pty.attach(attachId, tab.title);
+			// Starting it again from here could make two of one conversation.
+			if (tab.spec.conversationId) throw new Error('That terminal has closed.');
 			// Prime the per-terminal `--settings` path so claude terminals wire
 			// their hooks to the live bridge. Failure is non-fatal: the session
 			// falls back to running without live telemetry.
@@ -455,7 +516,8 @@ export function openTabPty(tab: TerminalTab, opts: { forceEphemeral?: boolean } 
 			pty.onExit((code) => {
 				offErrno?.();
 				// Drop the dead PTY from the registry so a click-to-respawn finds
-				// a clean slate, and forget its resume id.
+				// a clean slate, and mark its agent ended (Resume keeps working:
+				// `lastClaudeSessionId` stays).
 				disposePty(tab.id);
 				const s = useTerminalStore.getState();
 				s.setPtyId(tab.id, null);
@@ -466,6 +528,9 @@ export function openTabPty(tab: TerminalTab, opts: { forceEphemeral?: boolean } 
 			// Tee PTY bytes into a per-session ring buffer so iyke can read the
 			// visible/scrollback content without screenshotting xterm's canvas.
 			attachCapture(tab.id, pty);
+			// The agent has its opening prompt now. A later start of this tab
+			// must not hand it over again.
+			if (!attachId) forgetPrompt(tab.id);
 			store.setPtyId(tab.id, pty.id, pty.mode);
 			store.setStatus(tab.id, 'running');
 		}
@@ -508,8 +573,22 @@ function toRestoredTab(
 		};
 	}
 
+	if (p.spec.conversationId) {
+		return {
+			...p,
+			ptyId: null,
+			status: 'exited',
+			wasRunning: false,
+			owner: { kind: 'sidepane' },
+		};
+	}
+
 	return {
 		...p,
+		// Saved with its prompt, by an older version or a quit mid-start: whether
+		// the agent got it is unknown, and doing the work twice is the worse
+		// mistake.
+		spec: withoutPrompt(p.spec),
 		ptyId: null,
 		mode: p.mode ?? 'ephemeral',
 		// Restored tabs that were active before app exit restart in 'spawning' status
@@ -654,6 +733,28 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 			return tabId;
 		},
 
+		showHosted: (id, ptyId, spec, title) => {
+			const had = get().tabs.find((t) => t.id === id);
+			// Already attached, or ended since: that tab knows better.
+			if (had && (had.ptyId === ptyId || had.status === 'exited')) {
+				set({ activeId: id });
+				return;
+			}
+			const tab: TerminalTab = {
+				id,
+				title,
+				spec,
+				ptyId,
+				mode: 'ephemeral',
+				status: 'running',
+				exitCode: null,
+				createdAt: Date.now(),
+				owner: { kind: 'sidepane' },
+			};
+			set((s) => ({ tabs: [...s.tabs.filter((t) => t.id !== id), tab], activeId: id }));
+			persistDebounced();
+		},
+
 		setActive: (id) => {
 			set({ activeId: id });
 		},
@@ -685,6 +786,12 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 			});
 		},
 
+		setClosed: (id, closed) => {
+			if (Boolean(get().tabs.find((t) => t.id === id)?.closed) === closed) return;
+			set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, closed } : t)) }));
+			persistDebounced();
+		},
+
 		rename: (id, title) => {
 			set((s) => ({
 				tabs: s.tabs.map((t) => (t.id === id ? { ...t, title } : t)),
@@ -707,6 +814,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 		},
 
 		setStatus: (id, status, exitCode = null) => {
+			const over = status === 'exited' || status === 'error';
+			if (over || status === 'spawning') forgetActivity(id);
 			set((s) => ({
 				tabs: s.tabs.map((t) =>
 					t.id === id
@@ -714,6 +823,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 								...t,
 								status,
 								exitCode,
+								endedAt: over ? (t.endedAt ?? Date.now()) : undefined,
 								// PTY exit ends the agent and any prompt; a (re)spawn
 								// starts from neither until its own hooks say so.
 								...(status === 'exited' || status === 'error' || status === 'spawning'
@@ -736,11 +846,37 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 			set((s) => ({
 				tabs: s.tabs.map((t) =>
 					t.id === id
-						? { ...t, claudeSessionId: sessionId, agentLive: typeof sessionId === 'string' }
+						? {
+								...t,
+								claudeSessionId: sessionId,
+								lastClaudeSessionId: sessionId ?? t.lastClaudeSessionId,
+								agentLive: typeof sessionId === 'string',
+							}
 						: t
 				),
 			}));
 			persistDebounced();
+		},
+
+		resumeConversation: (id) => {
+			const tab = get().tabs.find((t) => t.id === id);
+			if (!tab || !canResumeTab(tab)) return;
+			const resumeId = tab.claudeSessionId ?? tab.lastClaudeSessionId;
+			set((s) => ({
+				tabs: s.tabs.map((t) =>
+					t.id === id
+						? {
+								...t,
+								claudeSessionId: resumeId,
+								ptyId: null,
+								// The opening prompt is already in the conversation; sending
+								// it again would start the same work a second time.
+								spec: { ...t.spec, wrap: { ...t.spec.wrap, prompt: null } },
+							}
+						: t
+				),
+			}));
+			get().setStatus(id, 'spawning');
 		},
 
 		updateCwd: (id, cwd) => {
@@ -859,8 +995,8 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 
 // --- agent liveness + pending permission prompts (hooks bus) --------------
 
-/** The hook payload fields this listener reads; a held `PreToolUse` also
- *  carries `request_id` + `held` (`iyke/hooks.rs`). */
+/** The hook payload fields this listener reads; a `PermissionRequest` that can
+ *  be answered in the app also carries `request_id` + `held` (`iyke/hooks.rs`). */
 export type AgentHookPayload = HookEventPayload & { request_id?: string; held?: boolean };
 
 /** One prompt still up in a tab, matched against the tool call that
@@ -868,6 +1004,8 @@ export type AgentHookPayload = HookEventPayload & { request_id?: string; held?: 
  *  by `tool_use_id` when both sides carry one, else tool name + input. */
 interface PendingPrompt {
 	toolUseId?: string;
+	/** Set when it can also be answered in the app. */
+	requestId?: string;
 	fingerprint: string;
 }
 
@@ -882,6 +1020,7 @@ const MAX_PROMPTS_PER_TAB = 32;
 function pendingPrompt(p: AgentHookPayload): PendingPrompt {
 	return {
 		...(p.tool_use_id ? { toolUseId: p.tool_use_id } : {}),
+		...(p.request_id ? { requestId: p.request_id } : {}),
 		fingerprint: `${p.tool_name ?? ''}:${JSON.stringify(p.tool_input ?? null)}`,
 	};
 }
@@ -915,9 +1054,9 @@ const ENDS_PROMPTS = new Set(['Stop', 'SessionEnd', 'UserPromptSubmit']);
  *   agent-process-exit signal: a `claude` killed without a `SessionEnd`
  *   stays live until the PTY exits.
  * - Permission prompts (mirrors Rust's `terminal_prompts`, `iyke/hooks.rs`):
- *   `PermissionRequest` (Claude's own in-terminal Yes/No — sent with no
- *   `request_id`, so the Companion queue never sees it) and a held
- *   `PreToolUse` set `permissionPending`. `PostToolUse` /
+ *   `PermissionRequest` (Claude's own in-terminal Yes/No; with a
+ *   `request_id` when the app can answer it too) sets `permissionPending`.
+ *   An answer in the app removes it (`agentHookDecided`). `PostToolUse` /
  *   `PostToolUseFailure` of the very tool call a prompt asked about
  *   removes that prompt (a parallel call finishing does not count);
  *   `Stop` / `SessionEnd` / `UserPromptSubmit` clear them all; PTY exit and
@@ -930,16 +1069,18 @@ export function applyAgentHook(p: AgentHookPayload | null | undefined): void {
 	const tab = store.tabs.find((t) => t.id === tabId);
 	if (!tab) return;
 	const event = p.hook_event_name ?? '';
+	recordActivity(tabId, event, p.tool_name ?? null);
+	recordEvent(tabId, p);
 
 	if (event === 'SessionStart' && p.session_id) {
 		if (tab.status === 'running') store.setClaudeSessionId(tabId, p.session_id);
 	} else if (event === 'SessionEnd') {
 		// The claude session ended; the PTY may keep going (the wrap's
-		// fallback shell) but there is no agent and nothing to resume.
+		// fallback shell) but there is no agent in it.
 		store.setClaudeSessionId(tabId, null);
 	}
 
-	if (event === 'PermissionRequest' || (event === 'PreToolUse' && (p.held === true || Boolean(p.request_id)))) {
+	if (event === 'PermissionRequest') {
 		const list = tab.permissionPending ? (pendingPrompts.get(tabId) ?? []) : [];
 		if (list.length >= MAX_PROMPTS_PER_TAB) list.shift();
 		list.push(pendingPrompt(p));
@@ -957,6 +1098,19 @@ export function applyAgentHook(p: AgentHookPayload | null | undefined): void {
 	}
 }
 
+/** A request answered in the app is no longer up in its tab. One that merely
+ *  `ended` may still be: the terminal keeps asking when nobody answers. */
+export function agentHookDecided(requestId: string | undefined, decision: string | undefined): void {
+	if (!requestId || (decision !== 'approved' && decision !== 'denied')) return;
+	for (const [tabId, list] of pendingPrompts) {
+		const at = list.findIndex((q) => q.requestId === requestId);
+		if (at < 0) continue;
+		list.splice(at, 1);
+		if (list.length === 0) setPermissionPending(tabId, false);
+		return;
+	}
+}
+
 let agentHookListener: Promise<unknown> | null = null;
 
 /** Installs the one store-level `hooks://event` listener. Idempotent. */
@@ -967,6 +1121,9 @@ export function installAgentHookListener(): void {
 	).catch(() => {
 		agentHookListener = null;
 	});
+	void listen<{ requestId?: string; decision?: string }>('hooks://decision', (event) =>
+		agentHookDecided(event.payload?.requestId, event.payload?.decision)
+	).catch(() => {});
 }
 
 if (typeof window !== 'undefined') installAgentHookListener();

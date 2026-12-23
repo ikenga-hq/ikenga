@@ -18,6 +18,7 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from '@/components/ui/dialog';
+import { personOnly } from '@/lib/person-only';
 import { type FsRootAddRequest, iykeFsRootsRequestDone, listen } from '@/lib/tauri-cmd';
 import { isTauri } from '@/lib/transport';
 
@@ -106,7 +107,10 @@ export function FsRootRequestPrompt() {
 						<Button variant="outline" onClick={() => answer(false)}>
 							Deny
 						</Button>
-						<Button onClick={() => answer(true)}>Allow</Button>
+						{/* The agent that asks must not be the one that answers. */}
+						<Button {...personOnly} onClick={() => answer(true)}>
+							Allow
+						</Button>
 					</DialogFooter>
 				</DialogContent>
 			)}

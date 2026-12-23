@@ -311,13 +311,23 @@ pub(super) async fn claude_list_sessions(state: &AppState, args: &Value) -> RpcR
 }
 
 /// One transcript, by session id, from inside `~/.claude/projects` only.
+/// `tail: n` answers only the last `n` conversation events, with heavy tool
+/// payloads clipped (`jsonl_reader::conversation_tail`); without it the whole
+/// transcript comes back as it always has.
 pub(super) async fn claude_read_jsonl(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let session_id: String = targ(args, &["sessionId", "session_id"])?;
+        let tail: Option<usize> = targ(args, &["tail"])?;
         let root = projects_root(state)?;
-        tokio::task::spawn_blocking(move || claude_sessions::read_session(&root, &session_id))
-            .await
-            .map_err(|e| format!("join failed: {e}"))?
+        tokio::task::spawn_blocking(move || {
+            let events = claude_sessions::read_session(&root, &session_id)?;
+            Ok(match tail {
+                Some(n) => claude_sessions::jsonl_reader::conversation_tail(events, n),
+                None => events,
+            })
+        })
+        .await
+        .map_err(|e| format!("join failed: {e}"))?
     }
     .await;
     respond("claude_read_jsonl", r)
@@ -491,6 +501,45 @@ pub(super) async fn claude_store_list(state: &AppState, args: &Value) -> RpcResp
     }
     .await;
     respond("claude_store_list", r)
+}
+
+pub(super) async fn claude_permission_rules_read(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let project_id: Option<String> = targ(args, &["projectId", "project_id"])?;
+        let db = pa_db(state)?;
+        daemon_vault!(state, v);
+        claude_store::permission_rules_read_in(&v, db, project_id).await
+    }
+    .await;
+    respond("claude_permission_rules_read", r)
+}
+
+pub(super) async fn claude_permission_always_offer(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let tool_name: String = targ(args, &["toolName", "tool_name"])?;
+        let tool_input: Option<Value> = targ(args, &["toolInput", "tool_input"])?;
+        let cwd: Option<String> = targ(args, &["cwd"])?;
+        let db = pa_db(state)?;
+        daemon_vault!(state, v);
+        claude_store::permission_always_offer_in(&v, db, tool_name, tool_input, cwd).await
+    }
+    .await;
+    respond("claude_permission_always_offer", r)
+}
+
+pub(super) async fn claude_permission_rule_edit(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let project_id: Option<String> = targ(args, &["projectId", "project_id"])?;
+        let file: claude_store::RuleFile = targ(args, &["file"])?;
+        let list: claude_store::RuleList = targ(args, &["list"])?;
+        let op: claude_store::RuleOp = targ(args, &["op"])?;
+        let rule: String = targ(args, &["rule"])?;
+        let db = pa_db(state)?;
+        daemon_vault!(state, v);
+        claude_store::permission_rule_edit_in(&v, db, project_id, file, list, op, rule).await
+    }
+    .await;
+    respond("claude_permission_rule_edit", r)
 }
 
 pub(super) async fn claude_store_import(state: &AppState, args: &Value) -> RpcResponse {
@@ -1283,6 +1332,16 @@ mod tests {
         for args in [json!({ "sessionId": S1 }), json!({ "session_id": S1 })] {
             assert_eq!(ok(r, "claude_read_jsonl", args).await, expect);
         }
+        // `tail` counts conversation events after the leading session_init.
+        let tail = ok(
+            r,
+            "claude_read_jsonl",
+            json!({ "sessionId": S1, "tail": 1 }),
+        )
+        .await;
+        let tail = tail.as_array().unwrap();
+        assert_eq!(tail.len(), 2, "{tail:?}");
+        assert_eq!(tail[0]["kind"], "session_init");
         let e = err(r, "claude_read_jsonl", json!({ "sessionId": EVIL_FILE })).await;
         assert!(e.contains("not found on disk"), "{e}");
 
@@ -1384,7 +1443,7 @@ mod tests {
         let root = d.projects();
         let merged = ok(r, "chi_list", json!({})).await;
         let expect = wire(
-            chi::list_merged(&d.db, None, None, Some(&root), FsReach::Follow)
+            chi::list_merged(&d.db, None, None, Some(&root), FsReach::Follow, None)
                 .await
                 .unwrap(),
         );
@@ -1400,6 +1459,39 @@ mod tests {
         assert_eq!(merged[2]["last_seen_at"], "2026-09-01T10:00:05Z");
         assert_eq!(merged[1]["engine_id"], "claude-code");
         assert_eq!(merged[1]["status"], "done");
+
+        // S2 was a conversation, deleted here: Claude's record of it stays on
+        // disk and out of the list.
+        let listed = |cache: PathBuf| {
+            let (db, root) = (d.db.clone(), root.clone());
+            async move {
+                let reach = FsReach::Follow;
+                let rows = chi::list_merged(&db, None, None, Some(&root), reach, Some(&cache));
+                rows.await.unwrap().iter().any(|r| r.run_id == S2)
+            }
+        };
+        use crate::server::shared::session_host::store;
+        let cache = tempfile::tempdir().unwrap();
+        assert!(listed(cache.path().into()).await);
+        let last = merged[1]["last_seen_at"].as_str().unwrap();
+        let last = chrono::DateTime::parse_from_rfc3339(last).unwrap();
+        let last = last.timestamp_millis();
+        let delete_at = |at| store::note_deleted(cache.path(), S2, at).unwrap();
+        // Used well after an earlier deletion: it is theirs to see again.
+        delete_at(last - 60_000);
+        assert!(listed(cache.path().into()).await);
+        // Deleted again, with Claude's last record just after.
+        delete_at(last - 1_000);
+        assert!(!listed(cache.path().into()).await);
+        // The file being touched is not a use of it.
+        let file = root.join(format!("-proj-two/{S2}.jsonl"));
+        let text = std::fs::read(&file).unwrap();
+        std::fs::write(&file, text).unwrap();
+        assert!(!listed(cache.path().into()).await);
+        // Without a time, it stays out.
+        let noted = cache.path().join("deleted-claude-sessions");
+        std::fs::write(noted, format!("{S2}\n")).unwrap();
+        assert!(!listed(cache.path().into()).await);
 
         // An engine filter other than claude-code merges nothing.
         let codex = ok(r, "chi_list", json!({ "engineId": "codex" })).await;

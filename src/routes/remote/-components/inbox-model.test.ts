@@ -7,7 +7,6 @@ import {
 	type InboxRow,
 	inboxCardReason,
 	needsRoutedDevice,
-	offersAlways,
 } from './inbox-model';
 
 function status(tier: Tier, caps: Cap[]): AccessStatus {
@@ -61,7 +60,7 @@ describe('remote inbox read model (G-ACCESS §5.7)', () => {
 			inboxCardReason(row({ can_decide: false, waiting_on: 'device' }), approve, null)
 		).toMatch(/this device only/);
 		expect(inboxCardReason(row({ can_decide: false, waiting_on: 'approve' }), dispatch, null)).toBe(
-			"This device can't approve — it is View + dispatch"
+			"This device can’t answer requests: it is set to Watch and instruct"
 		);
 		expect(
 			inboxCardReason(
@@ -73,13 +72,6 @@ describe('remote inbox read model (G-ACCESS §5.7)', () => {
 		expect(inboxCardReason(row({ resolvedAt: 3, can_decide: true }), approve, null)).toBe(
 			'Already answered'
 		);
-	});
-
-	it('offers "always for this project" only when the row says so', () => {
-		expect(offersAlways(row({ can_decide: true, can_allow_always: true }))).toBe(true);
-		expect(offersAlways(row({ can_decide: true, can_allow_always: false }))).toBe(false);
-		expect(offersAlways(row({ can_decide: false, can_allow_always: true }))).toBe(false);
-		expect(offersAlways(row({ can_decide: true }))).toBe(false);
 	});
 
 	it('looks the routed device up only when a card waits on it', () => {

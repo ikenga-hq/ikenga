@@ -209,47 +209,68 @@ function normalizeExplorerSections(value: unknown): ExplorerSectionState[] {
 			source: record.source,
 			order: record.order,
 			collapsed: record.collapsed,
+			...(record.hidden === true ? { hidden: true } : {}),
 		});
 	}
 	return sections.length > 0 ? sections : createDefaultExplorerSections();
 }
 
-function normalizeOnboarding(value: unknown): OnboardingState {
+/**
+ * Stored first-run progress → today's shape, whatever version wrote it (the
+ * migration to v4). First run is one page now, so only two answers carry
+ * over: the engine and the folder. Somebody who finished stays finished, and
+ * so does somebody who answered or skipped every old step without pressing
+ * the last button. Somebody part-way gets the page with their answers in it.
+ */
+export function normalizeOnboarding(value: unknown): OnboardingState {
 	const defaults = createDefaultOnboardingState();
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return defaults;
 	const record = value as Record<string, unknown>;
-	// `{...defaults.steps, ...record.steps}` merges by key — a persisted blob
-	// keyed on the pre-WP-38 step ids (agent/roots/packages/connectors/
-	// scaffolding/appearance/summary) has no overlapping keys with the new
-	// defaults, so every new-id step stays freshly `{status:'pending'}` and
-	// the stale keys just ride along unused. Safe by construction; no crash
-	// even without the version check below.
-	const steps =
+	const stored =
 		record.steps && typeof record.steps === 'object' && !Array.isArray(record.steps)
-			? { ...defaults.steps, ...(record.steps as Record<string, OnboardingStepRecord>) }
-			: defaults.steps;
-	// WP-38 (ONBOARDING_STATE_VERSION 2 → 3): a persisted blob stamped with an
-	// older version predates the step-id re-map, so `activeIndex` (an index
-	// into the *old* 8-step order) and `selectedAgentId` no longer point at
-	// anything meaningful against the new 7-step `ONBOARDING_STEPS`. Reset
-	// just the wizard's own position bookkeeping — `startedAt`/`completedAt`
-	// survive (an already-finished user must not be resurrected into the
-	// wizard; `route.tsx`'s `beforeLoad` already redirects on `completedAt`),
-	// and every actual settings write from the old steps lives outside this
-	// object entirely, so nothing the shipped wizard wrote is lost.
-	const staleVersion = typeof record.version !== 'number' || record.version < ONBOARDING_STATE_VERSION;
+			? (record.steps as Record<string, OnboardingStepRecord | undefined>)
+			: {};
+	const answered = (r: OnboardingStepRecord | undefined): OnboardingStepRecord | null =>
+		r && typeof r === 'object' && (r.status === 'completed' || r.payload != null)
+			? {
+					status: 'completed',
+					...(typeof r.completedAt === 'number' ? { completedAt: r.completedAt } : {}),
+					...(r.payload != null ? { payload: r.payload } : {}),
+				}
+			: null;
+	const old = !(typeof record.version === 'number' && record.version >= ONBOARDING_STATE_VERSION);
+	const completedAt =
+		typeof record.completedAt === 'number'
+			? record.completedAt
+			: old
+				? sawEveryOldStep(stored)
+				: null;
+	const time = (v: unknown) => (typeof v === 'number' ? v : null);
 	return {
-		...defaults,
-		...record,
-		steps,
 		version: ONBOARDING_STATE_VERSION,
-		activeIndex: staleVersion ? 0 : clampActiveIndex(Number(record.activeIndex)),
-		mode: staleVersion ? 'first_run' : ((record.mode as OnboardingState['mode']) ?? 'first_run'),
-		selectedAgentId: staleVersion ? null : ((record.selectedAgentId as string | null) ?? null),
+		startedAt: time(record.startedAt),
+		completedAt,
+		mode: record.mode === 'edit' && !(old && completedAt !== null) ? 'edit' : 'first_run',
+		steps: {
+			// `agent` and `project` payloads from before v3 used other names.
+			engine: answered(stored.engine) ?? answered(stored.agent) ?? defaults.steps.engine,
+			project: answered(stored.project) ?? defaults.steps.project,
+		},
+		selectedAgentId: typeof record.selectedAgentId === 'string' ? record.selectedAgentId : null,
 		loreGlossSeen: Array.isArray(record.loreGlossSeen)
 			? record.loreGlossSeen.filter((term): term is string => typeof term === 'string')
 			: [],
-	} as OnboardingState;
+	};
+}
+
+/** When the last old step was answered or skipped, if all of them were. The
+ *  closing page (`done`, earlier `summary`) had nothing to answer. */
+function sawEveryOldStep(steps: Record<string, OnboardingStepRecord | undefined>): number | null {
+	const asked = Object.entries(steps).filter(([id]) => id !== 'done' && id !== 'summary');
+	const passed = asked.filter(([, r]) => ['completed', 'skipped'].includes(String(r?.status)));
+	// Every old version asked at least six.
+	if (asked.length < 6 || passed.length !== asked.length) return null;
+	return Math.max(1, ...passed.map(([, r]) => r?.completedAt ?? 0));
 }
 
 function projectCanWriteSettings(project: Project | undefined): boolean {
@@ -532,6 +553,8 @@ export interface ExplorerSectionState {
 	/** Integer, ascending; built-ins 0..7 by default. */
 	order: number;
 	collapsed: boolean;
+	/** Hidden from the Explorer. Absent = shown. */
+	hidden?: boolean;
 }
 
 const DEFAULT_EXPLORER_LAYOUT: ReadonlyArray<readonly [BuiltinExplorerSectionId, boolean]> = [
@@ -611,49 +634,27 @@ export function restoreV15Backup(
 	return true;
 }
 
-// ─── Onboarding wizard state (Phase 3 scaffold) ──────────────────────────
+// ─── First run ───────────────────────────────────────────────────────────
 //
-// First-run setup. Persisted alongside the rest of shell-store so the user
-// only sees the wizard once unless they explicitly re-run from Settings.
-// Step bodies are filled in by Phase 4+; Phase 3 just lays down the shape +
-// migration + chrome.
+// One page (`shell/onboarding/`): check the engine, choose a folder, and
+// optionally type a first instruction. Persisted so it shows once.
 
-// WP-38 (D-04 consecration re-map): the shipped 8-step id set
-// (welcome/agent/roots/packages/connectors/scaffolding/appearance/summary)
-// is retired in favour of D-04's 7 steps, mapped onto the three nouns
-// (Chi/Obi/Ngwa). See `plans/shell-ux-rearchitecture/designs/onboarding.html`
-// header comment "OLD → NEW" for the full per-step mapping and the PR body
-// of the WP-38 PR for the write-map table. Old id → new id:
-//   welcome → welcome · agent → engine · roots → project
-//   packages + connectors + scaffolding → equipment (merged)
-//   appearance → look · summary → done · (new) → shortcuts
-export type OnboardingStepId =
-	| 'welcome'
-	| 'engine'
-	| 'project'
-	| 'equipment' // dynamic; merges the old packages/connectors/scaffolding steps
-	| 'look'
-	| 'shortcuts' // new — no shipped equivalent (D-04)
-	| 'done';
-
-export type OnboardingStatus = 'pending' | 'in_progress' | 'completed' | 'skipped';
+/** The two answers first run keeps. */
+export type OnboardingStepId = 'engine' | 'project';
 
 export interface OnboardingStepRecord<P = unknown> {
-	status: OnboardingStatus;
+	status: 'pending' | 'completed' | (string & {});
 	completedAt?: number;
-	/** Step-local snapshot of what the user chose. Schema per step. */
+	/** What the person chose. Shape per answer. */
 	payload?: P;
 }
 
 export interface OnboardingState {
-	/** Bump to re-prompt for new mandatory steps in a future release. */
 	version: number;
 	startedAt: number | null;
 	completedAt: number | null;
-	/** First-run vs. re-run from Settings. */
+	/** `edit`: opened again from Settings by someone who is set up. */
 	mode: 'first_run' | 'edit';
-	/** Index of the currently active step (within the ordered step list). */
-	activeIndex: number;
 	steps: Record<OnboardingStepId, OnboardingStepRecord>;
 	selectedAgentId: string | null;
 	/** Tier-1 lore terms (Chi, Obi, Alusi…) the user has already seen the
@@ -662,49 +663,8 @@ export interface OnboardingState {
 	loreGlossSeen: string[];
 }
 
-// Canonical step order. Source of truth for activeIndex math + stepper UI.
-// D-04 order: welcome → engine → project → equipment → look → shortcuts → done.
-export const ONBOARDING_STEPS: readonly OnboardingStepId[] = Object.freeze([
-	'welcome',
-	'engine',
-	'project',
-	'equipment',
-	'look',
-	'shortcuts',
-	'done',
-]);
-
-// Steps the user is allowed to skip. Per D-04's footer rule (`designs/
-// onboarding.html`: `$('#btnSkip').hidden = (S.step === 'welcome' || S.step
-// === 'done')`), Skip is available on every step except the first and last —
-// a deliberate widening from the shipped wizard, where `agent`/`roots`/
-// `packages` were not skippable. The shell is engine- and project-optional
-// (D-04 `engine-none` / "Start empty"), so this now matches product intent.
-export const OPTIONAL_ONBOARDING_STEPS: ReadonlySet<OnboardingStepId> = new Set<OnboardingStepId>([
-	'engine',
-	'project',
-	'equipment',
-	'look',
-	'shortcuts',
-]);
-
-/**
- * Bump when the OnboardingState shape changes in a way that needs migration.
- * v3 (WP-38): `OnboardingStepId` renamed/re-mapped (see the union's doc
- * comment above). Nothing here touches `migrateShellStore` — the outer
- * Zustand persist migration stays WP-40's alone (v17→v18 on 5b, per
- * `05-tracking.md` §File ownership). Instead `normalizeOnboarding` below
- * detects a stale `version` on rehydrate and resets just the wizard's own
- * position bookkeeping (`activeIndex`/`mode`/`selectedAgentId`) to safe
- * defaults — every actual *setting* the old wizard wrote (userName, extra
- * roots, appearance, defaultEngineId, vault entries, scaffolded files) lives
- * outside `onboarding.steps` and is untouched by this reset.
- */
-export const ONBOARDING_STATE_VERSION = 3;
-
-function freshStepRecord(): OnboardingStepRecord {
-	return { status: 'pending' };
-}
+/** v4: seven steps became one page. `normalizeOnboarding` migrates. */
+export const ONBOARDING_STATE_VERSION = 4;
 
 export function createDefaultOnboardingState(): OnboardingState {
 	return {
@@ -712,14 +672,7 @@ export function createDefaultOnboardingState(): OnboardingState {
 		startedAt: null,
 		completedAt: null,
 		mode: 'first_run',
-		activeIndex: 0,
-		steps: ONBOARDING_STEPS.reduce(
-			(acc, id) => {
-				acc[id] = freshStepRecord();
-				return acc;
-			},
-			{} as Record<OnboardingStepId, OnboardingStepRecord>
-		),
+		steps: { engine: { status: 'pending' }, project: { status: 'pending' } },
 		selectedAgentId: null,
 		loreGlossSeen: [],
 	};
@@ -770,7 +723,9 @@ interface ShellState {
 	explorerSections: ExplorerSectionState[];
 	settingsRecovery: SettingsRecovery | null;
 	setExplorerSectionCollapsed: (id: string, collapsed: boolean) => void;
-	/** Swap with the neighbour above (-1) or below (+1); orders renumbered 0..n-1. */
+	setExplorerSectionHidden: (id: string, hidden: boolean) => void;
+	/** Swap with the next shown section above (-1) or below (+1); orders
+	 *  renumbered 0..n-1. Hidden sections in between are stepped over. */
 	moveExplorerSection: (id: string, delta: -1 | 1) => void;
 
 	// ─── Companion (G-STATE) ─────────────────────────────────────────────
@@ -789,9 +744,17 @@ interface ShellState {
 	sidebarCollapsed: boolean;
 	setSidebarCollapsed: (v: boolean) => void;
 	toggleSidebar: () => void;
+	/** The window is too narrow to keep the sidebar beside everything else
+	 *  (`SIDEBAR_FOLD_PX`), so it folds away and opens on request. While it is,
+	 *  the two setters above drive `sidebarUnfolded` and leave the saved
+	 *  preference alone: widening the window puts back what the user chose.
+	 *  Neither is persisted. Ask `isSidebarHidden()`, not the parts. */
+	sidebarFolds: boolean;
+	sidebarUnfolded: boolean;
+	setSidebarFolds: (folds: boolean) => void;
 
 	// ─── User identity ───────────────────────────────────────────────────
-	// The user's display name — used by the daily-address greeting and any
+	// The user's display name — used by Home's widgets and any
 	// surface that needs to address the owner directly. Optional; empty
 	// string means "not yet provided" (the welcome step asks for it but
 	// allows skipping). Stored separately from Tauri-side identity so the
@@ -835,22 +798,14 @@ interface ShellState {
 
 	// ─── Onboarding ──────────────────────────────────────────────────────
 	onboarding: OnboardingState;
-	/** Mark the wizard as having started (sets `startedAt` if not already set,
-	 * flips current step to in_progress). Idempotent. */
-	startOnboarding: (mode?: OnboardingState['mode']) => void;
+	/** Stamps `startedAt` the first time the page is shown. */
+	startOnboarding: () => void;
 	setOnboardingPayload: <P>(stepId: OnboardingStepId, payload: P) => void;
 	setSelectedAgentId: (id: string | null) => void;
-	markOnboardingStepCompleted: (stepId: OnboardingStepId) => void;
-	markOnboardingStepSkipped: (stepId: OnboardingStepId) => void;
-	setOnboardingActiveIndex: (idx: number) => void;
-	/** Re-enter the wizard at a specific step in edit mode (from Settings). */
-	enterOnboardingEdit: (stepId: OnboardingStepId) => void;
-	/** Mark every step as completed and stamp completedAt — called from the
-	 * summary step's "Open workspace" terminal action. */
+	/** Open the page again for someone already set up (from Settings). */
+	enterOnboardingEdit: () => void;
+	/** Set up: the page never opens by itself again. */
 	finishOnboarding: () => void;
-	/** Reset the wizard to a fresh first-run state — used by Settings
-	 * "Start over". */
-	resetOnboarding: () => void;
 	/** Record that the user has seen the first-contact gloss for a Tier-1
 	 * lore term (Chi, Obi, Alusi…). Idempotent. */
 	markGlossSeen: (term: string) => void;
@@ -876,21 +831,16 @@ interface ShellState {
 	/** Pull the project list + active project id from Rust. Safe to call
 	 *  multiple times; rejects silently in non-Tauri test environments. */
 	refreshProjects: () => Promise<void>;
+}
 
-	// ─── Daily address (WP-39, D-04 `daily-address`) ─────────────────────
-	// Plain Zustand-persisted state — deliberately NOT routed through the
-	// settings.json client (unlike userName/sidebarCollapsed/etc above):
-	// this value changes at most once a day and both proposed persistence
-	// homes are equally valid per the WP-39 brief, so the one with no
-	// migrate-arm and no Rust/schema surface wins. Local date (YYYY-MM-DD)
-	// the day-start summary was last dismissed on the Project dashboard;
-	// `null` (or any date other than today) shows it. Included in the
-	// persisted blob by construction (absent from `NOT_PERSISTED` below) —
-	// no `migrateShellStore` version bump, a fresh install simply defaults
-	// to `null` via the same `{...current, ...blob}` merge every other
-	// additive field here relies on.
-	dailyAddressDismissedOn: string | null;
-	setDailyAddressDismissed: (date: string | null) => void;
+/** Below this window width the sidebar folds away. */
+export const SIDEBAR_FOLD_PX = 1100;
+
+/** Whether the sidebar is out of sight, for whichever reason. */
+export function isSidebarHidden(
+	s: Pick<ShellState, 'sidebarCollapsed' | 'sidebarFolds' | 'sidebarUnfolded'>
+): boolean {
+	return s.sidebarFolds ? !s.sidebarUnfolded : s.sidebarCollapsed;
 }
 
 /** Store keys kept out of the persisted blob (g-state.md §3). */
@@ -907,17 +857,13 @@ const NOT_PERSISTED: ReadonlySet<string> = new Set([
 	'claudeWatchEnabled',
 	'claudeBrowserMode',
 	'sidebarCollapsed',
+	'sidebarFolds',
+	'sidebarUnfolded',
 	'projectExtraRoots',
 	'carriedRoots',
 	'explorerSections',
 	'onboarding',
 ]);
-
-function clampActiveIndex(idx: number): number {
-	if (Number.isNaN(idx) || idx < 0) return 0;
-	if (idx > ONBOARDING_STEPS.length - 1) return ONBOARDING_STEPS.length - 1;
-	return idx;
-}
 
 // Exposed for unit tests. Zustand's `persist` middleware doesn't surface
 // the migrate fn through a clean public API, so we hoist the logic into
@@ -963,24 +909,7 @@ export function migrateShellStore(persisted: unknown, version: number): unknown 
 		}
 		p.onboarding = next;
 	} else {
-		// Defensive: legacy installs may have a partial onboarding blob
-		// from a hand-edit. Merge over defaults so missing step records
-		// get filled in.
-		const defaults = createDefaultOnboardingState();
-		const merged: OnboardingState = {
-			...defaults,
-			...(p.onboarding as OnboardingState),
-			steps: {
-				...defaults.steps,
-				...((p.onboarding as OnboardingState).steps ?? {}),
-			},
-			// v2: backfill loreGlossSeen for installs that predate the lore overlay.
-			loreGlossSeen: Array.isArray((p.onboarding as OnboardingState).loreGlossSeen)
-				? (p.onboarding as OnboardingState).loreGlossSeen
-				: [],
-		};
-		merged.activeIndex = clampActiveIndex(merged.activeIndex);
-		p.onboarding = merged;
+		p.onboarding = normalizeOnboarding(p.onboarding);
 	}
 
 	// Drop the legacy flat keys so they don't get reused on next load.
@@ -1005,9 +934,6 @@ export function migrateShellStore(persisted: unknown, version: number): unknown 
 	// Drop any stale keys from localStorage/settings_kv hydration so the
 	// store snapshot stays clean and doesn't try to re-introduce the field.
 	delete (p as unknown as Record<string, unknown>).telemetryConsent;
-	if (p.onboarding) {
-		delete ((p.onboarding as unknown as { steps?: Record<string, unknown> }).steps ?? {}).telemetry;
-	}
 
 	// v16 (G-STATE): v15 roots were global and the active project is unknown
 	// at migrate time (`projects` loads async after rehydrate), so the union
@@ -1261,12 +1187,25 @@ export const useShellStore = create<ShellState>()(
 					if (get().explorerSections === next) set({ explorerSections: previous });
 				});
 			},
+			setExplorerSectionHidden: (id, hidden) => {
+				const previous = get().explorerSections;
+				const next = previous.map((sec) => {
+					if (sec.id !== id || (sec.hidden === true) === hidden) return sec;
+					const { hidden: _was, ...shown } = sec;
+					return hidden ? { ...shown, hidden: true } : shown;
+				});
+				set({ explorerSections: next });
+				persistWorkspaceField('workspace.explorerSections', next, () => {
+					if (get().explorerSections === next) set({ explorerSections: previous });
+				});
+			},
 			moveExplorerSection: (id, delta) => {
 				const current = get();
 				const previous = current.explorerSections;
 				const sorted = [...previous].sort((a, b) => a.order - b.order);
 				const idx = sorted.findIndex((sec) => sec.id === id);
-				const target = idx + delta;
+				let target = idx + delta;
+				while (sorted[target]?.hidden) target += delta;
 				if (idx < 0 || target < 0 || target >= sorted.length) return;
 				const moved = sorted[idx]!;
 				sorted[idx] = sorted[target]!;
@@ -1284,7 +1223,16 @@ export const useShellStore = create<ShellState>()(
 			setCompanionTarget: (activeTarget) => set({ companion: { activeTarget } }),
 
 			sidebarCollapsed: false,
+			sidebarFolds: false,
+			sidebarUnfolded: false,
+			setSidebarFolds: (sidebarFolds) => {
+				if (get().sidebarFolds !== sidebarFolds) set({ sidebarFolds, sidebarUnfolded: false });
+			},
 			setSidebarCollapsed: (sidebarCollapsed) => {
+				if (get().sidebarFolds) {
+					set({ sidebarUnfolded: !sidebarCollapsed });
+					return;
+				}
 				const previous = get().sidebarCollapsed;
 				set({ sidebarCollapsed });
 				persistWorkspaceField('workspace.sidebarCollapsed', sidebarCollapsed, () => {
@@ -1292,6 +1240,10 @@ export const useShellStore = create<ShellState>()(
 				});
 			},
 			toggleSidebar: () => {
+				if (get().sidebarFolds) {
+					set({ sidebarUnfolded: !get().sidebarUnfolded });
+					return;
+				}
 				const previous = get().sidebarCollapsed;
 				const sidebarCollapsed = !previous;
 				set({ sidebarCollapsed });
@@ -1362,122 +1314,38 @@ export const useShellStore = create<ShellState>()(
 				});
 			},
 
-			dailyAddressDismissedOn: null,
-			setDailyAddressDismissed: (date) => set({ dailyAddressDismissedOn: date }),
 
 			// ─── Onboarding actions ────────────────────────────────────────
 			onboarding: createDefaultOnboardingState(),
 
-			startOnboarding: (mode = 'first_run') =>
-				set((state) => {
-					const ob = state.onboarding;
-					const startedAt = ob.startedAt ?? Date.now();
-					const activeId = ONBOARDING_STEPS[clampActiveIndex(ob.activeIndex)]!;
-					const currentRecord = ob.steps[activeId];
-					const nextSteps =
-						currentRecord.status === 'pending'
-							? { ...ob.steps, [activeId]: { ...currentRecord, status: 'in_progress' as const } }
-							: ob.steps;
-					return {
-						onboarding: {
-							...ob,
-							mode,
-							startedAt,
-							steps: nextSteps,
-						},
-					};
-				}),
+			startOnboarding: () =>
+				set((state) =>
+					state.onboarding.startedAt !== null
+						? state
+						: { onboarding: { ...state.onboarding, startedAt: Date.now() } }
+				),
 
 			setOnboardingPayload: (stepId, payload) =>
-				set((state) => {
-					const ob = state.onboarding;
-					const existing = ob.steps[stepId];
-					return {
-						onboarding: {
-							...ob,
-							steps: {
-								...ob.steps,
-								[stepId]: { ...existing, payload },
-							},
+				set((state) => ({
+					onboarding: {
+						...state.onboarding,
+						steps: {
+							...state.onboarding.steps,
+							[stepId]: { status: 'completed', completedAt: Date.now(), payload },
 						},
-					};
-				}),
+					},
+				})),
 
 			setSelectedAgentId: (id) =>
 				set((state) => ({ onboarding: { ...state.onboarding, selectedAgentId: id } })),
 
-			markOnboardingStepCompleted: (stepId) =>
-				set((state) => {
-					const ob = state.onboarding;
-					const existing = ob.steps[stepId];
-					return {
-						onboarding: {
-							...ob,
-							steps: {
-								...ob.steps,
-								[stepId]: {
-									...existing,
-									status: 'completed',
-									completedAt: Date.now(),
-								},
-							},
-						},
-					};
-				}),
-
-			markOnboardingStepSkipped: (stepId) =>
-				set((state) => {
-					const ob = state.onboarding;
-					// Only optional steps may be skipped. Caller is expected to gate
-					// this in the UI; the action enforces it defensively.
-					if (!OPTIONAL_ONBOARDING_STEPS.has(stepId)) return state;
-					const existing = ob.steps[stepId];
-					return {
-						onboarding: {
-							...ob,
-							steps: {
-								...ob.steps,
-								[stepId]: {
-									...existing,
-									status: 'skipped',
-									completedAt: Date.now(),
-								},
-							},
-						},
-					};
-				}),
-
-			setOnboardingActiveIndex: (idx) =>
-				set((state) => ({
-					onboarding: {
-						...state.onboarding,
-						activeIndex: clampActiveIndex(idx),
-					},
-				})),
-
-			enterOnboardingEdit: (stepId) =>
-				set((state) => {
-					const idx = ONBOARDING_STEPS.indexOf(stepId);
-					if (idx < 0) return state;
-					return {
-						onboarding: {
-							...state.onboarding,
-							mode: 'edit',
-							activeIndex: idx,
-						},
-					};
-				}),
+			enterOnboardingEdit: () =>
+				set((state) => ({ onboarding: { ...state.onboarding, mode: 'edit' } })),
 
 			finishOnboarding: () =>
 				set((state) => ({
-					onboarding: {
-						...state.onboarding,
-						completedAt: Date.now(),
-						activeIndex: ONBOARDING_STEPS.length - 1,
-					},
+					onboarding: { ...state.onboarding, mode: 'first_run', completedAt: Date.now() },
 				})),
-
-			resetOnboarding: () => set({ onboarding: createDefaultOnboardingState() }),
 
 			markGlossSeen: (term) =>
 				set((state) => {
@@ -1759,8 +1627,7 @@ export const useShellStore = create<ShellState>()(
 
 // Mirror the onboarding slice into settings_kv whenever it changes. Covers
 // every onboarding mutator (startOnboarding, setOnboardingPayload,
-// setSelectedAgentId, mark*StepCompleted/Skipped, setOnboardingActiveIndex,
-// enterOnboardingEdit, finishOnboarding, resetOnboarding) without each
+// setSelectedAgentId, enterOnboardingEdit, finishOnboarding) without each
 // mutator having to opt in. Suppressed during `hydrateSettingsFromRust` so
 // we don't push the value we just pulled.
 useShellStore.subscribe((state, prev) => {

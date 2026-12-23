@@ -49,7 +49,7 @@ test.describe('Settings controls show keyboard focus', () => {
 		const pageErrors = await boot(page);
 		await openSettings(page, '/settings/appearance');
 
-		const density = page.getByRole('group', { name: 'Density' });
+		const density = page.getByRole('group', { name: 'Space between rows' });
 		await expect(density).toBeVisible();
 		const densityOption = density.locator('button[aria-pressed="true"]');
 		await tabTo(page, densityOption);

@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 use tauri::AppHandle;
 
 use super::rpc::{self, new_pending, Pending};
+use crate::agent_detect::system::strip_windows_verbatim;
 use crate::fs_roots::FsRoots;
 
 /// How long the shell waits for the user to answer. A person has to read
@@ -152,9 +153,11 @@ where
             "roots": roots.list_inputs(),
         })));
     }
+    // `B:\work`, not Windows' own `\\?\B:\work`: people read this.
+    let named = strip_windows_verbatim(&folder).to_string_lossy().into_owned();
     let prompt = AddPrompt {
         path: body.path.trim().to_string(),
-        resolved: folder.to_string_lossy().into_owned(),
+        resolved: named.clone(),
         reason: clean_reason(body.reason),
     };
     match ask(prompt).await {
@@ -176,7 +179,7 @@ where
     }
     // Store the canonical folder, not the caller's spelling: it is what the
     // user saw and approved.
-    let roots_now = roots.add(&folder.to_string_lossy()).map_err(|e| {
+    let roots_now = roots.add(&named).map_err(|e| {
         refuse(
             StatusCode::INTERNAL_SERVER_ERROR,
             "add_failed",

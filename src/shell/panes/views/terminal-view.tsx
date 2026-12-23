@@ -27,6 +27,7 @@ import {
 } from '@/lib/window/detached-surfaces';
 import { canPopOut } from '@/lib/window/window-two';
 import { popOutTerminal, terminalToastName } from '@/shell/companion/seat-menu';
+import { ContinueHere } from '@/shell/conversations/continue-here';
 import { CostHud } from '@/terminal/cost-hud';
 import { GitLedger } from '@/terminal/git-ledger';
 import { PermissionInbox } from '@/terminal/permission-inbox';
@@ -158,6 +159,8 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 			{/* honest-failure-states WP-2: WSL network banner (WSL tabs only) */}
 			<WslHealthBanner sessionId={sessionId} />
 
+			<ContinueHere sessionId={sessionId} />
+
 			<div className="relative flex-1 flex h-full w-full overflow-hidden">
 				<div className="absolute right-1.5 top-1.5 z-50 flex items-center gap-1">
 					<IconButton
@@ -186,8 +189,8 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 
 					<IconButton
 						onClick={() => togglePane('ledger')}
-						title={sidePaneMode === 'ledger' ? 'Hide Git Ledger' : 'Show Git Change Ledger (WP-09)'}
-						aria-label="Toggle Git Ledger"
+						title={sidePaneMode === 'ledger' ? 'Hide files changed' : 'Show files changed (WP-09)'}
+						aria-label="Toggle files changed"
 						className={
 							sidePaneMode === 'ledger'
 								? 'bg-emerald-950/80 text-emerald-300 border border-emerald-700/50'

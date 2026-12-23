@@ -1,18 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, ExternalLink, Loader2, Pencil } from 'lucide-react';
-import {
-	fsListenWatch,
-	fsRead,
-	fsUnwatch,
-	fsWatch,
-	viewerPort,
-	isRemoteWebSession,
-	viewerStop,
-	type ViewerHandle,
-} from '@/lib/tauri-cmd';
-import { registerIykeIframe } from '@/lib/iyke/iframe-registry';
-import { usePaneStore } from '@/lib/panes/pane-store';
-import { cn } from '@/components/ui/utils';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
 	DropdownMenu,
 	DropdownMenuContent,
@@ -20,14 +7,32 @@ import {
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { cn } from '@/components/ui/utils';
 import { useEffectiveMenu } from '@/lib/actions/store';
-import { findLeaf } from '@/lib/panes/pane-reducer';
-import { resolveMenuItems } from '@/shell/menu/resolve';
-import { mountViewerRoot } from '../lib/viewer-root';
-import { PinComposer, type PickResult } from '@/shell/artifact-studio/pin-composer';
 import * as M from '@/lib/artifact/bridge-messages';
 import { wrapHostMessage } from '@/lib/artifact/bridge-messages';
 import { copyText } from '@/lib/clipboard';
+import { isEditingPath, useEditingStore } from '@/lib/editing/editing-store';
+import { registerIykeIframe } from '@/lib/iyke/iframe-registry';
+import { findLeaf } from '@/lib/panes/pane-reducer';
+import { usePaneStore } from '@/lib/panes/pane-store';
+import {
+	fsListenWatch,
+	fsRead,
+	fsUnwatch,
+	fsWatch,
+	isRemoteWebSession,
+	type ViewerHandle,
+	viewerPort,
+	viewerStop,
+} from '@/lib/tauri-cmd';
+import { CommentCard } from '@/shell/artifact-studio/comment-card';
+import type { PickResult } from '@/shell/artifact-studio/pick-result';
+import { resolveMenuItems } from '@/shell/menu/resolve';
+import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
+import { encodeUrlPath } from '../lib/path';
+import { isPreviewTooLarge } from '../lib/preview-cap';
+import { mountViewerRoot } from '../lib/viewer-root';
 
 function isHtmlPath(path: string): boolean {
 	const lower = path.toLowerCase();
@@ -40,6 +45,8 @@ interface HtmlFrameProps {
 	 * target the previewed page (DOM, screenshot, console). The artifact pane
 	 * threads this through; standalone usages can omit it. */
 	paneId?: string;
+	/** The page alone, without its address above it. */
+	chromeless?: boolean;
 }
 
 // Renders HTML artifacts in a sandboxed iframe served by the shared Rust
@@ -70,7 +77,7 @@ export function HtmlFrame(props: HtmlFrameProps) {
 	return <LocalHtmlFrame {...props} />;
 }
 
-function LocalHtmlFrame({ path, paneId }: HtmlFrameProps) {
+function LocalHtmlFrame({ path, paneId, chromeless }: HtmlFrameProps) {
 	const [state, setState] = useState<
 		| { kind: 'loading' }
 		| { kind: 'ready'; src: string; handle: ViewerHandle }
@@ -106,8 +113,8 @@ function LocalHtmlFrame({ path, paneId }: HtmlFrameProps) {
 				// viewer server's mount root; we prefix the bound viewer port so
 				// the child can fetch its own assets.
 				const src = isRemoteWebSession()
-					? `${window.location.origin}${h.url}${file}`
-					: `http://localhost:${port ?? 47821}${h.url}${file}`;
+					? `${window.location.origin}${h.url}${encodeUrlPath(file)}`
+					: `http://localhost:${port ?? 47821}${h.url}${encodeUrlPath(file)}`;
 				setState({ kind: 'ready', src, handle: h });
 			})
 			.catch((err) => {
@@ -136,6 +143,18 @@ function LocalHtmlFrame({ path, paneId }: HtmlFrameProps) {
 		let watcherId: string | null = null;
 		let unlisten: (() => void) | null = null;
 		let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+		let waiting = false;
+		const reload = () => {
+			const iframe = iframeRef.current;
+			// Reassigning `src` re-fetches from the viewer-server, which has
+			// no caching. The user sees only the iframe blink, not the app.
+			if (iframe?.src) iframe.src = iframe.src;
+		};
+		const stopFollowing = useEditingStore.subscribe((s) => {
+			if (!waiting || isEditingPath(s.sessions, path, paneId)) return;
+			waiting = false;
+			reload();
+		});
 
 		void (async () => {
 			try {
@@ -151,11 +170,13 @@ function LocalHtmlFrame({ path, paneId }: HtmlFrameProps) {
 					if (cancelled) return;
 					if (debounceTimer) clearTimeout(debounceTimer);
 					debounceTimer = setTimeout(() => {
-						const iframe = iframeRef.current;
-						if (!iframe || !iframe.src) return;
-						// Reassigning `src` re-fetches from the viewer-server, which has
-						// no caching. The user sees only the iframe blink, not the app.
-						iframe.src = iframe.src;
+						// While the page is being edited here (the studio), a reload
+						// would take the edits off the screen. It waits for the end.
+						if (paneId && isEditingPath(useEditingStore.getState().sessions, path, paneId)) {
+							waiting = true;
+							return;
+						}
+						reload();
 					}, 100);
 				});
 			} catch {
@@ -166,11 +187,12 @@ function LocalHtmlFrame({ path, paneId }: HtmlFrameProps) {
 
 		return () => {
 			cancelled = true;
+			stopFollowing();
 			if (debounceTimer) clearTimeout(debounceTimer);
 			if (unlisten) unlisten();
 			if (watcherId) void fsUnwatch(watcherId);
 		};
-	}, [path]);
+	}, [path, paneId]);
 
 	// Register the iframe with iyke once the viewer-server is up and the
 	// iframe element exists. The viewer-server injects the iframe-side bridge
@@ -189,7 +211,7 @@ function LocalHtmlFrame({ path, paneId }: HtmlFrameProps) {
 	// Skipped when there's no `paneId` because grid thumbnails (which have
 	// `pointer-events-none` and pass no paneId) shouldn't be capturing
 	// contextmenu events.
-	const [pick, setPick] = useState<PickResult | null>(null);
+	const [pick, setPick] = useState<{ pick: PickResult; at: { x: number; y: number } } | null>(null);
 	// Right-clicking inside the artifact opens a host context menu anchored at
 	// the cursor; "Add pin / comment here" is one item (it opens the composer
 	// with the captured `pick`). Replaces the old behaviour of jumping straight
@@ -200,7 +222,7 @@ function LocalHtmlFrame({ path, paneId }: HtmlFrameProps) {
 	// `ViewerFrameMenuItems`, mounted only while it is open.
 	const viewerFrameHandlers: Record<string, () => void> = {
 		'viewer.add-pin': () => {
-			if (menu) setPick(menu.pick);
+			if (menu) setPick({ pick: menu.pick, at: menu });
 		},
 		'copy-path': () => void copyText(path),
 		'viewer.open-in-studio': () => {
@@ -303,6 +325,9 @@ function LocalHtmlFrame({ path, paneId }: HtmlFrameProps) {
 		);
 	}
 	if (state.kind === 'error') {
+		if (isPreviewTooLarge(state.message)) {
+			return <CannotPreviewPlate path={path} message={state.message} />;
+		}
 		return (
 			<div className="flex h-full items-start justify-center p-6 text-xs text-destructive">
 				<AlertCircle className="mr-2 mt-0.5 h-4 w-4 shrink-0" />
@@ -312,13 +337,15 @@ function LocalHtmlFrame({ path, paneId }: HtmlFrameProps) {
 	}
 	return (
 		<div className="flex h-full flex-col">
-			<div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/20 px-3 py-1.5 text-[11px] text-muted-foreground">
-				<ExternalLink className="h-3 w-3" />
-				<span className="truncate font-mono" title={state.src}>
-					{state.src}
-				</span>
-				{paneId && isHtmlPath(path) && <OpenInStudioButton paneId={paneId} path={path} />}
-			</div>
+			{!chromeless && (
+				<div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/20 px-3 py-1.5 text-[11px] text-muted-foreground">
+					<ExternalLink className="h-3 w-3" />
+					<span className="truncate font-mono" title={state.src}>
+						{state.src}
+					</span>
+					{paneId && isHtmlPath(path) && <OpenInStudioButton paneId={paneId} path={path} />}
+				</div>
+			)}
 			<iframe
 				ref={iframeRef}
 				title={path}
@@ -333,12 +360,7 @@ function LocalHtmlFrame({ path, paneId }: HtmlFrameProps) {
 				data-artifact-frame="true"
 				className="h-full w-full flex-1 border-0 bg-background"
 			/>
-			<PinComposer
-				open={pick !== null}
-				pick={pick}
-				artifactPath={path}
-				onClose={() => setPick(null)}
-			/>
+			{pick && <CommentCard {...pick} path={path} paneId={paneId} onClose={() => setPick(null)} />}
 			{/* Right-click on an iframe-internal element can't use a real DOM
 			    contextmenu-on-trigger anchor (the event fires in the iframe's own
 			    document), so this is a controlled DropdownMenu with a hidden,

@@ -8,3 +8,5 @@ The desktop app can open your files again. Since roots moved onto projects (WP-0
 - Creating a project or adding a root to it adds that folder.
 - Settings → Storage → Folders you can open has a folder picker on the desktop and accepts `~` paths.
 - Agents and the iyke CLI can ask for a folder: `GET /iyke/fs-roots` lists them and `POST /iyke/fs-roots/add {path, reason?}` shows you an Allow / Deny prompt; nothing is added unless you allow it. Bridge API 6.
+- Where a folder is refused, in Files, a viewer or the studio, "Allow this folder" adds it. An agent can't press that button, nor Allow in the prompt.
+- A folder on a drive that comes up after Ikenga started opens without a restart.

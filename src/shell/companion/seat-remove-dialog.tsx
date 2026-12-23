@@ -11,6 +11,7 @@ import { Trash2 } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import type { SeatView } from '@/lib/tauri-cmd';
+import { personOnly } from '@/lib/person-only';
 import { removeSeat, useSeatUi } from './seat-actions';
 import type { SeatRoster } from './seat-roster';
 import { nextAfterRemove } from './seat-rail';
@@ -75,6 +76,7 @@ function RemoveBody({ seat, roster, onKeep }: { seat: SeatView; roster: SeatRost
 				<button
 					ref={yes}
 					type="button"
+					{...personOnly}
 					onClick={() => removeSeat(seat, nextAfterRemove(seat, roster))}
 					className="h-9 rounded-md border px-4 text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
 					style={{ borderColor: 'var(--color-border-danger)', color: 'var(--color-text-danger)' }}

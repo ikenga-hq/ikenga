@@ -8,7 +8,9 @@
 import { debounce, loadLayoutState, saveLayoutState } from '@/lib/layout-state';
 
 export const PANEL_SIZES_KEY = 'workspace.panels';
-export const DEFAULT_PANEL_SIZES: [number, number] = [16, 84];
+/** A share of what the rail and the Companion leave: about 250 px in a 1440 px
+ *  window, enough for a session and what it is about. */
+export const DEFAULT_PANEL_SIZES: [number, number] = [20, 80];
 
 const persist = debounce((sizes: [number, number]) => {
 	void saveLayoutState(PANEL_SIZES_KEY, sizes);

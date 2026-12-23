@@ -46,16 +46,23 @@ vi.mock('@/lib/access/client', async (orig) => ({
 	accessRoutingGet: () => accessRoutingGet(),
 }));
 
-const ptyWrite = vi.fn(async () => {});
+/** The host's list of what needs you. */
+const notificationsList = vi.fn(async (): Promise<unknown[]> => []);
+const alwaysOffer = vi.fn(async (_r: object): Promise<unknown> => ({ offer: null, why: null }));
+const terminalSay = vi.fn(async () => ({ queued: false }));
+const ptyForeground = vi.fn(async (): Promise<unknown> => null);
 const chiRun = vi.fn(async () => ({ run_id: 'run-1', status: 'queued' }));
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	...(await orig<typeof import('@/lib/tauri-cmd')>()),
-	ptyWrite: (...a: unknown[]) => ptyWrite(...(a as [])),
+	terminalSay: (...a: unknown[]) => terminalSay(...(a as [])),
+	ptyForeground: (...a: unknown[]) => ptyForeground(...(a as [])),
 	chiRun: (...a: unknown[]) => chiRun(...(a as [])),
 	chiResume: vi.fn(async () => ({ run_id: 'x', status: 'running' })),
 	chiList: vi.fn(async () => []),
 	detectAgents: vi.fn(async () => []),
 	ptyTerminalList: vi.fn(async () => []),
+	notificationsList: (...a: unknown[]) => notificationsList(...(a as [])),
+	claudePermissionAlwaysOffer: (r: object) => alwaysOffer(r),
 	settingsGet: vi.fn(async () => null),
 	settingsSet: vi.fn(async () => {}),
 }));
@@ -75,12 +82,14 @@ import { setHostDecideBlock } from '@/shell/notifications/actions';
 import { PaneDropZones } from '@/shell/panes/drop-zones';
 import { CostHud } from '@/terminal/cost-hud';
 import { ToolCallFeed } from '@/terminal/tool-call-feed';
+import { ChiSidebar } from '../chi-sidebar';
 import { COMPANION_FOCUS_EVENT, Companion } from './companion';
 import {
 	__resetCompanionTimersForTests,
 	PERMISSION_UNDO_MS,
 	useCompanionStore,
 } from './companion-store';
+import { PermissionCard } from './permission-cards';
 
 function wrap(ui: ReactNode) {
 	const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -112,6 +121,7 @@ beforeEach(() => {
 		activeIdx: 0,
 		width: 372,
 		panelScopeSessionId: null,
+		railSelection: null,
 		draft: '',
 		focusPending: false,
 		pickerPending: false,
@@ -133,7 +143,8 @@ beforeEach(() => {
 		},
 		focusedId: 'L1',
 	});
-	ptyWrite.mockClear();
+	notificationsList.mockReset().mockResolvedValue([]);
+	terminalSay.mockClear();
 	chiRun.mockClear();
 	iykeFetch.mockClear();
 });
@@ -150,12 +161,20 @@ afterEach(async () => {
 });
 
 describe('C2 — collapsed strip (§5.1)', () => {
-	it('is one button whose accessible name carries the pending count and the key', () => {
-		useCompanionStore
-			.getState()
-			.receivePermission({ id: 'r1', kind: 'permission', toolName: 'Bash' });
-		useCompanionStore.setState({ state: 'collapsed' });
+	it('is one button whose accessible name carries the pending count and the key', async () => {
+		notificationsList.mockResolvedValue([
+			{
+				id: 1,
+				kind: 'permission',
+				title: 'Bash',
+				action: null,
+				count: 1,
+				createdAt: 1,
+				updatedAt: 1,
+			},
+		]);
 		wrap(<Companion />);
+		await screen.findByText('Chi · 1 pending');
 		const strip = screen.getByRole('complementary', { name: 'Chi companion' });
 		const buttons = within(strip).getAllByRole('button');
 		expect(buttons).toHaveLength(1);
@@ -194,6 +213,20 @@ describe('C2 — collapsed strip (§5.1)', () => {
 		// Focus is never stolen.
 		expect(document.activeElement).toBe(document.body);
 	});
+
+	it('a request that is over with nothing decided is not shown as denied', async () => {
+		wrap(<Companion />);
+		await waitFor(() => expect(handlers['hooks://decision']).toBeDefined());
+		act(() => {
+			handlers['hooks://event']({
+				payload: { hook_event_name: 'PermissionRequest', request_id: 'r8', tool_name: 'Write' },
+			});
+			handlers['hooks://decision']({ payload: { requestId: 'r8', decision: 'ended' } });
+		});
+		const card = useCompanionStore.getState().permissions.find((p) => p.id === 'r8');
+		expect(card).toMatchObject({ status: 'resolved', decision: undefined });
+		expect(await screen.findByText(/^No longer waiting here/)).toBeTruthy();
+	});
 });
 
 describe('C7 — ⌘2 / ikenga:companion-focus', () => {
@@ -220,7 +253,7 @@ describe('C7 — ⌘2 / ikenga:companion-focus', () => {
 });
 
 describe('dispatch bar', () => {
-	it('Enter sends to the live terminal target via ptyWrite and clears the input', async () => {
+	it('Enter sends to the live terminal target and clears the input', async () => {
 		const { useTerminalStore } = await import('@/terminal/session-store');
 		useTerminalStore.setState({
 			tabs: [
@@ -244,15 +277,93 @@ describe('dispatch bar', () => {
 		const input = screen.getByRole('textbox', { name: 'Dispatch an instruction' });
 		fireEvent.change(input, { target: { value: 'ls -la' } });
 		fireEvent.keyDown(input, { key: 'Enter' });
-		await waitFor(() => expect(ptyWrite).toHaveBeenCalledTimes(1));
-		const [ptyId, data] = ptyWrite.mock.calls[0] as unknown as [string, string];
-		expect(ptyId).toBe('pty-a');
-		expect(data.endsWith('ls -la\r')).toBe(true);
-		expect(data.startsWith('# ikenga · ')).toBe(true);
+		await waitFor(() => expect(terminalSay).toHaveBeenCalledTimes(1));
+		expect(terminalSay).toHaveBeenCalledWith(
+			'pty-a',
+			expect.objectContaining({
+				text: 'ls -la',
+				context: expect.stringMatching(/^# ikenga · /),
+				person: true,
+			})
+		);
 		await waitFor(() => expect((input as HTMLInputElement).value).toBe(''));
 		// ↑ recalls it.
 		fireEvent.keyDown(input, { key: 'ArrowUp' });
 		expect((input as HTMLInputElement).value).toBe('ls -la');
+		useTerminalStore.setState({ tabs: [] });
+	});
+
+	it('says when it can’t tell whether the agent is asking something', async () => {
+		const { useTerminalStore } = await import('@/terminal/session-store');
+		const { CANT_TELL } = await import('@/terminal/agent-cli');
+		const tab = {
+			id: 'term-a',
+			title: 'bash',
+			spec: { cwd: '/', cmd: ['bash'] },
+			ptyId: 'pty-a',
+			status: 'running' as const,
+			exitCode: null,
+			createdAt: 0,
+			owner: { kind: 'sidepane' as const },
+		};
+		useTerminalStore.setState({ tabs: [tab] });
+		useShellStore.setState({
+			companion: { activeTarget: { kind: 'session', session_id: 'term-a' } },
+		});
+		useCompanionStore.setState({ state: 'expanded' });
+		ptyForeground.mockResolvedValue({ pid: 1, name: 'codex', args: [] });
+		wrap(<Companion />);
+		await waitFor(() => expect(ptyForeground).toHaveBeenCalled());
+		expect(screen.queryByText(CANT_TELL)).toBeNull();
+		cleanup();
+		ptyForeground.mockResolvedValue({ pid: 1, name: 'agy', args: [] });
+		wrap(<Companion />);
+		expect(await screen.findByText(CANT_TELL)).toBeTruthy();
+		ptyForeground.mockResolvedValue(null);
+		useTerminalStore.setState({ tabs: [] });
+	});
+
+	it('keeps the text when it wasn’t taken, and what was typed meanwhile', async () => {
+		const { useTerminalStore } = await import('@/terminal/session-store');
+		useTerminalStore.setState({
+			tabs: [
+				{
+					id: 'term-a',
+					title: 'bash',
+					spec: { cwd: '/', cmd: ['bash'] },
+					ptyId: 'pty-a',
+					status: 'running',
+					exitCode: null,
+					createdAt: 0,
+					owner: { kind: 'sidepane' },
+				},
+			],
+		});
+		useShellStore.setState({
+			companion: { activeTarget: { kind: 'session', session_id: 'term-a' } },
+		});
+		useCompanionStore.setState({ state: 'expanded' });
+		wrap(<Companion />);
+		const input = screen.getByRole('textbox', {
+			name: 'Dispatch an instruction',
+		}) as HTMLInputElement;
+		terminalSay.mockRejectedValueOnce(new Error('unknown pty id'));
+		fireEvent.change(input, { target: { value: 'ls' } });
+		fireEvent.keyDown(input, { key: 'Enter' });
+		expect(await screen.findByText(/unknown pty id/)).toBeTruthy();
+		expect(input.value).toBe('ls');
+
+		let taken = () => {};
+		terminalSay.mockClear();
+		terminalSay.mockImplementationOnce(
+			() => new Promise((r) => (taken = () => r({ queued: false })))
+		);
+		fireEvent.keyDown(input, { key: 'Enter' });
+		fireEvent.keyDown(input, { key: 'Enter' });
+		fireEvent.change(input, { target: { value: 'ls and more' } });
+		await act(async () => taken());
+		expect(terminalSay).toHaveBeenCalledTimes(1);
+		expect(input.value).toBe('ls and more');
 		useTerminalStore.setState({ tabs: [] });
 	});
 
@@ -302,7 +413,7 @@ describe('dispatch bar', () => {
 		expect((input as HTMLInputElement).value).toBe('Look at src/app.ts');
 		await waitFor(() => expect(document.activeElement).toBe(input));
 		expect(chiRun).not.toHaveBeenCalled();
-		expect(ptyWrite).not.toHaveBeenCalled();
+		expect(terminalSay).not.toHaveBeenCalled();
 	});
 });
 
@@ -358,6 +469,83 @@ describe('C3 — permission card (§5.6)', () => {
 		expect(within(card).getByRole('button', { name: 'Undo' })).toBeTruthy();
 	});
 
+	const comesIn = (over: object) =>
+		act(async () => {
+			handlers['hooks://event']({
+				payload: {
+					hook_event_name: 'PermissionRequest',
+					request_id: 'r5',
+					tool_name: 'Bash',
+					tool_input: { command: 'bun run lint' },
+					cwd: '/work/royalti-co/src',
+					...over,
+				},
+			});
+		});
+
+	it('shows the exact rule and its file before Always can be pressed', async () => {
+		alwaysOffer.mockResolvedValueOnce({
+			why: null,
+			offer: {
+				rule: 'Bash(bun run lint)',
+				covers: null,
+				projectId: 'p1',
+				project: 'royalti-co',
+				path: '/work/royalti-co/.claude/settings.local.json',
+				git: 'not_ignored',
+			},
+		});
+		wrap(<Companion />);
+		await waitFor(() => expect(handlers['hooks://event']).toBeDefined());
+		await comesIn({});
+		expect(alwaysOffer).toHaveBeenCalledWith({
+			toolName: 'Bash',
+			toolInput: { command: 'bun run lint' },
+			cwd: '/work/royalti-co/src',
+		});
+		const card = await screen.findByRole('group', { name: 'Permission request: Bash' });
+		const always = await within(card).findByRole('button', { name: 'Always for this project' });
+		const note = document.getElementById(always.getAttribute('aria-describedby') ?? '');
+		expect(note?.textContent).toContain('Bash(bun run lint)');
+		expect(note?.textContent).toContain('/work/royalti-co/.claude/settings.local.json');
+		expect(note?.textContent).toContain('Git doesn’t ignore this file');
+	});
+
+	it('offers only Allow once and Deny when no exact rule exists, and says why', async () => {
+		alwaysOffer.mockResolvedValueOnce({ offer: null, why: 'It has several lines.' });
+		wrap(<Companion />);
+		await waitFor(() => expect(handlers['hooks://event']).toBeDefined());
+		await comesIn({});
+		const card = await screen.findByRole('group', { name: 'Permission request: Bash' });
+		await waitFor(() => expect(card.textContent).toContain('It has several lines.'));
+		expect(
+			within(card)
+				.getAllByRole('button')
+				.map((b) => b.textContent)
+		).toEqual(['Allow once', 'Deny']);
+	});
+
+	it('a request cut short offers no Always, whatever the rule would be', () => {
+		useCompanionStore
+			.getState()
+			.receivePermission({ id: 'r6', kind: 'permission', toolName: 'Bash' });
+		useCompanionStore.getState().setAlways('r6', {
+			why: null,
+			offer: {
+				rule: 'Bash(x)',
+				covers: null,
+				projectId: 'p1',
+				project: 'p',
+				path: '/p/.claude/settings.local.json',
+				git: 'ignored',
+			},
+		});
+		const [entry] = useCompanionStore.getState().permissions;
+		render(<PermissionCard card={entry} text="echo a…" clipped />);
+		expect(screen.queryByRole('button', { name: 'Always for this project' })).toBeNull();
+		expect(screen.getByText(/too long to show whole/)).toBeTruthy();
+	});
+
 	// Review WP78a-R1: routed to another device (§5.1), a card offers no
 	// Allow / Always / Deny — the reason instead — and A does nothing.
 	it('a routed-away ask shows where it is answered, with no decision buttons', async () => {
@@ -395,17 +583,13 @@ describe('C5 — no session selected', () => {
 		expect(container.querySelector('input, textarea, select')).toBeNull();
 	});
 
-	it('inside the Companion, both scoped panels show their empty action', () => {
+	it('inside the Companion, one action brings the session list into view', () => {
 		useCompanionStore.setState({ state: 'expanded' });
+		useShellStore.setState({ activeMode: 'project', sidebarCollapsed: true });
 		wrap(<Companion />);
-		expect(screen.getAllByRole('button', { name: 'Choose a session' })).toHaveLength(2);
-	});
-
-	it('the empty action opens the target picker', async () => {
-		useCompanionStore.setState({ state: 'expanded' });
-		wrap(<Companion />);
-		fireEvent.click(screen.getAllByRole('button', { name: 'Choose a session' })[0]);
-		expect(await screen.findByRole('menu', { name: 'Dispatch targets' })).toBeTruthy();
+		fireEvent.click(screen.getByRole('button', { name: 'Choose a session' }));
+		expect(useShellStore.getState().activeMode).toBe('chi');
+		expect(useShellStore.getState().sidebarCollapsed).toBe(false);
 	});
 });
 
@@ -531,6 +715,12 @@ describe('C12 — one input, no PermissionInbox (ADR-021 / spec §5.4, §5.6)', 
 		useCompanionStore.setState({ state: 'expanded' });
 		try {
 			const { container } = wrap(<Companion />);
+			act(() =>
+				useCompanionStore.getState().selectRail({ kind: 'session', session_id: 'term-a' }, 'term-a')
+			);
+			// The runs live under Details, closed until asked for.
+			expect(screen.queryByText(/Mission Control/)).toBeNull();
+			fireEvent.click(screen.getByRole('button', { name: 'Details' }));
 			// MissionControl rendered its session grid (not its empty state)…
 			expect(screen.getByText(/Mission Control \(1 sessions active\)/)).toBeTruthy();
 			// …without its own dispatcher: the dispatch bar is the one input.
@@ -566,10 +756,11 @@ describe('C4 — drag between the Companion rail and the pane tree', () => {
 				<div style={{ position: 'relative' }}>
 					<PaneDropZones paneId="L1" />
 				</div>
+				<ChiSidebar />
 				<Companion />
 			</div>
 		);
-		// WP-67: a terminal parked by a pane drop is an Unseated rail row.
+		// A terminal parked by a pane drop is a row of the session list.
 		const tab = document.querySelector('[role="option"][data-session="term-z"]') as HTMLElement;
 		expect(tab).not.toBeNull();
 		const zone = screen.getByTestId('drop-zone-L1');
@@ -659,7 +850,12 @@ describe('C4 — drag between the Companion rail and the pane tree', () => {
 			root: { type: 'leaf', id: 'L1', tabs: [{ kind: 'route', path: '/' }], activeTabIdx: 0 },
 			focusedId: 'L1',
 		});
-		wrap(<Companion />);
+		wrap(
+			<>
+				<ChiSidebar />
+				<Companion />
+			</>
+		);
 		fireEvent.contextMenu(
 			document.querySelector('[role="option"][data-session="term-q"]') as HTMLElement
 		);

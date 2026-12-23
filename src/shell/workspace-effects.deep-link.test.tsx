@@ -119,6 +119,18 @@ describe('boot deep link (remote web session)', () => {
 		expect(addressBar()).not.toContain('token');
 	});
 
+	it('keeps what was opened while an empty saved layout loaded', () => {
+		const home = makeLeaf({ kind: 'route', path: '/' });
+		usePaneStore.getState().hydrate({ root: home, focusedId: home.id, closedHistory: [] });
+		usePaneStore.getState().splitFocused('horizontal');
+		const opened = usePaneStore.getState().root;
+		const saved = makeLeaf({ kind: 'route', path: '/' });
+		const closed = { kind: 'route', path: '/todos' } as const;
+		hydrateRestoredLayout({ root: saved, focusedId: saved.id, closedHistory: [closed] }, false);
+		expect(usePaneStore.getState().root).toBe(opened);
+		expect(usePaneStore.getState().closedHistory).toEqual([closed]);
+	});
+
 	it('desktop hydrates the saved layout as saved', () => {
 		usePaneStore.getState().navigateFocused('/ngwa/health');
 		const { snap, routePane } = savedLayout();

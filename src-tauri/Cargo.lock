@@ -3152,7 +3152,7 @@ dependencies = [
 
 [[package]]
 name = "ikenga-desktop"
-version = "0.31.4"
+version = "0.33.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -3178,6 +3178,7 @@ dependencies = [
  "keyring",
  "libc",
  "log",
+ "memchr",
  "mime_guess",
  "minisign-verify",
  "notify",
@@ -3186,9 +3187,11 @@ dependencies = [
  "objc2-foundation 0.2.2",
  "percent-encoding",
  "portable-pty",
+ "pulldown-cmark",
  "rand 0.8.7",
  "regex",
  "reqwest 0.12.28",
+ "rfd",
  "ring",
  "rmp-serde",
  "rust-argon2 2.1.0",
@@ -3230,6 +3233,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "trash",
+ "unicode-normalization",
  "ureq 2.12.1",
  "url",
  "uuid",
@@ -3243,7 +3247,7 @@ dependencies = [
 
 [[package]]
 name = "ikenga-server"
-version = "0.31.4"
+version = "0.33.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -4228,6 +4232,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ntapi"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3b335231dfd352ffb0f8017f3b6027a4917f7df785ea2143d8af2adc66980ae"
+dependencies = [
+ "winapi",
+]
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5201,6 +5214,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 1.0.109",
+]
+
+[[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags 2.13.1",
+ "memchr",
+ "unicase",
 ]
 
 [[package]]
@@ -7108,6 +7132,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "252800745060e7b9ffb7b2badbd8b31cfa4aa2e61af879d0a3bf2a317c20217d"
 dependencies = [
  "libc",
+ "memchr",
+ "ntapi",
  "objc2-core-foundation",
  "objc2-io-kit",
  "windows 0.61.3",

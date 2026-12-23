@@ -1,10 +1,10 @@
-// WP-40b — D-07 `notifications` state: the popover behind the status-bar
-// bell (`bell.tsx`). Grouped Today / Earlier (`groupNotificationsByDay`,
+// WP-40b — D-07 `notifications` state: every notification, behind "All
+// activity" in the Needs you panel (`needs-you-panel.tsx`). Grouped Today / Earlier (`groupNotificationsByDay`,
 // WP-40's own view helper), a per-row action (`./actions.ts`), mark all
 // read, per-kind mute (permission/violation excluded — D-07: "Permission
 // and violation cannot be muted; every other kind can"), and a link to the
 // Settings section that owns `workspace.notifications.mutedKinds`
-// (`src/shell/settings/nav.tsx` section `workspace`, per
+// (`src/shell/settings/nav.tsx` section `notifications`, per
 // `src/lib/settings/types.ts`).
 //
 // designs/system-flows.html?state=notifications
@@ -40,9 +40,8 @@ import {
 	refreshHostDecideBlock,
 } from './actions';
 
-/** Where the Workspace settings section (which owns
- *  `workspace.notifications.mutedKinds`) lives. */
-const NOTIFICATION_SETTINGS_ROUTE = '/settings/workspace';
+/** Where muting (`workspace.notifications.mutedKinds`) is set. */
+const NOTIFICATION_SETTINGS_ROUTE = '/settings/notifications';
 
 export const KIND_META: Record<NotificationKind, { label: string; fg: string; border: string }> = {
 	permission: { label: 'permission', fg: 'var(--achievement)', border: 'var(--achievement-soft)' },
@@ -65,7 +64,7 @@ function KindTag({ row }: { row: NotificationRow }) {
 	const meta = KIND_META[row.kind];
 	return (
 		<span
-			className="inline-flex h-4 shrink-0 items-center rounded-[var(--radius-xs)] border px-1.5 font-mono text-[10px] tracking-wide"
+			className="inline-flex h-4 shrink-0 items-center rounded-[var(--radius-xs)] border px-1.5 font-mono text-xs tracking-wide"
 			style={{ color: meta.fg, borderColor: meta.border }}
 		>
 			{meta.label}
@@ -81,9 +80,12 @@ function NotificationRowItem({ row, block }: { row: NotificationRow; block: stri
 	const blocked = notificationBlockedReason(row, Date.now(), block);
 	const unread = row.readAt == null;
 
-	function act(button: ReturnType<typeof notificationActionButtons>[number]) {
-		button.run();
-		if (unread) markRead.mutate([row.id]);
+	const [refusal, setRefusal] = useState<string | null>(null);
+
+	async function act(button: ReturnType<typeof notificationActionButtons>[number]) {
+		const refused = (await button.run()) ?? null;
+		setRefusal(refused);
+		if (!refused && unread) markRead.mutate([row.id]);
 	}
 
 	return (
@@ -99,28 +101,33 @@ function NotificationRowItem({ row, block }: { row: NotificationRow; block: stri
 				<span className="min-w-0 flex-1 text-xs leading-snug text-foreground" title={row.title}>
 					{row.title}
 				</span>
-				<span className="shrink-0 pt-px font-mono text-[10px] text-muted-foreground">
+				<span className="shrink-0 pt-px font-mono text-xs text-muted-foreground">
 					{formatRelativeTime(row.updatedAt)}
 				</span>
 			</div>
-			{row.body && <p className="truncate text-[11px] text-muted-foreground">{row.body}</p>}
+			{row.body && <p className="truncate text-xs text-muted-foreground">{row.body}</p>}
 			{blocked && (
 				<p
 					data-state="notification-routed-away"
-					className="rounded-[var(--radius-xs)] border border-dashed border-[var(--border-strong)] px-2 py-1 text-[10px] leading-snug text-muted-foreground"
+					className="rounded-[var(--radius-xs)] border border-dashed border-[var(--border-strong)] px-2 py-1 text-xs leading-snug text-muted-foreground"
 				>
 					{blocked}
 				</p>
 			)}
+			{refusal && (
+				<p role="alert" className="text-xs text-[var(--danger-text)]">
+					Not done: {refusal}
+				</p>
+			)}
 			{buttons.length > 0 && (
-				<div className="flex items-center gap-1.5 pt-0.5">
+				<div className="flex flex-wrap items-center gap-1.5 pt-0.5">
 					{buttons.map((button) => (
 						<button
 							key={button.label}
 							type="button"
-							onClick={() => act(button)}
+							onClick={() => void act(button)}
 							className={cn(
-								'flex min-h-[var(--tab-h)] items-center justify-center rounded-[var(--radius-xs)] border px-2 font-mono text-[10px] outline-none transition-colors motion-reduce:transition-none',
+								'flex min-h-[var(--tab-h)] items-center justify-center rounded-[var(--radius-xs)] border px-2 font-mono text-xs outline-none transition-colors motion-reduce:transition-none',
 								'focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
 								button.variant === 'primary'
 									? 'border-transparent bg-[var(--achievement)] text-[var(--bg-base)] hover:opacity-90'
@@ -138,7 +145,7 @@ function NotificationRowItem({ row, block }: { row: NotificationRow; block: stri
 
 function GroupHeader({ label }: { label: string }) {
 	return (
-		<div className="sticky top-0 z-10 bg-[var(--bg-raised)] px-3 py-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+		<div className="sticky top-0 z-10 bg-[var(--bg-raised)] px-3 py-1 font-mono text-xs uppercase tracking-wider text-muted-foreground">
 			{label}
 		</div>
 	);
@@ -182,13 +189,13 @@ export function NotificationsPopoverContent({ onClose }: NotificationsPopoverCon
 	return (
 		<div className="flex max-h-[70vh] flex-col" data-state="notifications">
 			<header className="flex items-center gap-1 border-b border-border-soft px-3 py-2">
-				<span className="text-xs font-semibold text-foreground">Notifications</span>
+				<span className="text-xs font-semibold text-foreground">All activity</span>
 				<span className="flex-1" />
 				<button
 					type="button"
 					onClick={() => markAllRead.mutate(null)}
 					disabled={!hasAny || markAllRead.isPending}
-					className="min-h-[var(--tab-h)] rounded px-2 font-mono text-[10px] text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+					className="min-h-[var(--tab-h)] rounded px-2 font-mono text-xs text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
 				>
 					Mark all read
 				</button>
@@ -204,7 +211,7 @@ export function NotificationsPopoverContent({ onClose }: NotificationsPopoverCon
 						</button>
 					</DropdownMenuTrigger>
 					<DropdownMenuContent align="end" className="w-60">
-						<div className="px-2 py-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+						<div className="px-2 py-1 font-mono text-xs uppercase tracking-wider text-muted-foreground">
 							Mute a kind
 						</div>
 						{MUTABLE_NOTIFICATION_KINDS.map((kind) => (
@@ -219,7 +226,7 @@ export function NotificationsPopoverContent({ onClose }: NotificationsPopoverCon
 							</DropdownMenuCheckboxItem>
 						))}
 						<DropdownMenuSeparator />
-						<div className="px-2 py-1.5 text-[10px] leading-snug text-muted-foreground">
+						<div className="px-2 py-1.5 text-xs leading-snug text-muted-foreground">
 							Permission and violation cannot be muted.
 						</div>
 					</DropdownMenuContent>
@@ -256,14 +263,14 @@ export function NotificationsPopoverContent({ onClose }: NotificationsPopoverCon
 			)}
 
 			<footer className="flex items-center gap-2 border-t border-border-soft px-3 py-1.5">
-				<span className="truncate font-mono text-[10px] text-muted-foreground">
+				<span className="truncate font-mono text-xs text-muted-foreground">
 					~/.ikenga/ikenga.db · notifications
 				</span>
 				<span className="flex-1" />
 				<button
 					type="button"
 					onClick={openNotificationSettings}
-					className="min-h-[var(--tab-h)] whitespace-nowrap rounded px-2 font-mono text-[10px] text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground"
+					className="min-h-[var(--tab-h)] whitespace-nowrap rounded px-2 font-mono text-xs text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground"
 				>
 					Notification settings →
 				</button>

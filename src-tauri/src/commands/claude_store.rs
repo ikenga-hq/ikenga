@@ -20,6 +20,9 @@ pub use crate::server::shared::claude_store::*;
 use crate::commands::db::PaDb;
 use crate::pkg::manifest::RequiresEntry;
 use crate::server::shared::claude_store::install;
+use crate::server::shared::claude_store::{
+    permission_always_offer_in, permission_rule_edit_in, permission_rules_read_in, AlwaysAnswer,
+};
 
 /// List the central-store catalog. Optionally filter by kind. `enabledIn` is
 /// populated by probing the workspace scope plus every known project scope.
@@ -29,6 +32,45 @@ pub async fn claude_store_list(
     kind: Option<String>,
 ) -> Result<Vec<ClaudeStoreEntry>, String> {
     claude_store_list_inner(db.inner(), kind).await
+}
+
+/// Claude Code's permission rules: your own, and the project's when
+/// `projectId` names one with a folder (Settings › Permissions).
+#[tauri::command]
+#[allow(non_snake_case)]
+pub async fn claude_permission_rules_read(
+    db: State<'_, Arc<PaDb>>,
+    projectId: Option<String>,
+) -> Result<RulesView, String> {
+    permission_rules_read_in(&Vault::desktop(), &db, projectId).await
+}
+
+/// Add or remove one rule in one of those files. Returns every file's rules
+/// as they are afterwards.
+#[tauri::command]
+#[allow(non_snake_case)]
+pub async fn claude_permission_rule_edit(
+    db: State<'_, Arc<PaDb>>,
+    projectId: Option<String>,
+    file: RuleFile,
+    list: RuleList,
+    op: RuleOp,
+    rule: String,
+) -> Result<RulesView, String> {
+    permission_rule_edit_in(&Vault::desktop(), &db, projectId, file, list, op, rule).await
+}
+
+/// What "Always for this project" would save for one request: the exact rule
+/// and its file, or why there is none. Writes nothing.
+#[tauri::command]
+#[allow(non_snake_case)]
+pub async fn claude_permission_always_offer(
+    db: State<'_, Arc<PaDb>>,
+    toolName: String,
+    toolInput: Option<serde_json::Value>,
+    cwd: Option<String>,
+) -> Result<AlwaysAnswer, String> {
+    permission_always_offer_in(&Vault::desktop(), &db, toolName, toolInput, cwd).await
 }
 
 /// Import an on-disk primitive into the store as the new canonical copy.

@@ -73,7 +73,7 @@ pub(super) fn req_str(args: &Value, names: &[&str]) -> Result<String, String> {
     opt_str(args, names)?.ok_or_else(|| format!("`{}` is required", names[0]))
 }
 
-fn opt_bool(args: &Value, names: &[&str]) -> Result<Option<bool>, String> {
+pub(super) fn opt_bool(args: &Value, names: &[&str]) -> Result<Option<bool>, String> {
     match arg(args, names) {
         None => Ok(None),
         Some(Value::Bool(b)) => Ok(Some(*b)),
@@ -83,7 +83,7 @@ fn opt_bool(args: &Value, names: &[&str]) -> Result<Option<bool>, String> {
 
 /// An optional integer argument (Tauri's `Option<i64>`): a JSON float or a
 /// string is a caller error, not a silent default.
-fn opt_i64(args: &Value, names: &[&str]) -> Result<Option<i64>, String> {
+pub(super) fn opt_i64(args: &Value, names: &[&str]) -> Result<Option<i64>, String> {
     match arg(args, names) {
         None => Ok(None),
         Some(v) => v
@@ -365,6 +365,10 @@ pub(super) async fn pkg_settings_get(state: &AppState, args: &Value) -> RpcRespo
 pub(crate) struct DaemonChi {
     pub(crate) runtime: Arc<chi_exec::ChiRuntime>,
     pub(crate) resolver: Arc<dyn chi_exec::EngineResolver>,
+    /// The conversations this process owns (`shared::session_host`). Set once
+    /// by the router, which knows the database and data dir; empty without
+    /// either.
+    pub(crate) sessions: std::sync::OnceLock<Arc<super::shared::session_host::SessionHost>>,
 }
 
 impl DaemonChi {
@@ -372,6 +376,47 @@ impl DaemonChi {
         Self {
             runtime: Arc::new(chi_exec::ChiRuntime::new()),
             resolver: Arc::new(chi_exec::HostResolver),
+            sessions: Default::default(),
+        }
+    }
+
+    /// Install the session host over `db`, and put right what a previous
+    /// process left mid-turn. Only when there is a chi cache already, so a
+    /// daemon that never ran anything still never opens ikenga.db for it.
+    pub(crate) fn host_sessions(
+        &self,
+        db: Arc<crate::db::PaDb>,
+        data_dir: &Path,
+        home: Option<PathBuf>,
+        limits: super::shared::session_host::Limits,
+        terminals: Arc<dyn super::shared::session_host::terminal::Terminals>,
+    ) {
+        let env = self.env(db, data_dir, home);
+        let seen_before = env.cache_dir.is_dir();
+        let host = super::shared::session_host::SessionHost::new(env, limits);
+        let host = Arc::new(host.opening(terminals));
+        if self.sessions.set(host.clone()).is_ok() {
+            host.keep_tidy();
+            if seen_before {
+                tokio::spawn(async move { host.recover().await });
+            }
+        }
+    }
+
+    fn env(
+        &self,
+        db: Arc<crate::db::PaDb>,
+        data_dir: &Path,
+        home: Option<PathBuf>,
+    ) -> chi_exec::ChiEnv {
+        chi_exec::ChiEnv {
+            db,
+            cache_dir: data_dir.join(chi::CACHE_DIR),
+            runtime: self.runtime.clone(),
+            default_cwd: home,
+            files: OutputFiles::InCacheDir,
+            resolver: self.resolver.clone(),
+            cwd_expansion: chi_exec::CwdExpansion::TildeOnly,
         }
     }
 }
@@ -385,15 +430,8 @@ pub(super) fn chi_env(state: &AppState) -> Result<chi_exec::ChiEnv, String> {
         .pa_db
         .clone()
         .ok_or_else(|| super::rpc::NO_DB.to_string())?;
-    Ok(chi_exec::ChiEnv {
-        db,
-        cache_dir: chi_cache_dir(state)?,
-        runtime: state.chi.runtime.clone(),
-        default_cwd: state.home.clone(),
-        files: OutputFiles::InCacheDir,
-        resolver: state.chi.resolver.clone(),
-        cwd_expansion: chi_exec::CwdExpansion::TildeOnly,
-    })
+    let data_dir = data_dir(state, super::rpc::NO_DB)?;
+    Ok(state.chi.env(db, &data_dir, state.home.clone()))
 }
 
 /// `chi_run`'s options. `tauri-cmd.ts` sends them nested under `opts`
@@ -511,6 +549,7 @@ pub(super) async fn chi_list(state: &AppState, args: &Value) -> RpcResponse {
             limit,
             projects_root.as_deref(),
             super::shared::projects::FsReach::Confined,
+            chi_cache_dir(state).ok().as_deref(),
         )
         .await
     }
@@ -1930,8 +1969,8 @@ mod tests {
             assert_eq!(bad_up["code"], "io_error");
             assert_eq!(std::fs::read(&file).unwrap(), b"{ not json");
 
-            // The desktop policy is unchanged: a missing config is io_error,
-            // and its upsert creates nothing.
+            // `MissingConfig::Error`: a missing config is io_error, and its
+            // upsert creates nothing.
             std::fs::remove_dir_all(d.home.join(".atelier")).unwrap();
             let desk = agent_ops::list_jobs(Some(&d.home), MissingConfig::Error)
                 .await
@@ -2677,6 +2716,7 @@ mod tests {
             let chi = Arc::new(DaemonChi {
                 runtime: Arc::new(chi_exec::ChiRuntime::new()),
                 resolver,
+                sessions: Default::default(),
             });
             let router = crate::server::router_with_chi(
                 config(Some(data), None),

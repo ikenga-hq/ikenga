@@ -1,10 +1,18 @@
 import { useState } from 'react';
-import { ChevronsDownUp, FoldVertical, ChevronDown, Folder, Plus } from 'lucide-react';
+import { ChevronsDownUp, FoldVertical, ChevronDown, Folder, ListChecks, Plus } from 'lucide-react';
+import {
+	DropdownMenu,
+	DropdownMenuCheckboxItem,
+	DropdownMenuContent,
+	DropdownMenuLabel,
+	DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { labelFor } from '@/lib/keymap/registry';
 import { cn } from '@/components/ui/utils';
+import { builtInSections } from './section-registry';
 
 export function ExplorerHeader() {
 	const activeProject = useShellStore((s) => s.activeProject);
@@ -12,13 +20,17 @@ export function ExplorerHeader() {
 	const projects = rawProjects ?? [];
 	const activeProjectId = useShellStore((s) => s.activeProjectId);
 	const setActiveProject = useShellStore((s) => s.setActiveProject);
-	const explorerSections = useShellStore((s) => s.explorerSections);
+	const allSections = useShellStore((s) => s.explorerSections);
+	const explorerSections = allSections.filter((s) => !s.hidden);
+	const setExplorerSectionHidden = useShellStore((s) => s.setExplorerSectionHidden);
 	const setExplorerSectionCollapsed = useShellStore((s) => s.setExplorerSectionCollapsed);
 
 	const [switcherOpen, setSwitcherOpen] = useState(false);
 	const [previousOpenState, setPreviousOpenState] = useState<string[] | null>(null);
 
 	const allCollapsed = explorerSections.every((s) => s.collapsed);
+	const hiddenCount = allSections.length - explorerSections.length;
+	const sectionsLabel = hiddenCount > 0 ? `Sections (${hiddenCount} hidden)` : 'Sections';
 
 	const handleCollapseToggle = () => {
 		if (allCollapsed) {
@@ -143,6 +155,40 @@ export function ExplorerHeader() {
 			</Popover>
 
 			<div className="flex items-center gap-1">
+				<DropdownMenu>
+					<DropdownMenuTrigger asChild>
+						<button
+							type="button"
+							className={cn(
+								'rounded p-1 hover:bg-accent hover:text-accent-foreground min-h-[24px] min-w-[24px] flex items-center justify-center focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus:outline-none',
+								hiddenCount > 0 ? 'text-foreground' : 'text-muted-foreground'
+							)}
+							title={sectionsLabel}
+							aria-label={sectionsLabel}
+						>
+							<ListChecks className="h-4 w-4" />
+						</button>
+					</DropdownMenuTrigger>
+					<DropdownMenuContent align="end" className="w-48">
+						<DropdownMenuLabel className="text-xs">Show in Explorer</DropdownMenuLabel>
+						{allSections.map((sec) => {
+							const def = builtInSections.find((d) => d.id === sec.id);
+							if (!def) return null;
+							return (
+								<DropdownMenuCheckboxItem
+									key={sec.id}
+									checked={!sec.hidden}
+									onCheckedChange={(shown) => setExplorerSectionHidden(sec.id, !shown)}
+									// Stay open: several sections are often changed at once.
+									onSelect={(e) => e.preventDefault()}
+									className="text-xs"
+								>
+									{def.title}
+								</DropdownMenuCheckboxItem>
+							);
+						})}
+					</DropdownMenuContent>
+				</DropdownMenu>
 				<button
 					type="button"
 					onClick={handleCollapseToggle}

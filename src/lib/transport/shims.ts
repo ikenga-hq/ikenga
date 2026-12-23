@@ -457,15 +457,3 @@ export async function checkForUpdate(): Promise<UpdateInfo | null> {
 	}
 }
 
-export async function relaunchApp(): Promise<void> {
-	if (!isTauri()) {
-		console.warn('[transport] relaunchApp is desktop-only in browser mode');
-		return;
-	}
-	try {
-		const { relaunch } = await import('@tauri-apps/plugin-process');
-		await relaunch();
-	} catch (e) {
-		console.warn('Tauri relaunch failed', e);
-	}
-}

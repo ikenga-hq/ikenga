@@ -16,11 +16,10 @@
 //!   (the one `annotate`, called by `access::postfilter`);
 //! * the T0 desktop → daemon ask relay (§5.5 (a), N-8 decided (a)+(c),
 //!   DEC-83): [`Relay`] behind `permission_relay_{put,take,resolve}`;
-//! * the per-socket prompt attribution `chat_ws` captures at the handshake
-//!   (§5.7, [`set_prompt_context`]) — what a daemon engine that raises asks
-//!   attributes them with. Under T1 no daemon engine raises asks yet
-//!   (§5.5 (c)), so the T1 path is exercised by the fixture producer in the
-//!   tests below.
+//! * per-socket prompt attribution (§5.7, [`set_prompt_context`]) — for an
+//!   engine that share members may prompt. None can yet: conversations are
+//!   read-only in a share and record their own asks (`session_host::asks`),
+//!   so only the fixture producer in the tests below uses it.
 //!
 //! **Runtimes.** The RPC entry points ([`decide_rpc`], [`relay_rpc`],
 //! [`decide_local`]) reach their state through one process-wide runtime:
@@ -417,21 +416,15 @@ pub async fn record_ask(
         map.insert("routing".into(), routing_json(attribution));
     }
     new.action = Some(action);
-    let stored = match super::record(pool, new).await? {
+    let columns = super::RowAttribution {
+        requested_by: attribution.requested_by.clone(),
+        project_id: attribution.project_id.clone(),
+        sensitive: attribution.sensitivity.level(),
+    };
+    let stored = match super::record_attributed(pool, new, Some(&columns)).await? {
         RecordOutcome::Inserted(n) | RecordOutcome::Coalesced(n) | RecordOutcome::Updated(n) => n,
         RecordOutcome::Suppressed => return Ok(None),
     };
-    sqlx::query(
-        "UPDATE shell_notifications SET requested_by = ?, project_id = ?, sensitive = ? \
-         WHERE id = ?",
-    )
-    .bind(&attribution.requested_by)
-    .bind(&attribution.project_id)
-    .bind(attribution.sensitivity.level())
-    .bind(stored.id)
-    .execute(pool)
-    .await
-    .map_err(|e| format!("notifications attribution: {e}"))?;
     Ok(Some(stored))
 }
 
@@ -459,7 +452,7 @@ pub async fn project_for_path(pool: &sqlx::SqlitePool, path: &str) -> Option<(St
         .map(|(id, root, _)| (id, root))
 }
 
-/// Attribution captured at a `/ws/chat` handshake / prompt (§5.7): the
+/// Attribution of a prompt sent over a socket (§5.7): the
 /// share member and project (`X-Ikenga-Share-*`), or the own-workspace
 /// project from the thread's cwd. A daemon engine that raises asks reads it
 /// by thread id when it records one ([`record_ask_for_thread`]).
@@ -471,7 +464,7 @@ pub struct PromptContext {
     pub project_root: Option<String>,
 }
 
-/// One live `/ws/chat` socket's context on a thread: `(socket, seq, ctx)`.
+/// One live socket's context on a thread: `(socket, seq, ctx)`.
 type SocketContexts = Vec<(u64, u64, PromptContext)>;
 
 fn prompt_contexts() -> &'static Mutex<(u64, HashMap<String, SocketContexts>)> {
@@ -562,6 +555,12 @@ pub enum AskKey {
         thread_id: String,
         request_id: String,
     },
+    /// `permission:session:<session>:<request>` — a conversation the session
+    /// host owns (docs/chat/spec.md §7).
+    Session {
+        session_id: String,
+        request_id: String,
+    },
     /// `permission:relay:<desktop key>` — the daemon's mirror of a desktop
     /// ask (§5.5 (a)).
     Relay {
@@ -590,6 +589,15 @@ impl AskKey {
                     };
                 }
             }
+        } else if let Some(rest) = dedupe_key.strip_prefix("permission:session:") {
+            if let Some((session, request)) = rest.split_once(':') {
+                if !session.is_empty() && !request.is_empty() {
+                    return AskKey::Session {
+                        session_id: session.to_string(),
+                        request_id: request.to_string(),
+                    };
+                }
+            }
         } else if let Some(key) = dedupe_key.strip_prefix("permission:relay:") {
             if !key.is_empty() {
                 return AskKey::Relay {
@@ -601,32 +609,22 @@ impl AskKey {
         }
         AskKey::Other
     }
-
-    /// Whether the engine behind this ask offers "always for this project"
-    /// (§5.5 decision mapping): the ACP round-trip does (`allow_always`), the
-    /// hook gate does not; a relay mirror offers what its desktop ask does.
-    pub fn offers_always(&self) -> bool {
-        match self {
-            AskKey::Acp { .. } => true,
-            AskKey::Relay { key } => AskKey::parse(key).offers_always(),
-            _ => false,
-        }
-    }
 }
 
 /// `permission_decide`'s `decision`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     AllowOnce,
-    AllowAlwaysProject,
     Deny,
 }
 
 impl Decision {
     pub fn parse(s: &str) -> Option<Decision> {
         match s {
-            "allow_once" => Some(Decision::AllowOnce),
-            "allow_always_project" => Some(Decision::AllowAlwaysProject),
+            // `allow_always_project`: "Always" on an engine thread, which older
+            // clients and desktops may still send. It never saved a rule, so it
+            // is the one-time allow it always was, and is recorded as that.
+            "allow_once" | "allow_always_project" => Some(Decision::AllowOnce),
             "deny" => Some(Decision::Deny),
             _ => None,
         }
@@ -635,7 +633,6 @@ impl Decision {
     pub const fn as_str(self) -> &'static str {
         match self {
             Decision::AllowOnce => "allow_once",
-            Decision::AllowAlwaysProject => "allow_always_project",
             Decision::Deny => "deny",
         }
     }
@@ -783,8 +780,6 @@ pub enum Refusal {
     NotInShare,
     /// Steps 3b / 3c.
     OwnerApprovalRequired { secret_material: bool },
-    /// Step 3d.
-    MembersCannotPersist,
 }
 
 impl Refusal {
@@ -807,10 +802,6 @@ impl Refusal {
                     "this project requires the Owner to answer sensitive asks"
                 },
             ),
-            Refusal::MembersCannotPersist => AccessError::new(
-                Code::Forbidden,
-                "class=owner — members can't add an always-allow rule",
-            ),
         }
     }
 
@@ -820,15 +811,15 @@ impl Refusal {
         match self {
             Refusal::RoutingRefused => Some("routing_refused"),
             Refusal::OwnerApprovalRequired { .. } => Some("owner_approval_required"),
-            Refusal::MissingApprove | Refusal::MembersCannotPersist => Some("forbidden"),
+            Refusal::MissingApprove => Some("forbidden"),
             Refusal::AlreadyResolved | Refusal::NotInShare => None,
         }
     }
 }
 
-/// §5.4, normative. `decision` is `None` for the read model (step 3d only
-/// applies to a concrete `allow_always_project`).
-pub fn can_decide(d: &Decider, row: &AskRow, decision: Option<Decision>) -> Result<(), Refusal> {
+/// §5.4, normative, for any decision. (Step 3d, members never persist a rule,
+/// has nothing to apply to: no decision here saves one.)
+pub fn can_decide(d: &Decider, row: &AskRow) -> Result<(), Refusal> {
     // 1. shared{approve}; effective caps already include routing_ok.
     if !d.caps.contains(Cap::Approve) {
         return Err(if d.routing_withheld {
@@ -860,10 +851,6 @@ pub fn can_decide(d: &Decider, row: &AskRow, decision: Option<Decision>) -> Resu
                 secret_material: false,
             });
         }
-        // d.
-        if decision == Some(Decision::AllowAlwaysProject) {
-            return Err(Refusal::MembersCannotPersist);
-        }
     }
     // 4. own workspace: the Owner.
     Ok(())
@@ -883,7 +870,7 @@ pub fn waiting_on(refusal: Refusal) -> Option<WaitingOn> {
         Refusal::RoutingRefused => Some(WaitingOn::Device),
         Refusal::MissingApprove => Some(WaitingOn::Approve),
         Refusal::OwnerApprovalRequired { .. } => Some(WaitingOn::Owner),
-        Refusal::AlreadyResolved | Refusal::NotInShare | Refusal::MembersCannotPersist => None,
+        Refusal::AlreadyResolved | Refusal::NotInShare => None,
     }
 }
 
@@ -1010,7 +997,7 @@ pub async fn decide_with(
     let Some(decision) = Decision::parse(decision) else {
         return DecideReport::err(AccessError::new(
             Code::InvalidRequest,
-            "decision must be allow_once | allow_always_project | deny",
+            "decision must be allow_once | deny",
         ));
     };
     let row = match load_ask(pool, id).await {
@@ -1024,7 +1011,7 @@ pub async fn decide_with(
         row: Some(row.clone()),
         refused: None,
     };
-    if let Err(refusal) = can_decide(d, &row, Some(decision)) {
+    if let Err(refusal) = can_decide(d, &row) {
         report.refused = refusal.audit_reason();
         report.result = Err(refusal.to_error());
         return report;
@@ -1043,13 +1030,6 @@ pub async fn decide_with(
             return report;
         }
         _ => {}
-    }
-    if decision == Decision::AllowAlwaysProject && !key.offers_always() {
-        report.result = Err(AccessError::new(
-            Code::InvalidRequest,
-            "this ask has no \"always for this project\" option",
-        ));
-        return report;
     }
     match claim(pool, row.id, &d.by).await {
         Ok(true) => {}
@@ -1097,7 +1077,10 @@ pub async fn apply_relayed(
     let parsed = Decision::parse(req_str(decision, "decision")?)
         .ok_or_else(|| AccessError::new(Code::InvalidRequest, "unknown decision"))?;
     let ask = AskKey::parse(key);
-    if !matches!(ask, AskKey::Hook { .. } | AskKey::Acp { .. }) {
+    if !matches!(
+        ask,
+        AskKey::Hook { .. } | AskKey::Acp { .. } | AskKey::Session { .. }
+    ) {
         return Err(AccessError::new(
             Code::InvalidRequest,
             "not a desktop ask key",
@@ -1200,6 +1183,9 @@ pub async fn try_append_audit(store: &AccessStore, ev: &Event) -> anyhow::Result
 
 /// Most a relay ask may stay open: the ACP bound (300 s) plus slack.
 const RELAY_MAX_TTL_MS: i64 = 10 * 60 * 1000;
+/// The same for a conversation's ask, which waits for a person: the session
+/// host's own bound (`session_host::Limits::ask_expires`, 12 h) plus slack.
+const RELAY_MAX_SESSION_TTL_MS: i64 = (12 * 60 + 10) * 60 * 1000;
 /// `permission_relay_take {waitMs}` cap (§9.1).
 pub const RELAY_MAX_WAIT_MS: u64 = 25_000;
 
@@ -1312,7 +1298,7 @@ impl Relay {
     ) -> Result<Value, AccessError> {
         let key = req_str(args, "key")?;
         match AskKey::parse(key) {
-            AskKey::Hook { .. } | AskKey::Acp { .. } => {}
+            AskKey::Hook { .. } | AskKey::Acp { .. } | AskKey::Session { .. } => {}
             AskKey::Terminal => {
                 return Err(AccessError::new(
                     Code::InvalidRequest,
@@ -1322,7 +1308,8 @@ impl Relay {
             _ => {
                 return Err(AccessError::new(
                     Code::InvalidRequest,
-                    "key must be a desktop permission key (permission:hook:… | permission:acp:…)",
+                    "key must be a desktop permission key (permission:hook:… | permission:acp:… | \
+                     permission:session:…)",
                 ))
             }
         }
@@ -1339,7 +1326,11 @@ impl Relay {
                 "the ask has already expired",
             ));
         }
-        let expires = expires.min(now + RELAY_MAX_TTL_MS);
+        let most = match AskKey::parse(key) {
+            AskKey::Session { .. } => RELAY_MAX_SESSION_TTL_MS,
+            _ => RELAY_MAX_TTL_MS,
+        };
+        let expires = expires.min(now + most);
         let sensitivity = match args.get("sensitive") {
             Some(Value::Bool(b)) => {
                 if *b {
@@ -1358,17 +1349,22 @@ impl Relay {
             sensitivity,
         };
         let mirror = Self::mirror_key(key);
+        let mut action = json!({
+            "kind": "permission.decide",
+            "via": "relay",
+            "key": key,
+            "expiresAtMs": expires,
+        });
+        // The whole request (`hook_ask::ask_json`), so the device answering
+        // it can read all of it. Absent from an older desktop.
+        if let Some(ask) = args.get("ask").filter(|a| a.is_object()) {
+            action["ask"] = ask.clone();
+        }
         let new = NewNotification {
             kind: super::NotificationKind::Permission,
             title: title.chars().take(120).collect(),
             body: body.map(|b| b.chars().take(240).collect()),
-            action: Some(json!({
-                "kind": "permission.decide",
-                "via": "relay",
-                "key": key,
-                "allowAlways": AskKey::parse(key).offers_always(),
-                "expiresAtMs": expires,
-            })),
+            action: Some(action),
             source: "relay".into(),
             dedupe_key: Some(mirror.clone()),
             coalesce: Coalesce::Once,
@@ -1663,7 +1659,8 @@ pub async fn sweep_orphaned_asks(pool: &sqlx::SqlitePool, before_ms: i64) -> Vec
          WHERE kind = 'permission' \
            AND ((resolved_at IS NULL AND created_at < ?) \
                 OR (decided_via = 'swept-unaudited' AND resolved_at < ?)) \
-           AND (dedupe_key LIKE 'permission:hook:%' OR dedupe_key LIKE 'permission:acp:%')",
+           AND (dedupe_key LIKE 'permission:hook:%' OR dedupe_key LIKE 'permission:acp:%' \
+                OR dedupe_key LIKE 'permission:session:%')",
     )
     .bind(before_ms)
     .bind(before_ms)
@@ -1705,6 +1702,77 @@ pub async fn sweep_orphaned_asks(pool: &sqlx::SqlitePool, before_ms: i64) -> Vec
         super::publish(ChangeReason::Read, None);
     }
     swept
+}
+
+/// How old an in-terminal ask must be before [`resolve_dead_terminal_asks`]
+/// may close it: a terminal that has only just been spawned can raise an ask
+/// before the caller's list of live terminals includes it.
+const DEAD_TERMINAL_GRACE_MS: i64 = 10_000;
+
+/// Whether any `permission:terminal:*` ask is open. Lets the caller skip
+/// asking which terminals are alive when nothing depends on it.
+pub async fn has_open_terminal_asks(pool: &sqlx::SqlitePool) -> bool {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT EXISTS (SELECT 1 FROM shell_notifications \
+         WHERE kind = 'permission' AND resolved_at IS NULL \
+           AND dedupe_key LIKE 'permission:terminal:%')",
+    )
+    .fetch_one(pool)
+    .await
+    .is_ok_and(|n| n != 0)
+}
+
+/// Close every in-terminal ask whose terminal is gone. Claude's hooks close
+/// one when the prompt is answered or its session ends, but a terminal that
+/// is killed (or lost in a crash) sends no hook, and its ask would then wait
+/// for an answer nobody can give. `live` holds the ids of the terminals still
+/// running; an ask that names no terminal can never be opened again once the
+/// app has restarted, so it closes when it predates `booted_at`. Returns how
+/// many rows closed.
+pub async fn resolve_dead_terminal_asks(
+    pool: &sqlx::SqlitePool,
+    live: &HashSet<String>,
+    booted_at: i64,
+) -> Result<u64, String> {
+    let rows: Vec<(i64, Option<String>, i64)> = sqlx::query_as(
+        "SELECT id, action, updated_at FROM shell_notifications \
+         WHERE kind = 'permission' AND resolved_at IS NULL \
+           AND dedupe_key LIKE 'permission:terminal:%'",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("terminal asks: {e}"))?;
+    let now = now_ms();
+    let mut closed = 0;
+    for (id, action, updated_at) in rows {
+        let terminal = action
+            .and_then(|a| serde_json::from_str::<Value>(&a).ok())
+            .and_then(|a| a["terminalId"].as_str().map(str::to_string))
+            .filter(|t| !t.is_empty());
+        let dead = match terminal {
+            Some(t) => !live.contains(&t) && updated_at < now - DEAD_TERMINAL_GRACE_MS,
+            None => updated_at < booted_at,
+        };
+        if !dead {
+            continue;
+        }
+        closed += sqlx::query(
+            "UPDATE shell_notifications SET resolved_at = ?, read_at = COALESCE(read_at, ?) \
+             WHERE id = ? AND resolved_at IS NULL AND updated_at = ?",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(id)
+        .bind(updated_at)
+        .execute(pool)
+        .await
+        .map_err(|e| format!("terminal ask {id}: {e}"))?
+        .rows_affected();
+    }
+    if closed > 0 {
+        super::publish(ChangeReason::Read, None);
+    }
+    Ok(closed)
 }
 
 /// The daemon's resolver table: only the relay (§5.5).
@@ -2132,9 +2200,12 @@ pub fn annotate_with(ctx: &AccessCtx, rows: &mut Value, relay_live: &dyn Fn(&str
         }
         let answerable = matches!(
             key,
-            AskKey::Hook { .. } | AskKey::Acp { .. } | AskKey::Relay { .. }
+            AskKey::Hook { .. }
+                | AskKey::Acp { .. }
+                | AskKey::Session { .. }
+                | AskKey::Relay { .. }
         );
-        let verdict = can_decide(&d, &row, None);
+        let verdict = can_decide(&d, &row);
         let (can, waiting) = match verdict {
             Ok(()) => (answerable, None),
             Err(r) => (false, waiting_on(r)),
@@ -2145,12 +2216,14 @@ pub fn annotate_with(ctx: &AccessCtx, rows: &mut Value, relay_live: &dyn Fn(&str
                 "waiting_on".into(),
                 waiting.map_or(Value::Null, |w| json!(w)),
             );
-            // "Always for this project" is offered only where the engine has
-            // one and the decider may persist a rule (§5.4 3d, §5.5).
-            let always = can
-                && key.offers_always()
-                && can_decide(&d, &row, Some(Decision::AllowAlwaysProject)).is_ok();
-            map.insert("can_allow_always".into(), Value::Bool(always));
+            // The whole request is for whoever may answer it. A share member
+            // who may not sees the row's one-line summary, as before.
+            if !can && ctx.share.is_some() {
+                if let Some(Value::Object(action)) = map.get_mut("action") {
+                    action.remove("ask");
+                    action.remove("target");
+                }
+            }
         }
     }
 }
@@ -2160,6 +2233,96 @@ mod tests {
     use super::*;
     use crate::access::{RequestMeta, Role};
     use crate::executor::PrincipalId;
+
+    /// A killed terminal sends no hook, so its ask is closed by looking at
+    /// which terminals still run; a live terminal's ask is never touched.
+    #[tokio::test]
+    async fn asks_of_dead_terminals_close_and_live_ones_stay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::PaDb::new(tmp.path().join("ikenga.db"));
+        let pool = db.ensure_pool().await.unwrap();
+        let ask = |key: &str, terminal: Option<&str>| NewNotification {
+            kind: super::super::NotificationKind::Permission,
+            title: "Claude is asking to use Bash".into(),
+            body: None,
+            action: Some(json!({ "kind": "open.terminal", "terminalId": terminal })),
+            source: "iyke.hooks".into(),
+            dedupe_key: Some(format!("permission:terminal:{key}")),
+            coalesce: Coalesce::WhileUnread,
+        };
+        assert!(!has_open_terminal_asks(&pool).await);
+        for (key, terminal) in [
+            ("live", Some("live")),
+            ("dead", Some("dead")),
+            ("fresh", Some("fresh")),
+            ("sess", None),
+        ] {
+            record_ask(&pool, ask(key, terminal), &Attribution::default())
+                .await
+                .unwrap();
+        }
+        assert!(has_open_terminal_asks(&pool).await);
+        // All but `fresh` were raised a minute ago.
+        sqlx::query(
+            "UPDATE shell_notifications SET updated_at = updated_at - 60000 \
+             WHERE dedupe_key != 'permission:terminal:fresh'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let live: HashSet<String> = ["live".to_string()].into();
+
+        // Before the restart, an ask without a terminal id is left alone.
+        let closed = resolve_dead_terminal_asks(&pool, &live, 0).await.unwrap();
+        assert_eq!(closed, 1);
+        let open: Vec<String> = sqlx::query_scalar(
+            "SELECT dedupe_key FROM shell_notifications WHERE resolved_at IS NULL ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            open,
+            [
+                "permission:terminal:live",
+                "permission:terminal:fresh",
+                "permission:terminal:sess"
+            ]
+        );
+        // After it, that ask can never be opened: closed.
+        let closed = resolve_dead_terminal_asks(&pool, &live, now_ms()).await.unwrap();
+        assert_eq!(closed, 1);
+        assert_eq!(resolve_dead_terminal_asks(&pool, &live, now_ms()).await, Ok(0));
+    }
+
+    /// The project is on the row the moment it is announced, not written
+    /// after the event went out.
+    #[tokio::test]
+    async fn an_asks_project_is_on_the_returned_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::PaDb::new(tmp.path().join("ikenga.db"));
+        let pool = db.ensure_pool().await.unwrap();
+        let stored = record_ask(
+            &pool,
+            NewNotification {
+                kind: super::super::NotificationKind::Permission,
+                title: "t".into(),
+                body: None,
+                action: None,
+                source: "s".into(),
+                dedupe_key: Some("permission:hook:p1".into()),
+                coalesce: Coalesce::Once,
+            },
+            &Attribution {
+                project_id: Some("ikenga".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(stored.project_id.as_deref(), Some("ikenga"));
+    }
 
     // ── A-22: the classifier table ──
 
@@ -2516,10 +2679,29 @@ mod tests {
                 key: "permission:acp:t:r".into()
             }
         );
+        assert_eq!(
+            AskKey::parse("permission:session:s-1:req:9"),
+            AskKey::Session {
+                session_id: "s-1".into(),
+                request_id: "req:9".into()
+            }
+        );
+        for broken in ["permission:session:s-1", "permission:session::r"] {
+            assert_eq!(AskKey::parse(broken), AskKey::Other, "{broken}");
+        }
         assert_eq!(AskKey::parse("permission:terminal:abc"), AskKey::Terminal);
         assert_eq!(AskKey::parse("violation:x"), AskKey::Other);
-        assert!(AskKey::parse("permission:relay:permission:acp:t:r").offers_always());
-        assert!(!AskKey::parse("permission:relay:permission:hook:x").offers_always());
+        assert!(matches!(
+            AskKey::parse("permission:relay:permission:acp:t:r"),
+            AskKey::Relay { .. }
+        ));
+    }
+
+    /// Nothing here saves a rule, whatever an older client calls its answer.
+    #[test]
+    fn an_older_clients_always_is_a_one_time_allow() {
+        assert_eq!(Decision::parse("allow_always_project"), Some(Decision::AllowOnce));
+        assert_eq!(Decision::AllowOnce.as_str(), "allow_once");
     }
 
     // ── fixtures ──
@@ -2795,13 +2977,6 @@ mod tests {
             let r = decide_with(&pool, d, secret, "deny", &spy).await;
             assert_eq!(r.result.unwrap_err().code, Code::OwnerApprovalRequired);
         }
-        // Members never persist a rule (3d), even on a plain ask.
-        let r = decide_with(&pool, &op_off, plain, "allow_always_project", &spy).await;
-        let e = r.result.unwrap_err();
-        assert_eq!(
-            (e.code, e.message.starts_with("class=owner")),
-            (Code::Forbidden, true)
-        );
         assert!(
             spy.calls.lock().unwrap().is_empty(),
             "no refusal reaches a resolver"
@@ -2827,8 +3002,8 @@ mod tests {
         let r = decide_with(&pool, &rev, secret, "deny", &spy).await;
         assert_eq!(r.refused, Some("forbidden"));
 
-        // The Owner (own workspace, a session) decides the secret ask, and
-        // may persist a rule.
+        // The Owner (own workspace, a session) decides the secret ask. An older
+        // client's "always" is answered and recorded as the one time it is.
         let owner = Decider {
             by: DecidedBy {
                 principal_id: Some("owner".into()),
@@ -2844,6 +3019,7 @@ mod tests {
         assert!(r.result.is_ok(), "{:?}", r.result);
         let ev = audit_event_for(None, &r).unwrap();
         assert_eq!(ev.kind, "permission.decided");
+        assert_eq!(ev.detail["decision"], "allow_once");
         assert_eq!(ev.detail["sensitive"], 2);
         assert_eq!(ev.detail["requested_by"], "ada");
         // Already decided → conflict (step 2), never a second resolve.
@@ -2944,15 +3120,6 @@ mod tests {
             .unwrap()
             .unwrap()
             .id;
-        // The hook gate has no "always" option.
-        assert_eq!(
-            decide_with(&pool, &host, hook, "allow_always_project", &spy)
-                .await
-                .result
-                .unwrap_err()
-                .code,
-            Code::InvalidRequest
-        );
         assert_eq!(
             decide_with(&pool, &host, hook, "maybe", &spy)
                 .await
@@ -3050,7 +3217,7 @@ mod tests {
             );
         }
 
-        // The listed mirror row offers "always" (ACP) to an approve device.
+        // The listed mirror row is an approve device's to answer, once.
         let mut rows = serde_json::to_value(
             super::super::list(&pool, &Default::default())
                 .await
@@ -3060,10 +3227,11 @@ mod tests {
         let phone = owner_device(Tier::Approve, true);
         annotate(&phone, &mut rows);
         assert_eq!(rows[0]["can_decide"], true);
-        assert_eq!(rows[0]["can_allow_always"], true);
+        assert!(rows[0].get("can_allow_always").is_none());
+        assert!(rows[0]["action"].get("allowAlways").is_none());
         assert_eq!(rows[0]["action"]["via"], "relay");
 
-        // Decided on the phone: queued for the desktop, audited once (by the
+        // Decided on a phone with an older page: queued for the desktop, audited once (by the
         // caller of decide_with — the daemon's `decide`).
         let r = decide_with(
             &pool,
@@ -3079,7 +3247,7 @@ mod tests {
         let taken = relay.take(1000).await;
         assert_eq!(
             taken["decisions"],
-            json!([{"key": "permission:acp:th:r1", "decision": "allow_always_project",
+            json!([{"key": "permission:acp:th:r1", "decision": "allow_once",
                     "decidedVia": "device", "decidedDevice": "phone",
                     "decidedBy": phone.principal_id.to_string()}])
         );
@@ -3420,8 +3588,7 @@ mod tests {
             (json!(false), Value::Null),
             "terminal asks are open-only"
         );
-        assert_eq!(rows[1]["can_allow_always"], true);
-        assert_eq!(rows[0]["can_allow_always"], false);
+        assert!(rows[1].get("can_allow_always").is_none());
 
         let mut rows = base.clone();
         annotate(&owner_device(Tier::Dispatch, true), &mut rows);
@@ -3436,7 +3603,6 @@ mod tests {
         assert_eq!(pick(&rows, 0), (json!(true), Value::Null));
         assert_eq!(pick(&rows, 1), (json!(false), json!("owner")));
         assert_eq!(pick(&rows, 2), (json!(false), json!("owner")));
-        assert_eq!(rows[0]["can_allow_always"], false, "members never persist");
 
         let mut rows = base;
         annotate(&member(Role::Operator, Tier::Approve, false), &mut rows);
@@ -3496,12 +3662,12 @@ mod tests {
             sensitivity: Sensitivity::NONE,
         };
         assert_eq!(
-            can_decide(&Decider::from_ctx(&ctx), &row, None),
+            can_decide(&Decider::from_ctx(&ctx), &row),
             Err(Refusal::MissingApprove)
         );
         ctx.meta.routing_withheld_approve = true;
         assert_eq!(
-            can_decide(&Decider::from_ctx(&ctx), &row, None),
+            can_decide(&Decider::from_ctx(&ctx), &row),
             Err(Refusal::RoutingRefused)
         );
     }
@@ -3599,6 +3765,7 @@ mod tests {
             "permission:hook:crash",
             "permission:acp:t1:r1",
             "permission:terminal:x",
+            "permission:session:s1:r1",
         ] {
             ids.push(
                 record_ask(&pool, ask(key), &Attribution::default())
@@ -3618,11 +3785,19 @@ mod tests {
         let swept = sweep_orphaned_asks(&pool, booted).await;
         let mut keys: Vec<String> = swept.into_iter().map(|s| s.dedupe_key).collect();
         keys.sort();
-        assert_eq!(keys, ["permission:acp:t1:r1", "permission:hook:crash"]);
+        assert_eq!(
+            keys,
+            [
+                "permission:acp:t1:r1",
+                "permission:hook:crash",
+                "permission:session:s1:r1"
+            ]
+        );
         for (id, swept) in [
             (ids[0], true),
             (ids[1], true),
             (ids[2], false),
+            (ids[3], true),
             (fresh, false),
         ] {
             let resolved = load_ask(&pool, id).await.unwrap().unwrap().resolved_at;

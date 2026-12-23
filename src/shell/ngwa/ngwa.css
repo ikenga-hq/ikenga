@@ -18,7 +18,7 @@
 	overflow-x: hidden;
 }
 
-/* Ngwa Tab Bar (installed · store · scopes · health · create) */
+/* Tab bar (Settings › Actions) */
 .view-ngwa .ntabs {
 	height: 32px;
 	flex: none;
@@ -55,36 +55,11 @@
 	background: var(--bg-sunken);
 }
 
-.view-ngwa .ntab .k {
-	font-family: var(--font-mono);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-}
-
 .view-ngwa .ntab.on {
 	background: var(--bg-base);
 	color: var(--fg);
 	font-weight: 500;
 	box-shadow: inset 0 -2px 0 var(--primary);
-}
-
-.view-ngwa .ntab .cnt {
-	font-family: var(--font-mono);
-	font-size: 10px;
-	color: var(--fg-muted);
-	background: var(--bg-raised);
-	border: 1px solid var(--border-soft);
-	border-radius: var(--radius-pill);
-	padding: 0 5px;
-}
-
-/* DEC-73 (Round 58): the pkg sub-count next to the Installed total — plain
- * muted text, not another pill, so it reads as a breakdown of the count
- * beside it rather than a second badge. */
-.view-ngwa .ntab .pkgcnt {
-	font-family: var(--font-mono);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
 }
 
 .view-ngwa .ntabs .far {
@@ -192,21 +167,6 @@
 	border-color: var(--danger);
 }
 
-.view-ngwa .chip.disclose .caret {
-	transition: transform var(--motion-fast) var(--ease-calm);
-}
-
-.view-ngwa .chip.disclose[aria-expanded="true"] .caret {
-	transform: rotate(90deg);
-}
-
-.view-ngwa .morefilters {
-	display: flex;
-	flex-direction: column;
-	gap: var(--space-1);
-	padding: var(--space-1) 0;
-}
-
 .view-ngwa .search {
 	display: flex;
 	align-items: center;
@@ -263,32 +223,6 @@
 	flex: none;
 }
 
-.view-ngwa .kind.k-app {
-	color: var(--tint-project-fg, var(--info));
-}
-.view-ngwa .kind.k-engine,
-.view-ngwa .kind.k-agent {
-	color: var(--tint-chi-fg, var(--agent, var(--achievement)));
-}
-.view-ngwa .kind.k-tool {
-	color: var(--warning);
-}
-.view-ngwa .kind.k-skill {
-	color: var(--success);
-}
-.view-ngwa .kind.k-command {
-	color: var(--info);
-}
-.view-ngwa .kind.k-hook {
-	color: var(--danger);
-}
-.view-ngwa .kind.k-workflow {
-	color: var(--primary);
-}
-.view-ngwa .kind.k-schedule {
-	color: var(--fg-muted);
-}
-
 .view-ngwa .meta {
 	font-size: var(--text-micro);
 	color: var(--fg-muted);
@@ -300,24 +234,6 @@
 }
 
 /* Engine dots */
-.view-ngwa .dots {
-	display: inline-flex;
-	gap: 3px;
-	align-items: center;
-	flex: none;
-}
-
-.view-ngwa .dots i {
-	width: 6px;
-	height: 6px;
-	border-radius: var(--radius-pill);
-	display: block;
-	background: var(--border-strong);
-}
-
-.view-ngwa .dots i.on {
-	background: var(--systemic, var(--primary));
-}
 
 .view-ngwa .grpchip {
 	font-size: var(--text-micro);
@@ -354,34 +270,6 @@
 	background: var(--bg-surface);
 }
 
-/* Store install sheet: the right-hand column of the Store split (D-02,
-   frame-workbench-v4.html `.storesheet` / `.sheetbody`). Without a fixed
-   width the aside grew to its content and squeezed .listcol to nothing. */
-.view-ngwa .storesheet {
-	width: 44%;
-	min-width: 320px;
-	flex: none;
-	min-height: 0;
-	display: flex;
-	flex-direction: column;
-	border-left: 1px solid var(--border);
-	background: var(--bg-surface);
-}
-
-.view-ngwa .sheetbody {
-	flex: 1;
-	min-height: 0;
-	padding: var(--space-3);
-}
-
-.view-ngwa .sheetbody .drow {
-	min-height: 24px;
-}
-
-.view-ngwa .sheetbody .subhead {
-	margin: var(--space-3) 0 var(--space-1);
-}
-
 .view-ngwa .lhead {
 	height: 24px;
 	flex: none;
@@ -394,16 +282,6 @@
 	letter-spacing: 0.08em;
 	text-transform: uppercase;
 	color: var(--fg-muted);
-}
-
-.view-ngwa .lhead .c-usage {
-	margin-left: auto;
-	width: 96px;
-	text-align: right;
-}
-
-.view-ngwa .lhead .c-state {
-	width: 78px;
 }
 
 /* Item Rows */
@@ -435,27 +313,12 @@
 }
 
 .view-ngwa .irow .nm {
+	/* The name is what the row is for: it keeps at least this much. */
+	min-width: 12ch;
 	font-weight: 500;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-}
-
-.view-ngwa .irow.child {
-	height: 26px;
-	padding-left: var(--space-8);
-	color: var(--fg-muted);
-	box-shadow: inset 2px 0 0 var(--border-strong);
-}
-
-.view-ngwa .irow.child .nm {
-	font-weight: 400;
-}
-
-.view-ngwa .irow.child.promoted {
-	padding-left: var(--space-3);
-	box-shadow: none;
-	color: var(--fg);
 }
 
 .view-ngwa .irow.off .nm,
@@ -471,16 +334,18 @@
 	flex: none;
 }
 
-.view-ngwa .irow .c-usage {
-	width: 96px;
-	text-align: right;
-	font-family: var(--font-mono);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
+/* The parent label gives way before the row overflows. */
+.view-ngwa .irow > .grpchip {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
-.view-ngwa .irow .c-state {
-	width: 78px;
+@container ngwa-items (max-width: 639px) {
+	.view-ngwa .irow > .meta,
+.view-ngwa .irow > .grpchip {
+		display: none;
+	}
 }
 
 /* Detail Pane */
@@ -591,10 +456,6 @@
 	color: var(--primary);
 }
 
-.view-ngwa .fm .dim {
-	color: var(--fg-muted);
-}
-
 .view-ngwa .md h1 {
 	font-family: var(--font-display);
 	font-size: var(--text-h3);
@@ -645,157 +506,8 @@
 	flex: none;
 }
 
-/* Tree in Files Tab */
-.view-ngwa .tree {
-	font-family: var(--font-mono);
-	font-size: var(--text-caption);
-	line-height: 1.7;
-}
 
-.view-ngwa .tree .t {
-	display: flex;
-	align-items: center;
-	gap: var(--space-2);
-	color: var(--fg-muted);
-	padding: 1px var(--space-1);
-	border-radius: var(--radius-xs);
-}
 
-.view-ngwa .tree .t .f {
-	color: var(--fg);
-}
-
-.view-ngwa .tree .t .c {
-	margin-left: auto;
-	color: var(--fg-muted);
-	font-size: var(--text-micro);
-}
-
-.view-ngwa .tree .t:hover {
-	background: var(--bg-raised);
-}
-
-.view-ngwa .tree .t.dir {
-	cursor: pointer;
-}
-
-/* Store Surface */
-.view-ngwa .updates {
-	flex: none;
-	min-height: 32px;
-	display: flex;
-	align-items: center;
-	gap: var(--space-2);
-	padding: 0 var(--space-3);
-	background: var(--achievement-soft);
-	flex-wrap: wrap;
-	border-bottom: 1px solid var(--border-soft);
-	color: var(--achievement);
-	font-size: var(--text-micro);
-}
-
-.view-ngwa .updates .who {
-	color: var(--fg-muted);
-	font-family: var(--font-mono);
-}
-
-.view-ngwa .updates .rt {
-	margin-left: auto;
-	display: flex;
-	gap: var(--space-2);
-	padding: 4px 0;
-}
-
-.view-ngwa .srow {
-	display: flex;
-	align-items: flex-start;
-	gap: var(--space-3);
-	width: 100%;
-	text-align: left;
-	padding: var(--space-2) var(--space-3);
-	border-bottom: 1px solid var(--border-soft);
-	background: transparent;
-	border-top: none;
-	border-left: none;
-	border-right: none;
-	cursor: pointer;
-}
-
-.view-ngwa .srow:hover {
-	background: var(--bg-surface);
-}
-
-.view-ngwa .srow.sel {
-	background: var(--tint-bg-active);
-	box-shadow: inset 2px 0 0 var(--primary);
-}
-
-.view-ngwa .srow .mark {
-	width: 28px;
-	height: 28px;
-	flex: none;
-	display: grid;
-	place-items: center;
-	border: 1px solid var(--border-soft);
-	border-radius: var(--radius-sm);
-	background: var(--bg-raised);
-	color: var(--fg-muted);
-	margin-top: 2px;
-}
-
-.view-ngwa .srow .mid {
-	flex: 1;
-	min-width: 0;
-	display: block;
-}
-
-.view-ngwa .srow .l1 {
-	display: flex;
-	align-items: center;
-	gap: var(--space-2);
-	flex-wrap: wrap;
-}
-
-.view-ngwa .srow .pkg {
-	font-family: var(--font-mono);
-	font-size: var(--text-caption);
-	color: var(--fg);
-	font-weight: 500;
-}
-
-.view-ngwa .srow .l2 {
-	display: block;
-	margin-top: 2px;
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.view-ngwa .srow .l3 {
-	display: flex;
-	margin-top: 3px;
-	gap: var(--space-2);
-	flex-wrap: wrap;
-}
-
-.view-ngwa .tagp {
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-	border: 1px solid var(--border-soft);
-	border-radius: var(--radius-xs);
-	padding: 0 5px;
-	background: var(--bg-base);
-}
-
-.view-ngwa .srow .rt {
-	flex: none;
-	display: flex;
-	flex-direction: column;
-	align-items: flex-end;
-	gap: 4px;
-}
 
 /* Badges & Status */
 .view-ngwa .badge {
@@ -811,29 +523,8 @@
 	color: var(--fg-muted);
 }
 
-.view-ngwa .badge.t-unsigned {
-	color: var(--achievement);
-	background: var(--achievement-soft);
-	border-color: transparent;
-}
-
-.view-ngwa .badge.t-builtin {
-	color: var(--live);
-	background: var(--systemic-soft);
-	border-color: transparent;
-}
-
-.view-ngwa .badge.t-review {
-	color: var(--danger);
-	background: var(--danger-soft);
-	border-color: transparent;
-}
-
 /* Trust the host never evaluated (the headless daemon): neutral, dashed —
    neither the unsigned warning nor a pass. */
-.view-ngwa .badge.t-unavailable {
-	border-style: dashed;
-}
 
 .view-ngwa .state {
 	font-size: var(--text-micro);
@@ -851,31 +542,6 @@
 	background: var(--live);
 	display: block;
 	flex: none;
-}
-
-.view-ngwa .state.s-disabled::before {
-	background: var(--fg-faint);
-}
-
-.view-ngwa .state.s-update::before {
-	background: var(--achievement);
-}
-
-.view-ngwa .state.s-broken::before,
-.view-ngwa .state.s-orphaned::before {
-	background: var(--danger);
-}
-
-/* Unreadable source banner */
-.view-ngwa .source-banner {
-	padding: var(--space-2) var(--space-3);
-	background: var(--danger-soft);
-	color: var(--danger);
-	font-size: var(--text-caption);
-	border-bottom: 1px solid var(--danger);
-	display: flex;
-	align-items: center;
-	gap: var(--space-2);
 }
 
 /* What this server does not run: a neutral note, not an error. */
@@ -921,87 +587,6 @@
 	font-weight: 500;
 }
 
-/* ══════════════════════════════════════════════════════════════════════════
-   Scopes Matrix (WP-16 / locked D-02)
-   ══════════════════════════════════════════════════════════════════════════ */
-.view-ngwa .mwrap {
-	flex: 1;
-	min-height: 0;
-	display: flex;
-}
-
-.view-ngwa .mcol {
-	flex: 1;
-	min-width: 0;
-	min-height: 0;
-	display: flex;
-	flex-direction: column;
-}
-
-.view-ngwa .mcol > .mscroll {
-	flex: 1 1 auto;
-	min-height: 0;
-	overflow: auto;
-}
-
-.view-ngwa .mscroll {
-	flex: 1;
-	min-width: 0;
-}
-
-.view-ngwa table.matrix {
-	width: 100%;
-	border-collapse: collapse;
-	font-size: var(--text-caption);
-}
-
-.view-ngwa table.matrix th,
-.view-ngwa table.matrix td {
-	border-bottom: 1px solid var(--border-soft);
-	padding: 0;
-}
-
-.view-ngwa table.matrix thead th {
-	position: sticky;
-	top: 0;
-	background: var(--bg-surface);
-	border-bottom: 1px solid var(--border);
-	height: 48px;
-	vertical-align: bottom;
-	text-align: center;
-	font-weight: 500;
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-	padding-bottom: 5px;
-	z-index: 1;
-}
-
-.view-ngwa table.matrix thead th.left {
-	text-align: left;
-	padding-left: var(--space-3);
-}
-
-.view-ngwa table.matrix thead th .colname {
-	display: block;
-	color: var(--fg);
-	font-size: var(--text-caption);
-}
-
-.view-ngwa table.matrix thead th .colsub {
-	display: block;
-	font-size: 10px;
-	color: var(--fg-muted);
-	font-family: var(--font-mono);
-}
-
-.view-ngwa table.matrix thead th.eng {
-	box-shadow: inset 1px 0 0 var(--border);
-}
-
-.view-ngwa table.matrix tbody tr:hover {
-	background: var(--bg-surface);
-}
-
 .view-ngwa td.item {
 	padding: 0 var(--space-3);
 	height: 32px;
@@ -1018,74 +603,6 @@
 	width: 90px;
 }
 
-.view-ngwa td.cell.eng {
-	box-shadow: inset 1px 0 0 var(--border);
-}
-
-.view-ngwa .cellbtn {
-	width: 100%;
-	height: 32px;
-	display: grid;
-	place-items: center;
-	color: var(--fg-muted);
-	position: relative;
-	cursor: pointer;
-	background: transparent;
-	border: none;
-}
-
-.view-ngwa .cellbtn:hover {
-	background: var(--bg-raised);
-}
-
-.view-ngwa .cellbtn.on {
-	color: var(--live);
-}
-
-.view-ngwa .cellbtn.link {
-	color: var(--info);
-}
-
-.view-ngwa .cellbtn.conflict {
-	color: var(--danger);
-	background: var(--danger-soft);
-}
-
-.view-ngwa .cellbtn.open {
-	background: var(--primary-soft);
-	box-shadow: inset 0 0 0 1px var(--primary);
-}
-
-.view-ngwa .cellbtn.inert {
-	opacity: 0.45;
-	cursor: not-allowed;
-}
-
-.view-ngwa .sidenote {
-	width: 320px;
-	flex: none;
-	border-left: 1px solid var(--border);
-	background: var(--bg-surface);
-	padding: var(--space-3);
-	min-height: 0;
-	overflow-y: auto;
-}
-
-.view-ngwa .legend {
-	display: flex;
-	flex-direction: column;
-	gap: 6px;
-	margin-top: var(--space-2);
-}
-
-.view-ngwa .legend div {
-	display: flex;
-	align-items: center;
-	gap: var(--space-2);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-}
-
 .view-ngwa .mfoot {
 	flex: none;
 	display: flex;
@@ -1096,73 +613,6 @@
 	font-size: var(--text-micro);
 	color: var(--fg-muted);
 	background: var(--bg-surface);
-}
-
-/* ══════════════════════════════════════════════════════════════════════════
-   Health Surface (WP-16 / locked D-02)
-   ══════════════════════════════════════════════════════════════════════════ */
-/* The page scrolls as a whole. The scroller is a separate box so the grid
-   itself has no definite height: with one, the auto rows were sized down to
-   the panels' zero minimum (`.panel` is overflow:hidden) and every panel was
-   clipped at a fixed height with its last rows unreachable. */
-.view-ngwa .hscroll {
-	flex: 1;
-	min-height: 0;
-	overflow-y: auto;
-	overflow-x: hidden;
-}
-
-.view-ngwa .hgrid {
-	padding: var(--space-3);
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-	grid-auto-rows: auto;
-	gap: var(--space-3) var(--space-4);
-	align-content: start;
-	align-items: start;
-}
-
-.view-ngwa .panel {
-	border: 1px solid var(--border-soft);
-	border-radius: var(--radius-md);
-	background: var(--bg-surface);
-	overflow: hidden;
-}
-
-.view-ngwa .panel > h3 {
-	height: 28px;
-	display: flex;
-	align-items: center;
-	gap: var(--space-2);
-	padding: 0 var(--space-3);
-	border-bottom: 1px solid var(--border-soft);
-	font-size: var(--text-micro);
-	font-weight: 600;
-	letter-spacing: 0.1em;
-	text-transform: uppercase;
-	color: var(--fg-muted);
-	background: var(--bg-raised);
-}
-
-.view-ngwa .panel > h3 .n {
-	margin-left: auto;
-	font-family: var(--font-mono);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-	letter-spacing: 0;
-	text-transform: none;
-}
-
-.view-ngwa .panel > h3 .n.bad {
-	color: var(--danger);
-}
-
-.view-ngwa .panel > h3 .n.ok {
-	color: var(--live);
-}
-
-.view-ngwa .panel > h3 .n.warn {
-	color: var(--achievement);
 }
 
 .view-ngwa .hrow {
@@ -1208,16 +658,6 @@
 	overflow-wrap: anywhere;
 }
 
-.view-ngwa .hrow > .hico {
-	color: var(--danger);
-	align-self: flex-start;
-	margin-top: 2px;
-}
-
-.view-ngwa .hrow[data-row="unsigned"] > .hico {
-	color: var(--achievement);
-}
-
 /* Inline actions on the right (D-02). They wrap inside their own column
    instead of pushing the row wider than its panel. */
 .view-ngwa .hrow .acts {
@@ -1230,90 +670,12 @@
 	flex-wrap: wrap;
 }
 
-.view-ngwa .panelfoot {
-	display: flex;
-	align-items: center;
-	flex-wrap: wrap;
-	gap: var(--space-2);
-	padding: var(--space-2) var(--space-3);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-	border-top: 1px solid var(--border-soft);
-}
-
-.view-ngwa .panelfoot .grow {
-	flex: 1;
-	min-width: 0;
-}
-
-/* Narrow panes stack the panels (design `.leaf.mid .hgrid`). */
-@container pane-leaf (max-width: 819px) {
-	.view-ngwa .hgrid {
-		grid-template-columns: minmax(0, 1fr);
-	}
-}
-
-.view-ngwa .auditline {
-	grid-column: 1 / -1;
-	display: flex;
-	align-items: center;
-	gap: var(--space-2);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-	padding-top: var(--space-1);
-	border-top: 1px solid var(--border-soft);
-	margin-top: var(--space-1);
-}
-
 /* ══════════════════════════════════════════════════════════════════════════
    WP-16a — matrix popover, confirm, status, health sub-lists (tokens only)
    ══════════════════════════════════════════════════════════════════════════ */
 .view-ngwa .cellwrap {
 	position: relative;
 	width: 100%;
-}
-
-.view-ngwa .cellbtn {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-}
-
-.view-ngwa .cellbtn.no {
-	opacity: 0.45;
-}
-
-.view-ngwa .cellbtn .cellver {
-	font-family: var(--font-mono);
-	font-size: 10px;
-	margin-left: 3px;
-}
-
-.view-ngwa .cellbtn:focus-visible {
-	outline: none;
-	box-shadow: inset 0 0 0 2px var(--primary);
-}
-
-.view-ngwa .mk-on {
-	color: var(--live);
-}
-
-.view-ngwa .mk-link {
-	color: var(--info);
-}
-
-.view-ngwa .mk-conflict {
-	color: var(--danger);
-}
-
-.view-ngwa table.matrix thead th.active .colname {
-	color: var(--primary);
-}
-
-.view-ngwa table.matrix thead th .enall {
-	height: 20px;
-	padding: 0 6px;
-	margin-top: 3px;
 }
 
 .view-ngwa .cellpop {
@@ -1387,90 +749,16 @@
 }
 
 .view-ngwa .cellpop .msep {
+	border: 0;
 	height: 1px;
 	margin: var(--space-1) 0;
 	background: var(--border-soft);
 }
 
-.view-ngwa .mstatus {
-	flex: none;
-	padding: var(--space-1) var(--space-3);
-	font-size: var(--text-micro);
-	border-top: 1px solid var(--border-soft);
-	color: var(--fg-muted);
-}
 
-.view-ngwa .mstatus.err,
-.view-ngwa .herr {
-	color: var(--danger);
-}
 
-.view-ngwa .sidenote .subhead {
-	margin: var(--space-3) 0 var(--space-2);
-	font-size: var(--text-micro);
-	font-weight: 600;
-	letter-spacing: 0.1em;
-	text-transform: uppercase;
-	color: var(--fg-muted);
-}
 
-.view-ngwa .sidenote .subhead.first {
-	margin-top: 0;
-}
 
-.view-ngwa .sidenote .snote {
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-	padding: var(--space-2);
-	background: var(--bg-raised);
-	border-radius: var(--radius-sm);
-}
-
-.view-ngwa .sidenote .snote.warn {
-	color: var(--warning);
-}
-
-.view-ngwa .sidenote .note {
-	margin-top: var(--space-3);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-	line-height: 1.5;
-}
-
-.view-ngwa .conflictbox {
-	display: flex;
-	gap: var(--space-2);
-	padding: var(--space-2);
-	margin-bottom: var(--space-2);
-	border: 1px solid var(--danger-soft);
-	border-radius: var(--radius-md);
-	background: var(--bg-raised);
-	color: var(--danger);
-}
-
-.view-ngwa .conflictbox .txt {
-	color: var(--fg);
-	min-width: 0;
-}
-
-.view-ngwa .conflictbox .t1 {
-	display: block;
-	font-size: var(--text-caption);
-}
-
-.view-ngwa .conflictbox .t2 {
-	display: block;
-	margin-top: 2px;
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-	line-height: 1.45;
-}
-
-.view-ngwa .conflictbox .acts {
-	display: flex;
-	gap: var(--space-1);
-	margin-top: var(--space-2);
-}
 
 .view-ngwa .chip.danger:not([disabled]),
 [data-ngwa-confirm] .chip.danger:not([disabled]) {
@@ -1498,43 +786,9 @@
 	word-break: break-all;
 }
 
-.view-ngwa .panel:focus-visible {
-	outline: none;
-	box-shadow: 0 0 0 2px var(--primary);
-}
-
-.view-ngwa .hsub {
-	display: flex;
-	align-items: center;
-	gap: var(--space-2);
-	padding: var(--space-1) var(--space-3);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-	background: var(--bg-sunken);
-	border-bottom: 1px solid var(--border-soft);
-}
-
-.view-ngwa .hsub .rt {
-	margin-left: auto;
-	display: flex;
-	gap: var(--space-1);
-}
-
 /* No max-height: a panel lists every row and grows; the page scrolls. */
 .view-ngwa .hlist {
 	display: block;
-}
-
-.view-ngwa .panel > .hlist + .hlist,
-.view-ngwa .panel > .hlist + .hnote,
-.view-ngwa .panel > .hnote + .hlist {
-	border-top: 1px solid var(--border-soft);
-}
-
-.view-ngwa .hnote {
-	padding: var(--space-2) var(--space-3);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
 }
 
 .view-ngwa .tag {
@@ -1558,150 +812,6 @@
 	border-color: var(--info);
 }
 
-.view-ngwa .hlog {
-	margin: 0 var(--space-3) var(--space-2);
-	padding: var(--space-2);
-	max-height: 200px;
-	overflow: auto;
-	font-family: var(--font-mono);
-	font-size: var(--text-micro);
-	white-space: pre-wrap;
-	background: var(--bg-sunken);
-	border-radius: var(--radius-sm);
-}
-
-.view-ngwa .auditline .ok {
-	color: var(--live);
-}
-
-/* ── Item Detail Full Pane (WP-17 / D-08) ── */
-.view-ngwa-detail {
-	background: var(--bg-surface);
-}
-
-.view-ngwa .idheader {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	padding: var(--space-3) var(--space-4);
-	border-bottom: 1px solid var(--border);
-	background: var(--bg-raised);
-	gap: var(--space-3);
-}
-
-.view-ngwa .idheader-left {
-	display: flex;
-	align-items: center;
-	gap: var(--space-3);
-	min-width: 0;
-}
-
-.view-ngwa .idmark {
-	width: 36px;
-	height: 36px;
-	display: grid;
-	place-items: center;
-	border: 1px solid var(--border);
-	border-radius: var(--radius-md);
-	background: var(--bg-sunken);
-	color: var(--fg-muted);
-	flex: none;
-}
-
-.view-ngwa .idtitles {
-	min-width: 0;
-}
-
-.view-ngwa .idtitle-line {
-	display: flex;
-	align-items: center;
-	gap: var(--space-2);
-}
-
-.view-ngwa .idtitle-line h1 {
-	font-size: var(--text-heading, 1.15rem);
-	font-weight: 600;
-	margin: 0;
-	color: var(--fg);
-}
-
-.view-ngwa .vbadge {
-	font-family: var(--font-mono);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-	padding: 1px 6px;
-	border-radius: var(--radius-sm);
-	background: var(--bg-sunken);
-	border: 1px solid var(--border-soft);
-}
-
-.view-ngwa .idmeta-line {
-	display: flex;
-	align-items: center;
-	gap: var(--space-1);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-	margin-top: 2px;
-}
-
-.view-ngwa .idheader-acts {
-	display: flex;
-	align-items: center;
-	gap: var(--space-2);
-	flex-wrap: wrap;
-}
-
-.view-ngwa .idtabs {
-	display: flex;
-	align-items: center;
-	gap: var(--space-1);
-	padding: 0 var(--space-4);
-	border-bottom: 1px solid var(--border);
-	background: var(--bg-raised);
-	flex: none;
-}
-
-.view-ngwa .idtab {
-	padding: var(--space-2) var(--space-3);
-	font-size: var(--text-caption);
-	color: var(--fg-muted);
-	border: none;
-	background: transparent;
-	border-bottom: 2px solid transparent;
-	cursor: pointer;
-	font-weight: 500;
-}
-
-.view-ngwa .idtab:hover {
-	color: var(--fg);
-}
-
-.view-ngwa .idtab.on {
-	color: var(--primary);
-	border-bottom-color: var(--primary);
-}
-
-.view-ngwa .idbody {
-	padding: var(--space-4);
-	overflow-y: auto;
-}
-
-.view-ngwa .idinner {
-	max-width: 840px;
-}
-
-.view-ngwa .iddesc {
-	font-size: var(--text-body);
-	color: var(--fg-muted);
-	margin: 0 0 var(--space-4);
-	line-height: 1.5;
-}
-
-.view-ngwa .cempty {
-	padding: var(--space-2) var(--space-3);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-}
 
 /* ── Trust Sheet Modal (WP-18 / D-07) ── */
 .trust-overlay {
@@ -1763,129 +873,12 @@
 	background: var(--bg-surface);
 }
 
-/* Ngwa Create Surface (WP-24 / locked D-02) */
-.ngwa-create-container {
-	flex: 1;
-	min-height: 0;
-	display: flex;
-	flex-direction: column;
-	background: var(--bg-base);
-	color: var(--fg);
-}
-
-.ngwa-create-subhead {
-	height: 32px;
-	flex: none;
-	background: var(--bg-surface);
-	border-bottom: 1px solid var(--border);
-}
-
-.ngwa-create-kinds-col {
-	background: var(--bg-surface);
-	border-right: 1px solid var(--border);
-}
-
-.ngwa-create-form-col {
-	background: var(--bg-base);
-}
-
-.ngwa-create-preview-col {
-	background: var(--bg-surface);
-	border-left: 1px solid var(--border);
-}
 
 /* ── Store install sheet (D-02, frame-workbench-v4.html `.sheetfoot`,
    `.kola`, `.consent*`, and the atoms the sheet shares with the pane body).
    Scoped to the Store's rows, strip and sheet so the Installed detail's
    app-kit `.btn` stays untouched. */
-.view-ngwa .srow .btn,
-.view-ngwa .updates .btn,
-.view-ngwa .storesheet .btn {
-	height: var(--btn-h-sm);
-	padding: 0 var(--space-3);
-	border-radius: var(--radius-sm);
-	font-size: var(--text-micro);
-	font-weight: 500;
-	display: inline-flex;
-	align-items: center;
-	gap: var(--space-1);
-	border: 1px solid var(--border);
-	background: var(--bg-surface);
-	color: var(--fg-muted);
-	white-space: nowrap;
-	cursor: pointer;
-	transition:
-		background var(--motion-fast) var(--ease-calm),
-		border-color var(--motion-fast) var(--ease-calm),
-		color var(--motion-fast) var(--ease-calm);
-}
 
-.view-ngwa .srow .btn:hover:not(:disabled),
-.view-ngwa .updates .btn:hover:not(:disabled),
-.view-ngwa .storesheet .btn:hover:not(:disabled) {
-	background: var(--bg-raised);
-	color: var(--fg);
-	border-color: var(--border-strong);
-}
-
-.view-ngwa .srow .btn:active:not(:disabled),
-.view-ngwa .storesheet .btn:active:not(:disabled) {
-	transform: translateY(1px);
-}
-
-.view-ngwa .srow .btn.primary,
-.view-ngwa .storesheet .btn.primary {
-	background: var(--primary);
-	border-color: var(--primary);
-	color: var(--primary-fg);
-}
-
-.view-ngwa .srow .btn.primary:hover:not(:disabled),
-.view-ngwa .storesheet .btn.primary:hover:not(:disabled) {
-	background: color-mix(in srgb, var(--primary) 82%, var(--fg));
-	border-color: color-mix(in srgb, var(--primary) 82%, var(--fg));
-	color: var(--primary-fg);
-}
-
-.view-ngwa .storesheet .btn.ghost {
-	background: transparent;
-}
-
-.view-ngwa .storesheet .btn.lg {
-	height: var(--btn-h);
-	padding: 0 var(--space-4);
-	font-size: var(--text-caption);
-}
-
-.view-ngwa .storesheet .btn.lg.caret {
-	padding: 0 var(--space-2);
-}
-
-.view-ngwa .storesheet .btn[disabled] {
-	opacity: 0.45;
-	cursor: not-allowed;
-	background: transparent;
-	border-color: var(--border-soft);
-	color: var(--fg-faint);
-}
-
-/* loading — an ember pulse inside the control, never a spinner */
-.view-ngwa .storesheet .btn[aria-busy="true"] {
-	color: var(--fg-muted);
-	position: relative;
-	cursor: progress;
-}
-
-.view-ngwa .storesheet .btn[aria-busy="true"]::after {
-	content: "";
-	position: absolute;
-	inset: 0;
-	border-radius: inherit;
-	background: var(--ember);
-	opacity: 0.12;
-	animation: ngwa-emberpulse 1.4s var(--ease-calm) infinite;
-	pointer-events: none;
-}
 
 @keyframes ngwa-emberpulse {
 	0%,
@@ -1897,110 +890,6 @@
 	}
 }
 
-.view-ngwa .storesheet .emberbar {
-	display: inline-flex;
-	align-items: center;
-	gap: var(--space-2);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-}
-
-.view-ngwa .storesheet .emberbar i {
-	width: 7px;
-	height: 7px;
-	border-radius: var(--radius-pill);
-	background: var(--ember);
-	animation: ngwa-emberpulse 1.4s var(--ease-calm) infinite;
-	flex: none;
-	opacity: 0.9;
-}
-
-.view-ngwa .storesheet .iconbtn {
-	width: 26px;
-	height: 26px;
-	display: grid;
-	place-items: center;
-	border-radius: var(--radius-sm);
-	color: var(--fg-muted);
-	border: 1px solid transparent;
-	background: transparent;
-	cursor: pointer;
-}
-
-.view-ngwa .storesheet .iconbtn:hover:not(:disabled) {
-	background: var(--bg-raised);
-	color: var(--fg);
-}
-
-.view-ngwa .storesheet .dtitle .ico {
-	display: inline-flex;
-	color: var(--fg-muted);
-}
-
-.view-ngwa .storesheet .mono {
-	font-family: var(--font-mono);
-}
-
-.view-ngwa .storesheet .note {
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-	line-height: var(--lead-body-sm);
-}
-
-.view-ngwa .storesheet .note.bad {
-	color: var(--danger);
-}
-
-.view-ngwa .storesheet .subhead {
-	font-size: var(--text-micro);
-	font-weight: 600;
-	letter-spacing: 0.1em;
-	text-transform: uppercase;
-	color: var(--fg-muted);
-	margin: var(--space-4) 0 var(--space-1);
-}
-
-.view-ngwa .storesheet .subhead.first {
-	margin-top: 0;
-}
-
-.view-ngwa .storesheet .drow .val.mono {
-	font-size: var(--text-micro);
-}
-
-.view-ngwa .storesheet .yes {
-	color: var(--on-live, var(--live));
-}
-
-.view-ngwa .storesheet .no {
-	color: var(--fg-muted);
-}
-
-.view-ngwa .storesheet .warn {
-	color: var(--on-achievement, var(--achievement));
-}
-
-.view-ngwa .sheetbody .consent {
-	padding: 3px 0;
-}
-
-.view-ngwa .sheetfoot {
-	flex: none;
-	padding: var(--space-3);
-	border-top: 1px solid var(--border);
-	display: flex;
-	gap: var(--space-2);
-	align-items: center;
-	background: var(--bg-raised);
-	flex-wrap: wrap;
-}
-
-.view-ngwa .sheetfoot .installsplit {
-	position: relative;
-	display: inline-flex;
-	gap: var(--space-1);
-}
-
 /* In the sheet foot the scope menu opens upward, over the sheet body. */
 .view-ngwa .cellpop.storepop.up {
 	top: auto;
@@ -2009,175 +898,21 @@
 	margin-bottom: 4px;
 }
 
-.view-ngwa .kola {
-	font-family: var(--font-display);
-	font-size: var(--text-h4);
-	font-weight: 600;
-	color: var(--on-achievement, var(--achievement));
-	letter-spacing: -0.01em;
-}
 
-.view-ngwa .consent {
-	display: flex;
-	align-items: flex-start;
-	gap: var(--space-2);
-	padding: var(--space-1) 0;
-	border-bottom: 1px solid var(--border-soft);
-	font-size: var(--text-caption);
-}
 
-.view-ngwa .consent:last-of-type {
-	border-bottom: 0;
-}
 
-.view-ngwa .consent .b {
-	color: var(--fg);
-	font-family: var(--font-mono);
-	font-size: var(--text-micro);
-}
 
-.view-ngwa .consent .d {
-	color: var(--fg-muted);
-	font-size: var(--text-micro);
-	line-height: 1.45;
-}
 
-.view-ngwa .consent label {
-	display: flex;
-	gap: var(--space-2);
-	align-items: flex-start;
-	cursor: pointer;
-}
 
-.view-ngwa .consent input[type="checkbox"] {
-	appearance: none;
-	width: 14px;
-	height: 14px;
-	flex: none;
-	margin-top: 2px;
-	border: 1px solid var(--border-strong);
-	border-radius: var(--radius-xs);
-	background: var(--bg-sunken);
-	display: grid;
-	place-items: center;
-	cursor: pointer;
-}
 
-.view-ngwa .consent input[type="checkbox"]:hover {
-	border-color: var(--achievement);
-}
 
-.view-ngwa .consent input[type="checkbox"]:checked {
-	background: var(--achievement);
-	border-color: var(--achievement);
-}
 
-.view-ngwa .consent input[type="checkbox"]:checked::after {
-	content: "";
-	width: 8px;
-	height: 5px;
-	border-left: 2px solid var(--bg-sunken);
-	border-bottom: 2px solid var(--bg-sunken);
-	transform: rotate(-45deg) translate(1px, -1px);
-}
 
-.view-ngwa .consentnote {
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-	margin-top: var(--space-2);
-}
 
-.view-ngwa .updates .btn[disabled] {
-	opacity: 0.6;
-	cursor: progress;
-}
 
-/* An update held back for new permissions: not a failure, a next step. */
-.view-ngwa .updates .updappr {
-	align-self: center;
-	display: inline-flex;
-	align-items: center;
-	gap: var(--space-1);
-	color: var(--warning);
-	font-size: var(--text-micro);
-}
 
-.view-ngwa .updates .upderr {
-	align-self: center;
-	color: var(--danger);
-	font-size: var(--text-micro);
-	max-width: 48ch;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
 
-.view-ngwa .srow .btn[disabled] {
-	opacity: 0.6;
-	cursor: not-allowed;
-}
 
-/* Updates review dialog — portalled outside .view-ngwa. */
-[data-updates-review] .drow {
-	display: flex;
-	align-items: center;
-	gap: var(--space-2);
-	min-height: 28px;
-	padding: var(--space-1) 0;
-	border-bottom: 1px solid var(--border-soft);
-	font-size: var(--text-caption);
-}
-
-[data-updates-review] .drow .k2 {
-	flex: 1;
-	min-width: 0;
-	color: var(--fg);
-	font-family: var(--font-mono);
-	font-size: var(--text-micro);
-}
-
-[data-updates-review] .drow .val {
-	font-family: var(--font-mono);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-}
-
-[data-updates-review] .note {
-	margin-top: var(--space-2);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-}
-
-[data-updates-review] .chip.on {
-	background: var(--primary);
-	border-color: var(--primary);
-	color: var(--primary-fg);
-}
-
-/* Narrow panes: the Store split stacks instead of squeezing (design
-   `.leaf.mid` < 820px, `.leaf.tight` < 330px — here as container queries
-   on the pane leaf's real width). */
-@container pane-leaf (max-width: 819px) {
-	.view-ngwa .storesplit {
-		flex-direction: column;
-	}
-	.view-ngwa .storesplit > .listcol {
-		min-height: 0;
-	}
-	.view-ngwa .storesplit > .storesheet {
-		width: auto;
-		min-width: 0;
-		flex: 0 0 52%;
-		border-left: 0;
-		border-top: 1px solid var(--border);
-	}
-}
-
-@container pane-leaf (max-width: 329px) {
-	.view-ngwa .storesplit > .storesheet {
-		display: none;
-	}
-}
 
 /* ══════════════════════════════════════════════════════════════════════════
    Installed actions (D-02 .dacts pickers + row context menu)
@@ -2242,17 +977,6 @@
 	background: var(--bg-raised);
 }
 
-/* ══════════════════════════════════════════════════════════════════════════
-   R57 · D-02 addendum — git / npx primitives in the Store, and the Installed
-   Update / Remove confirms for them (frame-workbench-v4.html, `R57` CSS).
-   Catalog rows reuse .srow; Add from URL reuses the sheet column, .consent
-   and the pieces below.
-   ══════════════════════════════════════════════════════════════════════════ */
-.view-ngwa .srcchip {
-	font-family: var(--font-mono);
-}
-
-.view-ngwa .facetbar .btn.addurl,
 .view-ngwa [data-slist] .empty .btn {
 	flex: none;
 	height: var(--btn-h-sm);
@@ -2270,166 +994,14 @@
 	cursor: pointer;
 }
 
-.view-ngwa .facetbar .btn.addurl:hover,
 .view-ngwa [data-slist] .empty .btn:hover {
 	background: var(--bg-raised);
 	color: var(--fg);
 	border-color: var(--border-strong);
 }
 
-.view-ngwa .facetbar .btn.addurl[aria-expanded="true"] {
-	background: var(--primary-soft);
-	border-color: var(--primary);
-	color: var(--fg);
-}
-
 .view-ngwa [data-slist] .empty .dacts {
 	margin-top: var(--space-2);
-}
-
-.view-ngwa .storesheet .bad {
-	color: var(--on-danger, var(--danger));
-}
-
-.view-ngwa .q2 {
-	margin-bottom: var(--space-3);
-}
-
-.view-ngwa .q2 .hint {
-	display: block;
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-	margin-top: var(--space-1);
-	line-height: 1.45;
-}
-
-.view-ngwa .storesheet .field {
-	margin-top: var(--space-2);
-	background: var(--bg-sunken);
-	border: 1px solid var(--border);
-	border-radius: var(--radius-sm);
-	padding: 0 var(--space-2);
-	height: var(--input-h, 30px);
-	display: flex;
-	align-items: center;
-	gap: var(--space-2);
-	color: var(--fg-muted);
-}
-
-.view-ngwa .storesheet .field:focus-within {
-	border-color: var(--primary);
-	box-shadow: 0 0 0 2px var(--primary-soft);
-}
-
-.view-ngwa .storesheet .field[aria-disabled="true"] {
-	opacity: 0.6;
-}
-
-.view-ngwa .storesheet .field input {
-	flex: 1;
-	min-width: 0;
-	font-size: var(--text-caption);
-	color: var(--fg);
-	font-family: var(--font-mono);
-	background: none;
-	border: 0;
-	outline: none;
-}
-
-.view-ngwa .storesheet .field .suffix {
-	font-family: var(--font-mono);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-}
-
-.view-ngwa .storesheet .seg {
-	display: inline-flex;
-	margin-top: var(--space-2);
-	border: 1px solid var(--border);
-	border-radius: var(--radius-sm);
-	overflow: hidden;
-}
-
-.view-ngwa .storesheet .seg button {
-	height: 26px;
-	padding: 0 var(--space-3);
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-	background: transparent;
-	border: 0;
-	border-right: 1px solid var(--border);
-	cursor: pointer;
-}
-
-.view-ngwa .storesheet .seg button:last-child {
-	border-right: 0;
-}
-
-.view-ngwa .storesheet .seg button:hover:not(:disabled) {
-	background: var(--bg-raised);
-	color: var(--fg);
-}
-
-.view-ngwa .storesheet .seg button.on {
-	background: var(--primary-soft);
-	color: var(--fg);
-}
-
-.view-ngwa .storesheet .seg button[disabled] {
-	opacity: 0.4;
-	cursor: not-allowed;
-}
-
-.view-ngwa .trustbox {
-	display: flex;
-	gap: var(--space-2);
-	align-items: flex-start;
-	padding: var(--space-2);
-	border: 1px solid var(--danger-soft);
-	border-radius: var(--radius-md);
-	background: var(--bg-raised);
-	margin-top: var(--space-1);
-}
-
-.view-ngwa .trustbox .ico {
-	color: var(--on-danger, var(--danger));
-	flex: none;
-	margin-top: 2px;
-}
-
-.view-ngwa .trustbox.ok {
-	border-color: var(--systemic-soft);
-}
-
-.view-ngwa .trustbox.ok .ico {
-	color: var(--on-live, var(--live));
-}
-
-.view-ngwa .trustbox.err {
-	border-color: var(--danger);
-}
-
-.view-ngwa .trustbox .t1 {
-	display: block;
-	font-size: var(--text-caption);
-	color: var(--fg);
-	font-weight: 500;
-}
-
-.view-ngwa .trustbox .t2 {
-	display: block;
-	font-size: var(--text-micro);
-	color: var(--fg-muted);
-	margin-top: 2px;
-	line-height: 1.5;
-}
-
-.view-ngwa .trustbox code,
-.view-ngwa .sheetbody code {
-	font-family: var(--font-mono);
-	font-size: var(--text-micro);
-	color: var(--on-achievement, var(--achievement));
-	word-break: break-word;
 }
 
 /* The Installed Update / Remove confirms are portalled outside .view-ngwa. */
@@ -2686,9 +1258,6 @@
 	align-items: flex-start;
 }
 
-.view-ngwa .iprog.failed .note {
-	white-space: normal;
-}
 
 .view-ngwa .iprog-toggle {
 	align-self: flex-start;
@@ -2738,6 +1307,90 @@
 	min-width: 0;
 }
 
-.view-ngwa .srow .iprog {
-	max-width: 240px;
+/* ── Confirmations and menus ── */
+
+/* What a confirmation says will happen, one fact a line. */
+.ngwa-confirm-body {
+	font-size: 13px;
+	line-height: 1.5;
+	color: var(--fg-muted);
+	text-align: left;
+}
+
+.ngwa-confirm-body > p:first-child {
+	color: var(--fg);
+}
+
+.ngwa-confirm-body dl.facts {
+	margin: var(--space-3) 0;
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-1);
+}
+
+.ngwa-confirm-body dl.facts > div {
+	display: flex;
+	justify-content: space-between;
+	gap: var(--space-4);
+}
+
+.ngwa-confirm-body dl.facts.stacked > div {
+	flex-direction: column;
+	gap: 0;
+}
+
+.ngwa-confirm-body dl.facts dt {
+	flex: none;
+}
+
+.ngwa-confirm-body dl.facts dd {
+	margin: 0;
+	min-width: 0;
+	color: var(--fg);
+}
+
+.ngwa-confirm-body dl.facts:not(.stacked) dd {
+	text-align: right;
+}
+
+[data-ngwa-confirm] .ngwa-confirm-body code {
+	font-size: 12px;
+	color: var(--fg);
+	overflow-wrap: anywhere;
+	word-break: normal;
+}
+
+.view-ngwa .cellpop {
+	min-width: 220px;
+	border-color: var(--edge);
+}
+
+.view-ngwa .cellpop.cellmenu {
+	left: 0;
+	transform: none;
+	z-index: 90;
+}
+
+.view-ngwa .cellpop .mitem {
+	padding: 6px var(--space-2);
+	font-size: 13px;
+}
+
+.view-ngwa .cellpop .mgroup,
+.view-ngwa .cellpop .msub,
+.view-ngwa .cellpop .mitem .mk {
+	font-size: 12px;
+}
+
+.view-ngwa .cellpop .mitem:focus-visible {
+	box-shadow: inset 0 0 0 2px var(--ring);
+}
+
+.view-ngwa .cellpop .mitem[disabled] {
+	color: var(--fg-muted);
+	opacity: 0.6;
+}
+
+.view-ngwa .cellpop .mitem.danger:not([disabled]) {
+	color: var(--danger-text);
 }

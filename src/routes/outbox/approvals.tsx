@@ -5,16 +5,8 @@
 // the status-bar count, ⌘K, the native menu and `pa-action-paused`.
 
 import { createFileRoute } from '@tanstack/react-router';
-import { CheckSquare } from 'lucide-react';
 import { OutboundDeepLink } from '@/shell/outbox-deeplink';
 
 export const Route = createFileRoute('/outbox/approvals')({
-	component: () => (
-		<OutboundDeepLink
-			view="approvals"
-			title="Outbox · Approvals"
-			description="Drafts waiting for your decision, in the Outbound app."
-			Icon={CheckSquare}
-		/>
-	),
+	component: () => <OutboundDeepLink view="approvals" title="Outbox" />,
 });

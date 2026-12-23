@@ -3,7 +3,12 @@
 //! `ikenga-pkgs/packages/engine/codex/src/portability.ts`.
 //!
 //! On-disk layout (ADR §1):
-//!   - MCP:       `~/.codex/config.toml` `[mcp_servers.ikenga.<slug>.<name>]`.
+//!   - MCP:       `~/.codex/config.toml` `[mcp_servers.ikenga-<slug>-<name>]`,
+//!                with the pkg's folder as its `cwd`: Codex would start it in
+//!                the project's, where the same relative path is another file.
+//!                Up to 0.32 the name had dots. That makes nested tables, and
+//!                Codex then refuses the whole file, so such a block is
+//!                replaced wherever it is met.
 //!                Long-lived servers do NOT receive a `disabled` key here
 //!                (ADR-013 §7 OQ#4 — Codex rejects unknown keys; the kernel
 //!                supervises long-lived stdio children itself).
@@ -38,7 +43,7 @@
 //!   See: https://developers.openai.com/codex/mcp (`env_vars` schema).
 //!
 //! Idempotency for MCP entries is hand-rolled text-block matching, scoped
-//! exactly to the `[mcp_servers.ikenga.<slug>.<name>]` shape we emit. No
+//! exactly to the `[mcp_servers.ikenga-<slug>-<name>]` shape we emit. No
 //! full TOML parsing — matches the TS adapter and keeps zero deps.
 
 use std::path::{Path, PathBuf};
@@ -280,17 +285,37 @@ impl CodexAdapter {
         Ok(out)
     }
 
-    /// Emit one `[mcp_servers.ikenga.<slug>.<name>]` block. The caller has
+    /// The server's table. Codex takes letters, digits, `-` and `_` in a name.
+    fn table_name(pkg_slug: &str, server_name: &str) -> String {
+        let name: String = format!("ikenga-{pkg_slug}-{server_name}")
+            .chars()
+            .map(|c| match c {
+                c if c.is_ascii_alphanumeric() || c == '_' => c,
+                _ => '-',
+            })
+            .collect();
+        format!("mcp_servers.{name}")
+    }
+
+    /// `toml` without the block an earlier version wrote for this server.
+    fn without_old_block(toml: &str, pkg_slug: &str, server_name: &str) -> Option<String> {
+        let old = format!("[mcp_servers.ikenga.{pkg_slug}.{server_name}]");
+        let (start, end) = Self::find_block_range(toml, &old)?;
+        Some(format!("{}{}", &toml[..start], &toml[end..]))
+    }
+
+    /// Emit one `[mcp_servers.ikenga-<slug>-<name>]` block. The caller has
     /// already partitioned env into the literal subtable + the env_vars
     /// allowlist. Returns the block plus the table-header string for
     /// idempotency search.
     fn emit_mcp_block(
         pkg_slug: &str,
         server: &McpServer,
+        folder: Option<&Path>,
         env_table: &[(&String, &String)],
         env_vars_allowlist: &[String],
     ) -> (String, String) {
-        let table_name = format!("mcp_servers.ikenga.{pkg_slug}.{}", server.name);
+        let table_name = Self::table_name(pkg_slug, &server.name);
         let table_header = format!("[{table_name}]");
         let mut out = String::new();
         out.push_str(&table_header);
@@ -306,6 +331,10 @@ impl CodexAdapter {
             .collect::<Vec<_>>()
             .join(", ");
         out.push_str(&format!("args = [{args_str}]\n"));
+        if let Some(folder) = folder {
+            let folder = quote_toml_string(&folder.to_string_lossy());
+            out.push_str(&format!("cwd = {folder}\n"));
+        }
         if !env_vars_allowlist.is_empty() {
             let mut sorted: Vec<&String> = env_vars_allowlist.iter().collect();
             sorted.sort();
@@ -331,6 +360,90 @@ impl CodexAdapter {
             }
         }
         (out, table_header)
+    }
+
+    /// Write `server`'s block, or leave the file alone when it is there.
+    fn register(
+        server: &McpServer,
+        pkg_slug: &str,
+        folder: Option<&Path>,
+    ) -> Result<InstallReport> {
+        if server.name.is_empty() {
+            return Err(anyhow!("mcp server has empty name"));
+        }
+        if server.command.is_empty() {
+            return Err(anyhow!("mcp server '{}' has empty command", server.name));
+        }
+
+        let (env_table, env_vars_allowlist, refuse_warnings, info_warnings) =
+            Self::partition_env(server);
+        if !refuse_warnings.is_empty() {
+            return Ok(InstallReport {
+                wrote: Vec::new(),
+                skipped: Vec::new(),
+                warnings: refuse_warnings,
+            });
+        }
+
+        let (block, table_header) =
+            Self::emit_mcp_block(pkg_slug, server, folder, &env_table, &env_vars_allowlist);
+        let dest = Self::config_path()?;
+        let mut existing = Self::read_file_or_empty(&dest)?;
+        let mut mended = false;
+        if let Some(rest) = Self::without_old_block(&existing, pkg_slug, &server.name) {
+            existing = rest;
+            mended = true;
+        }
+        let entry_ref = format!(
+            "{}#{}",
+            dest.display(),
+            &table_header[1..table_header.len() - 1]
+        );
+
+        if let Some((start, end)) = Self::find_block_range(&existing, &table_header) {
+            let current = &existing[start..end];
+            // Normalize trailing whitespace for byte-stable idempotency.
+            let cur_trim = current.trim_end_matches(|c: char| c.is_whitespace());
+            let new_trim = block.trim_end_matches(|c: char| c.is_whitespace());
+            if cur_trim == new_trim && !mended {
+                return Ok(InstallReport {
+                    wrote: Vec::new(),
+                    skipped: vec![entry_ref],
+                    warnings: info_warnings,
+                });
+            }
+            let mut merged = String::with_capacity(existing.len() + block.len());
+            merged.push_str(&existing[..start]);
+            merged.push_str(&block);
+            let after = &existing[end..];
+            if !after.is_empty() && !after.starts_with('\n') {
+                merged.push('\n');
+            }
+            merged.push_str(after);
+            Self::atomic_write(&dest, &merged)?;
+            return Ok(InstallReport {
+                wrote: vec![entry_ref],
+                skipped: Vec::new(),
+                warnings: info_warnings,
+            });
+        }
+
+        // Append. Ensure separation from existing content.
+        let mut merged = existing.clone();
+        if !merged.is_empty() && !merged.ends_with("\n\n") {
+            if merged.ends_with('\n') {
+                merged.push('\n');
+            } else {
+                merged.push_str("\n\n");
+            }
+        }
+        merged.push_str(&block);
+        Self::atomic_write(&dest, &merged)?;
+        Ok(InstallReport {
+            wrote: vec![entry_ref],
+            skipped: Vec::new(),
+            warnings: info_warnings,
+        })
     }
 
     /// Partition a manifest env block into the literal `.env` subtable
@@ -481,77 +594,18 @@ impl EngineAdapter for CodexAdapter {
         _pkg_id: &str,
         pkg_slug: &str,
     ) -> Result<InstallReport> {
-        if server.name.is_empty() {
-            return Err(anyhow!("mcp server has empty name"));
-        }
-        if server.command.is_empty() {
-            return Err(anyhow!("mcp server '{}' has empty command", server.name));
-        }
+        Self::register(server, pkg_slug, None)
+    }
 
-        let (env_table, env_vars_allowlist, refuse_warnings, info_warnings) =
-            Self::partition_env(server);
-        if !refuse_warnings.is_empty() {
-            return Ok(InstallReport {
-                wrote: Vec::new(),
-                skipped: Vec::new(),
-                warnings: refuse_warnings,
-            });
-        }
-
-        let (block, table_header) =
-            Self::emit_mcp_block(pkg_slug, server, &env_table, &env_vars_allowlist);
-        let dest = Self::config_path()?;
-        let existing = Self::read_file_or_empty(&dest)?;
-        let entry_ref = format!(
-            "{}#{}",
-            dest.display(),
-            &table_header[1..table_header.len() - 1]
-        );
-
-        if let Some((start, end)) = Self::find_block_range(&existing, &table_header) {
-            let current = &existing[start..end];
-            // Normalize trailing whitespace for byte-stable idempotency.
-            let cur_trim = current.trim_end_matches(|c: char| c.is_whitespace());
-            let new_trim = block.trim_end_matches(|c: char| c.is_whitespace());
-            if cur_trim == new_trim {
-                return Ok(InstallReport {
-                    wrote: Vec::new(),
-                    skipped: vec![entry_ref],
-                    warnings: info_warnings,
-                });
-            }
-            let mut merged = String::with_capacity(existing.len() + block.len());
-            merged.push_str(&existing[..start]);
-            merged.push_str(&block);
-            let after = &existing[end..];
-            if !after.is_empty() && !after.starts_with('\n') {
-                merged.push('\n');
-            }
-            merged.push_str(after);
-            Self::atomic_write(&dest, &merged)?;
-            return Ok(InstallReport {
-                wrote: vec![entry_ref],
-                skipped: Vec::new(),
-                warnings: info_warnings,
-            });
-        }
-
-        // Append. Ensure separation from existing content.
-        let mut merged = existing.clone();
-        if !merged.is_empty() && !merged.ends_with("\n\n") {
-            if merged.ends_with('\n') {
-                merged.push('\n');
-            } else {
-                merged.push_str("\n\n");
-            }
-        }
-        merged.push_str(&block);
-        Self::atomic_write(&dest, &merged)?;
-        Ok(InstallReport {
-            wrote: vec![entry_ref],
-            skipped: Vec::new(),
-            warnings: info_warnings,
-        })
+    fn register_mcp_server_in(
+        &self,
+        server: &McpServer,
+        _pkg_id: &str,
+        pkg_slug: &str,
+        folder: &Path,
+    ) -> Result<InstallReport> {
+        let folder = Some(folder).filter(|f| !f.as_os_str().is_empty());
+        Self::register(server, pkg_slug, folder)
     }
 
     fn unregister_mcp_server(
@@ -574,13 +628,15 @@ impl EngineAdapter for CodexAdapter {
                 return Ok(());
             }
         };
-        let table_header = format!("[mcp_servers.ikenga.{pkg_slug}.{server_name}]");
-        let Some((start, end)) = Self::find_block_range(&existing, &table_header) else {
+        let mut merged = Self::without_old_block(&existing, pkg_slug, server_name)
+            .unwrap_or_else(|| existing.clone());
+        let table_header = format!("[{}]", Self::table_name(pkg_slug, server_name));
+        if let Some((start, end)) = Self::find_block_range(&merged, &table_header) {
+            merged.replace_range(start..end, "");
+        }
+        if merged == existing {
             return Ok(());
-        };
-        let mut merged = String::with_capacity(existing.len());
-        merged.push_str(&existing[..start]);
-        merged.push_str(&existing[end..]);
+        }
         // Collapse triple-blank runs from joining.
         while merged.contains("\n\n\n") {
             merged = merged.replace("\n\n\n", "\n\n");
@@ -882,7 +938,7 @@ mod tests {
 
         let path = CodexAdapter::config_path().unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
-        assert!(raw.contains("[mcp_servers.ikenga.com-example-foo.royalti-cms]"));
+        assert!(raw.contains("[mcp_servers.ikenga-com-example-foo-royalti-cms]"));
         assert!(raw.contains("command = \"bun\""));
         assert!(raw.contains("args = [\"serve\"]"));
 
@@ -919,7 +975,7 @@ mod tests {
         // (every env entry was a secret placeholder → all routed to allowlist).
         let raw = std::fs::read_to_string(CodexAdapter::config_path().unwrap()).unwrap();
         assert!(raw.contains("env_vars = [\"EXA_API_KEY\"]"));
-        assert!(!raw.contains("[mcp_servers.ikenga.p.exa.env]"));
+        assert!(!raw.contains("[mcp_servers.ikenga-p-exa.env]"));
     }
 
     #[test]
@@ -939,7 +995,7 @@ mod tests {
         assert_eq!(report.wrote.len(), 1);
         let raw = std::fs::read_to_string(CodexAdapter::config_path().unwrap()).unwrap();
         assert!(raw.contains("env_vars = [\"FOO_API_KEY\"]"));
-        assert!(raw.contains("[mcp_servers.ikenga.svc.svc.env]"));
+        assert!(raw.contains("[mcp_servers.ikenga-svc-svc.env]"));
         assert!(raw.contains("PLAIN_DEBUG = \"1\""));
         assert!(
             !raw.contains("FOO_API_KEY ="),
@@ -1096,12 +1152,52 @@ mod tests {
         let s = server("mine", "bun", &[]);
         adapter.register_mcp_server(&s, "p", "p").unwrap();
         let after_register = std::fs::read_to_string(&path).unwrap();
-        assert!(after_register.contains("[mcp_servers.ikenga.p.mine]"));
+        assert!(after_register.contains("[mcp_servers.ikenga-p-mine]"));
 
         adapter.unregister_mcp_server("mine", "p", "p").unwrap();
         let final_content = std::fs::read_to_string(&path).unwrap();
         assert!(final_content.contains("[user]"));
         assert!(final_content.contains("[mcp_servers.user-thing]"));
-        assert!(!final_content.contains("[mcp_servers.ikenga.p.mine]"));
+        assert!(!final_content.contains("[mcp_servers.ikenga-p-mine]"));
+    }
+
+    /// A name with dots nests its table, and Codex then refuses the file.
+    #[test]
+    fn each_server_is_a_table_of_its_own_in_its_folder() {
+        let _g = test_lock();
+        let _h = HomeGuard::new();
+        let adapter = CodexAdapter::new();
+        let path = CodexAdapter::config_path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // What earlier versions wrote, between things of the person's.
+        std::fs::write(
+            &path,
+            "model = \"m\"\n\n[mcp_servers.ikenga.p-q.a.b]\ncommand = \"bun\"\nargs = []\n\n\
+             [mcp_servers.ikenga.p-q.a.b.env]\nX = \"1\"\n\n[mcp_servers.mine]\ncommand = \"echo\"\n",
+        )
+        .unwrap();
+        let s = server("a.b", "bun", &[("X", "1")]);
+        let folder = Path::new("/pkgs/it's \"here\"");
+        let register = || adapter.register_mcp_server_in(&s, "p.q", "p-q", folder);
+        assert_eq!(register().unwrap().wrote.len(), 1);
+        assert!(register().unwrap().wrote.is_empty(), "written twice");
+        let read = || -> toml::Table {
+            let raw = std::fs::read_to_string(&path).unwrap();
+            raw.parse().unwrap()
+        };
+        let config = read();
+        assert_eq!(config["model"].as_str(), Some("m"));
+        let servers = config["mcp_servers"].as_table().unwrap();
+        let names: Vec<&String> = servers.keys().collect();
+        assert_eq!(names, ["ikenga-p-q-a-b", "mine"]);
+        for server in servers.values() {
+            assert!(server["command"].is_str(), "{server}");
+        }
+        let ours = &servers["ikenga-p-q-a-b"];
+        assert_eq!(ours["cwd"].as_str(), folder.to_str());
+        assert_eq!(ours["env"]["X"].as_str(), Some("1"));
+        adapter.unregister_mcp_server("a.b", "p.q", "p-q").unwrap();
+        let left = read();
+        assert_eq!(left["mcp_servers"].as_table().unwrap().len(), 1);
     }
 }

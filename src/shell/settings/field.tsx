@@ -1,10 +1,9 @@
 import { createContext, useContext, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileText, RotateCcw } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
-import { cn } from '@/components/ui/utils';
 import type { SettingsScopeId } from '@/shell/settings/nav';
+import { SettingsRow } from '@/shell/settings/section';
 import {
 	readSettingsFile,
 	watchSettings,
@@ -18,6 +17,8 @@ export interface SettingsSectionContextValue {
 	setScope: (scope: SettingsScopeId) => void;
 	projectId: string | null;
 	projectRoot: string | null;
+	/** The open project has a folder, so settings can be kept in it. */
+	projectAvailable: boolean;
 	result: SettingsFileResult | undefined;
 	overrides: ReadonlySet<string>;
 	isLoading: boolean;
@@ -76,6 +77,8 @@ export function useRevertOverride() {
 
 interface SettingsFieldRowProps {
 	field: string | null;
+	/** Where a search result lands, when that isn't `field`. */
+	anchor?: string;
 	label: string;
 	desc?: ReactNode;
 	stacked?: boolean;
@@ -85,6 +88,7 @@ interface SettingsFieldRowProps {
 
 export function SettingsFieldRow({
 	field,
+	anchor,
 	label,
 	desc,
 	stacked,
@@ -95,41 +99,33 @@ export function SettingsFieldRow({
 	const revert = useRevertOverride();
 	const isOverride = field !== null && scope === 'project' && overrides.has(field);
 	return (
-		<div
-			data-field={field ?? undefined}
-			className={cn(
-				'px-4 py-3',
-				stacked ? 'space-y-3' : 'grid grid-cols-[1fr_auto] items-center gap-4',
-				isOverride && 'bg-primary/[0.04]',
-				className
-			)}
-		>
-			<div className="min-w-0 space-y-0.5">
-				<div className="flex items-center gap-2 text-sm font-medium text-foreground">
-					<span className="truncate">{label}</span>
-				</div>
-				{desc && <div className="text-xs leading-relaxed text-muted-foreground">{desc}</div>}
-				{isOverride && (
-					<div className="flex items-center gap-2 pt-0.5">
-						<span className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-wider text-primary">
-							<FileText className="h-3 w-3" />
-							project override
+		<SettingsRow
+			anchor={anchor ?? field ?? undefined}
+			label={label}
+			stacked={stacked}
+			className={className}
+			desc={
+				<>
+					{desc}
+					{isOverride && (
+						<span className="flex flex-wrap items-center gap-x-2 pt-1 text-foreground">
+							Only this project uses this.
+							<Button
+								variant="link"
+								size="sm"
+								className="h-auto p-0 text-xs text-foreground underline"
+								onClick={() => revert.mutate(field)}
+								disabled={revert.isPending}
+								aria-label={`Use your own setting for ${label} here too`}
+							>
+								Use your own setting here too
+							</Button>
 						</span>
-						<Button
-							variant="ghost"
-							size="sm"
-							className="h-5 gap-1 rounded px-1.5 text-[10px] text-muted-foreground hover:text-foreground"
-							onClick={() => revert.mutate(field)}
-							disabled={revert.isPending}
-							aria-label={`Revert ${label} to the personal value`}
-						>
-							<RotateCcw className="h-2.5 w-2.5" />
-							Revert
-						</Button>
-					</div>
-				)}
-			</div>
-			<div className={cn(stacked ? 'w-full' : 'shrink-0')}>{children}</div>
-		</div>
+					)}
+				</>
+			}
+		>
+			{children}
+		</SettingsRow>
 	);
 }

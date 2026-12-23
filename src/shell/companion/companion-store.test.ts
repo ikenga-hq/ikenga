@@ -1,19 +1,17 @@
 // Companion store — C2 (auto-expand triggers, spec §5.2) and C3 (permission
 // card resolve + 5 s undo, spec §5.6), plus the session-tab contract
-// (selecting a tab sets panel scope AND G-STATE's activeTarget).
+// (selecting a tab sets what is shown, never where instructions go).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const iykeFetch = vi.fn(async () => ({ ok: true, json: async () => ({}) }));
 vi.mock('@/lib/iyke/client', () => ({ iykeFetch: (...a: unknown[]) => iykeFetch(...(a as [])) }));
 
-const fsRead = vi.fn();
-const fsWriteText = vi.fn(async () => {});
+const ruleEdit = vi.fn(async (_edit: object): Promise<unknown> => ({ files: [] }));
 const notificationsList = vi.fn(async (): Promise<unknown[]> => []);
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	...(await orig<typeof import('@/lib/tauri-cmd')>()),
-	fsRead: (...a: unknown[]) => fsRead(...a),
-	fsWriteText: (...a: unknown[]) => fsWriteText(...(a as [])),
+	claudePermissionRuleEdit: (edit: object) => ruleEdit(edit),
 	notificationsList: () => notificationsList(),
 }));
 
@@ -68,8 +66,7 @@ beforeEach(() => {
 	iykeFetch.mockClear();
 	notificationsList.mockClear();
 	permissionDecide.mockClear();
-	fsRead.mockReset();
-	fsWriteText.mockClear();
+	ruleEdit.mockReset().mockResolvedValue({ files: [] });
 });
 
 afterEach(() => {
@@ -140,16 +137,15 @@ describe('C2 — auto-expand triggers (§5.2)', () => {
 		expect(s.focusPending).toBe(true);
 	});
 
-	it('a tab dropped into the Companion expands and selects it (scope + target)', () => {
+	it('a tab dropped into the Companion expands and shows it, and leaves the target alone', () => {
+		const before = useShellStore.getState().companion.activeTarget;
 		useCompanionStore.getState().appendView({ kind: 'terminal', sessionId: 'term-a' });
 		const s = useCompanionStore.getState();
 		expect(s.state).toBe('expanded');
 		expect(s.tabs).toEqual([{ kind: 'terminal', sessionId: 'term-a' }]);
 		expect(s.panelScopeSessionId).toBe('term-a');
-		expect(useShellStore.getState().companion.activeTarget).toEqual({
-			kind: 'session',
-			session_id: 'term-a',
-		});
+		expect(s.railSelection).toEqual({ kind: 'session', session_id: 'term-a' });
+		expect(useShellStore.getState().companion.activeTarget).toEqual(before);
 	});
 
 	it('re-dropping the same session selects the existing tab instead of duplicating it', () => {
@@ -163,19 +159,17 @@ describe('C2 — auto-expand triggers (§5.2)', () => {
 });
 
 describe('session tabs', () => {
-	it('selecting a tab sets both the panel scope and companion.activeTarget', () => {
+	it('selecting a tab shows it without moving the target', () => {
 		useCompanionStore.setState({
 			tabs: [
 				{ kind: 'terminal', sessionId: 'a' },
 				{ kind: 'terminal', sessionId: 'b' },
 			],
 		});
+		const before = useShellStore.getState().companion.activeTarget;
 		useCompanionStore.getState().selectSession(1);
 		expect(useCompanionStore.getState().panelScopeSessionId).toBe('b');
-		expect(useShellStore.getState().companion.activeTarget).toEqual({
-			kind: 'session',
-			session_id: 'b',
-		});
+		expect(useShellStore.getState().companion.activeTarget).toEqual(before);
 	});
 
 	it('closing the scoped tab clears the scope (the PTY is not touched)', () => {
@@ -255,29 +249,76 @@ describe('C3 — permission card resolve + undo (§5.6)', () => {
 		expect(iykeFetch).not.toHaveBeenCalled();
 	});
 
-	it('"Always for this project" writes the rule on commit, never inside the window', async () => {
+	const OFFER = {
+		rule: 'Bash(bun run lint)',
+		covers: null,
+		projectId: 'p1',
+		project: 'royalti-co',
+		path: '/work/royalti-co/.claude/settings.local.json',
+		git: 'ignored' as const,
+	};
+
+	it('Always saves the rule the card showed, once decided, in the project that asked', async () => {
+		// Another project is open in the window.
 		useShellStore.setState({
-			activeProject: { id: 'p1', root_path: '/work/royalti-co', extra_roots: [] },
-		});
-		fsRead.mockResolvedValue({
-			bytes: Array.from(new TextEncoder().encode('{"permissions":{"allow":["Read"]}}')),
-			mime: 'application/json',
+			activeProject: { id: 'other', root_path: '/work/other', extra_roots: [] },
 		});
 		const st = useCompanionStore.getState;
 		st().receivePermission(req('r1'));
+		st().setAlways('r1', { offer: OFFER, why: null });
 		st().resolvePermission('r1', 'always');
 		await vi.advanceTimersByTimeAsync(PERMISSION_UNDO_MS - 1);
-		expect(fsWriteText).not.toHaveBeenCalled();
+		expect(ruleEdit).not.toHaveBeenCalled();
 		await vi.advanceTimersByTimeAsync(1);
-		expect(fsWriteText).toHaveBeenCalledWith(
-			'/work/royalti-co/.claude/settings.json',
-			`${JSON.stringify({ permissions: { allow: ['Read', 'Bash'] } }, null, 2)}\n`
-		);
+		expect(ruleEdit).toHaveBeenCalledWith({
+			projectId: 'p1',
+			file: 'local',
+			list: 'allow',
+			op: 'add',
+			rule: 'Bash(bun run lint)',
+		});
 		expect(iykeFetch).toHaveBeenCalledWith(
 			'/iyke/hooks/decision',
 			expect.objectContaining({ body: JSON.stringify({ requestId: 'r1', decision: 'approved' }) })
 		);
-		expect(st().permissions[0].ruleFile).toBe('/work/royalti-co/.claude/settings.json');
+		expect(st().permissions[0].saved).toEqual({ rule: OFFER.rule, path: OFFER.path });
+	});
+
+	it('without an exact rule there is no Always, and never the whole tool instead', async () => {
+		const st = useCompanionStore.getState;
+		st().receivePermission(req('r1'));
+		st().resolvePermission('r1', 'always');
+		st().setAlways('r1', { offer: null, why: 'Its text has a pattern.' });
+		st().resolvePermission('r1', 'always');
+		await vi.advanceTimersByTimeAsync(PERMISSION_UNDO_MS * 2);
+		expect(st().permissions[0].status).toBe('pending');
+		expect(iykeFetch).not.toHaveBeenCalled();
+		expect(ruleEdit).not.toHaveBeenCalled();
+	});
+
+	it('a rule that could not be saved says so, and the one time still stands', async () => {
+		ruleEdit.mockRejectedValue('settings.local.json wasn’t changed. It isn’t valid JSON (line 3).');
+		const st = useCompanionStore.getState;
+		st().receivePermission(req('r1'));
+		st().setAlways('r1', { offer: OFFER, why: null });
+		st().resolvePermission('r1', 'always');
+		await vi.advanceTimersByTimeAsync(PERMISSION_UNDO_MS);
+		const card = st().permissions[0];
+		expect(card).toMatchObject({ status: 'resolved', decision: 'allow' });
+		expect(card.saved).toBeUndefined();
+		expect(card.error).toContain('line 3');
+	});
+
+	it('answered elsewhere inside the undo window: no rule, and the card says so', async () => {
+		const st = useCompanionStore.getState;
+		st().receivePermission(req('r1'));
+		st().setAlways('r1', { offer: OFFER, why: null });
+		st().resolvePermission('r1', 'always');
+		st().permissionDecided('r1', 'approved');
+		await vi.advanceTimersByTimeAsync(PERMISSION_UNDO_MS * 2);
+		expect(ruleEdit).not.toHaveBeenCalled();
+		expect(st().permissions[0]).toMatchObject({ decision: 'allow', appliedElsewhere: true });
+		expect(st().permissions[0].error).toContain('wasn’t saved');
 	});
 
 	// Review WP75-R10: a refused decision never looks answered.
@@ -305,10 +346,6 @@ describe('C3 — permission card resolve + undo (§5.6)', () => {
 
 	// Review WP78a-R1: a refused "Always" leaves no project allow rule behind.
 	it('a refused "Always for this project" writes no rule', async () => {
-		useShellStore.setState({
-			activeProject: { id: 'p1', root_path: '/work/royalti-co', extra_roots: [] },
-		});
-		fsRead.mockResolvedValue({ bytes: [], mime: 'application/json' });
 		iykeFetch.mockImplementationOnce(async () => ({
 			ok: false,
 			status: 403,
@@ -319,12 +356,13 @@ describe('C3 — permission card resolve + undo (§5.6)', () => {
 		}));
 		const st = useCompanionStore.getState;
 		st().receivePermission(req('r1'));
+		st().setAlways('r1', { offer: OFFER, why: null });
 		st().resolvePermission('r1', 'always');
 		await vi.advanceTimersByTimeAsync(PERMISSION_UNDO_MS);
 		expect(iykeFetch).toHaveBeenCalledTimes(1);
-		expect(fsWriteText).not.toHaveBeenCalled();
+		expect(ruleEdit).not.toHaveBeenCalled();
 		expect(st().permissions[0]).toMatchObject({ refused: true, decision: undefined });
-		expect(st().permissions[0].ruleFile).toBeUndefined();
+		expect(st().permissions[0].saved).toBeUndefined();
 	});
 
 	it('a recorded ask goes through permission_decide; its refusal is shown', async () => {

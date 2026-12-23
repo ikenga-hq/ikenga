@@ -1,82 +1,106 @@
-// /ngwa/item/$itemId — Full-pane Ngwa equipment detail route (WP-17 / locked D-08).
-//
-// Mounts NgwaItemDetailSurface for the selected equipment item and wires the
-// D-08 header + ⋯ menu through the shared Ngwa actions.
+// /ngwa/item/$itemId — one thing's page. `?tab=` names a section.
 
 import { createFileRoute, useNavigate, useParams } from '@tanstack/react-router';
+import { z } from 'zod';
+import { useEquipment } from '@/lib/ngwa/use-equipment';
 import { useNgwaItemActions } from '@/lib/ngwa/use-ngwa-actions';
-import { useNgwaSnapshot } from '@/lib/ngwa/use-ngwa-snapshot';
+import { useShellStore } from '@/lib/shell/shell-store';
+import { PanelButton } from '@/shell/notifications/needs-you-row';
 import { NgwaItemDetailSurface } from '@/shell/ngwa/ngwa-item-detail-surface';
-import { ArrowLeft } from 'lucide-react';
+import { NgwaPage, Note, Waiting } from '@/shell/ngwa/ngwa-page';
+import { findRow } from '@/shell/ngwa/ngwa-sidebar';
+import { useProblemActions } from '@/shell/ngwa/use-problem-actions';
 import '@/shell/ngwa/ngwa.css';
 
 function NgwaItemDetailPage() {
 	const { itemId } = useParams({ from: '/ngwa/item/$itemId' });
+	const { tab } = Route.useSearch();
 	const navigate = useNavigate();
-	const { items, storeCatalog, unreadableSources, isLoading, error } = useNgwaSnapshot();
-
-	// Match by id or by name (for clean human-readable navigation)
-	const item = items.find((i) => i.id === itemId || i.name === itemId);
-	const { actionsFor, dialog, status } = useNgwaItemActions({
+	const eq = useEquipment();
+	const { items, storeCatalog, unreadableSources, isLoading, error } = eq;
+	const projects = useShellStore((s) => s.projects);
+	const row = findRow(eq.rows, itemId);
+	const item = row?.copies.find((c) => c.id === itemId) ?? row?.item ?? null;
+	const { actionsFor, copyChoices, dialog, status } = useNgwaItemActions({
 		items,
 		storeCatalog,
 		unreadableSources,
-		settingsItem: item ?? null,
+		settingsItem: item,
 	});
-
-	function handleBack() {
-		void navigate({ to: '/ngwa/installed' });
-	}
-
-	if (isLoading) {
-		return (
-			<div className="view-ngwa flex-1 min-h-0 flex flex-col p-6">
-				<div className="empty">
-					<span className="emberbar">
-						<i />
-						Loading equipment details...
-					</span>
-				</div>
-			</div>
-		);
-	}
-
-	if (error) {
-		return (
-			<div className="view-ngwa flex-1 min-h-0 flex flex-col p-6">
-				<div className="empty text-destructive">
-					Failed to load equipment: {String(error)}
-				</div>
-			</div>
-		);
-	}
+	const fix = useProblemActions();
+	const back = () => void navigate({ to: '/ngwa/installed' });
 
 	if (!item) {
 		return (
-			<div className="view-ngwa flex-1 min-h-0 flex flex-col p-6">
-				<div className="empty">
-					<p className="mb-3">No equipment item found matching “{itemId}”.</p>
-					<button type="button" className="btn" onClick={handleBack}>
-						<ArrowLeft className="h-3.5 w-3.5 mr-1.5" /> Back to catalogue
-					</button>
-				</div>
-			</div>
+			<NgwaPage title={isLoading ? 'Reading…' : 'It isn’t installed'}>
+				{isLoading ? (
+					<Waiting>Looking for what is installed. The first time can take 2 minutes.</Waiting>
+				) : (
+					<div className="px-6">
+						<Note
+							tone={error ? 'danger' : 'plain'}
+							title={error ? 'Couldn’t read what is installed' : `Nothing here is called ${itemId}`}
+							actions={
+								<>
+									{error && (
+										<PanelButton kind="outline" onClick={eq.refetch}>
+											Try again
+										</PanelButton>
+									)}
+									<PanelButton kind="outline" onClick={back}>
+										See what is installed
+									</PanelButton>
+									{!error && (
+										<PanelButton
+											kind="quiet"
+											onClick={() =>
+												void navigate({ to: '/ngwa/store', search: { search: itemId } })
+											}
+										>
+											Look in the Store
+										</PanelButton>
+									)}
+								</>
+							}
+						>
+							{error ? String(error.message ?? error) : 'It may have been removed or renamed.'}
+						</Note>
+					</div>
+				)}
+			</NgwaPage>
 		);
 	}
 
+	const conflict = row?.pair ?? null;
 	return (
 		<>
 			<NgwaItemDetailSurface
 				item={item}
-				onBack={handleBack}
+				row={row}
+				items={items}
+				tab={tab}
+				onTab={(id) =>
+					void navigate({
+						to: '/ngwa/item/$itemId',
+						params: { itemId },
+						search: { tab: id === 'overview' ? undefined : id },
+					})
+				}
+				onBack={back}
 				actions={actionsFor(item)}
+				personal={conflict ? actionsFor(conflict.personal) : null}
+				copyChoices={conflict ? copyChoices(conflict) : null}
+				fix={fix}
+				projectName={(id) => projects.find((p) => p.id === id)?.display_name || id}
 				status={status}
 			/>
 			{dialog}
+			{fix.dialogs}
 		</>
 	);
 }
 
 export const Route = createFileRoute('/ngwa/item/$itemId')({
 	component: NgwaItemDetailPage,
+	validateSearch: z.object({ tab: z.string().optional().catch(undefined) }),
 });

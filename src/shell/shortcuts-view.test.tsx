@@ -5,13 +5,20 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, renderHook, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	...(await orig<typeof import('@/lib/tauri-cmd')>()),
 	listAllSkillActions: () => Promise.resolve([]),
+	listen: () => Promise.resolve(() => {}),
+}));
+vi.mock('@/lib/transport', async (orig) => ({
+	...(await orig<typeof import('@/lib/transport')>()),
+	listen: () => Promise.resolve(() => {}),
+	fetchStatuslineSnapshots: () => Promise.resolve({}),
 }));
 
+import { resetConversationsForTests } from './conversations/store';
 import { DEFAULT_KEYMAP } from '@/lib/keymap/defaults';
 import { labelFor } from '@/lib/keymap/registry';
 import { useIkengaStore } from '@/lib/ikenga/theme-store';
@@ -37,6 +44,10 @@ function fireKeydown(init: KeyboardEventInit, target: EventTarget = document.bod
 	target.dispatchEvent(event);
 	return event;
 }
+
+// Conversations bring their keys only while they are on.
+beforeEach(() => resetConversationsForTests({ enabled: true }));
+afterEach(() => resetConversationsForTests());
 
 describe('groupShortcuts() — T5', () => {
 	it('covers every command in DEFAULT_KEYMAP exactly once', () => {
@@ -177,18 +188,20 @@ describe('<CommandPalette /> — T5 / T8', () => {
 		useIkengaStore.setState({ mode: 'dark' });
 		const user = userEvent.setup();
 		renderPalette('all');
+		const input = screen.getByRole('combobox');
+		await user.type(input, 'toggle theme');
 		const row = screen.getByRole('option', { name: /Toggle theme: Dark → System/ });
 		await user.click(row);
 		expect(useIkengaStore.getState().mode).toBe('system');
-		// Keyboard: filter to it and press Enter — keeps cycling.
-		const input = screen.getByRole('combobox');
-		await user.type(input, 'toggle theme');
+		// Keyboard: Enter on it — keeps cycling.
+		await user.click(input);
 		await user.keyboard('{Enter}');
 		expect(useIkengaStore.getState().mode).toBe('light');
 	});
 
-	it('lists a "Keyboard shortcuts" palette row carrying the registry key hint', () => {
+	it('lists a "Keyboard shortcuts" palette row carrying the registry key hint', async () => {
 		renderPalette('all');
+		await userEvent.setup().type(screen.getByRole('combobox'), '>');
 		const row = screen.getByRole('option', { name: /Keyboard shortcuts/ });
 		expect(row.textContent).toContain(labelFor('shortcuts.open'));
 	});

@@ -1,27 +1,19 @@
 import { describe, expect, it } from 'vitest';
 
-import type { AppLockBiometric } from '@/lib/tauri-cmd';
-
 import {
 	ACTIVITY_THROTTLE_MS,
 	countGoingRuns,
 	lockMetaLine,
 	parseIdleMinutes,
-	retryLine,
+	forgottenSteps,
+	lockSummary,
+	refusedLine,
 	secretProblem,
 	shouldReportActivity,
 	stillGoingLine,
 	trailingDelay,
-	unlockMethodOptions,
+	waitWords,
 } from './app-lock-model';
-
-const NONE: AppLockBiometric = { kind: 'none', label: '', available: false, reason: 'no prompt' };
-const HELLO_OFF: AppLockBiometric = {
-	kind: 'windows-hello',
-	label: 'Windows Hello',
-	available: false,
-	reason: 'not wired',
-};
 
 describe('parseIdleMinutes', () => {
 	it('accepts whole minutes in range', () => {
@@ -39,10 +31,10 @@ describe('parseIdleMinutes', () => {
 
 describe('secretProblem', () => {
 	it('matches the Rust limits', () => {
-		expect(secretProblem('123')).toMatch(/at least 4/);
+		expect(secretProblem('123')).toMatch(/4 characters or more/);
 		expect(secretProblem('    ')).toMatch(/spaces/);
 		expect(secretProblem('1234')).toBeNull();
-		expect(secretProblem('x'.repeat(257))).toMatch(/at most 256/);
+		expect(secretProblem('x'.repeat(257))).toMatch(/256 characters or fewer/);
 	});
 
 	it('counts characters, not UTF-16 units', () => {
@@ -51,40 +43,66 @@ describe('secretProblem', () => {
 	});
 });
 
-describe('lockMetaLine', () => {
-	it('reads like the design meta line', () => {
-		expect(lockMetaLine({ host: 'ned-desktop', reason: 'idle', idleMinutes: 15 })).toBe(
-			'ned-desktop · locked after 15 min idle'
+describe('what the lock screen says', () => {
+	it('which computer, and why it locked', () => {
+		const at = (reason: 'idle' | 'launch' | 'manual', idleMinutes = 15, host = 'atelier') =>
+			lockMetaLine({ host, reason, idleMinutes });
+		expect(at('idle')).toBe('atelier, after 15 minutes away');
+		expect(at('idle', 1)).toBe('atelier, after 1 minute away');
+		expect(at('launch')).toBe('atelier, since Ikenga opened');
+		expect(at('manual', 15, '')).toBe('This device, with Lock now');
+	});
+
+	it('a refused code: tries left, then the wait, in words', () => {
+		const said = (attemptsLeft: number, retryInMs: number | null = null, error = 'Wrong PIN. x') =>
+			refusedLine(error, { attemptsLeft, retryInMs });
+		expect(said(2)).toBe('That’s not the code. 2 more tries before you have to wait.');
+		expect(said(1)).toBe('That’s not the code. One more try before you have to wait.');
+		expect(said(3, 23_400)).toBe('That’s not the code. Try again in 24 seconds.');
+		// It wasn't refused as wrong, so it isn't called wrong.
+		expect(said(3, null, 'Still checking the last entry.')).toBe('Still checking the last entry.');
+	});
+
+	it('waits round up', () => {
+		expect(waitWords(1)).toBe('1 second');
+		expect(waitWords(60_000)).toBe('60 seconds');
+		expect(waitWords(5 * 60_000)).toBe('5 minutes');
+		expect(waitWords(14 * 60_000 + 1)).toBe('15 minutes');
+	});
+
+	it('what is still going', () => {
+		expect(stillGoingLine(2, 1)).toBe(
+			'2 sessions and 1 run are still going. The lock doesn’t stop them.'
 		);
-		expect(lockMetaLine({ host: 'ned-desktop', reason: 'launch', idleMinutes: 15 })).toContain(
-			'at launch'
-		);
-		expect(lockMetaLine({ host: '', reason: 'manual', idleMinutes: 15 })).toBe(
-			'this device · locked with Lock now'
-		);
+		expect(stillGoingLine(1, 0)).toBe('1 session is still going. The lock doesn’t stop it.');
+		expect(stillGoingLine(0, 1)).toBe('1 run is still going. The lock doesn’t stop it.');
+		expect(stillGoingLine(0, 0)).toBe('Nothing is running.');
+		expect(stillGoingLine(null, 1)).toBe('Agents keep working. The lock doesn’t stop them.');
 	});
 });
 
-describe('unlockMethodOptions', () => {
-	it('offers only the PIN where the OS has no biometric', () => {
-		expect(unlockMethodOptions(NONE).map((o) => o.id)).toEqual(['pin']);
+describe('what Settings says', () => {
+	it('opening Ikenga locks it only when locking while away is on', () => {
+		expect(lockSummary({ secretSet: true, idleEnabled: true })).toContain('when Ikenga opens');
+		const manual = lockSummary({ secretSet: true, idleEnabled: false });
+		expect(manual).toContain('only when you choose Lock now');
+		expect(manual).not.toContain('when Ikenga opens');
 	});
 
-	it('lists the OS option first, disabled with the reason, while unavailable', () => {
-		const opts = unlockMethodOptions(HELLO_OFF);
-		expect(opts.map((o) => o.id)).toEqual(['os', 'pin']);
-		expect(opts[0]).toMatchObject({ label: 'Windows Hello', disabled: true, why: 'not wired' });
-		expect(opts[1].disabled).toBe(false);
-	});
-
-	it('enables the OS option once the platform reports it', () => {
-		const opts = unlockMethodOptions({ ...HELLO_OFF, available: true });
-		expect(opts[0].disabled).toBe(false);
-		expect(opts[0].why).toBeUndefined();
+	it('the steps name the file, and on a server who has to do it', () => {
+		const here = forgottenSteps(
+			{ host: 'atelier', path: '/x/app-lock.json', server: false },
+			'URL'
+		);
+		expect(here).toContain('1. Quit Ikenga.\n2. Delete this file: /x/app-lock.json\n3. Open');
+		expect(here).toContain('URL');
+		const there = forgottenSteps({ host: 'box', path: null, server: true }, 'URL');
+		expect(there).toContain('person who runs the server');
+		expect(there).toContain('app-lock.json, in Ikenga’s data folder');
 	});
 });
 
-describe('activity throttle and retry copy', () => {
+describe('activity throttle', () => {
 	it('reports the first activity and then at most once per window', () => {
 		expect(shouldReportActivity(null, 0)).toBe(true);
 		expect(shouldReportActivity(0, ACTIVITY_THROTTLE_MS - 1)).toBe(false);
@@ -96,32 +114,19 @@ describe('activity throttle and retry copy', () => {
 		expect(trailingDelay(1_000, 21_000)).toBe(ACTIVITY_THROTTLE_MS - 20_000);
 		expect(trailingDelay(0, ACTIVITY_THROTTLE_MS + 5)).toBe(0);
 	});
-
-	it('rounds the wait up to whole seconds', () => {
-		expect(retryLine(29_001)).toBe('Try again in 30 s.');
-		expect(retryLine(1)).toBe('Try again in 1 s.');
-	});
 });
 
-describe('stillGoingLine (D-05 `locked` fine print)', () => {
-	it('reads like the design with both counts', () => {
-		expect(stillGoingLine(2, 1)).toBe('2 sessions and 1 run are still going');
-		expect(stillGoingLine(1, 3)).toBe('1 session and 3 runs are still going');
-	});
-
-	it('agrees in number when only one kind is going', () => {
-		expect(stillGoingLine(1, 0)).toBe('1 session is still going');
-		expect(stillGoingLine(2, 0)).toBe('2 sessions are still going');
-		expect(stillGoingLine(0, 1)).toBe('1 run is still going');
-		expect(stillGoingLine(0, 0)).toBe('No sessions or runs are going');
-	});
-
-	it('keeps the plain claim when the host could not say', () => {
-		expect(stillGoingLine(null, 1)).toBe('Sessions and runs keep going');
-	});
-
+describe('counting runs', () => {
 	it('counts queued, running and awaiting-auth runs, not finished ones', () => {
-		const statuses = ['queued', 'running', 'awaiting_auth', 'done', 'failed', 'cancelled', 'timed_out'];
+		const statuses = [
+			'queued',
+			'running',
+			'awaiting_auth',
+			'done',
+			'failed',
+			'cancelled',
+			'timed_out',
+		];
 		expect(countGoingRuns(statuses.map((status) => ({ status })))).toBe(3);
 	});
 });

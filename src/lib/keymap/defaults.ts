@@ -139,6 +139,17 @@ export const DEFAULT_KEYMAP: KeymapEntry[] = [
 		label: 'Lock now',
 	},
 
+	// --- Needs you (src/shell/notifications/needs-you.tsx registers it): the
+	// title-row panel of everything waiting on you. Pressed again, it closes.
+	// A / D / Enter and the arrows belong to the panel, on its focused row.
+	{
+		command: 'needs-you.open',
+		key: 'mod+shift+u',
+		when: '!inputFocus',
+		source: 'default',
+		label: 'Needs you',
+	},
+
 	// --- Command palette (src/shell/command-palette.tsx registers these).
 	// `palette.open` / `shortcuts.open` and `palette.close` /
 	// `palette.toggle-shortcuts` share a key with mutually exclusive `when`s
@@ -200,6 +211,7 @@ export const DEFAULT_KEYMAP: KeymapEntry[] = [
 	// `always`: the shipped `\\` branch had no typing guard.
 	{ command: 'pane.split-right', key: 'mod+\\', when: 'always', source: 'default', label: 'Split right' },
 	{ command: 'pane.split-down', key: 'mod+shift+\\', when: 'always', source: 'default', label: 'Split down' },
+	{ command: 'pane.maximise', key: 'mod+shift+enter', when: 'always', source: 'default', label: 'Maximise this pane' },
 	// ⌘⇧T, macOS only for the same reason as `palette.views`: elsewhere
 	// `mod+shift+t` is Ctrl+Shift+T, `pane.new-claude-terminal`.
 	{
@@ -379,6 +391,40 @@ export const DEFAULT_KEYMAP: KeymapEntry[] = [
 		when: 'markdownEditorFocus',
 		source: 'default',
 		label: 'Italic (markdown editor)',
+	},
+
+	// --- Conversations (docs/chat/design/README.md "Keyboard"). They work
+	// while typing in the composer: `conversationFocus` holds anywhere in the
+	// conversation. `src/conversation/keys.ts` sends each to
+	// the conversation that has focus. `a` / `d` on a focused approval are the Companion's
+	// `permission-*` commands above.
+	{
+		command: 'conversation.stop',
+		key: 'mod+.',
+		when: 'conversationFocus',
+		source: 'default',
+		label: 'Stop the turn',
+	},
+	{
+		command: 'conversation.go-to-request',
+		key: 'alt+a',
+		when: 'conversationFocus',
+		source: 'default',
+		label: 'Go to the open approval or question',
+	},
+	{
+		command: 'conversation.previous-turn',
+		key: 'alt+arrowup',
+		when: 'conversationFocus',
+		source: 'default',
+		label: 'Previous turn',
+	},
+	{
+		command: 'conversation.next-turn',
+		key: 'alt+arrowdown',
+		when: 'conversationFocus',
+		source: 'default',
+		label: 'Next turn',
 	},
 
 	// --- Native menu (src/shell/native-menu.ts) — macOS-only accelerators.

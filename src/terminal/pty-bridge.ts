@@ -17,6 +17,7 @@ import {
 	ptyListen,
 	ptyResize,
 	ptySpawn,
+	ptyTerminalList,
 	ptyWrite,
 	type DaemonInfo,
 	type ForegroundProcess,
@@ -38,6 +39,15 @@ export interface PtySpawnOpts extends RawPtySpawnOpts {
 	forceEphemeral?: boolean;
 }
 
+async function isInProcess(id: string): Promise<boolean> {
+	try {
+		const own = await ptyTerminalList();
+		return own.some((t) => t.pty_id === id);
+	} catch {
+		return false;
+	}
+}
+
 export type PtyDataHandler = (bytes: Uint8Array) => void;
 export type PtyExitHandler = (code: number | null) => void;
 
@@ -54,6 +64,20 @@ export async function getDaemonInfo(): Promise<DaemonInfo | null> {
 
 export function resetDaemonInfoCache(): void {
 	cachedDaemonInfo = undefined;
+}
+
+/** Ask the daemon that keeps terminals. `null` when there is none. */
+export async function daemonCall<T>(cmd: string, args: unknown = {}): Promise<T | null> {
+	const info = await getDaemonInfo();
+	if (!info?.available) return null;
+	const res = await fetch(`${info.httpUrl}/api/rpc`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${info.token}` },
+		body: JSON.stringify({ cmd, args }),
+	});
+	const body = (await res.json()) as { ok?: boolean; data?: T; error?: string };
+	if (!res.ok || !body.ok) throw new Error(body.error ?? `${cmd}: HTTP ${res.status}`);
+	return body.data ?? null;
 }
 
 /**
@@ -422,7 +446,9 @@ export class Pty {
 	 */
 	static async attach(id: string, label: string): Promise<Pty> {
 		const daemonInfo = await getDaemonInfo();
-		if (daemonInfo?.available) {
+		// The daemon doesn't have the ones this app opened itself: a seat's, or
+		// one a conversation moved to.
+		if (daemonInfo?.available && !(await isInProcess(id))) {
 			// Verify if the session still exists on the daemon before attaching.
 			try {
 				const res = await fetch(`${daemonInfo.httpUrl}/api/rpc`, {
@@ -649,24 +675,12 @@ export class Pty {
 		return ptyResize(this.id, rows, cols);
 	}
 
+	/** End the process. Rejects when that couldn't be asked. */
 	async kill(): Promise<void> {
 		if (this.disposed || this.exited) return;
-		if (this.mode === 'persistent') {
-			const daemonInfo = await getDaemonInfo();
-			if (daemonInfo?.available) {
-				await fetch(`${daemonInfo.httpUrl}/api/rpc`, {
-					method: 'POST',
-					headers: {
-						'Content-Type': 'application/json',
-						Authorization: `Bearer ${daemonInfo.token}`,
-					},
-					body: JSON.stringify({
-						cmd: 'pty_kill',
-						args: { id: this.id },
-					}),
-				}).catch(() => {});
-				return;
-			}
+		if (this.mode === 'persistent' && (await getDaemonInfo())?.available) {
+			await daemonCall('pty_kill', { id: this.id });
+			return;
 		}
 		return ptyKill(this.id);
 	}

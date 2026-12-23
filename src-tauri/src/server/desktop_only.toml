@@ -88,6 +88,10 @@ reason = "Resolves a pending actions/menus round trip that targets the main nati
 tag = "desktop-only-forever"
 reason = "Reply path for a native child-webview pane, round-tripping via Tauri IPC (child-webview-pane category)."
 
+[iyke_close_done]
+tag = "desktop-only-forever"
+reason = "FE callback telling the iyke bridge what closing a pane did; the bridge's pane routes exist only in the Tauri app process."
+
 [iyke_dom_done]
 tag = "desktop-only-forever"
 reason = "Resolves a pending DOM-query oneshot that was requested against the app's own rendered webview (window/webview inspection)."
@@ -317,6 +321,18 @@ reason = "Sets the output directory for native-window screenshots; part of the s
 tag = "desktop-only-forever"
 reason = "Captures the native app window as PNG; explicit 'screenshots of the native window' category."
 
+[session_attach]
+tag = "desktop-only-forever"
+reason = "A browser uploads to POST /api/sessions/:id/attachments, which streams (docs/chat/spec.md §6.6); the same session_host::files keeps it."
+
+[session_attachment_read]
+tag = "desktop-only-forever"
+reason = "A browser reads GET /api/sessions/:id/attachments/:attachment."
+
+[session_attachment_remove]
+tag = "desktop-only-forever"
+reason = "A browser sends DELETE /api/sessions/:id/attachments/:attachment."
+
 [session_cancel]
 tag = "WP-19"
 reason = "No live FE caller in src/. AppHandle-free itself (cancel_streaming signals the child), but it can only cancel a turn session_send started, and session_send cannot run on the daemon: claude/session.rs emits every ChatEvent through a bare app.emit (emit_events), and the daemon has no AppHandle. Nor does the daemon's /ws/chat/:id have a Claude Code engine (EngineHandle::ClaudeCode is cfg(feature=\"desktop\"), compiled out of ikenga-server). Served alone it would be a permanent no-op. Prerequisite: the on_update callback refactor engines/antigravity_acp already had."
@@ -340,6 +356,18 @@ reason = "No live FE caller in src/. The spawn is executor-routed (WP-18), but t
 [session_tool_result]
 tag = "WP-19"
 reason = "No live FE caller in src/. It answers a tool round-trip mid-turn over the live child's stdin, but the request half reaches the FE only through claude/session.rs emit_events' bare app.emit, and the daemon has no AppHandle; its /ws/chat/:id has no Claude Code engine (EngineHandle::ClaudeCode is cfg(feature=\"desktop\")) and ChatClientMessage has no tool-result shape. Prerequisite: the on_update callback refactor engines/antigravity_acp already had."
+
+[session_socket_close]
+tag = "desktop-only-forever"
+reason = "Ends a session_socket_open connection; a browser closes its /ws/chat/:id WebSocket."
+
+[session_socket_open]
+tag = "desktop-only-forever"
+reason = "Follows a conversation over a Tauri channel; a browser opens the /ws/chat/:id WebSocket, which runs the same code (session_host::socket)."
+
+[session_socket_send]
+tag = "desktop-only-forever"
+reason = "What a followed conversation is told over session_socket_open's channel; a browser sends it on /ws/chat/:id."
 
 [set_dock_badge]
 tag = "desktop-only-forever"
@@ -393,3 +421,19 @@ reason = "Probes the local WSL VM (wsl.exe), the Windows Application event log (
 [secrets_quarantined]
 tag = "desktop-only-forever"
 reason = "Lists names left over from the one-time Stronghold-to-keychain migration; the daemon never ran that migration and has no quarantine."
+
+[quit_go]
+tag = "desktop-only-forever"
+reason = "Ends the desktop app. A browser tab closes itself, and the daemon is stopped by its operator."
+
+[quit_heard]
+tag = "desktop-only-forever"
+reason = "The page tells the desktop app that it is asking before quitting."
+
+[quit_schedules]
+tag = "desktop-only-forever"
+reason = "Package schedules at work inside the desktop app process, read before quitting it."
+
+[quit_stay]
+tag = "desktop-only-forever"
+reason = "The person chose not to quit the desktop app."

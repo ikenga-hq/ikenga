@@ -5,12 +5,32 @@ import {
 	sessionKey,
 	useEditingStore,
 } from '@/lib/editing/editing-store';
+import type { CloseAnswer, CloseAsk } from './ask-close';
 import { findLeaf, makeLeaf } from './pane-reducer';
 import { usePaneStore } from './pane-store';
-import { guardedCloseActiveTab, guardedClosePane, guardedCloseTab } from './unsaved-guard';
+import type { PaneView } from './types';
+import {
+	guardedCloseActiveTab,
+	guardedClosePane,
+	guardedCloseTab,
+	guardedCloseTabs,
+} from './unsaved-guard';
 
-const confirmMock = vi.hoisted(() => vi.fn(async (_message: string, _options?: unknown) => false));
-vi.mock('@/lib/transport/dialog-shim', () => ({ confirm: confirmMock }));
+const askMock = vi.hoisted(() => vi.fn<(a: CloseAsk) => Promise<CloseAnswer | null>>());
+const saveMock = vi.hoisted(() => vi.fn<(key: string) => Promise<string | null>>());
+const runningMock = vi.hoisted(() => vi.fn<(views: readonly PaneView[]) => Promise<string[]>>());
+vi.mock('./ask-close', () => ({ askClose: askMock }));
+vi.mock('@/viewer/editing/save-session', () => ({ saveSession: saveMock }));
+vi.mock('@/terminal/closing', () => ({ leftRunningBy: runningMock, settleClosed: settledMock }));
+const settledMock = vi.hoisted(() =>
+	vi.fn(async (_views: readonly PaneView[], _end: ReadonlySet<string>) => ({
+		running: [],
+		ended: [],
+		failed: [],
+	}))
+);
+const DISCARD: CloseAnswer = { unsaved: 'discard', running: 'keep' };
+const SAVE: CloseAnswer = { unsaved: 'save', running: 'keep' };
 
 function setup() {
 	const root = makeLeaf({ kind: 'artifact', path: '/w/a.md' });
@@ -27,7 +47,10 @@ function tabs(paneId: string) {
 }
 
 beforeEach(() => {
-	confirmMock.mockReset();
+	askMock.mockReset().mockResolvedValue(null);
+	saveMock.mockReset().mockResolvedValue(null);
+	runningMock.mockReset().mockResolvedValue([]);
+	settledMock.mockClear();
 	useEditingStore.setState({ sessions: {} });
 });
 
@@ -35,7 +58,7 @@ describe('unsaved-changes guard', () => {
 	it('closes a clean tab without asking', async () => {
 		const pane = setup();
 		await guardedCloseTab(pane, 0);
-		expect(confirmMock).not.toHaveBeenCalled();
+		expect(askMock).not.toHaveBeenCalled();
 		expect(tabs(pane)).toEqual(['/w/b.md']);
 	});
 
@@ -48,10 +71,10 @@ describe('unsaved-changes guard', () => {
 			editing: true,
 			dirty: true,
 		});
-		confirmMock.mockResolvedValueOnce(false);
+		askMock.mockResolvedValueOnce(null);
 		await guardedCloseTab(pane, 0);
-		expect(confirmMock).toHaveBeenCalledTimes(1);
-		expect(confirmMock.mock.calls[0]?.[0]).toMatch(/a\.md has unsaved changes/);
+		expect(askMock).toHaveBeenCalledTimes(1);
+		expect(askMock.mock.calls[0]?.[0]).toMatchObject({ tabs: 1, unsaved: ['a.md'], running: [] });
 		expect(tabs(pane)).toEqual(['/w/a.md', '/w/b.md']);
 	});
 
@@ -61,7 +84,7 @@ describe('unsaved-changes guard', () => {
 		useEditingStore
 			.getState()
 			.upsert(key, { path: '/w/a.md', paneId: pane, mounted: true, dirty: true });
-		confirmMock.mockResolvedValueOnce(true);
+		askMock.mockResolvedValueOnce(DISCARD);
 		await guardedCloseTab(pane, 0);
 		expect(tabs(pane)).toEqual(['/w/b.md']);
 		expect(useEditingStore.getState().sessions[key]?.discarded).toBe(true);
@@ -79,10 +102,10 @@ describe('unsaved-changes guard', () => {
 			stash: { draft: 'x', base: 'y', meta: { eol: '\n', bom: false } },
 		});
 		await guardedClosePane(pane);
-		expect(confirmMock).toHaveBeenCalledTimes(1);
+		expect(askMock).toHaveBeenCalledTimes(1);
 		expect(findLeaf(usePaneStore.getState().root, pane)?.tabs.length).toBe(2);
 		// Confirming closes the pane, then discards the stash.
-		confirmMock.mockResolvedValueOnce(true);
+		askMock.mockResolvedValueOnce(DISCARD);
 		await guardedClosePane(pane);
 		expect(findLeaf(usePaneStore.getState().root, pane)).toBeNull();
 		expect(dirtySessionKeys([{ path: '/w/a.md', paneId: pane }])).toEqual([]);
@@ -97,7 +120,7 @@ describe('unsaved-changes guard', () => {
 			dirty: true,
 		});
 		await guardedCloseActiveTab();
-		expect(confirmMock).toHaveBeenCalledTimes(1);
+		expect(askMock).toHaveBeenCalledTimes(1);
 		expect(tabs(pane)).toEqual(['/w/a.md', '/w/b.md']);
 	});
 
@@ -126,20 +149,23 @@ describe('unsaved-changes guard', () => {
 			expect(anyDirtySession()).toBe(true);
 		}
 
-		it('⌘W on the only tab of the only pane: no prompt, session intact', async () => {
+		it('the only tab of the only pane closes too, so it asks', async () => {
 			const { pane, key } = single();
-			confirmMock.mockResolvedValue(true);
 			await guardedCloseActiveTab();
-			expect(confirmMock).not.toHaveBeenCalled();
+			expect(askMock).toHaveBeenCalledTimes(1);
 			expect(tabs(pane)).toEqual(['/w/notes.md']);
 			expectStillGuarded(pane, key);
+			askMock.mockResolvedValueOnce(DISCARD);
+			await guardedCloseActiveTab();
+			expect(tabs(pane)).toEqual(['new']);
+			expect(anyDirtySession()).toBe(false);
 		});
 
 		it('closing the last pane: no prompt, session intact', async () => {
 			const { pane, key } = single();
-			confirmMock.mockResolvedValue(true);
+			askMock.mockResolvedValue(DISCARD);
 			await guardedClosePane(pane);
-			expect(confirmMock).not.toHaveBeenCalled();
+			expect(askMock).not.toHaveBeenCalled();
 			expectStillGuarded(pane, key);
 		});
 
@@ -150,12 +176,107 @@ describe('unsaved-changes guard', () => {
 				.getState()
 				.upsert(key, { path: '/w/b.md', paneId: pane, mounted: true, dirty: true });
 			usePaneStore.getState().toggleTabPinned(pane, 1);
-			confirmMock.mockResolvedValue(true);
+			askMock.mockResolvedValue(DISCARD);
 			await guardedCloseActiveTab();
-			expect(confirmMock).not.toHaveBeenCalled();
+			expect(askMock).not.toHaveBeenCalled();
 			expect(tabs(pane)).toEqual(expect.arrayContaining(['/w/a.md', '/w/b.md']));
 			expect(useEditingStore.getState().sessions[key]?.discarded).toBeFalsy();
 			expect(anyDirtySession()).toBe(true);
 		});
+	});
+});
+
+it('asks about a page with unsaved edits in the studio', async () => {
+	const pane = setup();
+	usePaneStore
+		.getState()
+		.addTab(pane, { kind: 'artifact-studio', path: '/w/c.html', density: 'loupe' });
+	useEditingStore.getState().upsert(sessionKey('/w/c.html', pane), {
+		path: '/w/c.html',
+		paneId: pane,
+		mounted: true,
+		dirty: true,
+	});
+	askMock.mockResolvedValueOnce(null);
+	await guardedCloseTab(pane, 2);
+	expect(askMock.mock.calls[0]?.[0].unsaved).toEqual(['c.html']);
+	expect(tabs(pane)).toHaveLength(3);
+});
+
+describe('one question for everything', () => {
+	const dirty = (pane: string, path: string) =>
+		useEditingStore
+			.getState()
+			.upsert(sessionKey(path, pane), { path, paneId: pane, mounted: true, dirty: true });
+	/** a.md and b.md unsaved, and a terminal that runs something. */
+	function busy() {
+		const pane = setup();
+		dirty(pane, '/w/a.md');
+		dirty(pane, '/w/b.md');
+		usePaneStore.getState().addTab(pane, { kind: 'terminal', sessionId: 't1' });
+		usePaneStore.getState().splitPane(pane, 'horizontal');
+		runningMock.mockResolvedValue(['t1']);
+		return pane;
+	}
+	const count = (pane: string) => findLeaf(usePaneStore.getState().root, pane)?.tabs.length ?? 0;
+
+	it('lists what is unsaved and what runs, once; Cancel changes nothing', async () => {
+		const pane = busy();
+		const before = usePaneStore.getState().root;
+		await guardedClosePane(pane);
+		expect(askMock).toHaveBeenCalledTimes(1);
+		expect(askMock.mock.calls[0]?.[0]).toEqual({
+			tabs: 3,
+			unsaved: ['a.md', 'b.md'],
+			running: ['t1'],
+			problems: [],
+		});
+		expect(usePaneStore.getState().root).toBe(before);
+		expect(saveMock).not.toHaveBeenCalled();
+		expect(settledMock).not.toHaveBeenCalled();
+		expect(anyDirtySession()).toBe(true);
+	});
+
+	it('asks once for "close others" as well, and passes on what to end', async () => {
+		const pane = busy();
+		askMock.mockResolvedValueOnce({ unsaved: 'discard', running: 'end' });
+		await guardedCloseTabs(pane, (t) => t.kind !== 'artifact' || t.path !== '/w/a.md');
+		expect(askMock).toHaveBeenCalledTimes(1);
+		expect(count(pane)).toBe(1);
+		await vi.waitFor(() => expect(settledMock).toHaveBeenCalledTimes(1));
+		expect([...(settledMock.mock.calls[0]?.[1] ?? [])]).toEqual(['t1']);
+		// Only what closed lost its edits.
+		expect(useEditingStore.getState().sessions[sessionKey('/w/a.md', pane)]?.dirty).toBe(true);
+	});
+
+	it('ends nothing unless that was chosen', async () => {
+		const pane = busy();
+		askMock.mockResolvedValueOnce(DISCARD);
+		await guardedClosePane(pane);
+		expect(count(pane)).toBe(0);
+		await vi.waitFor(() => expect(settledMock).toHaveBeenCalledTimes(1));
+		expect([...(settledMock.mock.calls[0]?.[1] ?? [])]).toEqual([]);
+	});
+
+	it('saves, then closes', async () => {
+		const pane = setup();
+		dirty(pane, '/w/a.md');
+		askMock.mockResolvedValueOnce(SAVE);
+		await guardedCloseTab(pane, 0);
+		expect(saveMock).toHaveBeenCalledWith(sessionKey('/w/a.md', pane));
+		expect(tabs(pane)).toEqual(['/w/b.md']);
+	});
+
+	it('closes nothing when a save fails, and says why', async () => {
+		const pane = busy();
+		askMock.mockResolvedValueOnce(SAVE);
+		saveMock.mockImplementation(async (key) => (key.endsWith('b.md') ? 'The disk is full.' : null));
+		await guardedClosePane(pane);
+		expect(askMock).toHaveBeenCalledTimes(2);
+		expect(askMock.mock.calls[1]?.[0].problems).toEqual([
+			{ name: 'b.md', why: 'The disk is full.' },
+		]);
+		expect(count(pane)).toBe(3);
+		expect(settledMock).not.toHaveBeenCalled();
 	});
 });

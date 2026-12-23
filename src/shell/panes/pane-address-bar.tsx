@@ -27,6 +27,7 @@ import { PinArtifactDialog } from './pin-artifact-dialog';
 import { PaneTools } from './pane-toolbar';
 import { viewLabel } from './pane-view-label';
 import { usePaneDisplayNameResolver } from './use-pane-display-names';
+import { AllTabs } from './all-tabs';
 import { NewTabMenu, useAnchorRect } from './new-tab-menu';
 import { copyText } from '@/lib/clipboard';
 
@@ -265,6 +266,7 @@ export function PaneAddressBar({ paneId, view, leaf, mergedTools }: PaneAddressB
 			)}
 			{mergedTools && leaf && (
 				<>
+					<AllTabs leaf={leaf} cut={0} />
 					<button
 						ref={addBtnRef}
 						type="button"

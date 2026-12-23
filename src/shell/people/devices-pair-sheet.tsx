@@ -1,65 +1,62 @@
-// "Pair a device" — D-05 `pair` (`designs/people.html?state=pair`), G-ACCESS
-// §3.1–§3.3, §3.6 (step 4 copy), §3.7. WP-74b.
+// "Pair a device": the code, its QR and address, then whatever goes wrong with
+// it, in the same dialog (G-ACCESS §3.1–§3.3, §3.7).
 //
-// A sheet over Devices: (1) remote access and (2) the perimeter, read-only
-// (§15 N-6); (3) the code, its QR, the expiry and New code; (4) "Confirm it
-// here". The QR encodes `<public base>/remote/pair#c=<code>` and is rendered
-// client-side (`qrcode-generator`). With no reachable base — the daemon bound
-// to loopback only — the QR is hidden with the D-14 copy and the code still
-// works on a device that reaches the computer some other way.
+// The QR encodes `<public base>/remote/pair#c=<code>` and is drawn here. With
+// no reachable base (the server listens only to this computer) there is no QR;
+// the code still works on a device that reaches the computer some other way.
 //
 // The confirm itself is `devices-pair-confirm.tsx`, full-window, driven by the
 // same `access_pair_pending` poll this sheet reads for burned codes. When this
 // sheet's request reaches `awaiting_host` the sheet hands over: it closes
-// WITHOUT cancelling (D-05: `closeOverlays(); setState('pair-confirm')`), so
-// the modal dialog never sits over the confirm (review B1).
+// WITHOUT cancelling, so the modal dialog never sits over the confirm.
 
-import { RefreshCw } from 'lucide-react';
+import { Link } from '@tanstack/react-router';
 import qrcode from 'qrcode-generator';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { Button } from '@/components/ui/button';
-import {
-	Dialog,
-	DialogContent,
-	DialogDescription,
-	DialogFooter,
-	DialogHeader,
-	DialogTitle,
-} from '@/components/ui/dialog';
-import { StatusChip } from '@/components/ui/status-chip';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { cn } from '@/components/ui/utils';
 import {
 	accessPairBegin,
 	accessPairCancel,
 	type PairTicket,
 	parseAccessError,
 } from '@/lib/access/client';
+import { useNow } from '@/lib/use-now';
+import { PanelButton } from '@/components/ui/panel-button';
 
 import {
 	type DevicesView,
-	EXPOSURE_COPY,
 	expiresIn,
 	insecureCookieWarning,
 	pairPublicBase,
+	pausedUntil,
 } from './devices-model';
-import { NewChip, usePairWatch } from './devices-pair-confirm';
-import { D05_FOCUS } from './focus';
+import { usePairWatch } from './devices-pair-confirm';
+import {
+	DIALOG,
+	DIALOG_BODY,
+	DialogFoot,
+	DialogHead,
+	HINT,
+	HowToReach,
+	Note,
+	whyFailed,
+} from './parts';
+import { clock } from './when';
 
-/** §3.7 copy for the host-wide pause. */
-export const PAUSED_COPY = 'Too many wrong codes — pairing paused for 15 min.';
-
-/** What the sheet shows in step 3. */
+/** What the sheet shows. */
 export type PairSheetPhase =
 	| { kind: 'loading' }
 	| { kind: 'code'; ticket: PairTicket }
 	| { kind: 'burned'; ticket: PairTicket }
 	| { kind: 'paused'; ticket: PairTicket; retryAfterMs: number }
 	| { kind: 'expired'; ticket: PairTicket }
-	| { kind: 'error'; message: string; paused: boolean };
+	| { kind: 'error'; message: string; paused: boolean; until?: number | null };
 
 export function pairSheetPhase(
 	ticket: PairTicket | null,
-	error: { message: string; paused: boolean } | null,
+	error: { message: string; paused: boolean; until?: number | null } | null,
 	burnedIds: ReadonlySet<string>,
 	now: number,
 	/** Codes burned by the host-wide pause → ms until it lifts (§3.7). */
@@ -75,7 +72,7 @@ export function pairSheetPhase(
 }
 
 /** The QR as an SVG of dark cells (no HTML injection). */
-export function QrCode({ payload, size = 132 }: { payload: string; size?: number }) {
+export function QrCode({ payload, size = 148 }: { payload: string; size?: number }) {
 	const cells = useMemo(() => {
 		const qr = qrcode(0, 'M');
 		qr.addData(payload);
@@ -115,8 +112,12 @@ export function PairSheet({
 	view: DevicesView;
 }) {
 	const [ticket, setTicket] = useState<PairTicket | null>(null);
-	const [error, setError] = useState<{ message: string; paused: boolean } | null>(null);
-	const [now, setNow] = useState(() => Date.now());
+	const [error, setError] = useState<{
+		message: string;
+		paused: boolean;
+		until?: number | null;
+	} | null>(null);
+	const now = useNow(1000);
 	const watch = usePairWatch((s) => s.watch);
 	const unwatch = usePairWatch((s) => s.unwatch);
 	const pending = usePairWatch((s) => s.pending);
@@ -135,15 +136,12 @@ export function PairSheet({
 			setTicket(t);
 			watch(t);
 		} catch (e) {
-			const { code, message } = parseAccessError(e);
+			const failed = parseAccessError(e);
+			const paused = failed.code === 'throttled';
 			setError({
-				paused: code === 'throttled',
-				message:
-					code === 'throttled'
-						? PAUSED_COPY
-						: code === 'store_unavailable'
-							? "Pairing needs the background server (ikenga-server) with its data folder. It isn't available right now."
-							: message,
+				paused,
+				until: paused ? pausedUntil(failed.message, Date.now()) : null,
+				message: whyFailed(failed),
 			});
 		}
 	}, [view, watch]);
@@ -153,12 +151,6 @@ export function PairSheet({
 	useEffect(() => {
 		if (!open) return;
 		void begin();
-	}, [open]);
-
-	useEffect(() => {
-		if (!open) return;
-		const t = setInterval(() => setNow(Date.now()), 1000);
-		return () => clearInterval(t);
 	}, [open]);
 
 	// The device was paired from the confirm: close.
@@ -204,18 +196,14 @@ export function PairSheet({
 		[pending]
 	);
 	const phase = pairSheetPhase(ticket, error, burnedIds, now, pausedIds);
-	const exposure = EXPOSURE_COPY[view.exposure];
-	const reachable = view.run === 'running' && view.address !== null;
-	const cookieWarning = ticket ? insecureCookieWarning(ticket) : null;
-
 	return (
 		<Dialog open={open} onOpenChange={close}>
 			<DialogContent
 				data-state="pair"
 				data-pair={phase.kind}
-				// Belt and braces for B1: a click on the confirm (portaled
-				// outside this dialog) is never an "outside" dismiss, and the
-				// close doesn't pull focus back from it.
+				// Belt and braces: a click on the confirm (portaled outside this
+				// dialog) is never an "outside" dismiss, and the close doesn't pull
+				// focus back from it.
 				onInteractOutside={(e) => {
 					const target = e.target as Element | null;
 					if (target?.closest?.('[data-state="pair-confirm"]')) e.preventDefault();
@@ -223,185 +211,146 @@ export function PairSheet({
 				onCloseAutoFocus={(e) => {
 					if (handedOff.current) e.preventDefault();
 				}}
-				className={`${D05_FOCUS} max-h-[calc(100dvh-2rem)] overflow-y-auto border-[var(--border-strong)] bg-[var(--bg-surface)] p-0 text-[var(--fg)] sm:max-w-[640px]`}
+				className={DIALOG}
 			>
-				<DialogHeader className="border-b border-[var(--border-soft)] px-4 py-3">
-					<DialogTitle
-						className="flex items-center gap-2"
-						style={{ fontFamily: 'var(--font-display)' }}
-					>
-						Pair a device <NewChip />
-					</DialogTitle>
-					<DialogDescription className="sr-only">
-						Show a one-time code to another device, then confirm it here.
-					</DialogDescription>
-				</DialogHeader>
-
-				<ol className="m-0 flex list-none flex-col gap-4 px-4 py-2">
-					<Step
-						n={1}
-						title={reachable ? 'Remote access is on' : 'Remote access is off'}
-						done={reachable}
-					>
-						{reachable
-							? `The daemon serves this workspace at ${view.address}.`
-							: 'Nothing is serving this workspace to other devices.'}
-					</Step>
-					<Step n={2} title="Perimeter" done={reachable}>
-						<span className="flex flex-wrap items-center gap-2">
-							<StatusChip tone={exposure.tone}>{exposure.label}</StatusChip>
-							<span>{exposure.note}</span>
-						</span>
-						<span className="mt-1 block text-[var(--fg-faint)]">
-							Set by how the server was started.
-						</span>
-					</Step>
-					<Step n={3} title="Open the address on the other device and enter this code">
-						<span className="block">One device, one use. It expires on its own.</span>
-						<PairCode phase={phase} now={now} onNewCode={() => void begin()} />
-						{cookieWarning && phase.kind === 'code' && (
-							<span
-								role="note"
-								data-pair-warning="insecure-cookie"
-								className="mt-2 block rounded-md border border-[var(--warning)] bg-[var(--warning-soft)] px-3 py-2 text-[var(--fg)]"
-							>
-								{cookieWarning}
-							</span>
-						)}
-					</Step>
-					<Step n={4} title="Confirm it here">
-						This computer asks you to approve the request before the device gets anything. You pick
-						what it may do at that moment; the default for a new device is{' '}
-						<b className="text-[var(--fg)]">View + dispatch</b>. Check the four words match the
-						phone.
-					</Step>
-				</ol>
-
-				<div className="mx-4 mb-3 rounded-md border border-dashed border-[var(--border)] px-3 py-2 text-[length:var(--text-caption,12px)] text-[var(--fg-muted)]">
-					Nothing is granted by the code alone. A code that expires, or a confirm you decline,
-					leaves the device with no access at all.
+				<DialogHead title="Pair a device">
+					On the other device, scan this or open the address, then type the code.
+				</DialogHead>
+				<div className={DIALOG_BODY}>
+					<PairBody phase={phase} now={now} />
 				</div>
-
-				<DialogFooter className="border-t border-[var(--border-soft)] px-4 py-3">
-					<Button type="button" variant="outline" size="sm" onClick={() => close(false)}>
-						Cancel
-					</Button>
-					<Button type="button" size="sm" disabled>
-						{phase.kind === 'code' ? 'Waiting for the device…' : 'No code open'}
-					</Button>
-				</DialogFooter>
+				<DialogFoot>
+					<PanelButton kind="outline" onClick={() => close(false)}>
+						Close
+					</PanelButton>
+					{phase.kind === 'error' && !phase.paused ? (
+						<PanelButton kind="outline" onClick={() => void begin()}>
+							Try again
+						</PanelButton>
+					) : (
+						phase.kind !== 'loading' &&
+						phase.kind !== 'paused' &&
+						phase.kind !== 'error' && (
+							<PanelButton kind="outline" onClick={() => void begin()}>
+								New code
+							</PanelButton>
+						)
+					)}
+				</DialogFoot>
 			</DialogContent>
 		</Dialog>
 	);
 }
 
-/** D-05 `.step`: a numbered row; a step already true (`done`) wears the
- *  live tint on its number. */
-function Step({
-	n,
-	title,
-	done = false,
-	children,
-}: {
-	n: number;
-	title: string;
-	done?: boolean;
-	children: React.ReactNode;
-}) {
-	return (
-		<li className="grid grid-cols-[20px_1fr] gap-3" data-step={n} data-done={done || undefined}>
-			<span
-				className={`mt-0.5 grid h-5 w-5 place-items-center rounded-full border font-mono text-[10px] ${done ? 'border-transparent bg-[var(--live-soft)] text-[var(--live)]' : 'border-[var(--border-strong)] text-[var(--fg-muted)]'}`}
-			>
-				{n}
-			</span>
-			<div className="min-w-0">
-				<div className="text-[length:var(--text-caption,12px)] font-medium text-[var(--fg)]">
-					{title}
-				</div>
-				<div className="mt-0.5 text-[length:var(--text-micro)] leading-relaxed text-[var(--fg-muted)]">
-					{children}
-				</div>
-			</div>
-		</li>
-	);
-}
-
-function PairCode({
-	phase,
-	now,
-	onNewCode,
-}: {
-	phase: PairSheetPhase;
-	now: number;
-	onNewCode: () => void;
-}) {
-	if (phase.kind === 'loading') {
-		return <span className="mt-2 block font-mono">Minting a code…</span>;
-	}
-	if (phase.kind === 'error') {
-		return (
-			<span
-				className="mt-2 flex flex-wrap items-center gap-2"
-				data-pair-error={phase.paused ? 'paused' : 'error'}
-			>
-				<span role="alert" className="text-[var(--danger)]">
+function PairBody({ phase, now }: { phase: PairSheetPhase; now: number }) {
+	switch (phase.kind) {
+		case 'loading':
+			return (
+				<p role="status" className="m-0 text-muted-foreground">
+					Making a code…
+				</p>
+			);
+		case 'expired':
+			return (
+				<Note tone="info" role="status" title="That code ran out">
+					Codes work for 10 minutes. Nothing was paired.
+				</Note>
+			);
+		case 'burned':
+			return (
+				<Note tone="warn" role="alert" title="Someone typed a wrong code">
+					The old code was cancelled to be safe. If that was you, make a new one and try again.
+				</Note>
+			);
+		case 'paused':
+			return <Paused until={now + phase.retryAfterMs} />;
+		case 'error':
+			if (phase.paused) return <Paused until={phase.until ?? null} />;
+			return (
+				<Note tone="failed" data-pair-error="error" title="Couldn’t make a code">
 					{phase.message}
-				</span>
-				{!phase.paused && <NewCode onClick={onNewCode} />}
-			</span>
-		);
+				</Note>
+			);
+		case 'code':
+			return <PairCode ticket={phase.ticket} now={now} />;
 	}
-	const { ticket } = phase;
-	const dead = phase.kind !== 'code';
+}
+
+function Paused({ until }: { until: number | null }) {
 	return (
-		<span className="mt-2 flex flex-wrap items-center gap-4">
-			<span
-				data-pair-code
-				className={`rounded-md border border-[var(--border-strong)] bg-[var(--bg-sunken)] px-4 py-2.5 font-mono text-[22px] tracking-[0.2em] text-[var(--fg)] ${dead ? 'line-through opacity-50' : ''}`}
-			>
-				{ticket.code}
-			</span>
-			{ticket.qrPayload && !dead ? (
-				<QrCode payload={ticket.qrPayload} />
-			) : (
-				!ticket.qrPayload && (
-					<span
-						className="max-w-[260px] text-[length:var(--text-caption,12px)] text-[var(--fg-muted)]"
-						data-qr="hidden"
-					>
-						This computer isn't reachable from other devices yet — see Remote access above. You can
-						still type the code on a device that reaches it.
-					</span>
-				)
-			)}
-			<span className="flex flex-col items-start gap-2">
-				{phase.kind === 'code' && (
-					<span className="font-mono text-[length:var(--text-micro)] text-[var(--fg-muted)]">
-						expires in <b className="text-[var(--fg)]">{expiresIn(ticket.expiresAt, now)}</b>
-					</span>
-				)}
-				{phase.kind === 'burned' && (
-					<span role="alert" className="text-[var(--danger)]">
-						A device entered the wrong code — this code is dead.
-					</span>
-				)}
-				{phase.kind === 'paused' && (
-					<span role="alert" className="text-[var(--danger)]" data-pair-error="paused">
-						{PAUSED_COPY}
-					</span>
-				)}
-				{phase.kind === 'expired' && <span>This code expired.</span>}
-				{phase.kind !== 'paused' && <NewCode onClick={onNewCode} />}
-			</span>
-		</span>
+		<Note
+			tone="warn"
+			role="alert"
+			data-pair-error="paused"
+			title={until ? `Pairing is paused until ${clock(until)}` : 'Pairing is paused for a while'}
+			action={
+				<Link
+					to="/settings/audit"
+					search={{ kind: 'pairing' }}
+					className="text-[13px] font-medium text-foreground underline underline-offset-2"
+				>
+					See the attempts
+				</Link>
+			}
+		>
+			There were too many wrong codes. If they weren’t yours, check who can reach this computer.
+		</Note>
 	);
 }
 
-function NewCode({ onClick }: { onClick: () => void }) {
+function PairCode({ ticket, now }: { ticket: PairTicket; now: number }) {
+	const insecure = insecureCookieWarning(ticket);
+	// The scheme stays: typed without it, a browser tries https first.
+	const address = ticket.pairUrl?.split('#')[0] ?? null;
 	return (
-		<Button type="button" variant="outline" size="xs" onClick={onClick}>
-			<RefreshCw /> New code
-		</Button>
+		<>
+			<div className="flex flex-wrap items-center gap-4">
+				{ticket.qrPayload && <QrCode payload={ticket.qrPayload} />}
+				<dl className="m-0 min-w-0 flex-1 basis-40">
+					<dt className="text-xs text-muted-foreground">Code</dt>
+					<dd
+						data-pair-code=""
+						className="m-0 whitespace-nowrap pb-2 font-mono text-[28px] leading-tight text-foreground"
+					>
+						{ticket.code}
+					</dd>
+					{address && (
+						<>
+							<dt className="text-xs text-muted-foreground">Address</dt>
+							<dd className="m-0 font-mono text-xs text-foreground [overflow-wrap:anywhere]">
+								{address}
+							</dd>
+						</>
+					)}
+				</dl>
+			</div>
+			<div className="flex flex-wrap justify-between gap-2">
+				<span role="status" className="text-foreground">
+					Waiting for a device
+				</span>
+				<span className="text-muted-foreground">
+					Code works for {expiresIn(ticket.expiresAt, now)} more
+				</span>
+			</div>
+			{!ticket.qrPayload && (
+				<Note tone="info" data-qr="hidden" title="Other devices can’t reach this computer yet">
+					It only accepts connections from itself. <HowToReach /> The code still works on a device
+					that gets here another way.
+				</Note>
+			)}
+			{insecure && (
+				<Note
+					tone="warn"
+					data-pair-warning="insecure-cookie"
+					title="A phone can’t stay signed in at this address"
+				>
+					{insecure}
+				</Note>
+			)}
+			<p className={cn(HINT, 'text-[13px]')}>
+				The code alone gives nothing. You confirm the device here first. Closing this cancels the
+				code.
+			</p>
+		</>
 	);
 }

@@ -13,14 +13,18 @@ import {
 
 import { FilesSection } from './sections/files';
 import { ArtifactsSection } from './sections/artifacts';
-import { SessionsSeatsLink, SessionsSection } from './sections/sessions';
+import {
+	SessionsNewButton,
+	SessionsSeatsLink,
+	SessionsSection,
+	useSessionsCount,
+} from './sections/sessions';
 import { NgwaProjectSection, useNgwaProjectRowCount } from './sections/ngwa-project';
 import { AutomationsSection } from './sections/automations';
-import { TodosSection } from './sections/todos';
-import { ScratchpadsSection } from './sections/scratchpads';
+import { TodosSection, useTodosCount } from './sections/todos';
+import { ScratchpadsSection, useScratchpadsCount } from './sections/scratchpads';
 import { ViewsSection } from './sections/views';
 
-import { useTerminalStore } from '@/terminal/session-store';
 import { useGitStatus } from '@/lib/shell/use-git-status';
 import { usePkgActivityBarEntries } from '@/lib/pkg/use-activity-bar-entries';
 
@@ -72,8 +76,14 @@ export const builtInSections: ExplorerSectionDefinition[] = [
 		icon: TerminalSquare,
 		defaultOrder: 2,
 		render: (ctx) => React.createElement(SessionsSection, ctx),
-		useCount: () => useTerminalStore((s) => s.tabs.length),
-		headerActions: (ctx) => React.createElement(SessionsSeatsLink, ctx),
+		useCount: useSessionsCount,
+		headerActions: (ctx) =>
+			React.createElement(
+				React.Fragment,
+				null,
+				React.createElement(SessionsNewButton, ctx),
+				React.createElement(SessionsSeatsLink, ctx)
+			),
 	},
 	{
 		id: 'ngwa-project',
@@ -92,10 +102,11 @@ export const builtInSections: ExplorerSectionDefinition[] = [
 	},
 	{
 		id: 'todos',
-		title: 'Todos',
+		title: 'To-dos',
 		icon: CheckSquare,
 		defaultOrder: 5,
 		render: (ctx) => React.createElement(TodosSection, ctx),
+		useCount: (ctx) => useTodosCount(ctx.projectId),
 	},
 	{
 		id: 'scratchpads',
@@ -103,6 +114,7 @@ export const builtInSections: ExplorerSectionDefinition[] = [
 		icon: FileEdit,
 		defaultOrder: 6,
 		render: (ctx) => React.createElement(ScratchpadsSection, ctx),
+		useCount: (ctx) => useScratchpadsCount(ctx.projectId),
 	},
 	{
 		id: 'views',

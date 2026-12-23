@@ -1,874 +1,872 @@
-// Members tab — D-05 `members` / `members-shared` (`designs/people.html`),
-// WP-76 (G-ACCESS §4, §4.5.2, §7).
+// Settings › People: who can work in the open project, who was invited, and
+// what others shared with you. On one computer there is nobody to invite, so
+// it shows you and your devices, and what a server would add.
 //
-// - T0 (the desktop, or a T0 daemon): one principal. D-05's solo state ("Just
-//   you."), Share kola disabled with "Sharing needs an Ikenga server with
-//   accounts (T1)", and the rule box kept as drawn (§4.5.5).
-// - T1: the project's people (`access_members_list`): the Owner's synthetic
-//   row (role fixed — "A project keeps one Owner"), each member's role menu
-//   (§4.2: to Guest needs one artifact and an expiry; away from Guest resets
-//   both), scope, added, last active, Remove with a 10 s Undo
-//   (`access_member_restore`, P-17); pending invites with Revoke (no Undo,
-//   D-6) or Dismiss once expired (§7.4); "Shared with you" (§4.5.2).
-// - In a share, only the Owner and Operators see the list; a Reviewer or
-//   Guest sees why.
-//
-// The access arms decide; this view only disables controls with a reason.
+// The access commands decide everything here. A list that couldn't be read is
+// never shown as "nobody", and an old one can't be changed.
 
-import { ChevronDown, MoreHorizontal, Plus, RefreshCw, Undo2 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useSearch } from '@tanstack/react-router';
+import { ChevronDown, Laptop, Plus, Smartphone } from 'lucide-react';
+import { useId, useRef, useState } from 'react';
 
-import { Button } from '@/components/ui/button';
-import {
-	Dialog,
-	DialogContent,
-	DialogDescription,
-	DialogFooter,
-	DialogHeader,
-	DialogTitle,
-} from '@/components/ui/dialog';
-import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuItem,
-	DropdownMenuRadioGroup,
-	DropdownMenuRadioItem,
-	DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { FloatingToastChip } from '@/components/ui/floating-toast-chip';
-import { StatusChip } from '@/components/ui/status-chip';
-import type { Role } from '@/lib/access/caps.gen';
+import { cn } from '@/components/ui/utils';
 import {
 	type AccessStatus,
 	accessInviteRevoke,
 	accessMemberRemove,
 	accessMemberRestore,
 	accessMemberSetRole,
-	accessMembersList,
-	accessStatus,
+	accessSharesList,
 	parseAccessError,
 } from '@/lib/access/client';
+import { ROLE_NAMES, TIER_WORDS } from '@/lib/access/words';
 import { useShellStore } from '@/lib/shell/shell-store';
-import { currentShare } from '@/lib/transport';
-import { isT1Session } from '@/lib/transport/t1-session';
+import { currentShare, openExternalUrl } from '@/lib/transport';
+import { useNow } from '@/lib/use-now';
+import { PanelButton } from '@/components/ui/panel-button';
+import { PageAction } from '@/shell/settings/header';
+import { SELECT, SettingsBody, SettingsCard } from '@/shell/settings/section';
 
-import { relativeTime } from './devices-model';
-import { D05_DANGER, D05_FOCUS } from './focus';
-import { CELL_MENU, Kv, PeopleBlock, PeopleFileBar, PeopleHeader } from './frame';
-import { ShareKolaSheet } from './share-kola-sheet';
-import { SharedWithYou } from './shared-with-you';
+import { isPhone } from './devices-model';
+import { PairSheet } from './devices-pair-sheet';
+import { D05_FOCUS } from './focus';
+import { PeopleTabs } from './frame';
+import { InviteDialog } from './invite-dialog';
+import {
+	DAY_MS,
+	ENDS_CHOICES,
+	filePathProblem,
+	type InviteView,
+	type MemberRole,
+	type MembersList,
+	type MemberView,
+	oneFileExtras,
+	personName,
+	reach,
+	ROLE_CHOICES,
+	type Roles,
+	roleSentence,
+	shareDisabledReason,
+	useAccessStatus,
+	useMembersList,
+	useRoles,
+	useTabProject,
+} from './members-model';
+import {
+	CELL,
+	CELL_ACT,
+	CELL_MENU,
+	CELL_QUIET,
+	ChoiceMenu,
+	ConfirmDialog,
+	DIALOG,
+	DIALOG_BODY,
+	DialogFoot,
+	DialogHead,
+	EmptyCard,
+	FIELD,
+	FIELD_ERROR,
+	HINT,
+	Initial,
+	LABEL,
+	LINK_BUTTON,
+	ListLoading,
+	LoadFailed,
+	Note,
+	notDone,
+	PersonRow,
+	ROW,
+	serverName,
+	Table,
+	whyFailed,
+} from './parts';
+import { PersonPage } from './person';
+import { SharedWithYou, type ShareView } from './shared-with-you';
+import { useDevices, useDevicesView } from './use-devices';
+import { type Loaded, useLoaded } from './use-loaded';
+import { ago, capital, day, until } from './when';
 
-// ── model ────────────────────────────────────────────────────────────────────
-
-export type MemberRole = Exclude<Role, 'owner'>;
-
-/** `access_members_list`'s `MemberView` (§9.1). */
-export interface MemberView {
-	principalId: string;
-	username: string | null;
-	role: MemberRole;
-	scope: 'project' | 'artifact';
-	artifactPath: string | null;
-	expiresAt: number | null;
-	addedAt: number;
-	lastActiveAt: number | null;
-	weeklySpendCapCents: number | null;
-}
-
-/** `access_members_list`'s `InviteView` (§9.1). */
-export interface InviteView {
-	inviteId: string;
-	label: string | null;
-	mode: 'email' | 'link';
-	role: MemberRole;
-	scope: 'project' | 'artifact';
-	artifactPath: string | null;
-	issuedAt: number;
-	issuedBy: string;
-	expiresAt: number;
-	memberExpiresAt: number | null;
-	allowNewAccount: boolean;
-	state: 'pending' | 'expired';
-}
-
-export interface MembersList {
-	projectKey: string;
-	projectName: string | null;
-	owner: { principalId: string; username: string | null };
-	counts: { members: number; pendingInvites: number };
-	members: MemberView[];
-	invites: InviteView[];
-}
-
-export type AccessTier = 't0' | 't1';
-
-/** The tier this window runs against: a T1 session, else T0 (the desktop,
- *  a T0 daemon). `access_status` refines it when it answers. */
-export function tierOf(status: AccessStatus | null): AccessTier {
-	if (status) return status.tier;
-	return isT1Session() ? 't1' : 't0';
-}
-
-export const ROLE_TITLES: Readonly<Record<Role, string>> = {
-	owner: 'Owner',
-	operator: 'Operator',
-	reviewer: 'Reviewer',
-	guest: 'Guest',
-};
-
-/** D-05 role menu copy. */
-export const ROLE_CHOICES: ReadonlyArray<{ id: MemberRole; label: string; sub: string }> = [
-	{ id: 'operator', label: 'Operator', sub: 'Can dispatch and approve' },
-	{ id: 'reviewer', label: 'Reviewer', sub: 'Read and comment; cannot dispatch' },
-	{ id: 'guest', label: 'Guest', sub: 'One artifact, for a while' },
-];
-
-export const SOLO_DISABLED_REASON = 'Sharing needs a multi-user server';
-/** A share is confined to the project's folder (G-ACCESS §4.5.4), so a
- *  project without one — the built-in Default — can't be shared. The daemon
- *  answers an invite to it with the same reason (`NO_FOLDER_TO_SHARE`). */
-export const NO_FOLDER_REASON =
-	'This project has no folder, so it can’t be shared. Open a folder as a project and share that.';
-export const OWNER_FIXED_REASON = 'A project keeps one Owner. Transfer it from the ⋯ menu.';
-export const TRANSFER_DISABLED_REASON =
-	"Transfer needs moving the project to the new owner's workspace — coming later";
-
-/** "expires in 4 d" / "expired" (D-05 scope column). */
-export function expiryLabel(expiresAt: number | null, now: number): string | null {
-	if (expiresAt === null) return null;
-	const ms = expiresAt - now;
-	if (ms <= 0) return 'expired';
-	const mins = Math.round(ms / 60_000);
-	if (mins < 60) return `expires in ${Math.max(1, mins)} min`;
-	const hours = Math.round(mins / 60);
-	if (hours < 48) return `expires in ${hours} h`;
-	return `expires in ${Math.round(hours / 24)} d`;
-}
-
-/** A short day stamp: "12 Sep". */
-export function dayStamp(ms: number): string {
-	return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-}
-
-/** Which Members state renders (D-05 `members` vs `members-shared`). */
-export function membersMode(tier: AccessTier, list: MembersList | null): 'solo' | 'shared' {
-	if (tier === 't0' || !list) return 'solo';
-	return list.members.length > 0 || list.invites.length > 0 ? 'shared' : 'solo';
-}
-
-/** The person cell's line. */
-export function personName(m: Pick<MemberView, 'username' | 'principalId'>): string {
-	return m.username ?? `${m.principalId.slice(0, 8)}…`;
-}
-
-// ── hooks ────────────────────────────────────────────────────────────────────
-
-/** `access_status` once per mount; `null` while loading or where the store is
- *  unavailable (the desktop without its daemon: T0, solo). */
-export function useAccessStatus(): {
-	status: AccessStatus | null;
-	tier: AccessTier;
-	loaded: boolean;
-} {
-	const [status, setStatus] = useState<AccessStatus | null>(null);
-	const [loaded, setLoaded] = useState(false);
-	useEffect(() => {
-		let cancelled = false;
-		accessStatus()
-			.then((s) => {
-				if (!cancelled) setStatus(s);
-			})
-			.catch(() => {
-				if (!cancelled) setStatus(null);
-			})
-			.finally(() => {
-				if (!cancelled) setLoaded(true);
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, []);
-	return { status, tier: tierOf(status), loaded };
-}
-
-/** The project the Members and Policies tabs are about: the share's in share
- *  mode, else the active project. `hasFolder` is `false` only for a project
- *  the store knows has no `root_path` (a share always has one; a project the
- *  store hasn't loaded yet is not blocked here — the daemon still answers). */
-export function useTabProject(): { projectId: string; projectName: string; hasFolder: boolean } {
-	const activeProjectId = useShellStore((s) => s.activeProjectId);
-	const projects = useShellStore((s) => s.projects);
-	const share = currentShare();
-	if (share) return { projectId: share.projectId, projectName: share.projectName, hasFolder: true };
-	const id = activeProjectId || 'default';
-	const p = projects.find((x) => x.id === id);
-	return {
-		projectId: id,
-		projectName: p?.display_name ?? id,
-		hasFolder: p ? Boolean(p.root_path?.trim()) : true,
-	};
-}
-
-/** Why Share kola is disabled, or `null`. T0 (the desktop, a T0 daemon) is
- *  decided first, so nothing below it changes there. */
-export function shareDisabledReason(f: {
-	tier: AccessTier;
-	adminStrength: boolean | null;
-	shareRole: MemberRole | null;
-	inShare: boolean;
-	hasFolder: boolean;
-}): string | null {
-	if (f.tier === 't0') return SOLO_DISABLED_REASON;
-	if (f.adminStrength === false) return 'Needs a password session or a Full device';
-	if (f.inShare && f.shareRole !== 'operator') return 'Only the Owner and Operators can invite';
-	if (!f.inShare && !f.hasFolder) return NO_FOLDER_REASON;
-	return null;
-}
-
-export function useMembersList(projectId: string, enabled: boolean) {
-	const [list, setList] = useState<MembersList | null>(null);
-	const [error, setError] = useState<string | null>(null);
-	const [loading, setLoading] = useState(false);
-	const reload = useCallback(async () => {
-		if (!enabled) return;
-		setLoading(true);
-		try {
-			setList((await accessMembersList(projectId)) as MembersList);
-			setError(null);
-		} catch (e) {
-			const { code, message } = parseAccessError(e);
-			setList(null);
-			setError(code === 'requires_t1' ? null : message);
-		} finally {
-			setLoading(false);
-		}
-	}, [projectId, enabled]);
-	useEffect(() => {
-		void reload();
-	}, [reload]);
-	return { list, error, loading, reload };
-}
-
-// ── the tab ──────────────────────────────────────────────────────────────────
+export const SERVER_GUIDE =
+	'https://github.com/ikenga-hq/ikenga/blob/main/scripts/server/README.md';
 
 export function MembersTab() {
-	const { status, tier, loaded } = useAccessStatus();
-	const { projectId, projectName, hasFolder } = useTabProject();
-	const share = currentShare();
-	const canList = tier === 't1' && (!share || share.role === 'operator');
-	const { list, error, loading, reload } = useMembersList(projectId, loaded && canList);
-	const [sharing, setSharing] = useState(false);
-	const mode = membersMode(tier, list);
-	const name = list?.projectName ?? projectName;
-	const shareDisabled = shareDisabledReason({
-		tier,
-		adminStrength: status ? status.adminStrength : null,
-		shareRole: share ? share.role : null,
-		inShare: share != null,
-		hasFolder,
-	});
+	const { status, tier, loaded, read } = useAccessStatus();
+	const person = useSearch({ strict: false, select: (s) => (s as { person?: string }).person });
+	if (!loaded) {
+		return (
+			<SettingsBody>
+				<ListLoading what="who has access" slow={read.slow} />
+			</SettingsBody>
+		);
+	}
+	if (tier === 't0') return <JustYou />;
+	return person && !currentShare() ? (
+		<PersonPage principalId={person} status={read} />
+	) : (
+		<ProjectPeople status={status} read={read} />
+	);
+}
 
+// ── one computer ─────────────────────────────────────────────────────────────
+
+function JustYou() {
+	const name = useShellStore((s) => s.userName).trim();
+	const now = useNow(30_000);
+	const { view } = useDevicesView();
+	const list = useDevices();
+	const [pairing, setPairing] = useState(false);
+	const status = list.data?.status ?? null;
+	const paired = (list.data?.devices ?? []).filter((d) => d.kind === 'paired');
+	const mayPair = list.data !== null && !list.error && status?.adminStrength !== false;
 	return (
-		<div
-			data-state={mode === 'shared' ? 'members-shared' : 'members'}
-			className={`${D05_FOCUS} mx-auto w-full max-w-[960px] space-y-4 px-6 py-6`}
-		>
-			<PeopleHeader tab="members" />
-			{tier === 't1' && share && !canList ? (
-				<PeopleBlock title={`People on ${name}`}>
-					<p className="m-0 py-3 text-[length:var(--text-caption,12px)] text-[var(--fg-muted)]">
-						You're a {ROLE_TITLES[share.role]} here. Only the Owner and Operators see who else has
-						access.
-					</p>
-				</PeopleBlock>
-			) : mode === 'solo' ? (
-				<SoloBlock
-					name={name}
-					disabledReason={shareDisabled}
-					onShare={() => setSharing(true)}
-					error={error}
-				/>
-			) : (
-				list && (
-					<>
-						<PeopleTable
-							list={list}
-							name={name}
-							projectId={projectId}
-							canEdit={!share && status?.adminStrength === true}
-							shareDisabled={shareDisabled}
-							onShare={() => setSharing(true)}
-							onChanged={() => void reload()}
-							loading={loading}
-						/>
-						<PendingInvites
-							list={list}
-							canRevoke={status?.adminStrength === true}
-							onChanged={() => void reload()}
-						/>
-					</>
-				)
-			)}
-			<RuleBox tier={tier} />
-			{tier === 't1' && !share && <SharedWithYou />}
-			<ShareKolaSheet
-				open={sharing}
-				onOpenChange={setSharing}
-				projectId={projectId}
-				projectName={name}
-				onIssued={() => void reload()}
-			/>
-			<PeopleFileBar t1={tier === 't1'} />
+		<div data-setting="members" data-state="members" className={D05_FOCUS}>
+			<SettingsBody>
+				<SettingsCard title="You">
+					<PersonRow
+						mark={<Initial name={name || 'You'} />}
+						title={name || 'You'}
+						action={
+							<Link to="/settings/profile" search={{ show: 'profile' }} className={LINK_BUTTON}>
+								{name ? 'Edit name' : 'Add your name'}
+							</Link>
+						}
+					>
+						Owner.{' '}
+						{status?.credential.via === 'device'
+							? `From this device you can ${TIER_WORDS[status.credential.tier].may}.`
+							: 'You can do everything here.'}
+					</PersonRow>
+				</SettingsCard>
+				<SettingsCard title="Use it from somewhere else">
+					<PersonRow
+						mark={<Smartphone aria-hidden className="h-4 w-4 text-muted-foreground" />}
+						title="Pair your phone or another computer"
+						action={
+							<PanelButton kind="primary" disabled={!mayPair} onClick={() => setPairing(true)}>
+								Pair a device
+							</PanelButton>
+						}
+					>
+						Watch your agents and answer them when you’re away from this desk.
+					</PersonRow>
+					{paired.map((d) => {
+						const Icon = isPhone(d) ? Smartphone : Laptop;
+						return (
+							<PersonRow
+								key={d.deviceId}
+								data-paired-device=""
+								mark={<Icon aria-hidden className="h-4 w-4 text-muted-foreground" />}
+								title={d.name}
+								action={
+									<>
+										<span className="text-[13px] text-muted-foreground">
+											{d.thisDevice
+												? 'This device'
+												: d.lastSeenAt
+													? `Last seen ${ago(d.lastSeenAt, now)}`
+													: 'Not seen since pairing'}
+										</span>
+										<Link
+											to="/settings/devices"
+											search={{ show: 'devices' }}
+											aria-label={`Manage ${d.name}`}
+											className={LINK_BUTTON}
+										>
+											Manage
+										</Link>
+									</>
+								}
+							>
+								May {TIER_WORDS[d.tier].may}
+							</PersonRow>
+						);
+					})}
+					{list.error && (
+						<div role="alert" className="flex flex-wrap items-center gap-3 px-4 py-3 text-[13px]">
+							<span className="flex-1 basis-56">
+								Couldn’t read your paired devices. {whyFailed(list.error)}
+							</span>
+							<PanelButton kind="outline" onClick={() => void list.reload()}>
+								Try again
+							</PanelButton>
+						</div>
+					)}
+				</SettingsCard>
+				<SettingsCard title="Work with someone else" flush>
+					<EmptyCard
+						title="Inviting people needs an Ikenga server"
+						action={
+							<PanelButton
+								kind="outline"
+								onClick={() => void openExternalUrl(SERVER_GUIDE).catch(() => {})}
+							>
+								How to set up a server
+							</PanelButton>
+						}
+					>
+						This copy is for one person, so nobody else can sign in to it. On a server with accounts
+						you can invite people to a project, choose what they may do, and share single files by
+						link.
+					</EmptyCard>
+				</SettingsCard>
+			</SettingsBody>
+			{view && <PairSheet open={pairing} onOpenChange={setPairing} view={view} />}
 		</div>
 	);
 }
 
-function SoloBlock({
-	name,
-	disabledReason,
-	onShare,
-	error,
-}: {
-	name: string;
-	disabledReason: string | null;
-	onShare: () => void;
-	error: string | null;
-}) {
-	return (
-		<PeopleBlock title={`People on ${name}`}>
-			<div className="flex flex-col items-center gap-3 py-8 text-center">
-				<h3
-					className="m-0 text-xl font-semibold text-[var(--fg)]"
-					style={{ fontFamily: 'var(--font-display)' }}
-				>
-					Just you.
-				</h3>
-				<p className="m-0 max-w-[340px] text-[length:var(--text-caption,12px)] leading-relaxed text-[var(--fg-muted)]">
-					That is the normal setup, and nothing in Ikenga is waiting for a second person. Share kola
-					when you actually want someone looking at this project — not before.
-				</p>
-				<span title={disabledReason ?? undefined}>
-					<Button
-						type="button"
-						size="sm"
-						onClick={onShare}
-						disabled={disabledReason !== null}
-						aria-describedby={disabledReason ? 'share-kola-why' : undefined}
-					>
-						<Plus /> Share kola
-					</Button>
-				</span>
-				{disabledReason && (
-					<Kv>
-						<span id="share-kola-why">{disabledReason}</span>
-					</Kv>
-				)}
-				<Kv>
-					Roles and what each may do live in{' '}
-					<a href="/settings/policies" className="font-semibold text-[var(--fg)]">
-						Policies
-					</a>
-					.
-				</Kv>
-				{error && (
-					<p role="alert" className="m-0 text-[12px] text-[var(--danger)]">
-						{error}
-					</p>
-				)}
-			</div>
-		</PeopleBlock>
-	);
-}
+// ── a server with accounts ───────────────────────────────────────────────────
 
-/** D-05's dashed rule box under the table. */
-function RuleBox({ tier }: { tier: AccessTier }) {
+function ProjectPeople({
+	status,
+	read,
+}: {
+	status: AccessStatus | null;
+	read: Loaded<AccessStatus>;
+}) {
+	const root = useRef<HTMLDivElement>(null);
+	const { projectId, projectName, hasFolder } = useTabProject();
+	const share = currentShare();
+	const canList = !share || share.role === 'operator';
+	const list = useMembersList(projectId, canList);
+	const [inviting, setInviting] = useState<'new' | InviteView | null>(null);
+	const name = list.data?.projectName ?? projectName;
+	const whyNot = shareDisabledReason({
+		tier: 't1',
+		adminStrength: status?.adminStrength ?? null,
+		shareRole: share?.role ?? null,
+		inShare: share != null,
+		hasFolder,
+	});
+	const nobody =
+		list.data !== null && list.data.members.length === 0 && list.data.invites.length === 0;
+	const whyId = useId();
+	const invite = (kind: 'primary' | 'outline') => (
+		<PanelButton
+			kind={kind}
+			disabled={whyNot !== null}
+			aria-describedby={whyNot ? whyId : undefined}
+			onClick={() => setInviting('new')}
+		>
+			{kind === 'primary' && <Plus aria-hidden className="mr-1.5 h-4 w-4" />}
+			Invite someone
+		</PanelButton>
+	);
+
 	return (
-		<p className="m-0 rounded-[var(--radius-md,6px)] border border-dashed border-[var(--border)] px-3 py-2.5 text-[length:var(--text-caption,12px)] text-[var(--fg-muted)]">
-			{tier === 't0' ? (
-				'Sharing needs an account, because the other person needs something to sign in to. Everything else on this screen works signed out.'
-			) : (
-				<>
-					<b className="font-semibold text-[var(--fg)]">
-						Secrets are not on this list and never will be.
-					</b>{' '}
-					The vault is on the host; a shared project shares files, sessions and dispatch, not
-					credentials.
-				</>
+		<div
+			ref={root}
+			data-setting="members"
+			data-state={nobody || !list.data ? 'members' : 'members-shared'}
+			className={D05_FOCUS}
+		>
+			<SettingsBody>
+				{canList && <PageAction near={root}>{invite('primary')}</PageAction>}
+				<PeopleTabs />
+				<LoadFailed what="what you may change" list={read} />
+				{share && !canList ? (
+					<YourAccess me={status?.principal.username ?? null} />
+				) : (
+					<>
+						{whyNot && (
+							<p id={whyId} className={HINT} data-why-no-invite="">
+								You can’t invite anyone from here. {whyNot}
+							</p>
+						)}
+						<SettingsCard
+							title={`With access to ${name}`}
+							flush
+							aside={
+								list.data && !list.error && <span>{people(list.data.members.length + 1)}</span>
+							}
+						>
+							<div className="flex flex-col gap-2">
+								<LoadFailed what="who has access" list={list} />
+								{!list.data ? (
+									!list.error && <ListLoading what="who has access" slow={list.slow} />
+								) : (
+									<PeopleTable
+										list={list}
+										data={list.data}
+										name={name}
+										projectId={projectId}
+										canEdit={!share && status?.adminStrength === true && !list.error}
+									/>
+								)}
+								{nobody && !list.error && (
+									<EmptyCard title="Only you so far" action={invite('outline')}>
+										Invite someone to work in {name}, or share a single file. You choose what they
+										may do.
+									</EmptyCard>
+								)}
+								{share && list.data && (
+									<p className={HINT}>Only the owner can change a role or remove someone.</p>
+								)}
+							</div>
+						</SettingsCard>
+						{list.data && list.data.invites.length > 0 && (
+							<Invitations
+								list={list}
+								data={list.data}
+								name={name}
+								disabled={status?.adminStrength !== true || list.error !== null}
+								onInviteAgain={whyNot === null ? setInviting : null}
+							/>
+						)}
+					</>
+				)}
+				{!share && <SharedWithYou />}
+			</SettingsBody>
+			{inviting && (
+				<InviteDialog
+					projectId={projectId}
+					projectName={name}
+					again={inviting === 'new' ? undefined : inviting}
+					onClose={() => setInviting(null)}
+					onIssued={() => void list.reload()}
+				/>
 			)}
-		</p>
+		</div>
 	);
 }
 
-function PeopleTable({
-	list,
-	name,
-	projectId,
-	canEdit,
-	shareDisabled,
-	onShare,
-	onChanged,
-	loading,
-}: {
-	list: MembersList;
-	name: string;
-	projectId: string;
-	canEdit: boolean;
-	shareDisabled: string | null;
-	onShare: () => void;
-	onChanged: () => void;
-	loading: boolean;
-}) {
-	const now = Date.now();
-	const [rowError, setRowError] = useState<string | null>(null);
+const people = (n: number) => `${n} ${n === 1 ? 'person' : 'people'}`;
+
+/** In someone else's project, for a role that can't see the list. */
+function YourAccess({ me }: { me: string | null }) {
+	const share = currentShare()!;
+	const shares = useLoaded('shares', () => accessSharesList() as Promise<ShareView[]>);
+	const now = useNow(60_000);
+	const mine = shares.data?.find((s) => s.projectKey === share.projectKey);
+	return (
+		<SettingsCard title="Your access" flush>
+			<div className="flex flex-col gap-2">
+				<div className="rounded-[var(--radius-lg)] border border-border bg-[var(--bg-surface)]">
+					<PersonRow mark={<Initial name={me ?? 'You'} />} title={me ?? 'You'}>
+						You. {ROLE_NAMES[share.role]},{' '}
+						{lower(
+							reach({ ...share, artifactPath: share.artifactPath ?? null }, share.projectName)
+						)}
+						{mine?.expiresAt ? `, until ${day(mine.expiresAt, now)}` : ''}.
+					</PersonRow>
+				</div>
+				<Note tone="info" title="You can’t see who else has access">
+					Only the owner and operators can.{' '}
+					{share.ownerUsername && `Ask ${share.ownerUsername} to change your role.`}
+				</Note>
+			</div>
+		</SettingsCard>
+	);
+}
+
+const lower = (s: string) => s.replace(/^All of/, 'all of');
+
+/** Changes someone's role or removes them, and what came of it. Used by the
+ *  table and by one person's page. */
+export function usePersonChanges(
+	projectId: string,
+	projectName: string,
+	list: Loaded<MembersList>
+) {
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | null>(null);
 	const [removing, setRemoving] = useState<MemberView | null>(null);
-	const [undo, setUndo] = useState<MemberView | null>(null);
-	const [guestFor, setGuestFor] = useState<MemberView | null>(null);
+	const [removed, setRemoved] = useState<MemberView | null>(null);
+	const [toGuest, setToGuest] = useState<MemberView | null>(null);
+	const [widening, setWidening] = useState<{ member: MemberView; role: MemberRole } | null>(null);
+	const roles = useRoles(projectId);
 
 	const setRole = async (
 		m: MemberView,
 		role: MemberRole,
 		extra?: { artifactPath: string; expiresAt: number }
 	) => {
-		setRowError(null);
+		setBusy(true);
+		setError(null);
 		try {
 			await accessMemberSetRole({ projectId, principalId: m.principalId, role, ...extra });
-			onChanged();
+			setToGuest(null);
+			setWidening(null);
 		} catch (e) {
-			setRowError(parseAccessError(e).message);
+			setError(notDone(`${personName(m)} still is ${ROLE_NAMES[m.role]}.`, parseAccessError(e)));
+		} finally {
+			await list.reload();
+			setBusy(false);
+		}
+	};
+	const pickRole = (member: MemberView, role: MemberRole) => {
+		if (role === member.role) return;
+		setError(null);
+		if (role === 'guest') setToGuest(member);
+		// The server opens the whole project and drops the end date here.
+		else if (member.role === 'guest') setWidening({ member, role });
+		else void setRole(member, role);
+	};
+	const remove = async (m: MemberView) => {
+		setBusy(true);
+		setError(null);
+		try {
+			await accessMemberRemove(projectId, m.principalId);
+			list.patch((l) => ({
+				...l,
+				members: l.members.filter((x) => x.principalId !== m.principalId),
+			}));
+			setRemoving(null);
+			setRemoved(m);
+		} catch (e) {
+			setError(notDone(`${personName(m)} still has access.`, parseAccessError(e)));
+		} finally {
+			setBusy(false);
+			void list.reload();
 		}
 	};
 	const restore = async (m: MemberView) => {
-		setUndo(null);
+		setRemoved(null);
+		setError(null);
 		try {
 			await accessMemberRestore(projectId, m.principalId);
-			onChanged();
 		} catch (e) {
-			setRowError(parseAccessError(e).message);
+			setError(notDone(`${personName(m)} wasn’t put back.`, parseAccessError(e)));
+		} finally {
+			void list.reload();
 		}
 	};
+	const asking = removing !== null || widening !== null || toGuest !== null;
 
-	return (
-		<PeopleBlock
-			title={`People on ${name}`}
-			right={
-				<>
-					{loading && <RefreshCw className="h-3 w-3 animate-spin" aria-label="Loading" />}
-					<span title={shareDisabled ?? undefined}>
-						<Button
-							type="button"
-							variant="outline"
-							size="xs"
-							onClick={onShare}
-							disabled={shareDisabled !== null}
-						>
-							<Plus /> Share kola
-						</Button>
-					</span>
-				</>
-			}
-		>
-			<div className="-mx-3 overflow-x-auto">
-				<table className="w-full border-collapse text-left text-[length:var(--text-caption,12px)]">
-					<thead>
-						<tr className="text-[length:var(--text-micro)] uppercase tracking-[0.08em] text-[var(--fg-muted)]">
-							<th className="h-6 px-3 py-0 font-semibold">Person</th>
-							<th className="h-6 px-3 py-0 font-semibold">Role</th>
-							<th className="h-6 px-3 py-0 font-semibold">Scope</th>
-							<th className="h-6 px-3 py-0 font-semibold">Added</th>
-							<th className="h-6 px-3 py-0 font-semibold">Last active</th>
-							<th className="h-6 px-3 py-0" />
-						</tr>
-					</thead>
-					<tbody>
-						<tr className="border-t border-[var(--border-soft)]" data-member="owner">
-							<td className="h-9 px-3 py-0">
-								<span className="block font-medium text-[var(--fg)]">
-									{list.owner.username ?? 'Owner'}
-								</span>
-								{/* D-05 `m.self`: the Owner's own row reads "you · this device". */}
-								<Kv>{currentShare() ? 'Owner' : 'you · this device'}</Kv>
-							</td>
-							<td className="h-9 px-3 py-0">
-								<span title={OWNER_FIXED_REASON}>
-									<Button type="button" variant="outline" size="xs" className={CELL_MENU} disabled>
-										Owner <ChevronDown />
-									</Button>
-								</span>
-							</td>
-							<td className="h-9 px-3 py-0">Project</td>
-							<td className="h-9 px-3 py-0 text-[var(--fg-muted)]">—</td>
-							<td className="h-9 px-3 py-0 text-[var(--fg-muted)]">—</td>
-							<td className="h-9 px-3 py-0 text-right">
-								<DropdownMenu>
-									<DropdownMenuTrigger asChild>
-										<Button type="button" variant="ghost" size="xs" aria-label="Owner actions">
-											<MoreHorizontal />
-										</Button>
-									</DropdownMenuTrigger>
-									<DropdownMenuContent align="end">
-										<DropdownMenuItem disabled title={TRANSFER_DISABLED_REASON}>
-											Transfer ownership…
-										</DropdownMenuItem>
-										<DropdownMenuItem disabled className="text-[11px]">
-											{TRANSFER_DISABLED_REASON}
-										</DropdownMenuItem>
-									</DropdownMenuContent>
-								</DropdownMenu>
-							</td>
-						</tr>
-						{list.members.map((m) => (
-							<tr
-								key={m.principalId}
-								className="border-t border-[var(--border-soft)]"
-								data-member={m.role}
-							>
-								<td className="h-9 px-3 py-0 font-mono text-[var(--fg)]">{personName(m)}</td>
-								<td className="h-9 px-3 py-0">
-									<RoleMenu
-										member={m}
-										disabled={!canEdit}
-										onPick={(r) => (r === 'guest' ? setGuestFor(m) : void setRole(m, r))}
-									/>
-								</td>
-								<td className="h-9 px-3 py-0">
-									{m.scope === 'artifact' ? (
-										<span className="font-mono text-[length:var(--text-micro)]">
-											{m.artifactPath}
-										</span>
-									) : (
-										'Project'
-									)}
-									{m.expiresAt !== null && (
-										<span className="block text-[length:var(--text-micro)] text-[var(--fg-muted)]">
-											{expiryLabel(m.expiresAt, now)}
-										</span>
-									)}
-								</td>
-								<td className="h-9 px-3 py-0 text-[var(--fg-muted)]">{dayStamp(m.addedAt)}</td>
-								<td className="h-9 px-3 py-0 text-[var(--fg-muted)]">
-									{m.lastActiveAt ? relativeTime(m.lastActiveAt, now) : '—'}
-								</td>
-								<td className="h-9 px-3 py-0 text-right">
-									<Button
-										type="button"
-										variant="outline"
-										size="xs"
-										className={D05_DANGER}
-										disabled={!canEdit}
-										title={canEdit ? undefined : 'Only the Owner can remove people'}
-										onClick={() => setRemoving(m)}
-									>
-										Remove
-									</Button>
-								</td>
-							</tr>
-						))}
-					</tbody>
-				</table>
-			</div>
-			{rowError && (
-				<p role="alert" className="m-0 py-2 text-[12px] text-[var(--danger)]">
-					{rowError}
-				</p>
-			)}
-			<RemoveConfirm
-				member={removing}
-				projectId={projectId}
-				onClose={() => setRemoving(null)}
-				onRemoved={(m) => {
-					setUndo(m);
-					onChanged();
-				}}
-			/>
-			<GuestScopeDialog
-				member={guestFor}
-				onClose={() => setGuestFor(null)}
-				onPick={(artifactPath, expiresAt) => {
-					const m = guestFor;
-					setGuestFor(null);
-					if (m) void setRole(m, 'guest', { artifactPath, expiresAt });
-				}}
-			/>
-			{undo && (
-				<div data-member-toast="removed">
-					<FloatingToastChip
-						variant="info"
-						anchor="viewport-bottom-right"
-						label={`Removed ${personName(undo)}`}
-						action={{
-							label: 'Undo',
-							icon: <Undo2 className="h-3 w-3" />,
-							onClick: () => void restore(undo),
-						}}
-						ttlMs={10_000}
-						onDismiss={() => setUndo(null)}
+	return {
+		busy,
+		roles,
+		pickRole,
+		askRemove: (m: MemberView) => {
+			setError(null);
+			setRemoving(m);
+		},
+		dialogs: (
+			<>
+				{error && !asking && (
+					<p role="alert" className={FIELD_ERROR}>
+						{error}
+					</p>
+				)}
+				<ConfirmDialog
+					open={removing !== null}
+					state="members-remove"
+					title={`Remove ${removing ? personName(removing) : ''} from ${projectName}?`}
+					keep="Keep them"
+					act="Remove"
+					acting="Removing…"
+					busy={busy}
+					error={error}
+					onClose={() => setRemoving(null)}
+					onConfirm={() => removing && void remove(removing)}
+				>
+					<p className="m-0">
+						They lose access to this project at once, and anything they have open from it closes.
+					</p>
+					<p className="m-0 text-muted-foreground">
+						Their account on {serverName()} stays, and links they made to their own files keep
+						working. You can undo this for 10 seconds.
+					</p>
+				</ConfirmDialog>
+				<ConfirmDialog
+					open={widening !== null}
+					state="members-widen"
+					title={`Open all of ${projectName} to ${widening ? personName(widening.member) : ''}?`}
+					keep="Keep as Guest"
+					act={`Make ${widening ? ROLE_NAMES[widening.role] : ''}`}
+					acting="Changing…"
+					busy={busy}
+					error={error}
+					onClose={() => setWidening(null)}
+					onConfirm={() => widening && void setRole(widening.member, widening.role)}
+				>
+					{widening && (
+						<>
+							<p className="m-0">
+								{roleSentence('They', { role: widening.role, scope: 'project' }, roles)}
+							</p>
+							<p className="m-0">
+								Today the only file they can open is {widening.member.artifactPath ?? 'one file'},
+								and their access has an end date. That end date goes away.
+							</p>
+						</>
+					)}
+				</ConfirmDialog>
+				{toGuest && (
+					<GuestDialog
+						member={toGuest}
+						roles={roles}
+						busy={busy}
+						error={error}
+						onClose={() => setToGuest(null)}
+						onPick={(artifactPath, expiresAt) =>
+							void setRole(toGuest, 'guest', { artifactPath, expiresAt })
+						}
 					/>
-				</div>
-			)}
-		</PeopleBlock>
+				)}
+				{removed && (
+					<div data-member-toast="removed">
+						<FloatingToastChip
+							anchor="viewport-bottom-right"
+							className="text-[13px]"
+							label={`${personName(removed)} no longer has access.`}
+							action={{ label: 'Undo', onClick: () => void restore(removed) }}
+							ttlMs={10_000}
+							onDismiss={() => setRemoved(null)}
+						/>
+					</div>
+				)}
+			</>
+		),
+	};
+}
+
+function PeopleTable({
+	list,
+	data,
+	name,
+	projectId,
+	canEdit,
+}: {
+	list: Loaded<MembersList>;
+	data: MembersList;
+	name: string;
+	projectId: string;
+	canEdit: boolean;
+}) {
+	const now = useNow(30_000);
+	const changes = usePersonChanges(projectId, name, list);
+	const inShare = currentShare() !== null;
+	return (
+		<>
+			<Table
+				label={`People with access to ${name}`}
+				columns={['Person', 'Role', 'Can reach', 'Access ends', 'Change']}
+			>
+				<tr className={ROW} data-member="owner">
+					<td className={cn(CELL, 'min-w-40')}>
+						<span className="flex items-center gap-3">
+							<Initial name={data.owner.username ?? 'Owner'} />
+							<span>
+								<span className="block font-medium">{data.owner.username ?? 'The owner'}</span>
+								{!inShare && <span className="block text-xs text-muted-foreground">You</span>}
+							</span>
+						</span>
+					</td>
+					<td className={CELL}>Owner</td>
+					<td className={CELL}>Everything</td>
+					<td className={CELL_QUIET}>Never</td>
+					<td className={CELL_ACT}>Fixed</td>
+				</tr>
+				{data.members.map((m) => (
+					<tr key={m.principalId} className={ROW} data-member={m.role}>
+						<td className={CELL}>
+							<span className="flex items-center gap-3">
+								<Initial name={personName(m)} />
+								<span className="min-w-0">
+									{inShare ? (
+										<span className="block font-medium">{personName(m)}</span>
+									) : (
+										<Link
+											to="/settings/members"
+											search={{ person: m.principalId }}
+											className="font-medium underline underline-offset-2"
+										>
+											{personName(m)}
+										</Link>
+									)}
+									<span className="block text-xs text-muted-foreground">{seen(m, now)}</span>
+								</span>
+							</span>
+						</td>
+						<td className={CELL}>
+							{canEdit ? (
+								<RoleMenu
+									member={m}
+									roles={changes.roles}
+									disabled={changes.busy}
+									onPick={changes.pickRole}
+								/>
+							) : (
+								ROLE_NAMES[m.role]
+							)}
+						</td>
+						<td className={CELL}>{reach(m, name)}</td>
+						<td className={m.expiresAt ? CELL : CELL_QUIET}>{ends(m.expiresAt, now)}</td>
+						<td className={CELL_ACT}>
+							{!inShare && (
+								<PanelButton
+									kind="quiet"
+									disabled={!canEdit || changes.busy}
+									aria-label={`Remove ${personName(m)}`}
+									onClick={() => changes.askRemove(m)}
+								>
+									Remove
+								</PanelButton>
+							)}
+						</td>
+					</tr>
+				))}
+			</Table>
+			{changes.dialogs}
+		</>
 	);
 }
 
-function RoleMenu({
+/** "Here 12 minutes ago", or that they haven't been since they were added. */
+export function seen(m: Pick<MemberView, 'lastActiveAt' | 'addedAt'>, now: number): string {
+	return m.lastActiveAt
+		? `Here ${ago(m.lastActiveAt, now)}`
+		: `Added ${day(m.addedAt, now)}, not here yet`;
+}
+
+export function ends(expiresAt: number | null, now: number): string {
+	return expiresAt === null ? 'Never' : capital(until(expiresAt, now));
+}
+
+/** Someone limited to one file keeps it when their role changes, so each
+ *  choice says what it gives with one file. Leaving Guest opens the project. */
+function choicesFor(member: MemberView, roles: Roles) {
+	if (member.scope !== 'artifact' || member.role === 'guest') return ROLE_CHOICES;
+	return ROLE_CHOICES.map((c) =>
+		c.id === 'guest'
+			? c
+			: { ...c, sub: roleSentence('They', { role: c.id, scope: 'artifact' }, roles) }
+	);
+}
+
+export function RoleMenu({
 	member,
+	roles,
 	disabled,
 	onPick,
 }: {
 	member: MemberView;
+	roles: Roles;
 	disabled: boolean;
-	onPick: (r: MemberRole) => void;
+	onPick: (m: MemberView, r: MemberRole) => void;
 }) {
-	if (disabled) {
-		return <StatusChip tone="muted">{ROLE_TITLES[member.role]}</StatusChip>;
-	}
 	return (
 		<DropdownMenu>
 			<DropdownMenuTrigger asChild>
-				<Button
+				<button
 					type="button"
-					variant="outline"
-					size="xs"
+					disabled={disabled}
 					className={CELL_MENU}
-					aria-label={`${personName(member)}'s role`}
+					aria-label={`${personName(member)}’s role: ${ROLE_NAMES[member.role]}`}
 				>
-					{ROLE_TITLES[member.role]} <ChevronDown />
-				</Button>
+					{ROLE_NAMES[member.role]} <ChevronDown aria-hidden className="h-3.5 w-3.5" />
+				</button>
 			</DropdownMenuTrigger>
-			<DropdownMenuContent align="start" className="w-[260px]">
-				<DropdownMenuRadioGroup
-					value={member.role}
-					onValueChange={(v) => v !== member.role && onPick(v as MemberRole)}
-				>
-					{ROLE_CHOICES.map((r) => (
-						<DropdownMenuRadioItem key={r.id} value={r.id} className="flex-col items-start">
-							<span>{r.label}</span>
-							<span className="text-[11px] text-[var(--fg-muted)]">{r.sub}</span>
-						</DropdownMenuRadioItem>
-					))}
-				</DropdownMenuRadioGroup>
-			</DropdownMenuContent>
+			<ChoiceMenu
+				value={member.role}
+				options={choicesFor(member, roles)}
+				onPick={(r) => onPick(member, r as MemberRole)}
+			/>
 		</DropdownMenu>
 	);
 }
 
-/** §4.2: a Guest gets one artifact and an expiry; "Never" isn't offered. */
-function GuestScopeDialog({
+/** A Guest gets one file and an end date; "Never" isn't offered. */
+function GuestDialog({
 	member,
+	roles,
+	busy,
+	error,
 	onClose,
 	onPick,
 }: {
-	member: MemberView | null;
+	member: MemberView;
+	roles: Roles;
+	busy: boolean;
+	error: string | null;
 	onClose: () => void;
 	onPick: (artifactPath: string, expiresAt: number) => void;
 }) {
-	const [path, setPath] = useState('');
+	const [path, setPath] = useState(member.artifactPath ?? '');
 	const [days, setDays] = useState(7);
-	useEffect(() => {
-		setPath(member?.artifactPath ?? '');
-		setDays(7);
-	}, [member]);
-	const valid = path.trim().length > 0 && !path.trim().startsWith('/') && !path.includes('..');
+	const [tried, setTried] = useState(false);
+	const ids = { path: useId(), ends: useId(), problem: useId() };
+	const problem = tried ? filePathProblem(path) : null;
+	const extras = oneFileExtras('guest', roles);
+	const checking = !roles.caps && !roles.failed;
 	return (
-		<Dialog open={member !== null} onOpenChange={(o) => !o && onClose()}>
-			<DialogContent
-				data-state="members-guest"
-				className={`${D05_FOCUS} bg-[var(--bg-surface)] text-[var(--fg)]`}
-			>
-				<DialogHeader>
-					<DialogTitle>Make {member ? personName(member) : ''} a Guest</DialogTitle>
-					<DialogDescription>
-						A Guest sees one artifact, for a while. Pick the file (relative to the project) and when
-						their access ends.
-					</DialogDescription>
-				</DialogHeader>
-				<label className="flex flex-col gap-1 text-[length:var(--text-micro)] text-[var(--fg-muted)]">
-					Artifact
-					<input
-						value={path}
-						onChange={(e) => setPath(e.target.value)}
-						placeholder="plans/shell/board.html"
-						className="h-7 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-sunken)] px-2 font-mono text-[12px] text-[var(--fg)] outline-none focus:border-[var(--primary)]"
-					/>
-				</label>
-				<label className="flex flex-col gap-1 text-[length:var(--text-micro)] text-[var(--fg-muted)]">
-					Expires
-					<select
-						value={days}
-						onChange={(e) => setDays(Number(e.target.value))}
-						className="h-7 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-sunken)] px-2 text-[12px] text-[var(--fg)]"
-					>
-						<option value={1}>In 1 day</option>
-						<option value={7}>In 7 days</option>
-						<option value={30}>In 30 days</option>
-					</select>
-				</label>
-				<DialogFooter>
-					<Button type="button" variant="outline" size="sm" onClick={onClose}>
-						Cancel
-					</Button>
-					<Button
-						type="button"
-						size="sm"
-						disabled={!valid}
-						onClick={() => onPick(path.trim(), Date.now() + days * 86_400_000)}
-					>
-						Make Guest
-					</Button>
-				</DialogFooter>
+		<Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
+			<DialogContent data-state="members-guest" className={DIALOG}>
+				<DialogHead title={`Make ${personName(member)} a Guest`}>
+					A Guest opens one file, for a while. The project’s other files close to them at once.
+				</DialogHead>
+				<form
+					onSubmit={(e) => {
+						e.preventDefault();
+						setTried(true);
+						if (!filePathProblem(path)) onPick(path.trim(), Date.now() + days * DAY_MS);
+					}}
+				>
+					<div className={DIALOG_BODY}>
+						<div className="flex flex-col gap-1.5">
+							<label htmlFor={ids.path} className={LABEL}>
+								Which file
+							</label>
+							<input
+								id={ids.path}
+								value={path}
+								spellCheck={false}
+								onChange={(e) => setPath(e.target.value)}
+								placeholder="reports/statement.md"
+								aria-invalid={problem !== null}
+								aria-describedby={problem ? ids.problem : undefined}
+								className={cn(FIELD, 'font-mono text-xs')}
+							/>
+							{problem && (
+								<p id={ids.problem} role="alert" className={FIELD_ERROR}>
+									{problem}
+								</p>
+							)}
+						</div>
+						<div className="flex flex-col items-start gap-1.5">
+							<label htmlFor={ids.ends} className={LABEL}>
+								Access ends
+							</label>
+							<select
+								id={ids.ends}
+								value={days}
+								onChange={(e) => setDays(Number(e.target.value))}
+								className={SELECT}
+							>
+								{ENDS_CHOICES.filter((c) => c.days !== null).map((c) => (
+									<option key={c.label} value={c.days ?? ''}>
+										{c.label}
+									</option>
+								))}
+							</select>
+						</div>
+						{extras && <p className="m-0 text-muted-foreground">{extras}</p>}
+						{error && (
+							<p role="alert" className={FIELD_ERROR}>
+								{error}
+							</p>
+						)}
+					</div>
+					<DialogFoot>
+						<PanelButton kind="quiet" disabled={busy} onClick={onClose}>
+							Cancel
+						</PanelButton>
+						<PanelButton kind="primary" type="submit" disabled={busy || checking}>
+							{busy ? 'Changing…' : 'Make Guest'}
+						</PanelButton>
+					</DialogFoot>
+				</form>
 			</DialogContent>
 		</Dialog>
 	);
 }
 
-function RemoveConfirm({
-	member,
-	projectId,
-	onClose,
-	onRemoved,
-}: {
-	member: MemberView | null;
-	projectId: string;
-	onClose: () => void;
-	onRemoved: (m: MemberView) => void;
-}) {
-	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState<string | null>(null);
-	const remove = async () => {
-		if (!member) return;
-		setBusy(true);
-		setError(null);
-		try {
-			await accessMemberRemove(projectId, member.principalId);
-			onRemoved(member);
-			onClose();
-		} catch (e) {
-			setError(parseAccessError(e).message);
-		} finally {
-			setBusy(false);
-		}
-	};
-	return (
-		<Dialog open={member !== null} onOpenChange={(o) => !o && onClose()}>
-			<DialogContent
-				data-state="members-remove"
-				className={`${D05_FOCUS} bg-[var(--bg-surface)] text-[var(--fg)]`}
-			>
-				<DialogHeader>
-					<DialogTitle>Remove {member ? personName(member) : ''}?</DialogTitle>
-					<DialogDescription>
-						They lose access to this project at once and their open connections drop. You can undo
-						for 10 seconds.
-					</DialogDescription>
-				</DialogHeader>
-				{error && (
-					<p role="alert" className="m-0 text-[12px] text-[var(--danger)]">
-						{error}
-					</p>
-				)}
-				<DialogFooter>
-					<Button type="button" variant="outline" size="sm" onClick={onClose}>
-						Keep them
-					</Button>
-					<Button
-						type="button"
-						variant="destructive"
-						size="sm"
-						disabled={busy}
-						onClick={() => void remove()}
-					>
-						Remove
-					</Button>
-				</DialogFooter>
-			</DialogContent>
-		</Dialog>
-	);
-}
-
-function PendingInvites({
+function Invitations({
 	list,
-	canRevoke,
-	onChanged,
+	data,
+	name,
+	disabled,
+	onInviteAgain,
 }: {
-	list: MembersList;
-	canRevoke: boolean;
-	onChanged: () => void;
+	list: Loaded<MembersList>;
+	data: MembersList;
+	name: string;
+	disabled: boolean;
+	onInviteAgain: ((i: InviteView) => void) | null;
 }) {
-	const now = Date.now();
+	const now = useNow(30_000);
+	const [busy, setBusy] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	const pending = useMemo(() => list.invites.filter((i) => i.state === 'pending').length, [list]);
-	if (list.invites.length === 0) return null;
-	const revoke = async (i: InviteView) => {
+	const [said, setSaid] = useState('');
+	const cancel = async (i: InviteView) => {
+		const who = i.label ?? 'this link';
+		setBusy(i.inviteId);
 		setError(null);
 		try {
 			await accessInviteRevoke(i.inviteId);
-			onChanged();
+			list.patch((l) => ({ ...l, invites: l.invites.filter((x) => x.inviteId !== i.inviteId) }));
+			setSaid(i.state === 'pending' ? `The invitation for ${who} no longer works.` : 'Dismissed.');
 		} catch (e) {
-			setError(parseAccessError(e).message);
+			setError(
+				notDone(
+					i.state === 'pending'
+						? `The invitation for ${who} still works.`
+						: `${capital(who)} wasn’t dismissed.`,
+					parseAccessError(e)
+				)
+			);
+		} finally {
+			setBusy(null);
+			void list.reload();
 		}
 	};
 	return (
-		<PeopleBlock title="Pending invites" right={<Kv>{pending}</Kv>}>
-			<div className="-mx-3 overflow-x-auto">
-				<table className="w-full border-collapse text-left text-[length:var(--text-caption,12px)]">
-					<thead>
-						<tr className="text-[length:var(--text-micro)] uppercase tracking-[0.08em] text-[var(--fg-muted)]">
-							<th className="h-6 px-3 py-0 font-semibold">Invited</th>
-							<th className="h-6 px-3 py-0 font-semibold">Role</th>
-							<th className="h-6 px-3 py-0 font-semibold">Scope</th>
-							<th className="h-6 px-3 py-0 font-semibold">Sent</th>
-							<th className="h-6 px-3 py-0" />
-						</tr>
-					</thead>
-					<tbody>
-						{list.invites.map((i) => (
-							<tr
-								key={i.inviteId}
-								className="border-t border-[var(--border-soft)]"
-								data-invite={i.state}
-							>
-								<td className="h-9 px-3 py-0 font-mono text-[var(--fg)]">
-									{i.label ?? 'Link invite'}
-									{i.state === 'expired' && (
-										<span className="ml-2">
-											<StatusChip tone="warn">expired</StatusChip>
-										</span>
-									)}
-								</td>
-								<td className="h-9 px-3 py-0">{ROLE_TITLES[i.role]}</td>
-								<td className="h-9 px-3 py-0">
-									{i.scope === 'artifact' ? (
-										<span className="font-mono text-[length:var(--text-micro)]">
-											{i.artifactPath}
-										</span>
-									) : (
-										'Project'
-									)}
-								</td>
-								<td className="h-9 px-3 py-0 text-[var(--fg-muted)]">
-									{relativeTime(i.issuedAt, now)}
-								</td>
-								<td className="h-9 px-3 py-0 text-right">
-									<Button
-										type="button"
-										variant="outline"
-										size="xs"
-										className={i.state === 'pending' ? D05_DANGER : undefined}
-										disabled={!canRevoke}
-										onClick={() => void revoke(i)}
+		<div className="flex flex-col gap-2">
+			<SettingsCard title="Invited, not joined yet">
+				{data.invites.map((i) => {
+					const who = i.label ?? 'Someone with the link';
+					const pending = i.state === 'pending' && i.expiresAt > now;
+					const off = disabled || busy !== null;
+					return (
+						<PersonRow
+							key={i.inviteId}
+							data-invite={i.state}
+							mark={<Initial name={who} />}
+							title={who}
+							action={
+								pending ? (
+									<PanelButton
+										kind="outline"
+										disabled={off}
+										aria-label={`Cancel invitation for ${who}`}
+										onClick={() => void cancel(i)}
 									>
-										{i.state === 'pending' ? 'Revoke invite' : 'Dismiss'}
-									</Button>
-								</td>
-							</tr>
-						))}
-					</tbody>
-				</table>
-			</div>
+										Cancel invitation
+									</PanelButton>
+								) : (
+									<>
+										{onInviteAgain && (
+											<PanelButton
+												kind="outline"
+												disabled={off}
+												aria-label={`Invite ${who} again`}
+												onClick={() => onInviteAgain(i)}
+											>
+												Invite again
+											</PanelButton>
+										)}
+										<PanelButton
+											kind="quiet"
+											disabled={off}
+											aria-label={`Dismiss ${who}`}
+											onClick={() => void cancel(i)}
+										>
+											Dismiss
+										</PanelButton>
+									</>
+								)
+							}
+						>
+							{ROLE_NAMES[i.role]}, {lower(reach(i, name))}.{' '}
+							{pending
+								? `The link stops working ${until(i.expiresAt, now)}.`
+								: `The link expired ${ago(i.expiresAt, now)} without being used.`}
+						</PersonRow>
+					);
+				})}
+			</SettingsCard>
+			<p role="status" className="sr-only">
+				{said}
+			</p>
 			{error && (
-				<p role="alert" className="m-0 py-2 text-[12px] text-[var(--danger)]">
+				<p role="alert" className={FIELD_ERROR}>
 					{error}
 				</p>
 			)}
-		</PeopleBlock>
+		</div>
 	);
 }

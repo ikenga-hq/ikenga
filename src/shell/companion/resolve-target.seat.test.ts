@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SeatRoute, SeatView } from '@/lib/tauri-cmd';
 
 const m = vi.hoisted(() => ({
-	ptyWrite: vi.fn(async () => {}),
+	terminalSay: vi.fn(async () => ({ queued: false })),
 	chiRun: vi.fn(async () => ({ run_id: 'run-new', status: 'queued' })),
 	chiResume: vi.fn(async () => ({ run_id: 'run-1', status: 'running' })),
 	seatsResolve: vi.fn(),
@@ -20,10 +20,17 @@ const m = vi.hoisted(() => ({
 	ensureSeatsLiveSync: vi.fn(),
 	openTabPty: vi.fn(async () => ({})),
 	buildAgentWrappedCmd: vi.fn(() => ['/bin/bash', '-i', '-c', 'agent']),
+	isConversation: vi.fn(async (_id: string) => false),
+	sendToConversation: vi.fn(async () => {}),
+}));
+
+vi.mock('@/shell/conversations/open', () => ({
+	isConversation: m.isConversation,
+	sendToConversation: m.sendToConversation,
 }));
 
 vi.mock('@/lib/tauri-cmd', () => ({
-	ptyWrite: m.ptyWrite,
+	terminalSay: m.terminalSay,
 	chiRun: m.chiRun,
 	chiResume: m.chiResume,
 	seatsResolve: m.seatsResolve,
@@ -173,7 +180,10 @@ describe('resolveTarget — seat send (route decided at send time)', () => {
 			lease_holder: null,
 		} satisfies SeatRoute);
 		await resolveTarget(target).send('fix the test', { project: '/work/royalti-co' });
-		expect(m.ptyWrite).toHaveBeenCalledWith('pty-7', 'fix the test\r');
+		expect(m.terminalSay).toHaveBeenCalledWith(
+			'pty-7',
+			expect.objectContaining({ text: 'fix the test', launched: 'claude', person: true })
+		);
 	});
 
 	it('chi-resume, not busy → chiResume with the context appended', async () => {
@@ -181,6 +191,14 @@ describe('resolveTarget — seat send (route decided at send time)', () => {
 		await resolveTarget(target).send('and the tests', { project: '/p' });
 		expect(m.chiResume).toHaveBeenCalledWith('run-1', 'and the tests\n\nContext: project /p');
 		expect(m.seatsQueue).not.toHaveBeenCalled();
+	});
+
+	it('a conversation takes the message itself, never through chi_resume', async () => {
+		m.isConversation.mockResolvedValueOnce(true);
+		m.seatsResolve.mockResolvedValue({ route: 'chi-resume', seat: seat({ status: 'run' }), run_id: 's1', busy: false });
+		await resolveTarget({ kind: 'seat', seat_id: 'seat-1' }).send('carry on');
+		expect(m.sendToConversation).toHaveBeenCalledWith('s1', 'carry on');
+		expect(m.chiResume).not.toHaveBeenCalled();
 	});
 
 	it('chi-resume, busy → seatsQueue (never chi_resume) and the queue notice (§4.5)', async () => {

@@ -34,6 +34,7 @@ export interface SettingsExplorerSection {
 	source: string;
 	order: number;
 	collapsed: boolean;
+	hidden?: boolean;
 }
 
 export interface SettingsFolderOverride {
@@ -55,7 +56,6 @@ export interface SettingsOnboarding {
 	startedAt: number | null;
 	completedAt: number | null;
 	mode: 'first_run' | 'edit';
-	activeIndex: number;
 	steps: Record<string, { status: string; completedAt?: number; payload?: unknown }>;
 	selectedAgentId: string | null;
 	loreGlossSeen: string[];
@@ -82,6 +82,8 @@ export interface SettingsWorkspace {
 	notifications: SettingsNotifications;
 	/** WP-39 / D-04: show the day-start summary on the Project dashboard. Default `true`. */
 	dailyAddress: boolean;
+	/** Conversations (docs/chat/spec.md). Off by default. */
+	conversations: boolean;
 }
 
 export interface SettingsAppearance {
@@ -184,6 +186,7 @@ export interface SettingsFieldValueMap {
 	'workspace.notifications': SettingsNotifications;
 	'workspace.notifications.mutedKinds': string[];
 	'workspace.dailyAddress': boolean;
+	'workspace.conversations': boolean;
 	'storage.screenshotDirectory': string | null;
 	'about.updates': SettingsUpdates;
 	'about.updates.autoCheck': boolean;
@@ -203,6 +206,7 @@ export type SettingsPersonalOnlyField =
 	| 'workspace.notifications'
 	| 'workspace.notifications.mutedKinds'
 	| 'workspace.dailyAddress'
+	| 'workspace.conversations'
 	| 'storage.screenshotDirectory'
 	| 'about.updates'
 	| 'about.updates.autoCheck'
@@ -275,6 +279,7 @@ export const PERSONAL_ONLY_FIELDS = [
 	'workspace.notifications',
 	'workspace.notifications.mutedKinds',
 	'workspace.dailyAddress',
+	'workspace.conversations',
 	'storage.screenshotDirectory',
 	'about.updates',
 	'about.updates.autoCheck',

@@ -7,6 +7,11 @@
 
 import type { PaneView } from '@/lib/panes/types';
 import type { TerminalTitleResolver } from '@/terminal/use-terminal-titles';
+import {
+	NEW_CONVERSATION,
+	conversationTabTitle,
+	useConversationsStore,
+} from '@/shell/conversations/store';
 import type { PaneDisplayNameResolver } from './use-pane-display-names';
 
 // `/pkg/<id>` (optionally with a sub-path) and `/ngwa/item/<id>` are the two
@@ -16,10 +21,25 @@ import type { PaneDisplayNameResolver } from './use-pane-display-names';
 const PKG_ROUTE_ID_RE = /^\/pkg\/([^/]+)(?:\/.*)?$/;
 const NGWA_ITEM_ROUTE_ID_RE = /^\/ngwa\/item\/([^/]+)$/;
 
-function routeIdFromPath(path: string): string | null {
+/** The path without its query: `/ngwa/store?kind=apps` is named "store". */
+function pathOnly(path: string): string {
+	return path.split(/[?#]/, 1)[0] ?? path;
+}
+
+function routeIdFromPath(full: string): string | null {
+	const path = pathOnly(full);
 	const match = PKG_ROUTE_ID_RE.exec(path) ?? NGWA_ITEM_ROUTE_ID_RE.exec(path);
 	return match ? decodeURIComponent(match[1]) : null;
 }
+
+/** Ngwa pages whose address kept its old name. */
+const NGWA_PAGE_NAMES: Record<string, string> = {
+	installed: 'Installed',
+	store: 'Store',
+	scopes: 'Compare',
+	health: 'System check',
+	create: 'Create',
+};
 
 export interface RouteLabelInfo {
 	label: string;
@@ -47,7 +67,9 @@ export function routeLabelInfo(
 		const resolvedName = resolveDisplayName?.(id);
 		return resolvedName ? { label: resolvedName, resolved: true } : { label: id, resolved: false };
 	}
-	const segs = path.split('/').filter(Boolean);
+	const segs = pathOnly(path).split('/').filter(Boolean);
+	const named = segs[0] === 'ngwa' && segs.length === 2 ? NGWA_PAGE_NAMES[segs[1] as string] : null;
+	if (named) return { label: named, resolved: true };
 	if (segs.length === 0) return { label: 'Dashboard', resolved: false };
 	return { label: segs[segs.length - 1].replace(/-/g, ' '), resolved: false };
 }
@@ -87,6 +109,11 @@ export function viewLabel(
 		}
 		case 'scratchpad':
 			return view.name;
+		case 'new':
+			return 'New tab';
+		case 'conversation':
+			// Callers that draw it subscribe with `useConversations()`.
+			return conversationTabTitle(view.sessionId, useConversationsStore.getState().rows);
 	}
 }
 
@@ -107,7 +134,8 @@ export function shouldCapitalizeLabel(
 	label: string,
 	resolveDisplayName?: PaneDisplayNameResolver
 ): boolean {
-	if (view.kind === 'terminal') return false;
+	// A conversation's title is the person's own words.
+	if (view.kind === 'terminal' || view.kind === 'conversation' || view.kind === 'new') return false;
 	if (label.includes('.')) return false;
 	if (view.kind === 'route' && routeLabelInfo(view.path, resolveDisplayName).resolved) return false;
 	return true;
@@ -127,5 +155,12 @@ export function viewSubtitle(view: PaneView, resolveTerminal?: TerminalTitleReso
 			return view.density === 'compare' && view.vs ? `${view.path} ↔ ${view.vs}` : view.path;
 		case 'scratchpad':
 			return view.scope;
+		case 'new':
+			return 'Nothing open here';
+		case 'conversation':
+			return view.sessionId === NEW_CONVERSATION
+				? 'Start a session'
+				: (useConversationsStore.getState().rows.find((r) => r.id === view.sessionId)?.cwd ??
+						`session: ${view.sessionId}`);
 	}
 }

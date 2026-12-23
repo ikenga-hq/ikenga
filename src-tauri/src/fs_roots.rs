@@ -45,6 +45,29 @@ struct Entry {
     /// (e.g. a brand-new project dir the user is about to create), and
     /// `canonicalize` errors in that case.
     resolved: PathBuf,
+    /// Whether `resolved` is what the OS calls it. False while the folder isn't
+    /// there: not made yet, or on a drive that comes up after Ikenga did. The
+    /// paths checked against it are always canonical (`\\?\B:\work` on
+    /// Windows), so until then it matches none of them ([`FsRoots::settle`]).
+    settled: bool,
+}
+
+impl Entry {
+    fn of(input: &str) -> Result<Self> {
+        let named = expand_input(input)?;
+        // Best-effort canonicalize so /private symlink prefixes on macOS (where
+        // /Users canonicalizes through /System/Volumes/Data) line up with the
+        // paths returned by `canonicalize` inside `resolve_allowlisted`.
+        let (resolved, settled) = match named.canonicalize() {
+            Ok(p) => (p, true),
+            Err(_) => (named, false),
+        };
+        Ok(Self {
+            input: input.to_string(),
+            resolved,
+            settled,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -68,32 +91,23 @@ static CURRENT: OnceLock<Arc<FsRoots>> = OnceLock::new();
 
 /// Resolve `~/` / env vars and turn into an absolute path. Does *not* require
 /// the path to exist (defaults seed paths the user may not have created yet).
-fn resolve_input(input: &str) -> Result<PathBuf> {
+fn expand_input(input: &str) -> Result<PathBuf> {
     let expanded = shellexpand::full(input)
         .map(|c| c.into_owned())
         .map_err(|e| anyhow!("expand {input}: {e}"))?;
-    let mut p = PathBuf::from(&expanded);
-    if !p.is_absolute() {
-        p = std::env::current_dir()
-            .context("current_dir for relative root")?
-            .join(p);
+    let p = PathBuf::from(&expanded);
+    if p.is_absolute() {
+        return Ok(p);
     }
-    // Best-effort canonicalize so /private symlink prefixes on macOS (where
-    // /Users canonicalizes through /System/Volumes/Data) line up with the
-    // paths returned by `canonicalize` inside `resolve_allowlisted`.
-    Ok(p.canonicalize().unwrap_or(p))
+    Ok(std::env::current_dir()
+        .context("current_dir for relative root")?
+        .join(p))
 }
 
 fn entries_of<S: AsRef<str>>(inputs: &[S]) -> Vec<Entry> {
     inputs
         .iter()
-        .filter_map(|s| {
-            let resolved = resolve_input(s.as_ref()).ok()?;
-            Some(Entry {
-                input: s.as_ref().to_string(),
-                resolved,
-            })
-        })
+        .filter_map(|s| Entry::of(s.as_ref()).ok())
         .collect()
 }
 
@@ -166,8 +180,24 @@ impl FsRoots {
         guard.entries.iter().map(|e| e.input.clone()).collect()
     }
 
+    /// Look again at the roots that weren't there when they were read.
+    fn settle(&self) {
+        let waits = |s: &State| s.entries.iter().any(|e| !e.settled);
+        if !waits(&self.state.read().expect("fs_roots state poisoned")) {
+            return;
+        }
+        let mut guard = self.state.write().expect("fs_roots state poisoned");
+        for e in guard.entries.iter_mut().filter(|e| !e.settled) {
+            if let Ok(now) = e.resolved.canonicalize() {
+                e.resolved = now;
+                e.settled = true;
+            }
+        }
+    }
+
     /// Return true if `path` (already canonicalized) is under any active root.
     pub fn is_allowed(&self, path: &Path) -> bool {
+        self.settle();
         let guard = self.state.read().expect("fs_roots state poisoned");
         guard.entries.iter().any(|e| path.starts_with(&e.resolved))
     }
@@ -177,6 +207,7 @@ impl FsRoots {
     /// `fs_trash`) on such a path would move a whole root away; `is_allowed`
     /// alone cannot see that, because a root counts as inside itself.
     pub fn root_within(&self, path: &Path) -> Option<PathBuf> {
+        self.settle();
         let guard = self.state.read().expect("fs_roots state poisoned");
         guard
             .entries
@@ -192,18 +223,15 @@ impl FsRoots {
         if trimmed.is_empty() {
             return Err(anyhow!("path is empty"));
         }
-        let resolved = resolve_input(trimmed)?;
+        let new = Entry::of(trimmed)?;
         self.mutate(|entries| {
             if entries
                 .iter()
-                .any(|e| e.input == trimmed || e.resolved == resolved)
+                .any(|e| e.input == trimmed || e.resolved == new.resolved)
             {
                 return;
             }
-            entries.push(Entry {
-                input: trimmed.to_string(),
-                resolved,
-            });
+            entries.push(new);
         })
     }
 
@@ -225,7 +253,7 @@ impl FsRoots {
         if trimmed.is_empty() {
             return Ok(false);
         }
-        Ok(self.is_allowed(&resolve_input(trimmed)?))
+        Ok(self.is_allowed(&Entry::of(trimmed)?.resolved))
     }
 
     /// Remove a root by its user-input string (the same string the UI shows).
@@ -473,6 +501,31 @@ mod tests {
             .seeded_on_load());
         let unseeded = FsRoots::load(dir.path().join("t0.json")).unwrap();
         assert!(!unseeded.seeded_on_load());
+    }
+
+    /// A drive that comes up after the app: the root was read while it wasn't
+    /// there, and is under another name once it is (a link here; `\\?\B:\` for
+    /// `B:\` on Windows). It counts from then on, without a restart.
+    #[cfg(unix)]
+    #[test]
+    fn a_root_that_appears_later_counts_from_then_on() {
+        let dir = TempDir::new().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let real = base.join("real");
+        std::fs::create_dir_all(real.join("work")).unwrap();
+        let drive = base.join("drive");
+        let file = base.join("fs_roots.json");
+        let root = drive.join("work").to_string_lossy().to_string();
+        std::fs::write(&file, serde_json::json!({ "roots": [root] }).to_string()).unwrap();
+        let roots = FsRoots::load(file).unwrap();
+        let asked = real.join("work/a.txt");
+        assert!(!roots.is_allowed(&asked));
+
+        std::os::unix::fs::symlink(&real, &drive).unwrap();
+        assert!(roots.is_allowed(&asked));
+        assert_eq!(roots.root_within(&real), Some(real.join("work")));
+        assert!(!roots.is_allowed(&real.join("other")));
+        assert_eq!(roots.list_inputs(), vec![root], "spelled as it was");
     }
 
     /// `covers` answers "is this folder already allowed?" for the bridge's

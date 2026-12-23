@@ -1,8 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
 import {
-	Eye,
-	EyeOff,
 	FolderKanban,
 	KeyRound,
 	Layers,
@@ -15,7 +13,7 @@ import {
 	ShieldAlert,
 	Trash2,
 } from 'lucide-react';
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type KeyboardEvent, useCallback, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
 	Dialog,
@@ -36,6 +34,7 @@ import {
 	vaultKeysScopedQueryOptions,
 	vaultStatusQueryOptions,
 } from '@/lib/queries/secrets';
+import { SettingsBody } from '@/shell/settings/section';
 import { useShellStore } from '@/lib/shell/shell-store';
 import {
 	isRemoteWebSession,
@@ -61,12 +60,6 @@ import { NeedsReentryGroup } from '@/shell/secrets/needs-reentry';
 import { useUnlockSheet } from '@/shell/secrets/unlock-sheet';
 
 type TabKind = 'workspace' | 'project' | 'pkg';
-
-/** The only string a "revealed" secret ever shows. The real value is never
- *  fetched into this page — the press-and-hold reveal is local-only. */
-const REVEAL_SAMPLE = 'sk-••demo';
-const HOLD_DELAY_MS = 350;
-const HOLD_REVEAL_MS = 10_000;
 
 function SecretsPage() {
 	// WP-76 (D-03 principal axis on remote): whose vault this is. In a shared
@@ -149,58 +142,44 @@ function SecretsPage() {
 	// A shared project: the Owner's secrets are never reachable (§4.1).
 	if (axis === 'shared') {
 		return (
-			<div className="mx-auto w-full max-w-[720px] space-y-5 px-6 py-6">
-				<h2
-					className="text-2xl font-semibold tracking-tight"
-					style={{ fontFamily: 'var(--font-display)' }}
-				>
-					Vault secrets
-				</h2>
+			<SettingsBody className="gap-5">
 				<PrincipalAxis axis={axis} username={null} share={share} />
-			</div>
+			</SettingsBody>
 		);
 	}
 
 	return (
-		<div className="mx-auto w-full max-w-[720px] space-y-5 px-6 py-6">
-			<header className="space-y-1">
-				<h2
-					className="text-2xl font-semibold tracking-tight"
-					style={{ fontFamily: 'var(--font-display)' }}
-				>
-					Vault secrets
-				</h2>
-				<p className="max-w-prose text-sm leading-relaxed text-muted-foreground">
-					Encrypted at rest in the OS keychain, partitioned by scope. Personal and active-project
-					secrets are dumped into the runtime env-vault file that sidecars read; app and extension
-					secrets resolve at command-handling time inside the kernel.
-				</p>
-			</header>
-
+		<SettingsBody className="gap-5">
 			<PrincipalAxis axis={axis} username={currentPrincipal()?.username ?? null} share={null} />
 
 			{hasPassphraseLayer(axis) ? (
-				<VaultLockBanner
-					available={vaultAvailable}
-					configured={configured}
-					unlocked={vaultUnlocked}
-					error={status.data?.error ?? null}
-				/>
+				<div data-setting="vault-lock">
+					<VaultLockBanner
+						available={vaultAvailable}
+						configured={configured}
+						unlocked={vaultUnlocked}
+						error={status.data?.error ?? null}
+					/>
+				</div>
 			) : (
-				<RemoteVaultBanner
-					axis={axis}
-					available={vaultAvailable}
-					error={status.data?.error ?? null}
-				/>
+				<div data-setting="vault-lock">
+					<RemoteVaultBanner
+						axis={axis}
+						available={vaultAvailable}
+						error={status.data?.error ?? null}
+					/>
+				</div>
 			)}
 
 			<NeedsReentryGroup entries={quarantineQuery.data ?? []} writable={writable} />
 
-			<ScopeTabList
-				tab={tab}
-				onTabChange={setTab}
-				disabledReason={(kind) => scopeDisabledReason(axis, kind)}
-			/>
+			<div data-setting="secret-scope">
+				<ScopeTabList
+					tab={tab}
+					onTabChange={setTab}
+					disabledReason={(kind) => scopeDisabledReason(axis, kind)}
+				/>
+			</div>
 
 			{tab === 'project' && (
 				<div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -222,7 +201,7 @@ function SecretsPage() {
 			)}
 			{tab === 'pkg' && (
 				<div className="flex items-center gap-2 text-xs text-muted-foreground">
-					<span>App or extension:</span>
+					<span>Package:</span>
 					<select
 						className="rounded-md border border-input bg-background px-2 py-1 text-xs"
 						value={effectivePkgId}
@@ -230,7 +209,7 @@ function SecretsPage() {
 						disabled={pkgs.length === 0}
 					>
 						{pkgs.length === 0 ? (
-							<option value="">(no installed apps or extensions)</option>
+							<option value="">None installed</option>
 						) : (
 							pkgs.map((p) => (
 								<option key={p.id} value={p.id}>
@@ -247,10 +226,10 @@ function SecretsPage() {
 					<ShieldAlert className="h-4 w-4 shrink-0" />
 					<span>
 						{!vaultAvailable
-							? 'The platform keychain is unavailable, so this vault cannot be probed or written.'
+							? 'This computer’s keychain can’t be reached, so secrets can’t be read or saved.'
 							: configured
-								? 'Unlock the vault to list, add or change secrets in any scope.'
-								: 'Set a passphrase to start using the vault.'}
+								? 'Unlock to see, add or change secrets.'
+								: 'Nothing is kept yet.'}
 					</span>
 				</div>
 			)}
@@ -267,26 +246,26 @@ function SecretsPage() {
 						<Button
 							variant="ghost"
 							size="sm"
-							className="h-7 px-2 text-[11px]"
+							className="h-7 px-2 text-xs"
 							onClick={() => setAddingNew(true)}
 							disabled={!canQuery || !writable}
 						>
-							<Plus className="mr-1 h-3 w-3" /> Add secret
+							<Plus className="mr-1 h-3 w-3" /> Add a secret
 						</Button>
 					</div>
 					{!canQuery && (
 						<div className="px-3 py-6 text-center text-xs text-muted-foreground">
-							Select an app or extension to view its secrets.
+							Pick a package to see its secrets.
 						</div>
 					)}
 					{canQuery && keysQuery.isError && (
-						<div className="px-3 py-6 text-center text-xs text-red-700 dark:text-red-400">
+						<div className="px-3 py-6 text-center text-xs text-[var(--danger-text)]">
 							{(keysQuery.error as Error).message}
 						</div>
 					)}
 					{canQuery && keysQuery.data && keysQuery.data.length === 0 && (
 						<div className="px-3 py-6 text-center text-xs text-muted-foreground">
-							No secrets in this scope yet.
+							None here yet. When a service or package needs a key, add it here.
 						</div>
 					)}
 					<ul className="divide-y divide-border">
@@ -304,10 +283,6 @@ function SecretsPage() {
 							/>
 						))}
 					</ul>
-					<div className="border-t border-border px-4 py-2 text-[11px] italic text-muted-foreground">
-						Values are never shown in full here: reveal prints a redacted sample. Used-by and
-						last-changed are not tracked yet.
-					</div>
 				</div>
 			)}
 
@@ -322,7 +297,7 @@ function SecretsPage() {
 					}}
 				/>
 			)}
-		</div>
+		</SettingsBody>
 	);
 }
 
@@ -344,10 +319,10 @@ function VaultLockBanner({
 			className={cn(
 				'flex flex-wrap items-center gap-3 rounded-md border px-3 py-2.5 text-xs',
 				!available
-					? 'border-red-200 bg-red-50 text-red-900 dark:border-red-900/40 dark:bg-red-950/30 dark:text-red-200'
+					? 'border-[var(--danger-mark)] bg-[var(--danger-wash)] text-foreground'
 					: unlocked
-						? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900/40 dark:bg-emerald-950/30 dark:text-emerald-200'
-						: 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900/40 dark:bg-amber-950/30 dark:text-amber-200'
+						? 'border-border bg-[var(--live-wash)] text-foreground'
+						: 'border-[var(--achievement-mark)] bg-[var(--achievement-wash)] text-foreground'
 			)}
 		>
 			{unlocked ? (
@@ -357,12 +332,12 @@ function VaultLockBanner({
 			)}
 			<span className="min-w-0 flex-1">
 				{!available
-					? `Vault unavailable: ${error ?? 'unknown error'}.`
+					? `Couldn’t open your secrets: ${error ?? 'no reason given'}.`
 					: !configured
-						? 'No passphrase is set — the vault stores values encrypted only after you set one.'
+						? 'Choose a passphrase to start keeping secrets. If you lose it, nobody can get them back.'
 						: unlocked
-							? 'Vault unlocked. It re-locks after 5 minutes idle.'
-							: 'Vault locked. Unlock it to read or change secrets.'}
+							? 'Unlocked. Locks by itself after 5 minutes without use.'
+							: 'Locked. Agents that need a key wait until you unlock.'}
 			</span>
 			{available && (
 				<div className="flex shrink-0 items-center gap-1.5">
@@ -370,7 +345,7 @@ function VaultLockBanner({
 						<Button
 							variant="outline"
 							size="sm"
-							className="h-6 gap-1 px-2 text-[11px]"
+							className="h-6 gap-1 px-2 text-xs"
 							disabled={lockMutation.isPending}
 							title="Lock the vault now; re-enter the passphrase to read or change secrets"
 							onClick={() => lockMutation.mutate(undefined)}
@@ -383,7 +358,7 @@ function VaultLockBanner({
 						<Button
 							variant="outline"
 							size="sm"
-							className="h-6 gap-1 px-2 text-[11px]"
+							className="h-6 gap-1 px-2 text-xs"
 							onClick={() => unlockSheet.open('unlock')}
 						>
 							<LockOpen className="h-3 w-3" />
@@ -393,12 +368,12 @@ function VaultLockBanner({
 					<Button
 						variant="outline"
 						size="sm"
-						className="h-6 gap-1 px-2 text-[11px]"
+						className="h-6 gap-1 px-2 text-xs"
 						title={available ? undefined : 'The vault is unavailable in this session'}
 						onClick={() => unlockSheet.open(configured ? 'unlock' : 'set')}
 					>
 						<LockKeyhole className="h-3 w-3" />
-						{configured ? 'Passphrase…' : 'Set passphrase'}
+						{configured ? 'Passphrase…' : 'Choose a passphrase'}
 					</Button>
 				</div>
 			)}
@@ -423,7 +398,7 @@ function RemoteVaultBanner({
 				'flex flex-wrap items-center gap-3 rounded-md border px-3 py-2.5 text-xs',
 				available
 					? 'border-border bg-card text-foreground'
-					: 'border-red-200 bg-red-50 text-red-900 dark:border-red-900/40 dark:bg-red-950/30 dark:text-red-200'
+					: 'border-[var(--danger-mark)] bg-[var(--danger-wash)] text-foreground'
 			)}
 		>
 			{available ? (
@@ -433,7 +408,7 @@ function RemoteVaultBanner({
 			)}
 			<span className="min-w-0 flex-1">
 				{!available
-					? `Vault unavailable: ${error ?? 'unknown error'}.`
+					? `Couldn’t open your secrets: ${error ?? 'no reason given'}.`
 					: axis === 'principal'
 						? 'Your store is open: the server holds its key for you, so there is nothing to unlock or lock.'
 						: 'Read-only: these are the operator defaults set on the host.'}
@@ -443,9 +418,9 @@ function RemoteVaultBanner({
 }
 
 const TAB_ITEMS: Array<{ kind: TabKind; label: string; icon: React.ReactNode }> = [
-	{ kind: 'workspace', label: 'Personal', icon: <Layers className="h-3.5 w-3.5" /> },
-	{ kind: 'project', label: 'Project', icon: <FolderKanban className="h-3.5 w-3.5" /> },
-	{ kind: 'pkg', label: 'App or extension', icon: <Package className="h-3.5 w-3.5" /> },
+	{ kind: 'workspace', label: 'Every project', icon: <Layers className="h-3.5 w-3.5" /> },
+	{ kind: 'project', label: 'One project', icon: <FolderKanban className="h-3.5 w-3.5" /> },
+	{ kind: 'pkg', label: 'One package', icon: <Package className="h-3.5 w-3.5" /> },
 ];
 
 function ScopeTabList({
@@ -491,7 +466,7 @@ function ScopeTabList({
 		<div
 			ref={listRef}
 			role="tablist"
-			aria-label="Secret scope"
+			aria-label="Which secrets"
 			onKeyDown={onKeyDown}
 			className="flex items-center gap-1 rounded-md border border-border bg-card p-1"
 		>
@@ -545,34 +520,7 @@ function SecretRow({
 	onEdit: () => void;
 }) {
 	const qc = useQueryClient();
-	const [revealed, setRevealed] = useState(false);
-	const holdTimer = useRef<number | null>(null);
-	const hideTimer = useRef<number | null>(null);
 	const delMut = useDeleteScopedSecret();
-
-	const stopHold = useCallback(() => {
-		if (holdTimer.current !== null) {
-			window.clearTimeout(holdTimer.current);
-			holdTimer.current = null;
-		}
-	}, []);
-
-	useEffect(
-		() => () => {
-			stopHold();
-			if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
-		},
-		[stopHold]
-	);
-
-	function startHold() {
-		stopHold();
-		holdTimer.current = window.setTimeout(() => {
-			setRevealed(true);
-			if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
-			hideTimer.current = window.setTimeout(() => setRevealed(false), HOLD_REVEAL_MS);
-		}, HOLD_DELAY_MS);
-	}
 
 	return (
 		<li
@@ -584,7 +532,7 @@ function SecretRow({
 					<span className="truncate font-mono font-medium text-foreground">{name}</span>
 					{layer !== 'own' && (
 						<span
-							className="shrink-0 rounded border border-border px-1.5 py-px font-mono text-[10px] text-muted-foreground"
+							className="shrink-0 rounded border border-border px-1.5 py-px font-mono text-xs text-muted-foreground"
 							title={
 								layer === 'default'
 									? 'Set on the host by the operator (IKENGA_SECRET_*). Read-only from here.'
@@ -595,46 +543,13 @@ function SecretRow({
 						</span>
 					)}
 				</div>
-				<div className="mt-0.5 flex gap-3 font-mono text-[10px] text-muted-foreground">
-					<span>used-by: not tracked yet</span>
-					<span>last changed: not tracked yet</span>
-				</div>
 			</div>
 			<div className="flex items-center gap-1">
-				<span
-					aria-live="polite"
-					className="mr-1 truncate font-mono text-[11px] text-muted-foreground"
-				>
-					{revealed ? REVEAL_SAMPLE : '••••••••'}
-				</span>
-				<Button
-					variant="ghost"
-					size="sm"
-					className="h-6 px-2 text-[11px]"
-					aria-label={`Reveal value for ${name} — press and hold`}
-					title="Press and hold to reveal a redacted sample; the value is never shown in full"
-					onPointerDown={startHold}
-					onPointerUp={stopHold}
-					onPointerLeave={stopHold}
-					onPointerCancel={stopHold}
-					onKeyDown={(e: KeyboardEvent<HTMLButtonElement>) => {
-						if (e.key === ' ' || e.key === 'Enter') startHold();
-					}}
-					onKeyUp={(e: KeyboardEvent<HTMLButtonElement>) => {
-						if (e.key === ' ' || e.key === 'Enter') stopHold();
-					}}
-					onBlur={() => {
-						stopHold();
-						setRevealed(false);
-					}}
-				>
-					{revealed ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-				</Button>
 				{writable && layer === 'default' && (
 					<Button
 						variant="ghost"
 						size="sm"
-						className="h-6 px-2 text-[11px]"
+						className="h-6 px-2 text-xs"
 						onClick={onEdit}
 						aria-label={`Override ${name} with a value of your own`}
 						title="Set a value of your own; the operator default stays on the host"
@@ -647,23 +562,23 @@ function SecretRow({
 						<Button
 							variant="ghost"
 							size="sm"
-							className="h-6 px-2 text-[11px]"
+							className="h-6 px-2 text-xs"
 							onClick={onEdit}
-							aria-label={`Edit secret ${name}`}
+							aria-label={`Replace ${name}`}
 						>
 							<Pencil className="h-3 w-3" />
 						</Button>
 						<Button
 							variant="ghost"
 							size="sm"
-							className="h-6 px-2 text-[11px] text-muted-foreground hover:text-red-700"
+							className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
 							onClick={async () => {
 								const ok = await confirmDialog(
 									layer === 'override'
-										? `Remove your override of "${name}"? The operator default shows through again.`
-										: `Delete "${name}" from the ${scope.kind} scope? Anything using it will fail at its next run — the value cannot be recovered.`,
+										? 'The one set by whoever runs this server is used again.'
+										: `Anything that uses ${name} stops working until you add it again. Ikenga keeps no copy.`,
 									{
-										title: layer === 'override' ? 'Remove your override' : 'Delete secret',
+										title: layer === 'override' ? 'Remove your override' : `Remove ${name}?`,
 										kind: 'warning',
 									}
 								);
@@ -675,7 +590,7 @@ function SecretRow({
 							}}
 							disabled={delMut.isPending}
 							aria-label={
-								layer === 'override' ? `Remove your override of ${name}` : `Delete secret ${name}`
+								layer === 'override' ? `Remove your override of ${name}` : `Remove ${name}`
 							}
 							title={layer === 'override' ? 'Remove your override' : undefined}
 						>
@@ -710,17 +625,13 @@ function SecretDialog({
 			<DialogContent>
 				<DialogHeader>
 					<DialogTitle>
-						{overriding
-							? `Override: ${editKey}`
-							: editKey
-								? `Edit secret: ${editKey}`
-								: 'Add secret'}
+						{overriding ? `Override: ${editKey}` : editKey ? `Replace ${editKey}` : 'Add a secret'}
 					</DialogTitle>
 					<DialogDescription>
-						Scope: <span className="font-mono">{scopeLabel(scope)}</span>.{' '}
+						For {scopeLabel(scope)}.{' '}
 						{overriding
 							? 'Your value goes into your own store and is used instead of the operator default; the default on the host is unchanged.'
-							: 'Values are Encrypted at rest in the OS keychain and never written to a log. For an existing secret the field starts empty; type a value to replace it.'}
+							: 'Encrypted on this computer. Once saved, it isn’t shown again.'}
 					</DialogDescription>
 				</DialogHeader>
 				<div className="space-y-3">
@@ -751,7 +662,7 @@ function SecretDialog({
 						/>
 					</div>
 					{setMut.error && (
-						<p role="alert" className="text-xs text-red-700">
+						<p role="alert" className="text-xs text-[var(--danger-text)]">
 							{setMut.error.message}
 						</p>
 					)}
@@ -775,8 +686,8 @@ function SecretDialog({
 }
 
 function scopeLabel(scope: VaultScope): string {
-	if (scope.kind === 'workspace') return 'workspace';
-	return `${scope.kind}:${scope.id}`;
+	if (scope.kind === 'workspace') return 'every project';
+	return scope.id;
 }
 
 export const Route = createFileRoute('/settings/secrets')({

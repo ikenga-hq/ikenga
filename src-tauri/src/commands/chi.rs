@@ -67,6 +67,16 @@ impl ChiCache {
     fn env(&self, db: Arc<PaDb>, runtime: &Arc<ChiRuntime>) -> ChiEnv {
         ChiEnv::new(db, self.cache_dir(), runtime.clone())
     }
+
+    /// The same for conversations (`commands::sessions`), which start in the
+    /// home folder when none is named: the process's own is `/` when the app
+    /// was opened from the Dock or a menu.
+    pub(crate) fn conversation_env(&self, db: Arc<PaDb>, runtime: &Arc<ChiRuntime>) -> ChiEnv {
+        ChiEnv {
+            default_cwd: crate::platform::home_dir(),
+            ..self.env(db, runtime)
+        }
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -590,6 +600,7 @@ pub async fn chi_status(
 #[tauri::command]
 pub async fn chi_list(
     db: State<'_, Arc<PaDb>>,
+    cache: State<'_, ChiCache>,
     #[allow(non_snake_case)] engineId: Option<String>,
     limit: Option<i64>,
 ) -> Result<Vec<ChiCacheRow>, String> {
@@ -601,6 +612,7 @@ pub async fn chi_list(
         limit,
         crate::claude::projects_root().as_deref(),
         crate::server::shared::projects::FsReach::Follow,
+        Some(&cache.cache_dir()),
     )
     .await
 }

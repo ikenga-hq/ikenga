@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::rename_new::rename_new;
+
 /// Resolves a caller's path to a canonical path inside the allowlist, or
 /// says why not.
 pub type Resolve<'a> = &'a (dyn Fn(&str) -> Result<PathBuf, String> + Sync);
@@ -41,11 +43,46 @@ pub struct FsReadResult {
     pub mime: String,
 }
 
+/// The largest file `fs_read` will return (25 MiB). Over it the read is refused with
+/// [`preview_too_large_error`] before a byte is read: `fs_read` hands the whole file back as
+/// a JSON number array, so a big file would cost the daemon many times its size. A viewer that
+/// hits the refusal offers Download instead (the streamed `/api/fs/download` route).
+/// Mirrored in `src/lib/tauri-cmd.ts` as `FS_PREVIEW_MAX_BYTES`.
+pub const FS_PREVIEW_MAX_BYTES: u64 = 25 * 1024 * 1024;
+
+/// The stable code of the too-large refusal; the frontend matches on it.
+pub const PREVIEW_TOO_LARGE: &str = "preview_too_large";
+
+/// The refusal text for a file of `size` bytes: `preview_too_large: <size> > <limit>`.
+pub fn preview_too_large_error(size: u64) -> String {
+    format!("{PREVIEW_TOO_LARGE}: {size} > {FS_PREVIEW_MAX_BYTES}")
+}
+
+/// Ok when a file of `size` bytes may be read whole, else the too-large refusal.
+pub fn check_preview_size(size: u64) -> Result<(), String> {
+    if size > FS_PREVIEW_MAX_BYTES {
+        Err(preview_too_large_error(size))
+    } else {
+        Ok(())
+    }
+}
+
+/// The size inside a [`preview_too_large_error`] text (also when a caller prefixed it, as
+/// `respond` does with the command name), or `None` when `msg` is some other error.
+pub fn preview_too_large_size(msg: &str) -> Option<u64> {
+    let rest = &msg[msg.find(PREVIEW_TOO_LARGE)? + PREVIEW_TOO_LARGE.len()..];
+    rest.strip_prefix(": ")?.split(' ').next()?.parse().ok()
+}
+
 /// Read a whole file as bytes. Mirrors the desktop `fs_read`, so a binary file reads too
 /// (the daemon's original arm used `read_to_string` and returned a bare string, which no
 /// viewer could use and which failed outright on anything that was not UTF-8).
 pub async fn read(resolve: Resolve<'_>, path: &str) -> Result<FsReadResult, String> {
     let resolved = resolve(path)?;
+    let meta = tokio::fs::metadata(&resolved)
+        .await
+        .map_err(|e| format!("read failed: {e}"))?;
+    check_preview_size(meta.len())?;
     let bytes = tokio::fs::read(&resolved)
         .await
         .map_err(|e| format!("read failed: {e}"))?;
@@ -54,6 +91,41 @@ pub async fn read(resolve: Resolve<'_>, path: &str) -> Result<FsReadResult, Stri
         .essence_str()
         .to_string();
     Ok(FsReadResult { bytes, mime })
+}
+
+/// What `fs_stat` answers: size, kind, mtime and extension-based MIME, without reading the
+/// file. The viewers use it where they only need to know how big a file is.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsStat {
+    pub size: u64,
+    pub is_dir: bool,
+    pub modified_ms: i64,
+    pub mime: String,
+}
+
+/// Stat `path` (followed through symlinks the resolver has already canonicalized).
+pub async fn stat(resolve: Resolve<'_>, path: &str) -> Result<FsStat, String> {
+    let resolved = resolve(path)?;
+    let meta = tokio::fs::metadata(&resolved)
+        .await
+        .map_err(|e| format!("stat failed: {e}"))?;
+    let modified_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let mime = mime_guess::from_path(&resolved)
+        .first_or_octet_stream()
+        .essence_str()
+        .to_string();
+    Ok(FsStat {
+        size: meta.len(),
+        is_dir: meta.is_dir(),
+        modified_ms,
+        mime,
+    })
 }
 
 /// Write `bytes` to `path`, creating missing parent folders. Mirrors the desktop `fs_write`.
@@ -67,6 +139,39 @@ pub async fn write(resolve: Resolve<'_>, path: &str, bytes: &[u8]) -> Result<(),
     tokio::fs::write(&resolved, bytes)
         .await
         .map_err(|e| format!("write failed: {e}"))
+}
+
+/// Write a file that must not exist yet, creating missing parent folders. Refuses
+/// (`already exists`) in one step with creating it, so two writers can't both win.
+pub async fn write_new(resolve: Resolve<'_>, path: &str, bytes: &[u8]) -> Result<(), String> {
+    use tokio::io::AsyncWriteExt;
+    let resolved = resolve(path)?;
+    if let Some(parent) = resolved.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| format!("mkdir failed: {e}"))?;
+    }
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&resolved)
+        .await
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => format!("already exists: {path}"),
+            _ => format!("write failed: {e}"),
+        })?;
+    let written = async {
+        file.write_all(bytes).await?;
+        file.flush().await
+    }
+    .await;
+    if let Err(e) = written {
+        // Half a file would look like a whole one.
+        drop(file);
+        let _ = tokio::fs::remove_file(&resolved).await;
+        return Err(format!("write failed: {e}"));
+    }
+    Ok(())
 }
 
 /// One row of a directory listing: the desktop's `FileEntry` (`commands::fs`), which is
@@ -277,7 +382,8 @@ pub async fn search_skipping(
 /// Rename `from` to the basename `to_name` — in its own folder, or, when
 /// `to_dir` is given, in that folder (a move; plans/file-editing F2). The
 /// source, the destination folder and the resolved destination must all be
-/// inside the allowlist. The destination must not already exist, and a folder
+/// inside the allowlist. The destination must not already exist (checked in one
+/// step with the rename, so nothing written meanwhile is replaced), and a folder
 /// cannot move into itself. Returns the resolved destination.
 pub async fn rename(
     resolve: Resolve<'_>,
@@ -307,13 +413,39 @@ pub async fn rename(
     if resolved_dest != resolved_from && resolved_dest.starts_with(&resolved_from) {
         return Err("cannot move a folder into itself".to_string());
     }
-    if tokio::fs::metadata(&resolved_dest).await.is_ok() {
-        return Err(format!("destination exists: {}", resolved_dest.display()));
+    // Where case doesn't count, `A.html` finds `a.html` itself: not in the way.
+    if recases(&resolved_from, &resolved_dest, &dest) {
+        tokio::fs::rename(&resolved_from, &dest)
+            .await
+            .map_err(|e| format!("rename failed: {e}"))?;
+        return Ok(path_string(&dest));
     }
-    tokio::fs::rename(&resolved_from, &resolved_dest)
+    let (src, dst) = (resolved_from, resolved_dest.clone());
+    tokio::task::spawn_blocking(move || rename_new(&src, &dst))
         .await
-        .map_err(|e| format!("rename failed: {e}"))?;
+        .map_err(|e| format!("rename failed: {e}"))?
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                format!("destination exists: {}", resolved_dest.display())
+            }
+            _ => format!("rename failed: {e}"),
+        })?;
     Ok(path_string(&resolved_dest))
+}
+
+/// `dest` is another spelling of `from`'s own name, in the same folder, and
+/// leads to that very file. (Not a link beside it, which can have such a name
+/// where case does count.)
+fn recases(from: &Path, resolved_dest: &Path, dest: &Path) -> bool {
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    let (Some(old), Some(new)) = (name(from), name(dest)) else {
+        return false;
+    };
+    resolved_dest == from
+        && old != new
+        && old.to_lowercase() == new.to_lowercase()
+        && from.parent() == dest.parent()
+        && dest.symlink_metadata().is_ok_and(|m| !m.is_symlink())
 }
 
 fn path_string(p: &Path) -> String {
@@ -814,6 +946,109 @@ mod trash_tests {
         assert_eq!(
             std::fs::read_link(dst.join("ln")).unwrap(),
             Path::new("d/x.sh")
+        );
+    }
+
+    #[test]
+    fn preview_cap_refuses_over_the_limit_only() {
+        assert!(check_preview_size(FS_PREVIEW_MAX_BYTES).is_ok());
+        let e = check_preview_size(FS_PREVIEW_MAX_BYTES + 1).unwrap_err();
+        assert!(e.starts_with(PREVIEW_TOO_LARGE));
+        assert_eq!(preview_too_large_size(&e), Some(FS_PREVIEW_MAX_BYTES + 1));
+        // `respond` prefixes the command name; the size still parses.
+        assert_eq!(
+            preview_too_large_size(&format!("fs_read: {e}")),
+            Some(FS_PREVIEW_MAX_BYTES + 1)
+        );
+        assert_eq!(preview_too_large_size("read failed: nope"), None);
+    }
+
+    #[tokio::test]
+    async fn read_refuses_a_big_file_and_stat_reports_its_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        let big = tmp.path().join("big.bin");
+        let f = std::fs::File::create(&big).unwrap();
+        f.set_len(FS_PREVIEW_MAX_BYTES + 1).unwrap(); // sparse, costs no disk
+        let small = tmp.path().join("small.txt");
+        std::fs::write(&small, b"hi").unwrap();
+        let resolve = |p: &str| -> Result<PathBuf, String> { Ok(PathBuf::from(p)) };
+        let e = read(&resolve, big.to_str().unwrap()).await.unwrap_err();
+        assert_eq!(preview_too_large_size(&e), Some(FS_PREVIEW_MAX_BYTES + 1));
+        let ok = read(&resolve, small.to_str().unwrap()).await.unwrap();
+        assert_eq!(ok.bytes, b"hi");
+        let st = stat(&resolve, big.to_str().unwrap()).await.unwrap();
+        assert_eq!(st.size, FS_PREVIEW_MAX_BYTES + 1);
+        assert!(!st.is_dir);
+        assert!(
+            stat(&resolve, tmp.path().to_str().unwrap())
+                .await
+                .unwrap()
+                .is_dir
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod rename_tests {
+    use super::*;
+    use std::fs;
+
+    fn as_is(p: &str) -> Result<PathBuf, String> {
+        Ok(PathBuf::from(p))
+    }
+
+    /// Several take one free name at the same moment. With the check and the
+    /// rename as two steps, more than one finds it free, and the last replaces
+    /// the others' files.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn of_several_renames_to_one_name_exactly_one_wins_and_no_file_is_lost() {
+        const EACH: usize = 8;
+        let tmp = tempfile::tempdir().unwrap();
+        for round in 0..100 {
+            let dir = tmp.path().join(round.to_string());
+            fs::create_dir(&dir).unwrap();
+            let start = std::sync::Arc::new(tokio::sync::Barrier::new(EACH));
+            let tasks: Vec<_> = (0..EACH)
+                .map(|i| {
+                    let from = dir.join(format!("from-{i}"));
+                    fs::write(&from, i.to_string()).unwrap();
+                    let start = start.clone();
+                    tokio::spawn(async move {
+                        start.wait().await;
+                        rename(&as_is, &from.to_string_lossy(), "to", None).await
+                    })
+                })
+                .collect();
+            let mut won = 0;
+            for t in tasks {
+                match t.await.unwrap() {
+                    Ok(_) => won += 1,
+                    Err(e) => assert!(e.starts_with("destination exists: "), "{e}"),
+                }
+            }
+            assert_eq!(won, 1, "round {round}");
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), EACH, "round {round}");
+        }
+    }
+
+    /// What `rename` lets through where case doesn't count. Here both names
+    /// exist, as they seem to there; a real one needs macOS or Windows.
+    #[test]
+    fn only_the_same_file_by_another_case_counts_as_recasing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |n: &str| tmp.path().join(n);
+        for n in ["a.html", "A.html", "b.html"] {
+            fs::write(at(n), n).unwrap();
+        }
+        std::os::unix::fs::symlink("a.html", at("A.HTML")).unwrap();
+        let from = at("a.html");
+        assert!(recases(&from, &from, &at("A.html")));
+        assert!(!recases(&from, &from, &at("a.html")), "the same name");
+        assert!(!recases(&from, &from, &at("b.html")), "another name");
+        assert!(!recases(&from, &from, &at("A.HTML")), "a link beside it");
+        assert!(
+            !recases(&from, &at("A.html"), &at("A.html")),
+            "another file"
         );
     }
 }

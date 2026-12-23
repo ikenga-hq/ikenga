@@ -3,6 +3,7 @@ import {
 	createMemoryHistory,
 	createRouter,
 	RouterProvider,
+	useRouter,
 } from '@tanstack/react-router';
 import { useEffect, useMemo } from 'react';
 import { findLeaf, getLeafIdsInOrder } from '@/lib/panes/pane-reducer';
@@ -10,7 +11,6 @@ import { usePaneStore } from '@/lib/panes/pane-store';
 import { syncPaneRouterLocation } from '@/lib/panes/router-pane-sync';
 import { queryClient } from '@/lib/query-client';
 import { isRemoteWebSession } from '@/lib/transport';
-import { routeTree } from '@/routeTree.gen';
 import { PaneScopeProvider } from '../pane-scope';
 import { tabUid } from '../view-key';
 
@@ -55,26 +55,20 @@ usePaneStore.subscribe((state) => {
 	}
 });
 
-// HMR: when `routeTree.gen.ts` hot-updates (a route file was added,
-// renamed, or removed), routers still in `routerCache` were built against
-// the previous tree. Reusing them surfaces as TanStack's
-// "Invariant failed: Duplicate routes found with id: __root__" because the
-// old + new trees both register a `__root__`. Clear the cache so the next
-// `getOrCreateRouter` mints fresh routers against the current tree.
-//
-// Cold boots don't hit this — the module loads once and the cache is
-// empty. This guard is dev-only (no-op in prod via the `import.meta.hot`
-// check, which Vite tree-shakes out of the production bundle).
-if (import.meta.hot) {
-	import.meta.hot.accept('@/routeTree.gen', () => {
-		routerCache.clear();
-	});
-}
-
-function getOrCreateRouter(paneId: string, tabId: string, initialPath: string): AnyRouter {
+// `routeTree` comes from the router this pane is drawn in, never from an import
+// of `routeTree.gen`: that module imports `__root`, which imports this one. The
+// cycle held only as long as there was one copy of it, and after a hot update
+// Vite can serve two. The app then failed on every reload until Vite restarted.
+function getOrCreateRouter(
+	routeTree: AnyRouter['routeTree'],
+	paneId: string,
+	tabId: string,
+	initialPath: string
+): AnyRouter {
 	const cacheKey = routerCacheKey(paneId, tabId);
 	let router = routerCache.get(cacheKey);
-	if (!router) {
+	// A router built on an earlier tree would register its routes twice.
+	if (!router || router.routeTree !== routeTree) {
 		router = createRouter({
 			routeTree,
 			defaultPreload: 'intent',
@@ -105,7 +99,11 @@ export function RouteView({ paneId, path }: RouteViewProps) {
 		const active = leaf?.tabs[leaf.activeTabIdx];
 		return active && active.kind === 'route' ? tabUid(active) : null;
 	});
-	const router = useMemo(() => getOrCreateRouter(paneId, tabId ?? paneId, path), [paneId, tabId]);
+	const { routeTree } = useRouter<AnyRouter>();
+	const router = useMemo(
+		() => getOrCreateRouter(routeTree, paneId, tabId ?? paneId, path),
+		[routeTree, paneId, tabId]
+	);
 
 	// Sync external path changes (sidebar nav, command palette) into this
 	// pane's router. We compare to current location to avoid a redundant
@@ -120,17 +118,19 @@ export function RouteView({ paneId, path }: RouteViewProps) {
 		}
 	}, [path, router]);
 
-	// The other direction, remote web sessions only: this pane's own
+	// The other direction, remote web sessions (and Ngwa everywhere): this pane's own
 	// navigations (an in-pane `<Link>` such as Ngwa's Installed/Store tabs)
 	// move just this memory router, so write the resolved location back into
 	// the tab. That is what the pane's address bar and, via router-pane-sync,
 	// the browser address bar follow. The effect above then sees router and
 	// `path` agree and does nothing, so the two never ping-pong. Desktop is
-	// left as it was (its pane paths persist and drive the activity mode).
+	// left as it was (its pane paths persist and drive the activity mode),
+	// except in Ngwa, whose sidebar reads its place and filters from here.
 	useEffect(() => {
-		if (!tabId || !isRemoteWebSession()) return;
+		if (!tabId) return;
 		return router.subscribe('onResolved', () => {
 			const l = router.state.location;
+			if (!isRemoteWebSession() && !l.pathname.startsWith('/ngwa')) return;
 			syncPaneRouterLocation(paneId, tabId, l.pathname + (l.searchStr ?? ''));
 		});
 	}, [router, paneId, tabId]);

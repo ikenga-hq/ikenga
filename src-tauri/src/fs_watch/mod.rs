@@ -35,9 +35,9 @@
 //! state after the window closes; see [`classify`] for exactly how, and for
 //! the one case where it can be wrong.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{anyhow, Context, Result};
@@ -82,22 +82,116 @@ pub trait FsEventSink: Send + Sync + 'static {
     fn emit(&self, watcher_id: &str, change: FileChange);
 }
 
-struct WatcherEntry {
+/// Folders watched alone share one OS watcher, because each one costs threads
+/// and, on Linux, an inotify instance, of which a user gets 128 in all.
+///
+/// Not on macOS: FSEvents restarts the whole stream whenever a folder is added
+/// or removed, and what happens in between is lost.
+const SHARE: bool = !cfg!(target_os = "macos");
+
+enum WatcherEntry {
     /// Holding the debouncer keeps the watch alive; dropping it sends the
     /// shutdown message that ends its worker thread. There is no separate
     /// forwarder thread or stop channel any more — the callback runs on the
     /// debouncer's thread and calls the sink directly.
-    _debouncer: Debouncer<RecommendedWatcher>,
+    Own {
+        _debouncer: Debouncer<RecommendedWatcher>,
+        shallow: bool,
+    },
+    /// One of the folders in [`FsWatchManager::shared`].
+    Shared(PathBuf),
+}
+
+/// Who asked for a watch, and what it has reported.
+struct Watching {
+    id: String,
+    sink: Arc<dyn FsEventSink>,
+    since: SystemTime,
+    seen: HashSet<PathBuf>,
+}
+
+impl Watching {
+    fn new(sink: Arc<dyn FsEventSink>) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            sink,
+            since: SystemTime::now(),
+            seen: HashSet::new(),
+        }
+    }
+
+    fn report(&mut self, canonical: &Path) {
+        let kind = classify(canonical, self.since, &mut self.seen);
+        let path = canonical.to_string_lossy().into_owned();
+        self.sink.emit(&self.id, FileChange { kind, path });
+    }
+}
+
+/// Folder → who watches it.
+type Folders = Arc<Mutex<HashMap<PathBuf, Vec<Watching>>>>;
+
+/// How many watches are live, by what they cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counts {
+    /// One folder alone.
+    pub shallow: usize,
+    /// A file, or a folder with everything below it.
+    pub deep: usize,
 }
 
 pub struct FsWatchManager {
     watchers: DashMap<String, WatcherEntry>,
+    folders: Folders,
+    /// Made for the first folder, dropped with the last.
+    shared: Mutex<Option<Debouncer<RecommendedWatcher>>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A debouncer that hands `report` each changed path, as the OS named it and
+/// in the canonical form that passed the allowlist.
+fn debounced(
+    mut report: impl FnMut(&Path, &Path) + Send + 'static,
+) -> Result<Debouncer<RecommendedWatcher>> {
+    new_debouncer(DEBOUNCE_WINDOW, move |res: DebounceEventResult| {
+        let events = match res {
+            Ok(events) => events,
+            Err(e) => {
+                tracing::debug!("[fs_watch] watcher error: {e}");
+                return;
+            }
+        };
+        for ev in events {
+            // Per-event allowlist re-check. See the module docs — the
+            // watch root's canonicalisation does not cover the paths the
+            // kernel reports underneath it.
+            match crate::path_allow::check_allowlisted(&ev.path) {
+                Ok(canonical) => report(&ev.path, &canonical),
+                Err(e) => {
+                    tracing::debug!("[fs_watch] dropping event for {}: {e}", ev.path.display())
+                }
+            }
+        }
+    })
+    .context("create fs debouncer")
+}
+
+/// Tell everyone who watches the folder `raw` is in.
+fn route(folders: &Mutex<HashMap<PathBuf, Vec<Watching>>>, raw: &Path, canonical: &Path) {
+    let Some(folder) = raw.parent() else { return };
+    for w in lock(folders).get_mut(folder).into_iter().flatten() {
+        w.report(canonical);
+    }
 }
 
 impl FsWatchManager {
     pub fn new() -> Self {
         Self {
             watchers: DashMap::new(),
+            folders: Default::default(),
+            shared: Mutex::new(None),
         }
     }
 
@@ -107,75 +201,118 @@ impl FsWatchManager {
     /// `path` is expected to have come through
     /// `path_allow::resolve_allowlisted` already — this call re-checks the
     /// paths the watcher *reports*, which is a different guarantee.
-    pub fn watch_with_sink(&self, path: &Path, sink: Arc<dyn FsEventSink>) -> Result<String> {
-        let id = Uuid::new_v4().to_string();
-        let id_for_cb = id.clone();
-        let watch_start = SystemTime::now();
-        let mut seen: HashSet<PathBuf> = HashSet::new();
-
-        let mut debouncer = new_debouncer(DEBOUNCE_WINDOW, move |res: DebounceEventResult| {
-            let events = match res {
-                Ok(events) => events,
-                Err(e) => {
-                    tracing::debug!("[fs_watch] watcher {id_for_cb} error: {e}");
-                    return;
-                }
-            };
-            for ev in events {
-                // Per-event allowlist re-check. See the module docs — the
-                // watch root's canonicalisation does not cover the paths the
-                // kernel reports underneath it.
-                let canonical = match crate::path_allow::check_allowlisted(&ev.path) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        tracing::debug!(
-                            "[fs_watch] dropping event for {}: {e}",
-                            ev.path.display()
-                        );
-                        continue;
-                    }
-                };
-                let kind = classify(&canonical, watch_start, &mut seen);
-                sink.emit(
-                    &id_for_cb,
-                    FileChange {
-                        kind,
-                        path: canonical.to_string_lossy().into_owned(),
-                    },
-                );
-            }
-        })
-        .context("create fs debouncer")?;
-
-        let mode = if path.is_dir() {
-            RecursiveMode::Recursive
-        } else {
-            RecursiveMode::NonRecursive
-        };
+    ///
+    /// A folder is watched with everything below it, unless `shallow`. A
+    /// recursive watch costs one OS watch per folder on Linux, so one over a
+    /// project with `node_modules` can use up the machine's limit.
+    pub fn watch_with_sink(
+        &self,
+        path: &Path,
+        shallow: bool,
+        sink: Arc<dyn FsEventSink>,
+    ) -> Result<String> {
+        let mut watching = Watching::new(sink);
+        let id = watching.id.clone();
+        if SHARE && shallow && path.is_dir() {
+            self.watch_folder(path, watching)?;
+            self.watchers
+                .insert(id.clone(), WatcherEntry::Shared(path.to_path_buf()));
+            return Ok(id);
+        }
+        let mut debouncer = debounced(move |_, canonical| watching.report(canonical))?;
         debouncer
             .watcher()
-            .watch(path, mode)
+            .watch(path, mode_for(path, shallow))
             .with_context(|| format!("watch {}", path.display()))?;
-
         self.watchers.insert(
             id.clone(),
-            WatcherEntry {
+            WatcherEntry::Own {
                 _debouncer: debouncer,
+                shallow: shallow && path.is_dir(),
             },
         );
-
         Ok(id)
+    }
+
+    fn watch_folder(&self, path: &Path, watching: Watching) -> Result<()> {
+        let mut shared = lock(&self.shared);
+        let debouncer = match &mut *shared {
+            Some(d) => d,
+            none => {
+                let folders = self.folders.clone();
+                none.insert(debounced(move |raw, canonical| {
+                    route(&folders, raw, canonical)
+                })?)
+            }
+        };
+        // Also when it is watched already: a folder that was deleted and made
+        // again is a new one to the OS.
+        let watched = debouncer.watcher().watch(path, RecursiveMode::NonRecursive);
+        if let Err(e) = watched {
+            if lock(&self.folders).is_empty() {
+                *shared = None;
+            }
+            return Err(e).with_context(|| format!("watch {}", path.display()));
+        }
+        lock(&self.folders)
+            .entry(path.to_path_buf())
+            .or_default()
+            .push(watching);
+        Ok(())
+    }
+
+    fn unwatch_folder(&self, path: &Path, id: &str) {
+        let mut shared = lock(&self.shared);
+        let last = {
+            let mut folders = lock(&self.folders);
+            let Some(watching) = folders.get_mut(path) else {
+                return;
+            };
+            watching.retain(|w| w.id != id);
+            if !watching.is_empty() {
+                return;
+            }
+            folders.remove(path);
+            folders.is_empty()
+        };
+        if last {
+            *shared = None;
+        } else if let Some(d) = &mut *shared {
+            // Fails when the folder is gone, and its watch with it.
+            let _ = d.watcher().unwatch(path);
+        }
     }
 
     pub fn unwatch(&self, id: &str) -> Result<()> {
         match self.watchers.remove(id) {
             // Dropping the entry drops the debouncer, which stops the watch.
-            Some(_) => Ok(()),
+            Some((_, WatcherEntry::Own { .. })) => Ok(()),
+            Some((_, WatcherEntry::Shared(path))) => {
+                self.unwatch_folder(&path, id);
+                Ok(())
+            }
             None => Err(anyhow!("unknown watcher id: {id}")),
         }
     }
 
-    /// Live watcher count. The daemon caps how many one socket may hold.
+    /// Live watches. The daemon caps how many one socket may hold.
+    pub fn counts(&self) -> Counts {
+        let shallow = self
+            .watchers
+            .iter()
+            .filter(|w| {
+                matches!(
+                    **w,
+                    WatcherEntry::Shared(_) | WatcherEntry::Own { shallow: true, .. }
+                )
+            })
+            .count();
+        Counts {
+            shallow,
+            deep: self.watchers.len() - shallow,
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.watchers.len()
     }
@@ -188,6 +325,14 @@ impl FsWatchManager {
 impl Default for FsWatchManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn mode_for(path: &Path, shallow: bool) -> RecursiveMode {
+    if path.is_dir() && !shallow {
+        RecursiveMode::Recursive
+    } else {
+        RecursiveMode::NonRecursive
     }
 }
 
@@ -238,6 +383,13 @@ pub struct AppHandleSink {
 }
 
 #[cfg(feature = "desktop")]
+impl AppHandleSink {
+    pub fn new(app: tauri::AppHandle) -> Self {
+        Self { app }
+    }
+}
+
+#[cfg(feature = "desktop")]
 impl FsEventSink for AppHandleSink {
     fn emit(&self, watcher_id: &str, change: FileChange) {
         use tauri::Emitter;
@@ -250,7 +402,7 @@ impl FsWatchManager {
     /// Desktop entry point, kept at its original name and signature so the
     /// `commands::fs` / `commands::claude_config` call sites are unchanged.
     pub fn watch(&self, app: tauri::AppHandle, path: &Path) -> Result<String> {
-        self.watch_with_sink(path, Arc::new(AppHandleSink { app }))
+        self.watch_with_sink(path, false, Arc::new(AppHandleSink::new(app)))
     }
 }
 
@@ -265,6 +417,67 @@ pub fn canonicalize_for_watch(path: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Heard(Mutex<Vec<(String, String)>>);
+
+    impl FsEventSink for Heard {
+        fn emit(&self, id: &str, change: FileChange) {
+            lock(&self.0).push((id.to_string(), change.path));
+        }
+    }
+
+    /// Many folders, one OS watcher, and each hears only of its own files.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn folders_watched_alone_share_one_watcher() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let heard = Arc::new(Heard::default());
+        let mgr = FsWatchManager::new();
+        // More than the 128 inotify instances a user gets.
+        let watched: Vec<(PathBuf, String)> = (0..300)
+            .map(|i| {
+                let dir = tmp.path().join(format!("d{i}"));
+                std::fs::create_dir(&dir).unwrap();
+                let id = mgr.watch_with_sink(&dir, true, heard.clone()).unwrap();
+                (dir, id)
+            })
+            .collect();
+        let counts = |shallow, deep| Counts { shallow, deep };
+        assert_eq!(mgr.counts(), counts(300, 0));
+
+        let (dir, id) = &watched[7];
+        let again = mgr.watch_with_sink(dir, true, heard.clone()).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, b"x").unwrap();
+        route(&mgr.folders, &file, &file);
+        route(&mgr.folders, &dir.join("sub/b.txt"), &file);
+        let path = file.to_string_lossy().into_owned();
+        let both = vec![(id.clone(), path.clone()), (again.clone(), path)];
+        assert_eq!(std::mem::take(&mut *lock(&heard.0)), both);
+
+        // One of two letting go leaves the other watching.
+        mgr.unwatch(id).unwrap();
+        route(&mgr.folders, &file, &file);
+        assert_eq!(lock(&heard.0).len(), 1);
+        mgr.unwatch(&again).unwrap();
+        for (_, id) in watched.iter().filter(|(d, _)| d != dir) {
+            mgr.unwatch(id).unwrap();
+        }
+        assert_eq!(mgr.counts(), counts(0, 0));
+        assert!(lock(&mgr.shared).is_none(), "nothing is left running");
+        assert!(mgr.unwatch(id).is_err());
+    }
+
+    #[test]
+    fn only_a_folder_that_is_not_shallow_is_watched_all_the_way_down() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let file = tmp.path().join("f.txt");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(mode_for(tmp.path(), false), RecursiveMode::Recursive);
+        assert_eq!(mode_for(tmp.path(), true), RecursiveMode::NonRecursive);
+        assert_eq!(mode_for(&file, false), RecursiveMode::NonRecursive);
+    }
 
     #[test]
     fn a_missing_path_classifies_as_remove_and_leaves_seen() {

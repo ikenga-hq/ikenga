@@ -33,6 +33,7 @@ pub mod caps;
 pub mod caps_ts;
 pub mod ctx;
 pub mod devices;
+pub mod file_links;
 pub mod fingerprint;
 pub mod http;
 pub mod invites;
@@ -206,6 +207,10 @@ pub struct AccessOptions {
     /// `--member-invites-create-accounts` (§4.4, N-11 / DEC-85): off by
     /// default.
     pub member_invites_create_accounts: bool,
+    /// `--file-links` / `IKENGA_FILE_LINKS` (box-files WP-15, 06-file-links
+    /// §7.1): outside links to one file. Off by default; it gates creating a
+    /// link and (WP-16) every `/s/*` answer. T1 only.
+    pub file_links: bool,
 }
 
 impl Default for AccessOptions {
@@ -216,6 +221,7 @@ impl Default for AccessOptions {
             max_accounts: None,
             invite_ttl_days: DEFAULT_INVITE_TTL_DAYS,
             member_invites_create_accounts: false,
+            file_links: false,
         }
     }
 }
@@ -232,6 +238,10 @@ pub const INTERNAL_CALL_HEADER: &str = "x-ikenga-internal-call";
 /// every client `x-ikenga-*` header). Lives here, not in `server::broker`,
 /// because that module is Linux-only and this one builds on every platform.
 pub const ADMIN_HEADER: &str = "x-ikenga-admin";
+
+/// The requesting device's name, percent-encoded, for the child to attribute
+/// what it did in a conversation. Set only by the broker, like the rest.
+pub const DEVICE_NAME_HEADER: &str = "x-ikenga-device-name";
 
 pub const DEFAULT_INVITE_TTL_DAYS: u32 = 7;
 pub const MAX_INVITE_TTL_DAYS: u32 = 30;
@@ -441,6 +451,7 @@ impl DaemonAccess {
                     CapSet::ALL,
                     routing_ok,
                 ),
+                device_name: Some(self.host.device_name()),
                 ..meta
             },
         }
@@ -478,6 +489,7 @@ impl DaemonAccess {
                     CapSet::ALL,
                     routing_ok,
                 ),
+                device_name: Some(row.name.clone()),
                 ..meta
             },
         }
@@ -523,7 +535,14 @@ impl DaemonAccess {
             caps,
             admin_strength: false,
             is_admin,
-            meta,
+            meta: RequestMeta {
+                device_name: header(DEVICE_NAME_HEADER).map(|n| {
+                    percent_encoding::percent_decode_str(&n)
+                        .decode_utf8_lossy()
+                        .into_owned()
+                }),
+                ..meta
+            },
         }
     }
 }
@@ -584,6 +603,13 @@ pub fn route_requirement(path: &str) -> Option<Requirement> {
         Some(Requirement::operator())
     } else if matches!(path, "/api/backup/export" | "/api/backup/import") {
         Some(Requirement::owner(&[Cap::Settings]))
+    } else if path == "/api/fs/download" {
+        // Same requirement as the `fs_read` arm it serves (`rpc_requirements`).
+        Some(Requirement::shared(&[Cap::Files]))
+    } else if path.starts_with("/api/sessions/") {
+        // Attachments: reading. Adding and taking back need more, which the
+        // route checks by method (`server::session_files`).
+        Some(Requirement::shared(&[Cap::Sessions]))
     } else if path.starts_with("/ws/pty/") {
         Some(Requirement::owner(&[Cap::Sessions]))
     } else if path.starts_with("/ws/chat/") {
@@ -602,8 +628,10 @@ pub fn route_requirement(path: &str) -> Option<Requirement> {
     } else if path == crate::server::push::outbox::EVENTS_PATH
         || path == audit::child::EVENTS_PATH
         || path == audit::child::ACK_PATH
+        || path == crate::server::file_link_read::READ_PATH
     {
         // plans/pwa S2 §10: the broker's push long-poll, broker → child only.
+        // box-files WP-16: an outside link's bytes, broker → child only.
         Some(Requirement::internal())
     } else {
         None
@@ -838,6 +866,7 @@ mod tests {
         assert_eq!(plain.via, Via::ChildToken);
         assert!(authorize(&plain, "share_project_info").is_ok());
         assert!(authorize(&plain, "server_open_terminals").is_ok());
+        assert!(authorize(&plain, "file_link_resolve").is_ok());
         for name in ["x-ikenga-share-principal", "x-ikenga-share-role"] {
             let mut h = broker.clone();
             h.insert(name, "x".parse().unwrap());
@@ -846,6 +875,12 @@ mod tests {
             assert!(c.share_headers);
             assert_eq!(
                 authorize(&c, "share_project_info").unwrap_err().message,
+                "class=internal",
+                "{name}"
+            );
+            // box-files WP-15: a share header never reaches the link resolve.
+            assert_eq!(
+                authorize(&c, "file_link_resolve").unwrap_err().message,
                 "class=internal",
                 "{name}"
             );
@@ -879,6 +914,7 @@ mod tests {
                 "share_project_info",
                 "notifications_record_access",
                 "server_open_terminals",
+                "file_link_resolve",
             ] {
                 assert_eq!(
                     authorize(&c, cmd).unwrap_err().message,
@@ -958,6 +994,10 @@ mod tests {
             assert_eq!(req.class, ArmClass::Owner, "{p}");
             assert_eq!(req.caps, CapSet::of(&[Cap::Settings]), "{p}");
         }
+        let dl = route_requirement("/api/fs/download").unwrap();
+        assert_eq!(dl.class, ArmClass::Shared);
+        assert_eq!(dl.caps, CapSet::of(&[Cap::Files]));
+        assert_eq!(dl, rpc_requirements::requirement("fs_read"));
         assert_eq!(
             route_requirement("/ws/pty/abc").unwrap().caps,
             CapSet::of(&[Cap::Sessions])
@@ -978,6 +1018,9 @@ mod tests {
             route_requirement("/__viewer/tok/index.html").unwrap().class,
             ArmClass::Shared
         );
+        let files = route_requirement("/api/sessions/s1/attachments/a1").unwrap();
+        assert_eq!(files.class, ArmClass::Shared);
+        assert_eq!(files.caps, CapSet::of(&[Cap::Sessions]));
         assert!(route_requirement("/api/rpc").is_none());
         assert_eq!(
             route_requirement("/internal/push/events").unwrap().class,

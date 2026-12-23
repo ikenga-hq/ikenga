@@ -17,6 +17,7 @@ import {
 import { writeSettingsField } from '@/lib/settings/client';
 import type { SettingsWriteOptions } from '@/lib/settings/types';
 import { SettingsFieldRow, useSettingsSection } from '@/shell/settings/field';
+import { Choice } from '@/shell/settings/section';
 
 const ARTIFACT_GRID_GLOBAL_QK = ['settings', 'artifact-grid', 'global'] as const;
 const HANDOFF_PREF_QK = ['settings', 'artifact-grid', 'handoff-pref'] as const;
@@ -104,137 +105,58 @@ export function ArtifactGridSectionBody() {
 
 	return (
 		<>
-			<section className="overflow-hidden rounded-lg border border-[var(--border-soft)] bg-card">
-				<header className="border-b border-[var(--border-soft)] bg-[var(--bg-sunken)] px-4 py-2.5">
-					<h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-						Artifact routing
-					</h3>
-				</header>
-				<SettingsFieldRow
-					field="workspace.artifact.defaultSink"
-					label="Default sink"
-					desc="Where pin clicks dispatch when no override is set. Auto picks the foreground claude PTY if one exists, falling back to the side-pane terminal."
-					className="[&>div:first-child]:pl-4"
-				>
-					<SegmentedSink value={sink} onChange={(v) => void onSink(v)} />
-				</SettingsFieldRow>
-			</section>
-
-			<section className="overflow-hidden rounded-lg border border-[var(--border-soft)] bg-card">
-				<header className="border-b border-[var(--border-soft)] bg-[var(--bg-sunken)] px-4 py-2.5">
-					<h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-						Artifact layout
-					</h3>
-				</header>
-				<SettingsFieldRow
-					field="workspace.artifact.stackMode"
-					label="Stack mode"
-					desc="Whether variant stacks (an artifact and its sibling folder of variants) open expanded by default. Toggleable per stack at runtime."
-					className="[&>div:first-child]:pl-4"
-				>
-					<SegmentedStackMode value={stack} onChange={(v) => void onStack(v)} />
-				</SettingsFieldRow>
-			</section>
-
-			<section className="overflow-hidden rounded-lg border border-[var(--border-soft)] bg-card">
-				<header className="border-b border-[var(--border-soft)] bg-[var(--bg-sunken)] px-4 py-2.5">
-					<h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-						Artifact wizard
-					</h3>
-				</header>
-				<SettingsFieldRow
-					field="workspace.artifact.terminalHandoff"
-					label="Terminal handoff"
-					desc="When the wizard's Studio swaps from grid to loupe (the agent wrote a file), what to do with the wizard's terminal pane. Attach moves it into the loupe's Terminal tab; Keep leaves it in the right pane; Ask shows a modal each time."
-					className="[&>div:first-child]:pl-4"
-				>
-					<SegmentedHandoff value={handoff} onChange={(v) => void onHandoff(v)} />
-				</SettingsFieldRow>
-			</section>
+			<SettingsFieldRow
+				field="workspace.artifact.defaultSink"
+				label="Text sent from an artifact goes to"
+				desc="Automatic picks the session in front, or a new terminal if there’s none."
+			>
+				<Choice
+					label="Text sent from an artifact goes to"
+					value={sink}
+					options={SINKS}
+					onChange={(v) => void onSink(v)}
+				/>
+			</SettingsFieldRow>
+			<SettingsFieldRow
+				field="workspace.artifact.stackMode"
+				label="Artifacts with several versions"
+				desc="Start open shows every version in the list."
+			>
+				<Choice
+					label="Artifacts with several versions"
+					value={stack}
+					options={STACKS}
+					onChange={(v) => void onStack(v)}
+				/>
+			</SettingsFieldRow>
+			<SettingsFieldRow
+				field="workspace.artifact.terminalHandoff"
+				label="When an agent finishes an artifact, its terminal"
+				desc="Moves beside the artifact, or stays where it is."
+			>
+				<Choice
+					label="When an agent finishes an artifact, its terminal"
+					value={handoff}
+					options={HANDOFFS}
+					onChange={(v) => void onHandoff(v)}
+				/>
+			</SettingsFieldRow>
 		</>
 	);
 }
 
-function SegmentedHandoff({
-	value,
-	onChange,
-}: {
-	value: HandoffPref;
-	onChange: (v: HandoffPref) => void;
-}) {
-	return (
-		<div className="inline-flex overflow-hidden rounded border border-border">
-			{(['ask', 'attach', 'keep'] as const).map((opt) => (
-				<button
-					key={opt}
-					type="button"
-					onClick={() => onChange(opt)}
-					className={
-						'cursor-pointer border-r border-border px-3 py-1 text-xs capitalize last:border-r-0 ' +
-						(value === opt
-							? 'bg-foreground/10 text-foreground'
-							: 'text-muted-foreground hover:text-foreground')
-					}
-				>
-					{opt}
-				</button>
-			))}
-		</div>
-	);
-}
-
-function SegmentedSink({
-	value,
-	onChange,
-}: {
-	value: DefaultSink;
-	onChange: (v: DefaultSink) => void;
-}) {
-	return (
-		<div className="inline-flex overflow-hidden rounded border border-border">
-			{(['auto', 'terminal', 'chi', 'clipboard'] as const).map((opt) => (
-				<button
-					key={opt}
-					type="button"
-					onClick={() => onChange(opt)}
-					className={
-						'cursor-pointer border-r border-border px-3 py-1 text-xs capitalize last:border-r-0 ' +
-						(value === opt
-							? 'bg-foreground/10 text-foreground'
-							: 'text-muted-foreground hover:text-foreground')
-					}
-				>
-					{opt}
-				</button>
-			))}
-		</div>
-	);
-}
-
-function SegmentedStackMode({
-	value,
-	onChange,
-}: {
-	value: StackMode;
-	onChange: (v: StackMode) => void;
-}) {
-	return (
-		<div className="inline-flex overflow-hidden rounded border border-border">
-			{(['collapsed', 'expanded'] as const).map((opt) => (
-				<button
-					key={opt}
-					type="button"
-					onClick={() => onChange(opt)}
-					className={
-						'cursor-pointer border-r border-border px-3 py-1 text-xs capitalize last:border-r-0 ' +
-						(value === opt
-							? 'bg-foreground/10 text-foreground'
-							: 'text-muted-foreground hover:text-foreground')
-					}
-				>
-					{opt}
-				</button>
-			))}
-		</div>
-	);
-}
+const SINKS: ReadonlyArray<{ value: DefaultSink; label: string }> = [
+	{ value: 'auto', label: 'Automatic' },
+	{ value: 'terminal', label: 'Terminal' },
+	{ value: 'chi', label: 'Chi' },
+	{ value: 'clipboard', label: 'Clipboard' },
+];
+const STACKS: ReadonlyArray<{ value: StackMode; label: string }> = [
+	{ value: 'collapsed', label: 'Start closed' },
+	{ value: 'expanded', label: 'Start open' },
+];
+const HANDOFFS: ReadonlyArray<{ value: HandoffPref; label: string }> = [
+	{ value: 'ask', label: 'Ask me' },
+	{ value: 'attach', label: 'Moves' },
+	{ value: 'keep', label: 'Stays' },
+];

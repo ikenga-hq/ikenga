@@ -18,7 +18,10 @@
 
 /* Each split leaf gets its own inline-size container so `.leaf.micro` can
  * respond to the leaf's *actual* pixel width, not a viewport breakpoint —
- * two leaves can be on opposite sides of 260px in the same window. */
+ * two leaves can be on opposite sides of 260px in the same window. On the
+ * leaf, not on the panel around it: a container can be what an absolutely
+ * placed child is measured against, and a maximised leaf has to fill the
+ * whole tree. */
 .pane-leaf-container {
 	container-type: inline-size;
 	container-name: pane-leaf;
@@ -35,11 +38,25 @@
 	 * of overflowing the strip. */
 	.leaf [role='tab'] {
 		min-width: 0 !important;
-		max-width: 64px !important;
+		max-width: 120px !important;
+	}
+
+	/* The name needs the room more; pinning is in the tab's menu too. */
+	.leaf [role='tab'] [aria-label='Pin tab'] {
+		display: none;
 	}
 }
 
 @media (prefers-reduced-motion: reduce) {
+	/* The global rule gives every element a very short transition of whatever
+	 * changes. `visibility` is inherited, so it would arrive one element at a
+	 * time: a pane shown again could not take the keyboard for a while, and
+	 * what is typed would still go to the pane that was hidden. */
+	.leaf,
+	.leaf * {
+		transition-property: none !important;
+	}
+
 	.pane-tools {
 		transition: none !important;
 	}

@@ -24,12 +24,16 @@ export interface PersistedPaneTree {
 	root: PaneNode;
 	focusedId: PaneId;
 	closedHistory: PaneView[];
+	/** One pane was maximised. Absent: no. */
+	maximised?: boolean;
 }
 
 export interface PaneTreeSnapshot {
 	root: PaneNode;
 	focusedId: PaneId;
 	closedHistory: PaneView[];
+	/** One pane was maximised. Absent: no. */
+	maximised?: boolean;
 }
 
 function buildDefault(): { root: PaneNode; focusedId: PaneId } {
@@ -112,6 +116,7 @@ export async function loadPaneTree(): Promise<PaneTreeSnapshot> {
 		root: cleaned,
 		focusedId,
 		closedHistory: (blob.closedHistory ?? []).slice(-MAX_CLOSED_HISTORY),
+		...(blob.maximised === true ? { maximised: true } : {}),
 	};
 }
 
@@ -135,9 +140,12 @@ function isViewLive(view: PaneView, liveTerminalIds: Set<string>): boolean {
 		case 'artifact':
 		case 'artifact-studio':
 		case 'scratchpad':
-			// Scratchpad tabs hydrate on mount via /iyke/scratchpad/read.
-			// If the underlying scratchpad was deleted, the view shows a
-			// "not found" state but the tab itself stays restorable.
+		// Scratchpad tabs hydrate on mount via /iyke/scratchpad/read.
+		// If the underlying scratchpad was deleted, the view shows a
+		// "not found" state but the tab itself stays restorable.
+		case 'new':
+		case 'conversation':
+			// One that was deleted closes its own tab once the server says so.
 			return true;
 		case 'terminal':
 			return liveTerminalIds.has(view.sessionId);

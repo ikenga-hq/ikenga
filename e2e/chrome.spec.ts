@@ -16,28 +16,22 @@ import {
 
 const ACTIVE = MOCK_PROJECTS[1]!; // Label Ops — has a root_path, so git applies.
 
-/** What the git pkg's `repo.snapshot` sidecar method prints. */
-const GIT_SNAPSHOT_STDOUT = `${JSON.stringify({
-	jsonrpc: '2.0',
-	id: 1,
-	result: {
-		ok: true,
-		snapshot: {
-			branch: 'feat/frame-chrome',
-			detached: false,
-			headSha: '87ac712aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-			staged: 1,
-			unstaged: 2,
-			untracked: 0,
-			conflicted: 0,
-		},
-	},
-})}\n`;
+/** What the app reads from git itself. */
+const GIT_STATUS = {
+	branch: 'feat/frame-chrome',
+	detached: false,
+	headSha: '87ac712aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+	modified: 3,
+	staged: [{ path: 'a.ts' }],
+	unstaged: [{ path: 'b.ts' }, { path: 'c.ts' }],
+	untracked: [],
+	conflicted: [],
+};
 
 const RESPONSES: MockResponses = {
 	project_get_active: ACTIVE,
-	pkg_sidecar_call: { ok: true, stdout: GIT_SNAPSHOT_STDOUT, stderr: '', code: 0 },
-	// Two drafts parked at the approve gate → "2 permissions pending".
+	git_status: GIT_STATUS,
+	// Two drafts parked at the Outbox's gate: its own queue, never "needs you".
 	pa_actions_list: [{ id: 'draft-1' }, { id: 'draft-2' }],
 	// One recorded permission violation for the demo pkg → "1 violation".
 	pkg_permission_violations_list: [
@@ -83,22 +77,22 @@ function shotPath(testInfo: TestInfo, name: string): string {
 }
 
 test.describe('frame chrome (WP-09)', () => {
-	test('title row: project chip + branch chip, plus the ≡ menu off macOS (T1, D-08 native-menu-win)', async ({ page }) => {
+	test('title row: project, branch, search and Needs you, plus the ≡ menu off macOS (T1, D-08 native-menu-win)', async ({ page }) => {
 		const errors = trackPageErrors(page);
 		await boot(page);
 		const row = page.getByRole('toolbar', { name: 'Title row' });
 		await expect(row.getByTestId('title-branch-chip')).toContainText('feat/frame-chrome');
 		await expect(row.getByTestId('title-project-chip')).toContainText(ACTIVE.display_name);
 		// Every focusable thing in the row. macOS has the native menu bar, so
-		// only the two chips; Windows/Linux add WP-46's ≡ cascade at the far left.
+		// only those four; Windows/Linux add WP-46's ≡ cascade at the far left.
 		const isMac = await page.evaluate(() => /Mac/i.test(navigator.platform));
 		await expect(
 			row.locator('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])')
-		).toHaveCount(isMac ? 2 : 3);
+		).toHaveCount(isMac ? 4 : 5);
 		expect(errors, errors.join('\n\n')).toEqual([]);
 	});
 
-	test('status bar: counts, zero-hiding, and the approvals deep link (T2, T3)', async ({
+	test('status bar: counts and zero-hiding (T2)', async ({
 		page,
 	}) => {
 		const errors = trackPageErrors(page);
@@ -114,23 +108,10 @@ test.describe('frame chrome (WP-09)', () => {
 		await expect(bar.locator('[data-seg="runs"]')).toHaveCount(0);
 		await expect(bar.locator('[data-seg="cost"]')).toHaveCount(0);
 		await expect(bar.locator('[data-seg="engine"]')).toContainText('claude-code');
-		await expect(bar.locator('[data-slot="notifications-bell"]')).toHaveCount(1);
-
-		const perm = bar.locator('[data-seg="permissions"]');
-		await expect(perm).toContainText('2 permissions pending');
-		await perm.click();
-		// The focused pane now shows the approvals route.
-		await expect
-			.poll(async () =>
-				page.evaluate(() => {
-					// Address bar of the focused pane: text or input value.
-					const el = document.querySelector('[data-pane-id][data-focused="true"]');
-					if (!el) return '';
-					const inputs = Array.from(el.querySelectorAll('input')).map((i) => i.value);
-					return `${el.textContent ?? ''} ${inputs.join(' ')}`;
-				})
-			)
-			.toContain('/outbox/approvals');
+		// What waits on you is counted once, in the title row; two Outbox drafts
+		// are not part of it.
+		await expect(bar.locator('[data-seg="permissions"], [data-seg="notifications"]')).toHaveCount(0);
+		await expect(page.getByTestId('needs-you-button')).toHaveText('Nothing waiting');
 		expect(errors, errors.join('\n\n')).toEqual([]);
 	});
 
@@ -185,6 +166,10 @@ test.describe('frame chrome (WP-09)', () => {
 		await page.keyboard.press('Enter');
 		await expect(page.getByText('Switch project')).toBeVisible();
 		await page.keyboard.press('Escape');
+		// Closing hands focus back to the chip a moment later; moving on before
+		// that has it taken from the status bar below.
+		await expect(page.getByText('Switch project')).toHaveCount(0);
+		await expect(chip).toBeFocused();
 
 		const bar = page.getByRole('toolbar', { name: 'Status bar' });
 		// One tab stop for the whole bar.

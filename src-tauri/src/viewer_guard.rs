@@ -19,6 +19,12 @@
 
 use std::path::{Component, Path, PathBuf};
 
+/// The largest page the bridge scripts are added to: the studio edits pages up
+/// to 10 MB (`MAX_BYTES` in `density/loupe.tsx`), and commenting and editing on
+/// the page need them. The rest is room for the scripts themselves, which the
+/// second one added counts too. A larger page is served as it is.
+pub const HTML_INJECT_MAX_BYTES: usize = 12 * 1024 * 1024;
+
 /// Why `viewer_serve` refused a root. Names neither the project root nor any
 /// path it was not handed: the caller already knows what it asked for.
 pub const ROOT_ABOVE_PROJECT: &str =
@@ -31,6 +37,10 @@ pub enum MountScope {
     Tree,
     /// Only this canonical file; every other path under the mount is a 404.
     SingleFile(PathBuf),
+    /// Only the files directly in this canonical folder (the mount root):
+    /// no sub-folder and nothing under one. An artifact share of a file in
+    /// its project root reads exactly this (`PathGuard::share_mount_scope`).
+    Folder(PathBuf),
 }
 
 /// The deepest project root (from the host's `projects` table) that contains
@@ -163,6 +173,9 @@ pub fn may_serve(scope: &MountScope, target: &Path) -> bool {
     match scope {
         MountScope::Tree => true,
         MountScope::SingleFile(only) => target == only,
+        MountScope::Folder(dir) => {
+            target == dir || (target.parent() == Some(dir.as_path()) && !target.is_dir())
+        }
     }
 }
 
@@ -351,5 +364,26 @@ mod tests {
             &MountScope::SingleFile(p("/h/u/.ssh/id_rsa")),
             Path::new("/h/u/.ssh/id_rsa")
         ));
+    }
+
+    /// A `Folder` mount serves the folder's own files and nothing in a
+    /// sub-folder (an artifact share of a file in its project root).
+    #[test]
+    fn a_folder_mount_serves_only_the_files_directly_in_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.png"), "a").unwrap();
+        std::fs::write(dir.join("sub/b.png"), "b").unwrap();
+        let scope = MountScope::Folder(dir.clone());
+        assert!(
+            may_serve(&scope, &dir),
+            "the mount root (its index.html is checked next)"
+        );
+        assert!(may_serve(&scope, &dir.join("a.png")));
+        assert!(!may_serve(&scope, &dir.join("sub")));
+        assert!(!may_serve(&scope, &dir.join("sub/b.png")));
+        assert!(!may_serve(&scope, dir.parent().unwrap()));
+        assert!(!may_serve(&scope, &dir.join(".env")));
     }
 }

@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Outlet, createRootRoute, useLocation, useNavigate } from '@tanstack/react-router';
 
+import { HeldComments } from '@/shell/artifact-studio/held-comments';
 import { Workspace } from '@/shell/workspace';
 import { usePaneScope } from '@/shell/panes/views/route-view';
 import { OnboardingIykeMount } from '@/shell/onboarding-iyke-mount';
@@ -72,7 +73,12 @@ function RootRoute() {
 		);
 	}
 
-	return <Workspace />;
+	return (
+		<>
+			<Workspace />
+			<HeldComments />
+		</>
+	);
 }
 
 export const Route = createRootRoute({

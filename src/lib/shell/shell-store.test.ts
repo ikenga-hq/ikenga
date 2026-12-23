@@ -14,19 +14,13 @@ import {
 	dedupeRoots,
 	migrateShellStore,
 	normalizeMode,
+	normalizeOnboarding,
 	ONBOARDING_STATE_VERSION,
-	ONBOARDING_STEPS,
 	type OnboardingState,
 	type OnboardingStepRecord,
 } from './shell-store';
 
-// WP-38 renamed `OnboardingStepId` (agent/roots/packages/connectors/
-// scaffolding/appearance/summary → engine/project/equipment/look/.../done).
-// WP-47 moved `migrateShellStore`'s legacy v8 arm from the orphaned
-// `steps.agent` key to `steps.engine` (agent → engine is WP-38's own rename
-// map), so a pre-WP-38 onboarded user's engine step reads as completed.
-// Reads stay widened to `Record<string, OnboardingStepRecord>` so the
-// assertions can also prove no stray `.agent` key is written.
+// Widened reads, so an assertion can also prove an old step id is gone.
 function legacySteps(state: OnboardingState): Record<string, OnboardingStepRecord> {
 	return state.steps as unknown as Record<string, OnboardingStepRecord>;
 }
@@ -47,9 +41,10 @@ describe('shell-store onboarding migration', () => {
 		expect(migrated.onboarding.version).toBe(ONBOARDING_STATE_VERSION);
 		expect(migrated.onboarding.completedAt).toBeNull();
 		expect(migrated.onboarding.mode).toBe('first_run');
-		for (const id of ONBOARDING_STEPS) {
-			expect(migrated.onboarding.steps[id].status).toBe('pending');
-		}
+		expect(migrated.onboarding.steps).toEqual({
+			engine: { status: 'pending' },
+			project: { status: 'pending' },
+		});
 	});
 
 	it('migrates legacy `agent_onboarded` + `selected_agent_id` into the engine step', () => {
@@ -76,10 +71,8 @@ describe('shell-store onboarding migration', () => {
 		expect(migrated.agent_onboarded).toBeUndefined();
 		expect(migrated.selected_agent_id).toBeUndefined();
 
-		// Other steps stay pending — the legacy flag wasn't a full-wizard
-		// completion signal.
-		expect(migrated.onboarding.steps.welcome.status).toBe('pending');
-		expect(legacySteps(migrated.onboarding).done?.status).toBe('pending');
+		// The legacy flag said an engine was picked, not that setup finished.
+		expect(migrated.onboarding.steps.project.status).toBe('pending');
 		expect(migrated.onboarding.completedAt).toBeNull();
 	});
 
@@ -97,23 +90,19 @@ describe('shell-store onboarding migration', () => {
 		expect(legacySteps(migrated.onboarding).engine?.status).toBe('pending');
 	});
 
-	it('merges over defaults when persisted blob already has a partial onboarding slice', () => {
+	it('fills in what a partial stored slice leaves out', () => {
 		const partial = createDefaultOnboardingState();
-		partial.steps.welcome = { status: 'completed', completedAt: 123 };
-		// Intentionally omit a step from the persisted record to simulate a
-		// future shape that adds a new step the user hasn't seen yet. `shortcuts`
-		// is WP-38's own real example of exactly that (no shipped equivalent).
-		const stepsMinusOne = { ...partial.steps };
-		delete (stepsMinusOne as Record<string, unknown>).shortcuts;
-		const blob = {
-			activeMode: 'app',
-			onboarding: { ...partial, steps: stepsMinusOne },
+		partial.steps.engine = { status: 'completed', completedAt: 123, payload: { agentId: 'codex' } };
+		delete (partial.steps as Record<string, unknown>).project;
+		const migrated = migrateShellStore({ activeMode: 'app', onboarding: partial }, 7) as {
+			onboarding: OnboardingState;
 		};
-
-		const migrated = migrateShellStore(blob, 7) as { onboarding: OnboardingState };
-		expect(migrated.onboarding.steps.welcome.status).toBe('completed');
-		// Missing step got filled in from defaults.
-		expect(migrated.onboarding.steps.shortcuts.status).toBe('pending');
+		expect(migrated.onboarding.steps.engine).toEqual({
+			status: 'completed',
+			completedAt: 123,
+			payload: { agentId: 'codex' },
+		});
+		expect(migrated.onboarding.steps.project.status).toBe('pending');
 	});
 
 	it('drops removed telemetry state during v15 migration', () => {
@@ -163,14 +152,76 @@ describe('shell-store onboarding migration', () => {
 		) as { activeMode: string };
 		expect(migrated.activeMode).toBe('project');
 	});
+});
 
-	it('clamps a corrupt activeIndex to a valid range', () => {
-		const partial = createDefaultOnboardingState();
-		partial.activeIndex = 99;
-		const migrated = migrateShellStore({ activeMode: 'app', onboarding: partial }, 7) as {
-			onboarding: OnboardingState;
-		};
-		expect(migrated.onboarding.activeIndex).toBe(ONBOARDING_STEPS.length - 1);
+describe('first-run progress, v4: seven steps became one page', () => {
+	const step = (status: string, payload?: unknown) => ({ status, completedAt: 5, payload });
+	const v3 = (over: Record<string, unknown> = {}) => ({
+		version: 3,
+		startedAt: 1,
+		completedAt: null,
+		mode: 'first_run',
+		activeIndex: 2,
+		steps: {
+			welcome: step('completed'),
+			engine: step('completed', { agentId: 'codex' }),
+			project: { status: 'in_progress' },
+			equipment: { status: 'pending' },
+			look: { status: 'pending' },
+			shortcuts: { status: 'pending' },
+			done: { status: 'pending' },
+		},
+		selectedAgentId: 'codex',
+		loreGlossSeen: ['Chi'],
+		...over,
+	});
+
+	it('someone who finished stays finished, whichever version they finished on', () => {
+		for (const version of [1, 2, 3, undefined]) {
+			const next = normalizeOnboarding(v3({ version, completedAt: 99, mode: 'edit' }));
+			expect(next).toMatchObject({ version: 4, completedAt: 99, mode: 'first_run' });
+		}
+	});
+
+	it('someone who answered or skipped everything counts as finished', () => {
+		const steps = Object.fromEntries(
+			['welcome', 'engine', 'project', 'equipment', 'look', 'shortcuts'].map((id) => [
+				id,
+				step(id === 'welcome' ? 'completed' : 'skipped'),
+			])
+		);
+		const next = normalizeOnboarding(v3({ steps: { ...steps, done: { status: 'in_progress' } } }));
+		expect(next.completedAt).toBe(5);
+	});
+
+	it('someone part-way keeps their answers and gets the page', () => {
+		const project = { mode: 'detected', projectName: 'site', projectRoot: '/w/site' };
+		const base = v3();
+		const next = normalizeOnboarding(
+			v3({ steps: { ...base.steps, project: step('completed', project) } })
+		);
+		expect(next.completedAt).toBeNull();
+		expect(next.selectedAgentId).toBe('codex');
+		expect(next.steps.engine.payload).toEqual({ agentId: 'codex' });
+		expect(next.steps.project.payload).toEqual(project);
+		expect(next.loreGlossSeen).toEqual(['Chi']);
+		expect(Object.keys(next.steps)).toEqual(['engine', 'project']);
+		expect(next).not.toHaveProperty('activeIndex');
+	});
+
+	it('carries the engine over from the older `agent` step', () => {
+		const next = normalizeOnboarding(
+			v3({ version: 2, steps: { agent: step('completed', { agentId: 'claude-code' }) } })
+		);
+		expect(next.steps.engine.payload).toEqual({ agentId: 'claude-code' });
+	});
+
+	it('reads its own output unchanged, and survives junk', () => {
+		const next = normalizeOnboarding(v3());
+		expect(normalizeOnboarding(next)).toEqual(next);
+		for (const junk of [null, 'x', [], { steps: 7, completedAt: 'yes', loreGlossSeen: 1 }]) {
+			expect(normalizeOnboarding(junk)).toEqual(createDefaultOnboardingState());
+		}
 	});
 });
 
@@ -456,6 +507,28 @@ describe('shell-store v16 (G-STATE)', () => {
 		st().moveExplorerSection('artifacts', -1);
 		st().moveExplorerSection('views', 1);
 		expect(st().explorerSections).toBe(snapshot);
+	});
+
+	it('explorer sections: hide and show; move steps over hidden ones', async () => {
+		const { useShellStore } = await freshStore();
+		const st = () => useShellStore.getState();
+		const ids = () => st().explorerSections.map((x) => x.id);
+		st().setExplorerSectionHidden('artifacts', true);
+		expect(st().explorerSections.find((x) => x.id === 'artifacts')!.hidden).toBe(true);
+
+		// Shown order is files, sessions, …: one move puts sessions above files.
+		st().moveExplorerSection('sessions', -1);
+		expect(ids().slice(0, 3)).toEqual(['sessions', 'artifacts', 'files']);
+
+		// With only hidden sections beyond it, a move is a no-op.
+		st().setExplorerSectionHidden('views', true);
+		const snapshot = st().explorerSections;
+		st().moveExplorerSection('scratchpads', 1);
+		expect(st().explorerSections).toBe(snapshot);
+
+		// Shown again: the flag is gone, not `false`.
+		st().setExplorerSectionHidden('artifacts', false);
+		expect(st().explorerSections.find((x) => x.id === 'artifacts')).not.toHaveProperty('hidden');
 	});
 
 	it('v17 keeps user settings in memory but removes them from the persisted blob', async () => {

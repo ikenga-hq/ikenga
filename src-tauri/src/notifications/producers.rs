@@ -48,6 +48,7 @@ use crate::engines::claude_code::notify::short_summary_of_input;
 // The held-hooks-gate builder and the ask attribution moved to the ungated
 // `server::shared::notifications::hook_ask`: the headless daemon's terminals
 // record the same row for a held `PreToolUse` the desktop does.
+use crate::server::shared::notifications::hook_ask::ask_json;
 pub use crate::server::shared::notifications::hook_ask::{
     ask_facts, attribution, hook_gate_key, permission_from_hook_gate, AskFacts, SOURCE_HOOKS,
 };
@@ -94,27 +95,12 @@ pub fn terminal_permission_key(terminal_id: Option<&str>, session_id: Option<&st
     format!("permission:terminal:{scope}")
 }
 
-/// Hook events after which **every** pending `PermissionRequest` in a
-/// terminal is over: Claude cannot stop a turn (`Stop`), end the session
-/// (`SessionEnd`), or accept the user's next prompt (`UserPromptSubmit` — the
-/// input box is replaced by the permission dialog while one is up) while a
-/// prompt is still waiting. `UserPromptSubmit` is the backstop for a prompt
-/// the user *denied* in the terminal when the turn's `Stop` never reached us.
-/// `PostToolUse` / `PostToolUseFailure` are not among them — they only end
-/// the prompt for the same tool call ([`TerminalPrompts::tool_finished`]).
-///
-/// Every event here must be registered in `iyke::hook_settings::HOOK_EVENTS`,
-/// or Claude Code never sends it and the branch is dead.
-pub fn ends_terminal_permissions(hook_event_name: &str) -> bool {
-    matches!(hook_event_name, "Stop" | "SessionEnd" | "UserPromptSubmit")
-}
-
-/// Hook events that report one tool call as done: `PostToolUse` (it ran) and
-/// `PostToolUseFailure` (it was approved but failed). Either ends the
-/// in-terminal prompt that asked about that call.
-pub fn finishes_terminal_tool(hook_event_name: &str) -> bool {
-    matches!(hook_event_name, "PostToolUse" | "PostToolUseFailure")
-}
+// Which hook events end a request is shared with the held one's own release
+// (`hook_ask::answered_in_terminal`). Every event they name must be registered
+// in `iyke::hook_settings::HOOK_EVENTS`, or Claude Code never sends it.
+pub use crate::server::shared::notifications::hook_ask::{
+    ends_terminal_permissions, finishes_terminal_tool,
+};
 
 /// Most prompts remembered per terminal key. Claude shows them one at a
 /// time, so this is only a bound against a key that never sees `Stop`.
@@ -265,6 +251,7 @@ pub fn permission_from_hook_request(
             "kind": "open.terminal",
             "terminalId": terminal_id,
             "sessionId": session_id,
+            "ask": ask_json(tool_name, tool_input, cwd),
         })),
         source: SOURCE_HOOKS.into(),
         dedupe_key: Some(terminal_permission_key(terminal_id, session_id)),
@@ -298,6 +285,7 @@ pub fn permission_from_engine(
             "kind": "open.thread",
             "threadId": thread_id,
             "requestId": request_id,
+            "ask": ask_json(Some(tool_name), tool_input, None),
         })),
         source: SOURCE_ENGINE_CLAUDE.into(),
         dedupe_key: Some(engine_permission_key(thread_id, request_id)),

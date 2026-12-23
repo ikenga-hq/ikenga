@@ -14,9 +14,11 @@
 // `ArtifactStudio` (component) — never the bare word "Studio" in copy since
 // that collides with pkgs/studio/.
 
+import { FolderRefused } from '@/components/folder-refused';
+import { useFolderRefused } from '@/viewer/lib/folder-refused';
+import { StudioCompare } from './density/compare';
 import { StudioGrid } from './density/grid';
 import { StudioLoupe } from './density/loupe';
-import { StudioCompare } from './density/compare';
 
 type Density = 'grid' | 'loupe' | 'compare';
 
@@ -25,26 +27,23 @@ interface ArtifactStudioProps {
 	paneId: string;
 	density: Density;
 	vs?: string;
-	attachedTerminalId?: string;
 }
 
-export function ArtifactStudio({
-	path,
-	paneId,
-	density,
-	vs,
-	attachedTerminalId,
-}: ArtifactStudioProps) {
+export function ArtifactStudio(props: ArtifactStudioProps) {
+	const refused = useFolderRefused(props.path);
+	return refused ? <FolderRefused folder={refused} /> : <Studio {...props} />;
+}
+
+function Studio({ path, paneId, density, vs }: ArtifactStudioProps) {
 	switch (density) {
 		case 'grid':
 			return <StudioGrid path={path} paneId={paneId} />;
 		case 'loupe':
-			return <StudioLoupe path={path} paneId={paneId} attachedTerminalId={attachedTerminalId} />;
+			return <StudioLoupe path={path} paneId={paneId} />;
 		case 'compare':
 			// `vs` is required for compare density. When missing (defensive,
 			// shouldn't happen via the route resolver), fall back to loupe.
-			if (!vs)
-				return <StudioLoupe path={path} paneId={paneId} attachedTerminalId={attachedTerminalId} />;
+			if (!vs) return <StudioLoupe path={path} paneId={paneId} />;
 			return <StudioCompare paneId={paneId} a={path} b={vs} />;
 	}
 }

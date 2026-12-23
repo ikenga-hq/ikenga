@@ -4,7 +4,7 @@ import { formatKeyLabel } from '@/lib/keymap/platform';
 import { findLeaf, getLeafIdsInOrder } from '@/lib/panes/pane-reducer';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import type { PaneId, PaneNode, PaneView } from '@/lib/panes/types';
-import { type ActiveProject, useShellStore } from '@/lib/shell/shell-store';
+import { type ActiveProject, isSidebarHidden, useShellStore } from '@/lib/shell/shell-store';
 import { useDetachedSurfaces } from '@/lib/window/detached-surfaces';
 import { PENDING_WINDOW_LABEL } from '@/lib/window/surfaces-topic';
 import {
@@ -17,6 +17,7 @@ import {
 	iykeSetFrame,
 	listen,
 } from '@/lib/tauri-cmd';
+import { conversationTabTitle, useConversationsStore } from '@/shell/conversations/store';
 import { type TerminalTab, useTerminalStore } from '@/terminal/session-store';
 import { formatTerminalTitle } from '@/terminal/terminal-title';
 
@@ -61,7 +62,7 @@ export function useIykeShellSync(): void {
 	// this in the dep list the mirror would only catch up on the next
 	// unrelated mode/pane change, and `/iyke/state` would report a stale
 	// value right after `/iyke/sidebar` — the exact window a caller polls.
-	const sidebarCollapsed = useShellStore((s) => s.sidebarCollapsed);
+	const sidebarCollapsed = useShellStore(isSidebarHidden);
 	const terminalTabs = useTerminalStore((s) => s.tabs);
 	// WP-69 (G-SEATS §2.1): a pop-out / join / move back changes where a
 	// terminal is mounted without touching the pane tree.
@@ -79,7 +80,7 @@ export function useIykeShellSync(): void {
 			const panes = usePaneStore.getState();
 			pushShellState(
 				shell.activeMode,
-				shell.sidebarCollapsed,
+				isSidebarHidden(shell),
 				panes.root,
 				panes.focusedId,
 				useTerminalStore.getState().tabs,
@@ -154,7 +155,7 @@ export function useIykeShellSync(): void {
 	// WP-28: `GET /iyke/explorer/sections`. `explorerSections` is replaced
 	// wholesale by reorder/collapse mutations, so the subscription fires
 	// exactly on change; the wire shape is the store's
-	// `ExplorerSectionState` field-for-field (G-STATE §1).
+	// `ExplorerSectionState` (G-STATE §1); the mirror ignores `hidden`.
 	const explorerSections = useShellStore((s) => s.explorerSections);
 	useEffect(() => {
 		iykeSetFrame({ explorerSections }).catch((err) => {
@@ -558,6 +559,8 @@ interface LeafSummary {
 		/** WP-69: the terminal is popped out to this window; the tab is only
 		 *  its placeholder, so it carries no `terminalId` / `ptyId`. */
 		detachedTo?: string;
+		/** A conversation tab's session. */
+		sessionId?: string;
 	}>;
 	/** Pkg id when the active tab is a /pkg/<id>/ route. */
 	pkg?: string;
@@ -608,6 +611,7 @@ export function buildPanesPayload(
 					kind: t.kind,
 					title: viewTitle(t, terminal ?? null),
 					...(t.pinned ? { pinned: true } : {}),
+					...(t.kind === 'conversation' ? { sessionId: t.sessionId } : {}),
 					...(detachedTo
 						? { detachedTo }
 						: {
@@ -660,5 +664,9 @@ function viewTitle(view: PaneView, terminal: TerminalTab | null): string {
 			return 'artifact-studio';
 		case 'scratchpad':
 			return `${view.scope}/${view.name}`;
+		case 'new':
+			return 'New tab';
+		case 'conversation':
+			return conversationTabTitle(view.sessionId, useConversationsStore.getState().rows);
 	}
 }

@@ -23,6 +23,8 @@ import { CodeEditor, type CodeEditorHandle } from '@ikenga/ui-lib';
 import { ErrorState, LoadingState } from '@/components/states';
 import { focusMarkerProps } from '@/lib/keymap/context-keys';
 import { useCommands } from '@/lib/keymap/dispatcher';
+import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
+import { isPreviewTooLarge } from '../lib/preview-cap';
 import { ConflictBanner } from './conflict-banner';
 import { EditorToolbar } from './editor-toolbar';
 import { type EditorLanguage, editorLanguageFor } from './language';
@@ -113,6 +115,9 @@ export function TextDocumentFrame({
 		return <LoadingState data-state="loading" fill heading="Loading…" />;
 	}
 	if (doc.load.kind === 'error') {
+		if (isPreviewTooLarge(doc.load.message)) {
+			return <CannotPreviewPlate path={path} message={doc.load.message} />;
+		}
 		return (
 			<ErrorState
 				data-state="error"
@@ -148,6 +153,7 @@ export function TextDocumentFrame({
 			<EditorToolbar
 				mode={doc.mode}
 				dirty={doc.dirty}
+				notKept={doc.notKept}
 				saveState={doc.saveState}
 				busy={doc.busy}
 				blocked={doc.blocked}
@@ -241,6 +247,6 @@ export function EditableTextFrame({ paneId, validate, ...rest }: EditableTextFra
 		() => (validate === undefined ? validatorFor(rest.path) : validate),
 		[validate, rest.path]
 	);
-	const doc = useTextDocument({ path: rest.path, paneId, validate: validator });
+	const doc = useTextDocument({ path: rest.path, paneId, validate: validator, keep: true });
 	return <TextDocumentFrame doc={doc} {...rest} />;
 }

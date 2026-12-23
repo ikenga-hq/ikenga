@@ -92,11 +92,12 @@ async function boot(page: Page, opts: { mode?: Mode; seats?: unknown[]; response
 	return pageErrors;
 }
 
-/** The Companion rests at its strip on boot (§5.1); open it. */
-async function expandCompanion(page: Page) {
-	const strip = page.locator('aside[data-state="seats-rest"]');
-	await expect(strip).toBeVisible();
-	await strip.locator('button[aria-expanded="false"]').click();
+/** The Companion rests at its strip on boot (§5.1). Chi (Ctrl+2) opens it,
+ *  with the session list in the sidebar beside it. */
+async function openChi(page: Page) {
+	await expect(page.locator('aside[data-state="seats-rest"]')).toBeVisible();
+	await page.keyboard.press('Control+2');
+	await expect(page.getByRole('navigation', { name: 'Chi sidebar' })).toBeVisible();
 	await expect(page.getByRole('textbox', { name: 'Dispatch an instruction' })).toBeVisible();
 }
 
@@ -145,22 +146,25 @@ for (const mode of ['dark', 'light'] as const) {
 			expect(pageErrors).toEqual([]);
 		});
 
-		test(`roster: seats in order; selection targets and scopes; seat: literals are canonical (${mode})`, async ({
+		test(`roster: sessions by urgency; selection scopes, the target is its own choice; seat: literals are canonical (${mode})`, async ({
 			page,
 		}, testInfo) => {
 			const pageErrors = await boot(page, { mode });
-			await expandCompanion(page);
+			await openChi(page);
 			await expect(page.locator('[data-state="seats-roster"]')).toBeVisible();
-			expect(await rail(page).locator('[data-seat]').evaluateAll((els) => els.map((e) => e.getAttribute('data-seat')))).toEqual([
-				'seat-lead',
-				'seat-review',
-				'seat-nightly',
-				'seat-docs',
-			]);
-			await expect(rail(page).getByText('Unseated', { exact: true })).toBeVisible();
+			// By urgency: a turn or a run in flight, then the quiet ones, ended last.
+			const inGroup = (group: string) =>
+				rail(page)
+					.locator(`[data-session-group="${group}"] [data-seat]`)
+					.evaluateAll((els) => els.map((e) => e.getAttribute('data-seat')));
+			expect(await inGroup('working')).toEqual(['seat-lead', 'seat-nightly']);
+			expect(await inGroup('quiet')).toEqual(['seat-review', 'seat-docs']);
 
-			// Selecting @review targets it (the chip speaks in the seat) …
+			// Selecting @review shows it; sending to it is its own choice, after
+			// which the chip speaks in the seat …
 			await selectRow(page, 'review');
+			await expect(page.getByRole('button', { name: /^Dispatch target: New session/ })).toBeVisible();
+			await page.getByRole('button', { name: 'Send to @review instead' }).click();
 			await expect(page.getByRole('button', { name: /^Dispatch target: @review · codex · session \d+\./ })).toBeVisible();
 			// … and scopes the status bar's cost: codex reported nothing, so one
 			// "—" with the tooltip — never G-93's "session — — ctx".
@@ -168,8 +172,9 @@ for (const mode of ['dark', 'light'] as const) {
 			await expect(cost).toHaveText(/^session\s*—$/);
 			await expect(cost).toHaveAttribute('title', /not reported by this engine yet/);
 
-			// The selected row shows its scratchpad by its canonical scope (G-95).
-			await expect(seatRow(page, 'review')).toContainText(`seat:${MOCK_SEAT_PROJECT.id}/review`);
+			// The panel's Details show its scratchpad by its canonical scope (G-95).
+			await page.getByRole('button', { name: 'Details', exact: true }).click();
+			await expect(page.getByRole('region', { name: 'Details' })).toContainText(`seat:${MOCK_SEAT_PROJECT.id}/review`);
 			const literals = await seatLiterals(page);
 			expect(literals.length).toBeGreaterThan(0);
 			for (const lit of literals) expect(lit).toMatch(SEAT_SCOPE);
@@ -184,7 +189,7 @@ for (const mode of ['dark', 'light'] as const) {
 			page,
 		}, testInfo) => {
 			const pageErrors = await boot(page, { mode });
-			await expandCompanion(page);
+			await openChi(page);
 			await selectRow(page, 'docs');
 			const panel = page.locator('[data-state="seats-vacant"]');
 			await expect(panel).toBeVisible();
@@ -208,7 +213,7 @@ for (const mode of ['dark', 'light'] as const) {
 
 		test(`create: live validation, engines, canonical scratchpad; Esc cancels (${mode})`, async ({ page }, testInfo) => {
 			const pageErrors = await boot(page, { mode });
-			await expandCompanion(page);
+			await openChi(page);
 			await page.getByRole('button', { name: 'New seat', exact: true }).click();
 			const form = page.locator('[data-state="seats-create"]');
 			await expect(form).toBeVisible();
@@ -232,9 +237,10 @@ for (const mode of ['dark', 'light'] as const) {
 
 		test(`dispatch: the picker lists seats first (${mode})`, async ({ page }, testInfo) => {
 			const pageErrors = await boot(page, { mode });
-			await expandCompanion(page);
+			await openChi(page);
 			// A seat target resolves without an engine probe, so the input is live.
 			await selectRow(page, 'lead');
+			await page.getByRole('button', { name: 'Send to @lead instead' }).click();
 			await page.getByRole('textbox', { name: 'Dispatch an instruction' }).fill('run the release-status check');
 			await page.getByRole('button', { name: /^Dispatch target: @lead/ }).click();
 			const menu = page.locator('[data-state="seats-dispatch"]');
@@ -260,7 +266,7 @@ for (const mode of ['dark', 'light'] as const) {
 			page,
 		}, testInfo) => {
 			const pageErrors = await boot(page, { mode, responses: seatTerminalResponses() });
-			await expandCompanion(page);
+			await openChi(page);
 			await selectRow(page, 'review');
 			const row = seatRow(page, 'review');
 			// In no pane yet, and a first sighting is never "moved".
@@ -283,7 +289,8 @@ for (const mode of ['dark', 'light'] as const) {
 			expect(box && statusBar && box.y + box.height <= statusBar.y).toBe(true);
 			expect(box && box.x > 1440 / 2).toBe(true);
 			// The address is not the mount (D-09 rule 2): same row, same scope.
-			await expect(row).toContainText(`seat:${MOCK_SEAT_PROJECT.id}/review`);
+			await page.getByRole('button', { name: 'Details', exact: true }).click();
+			await expect(page.getByRole('region', { name: 'Details' })).toContainText(`seat:${MOCK_SEAT_PROJECT.id}/review`);
 			expect((await invokedCommands(page)).map((c) => c.cmd)).not.toContain('seats_move');
 			await page.screenshot({ path: shotPath(testInfo, `seats-popout-${mode}.png`) });
 
@@ -295,7 +302,7 @@ for (const mode of ['dark', 'light'] as const) {
 
 		test(`empty: one sentence, New seat and Seat this session… (${mode})`, async ({ page }, testInfo) => {
 			const pageErrors = await boot(page, { mode, seats: [] });
-			await expandCompanion(page);
+			await openChi(page);
 			const empty = page.locator('[data-state="seats-empty"]');
 			await expect(empty).toBeVisible();
 			await expect(empty.getByText('A seat keeps an agent’s name when its pane moves or its session ends.')).toBeVisible();
@@ -311,7 +318,7 @@ for (const mode of ['dark', 'light'] as const) {
 test.describe('D-09 seat rail — behaviour', () => {
 	test('Remove seat… confirms, Keep it keeps it, Undo restores it with no host call (G-102)', async ({ page }) => {
 		const pageErrors = await boot(page);
-		await expandCompanion(page);
+		await openChi(page);
 
 		const openRemove = async () => {
 			await seatRow(page, 'docs').click({ button: 'right', position: { x: 24, y: 14 } });
@@ -343,15 +350,16 @@ test.describe('D-09 seat rail — behaviour', () => {
 
 	test('↑/↓ rove and select (one tab stop) with a visible outline on the focused row', async ({ page }) => {
 		const pageErrors = await boot(page);
-		await expandCompanion(page);
+		await openChi(page);
 		await selectRow(page, 'lead');
 		await seatRow(page, 'lead').focus();
 		await page.keyboard.press('ArrowDown');
-		const review = seatRow(page, 'review');
-		await expect(review).toHaveAttribute('aria-selected', 'true');
-		await expect(review).toBeFocused();
+		// The next row down, by urgency.
+		const next = seatRow(page, 'nightly');
+		await expect(next).toHaveAttribute('aria-selected', 'true');
+		await expect(next).toBeFocused();
 		await expect(rail(page).locator('[role="option"][tabindex="0"]')).toHaveCount(1);
-		const outline = await review.evaluate((el) => {
+		const outline = await next.evaluate((el) => {
 			const cs = getComputedStyle(el);
 			return { style: cs.outlineStyle, width: cs.outlineWidth };
 		});
@@ -361,10 +369,9 @@ test.describe('D-09 seat rail — behaviour', () => {
 
 	test('switching project switches the roster (DEC-68)', async ({ page }) => {
 		const pageErrors = await boot(page);
-		await expandCompanion(page);
+		await openChi(page);
 		await expect(seatRow(page, 'lead')).toBeVisible();
-		const explorer = page.getByRole('navigation', { name: 'Explorer sidebar' });
-		await explorer.getByTestId('explorer-project-chip').click();
+		await page.getByTestId('title-project-chip').click();
 		const popover = page.locator('[role="dialog"], [data-radix-popper-content-wrapper]').first();
 		await expect(popover).toBeVisible();
 		await popover.getByText('Label Ops', { exact: true }).click();
@@ -384,15 +391,15 @@ for (const mode of ['dark', 'light'] as const) {
 			await address.press('Enter');
 			const profile = page.locator('[data-state="profile"]');
 			await expect(profile).toBeVisible();
-			await expect(profile.getByRole('heading', { name: 'People, devices and access' })).toBeVisible();
-			await expect(profile.getByRole('heading', { name: 'Local profile' })).toBeVisible();
+			await expect(page.getByRole('heading', { level: 1, name: 'Profile and app lock' })).toBeVisible();
+			await expect(profile.getByRole('heading', { name: 'You' })).toBeVisible();
 			await expect(profile.getByRole('heading', { name: 'App lock' })).toBeVisible();
 			await expect(profile.getByRole('heading', { name: 'Account' })).toHaveCount(0);
 			// The App lock block, with a host that has the lock commands.
-			await expect(profile.getByRole('switch', { name: 'Lock when idle' })).toBeVisible();
+			await expect(profile.getByRole('switch', { name: 'Lock when you’re away' })).toBeVisible();
 			await expect(profile.getByRole('button', { name: /^Lock now/ })).toBeVisible();
-			// The People tabs show keyboard focus as a solid outline.
-			const tab = page.getByRole('navigation', { name: 'People sections' }).getByRole('link').first();
+			// The sidebar shows keyboard focus as a solid outline.
+			const tab = page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button').first();
 			await tab.focus();
 			await page.keyboard.press('Shift+Tab');
 			await page.keyboard.press('Tab');
@@ -420,7 +427,7 @@ for (const mode of ['dark', 'light'] as const) {
 							thisDevice: true,
 						},
 					],
-					// WP-75 (G-ACCESS §5.1): the "Permission requests" control.
+					// WP-75 (G-ACCESS §5.1): who may answer, on the Permissions page.
 					access_status: {
 						tier: 't0',
 						store: 'ok',
@@ -443,8 +450,13 @@ for (const mode of ['dark', 'light'] as const) {
 			// WP-74b (G-ACCESS §15 N-7): each remote device holds its own grant, so the
 			// WP-72 shared-bearer "Not a security boundary" note is gone.
 			await expect(devices.getByRole('note', { name: 'Not a security boundary' })).toHaveCount(0);
-			await expect(devices.getByText('Permission requests')).toBeVisible();
-			const routing = devices.locator('[data-routing="any_approve"]');
+			await expect(devices.getByText('Chosen when the server starts.')).toBeVisible();
+			await expect(devices.getByRole('heading', { name: 'No other devices' })).toBeVisible();
+			await page.screenshot({ path: shotPath(testInfo, `people-devices-${mode}.png`) });
+
+			// Who may answer requests is on Permissions; Devices leads there.
+			await devices.getByRole('link', { name: 'Open Permissions' }).click();
+			const routing = page.locator('[data-routing="any_approve"]');
 			await expect(routing).toBeVisible();
 			await expect(routing.getByRole('tab', { name: 'Any paired device' })).toHaveAttribute(
 				'aria-selected',
@@ -454,17 +466,12 @@ for (const mode of ['dark', 'light'] as const) {
 			// D-05 approveNote: the host is not a paired device, and with no
 			// paired approver there is nobody to name.
 			const note = routing.locator('[data-note="any"]');
-			await expect(note).toContainText('Any device with approve may answer.');
+			await expect(note).toBeVisible();
 			await expect(note).not.toContainText('Right now that is');
-			await expect(devices.getByText('Set by how the server was started.')).toBeVisible();
-			await expect(devices.getByText(/No paired devices\. Pair a phone/)).toBeVisible();
-			// D-4 (G-ACCESS §11.2): the access-store file bar, no "Open file" (WP-77).
-			await expect(devices.locator('[data-filebar="access-store"]')).toBeVisible();
-			await page.screenshot({ path: shotPath(testInfo, `people-devices-${mode}.png`) });
 			expect(pageErrors).toEqual([]);
 		});
 
-		test(`audit: the append-only log with filters and export (${mode})`, async ({ page }, testInfo) => {
+		test(`audit: the log in sentences, with filters and export (${mode})`, async ({ page }, testInfo) => {
 			const now = Date.now();
 			const row = (seq: number, over: Record<string, unknown>) => ({
 				seq,
@@ -531,21 +538,18 @@ for (const mode of ['dark', 'light'] as const) {
 			const audit = page.locator('[data-state="audit"]');
 			await expect(audit).toBeVisible();
 			await expect(audit).toHaveAttribute('data-audit', 'rows');
-			await expect(audit.getByRole('heading', { name: 'People, devices and access' })).toBeVisible();
-			// D-05 `#scopeSw`: both scopes live on Audit (G-ACCESS §11.1).
-			await expect(audit.locator('#scopeSw button[data-scope="project"]')).toBeEnabled();
-			const table = audit.getByRole('table');
-			await expect(table.getByRole('columnheader')).toHaveText(['Who', 'Device', 'Action', 'Target', 'When']);
-			await expect(table.getByRole('row')).toHaveCount(5);
-			await expect(table.getByText('Allowed permission')).toBeVisible();
-			await expect(table.getByText('Vault locked')).toBeVisible();
-			// Kind → Pairing narrows the table.
-			await audit.getByRole('group', { name: 'Kind' }).getByRole('button', { name: /^Pairing/ }).click();
-			await expect(table.getByRole('row')).toHaveCount(2);
-			await audit.getByRole('group', { name: 'Kind' }).getByRole('button', { name: /^All/ }).click();
-			await expect(audit.getByRole('button', { name: /Export/ })).toBeEnabled();
-			await expect(audit.getByText(/^Append-only\. Rows are written by the host/)).toBeVisible();
-			await expect(audit.locator('[data-filebar="access-store"]')).toBeVisible();
+			await expect(page.getByRole('heading', { level: 1, name: 'Audit log' })).toBeVisible();
+			const table = audit.getByRole('table', { name: 'Today' });
+			await expect(table.getByRole('columnheader')).toHaveText(['What happened', 'Who', 'From', 'Time']);
+			await expect(audit.locator('[data-seq]')).toHaveCount(4);
+			await expect(audit.getByText('Allowed a request')).toBeVisible();
+			await expect(audit.getByText('Locked the secrets')).toBeVisible();
+			// One kind narrows the entries.
+			await audit.getByLabel('What happened').selectOption({ label: 'Devices' });
+			await expect(audit.locator('[data-seq]')).toHaveCount(1);
+			await audit.getByLabel('What happened').selectOption({ label: 'Everything' });
+			await expect(page.getByRole('button', { name: 'Export all' })).toBeEnabled();
+			await expect(page.getByText('Ikenga never edits or deletes an entry.')).toBeVisible();
 			await page.screenshot({ path: shotPath(testInfo, `people-audit-${mode}.png`) });
 			expect(pageErrors).toEqual([]);
 		});
@@ -570,7 +574,7 @@ for (const mode of ['dark', 'light'] as const) {
 			await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
 			await expect(lock.getByRole('heading', { name: 'Locked' })).toBeVisible();
 			// D-05's fine print counts what keeps going, app-wide.
-			await expect(lock).toContainText('2 sessions and 1 run are still going underneath.');
+			await expect(lock).toContainText('2 sessions and 1 run are still going. The lock doesn’t stop them.');
 			const field = lock.getByRole('textbox', { name: 'PIN or passphrase' });
 			await expect(field).toBeFocused();
 			// Unlock is next, and shows where focus is (D-05 `.btn:focus-visible`):
@@ -614,7 +618,7 @@ test.describe('D-05 app lock — behaviour', () => {
 		await setMockResponse(page, 'app_lock_status', MOCK_APP_LOCK_LOCKED);
 		await emitHostEvent(page, 'app-lock://changed', null);
 		await expect(lock).toBeVisible();
-		await expect(lock).toContainText('ned-desktop · locked after 15 min idle');
+		await expect(lock).toContainText('ned-desktop, after 15 minutes away');
 
 		// Back to unlocked, then Lock now from the keyboard, outside any field.
 		await setMockResponse(page, 'app_lock_status', MOCK_APP_LOCK_UNLOCKED);
@@ -624,7 +628,7 @@ test.describe('D-05 app lock — behaviour', () => {
 		await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 		await page.keyboard.press('Control+Shift+L');
 		await expect(lock).toBeVisible();
-		await expect(lock).toContainText('locked with Lock now');
+		await expect(lock).toContainText('with Lock now');
 		expect((await invokedCommands(page)).map((c) => c.cmd)).toContain('app_lock_lock');
 		expect(pageErrors).toEqual([]);
 	});
@@ -650,7 +654,7 @@ test.describe('D-05 app lock — behaviour', () => {
 
 		await field.fill('0000');
 		await field.press('Enter');
-		await expect(lock.getByRole('alert')).toContainText('Wrong PIN');
+		await expect(lock.getByRole('alert')).toContainText('That’s not the code.');
 		await expect(lock).toBeVisible();
 
 		await setMockResponse(page, 'app_lock_unlock', { ok: true, error: null, status: MOCK_APP_LOCK_UNLOCKED });

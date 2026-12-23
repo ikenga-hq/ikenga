@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { PanelGroup } from 'react-resizable-panels';
 import { useCommands } from '@/lib/keymap/dispatcher';
 import { findLeaf, getLeafIdsInOrder } from '@/lib/panes/pane-reducer';
@@ -6,10 +6,12 @@ import { usePaneStore } from '@/lib/panes/pane-store';
 import { guardedCloseActiveTab, guardedCloseFocusedPane } from '@/lib/panes/unsaved-guard';
 import { useFilesStore } from '@/lib/shell/files-store';
 import { persistPanelSizes } from '@/lib/shell/panel-sizes';
-import { useShellStore } from '@/lib/shell/shell-store';
+import { isSidebarHidden, SIDEBAR_FOLD_PX, useShellStore } from '@/lib/shell/shell-store';
 import { createClaudeTerminalSession, createTerminalSession } from '@/terminal/single-terminal';
 import { CommandPalette, useCommandPalette } from './command-palette';
 import { useCompanionStore } from './companion/companion-store';
+import { ShareFileHost } from './people/share-file-host';
+import { ClosingDialog } from './panes/closing-dialog';
 import { PwaUpdateBanner } from './pwa/pwa-update-banner';
 import { BannerSlot } from './slots/banner-slot';
 import { CompanionSlot } from './slots/companion-slot';
@@ -56,6 +58,7 @@ export const WORKSPACE_COMMANDS: Readonly<Record<string, () => void>> = {
 	'explorer.toggle-hidden': () => useFilesStore.getState().toggleShowHidden(),
 	'pane.split-right': () => usePaneStore.getState().splitFocused('horizontal'),
 	'pane.split-down': () => usePaneStore.getState().splitFocused('vertical'),
+	'pane.maximise': () => usePaneStore.getState().toggleMaximised(),
 	'pane.new-shell-terminal': () => addTerminalTab(false),
 	'pane.new-claude-terminal': () => addTerminalTab(true),
 	// ⌘⇧N — the artifact creation wizard, mounted by the
@@ -80,18 +83,31 @@ export const WORKSPACE_COMMANDS: Readonly<Record<string, () => void>> = {
 	'companion.focus-dispatch': () => useCompanionStore.getState().focusDispatch(),
 };
 
+/** Folds the sidebar away while the window is narrower than it can afford. */
+function useSidebarFold(): void {
+	useEffect(() => {
+		const narrow = window.matchMedia?.(`(max-width: ${SIDEBAR_FOLD_PX - 1}px)`);
+		if (!narrow) return;
+		const apply = () => useShellStore.getState().setSidebarFolds(narrow.matches);
+		apply();
+		narrow.addEventListener('change', apply);
+		return () => narrow.removeEventListener('change', apply);
+	}, []);
+}
+
 export function Workspace() {
 	const [initialSizes, setInitialSizes] = useState<[number, number] | null>(null);
 	// Sidebar visibility is shared state (see shell-store): ⌘B and the
 	// activity-bar rail both drive it, so it can't live as local state here.
-	const navHidden = useShellStore((s) => s.sidebarCollapsed);
+	const navHidden = useShellStore(isSidebarHidden);
+	useSidebarFold();
 	const palette = useCommandPalette();
 
 	// App-level hooks/effects (iyke sync/bridge, router/pane sync, projects
 	// sync, preload, pa-actions, boot-timing, panel-size hydrate, os-file-drop,
 	// pane-tree rehydrate). See workspace-effects.ts for the moved bodies, in
 	// their original order and with their original deps.
-	useWorkspaceEffects(setInitialSizes);
+	const layoutRestored = useWorkspaceEffects(setInitialSizes);
 
 	// Persist on layout change (debounced to avoid hammering SQLite while
 	// the user is mid-drag).
@@ -105,9 +121,11 @@ export function Workspace() {
 	// matched here. This only registers what each command does, for as long
 	// as the workspace is mounted. The palette's own keys (⌘K, ⌘P, ⌘T, …)
 	// are registered by `useCommandPalette()`.
-	useCommands(WORKSPACE_COMMANDS);
+	// Not before the saved layout is in place, which would undo what they did.
+	const ready = initialSizes !== null && layoutRestored;
+	useCommands(WORKSPACE_COMMANDS, { enabled: ready });
 
-	if (!initialSizes) {
+	if (!ready) {
 		return (
 			<div
 				role="status"
@@ -150,6 +168,9 @@ export function Workspace() {
 			</div>
 
 			<IframePoolOverlay />
+
+			<ShareFileHost />
+			<ClosingDialog />
 
 			<CommandPalette
 				open={palette.open}

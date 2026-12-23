@@ -65,6 +65,7 @@ use super::memory::{
 };
 use super::notifications::get_notifications;
 use super::pa_actions::post_pa_actions_pause;
+use super::permission_rules::get_permissions;
 use super::permissions_audit::get_violations_list;
 use super::pkg_dispatch::pkg_dispatch;
 use super::projects::{
@@ -140,6 +141,10 @@ pub async fn serve(
         .route("/iyke/menus/*menu_id", get(get_menu))
         .route("/iyke/keys/set", post(post_keys_set))
         .route("/iyke/keys/resolve", get(get_keys_resolve))
+        .route(
+            "/iyke/changes",
+            get(crate::iyke::changes::get_changes),
+        )
         .route("/iyke/go", post(post_go))
         .route("/iyke/mode", post(post_mode))
         .route("/iyke/sidebar", post(post_sidebar))
@@ -298,6 +303,8 @@ pub async fn serve(
         // Runtime-ACL violations (2026-05-15). Read-only by design — clearing
         // is a human action via Settings → Pkgs only.
         .route("/iyke/violations/list", get(get_violations_list))
+        // Read-only: Claude Code's rules and "Answer from Ikenga".
+        .route("/iyke/permissions", get(get_permissions))
         // WP-40: read-only notifications view (`iyke notifications list`).
         .route("/iyke/notifications", get(get_notifications))
         .route("/iyke/layout/get", get(get_layout))

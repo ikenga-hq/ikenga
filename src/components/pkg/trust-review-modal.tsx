@@ -13,12 +13,14 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from '@/components/ui/dialog';
+import { newlyAsked } from '@/lib/ngwa/permission-words';
 import {
 	pkgTrustApprove,
 	pkgTrustListPending,
 	pkgTrustReject,
 	type PkgTrustReview,
 } from '@/lib/tauri-cmd';
+import { PermissionList } from '@/shell/ngwa/permission-list';
 
 /** Exported for unit tests — pretty-prints normalized snapshot JSON. */
 export function _formatJson(raw: string): string {
@@ -139,90 +141,138 @@ export function TrustReviewModal({
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent className="max-w-4xl">
-				<DialogHeader>
-					<DialogTitle>Capability review</DialogTitle>
-					<DialogDescription>
+			<DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden border-[var(--edge)] bg-[var(--bg-surface)] p-0 text-[13px] sm:max-w-[640px]">
+				<DialogHeader className="flex-none gap-1.5 px-6 pb-4 pt-6 text-left">
+					<DialogTitle className="text-2xl font-medium leading-tight [font-family:var(--font-display)]">
 						{controlled
-							? 'This update declares new or changed capabilities. Review the diff and approve ' +
-								'(installs this version) or reject (skip it — nothing is installed).'
-							: 'These packages declared new or changed capabilities since you last approved ' +
-								'them. Review the diff and approve (resume the package) or reject (uninstall it).'}
+							? reviews.length === 1
+								? 'This update asks for something new'
+								: 'These updates ask for something new'
+							: 'Something installed asks for more'}
+					</DialogTitle>
+					<DialogDescription className="text-[13px]">
+						{controlled
+							? 'Nothing is installed until you allow it. If you don’t, you stay on the version you have.'
+							: 'They don’t run until you allow it. If you don’t, they are uninstalled.'}
 					</DialogDescription>
 				</DialogHeader>
 
-				{error && (
-					<div className="rounded border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-						{error}
-					</div>
-				)}
+				<div className="min-h-0 flex-1 overflow-y-auto px-6 pb-4">
+					{error && (
+						<p
+							role="alert"
+							className="mb-3 rounded-[var(--radius-sm)] border border-[var(--danger-mark)] bg-[var(--danger-wash)] px-3 py-2 [overflow-wrap:anywhere]"
+						>
+							Not done: {error}
+						</p>
+					)}
+					{reviews.length === 0 ? (
+						<p className="py-6 text-center text-muted-foreground">Nothing is waiting for you.</p>
+					) : (
+						<ul className="flex flex-col gap-4">
+							{reviews.map((r) => (
+								<ReviewRow
+									key={r.pkg_id}
+									review={r}
+									controlled={controlled}
+									busy={pendingId === r.pkg_id}
+									onApprove={() => void handleApprove(r.pkg_id)}
+									onReject={() => void handleReject(r.pkg_id)}
+								/>
+							))}
+						</ul>
+					)}
+				</div>
 
-				{reviews.length === 0 ? (
-					<div className="py-6 text-center text-sm text-muted-foreground">
-						No packages pending review.
-					</div>
-				) : (
-					<div className="flex max-h-[60vh] flex-col gap-4 overflow-y-auto pr-1">
-						{reviews.map((r) => (
-							<div
-								key={r.pkg_id}
-								data-testid={`trust-review-row-${r.pkg_id}`}
-								className="rounded border border-border bg-card p-3"
-							>
-								<div className="mb-2 flex items-center justify-between gap-3">
-									<div className="min-w-0">
-										<div className="truncate font-mono text-sm font-medium">{r.pkg_id}</div>
-										<div className="text-xs text-muted-foreground">
-											manifest version {r.manifest_version}
-										</div>
-									</div>
-									<div className="flex shrink-0 items-center gap-2">
-										<Button
-											size="sm"
-											variant="outline"
-											disabled={pendingId === r.pkg_id}
-											onClick={() => void handleReject(r.pkg_id)}
-											data-testid={`trust-review-reject-${r.pkg_id}`}
-										>
-											Reject
-										</Button>
-										<Button
-											size="sm"
-											disabled={pendingId === r.pkg_id}
-											onClick={() => void handleApprove(r.pkg_id)}
-											data-testid={`trust-review-approve-${r.pkg_id}`}
-										>
-											{pendingId === r.pkg_id ? 'Working…' : 'Approve'}
-										</Button>
-									</div>
-								</div>
-								<div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-									<div>
-										<div className="mb-1 text-xs font-medium text-muted-foreground">
-											Previously approved
-										</div>
-										<pre className="max-h-64 overflow-auto rounded border border-border bg-muted/50 p-2 text-xs">
-											{formatJson(r.old_capabilities)}
-										</pre>
-									</div>
-									<div>
-										<div className="mb-1 text-xs font-medium text-muted-foreground">Current</div>
-										<pre className="max-h-64 overflow-auto rounded border border-border bg-muted/50 p-2 text-xs">
-											{formatJson(r.new_capabilities)}
-										</pre>
-									</div>
-								</div>
-							</div>
-						))}
-					</div>
-				)}
-
-				<DialogFooter>
-					<Button variant="outline" onClick={() => onOpenChange(false)}>
+				<DialogFooter className="flex-none flex-row justify-end border-t border-border-soft px-6 py-3.5">
+					<Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
 						Close
 					</Button>
 				</DialogFooter>
 			</DialogContent>
 		</Dialog>
+	);
+}
+
+/** One package: only what is new, and the exact change on request. */
+function ReviewRow({
+	review: r,
+	controlled,
+	busy,
+	onApprove,
+	onReject,
+}: {
+	review: PkgTrustReview;
+	controlled: boolean;
+	busy: boolean;
+	onApprove: () => void;
+	onReject: () => void;
+}) {
+	const { lines, other, fewer } = newlyAsked(r.old_capabilities, r.new_capabilities);
+	// What there are no words for is shown as it is, from the start.
+	const [exact, setExact] = useState(other);
+	const both: Array<[string, string]> = [
+		['Allowed before', r.old_capabilities],
+		['Asked for now', r.new_capabilities],
+	];
+	return (
+		<li
+			data-testid={`trust-review-row-${r.pkg_id}`}
+			className="rounded-[var(--radius-lg)] border border-border px-4 py-3"
+		>
+			<p className="text-sm font-semibold [overflow-wrap:anywhere]">{r.pkg_id}</p>
+			<p className="pb-1 text-xs text-muted-foreground">version {r.manifest_version}</p>
+			{lines.length > 0 && <PermissionList lines={lines} fresh />}
+			{other && (
+				<p className="py-1.5 text-muted-foreground">
+					It also changes how it works with Ikenga. Read the exact change before you allow it.
+				</p>
+			)}
+			{lines.length === 0 && !other && (
+				<p className="py-1.5 text-muted-foreground">
+					It asks for nothing new.{fewer && ' It asks for less than before.'}
+				</p>
+			)}
+			<div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+				<Button
+					size="sm"
+					variant="ghost"
+					className="mr-auto"
+					aria-expanded={exact}
+					onClick={() => setExact((v) => !v)}
+				>
+					{exact ? 'Hide the exact change' : 'Show the exact change'}
+				</Button>
+				<Button
+					size="sm"
+					variant="outline"
+					disabled={busy}
+					onClick={onReject}
+					data-testid={`trust-review-reject-${r.pkg_id}`}
+				>
+					{controlled ? 'Stay on this version' : 'Uninstall it'}
+				</Button>
+				<Button
+					size="sm"
+					disabled={busy}
+					onClick={onApprove}
+					data-testid={`trust-review-approve-${r.pkg_id}`}
+				>
+					{busy ? 'Working…' : controlled ? 'Allow and update' : 'Allow'}
+				</Button>
+			</div>
+			{exact && (
+				<div className="grid grid-cols-1 gap-2 pt-3 md:grid-cols-2">
+					{both.map(([label, raw]) => (
+						<div key={label} className="min-w-0">
+							<p className="pb-1 text-xs text-muted-foreground">{label}</p>
+							<pre className="max-h-64 overflow-auto rounded-[var(--radius-sm)] border border-border bg-[var(--bg-base)] p-2 text-xs">
+								{formatJson(raw)}
+							</pre>
+						</div>
+					))}
+				</div>
+			)}
+		</li>
 	);
 }

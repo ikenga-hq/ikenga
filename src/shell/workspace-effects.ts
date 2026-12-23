@@ -6,15 +6,18 @@
 // owned by workspace.tsx (the loading gate reads it, PanelGroup sizes read
 // it) so it isn't moved here — the two effects that write it take the
 // setter as a parameter instead.
-import { type Dispatch, type SetStateAction, useEffect } from 'react';
+import { type Dispatch, type SetStateAction, useEffect, useState } from 'react';
 import { dumpBootTimings, mark } from '@/lib/boot-timing';
 import { initOsFileDrop } from '@/lib/dnd/os-file-drop';
 import { useIykeBridge } from '@/lib/iyke/bridge';
 import { useIykeControlListener } from '@/lib/iyke/control-listener';
 import { useIykeShellSync } from '@/lib/iyke/use-iyke-shell-sync';
+import { markLayoutLeft, markLayoutRestored } from '@/lib/panes/layout-restored';
 import { loadPaneTree, persistPaneTree, type PaneTreeSnapshot } from '@/lib/panes/pane-persistence';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { useRouterPaneSync } from '@/lib/panes/router-pane-sync';
+import { findLeaf, getLeafIdsInOrder } from '@/lib/panes/pane-reducer';
+import type { PaneNode, PaneView } from '@/lib/panes/types';
 import { applyBootDeepLink, urlPathForView } from '@/lib/panes/url-sync';
 import { loadPanelSizes, registerPanelSizesSetter } from '@/lib/shell/panel-sizes';
 import { useProjectsSync } from '@/lib/shell/use-projects-sync';
@@ -45,25 +48,65 @@ function noop(): void {}
 
 const useDesktopIykeShellSync = pickIykeShellSync();
 
+/** One pane with one tab on `/`: what a fresh start shows. */
+function isJustHome(root: PaneNode): boolean {
+	const only = root.type === 'leaf' && root.tabs.length === 1 ? root.tabs[0] : null;
+	return only?.kind === 'route' && only.path === '/';
+}
+
 /**
  * Hydrate the pane store from the restored layout. In a remote web session
  * the first pane opened the page URL's route before the saved layout
  * arrived; keep that deep link over the restored layout (url-sync.ts). The
  * link is read from the store at hydrate time, so a navigation made while
- * the layout loaded survives too. Desktop hydrates the snapshot as saved.
+ * the layout loaded survives too.
+ *
+ * A snapshot that is only the starting page has nothing to restore, so panes
+ * and tabs already opened while it loaded are kept instead of wiped.
+ *
+ * `boot` is the tree the page started with. What was opened over it since (a
+ * tapped notification, `iyke`) is opened again over the restored layout.
  */
 export function hydrateRestoredLayout(
 	snapshot: PaneTreeSnapshot,
-	web: boolean = isRemoteWebSession()
+	web: boolean = isRemoteWebSession(),
+	boot?: PaneNode
 ): void {
 	const store = usePaneStore.getState();
+	if (isJustHome(snapshot.root) && !isJustHome(store.root)) {
+		const { root, focusedId, closedHistory } = store;
+		store.hydrate({ root, focusedId, closedHistory: [...snapshot.closedHistory, ...closedHistory] });
+		return;
+	}
 	const deepLink = web ? urlPathForView(store.focusedView()) : null;
+	const opened = openedSince(boot, store.root);
 	store.hydrate(applyBootDeepLink(snapshot, deepLink));
+	for (const view of opened) {
+		// As they would have opened, had they waited.
+		if (view.kind === 'route') store.navigateFocused(view.path);
+		else store.addTab(usePaneStore.getState().focusedId, view);
+	}
 }
 
+/** Views in `now` that `boot` didn't have. Splits are not kept: the panes
+ *  aren't on screen until the layout is restored, so nobody made one. */
+function openedSince(boot: PaneNode | undefined, now: PaneNode): PaneView[] {
+	if (!boot || boot === now) return [];
+	const views = (root: PaneNode) =>
+		getLeafIdsInOrder(root).flatMap((id) => findLeaf(root, id)?.tabs ?? []);
+	const had = new Set(views(boot).map((v) => JSON.stringify(v)));
+	return views(now).filter((v) => !had.has(JSON.stringify(v)));
+}
+
+/**
+ * Returns whether the saved layout is in place. Until then the workspace must
+ * not take input: restoring replaces the whole pane tree, so a split or a new
+ * tab made before it would be lost.
+ */
 export function useWorkspaceEffects(
 	setInitialSizes: Dispatch<SetStateAction<[number, number] | null>>
-) {
+): boolean {
+	const [layoutRestored, setLayoutRestored] = useState(false);
 	// Iyke (phase 11): mirror sidebar mode + focused pane's route into the
 	// Rust-side control bridge so external CLI/MCP callers see what the
 	// user sees. Mounted only here so it never fires inside a pane's
@@ -170,6 +213,7 @@ export function useWorkspaceEffects(
 	useEffect(() => {
 		let unsubPersist: (() => void) | null = null;
 		let cancelled = false;
+		const boot = usePaneStore.getState().root;
 		// Race each step against a hard timeout — `rehydrateFromDb` and
 		// `loadPaneTree` both hit tauri-plugin-sql's Database.load, which has
 		// been observed to silently never resolve. Without this fence the
@@ -211,18 +255,26 @@ export function useWorkspaceEffects(
 			if (cancelled) return;
 			const snapshot = await raceTimeout(loadPaneTree(), 2000, 'loadPaneTree');
 			if (cancelled) return;
-			if (snapshot) hydrateRestoredLayout(snapshot);
+			if (snapshot) hydrateRestoredLayout(snapshot, undefined, boot);
+			// Tabs opened at boot (the share landing) wait for this: the
+			// hydrate above replaced the whole tree.
+			markLayoutRestored();
+			setLayoutRestored(true);
 			unsubPersist = usePaneStore.subscribe((state) => {
 				persistPaneTree({
 					root: state.root,
 					focusedId: state.focusedId,
 					closedHistory: state.closedHistory,
+					...(state.maximised ? { maximised: true } : {}),
 				});
 			});
 		})();
 		return () => {
 			cancelled = true;
+			markLayoutLeft();
 			if (unsubPersist) unsubPersist();
 		};
 	}, []);
+
+	return layoutRestored;
 }

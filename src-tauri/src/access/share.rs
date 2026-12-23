@@ -661,7 +661,12 @@ async fn prehook_inner(
             }
         }
         "project_get_active" => return project_row(state, &share.project_id).await,
-        "git_status" => {
+        c if c == "git_status" || c.starts_with("changes_") => {
+            // One shared file is not the project's history. The path guard
+            // refuses every folder too; this says so before any is looked at.
+            if share.artifact_path.is_some() {
+                return Err(forbidden("this project's changes are not shared with you"));
+            }
             if let Some(pid) = str_arg(args, &["projectId", "project_id"]) {
                 if pid != share.project_id.as_str() {
                     return Err(forbidden(
@@ -702,17 +707,33 @@ async fn prehook_inner(
         "pin_screenshot_write" => return Ok(PreHook::Answered(RpcResponse::success(Value::Null))),
         _ => {}
     }
-    let narrowed = narrowed_state(state, &target, ACTIONS_ARMS.contains(&cmd))?;
+    let mut narrowed = narrowed_state(state, &root, &target, ACTIONS_ARMS.contains(&cmd))?;
+    if share.artifact_path.is_some() {
+        // WP-12: an artifact-scope share may also READ the folder that holds
+        // the shared file (sibling css / images, `viewer_serve`): only the
+        // files directly in it when that folder is the project root, nothing
+        // when it is a home directory (`PathGuard::with_sibling_reads`).
+        let projects = crate::server::viewer::project_roots(state).await;
+        let home = state.home.as_ref().and_then(|h| h.canonicalize().ok());
+        let mut s = (*narrowed).clone();
+        s.path_guard = s
+            .path_guard
+            .with_sibling_reads(&projects, home.as_deref());
+        narrowed = Arc::new(s);
+    }
     Ok(PreHook::Narrowed(narrowed))
 }
 
 /// The cloned `AppState` a share request runs on: its `path_guard`
-/// narrowed to `target` (`PathGuard::narrowed_to`) and — for the
+/// narrowed to `target` (`PathGuard::narrowed_to`), with a member's
+/// relative paths joined to the shared project root (an artifact path is
+/// project-relative, so `notes.md` names the shared file) and — for the
 /// `actions_*` arms, whose manager captured the router's guard when it was
 /// built — a per-request actions manager on that narrowed guard, with no
 /// personal home (§4.5.4 "Paths the cloned guard does not reach").
 fn narrowed_state(
     state: &Arc<crate::server::AppState>,
+    root: &ShareRoot,
     target: &Path,
     rebuild_actions: bool,
 ) -> Result<Arc<crate::server::AppState>, AccessError> {
@@ -720,6 +741,7 @@ fn narrowed_state(
     s.path_guard = state
         .path_guard
         .narrowed_to(target)
+        .and_then(|g| g.with_share_root(&root.root))
         .map_err(|e| AccessError::new(Code::NotFound, e))?;
     if rebuild_actions {
         s.actions = actions_manager(&s);
@@ -978,6 +1000,8 @@ async fn unread_count(
         "total": unread,
         "byKind": by_kind,
         "pendingPermissions": pending,
+        // A share sees only permission rows, so these are all that wait.
+        "needsYou": pending,
     }))))
 }
 
@@ -1071,7 +1095,7 @@ pub fn strip_costs(v: &mut Value) {
 /// Whether `cmd` is a `sessions`-cap read whose result a Reviewer share
 /// gets without cost fields.
 fn is_session_read(cmd: &str) -> bool {
-    ["chi_", "claude_", "studio_", "agent_ops_"]
+    ["chi_", "claude_", "session_", "studio_", "agent_ops_"]
         .iter()
         .any(|p| cmd.starts_with(p))
 }
@@ -1109,9 +1133,17 @@ pub fn filter(_ctx: &AccessCtx, share: &ShareCtx, cmd: &str, data: &mut Value) {
         "claude_list_sessions"
         | "claude_session_list"
         | "chi_list"
+        | "session_list"
         | "studio_thread_list_recent"
         | "comment_list" => retain(data, keep),
-        "comment_get" | "chi_status" | "studio_thread_get" => {
+        "session_search" => {
+            for key in ["titles", "found"] {
+                if let Some(rows) = data.get_mut(key) {
+                    retain(rows, &keep);
+                }
+            }
+        }
+        "comment_get" | "chi_status" | "session_get" | "session_events" | "studio_thread_get" => {
             if !keep(data) {
                 *data = Value::Null;
             }
@@ -1213,13 +1245,33 @@ pub fn chat_cwd(ctx: &AccessCtx, cwd: Option<String>) -> Result<Option<String>, 
 
 /// `/ws/chat` outbound events under a share (§4.5.4 "chat usage/cost events
 /// dropped" for a Reviewer; review WP76-R5). Returns whether to send the
-/// event; for a Reviewer share, `usage` updates are dropped and every cost
+/// event. A file outside the shared project is not shown, and an attachment's
+/// `path` becomes its name: a member reads it by id, and where the Owner's
+/// server keeps it is not theirs to know. For a Reviewer share, `usage` updates are dropped and every cost
 /// key is stripped from the rest. Own workspace and other roles: unchanged.
 /// WP-75 wires it at the `chat_ws` send site (§10.4 hand-off).
 pub fn chat_event(ctx: &AccessCtx, event: &mut Value) -> bool {
     let Some(share) = &ctx.share else {
         return true;
     };
+    if event["type"] == "file" {
+        let inside = share_base(share, true).is_ok_and(|base| {
+            event["path"]
+                .as_str()
+                .is_some_and(|path| is_under(path, &base))
+        });
+        if !inside {
+            return false;
+        }
+    }
+    for list in ["content", "attachments"] {
+        let blocks = event.get_mut(list).and_then(Value::as_array_mut);
+        for block in blocks.into_iter().flatten() {
+            if block["type"] == "attachment" {
+                block["path"] = block["name"].clone();
+            }
+        }
+    }
     if share.role != Some(Role::Reviewer) {
         return true;
     }
@@ -1347,8 +1399,15 @@ async fn is_rootless(state: &crate::server::AppState, project_id: &str) -> bool 
     }
 }
 
-/// `notifications_record_access {kind:'invite', title, body}` → `{id}`: the
-/// first `invite` producer (§7.3).
+/// Where a first-open notification goes: the Links panel (WP-17), which sits
+/// in the Profile tab of Settings → People.
+pub const LINKS_PANEL_ROUTE: &str = "/settings/profile";
+
+/// `notifications_record_access {kind:'invite'|'link', title, body}` → `{id}`:
+/// the first `invite` producer (§7.3). `kind: "link"` (box-files WP-18, §8.3)
+/// is the first-open notice of an outside link: it records the same
+/// `invite` notification kind (O-5: no new kind, so no mute or FE change)
+/// and its action opens the Links panel.
 async fn internal_record_access(
     state: &crate::server::AppState,
     _ctx: &AccessCtx,
@@ -1357,12 +1416,16 @@ async fn internal_record_access(
     use crate::server::shared::notifications::{
         record, Coalesce, NewNotification, NotificationKind,
     };
-    if str_arg(args, &["kind"]) != Some("invite") {
-        return Err(AccessError::new(
-            Code::InvalidRequest,
-            "kind must be `invite`",
-        ));
-    }
+    let route = match str_arg(args, &["kind"]) {
+        Some("invite") => "/settings/members",
+        Some("link") => LINKS_PANEL_ROUTE,
+        _ => {
+            return Err(AccessError::new(
+                Code::InvalidRequest,
+                "kind must be `invite` or `link`",
+            ))
+        }
+    };
     let title = str_arg(args, &["title"])
         .filter(|t| !t.trim().is_empty())
         .ok_or_else(|| AccessError::new(Code::InvalidRequest, "`title` is required"))?;
@@ -1378,7 +1441,7 @@ async fn internal_record_access(
             kind: NotificationKind::Invite,
             title: clamp(title),
             body: str_arg(args, &["body"]).map(clamp),
-            action: Some(json!({ "type": "route", "to": "/settings/members" })),
+            action: Some(json!({ "type": "route", "to": route })),
             source: "access".into(),
             dedupe_key: None,
             coalesce: Coalesce::Never,

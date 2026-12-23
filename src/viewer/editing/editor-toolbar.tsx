@@ -5,10 +5,13 @@
 import { Check, Loader2, Lock, Pencil, Save, Undo2 } from 'lucide-react';
 import { cn } from '@/components/ui/utils';
 import type { DocOp, SaveState } from './use-text-document';
+import { personOnly } from '@/lib/person-only';
 
 interface EditorToolbarProps {
 	mode: 'view' | 'edit';
 	dirty: boolean;
+	/** A restart would lose the draft. */
+	notKept?: boolean;
 	saveState: SaveState;
 	/** A buffer operation is running or queued: Save, Cancel and Done wait. */
 	busy: DocOp | null;
@@ -27,6 +30,7 @@ interface EditorToolbarProps {
 export function EditorToolbar({
 	mode,
 	dirty,
+	notKept,
 	saveState,
 	busy,
 	blocked,
@@ -101,6 +105,11 @@ export function EditorToolbar({
 								Reading the file…
 							</span>
 						)}
+						{dirty && notKept && (
+							<span role="status" className="mr-1 text-xs text-muted-foreground">
+								Save soon: a restart would lose this
+							</span>
+						)}
 						{dirty && (
 							<span
 								role="status"
@@ -110,6 +119,7 @@ export function EditorToolbar({
 							/>
 						)}
 						<ToolbarButton
+							{...(dirty ? personOnly : {})}
 							onClick={onCancel}
 							label="Cancel"
 							disabled={working}
@@ -151,8 +161,10 @@ function ToolbarButton({
 	title,
 	disabled,
 	children,
+	...rest
 }: {
 	onClick: () => void;
+	'data-person-only'?: '';
 	label: string;
 	title?: string;
 	disabled?: boolean;
@@ -161,6 +173,7 @@ function ToolbarButton({
 	return (
 		<button
 			type="button"
+			{...rest}
 			onClick={onClick}
 			aria-label={label}
 			title={title}

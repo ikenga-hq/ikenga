@@ -57,9 +57,14 @@ export function cronToWords(expr: string): string {
 		return 'Every minute';
 	}
 
+	if (/^\d{1,2}$/.test(minute) && isWildcard(hour) && isWildcard(dow)) {
+		return minute === '0' ? 'Every hour' : `Every hour at :${pad2(Number(minute))}`;
+	}
+
 	const min = Number(minute);
 	const hr = Number(hour);
-	const hasTime = Number.isFinite(min) && Number.isFinite(hr) && !isWildcard(minute) && !isWildcard(hour);
+	const hasTime =
+		Number.isFinite(min) && Number.isFinite(hr) && !isWildcard(minute) && !isWildcard(hour);
 	if (!hasTime) {
 		return `at ${expr}`;
 	}
@@ -105,4 +110,16 @@ export function cronToWordsDialect(expr: string, dialect: '5f' | '6f' | string):
 		return `at ${expr}`;
 	}
 	return cronToWords(fields.slice(1).join(' '));
+}
+
+/** The dialect an expression is in, by its field count. */
+export const dialectOf = (expr: string): '5f' | '6f' =>
+	expr.trim().split(/\s+/).length === 6 ? '6f' : '5f';
+
+/** Whether it has the shape of a schedule at all. The scheduler has the last word. */
+export function looksLikeCron(expr: string): boolean {
+	const fields = expr.trim().split(/\s+/);
+	return (
+		(fields.length === 5 || fields.length === 6) && fields.every((f) => /^[\w*/,?#-]+$/.test(f))
+	);
 }

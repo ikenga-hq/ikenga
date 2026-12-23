@@ -6,12 +6,13 @@
 // `/api/rpc`. `permission_decide` is served in-process on the desktop (§5.5).
 //
 // `RPC_REQUIREMENTS` is used only to DISABLE controls with a reason
-// ("Needs approve — this device is View + dispatch"); the daemon / broker
+// ("Needs approve — this device is set to Watch and instruct"); the daemon / broker
 // decides (§1.5). Never treat these helpers as security.
 
 import { invoke } from '@/lib/tauri-cmd';
-import { type ArmClass, type Cap, type Role, TIER_LABELS, type Tier } from './caps.gen';
+import type { ArmClass, Cap, Role, Tier } from './caps.gen';
 import { RPC_REQUIREMENTS } from './rpc-requirements.gen';
+import { TIER_WORDS } from './words';
 
 export type Via = 'session' | 'device' | 'operator';
 
@@ -26,6 +27,8 @@ export interface AccessStatus {
 	publicUrl: string | null;
 	/** `=== (tier === 't1')` (§4.5.5, Round 16). */
 	sharingEnabled: boolean;
+	/** Outside file links are on (T1 and the server's `--file-links`; box-files WP-15). Absent on older servers. */
+	fileLinksEnabled?: boolean;
 	share: null | {
 		projectKey: string;
 		projectName: string;
@@ -81,7 +84,7 @@ export interface PairRequest {
 }
 
 export type RoutingMode = 'any_approve' | 'this_device';
-export type PermissionDecision = 'allow_once' | 'allow_always_project' | 'deny';
+export type PermissionDecision = 'allow_once' | 'deny';
 export type AuditLocalKind =
 	| 'app.locked'
 	| 'app.unlocked'
@@ -152,8 +155,9 @@ export function disabledReason(cmd: string, status: AccessStatus): string | null
 	}
 	const missing = missingCaps(cmd, status.caps);
 	if (missing.length === 0) return null;
-	const tier = TIER_LABELS[status.credential.tier].label;
-	const where = status.credential.via === 'device' ? `this device is ${tier}` : `you have ${tier}`;
+	const tier = TIER_WORDS[status.credential.tier].label;
+	const where =
+		status.credential.via === 'device' ? `this device is set to ${tier}` : `you have ${tier}`;
 	return `Needs ${missing.join(' + ')} — ${where}`;
 }
 
@@ -238,6 +242,66 @@ export const accessInviteRevoke = (inviteId: string) =>
 	invoke<Record<string, never>>('access_invite_revoke', { inviteId });
 export const accessSharesList = () => invoke<unknown[]>('access_shares_list', {});
 
+// ── outside file links (box-files WP-15 / WP-17) ─────────────────────────────
+
+export type FileLinkPreviewKind = 'pdf' | 'image' | 'text' | 'none';
+export type FileLinkState = 'live' | 'expired' | 'revoked' | 'locked';
+
+export interface FileLinkView {
+	linkId: string;
+	name: string;
+	path: string;
+	previewKind: FileLinkPreviewKind;
+	createdAt: number;
+	/** Unix ms; `null` = never. */
+	expiresAt: number | null;
+	revokedAt: number | null;
+	revokedReason: 'owner' | 'admin' | null;
+	hasPasscode: boolean;
+	lockedUntil: number | null;
+	openCount: number;
+	downloadCount: number;
+	firstOpenedAt: number | null;
+	lastOpenedAt: number | null;
+	state: FileLinkState;
+}
+
+/** The admin list adds whose link it is. */
+export interface AdminFileLinkView extends FileLinkView {
+	ownerPrincipalId: string;
+	ownerUsername: string | null;
+}
+
+export interface FileLinkCreated {
+	linkId: string;
+	/** The only copy of the token: shown once, never again. */
+	url: string;
+	name: string;
+	size: number;
+	previewKind: FileLinkPreviewKind;
+	expiresAt: number | null;
+	hasPasscode: boolean;
+}
+
+export const accessFileLinkCreate = (args: {
+	/** Absolute path of the file on the server. */
+	path: string;
+	/** 1..=365; omit with `never` for the 7-day default. */
+	expiresInDays?: number;
+	never?: true;
+	passcode?: string;
+}) => invoke<FileLinkCreated>('access_file_link_create', args);
+export const accessFileLinksList = () =>
+	invoke<{ links: FileLinkView[] }>('access_file_links_list', {});
+export const accessFileLinkRevoke = (linkId: string) =>
+	invoke<{ revoked: true }>('access_file_link_revoke', { linkId });
+export const accessFileLinksAdminList = (
+	args: { ownerPrincipalId?: string; includeEnded?: boolean } = {}
+) => invoke<{ links: AdminFileLinkView[] }>('access_file_links_admin_list', args);
+export const accessFileLinkAdminRevoke = (
+	target: { linkId: string } | { ownerPrincipalId: string }
+) => invoke<{ revoked: number }>('access_file_link_admin_revoke', target);
+
 // ── audit (WP-77) ────────────────────────────────────────────────────────────
 
 export interface AuditFilter {
@@ -281,13 +345,7 @@ export const accessAuditReseal = (ackSeq: number) =>
 
 /** Every kind a push can carry (W3). `test` is never selectable. */
 export type PushKind =
-	| 'permission'
-	| 'run_finished'
-	| 'run_failed'
-	| 'run_cancelled'
-	| 'invite'
-	| 'pairing'
-	| 'update';
+	'permission' | 'run_finished' | 'run_failed' | 'run_cancelled' | 'invite' | 'pairing' | 'update';
 
 export type PushConfig =
 	| {

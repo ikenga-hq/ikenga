@@ -480,7 +480,7 @@ test.describe('explorer (WP-04)', () => {
 
 // ── Companion (WP-06) ───────────────────────────────────────────────────────
 test.describe('companion (WP-06)', () => {
-	test('renders dispatch bar, target picker, session tabs and panels; collapse and expand', async ({
+	test('renders the dispatch bar and leads to the session list; collapse and expand', async ({
 		page,
 	}) => {
 		await bootRail(page);
@@ -495,12 +495,10 @@ test.describe('companion (WP-06)', () => {
 		await stripBtn.click();
 		await expect(companion.getByPlaceholder('Dispatch an instruction…')).toBeVisible();
 
-		// Panels rendered
-		for (const panelName of ['Permissions', 'Cost', 'Tool feed', 'Runs']) {
-			await expect(
-				companion.getByRole('button', { name: new RegExp(`^${panelName}`) })
-			).toBeVisible();
-		}
+		// It shows one session, the selected one. None is yet, and it says where
+		// to pick one (`chi.spec.ts` covers a session's own panel).
+		await companion.getByRole('button', { name: 'Choose a session' }).click();
+		await expect(page.getByRole('navigation', { name: 'Chi sidebar' })).toBeVisible();
 
 		// Collapse Companion via header collapse button
 		const collapseBtn = companion.getByRole('button', { name: 'Collapse Companion' });
@@ -519,8 +517,7 @@ test.describe('three-noun routes (WP-10)', () => {
 		page.on('console', (msg) => {
 			if (msg.type() === 'error') console.log('[BROWSER CONSOLE ERROR]:', msg.text());
 		});
-		// WP-15 replaced the interim `.legacy-ngwa` view with the faceted Ngwa list,
-		// which reads `ngwa_snapshot`. Feed it the golden fixture - real serialized
+		// The Installed list reads `ngwa_snapshot`. Feed it the golden fixture - real serialized
 		// producer output from WP-14a - so the page renders true-shaped data rather
 		// than the mock's default `null`.
 		const ngwaGolden = JSON.parse(
@@ -544,11 +541,12 @@ test.describe('three-noun routes (WP-10)', () => {
 		// Navigate to /ngwa/installed
 		await addressInput.fill('/ngwa/installed');
 		await addressInput.press('Enter');
-		const ngwaTabs = page.getByRole('tablist', { name: 'Ngwa surfaces' });
-		await expect(ngwaTabs).toBeVisible();
-		await expect(ngwaTabs.getByRole('tab', { selected: true })).toContainText('Installed');
+		const installed = page.getByTestId('ngwa-installed');
+		await expect(installed.getByRole('heading', { name: 'Installed', level: 1 })).toBeVisible();
 		// A row from the golden snapshot proves the list rendered real data.
-		await expect(page.locator('.view-ngwa .nm', { hasText: 'Claude Code' }).first()).toBeVisible();
+		await expect(
+			installed.locator('[data-row]', { hasText: 'Claude Code' }).first()
+		).toBeVisible();
 
 		// Navigate to /automations
 		await addressInput.fill('/automations');
@@ -558,17 +556,15 @@ test.describe('three-noun routes (WP-10)', () => {
 		// Navigate to /project/dashboard
 		await addressInput.fill('/project/dashboard');
 		await addressInput.press('Enter');
-		// Exactly one greeting: the D-04 daily address when it shows, else the
-		// Obi canvas's own greeting widget — never both.
-		await expect(page.locator('[data-state="daily-address"], .home-greeting')).toHaveCount(1);
+		// Home, the same page as `/`.
+		await expect(page.getByTestId('home-today')).toHaveCount(1);
 
 		// Legacy redirect /packages -> /ngwa/installed
 		await addressInput.fill('/packages');
 		await addressInput.press('Enter');
-		await expect(page.getByRole('tablist', { name: 'Ngwa surfaces' })).toBeVisible();
 		await expect(
-			page.getByRole('tablist', { name: 'Ngwa surfaces' }).getByRole('tab', { selected: true })
-		).toContainText('Installed');
+			page.getByTestId('ngwa-installed').getByRole('heading', { name: 'Installed', level: 1 })
+		).toBeVisible();
 	});
 });
 
@@ -577,29 +573,23 @@ test.describe('D-01 conformance (WP-12)', () => {
 	test('resting interactive controls table matches D-01 budget at default layout and 4-split', async ({
 		page,
 	}) => {
-		const gitSnapshotStdout = `${JSON.stringify({
-			jsonrpc: '2.0',
-			id: 1,
-			result: {
-				ok: true,
-				snapshot: {
-					branch: 'feat/phase-1-frame',
-					detached: false,
-					headSha: '87ac712aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-					staged: 1,
-					unstaged: 2,
-					untracked: 0,
-					conflicted: 0,
-				},
-			},
-		})}\n`;
+		const gitStatus = {
+			branch: 'feat/phase-1-frame',
+			detached: false,
+			headSha: '87ac712aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+			modified: 3,
+			staged: [{ path: 'a.ts' }],
+			unstaged: [{ path: 'b.ts' }, { path: 'c.ts' }],
+			untracked: [],
+			conflicted: [],
+		};
 
 		await installTauriMock(page, {
 			responses: {
 				project_get_active: MOCK_PROJECTS[1],
 				activity_pins_list: RAIL_PINS,
 				pkg_kernel_status: RAIL_KERNEL,
-				pkg_sidecar_call: { ok: true, stdout: gitSnapshotStdout, stderr: '', code: 0 },
+				git_status: gitStatus,
 			},
 		});
 		await page.goto('/', { waitUntil: 'domcontentloaded' });
@@ -657,10 +647,10 @@ test.describe('D-01 conformance (WP-12)', () => {
 		);
 
 		// Budget assertions (D-01 budget: whole window <= 132 resting controls):
-		// Title row: project chip + branch chip, plus WP-46's ≡ menu off macOS
-		// (D-08 native-menu-win).
+		// Title row: project chip, branch chip, search and Needs you, plus
+		// WP-46's ≡ menu off macOS (D-08 native-menu-win).
 		const isMac = await page.evaluate(() => /Mac/i.test(navigator.platform));
-		expect(titleRow).toBe(isMac ? 2 : 3);
+		expect(titleRow).toBe(isMac ? 4 : 5);
 		// Rail has exactly 7 items (Project, Chi, Ngwa, 3 pins, Settings). The
 		// project switcher is the title-row chip only (D-01 v4 #projChip).
 		expect(rail).toBe(7);

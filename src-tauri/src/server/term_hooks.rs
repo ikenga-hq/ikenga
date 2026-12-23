@@ -16,7 +16,7 @@
 //!
 //! The statusline HUD and the permission inbox. NOT the tool feed or a hooks
 //! replay: `hooks://event` carries only the events the inbox's lifecycle
-//! needs ([`published`]) — an ask (`PermissionRequest`, a held `PreToolUse`),
+//! needs ([`published`]) — an ask (`PermissionRequest`, held or not),
 //! what resolves it (`PostToolUse`, `PostToolUseFailure`, `Stop`,
 //! `SessionEnd`, `UserPromptSubmit`) and `Notification` — and those carry no
 //! `tool_output`. Every other event is accepted and dropped.
@@ -52,14 +52,15 @@
 //!
 //! # The permission decision
 //!
-//! A held `PreToolUse` (opt-in per terminal by the same
-//! `permissions.hold_terminal_<id>` setting the desktop reads) parks the
-//! response for [`GATE_HOLD_SECS`] while the inbox answers through the
-//! `term_hooks_decide` arm. The arm removes the held request from the map
-//! before answering, so a decision is **single-use** — the second gets
-//! `gated:false`, as does one that arrives after the hold timed out. A
-//! timeout, a dropped connection and a full table all **deny**, with the
-//! desktop's exact response, never allow. `term_hooks_decide` needs `approve`
+//! With "Answer from Ikenga" on (the one setting the desktop reads,
+//! [`settings_doc::ANSWER_KEY`]), a `PermissionRequest` parks its response for
+//! [`GATE_HOLD_SECS`] while the inbox answers through the `term_hooks_decide`
+//! arm; Claude Code's own prompt works in the terminal meanwhile. The arm
+//! removes the held request from the map before answering, so a decision is
+//! **single-use** — the second gets `gated:false`, as does one that arrives
+//! after the hold is over. A timeout, a full table and an answer given in the
+//! terminal all reply with **no decision** ([`settings_doc::request_reply`]):
+//! the gate never denies, or allows, what nobody decided. `term_hooks_decide` needs `approve`
 //! on an `owner`-class credential, so the routing preference (G-ACCESS §5.1)
 //! and shares apply as they do to `permission_decide`.
 //!
@@ -70,7 +71,8 @@
 //! this file keeps for it is **one remover**: whoever takes a request out of
 //! the held table ([`TermHooks::take`]) owns how it ended — a decision
 //! ([`TermHooks::decide_held_record`]), the hold running out
-//! ([`TermHooks::expire`]), the PTY exiting ([`TermHooks::revoke`]) or the
+//! ([`TermHooks::expire`]), the terminal being answered first
+//! ([`TermHooks::release_answered`]), the PTY exiting ([`TermHooks::revoke`]) or the
 //! hook's connection dropping ([`HeldGuard`]) — so a row is flipped and an
 //! outcome audited exactly once, and never left looking pending.
 
@@ -95,6 +97,8 @@ use super::events::{EventBus, Topic};
 use super::hook_asks::{AskRecord, HookAsks, Outcome};
 use super::rpc::RpcResponse;
 use super::shared::hook_settings::{self as settings_doc, Auth, Wiring, GATE_HOLD_SECS};
+use super::shared::notifications::hook_ask;
+use super::shared::terminal_asks;
 use super::{ct_eq, AppState, ServerConfig};
 
 /// The two routes a terminal's hooks and statusline POST to.
@@ -109,8 +113,10 @@ pub(crate) const DIR_NAME: &str = "term-hooks";
 /// caller reads nothing.
 const MAX_BODY: usize = 8 * 1024 * 1024;
 
-/// Held asks at once. A runaway claude cannot have more than a handful in
-/// flight; past this a new gate is denied rather than parked.
+/// Held asks at once. A claude waits on the hooks it has in flight, so asks do
+/// not pile up over the (minutes-long) hold: this bounds parallel tool calls
+/// across every terminal, not a rate. Past it a new ask is left to its
+/// terminal rather than parked.
 const MAX_HELD: usize = 64;
 
 /// Largest statusline snapshot kept and broadcast. A real one is about a
@@ -171,12 +177,15 @@ pub struct Grant {
 pub struct HookDecision {
     #[serde(rename = "requestId")]
     pub request_id: String,
-    /// `approved` | `denied`.
+    /// `approved` | `denied`; on `hooks://decision` also `ended`, for an ask
+    /// that is over with nothing decided here.
     pub decision: String,
 }
 
 struct Held {
     terminal_id: String,
+    tool_name: Option<String>,
+    tool_input: Option<Value>,
     tx: oneshot::Sender<HookDecision>,
     /// The ask's row machinery (`None` without a database).
     record: Option<Arc<AskRecord>>,
@@ -188,7 +197,7 @@ pub struct TermHooks {
     /// `<data-dir>/term-hooks`; `None` without a data dir.
     dir: Option<PathBuf>,
     events: Arc<EventBus>,
-    /// How long a held `PreToolUse` waits. [`GATE_HOLD_SECS`] in production.
+    /// How long a held `PermissionRequest` waits. [`GATE_HOLD_SECS`] in production.
     hold: Duration,
     /// terminal id → live hook secret.
     terminals: Mutex<HashMap<String, String>>,
@@ -370,8 +379,8 @@ impl TermHooks {
         if !live {
             return;
         }
-        // Parked hooks of a dead terminal: dropping them denies them, and the
-        // inbox is told, as for any ask that ends unanswered. This is their
+        // Parked hooks of a dead terminal: the inbox is told, as for any ask
+        // that ends unanswered. This is their
         // remover, so it owns the outcome: their rows are flipped now, not
         // when the (possibly already gone) hook connection notices.
         let orphaned: Vec<(String, Held)> = match self.held.lock() {
@@ -388,13 +397,7 @@ impl TermHooks {
             Err(_) => Vec::new(),
         };
         for (request_id, held) in orphaned {
-            self.events.publish(
-                Topic::HooksDecision,
-                HookDecision {
-                    request_id,
-                    decision: "denied".into(),
-                },
-            );
+            self.announce_ended(&request_id);
             self.conclude(held.record, Outcome::TerminalEnded);
         }
         if let Some(dir) = &self.dir {
@@ -445,13 +448,7 @@ impl TermHooks {
         }
         // The hook stopped waiting between our take and the send: it timed
         // out under the decider. Nothing was delivered; the inbox is told.
-        self.events.publish(
-            Topic::HooksDecision,
-            HookDecision {
-                request_id: request_id.to_string(),
-                decision: "denied".into(),
-            },
-        );
+        self.announce_ended(request_id);
         self.conclude(held.record, Outcome::TimedOut);
         None
     }
@@ -462,26 +459,61 @@ impl TermHooks {
         self.decide_held_record(request_id, approved).is_some()
     }
 
-    /// The hold ran out with nobody answering: the gate denied. A no-op if an
-    /// answer took the request first.
+    /// The hold ran out with nobody answering: nothing is decided, and the
+    /// terminal still asks. A no-op if an answer took the request first.
     fn expire(&self, request_id: &str) {
         let Some(held) = self.take(request_id) else {
             return;
         };
+        self.announce_ended(request_id);
+        self.conclude(held.record, Outcome::TimedOut);
+    }
+
+    /// Let go of the asks in `terminal_id` that `h` shows were answered there:
+    /// the tool they asked about ran, or the turn moved on.
+    fn release_answered(&self, terminal_id: &str, h: &HookIn) {
+        let event = h.hook_event_name.as_deref().unwrap_or("");
+        let finished = (h.tool_name.as_deref(), h.tool_input.as_ref());
+        let mut over: Vec<String> = match self.held.lock() {
+            Ok(held) => held
+                .iter()
+                .filter(|(_, a)| {
+                    let asked = (a.tool_name.as_deref(), a.tool_input.as_ref());
+                    a.terminal_id == terminal_id
+                        && hook_ask::answered_in_terminal(asked, event, finished)
+                })
+                .map(|(id, _)| id.clone())
+                .collect(),
+            Err(_) => return,
+        };
+        // One finished call answers one ask, however many look alike.
+        if hook_ask::finishes_terminal_tool(event) {
+            over.truncate(1);
+        }
+        for id in over {
+            if let Some(held) = self.take(&id) {
+                self.announce_ended(&id);
+                self.conclude(held.record, Outcome::AnsweredInTerminal);
+            }
+        }
+    }
+
+    /// Tell every inbox an ask is over with nothing decided.
+    fn announce_ended(&self, request_id: &str) {
         self.events.publish(
             Topic::HooksDecision,
             HookDecision {
                 request_id: request_id.to_string(),
-                decision: "denied".into(),
+                decision: "ended".into(),
             },
         );
-        self.conclude(held.record, Outcome::TimedOut);
     }
 
     fn park(
         &self,
         request_id: &str,
         terminal_id: &str,
+        h: &HookIn,
         record: Option<Arc<AskRecord>>,
     ) -> Option<oneshot::Receiver<HookDecision>> {
         let (tx, rx) = oneshot::channel();
@@ -493,6 +525,8 @@ impl TermHooks {
             request_id.to_string(),
             Held {
                 terminal_id: terminal_id.to_string(),
+                tool_name: h.tool_name.clone(),
+                tool_input: h.tool_input.clone(),
                 tx,
                 record,
             },
@@ -519,9 +553,9 @@ impl TermHooks {
 }
 
 /// Removes the parked request when its hook response ends. If nobody answered
-/// and nothing else took it — the hook's connection dropped, and this future
-/// with it — the inbox is told it was denied, as on the desktop, and the ask's
-/// row is flipped.
+/// and nothing else took it — the hook's connection dropped (Esc in the
+/// terminal), and this future with it — the inbox is told, as on the desktop,
+/// and the ask's row is flipped.
 struct HeldGuard {
     hooks: Arc<TermHooks>,
     request_id: String,
@@ -532,13 +566,12 @@ impl Drop for HeldGuard {
         // Still parked here means this future ended without an answer, a
         // timeout or a revoke taking the request: the hook hung up.
         if let Some(held) = self.hooks.take(&self.request_id) {
-            self.hooks.events.publish(
-                Topic::HooksDecision,
-                HookDecision {
-                    request_id: self.request_id.clone(),
-                    decision: "denied".into(),
-                },
+            terminal_asks::settled(
+                Some(&held.terminal_id),
+                held.tool_name.as_deref(),
+                held.tool_input.as_ref(),
             );
+            self.hooks.announce_ended(&self.request_id);
             self.hooks.conclude(held.record, Outcome::HookDisconnected);
         }
     }
@@ -705,44 +738,13 @@ fn event_payload(terminal: &str, h: &HookIn, request_id: Option<&str>) -> Value 
     p
 }
 
-/// `permissions.hold_terminal_<id>`: the same opt-in the desktop reads.
-async fn gate_enabled(state: &AppState, terminal: &str) -> bool {
+/// "Answer from Ikenga": the same setting the desktop reads.
+async fn gate_enabled(state: &AppState) -> bool {
     let Ok(settings) = super::rpc_local::settings(state).await else {
         return false;
     };
-    matches!(
-        settings
-            .get_legacy(&format!("permissions.hold_terminal_{terminal}"))
-            .await,
-        Ok(Some(v)) if v == "true" || v == "1"
-    )
-}
-
-/// The desktop's `PreToolUse` answer: deny blocks THIS tool call;
-/// `continue:false` would end the whole session.
-fn gate_response(allowed: bool, request_id: &str) -> Response {
-    let (decision, reason) = if allowed {
-        ("allow", "Approved in the Ikenga permission inbox.")
-    } else {
-        (
-            "deny",
-            "Denied in the Ikenga permission inbox (or the request timed out).",
-        )
-    };
-    (
-        StatusCode::OK,
-        Json(json!({
-            "continue": true,
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": decision,
-                "permissionDecisionReason": reason,
-            },
-            "request_id": request_id,
-            "gated": true,
-        })),
-    )
-        .into_response()
+    let value = settings.get_legacy(settings_doc::ANSWER_KEY).await;
+    settings_doc::answers_from_ikenga(value.ok().flatten().as_deref())
 }
 
 async fn hook_event(
@@ -752,8 +754,28 @@ async fn hook_event(
 ) -> Response {
     let hooks = &state.term_hooks;
     let event = h.hook_event_name.as_deref().unwrap_or("");
+    // First of all, before anything here waits: Claude draws its prompt once
+    // this has answered, and nobody may type into it from then on.
+    let call = (h.tool_name.as_deref(), h.tool_input.as_ref());
+    terminal_asks::heard(Some(&terminal), event, call.0, call.1);
+    // Whatever this event is, it may show that a held ask is over.
+    hooks.release_answered(&terminal, &h);
 
-    if event == "PreToolUse" && gate_enabled(&state, &terminal).await {
+    // Who changed which lines (Changes tab), before the answer goes out: the
+    // edit must not start until the file was seen as it stood.
+    if let (Some(tool), Some(input), Some(db)) = (
+        h.tool_name.as_deref(),
+        h.tool_input.as_ref(),
+        state.pa_db.as_deref(),
+    ) {
+        let cwd = h.cwd.as_deref();
+        super::shared::changes::authors::hear(db, &terminal, event, tool, input, cwd).await;
+    }
+
+    if event == "PermissionRequest"
+        && settings_doc::can_answer(h.tool_name.as_deref())
+        && gate_enabled(&state).await
+    {
         let request_id = mint_request_id();
         let asks = hooks.asks();
         let record = asks.as_ref().map(|_| {
@@ -766,17 +788,12 @@ async fn hook_event(
                 hooks.hold,
             )
         });
-        let Some(rx) = hooks.park(&request_id, &terminal, record.clone()) else {
-            warn!("term-hooks: {MAX_HELD} asks already held; denying a new one");
-            if let Some(asks) = &asks {
-                asks.refused_unparked(
-                    h.tool_name.as_deref(),
-                    h.tool_input.as_ref(),
-                    &terminal,
-                    h.cwd.as_deref(),
-                );
-            }
-            return gate_response(false, &request_id);
+        let Some(rx) = hooks.park(&request_id, &terminal, &h, record.clone()) else {
+            warn!("term-hooks: {MAX_HELD} asks already held; leaving a new one to its terminal");
+            hooks
+                .events
+                .publish(Topic::HooksEvent, event_payload(&terminal, &h, None));
+            return Json(settings_doc::request_reply(None)).into_response();
         };
         // Armed before the event goes out: whatever ends this future from
         // here on removes the parked request and tells the inbox.
@@ -799,16 +816,19 @@ async fn hook_event(
         // curl's --max-time and the hook timeout the settings file declares
         // (`shared::hook_settings`).
         let allowed = match tokio::time::timeout(hooks.hold, rx).await {
-            Ok(Ok(HookDecision { decision, .. })) => decision == "approved",
-            // The sender was dropped: the terminal's PTY exited (`revoke`
-            // took the request and owns the outcome).
-            Ok(Err(_)) => false,
+            Ok(Ok(HookDecision { decision, .. })) => Some(decision == "approved"),
+            // The sender was dropped: the terminal was answered first, or its
+            // PTY exited (whoever took the request owns the outcome).
+            Ok(Err(_)) => None,
             Err(_) => {
                 hooks.expire(&request_id);
-                false
+                None
             }
         };
-        return gate_response(allowed, &request_id);
+        if allowed.is_some() {
+            terminal_asks::settled(Some(&terminal), call.0, call.1);
+        }
+        return Json(settings_doc::request_reply(allowed)).into_response();
     }
 
     if published(event) {

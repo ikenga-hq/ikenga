@@ -1384,3 +1384,164 @@ async fn disable_refuses_a_real_dir_that_is_not_a_placement() {
     assert!(!present(&real));
     assert_eq!(read(&v.store.join("skills/tidy/SKILL.md")), SKILL);
 }
+
+// ── permission rules (Settings › Permissions) ───────────────────────────────
+
+#[tokio::test]
+async fn permission_rules_are_read_and_changed_per_file() {
+    let v = vault().await;
+    let r = &v.router;
+    let user = v.claude().join("settings.json");
+    let shared = v.proj_claude().join("settings.json");
+    let local = v.proj_claude().join("settings.local.json");
+    write(&user, r#"{ "permissions": { "allow": ["WebSearch"] }, "theme": "dark" }"#);
+    write(&shared, "{\n  \"permissions\": {\n    \"deny\": [\"Read(.env*)\"]\n  }\n}\n");
+
+    let got = ok(r, "claude_permission_rules_read", json!({ "projectId": "proj" })).await;
+    assert_eq!(
+        got,
+        json!({ "files": [
+            { "file": "user", "path": s(&user), "exists": true, "problem": null,
+              "allow": ["WebSearch"], "deny": [] },
+            { "file": "shared", "path": s(&shared), "exists": true, "problem": null,
+              "allow": [], "deny": ["Read(.env*)"] },
+            { "file": "local", "path": s(&local), "exists": false, "problem": null,
+              "allow": [], "deny": [] },
+        ]})
+    );
+    // Without a project, only your own.
+    let got = ok(r, "claude_permission_rules_read", json!({ "projectId": null })).await;
+    assert_eq!(got["files"].as_array().unwrap().len(), 1);
+
+    let edit = |file: &str, list: &str, op: &str, rule: &str| {
+        json!({ "projectId": "proj", "file": file, "list": list, "op": op, "rule": rule })
+    };
+    let got = ok(
+        r,
+        "claude_permission_rule_edit",
+        edit("local", "allow", "add", " Bash(make:*) "),
+    )
+    .await;
+    assert_eq!(got["files"][2]["allow"], json!(["Bash(make:*)"]));
+    ok(r, "claude_permission_rule_edit", edit("user", "allow", "remove", "WebSearch")).await;
+    assert_eq!(
+        read(&user),
+        r#"{ "permissions": { "allow": [] }, "theme": "dark" }"#
+    );
+    // The other files are untouched.
+    assert!(read(&shared).contains("Read(.env*)"));
+
+    for (args, why) in [
+        (edit("local", "allow", "add", "ls -la"), "isn't a rule"),
+        (edit("everyone", "allow", "add", "Bash"), "file"),
+        (edit("local", "ask", "add", "Bash"), "list"),
+        (
+            json!({ "projectId": null, "file": "shared", "list": "allow", "op": "add", "rule": "Bash" }),
+            "no folder",
+        ),
+        (
+            json!({ "projectId": "nope", "file": "local", "list": "allow", "op": "add", "rule": "Bash" }),
+            "no project",
+        ),
+    ] {
+        let e = err(r, "claude_permission_rule_edit", args).await;
+        assert!(e.contains(why), "{e}");
+    }
+}
+
+#[tokio::test]
+async fn a_rules_file_with_a_mistake_is_reported_and_kept() {
+    let v = vault().await;
+    let shared = v.proj_claude().join("settings.json");
+    let broken = "{\n  \"permissions\": { \"allow\": [\"Bash\" }\n}\n";
+    write(&shared, broken);
+    let got = ok(
+        &v.router,
+        "claude_permission_rules_read",
+        json!({ "projectId": "proj" }),
+    )
+    .await;
+    assert_eq!(got["files"][1]["problem"]["line"], 2);
+    let e = err(
+        &v.router,
+        "claude_permission_rule_edit",
+        json!({ "projectId": "proj", "file": "shared", "list": "allow", "op": "add", "rule": "Read" }),
+    )
+    .await;
+    assert!(e.contains("wasn't changed"), "{e}");
+    assert_eq!(read(&shared), broken);
+}
+
+/// A settings file that is a link out of the vault is neither read through
+/// nor written through.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_rules_file_linked_out_of_the_vault_is_refused() {
+    let v = vault().await;
+    let target = v.outside.join("settings.json");
+    write(&target, r#"{ "permissions": { "allow": ["Bash(secret:*)"] } }"#);
+    link(&target, &v.proj_claude().join("settings.json"));
+    let got = ok(
+        &v.router,
+        "claude_permission_rules_read",
+        json!({ "projectId": "proj" }),
+    )
+    .await;
+    assert!(!got.to_string().contains("secret"), "{got}");
+    assert!(got["files"][1]["problem"].is_object());
+    err(
+        &v.router,
+        "claude_permission_rule_edit",
+        json!({ "projectId": "proj", "file": "shared", "list": "allow", "op": "add", "rule": "Read" }),
+    )
+    .await;
+    assert!(!read(&target).contains("Read"));
+}
+
+// ── "Always for this project" ───────────────────────────────────────────────
+
+#[tokio::test]
+async fn always_offers_the_exact_rule_in_the_persons_own_file_and_writes_nothing() {
+    let v = vault().await;
+    let r = &v.router;
+    let local = v.proj_claude().join("settings.local.json");
+    let root = v.proj_claude().parent().unwrap().to_path_buf();
+    let ask = |command: &str, cwd: &str| json!({ "toolName": "Bash", "toolInput": { "command": command }, "cwd": cwd });
+
+    let got = ok(r, "claude_permission_always_offer", ask("bun run lint", &s(&root))).await;
+    assert_eq!(got["why"], Value::Null);
+    assert_eq!(got["offer"]["rule"], "Bash(bun run lint)");
+    assert_eq!(got["offer"]["projectId"], "proj");
+    assert_eq!(got["offer"]["path"], s(&local));
+    assert!(!local.exists());
+
+    // What it would widen, and a request from no project, get a reason.
+    let got = ok(r, "claude_permission_always_offer", ask("rm *", &s(&root))).await;
+    assert_eq!(got["offer"], Value::Null);
+    assert!(got["why"].is_string());
+    let got = ok(r, "claude_permission_always_offer", ask("ls", "/nowhere")).await;
+    assert!(got["why"].as_str().unwrap().contains("outside your projects"));
+
+    // A file that can't be read is never offered, and never changed.
+    write(&local, "{ \"permissions\": ");
+    let got = ok(r, "claude_permission_always_offer", ask("ls", &s(&root))).await;
+    assert_eq!(got["offer"], Value::Null);
+    assert!(got["why"].as_str().unwrap().contains("can't be read"));
+    let e = err(
+        r,
+        "claude_permission_rule_edit",
+        json!({ "projectId": "proj", "file": "local", "list": "allow", "op": "add", "rule": "Bash(ls)" }),
+    )
+    .await;
+    assert!(e.contains("wasn't changed"), "{e}");
+    assert_eq!(read(&local), "{ \"permissions\": ");
+    // Not even text: bytes that aren't UTF-8.
+    std::fs::write(&local, [0xff, 0xfe, 0x00]).unwrap();
+    err(
+        r,
+        "claude_permission_rule_edit",
+        json!({ "projectId": "proj", "file": "local", "list": "allow", "op": "add", "rule": "Bash(ls)" }),
+    )
+    .await;
+    assert_eq!(std::fs::read(&local).unwrap(), [0xff, 0xfe, 0x00]);
+}

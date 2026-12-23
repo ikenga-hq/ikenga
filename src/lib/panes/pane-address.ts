@@ -11,7 +11,7 @@
 import type { PaneView } from './types';
 
 /** Returns the displayable address for a view, or null if the view has no
- * natural URL/path (terminal). */
+ * natural URL/path (terminal, conversation): those show their tab instead. */
 export function getPaneAddress(view: PaneView): string | null {
 	switch (view.kind) {
 		case 'route':
@@ -32,8 +32,16 @@ export function getPaneAddress(view: PaneView): string | null {
 		}
 		case 'terminal':
 		case 'scratchpad':
+		case 'conversation':
+		case 'new':
 			return null;
 	}
+}
+
+/** The shape of a conversation's id (a uuid today), checked wherever one
+ *  arrives from outside: a typed address, the page's URL, iyke. */
+export function isSessionId(id: unknown): id is string {
+	return typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id);
 }
 
 /** Whether a view kind shows the URL bar at all. */
@@ -66,6 +74,7 @@ export function formatPaneAddressForDisplay(
  * Rules (first match wins):
  *   - `http://` / `https://`            → artifact (auto-router handles URLs)
  *   - `ikenga://artifact/<id-or-path>`  → artifact (path = the suffix)
+ *   - `ikenga://session/<id>`           → conversation
  *   - `/route...`                        → route view (path-based router)
  *   - absolute fs path (`/home/...` or `C:\...`) → artifact
  *   - relative path containing a dot or slash    → artifact
@@ -90,6 +99,11 @@ export function parsePaneAddress(input: string): PaneView | null {
 		// the on-disk path before the artifact pane mounts. Stripping here
 		// would lose the scheme and we'd try to open a file at "<id>".
 		return { kind: 'artifact', path: raw };
+	}
+
+	if (raw.startsWith('ikenga://session/')) {
+		const sessionId = raw.slice('ikenga://session/'.length);
+		return isSessionId(sessionId) ? { kind: 'conversation', sessionId } : null;
 	}
 
 	// Reject other unknown schemes outright — `foo://bar`, `mailto:...`, etc.
@@ -125,10 +139,16 @@ export function parsePaneAddress(input: string): PaneView | null {
 
 const FS_PREFIXES = ['/home/', '/Users/', '/tmp/', '/var/', '/opt/', '/mnt/', '/etc/', '/private/'];
 
+/** Routes that end in a package id (`com.ikenga.git`), which reads like a file
+ *  name with an extension. The id is a name here, never a file. */
+const ID_ROUTES = ['/ngwa/item/', '/pkg/'];
+
 function looksLikeFsPath(raw: string): boolean {
+	if (ID_ROUTES.some((p) => raw.startsWith(p))) return false;
 	if (FS_PREFIXES.some((p) => raw.startsWith(p))) return true;
 	// A trailing file extension on the last segment is a strong signal.
-	const last = raw.split('/').pop() ?? '';
+	// Only of the path: `/settings/appearance?show=appearance.theme` is a route.
+	const last = raw.replace(/\?[\w.-]+=.*$/, '').split('/').pop() ?? '';
 	if (/\.[a-zA-Z0-9]{1,8}$/.test(last)) return true;
 	return false;
 }

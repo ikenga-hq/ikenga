@@ -374,3 +374,12 @@ pub async fn project_get_active(db: State<'_, Arc<PaDb>>) -> Result<Project, Str
 pub fn project_artifacts_walk(root_path: Option<String>) -> Result<Vec<ArtifactRow>, String> {
     artifacts_walk(root_path)
 }
+
+/// The same rows, with what is missing from them: a folder that isn't there or
+/// can't be read, and a walk that stopped early.
+#[tauri::command]
+pub async fn project_artifacts_scan(root_path: Option<String>) -> Result<ArtifactScan, String> {
+    tokio::task::spawn_blocking(move || artifacts_scan(root_path))
+        .await
+        .map_err(|e| format!("artifact scan: {e}"))
+}

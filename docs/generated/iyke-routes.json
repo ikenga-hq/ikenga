@@ -4,7 +4,7 @@
   "stability": "unstable",
   "source": {
     "repo": "ikenga-hq/ikenga",
-    "version": "0.31.4",
+    "version": "0.33.0",
     "producer": "scripts/docs/iyke-routes.mjs",
     "path": "src-tauri/src/iyke/server.rs"
   },
@@ -153,6 +153,15 @@
         {
           "method": "POST",
           "path": "/iyke/browser/wait-for"
+        }
+      ]
+    },
+    {
+      "group": "changes",
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/iyke/changes"
         }
       ]
     },
@@ -485,6 +494,15 @@
         {
           "method": "POST",
           "path": "/iyke/pa-actions/pause"
+        }
+      ]
+    },
+    {
+      "group": "permissions",
+      "routes": [
+        {
+          "method": "GET",
+          "path": "/iyke/permissions"
         }
       ]
     },

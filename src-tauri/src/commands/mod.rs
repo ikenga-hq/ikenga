@@ -7,6 +7,7 @@
 // `permission_decide`.
 pub mod access;
 pub mod action_exec;
+pub mod changes;
 pub mod actions;
 pub mod activity_bar;
 pub mod agent_ops;
@@ -20,6 +21,7 @@ pub mod claude;
 pub mod claude_config;
 pub mod claude_store;
 pub mod comment_route;
+pub mod terminal_say;
 pub mod comments;
 pub mod data_health;
 pub mod db;
@@ -56,6 +58,7 @@ pub mod runtime;
 pub mod scaffold;
 pub mod screenshot;
 pub mod secrets;
+pub mod sessions;
 pub mod settings_kv;
 pub mod skill_roster;
 pub mod spike;

@@ -1,0 +1,219 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const cmd = vi.hoisted(() => ({
+	detectAgents: vi.fn(),
+	projectList: vi.fn(),
+	projectGetActive: vi.fn(),
+	sessionCreate: vi.fn(),
+	sessionDelete: vi.fn(),
+}));
+const outside = vi.hoisted(() => ({ settings: vi.fn(), access: vi.fn() }));
+vi.mock('@/lib/tauri-cmd', async (original) => ({
+	...(await original<typeof import('@/lib/tauri-cmd')>()),
+	...cmd,
+}));
+vi.mock('@/lib/settings/client', () => ({ readSettingsFile: outside.settings }));
+vi.mock('@/lib/access/client', () => ({ accessStatus: outside.access }));
+vi.mock('./session-files', () => ({
+	uploadAttachment: vi.fn(async (_s: string, f: File) => ({
+		attachmentId: `up-${f.name}`,
+		name: f.name,
+		size: 1,
+		mime: '',
+		path: '',
+	})),
+	removeAttachment: vi.fn(async () => {}),
+}));
+
+type Reply = { type: string; code?: string; message?: string } | 'closed' | null;
+const wire = vi.hoisted(() => ({ reply: null as unknown, sent: [] as unknown[][] }));
+vi.mock('@/lib/transport/chat-client', () => ({
+	ChatWebSocketClient: class {
+		constructor(
+			private id: string,
+			private onMessage: (m: unknown) => void,
+			private onStatus: (s: { state: string }) => void
+		) {}
+		sendPrompt(text: string, files: string[]) {
+			wire.sent.push([this.id, text, files]);
+			return 'c1';
+		}
+		connect() {
+			this.onStatus({ state: 'connecting' });
+			const reply = wire.reply as Reply;
+			if (reply === 'closed') this.onStatus({ state: 'disconnected' });
+			else if (reply) this.onMessage({ re: 'prompt', client_id: 'c1', ...reply });
+		}
+		disconnect() {
+			this.onStatus({ state: 'disconnected' });
+		}
+	},
+}));
+
+import { clearDraft, getDraft, NEW } from './drafts';
+import { NewConversation } from './new-conversation';
+
+const claude = { id: 'claude-code', display: 'Claude Code', authed: true };
+const access = (caps: string[], tier = 'full') => ({
+	share: null,
+	caps,
+	credential: { via: 'device', tier },
+});
+
+beforeEach(() => {
+	wire.sent = [];
+	wire.reply = { type: 'ack' };
+	cmd.detectAgents.mockResolvedValue([claude, { ...claude, id: 'codex' }]);
+	cmd.projectList.mockResolvedValue([
+		{ id: 'p1', display_name: 'web-app', root_path: '/w/app' },
+		{ id: 'p2', display_name: 'docs', root_path: '/w/docs' },
+	]);
+	cmd.projectGetActive.mockResolvedValue({ id: 'p1' });
+	cmd.sessionCreate.mockReset().mockResolvedValue({ id: 's9' });
+	cmd.sessionDelete.mockReset().mockResolvedValue(undefined);
+	outside.settings.mockResolvedValue({ personal: { workspace: { conversations: true } } });
+	outside.access.mockResolvedValue(access(['dispatch', 'approve']));
+});
+afterEach(() => {
+	cleanup();
+	clearDraft(NEW);
+	clearDraft('s9');
+});
+
+const open = async (props = {}) => {
+	const onCreated = vi.fn();
+	await act(async () => {
+		render(<NewConversation onCreated={onCreated} {...props} />);
+	});
+	return onCreated;
+};
+const select = (name: string) => screen.getByLabelText(name, { exact: false }) as HTMLSelectElement;
+const write = (value: string) =>
+	fireEvent.change(screen.getByLabelText(/First message/), { target: { value } });
+const start = () =>
+	act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Start' })));
+
+describe('NewConversation', () => {
+	it('offers only engines the server can hold a conversation with', async () => {
+		const others = ['gemini-cli', 'opencode', 'codex'].map((id) => ({ ...claude, id }));
+		cmd.detectAgents.mockResolvedValue([claude, ...others]);
+		await open();
+		expect([...select('Engine').options].map((o) => o.text)).toEqual([
+			'Claude',
+			'OpenCode',
+			'Codex',
+		]);
+	});
+
+	it('starts one with the engine that was chosen', async () => {
+		cmd.detectAgents.mockResolvedValue([claude, { ...claude, id: 'opencode' }]);
+		await open();
+		fireEvent.change(select('Engine'), { target: { value: 'opencode' } });
+		expect(screen.getByLabelText('First message to OpenCode')).toBeTruthy();
+		write('Fix it');
+		await start();
+		expect(cmd.sessionCreate.mock.calls[0][0].engineId).toBe('opencode');
+	});
+
+	it.each([
+		['opencode', 'OpenCode', 'opencode auth login'],
+		['codex', 'Codex', 'codex login'],
+	])('says how to sign in to %s when it is the one engine there is', async (id, name, command) => {
+		cmd.detectAgents.mockResolvedValue([{ ...claude, id, authed: false }]);
+		await open();
+		expect(screen.getByRole('status').textContent).toContain(`${name} isn’t signed in`);
+		expect(screen.getByRole('status').textContent).toContain(command);
+	});
+
+	it('creates it in the project, uploads, sends the message, then leaves', async () => {
+		const onCreated = await open({ projectId: 'p2' });
+		fireEvent.change(document.querySelector('[data-attach="any"]')!, {
+			target: { files: [new File(['x'], 'a.txt')] },
+		});
+		expect(cmd.sessionCreate).not.toHaveBeenCalled();
+		write('Fix it');
+		await start();
+		expect(cmd.sessionCreate).toHaveBeenCalledWith({
+			engineId: 'claude-code',
+			mode: 'default',
+			projectId: 'p2',
+			cwd: '/w/docs',
+		});
+		expect(wire.sent).toEqual([['s9', 'Fix it', ['up-a.txt']]]);
+		expect(onCreated).toHaveBeenCalledWith('s9');
+		expect(getDraft(NEW).text).toBe('');
+	});
+
+	it('keeps the message when it is refused, and does not create a second one', async () => {
+		wire.reply = { type: 'error', code: 'engine_missing', message: 'Claude didn’t start.' };
+		const onCreated = await open();
+		write('Fix it');
+		await start();
+		expect(screen.getByRole('alert').textContent).toBe('Claude didn’t start.');
+		expect(getDraft(NEW).text).toBe('Fix it');
+		wire.reply = { type: 'ack' };
+		await start();
+		expect(cmd.sessionCreate).toHaveBeenCalledTimes(1);
+		expect(onCreated).toHaveBeenCalledWith('s9');
+		cleanup();
+		expect(cmd.sessionDelete).not.toHaveBeenCalled();
+	});
+
+	it('takes back an empty one when the person leaves', async () => {
+		wire.reply = { type: 'error', code: 'x', message: 'No.' };
+		await open();
+		write('Fix it');
+		await start();
+		cleanup();
+		expect(cmd.sessionDelete).toHaveBeenCalledWith('s9');
+	});
+
+	it('goes there with a draft when it can’t tell whether the message arrived', async () => {
+		wire.reply = 'closed';
+		const onCreated = await open();
+		write('Fix it');
+		await start();
+		expect(onCreated).toHaveBeenCalledWith('s9');
+		expect(getDraft('s9').text).toBe('Fix it');
+	});
+
+	it('says when conversations are off, before or after trying', async () => {
+		outside.settings.mockResolvedValueOnce({ personal: { workspace: {} } });
+		await open();
+		expect(screen.getByText('Conversations are turned off')).toBeTruthy();
+		cleanup();
+		cmd.sessionCreate.mockRejectedValue('session_create: disabled: Conversations are off.');
+		await open();
+		write('Fix it');
+		await start();
+		expect(screen.getByText('Conversations are turned off')).toBeTruthy();
+	});
+
+	it('says why there is no engine', async () => {
+		cmd.detectAgents.mockResolvedValue([{ ...claude, id: 'gemini-cli' }]);
+		await open();
+		expect(screen.getByText('No engine is installed')).toBeTruthy();
+		cmd.detectAgents.mockResolvedValue([claude]);
+		await act(
+			async () => void fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+		);
+		expect(select('Engine').value).toBe('claude-code');
+	});
+
+	it('a looser mode needs permission to approve', async () => {
+		outside.access.mockResolvedValue(access(['dispatch'], 'dispatch'));
+		await open();
+		fireEvent.keyDown(screen.getByRole('button', { name: /mode Ask first/ }), { key: 'Enter' });
+		const item = (name: RegExp) => screen.findByRole('menuitemradio', { name });
+		expect((await item(/Accept edits/)).getAttribute('aria-disabled')).toBe('true');
+		expect((await item(/Plan only/)).getAttribute('aria-disabled')).toBeNull();
+	});
+
+	it('a view-only device can’t start one', async () => {
+		outside.access.mockResolvedValue(access(['sessions'], 'view'));
+		await open();
+		expect(screen.getByText(/This device is set to Watch/)).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Start' })).toBeNull();
+	});
+});

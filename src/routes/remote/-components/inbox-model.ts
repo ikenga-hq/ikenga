@@ -1,16 +1,16 @@
 // The remote inbox's read model (G-ACCESS §5.7, WP-75). The daemon's
 // post-hook annotates every `permission` row with `can_decide` /
-// `waiting_on` for THIS request (and `can_allow_always`); the card renders
+// `waiting_on` for THIS request; the card renders
 // read-only with the reason whenever `can_decide` is false (D-05
 // `remote-client` side note, D-7). The daemon decides — this only words it.
 
-import { TIER_LABELS } from '@/lib/access/caps.gen';
 import type { AccessStatus } from '@/lib/access/client';
+import { TIER_WORDS } from '@/lib/access/words';
 
 import { type AnnotatedRow, inboxReadOnlyReason } from './remote-model';
 
-/** The post-hook's fields (WP-75 adds `can_allow_always`). */
-export type InboxRow = AnnotatedRow & { can_allow_always?: boolean };
+/** A row with the post-hook's fields. */
+export type InboxRow = AnnotatedRow;
 
 /**
  * Why a card is read-only on this device, or `null` when it is live.
@@ -31,7 +31,7 @@ export function inboxCardReason(
 				? `Answer on ${routedDevice} (this device only)`
 				: 'Answer on the device chosen for asks (this device only)';
 		case 'approve':
-			return `This device can't approve — it is ${TIER_LABELS[status.credential.tier].label}`;
+			return `This device can’t answer requests: it is set to ${TIER_WORDS[status.credential.tier].label}`;
 		default:
 			break;
 	}
@@ -39,12 +39,6 @@ export function inboxCardReason(
 		return 'Claude is asking in its terminal — answer it there';
 	}
 	return inboxReadOnlyReason(row, status);
-}
-
-/** "Always for this project" only where the engine offers it and this
- *  decider may persist a rule (members never do, §5.4 3d). */
-export function offersAlways(row: InboxRow): boolean {
-	return row.can_decide === true && row.can_allow_always === true;
 }
 
 /** Whether any card waits on the routed device (worth naming it). */

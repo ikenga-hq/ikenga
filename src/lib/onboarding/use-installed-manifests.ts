@@ -32,17 +32,12 @@ export function useInstalledManifests() {
 
 /**
  * Read installed pkgs from the kernel, then fetch each one's manifest in
- * parallel. Failures fall back to a minimal `{ id }` manifest so the
- * resolver still sees the pkg id (it just won't trigger any connectors).
+ * parallel. A manifest that can't be read falls back to a minimal `{ id }`
+ * so the resolver still sees the pkg id (it just won't trigger any
+ * connectors). A failed kernel read rejects: "couldn't tell" is not "none".
  */
 export async function fetchInstalledManifests(): Promise<InstalledManifest[]> {
-	let installed: PkgInstalledSummary[] = [];
-	try {
-		const status = await pkgKernelStatus();
-		installed = status.installed;
-	} catch {
-		return [];
-	}
+	const { installed }: { installed: PkgInstalledSummary[] } = await pkgKernelStatus();
 	const previews = await Promise.all(
 		installed.map(async (pkg) => {
 			try {

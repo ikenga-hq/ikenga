@@ -17,16 +17,15 @@ import { persist } from 'zustand/middleware';
 import type { PaneView } from '@/lib/panes/types';
 import { cachedSeats } from '@/lib/queries/seats';
 import { type CompanionTarget, useShellStore } from '@/lib/shell/shell-store';
-import { fsRead, fsWriteText } from '@/lib/tauri-cmd';
+import { claudePermissionRuleEdit, type PermissionAlwaysOffer } from '@/lib/tauri-cmd';
 import { scopedPersistName } from '@/lib/window/window-context';
 import { decideHookRequest } from '@/shell/notifications/actions';
 
 export type CompanionState = 'collapsed' | 'expanded' | 'hidden';
 
-/** WP-67 — which seat-rail row is selected. Selecting a row sets this, the
- *  dispatch target and the panel scope together (G-SEATS §9.1); a
- *  *New session on…* / *Persistent run* target moves the chip without
- *  moving the selection (D-09). Not persisted, like the target. */
+/** Which session the Companion shows. Looking at a session never changes
+ *  where instructions go: the dispatch target is its own choice, made in the
+ *  target picker or with *Make dispatch target*. Not persisted. */
 export type RailSelection =
 	| { kind: 'seat'; seat_id: string }
 	| { kind: 'session'; session_id: string };
@@ -57,6 +56,12 @@ export interface PermissionCardEntry {
 	prompt?: string;
 	/** `ikenga_terminal_id` of the session that asked, when known. */
 	sessionId?: string;
+	/** The folder it asked from: says which project's file a rule goes in. */
+	cwd?: string;
+	/** The exact rule Always would save, once known. Without it there is no
+	 *  Always, and `alwaysWhy` says why. */
+	always?: PermissionAlwaysOffer;
+	alwaysWhy?: string;
 	arrivedAt: number;
 	/** pending → undoable (decided, inside the 5 s window) → resolved. */
 	status: 'pending' | 'undoable' | 'resolved';
@@ -65,8 +70,8 @@ export interface PermissionCardEntry {
 	/** The engine consumed a decision before ours landed (another surface or
 	 *  the gate timeout) — the Undo control reads "Already applied". */
 	appliedElsewhere?: boolean;
-	/** Settings file an "Always for this project" decision wrote. */
-	ruleFile?: string;
+	/** The rule an "Always for this project" decision saved, and its file. */
+	saved?: { rule: string; path: string };
 	/** The decision was refused (routed to another device, already over, …):
 	 *  the card reads "Not answered here", never as an answer. */
 	refused?: boolean;
@@ -108,15 +113,15 @@ interface CompanionStoreState {
 	addTab: (view: PaneView) => void;
 	closeTab: (idx: number) => void;
 	switchTab: (idx: number) => void;
-	/** Select a session tab: sets the panel scope AND `companion.activeTarget`. */
+	/** Select a session tab: the panels show it. */
 	selectSession: (idx: number) => void;
 	togglePinned: (idx: number) => void;
 	/** Pull a view in (e.g., from a pane drop). Expands and selects it. */
 	appendView: (view: PaneView) => void;
 
 	setPanelScope: (sessionId: string | null) => void;
-	/** Select a seat-rail row: the rail selection, `companion.activeTarget`
-	 *  AND the panel scope (`scope` = the seat's session ref, §9.1). */
+	/** Show a session: the selection and what the panels read (`scope` = the
+	 *  seat's session ref). */
 	selectRail: (sel: RailSelection, scope: string | null) => void;
 	setDraft: (text: string) => void;
 	/** Expand and move focus to the dispatch input (⌘2, ⌘J-expand, ⌘⇧A). */
@@ -132,6 +137,8 @@ interface CompanionStoreState {
 		}
 	) => void;
 	resolvePermission: (id: string, decision: PermissionDecision) => void;
+	/** What Always would save for `id`, or why it isn't offered. */
+	setAlways: (id: string, found: { offer: PermissionAlwaysOffer | null; why: string | null }) => void;
 	undoPermission: (id: string) => void;
 	/** The hooks bus reported a decision for `id` (ours or anyone's). */
 	permissionDecided: (id: string, decision: string) => void;
@@ -163,30 +170,6 @@ function scopeFor(view: PaneView | undefined): string | null {
 	return view?.kind === 'terminal' ? view.sessionId : null;
 }
 
-/** "Always for this project" — add the tool to `permissions.allow` in
- *  `<project>/.claude/settings.json`. Returns the file written. */
-async function writeProjectAllowRule(toolName: string): Promise<string> {
-	const root = useShellStore.getState().activeProject.root_path;
-	if (!root) throw new Error('No project folder to write a rule into');
-	const sep = root.includes('\\') && !root.includes('/') ? '\\' : '/';
-	const file = `${root.replace(/[\\/]+$/, '')}${sep}.claude${sep}settings.json`;
-	let settings: Record<string, unknown> = {};
-	try {
-		const res = await fsRead(file);
-		const text = new TextDecoder().decode(new Uint8Array(res.bytes));
-		if (text.trim()) settings = JSON.parse(text) as Record<string, unknown>;
-	} catch (e) {
-		// Missing file → start fresh; unparseable file → refuse rather than clobber.
-		if (e instanceof SyntaxError) throw new Error(`${file} is not valid JSON`);
-	}
-	const perms = (settings.permissions ?? {}) as Record<string, unknown>;
-	const allow = Array.isArray(perms.allow) ? (perms.allow as unknown[]) : [];
-	if (!allow.includes(toolName)) allow.push(toolName);
-	settings.permissions = { ...perms, allow };
-	await fsWriteText(file, `${JSON.stringify(settings, null, 2)}\n`);
-	return file;
-}
-
 export const useCompanionStore = create<CompanionStoreState>()(
 	persist(
 		(set, get) => {
@@ -213,11 +196,26 @@ export const useCompanionStore = create<CompanionStoreState>()(
 						patchCard(id, { decision: undefined, refused: true, error: refused });
 						return;
 					}
-					// "Always": the project allow rule is written only once the
-					// decision was taken (review WP78a-R1) — a refused decision
-					// must not leave a rule that answers every later ask (§5.1).
-					if (card.decision === 'always') {
-						patchCard(id, { ruleFile: await writeProjectAllowRule(card.toolName) });
+					// "Always": the rule is written only once the decision was
+					// taken (review WP78a-R1) — a refused decision must not
+					// leave a rule that answers every later ask (§5.1). It is
+					// the rule the card showed, in the file it named.
+					if (card.decision === 'always' && card.always) {
+						const { rule, path, projectId } = card.always;
+						try {
+							await claudePermissionRuleEdit({
+								projectId,
+								file: 'local',
+								list: 'allow',
+								op: 'add',
+								rule,
+							});
+							patchCard(id, { saved: { rule, path } });
+						} catch (e) {
+							// This one time was allowed all the same.
+							const why = e instanceof Error ? e.message : String(e);
+							patchCard(id, { decision: 'allow', error: `The rule wasn’t saved: ${why}` });
+						}
 					}
 				} catch (e) {
 					patchCard(id, { error: e instanceof Error ? e.message : String(e) });
@@ -276,10 +274,7 @@ export const useCompanionStore = create<CompanionStoreState>()(
 					if (!view) return;
 					const scope = scopeFor(view);
 					set({ activeIdx: idx, panelScopeSessionId: scope });
-					if (scope) {
-						set({ railSelection: { kind: 'session', session_id: scope } });
-						useShellStore.getState().setCompanionTarget({ kind: 'session', session_id: scope });
-					}
+					if (scope) set({ railSelection: { kind: 'session', session_id: scope } });
 				},
 				togglePinned: (idx) =>
 					set((s) => ({
@@ -298,16 +293,7 @@ export const useCompanionStore = create<CompanionStoreState>()(
 				},
 
 				setPanelScope: (panelScopeSessionId) => set({ panelScopeSessionId }),
-				selectRail: (sel, scope) => {
-					set({ railSelection: sel, panelScopeSessionId: scope });
-					useShellStore
-						.getState()
-						.setCompanionTarget(
-							sel.kind === 'seat'
-								? { kind: 'seat', seat_id: sel.seat_id }
-								: { kind: 'session', session_id: sel.session_id }
-						);
-				},
+				selectRail: (sel, scope) => set({ railSelection: sel, panelScopeSessionId: scope }),
 				setDraft: (draft) => set({ draft }),
 				focusDispatch: () => set({ state: 'expanded', focusPending: true }),
 				openTargetPicker: () => set({ state: 'expanded', pickerPending: true }),
@@ -328,11 +314,23 @@ export const useCompanionStore = create<CompanionStoreState>()(
 						permissions: [card, ...s.permissions].slice(0, PERMISSION_KEEP),
 						// §5.2: auto-expand once per quiet period. Never touches focus.
 						state: s.state !== 'expanded' && !quiet ? 'expanded' : s.state,
+						// Coming forward for this request, or with nothing on show yet:
+						// show whose it is. Never switch away from a session on show.
+						...(((s.state !== 'expanded' && !quiet) || !s.railSelection) && card.sessionId
+							? {
+									railSelection: { kind: 'session' as const, session_id: card.sessionId },
+									panelScopeSessionId: card.sessionId,
+								}
+							: {}),
 					});
 				},
+				setAlways: (id, { offer, why }) =>
+					patchCard(id, { always: offer ?? undefined, alwaysWhy: offer ? undefined : (why ?? undefined) }),
 				resolvePermission: (id, decision) => {
 					const card = get().permissions.find((p) => p.id === id);
 					if (!card || card.status !== 'pending') return;
+					// Never a wider rule in place of one that can't be written.
+					if (decision === 'always' && !card.always) return;
 					clearCommitTimer(id);
 					patchCard(id, {
 						status: 'undoable',
@@ -353,14 +351,23 @@ export const useCompanionStore = create<CompanionStoreState>()(
 				permissionDecided: (id, decision) => {
 					const card = get().permissions.find((p) => p.id === id);
 					if (!card || card.status === 'resolved') return;
-					// Someone else's decision (or the gate timeout) reached the engine
+					// Someone else's decision (or the end of the wait) reached the engine
 					// first: ours can no longer apply, and Undo would be a lie.
 					clearCommitTimer(id);
 					patchCard(id, {
 						status: 'resolved',
 						undoUntil: undefined,
 						appliedElsewhere: true,
-						decision: decision === 'approved' ? (card.decision ?? 'allow') : 'deny',
+						...(card.decision === 'always'
+							? { error: 'It was answered elsewhere first, so the rule wasn’t saved.' }
+							: {}),
+						// `ended`: over with nothing decided, so it is neither.
+						decision:
+							decision === 'approved'
+								? 'allow'
+								: decision === 'denied'
+									? 'deny'
+									: undefined,
 					});
 				},
 			};
@@ -436,10 +443,12 @@ if (typeof useShellStore.subscribe === 'function') {
 	useShellStore.subscribe((state, prev) => {
 		if (!prev || state.activeProject.id === prev.activeProject.id) return;
 		const target = state.companion.activeTarget;
-		const next = targetAfterProjectSwitch(target, cachedSeats(state.activeProject.id));
-		if (next !== target) {
-			state.setCompanionTarget(next);
-			// WP-67: the rail selection and the panel scope were that seat's too.
+		const seats = cachedSeats(state.activeProject.id);
+		const next = targetAfterProjectSwitch(target, seats);
+		if (next !== target) state.setCompanionTarget(next);
+		// A seat of the project left behind can't stay on show either.
+		const sel = useCompanionStore.getState().railSelection;
+		if (sel?.kind === 'seat' && !seats?.some((seat) => seat.id === sel.seat_id)) {
 			useCompanionStore.setState({ railSelection: null, panelScopeSessionId: null });
 		}
 	});

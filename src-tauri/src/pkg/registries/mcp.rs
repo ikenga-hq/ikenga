@@ -266,7 +266,12 @@ impl Registry for McpRegistry {
             let engine_id = adapter.id().to_string();
             let mut bucket = InstallReport::default();
             for server in &pkg.manifest.mcp {
-                match adapter.register_mcp_server(server, &pkg.manifest.id, &pkg.slug()) {
+                match adapter.register_mcp_server_in(
+                    server,
+                    &pkg.manifest.id,
+                    &pkg.slug(),
+                    &pkg.install_path,
+                ) {
                     Ok(r) => bucket.merge(r),
                     Err(e) => {
                         log::warn!(

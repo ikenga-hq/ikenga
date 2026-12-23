@@ -65,6 +65,15 @@ pub trait RpcAuthorizer: Send + Sync {
         cmd: &'a str,
         args: &'a Value,
     ) -> BoxFuture<'a, Decision>;
+
+    /// Whether [`answered`](Self::answered) wants this command's answer.
+    fn follows(&self, _cmd: &str) -> bool {
+        false
+    }
+
+    /// The child answered an allowed command this hook [`follows`](Self::follows)
+    /// with `{ok, data, …}`. Must not wait: the answer is on its way back.
+    fn answered(&self, _narrowing: &Narrowing, _cmd: &str, _args: &Value, _reply: &Value) {}
 }
 
 /// The default: every resolved principal may call every arm of its own
@@ -398,7 +407,7 @@ async fn forward(
     method: Method,
     path_and_query: &str,
     headers: &HeaderMap,
-    body: Bytes,
+    body: impl Into<Payload>,
 ) -> Response {
     let target = narrowing.target.as_ref().unwrap_or(&ctx.principal);
     forward_to(
@@ -408,9 +417,45 @@ async fn forward(
         method,
         path_and_query,
         headers,
-        body,
+        body.into(),
     )
     .await
+}
+
+/// A request body on its way to a child.
+enum Payload {
+    Whole(Bytes),
+    /// Passed on as it arrives. It can be sent once, so it is only taken when
+    /// the child's connection asks for it: a refused connection never does,
+    /// and the retry still has it.
+    Stream(Arc<std::sync::Mutex<Option<Body>>>),
+}
+
+impl From<Bytes> for Payload {
+    fn from(b: Bytes) -> Self {
+        Payload::Whole(b)
+    }
+}
+
+impl From<Body> for Payload {
+    fn from(b: Body) -> Self {
+        Payload::Stream(Arc::new(std::sync::Mutex::new(Some(b))))
+    }
+}
+
+impl Payload {
+    fn to_body(&self) -> reqwest::Body {
+        let slot = match self {
+            Payload::Whole(b) => return b.clone().into(),
+            Payload::Stream(slot) => slot.clone(),
+        };
+        let taken = futures_util::stream::once(async move {
+            let body = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+            body.map(Body::into_data_stream)
+                .ok_or_else(|| axum::Error::new("the upload was already sent"))
+        });
+        reqwest::Body::wrap_stream(futures_util::TryStreamExt::try_flatten(taken))
+    }
 }
 
 /// Which child a forwarded request goes to, and whether it may be started.
@@ -428,7 +473,7 @@ async fn forward_to(
     method: Method,
     path_and_query: &str,
     headers: &HeaderMap,
-    body: Bytes,
+    body: Payload,
 ) -> Response {
     let mut headers = upstream_headers(headers);
     for (name, value) in extra_headers {
@@ -459,7 +504,7 @@ async fn forward_to(
             .headers(headers.clone())
             .bearer_auth(&*endpoint.token)
             .header(PRINCIPAL_HEADER, &principal)
-            .body(body.clone())
+            .body(body.to_body())
             .send()
             .await;
         match sent {
@@ -620,6 +665,27 @@ impl crate::access::share::OwnerCalls for ShareChildCalls {
     }
 }
 
+/// A child's answer, read here and passed on unchanged. `None` when it is not
+/// JSON the broker can read.
+async fn read_reply(resp: Response) -> (Response, Option<Value>) {
+    let (parts, body) = resp.into_parts();
+    match axum::body::to_bytes(body, MAX_RPC_BODY).await {
+        Ok(bytes) => {
+            let reply = serde_json::from_slice(&bytes).ok();
+            (Response::from_parts(parts, Body::from(bytes)), reply)
+        }
+        Err(e) => {
+            tracing::warn!("a principal child's answer broke off: {e}");
+            let lost = json_error(
+                StatusCode::BAD_GATEWAY,
+                "bad_gateway",
+                "your workspace process did not answer",
+            );
+            (lost, None)
+        }
+    }
+}
+
 /// `POST /api/rpc` → R-3 → the principal's child.
 pub async fn rpc_proxy(
     State(state): State<Arc<BrokerState>>,
@@ -745,6 +811,41 @@ pub async fn rpc_proxy(
         )
         .await;
         return super::approvals::annotate_list(&state.approvals, resp, &view).await;
+    }
+    if state.hooks.authorizer.follows(&cmd) {
+        // On a task of its own: a client that goes away neither cuts the
+        // command short nor leaves it out of the audit log.
+        let sent = tokio::spawn(async move {
+            let mut headers = parts.headers;
+            headers.remove(axum::http::header::ACCEPT_ENCODING);
+            let resp = forward(
+                &state,
+                &narrowing,
+                &ctx,
+                Method::POST,
+                "/api/rpc",
+                &headers,
+                bytes,
+            )
+            .await;
+            let (resp, reply) = read_reply(resp).await;
+            match reply {
+                Some(reply) => state
+                    .hooks
+                    .authorizer
+                    .answered(&narrowing, &cmd, &args, &reply),
+                None => tracing::warn!("the answer to {cmd} was unreadable; not audited"),
+            }
+            resp
+        });
+        return sent.await.unwrap_or_else(|e| {
+            tracing::error!("rpc proxy: {e}");
+            json_error(
+                StatusCode::BAD_GATEWAY,
+                "bad_gateway",
+                "your workspace process did not answer",
+            )
+        });
     }
     forward(
         &state,
@@ -901,6 +1002,125 @@ pub async fn pkgs_proxy(
     .await
 }
 
+/// `GET|HEAD /api/fs/download?path=…` → the principal's (or, under a share, the
+/// owner's) child, streamed through unbuffered (`forward` pipes the body).
+///
+/// Authorized as the `fs_read` arm it serves: the same `authorize_rpc` call
+/// the RPC path makes, so class and caps are the same (`shared[Files]`) and a
+/// share read is audited by the same hook. The child re-checks and narrows.
+pub async fn fs_download_proxy(
+    State(state): State<Arc<BrokerState>>,
+    Extension(ctx): Extension<PrincipalCtx>,
+    req: Request,
+) -> Response {
+    let (mut parts, _body) = req.into_parts();
+    if !matches!(parts.method, Method::GET | Method::HEAD) {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    let Some(pq) = path_and_query(&parts.uri) else {
+        return bad_path();
+    };
+    let path = axum::extract::Query::<std::collections::HashMap<String, String>>::try_from_uri(
+        &parts.uri,
+    )
+    .ok()
+    .and_then(|q| q.0.get("path").cloned())
+    .filter(|p| !p.is_empty());
+    let Some(path) = path else {
+        return json_error(StatusCode::BAD_REQUEST, "bad_request", "path is required");
+    };
+    let narrowing = match state.hooks.narrower.narrow(&ctx, &parts).await {
+        Ok(n) => n,
+        Err(r) => return refused(r),
+    };
+    parts.extensions.insert(narrowing.clone());
+    let args = serde_json::json!({ "path": path });
+    match state
+        .hooks
+        .authorizer
+        .authorize_rpc(&ctx, &parts, "fs_read", &args)
+        .await
+    {
+        Decision::Allow => {}
+        Decision::Deny {
+            status,
+            code,
+            message,
+        } => return json_error(status, code, &message),
+    }
+    forward(
+        &state,
+        &narrowing,
+        &ctx,
+        parts.method.clone(),
+        &pq,
+        &parts.headers,
+        Bytes::new(),
+    )
+    .await
+}
+
+/// `/api/sessions/:id/attachments[/:attachment]` → the principal's (or, under
+/// a share, the owner's) child. An upload is passed on as it arrives, never
+/// held here.
+///
+/// Authorized as the `session_*` arm with the same rule
+/// (`session_files::acts_as`), so class, caps and audit are that arm's. The
+/// child re-checks, narrows, and enforces the size.
+pub async fn session_files_proxy(
+    State(state): State<Arc<BrokerState>>,
+    axum::extract::Path(at): axum::extract::Path<std::collections::HashMap<String, String>>,
+    Extension(ctx): Extension<PrincipalCtx>,
+    req: Request,
+) -> Response {
+    let (mut parts, body) = req.into_parts();
+    let Some(pq) = path_and_query(&parts.uri) else {
+        return bad_path();
+    };
+    let narrowing = match state.hooks.narrower.narrow(&ctx, &parts).await {
+        Ok(n) => n,
+        Err(r) => return refused(r),
+    };
+    parts.extensions.insert(narrowing.clone());
+    let cmd = crate::server::session_files::acts_as(&parts.method);
+    let args = serde_json::json!({ "sessionId": at.get("id") });
+    let authorizer = &state.hooks.authorizer;
+    if let Decision::Deny {
+        status,
+        code,
+        message,
+    } = authorizer.authorize_rpc(&ctx, &parts, cmd, &args).await
+    {
+        return json_error(status, code, &message);
+    }
+    let upload = parts.method == Method::POST;
+    // The child counts what arrives; this only answers before it all does.
+    let declared: Option<u64> = parts
+        .headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse().ok());
+    let max = crate::server::shared::session_host::files::MAX_BYTES;
+    if upload && declared.is_some_and(|n| n > max) {
+        let e = crate::server::shared::session_host::files::too_large();
+        return json_error(StatusCode::PAYLOAD_TOO_LARGE, e.code, &e.message);
+    }
+    let body = if upload {
+        Payload::from(body)
+    } else {
+        Payload::from(Bytes::new())
+    };
+    forward(
+        &state,
+        &narrowing,
+        &ctx,
+        parts.method.clone(),
+        &pq,
+        &parts.headers,
+        body,
+    )
+    .await
+}
+
 /// `GET /api/backup/export` → the principal's child.
 pub async fn backup_export_proxy(
     State(state): State<Arc<BrokerState>>,
@@ -1018,7 +1238,7 @@ pub async fn viewer_proxy(State(state): State<Arc<BrokerState>>, req: Request) -
         parts.method.clone(),
         &pq,
         &parts.headers,
-        Bytes::new(),
+        Bytes::new().into(),
     )
     .await
 }

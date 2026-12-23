@@ -1,19 +1,38 @@
-import { useCallback, useState } from 'react';
-import { FileCode, Layers } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
-import { ListRow } from '@/components/ui/list-row';
-import { usePaneStore } from '@/lib/panes/pane-store';
-import { loadRecentArtifacts, type RecentArtifact } from '@/lib/shell/artifact-grid-recent-artifacts';
-import { usePathToManifestId } from '@/lib/shell/pins-store';
-import { handToChi } from '@/shell/companion/companion-store';
+import { FileCode, Layers } from 'lucide-react';
+import { useCallback, useMemo, useState } from 'react';
 import { EmptyState } from '@/components/states';
+import { ListRow } from '@/components/ui/list-row';
+import { copyText } from '@/lib/clipboard';
+import { usePaneStore } from '@/lib/panes/pane-store';
+import { isUnderProjectRoot } from '@/lib/paths/project-root';
+import { splitPath } from '@/lib/paths/spelling';
+import { gapsText, useProjectArtifacts } from '@/lib/queries/project-artifacts';
+import {
+	loadRecentArtifacts,
+	type RecentArtifact,
+} from '@/lib/shell/artifact-grid-recent-artifacts';
+import { usePathToManifestId } from '@/lib/shell/pins-store';
+import { useShellStore } from '@/lib/shell/shell-store';
+import { handToChi } from '@/shell/companion/companion-store';
 import { EffectiveContextMenu } from '@/shell/menu/effective-context-menu';
 import { PinArtifactDialog } from '@/shell/panes/pin-artifact-dialog';
+import { SectionErrorRow } from '../section-error-row';
 import type { ExplorerSectionContext } from '../section-registry';
-import { copyText } from '@/lib/clipboard';
 
+const MAX_ROWS = 10;
+
+/**
+ * The project's newest artifacts: every `.html` the project walk finds (the
+ * same catalogue `/artifacts/home` shows), plus recently opened ones that
+ * live outside the project's root, which the walk can't see.
+ */
 export function ArtifactsSection({ projectId }: ExplorerSectionContext) {
-	const query = useQuery<RecentArtifact[]>({
+	const rootPath = useShellStore(
+		(s) => s.projects?.find((p) => p.id === projectId)?.root_path ?? null
+	);
+	const catalog = useProjectArtifacts(rootPath);
+	const recents = useQuery<RecentArtifact[]>({
 		queryKey: ['explorer-artifacts', projectId],
 		queryFn: async () => {
 			try {
@@ -25,7 +44,16 @@ export function ArtifactsSection({ projectId }: ExplorerSectionContext) {
 		staleTime: 10_000,
 	});
 
-	const artifacts = query.data ?? [];
+	const { rows } = catalog;
+	const artifacts = useMemo(() => {
+		const outside = (recents.data ?? []).filter(
+			(r) => rootPath === null || !isUnderProjectRoot(r.path, rootPath)
+		);
+		return [
+			...(rows ?? []).map((r) => ({ path: r.path, at: r.modified_at })),
+			...outside.map((r) => ({ path: r.path, at: r.openedAtMs })),
+		].sort((a, b) => b.at - a.at);
+	}, [rows, recents.data, rootPath]);
 	const pathToManifestId = usePathToManifestId();
 
 	const openArtifact = useCallback((path: string) => {
@@ -35,13 +63,35 @@ export function ArtifactsSection({ projectId }: ExplorerSectionContext) {
 
 	const [pinPath, setPinPath] = useState<string | null>(null);
 
+	const openAll = useCallback(() => {
+		const { focusedId, addTab } = usePaneStore.getState();
+		addTab(focusedId, { kind: 'route', path: '/artifacts/home' });
+	}, []);
+
+	// A failed or partial walk is not "nothing built": say so above whatever is shown.
+	const gaps = catalog.gaps && gapsText(catalog.gaps);
+	const errorRow = catalog.problem ? (
+		<SectionErrorRow
+			message={rows ? "Couldn't look for new artifacts" : "Couldn't list this project's artifacts"}
+			detail={catalog.problem}
+			onRetry={catalog.retry}
+			actionLabel="Try again"
+		/>
+	) : gaps ? (
+		<SectionErrorRow message={gaps.what} detail={gaps.why} tone="info" />
+	) : null;
+
 	if (artifacts.length === 0) {
+		if (errorRow) return <div className="py-1">{errorRow}</div>;
+		if (rootPath !== null && !rows) {
+			return <p className="px-2 py-1.5 text-xs text-muted-foreground">Looking for artifacts…</p>;
+		}
 		return (
 			<EmptyState
 				data-state="explorer-artifacts-empty"
 				icon={Layers}
 				heading="Nothing built yet"
-				body="Artifacts are the .html your agents write. The first one appears here the moment it lands on disk."
+				body="Artifacts are the .html your agents write. New ones appear here within a minute."
 				action={{
 					label: 'Ask a Chi to build one',
 					onClick: () => handToChi('Build me an artifact: '),
@@ -52,7 +102,8 @@ export function ArtifactsSection({ projectId }: ExplorerSectionContext) {
 
 	return (
 		<div className="py-1">
-			{artifacts.map((art) => (
+			{errorRow}
+			{artifacts.slice(0, MAX_ROWS).map((art) => (
 				<EffectiveContextMenu
 					key={art.path}
 					menuId="artifacts"
@@ -91,10 +142,16 @@ export function ArtifactsSection({ projectId }: ExplorerSectionContext) {
 						className="w-full gap-1.5 px-2"
 					>
 						<FileCode className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-						<span className="flex-1 truncate text-xs">{art.path.split('/').pop()}</span>
+						<span className="flex-1 truncate text-xs">{splitPath(art.path).name}</span>
 					</ListRow>
 				</EffectiveContextMenu>
 			))}
+			{artifacts.length > MAX_ROWS && (
+				<ListRow size="sm" onActivate={openAll} className="w-full gap-1.5 px-2">
+					<Layers className="h-3.5 w-3.5 shrink-0" />
+					<span className="flex-1 truncate text-xs">See all artifacts</span>
+				</ListRow>
+			)}
 			{pinPath !== null && (
 				<PinArtifactDialog
 					open

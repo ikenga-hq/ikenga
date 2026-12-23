@@ -1,19 +1,14 @@
-// WP-78b — D-05 People, devices and access (`designs/people.html`), the
-// Phase 7 Part B design sweep (01-plan.md §Phase 7 verification, Part B:
-// "design-verify passes for D-05 in both modes"). Every D-05 state renders
-// here through its `data-state` root, in dark and light, and is screenshotted
-// for the comparison against the mockup at the same `?state=` / `&m=light`
-// (G-ACCESS §11.1; deviations are checked against §11.2 D-1..D-16, not the
-// mockup text). `e2e/seats.spec.ts` keeps the WP-72 local states (profile,
-// devices with no paired device, audit, locked); this file adds the rest:
+// People, devices and access, end to end in dark and light:
 //
-//   desktop (Tauri mock)   devices (paired rows, cap menu, revoke confirm),
-//                          pair, pair-confirm, members (solo), policies (T0),
-//                          the header scope switch on every tab
-//   T1 browser (/api/rpc)  sign-in, profile-account (+ sign-out confirm),
-//                          members-shared (role menu, remove + Undo, invite
-//                          revoke), share-kola, policies
-//   paired phone           remote-client (a `Dispatch + approve` device)
+//   desktop (Tauri mock)   devices, pairing, people and roles on one computer,
+//                          the header of every page here
+//   T1 browser (/api/rpc)  sign-in, the account, people and invitations, one
+//                          person, links to files, inviting, roles, a list that
+//                          couldn't be read
+//   paired phone           remote-client
+//
+// `e2e/seats.spec.ts` keeps the local states (profile, no paired device, audit,
+// locked).
 //
 // Keyboard focus: every control a state offers draws D-05's focus ring, a
 // solid 2 px outline (`people.html` `:focus-visible`).
@@ -375,6 +370,69 @@ const POLICY = {
 	ownerApprovalRequired: true,
 };
 
+const SHARES = [
+	{
+		projectKey: '0b4f2c9e-7d1a-4e3b-9c8f-2a6d5e1f0c99/harbour-site',
+		ownerPrincipalId: '0b4f2c9e-7d1a-4e3b-9c8f-2a6d5e1f0c99',
+		ownerUsername: 'mina',
+		projectId: 'harbour-site',
+		projectName: 'harbour-site',
+		role: 'reviewer',
+		scope: 'project',
+		artifactPath: null,
+		expiresAt: null,
+		addedAt: NOW - 5 * 86_400_000,
+	},
+];
+
+const LINK = {
+	linkId: 'l-1',
+	name: 'statement-q3.md',
+	path: '/home/ned/royalti-co/reports/statement-q3.md',
+	previewKind: 'text',
+	createdAt: NOW - 86_400_000,
+	expiresAt: NOW + 6 * 86_400_000,
+	revokedAt: null,
+	revokedReason: null,
+	hasPasscode: true,
+	lockedUntil: null,
+	openCount: 3,
+	downloadCount: 1,
+	firstOpenedAt: NOW - 3_600_000,
+	lastOpenedAt: NOW - 600_000,
+	state: 'live',
+	ownerPrincipalId: 'p-ada',
+	ownerUsername: 'ada',
+};
+const LINKS = [
+	LINK,
+	{
+		...LINK,
+		linkId: 'l-2',
+		name: 'split-table-final-with-corrections-from-legal-v7.pdf',
+		path: '/home/ned/royalti-co/reports/2026/split-table-final-with-corrections-from-legal-v7.pdf',
+		expiresAt: NOW + 2 * 86_400_000,
+		lockedUntil: NOW + 900_000,
+		openCount: 0,
+		downloadCount: 0,
+		firstOpenedAt: null,
+		lastOpenedAt: null,
+		state: 'locked',
+	},
+	{
+		...LINK,
+		linkId: 'l-3',
+		name: 'cover-draft.png',
+		path: '/home/ned/royalti-co/artifacts/cover-draft.png',
+		expiresAt: NOW - 86_400_000,
+		hasPasscode: false,
+		openCount: 11,
+		downloadCount: 0,
+		lastOpenedAt: NOW - 4 * 86_400_000,
+		state: 'expired',
+	},
+];
+
 async function bootT1(
 	page: Page,
 	mode: Mode,
@@ -405,7 +463,7 @@ async function bootT1(
 
 for (const mode of ['dark', 'light'] as const) {
 	test.describe(`D-05 desktop — ${mode}`, () => {
-		test(`devices: paired rows, the cap menu and the revoke confirm (no Undo, D-5) (${mode})`, async ({
+		test(`devices: paired rows, what each may do, and the removal question (${mode})`, async ({
 			page,
 		}, testInfo) => {
 			const pageErrors = await bootDesktop(page, mode, {
@@ -415,30 +473,27 @@ for (const mode of ['dark', 'light'] as const) {
 			await go(page, '/settings/devices');
 			const devices = page.locator('[data-state="devices"]');
 			await expect(devices).toBeVisible();
-			const table = devices.getByRole('table');
+			const table = devices.getByRole('table', { name: 'Paired devices' });
 			await expect(table.getByRole('row')).toHaveCount(4);
-			await expect(devices.getByText('2 paired')).toBeVisible();
-			await expect(table.getByRole('row', { name: /ned-desktop/ })).toContainText('this device');
+			await expect(table.getByRole('row', { name: /ned-desktop/ })).toContainText('This computer');
 			await expect(table.getByRole('row', { name: /ned-macbook/ })).toContainText('100.94.12.7');
+			// The page's one main button sits beside its name.
+			await expect(
+				page.locator('.settings-page header').getByRole('button', { name: 'Pair a device' })
+			).toBeVisible();
+			await expect(devices.getByText('This computer and ned-macbook.')).toBeVisible();
 			await page.screenshot({ path: shotPath(testInfo, `people-devices-paired-${mode}.png`) });
 
-			// Cap menu (§1.3): the three remote tiers plus Full, each with its line.
-			// WP-78c (78b N1): the #scopeSw segments sit in an overflow-hidden
-			// group; the whole ring must still show.
-			await expectFocusRing(page, devices.locator('#scopeSw button[data-scope="personal"]'), {
-				unclipped: true,
-			});
-			const cap = devices.getByRole('button', { name: 'What Pixel 9 · Chrome can do' });
+			const cap = devices.getByRole('button', { name: /What Pixel 9 · Chrome may do/ });
 			await expectFocusRing(page, cap);
 			await cap.click();
 			const menu = page.getByRole('menu');
 			await expect(menu.getByRole('menuitemradio')).toHaveCount(4);
-			await expect(menu.getByRole('menuitemradio', { name: /View \+ dispatch/ })).toHaveAttribute(
-				'aria-checked',
-				'true'
-			);
+			await expect(
+				menu.getByRole('menuitemradio', { name: /^Watch and instruct/ })
+			).toHaveAttribute('aria-checked', 'true');
 			await page.screenshot({ path: shotPath(testInfo, `people-devices-capmenu-${mode}.png`) });
-			await menu.getByRole('menuitemradio', { name: /Dispatch \+ approve/ }).click();
+			await menu.getByRole('menuitemradio', { name: /^Watch, instruct and answer/ }).click();
 			await expect
 				.poll(async () =>
 					(await invokedCommands(page)).filter((c) => c.cmd === 'access_device_set_tier')
@@ -447,19 +502,18 @@ for (const mode of ['dark', 'light'] as const) {
 					{ cmd: 'access_device_set_tier', args: { deviceId: 'd-pixel', tier: 'approve' } },
 				]);
 
-			// Revoke (§3.10): a confirm, then immediate — no Undo (D-5).
-			const revoke = table
-				.getByRole('row', { name: /Pixel 9/ })
-				.getByRole('button', { name: 'Revoke' });
-			await expectFocusRing(page, revoke);
-			await revoke.click();
+			// Removing (§3.10): a question that starts on keeping it, then at once,
+			// with no undo.
+			const remove = table.getByRole('button', { name: 'Remove Pixel 9 · Chrome' });
+			await expectFocusRing(page, remove);
+			await remove.click();
 			const confirm = page.locator('[data-state="devices-revoke"]');
 			await expect(
-				confirm.getByRole('heading', { name: 'Revoke Pixel 9 · Chrome?' })
+				confirm.getByRole('heading', { name: 'Remove Pixel 9 · Chrome?' })
 			).toBeVisible();
-			await expect(confirm.getByRole('button', { name: 'Keep it' })).toBeVisible();
+			await expect(confirm.getByRole('button', { name: 'Keep it' })).toBeFocused();
 			await page.screenshot({ path: shotPath(testInfo, `people-devices-revoke-${mode}.png`) });
-			await confirm.getByRole('button', { name: 'Revoke' }).click();
+			await confirm.getByRole('button', { name: 'Remove' }).click();
 			await expect(confirm).toHaveCount(0);
 			expect((await invokedCommands(page)).map((c) => c.cmd)).toContain('access_device_revoke');
 			await expect(page.getByRole('button', { name: 'Undo' })).toHaveCount(0);
@@ -475,15 +529,17 @@ for (const mode of ['dark', 'light'] as const) {
 			});
 			await go(page, '/settings/devices');
 			const devices = page.locator('[data-state="devices"]');
-			await expect(devices.getByText('2 paired')).toBeVisible();
-			await devices.getByRole('button', { name: 'Pair a device' }).click();
+			await expect(devices.getByRole('table')).toBeVisible();
+			await page.getByRole('button', { name: 'Pair a device' }).click();
 
 			const sheet = page.locator('[data-state="pair"]');
 			await expect(sheet).toHaveAttribute('data-pair', 'code');
 			await expect(sheet.locator('[data-pair-code]')).toHaveText('K7P-42Q');
 			await expect(sheet.getByRole('img', { name: 'QR code for the pairing link' })).toBeVisible();
-			await expect(sheet).toContainText('expires in');
-			await expect(sheet.getByRole('button', { name: 'Waiting for the device…' })).toBeDisabled();
+			await expect(sheet).toContainText('Code works for');
+			await expect(sheet.getByRole('status')).toHaveText('Waiting for a device');
+			// The address never carries the code.
+			await expect(sheet.locator('dl')).not.toContainText('#c=');
 			// D-10: no iyke line in the footer.
 			await expect(sheet).not.toContainText('iyke');
 			await expectFocusRing(page, sheet.getByRole('button', { name: 'New code' }));
@@ -494,9 +550,11 @@ for (const mode of ['dark', 'light'] as const) {
 			const confirm = page.locator('[data-state="pair-confirm"]');
 			await expect(confirm).toBeVisible();
 			await expect(sheet).toHaveCount(0);
-			await expect(confirm.getByRole('heading', { name: 'A device wants to pair' })).toBeVisible();
-			await expect(confirm.locator('[data-row="fingerprint"]')).toContainText(
-				'amber · otter · violin · harbor'
+			await expect(
+				confirm.getByRole('heading', { name: 'Does the other device show these words?' })
+			).toBeVisible();
+			await expect(confirm.locator('[data-row="fingerprint"]')).toHaveText(
+				/amber\s+otter\s+violin\s+harbor/
 			);
 
 			// WP-74b R1: focus lands on the confirm (not on the frame behind it,
@@ -514,22 +572,24 @@ for (const mode of ['dark', 'light'] as const) {
 						.join(' '),
 				described ?? ''
 			);
-			expect(text).toContain('amber · otter · violin · harbor');
-			// … and Tab walks the tier, Deny and Pair device, and stays inside.
-			const tier = confirm.getByRole('tab', { name: 'View + dispatch' });
+			expect(text).toMatch(/amber\s+otter\s+violin\s+harbor/);
+			// … and Tab walks what it may do, Deny and pairing, and stays inside.
+			const tier = confirm.getByRole('radio', { name: 'Watch and instruct' });
 			await page.keyboard.press('Tab');
 			await expect(tier).toBeFocused();
-			await page.keyboard.press('ArrowRight');
-			await expect(confirm.getByRole('tab', { name: 'Dispatch + approve' })).toBeFocused();
-			await page.keyboard.press('ArrowLeft');
+			await page.keyboard.press('ArrowDown');
+			await expect(
+				confirm.getByRole('radio', { name: 'Watch, instruct and answer' })
+			).toBeFocused();
+			await page.keyboard.press('ArrowUp');
 			await expect(tier).toBeFocused();
 			await page.keyboard.press('Tab');
 			const deny = confirm.getByRole('button', { name: 'Deny' });
 			await expect(deny).toBeFocused();
 			await page.keyboard.press('Tab');
-			const allow = confirm.getByRole('button', { name: 'Pair device' });
+			const allow = confirm.getByRole('button', { name: 'They match, pair it' });
 			await expect(allow).toBeFocused();
-			// Pair device is primary-filled: the ring must stand clear of it (F1).
+			// It is primary-filled: the ring must stand clear of it (F1).
 			expect(
 				await allow.evaluate((el) => {
 					const cs = getComputedStyle(el);
@@ -556,7 +616,7 @@ for (const mode of ['dark', 'light'] as const) {
 			await page.keyboard.press('Enter');
 			await expect(confirm).toHaveCount(0);
 			await expect(page.locator('[data-pair-toast="ok"]')).toContainText(
-				'Paired Pixel 9 · Chrome · View + dispatch'
+				'Pixel 9 · Chrome is paired. It may watch and instruct.'
 			);
 			const decide = (await invokedCommands(page)).filter((c) => c.cmd === 'access_pair_decide');
 			expect(decide.map((c) => c.args)).toEqual([
@@ -565,37 +625,33 @@ for (const mode of ['dark', 'light'] as const) {
 			expect(pageErrors).toEqual([]);
 		});
 
-		test(`members: the solo state; Share kola disabled with its reason (${mode})`, async ({
+		test(`people on one computer: you, your devices, and what a server adds (${mode})`, async ({
 			page,
 		}, testInfo) => {
 			const pageErrors = await bootDesktop(page, mode);
 			await go(page, '/settings/members');
 			const members = page.locator('[data-state="members"]');
 			await expect(members).toBeVisible();
-			await expect(members.getByRole('heading', { name: 'Just you.' })).toBeVisible();
-			await expect(members.getByRole('button', { name: 'Share kola' })).toBeDisabled();
-			await expect(members.getByText('Sharing needs a multi-user server')).toBeVisible();
-			await expect(members.locator('[data-filebar="access-store"]')).toContainText(
-				'<data-dir>/access.db'
-			);
-			await expectFocusRing(
-				page,
-				members.locator('section').getByRole('link', { name: 'Policies' })
-			);
+			await expect(
+				members.getByRole('heading', { name: 'Inviting people needs an Ikenga server' })
+			).toBeVisible();
+			await expect(page.getByRole('button', { name: 'Invite someone' })).toHaveCount(0);
+			await expect(members.locator('[data-paired-device]')).toHaveCount(2);
+			await expectFocusRing(page, members.getByRole('link', { name: 'Manage ned-macbook' }));
 			await page.screenshot({ path: shotPath(testInfo, `people-members-${mode}.png`) });
 			expect(pageErrors).toEqual([]);
 		});
 
-		test(`policies (T0): the default matrix, read-only (${mode})`, async ({ page }, testInfo) => {
+		test(`roles on one computer: an example, with nothing to change (${mode})`, async ({
+			page,
+		}, testInfo) => {
 			const pageErrors = await bootDesktop(page, mode);
 			await go(page, '/settings/policies');
 			const policies = page.locator('[data-state="policies"]');
 			await expect(policies).toBeVisible();
 			await expect(policies.locator('[data-matrix] [data-cell]')).toHaveCount(28);
-			await expect(policies.locator('[data-matrix] button')).toHaveCount(0);
-			await expect(
-				policies.getByText('Roles apply to people you share a project with on an Ikenga server.')
-			).toBeVisible();
+			await expect(policies.getByRole('checkbox')).toHaveCount(0);
+			await expect(policies.getByText('Roles need an Ikenga server')).toBeVisible();
 			await page.screenshot({ path: shotPath(testInfo, `people-policies-t0-${mode}.png`) });
 			expect(pageErrors).toEqual([]);
 		});
@@ -603,54 +659,220 @@ for (const mode of ['dark', 'light'] as const) {
 }
 
 test.describe('D-05 header controls', () => {
-	test('#scopeSw per tab; no "Open file", no iyke line (D-4, D-10)', async ({ page }) => {
+	test('no scope switch, and no file or iyke controls (D-4, D-10)', async ({ page }) => {
 		const pageErrors = await bootDesktop(page, 'dark', {
 			access_audit_list: { rows: [], nextBefore: null },
 		});
-		const cases = [
-			{ tab: 'profile', live: ['personal'], why: 'A profile is yours, not the project’s.' },
-			{
-				tab: 'devices',
-				live: ['personal'],
-				why: 'Devices pair to this machine, not to a project.',
-			},
-			{
-				tab: 'members',
-				live: ['project'],
-				why: 'People are invited to a project, not to a machine.',
-			},
-			{ tab: 'policies', live: ['project'], why: 'Roles are defined per project.' },
-			{ tab: 'audit', live: ['personal', 'project'], why: null },
-		] as const;
-		for (const c of cases) {
-			await go(page, `/settings/${c.tab}`);
-			const sw = page.locator('#scopeSw');
-			await expect(sw).toHaveAttribute('data-scope', c.live[0]);
-			for (const scope of ['personal', 'project'] as const) {
-				const b = sw.locator(`button[data-scope="${scope}"]`);
-				if ((c.live as readonly string[]).includes(scope)) {
-					await expect(b).toBeEnabled();
-				} else {
-					await expect(b).toBeDisabled();
-					await expect(b).toHaveAttribute('title', c.why ?? '');
-				}
-			}
+		for (const [tab, heading] of [
+			['profile', 'Profile and app lock'],
+			['devices', 'Phone and other devices'],
+			['members', 'People'],
+			['policies', 'People'],
+			['audit', 'Audit log'],
+		] as const) {
+			await go(page, `/settings/${tab}`);
+			await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
+			await expect(page.locator('#scopeSw')).toHaveCount(0);
 			// D-4: access data is not a file a principal opens; D-10: no iyke
 			// verbs for People yet (§15 N-5).
 			await expect(page.getByRole('button', { name: 'Open file' })).toHaveCount(0);
-			await expect(page.getByRole('button', { name: 'Copy the iyke command' })).toHaveCount(0);
-			await page.getByRole('button', { name: 'Section menu' }).click();
-			await expect(page.getByRole('menuitem', { name: /Copy as iyke/ })).toHaveCount(0);
-			await expect(page.getByRole('menuitem', { name: /Open file/ })).toHaveCount(0);
-			await expect(page.getByRole('menuitem', { name: /Reset section/ })).toBeVisible();
-			await page.keyboard.press('Escape');
+			await expect(page.getByRole('button', { name: 'Page menu' })).toHaveCount(0);
 		}
-		// Audit: both scopes live; Project filters to the active project.
-		await page.locator('#scopeSw button[data-scope="project"]').click();
-		await expect(page.locator('#scopeSw')).toHaveAttribute('data-scope', 'project');
+		// People, Links to files and Roles are three views of one page.
+		await go(page, '/settings/policies');
+		await expect(page.locator('[data-state="policies"]')).toBeVisible();
+		const views = page.getByRole('navigation', { name: 'People views' });
+		await expect(views.getByRole('link', { name: 'Roles' })).toHaveAttribute(
+			'aria-current',
+			'page'
+		);
+		await views.getByRole('link', { name: 'Links to files' }).click();
+		await expect(page.locator('[data-state="file-links"]')).toBeVisible();
 		expect(pageErrors).toEqual([]);
 	});
 });
+
+// ── Audit log ──────────────────────────────────────────────────────────────
+
+const noon = new Date().setHours(12, 0, 0, 0);
+let auditSeq = 40;
+const entry = (kind: string, category: string, over: Record<string, unknown> = {}) => ({
+	seq: auditSeq--,
+	atMs: noon - (40 - auditSeq) * 60_000,
+	kind,
+	category,
+	principalId: 'p-ada',
+	actorName: 'ada',
+	deviceId: 'd-iphone',
+	deviceName: 'Ada’s iPhone',
+	via: 'device',
+	subjectPrincipalId: null,
+	subjectName: null,
+	subjectDeviceId: null,
+	subjectDeviceName: null,
+	projectKey: null,
+	target: null,
+	remoteAddr: null,
+	userAgent: null,
+	detail: {},
+	...over,
+});
+const CHROME = 'Mozilla/5.0 (X11; Linux x86_64) Chrome/140.0 Safari/537.36';
+const inBrowser = {
+	principalId: 'p-tobi',
+	actorName: 'tobi',
+	deviceId: null,
+	deviceName: null,
+	via: 'session',
+	userAgent: CHROME,
+	remoteAddr: '100.84.7.9',
+};
+const nobody = {
+	principalId: null,
+	actorName: null,
+	deviceId: null,
+	deviceName: null,
+	via: 'system',
+};
+const yesterday = noon - 86_400_000;
+const AUDIT_ROWS = [
+	entry('permission.decided', 'permission', {
+		target: 'Claude wants to use Bash',
+		detail: { decision: 'allow_once' },
+	}),
+	entry('permission.decided', 'permission', {
+		...inBrowser,
+		target: 'Read ~/.ssh/config, outside the project',
+		detail: { decision: 'deny' },
+	}),
+	entry('dispatch.sent', 'dispatch', { ...inBrowser, target: 'pty · 3', detail: { route: 'pty' } }),
+	entry('invite.issued', 'people', {
+		target: 'Jo Winter · guest',
+		detail: { role: 'guest', scope: 'artifact' },
+	}),
+	entry('pair.allowed', 'pairing', { target: 'Ada’s iPhone', detail: { tier: 'approve' } }),
+	entry('pair.failed', 'pairing', {
+		...nobody,
+		atMs: yesterday,
+		remoteAddr: '100.84.7.3',
+		detail: { reason: 'wrong_code' },
+	}),
+	entry('member.role_changed', 'people', {
+		atMs: yesterday - 60_000,
+		target: 'maximiliana.featherstone-oyelaran-de-la-cruz → Reviewer',
+		detail: { from: 'operator', to: 'reviewer' },
+	}),
+	entry('link.opened', 'access', {
+		...nobody,
+		atMs: yesterday - 120_000,
+		target: '01J9LINK',
+		remoteAddr: '198.51.100.24',
+		userAgent: 'Mozilla/5.0 (iPhone) Version/18.0 Safari/604.1',
+		detail: { name: 'cover-draft.png', mode: 'view' },
+	}),
+];
+const AUDIT_OLDER = [
+	entry('auth.login_fail', 'access', {
+		...nobody,
+		atMs: yesterday - 3 * 86_400_000,
+		principalId: 'p-ada',
+		actorName: 'ada',
+		remoteAddr: '203.0.113.200',
+		userAgent: CHROME,
+		detail: { reason: 'bad_password', username_tried: 'ada' },
+	}),
+];
+
+for (const mode of ['dark', 'light'] as const) {
+	test(`audit log on a server: sentences, older entries, filters and gaps (${mode})`, async ({
+		page,
+	}, testInfo) => {
+		const { pageErrors, mock } = await bootT1(page, mode, {
+			responses: { access_audit_list: { rows: AUDIT_ROWS, nextBefore: 33 } },
+		});
+		await go(page, '/settings/audit');
+		const audit = page.locator('[data-state="audit"]');
+		await expect(audit.locator('[data-seq]')).toHaveCount(8);
+		await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
+		const today = audit.getByRole('table', { name: 'Today' });
+		await expect(today.getByText('Let Claude use Bash')).toBeVisible();
+		await expect(
+			today.getByText('Made an invite for Jo Winter: Guest, for one file')
+		).toBeVisible();
+		const link = audit.getByRole('row', { name: /cover-draft\.png/ });
+		await expect(link).toContainText('Someone with the link');
+		await expect(link).toContainText('198.51.100.24');
+		await expect(audit.getByText('3 entries loaded')).toBeVisible();
+		await page.screenshot({ path: shotPath(testInfo, `audit-t1-${mode}.png`) });
+
+		// Nothing smaller than 12 px on the page.
+		const small = await audit.evaluate(
+			(el) =>
+				[...el.querySelectorAll('*')].filter(
+					(n) =>
+						[...n.childNodes].some((c) => c.nodeType === 3 && c.textContent?.trim()) &&
+						Number.parseFloat(getComputedStyle(n).fontSize) < 12
+				).length
+		);
+		expect(small).toBe(0);
+
+		mock.respond('access_audit_list', { rows: AUDIT_OLDER, nextBefore: null });
+		const more = audit.getByRole('button', { name: 'Load older entries' });
+		await more.focus();
+		await page.keyboard.press('Enter');
+		await expect(audit.locator('[data-seq]')).toHaveCount(9);
+		await expect(more).toHaveCount(0);
+		await expect(audit.getByRole('status')).toBeFocused();
+		await expect(audit.getByText('A wrong password was typed for ada')).toBeVisible();
+
+		// Where someone looks for app lock, the page says it isn't there.
+		await audit.getByLabel('Search the log').fill('lock');
+		await expect(audit.getByText('Nothing matches')).toBeVisible();
+		await expect(
+			audit.getByText('Not recorded: locking and unlocking Ikenga in a browser.')
+		).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Export all that match' })).toBeVisible();
+		await page.screenshot({ path: shotPath(testInfo, `audit-gaps-${mode}.png`) });
+		expect(pageErrors).toEqual([]);
+	});
+
+	test(`audit log: a damaged one, and the question before a repair (${mode})`, async ({
+		page,
+	}, testInfo) => {
+		const pageErrors = await bootDesktop(page, mode, {
+			access_status: {
+				tier: 't0',
+				store: 'degraded',
+				brokenAtSeq: 33,
+				principal: { principalId: 'p-ada', username: 'ada', isAdmin: false },
+				credential: { via: 'operator', deviceId: 'host', tier: 'full' },
+				caps: ['files', 'sessions', 'dispatch', 'approve', 'install', 'settings', 'secrets'],
+				adminStrength: true,
+				publicUrl: null,
+				sharingEnabled: false,
+				share: null,
+			},
+			access_audit_list: { rows: AUDIT_ROWS, nextBefore: null },
+			access_audit_reseal: {},
+		});
+		await go(page, '/settings/audit');
+		const audit = page.locator('[data-state="audit"]');
+		await expect(audit.getByRole('alert')).toContainText('This log is damaged at entry 33');
+		const open = audit.getByRole('button', { name: 'Repair the log…' });
+		// A script's click does nothing; a real one asks.
+		await open.evaluate((b: HTMLElement) => b.click());
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+		await open.click();
+		const dialog = page.getByRole('dialog', { name: 'Repair the log?' });
+		await expect(dialog.getByRole('button', { name: 'Not now' })).toBeFocused();
+		await page.screenshot({ path: shotPath(testInfo, `audit-damaged-${mode}.png`) });
+		await page.keyboard.press('Tab');
+		await page.keyboard.press('Enter');
+		await expect(dialog).toHaveCount(0);
+		await expect(page.getByText('The log is repaired.', { exact: false })).toBeVisible();
+		expect(pageErrors).toEqual([]);
+	});
+}
 
 // ── T1 browser ─────────────────────────────────────────────────────────────
 
@@ -714,7 +936,7 @@ for (const mode of ['dark', 'light'] as const) {
 			expect(pageErrors).toEqual([]);
 		});
 
-		test(`members-shared: role menu, remove + Undo, invite revoke (${mode})`, async ({
+		test(`people on a server: roles, removing with Undo, cancelling an invitation (${mode})`, async ({
 			page,
 		}, testInfo) => {
 			const { pageErrors, mock } = await bootT1(page, mode, {
@@ -723,93 +945,185 @@ for (const mode of ['dark', 'light'] as const) {
 					access_member_remove: {},
 					access_member_restore: {},
 					access_invite_revoke: {},
+					access_shares_list: SHARES,
 				},
 			});
 			await expect(page.getByRole('main')).toBeVisible({ timeout: MIN });
 			await go(page, '/settings/members');
 			const members = page.locator('[data-state="members-shared"]');
 			await expect(members).toBeVisible();
-			const table = members.getByRole('table').first();
+			const table = members.getByRole('table');
 			await expect(table.locator('[data-member]')).toHaveCount(4);
-			await expect(table.locator('[data-member="owner"]')).toContainText('you · this device');
+			await expect(table.locator('[data-member="owner"]')).toContainText('You');
+			await expect(table.locator('[data-member="owner"]')).toContainText('Fixed');
 			await expect(table.locator('[data-member="guest"]')).toContainText('plans/shell/board.html');
 			await expect(members.locator('[data-invite="pending"]')).toContainText('guest@example.com');
-			await expect(members).toContainText('Secrets are not on this list and never will be.');
-			await expect(members.locator('[data-filebar="access-store"]')).toContainText(
-				'server operator database'
-			);
+			await expect(members.getByText('harbour-site')).toBeVisible();
+			await expect(
+				page.locator('.settings-page header').getByRole('button', { name: 'Invite someone' })
+			).toBeEnabled();
 			await page.screenshot({ path: shotPath(testInfo, `people-members-shared-${mode}.png`) });
 
-			// Role menu (§4.2, §4.3): the Owner row is fixed; a member's opens.
-			await expect(
-				table.locator('[data-member="owner"]').getByRole('button', { name: 'Owner', exact: true })
-			).toBeDisabled();
-			const role = table.getByRole('button', { name: "femi's role" });
+			// The owner's row has no menu; a member's opens (§4.2, §4.3).
+			await expect(table.locator('[data-member="owner"]').getByRole('button')).toHaveCount(0);
+			const role = table.getByRole('button', { name: /^femi’s role/ });
 			await expectFocusRing(page, role);
 			await role.click();
 			const menu = page.getByRole('menu');
 			await expect(menu.getByRole('menuitemradio')).toHaveText([/Operator/, /Reviewer/, /Guest/]);
 			await page.screenshot({ path: shotPath(testInfo, `people-members-rolemenu-${mode}.png`) });
-			await menu.getByRole('menuitemradio', { name: /Operator/ }).click();
+			await menu.getByRole('menuitemradio', { name: /^Operator/ }).click();
 			await expect
 				.poll(() => mock.calls.filter((c) => c.cmd === 'access_member_set_role').map((c) => c.args))
 				.toEqual([{ projectId: 'royalti-co', principalId: 'p-femi', role: 'operator' }]);
 
-			// Remove: a confirm, then a 10 s Undo (P-17).
-			await table
-				.locator('[data-member="reviewer"]')
-				.getByRole('button', { name: 'Remove' })
-				.click();
+			// Remove: a question, then ten seconds to undo (P-17).
+			await table.getByRole('button', { name: 'Remove femi' }).click();
 			const remove = page.locator('[data-state="members-remove"]');
-			await expect(remove.getByRole('heading', { name: 'Remove femi?' })).toBeVisible();
+			await expect(
+				remove.getByRole('heading', { name: 'Remove femi from royalti-co?' })
+			).toBeVisible();
+			await expect(remove.getByRole('button', { name: 'Keep them' })).toBeFocused();
 			await page.screenshot({ path: shotPath(testInfo, `people-members-remove-${mode}.png`) });
+			mock.respond('access_members_list', {
+				...MEMBERS,
+				members: MEMBERS.members.filter((m) => m.principalId !== 'p-femi'),
+			});
 			await remove.getByRole('button', { name: 'Remove' }).click();
 			const toast = page.locator('[data-member-toast="removed"]');
-			await expect(toast).toContainText('Removed femi');
+			await expect(toast).toContainText('femi no longer has access.');
+			await expect(table.locator('[data-member]')).toHaveCount(3);
 			await page.screenshot({ path: shotPath(testInfo, `people-members-undo-${mode}.png`) });
 			await toast.getByRole('button', { name: 'Undo' }).click();
 			await expect
 				.poll(() => mock.calls.filter((c) => c.cmd === 'access_member_restore').map((c) => c.args))
 				.toEqual([{ projectId: 'royalti-co', principalId: 'p-femi' }]);
 
-			// Invite revoke (§7.4): immediate, no Undo (D-6).
-			const revoke = members
-				.locator('[data-invite="pending"]')
-				.getByRole('button', { name: 'Revoke invite' });
-			await expectFocusRing(page, revoke);
-			await revoke.click();
+			// Cancelling an invitation (§7.4): at once, with no undo.
+			const cancel = members.getByRole('button', {
+				name: 'Cancel invitation for guest@example.com',
+			});
+			await expectFocusRing(page, cancel);
+			await cancel.click();
 			await expect
 				.poll(() => mock.calls.filter((c) => c.cmd === 'access_invite_revoke').map((c) => c.args))
 				.toEqual([{ inviteId: 'inv-1' }]);
 			expect(pageErrors).toEqual([]);
 		});
 
-		test(`share-kola: how, who, role, scope, expires; what they will see (D-9) (${mode})`, async ({
+		test(`one person: their name on the page, and what an admin sees (${mode})`, async ({
 			page,
 		}, testInfo) => {
-			const { pageErrors } = await bootT1(page, mode);
+			const { pageErrors, mock } = await bootT1(page, mode, {
+				responses: {
+					access_status: { ...STATUS_T1, fileLinksEnabled: true },
+					access_file_links_admin_list: { links: LINKS.slice(0, 2) },
+					fs_roots_list: ['/home/ada', '/srv/catalogue/masters-2026'],
+				},
+			});
 			await expect(page.getByRole('main')).toBeVisible({ timeout: MIN });
 			await go(page, '/settings/members');
-			const members = page.locator('[data-state="members-shared"]');
-			await members.getByRole('button', { name: 'Share kola' }).click();
-			const sheet = page.locator('[data-state="share-kola"]');
-			await expect(sheet.getByRole('heading', { name: /Share kola/ })).toBeVisible();
-			await sheet.getByLabel('Who').fill('tomi@example.com');
-			await expect(sheet.locator('[data-see-list] li')).toHaveCount(6);
-			await expect(sheet.locator('[data-see-list] li[data-allowed="true"]')).toHaveCount(2);
-			// D-9: "Create invite", not "Send invite".
-			await expect(sheet.getByRole('button', { name: 'Create invite' })).toBeEnabled();
-			await expect(sheet).not.toContainText('Send invite');
-			await expectFocusRing(page, sheet.getByRole('button', { name: 'Link' }));
-			await expectFocusRing(page, sheet.getByRole('button', { name: 'Create invite' }), {
-				clear: true,
-			});
-			await page.mouse.move(0, 0);
-			await page.screenshot({ path: shotPath(testInfo, `people-share-kola-${mode}.png`) });
+			await page.getByRole('link', { name: 'ada' }).click();
+			const person = page.locator('[data-state="person"]');
+			await expect(person.getByRole('heading', { level: 1, name: 'ada' })).toBeVisible();
+			await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
+			await expect(person).toContainText('2 links are on');
+			await expect(person).toContainText('/srv/catalogue/masters-2026');
+			expect(mock.calls.filter((c) => c.cmd === 'fs_roots_list').map((c) => c.args)).toContainEqual(
+				{ principal: 'ada' }
+			);
+			await page.screenshot({ path: shotPath(testInfo, `people-person-${mode}.png`) });
+			await person.getByRole('link', { name: 'People' }).click();
+			await expect(page.locator('[data-state="members-shared"]')).toBeVisible();
 			expect(pageErrors).toEqual([]);
 		});
 
-		test(`policies (T1): the matrix, Require Owner approval, spend caps disabled (D-11, D-15) (${mode})`, async ({
+		test(`links to files: whose, turning one off, and nothing turned off by itself (${mode})`, async ({
+			page,
+		}, testInfo) => {
+			const { pageErrors, mock } = await bootT1(page, mode, {
+				responses: {
+					access_status: { ...STATUS_T1, fileLinksEnabled: true },
+					access_file_links_list: { links: LINKS },
+					access_file_links_admin_list: { links: [] },
+					access_file_link_revoke: { revoked: true },
+				},
+			});
+			await expect(page.getByRole('main')).toBeVisible({ timeout: MIN });
+			await go(page, '/settings/links');
+			const links = page.locator('[data-state="file-links"]');
+			await expect(links.locator('[data-link-state]')).toHaveCount(2);
+			await links.getByRole('checkbox', { name: 'Show ended' }).check();
+			await expect(links.locator('[data-link-state]')).toHaveCount(3);
+			await page.screenshot({ path: shotPath(testInfo, `people-links-${mode}.png`) });
+			await links.getByRole('button', { name: 'Turn off the link to statement-q3.md' }).click();
+			const confirm = page.locator('[data-state="file-links-off"]');
+			await expect(confirm.getByRole('button', { name: 'Keep it on' })).toBeFocused();
+			await page.screenshot({ path: shotPath(testInfo, `people-links-off-${mode}.png`) });
+			await page.keyboard.press('Escape');
+			expect(mock.calls.filter((c) => c.cmd === 'access_file_link_revoke')).toEqual([]);
+			expect(pageErrors).toEqual([]);
+		});
+
+		test(`inviting someone: who, role, reach and end; then the link, once (${mode})`, async ({
+			page,
+		}, testInfo) => {
+			const { pageErrors, mock } = await bootT1(page, mode, {
+				responses: {
+					access_invite_issue: {
+						inviteId: 'inv-2',
+						url: '/remote/invite#t=example',
+						expiresAt: NOW + 7 * 86_400_000,
+						allowNewAccount: true,
+					},
+				},
+			});
+			await expect(page.getByRole('main')).toBeVisible({ timeout: MIN });
+			await go(page, '/settings/members');
+			await expect(page.locator('[data-state="members-shared"]')).toBeVisible();
+			await page.getByRole('button', { name: 'Invite someone' }).click();
+			const form = page.locator('[data-state="invite"]');
+			await expect(
+				form.getByRole('heading', { name: 'Invite someone to royalti-co' })
+			).toBeVisible();
+			await form.getByLabel('Who is it for?').fill('Lena Voss');
+			await expect(form.locator('[data-what-they-get]')).toContainText(
+				'Lena Voss can read files and watch sessions.'
+			);
+			// One file limits files, not requests: said before the link is made.
+			await form.getByRole('radio', { name: 'Operator' }).check();
+			await form.getByText('One file', { exact: true }).click();
+			await expect(form.locator('[data-what-they-get]')).toContainText(
+				'They can also answer agents’ requests for the whole project.'
+			);
+			await page.screenshot({ path: shotPath(testInfo, `people-invite-onefile-${mode}.png`) });
+			await form.getByRole('radio', { name: 'Reviewer' }).check();
+			await form.getByText('All of royalti-co', { exact: true }).click();
+			const create = form.getByRole('button', { name: 'Create link' });
+			await expectFocusRing(page, create, { clear: true });
+			await page.mouse.move(0, 0);
+			await page.screenshot({ path: shotPath(testInfo, `people-invite-${mode}.png`) });
+			await create.click();
+			const made = page.locator('[data-state="invite-created"]');
+			await expect(
+				made.getByRole('heading', { name: 'Send this link to Lena Voss' })
+			).toBeVisible();
+			await expect(made.getByRole('button', { name: 'Copy link' })).toBeFocused();
+			// A click beside it doesn't lose the only copy.
+			await page.mouse.click(5, 5);
+			await expect(made).toBeVisible();
+			await page.screenshot({ path: shotPath(testInfo, `people-invite-made-${mode}.png`) });
+			expect(mock.calls.find((c) => c.cmd === 'access_invite_issue')?.args).toMatchObject({
+				projectId: 'royalti-co',
+				mode: 'link',
+				inviteeLabel: 'Lena Voss',
+				role: 'reviewer',
+				scope: 'project',
+			});
+			expect(pageErrors).toEqual([]);
+		});
+
+		test(`roles on a server: one permission at a time, and no spending cap (${mode})`, async ({
 			page,
 		}, testInfo) => {
 			const { pageErrors } = await bootT1(page, mode, {
@@ -819,23 +1133,50 @@ for (const mode of ['dark', 'light'] as const) {
 			await go(page, '/settings/policies');
 			const policies = page.locator('[data-state="policies"]');
 			await expect(policies).toBeVisible();
-			await expect(policies.locator('[data-matrix] button[data-cell]')).toHaveCount(18);
+			await expect(policies.getByRole('checkbox')).toHaveCount(18);
 			await expect(policies.locator('[data-matrix] [data-cell="never"]')).toHaveCount(3);
-			await expect(policies.locator('[data-spend-cap] input')).toHaveCount(3);
-			for (const input of await policies.locator('[data-spend-cap] input').all())
-				await expect(input).toBeDisabled();
+			// Nothing enforces a cap yet, so none is offered.
+			await expect(policies.getByText(/spend/i)).toHaveCount(0);
 			await expectFocusRing(
 				page,
-				policies.getByRole('button', { name: 'Reviewer · Dispatch to Chi: withheld' })
+				policies.getByRole('checkbox', { name: 'Reviewer: Change files' })
 			);
-			const approval = policies.getByRole('switch', { name: 'Require Owner approval' });
+			const approval = policies.getByRole('switch', {
+				name: 'Sensitive requests come only to the owner',
+			});
 			await expectFocusRing(page, approval);
 			await page.mouse.move(0, 0);
 			await page.screenshot({ path: shotPath(testInfo, `people-policies-${mode}.png`) });
 			await approval.click();
-			await expect(policies.locator('[data-secrets-line]')).toContainText(
-				'Asks that touch secrets still go to you.'
-			);
+			await expect(approval).not.toBeChecked();
+			await expect(policies).toContainText('can answer all of these except secrets');
+			expect(pageErrors).toEqual([]);
+		});
+
+		test(`people: a list that can’t be read is never "nobody" (${mode})`, async ({
+			page,
+		}, testInfo) => {
+			const { pageErrors, mock } = await bootT1(page, mode, {
+				responses: {
+					access_invite_revoke: { __error: 'conflict: the invite was already accepted' },
+				},
+			});
+			await expect(page.getByRole('main')).toBeVisible({ timeout: MIN });
+			await go(page, '/settings/members');
+			const members = page.locator('[data-state="members-shared"]');
+			await expect(members).toBeVisible();
+			mock.respond('access_members_list', { __error: 'internal: the store is busy' });
+			await members.getByRole('button', { name: /^Cancel invitation/ }).click();
+			await expect(members.locator('[data-load-failed]')).toContainText('This list is from');
+			// Accepted meanwhile: it doesn't claim the invitation still works.
+			await expect(members).toContainText('This changed in the meantime.');
+			await expect(members).not.toContainText('still works');
+			await expect(members.locator('[data-member]')).toHaveCount(4);
+			await expect(members.getByRole('button', { name: /^Remove / })).toHaveCount(3);
+			for (const b of await members.getByRole('button', { name: /^Remove / }).all()) {
+				await expect(b).toBeDisabled();
+			}
+			await page.screenshot({ path: shotPath(testInfo, `people-stale-${mode}.png`) });
 			expect(pageErrors).toEqual([]);
 		});
 	});
@@ -896,6 +1237,7 @@ for (const mode of ['dark', 'light'] as const) {
 						resolvedAt: null,
 						can_decide: true,
 						waiting_on: null,
+						// An older server still says so; there is no such button.
 						can_allow_always: true,
 					},
 				],
@@ -911,7 +1253,7 @@ for (const mode of ['dark', 'light'] as const) {
 		const card = client.locator('[data-card="live"]');
 		await expect(card).toContainText('claude wants to read');
 		await expect(card.getByRole('button', { name: 'Allow once' })).toBeVisible();
-		await expect(card.getByRole('button', { name: 'Always for this project' })).toBeVisible();
+		await expect(card.getByRole('button', { name: /always/i })).toHaveCount(0);
 		await expect(client.locator('form[data-dispatch="enabled"]')).toBeVisible();
 		await expectFocusRing(page, card.getByRole('button', { name: 'Allow once' }), { clear: true });
 		await expectFocusRing(page, card.getByRole('button', { name: 'Deny' }));
@@ -921,6 +1263,115 @@ for (const mode of ['dark', 'light'] as const) {
 			.locator('> div')
 			.first()
 			.screenshot({ path: shotPath(testInfo, `people-remote-client-box-${mode}.png`) });
+		expect(pageErrors).toEqual([]);
+	});
+}
+
+// The phone client's other screens: a conversation opened from a session row,
+// a run opened from a notification tap, and the new-run form.
+for (const mode of ['dark', 'light'] as const) {
+	test(`remote-client: conversation, run and new-run screens at phone width (${mode})`, async ({
+		page,
+	}, testInfo) => {
+		const pageErrors = trackPageErrors(page);
+		await page.setViewportSize({ width: 390, height: 844 });
+		await seed(page, mode);
+		const run = {
+			run_id: 'run-nightly',
+			engine_id: 'codex',
+			status: 'done',
+			external_id: null,
+			brief: 'Summarise the nightly test results',
+		};
+		const mock = await installRemoteMock(page, {
+			tier: 't0',
+			responses: {
+				access_status: STATUS_DEVICE,
+				access_routing_get: { mode: 'any_approve', deviceId: null, deviceName: null },
+				notifications_list: [],
+				pty_terminal_list: [
+					{ terminal_id: 't1', pty_id: 'p1', label: 'api work', title: '', argv: ['claude'] },
+					{ terminal_id: 't2', pty_id: 'p2', label: 'shell', title: '', argv: ['bash'] },
+				].map((t) => ({ ...t, status: 'running', foreground_command: null })),
+				pty_foreground_snapshot: {
+					p1: { pid: 1, name: 'claude', args: ['claude', '--settings', '/d/claude-hooks-t1.json'] },
+					p2: { pid: 2, name: 'bash', args: ['bash'] },
+				},
+				term_hooks_statusline_snapshot: { t1: { session_id: 'sess-1' } },
+				chi_list: [run],
+				chi_status: { run_id: run.run_id, status: 'done', output: '**All 412 tests passed.**' },
+				claude_read_jsonl: [
+					{ kind: 'session_init', sessionId: 'sess-1' },
+					{ kind: 'user_text', text: 'Why does the login test fail?' },
+					{ kind: 'text', delta: 'I will run it first.' },
+					{ kind: 'tool_use', id: 'a', name: 'Bash', input: { command: 'bun test login' } },
+					{
+						kind: 'tool_result',
+						id: 'a',
+						output: '1 failed: expected 200, got 401',
+						isError: true,
+					},
+					{ kind: 'tool_use', id: 'b', name: 'Read', input: { file_path: 'src/auth/login.ts' } },
+					{ kind: 'tool_result', id: 'b', output: 'export function login() {}', isError: false },
+					{
+						kind: 'text',
+						delta:
+							'The token expires **before** the request is sent.\n\n1. `login()` reads a stale clock\n2. The server answers 401\n\n```ts\nconst now = Date.now();\n```',
+					},
+				],
+				detect_agents: [
+					{ id: 'claude-code', display: 'Claude Code', found: true, auth_status: 'signed_in' },
+					{ id: 'codex', display: 'Codex', found: true, auth_status: 'signed_in' },
+				],
+				project_list: [{ id: 'shop', display_name: 'Shop', root_path: '/w/shop' }],
+				project_get_active: { id: 'shop', display_name: 'Shop', root_path: '/w/shop' },
+				chi_run: { run_id: run.run_id, status: 'running' },
+			},
+		});
+		const shot = (name: string) =>
+			page.screenshot({ path: shotPath(testInfo, `people-remote-${name}-${mode}.png`) });
+
+		// A tap on "run finished", app closed.
+		await page.goto('/automations?view=runs&push=run_finished&ref=run:run-nightly', {
+			waitUntil: 'domcontentloaded',
+		});
+		const client = page.locator('[data-state="remote-client"]');
+		await expect(client).toContainText('All 412 tests passed.', { timeout: MIN });
+		await shot('run');
+		await page.goBack();
+
+		const sessions = client.getByRole('region', { name: 'Sessions' });
+		await sessions.getByRole('button', { name: /shell/ }).click();
+		await expect(sessions).toContainText('No agent is running in this terminal.');
+		await shot('sessions');
+
+		await sessions.getByRole('button', { name: /api work/ }).click();
+		const convo = client.locator('[data-section="conversation"]');
+		await expect(convo).toContainText('Why does the login test fail?');
+		await expect(convo.locator('details[open]')).toHaveCount(0);
+		await shot('conversation');
+		await convo.locator('summary').first().click();
+		await expect(convo).toContainText('expected 200, got 401');
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(convo).toContainText('Why does the login test fail?', { timeout: MIN });
+		expect(
+			await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+		).toBe(true);
+		await client.getByRole('button', { name: 'Back to sessions' }).click();
+
+		await sessions.getByRole('button', { name: 'New run' }).click();
+		const form = client.getByRole('form', { name: 'New run' });
+		await expect(form.getByRole('combobox', { name: 'Project' })).toHaveValue('shop');
+		await form.getByRole('textbox', { name: 'Prompt' }).fill('Update the changelog');
+		await shot('new-run');
+		mock.respond('chi_status', { run_id: run.run_id, status: 'awaiting_auth' });
+		await form.getByRole('button', { name: 'Start run' }).click();
+		await expect(client.getByRole('button', { name: 'Stop run' })).toBeVisible();
+		await expect(client).toContainText('This run asked for permission');
+		await shot('run-stuck');
+		expect(mock.calls.find((c) => c.cmd === 'chi_run')?.args).toEqual({
+			opts: { engineId: 'claude-code', prompt: 'Update the changelog', cwd: '/w/shop' },
+		});
 		expect(pageErrors).toEqual([]);
 	});
 }
