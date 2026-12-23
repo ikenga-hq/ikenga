@@ -57,6 +57,10 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         chi::chi_list,
         chi::chi_cancel,
         // conversations the session host owns (docs/chat/spec.md §6)
+        crate::quit::quit_heard,
+        crate::quit::quit_stay,
+        crate::quit::quit_go,
+        crate::quit::quit_schedules,
         sessions::session_create,
         sessions::session_models,
         sessions::session_get,
@@ -271,6 +275,8 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         changes::changes_commit_stop,
         changes::changes_undo_commit,
         changes::changes_last_by,
+        changes::page_copy_keep,
+        changes::page_copy_put_back,
         changes::changes_delete_copies,
         changes::changes_copies_everywhere,
         changes::changes_delete_left_copies,
@@ -328,6 +334,8 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         // callback (`src-tauri/src/iyke/actions_routes.rs`).
         crate::iyke::actions_routes::iyke_set_actions_frame,
         crate::iyke::actions_routes::iyke_actions_request_done,
+        // The user's Allow / Deny on a `POST /iyke/fs-roots/add` prompt.
+        crate::iyke::fs_roots_routes::iyke_fs_roots_request_done,
         iyke::iyke_log_push,
         iyke::iyke_network_push,
         iyke::iyke_dom_done,
@@ -393,6 +401,13 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         pkg_content::pkg_content_url,
         pkg_content::pkg_content_html,
         pkg_content::pkg_content_revoke,
+        pkg_storage::pkg_storage_read_all,
+        pkg_storage::pkg_storage_set,
+        pkg_storage::pkg_storage_remove,
+        pkg_storage::pkg_storage_clear,
+        pkg_storage::pkg_storage_seed_missing,
+        pkg_db::pkg_db_query,
+        pkg_db::pkg_db_exec,
         pkg::pkg_is_trusted_for_elevated,
         // trusted-pkg elevated verbs (ADR-017, WP-04/05)
         pkg_fetch::pkg_fetch,
@@ -435,6 +450,7 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         comments::comment_set_status,
         comments::comment_delete,
         comment_route::comment_route,
+        pkg_agent::pkg_send_to_agent,
         comments::pin_screenshot_write,
         // artifact-studio chat threads (one per folder, D3)
         studio_threads::studio_thread_get_or_create,

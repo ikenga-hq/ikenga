@@ -1,24 +1,26 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { FileText, Loader2 } from 'lucide-react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
 	currentShare,
 	isReadOnlyShare,
 	isRemoteWebSession,
 	type ShareSelection,
 } from '@/lib/transport';
+import { FolderRefused } from '@/components/folder-refused';
 import { CannotPreviewPlate } from './chrome/cannot-preview-plate';
-import { basename } from './lib/path';
 import { mimeFromExt, resolveMime } from './lib/mime';
+import { basename } from './lib/path';
+import { useFolderRefused } from './lib/folder-refused';
 import { recordViewerOpen, type ViewerRecentSource } from './lib/recents';
+import { AudioView } from './renderers/audio-view';
+import { CsvView } from './renderers/csv-view';
 import { HtmlFrame } from './renderers/html-frame';
 import { ImageView } from './renderers/image-view';
-import { MarkdownView } from './renderers/markdown-view';
-import { VideoView } from './renderers/video-view';
-import { AudioView } from './renderers/audio-view';
-import { PenView } from './renderers/pen-view';
-import { CsvView } from './renderers/csv-view';
 import { JsonView } from './renderers/json-view';
+import { MarkdownView } from './renderers/markdown-view';
+import { PenView } from './renderers/pen-view';
 import { UnknownView } from './renderers/unknown-view';
+import { VideoView } from './renderers/video-view';
 
 // Heavy renderers — code-split out of the main bundle. Each pulls a
 // chunky dep (shiki ~300KB, react-pdf ~500KB, xlsx ~400KB) that most
@@ -28,10 +30,18 @@ import { UnknownView } from './renderers/unknown-view';
 // Exported (in addition to lazy-loaded) so `auto-router.test.ts` can assert
 // `pickRenderer` returns the exact same reference — otherwise these three
 // have no externally-visible identity to compare against.
-export const CodeView = lazy(() => import('./renderers/code-view').then((m) => ({ default: m.CodeView })));
-export const PdfView = lazy(() => import('./renderers/pdf-view').then((m) => ({ default: m.PdfView })));
-export const DocxView = lazy(() => import('./renderers/docx-view').then((m) => ({ default: m.DocxView })));
-export const XlsxView = lazy(() => import('./renderers/xlsx-view').then((m) => ({ default: m.XlsxView })));
+export const CodeView = lazy(() =>
+	import('./renderers/code-view').then((m) => ({ default: m.CodeView }))
+);
+export const PdfView = lazy(() =>
+	import('./renderers/pdf-view').then((m) => ({ default: m.PdfView }))
+);
+export const DocxView = lazy(() =>
+	import('./renderers/docx-view').then((m) => ({ default: m.DocxView }))
+);
+export const XlsxView = lazy(() =>
+	import('./renderers/xlsx-view').then((m) => ({ default: m.XlsxView }))
+);
 
 interface ViewerRouterProps {
 	path: string;
@@ -107,8 +117,14 @@ export function pickRenderer(mime: string, path: string): Renderer {
 	// `.json` in the extension table). A lone `.json`/`.json5` (or a resolved
 	// `application/json` mime) gets the collapsible tree.
 	if (lower.endsWith('.jsonl')) return CodeView;
-	if (mime === 'application/json' || lower.endsWith('.json') || lower.endsWith('.json5')) return JsonView;
-	if (mime === 'text/csv' || mime === 'text/tab-separated-values' || lower.endsWith('.csv') || lower.endsWith('.tsv'))
+	if (mime === 'application/json' || lower.endsWith('.json') || lower.endsWith('.json5'))
+		return JsonView;
+	if (
+		mime === 'text/csv' ||
+		mime === 'text/tab-separated-values' ||
+		lower.endsWith('.csv') ||
+		lower.endsWith('.tsv')
+	)
 		return CsvView;
 	if (
 		mime.startsWith('text/') ||
@@ -167,9 +183,12 @@ export function ViewerRouter({
 		void recordViewerOpen(path, mime, source);
 	}, [path, mime, source]);
 
+	const refused = useFolderRefused(path);
+
 	if (relativeInRemote) {
 		return <RelativePathNotice path={path} />;
 	}
+	if (refused) return <FolderRefused folder={refused} />;
 
 	if (mime === null) {
 		return (
@@ -190,7 +209,7 @@ export function ViewerRouter({
 	const body = (
 		<Suspense fallback={<RendererLoading />}>
 			{Renderer === HtmlFrame ? (
-				<HtmlFrame path={path} paneId={paneId} />
+				<HtmlFrame path={path} paneId={paneId} chromeless={chromeless} />
 			) : Renderer === MarkdownView ? (
 				<MarkdownView path={path} editable={canEdit} paneId={paneId} line={line} col={col} />
 			) : Renderer === CodeView ? (

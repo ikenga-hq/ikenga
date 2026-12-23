@@ -19,6 +19,7 @@ import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Markdown } from '@/components/markdown';
 import { cn } from '@/components/ui/utils';
+import { personOnly } from '@/lib/person-only';
 import { useServerUpdate } from '@/lib/queries/server-update';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { isTauri } from '@/lib/transport';
@@ -163,7 +164,7 @@ function AutoUpdateSettings() {
 			<SettingRow
 				anchor="about.updates.autoInstallApp"
 				label="Download Ikenga updates by itself"
-				desc="You still choose when to restart."
+				desc="It is used after you restart or quit. Ikenga never restarts by itself."
 			>
 				<Switch
 					aria-label="Download Ikenga updates by itself"
@@ -331,13 +332,14 @@ function UpdateCard({
 
 				{installed && (
 					<div className="rounded-sm border border-[var(--live-mark)] bg-[var(--live-wash)] px-3 py-2 text-[13px] text-foreground">
-						{availableVersion} is ready. Restart to use it; terminals open again where they were.
+						{availableVersion} is ready. Restart to use it. If something is running or not saved,
+						Ikenga asks first.
 					</div>
 				)}
 
 				<div className="flex items-center justify-end gap-2">
 					{installed ? (
-						<Button size="sm" onClick={onRestart}>
+						<Button size="sm" {...personOnly} onClick={onRestart}>
 							<RefreshCw className="mr-1.5 size-3.5" />
 							Restart now
 						</Button>

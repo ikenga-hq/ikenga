@@ -30,6 +30,7 @@ import { SecretsUnlockSheetProvider } from '@/shell/secrets/unlock-sheet';
 import { AppLockOverlay } from '@/shell/people/app-lock-overlay';
 import { useAppLockStore } from '@/shell/people/app-lock-store';
 import { PairConfirmOverlay } from '@/shell/people/devices-pair-confirm';
+import { QuitDialog } from '@/shell/quit/quit-dialog';
 import { ServerUnreachable } from '@/shell/pwa/server-unreachable';
 import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { FilepickerModal } from '@/components/ui/filepicker-modal';
@@ -228,6 +229,8 @@ export async function bootPrimary(): Promise<void> {
 					<ReauthOverlay />
 					{/* WP-74b: D-05 pair-confirm (G-ACCESS §3.6), beside the app lock. */}
 					<PairConfirmOverlay />
+					{/* Here, not in the workspace: first-time setup asks too. */}
+					<QuitDialog />
 					{/* WP-72: D-05 app lock. Last, so it covers everything above. */}
 					<AppLockOverlay />
 					{import.meta.env?.DEV && <ReactQueryDevtools buttonPosition="bottom-right" />}

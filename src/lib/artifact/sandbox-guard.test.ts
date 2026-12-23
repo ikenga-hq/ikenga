@@ -26,14 +26,11 @@ const SRC = join(import.meta.dirname, '../..');
  * failure go away.
  */
 const ALLOWED = new Map<string, string>([
-	[
-		'components/pkg/pkg-iframe-host.tsx',
-		// First-party: the document is srcdoc built by the kernel from an installed
-		// pkg's own manifest-declared content, not arbitrary generated HTML, and
-		// AppBridge relies on same-origin. Artifact frames are the untrusted case
-		// and are handled in src/viewer/renderers/html-frame.tsx.
-		'first-party pkg content mounted via srcdoc; AppBridge depends on same-origin',
-	],
+	// Empty by design. Package pages were the last holder of this exemption;
+	// they now mount at an opaque origin (`sandbox="allow-scripts"` + srcDoc,
+	// see `pkg-iframe-host.tsx`), with theme, AppBridge, iyke and app-lock all
+	// flowing over postMessage. No source may set `allow-same-origin` on a
+	// frame that renders content we did not author.
 ]);
 
 /** `sandbox="… allow-same-origin …"` as an actual attribute, not prose. */

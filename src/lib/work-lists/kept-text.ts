@@ -34,6 +34,16 @@ export function keptText<T>(key: string): T | null {
 	}
 }
 
+/** Call `cb` when another window or browser tab changed it. */
+export function onKeptText(key: () => string, cb: () => void): () => void {
+	// No key: the whole storage was cleared.
+	const heard = (e: StorageEvent) => {
+		if (e.key === null || e.key === PREFIX + key()) cb();
+	};
+	window.addEventListener('storage', heard);
+	return () => window.removeEventListener('storage', heard);
+}
+
 export function forgetText(key: string): void {
 	try {
 		localStorage.removeItem(PREFIX + key);

@@ -16,6 +16,7 @@
 // unchanged (D-09 rule 2).
 
 import { useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { cn } from '@/components/ui/utils';
 import { getLeafIdsInOrder } from '@/lib/panes/pane-reducer';
 import { usePaneStore } from '@/lib/panes/pane-store';
@@ -349,7 +350,8 @@ export function SeatMenu({
 	const left = Math.max(4, Math.min(x, vw - 244));
 	const top = Math.max(4, Math.min(y, vh - (items.length * 26 + 16)));
 
-	return (
+	// In the page: a pane keeps what floats in it to itself.
+	return createPortal(
 		<div
 			ref={ref}
 			role="menu"
@@ -399,6 +401,7 @@ export function SeatMenu({
 					</button>
 				)
 			)}
-		</div>
+		</div>,
+		document.body
 	);
 }

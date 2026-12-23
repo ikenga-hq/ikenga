@@ -13,6 +13,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@/lib/tauri-cmd', () => ({
 	dbQuery: vi.fn(),
 	dbExec: vi.fn(),
+	pkgDbQuery: vi.fn(),
+	pkgDbExec: vi.fn(),
 	pkgKernelStatus: vi.fn(),
 	pkgPreviewManifest: vi.fn(),
 	pkgContentHtml: vi.fn(),
@@ -21,12 +23,12 @@ vi.mock('@/lib/tauri-cmd', () => ({
 	pkgSidecarCall: vi.fn(),
 }));
 
-import { dbQuery, pkgKernelStatus, pkgPreviewManifest } from '@/lib/tauri-cmd';
+import { pkgDbQuery, pkgKernelStatus, pkgPreviewManifest } from '@/lib/tauri-cmd';
 import { dispatchHostCall, readSourceTables } from './pkg-iframe-host';
 
 const kernelStatus = vi.mocked(pkgKernelStatus);
 const previewManifest = vi.mocked(pkgPreviewManifest);
-const query = vi.mocked(dbQuery);
+const query = vi.mocked(pkgDbQuery);
 
 const PKG = 'com.ikenga.tasks';
 
@@ -59,7 +61,7 @@ describe('host.dbQuery (pkg-iframe read path)', () => {
 		const params = ['open'];
 		const res = await dispatchHostCall(PKG, 'host.dbQuery', { sql, params });
 
-		expect(query).toHaveBeenCalledWith(sql, params);
+		expect(query).toHaveBeenCalledWith(PKG, sql, params);
 		expect(res.isError).toBeUndefined();
 		expect(res.structuredContent).toEqual({ ok: true, rows: [{ id: 'task-1' }] });
 	});
@@ -71,7 +73,7 @@ describe('host.dbQuery (pkg-iframe read path)', () => {
 		const sql = 'SELECT t.id FROM tasks t JOIN sales_deals d ON d.task_id = t.id WHERE d.stage = ?';
 		const res = await dispatchHostCall(PKG, 'host.dbQuery', { sql, params: ['won'] });
 
-		expect(query).toHaveBeenCalledWith(sql, ['won']);
+		expect(query).toHaveBeenCalledWith(PKG, sql, ['won']);
 		expect(res.isError).toBeUndefined();
 	});
 
@@ -82,7 +84,7 @@ describe('host.dbQuery (pkg-iframe read path)', () => {
 		const sql = 'WITH recent AS (SELECT * FROM tasks) SELECT * FROM recent';
 		const res = await dispatchHostCall(PKG, 'host.dbQuery', { sql });
 
-		expect(query).toHaveBeenCalledWith(sql, []);
+		expect(query).toHaveBeenCalledWith(PKG, sql, []);
 		expect(res.isError).toBeUndefined();
 	});
 

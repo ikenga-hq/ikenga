@@ -114,11 +114,45 @@ impl TrustState {
     }
 }
 
+/// True if any path segment of `raw` is exactly `..` (a parent-directory
+/// traversal). Splits on both separators so a back-slash spelling can't slip
+/// one past on the forward-slash check.
+pub(crate) fn has_parent_traversal(raw: &str) -> bool {
+    raw.split(['/', '\\']).any(|seg| seg == "..")
+}
+
+/// True when `raw` stays within the package's own kernel-managed sandbox:
+/// it is exactly `$pkg_data` / `$pkg_install`, or that placeholder followed
+/// by a path separator, and it contains no `..` segment.
+///
+/// The separator requirement is load-bearing: a bare `starts_with` also
+/// accepts a *sibling* like `$pkg_install-lab/**` (prefix matches, but the
+/// grant lands next to the install dir, not inside it). Requiring the
+/// separator — or an exact match — confines the grant to the sandbox tree,
+/// and rejecting `..` stops `$pkg_data/../..` from climbing back out.
+pub(crate) fn is_sandbox_path(raw: &str) -> bool {
+    if has_parent_traversal(raw) {
+        return false;
+    }
+    for base in ["$pkg_data", "$pkg_install"] {
+        if raw == base {
+            return true;
+        }
+        if let Some(rest) = raw.strip_prefix(base) {
+            if rest.starts_with('/') || rest.starts_with('\\') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// True when this raw `fs.write` glob resolves to a path outside the pkg's
-/// `$pkg_data` sandbox. `$pkg_data` and `$pkg_install` are sandbox-aligned
-/// (kernel-managed); anything else (`$home`, absolute paths) is sensitive.
+/// sandbox. `$pkg_data` / `$pkg_install` (and paths genuinely under them) are
+/// sandbox-aligned; anything else (`$home`, absolute paths, a sibling of the
+/// install dir, or a `..` climb) is sensitive and must pass the trust prompt.
 pub(crate) fn fs_write_is_sensitive(raw: &str) -> bool {
-    !raw.starts_with("$pkg_data") && !raw.starts_with("$pkg_install")
+    !is_sandbox_path(raw)
 }
 
 /// Compute the sensitive-perms summary for a manifest. Only the fields that
@@ -231,4 +265,49 @@ pub fn check_shell_execute(
         command: command.into(),
         declared: shell_execute.join(","),
     })
+}
+
+#[cfg(test)]
+mod sandbox_path_tests {
+    use super::{fs_write_is_sensitive, has_parent_traversal, is_sandbox_path};
+
+    #[test]
+    fn genuine_sandbox_paths_are_not_sensitive() {
+        for raw in [
+            "$pkg_data",
+            "$pkg_install",
+            "$pkg_data/sessions/**",
+            "$pkg_install/dist",
+            "$pkg_data/tasks/**",
+        ] {
+            assert!(is_sandbox_path(raw), "{raw} should be inside the sandbox");
+            assert!(!fs_write_is_sensitive(raw), "{raw} should not prompt");
+        }
+    }
+
+    #[test]
+    fn a_sibling_of_the_install_dir_is_sensitive() {
+        // The prefix matches but the grant lands next to the sandbox, not in
+        // it, so it must be treated as outside and pass the trust prompt.
+        for raw in ["$pkg_install-lab/**", "$pkg_data-lab/**", "$pkg_installer/x"] {
+            assert!(!is_sandbox_path(raw), "{raw} must not count as inside");
+            assert!(fs_write_is_sensitive(raw), "{raw} must prompt");
+        }
+    }
+
+    #[test]
+    fn a_parent_climb_is_sensitive() {
+        for raw in ["$pkg_data/../..", "$pkg_install/../other/**", "$pkg_data/a/../../b"] {
+            assert!(has_parent_traversal(raw));
+            assert!(!is_sandbox_path(raw));
+            assert!(fs_write_is_sensitive(raw));
+        }
+    }
+
+    #[test]
+    fn paths_outside_the_sandbox_stay_sensitive() {
+        for raw in ["$home/**", "/etc/passwd", "~/.ssh/**"] {
+            assert!(fs_write_is_sensitive(raw));
+        }
+    }
 }

@@ -24,17 +24,19 @@ vi.mock('@/lib/access/rpc-requirements.gen', () => ({ RPC_REQUIREMENTS: h.reqs }
 
 import { sessionKey, useEditingStore } from '@/lib/editing/editing-store';
 import {
-	SAVE_OR_DISCARD_FIRST,
-	TRASH_UNAVAILABLE_MESSAGE,
-	TRASH_UNAVAILABLE_REASON,
+	baseName,
 	createFile,
 	createFolder,
+	dirOf,
 	filesMenuDisabled,
 	joinPath,
 	moveEntry,
 	nameError,
 	renameEntry,
 	resolveTarget,
+	SAVE_OR_DISCARD_FIRST,
+	TRASH_UNAVAILABLE_MESSAGE,
+	TRASH_UNAVAILABLE_REASON,
 	trashEntry,
 	trashServed,
 } from './file-ops';
@@ -228,6 +230,32 @@ describe('resolveTarget', () => {
 		expect(resolveTarget('/r/src', 'a.ts')).toEqual({ dir: '/r/src', name: 'a.ts' });
 		expect(resolveTarget('/r/src', './x/../y/a.ts')).toEqual({ dir: '/r/src/y', name: 'a.ts' });
 		expect(resolveTarget('/r', '/../a')).toHaveProperty('error');
+	});
+});
+
+describe('on Windows, however a path is spelled', () => {
+	it('splits, joins and keeps the top of a disk', () => {
+		expect(baseName('C:/p\\sub\\a.txt')).toBe('a.txt');
+		expect(dirOf('C:/p\\sub\\a.txt')).toBe('C:/p\\sub');
+		expect(dirOf('C:\\a.txt')).toBe('C:\\');
+		expect(joinPath('C:/p\\sub', 'b.txt')).toBe('C:/p\\sub\\b.txt');
+		expect(joinPath('C:\\', 'b.txt')).toBe('C:\\b.txt');
+	});
+
+	it('moves to another folder, and never a folder into itself', async () => {
+		h.fsRename.mockResolvedValue('C:\\p\\other\\a.txt');
+		await moveEntry('C:/p\\sub\\a.txt', 'C:/p\\other');
+		expect(h.fsRename).toHaveBeenCalledWith('C:/p\\sub\\a.txt', 'a.txt', 'C:/p\\other');
+		await expect(moveEntry('C:/p\\sub', '\\\\?\\C:\\p\\sub\\in')).rejects.toThrow('into itself');
+	});
+
+	it('renames in place, and by a path from there or from the top of the disk', () => {
+		expect(resolveTarget('C:/p\\sub', 'b.txt')).toEqual({ dir: 'C:/p\\sub', name: 'b.txt' });
+		expect(resolveTarget('C:/p\\sub', '../x/b.txt')).toEqual({ dir: 'C:/p/x', name: 'b.txt' });
+		expect(resolveTarget('C:/p\\sub', '/x/b.txt')).toEqual({ dir: 'C:/x', name: 'b.txt' });
+		expect(resolveTarget('C:/p\\sub', '../../b.txt')).toEqual({ dir: 'C:/', name: 'b.txt' });
+		expect(resolveTarget('C:/p', '../../x/b.txt')).toHaveProperty('error');
+		expect(resolveTarget('\\\\nas\\p\\a', '../b.txt')).toEqual({ dir: '//nas/p/', name: 'b.txt' });
 	});
 });
 

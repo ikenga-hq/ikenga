@@ -25,7 +25,7 @@ use tower::util::ServiceExt;
 use tower_http::services::ServeFile;
 
 use super::AppState;
-use crate::viewer_guard::{self, MountScope};
+use crate::viewer_guard::{self, MountScope, HTML_INJECT_MAX_BYTES};
 
 /// Iyke iframe bridge, bundled from `src/lib/iyke/iframe-bridge.entry.ts`.
 const IYKE_BRIDGE_JS: &str = include_str!("../../resources/iyke-iframe-bridge.js");
@@ -37,9 +37,6 @@ const ARTIFACT_INJECT_MARKER: &str = "<!-- ikenga-artifact-bridge-injected -->";
 
 /// `@ikenga/tokens` design tokens stylesheet.
 const IKENGA_TOKENS_CSS: &str = include_str!("../../resources/ikenga-tokens.css");
-
-/// Maximum size of HTML to buffer for injection (4 MiB).
-const HTML_INJECT_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 /// Content-Security-Policy for viewer-served responses.
 ///

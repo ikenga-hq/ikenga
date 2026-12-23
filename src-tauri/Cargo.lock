@@ -3152,7 +3152,7 @@ dependencies = [
 
 [[package]]
 name = "ikenga-desktop"
-version = "0.33.0"
+version = "0.34.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -3177,6 +3177,7 @@ dependencies = [
  "ipnet",
  "keyring",
  "libc",
+ "libsqlite3-sys",
  "log",
  "memchr",
  "mime_guess",
@@ -3191,6 +3192,7 @@ dependencies = [
  "rand 0.8.7",
  "regex",
  "reqwest 0.12.28",
+ "rfd",
  "ring",
  "rmp-serde",
  "rust-argon2 2.1.0",
@@ -3246,7 +3248,7 @@ dependencies = [
 
 [[package]]
 name = "ikenga-server"
-version = "0.33.0"
+version = "0.34.0"
 dependencies = [
  "anyhow",
  "clap",

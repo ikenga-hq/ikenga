@@ -41,6 +41,7 @@ import {
 import { ToastHost } from '@/components/ui/toast-host';
 import { useEffectiveMenu } from '@/lib/actions/store';
 import { resolveMenuItems } from '@/shell/menu/resolve';
+import { PkgSendConfirmHost } from '@/components/pkg/pkg-send-confirm';
 import { MenuRunNoticeHost } from '@/shell/menu/run-notice';
 import {
 	Fragment,
@@ -498,6 +499,9 @@ export function StatusBar() {
 			{/* WP-55: where a menu-run action's refusal / failure is shown (and
 			    the trust sheet it may open). Always in the frame, like this bar. */}
 			<MenuRunNoticeHost />
+			{/* The host's confirmation for a package typing a prompt into a running
+			    agent (`host.sendToActiveSession`). Always in the frame. */}
+			<PkgSendConfirmHost />
 			{/* General client toast (`toast()` from `@/lib/toast`) — works in the browser too. */}
 			<ToastHost />
 		</div>
