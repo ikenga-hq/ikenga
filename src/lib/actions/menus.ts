@@ -151,6 +151,7 @@ export const DEFAULT_MENUS: Readonly<Record<string, readonly DefaultMenuEntry[]>
 		i('pane.split-right'),
 		i('pane.split-down'),
 		i('pane.maximise'),
+		c('pane.move-to-window', 'own-window'),
 		S,
 		c('pane.back', 'history'),
 		c('pane.forward', 'history'),
