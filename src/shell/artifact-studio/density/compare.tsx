@@ -1,7 +1,7 @@
 // Two versions of a page side by side, and what is different between them.
 
 import { ArrowLeft, ArrowLeftRight, ChevronDown, X } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
 	DropdownMenu,
 	DropdownMenuContent,
@@ -26,6 +26,7 @@ import { InterruptedSwap } from '../interrupted-swap';
 import { pickRenderer } from '../renderers';
 import { StudioNotice } from '../studio-notice';
 import { useFileText } from '../use-file-text';
+import { useUnsavedText } from '../use-unsaved-text';
 import { useWide } from '../use-wide';
 import { useVersions, type VersionEntry, withoutEnding } from '../version-strip';
 import { type Swapped, samePath, takeIntoUse, undoSwap } from '../versions-swap';
@@ -51,7 +52,11 @@ export function StudioCompare({ paneId, a, b }: { paneId: string; a: string; b: 
 	const [busy, setBusy] = useState(false);
 	const [problem, setProblem] = useState<string | null>(null);
 	const [swapped, setSwapped] = useState<Swapped | null>(null);
-	const texts = { a: useFileText(a), b: useFileText(b) };
+	const drafts = { a: useUnsavedText(a), b: useUnsavedText(b) };
+	const files = { a: useFileText(a), b: useFileText(b) };
+	const shown = (s: 'a' | 'b') =>
+		drafts[s].text === null ? files[s] : { text: drafts[s].text, problem: null };
+	const texts = { a: shown('a'), b: shown('b') };
 
 	const show = (left: string, right: string) =>
 		replaceView(paneId, { kind: 'artifact-studio', path: left, density: 'compare', vs: right });
@@ -107,6 +112,7 @@ export function StudioCompare({ paneId, a, b }: { paneId: string; a: string; b: 
 				where={where}
 				paneId={paneId}
 				inUse={main !== null && samePath(main, path)}
+				unsaved={where === 'left' ? drafts.a : drafts.b}
 				listed={found.versions.find((v) => samePath(v.path, path))}
 				comments={found.openComments?.[path]}
 				now={now}
@@ -214,6 +220,7 @@ function Side({
 	where,
 	paneId,
 	inUse,
+	unsaved,
 	listed,
 	comments,
 	now,
@@ -226,6 +233,7 @@ function Side({
 	where: 'left' | 'right';
 	paneId: string;
 	inUse: boolean;
+	unsaved: ReturnType<typeof useUnsavedText>;
 	listed: VersionEntry | undefined;
 	comments: number | undefined;
 	now: number;
@@ -236,7 +244,11 @@ function Side({
 	use: { run: () => void; not: string | null; busy: boolean } | null;
 }) {
 	const { Component } = pickRenderer(path);
+	const { text } = unsaved;
+	const page = useMemo(() => ({ text }), [text]);
 	const facts = [
+		text !== null && 'With your unsaved edits',
+		unsaved.elsewhere && 'As saved: it has unsaved edits in another pane',
 		inUse && 'In use',
 		listed && listed.modifiedMs > 0 && `Changed ${onDay(listed.modifiedMs, now)}`,
 		comments ? plural(comments, 'open comment') : null,
@@ -287,7 +299,7 @@ function Side({
 			</div>
 			{use?.not && <p className="text-xs text-muted-foreground">{use.not}</p>}
 			<div className="min-h-0 flex-1 overflow-hidden rounded-[var(--radius-md)] border border-border bg-[var(--bg-sunken)]">
-				<Component path={path} paneId={paneId} density="compare" source="pane" />
+				<Component path={path} paneId={paneId} density="compare" source="pane" unsaved={page} />
 			</div>
 		</section>
 	);

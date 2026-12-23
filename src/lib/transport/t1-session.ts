@@ -13,9 +13,13 @@
  * the tab holds is dropped. A desktop window (Tauri) never asks, and a T0
  * tab behaves exactly as before.
  *
- * This module has no imports, so the boot path can load it before the
- * transport picks a backend.
+ * This module imports only `./host-name`, which imports nothing, so the boot
+ * path can load it before the transport picks a backend.
  */
+
+import { hostName, unreachable } from './host-name';
+
+export { unreachable };
 
 /** `GET /auth/me`. The display name comes from here, not from `os_username`
  *  (§5 row 7). */
@@ -25,19 +29,9 @@ export interface AuthMe {
 	is_admin: boolean;
 }
 
-/** This server, by name. */
-const host = () => (typeof window === 'undefined' ? 'the server' : window.location.hostname);
-
-/** Why a request got no answer at all. */
-export function unreachable(): string {
-	return typeof navigator !== 'undefined' && navigator.onLine === false
-		? 'You’re offline.'
-		: `Couldn’t reach ${host()}. It may be off, asleep or restarting.`;
-}
-
 /** An answer that says nothing about what was typed. */
 export function serverFailed(status: number): string {
-	return `Something went wrong on ${host()} (HTTP ${status}). Try again in a moment.`;
+	return `Something went wrong on ${hostName()} (HTTP ${status}). Try again in a moment.`;
 }
 
 export type SignInResult =

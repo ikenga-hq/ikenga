@@ -288,6 +288,7 @@ describe('InvitePage', () => {
 		window.history.replaceState(null, '', '/remote/invite');
 		render(<InvitePage />);
 		expect(await screen.findByRole('heading', { name: 'This link isn’t complete' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Open Ikenga' })).toBeTruthy();
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 });

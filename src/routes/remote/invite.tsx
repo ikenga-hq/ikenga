@@ -279,6 +279,8 @@ export function InvitePage() {
 					at: 'page',
 					title: 'This link isn’t complete',
 					text: 'Part of it is missing. Open the whole link you were sent, or ask for it again.',
+					// This page covers the app, so there is always a way out.
+					go: 'app',
 				},
 			});
 			return;

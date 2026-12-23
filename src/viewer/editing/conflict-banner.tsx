@@ -23,6 +23,8 @@ export interface ConflictBannerProps {
 	names: { mine: string; theirs: string } | null;
 	/** What to know before a copy is made. */
 	warning?: ReactNode;
+	/** Both as pages, where the file is one. */
+	pages?: { shown: boolean; toggle: () => void };
 	/** Use one, and keep the other under its name. */
 	onKeepBoth: (use: 'mine' | 'theirs') => void;
 	onKeepMine: () => void;
@@ -42,6 +44,7 @@ export function ConflictBanner({
 	at = null,
 	names,
 	warning,
+	pages,
 	onKeepBoth,
 	onKeepMine,
 	onLoadTheirs,
@@ -116,6 +119,19 @@ export function ConflictBanner({
 							{names && ` as ${names.theirs}`}
 						</SmallButton>
 						<span className="flex flex-wrap gap-x-1">
+							{pages && (
+								<SmallButton
+									quiet
+									aria-expanded={pages.shown}
+									onClick={() => {
+										// They say it in words, and need the room.
+										setShowDiff(pages.shown);
+										pages.toggle();
+									}}
+								>
+									{pages.shown ? 'Hide both pages' : 'Show both pages'}
+								</SmallButton>
+							)}
 							<SmallButton quiet onClick={() => setShowDiff((v) => !v)} aria-expanded={showDiff}>
 								{showDiff ? 'Hide what differs' : 'Show what differs'}
 							</SmallButton>

@@ -46,7 +46,11 @@ pub const SECTION_NAMES: [&str; 9] = [
     "about",
 ];
 
+/// What a project's file may not set for whoever opens it. A project can come
+/// from someone else, so what a terminal starts with is among them.
 pub const PERSONAL_ONLY_FIELDS: &[&str] = &[
+    "engines.defaultShellId",
+    "engines.customShellProfiles",
     "workspace.userName",
     "workspace.claudeBrowserMode",
     "workspace.claudeWatchEnabled",
