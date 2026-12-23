@@ -206,7 +206,7 @@ pub async fn page_copy_put_back(
     id: String,
     name: String,
 ) -> Result<String, String> {
-    page_copy::put_back(&place(&app, &db, &root).await?, &id, &name).await
+    copies::put_back_as_new(&place(&app, &db, &root).await?, &id, &name).await
 }
 
 #[tauri::command]

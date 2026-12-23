@@ -207,7 +207,7 @@ pub(super) async fn page_copy_put_back(state: &AppState, args: &Value) -> RpcRes
     let r = async {
         let id: String = targ(args, &["id"])?;
         let name: String = targ(args, &["name"])?;
-        page_copy::put_back(&place(state, args).await?, &id, &name).await
+        copies::put_back_as_new(&place(state, args).await?, &id, &name).await
     }
     .await;
     respond("page_copy_put_back", r)
