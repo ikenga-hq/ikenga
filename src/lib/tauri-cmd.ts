@@ -1369,6 +1369,25 @@ export async function viewerServe(rootDir: string, filePath: string): Promise<Vi
 	return invoke('viewer_serve', { rootDir, filePath });
 }
 
+/**
+ * Show the page `filePath` with `text` that isn't saved, as `viewerServe` shows
+ * the saved one. Allowed where the file may be written. With `token`: keep that
+ * one open, with new text if there is any. It ends 90 s after the last call, or
+ * with `viewerStop`.
+ */
+export async function viewerDraft(
+	rootDir: string,
+	filePath: string,
+	what: { text?: string; token?: string }
+): Promise<ViewerHandle> {
+	return invoke('viewer_draft', {
+		rootDir,
+		filePath,
+		text: what.text ?? null,
+		token: what.token ?? null,
+	});
+}
+
 export async function viewerStop(token: string): Promise<void> {
 	return invoke('viewer_stop', { token });
 }

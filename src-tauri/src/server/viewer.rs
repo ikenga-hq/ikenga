@@ -25,6 +25,7 @@ use tower::util::ServiceExt;
 use tower_http::services::ServeFile;
 
 use super::AppState;
+use crate::viewer_draft::{Draft, Drafts};
 use crate::viewer_guard::{self, MountScope, HTML_INJECT_MAX_BYTES};
 
 /// Iyke iframe bridge, bundled from `src/lib/iyke/iframe-bridge.entry.ts`.
@@ -61,11 +62,13 @@ connect-src 'self'";
 /// URL path prefix for viewer routes.
 pub const VIEWER_PATH_PREFIX: &str = "/__viewer";
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ViewerMount {
     pub root: PathBuf,
     /// What the mount may serve under `root` (see [`viewer_guard`]).
     pub scope: MountScope,
+    /// One of its files with unsaved text ([`crate::viewer_draft`]).
+    pub draft: Option<Draft>,
 }
 
 /// A mount idle for this long is dropped (its URL stops working). Every served
@@ -86,6 +89,7 @@ struct MountEntry {
 pub struct ViewerService {
     mounts: Arc<DashMap<String, MountEntry>>,
     ttl: Duration,
+    pub drafts: Drafts,
 }
 
 impl Default for ViewerService {
@@ -103,6 +107,7 @@ impl ViewerService {
         Self {
             mounts: Arc::new(DashMap::new()),
             ttl,
+            drafts: Drafts::default(),
         }
     }
 
@@ -123,10 +128,7 @@ impl ViewerService {
         principal_id: Option<uuid::Uuid>,
     ) -> (String, String) {
         self.sweep();
-        let token = match principal_id {
-            Some(pid) => format!("{}_{}", pid.simple(), random_token_hex(24)),
-            None => random_token_hex(32),
-        };
+        let token = new_token(principal_id);
         self.mounts.insert(
             token.clone(),
             MountEntry {
@@ -176,7 +178,7 @@ impl ViewerService {
     pub fn has_token(&self, token: &str) -> bool {
         let expired = match self.mounts.get(token) {
             Some(m) => m.last_used.elapsed() >= self.ttl,
-            None => return false,
+            None => return self.drafts.get(token).is_some(),
         };
         if expired {
             self.mounts.remove(token);
@@ -186,6 +188,13 @@ impl ViewerService {
 
     /// The mount behind `token`, refreshing its idle clock.
     pub fn get_mount(&self, token: &str) -> Option<ViewerMount> {
+        if let Some(draft) = self.drafts.get(token) {
+            return Some(ViewerMount {
+                root: draft.root.clone(),
+                scope: draft.scope.clone(),
+                draft: Some(draft),
+            });
+        }
         let expired = {
             let mut m = self.mounts.get_mut(token)?;
             if m.last_used.elapsed() >= self.ttl {
@@ -195,6 +204,7 @@ impl ViewerService {
                 return Some(ViewerMount {
                     root: m.root.clone(),
                     scope: m.scope.clone(),
+                    draft: None,
                 });
             }
         };
@@ -202,6 +212,14 @@ impl ViewerService {
             self.mounts.remove(token);
         }
         None
+    }
+}
+
+/// See [`ViewerService::register`] for what the prefix is for.
+pub(crate) fn new_token(principal_id: Option<uuid::Uuid>) -> String {
+    match principal_id {
+        Some(pid) => format!("{}_{}", pid.simple(), random_token_hex(24)),
+        None => random_token_hex(32),
     }
 }
 
@@ -490,12 +508,20 @@ async fn serve_mount_file(
         if is_html_file {
             // HTML is always the injected document (200, never a byte range of
             // the raw file), so GET and HEAD describe the same representation.
-            let too_big = tokio::fs::metadata(&target)
-                .await
-                .map(|m| m.len() as usize > HTML_INJECT_MAX_BYTES)
-                .unwrap_or(true);
+            let unsaved = mount.draft.as_ref().filter(|d| d.file == target);
+            let too_big = match unsaved {
+                Some(d) => d.text.len() > HTML_INJECT_MAX_BYTES,
+                None => tokio::fs::metadata(&target)
+                    .await
+                    .map(|m| m.len() as usize > HTML_INJECT_MAX_BYTES)
+                    .unwrap_or(true),
+            };
             if !too_big {
-                if let Ok(bytes) = tokio::fs::read(&target).await {
+                let bytes = match unsaved {
+                    Some(d) => Ok(d.text.to_vec()),
+                    None => tokio::fs::read(&target).await,
+                };
+                if let Ok(bytes) = bytes {
                     let out = match std::str::from_utf8(&bytes) {
                         Ok(html) => inject_iyke_bridge(&inject_artifact_bridge(html)).into_bytes(),
                         Err(_) => bytes,
@@ -524,9 +550,13 @@ async fn serve_mount_file(
     let (mut parts, body) = resp.into_parts();
 
     // Headers common to all responses.
+    let cache = match mount.draft {
+        Some(_) => "no-store",
+        None => "no-cache",
+    };
     parts
         .headers
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     parts.headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -904,6 +934,133 @@ mod tests {
             .get("GET", &format!("/__viewer/{token}/index.html"), &[])
             .await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
+    }
+
+    /// The unsaved page gets exactly what the saved one gets, but for the text
+    /// and `no-store`; and it ends when it is stopped.
+    #[tokio::test]
+    async fn a_draft_is_served_as_the_saved_page_is() {
+        let f = fixture();
+        let dir = f.root.join("site");
+        fs::create_dir_all(&dir).unwrap();
+        let page = dir.join("a.html");
+        fs::write(&page, "<head></head><p>saved</p>").unwrap();
+        fs::write(dir.join("a.css"), "a{}").unwrap();
+        let args = |more: serde_json::Value| {
+            let mut v =
+                json!({ "rootDir": dir.to_string_lossy(), "filePath": page.to_string_lossy() });
+            v.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            v
+        };
+        let v = f
+            .rpc(
+                "viewer_draft",
+                args(json!({ "text": "<head></head><p>UNSAVED</p>" })),
+            )
+            .await;
+        assert_eq!(v["ok"], true, "{v}");
+        let draft = v["data"]["token"].as_str().unwrap().to_string();
+        assert!(draft.len() >= 48);
+        assert_eq!(v["data"]["url"], format!("/__viewer/{draft}/"));
+        let saved = f.mount_for(&dir, &page).await;
+
+        let host = [("host", "localhost:5173")];
+        for method in ["GET", "HEAD"] {
+            let get = |t: String| {
+                let (f, host) = (&f, &host);
+                async move { f.get(method, &format!("/__viewer/{t}/a.html"), host).await }
+            };
+            let (_, mut of_saved, _) = get(saved.clone()).await;
+            let (st, mut of_draft, body) = get(draft.clone()).await;
+            assert_eq!(st, StatusCode::OK);
+            assert_eq!(of_draft.remove("cache-control").unwrap(), "no-store");
+            of_saved.remove("cache-control");
+            for h in [&mut of_saved, &mut of_draft] {
+                h.remove("content-length");
+            }
+            assert_eq!(of_draft, of_saved);
+            assert_eq!(of_saved["referrer-policy"], "no-referrer");
+            let body = String::from_utf8(body).unwrap();
+            assert_eq!(body.contains("UNSAVED"), method == "GET");
+            assert!(!body.contains("<p>saved"));
+        }
+        let (_, h, css) = f
+            .get("GET", &format!("/__viewer/{draft}/a.css"), &host)
+            .await;
+        assert_eq!(
+            (&css[..], &h["cache-control"]),
+            (&b"a{}"[..], &HeaderValue::from_static("no-store"))
+        );
+
+        // New text at the same address; asking to keep it leaves the text.
+        for more in [
+            json!({ "token": draft, "text": "NEWER" }),
+            json!({ "token": draft }),
+        ] {
+            let v = f.rpc("viewer_draft", args(more)).await;
+            assert_eq!(v["data"]["token"], draft, "{v}");
+            let (_, _, body) = f
+                .get("GET", &format!("/__viewer/{draft}/a.html"), &host)
+                .await;
+            assert!(String::from_utf8(body).unwrap().contains("NEWER"));
+        }
+        assert_eq!(
+            fs::read_to_string(&page).unwrap(),
+            "<head></head><p>saved</p>"
+        );
+
+        f.rpc("viewer_stop", json!({ "token": draft })).await;
+        let (st, _, _) = f
+            .get("GET", &format!("/__viewer/{draft}/a.html"), &host)
+            .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        let v = f.rpc("viewer_draft", args(json!({ "token": draft }))).await;
+        assert_eq!(v["ok"], false, "an ended one isn't brought back: {v}");
+    }
+
+    #[tokio::test]
+    async fn a_draft_is_refused_outside_the_allowlist_too_large_and_too_many() {
+        let f = fixture();
+        let page = f.root.join("a.html");
+        fs::write(&page, "x").unwrap();
+        let ask = |root: PathBuf, file: PathBuf, text: String| {
+            let f = &f;
+            async move {
+                f.rpc(
+                    "viewer_draft",
+                    json!({ "rootDir": root.to_string_lossy(), "filePath": file.to_string_lossy(), "text": text }),
+                )
+                .await
+            }
+        };
+        let data = f.root.join("data");
+        fs::write(data.join("page.html"), "x").unwrap();
+        for (root, file) in [
+            (PathBuf::from("/etc"), PathBuf::from("/etc/hostname")),
+            (data.clone(), data.join("page.html")),
+            (f.root.clone(), f.root.join("missing.html")),
+        ] {
+            let v = ask(root, file, "SECRET-TEXT".into()).await;
+            assert_eq!(v["ok"], false, "{v}");
+            assert!(!v.to_string().contains("SECRET-TEXT"), "{v}");
+        }
+        let v = ask(
+            f.root.clone(),
+            page.clone(),
+            "x".repeat(crate::viewer_draft::MAX_BYTES + 1),
+        )
+        .await;
+        assert!(v["error"].as_str().unwrap().contains("over 10 MB"), "{v}");
+        for _ in 0..4 {
+            assert_eq!(
+                ask(f.root.clone(), page.clone(), "x".into()).await["ok"],
+                true
+            );
+        }
+        let v = ask(f.root.clone(), page, "x".into()).await;
+        assert!(v["error"].as_str().unwrap().contains("Too many"), "{v}");
     }
 
     #[tokio::test]

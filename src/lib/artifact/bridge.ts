@@ -446,6 +446,24 @@ function setupHostBridge(themeHandle: ThemeHandle): void {
 		textClickHandler = null;
 	}
 
+	/** The page is still being read when this comes, and its pictures and what
+	 *  its scripts draw make it longer later. Whoever scrolls meanwhile wins. */
+	function goBackTo(x: number, y: number): void {
+		let theirs = false;
+		const stop = () => {
+			theirs = true;
+		};
+		const go = () => {
+			if (!theirs) window.scrollTo({ left: x, top: y, behavior: 'instant' });
+		};
+		for (const kind of ['wheel', 'touchstart', 'keydown', 'pointerdown']) {
+			window.addEventListener(kind, stop, { once: true, passive: true, capture: true });
+		}
+		if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go);
+		else go();
+		if (document.readyState !== 'complete') window.addEventListener('load', go);
+	}
+
 	function stopPinWatch(): void {
 		watchingSelectors = [];
 		ro?.disconnect();
@@ -587,6 +605,10 @@ function setupHostBridge(themeHandle: ThemeHandle): void {
 				stopPinWatch();
 				return;
 			}
+			case 'scroll-to': {
+				goBackTo(m.x, m.y);
+				return;
+			}
 			case 'capture': {
 				let el: Element | null = null;
 				try {
@@ -706,6 +728,19 @@ function setupHostBridge(themeHandle: ThemeHandle): void {
 			});
 		},
 		true
+	);
+
+	let scrolling: ReturnType<typeof setTimeout> | undefined;
+	window.addEventListener(
+		'scroll',
+		() => {
+			clearTimeout(scrolling);
+			scrolling = setTimeout(
+				() => postToHost({ kind: 'scrolled', x: window.scrollX, y: window.scrollY }),
+				100
+			);
+		},
+		{ passive: true }
 	);
 
 	// Send ready so the host can forward its theme and any armed modes.

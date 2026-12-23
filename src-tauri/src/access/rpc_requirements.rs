@@ -73,6 +73,8 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     // Viewer mount management (gap audit rank 8).
     ("viewer_serve", req!(shared[Files])),
     ("viewer_stop", req!(shared[Files])),
+    // Text that isn't saved yet: for who may save it.
+    ("viewer_draft", req!(shared[Files, Dispatch])),
     // ── fs write (P-2: files + dispatch) ──
     ("fs_write", req!(shared[Files, Dispatch])),
     ("fs_trash", req!(shared[Files, Dispatch])),

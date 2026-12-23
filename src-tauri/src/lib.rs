@@ -62,6 +62,7 @@ pub mod server;
 pub mod transcript;
 // What a viewer preview mount may serve (root bound, single-file mode, credential
 // denylist). Pure path logic shared by the daemon and the desktop viewer server.
+pub mod viewer_draft;
 pub mod viewer_guard;
 
 // --- Desktop facades over the headless `server::shared` substrate ---
