@@ -91,6 +91,19 @@ it('offers no choice where there is none, and says what is true', async () => {
 	expect(screen.getByText('Stays signed in until you sign out.')).toBeTruthy();
 });
 
+it('starts on what is chosen, so a second Enter signs nobody out', async () => {
+	h.now = { choice: 'ask', canChoose: true };
+	show();
+	screen.getByRole('button', { name: 'Sign-in for this page' }).focus();
+	const user = userEvent.setup();
+	await user.keyboard('{Enter}{Enter}');
+	await waitFor(() =>
+		expect(document.activeElement).toBe(screen.getByRole('radio', { name: /^Ask each time/ }))
+	);
+	await user.keyboard('{Enter}');
+	expect(h.clear).not.toHaveBeenCalled();
+});
+
 it('leaves all of it to the person', async () => {
 	await open();
 	for (const el of [...screen.getAllByRole('radio'), screen.getByText('Sign out now')]) {

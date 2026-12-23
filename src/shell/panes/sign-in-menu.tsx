@@ -3,7 +3,7 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, LogOut } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { IconButton } from '@/components/ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { signInAnswered } from '@/components/pkg/sign-in-question';
@@ -73,8 +73,15 @@ function SignIn({ pkgId, paneId, onDone }: { pkgId: string; paneId: PaneId; onDo
 				? `You are still signed in: ${said(signOut.error)}`
 				: null;
 	const chosen = choose.isPending ? choose.variables : now.data?.choice;
+	// The focus starts on what is chosen. Nothing can be pressed before that is
+	// known: it would start on "Sign out now", and a second Enter would do it.
+	const box = useRef<HTMLDivElement>(null);
+	const known = !now.isPending;
+	useEffect(() => {
+		if (known) box.current?.querySelector<HTMLInputElement>('input:checked')?.focus();
+	}, [known]);
 	return (
-		<div className="flex flex-col">
+		<div ref={box} className="flex flex-col">
 			<h4 className="m-0 mb-1 font-semibold">Sign-in for this page</h4>
 			{now.data?.canChoose ? (
 				<fieldset className="m-0 flex flex-col border-0 p-0" disabled={choose.isPending}>
@@ -107,7 +114,7 @@ function SignIn({ pkgId, paneId, onDone }: { pkgId: string; paneId: PaneId; onDo
 			<button
 				type="button"
 				{...personOnly}
-				disabled={signOut.isPending}
+				disabled={!known || signOut.isPending}
 				onClick={() => signOut.mutate()}
 				className="mt-1 flex min-h-[34px] items-center gap-2.5 border-0 border-t border-solid border-border bg-transparent px-0 pt-1.5 text-left outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
 			>
