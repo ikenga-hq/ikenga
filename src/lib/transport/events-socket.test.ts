@@ -306,4 +306,21 @@ describe('events-socket client', () => {
 			await expect(h.client.ping()).rejects.toMatchObject({ reason: 'unsupported' });
 		});
 	});
+
+	it('says the connection is down once it had one, and until it is back', () => {
+		const h = harness();
+		const stop = h.client.listen('settings://changed', () => {});
+		// A server without this channel isn't a server that is down.
+		h.sockets[0].drop();
+		expect(connectionStateStore.get().state).toBe('connected');
+		vi.advanceTimersByTime(1000);
+		h.sockets[1].open();
+		h.sockets[1].drop();
+		expect(connectionStateStore.get().state).toBe('reconnecting');
+		expect(connectionStateStore.retryNow()).toBe(true);
+		expect(h.sockets).toHaveLength(3);
+		h.sockets[2].open();
+		expect(connectionStateStore.get().state).toBe('connected');
+		void Promise.resolve(stop).then((off) => off());
+	});
 });

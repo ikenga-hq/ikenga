@@ -77,12 +77,16 @@ export type HostToChildMessage =
 	| { kind: 'resolve-pins'; requestId: string; selectors: string[] }
 	| { kind: 'watch-pins'; selectors: string[] }
 	| { kind: 'unwatch-pins' }
+	/** Back to where it was, after the page was loaded again. */
+	| { kind: 'scroll-to'; x: number; y: number }
 	| { kind: 'capture'; requestId: string; selector: string };
 
 /** Messages sent from the child iframe to the host. */
 export type ChildToHostMessage =
 	| { kind: 'ready' }
 	| { kind: 'pong' }
+	/** Where the page is scrolled to now. */
+	| { kind: 'scrolled'; x: number; y: number }
 	| { kind: 'pick'; payload: PickPayload }
 	| { kind: 'hover'; rect: SerializedRect | null }
 	| { kind: 'comment-pick'; payload: PickPayload }
