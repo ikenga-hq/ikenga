@@ -970,7 +970,7 @@ async fn passcode_post(
     Outcome::Done(passcode_form(
         gate,
         token,
-        Some("That passcode isn't right."),
+        Some("That passcode isn’t right."),
         StatusCode::OK,
     ))
 }
@@ -1259,9 +1259,13 @@ pub(crate) fn not_available() -> Response {
     static HTML: OnceLock<String> = OnceLock::new();
     let html = HTML.get_or_init(|| {
         render(
-            "Link not available",
-            "<h1>This link isn&#39;t available</h1><p>It may have expired, been turned off, \
-             or the file may have moved. Ask the person who sent it for a new one.</p>",
+            "Link doesn’t work",
+            &small_page(
+                None,
+                "This link doesn’t work any more",
+                "<p>It may have expired or been turned off, or the file may have moved. \
+                 Ask the person who sent it for a new one.</p>",
+            ),
         )
     });
     page_response(StatusCode::NOT_FOUND, html.clone())
@@ -1271,8 +1275,12 @@ fn slow_down() -> Response {
     page_response(
         StatusCode::TOO_MANY_REQUESTS,
         render(
-            "Slow down",
-            "<h1>Too many tries</h1><p>Please wait a few minutes, then try again.</p>",
+            "Too many tries",
+            &small_page(
+                None,
+                "Too many tries",
+                "<p>Wait a few minutes, then try again.</p>",
+            ),
         ),
     )
 }
@@ -1282,7 +1290,11 @@ fn busy() -> Response {
         StatusCode::SERVICE_UNAVAILABLE,
         render(
             "Busy",
-            "<h1>Busy right now</h1><p>Try again in a minute.</p>",
+            &small_page(
+                None,
+                "This server is busy",
+                "<p>Try again in a minute.</p>",
+            ),
         ),
     )
 }
@@ -1292,8 +1304,12 @@ fn locked() -> Response {
         StatusCode::FORBIDDEN,
         render(
             "Link locked",
-            "<h1>This link is locked for a while</h1><p>Too many wrong passcodes were \
-             tried. Try again later, or ask the person who sent it.</p>",
+            &small_page(
+                None,
+                "This link is locked for a while",
+                "<p>Too many wrong passcodes were tried. Try again later, or ask the person \
+                 who sent it.</p>",
+            ),
         ),
     )
 }
@@ -1320,30 +1336,43 @@ fn passcode_form(
     status: StatusCode,
 ) -> Response {
     let error = error
-        .map(|e| format!("<p class=\"error\" role=\"alert\">{}</p>", escape(e)))
+        .map(|e| {
+            (
+                " aria-invalid=\"true\" aria-describedby=\"problem\"",
+                format!(
+                    "<p id=\"problem\" class=\"error\" role=\"alert\">{}</p>",
+                    escape(e)
+                ),
+            )
+        })
         .unwrap_or_default();
-    let inner = format!(
-        "<h1>This file needs a passcode</h1>{from}{error}\
+    let (invalid, error) = error;
+    let form = format!(
+        "<p>Ask the person who sent you the link.</p>\
          <form method=\"post\" action=\"/s/{t}\">\
          <label for=\"passcode\">Passcode</label>\
          <input id=\"passcode\" name=\"passcode\" type=\"password\" autocomplete=\"off\" \
-         required maxlength=\"{max}\" autofocus>\
-         <button type=\"submit\">Open</button></form>",
-        from = shared_from(gate),
+         required maxlength=\"{max}\" autofocus{invalid}>{error}\
+         <button type=\"submit\">Open</button></form>\
+         <p class=\"note\">After too many wrong tries, the link locks for a while.</p>",
         t = escape(token),
         max = links::PASSCODE_MAX_CHARS,
     );
+    let inner = small_page(gate.public_host.as_deref(), "This file has a passcode", &form);
     page_response(
         status,
         render_with_referrer("Passcode needed", &inner, "same-origin"),
     )
 }
 
-fn shared_from(gate: &LinkGate) -> String {
-    gate.public_host
-        .as_deref()
-        .map(|h| format!("<p class=\"meta\">Shared from {}.</p>", escape(h)))
-        .unwrap_or_default()
+/// A page of a few words: where it is from (only for a link that works), what
+/// it says, and `body` (already escaped).
+fn small_page(host: Option<&str>, title: &str, body: &str) -> String {
+    let from = host.map(|h| format!(" on {}", escape(h))).unwrap_or_default();
+    format!(
+        "<div class=\"small\"><p class=\"from\">Ikenga{from}</p><h1>{}</h1>{body}</div>",
+        escape(title)
+    )
 }
 
 /// The file variant (§5.1): name, size, origin and expiry, the preview, the
@@ -1353,13 +1382,13 @@ fn file_page(gate: &LinkGate, token: &str, row: &LinkRow) -> Response {
     let name = escape(&clean);
     let t = escape(token);
     let expiry = match row.expires_at {
-        Some(ms) => format!("Expires {} (UTC).", human_date(ms)),
-        None => "Does not expire.".to_string(),
+        Some(ms) => format!("This link stops working on {} (UTC).", human_date(ms)),
+        None => "This link works until it is turned off.".to_string(),
     };
     let from = gate
         .public_host
         .as_deref()
-        .map(|h| format!(" Shared from {}.", escape(h)))
+        .map(|h| format!(", shared from {}", escape(h)))
         .unwrap_or_default();
     let download = format!("<a class=\"button\" href=\"/s/{t}/download\" download>Download</a>");
     let preview = match PreviewKind::parse(&row.preview_kind) {
@@ -1379,8 +1408,14 @@ fn file_page(gate: &LinkGate, token: &str, row: &LinkRow) -> Response {
         Some(PreviewKind::None) | None => String::new(),
     };
     let inner = format!(
-        "<h1>{name}</h1><p class=\"meta\">{size}.{from} {expiry}</p>{preview}<p>{download}</p>",
+        "<header><div><h1>{name}</h1><p>{size}{from}. {may}</p></div>\
+         {download}</header>{preview}<p class=\"note\">{expiry}</p>",
         size = human_size(row.size_at_create),
+        may = if preview.is_empty() {
+            "You can download it."
+        } else {
+            "You can look at it, not change it."
+        },
     );
     page_response(StatusCode::OK, render(&clean, &inner))
 }
@@ -1434,19 +1469,37 @@ fn markdown_response(name: &str, html: String) -> Response {
 // ─── the template ───────────────────────────────────────────────────────────
 
 /// The page's one inline style; the CSP allows exactly its hash.
-const STYLE: &str = "body{margin:0;font:16px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;\
-background:#f6f4f0;color:#1d1b18}main{max-width:44rem;margin:0 auto;padding:2rem 1.25rem}\
-h1{font-size:1.25rem;margin:0 0 .25rem;overflow-wrap:anywhere}p{margin:.5rem 0}\
-.meta{color:#5d574e;font-size:.9rem}.error{color:#9b2c1f}\
-.preview{margin:1.25rem 0;background:#fff;border:1px solid #ddd6cb;border-radius:8px;overflow:hidden}\
+/// The colours are the app's own (Dusk Wood, light and dark).
+const STYLE: &str = "*{box-sizing:border-box}\
+body{margin:0;font:13px/1.6 Inter,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;\
+background:#f7f5f3;color:#2e2219}\
+main{max-width:46rem;min-height:100vh;margin:0 auto;padding:2rem 1rem;display:flex;\
+flex-direction:column}\
+.small{width:100%;max-width:390px;margin:auto}\
+h1{font:500 28px/1.2 Fraunces,Georgia,'Times New Roman',serif;letter-spacing:-.01em;\
+margin:0;overflow-wrap:anywhere}\
+p{margin:0;color:#6f6053}.from{margin:0 0 .5rem}h1+p{margin:.75rem 0 0}\
+header{display:flex;flex-wrap:wrap;gap:.75rem 1rem;align-items:flex-start}\
+header div{flex:1 1 16rem;min-width:0}header h1{font-size:22px}header h1+p{margin:.25rem 0 0}\
+.note{font-size:12px;margin:1rem 0 0}.error{font-size:12px;color:#723020;margin:.375rem 0 0}\
+form{margin:1rem 0 0}label{display:block;font-weight:500}\
+input{font:inherit;font-size:16px;color:inherit;width:100%;height:40px;padding:0 .75rem;\
+margin:.375rem 0 0;border:1px solid #86796e;border-radius:6px;background:#fbfaf9}\
+input[aria-invalid]{border-color:#8d3321}\
+.button,button{display:inline-flex;align-items:center;height:36px;padding:0 .875rem;\
+border-radius:4px;font:inherit;font-weight:500;text-decoration:none;cursor:pointer}\
+.button{border:1px solid #86796e;background:#e7e4e0;color:inherit}\
+button{margin:1rem 0 0;border:1px solid transparent;background:#824a2b;color:#fcfaf8}\
+:focus-visible{outline:2px solid #824a2b;outline-offset:2px}\
+.preview{margin:1rem 0 0;background:#fff;border:1px solid #d0c8be;border-radius:8px;\
+overflow:hidden}.preview p{padding:1rem}\
 .preview img{display:block;max-width:100%;height:auto;margin:0 auto}\
 .preview object,.preview iframe{display:block;width:100%;height:75vh;border:0}\
-.button,button{display:inline-block;padding:.6rem 1rem;border-radius:6px;border:0;background:#3b2f22;\
-color:#fff;text-decoration:none;font:inherit;cursor:pointer}\
-label{display:block;margin-top:1rem}input{font:inherit;padding:.55rem .7rem;border:1px solid #bdb3a4;\
-border-radius:6px;width:100%;box-sizing:border-box;margin:.5rem 0 1rem}\
-@media (prefers-color-scheme:dark){body{background:#181613;color:#ece7df}.meta{color:#a89f92}\
-.preview{background:#222;border-color:#3a352e}input{background:#222;color:#ece7df;border-color:#4a443b}}";
+@media (prefers-color-scheme:dark){body{background:#0c0a08;color:#ede8de}p{color:#9b9082}\
+.error{color:#df9280}input{background:#080605;border-color:#7e756a}\
+input[aria-invalid]{border-color:#d6715c}\
+.button{background:#1f1c19;border-color:#7e756a}:focus-visible{outline-color:#ede8de}\
+.preview{background:#141110;border-color:#2c2621}}";
 
 /// The whole document around `inner` (already escaped). No script, no app
 /// asset, no manifest, no service worker (§5.3).

@@ -12,9 +12,13 @@
 
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 
+import { Field, hostName, OutsidePage, WideButton, Working } from '@/components/ui/outside-page';
+import { PanelButton } from '@/components/ui/panel-button';
 import type { Fingerprint } from '@/lib/access/fingerprint';
 import { displayPairCode, normalizePairCode } from '@/lib/access/pair-code';
-import { D05_FOCUS } from '@/shell/people/focus';
+import { unreachable } from '@/lib/transport/t1-session';
+import { waitWords } from '@/shell/people/app-lock-model';
+
 import {
 	codeFromHash,
 	deviceNameFromUA,
@@ -24,66 +28,64 @@ import {
 } from './pair-flow';
 
 type Phase =
-	| { kind: 'entry'; error?: string }
+	| { kind: 'entry'; error?: string; stopped?: boolean }
 	| { kind: 'working' }
 	| { kind: 'words'; words: Fingerprint }
 	| { kind: 'done'; outcome: PairOutcome };
 
-/** Copy for every non-allowed outcome (§3.12). */
+/** Copy for every way a pairing ends (§3.12). */
 export function outcomeCopy(o: PairOutcome): { title: string; body: string } {
+	const host = hostName();
 	switch (o.kind) {
 		case 'allowed':
 			if (o.cookieUnconfirmed) {
 				return {
-					title: "Paired, but couldn't confirm the pairing cookie",
-					body: `The computer allowed this device, but checking that this browser kept the device credential failed (${o.cookieUnconfirmed}). You can still open your workspace; if it asks you to pair again, the browser didn't keep it.`,
+					title: 'Paired, but not confirmed',
+					body: `${host} let this browser in, but Ikenga couldn’t check that the browser kept its access (${o.cookieUnconfirmed}). You can open Ikenga anyway. If it asks you to pair again, the browser didn’t keep it.`,
 				};
 			}
-			return { title: 'Paired', body: 'Opening your workspace…' };
+			return { title: 'Paired', body: 'This browser can use Ikenga now.' };
 		case 'cookie_rejected':
 			return {
-				title: "This browser didn't keep the pairing",
-				body: "The computer allowed this device, but this connection isn't HTTPS, so the browser dropped the device credential. Pair over a Tailscale address, serve it over HTTPS, or start ikenga-server with --insecure-cookie, then remove this device on the computer and pair again.",
+				title: 'This browser didn’t keep its access',
+				body: `${host} let it in, but this address isn’t HTTPS, so the browser threw the access away. Use a Tailscale address or HTTPS, or start ikenga-server with --insecure-cookie. Then remove this browser on the computer and pair it again.`,
 			};
 		case 'auth_unavailable':
 			return {
-				title: "Paired, but the computer couldn't confirm it yet",
-				body: "The computer allowed this device, but its sign-in check is temporarily unavailable, so it couldn't confirm this browser kept the device credential. Open your workspace to try again; if it keeps failing, restart ikenga-server on the computer.",
+				title: 'Paired, but not confirmed yet',
+				body: `${host} let this browser in, but can’t check access right now. Open Ikenga to try again. If that keeps failing, restart ikenga-server.`,
 			};
 		case 'denied':
 			return {
-				title: 'The computer said no',
-				body: 'The request was denied on the computer. This device has no access. Ask for a new code if that was a mistake.',
+				title: 'Someone chose Deny',
+				body: 'This browser has no access. If that was a mistake, ask for a new code.',
 			};
 		case 'expired':
 			return {
-				title: 'That code expired',
-				body: 'Codes last 10 minutes. Ask for a new one on the computer.',
+				title: 'The code ran out',
+				body: 'A code works for 10 minutes. Ask for a new one.',
 			};
 		case 'burned':
 			return {
-				title: 'That code is dead',
-				body: 'A code works for one device, once. Ask for a new one on the computer.',
+				title: 'That code is used up',
+				body: 'A code works once, for one device. Ask for a new one.',
 			};
 		case 'cancelled':
 			return {
-				title: 'Pairing was cancelled',
-				body: 'The computer cancelled this code or started a new one. Ask for a new code.',
+				title: 'The code was cancelled',
+				body: 'Someone cancelled it on the computer, or made a new one. Ask for the new code.',
 			};
 		case 'throttled':
 			return {
 				title: 'Too many tries',
-				body: `Wait ${Math.ceil(o.retryAfterMs / 1000)} s and try again.`,
+				body: `Wait ${waitWords(o.retryAfterMs)}, then try again.`,
 			};
 		case 'unreachable':
-			return {
-				title: "Can't reach the computer",
-				body: 'Check this device can open the address the computer showed, then try again.',
-			};
+			return { title: `Couldn’t reach ${host}`, body: unreachable() };
 		default:
 			return {
-				title: "That code didn't work",
-				body: 'Ask for a new one on the computer.',
+				title: 'That code didn’t work',
+				body: 'It may have been typed wrong, and a wrong try uses the code up. Ask for a new one.',
 			};
 	}
 }
@@ -104,15 +106,19 @@ export function RemotePairPage({
 	const [code, setCode] = useState(initial ? displayPairCode(initial) : '');
 	const [phase, setPhase] = useState<Phase>({ kind: 'entry' });
 	const abort = useRef<AbortController | null>(null);
+	/** The run that Cancel stopped. */
+	const stopped = useRef<AbortController | null>(null);
 	const device = useMemo(
 		() => deviceNameFromUA(typeof navigator === 'undefined' ? '' : navigator.userAgent),
 		[]
 	);
+	const host = hostName();
 
 	useEffect(() => () => abort.current?.abort(), []);
 
 	const start = async (e?: FormEvent) => {
 		e?.preventDefault();
+		if (phase.kind === 'working') return;
 		const norm = normalizePairCode(code);
 		if (!norm) {
 			setPhase({ kind: 'entry', error: 'A code is 6 letters and numbers, like K7P-42Q.' });
@@ -128,125 +134,132 @@ export function RemotePairPage({
 			// The QR's store id pins the host only for the code it came with.
 			pinnedStoreId: initial && norm === initial ? pinnedStoreId : null,
 		});
-		if (ctl.signal.aborted) return;
+		if (ctl.signal.aborted) {
+			// Allowed in the same moment as Cancel: it is paired, so say so.
+			if (stopped.current === ctl && outcome.kind === 'allowed') {
+				setPhase({ kind: 'done', outcome });
+			}
+			return;
+		}
 		setPhase({ kind: 'done', outcome });
 		// An unconfirmed cookie waits on the warning until the user clicks
-		// "Open your workspace" (D-16, D-17: no auto-continue).
+		// "Open Ikenga" (D-16, D-17: no auto-continue).
 		if (outcome.kind === 'allowed' && !outcome.cookieUnconfirmed) onPaired();
 	};
 
-	const unconfirmed =
-		phase.kind === 'done' && phase.outcome.kind === 'allowed' && !!phase.outcome.cookieUnconfirmed;
+	const cancel = () => {
+		stopped.current = abort.current;
+		abort.current?.abort();
+		setCode('');
+		setPhase({ kind: 'entry', stopped: true });
+	};
 
-	const card =
-		'w-full max-w-[390px] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--fg)] shadow-2xl';
+	const page = {
+		state: 'remote-pair',
+		'data-phase': phase.kind === 'done' ? phase.outcome.kind : phase.kind,
+	} as const;
 
-	return (
-		<div
-			data-state="remote-pair"
-			data-phase={phase.kind === 'done' ? phase.outcome.kind : phase.kind}
-			className={`${D05_FOCUS} grid min-h-dvh place-items-center bg-[var(--bg-base)] p-4`}
-		>
-			<div className={card}>
-				<div className="border-b border-[var(--border-soft)] px-4 py-3">
-					<h1
-						className="m-0 text-[length:var(--text-h4)] font-semibold"
-						style={{ fontFamily: 'var(--font-display)' }}
-					>
-						Pair this device
-					</h1>
-					<p className="m-0 mt-1 text-[length:var(--text-micro)] text-[var(--fg-muted)]">
-						{device.name} · {typeof window === 'undefined' ? '' : window.location.host}
-					</p>
-				</div>
-
-				{(phase.kind === 'entry' || phase.kind === 'working') && (
-					<form onSubmit={start} className="flex flex-col gap-3 p-4" aria-label="Pairing code">
-						<p className="m-0 text-[length:var(--text-body-sm)] leading-relaxed text-[var(--fg-muted)]">
-							Enter the code the computer shows under{' '}
-							<b className="text-[var(--fg)]">Pair a device</b>. Nothing is granted by the code
-							alone — the computer confirms first.
-						</p>
-						<input
-							aria-label="Code"
-							value={code}
-							onChange={(e) => setCode(e.target.value.toUpperCase())}
-							placeholder="K7P-42Q"
-							autoCapitalize="characters"
-							autoComplete="one-time-code"
-							spellCheck={false}
-							maxLength={9}
-							disabled={phase.kind === 'working'}
-							className="rounded-md border border-[var(--border)] bg-[var(--bg-sunken)] px-3 py-2.5 text-center font-mono text-[22px] tracking-[0.3em] text-[var(--fg)] outline-none focus:border-[var(--primary)] focus:ring-2 focus:ring-[var(--primary-soft)]"
-						/>
-						{phase.kind === 'entry' && phase.error && (
-							<div role="alert" className="text-[12px] text-[var(--danger)]">
-								{phase.error}
-							</div>
-						)}
-						<button
-							type="submit"
-							disabled={phase.kind === 'working'}
-							className="rounded-md bg-[var(--primary)] px-5 py-2 font-semibold text-[length:var(--text-body-sm)] text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-50"
-						>
-							{phase.kind === 'working' ? 'Checking the code…' : 'Pair'}
-						</button>
-					</form>
-				)}
-
-				{phase.kind === 'words' && (
-					<div className="flex flex-col gap-3 p-4" data-pair="awaiting_host">
-						<p className="m-0 text-[length:var(--text-body-sm)] text-[var(--fg-muted)]">
-							Check these words match the computer:
-						</p>
-						<div
-							data-fingerprint
-							className="rounded-md border border-[var(--border)] bg-[var(--bg-sunken)] px-3 py-3 text-center font-mono text-[18px] text-[var(--fg)]"
-						>
-							{phase.words.join(' · ')}
-						</div>
-						<p className="m-0 text-[length:var(--text-micro)] leading-relaxed text-[var(--fg-muted)]">
-							Waiting for the computer to approve this device. If the words differ, deny it there.
-						</p>
+	if (phase.kind === 'words') {
+		return (
+			<OutsidePage
+				{...page}
+				title="Check these words"
+				lede={`${host} is showing four words. They must match these before anyone chooses to pair there.`}
+			>
+				<div data-pair="awaiting_host" className="flex flex-col gap-4">
+					<ul data-fingerprint className="m-0 grid list-none grid-cols-2 gap-2 p-0">
+						{phase.words.map((word, i) => (
+							<li
+								// biome-ignore lint/suspicious/noArrayIndexKey: four words in a fixed order; two can be the same
+								key={i}
+								className="rounded-[var(--radius-md)] border border-[var(--edge)] bg-[var(--bg-sunken)] px-3 py-2 font-mono text-lg"
+							>
+								{word}
+							</li>
+						))}
+					</ul>
+					<Working>Waiting for someone to confirm on {host}</Working>
+					<p className="m-0 text-muted-foreground">If the words differ, choose Deny there.</p>
+					<div>
+						<PanelButton kind="outline" onClick={cancel}>
+							Cancel
+						</PanelButton>
 					</div>
-				)}
+				</div>
+			</OutsidePage>
+		);
+	}
 
-				{phase.kind === 'done' && (
-					<div
-						className="flex flex-col gap-3 p-4"
+	if (phase.kind === 'done') {
+		const { outcome } = phase;
+		const { title, body } = outcomeCopy(outcome);
+		const unconfirmed = outcome.kind === 'allowed' && !!outcome.cookieUnconfirmed;
+		const open = outcome.kind === 'allowed' || outcome.kind === 'auth_unavailable';
+		return (
+			<OutsidePage
+				{...page}
+				title={title}
+				lede={
+					<p
 						role={unconfirmed ? 'alert' : 'status'}
 						data-pair-warning={unconfirmed ? 'cookie-unconfirmed' : undefined}
+						className="m-0"
 					>
-						<h2 className="m-0 text-[length:var(--text-body)] font-semibold">
-							{outcomeCopy(phase.outcome).title}
-						</h2>
-						<p className="m-0 text-[length:var(--text-body-sm)] leading-relaxed text-[var(--fg-muted)]">
-							{outcomeCopy(phase.outcome).body}
-						</p>
-						{(phase.outcome.kind === 'auth_unavailable' || unconfirmed) && (
-							<button
-								type="button"
-								onClick={() => onPaired()}
-								className="rounded-md border border-[var(--border)] px-4 py-2 text-[length:var(--text-body-sm)] hover:bg-[var(--bg-hover,var(--bg-sunken))]"
-							>
-								Open your workspace
-							</button>
-						)}
-						{phase.outcome.kind !== 'allowed' && phase.outcome.kind !== 'auth_unavailable' && (
-							<button
-								type="button"
-								onClick={() => {
-									setCode('');
-									setPhase({ kind: 'entry' });
-								}}
-								className="rounded-md border border-[var(--border)] px-4 py-2 text-[length:var(--text-body-sm)] hover:bg-[var(--bg-hover,var(--bg-sunken))]"
-							>
-								Enter a new code
-							</button>
-						)}
-					</div>
-				)}
-			</div>
-		</div>
+						{body}
+					</p>
+				}
+			>
+				<div>
+					<PanelButton
+						kind="outline"
+						onClick={() => {
+							if (open) return onPaired();
+							setCode('');
+							setPhase({ kind: 'entry' });
+						}}
+					>
+						{open ? 'Open Ikenga' : 'Type a new code'}
+					</PanelButton>
+				</div>
+			</OutsidePage>
+		);
+	}
+
+	const working = phase.kind === 'working';
+	return (
+		<OutsidePage
+			{...page}
+			title="Pair this browser"
+			lede={
+				phase.kind === 'entry' && phase.stopped ? (
+					<p role="status" className="m-0">
+						You stopped waiting. If {host} still shows the four words, choose Deny there: until
+						then, someone could still let this browser in.
+					</p>
+				) : (
+					`Type the code that ${host} shows under Pair a device. Someone has to confirm there before this browser gets in.`
+				)
+			}
+		>
+			<form onSubmit={start} aria-label="Pairing code" noValidate className="flex flex-col gap-4">
+				<Field
+					label="Code"
+					hint={`It will be listed there as ${device.name}.`}
+					value={code}
+					onChange={(e) => setCode(e.target.value.toUpperCase())}
+					autoCapitalize="characters"
+					autoComplete="one-time-code"
+					maxLength={9}
+					readOnly={working}
+					className="font-mono tracking-[0.2em]"
+					problem={phase.kind === 'entry' ? phase.error : undefined}
+				/>
+				<div className="pt-1">
+					<WideButton type="submit" kind="primary" aria-disabled={working || undefined}>
+						{working ? 'Checking the code…' : 'Pair'}
+					</WideButton>
+				</div>
+			</form>
+		</OutsidePage>
 	);
 }

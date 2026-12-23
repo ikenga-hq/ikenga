@@ -13,9 +13,13 @@
  * the tab holds is dropped. A desktop window (Tauri) never asks, and a T0
  * tab behaves exactly as before.
  *
- * This module has no imports, so the boot path can load it before the
- * transport picks a backend.
+ * This module imports only `./host-name`, which imports nothing, so the boot
+ * path can load it before the transport picks a backend.
  */
+
+import { hostName, unreachable } from './host-name';
+
+export { unreachable };
 
 /** `GET /auth/me`. The display name comes from here, not from `os_username`
  *  (§5 row 7). */
@@ -23,6 +27,11 @@ export interface AuthMe {
 	principal_id: string;
 	username: string;
 	is_admin: boolean;
+}
+
+/** An answer that says nothing about what was typed. */
+export function serverFailed(status: number): string {
+	return `Something went wrong on ${hostName()} (HTTP ${status}). Try again in a moment.`;
 }
 
 export type SignInResult =
@@ -106,7 +115,8 @@ export async function signInWithPassword(
 			body: JSON.stringify({ username, password }),
 		});
 	} catch (err) {
-		return { ok: false, reason: 'error', message: `Connection failed: ${String(err)}` };
+		console.warn('[t1-session] sign-in did not reach the server:', err);
+		return { ok: false, reason: 'error', message: unreachable() };
 	}
 	if (res.ok) return { ok: true };
 	if (res.status === 401) {
@@ -119,12 +129,12 @@ export async function signInWithPassword(
 			ok: false,
 			reason: 'throttled',
 			message: retryAfterSecs
-				? `Too many attempts. Try again in ${retryAfterSecs} s.`
-				: 'Too many attempts. Try again later.',
+				? `Too many tries. Try again in ${retryAfterSecs} ${retryAfterSecs === 1 ? 'second' : 'seconds'}.`
+				: 'Too many tries. Try again later.',
 			retryAfterSecs,
 		};
 	}
-	return { ok: false, reason: 'error', message: `Sign-in failed (HTTP ${res.status}).` };
+	return { ok: false, reason: 'error', message: serverFailed(res.status) };
 }
 
 /** Test-only: set the detected state directly. */

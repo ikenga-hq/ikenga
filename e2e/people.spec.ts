@@ -878,60 +878,40 @@ for (const mode of ['dark', 'light'] as const) {
 
 for (const mode of ['dark', 'light'] as const) {
 	test.describe(`D-05 T1 browser — ${mode}`, () => {
-		test(`sign-in: username and password; Pair this device with equal weight (D-1) (${mode})`, async ({
-			page,
-		}, testInfo) => {
-			const { pageErrors } = await bootT1(page, mode, { signedIn: false });
-			const signIn = page.locator('[data-state="sign-in"]');
-			await expect(signIn).toBeVisible({ timeout: MIN });
-			await expect(page.locator('html')).toHaveAttribute('data-mode', mode);
-			await expect(signIn.getByRole('heading', { name: 'Ikenga' })).toBeVisible();
-			await expect(signIn.getByPlaceholder('Username')).toBeVisible();
-			await expect(signIn.getByPlaceholder('Password')).toBeVisible();
-			// D-1: no email, no "Continue without an account", no sync copy.
-			await expect(signIn).not.toContainText('Continue without an account');
-			await expect(signIn).not.toContainText('syncs');
-			const submit = signIn.getByRole('button', { name: 'Sign in' });
-			const pair = signIn.getByRole('button', { name: 'Pair this device with a code' });
-			const [a, b] = [await submit.boundingBox(), await pair.boundingBox()];
-			expect(
-				a &&
-					b &&
-					Math.round(a.width) === Math.round(b.width) &&
-					Math.round(a.height) === Math.round(b.height)
-			).toBe(true);
-			await expectFocusRing(page, submit, { clear: true });
-			await expectFocusRing(page, pair);
-			await page.mouse.click(5, 5);
-			await page.screenshot({ path: shotPath(testInfo, `people-sign-in-${mode}.png`) });
-			expect(pageErrors).toEqual([]);
-		});
-
-		test(`profile-account: the account block and the sign-out confirm (D-2) (${mode})`, async ({
+		test(`your account: who you are, a refused password, and signing out (${mode})`, async ({
 			page,
 		}, testInfo) => {
 			const { pageErrors } = await bootT1(page, mode);
 			await expect(page.getByRole('main')).toBeVisible({ timeout: MIN });
+			await page.route('**/auth/password', (route) =>
+				route.fulfill({ status: 401, json: { ok: false, code: 'invalid_credentials' } })
+			);
 			await go(page, '/settings/profile');
-			const profile = page.locator('[data-state="profile-account"]');
-			await expect(profile).toBeVisible();
-			const account = profile.locator('[data-block="account"]');
-			await expect(account).toContainText('ned');
+			const account = page.locator('[data-block="account"]');
+			await expect(account).toContainText('Signed in as ned');
 			await expect(account).toContainText(ME.principal_id);
-			await expect(account.getByText('admin', { exact: true })).toBeVisible();
-			// D-2: no Syncs list, no email identity.
-			await expect(profile).not.toContainText('Syncs');
-			await expect(profile).not.toContainText('@');
-			const signOut = account.getByRole('button', { name: 'Sign out' });
+			await expect(account).toContainText('Admin on 127.0.0.1');
+			await page.screenshot({ path: shotPath(testInfo, `account-${mode}.png`) });
+
+			await account.getByRole('button', { name: 'Change…' }).click();
+			const dialog = page.getByRole('dialog', { name: 'Change your password' });
+			await dialog.getByLabel('Current password').fill('not it');
+			await dialog.getByLabel('New password', { exact: true }).fill('correct horse battery');
+			await dialog.getByLabel('New password again').fill('correct horse battery');
+			await page.keyboard.press('Enter');
+			await expect(dialog.getByRole('alert')).toHaveText('That isn’t your current password.');
+			await expect(dialog.getByLabel('Current password')).toHaveAttribute('aria-invalid', 'true');
+			await page.screenshot({ path: shotPath(testInfo, `account-password-${mode}.png`) });
+			await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+			const signOut = account.getByRole('button', { name: 'Sign out…' });
 			await expectFocusRing(page, signOut);
-			await page.mouse.move(0, 0);
-			await page.screenshot({ path: shotPath(testInfo, `people-profile-account-${mode}.png`) });
 			await signOut.click();
-			const confirm = page.locator('[data-state="account-sign-out"]');
-			await expect(confirm.getByRole('heading', { name: 'Sign out?' })).toBeVisible();
-			await expect(confirm).toContainText('Your paired devices stay paired');
-			await page.screenshot({ path: shotPath(testInfo, `people-profile-signout-${mode}.png`) });
-			await confirm.getByRole('button', { name: 'Stay signed in' }).click();
+			const confirm = page.getByRole('dialog', { name: 'Sign out of this browser?' });
+			await expect(confirm.getByRole('button', { name: 'Stay signed in' })).toBeFocused();
+			await expect(confirm).toContainText('your paired devices stay paired');
+			await page.screenshot({ path: shotPath(testInfo, `account-sign-out-${mode}.png`) });
+			await page.keyboard.press('Enter');
 			await expect(confirm).toHaveCount(0);
 			expect(pageErrors).toEqual([]);
 		});
