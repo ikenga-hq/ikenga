@@ -50,7 +50,7 @@ use self::log::EventLog;
 use self::session::Command;
 use self::store::SessionRow;
 use self::terminal::{TerminalInfo, Terminals};
-use super::acp_mode::AcpSessionMode;
+use super::acp_mode::{AcpSessionMode, MODE_BYPASS};
 use super::chi_exec::ChiEnv;
 use super::settings::SettingsManager;
 use crate::access::AccessCtx;
@@ -386,6 +386,11 @@ impl NewSession {
     pub fn loosens_approvals(&self) -> bool {
         !matches!(self.mode.as_deref(), None | Some("default" | "plan"))
     }
+
+    /// [`skips_everything`].
+    pub fn skips_everything(&self) -> bool {
+        self.mode.as_deref().is_some_and(skips_everything)
+    }
 }
 
 pub struct SessionHost {
@@ -480,8 +485,11 @@ impl SessionHost {
         external_id: Option<String>,
     ) -> Result<Arc<SessionHandle>, HostError> {
         let env = &self.shared.env;
-        self.shared.driver(&new.engine_id)?;
-        let mode = parse_mode(new.mode.as_deref().unwrap_or("default"))?;
+        let offered = self.shared.driver(&new.engine_id)?.capabilities().modes;
+        let mode = parse_mode(new.mode.as_deref().unwrap_or("default"), offered)?;
+        // Never taken from the database, so it is chosen once it is open.
+        let skip = mode == AcpSessionMode::BypassPermissions;
+        let mode = if skip { Default::default() } else { mode };
         let model = new.model.as_deref().map(check_model).transpose()?;
         let title = new.title.as_deref().map(check_title).transpose()?;
         let cwd = env.run_cwd(new.cwd.as_deref());
@@ -534,7 +542,11 @@ impl SessionHost {
         store::insert(&env.db, &row, &output)
             .await
             .map_err(HostError::internal)?;
-        self.get(&id).await
+        let session = self.get(&id).await?;
+        if skip {
+            session.set_mode(MODE_BYPASS).await?;
+        }
+        Ok(session)
     }
 
     /// Continue here what began in a terminal: the conversation with the
@@ -858,7 +870,7 @@ impl SessionHandle {
     }
 
     pub async fn set_mode(&self, mode: &str) -> Result<(), HostError> {
-        let mode = parse_mode(mode)?;
+        let mode = parse_mode(mode, self.capabilities.modes)?;
         self.call(|reply| Command::SetMode { mode, reply }).await
     }
 
@@ -910,16 +922,33 @@ fn archived() -> HostError {
 
 // ─── input checks ───────────────────────────────────────────────────────────
 
-/// A mode the conversation view offers. Bypass is not one: it would let a
-/// phone switch off every later approval.
-fn parse_mode(mode: &str) -> Result<AcpSessionMode, HostError> {
-    match AcpSessionMode::from_acp_id(mode) {
-        Some(AcpSessionMode::BypassPermissions) | None => Err(HostError::new(
-            "invalid_mode",
-            "The mode must be plan, default or auto.",
-        )),
-        Some(m) => Ok(m),
-    }
+/// A mode this engine offers.
+fn parse_mode(mode: &str, offered: &[&str]) -> Result<AcpSessionMode, HostError> {
+    AcpSessionMode::from_acp_id(mode)
+        .filter(|_| offered.contains(&mode))
+        .ok_or_else(|| {
+            HostError::new(
+                "invalid_mode",
+                format!("The mode must be one of {}.", offered.join(", ")),
+            )
+        })
+}
+
+/// The mode that asks nothing. Only a person at this computer, or signed in
+/// with their password, may choose it (docs/chat/spec.md §6.1): a paired
+/// phone in the wrong hands must not be able to switch off what protects from
+/// that. Leaving it needs what any change of mode needs.
+pub fn skips_everything(mode: &str) -> bool {
+    mode == MODE_BYPASS
+}
+
+/// Why [`skips_everything`] was refused.
+pub fn not_from_here() -> HostError {
+    HostError::new(
+        "forbidden",
+        "Skipping all permissions can't be turned on from a linked device. \
+         Do it on the computer that runs Ikenga.",
+    )
 }
 
 /// A model name, never something the engine could read as a flag.

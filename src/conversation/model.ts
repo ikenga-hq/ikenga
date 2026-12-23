@@ -8,6 +8,7 @@
 import type { SessionEvent, SessionEventMessage } from '@/lib/transport/chat-client';
 import type { Answers, Ask, Question, Step, Turn, TurnItem, Who } from './contract';
 import type { SessionFile } from './files';
+import { modeName } from './modes';
 import { exactText, plainOutput } from './text';
 
 type Obj = Record<string, unknown>;
@@ -282,12 +283,6 @@ const todoText = (items: unknown, text: string) =>
 		})
 		.join('\n');
 
-const MODES: Record<string, string> = {
-	default: 'Ask first',
-	auto: 'Accept edits',
-	plan: 'Plan only',
-};
-
 // ─── the model ───────────────────────────────────────────────────────────────
 
 export class ConversationModel {
@@ -487,7 +482,7 @@ export class ConversationModel {
 				return;
 			case 'current_mode_update': {
 				const mode = str(e.currentModeId) ?? '';
-				this.notice(m, 'mode_changed', `Mode changed to ${MODES[mode] ?? mode}.`);
+				this.notice(m, 'mode_changed', `Mode changed to ${modeName(mode)}.`);
 				return;
 			}
 			case 'plan': {

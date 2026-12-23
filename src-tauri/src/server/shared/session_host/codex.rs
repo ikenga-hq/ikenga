@@ -80,7 +80,7 @@ impl Driver for CodexDriver {
             questions: true,
             streaming: true,
             set_model: true,
-            modes: &["plan", "default", "auto"],
+            modes: &["plan", "default", "auto", "bypassPermissions"],
             images: true,
             history: false,
             open_in_terminal: true,
@@ -1007,6 +1007,7 @@ impl Conversation {
             tool: call.tool.clone(),
             input: call.asked(&self.place.cwd),
             tool_call_id: known.then_some(call.id),
+            only_a_person: false,
         }));
         out
     }

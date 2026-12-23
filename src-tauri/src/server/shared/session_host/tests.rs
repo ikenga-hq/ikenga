@@ -792,10 +792,7 @@ async fn model_and_mode_changes_reach_the_engine_and_undo_when_refused() {
     let b = Bench::new();
     let host = b.host(quick());
     let s = host.create(new_session()).await.unwrap();
-    assert_eq!(
-        s.set_mode("bypassPermissions").await.unwrap_err().code,
-        "invalid_mode"
-    );
+    assert_eq!(s.set_mode("yolo").await.unwrap_err().code, "invalid_mode");
     assert_eq!(
         s.set_model("--dangerous").await.unwrap_err().code,
         "invalid_model"
@@ -820,6 +817,66 @@ async fn model_and_mode_changes_reach_the_engine_and_undo_when_refused() {
     assert_eq!(s.status.borrow().session.mode, "auto");
     let input = b.lines("input");
     assert!(input.iter().any(|l| l.contains(r#""mode":"acceptEdits""#)));
+}
+
+fn asked(s: &SessionHandle) -> usize {
+    let all = events(s);
+    all.iter().filter(|e| e["type"] == "ask_opened").count()
+}
+
+#[tokio::test]
+async fn skipping_everything_asks_nothing_until_it_is_turned_off() {
+    let b = Bench::new();
+    let host = b.host(quick());
+    let mut new = new_session();
+    new.mode = Some("bypassPermissions".into());
+    assert!(new.skips_everything() && new.loosens_approvals());
+    let s = host.create(new).await.unwrap();
+    let mode = || s.status.borrow().session.mode.clone();
+    assert_eq!(mode(), "bypassPermissions");
+    prompt(&s, "a", "ask").await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+    assert_eq!(asked(&s), 0);
+    assert!(said(&events(&s)).contains("Did it."));
+    // Claude refuses its own way as root, so it is never told of it.
+    let start = &b.lines("starts")[0];
+    assert!(start.contains("--permission-mode default"), "{start}");
+    assert!(!start.contains("bypass") && !start.contains("dangerous"));
+
+    // In the same process, at once.
+    s.set_mode("default").await.unwrap();
+    prompt(&s, "b", "ask").await.unwrap();
+    reaches(&s, LiveState::NeedsYou).await;
+    assert_eq!(asked(&s), 1);
+    s.cancel().await.unwrap();
+    assert!(wait_for(|| async { !s.status.borrow().session.state.is_busy() }).await);
+    assert_eq!(b.lines("starts").len(), 1);
+}
+
+#[tokio::test]
+async fn skipping_everything_ends_with_the_server() {
+    let b = Bench::new();
+    let host = b.host(quick());
+    let s = host.create(new_session()).await.unwrap();
+    s.set_mode("bypassPermissions").await.unwrap();
+    prompt(&s, "a", "ask").await.unwrap();
+    reaches(&s, LiveState::Idle).await;
+    host.shutdown().await;
+
+    // Also what a row says that something else wrote.
+    let host = b.host(quick());
+    let s = host.get(&s.id).await.unwrap();
+    assert_eq!(s.status.borrow().session.mode, "default");
+    let told = |s: &SessionHandle| {
+        let all = events(s);
+        all.iter().filter(|e| e["code"] == "asks_again").count()
+    };
+    assert_eq!(told(&s), 1);
+    prompt(&s, "b", "ask").await.unwrap();
+    reaches(&s, LiveState::NeedsYou).await;
+    host.shutdown().await;
+    let host = b.host(quick());
+    assert_eq!(told(&*host.get(&s.id).await.unwrap()), 1, "said once");
 }
 
 #[tokio::test]
@@ -891,8 +948,14 @@ async fn archive_rename_and_bad_input() {
     };
     let refused = create(|n| n.cwd = Some("/no/such/folder".into())).await;
     assert_eq!(refused.err().unwrap().code, "invalid_cwd");
-    let refused = create(|n| n.mode = Some("bypassPermissions".into())).await;
+    let refused = create(|n| n.mode = Some("yolo".into())).await;
     assert_eq!(refused.err().unwrap().code, "invalid_mode");
+    // Claude's own.
+    let refused = create(|n| {
+        n.engine_id = "codex".into();
+        n.mode = Some("autoReview".into());
+    });
+    assert_eq!(refused.await.err().unwrap().code, "invalid_mode");
     let refused = create(|n| n.engine_id = "pi".into()).await;
     assert_eq!(refused.err().unwrap().code, "unsupported_engine");
 }

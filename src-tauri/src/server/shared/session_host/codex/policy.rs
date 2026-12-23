@@ -53,6 +53,10 @@ pub fn decide(call: &Call, mode: AcpSessionMode, place: &Place, settled: bool) -
             "Not while planning: the person chose a mode that changes nothing.",
         );
     }
+    if mode == AcpSessionMode::BypassPermissions {
+        // Codex's own rules come after this, and still count.
+        return Verdict::Allow;
+    }
     let paths = &call.paths;
     let fine = settled
         || match call.tool.as_str() {
@@ -399,6 +403,8 @@ mod tests {
         }
         let c = call(&place, "Bash", command("touch x"));
         assert_eq!(decide(&c, First, &place, true), Verdict::Allow);
+        let skip = AcpSessionMode::BypassPermissions;
+        assert_eq!(decide(&c, skip, &place, false), Verdict::Allow);
         // One file out of place is enough to ask about all of them.
         let two = "*** Begin Patch\n*** Add File: a\n+x\n*** Update File: b\n*** Move to: ../b\n@@\n-1\n+2\n*** End Patch";
         let c = call(&place, "apply_patch", command(two));

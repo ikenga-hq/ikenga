@@ -24,7 +24,7 @@ pub struct DriverCaps {
     pub questions: bool,
     pub streaming: bool,
     pub set_model: bool,
-    /// Permission modes on offer. Bypass is never one of them.
+    /// Permission modes on offer.
     pub modes: &'static [&'static str],
     pub images: bool,
     pub history: bool,
@@ -81,6 +81,8 @@ pub enum DriverEvent {
         tool: String,
         input: Value,
         tool_call_id: Option<String>,
+        /// Also when everything is skipped.
+        only_a_person: bool,
     },
     Question {
         request_id: String,

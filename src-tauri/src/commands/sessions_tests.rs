@@ -197,7 +197,7 @@ async fn a_page_follows_leaves_and_picks_up_where_it_was() {
     let hello = page.until_type("hello").await;
     assert_eq!(
         hello["can"],
-        json!({ "send": true, "set_mode": true, "reason": null })
+        json!({ "send": true, "set_mode": true, "skip_everything": true, "reason": null })
     );
     d.prompt(&page, "a", "hold on");
     let ack = page.until_type("ack").await;
@@ -264,17 +264,22 @@ async fn it_is_off_until_switched_on() {
 #[tokio::test]
 async fn a_looser_mode_follows_where_approvals_are_answered() {
     let d = Desk::switched_on().await;
+    let looser = ["auto", "autoReview", "bypassPermissions"];
     for side in [Some(false), None] {
-        let refused = d.create(Some("auto"), Side(side)).await.unwrap_err();
-        assert_eq!(refused.code, "forbidden");
         let id = d.create(Some("plan"), Side(side)).await.unwrap().id;
         let page = d.follow("main", &id, Side(side)).await;
-        d.say(&page, json!({ "type": "set_mode", "mode": "auto" }));
-        assert_eq!(page.until_type("error").await["code"], "forbidden");
+        for mode in looser {
+            let refused = d.create(Some(mode), Side(side)).await.unwrap_err();
+            assert_eq!(refused.code, "forbidden");
+            d.say(&page, json!({ "type": "set_mode", "mode": mode }));
+            assert_eq!(page.until_type("error").await["code"], "forbidden");
+        }
         let session = d.host.get(&id).await.unwrap();
         assert_eq!(session.status.borrow().session.mode, "plan");
     }
-    d.create(Some("auto"), here()).await.unwrap();
+    for mode in looser {
+        assert_eq!(d.create(Some(mode), here()).await.unwrap().mode, mode);
+    }
 }
 
 #[tokio::test]
