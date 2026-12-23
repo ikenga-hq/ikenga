@@ -4256,8 +4256,43 @@ export interface PkgWebviewRect {
 }
 
 export interface PkgWebviewCreateResult {
-	/** Internal label assigned by the kernel (e.g. `pkg-com-ikenga-browser-spotify`). Opaque. */
-	webviewLabel: string;
+	/** Null when it wasn't created: see `waits`. */
+	webviewLabel: string | null;
+	waits: PkgWebviewWait | null;
+}
+
+/** What a person has to answer before the page is made: whether to stay signed
+ *  in, or what to do when it couldn't be signed out. */
+export type PkgWebviewWait =
+	| { kind: 'ask' }
+	| { kind: 'not-signed-out'; why: string }
+	| { kind: 'unreadable'; why: string };
+
+export type PkgSignInChoice = 'stay' | 'out-on-close' | 'ask';
+
+/** Whether a package's page stays signed in. `canChoose` is false on a Mac. */
+export async function pkgWebviewSignIn(
+	pkgId: string
+): Promise<{ choice: PkgSignInChoice; canChoose: boolean }> {
+	return invoke('pkg_webview_sign_in', { pkgId });
+}
+
+export async function pkgWebviewSignInChoose(
+	pkgId: string,
+	choice: PkgSignInChoice
+): Promise<void> {
+	return invoke('pkg_webview_sign_in_choose', { pkgId, choice });
+}
+
+/** Put choices that can't be read aside. Every page then stays signed in, until
+ *  another is chosen. */
+export async function pkgWebviewSignInStartOver(): Promise<void> {
+	return invoke('pkg_webview_sign_in_start_over');
+}
+
+/** The answer to `waits`: stay signed in, or start signed out. */
+export async function pkgWebviewSignInAnswer(pkgId: string, stay: boolean): Promise<void> {
+	return invoke('pkg_webview_sign_in_answer', { pkgId, stay });
 }
 
 /** Create a child webview for `(pkgId, paneId)` at `rect`, loading `url`.

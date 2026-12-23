@@ -9,7 +9,6 @@ import {
 	ExternalLink,
 	FolderOpen,
 	History,
-	KeyRound,
 	Link as LinkIcon,
 	Monitor,
 	Maximize2,
@@ -33,11 +32,10 @@ import { isMaximised, usePaneStore } from '@/lib/panes/pane-store';
 import { findLeaf } from '@/lib/panes/pane-reducer';
 import { guardedClosePane } from '@/lib/panes/unsaved-guard';
 import { hasAddressBar } from '@/lib/panes/pane-address';
-import { Button } from '@/components/ui/button';
 import { IconButton } from '@/components/ui/icon-button';
 import { useEffectiveMenu } from '@/lib/actions/store';
 import { resolveMenuItems, type RenderableMenuItem } from '@/shell/menu/resolve';
-import { useWebviewRoute } from './pane-views';
+import { SignInMenu } from './sign-in-menu';
 import { dropRemoteHiddenRows } from './remote-menu-rows';
 import {
 	NO_PKG_PANE_MENU,
@@ -58,11 +56,10 @@ import {
 	DropdownMenuSubTrigger,
 	DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover';
 import { openExternalUrl } from '@/lib/transport';
 import { desktopOnlyReason } from '@/lib/desktop-only';
-import { isRemoteWebSession, pkgWebviewClearSession, screenshotPane } from '@/lib/tauri-cmd';
-import { type ReactNode, useState } from 'react';
+import { screenshotPane } from '@/lib/tauri-cmd';
+import type { ReactNode } from 'react';
 import { cn } from '@/components/ui/utils';
 import { handToChi } from '@/shell/companion/companion-store';
 import { usePinsStore } from '@/lib/shell/pins-store';
@@ -203,7 +200,7 @@ export function PaneTools({ paneId, onRefresh, history, onPinToArtifacts }: Pane
 				'focus-within:opacity-100'
 			)}
 		>
-			<WebviewSessionControl view={activeTab} paneId={paneId} />
+			<SignInMenu view={activeTab} paneId={paneId} />
 			<ConversationPopOut view={activeTab} />
 			<MaximiseButton paneId={paneId} />
 			<DropdownMenu>
@@ -580,62 +577,5 @@ function ConversationPopOut({ view }: { view: PaneView | undefined }) {
 		>
 			<ArrowUpRight className="h-3.5 w-3.5" />
 		</IconButton>
-	);
-}
-
-// Kept as a pre-existing, always-visible control (not part of the §6A.1
-// `⟳ + ⋯` tools slot — it predates this WP and isn't in the list of items
-// that moved into `⋯`). Only ever renders for a webview-backed tab, so it
-// doesn't add to the resting control count on the common (non-webview) pane.
-export function WebviewSessionControl({
-	view,
-	paneId,
-}: {
-	view: PaneView | undefined;
-	paneId: PaneId;
-}) {
-	const webviewEntry = useWebviewRoute(view);
-	const [isOpen, setIsOpen] = useState(false);
-	const [clearError, setClearError] = useState<string | null>(null);
-
-	// Native webviews are desktop-only forever (gap audit rank 20): no session
-	// to clear in a browser.
-	if (!webviewEntry || isRemoteWebSession()) return null;
-
-	// A failed clear keeps the popover open and says so; closing it first made a
-	// rejected call an unhandled rejection with no feedback.
-	const handleClearSession = async () => {
-		setClearError(null);
-		try {
-			await pkgWebviewClearSession(webviewEntry.pkg_id, paneId);
-			setIsOpen(false);
-		} catch (e) {
-			setClearError(e instanceof Error ? e.message : String(e));
-		}
-	};
-
-	return (
-		<Popover open={isOpen} onOpenChange={setIsOpen}>
-			<PopoverTrigger asChild>
-				<IconButton title="Sign-in for this page" aria-label="Sign-in for this page">
-					<KeyRound className="h-3.5 w-3.5" />
-				</IconButton>
-			</PopoverTrigger>
-			<PopoverContent align="end" className="w-72 p-4 text-[13px]">
-				<h4 className="font-semibold">Sign-in for this page</h4>
-				<p className="mt-1 mb-3 text-muted-foreground">Stays signed in until you clear it.</p>
-				<Button variant="outline" size="sm" className="w-full" onClick={handleClearSession}>
-					Clear session now
-				</Button>
-				{clearError && (
-					<p role="alert" className="mt-2 text-destructive">
-						Couldn’t clear the session: {clearError}
-					</p>
-				)}
-				<p className="mt-2 text-xs text-muted-foreground">
-					Deletes what this page keeps on this computer, its sign-in included, and loads it again.
-				</p>
-			</PopoverContent>
-		</Popover>
 	);
 }
