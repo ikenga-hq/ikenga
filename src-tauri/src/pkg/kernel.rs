@@ -3468,8 +3468,11 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(row, ("0.9.1".into(), r#"{"v":2}"#.into()));
-        let kept = crate::pkg::settings_values::get(&db, ID.into(), None).await.unwrap();
-        assert_eq!(kept.values["default_engine"], "remotion");
+        let kept: String = sqlx::query_scalar("SELECT value_json FROM pkg_settings")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(kept, r#""remotion""#);
         assert_eq!(count("pkg_permissions_granted").await, 0);
 
         purge_record(&pool, ID).await.unwrap();

@@ -3980,7 +3980,8 @@ export interface PkgSettingsSnapshot {
 	pkg_id: string;
 	/** Array of declared fields, or null if the pkg has no settings block. */
 	schema: PkgSettingsField[] | null;
-	/** Object of `{ key: parsed_value }` pulled from `pkg_settings`. */
+	/** `{ key: value }` for the declared fields. A `secret` one is never here: it is kept
+	 *  with the saved keys. */
 	values: Record<string, unknown>;
 }
 
