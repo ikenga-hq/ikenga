@@ -917,9 +917,6 @@ mod trash_tests {
             .expect("the trash mover blocked (a FIFO opened for reading?)")
     }
 
-    /// Regression: a folder renamed into its own subtree fails with EINVAL.
-    /// That is not a cross-device move, so it must not fall back to a copy
-    /// (which recursed into its own output until ENAMETOOLONG / ENOSPC).
     #[test]
     fn a_link_goes_to_another_file_system_as_a_link() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -936,6 +933,9 @@ mod trash_tests {
         assert_eq!(std::fs::read_to_string(at("dir/in")).unwrap(), "in");
     }
 
+    /// Regression: a folder renamed into its own subtree fails with EINVAL.
+    /// That is not a cross-device move, so it must not fall back to a copy
+    /// (which recursed into its own output until ENAMETOOLONG / ENOSPC).
     #[test]
     fn a_non_cross_device_rename_error_never_falls_back_to_a_copy() {
         let tmp = tempfile::tempdir().unwrap();

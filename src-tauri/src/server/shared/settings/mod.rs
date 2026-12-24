@@ -1202,7 +1202,11 @@ mod tests {
             serde_json::json!({
                 "version": 1,
                 "appearance": { "theme": "C" },
-                "engines": { "defaultShellId": "theirs", "customShellProfiles": shell("theirs") },
+                "engines": {
+                    "defaultShellId": "theirs",
+                    "customShellProfiles": shell("theirs"),
+                    "claudeTerminalsAsk": true,
+                },
             })
             .to_string(),
         )
@@ -1242,9 +1246,18 @@ mod tests {
             Some(&serde_json::json!("theirs"))
         );
         assert!(!theirs(&shells().await), "{:?}", shells().await);
+        // Whether Claude terminals ask is no project's to say, either way.
+        let asks = "engines.claudeTerminalsAsk";
+        assert_eq!(read.effective.get_field(asks), Some(&serde_json::json!(false)));
+        m.write_field(SettingsScope::Personal, None, asks, serde_json::json!(true), false)
+            .await
+            .unwrap();
+        let read = m.read(SettingsScope::Project, None).await.unwrap();
+        assert_eq!(read.effective.get_field(asks), Some(&serde_json::json!(true)));
         for (field, value) in [
             ("engines.defaultShellId", serde_json::json!("x")),
             ("engines.customShellProfiles", shell("x")),
+            ("engines.claudeTerminalsAsk", serde_json::json!(false)),
         ] {
             let e = m
                 .write_field(SettingsScope::Project, None, field, value, false)

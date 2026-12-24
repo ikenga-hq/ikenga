@@ -332,4 +332,8 @@ it('what the app says of an engine is what its command does', () => {
 		expect(asksNothing({ engine }), engine).toBe(inCommand);
 	}
 	expect(asksNothing({})).toBe(true);
+	expect(asksNothing({ asks: true })).toBe(false);
+	expect(buildAgentArgs({ asks: true })).toEqual(['claude']);
+	// We add no mode of our own in its place.
+	expect(buildAgentArgs({ asks: true, resumeSessionId: 's' })).toEqual(['claude', '--resume', 's']);
 });

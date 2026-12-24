@@ -15,6 +15,7 @@ pub const RESOLVED_DEFAULT_FIELDS: &[&str] = &[
     "engines.agentEnvironment",
     "engines.agentWslDistro",
     "engines.resumeTerminals",
+    "engines.claudeTerminalsAsk",
     "workspace.userName",
     "workspace.claudeBrowserMode",
     "workspace.claudeWatchEnabled",
@@ -49,6 +50,7 @@ pub const SECTION_NAMES: [&str; 9] = [
 /// What a project's file may not set for whoever opens it. A project can come
 /// from someone else, so what a terminal starts with is among them.
 pub const PERSONAL_ONLY_FIELDS: &[&str] = &[
+    "engines.claudeTerminalsAsk",
     "engines.defaultShellId",
     "engines.customShellProfiles",
     "workspace.userName",
@@ -556,6 +558,7 @@ pub fn is_known_field(path: &str) -> bool {
             | "engines.agentEnvironment"
             | "engines.agentWslDistro"
             | "engines.resumeTerminals"
+            | "engines.claudeTerminalsAsk"
             | "workspace.userName"
             | "workspace.claudeBrowserMode"
             | "workspace.claudeWatchEnabled"
@@ -620,7 +623,7 @@ fn validate_field(path: &str, value: &Value) -> Result<(), String> {
         }
         "engines.customShellProfiles" => ensure_array(value, &invalid),
         "engines.agentEnvironment" => ensure_enum(value, &["native", "wsl"], &invalid),
-        "engines.resumeTerminals" => ensure_bool(value, &invalid),
+        "engines.resumeTerminals" | "engines.claudeTerminalsAsk" => ensure_bool(value, &invalid),
         "workspace.userName" | "storage.screenshotDirectory" => ensure_string(value, &invalid),
         "workspace.claudeBrowserMode" => ensure_enum(value, &["layered", "roots"], &invalid),
         "workspace.claudeWatchEnabled"
@@ -741,6 +744,7 @@ pub fn default_value(path: &str) -> Option<Value> {
         "engines.customShellProfiles" => Some(Value::Array(Vec::new())),
         "engines.agentEnvironment" => Some(Value::String("native".to_string())),
         "engines.resumeTerminals" => Some(Value::Bool(true)),
+        "engines.claudeTerminalsAsk" => Some(Value::Bool(false)),
         "workspace.userName" => Some(Value::String(String::new())),
         "workspace.claudeBrowserMode" => Some(Value::String("layered".to_string())),
         "workspace.claudeWatchEnabled" => Some(Value::Bool(true)),

@@ -229,6 +229,9 @@ describe('the order', () => {
 		has([
 			tab('ours', by('claude')),
 			tab('codex', by('codex')),
+			tab('asker', {
+				spec: { cwd: '/w', cmd: ['claude'], wrap: { engine: 'claude', asks: true } },
+			} as never),
 			// `claude` typed into a shell: how it was started isn't known.
 			tab('typed', { spec: { cwd: '/w', cmd: ['zsh'] } as never, claudeSessionId: 's' }),
 			tab('over', { ...by('claude'), status: 'exited' }),
@@ -238,7 +241,7 @@ describe('the order', () => {
 			screen.getByRole('button', { name: new RegExp(`\\b${name}\\b`) }).textContent;
 		expect(says('ours')).toMatch(/Runs everything without asking/);
 		expect(says('ours')).not.toMatch(/Skip all/);
-		for (const other of ['codex', 'typed', 'over']) expect(says(other)).not.toMatch(/asking/);
+		for (const other of ['codex', 'asker', 'typed', 'over']) expect(says(other)).not.toMatch(/asking/);
 	});
 });
 

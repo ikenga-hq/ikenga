@@ -13,6 +13,7 @@ import {
 	useTerminalStore,
 } from '@/terminal/session-store';
 import { OUT_OF_REACH, useOutOfReach } from '@/lib/transport/out-of-reach';
+import { useClaudeTerminalsAsk } from '@/terminal/claude-asks';
 import { asksNothing } from '@/terminal/claude-wrap';
 import { StateMark } from '@/shell/notifications/needs-you-row';
 
@@ -48,6 +49,7 @@ export function NotBack({
 }) {
 	const settled = useTerminalStore((s) => s.settled);
 	const outOfReach = useOutOfReach() !== null;
+	const { data: asks } = useClaudeTerminalsAsk();
 	const dismissed = useDismissed((s) => s.ids);
 	const [starting, setStarting] = useState<{ name: string; n: number; of: number } | null>(null);
 	const away = tabs.filter((t) => didntComeBack(t) && !dismissed.has(t.id));
@@ -71,7 +73,8 @@ export function NotBack({
 		setStarting(null);
 	};
 	const fresh = able.filter((t) => !canResumeTab(t));
-	const silent = able.filter((t) => t.spec.wrap && asksNothing(t.spec.wrap));
+	// As they would start now, not as they were started. Not known: nothing is said.
+	const silent = able.filter((t) => t.spec.wrap && asksNothing({ ...t.spec.wrap, asks: asks ?? true }));
 	const one = away.length === 1;
 	return (
 		<section

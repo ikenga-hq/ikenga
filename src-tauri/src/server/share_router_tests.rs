@@ -1312,7 +1312,10 @@ async fn settings_answers_in_a_share_hold_only_the_projects() {
     let much = json!({
         "$schema": "urn:ikenga:settings:v1", "version": 1,
         "workspace": { "userName": "OWNER-NAME", "sidebarCollapsed": true },
-        "engines": { "customShellProfiles": [{ "id": "OWNER-SHELL" }], "resumeTerminals": true },
+        "engines": {
+            "customShellProfiles": [{ "id": "OWNER-SHELL" }], "resumeTerminals": true,
+            "claudeTerminalsAsk": true
+        },
         "projects": { "extraRoots": ["/OWNER-FOLDER"] },
         "storage": { "screenshotDirectory": "/OWNER-SHOTS" },
         "appearance": { "theme": "C" }

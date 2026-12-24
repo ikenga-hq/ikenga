@@ -35,6 +35,7 @@ import {
 } from '@/shell/settings/section';
 import { WslHealthSettingsRow } from '@/shell/wsl-health/wsl-health-settings-row';
 import { createTerminalSession } from '@/terminal/single-terminal';
+import { ClaudeAsksRow } from './-components/claude-asks-row';
 import { CustomShellsStatus } from './-components/custom-shells-status';
 import { LocalEchoSettingsRow } from './-components/local-echo-row';
 
@@ -237,6 +238,8 @@ function TerminalPage() {
 						)}
 					</div>
 				</SettingsFieldRow>
+
+				<ClaudeAsksRow />
 
 				<SettingsFieldRow
 					field="engines.resumeTerminals"

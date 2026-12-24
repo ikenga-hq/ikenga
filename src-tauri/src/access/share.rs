@@ -986,7 +986,8 @@ async fn unread_count(
         "SELECT \
            COALESCE(SUM(CASE WHEN read_at IS NULL AND resolved_at IS NULL THEN 1 ELSE 0 END), 0), \
            COALESCE(SUM(CASE WHEN resolved_at IS NULL THEN 1 ELSE 0 END), 0) \
-         FROM shell_notifications WHERE kind = 'permission' AND project_id = ?",
+         FROM shell_notifications WHERE kind = 'permission' AND project_id = ? \
+           AND COALESCE(dedupe_key, '') NOT LIKE 'permission:terminal:%'",
     )
     .bind(project_id)
     .fetch_one(&pool)
@@ -1018,7 +1019,9 @@ async fn snapshot_permission_ids(
         .await
         .map_err(AccessError::internal)?;
     let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM shell_notifications WHERE kind = 'permission' AND project_id = ?",
+        // Not a prompt in one of the Owner's terminals: only the Owner can answer it.
+        "SELECT id FROM shell_notifications WHERE kind = 'permission' AND project_id = ? \
+           AND COALESCE(dedupe_key, '') NOT LIKE 'permission:terminal:%'",
     )
     .bind(project_id)
     .fetch_all(&pool)
