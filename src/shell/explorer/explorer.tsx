@@ -1,4 +1,5 @@
 import { useRef, useCallback, type KeyboardEvent } from 'react';
+import { focusByKey } from '@/lib/focus-by-key';
 import { useCommands } from '@/lib/keymap/dispatcher';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { useFindStore } from '@/lib/shell/find-store';
@@ -109,7 +110,7 @@ export function Explorer({ only }: { only?: string } = {}) {
 					: currentIndex < headers.length - 1
 						? currentIndex + 1
 						: 0;
-			headers[nextIndex]?.focus();
+			focusByKey(headers[nextIndex]);
 		},
 		[getSectionHeaders]
 	);
@@ -131,24 +132,24 @@ export function Explorer({ only }: { only?: string } = {}) {
 
 		if (currentIndex === -1 && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End')) {
 			e.preventDefault();
-			visibleRows[0]?.focus();
+			focusByKey(visibleRows[0]);
 			return;
 		}
 
 		if (e.key === 'ArrowDown') {
 			e.preventDefault();
 			const next = Math.min(currentIndex + 1, visibleRows.length - 1);
-			visibleRows[next]?.focus();
+			focusByKey(visibleRows[next]);
 		} else if (e.key === 'ArrowUp') {
 			e.preventDefault();
 			const prev = Math.max(currentIndex - 1, 0);
-			visibleRows[prev]?.focus();
+			focusByKey(visibleRows[prev]);
 		} else if (e.key === 'Home') {
 			e.preventDefault();
-			visibleRows[0]?.focus();
+			focusByKey(visibleRows[0]);
 		} else if (e.key === 'End') {
 			e.preventDefault();
-			visibleRows[visibleRows.length - 1]?.focus();
+			focusByKey(visibleRows[visibleRows.length - 1]);
 		} else if (e.key === 'ArrowRight') {
 			// Opens a closed section or folder.
 			const row = visibleRows[currentIndex];
@@ -172,7 +173,7 @@ export function Explorer({ only }: { only?: string } = {}) {
 			const header = row
 				.closest('[data-explorer-section]')
 				?.querySelector<HTMLElement>('[data-explorer-header="true"]');
-			(folder ?? header)?.focus();
+			focusByKey(folder ?? header);
 		} else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
 			// Typeahead buffer (500ms)
 			typeaheadBuffer.current += e.key.toLowerCase();
@@ -190,7 +191,7 @@ export function Explorer({ only }: { only?: string } = {}) {
 				const checkIndex = (currentIndex + i) % count;
 				const text = visibleRows[checkIndex]?.textContent?.trim().toLowerCase() ?? '';
 				if (text.startsWith(query)) {
-					visibleRows[checkIndex]?.focus();
+					focusByKey(visibleRows[checkIndex]);
 					break;
 				}
 			}
@@ -209,7 +210,7 @@ export function Explorer({ only }: { only?: string } = {}) {
 	return (
 		<div className="flex flex-col h-full bg-background text-foreground">
 			{!only && <ExplorerHeader />}
-			{!only && <FindBox onDown={() => foundRow()?.focus()} onOpen={() => foundRow()?.click()} />}
+			{!only && <FindBox onDown={() => focusByKey(foundRow())} onOpen={() => foundRow()?.click()} />}
 			<div
 				className="flex-1 overflow-y-auto focus:outline-none"
 				ref={containerRef}

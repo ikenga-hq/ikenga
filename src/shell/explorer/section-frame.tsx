@@ -114,7 +114,7 @@ export function SectionFrame({
 						data-explorer-row="header"
 						data-explorer-header="true"
 						data-section-id={section.id}
-						className="flex min-h-[32px] min-w-0 flex-1 items-center gap-1.5 pl-2 text-left text-[13px] outline-none focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+						className="flex min-h-[32px] min-w-0 flex-1 items-center gap-1.5 pl-2 text-left text-[13px] outline-none focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-[by-key]:bg-accent data-[by-key]:ring-2 data-[by-key]:ring-inset data-[by-key]:ring-ring"
 						aria-expanded={isOpen}
 						aria-label={ariaLabel}
 						onClick={handleToggle}

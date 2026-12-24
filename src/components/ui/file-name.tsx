@@ -18,10 +18,10 @@ export function FileName({ name, className }: { name: string; className?: string
 	const at = endingAt(name);
 	return (
 		<span className={cn('min-w-0', className)}>
-			<span className="sr-only group-focus-visible/row:not-sr-only group-focus-visible/row:[overflow-wrap:anywhere]">
+			<span className="sr-only [overflow-wrap:anywhere] group-focus-visible/row:not-sr-only group-data-[by-key]/row:not-sr-only">
 				{name}
 			</span>
-			<span aria-hidden className="flex min-w-0 whitespace-pre group-focus-visible/row:hidden">
+			<span aria-hidden className="flex min-w-0 whitespace-pre group-focus-visible/row:hidden group-data-[by-key]/row:hidden">
 				<span className="truncate">{name.slice(0, at)}</span>
 				<span className="shrink-0">{name.slice(at)}</span>
 			</span>

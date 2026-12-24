@@ -114,7 +114,10 @@ test('the arrow keys reach files, folders and headings', async ({ page }) => {
 	await expect(inside).toBeVisible();
 	await page.keyboard.press('ArrowDown');
 	await expect(inside).toBeFocused();
+	// What draws the ring where the browser itself doesn't (WebKit, after a click).
+	await expect(inside).toHaveAttribute('data-by-key', '');
 	await page.keyboard.press('ArrowLeft');
+	await expect(inside).not.toHaveAttribute('data-by-key', '');
 	await expect(src).toBeFocused();
 	await page.keyboard.press('ArrowLeft');
 	await expect(src).toHaveAttribute('aria-expanded', 'false');
