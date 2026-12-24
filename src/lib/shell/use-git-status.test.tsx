@@ -54,7 +54,7 @@ describe('useGitStatus — remote session', () => {
 		const { result } = renderHook(() => useGitStatus(), { wrapper });
 		await waitFor(() => expect(result.current.data?.files.size).toBe(4));
 		const { files, dirtyFolders } = result.current.data!;
-		expect(files.get(`${PROJECT.root_path}/src/a.ts`)).toBe('added');
+		expect(files.get(`${PROJECT.root_path}/src/a.ts`)).toBe('staged');
 		expect(files.get(`${PROJECT.root_path}/src/b.ts`)).toBe('modified');
 		expect(files.get(`${PROJECT.root_path}/notes.md`)).toBe('untracked');
 		expect(files.get(`${PROJECT.root_path}/src/c.ts`)).toBe('conflicted');
@@ -63,17 +63,55 @@ describe('useGitStatus — remote session', () => {
 		expect(sidecarMock).not.toHaveBeenCalled();
 	});
 
-	it('shows nothing (no badges) when git_status is null or fails', async () => {
-		gitStatusMock.mockResolvedValueOnce(null);
-		const a = renderHook(() => useGitStatus(), { wrapper });
-		await waitFor(() => expect(a.result.current.isSuccess).toBe(true));
-		expect(a.result.current.data?.files.size).toBe(0);
-		cleanup();
+	it('shows nothing where there is no git, or it can’t be read here', async () => {
+		for (const answer of [
+			async () => null,
+			async () => Promise.reject(new Error('path outside allowlist: /x')),
+		]) {
+			gitStatusMock.mockImplementationOnce(answer);
+			const { result } = renderHook(() => useGitStatus(), { wrapper });
+			await waitFor(() => expect(result.current.isSuccess).toBe(true));
+			expect(result.current.data?.files.size).toBe(0);
+			cleanup();
+		}
+	});
 
-		gitStatusMock.mockRejectedValueOnce(new Error('git status timed out'));
-		const b = renderHook(() => useGitStatus(), { wrapper });
-		await waitFor(() => expect(b.result.current.isSuccess).toBe(true));
-		expect(b.result.current.data?.files.size).toBe(0);
-		expect(b.result.current.data?.dirtyFolders.size).toBe(0);
+	it.each([true, false])(
+		'a failure is told, not taken for "nothing changed" (remote: %s)',
+		async (remote) => {
+			isRemoteWebSessionMock.mockReturnValue(remote);
+			gitStatusMock.mockRejectedValue(new Error('git status timed out'));
+			const { result } = renderHook(() => useGitStatus(), { wrapper });
+			await waitFor(() => expect(result.current.isError).toBe(true));
+			expect(sidecarMock).not.toHaveBeenCalled();
+		}
+	);
+
+	it('keeps what it knew when a later check fails', async () => {
+		gitStatusMock.mockResolvedValueOnce({ unstaged: [{ path: 'a.ts' }] });
+		gitStatusMock.mockRejectedValue(new Error('git status timed out'));
+		// What a hook doesn't read, it isn't drawn again for.
+		const { result } = renderHook(
+			() => {
+				const { data, isError, refetch } = useGitStatus();
+				return { data, isError, refetch };
+			},
+			{ wrapper }
+		);
+		await waitFor(() => expect(result.current.data?.files.size).toBe(1));
+		await result.current.refetch();
+		await waitFor(() => expect(result.current.isError).toBe(true));
+		expect(result.current.data?.files.size).toBe(1);
+	});
+});
+
+describe('useGitStatus — where Ikenga can’t read git yet (Windows)', () => {
+	it('uses the git package, and is quiet without it', async () => {
+		isRemoteWebSessionMock.mockReturnValue(false);
+		gitStatusMock.mockRejectedValue('not supported here');
+		sidecarMock.mockRejectedValue(new Error('no such package'));
+		const { result } = renderHook(() => useGitStatus(), { wrapper });
+		await waitFor(() => expect(result.current.isSuccess).toBe(true));
+		expect(sidecarMock).toHaveBeenCalled();
 	});
 });

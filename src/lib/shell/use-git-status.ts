@@ -2,12 +2,22 @@ import { useQuery } from '@tanstack/react-query';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { gitStatus, isRemoteWebSession, pkgSidecarCall } from '@/lib/tauri-cmd';
 
-export type GitFileStatus = 'modified' | 'added' | 'untracked' | 'conflicted';
+/** `staged` says no more than that: git's list doesn't tell a new file from an
+ *  edited one there. */
+export type GitFileStatus = 'modified' | 'staged' | 'untracked' | 'conflicted';
+
+const NOTHING = (): GitStatusMap => ({ files: new Map(), dirtyFolders: new Set() });
+
+/** What says that git can't be read here at all, or not by this person. The first
+ *  is no failure, and the second is told where the files would be. */
+const NOT_HERE = /^not supported here$|path outside allowlist|not a directory/;
 
 export interface GitStatusMap {
 	files: Map<string, GitFileStatus>;
 	dirtyFolders: Set<string>;
 }
+
+const textOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function useGitStatus() {
 	const activeProjectId = useShellStore((s) => s.activeProjectId);
@@ -18,7 +28,7 @@ export function useGitStatus() {
 			const { activeProjectId, projects } = useShellStore.getState();
 			const project = projects.find((p) => p.id === activeProjectId);
 			if (!project?.root_path) {
-				return { files: new Map(), dirtyFolders: new Set() };
+				return NOTHING();
 			}
 
 			const repoRoot = project.root_path;
@@ -57,7 +67,7 @@ export function useGitStatus() {
 				}
 				if (Array.isArray(changes.staged)) {
 					for (const item of changes.staged) {
-						if (item?.path) addPath(item.path, 'added');
+						if (item?.path) addPath(item.path, 'staged');
 					}
 				}
 				if (Array.isArray(changes.unstaged)) {
@@ -77,10 +87,10 @@ export function useGitStatus() {
 			if (isRemoteWebSession()) {
 				try {
 					const res = await gitStatus({ root: repoRoot, projectId: activeProjectId ?? undefined });
-					if (!res) return { files: new Map(), dirtyFolders: new Set() };
-					return buildMapFromChanges(res);
-				} catch {
-					return { files: new Map(), dirtyFolders: new Set() };
+					return res ? buildMapFromChanges(res) : NOTHING();
+				} catch (e) {
+					if (NOT_HERE.test(textOf(e))) return NOTHING();
+					throw e;
 				}
 			}
 
@@ -88,9 +98,10 @@ export function useGitStatus() {
 			// package's reading is used if it is installed.
 			try {
 				const res = await gitStatus({ root: repoRoot });
-				return res ? buildMapFromChanges(res) : { files: new Map(), dirtyFolders: new Set() };
-			} catch {
-				// Below.
+				return res ? buildMapFromChanges(res) : NOTHING();
+			} catch (e) {
+				// A failure is told, not shown as "nothing changed".
+				if (!NOT_HERE.test(textOf(e))) throw e;
 			}
 
 			const request = {
@@ -114,18 +125,18 @@ export function useGitStatus() {
 				}
 
 				if (!res.ok || !res.stdout) {
-					return { files: new Map(), dirtyFolders: new Set() };
+					return NOTHING();
 				}
 
 				const parsed = JSON.parse(res.stdout);
 				const changes = parsed?.result;
 				if (!changes || typeof changes !== 'object') {
-					return { files: new Map(), dirtyFolders: new Set() };
+					return NOTHING();
 				}
 
 				return buildMapFromChanges(changes);
 			} catch {
-				return { files: new Map(), dirtyFolders: new Set() };
+				return NOTHING();
 			}
 		},
 		refetchInterval: 5000,

@@ -1,22 +1,35 @@
 import type React from 'react';
 import type { ReactNode } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, EyeOff, FoldVertical } from 'lucide-react';
-import { useConversationsEnabled } from '@/shell/conversations/store';
+import {
+	ArrowDown,
+	ArrowUp,
+	ChevronDown,
+	ChevronRight,
+	EyeOff,
+	FoldVertical,
+	MoreHorizontal,
+} from 'lucide-react';
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuSeparator,
+	DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { cn } from '@/components/ui/utils';
+import { DropdownMenuRows } from '@/shell/menu/dropdown-rows';
 import { EffectiveContextMenu } from '@/shell/menu/effective-context-menu';
 import type { ExplorerSectionDefinition, ExplorerSectionContext } from './section-registry';
 
-// Shipped presentation of the section-header menu (the registry names read
-// "Move section up/down" for the Actions tab; the menu keeps its wording).
+// The drawing's words, for the right-click menu and the "⋯" alike.
 const SECTION_MENU_LABELS: Readonly<Record<string, string>> = {
-	'section.move-up': 'Move up',
-	'section.move-down': 'Move down',
+	'section.collapse-others': 'Close other sections',
+	'section.hide': 'Hide section',
 };
 const SECTION_MENU_ICONS = {
-	'section.collapse-others': <FoldVertical className="h-3.5 w-3.5 mr-2" />,
-	'section.hide': <EyeOff className="h-3.5 w-3.5 mr-2" />,
-	'section.move-up': <ArrowUp className="h-3.5 w-3.5 mr-2" />,
-	'section.move-down': <ArrowDown className="h-3.5 w-3.5 mr-2" />,
+	'section.collapse-others': <FoldVertical className="h-3.5 w-3.5" />,
+	'section.hide': <EyeOff className="h-3.5 w-3.5" />,
+	'section.move-up': <ArrowUp className="h-3.5 w-3.5" />,
+	'section.move-down': <ArrowDown className="h-3.5 w-3.5" />,
 };
 
 interface SectionFrameProps {
@@ -46,22 +59,23 @@ export function SectionFrame({
 	onMoveDown,
 	children,
 }: SectionFrameProps) {
-	const Icon = typeof section.icon === 'string' ? null : section.icon;
-
 	const hookCount = section.useCount?.(context);
 	const fnCount = section.count?.(context);
 	const rawCount = hookCount ?? fnCount;
 	const count = typeof rawCount === 'number' && rawCount > 0 ? rawCount : undefined;
 	const badge = section.badge?.(context);
-	const hasBadgeOrCount = (badge && badge !== '0') || (count !== undefined && count > 0);
-	const displayCount = count !== undefined ? (count > 99 ? '99+' : String(count)) : badge;
+	const number = count === undefined ? undefined : count > 99 ? '99+' : String(count);
+	const words = number !== undefined ? (section.countWords?.(number) ?? number) : badge;
 
 	const handleToggle = (e: React.MouseEvent) => {
 		e.preventDefault();
 		onToggle(e.altKey);
 	};
 
-	const ariaLabel = `${section.title}${count !== undefined ? `, ${count} items` : ''}`;
+	const ariaLabel =
+		count === undefined
+			? section.title
+			: `${section.title}, ${section.countWords?.(String(count)) ?? `${count} items`}`;
 
 	// `section/<id>` (G-ACTIONS §1.3), resolved only while the menu is open.
 	const menuHandlers = {
@@ -73,20 +87,21 @@ export function SectionFrame({
 	const menuDisabled = (id: string) =>
 		id === 'section.move-up' ? !canMoveUp : id === 'section.move-down' ? !canMoveDown : false;
 
-	// WP-71a: the section's header-row controls (`headerActions`). D-09 LISTING
-	// (`seats-board.html` `.seclink`) places them absolutely at the right end
-	// of the header, which keeps its right padding clear for them. They are a
-	// sibling of the header button, not a child: a button can't hold another
-	// one, and a click on them must never reach the header's collapse toggle.
-	// The row is the `sechead` container: below 15rem an action drops its text
-	// label (`@max-[15rem]/sechead:sr-only`) and the reserve shrinks with it,
-	// so the section's own title isn't truncated at the default sidebar width.
+	// WP-71a: the section's own controls (`headerActions`), then its "⋯". They are
+	// beside the header button, not in it: a button can't hold another one, and a
+	// click on them must never reach the header's collapse toggle. Below 15rem an
+	// action drops its text (`@max-[15rem]/sechead:sr-only`), so the section's own
+	// title isn't cut at the default sidebar width.
 	const headerActions = section.headerActions?.(context);
-	const conversationsOn = useConversationsEnabled();
+	const hasOwnRows = section.options !== undefined;
+	const hasMenu = hasOwnRows || onHideSection !== undefined;
 
 	return (
-		<div className="flex flex-col border-b border-border last:border-b-0" data-explorer-section={section.id}>
-			<div className="@container/sechead relative">
+		<div
+			className="flex flex-col border-b border-border last:border-b-0"
+			data-explorer-section={section.id}
+		>
+			<div className="group/sechead @container/sechead flex min-h-[32px] items-center gap-1 pr-2 hover:bg-accent/50">
 				<EffectiveContextMenu
 					menuId={`section/${section.id}`}
 					handlers={menuHandlers}
@@ -99,52 +114,74 @@ export function SectionFrame({
 						data-explorer-row="header"
 						data-explorer-header="true"
 						data-section-id={section.id}
-						className={cn(
-							'flex items-center gap-1.5 pl-2 py-1.5 hover:bg-accent/50 focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus:outline-none w-full text-left transition-colors min-h-[28px]',
-							// Sessions has a second control, "New", while conversations are on.
-							headerActions
-								? conversationsOn && section.id === 'sessions'
-									? 'pr-[130px] @max-[15rem]/sechead:pr-[68px]'
-									: 'pr-[76px] @max-[15rem]/sechead:pr-9'
-								: 'pr-2'
-						)}
+						className="flex min-h-[32px] min-w-0 flex-1 items-center gap-1.5 pl-2 text-left text-[13px] outline-none focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
 						aria-expanded={isOpen}
 						aria-label={ariaLabel}
 						onClick={handleToggle}
 					>
 						{isOpen ? (
-							<ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+							<ChevronDown aria-hidden className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
 						) : (
-							<ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+							<ChevronRight aria-hidden className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
 						)}
-						{Icon && <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
-						<span className="flex-1 truncate text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-							{section.title}
-						</span>
-						{hasBadgeOrCount && displayCount && (
+						<span className="truncate font-semibold text-foreground">{section.title}</span>
+						{words && words !== '0' && (
 							<span
-								className="shrink-0 bg-primary/10 text-primary px-1.5 rounded-full text-[10px] font-medium"
+								className={cn(
+									'shrink-0 text-xs text-muted-foreground tabular-nums',
+									// Closed ones are read as a list: their numbers in a column.
+									!isOpen && 'ml-auto pr-1'
+								)}
 								aria-hidden="true"
 							>
-								{displayCount}
+								{words}
 							</span>
 						)}
 					</button>
 				</EffectiveContextMenu>
 				{headerActions && (
 					<div
-						className="absolute right-2 top-1 flex items-center gap-1"
+						className="flex shrink-0 items-center gap-1"
 						data-explorer-header-actions={section.id}
 					>
 						{headerActions}
 					</div>
 				)}
+				{hasMenu && (
+					<DropdownMenu>
+						<DropdownMenuTrigger asChild>
+							<button
+								type="button"
+								aria-label={`Options for ${section.title}`}
+								title={`Options for ${section.title}`}
+								className={cn(
+									'flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground outline-none hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:opacity-100',
+									// A closed section's shows when it is pointed at or focused. Always
+									// where nothing can be pointed at.
+									!isOpen &&
+										'opacity-0 group-focus-within/sechead:opacity-100 group-hover/sechead:opacity-100 [@media(hover:none)]:opacity-100'
+								)}
+							>
+								<MoreHorizontal aria-hidden className="h-4 w-4" />
+							</button>
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="end" className="w-56">
+							{section.options?.(context)}
+							{hasOwnRows && onHideSection && <DropdownMenuSeparator />}
+							{onHideSection && (
+								<DropdownMenuRows
+									menuId={`section/${section.id}`}
+									handlers={menuHandlers}
+									disabled={menuDisabled}
+									labels={SECTION_MENU_LABELS}
+									icons={SECTION_MENU_ICONS}
+								/>
+							)}
+						</DropdownMenuContent>
+					</DropdownMenu>
+				)}
 			</div>
-			{isOpen && (
-				<div className="flex-1 min-h-0 bg-background/50">
-					{children}
-				</div>
-			)}
+			{isOpen && <div className="min-h-0 flex-1 bg-background/50">{children}</div>}
 		</div>
 	);
 }

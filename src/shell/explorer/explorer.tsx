@@ -74,7 +74,7 @@ export function Explorer({ only }: { only?: string } = {}) {
 	const getVisibleRows = useCallback((): HTMLElement[] => {
 		if (!containerRef.current) return [];
 		const rows = Array.from(
-			containerRef.current.querySelectorAll<HTMLElement>('[data-explorer-row]')
+			containerRef.current.querySelectorAll<HTMLElement>('[data-explorer-row], [data-list-row]')
 		);
 		return rows.filter((el) => el.offsetParent !== null);
 	}, []);
@@ -117,6 +117,10 @@ export function Explorer({ only }: { only?: string } = {}) {
 	});
 
 	const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+		// Letters and arrows typed in a field are the field's. A menu opened from a
+		// row passes its keys through here too, though it isn't in the sidebar.
+		const at = e.target as HTMLElement;
+		if (at.closest('input, textarea, select') || !e.currentTarget.contains(at)) return;
 		const visibleRows = getVisibleRows();
 		if (visibleRows.length === 0) return;
 
@@ -124,6 +128,7 @@ export function Explorer({ only }: { only?: string } = {}) {
 		let currentIndex = visibleRows.findIndex((r) => r === currentFocused || r.contains(currentFocused));
 
 		if (currentIndex === -1 && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End')) {
+			e.preventDefault();
 			visibleRows[0]?.focus();
 			return;
 		}
@@ -143,32 +148,29 @@ export function Explorer({ only }: { only?: string } = {}) {
 			e.preventDefault();
 			visibleRows[visibleRows.length - 1]?.focus();
 		} else if (e.key === 'ArrowRight') {
-			// If on a collapsed section header, expand it
+			// Opens a closed section or folder.
 			const row = visibleRows[currentIndex];
-			if (row?.getAttribute('data-explorer-header') === 'true') {
-				const isExpanded = row.getAttribute('aria-expanded') === 'true';
-				if (!isExpanded) {
-					e.preventDefault();
-					row.click();
-				}
+			if (row?.getAttribute('aria-expanded') === 'false') {
+				e.preventDefault();
+				row.click();
 			}
 		} else if (e.key === 'ArrowLeft') {
+			// Closes an open one; from anything else, goes to what it is in.
 			const row = visibleRows[currentIndex];
-			if (row?.getAttribute('data-explorer-header') === 'true') {
-				const isExpanded = row.getAttribute('aria-expanded') === 'true';
-				if (isExpanded) {
-					e.preventDefault();
-					row.click();
-				}
-			} else if (row) {
-				// Move focus to parent section header
-				const sectionEl = row.closest('[data-explorer-section]');
-				const header = sectionEl?.querySelector<HTMLElement>('[data-explorer-header="true"]');
-				if (header) {
-					e.preventDefault();
-					header.focus();
-				}
+			if (!row) return;
+			e.preventDefault();
+			if (row.getAttribute('aria-expanded') === 'true') {
+				row.click();
+				return;
 			}
+			const depth = Number(row.dataset.depth ?? 0);
+			const folder = visibleRows
+				.slice(0, currentIndex)
+				.findLast((r) => r.dataset.depth !== undefined && Number(r.dataset.depth) < depth);
+			const header = row
+				.closest('[data-explorer-section]')
+				?.querySelector<HTMLElement>('[data-explorer-header="true"]');
+			(folder ?? header)?.focus();
 		} else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
 			// Typeahead buffer (500ms)
 			typeaheadBuffer.current += e.key.toLowerCase();

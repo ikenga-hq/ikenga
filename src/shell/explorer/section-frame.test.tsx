@@ -4,6 +4,7 @@
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { findLeaf } from '@/lib/panes/pane-reducer';
@@ -95,14 +96,13 @@ describe('SectionFrame headerActions slot', () => {
 		),
 	};
 
-	it('renders nothing extra, and keeps the plain header padding, when a section declares none', () => {
+	it('renders nothing extra when a section declares none', () => {
 		wrap(
 			<SectionFrame section={plain} context={CTX} isOpen onToggle={() => {}}>
 				<div>Body</div>
 			</SectionFrame>
 		);
 		expect(document.querySelector('[data-explorer-header-actions]')).toBeNull();
-		expect(header(/Plain/).className).toContain('pr-2');
 	});
 
 	it('renders the actions in the header row, beside (not inside) the header button', () => {
@@ -118,8 +118,6 @@ describe('SectionFrame headerActions slot', () => {
 		expect(act.closest('[data-explorer-header-actions="acted"]')?.parentElement).toBe(
 			btn.parentElement
 		);
-		// D-09 `.sechead { padding-right: 76px }` clears room for the link.
-		expect(btn.className).toContain('pr-[76px]');
 	});
 
 	it('shows the actions while the section is collapsed too', () => {
@@ -153,7 +151,7 @@ describe('the Sessions header "Seats" link (D-09 LISTING)', () => {
 		expect(link).toBeTruthy();
 		expect(link.textContent).toBe('Seats');
 		expect(link.closest('[data-explorer-header-actions="sessions"]')).toBeTruthy();
-		expect(header(/Sessions/).contains(link)).toBe(false);
+		expect(header(/^Sessions/).contains(link)).toBe(false);
 		// The body (empty state here) no longer carries a copy.
 		expect(document.querySelectorAll('[data-explorer-seats-link]')).toHaveLength(1);
 		expect(screen.getByText('No sessions in this project')).toBeTruthy();
@@ -184,5 +182,72 @@ describe('the Sessions header "Seats" link (D-09 LISTING)', () => {
 		renderSessions(true);
 		expect(seatsLink().getAttribute('aria-current')).toBe('page');
 		expect(seatsLink().className).toContain('border-primary');
+	});
+});
+
+describe('the "⋯" of a section', () => {
+	const def = (over: Partial<ExplorerSectionDefinition> = {}): ExplorerSectionDefinition => ({
+		id: 'files',
+		title: 'Files',
+		icon: builtInSections[0].icon,
+		defaultOrder: 0,
+		render: () => null,
+		useCount: () => 5,
+		countWords: (n) => `${n} changed`,
+		...over,
+	});
+	const show = (over: Partial<Parameters<typeof SectionFrame>[0]> = {}) => {
+		const did = { others: vi.fn(), hide: vi.fn(), up: vi.fn(), down: vi.fn() };
+		wrap(
+			<SectionFrame
+				section={def()}
+				context={CTX}
+				isOpen
+				onToggle={vi.fn()}
+				onCollapseOthers={did.others}
+				onHideSection={did.hide}
+				onMoveUp={did.up}
+				onMoveDown={did.down}
+				canMoveUp={false}
+				{...over}
+			>
+				<div>Body</div>
+			</SectionFrame>
+		);
+		return did;
+	};
+
+	it('does with the keyboard what the right-click menu does', async () => {
+		const did = show();
+		screen.getByRole('button', { name: 'Options for Files' }).focus();
+		const user = userEvent.setup();
+		await user.keyboard('{Enter}');
+		expect(await screen.findAllByRole('menuitem')).toHaveLength(4);
+		expect(
+			screen.getByRole('menuitem', { name: 'Move section up' }).getAttribute('aria-disabled')
+		).toBe('true');
+		screen.getByRole('menuitem', { name: 'Hide section' }).focus();
+		await user.keyboard('{Enter}');
+		expect(did.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it('has the section’s own rows above', async () => {
+		show({ section: def({ options: () => <div>Own rows</div> }) });
+		await userEvent.click(screen.getByRole('button', { name: 'Options for Files' }));
+		const own = await screen.findByText('Own rows');
+		const hide = screen.getByRole('menuitem', { name: 'Hide section' });
+		expect(own.compareDocumentPosition(hide)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+	});
+
+	it('isn’t there with nothing to offer', () => {
+		show({ onHideSection: undefined });
+		expect(screen.queryByRole('button', { name: /Options/ })).toBeNull();
+	});
+
+	it('says what the count is of', () => {
+		show();
+		expect(screen.getByRole('button', { name: 'Files, 5 changed' }).textContent).toBe(
+			'Files5 changed'
+		);
 	});
 });

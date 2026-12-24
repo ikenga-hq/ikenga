@@ -137,14 +137,14 @@ describe('WP-04 Explorer DoD and Invariants', () => {
 			</QueryClientProvider>
 		);
 
-		expect(screen.getByRole('button', { name: /Files/ })).toBeTruthy();
-		expect(screen.getByRole('button', { name: /Artifacts/ })).toBeTruthy();
-		expect(screen.getByRole('button', { name: /Sessions/ })).toBeTruthy();
-		expect(screen.getByRole('button', { name: /Ngwa · project/ })).toBeTruthy();
-		expect(screen.getByRole('button', { name: /Automations/ })).toBeTruthy();
-		expect(screen.getByRole('button', { name: /To-dos/ })).toBeTruthy();
-		expect(screen.getByRole('button', { name: /Scratchpads/ })).toBeTruthy();
-		expect(screen.getByRole('button', { name: /Views/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Files/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Artifacts/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Sessions/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Ngwa · project/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Automations/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^To-dos/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Scratchpads/ })).toBeTruthy();
+		expect(screen.getByRole('button', { name: /^Views/ })).toBeTruthy();
 	});
 
 	it('`only` pins the Explorer to one section, open even when collapsed in the store (D-01 Chi/Ngwa)', () => {
@@ -154,7 +154,7 @@ describe('WP-04 Explorer DoD and Invariants', () => {
 			</QueryClientProvider>
 		);
 
-		const header = screen.getByRole('button', { name: /Ngwa · project/ });
+		const header = screen.getByRole('button', { name: /^Ngwa · project/ });
 		expect(header.getAttribute('aria-expanded')).toBe('true');
 		expect(screen.queryByRole('button', { name: /^Files/ })).toBeNull();
 		expect(screen.queryByRole('button', { name: /Sessions/ })).toBeNull();
@@ -216,7 +216,7 @@ describe('WP-04 Explorer DoD and Invariants', () => {
 			</QueryClientProvider>
 		);
 
-		const filesHeader = screen.getByRole('button', { name: /Files/ });
+		const filesHeader = screen.getByRole('button', { name: /^Files/ });
 
 		// Alt-click on Files header (exclusive mode)
 		fireEvent.click(filesHeader, { altKey: true });
@@ -346,8 +346,8 @@ describe('WP-04 Explorer DoD and Invariants', () => {
 			</SectionFrame>
 		);
 
-		const headerButton = screen.getByRole('button', { name: /Artifacts/ });
-		expect(headerButton.className).toContain('min-h-[28px]');
+		const headerButton = screen.getByRole('button', { name: /^Artifacts/ });
+		expect(headerButton.className).toContain('min-h-[32px]');
 		expect(headerButton.className).toContain('focus-visible:ring-2');
 		expect(headerButton.getAttribute('aria-expanded')).toBe('true');
 	});

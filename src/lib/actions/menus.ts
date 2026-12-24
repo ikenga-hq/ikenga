@@ -89,6 +89,7 @@ export const DEFAULT_MENUS: Readonly<Record<string, readonly DefaultMenuEntry[]>
 	'files-view': [
 		{ id: 'explorer.toggle-hidden', display: 'checkbox' },
 		{ id: 'files.toggle-ignored', display: 'checkbox' },
+		i('files.open-as-artifact-grid'),
 	],
 	artifacts: [
 		i('open-loupe'),

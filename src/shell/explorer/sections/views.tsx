@@ -102,7 +102,7 @@ export function ViewsSection(_ctx: ExplorerSectionContext) {
 							className="shrink-0 text-muted-foreground"
 						/>
 						<span className="flex-1 truncate text-xs">{view.title}</span>
-						<span className="shrink-0 truncate text-[10px] text-muted-foreground/70">
+						<span className="shrink-0 truncate text-xs text-muted-foreground">
 							{view.pkg_name}
 						</span>
 						{hiddenFromRail.has(view.pkg_id) &&

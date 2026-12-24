@@ -50,7 +50,7 @@ export function SessionsSeatsLink(_ctx: ExplorerSectionContext) {
 			aria-current={onBoard ? 'page' : undefined}
 			title="All seats — open the seat board (/chi) in the focused pane"
 			className={cn(
-				'inline-flex h-5 items-center gap-1 rounded-sm border bg-card px-2 text-[11px] text-muted-foreground @max-[15rem]/sechead:px-1',
+				'inline-flex h-5 items-center gap-1 rounded-sm border bg-card px-2 text-xs text-muted-foreground @max-[15rem]/sechead:px-1',
 				'hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
 				// D-09 `.seclink[aria-current='page']` outranks its `:hover`.
 				onBoard
@@ -75,7 +75,7 @@ export function SessionsNewButton(_ctx: ExplorerSectionContext) {
 			type="button"
 			onClick={() => openNewSession()}
 			title="New session: a conversation or a terminal"
-			className="inline-flex h-6 items-center gap-1 rounded-sm px-1.5 text-[11px] text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+			className="inline-flex h-6 items-center gap-1 rounded-sm px-1.5 text-xs text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
 		>
 			<Plus className="h-3 w-3" aria-hidden="true" />
 			<span className="@max-[15rem]/sechead:sr-only">New</span>
@@ -140,7 +140,7 @@ function ConversationRows({ rows }: { rows: SessionRow[] }) {
 				<span className="min-w-0 flex-1 truncate text-xs text-foreground">
 					{conversationTitle(r)}
 				</span>
-				<span className="shrink-0 text-[10px] text-muted-foreground">{STATE_WORD[r.state]}</span>
+				<span className="shrink-0 text-xs text-muted-foreground">{STATE_WORD[r.state]}</span>
 			</ListRow>
 		</EffectiveContextMenu>
 	));
@@ -300,7 +300,7 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 				>
 					<span className={cn('size-1.5 shrink-0 rounded-full', pulseClass)} aria-hidden="true" />
 					<span className="flex-1 truncate text-xs">{tab.title || `Terminal (${tab.id.slice(0, 6)})`}</span>
-					<span className="text-[10px] text-muted-foreground font-mono">
+					<span className="text-xs text-muted-foreground font-mono">
 						{tab.spec.cmd?.[0] || 'sh'}
 					</span>
 				</ListRow>
@@ -330,7 +330,7 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 				<section aria-labelledby="explorer-loose-sessions">
 					<h3
 						id="explorer-loose-sessions"
-						className="m-0 px-2 pb-0.5 pt-2 text-[10px] font-medium text-muted-foreground"
+						className="m-0 px-2 pb-0.5 pt-2 text-xs font-medium text-muted-foreground"
 					>
 						Not in a project
 					</h3>

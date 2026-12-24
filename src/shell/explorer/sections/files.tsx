@@ -11,7 +11,6 @@ import {
 	RefreshCw,
 	Pencil,
 	Trash2,
-	MoreHorizontal,
 	Search,
 	X,
 } from 'lucide-react';
@@ -47,24 +46,16 @@ import { queryKeys } from '@/lib/query-keys';
 import { ListRow, RowAction } from '@/components/ui/list-row';
 import { FolderRefused, isFolderRefusal } from '@/components/folder-refused';
 import { cn } from '@/components/ui/utils';
-import {
-	DropdownMenu,
-	DropdownMenuCheckboxItem,
-	DropdownMenuContent,
-	DropdownMenuItem,
-	DropdownMenuSeparator,
-	DropdownMenuShortcut,
-	DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
-import { useGitStatus } from '@/lib/shell/use-git-status';
+import { type GitFileStatus, useGitStatus } from '@/lib/shell/use-git-status';
+import { FileName } from '@/components/ui/file-name';
+import { DropdownMenuRows } from '@/shell/menu/dropdown-rows';
+import { SectionErrorRow } from '../section-error-row';
 import { Segmented } from '@/components/ui/segmented';
 import { ChangedFiles } from './changed-files';
 import { isOneFileShare } from '@/shell/changes/use-changes';
 import { handToChi } from '@/shell/companion/companion-store';
 import { EmptyState } from '@/components/states';
-import { useEffectiveMenu } from '@/lib/actions/store';
 import { confirm as confirmDialog } from '@/lib/transport/dialog-shim';
-import { resolveMenuItems } from '@/shell/menu/resolve';
 import { EffectiveContextMenu } from '@/shell/menu/effective-context-menu';
 import { copyText } from '@/lib/clipboard';
 import { downloadLabel, downloadWithFeedback } from '@/viewer/chrome/download-file';
@@ -607,7 +598,9 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 						onActivate={handleClick}
 						indent={Math.min(depth, 10) * 12 + 8}
 						title={entry.path}
-						className={cn('w-max min-w-full gap-1', dropActive && 'ring-1 ring-inset ring-ring')}
+						className={cn('gap-1.5 py-[5px] text-[13px] text-foreground', dropActive && 'ring-1 ring-inset ring-ring')}
+						data-depth={depth}
+						aria-expanded={entry.isDir ? expanded : undefined}
 						draggable={!renaming}
 						onDragStart={onDragStart}
 						onDragOver={onDragOver}
@@ -651,15 +644,9 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 							<span className="h-3 w-3 shrink-0" aria-hidden />
 						)}
 						{entry.isDir ? (
-							<Folder className={cn('h-3.5 w-3.5 shrink-0', isDirtyFolder && 'text-amber-400/90')} />
+							<Folder aria-hidden className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
 						) : (
-							<FileText className={cn(
-								'h-3.5 w-3.5 shrink-0',
-								fileGitStatus === 'modified' && 'text-amber-400',
-								fileGitStatus === 'added' && 'text-emerald-400',
-								fileGitStatus === 'untracked' && 'text-emerald-500/80',
-								fileGitStatus === 'conflicted' && 'text-red-400'
-							)} />
+							<FileText aria-hidden className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
 						)}
 						{renaming ? (
 							<input
@@ -682,31 +669,22 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 								className="w-full min-w-0 rounded border border-border bg-background px-1 py-0 text-xs text-foreground outline-none focus:border-ring"
 							/>
 						) : (
-							<span className={cn(
-								'flex-1 whitespace-nowrap',
-								fileGitStatus === 'modified' && 'text-amber-400 font-medium',
-								fileGitStatus === 'added' && 'text-emerald-400 font-medium',
-								fileGitStatus === 'untracked' && 'text-emerald-500/80',
-								fileGitStatus === 'conflicted' && 'text-red-400 font-medium'
-							)}>
-								{entry.name}
+							<FileName name={entry.name} className="flex-1" />
+						)}
+						{isDirtyFolder && (
+							<span className="flex shrink-0 items-center" title="Holds changed files">
+								<span aria-hidden className="size-1.5 rounded-full bg-[var(--achievement-mark)]" />
+								<span className="sr-only">holds changed files</span>
 							</span>
 						)}
-						{entry.isDir && isDirtyFolder && (
-							<span className="ml-1.5 h-1.5 w-1.5 rounded-full bg-amber-400/80 shrink-0" title="Contains modified files" />
-						)}
-						{!entry.isDir && fileGitStatus && (
-							<span className={cn(
-								'ml-auto font-mono text-[10px] font-semibold px-1 shrink-0',
-								fileGitStatus === 'modified' && 'text-amber-400',
-								fileGitStatus === 'added' && 'text-emerald-400',
-								fileGitStatus === 'untracked' && 'text-emerald-500/80',
-								fileGitStatus === 'conflicted' && 'text-red-400'
-							)}>
-								{fileGitStatus === 'modified' && 'M'}
-								{fileGitStatus === 'added' && 'A'}
-								{fileGitStatus === 'untracked' && 'U'}
-								{fileGitStatus === 'conflicted' && 'C'}
+						{fileGitStatus && (
+							<span
+								className={cn(
+									'ml-auto shrink-0 pl-1 text-xs text-muted-foreground',
+									fileGitStatus === 'conflicted' && 'text-[var(--danger-text)]'
+								)}
+							>
+								{STATUS_WORD[fileGitStatus]}
 							</span>
 						)}
 					</ListRow>
@@ -942,12 +920,12 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 					) : (
 						<ChevronRight className="h-3 w-3 shrink-0" />
 					)}
-					<span className="truncate text-[10px] font-semibold uppercase tracking-wider">
+					<span className="truncate text-[13px] font-medium">
 						{displayName}
 					</span>
 					{!isOpen && searchActive && (
 						<span
-							className="ml-1 rounded bg-accent px-1 text-[9px] font-medium normal-case tracking-normal text-accent-foreground"
+							className="ml-1 rounded bg-accent px-1 text-xs font-medium normal-case tracking-normal text-accent-foreground"
 							title={`Search active: "${storedQuery}"`}
 						>
 							search
@@ -1023,7 +1001,7 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 						)}
 					</div>
 					{searchActive && searchQuery.data?.truncated && (
-						<div className="px-3 py-1 text-[11px] text-muted-foreground italic">
+						<div className="px-3 py-1 text-xs text-muted-foreground italic">
 							Showing first {searchQuery.data.matches.length} matches — refine your query.
 						</div>
 					)}
@@ -1079,66 +1057,67 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 	);
 }
 
-/** The `files-view` menu (G-ACTIONS §1.3) — the Files "View options" `⋯`.
- *  Mounted only while that dropdown is open. Its two default items are
- *  checkboxes; a user / package item appended to the menu renders plain. */
-function FilesViewMenuItems({
-	showHidden,
-	showIgnored,
-	setShowHidden,
-	setShowIgnored,
-}: {
-	showHidden: boolean;
-	showIgnored: boolean;
-	setShowHidden: (v: boolean) => void;
-	setShowIgnored: (v: boolean) => void;
-}) {
-	const viewMenu = useEffectiveMenu('files-view');
-	const rows = resolveMenuItems(viewMenu, {
-		handlers: {
-			'explorer.toggle-hidden': () => setShowHidden(!showHidden),
-			'files.toggle-ignored': () => setShowIgnored(!showIgnored),
-		},
-		// Shipped wording.
-		labels: { 'files.toggle-ignored': 'Show ignored folders' },
-	});
-	const checked: Record<string, boolean> = {
-		'explorer.toggle-hidden': showHidden,
-		'files.toggle-ignored': showIgnored,
+/** The `files-view` menu (G-ACTIONS §1.3): the Files section's own rows in its
+ *  "⋯". Mounted only while that is open. */
+export function FilesOptions() {
+	const showHidden = useFilesStore((s) => s.showHidden);
+	const showIgnored = useFilesStore((s) => s.showIgnored);
+	const setShowHidden = useFilesStore((s) => s.setShowHidden);
+	const setShowIgnored = useFilesStore((s) => s.setShowIgnored);
+	const project = useShellStore((s) => s.activeProject);
+	const root = isOneFileShare() ? null : (project?.root_path ?? null);
+	const handlers: Record<string, () => void> = {
+		'explorer.toggle-hidden': () => setShowHidden(!showHidden),
+		'files.toggle-ignored': () => setShowIgnored(!showIgnored),
 	};
+	if (project && root) {
+		handlers['files.open-as-artifact-grid'] = () => void openArtifactGrid(project.id, root);
+	}
 	return (
-		<>
-			{rows.map((row, i) =>
-				row.kind === 'separator' ? (
-					// biome-ignore lint/suspicious/noArrayIndexKey: separators are unkeyed structural markers
-					<DropdownMenuSeparator key={`sep-${i}`} />
-				) : row.display === 'checkbox' ? (
-					<DropdownMenuCheckboxItem
-						key={row.id}
-						data-action={row.dataAction}
-						checked={checked[row.id] ?? false}
-						disabled={row.disabled}
-						onCheckedChange={() => row.run()}
-					>
-						{row.label}
-						{row.shortcut && <span className="ml-auto text-[10px] text-muted-foreground">{row.shortcut}</span>}
-					</DropdownMenuCheckboxItem>
-				) : (
-					<DropdownMenuItem
-						key={row.id}
-						data-action={row.dataAction}
-						disabled={row.disabled}
-						title={row.disabledReason}
-						variant={row.danger ? 'destructive' : undefined}
-						onSelect={row.run}
-					>
-						{row.icon}
-						{row.label}
-						{row.shortcut && <DropdownMenuShortcut>{row.shortcut}</DropdownMenuShortcut>}
-					</DropdownMenuItem>
-				)
-			)}
-		</>
+		<DropdownMenuRows
+			menuId="files-view"
+			handlers={handlers}
+			builtinsNeedHandler
+			labels={{
+				'files.toggle-ignored': 'Show ignored folders',
+				'files.open-as-artifact-grid': 'View folder as a grid',
+			}}
+			icons={FILES_MENU_ICONS}
+			checked={{ 'explorer.toggle-hidden': showHidden, 'files.toggle-ignored': showIgnored }}
+		/>
+	);
+}
+
+/** What git says of a file, in a word. */
+const STATUS_WORD: Record<GitFileStatus, string> = {
+	modified: 'edited',
+	staged: 'staged',
+	untracked: 'new',
+	conflicted: 'conflict',
+};
+
+/** The files are there; what changed in them isn't known, or not any more. */
+function GitProblem() {
+	const git = useGitStatus();
+	if (!git.isError) return null;
+	const at = git.dataUpdatedAt
+		? new Date(git.dataUpdatedAt).toLocaleTimeString(undefined, {
+				hour: '2-digit',
+				minute: '2-digit',
+			})
+		: null;
+	return (
+		<SectionErrorRow
+			message="Couldn’t read git changes"
+			detail={
+				at
+					? `Files may have changed. The last check was at ${at}.`
+					: 'Which files changed isn’t known.'
+			}
+			reason={errorText(git.error)}
+			onRetry={() => void git.refetch()}
+			actionLabel="Try again"
+		/>
 	);
 }
 
@@ -1211,10 +1190,6 @@ export function FilesSection(_ctx: { projectId: string }) {
 	const reveal = useFilesStore((s) => s.reveal);
 	const storedScrollTop = useFilesStore((s) => s.scrollTop);
 	const setScrollTop = useFilesStore((s) => s.setScrollTop);
-	const showHidden = useFilesStore((s) => s.showHidden);
-	const showIgnored = useFilesStore((s) => s.showIgnored);
-	const setShowHidden = useFilesStore((s) => s.setShowHidden);
-	const setShowIgnored = useFilesStore((s) => s.setShowIgnored);
 	const scrollerRef = useRef<HTMLDivElement | null>(null);
 	// "Changed" is about the project's own folder; extra folders stay in All.
 	const changedRoot = isOneFileShare() ? null : activeProject?.root_path?.replace(/(.)\/+$/, '$1') || null;
@@ -1302,31 +1277,6 @@ export function FilesSection(_ctx: { projectId: string }) {
 
 	return (
 		<div className="flex h-full flex-col">
-			<div className="flex items-center justify-between border-b border-border px-3 py-1.5">
-				<span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-					Files
-				</span>
-				<DropdownMenu>
-					<DropdownMenuTrigger asChild>
-						<button
-							type="button"
-							className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-							title="View options"
-							aria-label="View options"
-						>
-							<MoreHorizontal className="h-3.5 w-3.5" />
-						</button>
-					</DropdownMenuTrigger>
-					<DropdownMenuContent align="end" className="w-56">
-						<FilesViewMenuItems
-							showHidden={showHidden}
-							showIgnored={showIgnored}
-							setShowHidden={setShowHidden}
-							setShowIgnored={setShowIgnored}
-						/>
-					</DropdownMenuContent>
-				</DropdownMenu>
-			</div>
 			{changedRoot && (
 				<div className="px-2 py-1.5">
 					<Segmented
@@ -1345,12 +1295,13 @@ export function FilesSection(_ctx: { projectId: string }) {
 					<ChangedFiles root={changedRoot} />
 				</div>
 			)}
+			{!changed && changedRoot && <GitProblem />}
 			{/* Kept while "Changed" shows, so the tree comes back as it was. */}
 			<div
 				ref={scrollerRef}
 				onScroll={onScroll}
 				hidden={changed}
-				className={cn('min-h-0 flex-1 overflow-auto', changed && 'hidden')}
+				className={cn('min-h-0 flex-1 overflow-y-auto overflow-x-hidden', changed && 'hidden')}
 			>
 				{shouldFallbackToHome && (homeLoading || allowlistLoading) ? (
 					<div className="px-3 py-2 text-xs text-muted-foreground italic">Loading files…</div>

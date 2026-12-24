@@ -1,0 +1,151 @@
+// The Project sidebar (D: "Files and sessions sidebar").
+
+import path from 'node:path';
+import { expect, type Page, test } from '@playwright/test';
+import {
+	installTauriMock,
+	MOCK_SEAT_PROJECT,
+	type MockResponses,
+	seatResponses,
+	seatTerminalResponses,
+	setMockResponse,
+} from './fixtures/tauri-mock';
+
+const ROOT = MOCK_SEAT_PROJECT.root_path;
+const file = (name: string, isDir = false) => ({ name, path: `${ROOT}/${name}`, isDir, size: 1 });
+const GIT = {
+	branch: 'main',
+	detached: false,
+	ahead: 0,
+	behind: 0,
+	modified: 4,
+	staged: [{ path: 'STATUS.md' }],
+	unstaged: [{ path: 'round.ts' }, { path: 'src/a.ts' }],
+	untracked: [{ path: 'fix-three-way-split-remainder.test.ts' }],
+	conflicted: [],
+};
+
+async function open(page: Page, host: MockResponses = {}, mode = 'dark') {
+	await page.emulateMedia({ colorScheme: mode as 'dark', reducedMotion: 'reduce' });
+	await page.addInitScript((m) => {
+		localStorage.setItem('ikenga.gloss.seen', JSON.stringify(['ngwa', 'chi']));
+		localStorage.setItem(
+			'ikenga.theme',
+			JSON.stringify({ state: { theme: 'A', mode: m, density: 'comfortable' }, version: 2 })
+		);
+	}, mode);
+	await installTauriMock(page, {
+		responses: {
+			...seatResponses(),
+			...seatTerminalResponses(),
+			chi_list: [],
+			notifications_list: [],
+			git_status: GIT,
+			fs_list: [
+				file('src', true),
+				file('CLAUDE.md'),
+				file('fix-three-way-split-remainder.test.ts'),
+				file('fix-three-way-split-remainder.ts'),
+				file('round.ts'),
+				file('STATUS.md'),
+			],
+			...host,
+		},
+	});
+	await page.goto('/', { waitUntil: 'domcontentloaded' });
+	const bar = page.getByRole('navigation', { name: 'Explorer sidebar' });
+	await expect(bar.getByTitle(`${ROOT}/round.ts`)).toBeVisible({ timeout: 60_000 });
+	return bar;
+}
+const shot = (page: Page, name: string, fallback: string) =>
+	page.screenshot({
+		path: process.env.CHANGES_SCREENSHOT_DIR
+			? path.join(process.env.CHANGES_SCREENSHOT_DIR, name)
+			: fallback,
+	});
+
+for (const mode of ['dark', 'light']) {
+	test(`headings, words and the section’s own menu (${mode})`, async ({ page }, info) => {
+		const bar = await open(page, {}, mode);
+		await expect(bar.getByRole('button', { name: 'Files, 4 changed' })).toBeVisible();
+		await expect(bar.getByTitle(`${ROOT}/round.ts`)).toContainText('edited');
+		await expect(bar.getByTitle(`${ROOT}/STATUS.md`)).toContainText('staged');
+		await expect(bar.getByTitle(`${ROOT}/fix-three-way-split-remainder.test.ts`)).toContainText(
+			'new'
+		);
+		await shot(page, `sidebar-${mode}.png`, info.outputPath('a.png'));
+
+		await bar.getByRole('button', { name: 'Options for Files' }).click();
+		const menu = page.getByRole('menu');
+		await expect(menu).toContainText('Show ignored folders');
+		await expect(menu).toContainText('View folder as a grid');
+		await shot(page, `sidebar-menu-${mode}.png`, info.outputPath('b.png'));
+		await menu.getByRole('menuitem', { name: 'Move section down' }).click();
+		await expect(bar.locator('[data-explorer-section]').first()).toHaveAttribute(
+			'data-explorer-section',
+			'artifacts'
+		);
+	});
+}
+
+test('typing in the file search stays there', async ({ page }) => {
+	const bar = await open(page);
+	const box = bar.getByPlaceholder(/^Search /);
+	await box.click();
+	await page.keyboard.type('artifact sessions');
+	await expect(box).toHaveValue('artifact sessions');
+	await expect(box).toBeFocused();
+});
+
+test('the arrow keys reach files, folders and headings', async ({ page }) => {
+	const bar = await open(page);
+	const src = bar.getByTitle(`${ROOT}/src`, { exact: true });
+	await src.focus();
+	await setMockResponse(page, 'fs_list', [
+		{ name: 'a.ts', path: `${ROOT}/src/a.ts`, isDir: false, size: 1 },
+	]);
+	await page.keyboard.press('ArrowRight');
+	const inside = bar.getByTitle(`${ROOT}/src/a.ts`);
+	await expect(inside).toBeVisible();
+	await page.keyboard.press('ArrowDown');
+	await expect(inside).toBeFocused();
+	await page.keyboard.press('ArrowLeft');
+	await expect(src).toBeFocused();
+	await page.keyboard.press('ArrowLeft');
+	await expect(src).toHaveAttribute('aria-expanded', 'false');
+	await page.keyboard.press('ArrowLeft');
+	await expect(bar.getByRole('button', { name: /^Files,/ })).toBeFocused();
+});
+
+test('a long name keeps its ending, and is whole on focus', async ({ page }) => {
+	await page.setViewportSize({ width: 1110, height: 800 });
+	const bar = await open(page);
+	const row = bar.getByTitle(`${ROOT}/fix-three-way-split-remainder.test.ts`);
+	const ending = row.getByText('der.test.ts', { exact: true });
+	const edge = (await bar.boundingBox())!;
+	const box = (await ending.boundingBox())!;
+	expect(box.x + box.width).toBeLessThanOrEqual(edge.x + edge.width);
+	await bar.getByTitle(`${ROOT}/CLAUDE.md`).focus();
+	await page.keyboard.press('ArrowDown');
+	await expect(row).toBeFocused();
+	await expect(ending).toBeHidden();
+	await shot(page, 'sidebar-narrow.png', test.info().outputPath('d.png'));
+	const whole = (await row
+		.getByText('fix-three-way-split-remainder.test.ts')
+		.first()
+		.boundingBox())!;
+	expect(whole.width).toBeGreaterThan(40);
+	expect(whole.x + whole.width).toBeLessThanOrEqual(edge.x + edge.width);
+});
+
+test('git that can’t be read is said, and the files stay', async ({ page }, info) => {
+	const bar = await open(page, { git_status: { __error: 'git status timed out' } });
+	const said = bar.getByRole('alert').filter({ hasText: 'Couldn’t read git changes' });
+	await expect(said).toBeVisible({ timeout: 30_000 });
+	await expect(bar.getByTitle(`${ROOT}/round.ts`)).toBeVisible();
+	await shot(page, 'sidebar-git.png', info.outputPath('c.png'));
+	await setMockResponse(page, 'git_status', GIT);
+	await said.getByRole('button', { name: 'Try again' }).click();
+	await expect(said).toHaveCount(0);
+	await expect(bar.getByRole('button', { name: 'Files, 4 changed' })).toBeVisible();
+});

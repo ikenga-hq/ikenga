@@ -11,7 +11,7 @@ import {
 	LayoutGrid,
 } from 'lucide-react';
 
-import { FilesSection } from './sections/files';
+import { FilesOptions, FilesSection } from './sections/files';
 import { ArtifactsSection } from './sections/artifacts';
 import {
 	SessionsNewButton,
@@ -41,6 +41,11 @@ export interface ExplorerSectionDefinition {
 	badge?: (ctx: ExplorerSectionContext) => string | undefined;
 	count?: (ctx: ExplorerSectionContext) => number | undefined;
 	useCount?: (ctx: ExplorerSectionContext) => number | undefined;
+	/** What the count is of, beside the title. Just the number without it. */
+	countWords?: (count: string) => string;
+	/** The section's own rows in its `⋯`, above those every section has.
+	 *  Mounted only while the menu is open. */
+	options?: (ctx: ExplorerSectionContext) => React.ReactNode;
 	/**
 	 * WP-71a: controls for the section's header row, at its right end (D-09
 	 * LISTING draws the Sessions "Seats" link there). `section-frame.tsx`
@@ -62,6 +67,8 @@ export const builtInSections: ExplorerSectionDefinition[] = [
 			const git = useGitStatus();
 			return git.data?.files.size ?? 0;
 		},
+		countWords: (n) => `${n} changed`,
+		options: () => React.createElement(FilesOptions),
 	},
 	{
 		id: 'artifacts',
