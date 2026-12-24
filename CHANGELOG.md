@@ -1,5 +1,11 @@
 # ikenga-desktop
 
+## 0.37.1
+
+### Patch Changes
+
+- a5afac1: Markdown files show a safe set of HTML: what formats text stays, the rest is left out.
+
 ## 0.37.0
 
 ### Minor Changes
