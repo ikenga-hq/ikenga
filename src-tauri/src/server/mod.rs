@@ -328,6 +328,26 @@ pub struct AppState {
     pub(crate) app_lock: Arc<shared::app_lock::AppLockState>,
 }
 
+impl AppState {
+    /// An error as someone the project is shared with may read it. Where the Owner's own
+    /// files are is not theirs to know, and a text can name one.
+    pub(crate) fn told_in_share(&self, error: String) -> String {
+        if !self.path_guard.is_share() {
+            return error;
+        }
+        let private = [
+            self.config.data_dir.clone(),
+            self.home.as_ref().map(|h| h.join(".ikenga")),
+        ];
+        let names = |p: &PathBuf| error.contains(p.to_string_lossy().as_ref());
+        if private.iter().flatten().any(names) {
+            tracing::info!(%error, "not told in a share");
+            return "it could not be read".to_string();
+        }
+        error
+    }
+}
+
 /// Compare two secrets without leaking their common prefix through timing.
 fn ct_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());

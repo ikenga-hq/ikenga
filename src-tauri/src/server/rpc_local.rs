@@ -252,17 +252,34 @@ pub(super) async fn settings_clear_all(state: &AppState) -> RpcResponse {
     respond("settings_clear_all", r)
 }
 
+/// `access::share`'s pre-hook has seen to it that it is the shared one, in project scope.
+fn shared_project(project_id: Option<&str>) -> Result<&str, String> {
+    project_id.ok_or_else(|| "a shared project request must name the shared project".to_string())
+}
+
+async fn read_in_share(
+    state: &AppState,
+    project_id: Option<&str>,
+) -> Result<super::shared::settings::SettingsReadResult, String> {
+    let project = shared_project(project_id)?;
+    settings(state).await?.read_shared(project).await
+}
+
 pub(super) async fn settings_read_file(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let scope = opt_str(args, &["scope"])?;
         let scope = SettingsScope::parse(scope.as_deref().unwrap_or("project"))?;
         let project_id = opt_str(args, &["projectId", "project_id"])?;
+        if state.path_guard.is_share() {
+            return read_in_share(state, project_id.as_deref()).await;
+        }
         settings(state)
             .await?
             .read(scope, project_id.as_deref())
             .await
     }
-    .await;
+    .await
+    .map_err(|e| state.told_in_share(e));
     respond("settings_read_file", r)
 }
 
@@ -278,12 +295,20 @@ pub(super) async fn settings_write_field(state: &AppState, args: &Value) -> RpcR
             .ok_or_else(|| "`value` is required".to_string())?;
         let project_id = opt_str(args, &["projectId", "project_id"])?;
         let remove = opt_bool(args, &["remove"])?.unwrap_or(false);
+        if state.path_guard.is_share() {
+            let project = shared_project(project_id.as_deref())?;
+            return settings(state)
+                .await?
+                .write_shared_field(project, &field, value, remove)
+                .await;
+        }
         settings(state)
             .await?
             .write_field(scope, project_id.as_deref(), &field, value, remove)
             .await
     }
-    .await;
+    .await
+    .map_err(|e| state.told_in_share(e));
     respond("settings_write_field", r)
 }
 

@@ -191,6 +191,35 @@ impl SettingsManager {
             .await
     }
 
+    /// What someone the project is shared with reads: the defaults with the project's own
+    /// file over them. The Owner's personal file isn't opened, so neither its values nor
+    /// its path, that it is there or that it can't be read shows.
+    pub async fn read_shared(&self, project_id: &str) -> Result<SettingsReadResult, String> {
+        self.ensure_migration_ready()?;
+        let pool = self.db.ensure_pool().await?;
+        let scope = SettingsScope::Project;
+        let paths = resolve_paths(&pool, &self.home, scope, Some(project_id)).await?;
+        let project = match &paths.project {
+            Some(path) => read_document(path)?,
+            None => None,
+        };
+        let personal = SettingsDocument::default();
+        let overlay = project.as_ref().map(SettingsDocument::project_overlay);
+        Ok(SettingsReadResult {
+            effective: effective_document(scope, &personal, overlay.as_ref(), true),
+            overrides: overlay.map(|o| o.leaf_paths()).unwrap_or_default(),
+            personal,
+            personal_path: String::new(),
+            personal_present: false,
+            project_present: project_file_present(&paths.project),
+            project,
+            project_path: paths.project.map(|p| p.to_string_lossy().into_owned()),
+            project_id: paths.project_id,
+            project_root: paths.project_root.map(|p| p.to_string_lossy().into_owned()),
+            scope,
+        })
+    }
+
     async fn read_scoped(
         &self,
         scope: SettingsScope,
@@ -282,6 +311,48 @@ impl SettingsManager {
     ) -> Result<SettingsReadResult, String> {
         self.ensure_migration_ready()?;
         let _write_guard = self.write_lock.lock().await;
+        let screenshot_result = self
+            .store_field(scope, project_id, field, value, remove)
+            .await?;
+        let cached = cache_writes_allowed(scope, project_id);
+        let read_result = self.read_scoped(scope, project_id, cached).await;
+        if !cached {
+            self.refresh_cache().await?;
+        }
+        screenshot_result?;
+        read_result
+    }
+
+    /// [`Self::write_field`] for someone the project is shared with: its own file, and
+    /// the answer of [`Self::read_shared`].
+    pub async fn write_shared_field(
+        &self,
+        project_id: &str,
+        field: &str,
+        value: Value,
+        remove: bool,
+    ) -> Result<SettingsReadResult, String> {
+        self.ensure_migration_ready()?;
+        let _write_guard = self.write_lock.lock().await;
+        self.store_field(SettingsScope::Project, Some(project_id), field, value, remove)
+            .await??;
+        // Of the Owner's own project, and no part of the answer.
+        if let Err(e) = self.refresh_cache().await {
+            tracing::warn!("[settings] cache refresh after a shared write failed: {e}");
+        }
+        self.read_shared(project_id).await
+    }
+
+    /// The write itself, under [`Self::write_lock`]. The inner result is of the
+    /// screenshot folder's own file, which is told after the settings were read again.
+    async fn store_field(
+        &self,
+        scope: SettingsScope,
+        project_id: Option<&str>,
+        field: &str,
+        value: Value,
+        remove: bool,
+    ) -> Result<Result<(), String>, String> {
         if scope == SettingsScope::Project && schema::is_personal_only_field(field) {
             return Err(format!("settings field is personal-only: {field}"));
         }
@@ -311,9 +382,7 @@ impl SettingsManager {
         let existing = read_document(&path)?;
         if remove && existing.is_none() {
             self.delete_field_cache(field, cache_project_id).await?;
-            return self
-                .read_scoped(scope, project_id, cache_writes_allowed(scope, project_id))
-                .await;
+            return Ok(Ok(()));
         }
         let mut document = existing.unwrap_or_else(SettingsDocument::default);
         let mut project_file_removed = false;
@@ -360,15 +429,7 @@ impl SettingsManager {
             tracing::warn!("[settings] watcher refresh after write failed: {e}");
         }
         self.emit_change(&path);
-        let cached = cache_writes_allowed(scope, project_id);
-        let read_result = self
-            .read_scoped(scope, project_id, cached)
-            .await;
-        if !cached {
-            self.refresh_cache().await?;
-        }
-        screenshot_result?;
-        read_result
+        Ok(screenshot_result)
     }
 
     pub async fn set_legacy(&self, key: &str, raw: &str) -> Result<(), String> {

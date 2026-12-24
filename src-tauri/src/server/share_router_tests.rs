@@ -32,6 +32,8 @@ struct Child {
     project: PathBuf,
     outside: PathBuf,
     pkgs: PathBuf,
+    home: PathBuf,
+    data: PathBuf,
 }
 
 fn write(path: &Path, text: &str) {
@@ -112,7 +114,7 @@ async fn child_with_pkg(pkg_id: Option<&str>) -> Child {
         port: 0,
         static_dir: PathBuf::from("no-spa-here"),
         pkgs_dir: pkg_id.map(|_| pkgs.clone()),
-        data_dir: Some(data),
+        data_dir: Some(data.clone()),
         auth_token: Some(TOKEN.into()),
         allowed_origins: vec![],
         idle_timeout_secs: None,
@@ -124,7 +126,7 @@ async fn child_with_pkg(pkg_id: Option<&str>) -> Child {
         Arc::new(EngineRegistry::new()),
         Some(db),
         None,
-        Some(home),
+        Some(home.clone()),
         PathGuard::roots(Arc::new(roots)),
         None,
         DaemonAccess::principal_child(Default::default()),
@@ -137,6 +139,8 @@ async fn child_with_pkg(pkg_id: Option<&str>) -> Child {
         project,
         outside,
         pkgs,
+        home,
+        data,
     }
 }
 
@@ -1272,6 +1276,86 @@ async fn a_member_is_not_told_which_links_lead_nowhere() {
     let r = links(&call(&c, None, "fs_list", args).await);
     assert!(r[0].get("broken").is_none());
     assert_eq!(r[1]["broken"], true);
+}
+
+/// What the Owner set for themselves isn't in any answer about the shared project's settings
+/// or actions, whatever the role: no value, no path, and nothing that differs by what is set.
+#[tokio::test]
+async fn settings_answers_in_a_share_hold_only_the_projects() {
+    const SETS: &str = "files,sessions,dispatch,approve,install,settings";
+    let c = child().await;
+    let own = c.home.join(".ikenga/settings.json");
+    let project = c.project.join(".ikenga/settings.json");
+    let read = json!({ "scope": "project", "projectId": PROJECT });
+    let write_one = json!({
+        "scope": "project", "projectId": PROJECT, "field": "engines.resumeTerminals", "value": false
+    });
+    let asked = |cmd: &'static str| match cmd {
+        "settings_write_field" => write_one.clone(),
+        "settings_read_file" => read.clone(),
+        _ => json!({ "projectId": PROJECT }),
+    };
+    let cmds = [
+        "settings_read_file",
+        "settings_write_field",
+        "actions_read_files",
+        "actions_trust_status",
+    ];
+    // Nothing set, much set, and a file that can't be read as settings.
+    let much = json!({
+        "$schema": "urn:ikenga:settings:v1", "version": 1,
+        "workspace": { "userName": "OWNER-NAME", "sidebarCollapsed": true },
+        "engines": { "customShellProfiles": [{ "id": "OWNER-SHELL" }], "resumeTerminals": true },
+        "projects": { "extraRoots": ["/OWNER-FOLDER"] },
+        "storage": { "screenshotDirectory": "/OWNER-SHOTS" },
+        "appearance": { "theme": "C" }
+    });
+    let kept = json!({
+        "$schema": "urn:ikenga:settings:v1", "version": 1,
+        "workspace": { "artifact": { "stackMode": "expanded" } }
+    });
+    let states = [None, Some(much.to_string()), Some("{ OWNER-BROKEN".to_string())];
+    for role in ["guest", "reviewer", "operator"] {
+        for cmd in cmds {
+            let caps = if role == "guest" { "files,sessions" } else { SETS };
+            let mut answers = Vec::new();
+            for state in &states {
+                write(&project, &kept.to_string());
+                match state {
+                    Some(text) => write(&own, text),
+                    None => drop(std::fs::remove_file(&own)),
+                }
+                let r = call_with_caps(&c, Some(role), caps, cmd, asked(cmd)).await;
+                let text = r.to_string();
+                assert!(!text.contains("OWNER"), "{role} {cmd}: {text}");
+                for private in [&c.home, &c.data] {
+                    let private = private.to_string_lossy();
+                    assert!(!text.contains(private.as_ref()), "{role} {cmd}: {text}");
+                }
+                answers.push(text);
+            }
+            answers.dedup();
+            assert_eq!(answers.len(), 1, "{role} {cmd}: {answers:#?}");
+        }
+    }
+
+    // What the project's own file says is there, and the rest are the defaults.
+    write(&own, &much.to_string());
+    write(&project, &kept.to_string());
+    let r = call_with_caps(&c, Some("operator"), SETS, "settings_write_field", write_one).await;
+    assert_eq!(r["ok"], true, "{r}");
+    for r in [r, call(&c, Some("guest"), "settings_read_file", read.clone()).await] {
+        let of = |path: &str| r["data"]["effective"].pointer(path).cloned();
+        assert_eq!(of("/workspace/artifact/stackMode"), Some(json!("expanded")), "{r}");
+        assert_eq!(of("/engines/resumeTerminals"), Some(json!(false)), "{r}");
+        assert_eq!(of("/workspace/userName"), Some(json!("")), "{r}");
+        assert_eq!(r["data"]["projectPresent"], true);
+    }
+    // The write went to the project's file, and the Owner reads their own as ever.
+    assert!(std::fs::read_to_string(&project).unwrap().contains("resumeTerminals"));
+    let r = call(&c, None, "settings_read_file", read).await;
+    assert_eq!(r["data"]["effective"]["workspace"]["userName"], "OWNER-NAME", "{r}");
+    assert_eq!(r["data"]["personalPath"], own.to_string_lossy().as_ref());
 }
 
 /// Someone who may change files may rename and delete a link in the project, wherever it
