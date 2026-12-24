@@ -81,7 +81,7 @@ const EXT_MIME: Record<string, string> = {
 };
 
 export function extensionOf(path: string): string {
-	const base = path.split('/').pop() ?? '';
+	const base = path.split(/[\\/]/).pop() ?? '';
 	// Dotfiles: `.gitignore`, `.env` — strip the leading dot and treat the
 	// rest as the extension.
 	if (base.startsWith('.') && !base.slice(1).includes('.')) {

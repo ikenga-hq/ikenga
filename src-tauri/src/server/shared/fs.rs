@@ -82,21 +82,139 @@ pub fn preview_too_large_size(msg: &str) -> Option<u64> {
 /// Read a whole file as bytes. Mirrors the desktop `fs_read`, so a binary file reads too
 /// (the daemon's original arm used `read_to_string` and returned a bare string, which no
 /// viewer could use and which failed outright on anything that was not UTF-8).
-pub async fn read(resolve: Resolve<'_>, path: &str) -> Result<FsReadResult, String> {
-    let resolved = resolve(path)?;
-    let meta = tokio::fs::metadata(&resolved)
-        .await
-        .map_err(|e| format!("read failed: {e}"))?;
+///
+/// One that a sync service keeps online (OneDrive, iCloud) is refused
+/// ([`online_only_error`]) unless `fetch`: reading it downloads it, and that is
+/// for a person to say.
+pub async fn read(
+    resolve: Resolve<'_>,
+    path: &str,
+    fetch: bool,
+) -> Result<FsReadResult, String> {
+    let resolved = resolve(path).map_err(|e| no_drive(path, e))?;
+    let failed = |e: std::io::Error| format!("read failed: {}", why(&e));
+    let meta = tokio::fs::metadata(&resolved).await.map_err(failed)?;
     check_preview_size(meta.len())?;
-    let bytes = tokio::fs::read(&resolved)
-        .await
-        .map_err(|e| format!("read failed: {e}"))?;
+    if !fetch && is_online_only(&meta) {
+        return Err(online_only_error(meta.len()));
+    }
+    let bytes = tokio::fs::read(&resolved).await.map_err(failed)?;
     let mime = mime_guess::from_path(&resolved)
         .first_or_octet_stream()
         .essence_str()
         .to_string();
     let print = save_text::print(&bytes);
     Ok(FsReadResult { bytes, mime, print })
+}
+
+/// The stable word in the refusal of a file that isn't on this computer.
+pub const ONLINE_ONLY: &str = "file_online_only";
+
+/// `file_online_only: <size>`
+pub fn online_only_error(size: u64) -> String {
+    format!("{ONLINE_ONLY}: {size}")
+}
+
+/// Whether a sync service has only the file's name here, and reading it would
+/// download it. Asked of the metadata, which downloads nothing.
+pub fn is_online_only(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        online_only_attributes(meta.file_attributes())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        const SF_DATALESS: u32 = 0x4000_0000;
+        meta.st_flags() & SF_DATALESS != 0
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+/// Of Windows' file attributes: reading fetches the content. Not `OFFLINE`
+/// alone, which some network drives set on files that are there.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn online_only_attributes(attributes: u32) -> bool {
+    const RECALL_ON_OPEN: u32 = 0x0004_0000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    attributes & (RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
+}
+
+/// `e`, with a stable word before it where the viewers have something to say
+/// about it. The system's own text stays behind it: it is in the person's
+/// language, and its `(os error N)` is what others go by.
+fn why(e: &std::io::Error) -> String {
+    match reason_of(e.raw_os_error()) {
+        Some(word) => format!("{word}: {e}"),
+        None if e.kind() == std::io::ErrorKind::PermissionDenied => format!("file_denied: {e}"),
+        None => e.to_string(),
+    }
+}
+
+/// The numbers mean something else on each system, so they are read here.
+fn reason_of(code: Option<i32>) -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        windows_reason(code?)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = code;
+        None
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_reason(code: i32) -> Option<&'static str> {
+    Some(match code {
+        // Sharing violation, lock violation, the same said by the sync service.
+        32 | 33 | 391 => "file_in_use",
+        // Drive not found or not ready; network path, share or host not reached.
+        15 | 21 | 53 | 55 | 59 | 64 | 67 | 1167 | 1201 | 1203 | 1231 | 1232 => "drive_away",
+        // The sync service isn't running, isn't signed in, has no connection,
+        // or gave up.
+        362 | 386 | 388 | 389 | 393 | 398 | 404 | 426 => "cloud_away",
+        395 => "file_denied",
+        _ => return None,
+    })
+}
+
+/// `error` of a path that couldn't be resolved, saying so when that is because
+/// its drive isn't there: `Z:` that isn't connected, a disk under `/Volumes`
+/// that was taken out. Without it the file reads as deleted.
+fn no_drive(path: &str, error: String) -> String {
+    match drive_of(path) {
+        Some(root) if !Path::new(&root).exists() => format!("drive_away: {root}: {error}"),
+        _ => error,
+    }
+}
+
+/// The drive or disk an absolute path is on, where its spelling says so.
+fn drive_of(path: &str) -> Option<String> {
+    if cfg!(windows) {
+        return windows_drive_of(path);
+    }
+    let disk = path.strip_prefix("/Volumes/")?.split('/').next()?;
+    (cfg!(target_os = "macos") && !disk.is_empty()).then(|| format!("/Volumes/{disk}"))
+}
+
+/// `Z:\`, or the share of `\\\\server\\share\\…`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_drive_of(path: &str) -> Option<String> {
+    let path = path.replace('/', "\\");
+    let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
+    let b = path.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && &b[1..3] == b":\\" {
+        return Some(path[..3].to_string());
+    }
+    let mut parts = path.strip_prefix(r"\\")?.split('\\');
+    let (server, share) = (parts.next()?, parts.next()?);
+    (!server.is_empty() && !share.is_empty()).then(|| format!(r"\\{server}\{share}\"))
 }
 
 /// What `fs_stat` answers: size, kind, mtime and extension-based MIME, without reading the
@@ -108,14 +226,17 @@ pub struct FsStat {
     pub is_dir: bool,
     pub modified_ms: i64,
     pub mime: String,
+    /// Reading it would download it ([`is_online_only`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub online_only: bool,
 }
 
 /// Stat `path` (followed through symlinks the resolver has already canonicalized).
 pub async fn stat(resolve: Resolve<'_>, path: &str) -> Result<FsStat, String> {
-    let resolved = resolve(path)?;
+    let resolved = resolve(path).map_err(|e| no_drive(path, e))?;
     let meta = tokio::fs::metadata(&resolved)
         .await
-        .map_err(|e| format!("stat failed: {e}"))?;
+        .map_err(|e| format!("stat failed: {}", why(&e)))?;
     let modified_ms = meta
         .modified()
         .ok()
@@ -131,6 +252,7 @@ pub async fn stat(resolve: Resolve<'_>, path: &str) -> Result<FsStat, String> {
         is_dir: meta.is_dir(),
         modified_ms,
         mime,
+        online_only: is_online_only(&meta),
     })
 }
 
@@ -1116,6 +1238,42 @@ mod trash_tests {
         assert_eq!(preview_too_large_size("read failed: nope"), None);
     }
 
+    #[test]
+    fn what_windows_says_of_a_file_is_put_in_words_of_ours() {
+        assert_eq!(windows_reason(32), Some("file_in_use"));
+        assert_eq!(windows_reason(21), Some("drive_away"));
+        assert_eq!(windows_reason(362), Some("cloud_away"));
+        // Not there, not allowed: said by their own text and kind.
+        assert_eq!((windows_reason(2), windows_reason(5)), (None, None));
+        for (path, drive) in [
+            (r"Z:\work\a.pdf", Some(r"Z:\")),
+            ("z:/work/a.pdf", Some(r"z:\")),
+            (r"\\?\Z:\a", Some(r"Z:\")),
+            (r"\\nas\files\a.pdf", Some(r"\\nas\files\")),
+            ("//nas/files/a.pdf", Some(r"\\nas\files\")),
+            ("a.pdf", None),
+            ("/home/a.pdf", None),
+        ] {
+            assert_eq!(windows_drive_of(path).as_deref(), drive, "{path}");
+        }
+        // Kept online; there and pinned; an archive bit; a network drive's own.
+        assert!(online_only_attributes(0x0040_0020));
+        assert!(online_only_attributes(0x0004_0000));
+        assert!(!online_only_attributes(0x0008_0020));
+        assert!(!online_only_attributes(0x0000_1020));
+    }
+
+    #[tokio::test]
+    async fn read_says_when_it_is_not_allowed_and_keeps_the_systems_words() {
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(why(&denied).starts_with("file_denied: "));
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("gone.txt");
+        let resolve = |p: &str| -> Result<PathBuf, String> { Ok(PathBuf::from(p)) };
+        let e = read(&resolve, gone.to_str().unwrap(), false).await.unwrap_err();
+        assert!(e.starts_with("read failed: ") && e.contains("(os error 2)"), "{e}");
+    }
+
     #[tokio::test]
     async fn read_refuses_a_big_file_and_stat_reports_its_size() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1125,9 +1283,9 @@ mod trash_tests {
         let small = tmp.path().join("small.txt");
         std::fs::write(&small, b"hi").unwrap();
         let resolve = |p: &str| -> Result<PathBuf, String> { Ok(PathBuf::from(p)) };
-        let e = read(&resolve, big.to_str().unwrap()).await.unwrap_err();
+        let e = read(&resolve, big.to_str().unwrap(), false).await.unwrap_err();
         assert_eq!(preview_too_large_size(&e), Some(FS_PREVIEW_MAX_BYTES + 1));
-        let ok = read(&resolve, small.to_str().unwrap()).await.unwrap();
+        let ok = read(&resolve, small.to_str().unwrap(), false).await.unwrap();
         assert_eq!(ok.bytes, b"hi");
         let st = stat(&resolve, big.to_str().unwrap()).await.unwrap();
         assert_eq!(st.size, FS_PREVIEW_MAX_BYTES + 1);

@@ -1,12 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Info, Loader2 } from 'lucide-react';
+import { useCallback, useRef, useState } from 'react';
+import { AlertCircle, Info } from 'lucide-react';
 import type { CodeEditorHandle } from '@ikenga/ui-lib';
-import { Markdown } from '@/components/markdown';
-import { readViewerFile } from '../lib/read-file';
-import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
-import { isPreviewTooLarge } from '../lib/preview-cap';
-import { hasImageRefs } from '../lib/markdown-assets';
-import { useDocAssetResolver } from '../lib/use-doc-asset-base';
+import { WithText } from '../lib/with-text';
+import { MarkdownBody } from './markdown-body';
 import { TextDocumentFrame } from '../editing/editable-text-frame';
 import { useTextDocument } from '../editing/use-text-document';
 import { MarkdownFormatControls } from './markdown-toolbar';
@@ -24,76 +20,20 @@ interface MarkdownViewProps {
 	col?: number;
 }
 
-const decode = (bytes: number[] | Uint8Array) =>
-	new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(bytes));
-
 export function MarkdownView({ path, editable = false, paneId, line, col }: MarkdownViewProps) {
 	if (!editable) return <MarkdownReadOnly path={path} />;
 	return <EditableMarkdown path={path} paneId={paneId} line={line} col={col} />;
 }
 
-/** Resolve relative links inside the doc against the file's directory. */
-function cwdOf(path: string): string {
-	return path.replace(/\/[^/]+$/, '');
-}
-
-// Read-only path — byte-for-byte the prior behavior (no toolbar). Keeps
-// thumbnails and non-editable embeds untouched.
 function MarkdownReadOnly({ path }: { path: string }) {
-	const [state, setState] = useState<
-		{ kind: 'loading' } | { kind: 'ready'; body: string } | { kind: 'error'; message: string }
-	>({ kind: 'loading' });
-
-	useEffect(() => {
-		let cancelled = false;
-		setState({ kind: 'loading' });
-		readViewerFile(path)
-			.then((res) => {
-				if (!cancelled) setState({ kind: 'ready', body: decode(res.bytes) });
-			})
-			.catch((err) => {
-				if (!cancelled)
-					setState({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [path]);
-
-	const resolveImageSrc = useDocAssetResolver(
-		path,
-		state.kind === 'ready' && hasImageRefs(state.body)
-	);
-
-	if (state.kind === 'loading') {
-		return (
-			<div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-				<Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading…
-			</div>
-		);
-	}
-	if (state.kind === 'error') {
-		if (isPreviewTooLarge(state.message)) {
-			return <CannotPreviewPlate path={path} message={state.message} />;
-		}
-		return (
-			<div className="flex h-full items-start justify-center p-6 text-xs text-destructive">
-				<AlertCircle className="mr-2 mt-0.5 h-4 w-4 shrink-0" />
-				<span className="break-all">{state.message}</span>
-			</div>
-		);
-	}
 	return (
-		<div className="h-full overflow-auto">
-			<div className="mx-auto w-full max-w-[72ch] px-8 py-8">
-				<Markdown
-					content={state.body}
-					cwd={cwdOf(path)}
-					allowHtml
-					resolveImageSrc={resolveImageSrc}
-				/>
-			</div>
-		</div>
+		<WithText path={path}>
+			{(text) => (
+				<div className="h-full overflow-auto">
+					<MarkdownBody path={path} text={text} />
+				</div>
+			)}
+		</WithText>
 	);
 }
 
@@ -115,8 +55,6 @@ function EditableMarkdown({
 	const [formatNote, setFormatNote] = useState<{ error: boolean; text: string } | null>(null);
 	const editorRef = useRef<CodeEditorHandle>(null);
 	const previewRef = useRef<HTMLDivElement>(null);
-	const cwd = cwdOf(path);
-	const resolveImageSrc = useDocAssetResolver(path, hasImageRefs(doc.base));
 
 	// ── Editor actions (operate on the live CodeMirror view) ─────────────────
 	const withView = useCallback(
@@ -217,22 +155,12 @@ function EditableMarkdown({
 			}
 			renderView={(text) => (
 				<div className="h-full overflow-auto">
-					<div className="mx-auto w-full max-w-[72ch] px-8 py-8">
-						<Markdown content={text} cwd={cwd} allowHtml resolveImageSrc={resolveImageSrc} />
-					</div>
+					<MarkdownBody path={path} text={text} />
 				</div>
 			)}
 			renderPreview={(text) => (
 				<div ref={previewRef} className="h-full overflow-auto" onScroll={onPreviewScroll}>
-					<div className="mx-auto w-full max-w-[72ch] px-8 py-8">
-						<Markdown
-							content={text}
-							cwd={cwd}
-							allowHtml
-							sourceLines
-							resolveImageSrc={resolveImageSrc}
-						/>
-					</div>
+					<MarkdownBody path={path} text={text} sourceLines />
 				</div>
 			)}
 		/>

@@ -113,6 +113,8 @@ export interface UseTextDocumentOptions {
 export interface TextDocument {
 	paneId: string | null;
 	load: LoadState;
+	/** Read it again, after `load` failed. */
+	reload: () => void;
 	/** What View mode renders: the disk text (lossy-decoded if it cannot be
 	 *  edited). */
 	viewText: string;
@@ -456,6 +458,9 @@ export function useTextDocument({
 	}, [key, path, paneId]);
 
 	// ── Load ─────────────────────────────────────────────────────────────────
+	const [turn, setTurn] = useState(0);
+	const reload = useCallback(() => setTurn((n) => n + 1), []);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `turn` reads it again
 	useEffect(() => {
 		const epoch = ++epochRef.current;
 		const live = () => epoch === epochRef.current;
@@ -595,7 +600,7 @@ export function useTextDocument({
 			epochRef.current++;
 			loadedRef.current = false;
 		};
-	}, [path, paneId, maxBytes, setModeNow, raiseConflict, putDraft]);
+	}, [path, paneId, maxBytes, turn, setModeNow, raiseConflict, putDraft]);
 
 	// ── Save (conditional, F3) ───────────────────────────────────────────────
 	const save = useCallback(
@@ -1017,6 +1022,7 @@ export function useTextDocument({
 
 	return {
 		load: doc.load,
+		reload,
 		viewText: doc.viewText,
 		base: doc.base,
 		draft,

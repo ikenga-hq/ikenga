@@ -42,8 +42,11 @@ pub struct FileEntry {
 }
 
 #[tauri::command]
-pub async fn fs_read(path: String) -> Result<shared_fs::FsReadResult, String> {
-    shared_fs::read(&allowlisted, &path).await
+pub async fn fs_read(
+    path: String,
+    fetch: Option<bool>,
+) -> Result<shared_fs::FsReadResult, String> {
+    shared_fs::read(&allowlisted, &path, fetch.unwrap_or(false)).await
 }
 
 /// Size, kind, mtime and MIME of an allowlisted path, without reading it.

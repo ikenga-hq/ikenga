@@ -7,13 +7,9 @@
 // WP) — the parser below is a small hand-rolled RFC 4180 reader: quoted
 // fields, embedded commas/newlines, and `""` as an escaped quote.
 
-import { useEffect, useMemo, useState } from 'react';
-import { AlertCircle } from 'lucide-react';
-import { ErrorState, LoadingState } from '@/components/states';
-import { readViewerFile } from '../lib/read-file';
-import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
-import { isPreviewTooLarge } from '../lib/preview-cap';
+import { useMemo, useState } from 'react';
 import { EditableTextFrame } from '../editing/editable-text-frame';
+import { WithText } from '../lib/with-text';
 
 interface CsvViewProps {
 	path: string;
@@ -131,46 +127,11 @@ export function CsvView({ path, editable = false, paneId, line, col }: CsvViewPr
 }
 
 function CsvReadOnly({ path }: { path: string }) {
-	const [state, setState] = useState<
-		{ kind: 'loading' } | { kind: 'ready'; text: string } | { kind: 'error'; message: string }
-	>({ kind: 'loading' });
-
-	useEffect(() => {
-		let cancelled = false;
-		setState({ kind: 'loading' });
-		readViewerFile(path)
-			.then((res) => {
-				if (cancelled) return;
-				const text = new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(res.bytes));
-				setState({ kind: 'ready', text });
-			})
-			.catch((err) => {
-				if (cancelled) return;
-				setState({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [path]);
-
-	if (state.kind === 'loading') {
-		return <LoadingState data-state="loading" fill heading="Loading…" />;
-	}
-	if (state.kind === 'error') {
-		if (isPreviewTooLarge(state.message)) {
-			return <CannotPreviewPlate path={path} message={state.message} />;
-		}
-		return (
-			<ErrorState
-				data-state="error"
-				fill
-				icon={AlertCircle}
-				heading="Couldn't read this file"
-				body={<span className="break-all">{state.message}</span>}
-			/>
-		);
-	}
-	return <CsvTable key={path} text={state.text} delimiter={delimiterFor(path)} />;
+	return (
+		<WithText path={path}>
+			{(text) => <CsvTable key={path} text={text} delimiter={delimiterFor(path)} />}
+		</WithText>
+	);
 }
 
 /** The sticky-header table for delimited text. */

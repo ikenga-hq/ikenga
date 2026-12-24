@@ -20,11 +20,13 @@ import {
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
 import { AlertCircle, Lock } from 'lucide-react';
 import { CodeEditor, type CodeEditorHandle } from '@ikenga/ui-lib';
-import { ErrorState, LoadingState } from '@/components/states';
 import { focusMarkerProps } from '@/lib/keymap/context-keys';
 import { useCommands } from '@/lib/keymap/dispatcher';
-import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
-import { isPreviewTooLarge } from '../lib/preview-cap';
+import { allowFetch } from '@/lib/tauri-cmd';
+import { FileProblem } from '../chrome/file-problem';
+import { Opening } from '../chrome/opening';
+import { problemOf } from '../lib/file-problem';
+import { BINARY } from './text-document';
 import { FileNotices } from './file-notices';
 import { EditorToolbar } from './editor-toolbar';
 import { type EditorLanguage, editorLanguageFor } from './language';
@@ -111,20 +113,21 @@ export function TextDocumentFrame({
 		jumpTo(line, col);
 	}, [line, col, editing, doc.load.kind, jumpTo]);
 
-	if (doc.load.kind === 'loading') {
-		return <LoadingState data-state="loading" fill heading="Loading…" />;
-	}
+	const [anyway, setAnyway] = useState<string | null>(null);
+
+	if (doc.load.kind === 'loading') return <Opening path={path} />;
 	if (doc.load.kind === 'error') {
-		if (isPreviewTooLarge(doc.load.message)) {
-			return <CannotPreviewPlate path={path} message={doc.load.message} />;
-		}
+		const problem = problemOf(doc.load.message);
+		const fetch = () => {
+			allowFetch(path);
+			doc.reload();
+		};
 		return (
-			<ErrorState
-				data-state="error"
-				fill
-				icon={AlertCircle}
-				heading="Couldn't read this file"
-				body={<span className="break-all">{doc.load.message}</span>}
+			<FileProblem
+				path={path}
+				problem={problem}
+				onRetry={doc.reload}
+				onOpen={problem.kind === 'online-only' ? fetch : undefined}
 			/>
 		);
 	}
@@ -206,7 +209,15 @@ export function TextDocumentFrame({
 			)}
 			{banner}
 			<div className="min-h-0 flex-1">
-				{!editing ? (
+				{!editing && doc.blocked === BINARY && anyway !== path ? (
+					<FileProblem
+						path={path}
+						problem={{ kind: 'not-text' }}
+						onOpen={() => setAnyway(path)}
+					/>
+				) : !editing && doc.viewText === '' ? (
+					<p className="p-4 text-[13px] text-muted-foreground">This file is empty.</p>
+				) : !editing ? (
 					renderView(doc.viewText)
 				) : renderPreview ? (
 					<PanelGroup direction="horizontal" className="h-full w-full">

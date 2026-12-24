@@ -1,0 +1,41 @@
+# Viewing files: what to try on Windows
+
+Linux was tried for real; Windows couldn't be. About twenty minutes, in a project
+with a few files of your own.
+
+## When a file can't be shown
+
+1. **In use.** Open a Word or Excel file in Office, then the same file in Ikenga. If Office
+   has locked it, Ikenga says "Another program is using this file". Close it in Office and
+   choose "Try again": it opens. If it opens at once, that is fine too: some versions let
+   others read.
+2. **OneDrive.** In a project folder inside OneDrive, right-click a file in Windows' own
+   Explorer and choose "Free up space": it gets the cloud mark. In Ikenga, click it.
+   It says "This file isn't on this computer", with its size. The cloud mark is still
+   there. "Download and open" opens it, and the mark is gone.
+3. **OneDrive, by itself.** Free up space on a few `.html` files of the project, close
+   Ikenga and start it again. Look at the project and its Artifacts. The cloud marks are
+   all still there: nothing was downloaded.
+4. **OneDrive, offline.** Pause OneDrive or switch the network off, then choose
+   "Download and open" on a file with the cloud mark. It says that it couldn't be
+   downloaded, and "Try again" works once you are back. Please write down what it says
+   if it is something else.
+5. **A drive that is away.** Open a file on a USB stick or a network drive. Take the
+   stick out, or disconnect the drive, and open another file from there in Ikenga. It says
+   "E:\ isn't connected", not that the file is missing.
+6. **Too large.** Open a file of more than 25 MB. It says how large it is and what the
+   limit is, and "Open in another app" opens it in its program.
+7. **Not text.** Copy a program (`.exe`) to `test.txt` and open it. It says that it doesn't
+   look like text.
+8. **PowerShell's text.** In Windows PowerShell, `"hello" > out.txt`, then open `out.txt`:
+   the word can be read. It can't be edited here, and it says why.
+
+## Markdown
+
+9. **Pictures from the internet.** Open a README with badges. A line says how many pictures
+   aren't shown and where they would come from. "Show pictures" shows them. Another file
+   asks again.
+10. **Pictures and links of the project.** A picture that lies beside the file is shown at
+    once. A file name in backquotes opens that file.
+11. **It follows.** Open an `.html` page, change it in another program and save. The page in
+    Ikenga shows the change.

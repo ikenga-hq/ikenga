@@ -373,8 +373,15 @@ export interface SaveOutcome {
 	print?: string;
 }
 
+/** Files a person said to download, though a sync service keeps them online. */
+const fetched = new Set<string>();
+export const allowFetch = (path: string): void => void fetched.add(path);
+export const fetchAllowed = (path: string): boolean => fetched.has(path);
+
+/** Refuses a file that would have to be downloaded first (`file_online_only`),
+ *  whoever asks, until `allowFetch`. */
 export async function fsRead(path: string): Promise<FileReadResult> {
-	return invoke('fs_read', { path });
+	return invoke('fs_read', fetched.has(path) ? { path, fetch: true } : { path });
 }
 
 /** Size, kind, mtime and MIME of an allowlisted path, without reading it. */
@@ -383,6 +390,8 @@ export interface FileStat {
 	isDir: boolean;
 	modifiedMs: number;
 	mime: string;
+	/** Reading it would download it (OneDrive, iCloud). */
+	onlineOnly?: boolean;
 }
 
 /** Stat without reading — use this, not `fsRead`, to learn how big a file is. `fsRead` refuses

@@ -55,10 +55,10 @@ interface MarkdownProps {
 	sourceLines?: boolean;
 	/**
 	 * Rewrites each `<img>` source (see viewer/lib/markdown-assets). Returns the
-	 * final src, `null` to refuse it, `undefined` while still pending. Omit to
-	 * leave images as written.
+	 * final src, `null` to refuse it, `undefined` while still pending, `from` for
+	 * one on that host that is only named. Omit to leave images as written.
 	 */
-	resolveImageSrc?: (src: string) => string | null | undefined;
+	resolveImageSrc?: (src: string) => string | null | undefined | { from: string };
 	/** Turn file paths into buttons that open the viewer pane (default). Set
 	 *  `false` where there is no pane to open into: paths stay plain text. */
 	linkPaths?: boolean;
@@ -224,7 +224,26 @@ function buildComponents(
 					</span>
 				);
 			}
+			if (typeof resolved === 'object') {
+				return (
+					<span
+						data-picture-from={resolved.from}
+						title={`From ${resolved.from}`}
+						className="inline-block rounded-[var(--radius-sm)] border border-dashed border-[var(--edge)] px-1.5 text-xs text-muted-foreground"
+					>
+						{alt || 'picture'}
+					</span>
+				);
+			}
 			return <img src={resolved} alt={alt} {...rest} />;
+		},
+		/** Another picture in place of the `<img>` beside it: under the same rule. */
+		source(props: { srcSet?: string }) {
+			const { srcSet, node: _node, ...rest } = props as typeof props & { node?: unknown };
+			const urls = (srcSet ?? '').split(',').map((s) => s.trim().split(/\s+/, 1)[0] ?? '');
+			if (blockImages) return null;
+			if (resolveImageSrc && urls.some((u) => resolveImageSrc(u) !== u)) return null;
+			return <source srcSet={srcSet} {...rest} />;
 		},
 		code(
 			props: {

@@ -557,7 +557,7 @@ describe('EditableTextFrame — unsaved edits survive an unmount', () => {
 
 // Regression: a stashed draft was only taken back on the success path, so a
 // file that had been moved, trashed or made uneditable while the tab was in
-// the background showed "Couldn't read this file" (or a read-only view) while
+// the background showed "Couldn’t read this file" (or a read-only view) while
 // the draft sat unseen in the store — and the next unmount deleted it.
 describe('EditableTextFrame — a stashed draft whose file changed shape', () => {
 	async function stashDraft(path: string, draft: string) {
@@ -578,7 +578,7 @@ describe('EditableTextFrame — a stashed draft whose file changed shape', () =>
 		const ed = (await screen.findByLabelText('File source')) as HTMLTextAreaElement;
 		expect(ed.value).toBe('mine');
 		expect(screen.getByText(/moved or deleted/)).toBeTruthy();
-		expect(screen.queryByText(/Couldn't read this file/)).toBeNull();
+		expect(screen.queryByText(/Couldn’t read this file/)).toBeNull();
 		fireEvent.click(screen.getByRole('button', { name: /Save it again/ }));
 		await waitFor(() => expect(fsWriteText).toHaveBeenCalledTimes(1));
 		expect(diskText('/w/plan.md')).toBe('mine');
@@ -1015,7 +1015,7 @@ describe('EditableTextFrame — Cancel / Discard reload the file', () => {
 		fireEvent.click(button('Save'));
 		await screen.findByText(/moved or deleted/);
 		fireEvent.click(button(/Discard my changes/));
-		await screen.findByText(/Couldn't read this file/);
+		await screen.findByText(/Couldn’t read this file/);
 		expect(screen.queryByTestId('view')).toBeNull();
 		expect(fsWriteText).not.toHaveBeenCalled();
 	});

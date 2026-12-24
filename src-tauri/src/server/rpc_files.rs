@@ -93,7 +93,8 @@ pub(super) async fn fs_read(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let path: String = targ(args, &["path"])?;
         state.path_guard.ready()?;
-        shared_fs::read(&read_resolver(state), &path).await
+        let fetch = args.get("fetch").and_then(Value::as_bool).unwrap_or(false);
+        shared_fs::read(&read_resolver(state), &path, fetch).await
     }
     .await;
     // Over the preview cap: a typed refusal (`error_data.code`), so the viewers can

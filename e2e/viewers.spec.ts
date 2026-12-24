@@ -1,22 +1,31 @@
 // Files are other people's. Looking at one runs nothing and calls nobody.
 
+import path from 'node:path';
 import { crc32 } from 'node:zlib';
-import { expect, type Page, test } from '@playwright/test';
+import { expect, type Page, type TestInfo, test } from '@playwright/test';
 import {
 	installTauriMock,
 	MOCK_SEAT_PROJECT,
+	type MockResponses,
 	seatResponses,
 	seatTerminalResponses,
+	setMockResponse,
 } from './fixtures/tauri-mock';
 
 const at = (p: string) => `${MOCK_SEAT_PROJECT.root_path}/${p}`;
 
 /** Opens `name` with these bytes. What the page asked of `e.example` comes back. */
-async function open(page: Page, name: string, bytes: Buffer, mime: string) {
+async function open(
+	page: Page,
+	name: string,
+	bytes: Buffer,
+	mime: string,
+	host: MockResponses = {}
+) {
 	const asked: string[] = [];
-	await page.route(/e\.example/, (route) => {
-		asked.push(route.request().url());
-		return route.abort();
+	// Counted as they leave: the mock's own rule for the network answers them.
+	page.on('request', (r) => {
+		if (new URL(r.url()).hostname === 'e.example') asked.push(r.url());
 	});
 	await installTauriMock(page, {
 		responses: {
@@ -29,6 +38,7 @@ async function open(page: Page, name: string, bytes: Buffer, mime: string) {
 			fs_stat: { size: bytes.length, isDir: false, modifiedMs: 0, mime },
 			fs_mime: mime,
 			fs_read: { bytes: [...bytes], mime, print: 'x' },
+			...host,
 		},
 	});
 	await page.goto('/', { waitUntil: 'domcontentloaded' });
@@ -225,4 +235,81 @@ test('finding in a PDF marks its text, and the text stays text', async ({ page }
 	await expect(layer).toContainText('<img src=');
 	await expect(layer.locator('img')).toHaveCount(0);
 	await quiet(page, asked);
+});
+
+async function theme(page: Page, mode: string) {
+	await page.emulateMedia({ colorScheme: mode as 'dark', reducedMotion: 'reduce' });
+	await page.addInitScript((m) => {
+		localStorage.setItem(
+			'ikenga.theme',
+			JSON.stringify({ state: { theme: 'A', mode: m, density: 'comfortable' }, version: 2 })
+		);
+	}, mode);
+}
+async function shot(page: Page, info: TestInfo, name: string) {
+	const dir = process.env.VIEWERS_SCREENSHOT_DIR;
+	await page
+		.getByRole('main')
+		.screenshot({ path: dir ? path.join(dir, `${name}.png`) : info.outputPath(`${name}.png`) });
+}
+const fails = (why: string) => ({ __error: `fs_read: ${why}` });
+
+for (const mode of ['dark', 'light']) {
+	test(`a file that can’t be shown says why, and what to do (${mode})`, async ({ page }, info) => {
+		await theme(page, mode);
+		const host = { fs_read: fails('read failed: file_in_use: in use (os error 32)') };
+		await open(page, 'report.pdf', Buffer.from(''), 'application/pdf', host);
+		const plate = page.getByRole('region', { name: 'report.pdf' });
+		await expect(plate).toContainText('Another program is using this file');
+		await shot(page, info, `viewer-in-use-${mode}`);
+		// Closed there, and looked at again from the keyboard.
+		await setMockResponse(page, 'fs_read', { bytes: [...pdf('Lagos')], mime: 'application/pdf' });
+		await plate.getByRole('button', { name: 'Try again' }).press('Enter');
+		await expect(page.locator('.textLayer')).toContainText('Lagos', { timeout: 30_000 });
+	});
+
+	test(`one that is kept online is downloaded only when asked (${mode})`, async ({ page }, info) => {
+		await theme(page, mode);
+		const host = { fs_read: fails(`file_online_only: ${12 * 1024 * 1024}`) };
+		await open(page, 'plan.md', Buffer.from(''), 'text/markdown', host);
+		const plate = page.getByRole('region', { name: 'plan.md' });
+		await expect(plate).toContainText('This file isn’t on this computer');
+		await expect(plate).toContainText('downloads it (12 MB)');
+		await shot(page, info, `viewer-online-${mode}`);
+		await setMockResponse(page, 'fs_read', {
+			bytes: [...Buffer.from('# The plan')],
+			mime: 'text/markdown',
+			print: 'x',
+		});
+		await plate.getByRole('button', { name: 'Download and open' }).click();
+		await expect(page.getByRole('heading', { name: 'The plan' })).toBeVisible();
+	});
+
+	test(`pictures from the internet wait for a word (${mode})`, async ({ page }, info) => {
+		await theme(page, mode);
+		const file = `# Shop
+
+![build](https://e.example/build.svg) ![licence](https://e.example/licence.svg)
+<img src="https://elsewhere.invalid/logo.png" alt="logo" width="80">
+
+Settles splits to the cent.
+`;
+		const asked = await open(page, 'README.md', Buffer.from(file), 'text/markdown');
+		const doc = page.getByRole('main');
+		await expect(doc.getByText(/^3 pictures from e\.example and 1 other place/)).toBeVisible();
+		await expect(doc.getByText('licence', { exact: true })).toBeVisible();
+		await quiet(page, asked);
+		await shot(page, info, `viewer-pictures-${mode}`);
+		await doc.getByRole('button', { name: 'Show pictures' }).click();
+		await expect.poll(() => asked.length).toBe(2);
+		await expect(doc.getByText(/aren’t shown/)).toHaveCount(0);
+	});
+}
+
+test('settings with comments are shown as text, and a JSON tree isn’t made up', async ({ page }) => {
+	const file = '{\n  // for the tests\n  "strict": true,\n}\n';
+	await open(page, 'tsconfig.json', Buffer.from(file), 'application/json');
+	const doc = page.getByRole('main');
+	await expect(doc).toContainText('Shown as text: it isn’t plain JSON.');
+	await expect(doc).toContainText('// for the tests');
 });

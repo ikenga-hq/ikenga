@@ -6,13 +6,10 @@
 // mock: every object/array row expands in place, primitives render on the
 // same line as their key.
 
-import { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, ChevronDown, ChevronRight } from 'lucide-react';
-import { ErrorState, LoadingState } from '@/components/states';
-import { readViewerFile } from '../lib/read-file';
-import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
-import { isPreviewTooLarge } from '../lib/preview-cap';
+import { lazy, Suspense, useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { EditableTextFrame } from '../editing/editable-text-frame';
+import { WithText } from '../lib/with-text';
 
 interface JsonViewProps {
 	path: string;
@@ -25,10 +22,7 @@ interface JsonViewProps {
 	col?: number;
 }
 
-type LoadState =
-	| { kind: 'loading' }
-	| { kind: 'ready'; text: string }
-	| { kind: 'error'; message: string };
+const CodeBody = lazy(() => import('./code-view').then((m) => ({ default: m.CodeBody })));
 
 export function JsonView({ path, editable = false, paneId, line, col }: JsonViewProps) {
 	if (editable) {
@@ -38,7 +32,7 @@ export function JsonView({ path, editable = false, paneId, line, col }: JsonView
 				paneId={paneId}
 				line={line}
 				col={col}
-				renderView={(text) => <JsonTree text={text} />}
+				renderView={(text) => <JsonTree path={path} text={text} />}
 			/>
 		);
 	}
@@ -46,40 +40,11 @@ export function JsonView({ path, editable = false, paneId, line, col }: JsonView
 }
 
 function JsonReadOnly({ path }: { path: string }) {
-	const [state, setState] = useState<LoadState>({ kind: 'loading' });
-
-	useEffect(() => {
-		let cancelled = false;
-		setState({ kind: 'loading' });
-		readViewerFile(path)
-			.then((res) => {
-				if (cancelled) return;
-				const text = new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(res.bytes));
-				setState({ kind: 'ready', text });
-			})
-			.catch((err) => {
-				if (cancelled) return;
-				setState({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [path]);
-
-	if (state.kind === 'loading') {
-		return <LoadingState data-state="loading" fill heading="Loading…" />;
-	}
-	if (state.kind === 'error') {
-		if (isPreviewTooLarge(state.message)) {
-			return <CannotPreviewPlate path={path} message={state.message} />;
-		}
-		return <JsonParseError message={state.message} />;
-	}
-	return <JsonTree text={state.text} />;
+	return <WithText path={path}>{(text) => <JsonTree path={path} text={text} />}</WithText>;
 }
 
 /** The collapsible tree for a JSON document's text. */
-export function JsonTree({ text }: { text: string }) {
+export function JsonTree({ path, text }: { path: string; text: string }) {
 	const parsed = useMemo((): { ok: true; value: unknown } | { ok: false; message: string } => {
 		try {
 			return { ok: true, value: JSON.parse(text) };
@@ -88,23 +53,29 @@ export function JsonTree({ text }: { text: string }) {
 		}
 	}, [text]);
 
-	if (!parsed.ok) return <JsonParseError message={parsed.message} />;
+	if (!parsed.ok) {
+		// Comments, a comma too many: many a settings file. There is still its text.
+		return (
+			<div className="flex h-full flex-col">
+				<p
+					role="status"
+					className="shrink-0 border-b border-border bg-[var(--bg-surface)] px-4 py-1.5 text-[13px] text-foreground [overflow-wrap:anywhere]"
+				>
+					Shown as text: it isn’t plain JSON.{' '}
+					<span className="text-muted-foreground">{parsed.message}</span>
+				</p>
+				<div className="min-h-0 flex-1">
+					<Suspense fallback={null}>
+						<CodeBody path={path} text={text} />
+					</Suspense>
+				</div>
+			</div>
+		);
+	}
 	return (
 		<div className="h-full overflow-auto px-2 py-2 font-mono text-xs">
 			<JsonNode label={null} value={parsed.value} depth={0} />
 		</div>
-	);
-}
-
-function JsonParseError({ message }: { message: string }) {
-	return (
-		<ErrorState
-			data-state="error"
-			fill
-			icon={AlertCircle}
-			heading="Couldn't parse this file as JSON"
-			body={<span className="break-all">{message}</span>}
-		/>
 	);
 }
 

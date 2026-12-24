@@ -42,10 +42,27 @@ export function formatBytes(n: number): string {
 export const exactText = (bytes: number[] | Uint8Array): string =>
 	new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(toU8(bytes));
 
+/** UTF-16, told by its first two bytes: what Notepad once called "Unicode", and
+ *  what `>` writes in Windows PowerShell. */
+function utf16Of(u8: Uint8Array): 'utf-16le' | 'utf-16be' | null {
+	if (u8[0] === 0xff && u8[1] === 0xfe) return 'utf-16le';
+	return u8[0] === 0xfe && u8[1] === 0xff ? 'utf-16be' : null;
+}
+
+/** Bytes that are no text, whatever the file's name says. */
+export function looksBinary(bytes: number[] | Uint8Array): boolean {
+	const u8 = toU8(bytes);
+	return utf16Of(u8) === null && u8.indexOf(0) !== -1;
+}
+
 /** Lossy decode for *viewing* only — never for a buffer that will be saved. */
 export function decodeForView(bytes: number[] | Uint8Array): string {
-	return new TextDecoder('utf-8', { fatal: false }).decode(toU8(bytes));
+	const u8 = toU8(bytes);
+	return new TextDecoder(utf16Of(u8) ?? 'utf-8', { fatal: false }).decode(u8);
 }
+
+/** Why a file that is no text can't be edited; the viewer goes by it as well. */
+export const BINARY = 'This file looks binary, so it opens read-only.';
 
 /**
  * Decode file bytes for editing. Refuses (with a reason the UI shows) when the
@@ -65,9 +82,14 @@ export function decodeForEdit(
 			reason: `This file is ${formatBytes(size)}, too large to edit here (limit ${formatBytes(maxBytes)}).`,
 		};
 	}
-	if (u8.indexOf(0) !== -1) {
-		return { ok: false, size, reason: 'This file looks binary, so it opens read-only.' };
+	if (utf16Of(u8)) {
+		return {
+			ok: false,
+			size,
+			reason: 'This file is UTF-16 text. Only UTF-8 can be edited here, so it opens read-only.',
+		};
 	}
+	if (looksBinary(u8)) return { ok: false, size, reason: BINARY };
 	let raw: string;
 	try {
 		raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(u8);

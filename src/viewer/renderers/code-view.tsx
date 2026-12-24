@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Loader2 } from 'lucide-react';
 import { useTheme } from '@/lib/theme';
-import { readViewerFile } from '../lib/read-file';
-import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
-import { isPreviewTooLarge } from '../lib/preview-cap';
 import { EditableTextFrame } from '../editing/editable-text-frame';
+import { WithText } from '../lib/with-text';
 import { detectLang } from '../lib/lang';
 
 interface CodeViewProps {
@@ -45,41 +43,11 @@ export function CodeView({ path, line, col, editable = false, paneId }: CodeView
 
 /** Read-only loader — the thumbnail / history / grid path. */
 function CodeReadOnly({ path, line, col }: { path: string; line?: number; col?: number }) {
-	const [state, setState] = useState<
-		{ kind: 'loading' } | { kind: 'ready'; text: string } | { kind: 'error'; message: string }
-	>({ kind: 'loading' });
-
-	useEffect(() => {
-		let cancelled = false;
-		setState({ kind: 'loading' });
-		readViewerFile(path)
-			.then((res) => {
-				if (cancelled) return;
-				const text = new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(res.bytes));
-				setState({ kind: 'ready', text });
-			})
-			.catch((err) => {
-				if (cancelled) return;
-				setState({ kind: 'error', message: err instanceof Error ? err.message : String(err) });
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [path]);
-
-	if (state.kind === 'loading') return <CodeLoading />;
-	if (state.kind === 'error') {
-		if (isPreviewTooLarge(state.message)) {
-			return <CannotPreviewPlate path={path} message={state.message} />;
-		}
-		return (
-			<div className="flex h-full items-start justify-center p-6 text-xs text-destructive">
-				<AlertCircle className="mr-2 mt-0.5 h-4 w-4 shrink-0" />
-				<span className="break-all">{state.message}</span>
-			</div>
-		);
-	}
-	return <CodeBody path={path} text={state.text} line={line} col={col} />;
+	return (
+		<WithText path={path}>
+			{(text) => <CodeBody path={path} text={text} line={line} col={col} />}
+		</WithText>
+	);
 }
 
 function CodeLoading() {

@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Loader2 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { readViewerFile } from '../lib/read-file';
-import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
-import { isPreviewTooLarge } from '../lib/preview-cap';
+import { FileProblem } from '../chrome/file-problem';
+import { Opening } from '../chrome/opening';
+import { type LoadedFile, WithFile } from '../lib/with-file';
 import { CSV_ROW_CAP, renderedRowCount } from './csv-view';
 
 interface XlsxViewProps {
@@ -40,81 +39,50 @@ export function rowCapNote(total: number, shown: number): string | null {
 // that surface bank statement XLSX files — keep it read-only, single
 // active-cell highlight, no edit gestures (those land post-alpha).
 export function XlsxView({ path }: XlsxViewProps) {
-	const [state, setState] = useState<
-		{ kind: 'loading' } | { kind: 'ready'; wb: ParsedWorkbook } | { kind: 'error'; message: string }
-	>({ kind: 'loading' });
+	return <WithFile path={path}>{(file) => <Workbook file={file} />}</WithFile>;
+}
+
+function Workbook({ file }: { file: LoadedFile }) {
+	const [wb, setWb] = useState<ParsedWorkbook | { why: string } | null>(null);
 	const [activeSheet, setActiveSheet] = useState<string>('');
 
 	useEffect(() => {
-		let cancelled = false;
-		setState({ kind: 'loading' });
-		readViewerFile(path)
-			.then((res) => {
-				if (cancelled) return;
-				try {
-					const wb = XLSX.read(new Uint8Array(res.bytes), XLSX_READ_OPTS);
-					const parsed: ParsedWorkbook = {
-						sheetNames: wb.SheetNames,
-						sheets: {},
-					};
-					for (const name of wb.SheetNames) {
-						const sheet = wb.Sheets[name]!;
-						parsed.sheets[name] = sheetRows(sheet);
-					}
-					setState({ kind: 'ready', wb: parsed });
-					setActiveSheet(parsed.sheetNames[0] ?? '');
-				} catch (err) {
-					setState({
-						kind: 'error',
-						message: err instanceof Error ? err.message : String(err),
-					});
-				}
-			})
-			.catch((err) => {
-				if (cancelled) return;
-				setState({
-					kind: 'error',
-					message: err instanceof Error ? err.message : String(err),
-				});
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [path]);
+		setWb(null);
+		// Reading it holds the window: first let it be seen that it is opening.
+		const t = setTimeout(() => {
+			try {
+				const book = XLSX.read(file.bytes, XLSX_READ_OPTS);
+				const parsed: ParsedWorkbook = { sheetNames: book.SheetNames, sheets: {} };
+				for (const name of book.SheetNames) parsed.sheets[name] = sheetRows(book.Sheets[name]!);
+				setWb(parsed);
+				setActiveSheet(parsed.sheetNames[0] ?? '');
+			} catch (e) {
+				setWb({ why: e instanceof Error ? e.message : String(e) });
+			}
+		}, 50);
+		return () => clearTimeout(t);
+	}, [file]);
 
 	const rows = useMemo(() => {
-		if (state.kind !== 'ready' || !activeSheet) return [];
-		return state.wb.sheets[activeSheet] ?? [];
-	}, [state, activeSheet]);
+		if (!wb || 'why' in wb) return [];
+		return wb.sheets[activeSheet] ?? [];
+	}, [wb, activeSheet]);
 	const visibleRows = useMemo(
 		() => rows.slice(0, renderedRowCount(rows.length, CSV_ROW_CAP)),
 		[rows]
 	);
 	const capNote = rowCapNote(rows.length, CSV_ROW_CAP);
 
-	if (state.kind === 'loading') {
-		return (
-			<div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-				<Loader2 className="mr-2 h-4 w-4 animate-spin" /> Parsing workbook…
-			</div>
-		);
-	}
-	if (state.kind === 'error') {
-		if (isPreviewTooLarge(state.message)) {
-			return <CannotPreviewPlate path={path} message={state.message} />;
-		}
-		return (
-			<div className="flex h-full items-start justify-center p-6 text-xs text-destructive">
-				<AlertCircle className="mr-2 mt-0.5 h-4 w-4 shrink-0" />
-				<span className="break-all">{state.message}</span>
-			</div>
-		);
+	if (wb === null) return <Opening path={file.path} />;
+	if ('why' in wb) {
+		const kind = /password/i.test(wb.why) ? 'locked' : 'broken';
+		return <FileProblem path={file.path} problem={{ kind, detail: wb.why }} />;
 	}
 
 	return (
 		<div className="flex h-full flex-col">
 			<div className="flex shrink-0 gap-1 overflow-x-auto border-b border-border bg-muted/20 px-2 py-1.5">
-				{state.wb.sheetNames.map((name) => (
+				{wb.sheetNames.map((name) => (
 					<button
 						key={name}
 						onClick={() => setActiveSheet(name)}
