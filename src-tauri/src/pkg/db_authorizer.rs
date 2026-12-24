@@ -21,6 +21,9 @@
 //!
 //! # Shape
 //!
+//! What a package declares counts only as far as [`db_tables`] goes: a table
+//! Ikenga keeps to itself is denied, declared or not.
+//!
 //! [`db_scope::authorize`] still runs first — statement kind, the one-statement
 //! rule, and the human-readable refusal. Then [`run_scoped_query`] /
 //! [`run_scoped_exec`] execute under the authorizer. All three callers (the
@@ -52,6 +55,7 @@ use serde_json::Value;
 
 use crate::db::{bind_params, row_to_json, ExecResult, PaDb};
 use crate::pkg::db_scope::{self, DbMode};
+use crate::pkg::db_tables;
 
 /// Most rows a single package query returns. A guard against a cartesian
 /// product within allowed tables, not a feature; far above any real view.
@@ -224,7 +228,9 @@ async fn install(
 fn map_err(e: sqlx::Error) -> String {
     let s = e.to_string();
     if s.contains("not authorized") || s.contains("authorization denied") {
-        "a table outside this package's declared sqlite.tables was referenced".to_string()
+        "a table was referenced that is outside this package's declared sqlite.tables, or that \
+         Ikenga keeps to itself"
+            .to_string()
     } else if s.contains("interrupted") {
         "the query took too long and was stopped".to_string()
     } else {
@@ -236,20 +242,30 @@ fn map_err(e: sqlx::Error) -> String {
 /// authorizer on a dedicated read-only connection. Returns rows as JSON.
 pub async fn run_scoped_query(
     db: &PaDb,
-    allowed: &[String],
+    declared: &[String],
+    sql: &str,
+    params: &[Value],
+) -> Result<Vec<Value>, String> {
+    query_within(db, declared, &db_tables::granted(declared), sql, params).await
+}
+
+async fn query_within(
+    db: &PaDb,
+    declared: &[String],
+    granted: &[String],
     sql: &str,
     params: &[Value],
 ) -> Result<Vec<Value>, String> {
     // First answer: kind, single-statement, nice message. This also rejects a
     // second statement (`pkg_db_query` must not smuggle one past the authorizer).
-    db_scope::authorize(DbMode::Read, sql, allowed).map_err(|d| d.detail)?;
+    db_scope::authorize(DbMode::Read, sql, declared).map_err(|d| d.detail)?;
 
     let mut conn = db.scoped_connection(true).await?;
     // Owned on the heap and held (as a Send `Box`) until after the connection is
     // dropped, so the address the callbacks hold stays valid while SQLite can
     // still call them, and this future stays `Send`.
     let ctx = Box::new(AuthCtx {
-        allowed: allowed.iter().map(|s| s.to_ascii_lowercase()).collect(),
+        allowed: granted.iter().map(|s| s.to_ascii_lowercase()).collect(),
         write: false,
         deadline: Instant::now() + TIME_BUDGET,
     });
@@ -283,15 +299,25 @@ pub async fn run_scoped_query(
 /// DELETE under the authorizer on a dedicated read-write connection.
 pub async fn run_scoped_exec(
     db: &PaDb,
-    allowed: &[String],
+    declared: &[String],
     sql: &str,
     params: &[Value],
 ) -> Result<ExecResult, String> {
-    db_scope::authorize(DbMode::Write, sql, allowed).map_err(|d| d.detail)?;
+    exec_within(db, declared, &db_tables::granted(declared), sql, params).await
+}
+
+async fn exec_within(
+    db: &PaDb,
+    declared: &[String],
+    granted: &[String],
+    sql: &str,
+    params: &[Value],
+) -> Result<ExecResult, String> {
+    db_scope::authorize(DbMode::Write, sql, declared).map_err(|d| d.detail)?;
 
     let mut conn = db.scoped_connection(false).await?;
     let ctx = Box::new(AuthCtx {
-        allowed: allowed.iter().map(|s| s.to_ascii_lowercase()).collect(),
+        allowed: granted.iter().map(|s| s.to_ascii_lowercase()).collect(),
         write: true,
         deadline: Instant::now() + TIME_BUDGET,
     });
@@ -336,6 +362,24 @@ mod tests {
         (dir, db)
     }
 
+    /// The whole path, for tables that aren't on Ikenga's lists.
+    async fn query_in(
+        db: &PaDb,
+        tables: &[String],
+        sql: &str,
+        params: &[Value],
+    ) -> Result<Vec<Value>, String> {
+        query_within(db, tables, tables, sql, params).await
+    }
+    async fn exec_in(
+        db: &PaDb,
+        tables: &[String],
+        sql: &str,
+        params: &[Value],
+    ) -> Result<ExecResult, String> {
+        exec_within(db, tables, tables, sql, params).await
+    }
+
     /// Run a statement under the authorizer ONLY — without `db_scope::authorize`
     /// in front — so a test proves the authorizer itself denies, not the text
     /// classifier. Mirrors `run_scoped_query`/`run_scoped_exec`'s core. `write`
@@ -375,7 +419,7 @@ mod tests {
     #[tokio::test]
     async fn an_allowed_query_runs() {
         let (_d, db) = fixture().await;
-        let rows = run_scoped_query(&db, &["own_t".into()], "SELECT v FROM own_t", &[])
+        let rows = query_in(&db, &["own_t".into()], "SELECT v FROM own_t", &[])
             .await
             .expect("own_t is allowed");
         assert_eq!(rows.len(), 1);
@@ -400,7 +444,7 @@ mod tests {
             "SELECT * FROM pragma_table_info('secret_t')",         // pragma vtable
         ];
         for sql in reaches_secret {
-            let r = run_scoped_query(&db, &allowed, sql, &[]).await;
+            let r = query_in(&db, &allowed, sql, &[]).await;
             assert!(r.is_err(), "should be denied: {sql}");
             if let Ok(rows) = &r {
                 let dump = serde_json::to_string(rows).unwrap();
@@ -472,6 +516,113 @@ mod tests {
         assert_eq!(rows[0]["v"], serde_json::json!("TOPSECRET"));
     }
 
+    /// What Ikenga keeps to itself is out of reach by every spelling, though all
+    /// of it is declared. What is open works beside it.
+    #[tokio::test]
+    async fn a_kept_table_is_denied_however_it_is_named_or_reached() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = PaDb::new(dir.path().join("k.db"));
+        let run = |sql: &'static str| crate::db::exec(&db, sql, &[]);
+        for sql in [
+            "INSERT INTO pkg_installed \
+             (id, version, ikenga_api, manifest_json, install_path, enabled, installed_at) \
+             VALUES ('p', '1', '1', '{}', '/x', 1, 0)",
+            "INSERT INTO pkg_settings (pkg_id, key, value_json, updated_at) \
+             VALUES ('p', 'k', '\"TOPSECRET\"', 0)",
+            "INSERT INTO tasks (id, title, status) VALUES ('t', 'mine', 'pending')",
+            // An open name that leads to a kept table.
+            "DROP VIEW latest_account_balances",
+            "CREATE VIEW latest_account_balances AS SELECT value_json AS v FROM pkg_settings",
+        ] {
+            run(sql).await.unwrap();
+        }
+        let declared = [
+            "tasks",
+            "latest_account_balances",
+            "pkg_settings",
+            "PKG_SETTINGS",
+            "main",
+            "temp",
+            "a",
+            "sqlite_master",
+            "sqlite_schema",
+            "sqlite_temp_schema",
+            "pragma_table_info",
+            "pragma_table_list",
+            "json_each",
+            "dbstat",
+        ]
+        .map(String::from);
+        let rows = run_scoped_query(&db, &declared, "SELECT title FROM tasks", &[]).await;
+        assert_eq!(rows.unwrap()[0]["title"], "mine");
+
+        let reads = [
+            "SELECT value_json FROM pkg_settings",
+            "SELECT value_json FROM PKG_SETTINGS",
+            "SELECT value_json FROM \"pkg_settings\"",
+            "SELECT value_json FROM [Pkg_Settings]",
+            "SELECT value_json FROM `pkg_settings`",
+            "SELECT value_json FROM main.pkg_settings",
+            "SELECT value_json FROM \"main\".\"pkg_settings\"",
+            "SELECT value_json FROM temp.pkg_settings",
+            "SELECT value_json FROM tasks, pkg_settings",
+            "SELECT value_json FROM tasks JOIN/**/pkg_settings",
+            "SELECT (SELECT value_json FROM pkg_settings) FROM tasks",
+            "WITH a AS (SELECT value_json FROM main.pkg_settings) SELECT * FROM a",
+            "SELECT count(*) FROM pkg_settings",
+            "SELECT v FROM latest_account_balances",
+            "SELECT * FROM sqlite_master",
+            "SELECT * FROM sqlite_schema",
+            "SELECT * FROM main.sqlite_schema",
+            "SELECT * FROM sqlite_temp_schema",
+            "SELECT * FROM pragma_table_info('pkg_settings')",
+            "SELECT * FROM pragma_table_list",
+            "SELECT * FROM json_each((SELECT value_json FROM pkg_settings))",
+            "SELECT * FROM dbstat",
+        ];
+        for sql in reads {
+            let r = run_scoped_query(&db, &declared, sql, &[]).await;
+            assert!(r.is_err(), "should be denied: {sql} gave {r:?}");
+        }
+        let writes = [
+            "DELETE FROM pkg_settings",
+            "UPDATE main.pkg_settings SET value_json = 'x'",
+            "UPDATE PKG_SETTINGS SET value_json = 'x'",
+            "INSERT INTO \"pkg_settings\" (pkg_id, key, value_json, updated_at) VALUES ('p','n','x',0)",
+            "UPDATE tasks SET title = (SELECT value_json FROM pkg_settings)",
+            "INSERT INTO tasks (id, title, status) SELECT key, value_json, 'x' FROM main.pkg_settings",
+            "UPDATE tasks SET title = 'x' RETURNING (SELECT value_json FROM pkg_settings)",
+        ];
+        for sql in writes {
+            let r = run_scoped_exec(&db, &declared, sql, &[]).await.map(|r| r.rows_affected);
+            assert!(r.is_err(), "should be denied: {sql} gave {r:?}");
+        }
+        // Through a trigger, too, though none is there by our migrations.
+        run("CREATE TRIGGER tr AFTER UPDATE ON tasks BEGIN DELETE FROM pkg_settings; END")
+            .await
+            .unwrap();
+        let sql = "UPDATE tasks SET title = 'x'";
+        assert!(run_scoped_exec(&db, &declared, sql, &[]).await.is_err(), "by a trigger");
+
+        let all = "SELECT (SELECT title FROM tasks) AS t, value_json AS v FROM pkg_settings";
+        let rows = crate::db::query_json(&db, all, &[]).await.unwrap();
+        assert_eq!(rows, [serde_json::json!({ "t": "mine", "v": "\"TOPSECRET\"" })]);
+
+        // It says why; and a table that is nowhere is still that.
+        let why = |sql: &'static str, tables: &'static [&'static str]| {
+            let (db, tables) = (&db, tables.iter().map(|t| t.to_string()).collect::<Vec<_>>());
+            async move { run_scoped_query(db, &tables, sql, &[]).await.unwrap_err() }
+        };
+        for tables in [&["pkg_settings"][..], &[]] {
+            assert_eq!(
+                why("SELECT * FROM pkg_settings", tables).await,
+                "Ikenga keeps 'pkg_settings' to itself; no package can use it"
+            );
+        }
+        let e = why("SELECT * FROM task_comments", &["task_comments"]).await;
+        assert!(e.contains("no such table"), "{e}");
+    }
+
     /// A declared view reads only when its base tables are ALSO declared (finance
     /// declares `latest_account_balances` AND its base `transaction_ledger`); a
     /// view whose base table is not declared is refused — no base-table
@@ -495,7 +646,7 @@ mod tests {
     async fn writes_are_scoped_and_the_read_path_cannot_write() {
         let (_d, db) = fixture().await;
         let allowed = ["own_t".to_string()];
-        run_scoped_exec(&db, &allowed, "INSERT INTO own_t (v) VALUES ('ok')", &[])
+        exec_in(&db, &allowed, "INSERT INTO own_t (v) VALUES ('ok')", &[])
             .await
             .expect("writing own_t is allowed");
         for sql in [
@@ -504,10 +655,10 @@ mod tests {
             "UPDATE secret_t SET v = 'x'",
             "DELETE FROM secret_t",
         ] {
-            assert!(run_scoped_exec(&db, &allowed, sql, &[]).await.is_err(), "denied: {sql}");
+            assert!(exec_in(&db, &allowed, sql, &[]).await.is_err(), "denied: {sql}");
         }
         let _ =
-            run_scoped_query(&db, &allowed, "WITH a AS (SELECT 1) UPDATE own_t SET v='z'", &[]).await;
+            query_in(&db, &allowed, "WITH a AS (SELECT 1) UPDATE own_t SET v='z'", &[]).await;
         let z = crate::db::query_json(&db, "SELECT v FROM own_t WHERE v='z'", &[]).await.unwrap();
         assert!(z.is_empty(), "the read path must not have written");
         let rows = crate::db::query_json(&db, "SELECT v FROM secret_t", &[]).await.unwrap();

@@ -85,7 +85,11 @@ const STORE: FakePkg[] = [
 			'Read, sort and draft replies next to your agents. An agent can write a draft. Only you can send it.',
 		size: 2_500_000,
 		manifest: manifest('com.ikenga.mail', 'Mail', {
-			permissions: { net: ['https://gmail.googleapis.com/**'], 'vault.keys': ['GMAIL_TOKEN'] },
+			permissions: {
+				net: ['https://gmail.googleapis.com/**'],
+				'vault.keys': ['GMAIL_TOKEN'],
+				'sqlite.tables': ['email_messages', 'pkg_settings'],
+			},
 			requires: [{ kind: 'skill', name: 'mail-triage' }],
 		}),
 	},
@@ -385,6 +389,10 @@ test('Store: pick, see what it asks for, allow it and choose where', async ({ pa
 	);
 	await side.getByRole('button', { name: 'Install Mail' }).click();
 	const sheet = page.getByRole('dialog', { name: 'Install Mail?' });
+	// A table Ikenga keeps is said to be refused; it stands in no one's way.
+	await expect(
+		sheet.locator('li', { hasText: 'pkg_settings' }).getByText(/keeps to itself. It won’t get it/)
+	).toBeVisible();
 	const allow = sheet.getByRole('button', { name: 'Allow and install' });
 	await expect(sheet.getByRole('checkbox')).toHaveCount(0);
 	await expect(sheet).toContainText('gmail.googleapis.com');

@@ -99,6 +99,9 @@ pub enum DbScopeRefusal {
     NoTableIdentified,
     /// A referenced table is absent from `permissions["sqlite.tables"]`.
     TableOutOfScope,
+    /// A referenced table is one Ikenga keeps to itself, declared or not
+    /// ([`crate::pkg::db_tables`]).
+    TableKept,
 }
 
 impl DbScopeRefusal {
@@ -111,6 +114,7 @@ impl DbScopeRefusal {
             DbScopeRefusal::MultipleStatements => "multiple-statements",
             DbScopeRefusal::NoTableIdentified => "no-table-identified",
             DbScopeRefusal::TableOutOfScope => "table-out-of-scope",
+            DbScopeRefusal::TableKept => "table-kept",
         }
     }
 }
@@ -368,6 +372,12 @@ pub fn read_source_tables(sql: &str) -> Vec<String> {
 /// (`FROM Tasks` against `["tasks"]` is refused), which is the safe direction.
 pub fn check_table_scope(allowed: &[String], targets: &[String]) -> Result<(), DbScopeDenial> {
     for t in targets {
+        if crate::pkg::db_tables::is_kept(t) {
+            return Err(DbScopeDenial::new(
+                DbScopeRefusal::TableKept,
+                format!("Ikenga keeps '{t}' to itself; no package can use it"),
+            ));
+        }
         if !allowed.iter().any(|a| a == t) {
             return Err(DbScopeDenial::new(
                 DbScopeRefusal::TableOutOfScope,
