@@ -352,8 +352,8 @@ pub(super) fn backup_delete(state: &AppState, args: &Value) -> RpcResponse {
 // ─── Pkg settings ────────────────────────────────────────────────────────────
 
 /// Schema from the daemon's `--pkgs-dir` index, values from `pkg_settings`.
-/// An unknown pkg is the desktop's answer: `schema: null` + whatever rows the
-/// table holds for that id — not an error.
+/// An unknown pkg is the desktop's answer: `schema: null` and no values — not
+/// an error. In a share the answer is the package's own defaults.
 ///
 /// The stored rows are those `pkg_settings_set` (`server::rpc_exec`) wrote
 /// to this daemon's `ikenga.db` — under T1, the principal's own — over the
@@ -361,8 +361,11 @@ pub(super) fn backup_delete(state: &AppState, args: &Value) -> RpcResponse {
 pub(super) async fn pkg_settings_get(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let pkg_id = req_str(args, &["pkgId", "pkg_id"])?;
-        let db = pa_db(state)?;
         let schema = state.pkg_index.settings_schema(&pkg_id);
+        if state.path_guard.is_share() {
+            return Ok(crate::pkg::settings_values::declared(pkg_id, schema));
+        }
+        let db = pa_db(state)?;
         crate::pkg::settings_values::get(db, pkg_id, schema).await
     }
     .await;
@@ -1553,7 +1556,8 @@ mod tests {
         let snake = ok(r, "pkg_settings_get", json!({ "pkg_id": id })).await;
         assert_eq!(
             snake["values"],
-            json!({ "theme": "light", "count": 3, "extra": { "a": [1] } })
+            json!({ "theme": "light", "count": 3 }),
+            "`extra` isn't declared"
         );
         let direct = settings_values::get(&d.db, id.into(), schema)
             .await

@@ -78,7 +78,14 @@ async fn child_with_pkg(pkg_id: Option<&str>) -> Child {
     if let Some(id) = pkg_id {
         write(
             &pkgs.join(id).join("manifest.json"),
-            &format!(r#"{{"id":"{id}","name":"N {id}","version":"0.1.0","ikenga_api":"1"}}"#),
+            &json!({
+                "id": id, "name": format!("N {id}"), "version": "0.1.0", "ikenga_api": "1",
+                "settings": { "schema": [
+                    { "key": "columns", "type": "number", "label": "Columns", "default": 3 },
+                    { "key": "api_key", "type": "secret", "label": "Key" },
+                ] },
+            })
+            .to_string(),
         );
     }
     std::fs::create_dir_all(&data).unwrap();
@@ -1359,6 +1366,52 @@ async fn settings_answers_in_a_share_hold_only_the_projects() {
     let r = call(&c, None, "settings_read_file", read).await;
     assert_eq!(r["data"]["effective"]["workspace"]["userName"], "OWNER-NAME", "{r}");
     assert_eq!(r["data"]["personalPath"], own.to_string_lossy().as_ref());
+}
+
+/// A package's settings, in a share, are what it came with, whatever is stored.
+#[tokio::test]
+async fn a_packages_settings_in_a_share_are_the_ones_it_came_with() {
+    const PKG: &str = "com.test.kept";
+    let c = child_with_pkg(Some(PKG)).await;
+    let db = Arc::new(crate::db::PaDb::new(c.data.join("ikenga.db")));
+    let pool = db.ensure_pool().await.unwrap();
+    let ask = || json!({ "pkgId": PKG });
+    let none = json!({ "pkgId": "com.test.none" });
+    let mut answers = Vec::new();
+    for stored in [None, Some("columns"), Some("api_key"), Some("gone")] {
+        if let Some(key) = stored {
+            sqlx::query(
+                "INSERT INTO pkg_installed (id, version, ikenga_api, manifest_json, \
+                 install_path, enabled, installed_at) VALUES (?, '1', '1', '{}', '/x', 1, 0) \
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(PKG)
+            .execute(&pool)
+            .await
+            .unwrap();
+            crate::pkg::settings_values::set(&db, PKG, key, &json!("OWNER")).await.unwrap();
+        }
+        for role in ["guest", "reviewer", "operator"] {
+            let r = call(&c, Some(role), "pkg_settings_get", ask()).await;
+            assert_eq!(r["data"]["values"], json!({ "columns": 3 }), "{role}: {r}");
+            assert!(!r.to_string().contains("OWNER"), "{role}: {r}");
+            answers.push(r.to_string());
+            let r = call(&c, Some(role), "pkg_settings_get", none.clone()).await;
+            assert_eq!(r["data"]["values"], json!({}), "{role}: {r}");
+        }
+    }
+    answers.dedup();
+    assert_eq!(answers.len(), 1, "{answers:#?}");
+
+    // The Owner has their own, and no key among them, stored as one or not.
+    let r = call(&c, None, "pkg_settings_get", ask()).await;
+    assert_eq!(r["data"]["values"], json!({ "columns": "OWNER" }), "{r}");
+    let set = |key: &str| json!({ "pkgId": PKG, "key": key, "value": "x" });
+    let mine = |args| call_with_caps(&c, None, "files,settings", "pkg_settings_set", args);
+    let r = mine(set("api_key")).await;
+    assert!(r["error"].as_str().unwrap().contains("Settings, Secrets"), "{r}");
+    let r = mine(set("columns")).await;
+    assert_eq!(r["ok"], true, "{r}");
 }
 
 /// Someone who may change files may rename and delete a link in the project, wherever it

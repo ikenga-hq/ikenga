@@ -684,11 +684,9 @@ async fn lock_daemon_is_ours(home: Option<&Path>) -> Result<(), (&'static str, S
 
 // ─── pkg_settings_set (rank 20, WP-19) ───────────────────────────────────────
 
-/// `{ pkgId, key, value }` (`tauri-cmd.ts` `pkgSettingsSet`). Stricter than
-/// the desktop, which upserts any key: the pkg must be in this daemon's
-/// index and `key` must be a field its manifest declares — every caller
-/// (`pkg-loupe`, Ngwa's reset) only ever writes declared fields, and the
-/// daemon has no kernel to vouch for anything else.
+/// `{ pkgId, key, value }` (`tauri-cmd.ts` `pkgSettingsSet`). The pkg must be
+/// in this daemon's index, and `key` a field that may be written
+/// (`settings_values::check_writable`, as on the desktop).
 pub(super) async fn pkg_settings_set(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let pkg_id = req_str(args, &["pkgId", "pkg_id"])?;
@@ -702,13 +700,8 @@ pub(super) async fn pkg_settings_set(state: &AppState, args: &Value) -> RpcRespo
             .pkg_index
             .live_pkg(&pkg_id)
             .ok_or_else(|| format!("pkg `{pkg_id}` is not installed on this server"))?;
-        let declared = state
-            .pkg_index
-            .settings_schema(&pkg_id)
-            .is_some_and(|fields| fields.iter().any(|f| f.key == key));
-        if !declared {
-            return Err(format!("pkg `{pkg_id}` declares no setting `{key}`"));
-        }
+        let schema = state.pkg_index.settings_schema(&pkg_id);
+        crate::pkg::settings_values::check_writable(&pkg_id, schema.as_deref(), &key)?;
         ensure_owner_row(db, pkg).await?;
         crate::pkg::settings_values::set(db, &pkg_id, &key, &value).await
     }
