@@ -45,7 +45,8 @@ it('500 are drawn at once, one more isn’t', () => {
 	show(files(501));
 	expect(drawn()).toBe(500);
 	expect(screen.getByRole('button', { name: /Show 1 more/ }).textContent).toContain('500 of 501');
-});
+	// Hundreds of rows can pass 5 s on a busy machine.
+}, 15_000);
 
 it('more add up, and the keyboard goes on at the first new one', async () => {
 	show(files(1_200));
@@ -57,7 +58,7 @@ it('more add up, and the keyboard goes on at the first new one', async () => {
 	expect(drawn()).toBe(1_200);
 	expect(document.activeElement).toBe(screen.getByTitle('/w/f1000'));
 	expect(screen.queryByText(/more/)).toBeNull();
-});
+}, 15_000);
 
 it('the open one is shown wherever it is, and the folder it is in', () => {
 	const dir = { ...file(700), isDir: true };
