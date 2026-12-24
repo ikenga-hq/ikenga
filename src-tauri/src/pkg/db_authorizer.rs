@@ -22,7 +22,8 @@
 //! # Shape
 //!
 //! What a package declares counts only as far as [`db_tables`] goes: a table
-//! Ikenga keeps to itself is denied, declared or not.
+//! Ikenga keeps to itself is denied, declared or not, and one that only Ikenga
+//! changes can be read and not written.
 //!
 //! [`db_scope::authorize`] still runs first — statement kind, the one-statement
 //! rule, and the human-readable refusal. Then [`run_scoped_query`] /
@@ -161,11 +162,12 @@ unsafe extern "C" fn authorizer_cb(
                 libsqlite3_sys::SQLITE_DENY
             }
         }
-        // Writes only in write mode, only on an allowed table.
+        // Writes only in write mode, only on an allowed table that isn't for
+        // reading only.
         libsqlite3_sys::SQLITE_INSERT
         | libsqlite3_sys::SQLITE_UPDATE
         | libsqlite3_sys::SQLITE_DELETE => {
-            if ctx.write && allowed(arg1) {
+            if ctx.write && allowed(arg1) && !db_tables::is_read_only(&cstr_lower(arg1)) {
                 libsqlite3_sys::SQLITE_OK
             } else {
                 libsqlite3_sys::SQLITE_DENY
@@ -229,7 +231,7 @@ fn map_err(e: sqlx::Error) -> String {
     let s = e.to_string();
     if s.contains("not authorized") || s.contains("authorization denied") {
         "a table was referenced that is outside this package's declared sqlite.tables, or that \
-         Ikenga keeps to itself"
+         Ikenga keeps to itself or changes only itself"
             .to_string()
     } else if s.contains("interrupted") {
         "the query took too long and was stopped".to_string()
@@ -621,6 +623,67 @@ mod tests {
         }
         let e = why("SELECT * FROM task_comments", &["task_comments"]).await;
         assert!(e.contains("no such table"), "{e}");
+    }
+
+    /// What only Ikenga changes can be read, and not written by any way.
+    #[tokio::test]
+    async fn a_read_only_table_is_read_and_never_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = PaDb::new(dir.path().join("r.db"));
+        let run = |sql: &'static str| crate::db::exec(&db, sql, &[]);
+        run("INSERT INTO pa_action_drafts (id, batch_id, action_id, status, channel, payload_json) \
+             VALUES ('d', 'b', 'a', 'awaiting', 'email', '{}')")
+        .await
+        .unwrap();
+        run("INSERT INTO tasks (id, title, status) VALUES ('t', 'mine', 'pending')").await.unwrap();
+        let declared = ["tasks", "pa_action_drafts", "PA_ACTION_DRAFTS", "main"].map(String::from);
+        for sql in [
+            "SELECT status FROM pa_action_drafts",
+            "SELECT d.status FROM tasks t JOIN pa_action_drafts d ON d.id <> t.id",
+            "SELECT status FROM main.pa_action_drafts",
+        ] {
+            let rows = run_scoped_query(&db, &declared, sql, &[]).await.unwrap();
+            assert_eq!(rows[0]["status"], "awaiting", "{sql}");
+        }
+        // Read on the way to a write of its own.
+        let sql = "UPDATE tasks SET title = (SELECT status FROM pa_action_drafts)";
+        assert_eq!(run_scoped_exec(&db, &declared, sql, &[]).await.unwrap().rows_affected, 1);
+
+        let e = |sql: &'static str| {
+            let (db, declared) = (&db, &declared);
+            async move { run_scoped_exec(db, declared, sql, &[]).await.map(|r| r.rows_affected) }
+        };
+        assert_eq!(
+            e("UPDATE pa_action_drafts SET status = 'committed'").await.unwrap_err(),
+            "Only Ikenga changes 'pa_action_drafts'; a package can read it"
+        );
+        for sql in [
+            "UPDATE PA_ACTION_DRAFTS SET status = 'committed'",
+            "UPDATE main.pa_action_drafts SET status = 'committed'",
+            "UPDATE \"main\".\"pa_action_drafts\" SET status = 'committed'",
+            "DELETE FROM main.pa_action_drafts",
+            "INSERT INTO main.pa_action_drafts (id, batch_id, action_id, status, channel, payload_json) \
+             VALUES ('n', 'b', 'a', 'committed', 'email', '{}')",
+            "INSERT INTO main.pa_action_drafts (id, batch_id, action_id, status, channel, payload_json) \
+             SELECT id, 'b', 'a', 'committed', 'email', '{}' FROM tasks",
+            "INSERT OR REPLACE INTO main.pa_action_drafts \
+             (id, batch_id, action_id, status, channel, payload_json) \
+             VALUES ('d', 'b', 'a', 'committed', 'email', '{}')",
+            "INSERT INTO main.pa_action_drafts (id, batch_id, action_id, status, channel, payload_json) \
+             VALUES ('d', 'b', 'a', 'x', 'email', '{}') \
+             ON CONFLICT(id) DO UPDATE SET status = 'committed'",
+        ] {
+            let r = e(sql).await;
+            assert!(r.is_err(), "should be denied: {sql} gave {r:?}");
+        }
+        run("CREATE TRIGGER tr AFTER UPDATE ON tasks BEGIN \
+             UPDATE pa_action_drafts SET status = 'committed'; END")
+        .await
+        .unwrap();
+        assert!(e("UPDATE tasks SET title = 'x'").await.is_err(), "by a trigger");
+        let all = "SELECT id, status FROM pa_action_drafts";
+        let rows = crate::db::query_json(&db, all, &[]).await.unwrap();
+        assert_eq!(rows, [serde_json::json!({ "id": "d", "status": "awaiting" })]);
     }
 
     /// A declared view reads only when its base tables are ALSO declared (finance

@@ -102,6 +102,8 @@ pub enum DbScopeRefusal {
     /// A referenced table is one Ikenga keeps to itself, declared or not
     /// ([`crate::pkg::db_tables`]).
     TableKept,
+    /// A write to a table that packages may only read.
+    TableReadOnly,
 }
 
 impl DbScopeRefusal {
@@ -115,6 +117,7 @@ impl DbScopeRefusal {
             DbScopeRefusal::NoTableIdentified => "no-table-identified",
             DbScopeRefusal::TableOutOfScope => "table-out-of-scope",
             DbScopeRefusal::TableKept => "table-kept",
+            DbScopeRefusal::TableReadOnly => "table-read-only",
         }
     }
 }
@@ -439,6 +442,14 @@ pub fn authorize(
     }
 
     check_table_scope(allowed, &targets)?;
+    if mode == DbMode::Write {
+        if let Some(t) = targets.iter().find(|t| crate::pkg::db_tables::is_read_only(t)) {
+            return Err(DbScopeDenial::new(
+                DbScopeRefusal::TableReadOnly,
+                format!("Only Ikenga changes '{t}'; a package can read it"),
+            ));
+        }
+    }
     Ok(targets)
 }
 

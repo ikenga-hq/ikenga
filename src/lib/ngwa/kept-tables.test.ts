@@ -14,7 +14,7 @@ it('knows the tables no package gets, as the app does', () => {
 	expect(kept).toContain('pkg_settings');
 	expect(open).toContain('tasks');
 	expect(kept.filter((t) => !isKeptTable(t))).toEqual([]);
-	expect(open.filter(isKeptTable)).toEqual([]);
+	expect([...open, ...list('READ_ONLY')].filter(isKeptTable)).toEqual([]);
 	const ours = readFileSync('src/lib/ngwa/kept-tables.ts', 'utf8');
 	expect([...ours.matchAll(/^\t'(\w+)',$/gm)].map((m) => m[1])).toEqual(kept);
 });

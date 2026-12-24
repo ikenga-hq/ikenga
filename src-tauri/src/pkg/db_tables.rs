@@ -5,8 +5,10 @@
 //! package that declares them; those Ikenga works with itself (settings,
 //! packages, approvals, sessions, notifications, …) to none, declared or not.
 //!
+//! Between them is [`READ_ONLY`].
+//!
 //! A new table is closed until it is put on [`OPEN`]: the test below fails
-//! while one is on neither list, or on both.
+//! while one is not on exactly one of the lists.
 //!
 //! `pkg::db_authorizer` applies this to every statement, on the desktop, for a
 //! package's processes and on the daemon, by the name SQLite itself gives.
@@ -66,7 +68,6 @@ pub const OPEN: &[&str] = &[
     "outbound_sent_log",
     "outbound_sequence_steps",
     "outbound_sequences",
-    "pa_action_drafts",
     "partnership_deals",
     "partnership_stage_transitions",
     "paystack_splits",
@@ -91,6 +92,12 @@ pub const OPEN: &[&str] = &[
     "tasks",
     "tech_debt_items",
     "transaction_ledger",
+];
+
+/// Open for reading: only Ikenga changes them.
+pub const READ_ONLY: &[&str] = &[
+    // The approve-gate: what is `committed` here goes out. That is a person's word.
+    "pa_action_drafts",
 ];
 
 /// Ikenga's own. A table no longer there stays, so that its name is not free.
@@ -160,9 +167,16 @@ pub fn is_kept(table: &str) -> bool {
     KEPT.contains(&t.as_str()) || t.starts_with("sqlite_") || t.starts_with("pragma_")
 }
 
-/// Those of `declared` that a package gets.
+/// Whether a package may read `table` and not change it.
+pub fn is_read_only(table: &str) -> bool {
+    READ_ONLY.contains(&table.to_ascii_lowercase().as_str())
+}
+
+/// Those of `declared` that a package gets, to read at least.
 pub fn granted(declared: &[String]) -> Vec<String> {
-    let open = |t: &&String| OPEN.contains(&t.to_ascii_lowercase().as_str());
+    let open = |t: &&String| {
+        is_read_only(t) || OPEN.contains(&t.to_ascii_lowercase().as_str())
+    };
     declared.iter().filter(open).cloned().collect()
 }
 
@@ -171,7 +185,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn every_table_is_on_one_of_the_two_lists() {
+    async fn every_table_is_on_exactly_one_list() {
         let tmp = tempfile::tempdir().unwrap();
         let db = crate::db::PaDb::new(tmp.path().join("ikenga.db"));
         let pool = db.ensure_pool().await.unwrap();
@@ -183,15 +197,15 @@ mod tests {
         .await
         .unwrap();
         for t in &tables {
-            let on = (OPEN.contains(&t.as_str()), KEPT.contains(&t.as_str()));
+            let on = [OPEN, READ_ONLY, KEPT].iter().filter(|l| l.contains(&t.as_str())).count();
             assert!(
-                on.0 != on.1,
+                on == 1,
                 "`{t}` must be on exactly one list of db_tables.rs. OPEN is for the \
                  person's own work, which packages may read AND change; if in doubt, KEPT"
             );
         }
-        for t in OPEN {
-            assert!(tables.iter().any(|x| x == t), "`{t}` is open and not there");
+        for t in OPEN.iter().chain(READ_ONLY) {
+            assert!(tables.iter().any(|x| x == t), "`{t}` is on a list and not there");
         }
     }
 
@@ -202,6 +216,8 @@ mod tests {
         for t in ["Pkg_Settings", "sqlite_schema", "pragma_table_info"] {
             assert!(is_kept(t), "{t}");
         }
+        assert_eq!(granted(&["PA_action_drafts".into()]), ["PA_action_drafts"]);
+        assert!(is_read_only("PA_action_drafts") && !is_read_only("tasks"));
         assert!(!is_kept("tasks") && !is_kept("not_there"));
     }
 }
