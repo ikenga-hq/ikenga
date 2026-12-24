@@ -601,7 +601,7 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 						className={cn(
 							'gap-1.5 py-[5px] text-[13px] text-foreground',
 							// Its buttons show then, and would cover the end of the name.
-							entry.isDir ? 'focus-visible:pr-[76px]' : 'focus-visible:pr-14',
+							entry.isDir ? 'focus-visible:pr-[84px]' : 'focus-visible:pr-[60px]',
 							dropActive && 'ring-1 ring-inset ring-ring'
 						)}
 						data-depth={depth}
