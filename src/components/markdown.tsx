@@ -14,7 +14,6 @@ import type { ReactNode } from 'react';
 import { Check, Copy, FileText } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import rehypeRaw from 'rehype-raw';
 import rehypeSlug from 'rehype-slug';
 import rehypeAutolinkHeadings from 'rehype-autolink-headings';
 // `unified`'s types ship transitively via react-markdown; the previous
@@ -32,13 +31,15 @@ import { isRemoteWebSession } from '@/lib/transport';
 import { looksLikePath, resolvePath } from '@/lib/paths/file-paths';
 import { cn } from '@/components/ui/utils';
 import { copyText } from '@/lib/clipboard';
+import { safeHtml } from './markdown-html';
 
 interface MarkdownProps {
 	content: string;
 	className?: string;
 	/** Working dir to resolve relative paths against. */
 	cwd?: string;
-	/** Allow embedded HTML (file viewer use case). Off by default for safety. */
+	/** Draw embedded HTML (file viewer use case), as far as it formats text
+	 *  (`markdown-html.ts`). Off by default. */
 	allowHtml?: boolean;
 	/**
 	 * `comfortable` (default) — doc viewer: GitHub-style large headings with
@@ -120,7 +121,7 @@ export function Markdown({
 		content: { type: 'text', value: '' },
 	};
 	const rehypePlugins: PluggableList = [
-		...(allowHtml ? [rehypeRaw] : []),
+		...((allowHtml ? safeHtml : []) as PluggableList),
 		rehypeSlug,
 		[rehypeAutolinkHeadings, autolinkOpts],
 		// Runs last so positions survive the earlier passes.

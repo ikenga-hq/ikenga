@@ -20,7 +20,7 @@ vi.mock('react-pdf', () => ({
 	Page: () => null,
 }));
 
-import { PdfView } from './pdf-view';
+import { markMatches, PdfView } from './pdf-view';
 
 beforeEach(() => host.downloadFile.mockClear());
 afterEach(cleanup);
@@ -32,4 +32,15 @@ describe('PdfView — download', () => {
 		expect(host.downloadFile).toHaveBeenCalledTimes(1);
 		expect(host.downloadFile).toHaveBeenCalledWith('/srv/home/deliverables/report.pdf');
 	});
+});
+
+it('marks what is looked for, and the document’s text stays text', () => {
+	expect(markMatches('Lagos, lagos & co', 'LAGOS')).toBe(
+		'<mark>Lagos</mark>, <mark>lagos</mark> &amp; co'
+	);
+	expect(markMatches('a <img src="https://e.example/"> b', 'img')).toBe(
+		'a &lt;<mark>img</mark> src=&quot;https://e.example/&quot;&gt; b'
+	);
+	expect(markMatches('<b>', '<b>')).toBe('<mark>&lt;b&gt;</mark>');
+	expect(markMatches('a.b', '.')).toBe('a<mark>.</mark>b');
 });
