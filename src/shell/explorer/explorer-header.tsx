@@ -96,7 +96,7 @@ export function ExplorerHeader() {
 						data-testid="explorer-project-chip"
 						aria-label={`Project: ${projectName} — switch project (${switchHint})`}
 						title={`Project: ${projectName} (${switchHint})`}
-						className="flex items-center gap-1.5 text-[11px] font-semibold text-foreground hover:bg-accent hover:text-accent-foreground px-2 py-1 rounded cursor-pointer truncate max-w-[200px] min-h-[24px] focus-visible:ring-2 focus-visible:ring-ring focus:outline-none"
+						className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground hover:bg-accent hover:text-accent-foreground px-2 py-1 rounded cursor-pointer truncate max-w-[200px] min-h-[24px] focus-visible:ring-2 focus-visible:ring-ring focus:outline-none"
 					>
 						<Folder className="h-3 w-3 shrink-0 text-muted-foreground" />
 						<span className="truncate">{projectName}</span>
@@ -104,9 +104,9 @@ export function ExplorerHeader() {
 					</button>
 				</PopoverTrigger>
 				<PopoverContent side="bottom" align="start" className="w-64 p-2">
-					<div className="flex items-center justify-between px-2 pb-2 pt-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+					<div className="flex items-center justify-between px-2 pb-2 pt-1 text-xs font-medium text-muted-foreground">
 						<span>Switch project</span>
-						<kbd className="font-mono text-[9px] text-muted-foreground">{switchHint}</kbd>
+						<kbd className="font-mono text-xs text-muted-foreground">{switchHint}</kbd>
 					</div>
 					<ul className="flex max-h-72 flex-col overflow-y-auto">
 						{sorted.map((p) => (
@@ -130,7 +130,7 @@ export function ExplorerHeader() {
 									{p.icon && <span className="text-xs leading-none">{p.icon}</span>}
 									<span className="flex-1 truncate">{p.display_name}</span>
 									{p.id === activeProjectId && (
-										<span className="text-[10px] text-muted-foreground">Active</span>
+										<span className="text-xs text-muted-foreground">Active</span>
 									)}
 								</button>
 							</li>

@@ -123,6 +123,7 @@ const BUILTIN_NAMES: ReadonlyArray<readonly [string, string, boolean?]> = [
 	['explorer.toggle-hidden', 'Show hidden files'],
 	['files.toggle-ignored', 'Show ignored'],
 	['files.open-as-artifact-grid', 'Open as Artifact Grid'],
+	['files.find-in-folder', 'Find in this folder'],
 	['files.move', 'Move…'],
 	// One Download for every file surface (Files row, viewer chrome). Browser:
 	// saves the file; desktop: relabelled "Open in default app" by the menu.

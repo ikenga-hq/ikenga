@@ -91,7 +91,6 @@ describe('FilesSection remote default project home fallback', () => {
 			hydrated: true,
 			expandedRoot: null,
 			expanded: new Set(),
-			queries: {},
 			showHidden: false,
 			showIgnored: false,
 		});

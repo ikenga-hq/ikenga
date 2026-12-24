@@ -58,8 +58,6 @@ describe('FilesMode Characterisation', () => {
         expandedRoot: '/test-root',
         setExpandedRoot: vi.fn(),
         expanded: new Set(),
-        queries: {},
-        setQuery: vi.fn(),
         toggleRoot: vi.fn(),
         showHidden: false,
         showIgnored: false,
@@ -84,7 +82,7 @@ describe('FilesMode Characterisation', () => {
       </QueryClientProvider>
     );
 
-    expect(screen.getByText('/test-root')).toBeTruthy();
+    expect(screen.getByText('test-root')).toBeTruthy();
     
     await waitFor(() => {
       expect(screen.getByText('src')).toBeTruthy();

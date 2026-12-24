@@ -491,6 +491,8 @@ export async function fsRename(from: string, toName: string, toDir?: string): Pr
 
 export interface FsSearchResult {
 	matches: string[];
+	/** Those of `matches` that are folders. An older server doesn't say. */
+	folders?: string[];
 	truncated: boolean;
 }
 

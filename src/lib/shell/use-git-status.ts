@@ -1,13 +1,22 @@
 import { useQuery } from '@tanstack/react-query';
 import { useShellStore } from '@/lib/shell/shell-store';
+import { isWindowsPath, pathKey } from '@/lib/paths/spelling';
+import { gitTrouble } from './git-refusals';
 import { gitStatus, isRemoteWebSession, pkgSidecarCall } from '@/lib/tauri-cmd';
 
-export type GitFileStatus = 'modified' | 'added' | 'untracked' | 'conflicted';
+/** `staged` says no more than that: git's list doesn't tell a new file from an
+ *  edited one there. */
+export type GitFileStatus = 'modified' | 'staged' | 'untracked' | 'conflicted';
 
+const NOTHING = (): GitStatusMap => ({ files: new Map(), dirtyFolders: new Set() });
+
+/** Paths as `pathKey` spells them: the tree's own differ on Windows. */
 export interface GitStatusMap {
 	files: Map<string, GitFileStatus>;
 	dirtyFolders: Set<string>;
 }
+
+const textOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function useGitStatus() {
 	const activeProjectId = useShellStore((s) => s.activeProjectId);
@@ -18,7 +27,7 @@ export function useGitStatus() {
 			const { activeProjectId, projects } = useShellStore.getState();
 			const project = projects.find((p) => p.id === activeProjectId);
 			if (!project?.root_path) {
-				return { files: new Map(), dirtyFolders: new Set() };
+				return NOTHING();
 			}
 
 			const repoRoot = project.root_path;
@@ -33,9 +42,9 @@ export function useGitStatus() {
 				const dirtyFolders = new Set<string>();
 
 				const addPath = (relOrAbsPath: string, status: GitFileStatus) => {
-					const fullPath = relOrAbsPath.startsWith('/')
-						? relOrAbsPath
-						: `${repoRoot}/${relOrAbsPath}`;
+					const absolute = relOrAbsPath.startsWith('/') || isWindowsPath(relOrAbsPath);
+					const root = pathKey(repoRoot).replace(/(.)\/+$/, '$1');
+					const fullPath = absolute ? pathKey(relOrAbsPath) : `${root}/${relOrAbsPath}`;
 
 					files.set(fullPath, status);
 
@@ -45,7 +54,7 @@ export function useGitStatus() {
 						const idx = cur.lastIndexOf('/');
 						if (idx <= 0) break;
 						cur = cur.slice(0, idx);
-						if (cur === repoRoot || !cur.startsWith(repoRoot)) break;
+						if (cur === root || !cur.startsWith(root)) break;
 						dirtyFolders.add(cur);
 					}
 				};
@@ -57,7 +66,7 @@ export function useGitStatus() {
 				}
 				if (Array.isArray(changes.staged)) {
 					for (const item of changes.staged) {
-						if (item?.path) addPath(item.path, 'added');
+						if (item?.path) addPath(item.path, 'staged');
 					}
 				}
 				if (Array.isArray(changes.unstaged)) {
@@ -77,21 +86,27 @@ export function useGitStatus() {
 			if (isRemoteWebSession()) {
 				try {
 					const res = await gitStatus({ root: repoRoot, projectId: activeProjectId ?? undefined });
-					if (!res) return { files: new Map(), dirtyFolders: new Set() };
-					return buildMapFromChanges(res);
-				} catch {
-					return { files: new Map(), dirtyFolders: new Set() };
+					return res ? buildMapFromChanges(res) : NOTHING();
+				} catch (e) {
+					if (gitTrouble(textOf(e)).kind === 'quiet') return NOTHING();
+					throw e;
 				}
 			}
 
-			// The app reads git itself. Where it can't yet (Windows), the git
-			// package's reading is used if it is installed.
+			// The app reads git itself. Where it can't, for whatever reason, the git
+			// package's reading is used if it is installed. Without that, the failure
+			// is told, not shown as "nothing changed".
+			let failure: unknown;
 			try {
 				const res = await gitStatus({ root: repoRoot });
-				return res ? buildMapFromChanges(res) : { files: new Map(), dirtyFolders: new Set() };
-			} catch {
-				// Below.
+				return res ? buildMapFromChanges(res) : NOTHING();
+			} catch (e) {
+				failure = e;
 			}
+			const noAnswer = () => {
+				if (gitTrouble(textOf(failure)).kind === 'quiet') return NOTHING();
+				throw failure;
+			};
 
 			const request = {
 				jsonrpc: '2.0',
@@ -113,20 +128,12 @@ export function useGitStatus() {
 					});
 				}
 
-				if (!res.ok || !res.stdout) {
-					return { files: new Map(), dirtyFolders: new Set() };
-				}
-
-				const parsed = JSON.parse(res.stdout);
-				const changes = parsed?.result;
-				if (!changes || typeof changes !== 'object') {
-					return { files: new Map(), dirtyFolders: new Set() };
-				}
-
-				return buildMapFromChanges(changes);
+				const changes = res.ok && res.stdout ? JSON.parse(res.stdout)?.result : null;
+				if (changes && typeof changes === 'object') return buildMapFromChanges(changes);
 			} catch {
-				return { files: new Map(), dirtyFolders: new Set() };
+				// Not installed, or no answer to use.
 			}
+			return noAnswer();
 		},
 		refetchInterval: 5000,
 		staleTime: 2000,

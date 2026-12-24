@@ -2217,6 +2217,16 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(camel, serde_json::to_value(&direct).unwrap());
+        // Which of them are folders is said too, and only of what matched.
+        std::fs::create_dir_all(a.join("reports/deep")).unwrap();
+        let r2 = ok(
+            r,
+            "fs_search",
+            json!({ "root": s(a), "query": "report", "showHidden": false, "showIgnored": false, "limit": null }),
+        )
+        .await;
+        assert_eq!(r2["folders"], json!([s(&a.join("reports"))]));
+        std::fs::remove_dir_all(a.join("reports")).unwrap();
         let mut hits: Vec<String> = serde_json::from_value(camel["matches"].clone()).unwrap();
         hits.sort();
         assert_eq!(

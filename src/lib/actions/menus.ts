@@ -71,6 +71,7 @@ export const DEFAULT_MENUS: Readonly<Record<string, readonly DefaultMenuEntry[]>
 		c('files.download', 'file'),
 		c('files.share', 'shareable'),
 		S,
+		c('files.find-in-folder', 'dir'),
 		c('files.open-as-artifact-grid', 'dir'),
 		c('open-terminal-here', 'dir'),
 		c('open-terminal-side', 'dir'),
@@ -89,6 +90,7 @@ export const DEFAULT_MENUS: Readonly<Record<string, readonly DefaultMenuEntry[]>
 	'files-view': [
 		{ id: 'explorer.toggle-hidden', display: 'checkbox' },
 		{ id: 'files.toggle-ignored', display: 'checkbox' },
+		i('files.open-as-artifact-grid'),
 	],
 	artifacts: [
 		i('open-loupe'),

@@ -148,7 +148,7 @@ export function NgwaProjectSection({ projectId }: ExplorerSectionContext) {
 						>
 							<Package className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
 							<span className="flex-1 truncate text-xs">{pkg.id}</span>
-							<span className="text-[10px] text-muted-foreground font-mono">v{pkg.version}</span>
+							<span className="text-xs text-muted-foreground font-mono">v{pkg.version}</span>
 						</ListRow>
 					</EffectiveContextMenu>
 				))}
@@ -168,9 +168,9 @@ export function NgwaProjectSection({ projectId }: ExplorerSectionContext) {
 					>
 						{kindIcon(item.kind)}
 						<span className="flex-1 truncate text-xs">{item.display_name}</span>
-						<span className="text-[10px] text-muted-foreground">{item.kind}</span>
+						<span className="text-xs text-muted-foreground">{item.kind}</span>
 						{isPkgItem(item) && item.version && (
-							<span className="text-[10px] text-muted-foreground font-mono">v{item.version}</span>
+							<span className="text-xs text-muted-foreground font-mono">v{item.version}</span>
 						)}
 					</ListRow>
 				);

@@ -1,7 +1,10 @@
 import { useRef, useCallback, type KeyboardEvent } from 'react';
+import { focusByKey } from '@/lib/focus-by-key';
 import { useCommands } from '@/lib/keymap/dispatcher';
 import { useShellStore } from '@/lib/shell/shell-store';
+import { useFindStore } from '@/lib/shell/find-store';
 import { ExplorerHeader } from './explorer-header';
+import { FindBox, FindResults } from './find';
 import { builtInSections } from './section-registry';
 import { SectionFrame } from './section-frame';
 
@@ -74,7 +77,7 @@ export function Explorer({ only }: { only?: string } = {}) {
 	const getVisibleRows = useCallback((): HTMLElement[] => {
 		if (!containerRef.current) return [];
 		const rows = Array.from(
-			containerRef.current.querySelectorAll<HTMLElement>('[data-explorer-row]')
+			containerRef.current.querySelectorAll<HTMLElement>('[data-explorer-row], [data-list-row]')
 		);
 		return rows.filter((el) => el.offsetParent !== null);
 	}, []);
@@ -107,7 +110,7 @@ export function Explorer({ only }: { only?: string } = {}) {
 					: currentIndex < headers.length - 1
 						? currentIndex + 1
 						: 0;
-			headers[nextIndex]?.focus();
+			focusByKey(headers[nextIndex]);
 		},
 		[getSectionHeaders]
 	);
@@ -117,6 +120,10 @@ export function Explorer({ only }: { only?: string } = {}) {
 	});
 
 	const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+		// Letters and arrows typed in a field are the field's. A menu opened from a
+		// row passes its keys through here too, though it isn't in the sidebar.
+		const at = e.target as HTMLElement;
+		if (at.closest('input, textarea, select') || !e.currentTarget.contains(at)) return;
 		const visibleRows = getVisibleRows();
 		if (visibleRows.length === 0) return;
 
@@ -124,51 +131,49 @@ export function Explorer({ only }: { only?: string } = {}) {
 		let currentIndex = visibleRows.findIndex((r) => r === currentFocused || r.contains(currentFocused));
 
 		if (currentIndex === -1 && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End')) {
-			visibleRows[0]?.focus();
+			e.preventDefault();
+			focusByKey(visibleRows[0]);
 			return;
 		}
 
 		if (e.key === 'ArrowDown') {
 			e.preventDefault();
 			const next = Math.min(currentIndex + 1, visibleRows.length - 1);
-			visibleRows[next]?.focus();
+			focusByKey(visibleRows[next]);
 		} else if (e.key === 'ArrowUp') {
 			e.preventDefault();
 			const prev = Math.max(currentIndex - 1, 0);
-			visibleRows[prev]?.focus();
+			focusByKey(visibleRows[prev]);
 		} else if (e.key === 'Home') {
 			e.preventDefault();
-			visibleRows[0]?.focus();
+			focusByKey(visibleRows[0]);
 		} else if (e.key === 'End') {
 			e.preventDefault();
-			visibleRows[visibleRows.length - 1]?.focus();
+			focusByKey(visibleRows[visibleRows.length - 1]);
 		} else if (e.key === 'ArrowRight') {
-			// If on a collapsed section header, expand it
+			// Opens a closed section or folder.
 			const row = visibleRows[currentIndex];
-			if (row?.getAttribute('data-explorer-header') === 'true') {
-				const isExpanded = row.getAttribute('aria-expanded') === 'true';
-				if (!isExpanded) {
-					e.preventDefault();
-					row.click();
-				}
+			if (row?.getAttribute('aria-expanded') === 'false') {
+				e.preventDefault();
+				row.click();
 			}
 		} else if (e.key === 'ArrowLeft') {
+			// Closes an open one; from anything else, goes to what it is in.
 			const row = visibleRows[currentIndex];
-			if (row?.getAttribute('data-explorer-header') === 'true') {
-				const isExpanded = row.getAttribute('aria-expanded') === 'true';
-				if (isExpanded) {
-					e.preventDefault();
-					row.click();
-				}
-			} else if (row) {
-				// Move focus to parent section header
-				const sectionEl = row.closest('[data-explorer-section]');
-				const header = sectionEl?.querySelector<HTMLElement>('[data-explorer-header="true"]');
-				if (header) {
-					e.preventDefault();
-					header.focus();
-				}
+			if (!row) return;
+			e.preventDefault();
+			if (row.getAttribute('aria-expanded') === 'true') {
+				row.click();
+				return;
 			}
+			const depth = Number(row.dataset.depth ?? 0);
+			const folder = visibleRows
+				.slice(0, currentIndex)
+				.findLast((r) => r.dataset.depth !== undefined && Number(r.dataset.depth) < depth);
+			const header = row
+				.closest('[data-explorer-section]')
+				?.querySelector<HTMLElement>('[data-explorer-header="true"]');
+			focusByKey(folder ?? header);
 		} else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
 			// Typeahead buffer (500ms)
 			typeaheadBuffer.current += e.key.toLowerCase();
@@ -186,12 +191,16 @@ export function Explorer({ only }: { only?: string } = {}) {
 				const checkIndex = (currentIndex + i) % count;
 				const text = visibleRows[checkIndex]?.textContent?.trim().toLowerCase() ?? '';
 				if (text.startsWith(query)) {
-					visibleRows[checkIndex]?.focus();
+					focusByKey(visibleRows[checkIndex]);
 					break;
 				}
 			}
 		}
 	};
+
+	const finding = useFindStore((s) => s.text !== '') && !only;
+	/** The first one found; without a search, the first row there is. */
+	const foundRow = () => getVisibleRows()[0];
 
 	const context = { projectId: activeProjectId };
 	const regionLabel = only
@@ -201,6 +210,7 @@ export function Explorer({ only }: { only?: string } = {}) {
 	return (
 		<div className="flex flex-col h-full bg-background text-foreground">
 			{!only && <ExplorerHeader />}
+			{!only && <FindBox onDown={() => focusByKey(foundRow())} onOpen={() => foundRow()?.click()} />}
 			<div
 				className="flex-1 overflow-y-auto focus:outline-none"
 				ref={containerRef}
@@ -209,6 +219,9 @@ export function Explorer({ only }: { only?: string } = {}) {
 				role="region"
 				aria-label={regionLabel}
 			>
+				{finding && <FindResults />}
+				{/* Kept behind what is found, so they come back as they were. */}
+				<div hidden={finding}>
 				{visibleSections.map((sec, idx) => {
 					const def = builtInSections.find((d) => d.id === sec.id);
 					if (!def) return null;
@@ -245,6 +258,7 @@ export function Explorer({ only }: { only?: string } = {}) {
 						</SectionFrame>
 					);
 				})}
+				</div>
 			</div>
 		</div>
 	);

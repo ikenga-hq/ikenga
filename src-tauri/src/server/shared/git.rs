@@ -210,7 +210,13 @@ pub fn parse_porcelain_v2(stdout: &str) -> GitStatusResult {
     } else {
         branch_head
     };
-    let modified = staged.len() + unstaged.len() + untracked.len() + conflicted.len();
+    // A file that was staged and then edited again is in two lists, and one file.
+    let modified = [&staged, &unstaged, &untracked, &conflicted]
+        .into_iter()
+        .flatten()
+        .map(|c| c.path.as_str())
+        .collect::<std::collections::HashSet<_>>()
+        .len();
 
     GitStatusResult {
         branch: effective_branch,
@@ -224,6 +230,20 @@ pub fn parse_porcelain_v2(stdout: &str) -> GitStatusResult {
         conflicted,
         modified,
     }
+}
+
+/// Why a repository isn't read, whatever is tried. The window tells these apart
+/// by their words: `src/lib/shell/git-refusals.json` has them too, and a test
+/// below holds the two together.
+pub(crate) mod refusal {
+    pub const PLATFORM: &str = "git status is not available on this platform";
+    pub const ALTERNATES: &str =
+        "this repository uses alternate object stores, which are not supported here";
+    pub const REF_STORAGE: &str = "this repository's ref storage is not supported here";
+    pub const GIT_IS_A_LINK: &str = "`.git` is a symlink; refusing to read it";
+    /// After the name of the link.
+    pub const LINK_INSIDE: &str = "is a symlink inside the repository; refusing to follow it";
+    pub const OUTSIDE: &str = "`.git` points outside the readable roots";
 }
 
 /// Where `root`'s git directory is, or `None` when `root` is not a work tree
@@ -243,7 +263,7 @@ pub fn resolve_git_dir(
         Err(_) => return Ok(None),
     };
     if meta.file_type().is_symlink() {
-        return Err("`.git` is a symlink; refusing to read it".to_string());
+        return Err(refusal::GIT_IS_A_LINK.to_string());
     }
     if meta.is_dir() {
         return Ok(Some(dot_git));
@@ -264,7 +284,7 @@ pub fn resolve_git_dir(
         .canonicalize()
         .map_err(|e| format!("`.git` gitdir target is unreadable: {e}"))?;
     if !may_read(&canon) {
-        return Err("`.git` points outside the readable roots".to_string());
+        return Err(refusal::OUTSIDE.to_string());
     }
     Ok(Some(canon))
 }
@@ -646,8 +666,9 @@ fn scan_no_symlinks(dir: &Path, budget: &mut usize, depth: u8) -> Result<(), Str
             .map_err(|e| format!("read repository directory: {e}"))?;
         if ft.is_symlink() {
             return Err(format!(
-                "`{}` is a symlink inside the repository; refusing to follow it",
-                entry.file_name().to_string_lossy()
+                "`{}` {}",
+                entry.file_name().to_string_lossy(),
+                refusal::LINK_INSIDE
             ));
         }
         if ft.is_dir() {
@@ -826,7 +847,7 @@ pub struct GitPaths {
 fn checked(p: &Path, may_read: &dyn Fn(&Path) -> bool) -> Result<Option<PathBuf>, String> {
     match p.canonicalize() {
         Ok(c) if may_read(&c) => Ok(Some(c)),
-        Ok(_) => Err("`.git` points outside the readable roots".to_string()),
+        Ok(_) => Err(refusal::OUTSIDE.to_string()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("`.git` entry is unreadable: {e}")),
     }
@@ -892,8 +913,7 @@ pub fn resolve_git_paths(
         match read_small_text(&objects.join(alt), 1024 * 1024) {
             Ok(body) if names_alternates(&body) => {
                 return Err(
-                    "this repository uses alternate object stores, which are not supported here"
-                        .to_string(),
+                    refusal::ALTERNATES.to_string(),
                 )
             }
             Ok(_) => {}
@@ -912,7 +932,8 @@ pub fn resolve_git_paths(
             .map_err(|e| format!("read objects: {e}"))?;
         if ft.is_symlink() {
             return Err(format!(
-                "`objects/{name}` is a symlink; refusing to follow it"
+                "`objects/{name}` {}",
+                refusal::LINK_INSIDE
             ));
         }
         if ft.is_dir() && (name == "pack" || is_fanout_dir(&name)) {
@@ -1038,6 +1059,11 @@ pub(crate) async fn open_sandbox(
     paths: GitPaths,
     extras: SandboxExtras,
 ) -> Result<GitSandbox, String> {
+    // First of all: what fails before the end would be told as something that went
+    // wrong, and git was started for nothing.
+    if cfg!(not(unix)) {
+        return Err(refusal::PLATFORM.to_string());
+    }
     let sandbox = GitSandbox::create()?;
 
     // Read the repo's config once, as data only: `--file` + `--no-includes` has
@@ -1188,7 +1214,7 @@ fn copy_files(dir: &Path, paths: &GitPaths) -> Result<(), String> {
 
 #[cfg(not(unix))]
 fn populate_sandbox(_dir: &Path, _paths: &GitPaths, _config: &str) -> Result<(), String> {
-    Err("git status is not available on this platform".to_string())
+    Err(refusal::PLATFORM.to_string())
 }
 
 /// Author the sandbox `config` from the raw `git config --list -z` output of
@@ -1246,7 +1272,7 @@ fn sanitize_config(raw: &[u8]) -> Result<String, String> {
             }
             ("extensions", None, "refstorage") => {
                 if value.map(|v| v.to_ascii_lowercase()) != Some("files".to_string()) {
-                    return Err("this repository's ref storage is not supported here".to_string());
+                    return Err(refusal::REF_STORAGE.to_string());
                 }
                 false
             }
@@ -1381,6 +1407,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_window_knows_each_refusal_by_the_same_words() {
+        let theirs: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../src/lib/shell/git-refusals.json"))
+                .unwrap();
+        assert_eq!(
+            theirs,
+            serde_json::json!({
+                "platform": refusal::PLATFORM,
+                "alternates": refusal::ALTERNATES,
+                "refStorage": refusal::REF_STORAGE,
+                "gitIsALink": refusal::GIT_IS_A_LINK,
+                "linkInside": refusal::LINK_INSIDE,
+                "outside": refusal::OUTSIDE,
+            })
+        );
+    }
+
+    /// Someone without git, in a folder that is no repository, isn't told that git
+    /// can't be read: it isn't even started.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_that_is_no_repository_needs_no_git() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+        for sub in ["status", "config"] {
+            killed::around(dir.path(), sub, "exit 1", 1);
+            let r = read_git_status(dir.path(), |_| true).await;
+            assert_eq!(r.map(|s| s.is_none()), Ok(true));
+            assert_eq!(killed::left(dir.path()), 1, "git {sub} was run");
+        }
+    }
+
+    #[test]
     fn parse_porcelain_v2_normal_branch_with_changes() {
         let sample = "\
 # branch.oid 0123456789abcdef0123456789abcdef01234567
@@ -1440,7 +1499,8 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.txt
                 path: "conflict.txt".into()
             }]
         );
-        assert_eq!(res.modified, 7);
+        // `both.txt` is in two lists.
+        assert_eq!(res.modified, 6);
     }
 
     #[test]

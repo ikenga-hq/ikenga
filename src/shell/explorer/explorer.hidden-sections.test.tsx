@@ -5,6 +5,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+// Its search box asks for the project's folders.
+vi.mock('./find', () => ({ FindBox: () => null, FindResults: () => null }));
 vi.mock('./section-registry', () => {
 	const def = (id: string, title: string, defaultOrder: number) => ({
 		id,
