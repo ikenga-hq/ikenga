@@ -216,6 +216,9 @@ pub struct FsEntry {
     /// under a share.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub broken: bool,
+    /// A link (or a junction), whatever it leads to. Said and left out like `broken`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub link: bool,
 }
 
 /// Whether following a link failed because there is nothing at its end.
@@ -247,12 +250,12 @@ async fn is_broken(resolve: Resolve<'_>, p: &Path) -> bool {
 /// into the daemon's own state) is listed as itself: its name, but not the target's kind, size
 /// or mtime. A plain entry, including the data dir's own name, is listed as on the desktop.
 ///
-/// `tell_broken`: say which links lead nowhere. Not to a share member: beside a link that is
+/// `tell_links`: say what is a link, and which lead nowhere. Not to a share member: beside a link that is
 /// listed as itself, it would tell them what exists outside of what is shared.
 pub async fn list(
     resolve: Resolve<'_>,
     dir: &str,
-    tell_broken: bool,
+    tell_links: bool,
 ) -> Result<Vec<FsEntry>, String> {
     let resolved = resolve(dir)?;
     let mut rd = tokio::fs::read_dir(&resolved)
@@ -269,7 +272,7 @@ pub async fn list(
             continue;
         };
         let is_link = link_meta.file_type().is_symlink();
-        let broken = tell_broken && is_link && is_broken(resolve, &p).await;
+        let broken = tell_links && is_link && is_broken(resolve, &p).await;
         let meta = if is_link {
             match resolve(&p.to_string_lossy()) {
                 Ok(real) => tokio::fs::metadata(&real).await.unwrap_or(link_meta),
@@ -297,6 +300,7 @@ pub async fn list(
             size: meta.len(),
             modified_ms,
             broken,
+            link: tell_links && is_link,
         });
     }
     Ok(out)
@@ -494,8 +498,12 @@ pub async fn search_skipping(
 /// inside the allowlist. The destination must not already exist (checked in one
 /// step with the rename, so nothing written meanwhile is replaced), and a folder
 /// cannot move into itself. Returns the resolved destination.
+///
+/// `entry` resolves what is renamed, and the new name: as [`Resolve`], but a link is the
+/// link itself and not where it leads. The folder it goes to is resolved by `resolve`.
 pub async fn rename(
     resolve: Resolve<'_>,
+    entry: Resolve<'_>,
     from: &str,
     to_name: &str,
     to_dir: Option<&str>,
@@ -503,7 +511,7 @@ pub async fn rename(
     if to_name.is_empty() || to_name.contains('/') || to_name.contains('\\') {
         return Err("invalid name".to_string());
     }
-    let resolved_from = resolve(from)?;
+    let resolved_from = entry(from)?;
     let parent = match to_dir {
         Some(dir) => {
             let resolved_dir = resolve(dir)?;
@@ -518,7 +526,7 @@ pub async fn rename(
             .to_path_buf(),
     };
     let dest = parent.join(to_name);
-    let resolved_dest = resolve(&dest.to_string_lossy())?;
+    let resolved_dest = entry(&dest.to_string_lossy())?;
     if resolved_dest != resolved_from && resolved_dest.starts_with(&resolved_from) {
         return Err("cannot move a folder into itself".to_string());
     }
@@ -550,11 +558,14 @@ fn recases(from: &Path, resolved_dest: &Path, dest: &Path) -> bool {
     let (Some(old), Some(new)) = (name(from), name(dest)) else {
         return false;
     };
-    resolved_dest == from
-        && old != new
+    let respelled = old != new
         && old.to_lowercase() == new.to_lowercase()
-        && from.parent() == dest.parent()
-        && dest.symlink_metadata().is_ok_and(|m| !m.is_symlink())
+        && from.parent() == dest.parent();
+    let is_link = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_symlink());
+    if respelled && is_link(from) {
+        return crate::path_allow::is_same_entry(from, dest);
+    }
+    resolved_dest == from && respelled && !is_link(dest) && dest.symlink_metadata().is_ok()
 }
 
 fn path_string(p: &Path) -> String {
@@ -733,6 +744,20 @@ fn is_cross_device(e: &std::io::Error) -> bool {
     }
 }
 
+/// The cross-device move of a link: another one like it, then this one goes.
+fn relink_then_remove(src: &Path, dst: &Path) -> Result<(), MoveError> {
+    #[cfg(unix)]
+    let made = std::fs::read_link(src).and_then(|to| std::os::unix::fs::symlink(to, dst));
+    #[cfg(not(unix))]
+    let made: std::io::Result<()> = Err(std::io::ErrorKind::Unsupported.into());
+    let _ = dst;
+    made.map_err(|e| MoveError::Untouched(format!("cross-device move of a link failed: {e}")))?;
+    std::fs::remove_file(src).map_err(|e| {
+        let _ = std::fs::remove_file(dst);
+        MoveError::Untouched(format!("remove original after copy failed: {e}"))
+    })
+}
+
 /// The cross-device move. A copy that fails is removed, leaving the source
 /// untouched; only a directory whose removal fails partway leaves both.
 fn copy_then_remove(src: &Path, dst: &Path, is_dir: bool) -> Result<(), MoveError> {
@@ -743,6 +768,9 @@ fn copy_then_remove(src: &Path, dst: &Path, is_dir: bool) -> Result<(), MoveErro
             "cannot move {} into itself",
             src.display()
         )));
+    }
+    if std::fs::symlink_metadata(src).is_ok_and(|m| m.is_symlink()) {
+        return relink_then_remove(src, dst);
     }
     if is_dir {
         if let Err(e) = copy_dir_recursive(src, dst) {
@@ -887,6 +915,22 @@ mod trash_tests {
         });
         rx.recv_timeout(Duration::from_secs(10))
             .expect("the trash mover blocked (a FIFO opened for reading?)")
+    }
+
+    #[test]
+    fn a_link_goes_to_another_file_system_as_a_link() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let at = |n: &str| tmp.path().join(n);
+        std::fs::create_dir(at("dir")).unwrap();
+        std::fs::write(at("dir/in"), "in").unwrap();
+        for (name, to) in [("folder", "dir"), ("file", "dir/in"), ("broken", "gone")] {
+            std::os::unix::fs::symlink(to, at(name)).unwrap();
+            let there = at(&format!("{name}-there"));
+            copy_then_remove(&at(name), &there, false).unwrap();
+            assert_eq!(std::fs::read_link(&there).unwrap(), Path::new(to));
+            assert!(at(name).symlink_metadata().is_err());
+        }
+        assert_eq!(std::fs::read_to_string(at("dir/in")).unwrap(), "in");
     }
 
     /// Regression: a folder renamed into its own subtree fails with EINVAL.
@@ -1124,7 +1168,7 @@ mod rename_tests {
                     let start = start.clone();
                     tokio::spawn(async move {
                         start.wait().await;
-                        rename(&as_is, &from.to_string_lossy(), "to", None).await
+                        rename(&as_is, &as_is, &from.to_string_lossy(), "to", None).await
                     })
                 })
                 .collect();

@@ -108,6 +108,133 @@ pub(crate) fn canonical_for_check(abs: &Path) -> Result<PathBuf> {
     })
 }
 
+// ── a link itself ────────────────────────────────────────────────────────────
+//
+// Everything above follows links, which is right for what reads or writes a file's
+// contents. Renaming, moving or deleting is about the entry in its folder: done to
+// where a link leads, it takes away another file than the one that was picked.
+
+/// The link at `abs`, as the entry it is: its folder canonical, its own name
+/// unchanged. `None` when there is no link there; then the canonical path names the
+/// entry, and the checks on that are the ones to make.
+///
+/// On Windows a junction is a link too.
+pub(crate) fn link_at(abs: &Path) -> Result<Option<PathBuf>> {
+    // `link/` and `link/.` would be answered for what the link leads to.
+    let abs: PathBuf = abs.components().collect();
+    let (Some(parent), Some(name)) = (abs.parent(), abs.file_name()) else {
+        return Ok(None);
+    };
+    if !std::fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Ok(None);
+    }
+    let parent = parent.canonicalize()?;
+    let name = own_name(&parent, name)?;
+    Ok(Some(parent.join(name)))
+}
+
+#[cfg(not(windows))]
+fn own_name(_: &Path, name: &std::ffi::OsStr) -> Result<std::ffi::OsString> {
+    Ok(name.to_os_string())
+}
+
+/// Windows finds an entry by other names as well: in another case, by its short name
+/// (`LINK~1`), with dots or spaces behind it, with a stream. Only its own name is
+/// taken, so that no check is passed under another one.
+#[cfg(windows)]
+fn own_name(parent: &Path, name: &std::ffi::OsStr) -> Result<std::ffi::OsString> {
+    let wanted = name.to_string_lossy().to_lowercase();
+    std::fs::read_dir(parent)?
+        .flatten()
+        .map(|e| e.file_name())
+        .find(|n| n.to_string_lossy().to_lowercase() == wanted)
+        .ok_or_else(|| anyhow!("no link is called that: {}", parent.join(name).display()))
+}
+
+pub(crate) const REACHED_THROUGH: &str =
+    "one of the folders Ikenga works in is reached through this link, so it stays";
+
+/// Whether one of `folders`, as they are written down, is reached through `link`
+/// (from [`link_at`]). Without the link that folder would be gone from the app.
+pub(crate) fn is_on_the_way(link: &Path, folders: &[PathBuf]) -> bool {
+    folders
+        .iter()
+        .flat_map(|f| links_on_the_way(f))
+        .any(|l| is_same_entry(&l, link))
+}
+
+/// The links that are followed to get to `path`, those that links lead to included.
+fn links_on_the_way(path: &Path) -> Vec<PathBuf> {
+    use std::path::Component;
+    // As many as Linux follows before it calls it a loop.
+    const MOST: usize = 40;
+    let mut links = Vec::new();
+    let mut at = PathBuf::new();
+    let mut left: Vec<std::ffi::OsString> = Vec::new();
+    let push = |left: &mut Vec<std::ffi::OsString>, p: &Path| {
+        left.extend(p.components().rev().map(|c| c.as_os_str().to_os_string()));
+    };
+    push(&mut left, path);
+    while let Some(part) = left.pop() {
+        match Path::new(&part).components().next() {
+            Some(Component::ParentDir) => {
+                at.pop();
+            }
+            Some(Component::Normal(name)) => {
+                let next = at.join(name);
+                let is_link =
+                    std::fs::symlink_metadata(&next).is_ok_and(|m| m.file_type().is_symlink());
+                match std::fs::read_link(&next) {
+                    Ok(to) if is_link && links.len() < MOST => {
+                        links.push(next);
+                        // A `to` from the root starts over: its first part replaces `at`.
+                        push(&mut left, &to);
+                    }
+                    _ => at = next,
+                }
+            }
+            Some(Component::CurDir) | None => {}
+            // The root, or on Windows a drive: `push` starts over at either.
+            Some(_) => at.push(&part),
+        }
+    }
+    links
+}
+
+#[cfg(unix)]
+pub(crate) fn is_same_entry(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| std::fs::symlink_metadata(p).map(|m| (m.dev(), m.ino()));
+    matches!((id(a), id(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn is_same_entry(a: &Path, b: &Path) -> bool {
+    let own = |p: &Path| link_at(p).ok().flatten();
+    own(a).is_some() && own(a) == own(b)
+}
+
+/// [`resolve_allowlisted`] for what renames, moves or deletes: a link is the link
+/// itself, and may lead anywhere. `folders`: more that must stay reachable
+/// ([`is_on_the_way`]) than the ones on the list.
+pub fn resolve_entry_allowlisted(input: &str, folders: &[PathBuf]) -> Result<PathBuf> {
+    let abs = expand_absolute(input)?;
+    let Some(link) = link_at(&abs)? else {
+        return check_allowlisted(&abs);
+    };
+    if !link
+        .parent()
+        .is_some_and(|p| is_allowed(p).unwrap_or(false))
+    {
+        return Err(anyhow!("path outside allowlist: {}", link.display()));
+    }
+    let listed = crate::fs_roots::current().map_or_else(Vec::new, |r| r.named());
+    if is_on_the_way(&link, &listed) || is_on_the_way(&link, folders) {
+        return Err(anyhow!(REACHED_THROUGH));
+    }
+    Ok(link)
+}
+
 fn is_allowed(path: &Path) -> Result<bool> {
     let roots = crate::fs_roots::current().ok_or_else(|| anyhow!("fs_roots not initialized"))?;
     Ok(roots.is_allowed(path))
@@ -198,5 +325,53 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let nested = tmp.path().join("no-such-dir/child.txt");
         assert!(canonical_for_check(&nested).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_its_folder_and_its_own_name() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("real/sub")).unwrap();
+        std::fs::write(root.join("real/a.txt"), "a").unwrap();
+        symlink(root.join("real"), root.join("way")).unwrap();
+        symlink("a.txt", root.join("real/link")).unwrap();
+        symlink("gone", root.join("real/broken")).unwrap();
+        let at = |p: &str| link_at(&root.join(p)).unwrap();
+        // A link in the folder's own path is followed, the last one isn't.
+        assert_eq!(at("way/link"), Some(root.join("real/link")));
+        assert_eq!(at("way/sub/../broken"), Some(root.join("real/broken")));
+        for own in ["way", "way/", "way/.", "real/../way"] {
+            assert_eq!(at(own), Some(root.join("way")), "{own}");
+        }
+        for no in [
+            "real",
+            "way/a.txt",
+            "way/sub",
+            "way/..",
+            "missing",
+            "missing/x",
+        ] {
+            assert_eq!(at(no), None, "{no}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_links_on_the_way_are_all_of_them() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("real/deep")).unwrap();
+        symlink("../b", root.join("real/a")).unwrap();
+        symlink(root.join("real/deep"), root.join("b")).unwrap();
+        symlink("loop", root.join("loop")).unwrap();
+        let through = root.join("real/a/not-made-yet");
+        let on = |l: &str| is_on_the_way(&root.join(l), std::slice::from_ref(&through));
+        assert!(on("real/a") && on("b"));
+        assert!(!on("loop") && !on("real"));
+        // It ends.
+        assert!(is_on_the_way(&root.join("loop"), &[root.join("loop/x")]));
     }
 }

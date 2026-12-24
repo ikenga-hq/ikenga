@@ -67,6 +67,7 @@ vi.mock('@/lib/transport/dialog-shim', async (orig) => ({
 vi.mock('@/lib/access/rpc-requirements.gen', () => ({ RPC_REQUIREMENTS: h.reqs }));
 
 import { sessionKey, useEditingStore } from '@/lib/editing/editing-store';
+import { confirm } from '@/lib/transport/dialog-shim';
 import { useReach } from '@/lib/transport/out-of-reach';
 import { useFilesStore } from '@/lib/shell/files-store';
 import * as cmd from '@/lib/tauri-cmd';
@@ -475,24 +476,23 @@ describe('a folder that can’t be read for once', () => {
 	it.each([
 		['the desktop app', false],
 		['a browser', true],
-	])('a broken link opens nothing, and is changed only where it can be: %s', async (_, remote) => {
+	])('a broken link opens nothing, and can be renamed: %s', async (_, remote) => {
 		h.remote = remote;
 		h.listing['/root'] = [
-			{ name: 'old', path: '/root/old', isDir: false, broken: true } as never,
+			{ name: 'old', path: '/root/old', isDir: false, link: true, broken: true } as never,
 		];
 		renderFiles();
 		const link = await row('/root/old');
 		fireEvent.click(link);
 		expect((await screen.findByRole('alert')).textContent).toBe('What it leads to isn’t there.');
 		expect(h.paneState.addTab).not.toHaveBeenCalled();
-		expect(screen.queryAllByLabelText('Rename')).toHaveLength(remote ? 0 : 1);
+		expect(screen.queryAllByLabelText('Rename')).toHaveLength(1);
 
 		fireEvent.contextMenu(link);
 		const item = async (name: RegExp) => screen.findByRole('menuitem', { name });
 		expect((await item(/^Open$/)).title).toBe('What it leads to isn’t there.');
 		const rename = await item(/^Rename/);
-		expect(rename.getAttribute('aria-disabled')).toBe(remote ? 'true' : null);
-		expect(rename.title).toBe(remote ? 'The server can’t change a link that leads nowhere.' : '');
+		expect(rename.getAttribute('aria-disabled')).toBeNull();
 	});
 
 	it('one that is really gone is no longer asked for', async () => {
@@ -541,5 +541,39 @@ describe('while the server is out of reach', () => {
 		fs.fsList.mockImplementation(async (dir) => (h.listing[dir] ?? []) as never);
 		away(null);
 		await row('/root/src/index.ts');
+	});
+});
+
+describe('a link', () => {
+	beforeEach(() => {
+		h.listing['/root'] = [
+			{ name: 'way', path: '/root/way', isDir: true, link: true } as never,
+			{ name: 'plain.txt', path: '/root/plain.txt', isDir: false },
+		];
+	});
+	const trash = async (path: string) =>
+		fireEvent.click(within(await row(path)).getByLabelText('Move to trash'));
+
+	it('is what is asked about, not what it leads to', async () => {
+		renderFiles();
+		await trash('/root/way');
+		await waitFor(() => expect(fs.fsTrash).toHaveBeenCalledWith('/root/way'));
+		expect(vi.mocked(confirm).mock.lastCall?.[0]).toBe(
+			'Move the link "way" to trash? What it leads to stays where it is.'
+		);
+		await trash('/root/plain.txt');
+		await waitFor(() => expect(fs.fsTrash).toHaveBeenCalledWith('/root/plain.txt'));
+		expect(vi.mocked(confirm).mock.lastCall?.[0]).toBe('Move "plain.txt" to trash?');
+	});
+
+	it('that a folder in use is reached through says why it stays', async () => {
+		fs.fsTrash.mockRejectedValue(
+			new Error('one of the folders Ikenga works in is reached through this link, so it stays')
+		);
+		renderFiles();
+		await trash('/root/way');
+		expect((await screen.findByRole('alert')).textContent).toContain(
+			'Ikenga gets to one of your folders through this link'
+		);
 	});
 });

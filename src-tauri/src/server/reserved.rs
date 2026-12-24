@@ -58,6 +58,11 @@ impl Reserved {
         Self { data_dir, files }
     }
 
+    /// The paths as they were given, links in them not followed.
+    pub(crate) fn named(&self) -> Vec<PathBuf> {
+        self.data_dir.iter().chain(&self.files).cloned().collect()
+    }
+
     /// The reserved set resolved now. Taken once per check (or once per
     /// `fs_search` walk), never cached across requests: the data dir may be
     /// created, or re-pointed through a symlink, after the router is built.
@@ -126,6 +131,13 @@ impl Snapshot {
             return Some(DISCOVERY_FILE);
         }
         None
+    }
+
+    /// [`Self::reason`] by the name of `link` alone, never by where it leads: its
+    /// folder has been checked, and an answer must not tell the one from the other.
+    pub(crate) fn link_reason(&self, link: &Path) -> Option<&'static str> {
+        let held = self.files.iter().any(|f| is_file_or_staging(link, f));
+        held.then_some(DISCOVERY_FILE)
     }
 
     /// The cheap per-entry form of [`Self::reason`] for a directory walk

@@ -1261,6 +1261,7 @@ async fn a_member_is_not_told_which_links_lead_nowhere() {
     for role in ["guest", "reviewer", "operator"] {
         let r = call(&c, Some(role), "fs_list", args.clone()).await;
         assert!(!r.to_string().contains("broken"), "{role}: {r}");
+        assert!(links(&r).iter().all(|e| e.get("link").is_none()), "{role}: {r}");
         let mut keys = links(&r).into_iter().map(|e| {
             let keys = e.as_object().unwrap().keys().cloned();
             keys.collect::<Vec<_>>()
@@ -1271,6 +1272,99 @@ async fn a_member_is_not_told_which_links_lead_nowhere() {
     let r = links(&call(&c, None, "fs_list", args).await);
     assert!(r[0].get("broken").is_none());
     assert_eq!(r[1]["broken"], true);
+}
+
+/// Someone who may change files may rename and delete a link in the project, wherever it
+/// leads, and is told nothing about where that is.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_member_changes_a_link_itself_and_learns_nothing_of_its_end() {
+    let c = child().await;
+    let p = &c.project;
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let outside = c.outside.parent().unwrap().join("other");
+    write(&outside.join("there.txt"), "kept");
+    write(&p.join("own.txt"), "own");
+    write(&p.join(".git/config"), "git");
+    let ends = [
+        ("own", p.join("own.txt")),
+        ("there", outside.join("there.txt")),
+        ("not-there", outside.join("no.txt")),
+        ("folder", outside.clone()),
+        ("git-dir", p.join(".git")),
+    ];
+    for role in ["guest", "reviewer", "operator"] {
+        for (name, end) in &ends {
+            let _ = std::fs::remove_file(p.join(name));
+            std::os::unix::fs::symlink(end, p.join(name)).unwrap();
+        }
+        let may = role == "operator";
+        let caps = if may { "files,sessions,dispatch" } else { "files,sessions" };
+        let mut answers = Vec::new();
+        for (name, end) in &ends {
+            let args = json!({ "from": s(&p.join(name)), "toName": format!("{name}-new") });
+            let renamed = call_with_caps(&c, Some(role), caps, "fs_rename", args).await;
+            assert_eq!(renamed["ok"], may, "{role} {name}: {renamed}");
+            let now = p.join(if may { format!("{name}-new") } else { name.to_string() });
+            assert_eq!(&std::fs::read_link(&now).unwrap(), end, "{role} {name}");
+            let args = json!({ "path": s(&now) });
+            let trashed = call_with_caps(&c, Some(role), caps, "fs_trash", args).await;
+            assert_eq!(trashed["ok"], may, "{role} {name}: {trashed}");
+            assert_eq!(now.symlink_metadata().is_err(), may, "{role} {name}");
+            answers.push(format!("{renamed}{trashed}").replace(name, "X"));
+        }
+        // The same answer for each, but for its own name.
+        answers.dedup();
+        assert_eq!(answers.len(), 1, "{role}: {answers:?}");
+    }
+    assert_eq!(std::fs::read_to_string(outside.join("there.txt")).unwrap(), "kept");
+    assert_eq!(std::fs::read_to_string(p.join("own.txt")).unwrap(), "own");
+    assert!(p.join(".git/config").exists());
+
+    // By no name does one get at a `.git` that is a link, nor at one in a folder outside.
+    std::os::unix::fs::symlink(&outside, p.join("way-out")).unwrap();
+    std::os::unix::fs::symlink(&outside, outside.join("deep")).unwrap();
+    std::fs::create_dir(p.join("repo")).unwrap();
+    std::os::unix::fs::symlink(p.join(".git"), p.join("repo/.git")).unwrap();
+    std::os::unix::fs::symlink(p.join(".git"), p.join("repo/.GIT ")).unwrap();
+    for no in ["repo/.git", "repo/.git/", "repo/./.git", "repo/.GIT ", "way-out/deep"] {
+        let at = format!("{}/{no}", s(p));
+        for (cmd, args) in [
+            ("fs_trash", json!({ "path": at })),
+            ("fs_rename", json!({ "from": at, "toName": "x" })),
+        ] {
+            let caps = "files,sessions,dispatch";
+            let r = call_with_caps(&c, Some("operator"), caps, cmd, args).await;
+            assert_eq!(r["ok"], false, "{cmd} {no}: {r}");
+        }
+        assert!(p.join(no.trim_end_matches('/')).symlink_metadata().is_ok(), "{no}");
+    }
+}
+
+/// A share of one file names that file, and gives nothing to rename or delete: not when it
+/// is a link, nor by a link that leads to it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_one_file_member_changes_no_link() {
+    let c = child().await;
+    let p = &c.project;
+    write(&p.join("page.html"), "page");
+    std::os::unix::fs::symlink("page.html", p.join("shared.html")).unwrap();
+    for shared in ["shared.html", "page.html"] {
+        for at in ["shared.html", "page.html"] {
+            let at = p.join(at).to_string_lossy().into_owned();
+            for (cmd, args) in [
+                ("fs_trash", json!({ "path": at })),
+                ("fs_rename", json!({ "from": at, "toName": "x.html" })),
+            ] {
+                let caps = "files,sessions,dispatch";
+                let r = call_one_file(&c, "operator", caps, shared, cmd, args).await;
+                assert_eq!(r["ok"], false, "{shared} {cmd} {at}: {r}");
+            }
+        }
+    }
+    assert!(p.join("shared.html").symlink_metadata().unwrap().is_symlink());
+    assert_eq!(std::fs::read_to_string(p.join("page.html")).unwrap(), "page");
 }
 
 /// `GET /__viewer/<token>/<rel>`: the status a mounted path answers.
