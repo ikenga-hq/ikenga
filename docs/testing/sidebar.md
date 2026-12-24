@@ -1,6 +1,6 @@
 # The Project sidebar: what to try on Windows
 
-Linux was tried for real; Windows couldn't be. About twenty minutes, in a project
+Linux was tried for real; Windows couldn't be. About half an hour, in a project
 with git and a few folders.
 
 ## Files and search
@@ -80,6 +80,14 @@ with git and a few folders.
 20. **The shield.** A Claude terminal that Ikenga started has a small shield. Point at
     it: "Runs everything without asking". Type `claude` in a plain shell: that one has
     none.
+
+21. **Asks first.** In Settings, Terminal, set "Claude terminals" to "Asks first". Start a
+    Claude terminal: it has no shield. Say "make a file called try.txt": Claude asks in the
+    terminal, and Ikenga says "needs you" in the sessions list and in the title row. Answer
+    in the terminal: both are gone. A Claude terminal that ran before still has its shield.
+22. **A question for us: WSL.** Only if your agents run in WSL. Do the same as in 21 there.
+    Does Ikenga say "needs you"? We don't know. If it doesn't, Claude waits in the terminal
+    and nothing else says so. Please write down which it is.
 
 First run can only be tried on a new install or a new Windows account: press "Look
 around first" as soon as the page is there. Ikenga opens and doesn't come back to that

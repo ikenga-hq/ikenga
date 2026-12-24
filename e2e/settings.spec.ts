@@ -439,3 +439,40 @@ for (const mode of ['dark', 'light'] as const) {
 		expect(errors).toEqual([]);
 	});
 }
+
+for (const mode of ['dark', 'light'] as const) {
+	test(`Claude terminals: work without asking, or ask first (${mode})`, async ({ page }, info) => {
+		const file = (asks: boolean) => ({
+			effective: { engines: { claudeTerminalsAsk: asks }, workspace: { onboarding: { version: 4, completedAt: 1 } } },
+			personal: {},
+			projectId: null,
+			overrides: [],
+		});
+		await boot(page, { settings_read_file: file(false), settings_write_field: file(true) }, { mode });
+		await open(page, '/settings/terminal');
+		const choice = page.getByRole('group', { name: 'Claude terminals' });
+		const without = choice.getByRole('radio', { name: 'Works without asking' });
+		await expect(without).toBeChecked({ timeout: MIN });
+		await expect(page.getByText(/without asking you\. For Claude terminals you start/)).toBeVisible();
+
+		// The app may save other settings meanwhile.
+		const written = async () =>
+			(await calls(page, 'settings_write_field')).filter((a) =>
+				JSON.stringify(a).includes('claudeTerminalsAsk')
+			);
+		// A script's click does nothing: it is a person's to say.
+		await page.evaluate(() => {
+			for (const el of document.querySelectorAll('label')) {
+				if (el.textContent === 'Asks first') el.click();
+			}
+		});
+		expect(await written()).toEqual([]);
+
+		await setMockResponse(page, 'settings_read_file', file(true));
+		await choice.getByText('Asks first').click();
+		await expect(choice.getByRole('radio', { name: 'Asks first' })).toBeChecked();
+		await expect(page.getByText(/What you have allowed there isn’t asked again/)).toBeVisible();
+		expect(await written()).toHaveLength(1);
+		await page.screenshot({ path: shotPath(info, `claude-asks-${mode}.png`) });
+	});
+}

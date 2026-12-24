@@ -100,6 +100,8 @@ export interface SettingsEngines {
 	agentEnvironment: SettingsAgentEnvironment;
 	agentWslDistro: string | null;
 	resumeTerminals: boolean;
+	/** Claude terminals start without the flag that lets them do everything. */
+	claudeTerminalsAsk: boolean;
 }
 
 export interface SettingsProjects {
@@ -167,6 +169,7 @@ export interface SettingsFieldValueMap {
 	'engines.agentEnvironment': SettingsAgentEnvironment;
 	'engines.agentWslDistro': string | null;
 	'engines.resumeTerminals': boolean;
+	'engines.claudeTerminalsAsk': boolean;
 	'workspace.userName': string;
 	'workspace.claudeBrowserMode': 'layered' | 'roots';
 	'workspace.claudeWatchEnabled': boolean;
@@ -197,6 +200,7 @@ export interface SettingsFieldValueMap {
 export type SettingsField = keyof SettingsFieldValueMap;
 
 export type SettingsPersonalOnlyField =
+	| 'engines.claudeTerminalsAsk'
 	| 'engines.defaultShellId'
 	| 'engines.customShellProfiles'
 	| 'workspace.userName'
@@ -272,6 +276,7 @@ export type SettingsWriteOptions =
 export type SettingsWriteEntry = SettingsWriteOptions;
 
 export const PERSONAL_ONLY_FIELDS = [
+	'engines.claudeTerminalsAsk',
 	'engines.defaultShellId',
 	'engines.customShellProfiles',
 	'workspace.userName',
@@ -308,6 +313,7 @@ export const SETTINGS_DEFAULTS = {
 		agentEnvironment: 'native',
 		agentWslDistro: null,
 		resumeTerminals: true,
+		claudeTerminalsAsk: false,
 	},
 	workspace: {
 		userName: '',

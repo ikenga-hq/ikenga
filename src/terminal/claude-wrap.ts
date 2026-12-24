@@ -45,6 +45,10 @@ export interface AgentWrapOpts {
 	/** Claude only (WP-11): launch role. With no `model`, the catalog default
 	 *  for the role becomes `--model` (Sonnet for chi/pane, Opus for plan). */
 	role?: ModelRole | null;
+	/** Claude only: it was started so that it asks first (`claude-asks.ts`). Set at each
+	 *  start, and so says how the one that runs was started, whatever the setting says
+	 *  now. Missing: by a version that knew no other way. */
+	asks?: boolean;
 }
 
 export type ClaudeWrapOpts = AgentWrapOpts;
@@ -85,8 +89,11 @@ const ASKS_NOTHING = '--dangerously-skip-permissions';
 
 /** Whether the agent this starts runs everything without asking. The command is
  *  built from it, and what the app says about such a terminal. */
-export function asksNothing({ engine = 'claude' }: Pick<AgentWrapOpts, 'engine'>): boolean {
-	return engine === 'claude';
+export function asksNothing({
+	engine = 'claude',
+	asks,
+}: Pick<AgentWrapOpts, 'engine' | 'asks'>): boolean {
+	return engine === 'claude' && !asks;
 }
 
 /**

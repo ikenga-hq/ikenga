@@ -16,6 +16,8 @@ import {
 import { forgetActivity, recordActivity } from '@/terminal/agent-activity';
 import { recordEvent } from '@/terminal/session-log';
 import { RESUME_TERMINALS_KEY } from '@/lib/shell-profiles';
+import { claudeTerminalsAsk } from './claude-asks';
+import { buildClaudeWrappedCmd } from './claude-wrap';
 import type { AgentWrapOpts } from './claude-wrap';
 import { loadClaudeSettingsPath } from './claude-settings';
 import { Pty } from './pty-bridge';
@@ -502,6 +504,24 @@ async function folderOf(tab: TerminalTab): Promise<StartError['folder']> {
 	}
 }
 
+/** `tab` as it starts now: a Claude one asks first or not by the setting of this moment.
+ *  Kept on the tab, which says from then on how it was started. */
+async function withTodaysAnswer(tab: TerminalTab): Promise<TerminalTab> {
+	const { wrap } = tab.spec;
+	if (!wrap || (wrap.engine ?? 'claude') !== 'claude') return tab;
+	const asks = await claudeTerminalsAsk();
+	// `cmd` too: it was made with the tab, before this was known, and what lists the
+	// terminals shows it.
+	const today = (spec: TerminalTab['spec']): TerminalTab['spec'] => {
+		const now = { ...spec.wrap, asks };
+		return { ...spec, wrap: now, cmd: buildClaudeWrappedCmd(now) };
+	};
+	useTerminalStore.setState((s) => ({
+		tabs: s.tabs.map((t) => (t.id === tab.id && t.spec.wrap ? { ...t, spec: today(t.spec) } : t)),
+	}));
+	return { ...tab, spec: today(tab.spec) };
+}
+
 /**
  * The one way to get a tab's PTY: attaches when the tab carries a `ptyId`,
  * otherwise spawns. Single-flight per tab id (see `acquirePty`), so the
@@ -529,7 +549,7 @@ export function openTabPty(tab: TerminalTab, opts: { forceEphemeral?: boolean } 
 					.then((m) => m.prelaunchWslProbe(distro))
 					.catch(() => {});
 			}
-			const spawnOpts = buildSpawnOpts(tab, tab.id);
+			const spawnOpts = buildSpawnOpts(await withTodaysAnswer(tab), tab.id);
 			// `forceEphemeral`: an in-process PTY Rust can see (a seat's terminal,
 			// G-SEATS P-10), never the daemon.
 			const folder = await folderOf(tab);
