@@ -340,6 +340,58 @@ pub(super) async fn fs_search(state: &AppState, args: &Value) -> RpcResponse {
     respond("fs_search", r)
 }
 
+/// Which files hold a text (`shared::fs_text`). The folders go through the guard
+/// like those of [`fs_search`], and so does every file before it is opened: a
+/// member finds only what they can open. Not for a share of one file, whose guard
+/// admits no folder.
+pub(super) async fn fs_search_text(
+    state: &AppState,
+    ctx: Option<&crate::access::AccessCtx>,
+    args: &Value,
+) -> RpcResponse {
+    use super::shared::fs_text::{Query, Who};
+    let r = async {
+        let query = Query {
+            roots: targ(args, &["roots"])?,
+            text: targ(args, &["query"])?,
+            show_hidden: targ(args, &["showHidden", "show_hidden"])?,
+            show_ignored: targ(args, &["showIgnored", "show_ignored"])?,
+        };
+        state.path_guard.ready()?;
+        let who = match ctx.filter(|c| c.share.is_some() || c.share_headers) {
+            // One who can't be told apart shares a place with the others like that.
+            Some(c) => Who::Guest(
+                c.share
+                    .as_ref()
+                    .and_then(|s| s.member_principal_id.clone())
+                    .unwrap_or_default(),
+            ),
+            None => Who::Owner,
+        };
+        let reserved = state.path_guard.reserved_snapshot();
+        let guard = state.path_guard.clone();
+        state
+            .text_searches
+            .run(
+                who,
+                query,
+                resolver(state),
+                move |file| guard.resolve(&file.to_string_lossy()).is_ok_and(|r| r == file),
+                move |entry| {
+                    let dir_meta = entry
+                        .file_type()
+                        .is_ok_and(|t| t.is_dir())
+                        .then(|| entry.metadata().ok())
+                        .flatten();
+                    reserved.skips_entry(&entry.path(), dir_meta.as_ref())
+                },
+            )
+            .await
+    }
+    .await;
+    respond("fs_search_text", r)
+}
+
 /// Every end is resolved through the allowlist; `toName` is a bare basename
 /// and the optional `toDir` makes it a move into that folder.
 pub(super) async fn fs_rename(state: &AppState, args: &Value) -> RpcResponse {

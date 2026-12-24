@@ -118,6 +118,8 @@ regex = "1"
 # comparing letters that can be written more than one way.
 memchr = "2"
 unicode-normalization = "0.1"
+# Cutting a long line between letters as people see them (`shared::fs_text`).
+unicode-segmentation = "1"
 # YAML frontmatter parsing for `.claude/agents/*.md`, `.claude/skills/*/SKILL.md`,
 # `.claude/commands/*.md`. Frontmatter has multi-line list values (skills-used,
 # allowed-tools) so a real YAML parser is required.

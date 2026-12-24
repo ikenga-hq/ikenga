@@ -3235,6 +3235,7 @@ dependencies = [
  "tracing-subscriber",
  "trash",
  "unicode-normalization",
+ "unicode-segmentation",
  "ureq 2.12.1",
  "url",
  "uuid",

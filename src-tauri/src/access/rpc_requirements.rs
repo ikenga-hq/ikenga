@@ -59,6 +59,7 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("fs_stat", req!(shared[Files])),
     ("fs_mime", req!(shared[Files])),
     ("fs_search", req!(shared[Files])),
+    ("fs_search_text", req!(shared[Files])),
     ("fs_roots_list", req!(owner[Files])),
     // Gap audit 2026-10-06 rank 1 (user decision 2026-10-07): each principal
     // edits its own allowlist, in its own child; the broker routes an

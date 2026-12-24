@@ -10,6 +10,7 @@ use tauri::{AppHandle, State};
 use crate::commands::resolve_allowlisted;
 use crate::fs_watch::{AppHandleSink, FsWatchManager};
 use crate::server::shared::fs as shared_fs;
+use crate::server::shared::fs_text;
 use crate::server::shared::save_text::Saved;
 
 pub use crate::server::shared::fs::FsSearchResult;
@@ -194,6 +195,28 @@ pub async fn fs_search(
     limit: Option<usize>,
 ) -> Result<FsSearchResult, String> {
     shared_fs::search(&allowlisted, &root, &query, showHidden, showIgnored, limit).await
+}
+
+/// Which files under `roots` hold a text, and where (`shared::fs_text`).
+#[tauri::command]
+pub async fn fs_search_text(
+    roots: Vec<String>,
+    query: String,
+    #[allow(non_snake_case)] showHidden: bool,
+    #[allow(non_snake_case)] showIgnored: bool,
+) -> Result<fs_text::TextSearchResult, String> {
+    static RUNNING: std::sync::LazyLock<fs_text::Searches> =
+        std::sync::LazyLock::new(Default::default);
+    let query = fs_text::Query {
+        roots,
+        text: query,
+        show_hidden: showHidden,
+        show_ignored: showIgnored,
+    };
+    let may_read = |file: &std::path::Path| allowlisted(&file.to_string_lossy()).is_ok();
+    RUNNING
+        .run(fs_text::Who::Owner, query, allowlisted, may_read, |_| false)
+        .await
 }
 
 /// Move `path` to the OS trash. Reversible — file can be restored from the

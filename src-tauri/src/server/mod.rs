@@ -303,6 +303,9 @@ pub struct AppState {
     /// ever reachable from the process that started it. Share-mode clones of
     /// `AppState` keep the same `Arc`.
     pub(crate) chi: Arc<rpc_local::DaemonChi>,
+    /// The searches in files that are running. A share-mode clone keeps the same
+    /// `Arc`: the limits are for everyone together.
+    pub(crate) text_searches: Arc<shared::fs_text::Searches>,
     /// The daemon's counterpart of the desktop's `app.emit` (see
     /// `server::events`): arms that mirror a desktop emit publish here, and
     /// `/ws/events` relays it to browsers. One per process — under T1, one
@@ -1081,6 +1084,7 @@ fn build_router(
         store,
         secrets,
         chi,
+        text_searches: Arc::default(),
         events,
         term_hooks,
         update,
