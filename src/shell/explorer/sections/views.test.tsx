@@ -8,10 +8,15 @@ const addTab = vi.fn();
 const placeView = vi.fn();
 const addPin = vi.fn(async () => {});
 let views: unknown[] = [];
+const retry = vi.fn();
+const READY = { loaded: true, problem: null as string | null, retry };
+let state = READY;
+let share: unknown = null;
+vi.mock('@/lib/transport', async (o) => ({ ...(await o<object>()), currentShare: () => share }));
 let handlersSeen: Array<Record<string, () => void>> = [];
 
 vi.mock('@/lib/pkg/use-activity-bar-entries', () => ({
-	usePkgActivityBarEntries: () => ({ views, loaded: true }),
+	usePkgActivityBarEntries: () => ({ views, ...state }),
 }));
 vi.mock('@/lib/panes/pane-store', () => ({
 	usePaneStore: { getState: () => ({ focusedId: 'p1', addTab, placeView }) },
@@ -95,5 +100,33 @@ describe('ViewsSection', () => {
 		fireEvent.click(screen.getByLabelText('Show Alpha in rail'));
 		expect(useRailAutoStore.getState().hidden.has('a')).toBe(false);
 		expect(addTab).not.toHaveBeenCalled();
+	});
+});
+
+describe('what isn’t known', () => {
+	afterEach(() => {
+		state = READY;
+		share = null;
+	});
+
+	it('is never said to be none', () => {
+		views = [];
+		state = { ...READY, loaded: false };
+		const { rerender } = render(<ViewsSection {...ctx} />);
+		expect(screen.getByRole('status').textContent).toBe('Reading…');
+		state = { ...READY, problem: 'timed out' };
+		rerender(<ViewsSection {...ctx} />);
+		expect(screen.getByRole('alert').textContent).toContain('Couldn’t read the views');
+		expect(screen.queryByText('No contributed views')).toBeNull();
+		fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+		expect(retry).toHaveBeenCalled();
+	});
+
+	it('is not a failure for someone it isn’t shared with', () => {
+		views = [];
+		state = { ...READY, problem: 'not allowed' };
+		share = { scope: 'project' };
+		render(<ViewsSection {...ctx} />);
+		expect(document.body.textContent).toBe('Views aren’t shared with you.');
 	});
 });

@@ -246,7 +246,7 @@ pub(super) async fn fs_list(state: &AppState, args: &Value) -> RpcResponse {
             return Err("fs_list: `glob` is not served by the headless daemon yet".to_string());
         }
         state.path_guard.ready()?;
-        shared_fs::list(&resolver(state), &dir).await
+        shared_fs::list(&resolver(state), &dir, !state.path_guard.is_share()).await
     }
     .await;
     respond("fs_list", r)
@@ -1420,6 +1420,7 @@ mod tests {
             &d.allowed.join("escape-file"),
         );
         symlink(&d.allowed.join("gone"), &d.allowed.join("dangling"));
+        symlink(&d.outside.join("gone"), &d.allowed.join("escape-gone"));
 
         let listed = ok(r, "fs_list", json!({ "dir": s(&d.allowed) })).await;
         let get = |name: &str| {
@@ -1440,6 +1441,16 @@ mod tests {
         assert_eq!(get("escape-file")["isDir"], false);
         // A dangling link is still listed, as a link.
         assert_eq!(get("dangling")["isDir"], false);
+        assert_eq!(get("dangling")["broken"], true);
+        for other in [
+            "inside-link",
+            "escape-dir",
+            "escape-file",
+            "escape-gone",
+            "real.txt",
+        ] {
+            assert!(get(other).get("broken").is_none(), "{other}");
+        }
     }
 
     #[tokio::test]

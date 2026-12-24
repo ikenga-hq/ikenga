@@ -9,6 +9,8 @@ import { NgwaProjectSection, useNgwaProjectRowCount } from './ngwa-project';
 import { mkItem, mkSnapshot } from '@/routes/ngwa/-ngwa-test-fixtures';
 
 const addTab = vi.fn();
+const h = vi.hoisted(() => ({ share: null as unknown }));
+vi.mock('@/lib/transport', async (o) => ({ ...(await o<object>()), currentShare: () => h.share }));
 
 vi.mock('@/lib/registry/use-registry', () => ({
 	useRegistryIndex: () => ({ data: undefined, isLoading: false, error: null }),
@@ -290,5 +292,63 @@ describe('NgwaProjectSection — Disable / Uninstall failures are surfaced', () 
 			])
 		);
 		expect(useToastStore.getState().queue[0]?.variant).toBe('error');
+	});
+});
+
+describe('what isn’t known', () => {
+	const NONE = 'No apps or extensions installed';
+	const refuse = () => {
+		m.pkgKernelStatus.mockRejectedValue(new Error('timed out'));
+		m.ngwaSnapshot.mockRejectedValue(new Error('timed out'));
+	};
+	afterEach(() => {
+		h.share = null;
+	});
+
+	it('is being read, not "none"', async () => {
+		m.pkgKernelStatus.mockResolvedValue(kernelStatus([]));
+		m.ngwaSnapshot.mockReturnValue(pendingForever());
+		renderSection('proj-1');
+		expect((await screen.findByRole('status')).textContent).toBe('Reading…');
+		expect(screen.queryByText(NONE)).toBeNull();
+	});
+
+	it('a failed read says so, counts nothing, and can be tried again', async () => {
+		refuse();
+		const count = renderHook(() => useNgwaProjectRowCount('proj-1'), { wrapper: wrapper() });
+		renderSection('proj-1');
+		const said = await screen.findByRole('alert');
+		expect(said.textContent).toContain('Couldn’t read what is installed');
+		expect(screen.queryByText(NONE)).toBeNull();
+		expect(count.result.current).toBeUndefined();
+
+		m.pkgKernelStatus.mockResolvedValue(kernelStatus([]));
+		m.ngwaSnapshot.mockResolvedValue(mkSnapshot([]));
+		fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+		await screen.findByText(NONE);
+	});
+
+	it('what could be read stays beside the failure', async () => {
+		m.pkgKernelStatus.mockResolvedValue(kernelStatus([{ id: 'com.ikenga.studio' }]));
+		m.ngwaSnapshot.mockRejectedValue(new Error('timed out'));
+		renderSection('proj-1');
+		await screen.findByText('com.ikenga.studio');
+		await screen.findByRole('alert');
+	});
+
+	it('is not a failure for someone it isn’t shared with', async () => {
+		refuse();
+		h.share = { scope: 'project' };
+		renderSection('proj-1');
+		await screen.findByText('Equipment isn’t shared with you.');
+		expect(screen.queryByRole('button')).toBeNull();
+		cleanup();
+
+		// They may know the packages, and nothing about the rest.
+		m.pkgKernelStatus.mockResolvedValue(kernelStatus([{ id: 'com.ikenga.studio' }]));
+		renderSection('proj-1');
+		await screen.findByText('com.ikenga.studio');
+		await waitFor(() => expect(m.ngwaSnapshot).toHaveBeenCalledTimes(2));
+		expect(screen.queryByRole('alert')).toBeNull();
 	});
 });

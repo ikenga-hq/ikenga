@@ -212,6 +212,33 @@ pub struct FsEntry {
     pub is_dir_legacy: bool,
     pub size: u64,
     pub modified_ms: i64,
+    /// A link to something that isn't there. Left out when it isn't one, and always
+    /// under a share.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub broken: bool,
+}
+
+/// Whether following a link failed because there is nothing at its end.
+pub fn leads_nowhere(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::NotFound
+}
+
+/// Whether the link `p` leads nowhere. `false` also when it would have led out of what
+/// `resolve` accepts: such a link is only ever listed as itself.
+async fn is_broken(resolve: Resolve<'_>, p: &Path) -> bool {
+    if !matches!(tokio::fs::metadata(p).await, Err(e) if leads_nowhere(&e)) {
+        return false;
+    }
+    let (Ok(to), Some(from)) = (tokio::fs::read_link(p).await, p.parent()) else {
+        return false;
+    };
+    let end = from.join(to);
+    // The nearest folder on the way that is there says where it would have led.
+    let there = end
+        .ancestors()
+        .skip(1)
+        .find(|a| std::fs::symlink_metadata(a).is_ok());
+    there.is_some_and(|a| resolve(&a.to_string_lossy()).is_ok())
 }
 
 /// List `dir`. Mirrors the desktop `fs_list` (unsorted; the caller sorts), with one difference
@@ -219,7 +246,14 @@ pub struct FsEntry {
 /// is followed only when `resolve` accepts it, so a link that leaves the allowlist (or points
 /// into the daemon's own state) is listed as itself: its name, but not the target's kind, size
 /// or mtime. A plain entry, including the data dir's own name, is listed as on the desktop.
-pub async fn list(resolve: Resolve<'_>, dir: &str) -> Result<Vec<FsEntry>, String> {
+///
+/// `tell_broken`: say which links lead nowhere. Not to a share member: beside a link that is
+/// listed as itself, it would tell them what exists outside of what is shared.
+pub async fn list(
+    resolve: Resolve<'_>,
+    dir: &str,
+    tell_broken: bool,
+) -> Result<Vec<FsEntry>, String> {
     let resolved = resolve(dir)?;
     let mut rd = tokio::fs::read_dir(&resolved)
         .await
@@ -234,7 +268,9 @@ pub async fn list(resolve: Resolve<'_>, dir: &str) -> Result<Vec<FsEntry>, Strin
         let Ok(link_meta) = tokio::fs::symlink_metadata(&p).await else {
             continue;
         };
-        let meta = if link_meta.file_type().is_symlink() {
+        let is_link = link_meta.file_type().is_symlink();
+        let broken = tell_broken && is_link && is_broken(resolve, &p).await;
+        let meta = if is_link {
             match resolve(&p.to_string_lossy()) {
                 Ok(real) => tokio::fs::metadata(&real).await.unwrap_or(link_meta),
                 Err(_) => link_meta,
@@ -260,6 +296,7 @@ pub async fn list(resolve: Resolve<'_>, dir: &str) -> Result<Vec<FsEntry>, Strin
             is_dir_legacy: is_dir,
             size: meta.len(),
             modified_ms,
+            broken,
         });
     }
     Ok(out)

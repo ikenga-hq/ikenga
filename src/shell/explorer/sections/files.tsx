@@ -291,7 +291,6 @@ export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
 	const isSelected = useFilesStore((s) => s.selectedPath === entry.path);
 	const toggle = useFilesStore((s) => s.toggle);
 	const expand = useFilesStore((s) => s.expand);
-	const collapse = useFilesStore((s) => s.collapse);
 	const setSelected = useFilesStore((s) => s.setSelected);
 	const prune = useFilesStore((s) => s.prune);
 	const showHidden = useFilesStore((s) => s.showHidden);
@@ -663,7 +662,15 @@ export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
 								<span className="sr-only">holds changed files</span>
 							</span>
 						)}
-						{fileGitStatus && (
+						{entry.broken && (
+							<span
+								className="ml-auto shrink-0 pl-1 text-xs text-muted-foreground"
+								title="What it leads to isn’t there"
+							>
+								broken link
+							</span>
+						)}
+						{fileGitStatus && !entry.broken && (
 							<span
 								className={cn(
 									'ml-auto shrink-0 pl-1 text-xs text-muted-foreground',
@@ -700,22 +707,13 @@ export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
 			{entry.isDir && expanded && (
 				<div>
 					{error && (
-						<div
-							role="alert"
-							className="flex items-start gap-1 px-2 py-1 text-xs text-destructive"
-							style={{ paddingLeft: `${Math.min(depth + 1, 10) * 12 + 8}px` }}
-						>
-							<AlertCircle className="h-3 w-3 shrink-0 mt-0.5" />
-							<span className="truncate" title={error}>
-								{error}
-							</span>
-							<button
-								type="button"
-								onClick={() => collapse(entry.path)}
-								className="ml-auto rounded px-1 text-muted-foreground hover:bg-background"
-							>
-								hide
-							</button>
+						<div style={{ paddingLeft: `${Math.min(depth + 1, 10) * 12}px` }}>
+							<SectionErrorRow
+								message={`Couldn’t read ${entry.name}`}
+								detail={error}
+								onRetry={() => void childrenQuery.refetch()}
+								actionLabel="Try again"
+							/>
 						</div>
 					)}
 					{pendingCreate && <CreateEntryRow dir={entry.path} kind={pendingCreate} depth={depth + 1} />}
@@ -897,12 +895,12 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 						(isFolderRefusal(error) ? (
 							<FolderRefused folder={rootPath} />
 						) : (
-							<div className="flex items-start gap-1 px-3 py-1 text-xs text-destructive">
-								<AlertCircle className="h-3 w-3 shrink-0 mt-0.5" />
-								<span className="break-all" title={error}>
-									{error}
-								</span>
-							</div>
+							<SectionErrorRow
+								message={`Couldn’t read ${displayName}`}
+								detail={error}
+								onRetry={() => void rootQuery.refetch()}
+								actionLabel="Try again"
+							/>
 						))}
 					{!entries && !error && (
 						<div className="px-3 py-1 text-xs text-muted-foreground italic">loading…</div>
@@ -1161,10 +1159,10 @@ export function FilesSection(_ctx: { projectId: string }) {
 						<EmptyState
 							data-state="explorer-files-empty"
 							icon={Folder}
-							heading="No project open"
-							body="Files, artifacts and sessions are all scoped to a project. Open one and every section fills."
+							heading="This project has no folder yet"
+							body="Its files show here once it has one."
 							action={{
-								label: 'Open a folder…',
+								label: 'Choose a folder…',
 								onClick: () => usePaneStore.getState().navigateFocused('/settings/projects'),
 							}}
 						/>

@@ -21,7 +21,7 @@
 // mounted when the event fires. This hook only refreshes on the event.
 
 import { listen } from '@/lib/transport';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { isRemoteWebSession, pkgKernelStatus } from '@/lib/tauri-cmd';
 
 /** Shape mirrors the Rust `ActivityBarBadge` in
@@ -95,6 +95,9 @@ export interface PkgActivityBarState {
 	 *  failure). Until then `entries`/`views` are empty placeholders, not a
 	 *  real "nothing installed" answer. */
 	loaded: boolean;
+	/** Why the last read failed. `views` is then empty without being "none". */
+	problem: string | null;
+	retry: () => void;
 	/** Pkg ids the kernel currently has: any registered view / rail entry /
 	 *  UI route, or an install record (a pkg parked for capability review has
 	 *  no views but its route shows the consent step). A rail pin into a pkg
@@ -218,9 +221,12 @@ export function usePkgActivityBarEntries(): PkgActivityBarState {
 	const [entries, setEntries] = useState<PkgActivityBarEntry[]>([]);
 	const [views, setViews] = useState<PkgViewEntry[]>([]);
 	const [loaded, setLoaded] = useState(false);
+	const [problem, setProblem] = useState<string | null>(null);
+	const [tries, setTries] = useState(0);
 	const [availablePkgIds, setAvailablePkgIds] = useState<ReadonlySet<string> | null>(null);
 	const [enabledPkgIds, setEnabledPkgIds] = useState<ReadonlySet<string> | null>(null);
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: read again when asked to
 	useEffect(() => {
 		let cancelled = false;
 
@@ -249,13 +255,15 @@ export function usePkgActivityBarEntries(): PkgActivityBarState {
 					parkedByPkg
 				);
 				if (!cancelled) {
+					setProblem(null);
 					setViews(viewEntries);
 					setEntries(merged);
 					setAvailablePkgIds(availablePkgIdsOf(status));
 						setEnabledPkgIds(enabledPkgIdsOf(status));
 				}
-			} catch {
+			} catch (err) {
 				if (!cancelled) {
+					setProblem(err instanceof Error ? err.message : String(err));
 					setViews([]);
 					setEntries([]);
 					setAvailablePkgIds(null);
@@ -288,7 +296,8 @@ export function usePkgActivityBarEntries(): PkgActivityBarState {
 			cancelled = true;
 			for (const p of unsubs) void p.then((fn) => fn());
 		};
-	}, []);
+	}, [tries]);
+	const retry = useCallback(() => setTries((n) => n + 1), []);
 
-	return { entries, views, loaded, availablePkgIds, enabledPkgIds };
+	return { entries, views, loaded, problem, retry, availablePkgIds, enabledPkgIds };
 }

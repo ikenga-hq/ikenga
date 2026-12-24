@@ -5,9 +5,12 @@ import { usePaneStore } from '@/lib/panes/pane-store';
 import { usePkgActivityBarEntries, type PkgViewEntry } from '@/lib/pkg/use-activity-bar-entries';
 import { usePinsStore } from '@/lib/shell/pins-store';
 import { useRailAutoStore } from '@/lib/shell/rail-auto-icons';
+import { currentShare } from '@/lib/transport';
 import { PinIcon } from '@/shell/pin-icon';
 import { EffectiveContextMenu } from '@/shell/menu/effective-context-menu';
+import { SectionErrorRow } from '../section-error-row';
 import type { ExplorerSectionContext } from '../section-registry';
+import { SectionNote } from './section-empty';
 
 /** Explorer **Views** section — renders every `ui.views[]` contribution
  *  across installed pkgs (manifest v5, G-MANIFEST-V5 §2). The `views` list
@@ -16,7 +19,7 @@ import type { ExplorerSectionContext } from '../section-registry';
  *  fallback. Each row opens the view's pane route
  *  (`/pkg/<id><route>`) in the focused pane. */
 export function ViewsSection(_ctx: ExplorerSectionContext) {
-	const { views, loaded } = usePkgActivityBarEntries();
+	const { views, loaded, problem, retry } = usePkgActivityBarEntries();
 	const addPin = usePinsStore((s) => s.addPin);
 	const hiddenFromRail = useRailAutoStore((s) => s.hidden);
 	const showInRail = useRailAutoStore((s) => s.show);
@@ -53,7 +56,19 @@ export function ViewsSection(_ctx: ExplorerSectionContext) {
 		addTab(focusedId, { kind: 'route', path: '/ngwa/installed' });
 	}, []);
 
-	if (loaded && views.length === 0) {
+	if (problem) {
+		if (currentShare()) return <SectionNote>Views aren’t shared with you.</SectionNote>;
+		return (
+			<SectionErrorRow
+				message="Couldn’t read the views"
+				detail={problem}
+				onRetry={retry}
+				actionLabel="Try again"
+			/>
+		);
+	}
+	if (!loaded) return <SectionNote>Reading…</SectionNote>;
+	if (views.length === 0) {
 		return (
 			<div className="p-4 text-center">
 				<h3 className="text-sm font-semibold">No contributed views</h3>

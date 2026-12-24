@@ -17,8 +17,11 @@ import { useNgwaSnapshot, ngwaSnapshotQueryKey } from '@/lib/ngwa/use-ngwa-snaps
 import { selectProjectNgwaItems } from '@/lib/ngwa/select-project-items';
 import { isPkgItem } from '@/shell/ngwa/ngwa-scope-model';
 import { kindIcon } from '@/lib/ngwa/kind-icon';
+import { currentShare } from '@/lib/transport';
 import { EffectiveContextMenu } from '@/shell/menu/effective-context-menu';
+import { SectionErrorRow } from '../section-error-row';
 import type { ExplorerSectionContext } from '../section-registry';
+import { SectionNote } from './section-empty';
 
 const FALLBACK_QUERY_KEY_PREFIX = 'explorer-ngwa-project-fallback';
 
@@ -34,42 +37,52 @@ export function reportPkgFailure(verb: 'disable' | 'uninstall', id: string, err:
  *  loading-state fallback: the shared Ngwa snapshot (`use-ngwa-snapshot.ts`)
  *  can take ~70s on a cold scan, and the section must never go blank while
  *  it resolves. */
-function useFallbackPkgs(projectId: string): PkgInstalledSummary[] {
+function useFallbackPkgs(projectId: string) {
 	const query = useQuery<PkgInstalledSummary[]>({
 		queryKey: [FALLBACK_QUERY_KEY_PREFIX, projectId],
-		queryFn: async () => {
-			try {
-				const status = await pkgKernelStatus();
-				return status.installed.filter((p) => !p.project_id || p.project_id === projectId);
-			} catch {
-				return [];
-			}
-		},
+		queryFn: async () =>
+			(await pkgKernelStatus()).installed.filter(
+				(p) => !p.project_id || p.project_id === projectId
+			),
 		staleTime: 30_000,
 	});
-	return query.data ?? [];
+	return query;
 }
 
-export type NgwaProjectRows =
+export type NgwaProjectRows = (
 	| { kind: 'snapshot'; items: NgwaItem[] }
-	| { kind: 'fallback'; pkgs: PkgInstalledSummary[] };
+	| { kind: 'fallback'; pkgs: PkgInstalledSummary[] }
+) & {
+	/** Not everything that may be there is known yet. */
+	reading: boolean;
+	/** Why it isn't, when a read failed. No rows then doesn't mean "none". */
+	problem: string | null;
+	retry: () => void;
+};
 
 /** DEC-74 rows: this project's Ngwa snapshot items (`selectProjectNgwaItems`)
- *  once the shared snapshot query has resolved at least once, else the
- *  kernel-pkg fallback above. Reads the existing shared snapshot query
- *  (`useNgwaSnapshot`) — never issues a second cold scan. Exported so the
- *  section-registry row-count badge (`useCount`) can't disagree with what
- *  actually renders. */
+ *  once the shared snapshot query has an answer, else the kernel-pkg fallback
+ *  above. Reads the existing shared snapshot query (`useNgwaSnapshot`) — never
+ *  issues a second cold scan. Exported so the section-registry row-count badge
+ *  (`useCount`) can't disagree with what actually renders. */
 export function useNgwaProjectRows(projectId: string): NgwaProjectRows {
-	const { items, isLoading } = useNgwaSnapshot();
-	const fallbackPkgs = useFallbackPkgs(projectId);
-	if (isLoading) return { kind: 'fallback', pkgs: fallbackPkgs };
-	return { kind: 'snapshot', items: selectProjectNgwaItems(items, projectId) };
+	const { snapshot, items, error, refetch } = useNgwaSnapshot();
+	const fallback = useFallbackPkgs(projectId);
+	const retry = () => {
+		refetch();
+		if (fallback.isError) void fallback.refetch();
+	};
+	const known = { reading: !snapshot && !error, problem: error?.message ?? null, retry };
+	if (snapshot)
+		return { ...known, kind: 'snapshot', items: selectProjectNgwaItems(items, projectId) };
+	return { ...known, kind: 'fallback', pkgs: fallback.data ?? [] };
 }
 
-export function useNgwaProjectRowCount(projectId: string): number {
+/** `undefined` while it isn't known. */
+export function useNgwaProjectRowCount(projectId: string): number | undefined {
 	const rows = useNgwaProjectRows(projectId);
-	return rows.kind === 'snapshot' ? rows.items.length : rows.pkgs.length;
+	const n = rows.kind === 'snapshot' ? rows.items.length : rows.pkgs.length;
+	return n === 0 && (rows.reading || rows.problem) ? undefined : n;
 }
 
 export function NgwaProjectSection({ projectId }: ExplorerSectionContext) {
@@ -88,6 +101,19 @@ export function NgwaProjectSection({ projectId }: ExplorerSectionContext) {
 
 	const isEmpty = rows.kind === 'snapshot' ? rows.items.length === 0 : rows.pkgs.length === 0;
 
+	// Someone it is shared with isn't told everything. That is no failure.
+	const share = currentShare();
+	const failed = rows.problem && !share && (
+		<SectionErrorRow
+			message="Couldn’t read what is installed"
+			detail={rows.problem}
+			onRetry={rows.retry}
+			actionLabel="Try again"
+		/>
+	);
+	if (isEmpty && failed) return failed;
+	if (isEmpty && rows.problem) return <SectionNote>Equipment isn’t shared with you.</SectionNote>;
+	if (isEmpty && rows.reading) return <SectionNote>Reading…</SectionNote>;
 	if (isEmpty) {
 		return (
 			<div className="p-4 text-center">
@@ -109,6 +135,7 @@ export function NgwaProjectSection({ projectId }: ExplorerSectionContext) {
 	if (rows.kind === 'fallback') {
 		return (
 			<div className="py-1">
+				{failed}
 				{rows.pkgs.map((pkg) => (
 					<EffectiveContextMenu
 						key={pkg.id}
@@ -158,6 +185,7 @@ export function NgwaProjectSection({ projectId }: ExplorerSectionContext) {
 
 	return (
 		<div className="py-1">
+			{failed}
 			{rows.items.map((item) => {
 				const row = (
 					<ListRow

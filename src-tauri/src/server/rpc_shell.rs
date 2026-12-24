@@ -365,6 +365,11 @@ impl PathGuard {
         }
     }
 
+    /// Whether this guards what a share member may reach, not the Owner.
+    pub(crate) fn is_share(&self) -> bool {
+        self.narrow.is_some()
+    }
+
     /// Errors, naming the flag, when the production allowlist was never
     /// installed (the daemon was started without `--data-dir`). Arms whose
     /// desktop contract folds a refusal into an answer (`fs_kind`'s

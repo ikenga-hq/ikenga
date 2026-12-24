@@ -30,6 +30,9 @@ pub struct FileEntry {
     pub size: u64,
     #[serde(rename = "modifiedMs")]
     pub modified_ms: i64,
+    /// A link to something that isn't there.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub broken: bool,
 }
 
 #[tauri::command]
@@ -137,6 +140,7 @@ pub async fn fs_list(dir: String, glob: Option<String>) -> Result<Vec<FileEntry>
         let entries = ::glob::glob(&pattern_str)
             .map_err(|e| format!("invalid glob: {e}"))?
             .filter_map(|res| res.ok())
+            .filter(|p| p.exists())
             .filter_map(|p| entry_for(&p).ok())
             .collect();
         return Ok(entries);
@@ -160,7 +164,19 @@ pub async fn fs_list(dir: String, glob: Option<String>) -> Result<Vec<FileEntry>
 }
 
 fn entry_for(p: &std::path::Path) -> Result<FileEntry, std::io::Error> {
-    let meta = std::fs::metadata(p)?;
+    let mut broken = false;
+    let meta = match std::fs::metadata(p) {
+        Ok(meta) => meta,
+        // A link whose end can't be read is there all the same: it is what is listed.
+        Err(e) => {
+            let link = std::fs::symlink_metadata(p)?;
+            if !link.file_type().is_symlink() {
+                return Err(e);
+            }
+            broken = shared_fs::leads_nowhere(&e);
+            link
+        }
+    };
     let modified_ms = meta
         .modified()
         .ok()
@@ -178,6 +194,7 @@ fn entry_for(p: &std::path::Path) -> Result<FileEntry, std::io::Error> {
         is_dir: meta.is_dir(),
         size: meta.len(),
         modified_ms,
+        broken,
     })
 }
 
@@ -265,4 +282,31 @@ pub async fn fs_unwatch(
     manager
         .unwatch(&watcherId)
         .map_err(|e| format!("unwatch failed: {e}"))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::entry_for;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_link_that_leads_nowhere_is_listed_and_says_so() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let at = |name: &str| tmp.path().join(name);
+        std::fs::create_dir(at("folder")).unwrap();
+        symlink(at("folder"), at("fine")).unwrap();
+        symlink(at("gone"), at("dangling")).unwrap();
+        // Round and round: it can't be followed, but nothing says its end is gone.
+        symlink(at("loop"), at("loop")).unwrap();
+
+        let entry = |name: &str| entry_for(&at(name)).unwrap();
+        assert!(entry("dangling").broken && !entry("dangling").is_dir);
+        assert!(!entry("fine").broken && entry("fine").is_dir);
+        assert!(!entry("folder").broken && !entry("loop").broken);
+        assert!(entry_for(&at("gone")).is_err());
+        // Only sent when it is so.
+        let json = |name: &str| serde_json::to_string(&entry(name)).unwrap();
+        assert!(json("dangling").contains(r#""broken":true"#));
+        assert!(!json("fine").contains("broken"));
+    }
 }

@@ -347,6 +347,9 @@ export interface FileEntry {
 	isDir: boolean;
 	size: number;
 	modifiedMs: number;
+	/** A link to something that isn't there. Not said in a share, nor by an older
+	 *  server. */
+	broken?: boolean;
 }
 
 export interface FileChange {

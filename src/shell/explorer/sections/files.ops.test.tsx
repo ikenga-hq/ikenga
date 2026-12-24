@@ -449,6 +449,28 @@ describe('a folder that can’t be read for once', () => {
 		await row('/root/src/deep/a.ts');
 	});
 
+	it('says so and offers to try again', async () => {
+		fs.fsList.mockImplementationOnce(async () => {
+			throw new Error('connection lost');
+		});
+		renderFiles();
+		const said = await screen.findByRole('alert');
+		expect(said.textContent).toContain('Couldn’t read root');
+		fireEvent.click(within(said).getByRole('button', { name: 'Try again' }));
+		await row('/root/package.json');
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('names a link that leads nowhere', async () => {
+		h.listing['/root'] = [
+			{ name: 'old', path: '/root/old', isDir: false, broken: true } as never,
+			{ name: 'package.json', path: '/root/package.json', isDir: false },
+		];
+		renderFiles();
+		expect((await row('/root/old')).textContent).toContain('broken link');
+		expect((await row('/root/package.json')).textContent).not.toContain('broken');
+	});
+
 	it('one that is really gone is no longer asked for', async () => {
 		h.listing['/root'] = [{ name: 'package.json', path: '/root/package.json', isDir: false }];
 		renderFiles();
