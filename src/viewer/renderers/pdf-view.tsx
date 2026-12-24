@@ -176,11 +176,7 @@ export function PdfView({ path }: PdfViewProps) {
 							renderTextLayer
 							customTextRenderer={
 								search
-									? ({ str }: { str: string }) =>
-											str.replace(
-												new RegExp(escapeRegExp(search), 'gi'),
-												(m) => `<mark>${m}</mark>`
-											)
+									? ({ str }: { str: string }) => markMatches(str, search)
 									: undefined
 							}
 						/>
@@ -189,6 +185,16 @@ export function PdfView({ path }: PdfViewProps) {
 			</div>
 		</div>
 	);
+}
+
+const ENTITIES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
+const escapeHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ENTITIES[c]);
+
+/** The text of a PDF with what is looked for marked, as HTML: the text itself is only
+ *  ever text. Exported for the test. */
+export function markMatches(text: string, find: string): string {
+	const parts = text.split(new RegExp(`(${escapeRegExp(find)})`, 'gi'));
+	return parts.map((p, i) => (i % 2 ? `<mark>${escapeHtml(p)}</mark>` : escapeHtml(p))).join('');
 }
 
 function escapeRegExp(s: string): string {
