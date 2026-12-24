@@ -598,7 +598,12 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 						onActivate={handleClick}
 						indent={Math.min(depth, 10) * 12 + 8}
 						title={entry.path}
-						className={cn('gap-1.5 py-[5px] text-[13px] text-foreground', dropActive && 'ring-1 ring-inset ring-ring')}
+						className={cn(
+							'gap-1.5 py-[5px] text-[13px] text-foreground',
+							// Its buttons show then, and would cover the end of the name.
+							entry.isDir ? 'focus-visible:pr-[76px]' : 'focus-visible:pr-14',
+							dropActive && 'ring-1 ring-inset ring-ring'
+						)}
 						data-depth={depth}
 						aria-expanded={entry.isDir ? expanded : undefined}
 						draggable={!renaming}

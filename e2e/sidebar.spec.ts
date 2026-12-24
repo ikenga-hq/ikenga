@@ -41,14 +41,22 @@ async function open(page: Page, host: MockResponses = {}, mode = 'dark') {
 			chi_list: [],
 			notifications_list: [],
 			git_status: GIT,
-			fs_list: [
-				file('src', true),
-				file('CLAUDE.md'),
-				file('fix-three-way-split-remainder.test.ts'),
-				file('fix-three-way-split-remainder.ts'),
-				file('round.ts'),
-				file('STATUS.md'),
-			],
+			fs_list: {
+				__byArg: {
+					key: 'dir',
+					values: {
+						[`${ROOT}/src`]: [{ name: 'a.ts', path: `${ROOT}/src/a.ts`, isDir: false, size: 1 }],
+					},
+					fallback: [
+						file('src', true),
+						file('CLAUDE.md'),
+						file('fix-three-way-split-remainder.test.ts'),
+						file('fix-three-way-split-remainder.ts'),
+						file('round.ts'),
+						file('STATUS.md'),
+					],
+				},
+			},
 			...host,
 		},
 	});
@@ -101,9 +109,6 @@ test('the arrow keys reach files, folders and headings', async ({ page }) => {
 	const bar = await open(page);
 	const src = bar.getByTitle(`${ROOT}/src`, { exact: true });
 	await src.focus();
-	await setMockResponse(page, 'fs_list', [
-		{ name: 'a.ts', path: `${ROOT}/src/a.ts`, isDir: false, size: 1 },
-	]);
 	await page.keyboard.press('ArrowRight');
 	const inside = bar.getByTitle(`${ROOT}/src/a.ts`);
 	await expect(inside).toBeVisible();
@@ -135,7 +140,8 @@ test('a long name keeps its ending, and is whole on focus', async ({ page }) => 
 		.first()
 		.boundingBox())!;
 	expect(whole.width).toBeGreaterThan(40);
-	expect(whole.x + whole.width).toBeLessThanOrEqual(edge.x + edge.width);
+	const button = (await row.getByRole('button', { name: 'Rename' }).boundingBox())!;
+	expect(whole.x + whole.width).toBeLessThanOrEqual(button.x);
 });
 
 test('git that can’t be read is said, and the files stay', async ({ page }, info) => {
