@@ -92,7 +92,7 @@ for (const mode of ['dark', 'light']) {
 		await menu.getByRole('menuitem', { name: 'Move section down' }).click();
 		await expect(bar.locator('[data-explorer-section]').first()).toHaveAttribute(
 			'data-explorer-section',
-			'artifacts'
+			'sessions'
 		);
 	});
 }
@@ -394,3 +394,27 @@ test('a row stays under the pointer while the list changes', async ({ page }) =>
 	await setMockResponse(page, 'session_list', list('needs_you'));
 	await expect(rows.first()).toContainText('Gamma', { timeout: 15_000 });
 });
+
+for (const width of [1280, 1110]) {
+	test(`the top of the sidebar: the search box and two buttons (${width})`, async ({
+		page,
+	}, info) => {
+		await page.setViewportSize({ width, height: 900 });
+		const bar = await open(page, { seats_list: [] });
+		await expect(bar.getByRole('button', { name: /^Project:/ })).toHaveCount(0);
+		const box = await bar.getByRole('textbox', { name: 'Find in this project' }).boundingBox();
+		for (const name of ['Sections', 'Collapse all sections']) {
+			const button = await bar.getByRole('button', { name, exact: true }).boundingBox();
+			const at = (b: typeof box) => (b ? b.y + b.height / 2 : 0);
+			expect(Math.abs(at(button) - at(box))).toBeLessThan(2);
+			expect(button?.x ?? 0).toBeGreaterThan((box?.x ?? 0) + (box?.width ?? 0) - 1);
+		}
+		await expect(bar.getByRole('button', { name: /^Equipment/ })).toBeVisible();
+		// What the one in the sidebar did is all in the title row.
+		await page.getByTestId('title-project-chip').click();
+		await expect(page.getByRole('button', { name: 'New project…' })).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Manage projects…' })).toBeVisible();
+		await page.keyboard.press('Escape');
+		await shot(page, `sidebar-top-${width}.png`, info.outputPath('h.png'));
+	});
+}

@@ -211,8 +211,15 @@ export function Explorer({ only }: { only?: string } = {}) {
 
 	return (
 		<div className="flex flex-col h-full bg-background text-foreground">
-			{!only && <ExplorerHeader />}
-			{!only && <FindBox onDown={() => focusByKey(foundRow())} onOpen={() => (foundLine() ?? foundRow())?.click()} />}
+			{!only && (
+				<div className="flex shrink-0 items-start gap-1 border-b border-border py-2 pl-2 pr-1">
+					<FindBox
+						onDown={() => focusByKey(foundRow())}
+						onOpen={() => (foundLine() ?? foundRow())?.click()}
+					/>
+					<ExplorerHeader />
+				</div>
+			)}
 			<div
 				className="flex-1 overflow-y-auto focus:outline-none"
 				ref={containerRef}

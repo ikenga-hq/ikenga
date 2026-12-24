@@ -197,7 +197,7 @@ function booleanAt(value: unknown, path: readonly string[]): boolean | undefined
 }
 
 function normalizeExplorerSections(value: unknown): ExplorerSectionState[] {
-	if (!Array.isArray(value)) return createDefaultExplorerSections();
+	if (!Array.isArray(value)) return createEarlierExplorerSections();
 	const sections: ExplorerSectionState[] = [];
 	for (const item of value) {
 		if (!item || typeof item !== 'object') continue;
@@ -212,7 +212,7 @@ function normalizeExplorerSections(value: unknown): ExplorerSectionState[] {
 			...(record.hidden === true ? { hidden: true } : {}),
 		});
 	}
-	return sections.length > 0 ? sections : createDefaultExplorerSections();
+	return sections.length > 0 ? sections : createEarlierExplorerSections();
 }
 
 /**
@@ -557,7 +557,23 @@ export interface ExplorerSectionState {
 	hidden?: boolean;
 }
 
-const DEFAULT_EXPLORER_LAYOUT: ReadonlyArray<readonly [BuiltinExplorerSectionId, boolean]> = [
+type SectionLayout = ReadonlyArray<readonly [BuiltinExplorerSectionId, boolean]>;
+
+/** For someone new, with which ones start closed. The same in Rust
+ *  (`settings/schema.rs`), which decides who that is. */
+const SECTIONS: SectionLayout = [
+	['files', false],
+	['sessions', false],
+	['artifacts', false],
+	['todos', true],
+	['scratchpads', true],
+	['automations', false],
+	['ngwa-project', true],
+	['views', true],
+];
+
+/** Until 0.35, and still for whoever was here then and never moved one. */
+const SECTIONS_BEFORE: SectionLayout = [
 	['files', false],
 	['artifacts', false],
 	['sessions', false],
@@ -568,10 +584,13 @@ const DEFAULT_EXPLORER_LAYOUT: ReadonlyArray<readonly [BuiltinExplorerSectionId,
 	['views', true],
 ];
 
-/** Spec §6.1 defaults: Files · Artifacts · Sessions · Automations open; the
- *  rest collapsed. Fresh objects on every call. */
-export function createDefaultExplorerSections(): ExplorerSectionState[] {
-	return DEFAULT_EXPLORER_LAYOUT.map(([id, collapsed], order) => ({
+/** Fresh objects on every call. */
+export const createDefaultExplorerSections = () => sectionsFrom(SECTIONS);
+/** Where something is stored, but no sections in it that can be read. */
+export const createEarlierExplorerSections = () => sectionsFrom(SECTIONS_BEFORE);
+
+function sectionsFrom(layout: SectionLayout): ExplorerSectionState[] {
+	return layout.map(([id, collapsed], order) => ({
 		id,
 		source: 'shell',
 		order,
@@ -721,6 +740,8 @@ interface ShellState {
 
 	// ─── Explorer sections (G-STATE) ─────────────────────────────────────
 	explorerSections: ExplorerSectionState[];
+	/** This browser's state began after the order of the sections changed. */
+	sectionsInNewOrder: boolean;
 	settingsRecovery: SettingsRecovery | null;
 	setExplorerSectionCollapsed: (id: string, collapsed: boolean) => void;
 	setExplorerSectionHidden: (id: string, hidden: boolean) => void;
@@ -947,7 +968,7 @@ export function migrateShellStore(persisted: unknown, version: number): unknown 
 		rec.carriedRoots = dedupeRoots([...legacyFileRoots, ...legacyClaudeRoots]);
 		rec.projectExtraRoots = {};
 		if (!Array.isArray(rec.explorerSections)) {
-			rec.explorerSections = createDefaultExplorerSections();
+			rec.explorerSections = createEarlierExplorerSections();
 		}
 		// Derived / session-scoped — never read from a blob.
 		delete rec.activeProject;
@@ -1027,6 +1048,14 @@ function mergeShellState(persisted: unknown, current: ShellState): ShellState {
 	delete blob.activeProject;
 	delete blob.companion;
 	const next = { ...current, ...blob } as ShellState;
+	// Saved before the order of the sections changed. The settings say what it is; in
+	// someone else's project they are never read, and this stays.
+	if (Object.keys(blob).length > 0 && blob.sectionsInNewOrder !== true) {
+		next.sectionsInNewOrder = false;
+		if (!Object.hasOwn(blob, 'explorerSections')) {
+			next.explorerSections = createEarlierExplorerSections();
+		}
+	}
 	const recovery = next.settingsRecovery;
 	if (recovery) {
 		if (!Object.hasOwn(blob, 'userName') && recovery.userName !== undefined) {
@@ -1091,7 +1120,7 @@ function mergeShellState(persisted: unknown, current: ShellState): ShellState {
 		);
 	}
 	if (!Array.isArray(next.explorerSections)) {
-		next.explorerSections = createDefaultExplorerSections();
+		next.explorerSections = createEarlierExplorerSections();
 	}
 	next.activeProject = computeActiveProject(
 		next.activeProjectId,
@@ -1176,6 +1205,7 @@ export const useShellStore = create<ShellState>()(
 			},
 
 			explorerSections: createDefaultExplorerSections(),
+			sectionsInNewOrder: true,
 			settingsRecovery: null,
 			setExplorerSectionCollapsed: (id, collapsed) => {
 				const previous = get().explorerSections;

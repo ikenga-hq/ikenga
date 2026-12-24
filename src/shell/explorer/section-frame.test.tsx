@@ -82,7 +82,6 @@ describe('SectionFrame headerActions slot', () => {
 		id: 'plain',
 		title: 'Plain',
 		icon: builtInSections[0].icon,
-		defaultOrder: 0,
 		render: () => <div>Body</div>,
 	};
 	const withAction: ExplorerSectionDefinition = {
@@ -190,7 +189,6 @@ describe('the "⋯" of a section', () => {
 		id: 'files',
 		title: 'Files',
 		icon: builtInSections[0].icon,
-		defaultOrder: 0,
 		render: () => null,
 		useCount: () => 5,
 		countWords: (n) => `${n} changed`,

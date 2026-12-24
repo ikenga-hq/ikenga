@@ -1,5 +1,5 @@
 // The Ngwa kind → icon mapping, shared by every surface that lists `NgwaItem`
-// rows (the Installed/Store faceted list, and the Explorer "Ngwa · project"
+// rows (the Installed/Store faceted list, and the Explorer "Equipment"
 // section). Split out of `shell/ngwa/ngwa-list.tsx` so a lightweight row list
 // (Explorer) doesn't have to pull that surface's facet bar / detail pane /
 // scope-ops graph into its bundle just for an icon lookup.

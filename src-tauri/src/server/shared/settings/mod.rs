@@ -330,7 +330,7 @@ impl SettingsManager {
                 write_document(&path, &document)?;
             }
         } else {
-            document.set_field(field, value.clone())?;
+            document.edit(|d| d.set_field(field, value.clone()))?;
             if scope == SettingsScope::Project && !document.has_content() {
                 if let Err(error) = std::fs::remove_file(&path) {
                     if error.kind() != std::io::ErrorKind::NotFound {
@@ -399,7 +399,7 @@ impl SettingsManager {
             SettingsScope::Personal => paths.personal.clone(),
         };
         let mut document = read_document(&path)?.unwrap_or_else(SettingsDocument::default);
-        schema::apply_legacy_value(&mut document, key, raw)?;
+        document.edit(|d| schema::apply_legacy_value(d, key, raw))?;
         if scope == SettingsScope::Project && !document.has_content() {
             if let Err(error) = std::fs::remove_file(&path) {
                 if error.kind() != std::io::ErrorKind::NotFound {

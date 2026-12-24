@@ -57,7 +57,7 @@ export function FindBox({ onDown, onOpen }: { onDown: () => void; onOpen: () => 
 		box.current?.focus();
 	};
 	return (
-		<search className="flex shrink-0 flex-col gap-1.5 border-b border-border px-2 py-2">
+		<search className="flex min-w-0 flex-1 flex-col gap-1.5">
 			<div className="relative">
 				<Search
 					aria-hidden
@@ -87,7 +87,7 @@ export function FindBox({ onDown, onOpen }: { onDown: () => void; onOpen: () => 
 							onOpen();
 						}
 					}}
-					className="h-8 w-full rounded-[var(--radius-sm)] border border-[var(--edge)] bg-background pl-8 pr-8 text-[13px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+					className="h-8 w-full text-ellipsis rounded-[var(--radius-sm)] border border-[var(--edge)] bg-background pl-8 pr-2 text-[13px] text-foreground outline-none not-placeholder-shown:pr-8 placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
 				/>
 				{typed && (
 					<button

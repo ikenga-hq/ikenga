@@ -298,7 +298,12 @@ impl SettingsDocument {
             }
         }
         if result.get_field("workspace.explorerSections").is_none() {
-            let _ = result.set_field("workspace.explorerSections", default_explorer_sections());
+            let sections = if self.has_been_used() {
+                explorer_sections(&SECTIONS_BEFORE)
+            } else {
+                explorer_sections(&SECTIONS)
+            };
+            let _ = result.set_field("workspace.explorerSections", sections);
         }
         if result.get_field("workspace.onboarding").is_none() {
             let _ = result.set_field("workspace.onboarding", default_onboarding());
@@ -310,6 +315,46 @@ impl SettingsDocument {
             );
         }
         result
+    }
+
+    /// Whether someone has got past first run here. Until then every way into the app
+    /// leads there. Mirrors `normalizeOnboarding` in `shell-store.ts`.
+    fn has_been_used(&self) -> bool {
+        let Some(first_run) = self.get_field("workspace.onboarding") else {
+            return false;
+        };
+        if first_run["completedAt"].is_number() || first_run["mode"] == "edit" {
+            return true;
+        }
+        // Before version 4 one could answer or skip every step and never press the last
+        // button. The closing page had nothing to answer; every version asked six.
+        if first_run["version"].as_u64().is_some_and(|v| v >= 4) {
+            return false;
+        }
+        let Some(steps) = first_run["steps"].as_object() else {
+            return false;
+        };
+        let mut asked = steps
+            .iter()
+            .filter(|(id, _)| !matches!(id.as_str(), "done" | "summary"))
+            .map(|(_, step)| matches!(step["status"].as_str(), Some("completed" | "skipped")));
+        asked.clone().count() >= 6 && asked.all(|passed| passed)
+    }
+
+    /// Change the document as `change` does. If that is what ends first run, keep the
+    /// order of the sidebar's sections with it: from then on only what is stored tells
+    /// someone new from someone who was here before the order changed.
+    pub fn edit<T>(
+        &mut self,
+        change: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let was_new = !self.has_been_used();
+        let done = change(self)?;
+        let stored = self.get_field("workspace.explorerSections").is_some();
+        if was_new && self.has_been_used() && !stored {
+            self.set_field("workspace.explorerSections", explorer_sections(&SECTIONS))?;
+        }
+        Ok(done)
     }
 
     pub fn project_overlay(&self) -> Self {
@@ -720,17 +765,40 @@ pub fn default_value(path: &str) -> Option<Value> {
     }
 }
 
-fn default_explorer_sections() -> Value {
-    serde_json::json!([
-        { "id": "files", "source": "shell", "order": 0, "collapsed": false },
-        { "id": "artifacts", "source": "shell", "order": 1, "collapsed": false },
-        { "id": "sessions", "source": "shell", "order": 2, "collapsed": false },
-        { "id": "ngwa-project", "source": "shell", "order": 3, "collapsed": true },
-        { "id": "automations", "source": "shell", "order": 4, "collapsed": false },
-        { "id": "todos", "source": "shell", "order": 5, "collapsed": true },
-        { "id": "scratchpads", "source": "shell", "order": 6, "collapsed": true },
-        { "id": "views", "source": "shell", "order": 7, "collapsed": true }
-    ])
+/// The Project sidebar's sections and whether each starts closed, as in
+/// `shell-store.ts`.
+const SECTIONS: [(&str, bool); 8] = [
+    ("files", false),
+    ("sessions", false),
+    ("artifacts", false),
+    ("todos", true),
+    ("scratchpads", true),
+    ("automations", false),
+    ("ngwa-project", true),
+    ("views", true),
+];
+
+/// What they were until 0.35. Whoever used Ikenga then and never moved one has
+/// nothing stored, and keeps this.
+const SECTIONS_BEFORE: [(&str, bool); 8] = [
+    ("files", false),
+    ("artifacts", false),
+    ("sessions", false),
+    ("ngwa-project", true),
+    ("automations", false),
+    ("todos", true),
+    ("scratchpads", true),
+    ("views", true),
+];
+
+fn explorer_sections(sections: &[(&str, bool)]) -> Value {
+    sections
+        .iter()
+        .enumerate()
+        .map(|(order, (id, collapsed))| {
+            serde_json::json!({ "id": id, "source": "shell", "order": order, "collapsed": collapsed })
+        })
+        .collect()
 }
 
 fn default_onboarding() -> Value {
@@ -1562,5 +1630,100 @@ mod tests {
             read_legacy_value(&document, "artifact-grid:show-resolved:/work/a").as_deref(),
             Some("1")
         );
+    }
+
+    fn order(document: &SettingsDocument) -> Vec<String> {
+        let sections = document
+            .resolved()
+            .get_field("workspace.explorerSections")
+            .cloned()
+            .unwrap();
+        let ids = sections.as_array().unwrap().iter();
+        ids.map(|s| s["id"].as_str().unwrap().to_string()).collect()
+    }
+    const ORDER: [&str; 4] = ["files", "sessions", "artifacts", "todos"];
+    const ORDER_BEFORE: [&str; 4] = ["files", "artifacts", "sessions", "ngwa-project"];
+
+    fn with_first_run(first_run: Value) -> SettingsDocument {
+        let mut document = SettingsDocument::default();
+        document
+            .set_field("workspace.onboarding", first_run)
+            .unwrap();
+        document
+    }
+
+    #[test]
+    fn the_sidebars_new_order_is_for_who_starts_fresh() {
+        let old_steps = |status: &str| {
+            let names = ["welcome", "agent", "roots", "packages", "connectors", "scaffolding"];
+            let steps: Map<String, Value> = names
+                .iter()
+                .map(|n| (n.to_string(), serde_json::json!({ "status": status })))
+                .collect();
+            serde_json::json!({ "version": 3, "completedAt": null, "steps": steps })
+        };
+        for (what, document, expected) in [
+            ("nothing stored", SettingsDocument::default(), ORDER),
+            (
+                "in the middle of first run",
+                with_first_run(serde_json::json!({ "version": 4, "completedAt": null })),
+                ORDER,
+            ),
+            (
+                "finished, and never moved a section",
+                with_first_run(serde_json::json!({ "version": 4, "completedAt": 5 })),
+                ORDER_BEFORE,
+            ),
+            (
+                "doing it again from Settings",
+                with_first_run(serde_json::json!({ "version": 4, "completedAt": null, "mode": "edit" })),
+                ORDER_BEFORE,
+            ),
+            ("skipped every old step", with_first_run(old_steps("skipped")), ORDER_BEFORE),
+            ("left the old steps", with_first_run(old_steps("pending")), ORDER),
+        ] {
+            assert_eq!(order(&document)[..4], expected, "{what}");
+        }
+    }
+
+    #[test]
+    fn who_starts_fresh_keeps_the_new_order_after_first_run() {
+        let mut document = SettingsDocument::default();
+        for raw in [
+            r#"{"version":4,"startedAt":1,"completedAt":null}"#,
+            r#"{"version":4,"startedAt":1,"completedAt":2}"#,
+            r#"{"version":4,"startedAt":1,"completedAt":2,"mode":"edit"}"#,
+        ] {
+            document
+                .edit(|d| apply_legacy_value(d, "onboarding.state", raw))
+                .unwrap();
+            assert_eq!(order(&document)[..4], ORDER, "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_later_change_never_reorders_the_sidebar_of_who_was_here() {
+        let done = serde_json::json!({ "version": 4, "completedAt": 5 });
+        let mut document = with_first_run(done.clone());
+        document
+            .edit(|d| d.set_field("workspace.userName", serde_json::json!("Ada")))
+            .unwrap();
+        document
+            .edit(|d| d.set_field("workspace.onboarding", done.clone()))
+            .unwrap();
+        assert_eq!(order(&document)[..4], ORDER_BEFORE);
+
+        // Nor of someone who arranged it before the end of first run.
+        let mine = serde_json::json!([
+            { "id": "views", "source": "shell", "order": 0, "collapsed": false }
+        ]);
+        let mut document = SettingsDocument::default();
+        document
+            .set_field("workspace.explorerSections", mine)
+            .unwrap();
+        document
+            .edit(|d| d.set_field("workspace.onboarding", done))
+            .unwrap();
+        assert_eq!(order(&document), ["views"]);
     }
 }

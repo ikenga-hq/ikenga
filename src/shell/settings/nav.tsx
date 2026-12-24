@@ -347,7 +347,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 				field: 'workspace.explorerSections',
 				label: 'In the Project sidebar',
 				help: 'Show, hide and reorder its sections',
-				keywords: 'explorer sections files sessions artifacts to-dos scratchpads automations views',
+				keywords: 'explorer sections files sessions artifacts to-dos scratchpads automations equipment ngwa views',
 			},
 			{
 				field: 'workspace.artifact.defaultSink',
