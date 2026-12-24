@@ -16,6 +16,7 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { Project } from '@/lib/tauri-cmd';
+import { pathKey } from '@/lib/paths/spelling';
 import sentences from './git-refusals.json';
 import { gitTrouble } from './git-refusals';
 import { useGitStatus } from './use-git-status';
@@ -144,6 +145,24 @@ describe('useGitStatus — on the desktop, when Ikenga’s own reading fails', (
 		await waitFor(() => expect(other.result.current.isError).toBe(true));
 		expect(String(other.result.current.error)).toContain(sentences.refStorage);
 	});
+});
+
+it('finds the marks of a Windows project, however its paths are spelled', async () => {
+	isRemoteWebSessionMock.mockReturnValue(false);
+	useShellStore.setState({ projects: [{ ...PROJECT, root_path: 'c:/p' } as Project] });
+	gitStatusMock.mockRejectedValue(sentences.platform);
+	sidecarMock.mockResolvedValue({
+		ok: true,
+		stdout: JSON.stringify({
+			result: { unstaged: [{ path: 'src/a.ts' }], untracked: [{ path: 'C:\\p\\src\\b.ts' }] },
+		}),
+	});
+	const { result } = renderHook(() => useGitStatus(), { wrapper });
+	await waitFor(() => expect(result.current.data?.files.size).toBe(2));
+	const { files, dirtyFolders } = result.current.data!;
+	expect(files.get(pathKey('c:/p\\src\\a.ts'))).toBe('modified');
+	expect(files.get(pathKey('c:/p\\src\\b.ts'))).toBe('untracked');
+	expect([...dirtyFolders]).toEqual([pathKey('c:/p\\src')]);
 });
 
 it('tells what never works from what may work the next time', () => {

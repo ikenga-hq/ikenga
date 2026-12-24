@@ -77,7 +77,7 @@ export function FindBox({ onDown, onOpen }: { onDown: () => void; onOpen: () => 
 						} else if (e.key === 'ArrowDown') {
 							e.preventDefault();
 							onDown();
-						} else if (e.key === 'Enter' && typed.trim() === text) {
+						} else if (e.key === 'Enter' && text && typed.trim() === text) {
 							// Not what was found for the letters before.
 							e.preventDefault();
 							onOpen();
@@ -116,13 +116,13 @@ export function FindBox({ onDown, onOpen }: { onDown: () => void; onOpen: () => 
 }
 
 export function FindResults() {
-	const { within, text } = useFindStore();
+	const within = useFindStore((s) => s.within);
 	const { roots } = useProjectRoots();
 	const folders = within ? [within] : roots;
 	return (
 		<section aria-label="Found in this project" data-find-results="">
 			{folders.map((f) => (
-				<FoundIn key={`${f}\n${text}`} folder={f} named={folders.length > 1} />
+				<FoundIn key={f} folder={f} named={folders.length > 1} />
 			))}
 			<Skipped />
 		</section>
@@ -187,7 +187,9 @@ const entryOf = (path: string, isDir: boolean): FileEntry => ({
 function countWords(n: number, more: boolean, text: string): string {
 	if (n === 0) return `No file or folder is called “${text}”.`;
 	const all = more ? `More than ${n} names match` : n === 1 ? '1 name matches' : `${n} names match`;
-	return n > MOST ? `${all}. The closest ${MOST} are here.` : `${all}.`;
+	if (n <= MOST) return `${all}.`;
+	// Cut short, the search didn't get to see which are the closest.
+	return more ? `${all}. ${MOST} of them are here.` : `${all}. The closest ${MOST} are here.`;
 }
 
 /** What wasn't looked at, and the way to. */

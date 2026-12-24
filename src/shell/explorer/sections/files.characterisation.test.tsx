@@ -82,7 +82,7 @@ describe('FilesMode Characterisation', () => {
       </QueryClientProvider>
     );
 
-    expect(screen.getByText('/test-root')).toBeTruthy();
+    expect(screen.getByText('test-root')).toBeTruthy();
     
     await waitFor(() => {
       expect(screen.getByText('src')).toBeTruthy();

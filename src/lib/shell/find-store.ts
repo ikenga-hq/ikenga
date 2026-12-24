@@ -27,11 +27,12 @@ export const useFindStore = create<FindState>((set) => ({
 	setText: (text) => set(text === '' ? { text, skipped: false } : { text }),
 	findIn: (within) => set((s) => ({ within, asked: s.asked + 1 })),
 	findEverywhere: () => set((s) => ({ within: null, asked: s.asked + 1 })),
-	includeSkipped: () => set({ skipped: true }),
+	// Its button goes; the keyboard mustn't be left nowhere.
+	includeSkipped: () => set((s) => ({ skipped: true, asked: s.asked + 1 })),
 	clear: () => set(NOTHING),
 }));
 
-let project = useShellStore.getState()?.activeProjectId;
+let project = useShellStore.getState?.()?.activeProjectId;
 useShellStore.subscribe?.((s) => {
 	if (s.activeProjectId === project) return;
 	project = s.activeProjectId;

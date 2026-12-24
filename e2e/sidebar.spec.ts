@@ -98,7 +98,7 @@ for (const mode of ['dark', 'light']) {
 
 test('typing in the file search stays there', async ({ page }) => {
 	const bar = await open(page);
-	const box = bar.getByPlaceholder(/^Search /);
+	const box = bar.getByRole('textbox', { name: 'Find in this project' });
 	await box.click();
 	await page.keyboard.type('artifact sessions');
 	await expect(box).toHaveValue('artifact sessions');
@@ -154,4 +154,55 @@ test('git that can’t be read is said, and the files stay', async ({ page }, in
 	await said.getByRole('button', { name: 'Try again' }).click();
 	await expect(said).toHaveCount(0);
 	await expect(bar.getByRole('button', { name: 'Files, 4 changed' })).toBeVisible();
+});
+
+for (const mode of ['dark', 'light']) {
+	test(`finding a file by its name (${mode})`, async ({ page }, info) => {
+		const bar = await open(
+			page,
+			{
+				fs_search: {
+					matches: [
+						`${ROOT}/src`,
+						`${ROOT}/src/splits/round.ts`,
+						`${ROOT}/src/splits/fix-three-way-split-remainder.test.ts`,
+						`${ROOT}/round.ts`,
+					],
+					folders: [`${ROOT}/src`],
+					truncated: false,
+				},
+			},
+			mode
+		);
+		const box = bar.getByRole('textbox', { name: 'Find in this project' });
+		await box.fill('r');
+		const found = bar.getByRole('region', { name: 'Found in this project' });
+		await expect(found).toContainText('4 names match.');
+		await expect(bar.getByRole('button', { name: /^Files,/ })).toBeHidden();
+		await shot(page, `sidebar-find-${mode}.png`, info.outputPath('e.png'));
+
+		// From the box into the list, and to a file.
+		await page.keyboard.press('ArrowDown');
+		await expect(found.locator('[data-list-row]').first()).toBeFocused();
+		await found.getByTitle(`${ROOT}/src/splits/round.ts`).press('Enter');
+		await expect(page.getByRole('tab', { name: /round\.ts/ })).toBeVisible();
+
+		await box.press('Escape');
+		await expect(found).toHaveCount(0);
+		await expect(bar.getByRole('button', { name: /^Files,/ })).toBeVisible();
+		await expect(box).toBeFocused();
+	});
+}
+
+test('"Find in this folder" from a folder’s menu', async ({ page }) => {
+	const bar = await open(page, { fs_search: { matches: [], folders: [], truncated: false } });
+	await bar.getByTitle(`${ROOT}/src`, { exact: true }).click({ button: 'right' });
+	await page.getByRole('menuitem', { name: 'Find in this folder' }).click();
+	const box = bar.getByRole('textbox', { name: 'Find in this folder' });
+	await expect(box).toBeFocused();
+	await expect(bar.getByText('Only in src')).toBeVisible();
+	await page.keyboard.type('zzz');
+	await expect(bar.getByText('No file or folder is called “zzz”.')).toBeVisible();
+	await bar.getByRole('button', { name: 'Whole project' }).click();
+	await expect(bar.getByRole('textbox', { name: 'Find in this project' })).toBeFocused();
 });
