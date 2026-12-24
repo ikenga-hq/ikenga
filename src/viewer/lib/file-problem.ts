@@ -47,7 +47,10 @@ export function problemOf(e: unknown): FileProblem {
 	const online = /file_online_only:\s*(\d+)/.exec(text);
 	if (online) return { kind: 'online-only', size: Number(online[1]) };
 	const drive = /drive_away: (?:(\S+?): )?/.exec(text);
-	if (drive) return { kind: 'drive-away', drive: drive[1], detail };
+	// A member of a shared project isn't told where the owner keeps it.
+	if (drive) {
+		return { kind: 'drive-away', drive: currentShare() ? undefined : drive[1], detail };
+	}
 	if (text.includes('cloud_away:')) return { kind: 'cloud-away', detail };
 	if (text.includes('file_in_use:')) return { kind: 'in-use', detail };
 	if (text.includes('file_denied:')) return { kind: 'denied', detail };

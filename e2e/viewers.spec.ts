@@ -313,3 +313,28 @@ test('settings with comments are shown as text, and a JSON tree isn’t made up'
 	await expect(doc).toContainText('Shown as text: it isn’t plain JSON.');
 	await expect(doc).toContainText('// for the tests');
 });
+
+test('text drawn anywhere else fetches no picture either', async ({ page }) => {
+	const asked = await open(page, 'a.txt', Buffer.from('a'), 'text/plain');
+	await page.route('https://api.github.com/**', (route) =>
+		route.fulfill({
+			headers: { 'access-control-allow-origin': '*' },
+			json: [
+				{
+					tag_name: 'v9.9.9',
+					published_at: '2026-12-01T00:00:00Z',
+					body: 'New: ![a chart](https://e.example/?what-it-read)',
+					html_url: '',
+				},
+			],
+		})
+	);
+	const bar = page.getByRole('textbox', { name: 'Address' });
+	await bar.fill('/settings/about');
+	await bar.press('Enter');
+	const entry = page.getByRole('main').locator('details').filter({ hasText: 'v9.9.9' });
+	await entry.locator('summary').click({ timeout: 60_000 });
+	await expect(entry.getByText('New:')).toBeVisible();
+	await quiet(page, asked);
+	await expect(entry.getByText('a chart')).toBeVisible();
+});

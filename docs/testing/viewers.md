@@ -15,7 +15,8 @@ with a few files of your own.
    there. "Download and open" opens it, and the mark is gone.
 3. **OneDrive, by itself.** Free up space on a few `.html` files of the project, close
    Ikenga and start it again. Look at the project and its Artifacts. The cloud marks are
-   all still there: nothing was downloaded.
+   all still there: nothing was downloaded. If the project is under git, look at "Changed"
+   as well and check the marks once more.
 4. **OneDrive, offline.** Pause OneDrive or switch the network off, then choose
    "Download and open" on a file with the cloud mark. It says that it couldn't be
    downloaded, and "Try again" works once you are back. Please write down what it says

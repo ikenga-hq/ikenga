@@ -35,4 +35,12 @@ it('keeps what the system said, and in a shared project without the owner’s fo
 	const told = problemOf(said).detail ?? '';
 	expect(told).toMatch(/^read failed: odd: .*\(os error 5\)$/);
 	expect(told).not.toMatch(/ada|shop|users/i);
+	for (const away of [
+		'drive_away: \\\\nas\\files\\: path does not exist: \\\\nas\\files\\a.pdf',
+		'drive_away: /Volumes/Ada/: path does not exist: /Volumes/Ada/a.pdf',
+	]) {
+		const p = problemOf(away);
+		expect(p.kind).toBe('drive-away');
+		expect(JSON.stringify(p)).not.toMatch(/nas|files|volumes|ada/i);
+	}
 });
