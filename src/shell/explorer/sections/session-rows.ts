@@ -5,6 +5,7 @@
 
 import { useMemo } from 'react';
 import { SKIP } from '@/conversation/modes';
+import { pathKey } from '@/lib/paths/spelling';
 import { useNeedsYou } from '@/lib/queries/needs-you';
 import type { SeatView } from '@/lib/tauri-cmd';
 import type { SessionRow } from '@/lib/transport/chat-client';
@@ -12,6 +13,7 @@ import { useNow } from '@/lib/use-now';
 import { terminalEngine, useSeatRoster } from '@/shell/companion/seat-roster';
 import { readSession, stateName } from '@/shell/companion/session-state';
 import { conversationTitle } from '@/shell/conversations/store';
+import { fileName } from '@/shell/search/match';
 import { useAgentActivityStore } from '@/terminal/agent-activity';
 import { useSessionLogStore } from '@/terminal/session-log';
 import type { TerminalTab } from '@/terminal/session-store';
@@ -67,11 +69,18 @@ export function withoutThoseInTerminals(
 	return conversations.filter((c) => c.state !== 'in_terminal' || !taken.has(c.id));
 }
 
-/** Rows for some terminals and conversations. */
-export function useSessionItems(): (
-	tabs: readonly TerminalTab[],
-	conversations: readonly SessionRow[]
-) => SessionItem[] {
+/** A tab's title says its folder and that it has ended. Here the row ends with the
+ *  one, and the other is the project's own unless it says so. */
+function inList(title: string, tab: TerminalTab, root: string | null): string {
+	const own = root !== null && pathKey(tab.spec.cwd) === pathKey(root) ? fileName(root) : null;
+	const parts = title.split(' · ').filter((p) => p !== 'exited' && p !== own);
+	return parts.join(' · ') || title || 'Terminal';
+}
+
+/** Rows for some terminals and conversations, in the project whose folder is `root`. */
+export function useSessionItems(
+	root: string | null
+): (tabs: readonly TerminalTab[], conversations: readonly SessionRow[]) => SessionItem[] {
 	const { rows: needs } = useNeedsYou();
 	const { seats } = useSeatRoster();
 	const titleOf = useTerminalTitles();
@@ -88,7 +97,7 @@ export function useSessionItems(): (
 
 		const terminal = (tab: TerminalTab): SessionItem => {
 			const seat = seatOf.get(tab.id);
-			const name = seat ? `@${seat.name}` : (titleOf(tab.id)?.label ?? (tab.title || 'Terminal'));
+			const name = seat ? `@${seat.name}` : inList(titleOf(tab.id)?.label ?? tab.title, tab, root);
 			const over = tab.status === 'exited' || tab.status === 'error';
 			const base = {
 				key: tab.id,
@@ -186,7 +195,7 @@ export function useSessionItems(): (
 
 		return (tabs, conversations) =>
 			[...tabs.map(terminal), ...conversations.map(conversation)].sort(bySessionOrder);
-	}, [seats, needs, titleOf, activity, logs, now]);
+	}, [seats, needs, titleOf, activity, logs, now, root]);
 }
 
 // ─── Rows that don't jump ────────────────────────────────────────────────────

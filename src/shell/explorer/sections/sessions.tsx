@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
 	ChevronDown,
 	ChevronRight,
@@ -66,7 +66,7 @@ export function SessionsSeatsLink(_ctx: ExplorerSectionContext) {
 			aria-current={onBoard ? 'page' : undefined}
 			title="All seats — open the seat board (/chi) in the focused pane"
 			className={cn(
-				'inline-flex h-5 items-center gap-1 rounded-sm border bg-card px-2 text-xs text-muted-foreground @max-[15rem]/sechead:px-1',
+				'inline-flex h-5 items-center gap-1 rounded-sm border bg-card px-2 text-xs text-muted-foreground @max-[18rem]/sechead:px-1',
 				'hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
 				// D-09 `.seclink[aria-current='page']` outranks its `:hover`.
 				onBoard
@@ -76,7 +76,7 @@ export function SessionsSeatsLink(_ctx: ExplorerSectionContext) {
 		>
 			<LayoutGrid className="h-3 w-3" aria-hidden="true" />
 			{/* Icon-only in a narrow sidebar (section-frame's `sechead` container). */}
-			<span className="@max-[15rem]/sechead:sr-only">Seats</span>
+			<span className="@max-[18rem]/sechead:sr-only">Seats</span>
 		</button>
 	);
 }
@@ -94,7 +94,7 @@ export function SessionsNewButton(_ctx: ExplorerSectionContext) {
 			className="inline-flex h-6 items-center gap-1 rounded-sm px-1.5 text-xs text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
 		>
 			<Plus className="h-3 w-3" aria-hidden="true" />
-			<span className="@max-[15rem]/sechead:sr-only">New</span>
+			<span className="@max-[18rem]/sechead:sr-only">New</span>
 		</button>
 	);
 }
@@ -179,7 +179,6 @@ function useSomeoneAt() {
 	const [at, setAt] = useState(false);
 	const pointer = useRef(false);
 	const keys = useRef(false);
-	const focused = useKeepFocus();
 	const leaving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 	useEffect(() => () => clearTimeout(leaving.current), []);
 	const look = () => {
@@ -203,12 +202,10 @@ function useSomeoneAt() {
 			onFocus: (e: React.FocusEvent) => {
 				// A row that was clicked keeps the focus, for hours. That is no one here.
 				const el = e.target as HTMLElement;
-				focused.current = el;
 				keys.current = el.matches(':focus-visible, [data-by-key], [role="menu"], [role="menu"] *');
 				look();
 			},
 			onBlur: () => {
-				focused.current = null;
 				keys.current = false;
 				look();
 			},
@@ -217,11 +214,7 @@ function useSomeoneAt() {
 }
 
 /** The rows as they are drawn (`holdPlaces`). */
-function useListed(
-	items: SessionItem[],
-	held: boolean,
-	{ all = false } = {}
-): Listed<SessionItem> {
+function useListed(items: SessionItem[], held: boolean, { all = false } = {}): Listed<SessionItem> {
 	const drawn = useRef<Listed<SessionItem> | null>(null);
 	const over = all ? [] : items.filter((r) => r.group === Group.Over);
 	const now: Listed<SessionItem> = {
@@ -240,18 +233,6 @@ function useListed(
 function Lines({ items, held }: { items: SessionItem[]; held: boolean }) {
 	const { shown, gone } = useListed(items, held, { all: true });
 	return shown.map((i) => <SessionLine key={i.key} item={i} gone={gone.has(i.key)} />);
-}
-
-/** A row that is moved in the page loses the focus, and nobody is told. */
-function useKeepFocus() {
-	const row = useRef<HTMLElement | null>(null);
-	useLayoutEffect(() => {
-		const el = row.current;
-		if (el?.isConnected && document.activeElement === document.body) {
-			el.focus({ preventScroll: true });
-		}
-	});
-	return row;
 }
 
 const openTerminal = (sessionId: string, beside = false) => {
@@ -340,7 +321,8 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 	const { own, loose } = useProjectConversations(projectId);
 	const { error: listError, loaded } = useConversations();
 	const { mine, elsewhere } = useProjectSessions(projectId);
-	const itemsOf = useSessionItems();
+	const root = useShellStore((s) => s.projects.find((p) => p.id === projectId)?.root_path ?? null);
+	const itemsOf = useSessionItems(root);
 	const { at, on } = useSomeoneAt();
 	const items = itemsOf(mine, withoutThoseInTerminals(own, mine));
 	const { shown, earlier, gone } = useListed(items, at);

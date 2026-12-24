@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { expect, type Page, test } from '@playwright/test';
 import {
+	artifactScan,
 	installTauriMock,
 	MOCK_SEAT_PROJECT,
 	type MockResponses,
@@ -263,3 +264,109 @@ for (const mode of ['dark', 'light']) {
 		await expect(page.getByRole('tab', { name: /round\.ts/ })).toBeVisible();
 	});
 }
+
+const agent = (id: string, title: string, over: object = {}) => ({
+	id,
+	title,
+	spec: { cwd: ROOT, cmd: ['claude'], wrap: { engine: 'claude' } },
+	ptyId: null,
+	mode: 'ephemeral',
+	status: 'exited',
+	wasRunning: false,
+	exitCode: 0,
+	createdAt: 1_760_000_000_000,
+	endedAt: 1_760_000_000_000 + Number(id.replace(/\D/g, '')),
+	owner: { kind: 'sidepane' },
+	...over,
+});
+const talk = (id: string, title: string, state: string, over: object = {}) => ({
+	id,
+	engine_id: 'claude-code',
+	title,
+	cwd: ROOT,
+	project_id: MOCK_SEAT_PROJECT.id,
+	model: null,
+	mode: 'default',
+	state,
+	error: null,
+	started_at: '2026-01-01T10:00:00Z',
+	last_seen_at: '2026-01-01T10:00:00Z',
+	archived_at: null,
+	...over,
+});
+
+for (const mode of ['dark', 'light']) {
+	test(`the sessions, what matters first (${mode})`, async ({ page }, info) => {
+		const tabs = [
+			...[1, 2, 3, 4, 5].map((n) => agent(`old-${n}`, `earlier ${n}`)),
+			agent('away-1', 'claude', { wasRunning: true, status: 'running' }),
+			agent('away-2', 'codex', { wasRunning: true, status: 'running' }),
+		];
+		const bar = await open(
+			page,
+			{
+				seats_list: [],
+				'plugin:sql|select': {
+					__byArg: {
+						key: 'values',
+						values: { '["terminal.tabs"]': [{ value: JSON.stringify(tabs) }] },
+						fallback: [],
+					},
+				},
+				pty_terminal_list: [],
+				settings_read_file: {
+					effective: { workspace: { conversations: true }, engines: { resumeTerminals: false } },
+				},
+				session_list: [
+					talk('c1', 'Tidy the exporter', 'running'),
+					talk('c2', 'Fix login redirect', 'needs_you'),
+					talk('c3', 'Rename the seats table', 'idle', { mode: 'bypassPermissions' }),
+					talk('c4', 'Nightly import', 'failed', { engine_id: 'codex' }),
+				],
+			},
+			mode
+		);
+		const sessions = bar.locator('[data-explorer-section="sessions"]');
+		await expect(sessions.getByText('2 sessions didn’t come back')).toBeVisible();
+		const rows = sessions.locator('[data-list-row]');
+		await expect(rows).toHaveCount(8);
+		for (const [i, words] of [
+			/Fix login redirect.*needs you/,
+			/Nightly import.*failed/,
+			/Tidy the exporter.*working/,
+			/Rename the seats table.*Skip all.*ready/,
+		].entries()) {
+			await expect(rows.nth(i)).toHaveText(words);
+		}
+		await expect(rows.last()).toHaveText('4 earlier');
+		await sessions.scrollIntoViewIfNeeded();
+		await shot(page, `sidebar-sessions-${mode}.png`, info.outputPath('h.png'));
+	});
+}
+
+test('a row stays under the pointer while the list changes', async ({ page }) => {
+	const list = (last: string) => [
+		talk('c1', 'Alpha', 'idle'),
+		talk('c2', 'Beta', 'idle'),
+		talk('c3', 'Gamma', last),
+	];
+	const bar = await open(page, {
+		seats_list: [],
+		// What stands above it must not grow meanwhile, and push it from the pointer.
+		project_artifacts_scan: artifactScan([]),
+		settings_read_file: { effective: { workspace: { conversations: true } } },
+		session_list: list('idle'),
+	});
+	const rows = bar.locator('[data-explorer-section="sessions"] [data-list-row]');
+	const alpha = rows.filter({ hasText: 'Alpha' });
+	await expect(bar.getByText('Nothing built yet')).toBeVisible();
+	await alpha.hover();
+	const place = await alpha.evaluate((el) => [...(el.parentElement?.children ?? [])].indexOf(el));
+	await setMockResponse(page, 'session_list', list('needs_you'));
+	await expect(rows.filter({ hasText: 'Gamma' })).toContainText('needs you', { timeout: 15_000 });
+	expect(await alpha.evaluate((el) => [...(el.parentElement?.children ?? [])].indexOf(el))).toBe(
+		place
+	);
+	await page.getByRole('main').hover();
+	await expect(rows.filter({ hasText: /Alpha|Gamma/ }).first()).toContainText('Gamma');
+});

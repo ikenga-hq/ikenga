@@ -27,6 +27,11 @@ function namesOf(names: readonly string[]): string {
 	return some.length > 0 ? `${some.join(', ')} and ${last}` : (last ?? '');
 }
 
+function freshWords(names: string[], all: boolean): string {
+	const who = all ? (names.length === 1 ? 'It' : 'They') : namesOf(names);
+	return `${who} ${names.length === 1 ? 'has' : 'have'} no conversation to go on with and would start fresh.`;
+}
+
 export function NotBack({
 	tabs,
 	nameOf,
@@ -74,8 +79,7 @@ export function NotBack({
 					</p>
 					<p className="m-0 text-xs text-muted-foreground">
 						{namesOf(away.map(nameOf))} {one ? 'was' : 'were'} open before the restart.
-						{fresh.length > 0 &&
-							` ${namesOf(fresh.map(nameOf))} ${fresh.length === 1 ? 'has' : 'have'} no conversation to go on with and would start fresh.`}
+						{fresh.length > 0 && ` ${freshWords(fresh.map(nameOf), fresh.length === away.length)}`}
 						{lost.length > 0 && ` The folder of ${namesOf(lost.map(nameOf))} isn’t there any more.`}
 					</p>
 				</div>
