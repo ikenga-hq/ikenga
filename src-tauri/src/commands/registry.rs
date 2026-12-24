@@ -436,6 +436,10 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         pkg_webview::pkg_webview_navigate,
         pkg_webview::pkg_webview_set_rect,
         pkg_webview::pkg_webview_clear_session,
+        pkg_webview::pkg_webview_sign_in,
+        pkg_webview::pkg_webview_sign_in_answer,
+        pkg_webview::pkg_webview_sign_in_choose,
+        pkg_webview::pkg_webview_sign_in_start_over,
         // ── activity bar, comments, studio ──────────────────────────────────
         // activity bar pinning
         activity_bar::activity_pins_list,

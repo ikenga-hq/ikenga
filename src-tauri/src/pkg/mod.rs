@@ -47,6 +47,8 @@ pub mod file_watcher;
 #[cfg(feature = "desktop")]
 pub mod http_proxy;
 #[cfg(feature = "desktop")]
+pub mod jars;
+#[cfg(feature = "desktop")]
 pub mod keep_awake;
 #[cfg(feature = "desktop")]
 pub mod kernel;
@@ -73,6 +75,8 @@ pub mod registry;
 // `pkg_settings` table read/upsert + schema-default merge, shared by the
 // desktop `pkg_settings_*` commands and the daemon's RPC arms (WP-19).
 pub mod settings_values;
+#[cfg(feature = "desktop")]
+pub mod sign_in;
 #[cfg(feature = "desktop")]
 pub mod signature;
 pub mod skill_actions;

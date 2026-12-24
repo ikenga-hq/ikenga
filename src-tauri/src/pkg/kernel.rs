@@ -1594,6 +1594,19 @@ pub fn is_visible_under(&self, pkg_id: &str, active_project_id: &str) -> bool {
         Ok(())
     }
 
+    /// The ids of all that are installed, disabled ones too.
+    pub fn installed_ids(&self) -> Result<Vec<String>> {
+        let db = self.db.clone();
+        tauri::async_runtime::block_on(async move {
+            let pool = db.ensure_pool().await.map_err(|e| anyhow!("{e}"))?;
+            Ok(read_install_rows(&pool)
+                .await?
+                .into_iter()
+                .map(|(id, _, _)| id)
+                .collect())
+        })
+    }
+
     /// Boot-time replay: read every enabled `pkg_installed` row, reconstruct
     /// the Package from disk, and replay register against every registry. A
     /// package whose `install_path` is missing or whose manifest no longer

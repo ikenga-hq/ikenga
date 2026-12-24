@@ -23,10 +23,11 @@
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 use crate::commands::db::PaDb;
 use crate::pkg::keep_awake;
+use crate::pkg::sign_in::{can_choose, Choice, SignIns, Wait};
 use crate::pkg::trust;
 use crate::pkg::webview::{emit_if_origin_blocked, run_on_main, PaneRect, WebviewPanesRegistry};
 
@@ -37,7 +38,89 @@ pub struct WebviewPanesState(pub Arc<WebviewPanesRegistry>);
 pub struct PkgWebviewCreateResult {
     /// Opaque kernel-assigned label for the webview (`pkg-<slug>-<pane>`).
     /// FE doesn't need this for normal operation; surfaced for debugging.
-    pub webview_label: String,
+    /// Null when it wasn't created, see `waits`.
+    pub webview_label: Option<String>,
+    /// What the person has to answer first (`pkg_webview_sign_in_answer`).
+    pub waits: Option<Wait>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInChoice {
+    pub choice: Choice,
+    /// False where signing out by itself isn't offered.
+    pub can_choose: bool,
+}
+
+/// The one a page uses that names none.
+const DEFAULT: &str = "default";
+
+fn data_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path().app_data_dir().map_err(|e| e.to_string())
+}
+
+/// Off the main thread: it reads and deletes files, and may wait for them.
+async fn with_sign_ins<R: Send + 'static>(
+    app: &AppHandle,
+    state: &State<'_, WebviewPanesState>,
+    f: impl FnOnce(&SignIns, &std::path::Path) -> R + Send + 'static,
+) -> Result<R, String> {
+    let (panes, base) = (state.0.clone(), data_dir(app)?);
+    tauri::async_runtime::spawn_blocking(move || f(&panes.sign_ins, &base))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn pkg_webview_sign_in(
+    app: AppHandle,
+    state: State<'_, WebviewPanesState>,
+    pkg_id: String,
+) -> Result<SignInChoice, String> {
+    let choice = with_sign_ins(&app, &state, move |s, base| s.choice(base, &pkg_id, DEFAULT));
+    Ok(SignInChoice {
+        choice: choice.await?.map_err(|e| format!("{e:#}"))?,
+        can_choose: can_choose(),
+    })
+}
+
+#[tauri::command]
+pub async fn pkg_webview_sign_in_choose(
+    app: AppHandle,
+    state: State<'_, WebviewPanesState>,
+    pkg_id: String,
+    choice: Choice,
+) -> Result<(), String> {
+    with_sign_ins(&app, &state, move |s, base| {
+        s.choose(base, &pkg_id, DEFAULT, choice)
+    })
+    .await?
+    .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub async fn pkg_webview_sign_in_start_over(
+    app: AppHandle,
+    state: State<'_, WebviewPanesState>,
+) -> Result<(), String> {
+    with_sign_ins(&app, &state, |s, base| s.start_over(base))
+        .await?
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// The answer to a page that `waits`: stay signed in, or start signed out.
+#[tauri::command]
+pub async fn pkg_webview_sign_in_answer(
+    app: AppHandle,
+    state: State<'_, WebviewPanesState>,
+    pkg_id: String,
+    stay: bool,
+) -> Result<(), String> {
+    with_sign_ins(&app, &state, move |s, base| {
+        s.answer(base, &pkg_id, DEFAULT, stay)
+    })
+    .await?
+    .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -67,6 +150,19 @@ pub async fn pkg_webview_create(
         },
         Err(e) => log::warn!("[pkg_webview] `{pkg_id}` origin grants: no db pool: {e}"),
     }
+    let jar = (
+        pkg_id.clone(),
+        partition.clone().unwrap_or_else(|| DEFAULT.to_string()),
+    );
+    let waits = with_sign_ins(&app, &state, move |s, base| {
+        s.before_page(base, &jar.0, &jar.1)
+    });
+    if let Some(waits) = waits.await? {
+        return Ok(PkgWebviewCreateResult {
+            webview_label: None,
+            waits: Some(waits),
+        });
+    }
     let panes = state.0.clone();
     let app_for_main = app.clone();
     let parent_label = calling_window.label().to_string();
@@ -89,7 +185,10 @@ pub async fn pkg_webview_create(
         emit_if_origin_blocked(&app, &pkg_id_evt, &pane_id_evt, &e);
         format!("{e:#}")
     })?;
-    Ok(PkgWebviewCreateResult { webview_label })
+    Ok(PkgWebviewCreateResult {
+        webview_label: Some(webview_label),
+        waits: None,
+    })
 }
 
 #[tauri::command]
@@ -171,12 +270,19 @@ pub async fn pkg_webview_set_rect(
 
 #[tauri::command]
 pub async fn pkg_webview_clear_session(
+    app: AppHandle,
     state: State<'_, WebviewPanesState>,
     pkg_id: String,
     pane_id: String,
 ) -> Result<(), String> {
     let panes = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || panes.clear_session(&pkg_id, &pane_id))
+    let base = data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if panes.sign_ins.sign_out_unopened(&base, &pkg_id, DEFAULT)? {
+            return Ok(());
+        }
+        panes.clear_session(&pkg_id, &pane_id)
+    })
         .await
         .map_err(|e| format!("{e}"))?
         .map_err(|e| format!("{e:#}"))

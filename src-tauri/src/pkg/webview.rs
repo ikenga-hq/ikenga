@@ -56,7 +56,7 @@
 //! restart picks up the same cookies, localStorage, etc.
 //!
 //! - **Linux + Windows**: `data_directory(PathBuf)`. Path:
-//!   `app_data_dir/webjars/<pkg-slug>/<partition>/`.
+//!   `app_data_dir/webjars/<folder of the pkg>/<partition>/` (`jars.rs`).
 //! - **macOS 14+ WKWebView**: `data_store_identifier([u8; 16])` derived
 //!   from `sha256(pkg_id || '/' || partition_name)[..16]`.
 //!
@@ -292,6 +292,8 @@ pub struct WebviewPanesRegistry {
     /// `trust::WEBVIEW_ORIGIN_SCOPE_KIND` rows and re-seeded by
     /// `pkg_webview_create`; cleared on unregister.
     granted_origins: RwLock<HashMap<String, HashSet<String>>>,
+    /// Whether each page stays signed in.
+    pub sign_ins: super::sign_in::SignIns,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -499,7 +501,8 @@ impl WebviewPanesRegistry {
             }));
         }
 
-        let data_dir = partition_dir(app, pkg_id, partition)?;
+        let base = app.path().app_data_dir().context("app_data_dir")?;
+        let data_dir = self.sign_ins.folders.own(&base, pkg_id, partition)?;
         std::fs::create_dir_all(&data_dir)
             .with_context(|| format!("create webview data dir {}", data_dir.display()))?;
 
@@ -677,31 +680,6 @@ impl WebviewPanesRegistry {
         wait_until("it is still there", || {
             Ok(page.surface.cookie_names()?.is_empty())
         })
-    }
-
-    pub fn cleanup_clear_on_exit(&self, app: &AppHandle) {
-        // macOS: We cannot easily wipe WKWebView data store for a specific identifier without the webview running.
-        // For now, we rely on the fact that WKWebView stores its data in the app's Library/WebKit directory,
-        // but since we can't target the exact `clear-on-exit` partition easily without the webview, we only
-        // clear the Linux/Windows data directories here.
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        {
-            if let Ok(app_data) = app.path().app_data_dir() {
-                let webjars_dir = app_data.join("webjars");
-                if let Ok(entries) = std::fs::read_dir(&webjars_dir) {
-                    for entry in entries.flatten() {
-                        let clear_on_exit_dir = entry.path().join("clear-on-exit");
-                        if std::fs::metadata(&clear_on_exit_dir).is_ok() {
-                            if let Err(e) = std::fs::remove_dir_all(&clear_on_exit_dir) {
-                                log::warn!("[pkg_webview] failed to wipe clear-on-exit dir {}: {e}", clear_on_exit_dir.display());
-                            } else {
-                                log::info!("[pkg_webview] wiped clear-on-exit partition at {}", clear_on_exit_dir.display());
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 
     pub fn is_paused(&self, pkg_id: &str, pane_id: &str) -> Result<bool> {
@@ -935,6 +913,7 @@ impl Registry for WebviewPanesRegistry {
     }
 
     fn register(&self, pkg: &Package) -> Result<()> {
+        self.sign_ins.folders.add(&pkg.manifest.id);
         let cap = pkg
             .manifest
             .capabilities
@@ -1164,26 +1143,6 @@ fn webview_label(pkg_id: &str, pane_id: &str) -> String {
     format!("pkg-{pkg_slug}-{pane_slug}")
 }
 
-fn partition_dir(app: &AppHandle, pkg_id: &str, partition: &str) -> Result<PathBuf> {
-    let base = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| anyhow!("app_data_dir: {e}"))?;
-    jar_dir(&base, pkg_id, partition)
-}
-
-/// Where a page's data is kept, always a folder of the package's own: it is
-/// written to and deleted, so neither name may lead anywhere else.
-fn jar_dir(base: &std::path::Path, pkg_id: &str, partition: &str) -> Result<PathBuf> {
-    let pkg_slug = pkg_id.replace('.', "-");
-    for name in [pkg_slug.as_str(), partition] {
-        if name.trim_matches(['.', ' ']).is_empty() || name.contains(['/', '\\', ':', '\0']) {
-            return Err(anyhow!("`{name}` can't be used as the name of a partition"));
-        }
-    }
-    Ok(base.join("webjars").join(pkg_slug).join(partition))
-}
-
 /// Hop to the GTK / NSApplication main thread and run `f` there, awaiting
 /// its result. All `WebviewPanesRegistry` methods that touch Tauri builder
 /// APIs (`build`, `set_position`, `set_size`, `webview.eval`, `webview.close`,
@@ -1215,20 +1174,6 @@ where
 
 #[cfg(test)]
 mod origin_tests {
-    #[test]
-    fn a_page_keeps_its_data_in_a_folder_of_its_package() {
-        let base = std::path::Path::new("/data");
-        assert_eq!(
-            super::jar_dir(base, "com.x.portal", "default").unwrap(),
-            base.join("webjars").join("com-x-portal").join("default")
-        );
-        assert!(super::jar_dir(base, "com.x.portal", "me@label.com").is_ok());
-        for bad in ["", ".", "..", ". .", "../other", "/etc", "a/b", "a\\b", "C:", "a\0b"] {
-            assert!(super::jar_dir(base, "com.x.portal", bad).is_err(), "{bad:?}");
-        }
-        assert!(super::jar_dir(base, "a/../b", "default").is_err());
-    }
-
     use super::{
         normalize_grant_origin, origin_allowed, origin_matches, OriginBlocked,
         WebviewPanesRegistry,
