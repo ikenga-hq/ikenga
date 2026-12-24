@@ -35,6 +35,12 @@ fn is_secret(field: &SettingsField) -> bool {
     field.field_type == "secret"
 }
 
+/// Whether the stored value of `key` may be given out: a field the package
+/// declares, and no secret.
+pub fn is_given(schema: &[SettingsField], key: &str) -> bool {
+    schema.iter().any(|f| f.key == key && !is_secret(f))
+}
+
 /// What `schema` alone says: its fields, each with its default. No stored row
 /// is read. A secret field is in the schema and never among the values.
 pub fn declared(pkg_id: String, schema: Option<Vec<SettingsField>>) -> PkgSettingsSnapshot {
