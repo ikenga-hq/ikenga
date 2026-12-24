@@ -6,6 +6,7 @@
 
 import { create } from 'zustand';
 import { debounce, loadLayoutState, saveLayoutState } from '@/lib/layout-state';
+import { pathKey } from '@/lib/paths/spelling';
 import { useShellStore } from './shell-store';
 
 export const STORAGE_KEY = 'files.explorer.v1';
@@ -42,9 +43,6 @@ export interface FilesState {
 	 * Lazy expansion still applies — toggling this on does NOT auto-expand the
 	 * dirs, so it stays cheap until the user clicks one. Default off. */
 	showIgnored: boolean;
-	/** Per-root search query. Transient — not persisted. Empty/missing means
-	 *  no filter is active for that root. */
-	queries: Record<string, string>;
 	/** The single root section currently expanded (accordion). `null` = all
 	 *  collapsed. Persisted. Inner-folder state lives in `expanded` (keyed by
 	 *  absolute path), so switching roots preserves each root's prior tree. */
@@ -62,7 +60,6 @@ export interface FilesState {
 	setShowIgnored: (b: boolean) => void;
 	toggleShowHidden: () => void;
 	toggleShowIgnored: () => void;
-	setQuery: (rootPath: string, query: string) => void;
 	/** Set which root section is expanded (accordion). `null` collapses all. */
 	setExpandedRoot: (rootPath: string | null) => void;
 	/** Toggle a root: open it, or collapse it if it's already the open one. */
@@ -126,7 +123,6 @@ export const useFilesStore = create<FilesState>((set, get) => ({
 	scrollTop: 0,
 	showHidden: false,
 	showIgnored: false,
-	queries: {},
 	expandedRoot: null,
 	hydrated: false,
 
@@ -159,7 +155,6 @@ export const useFilesStore = create<FilesState>((set, get) => ({
 			scrollTop: target.scrollTop ?? 0,
 			showHidden: target.showHidden ?? false,
 			showIgnored: target.showIgnored ?? false,
-			queries: {},
 			expandedRoot: target.expandedRoot ?? null,
 			hydrated: true,
 		});
@@ -187,7 +182,6 @@ export const useFilesStore = create<FilesState>((set, get) => ({
 			scrollTop: target.scrollTop ?? 0,
 			showHidden: target.showHidden ?? false,
 			showIgnored: target.showIgnored ?? false,
-			queries: {},
 			expandedRoot: target.expandedRoot ?? null,
 		});
 
@@ -250,15 +244,6 @@ export const useFilesStore = create<FilesState>((set, get) => ({
 		persistCurrent(get);
 	},
 
-	setQuery: (rootPath, query) => {
-		const cur = get().queries;
-		if ((cur[rootPath] ?? '') === query) return;
-		const next = { ...cur };
-		if (query === '') delete next[rootPath];
-		else next[rootPath] = query;
-		set({ queries: next });
-	},
-
 	setExpandedRoot: (rootPath) => {
 		if (get().expandedRoot === rootPath) return;
 		set({ expandedRoot: rootPath });
@@ -285,9 +270,9 @@ export const useFilesStore = create<FilesState>((set, get) => ({
 			if (next.delete(p)) changed = true;
 			// also prune descendants — if `p` was a directory, anything under it
 			// is now stale.
-			const prefix = p.endsWith('/') ? p : `${p}/`;
+			const prefix = `${pathKey(p).replace(/\/+$/, '')}/`;
 			for (const e of cur) {
-				if (e.startsWith(prefix) && next.delete(e)) changed = true;
+				if (pathKey(e).startsWith(prefix) && next.delete(e)) changed = true;
 			}
 		}
 		if (!changed) return;

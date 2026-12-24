@@ -1,7 +1,9 @@
 import { useRef, useCallback, type KeyboardEvent } from 'react';
 import { useCommands } from '@/lib/keymap/dispatcher';
 import { useShellStore } from '@/lib/shell/shell-store';
+import { useFindStore } from '@/lib/shell/find-store';
 import { ExplorerHeader } from './explorer-header';
+import { FindBox, FindResults } from './find';
 import { builtInSections } from './section-registry';
 import { SectionFrame } from './section-frame';
 
@@ -195,6 +197,10 @@ export function Explorer({ only }: { only?: string } = {}) {
 		}
 	};
 
+	const finding = useFindStore((s) => s.text !== '') && !only;
+	/** The first one found; without a search, the first row there is. */
+	const foundRow = () => getVisibleRows()[0];
+
 	const context = { projectId: activeProjectId };
 	const regionLabel = only
 		? `${builtInSections.find((d) => d.id === only)?.title ?? only} section`
@@ -203,6 +209,7 @@ export function Explorer({ only }: { only?: string } = {}) {
 	return (
 		<div className="flex flex-col h-full bg-background text-foreground">
 			{!only && <ExplorerHeader />}
+			{!only && <FindBox onDown={() => foundRow()?.focus()} onOpen={() => foundRow()?.click()} />}
 			<div
 				className="flex-1 overflow-y-auto focus:outline-none"
 				ref={containerRef}
@@ -211,6 +218,9 @@ export function Explorer({ only }: { only?: string } = {}) {
 				role="region"
 				aria-label={regionLabel}
 			>
+				{finding && <FindResults />}
+				{/* Kept behind what is found, so they come back as they were. */}
+				<div hidden={finding}>
 				{visibleSections.map((sec, idx) => {
 					const def = builtInSections.find((d) => d.id === sec.id);
 					if (!def) return null;
@@ -247,6 +257,7 @@ export function Explorer({ only }: { only?: string } = {}) {
 						</SectionFrame>
 					);
 				})}
+				</div>
 			</div>
 		</div>
 	);

@@ -34,6 +34,8 @@ pub const DEFAULT_SEARCH_LIMIT: usize = 500;
 #[derive(Serialize)]
 pub struct FsSearchResult {
     pub matches: Vec<String>,
+    /// Those of `matches` that are folders.
+    pub folders: Vec<String>,
     pub truncated: bool,
 }
 
@@ -381,6 +383,7 @@ pub async fn search_skipping(
     if needle.is_empty() {
         return Ok(FsSearchResult {
             matches: Vec::new(),
+            folders: Vec::new(),
             truncated: false,
         });
     }
@@ -388,6 +391,7 @@ pub async fn search_skipping(
 
     tokio::task::spawn_blocking(move || {
         let mut matches: Vec<String> = Vec::new();
+        let mut folders: Vec<String> = Vec::new();
         let mut truncated = false;
         let mut stack: Vec<PathBuf> = vec![resolved];
 
@@ -418,10 +422,18 @@ pub async fn search_skipping(
                     continue;
                 }
                 if name.to_lowercase().contains(&needle) {
-                    matches.push(entry.path().to_string_lossy().to_string());
+                    let path = entry.path().to_string_lossy().to_string();
+                    if is_dir {
+                        folders.push(path.clone());
+                    }
+                    matches.push(path);
                     if matches.len() >= cap {
                         truncated = true;
-                        return FsSearchResult { matches, truncated };
+                        return FsSearchResult {
+                            matches,
+                            folders,
+                            truncated,
+                        };
                     }
                 }
                 if is_dir {
@@ -429,7 +441,11 @@ pub async fn search_skipping(
                 }
             }
         }
-        FsSearchResult { matches, truncated }
+        FsSearchResult {
+            matches,
+            folders,
+            truncated,
+        }
     })
     .await
     .map_err(|e| format!("search join failed: {e}"))

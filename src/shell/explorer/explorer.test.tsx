@@ -49,8 +49,6 @@ vi.mock('@/lib/shell/files-store', () => {
 		expandedRoot: null,
 		setExpandedRoot: vi.fn(),
 		expanded: new Set(),
-		queries: {},
-		setQuery: vi.fn(),
 		toggleRoot: vi.fn(),
 		showHidden: false,
 		showIgnored: false,

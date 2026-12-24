@@ -11,23 +11,19 @@ import {
 	RefreshCw,
 	Pencil,
 	Trash2,
-	Search,
-	X,
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { useFilesStore } from '@/lib/shell/files-store';
 import { usePaneStore } from '@/lib/panes/pane-store';
-import { fsList, fsRootsList, type FileEntry } from '@/lib/tauri-cmd';
-import { currentShare, isRemoteWebSession } from '@/lib/transport';
-import { homeDir } from '@/lib/transport/path-shim';
-import { isDefaultProject } from '@/lib/ngwa/use-store-install';
-import { accessStatus } from '@/lib/access/client';
-import { askForFoldersCopy, isAbsoluteServerPath } from '@/lib/fs-allowlist';
+import { fsList, type FileEntry } from '@/lib/tauri-cmd';
+import { currentShare } from '@/lib/transport';
+import { askForFoldersCopy } from '@/lib/fs-allowlist';
 import {
 	type CreateKind,
 	SAVE_OR_DISCARD_FIRST,
 	TRASH_UNAVAILABLE_MESSAGE,
+	baseName,
 	createFile,
 	createFolder,
 	dirOf,
@@ -62,7 +58,10 @@ import { copyText } from '@/lib/clipboard';
 import { downloadLabel, downloadWithFeedback } from '@/viewer/chrome/download-file';
 import { requestShareFile, useCanShareFile } from '@/shell/people/share-file';
 import { sharedArtifactEntry } from '@/shell/people/share-landing';
-import { useFileSearch } from './use-file-search';
+import { useFindStore } from '@/lib/shell/find-store';
+import { pathKey } from '@/lib/paths/spelling';
+import { inTree, partsUnder } from './tree-paths';
+import { useProjectRoots } from './use-project-roots';
 import { useFolderWatch } from './use-folder-watch';
 
 // Folders we never auto-list by default. The dot-file filter already catches
@@ -101,11 +100,6 @@ function sortEntries(list: FileEntry[], opts: SortOptions): FileEntry[] {
 	return filtered;
 }
 
-function parentOf(p: string): string {
-	const idx = p.lastIndexOf('/');
-	return idx > 0 ? p.slice(0, idx) : p;
-}
-
 function stripTrailingSlash(p: string): string {
 	return p.length > 1 ? p.replace(/\/+$/, '') : p;
 }
@@ -141,8 +135,7 @@ function isFileDrag(e: React.DragEvent): boolean {
 
 /** The path of `p` relative to `root`, for the Move… input. */
 function relativeTo(root: string, p: string): string {
-	const r = stripTrailingSlash(root);
-	return p.startsWith(`${r}/`) ? p.slice(r.length + 1) : p;
+	return partsUnder(root, p)?.join('/') ?? p;
 }
 
 /** After a rename or move: drop the old path from the tree state and refresh
@@ -154,7 +147,7 @@ function refreshAfterMove(
 	prune: (paths: string[]) => void
 ) {
 	prune([from]);
-	void qc.invalidateQueries({ queryKey: queryKeys.fs.list(parentOf(from)) });
+	void qc.invalidateQueries({ queryKey: queryKeys.fs.list(dirOf(from)) });
 	if (dirOf(to) !== dirOf(from)) {
 		void qc.invalidateQueries({ queryKey: queryKeys.fs.list(dirOf(to)) });
 	}
@@ -284,42 +277,17 @@ function openTerminalAt(cwd: string, splitMode?: SplitMode) {
 	}
 }
 
-// Build the visible set for a per-root search: every matched path plus every
-// directory between it and the root (exclusive). Anything in this set is
-// rendered; dirs in this set auto-expand without touching the persisted
-// `expanded` state.
-function buildMatchSet(matches: readonly string[], rootPath: string): Set<string> {
-	const set = new Set<string>();
-	const rootWithSlash = rootPath.endsWith('/') ? rootPath : `${rootPath}/`;
-	for (const m of matches) {
-		if (!m.startsWith(rootWithSlash)) continue;
-		set.add(m);
-		let cur = m;
-		while (true) {
-			const idx = cur.lastIndexOf('/');
-			if (idx <= 0) break;
-			cur = cur.slice(0, idx);
-			if (cur === rootPath || !cur.startsWith(rootWithSlash)) break;
-			set.add(cur);
-		}
-	}
-	return set;
-}
-
 interface TreeNodeProps {
 	entry: FileEntry;
 	depth: number;
 	/** The section root this row sits under — what a Move… path is relative to. */
 	rootPath: string;
-	/** When provided, the tree is in search-filter mode: only entries whose
-	 *  path is in `filter` render, and directories in `filter` auto-expand
-	 *  (without writing to the persisted `expanded` set). */
-	filter?: Set<string>;
+	/** Among search results: the folder it is in, beside the name. */
+	where?: string;
 }
 
-function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
-	const persistedExpanded = useFilesStore((s) => s.expanded.has(entry.path));
-	const expanded = filter ? filter.has(entry.path) && entry.isDir : persistedExpanded;
+export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
+	const expanded = useFilesStore((s) => s.expanded.has(entry.path));
 	const isSelected = useFilesStore((s) => s.selectedPath === entry.path);
 	const toggle = useFilesStore((s) => s.toggle);
 	const expand = useFilesStore((s) => s.expand);
@@ -428,11 +396,12 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 			return;
 		}
 		try {
-			const to = await renameEntry(
+			const now = await renameEntry(
 				entry.path,
 				next,
 				renaming === 'move' ? stripTrailingSlash(rootPath) : undefined
 			);
+			const to = inTree(rootPath, now)?.path ?? now;
 			setRenaming(false);
 			setActionError(null);
 			refreshAfterMove(qc, entry.path, to, prune);
@@ -444,7 +413,7 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 
 	// Drag a row onto a folder (or onto a file, meaning its folder) to move it
 	// there (F2). Same checks as Move….
-	const dropDir = entry.isDir ? stripTrailingSlash(entry.path) : parentOf(entry.path);
+	const dropDir = entry.isDir ? stripTrailingSlash(entry.path) : dirOf(entry.path);
 	const onDragStart = useCallback(
 		(e: React.DragEvent) => {
 			if (renaming) return;
@@ -470,7 +439,8 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 			const from = e.dataTransfer.getData(FILE_DRAG_MIME);
 			if (!from || dirOf(from) === dropDir) return;
 			try {
-				const to = await moveEntry(from, dropDir);
+				const now = await moveEntry(from, dropDir);
+				const to = inTree(rootPath, now)?.path ?? now;
 				setActionError(null);
 				if (entry.isDir) expand(entry.path);
 				refreshAfterMove(qc, from, to, prune);
@@ -479,7 +449,7 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 				setActionError(errorText(err));
 			}
 		},
-		[dropDir, entry.isDir, entry.path, expand, qc, prune, setSelected]
+		[dropDir, entry.isDir, entry.path, rootPath, expand, qc, prune, setSelected]
 	);
 
 	const handleDelete = useCallback(async () => {
@@ -498,7 +468,7 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 			await trashEntry(entry.path);
 			setActionError(null);
 			prune([entry.path]);
-			void qc.invalidateQueries({ queryKey: queryKeys.fs.list(parentOf(entry.path)) });
+			void qc.invalidateQueries({ queryKey: queryKeys.fs.list(dirOf(entry.path)) });
 			void qc.invalidateQueries({ queryKey: FS_SEARCH_PREFIX });
 		} catch (err) {
 			setActionError(errorText(err));
@@ -511,10 +481,15 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 		(kind: CreateKind) => {
 			setActionError(null);
 			if (entry.isDir) expand(entry.path);
-			const dir = entry.isDir ? entry.path : parentOf(entry.path);
+			else if (where !== undefined) {
+				// The folder it will be in isn't among the results.
+				useFindStore.getState().clear();
+				usePaneStore.getState().revealPath(entry.path);
+			}
+			const dir = entry.isDir ? entry.path : dirOf(entry.path);
 			usePendingCreate.getState().begin(stripTrailingSlash(dir), kind);
 		},
-		[entry.isDir, entry.path, expand]
+		[entry.isDir, entry.path, expand, where]
 	);
 
 	const handleRefresh = useCallback(() => {
@@ -533,14 +508,14 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 			: String(childrenQuery.error)
 		: null;
 
-	const terminalCwd = entry.isDir ? entry.path : parentOf(entry.path);
+	const terminalCwd = entry.isDir ? entry.path : dirOf(entry.path);
 	const copyPath = useCallback(() => {
 		void copyText(entry.path);
 	}, [entry.path]);
 
 	const { data: gitStatus } = useGitStatus();
-	const fileGitStatus = entry.isDir ? undefined : gitStatus?.files.get(entry.path);
-	const isDirtyFolder = entry.isDir ? gitStatus?.dirtyFolders.has(entry.path) : false;
+	const fileGitStatus = entry.isDir ? undefined : gitStatus?.files.get(pathKey(entry.path));
+	const isDirtyFolder = entry.isDir ? gitStatus?.dirtyFolders.has(pathKey(entry.path)) : false;
 
 	// The `files` menu (G-ACTIONS §1.3) — resolved only while this row's menu
 	// is open (`EffectiveContextMenu`). The target is this row: a placement
@@ -561,6 +536,10 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 		'open-below': () => openArtifactInSplit(entry.path, 'bottom'),
 		'pin-sidebar': () => setPinOpen(true),
 		'files.open-as-artifact-grid': () => void openArtifactGrid(activeProjectId, entry.path),
+		'files.find-in-folder': () => {
+			keepFocusOnMenuClose.current = true;
+			useFindStore.getState().findIn(stripTrailingSlash(entry.path));
+		},
 		'open-terminal-here': () => openTerminalAt(terminalCwd),
 		'open-terminal-side': () => openTerminalAt(terminalCwd, 'right'),
 		'open-terminal-below': () => openTerminalAt(terminalCwd, 'bottom'),
@@ -675,7 +654,10 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 								className="w-full min-w-0 rounded border border-border bg-background px-1 py-0 text-xs text-foreground outline-none focus:border-ring"
 							/>
 						) : (
-							<FileName name={entry.name} className="flex-1" />
+							<FileName name={entry.name} className={where ? 'max-w-[70%] shrink-0' : 'flex-1'} />
+						)}
+						{!renaming && where && (
+							<span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{where}</span>
 						)}
 						{isDirtyFolder && (
 							<span className="flex shrink-0 items-center" title="Holds changed files">
@@ -739,17 +721,9 @@ function TreeNode({ entry, depth, rootPath, filter }: TreeNodeProps) {
 						</div>
 					)}
 					{pendingCreate && <CreateEntryRow dir={entry.path} kind={pendingCreate} depth={depth + 1} />}
-					{children
-						?.filter((child) => !filter || filter.has(child.path))
-						.map((child) => (
-							<TreeNode
-								key={child.path}
-								entry={child}
-								depth={depth + 1}
-								rootPath={rootPath}
-								filter={filter}
-							/>
-						))}
+					{children?.map((child) => (
+						<TreeNode key={child.path} entry={child} depth={depth + 1} rootPath={rootPath} />
+					))}
 					{children && children.length === 0 && !error && !pendingCreate && (
 						<div
 							className="px-2 py-1 text-xs text-muted-foreground italic"
@@ -779,8 +753,6 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 	const qc = useQueryClient();
 	const showHidden = useFilesStore((s) => s.showHidden);
 	const showIgnored = useFilesStore((s) => s.showIgnored);
-	const storedQuery = useFilesStore((s) => s.queries[rootPath] ?? '');
-	const setQuery = useFilesStore((s) => s.setQuery);
 	const toggleRoot = useFilesStore((s) => s.toggleRoot);
 	const pendingCreate = usePendingCreate((s) =>
 		s.pending && s.pending.dir === stripTrailingSlash(rootPath) ? s.pending.kind : null
@@ -807,7 +779,8 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 			const dir = stripTrailingSlash(rootPath);
 			if (!from || dirOf(from) === dir) return;
 			try {
-				const to = await moveEntry(from, dir);
+				const now = await moveEntry(from, dir);
+				const to = inTree(rootPath, now)?.path ?? now;
 				setDropError(null);
 				refreshAfterMove(qc, from, to, prune);
 				setSelected(to);
@@ -817,21 +790,6 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 		},
 		[rootPath, qc, prune, setSelected]
 	);
-
-	// Local input value tracks every keystroke; the store (and therefore the
-	// search query key) is updated on a 200ms debounce so we don't fire one
-	// `fs_search` per keystroke.
-	const [inputValue, setInputValue] = useState(storedQuery);
-	const debounceRef = useRef<number | null>(null);
-	useEffect(() => {
-		if (debounceRef.current !== null) window.clearTimeout(debounceRef.current);
-		debounceRef.current = window.setTimeout(() => {
-			setQuery(rootPath, inputValue.trim());
-		}, 200);
-		return () => {
-			if (debounceRef.current !== null) window.clearTimeout(debounceRef.current);
-		};
-	}, [inputValue, rootPath, setQuery]);
 
 	const selectSorted = useMemo(
 		() => (list: FileEntry[]) => sortEntries(list, { showHidden, showIgnored }),
@@ -851,33 +809,12 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 	// Once it could be read: a folder that is allowed only now is watched too.
 	useFolderWatch(rootPath, isOpen && !sharedFile && rootQuery.data !== undefined);
 
-	const searchActive = storedQuery.length > 0 && !sharedFile;
-	const searchQuery = useFileSearch(rootPath, storedQuery, {
-		showHidden,
-		showIgnored,
-		enabled: searchActive && isOpen,
-	});
+	const reload = useCallback(
+		() => void qc.invalidateQueries({ queryKey: queryKeys.fs.list(rootPath) }),
+		[qc, rootPath]
+	);
 
-	const matchSet = useMemo(() => {
-		if (!searchActive || !searchQuery.data) return null;
-		return buildMatchSet(searchQuery.data.matches, rootPath);
-	}, [searchActive, searchQuery.data, rootPath]);
-
-	const reload = useCallback(() => {
-		void qc.invalidateQueries({ queryKey: queryKeys.fs.list(rootPath) });
-		if (searchActive) {
-			void qc.invalidateQueries({
-				queryKey: queryKeys.fs.search(rootPath, storedQuery, showHidden, showIgnored),
-			});
-		}
-	}, [qc, rootPath, searchActive, storedQuery, showHidden, showIgnored]);
-
-	const clearSearch = useCallback(() => {
-		setInputValue('');
-		setQuery(rootPath, '');
-	}, [rootPath, setQuery]);
-
-	const displayName = rootPath.replace(/^.+\//, '') || rootPath;
+	const displayName = baseName(rootPath) || rootPath;
 	const error = rootQuery.error
 		? rootQuery.error instanceof Error
 			? rootQuery.error.message
@@ -887,18 +824,6 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 		() => (sharedFile ? [sharedFile] : rootQuery.data),
 		[sharedFile, rootQuery.data]
 	);
-
-	const visibleEntries = useMemo(() => {
-		if (!entries) return entries;
-		if (!matchSet) return entries;
-		return entries.filter((e) => matchSet.has(e.path));
-	}, [entries, matchSet]);
-
-	const searchError = searchQuery.error
-		? searchQuery.error instanceof Error
-			? searchQuery.error.message
-			: String(searchQuery.error)
-		: null;
 
 	return (
 		<>
@@ -929,14 +854,6 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 					<span className="truncate text-[13px] font-medium">
 						{displayName}
 					</span>
-					{!isOpen && searchActive && (
-						<span
-							className="ml-1 rounded bg-accent px-1 text-xs font-medium normal-case tracking-normal text-accent-foreground"
-							title={`Search active: "${storedQuery}"`}
-						>
-							search
-						</span>
-					)}
 				</button>
 				{isOpen && (
 					<div className="flex shrink-0 items-center gap-0.5">
@@ -978,47 +895,6 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 					onDragOver={onRootDragOver}
 					onDrop={(e) => void onRootDrop(e)}
 				>
-					<div className="relative border-b border-border bg-background px-2 py-1">
-						<Search className="pointer-events-none absolute left-3.5 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
-						<input
-							type="text"
-							value={inputValue}
-							onChange={(e) => setInputValue(e.target.value)}
-							onKeyDown={(e) => {
-								if (e.key === 'Escape' && inputValue) {
-									e.preventDefault();
-									e.stopPropagation();
-									clearSearch();
-								}
-							}}
-							placeholder={`Search ${displayName}…`}
-							className="h-6 w-full rounded border border-border bg-background pl-6 pr-6 text-xs text-foreground placeholder:text-muted-foreground outline-none focus:border-ring"
-						/>
-						{inputValue && (
-							<button
-								type="button"
-								onClick={clearSearch}
-								className="absolute right-3 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-								title="Clear search"
-								aria-label="Clear search"
-							>
-								<X className="h-3 w-3" />
-							</button>
-						)}
-					</div>
-					{searchActive && searchQuery.data?.truncated && (
-						<div className="px-3 py-1 text-xs text-muted-foreground italic">
-							Showing first {searchQuery.data.matches.length} matches — refine your query.
-						</div>
-					)}
-					{searchError && (
-						<div className="flex items-start gap-1 px-3 py-1 text-xs text-destructive">
-							<AlertCircle className="h-3 w-3 shrink-0 mt-0.5" />
-							<span className="break-all" title={searchError}>
-								{searchError}
-							</span>
-						</div>
-					)}
 					{error &&
 						(isFolderRefusal(error) ? (
 							<FolderRefused folder={rootPath} />
@@ -1033,12 +909,6 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 					{!entries && !error && (
 						<div className="px-3 py-1 text-xs text-muted-foreground italic">loading…</div>
 					)}
-					{searchActive && searchQuery.isFetching && !searchQuery.data && (
-						<div className="px-3 py-1 text-xs text-muted-foreground italic">searching…</div>
-					)}
-					{searchActive && matchSet && matchSet.size === 0 && (
-						<div className="px-3 py-1 text-xs text-muted-foreground italic">No matches.</div>
-					)}
 					{dropError && (
 						<div role="alert" className="flex items-start gap-1 px-3 py-1 text-xs text-destructive">
 							<AlertCircle className="h-3 w-3 shrink-0 mt-0.5" />
@@ -1048,14 +918,8 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 						</div>
 					)}
 					{pendingCreate && <CreateEntryRow dir={rootPath} kind={pendingCreate} depth={0} />}
-					{visibleEntries?.map((entry) => (
-						<TreeNode
-							key={entry.path}
-							entry={entry}
-							depth={0}
-							rootPath={rootPath}
-							filter={matchSet ?? undefined}
-						/>
+					{entries?.map((entry) => (
+						<TreeNode key={entry.path} entry={entry} depth={0} rootPath={rootPath} />
 					))}
 				</div>
 			)}
@@ -1148,65 +1012,14 @@ export function GitProblem() {
 
 export function FilesSection(_ctx: { projectId: string }) {
 	const activeProject = useShellStore((s) => s.activeProject);
-	const isRemote = isRemoteWebSession();
-	const isDefault = isDefaultProject(activeProject?.id);
-	const hasNoRoot = !activeProject?.root_path;
-	const shouldFallbackToHome = isRemote && isDefault && hasNoRoot;
-
-	const { data: homePath, isLoading: homeLoading } = useQuery({
-		queryKey: ['fs', 'home'],
-		queryFn: homeDir,
-		enabled: shouldFallbackToHome,
-		staleTime: Number.POSITIVE_INFINITY,
-	});
-
-	const { data: allowlist, isLoading: allowlistLoading } = useQuery({
-		queryKey: ['fs', 'roots-list'],
-		queryFn: () => fsRootsList(),
-		enabled: shouldFallbackToHome,
-		staleTime: 30_000,
-	});
-
-	const { data: status } = useQuery({
-		queryKey: ['access', 'status'],
-		queryFn: accessStatus,
-		enabled: shouldFallbackToHome,
-		staleTime: 60_000,
-	});
-
-	const effectiveHome = useMemo(() => {
-		if (!shouldFallbackToHome) return null;
-		if (homePath && homePath !== '~' && isAbsoluteServerPath(homePath)) {
-			return homePath;
-		}
-		if (allowlist && allowlist.length > 0 && isAbsoluteServerPath(allowlist[0])) {
-			return allowlist[0];
-		}
-		return null;
-	}, [shouldFallbackToHome, homePath, allowlist]);
-
-	const isAllowed = useMemo(() => {
-		if (!shouldFallbackToHome || !effectiveHome) return false;
-		if (!allowlist || allowlist.length === 0) return false;
-		const target = stripTrailingSlash(effectiveHome);
-		return allowlist.some((root) => {
-			const r = stripTrailingSlash(root);
-			return target === r || target.startsWith(`${r}/`);
-		});
-	}, [shouldFallbackToHome, effectiveHome, allowlist]);
-
-	const roots = useMemo(() => {
-		const list: string[] = [];
-		if (activeProject?.root_path) {
-			list.push(activeProject.root_path);
-		} else if (shouldFallbackToHome && effectiveHome && isAllowed) {
-			list.push(effectiveHome);
-		}
-		for (const r of activeProject?.extra_roots ?? []) {
-			if (!list.includes(r)) list.push(r);
-		}
-		return list;
-	}, [activeProject?.root_path, activeProject?.extra_roots, shouldFallbackToHome, effectiveHome, isAllowed]);
+	const {
+		roots,
+		shouldFallbackToHome,
+		loading: rootsLoading,
+		effectiveHome,
+		isAllowed,
+		status,
+	} = useProjectRoots();
 
 	const hydrated = useFilesStore((s) => s.hydrated);
 	const hydrate = useFilesStore((s) => s.hydrate);
@@ -1255,20 +1068,13 @@ export function FilesSection(_ctx: { projectId: string }) {
 		if (!revealRequest || lastRevealNonce.current === revealRequest.nonce) return;
 		lastRevealNonce.current = revealRequest.nonce;
 		const { path } = revealRequest;
-		const root = roots.find(
-			(r) => path === r || path.startsWith(r.endsWith('/') ? r : `${r}/`)
-		);
-		if (!root) return;
-		// Ancestor dirs strictly between the root and the file. The root section's
-		// expansion is governed by `expandedRoot`, and its direct children render
-		// whenever it's open — so we only need the intermediate dirs in `expanded`.
-		const ancestors: string[] = [];
-		let cur = parentOf(path);
-		while (cur.length > root.length && cur.startsWith(root)) {
-			ancestors.push(cur);
-			cur = parentOf(cur);
+		for (const root of roots) {
+			// The folders between; the root itself opens with `expandedRoot`.
+			const at = inTree(root, path);
+			if (!at) continue;
+			reveal(root, at.folders, at.path);
+			return;
 		}
-		reveal(root, ancestors, path);
 	}, [revealRequest, roots, reveal]);
 
 	// Fix round 1 (item 10): `explorer.toggle-hidden` (⌘. / Ctrl+., DEC-26,
@@ -1328,7 +1134,7 @@ export function FilesSection(_ctx: { projectId: string }) {
 				hidden={changed}
 				className={cn('min-h-0 flex-1 overflow-y-auto overflow-x-hidden', changed && 'hidden')}
 			>
-				{shouldFallbackToHome && (homeLoading || allowlistLoading) ? (
+				{rootsLoading ? (
 					<div className="px-3 py-2 text-xs text-muted-foreground italic">Loading files…</div>
 				) : roots.length === 0 ? (
 					shouldFallbackToHome && !effectiveHome ? (

@@ -58,8 +58,6 @@ describe('FilesMode Characterisation', () => {
         expandedRoot: '/test-root',
         setExpandedRoot: vi.fn(),
         expanded: new Set(),
-        queries: {},
-        setQuery: vi.fn(),
         toggleRoot: vi.fn(),
         showHidden: false,
         showIgnored: false,

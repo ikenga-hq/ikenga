@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useShellStore } from '@/lib/shell/shell-store';
+import { isWindowsPath, pathKey } from '@/lib/paths/spelling';
 import { gitTrouble } from './git-refusals';
 import { gitStatus, isRemoteWebSession, pkgSidecarCall } from '@/lib/tauri-cmd';
 
@@ -9,6 +10,7 @@ export type GitFileStatus = 'modified' | 'staged' | 'untracked' | 'conflicted';
 
 const NOTHING = (): GitStatusMap => ({ files: new Map(), dirtyFolders: new Set() });
 
+/** Paths as `pathKey` spells them: the tree's own differ on Windows. */
 export interface GitStatusMap {
 	files: Map<string, GitFileStatus>;
 	dirtyFolders: Set<string>;
@@ -40,9 +42,9 @@ export function useGitStatus() {
 				const dirtyFolders = new Set<string>();
 
 				const addPath = (relOrAbsPath: string, status: GitFileStatus) => {
-					const fullPath = relOrAbsPath.startsWith('/')
-						? relOrAbsPath
-						: `${repoRoot}/${relOrAbsPath}`;
+					const absolute = relOrAbsPath.startsWith('/') || isWindowsPath(relOrAbsPath);
+					const root = pathKey(repoRoot).replace(/(.)\/+$/, '$1');
+					const fullPath = absolute ? pathKey(relOrAbsPath) : `${root}/${relOrAbsPath}`;
 
 					files.set(fullPath, status);
 
@@ -52,7 +54,7 @@ export function useGitStatus() {
 						const idx = cur.lastIndexOf('/');
 						if (idx <= 0) break;
 						cur = cur.slice(0, idx);
-						if (cur === repoRoot || !cur.startsWith(repoRoot)) break;
+						if (cur === root || !cur.startsWith(root)) break;
 						dirtyFolders.add(cur);
 					}
 				};

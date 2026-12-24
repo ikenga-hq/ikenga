@@ -124,7 +124,6 @@ beforeEach(() => {
 		expandedRoot: '/root',
 		expanded: new Set(),
 		selectedPath: null,
-		queries: {},
 		showHidden: false,
 		showIgnored: false,
 	});
