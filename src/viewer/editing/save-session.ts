@@ -50,7 +50,7 @@ export async function saveSession(key: string): Promise<string | null> {
 	if (!stash) return null;
 	const checked = await validators.get(key)?.(stash.draft);
 	if (checked && !checked.ok) return checked.message;
-	let bytes: number[];
+	let bytes: Uint8Array;
 	let print: string | undefined;
 	try {
 		({ bytes, print } = await fsRead(s.path));

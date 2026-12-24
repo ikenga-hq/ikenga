@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { crc32 } from 'node:zlib';
 import { expect, type Page, type TestInfo, test } from '@playwright/test';
+import * as XLSX from 'xlsx';
 import {
 	installTauriMock,
 	MOCK_SEAT_PROJECT,
@@ -337,4 +338,52 @@ test('text drawn anywhere else fetches no picture either', async ({ page }) => {
 	await expect(entry.getByText('New:')).toBeVisible();
 	await quiet(page, asked);
 	await expect(entry.getByText('a chart')).toBeVisible();
+});
+
+test('long code is all there to copy, and is coloured where it is looked at', async ({ page }) => {
+	const lines = Array.from({ length: 3000 }, (_, i) => (i % 9 ? `const n${i} = '${i}';` : ''));
+	const file = `${lines.join('\n')}\n`;
+	await open(page, 'long.ts', Buffer.from(file), 'text/x-typescript');
+	const text = page.getByRole('document', { name: 'File text' });
+	const word = (w: string) => text.locator('span', { hasText: new RegExp(`^${w}$`) }).first();
+	await expect(word("'1'")).toHaveCSS('color', 'rgb(158, 203, 255)');
+	// What is out of sight is there as text, and costs nothing more.
+	expect(await text.locator('span').count()).toBeLessThan(6000);
+	const copied = await page.evaluate(() => {
+		const all = document.querySelector('[aria-label="File text"]') as HTMLElement;
+		getSelection()?.selectAllChildren(all);
+		return getSelection()?.toString() ?? '';
+	});
+	expect(copied.replace(/\n$/, '')).toBe(lines.join('\n'));
+	await text.focus();
+	await page.keyboard.press('End');
+	await expect(word("'2999'")).toHaveCSS('color', 'rgb(158, 203, 255)');
+	await expect(word("'2999'")).toBeInViewport();
+});
+
+test('a workbook opens a sheet at a time, and all of its rows can be reached', async ({ page }) => {
+	const book = XLSX.utils.book_new();
+	const rows = (name: string, n: number) => Array.from({ length: n }, (_, i) => [`${name} ${i}`]);
+	XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows('May', 2500)), 'May');
+	XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows('June', 3)), 'June');
+	const bytes = Buffer.from(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }));
+	const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+	await open(page, 'splits.xlsx', bytes, mime);
+	const main = page.getByRole('main');
+	await expect(main.getByText('First 2,000 of 2,500 rows')).toBeVisible();
+	await main.getByRole('button', { name: 'Show more' }).click();
+	await expect(main.getByRole('cell', { name: 'May 2499' })).toBeAttached();
+	await expect(main.getByText(/^First /)).toHaveCount(0);
+	await main.getByRole('button', { name: 'June' }).click();
+	await expect(main.getByRole('cell', { name: 'June 2' })).toBeVisible();
+	await expect(main.getByRole('cell', { name: 'May 1', exact: true })).toHaveCount(0);
+});
+
+test('a list of a hundred thousand is drawn in parts', async ({ page }) => {
+	const list = JSON.stringify(Array.from({ length: 100_000 }, (_, i) => ({ i })));
+	await open(page, 'list.json', Buffer.from(list), 'application/json');
+	const more = page.getByRole('button', { name: 'Show 500 more of 100,000' });
+	await expect(more).toBeVisible();
+	await more.press('Enter');
+	await expect(page.getByRole('button', { name: '"999"' })).toBeAttached();
 });

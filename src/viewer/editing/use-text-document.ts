@@ -636,7 +636,7 @@ export function useTextDocument({
 						// overwrite the version the user was shown, or a missing file,
 						// by choice — never a newer one, and never a file that is no
 						// longer editable text.
-						let bytes: number[] | null = null;
+						let bytes: Uint8Array | null = null;
 						let print: string | undefined = NO_FILE;
 						try {
 							({ bytes, print } = await fsRead(path));
@@ -731,7 +731,7 @@ export function useTextDocument({
 			if (!loadedRef.current || conflictRef.current?.kind !== 'changed') return;
 			// Read the file now rather than trusting `conflict.theirs`: it may
 			// have changed again — possibly into bytes that cannot be edited.
-			let bytes: number[];
+			let bytes: Uint8Array;
 			try {
 				bytes = (await fsRead(path)).bytes;
 			} catch {
@@ -769,7 +769,7 @@ export function useTextDocument({
 					return done ?? {};
 				};
 				try {
-					let bytes: number[];
+					let bytes: Uint8Array;
 					let print: string | undefined;
 					try {
 						({ bytes, print } = await fsRead(path));
@@ -860,7 +860,7 @@ export function useTextDocument({
 			if (!loadedRef.current) return;
 			// Discard means "show me the file": re-read it rather than going
 			// back to the base, which an outside write may have left behind.
-			let bytes: number[] | null = null;
+			let bytes: Uint8Array | null = null;
 			let readError = '';
 			try {
 				bytes = (await fsRead(path)).bytes;
@@ -938,7 +938,7 @@ export function useTextDocument({
 		const pending = runOp('reread', async (op) => {
 			rereadRef.current = null;
 			if (!loadedRef.current) return;
-			let bytes: number[];
+			let bytes: Uint8Array;
 			try {
 				bytes = (await fsRead(path)).bytes;
 			} catch {

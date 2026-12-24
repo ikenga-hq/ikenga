@@ -360,7 +360,7 @@ export interface FileChange {
 }
 
 export interface FileReadResult {
-	bytes: number[];
+	bytes: Uint8Array;
 	mime: string;
 	/** What `bytes` are, to save over them and nothing else (`fsWriteText`). */
 	print?: string;
@@ -381,7 +381,36 @@ export const fetchAllowed = (path: string): boolean => fetched.has(path);
 /** Refuses a file that would have to be downloaded first (`file_online_only`),
  *  whoever asks, until `allowFetch`. */
 export async function fsRead(path: string): Promise<FileReadResult> {
-	return invoke('fs_read', fetched.has(path) ? { path, fetch: true } : { path });
+	const args = { path, ...(fetched.has(path) ? { fetch: true } : {}) };
+	// The app hands over the bytes as they are, a server inside its JSON.
+	const got = await invoke<unknown>('fs_read', isTauri() ? args : { ...args, base64: true });
+	return readResult(got);
+}
+
+/** What `fs_read` answered, in any of its forms (`FsReadResult` in `shared/fs.rs`).
+ *  A server from before them sends the bytes as a list of numbers. */
+export function readResult(got: unknown): FileReadResult {
+	if (got instanceof ArrayBuffer || Array.isArray(got)) {
+		const all = got instanceof ArrayBuffer ? new Uint8Array(got) : Uint8Array.from(got);
+		const head = new DataView(all.buffer, all.byteOffset).getUint32(0, true);
+		const { mime, print } = JSON.parse(new TextDecoder().decode(all.subarray(4, 4 + head)));
+		return { bytes: all.subarray(4 + head), mime, print };
+	}
+	const { bytes, bytes64, ...rest } = got as {
+		bytes?: number[] | Uint8Array;
+		bytes64?: string;
+		mime: string;
+		print?: string;
+	};
+	if (bytes64 !== undefined) return { ...rest, bytes: fromBase64(bytes64) };
+	return { ...rest, bytes: bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes ?? []) };
+}
+
+function fromBase64(text: string): Uint8Array {
+	const raw = atob(text);
+	const out = new Uint8Array(raw.length);
+	for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+	return out;
 }
 
 /** Size, kind, mtime and MIME of an allowlisted path, without reading it. */

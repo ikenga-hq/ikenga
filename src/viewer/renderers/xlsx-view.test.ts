@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import * as XLSX from 'xlsx';
+import { readSheet, sheetRows, XLSX_READ_OPTS } from '../lib/xlsx-read';
+import { type FromWorkbook, workbook } from '../lib/xlsx-worker';
 import { CSV_ROW_CAP } from './csv-view';
-import { rowCapNote, sheetRows, XLSX_READ_OPTS } from './xlsx-view';
+import { rowCapNote } from './xlsx-view';
 
 describe('xlsx formatting', () => {
 	it('shows dates and formatted numbers as text, not serials', () => {
@@ -27,8 +29,29 @@ describe('rowCapNote', () => {
 	});
 	it('names the cap and the total when truncated', () => {
 		const note = rowCapNote(100_000, CSV_ROW_CAP)!;
-		expect(note).toContain('first');
+		expect(note).toContain('First');
 		expect(note).toContain(CSV_ROW_CAP.toLocaleString());
 		expect(note).toContain((100_000).toLocaleString());
 	});
+});
+
+it('opens one sheet at a time, brings its rows in parts, and says when it can’t', () => {
+	const book = XLSX.utils.book_new();
+	for (const name of ['A', 'B']) {
+		const rows = Array.from({ length: 5 }, (_, i) => [`${name}${i}`]);
+		XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), name);
+	}
+	const bytes = new Uint8Array(XLSX.write(book, { type: 'array', bookType: 'xlsx' }));
+	expect(readSheet(bytes, 1)[0]).toEqual(['B0']);
+
+	const said: FromWorkbook[] = [];
+	const ask = workbook((m) => said.push(m));
+	ask({ bytes });
+	ask({ sheet: 1, from: 0, count: 2 });
+	ask({ sheet: 1, from: 4, count: 2 });
+	ask({ bytes: Uint8Array.of(0x50, 0x4b, 3, 4, 1, 2) });
+	expect(said[0]).toEqual({ names: ['A', 'B'] });
+	expect(said[1]).toEqual({ sheet: 1, from: 0, total: 5, rows: [['B0'], ['B1']] });
+	expect(said[2]).toEqual({ sheet: 1, from: 4, total: 5, rows: [['B4']] });
+	expect(said[3]).toHaveProperty('why');
 });

@@ -39,7 +39,9 @@ pub struct FsSearchResult {
     pub truncated: bool,
 }
 
-/// The desktop's `FileReadResult`: the file's bytes (a JSON array of numbers) and its MIME.
+/// A read file: its bytes, its MIME, and what they are. As JSON the bytes are a list of
+/// numbers, three to four times their size; [`Self::framed`] and [`Self::with_base64`] are
+/// the ways without that. `readResult` in `src/lib/tauri-cmd.ts` reads all three.
 #[derive(Debug, Serialize)]
 pub struct FsReadResult {
     pub bytes: Vec<u8>,
@@ -48,9 +50,32 @@ pub struct FsReadResult {
     pub print: String,
 }
 
+impl FsReadResult {
+    /// For the app's window: how long the note is (four bytes, little end first), the note
+    /// (`{"mime","print"}`), and the bytes as they are.
+    pub fn framed(self) -> Vec<u8> {
+        let note = serde_json::json!({ "mime": self.mime, "print": self.print }).to_string();
+        let mut all = Vec::with_capacity(4 + note.len() + self.bytes.len());
+        all.extend_from_slice(&(note.len() as u32).to_le_bytes());
+        all.extend_from_slice(note.as_bytes());
+        all.extend_from_slice(&self.bytes);
+        all
+    }
+
+    /// For an answer that is JSON in any case.
+    pub fn with_base64(self) -> serde_json::Value {
+        use base64::Engine;
+        serde_json::json!({
+            "bytes64": base64::engine::general_purpose::STANDARD.encode(&self.bytes),
+            "mime": self.mime,
+            "print": self.print,
+        })
+    }
+}
+
 /// The largest file `fs_read` will return (25 MiB). Over it the read is refused with
-/// [`preview_too_large_error`] before a byte is read: `fs_read` hands the whole file back as
-/// a JSON number array, so a big file would cost the daemon many times its size. A viewer that
+/// [`preview_too_large_error`] before a byte is read: the whole file is held in memory, on
+/// both sides. A viewer that
 /// hits the refusal offers Download instead (the streamed `/api/fs/download` route).
 /// Mirrored in `src/lib/tauri-cmd.ts` as `FS_PREVIEW_MAX_BYTES`.
 pub const FS_PREVIEW_MAX_BYTES: u64 = 25 * 1024 * 1024;
@@ -1287,6 +1312,12 @@ mod trash_tests {
         assert_eq!(preview_too_large_size(&e), Some(FS_PREVIEW_MAX_BYTES + 1));
         let ok = read(&resolve, small.to_str().unwrap(), false).await.unwrap();
         assert_eq!(ok.bytes, b"hi");
+        let print = ok.print.clone();
+        let framed = ok.framed();
+        let note = u32::from_le_bytes(framed[..4].try_into().unwrap()) as usize;
+        let said: serde_json::Value = serde_json::from_slice(&framed[4..4 + note]).unwrap();
+        assert_eq!(said, serde_json::json!({ "mime": "text/plain", "print": print }));
+        assert_eq!(&framed[4 + note..], b"hi");
         let st = stat(&resolve, big.to_str().unwrap()).await.unwrap();
         assert_eq!(st.size, FS_PREVIEW_MAX_BYTES + 1);
         assert!(!st.is_dir);

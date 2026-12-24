@@ -22,7 +22,7 @@ interface JsonViewProps {
 	col?: number;
 }
 
-const CodeBody = lazy(() => import('./code-view').then((m) => ({ default: m.CodeBody })));
+const CodeBody = lazy(() => import('./code-body').then((m) => ({ default: m.CodeBody })));
 
 export function JsonView({ path, editable = false, paneId, line, col }: JsonViewProps) {
 	if (editable) {
@@ -88,6 +88,9 @@ const STRING_COLOR: React.CSSProperties = { color: 'var(--syntax-string)' };
 const NUMBER_COLOR: React.CSSProperties = { color: 'var(--syntax-number)' };
 const BOOL_COLOR: React.CSSProperties = { color: 'var(--syntax-keyword)' };
 
+/** Entries of one list or object drawn at a time: a hundred thousand hold the window. */
+const AT_ONCE = 500;
+
 function JsonNode({
 	label,
 	value,
@@ -100,6 +103,7 @@ function JsonNode({
 	const isArr = Array.isArray(value);
 	const isObj = !isArr && value !== null && typeof value === 'object';
 	const [open, setOpen] = useState(depth < 1);
+	const [shown, setShown] = useState(AT_ONCE);
 
 	if (!isArr && !isObj) {
 		return (
@@ -145,7 +149,20 @@ function JsonNode({
 				</span>
 			</button>
 			{open &&
-				entries.map(([k, v]) => <JsonNode key={k} label={k} value={v} depth={depth + 1} />)}
+				entries
+					.slice(0, shown)
+					.map(([k, v]) => <JsonNode key={k} label={k} value={v} depth={depth + 1} />)}
+			{open && shown < entries.length && (
+				<button
+					type="button"
+					className="rounded-[var(--radius-sm)] py-0.5 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+					style={{ marginLeft: (depth + 1) * 14 + 16 }}
+					onClick={() => setShown((n) => n + AT_ONCE)}
+				>
+					Show {Math.min(AT_ONCE, entries.length - shown).toLocaleString()} more of{' '}
+					{entries.length.toLocaleString()}
+				</button>
+			)}
 		</div>
 	);
 }

@@ -412,7 +412,7 @@ interface OnDisk {
 
 /** What is on disk now, told like any other version. */
 async function onDisk(path: string): Promise<OnDisk> {
-	let bytes: number[];
+	let bytes: Uint8Array;
 	let print: string | undefined;
 	try {
 		({ bytes, print } = await fsRead(path));

@@ -94,7 +94,12 @@ pub(super) async fn fs_read(state: &AppState, args: &Value) -> RpcResponse {
         let path: String = targ(args, &["path"])?;
         state.path_guard.ready()?;
         let fetch = args.get("fetch").and_then(Value::as_bool).unwrap_or(false);
-        shared_fs::read(&read_resolver(state), &path, fetch).await
+        let file = shared_fs::read(&read_resolver(state), &path, fetch).await?;
+        // Asked for by the browser of now; one from before gets the list of numbers.
+        if args.get("base64").and_then(Value::as_bool) == Some(true) {
+            return Ok(file.with_base64());
+        }
+        serde_json::to_value(file).map_err(|e| e.to_string())
     }
     .await;
     // Over the preview cap: a typed refusal (`error_data.code`), so the viewers can
@@ -2247,6 +2252,15 @@ mod tests {
         );
         let small = ok(r, "fs_read", json!({ "path": s(&d.allowed.join("a.txt")) })).await;
         assert_eq!(small["bytes"].as_array().unwrap().len(), 5);
+        // The same bytes and the same print to save over, in the shorter form; and
+        // the limit is the limit there too.
+        let args = json!({ "path": s(&d.allowed.join("a.txt")), "base64": true });
+        let short = ok(r, "fs_read", args).await;
+        assert_eq!(short["bytes64"], "aGVsbG8=");
+        assert!(short.get("bytes").is_none());
+        assert_eq!((&short["mime"], &short["print"]), (&small["mime"], &small["print"]));
+        let res = rpc(r, "fs_read", json!({ "path": s(&big), "base64": true })).await;
+        assert_eq!(res["error_data"]["code"], "preview_too_large", "{res}");
 
         let st = ok(r, "fs_stat", json!({ "path": s(&big) })).await;
         assert_eq!(st["size"], shared_fs::FS_PREVIEW_MAX_BYTES + 1);

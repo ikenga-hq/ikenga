@@ -40,3 +40,12 @@ with a few files of your own.
     once. A file name in backquotes opens that file.
 11. **It follows.** Open an `.html` page, change it in another program and save. The page in
     Ikenga shows the change.
+
+## Large files
+
+12. **Code.** Open a large code or text file, a megabyte or more (a `package-lock.json` or a
+    long log will do). The text is there at once, the colours a moment later, and the
+    window answers all the time. Jump to its end with End. Select everything with Ctrl+A
+    in the text and copy it into an editor: nothing is missing.
+13. **Excel.** Open your largest workbook. While it opens you can go on working in another
+    pane. Look at another sheet, and at "Show more" when a sheet has over 2,000 rows.

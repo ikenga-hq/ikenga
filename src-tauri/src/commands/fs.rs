@@ -45,8 +45,10 @@ pub struct FileEntry {
 pub async fn fs_read(
     path: String,
     fetch: Option<bool>,
-) -> Result<shared_fs::FsReadResult, String> {
-    shared_fs::read(&allowlisted, &path, fetch.unwrap_or(false)).await
+) -> Result<tauri::ipc::Response, String> {
+    let file = shared_fs::read(&allowlisted, &path, fetch.unwrap_or(false)).await?;
+    // The bytes themselves: as JSON a large file takes seconds to cross over.
+    Ok(tauri::ipc::Response::new(file.framed()))
 }
 
 /// Size, kind, mtime and MIME of an allowlisted path, without reading it.

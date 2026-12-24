@@ -145,6 +145,8 @@ export default defineConfig({
 		sourcemap: !!process.env.TAURI_ENV_DEBUG,
 		manifest: true,
 	},
+	// The viewers' workers load a language, or a part, when it is needed.
+	worker: { format: 'es' },
 	optimizeDeps: {
 		exclude: ['@tauri-apps/api', '@ikenga/ui-lib'],
 	},
