@@ -29,6 +29,7 @@ use dashmap::DashMap;
 use tower::util::ServiceExt;
 use tower_http::services::ServeFile;
 
+use crate::server::shared::page_inject::place_for_scripts;
 use crate::viewer_draft::{Draft, Drafts};
 use crate::viewer_guard::{self, MountScope, HTML_INJECT_MAX_BYTES};
 
@@ -418,6 +419,15 @@ async fn serve_file(mount: &Mount, rel_path: &str, req: Request<Body>) -> Respon
     }
 }
 
+/// Too large to read whole and add to: such a page is shown as it is. (Read
+/// anyway, it came out empty.)
+fn over_inject_limit(resp: &Response) -> bool {
+    resp.headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<usize>().ok())
+        .is_some_and(|len| len > HTML_INJECT_MAX_BYTES)
+}
+
 /// Inject the Ikenga artifact bridge (and the design-token stylesheet) into
 /// every `text/html` response so host-aware artifacts (per the artifact-studio
 /// format defined in the 2026-05-14 Phase 0 plan) can detect they're inside
@@ -434,35 +444,6 @@ async fn serve_file(mount: &Mount, rel_path: &str, req: Request<Body>) -> Respon
 /// only takes effect if our IIFE has already populated the polyfill global).
 /// Inserting at `</head>` would put the bridge after the inline polyfill,
 /// defeating the handoff.
-/// Byte offset just past the opening `<head …>` tag, or `None` if the document
-/// has no `<head>`. Only a real `<head` element matches: the char after `<head`
-/// must be `>`, ASCII whitespace, or `/`, so `<header>` (and any other
-/// `<head*` element) is skipped rather than false-matched.
-fn find_head_insert(html: &str) -> Option<usize> {
-    let bytes = html.as_bytes();
-    let mut from = 0;
-    while let Some(rel) = html[from..].find("<head") {
-        let i = from + rel;
-        match bytes.get(i + 5) {
-            Some(b'>') | Some(b'/') => return html[i..].find('>').map(|j| i + j + 1),
-            Some(c) if c.is_ascii_whitespace() => {
-                return html[i..].find('>').map(|j| i + j + 1)
-            }
-            _ => from = i + 5,
-        }
-    }
-    None
-}
-
-/// Too large to read whole and add to: such a page is shown as it is. (Read
-/// anyway, it came out empty.)
-fn over_inject_limit(resp: &Response) -> bool {
-    resp.headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok()?.parse::<usize>().ok())
-        .is_some_and(|len| len > HTML_INJECT_MAX_BYTES)
-}
-
 async fn inject_artifact_bridge(req: Request<Body>, next: Next) -> Response {
     // Scope to viewer routes only. In prod the same server also handles the
     // shell's frontend dist via the asset-resolver fallback — those HTML
@@ -510,25 +491,8 @@ async fn inject_artifact_bridge(req: Request<Body>, next: Next) -> Response {
     let script = format!(
         "{ARTIFACT_INJECT_MARKER}\n<style id=\"ikenga-tokens\">\n{IKENGA_TOKENS_CSS}\n</style>\n<script>\n{ARTIFACT_BRIDGE_JS}\n</script>\n"
     );
-    let mut out = String::with_capacity(html.len() + script.len());
-    // Inject right after `<head>` (allowing attributes like `<head class="…">`)
-    // — scan for the opening tag then the `>` that closes it. `find_head_insert`
-    // rejects `<header>` so we don't splice into the middle of a page.
-    if let Some(insert_at) = find_head_insert(html) {
-        out.push_str(&html[..insert_at]);
-        out.push_str(&script);
-        out.push_str(&html[insert_at..]);
-    } else if let Some(idx) = html.find("<body") {
-        // No <head> — inject just before <body> so it still runs before
-        // any body-script.
-        out.push_str(&html[..idx]);
-        out.push_str(&script);
-        out.push_str(&html[idx..]);
-    } else {
-        // Bare HTML fragment — prepend.
-        out.push_str(&script);
-        out.push_str(html);
-    }
+    let mut out = html.to_string();
+    out.insert_str(place_for_scripts(html), &script);
     let new_bytes = out.into_bytes();
     parts
         .headers
@@ -583,31 +547,8 @@ async fn inject_iyke_bridge(req: Request<Body>, next: Next) -> Response {
     }
     let script =
         format!("{IYKE_INJECT_MARKER}\n<script type=\"module\">\n{IYKE_BRIDGE_JS}\n</script>\n");
-    let mut out = String::with_capacity(html.len() + script.len());
-    // Anchor on the OPENING `<head>` tag — NOT `</head>`. A self-contained
-    // artifact can inline a library whose source contains an HTML string
-    // literal (e.g. DOMPurify ships `'<html xmlns="…"><head></head><body>'`),
-    // so the first `</head>` (and the first `<body`) in the byte stream can be
-    // *inside that `<script>`*. Splicing the bridge there closes the inlined
-    // `<script>` early and leaks the rest of the bundle as visible text. The
-    // opening `<head>` reliably precedes any such script content, matching how
-    // `inject_artifact_bridge` already anchors. The bridge is `type="module"`
-    // (deferred), so head placement still runs after the document parses.
-    // `find_head_insert` also rejects `<header>` false-matches.
-    if let Some(insert_at) = find_head_insert(html) {
-        out.push_str(&html[..insert_at]);
-        out.push_str(&script);
-        out.push_str(&html[insert_at..]);
-    } else if let Some(idx) = html.find("<body") {
-        // No <head> — inject just before <body> so it runs before page scripts.
-        out.push_str(&html[..idx]);
-        out.push_str(&script);
-        out.push_str(&html[idx..]);
-    } else {
-        // Bare HTML fragment — prepend.
-        out.push_str(&script);
-        out.push_str(html);
-    }
+    let mut out = html.to_string();
+    out.insert_str(place_for_scripts(html), &script);
     let new_bytes = out.into_bytes();
     parts
         .headers
@@ -784,6 +725,26 @@ mod tests {
             marker_at < polyfill_at,
             "bridge bundle must run before the inline polyfill IIFE so the `|| (…)` guard short-circuits",
         );
+    }
+
+    /// An e-mail template: no `<head>`. The first script's own code has a
+    /// `<body>` in it, and the second must not go there.
+    #[tokio::test]
+    async fn a_page_without_a_head_gets_both_scripts_whole() {
+        for page in ["<p>Hi {{name}}</p>", "<!doctype html>\n<body><p>Hi</p></body>"] {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join("a.html"), page).unwrap();
+            let app = router_for("tok_p", dir.path().to_path_buf());
+            let req = Request::get("/__viewer/tok_p/a.html").body(Body::empty());
+            let resp = app.oneshot(req.unwrap()).await.unwrap();
+            let body = to_bytes(resp.into_body(), 512 * 1024).await.unwrap();
+            let html = std::str::from_utf8(&body).unwrap();
+            for script in [ARTIFACT_BRIDGE_JS, IYKE_BRIDGE_JS] {
+                assert!(html.contains(&format!("\n{script}\n</script>")), "{page}");
+            }
+            let tail = page.trim_start_matches("<!doctype html>");
+            assert!(html.ends_with(tail), "{page}");
+        }
     }
 
     /// The design-token stylesheet is injected into HTML responses exactly
