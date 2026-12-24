@@ -2,6 +2,7 @@
 
 import path from 'node:path';
 import { expect, type Page, test } from '@playwright/test';
+import { installRemoteMock } from './fixtures/remote-mock';
 import {
 	artifactScan,
 	installTauriMock,
@@ -427,5 +428,74 @@ for (const width of [1280, 1110]) {
 		await expect(page.getByRole('button', { name: 'Manage projects…' })).toBeVisible();
 		await page.keyboard.press('Escape');
 		await shot(page, `sidebar-top-${width}.png`, info.outputPath('h.png'));
+	});
+}
+
+for (const mode of ['dark', 'light']) {
+	test(`the server out of reach, and a large folder (${mode})`, async ({ page }, info) => {
+		await page.emulateMedia({ colorScheme: mode as 'dark', reducedMotion: 'reduce' });
+		await page.addInitScript((m) => {
+			localStorage.setItem(
+				'ikenga.theme',
+				JSON.stringify({ state: { theme: 'A', mode: m, density: 'comfortable' }, version: 2 })
+			);
+		}, mode);
+		const entry = (path: string, isDir = false) => ({
+			path: `${ROOT}/${path}`,
+			name: path.split('/').pop(),
+			isDir,
+			size: 1,
+			modifiedMs: 0,
+		});
+		const many = Array.from({ length: 1_200 }, (_, i) =>
+			entry(`logs/${String(i).padStart(4, '0')}.log`)
+		);
+		await installRemoteMock(page, {
+			tier: 't0',
+			responses: {
+				...seatResponses(),
+				fs_list: {
+					__byArg: {
+						key: 'dir',
+						values: {
+							[ROOT]: [
+								entry('logs', true),
+								entry('src', true),
+								entry('a.ts'),
+								{ ...entry('old-notes'), broken: true },
+							],
+							[`${ROOT}/logs`]: many,
+							[`${ROOT}/src`]: [entry('src/b.ts')],
+						},
+						fallback: [],
+					},
+				},
+			},
+		});
+		await page.goto('/?token=x', { waitUntil: 'domcontentloaded' });
+		const bar = page.getByRole('navigation', { name: 'Explorer sidebar' });
+		const logs = bar.getByTitle(`${ROOT}/logs`, { exact: true });
+		await logs.click({ timeout: 60_000 });
+		const more = bar.getByRole('button', { name: /^Show 500 more/ });
+		await expect(more).toContainText('500 of 1,200');
+		await more.focus();
+		await shot(page, `sidebar-large-${mode}.png`, info.outputPath('large.png'));
+		await page.keyboard.press('Enter');
+		await expect(bar.getByTitle(`${ROOT}/logs/0500.log`)).toBeFocused();
+		await logs.click();
+
+		await page.context().setOffline(true);
+		await expect(
+			bar.getByText('The server is out of reach. You can read what’s already open here.')
+		).toBeVisible();
+		await expect(bar.getByRole('button', { name: /^Files, as of \d/ })).toBeVisible();
+		await expect(bar.getByRole('textbox', { name: 'Find in this project' })).toBeDisabled();
+		await bar.getByTitle(`${ROOT}/src`, { exact: true }).click();
+		await expect(bar.getByText('Can’t be read until the server is back.')).toBeVisible();
+		await shot(page, `sidebar-offline-${mode}.png`, info.outputPath('offline.png'));
+
+		await page.context().setOffline(false);
+		await expect(bar.getByTitle(`${ROOT}/src/b.ts`)).toBeVisible();
+		await expect(bar.getByText(/out of reach/)).toHaveCount(0);
 	});
 }

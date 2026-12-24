@@ -11,6 +11,7 @@
 // holds a path ("newdir/renamed.txt"), the Move… item, and dragging a row onto
 // a folder.
 
+import { isOutOfReach, OUT_OF_REACH } from '@/lib/transport/out-of-reach';
 import { create } from 'zustand';
 import { RPC_REQUIREMENTS } from '@/lib/access/rpc-requirements.gen';
 import { moveMarks } from '@/lib/artifact/marks';
@@ -214,8 +215,23 @@ export function trashServed(): boolean {
 	return !isRemoteWebSession() || 'fs_trash' in RPC_REQUIREMENTS;
 }
 
+const NEEDS_THE_SERVER: ReadonlySet<string> = new Set([
+	'new-file',
+	'new-folder',
+	'rename',
+	'files.move',
+	'delete',
+	'files.find-in-folder',
+	'files.download',
+	'files.share',
+	'open-terminal-here',
+	'open-terminal-side',
+	'open-terminal-below',
+]);
+
 /** The `files` menu's `disabled` callback. */
 export function filesMenuDisabled(id: string): string | undefined {
+	if (NEEDS_THE_SERVER.has(id) && isOutOfReach()) return OUT_OF_REACH;
 	if (id === 'delete' && !trashServed()) return TRASH_UNAVAILABLE_REASON;
 	return undefined;
 }

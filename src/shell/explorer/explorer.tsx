@@ -3,6 +3,7 @@ import { focusByKey } from '@/lib/focus-by-key';
 import { useCommands } from '@/lib/keymap/dispatcher';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { useFindStore } from '@/lib/shell/find-store';
+import { OUT_OF_REACH, useOutOfReach } from '@/lib/transport/out-of-reach';
 import { ExplorerHeader } from './explorer-header';
 import { FindBox, FindResults } from './find';
 import { builtInSections } from './section-registry';
@@ -204,6 +205,7 @@ export function Explorer({ only }: { only?: string } = {}) {
 	/** Inside files the first row is a file's, which only opens and closes its lines. */
 	const foundLine = () => getVisibleRows().find((r) => r.dataset.findLine !== undefined);
 
+	const away = useOutOfReach() !== null;
 	const context = { projectId: activeProjectId };
 	const regionLabel = only
 		? `${builtInSections.find((d) => d.id === only)?.title ?? only} section`
@@ -219,6 +221,14 @@ export function Explorer({ only }: { only?: string } = {}) {
 					/>
 					<ExplorerHeader />
 				</div>
+			)}
+			{!only && away && (
+				<p
+					role="status"
+					className="m-0 shrink-0 border-b border-border px-2.5 py-2 text-xs text-muted-foreground"
+				>
+					{OUT_OF_REACH} You can read what’s already open here.
+				</p>
 			)}
 			<div
 				className="flex-1 overflow-y-auto focus:outline-none"

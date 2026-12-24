@@ -1,3 +1,4 @@
+import { clock } from '@/shell/people/when';
 import type React from 'react';
 import type { ReactNode } from 'react';
 import {
@@ -65,15 +66,19 @@ export function SectionFrame({
 	const count = typeof rawCount === 'number' && rawCount > 0 ? rawCount : undefined;
 	const badge = section.badge?.(context);
 	const number = count === undefined ? undefined : count > 99 ? '99+' : String(count);
-	const words = number !== undefined ? (section.countWords?.(number) ?? number) : badge;
+	const asOf = section.useAsOf?.() ?? null;
+	const old = asOf === null ? null : `as of ${clock(asOf)}`;
+	const words =
+		old ?? (number !== undefined ? (section.countWords?.(number) ?? number) : badge);
 
 	const handleToggle = (e: React.MouseEvent) => {
 		e.preventDefault();
 		onToggle(e.altKey);
 	};
 
-	const ariaLabel =
-		count === undefined
+	const ariaLabel = old
+		? `${section.title}, ${old}`
+		: count === undefined
 			? section.title
 			: `${section.title}, ${section.countWords?.(String(count)) ?? `${count} items`}`;
 

@@ -3,7 +3,7 @@
 // the browser fs_trash fallback.
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => {
@@ -67,6 +67,7 @@ vi.mock('@/lib/transport/dialog-shim', async (orig) => ({
 vi.mock('@/lib/access/rpc-requirements.gen', () => ({ RPC_REQUIREMENTS: h.reqs }));
 
 import { sessionKey, useEditingStore } from '@/lib/editing/editing-store';
+import { useReach } from '@/lib/transport/out-of-reach';
 import { useFilesStore } from '@/lib/shell/files-store';
 import * as cmd from '@/lib/tauri-cmd';
 import { usePendingCreate } from './file-ops';
@@ -476,5 +477,46 @@ describe('a folder that can’t be read for once', () => {
 		renderFiles();
 		await row('/root/package.json');
 		expect(fs.fsList.mock.calls.map(([dir]) => dir)).toEqual(['/root']);
+	});
+});
+
+describe('while the server is out of reach', () => {
+	const away = (since: number | null) => act(() => useReach.setState({ since }));
+	afterEach(() => useReach.setState({ since: null }));
+
+	it('what was read stays, nothing can be changed, and it is read again after', async () => {
+		renderFiles();
+		fireEvent.click(await row('/root/src'));
+		await row('/root/src/index.ts');
+		fs.fsList.mockRejectedValue(new Error('Failed to fetch'));
+		away(1);
+		expect(screen.getByTitle('/root/src/index.ts')).toBeTruthy();
+		const create = screen.getByLabelText('New file');
+		expect(create.getAttribute('aria-disabled')).toBe('true');
+		expect(create.title).toBe('The server is out of reach.');
+		fireEvent.click(create);
+		expect(screen.queryByLabelText('New file name')).toBeNull();
+		expect(screen.queryByLabelText('Rename')).toBeNull();
+
+		h.listing['/root/src'] = [{ name: 'new.ts', path: '/root/src/new.ts', isDir: false }];
+		fs.fsList.mockImplementation(async (dir) => (h.listing[dir] ?? []) as never);
+		away(null);
+		await row('/root/src/new.ts');
+	});
+
+	it('a folder that was never open says so, and is read when it is back', async () => {
+		renderFiles();
+		await row('/root/src');
+		away(1);
+		fs.fsList.mockRejectedValue(new Error('Failed to fetch'));
+		fireEvent.click(await row('/root/src'));
+		await screen.findByText('Can’t be read until the server is back.');
+		await waitFor(() => expect(fs.fsList).toHaveBeenCalledWith('/root/src'));
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(useFilesStore.getState().expanded.has('/root/src')).toBe(true);
+
+		fs.fsList.mockImplementation(async (dir) => (h.listing[dir] ?? []) as never);
+		away(null);
+		await row('/root/src/index.ts');
 	});
 });

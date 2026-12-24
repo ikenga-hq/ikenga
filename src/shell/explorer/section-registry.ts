@@ -11,7 +11,7 @@ import {
 	LayoutGrid,
 } from 'lucide-react';
 
-import { FilesOptions, FilesSection } from './sections/files';
+import { FilesOptions, FilesSection, useFilesAsOf } from './sections/files';
 import { ArtifactsSection } from './sections/artifacts';
 import {
 	SessionsNewButton,
@@ -42,6 +42,8 @@ export interface ExplorerSectionDefinition {
 	useCount?: (ctx: ExplorerSectionContext) => number | undefined;
 	/** What the count is of, beside the title. Just the number without it. */
 	countWords?: (count: string) => string;
+	/** While the server is away: when what is shown was true, instead of the count. */
+	useAsOf?: () => number | null;
 	/** The section's own rows in its `⋯`, above those every section has.
 	 *  Mounted only while the menu is open. */
 	options?: (ctx: ExplorerSectionContext) => React.ReactNode;
@@ -66,6 +68,7 @@ export const builtInSections: ExplorerSectionDefinition[] = [
 			return git.data?.files.size ?? 0;
 		},
 		countWords: (n) => `${n} changed`,
+		useAsOf: useFilesAsOf,
 		options: () => React.createElement(FilesOptions),
 	},
 	{
