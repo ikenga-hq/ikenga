@@ -229,6 +229,27 @@ const NEEDS_THE_SERVER: ReadonlySet<string> = new Set([
 	'open-terminal-below',
 ]);
 
+export const LEADS_NOWHERE = 'What it leads to isn’t there.';
+const NEEDS_THE_FILE: ReadonlySet<string> = new Set([
+	'open',
+	'open-to-side',
+	'open-below',
+	'pin-sidebar',
+	'files.download',
+	'files.share',
+]);
+/** The server follows a link before it changes anything, and can't follow this one. */
+export const canChangeBrokenLinks = (): boolean => !isRemoteWebSession();
+
+/** The same for a link that leads nowhere. */
+export function brokenLinkMenuDisabled(id: string): string | undefined {
+	if (NEEDS_THE_FILE.has(id)) return LEADS_NOWHERE;
+	if (['rename', 'files.move', 'delete'].includes(id) && !canChangeBrokenLinks()) {
+		return 'The server can’t change a link that leads nowhere.';
+	}
+	return filesMenuDisabled(id);
+}
+
 /** The `files` menu's `disabled` callback. */
 export function filesMenuDisabled(id: string): string | undefined {
 	if (NEEDS_THE_SERVER.has(id) && isOutOfReach()) return OUT_OF_REACH;

@@ -472,6 +472,29 @@ describe('a folder that can’t be read for once', () => {
 		expect((await row('/root/package.json')).textContent).not.toContain('broken');
 	});
 
+	it.each([
+		['the desktop app', false],
+		['a browser', true],
+	])('a broken link opens nothing, and is changed only where it can be: %s', async (_, remote) => {
+		h.remote = remote;
+		h.listing['/root'] = [
+			{ name: 'old', path: '/root/old', isDir: false, broken: true } as never,
+		];
+		renderFiles();
+		const link = await row('/root/old');
+		fireEvent.click(link);
+		expect((await screen.findByRole('alert')).textContent).toBe('What it leads to isn’t there.');
+		expect(h.paneState.addTab).not.toHaveBeenCalled();
+		expect(screen.queryAllByLabelText('Rename')).toHaveLength(remote ? 0 : 1);
+
+		fireEvent.contextMenu(link);
+		const item = async (name: RegExp) => screen.findByRole('menuitem', { name });
+		expect((await item(/^Open$/)).title).toBe('What it leads to isn’t there.');
+		const rename = await item(/^Rename/);
+		expect(rename.getAttribute('aria-disabled')).toBe(remote ? 'true' : null);
+		expect(rename.title).toBe(remote ? 'The server can’t change a link that leads nowhere.' : '');
+	});
+
 	it('one that is really gone is no longer asked for', async () => {
 		h.listing['/root'] = [{ name: 'package.json', path: '/root/package.json', isDir: false }];
 		renderFiles();

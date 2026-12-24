@@ -1238,7 +1238,6 @@ async fn a_member_finds_text_only_in_files_they_can_open() {
     assert!(!r.to_string().contains("in git"), "{r}");
 }
 
-/// `GET /__viewer/<token>/<rel>`: the status a mounted path answers.
 /// "Broken" beside a link that is only listed as itself would say which of the two leads to
 /// something outside of the share.
 #[cfg(unix)]
@@ -1274,6 +1273,7 @@ async fn a_member_is_not_told_which_links_lead_nowhere() {
     assert_eq!(r[1]["broken"], true);
 }
 
+/// `GET /__viewer/<token>/<rel>`: the status a mounted path answers.
 async fn viewer_get(c: &Child, url: &str, rel: &str) -> u16 {
     let res = c
         .router

@@ -101,7 +101,7 @@ export function FolderPending({ indent }: { indent: number }) {
 				{away
 					? 'Can’t be read until the server is back.'
 					: slow
-						? 'Still reading a large folder.'
+						? 'Still reading. The folder is large, or its drive is slow.'
 						: 'Reading…'}
 			</SectionNote>
 		</div>

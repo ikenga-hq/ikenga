@@ -77,7 +77,7 @@ it('says why a folder isn’t there yet', () => {
 	const said = () => screen.getByRole('status').textContent;
 	expect(said()).toBe('Reading…');
 	act(() => void vi.advanceTimersByTime(2_000));
-	expect(said()).toBe('Still reading a large folder.');
+	expect(said()).toBe('Still reading. The folder is large, or its drive is slow.');
 	act(() => useReach.setState({ since: 1 }));
 	rerender(<FolderPending indent={0} />);
 	expect(said()).toBe('Can’t be read until the server is back.');

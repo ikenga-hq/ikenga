@@ -21,12 +21,15 @@ import { currentShare } from '@/lib/transport';
 import { askForFoldersCopy } from '@/lib/fs-allowlist';
 import {
 	type CreateKind,
+	LEADS_NOWHERE,
 	SAVE_OR_DISCARD_FIRST,
 	TRASH_UNAVAILABLE_MESSAGE,
 	baseName,
 	createFile,
 	createFolder,
 	dirOf,
+	brokenLinkMenuDisabled,
+	canChangeBrokenLinks,
 	filesMenuDisabled,
 	hasUnsavedEditsUnder,
 	moveEntry,
@@ -305,6 +308,7 @@ export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
 	);
 	const canTrash = trashServed();
 	const away = useOutOfReach() !== null;
+	const canChange = !away && (!entry.broken || canChangeBrokenLinks());
 	const qc = useQueryClient();
 
 	// 'rename' edits the name (a path in it moves, relative to this folder);
@@ -367,8 +371,9 @@ export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
 	const handleClick = useCallback(() => {
 		if (renaming) return;
 		if (entry.isDir) toggle(entry.path);
+		else if (entry.broken) setActionError(LEADS_NOWHERE);
 		else openFile();
-	}, [entry.isDir, entry.path, renaming, toggle, openFile]);
+	}, [entry.isDir, entry.broken, entry.path, renaming, toggle, openFile]);
 
 	const startRename = useCallback(() => {
 		setRenameValue(entry.name);
@@ -565,7 +570,7 @@ export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
 				target={{ resource: entry.path }}
 				conditions={entry.isDir ? DIR_ROW : { ...FILE_ROW, shareable: canShare }}
 				handlers={menuHandlers}
-				disabled={filesMenuDisabled}
+				disabled={entry.broken ? brokenLinkMenuDisabled : filesMenuDisabled}
 				onCloseAutoFocus={onMenuCloseAutoFocus}
 				labels={{ ...FILES_MENU_LABELS, 'files.download': downloadLabel() }}
 				icons={FILES_MENU_ICONS}
@@ -587,7 +592,7 @@ export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
 						)}
 						data-depth={depth}
 						aria-expanded={entry.isDir ? expanded : undefined}
-						draggable={!renaming && !away}
+						draggable={!renaming && canChange}
 						onDragStart={onDragStart}
 						onDragOver={onDragOver}
 						onDragLeave={onDragLeave}
@@ -595,7 +600,7 @@ export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
 						data-drop-target={dropActive ? 'true' : undefined}
 						actions={
 							!renaming &&
-							!away && (
+							canChange && (
 								<div className="absolute right-1 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 rounded bg-accent pl-1 group-hover/row:flex group-focus-within/row:flex">
 									{entry.isDir && (
 										<RowAction
