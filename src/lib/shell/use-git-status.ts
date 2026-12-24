@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useShellStore } from '@/lib/shell/shell-store';
+import { gitTrouble } from './git-refusals';
 import { gitStatus, isRemoteWebSession, pkgSidecarCall } from '@/lib/tauri-cmd';
 
 /** `staged` says no more than that: git's list doesn't tell a new file from an
@@ -7,10 +8,6 @@ import { gitStatus, isRemoteWebSession, pkgSidecarCall } from '@/lib/tauri-cmd';
 export type GitFileStatus = 'modified' | 'staged' | 'untracked' | 'conflicted';
 
 const NOTHING = (): GitStatusMap => ({ files: new Map(), dirtyFolders: new Set() });
-
-/** What says that git can't be read here at all, or not by this person. The first
- *  is no failure, and the second is told where the files would be. */
-const NOT_HERE = /^not supported here$|path outside allowlist|not a directory/;
 
 export interface GitStatusMap {
 	files: Map<string, GitFileStatus>;
@@ -89,20 +86,25 @@ export function useGitStatus() {
 					const res = await gitStatus({ root: repoRoot, projectId: activeProjectId ?? undefined });
 					return res ? buildMapFromChanges(res) : NOTHING();
 				} catch (e) {
-					if (NOT_HERE.test(textOf(e))) return NOTHING();
+					if (gitTrouble(textOf(e)).kind === 'quiet') return NOTHING();
 					throw e;
 				}
 			}
 
-			// The app reads git itself. Where it can't yet (Windows), the git
-			// package's reading is used if it is installed.
+			// The app reads git itself. Where it can't, for whatever reason, the git
+			// package's reading is used if it is installed. Without that, the failure
+			// is told, not shown as "nothing changed".
+			let failure: unknown;
 			try {
 				const res = await gitStatus({ root: repoRoot });
 				return res ? buildMapFromChanges(res) : NOTHING();
 			} catch (e) {
-				// A failure is told, not shown as "nothing changed".
-				if (!NOT_HERE.test(textOf(e))) throw e;
+				failure = e;
 			}
+			const noAnswer = () => {
+				if (gitTrouble(textOf(failure)).kind === 'quiet') return NOTHING();
+				throw failure;
+			};
 
 			const request = {
 				jsonrpc: '2.0',
@@ -124,20 +126,12 @@ export function useGitStatus() {
 					});
 				}
 
-				if (!res.ok || !res.stdout) {
-					return NOTHING();
-				}
-
-				const parsed = JSON.parse(res.stdout);
-				const changes = parsed?.result;
-				if (!changes || typeof changes !== 'object') {
-					return NOTHING();
-				}
-
-				return buildMapFromChanges(changes);
+				const changes = res.ok && res.stdout ? JSON.parse(res.stdout)?.result : null;
+				if (changes && typeof changes === 'object') return buildMapFromChanges(changes);
 			} catch {
-				return NOTHING();
+				// Not installed, or no answer to use.
 			}
+			return noAnswer();
 		},
 		refetchInterval: 5000,
 		staleTime: 2000,

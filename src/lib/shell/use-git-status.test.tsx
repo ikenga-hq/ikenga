@@ -16,6 +16,8 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { Project } from '@/lib/tauri-cmd';
+import sentences from './git-refusals.json';
+import { gitTrouble } from './git-refusals';
 import { useGitStatus } from './use-git-status';
 
 const PROJECT = {
@@ -83,7 +85,8 @@ describe('useGitStatus — remote session', () => {
 			gitStatusMock.mockRejectedValue(new Error('git status timed out'));
 			const { result } = renderHook(() => useGitStatus(), { wrapper });
 			await waitFor(() => expect(result.current.isError).toBe(true));
-			expect(sidecarMock).not.toHaveBeenCalled();
+			// The package runs on this computer; it has nothing to say of a remote one.
+			expect(sidecarMock.mock.calls.length > 0).toBe(!remote);
 		}
 	);
 
@@ -105,13 +108,55 @@ describe('useGitStatus — remote session', () => {
 	});
 });
 
-describe('useGitStatus — where Ikenga can’t read git yet (Windows)', () => {
-	it('uses the git package, and is quiet without it', async () => {
-		isRemoteWebSessionMock.mockReturnValue(false);
-		gitStatusMock.mockRejectedValue('not supported here');
-		sidecarMock.mockRejectedValue(new Error('no such package'));
-		const { result } = renderHook(() => useGitStatus(), { wrapper });
-		await waitFor(() => expect(result.current.isSuccess).toBe(true));
-		expect(sidecarMock).toHaveBeenCalled();
+describe('useGitStatus — on the desktop, when Ikenga’s own reading fails', () => {
+	const PACKAGE_SAYS = {
+		ok: true,
+		stdout: JSON.stringify({ result: { unstaged: [{ path: 'a.ts' }] } }),
+	};
+	beforeEach(() => isRemoteWebSessionMock.mockReturnValue(false));
+
+	// Windows first, then a repository read by design by nobody but git itself.
+	it.each([sentences.platform, sentences.alternates, 'git status timed out'])(
+		'the git package’s reading is the answer: %s',
+		async (said) => {
+			gitStatusMock.mockRejectedValue(said);
+			sidecarMock.mockResolvedValue(PACKAGE_SAYS);
+			const { result } = renderHook(() => useGitStatus(), { wrapper });
+			await waitFor(() => expect(result.current.data?.files.size).toBe(1));
+			expect(result.current.isError).toBe(false);
+		}
+	);
+
+	it.each([
+		['not installed', () => Promise.reject(new Error('no such package'))],
+		['no use', () => Promise.resolve({ ok: true, stdout: 'not json' })],
+		['refused', () => Promise.resolve({ ok: false, stdout: '' })],
+	])('with a package that is %s: quiet on Windows, told elsewhere', async (_, answer) => {
+		sidecarMock.mockImplementation(answer);
+		gitStatusMock.mockRejectedValueOnce(sentences.platform);
+		const windows = renderHook(() => useGitStatus(), { wrapper });
+		await waitFor(() => expect(windows.result.current.isSuccess).toBe(true));
+		expect(windows.result.current.data?.files.size).toBe(0);
+		cleanup();
+
+		gitStatusMock.mockRejectedValueOnce(sentences.refStorage);
+		const other = renderHook(() => useGitStatus(), { wrapper });
+		await waitFor(() => expect(other.result.current.isError).toBe(true));
+		expect(String(other.result.current.error)).toContain(sentences.refStorage);
 	});
+});
+
+it('tells what never works from what may work the next time', () => {
+	expect(gitTrouble(sentences.platform).kind).toBe('quiet');
+	expect(gitTrouble('path outside allowlist: /x').kind).toBe('quiet');
+	for (const s of [
+		sentences.alternates,
+		sentences.refStorage,
+		sentences.gitIsALink,
+		`\`main\` ${sentences.linkInside}`,
+		sentences.outside,
+	]) {
+		expect(gitTrouble(s).kind, s).toBe('never');
+	}
+	expect(gitTrouble('git timed out after 10s').kind).toBe('failed');
 });

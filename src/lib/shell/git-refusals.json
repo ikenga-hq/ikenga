@@ -1,0 +1,8 @@
+{
+	"platform": "git status is not available on this platform",
+	"alternates": "this repository uses alternate object stores, which are not supported here",
+	"refStorage": "this repository's ref storage is not supported here",
+	"gitIsALink": "`.git` is a symlink; refusing to read it",
+	"linkInside": "is a symlink inside the repository; refusing to follow it",
+	"outside": "`.git` points outside the readable roots"
+}

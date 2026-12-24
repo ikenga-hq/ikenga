@@ -47,6 +47,7 @@ import { ListRow, RowAction } from '@/components/ui/list-row';
 import { FolderRefused, isFolderRefusal } from '@/components/folder-refused';
 import { cn } from '@/components/ui/utils';
 import { type GitFileStatus, useGitStatus } from '@/lib/shell/use-git-status';
+import { gitTrouble } from '@/lib/shell/git-refusals';
 import { FileName } from '@/components/ui/file-name';
 import { DropdownMenuRows } from '@/shell/menu/dropdown-rows';
 import { SectionErrorRow } from '../section-error-row';
@@ -1102,9 +1103,28 @@ const STATUS_WORD: Record<GitFileStatus, string> = {
 };
 
 /** The files are there; what changed in them isn't known, or not any more. */
-function GitProblem() {
+export function GitProblem() {
 	const git = useGitStatus();
-	if (!git.isError) return null;
+	// Git is read every few seconds. Between two failures the query waits again and
+	// has no error; the message stays as it is, or it would be read out each time.
+	const last = useRef<unknown>(null);
+	if (git.isSuccess) last.current = null;
+	else if (git.isError) last.current = git.error;
+	if (last.current === null) return null;
+
+	const said = errorText(last.current);
+	const trouble = gitTrouble(said);
+	if (trouble.kind === 'quiet') return null;
+	if (trouble.kind === 'never') {
+		return (
+			<SectionErrorRow
+				tone="info"
+				message="What changed isn’t shown here"
+				detail={trouble.why}
+				reason={said}
+			/>
+		);
+	}
 	const at = git.dataUpdatedAt
 		? new Date(git.dataUpdatedAt).toLocaleTimeString(undefined, {
 				hour: '2-digit',
@@ -1119,7 +1139,7 @@ function GitProblem() {
 					? `Files may have changed. The last check was at ${at}.`
 					: 'Which files changed isn’t known.'
 			}
-			reason={errorText(git.error)}
+			reason={said}
 			onRetry={() => void git.refetch()}
 			actionLabel="Try again"
 		/>
@@ -1300,7 +1320,7 @@ export function FilesSection(_ctx: { projectId: string }) {
 					<ChangedFiles root={changedRoot} />
 				</div>
 			)}
-			{!changed && changedRoot && <GitProblem />}
+			{!changed && changedRoot && <GitProblem key={changedRoot} />}
 			{/* Kept while "Changed" shows, so the tree comes back as it was. */}
 			<div
 				ref={scrollerRef}
