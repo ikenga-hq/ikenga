@@ -1,7 +1,7 @@
 // The one page for a file that can't be shown: what is the matter, what can be done,
 // and for a report, what the system said.
 
-import { type ReactNode, useEffect } from 'react';
+import { Children, type ReactNode, useEffect } from 'react';
 import { PanelButton } from '@/components/ui/panel-button';
 import { sizeText as exact } from '@/lib/work-lists/words';
 import type { FileProblem as Problem } from '../lib/file-problem';
@@ -183,7 +183,7 @@ function PlateBody({
 			<div className="flex w-full flex-wrap items-center gap-2">
 				{children}
 				{elsewhere && (
-					<PanelButton kind={children ? 'quiet' : 'outline'} aria-disabled={busy} onClick={() => void run()}>
+					<PanelButton kind={Children.toArray(children).length > 0 ? 'quiet' : 'outline'} aria-disabled={busy} onClick={() => void run()}>
 						{downloadLabel()}
 					</PanelButton>
 				)}
