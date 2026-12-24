@@ -1,5 +1,62 @@
 # ikenga-desktop
 
+## 0.37.0
+
+### Minor Changes
+
+- 9bdf13c: You can choose whether Claude terminals ask first. In Settings, Terminal, "Claude terminals" is "Works without asking", as before, or "Asks first": then Claude asks as your own Claude settings say.
+  - It counts for terminals you start from then on, also for those that are started again.
+  - The shield in the sessions list says how each one was really started.
+- 5cec204: Packages can no longer use the tables Ikenga keeps for itself. They can read the drafts that wait for your approval, and no longer change them.
+- 39a8713: The search on top of the Project sidebar also looks inside files: choose "Inside files", and it lists the lines with your text, by file. A click opens the file at that line. When no name matches, it tells you whether a file has it inside.
+
+  It stops after 5 seconds or 1,000 lines and says so, and it says which files it didn't look in: those over 1 MB, those that aren't text and those in use. Git's own folder is never searched. People you share a project with find only what they can open.
+- 672e314: One search on top of the Project sidebar finds files and folders by name in all of the project's folders, with the folder each one is in. It replaces the search box in each folder: right-click a folder and choose "Find in this folder" to look only there. It says what it skipped, such as hidden files, and can include them.
+
+  On Windows, the sidebar now also:
+  - finds files at all; its search always came back empty
+  - shows which files are edited or new, when the git package is installed
+  - opens the right folder when you open a file elsewhere, and makes a new file beside another one in that file's folder
+- 672e314: The Project sidebar:
+  - Typing in the file search works again. A word starting with "a", "f", "s" and some other letters jumped to a section's heading instead.
+  - The arrow keys go through files, folders and sessions, not only the headings. Right opens a folder and Left closes it. On Linux and Mac you can also see where you are after a click.
+  - Each section has a "⋯" for closing the others, moving it and hiding it. That was only on right-click. What Files shows, such as hidden files, is there too, in place of its own line.
+  - A changed file says "edited", "staged", "new" or "conflict", where it had a letter.
+  - A long file name is cut in the middle, so you can still tell `round.ts` from `round.test.ts`. The whole name shows when you point at it or reach it with the keyboard.
+  - When git can't be read, Files says so. Before, it looked as if nothing had changed. For a repository Ikenga doesn't read at all, it says why.
+  - The number of changed files in the status bar counts each file once. A file that was staged and then edited again counted twice.
+- bce5e4f: The Project sidebar stays quick with large folders, and clear when the server is out of reach.
+  - A folder with more than 500 entries shows the first 500, with "Show 500 more" and "Find in this folder".
+  - In a browser, when the server is out of reach, what you opened stays readable, with the time it is from. What needs the server is off and says why. When the server is back, the open folders are read again.
+- bce5e4f: The Project sidebar no longer says "nothing here" when it doesn't know.
+  - Equipment and Views say when they couldn't be read, with "Try again".
+  - A folder that couldn't be read has "Try again" too.
+  - A link to something that isn't there is listed as "broken link". The desktop app used to leave it out. There it can be renamed, moved and deleted; the server can't change one, and says so.
+  - A project without a folder says so, instead of "No project open".
+- 28cfd56: Sessions in the Project sidebar are one list: agents in terminals, conversations and shells together. What needs you comes first, then what failed, what is working and what is ready. Those that are over come last, the older ones behind "12 earlier".
+  - The list holds still while you point at it or move in it with the keyboard, and sorts itself a second after.
+  - Agents that were running when Ikenga closed and didn't start again are named, with "Bring them back". They start one after the other.
+  - A conversation that runs with "Skip all permissions" says so. A Claude terminal that Ikenga started runs everything without asking, and has a shield that says so when you point at it.
+  - "Find in this project" finds sessions by name, below the files.
+  - A conversation that has moved to a terminal is one row, not two.
+- 28cfd56: The top of the Project sidebar is simpler, and new users start with a better order.
+  - The second project switcher, at the top of the sidebar, is gone. You switch projects in the title row, or with Ctrl+P (⌘P on a Mac). The buttons to choose and collapse sections are beside the search box.
+  - If you are new to Ikenga, the sections start as Files, Sessions, Artifacts, To-dos, Scratchpads, Automations, Equipment, Views. If you have used Ikenga before, your order stays as it is.
+  - "Ngwa · project" is now called "Equipment".
+
+### Patch Changes
+
+- 28cfd56: "Look around first" and "Start session" no longer bring you back to the first-run page. This could happen on a new install. Also, a setting or a theme you have just changed no longer jumps back for a moment while an earlier change is still being saved.
+- d20350f: Renaming, moving or deleting a link in Files now changes the link itself. Before, the file or folder it leads to was renamed, moved or put in the trash, and the link stayed.
+  - This holds for links to files and to folders, for junctions on Windows, and for links that lead nowhere, in the app and on a server.
+  - On Windows and on a Mac, a link that works can't be moved to the trash from Ikenga yet, because the system's trash might take what it leads to. Ikenga says so before it does anything.
+  - A link that one of your project folders is reached through stays where it is.
+- 305fc49: A package's settings no longer include its keys: those are only under Settings, Secrets. In a shared project, a package's settings are the ones it came with.
+- 7988da3: The library for encrypted connections (rustls) is up to date, with fixes from its makers.
+- 9bdf13c: On a server, Needs you also shows when Claude asks in a terminal and only the terminal can answer, as it does in the desktop app. It leads to that terminal, and goes away once the question is over.
+- 305fc49: In a shared project, settings answers hold only the project's.
+- bce5e4f: Folders you opened in the sidebar stay open when one can't be read for a moment, for example when the connection drops or a drive is away. Before, that folder and every open folder in it closed for good.
+
 ## 0.36.0
 
 ### Minor Changes
