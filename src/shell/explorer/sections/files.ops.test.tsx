@@ -418,3 +418,41 @@ describe('Move to Trash', () => {
 		expect(alert.textContent).not.toContain('headless');
 	});
 });
+
+describe('a folder that can’t be read for once', () => {
+	const open = ['/root/src', '/root/src/deep'];
+	beforeEach(() => {
+		h.listing['/root/src'] = [{ name: 'deep', path: '/root/src/deep', isDir: true }];
+		h.listing['/root/src/deep'] = [{ name: 'a.ts', path: '/root/src/deep/a.ts', isDir: false }];
+		useFilesStore.setState({ expanded: new Set(open) });
+	});
+
+	it.each([
+		'connection lost',
+		// An unplugged drive says the same as a folder that is gone.
+		'read_dir failed: No such file or directory (os error 2)',
+		'read_dir failed: The system cannot find the path specified. (os error 3)',
+		'read_dir failed: The device is not ready. (os error 21)',
+	])('stays open, and so do those in it: %s', async (why) => {
+		fs.fsList.mockImplementation(async (dir) => {
+			if (dir === '/root/src') throw new Error(why);
+			return (h.listing[dir] ?? []) as never;
+		});
+		renderFiles();
+		await screen.findByText(why);
+		expect([...useFilesStore.getState().expanded]).toEqual(open);
+
+		// It can be read again, as when it comes back.
+		cleanup();
+		fs.fsList.mockImplementation(async (dir) => (h.listing[dir] ?? []) as never);
+		renderFiles();
+		await row('/root/src/deep/a.ts');
+	});
+
+	it('one that is really gone is no longer asked for', async () => {
+		h.listing['/root'] = [{ name: 'package.json', path: '/root/package.json', isDir: false }];
+		renderFiles();
+		await row('/root/package.json');
+		expect(fs.fsList.mock.calls.map(([dir]) => dir)).toEqual(['/root']);
+	});
+});

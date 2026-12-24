@@ -351,13 +351,9 @@ export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
 
 	useFolderWatch(entry.path, entry.isDir && expanded);
 
-	// If the directory disappeared, prune it from expanded so we don't
-	// keep retrying on next mount.
-	useEffect(() => {
-		if (childrenQuery.isError && expanded) {
-			prune([entry.path]);
-		}
-	}, [childrenQuery.isError, expanded, entry.path, prune]);
+	// One that can't be read stays open: the reason may pass, and a drive that is
+	// away says the same as a folder that is gone. That one leaves its parent's list,
+	// and isn't drawn or asked for again.
 
 	const openFile = useCallback(() => {
 		setSelected(entry.path);
