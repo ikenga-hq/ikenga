@@ -39,10 +39,13 @@
 //!   a T1 child holds none, so it queues a note for the broker, which is the
 //!   chain's one writer (`access::audit::child`).
 //!
-//! What this does not do, and says so: a hook's `PermissionRequest` (Claude
-//! showing its own prompt in the terminal) is still not recorded as an
-//! open-terminal row (a follow-up). The desktop's no-row path
-//! (`/iyke/hooks/decision`) is audited by `iyke::hooks`, not here.
+//! * **A prompt only the terminal can answer** (not held, or no longer) gets
+//!   the desktop's open-terminal row, [`HookAsks::prompted`]. It is over with
+//!   the tool call it asked about, the turn, or the terminal. Nobody a project
+//!   is shared with sees one (`access::share`): it has no answer to give.
+//!
+//! The desktop's no-row path (`/iyke/hooks/decision`) is audited by
+//! `iyke::hooks`, not here.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -202,10 +205,43 @@ impl AskRecord {
     }
 }
 
+/// See [`HookAsks::prompts`].
+enum PromptRow {
+    Raise(NewNotification, AskFacts),
+    Resolve(Vec<String>),
+}
+
+async fn write_prompt(db: &crate::db::PaDb, row: PromptRow) {
+    match row {
+        PromptRow::Raise(new, facts) => {
+            let pool = match db.ensure_pool().await {
+                Ok(p) => p,
+                Err(e) => return warn!("hook asks: no db pool: {e}"),
+            };
+            let project = match facts.cwd.as_deref() {
+                Some(cwd) => routing::project_for_path(&pool, cwd).await,
+                None => None,
+            };
+            let attribution = hook_ask::attribution(&facts, project.as_ref());
+            if let Err(e) = routing::record_ask(&pool, new, &attribution).await {
+                warn!("hook asks: could not record a terminal's prompt: {e}");
+            }
+        }
+        PromptRow::Resolve(keys) => {
+            for key in keys {
+                super::shared::notifications::resolve_key_with_db(db, &key).await;
+            }
+        }
+    }
+}
+
 /// The daemon's hook-ask machinery: one per router.
 pub(crate) struct HookAsks {
     db: Arc<crate::db::PaDb>,
     audit: AuditSink,
+    /// Rows of prompts only the terminal can answer, written in the order they
+    /// came: the end of one never overtakes its beginning.
+    prompts: tokio::sync::mpsc::UnboundedSender<PromptRow>,
     /// The principal a system outcome is the owner's row of (T0's synthetic
     /// owner; a T1 child's rows are attributed by the broker instead).
     owner: PrincipalId,
@@ -229,11 +265,39 @@ impl HookAsks {
             }
             (DaemonMode::T0, None) => AuditSink::Off,
         };
-        Some(Arc::new(Self {
+        Some(Self::build(db, audit, access.owner()))
+    }
+
+    fn build(db: Arc<crate::db::PaDb>, audit: AuditSink, owner: PrincipalId) -> Arc<Self> {
+        let (prompts, mut rows) = tokio::sync::mpsc::unbounded_channel();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let db = db.clone();
+            // Ends with the last sender, this router's.
+            rt.spawn(async move {
+                while let Some(row) = rows.recv().await {
+                    write_prompt(&db, row).await;
+                }
+            });
+        }
+        Arc::new(Self {
             db,
             audit,
-            owner: access.owner(),
-        }))
+            prompts,
+            owner,
+        })
+    }
+
+    /// Claude shows its own prompt in a terminal, with nobody else to answer
+    /// it: the desktop's row, which points there.
+    pub(crate) fn prompted(&self, new: NewNotification, facts: AskFacts) {
+        let _ = self.prompts.send(PromptRow::Raise(new, facts));
+    }
+
+    /// The prompts behind these rows are over.
+    pub(crate) fn prompts_over(&self, keys: Vec<String>) {
+        if !keys.is_empty() {
+            let _ = self.prompts.send(PromptRow::Resolve(keys));
+        }
     }
 
     /// A test seam: the same machinery with an explicit outbox.
@@ -243,11 +307,7 @@ impl HookAsks {
         owner: PrincipalId,
         outbox: Arc<child::Outbox>,
     ) -> Arc<Self> {
-        Arc::new(Self {
-            db,
-            audit: AuditSink::Outbox(outbox),
-            owner,
-        })
+        Self::build(db, AuditSink::Outbox(outbox), owner)
     }
 
     /// A test seam: the same machinery over an explicit access store.
@@ -257,21 +317,13 @@ impl HookAsks {
         owner: PrincipalId,
         store: AccessStore,
     ) -> Arc<Self> {
-        Arc::new(Self {
-            db,
-            audit: AuditSink::Store(store),
-            owner,
-        })
+        Self::build(db, AuditSink::Store(store), owner)
     }
 
     /// A test seam: a gate that has nowhere to record.
     #[cfg(test)]
     pub(crate) fn without_audit(db: Arc<crate::db::PaDb>, owner: PrincipalId) -> Arc<Self> {
-        Arc::new(Self {
-            db,
-            audit: AuditSink::Off,
-            owner,
-        })
+        Self::build(db, AuditSink::Off, owner)
     }
 
     /// A test seam: [`Self::sweep_orphans`] awaited, at an explicit boot time.
@@ -309,6 +361,10 @@ impl HookAsks {
     async fn sweep_orphans_before(&self, before: i64) {
         match self.pool().await {
             Ok(pool) => {
+                // Of terminals that ended with that process.
+                if let Err(e) = routing::close_terminal_asks_before(&pool, before).await {
+                    warn!("hook asks: {e}");
+                }
                 let swept = routing::sweep_orphaned_asks(&pool, before).await;
                 if !swept.is_empty() {
                     debug!("hook asks: closed {} rows from an earlier run", swept.len());

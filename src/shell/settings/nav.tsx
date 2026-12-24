@@ -225,6 +225,12 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 		fields: [
 			{ field: 'engines.defaultShellId', label: 'Shell', keywords: 'default interactive bash zsh' },
 			{
+				field: 'engines.claudeTerminalsAsk',
+				label: 'Claude terminals',
+				help: 'Ask first, or work without asking',
+				keywords: 'permissions skip dangerously approve allow ask yolo',
+			},
+			{
 				field: 'engines.resumeTerminals',
 				label: 'Open terminals again after a restart',
 				keywords: 'resume restore reopen',

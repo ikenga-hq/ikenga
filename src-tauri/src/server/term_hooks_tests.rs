@@ -1487,6 +1487,109 @@ async fn a_held_gate_records_the_desktops_row_and_announces_it() {
     p.call.abort();
 }
 
+/// The one open row of a prompt only `term` can answer, or none.
+async fn prompt_row(caller: &Caller, term: &str) -> Option<Value> {
+    let key = format!("permission:terminal:{term}");
+    let rows = caller.permission_rows().await;
+    rows.into_iter()
+        .find(|r| r["dedupeKey"] == key && r["resolvedAt"].is_null())
+}
+
+/// Off ("Answer from Ikenga"), a request is the terminal's alone. It waits
+/// there, so Needs you says so and leads there, until it is over.
+#[tokio::test]
+async fn a_prompt_only_the_terminal_can_answer_has_the_desktops_row_until_it_is_over() {
+    let a = t0().await;
+    let me = &a.operator;
+    let secret = live(&a.d, "t-ask", 30).await;
+    let hook = |event: &str, command: &str| {
+        json!({
+            "hook_event_name": event, "session_id": "s1", "cwd": "/w/site",
+            "tool_name": "Bash", "tool_input": { "command": command },
+        })
+    };
+    let say = |h: Value| answered_at_once(&a.d, "t-ask", &secret, h);
+    let up = || until(|| prompt_row(me, "t-ask"));
+    let gone = || until(|| async { prompt_row(me, "t-ask").await.is_none().then_some(()) });
+
+    assert_eq!(
+        say(hook("PermissionRequest", "touch a")).await,
+        json!({ "continue": true })
+    );
+    let row = up().await;
+    // The desktop's words, and its way there.
+    assert_eq!(row["title"], "Claude is asking to use Bash");
+    assert_eq!(row["action"]["kind"], "open.terminal");
+    assert_eq!(row["action"]["terminalId"], "t-ask");
+    assert_eq!(row["can_decide"], false, "only the terminal can answer");
+
+    // Another call finishing is no answer to this one; its own is.
+    say(hook("PostToolUse", "ls")).await;
+    say(hook("PostToolUse", "touch a")).await;
+    gone().await;
+
+    // No: the turn's end. Then: a new message; the end of the session.
+    for end in ["Stop", "UserPromptSubmit", "SessionEnd"] {
+        say(hook("PermissionRequest", "touch b")).await;
+        up().await;
+        say(json!({ "hook_event_name": end, "session_id": "s1" })).await;
+        gone().await;
+    }
+    // One that is over as soon as it is asked leaves nothing behind.
+    for _ in 0..5 {
+        say(hook("PermissionRequest", "touch c")).await;
+        say(hook("PostToolUse", "touch c")).await;
+    }
+    gone().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    gone().await;
+    assert_eq!(a.audit().await, vec![], "nothing here decided any of it");
+}
+
+#[tokio::test]
+async fn a_prompt_ends_with_its_terminal() {
+    let a = t0().await;
+    let me = &a.operator;
+    let args = json!({
+        "terminalId": "t-gone", "cwd": "/", "cmd": sleeper(60),
+        "settingsPath": settings_path(&a.d, "t-gone"),
+    });
+    let pty = me.ok("pty_spawn", args).await;
+    let secret = secret_of(&a.d, "t-gone");
+    let ask = json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash" });
+    answered_at_once(&a.d, "t-gone", &secret, ask).await;
+    until(|| prompt_row(me, "t-gone")).await;
+    me.ok("pty_kill", json!({ "id": pty["pty_id"] })).await;
+    until(|| async { prompt_row(me, "t-gone").await.is_none().then_some(()) }).await;
+}
+
+/// Terminals end with the daemon: what an earlier run asked waits for nobody.
+#[tokio::test]
+async fn a_prompt_of_an_earlier_run_is_closed_and_a_new_one_is_not() {
+    let a = t0().await;
+    let pool = a.db.ensure_pool().await.unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    for (term, at) in [("old", now - 5_000), ("new", now + 5_000)] {
+        let new = notes::terminal_prompt::permission_from_hook_request(
+            Some("Bash"),
+            None,
+            Some(term),
+            None,
+            None,
+        );
+        notes::record(&pool, new).await.unwrap();
+        sqlx::query("UPDATE shell_notifications SET updated_at = ? WHERE dedupe_key = ?")
+            .bind(at)
+            .bind(format!("permission:terminal:{term}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    notes::routing::close_terminal_asks_before(&pool, now).await.unwrap();
+    assert!(prompt_row(&a.operator, "old").await.is_none());
+    assert!(prompt_row(&a.operator, "new").await.is_some());
+}
+
 #[tokio::test]
 async fn the_row_reaches_a_browsers_event_socket() {
     let a = t0().await;
@@ -2086,6 +2189,18 @@ async fn a_share_member_answers_only_the_shared_projects_asks() {
 
     let member_id = PrincipalId::new_v7();
     let member = a.member(owner, member_id, "site");
+    // A prompt in the Owner's terminal, in the shared project: the Owner's alone.
+    let own = secret_of(&a.d, "t-site");
+    let ask = json!({
+        "hook_event_name": "PermissionRequest", "cwd": in_site,
+        // A question with choices is never held.
+        "tool_name": "AskUserQuestion",
+    });
+    answered_at_once(&a.d, "t-site", &own, ask).await;
+    let row = until(|| prompt_row(&owner_c, "t-site")).await;
+    assert_eq!(row["action"]["routing"]["projectId"], "site");
+    let count = member.ok("notifications_unread_count", json!({})).await;
+    assert_eq!(count["pendingPermissions"], 1, "{count}");
     // The member's list is the shared project's asks, no others.
     let seen = member.permission_rows().await;
     assert_eq!(seen.len(), 1, "{seen:?}");
