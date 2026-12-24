@@ -273,6 +273,12 @@ async fn a_newer_search_ends_the_older_of_the_same_person_only() {
     assert_eq!(third.await.unwrap().unwrap_err(), REPLACED);
 }
 
+/// Wait for the thread of the owner's search, without a newer one to end it.
+async fn ended(s: &Searches) {
+    let turn = s.people.lock().unwrap()[&None].turn.clone();
+    let _ = turn.lock().await;
+}
+
 #[tokio::test]
 async fn a_search_ends_when_the_one_who_asked_has_gone() {
     let d = tempfile::tempdir().unwrap();
@@ -294,9 +300,7 @@ async fn a_search_ends_when_the_one_who_asked_has_gone() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     asked.abort();
-    // The next one gets its turn once that thread has ended.
-    let q = ask(d.path(), "hit");
-    s.run(Who::Owner, q, anywhere, |_| true, |_| false).await.unwrap();
+    ended(&s).await;
     assert!(looked.load(Ordering::Relaxed) < 400);
 }
 
@@ -327,4 +331,60 @@ async fn guests_share_a_few_places_and_the_owner_needs_none() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert!(start(Who::Guest("late".into()), 0).await.unwrap().is_ok());
+}
+
+/// A window that is closed, on a server with accounts: its connection ends at the
+/// broker, which passed the request on to the owner's process. The search there
+/// ends as well. The same two hops as there, with real sockets.
+#[tokio::test]
+async fn a_dropped_connection_ends_the_search_through_the_broker_too() {
+    use axum::routing::post;
+    use tokio::io::AsyncWriteExt;
+    let d = tempfile::tempdir().unwrap();
+    for i in 0..400 {
+        put(d.path(), &format!("{i:03}.txt"), "hit");
+    }
+    let s = Arc::new(Searches::default());
+    let looked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (s2, l2, dir) = (s.clone(), looked.clone(), d.path().to_path_buf());
+    let child = axum::Router::new().route(
+        "/api/rpc",
+        post(move || {
+            let (s, looked, q) = (s2.clone(), l2.clone(), ask(&dir, "hit"));
+            async move {
+                let may = move |_: &Path| {
+                    looked.fetch_add(1, Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(8));
+                    true
+                };
+                axum::Json(s.run(Who::Owner, q, anywhere, may, |_| false).await.unwrap())
+            }
+        }),
+    );
+    async fn serve(app: axum::Router) -> std::net::SocketAddr {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        at
+    }
+    let inner = serve(child).await;
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let broker = axum::Router::new().route(
+        "/api/rpc",
+        post(move || {
+            let sent = http.post(format!("http://{inner}/api/rpc")).body("{}").send();
+            async move { sent.await.unwrap().text().await.unwrap() }
+        }),
+    );
+    let mut window = tokio::net::TcpStream::connect(serve(broker).await).await.unwrap();
+    window
+        .write_all(b"POST /api/rpc HTTP/1.1\r\nhost: x\r\ncontent-length: 2\r\n\r\n{}")
+        .await
+        .unwrap();
+    while looked.load(Ordering::Relaxed) < 3 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    drop(window);
+    ended(&s).await;
+    assert!(looked.load(Ordering::Relaxed) < 400, "it went on to the end");
 }
