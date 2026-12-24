@@ -1,5 +1,21 @@
 # ikenga-desktop
 
+## 0.36.0
+
+### Minor Changes
+
+- a99f89d: Two more modes for conversations. **Auto** lets Claude work without asking, while a second model checks risky steps. **Skip all permissions** runs everything at once, with Claude, OpenCode and Codex: for one conversation, until you turn it off or Ikenga restarts, and it can't be turned on from a linked phone.
+- 4a2e4c6: Web pages shown by a package:
+  - Choose how long you stay signed in, with the key in the pane's toolbar: "Stay signed in", "Sign out when Ikenga closes" or "Ask each time". The first is how it was, and stays so until you choose another. Signing out also holds if Ikenga crashed: it is done before the page opens again, and if it can't be, the page isn't opened without telling you. On a Mac there is only "Sign out now" for the moment.
+  - A page at a package's own address, without anything after it, can be shown.
+  - The command palette is no longer hidden behind such a page.
+  - Each package keeps its pages' data in a folder that is marked as its own. In rare cases a page asks you to sign in once more after this update.
+
+### Patch Changes
+
+- 9b2bfa9: HTML files without a `<head>`, such as e-mail templates, are shown as a page again. They showed a screen full of code.
+- dc12369: `ikenga-server`, stopped at the very moment it had started, shuts down as it should and leaves no `daemon.json` behind.
+
 ## 0.35.0
 
 ### Minor Changes

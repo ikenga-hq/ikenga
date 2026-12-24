@@ -3,12 +3,22 @@
   "kind": "ikenga.changelog",
   "source": {
     "repo": "ikenga-hq/ikenga",
-    "version": "0.35.0",
+    "version": "0.36.0",
     "producer": "scripts/docs/changelog-json.mjs",
     "path": "CHANGELOG.md",
     "package": "ikenga-desktop"
   },
   "versions": [
+    {
+      "version": "0.36.0",
+      "tag": "v0.36.0",
+      "bump": "minor",
+      "counts": {
+        "major": 0,
+        "minor": 2,
+        "patch": 2
+      }
+    },
     {
       "version": "0.35.0",
       "tag": "v0.35.0",
