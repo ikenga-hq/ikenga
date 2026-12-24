@@ -115,7 +115,8 @@ it('knows a folder from a file, and doesn’t claim the closest of a search cut 
 	await screen.findByText('More than 501 names match. 200 of them are here.');
 	expect(screen.getByTitle('/w/shop/a0').hasAttribute('aria-expanded')).toBe(false);
 	expect(screen.getByTitle('/w/shop/a').getAttribute('aria-expanded')).toBe('false');
-});
+	// Draws 200 rows, which can pass 5 s on a busy machine.
+}, 15_000);
 
 it('a failure is no "nothing found"', async () => {
 	h.search.mockRejectedValue(new Error('search join failed'));
