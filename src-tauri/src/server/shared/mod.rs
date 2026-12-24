@@ -52,6 +52,7 @@ pub mod model_catalog;
 pub mod ngwa;
 pub mod notifications;
 pub mod pa_actions;
+pub mod page_inject;
 pub mod pkg_db;
 pub mod pkg_helpers;
 pub mod pkg_scaffold;

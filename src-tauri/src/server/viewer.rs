@@ -24,6 +24,7 @@ use dashmap::DashMap;
 use tower::util::ServiceExt;
 use tower_http::services::ServeFile;
 
+use super::shared::page_inject::place_for_scripts;
 use super::AppState;
 use crate::viewer_draft::{Draft, Drafts};
 use crate::viewer_guard::{self, MountScope, HTML_INJECT_MAX_BYTES};
@@ -263,21 +264,6 @@ fn refuse_service_worker(headers: &HeaderMap) -> bool {
     super::static_files::is_service_worker_fetch(headers)
 }
 
-/// Find index just after opening `<head ...>` tag.
-fn find_head_insert(html: &str) -> Option<usize> {
-    let bytes = html.as_bytes();
-    let mut from = 0;
-    while let Some(rel) = html[from..].find("<head") {
-        let i = from + rel;
-        match bytes.get(i + 5) {
-            Some(b'>') | Some(b'/') => return html[i..].find('>').map(|j| i + j + 1),
-            Some(c) if c.is_ascii_whitespace() => return html[i..].find('>').map(|j| i + j + 1),
-            _ => from = i + 5,
-        }
-    }
-    None
-}
-
 /// Inject the Ikenga artifact bridge and tokens stylesheet into HTML.
 fn inject_artifact_bridge(html: &str) -> String {
     if html.contains(ARTIFACT_INJECT_MARKER) {
@@ -286,19 +272,8 @@ fn inject_artifact_bridge(html: &str) -> String {
     let script = format!(
         "{ARTIFACT_INJECT_MARKER}\n<style id=\"ikenga-tokens\">\n{IKENGA_TOKENS_CSS}\n</style>\n<script>\n{ARTIFACT_BRIDGE_JS}\n</script>\n"
     );
-    let mut out = String::with_capacity(html.len() + script.len());
-    if let Some(insert_at) = find_head_insert(html) {
-        out.push_str(&html[..insert_at]);
-        out.push_str(&script);
-        out.push_str(&html[insert_at..]);
-    } else if let Some(idx) = html.find("<body") {
-        out.push_str(&html[..idx]);
-        out.push_str(&script);
-        out.push_str(&html[idx..]);
-    } else {
-        out.push_str(&script);
-        out.push_str(html);
-    }
+    let mut out = html.to_string();
+    out.insert_str(place_for_scripts(html), &script);
     out
 }
 
@@ -309,19 +284,8 @@ fn inject_iyke_bridge(html: &str) -> String {
     }
     let script =
         format!("{IYKE_INJECT_MARKER}\n<script type=\"module\">\n{IYKE_BRIDGE_JS}\n</script>\n");
-    let mut out = String::with_capacity(html.len() + script.len());
-    if let Some(insert_at) = find_head_insert(html) {
-        out.push_str(&html[..insert_at]);
-        out.push_str(&script);
-        out.push_str(&html[insert_at..]);
-    } else if let Some(idx) = html.find("<body") {
-        out.push_str(&html[..idx]);
-        out.push_str(&script);
-        out.push_str(&html[idx..]);
-    } else {
-        out.push_str(&script);
-        out.push_str(html);
-    }
+    let mut out = html.to_string();
+    out.insert_str(place_for_scripts(html), &script);
     out
 }
 
@@ -660,6 +624,22 @@ mod tests {
         let iyke = inject_iyke_bridge(&injected);
         assert!(iyke.contains(IYKE_INJECT_MARKER));
         assert!(iyke.contains("iframe-bridge"));
+    }
+
+    /// The first script's own code has a `<body>` in it, and the second must
+    /// not go there.
+    #[test]
+    fn a_page_without_a_head_gets_both_scripts_whole() {
+        for page in [
+            "<p>Hi {{name}}</p>",
+            "<!doctype html>\n<body><p>Hi</p></body>",
+        ] {
+            let html = inject_iyke_bridge(&inject_artifact_bridge(page));
+            for script in [ARTIFACT_BRIDGE_JS, IYKE_BRIDGE_JS] {
+                assert!(html.contains(&format!("\n{script}\n</script>")), "{page}");
+            }
+            assert!(html.ends_with(page.trim_start_matches("<!doctype html>")));
+        }
     }
 
     // ── router-level tests ──────────────────────────────────────────────────
