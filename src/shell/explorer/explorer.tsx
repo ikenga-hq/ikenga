@@ -201,6 +201,8 @@ export function Explorer({ only }: { only?: string } = {}) {
 	const finding = useFindStore((s) => s.text !== '') && !only;
 	/** The first one found; without a search, the first row there is. */
 	const foundRow = () => getVisibleRows()[0];
+	/** Inside files the first row is a file's, which only opens and closes its lines. */
+	const foundLine = () => getVisibleRows().find((r) => r.dataset.findLine !== undefined);
 
 	const context = { projectId: activeProjectId };
 	const regionLabel = only
@@ -210,7 +212,7 @@ export function Explorer({ only }: { only?: string } = {}) {
 	return (
 		<div className="flex flex-col h-full bg-background text-foreground">
 			{!only && <ExplorerHeader />}
-			{!only && <FindBox onDown={() => focusByKey(foundRow())} onOpen={() => foundRow()?.click()} />}
+			{!only && <FindBox onDown={() => focusByKey(foundRow())} onOpen={() => (foundLine() ?? foundRow())?.click()} />}
 			<div
 				className="flex-1 overflow-y-auto focus:outline-none"
 				ref={containerRef}

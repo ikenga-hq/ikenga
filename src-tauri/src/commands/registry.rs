@@ -152,6 +152,7 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         fs::fs_trash,
         fs::fs_rename,
         fs::fs_search,
+        fs::fs_search_text,
         // fs allowlist (user-configurable roots)
         fs_roots::fs_roots_list,
         fs_roots::fs_roots_add,

@@ -26,7 +26,7 @@ pub type Resolve<'a> = &'a (dyn Fn(&str) -> Result<PathBuf, String> + Sync);
 // Mirror of the JS-side IGNORED_DIRS in files-mode.tsx — folders we skip when
 // `show_ignored` is false. The dot-prefix filter handles `.git`/`.next`/`.cache`
 // separately via `show_hidden`.
-const IGNORED_DIRS: &[&str] = &["node_modules", "target", "dist", "build", "out"];
+pub(crate) const IGNORED_DIRS: &[&str] = &["node_modules", "target", "dist", "build", "out"];
 
 /// The default `fs_search` cap when the caller passes no `limit`.
 pub const DEFAULT_SEARCH_LIMIT: usize = 500;

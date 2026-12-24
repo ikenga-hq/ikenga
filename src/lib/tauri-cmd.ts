@@ -510,6 +510,36 @@ export async function fsSearch(
 	return invoke('fs_search', { root, query, showHidden, showIgnored, limit: limit ?? null });
 }
 
+/** A line that holds the text, in pieces, so that no position in it has to be
+ *  counted the same way here and there. */
+export interface TextLine {
+	n: number;
+	before: string;
+	hit: string;
+	after: string;
+}
+
+export interface TextSearchResult {
+	files: { path: string; lines: TextLine[]; /** There are more in it. */ more: boolean }[];
+	/** It ended early: at its 5 seconds, or at 1,000 lines. */
+	stopped: 'time' | 'lines' | null;
+	/** Files it didn't look in. */
+	skipped: { big: number; binary: number; unread: number };
+	/** Of `roots`, those that couldn't be looked in. */
+	unopened: string[];
+}
+
+/** Which files under `roots` hold `query`, in upper or lower case. One at a time
+ *  for each person: a newer one ends the older, and an empty one only that. */
+export async function fsSearchText(
+	roots: readonly string[],
+	query: string,
+	showHidden: boolean,
+	showIgnored: boolean
+): Promise<TextSearchResult> {
+	return invoke('fs_search_text', { roots, query, showHidden, showIgnored });
+}
+
 /**
  * Returns a watcher id.
  *

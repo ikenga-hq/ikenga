@@ -997,6 +997,9 @@ async fn serve(
         "fs_stat" => rpc_files::fs_stat(&state, &payload.args).await,
         "fs_mime" => rpc_files::fs_mime(&state, &payload.args),
         "fs_search" => rpc_files::fs_search(&state, &payload.args).await,
+        "fs_search_text" => {
+            rpc_files::fs_search_text(&state, ctx.as_ref(), &payload.args).await
+        }
         "fs_rename" => rpc_files::fs_rename(&state, &payload.args).await,
         "viewer_serve" => {
             let pid = ctx.as_ref().map(|c| *c.principal_id.as_uuid());

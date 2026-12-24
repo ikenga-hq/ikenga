@@ -1158,6 +1158,86 @@ async fn a_one_file_member_gets_nothing_from_git() {
     assert_ne!(before, b"changed by the owner");
 }
 
+/// Search in files, for the people a project is shared with: they find what they
+/// can open, and nothing in the answer tells of the rest.
+#[tokio::test]
+async fn a_member_finds_text_only_in_files_they_can_open() {
+    let c = child().await;
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let p = &c.project;
+    write(&p.join("docs/token.md"), "a token here");
+    write(&p.join(".env"), "token=1");
+    write(&p.join("sub/deep/a.ts"), "token");
+    for git in [".git/config", "sub/.GIT/config", "sub/git~1/config", ".git ./x"] {
+        write(&p.join(git), "token in git");
+    }
+    let outside = c.outside.parent().unwrap().join("other");
+    write(&outside.join("secret.txt"), "token outside");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, p.join("way-out")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), p.join("secret.txt")).unwrap();
+        // One that leads back in is no other file either.
+        std::os::unix::fs::symlink(p.join(".env"), p.join("env.txt")).unwrap();
+    }
+    let ask = |roots: &[&Path], all: bool| {
+        let roots: Vec<_> = roots.iter().map(|r| s(r)).collect();
+        json!({ "roots": roots, "query": "token", "showHidden": all, "showIgnored": all })
+    };
+    let names = |r: &Value| -> Vec<String> {
+        assert_eq!(r["ok"], true, "{r}");
+        r["data"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| Path::new(f["path"].as_str().unwrap()).strip_prefix(p).unwrap())
+            .map(|f| f.to_string_lossy().into_owned())
+            .collect()
+    };
+
+    for role in ["guest", "reviewer", "operator"] {
+        let r = call(&c, Some(role), "fs_search_text", ask(&[p], false)).await;
+        assert_eq!(names(&r), ["docs/token.md", "sub/deep/a.ts"], "{role}");
+        // Hidden files only when asked for, and those they can open today.
+        let r = call(&c, Some(role), "fs_search_text", ask(&[p], true)).await;
+        assert_eq!(names(&r), [".env", "docs/token.md", "sub/deep/a.ts"], "{role}");
+        let env = call(&c, Some(role), "fs_read", json!({ "path": s(&p.join(".env")) })).await;
+        assert_eq!(env["ok"], true, "{role}");
+        assert!(!r.to_string().contains("in git") && !r.to_string().contains("outside"));
+
+        let r = call(&c, Some(role), "fs_search_text", ask(&[&p.join("sub")], true)).await;
+        assert_eq!(names(&r), ["sub/deep/a.ts"], "{role}");
+
+        for no in [outside.as_path(), &p.join("way-out"), &p.join(".git"), &p.join("sub/.GIT"),
+            &p.join("sub/../.git"), p.parent().unwrap()]
+        {
+            let r = call(&c, Some(role), "fs_search_text", ask(&[no], true)).await;
+            assert_eq!(r["ok"], false, "{role} {}: {r}", no.display());
+            assert!(!r.to_string().contains("token"), "{r}");
+        }
+        // Beside one that is theirs, it is only named as not opened.
+        let r = call(&c, Some(role), "fs_search_text", ask(&[&outside, &p.join("docs")], true)).await;
+        assert_eq!(names(&r), ["docs/token.md"], "{role}");
+
+        // One file: no folder to look in, not the file's own either.
+        for root in [p.as_path(), &p.join("docs"), &p.join("docs/token.md")] {
+            let args = ask(&[root], true);
+            let r = call_one_file(&c, role, "files", "docs/token.md", "fs_search_text", args).await;
+            assert_eq!(r["ok"], false, "{role} {}: {r}", root.display());
+        }
+    }
+    // Without the right to read files there is no search in them.
+    let args = ask(&[&p.join("docs")], false);
+    let r = call_one_file(&c, "guest", "sessions", "docs/token.md", "fs_search_text", args).await;
+    assert_eq!(r["ok"], false);
+
+    // The Owner has the folder beside it, but not git's own files either.
+    let r = call(&c, None, "fs_search_text", ask(&[&outside], true)).await;
+    assert!(r.to_string().contains("token outside") || r.to_string().contains(" outside"), "{r}");
+    let r = call(&c, None, "fs_search_text", ask(&[p], true)).await;
+    assert!(!r.to_string().contains("in git"), "{r}");
+}
+
 /// `GET /__viewer/<token>/<rel>`: the status a mounted path answers.
 async fn viewer_get(c: &Child, url: &str, rel: &str) -> u16 {
     let res = c
