@@ -36,7 +36,6 @@ export interface ExplorerSectionDefinition {
 	id: string;
 	title: string;
 	icon: LucideIcon;
-	defaultOrder: number;
 	render: (ctx: ExplorerSectionContext) => React.ReactNode;
 	badge?: (ctx: ExplorerSectionContext) => string | undefined;
 	count?: (ctx: ExplorerSectionContext) => number | undefined;
@@ -61,7 +60,6 @@ export const builtInSections: ExplorerSectionDefinition[] = [
 		id: 'files',
 		title: 'Files',
 		icon: Files,
-		defaultOrder: 0,
 		render: (ctx) => React.createElement(FilesSection, ctx),
 		useCount: () => {
 			const git = useGitStatus();
@@ -74,14 +72,12 @@ export const builtInSections: ExplorerSectionDefinition[] = [
 		id: 'artifacts',
 		title: 'Artifacts',
 		icon: Shapes,
-		defaultOrder: 1,
 		render: (ctx) => React.createElement(ArtifactsSection, ctx),
 	},
 	{
 		id: 'sessions',
 		title: 'Sessions',
 		icon: TerminalSquare,
-		defaultOrder: 2,
 		render: (ctx) => React.createElement(SessionsSection, ctx),
 		useCount: useSessionsCount,
 		headerActions: (ctx) =>
@@ -94,9 +90,8 @@ export const builtInSections: ExplorerSectionDefinition[] = [
 	},
 	{
 		id: 'ngwa-project',
-		title: 'Ngwa · project',
+		title: 'Equipment',
 		icon: Package,
-		defaultOrder: 3,
 		render: (ctx) => React.createElement(NgwaProjectSection, ctx),
 		useCount: (ctx) => useNgwaProjectRowCount(ctx.projectId),
 	},
@@ -104,14 +99,12 @@ export const builtInSections: ExplorerSectionDefinition[] = [
 		id: 'automations',
 		title: 'Automations',
 		icon: Clock,
-		defaultOrder: 4,
 		render: (ctx) => React.createElement(AutomationsSection, ctx),
 	},
 	{
 		id: 'todos',
 		title: 'To-dos',
 		icon: CheckSquare,
-		defaultOrder: 5,
 		render: (ctx) => React.createElement(TodosSection, ctx),
 		useCount: (ctx) => useTodosCount(ctx.projectId),
 	},
@@ -119,7 +112,6 @@ export const builtInSections: ExplorerSectionDefinition[] = [
 		id: 'scratchpads',
 		title: 'Scratchpads',
 		icon: FileEdit,
-		defaultOrder: 6,
 		render: (ctx) => React.createElement(ScratchpadsSection, ctx),
 		useCount: (ctx) => useScratchpadsCount(ctx.projectId),
 	},
@@ -127,7 +119,6 @@ export const builtInSections: ExplorerSectionDefinition[] = [
 		id: 'views',
 		title: 'Views',
 		icon: LayoutGrid,
-		defaultOrder: 7,
 		render: (ctx) => React.createElement(ViewsSection, ctx),
 		useCount: () => {
 			const { views } = usePkgActivityBarEntries();

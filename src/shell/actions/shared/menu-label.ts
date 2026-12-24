@@ -38,7 +38,7 @@ const MENU_LABELS: Readonly<Record<string, string>> = {
 	artifacts: 'Artifacts',
 	session: 'Session',
 	automations: 'Automations',
-	'ngwa-project': 'Ngwa (project)',
+	'ngwa-project': 'Equipment',
 	scratchpads: 'Scratchpads',
 	todos: 'To-dos',
 	views: 'Views',

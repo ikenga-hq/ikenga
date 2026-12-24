@@ -8,14 +8,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 // Its search box asks for the project's folders.
 vi.mock('./find', () => ({ FindBox: () => null, FindResults: () => null }));
 vi.mock('./section-registry', () => {
-	const def = (id: string, title: string, defaultOrder: number) => ({
+	const def = (id: string, title: string) => ({
 		id,
 		title,
 		icon: () => null,
-		defaultOrder,
 		render: () => null,
 	});
-	return { builtInSections: [def('files', 'Files', 0), def('todos', 'Todos', 1)] };
+	return { builtInSections: [def('files', 'Files'), def('todos', 'Todos')] };
 });
 
 import { createDefaultExplorerSections, useShellStore } from '@/lib/shell/shell-store';

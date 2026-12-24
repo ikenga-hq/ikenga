@@ -89,8 +89,8 @@ export function SectionFrame({
 
 	// WP-71a: the section's own controls (`headerActions`), then its "⋯". They are
 	// beside the header button, not in it: a button can't hold another one, and a
-	// click on them must never reach the header's collapse toggle. Below 15rem an
-	// action drops its text (`@max-[15rem]/sechead:sr-only`), so the section's own
+	// click on them must never reach the header's collapse toggle. Below 18rem an
+	// action drops its text (`@max-[18rem]/sechead:sr-only`), so the section's own
 	// title isn't cut at the default sidebar width.
 	const headerActions = section.headerActions?.(context);
 	const hasOwnRows = section.options !== undefined;

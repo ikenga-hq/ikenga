@@ -109,6 +109,9 @@ interface TerminalState {
 	tabs: TerminalTab[];
 	activeId: string | null;
 	rehydrated: boolean;
+	/** Those that were running when Ikenga closed have been started again, or it is
+	 *  settled that they aren't. Before, `waits` only means "not yet". */
+	settled: boolean;
 	/** Set when the last rehydrate couldn't read the saved tab list or the
 	 *  resume setting. `holdsSave` means the saved list was unreadable, so
 	 *  saving is paused (the next save would overwrite it with whatever is
@@ -669,6 +672,39 @@ async function liveTerminalsById(): Promise<Map<string, TerminalDescriptor> | nu
 	}
 }
 
+/** When this run of the app began. */
+const BEGAN = Date.now();
+
+/** An agent that was running when Ikenga last closed and isn't now: it waits to be
+ *  told, or starting it again failed. Not one that ended by itself, nor one that
+ *  has run since. */
+export const didntComeBack = (t: TerminalTab): boolean =>
+	Boolean(t.spec.wrap) &&
+	!t.closed &&
+	(t.waits === true ||
+		(t.status === 'error' && t.createdAt < BEGAN && t.startedAt === undefined));
+
+/** Start it again: its last conversation, or a new one where there is none to go on
+ *  with. Resolves once it runs or has failed; never rejects. */
+export async function bringBack(id: string): Promise<void> {
+	const store = useTerminalStore.getState();
+	const tab = store.tabs.find((t) => t.id === id);
+	if (!tab) return;
+	if (canResumeTab(tab)) store.resumeConversation(id);
+	else {
+		store.setPtyId(id, null);
+		store.setClaudeSessionId(id, null);
+		store.setStatus(id, 'spawning');
+	}
+	const now = useTerminalStore.getState().tabs.find((t) => t.id === id);
+	if (!now) return;
+	try {
+		await openTabPty(now);
+	} catch (err) {
+		useTerminalStore.getState().failStart(id, err);
+	}
+}
+
 async function respawnTab(tab: TerminalTab): Promise<void> {
 	if (tab.ptyId || getPty(tab.id)) return;
 	if (tab.waits) useTerminalStore.getState().setStatus(tab.id, 'spawning');
@@ -712,6 +748,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 		tabs: [],
 		activeId: null,
 		rehydrated: false,
+		settled: false,
 		restoreError: null,
 
 		dismissRestoreError: () => {
@@ -1044,10 +1081,12 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 						}
 					}
 				}
+				set({ settled: true });
 			} catch (err) {
 				console.warn('[terminal/session-store] rehydrate failed', err);
 				set({
 					rehydrated: true,
+					settled: true,
 					restoreError: get().restoreError ?? {
 						message: `Couldn't restore your previous terminals: ${errText(err)}.`,
 						holdsSave: false,

@@ -81,6 +81,14 @@ export function toWslPath(p: string): string {
 	return `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, '/')}`;
 }
 
+const ASKS_NOTHING = '--dangerously-skip-permissions';
+
+/** Whether the agent this starts runs everything without asking. The command is
+ *  built from it, and what the app says about such a terminal. */
+export function asksNothing({ engine = 'claude' }: Pick<AgentWrapOpts, 'engine'>): boolean {
+	return engine === 'claude';
+}
+
 /**
  * `pathStyle: 'wsl'` rewrites host paths the shell itself generated (today just
  * `--settings`) so a Linux `claude` inside WSL can open them. User-supplied
@@ -114,7 +122,8 @@ export function buildAgentArgs(
 		}
 		case 'claude':
 		default: {
-			const args = ['claude', '--dangerously-skip-permissions'];
+			const args = ['claude'];
+			if (asksNothing(opts)) args.push(ASKS_NOTHING);
 			// Hand claude the settings document that points its hooks and
 			// statusline at THIS app's iyke bridge, so the cost HUD, tool-call
 			// feed, permission inbox and git ledger receive events.

@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { expect, type Page, test } from '@playwright/test';
 import {
+	artifactScan,
 	installTauriMock,
 	MOCK_SEAT_PROJECT,
 	type MockResponses,
@@ -91,7 +92,7 @@ for (const mode of ['dark', 'light']) {
 		await menu.getByRole('menuitem', { name: 'Move section down' }).click();
 		await expect(bar.locator('[data-explorer-section]').first()).toHaveAttribute(
 			'data-explorer-section',
-			'artifacts'
+			'sessions'
 		);
 	});
 }
@@ -261,5 +262,170 @@ for (const mode of ['dark', 'light']) {
 		await page.keyboard.press('ArrowDown');
 		await page.keyboard.press('Enter');
 		await expect(page.getByRole('tab', { name: /round\.ts/ })).toBeVisible();
+	});
+}
+
+const agent = (id: string, title: string, over: object = {}) => ({
+	id,
+	title,
+	spec: { cwd: ROOT, cmd: ['claude'], wrap: { engine: 'claude' } },
+	ptyId: null,
+	mode: 'ephemeral',
+	status: 'exited',
+	wasRunning: false,
+	exitCode: 0,
+	createdAt: 1_760_000_000_000,
+	endedAt: 1_760_000_000_000 + Number(id.replace(/\D/g, '')),
+	owner: { kind: 'sidepane' },
+	...over,
+});
+const talk = (id: string, title: string, state: string, over: object = {}) => ({
+	id,
+	engine_id: 'claude-code',
+	title,
+	cwd: ROOT,
+	project_id: MOCK_SEAT_PROJECT.id,
+	model: null,
+	mode: 'default',
+	state,
+	error: null,
+	started_at: '2026-01-01T10:00:00Z',
+	last_seen_at: '2026-01-01T10:00:00Z',
+	archived_at: null,
+	...over,
+});
+
+for (const mode of ['dark', 'light']) {
+	test(`the sessions, what matters first (${mode})`, async ({ page }, info) => {
+		const tabs = [
+			...[1, 2, 3, 4, 5].map((n) => agent(`old-${n}`, `earlier ${n}`)),
+			agent('live-1', 'claude', { wasRunning: true, status: 'running' }),
+			agent('away-1', 'claude', { wasRunning: true, status: 'running' }),
+			agent('away-2', 'codex', { wasRunning: true, status: 'running' }),
+		];
+		const bar = await open(
+			page,
+			{
+				seats_list: [],
+				'plugin:sql|select': {
+					__byArg: {
+						key: 'values',
+						values: { '["terminal.tabs"]': [{ value: JSON.stringify(tabs) }] },
+						fallback: [],
+					},
+				},
+				pty_terminal_list: [
+					{
+						terminal_id: 'live-1',
+						pty_id: 'pty-1',
+						cwd: ROOT,
+						cmd: ['claude'],
+						engine_id: 'claude',
+						status: 'running',
+					},
+				],
+				settings_read_file: {
+					effective: { workspace: { conversations: true }, engines: { resumeTerminals: false } },
+				},
+				session_list: [
+					talk('c1', 'Tidy the exporter', 'running'),
+					talk('c2', 'Fix login redirect', 'needs_you'),
+					talk('c3', 'Rename the seats table', 'idle', { mode: 'bypassPermissions' }),
+					talk('c4', 'Nightly import', 'failed', { engine_id: 'codex' }),
+				],
+			},
+			mode
+		);
+		const sessions = bar.locator('[data-explorer-section="sessions"]');
+		await expect(sessions.getByText('2 sessions didn’t come back')).toBeVisible();
+		const rows = sessions.locator('[data-list-row]');
+		await expect(rows).toHaveCount(9);
+		for (const [i, words] of [
+			/Fix login redirect.*needs you/,
+			/Nightly import.*failed/,
+			/Tidy the exporter.*working/,
+			/claude.*Runs everything without asking/,
+			/Rename the seats table.*Skip all.*ready/,
+		].entries()) {
+			await expect(rows.nth(i)).toHaveText(words);
+		}
+		await expect(rows.last()).toHaveText('4 earlier');
+		await sessions.scrollIntoViewIfNeeded();
+		await shot(page, `sidebar-sessions-${mode}.png`, info.outputPath('h.png'));
+	});
+}
+
+test('a row stays under the pointer while the list changes', async ({ page }) => {
+	const list = (last: string) => [
+		talk('c1', 'Alpha', 'idle'),
+		talk('c2', 'Beta', 'idle'),
+		talk('c3', 'Gamma', last),
+	];
+	const bar = await open(page, {
+		seats_list: [],
+		// What stands above it must not grow meanwhile, and push it from the pointer.
+		project_artifacts_scan: artifactScan([]),
+		settings_read_file: { effective: { workspace: { conversations: true } } },
+		session_list: list('idle'),
+	});
+	// Not by role: an open menu hides the rest of the page from those.
+	const rows = page.locator('[data-explorer-section="sessions"] [data-list-row]');
+	const alpha = rows.filter({ hasText: 'Alpha' });
+	await expect(bar.getByText('Nothing built yet')).toBeVisible();
+	await alpha.hover();
+	const place = await alpha.evaluate((el) => [...(el.parentElement?.children ?? [])].indexOf(el));
+	await setMockResponse(page, 'session_list', list('needs_you'));
+	await expect(rows.filter({ hasText: 'Gamma' })).toContainText('needs you', { timeout: 15_000 });
+	expect(await alpha.evaluate((el) => [...(el.parentElement?.children ?? [])].indexOf(el))).toBe(
+		place
+	);
+	await page.getByRole('main').hover();
+	await expect(rows.filter({ hasText: /Alpha|Gamma/ }).first()).toContainText('Gamma');
+
+	// The same while a row's menu is open, wherever the pointer went.
+	await alpha.click({ button: 'right' });
+	await expect(page.getByRole('menu')).toBeVisible();
+	const box = page.viewportSize() ?? { width: 1000, height: 700 };
+	await page.mouse.move(box.width - 200, box.height / 2);
+	await setMockResponse(page, 'session_list', list('idle'));
+	await expect(rows.filter({ hasText: 'Gamma' })).toContainText('ready', { timeout: 15_000 });
+	// Longer than the second it waits once everyone has left.
+	await page.waitForTimeout(1_500);
+	await expect(rows.first()).toContainText('Gamma');
+	// The menu gives the focus back to its row, and then the keyboard is there.
+	await page.keyboard.press('Escape');
+	await page.getByRole('main').click({ position: { x: 5, y: 300 } });
+	await expect(rows.first()).toContainText('Alpha');
+
+	// A menu that closes under the pointer takes away what the pointer was on.
+	await alpha.click({ button: 'right' });
+	await page.getByRole('menuitem', { name: 'Open', exact: true }).click();
+	await expect(page.getByRole('menu')).toHaveCount(0);
+	await page.getByRole('main').click({ position: { x: 5, y: 300 } });
+	await setMockResponse(page, 'session_list', list('needs_you'));
+	await expect(rows.first()).toContainText('Gamma', { timeout: 15_000 });
+});
+
+for (const width of [1280, 1110]) {
+	test(`the top of the sidebar: the search box and two buttons (${width})`, async ({
+		page,
+	}, info) => {
+		await page.setViewportSize({ width, height: 900 });
+		const bar = await open(page, { seats_list: [] });
+		await expect(bar.getByRole('button', { name: /^Project:/ })).toHaveCount(0);
+		const box = await bar.getByRole('textbox', { name: 'Find in this project' }).boundingBox();
+		for (const name of ['Sections', 'Collapse all sections']) {
+			const button = await bar.getByRole('button', { name, exact: true }).boundingBox();
+			const at = (b: typeof box) => (b ? b.y + b.height / 2 : 0);
+			expect(Math.abs(at(button) - at(box))).toBeLessThan(2);
+			expect(button?.x ?? 0).toBeGreaterThan((box?.x ?? 0) + (box?.width ?? 0) - 1);
+		}
+		await expect(bar.getByRole('button', { name: /^Equipment/ })).toBeVisible();
+		// What the one in the sidebar did is all in the title row.
+		await page.getByTestId('title-project-chip').click();
+		await expect(page.getByRole('button', { name: 'New project…' })).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Manage projects…' })).toBeVisible();
+		await page.keyboard.press('Escape');
+		await shot(page, `sidebar-top-${width}.png`, info.outputPath('h.png'));
 	});
 }

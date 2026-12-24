@@ -428,7 +428,7 @@ test('desktop: nothing of it while conversations are off', async ({ page }) => {
 	await installTauriMock(page, desktop(false));
 	await page.goto('/', { waitUntil: 'domcontentloaded' });
 	const explorer = page.getByRole('navigation', { name: 'Explorer sidebar' });
-	await expect(explorer.getByText('No sessions in this project')).toBeVisible({ timeout: 60_000 });
+	await expect(explorer.getByText('Agents you start in this project appear here.')).toBeVisible({ timeout: 60_000 });
 	await expect(explorer.getByTitle('New session: a conversation or a terminal')).toHaveCount(0);
 	const calls = await page.evaluate(
 		() => (window as any).__IKENGA_E2E__.calls.map((c: { cmd: string }) => c.cmd) as string[]
