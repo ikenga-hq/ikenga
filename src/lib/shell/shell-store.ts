@@ -50,6 +50,8 @@ const KV_SHELL_MIGRATION = 'settings.migrations.shell-v17';
 // subscribe-based onboarding mirror doesn't push them straight back.
 let suppressKv = false;
 let settingsWriteQueue: Promise<void> = Promise.resolve();
+/** How many saves have been put in line so far. */
+let settingsWrites = 0;
 let settingsHydrationQueue: Promise<void> = Promise.resolve();
 let settingsHydrationGeneration = 0;
 function hasTauriRuntime(): boolean {
@@ -112,6 +114,7 @@ function enqueueSettingsWrite(
 	rollback: () => void,
 ): void {
 	if (!hasSettingsBackend()) return;
+	settingsWrites += 1;
 	const run = async () => {
 		let lastError: unknown;
 		for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -572,7 +575,7 @@ const SECTIONS: SectionLayout = [
 	['views', true],
 ];
 
-/** Until 0.35, and still for whoever was here then and never moved one. */
+/** Until 0.36, and still for whoever was here then and never moved one. */
 const SECTIONS_BEFORE: SectionLayout = [
 	['files', false],
 	['artifacts', false],
@@ -1466,127 +1469,139 @@ export const useShellStore = create<ShellState>()(
 			hydrateSettingsFromRust: () =>
 				enqueueSettingsHydration(async (hydrationTicket) => {
 					if (inShare()) return;
-					let legacy: Record<string, string> = {};
-					try {
-						legacy = await settingsGetAll();
-					} catch {
-						legacy = {};
-					}
-					if (Object.keys(legacy).length > 0) {
-						const next: Partial<ShellState> = {};
-						const adapter = parseKv<string | null>(
-							legacy[KV_DEFAULT_ENGINE] ?? legacy['agent.chatAdapterId']
+					const readOnce = async (): Promise<'old' | undefined> => {
+						// Every save echoes and leads here, while later ones may still be in
+						// line: then what is read is older than what is on screen, and would
+						// undo it. So after one's own saves, and again if there are new ones.
+						await settingsWriteQueue;
+						const writesBefore = settingsWrites;
+						const isOld = () => settingsWrites !== writesBefore;
+						let legacy: Record<string, string> = {};
+						try {
+							legacy = await settingsGetAll();
+						} catch {
+							legacy = {};
+						}
+						if (isOld()) return 'old';
+						if (Object.keys(legacy).length > 0) {
+							const next: Partial<ShellState> = {};
+							const adapter = parseKv<string | null>(
+								legacy[KV_DEFAULT_ENGINE] ?? legacy['agent.chatAdapterId']
+							);
+							if (adapter === null || typeof adapter === 'string') {
+								next.defaultEngineId = adapter;
+							}
+							const watch = parseKv<boolean>(legacy[KV_CLAUDE_WATCH]);
+							if (typeof watch === 'boolean') next.claudeWatchEnabled = watch;
+							const onboarding = parseKv<OnboardingState>(legacy[KV_ONBOARDING]);
+							if (onboarding && typeof onboarding === 'object') {
+								next.onboarding = normalizeOnboarding(onboarding);
+							}
+							const userName = parseKv<string>(legacy[KV_USER_NAME]);
+							if (typeof userName === 'string') next.userName = userName;
+							const autoCheck = parseKv<boolean>(legacy[KV_UPDATES_AUTO_CHECK]);
+							if (typeof autoCheck === 'boolean') next.updatesAutoCheck = autoCheck;
+							const autoApp = parseKv<boolean>(legacy[KV_UPDATES_AUTO_INSTALL_APP]);
+							if (typeof autoApp === 'boolean') next.updatesAutoInstallApp = autoApp;
+							const autoPkgs = parseKv<boolean>(legacy[KV_UPDATES_AUTO_INSTALL_PKGS]);
+							if (typeof autoPkgs === 'boolean') next.updatesAutoInstallPkgs = autoPkgs;
+							suppressKv = true;
+							try {
+								set(next);
+							} finally {
+								suppressKv = false;
+							}
+						}
+						if (hydrationTicket !== settingsHydrationGeneration) return;
+						if (get().settingsRecovery && get().projects.length === 0) return;
+						const expectedProjectId = get().activeProjectId;
+						const firstSnapshot = await readSettingsFileWithRetry();
+						if (!firstSnapshot) return;
+						let snapshot: SettingsFileResult = firstSnapshot;
+						if (hydrationTicket !== settingsHydrationGeneration) return;
+						if (get().activeProjectId !== expectedProjectId) return;
+						if (snapshot.projectId !== null && snapshot.projectId !== expectedProjectId) return;
+
+						try {
+							await enqueueSettingsTask(async () => {
+								if (get().settingsRecovery) {
+									await writeMissingLegacyState(get(), snapshot);
+								}
+								if (get().settingsRecovery) {
+									await settingsSet(KV_SHELL_MIGRATION, JSON.stringify(true));
+									const verified = (await settingsGet(KV_SHELL_MIGRATION)) === 'true';
+									if (!verified) throw new Error('shell settings migration marker was not verified');
+									const refreshedSnapshot = await readSettingsFileWithRetry();
+									if (!refreshedSnapshot) throw new Error('settings reread failed');
+									snapshot = refreshedSnapshot;
+									if (get().activeProjectId !== expectedProjectId) {
+										throw new Error('settings project changed during handoff');
+									}
+									if (snapshot.projectId !== null && snapshot.projectId !== expectedProjectId) {
+										throw new Error('settings project mismatch during handoff');
+									}
+									if (get().settingsRecovery) {
+										set((state) => {
+											const next = { ...state, carriedRoots: [], settingsRecovery: null };
+											delete (next as unknown as Record<string, unknown>).fileRoots;
+											delete (next as unknown as Record<string, unknown>).claudeProjectRoots;
+											return next;
+										});
+									}
+								}
+							});
+						} catch {
+							return;
+						}
+						if (hydrationTicket !== settingsHydrationGeneration) return;
+						if (get().activeProjectId !== expectedProjectId) return;
+						if (snapshot.projectId !== null && snapshot.projectId !== expectedProjectId) return;
+
+						if (isOld()) return 'old';
+
+						const effective = snapshot.effective;
+						const current = get();
+						const projectId = snapshot.projectId ?? current.activeProjectId;
+						const roots = recordAt(effective, ['projects', 'extraRoots']);
+						const projectExtraRoots = { ...current.projectExtraRoots };
+						projectExtraRoots[projectId] = Array.isArray(roots) ? dedupeRoots(roots) : [];
+						const onboarding = recordAt(effective, ['workspace', 'onboarding']);
+						const explorerSections = recordAt(effective, ['workspace', 'explorerSections']);
+						const next: Partial<ShellState> = {
+							userName: stringAt(effective, ['workspace', 'userName']) ?? '',
+							defaultEngineId:
+								(recordAt(effective, ['engines', 'defaultEngineId']) as string | null | undefined) ??
+								null,
+							updatesAutoCheck: booleanAt(effective, ['about', 'updates', 'autoCheck']) ?? true,
+							updatesAutoInstallApp:
+								booleanAt(effective, ['about', 'updates', 'autoInstallApp']) ?? false,
+							updatesAutoInstallPkgs:
+								booleanAt(effective, ['about', 'updates', 'autoInstallPkgs']) ?? true,
+							claudeWatchEnabled: booleanAt(effective, ['workspace', 'claudeWatchEnabled']) ?? true,
+							claudeBrowserMode:
+								stringAt(effective, ['workspace', 'claudeBrowserMode']) === 'roots'
+									? 'roots'
+									: 'layered',
+							sidebarCollapsed: booleanAt(effective, ['workspace', 'sidebarCollapsed']) ?? false,
+							explorerSections: normalizeExplorerSections(explorerSections),
+							onboarding: normalizeOnboarding(onboarding),
+						};
+						const activeProject = computeActiveProject(
+							projectId,
+							current.projects,
+							projectExtraRoots,
+							[],
+							current.activeProject
 						);
-						if (adapter === null || typeof adapter === 'string') {
-							next.defaultEngineId = adapter;
-						}
-						const watch = parseKv<boolean>(legacy[KV_CLAUDE_WATCH]);
-						if (typeof watch === 'boolean') next.claudeWatchEnabled = watch;
-						const onboarding = parseKv<OnboardingState>(legacy[KV_ONBOARDING]);
-						if (onboarding && typeof onboarding === 'object') {
-							next.onboarding = normalizeOnboarding(onboarding);
-						}
-						const userName = parseKv<string>(legacy[KV_USER_NAME]);
-						if (typeof userName === 'string') next.userName = userName;
-						const autoCheck = parseKv<boolean>(legacy[KV_UPDATES_AUTO_CHECK]);
-						if (typeof autoCheck === 'boolean') next.updatesAutoCheck = autoCheck;
-						const autoApp = parseKv<boolean>(legacy[KV_UPDATES_AUTO_INSTALL_APP]);
-						if (typeof autoApp === 'boolean') next.updatesAutoInstallApp = autoApp;
-						const autoPkgs = parseKv<boolean>(legacy[KV_UPDATES_AUTO_INSTALL_PKGS]);
-						if (typeof autoPkgs === 'boolean') next.updatesAutoInstallPkgs = autoPkgs;
 						suppressKv = true;
 						try {
-							set(next);
+							set({ ...next, carriedRoots: [], projectExtraRoots, activeProject });
 						} finally {
 							suppressKv = false;
 						}
-					}
-					if (hydrationTicket !== settingsHydrationGeneration) return;
-					if (get().settingsRecovery && get().projects.length === 0) return;
-					const expectedProjectId = get().activeProjectId;
-					const firstSnapshot = await readSettingsFileWithRetry();
-					if (!firstSnapshot) return;
-					let snapshot: SettingsFileResult = firstSnapshot;
-					if (hydrationTicket !== settingsHydrationGeneration) return;
-					if (get().activeProjectId !== expectedProjectId) return;
-					if (snapshot.projectId !== null && snapshot.projectId !== expectedProjectId) return;
-
-					try {
-						await enqueueSettingsTask(async () => {
-							if (get().settingsRecovery) {
-								await writeMissingLegacyState(get(), snapshot);
-							}
-							if (get().settingsRecovery) {
-								await settingsSet(KV_SHELL_MIGRATION, JSON.stringify(true));
-								const verified = (await settingsGet(KV_SHELL_MIGRATION)) === 'true';
-								if (!verified) throw new Error('shell settings migration marker was not verified');
-								const refreshedSnapshot = await readSettingsFileWithRetry();
-								if (!refreshedSnapshot) throw new Error('settings reread failed');
-								snapshot = refreshedSnapshot;
-								if (get().activeProjectId !== expectedProjectId) {
-									throw new Error('settings project changed during handoff');
-								}
-								if (snapshot.projectId !== null && snapshot.projectId !== expectedProjectId) {
-									throw new Error('settings project mismatch during handoff');
-								}
-								if (get().settingsRecovery) {
-									set((state) => {
-										const next = { ...state, carriedRoots: [], settingsRecovery: null };
-										delete (next as unknown as Record<string, unknown>).fileRoots;
-										delete (next as unknown as Record<string, unknown>).claudeProjectRoots;
-										return next;
-									});
-								}
-							}
-						});
-					} catch {
-						return;
-					}
-					if (hydrationTicket !== settingsHydrationGeneration) return;
-					if (get().activeProjectId !== expectedProjectId) return;
-					if (snapshot.projectId !== null && snapshot.projectId !== expectedProjectId) return;
-
-					const effective = snapshot.effective;
-					const current = get();
-					const projectId = snapshot.projectId ?? current.activeProjectId;
-					const roots = recordAt(effective, ['projects', 'extraRoots']);
-					const projectExtraRoots = { ...current.projectExtraRoots };
-					projectExtraRoots[projectId] = Array.isArray(roots) ? dedupeRoots(roots) : [];
-					const onboarding = recordAt(effective, ['workspace', 'onboarding']);
-					const explorerSections = recordAt(effective, ['workspace', 'explorerSections']);
-					const next: Partial<ShellState> = {
-						userName: stringAt(effective, ['workspace', 'userName']) ?? '',
-						defaultEngineId:
-							(recordAt(effective, ['engines', 'defaultEngineId']) as string | null | undefined) ??
-							null,
-						updatesAutoCheck: booleanAt(effective, ['about', 'updates', 'autoCheck']) ?? true,
-						updatesAutoInstallApp:
-							booleanAt(effective, ['about', 'updates', 'autoInstallApp']) ?? false,
-						updatesAutoInstallPkgs:
-							booleanAt(effective, ['about', 'updates', 'autoInstallPkgs']) ?? true,
-						claudeWatchEnabled: booleanAt(effective, ['workspace', 'claudeWatchEnabled']) ?? true,
-						claudeBrowserMode:
-							stringAt(effective, ['workspace', 'claudeBrowserMode']) === 'roots'
-								? 'roots'
-								: 'layered',
-						sidebarCollapsed: booleanAt(effective, ['workspace', 'sidebarCollapsed']) ?? false,
-						explorerSections: normalizeExplorerSections(explorerSections),
-						onboarding: normalizeOnboarding(onboarding),
+						await useIkengaStore.getState().hydrateAppearanceFromRust().catch(() => {});
 					};
-					const activeProject = computeActiveProject(
-						projectId,
-						current.projects,
-						projectExtraRoots,
-						[],
-						current.activeProject
-					);
-					suppressKv = true;
-					try {
-						set({ ...next, carriedRoots: [], projectExtraRoots, activeProject });
-					} finally {
-						suppressKv = false;
-					}
-					await useIkengaStore.getState().hydrateAppearanceFromRust().catch(() => {});
+					while ((await readOnce()) === 'old');
 				}),
 			}),
 				// Bump version when ActivityMode union or persisted shape changes.

@@ -778,7 +778,7 @@ const SECTIONS: [(&str, bool); 8] = [
     ("views", true),
 ];
 
-/// What they were until 0.35. Whoever used Ikenga then and never moved one has
+/// What they were until 0.36. Whoever used Ikenga then and never moved one has
 /// nothing stored, and keeps this.
 const SECTIONS_BEFORE: [(&str, bool); 8] = [
     ("files", false),
@@ -1698,6 +1698,27 @@ mod tests {
                 .edit(|d| apply_legacy_value(d, "onboarding.state", raw))
                 .unwrap();
             assert_eq!(order(&document)[..4], ORDER, "{raw}");
+        }
+    }
+
+    #[test]
+    fn first_run_ends_finished_and_in_the_new_order_whichever_save_comes_last() {
+        let engine = |done: &str| {
+            format!(
+                r#"{{"version":4,"completedAt":{done},"steps":{{"engine":{{"status":"completed"}}}}}}"#
+            )
+        };
+        let finished = r#"{"version":4,"completedAt":2,"steps":{}}"#.to_string();
+        // What is saved after the end carries the end with it.
+        for saves in [[engine("null"), finished.clone()], [finished, engine("2")]] {
+            let mut document = SettingsDocument::default();
+            for raw in &saves {
+                document
+                    .edit(|d| apply_legacy_value(d, "onboarding.state", raw))
+                    .unwrap();
+            }
+            assert!(document.has_been_used());
+            assert_eq!(order(&document)[..4], ORDER);
         }
     }
 
