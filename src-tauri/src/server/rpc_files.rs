@@ -599,9 +599,17 @@ pub(super) fn actions(state: &AppState) -> Result<&ActionsManager, String> {
 pub(super) async fn actions_read_files(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let project_id: Option<String> = targ(args, &["projectId", "project_id"])?;
-        actions(state)?.read_files(project_id.as_deref()).await
+        let mut files = actions(state)?.read_files(project_id.as_deref()).await?;
+        if state.path_guard.is_share() {
+            // There are no personal ones in a share, and so no place for them.
+            files.personal.actions.path.clear();
+            files.personal.keybindings.path.clear();
+            files.trust_error = files.trust_error.map(|e| state.told_in_share(e));
+        }
+        Ok(files)
     }
-    .await;
+    .await
+    .map_err(|e: String| state.told_in_share(e));
     respond("actions_read_files", r)
 }
 
@@ -657,7 +665,8 @@ pub(super) async fn actions_trust_status(state: &AppState, args: &Value) -> RpcR
         let project_id: Option<String> = targ(args, &["projectId", "project_id"])?;
         actions(state)?.trust_status(project_id.as_deref()).await
     }
-    .await;
+    .await
+    .map_err(|e| state.told_in_share(e));
     respond("actions_trust_status", r)
 }
 
