@@ -350,6 +350,8 @@ export interface FileEntry {
 	/** A link to something that isn't there. Not said in a share, nor by an older
 	 *  server. */
 	broken?: boolean;
+	/** A link, whatever it leads to. Not said in a share, nor by an older server. */
+	link?: boolean;
 }
 
 export interface FileChange {

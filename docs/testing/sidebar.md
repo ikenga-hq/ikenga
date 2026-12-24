@@ -38,29 +38,46 @@ with git and a few folders.
     "broken link". A click says that what it leads to isn't there. Rename it, then
     delete it: the link itself changes, and then goes.
 
+14. **Links that work.** Only in a folder made for this. In a Command Prompt opened as
+    administrator:
+
+    ```
+    mkdir %USERPROFILE%\ikenga-links\real
+    cd /d %USERPROFILE%\ikenga-links
+    echo keep > real\keep.txt
+    mklink /J junction real
+    mklink /D folder-link real
+    mklink file-link.txt real\keep.txt
+    ```
+
+    Open `ikenga-links` as a project. Rename each of the three links: it has the new
+    name, and `real` and `keep.txt` keep theirs. Drag one into another folder: the link
+    moves. "Move to trash" is off for all three, and says to delete the link in File
+    Explorer. Nothing in `real` may ever change. If it does, stop and say so.
+
 ## The top and the order
 
-14. **The top.** The search box is first, with two buttons beside it: which sections to
+15. **The top.** The search box is first, with two buttons beside it: which sections to
     show, and close them all. The project is changed in the title row, or with
     Ctrl+P.
-15. **Your order.** The sections stand as before the update, also if you never moved
+16. **Your order.** The sections stand as before the update, also if you never moved
     one. "Ngwa · project" is now called "Equipment".
 
 ## Sessions
 
-16. **The order.** Have a few sessions. What needs you is first, then what failed, what
+17. **The order.** Have a few sessions. What needs you is first, then what failed, what
     is working, what is ready, shells, and what is over. More than three that are
     over: the older ones are behind "earlier".
-17. **It holds still.** Keep the pointer on the list while an agent finishes. Its word
+18. **It holds still.** Keep the pointer on the list while an agent finishes. Its word
     changes, and no row moves. Take the pointer away: a second later the list is
     in order.
-18. **Bring them back.** In Settings, Terminal, switch off "Open terminals again after a
+19. **Bring them back.** In Settings, Terminal, switch off "Open terminals again after a
     restart".
     Start two Claude terminals, say something to one, quit Ikenga and start it. It
     says that 2 sessions didn't come back, and that they work without asking. Press
     "Bring them back": they start one after the other, and the one you spoke with
     goes on where it was.
-19. **The shield.** A Claude terminal that Ikenga started has a small shield. Point at
+20. **The shield.** A Claude terminal that Ikenga started has a small shield. Point at
     it: "Runs everything without asking". Type `claude` in a plain shell: that one has
     none.
 

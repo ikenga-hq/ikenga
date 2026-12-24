@@ -2,13 +2,16 @@
 //! reads/writes/lists outside `~/royalti-co`, `~/.claude/projects`, and
 //! `~/.company` are rejected.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::commands::resolve_allowlisted;
+use crate::db::PaDb;
 use crate::fs_watch::{AppHandleSink, FsWatchManager};
+use crate::path_allow::resolve_entry_allowlisted;
 use crate::server::shared::fs as shared_fs;
 use crate::server::shared::fs_text;
 use crate::server::shared::save_text::Saved;
@@ -33,6 +36,9 @@ pub struct FileEntry {
     /// A link to something that isn't there.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub broken: bool,
+    /// A link (or a junction), whatever it leads to.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub link: bool,
 }
 
 #[tauri::command]
@@ -164,18 +170,17 @@ pub async fn fs_list(dir: String, glob: Option<String>) -> Result<Vec<FileEntry>
 }
 
 fn entry_for(p: &std::path::Path) -> Result<FileEntry, std::io::Error> {
+    let own = std::fs::symlink_metadata(p)?;
+    let link = own.file_type().is_symlink();
     let mut broken = false;
     let meta = match std::fs::metadata(p) {
         Ok(meta) => meta,
         // A link whose end can't be read is there all the same: it is what is listed.
-        Err(e) => {
-            let link = std::fs::symlink_metadata(p)?;
-            if !link.file_type().is_symlink() {
-                return Err(e);
-            }
+        Err(e) if link => {
             broken = shared_fs::leads_nowhere(&e);
-            link
+            own
         }
+        Err(e) => return Err(e),
     };
     let modified_ms = meta
         .modified()
@@ -195,6 +200,7 @@ fn entry_for(p: &std::path::Path) -> Result<FileEntry, std::io::Error> {
         size: meta.len(),
         modified_ms,
         broken,
+        link,
     })
 }
 
@@ -236,11 +242,41 @@ pub async fn fs_search_text(
         .await
 }
 
+/// What must not lose the link it is reached through: the home folder, the app's own, and
+/// those of the projects, as they are written down.
+async fn folders_in_use(app: &AppHandle, db: &PaDb) -> Vec<PathBuf> {
+    let mut folders = crate::viewer_guard::named_project_roots(db).await;
+    folders.extend(app.path().home_dir());
+    folders.extend(app.path().app_data_dir());
+    folders
+}
+
+/// On Linux the `trash` crate moves the entry itself. On Windows (`IFileOperation`) and a
+/// Mac (Finder) the system is given its path, and neither says whether it takes a link or
+/// what the link leads to.
+const SYSTEM_TRASH_TAKES_LINKS: bool = cfg!(not(any(windows, target_os = "macos")));
+/// Known to `file-ops.ts`, which says it before asking.
+const NOT_THE_LINK: &str = "the system's trash might take what the link leads to";
+
+/// Whether `path` is a link with something at its end, or one that can't tell.
+fn leads_somewhere(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+        && !matches!(std::fs::metadata(path), Err(e) if shared_fs::leads_nowhere(&e))
+}
+
 /// Move `path` to the OS trash. Reversible — file can be restored from the
 /// system trash UI. Allowlisted same as the other fs commands.
 #[tauri::command]
-pub async fn fs_trash(path: String) -> Result<(), String> {
-    let resolved = resolve_allowlisted(&path).map_err(|e| e.to_string())?;
+pub async fn fs_trash(
+    app: AppHandle,
+    db: State<'_, Arc<PaDb>>,
+    path: String,
+) -> Result<(), String> {
+    let folders = folders_in_use(&app, &db).await;
+    let resolved = resolve_entry_allowlisted(&path, &folders).map_err(|e| e.to_string())?;
+    if !SYSTEM_TRASH_TAKES_LINKS && leads_somewhere(&resolved) {
+        return Err(NOT_THE_LINK.to_string());
+    }
     tokio::task::spawn_blocking(move || trash::delete(&resolved))
         .await
         .map_err(|e| format!("trash join failed: {e}"))?
@@ -253,11 +289,15 @@ pub async fn fs_trash(path: String) -> Result<(), String> {
 /// destination must not already exist.
 #[tauri::command]
 pub async fn fs_rename(
+    app: AppHandle,
+    db: State<'_, Arc<PaDb>>,
     from: String,
     to_name: String,
     to_dir: Option<String>,
 ) -> Result<String, String> {
-    shared_fs::rename(&allowlisted, &from, &to_name, to_dir.as_deref()).await
+    let folders = folders_in_use(&app, &db).await;
+    let entry = |p: &str| resolve_entry_allowlisted(p, &folders).map_err(|e| e.to_string());
+    shared_fs::rename(&allowlisted, &entry, &from, &to_name, to_dir.as_deref()).await
 }
 
 #[tauri::command]
@@ -286,7 +326,7 @@ pub async fn fs_unwatch(
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::entry_for;
+    use super::{entry_for, leads_somewhere};
     use std::os::unix::fs::symlink;
 
     #[test]
@@ -303,6 +343,11 @@ mod tests {
         assert!(entry("dangling").broken && !entry("dangling").is_dir);
         assert!(!entry("fine").broken && entry("fine").is_dir);
         assert!(!entry("folder").broken && !entry("loop").broken);
+        assert!(entry("fine").link && entry("dangling").link && entry("loop").link);
+        assert!(!entry("folder").link);
+        // What the desktop app would leave to the system's trash.
+        assert!(leads_somewhere(&at("fine")) && leads_somewhere(&at("loop")));
+        assert!(!leads_somewhere(&at("dangling")) && !leads_somewhere(&at("folder")));
         assert!(entry_for(&at("gone")).is_err());
         // Only sent when it is so.
         let json = |name: &str| serde_json::to_string(&entry(name)).unwrap();

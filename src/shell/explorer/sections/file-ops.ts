@@ -17,7 +17,15 @@ import { RPC_REQUIREMENTS } from '@/lib/access/rpc-requirements.gen';
 import { moveMarks } from '@/lib/artifact/marks';
 import { useEditingStore } from '@/lib/editing/editing-store';
 import { isWindowsPath, pathKey, splitPath } from '@/lib/paths/spelling';
-import { fsKind, fsMkdir, fsRename, fsTrash, fsWriteText } from '@/lib/tauri-cmd';
+import { isMac, isWindows } from '@/lib/platform';
+import {
+	type FileEntry,
+	fsKind,
+	fsMkdir,
+	fsRename,
+	fsTrash,
+	fsWriteText,
+} from '@/lib/tauri-cmd';
 import { isRemoteWebSession } from '@/lib/transport';
 import { isUnavailableOnServer } from '@/lib/transport/unavailable';
 
@@ -198,6 +206,7 @@ export async function moveEntry(path: string, destDir: string, rawName?: string)
 		}
 		if (msg.includes('not a folder')) throw new Error(`${baseName(dir) || dir} isn’t a folder.`);
 		if (msg.includes('into itself')) throw new Error('A folder can’t be moved into itself.');
+		if (msg.includes(REACHED_THROUGH)) throw new Error(LINK_IN_USE);
 		throw e instanceof Error ? e : new Error(msg);
 	}
 }
@@ -238,16 +247,33 @@ const NEEDS_THE_FILE: ReadonlySet<string> = new Set([
 	'files.download',
 	'files.share',
 ]);
-/** The server follows a link before it changes anything, and can't follow this one. */
-export const canChangeBrokenLinks = (): boolean => !isRemoteWebSession();
+/** From `path_allow::REACHED_THROUGH`. */
+const REACHED_THROUGH = 'reached through this link';
+const LINK_IN_USE =
+	'Ikenga gets to one of your folders through this link, so it can’t be renamed, moved or deleted here.';
 
-/** The same for a link that leads nowhere. */
-export function brokenLinkMenuDisabled(id: string): string | undefined {
-	if (NEEDS_THE_FILE.has(id)) return LEADS_NOWHERE;
-	if (['rename', 'files.move', 'delete'].includes(id) && !canChangeBrokenLinks()) {
-		return 'The server can’t change a link that leads nowhere.';
-	}
-	return filesMenuDisabled(id);
+/** Of the system's trash on Windows and a Mac nobody says whether it takes a link or what
+ *  the link leads to. The app doesn't try (`commands/fs.rs`, `NOT_THE_LINK`). */
+export function trashMightFollow({ link, broken }: Pick<FileEntry, 'link' | 'broken'>): boolean {
+	return Boolean(link) && !broken && !isRemoteWebSession() && (isWindows || isMac);
+}
+export const trashMightFollowReason = (): string =>
+	`The trash might take what this link leads to. Delete the link in ${isMac ? 'the Finder' : 'File Explorer'}.`;
+
+/** The same for a link. */
+export function linkMenuDisabled(entry: Pick<FileEntry, 'link' | 'broken'>) {
+	return (id: string): string | undefined => {
+		if (entry.broken && NEEDS_THE_FILE.has(id)) return LEADS_NOWHERE;
+		if (id === 'delete' && trashMightFollow(entry)) return trashMightFollowReason();
+		return filesMenuDisabled(id);
+	};
+}
+
+/** What is asked before something goes to the trash. */
+export function trashQuestion({ name, link, broken }: Pick<FileEntry, 'name' | 'link' | 'broken'>) {
+	if (!link) return `Move "${name}" to trash?`;
+	const stays = broken ? '' : ' What it leads to stays where it is.';
+	return `Move the link "${name}" to trash?${stays}`;
 }
 
 /** The `files` menu's `disabled` callback. */
@@ -268,6 +294,7 @@ export async function trashEntry(path: string): Promise<void> {
 		await fsTrash(path);
 	} catch (e) {
 		const msg = e instanceof Error ? e.message : String(e);
+		if (msg.includes(REACHED_THROUGH)) throw new Error(LINK_IN_USE);
 		if (isRemoteWebSession() && isUnavailableOnServer(msg))
 			throw new Error(TRASH_UNAVAILABLE_MESSAGE);
 		throw e instanceof Error ? e : new Error(msg);

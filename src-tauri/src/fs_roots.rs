@@ -202,6 +202,16 @@ impl FsRoots {
         guard.entries.iter().any(|e| path.starts_with(&e.resolved))
     }
 
+    /// The roots as they were given, links in them not followed.
+    pub fn named(&self) -> Vec<PathBuf> {
+        let guard = self.state.read().expect("fs_roots state poisoned");
+        guard
+            .entries
+            .iter()
+            .filter_map(|e| expand_input(&e.input).ok())
+            .collect()
+    }
+
     /// The active root that `path` (canonical) is, or holds — `path` is that
     /// root or one of its ancestors. A subtree operation (the daemon's
     /// `fs_trash`) on such a path would move a whole root away; `is_allowed`

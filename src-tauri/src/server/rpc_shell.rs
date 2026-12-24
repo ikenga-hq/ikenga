@@ -445,6 +445,59 @@ impl PathGuard {
         Ok(canonical)
     }
 
+    /// [`Self::resolve`] for what renames, moves or deletes: a link is the link itself
+    /// ([`crate::path_allow::link_at`]), and `None` is no link, which is resolved as
+    /// ever.
+    ///
+    /// Every check is made that a resolved path gets, on the folder the link is in and
+    /// on its own name. Where it leads is not looked at, and neither the answer nor
+    /// its text tells: someone the project is shared with may delete a link in it, and
+    /// not learn what is outside.
+    ///
+    /// `folders`: more that must stay reachable than the allowlist and the daemon's own.
+    pub(crate) fn resolve_link(
+        &self,
+        input: &str,
+        folders: &[PathBuf],
+    ) -> Result<Option<PathBuf>, String> {
+        let r = self.resolve_link_inner(input, folders);
+        self.quiet(input, r)
+    }
+
+    fn resolve_link_inner(
+        &self,
+        input: &str,
+        folders: &[PathBuf],
+    ) -> Result<Option<PathBuf>, String> {
+        use crate::path_allow::{is_on_the_way, link_at, REACHED_THROUGH};
+        let abs = self.expand(input)?;
+        let Some(link) = link_at(&abs).map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        let parent = link.parent().ok_or("a link is in a folder")?;
+        // Of a share of one file nothing is renamed or deleted, and its file is the one
+        // that the link leads to: the folder isn't shared, and refuses here.
+        self.check_as(parent, Access::Any)?;
+        self.check_spelling(&abs, Access::Any)?;
+        self.check_spelling(&link, Access::Any)?;
+        if let Some(reason) = self.reserved.snapshot().link_reason(&link) {
+            return Err(format!("{reason}: {}", link.display()));
+        }
+        // As ever, the Owner has nothing to do with a link into the daemon's own state. A
+        // member isn't told that it is one.
+        if let (None, Ok(end)) = (&self.narrow, link.canonicalize()) {
+            self.check_reserved(&end)?;
+        }
+        let listed = self.allowlist_roots().map_or_else(Vec::new, |r| r.named());
+        if [&listed, &self.reserved.named(), folders]
+            .iter()
+            .any(|f| is_on_the_way(&link, f))
+        {
+            return Err(REACHED_THROUGH.to_string());
+        }
+        Ok(Some(link))
+    }
+
     /// [`Self::resolve`] for the served `fs_exists` / `fs_read` / `fs_write`
     /// / `fs_list` / `fs_mkdir` arms, which also accept a path whose parent
     /// does not exist yet (`mkdir -p` of a deep new chain): walk up to the
