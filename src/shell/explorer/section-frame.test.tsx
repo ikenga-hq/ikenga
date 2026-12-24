@@ -154,13 +154,13 @@ describe('the Sessions header "Seats" link (D-09 LISTING)', () => {
 		expect(header(/^Sessions/).contains(link)).toBe(false);
 		// The body (empty state here) no longer carries a copy.
 		expect(document.querySelectorAll('[data-explorer-seats-link]')).toHaveLength(1);
-		expect(screen.getByText('No sessions in this project')).toBeTruthy();
+		expect(screen.getByText('Agents you start in this project appear here.')).toBeTruthy();
 	});
 
 	it('stays in the header while the section is collapsed', () => {
 		renderSessions(false);
 		expect(seatsLink()).toBeTruthy();
-		expect(screen.queryByText('No sessions in this project')).toBeNull();
+		expect(screen.queryByText('Agents you start in this project appear here.')).toBeNull();
 	});
 
 	it('opens the board without collapsing the section, and reads as current while it shows', () => {

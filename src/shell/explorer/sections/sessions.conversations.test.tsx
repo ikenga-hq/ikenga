@@ -1,5 +1,7 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, render as draw, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const cmd = vi.hoisted(() => ({
@@ -27,6 +29,12 @@ const row = (id: string, over: Partial<SessionRow>) =>
 		...over,
 	}) as SessionRow;
 const ctx = { projectId: 'shop' };
+const render = (ui: ReactNode) =>
+	draw(ui, {
+		wrapper: ({ children }) => (
+			<QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
+		),
+	});
 
 beforeEach(() => {
 	useShellStore.setState({
@@ -87,6 +95,6 @@ describe('Sessions with conversations on', () => {
 		);
 		expect(screen.queryByText('New')).toBeNull();
 		expect(screen.queryByText('Tidy up')).toBeNull();
-		expect(screen.getByText(/A session is a terminal with an engine in it/)).toBeTruthy();
+		expect(screen.getByText('Agents you start in this project appear here.')).toBeTruthy();
 	});
 });

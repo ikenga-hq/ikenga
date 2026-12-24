@@ -312,8 +312,8 @@ describe('WP-04 Explorer DoD and Invariants', () => {
 				{sessDef!.render({ projectId: 'royalti-co' })}
 			</QueryClientProvider>
 		);
-		expect(getByTextSess('No sessions in this project')).toBeTruthy();
-		expect(getByTextSess('Start a session')).toBeTruthy();
+		expect(getByTextSess('Agents you start in this project appear here.')).toBeTruthy();
+		expect(getByTextSess('New session')).toBeTruthy();
 
 		// Test Automations empty state
 		const autoDef = builtInSections.find((s) => s.id === 'automations');
