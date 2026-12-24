@@ -11,6 +11,7 @@ import { useFilesStore } from '@/lib/shell/files-store';
 import { useFindStore } from '@/lib/shell/find-store';
 import { useShellStore } from '@/lib/shell/shell-store';
 import type { FileEntry } from '@/lib/tauri-cmd';
+import { OUT_OF_REACH, useOutOfReach } from '@/lib/transport/out-of-reach';
 import { isOneFileShare } from '@/shell/changes/use-changes';
 import { fileName, orderFiles } from '@/shell/search/match';
 import { FoundInside, LookInside } from './find-inside';
@@ -31,6 +32,7 @@ export function FindBox({ onDown, onOpen }: { onDown: () => void; onOpen: () => 
 	const { roots } = useProjectRoots();
 	const [typed, setTyped] = useState(text);
 	const box = useRef<HTMLInputElement>(null);
+	const away = useOutOfReach() !== null;
 
 	// Cleared from elsewhere, as on a change of project.
 	useEffect(() => {
@@ -67,6 +69,8 @@ export function FindBox({ onDown, onOpen }: { onDown: () => void; onOpen: () => 
 					ref={box}
 					type="text"
 					value={typed}
+					disabled={away}
+					title={away ? OUT_OF_REACH : undefined}
 					aria-label={label}
 					placeholder={label}
 					spellCheck={false}
@@ -87,7 +91,7 @@ export function FindBox({ onDown, onOpen }: { onDown: () => void; onOpen: () => 
 							onOpen();
 						}
 					}}
-					className="h-8 w-full text-ellipsis rounded-[var(--radius-sm)] border border-[var(--edge)] bg-background pl-8 pr-2 text-[13px] text-foreground outline-none not-placeholder-shown:pr-8 placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+					className="h-8 w-full text-ellipsis rounded-[var(--radius-sm)] border border-[var(--edge)] bg-background pl-8 pr-2 text-[13px] text-foreground outline-none not-placeholder-shown:pr-8 disabled:cursor-not-allowed disabled:opacity-50 placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
 				/>
 				{typed && (
 					<button

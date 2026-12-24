@@ -12,6 +12,7 @@ import {
 	type TerminalTab,
 	useTerminalStore,
 } from '@/terminal/session-store';
+import { OUT_OF_REACH, useOutOfReach } from '@/lib/transport/out-of-reach';
 import { asksNothing } from '@/terminal/claude-wrap';
 import { StateMark } from '@/shell/notifications/needs-you-row';
 
@@ -46,6 +47,7 @@ export function NotBack({
 	nameOf: (tab: TerminalTab) => string;
 }) {
 	const settled = useTerminalStore((s) => s.settled);
+	const outOfReach = useOutOfReach() !== null;
 	const dismissed = useDismissed((s) => s.ids);
 	const [starting, setStarting] = useState<{ name: string; n: number; of: number } | null>(null);
 	const away = tabs.filter((t) => didntComeBack(t) && !dismissed.has(t.id));
@@ -94,7 +96,13 @@ export function NotBack({
 				</div>
 				<div className="flex flex-wrap gap-1.5">
 					{able.length > 0 && (
-						<PanelButton {...personOnly} kind="outline" onClick={() => void start()}>
+						<PanelButton
+							{...personOnly}
+							kind="outline"
+							aria-disabled={outOfReach || undefined}
+							title={outOfReach ? OUT_OF_REACH : undefined}
+							onClick={() => !outOfReach && void start()}
+						>
 							{able.length === 1 ? 'Bring it back' : 'Bring them back'}
 						</PanelButton>
 					)}

@@ -8,6 +8,7 @@ import { useEffect } from 'react';
 
 import { queryKeys } from '@/lib/query-keys';
 import { type FileEntry, fsListenWatch, fsUnwatch, fsWatch } from '@/lib/tauri-cmd';
+import { useOutOfReach } from '@/lib/transport/out-of-reach';
 
 /** A command can make hundreds of files; one new listing shows them all. */
 const GATHER_MS = 300;
@@ -16,8 +17,11 @@ const nameOf = (path: string) => path.split(/[\\/]/).filter(Boolean).pop();
 
 export function useFolderWatch(dir: string, open: boolean): void {
 	const qc = useQueryClient();
+	// Watched again when the server is back: its socket may have stopped trying. That
+	// reads the folder again too.
+	const away = useOutOfReach() !== null;
 	useEffect(() => {
-		if (!open) return;
+		if (!open || away) return;
 		const queryKey = queryKeys.fs.list(dir);
 		let over = false;
 		let timer: ReturnType<typeof setTimeout> | null = null;
@@ -68,5 +72,5 @@ export function useFolderWatch(dir: string, open: boolean): void {
 			if (timer) clearTimeout(timer);
 			release();
 		};
-	}, [dir, open, qc]);
+	}, [dir, open, away, qc]);
 }

@@ -3,7 +3,7 @@
 // the browser fs_trash fallback.
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => {
@@ -67,6 +67,7 @@ vi.mock('@/lib/transport/dialog-shim', async (orig) => ({
 vi.mock('@/lib/access/rpc-requirements.gen', () => ({ RPC_REQUIREMENTS: h.reqs }));
 
 import { sessionKey, useEditingStore } from '@/lib/editing/editing-store';
+import { useReach } from '@/lib/transport/out-of-reach';
 import { useFilesStore } from '@/lib/shell/files-store';
 import * as cmd from '@/lib/tauri-cmd';
 import { usePendingCreate } from './file-ops';
@@ -416,5 +417,129 @@ describe('Move to Trash', () => {
 		const alert = await screen.findByRole('alert');
 		expect(alert.textContent).toContain("Delete isn't available in the browser yet.");
 		expect(alert.textContent).not.toContain('headless');
+	});
+});
+
+describe('a folder that can’t be read for once', () => {
+	const open = ['/root/src', '/root/src/deep'];
+	beforeEach(() => {
+		h.listing['/root/src'] = [{ name: 'deep', path: '/root/src/deep', isDir: true }];
+		h.listing['/root/src/deep'] = [{ name: 'a.ts', path: '/root/src/deep/a.ts', isDir: false }];
+		useFilesStore.setState({ expanded: new Set(open) });
+	});
+
+	it.each([
+		'connection lost',
+		// An unplugged drive says the same as a folder that is gone.
+		'read_dir failed: No such file or directory (os error 2)',
+		'read_dir failed: The system cannot find the path specified. (os error 3)',
+		'read_dir failed: The device is not ready. (os error 21)',
+	])('stays open, and so do those in it: %s', async (why) => {
+		fs.fsList.mockImplementation(async (dir) => {
+			if (dir === '/root/src') throw new Error(why);
+			return (h.listing[dir] ?? []) as never;
+		});
+		renderFiles();
+		await screen.findByText(why);
+		expect([...useFilesStore.getState().expanded]).toEqual(open);
+
+		// It can be read again, as when it comes back.
+		cleanup();
+		fs.fsList.mockImplementation(async (dir) => (h.listing[dir] ?? []) as never);
+		renderFiles();
+		await row('/root/src/deep/a.ts');
+	});
+
+	it('says so and offers to try again', async () => {
+		fs.fsList.mockImplementationOnce(async () => {
+			throw new Error('connection lost');
+		});
+		renderFiles();
+		const said = await screen.findByRole('alert');
+		expect(said.textContent).toContain('Couldn’t read root');
+		fireEvent.click(within(said).getByRole('button', { name: 'Try again' }));
+		await row('/root/package.json');
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('names a link that leads nowhere', async () => {
+		h.listing['/root'] = [
+			{ name: 'old', path: '/root/old', isDir: false, broken: true } as never,
+			{ name: 'package.json', path: '/root/package.json', isDir: false },
+		];
+		renderFiles();
+		expect((await row('/root/old')).textContent).toContain('broken link');
+		expect((await row('/root/package.json')).textContent).not.toContain('broken');
+	});
+
+	it.each([
+		['the desktop app', false],
+		['a browser', true],
+	])('a broken link opens nothing, and is changed only where it can be: %s', async (_, remote) => {
+		h.remote = remote;
+		h.listing['/root'] = [
+			{ name: 'old', path: '/root/old', isDir: false, broken: true } as never,
+		];
+		renderFiles();
+		const link = await row('/root/old');
+		fireEvent.click(link);
+		expect((await screen.findByRole('alert')).textContent).toBe('What it leads to isn’t there.');
+		expect(h.paneState.addTab).not.toHaveBeenCalled();
+		expect(screen.queryAllByLabelText('Rename')).toHaveLength(remote ? 0 : 1);
+
+		fireEvent.contextMenu(link);
+		const item = async (name: RegExp) => screen.findByRole('menuitem', { name });
+		expect((await item(/^Open$/)).title).toBe('What it leads to isn’t there.');
+		const rename = await item(/^Rename/);
+		expect(rename.getAttribute('aria-disabled')).toBe(remote ? 'true' : null);
+		expect(rename.title).toBe(remote ? 'The server can’t change a link that leads nowhere.' : '');
+	});
+
+	it('one that is really gone is no longer asked for', async () => {
+		h.listing['/root'] = [{ name: 'package.json', path: '/root/package.json', isDir: false }];
+		renderFiles();
+		await row('/root/package.json');
+		expect(fs.fsList.mock.calls.map(([dir]) => dir)).toEqual(['/root']);
+	});
+});
+
+describe('while the server is out of reach', () => {
+	const away = (since: number | null) => act(() => useReach.setState({ since }));
+	afterEach(() => useReach.setState({ since: null }));
+
+	it('what was read stays, nothing can be changed, and it is read again after', async () => {
+		renderFiles();
+		fireEvent.click(await row('/root/src'));
+		await row('/root/src/index.ts');
+		fs.fsList.mockRejectedValue(new Error('Failed to fetch'));
+		away(1);
+		expect(screen.getByTitle('/root/src/index.ts')).toBeTruthy();
+		const create = screen.getByLabelText('New file');
+		expect(create.getAttribute('aria-disabled')).toBe('true');
+		expect(create.title).toBe('The server is out of reach.');
+		fireEvent.click(create);
+		expect(screen.queryByLabelText('New file name')).toBeNull();
+		expect(screen.queryByLabelText('Rename')).toBeNull();
+
+		h.listing['/root/src'] = [{ name: 'new.ts', path: '/root/src/new.ts', isDir: false }];
+		fs.fsList.mockImplementation(async (dir) => (h.listing[dir] ?? []) as never);
+		away(null);
+		await row('/root/src/new.ts');
+	});
+
+	it('a folder that was never open says so, and is read when it is back', async () => {
+		renderFiles();
+		await row('/root/src');
+		away(1);
+		fs.fsList.mockRejectedValue(new Error('Failed to fetch'));
+		fireEvent.click(await row('/root/src'));
+		await screen.findByText('Can’t be read until the server is back.');
+		await waitFor(() => expect(fs.fsList).toHaveBeenCalledWith('/root/src'));
+		expect(screen.queryByRole('alert')).toBeNull();
+		expect(useFilesStore.getState().expanded.has('/root/src')).toBe(true);
+
+		fs.fsList.mockImplementation(async (dir) => (h.listing[dir] ?? []) as never);
+		away(null);
+		await row('/root/src/index.ts');
 	});
 });

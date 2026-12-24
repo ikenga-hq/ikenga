@@ -118,11 +118,14 @@ type AppearanceValueMap = {
 
 let suppressKv = false;
 let appearanceWriteQueue: Promise<void> = Promise.resolve();
+/** How many saves have been put in line so far. */
+let appearanceWrites = 0;
 
 function queueAppearanceWrite(options: SettingsWriteOptions): void {
 	// In a share every RPC reaches the Owner's daemon: never write this
 	// viewer's appearance into the Owner's personal settings.
 	if (currentShare() !== null) return;
+	appearanceWrites += 1;
 	const next = appearanceWriteQueue
 		.catch(() => {})
 		.then(() => settingsWriteField(options));
@@ -167,11 +170,18 @@ export const useIkengaStore = create<IkengaState>()(
 			// A share reads the Owner's personal settings; keep this browser's.
 			if (currentShare() !== null) return;
 			let result: Awaited<ReturnType<typeof settingsReadFile>>;
-			try {
-				result = await settingsReadFile('personal');
-			} catch {
-				return;
-			}
+			// Every save echoes and leads here: after one's own, and again if there are
+			// new ones, or what is read undoes them (as in `shell-store.ts`).
+			let writesBefore: number;
+			do {
+				await appearanceWriteQueue;
+				writesBefore = appearanceWrites;
+				try {
+					result = await settingsReadFile('personal');
+				} catch {
+					return;
+				}
+			} while (appearanceWrites !== writesBefore);
 			// No Tauri host (browser mode / e2e): invoke resolves null — keep
 			// the localStorage-hydrated snapshot.
 			if (!result) return;

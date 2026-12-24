@@ -67,7 +67,7 @@ export interface FilesState {
 	/** Reveal a file: open its root, expand the ancestor dirs leading to it, and
 	 *  select it — all in one update so the tree doesn't churn. */
 	reveal: (rootPath: string, ancestors: string[], selectedPath: string) => void;
-	/** Drop paths from the expanded set (used after rename/trash/missing). */
+	/** Drop paths from the expanded set (used after rename/trash). */
 	prune: (paths: string[]) => void;
 }
 

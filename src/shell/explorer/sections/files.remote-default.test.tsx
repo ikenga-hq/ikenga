@@ -126,7 +126,7 @@ describe('FilesSection remote default project home fallback', () => {
 		});
 	});
 
-	it('desktop → unchanged (shows no project open)', async () => {
+	it('desktop → unchanged (says it has no folder)', async () => {
 		h.remote = false;
 		h.shellState.activeProject = { id: 'default', root_path: null, extra_roots: [] };
 		h.shellState.activeProjectId = 'default';
@@ -134,8 +134,8 @@ describe('FilesSection remote default project home fallback', () => {
 		renderFiles('default');
 
 		await waitFor(() => {
-			expect(screen.getByText('No project open')).toBeTruthy();
-			expect(screen.getByText('Open a folder…')).toBeTruthy();
+			expect(screen.getByText('This project has no folder yet')).toBeTruthy();
+			expect(screen.getByText('Choose a folder…')).toBeTruthy();
 		});
 		expect(screen.queryByText('ik-ada')).toBeNull();
 	});
@@ -153,7 +153,7 @@ describe('FilesSection remote default project home fallback', () => {
 		expect(screen.queryByText('ik-ada')).toBeNull();
 	});
 
-	it('non-default with no root → unchanged (shows no project open)', async () => {
+	it('non-default with no root → unchanged (says it has no folder)', async () => {
 		h.remote = true;
 		h.shellState.activeProject = { id: 'empty-proj', root_path: null, extra_roots: [] };
 		h.shellState.activeProjectId = 'empty-proj';
@@ -161,7 +161,7 @@ describe('FilesSection remote default project home fallback', () => {
 		renderFiles('empty-proj');
 
 		await waitFor(() => {
-			expect(screen.getByText('No project open')).toBeTruthy();
+			expect(screen.getByText('This project has no folder yet')).toBeTruthy();
 		});
 		expect(screen.queryByText('ik-ada')).toBeNull();
 	});
@@ -179,7 +179,7 @@ describe('FilesSection remote default project home fallback', () => {
 			expect(screen.getByText('Home folder unavailable')).toBeTruthy();
 			expect(screen.getByText('Your home directory could not be determined for this session.')).toBeTruthy();
 		});
-		expect(screen.queryByText('No project open')).toBeNull();
+		expect(screen.queryByText('This project has no folder yet')).toBeNull();
 	});
 
 	it('home not in allowlist → access level explanation shown', async () => {

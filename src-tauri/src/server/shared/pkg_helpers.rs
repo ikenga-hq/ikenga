@@ -1055,20 +1055,18 @@ mod tests {
 
         assert!(manager.shutdown(&key).await);
 
-        tokio::time::sleep(Duration::from_millis(50)).await;
-
+        // Killed at once, but there until its parent, or init for the grandchild, has
+        // taken note, which a busy machine is slow to do.
         #[cfg(unix)]
-        unsafe {
-            assert_ne!(
-                libc::kill(pid as libc::pid_t, 0),
-                0,
-                "child should be killed"
-            );
-            assert_ne!(
-                libc::kill(-(pid as libc::pid_t), 0),
-                0,
-                "child process group should be killed"
-            );
+        {
+            let there = |id: libc::pid_t| unsafe { libc::kill(id, 0) } == 0;
+            let pid = pid as libc::pid_t;
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while (there(pid) || there(-pid)) && std::time::Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(!there(pid), "child should be killed");
+            assert!(!there(-pid), "child process group should be killed");
         }
     }
 

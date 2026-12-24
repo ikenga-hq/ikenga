@@ -21,12 +21,15 @@ import { currentShare } from '@/lib/transport';
 import { askForFoldersCopy } from '@/lib/fs-allowlist';
 import {
 	type CreateKind,
+	LEADS_NOWHERE,
 	SAVE_OR_DISCARD_FIRST,
 	TRASH_UNAVAILABLE_MESSAGE,
 	baseName,
 	createFile,
 	createFolder,
 	dirOf,
+	brokenLinkMenuDisabled,
+	canChangeBrokenLinks,
 	filesMenuDisabled,
 	hasUnsavedEditsUnder,
 	moveEntry,
@@ -48,7 +51,9 @@ import { FileName } from '@/components/ui/file-name';
 import { DropdownMenuRows } from '@/shell/menu/dropdown-rows';
 import { SectionErrorRow } from '../section-error-row';
 import { Segmented } from '@/components/ui/segmented';
+import { OUT_OF_REACH, useOutOfReach } from '@/lib/transport/out-of-reach';
 import { ChangedFiles } from './changed-files';
+import { FolderPending, FolderRows } from './folder-rows';
 import { isOneFileShare } from '@/shell/changes/use-changes';
 import { handToChi } from '@/shell/companion/companion-store';
 import { EmptyState } from '@/components/states';
@@ -291,7 +296,6 @@ export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
 	const isSelected = useFilesStore((s) => s.selectedPath === entry.path);
 	const toggle = useFilesStore((s) => s.toggle);
 	const expand = useFilesStore((s) => s.expand);
-	const collapse = useFilesStore((s) => s.collapse);
 	const setSelected = useFilesStore((s) => s.setSelected);
 	const prune = useFilesStore((s) => s.prune);
 	const showHidden = useFilesStore((s) => s.showHidden);
@@ -303,6 +307,8 @@ export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
 			: null
 	);
 	const canTrash = trashServed();
+	const away = useOutOfReach() !== null;
+	const canChange = !away && (!entry.broken || canChangeBrokenLinks());
 	const qc = useQueryClient();
 
 	// 'rename' edits the name (a path in it moves, relative to this folder);
@@ -349,15 +355,12 @@ export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
 		select: selectSorted,
 	});
 
-	useFolderWatch(entry.path, entry.isDir && expanded);
+	// Once it could be read: one opened while the server is away is watched after it.
+	useFolderWatch(entry.path, entry.isDir && expanded && childrenQuery.data !== undefined);
 
-	// If the directory disappeared, prune it from expanded so we don't
-	// keep retrying on next mount.
-	useEffect(() => {
-		if (childrenQuery.isError && expanded) {
-			prune([entry.path]);
-		}
-	}, [childrenQuery.isError, expanded, entry.path, prune]);
+	// One that can't be read stays open: the reason may pass, and a drive that is
+	// away says the same as a folder that is gone. That one leaves its parent's list,
+	// and isn't drawn or asked for again.
 
 	const openFile = useCallback(() => {
 		setSelected(entry.path);
@@ -368,8 +371,9 @@ export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
 	const handleClick = useCallback(() => {
 		if (renaming) return;
 		if (entry.isDir) toggle(entry.path);
+		else if (entry.broken) setActionError(LEADS_NOWHERE);
 		else openFile();
-	}, [entry.isDir, entry.path, renaming, toggle, openFile]);
+	}, [entry.isDir, entry.broken, entry.path, renaming, toggle, openFile]);
 
 	const startRename = useCallback(() => {
 		setRenameValue(entry.name);
@@ -566,7 +570,7 @@ export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
 				target={{ resource: entry.path }}
 				conditions={entry.isDir ? DIR_ROW : { ...FILE_ROW, shareable: canShare }}
 				handlers={menuHandlers}
-				disabled={filesMenuDisabled}
+				disabled={entry.broken ? brokenLinkMenuDisabled : filesMenuDisabled}
 				onCloseAutoFocus={onMenuCloseAutoFocus}
 				labels={{ ...FILES_MENU_LABELS, 'files.download': downloadLabel() }}
 				icons={FILES_MENU_ICONS}
@@ -588,14 +592,15 @@ export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
 						)}
 						data-depth={depth}
 						aria-expanded={entry.isDir ? expanded : undefined}
-						draggable={!renaming}
+						draggable={!renaming && canChange}
 						onDragStart={onDragStart}
 						onDragOver={onDragOver}
 						onDragLeave={onDragLeave}
 						onDrop={(e) => void onDrop(e)}
 						data-drop-target={dropActive ? 'true' : undefined}
 						actions={
-							!renaming && (
+							!renaming &&
+							canChange && (
 								<div className="absolute right-1 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 rounded bg-accent pl-1 group-hover/row:flex group-focus-within/row:flex">
 									{entry.isDir && (
 										<RowAction
@@ -667,7 +672,15 @@ export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
 								<span className="sr-only">holds changed files</span>
 							</span>
 						)}
-						{fileGitStatus && (
+						{entry.broken && (
+							<span
+								className="ml-auto shrink-0 pl-1 text-xs text-muted-foreground"
+								title="What it leads to isn’t there"
+							>
+								broken link
+							</span>
+						)}
+						{fileGitStatus && !entry.broken && (
 							<span
 								className={cn(
 									'ml-auto shrink-0 pl-1 text-xs text-muted-foreground',
@@ -703,29 +716,30 @@ export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
 			)}
 			{entry.isDir && expanded && (
 				<div>
-					{error && (
-						<div
-							role="alert"
-							className="flex items-start gap-1 px-2 py-1 text-xs text-destructive"
-							style={{ paddingLeft: `${Math.min(depth + 1, 10) * 12 + 8}px` }}
-						>
-							<AlertCircle className="h-3 w-3 shrink-0 mt-0.5" />
-							<span className="truncate" title={error}>
-								{error}
-							</span>
-							<button
-								type="button"
-								onClick={() => collapse(entry.path)}
-								className="ml-auto rounded px-1 text-muted-foreground hover:bg-background"
-							>
-								hide
-							</button>
+					{error && !away && (
+						<div style={{ paddingLeft: `${Math.min(depth + 1, 10) * 12}px` }}>
+							<SectionErrorRow
+								message={`Couldn’t read ${entry.name}`}
+								detail={error}
+								onRetry={() => void childrenQuery.refetch()}
+								actionLabel="Try again"
+							/>
 						</div>
 					)}
 					{pendingCreate && <CreateEntryRow dir={entry.path} kind={pendingCreate} depth={depth + 1} />}
-					{children?.map((child) => (
-						<TreeNode key={child.path} entry={child} depth={depth + 1} rootPath={rootPath} />
-					))}
+					{!children && (!error || away) && (
+						<FolderPending indent={Math.min(depth + 1, 10) * 12} />
+					)}
+					{children && (
+						<FolderRows
+							folder={stripTrailingSlash(entry.path)}
+							entries={children}
+							indent={Math.min(depth + 1, 10) * 12 + 8}
+							row={(child) => (
+								<TreeNode key={child.path} entry={child} depth={depth + 1} rootPath={rootPath} />
+							)}
+						/>
+					)}
 					{children && children.length === 0 && !error && !pendingCreate && (
 						<div
 							className="px-2 py-1 text-xs text-muted-foreground italic"
@@ -739,6 +753,11 @@ export function TreeNode({ entry, depth, rootPath, where }: TreeNodeProps) {
 		</div>
 	);
 }
+
+const FS_LIST_PREFIX = ['fs', 'list'] as const;
+
+const HEADER_BUTTON =
+	'rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-accent-foreground aria-disabled:cursor-not-allowed aria-disabled:opacity-50';
 
 interface RootSectionProps {
 	rootPath: string;
@@ -766,6 +785,7 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 	const prune = useFilesStore((s) => s.prune);
 	const setSelected = useFilesStore((s) => s.setSelected);
 	const [dropError, setDropError] = useState<string | null>(null);
+	const away = useOutOfReach() !== null;
 	// A row dropped on the section's empty space (or on its header) moves to
 	// the root folder; drops on a row are handled, and stopped, by that row.
 	const onRootDragOver = useCallback((e: React.DragEvent) => {
@@ -861,27 +881,30 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 					<div className="flex shrink-0 items-center gap-0.5">
 						<button
 							type="button"
-							onClick={() => beginRootCreate('file')}
-							className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-							title={`New file in ${displayName}`}
+							aria-disabled={away || undefined}
+							onClick={() => !away && beginRootCreate('file')}
+							className={HEADER_BUTTON}
+							title={away ? OUT_OF_REACH : `New file in ${displayName}`}
 							aria-label="New file"
 						>
 							<FilePlus className="h-3 w-3" />
 						</button>
 						<button
 							type="button"
-							onClick={() => beginRootCreate('folder')}
-							className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-							title={`New folder in ${displayName}`}
+							aria-disabled={away || undefined}
+							onClick={() => !away && beginRootCreate('folder')}
+							className={HEADER_BUTTON}
+							title={away ? OUT_OF_REACH : `New folder in ${displayName}`}
 							aria-label="New folder"
 						>
 							<FolderPlus className="h-3 w-3" />
 						</button>
 						<button
 							type="button"
-							onClick={reload}
-							className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-							title={`Reload ${rootPath}`}
+							aria-disabled={away || undefined}
+							onClick={() => !away && reload()}
+							className={HEADER_BUTTON}
+							title={away ? OUT_OF_REACH : `Reload ${rootPath}`}
 							aria-label="Reload"
 						>
 							<RefreshCw className="h-3 w-3" />
@@ -898,19 +921,18 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 					onDrop={(e) => void onRootDrop(e)}
 				>
 					{error &&
+						!away &&
 						(isFolderRefusal(error) ? (
 							<FolderRefused folder={rootPath} />
 						) : (
-							<div className="flex items-start gap-1 px-3 py-1 text-xs text-destructive">
-								<AlertCircle className="h-3 w-3 shrink-0 mt-0.5" />
-								<span className="break-all" title={error}>
-									{error}
-								</span>
-							</div>
+							<SectionErrorRow
+								message={`Couldn’t read ${displayName}`}
+								detail={error}
+								onRetry={() => void rootQuery.refetch()}
+								actionLabel="Try again"
+							/>
 						))}
-					{!entries && !error && (
-						<div className="px-3 py-1 text-xs text-muted-foreground italic">loading…</div>
-					)}
+					{!entries && (!error || away) && <FolderPending indent={0} />}
 					{dropError && (
 						<div role="alert" className="flex items-start gap-1 px-3 py-1 text-xs text-destructive">
 							<AlertCircle className="h-3 w-3 shrink-0 mt-0.5" />
@@ -920,9 +942,16 @@ function RootSection({ rootPath, isOpen, stickyEdge }: RootSectionProps) {
 						</div>
 					)}
 					{pendingCreate && <CreateEntryRow dir={rootPath} kind={pendingCreate} depth={0} />}
-					{entries?.map((entry) => (
-						<TreeNode key={entry.path} entry={entry} depth={0} rootPath={rootPath} />
-					))}
+					{entries && (
+						<FolderRows
+							folder={stripTrailingSlash(rootPath)}
+							entries={entries}
+							indent={8}
+							row={(entry) => (
+								<TreeNode key={entry.path} entry={entry} depth={0} rootPath={rootPath} />
+							)}
+						/>
+					)}
 				</div>
 			)}
 		</>
@@ -1012,7 +1041,23 @@ export function GitProblem() {
 	);
 }
 
+/** Beside the heading while the server is away: when what is shown was true. */
+export function useFilesAsOf(): number | null {
+	const since = useOutOfReach();
+	const read = useQueryClient().getQueriesData({ queryKey: FS_LIST_PREFIX });
+	return read.some(([, data]) => data !== undefined) ? since : null;
+}
+
 export function FilesSection(_ctx: { projectId: string }) {
+	const away = useOutOfReach() !== null;
+	const qc = useQueryClient();
+	// Back again: what is open is read again, whether its watch comes back or not.
+	const wasAway = useRef(false);
+	useEffect(() => {
+		if (wasAway.current && !away) void qc.invalidateQueries({ queryKey: FS_LIST_PREFIX });
+		wasAway.current = away;
+	}, [away, qc]);
+
 	const activeProject = useShellStore((s) => s.activeProject);
 	const {
 		roots,
@@ -1165,10 +1210,10 @@ export function FilesSection(_ctx: { projectId: string }) {
 						<EmptyState
 							data-state="explorer-files-empty"
 							icon={Folder}
-							heading="No project open"
-							body="Files, artifacts and sessions are all scoped to a project. Open one and every section fills."
+							heading="This project has no folder yet"
+							body="Its files show here once it has one."
 							action={{
-								label: 'Open a folder…',
+								label: 'Choose a folder…',
 								onClick: () => usePaneStore.getState().navigateFocused('/settings/projects'),
 							}}
 						/>

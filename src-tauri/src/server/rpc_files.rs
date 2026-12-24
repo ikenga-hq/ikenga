@@ -246,7 +246,7 @@ pub(super) async fn fs_list(state: &AppState, args: &Value) -> RpcResponse {
             return Err("fs_list: `glob` is not served by the headless daemon yet".to_string());
         }
         state.path_guard.ready()?;
-        shared_fs::list(&resolver(state), &dir).await
+        shared_fs::list(&resolver(state), &dir, !state.path_guard.is_share()).await
     }
     .await;
     respond("fs_list", r)
@@ -1420,6 +1420,7 @@ mod tests {
             &d.allowed.join("escape-file"),
         );
         symlink(&d.allowed.join("gone"), &d.allowed.join("dangling"));
+        symlink(&d.outside.join("gone"), &d.allowed.join("escape-gone"));
 
         let listed = ok(r, "fs_list", json!({ "dir": s(&d.allowed) })).await;
         let get = |name: &str| {
@@ -1440,6 +1441,47 @@ mod tests {
         assert_eq!(get("escape-file")["isDir"], false);
         // A dangling link is still listed, as a link.
         assert_eq!(get("dangling")["isDir"], false);
+        assert_eq!(get("dangling")["broken"], true);
+        for other in [
+            "inside-link",
+            "escape-dir",
+            "escape-file",
+            "escape-gone",
+            "real.txt",
+        ] {
+            assert!(get(other).get("broken").is_none(), "{other}");
+        }
+    }
+
+    /// As the desktop app resolves paths. (The server refuses to change one.)
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_broken_link_is_renamed_and_moved_itself() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let resolve = |p: &str| {
+            crate::path_allow::canonical_for_check(Path::new(p)).map_err(|e| e.to_string())
+        };
+        std::fs::create_dir(root.join("sub")).unwrap();
+        let gone = root.join("gone.txt");
+        symlink(&gone, &root.join("link"));
+        let to = |p: &Path| std::fs::read_link(p).unwrap();
+
+        shared_fs::rename(&resolve, &s(&root.join("link")), "new", None)
+            .await
+            .unwrap();
+        assert_eq!(to(&root.join("new")), gone);
+        let sub = s(&root.join("sub"));
+        shared_fs::rename(&resolve, &s(&root.join("new")), "moved", Some(&sub))
+            .await
+            .unwrap();
+        assert_eq!(to(&root.join("sub/moved")), gone);
+        assert!(!gone.exists() && root.join("new").symlink_metadata().is_err());
+        // Another broken link with that name isn't replaced.
+        symlink(&gone, &root.join("other"));
+        let e = shared_fs::rename(&resolve, &s(&root.join("other")), "moved", Some(&sub)).await;
+        assert!(e.unwrap_err().contains("destination exists"));
+        assert_eq!(to(&root.join("other")), gone);
     }
 
     #[tokio::test]

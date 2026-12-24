@@ -1238,6 +1238,41 @@ async fn a_member_finds_text_only_in_files_they_can_open() {
     assert!(!r.to_string().contains("in git"), "{r}");
 }
 
+/// "Broken" beside a link that is only listed as itself would say which of the two leads to
+/// something outside of the share.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_member_is_not_told_which_links_lead_nowhere() {
+    let c = child().await;
+    let p = &c.project;
+    let outside = c.outside.parent().unwrap();
+    write(&outside.join("there.txt"), "x");
+    std::os::unix::fs::symlink(outside.join("there.txt"), p.join("one")).unwrap();
+    std::os::unix::fs::symlink(outside.join("not-there"), p.join("two")).unwrap();
+    let args = json!({ "dir": p.to_string_lossy() });
+    let links = |r: &Value| -> Vec<Value> {
+        assert_eq!(r["ok"], true, "{r}");
+        let mut links = r["data"].as_array().unwrap().clone();
+        links.retain(|e| e["name"] == "one" || e["name"] == "two");
+        links.sort_by_key(|e| e["name"].to_string());
+        assert_eq!(links.len(), 2, "{r}");
+        links
+    };
+    for role in ["guest", "reviewer", "operator"] {
+        let r = call(&c, Some(role), "fs_list", args.clone()).await;
+        assert!(!r.to_string().contains("broken"), "{role}: {r}");
+        let mut keys = links(&r).into_iter().map(|e| {
+            let keys = e.as_object().unwrap().keys().cloned();
+            keys.collect::<Vec<_>>()
+        });
+        assert_eq!(keys.next(), keys.next(), "{role}");
+    }
+    // The Owner is.
+    let r = links(&call(&c, None, "fs_list", args).await);
+    assert!(r[0].get("broken").is_none());
+    assert_eq!(r[1]["broken"], true);
+}
+
 /// `GET /__viewer/<token>/<rel>`: the status a mounted path answers.
 async fn viewer_get(c: &Child, url: &str, rel: &str) -> u16 {
     let res = c
