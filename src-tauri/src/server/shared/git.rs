@@ -236,7 +236,6 @@ pub fn parse_porcelain_v2(stdout: &str) -> GitStatusResult {
 /// by their words: `src/lib/shell/git-refusals.json` has them too, and a test
 /// below holds the two together.
 pub(crate) mod refusal {
-    #[cfg_attr(unix, allow(dead_code))]
     pub const PLATFORM: &str = "git status is not available on this platform";
     pub const ALTERNATES: &str =
         "this repository uses alternate object stores, which are not supported here";
@@ -1060,6 +1059,11 @@ pub(crate) async fn open_sandbox(
     paths: GitPaths,
     extras: SandboxExtras,
 ) -> Result<GitSandbox, String> {
+    // First of all: what fails before the end would be told as something that went
+    // wrong, and git was started for nothing.
+    if cfg!(not(unix)) {
+        return Err(refusal::PLATFORM.to_string());
+    }
     let sandbox = GitSandbox::create()?;
 
     // Read the repo's config once, as data only: `--file` + `--no-includes` has
