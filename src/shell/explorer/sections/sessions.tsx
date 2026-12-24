@@ -22,6 +22,7 @@ import type { SessionRow } from '@/lib/transport/chat-client';
 import { EngineLogo } from '@/conversation/engine-logo';
 import { MODES, SKIP } from '@/conversation/modes';
 import { StateMark } from '@/shell/notifications/needs-you-row';
+import { scoreOf } from '@/shell/search/match';
 import { openConversation, openNewSession } from '@/shell/conversations/open';
 import {
 	byAttention,
@@ -177,20 +178,31 @@ const SETTLES_MS = 1_000;
 /** Whether someone is at the list: it keeps its order until they have left. */
 function useSomeoneAt() {
 	const [at, setAt] = useState(false);
+	const [box, setBox] = useState<HTMLElement | null>(null);
 	const pointer = useRef(false);
 	const keys = useRef(false);
 	const leaving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-	useEffect(() => () => clearTimeout(leaving.current), []);
-	const look = () => {
+	const look = useCallback(() => {
 		clearTimeout(leaving.current);
 		if (pointer.current || keys.current) setAt(true);
 		else leaving.current = setTimeout(() => setAt(false), SETTLES_MS);
-	};
+	}, []);
+	useEffect(() => () => clearTimeout(leaving.current), []);
+	// A press in an empty part of a pane leaves the focus on the row.
+	useEffect(() => {
+		const press = (e: Event) => {
+			const on = e.target as Element;
+			if (!keys.current || box?.contains(on) || on.closest?.('[role="menu"]')) return;
+			keys.current = false;
+			look();
+		};
+		document.addEventListener('pointerdown', press, true);
+		return () => document.removeEventListener('pointerdown', press, true);
+	}, [box, look]);
 	return {
 		at,
-		// React passes on what happens in a menu opened from a row, though that menu
-		// is elsewhere in the page: so an open one counts as being here.
 		on: {
+			ref: setBox,
 			onPointerEnter: () => {
 				pointer.current = true;
 				look();
@@ -199,6 +211,8 @@ function useSomeoneAt() {
 				pointer.current = false;
 				look();
 			},
+			// React passes on what happens in a menu opened from a row, though that menu
+			// is elsewhere in the page: so an open one counts as being here.
 			onFocus: (e: React.FocusEvent) => {
 				// A row that was clicked keeps the focus, for hours. That is no one here.
 				const el = e.target as HTMLElement;
@@ -436,6 +450,27 @@ export function SessionsSection({ projectId }: ExplorerSectionContext) {
 				</>
 			)}
 		</div>
+	);
+}
+
+/** This project's sessions with a name like that, those behind "12 earlier" too. */
+export function FoundSessions({ projectId, text }: { projectId: string; text: string }) {
+	const { own, loose } = useProjectConversations(projectId);
+	const { mine } = useProjectSessions(projectId);
+	const root = useShellStore((s) => s.projects.find((p) => p.id === projectId)?.root_path ?? null);
+	const itemsOf = useSessionItems(root);
+	const all = itemsOf(mine, [...withoutThoseInTerminals(own, mine), ...loose]);
+	const found = all.filter((i) => scoreOf(text, i.name) > 0);
+	if (found.length === 0) return null;
+	return (
+		<section aria-label="Sessions" className="border-t border-border py-1">
+			<h3 className="m-0 px-2.5 pb-0.5 pt-1.5 text-xs font-medium text-muted-foreground">
+				{found.length === 1 ? '1 session' : `${found.length} sessions`}
+			</h3>
+			{found.map((i) => (
+				<SessionLine key={i.key} item={i} gone={false} />
+			))}
+		</section>
 	);
 }
 

@@ -9,12 +9,14 @@ import { PanelButton } from '@/components/ui/panel-button';
 import { Segmented } from '@/components/ui/segmented';
 import { useFilesStore } from '@/lib/shell/files-store';
 import { useFindStore } from '@/lib/shell/find-store';
+import { useShellStore } from '@/lib/shell/shell-store';
 import type { FileEntry } from '@/lib/tauri-cmd';
 import { isOneFileShare } from '@/shell/changes/use-changes';
 import { fileName, orderFiles } from '@/shell/search/match';
 import { FoundInside, LookInside } from './find-inside';
 import { errorMessageOf, SectionErrorRow } from './section-error-row';
 import { TreeNode } from './sections/files';
+import { FoundSessions } from './sections/sessions';
 import { inTree, partsUnder } from './sections/tree-paths';
 import { useFileSearch } from './sections/use-file-search';
 import { useProjectRoots } from './sections/use-project-roots';
@@ -141,7 +143,8 @@ export function FindResults() {
 }
 
 function FoundNames({ folders }: { folders: string[] }) {
-	const text = useFindStore((s) => s.text);
+	const { text, within } = useFindStore();
+	const project = useShellStore((s) => s.activeProjectId);
 	// How many each folder has for which text; not known while it is searched.
 	const [counts, setCounts] = useState<Record<string, string>>({});
 	const count = useCallback(
@@ -154,6 +157,7 @@ function FoundNames({ folders }: { folders: string[] }) {
 			{folders.map((f) => (
 				<FoundIn key={f} folder={f} named={folders.length > 1} onCount={count} />
 			))}
+			{!within && project && <FoundSessions projectId={project} text={text} />}
 			{none && <LookInside folders={folders} />}
 		</>
 	);

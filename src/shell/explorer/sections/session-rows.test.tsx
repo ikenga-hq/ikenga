@@ -30,7 +30,7 @@ import { useAgentActivityStore } from '@/terminal/agent-activity';
 import * as store from '@/terminal/session-store';
 import { type TerminalTab, useTerminalStore } from '@/terminal/session-store';
 import { holdPlaces } from './session-rows';
-import { SessionsSection } from './sessions';
+import { FoundSessions, SessionsSection } from './sessions';
 
 const LONG_AGO = 1_000;
 const tab = (id: string, over: Partial<TerminalTab> = {}): TerminalTab => ({
@@ -105,7 +105,10 @@ beforeEach(() => {
 	h.share = null;
 	useAgentActivityStore.setState({ byTerminal: {} });
 	useShellStore.setState({
-		projects: [{ id: 'p', display_name: 'P', root_path: '/w', archived_at: null } as never],
+		projects: ['p', 'q'].map(
+			(id) =>
+				({ id, display_name: id, root_path: id === 'p' ? '/w' : '/q', archived_at: null }) as never
+		),
 		activeProjectId: 'p',
 		activeProject: { id: 'p', root_path: '/w', extra_roots: [] },
 	});
@@ -186,6 +189,29 @@ describe('the order', () => {
 		);
 		await userEvent.click(screen.getByRole('button', { name: '2 earlier' }));
 		expect(rows().slice(-2)).toEqual(['old2 · ended', 'old1 · ended']);
+	});
+
+	it('a search by name finds those that are folded away as well', () => {
+		has(
+			[1, 2, 3, 4, 5].map((n) => tab(`old${n}`, { status: 'exited', endedAt: n })),
+			[talk('elsewhere old', 'idle', { project_id: 'q', cwd: '/q' })]
+		);
+		render(
+			<QueryClientProvider client={new QueryClient()}>
+				<FoundSessions projectId="p" text="old1" />
+				<FoundSessions projectId="p" text="elsewhere" />
+			</QueryClientProvider>
+		);
+		expect(rows()).toEqual(['old1 · ended']);
+	});
+
+	it('one that a restart stopped is in sight, before those that ended', () => {
+		has([
+			...[1, 2, 3].map((n) => tab(`old${n}`, { status: 'exited', endedAt: n })),
+			tab('cut', { status: 'exited', waits: true }),
+		]);
+		show();
+		expect(rows().filter((r) => / · /.test(r))[0]).toBe('cut · stopped');
 	});
 
 	it('says of a conversation that it skips all permissions', () => {

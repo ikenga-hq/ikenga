@@ -357,7 +357,8 @@ test('a row stays under the pointer while the list changes', async ({ page }) =>
 		settings_read_file: { effective: { workspace: { conversations: true } } },
 		session_list: list('idle'),
 	});
-	const rows = bar.locator('[data-explorer-section="sessions"] [data-list-row]');
+	// Not by role: an open menu hides the rest of the page from those.
+	const rows = page.locator('[data-explorer-section="sessions"] [data-list-row]');
 	const alpha = rows.filter({ hasText: 'Alpha' });
 	await expect(bar.getByText('Nothing built yet')).toBeVisible();
 	await alpha.hover();
@@ -369,4 +370,27 @@ test('a row stays under the pointer while the list changes', async ({ page }) =>
 	);
 	await page.getByRole('main').hover();
 	await expect(rows.filter({ hasText: /Alpha|Gamma/ }).first()).toContainText('Gamma');
+
+	// The same while a row's menu is open, wherever the pointer went.
+	await alpha.click({ button: 'right' });
+	await expect(page.getByRole('menu')).toBeVisible();
+	const box = page.viewportSize() ?? { width: 1000, height: 700 };
+	await page.mouse.move(box.width - 200, box.height / 2);
+	await setMockResponse(page, 'session_list', list('idle'));
+	await expect(rows.filter({ hasText: 'Gamma' })).toContainText('ready', { timeout: 15_000 });
+	// Longer than the second it waits once everyone has left.
+	await page.waitForTimeout(1_500);
+	await expect(rows.first()).toContainText('Gamma');
+	// The menu gives the focus back to its row, and then the keyboard is there.
+	await page.keyboard.press('Escape');
+	await page.getByRole('main').click({ position: { x: 5, y: 300 } });
+	await expect(rows.first()).toContainText('Alpha');
+
+	// A menu that closes under the pointer takes away what the pointer was on.
+	await alpha.click({ button: 'right' });
+	await page.getByRole('menuitem', { name: 'Open', exact: true }).click();
+	await expect(page.getByRole('menu')).toHaveCount(0);
+	await page.getByRole('main').click({ position: { x: 5, y: 300 } });
+	await setMockResponse(page, 'session_list', list('needs_you'));
+	await expect(rows.first()).toContainText('Gamma', { timeout: 15_000 });
 });

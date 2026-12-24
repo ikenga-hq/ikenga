@@ -137,7 +137,9 @@ export function useSessionItems(
 			}
 			if (over || s.doing.kind === 'over') {
 				const word = tab.waits ? 'stopped' : 'ended';
-				return { ...base, word, mark: 'done', group: Group.Over, rank: -(tab.endedAt ?? 0) };
+				// Stopped by the restart, which left no time: the newest there is.
+				const rank = tab.waits ? -Number.MAX_SAFE_INTEGER : -(tab.endedAt ?? 0);
+				return { ...base, word, mark: 'done', group: Group.Over, rank };
 			}
 			const works = s.group === 'working' || s.doing.kind === 'starting';
 			return {
