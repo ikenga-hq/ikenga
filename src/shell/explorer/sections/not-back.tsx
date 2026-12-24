@@ -12,6 +12,7 @@ import {
 	type TerminalTab,
 	useTerminalStore,
 } from '@/terminal/session-store';
+import { asksNothing } from '@/terminal/claude-wrap';
 import { StateMark } from '@/shell/notifications/needs-you-row';
 
 /** Not offered again before the next start. */
@@ -30,6 +31,11 @@ function namesOf(names: readonly string[]): string {
 function freshWords(names: string[], all: boolean): string {
 	const who = all ? (names.length === 1 ? 'It' : 'They') : namesOf(names);
 	return `${who} ${names.length === 1 ? 'has' : 'have'} no conversation to go on with and would start fresh.`;
+}
+
+function silentWords(names: string[], all: boolean): string {
+	const who = all ? (names.length === 1 ? 'It' : 'They') : namesOf(names);
+	return `${who} ${names.length === 1 ? 'works' : 'work'} without asking.`;
 }
 
 export function NotBack({
@@ -63,6 +69,7 @@ export function NotBack({
 		setStarting(null);
 	};
 	const fresh = able.filter((t) => !canResumeTab(t));
+	const silent = able.filter((t) => t.spec.wrap && asksNothing(t.spec.wrap));
 	const one = away.length === 1;
 	return (
 		<section
@@ -80,6 +87,8 @@ export function NotBack({
 					<p className="m-0 text-xs text-muted-foreground">
 						{namesOf(away.map(nameOf))} {one ? 'was' : 'were'} open before the restart.
 						{fresh.length > 0 && ` ${freshWords(fresh.map(nameOf), fresh.length === away.length)}`}
+						{silent.length > 0 &&
+							` ${silentWords(silent.map(nameOf), silent.length === away.length)}`}
 						{lost.length > 0 && ` The folder of ${namesOf(lost.map(nameOf))} isn’t there any more.`}
 					</p>
 				</div>

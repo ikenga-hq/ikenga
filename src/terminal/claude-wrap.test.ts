@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { __setClaudeSettingsPathForTests } from './claude-settings';
 import {
+	asksNothing,
 	buildAgentArgs,
 	buildAgentEnv,
 	buildAgentWrappedCmd,
@@ -322,4 +323,13 @@ describe('WSL launches (WP-3)', () => {
 		expect(toWslPath(String.raw`C:\Users\x`)).toBe('/mnt/c/Users/x');
 		expect(toWslPath('/already/linux')).toBe('/already/linux');
 	});
+});
+
+it('what the app says of an engine is what its command does', () => {
+	for (const engine of ['claude', 'antigravity', 'codex', 'gemini'] as const) {
+		// Whatever each calls it: `--dangerously-…`, `--yolo`.
+		const inCommand = buildAgentArgs({ engine }).some((a) => /dangerous|yolo|bypass/i.test(a));
+		expect(asksNothing({ engine }), engine).toBe(inCommand);
+	}
+	expect(asksNothing({})).toBe(true);
 });

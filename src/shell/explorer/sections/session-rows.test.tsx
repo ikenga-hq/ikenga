@@ -36,7 +36,7 @@ const LONG_AGO = 1_000;
 const tab = (id: string, over: Partial<TerminalTab> = {}): TerminalTab => ({
 	id,
 	title: id,
-	spec: { cwd: '/w', cmd: ['claude'], wrap: { engine: 'claude' } } as TerminalTab['spec'],
+	spec: { cwd: '/w', cmd: ['codex'], wrap: { engine: 'codex' } } as TerminalTab['spec'],
 	ptyId: 'x',
 	status: 'running',
 	exitCode: null,
@@ -217,8 +217,28 @@ describe('the order', () => {
 	it('says of a conversation that it skips all permissions', () => {
 		has([], [talk('a', 'idle', { mode: 'bypassPermissions' }), talk('b', 'idle')]);
 		show();
-		expect(screen.getByRole('button', { name: /^(Codex )?a.*Skip all permissions/ })).toBeTruthy();
-		expect(screen.getByRole('button', { name: /b ready$/ }).textContent).not.toMatch(/Skip/);
+		expect(
+			screen.getByRole('button', { name: /^(Codex )?a.*Runs everything without asking/ })
+		).toBeTruthy();
+		expect(screen.getByRole('button', { name: /b ready$/ }).textContent).not.toMatch(/asking/);
+	});
+
+	it('marks a Claude terminal that Ikenga started, with a sign and no words', () => {
+		const by = (engine: string) =>
+			({ spec: { cwd: '/w', cmd: [engine], wrap: { engine } } }) as Partial<TerminalTab>;
+		has([
+			tab('ours', by('claude')),
+			tab('codex', by('codex')),
+			// `claude` typed into a shell: how it was started isn't known.
+			tab('typed', { spec: { cwd: '/w', cmd: ['zsh'] } as never, claudeSessionId: 's' }),
+			tab('over', { ...by('claude'), status: 'exited' }),
+		]);
+		show();
+		const says = (name: string) =>
+			screen.getByRole('button', { name: new RegExp(`\\b${name}\\b`) }).textContent;
+		expect(says('ours')).toMatch(/Runs everything without asking/);
+		expect(says('ours')).not.toMatch(/Skip all/);
+		for (const other of ['codex', 'typed', 'over']) expect(says(other)).not.toMatch(/asking/);
 	});
 });
 

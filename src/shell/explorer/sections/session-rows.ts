@@ -15,6 +15,7 @@ import { readSession, stateName } from '@/shell/companion/session-state';
 import { conversationTitle } from '@/shell/conversations/store';
 import { fileName } from '@/shell/search/match';
 import { useAgentActivityStore } from '@/terminal/agent-activity';
+import { asksNothing } from '@/terminal/claude-wrap';
 import { useSessionLogStore } from '@/terminal/session-log';
 import type { TerminalTab } from '@/terminal/session-store';
 import { useTerminalTitles } from '@/terminal/use-terminal-titles';
@@ -29,8 +30,9 @@ export interface SessionItem {
 	word: string | null;
 	mark: SessionMark;
 	engine: string | null;
-	/** It runs everything without asking. */
-	skipsAll: boolean;
+	/** It runs everything without asking: a conversation set to, in words, or a
+	 *  terminal Ikenga started that way, as only a sign. */
+	asksNothing: 'chosen' | 'started' | null;
 	folder: string;
 	of: { terminal: TerminalTab } | { conversation: SessionRow };
 	/** Smaller comes first: what it is about, then where in that. */
@@ -103,7 +105,8 @@ export function useSessionItems(
 				key: tab.id,
 				name,
 				engine: seat?.engine_id ?? terminalEngine(tab),
-				skipsAll: false,
+				asksNothing:
+					!over && tab.spec.wrap && asksNothing(tab.spec.wrap) ? ('started' as const) : null,
 				folder: tab.spec.cwd,
 				of: { terminal: tab },
 			};
@@ -167,7 +170,7 @@ export function useSessionItems(
 				key: row.id,
 				name: seat ? `@${seat.name}` : conversationTitle(row),
 				engine: row.engine_id,
-				skipsAll: row.mode === SKIP,
+				asksNothing: row.mode === SKIP ? ('chosen' as const) : null,
 				folder: row.cwd,
 				of: { conversation: row },
 			};

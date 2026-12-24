@@ -44,3 +44,18 @@ it('brings them back one after the other, and leaves one without a folder alone'
 	await act(async () => h.ends[1]?.());
 	expect(h.asked).toEqual(['one', 'two']);
 });
+
+it('says which of them work without asking', () => {
+	useTerminalStore.setState({ settled: true });
+	const codex = { spec: { cwd: '/w', cmd: ['codex'], wrap: { engine: 'codex' } } } as never;
+	const said = (tabs: TerminalTab[]) => {
+		const { container, unmount } = render(<NotBack tabs={tabs} nameOf={(t) => `@${t.id}`} />);
+		const text = container.textContent;
+		unmount();
+		return text;
+	};
+	expect(said([away('a')])).toContain('It works without asking.');
+	expect(said([away('a'), away('b')])).toContain('They work without asking.');
+	expect(said([away('a'), away('c', codex)])).toContain('@a works without asking.');
+	expect(said([away('c', codex)])).not.toContain('without asking');
+});

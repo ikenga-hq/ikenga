@@ -299,6 +299,7 @@ for (const mode of ['dark', 'light']) {
 	test(`the sessions, what matters first (${mode})`, async ({ page }, info) => {
 		const tabs = [
 			...[1, 2, 3, 4, 5].map((n) => agent(`old-${n}`, `earlier ${n}`)),
+			agent('live-1', 'claude', { wasRunning: true, status: 'running' }),
 			agent('away-1', 'claude', { wasRunning: true, status: 'running' }),
 			agent('away-2', 'codex', { wasRunning: true, status: 'running' }),
 		];
@@ -313,7 +314,16 @@ for (const mode of ['dark', 'light']) {
 						fallback: [],
 					},
 				},
-				pty_terminal_list: [],
+				pty_terminal_list: [
+					{
+						terminal_id: 'live-1',
+						pty_id: 'pty-1',
+						cwd: ROOT,
+						cmd: ['claude'],
+						engine_id: 'claude',
+						status: 'running',
+					},
+				],
 				settings_read_file: {
 					effective: { workspace: { conversations: true }, engines: { resumeTerminals: false } },
 				},
@@ -329,11 +339,12 @@ for (const mode of ['dark', 'light']) {
 		const sessions = bar.locator('[data-explorer-section="sessions"]');
 		await expect(sessions.getByText('2 sessions didn’t come back')).toBeVisible();
 		const rows = sessions.locator('[data-list-row]');
-		await expect(rows).toHaveCount(8);
+		await expect(rows).toHaveCount(9);
 		for (const [i, words] of [
 			/Fix login redirect.*needs you/,
 			/Nightly import.*failed/,
 			/Tidy the exporter.*working/,
+			/claude.*Runs everything without asking/,
 			/Rename the seats table.*Skip all.*ready/,
 		].entries()) {
 			await expect(rows.nth(i)).toHaveText(words);

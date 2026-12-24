@@ -256,6 +256,8 @@ const openTerminal = (sessionId: string, beside = false) => {
 	else addTab(focusedId, view);
 };
 
+const RUNS_ALL = 'Runs everything without asking';
+
 function SessionLine({ item, gone }: { item: SessionItem; gone: boolean }) {
 	const { of } = item;
 	const isCurrent = usePaneStore((s) => {
@@ -295,14 +297,14 @@ function SessionLine({ item, gone }: { item: SessionItem; gone: boolean }) {
 				</span>
 			)}
 			<span className="min-w-0 flex-1 truncate">{item.name}</span>
-			{item.skipsAll && (
+			{item.asksNothing && !gone && (
 				<span
 					className="flex shrink-0 items-center gap-1 text-xs text-[var(--achievement-text)]"
-					title={`${MODES[SKIP]?.label}: it runs everything here without asking.`}
+					title={RUNS_ALL}
 				>
 					<ShieldOff aria-hidden className="size-3" />
-					<span aria-hidden>{MODES[SKIP]?.short}</span>
-					<span className="sr-only">{MODES[SKIP]?.label}</span>
+					{item.asksNothing === 'chosen' && <span aria-hidden>{MODES[SKIP]?.short}</span>}
+					<span className="sr-only">{RUNS_ALL}</span>
 				</span>
 			)}
 			{(gone || item.word) && (
