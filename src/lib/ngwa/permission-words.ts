@@ -3,6 +3,7 @@
 // of thing it is, the value says which one is being allowed.
 
 import type { NgwaPermsSummary } from '@ikenga/contract';
+import { isKeptTable } from './kept-tables';
 
 export type PermissionKind =
 	| 'shell'
@@ -125,7 +126,14 @@ export function manifestLines(permissions: unknown): PermissionLine[] {
 			inOwnFolder(p) ? 'Read files in its own folder' : 'Read files outside its own folder'
 		)(p)
 	);
-	add('sqlite.tables', line('data', 'Use a table in Ikenga’s database'));
+	add('sqlite.tables', (t) =>
+		line(
+			'data',
+			isKeptTable(t)
+				? 'Asks for a table Ikenga keeps to itself. It won’t get it'
+				: 'Use a table in Ikenga’s database'
+		)(t)
+	);
 	add('supabase.tables', line('data', 'Use a table in your Supabase project'));
 	add('engine', line('agent', 'Send work to your agents'));
 	add('notify', line('notify', 'Show you notifications'));

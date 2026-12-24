@@ -33,6 +33,8 @@ pub mod cap_snapshot;
 /// serves the scoped `pkg_db_*` verbs, so the authorizer gate and its pure
 /// policy core compile in both builds (no webview/GTK deps).
 pub mod db_authorizer;
+// Which tables a package may use at all.
+pub mod db_tables;
 pub mod db_scope;
 // WP-02 foundation: detection + launcher are standalone until the kernel/command
 // wiring lands in later WPs (WP-04 lifecycle, WP-07 routing). Allow dead-code so

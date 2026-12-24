@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use crate::commands::db::PaDb;
 use crate::pkg::manifest::{Package, SettingsField};
 use crate::pkg::registry::Registry;
+use crate::pkg::settings_values;
 
 pub struct SettingsRegistry {
     db: Arc<PaDb>,
@@ -53,7 +54,7 @@ impl Registry for SettingsRegistry {
 
     fn register(&self, pkg: &Package) -> Result<()> {
         // Same rule the daemon's pkg index applies to the same manifest.
-        let Some(schema) = crate::pkg::settings_values::declared_schema(pkg) else {
+        let Some(schema) = settings_values::declared_schema(pkg) else {
             return Ok(());
         };
         let mut map = self
@@ -87,7 +88,11 @@ impl Registry for SettingsRegistry {
         let entries: Vec<Value> = map
             .iter()
             .map(|(pkg_id, schema)| {
-                let values = values_map.get(pkg_id).cloned().unwrap_or_else(|| json!({}));
+                let mut values = values_map.get(pkg_id).cloned().unwrap_or_else(|| json!({}));
+                if let Some(values) = values.as_object_mut() {
+                    // As `pkg_settings_get` answers: no secret, nothing undeclared.
+                    values.retain(|k, _| settings_values::is_given(schema, k));
+                }
                 json!({
                     "pkg_id": pkg_id,
                     "schema": schema,
@@ -172,17 +177,15 @@ mod tests {
 
     fn registry_with_schema(db: Arc<PaDb>) -> SettingsRegistry {
         let reg = SettingsRegistry::new(db);
-        let field: SettingsField = serde_json::from_value(json!({
-            "key": "language",
-            "type": "string",
-            "label": "Language",
-            "default": "en"
-        }))
-        .expect("settings field");
+        let fields: Vec<SettingsField> = serde_json::from_value(json!([
+            { "key": "language", "type": "string", "label": "Language", "default": "en" },
+            { "key": "api_key", "type": "secret", "label": "Key" },
+        ]))
+        .expect("settings fields");
         reg.schemas
             .write()
             .unwrap()
-            .insert("com.test.meetings".into(), vec![field]);
+            .insert("com.test.meetings".into(), fields);
         reg
     }
 
@@ -200,15 +203,11 @@ mod tests {
         .execute(&pool)
         .await
         .expect("create pkg_settings");
-        sqlx::query(
-            "INSERT INTO pkg_settings (pkg_id, key, value_json, updated_at) VALUES (?, ?, ?, 0)",
-        )
-        .bind("com.test.meetings")
-        .bind("language")
-        .bind("\"yo\"")
-        .execute(&pool)
-        .await
-        .expect("seed pkg_settings");
+        for (key, value) in [("language", "yo"), ("api_key", "STORED"), ("gone", "STORED")] {
+            settings_values::set(db, "com.test.meetings", key, &json!(value))
+                .await
+                .expect("seed pkg_settings");
+        }
     }
 
     fn language_value(snap: &Value) -> Option<Value> {
@@ -230,6 +229,7 @@ mod tests {
         let reg = registry_with_schema(db);
         let snap = reg.snapshot();
         assert_eq!(language_value(&snap), Some(json!("yo")), "snapshot: {snap}");
+        assert!(!snap.to_string().contains("STORED"), "snapshot: {snap}");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -249,5 +249,6 @@ mod tests {
         let reg = registry_with_schema(db);
         let snap = reg.snapshot();
         assert_eq!(language_value(&snap), Some(json!("yo")), "snapshot: {snap}");
+        assert!(!snap.to_string().contains("STORED"), "snapshot: {snap}");
     }
 }
