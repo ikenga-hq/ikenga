@@ -3,14 +3,16 @@
 // place; they stay as they were behind it.
 
 import { Search, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FolderRefused, isFolderRefusal } from '@/components/folder-refused';
 import { PanelButton } from '@/components/ui/panel-button';
+import { Segmented } from '@/components/ui/segmented';
 import { useFilesStore } from '@/lib/shell/files-store';
 import { useFindStore } from '@/lib/shell/find-store';
 import type { FileEntry } from '@/lib/tauri-cmd';
 import { isOneFileShare } from '@/shell/changes/use-changes';
 import { fileName, orderFiles } from '@/shell/search/match';
+import { FoundInside, LookInside } from './find-inside';
 import { errorMessageOf, SectionErrorRow } from './section-error-row';
 import { TreeNode } from './sections/files';
 import { inTree, partsUnder } from './sections/tree-paths';
@@ -116,20 +118,56 @@ export function FindBox({ onDown, onOpen }: { onDown: () => void; onOpen: () => 
 }
 
 export function FindResults() {
-	const within = useFindStore((s) => s.within);
+	const { within, inside, setInside } = useFindStore();
 	const { roots } = useProjectRoots();
 	const folders = within ? [within] : roots;
 	return (
 		<section aria-label="Found in this project" data-find-results="">
-			{folders.map((f) => (
-				<FoundIn key={f} folder={f} named={folders.length > 1} />
-			))}
+			<div className="px-2 pt-2">
+				<Segmented
+					ariaLabel="Where to look"
+					items={[
+						{ id: 'names', label: 'Names' },
+						{ id: 'inside', label: 'Inside files' },
+					]}
+					value={inside ? 'inside' : 'names'}
+					onValueChange={(id) => setInside(id === 'inside')}
+				/>
+			</div>
+			{inside ? <FoundInside folders={folders} /> : <FoundNames folders={folders} />}
 			<Skipped />
 		</section>
 	);
 }
 
-function FoundIn({ folder, named }: { folder: string; named: boolean }) {
+function FoundNames({ folders }: { folders: string[] }) {
+	const text = useFindStore((s) => s.text);
+	// How many each folder has for which text; not known while it is searched.
+	const [counts, setCounts] = useState<Record<string, string>>({});
+	const count = useCallback(
+		(folder: string, of: string) => setCounts((c) => ({ ...c, [folder]: of })),
+		[]
+	);
+	const none = folders.length > 0 && folders.every((f) => counts[f] === `0 ${text}`);
+	return (
+		<>
+			{folders.map((f) => (
+				<FoundIn key={f} folder={f} named={folders.length > 1} onCount={count} />
+			))}
+			{none && <LookInside folders={folders} />}
+		</>
+	);
+}
+
+function FoundIn({
+	folder,
+	named,
+	onCount,
+}: {
+	folder: string;
+	named: boolean;
+	onCount: (folder: string, of: string) => void;
+}) {
 	const { text, skipped } = useFindStore();
 	const showHidden = useFilesStore((s) => s.showHidden) || skipped;
 	const showIgnored = useFilesStore((s) => s.showIgnored) || skipped;
@@ -140,6 +178,9 @@ function FoundIn({ folder, named }: { folder: string; named: boolean }) {
 	const shown = paths.slice(0, MOST);
 	const failed = search.isError && !found ? errorMessageOf(search.error) : null;
 	const name = fileName(folder) || folder;
+	useEffect(() => {
+		if (found) onCount(folder, `${found.matches.length} ${text}`);
+	}, [found, folder, text, onCount]);
 
 	return (
 		<div className="py-1">

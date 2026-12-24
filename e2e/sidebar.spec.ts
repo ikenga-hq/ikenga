@@ -209,3 +209,57 @@ test('"Find in this folder" from a folder’s menu', async ({ page }) => {
 	await bar.getByRole('button', { name: 'Whole project' }).click();
 	await expect(bar.getByRole('textbox', { name: 'Find in this project' })).toBeFocused();
 });
+
+for (const mode of ['dark', 'light']) {
+	test(`finding text inside files (${mode})`, async ({ page }, info) => {
+		const line = (n: number, before: string, hit: string, after = '') => ({
+			n,
+			before,
+			hit,
+			after,
+		});
+		const bar = await open(
+			page,
+			{
+				fs_search: { matches: [], folders: [], truncated: false },
+				fs_read: { bytes: [...Buffer.from('a\n'.repeat(40))], mime: 'text/plain', print: 'x' },
+				fs_search_text: {
+					files: [
+						{
+							path: `${ROOT}/src/splits/round.ts`,
+							lines: [
+								line(8, 'for (const i of by', 'Remainder', '(raw)) {'),
+								line(17, 'export function by', 'Remainder', '(raw: number[])'),
+							],
+							more: false,
+						},
+						{
+							path: `${ROOT}/src/db/0042_split_remainder.sql`,
+							lines: [line(2, 'alter table splits add ', 'remainder', ' int;')],
+							more: true,
+						},
+					],
+					stopped: 'time',
+					skipped: { big: 1, binary: 3, unread: 0 },
+					unopened: [],
+				},
+			},
+			mode
+		);
+		await bar.getByRole('textbox', { name: 'Find in this project' }).fill('remainder');
+		await expect(bar.getByText('It appears inside at least 2 files.')).toBeVisible();
+		await bar.getByRole('button', { name: 'Look inside files' }).click();
+		await expect(
+			bar.getByText(/^At least 3 lines in 2 files\. Stopped after 5 seconds/)
+		).toBeVisible();
+		await expect(bar.getByRole('textbox')).toBeFocused();
+		await shot(page, `sidebar-inside-${mode}.png`, info.outputPath('g.png'));
+
+		// Down to the file, right into its lines, and to one of them.
+		await page.keyboard.press('ArrowDown');
+		await expect(bar.getByRole('button', { name: /^round\.ts/ })).toBeFocused();
+		await page.keyboard.press('ArrowDown');
+		await page.keyboard.press('Enter');
+		await expect(page.getByRole('tab', { name: /round\.ts/ })).toBeVisible();
+	});
+}

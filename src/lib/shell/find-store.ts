@@ -8,6 +8,8 @@ interface FindState {
 	text: string;
 	/** Only in this folder; the whole project without one. */
 	within: string | null;
+	/** In the text of files, instead of in their names. */
+	inside: boolean;
 	/** Hidden files and the likes of `node_modules` too, for this search. */
 	skipped: boolean;
 	/** Goes up when the box should take the keyboard. */
@@ -16,10 +18,13 @@ interface FindState {
 	findIn: (folder: string) => void;
 	findEverywhere: () => void;
 	includeSkipped: () => void;
+	setInside: (inside: boolean) => void;
+	/** From a button that goes once it is pressed. */
+	lookInside: () => void;
 	clear: () => void;
 }
 
-const NOTHING = { text: '', within: null, skipped: false };
+const NOTHING = { text: '', within: null, inside: false, skipped: false };
 
 export const useFindStore = create<FindState>((set) => ({
 	...NOTHING,
@@ -29,6 +34,8 @@ export const useFindStore = create<FindState>((set) => ({
 	findEverywhere: () => set((s) => ({ within: null, asked: s.asked + 1 })),
 	// Its button goes; the keyboard mustn't be left nowhere.
 	includeSkipped: () => set((s) => ({ skipped: true, asked: s.asked + 1 })),
+	setInside: (inside) => set({ inside }),
+	lookInside: () => set((s) => ({ inside: true, asked: s.asked + 1 })),
 	clear: () => set(NOTHING),
 }));
 
