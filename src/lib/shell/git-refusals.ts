@@ -6,7 +6,9 @@ import sentences from './git-refusals.json';
 type Refusal = keyof typeof sentences;
 
 /** What a person is told of a repository Ikenga doesn't read, whatever they try. */
-const WORDS: Record<Exclude<Refusal, 'platform'>, string> = {
+const WORDS: Record<Refusal, string> = {
+	network: 'Ikenga can’t read git in a network folder or in WSL yet.',
+	noGit: 'Git isn’t installed on this computer.',
 	alternates: 'Part of its history is kept in another repository, which Ikenga doesn’t read.',
 	refStorage: 'It keeps its branches in a way Ikenga can’t read yet.',
 	gitIsALink: 'Its .git folder is a link to another place, which Ikenga doesn’t follow.',
@@ -16,8 +18,8 @@ const WORDS: Record<Exclude<Refusal, 'platform'>, string> = {
 };
 
 export type GitTrouble =
-	/** Nothing to tell: git is never read on this system, or the files are refused
-	 *  as well, and that is said where they would be. */
+	/** Nothing to tell: the files are refused as well, and that is said where they
+	 *  would be. */
 	| { kind: 'quiet' }
 	/** By design: trying again changes nothing. */
 	| { kind: 'never'; why: string }
@@ -25,9 +27,7 @@ export type GitTrouble =
 
 export function gitTrouble(said: string): GitTrouble {
 	const kind = (Object.keys(sentences) as Refusal[]).find((k) => said.includes(sentences[k]));
-	if (kind === 'platform' || /path outside allowlist|is not a directory/.test(said)) {
-		return { kind: 'quiet' };
-	}
+	if (/path outside allowlist|is not a directory/.test(said)) return { kind: 'quiet' };
 	return kind ? { kind: 'never', why: WORDS[kind] } : { kind: 'failed' };
 }
 

@@ -49,6 +49,10 @@ pub mod fs;
 pub mod fs_text;
 pub mod changes;
 pub mod git;
+#[cfg(windows)]
+mod git_private;
+#[cfg(windows)]
+pub mod junction;
 pub mod hook_settings;
 pub mod identity;
 pub mod known;
@@ -80,6 +84,7 @@ pub mod terminal_say;
 pub mod transcoder;
 pub mod transcript_usage;
 pub mod type_line;
+mod untracked;
 pub mod win_path;
 pub mod wsl;
 pub mod wsl_health;

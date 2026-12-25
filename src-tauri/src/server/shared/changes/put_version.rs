@@ -39,6 +39,7 @@ async fn restore_inner(
 ) -> Result<Reply, Fail> {
     let at = disk::inside(&place.root, path)?;
     (place.check)(&at)?;
+    may_write()?;
     let _one = hold(&place.root).await;
     write::not_while_committing(place)?;
     let bytes = bytes_of(place, path, from, which).await?;
@@ -135,6 +136,7 @@ fn sha_of(f: &FileCopy) -> Option<&str> {
 
 /// Put back what [`restore`] replaced, if the file is still as that left it.
 pub(super) async fn undo(place: &Place, id: &str) -> Result<Reply, Fail> {
+    may_write()?;
     let _one = hold(&place.root).await;
     write::not_while_committing(place)?;
     let (mut copy, _) = copies::load(place, id)?;
@@ -180,6 +182,10 @@ pub async fn beside(
     which: &Which,
     name: &str,
 ) -> Result<String, String> {
+    let words = |e: Fail| match e {
+        Fail::Refused(r) => r.message,
+        Fail::Error(e) => e,
+    };
     if name.is_empty() || name.contains(|c: char| matches!(c, '/' | '\\' | ':') || c.is_control()) {
         return Err("that can't be a file name".into());
     }
@@ -189,13 +195,11 @@ pub async fn beside(
     };
     let to = disk::inside(&place.root, &rel)?;
     (place.check)(&to)?;
+    may_write().map_err(words)?;
     let _one = hold(&place.root).await;
     let bytes = bytes_of(place, path, from, which)
         .await
-        .map_err(|e| match e {
-            Fail::Refused(r) => r.message,
-            Fail::Error(e) => e,
-        })?;
+        .map_err(words)?;
     blocking(move || {
         let fail = |e: std::io::Error| format!("{rel}: {e}");
         if let Some(folder) = to.parent() {

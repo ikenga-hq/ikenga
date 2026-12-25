@@ -52,6 +52,7 @@ import {
 	type Project,
 } from '@/lib/tauri-cmd';
 import { isWindows } from '@/lib/platform';
+import { pauseFor, timed } from '@/lib/shell/git-pace';
 import { isNotToBeLookedFor } from '@/lib/shell/git-refusals';
 import { openCommandPalette } from './command-palette';
 import { NativeMenuCascade } from './menu/cascade';
@@ -64,22 +65,15 @@ import {
 } from './people/use-shared-projects';
 
 const GIT_PKG_ID = 'com.ikenga.git';
-const CHANGES_ROUTE = '/changes';
-
-/** Where "2 modified" leads: the Changes tab. The desktop on Windows can't
- *  read git itself yet, so there it is the git package's own page. */
-export function changesRoute(): string {
-	return isWindows && !isRemoteWebSession() ? `/pkg/${GIT_PKG_ID}/` : CHANGES_ROUTE;
-}
+/** Where "2 modified" leads: the Changes tab. */
+export const CHANGES_ROUTE = '/changes';
 
 /** Where a branch name leads: the git package's branches where that package is
  *  installed, else the Changes tab, which names the branch. */
 export async function openBranches(): Promise<void> {
 	const status = await pkgKernelStatus().catch(() => null);
 	const there = status?.installed?.some((p) => p.id === GIT_PKG_ID) ?? false;
-	usePaneStore
-		.getState()
-		.navigateFocused(there ? `/pkg/${GIT_PKG_ID}/branches` : changesRoute());
+	usePaneStore.getState().navigateFocused(there ? `/pkg/${GIT_PKG_ID}/branches` : CHANGES_ROUTE);
 }
 
 // ─── git summary ───────────────────────────────────────────────────────────
@@ -139,47 +133,51 @@ export function useGitRepoSummary() {
 	const rootPath = useShellStore(
 		(s) => s.projects.find((p) => p.id === s.activeProjectId)?.root_path ?? null
 	);
+	const read = async (): Promise<GitRepoSummary | null> => {
+		if (!rootPath) return null;
+		const remote = isRemoteWebSession();
+		try {
+			const res = await gitStatus({
+				root: rootPath,
+				...(remote ? { projectId: activeProjectId ?? undefined } : {}),
+			});
+			const branch = res?.branch ?? (res?.headSha ? res.headSha.slice(0, 7) : null);
+			if (!res || !branch) return null;
+			return { branch, detached: res.detached, modified: res.modified };
+		} catch (e) {
+			// Where the app can't read git itself, the git package's reading is
+			// used if it is installed. Not on Windows, where git by itself goes where
+			// a project's files send it.
+			const said = e instanceof Error ? e.message : String(e);
+			if (remote || isWindows || isNotToBeLookedFor(said)) return null;
+		}
+		const stdin = JSON.stringify({
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'repo.snapshot',
+			params: { repo: rootPath },
+		});
+		try {
+			// Same two-name fallback as `useGitStatus()`.
+			let res = await pkgSidecarCall(GIT_PKG_ID, 'pa-com-ikenga-git-repo', [], {
+				stdin,
+				timeoutSecs: 5,
+			});
+			if (!res?.ok) {
+				res = await pkgSidecarCall(GIT_PKG_ID, 'default', [], { stdin, timeoutSecs: 5 });
+			}
+			if (!res?.ok) return null;
+			return parseRepoSnapshot(res.stdout);
+		} catch {
+			return null;
+		}
+	};
+	const pace = `summary:${rootPath}`;
 	return useQuery<GitRepoSummary | null>({
 		queryKey: ['git-repo-summary', activeProjectId, rootPath],
 		enabled: !!rootPath,
-		queryFn: async () => {
-			if (!rootPath) return null;
-			const remote = isRemoteWebSession();
-			try {
-				const res = await gitStatus({
-					root: rootPath,
-					...(remote ? { projectId: activeProjectId ?? undefined } : {}),
-				});
-				const branch = res?.branch ?? (res?.headSha ? res.headSha.slice(0, 7) : null);
-				if (!res || !branch) return null;
-				return { branch, detached: res.detached, modified: res.modified };
-			} catch (e) {
-				// The desktop can't read git itself on Windows yet: the git
-				// package's reading is used if it is installed.
-				if (remote || isNotToBeLookedFor(e instanceof Error ? e.message : String(e))) return null;
-			}
-			const stdin = JSON.stringify({
-				jsonrpc: '2.0',
-				id: 1,
-				method: 'repo.snapshot',
-				params: { repo: rootPath },
-			});
-			try {
-				// Same two-name fallback as `useGitStatus()`.
-				let res = await pkgSidecarCall(GIT_PKG_ID, 'pa-com-ikenga-git-repo', [], {
-					stdin,
-					timeoutSecs: 5,
-				});
-				if (!res?.ok) {
-					res = await pkgSidecarCall(GIT_PKG_ID, 'default', [], { stdin, timeoutSecs: 5 });
-				}
-				if (!res?.ok) return null;
-				return parseRepoSnapshot(res.stdout);
-			} catch {
-				return null;
-			}
-		},
-		refetchInterval: 10_000,
+		queryFn: () => timed(pace, read),
+		refetchInterval: () => pauseFor(pace, 10_000),
 		staleTime: 5_000,
 	});
 }

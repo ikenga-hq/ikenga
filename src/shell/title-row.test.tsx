@@ -63,8 +63,8 @@ beforeEach(() => {
 	sidecarMock.mockReset();
 	isRemoteWebSessionMock.mockReset();
 	isRemoteWebSessionMock.mockReturnValue(false);
-	// Windows, where the app can't read git itself yet.
-	gitStatusMock.mockReset().mockRejectedValue(new Error('not available on this platform'));
+	// Where the app can't read git itself.
+	gitStatusMock.mockReset().mockRejectedValue(new Error('git status timed out'));
 	kernelMock.mockReset().mockResolvedValue({ installed: [] });
 	useShellStore.setState({ projects: [PROJECT], activeProjectId: PROJECT.id });
 });

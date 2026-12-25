@@ -48,6 +48,7 @@
 //! | Line endings | Git's own rules (`.gitattributes`, `core.autocrlf`, `core.eol`) |
 //! | Git filter (LFS, ...) | Shown, `lock: filter`: running it is not ours to do |
 //! | Submodule, nested repository | Shown, not touched; a staged submodule move can be unticked |
+//! | Open elsewhere, for nobody else to read (Windows) | A new file: `lock: held`. A tracked one: git can't compare it, so an error names it |
 //! | Written while it is read | Read again; if it goes on, `lock: changing` until it stops |
 //! | Merge, rebase, cherry-pick, revert, conflict | `blocked`: view only |
 //! | Detached HEAD | No commit (it could get lost); the rest works |
@@ -64,6 +65,8 @@ pub mod put_version;
 mod read;
 mod write;
 
+#[cfg(test)]
+mod seeing_tests;
 #[cfg(all(test, unix))]
 mod tests;
 
@@ -135,6 +138,20 @@ pub(super) fn refuse_path(code: &'static str, path: &str, message: impl Into<Str
     })
 }
 
+/// Why nothing can be changed from here, only looked at. The window says it in words.
+pub const LOOK_ONLY: Option<&str> = if cfg!(windows) { Some("windows") } else { None };
+
+/// Before anything that writes to a repository or puts a version back.
+pub(super) fn may_write() -> Result<(), Fail> {
+    match LOOK_ONLY {
+        None => Ok(()),
+        Some(_) => Err(refuse(
+            "lookOnly",
+            "Ikenga can only show changes on Windows so far. Use git in a terminal for this.",
+        )),
+    }
+}
+
 /// Who a change is known to be by: a session whose hooks reported it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "camelCase")]
@@ -192,7 +209,8 @@ pub struct ChangedFile {
     /// Lines can't be shown: `binary` | `large`.
     pub opaque: Option<&'static str>,
     /// Why nothing can be done to it here: `filter` | `submodule` |
-    /// `repository` | `conflict` | `name` | `changing` (being written right now).
+    /// `repository` | `conflict` | `name` | `changing` (being written right now) |
+    /// `held` (another program lets nobody read it).
     pub lock: Option<&'static str>,
     /// Single parts can be ticked and reverted.
     pub by_part: bool,
@@ -203,8 +221,11 @@ pub struct ChangedFile {
 #[serde(rename_all = "camelCase")]
 pub struct ChangesView {
     /// `ready` | `untracked` (no git here) | `inside` (part of a larger one) |
-    /// `unsupported` (this system: the sandbox is Unix-only).
+    /// `unsupported` (Windows: a network folder, or WSL's) | `noGit` (not installed).
     pub state: &'static str,
+    /// [`LOOK_ONLY`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look_only: Option<&'static str>,
     pub branch: Option<String>,
     pub detached: bool,
     /// `None` before the first commit.
