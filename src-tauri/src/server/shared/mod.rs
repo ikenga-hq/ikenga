@@ -26,6 +26,7 @@ pub mod agents;
 pub mod atelier;
 pub mod backup_paths;
 pub mod backup_settings;
+pub mod backup_swap;
 pub mod backups;
 pub mod chi;
 pub mod chi_exec;

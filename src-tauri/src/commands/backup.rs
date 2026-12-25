@@ -56,7 +56,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 use tauri::{AppHandle, Manager, State};
 
-use crate::commands::backup_swap::{self, Failed};
+use crate::server::shared::backup_swap::{self, Failed};
 use crate::commands::db::PaDb;
 use crate::commands::secrets::{self, SecretsLock};
 // List/delete and the bundle-manifest types are shared with the daemon's RPC
@@ -1008,7 +1008,7 @@ fn age_decrypt(ciphertext: &[u8], passphrase: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::backup_swap::{self, Failed};
+    use crate::server::shared::backup_swap::{self, Failed};
 use crate::commands::db::PaDb;
     use std::collections::BTreeMap;
 

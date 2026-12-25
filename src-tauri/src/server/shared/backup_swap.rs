@@ -14,12 +14,17 @@
 //! | yes | yes | the new one is there | finishes: aside becomes "before" |
 //!
 //! Until [`settle`] has said yes nothing may open the database: it would make an empty one.
+//! [`crate::db::PaDb`] asks it before the first time it opens one.
+//!
+//! The desktop swaps before anything is open ([`put_in`]). A server does it while it runs, and
+//! opens the new one before it lets go of the old ([`exchange`], then [`finish`] or
+//! [`call_off`]).
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-const LIVE: &str = "ikenga.db";
-const ASIDE: &str = "ikenga.db.replacing";
+pub const LIVE: &str = "ikenga.db";
+pub const ASIDE: &str = "ikenga.db.replacing";
 /// The database that the last restore replaced.
 pub const BEFORE: &str = "ikenga.db.before-restore";
 const LOGS: [&str; 3] = ["-wal", "-shm", "-journal"];
@@ -102,17 +107,27 @@ impl Swap<'_> {
 
     fn settle(&self) -> Result<(), Failed> {
         if self.at(LIVE, "").exists() {
-            // Not finished is no harm: the next start goes on, and the next restore waits for it.
-            if let Err(e) = self.keep() {
-                log::warn!("[backup] the replaced database stays at {ASIDE} for now: {e}");
-            }
+            self.finish();
             return Ok(());
         }
         self.back()
             .map_err(|e| Failed::Stuck(format!("the database couldn't be put back: {e}")))
     }
 
+    fn finish(&self) {
+        // Not finished is no harm: the next start goes on, and the next restore waits for it.
+        if let Err(e) = self.keep() {
+            log::warn!("[backup] the replaced database stays at {ASIDE} for now: {e}");
+        }
+    }
+
     fn put_in(&self, new: &Path) -> Result<(), Failed> {
+        self.exchange(new)?;
+        self.finish();
+        Ok(())
+    }
+
+    fn exchange(&self, new: &Path) -> Result<(), Failed> {
         self.settle()?;
         let held = std::iter::once(&"")
             .chain(&LOGS)
@@ -128,12 +143,39 @@ impl Swap<'_> {
             self.undo(format!(
                 "the restored database couldn't be put in place: {e}"
             ))
-        })?;
-        if let Err(e) = self.keep() {
-            log::warn!("[backup] the replaced database stays at {ASIDE} for now: {e}");
-        }
-        Ok(())
+        })
     }
+
+    /// The new one goes back to `new`, and the one that was there comes back. The new one's
+    /// logs go before it does: beside another database they would be taken for its own.
+    fn call_off(&self, new: &Path) -> Off {
+        let out = |log: &str| {
+            let mut to = new.as_os_str().to_owned();
+            to.push(log);
+            match (self.rename)(&self.at(LIVE, log), Path::new(&to)) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                r => r,
+            }
+        };
+        if let Err(e) = LOGS.iter().chain(&[""]).try_for_each(|log| out(log)) {
+            self.finish();
+            return Off::NewStays(e.to_string());
+        }
+        match self.back() {
+            Ok(()) => Off::AsBefore,
+            Err(e) => Off::Stuck(e.to_string()),
+        }
+    }
+}
+
+/// How things stand after [`call_off`].
+#[derive(Debug, PartialEq)]
+pub enum Off {
+    AsBefore,
+    /// The new one couldn't be taken away. What was there is kept, whole.
+    NewStays(String),
+    /// There is no database at its place. It lies aside, whole.
+    Stuck(String),
 }
 
 /// Finish or undo what a restore that was cut short left. Before anything opens the database.
@@ -152,6 +194,33 @@ pub fn put_in(dir: &Path, new: &Path) -> Result<(), Failed> {
         rename: &patient,
     }
     .put_in(new)
+}
+
+/// [`put_in`], but what was there stays aside, until [`finish`] or [`call_off`].
+pub fn exchange(dir: &Path, new: &Path) -> Result<(), Failed> {
+    Swap {
+        dir,
+        rename: &patient,
+    }
+    .exchange(new)
+}
+
+/// The new one is good: what was there is kept as [`BEFORE`].
+pub fn finish(dir: &Path) {
+    Swap {
+        dir,
+        rename: &patient,
+    }
+    .finish()
+}
+
+/// The new one is no good, and closed again: back to what was there. `new` is where it came from.
+pub fn call_off(dir: &Path, new: &Path) -> Off {
+    Swap {
+        dir,
+        rename: &patient,
+    }
+    .call_off(new)
 }
 
 #[cfg(test)]
@@ -331,6 +400,81 @@ mod tests {
         put_in(d.0.path(), &d.new_one()).unwrap();
         assert_eq!(d.set(LIVE)[0].as_deref(), Some("a second"));
         assert_eq!(d.set(BEFORE)[0].as_deref(), Some("restored"));
+    }
+
+    /// The new one opened and is no good. Taking it away again is cut short at every step.
+    #[test]
+    fn calling_it_off_can_be_cut_short_anywhere() {
+        let mut ends = Vec::new();
+        for works in 0..9 {
+            let d = Dir::new();
+            exchange(d.0.path(), &d.new_one()).unwrap();
+            d.write(&format!("{LIVE}-wal"), "restored-wal");
+            let left = Cell::new(works);
+            let until = |a: &Path, b: &Path| {
+                if !a.exists() {
+                    return Err(io::ErrorKind::NotFound.into());
+                }
+                if left.get() == 0 {
+                    return Err(no());
+                }
+                left.set(left.get() - 1);
+                fs::rename(a, b)
+            };
+            let when = format!("after {works} moves");
+            let off = d.swap(&until).call_off(&d.new_one());
+            d.nothing_is_lost(&when);
+            assert_eq!(settle(d.0.path()), Ok(()), "{when}");
+            d.nothing_is_lost(&when);
+            match off {
+                Off::NewStays(_) => {
+                    assert_eq!(d.set(LIVE)[0].as_deref(), Some("restored"), "{when}");
+                    assert_eq!(d.set(BEFORE), whole("today"), "{when}");
+                }
+                _ => {
+                    assert_eq!(d.set(LIVE), whole("today"), "{when}");
+                    assert_eq!(d.set(BEFORE), whole("older"), "{when}");
+                    assert_eq!(d.set(ASIDE), vec![None; 4], "{when}");
+                }
+            }
+            ends.push(match off {
+                Off::NewStays(_) => 'n',
+                Off::Stuck(_) => 's',
+                Off::AsBefore => 'b',
+            });
+        }
+        assert_eq!(ends.iter().collect::<String>(), "nnssssbbb");
+    }
+
+    /// Whoever opens it first puts right what was cut short, and never makes an empty one.
+    #[tokio::test]
+    async fn opening_it_brings_back_what_lies_aside() {
+        let d = Dir(tempfile::tempdir().unwrap());
+        let at = d.0.path().join(LIVE);
+        let db = crate::db::PaDb::new(at.clone());
+        let pool = db.ensure_pool().await.unwrap();
+        sqlx::raw_sql("CREATE TABLE mine (x)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        db.close().await;
+        fs::rename(&at, d.0.path().join(ASIDE)).unwrap();
+        // Something is in the way that can't be moved over.
+        d.write(&format!("{ASIDE}-wal"), "");
+        let way = d.0.path().join(format!("{LIVE}-wal"));
+        fs::create_dir_all(way.join("x")).unwrap();
+        let e = db.ensure_pool().await.unwrap_err();
+        assert!(e.contains(ASIDE), "{e}");
+        assert!(db.ensure_reader_pool().await.is_err());
+        assert!(!at.exists(), "an empty one was made");
+
+        fs::remove_dir_all(&way).unwrap();
+        let pool = db.ensure_pool().await.unwrap();
+        sqlx::query("SELECT x FROM mine")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        db.close().await;
     }
 
     #[test]

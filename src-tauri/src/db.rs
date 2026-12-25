@@ -88,13 +88,23 @@ impl PaDb {
     /// Close both writer and reader pools, releasing file locks so the database
     /// file can be replaced (e.g. during backup restore).
     pub async fn close(&self) {
-        let mut w = self.writer.lock().await;
-        if let Some(pool) = w.take() {
+        self.shut().await;
+    }
+
+    /// [`close`](Self::close), and whoever wants to open it waits until this is dropped.
+    pub async fn shut(&self) -> Shut<'_> {
+        let mut writer = self.writer.lock().await;
+        if let Some(pool) = writer.take() {
             pool.close().await;
         }
-        let mut r = self.reader.lock().await;
-        if let Some(pool) = r.take() {
+        let mut reader = self.reader.lock().await;
+        if let Some(pool) = reader.take() {
             pool.close().await;
+        }
+        Shut {
+            db: self,
+            writer,
+            _reader: reader,
         }
     }
 
@@ -147,6 +157,34 @@ impl PaDb {
         if let Some(p) = guard.as_ref() {
             return Ok(p.clone());
         }
+        self.settle()?;
+        let pool = self.open_writer().await?;
+        *guard = Some(pool.clone());
+        Ok(pool)
+    }
+
+    /// A restore that was cut short is finished or undone first. Else this would make an empty
+    /// database in the place of the person's.
+    fn settle(&self) -> Result<(), String> {
+        use crate::server::shared::backup_swap::{self, Failed};
+        let Some(dir) = self.db_path.parent() else {
+            return Ok(());
+        };
+        if self.db_path.file_name() != Some(backup_swap::LIVE.as_ref()) {
+            return Ok(());
+        }
+        // Not on another thread: this can be given up while one waits, and that one goes on.
+        backup_swap::settle(dir).map_err(|failed| {
+            let (Failed::Undone(e) | Failed::Stuck(e)) = failed;
+            log::error!("[backup] no database at its place, not making one: {e}");
+            format!(
+                "Ikenga’s database is whole, but not in its place: it is at {} until it can be put back. {e}",
+                backup_swap::ASIDE
+            )
+        })
+    }
+
+    async fn open_writer(&self) -> Result<sqlx::SqlitePool, String> {
         // Make sure parent dir + file exist so sqlx can open it.
         if let Some(parent) = self.db_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
@@ -172,7 +210,6 @@ impl PaDb {
             pool.close().await;
             return Err(e);
         }
-        *guard = Some(pool.clone());
         Ok(pool)
     }
 
@@ -188,11 +225,33 @@ impl PaDb {
         }
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
-            .connect_with(self.connect_options())
+            // Never the one to make it: it may have been put aside since the line above.
+            .connect_with(self.connect_options().create_if_missing(false))
             .await
             .map_err(|e| format!("sqlite reader connect: {e}"))?;
         *guard = Some(pool.clone());
         Ok(pool)
+    }
+}
+
+/// The database, closed for everyone. See [`PaDb::shut`].
+pub struct Shut<'a> {
+    db: &'a PaDb,
+    writer: tokio::sync::MutexGuard<'a, Option<sqlx::SqlitePool>>,
+    _reader: tokio::sync::MutexGuard<'a, Option<sqlx::SqlitePool>>,
+}
+
+impl Shut<'_> {
+    /// Open what is there now, for those who wait.
+    pub async fn open(&mut self) -> Result<(), String> {
+        *self.writer = Some(self.db.open_writer().await?);
+        Ok(())
+    }
+
+    pub async fn close(&mut self) {
+        if let Some(pool) = self.writer.take() {
+            pool.close().await;
+        }
     }
 }
 /// The schema a full migration run produces: every user table with its column
