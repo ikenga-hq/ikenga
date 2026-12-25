@@ -6389,14 +6389,18 @@ export interface ChangedFile {
 	added: number | null;
 	removed: number | null;
 	opaque: 'binary' | 'large' | null;
-	/** `changing`: it is being written right now. */
-	lock: 'filter' | 'submodule' | 'repository' | 'conflict' | 'name' | 'changing' | null;
+	/** `changing`: it is being written right now. `held`: another program lets
+	 *  nobody read it. */
+	lock: 'filter' | 'submodule' | 'repository' | 'conflict' | 'name' | 'changing' | 'held' | null;
 	byPart: boolean;
 	parts: ChangePart[];
 }
 
 export interface ChangesView {
-	state: 'ready' | 'untracked' | 'inside' | 'unsupported';
+	/** `unsupported`: in a network folder or WSL, on Windows. */
+	state: 'ready' | 'untracked' | 'inside' | 'unsupported' | 'noGit';
+	/** Why nothing can be changed from here. */
+	lookOnly?: 'windows';
 	branch: string | null;
 	detached: boolean;
 	head: string | null;
@@ -6516,6 +6520,8 @@ export interface FileVersion {
 export interface FileHistory {
 	/** `inside`: the project is a folder of a larger repository. */
 	repo: 'yes' | 'none' | 'inside';
+	/** Why no version can be put back. */
+	lookOnly?: 'windows';
 	/** Newest first. */
 	versions: FileVersion[];
 	more: boolean;

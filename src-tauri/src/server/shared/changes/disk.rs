@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use super::super::git::is_git_name;
+use super::super::win_path;
 use super::hex;
 
 /// Contents up to here are fingerprinted by what they say; larger files by
@@ -70,33 +71,6 @@ impl From<io::Error> for SwapErr {
     }
 }
 
-/// Whether Windows makes exactly this name out of `name`. It drops a dot or space at the end,
-/// takes what follows a `:` for a part of another file, and opens a device for `NUL` or
-/// `con.txt`, so any of these would be about something else.
-fn is_windows_name(name: &str) -> bool {
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim_end()
-        .to_ascii_uppercase();
-    let numbered = |s: &str| {
-        s.strip_prefix("COM")
-            .or(s.strip_prefix("LPT"))
-            .is_some_and(|n| {
-                matches!(
-                    n,
-                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
-            })
-    };
-    let device = matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    );
-    !(name.ends_with(['.', ' ']) || name.contains(':') || device || numbered(&stem))
-}
-
 /// `root/rel`, refused unless every step stays in the project: relative, no
 /// `..`, nothing inside a `.git`, and no parent that is a link or not a
 /// directory. Missing parents are fine.
@@ -114,7 +88,7 @@ pub fn inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
         if is_git_name(name) {
             return Err("git's own files can't be changed here".into());
         }
-        if cfg!(windows) && !is_windows_name(&name.to_string_lossy()) {
+        if cfg!(windows) && !win_path::is_name(&name.to_string_lossy()) {
             return Err(format!(
                 "Windows has no file named `{}`",
                 name.to_string_lossy()
@@ -173,8 +147,8 @@ pub fn stat_print(m: &std::fs::Metadata) -> String {
         .map_or(0, |d| d.as_nanos());
     #[cfg(unix)]
     let ino = std::os::unix::fs::MetadataExt::ino(m);
-    #[cfg(not(unix))]
-    let ino = 0u64;
+    #[cfg(windows)]
+    let ino = std::os::windows::fs::MetadataExt::creation_time(m);
     format!("s{}-{mtime}-{ino}", m.len())
 }
 
@@ -185,8 +159,15 @@ pub fn link_target(path: &Path) -> io::Result<Vec<u8>> {
         use std::os::unix::ffi::OsStringExt as _;
         Ok(t.into_os_string().into_vec())
     }
+    // As git keeps it.
     #[cfg(not(unix))]
-    Ok(t.to_string_lossy().into_owned().into_bytes())
+    Ok(t.to_string_lossy().replace('\\', "/").into_bytes())
+}
+
+/// Another program has the file open and lets nobody else read it, as only Windows allows.
+pub fn is_held(e: &io::Error) -> bool {
+    // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+    cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))
 }
 
 /// What is at `path`, with its contents when they are at most `keep` bytes.
@@ -486,37 +467,6 @@ mod tests {
             "docs/git",
         ] {
             assert!(inside(root.path(), rel).is_ok(), "{rel}");
-        }
-    }
-
-    #[test]
-    fn a_name_windows_would_change_is_known() {
-        for bad in [
-            "a.",
-            "a ",
-            "a:b",
-            "NUL",
-            "nul.txt",
-            "Con",
-            "aux.tar.gz",
-            "COM1",
-            "lpt9.log",
-            "nul .txt",
-        ] {
-            assert!(!is_windows_name(bad), "{bad}");
-        }
-        for good in [
-            "a",
-            ".a",
-            "a.b",
-            "com",
-            "COM10",
-            "console",
-            "nullable.rs",
-            "a b.txt",
-            "~",
-        ] {
-            assert!(is_windows_name(good), "{good}");
         }
     }
 }

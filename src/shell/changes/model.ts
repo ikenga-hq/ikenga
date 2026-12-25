@@ -40,6 +40,7 @@ function factOf(file: ChangedFile, parts: ChangePart[] | null): string {
 	if (file.kind === 'repository') return 'another git project';
 	if (file.kind === 'conflict') return 'conflict';
 	if (file.lock === 'changing') return 'being written';
+	if (file.lock === 'held') return 'in use';
 	const of = parts ?? file.parts;
 	const lines = file.opaque
 		? file.opaque
@@ -103,6 +104,10 @@ export function groupsOf(
 	});
 }
 
+/** Where the host can read changes and not make any. */
+export const LOOK_ONLY =
+	'On Windows, Ikenga can only show changes for now. To stage, commit or revert, use git in a terminal.';
+
 /** Why a file can't be ticked or reverted here. */
 export function lockWords(file: ChangedFile): string | null {
 	switch (file.lock) {
@@ -116,6 +121,8 @@ export function lockWords(file: ChangedFile): string | null {
 			return 'Has conflicts. Resolve them in a terminal.';
 		case 'changing':
 			return 'Still being written. It can be ticked or reverted once that stops.';
+		case 'held':
+			return 'Open in another program, which lets nothing else read it. Close it there to see its lines.';
 		case 'name':
 			return 'Its name can’t be handled here.';
 		default:

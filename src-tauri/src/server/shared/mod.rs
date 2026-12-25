@@ -48,6 +48,8 @@ pub mod fs_text;
 pub mod changes;
 pub mod git;
 #[cfg(windows)]
+mod git_private;
+#[cfg(windows)]
 pub mod junction;
 pub mod hook_settings;
 pub mod identity;
