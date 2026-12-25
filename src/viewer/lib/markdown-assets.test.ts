@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyImageSrc, hasImageRefs, makeImageResolver } from './markdown-assets';
+import { classifyImageSrc, hasImageRefs, makeImageResolver, pictureHost } from './markdown-assets';
 
 describe('classifyImageSrc', () => {
 	it('leaves absolute and data URLs alone', () => {
@@ -50,6 +50,8 @@ it('names where a picture from the internet would come from, and doesn’t load 
 	expect(r('https://x.test/a.png')).toEqual({ from: 'x.test' });
 	expect(r('HTTP://x.test:8080/a.png')).toEqual({ from: 'x.test:8080' });
 	expect(r('//x.test/a.png')).toEqual({ from: 'x.test' });
+	for (const s of ['/\\x.test/a', '\\\\x.test/a', '\\/x.test/a']) expect(pictureHost(s)).toBe('x.test');
+	expect(pictureHost('/a.png')).toBeNull();
 	expect(r('https://')).toEqual({ from: 'https://' });
 	expect(r('chart.png')).toBe('http://localhost:1/v/t/chart.png');
 });

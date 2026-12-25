@@ -60,7 +60,8 @@ export function classifyImageSrc(raw: string): ImageSource {
 
 /** The host a picture would come from, when that is somewhere on a network. */
 export function pictureHost(src: string): string | null {
-	const url = src.startsWith('//') ? `https:${src}` : src;
+	// To a browser `\` is `/` here, so `/\host` is an address too.
+	const url = /^[\\/]{2}/.test(src) ? `https:${src.replace(/\\/g, '/')}` : src;
 	if (!/^https?:/i.test(url)) return null;
 	try {
 		return new URL(url).host || url;

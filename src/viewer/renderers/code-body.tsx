@@ -29,6 +29,7 @@ export function CodeBody({
 	const lines = blocks.length ? blocks[blocks.length - 1].line + blocks[blocks.length - 1].lines : 0;
 	const at = line && line > 0 ? Math.min(line, lines) : null;
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: another text is another place
 	useLayoutEffect(() => {
 		const el = box.current;
 		if (el && at !== null) el.scrollTop = Math.max(0, (at - 0.5) * LINE - el.clientHeight / 2);
