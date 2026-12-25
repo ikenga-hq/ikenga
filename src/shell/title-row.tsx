@@ -52,6 +52,7 @@ import {
 	type Project,
 } from '@/lib/tauri-cmd';
 import { isWindows } from '@/lib/platform';
+import { isNotToBeLookedFor } from '@/lib/shell/git-refusals';
 import { openCommandPalette } from './command-palette';
 import { NativeMenuCascade } from './menu/cascade';
 import { NeedsYouButton } from './notifications/needs-you';
@@ -152,10 +153,10 @@ export function useGitRepoSummary() {
 				const branch = res?.branch ?? (res?.headSha ? res.headSha.slice(0, 7) : null);
 				if (!res || !branch) return null;
 				return { branch, detached: res.detached, modified: res.modified };
-			} catch {
+			} catch (e) {
 				// The desktop can't read git itself on Windows yet: the git
 				// package's reading is used if it is installed.
-				if (remote) return null;
+				if (remote || isNotToBeLookedFor(e instanceof Error ? e.message : String(e))) return null;
 			}
 			const stdin = JSON.stringify({
 				jsonrpc: '2.0',
