@@ -4898,7 +4898,12 @@ mod tests {
         )
         .unwrap();
         let dest = PathBuf::from(&m.path);
-        std::fs::remove_file(&dest).unwrap();
+        // A link to a folder: Windows takes it away as a folder.
+        if cfg!(windows) {
+            std::fs::remove_dir(&dest).unwrap();
+        } else {
+            std::fs::remove_file(&dest).unwrap();
+        }
         std::fs::create_dir_all(&dest).unwrap();
         std::fs::write(dest.join("SKILL.md"), "mine").unwrap();
 
@@ -5699,8 +5704,8 @@ mod tests {
         assert_eq!(m_phase1.kind, m_wp23.kind);
         assert_eq!(m_phase1.name, m_wp23.name);
         assert_eq!(m_phase1.scope, m_wp23.scope);
-        assert!(m_phase1.path.ends_with(".claude/agents/shared.md"));
-        assert!(m_wp23.path.ends_with(".claude/agents/shared.md"));
+        assert!(Path::new(&m_phase1.path).ends_with(".claude/agents/shared.md"));
+        assert!(Path::new(&m_wp23.path).ends_with(".claude/agents/shared.md"));
 
         // Both produced a symlink resolving into their store.
         for (link, store) in [(&m_phase1.path, &store1), (&m_wp23.path, &store2)] {

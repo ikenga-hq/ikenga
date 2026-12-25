@@ -2047,7 +2047,7 @@ mod tests {
         let r = &d.router;
         let inside = d.allowed.join("p");
         std::fs::create_dir_all(&inside).unwrap();
-        let escape = format!("{}/../outside", d.allowed.display());
+        let escape = format!("{}/../outside", crate::test_paths::typed(&d.allowed));
         for bad in [
             d.outside.to_string_lossy().into_owned(),
             "/".to_string(),
@@ -2225,7 +2225,7 @@ mod tests {
             .await
             .unwrap();
 
-        let dotdot = format!("{}/../../outside", proj.display());
+        let dotdot = format!("{}/../../outside", crate::test_paths::typed(&proj));
         for (cmd, extra) in [
             ("project_inventory", json!({})),
             ("project_skills_list", json!({ "includeUserGlobal": false })),
@@ -2233,7 +2233,10 @@ mod tests {
             ("project_artifacts_scan", json!({})),
         ] {
             for (bad, want) in [
-                ("/".to_string(), "not the root of an active project"),
+                (
+                    if cfg!(windows) { "C:\\" } else { "/" }.to_string(),
+                    "not the root of an active project",
+                ),
                 (
                     d.allowed.to_string_lossy().into_owned(),
                     "not the root of an active project",
@@ -2425,7 +2428,7 @@ mod tests {
         .await;
         assert!(e.contains("outside allowlist"), "{e}");
         assert!(!d.outside.join(".claude").exists());
-        let escape = format!("{}/../outside", d.allowed.display());
+        let escape = format!("{}/../outside", crate::test_paths::typed(&d.allowed));
         let e = err(r, "project_scaffold_claude", json!({ "rootPath": escape })).await;
         assert!(e.contains("outside allowlist"), "{e}");
         let e = err(

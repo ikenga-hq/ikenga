@@ -1938,6 +1938,8 @@ async fn runner_conf_is_private_and_removed_when_the_run_ends() {
 /// and the value went into codex's `--cd` argv and the runner's conf file,
 /// handing a Dispatch-only caller what needs Secrets. `$HOME` / `$PATH`
 /// stand in for the secret (same mechanism, no process-env mutation).
+// The daemon runs on Unix (on Windows in WSL), and `$HOME` is its variable.
+#[cfg(unix)]
 #[tokio::test]
 async fn the_daemon_expands_only_tilde_in_a_run_cwd() {
     let home = std::env::var("HOME").expect("HOME is set");

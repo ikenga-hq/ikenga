@@ -662,6 +662,8 @@ mod tests {
         );
     }
 
+    // Such a name can't be given to a file on Windows.
+    #[cfg(unix)]
     #[tokio::test]
     async fn sql_injection_in_ndjson_table_name_is_refused() {
         let d = test_daemon();
@@ -1072,6 +1074,8 @@ mod tests {
         assert_eq!(count, 1);
     }
 
+    // All of it is about a link made the Unix way.
+    #[cfg(unix)]
     #[tokio::test]
     async fn arm_level_nested_symlink_under_missing_subfolder_refused() {
         let d = test_daemon();

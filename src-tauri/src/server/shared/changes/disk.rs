@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use super::super::git::is_git_name;
 use super::hex;
 
 /// Contents up to here are fingerprinted by what they say; larger files by
@@ -69,6 +70,33 @@ impl From<io::Error> for SwapErr {
     }
 }
 
+/// Whether Windows makes exactly this name out of `name`. It drops a dot or space at the end,
+/// takes what follows a `:` for a part of another file, and opens a device for `NUL` or
+/// `con.txt`, so any of these would be about something else.
+fn is_windows_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let numbered = |s: &str| {
+        s.strip_prefix("COM")
+            .or(s.strip_prefix("LPT"))
+            .is_some_and(|n| {
+                matches!(
+                    n,
+                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+    };
+    let device = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    );
+    !(name.ends_with(['.', ' ']) || name.contains(':') || device || numbered(&stem))
+}
+
 /// `root/rel`, refused unless every step stays in the project: relative, no
 /// `..`, nothing inside a `.git`, and no parent that is a link or not a
 /// directory. Missing parents are fine.
@@ -83,8 +111,14 @@ pub fn inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
         let Component::Normal(name) = c else {
             return Err("not a file in this project".into());
         };
-        if name.eq_ignore_ascii_case(".git") {
+        if is_git_name(name) {
             return Err("git's own files can't be changed here".into());
+        }
+        if cfg!(windows) && !is_windows_name(&name.to_string_lossy()) {
+            return Err(format!(
+                "Windows has no file named `{}`",
+                name.to_string_lossy()
+            ));
         }
         at.push(name);
         if i + 1 < steps.len() {
@@ -418,4 +452,71 @@ fn prepare(
         return Err(e);
     }
     Ok(Some(tmp))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_spelling_of_gits_own_folder_is_inside() {
+        let root = tempfile::tempdir().unwrap();
+        for name in [
+            ".git",
+            ".GIT",
+            ".git.",
+            ".git ",
+            ".git::$INDEX_ALLOCATION",
+            "GIT~1",
+            ".g\u{200c}it",
+        ] {
+            for rel in [
+                name.to_string(),
+                format!("{name}/config"),
+                format!("a/{name}/x"),
+            ] {
+                assert!(inside(root.path(), &rel).is_err(), "{rel}");
+            }
+        }
+        for rel in [
+            ".gitignore",
+            ".github/x.yml",
+            "a.git/x",
+            "git~x",
+            "docs/git",
+        ] {
+            assert!(inside(root.path(), rel).is_ok(), "{rel}");
+        }
+    }
+
+    #[test]
+    fn a_name_windows_would_change_is_known() {
+        for bad in [
+            "a.",
+            "a ",
+            "a:b",
+            "NUL",
+            "nul.txt",
+            "Con",
+            "aux.tar.gz",
+            "COM1",
+            "lpt9.log",
+            "nul .txt",
+        ] {
+            assert!(!is_windows_name(bad), "{bad}");
+        }
+        for good in [
+            "a",
+            ".a",
+            "a.b",
+            "com",
+            "COM10",
+            "console",
+            "nullable.rs",
+            "a b.txt",
+            "~",
+        ] {
+            assert!(is_windows_name(good), "{good}");
+        }
+    }
 }

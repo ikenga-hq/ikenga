@@ -951,6 +951,8 @@ mod tests {
         assert!(check_pkg_trust(Some(operator_dir), Some(&pkgs_dir), &sensitive_pkg).is_err());
     }
 
+    // Its children are `cat` and `sh`, stopped as a Unix process group.
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_cross_account_sidecar_isolation() {
         let manager = DaemonSidecarManager::new();
@@ -996,6 +998,8 @@ mod tests {
         assert!(manager.shutdown(&key_b).await); // B was still active
     }
 
+    // Its children are `cat` and `sh`, stopped as a Unix process group.
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_sidecar_per_account_cap() {
         let manager = DaemonSidecarManager::new();
@@ -1026,6 +1030,8 @@ mod tests {
         assert!(err.contains("maximum concurrent sidecars"), "{err}");
     }
 
+    // Its children are `cat` and `sh`, stopped as a Unix process group.
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_sidecar_shutdown_kills_group_including_grandchild() {
         let manager = DaemonSidecarManager::new();
@@ -1070,6 +1076,8 @@ mod tests {
         }
     }
 
+    // Its children are `cat` and `sh`, stopped as a Unix process group.
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_sidecar_restart_not_killed_by_stale_reader() {
         let manager = DaemonSidecarManager::new();
@@ -1141,6 +1149,8 @@ mod tests {
         );
     }
 
+    // Its children are `cat` and `sh`, stopped as a Unix process group.
+    #[cfg(unix)]
     #[tokio::test]
     async fn test_reaper_no_spin_after_natural_exit() {
         let manager = DaemonSidecarManager::new();

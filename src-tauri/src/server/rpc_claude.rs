@@ -1535,7 +1535,7 @@ mod tests {
         // Outside the allowlist / relative / `..`: not scanned, reported in
         // errors[]; a missing root under the allowlist is skipped silently.
         let outside = s(&d.outside.join("proj"));
-        let dotdot = format!("{}/../outside/proj", s(&d.allowed));
+        let dotdot = format!("{}/../outside/proj", crate::test_paths::typed(&d.allowed));
         let missing = s(&d.allowed.join("nope"));
         let got = ok(
             r,
@@ -1601,7 +1601,7 @@ mod tests {
         assert!(e.contains("not under a .claude/ dir"), "{e}");
         let climb = format!(
             "{}/proj/.claude/../../../outside/.claude/secret.md",
-            s(&d.allowed)
+            crate::test_paths::typed(&d.allowed)
         );
         let e = err(r, "claude_config_read_file", json!({ "path": climb })).await;
         assert!(e.contains("`..`"), "{e}");

@@ -66,7 +66,9 @@ async fn a_paired_devices_messages_are_in_the_log_and_the_desktops_are_not() {
     let (_, watcher) = pair(&store, Tier::View).await;
     let r = router(tmp.path(), store.clone());
 
-    let open = json!({ "cmd": ["/bin/cat"], "cwd": "/" });
+    // Something that waits for what is typed.
+    let waits = if cfg!(windows) { "cmd" } else { "/bin/cat" };
+    let open = json!({ "cmd": [waits], "cwd": "/" });
     let opened = rpc(&r, TOKEN, "pty_spawn", open).await;
     let pty = opened["data"]["pty_id"]
         .as_str()

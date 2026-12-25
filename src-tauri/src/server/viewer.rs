@@ -554,7 +554,8 @@ mod tests {
     #[test]
     fn safe_join_rejects_traversal() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+        // As the caller gives it: already canonical.
+        let root = &dir.path().canonicalize().unwrap();
         let sub = root.join("sub");
         fs::create_dir_all(&sub).unwrap();
         let file = sub.join("doc.html");

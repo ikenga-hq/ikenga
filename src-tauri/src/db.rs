@@ -166,7 +166,12 @@ impl PaDb {
         // schema-less and every Rust-side query fails with "no such table".
         // Running migrations on the Rust writer makes the schema guaranteed
         // regardless of plugin behavior.
-        ensure_schema(&pool).await?;
+        if let Err(e) = ensure_schema(&pool).await {
+            // Closed now, not whenever it is dropped: Windows won't delete or replace a file
+            // that is open, and a refused backup's copy is deleted next.
+            pool.close().await;
+            return Err(e);
+        }
         *guard = Some(pool.clone());
         Ok(pool)
     }

@@ -155,15 +155,40 @@ fn spawn_error_message(
 }
 
 /// Run `spec` to completion through `executor::current()` and collect its
-/// output. The desktop blocks on `spawn_output_blocking` exactly as it always
-/// did; under the daemon policy ([`remote`]) the same executor spawns it as a
+/// output. The desktop gives git a long limit and the rest none; under the daemon policy ([`remote`]) the same executor spawns it as a
 /// piped child with a deadline whose expiry kills the whole process group.
 fn exec_output(spec: SpawnSpec, class: SpawnClass) -> std::io::Result<std::process::Output> {
     match remote::budget(class) {
-        None => crate::executor::current().spawn_output_blocking(spec, OUTPUT_OPTS),
+        // The desktop's own limits are only against waiting for ever: a slow line gets its
+        // time. Git may have opened a window to sign in, which nobody has to have seen.
+        None => match desktop_limit(class) {
+            Some(limit) => remote::run_bounded_anywhere(spec, OUTPUT_OPTS, limit).map_err(|e| {
+                if e.kind() != std::io::ErrorKind::TimedOut {
+                    return e;
+                }
+                std::io::Error::new(
+                    e.kind(),
+                    format!(
+                        "it wasn't done after {} minutes and was stopped. If it asked you to \
+                         sign in, do that with git in a terminal first, then try again.",
+                        limit.as_secs() / 60
+                    ),
+                )
+            }),
+            None => crate::executor::current().spawn_output_blocking(spec, OUTPUT_OPTS),
+        },
         Some(Err(e)) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, e)),
         Some(Ok(limit)) => remote::run_bounded(spec, OUTPUT_OPTS, limit),
     }
+}
+
+fn desktop_limit(class: SpawnClass) -> Option<std::time::Duration> {
+    let minutes = match class {
+        SpawnClass::LsRemote => 2,
+        SpawnClass::Git => 15,
+        SpawnClass::Npx => return None,
+    };
+    Some(std::time::Duration::from_secs(minutes * 60))
 }
 
 fn run(cmd: &str, args: &[&str], cwd: Option<&Path>) -> Result<std::process::Output, String> {
@@ -3502,7 +3527,10 @@ mod tests {
         // a registry.json written before Phase 3 — no fromCatalog / autoUpdate keys
         let raw = format!(
             r#"{{"schemaVersion":1,"entries":[{{"kind":"skill","name":"x","storePath":"{p}","description":null,"modifiedMs":0,"enabledIn":[],"source":"git","url":"u","ref":null,"version":"sha","canonicalPath":"{p}","managed":true,"installedAt":"t","updatedAt":"t"}}]}}"#,
-            p = store.join("skills/x").to_string_lossy()
+            p = store
+                .join("skills/x")
+                .to_string_lossy()
+                .replace('\\', "\\\\")
         );
         std::fs::write(registry::registry_path(&store), raw).unwrap();
         let rf = registry::load(&store);

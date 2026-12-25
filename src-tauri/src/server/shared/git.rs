@@ -1192,7 +1192,6 @@ pub(crate) fn refresh_sandbox(_: &GitSandbox, _: &GitPaths) -> Result<(), String
     Err("not supported here".into())
 }
 
-#[cfg(unix)]
 fn copy_files(dir: &Path, paths: &GitPaths) -> Result<(), String> {
     for (name, bytes, mtime) in &paths.files {
         let path = dir.join(name);
@@ -1212,9 +1211,28 @@ fn copy_files(dir: &Path, paths: &GitPaths) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn populate_sandbox(_dir: &Path, _paths: &GitPaths, _config: &str) -> Result<(), String> {
-    Err(refusal::PLATFORM.to_string())
+/// The same with what anyone may make on Windows: folders by junction, files as copies.
+/// Not used yet: [`open_sandbox`] refuses before it gets here.
+#[cfg(windows)]
+fn populate_sandbox(dir: &Path, paths: &GitPaths, config: &str) -> Result<(), String> {
+    std::fs::write(dir.join("config"), config).map_err(|e| format!("write config: {e}"))?;
+    std::fs::create_dir(dir.join("objects")).map_err(|e| format!("sandbox dir: {e}"))?;
+    copy_files(dir, paths)?;
+    for (name, target) in &paths.links {
+        let at = dir.join(name);
+        if let Some(parent) = at.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("sandbox dir: {e}"))?;
+        }
+        if name == "refs" || name.starts_with("objects/") {
+            super::junction::create(target, &at)
+                .map_err(|e| format!("sandbox link `{name}`: {e}"))?;
+        } else {
+            let bytes = read_regular_capped(target, MAX_INDEX_BYTES)
+                .map_err(|e| format!("read {name}: {e}"))?;
+            std::fs::write(&at, bytes).map_err(|e| format!("write {name}: {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 /// Author the sandbox `config` from the raw `git config --list -z` output of
@@ -1815,8 +1833,9 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.txt
         };
         assert_eq!(get("GIT_DIR").as_deref(), Some("/sb"));
         assert_eq!(get("GIT_COMMON_DIR").as_deref(), Some("/sb"));
-        assert_eq!(get("GIT_OBJECT_DIRECTORY").as_deref(), Some("/sb/objects"));
-        assert_eq!(get("GIT_INDEX_FILE").as_deref(), Some("/sb/index"));
+        let in_sandbox = |n: &str| Some(Path::new("/sb").join(n).to_string_lossy().into_owned());
+        assert_eq!(get("GIT_OBJECT_DIRECTORY"), in_sandbox("objects"));
+        assert_eq!(get("GIT_INDEX_FILE"), in_sandbox("index"));
         assert_eq!(get("GIT_ALTERNATE_OBJECT_DIRECTORIES").as_deref(), Some(""));
         assert_eq!(get("GIT_CONFIG_COUNT").as_deref(), Some("0"));
         assert_eq!(get("LC_ALL").as_deref(), Some("C"));
@@ -1956,3 +1975,7 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.txt
         }
     }
 }
+
+#[cfg(all(test, windows))]
+#[path = "git_windows_tests.rs"]
+mod windows_tests;

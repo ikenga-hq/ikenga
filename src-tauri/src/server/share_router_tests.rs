@@ -619,6 +619,8 @@ async fn share_project_info_says_why_a_folderless_project_cannot_be_shared() {
     assert_eq!(body["error"], "not_found: no such project", "{body}");
 }
 
+// Git status and changes are read in a sandbox that is made for Unix only.
+#[cfg(unix)]
 #[tokio::test]
 async fn git_status_under_share_confinement() {
     let c = child().await;
@@ -699,6 +701,8 @@ async fn git_status_under_share_confinement() {
 
 /// Changes tab: a viewer reads; an operator stages, reverts and commits, and
 /// undoes their own commit. No hook of the project runs for it.
+// Git status and changes are read in a sandbox that is made for Unix only.
+#[cfg(unix)]
 #[tokio::test]
 async fn changes_under_a_share_follow_the_role() {
     let c = child().await;
@@ -893,6 +897,10 @@ async fn no_command_of_a_share_gets_into_the_git_folder() {
         ("action_git_branch", json!({ "root": root })),
         ("changes_view", json!({ "root": root })),
     ] {
+        // Its sandbox is made for Unix only; the others answer everywhere.
+        if cfg!(windows) && cmd == "git_status" {
+            continue;
+        }
         let r = call_with_caps(&c, Some("operator"), WRITER, cmd, args).await;
         assert_eq!(r["ok"], true, "{cmd}: {r}");
         assert!(!r["data"].is_null(), "{cmd}: {r}");
@@ -1202,7 +1210,7 @@ async fn a_member_finds_text_only_in_files_they_can_open() {
             .unwrap()
             .iter()
             .map(|f| Path::new(f["path"].as_str().unwrap()).strip_prefix(p).unwrap())
-            .map(|f| f.to_string_lossy().into_owned())
+            .map(|f| f.to_string_lossy().replace('\\', "/"))
             .collect()
     };
 

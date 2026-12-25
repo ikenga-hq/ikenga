@@ -755,6 +755,8 @@ mod tests {
     /// §6.5: which share reads are views — Guest and artifact-scope only,
     /// file-content reads only, and on an artifact share the artifact
     /// itself (named project-relative).
+    // The broker runs on Unix, and compares whole paths as they are written there.
+    #[cfg(unix)]
     #[test]
     fn views_are_guest_and_artifact_scope_reads() {
         use crate::access::Role;
@@ -843,6 +845,8 @@ mod tests {
 
     /// §6.5: one `share.artifact_viewed` per (member, path, hour), with the
     /// project key and the path; an own-workspace read writes none.
+    // The broker runs on Unix, and compares whole paths as they are written there.
+    #[cfg(unix)]
     #[tokio::test]
     async fn artifact_views_are_audited_once_per_hour() {
         use crate::access::{AccessStore, Role};
