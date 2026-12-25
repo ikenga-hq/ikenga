@@ -43,6 +43,17 @@ pub fn leaves(path: &Path, root: &Path) -> bool {
         && way_out(path, &[root.canonicalize().unwrap_or(root.into())]).is_some()
 }
 
+/// [`leaves`] for what is in `own`, a project's folder or the person's home. In their home they
+/// make the links themselves, to where they keep their settings, so there it is never so. A
+/// project that is the home folder is taken for that.
+pub fn leaves_project(path: &Path, own: &Path) -> bool {
+    leaves_project_of(path, own, crate::platform::home_dir().as_deref())
+}
+
+fn leaves_project_of(path: &Path, own: &Path, home: Option<&Path>) -> bool {
+    cfg!(windows) && home != Some(own) && leaves(path, own)
+}
+
 /// Where a path leaves this computer.
 #[derive(Debug, PartialEq)]
 pub struct WayOut {
@@ -219,6 +230,9 @@ mod tests {
         let file = project.join("a.txt");
         assert!(leaves(&file, tmp.path()));
         assert!(!leaves(&file, &project) && file.exists());
+        // Not from a project, but from their home.
+        assert!(leaves_project_of(&file, tmp.path(), None));
+        assert!(!leaves_project_of(&file, tmp.path(), Some(tmp.path())));
         // To a third one: the same computer by another name.
         let third = crate::test_paths::on_another_computer(&away.path().join("a.txt"));
         let third = PathBuf::from(third.to_str().unwrap().replace("127.0.0.1", "localhost"));

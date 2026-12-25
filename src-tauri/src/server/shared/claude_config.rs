@@ -43,7 +43,7 @@ use serde::{Deserialize, Serialize};
 use super::engine_layout::{
     engine_layouts, ConfigFormat, EngineId, EngineLayout, KindStatus, PrimitiveKind, ScopeTier,
 };
-use super::win_path::{leads_away, leaves};
+use super::win_path::leaves;
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -1693,7 +1693,7 @@ fn list_supporting_files(skill_dir: &Path) -> Vec<SupportingFile> {
         if name == "SKILL.md" || name.starts_with('.') {
             continue;
         }
-        if !leads_away(&p, &p) && p.is_file() {
+        if !leaves(&p, skill_dir) && p.is_file() {
             let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
             out.push(SupportingFile {
                 name,
@@ -2684,6 +2684,14 @@ mod tests {
         // The project itself is there: the person's own doing.
         link(away.path(), &tmp.path().join("project"));
         assert_eq!(found(&tmp.path().join("project")), (1, 1));
+
+        // The same for what they keep of their own there, a skill's other files included.
+        put(".claude/skills/s/more.txt", "x");
+        let home = tempfile::tempdir().unwrap();
+        link(&away.path().join(".claude"), &home.path().join(".claude"));
+        let own = scan_all_in(vec![], Some(home.path()), None).unwrap();
+        assert_eq!((own.agents.len(), own.skills.len()), (1, 1));
+        assert_eq!(own.skills[0].supporting_files.len(), 1);
 
         for at in [".claude", ".claude/agents", ".claude/skills", ".claude/skills/s"] {
             let root = tempfile::tempdir().unwrap();

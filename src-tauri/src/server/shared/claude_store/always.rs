@@ -27,7 +27,6 @@ use serde_json::Value;
 
 use crate::db::PaDb;
 use crate::server::shared::notifications::routing::project_for_path;
-use crate::server::shared::win_path::leads_away;
 
 use super::rules::{check_rule, permission_rules_read_in, RuleFile};
 use super::{resolve_scope_root, Vault};
@@ -173,7 +172,7 @@ fn file(tool: &str, key: &str, input: Option<&Value>, edits: bool) -> Result<Exa
         return Err("Claude Code always asks before changing this file.");
     }
     let path = Path::new(raw);
-    if leads_away(path, path) {
+    if crate::path_allow::stays(path).is_err() {
         return Err("The path goes through a link to another computer.");
     }
     if path.is_dir() {

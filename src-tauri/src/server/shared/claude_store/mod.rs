@@ -1052,9 +1052,9 @@ fn is_enabled_in(scope_claude: &Path, store: &Path, kind: Kind, name: &str) -> b
     if !meta.file_type().is_symlink() {
         return false;
     }
-    // The store is the person's own, and nothing in it is behind such a link.
+    // The store is the person's own, and no project's link to another computer leads into it.
     let own = scope_claude.parent().unwrap_or(scope_claude);
-    if super::win_path::leaves(&p, own) {
+    if super::win_path::leaves_project(&p, own) {
         return false;
     }
     match std::fs::canonicalize(&p) {
