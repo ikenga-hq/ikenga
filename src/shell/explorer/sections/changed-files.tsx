@@ -2,6 +2,7 @@
 // look at and jump from. Ticking and reverting are in the tab.
 
 import { usePaneStore } from '@/lib/panes/pane-store';
+import { gitTrouble } from '@/lib/shell/git-refusals';
 import { PanelButton } from '@/shell/notifications/needs-you-row';
 import { ChangeList } from '@/shell/changes/list';
 import { groupsOf, type Row, splitPath } from '@/shell/changes/model';
@@ -17,6 +18,14 @@ export function ChangedFiles({ root }: { root: string }) {
 	const { data: view, isError, error, refetch } = useChanges(root);
 	const who = useWho();
 	const may = useMay();
+	const trouble = isError ? gitTrouble(errorText(error)) : null;
+	if (!view && trouble?.kind === 'never') {
+		return (
+			<p data-changed-files-why="" className="px-3 py-2 text-[13px] text-muted-foreground">
+				What changed isn’t shown here. {trouble.why}
+			</p>
+		);
+	}
 	if (!view) {
 		return isError ? (
 			<div role="alert" className="flex flex-col items-start gap-2 p-3 text-[13px]">
@@ -38,10 +47,12 @@ export function ChangedFiles({ root }: { root: string }) {
 				{view.state === 'ready'
 					? 'Nothing changed since the last commit.'
 					: view.state === 'unsupported'
-						? 'Changes isn’t available on Windows yet.'
-						: view.state === 'inside'
-							? 'This folder is part of a larger git project.'
-							: 'This folder isn’t tracked by git.'}
+						? 'Ikenga can’t read git in a network folder or in WSL yet.'
+						: view.state === 'noGit'
+							? 'Git isn’t installed on this computer.'
+							: view.state === 'inside'
+								? 'This folder is part of a larger git project.'
+								: 'This folder isn’t tracked by git.'}
 			</p>
 		);
 	}
@@ -79,7 +90,7 @@ export function ChangedFiles({ root }: { root: string }) {
 			)}
 			<div className="px-2 pb-2 pt-1">
 				<PanelButton kind="outline" onClick={openChanges}>
-					{may.write ? 'Review and commit' : 'Open Changes'}
+					{may.write && !view.lookOnly ? 'Review and commit' : 'Open Changes'}
 				</PanelButton>
 			</div>
 		</div>
