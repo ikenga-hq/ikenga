@@ -28,8 +28,7 @@ function knownOf(cell: Cell): Known | null {
 /** The sheet at `index`, from A1 to the last cell that has something in it. */
 export function readSheet(bytes: Uint8Array, index: number): Cells {
 	const book = XLSX.read(bytes, { ...OPTS, sheets: index });
-	// `dense`: the sheet is a list of rows itself.
-	const data = (book.Sheets[book.SheetNames[index]] ?? []) as unknown as Cell[][];
+	const data: Cell[][] = book.Sheets[book.SheetNames[index]]?.['!data'] ?? [];
 	const rows: string[][] = [];
 	let filled = 0;
 	for (let r = 0; r < data.length; r++) {
