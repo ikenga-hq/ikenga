@@ -1205,8 +1205,17 @@ pub async fn view(place: &Place) -> Result<ChangesView, String> {
         Err(e) if e.contains(git::refusal::NO_GIT) => state("noGit"),
         r => r?,
     };
+    let p = place.clone();
+    let interrupted = blocking(move || {
+        // One that is under way says "begun" as well.
+        (cfg!(windows) && !is_busy(&p.root))
+            .then(|| copies::interrupted(&p))
+            .flatten()
+    })
+    .await?;
     Ok(ChangesView {
         look_only: LOOK_ONLY,
+        interrupted,
         ..view
     })
 }
@@ -1232,6 +1241,7 @@ async fn view_ready(place: &Place) -> Result<ChangesView, String> {
     Ok(ChangesView {
         state: "ready",
         look_only: None,
+        interrupted: None,
         branch: s.branch,
         detached: s.detached,
         head: s.head,

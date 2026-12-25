@@ -206,6 +206,12 @@ fn a_file_keeps_who_may_open_it() {
     assert_eq!(icacls(&[]), set);
     undo_now(&f.place, &copy).map_err(code).unwrap();
     assert_eq!(icacls(&[]), set);
+    // Made anew, it gets back what it had of its own.
+    let copy = revert_now(&f.place, &[("a.txt", None)])
+        .map_err(code)
+        .unwrap();
+    undo_now(&f.place, &copy).map_err(code).unwrap();
+    assert_eq!(icacls(&[]), set);
 }
 
 /// In each way a program can have it open. Nothing is done to any file if one can't be written.
@@ -274,6 +280,7 @@ fn clear_copies(f: &Fix) {
 fn copies_there(f: &Fix) -> usize {
     let all = std::fs::read_dir(copies_of(f)).into_iter().flatten();
     all.flat_map(|d| std::fs::read_dir(d.unwrap().path()).unwrap())
+        .filter(|d| d.as_ref().unwrap().path().is_dir())
         .count()
 }
 
@@ -281,10 +288,12 @@ fn copies_there(f: &Fix) -> usize {
 fn saved(f: &Fix) -> Vec<(SavedCopy, PathBuf)> {
     let all = std::fs::read_dir(copies_of(f)).into_iter().flatten();
     all.flat_map(|d| std::fs::read_dir(d.unwrap().path()).unwrap())
-        .map(|d| {
-            let d = d.unwrap().path();
-            let text = std::fs::read(d.join("copy.json")).unwrap();
-            (serde_json::from_slice(&text).unwrap(), d)
+        .map(|d| d.unwrap().path())
+        .filter(|d| d.is_dir())
+        .filter_map(|d| {
+            // One that wasn't whole yet when it was cut short has none.
+            let text = std::fs::read(d.join("copy.json")).ok()?;
+            Some((serde_json::from_slice(&text).unwrap(), d))
         })
         .collect()
 }
@@ -398,6 +407,86 @@ fn cut_short_at_any_step_nothing_is_lost() {
         half > 0,
         "no file was caught half written, so this shows nothing"
     );
+}
+
+/// Undo is a revert as well: one step of it fails, each once, and all is as the revert left it.
+#[test]
+fn a_failure_at_any_step_of_an_undo_leaves_all_as_it_was() {
+    let (f, to) = work();
+    let mine = f.all();
+    let copy = revert_now(&f.place, &to).map_err(code).unwrap();
+    let theirs = f.all();
+    troubles::plan(None);
+    undo_now(&f.place, &copy).map_err(code).unwrap();
+    let steps = troubles::plan(None);
+    assert!(steps.len() > 20, "{steps:?}");
+    let mut mine_again = mine.clone();
+    mine_again[0].1 = b"a new index".to_vec();
+    assert_eq!(f.all(), mine_again);
+    for (n, step) in steps.iter().enumerate() {
+        std::fs::write(f.place.root.join(".git/index"), "the index").unwrap();
+        let copy = revert_now(&f.place, &to).map_err(code).unwrap();
+        let when = format!("step {n}, {step}");
+        troubles::plan(Some((n, false)));
+        let said = code(undo_now(&f.place, &copy).expect_err(&when));
+        troubles::plan(None);
+        assert!(said.contains("trouble at"), "{when}: {said}");
+        assert_eq!(f.all(), theirs, "{when}");
+        assert!(copies::interrupted(&f.place).is_none(), "{when}");
+        undo_now(&f.place, &copy).map_err(code).unwrap();
+        assert_eq!(f.all(), mine_again, "{when}, the second try");
+    }
+}
+
+/// Cut short in the middle of a file: it is said at the next look, and put back or left.
+#[tokio::test]
+async fn one_that_broke_off_is_found_and_put_back() {
+    let mut found = 0;
+    for n in 0..60 {
+        let (f, to) = work();
+        ON_TRIAL.lock().unwrap().insert(f.place.root.clone());
+        troubles::plan(Some((n, true)));
+        let ended = revert_now(&f.place, &to).is_ok();
+        troubles::plan(None);
+        let one = copies::interrupted(&f.place);
+        let half = saved(&f).iter().any(|(c, _)| c.begun);
+        assert_eq!(one.is_some(), half, "{n}");
+        if let Some(one) = one {
+            found += 1;
+            assert_eq!(one.files.len(), to.len());
+            let was_there = f.all();
+            if n % 2 == 0 {
+                let r = restore(&f.place, &one.id).await.unwrap();
+                assert_eq!(r.refused, None, "{n}");
+                for (name, bytes) in WORK {
+                    assert_eq!(std::fs::read(f.at(name)).unwrap(), bytes, "{n}: {name}");
+                }
+                assert!(!f.at("again.txt").exists(), "{n}");
+                // What the break had left is kept: someone may have mended it by hand.
+                let left: Vec<_> = saved(&f)
+                    .into_iter()
+                    .filter(|c| c.0.why == "interrupted")
+                    .collect();
+                for (c, dir) in left {
+                    for (i, file) in c.files.iter().enumerate() {
+                        let name = file.path.replace('/', "\\");
+                        let was = was_there.iter().find(|w| w.0 == name);
+                        let kept = std::fs::read(dir.join(i.to_string())).ok();
+                        assert_eq!(kept.as_ref(), was.map(|w| &w.1), "{n}: {name}");
+                    }
+                }
+            } else {
+                leave_interrupted(&f.place, &one.id).await.unwrap();
+                assert_eq!(f.all(), was_there, "{n}");
+            }
+            assert!(copies::interrupted(&f.place).is_none(), "{n}: asked again");
+        }
+        let_go(&f);
+        if ended {
+            break;
+        }
+    }
+    assert!(found > 8, "only {found}");
 }
 
 /// Written to after it was shown: it isn't touched, and neither are the others.

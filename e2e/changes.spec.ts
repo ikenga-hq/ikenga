@@ -524,6 +524,27 @@ test('a project that is never read says why, and offers no second try', async ({
 	await expect(files.getByRole('button')).toHaveCount(0);
 });
 
+for (const mode of ['dark', 'light'] as const) {
+	test(`a revert that broke off is offered to be put back (${mode})`, async ({ page }, testInfo) => {
+		const interrupted = { id: 'e'.repeat(32), at: Date.now() - 60_000, files: ['src/round.ts'] };
+		await boot(page, { changes_view: { ...FULL, interrupted } }, mode);
+		const told = tab(page).getByRole('alert').filter({ hasText: 'A revert was interrupted' });
+		await expect(told).toContainText('round.ts may be half written.');
+		await shot(page, testInfo, `changes-interrupted-${mode}.png`);
+		await setMockResponse(page, 'changes_leave_interrupted', { view: FULL });
+		await setMockResponse(page, 'changes_restore', { view: FULL });
+		await setMockResponse(page, 'changes_view', FULL);
+		const [button, asked] =
+			mode === 'dark'
+				? (['Put back', 'changes_restore'] as const)
+				: (['Leave as it is', 'changes_leave_interrupted'] as const);
+		await told.getByRole('button', { name: button }).click();
+		await expect.poll(() => sent(page, asked)).toHaveLength(1);
+		expect((await sent(page, asked))[0].copy).toBe(interrupted.id);
+		await expect(told).toHaveCount(0);
+	});
+}
+
 test('a merge under way and a detached HEAD are explained', async ({ page }) => {
 	await boot(page, { changes_view: { ...FULL, blocked: 'merge' } });
 	await expect(tab(page).getByRole('alert')).toContainText('A merge is under way.');

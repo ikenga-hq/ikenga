@@ -6,7 +6,7 @@ use super::*;
 
 const TEN: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
 
-fn on_trial(files: &[(&str, &str)]) -> Fix {
+pub(super) fn on_trial(files: &[(&str, &str)]) -> Fix {
     let f = Fix::new(files);
     ON_TRIAL.lock().unwrap().insert(f.place.root.clone());
     f

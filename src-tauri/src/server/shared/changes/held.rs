@@ -18,6 +18,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest as _, Sha256};
+use windows_sys::Win32::Security::{
+    GetAce, GetFileSecurityW, GetSecurityDescriptorDacl, GetSecurityDescriptorLength,
+    IsValidSecurityDescriptor, SetFileSecurityW, ACE_HEADER, DACL_SECURITY_INFORMATION,
+    INHERITED_ACE,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     FileDispositionInfo, FileDispositionInfoEx, SetFileAttributesW, SetFileInformationByHandle,
     DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
@@ -47,6 +52,7 @@ impl Own {
         let m = std::fs::symlink_metadata(path).ok()?;
         let mark = std::fs::read_to_string(mark_of(path)).ok();
         let own = Own {
+            access: access_of(path),
             attributes: m.file_attributes() & SET,
             mark: mark.filter(|m| m.len() < 64 * 1024),
         };
@@ -57,7 +63,75 @@ impl Own {
         if let Some(mark) = &self.mark {
             std::fs::write(mark_of(path), mark)?;
         }
+        if let Some(access) = &self.access {
+            // Who made it may not be allowed to say that. It has its folder's then.
+            if let Err(e) = set_access(path, access) {
+                log::warn!(
+                    "[changes] {} has its folder's permissions now: {e}",
+                    path.display()
+                );
+            }
+        }
         set_attributes(path, self.attributes)
+    }
+}
+
+/// Who may open it, where that isn't only what its folder says.
+fn access_of(path: &Path) -> Option<Vec<u32>> {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut len = 0u32;
+    // SAFETY: with no room given it only says how much it needs.
+    unsafe {
+        GetFileSecurityW(
+            wide.as_ptr(),
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            0,
+            &mut len,
+        )
+    };
+    if len == 0 || len > 64 * 1024 {
+        return None;
+    }
+    // By fours, which is how it has to lie in memory.
+    let mut held = vec![0u32; (len as usize).div_ceil(4)];
+    // SAFETY: `held` has room for `len` bytes, and what is read of it afterwards was filled by
+    // the first call.
+    let own = unsafe {
+        let at = held.as_mut_ptr().cast();
+        if GetFileSecurityW(wide.as_ptr(), DACL_SECURITY_INFORMATION, at, len, &mut len) == 0 {
+            return None;
+        }
+        let (mut there, mut list, mut by_default) = (0, std::ptr::null_mut(), 0);
+        if GetSecurityDescriptorDacl(at, &mut there, &mut list, &mut by_default) == 0 {
+            return None;
+        }
+        // One that has no list is open to all, which is something its folder doesn't say.
+        there != 0
+            && (list.is_null()
+                || (0..u32::from((*list).AceCount)).any(|i| {
+                    let mut entry = std::ptr::null_mut();
+                    GetAce(list, i, &mut entry) != 0
+                        && u32::from((*entry.cast::<ACE_HEADER>()).AceFlags) & INHERITED_ACE == 0
+                }))
+    };
+    own.then_some(held)
+}
+
+fn set_access(path: &Path, access: &[u32]) -> io::Result<()> {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `access` is what `access_of` was given, checked before it is used.
+    unsafe {
+        let at = access.as_ptr().cast_mut().cast();
+        if IsValidSecurityDescriptor(at) == 0
+            || GetSecurityDescriptorLength(at) as usize > access.len() * 4
+        {
+            return Err(io::Error::other("the saved permissions are damaged"));
+        }
+        match SetFileSecurityW(wide.as_ptr(), DACL_SECURITY_INFORMATION, at) {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        }
     }
 }
 

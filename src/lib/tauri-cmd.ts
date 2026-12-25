@@ -6446,6 +6446,8 @@ export interface ChangedFile {
 export interface ChangesView {
 	/** `unsupported`: in a network folder or WSL, on Windows. */
 	state: 'ready' | 'untracked' | 'inside' | 'unsupported' | 'noGit';
+	/** A revert broke off in the middle of a file: its copy, to put back. */
+	interrupted?: { id: string; at: number; files: string[] };
 	/** Why nothing can be changed from here. */
 	lookOnly?: 'windows';
 	branch: string | null;
@@ -6533,7 +6535,7 @@ export interface SavedCopy {
 	at: number;
 	/** `overtaken`: it was written while a revert was replacing it. `swapped`: a
 	 *  page that was in use, from the studio. */
-	why: 'revert' | 'staged' | 'overtaken' | 'swapped' | 'restored';
+	why: 'revert' | 'staged' | 'overtaken' | 'swapped' | 'restored' | 'undo' | 'interrupted';
 	who: ChangeWho[];
 	files: string[];
 	/** Space it takes on disk. */
@@ -6626,6 +6628,9 @@ export const changesRevert = (root: string, items: ChangeItem[]) =>
 	invoke<ChangesReply>('changes_revert', { root, items });
 export const changesRestore = (root: string, copy: string) =>
 	invoke<ChangesReply>('changes_restore', { root, copy });
+/** Keep the files as a revert that broke off left them, and don't ask again. */
+export const changesLeaveInterrupted = (root: string, copy: string) =>
+	invoke<ChangesReply>('changes_leave_interrupted', { root, copy });
 export const changesStartTracking = (root: string) =>
 	invoke<ChangesReply>('changes_start_tracking', { root });
 /** Who a commit in a shared project says made it. `email` may be empty. */
