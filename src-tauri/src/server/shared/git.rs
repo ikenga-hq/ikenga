@@ -927,6 +927,14 @@ fn checked_file(p: &Path, may_read: &dyn Fn(&Path) -> bool) -> Result<Option<Pat
     let mut tries = 0;
     loop {
         let Some(c) = checked(p, may_read)? else {
+            // Git may be putting a new one there. Without its index every file would be
+            // new or deleted, and without `HEAD` this would be no repository.
+            let told = p.file_name().is_some_and(|n| n == "HEAD" || n == "index");
+            if cfg!(windows) && told && tries < 5 {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
             return Ok(None);
         };
         match std::fs::metadata(&c) {

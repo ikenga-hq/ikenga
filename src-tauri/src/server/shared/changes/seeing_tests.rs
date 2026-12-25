@@ -199,6 +199,32 @@ async fn looking_starts_nothing_and_changes_nothing() {
     assert_eq!(std::fs::read(f.path(".git/index")).unwrap(), index);
 }
 
+/// The index is replaced again and again: at no look is a file of the project new or deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_index_that_is_just_being_replaced_is_never_taken_for_none() {
+    let f = Fix::new(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let (root, stop) = (f.place.root.clone(), Arc::new(AtomicBool::new(false)));
+    let over = stop.clone();
+    let busy = tokio::task::spawn_blocking(move || {
+        let mut n = 0;
+        while !over.load(Ordering::SeqCst) {
+            n += 1;
+            // As quick as git can: it writes the index and does nothing else.
+            git(&root, &["update-index", "--force-write-index"]);
+        }
+        n
+    });
+    for i in 0..40 {
+        let status = super::super::git::read_git_status(&f.place.root, |_| true).await;
+        let s = status
+            .unwrap()
+            .unwrap_or_else(|| panic!("{i}: no repository"));
+        assert_eq!(s.modified, 0, "{i}: {s:?}");
+    }
+    stop.store(true, Ordering::SeqCst);
+    assert!(busy.await.unwrap() > 20, "nothing went on meanwhile");
+}
+
 /// Commits, and git tidying up after them, while the list is read again and again. It is always
 /// a true one: on this branch, with a commit, and nothing changed that wasn't.
 #[tokio::test(flavor = "multi_thread")]
