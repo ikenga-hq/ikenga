@@ -232,6 +232,21 @@ async fn reading_while_git_commits_and_packs_is_never_wrong() {
     assert!(busy.await.unwrap() > 1, "nothing went on meanwhile");
 }
 
+/// As long as before and written in the same second as the commit: only the time of the index
+/// says that git has to look into the file, and what git is given here is a copy of it.
+#[tokio::test]
+async fn a_change_in_the_second_of_the_commit_is_seen() {
+    for i in 0..8 {
+        let f = Fix::new(&[("a.txt", "one\ntwo\n")]);
+        f.write("a.txt", "1ne\ntwo\n");
+        // Well into the next second, where a copy with a time of its own would mislead.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        assert_eq!(f.view().await.files.len(), 1, "{i}: not listed");
+        let marks = super::super::git::read_git_status(&f.place.root, |_| true).await;
+        assert_eq!(marks.unwrap().unwrap().modified, 1, "{i}: no mark");
+    }
+}
+
 /// The index is replaced again and again: at no look is a file of the project new or deleted.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_index_that_is_just_being_replaced_is_never_taken_for_none() {
