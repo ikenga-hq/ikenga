@@ -1,3 +1,4 @@
+import { type ReactNode, useEffect } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,11 +17,18 @@ vi.mock('@/lib/tauri-cmd', () => ({
 }));
 vi.mock('react-pdf', () => ({
 	pdfjs: { GlobalWorkerOptions: {} },
-	Document: () => null,
+	Document: function Document(p: { onLoadSuccess: (pdf: object) => void; children: ReactNode }) {
+		// biome-ignore lint/correctness/useExhaustiveDependencies: once, as a file opens once
+		useEffect(() => {
+			const getPage = async () => ({ getViewport: () => ({ width: 100, height: 100 }) });
+			p.onLoadSuccess({ numPages: 1, getPage });
+		}, []);
+		return p.children;
+	},
 	Page: () => null,
 }));
 
-import { markMatches, PdfView } from './pdf-view';
+import { PdfView } from './pdf-view';
 
 beforeEach(() => host.downloadFile.mockClear());
 afterEach(cleanup);
@@ -32,15 +40,4 @@ describe('PdfView — download', () => {
 		expect(host.downloadFile).toHaveBeenCalledTimes(1);
 		expect(host.downloadFile).toHaveBeenCalledWith('/srv/home/deliverables/report.pdf');
 	});
-});
-
-it('marks what is looked for, and the document’s text stays text', () => {
-	expect(markMatches('Lagos, lagos & co', 'LAGOS')).toBe(
-		'<mark>Lagos</mark>, <mark>lagos</mark> &amp; co'
-	);
-	expect(markMatches('a <img src="https://e.example/"> b', 'img')).toBe(
-		'a &lt;<mark>img</mark> src=&quot;https://e.example/&quot;&gt; b'
-	);
-	expect(markMatches('<b>', '<b>')).toBe('<mark>&lt;b&gt;</mark>');
-	expect(markMatches('a.b', '.')).toBe('a<mark>.</mark>b');
 });

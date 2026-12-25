@@ -133,6 +133,6 @@ test('other links, and other ways of clicking, do nothing', async ({ page }) => 
 test('a link inside the document goes to its page', async ({ page }) => {
 	const { gone, click } = await open(page, { 600: '/Dest [5 0 R /XYZ 0 700 0]' });
 	await click(600);
-	await expect(page.getByText('3 / 3')).toBeVisible();
+	await expect(page.getByLabel('Page number')).toHaveValue('3');
 	expect(gone).toEqual([]);
 });

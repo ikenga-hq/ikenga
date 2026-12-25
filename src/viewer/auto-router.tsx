@@ -7,7 +7,8 @@ import {
 	type ShareSelection,
 } from '@/lib/transport';
 import { FolderRefused } from '@/components/folder-refused';
-import { CannotPreviewPlate } from './chrome/cannot-preview-plate';
+import { CannotShow } from './chrome/file-problem';
+import { ViewOnly } from './chrome/view-only';
 import { mimeFromExt, resolveMime } from './lib/mime';
 import { basename } from './lib/path';
 import { useFolderRefused } from './lib/folder-refused';
@@ -74,10 +75,7 @@ export function isUnsupportedImage(path: string): boolean {
 
 export function UnsupportedImageView({ path }: { path: string }) {
 	return (
-		<CannotPreviewPlate
-			path={path}
-			reason="HEIC, HEIF and TIFF images can't be previewed here. Download the file to open it in another app."
-		/>
+		<CannotShow path={path} title="Ikenga can’t show HEIC and TIFF pictures" text={null} />
 	);
 }
 
@@ -89,9 +87,10 @@ export function isUnsupportedOffice(path: string): boolean {
 
 export function UnsupportedOfficeView({ path }: { path: string }) {
 	return (
-		<CannotPreviewPlate
+		<CannotShow
 			path={path}
-			reason="Word 97-2003 (.doc), PowerPoint and OpenDocument text files can't be previewed here. Download the file to open it in another app."
+			title="Ikenga can’t show this kind of document"
+			text="Of Word it shows .docx, not the older .doc. PowerPoint and OpenDocument aren’t shown."
 		/>
 	);
 }
@@ -138,6 +137,8 @@ export function pickRenderer(mime: string, path: string): Renderer {
 		return CodeView;
 	return UnknownView;
 }
+
+const EDITABLE: ReadonlySet<unknown> = new Set([MarkdownView, CodeView, JsonView, CsvView]);
 
 /** Auto-router that dispatches to the right renderer for `path`. Hybrid MIME
  * detection (sync extension lookup → fs_mime fallback) keeps the first paint
@@ -205,12 +206,13 @@ export function ViewerRouter({
 	const Renderer = pickRenderer(mime, path);
 	// A read-only share member gets the plain rendered view: no Edit, no toolbar.
 	const canEdit = Boolean(editable) && !isReadOnlyShare();
+	const viewOnly = Boolean(editable) && !canEdit && EDITABLE.has(Renderer);
 
 	// Suspense fence for the lazy-loaded heavyweights (code/pdf/xlsx).
 	// Eager renderers wrap through it cleanly — Suspense is a no-op when
 	// nothing inside it suspends. HtmlFrame gets paneId so it can register
 	// with iyke; other renderers don't need it.
-	const body = (
+	const shown = (
 		<Suspense fallback={<RendererLoading />}>
 			{Renderer === HtmlFrame ? (
 				<HtmlFrame path={path} paneId={paneId} chromeless={chromeless} unsaved={unsaved} />
@@ -226,6 +228,14 @@ export function ViewerRouter({
 				<Renderer path={path} />
 			)}
 		</Suspense>
+	);
+	const body = viewOnly ? (
+		<div className="flex h-full flex-col">
+			<div className="min-h-0 flex-1">{shown}</div>
+			<ViewOnly />
+		</div>
+	) : (
+		shown
 	);
 
 	if (chromeless) {

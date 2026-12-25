@@ -5,10 +5,14 @@ import { makeImageResolver, type ImageResolver } from './markdown-assets';
 
 /**
  * Mount the document's folder on the viewer server while `enabled`, and return
- * a resolver for relative image sources. Same URL shapes as the HTML viewer:
+ * a resolver for image sources (always one: it also holds back what is `outside`). Same URL shapes as the HTML viewer:
  * the page origin in a browser session, localhost:<viewer port> on desktop.
  */
-export function useDocAssetResolver(path: string, enabled: boolean): ImageResolver | undefined {
+export function useDocAssetResolver(
+	path: string,
+	enabled: boolean,
+	outside: boolean
+): ImageResolver {
 	const [base, setBase] = useState<string | null>(null);
 
 	useEffect(() => {
@@ -40,5 +44,5 @@ export function useDocAssetResolver(path: string, enabled: boolean): ImageResolv
 	}, [path, enabled]);
 
 	// Stable identity: Markdown rebuilds its components when the resolver changes.
-	return useMemo(() => (enabled ? makeImageResolver(base) : undefined), [enabled, base]);
+	return useMemo(() => makeImageResolver(base, outside), [base, outside]);
 }

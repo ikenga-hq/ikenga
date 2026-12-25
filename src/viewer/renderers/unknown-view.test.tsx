@@ -38,16 +38,16 @@ afterEach(cleanup);
 describe('UnknownView — size', () => {
 	it('learns the size from a stat and never reads the file', async () => {
 		render(<UnknownView path="/home/u/big.docx" />);
-		await screen.findByText(/application\/zip · 3 B/);
+		await screen.findByText('It is 3 B.');
 		expect(rpc.fsStat).toHaveBeenCalledWith('/home/u/big.docx');
 		expect(rpc.fsRead).not.toHaveBeenCalled();
 	});
 });
 
-describe('UnknownView — open in default app', () => {
+describe('UnknownView — open in another app', () => {
 	it('desktop: hands the path to the OS opener', async () => {
 		render(<UnknownView path="/home/u/a.zip" />);
-		fireEvent.click(screen.getByRole('button', { name: 'Open in default app' }));
+		fireEvent.click(screen.getByRole('button', { name: 'Open in another app' }));
 		expect(host.openLocalPath).toHaveBeenCalledWith('/home/u/a.zip', { kind: 'file' });
 	});
 
@@ -64,7 +64,7 @@ describe('UnknownView — open in default app', () => {
 	it('reports a failed open with a toast', async () => {
 		host.openLocalPath.mockRejectedValue(new Error('no such file'));
 		render(<UnknownView path="/srv/gone.zip" />);
-		fireEvent.click(screen.getByRole('button', { name: 'Open in default app' }));
+		fireEvent.click(screen.getByRole('button', { name: 'Open in another app' }));
 		await waitFor(() =>
 			expect(useToastStore.getState().queue[0]?.label).toBe('Could not open gone.zip: no such file')
 		);

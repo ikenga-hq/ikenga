@@ -1,0 +1,13 @@
+/* What is found in a PDF. The words themselves are in the picture underneath. */
+.textLayer mark {
+	color: transparent;
+	background: rgb(255 214 0 / 45%);
+	border-radius: 2px;
+}
+.textLayer mark[data-now] {
+	background: rgb(255 140 0 / 45%);
+	outline: 2px solid #b34700;
+}
+.annotationLayer a[data-url]:focus-visible {
+	outline: 2px solid #b34700;
+}

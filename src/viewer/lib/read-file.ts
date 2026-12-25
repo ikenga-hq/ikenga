@@ -4,7 +4,9 @@
 
 import { fsRead } from '@/lib/tauri-cmd';
 
-type FileBytes = Awaited<ReturnType<typeof fsRead>>;
+type FileBytes = Omit<Awaited<ReturnType<typeof fsRead>>, 'bytes'> & {
+	bytes: number[] | Uint8Array;
+};
 
 const lent = new Map<string, () => Promise<FileBytes>>();
 

@@ -1,4 +1,4 @@
-import { AlertCircle, ExternalLink, Loader2, Pencil } from 'lucide-react';
+import { ExternalLink, Pencil } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
 	DropdownMenu,
@@ -16,8 +16,10 @@ import { isEditingPath, useEditingStore } from '@/lib/editing/editing-store';
 import { registerIykeIframe } from '@/lib/iyke/iframe-registry';
 import { findLeaf } from '@/lib/panes/pane-reducer';
 import { usePaneStore } from '@/lib/panes/pane-store';
+import { splitPath } from '@/lib/paths/spelling';
 import {
 	fsListenWatch,
+	allowFetch,
 	fsRead,
 	fsUnwatch,
 	fsWatch,
@@ -29,9 +31,10 @@ import {
 import { CommentCard } from '@/shell/artifact-studio/comment-card';
 import type { PickResult } from '@/shell/artifact-studio/pick-result';
 import { resolveMenuItems } from '@/shell/menu/resolve';
-import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
+import { FileProblem } from '../chrome/file-problem';
+import { Opening } from '../chrome/opening';
+import { problemOf } from '../lib/file-problem';
 import { encodeUrlPath } from '../lib/path';
-import { isPreviewTooLarge } from '../lib/preview-cap';
 import { type Unsaved, useUnsavedPage } from '../lib/unsaved-page';
 import { mountViewerRoot } from '../lib/viewer-root';
 
@@ -87,7 +90,10 @@ function LocalHtmlFrame({ path, paneId, chromeless, unsaved }: HtmlFrameProps) {
 		| { kind: 'error'; message: string }
 	>({ kind: 'loading' });
 	const iframeRef = useRef<HTMLIFrameElement | null>(null);
+	const [turn, setTurn] = useState(0);
+	const retry = useCallback(() => setTurn((n) => n + 1), []);
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `turn` opens it again
 	useEffect(() => {
 		let cancelled = false;
 		let handle: ViewerHandle | null = null;
@@ -134,7 +140,7 @@ function LocalHtmlFrame({ path, paneId, chromeless, unsaved }: HtmlFrameProps) {
 				void viewerStop(handle.token);
 			}
 		};
-	}, [path]);
+	}, [path, turn]);
 
 	const page = useUnsavedPage(path, unsaved);
 	const { active, again } = page;
@@ -185,9 +191,7 @@ function LocalHtmlFrame({ path, paneId, chromeless, unsaved }: HtmlFrameProps) {
 
 		void (async () => {
 			try {
-				const slash = path.lastIndexOf('/');
-				const parent = slash > 0 ? path.slice(0, slash) : path;
-				const id = await fsWatch(parent);
+				const id = await fsWatch(splitPath(path).dir);
 				if (cancelled) {
 					void fsUnwatch(id);
 					return;
@@ -376,23 +380,23 @@ function LocalHtmlFrame({ path, paneId, chromeless, unsaved }: HtmlFrameProps) {
 	}, [paneId, view, postToChild]);
 
 	if (state.kind === 'error') {
-		if (isPreviewTooLarge(state.message)) {
-			return <CannotPreviewPlate path={path} message={state.message} />;
-		}
 		return (
-			<div className="flex h-full items-start justify-center p-6 text-xs text-destructive">
-				<AlertCircle className="mr-2 mt-0.5 h-4 w-4 shrink-0" />
-				<span className="break-all">{state.message}</span>
-			</div>
+			<FileProblem
+				path={path}
+				problem={problemOf(state.message)}
+				onRetry={retry}
+				onOpen={
+					problemOf(state.message).kind === 'online-only'
+						? () => {
+								allowFetch(path);
+								retry();
+							}
+						: undefined
+				}
+			/>
 		);
 	}
-	if (!view) {
-		return (
-			<div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-				<Loader2 className="mr-2 h-4 w-4 animate-spin" /> Spinning up viewer…
-			</div>
-		);
-	}
+	if (!view) return <Opening path={path} />;
 	const { src } = view;
 	return (
 		<div className="flex h-full flex-col">

@@ -4,7 +4,7 @@
 // Uses WP-43's `OfflineState` (src/components/states/) per the WP-44 brief
 // ("loading/empty/error inside the viewer use WP-43's components"). Its type
 // enforces exactly one `action` — the mock shows two buttons (Restart /
-// "Open in default app"); the secondary one rides below the state component
+// "Open in another app"); the secondary one rides below the state component
 // instead of inside its single-action prop.
 
 import { CloudOff } from 'lucide-react';
@@ -30,11 +30,11 @@ export function ArtifactStoppedPlate({ path, onRestart }: ArtifactStoppedPlatePr
 			<button
 				type="button"
 				className="text-xs text-muted-foreground underline-offset-2 hover:underline"
-				// Matches `unknown-view.tsx`'s own "Open in default app". The OS
+				// Matches `unknown-view.tsx`'s own "Open in another app". The OS
 				// opens the path on desktop; a browser session downloads the file.
 				onClick={() => void downloadWithFeedback(path)}
 			>
-				{isBrowserHost() ? 'Download file' : 'Open in default app'}
+				{isBrowserHost() ? 'Download file' : 'Open in another app'}
 			</button>
 		</div>
 	);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-	jsonPosition,
+	asSentence,
 	validateJson,
 	validateJsonLines,
 	validateToml,
@@ -16,6 +16,10 @@ describe('validationKindFor / validatorFor', () => {
 		expect(validationKindFor('/a/b.yml')).toBe('yaml');
 		expect(validationKindFor('/a/b.yaml')).toBe('yaml');
 		expect(validationKindFor('/a/b.toml')).toBe('toml');
+		for (const p of ['/a/tsconfig.build.json', 'C:\\a\\.vscode\\settings.json', '/a/x.jsonc']) {
+			expect(validationKindFor(p)).toBe('settings');
+		}
+		expect(validationKindFor('/a/tsconfig/b.json')).toBe('json');
 		expect(validationKindFor('/a/b.json5')).toBe('unvalidated');
 		expect(validationKindFor('/a/b.csv')).toBe('none');
 		expect(validationKindFor('/a/b.ts')).toBe('none');
@@ -34,24 +38,17 @@ describe('JSON', () => {
 		expect(validateJson('{"a": [1, 2]}')).toEqual({ ok: true });
 	});
 
-	it('rejects invalid JSON with the parse error', () => {
-		const r = validateJson('{"a": 1,\n "b": }');
-		expect(r.ok).toBe(false);
-		if (r.ok) return;
-		expect(r.message).toMatch(/^Invalid JSON: /);
+	it('says which line is wrong and what it needs', () => {
+		const r = validateJson('{"a": 1\n "b": 2}');
+		expect(r).toEqual({ ok: false, format: 'JSON', message: 'line 1 needs a comma at its end', line: 1, col: 8 });
+		expect(!r.ok && asSentence(r.message)).toBe('Line 1 needs a comma at its end.');
 	});
 
-	it('derives line/col from a V8 position', () => {
-		expect(jsonPosition('Unexpected token } in JSON at position 9', '{"a": 1,\n}')).toEqual({
-			line: 2,
-			col: 1,
-		});
-		expect(jsonPosition('… in JSON at position 7 (line 1 column 8)', 'x')).toEqual({
-			line: 1,
-			col: 8,
-		});
-		// WebKit gives no position: message only.
-		expect(jsonPosition("JSON Parse error: Expected '}'", '{')).toEqual({});
+	it('settings can be saved with their comments, and not when they are broken', async () => {
+		const check = validatorFor('/a/tsconfig.json');
+		expect(await check?.('{\n// strict\n"a": true,\n}')).toEqual({ ok: true });
+		expect(await check?.('{\n// strict\n"a": tru\n}')).toMatchObject({ ok: false, line: 3 });
+		expect(await validatorFor('/a/b.json')?.('{\n// strict\n"a": true}')).toMatchObject({ line: 2 });
 	});
 });
 
@@ -82,8 +79,9 @@ describe('YAML', () => {
 		const r = await validateYaml('a: 1\n---\nb: [1, 2\nc: 3\n');
 		expect(r.ok).toBe(false);
 		if (r.ok) return;
-		expect(r.message).toMatch(/^Invalid YAML: /);
-		expect(r.message).not.toContain('\n');
+		expect(r.message).toBe(`line ${r.line} isn’t right`);
+		expect(r.detail).toBeTruthy();
+		expect(r.detail).not.toContain('\n');
 		expect(r.line).toBeGreaterThanOrEqual(3);
 		expect(r.col).toBeGreaterThanOrEqual(1);
 	});
@@ -98,7 +96,8 @@ describe('TOML', () => {
 		const r = await validateToml('a = 1\nb = [1,\nc');
 		expect(r.ok).toBe(false);
 		if (r.ok) return;
-		expect(r.message).toMatch(/^Invalid TOML: /);
+		expect(r.message).toBe('line 3 isn’t right');
+		expect(r.detail).toBeTruthy();
 		expect(r.line).toBe(3);
 		expect(r.col).toBe(1);
 	});

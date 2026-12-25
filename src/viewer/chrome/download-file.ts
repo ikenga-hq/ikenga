@@ -9,9 +9,9 @@ import { isBrowserHost } from '@/lib/transport';
 import { downloadFile } from '@/lib/transport/fs-download';
 import { basename } from '../lib/path';
 
-/** Browser: "Download". Desktop: the control keeps its "Open in default app" label. */
+/** What the control does: a browser saves the file, the app hands it to another one. */
 export function downloadLabel(): string {
-	return isBrowserHost() ? 'Download' : 'Open in default app';
+	return isBrowserHost() ? 'Download' : 'Open in another app';
 }
 
 /** Run the download for `path`; a failure is a toast, never a throw. Resolves true on success. */

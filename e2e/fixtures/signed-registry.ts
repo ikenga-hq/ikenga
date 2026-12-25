@@ -90,8 +90,14 @@ export async function installSignedRegistry(
 			: route.fulfill({ contentType: 'application/json', headers: CORS, body });
 	});
 	await page.route('**/assets/*.js', async (route) => {
-		const res = await route.fetch();
-		const js = await res.text();
-		await route.fulfill({ response: res, body: js.replaceAll(REGISTRY_PUBKEY, pub) });
+		try {
+			const res = await route.fetch();
+			const js = await res.text();
+			await route.fulfill({ response: res, body: js.replaceAll(REGISTRY_PUBKEY, pub) });
+		} catch (e) {
+			// A test can be over while a part is still loading. That is no failure of it;
+			// anything else is.
+			if (!/Test ended|has been closed/.test(String(e))) throw e;
+		}
 	});
 }
