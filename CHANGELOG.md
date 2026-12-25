@@ -1,5 +1,20 @@
 # ikenga-desktop
 
+## 0.41.0
+
+### Minor Changes
+
+- 2cca33a: On Windows, you can now commit in the Changes tab, undo the last commit, and start tracking a folder with git. Your project's hooks run as in a terminal, and stopping a commit ends all they started. If your commits are signed with an ssh key that has a passphrase, you are asked for it in a window.
+
+  On every system, a commit that an ssh key couldn't sign now says so, and what to do.
+- 2cca33a: On Windows, changes can now be staged, reverted and undone in the Changes tab, and an earlier version of a file can be put back. Before a revert, a full copy of each file is kept. A file that is open in another program is named, and nothing is changed until it is closed there. If Ikenga or the computer stops in the middle of a revert, Changes offers to put the files back.
+
+### Patch Changes
+
+- 2cca33a: When git left a lock file behind, Changes said that someone else had committed at the same moment. It now names the file and says when it can be deleted.
+
+  While a commit runs and nothing is printed for a while, Changes says that a program may be asking something in a window of its own. It also says beforehand when a project has hooks that run at a commit.
+
 ## 0.40.0
 
 ### Minor Changes
