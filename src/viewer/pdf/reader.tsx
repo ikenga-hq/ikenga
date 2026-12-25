@@ -14,7 +14,17 @@ import {
 	useState,
 } from 'react';
 import { type Document, Page } from 'react-pdf';
-import { ChevronDown, ChevronUp, Download, Loader2, Minus, MoveHorizontal, Plus, Search, X } from 'lucide-react';
+import {
+	ChevronDown,
+	ChevronUp,
+	Download,
+	Loader2,
+	Minus,
+	MoveHorizontal,
+	Plus,
+	Search,
+	X,
+} from 'lucide-react';
 import { IconButton } from '@/components/ui/icon-button';
 import { downloadLabel, useDownloadFile } from '../chrome/download-file';
 import { type Match, MOST, markParts } from './find';
@@ -32,11 +42,14 @@ export function Reader({
 	path,
 	pdf,
 	goTo,
+	guessed,
 }: {
 	path: string;
 	pdf: PdfFile;
 	/** Set here: links inside the file lead to it. */
 	goTo: RefObject<GoTo | undefined>;
+	/** Some of its text is drawn without knowing which signs it means. */
+	guessed: boolean;
 }) {
 	const pages = pdf.numPages;
 	const box = useRef<HTMLDivElement>(null);
@@ -167,19 +180,29 @@ export function Reader({
 		[goToPoint]
 	);
 	goTo.current = ({ dest, pageNumber }) => {
-		const [, how, a, b] = (Array.isArray(dest) ? dest : []) as [unknown, { name?: string }?, unknown?, unknown?];
+		const [, how, a, b] = (Array.isArray(dest) ? dest : []) as [
+			unknown,
+			{ name?: string }?,
+			unknown?,
+			unknown?,
+		];
 		const y = how?.name === 'XYZ' ? b : how?.name === 'FitH' || how?.name === 'FitBH' ? a : null;
 		void show(pageNumber, null, typeof y === 'number' ? y : null);
 	};
 
-	const { find, step, stop } = useFind(pdf, words, useCallback(() => page.current, []));
+	const { find, step, stop } = useFind(
+		pdf,
+		words,
+		useCallback(() => page.current, [])
+	);
 	const match: Match | undefined = find.matches[find.at];
 	useEffect(() => {
 		if (match) void show(match.page, match.x, match.y);
 	}, [match, show]);
 
 	const zoomBy = (by: 1 | -1) => {
-		const next = by === 1 ? STEPS.find((s) => s > scale + 0.001) : STEPS.findLast((s) => s < scale - 0.001);
+		const next =
+			by === 1 ? STEPS.find((s) => s > scale + 0.001) : STEPS.findLast((s) => s < scale - 0.001);
 		if (next !== undefined) setZoom(next);
 	};
 
@@ -217,7 +240,11 @@ export function Reader({
 	};
 
 	const list: number[] = [];
-	for (let n = Math.max(1, Math.min(from, drawn[0])); n <= Math.min(pages, Math.max(to, drawn[1])); n++) {
+	for (
+		let n = Math.max(1, Math.min(from, drawn[0]));
+		n <= Math.min(pages, Math.max(to, drawn[1]));
+		n++
+	) {
 		if ((n >= from && n <= to) || (n >= drawn[0] && n <= drawn[1])) list.push(n);
 	}
 
@@ -244,7 +271,11 @@ export function Reader({
 				>
 					<Plus aria-hidden className="h-3.5 w-3.5" />
 				</IconButton>
-				<IconButton aria-label="Fit to the width" active={zoom === null} onClick={() => setZoom(null)}>
+				<IconButton
+					aria-label="Fit to the width"
+					active={zoom === null}
+					onClick={() => setZoom(null)}
+				>
 					<MoveHorizontal aria-hidden className="h-3.5 w-3.5" />
 				</IconButton>
 				<IconButton
@@ -260,7 +291,23 @@ export function Reader({
 					)}
 				</IconButton>
 			</div>
-			<FindBar input={input} words={words} onWords={setWords} find={find} pages={pages} step={step} stop={stop} />
+			<FindBar
+				input={input}
+				words={words}
+				onWords={setWords}
+				find={find}
+				pages={pages}
+				step={step}
+				stop={stop}
+			/>
+			{guessed && (
+				<p
+					role="status"
+					className="shrink-0 border-b border-border px-3 py-1.5 text-xs text-muted-foreground"
+				>
+					Some characters may be wrong. Open it in another app to be sure.
+				</p>
+			)}
 			<div
 				ref={box}
 				role="document"
@@ -276,7 +323,10 @@ export function Reader({
 				}}
 				className="min-h-0 flex-1 overflow-auto bg-muted/40 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
 			>
-				<div className="relative mx-auto" style={{ height: layout.height, width: layout.width, minWidth: '100%' }}>
+				<div
+					className="relative mx-auto"
+					style={{ height: layout.height, width: layout.width, minWidth: '100%' }}
+				>
 					{known &&
 						list.map((n) => {
 							const size = sizes.get(n) ?? sizes.get(1) ?? { width: 612, height: 792 };
@@ -293,7 +343,14 @@ export function Reader({
 									}}
 								>
 									{n >= drawn[0] && n <= drawn[1] && (
-										<OnePage n={n} size={size} scale={scale} matches={find.matches} match={match} learn={learn} />
+										<OnePage
+											n={n}
+											size={size}
+											scale={scale}
+											matches={find.matches}
+											match={match}
+											learn={learn}
+										/>
 									)}
 								</div>
 							);
@@ -329,6 +386,7 @@ function OnePage({
 	learn: (page: number, size: Size) => void;
 }) {
 	const [bad, setBad] = useState(false);
+	const [missing, setMissing] = useState(false);
 	const here = useMemo(() => {
 		const items = new Map<number, { from: number; to: number; now: boolean }[]>();
 		// They are in the order of the pages.
@@ -360,27 +418,56 @@ function OnePage({
 	const ratio = Math.min(devicePixelRatio || 1, Math.sqrt(MOST_DOTS / dots));
 	if (bad) return <Note>Page {n} can’t be shown.</Note>;
 	return (
-		<Page
-			pageNumber={n}
-			scale={scale}
-			devicePixelRatio={ratio}
-			renderAnnotationLayer
-			renderTextLayer
-			customTextRenderer={marks}
-			onLoadSuccess={(p) => learn(n, { width: p.originalWidth, height: p.originalHeight })}
-			onLoadError={() => setBad(true)}
-			onRenderError={() => setBad(true)}
-			loading={null}
-			error={null}
-		/>
+		<>
+			<Page
+				pageNumber={n}
+				scale={scale}
+				devicePixelRatio={ratio}
+				renderAnnotationLayer
+				renderTextLayer
+				customTextRenderer={marks}
+				onLoadSuccess={(p) => learn(n, { width: p.originalWidth, height: p.originalHeight })}
+				onLoadError={() => setBad(true)}
+				onRenderError={() => setBad(true)}
+				onRenderSuccess={(p) => setMissing(lacksPicture(p))}
+				loading={null}
+				error={null}
+			/>
+			{missing && (
+				<p
+					role="status"
+					className="absolute inset-x-0 top-0 z-10 border-b border-neutral-300 bg-white px-4 py-2 text-[13px] text-neutral-700"
+				>
+					A picture on this page can’t be shown. Open the file in another app to see it.
+				</p>
+			)}
+		</>
 	);
+}
+
+/** pdf.js leaves out a picture it can't read, and only says so in its log. */
+export function lacksPicture(page: { objs: unknown; commonObjs: unknown }): boolean {
+	return [page.objs, page.commonObjs].some((all) => {
+		for (const [id, got] of all as Iterable<[string, unknown]>) {
+			if (/(^|_)img_/.test(id) && got === null) return true;
+		}
+		return false;
+	});
 }
 
 const Note = ({ children }: { children: ReactNode }) => (
 	<p className="p-4 text-[13px] text-neutral-600">{children}</p>
 );
 
-function PageNumber({ now, pages, onGo }: { now: number; pages: number; onGo: (n: number) => void }) {
+function PageNumber({
+	now,
+	pages,
+	onGo,
+}: {
+	now: number;
+	pages: number;
+	onGo: (n: number) => void;
+}) {
 	const [typed, setTyped] = useState<string | null>(null);
 	const done = () => {
 		const n = Number.parseInt(typed ?? '', 10);
@@ -410,19 +497,22 @@ function PageNumber({ now, pages, onGo }: { now: number; pages: number; onGo: (n
 	);
 }
 
-function said(find: Find, pages: number): string {
+/** What the search says of itself. */
+export function said(find: Find, pages: number): string {
 	const n = find.matches.length;
 	const many = n >= MOST ? `the first ${MOST.toLocaleString()}` : n.toLocaleString();
-	const at = (find.at + 1).toLocaleString();
+	// No place yet: what is found so far is all before the page one is on.
+	const count = find.at === -1 ? many : `${(find.at + 1).toLocaleString()} of ${many}`;
+	const page = find.pages.toLocaleString();
 	switch (find.state) {
 		case 'idle':
 			return '';
 		case 'looking':
-			return `${n > 0 ? `${at || 1} of ${many} so far` : 'Looking'}, page ${find.pages.toLocaleString()} of ${pages.toLocaleString()}`;
+			return `${n > 0 ? `${count} so far` : 'Looking'}, page ${page} of ${pages.toLocaleString()}`;
 		case 'stopped':
-			return `${n > 0 ? `${at} of ${many}` : 'Nothing found'} up to page ${find.pages.toLocaleString()}`;
+			return `${n > 0 ? count : 'Nothing found'} up to page ${page}`;
 		default:
-			if (n > 0) return `${at} of ${many}`;
+			if (n > 0) return count;
 			return find.text ? 'Not found' : 'No text to find: the pages are pictures';
 	}
 }

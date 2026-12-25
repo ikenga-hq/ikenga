@@ -41,7 +41,11 @@ function foldSign(sign: string): string {
 
 /** Walks the text as it is read: runs of space are one, a line's end is a space, and a
  *  word broken over two lines is whole again. */
-function walk(pieces: (Piece | null)[], add: (sign: string, item: number, from: number, to: number) => void, drop: () => void) {
+function walk(
+	pieces: (Piece | null)[],
+	add: (sign: string, item: number, from: number, to: number) => void,
+	drop: () => void
+) {
 	let last = ' ';
 	let before = '';
 	let broken = false;
@@ -174,7 +178,10 @@ const ENTITIES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;
 const escapeHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ENTITIES[c]);
 
 /** A piece with parts of it marked, as HTML: the text itself is only ever text. */
-export function markParts(text: string, parts: { from: number; to: number; now: boolean }[]): string {
+export function markParts(
+	text: string,
+	parts: { from: number; to: number; now: boolean }[]
+): string {
 	let out = '';
 	let at = 0;
 	for (const p of parts) {

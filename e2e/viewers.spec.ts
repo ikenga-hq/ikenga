@@ -615,3 +615,60 @@ test('a list of a hundred thousand is drawn in parts', async ({ page }) => {
 	await more.press('Enter');
 	await expect(page.getByRole('button', { name: '"999"' })).toBeAttached();
 });
+
+/** A page with a JPEG 2000 picture, and Chinese text that brings no font. */
+function scan(picture: Buffer): Buffer {
+	const body =
+		'BT /F2 24 Tf 40 300 Td <4E2D6587> Tj ET BT /F1 24 Tf 40 200 Td (plain text) Tj ET q 500 0 0 250 40 400 cm /I Do Q';
+	const objects: (string | Buffer)[] = [
+		'<< /Type /Catalog /Pages 2 0 R >>',
+		'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+		'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> /Font << /F1 6 0 R /F2 7 0 R >> >> >>',
+		`<< /Length ${body.length} >>\nstream\n${body}\nendstream`,
+		Buffer.concat([
+			Buffer.from(
+				`<< /Type /XObject /Subtype /Image /Width 40 /Height 20 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode /Length ${picture.length} >>\nstream\n`
+			),
+			picture,
+			Buffer.from('\nendstream'),
+		]),
+		'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+		'<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-H /DescendantFonts [8 0 R] >>',
+		'<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> /FontDescriptor 9 0 R >>',
+		'<< /Type /FontDescriptor /FontName /STSong-Light /Flags 6 /FontBBox [-25 -254 1000 880] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 93 >>',
+	];
+	let out = Buffer.from('%PDF-1.5\n');
+	let from = '';
+	objects.forEach((o, i) => {
+		from += `${String(out.length).padStart(10, '0')} 00000 n \n`;
+		out = Buffer.concat([out, Buffer.from(`${i + 1} 0 obj\n`), Buffer.from(o), Buffer.from('\nendobj\n')]);
+	});
+	const end = `xref\n0 10\n0000000000 65535 f \n${from}trailer << /Size 10 /Root 1 0 R >>\nstartxref\n${out.length}\n%%EOF`;
+	return Buffer.concat([out, Buffer.from(end)]);
+}
+/** 40 by 20, all red. */
+const JP2 = Buffer.from('AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAFAAAACgAAwcHAAAAAAAPY29scgEAAAAAABAAAACyanAyY/9P/1EALwAAAAAAKAAAABQAAAAAAAAAAAAAACgAAAAUAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAAQEBAAB/1wAEEBASEhQSEhQSEhQSEhQ/2QAJQABQ3JlYXRlZCBieSBPcGVuSlBFRyB2ZXJzaW9uIDIuNS40/5AACgAAAAAALgAB/5PPtBQB2E5bgd+AGAiOD9+AGAiOD4CAgICAgICAgICAgP/Z', 'base64');
+
+test('a scan in JPEG 2000 shows; what can’t be shown is said', async ({ page }) => {
+	const mime = 'application/pdf';
+	await open(page, 'scan.pdf', scan(JP2), mime);
+	const canvas = page.locator('[data-page="1"] canvas');
+	const middle = () =>
+		canvas.evaluate((c: HTMLCanvasElement) => {
+			const at = [c.width * 0.4, c.height * 0.33] as const;
+			return [...(c.getContext('2d')?.getImageData(...at, 1, 1).data ?? [])].slice(0, 3);
+		});
+	await expect.poll(middle, { timeout: 30_000 }).toEqual([254, 0, 0]);
+	const lost = page.getByText('A picture on this page can’t be shown.');
+	await expect(lost).toHaveCount(0);
+	await expect(page.getByText('Some characters may be wrong.')).toBeVisible();
+
+	const broken = Buffer.from(JP2);
+	broken.fill(0, 90);
+	await open(page, 'broken.pdf', scan(broken), mime);
+	await expect(lost).toBeVisible({ timeout: 30_000 });
+	await open(page, 'plain.pdf', pdf('plain'), mime);
+	await expect(page.locator('.textLayer')).toContainText('plain', { timeout: 30_000 });
+	await expect(lost).toHaveCount(0);
+	await expect(page.getByText('Some characters may be wrong.')).toHaveCount(0);
+});

@@ -34,7 +34,9 @@ export function Password({
 			className="flex h-full flex-col items-start justify-center gap-3 overflow-auto p-4"
 		>
 			<div className="flex max-w-prose flex-col gap-1">
-				<h2 className="text-[13px] font-medium text-foreground">This file is locked with a password</h2>
+				<h2 className="text-[13px] font-medium text-foreground">
+					This file is locked with a password
+				</h2>
 				<p className="text-[13px] text-muted-foreground">Ikenga doesn’t keep it.</p>
 			</div>
 			<form onSubmit={submit} autoComplete="off" className="flex w-full flex-col gap-2">

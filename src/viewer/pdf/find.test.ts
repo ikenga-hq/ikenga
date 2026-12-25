@@ -1,7 +1,20 @@
 import { expect, it } from 'vitest';
-import { findAll, lookFor, markParts, matchesOn, MOST, type PageText, type Progress, readPage } from './find';
+import {
+	findAll,
+	lookFor,
+	markParts,
+	matchesOn,
+	MOST,
+	type PageText,
+	type Progress,
+	readPage,
+} from './find';
 
-const piece = (str: string, hasEOL = false, x = 0, y = 0) => ({ str, hasEOL, transform: [1, 0, 0, 1, x, y] });
+const piece = (str: string, hasEOL = false, x = 0, y = 0) => ({
+	str,
+	hasEOL,
+	transform: [1, 0, 0, 1, x, y],
+});
 const page = (...pieces: object[]) => readPage(pieces);
 /** What is found, as the parts of the pieces. */
 function found(text: PageText, words: string): string[] {
@@ -21,7 +34,15 @@ it('finds without case and accents, and marks the signs that are there', () => {
 });
 
 it('finds across pieces and lines, and words that a line’s end broke', () => {
-	const t = page(piece('Royalty state', false, 40, 700), piece('ment', true), { type: 'x' }, piece('for  La-', true), piece('gos and Port', true), piece('Harcourt, well-', true), piece('Known')); 
+	const t = page(
+		piece('Royalty state', false, 40, 700),
+		piece('ment', true),
+		{ type: 'x' },
+		piece('for  La-', true),
+		piece('gos and Port', true),
+		piece('Harcourt, well-', true),
+		piece('Known')
+	);
 	expect(found(t, 'royalty statement for lagos')).toEqual(['Royalty state|ment|for  La|gos']);
 	expect(found(t, 'port harcourt')).toEqual(['Port|Harcourt']);
 	expect(found(t, 'well-known')).toEqual([]);
@@ -32,16 +53,20 @@ it('finds across pieces and lines, and words that a line’s end broke', () => {
 
 it('signs with a meaning elsewhere are only signs; nothing is nothing', () => {
 	const t = page(piece('a.b (c) [d] $5.00 a*b'));
-	for (const w of ['.', '(c)', '[d]', '$5.00', 'a*b']) expect(found(t, w).length).toBeGreaterThan(0);
+	for (const w of ['.', '(c)', '[d]', '$5.00', 'a*b'])
+		expect(found(t, w).length).toBeGreaterThan(0);
 	expect(found(t, '.')).toHaveLength(2);
 	for (const w of ['', '   ', '\u00ad']) expect(lookFor(w)).toBeNull();
 });
 
 it('the text stays text when it is marked', () => {
 	const text = 'a <img src="x"> & b';
-	expect(markParts(text, [{ from: 3, to: 6, now: false }, { from: 18, to: 19, now: true }])).toBe(
-		'a &lt;<mark>img</mark> src=&quot;x&quot;&gt; &amp; <mark data-now="">b</mark>'
-	);
+	expect(
+		markParts(text, [
+			{ from: 3, to: 6, now: false },
+			{ from: 18, to: 19, now: true },
+		])
+	).toBe('a &lt;<mark>img</mark> src=&quot;x&quot;&gt; &amp; <mark data-now="">b</mark>');
 });
 
 it('goes through all pages, over one that can’t be read, and says how far it is', async () => {
@@ -70,7 +95,13 @@ it('stops when told, and after enough', async () => {
 	expect(read).toBe(5);
 	expect(said).toEqual([]);
 	const many = page(piece('a'.repeat(4000)));
-	await findAll(100, async () => many, lookFor('a') as RegExp, (p) => said.push(p), new AbortController().signal);
+	await findAll(
+		100,
+		async () => many,
+		lookFor('a') as RegExp,
+		(p) => said.push(p),
+		new AbortController().signal
+	);
 	expect(said.at(-1)).toMatchObject({ done: true, pages: 3 });
 	expect(said.at(-1)?.matches).toHaveLength(MOST);
 });

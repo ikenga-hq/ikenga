@@ -19,7 +19,26 @@ import type { PdfFile } from '../pdf/use-find';
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
 /** Nothing in the file is run: no forms of its own kind, no code made from it. */
-const OPTIONS = { enableXfa: false, isEvalSupported: false };
+const OPTIONS = {
+	enableXfa: false,
+	isEvalSupported: false,
+	// `openjpeg.wasm`, for scans in JPEG 2000. From the same version as the worker.
+	wasmUrl: '/pdf/',
+};
+
+/** The tables for Chinese, Japanese and Korean text that brings no font aren't part of
+ *  Ikenga (1.7 MB). pdf.js asks for one here, and then guesses. */
+function optionsTelling(onGuess: () => void) {
+	return {
+		...OPTIONS,
+		CMapReaderFactory: class {
+			async fetch({ name }: { name: string }) {
+				onGuess();
+				throw new Error(`no character map ${name}`);
+			}
+		},
+	};
+}
 
 interface PdfViewProps {
 	path: string;
@@ -37,6 +56,8 @@ function Pdf({ loaded }: { loaded: LoadedFile }) {
 	const [problem, setProblem] = useState<Problem | null>(null);
 	const [ask, setAsk] = useState<{ wrong: boolean; say: (password: string) => void } | null>(null);
 	const goTo = useRef<GoTo>(undefined);
+	const [guessed, setGuessed] = useState(false);
+	const options = useMemo(() => optionsTelling(() => setGuessed(true)), []);
 
 	// react-pdf needs a stable reference for `file`, and pdf.js transfers what it is
 	// given to its worker: it gets a copy, or a second start would find it empty.
@@ -61,7 +82,7 @@ function Pdf({ loaded }: { loaded: LoadedFile }) {
 					ref={ownLinks}
 					className="h-full"
 					file={file}
-					options={OPTIONS}
+					options={options}
 					onLoadSuccess={(p) => setPdf(p as PdfFile)}
 					onLoadError={(e) => setProblem({ kind: 'broken', detail: e.message })}
 					// Its own question is the browser's, which the app's window hasn't got.
@@ -72,9 +93,7 @@ function Pdf({ loaded }: { loaded: LoadedFile }) {
 					loading={<Opening path={path} />}
 					error={null}
 				>
-					{pdf && (
-						<Reader path={path} pdf={pdf} goTo={goTo} />
-					)}
+					{pdf && <Reader path={path} pdf={pdf} goTo={goTo} guessed={guessed} />}
 				</Document>
 			</div>
 		</>
