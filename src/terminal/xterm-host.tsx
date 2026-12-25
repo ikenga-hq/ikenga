@@ -8,6 +8,7 @@ import { createPortal } from 'react-dom';
 import { OS_FILE_DROP_EVENT, type OsFileDropDetail } from '@/lib/dnd/os-file-drop';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { fileUrlToPath, resolvePath } from '@/lib/paths/file-paths';
+import { leadsAway } from '@/lib/paths/spelling';
 import { isWindows } from '@/lib/platform';
 import { createOscObserver, fireOscNotification } from '@/lib/terminal/osc-notify';
 import { copyText } from '@/lib/clipboard';
@@ -745,15 +746,21 @@ export function XTermHost({
 			});
 			pathLinksDisposeFn = () => pathLinks.dispose();
 
+			// Where the terminal says it is now. Anything printed in it can say so, and the
+			// host is asked for files there, on hover and at the tab's next start.
+			const tellCwd = (path: string) => {
+				const away = leadsAway(path, spec?.cwd ?? pty?.cwd ?? '');
+				// Not known any more: names in it aren't those of the folder before.
+				livePtyRef.current?.setCwd(away ? '' : path);
+				if (!away && sessionId) useTerminalStore.getState().updateCwd?.(sessionId, path);
+			};
+
 			// OSC 7: Current Working Directory notification emitted by shells (T-10)
 			// (e.g. `\x1b]7;file://hostname/path\x1b\\` or `\x1b]7;/path\x1b\\`).
 			term.parser.registerOscHandler(7, (data) => {
 				try {
 					const path = fileUrlToPath(data);
-					if (path) {
-						if (livePtyRef.current) livePtyRef.current.setCwd(path);
-						if (sessionId) useTerminalStore.getState().updateCwd?.(sessionId, path);
-					}
+					if (path) tellCwd(path);
 				} catch {
 					/* ignore malformed OSC 7 */
 				}
@@ -772,10 +779,7 @@ export function XTermHost({
 
 			// OSC 133: FinalTerm / FTCS Semantic Prompts & Command Boundaries (WP-08 / T-10)
 			const semanticPrompts = setupSemanticPrompts(term, {
-				onCwd: (cwdVal) => {
-					if (livePtyRef.current) livePtyRef.current.setCwd(cwdVal);
-					if (sessionId) useTerminalStore.getState().updateCwd?.(sessionId, cwdVal);
-				},
+				onCwd: tellCwd,
 			});
 			semanticPromptsRef.current = semanticPrompts;
 
