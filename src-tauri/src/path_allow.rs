@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
 
+use crate::server::shared::win_path::way_out;
+
 /// Resolve `~/...` and env vars, then enforce the user-configurable allowlist
 /// (see `crate::fs_roots`). Returns the canonical absolute path.
 ///
@@ -80,6 +82,28 @@ pub fn check_allowlisted(path: &Path) -> Result<PathBuf> {
         return Err(anyhow!("path outside allowlist: {}", canonical.display()));
     }
     Ok(canonical)
+}
+
+/// Whether `abs` stays on this computer, or on one that a folder on the list is on. Before
+/// anything that follows links: a link in a project can lead to someone else's computer, and
+/// asking whether a file is there is already a call to it. Only on Windows can one do that.
+///
+/// The link can be changed between this and the use of the path. That takes someone who already
+/// writes in the folder, and they can do more than that.
+pub(crate) fn stays(abs: &Path) -> Result<()> {
+    // Most paths have no way out at all, so the list needn't be read.
+    if way_out(abs, &[]).is_none() {
+        return Ok(());
+    }
+    let listed = crate::fs_roots::current().map_or_else(Vec::new, |r| r.reached());
+    match way_out(abs, &listed) {
+        None => Ok(()),
+        Some(out) if out.by_link => Err(anyhow!(
+            "This is a link to another computer (`{}`). Ikenga doesn’t follow it. To work there, add that folder as a project.",
+            out.shown()
+        )),
+        Some(_) => Err(anyhow!("path outside allowlist: {}", abs.display())),
+    }
 }
 
 /// The canonicalisation half of [`check_allowlisted`], split out so it can be

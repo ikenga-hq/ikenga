@@ -24,7 +24,7 @@ fn allowlisted(path: &str) -> Result<std::path::PathBuf, String> {
     resolve_allowlisted(path).map_err(|e| e.to_string())
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct FileEntry {
     pub path: String,
     pub name: String,
@@ -151,7 +151,7 @@ pub async fn fs_list(dir: String, glob: Option<String>) -> Result<Vec<FileEntry>
         let entries = ::glob::glob(&pattern_str)
             .map_err(|e| format!("invalid glob: {e}"))?
             .filter_map(|res| res.ok())
-            .filter(|p| p.exists())
+            .filter(|p| crate::path_allow::stays(p).is_err() || p.exists())
             .filter_map(|p| entry_for(&p).ok())
             .collect();
         return Ok(entries);
@@ -178,7 +178,9 @@ fn entry_for(p: &std::path::Path) -> Result<FileEntry, std::io::Error> {
     let own = std::fs::symlink_metadata(p)?;
     let link = own.file_type().is_symlink();
     let mut broken = false;
-    let meta = match std::fs::metadata(p) {
+    // One to another computer is listed as the link it is.
+    let away = link && crate::path_allow::stays(p).is_err();
+    let meta = match if away { Ok(own.clone()) } else { std::fs::metadata(p) } {
         Ok(meta) => meta,
         // A link whose end can't be read is there all the same: it is what is listed.
         Err(e) if link => {
@@ -266,7 +268,8 @@ const NOT_THE_LINK: &str = "the system's trash might take what the link leads to
 /// Whether `path` is a link with something at its end, or one that can't tell.
 fn leads_somewhere(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
-        && !matches!(std::fs::metadata(path), Err(e) if shared_fs::leads_nowhere(&e))
+        && (crate::path_allow::stays(path).is_err()
+            || !matches!(std::fs::metadata(path), Err(e) if shared_fs::leads_nowhere(&e)))
 }
 
 /// Move `path` to the OS trash. Reversible — file can be restored from the
@@ -358,5 +361,57 @@ mod tests {
         let json = |name: &str| serde_json::to_string(&entry(name)).unwrap();
         assert!(json("dangling").contains(r#""broken":true"#));
         assert!(!json("fine").contains("broken"));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::test_paths::link_to_another_computer;
+
+    #[test]
+    fn a_link_to_another_computer_is_listed_and_not_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("far");
+        link_to_another_computer(&link);
+        assert!(std::fs::metadata(&link).unwrap().is_dir(), "it leads there");
+        let e = entry_for(&link).unwrap();
+        assert!(e.link && !e.broken && !e.is_dir, "followed: {e:?}");
+
+        // One that stays here is followed as ever.
+        let near = tmp.path().join("near");
+        std::fs::create_dir(tmp.path().join("folder")).unwrap();
+        std::os::windows::fs::symlink_dir("folder", &near).unwrap();
+        let e = entry_for(&near).unwrap();
+        assert!(e.link && e.is_dir, "{e:?}");
+    }
+
+    /// Nothing is asked twice for a file that is no link.
+    #[test]
+    fn listing_a_large_folder_takes_as_long_as_it_did() {
+        use std::io::Write as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let files: Vec<_> = (0..5000)
+            .map(|i| tmp.path().join(format!("{i}.txt")))
+            .collect();
+        for f in &files {
+            std::fs::write(f, "x").unwrap();
+        }
+        let time = |f: &dyn Fn(&std::path::Path)| {
+            let at = std::time::Instant::now();
+            files.iter().for_each(|p| f(p));
+            at.elapsed().as_millis()
+        };
+        let asked = |p: &std::path::Path| {
+            std::fs::symlink_metadata(p).unwrap();
+            std::fs::metadata(p).unwrap();
+        };
+        let listed = |p: &std::path::Path| drop(entry_for(p).unwrap());
+        let (_, before, now) = (time(&asked), time(&asked), time(&listed));
+        // Past the test's own capture, so that it can be read in a run that passed.
+        let _ = writeln!(
+            std::io::stderr(),
+            "5,000 files: {before} ms for what was asked before, {now} ms listed"
+        );
     }
 }

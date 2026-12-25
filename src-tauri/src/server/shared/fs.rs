@@ -376,6 +376,9 @@ pub fn leads_nowhere(e: &std::io::Error) -> bool {
 /// Whether the link `p` leads nowhere. `false` also when it would have led out of what
 /// `resolve` accepts: such a link is only ever listed as itself.
 async fn is_broken(resolve: Resolve<'_>, p: &Path) -> bool {
+    if crate::path_allow::stays(p).is_err() {
+        return false;
+    }
     if !matches!(tokio::fs::metadata(p).await, Err(e) if leads_nowhere(&e)) {
         return false;
     }

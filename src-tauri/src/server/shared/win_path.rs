@@ -28,13 +28,68 @@ fn computer(path: &str) -> Option<String> {
 /// Whether opening `path` would call another computer than the one `home` is on. Links on the
 /// way are read, never followed.
 pub fn leads_away(path: &Path, home: &Path) -> bool {
-    cfg!(windows) && away(path, computer(&home.to_string_lossy()).as_deref(), 0)
+    let home: Vec<String> = computer(&home.to_string_lossy()).into_iter().collect();
+    cfg!(windows) && walk(path, &home, 0).is_some()
 }
 
-fn away(path: &Path, home: Option<&str>, links: u8) -> bool {
+/// Whether what is at `path`, in the person's own folder `root`, is on another computer than
+/// `root` really is: that may be reached through a link of their own. WSL is on this one.
+///
+/// Between this and the use of `path` a link can be changed. That takes someone who already
+/// writes in the project, and they can do more than that.
+pub fn leaves(path: &Path, root: &Path) -> bool {
+    cfg!(windows)
+        && way_out(path, &[]).is_some()
+        && way_out(path, &[root.canonicalize().unwrap_or(root.into())]).is_some()
+}
+
+/// Whether there is something at `path`, in the person's own folder `root`. Not asked where it
+/// [`leaves`].
+pub fn is_there(path: &Path, root: &Path) -> bool {
+    !leaves(path, root) && path.exists()
+}
+
+/// Where a path leaves this computer.
+#[derive(Debug, PartialEq)]
+pub struct WayOut {
+    /// By a link in it, not by its own letters.
+    pub by_link: bool,
+    pub to: PathBuf,
+}
+
+impl WayOut {
+    /// As people write it.
+    pub fn shown(&self) -> String {
+        let to = self.to.to_string_lossy().replace('/', r"\");
+        match to.strip_prefix(r"\\?\UNC\") {
+            Some(rest) => format!(r"\\{rest}"),
+            None => to,
+        }
+    }
+}
+
+/// Where `path` leaves for a computer that none of `folders`, canonical ones of the person's,
+/// is on. `None` when it doesn't, and always but on Windows.
+pub fn way_out(path: &Path, folders: &[PathBuf]) -> Option<WayOut> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let mut homes: Vec<String> = ["wsl$", "wsl.localhost"].map(String::from).into();
+    homes.extend(folders.iter().filter_map(|f| computer(&f.to_string_lossy())));
+    // A link in a circle leads nowhere, and whoever opens it is told so.
+    walk(path, &homes, 0).filter(|out| computer(&out.to.to_string_lossy()).is_some())
+}
+
+fn walk(path: &Path, homes: &[String], links: u8) -> Option<WayOut> {
+    let out = || {
+        Some(WayOut {
+            by_link: links > 0,
+            to: path.to_path_buf(),
+        })
+    };
     let far = computer(&path.to_string_lossy());
-    if far.is_some() && far.as_deref() != home || links > 40 {
-        return true;
+    if far.is_some_and(|f| !homes.contains(&f)) || links > 40 {
+        return out();
     }
     let steps: Vec<Component> = path.components().collect();
     let mut at = PathBuf::new();
@@ -52,15 +107,15 @@ fn away(path: &Path, home: Option<&str>, links: u8) -> bool {
         if linked {
             let Ok(to) = std::fs::read_link(&at) else {
                 // A link of WSL's own, in a project that is there.
-                return home.is_none();
+                return if homes.is_empty() { out() } else { None };
             };
             at.pop();
             let mut next = at.join(to);
             next.extend(&steps[i + 1..]);
-            return away(&next, home, links + 1);
+            return walk(&next, homes, links + 1);
         }
     }
-    false
+    None
 }
 
 #[cfg(test)]
@@ -99,11 +154,28 @@ mod tests {
 
     #[test]
     fn a_project_may_stay_on_the_computer_it_is_on() {
-        let home = Some("srv");
-        assert!(!away(Path::new(r"\\srv\other"), home, 0));
-        assert!(away(Path::new(r"\\elsewhere\x"), home, 0) || cfg!(not(windows)));
-        assert!(away(Path::new("//elsewhere/x"), home, 0));
-        assert!(!away(Path::new("here/x"), None, 0));
+        let away = |p: &str, homes: &[&str]| {
+            let homes: Vec<String> = homes.iter().map(|h| h.to_string()).collect();
+            walk(Path::new(p), &homes, 0).is_some()
+        };
+        assert!(!away(r"\\srv\other", &["srv"]));
+        assert!(away(r"\\elsewhere\x", &["srv"]));
+        assert!(away("//elsewhere/x", &["srv", "nas"]));
+        assert!(!away("//NAS/x", &["srv", "nas"]));
+        assert!(!away("here/x", &[]));
+    }
+
+    #[test]
+    fn where_it_leads_is_said_as_people_write_it() {
+        let shown = |to: &str| {
+            WayOut {
+                by_link: true,
+                to: to.into(),
+            }
+            .shown()
+        };
+        assert_eq!(shown(r"\\?\UNC\nas\work"), r"\\nas\work");
+        assert_eq!(shown("//nas/work"), r"\\nas\work");
     }
 
     /// Links are read one by one, on each system.
@@ -126,10 +198,14 @@ mod tests {
             "near/../far",
             "loop",
         ] {
-            assert!(away(&at(no), None, 0), "{no}");
+            let out = walk(&at(no), &[], 0).expect(no);
+            assert!(out.by_link, "{no}");
         }
         for ok in ["real", "near/x", "missing/x", "real/../near"] {
-            assert!(!away(&at(ok), None, 0), "{ok}");
+            assert_eq!(walk(&at(ok), &[], 0), None, "{ok}");
         }
+        let out = walk(&at("to-far/x"), &[], 0).unwrap();
+        assert_eq!(out.to, Path::new("//srv/share/x"));
+        assert_eq!(walk(&at("to-far/x"), &["srv".into()], 0), None);
     }
 }
