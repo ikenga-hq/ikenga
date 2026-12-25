@@ -3240,6 +3240,7 @@ dependencies = [
  "url",
  "uuid",
  "vt100",
+ "webkit2gtk",
  "webview2-com",
  "which",
  "windows-sys 0.60.2",

@@ -724,7 +724,7 @@ export function XTermHost({
 			termRef.current = term;
 
 			fit = new FitAddon();
-			const links = new WebLinksAddon();
+			const links = new WebLinksAddon((_e, url) => openTerminalUrl(url));
 			const unicode11 = new Unicode11Addon();
 			term.loadAddon(fit);
 			term.loadAddon(links);

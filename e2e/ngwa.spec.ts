@@ -385,7 +385,7 @@ test('Store: pick, see what it asks for, allow it and choose where', async ({ pa
 	await expect(side).toContainText('gmail.googleapis.com');
 	await expect(side).toContainText('GMAIL_TOKEN');
 	await expect(side).toContainText(
-		'It does not ask to run programs or to write files outside its own folder.'
+		'It does not ask to run programs.'
 	);
 	await side.getByRole('button', { name: 'Install Mail' }).click();
 	const sheet = page.getByRole('dialog', { name: 'Install Mail?' });

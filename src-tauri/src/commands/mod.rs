@@ -64,7 +64,6 @@ pub mod secrets;
 pub mod sessions;
 pub mod settings_kv;
 pub mod skill_roster;
-pub mod spike;
 pub mod studio_threads;
 pub mod supabase_config;
 pub mod trust;
@@ -200,7 +199,6 @@ pub use settings_kv::{
     settings_set, settings_write_field,
 };
 pub use skill_roster::{atelier_file_read, atelier_file_write};
-pub use spike::{spike_grant_fs_read, spike_setup_test_file};
 pub use studio_threads::{
     studio_message_append, studio_message_list, studio_thread_delete, studio_thread_get,
     studio_thread_get_or_create, studio_thread_list_recent,

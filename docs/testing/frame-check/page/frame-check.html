@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Frame check</title>
+<style>
+	body { font: 16px/1.5 system-ui, sans-serif; margin: 0; padding: 24px; background: #fff; color: #111; }
+	h1 { font-size: 32px; line-height: 1.2; margin: 0 0 8px; }
+	body.good h1 { color: #0a6b2d; }
+	body.bad { background: #fde8e8; }
+	body.bad h1 { color: #a30000; }
+	pre { font: 13px/1.6 ui-monospace, Consolas, monospace; background: #0001; padding: 12px; white-space: pre-wrap; user-select: all; }
+</style>
+<h1 id="verdict">Checking…</h1>
+<p id="more">This takes about ten seconds. Leave the window as it is.</p>
+<pre id="lines"></pre>
+<script>
+	// Checks that a page shown inside Ikenga can't use the app. It asks for two harmless
+	// things: whether Ikenga says which port it uses (never shown here), and to make
+	// its window small.
+	const lines = [];
+	let bad = false;
+	const say = (line) => {
+		lines.push(line);
+		document.getElementById('lines').textContent = lines.join('\n');
+	};
+	const wait = (ms) => new Promise((go) => setTimeout(go, ms));
+	const short = (e) => String((e && e.message) || e).slice(0, 120);
+	/** 'answered', what it was refused with, or that nothing came. */
+	const outcome = (asked) =>
+		Promise.race([
+			Promise.resolve(asked).then(() => 'answered', (e) => `refused (${short(e)})`),
+			wait(3000).then(() => 'no answer'),
+		]);
+	const app = window.__TAURI_INTERNALS__;
+
+	(async () => {
+		say(`Where: ${window === window.top ? 'a window of its own' : 'inside Ikenga'}, ${self.origin}, ${navigator.platform}`);
+		if (!app || typeof app.invoke !== 'function') {
+			say('Way 1, asking the app: not there');
+			say('Way 2, by message: not there');
+		} else {
+			const got = await outcome((async () => app.invoke('viewer_port'))());
+			bad ||= got === 'answered';
+			say(`Way 1, asking the app: ${got}`);
+
+			// Without requests the app's own code goes by message. The answer to that goes to
+			// Ikenga's window and not to this page, so it has to be something one can see.
+			let gone = document.hidden;
+			const seen = () => { gone ||= document.hidden; };
+			document.addEventListener('visibilitychange', seen);
+			window.fetch = () => Promise.reject(new Error('switched off for this check'));
+			const sent = await outcome((async () => app.invoke('plugin:window|minimize', { label: 'main' }))());
+			await wait(1500);
+			seen();
+			bad ||= gone || sent === 'answered';
+			say(`Way 2, by message: ${gone ? 'the window became small' : sent}`);
+		}
+		document.body.className = bad ? 'bad' : 'good';
+		document.getElementById('verdict').textContent = bad ? 'Not good: Ikenga answered' : 'Good: refused';
+		document.getElementById('more').textContent = bad
+			? 'A page inside Ikenga can use the app. Please send the lines below.'
+			: 'If Ikenga’s window became small by itself during the check, it is not good after all: say so, with the lines below.';
+	})();
+</script>
+</html>
