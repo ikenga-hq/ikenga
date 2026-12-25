@@ -90,6 +90,44 @@ it('while another order is made the rows stay, with the order they are in', () =
 	expect(result.current.busy).toBe(false);
 });
 
+it('copies from the rows that are drawn, or nothing', async () => {
+	const { result, rerender, w } = opened();
+	const area = { from: 0, to: 1, left: 0, right: 0 };
+	const copies = (x: Slow) => x.asked.filter((m) => 'copy' in m);
+	const { view } = w.looks[0];
+	const [one, two] = [result.current.copy(area), result.current.copy(area)];
+	const ids = copies(w).map((m) => m.id);
+	w.say({ view, copied: 'second', id: ids[1] });
+	w.say({ view, copied: 'first', id: ids[0] });
+	expect(await Promise.all([one, two])).toEqual(['first', 'second']);
+
+	// While another order is made, the old rows are on the screen.
+	const before = result.current.copy(area);
+	act(() => result.current.change({ sort: { col: 0, down: false } }));
+	expect(await before).toBeNull();
+	expect(await result.current.copy(area)).toBeNull();
+	expect(copies(w)).toHaveLength(3);
+	w.answer(1);
+	const after = result.current.copy(area);
+	expect(copies(w).at(-1)?.view).toBe(w.looks[1].view);
+
+	// Another sheet, another reading of the file, and a reader that stops.
+	act(() => result.current.pick(1));
+	expect(await after).toBeNull();
+	expect(await result.current.copy(area)).toBeNull();
+	w.answer(2);
+	const reread = result.current.copy(area);
+	rerender({ source: { bytes: Uint8Array.of(2) } });
+	expect(await reread).toBeNull();
+	expect(await result.current.copy(area)).toBeNull();
+	const next = Slow.last;
+	next.say({ names: ['May', 'June'] });
+	next.answer(0);
+	const last = result.current.copy(area);
+	act(() => next.onerror?.({ message: 'gone' }));
+	expect(await last).toBeNull();
+});
+
 it('asks for a block once, and again when it was let go', () => {
 	const { result, w } = opened();
 	const blocks = () => w.asked.filter((m) => 'block' in m).map((m) => 'block' in m && m.block);

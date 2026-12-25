@@ -6,6 +6,7 @@ import { expect, type Page, type TestInfo, test } from '@playwright/test';
 import * as XLSX from 'xlsx';
 import {
 	installTauriMock,
+	invokedCommands,
 	MOCK_SEAT_PROJECT,
 	type MockResponses,
 	seatResponses,
@@ -452,6 +453,28 @@ test('a table taller than a page can be is reached to its last row', async ({ pa
 			return middle && there.every((v, i) => v === there[0] + i);
 		})
 		.toBe(true);
+});
+
+test('a copy while another order is made takes nothing, and says so', async ({ page }) => {
+	const long = 'x'.repeat(1_000_000);
+	await open(page, 'a.csv', Buffer.from(`Name,Share\nB,2\nA,1\n${long},3\n`), 'text/csv');
+	const grid = page.getByRole('grid');
+	await grid.getByRole('gridcell', { name: 'B', exact: true }).click();
+	// Both before the next order can be there.
+	await grid.evaluate((el) => {
+		(el as HTMLElement).focus();
+		el.querySelector<HTMLElement>('[role=columnheader] button')?.click();
+		el.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true }));
+	});
+	await expect(page.getByText('The table has changed. Nothing was copied.')).toBeVisible();
+	const calls = await invokedCommands(page);
+	expect(calls.filter((c) => c.cmd.includes('clipboard'))).toEqual([]);
+	// A cell with a megabyte in it: the start in its place, all of it underneath.
+	const huge = grid.getByRole('gridcell', { name: /^xxx/ });
+	expect((await huge.textContent())?.length).toBe(300);
+	await huge.click();
+	const all = page.locator('[data-state="whole-cell"]');
+	expect((await all.textContent())?.length).toBe(long.length);
 });
 
 test('a number that could be two is said, and turned round with a word', async ({ page }, info) => {

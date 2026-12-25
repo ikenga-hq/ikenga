@@ -27,7 +27,7 @@ export type ToTable =
 	| { open: Source }
 	| { view: number; sheet: number; look: Look; line?: number }
 	| { view: number; block: number }
-	| { view: number; copy: Area };
+	| { view: number; copy: Area; id: number };
 
 export interface TableInfo {
 	columns: Column[];
@@ -44,7 +44,7 @@ export type FromTable =
 	| { names: string[] }
 	| { view: number; info: TableInfo; first: Row[] }
 	| { view: number; block: number; rows: Row[] }
-	| { view: number; copied: string }
+	| { view: number; copied: string; id: number }
 	/** Of one look, or of the whole file. */
 	| { why: string; view?: number };
 
@@ -109,7 +109,7 @@ export function tables(say: (m: FromTable) => void): (m: ToTable) => Promise<voi
 			);
 			const one = lines.length === 1 && left === right;
 			const copied = one ? lines[0][0] : lines.map((l) => l.map(pasted).join('\t')).join('\n');
-			say({ view: m.view, copied });
+			say({ view: m.view, copied, id: m.id });
 		}
 	};
 	// One after the other: opening a workbook waits for its reader to load.

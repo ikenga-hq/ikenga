@@ -57,7 +57,8 @@ export interface OpenTable extends Table {
 	change: (look: Partial<Look>) => void;
 	/** Rows `from` to `to` will be drawn. */
 	need: (from: number, to: number) => void;
-	copy: (area: Area) => Promise<string>;
+	/** What is marked in the rows drawn; `null` when they are no longer the table's. */
+	copy: (area: Area) => Promise<string | null>;
 	/** From the start. */
 	again: () => void;
 }
@@ -69,7 +70,8 @@ export function useTable(source: Source, line?: number): OpenTable {
 	const view = useRef(0);
 	const send = useRef<(m: ToTable) => void>(() => {});
 	const asked = useRef(new Set<number>());
-	const copying = useRef<((text: string) => void) | null>(null);
+	const copying = useRef(new Map<number, (text: string | null) => void>());
+	const copies = useRef(0);
 	const goTo = useRef(line);
 	const [turn, setTurn] = useState(0);
 	const again = useCallback(() => setTurn((n) => n + 1), []);
@@ -78,12 +80,18 @@ export function useTable(source: Source, line?: number): OpenTable {
 		now.current = { ...now.current, ...next };
 		setTable(now.current);
 	}, []);
+	/** The worker won't answer about an earlier look any more. */
+	const dropCopies = useCallback(() => {
+		for (const done of copying.current.values()) done(null);
+		copying.current.clear();
+	}, []);
 	const ask = useCallback(() => {
+		dropCopies();
 		const { sheet, look } = now.current;
 		view.current++;
 		put({ busy: true, sheetWhy: null });
 		send.current({ view: view.current, sheet, look, line: goTo.current });
-	}, [put]);
+	}, [put, dropCopies]);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `turn` opens it again
 	useEffect(() => {
@@ -101,6 +109,7 @@ export function useTable(source: Source, line?: number): OpenTable {
 			} else if (m.view !== view.current) {
 				return;
 			} else if ('why' in m) {
+				dropCopies();
 				put({ sheetWhy: m.why, shown: null, busy: false });
 			} else if ('info' in m) {
 				goTo.current = undefined;
@@ -108,7 +117,8 @@ export function useTable(source: Source, line?: number): OpenTable {
 				const blocks = new Map([[0, m.first]]);
 				put({ shown: { view: m.view, sheet, look, info: m.info, blocks }, busy: false });
 			} else if ('copied' in m) {
-				copying.current?.(m.copied);
+				copying.current.get(m.id)?.(m.copied);
+				copying.current.delete(m.id);
 			} else if (shown) {
 				const blocks = new Map(shown.blocks).set(m.block, m.rows);
 				for (const b of blocks.keys()) {
@@ -119,11 +129,19 @@ export function useTable(source: Source, line?: number): OpenTable {
 				put({ shown: { ...shown, blocks } });
 			}
 		};
-		const reader = openReader(hear, (why) => put({ why, stopped: true }));
+		const reader = openReader(hear, (why) => {
+			dropCopies();
+			put({ why, stopped: true });
+		});
 		send.current = reader.send;
 		reader.send({ open: source });
-		return reader.close;
-	}, [source, put, ask, turn]);
+		return () => {
+			reader.close();
+			// What is still drawn is of the reading before.
+			view.current++;
+			dropCopies();
+		};
+	}, [source, put, ask, dropCopies, turn]);
 
 	const pick = useCallback(
 		(sheet: number) => {
@@ -152,9 +170,13 @@ export function useTable(source: Source, line?: number): OpenTable {
 	}, []);
 	const copy = useCallback(
 		(area: Area) =>
-			new Promise<string>((done) => {
-				copying.current = done;
-				send.current({ view: view.current, copy: area });
+			new Promise<string | null>((done) => {
+				const { shown } = now.current;
+				// The places marked are those of the rows drawn, never of the next order.
+				if (!shown || shown.view !== view.current) return done(null);
+				const id = ++copies.current;
+				copying.current.set(id, done);
+				send.current({ view: shown.view, copy: area, id });
 			}),
 		[]
 	);

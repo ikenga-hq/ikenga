@@ -60,10 +60,10 @@ it('brings blocks, copies what is marked in the order shown, and ignores an earl
 	await ask({ view: 1, block: 2 });
 	const m = last();
 	expect('rows' in m && m.rows.map((r) => r.cells[0])).toEqual(Array.from({ length: 50 }, (_, i) => String(49 - i)));
-	await ask({ view: 1, copy: { from: 0, to: 1, left: 0, right: 1 } });
-	expect(last()).toEqual({ view: 1, copied: '449\t"a ""449""\nb"\n448\t"a ""448""\nb"' });
-	await ask({ view: 1, copy: { from: 0, to: 0, left: 1, right: 1 } });
-	expect(last()).toEqual({ view: 1, copied: 'a "449"\nb' });
+	await ask({ view: 1, copy: { from: 0, to: 1, left: 0, right: 1 }, id: 5 });
+	expect(last()).toMatchObject({ view: 1, copied: '449\t"a ""449""\nb"\n448\t"a ""448""\nb"' });
+	await ask({ view: 1, copy: { from: 0, to: 0, left: 1, right: 1 }, id: 6 });
+	expect(last()).toMatchObject({ view: 1, copied: 'a "449"\nb' });
 	const n = said.length;
 	await ask({ view: 0, block: 1 });
 	expect(said).toHaveLength(n);

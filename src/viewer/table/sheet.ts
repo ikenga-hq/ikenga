@@ -5,7 +5,6 @@ import {
 	type DayOrder,
 	type Decimal,
 	type Habits,
-	habitsOf,
 	type Known,
 	keyOf,
 	type Reading,
@@ -56,7 +55,6 @@ export class Sheet {
 	readonly headed: boolean;
 	private columns = new Map<string, Column[]>();
 	private lower: string[] | null = null;
-	private habits: Habits | null = null;
 
 	constructor(readonly cells: Cells) {
 		this.width = cells.rows.reduce((w, r) => Math.max(w, r.length), 0);
@@ -88,19 +86,23 @@ export class Sheet {
 		if (made) return made;
 		const { rows, usual } = this.cells;
 		const from = headed ? 1 : 0;
-		if (!this.habits) {
-			const step = Math.max(1, Math.floor(rows.length / SAMPLE));
-			this.habits = habitsOf(
-				(function* () {
-					for (let r = from; r < rows.length; r += step) yield* rows[r];
-				})()
-			);
-		}
-		const columns = Array.from({ length: this.width }, (_, col): Column => {
+		const all = Array.from({ length: this.width }, (_, col) => col);
+		const read = (habits: Habits) => all.map((col) => readingOf(this.sample(col, from), habits, usual));
+		// What the columns of numbers and of days say themselves is a word for the others.
+		const alone = read(PLAIN);
+		const one = <T>(said: (T | null)[]): T | null => {
+			const all = new Set(said.filter((x) => x !== null));
+			return all.size === 1 ? [...all][0] : null;
+		};
+		const habits: Habits = {
+			decimal: one(alone.map((r) => r.says.decimal)),
+			order: one(alone.map((r) => r.says.order)),
+		};
+		const columns = read(habits).map(({ says: _, ...reading }, col): Column => {
 			const name = headed ? (rows[0][col] ?? '') : letters(col);
 			let width = name.length + 2;
 			for (const [text] of this.sample(col, from)) width = Math.max(width, Math.min(60, text.length));
-			return { name, width, ...readingOf(this.sample(col, from), this.habits ?? PLAIN, usual) };
+			return { name, width, ...reading };
 		});
 		this.columns.set(key, columns);
 		return columns;

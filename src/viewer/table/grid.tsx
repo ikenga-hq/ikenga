@@ -17,6 +17,7 @@ import {
 import { ArrowDown, ArrowUp } from 'lucide-react';
 import { cn } from '@/components/ui/utils';
 import { copyText } from '@/lib/clipboard';
+import { toast } from '@/lib/toast';
 import type { Column } from './sheet';
 import { BLOCK, type Row } from './table-worker';
 import type { OpenTable, Shown } from './use-table';
@@ -33,7 +34,9 @@ interface Place {
 }
 
 const widthOf = (c: Column) => Math.round(Math.max(64, Math.min(340, c.width * 7.5 + 22)));
-const oneLine = (text: string) => text.replace(/\r?\n|\r/g, ' ↵ ');
+/** More than fits in the widest column. */
+const DRAWN = 300;
+const oneLine = (text: string) => text.slice(0, DRAWN).replace(/\r?\n|\r/g, ' ↵ ');
 const clamp = (n: number, max: number) => Math.max(0, Math.min(n, max));
 
 export function Grid({ table, shown, label }: { table: OpenTable; shown: Shown; label: string }) {
@@ -132,6 +135,10 @@ export function Grid({ table, shown, label }: { table: OpenTable; shown: Shown; 
 		if (!area) return;
 		const cells = (area.to - area.from + 1) * (area.right - area.left + 1);
 		const text = await copy(area);
+		if (text === null) {
+			toast({ label: 'The table has changed. Nothing was copied.', variant: 'notice' });
+			return;
+		}
 		await copyText(text, {
 			successLabel: cells === 1 ? 'Cell copied' : `${cells.toLocaleString()} cells copied`,
 		});
@@ -254,7 +261,7 @@ export function Grid({ table, shown, label }: { table: OpenTable; shown: Shown; 
 								>
 									<button
 										type="button"
-										title={columns[c].name || undefined}
+										title={columns[c].name.slice(0, DRAWN) || undefined}
 										onClick={() =>
 											change({
 												sort: !sorted
