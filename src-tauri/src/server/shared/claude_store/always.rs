@@ -172,6 +172,9 @@ fn file(tool: &str, key: &str, input: Option<&Value>, edits: bool) -> Result<Exa
         return Err("Claude Code always asks before changing this file.");
     }
     let path = Path::new(raw);
+    if crate::path_allow::stays(path).is_err() {
+        return Err("The path goes through a link to another computer.");
+    }
     if path.is_dir() {
         return Err("It is a folder, and a rule would cover everything in it.");
     }

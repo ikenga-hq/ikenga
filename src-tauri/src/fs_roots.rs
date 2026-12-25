@@ -202,6 +202,13 @@ impl FsRoots {
         guard.entries.iter().any(|e| path.starts_with(&e.resolved))
     }
 
+    /// The roots where they really are, links in them followed.
+    pub fn reached(&self) -> Vec<PathBuf> {
+        self.settle();
+        let guard = self.state.read().expect("fs_roots state poisoned");
+        guard.entries.iter().map(|e| e.resolved.clone()).collect()
+    }
+
     /// The roots as they were given, links in them not followed.
     pub fn named(&self) -> Vec<PathBuf> {
         let guard = self.state.read().expect("fs_roots state poisoned");

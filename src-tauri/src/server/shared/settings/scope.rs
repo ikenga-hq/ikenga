@@ -387,10 +387,25 @@ fn recovery_path(path: &Path) -> Option<PathBuf> {
     Some(parent.join(format!(".{name}.recovery")))
 }
 
+/// Whether `path`, a file or folder `up` steps below a project's folder, is on another
+/// computer than that. Nothing of it is asked for then. In the person's home it is
+/// [`reject_link_path`] that has the say, as on every system.
+pub(crate) fn is_elsewhere(path: &Path, up: usize) -> bool {
+    let own = path.ancestors().nth(up);
+    own.is_some_and(|own| crate::server::shared::win_path::leaves_project(path, own))
+}
+
 fn recover_orphan_backup(path: &Path, kind: IkengaDocument) -> Result<(), String> {
     let Some(backup) = recovery_path(path) else {
         return Ok(());
     };
+    // Before anything else is asked: reading and replacing both begin here.
+    if is_elsewhere(path, 2) || is_elsewhere(&backup, 2) {
+        return Err(format!(
+            "{} is reached through a link to another computer, which Ikenga doesn’t follow",
+            path.display()
+        ));
+    }
     if !backup.exists() {
         return Ok(());
     }
@@ -445,6 +460,20 @@ fn replace_path(temp: &Path, path: &Path, kind: IkengaDocument) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn settings_on_another_computer_are_not_read() {
+        let away = tempfile::tempdir().unwrap();
+        std::fs::write(away.path().join("settings.json"), "{}").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let path = project_path(root.path());
+        crate::test_paths::link_to_another_computer(away.path(), path.parent().unwrap());
+        assert!(path.exists(), "it leads there");
+        assert!(is_elsewhere(&path, 2) && is_elsewhere(path.parent().unwrap(), 1));
+        let said = read_document_bytes(&path, SETTINGS_DOCUMENT).unwrap_err();
+        assert!(said.contains("link to another computer"), "{said}");
+    }
 
     #[test]
     fn paths_use_ikenga_dot_directory() {

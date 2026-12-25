@@ -427,6 +427,8 @@ impl PathGuard {
 
     fn resolve_inner(&self, input: &str, access: Access) -> Result<PathBuf, String> {
         let abs = self.expand(input)?;
+        // By itself, so that nothing below looks there once more to say why.
+        crate::path_allow::stays(&abs).map_err(|e| e.to_string())?;
         let canonical = match crate::path_allow::canonical_for_check(&abs) {
             Ok(c) => c,
             // A missing parent. Inside the daemon's own state that must read
@@ -485,8 +487,10 @@ impl PathGuard {
         }
         // As ever, the Owner has nothing to do with a link into the daemon's own state. A
         // member isn't told that it is one.
-        if let (None, Ok(end)) = (&self.narrow, link.canonicalize()) {
-            self.check_reserved(&end)?;
+        if self.narrow.is_none() && crate::path_allow::stays(&link).is_ok() {
+            if let Ok(end) = link.canonicalize() {
+                self.check_reserved(&end)?;
+            }
         }
         let listed = self.allowlist_roots().map_or_else(Vec::new, |r| r.named());
         if [&listed, &self.reserved.named(), folders]
@@ -526,6 +530,7 @@ impl PathGuard {
         }
         let abs = self.expand(input).map_err(|e| format!("expand path: {e}"))?;
         self.check_spelling(&abs, access)?;
+        crate::path_allow::stays(&abs).map_err(|e| e.to_string())?;
         if let Ok(canonical) = crate::path_allow::canonical_for_check(&abs) {
             self.check_as(&canonical, access)?;
             return Ok(canonical);
@@ -590,6 +595,7 @@ impl PathGuard {
             return Err(format!("path may not contain `..`: {}", path.display()));
         }
         self.check_spelling(path, access)?;
+        crate::path_allow::stays(path).map_err(|e| e.to_string())?;
         // `symlink_metadata`, not `exists`: a dangling symlink is present, and
         // must fail to canonicalize below rather than be skipped as missing
         // (its name would otherwise be re-attached uncanonicalized).

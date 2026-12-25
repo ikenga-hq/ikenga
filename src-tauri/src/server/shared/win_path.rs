@@ -28,13 +28,77 @@ fn computer(path: &str) -> Option<String> {
 /// Whether opening `path` would call another computer than the one `home` is on. Links on the
 /// way are read, never followed.
 pub fn leads_away(path: &Path, home: &Path) -> bool {
-    cfg!(windows) && away(path, computer(&home.to_string_lossy()).as_deref(), 0)
+    let home: Vec<String> = computer(&home.to_string_lossy()).into_iter().collect();
+    cfg!(windows) && walk(path, &home, 0).is_some()
 }
 
-fn away(path: &Path, home: Option<&str>, links: u8) -> bool {
+/// Whether what is at `path`, in the person's own folder `root`, is on another computer than
+/// `root` really is: that may be reached through a link of their own. WSL is on this one.
+///
+/// Between this and the use of `path` a link can be changed. That takes someone who already
+/// writes in the project, and they can do more than that.
+pub fn leaves(path: &Path, root: &Path) -> bool {
+    cfg!(windows)
+        && way_out(path, &[]).is_some()
+        && way_out(path, &[root.canonicalize().unwrap_or(root.into())]).is_some()
+}
+
+/// [`leaves`] for what is in `own`, a project's folder or the person's home. In their home they
+/// make the links themselves, to where they keep their settings, so there it is never so. A
+/// project that is the home folder is taken for that.
+pub fn leaves_project(path: &Path, own: &Path) -> bool {
+    leaves_project_of(path, own, crate::platform::home_dir().as_deref())
+}
+
+fn leaves_project_of(path: &Path, own: &Path, home: Option<&Path>) -> bool {
+    cfg!(windows) && home != Some(own) && leaves(path, own)
+}
+
+/// Where a path leaves this computer.
+#[derive(Debug, PartialEq)]
+pub struct WayOut {
+    /// By a link in it, not by its own letters.
+    pub by_link: bool,
+    pub to: PathBuf,
+}
+
+impl WayOut {
+    /// As people write it.
+    pub fn shown(&self) -> String {
+        let to = self.to.to_string_lossy().replace('/', r"\");
+        match to.strip_prefix(r"\\?\UNC\") {
+            Some(rest) => format!(r"\\{rest}"),
+            None => to,
+        }
+    }
+}
+
+/// Where `path` leaves for a computer that none of `folders`, canonical ones of the person's,
+/// is on. `None` when it doesn't, and always but on Windows.
+pub fn way_out(path: &Path, folders: &[PathBuf]) -> Option<WayOut> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let mut homes: Vec<String> = ["wsl$", "wsl.localhost"].map(String::from).into();
+    homes.extend(
+        folders
+            .iter()
+            .filter_map(|f| computer(&f.to_string_lossy())),
+    );
+    // A link in a circle leads nowhere, and whoever opens it is told so.
+    walk(path, &homes, 0).filter(|out| computer(&out.to.to_string_lossy()).is_some())
+}
+
+fn walk(path: &Path, homes: &[String], links: u8) -> Option<WayOut> {
+    let out = || {
+        Some(WayOut {
+            by_link: links > 0,
+            to: path.to_path_buf(),
+        })
+    };
     let far = computer(&path.to_string_lossy());
-    if far.is_some() && far.as_deref() != home || links > 40 {
-        return true;
+    if far.is_some_and(|f| !homes.contains(&f)) || links > 40 {
+        return out();
     }
     let steps: Vec<Component> = path.components().collect();
     let mut at = PathBuf::new();
@@ -52,15 +116,15 @@ fn away(path: &Path, home: Option<&str>, links: u8) -> bool {
         if linked {
             let Ok(to) = std::fs::read_link(&at) else {
                 // A link of WSL's own, in a project that is there.
-                return home.is_none();
+                return if homes.is_empty() { out() } else { None };
             };
             at.pop();
             let mut next = at.join(to);
             next.extend(&steps[i + 1..]);
-            return away(&next, home, links + 1);
+            return walk(&next, homes, links + 1);
         }
     }
-    false
+    None
 }
 
 #[cfg(test)]
@@ -99,11 +163,28 @@ mod tests {
 
     #[test]
     fn a_project_may_stay_on_the_computer_it_is_on() {
-        let home = Some("srv");
-        assert!(!away(Path::new(r"\\srv\other"), home, 0));
-        assert!(away(Path::new(r"\\elsewhere\x"), home, 0) || cfg!(not(windows)));
-        assert!(away(Path::new("//elsewhere/x"), home, 0));
-        assert!(!away(Path::new("here/x"), None, 0));
+        let away = |p: &str, homes: &[&str]| {
+            let homes: Vec<String> = homes.iter().map(|h| h.to_string()).collect();
+            walk(Path::new(p), &homes, 0).is_some()
+        };
+        assert!(!away(r"\\srv\other", &["srv"]));
+        assert!(away(r"\\elsewhere\x", &["srv"]));
+        assert!(away("//elsewhere/x", &["srv", "nas"]));
+        assert!(!away("//NAS/x", &["srv", "nas"]));
+        assert!(!away("here/x", &[]));
+    }
+
+    #[test]
+    fn where_it_leads_is_said_as_people_write_it() {
+        let shown = |to: &str| {
+            WayOut {
+                by_link: true,
+                to: to.into(),
+            }
+            .shown()
+        };
+        assert_eq!(shown(r"\\?\UNC\nas\work"), r"\\nas\work");
+        assert_eq!(shown("//nas/work"), r"\\nas\work");
     }
 
     /// Links are read one by one, on each system.
@@ -126,10 +207,35 @@ mod tests {
             "near/../far",
             "loop",
         ] {
-            assert!(away(&at(no), None, 0), "{no}");
+            let out = walk(&at(no), &[], 0).expect(no);
+            assert!(out.by_link, "{no}");
         }
         for ok in ["real", "near/x", "missing/x", "real/../near"] {
-            assert!(!away(&at(ok), None, 0), "{ok}");
+            assert_eq!(walk(&at(ok), &[], 0), None, "{ok}");
         }
+        let out = walk(&at("to-far/x"), &[], 0).unwrap();
+        assert_eq!(out.to, Path::new("//srv/share/x"));
+        assert_eq!(walk(&at("to-far/x"), &["srv".into()], 0), None);
+    }
+
+    /// The person's own link to a network folder is their project. What is in it stays there.
+    #[cfg(windows)]
+    #[test]
+    fn a_project_behind_a_link_of_the_persons_own_works() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("work");
+        let away = tempfile::tempdir().unwrap();
+        std::fs::write(away.path().join("a.txt"), "x").unwrap();
+        crate::test_paths::link_to_another_computer(away.path(), &project);
+        let file = project.join("a.txt");
+        assert!(leaves(&file, tmp.path()));
+        assert!(!leaves(&file, &project) && file.exists());
+        // Not from a project, but from their home.
+        assert!(leaves_project_of(&file, tmp.path(), None));
+        assert!(!leaves_project_of(&file, tmp.path(), Some(tmp.path())));
+        // To a third one: the same computer by another name.
+        let third = crate::test_paths::on_another_computer(&away.path().join("a.txt"));
+        let third = PathBuf::from(third.to_str().unwrap().replace("127.0.0.1", "localhost"));
+        assert!(third.exists() && leaves(&third, &project));
     }
 }
