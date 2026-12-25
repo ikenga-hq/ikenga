@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { isWindowsPath, pathKey } from '@/lib/paths/spelling';
-import { gitTrouble } from './git-refusals';
+import { gitTrouble, isNotToBeLookedFor } from './git-refusals';
 import { gitStatus, isRemoteWebSession, pkgSidecarCall } from '@/lib/tauri-cmd';
 
 /** `staged` says no more than that: git's list doesn't tell a new file from an
@@ -107,6 +107,7 @@ export function useGitStatus() {
 				if (gitTrouble(textOf(failure)).kind === 'quiet') return NOTHING();
 				throw failure;
 			};
+			if (isNotToBeLookedFor(textOf(failure))) return noAnswer();
 
 			const request = {
 				jsonrpc: '2.0',

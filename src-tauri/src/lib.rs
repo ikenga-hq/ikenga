@@ -405,7 +405,7 @@ pub fn run() {
 
             // A restore that was cut short is finished or undone first. If that can't be
             // done there is no database at its place, and going on would make an empty one.
-            if let Err(e) = commands::backup_swap::settle(&data_dir) {
+            if let Err(e) = server::shared::backup_swap::settle(&data_dir) {
                 commands::backup::end_without_database(&data_dir, &e);
                 return Ok(());
             }

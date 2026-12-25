@@ -541,14 +541,14 @@ mod tests {
         res["error"].as_str().unwrap().to_string()
     }
 
-    /// Names in `data` that a finished import must not leave: the previous
-    /// db (`ikenga.db.prev*`) and any `staged-restore*` folder.
+    /// Names in `data` that a finished import must not leave: a database that is
+    /// still aside (`ikenga.db.replacing*`) and any `staged-restore*` folder.
     fn data_dir_leftovers(data: &Path) -> Vec<String> {
         let mut out: Vec<String> = std::fs::read_dir(data)
             .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with("ikenga.db.prev") || n.starts_with("staged-restore"))
+            .filter(|n| n.starts_with("ikenga.db.replacing") || n.starts_with("staged-restore"))
             .collect();
         out.sort();
         out
@@ -993,7 +993,7 @@ mod tests {
         )
         .await;
         assert!(
-            e.contains("rolled back to previous database"),
+            e.contains("all is as it was before") && e.contains("injected"),
             "expected rollback error message, got: {e}"
         );
 
@@ -1365,6 +1365,90 @@ mod tests {
         assert_eq!(ok(&from.router, "backup_import", look).await["allows"], json!([]));
     }
 
+    /// Hooks and sessions go on writing while a restore is under way. Whoever is told "written"
+    /// has it in the database afterwards, and nobody finds an empty one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn whoever_writes_while_a_restore_fails_loses_nothing() {
+        let d = test_daemon();
+        d.db.ensure_pool().await.unwrap();
+        let _ = ok(&d.router, "backup_export", json!({ "destPath": "b.ikbak" })).await;
+        let fault = d
+            .data
+            .join(crate::server::shared::backups::TEST_POST_SWAP_FAULT_MARKER);
+        std::fs::write(&fault, b"").unwrap();
+        let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let so_far = Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let writers: Vec<_> = (0..4)
+            .map(|w| {
+                let (db, over, so_far) = (d.db.clone(), over.clone(), so_far.clone());
+                tokio::spawn(async move {
+                    let mut written = Vec::new();
+                    let mut n = 0;
+                    while !over.load(std::sync::atomic::Ordering::SeqCst) {
+                        n += 1;
+                        let id = format!("w{w}-{n}");
+                        let pool = db.ensure_pool().await.unwrap();
+                        let done = sqlx::query(
+                            "INSERT INTO projects (id, display_name, root_path, position, is_default, created_at) \
+                             VALUES (?, 'x', '/x', 1, 0, 1)",
+                        )
+                        .bind(&id)
+                        .execute(&pool)
+                        .await;
+                        match done {
+                            Ok(_) => {
+                                written.push(id);
+                                so_far.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            }
+                            // It was open a moment ago: a refusal, and the next try works.
+                            Err(sqlx::Error::PoolClosed) => {}
+                            Err(e) => panic!("{e}"),
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                    written
+                })
+            })
+            .collect();
+        // However busy the computer is: some were written between the restores.
+        for i in 1..=3 {
+            err(&d.router, "backup_import", json!({ "srcPath": "b.ikbak" })).await;
+            while so_far.load(std::sync::atomic::Ordering::SeqCst) < i * 5 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
+        over.store(true, std::sync::atomic::Ordering::SeqCst);
+        let pool = d.db.ensure_pool().await.unwrap();
+        let mut n = 0;
+        for w in writers {
+            for id in w.await.unwrap() {
+                n += 1;
+                let there: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id = ?")
+                    .bind(&id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                assert_eq!(there, 1, "{id} was written and is gone");
+            }
+        }
+        assert!(n >= 15, "only {n}");
+        assert_eq!(data_dir_leftovers(&d.data), Vec::<String>::new());
+
+        // And one that goes through keeps what was there.
+        std::fs::remove_file(&fault).unwrap();
+        let _ = ok(&d.router, "backup_import", json!({ "srcPath": "b.ikbak" })).await;
+        let before = d.data.join(crate::server::shared::backup_swap::BEFORE);
+        let opts = sqlx::sqlite::SqliteConnectOptions::new().filename(before);
+        let kept = sqlx::SqlitePool::connect_with(opts).await.unwrap();
+        let there: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id LIKE 'w%'")
+            .fetch_one(&kept)
+            .await
+            .unwrap();
+        assert_eq!(there, n);
+        kept.close().await;
+        assert_eq!(data_dir_leftovers(&d.data), Vec::<String>::new());
+    }
+
     #[tokio::test]
     async fn arm_level_successful_restore_leaves_no_prev_or_staged_dirs() {
         let d = test_daemon();
@@ -1385,7 +1469,7 @@ mod tests {
         .await;
         let b64 = export["bytes_base64"].as_str().unwrap().to_string();
 
-        // srcPath import: no upload folder, but the previous db must be pruned.
+        // srcPath import: no upload folder, but the previous db must be put away.
         let _ = ok(r, "backup_import", json!({ "srcPath": "keep.ikbak" })).await;
         assert_eq!(
             data_dir_leftovers(&d.data),

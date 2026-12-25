@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 
 use super::backup_paths::{self, Move};
 use super::backup_settings::{self, SettingsPreview};
+use super::backup_swap::{self, Failed, Off};
 
 /// Subdirectory of the local data dir that holds `.ikbak` bundles.
 pub const BACKUPS_DIR: &str = "backups";
@@ -1042,58 +1043,27 @@ pub async fn import_backup_zip(
         false => None,
     };
 
-    // 3. Atomic swap with rollback (Blocker 2)
-    let prev_db = data_dir.join(format!("{LIVE_DB_NAME}.prev"));
-
-    // Close live pool
-    db.close().await;
-
-    // Remove old .prev files if present
-    let _ = fs::remove_file(&prev_db);
-    for ext in ["-wal", "-shm", "-journal"] {
-        let _ = fs::remove_file(data_dir.join(format!("{LIVE_DB_NAME}.prev{ext}")));
-    }
-
-    // Move live_db -> prev_db
-    if live_db.exists() {
-        fs::rename(&live_db, &prev_db)
-            .map_err(|e| format!("backup live db to .prev failed: {e}"))?;
-    }
-    for ext in ["-wal", "-shm", "-journal"] {
-        let aux = data_dir.join(format!("{LIVE_DB_NAME}{ext}"));
-        let prev_aux = data_dir.join(format!("{LIVE_DB_NAME}.prev{ext}"));
-        if aux.exists() {
-            let _ = fs::rename(&aux, &prev_aux);
-        }
-    }
-
-    // Swap staged -> live
-    if let Err(e) = fs::rename(&staged_db, &live_db) {
-        // Roll back immediately
-        if prev_db.exists() {
-            let _ = fs::rename(&prev_db, &live_db);
-            for ext in ["-wal", "-shm", "-journal"] {
-                let prev_aux = data_dir.join(format!("{LIVE_DB_NAME}.prev{ext}"));
-                let aux = data_dir.join(format!("{LIVE_DB_NAME}{ext}"));
-                if prev_aux.exists() {
-                    let _ = fs::rename(&prev_aux, &aux);
-                }
+    // 3. The swap. Until it is over nobody else can open the database: they would make an empty
+    // one, or write into the one that is on its way out. The files move without an `await`: this
+    // ends at any of them when the one who asked goes away, and `shut` with it.
+    let mut shut = db.shut().await;
+    backup_swap::exchange(data_dir, &staged_db).map_err(|e| {
+            log::error!("[backup] restore: {e:?}");
+            match e {
+                Failed::Undone(e) => format!("Nothing was restored, all is as it was: {e}"),
+                Failed::Stuck(e) => format!(
+                    "Nothing was restored. The database is whole, but at {} until it can be put back: {e}",
+                    backup_swap::ASIDE
+                ),
             }
-        }
-        let _ = db.ensure_pool().await;
-        return Err(format!("swap db: {e}"));
-    }
+        })?;
 
-    // Post-swap: path rewrites and ensure live pool
-    let post_swap_res = async {
+    let opened = async {
         #[cfg(test)]
         if data_dir.join(TEST_POST_SWAP_FAULT_MARKER).exists() {
             return Err("injected post-swap fault".to_string());
         }
-
-        db.ensure_pool()
-            .await
-            .map_err(|e| format!("reopen live pool: {e}"))?;
+        shut.open().await?;
         // Last: nothing after it can fail and leave the settings of one backup with the
         // database of another.
         if let Some((home, bytes)) = &settings {
@@ -1103,34 +1073,26 @@ pub async fn import_backup_zip(
     }
     .await;
 
-    if let Err(e) = post_swap_res {
-        // Roll back on any error after the swap!
-        db.close().await;
-        let _ = fs::remove_file(&live_db);
-        for ext in ["-wal", "-shm", "-journal"] {
-            let _ = fs::remove_file(data_dir.join(format!("{LIVE_DB_NAME}{ext}")));
-        }
-        if prev_db.exists() {
-            let _ = fs::rename(&prev_db, &live_db);
-            for ext in ["-wal", "-shm", "-journal"] {
-                let prev_aux = data_dir.join(format!("{LIVE_DB_NAME}.prev{ext}"));
-                let aux = data_dir.join(format!("{LIVE_DB_NAME}{ext}"));
-                if prev_aux.exists() {
-                    let _ = fs::rename(&prev_aux, &aux);
-                }
+    if let Err(e) = opened {
+        shut.close().await;
+        let off = backup_swap::call_off(data_dir, &staged_db);
+        log::error!("[backup] restore called off: {e}; {off:?}");
+        return Err(match off {
+            Off::AsBefore => {
+                format!("The backup couldn’t be used, so all is as it was before: {e}")
             }
-        }
-        let _ = db.ensure_pool().await;
-        return Err(format!(
-            "restore failed post-swap, rolled back to previous database: {e}"
-        ));
+            Off::NewStays(why) => format!(
+                "The backup is in place, but something went wrong: {e}. It couldn’t be taken out again ({why}). What was there before is kept as {}.",
+                backup_swap::BEFORE
+            ),
+            Off::Stuck(why) => format!(
+                "The backup couldn’t be used: {e}. The database from before is whole, but at {} until it can be put back: {why}",
+                backup_swap::ASIDE
+            ),
+        });
     }
-
-    // Prune .prev files after successful restore
-    let _ = fs::remove_file(&prev_db);
-    for ext in ["-wal", "-shm", "-journal"] {
-        let _ = fs::remove_file(data_dir.join(format!("{LIVE_DB_NAME}.prev{ext}")));
-    }
+    backup_swap::finish(data_dir);
+    drop(shut);
 
     let res = ImportResult {
         staged_at: live_db.to_string_lossy().into_owned(),

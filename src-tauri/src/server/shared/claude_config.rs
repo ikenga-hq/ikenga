@@ -43,6 +43,7 @@ use serde::{Deserialize, Serialize};
 use super::engine_layout::{
     engine_layouts, ConfigFormat, EngineId, EngineLayout, KindStatus, PrimitiveKind, ScopeTier,
 };
+use super::win_path::leads_away;
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -1842,16 +1843,17 @@ fn resolve_command_path(raw: &str, project_root: Option<&str>) -> Option<PathBuf
     if first.is_empty() {
         return None;
     }
+    let root = project_root.and_then(|r| expand(r).ok());
     if let Ok(p) = expand(first) {
-        if p.is_absolute() && p.exists() {
+        // A project's files don't choose which computer is asked. The person's own do.
+        let there = |p: &Path| !leads_away(p, root.as_deref().unwrap_or(p)) && p.exists();
+        if p.is_absolute() && there(&p) {
             return Some(p);
         }
-        if let Some(root) = project_root {
-            if let Ok(rp) = expand(root) {
-                let candidate = rp.join(first);
-                if candidate.exists() {
-                    return Some(candidate);
-                }
+        if let Some(root) = &root {
+            let candidate = root.join(first);
+            if there(&candidate) {
+                return Some(candidate);
             }
         }
     }
@@ -2648,6 +2650,21 @@ pub(crate) async fn repoint_pin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_projects_hook_is_looked_for_on_the_projects_computer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_str().unwrap();
+        std::fs::write(tmp.path().join("hook.sh"), "").unwrap();
+        let own = tmp.path().join("hook.sh");
+        let find = |command: &str| resolve_command_path(command, Some(root));
+        assert_eq!(find("hook.sh --now"), Some(own.clone()));
+        assert_eq!(find(own.to_str().unwrap()), Some(own));
+        // On Windows this file is there: the computer itself, by its address.
+        for far in [r"\\127.0.0.1\c$\Windows\win.ini", "//127.0.0.1/c$/Windows/win.ini"] {
+            assert_eq!(find(far), None, "{far}");
+        }
+    }
 
     #[test]
     fn frontmatter_simple() {
