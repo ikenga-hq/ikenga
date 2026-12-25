@@ -2184,12 +2184,17 @@ mod tests {
     async fn pty_spawn_records_the_terminal_id_in_either_spelling() {
         let d = daemon();
         let r = &d.router;
+        let waits = if cfg!(windows) {
+            json!(["cmd"])
+        } else {
+            json!(["/bin/sh", "-c", "sleep 30"])
+        };
         let spawn = |key: &str, id: &str| {
             json!({
                 key: id,
                 "title": "audit",
                 "cwd": s(&d.allowed),
-                "cmd": ["/bin/sh", "-c", "sleep 30"],
+                "cmd": waits,
                 "rows": 24,
                 "cols": 80,
             })
