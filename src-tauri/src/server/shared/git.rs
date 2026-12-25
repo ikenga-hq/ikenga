@@ -923,18 +923,27 @@ fn checked(p: &Path, may_read: &dyn Fn(&Path) -> bool) -> Result<Option<PathBuf>
 /// [`checked`], and the target must be a regular file (git would block on a
 /// FIFO until the timeout).
 fn checked_file(p: &Path, may_read: &dyn Fn(&Path) -> bool) -> Result<Option<PathBuf>, String> {
-    match checked(p, may_read)? {
-        Some(c) => {
-            if std::fs::metadata(&c).is_ok_and(|m| m.is_file()) {
-                Ok(Some(c))
-            } else {
-                Err(format!(
+    let name = || p.file_name().unwrap_or_default().to_string_lossy();
+    let mut tries = 0;
+    loop {
+        let Some(c) = checked(p, may_read)? else {
+            return Ok(None);
+        };
+        match std::fs::metadata(&c) {
+            Ok(m) if m.is_file() => return Ok(Some(c)),
+            Ok(_) => {
+                return Err(format!(
                     "`{}` in the repository is not a regular file",
-                    p.file_name().unwrap_or_default().to_string_lossy()
+                    name()
                 ))
             }
+            // Windows, of one that git is just putting a new one in the place of.
+            Err(_) if tries < 10 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Err(format!("read {}: {e}", name())),
         }
-        None => Ok(None),
     }
 }
 
