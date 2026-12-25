@@ -20,5 +20,13 @@ before a release. On Windows:
    F5 or Ctrl+R, if you use them: the window comes back.
 8. **Dropping.** Drag a link from the browser onto Ikenga, away from any text field: nothing
    happens.
+9. **Saving.** Save something from Ikenga to a file: a backup in Settings, or an exported file.
+   The file is there, and Ikenga stays.
+10. **Restart and update.** Let Ikenga restart from Settings, and update itself when there is a new
+    version. It comes back, and works.
+11. **Two at once.** Start something else on Ikenga's port, in PowerShell:
+    `python -m http.server 47821 --bind 127.0.0.1` (or keep an older Ikenga open), then start
+    Ikenga. It takes another port and works: the file tree fills, a terminal answers, and a pane
+    can be moved to a new window.
 
 If Ikenga's window ever shows a web page, note what you pressed and the web address.

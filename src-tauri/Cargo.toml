@@ -291,6 +291,8 @@ lto = "thin"        # cross-crate inlining/dead-code elimination, modest compile
 codegen-units = 1   # better optimisation + dedup at the cost of compile parallelism
 
 [dev-dependencies]
+# Its mock runtime runs the real permission check (`window/own_port.rs`).
+tauri = { version = "2.1", default-features = false, features = ["test"] }
 tempfile = "3"
 regex = "1"
 

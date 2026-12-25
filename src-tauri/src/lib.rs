@@ -740,8 +740,8 @@ pub fn run() {
             // In dev, Vite serves the shell at :1420; in prod the
             // viewer-server's catch-all serves the bundled dist at
             // `viewer_port`. The label "main" matches the capability target
-            // in `capabilities/default.json`; `remote.urls` there grants IPC
-            // trust to both candidate localhost URLs.
+            // in `capabilities/default.json`; `window::own_port` grants it to
+            // this one URL.
             #[cfg(debug_assertions)]
             let window_url = {
                 // Dev loads from Vite (:1420); the viewer-server is still started
@@ -752,6 +752,10 @@ pub fn run() {
             #[cfg(not(debug_assertions))]
             let window_url = format!("http://localhost:{viewer_port}/");
             let url: tauri::Url = window_url.parse().expect("static window URL");
+            if let Err(why) = window::own_port::grant(app.handle(), &url) {
+                window::own_port::say_it_failed(app.handle(), &why);
+                return Err(why.into());
+            }
             let builder = tauri::WebviewWindowBuilder::new(
                 app.handle(),
                 "main",
