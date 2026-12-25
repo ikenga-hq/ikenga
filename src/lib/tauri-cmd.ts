@@ -334,12 +334,10 @@ export async function ptyAttachArm(id: string, token: number): Promise<boolean> 
 
 // ─── FS ───────────────────────────────────────────────────────────────────────
 //
-// Main-window plugin-fs is intentionally empty-scoped — `capabilities/default.json`
-// lists the fs:* perm identifiers with empty allow arrays so no static main-window
-// fs grant exists. All app fs goes through the Rust commands below (fsRead, fsList,
-// etc.), which enforce a user-configured allowlist via `fs_roots::FsRoots` (Settings
-// → Storage → File roots). Per-pkg fs is granted dynamically by the perms registry's
-// `add_capability` at install time, independent of this file.
+// No window may use plugin-fs: all app fs goes through the Rust commands below (fsRead,
+// fsList, etc.), which enforce a user-configured allowlist via `fs_roots::FsRoots`
+// (Settings → Storage → File roots). What a package says about files (`fs.read`,
+// `fs.write`) is shown to the person and grants no window anything.
 
 export interface FileEntry {
 	path: string;
@@ -3430,12 +3428,6 @@ export async function screenshotGetConfig(): Promise<ScreenshotConfig> {
 /** Pass `null` (or omit) to clear the override and revert to the platform default. */
 export async function screenshotSetDir(dir: string | null): Promise<void> {
 	return invoke('screenshot_set_dir', { dir: dir ?? null });
-}
-
-// ─── Spike: dynamic ACL verification (delete after kernel lands) ─────────
-
-export async function spikeGrantFsRead(capabilityId: string, path: string): Promise<string> {
-	return invoke<string>('spike_grant_fs_read', { capabilityId, path });
 }
 
 // ─── Pkg kernel ────────────────────────────────────────────────────────

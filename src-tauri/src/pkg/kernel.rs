@@ -572,8 +572,7 @@ pub struct Kernel {
     /// doesn't hit SQLite on every call). Writes go to SQLite first.
     installed: RwLock<HashMap<String, InstalledSummary>>,
 
-    /// Tauri app handle, needed to call `add_capability` and (eventually)
-    /// resolve `app_data_dir`.
+    /// Tauri app handle, for events and `app_data_dir`.
     app: AppHandle,
 
     /// Shared SQLite handle. The kernel writes to `pkg_installed` /
@@ -1181,10 +1180,8 @@ pub fn is_visible_under(&self, pkg_id: &str, active_project_id: &str) -> bool {
     /// then move a registry / CLI install's `pkgs_dir` folder to a
     /// dot-prefixed backup so boot discovery can't resurrect it
     /// (see `pkg::uninstall_dir`).
-    /// Tauri ACL grants are NOT actually revoked — `add_capability` has no
-    /// counterpart. The kernel-side allowlists in each registry stop spawning
-    /// the package's binaries / accepting its iyke routes immediately; the
-    /// OS-level ACL revocation requires a restart.
+    /// The allowlists in each registry stop spawning the package's binaries and
+    /// accepting its iyke routes immediately.
     pub fn uninstall(&self, pkg_id: &str) -> Result<()> {
         let lock = self.lock_for(pkg_id);
         // Recover from poison: the `()` payload carries no state, so a prior

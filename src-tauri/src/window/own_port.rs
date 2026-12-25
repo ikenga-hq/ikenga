@@ -165,6 +165,49 @@ mod tests {
         assert!(add(app.handle(), odd).is_err());
     }
 
+    /// Tauri merges the paths of capabilities that are added while it runs, whoever they
+    /// are for: with one place that adds any, and no path in it, there is nothing to merge.
+    #[test]
+    fn nothing_else_is_granted_while_the_app_runs() {
+        fn visit(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(&path, found);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    if text.contains(".add_capability(") || text.contains("CapabilityBuilder::") {
+                        found.push(path.file_name().unwrap().to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        visit(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
+        assert_eq!(found, ["own_port.rs"]);
+        for file in WINDOWS {
+            assert!(!file.contains("\"allow\""), "a path in a window's permissions");
+        }
+    }
+
+    #[test]
+    fn no_window_reaches_files_past_the_apps_own_commands() {
+        let app = mock_builder()
+            .plugin(tauri_plugin_fs::init())
+            .build(tauri::generate_context!(test = true))
+            .unwrap();
+        grant(app.handle(), &HOME.parse().unwrap()).unwrap();
+        for label in ["main", "detached-1"] {
+            let w = window(&app, label);
+            for cmd in ["read_file", "read_text_file", "read_dir", "write_file", "write_text_file", "remove"] {
+                for from in [HOME, "tauri://localhost"] {
+                    let said = asks(&w, from, &format!("plugin:fs|{cmd}")).unwrap_err();
+                    assert!(said.contains("not allowed"), "{label} {from} {cmd}: {said}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn no_file_opens_every_port_of_this_computer() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
