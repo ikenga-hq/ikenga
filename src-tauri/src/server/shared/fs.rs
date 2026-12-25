@@ -213,6 +213,10 @@ fn windows_reason(code: i32) -> Option<&'static str> {
 /// its drive isn't there: `Z:` that isn't connected, a disk under `/Volumes`
 /// that was taken out. Without it the file reads as deleted.
 fn no_drive(path: &str, error: String) -> String {
+    // Refused because it is on someone else's computer: that isn't asked now either.
+    if crate::path_allow::stays(Path::new(path)).is_err() {
+        return error;
+    }
     match drive_of(path) {
         Some(root) if !Path::new(&root).exists() => format!("drive_away: {root}: {error}"),
         _ => error,
