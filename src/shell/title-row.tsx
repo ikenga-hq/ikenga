@@ -51,7 +51,6 @@ import {
 	pkgSidecarCall,
 	type Project,
 } from '@/lib/tauri-cmd';
-import { isWindows } from '@/lib/platform';
 import { openCommandPalette } from './command-palette';
 import { NativeMenuCascade } from './menu/cascade';
 import { NeedsYouButton } from './notifications/needs-you';
@@ -63,22 +62,15 @@ import {
 } from './people/use-shared-projects';
 
 const GIT_PKG_ID = 'com.ikenga.git';
-const CHANGES_ROUTE = '/changes';
-
-/** Where "2 modified" leads: the Changes tab. The desktop on Windows can't
- *  read git itself yet, so there it is the git package's own page. */
-export function changesRoute(): string {
-	return isWindows && !isRemoteWebSession() ? `/pkg/${GIT_PKG_ID}/` : CHANGES_ROUTE;
-}
+/** Where "2 modified" leads: the Changes tab. */
+export const CHANGES_ROUTE = '/changes';
 
 /** Where a branch name leads: the git package's branches where that package is
  *  installed, else the Changes tab, which names the branch. */
 export async function openBranches(): Promise<void> {
 	const status = await pkgKernelStatus().catch(() => null);
 	const there = status?.installed?.some((p) => p.id === GIT_PKG_ID) ?? false;
-	usePaneStore
-		.getState()
-		.navigateFocused(there ? `/pkg/${GIT_PKG_ID}/branches` : changesRoute());
+	usePaneStore.getState().navigateFocused(there ? `/pkg/${GIT_PKG_ID}/branches` : CHANGES_ROUTE);
 }
 
 // ─── git summary ───────────────────────────────────────────────────────────
@@ -153,8 +145,8 @@ export function useGitRepoSummary() {
 				if (!res || !branch) return null;
 				return { branch, detached: res.detached, modified: res.modified };
 			} catch {
-				// The desktop can't read git itself on Windows yet: the git
-				// package's reading is used if it is installed.
+				// Where the app can't read git itself, the git package's reading is
+				// used if it is installed.
 				if (remote) return null;
 			}
 			const stdin = JSON.stringify({

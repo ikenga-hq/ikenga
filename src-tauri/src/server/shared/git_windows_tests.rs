@@ -1,6 +1,7 @@
 //! Whether git on a real Windows can work from a private folder made of junctions. Everything
 //! about Changes there rests on this, so it is tried by itself.
 
+use std::io::Write as _;
 use std::time::Instant;
 
 use super::*;
@@ -22,11 +23,6 @@ fn git(at: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// `path` without Windows' long form, which git doesn't take.
-fn plain(path: &Path) -> PathBuf {
-    PathBuf::from(crate::test_paths::typed(path))
-}
-
 struct Tried {
     _tmp: tempfile::TempDir,
     root: PathBuf,
@@ -37,7 +33,7 @@ impl Tried {
     /// A repository with a packed and a loose commit, and a sandbox over it.
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = plain(&tmp.path().canonicalize().unwrap()).join("a project ü");
+        let root = crate::test_paths::real(tmp.path()).join("a project ü");
         std::fs::create_dir(&root).unwrap();
         git(&root, &["init", "-q", "-b", "main"]);
         std::fs::write(root.join("a.txt"), "one\n").unwrap();
@@ -60,12 +56,8 @@ impl Tried {
         let paths = resolve_git_paths(&root.join(".git"), &|_| true)
             .unwrap()
             .unwrap();
-        let made = GitSandbox::create().unwrap();
-        let sandbox = GitSandbox {
-            dir: plain(&made.dir),
-        };
-        std::mem::forget(made);
-        populate_sandbox(&sandbox.dir, &paths, &sanitize_config(b"").unwrap()).unwrap();
+        let mut sandbox = GitSandbox::create().unwrap();
+        populate_sandbox(&mut sandbox, &paths, &sanitize_config(b"").unwrap()).unwrap();
         sandbox
     }
 
@@ -157,7 +149,11 @@ fn a_private_folder_is_quick_and_takes_nothing_with_it() {
         gone.push(at.elapsed().as_millis());
         assert!(!dir.exists(), "it is still there");
     }
-    println!("made in {made:?} ms, deleted in {gone:?} ms");
+    // Past the test's own capture, so that it can be read in a run that passed.
+    let _ = writeln!(
+        std::io::stderr(),
+        "private folder: made in {made:?} ms, deleted in {gone:?} ms"
+    );
     assert_eq!(count(), had);
     assert_eq!(git(&t.root, &["fsck", "--full"]), "");
 }
@@ -188,20 +184,52 @@ fn nothing_in_a_project_is_taken_for_a_program() {
     assert!(t.root.join(".git/hook-ran").exists());
 }
 
-/// Which spellings of a folder git takes. The answer decides what we hand it.
+/// The project's folder reaches us in Windows' long form, which git may not take.
 #[test]
-fn the_long_form_of_a_path() {
-    let t = Tried::new();
-    let long = t.root.canonicalize().unwrap();
-    assert!(long.to_string_lossy().starts_with(r"\\?\"));
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let spec = hardened_spec(&long, &t.sandbox.dir, &["status", "--porcelain"]);
-    let out = rt.block_on(run_capped(spec, 1024 * 1024));
-    println!(
-        "long form of the project: {:?}",
-        out.map(|o| (o.success, o.stderr))
+fn a_project_in_the_long_form_is_read_all_the_same() {
+    let mut t = Tried::new();
+    t.root = t.root.canonicalize().unwrap();
+    assert!(t.root.to_string_lossy().starts_with(r"\\?\"));
+    assert_eq!(
+        t.ask(&["status", "--porcelain"]).unwrap(),
+        " M a.txt\n?? new.txt"
     );
+}
+
+/// The branches are a copy here. Once git has packed them anew, what was read is thrown away.
+#[test]
+fn branches_that_were_packed_meanwhile_are_noticed() {
+    let t = Tried::new();
+    assert_eq!(t.sandbox.outdated(), Ok(()));
+    git(&t.root, &["branch", "other"]);
+    assert_eq!(t.sandbox.outdated(), Ok(()));
+    git(&t.root, &["pack-refs", "--all"]);
+    assert!(moved_under_us(&t.sandbox.outdated().unwrap_err()));
+    assert_eq!(Tried::sandbox(&t.root).outdated(), Ok(()));
+}
+
+/// Asking for a file on another computer is already a call to it, with the person's name.
+#[test]
+fn a_git_folder_elsewhere_is_never_asked_for() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let asked = std::cell::Cell::new(false);
+    let may = |_: &Path| {
+        asked.set(true);
+        true
+    };
+    for far in [
+        "//127.0.0.1/none/x",
+        r"\\127.0.0.1\none\x",
+        r"\\?\UNC\127.0.0.1\none",
+    ] {
+        std::fs::write(root.join(".git"), format!("gitdir: {far}\n")).unwrap();
+        assert_eq!(resolve_git_dir(&root, &may).unwrap_err(), refusal::NETWORK);
+    }
+    std::fs::remove_file(root.join(".git")).unwrap();
+    git(&root, &["init", "-q"]);
+    std::fs::write(root.join(".git/commondir"), "//127.0.0.1/none/x\n").unwrap();
+    let e = resolve_git_paths(&root.join(".git"), &may).unwrap_err();
+    assert_eq!(e, refusal::NETWORK);
+    assert!(!asked.get());
 }

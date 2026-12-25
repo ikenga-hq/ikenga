@@ -69,8 +69,8 @@ it('offers no "Try again" where that can’t help, and says why', async () => {
 	expect(screen.queryByRole('button')).toBeNull();
 });
 
-it('is quiet where git is never read', async () => {
-	h.git.mockRejectedValue(new Error(sentences.platform));
+it('is quiet where the files are refused as well', async () => {
+	h.git.mockRejectedValue(new Error('path outside allowlist: /x'));
 	const { container } = show();
 	await pass(50);
 	expect(container.textContent).toBe('');

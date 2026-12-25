@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::win_path;
+
 /// The branch checked out at `root`, read from `.git/HEAD` (no subprocess).
 /// `None` when `root` is not a git work tree or HEAD is detached.
 pub fn git_branch_at(root: &Path) -> Option<String> {
@@ -236,7 +238,9 @@ pub fn parse_porcelain_v2(stdout: &str) -> GitStatusResult {
 /// by their words: `src/lib/shell/git-refusals.json` has them too, and a test
 /// below holds the two together.
 pub(crate) mod refusal {
-    pub const PLATFORM: &str = "git status is not available on this platform";
+    /// Windows only: the private folder needs links, and none there leads off this computer.
+    pub const NETWORK: &str = "Ikenga can’t read git in a network folder or in WSL yet";
+    pub const NO_GIT: &str = "Git isn’t installed on this computer";
     pub const ALTERNATES: &str =
         "this repository uses alternate object stores, which are not supported here";
     pub const REF_STORAGE: &str = "this repository's ref storage is not supported here";
@@ -275,6 +279,9 @@ pub fn resolve_git_dir(
         .ok_or_else(|| "`.git` file has no `gitdir:` line".to_string())?
         .trim();
     let path = PathBuf::from(target);
+    if win_path::is_elsewhere(&path) {
+        return Err(refusal::NETWORK.to_string());
+    }
     let path = if path.is_absolute() {
         path
     } else {
@@ -305,6 +312,7 @@ pub(crate) fn hardened_spec(
     tail: &[&str],
 ) -> crate::executor::SpawnSpec {
     use crate::executor::SpawnSpec;
+    let (root, git_dir) = (&win_path::for_git(root), &win_path::for_git(git_dir));
     let mut spec = SpawnSpec::new("git");
     spec.current_dir(root);
     spec.env("GIT_CONFIG_NOSYSTEM", "1");
@@ -351,6 +359,10 @@ pub(crate) fn hardened_spec(
         "-c".into(),
         format!("safe.directory={}", root.to_string_lossy()),
     ];
+    if cfg!(windows) {
+        // Else a file whose path has more than 260 letters is missing for git.
+        args.extend(["-c".into(), "core.longpaths=true".into()]);
+    }
     args.extend(tail.iter().map(|s| s.to_string()));
     spec.args(args);
     spec
@@ -391,9 +403,18 @@ pub(crate) async fn run_fed(
         detached: false,
         new_process_group: false,
     };
+    let cwd = spec.cwd.clone();
     let mut child = crate::executor::current()
         .spawn_piped(spec, opts)
-        .map_err(|e| format!("spawn git: {e}"))?;
+        .map_err(|e| {
+            // The same is said of a folder that isn't there.
+            let missing = e.kind() == std::io::ErrorKind::NotFound;
+            if missing && cwd.map_or(true, |d| d.is_dir()) {
+                refusal::NO_GIT.to_string()
+            } else {
+                format!("spawn git: {e}")
+            }
+        })?;
 
     let mut stdout_bytes = Vec::new();
     let mut stderr_bytes = Vec::new();
@@ -655,7 +676,12 @@ fn scan_no_symlinks(dir: &Path, budget: &mut usize, depth: u8) -> Result<(), Str
     if depth > 64 {
         return Err("repository directories are nested too deeply to verify".to_string());
     }
-    let rd = std::fs::read_dir(dir).map_err(|e| format!("read repository directory: {e}"))?;
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        // Git tidied up just now (`git gc`): no link is in what is gone.
+        Err(e) if depth > 0 && e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("read repository directory: {e}")),
+    };
     for entry in rd {
         let entry = entry.map_err(|e| format!("read repository directory: {e}"))?;
         *budget = budget
@@ -699,6 +725,9 @@ fn names_alternates(body: &str) -> bool {
 
 /// A path git must never be told to `lstat`: absolute, or climbing out with `..`.
 pub(crate) fn escapes_root(path: &[u8]) -> bool {
+    if cfg!(windows) && win_path::escapes(&String::from_utf8_lossy(path)) {
+        return true;
+    }
     path.first() == Some(&b'/') || path.split(|b| *b == b'/').any(|c| c == b"..")
 }
 
@@ -845,6 +874,17 @@ pub struct GitPaths {
 }
 
 fn checked(p: &Path, may_read: &dyn Fn(&Path) -> bool) -> Result<Option<PathBuf>, String> {
+    // Following a link can be a call to another computer there. Git makes none in here.
+    #[cfg(windows)]
+    for at in [p.parent(), Some(p)].into_iter().flatten() {
+        if std::fs::symlink_metadata(at).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!(
+                "`{}` {}",
+                at.file_name().unwrap_or_default().to_string_lossy(),
+                refusal::LINK_INSIDE
+            ));
+        }
+    }
     match p.canonicalize() {
         Ok(c) if may_read(&c) => Ok(Some(c)),
         Ok(_) => Err(refusal::OUTSIDE.to_string()),
@@ -884,6 +924,9 @@ pub fn resolve_git_paths(
     let common = match read_small_text(&git_dir.join("commondir"), 4096) {
         Ok(t) => {
             let p = PathBuf::from(t.trim());
+            if win_path::is_elsewhere(&p) {
+                return Err(refusal::NETWORK.to_string());
+            }
             let p = if p.is_absolute() { p } else { git_dir.join(p) };
             checked(&p, may_read)?.ok_or_else(|| "`commondir` target is missing".to_string())?
         }
@@ -899,6 +942,9 @@ pub fn resolve_git_paths(
     ) else {
         return Ok(None);
     };
+    if win_path::is_elsewhere(&objects) || win_path::is_elsewhere(&refs) {
+        return Err(refusal::NETWORK.to_string());
+    }
     let head_bytes = read_regular_capped(&head, 4096).map_err(|e| format!("read HEAD: {e}"))?;
 
     let mut budget = MAX_SCAN_ENTRIES;
@@ -937,7 +983,7 @@ pub fn resolve_git_paths(
             ));
         }
         if ft.is_dir() && (name == "pack" || is_fanout_dir(&name)) {
-            scan_no_symlinks(&entry.path(), &mut budget, 0)?;
+            scan_no_symlinks(&entry.path(), &mut budget, 1)?;
             links.push((format!("objects/{name}"), entry.path()));
         }
     }
@@ -1036,8 +1082,17 @@ pub async fn prepare_git_paths(
 /// [`sanitize_config`]). With no driver defined anywhere, a `filter=x`
 /// attribute is inert, and there is no second run for the repo to change
 /// underneath.
+///
+/// On Windows only folders can be linked, so `packed-refs`, `shallow` and
+/// `info/exclude` are copies there, and one that has been overtaken is told by
+/// [`GitSandbox::outdated`].
 pub(crate) struct GitSandbox {
     pub(crate) dir: PathBuf,
+    /// `packed-refs`, and what it was when it was copied.
+    #[cfg(windows)]
+    packed: Option<(PathBuf, String)>,
+    #[cfg(windows)]
+    _links: Option<std::sync::Arc<super::git_private::Links>>,
 }
 
 /// The person's own settings that change what git reports, all data: what
@@ -1059,12 +1114,8 @@ pub(crate) async fn open_sandbox(
     paths: GitPaths,
     extras: SandboxExtras,
 ) -> Result<GitSandbox, String> {
-    // First of all: what fails before the end would be told as something that went
-    // wrong, and git was started for nothing.
-    if cfg!(not(unix)) {
-        return Err(refusal::PLATFORM.to_string());
-    }
-    let sandbox = GitSandbox::create()?;
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut sandbox = GitSandbox::create()?;
 
     // Read the repo's config once, as data only: `--file` + `--no-includes` has
     // git parse that one file and nothing else, and parsing runs no program.
@@ -1080,7 +1131,7 @@ pub(crate) async fn open_sandbox(
             spec.args([
                 OsStr::new("config"),
                 OsStr::new("--file"),
-                cfg.as_os_str(),
+                win_path::for_git(cfg).as_os_str(),
                 OsStr::new("--no-includes"),
                 OsStr::new("--list"),
                 OsStr::new("-z"),
@@ -1099,14 +1150,16 @@ pub(crate) async fn open_sandbox(
     }
     raw.extend_from_slice(&raw_config);
     let config = sanitize_config(&raw)?;
-    let dir = sandbox.dir.clone();
     tokio::task::spawn_blocking(move || {
-        populate_sandbox(&dir, &paths, &config)?;
-        add_extras(&dir, &extras)
+        #[cfg(unix)]
+        populate_sandbox(&sandbox.dir, &paths, &config)?;
+        #[cfg(windows)]
+        populate_sandbox(&mut sandbox, &paths, &config)?;
+        add_extras(&sandbox.dir, &extras)?;
+        Ok(sandbox)
     })
     .await
-    .map_err(|e| format!("sandbox setup failed: {e}"))??;
-    Ok(sandbox)
+    .map_err(|e| format!("sandbox setup failed: {e}"))?
 }
 
 fn add_extras(dir: &Path, extras: &SandboxExtras) -> Result<(), String> {
@@ -1139,19 +1192,48 @@ fn read_linked(link: &Path) -> Result<Vec<u8>, String> {
 }
 
 impl GitSandbox {
+    #[cfg(unix)]
     fn create() -> Result<Self, String> {
         let dir = std::env::temp_dir().join(format!("ikenga-gitstatus-{}", uuid::Uuid::new_v4()));
         // Not `create_dir_all`: fail if the name exists, and owner-only.
         let mut b = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt as _;
-            b.mode(0o700);
-        }
+        use std::os::unix::fs::DirBuilderExt as _;
+        b.mode(0o700);
         b.create(&dir).map_err(|e| format!("create sandbox: {e}"))?;
         // Drop removes `dir`, also on the early returns below.
         Ok(Self { dir })
     }
+
+    /// In the person's own folder for temporary files, which others can't read.
+    #[cfg(windows)]
+    fn create() -> Result<Self, String> {
+        Ok(Self {
+            dir: super::git_private::look().map_err(|e| format!("create sandbox: {e}"))?,
+            packed: None,
+            _links: None,
+        })
+    }
+
+    /// The branches were packed anew since they were copied, so one may be missing here.
+    /// What git said in between isn't to be believed.
+    pub(crate) fn outdated(&self) -> Result<(), String> {
+        #[cfg(windows)]
+        if let Some((at, was)) = &self.packed {
+            if file_print(at) != *was {
+                return Err("bad object: the branches were packed meanwhile".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Which file is at `at`. Git replaces those it is asked about whole.
+#[cfg(windows)]
+fn file_print(at: &Path) -> String {
+    use std::os::windows::fs::MetadataExt as _;
+    std::fs::symlink_metadata(at).map_or(String::new(), |m| {
+        format!("{}-{}", m.file_size(), m.last_write_time())
+    })
 }
 
 impl Drop for GitSandbox {
@@ -1178,18 +1260,13 @@ fn populate_sandbox(dir: &Path, paths: &GitPaths, config: &str) -> Result<(), St
 }
 
 /// Bring an open sandbox up to where the repository is now: its `HEAD` and its
-/// index. The rest of a sandbox is links, or settings that can wait.
-#[cfg(unix)]
+/// index. The rest of a sandbox is links, settings that can wait, or told by
+/// [`GitSandbox::outdated`].
 pub(crate) fn refresh_sandbox(sandbox: &GitSandbox, paths: &GitPaths) -> Result<(), String> {
     match std::fs::remove_file(sandbox.dir.join("index")) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("index: {e}")),
         _ => copy_files(&sandbox.dir, paths),
     }
-}
-
-#[cfg(not(unix))]
-pub(crate) fn refresh_sandbox(_: &GitSandbox, _: &GitPaths) -> Result<(), String> {
-    Err("not supported here".into())
 }
 
 fn copy_files(dir: &Path, paths: &GitPaths) -> Result<(), String> {
@@ -1212,26 +1289,45 @@ fn copy_files(dir: &Path, paths: &GitPaths) -> Result<(), String> {
 }
 
 /// The same with what anyone may make on Windows: folders by junction, files as copies.
-/// Not used yet: [`open_sandbox`] refuses before it gets here.
 #[cfg(windows)]
-fn populate_sandbox(dir: &Path, paths: &GitPaths, config: &str) -> Result<(), String> {
+fn populate_sandbox(
+    sandbox: &mut GitSandbox,
+    paths: &GitPaths,
+    config: &str,
+) -> Result<(), String> {
+    let dir = sandbox.dir.as_path();
     std::fs::write(dir.join("config"), config).map_err(|e| format!("write config: {e}"))?;
-    std::fs::create_dir(dir.join("objects")).map_err(|e| format!("sandbox dir: {e}"))?;
     copy_files(dir, paths)?;
+    let link = |target: &Path, name: &str| {
+        super::junction::create(target, &dir.join(name))
+            .map_err(|e| format!("sandbox link `{name}`: {e}"))
+    };
+    let links = super::git_private::links(&paths.objects)
+        .map_err(|e| format!("sandbox links: {e}"))?;
+    link(&links.dir, "objects")?;
+    let packed = paths.objects.with_file_name("packed-refs");
+    let mut was = String::new();
     for (name, target) in &paths.links {
+        if name.starts_with("objects/") {
+            continue;
+        }
+        if name == "refs" {
+            link(target, name)?;
+            continue;
+        }
+        if name == "packed-refs" {
+            was = file_print(&packed);
+        }
+        let bytes = read_regular_capped(target, MAX_INDEX_BYTES)
+            .map_err(|e| format!("read {name}: {e}"))?;
         let at = dir.join(name);
         if let Some(parent) = at.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("sandbox dir: {e}"))?;
         }
-        if name == "refs" || name.starts_with("objects/") {
-            super::junction::create(target, &at)
-                .map_err(|e| format!("sandbox link `{name}`: {e}"))?;
-        } else {
-            let bytes = read_regular_capped(target, MAX_INDEX_BYTES)
-                .map_err(|e| format!("read {name}: {e}"))?;
-            std::fs::write(&at, bytes).map_err(|e| format!("write {name}: {e}"))?;
-        }
+        std::fs::write(&at, bytes).map_err(|e| format!("write {name}: {e}"))?;
     }
+    sandbox.packed = Some((packed, was));
+    sandbox._links = Some(links);
     Ok(())
 }
 
@@ -1392,6 +1488,7 @@ pub async fn run_hardened_git_status(
         ],
     );
     let out = run_capped(spec, GIT_STATUS_OUTPUT_CAP).await?;
+    sandbox.outdated()?;
     if !out.success {
         if is_not_a_repo(&out) {
             return Ok(None);
@@ -1432,7 +1529,8 @@ mod tests {
         assert_eq!(
             theirs,
             serde_json::json!({
-                "platform": refusal::PLATFORM,
+                "network": refusal::NETWORK,
+                "noGit": refusal::NO_GIT,
                 "alternates": refusal::ALTERNATES,
                 "refStorage": refusal::REF_STORAGE,
                 "gitIsALink": refusal::GIT_IS_A_LINK,
