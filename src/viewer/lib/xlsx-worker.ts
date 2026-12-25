@@ -6,7 +6,8 @@ export type ToWorkbook = { bytes: Uint8Array } | { sheet: number; from: number; 
 export type FromWorkbook =
 	| { names: string[] }
 	| { sheet: number; from: number; total: number; rows: Row[] }
-	| { why: string };
+	/** Of one sheet, or of the workbook. */
+	| { why: string; sheet?: number };
 
 /** What was asked, and what is said to it. */
 export function workbook(say: (m: FromWorkbook) => void): (m: ToWorkbook) => void {
@@ -17,6 +18,7 @@ export function workbook(say: (m: FromWorkbook) => void): (m: ToWorkbook) => voi
 		try {
 			if ('bytes' in m) {
 				bytes = m.bytes as Uint8Array<ArrayBuffer>;
+				open = null;
 				say({ names: sheetNames(bytes) });
 				return;
 			}
@@ -24,7 +26,8 @@ export function workbook(say: (m: FromWorkbook) => void): (m: ToWorkbook) => voi
 			const rows = open.rows.slice(m.from, m.from + m.count);
 			say({ sheet: m.sheet, from: m.from, total: open.rows.length, rows });
 		} catch (e) {
-			say({ why: e instanceof Error ? e.message : String(e) });
+			const why = e instanceof Error ? e.message : String(e);
+			say('sheet' in m ? { why, sheet: m.sheet } : { why });
 		}
 	};
 }

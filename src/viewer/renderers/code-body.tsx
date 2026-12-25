@@ -95,7 +95,6 @@ const Block = memo(
 					lineHeight: `${LINE}px`,
 					height,
 					contentVisibility: 'auto',
-					containIntrinsicSize: `auto 100% ${height}px`,
 				}}
 			>
 				{seen && colours

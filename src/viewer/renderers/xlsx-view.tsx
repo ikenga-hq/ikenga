@@ -1,18 +1,13 @@
 // A workbook as tables, one sheet at a time, read-only.
 
-import { useCallback, useEffect, useRef, useState } from 'react';
 import { FileProblem } from '../chrome/file-problem';
 import { Opening } from '../chrome/opening';
+import { useWorkbook } from '../lib/use-workbook';
 import { type LoadedFile, WithFile } from '../lib/with-file';
-import type { Row } from '../lib/xlsx-read';
-import type { FromWorkbook, ToWorkbook } from '../lib/xlsx-worker';
 
 interface XlsxViewProps {
 	path: string;
 }
-
-/** Rows brought at a time. */
-const STEP = 2000;
 
 /** The "showing first N of M rows" note, or null when everything is shown. */
 export function rowCapNote(total: number, shown: number): string | null {
@@ -25,53 +20,23 @@ export function XlsxView({ path }: XlsxViewProps) {
 }
 
 function Workbook({ file }: { file: LoadedFile }) {
-	const [names, setNames] = useState<string[] | null>(null);
-	const [sheet, setSheet] = useState(0);
-	const [table, setTable] = useState<{ rows: Row[]; total: number } | null>(null);
-	const [why, setWhy] = useState<string | null>(null);
-	const worker = useRef<Worker | null>(null);
-	const ask = useCallback((m: ToWorkbook) => worker.current?.postMessage(m), []);
+	const { names, why, stopped, sheet, table, asking, pick, more, again } = useWorkbook(file.bytes);
+	const problem = (said: string) => (
+		<FileProblem
+			path={file.path}
+			problem={{ kind: /password/i.test(said) ? 'locked' : 'broken', detail: said }}
+		/>
+	);
 
-	useEffect(() => {
-		const w = new Worker(new URL('../lib/xlsx-worker.ts', import.meta.url), { type: 'module' });
-		worker.current = w;
-		setNames(null);
-		setTable(null);
-		setWhy(null);
-		setSheet(0);
-		w.onmessage = (e: MessageEvent<FromWorkbook>) => {
-			const m = e.data;
-			if ('why' in m) setWhy(m.why);
-			else if ('names' in m) {
-				setNames(m.names);
-				if (m.names.length > 0) ask({ sheet: 0, from: 0, count: STEP });
-				else setWhy('no sheets');
-			} else {
-				setTable((t) => ({ total: m.total, rows: m.from === 0 ? m.rows : [...(t?.rows ?? []), ...m.rows] }));
-			}
-		};
-		w.onerror = (e) => setWhy(e.message || 'the reader stopped');
-		ask({ bytes: file.bytes });
-		return () => {
-			worker.current = null;
-			w.terminate();
-		};
-	}, [file, ask]);
-
-	const pick = (i: number) => {
-		if (i === sheet) return;
-		setSheet(i);
-		setTable(null);
-		ask({ sheet: i, from: 0, count: STEP });
-	};
-
-	if (why !== null) {
-		const kind = /password/i.test(why) ? 'locked' : 'broken';
-		return <FileProblem path={file.path} problem={{ kind, detail: why }} />;
+	if (stopped && why !== null) {
+		return (
+			<FileProblem path={file.path} problem={{ kind: 'other', detail: why }} onRetry={again} />
+		);
 	}
+	if (why !== null) return problem(why);
 	if (names === null || (table === null && names.length < 2)) return <Opening path={file.path} />;
-	const rows = table?.rows ?? [];
-	const note = table && rowCapNote(table.total, rows.length);
+	const rows = table && 'rows' in table ? table.rows : [];
+	const note = table && 'rows' in table ? rowCapNote(table.total, rows.length) : null;
 
 	return (
 		<div className="flex h-full flex-col">
@@ -96,6 +61,8 @@ function Workbook({ file }: { file: LoadedFile }) {
 				<div className="min-h-0 flex-1">
 					<Opening key={sheet} path={file.path} note={`It has ${names.length} sheets.`} />
 				</div>
+			) : 'why' in table ? (
+				<div className="min-h-0 flex-1">{problem(table.why)}</div>
 			) : (
 				<div className="flex-1 overflow-auto">
 					<table className="border-collapse font-mono text-[11px]">
@@ -125,7 +92,8 @@ function Workbook({ file }: { file: LoadedFile }) {
 					<button
 						type="button"
 						className="rounded-[var(--radius-sm)] text-foreground underline-offset-2 hover:underline"
-						onClick={() => ask({ sheet, from: rows.length, count: STEP })}
+						aria-disabled={asking}
+						onClick={more}
 					>
 						Show more
 					</button>

@@ -54,4 +54,7 @@ it('opens one sheet at a time, brings its rows in parts, and says when it can’
 	expect(said[1]).toEqual({ sheet: 1, from: 0, total: 5, rows: [['B0'], ['B1']] });
 	expect(said[2]).toEqual({ sheet: 1, from: 4, total: 5, rows: [['B4']] });
 	expect(said[3]).toHaveProperty('why');
+	expect(said[3]).not.toHaveProperty('sheet');
+	ask({ sheet: 1, from: 0, count: 2 });
+	expect(said[4]).toMatchObject({ why: expect.any(String), sheet: 1 });
 });
