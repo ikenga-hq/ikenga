@@ -75,7 +75,11 @@ pub fn way_out(path: &Path, folders: &[PathBuf]) -> Option<WayOut> {
         return None;
     }
     let mut homes: Vec<String> = ["wsl$", "wsl.localhost"].map(String::from).into();
-    homes.extend(folders.iter().filter_map(|f| computer(&f.to_string_lossy())));
+    homes.extend(
+        folders
+            .iter()
+            .filter_map(|f| computer(&f.to_string_lossy())),
+    );
     // A link in a circle leads nowhere, and whoever opens it is told so.
     walk(path, &homes, 0).filter(|out| computer(&out.to.to_string_lossy()).is_some())
 }
@@ -207,5 +211,20 @@ mod tests {
         let out = walk(&at("to-far/x"), &[], 0).unwrap();
         assert_eq!(out.to, Path::new("//srv/share/x"));
         assert_eq!(walk(&at("to-far/x"), &["srv".into()], 0), None);
+    }
+
+    /// The person's own link to a network folder is their project. What is in it stays there.
+    #[cfg(windows)]
+    #[test]
+    fn a_project_behind_a_link_of_the_persons_own_works() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("work");
+        crate::test_paths::link_to_another_computer(&project);
+        assert!(leaves(&project.join("win.ini"), tmp.path()));
+        assert!(!leaves(&project.join("win.ini"), &project));
+        assert!(is_there(&project.join("win.ini"), &project));
+        // To a third one: the same computer by another name.
+        let third = Path::new(r"\\localhost\c$\Windows\win.ini");
+        assert!(third.exists() && leaves(third, &project));
     }
 }

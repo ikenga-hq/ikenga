@@ -116,6 +116,7 @@ pub(crate) fn stays(abs: &Path) -> Result<()> {
 /// check still works. Note that this resolves symlinks: that is the entire
 /// point, since a symlink is how an in-root path reaches out-of-root content.
 pub(crate) fn canonical_for_check(abs: &Path) -> Result<PathBuf> {
+    stays(abs)?;
     if abs.exists() {
         return Ok(abs.canonicalize()?);
     }
@@ -152,6 +153,8 @@ pub(crate) fn link_at(abs: &Path) -> Result<Option<PathBuf>> {
     if !std::fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink()) {
         return Ok(None);
     }
+    // The link itself may lead anywhere. The way to it may not.
+    stays(parent)?;
     let parent = parent.canonicalize()?;
     let name = own_name(&parent, name)?;
     Ok(Some(parent.join(name)))
@@ -397,5 +400,26 @@ mod tests {
         assert!(!on("loop") && !on("real"));
         // It ends.
         assert!(is_on_the_way(&root.join("loop"), &[root.join("loop/x")]));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn nothing_is_asked_of_another_computer_that_a_link_leads_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("far");
+        crate::test_paths::link_to_another_computer(&link);
+        for path in [link.clone(), link.join("win.ini"), link.join("not there")] {
+            let said = canonical_for_check(&path).unwrap_err().to_string();
+            assert!(said.contains(r"link to another computer (`\\127.0.0.1\c$\Windows"), "{said}");
+        }
+        // The link itself can be renamed or deleted; what is behind it can't be reached so.
+        assert!(link_at(&link).unwrap().is_some());
+        assert!(link_at(&link.join("win.ini")).is_err());
+        let said = canonical_for_check(Path::new(r"\\127.0.0.1\c$\Windows")).unwrap_err();
+        assert!(said.to_string().starts_with("path outside allowlist"), "{said}");
     }
 }
