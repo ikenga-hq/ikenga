@@ -1,5 +1,25 @@
 # ikenga-desktop
 
+## 0.38.0
+
+### Minor Changes
+
+- 3a05d67: A file that can't be shown says why, and what you can do: another program is using it, its drive isn't connected, it is damaged, empty, locked with a password or too large, or the server doesn't answer. "Try again" is there where it helps.
+  - Files that OneDrive or iCloud keeps online are downloaded only when you say so. Opening a project no longer downloads its pages.
+  - Pictures from the internet in a Markdown file are shown only when you ask for them.
+  - Settings files with comments are shown as text, and text from Windows PowerShell can be read.
+- 3a05d67: JSON says which line is wrong and what it needs, on every system, and long numbers keep every digit. Settings files such as tsconfig.json can be saved with their comments. Pictures fit their pane, grow at the pointer and can be moved to every edge. Links inside a Word document go to their place.
+- 3a05d67: Large files open quickly and no longer hold the window: long code and logs, long JSON lists, large tables and workbooks. In Excel files all rows of a sheet can be reached.
+- 3a05d67: PDFs: all pages in one scroll, find through the whole document, go to a page by its number, fit to the width, and open files that have a password. Scans in JPEG 2000 show, and a picture or characters that can't be shown rightly are said.
+- 3a05d67: Tables (CSV, TSV and Excel): filter the rows, sort by any column, and reach every row and column. Numbers written as 1.234,56 or 1,234.56 sort as numbers, files with semicolons and older Windows text open as they should, and marked cells can be copied into a spreadsheet.
+
+### Patch Changes
+
+- 7a7830e: On Windows, skills and packages that are linked to a folder can be turned off, moved and replaced. Uninstalling a package you linked in from elsewhere never changes its own files.
+- 1047961: If Ikenga can't start because its installation is damaged, it says so and what to do.
+- 1047961: Before a package is installed, Ikenga says more plainly what its programs can do: they have access to your files, and the folders a package names are only what it says it uses.
+- 1047961: Web addresses open in your browser from everywhere in the app: Docs in the Help menu, links in a terminal, and links you press with the middle button.
+
 ## 0.37.2
 
 ### Patch Changes
