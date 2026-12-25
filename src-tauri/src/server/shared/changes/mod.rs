@@ -148,40 +148,16 @@ pub(super) fn refuse_path(code: &'static str, path: &str, message: impl Into<Str
     })
 }
 
-/// Why nothing can be changed from here, only looked at. The window says it in words.
-pub const LOOK_ONLY: Option<&str> = if cfg!(windows) { Some("windows") } else { None };
-
-/// Folders of the tests in which all of it is tried before it is switched on.
-#[cfg(test)]
-pub(super) static ON_TRIAL: LazyLock<Mutex<std::collections::HashSet<PathBuf>>> =
-    LazyLock::new(Default::default);
-
-/// Before anything that writes to a repository or puts a version back.
-pub(super) fn may_write(place: &Place) -> Result<(), Fail> {
-    #[cfg(test)]
-    if ON_TRIAL.lock().unwrap().contains(&place.root) {
-        return Ok(());
-    }
-    let _ = place;
-    match LOOK_ONLY {
-        None => Ok(()),
-        Some(_) => Err(refuse(
-            "lookOnly",
-            "Ikenga can only show changes on Windows so far. Use git in a terminal for this.",
-        )),
-    }
-}
-
 /// Why nothing can be committed from here, though the rest can be done. What is ticked is
 /// staged, so `git commit` in a terminal takes just that.
 pub const NO_COMMIT: Option<&str> = if cfg!(windows) { Some("windows") } else { None };
 
-/// As [`ON_TRIAL`], for committing.
+/// Folders of the tests in which it is tried before it is switched on.
 #[cfg(test)]
 pub(super) static COMMIT_ON_TRIAL: LazyLock<Mutex<std::collections::HashSet<PathBuf>>> =
     LazyLock::new(Default::default);
 
-/// Before a commit is made or undone.
+/// Before a commit is made or undone, or a folder begins to be tracked.
 pub(super) fn may_commit(place: &Place) -> Result<(), Fail> {
     #[cfg(test)]
     if COMMIT_ON_TRIAL.lock().unwrap().contains(&place.root) {
@@ -268,9 +244,6 @@ pub struct ChangesView {
     /// `ready` | `untracked` (no git here) | `inside` (part of a larger one) |
     /// `unsupported` (Windows: a network folder, or WSL's) | `noGit` (not installed).
     pub state: &'static str,
-    /// [`LOOK_ONLY`].
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub look_only: Option<&'static str>,
     /// [`NO_COMMIT`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_commit: Option<&'static str>,

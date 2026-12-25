@@ -124,7 +124,6 @@ async fn what_changed_is_listed_with_its_lines() {
     let a = &v.files[0];
     assert_eq!((a.path.as_str(), a.tick), ("a.txt", "in"));
     assert!(a.parts.iter().all(|p| p.kind == "lines"));
-    assert_eq!(v.look_only.is_some(), cfg!(windows));
 }
 
 #[tokio::test]
@@ -465,53 +464,6 @@ mod windows {
         f.write("was-file/.git", "gitdir: //127.0.0.1/none/x\n");
         let e = view(&f.place).await.unwrap_err();
         assert!(e.contains("`was-file` leads out"), "{e}");
-    }
-
-    /// Until undo has been tried here: whatever is asked, nothing is written.
-    #[tokio::test]
-    async fn nothing_can_be_written_yet() {
-        let f = Fix::new(&[("a.txt", "a\n")]);
-        let first = f.git(&["rev-parse", "HEAD"]);
-        f.write("a.txt", "b\n");
-        let v = f.view().await;
-        let item = Item {
-            path: "a.txt".into(),
-            seen: v.files[0].seen.clone(),
-            parts: None,
-        };
-        let request = commit::CommitRequest {
-            message: "m".into(),
-            head: v.head.clone(),
-            branch: v.branch.clone(),
-            staged: v.staged.clone(),
-            files: vec![],
-        };
-        let which = Which::Commit {
-            oid: first.clone(),
-            was: None,
-        };
-        let index = std::fs::read(f.path(".git/index")).unwrap();
-        let said = [
-            stage(&f.place, &[item.clone()], true).await,
-            revert(&f.place, &[item]).await,
-            commit::start(&f.place, &request).await,
-            commit::undo(&f.place, &first).await,
-            start_tracking(&f.place).await,
-            put_version::restore(&f.place, "a.txt", "a.txt", &which, "x").await,
-        ];
-        for (i, r) in said.into_iter().enumerate() {
-            let code = r.unwrap().refused.map(|r| r.code);
-            assert!(
-                matches!(code, Some("lookOnly" | "nothing")),
-                "{i}: {code:?}"
-            );
-        }
-        let beside = put_version::beside(&f.place, "a.txt", "a.txt", &which, "b.txt").await;
-        assert!(beside.is_err() && !f.path("b.txt").exists());
-        assert_eq!(std::fs::read_to_string(f.path("a.txt")).unwrap(), "b\n");
-        assert_eq!(std::fs::read(f.path(".git/index")).unwrap(), index);
-        assert_eq!(f.git(&["rev-parse", "HEAD"]), first);
-        assert!(!f.path(".git/index.lock").exists());
     }
 
     #[tokio::test]

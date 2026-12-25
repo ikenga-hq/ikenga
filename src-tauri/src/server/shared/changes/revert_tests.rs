@@ -2,7 +2,6 @@
 
 use super::history::Which;
 use super::seeing_tests::Fix;
-use super::staging_tests::on_trial;
 use super::*;
 use crate::server::shared::save_text;
 
@@ -32,7 +31,7 @@ fn done(r: Reply) -> String {
 #[tokio::test]
 async fn all_kinds_of_changes_are_reverted_and_come_back() {
     let deep = format!("{0}/{0}/{0}/{0}/last ü.txt", "d".repeat(70));
-    let f = on_trial(&[
+    let f = Fix::new(&[
         ("a.txt", TEN),
         ("gone.txt", "x\n"),
         (&deep, "deep\n"),
@@ -103,7 +102,7 @@ async fn a_revert_is_what_checkout_does_and_undo_what_was_there() {
     ];
     // `None`: as this computer has it, which only their git and Ikenga know.
     for set in [Some("true"), Some("false"), Some("input"), None] {
-        let f = on_trial(&[(".gitattributes", "kept.txt -text\nas-is.bat eol=crlf\n")]);
+        let f = Fix::new(&[(".gitattributes", "kept.txt -text\nas-is.bat eol=crlf\n")]);
         for n in names {
             f.write(n, "one\ntwo\nthree\n");
         }
@@ -140,7 +139,7 @@ async fn a_revert_is_what_checkout_does_and_undo_what_was_there() {
 
 #[tokio::test]
 async fn one_part_is_reverted_with_windows_line_endings() {
-    let f = on_trial(&[("a.txt", TEN)]);
+    let f = Fix::new(&[("a.txt", TEN)]);
     f.git(&["config", "core.autocrlf", "true"]);
     let crlf = |s: &str| s.replace('\n', "\r\n");
     let mine = crlf(&TEN.replace("2\n", "two\n").replace("9\n", "nine\n"));
@@ -162,7 +161,7 @@ async fn one_part_is_reverted_with_windows_line_endings() {
 
 #[tokio::test]
 async fn a_version_is_put_back_and_taken_back() {
-    let f = on_trial(&[("a.txt", TEN)]);
+    let f = Fix::new(&[("a.txt", TEN)]);
     let first = f.git(&["rev-parse", "HEAD"]);
     f.write("a.txt", "second\n");
     f.git(&["commit", "-qam", "second"]);
@@ -203,7 +202,7 @@ mod windows {
 
     #[tokio::test]
     async fn a_link_is_refused_before_anything_is_touched() {
-        let f = on_trial(&[("a.txt", "a\n"), ("link", "a.txt")]);
+        let f = Fix::new(&[("a.txt", "a\n"), ("link", "a.txt")]);
         let oid = f.git(&["rev-parse", ":link"]);
         f.git(&["update-index", "--cacheinfo", &format!("120000,{oid},link")]);
         f.git(&["commit", "-qm", "a link"]);
@@ -220,7 +219,7 @@ mod windows {
     /// As the person meets it: the file is open in a program that keeps it to itself.
     #[tokio::test]
     async fn one_that_is_open_elsewhere_stops_a_revert_and_an_undo() {
-        let f = on_trial(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+        let f = Fix::new(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
         f.write("a.txt", "mine\n");
         f.write("b.txt", "mine too\n");
         let all = items(&f).await;

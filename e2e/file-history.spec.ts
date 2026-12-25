@@ -218,16 +218,6 @@ test('stays on the version that is picked when a newer one comes in', async ({ p
 	await expect(rows.nth(2)).toContainText('Round by largest remainder');
 });
 
-test('a version is only shown where none can be put back yet', async ({ page }) => {
-	await open(page, { changes_history: { ...HISTORY, lookOnly: 'windows' } });
-	await expect(
-		page.getByText('A version can’t be restored from here on Windows yet.')
-	).toBeVisible();
-	await expect(page.getByRole('button', { name: 'Restore this version' })).toHaveCount(0);
-	await expect(page.getByRole('button', { name: 'Copy to a new file' })).toHaveCount(0);
-	await expect(page.getByRole('button', { name: 'Compare with now' })).toBeVisible();
-});
-
 test('says why it wasn’t restored', async ({ page }) => {
 	const message = 'src/splits/round.ts changed since. Nothing was written.';
 	await open(page, { changes_restore_version: { refused: { code: 'changed', message } } });

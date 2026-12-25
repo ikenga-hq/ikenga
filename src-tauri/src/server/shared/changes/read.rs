@@ -99,8 +99,9 @@ struct Prefs {
     attributes: Option<PathBuf>,
 }
 
-fn plain_git(cwd: &Path) -> crate::executor::SpawnSpec {
-    let mut spec = crate::executor::SpawnSpec::new("git");
+/// `of`: something in the project it is asked for.
+fn plain_git(cwd: &Path, of: &Path) -> crate::executor::SpawnSpec {
+    let mut spec = crate::executor::SpawnSpec::new(git::program(of));
     super::super::chi_exec::inherit_scrubbed_env(&mut spec);
     spec.current_dir(win_path::for_git(cwd))
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -112,7 +113,7 @@ async fn prefs(paths: &GitPaths) -> Result<Prefs, String> {
     // Outside any repository, so only the system's and the person's own config
     // is read. `git config` runs no program.
     let ask = |args: Vec<String>| async move {
-        let mut spec = plain_git(&std::env::temp_dir());
+        let mut spec = plain_git(&std::env::temp_dir(), &paths.objects);
         spec.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
         spec.env("GIT_DIR", "/dev/null");
         spec.args(args);
@@ -231,7 +232,6 @@ impl Repo {
 
     /// Open it for a write: anything but a repository is a refusal.
     pub async fn need(place: &Place) -> Result<Repo, Fail> {
-        may_write(place)?;
         match Repo::open(place).await? {
             Found::Repo(r) => Ok(r),
             _ => Err(no_repo()),
@@ -433,7 +433,7 @@ impl Repo {
     }
 
     async fn ask(&self) -> Result<Asked, String> {
-        let mut spec = plain_git(&self.root);
+        let mut spec = plain_git(&self.root, &self.root);
         spec.env("GIT_DIR", win_path::for_git(&self.git_dir)).args([
             "config",
             "-z",
@@ -1277,7 +1277,6 @@ pub async fn view(place: &Place) -> Result<ChangesView, String> {
     })
     .await?;
     Ok(ChangesView {
-        look_only: LOOK_ONLY,
         no_commit: NO_COMMIT,
         interrupted,
         ..view
@@ -1304,7 +1303,6 @@ async fn view_ready(place: &Place) -> Result<ChangesView, String> {
     }
     Ok(ChangesView {
         state: "ready",
-        look_only: None,
         no_commit: None,
         interrupted: None,
         branch: s.branch,

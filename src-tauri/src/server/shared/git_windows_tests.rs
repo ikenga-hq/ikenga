@@ -222,3 +222,47 @@ fn branches_that_were_packed_meanwhile_are_noticed() {
     git(&t.root, &["pack-refs", "--all"]);
     assert_eq!(t.sandbox.outdated(), Ok(()));
 }
+
+/// Which git is started: none of the project's, in whatever letters or by whatever way `PATH`
+/// says it.
+#[test]
+fn no_git_is_taken_from_the_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = win_path::for_git(&tmp.path().canonicalize().unwrap());
+    let put = |dir: &str| {
+        let dir = base.join(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("git.exe"), "").unwrap();
+        dir
+    };
+    let theirs = put("Programs ü/Git/cmd");
+    let inside = put("Proj/bin");
+    let root = base.join("Proj");
+    let link = base.join("a link");
+    super::super::junction::create(&inside.canonicalize().unwrap(), &link).unwrap();
+    let shouted = PathBuf::from(inside.to_string_lossy().to_uppercase());
+    let found = |dirs: &[&Path], home: Option<&Path>| {
+        program_in(dirs.iter().map(|d| d.to_path_buf()), &root, home)
+    };
+    let own = theirs.join("git.exe");
+    for bad in [
+        &inside,
+        &shouted,
+        &link,
+        &base.join("Programs ü/../Proj/bin"),
+        Path::new("bin"),
+        Path::new("."),
+        Path::new(""),
+        Path::new(r"\\127.0.0.1\none\x"),
+    ] {
+        assert_eq!(found(&[bad], None), None, "{}", bad.display());
+        assert_eq!(found(&[bad, &theirs], None), Some(own.clone()));
+    }
+    // Someone's whole home as a project has their programs in it.
+    let home = root.join("me");
+    std::fs::create_dir_all(&home).unwrap();
+    assert_eq!(found(&[&inside], Some(&home)), Some(inside.join("git.exe")));
+    // This computer's own, and it runs.
+    let git = program(&root);
+    assert!(git.is_absolute() && git.is_file(), "{}", git.display());
+}

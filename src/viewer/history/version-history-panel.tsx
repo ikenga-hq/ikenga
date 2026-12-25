@@ -585,7 +585,6 @@ function Detail({
 				file={file}
 				path={path}
 				print={disk.data?.print ?? null}
-				lookOnly={latest.lookOnly !== undefined}
 				onTold={onTold}
 			>
 				{!only && row.kind !== 'now' ? (

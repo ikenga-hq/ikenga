@@ -82,7 +82,6 @@ export function VersionActs({
 	file,
 	path,
 	print,
-	lookOnly,
 	onTold,
 	children,
 }: {
@@ -93,13 +92,11 @@ export function VersionActs({
 	path: string;
 	/** Of the file as it is shown here. `null`: not read yet, or it can't be. */
 	print: string | null;
-	/** The host can only show versions. */
-	lookOnly: boolean;
 	onTold: (told: Told | null) => void;
 	children?: ReactNode;
 }) {
 	const may = useMay();
-	const canPut = may.write && !lookOnly;
+	const canPut = may.write;
 	const readAgain = useReadAgain(root);
 	const [busy, setBusy] = useState(false);
 	const [asked, setAsked] = useState(false);
@@ -145,11 +142,6 @@ export function VersionActs({
 		<div className="shrink-0 border-t border-border bg-[var(--bg-surface)] px-3 py-2">
 			{v && copy && <ExposedWarning path={path} copies={[copy]} />}
 			<div className="flex flex-wrap items-center gap-1">
-				{v && lookOnly && (
-					<p className="text-xs text-muted-foreground">
-						A version can’t be restored from here on Windows yet.
-					</p>
-				)}
 				{v && canPut && (
 					<>
 						<SmallButton

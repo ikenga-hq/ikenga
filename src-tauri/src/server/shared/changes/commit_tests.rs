@@ -4,11 +4,10 @@ use std::time::{Duration, Instant};
 
 use super::commit::{progress, start, start_within, stop, CommitRequest, Progress};
 use super::seeing_tests::Fix;
-use super::staging_tests::on_trial;
 use super::*;
 
 fn may_commit_in(files: &[(&str, &str)]) -> Fix {
-    let f = on_trial(files);
+    let f = Fix::new(files);
     COMMIT_ON_TRIAL.lock().unwrap().insert(f.place.root.clone());
     f.git(&["config", "user.name", "Ada"]);
     f.git(&["config", "user.email", "ada@example.com"]);
@@ -272,4 +271,33 @@ async fn a_project_with_hooks_is_told() {
     f.git(&["config", "core.hooksPath", "none"]);
     f.git(&["config", "hook.mine.event", "pre-commit"]);
     assert!(told().await, "one from the settings");
+}
+
+/// "Start tracking it": a repository like the person's git makes one, with nothing in it yet.
+#[tokio::test]
+async fn a_folder_begins_to_be_tracked() {
+    let f = Fix::new(&[("a.txt", "a\n")]);
+    std::fs::rename(f.path(".git"), f.tmp.path().join("away")).unwrap();
+    assert_eq!(f.view().await.state, "untracked");
+    if cfg!(windows) {
+        let r = start_tracking(&f.place).await.unwrap();
+        assert_eq!(r.refused.unwrap().code, "noCommit");
+        assert!(!f.path(".git").exists());
+    }
+    COMMIT_ON_TRIAL.lock().unwrap().insert(f.place.root.clone());
+    let v = start_tracking(&f.place).await.unwrap();
+    assert_eq!(v.refused, None);
+    let v = f.view().await;
+    assert_eq!((v.state, v.head, v.files.len()), ("ready", None, 1));
+    assert!(f.git(&["status", "--porcelain"]).contains("?? a.txt"));
+    let again = start_tracking(&f.place).await.unwrap();
+    assert_eq!(again.refused.unwrap().code, "changed");
+    // And the first commit can be made there.
+    f.git(&["config", "user.name", "Ada"]);
+    f.git(&["config", "user.email", "ada@example.com"]);
+    assert_eq!(f.commit().await.state, "committed");
+    assert_eq!(
+        f.git(&["show", "--name-only", "--format=", "HEAD"]),
+        "a.txt"
+    );
 }

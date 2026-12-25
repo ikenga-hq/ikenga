@@ -6,12 +6,6 @@ use super::*;
 
 const TEN: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
 
-pub(super) fn on_trial(files: &[(&str, &str)]) -> Fix {
-    let f = Fix::new(files);
-    ON_TRIAL.lock().unwrap().insert(f.place.root.clone());
-    f
-}
-
 impl Fix {
     async fn item(&self, path: &str) -> Item {
         let v = self.view().await;
@@ -59,7 +53,7 @@ fn ok(r: Reply) {
 #[tokio::test]
 async fn each_file_is_staged_as_git_would_and_taken_back() {
     let deep = format!("{0}/{0}/{0}/{0}/last ü.txt", "d".repeat(70));
-    let f = on_trial(&[("a.txt", TEN), ("gone.txt", "x\n"), (&deep, "deep\n")]);
+    let f = Fix::new(&[("a.txt", TEN), ("gone.txt", "x\n"), (&deep, "deep\n")]);
     let before = f.staged();
     f.write("a.txt", "1\nTWO\n3\n");
     f.write("dir/new file.txt", "n\n");
@@ -86,7 +80,7 @@ async fn each_file_is_staged_as_git_would_and_taken_back() {
 
 #[tokio::test]
 async fn one_part_of_a_file_can_be_staged() {
-    let f = on_trial(&[("a.txt", TEN)]);
+    let f = Fix::new(&[("a.txt", TEN)]);
     f.write(
         "a.txt",
         &TEN.replace("2\n", "two\n").replace("9\n", "nine\n"),
@@ -109,7 +103,7 @@ async fn one_part_of_a_file_can_be_staged() {
 /// Git keeps `\n`, whatever is on disk, where the person has it so. Most have, on Windows.
 #[tokio::test]
 async fn windows_line_endings_are_not_staged() {
-    let f = on_trial(&[("a.txt", "one\ntwo\n"), ("keeps.txt", "one\r\n")]);
+    let f = Fix::new(&[("a.txt", "one\ntwo\n"), ("keeps.txt", "one\r\n")]);
     f.git(&["config", "core.autocrlf", "true"]);
     f.write(".gitattributes", "keeps.txt -text\n");
     f.write("a.txt", "one\r\n2\r\n");
@@ -128,7 +122,7 @@ async fn windows_line_endings_are_not_staged() {
 /// really a link. Whether the repository says so itself or not.
 #[tokio::test]
 async fn what_the_disk_cannot_say_stays_as_git_has_it() {
-    let f = on_trial(&[("run.sh", "a\n"), ("link", "a.txt")]);
+    let f = Fix::new(&[("run.sh", "a\n"), ("link", "a.txt")]);
     let oid = f.git(&["rev-parse", ":link"]);
     f.git(&["update-index", "--chmod=+x", "run.sh"]);
     f.git(&["update-index", "--cacheinfo", &format!("120000,{oid},link")]);
@@ -154,7 +148,7 @@ async fn what_the_disk_cannot_say_stays_as_git_has_it() {
 
 #[tokio::test]
 async fn a_lock_of_gits_is_named_and_left() {
-    let f = on_trial(&[("a.txt", "a\n")]);
+    let f = Fix::new(&[("a.txt", "a\n")]);
     f.write("a.txt", "b\n");
     let item = f.item("a.txt").await;
     let before = f.staged();
@@ -182,7 +176,7 @@ async fn a_lock_of_gits_is_named_and_left() {
 
 #[tokio::test]
 async fn nothing_is_staged_that_is_not_what_was_shown() {
-    let f = on_trial(&[("a.txt", "a\n")]);
+    let f = Fix::new(&[("a.txt", "a\n")]);
     f.write("a.txt", "b\n");
     let item = f.item("a.txt").await;
     let before = f.staged();
@@ -201,7 +195,7 @@ mod windows {
     /// Its own switch: the rest can go on before this does.
     #[tokio::test]
     async fn what_is_staged_can_not_be_committed_from_here_yet() {
-        let f = on_trial(&[("a.txt", "a\n")]);
+        let f = Fix::new(&[("a.txt", "a\n")]);
         f.write("a.txt", "b\n");
         ok(f.tick(&["a.txt"], true).await);
         let v = f.view().await;
@@ -232,7 +226,7 @@ mod windows {
 
     #[tokio::test]
     async fn one_that_nobody_else_may_read_is_named() {
-        let f = on_trial(&[("a.txt", "a\n")]);
+        let f = Fix::new(&[("a.txt", "a\n")]);
         f.write("new.db", "x\n");
         f.write("a.txt", "b\n");
         let shown = f.item("new.db").await;
@@ -269,7 +263,7 @@ mod windows {
 
     #[tokio::test]
     async fn a_link_is_not_staged_as_a_place_on_this_computer() {
-        let f = on_trial(&[("a.txt", "a\n")]);
+        let f = Fix::new(&[("a.txt", "a\n")]);
         std::fs::create_dir(f.tmp.path().join("away")).unwrap();
         let away = f.tmp.path().canonicalize().unwrap().join("away");
         super::super::super::junction::create(&away, &f.path("link")).unwrap();
@@ -282,7 +276,7 @@ mod windows {
     /// Another git reads the index for a moment, as the person's prompt does after each command.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_index_that_is_being_read_is_waited_for() {
-        let f = on_trial(&[("a.txt", "a\n")]);
+        let f = Fix::new(&[("a.txt", "a\n")]);
         f.write("a.txt", "b\n");
         let item = f.item("a.txt").await;
         let reading = std::fs::OpenOptions::new()

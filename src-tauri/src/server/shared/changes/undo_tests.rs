@@ -444,7 +444,6 @@ async fn one_that_broke_off_is_found_and_put_back() {
     let mut found = 0;
     for n in 0..60 {
         let (f, to) = work();
-        ON_TRIAL.lock().unwrap().insert(f.place.root.clone());
         troubles::plan(Some((n, true)));
         let ended = revert_now(&f.place, &to).is_ok();
         troubles::plan(None);

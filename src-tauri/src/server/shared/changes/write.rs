@@ -1064,7 +1064,6 @@ pub(super) fn is_as_it_was(path: &Path, was: &Kept) -> bool {
 /// the one nor the other, or was mended by hand since: it is kept as a copy of its own. The
 /// index is the last thing a revert changes, so that is as it was.
 async fn after_a_break(place: &Place, id: &str) -> Result<Reply, Fail> {
-    may_write(place)?;
     let _one = hold(&place.root).await;
     not_while_committing(place)?;
     let (mut copy, dir) = copies::load(place, id)?;
@@ -1104,20 +1103,21 @@ pub async fn leave_interrupted(place: &Place, id: &str) -> Result<Reply, String>
 /// `git init` here. No template, so no hooks arrive with it.
 pub async fn start_tracking(place: &Place) -> Result<Reply, String> {
     let r = async {
-        may_write(place)?;
+        may_commit(place)?;
         let _one = hold(&place.root).await;
         if std::fs::symlink_metadata(place.root.join(".git")).is_ok() {
             return Err(refuse("changed", "This folder is already tracked by git."));
         }
         // Git makes it, from no template: nothing in it is the caller's.
         (place.check_git)(&place.root.join(".git"))?;
-        let mut spec = crate::executor::SpawnSpec::new("git");
+        let mut spec = crate::executor::SpawnSpec::new(super::super::git::program(&place.root));
         super::super::chi_exec::inherit_scrubbed_env(&mut spec);
-        spec.current_dir(&place.root)
+        let root = win_path::for_git(&place.root);
+        spec.current_dir(&root)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("LC_ALL", "C")
-            .env("GIT_DIR", place.root.join(".git"))
-            .env("GIT_WORK_TREE", &place.root)
+            .env("GIT_DIR", root.join(".git"))
+            .env("GIT_WORK_TREE", &root)
             .args(["init", "--quiet", "--template="]);
         let out = super::super::git::run_fed(spec, None, 64 * 1024, 15).await?;
         if !out.success {

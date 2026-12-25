@@ -47,7 +47,6 @@ import {
 	type Group,
 	groupsOf,
 	itemsOf,
-	LOOK_ONLY,
 	NO_COMMIT,
 	QUIET,
 	QUIET_S,
@@ -119,9 +118,7 @@ function Page({ info, end, children }: { info: ReactNode; end?: ReactNode; child
 function ChangesPage({ root }: { root: string }) {
 	const query = useChanges(root);
 	const view = query.data;
-	const access = useMay();
-	const lookOnly = view?.lookOnly !== undefined;
-	const may = lookOnly ? { ...access, write: false, commit: false, why: LOOK_ONLY } : access;
+	const may = useMay();
 	const { author, set: setAuthor } = useAuthor(may.member);
 	const who = useWho();
 	const { run, busy, refused, setRefused } = useRun(root);
@@ -335,7 +332,8 @@ function ChangesPage({ root }: { root: string }) {
 					<Empty
 						title="This folder isn’t tracked by git"
 						action={
-							may.write && (
+							may.write &&
+							!view.noCommit && (
 								<PanelButton
 									kind="outline"
 									disabled={busy}
@@ -347,7 +345,7 @@ function ChangesPage({ root }: { root: string }) {
 						}
 					>
 						Ikenga can’t show or undo changes.
-						{lookOnly && ' To track it, run “git init” here in a terminal.'}
+						{view.noCommit && ' To track it, run “git init” here in a terminal.'}
 					</Empty>
 				)}
 			</Page>
@@ -361,7 +359,7 @@ function ChangesPage({ root }: { root: string }) {
 	const notices = (
 		<Notices
 			view={view}
-			nameless={author !== null || lookOnly || view.noCommit !== undefined}
+			nameless={author !== null || view.noCommit !== undefined}
 			stale={query.isError ? { why: errorText(query.error), at: query.dataUpdatedAt } : null}
 			retry={() => void query.refetch()}
 		>
@@ -508,7 +506,7 @@ function ChangesPage({ root }: { root: string }) {
 					) : (
 						<div className="flex shrink-0 items-center gap-2 border-t border-border px-3 py-2">
 							<span className="flex-1 text-muted-foreground">{may.why}</span>
-							{!lookOnly && <SmallButton aria-disabled="true">Commit</SmallButton>}
+							<SmallButton aria-disabled="true">Commit</SmallButton>
 						</div>
 					)}
 				</div>
@@ -526,7 +524,7 @@ function ChangesPage({ root }: { root: string }) {
 							who={who}
 							disabled={stuck}
 							onRestore={
-								access.write
+								may.write
 									? (c) => void (c.why === 'swapped' ? putPageBack(c) : restore(c.id))
 									: null
 							}

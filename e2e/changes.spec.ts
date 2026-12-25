@@ -470,54 +470,6 @@ test('nothing to commit, no git, part of a larger project, and a failed read', a
 	await expect(row(page, 'STATUS.md')).toBeVisible();
 });
 
-for (const mode of ['dark', 'light'] as const) {
-	test(`where it can only be looked at, nothing else is offered (${mode})`, async ({
-		page,
-	}, testInfo) => {
-		await boot(
-			page,
-			{
-				changes_view: { ...FULL, lookOnly: 'windows', identity: false },
-				changes_copies: [
-					{
-						id: 'c1',
-						at: Date.now() - 60_000,
-						why: 'swapped',
-						who: [],
-						files: ['page.html'],
-						bytes: 120,
-						restoredAt: null,
-						until: Date.now() + 30 * 86_400_000,
-					},
-				],
-			},
-			mode
-		);
-		await expect(row(page, 'STATUS.md')).toBeVisible();
-		await expect(tab(page)).toContainText('On Windows, Ikenga can only show changes for now.');
-		await shot(page, testInfo, `changes-look-only-${mode}.png`);
-		await expect(tab(page).getByRole('checkbox')).toHaveCount(0);
-		for (const name of [/^Commit/, /^Revert/, /^Tick/, /^More for/]) {
-			await expect(tab(page).getByRole('button', { name })).toHaveCount(0);
-		}
-		await expect(tab(page)).not.toContainText('Git doesn’t know your name');
-		// Its lines are there, and a page from the studio can still be put back.
-		await row(page, 'round.ts').locator('[data-row-main]').first().click();
-		await expect(tab(page).getByRole('button', { name: /Revert|Tick/ })).toHaveCount(0);
-		await page.getByRole('button', { name: 'Saved copies' }).click();
-		await expect(page.getByRole('button', { name: /^Put back/ })).toBeVisible();
-
-		await setMockResponse(page, 'changes_view', {
-			...changes([]),
-			state: 'untracked',
-			branch: null,
-			lookOnly: 'windows',
-		});
-		await expect(tab(page)).toContainText('run “git init” here in a terminal');
-		await expect(page.getByRole('button', { name: 'Start tracking it' })).toHaveCount(0);
-	});
-}
-
 test('a project that is never read says why, and offers no second try', async ({
 	page,
 }, testInfo) => {
@@ -566,6 +518,15 @@ for (const mode of ['dark', 'light'] as const) {
 		await expect(ask).toHaveCount(0);
 		await expect(tab(page)).toContainText('is open in another program. Close it there');
 		await shot(page, testInfo, `changes-windows-open-${mode}.png`);
+
+		await setMockResponse(page, 'changes_view', {
+			...changes([]),
+			state: 'untracked',
+			branch: null,
+			noCommit: 'windows',
+		});
+		await expect(tab(page)).toContainText('run “git init” here in a terminal');
+		await expect(page.getByRole('button', { name: 'Start tracking it' })).toHaveCount(0);
 	});
 }
 

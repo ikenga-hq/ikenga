@@ -404,25 +404,9 @@ fn lock_of_the_branch(git_dir: &Path, branch: &str) -> Option<PathBuf> {
     (locks.into_iter()).find(|l| std::fs::symlink_metadata(l).is_ok())
 }
 
-/// Which git is started. On Windows by its whole path, from the folders of `PATH` that have one:
-/// none that depends on where one is, and none of the project's.
-fn git_program(root: &Path) -> PathBuf {
-    if cfg!(windows) {
-        let root = win_path::for_git(root);
-        let found = std::env::split_paths(crate::runtime::augmented_path())
-            .filter(|d| d.is_absolute() && !d.starts_with(&root) && !win_path::is_elsewhere(d))
-            .map(|d| d.join("git.exe"))
-            .find(|p| p.is_file());
-        if let Some(git) = found {
-            return git;
-        }
-    }
-    "git".into()
-}
-
 /// Git's own variables would point it at another repository or index.
 pub(super) fn persons_git(root: &Path) -> SpawnSpec {
-    let mut spec = SpawnSpec::new(git_program(root));
+    let mut spec = SpawnSpec::new(super::super::git::program(root));
     spec.env_clear().current_dir(win_path::for_git(root));
     for (k, v) in super::super::chi_exec::scrubbed_env(std::env::vars_os()) {
         // Windows takes a name in any case for the same.
