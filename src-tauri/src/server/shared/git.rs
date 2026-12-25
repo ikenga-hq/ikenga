@@ -321,22 +321,40 @@ pub(crate) fn program(within: &Path) -> PathBuf {
     if let Some(git) = found.get(root).filter(|p| p.is_file()) {
         return git.clone();
     }
-    let dirs = std::env::split_paths(crate::runtime::augmented_path());
-    match program_in(dirs, root, crate::platform::home_dir().as_deref()) {
+    let git = program_in(
+        path_dirs(),
+        Some(root),
+        crate::platform::home_dir().as_deref(),
+    );
+    match git {
         Some(git) => {
             found.insert(root.to_path_buf(), git.clone());
             git
         }
-        None => {
-            let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-            Path::new(&windows).join("no git found").join("git.exe")
-        }
+        None => no_program(),
     }
+}
+
+/// [`program`] for what isn't done in a project.
+pub(crate) fn program_anywhere() -> PathBuf {
+    match cfg!(windows) {
+        true => program_in(path_dirs(), None, None).unwrap_or_else(no_program),
+        false => "git".into(),
+    }
+}
+
+fn path_dirs() -> impl Iterator<Item = PathBuf> {
+    std::env::split_paths(crate::runtime::augmented_path())
+}
+
+fn no_program() -> PathBuf {
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    Path::new(&windows).join("no git found").join("git.exe")
 }
 
 fn program_in(
     dirs: impl Iterator<Item = PathBuf>,
-    root: &Path,
+    root: Option<&Path>,
     home: Option<&Path>,
 ) -> Option<PathBuf> {
     // Windows takes any case for the same, so all is compared in one.
@@ -344,13 +362,13 @@ fn program_in(
         let p = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         PathBuf::from(p.to_string_lossy().to_lowercase())
     };
-    let root = real(root);
     // Who opens their whole home as a project has their own programs in it.
-    let theirs = home.is_some_and(|h| real(h).starts_with(&root));
+    let root = root.map(real);
+    let root = root.filter(|r| !home.is_some_and(|h| real(h).starts_with(r)));
     dirs.filter(|d| d.is_absolute())
         .map(|d| d.join("git.exe"))
         .filter(|p| !leads_away(p, Path::new("")) && p.is_file())
-        .find(|p| theirs || !real(p).starts_with(&root))
+        .find(|p| !root.as_ref().is_some_and(|r| real(p).starts_with(r)))
 }
 
 /// The `-c` pairs and env every hardened invocation shares. `git_dir` is the

@@ -242,7 +242,7 @@ fn no_git_is_taken_from_the_project() {
     super::super::junction::create(&inside.canonicalize().unwrap(), &link).unwrap();
     let shouted = PathBuf::from(inside.to_string_lossy().to_uppercase());
     let found = |dirs: &[&Path], home: Option<&Path>| {
-        program_in(dirs.iter().map(|d| d.to_path_buf()), &root, home)
+        program_in(dirs.iter().map(|d| d.to_path_buf()), Some(&root), home)
     };
     let own = theirs.join("git.exe");
     for bad in [

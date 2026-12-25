@@ -241,7 +241,8 @@ export function failureWords(p: CommitProgress): { title: string; body: string }
 	}
 	const why = {
 		check: 'The project’s own check failed.',
-		signing: 'Git couldn’t sign the commit.',
+		signing:
+			'Git couldn’t sign the commit. If your key has a passphrase and nothing asked for it, add the key to your agent or commit in a terminal.',
 		moved: 'Someone else committed at the same moment. Look at what’s left, then commit again.',
 		locked: `Another git command is using this project, or one was cut short.${lock}`,
 		git: 'Git couldn’t make the commit.',

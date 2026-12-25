@@ -301,3 +301,116 @@ async fn a_folder_begins_to_be_tracked() {
         "a.txt"
     );
 }
+
+/// With a key that has a passphrase, asked for in a window of its own.
+#[cfg(windows)]
+mod signing {
+    use super::*;
+
+    /// A project whose commits are signed with a new ssh key.
+    fn signed(passphrase: &str) -> Fix {
+        let f = may_commit_in(&[("a.txt", "a\n")]);
+        let key = f.tmp.path().canonicalize().unwrap().join("key");
+        let key = super::super::super::win_path::for_git(&key);
+        // The one git itself takes, from its own shell.
+        let sh = format!(
+            "!ssh-keygen -q -t ed25519 -N '{passphrase}' -f '{}'",
+            key.to_string_lossy().replace('\\', "/")
+        );
+        f.git(&["-c", &format!("alias.make={sh}"), "make"]);
+        f.git(&["config", "gpg.format", "ssh"]);
+        f.git(&["config", "commit.gpgSign", "true"]);
+        f.git(&[
+            "config",
+            "user.signingKey",
+            &format!("{}.pub", key.display()),
+        ]);
+        f.write("a.txt", "A\n");
+        f
+    }
+
+    fn answered_by(f: &Fix, script: &str) {
+        f.hook_in(f.tmp.path(), "answer", script);
+        let at = f.tmp.path().canonicalize().unwrap().join("answer");
+        let at = super::super::super::win_path::for_git(&at);
+        commit::ASKS
+            .lock()
+            .unwrap()
+            .insert(f.place.root.clone(), at);
+    }
+
+    fn is_signed(f: &Fix) -> bool {
+        f.git(&["cat-file", "commit", "HEAD"])
+            .contains("BEGIN SSH SIGNATURE")
+    }
+
+    #[tokio::test]
+    async fn a_key_without_a_passphrase() {
+        let f = signed("");
+        let p = f.commit().await;
+        assert_eq!(p.state, "committed", "{}", p.output);
+        assert!(is_signed(&f));
+    }
+
+    #[tokio::test]
+    async fn a_passphrase_is_asked_for() {
+        let f = signed("open sesame");
+        answered_by(&f, "echo asked: \"$1\" >&2; echo open sesame");
+        let p = f.commit().await;
+        assert_eq!(p.state, "committed", "{}", p.output);
+        assert!(p.output.contains("asked: "), "{}", p.output);
+        assert!(is_signed(&f));
+    }
+
+    /// Cancelled, or wrong: it ends at once and says that it is about signing.
+    #[tokio::test]
+    async fn no_answer_is_no_commit() {
+        for answer in ["exit 1", "echo something else"] {
+            let f = signed("open sesame");
+            answered_by(&f, answer);
+            let head = f.head();
+            let began = Instant::now();
+            let p = f.commit().await;
+            assert_eq!(
+                (p.state, p.reason),
+                ("failed", Some("signing")),
+                "{}",
+                p.output
+            );
+            assert!(began.elapsed() < Duration::from_secs(40));
+            assert_eq!(f.head(), head);
+            assert_eq!(f.git(&["diff", "--cached", "--name-only"]), "a.txt");
+        }
+    }
+
+    /// Git for Windows brings one, so there is something to ask with.
+    #[tokio::test]
+    async fn git_brings_a_window_to_ask_in() {
+        let f = Fix::new(&[("a.txt", "a\n")]);
+        let ask = commit::gits_own_asking(&f.place.root).await;
+        assert!(ask.as_ref().is_some_and(|p| p.is_file()), "{ask:?}");
+    }
+}
+
+/// What the person has set for it stays.
+#[test]
+fn a_persons_own_way_to_ask_is_kept() {
+    let ours = || Some(PathBuf::from("ours"));
+    let set = |has: &[&str], own| {
+        let set = commit::asking(|n| has.contains(&n), own);
+        let set: Vec<_> = set
+            .into_iter()
+            .map(|(k, v)| (k, v.display().to_string()))
+            .collect();
+        set
+    };
+    let force = ("SSH_ASKPASS_REQUIRE", "force".to_string());
+    assert_eq!(
+        set(&[], ours()),
+        [("SSH_ASKPASS", "ours".to_string()), force.clone()]
+    );
+    assert_eq!(set(&["SSH_ASKPASS"], ours()), [force]);
+    assert_eq!(set(&["SSH_ASKPASS", "SSH_ASKPASS_REQUIRE"], ours()), []);
+    assert_eq!(set(&["SSH_ASKPASS", "DISPLAY"], ours()), []);
+    assert_eq!(set(&[], None), []);
+}

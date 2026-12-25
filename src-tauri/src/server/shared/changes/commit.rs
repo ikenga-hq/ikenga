@@ -404,6 +404,46 @@ fn lock_of_the_branch(git_dir: &Path, branch: &str) -> Option<PathBuf> {
     (locks.into_iter()).find(|l| std::fs::symlink_metadata(l).is_ok())
 }
 
+/// What asks for the passphrase of a key. Git's own shell on Windows sets it, but here there is
+/// none, and `ssh-keygen` would ask in a console nobody sees. `has`: whether the person has a
+/// variable set; what they have is left as it is.
+pub(super) fn asking(has: impl Fn(&str) -> bool, gits_own: Option<PathBuf>) -> Vec<(&'static str, PathBuf)> {
+    let mut set = Vec::new();
+    if !has("SSH_ASKPASS") {
+        match gits_own {
+            Some(ask) => set.push(("SSH_ASKPASS", ask)),
+            None => return set,
+        }
+    }
+    // Without a terminal and without this it isn't used, theirs neither.
+    if !has("SSH_ASKPASS_REQUIRE") && !has("DISPLAY") {
+        set.push(("SSH_ASKPASS_REQUIRE", "force".into()));
+    }
+    set
+}
+
+/// The window for a passphrase that comes with git for Windows.
+pub(super) async fn gits_own_asking(root: &Path) -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(ask) = ASKS.lock().unwrap().get(root) {
+        return Some(ask.clone());
+    }
+    let mut spec = persons_git(root);
+    spec.arg("--exec-path");
+    let out = super::super::git::run_fed(spec, None, 4096, 5).await.ok()?;
+    let core = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim_end());
+    let program = core.parent()?.parent()?.join("bin/git-askpass.exe");
+    // The script needs git's own ssh, the program doesn't.
+    [program, core.join("git-gui--askpass")]
+        .into_iter()
+        .find(|p| p.is_absolute() && p.is_file())
+}
+
+/// What asks instead in a test, where nobody can answer a window.
+#[cfg(test)]
+pub(super) static ASKS: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> =
+    LazyLock::new(Default::default);
+
 /// Git's own variables would point it at another repository or index.
 pub(super) fn persons_git(root: &Path) -> SpawnSpec {
     let mut spec = SpawnSpec::new(super::super::git::program(root));
@@ -469,6 +509,12 @@ impl Job {
         let index = self.repo.index_path();
         let mut spec = persons_git(&self.place.root);
         spec.env("GIT_INDEX_FILE", win_path::for_git(&index));
+        if cfg!(windows) {
+            let has = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+            for (k, v) in asking(has, gits_own_asking(&self.place.root).await) {
+                spec.env(k, v);
+            }
+        }
         // Nothing of ours should start a clean-up in the background.
         spec.args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
             .args(["commit", "--quiet", "--no-status", "--file=-"]);
