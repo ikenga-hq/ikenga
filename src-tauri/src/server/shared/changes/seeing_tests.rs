@@ -272,10 +272,14 @@ async fn a_files_history_and_a_commit_can_be_read() {
         oid: first.clone(),
         was: None,
     };
-    let v = history::version(&f.place, "old name.txt", &which)
-        .await
-        .unwrap();
-    assert_eq!(v.after, Contents::Text { text: TEN.into() });
+    // As git would put it on disk here, so that it can be compared with what is there.
+    for (windows_endings, text) in [("false", TEN.into()), ("true", TEN.replace('\n', "\r\n"))] {
+        f.git(&["config", "core.autocrlf", windows_endings]);
+        let v = history::version(&f.place, "old name.txt", &which)
+            .await
+            .unwrap();
+        assert_eq!(v.after, Contents::Text { text });
+    }
 
     let since = commits_since(&f.place, &first).await.unwrap().unwrap();
     assert_eq!(since.len(), 2);
@@ -366,19 +370,48 @@ mod windows {
         assert!(v.files[0].parts.iter().all(|p| p.kind == "lines"));
     }
 
+    /// It is listed as what it is, and nothing behind it is.
     #[tokio::test]
     async fn what_is_behind_a_link_to_a_folder_is_not_read() {
-        let f = Fix::new(&[("a.txt", "a\n")]);
+        let f = Fix::new(&[("a.txt", "a\n"), ("moved/b.txt", "b\n")]);
         let away = f.tmp.path().canonicalize().unwrap().join("away");
         std::fs::create_dir(&away).unwrap();
         std::fs::write(away.join("secret.txt"), "hidden words\n").unwrap();
-        super::super::super::junction::create(&away, &f.path("link")).unwrap();
-        // Git may or may not list what is in there. Its lines are never shown.
-        for file in f.view().await.files {
-            let one = super::super::file(&f.place, &file.path).await.unwrap();
-            assert!(!format!("{one:?}").contains("hidden"), "{one:?}");
-        }
+        let link = |at: &str| super::super::super::junction::create(&away, &f.path(at)).unwrap();
+        link("link");
+        let v = f.view().await;
+        assert_eq!(f.seen().await, [("link".into(), "new", Some(1), Some(0))]);
+        assert!(!format!("{v:?}").contains("secret"));
+        let one = file(&f.place, "link").await.unwrap();
+        assert!(!format!("{one:?}").contains("hidden"));
+        let marks = super::super::super::git::read_git_status(&f.place.root, |_| true).await;
+        let marks = marks.unwrap().unwrap().untracked;
+        assert_eq!(marks.len(), 1, "{marks:?}");
+        assert_eq!(marks[0].path, "link");
+
+        // A folder git has files in is such a link by now: git would compare those behind it.
+        std::fs::remove_dir_all(f.path("moved")).unwrap();
+        link("moved");
+        std::fs::write(away.join("b.txt"), "hidden words\n").unwrap();
+        let e = view(&f.place).await.unwrap_err();
+        assert!(e.contains("`moved` leads out"), "{e}");
         assert!(away.join("secret.txt").exists());
+    }
+
+    /// Git asks for the repository of every folder in here that says it has one.
+    #[tokio::test]
+    async fn a_repository_inside_that_is_elsewhere_is_not_asked_for() {
+        let f = Fix::new(&[("a.txt", "a\n"), ("was-file", "x\n")]);
+        f.write("inner/.git", "gitdir: //127.0.0.1/none/x\n");
+        f.write("inner/b.txt", "b\n");
+        assert_eq!(
+            f.seen().await,
+            [("inner/".into(), "repository", None, None)]
+        );
+        std::fs::remove_file(f.path("was-file")).unwrap();
+        f.write("was-file/.git", "gitdir: //127.0.0.1/none/x\n");
+        let e = view(&f.place).await.unwrap_err();
+        assert!(e.contains("`was-file` leads out"), "{e}");
     }
 
     /// Until undo has been tried here: whatever is asked, nothing is written.

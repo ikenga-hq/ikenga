@@ -509,6 +509,12 @@ for (const mode of ['dark', 'light'] as const) {
 	});
 }
 
+test('a project that is never read says why, and offers no second try', async ({ page }) => {
+	await boot(page, { changes_view: { __error: '`.git` points outside the readable roots' } });
+	await expect(tab(page)).toContainText('Its git folder is outside the folders Ikenga may open');
+	await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+});
+
 test('a merge under way and a detached HEAD are explained', async ({ page }) => {
 	await boot(page, { changes_view: { ...FULL, blocked: 'merge' } });
 	await expect(tab(page).getByRole('alert')).toContainText('A merge is under way.');

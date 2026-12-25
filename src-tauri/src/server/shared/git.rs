@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::untracked;
 use super::win_path::{self, leads_away};
 
 /// The branch checked out at `root`, read from `.git/HEAD` (no subprocess).
@@ -368,6 +369,39 @@ pub(crate) fn hardened_spec(
     spec
 }
 
+pub(crate) fn spawn_words(e: &std::io::Error, cwd: Option<&Path>) -> String {
+    // The same is said of a folder that isn't there.
+    if e.kind() == std::io::ErrorKind::NotFound && cwd.map_or(true, Path::is_dir) {
+        refusal::NO_GIT.to_string()
+    } else {
+        format!("spawn git: {e}")
+    }
+}
+
+/// What git knows in `root`, mode and path, and what is new there and not ignored. For Windows,
+/// where git can't be left to look for new files itself (see [`untracked`]).
+pub(crate) async fn known_and_new(
+    root: &Path,
+    git_dir: &Path,
+) -> Result<(Vec<(u32, String)>, Vec<String>), String> {
+    let list = hardened_spec(root, git_dir, &["ls-files", "-s", "-z"]);
+    let out = run_fed(list, None, MAX_INDEX_BYTES, GIT_STATUS_TIMEOUT_SECS).await?;
+    if !out.success {
+        return Err(format!("git ls-files failed: {}", out.stderr.trim()));
+    }
+    let known: Vec<(u32, String)> = String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter_map(|r| {
+            let (head, path) = r.split_once('\t')?;
+            let mode = u32::from_str_radix(head.split(' ').next()?, 8).ok()?;
+            Some((mode, path.to_string()))
+        })
+        .collect();
+    let ask = hardened_spec(root, git_dir, &untracked::ASK);
+    let new = untracked::find(root, known.clone(), ask).await?;
+    Ok((known, new))
+}
+
 /// Run `spec` with a timeout and a stdout cap. Output past `cap` kills git and
 /// is an error: a clipped status would read as a smaller, wrong one.
 async fn run_capped(spec: crate::executor::SpawnSpec, cap: u64) -> Result<GitOut, String> {
@@ -406,15 +440,7 @@ pub(crate) async fn run_fed(
     let cwd = spec.cwd.clone();
     let mut child = crate::executor::current()
         .spawn_piped(spec, opts)
-        .map_err(|e| {
-            // The same is said of a folder that isn't there.
-            let missing = e.kind() == std::io::ErrorKind::NotFound;
-            if missing && cwd.map_or(true, |d| d.is_dir()) {
-                refusal::NO_GIT.to_string()
-            } else {
-                format!("spawn git: {e}")
-            }
-        })?;
+        .map_err(|e| spawn_words(&e, cwd.as_deref()))?;
 
     let mut stdout_bytes = Vec::new();
     let mut stderr_bytes = Vec::new();
@@ -1607,6 +1633,13 @@ pub async fn run_hardened_git_status(
 ) -> Result<Option<GitStatusResult>, String> {
     let sandbox = open_sandbox(paths, SandboxExtras::default()).await?;
 
+    let new = if cfg!(windows) {
+        let (known, new) = known_and_new(root, &sandbox.dir).await?;
+        untracked::folded(new, &known)
+    } else {
+        Vec::new()
+    };
+
     // `--ignore-submodules=all`: status would otherwise run `git status` inside
     // each submodule, under that submodule's own (hostile) config. The cost: a
     // dirty submodule is not shown (only a moved submodule commit would be, and
@@ -1619,6 +1652,11 @@ pub async fn run_hardened_git_status(
             "--porcelain=v2",
             "--branch",
             "--ignore-submodules=all",
+            if cfg!(windows) {
+                "--untracked-files=no"
+            } else {
+                "--untracked-files=normal"
+            },
         ],
     );
     let out = run_capped(spec, GIT_STATUS_OUTPUT_CAP).await?;
@@ -1631,7 +1669,10 @@ pub async fn run_hardened_git_status(
         let msg: String = msg.chars().take(300).collect();
         return Err(format!("git status failed: {msg}"));
     }
-    let stdout_text = String::from_utf8_lossy(&out.stdout);
+    let mut stdout_text = String::from_utf8_lossy(&out.stdout).into_owned();
+    for path in new {
+        stdout_text.push_str(&format!("? {path}\n"));
+    }
     // `--branch` always emits a `# branch.oid` header; its absence means this
     // was not git's status output.
     if !stdout_text.lines().any(|l| l.starts_with("# branch.oid ")) {

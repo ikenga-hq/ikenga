@@ -10,6 +10,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react
 import { cn } from '@/components/ui/utils';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { formatClock } from '@/lib/relative-time';
+import { gitTrouble } from '@/lib/shell/git-refusals';
 import { useShellStore } from '@/lib/shell/shell-store';
 import {
 	type ChangesReply,
@@ -244,6 +245,16 @@ function ChangesPage({ root }: { root: string }) {
 		);
 	};
 
+	const trouble = query.isError ? gitTrouble(errorText(query.error)) : null;
+	if (!view && trouble?.kind === 'never') {
+		return (
+			<Page info="Not shown here">
+				<Empty title="What changed isn’t shown here">
+					{trouble.why} Use git in a terminal for this project.
+				</Empty>
+			</Page>
+		);
+	}
 	if (!view) {
 		return (
 			<Page info={query.isError ? 'Couldn’t read git changes' : 'Reading…'}>

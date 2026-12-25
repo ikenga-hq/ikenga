@@ -450,17 +450,39 @@ impl Repo {
     }
 
     async fn status(&self) -> Result<Vec<u8>, String> {
+        let new = if cfg!(windows) {
+            git::known_and_new(&self.root, &self.sandbox.dir)
+                .await
+                .map_err(too_many)?
+                .1
+        } else {
+            Vec::new()
+        };
         let args = [
             "status",
             "--porcelain=v2",
             "-z",
             "--branch",
             "--no-renames",
-            "--untracked-files=all",
+            if cfg!(windows) {
+                "--untracked-files=no"
+            } else {
+                "--untracked-files=all"
+            },
             // `none` would run git inside each submodule, under its config.
             "--ignore-submodules=all",
         ];
-        self.ok(&args, None, LIST_CAP).await.map_err(too_many)
+        let mut out = self.ok(&args, None, LIST_CAP).await.map_err(too_many)?;
+        for path in new {
+            out.extend_from_slice(format!("? {path}\0").as_bytes());
+        }
+        Ok(out)
+    }
+
+    /// Whether what is on disk at `path` isn't in a commit, or not as it is.
+    pub async fn is_changed(&self, path: &str) -> Result<bool, String> {
+        let all = parse_status(&self.status().await?)?;
+        Ok(all.entries.contains_key(path.as_bytes()))
     }
 
     pub async fn snapshot(&mut self, place: &Place) -> Result<Snapshot, String> {

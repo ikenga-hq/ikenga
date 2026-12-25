@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useShellStore } from '@/lib/shell/shell-store';
+import { isWindows } from '@/lib/platform';
 import { isWindowsPath, pathKey } from '@/lib/paths/spelling';
 import { gitTrouble, isNotToBeLookedFor } from './git-refusals';
 import { gitStatus, isRemoteWebSession, pkgSidecarCall } from '@/lib/tauri-cmd';
@@ -107,7 +108,8 @@ export function useGitStatus() {
 				if (gitTrouble(textOf(failure)).kind === 'quiet') return NOTHING();
 				throw failure;
 			};
-			if (isNotToBeLookedFor(textOf(failure))) return noAnswer();
+			// Nor on Windows, where git by itself goes where a project's files send it.
+			if (isWindows || isNotToBeLookedFor(textOf(failure))) return noAnswer();
 
 			const request = {
 				jsonrpc: '2.0',

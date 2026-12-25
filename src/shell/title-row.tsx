@@ -51,6 +51,7 @@ import {
 	pkgSidecarCall,
 	type Project,
 } from '@/lib/tauri-cmd';
+import { isWindows } from '@/lib/platform';
 import { isNotToBeLookedFor } from '@/lib/shell/git-refusals';
 import { openCommandPalette } from './command-palette';
 import { NativeMenuCascade } from './menu/cascade';
@@ -147,8 +148,10 @@ export function useGitRepoSummary() {
 				return { branch, detached: res.detached, modified: res.modified };
 			} catch (e) {
 				// Where the app can't read git itself, the git package's reading is
-				// used if it is installed.
-				if (remote || isNotToBeLookedFor(e instanceof Error ? e.message : String(e))) return null;
+				// used if it is installed. Not on Windows, where git by itself goes where
+				// a project's files send it.
+				const said = e instanceof Error ? e.message : String(e);
+				if (remote || isWindows || isNotToBeLookedFor(said)) return null;
 			}
 			const stdin = JSON.stringify({
 				jsonrpc: '2.0',

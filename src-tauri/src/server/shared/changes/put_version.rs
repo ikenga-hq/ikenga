@@ -37,9 +37,9 @@ async fn restore_inner(
     which: &Which,
     expect: &str,
 ) -> Result<Reply, Fail> {
-    may_write()?;
     let at = disk::inside(&place.root, path)?;
     (place.check)(&at)?;
+    may_write()?;
     let _one = hold(&place.root).await;
     write::not_while_committing(place)?;
     let bytes = bytes_of(place, path, from, which).await?;
@@ -186,7 +186,6 @@ pub async fn beside(
         Fail::Refused(r) => r.message,
         Fail::Error(e) => e,
     };
-    may_write().map_err(words)?;
     if name.is_empty() || name.contains(|c: char| matches!(c, '/' | '\\' | ':') || c.is_control()) {
         return Err("that can't be a file name".into());
     }
@@ -196,6 +195,7 @@ pub async fn beside(
     };
     let to = disk::inside(&place.root, &rel)?;
     (place.check)(&to)?;
+    may_write().map_err(words)?;
     let _one = hold(&place.root).await;
     let bytes = bytes_of(place, path, from, which)
         .await

@@ -157,7 +157,11 @@ async fn commits(place: &Place, path: &str, skip: usize) -> Result<FileHistory, 
         "--",
         path,
     ];
-    h.uncommitted = !repo.ok(&status, None, LIST_CAP).await?.is_empty();
+    h.uncommitted = if cfg!(windows) {
+        repo.is_changed(path).await?
+    } else {
+        !repo.ok(&status, None, LIST_CAP).await?.is_empty()
+    };
     // Nothing committed yet: `git log` calls that an error.
     if repo
         .text(&["rev-parse", "--verify", "-q", "HEAD"])
