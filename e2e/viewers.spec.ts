@@ -1,5 +1,6 @@
 // Files are other people's. Looking at one runs nothing and calls nobody.
 
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { crc32 } from 'node:zlib';
 import { expect, type Page, type TestInfo, test } from '@playwright/test';
@@ -205,15 +206,55 @@ test('a Word document’s links and pictures from elsewhere stay away', async ({
 	await quiet(page, asked);
 });
 
-/** A one-page PDF that says `text`. */
-function pdf(text: string): Buffer {
-	const body = `BT /F1 12 Tf 40 700 Td (${text}) Tj ET`;
+interface PdfPage {
+	/** One to a line. */
+	lines: string[];
+	size?: [number, number];
+	/** Annotations, as they are in the file. */
+	links?: string[];
+}
+
+const md5 = (...parts: Buffer[]) => createHash('md5').update(Buffer.concat(parts)).digest();
+function rc4(key: Buffer, data: Buffer): Buffer {
+	const s = Array.from({ length: 256 }, (_, i) => i);
+	for (let i = 0, j = 0; i < 256; i++) {
+		j = (j + s[i] + key[i % key.length]) & 255;
+		[s[i], s[j]] = [s[j], s[i]];
+	}
+	let [a, b] = [0, 0];
+	return Buffer.from(
+		data.map((d) => {
+			a = (a + 1) & 255;
+			b = (b + s[a]) & 255;
+			[s[a], s[b]] = [s[b], s[a]];
+			return d ^ s[(s[a] + s[b]) & 255];
+		})
+	);
+}
+
+/** A PDF with a script to run when it opens; locked when it has a password. */
+function pdfOf(pages: PdfPage[], password?: string): Buffer {
+	const PAD = Buffer.from('28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a', 'hex');
+	const id = Buffer.alloc(16, 7);
+	const pad = Buffer.concat([Buffer.from(password ?? ''), PAD]).subarray(0, 32);
+	const owner = rc4(md5(pad).subarray(0, 5), pad);
+	const key = md5(pad, owner, Buffer.from([0xfc, 0xff, 0xff, 0xff]), id).subarray(0, 5);
+	const own = (n: number) => md5(key, Buffer.from([n & 255, n >> 8, 0, 0, 0])).subarray(0, 10);
+
+	const kids = pages.map((_, i) => `${4 + 2 * i} 0 R`).join(' ');
 	const objects = [
-		'<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /JavaScript /JS (app.alert\\(1\\)) >> >>',
-		'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-		'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
-		`<< /Length ${body.length} >>\nstream\n${body}\nendstream`,
+		`<< /Type /Catalog /Pages 2 0 R ${password ? '' : '/OpenAction << /S /JavaScript /JS (app.alert\\(1\\)) >> '}>>`,
+		`<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>`,
 		'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+		...pages.flatMap(({ lines, size = [612, 792], links = [] }, i) => {
+			const plain = `BT /F1 12 Tf 14 TL 40 ${size[1] - 92} Td ${lines.map((l) => `(${l}) Tj T*`).join(' ')} ET`;
+			const n = 5 + 2 * i;
+			const body = password ? rc4(own(n), Buffer.from(plain)).toString('latin1') : plain;
+			return [
+				`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${size.join(' ')}] /Contents ${n} 0 R /Resources << /Font << /F1 3 0 R >> >> /Annots [${links.join(' ')}] >>`,
+				`<< /Length ${body.length} >>\nstream\n${body}\nendstream`,
+			];
+		}),
 	];
 	let out = '%PDF-1.4\n';
 	const from = objects.map((o, i) => {
@@ -222,21 +263,159 @@ function pdf(text: string): Buffer {
 		return `${String(start).padStart(10, '0')} 00000 n \n`;
 	});
 	const xref = out.length;
+	const lock = `/ID [<${id.toString('hex')}> <${id.toString('hex')}>] /Encrypt << /Filter /Standard /V 1 /R 2 /P -4 /O <${owner.toString('hex')}> /U <${rc4(key, PAD).toString('hex')}> >>`;
 	out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${from.join('')}`;
-	out += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+	out += `trailer << /Size ${objects.length + 1} /Root 1 0 R ${password ? lock : ''} >>\nstartxref\n${xref}\n%%EOF`;
 	return Buffer.from(out, 'latin1');
 }
+const pdf = (text: string) => pdfOf([{ lines: [text] }]);
 
 test('finding in a PDF marks its text, and the text stays text', async ({ page }) => {
 	const text = "needle <img src=https://e.example/a onerror='window.__ran_pdf=1'> needle";
 	const asked = await open(page, 'report.pdf', pdf(text), 'application/pdf');
 	const layer = page.locator('.textLayer');
 	await expect(layer).toContainText('needle', { timeout: 30_000 });
-	await page.getByPlaceholder('Find in page…').fill('needle');
+	await page.getByLabel('Find in this file').fill('needle');
 	await expect(layer.locator('mark')).toHaveCount(2);
 	await expect(layer).toContainText('<img src=');
 	await expect(layer.locator('img')).toHaveCount(0);
 	await quiet(page, asked);
+});
+
+test('a long PDF is one scroll, drawn where it is read, and searched to its end', async ({ page }, info) => {
+	const pages = Array.from({ length: 300 }, (_, i) => ({
+		lines: [`Statement ${i + 1}`, i % 100 === 41 ? 'Port Har-' : 'Accra', 'court'],
+		// Some lie on their side.
+		size: (i % 7 === 3 ? [792, 612] : [612, 792]) as [number, number],
+	}));
+	await open(page, 'long.pdf', pdfOf(pages), 'application/pdf');
+	const at = page.getByLabel('Page number');
+	const box = page.getByRole('document', { name: 'Pages' });
+	const text = (n: number) => box.locator(`[data-page="${n}"] .textLayer`);
+	await expect(text(1)).toContainText('Statement 1', { timeout: 30_000 });
+	await expect(page.getByText('of 300')).toBeVisible();
+	const drawn = () => box.locator('canvas').count();
+	expect(await drawn()).toBeLessThan(5);
+
+	await at.fill('150');
+	await at.press('Enter');
+	await expect(text(150)).toContainText('Statement 150');
+	await expect(at).toHaveValue('150');
+	expect(await drawn()).toBeLessThan(6);
+	// Another size is another look at the same place.
+	await page.getByRole('button', { name: 'Larger' }).click();
+	await expect(at).toHaveValue('150');
+	await expect(box.locator('[data-page="150"]')).toBeInViewport();
+	await box.press('0');
+	await box.press('ArrowRight');
+	await expect(at).toHaveValue('151');
+
+	await box.press('Control+f');
+	await page.keyboard.type('port harcourt');
+	const bar = page.getByLabel('Find in this file').locator('..');
+	// From where one is: the third of three.
+	await expect(bar).toContainText('3 of 3', { timeout: 20_000 });
+	await expect(at).toHaveValue('242');
+	const now = box.locator('mark[data-now]');
+	await expect(now.first()).toBeInViewport();
+	await expect(now).toHaveText(['Port Har', 'court']);
+	await shot(page, info, 'pdf-find');
+	await page.keyboard.press('Enter');
+	await expect(bar).toContainText('1 of 3');
+	await expect(at).toHaveValue('42');
+	await page.keyboard.press('Shift+Enter');
+	await expect(at).toHaveValue('242');
+	await page.keyboard.press('Control+a');
+	await page.keyboard.type('nowhere');
+	await expect(bar).toContainText('Not found', { timeout: 20_000 });
+	await page.keyboard.press('Escape');
+	await expect(bar).not.toContainText('Not found');
+	await expect(box.locator('mark')).toHaveCount(0);
+});
+
+test('a link in a PDF never takes the window along, and says where it leads', async ({ page }, info) => {
+	const to = (y: number, action: string) =>
+		`<< /Type /Annot /Subtype /Link /Rect [40 ${y} 300 ${y + 30}] ${action} >>`;
+	const uri = (u: string) => `/A << /S /URI /URI (${u}) >>`;
+	const links = [
+		to(600, uri('https://e.example/a?b=c')),
+		to(560, uri('mailto:a@e.example')),
+		to(520, uri('ftp://e.example/f')),
+		to(480, uri('javascript:window.__ran_link=1')),
+		to(440, '/A << /S /Launch /F (calc.exe) >>'),
+		to(400, '/A << /S /JavaScript /JS (window.__ran_js=1) >>'),
+		to(360, '/A << /S /SubmitForm /F << /FS /URL /F (https://e.example/send) >> >>'),
+		to(320, '/Dest [8 0 R /XYZ 0 700 0]'),
+	];
+	const file = pdfOf([{ lines: ['one'], links }, { lines: ['two'] }, { lines: ['three'] }]);
+	const asked = await open(page, 'links.pdf', file, 'application/pdf');
+	const here = page.url();
+	const all = page.locator('.annotationLayer a');
+	await expect(all.first()).toBeAttached({ timeout: 30_000 });
+	const box = page.getByRole('document', { name: 'Pages' });
+	const spot = (y: number) => {
+		const one = box.locator('[data-page="1"]');
+		return one.boundingBox().then((b) => {
+			if (!b) throw new Error('no page');
+			const scale = b.width / 612;
+			return { x: b.x + 100 * scale, y: b.y + (792 - y - 15) * scale };
+		});
+	};
+	const bar = page.getByRole('region', { name: 'Link in this file' });
+	for (const y of [520, 480, 440, 400, 360]) {
+		const p = await spot(y);
+		await page.mouse.click(p.x, p.y);
+		await page.mouse.click(p.x, p.y, { button: 'middle' });
+	}
+	await expect(bar).toHaveCount(0);
+	await quiet(page, asked);
+
+	const web = await spot(600);
+	await page.mouse.click(web.x, web.y, { button: 'middle' });
+	await page.mouse.click(web.x, web.y);
+	await expect(bar).toContainText('This link goes to e.example');
+	await expect(bar).toContainText('https://e.example/a?b=c');
+	await shot(page, info, 'pdf-link');
+	await page.keyboard.press('Escape');
+	await expect(bar).toHaveCount(0);
+	const opened = async () => (await invokedCommands(page)).filter((c) => /shell\|open/.test(c.cmd));
+	expect(await opened()).toEqual([]);
+	// From the keyboard: it is where the focus went back to.
+	await page.keyboard.press('Enter');
+	await bar.getByRole('button', { name: 'Open in your browser' }).click();
+	await expect.poll(async () => JSON.stringify(await opened())).toContain('https://e.example/a?b=c');
+	const mail = await spot(560);
+	await page.mouse.click(mail.x, mail.y);
+	await expect(bar).toContainText('This link writes an e-mail to a@e.example');
+	await bar.getByRole('button', { name: 'Not now' }).click();
+
+	const inside = await spot(320);
+	await page.mouse.click(inside.x, inside.y);
+	await expect(page.getByLabel('Page number')).toHaveValue('3');
+	expect(page.url()).toBe(here);
+	await quiet(page, asked);
+});
+
+test('a locked PDF asks for its password in its place, and keeps it nowhere', async ({ page }, info) => {
+	const logs: string[] = [];
+	page.on('console', (m) => logs.push(m.text()));
+	const file = pdfOf([{ lines: ['Secret split'] }], 'Yaba-1');
+	await open(page, 'locked.pdf', file, 'application/pdf');
+	const word = page.getByLabel('Password');
+	await expect(word).toBeFocused({ timeout: 30_000 });
+	await word.fill('wrong-word');
+	await word.press('Enter');
+	await expect(page.getByText('That isn’t its password.')).toBeVisible();
+	await expect(word).toHaveValue('');
+	await shot(page, info, 'pdf-password');
+	await word.fill('Yaba-1');
+	await page.getByRole('button', { name: 'Open', exact: true }).click();
+	await expect(page.locator('.textLayer')).toContainText('Secret split', { timeout: 30_000 });
+	await expect(word).toHaveCount(0);
+	const kept = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.body.innerHTML]));
+	const told = JSON.stringify(await invokedCommands(page)) + logs.join() + kept;
+	expect(told).not.toContain('Yaba-1');
+	expect(told).not.toContain('wrong-word');
 });
 
 async function theme(page: Page, mode: string) {

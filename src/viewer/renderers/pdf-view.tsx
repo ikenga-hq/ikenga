@@ -1,46 +1,42 @@
-import { useMemo, useState } from 'react';
-import {
-	ChevronLeft,
-	ChevronRight,
-	Download,
-	Loader2,
-	Search,
-	ZoomIn,
-	ZoomOut,
-} from 'lucide-react';
-import { Document, Page, pdfjs } from 'react-pdf';
+import { useMemo, useRef, useState } from 'react';
+import { Document, pdfjs } from 'react-pdf';
 // pdfjs-dist v5 has empty `exports`, so we can't import the worker as a
 // bare-spec subpath. Copy is committed at public/pdf.worker.min.mjs and
 // served by Vite at the root.
 const workerUrl = '/pdf.worker.min.mjs';
 import 'react-pdf/dist/Page/AnnotationLayer.css';
 import 'react-pdf/dist/Page/TextLayer.css';
-import { Button } from '@/components/ui/button';
-import { isBrowserHost } from '@/lib/transport';
-import { downloadLabel, useDownloadFile } from '../chrome/download-file';
+import '../pdf/pdf.css';
 import { FileProblem } from '../chrome/file-problem';
 import { Opening } from '../chrome/opening';
 import type { FileProblem as Problem } from '../lib/file-problem';
 import { type LoadedFile, WithFile } from '../lib/with-file';
+import { Password } from '../pdf/ask-first';
+import { type GoTo, Reader } from '../pdf/reader';
+import type { PdfFile } from '../pdf/use-find';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+
+/** Nothing in the file is run: no forms of its own kind, no code made from it. */
+const OPTIONS = { enableXfa: false, isEvalSupported: false };
 
 interface PdfViewProps {
 	path: string;
 }
 
 export function PdfView({ path }: PdfViewProps) {
-	return <WithFile path={path}>{(file) => <Pages key={path} loaded={file} />}</WithFile>;
+	return <WithFile path={path}>{(file) => <Pdf key={path} loaded={file} />}</WithFile>;
 }
 
-function Pages({ loaded }: { loaded: LoadedFile }) {
+type DocumentRef = React.ComponentRef<typeof Document>;
+
+function Pdf({ loaded }: { loaded: LoadedFile }) {
 	const { path } = loaded;
-	const [pageNum, setPageNum] = useState(1);
-	const [numPages, setNumPages] = useState(0);
-	const [scale, setScale] = useState(1.0);
-	const [search, setSearch] = useState('');
+	const [pdf, setPdf] = useState<PdfFile | null>(null);
 	const [problem, setProblem] = useState<Problem | null>(null);
-	const download = useDownloadFile(path);
+	const [ask, setAsk] = useState<{ wrong: boolean; say: (password: string) => void } | null>(null);
+	const [link, setLink] = useState<string | null>(null);
+	const goTo = useRef<GoTo>(undefined);
 
 	// react-pdf needs a stable reference for `file`, and pdf.js transfers what it is
 	// given to its worker: it gets a copy, or a second start would find it empty.
@@ -49,116 +45,52 @@ function Pages({ loaded }: { loaded: LoadedFile }) {
 	if (problem) return <FileProblem path={path} problem={problem} />;
 
 	return (
-		<div className="flex h-full flex-col">
-			<div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/20 px-3 py-1.5 text-xs">
-				<Button
-					variant="ghost"
-					size="sm"
-					className="h-7 w-7 p-0"
-					disabled={pageNum <= 1}
-					aria-label="Previous page"
-					onClick={() => setPageNum((n) => Math.max(1, n - 1))}
-				>
-					<ChevronLeft className="h-3.5 w-3.5" />
-				</Button>
-				<span className="tabular-nums text-muted-foreground">
-					{pageNum} / {numPages || '?'}
-				</span>
-				<Button
-					variant="ghost"
-					size="sm"
-					className="h-7 w-7 p-0"
-					disabled={numPages > 0 && pageNum >= numPages}
-					aria-label="Next page"
-					onClick={() => setPageNum((n) => Math.min(numPages || n, n + 1))}
-				>
-					<ChevronRight className="h-3.5 w-3.5" />
-				</Button>
-				<div className="mx-2 h-4 w-px bg-border" />
-				<Button
-					variant="ghost"
-					size="sm"
-					className="h-7 w-7 p-0"
-					aria-label="Zoom out"
-					onClick={() => setScale((s) => Math.max(0.25, s - 0.25))}
-				>
-					<ZoomOut className="h-3.5 w-3.5" />
-				</Button>
-				<span className="tabular-nums text-muted-foreground">{Math.round(scale * 100)}%</span>
-				<Button
-					variant="ghost"
-					size="sm"
-					className="h-7 w-7 p-0"
-					aria-label="Zoom in"
-					onClick={() => setScale((s) => Math.min(3, s + 0.25))}
-				>
-					<ZoomIn className="h-3.5 w-3.5" />
-				</Button>
-				<div className="mx-2 h-4 w-px bg-border" />
-				<Search className="h-3.5 w-3.5 text-muted-foreground" />
-				<input
-					value={search}
-					onChange={(e) => setSearch(e.target.value)}
-					aria-label="Find on this page"
-					placeholder="Find in page…"
-					className="h-7 w-40 rounded border border-border bg-background px-2 text-xs outline-none focus:ring-1 focus:ring-primary"
+		<>
+			{ask && (
+				<Password
+					path={path}
+					wrong={ask.wrong}
+					onSay={(password) => {
+						setAsk(null);
+						ask.say(password);
+					}}
 				/>
-				<div className="flex-1" />
-				<Button
-					variant="ghost"
-					size="sm"
-					className="h-7 gap-1.5 px-2"
-					title={downloadLabel()}
-					disabled={download.busy}
-					onClick={() => void download.run()}
+			)}
+			<div className={ask ? 'hidden' : 'h-full'}>
+				<Document
+					ref={tameLinks}
+					className="h-full"
+					file={file}
+					options={OPTIONS}
+					onLoadSuccess={(p) => setPdf(p as PdfFile)}
+					onLoadError={(e) => setProblem({ kind: 'broken', detail: e.message })}
+					// Its own question is the browser's, which the app's window hasn't got.
+					onPassword={(say, reason) =>
+						setAsk({ wrong: reason === pdfjs.PasswordResponses.INCORRECT_PASSWORD, say })
+					}
+					onItemClick={(to) => goTo.current?.(to)}
+					loading={<Opening path={path} />}
+					error={null}
 				>
-					{download.busy ? (
-						<Loader2 className="h-3.5 w-3.5 animate-spin" />
-					) : (
-						<Download className="h-3.5 w-3.5" />
+					{pdf && (
+						<Reader path={path} pdf={pdf} goTo={goTo} link={link} onLink={setLink} />
 					)}
-					{isBrowserHost() ? 'Download' : 'Open'}
-				</Button>
+				</Document>
 			</div>
-			<div className="flex-1 overflow-auto bg-muted/40 px-4 py-4">
-				<div className="mx-auto flex flex-col items-center gap-4">
-					<Document
-						file={file}
-						onLoadSuccess={({ numPages: n }) => setNumPages(n)}
-						onLoadError={(e) => setProblem({ kind: 'broken', detail: e.message })}
-						// Its own question is the browser's, which the app's window hasn't got.
-						onPassword={() => setProblem({ kind: 'locked' })}
-						loading={<Opening path={path} />}
-						error={null}
-					>
-						<Page
-							pageNumber={pageNum}
-							scale={scale}
-							renderAnnotationLayer
-							renderTextLayer
-							customTextRenderer={
-								search
-									? ({ str }: { str: string }) => markMatches(str, search)
-									: undefined
-							}
-						/>
-					</Document>
-				</div>
-			</div>
-		</div>
+		</>
 	);
 }
 
-const ENTITIES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
-const escapeHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ENTITIES[c]);
-
-/** The text of a PDF with what is looked for marked, as HTML: the text itself is only
- *  ever text. Exported for the test. */
-export function markMatches(text: string, find: string): string {
-	const parts = text.split(new RegExp(`(${escapeRegExp(find)})`, 'gi'));
-	return parts.map((p, i) => (i % 2 ? `<mark>${escapeHtml(p)}</mark>` : escapeHtml(p))).join('');
-}
-
-function escapeRegExp(s: string): string {
-	return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** A link only says where it leads; `Reader` asks, and opens it in the browser. */
+function tameLinks(doc: DocumentRef | null) {
+	const service = doc?.linkService.current;
+	if (!service) return;
+	service.addLinkAttributes = (a: HTMLAnchorElement, url: string) => {
+		if (!/^(https?|mailto):/i.test(url)) return;
+		a.dataset.url = url;
+		a.title = url;
+		a.tabIndex = 0;
+		a.setAttribute('role', 'link');
+		a.setAttribute('aria-label', url);
+	};
 }
