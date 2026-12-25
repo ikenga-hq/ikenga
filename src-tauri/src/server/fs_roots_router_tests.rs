@@ -133,7 +133,7 @@ async fn a_principal_starts_with_its_home_and_edits_its_own_list() {
     assert_eq!(listed["data"], json!([s(&c.home)]), "{listed}");
 
     // Add: stored canonical, deduplicated by where it points.
-    let spelled = format!("{}/../shared", s(&c.elsewhere));
+    let spelled = format!("{}/../shared", crate::test_paths::typed(&c.elsewhere));
     let added = own(&c, "fs_roots_add", json!({ "path": spelled })).await;
     assert_eq!(
         added["data"],

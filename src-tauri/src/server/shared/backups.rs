@@ -17,7 +17,6 @@ pub const MAX_BACKUP_SIZE_BYTES: u64 = 100 * 1024 * 1024; // 100 MB
 pub const STAGED_DIR: &str = "staged-restore";
 pub const STAGED_DB_NAME: &str = "ikenga.db.new";
 pub const LIVE_DB_NAME: &str = "ikenga.db";
-pub const HOME_TOKEN: &str = "${IKENGA_HOME}";
 
 /// Test-only fault trigger: when this file exists in a data dir, the restore
 /// into that data dir fails right after the swap. Per data dir, so a test that
@@ -160,45 +159,6 @@ pub struct NdjsonLoadResult {
     pub row_count: u64,
 }
 
-pub struct PathColumn {
-    pub table: &'static str,
-    pub column: &'static str,
-    pub where_clause: Option<&'static str>,
-}
-
-pub const PATH_COLUMNS: &[PathColumn] = &[
-    PathColumn {
-        table: "viewer_recents",
-        column: "path",
-        where_clause: None,
-    },
-    PathColumn {
-        table: "render_jobs",
-        column: "output_path",
-        where_clause: None,
-    },
-    PathColumn {
-        table: "storyboards",
-        column: "r1_still_path",
-        where_clause: None,
-    },
-    PathColumn {
-        table: "storyboards",
-        column: "r2_still_path",
-        where_clause: None,
-    },
-    PathColumn {
-        table: "pkg_installed",
-        column: "install_path",
-        where_clause: None,
-    },
-    PathColumn {
-        table: "pkg_permissions_granted",
-        column: "scope_value",
-        where_clause: Some("scope_kind IN ('fs.read', 'fs.write')"),
-    },
-];
-
 pub fn read_manifest(zip_path: &Path) -> Result<BackupManifest, String> {
     let bytes = read_zip_bytes_limited(zip_path, "manifest.json", 1024 * 1024)?;
     serde_json::from_slice(&bytes).map_err(|e| format!("parse manifest: {e}"))
@@ -280,9 +240,19 @@ pub fn delete(dir: &Path, path: &str) -> Result<(), String> {
 
 // ─── SQLite helpers ──────────────────────────────────────────────────────────
 
+/// The database at `path`. Not as an address: a `?`, `#` or `%` in a folder's name would
+/// be read as a part of one.
+pub(crate) fn db_at(path: &Path, read_only: bool) -> sqlx::sqlite::SqliteConnectOptions {
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path);
+    if read_only {
+        options.read_only(true)
+    } else {
+        options.create_if_missing(true)
+    }
+}
+
 pub async fn vacuum_into(src: &Path, dest: &Path) -> Result<(), String> {
-    let url = format!("sqlite://{}?mode=ro", src.display());
-    let pool = sqlx::SqlitePool::connect(&url)
+    let pool = sqlx::SqlitePool::connect_with(db_at(src, true))
         .await
         .map_err(|e| format!("open source db: {e}"))?;
     let stmt = format!(
@@ -298,8 +268,7 @@ pub async fn vacuum_into(src: &Path, dest: &Path) -> Result<(), String> {
 }
 
 pub async fn read_installed_pkgs(db_path: &Path) -> Result<Vec<PkgEntry>, String> {
-    let url = format!("sqlite://{}?mode=ro", db_path.display());
-    let pool = sqlx::SqlitePool::connect(&url)
+    let pool = sqlx::SqlitePool::connect_with(db_at(db_path, true))
         .await
         .map_err(|e| format!("open snapshot: {e}"))?;
     let rows: Result<Vec<(String, String, i64)>, _> =
@@ -332,131 +301,8 @@ pub fn read_pkgs_from_zip(zip_path: &Path) -> Result<Vec<PkgEntry>, String> {
     }
 }
 
-pub fn strip_home_prefix<'a>(value: &'a str, home: &str) -> Option<&'a str> {
-    let bytes = value.as_bytes();
-    let hb = home.as_bytes();
-    if bytes.len() < hb.len() || &bytes[..hb.len()] != hb {
-        return None;
-    }
-    match bytes.get(hb.len()) {
-        None => Some(""),
-        Some(&b'/') => Some(&value[hb.len()..]),
-        _ => None,
-    }
-}
-
 pub fn current_home_dir() -> Option<String> {
     crate::platform::home_dir().map(|p| p.to_string_lossy().into_owned())
-}
-
-pub async fn tokenize_snapshot_paths(
-    snapshot: &Path,
-    home: &str,
-) -> Result<Vec<PathWarning>, String> {
-    let home = home.trim_end_matches('/').to_string();
-    let url = format!("sqlite://{}?mode=rwc", snapshot.display());
-    let pool = sqlx::SqlitePool::connect(&url)
-        .await
-        .map_err(|e| format!("open snapshot for tokenize: {e}"))?;
-
-    let mut warnings = Vec::new();
-    for col in PATH_COLUMNS {
-        let where_filter = col.where_clause.unwrap_or("1=1");
-        let select_sql = format!(
-            "SELECT rowid, \"{c}\" FROM \"{t}\" \
-             WHERE \"{c}\" IS NOT NULL AND \"{c}\" <> '' \
-             AND substr(\"{c}\", 1, {n}) != ? AND ({w})",
-            c = col.column,
-            t = col.table,
-            n = HOME_TOKEN.len(),
-            w = where_filter,
-        );
-        let rows: Result<Vec<(i64, String)>, _> = sqlx::query_as(&select_sql)
-            .bind(HOME_TOKEN)
-            .fetch_all(&pool)
-            .await;
-        let rows = match rows {
-            Ok(r) => r,
-            Err(e) => {
-                let m = e.to_string();
-                if m.contains("no such table") {
-                    continue;
-                }
-                pool.close().await;
-                return Err(format!("tokenize select {}.{}: {e}", col.table, col.column));
-            }
-        };
-
-        for (rowid, value) in rows {
-            if let Some(rest) = strip_home_prefix(&value, &home) {
-                let new_value = format!("{HOME_TOKEN}{rest}");
-                let upd_sql = format!(
-                    "UPDATE \"{t}\" SET \"{c}\" = ? WHERE rowid = ?",
-                    t = col.table,
-                    c = col.column,
-                );
-                sqlx::query(&upd_sql)
-                    .bind(&new_value)
-                    .bind(rowid)
-                    .execute(&pool)
-                    .await
-                    .map_err(|e| {
-                        format!(
-                            "tokenize update {}.{} rowid={rowid}: {e}",
-                            col.table, col.column
-                        )
-                    })?;
-            } else {
-                warnings.push(PathWarning {
-                    table: col.table.into(),
-                    column: col.column.into(),
-                    value,
-                    reason: "outside $HOME".into(),
-                });
-            }
-        }
-    }
-    pool.close().await;
-    Ok(warnings)
-}
-
-pub async fn apply_path_rewrites_to_db(
-    db_path: &Path,
-    from_token: &str,
-    to_home: &str,
-) -> Result<usize, String> {
-    let url = format!("sqlite://{}?mode=rwc", db_path.display());
-    let pool = sqlx::SqlitePool::connect(&url)
-        .await
-        .map_err(|e| format!("open db for path rewrite: {e}"))?;
-    let mut total: usize = 0;
-    for col in PATH_COLUMNS {
-        let where_filter = col.where_clause.unwrap_or("1=1");
-        let upd_sql = format!(
-            "UPDATE \"{t}\" SET \"{c}\" = ? || substr(\"{c}\", {n}) \
-             WHERE substr(\"{c}\", 1, {n}-1) = ? AND ({w})",
-            t = col.table,
-            c = col.column,
-            n = from_token.len() + 1,
-            w = where_filter,
-        );
-        match sqlx::query(&upd_sql)
-            .bind(to_home)
-            .bind(from_token)
-            .execute(&pool)
-            .await
-        {
-            Ok(r) => total += r.rows_affected() as usize,
-            Err(e) => {
-                let m = e.to_string();
-                if !m.contains("no such table") {
-                    tracing::warn!("path rewrite {}.{}: {e}", col.table, col.column);
-                }
-            }
-        }
-    }
-    pool.close().await;
-    Ok(total)
 }
 
 // ─── Export & Import Archive ─────────────────────────────────────────────────
@@ -505,7 +351,7 @@ pub async fn export_backup_zip(
         PathMode::Raw => (None, Vec::new()),
         PathMode::Tokenized => {
             let home = home_dir_str.clone().ok_or("tokenized mode requires HOME")?;
-            let warnings = tokenize_snapshot_paths(&snapshot, &home).await?;
+            let warnings = super::backup_paths::mark_home(&snapshot, &home).await?;
             (Some(home), warnings)
         }
         PathMode::Bundled => {
@@ -779,8 +625,7 @@ pub async fn import_backup_zip(
 
     // 1. Verify SQLite integrity & schema of staged db
     {
-        let url = format!("sqlite://{}?mode=ro", staged_db.display());
-        let test_pool = sqlx::SqlitePool::connect(&url)
+        let test_pool = sqlx::SqlitePool::connect_with(db_at(&staged_db, true))
             .await
             .map_err(|e| format!("open staged db: {e}"))?;
         let check: Result<String, _> = sqlx::query_scalar("PRAGMA integrity_check")
@@ -913,7 +758,7 @@ pub async fn import_backup_zip(
 
         if matches!(manifest.path_mode, PathMode::Tokenized) {
             if let Some(home) = current_home_dir() {
-                apply_path_rewrites_to_db(&live_db, HOME_TOKEN, &home).await?;
+                super::backup_paths::move_home(&live_db, manifest.home_dir.as_deref(), &home).await?;
             }
         }
         db.ensure_pool()

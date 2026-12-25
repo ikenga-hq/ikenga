@@ -851,14 +851,20 @@ mod tests {
 
     fn names(made: &[Made], under: &Path) -> Vec<String> {
         made.iter()
-            .map(|m| m.path.strip_prefix(under).unwrap().display().to_string())
+            .map(|m| {
+                m.path
+                    .strip_prefix(under)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
             .collect()
     }
 
     #[test]
     fn a_command_is_searched_for_the_documents_it_names() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = crate::test_paths::real(tmp.path());
         let cwd = root.join("work");
         std::fs::create_dir_all(cwd.join("out")).unwrap();
         for f in [

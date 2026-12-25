@@ -128,8 +128,8 @@ pub(crate) fn active() -> bool {
     DEADLINE.with(|d| d.get()).is_some()
 }
 
-/// The time this spawn may take: `None` off-policy (the desktop's unbounded
-/// blocking spawn), `Some(Err)` when the install's budget is spent, else the
+/// The time this spawn may take: `None` off-policy (the desktop, which
+/// has limits of its own), `Some(Err)` when the install's budget is spent, else the
 /// class limit capped by what is left of the budget.
 pub(crate) fn budget(class: SpawnClass) -> Option<Result<Duration, String>> {
     let deadline = DEADLINE.with(|d| d.get())?;
@@ -395,7 +395,9 @@ pub(crate) fn run_bounded(spec: SpawnSpec, opts: PipedOpts, limit: Duration) -> 
 
 async fn wait_bounded(child: tokio::process::Child, limit: Duration) -> io::Result<Output> {
     let pid = child.id();
-    match tokio::time::timeout(limit, child.wait_with_output()).await {
+    // Kept until the end: once the child itself is gone, Windows can't find what it started.
+    let mut done = std::pin::pin!(child.wait_with_output());
+    match tokio::time::timeout(limit, &mut done).await {
         Ok(out) => out,
         Err(_) => {
             kill_group(pid);
@@ -418,7 +420,29 @@ fn kill_group(pid: Option<u32>) {
 }
 
 #[cfg(not(unix))]
-fn kill_group(_pid: Option<u32>) {}
+fn kill_group(pid: Option<u32>) {
+    use crate::platform::NoConsoleWindow;
+    if let Some(pid) = pid {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .no_console_window()
+            .output();
+    }
+}
+
+/// [`run_bounded`] on the desktop, whose callers may be on any thread, one that drives async
+/// tasks included: it gets a thread of its own.
+pub(crate) fn run_bounded_anywhere(
+    spec: SpawnSpec,
+    opts: PipedOpts,
+    limit: Duration,
+) -> io::Result<Output> {
+    std::thread::scope(|s| {
+        s.spawn(move || run_bounded(spec, opts, limit))
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("the program could not be watched")))
+    })
+}
 
 // ─── vetting a fetched tree ──────────────────────────────────────────────────
 
@@ -838,7 +862,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&stage);
     }
 
-    #[cfg(unix)]
     const OPTS: PipedOpts = PipedOpts {
         stdin: crate::executor::StdioMode::Null,
         stdout: crate::executor::StdioMode::Piped,
@@ -900,6 +923,22 @@ mod tests {
         let missing = SpawnSpec::new("definitely-not-a-program-oba");
         let err = run_bounded(missing, OPTS, Duration::from_secs(5)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound, "{err}");
+    }
+
+    /// A program that waits for ever ends at its limit, wherever it was called from, and what
+    /// it started ends with it (the pipes would stay open otherwise).
+    #[tokio::test]
+    async fn a_program_that_waits_is_stopped_from_any_thread() {
+        let started = Instant::now();
+        let mut spec = SpawnSpec::new(if cfg!(windows) { "cmd" } else { "sh" });
+        if cfg!(windows) {
+            spec.args(["/c", "ping -n 60 127.0.0.1"]);
+        } else {
+            spec.args(["-c", "sleep 60; echo"]);
+        }
+        let err = run_bounded_anywhere(spec, OPTS, Duration::from_millis(400)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut, "{err}");
+        assert!(started.elapsed() < Duration::from_secs(20));
     }
 
     /// Called from a blocking thread of a live runtime (how the daemon calls
