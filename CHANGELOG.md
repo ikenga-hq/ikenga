@@ -1,5 +1,11 @@
 # ikenga-desktop
 
+## 0.37.2
+
+### Patch Changes
+
+- a30ce3c: Links in a PDF open in your browser, and show where they lead first. Links to another page of the document go to that page.
+
 ## 0.37.1
 
 ### Patch Changes
