@@ -1,5 +1,5 @@
 // Files as other programs write them: `real.xlsx` and `mac-days.xlsx` by openpyxl, which works
-// no sums out, the rest by LibreOffice. What is expected is what was put into them.
+// no sums out, `script.xls` by xlwt, the rest by LibreOffice. What is expected is what was put into them.
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
@@ -8,9 +8,9 @@ import { readSheet, sheetNames } from './workbook';
 const file = (name: string) => new Uint8Array(readFileSync(`src/viewer/table/fixtures/${name}`));
 
 const paid = (sums: [string, string]) => [
-	['Day', 'When', 'Share', 'Amount', 'Sum', 'Name'],
-	['2025-12-24', '2025-12-24 18:30', '12.5%', '-1,234.50', sums[0], 'Zoë €'],
-	['2024-02-29', '2024-02-29 00:00', '100.0%', '0.00', sums[1], 'Łódź'],
+	['Day', 'When', 'Share', 'Amount', 'Sum', 'Name', 'Due'],
+	['2025-12-24', '2025-12-24 18:30', '12.5%', '-1,234.50', sums[0], 'Zoë €', '07.01.2026'],
+	['2024-02-29', '2024-02-29 00:00', '100.0%', '0.00', sums[1], 'Łódź', '31.12.1999'],
 	[],
 	[],
 	['', '', 'alone'],
@@ -39,6 +39,15 @@ describe('workbooks other programs wrote', () => {
 		// One sheet at a time, whichever it is.
 		expect(readSheet(bytes, 1).rows).toEqual([[], ['', 'second sheet']]);
 		expect(readSheet(bytes, 2).rows).toEqual([]);
+	});
+
+	it('shows a day as an old workbook written by a script has it', () => {
+		const { rows, known } = readSheet(file('script.xls'), 0);
+		expect(rows).toEqual([
+			['Due', 'At', 'Share'],
+			['24.12.2025', '2025-12-24 02:30', '12.5%'],
+		]);
+		expect(known?.(1, 0)).toEqual({ n: Date.UTC(2025, 11, 24), day: true });
 	});
 
 	it('counts days as the first Macs did where a workbook says so', () => {
