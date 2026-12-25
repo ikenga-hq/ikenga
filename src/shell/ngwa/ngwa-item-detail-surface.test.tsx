@@ -210,9 +210,9 @@ describe('an item’s page', () => {
 		// Switch to Permissions tab
 		fireEvent.click(screen.getByRole('tab', { name: 'Access' }));
 		const access = document.querySelector('[data-perms-declared]')?.textContent;
-		expect(access).toContain('Run a program on this computer');
+		expect(access).toContain('Run a program, with access to your files');
 		expect(access).toContain('bun test');
-		expect(access).toContain('Write files outside its own folder');
+		expect(access).toContain('Says it writes files outside its own folder');
 		expect(access).toContain('/tmp/artifacts');
 
 		// Switch to Activity tab

@@ -381,9 +381,6 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         pa_actions::pa_actions_commit,
         pa_actions::pa_actions_reject,
         pa_actions::pa_actions_retry,
-        // spike: dynamic ACL verification (delete after kernel lands)
-        spike::spike_grant_fs_read,
-        spike::spike_setup_test_file,
         // ── pkg kernel ──────────────────────────────────────────────────────
         pkg::pkg_install_from_path,
         pkg::pkg_install_from_registry,

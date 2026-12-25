@@ -38,7 +38,7 @@ export function webAccessNote(hasPageOrProcess: boolean, declaresNet: boolean): 
 export interface PermissionLine {
 	id: string;
 	kind: PermissionKind;
-	/** "Run a program on this computer". */
+	/** "Run a program, with access to your files". */
 	says: string;
 	/** Exactly what: `git`, `~/Downloads`, `api.github.com`, `GITHUB_TOKEN`. */
 	exact: string;
@@ -52,11 +52,13 @@ export function siteOf(raw: string): string {
 	return raw.replace(/^[a-z]+:\/\//i, '').replace(/\/(?:\*{1,2})?$/, '');
 }
 
+/** Nothing holds a package's programs to the files it names: they open what the person
+ *  can. It is said where the program is, and the files are what it says it uses. */
 export function programLine(exact: string): PermissionLine {
-	return { id: `shell:${exact}`, kind: 'shell', says: 'Run a program on this computer', exact };
+	return { id: `shell:${exact}`, kind: 'shell', says: 'Run a program, with access to your files', exact };
 }
 export function writeLine(exact: string): PermissionLine {
-	return { id: `write:${exact}`, kind: 'write', says: 'Write files outside its own folder', exact };
+	return { id: `write:${exact}`, kind: 'write', says: 'Says it writes files outside its own folder', exact };
 }
 export function siteLine(raw: string): PermissionLine {
 	// Ikenga does not limit which websites a package's page can contact, so a
@@ -116,14 +118,16 @@ export function manifestLines(permissions: unknown): PermissionLine[] {
 		(exact: string): PermissionLine => ({ id: `${kind}:${says}:${exact}`, kind, says, exact });
 	add('shell.execute', programLine);
 	add('fs.write', (p) =>
-		inOwnFolder(p) ? line('files', 'Write files in its own folder')(p) : writeLine(p)
+		inOwnFolder(p) ? line('files', 'Says it writes files in its own folder')(p) : writeLine(p)
 	);
 	add('net', siteLine);
 	add('vault.keys', keyLine);
 	add('fs.read', (p) =>
 		line(
 			'files',
-			inOwnFolder(p) ? 'Read files in its own folder' : 'Read files outside its own folder'
+			inOwnFolder(p)
+				? 'Says it reads files in its own folder'
+				: 'Says it reads files outside its own folder'
 		)(p)
 	);
 	add('sqlite.tables', (t) =>
@@ -159,10 +163,10 @@ export function manifestLines(permissions: unknown): PermissionLine[] {
 
 // `net` is deliberately NOT here: a package's page can contact any website
 // whether or not it declares one, so "it does not ask to reach websites" would
-// be untrue. Only the kinds Ikenga actually gates belong in this list.
+// be untrue. Nor is writing files: its programs can, whatever it declares. Only the
+// kinds Ikenga actually gates belong in this list.
 const NOT_ASKED: ReadonlyArray<[PermissionKind, string]> = [
 	['shell', 'run programs'],
-	['write', 'write files outside its own folder'],
 	['key', 'read your saved keys'],
 ];
 

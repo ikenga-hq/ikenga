@@ -31,7 +31,6 @@ import { Route as DevIframeMountSmokeRouteImport } from './routes/dev/iframe-mou
 import { Route as DevIykeSmokeRouteImport } from './routes/dev/iyke-smoke'
 import { Route as DevLspSmokeRouteImport } from './routes/dev/lsp-smoke'
 import { Route as DevMcpSmokeRouteImport } from './routes/dev/mcp-smoke'
-import { Route as DevPermsSmokeRouteImport } from './routes/dev/perms-smoke'
 import { Route as DevPkgSmokeRouteImport } from './routes/dev/pkg-smoke'
 import { Route as DevSettingsSmokeRouteImport } from './routes/dev/settings-smoke'
 import { Route as DevUiroutesSmokeRouteImport } from './routes/dev/uiroutes-smoke'
@@ -201,11 +200,6 @@ const DevLspSmokeRoute = DevLspSmokeRouteImport.update({
 const DevMcpSmokeRoute = DevMcpSmokeRouteImport.update({
   id: '/dev/mcp-smoke',
   path: '/dev/mcp-smoke',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DevPermsSmokeRoute = DevPermsSmokeRouteImport.update({
-  id: '/dev/perms-smoke',
-  path: '/dev/perms-smoke',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DevPkgSmokeRoute = DevPkgSmokeRouteImport.update({
@@ -532,7 +526,6 @@ export interface FileRoutesByFullPath {
   '/dev/iyke-smoke': typeof DevIykeSmokeRoute
   '/dev/lsp-smoke': typeof DevLspSmokeRoute
   '/dev/mcp-smoke': typeof DevMcpSmokeRoute
-  '/dev/perms-smoke': typeof DevPermsSmokeRoute
   '/dev/pkg-smoke': typeof DevPkgSmokeRoute
   '/dev/settings-smoke': typeof DevSettingsSmokeRoute
   '/dev/uiroutes-smoke': typeof DevUiroutesSmokeRoute
@@ -614,7 +607,6 @@ export interface FileRoutesByTo {
   '/dev/iyke-smoke': typeof DevIykeSmokeRoute
   '/dev/lsp-smoke': typeof DevLspSmokeRoute
   '/dev/mcp-smoke': typeof DevMcpSmokeRoute
-  '/dev/perms-smoke': typeof DevPermsSmokeRoute
   '/dev/pkg-smoke': typeof DevPkgSmokeRoute
   '/dev/settings-smoke': typeof DevSettingsSmokeRoute
   '/dev/uiroutes-smoke': typeof DevUiroutesSmokeRoute
@@ -700,7 +692,6 @@ export interface FileRoutesById {
   '/dev/iyke-smoke': typeof DevIykeSmokeRoute
   '/dev/lsp-smoke': typeof DevLspSmokeRoute
   '/dev/mcp-smoke': typeof DevMcpSmokeRoute
-  '/dev/perms-smoke': typeof DevPermsSmokeRoute
   '/dev/pkg-smoke': typeof DevPkgSmokeRoute
   '/dev/settings-smoke': typeof DevSettingsSmokeRoute
   '/dev/uiroutes-smoke': typeof DevUiroutesSmokeRoute
@@ -787,7 +778,6 @@ export interface FileRouteTypes {
     | '/dev/iyke-smoke'
     | '/dev/lsp-smoke'
     | '/dev/mcp-smoke'
-    | '/dev/perms-smoke'
     | '/dev/pkg-smoke'
     | '/dev/settings-smoke'
     | '/dev/uiroutes-smoke'
@@ -869,7 +859,6 @@ export interface FileRouteTypes {
     | '/dev/iyke-smoke'
     | '/dev/lsp-smoke'
     | '/dev/mcp-smoke'
-    | '/dev/perms-smoke'
     | '/dev/pkg-smoke'
     | '/dev/settings-smoke'
     | '/dev/uiroutes-smoke'
@@ -954,7 +943,6 @@ export interface FileRouteTypes {
     | '/dev/iyke-smoke'
     | '/dev/lsp-smoke'
     | '/dev/mcp-smoke'
-    | '/dev/perms-smoke'
     | '/dev/pkg-smoke'
     | '/dev/settings-smoke'
     | '/dev/uiroutes-smoke'
@@ -1040,7 +1028,6 @@ export interface RootRouteChildren {
   DevIykeSmokeRoute: typeof DevIykeSmokeRoute
   DevLspSmokeRoute: typeof DevLspSmokeRoute
   DevMcpSmokeRoute: typeof DevMcpSmokeRoute
-  DevPermsSmokeRoute: typeof DevPermsSmokeRoute
   DevPkgSmokeRoute: typeof DevPkgSmokeRoute
   DevSettingsSmokeRoute: typeof DevSettingsSmokeRoute
   DevUiroutesSmokeRoute: typeof DevUiroutesSmokeRoute
@@ -1216,13 +1203,6 @@ declare module '@tanstack/react-router' {
       path: '/dev/mcp-smoke'
       fullPath: '/dev/mcp-smoke'
       preLoaderRoute: typeof DevMcpSmokeRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/dev/perms-smoke': {
-      id: '/dev/perms-smoke'
-      path: '/dev/perms-smoke'
-      fullPath: '/dev/perms-smoke'
-      preLoaderRoute: typeof DevPermsSmokeRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/dev/pkg-smoke': {
@@ -1803,7 +1783,6 @@ const rootRouteChildren: RootRouteChildren = {
   DevIykeSmokeRoute: DevIykeSmokeRoute,
   DevLspSmokeRoute: DevLspSmokeRoute,
   DevMcpSmokeRoute: DevMcpSmokeRoute,
-  DevPermsSmokeRoute: DevPermsSmokeRoute,
   DevPkgSmokeRoute: DevPkgSmokeRoute,
   DevSettingsSmokeRoute: DevSettingsSmokeRoute,
   DevUiroutesSmokeRoute: DevUiroutesSmokeRoute,

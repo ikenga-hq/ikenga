@@ -65,9 +65,9 @@ for (const mode of ['dark', 'light']) {
 		await stay.focus();
 		await page.keyboard.press('ArrowDown');
 		await expect(page.getByRole('radio', { name: 'Sign out when Ikenga closes' })).toBeChecked();
-		expect(await sent(page, 'pkg_webview_sign_in_choose')).toMatchObject([
-			{ args: { pkgId: ID, choice: 'out-on-close' } },
-		]);
+		await expect
+			.poll(() => sent(page, 'pkg_webview_sign_in_choose'))
+			.toMatchObject([{ args: { pkgId: ID, choice: 'out-on-close' } }]);
 	});
 
 	test(`asked before the page is made (${mode})`, async ({ page }, info) => {

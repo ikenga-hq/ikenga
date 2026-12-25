@@ -411,8 +411,6 @@ commands.allow = [
   "settings_read_file",
   "settings_set",
   "settings_write_field",
-  "spike_grant_fs_read",
-  "spike_setup_test_file",
   "studio_message_append",
   "studio_message_list",
   "studio_thread_delete",
