@@ -283,8 +283,8 @@ pub(crate) fn retire_unloadable_dirs(
                 path: issue.install_path.clone(),
                 backup: None,
             }),
-            // Already gone: nothing to retire, nothing left to report.
-            Ok(uninstall_dir::Retired::Missing) => {}
+            // Already gone, or a link that is: nothing left to report.
+            Ok(uninstall_dir::Retired::Missing | uninstall_dir::Retired::Unlinked) => {}
             Ok(uninstall_dir::Retired::NotManaged) => failed.push(PurgeFailure {
                 id: issue.id.clone(),
                 error: format!(
