@@ -75,12 +75,10 @@ fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
-/// A disposable staging path under the system temp dir.
+/// A disposable staging path under the system temp dir. Not named by the time: on Windows two
+/// installs can begin within one tick of its clock.
 fn staging_dir(tag: &str) -> PathBuf {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nonce = uuid::Uuid::new_v4().simple();
     std::env::temp_dir().join(format!("oba-install-{tag}-{nonce}"))
 }
 
@@ -828,10 +826,7 @@ fn atomic_write(dest: &Path, bytes: &[u8]) -> Result<(), String> {
         .parent()
         .ok_or_else(|| format!("no parent dir for {}", dest.display()))?;
     std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nonce = uuid::Uuid::new_v4().simple();
     let tmp = parent.join(format!(".oba-fragment.tmp.{nonce}"));
     std::fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, dest).map_err(|e| {
@@ -2631,6 +2626,12 @@ pub async fn resolve_pkg_requires(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn two_installs_at_once_have_a_folder_each() {
+        let all: std::collections::HashSet<_> = (0..1000).map(|_| staging_dir("git")).collect();
+        assert_eq!(all.len(), 1000);
+    }
+
     #[test]
     fn spawn_not_found_with_missing_cwd_names_the_cwd_not_the_tool() {
         let missing = std::env::temp_dir().join("ikenga-claude-store-no-such-cwd-wp5");
