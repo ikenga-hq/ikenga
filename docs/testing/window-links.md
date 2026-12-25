@@ -31,8 +31,9 @@ before a release. On Windows:
 12. **Pages inside Ikenga.** Open `docs/testing/frame-check/page/frame-check.html` in Ikenga (type
     its whole path into a pane's address bar) and wait ten seconds. It says "Good: refused". If it says "Not
     good", or Ikenga's window becomes small by itself, copy its lines and stop there.
-13. **The same as a package.** Copy the folder `frame-check`. In the copy, give the folder `page`
-    the name `dist`, which is where a package keeps its pages. In Ngwa, install from the copied
-    folder, open the package "Frame check", and look for the same answer. Then remove the package.
+13. **The same as a package**, if you have the `ikenga` command. Copy the folder `frame-check`. In
+    the copy, give the folder `page` the name `dist`, which is where a package keeps its pages. Run
+    `ikenga dev` with the path of the copy, type `/pkg/com.example.frame-check` into a pane's address
+    bar, and look for the same answer. Ctrl+C in the terminal removes the package again.
 
 If Ikenga's window ever shows a web page, note what you pressed and the web address.
