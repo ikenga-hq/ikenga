@@ -25,6 +25,7 @@ use tower::util::ServiceExt;
 use tower_http::services::ServeFile;
 
 use super::shared::page_inject::place_for_scripts;
+use super::shared::win_path::leads_away;
 use super::AppState;
 use crate::viewer_draft::{Draft, Drafts};
 use crate::viewer_guard::{self, MountScope, HTML_INJECT_MAX_BYTES};
@@ -251,6 +252,10 @@ pub fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
         }
+    }
+    // `root` is where the folder really is. A link in it to another computer isn't asked.
+    if leads_away(&out, root) {
+        return None;
     }
     let canonical = out.canonicalize().ok()?;
     if !canonical.starts_with(root) {
@@ -550,6 +555,20 @@ async fn serve_mount_file(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[cfg(windows)]
+    #[test]
+    fn nothing_is_served_through_a_link_to_another_computer() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let link = root.join("work");
+        crate::test_paths::link_to_another_computer(&link);
+        assert!(link.join("win.ini").exists(), "it leads there");
+        assert!(safe_join(&root, "work/win.ini").is_none());
+        // A project that is there itself is served.
+        let there = link.canonicalize().unwrap();
+        assert!(safe_join(&there, "win.ini").is_some());
+    }
 
     #[test]
     fn safe_join_rejects_traversal() {
