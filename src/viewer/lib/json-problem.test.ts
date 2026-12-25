@@ -93,3 +93,14 @@ it('numbers keep every digit', () => {
 	expect(v.deep).toEqual([new LongNumber('-9007199254740993'), 1234567890123456]);
 	expect(parseJson('{"a\\"1": [1]}')).toEqual({ 'a"1': [1] });
 });
+
+it.each([
+	['a picture in it', 'A'.repeat(20_000_000)],
+	['many escapes in it', '\\n\\"'.repeat(3_000_000)],
+	['backslashes at its end', '\\\\'.repeat(1_000_000)],
+])('a very long text with %s', (_, long) => {
+	const v = parseJson(`{"a": "${long}", "id": 12345678901234567890, "b": "1234567890123456789"}`);
+	expect(v).toMatchObject({ id: new LongNumber('12345678901234567890'), b: '1234567890123456789' });
+	expect((v as { a: string }).a).toBe(JSON.parse(`"${long}"`));
+	expect(jsonProblem(`["${long}" 1]`)?.says).toBe('line 1 needs a comma');
+}, 30_000);

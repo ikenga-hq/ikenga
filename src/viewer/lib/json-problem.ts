@@ -197,16 +197,53 @@ export class LongNumber {
 /** More digits than a number here can hold. */
 const LONG = /\d{16}|\d\.\d{15}/;
 
+/** `text`, which is JSON, with `each` over what stands between its texts. A loop: a
+ *  pattern keeps a step for every sign, and a picture inside a text has millions. */
+function betweenTexts(text: string, each: (part: string) => string): string {
+	const out: string[] = [];
+	let i = 0;
+	for (;;) {
+		const start = text.indexOf('"', i);
+		if (start === -1) {
+			out.push(each(text.slice(i)));
+			return out.join('');
+		}
+		out.push(each(text.slice(i, start)));
+		let end = start;
+		let slashes: number;
+		do {
+			end = text.indexOf('"', end + 1);
+			if (end === -1) throw new Error('a text without its end');
+			slashes = 0;
+			while (text[end - 1 - slashes] === '\\') slashes++;
+		} while (slashes % 2 === 1);
+		i = end + 1;
+		out.push(text.slice(start, i));
+	}
+}
+
 /** As `JSON.parse`, but long numbers (an account, an id) keep every digit. */
 export function parseJson(text: string): unknown {
 	const value = JSON.parse(text);
 	if (!LONG.test(text)) return value;
 	// Marked in the text, so the order and everything else stays the browser's.
 	const mark = '\u0000long:';
-	const marked = text.replace(/"(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*/g, (m) =>
-		m[0] !== '"' && LONG.test(m) && String(Number(m)) !== m ? JSON.stringify(mark + m) : m
-	);
-	return JSON.parse(marked, (_, v) =>
-		typeof v === 'string' && v.startsWith(mark) ? new LongNumber(v.slice(mark.length)) : v
-	);
+	try {
+		let any = false;
+		const marked = betweenTexts(text, (part) =>
+			part.replace(/-?\d[\d.eE+-]*/g, (m) => {
+				if (!LONG.test(m) || String(Number(m)) === m) return m;
+				any = true;
+				return JSON.stringify(mark + m);
+			})
+		);
+		if (!any) return value;
+		return JSON.parse(marked, (_, v) =>
+			typeof v === 'string' && v.startsWith(mark) ? new LongNumber(v.slice(mark.length)) : v
+		);
+	} catch (e) {
+		// It is JSON all the same, with its long numbers as the browser has them.
+		console.warn('[json] long numbers are rounded', e);
+		return value;
+	}
 }
