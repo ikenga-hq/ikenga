@@ -6,6 +6,8 @@ use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use super::super::git::is_git_name;
+use super::super::win_path;
 use super::hex;
 
 /// Contents up to here are fingerprinted by what they say; larger files by
@@ -83,8 +85,14 @@ pub fn inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
         let Component::Normal(name) = c else {
             return Err("not a file in this project".into());
         };
-        if name.eq_ignore_ascii_case(".git") {
+        if is_git_name(name) {
             return Err("git's own files can't be changed here".into());
+        }
+        if cfg!(windows) && !win_path::is_name(&name.to_string_lossy()) {
+            return Err(format!(
+                "Windows has no file named `{}`",
+                name.to_string_lossy()
+            ));
         }
         at.push(name);
         if i + 1 < steps.len() {
@@ -139,8 +147,8 @@ pub fn stat_print(m: &std::fs::Metadata) -> String {
         .map_or(0, |d| d.as_nanos());
     #[cfg(unix)]
     let ino = std::os::unix::fs::MetadataExt::ino(m);
-    #[cfg(not(unix))]
-    let ino = 0u64;
+    #[cfg(windows)]
+    let ino = std::os::windows::fs::MetadataExt::creation_time(m);
     format!("s{}-{mtime}-{ino}", m.len())
 }
 
@@ -151,8 +159,15 @@ pub fn link_target(path: &Path) -> io::Result<Vec<u8>> {
         use std::os::unix::ffi::OsStringExt as _;
         Ok(t.into_os_string().into_vec())
     }
+    // As git keeps it.
     #[cfg(not(unix))]
-    Ok(t.to_string_lossy().into_owned().into_bytes())
+    Ok(t.to_string_lossy().replace('\\', "/").into_bytes())
+}
+
+/// Another program has the file open and lets nobody else read it, as only Windows allows.
+pub fn is_held(e: &io::Error) -> bool {
+    // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+    cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))
 }
 
 /// What is at `path`, with its contents when they are at most `keep` bytes.
@@ -418,4 +433,40 @@ fn prepare(
         return Err(e);
     }
     Ok(Some(tmp))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_spelling_of_gits_own_folder_is_inside() {
+        let root = tempfile::tempdir().unwrap();
+        for name in [
+            ".git",
+            ".GIT",
+            ".git.",
+            ".git ",
+            ".git::$INDEX_ALLOCATION",
+            "GIT~1",
+            ".g\u{200c}it",
+        ] {
+            for rel in [
+                name.to_string(),
+                format!("{name}/config"),
+                format!("a/{name}/x"),
+            ] {
+                assert!(inside(root.path(), &rel).is_err(), "{rel}");
+            }
+        }
+        for rel in [
+            ".gitignore",
+            ".github/x.yml",
+            "a.git/x",
+            "git~x",
+            "docs/git",
+        ] {
+            assert!(inside(root.path(), rel).is_ok(), "{rel}");
+        }
+    }
 }

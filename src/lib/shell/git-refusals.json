@@ -1,5 +1,6 @@
 {
-	"platform": "git status is not available on this platform",
+	"network": "Ikenga can’t read git in a network folder or in WSL yet",
+	"noGit": "Git isn’t installed on this computer",
 	"alternates": "this repository uses alternate object stores, which are not supported here",
 	"refStorage": "this repository's ref storage is not supported here",
 	"gitIsALink": "`.git` is a symlink; refusing to read it",
