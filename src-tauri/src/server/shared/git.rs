@@ -1192,7 +1192,6 @@ pub(crate) fn refresh_sandbox(_: &GitSandbox, _: &GitPaths) -> Result<(), String
     Err("not supported here".into())
 }
 
-#[cfg(unix)]
 fn copy_files(dir: &Path, paths: &GitPaths) -> Result<(), String> {
     for (name, bytes, mtime) in &paths.files {
         let path = dir.join(name);
@@ -1212,9 +1211,28 @@ fn copy_files(dir: &Path, paths: &GitPaths) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn populate_sandbox(_dir: &Path, _paths: &GitPaths, _config: &str) -> Result<(), String> {
-    Err(refusal::PLATFORM.to_string())
+/// The same with what anyone may make on Windows: folders by junction, files as copies.
+/// Not used yet: [`open_sandbox`] refuses before it gets here.
+#[cfg(windows)]
+fn populate_sandbox(dir: &Path, paths: &GitPaths, config: &str) -> Result<(), String> {
+    std::fs::write(dir.join("config"), config).map_err(|e| format!("write config: {e}"))?;
+    std::fs::create_dir(dir.join("objects")).map_err(|e| format!("sandbox dir: {e}"))?;
+    copy_files(dir, paths)?;
+    for (name, target) in &paths.links {
+        let at = dir.join(name);
+        if let Some(parent) = at.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("sandbox dir: {e}"))?;
+        }
+        if name == "refs" || name.starts_with("objects/") {
+            super::junction::create(target, &at)
+                .map_err(|e| format!("sandbox link `{name}`: {e}"))?;
+        } else {
+            let bytes = read_regular_capped(target, MAX_INDEX_BYTES)
+                .map_err(|e| format!("read {name}: {e}"))?;
+            std::fs::write(&at, bytes).map_err(|e| format!("write {name}: {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 /// Author the sandbox `config` from the raw `git config --list -z` output of
@@ -1957,3 +1975,7 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.txt
         }
     }
 }
+
+#[cfg(all(test, windows))]
+#[path = "git_windows_tests.rs"]
+mod windows_tests;
