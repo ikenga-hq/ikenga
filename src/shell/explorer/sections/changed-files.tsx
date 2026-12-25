@@ -2,6 +2,7 @@
 // look at and jump from. Ticking and reverting are in the tab.
 
 import { usePaneStore } from '@/lib/panes/pane-store';
+import { gitTrouble } from '@/lib/shell/git-refusals';
 import { PanelButton } from '@/shell/notifications/needs-you-row';
 import { ChangeList } from '@/shell/changes/list';
 import { groupsOf, type Row, splitPath } from '@/shell/changes/model';
@@ -17,6 +18,14 @@ export function ChangedFiles({ root }: { root: string }) {
 	const { data: view, isError, error, refetch } = useChanges(root);
 	const who = useWho();
 	const may = useMay();
+	const trouble = isError ? gitTrouble(errorText(error)) : null;
+	if (!view && trouble?.kind === 'never') {
+		return (
+			<p data-changed-files-why="" className="px-3 py-2 text-[13px] text-muted-foreground">
+				What changed isn’t shown here. {trouble.why}
+			</p>
+		);
+	}
 	if (!view) {
 		return isError ? (
 			<div role="alert" className="flex flex-col items-start gap-2 p-3 text-[13px]">
