@@ -1465,7 +1465,8 @@ mod tests {
         let victim = d.data.join("ikenga.db");
         std::fs::write(&victim, b"x").unwrap();
         let escape = dir.join("..").join("ikenga.db");
-        for path in [escape.to_string_lossy().into_owned(), "/etc/passwd".into()] {
+        let elsewhere = if cfg!(windows) { r"C:\Windows\win.ini" } else { "/etc/passwd" };
+        for path in [escape.to_string_lossy().into_owned(), elsewhere.into()] {
             let e = err(r, "backup_delete", json!({ "path": path })).await;
             assert!(
                 e.contains("refusing to delete file outside backups dir"),

@@ -132,8 +132,8 @@ mod tests {
             fs::create_dir(at(n)).unwrap();
         }
         let again = || {
-            let _ = fs::remove_file(at("link"));
-            let _ = fs::remove_file(at("tmp"));
+            let _ = remove_link(&at("link"));
+            let _ = remove_link(&at("tmp"));
             link_dir(at("old"), at("link")).unwrap();
             link_dir(at("new"), at("tmp")).unwrap();
         };

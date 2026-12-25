@@ -287,7 +287,10 @@ mod tests {
         // hand-write an entry whose provenance omits canonicalPath (legacy shape)
         let raw = format!(
             r#"{{"schemaVersion":1,"entries":[{{"kind":"skill","name":"x","storePath":"{}","description":null,"modifiedMs":0,"enabledIn":[]}}]}}"#,
-            store.join("skills/x").to_string_lossy()
+            store
+                .join("skills/x")
+                .to_string_lossy()
+                .replace('\\', "\\\\")
         );
         std::fs::write(registry_path(&store), raw).unwrap();
         let rf = load(&store);
