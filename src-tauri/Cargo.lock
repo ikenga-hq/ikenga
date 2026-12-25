@@ -3152,7 +3152,7 @@ dependencies = [
 
 [[package]]
 name = "ikenga-desktop"
-version = "0.38.0"
+version = "0.38.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -3250,7 +3250,7 @@ dependencies = [
 
 [[package]]
 name = "ikenga-server"
-version = "0.38.0"
+version = "0.38.1"
 dependencies = [
  "anyhow",
  "clap",

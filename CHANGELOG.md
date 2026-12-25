@@ -1,5 +1,14 @@
 # ikenga-desktop
 
+## 0.38.1
+
+### Patch Changes
+
+- 670e99e: A backup made for another computer finds its folders again there: projects, conversations, terminals, open panes, pins, installed packages and recent files, on Windows as well and from one system to another. Such backups that you already have are put right when you restore them. What lies outside your home folder stays as it is, and Ikenga tells you. Every backup also works when the folder it is in has a `#`, `%` or `?` in its name.
+- cf8c13b: On Windows, Ikenga no longer looks for a project's git folder, or for the programs a project's hooks name, on another computer.
+- 670e99e: Installing a skill or agent from a git address no longer waits for ever when git asks for a sign-in: it stops after a while and says what to do.
+- 670e99e: On Windows, connection files that Ikenga left behind after a crash are cleared away at the next start, and a plugin folder with a `;` in its name gives a clear message instead of being passed over.
+
 ## 0.38.0
 
 ### Minor Changes
