@@ -223,7 +223,7 @@ impl Repo {
         let may = move |p: &Path| check(p).is_ok();
         let paths = git::prepare_git_paths(self.root.clone(), may).await?;
         let paths = paths.ok_or("bad object: the repository went away")?;
-        git::refresh_sandbox(&self.sandbox, &paths)?;
+        git::refresh_sandbox(&mut self.sandbox, &paths)?;
         self.copied = copied;
         Ok(())
     }
@@ -488,8 +488,7 @@ impl Repo {
             Some(h) => {
                 // From here on this sandbox is at that commit, wherever the
                 // branch goes meanwhile: everything below is about one state.
-                let at = self.sandbox.dir.join("HEAD");
-                std::fs::write(&at, format!("{h}\n")).map_err(|e| format!("pin HEAD: {e}"))?;
+                self.sandbox.pin(h)?;
                 h.clone()
             }
             None => self.empty_tree().await?,

@@ -199,11 +199,25 @@ fn a_project_in_the_long_form_is_read_all_the_same() {
 /// The branches are a copy here. Once git has packed them anew, what was read is thrown away.
 #[test]
 fn branches_that_were_packed_meanwhile_are_noticed() {
-    let t = Tried::new();
+    let mut t = Tried::new();
     assert_eq!(t.sandbox.outdated(), Ok(()));
     git(&t.root, &["branch", "other"]);
     assert_eq!(t.sandbox.outdated(), Ok(()));
     git(&t.root, &["pack-refs", "--all"]);
     assert!(moved_under_us(&t.sandbox.outdated().unwrap_err()));
-    assert_eq!(Tried::sandbox(&t.root).outdated(), Ok(()));
+    let paths = || {
+        resolve_git_paths(&t.root.join(".git"), &|_| true)
+            .unwrap()
+            .unwrap()
+    };
+    refresh_sandbox(&mut t.sandbox, &paths()).unwrap();
+    assert_eq!(t.sandbox.outdated(), Ok(()));
+    assert_eq!(t.ask(&["branch", "--list"]).unwrap(), "* main\n  other");
+    // Once it is about one commit, they don't matter.
+    t.sandbox
+        .pin(&git(&t.root, &["rev-parse", "HEAD"]))
+        .unwrap();
+    git(&t.root, &["branch", "third"]);
+    git(&t.root, &["pack-refs", "--all"]);
+    assert_eq!(t.sandbox.outdated(), Ok(()));
 }
