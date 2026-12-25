@@ -427,6 +427,8 @@ impl PathGuard {
 
     fn resolve_inner(&self, input: &str, access: Access) -> Result<PathBuf, String> {
         let abs = self.expand(input)?;
+        // By itself, so that nothing below looks there once more to say why.
+        crate::path_allow::stays(&abs).map_err(|e| e.to_string())?;
         let canonical = match crate::path_allow::canonical_for_check(&abs) {
             Ok(c) => c,
             // A missing parent. Inside the daemon's own state that must read
