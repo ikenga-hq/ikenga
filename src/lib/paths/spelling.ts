@@ -24,3 +24,23 @@ export function splitPath(path: string): { dir: string; sep: string; name: strin
 		? { dir: '.', sep: '/', name: path }
 		: { dir: path.slice(0, at), sep: path.charAt(at), name: path.slice(at + 1) };
 }
+
+/** The computer a path names, as Windows reads it: `srv` of `\\\\srv\\share`. `null`: this one,
+ *  which WSL is on as well. */
+function computerOf(path: string): string | null {
+	const p = path
+		.trim()
+		.replace(/\\/g, '/')
+		.replace(/^\/\?\?\//, '//?/')
+		.toLowerCase();
+	if (!p.startsWith('//') || /^\/\/\?\/[a-z]:/.test(p)) return null;
+	const name = p.replace(/^\/\/\?\/(unc\/)?/, '//').split('/')[2] ?? '';
+	return /^wsl(\$|\.localhost)$/.test(name) ? null : name;
+}
+
+/** Whether `path` is on another computer than `home`. Asking for a file there is already a
+ *  call to it. */
+export function leadsAway(path: string, home: string): boolean {
+	const there = computerOf(path);
+	return there !== null && there !== computerOf(home);
+}
