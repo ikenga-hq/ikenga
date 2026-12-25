@@ -1,5 +1,18 @@
 # ikenga-desktop
 
+## 0.40.0
+
+### Minor Changes
+
+- ae644bf: On Windows, Ikenga now shows what changed in a project: the Changes tab with every changed line and who changed it, the marks in Files, the branch in the title row, and a file's earlier versions. Staging, committing, reverting and restoring a version come later; until then, use git in a terminal for those. Projects in a network folder or in WSL can't be read yet.
+
+  On every system, Changes no longer shows an error, or every file as new, when git tidies up its own files at that moment.
+
+### Patch Changes
+
+- 446e60c: On Windows, Ikenga no longer follows a link in a project to another computer by itself. The link is listed as a link; opened, it says where it leads. To work there, add that folder as a project. A project that is itself in a network folder works as before.
+- ecbec92: A terminal that says it has moved to a folder on another computer isn't followed there: names in it aren't looked up, and the tab starts again in the last folder on this one. A terminal that was started in a network folder works there as before.
+
 ## 0.39.0
 
 ### Minor Changes
