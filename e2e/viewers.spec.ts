@@ -455,6 +455,8 @@ test('a table taller than a page can be is reached to its last row', async ({ pa
 });
 
 test('a number that could be two is said, and turned round with a word', async ({ page }, info) => {
+	await theme(page, 'light');
+	await page.setViewportSize({ width: 760, height: 620 });
 	await open(page, 'a.csv', Buffer.from('Name,Share\nA,1.234\nB,900\nC,2\n'), 'text/csv');
 	const names = page.getByRole('grid').locator('[role=gridcell][aria-colindex="2"]');
 	await page.getByRole('columnheader', { name: 'Share' }).getByRole('button').click();
