@@ -282,6 +282,8 @@ pub struct ChangesView {
     pub blocked: Option<&'static str>,
     /// Git knows a name and an email to commit with.
     pub identity: bool,
+    /// A commit runs something of the project's or the person's.
+    pub hooks: bool,
     /// Another git command holds the index.
     pub locked: bool,
     pub files: Vec<ChangedFile>,

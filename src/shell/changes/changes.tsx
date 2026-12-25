@@ -823,7 +823,7 @@ function CommitBox({
 							{block ??
 								(author
 									? `To ${view.branch}, on the owner’s computer. Nothing is pushed.`
-									: `To ${view.branch}, on this computer. Nothing is pushed.`)}
+									: `To ${view.branch}, on this computer. Nothing is pushed.${view.hooks ? ' This project has hooks that run at a commit.' : ''}`)}
 						</span>
 						<PanelButton
 							kind="primary"

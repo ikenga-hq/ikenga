@@ -592,6 +592,13 @@ for (const mode of ['dark', 'light'] as const) {
 	});
 }
 
+test('says when a commit runs hooks', async ({ page }, testInfo) => {
+	await boot(page, { changes_view: { ...FULL, hooks: true } });
+	await page.getByLabel('Message').fill('Settle splits');
+	await expect(tab(page)).toContainText('This project has hooks that run at a commit.');
+	await shot(page, testInfo, 'changes-hooks.png');
+});
+
 test('a merge under way and a detached HEAD are explained', async ({ page }) => {
 	await boot(page, { changes_view: { ...FULL, blocked: 'merge' } });
 	await expect(tab(page).getByRole('alert')).toContainText('A merge is under way.');

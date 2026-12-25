@@ -691,24 +691,11 @@ impl Job {
         ]) {
             return "signing";
         }
-        if self.has_hooks().await {
+        if self.repo.asked().await.is_ok_and(|a| a.hooks) {
             "check"
         } else {
             "git"
         }
-    }
-
-    async fn has_hooks(&self) -> bool {
-        let mut spec = persons_git(&self.place.root);
-        spec.args(["rev-parse", "--git-path", "hooks"]);
-        let Ok(out) = super::super::git::run_fed(spec, None, 4096, 5).await else {
-            return false;
-        };
-        let dir = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
-        let dir = self.place.root.join(dir);
-        ["pre-commit", "prepare-commit-msg", "commit-msg"]
-            .iter()
-            .any(|h| dir.join(h).exists())
     }
 
     /// What hooks staged in the commit's index, staged in the real one too,

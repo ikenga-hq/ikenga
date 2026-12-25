@@ -251,3 +251,25 @@ async fn a_lock_on_the_branch_is_named_and_left() {
     assert_eq!(f.git(&["diff", "--cached", "--name-only"]), "a.txt");
     assert_eq!(std::fs::read_to_string(f.path("a.txt")).unwrap(), "A\n");
 }
+
+/// Said before the button is used, wherever they are kept.
+#[tokio::test]
+async fn a_project_with_hooks_is_told() {
+    let f = may_commit_in(&[("a.txt", "a\n")]);
+    let told = || async { f.view().await.hooks };
+    assert!(!told().await, "only examples come with git");
+    f.hook("post-commit", "true");
+    assert!(told().await);
+    let dir = f.tmp.path().join("elsewhere ü");
+    f.git(&["config", "core.hooksPath", &dir.to_string_lossy()]);
+    assert!(!told().await, "none in the folder that is set");
+    f.hook_in(&dir, "commit-msg", "true");
+    assert!(told().await);
+    f.git(&["config", "core.hooksPath", "in here"]);
+    assert!(!told().await);
+    f.hook_in(&f.path("in here"), "pre-commit", "true");
+    assert!(told().await);
+    f.git(&["config", "core.hooksPath", "none"]);
+    f.git(&["config", "hook.mine.event", "pre-commit"]);
+    assert!(told().await, "one from the settings");
+}

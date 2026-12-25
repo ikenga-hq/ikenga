@@ -6457,6 +6457,8 @@ export interface ChangesView {
 	head: string | null;
 	blocked: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'conflict' | null;
 	identity: boolean;
+	/** A commit runs something of the project's or the person's. */
+	hooks?: boolean;
 	locked: boolean;
 	files: ChangedFile[];
 	staged: string;
