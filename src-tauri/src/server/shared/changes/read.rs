@@ -449,15 +449,18 @@ impl Repo {
         Ok(knows_who(&String::from_utf8_lossy(&out.stdout)))
     }
 
-    async fn status(&self) -> Result<Vec<u8>, String> {
-        let new = if cfg!(windows) {
-            git::known_and_new(&self.root, &self.sandbox.dir)
-                .await
-                .map_err(too_many)?
-                .1
-        } else {
-            Vec::new()
-        };
+    /// The files git doesn't know, where it isn't left to look for them itself. They are
+    /// those beside the index of this sandbox, so they hold until that is refreshed.
+    async fn new_files(&self) -> Result<Vec<String>, String> {
+        if !cfg!(windows) {
+            return Ok(Vec::new());
+        }
+        let found = git::known_and_new(&self.root, &self.sandbox.dir).await;
+        Ok(found.map_err(too_many)?.1)
+    }
+
+    /// `new`: from [`Self::new_files`].
+    async fn status(&self, new: &[String]) -> Result<Vec<u8>, String> {
         let args = [
             "status",
             "--porcelain=v2",
@@ -488,7 +491,8 @@ impl Repo {
 
     /// Whether what is on disk at `path` isn't in a commit, or not as it is.
     pub async fn is_changed(&self, path: &str) -> Result<bool, String> {
-        let all = parse_status(&self.status().await?)?;
+        let new = self.new_files().await?;
+        let all = parse_status(&self.status(&new).await?)?;
         Ok(all.entries.contains_key(path.as_bytes()))
     }
 
@@ -496,7 +500,10 @@ impl Repo {
         // Listed once to know which files to look at, and again once they were.
         // What git says about a file holds only if the file is the same before
         // and after git read it; one that isn't is `CHANGING`.
-        let mut listed = parse_status(&self.status().await?)?;
+        // Looking through the folders takes the longest, so that is done once: what
+        // happens to one of the new files meanwhile shows when it is read.
+        let mut new = self.new_files().await?;
+        let mut listed = parse_status(&self.status(&new).await?)?;
         // The index was copied a moment before `HEAD` was read. A commit in
         // between would make what it committed look staged the other way round.
         for _ in 0..3 {
@@ -504,7 +511,8 @@ impl Repo {
                 break;
             }
             self.refresh(place).await?;
-            listed = parse_status(&self.status().await?)?;
+            new = self.new_files().await?;
+            listed = parse_status(&self.status(&new).await?)?;
         }
         let apart = index_print(&self.git_dir) != self.copied;
         if listed.entries.len() > MAX_FILES {
@@ -558,7 +566,7 @@ impl Repo {
         disk.extend(DIFF);
         disk.extend([base.as_str(), "--"]);
         let (status, cached, disk, filtered, identity) = tokio::join!(
-            self.status(),
+            self.status(&new),
             self.ok(&cached, None, DIFF_CAP),
             self.ok(&disk, None, DIFF_CAP),
             self.filtered(paths.iter()),

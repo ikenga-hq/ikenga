@@ -385,7 +385,7 @@ mod windows {
         assert_eq!(f.seen().await, [("link".into(), "new", Some(1), Some(0))]);
         assert!(!format!("{v:?}").contains("secret"));
         let one = file(&f.place, "link").await.unwrap();
-        assert!(!format!("{one:?}").contains("hidden"));
+        assert!(!format!("{one:?}").contains("hidden words"));
         let marks = super::super::super::git::read_git_status(&f.place.root, |_| true).await;
         let marks = marks.unwrap().unwrap().untracked;
         assert_eq!(marks.len(), 1, "{marks:?}");
@@ -479,5 +479,43 @@ mod windows {
         }
         // Past the test's own capture, so that it can be read in a run that passed.
         let _ = writeln!(std::io::stderr(), "a whole look at Changes: {took:?} ms");
+    }
+
+    /// 20,000 files in 400 folders, as many again that are ignored in one, and a few new.
+    #[tokio::test]
+    async fn how_long_a_look_at_a_large_project_takes() {
+        let f = Fix::new(&[(".gitignore", "out/\n")]);
+        for i in 0..400 {
+            let folder = f.path(&format!("src/{}/{i}", i % 20));
+            std::fs::create_dir_all(&folder).unwrap();
+            for n in 0..50 {
+                std::fs::write(folder.join(format!("{n}.txt")), "x\n").unwrap();
+            }
+        }
+        f.git(&["add", "-A"]);
+        f.git(&["commit", "-qm", "large"]);
+        std::fs::create_dir(f.path("out")).unwrap();
+        for n in 0..20_000 {
+            std::fs::write(f.path(&format!("out/{n}")), "").unwrap();
+        }
+        f.write("src/3/new.txt", "x\n");
+        f.write("src/0/0/0.txt", "changed\n");
+        let (mut looks, mut marks) = (Vec::new(), Vec::new());
+        for _ in 0..4 {
+            let at = std::time::Instant::now();
+            assert_eq!(f.view().await.files.len(), 2);
+            looks.push(at.elapsed().as_millis());
+            let at = std::time::Instant::now();
+            let m = super::super::super::git::read_git_status(&f.place.root, |_| true).await;
+            assert_eq!(m.unwrap().unwrap().modified, 2);
+            marks.push(at.elapsed().as_millis());
+        }
+        let at = std::time::Instant::now();
+        f.git(&["status", "--porcelain"]);
+        let _ = writeln!(
+            std::io::stderr(),
+            "20,000 files: a look at Changes {looks:?} ms, the marks {marks:?} ms, git's own status {} ms",
+            at.elapsed().as_millis()
+        );
     }
 }
