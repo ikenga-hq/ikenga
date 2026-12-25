@@ -562,12 +562,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let link = root.join("work");
-        crate::test_paths::link_to_another_computer(&link);
-        assert!(link.join("win.ini").exists(), "it leads there");
-        assert!(safe_join(&root, "work/win.ini").is_none());
+        let away = tempfile::tempdir().unwrap();
+        fs::write(away.path().join("a.png"), "x").unwrap();
+        crate::test_paths::link_to_another_computer(away.path(), &link);
+        assert!(link.join("a.png").exists(), "it leads there");
+        assert!(safe_join(&root, "work/a.png").is_none());
         // A project that is there itself is served.
         let there = link.canonicalize().unwrap();
-        assert!(safe_join(&there, "win.ini").is_some());
+        assert!(safe_join(&there, "a.png").is_some());
     }
 
     #[test]

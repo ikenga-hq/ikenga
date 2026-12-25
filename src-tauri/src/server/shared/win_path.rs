@@ -43,12 +43,6 @@ pub fn leaves(path: &Path, root: &Path) -> bool {
         && way_out(path, &[root.canonicalize().unwrap_or(root.into())]).is_some()
 }
 
-/// Whether there is something at `path`, in the person's own folder `root`. Not asked where it
-/// [`leaves`].
-pub fn is_there(path: &Path, root: &Path) -> bool {
-    !leaves(path, root) && path.exists()
-}
-
 /// Where a path leaves this computer.
 #[derive(Debug, PartialEq)]
 pub struct WayOut {
@@ -219,12 +213,15 @@ mod tests {
     fn a_project_behind_a_link_of_the_persons_own_works() {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path().join("work");
-        crate::test_paths::link_to_another_computer(&project);
-        assert!(leaves(&project.join("win.ini"), tmp.path()));
-        assert!(!leaves(&project.join("win.ini"), &project));
-        assert!(is_there(&project.join("win.ini"), &project));
+        let away = tempfile::tempdir().unwrap();
+        std::fs::write(away.path().join("a.txt"), "x").unwrap();
+        crate::test_paths::link_to_another_computer(away.path(), &project);
+        let file = project.join("a.txt");
+        assert!(leaves(&file, tmp.path()));
+        assert!(!leaves(&file, &project) && file.exists());
         // To a third one: the same computer by another name.
-        let third = Path::new(r"\\localhost\c$\Windows\win.ini");
-        assert!(third.exists() && leaves(third, &project));
+        let third = crate::test_paths::on_another_computer(&away.path().join("a.txt"));
+        let third = PathBuf::from(third.to_str().unwrap().replace("127.0.0.1", "localhost"));
+        assert!(third.exists() && leaves(&third, &project));
     }
 }

@@ -411,15 +411,21 @@ mod windows_tests {
     fn nothing_is_asked_of_another_computer_that_a_link_leads_to() {
         let tmp = tempfile::tempdir().unwrap();
         let link = tmp.path().join("far");
-        crate::test_paths::link_to_another_computer(&link);
-        for path in [link.clone(), link.join("win.ini"), link.join("not there")] {
+        let away = tempfile::tempdir().unwrap();
+        std::fs::write(away.path().join("a.txt"), "x").unwrap();
+        crate::test_paths::link_to_another_computer(away.path(), &link);
+        for path in [link.clone(), link.join("a.txt"), link.join("not there")] {
             let said = canonical_for_check(&path).unwrap_err().to_string();
-            assert!(said.contains(r"link to another computer (`\\127.0.0.1\c$\Windows"), "{said}");
+            assert!(
+                said.starts_with(r"This is a link to another computer (`\\127.0.0.1\"),
+                "{said}"
+            );
         }
         // The link itself can be renamed or deleted; what is behind it can't be reached so.
         assert!(link_at(&link).unwrap().is_some());
-        assert!(link_at(&link.join("win.ini")).is_err());
-        let said = canonical_for_check(Path::new(r"\\127.0.0.1\c$\Windows")).unwrap_err();
+        assert!(link_at(&link.join("a.txt")).is_err());
+        let there = crate::test_paths::on_another_computer(away.path());
+        let said = canonical_for_check(&there).unwrap_err();
         assert!(said.to_string().starts_with("path outside allowlist"), "{said}");
     }
 }

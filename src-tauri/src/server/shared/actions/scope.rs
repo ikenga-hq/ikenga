@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::server::shared::settings::scope::{
+    is_elsewhere,
     ikenga_file, read_document_bytes, write_document_bytes_atomic, IkengaDocument,
 };
 use crate::server::shared::settings::SettingsScope;
@@ -96,7 +97,7 @@ pub fn read_raw(path: &Path, ctx: ValidateContext<'_>) -> RawRead {
             }
         }
         Err(error) => RawRead {
-            present: path.exists(),
+            present: !is_elsewhere(path, 2) && path.exists(),
             document: None,
             validation: Validation::default(),
             error: Some(error),

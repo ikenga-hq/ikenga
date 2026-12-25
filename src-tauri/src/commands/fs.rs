@@ -373,7 +373,8 @@ mod windows_tests {
     fn a_link_to_another_computer_is_listed_and_not_followed() {
         let tmp = tempfile::tempdir().unwrap();
         let link = tmp.path().join("far");
-        link_to_another_computer(&link);
+        let away = tempfile::tempdir().unwrap();
+        link_to_another_computer(away.path(), &link);
         assert!(std::fs::metadata(&link).unwrap().is_dir(), "it leads there");
         let e = entry_for(&link).unwrap();
         assert!(e.link && !e.broken && !e.is_dir, "followed: {e:?}");

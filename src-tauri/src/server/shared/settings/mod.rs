@@ -924,6 +924,9 @@ impl SettingsManager {
         let parent = path
             .parent()
             .ok_or_else(|| format!("settings path has no parent: {}", path.display()))?;
+        if scope::is_elsewhere(parent, 1) {
+            return Ok(());
+        }
         let watch_dir = if parent.exists() {
             parent.to_path_buf()
         } else {
@@ -1123,7 +1126,8 @@ fn remove_file_if_exists(path: &Path) -> Result<(), String> {
 }
 
 fn project_file_present(path: &Option<PathBuf>) -> bool {
-    path.as_ref().is_some_and(|path| path.exists())
+    path.as_ref()
+        .is_some_and(|path| !scope::is_elsewhere(path, 2) && path.exists())
 }
 
 fn now_ms() -> i64 {
