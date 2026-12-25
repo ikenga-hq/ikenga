@@ -32,6 +32,7 @@ it on another disk or in a folder outside Ikenga. Everything below can be undone
     this computer*, and your own choice is still set afterwards.
 12. **An older backup** (made before this version): the settings are offered, but switched off.
 
-If something is missing after a restore, note what, and keep `ikenga.db.before-restore` from
+If Ikenga says "The backup wasn’t restored" under *Needs you*, all is as it was; note the reason in
+brackets. If something is missing after a restore, note what, and keep `ikenga.db.before-restore` from
 `C:\Users\<you>\AppData\Roaming\app.ikenga`. It is the database of before, exactly as it was. The
 next restore replaces it.

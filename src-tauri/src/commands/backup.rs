@@ -56,6 +56,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 use tauri::{AppHandle, Manager, State};
 
+use crate::commands::backup_swap::{self, Failed};
 use crate::commands::db::PaDb;
 use crate::commands::secrets::{self, SecretsLock};
 // List/delete and the bundle-manifest types are shared with the daemon's RPC
@@ -74,8 +75,6 @@ const STAGED_DB_NAME: &str = "ikenga.db.new";
 const STAGED_SECRETS_NAME: &str = "secrets-pending.json";
 const STAGED_PATH_REWRITE_NAME: &str = "path-rewrite.json";
 const DB_NAME: &str = "ikenga.db";
-/// The database that the last restore replaced.
-const REPLACED_DB_NAME: &str = "ikenga.db.before-restore";
 
 // Manifest and result types are shared with the daemon and re-exported above.
 
@@ -387,44 +386,92 @@ pub async fn migrate_legacy_db_names(data_dir: &Path) -> &'static str {
 
 // ─── boot-time apply (called from lib.rs setup) ───────────────────────────────
 
-/// Pre-pool stage: swap pa.db if a staged restore is present. Called BEFORE
-/// any SQLite pool opens. Returns Ok(true) if applied this boot. The
-/// secrets-pending.json (if any) is left in place; `apply_staged_secrets`
-/// finishes that part once `SecretsLock` is registered.
-pub fn apply_staged_restore_if_present(data_dir: &Path) -> Result<bool, String> {
+/// Before the database is opened: put in a restore that waits. `Ok`: what to tell the person,
+/// if anything. Secrets follow later, in [`apply_staged_secrets`].
+///
+/// One that fails is called off. If it stayed, it could go through at some later start, over
+/// whatever was done until then.
+pub fn apply_staged_restore_if_present(data_dir: &Path) -> Result<Option<Notice>, Failed> {
     apply_staged_restore(data_dir, crate::platform::home_dir().as_deref())
 }
 
-fn apply_staged_restore(data_dir: &Path, home: Option<&Path>) -> Result<bool, String> {
+/// For the person, once there is a window.
+#[derive(Debug, PartialEq)]
+pub struct Notice {
+    pub title: &'static str,
+    pub body: String,
+}
+
+pub async fn tell(db: &PaDb, notice: Notice) {
+    use crate::server::shared::notifications::{
+        record_with_db, Coalesce, NewNotification, NotificationKind,
+    };
+    let new = NewNotification {
+        kind: NotificationKind::System,
+        title: notice.title.into(),
+        body: Some(notice.body),
+        action: None,
+        source: "backup".into(),
+        dedupe_key: None,
+        coalesce: Coalesce::Never,
+    };
+    record_with_db(db, new).await;
+}
+
+/// There is no database at its place, only aside. Say so and end: Ikenga would make an empty
+/// one, and look as if everything were gone.
+///
+/// For the setup, which returns right after: under GTK a box needs the main loop, and that
+/// begins when the setup is over. There is no window yet, and there won't be one.
+pub fn end_without_database(data_dir: &Path, why: &Failed) {
+    log::error!("[backup] ending without a database: {why:?}");
+    let text = format!(
+        "Something else is holding Ikenga’s database, so a restore could be neither finished nor \
+         undone.\n\nNothing is lost: everything is in\n{}\n\nClose any other Ikenga, or restart \
+         the computer, then start Ikenga again.",
+        data_dir.display()
+    );
+    let told = rfd::AsyncMessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Ikenga can’t start right now")
+        .set_description(text)
+        .show();
+    tauri::async_runtime::spawn(async move {
+        told.await;
+        std::process::exit(1)
+    });
+}
+
+fn apply_staged_restore(data_dir: &Path, home: Option<&Path>) -> Result<Option<Notice>, Failed> {
     let staged_dir = data_dir.join(STAGED_DIR);
     let marker = staged_dir.join(MARKER_NAME);
     if !marker.exists() {
-        return Ok(false);
+        return Ok(None);
     }
     let staged_db = staged_dir.join(STAGED_DB_NAME);
-    if !staged_db.exists() {
-        let _ = fs::remove_file(&marker);
-        return Err("RESTORE_PENDING marker present but pa.db.new missing — cleared".into());
-    }
-    let live_db = data_dir.join(DB_NAME);
-    // What was done since the safety copy is only in this one, so it stays beside it until
-    // the next restore. Its log belongs to it.
-    let parts = ["", "-wal", "-shm", "-journal"];
-    let live = |ext: &str| data_dir.join(format!("{DB_NAME}{ext}"));
-    let before = |ext: &str| data_dir.join(format!("{REPLACED_DB_NAME}{ext}"));
-    for ext in parts {
-        let _ = fs::remove_file(before(ext));
-        if live(ext).exists() {
-            fs::rename(live(ext), before(ext))
-                .map_err(|e| format!("keep the present database: {e}"))?;
+    // Without it, the last start was cut short after the database: the rest is still to do.
+    if staged_db.exists() {
+        match backup_swap::put_in(data_dir, &staged_db) {
+            Ok(()) => log::info!("[backup] the restored database is in place"),
+            Err(Failed::Undone(why)) => {
+                log::error!("[backup] restore called off: {why}");
+                if let Err(e) = fs::remove_dir_all(&staged_dir) {
+                    // The marker first: without it nothing in there is used.
+                    let _ = fs::remove_file(&marker);
+                    log::error!("[backup] clear the restore: {e}");
+                }
+                return Ok(Some(Notice {
+                    title: "The backup wasn’t restored",
+                    body: format!(
+                        "Everything is as it was before. You can try it again in Settings, \
+                         Storage and backup. ({why})"
+                    ),
+                }));
+            }
+            Err(stuck) => return Err(stuck),
         }
     }
-    if let Err(e) = fs::rename(&staged_db, &live_db) {
-        for ext in parts {
-            let _ = fs::rename(before(ext), live(ext));
-        }
-        return Err(format!("swap pa.db: {e}"));
-    }
+    let mut notice = None;
     // Before anything reads the settings. If it can't be done, today's stay.
     let staged_settings = staged_dir.join(backup_settings::STAGED);
     if let Ok(staged) = fs::read(&staged_settings) {
@@ -434,7 +481,13 @@ fn apply_staged_restore(data_dir: &Path, home: Option<&Path>) -> Result<bool, St
         };
         match done {
             Ok(()) => log::info!("[backup] settings restored"),
-            Err(e) => log::error!("[backup] settings not restored: {e}"),
+            Err(e) => {
+                log::error!("[backup] settings not restored: {e}");
+                notice = Some(Notice {
+                    title: "The backup was restored without its settings",
+                    body: format!("Yours are as they were. ({e})"),
+                });
+            }
         }
         let _ = fs::remove_file(&staged_settings);
     }
@@ -447,8 +500,7 @@ fn apply_staged_restore(data_dir: &Path, home: Option<&Path>) -> Result<bool, St
     if !secrets_pending && !rewrite_pending {
         let _ = fs::remove_file(&marker);
     }
-    log::info!("[backup] swapped pa.db ← {}", live_db.display());
-    Ok(true)
+    Ok(notice)
 }
 
 /// Post-Stronghold stage: if a `secrets-pending.json` is staged, replay it
@@ -956,12 +1008,20 @@ fn age_decrypt(ciphertext: &[u8], passphrase: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::db::PaDb;
+    use crate::commands::backup_swap::{self, Failed};
+use crate::commands::db::PaDb;
     use std::collections::BTreeMap;
 
-    /// What the next start does with a restore that waits: both in, and both of today's kept.
-    #[test]
-    fn a_waiting_restore_goes_in_and_keeps_what_was_there() {
+    struct Waiting {
+        _tmp: tempfile::TempDir,
+        data: PathBuf,
+        home: PathBuf,
+        settings: PathBuf,
+        aside: PathBuf,
+    }
+
+    /// Today's things, and a restore that waits.
+    fn waiting() -> Waiting {
         let tmp = tempfile::tempdir().unwrap();
         let (data, home) = (tmp.path().join("data"), tmp.path().join("home"));
         let staged = data.join(STAGED_DIR);
@@ -971,7 +1031,7 @@ mod tests {
         fs::write(&settings, r#"{"appearance":{"mode":"dark"}}"#).unwrap();
         fs::write(data.join(DB_NAME), "today").unwrap();
         fs::write(data.join("ikenga.db-wal"), "today's log").unwrap();
-        assert_eq!(apply_staged_restore(&data, Some(&home)), Ok(false));
+        assert_eq!(apply_staged_restore(&data, Some(&home)), Ok(None));
 
         let document = serde_json::from_str(r#"{"appearance":{"mode":"light"}}"#).unwrap();
         let aside = backup_settings::aside(&home).unwrap();
@@ -982,18 +1042,63 @@ mod tests {
         )
         .unwrap();
         fs::write(staged.join(MARKER_NAME), "{}").unwrap();
-        assert_eq!(apply_staged_restore(&data, Some(&home)), Ok(true));
+        Waiting {
+            _tmp: tmp,
+            data,
+            home,
+            settings,
+            aside,
+        }
+    }
 
-        let read = |p: &Path| fs::read_to_string(p).unwrap();
-        assert_eq!(read(&data.join(DB_NAME)), "restored");
-        assert!(!data.join("ikenga.db-wal").exists(), "the old log isn't the new database's");
-        assert_eq!(read(&data.join(REPLACED_DB_NAME)), "today");
-        assert_eq!(read(&data.join("ikenga.db.before-restore-wal")), "today's log");
-        assert!(read(&settings).contains("light"));
-        assert!(read(&aside).contains("dark"));
+    fn read(p: &Path) -> String {
+        fs::read_to_string(p).unwrap()
+    }
+
+    /// What the next start does with a restore that waits: both in, and both of today's kept.
+    #[test]
+    fn a_waiting_restore_goes_in_and_keeps_what_was_there() {
+        let w = waiting();
+        assert_eq!(apply_staged_restore(&w.data, Some(&w.home)), Ok(None));
+        assert_eq!(read(&w.data.join(DB_NAME)), "restored");
+        assert!(!w.data.join("ikenga.db-wal").exists(), "the old log isn't the new one's");
+        assert_eq!(read(&w.data.join(backup_swap::BEFORE)), "today");
+        assert_eq!(read(&w.data.join("ikenga.db.before-restore-wal")), "today's log");
+        assert!(read(&w.settings).contains("light"));
+        assert!(read(&w.aside).contains("dark"));
         // Once.
-        assert_eq!(fs::read_dir(&staged).unwrap().count(), 0);
-        assert_eq!(apply_staged_restore(&data, Some(&home)), Ok(false));
+        assert_eq!(fs::read_dir(w.data.join(STAGED_DIR)).unwrap().count(), 0);
+        assert_eq!(apply_staged_restore(&w.data, Some(&w.home)), Ok(None));
+        assert_eq!(read(&w.data.join(backup_swap::BEFORE)), "today");
+    }
+
+    /// Cut short between the database and the settings.
+    #[test]
+    fn what_is_left_of_a_restore_is_done_at_the_next_start() {
+        let w = waiting();
+        backup_swap::put_in(&w.data, &w.data.join(STAGED_DIR).join(STAGED_DB_NAME)).unwrap();
+        assert_eq!(apply_staged_restore(&w.data, Some(&w.home)), Ok(None));
+        assert!(read(&w.settings).contains("light"));
+        assert_eq!(read(&w.data.join(DB_NAME)), "restored");
+        assert_eq!(read(&w.data.join(backup_swap::BEFORE)), "today");
+    }
+
+    /// It must not go through days later, over what was done until then.
+    #[test]
+    fn a_restore_that_fails_is_called_off_and_said() {
+        let w = waiting();
+        // A folder with something in it can't be made way for.
+        let in_the_way = w.data.join("ikenga.db.before-restore");
+        fs::create_dir_all(in_the_way.join("x")).unwrap();
+        fs::write(w.data.join("ikenga.db.replacing"), "an earlier one").unwrap();
+        let told = apply_staged_restore(&w.data, Some(&w.home)).unwrap().unwrap();
+        assert_eq!(told.title, "The backup wasn’t restored");
+        assert_eq!(read(&w.data.join(DB_NAME)), "today");
+        assert_eq!(read(&w.data.join("ikenga.db-wal")), "today's log");
+        assert!(read(&w.settings).contains("dark"));
+        assert!(!w.data.join(STAGED_DIR).exists());
+        assert_eq!(apply_staged_restore(&w.data, Some(&w.home)), Ok(None));
+        assert_eq!(read(&w.data.join(DB_NAME)), "today");
     }
 
     async fn fresh_db() -> (PaDb, tempfile::TempDir) {
