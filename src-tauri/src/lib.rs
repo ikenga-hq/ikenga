@@ -754,7 +754,7 @@ pub fn run() {
             let url: tauri::Url = window_url.parse().expect("static window URL");
             if let Err(why) = window::own_port::grant(app.handle(), &url) {
                 window::own_port::say_it_failed(app.handle(), &why);
-                return Err(why.into());
+                return Ok(());
             }
             let builder = tauri::WebviewWindowBuilder::new(
                 app.handle(),

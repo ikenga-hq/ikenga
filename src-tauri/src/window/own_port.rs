@@ -26,35 +26,49 @@ fn granted_to(home: &Url, file: &str) -> Result<String, String> {
     Ok(cap.to_string())
 }
 
+fn add<R: Runtime>(app: &AppHandle<R>, cap: String) -> Result<(), String> {
+    // Tauri panics over a capability it can't make sense of.
+    let added = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        app.add_capability(cap).map_err(|e| e.to_string())
+    }));
+    added.unwrap_or_else(|_| Err("Tauri refused it".into()))
+}
+
 /// Before the first window opens. `home` is the address it will show.
 pub fn grant<R: Runtime>(app: &AppHandle<R>, home: &Url) -> Result<(), String> {
     for file in WINDOWS {
-        let cap = granted_to(home, file)?;
-        // Tauri panics over a capability it can't make sense of.
-        let added = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            app.add_capability(cap).map_err(|e| e.to_string())
-        }));
-        added.unwrap_or_else(|_| Err("Tauri refused it".into()))?;
+        add(app, granted_to(home, file)?)?;
     }
     tracing::info!("[window] what windows may do is granted to {home}");
     Ok(())
 }
 
-/// Nothing in a window would work without it: better no window than a dead one.
+/// Nothing in a window would work without it, so there is none: a message says what to
+/// do, and closing it ends the app. It is shown by the loop that is about to run. Waiting
+/// for it here would keep that loop, and on Linux the message with it, from ever starting.
 #[cfg(feature = "desktop")]
 pub fn say_it_failed<R: Runtime>(app: &AppHandle<R>, why: &str) {
     tracing::error!("[window] could not grant the windows what they may do: {why}");
-    let log = app.path().app_log_dir().map(|d| d.display().to_string());
-    rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Error)
-        .set_title("Ikenga can’t start")
-        .set_description(format!(
-            "Something in this installation is broken. Install the latest version of Ikenga \
-             over it: your projects and settings stay.\n\n\
-             If it happens again, the reason is in the log:\n{}",
-            log.unwrap_or_else(|_| "the app’s log folder".into())
-        ))
-        .show();
+    let log = crate::log_dir().map(|d| d.display().to_string());
+    let shown = app.run_on_main_thread(move || {
+        let read = rfd::AsyncMessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Ikenga can’t start")
+            .set_description(format!(
+                "Something in this installation is broken. Install the latest version of \
+                 Ikenga over it: your projects and settings stay.\n\n\
+                 If it happens again, the reason is in the log:\n{}",
+                log.unwrap_or_else(|| "the app’s log folder".into())
+            ))
+            .show();
+        std::thread::spawn(move || {
+            tauri::async_runtime::block_on(read);
+            std::process::exit(1);
+        });
+    });
+    if shown.is_err() {
+        std::process::exit(1);
+    }
 }
 #[cfg(not(feature = "desktop"))]
 pub fn say_it_failed<R: Runtime>(_app: &AppHandle<R>, why: &str) {
@@ -140,6 +154,15 @@ mod tests {
         for from in [HOME, "http://localhost:47821", "http://localhost:3000"] {
             assert!(asks(&main, from, "fs_read").is_err(), "{from}");
         }
+    }
+
+    #[test]
+    fn a_permission_nobody_knows_is_an_error_not_a_crash() {
+        let app = app(false);
+        let cap = granted_to(&HOME.parse().unwrap(), WINDOWS[0]).unwrap();
+        let odd = cap.replace("core:default", "core:nothing");
+        assert_ne!(cap, odd);
+        assert!(add(app.handle(), odd).is_err());
     }
 
     #[test]
