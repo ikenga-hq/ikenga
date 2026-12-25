@@ -268,7 +268,9 @@ const BEGUN: &str = ".begun-";
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn begin(place: &Place, copy: &mut SavedCopy) -> Result<(), String> {
     copy.begun = true;
-    std::fs::write(dir(place).join(format!("{BEGUN}{}", copy.id)), "")
+    // Flushed by itself: without its name nobody would look at the copy.
+    std::fs::File::create(dir(place).join(format!("{BEGUN}{}", copy.id)))
+        .and_then(|f| f.sync_all())
         .map_err(|e| format!("the copy could not be saved: {e}"))?;
     seal(place, copy)
 }

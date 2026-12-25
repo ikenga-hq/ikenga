@@ -109,6 +109,10 @@ export function groupsOf(
 export const LOOK_ONLY =
 	'On Windows, Ikenga can only show changes for now. To stage, commit or revert, use git in a terminal.';
 
+/** Where the host can do all but commit. */
+export const NO_COMMIT =
+	'On Windows, commit in a terminal for now. “git commit” there takes what’s ticked here.';
+
 /** Why a file can't be ticked or reverted here. */
 export function lockWords(file: ChangedFile): string | null {
 	switch (file.lock) {

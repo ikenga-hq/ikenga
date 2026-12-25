@@ -48,6 +48,7 @@ import {
 	groupsOf,
 	itemsOf,
 	LOOK_ONLY,
+	NO_COMMIT,
 	partName,
 	requestOf,
 	type Row,
@@ -358,7 +359,7 @@ function ChangesPage({ root }: { root: string }) {
 	const notices = (
 		<Notices
 			view={view}
-			nameless={author !== null || lookOnly}
+			nameless={author !== null || lookOnly || view.noCommit !== undefined}
 			stale={query.isError ? { why: errorText(query.error), at: query.dataUpdatedAt } : null}
 			retry={() => void query.refetch()}
 		>
@@ -407,7 +408,7 @@ function ChangesPage({ root }: { root: string }) {
 					At {formatClock(new Date(taken.at))}, as{' '}
 					<span className="font-mono">{taken.oid.slice(0, 7)}</span>
 					{taken.commits > 1 && ` and ${taken.commits - 1} more`}. Not from this tab.
-					{may.write && ' Check your message still fits.'}
+					{may.write && !view.noCommit && ' Check your message still fits.'}
 				</Notice>
 			)}
 		</Notices>
@@ -484,7 +485,11 @@ function ChangesPage({ root }: { root: string }) {
 							</>
 						)}
 					</div>
-					{may.write ? (
+					{may.write && view.noCommit ? (
+						<p className="shrink-0 border-t border-border px-3 py-2.5 text-muted-foreground">
+							{NO_COMMIT}
+						</p>
+					) : may.write ? (
 						<CommitBox
 							view={view}
 							committing={committing}

@@ -525,6 +525,41 @@ test('a project that is never read says why, and offers no second try', async ({
 });
 
 for (const mode of ['dark', 'light'] as const) {
+	test(`on Windows all but committing can be done (${mode})`, async ({ page }, testInfo) => {
+		const files = FULL.files.map((f) => ({ ...f }));
+		const link = files.find((f) => f.path.endsWith('STATUS.md'));
+		if (link) Object.assign(link, { lock: 'link', byPart: false, parts: [], added: null, removed: null });
+		const view = { ...FULL, files, noCommit: 'windows', identity: false };
+		await boot(page, { changes_view: view }, mode);
+		await expect(tab(page)).toContainText('On Windows, commit in a terminal for now.');
+		await expect(tab(page)).not.toContainText('Git doesn’t know your name');
+		await expect(tab(page).getByRole('button', { name: /^Commit/ })).toHaveCount(0);
+		await expect(tab(page).getByRole('textbox', { name: 'Message' })).toHaveCount(0);
+		await row(page, 'STATUS.md').locator('[data-row-main]').first().click();
+		await expect(tab(page)).toContainText('A link. Stage or revert it in a terminal.');
+		await shot(page, testInfo, `changes-windows-link-${mode}.png`);
+
+		await page.getByRole('button', { name: 'More for @review' }).click();
+		await page.getByRole('menuitem', { name: 'Revert all…' }).click();
+		const ask = page.getByRole('dialog', { name: 'Revert everything @review changed?' });
+		await expect(ask).toBeVisible();
+		await shot(page, testInfo, `changes-windows-revert-${mode}.png`);
+		await setMockResponse(page, 'changes_revert', {
+			view,
+			refused: {
+				code: 'inUse',
+				path: 'src/round.test.ts',
+				message: 'src/round.test.ts is open in another program. Close it there, then try again.',
+			},
+		});
+		await ask.getByRole('button', { name: /^Revert/ }).click();
+		await expect(ask).toHaveCount(0);
+		await expect(tab(page)).toContainText('is open in another program. Close it there');
+		await shot(page, testInfo, `changes-windows-open-${mode}.png`);
+	});
+}
+
+for (const mode of ['dark', 'light'] as const) {
 	test(`a revert that broke off is offered to be put back (${mode})`, async ({ page }, testInfo) => {
 		const interrupted = { id: 'e'.repeat(32), at: Date.now() - 60_000, files: ['src/round.ts'] };
 		await boot(page, { changes_view: { ...FULL, interrupted } }, mode);

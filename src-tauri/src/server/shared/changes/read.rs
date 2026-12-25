@@ -1215,6 +1215,7 @@ pub async fn view(place: &Place) -> Result<ChangesView, String> {
     .await?;
     Ok(ChangesView {
         look_only: LOOK_ONLY,
+        no_commit: NO_COMMIT,
         interrupted,
         ..view
     })
@@ -1241,6 +1242,7 @@ async fn view_ready(place: &Place) -> Result<ChangesView, String> {
     Ok(ChangesView {
         state: "ready",
         look_only: None,
+        no_commit: None,
         interrupted: None,
         branch: s.branch,
         detached: s.detached,
