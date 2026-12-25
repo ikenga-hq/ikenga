@@ -489,6 +489,61 @@ async fn one_that_broke_off_is_found_and_put_back() {
     assert!(found > 8, "only {found}");
 }
 
+/// Between the look and the hold a folder on the way has become a link to another one, with the
+/// same file in it, to the byte. Nothing there is changed, deleted or made.
+#[test]
+fn nothing_lands_behind_a_link_that_a_folder_has_become() {
+    let f = Fix::new();
+    let file = f.put("docs/a.txt", b"mine\n");
+    let missing = f.at("docs/new/deeper/b.txt");
+    let shown = disk::read(&file, 0).unwrap().0;
+    let away = f._tmp.path().canonicalize().unwrap().join("away");
+    std::fs::rename(f.at("docs"), &away).unwrap();
+    crate::server::shared::junction::create(&away, &f.at("docs")).unwrap();
+    assert_eq!(disk::read(&file, 0).unwrap().0, shown, "it leads there");
+    let new = |s: &str| disk::New::Bytes {
+        bytes: s.into(),
+        exec: false,
+    };
+    for (path, expect, new) in [
+        (&file, &shown, new("theirs")),
+        (&file, &shown, disk::New::Nothing),
+        (&missing, &disk::Node::Missing, new("theirs")),
+    ] {
+        let Err(disk::SwapErr::Io(e)) = disk::swap(path, expect, None, &new) else {
+            panic!("{} was changed", path.display());
+        };
+        assert!(e.to_string().contains("is a link by now"), "{e}");
+    }
+    assert_eq!(std::fs::read(away.join("a.txt")).unwrap(), b"mine\n");
+    assert_eq!(
+        std::fs::read_dir(&away).unwrap().count(),
+        1,
+        "something was made there"
+    );
+}
+
+/// Ended after a read-only file was made writable and before anything was written.
+#[test]
+fn a_read_only_file_is_that_again_at_the_next_look() {
+    let (f, to) = work();
+    let before = f.all();
+    let copy = revert_now(&f.place, &to).map_err(code).unwrap();
+    undo_now(&f.place, &copy).map_err(code).unwrap();
+    std::fs::write(f.place.root.join(".git/index"), "the index").unwrap();
+    // As it would be on disk then.
+    let mut copy = copy;
+    copies::begin(&f.place, &mut copy).unwrap();
+    mark(&f.at("read-only.txt"), "-r");
+    assert_ne!(f.all(), before);
+    assert!(
+        copies::interrupted(&f.place).is_none(),
+        "nothing to ask about"
+    );
+    assert_eq!(f.all(), before);
+    let_go(&f);
+}
+
 /// Written to after it was shown: it isn't touched, and neither are the others.
 #[test]
 fn what_isnt_as_it_was_shown_is_left_alone() {

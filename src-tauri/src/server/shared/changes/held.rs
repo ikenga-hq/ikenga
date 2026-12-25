@@ -11,7 +11,7 @@
 //! first is changed, so one that is open elsewhere is known while there is nothing to take back.
 
 use std::io::{self, Seek as _, SeekFrom, Write as _};
-use std::os::windows::ffi::OsStrExt as _;
+use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::os::windows::io::AsRawHandle as _;
 use std::path::{Path, PathBuf};
@@ -24,10 +24,12 @@ use windows_sys::Win32::Security::{
     INHERITED_ACE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FileDispositionInfo, FileDispositionInfoEx, SetFileAttributesW, SetFileInformationByHandle,
-    DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ,
+    FileDispositionInfo, FileDispositionInfoEx, GetFinalPathNameByHandleW, SetFileAttributesW,
+    SetFileInformationByHandle, DELETE, FILE_DISPOSITION_FLAG_DELETE,
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+    FILE_SHARE_WRITE,
 };
 
 use super::disk::{self, New, Node, Own, SwapErr};
@@ -57,6 +59,14 @@ impl Own {
             mark: mark.filter(|m| m.len() < 64 * 1024),
         };
         (own != Own::default()).then_some(own)
+    }
+
+    /// Read-only and the like again, if it has lost them.
+    pub(super) fn mark_again(&self, path: &Path) {
+        let now = std::fs::symlink_metadata(path).map(|m| m.file_attributes() & SET);
+        if now.is_ok_and(|now| now != self.attributes) {
+            let _ = set_attributes(path, self.attributes);
+        }
     }
 
     fn put_on(&self, path: &Path) -> io::Result<()> {
@@ -145,6 +155,64 @@ fn set_attributes(path: &Path, to: u32) -> io::Result<()> {
     }
 }
 
+/// Where an open file or folder really is. A handle speaks for itself: what any name on the way
+/// to it has become since is no matter.
+fn whereabouts(of: &std::fs::File) -> io::Result<PathBuf> {
+    let mut room = vec![0u16; 1024];
+    loop {
+        // SAFETY: the handle is open for the whole call, and `room` is as long as is said.
+        let n = unsafe {
+            GetFinalPathNameByHandleW(of.as_raw_handle(), room.as_mut_ptr(), room.len() as u32, 0)
+        } as usize;
+        match n {
+            0 => return Err(io::Error::last_os_error()),
+            n if n < room.len() => return Ok(std::ffi::OsString::from_wide(&room[..n]).into()),
+            n => room.resize(n + 1, 0),
+        }
+    }
+}
+
+/// `of` was opened as `path`, which begins with the project's real folder. If it is somewhere
+/// else, one of the folders in between has become a link.
+fn is_at(of: &std::fs::File, path: &Path) -> io::Result<()> {
+    // Windows finds a name in any case, and git may have it in another than the disk.
+    let told = |p: &Path| p.to_string_lossy().to_lowercase();
+    match told(&whereabouts(of)?) == told(path) {
+        true => Ok(()),
+        false => Err(io::Error::other("a folder it is in is a link by now")),
+    }
+}
+
+/// A folder of the project that nobody can rename or replace while this is there. Made if it is
+/// missing, one step at a time, each held before the next: so none lands behind a link.
+fn hold_folder(dir: &Path) -> io::Result<Vec<std::fs::File>> {
+    let open = || {
+        std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(dir)
+    };
+    let (mut above, held) = match open() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let up = dir.parent().ok_or(e)?;
+            let above = hold_folder(up)?;
+            match std::fs::create_dir(dir) {
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+                _ => {}
+            }
+            (above, open()?)
+        }
+        f => (Vec::new(), f?),
+    };
+    is_at(&held, dir)?;
+    if !held.metadata()?.is_dir() {
+        return Err(io::Error::other("something else is where its folder was"));
+    }
+    above.push(held);
+    Ok(above)
+}
+
 /// A file that can't be written while it is read-only, and is again afterwards.
 struct Writable(Option<(PathBuf, u32)>);
 
@@ -227,6 +295,7 @@ pub fn hold(
             f => break f?,
         }
     };
+    is_at(&file, path)?;
     // From here on it stays as it is.
     let now = file.metadata()?;
     let same = now.is_file()
@@ -313,9 +382,10 @@ fn change(file: &mut std::fs::File, from: &mut dyn io::Read, len: u64) -> Result
 
 fn create(path: &Path, from: &mut dyn io::Read, own: Option<&Own>) -> Result<(), SwapErr> {
     disk::trouble("create")?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
+    let _folder = match path.parent() {
+        Some(dir) => hold_folder(dir)?,
+        None => Vec::new(),
+    };
     let tmp = disk::beside(path, "new")?;
     let made = (|| {
         let mut f = std::fs::OpenOptions::new()
