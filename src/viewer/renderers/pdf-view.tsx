@@ -22,8 +22,14 @@ import { FileProblem } from '../chrome/file-problem';
 import { Opening } from '../chrome/opening';
 import type { FileProblem as Problem } from '../lib/file-problem';
 import { type LoadedFile, WithFile } from '../lib/with-file';
+import { addLinkAttributes, LinkOut, linkAt } from '../pdf/link-out';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+
+type DocumentRef = React.ComponentRef<typeof Document>;
+function ownLinks(doc: DocumentRef | null) {
+	if (doc?.linkService.current) doc.linkService.current.addLinkAttributes = addLinkAttributes;
+}
 
 interface PdfViewProps {
 	path: string;
@@ -40,6 +46,7 @@ function Pages({ loaded }: { loaded: LoadedFile }) {
 	const [scale, setScale] = useState(1.0);
 	const [search, setSearch] = useState('');
 	const [problem, setProblem] = useState<Problem | null>(null);
+	const [link, setLink] = useState<HTMLElement | null>(null);
 	const download = useDownloadFile(path);
 
 	// react-pdf needs a stable reference for `file`, and pdf.js transfers what it is
@@ -120,10 +127,25 @@ function Pages({ loaded }: { loaded: LoadedFile }) {
 					{isBrowserHost() ? 'Download' : 'Open'}
 				</Button>
 			</div>
-			<div className="flex-1 overflow-auto bg-muted/40 px-4 py-4">
+			{/* biome-ignore lint/a11y/noStaticElementInteractions: for the links inside */}
+			<div
+				className="min-h-0 flex-1 overflow-auto bg-muted/40 px-4 py-4"
+				onClick={(e) => {
+					const a = linkAt(e.target);
+					if (a) setLink(a);
+				}}
+				onKeyDown={(e) => {
+					const a = e.key === 'Enter' ? linkAt(e.target) : null;
+					if (!a) return;
+					e.preventDefault();
+					setLink(a);
+				}}
+			>
 				<div className="mx-auto flex flex-col items-center gap-4">
 					<Document
+						ref={ownLinks}
 						file={file}
+						onItemClick={({ pageNumber }) => setPageNum(pageNumber)}
 						onLoadSuccess={({ numPages: n }) => setNumPages(n)}
 						onLoadError={(e) => setProblem({ kind: 'broken', detail: e.message })}
 						// Its own question is the browser's, which the app's window hasn't got.
@@ -145,6 +167,15 @@ function Pages({ loaded }: { loaded: LoadedFile }) {
 					</Document>
 				</div>
 			</div>
+			{link?.dataset.url && (
+				<LinkOut
+					url={link.dataset.url}
+					onDone={() => {
+						setLink(null);
+						link.focus();
+					}}
+				/>
+			)}
 		</div>
 	);
 }
