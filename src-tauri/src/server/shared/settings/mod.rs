@@ -573,7 +573,8 @@ impl SettingsManager {
                 .project
                 .ok_or_else(|| "the selected project has no filesystem root".to_string())?,
         };
-        if !path.exists() {
+        // Behind a link to another computer it isn't asked for, and writing refuses.
+        if scope::is_elsewhere(&path, 2) || !path.exists() {
             write_document(&path, &SettingsDocument::default())?;
         }
         open_path(&path)?;
@@ -775,7 +776,7 @@ impl SettingsManager {
                 return false;
             };
             let path = project_path(&root);
-            path.is_file() && read_document(&path).is_ok()
+            !scope::is_elsewhere(&path, 2) && path.is_file() && read_document(&path).is_ok()
         }))
     }
 

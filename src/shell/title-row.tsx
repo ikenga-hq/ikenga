@@ -52,6 +52,7 @@ import {
 	type Project,
 } from '@/lib/tauri-cmd';
 import { isWindows } from '@/lib/platform';
+import { pauseFor, timed } from '@/lib/shell/git-pace';
 import { isNotToBeLookedFor } from '@/lib/shell/git-refusals';
 import { openCommandPalette } from './command-palette';
 import { NativeMenuCascade } from './menu/cascade';
@@ -132,49 +133,51 @@ export function useGitRepoSummary() {
 	const rootPath = useShellStore(
 		(s) => s.projects.find((p) => p.id === s.activeProjectId)?.root_path ?? null
 	);
+	const read = async (): Promise<GitRepoSummary | null> => {
+		if (!rootPath) return null;
+		const remote = isRemoteWebSession();
+		try {
+			const res = await gitStatus({
+				root: rootPath,
+				...(remote ? { projectId: activeProjectId ?? undefined } : {}),
+			});
+			const branch = res?.branch ?? (res?.headSha ? res.headSha.slice(0, 7) : null);
+			if (!res || !branch) return null;
+			return { branch, detached: res.detached, modified: res.modified };
+		} catch (e) {
+			// Where the app can't read git itself, the git package's reading is
+			// used if it is installed. Not on Windows, where git by itself goes where
+			// a project's files send it.
+			const said = e instanceof Error ? e.message : String(e);
+			if (remote || isWindows || isNotToBeLookedFor(said)) return null;
+		}
+		const stdin = JSON.stringify({
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'repo.snapshot',
+			params: { repo: rootPath },
+		});
+		try {
+			// Same two-name fallback as `useGitStatus()`.
+			let res = await pkgSidecarCall(GIT_PKG_ID, 'pa-com-ikenga-git-repo', [], {
+				stdin,
+				timeoutSecs: 5,
+			});
+			if (!res?.ok) {
+				res = await pkgSidecarCall(GIT_PKG_ID, 'default', [], { stdin, timeoutSecs: 5 });
+			}
+			if (!res?.ok) return null;
+			return parseRepoSnapshot(res.stdout);
+		} catch {
+			return null;
+		}
+	};
+	const pace = `summary:${rootPath}`;
 	return useQuery<GitRepoSummary | null>({
 		queryKey: ['git-repo-summary', activeProjectId, rootPath],
 		enabled: !!rootPath,
-		queryFn: async () => {
-			if (!rootPath) return null;
-			const remote = isRemoteWebSession();
-			try {
-				const res = await gitStatus({
-					root: rootPath,
-					...(remote ? { projectId: activeProjectId ?? undefined } : {}),
-				});
-				const branch = res?.branch ?? (res?.headSha ? res.headSha.slice(0, 7) : null);
-				if (!res || !branch) return null;
-				return { branch, detached: res.detached, modified: res.modified };
-			} catch (e) {
-				// Where the app can't read git itself, the git package's reading is
-				// used if it is installed. Not on Windows, where git by itself goes where
-				// a project's files send it.
-				const said = e instanceof Error ? e.message : String(e);
-				if (remote || isWindows || isNotToBeLookedFor(said)) return null;
-			}
-			const stdin = JSON.stringify({
-				jsonrpc: '2.0',
-				id: 1,
-				method: 'repo.snapshot',
-				params: { repo: rootPath },
-			});
-			try {
-				// Same two-name fallback as `useGitStatus()`.
-				let res = await pkgSidecarCall(GIT_PKG_ID, 'pa-com-ikenga-git-repo', [], {
-					stdin,
-					timeoutSecs: 5,
-				});
-				if (!res?.ok) {
-					res = await pkgSidecarCall(GIT_PKG_ID, 'default', [], { stdin, timeoutSecs: 5 });
-				}
-				if (!res?.ok) return null;
-				return parseRepoSnapshot(res.stdout);
-			} catch {
-				return null;
-			}
-		},
-		refetchInterval: 10_000,
+		queryFn: () => timed(pace, read),
+		refetchInterval: () => pauseFor(pace, 10_000),
 		staleTime: 5_000,
 	});
 }
