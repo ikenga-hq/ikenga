@@ -2,18 +2,26 @@
 //! migration tools shared between desktop and daemon (WP-19 / WP-B).
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+use super::backup_paths::{self, Move};
+use super::backup_settings::{self, SettingsPreview};
+use super::backup_swap::{self, Failed, Off};
 
 /// Subdirectory of the local data dir that holds `.ikbak` bundles.
 pub const BACKUPS_DIR: &str = "backups";
 pub const EXPORTS_DIR: &str = "exports";
 pub const BACKUP_FORMAT_VERSION: u32 = 3;
 pub const BACKUP_SCHEMA_VERSION: i64 = 7;
+/// What a server takes: an upload is held in memory.
 pub const MAX_BACKUP_SIZE_BYTES: u64 = 100 * 1024 * 1024; // 100 MB
+/// What the desktop writes and reads, from file to file. The same for both, so a backup
+/// that could be made can be restored.
+pub const MAX_DESKTOP_BACKUP_BYTES: u64 = 4 * 1024 * 1024 * 1024 - 1;
 pub const STAGED_DIR: &str = "staged-restore";
 pub const STAGED_DB_NAME: &str = "ikenga.db.new";
 pub const LIVE_DB_NAME: &str = "ikenga.db";
@@ -130,6 +138,40 @@ pub struct ImportPreview {
     pub size_bytes: u64,
     pub schema_action: SchemaAction,
     pub pkgs: Vec<PkgEntry>,
+    #[serde(flatten)]
+    pub brings: Brings,
+}
+
+/// What a restore would do here, beside replacing the database.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Brings {
+    /// The home folder here.
+    pub to_home: Option<String>,
+    /// The backup names a home folder, and it is another one.
+    pub other_home: bool,
+    /// `None`: the backup holds none.
+    pub settings: Option<SettingsPreview>,
+    pub allows: Vec<Allowed>,
+}
+
+/// Something that is allowed in the backup and isn't here. It is in the database, so it comes
+/// back with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum Allowed {
+    /// Requests are answered from Ikenga.
+    Answers,
+    /// A package keeps what it was allowed to do.
+    Package { id: String },
+}
+
+/// What a person chose to bring back.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ImportChoice {
+    /// Move what is in the backup's home folder to the one here. `None`: if it was made to be
+    /// moved.
+    pub move_home: Option<bool>,
+    pub settings: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,6 +179,14 @@ pub struct ImportResult {
     pub staged_at: String,
     pub requires_restart: bool,
     pub secrets_staged: bool,
+    #[serde(default)]
+    pub settings_restored: bool,
+    /// Where the settings of before are, or will be after the restart.
+    #[serde(default)]
+    pub settings_aside: Option<String>,
+    /// A backup of what was here before, made first.
+    #[serde(default)]
+    pub safety_copy: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -307,114 +357,199 @@ pub fn current_home_dir() -> Option<String> {
 
 // ─── Export & Import Archive ─────────────────────────────────────────────────
 
+/// Secrets already encrypted, and how many.
+pub type Sealed = (Vec<u8>, u32);
+
+/// Write a backup to `dest`: the database, the list of packages, the settings of the person
+/// at `home` and, if given, their secrets. Whatever was at `dest` stays until it is complete.
+pub async fn write_backup(
+    data_dir: &Path,
+    home: Option<&Path>,
+    dest: &Path,
+    path_mode: PathMode,
+    secrets: Option<Sealed>,
+    max: u64,
+) -> Result<ExportResult, String> {
+    if path_mode == PathMode::Bundled {
+        return Err("bundled path mode is not implemented".into());
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir dest parent: {e}"))?;
+    }
+    let active_db = [LIVE_DB_NAME, "pa.db"]
+        .iter()
+        .map(|name| data_dir.join(name))
+        .find(|p| p.exists())
+        .ok_or_else(|| {
+            format!(
+                "no database found at {}",
+                data_dir.join(LIVE_DB_NAME).display()
+            )
+        })?;
+    let size = fs::metadata(&active_db).map(|m| m.len()).unwrap_or(0);
+    if size > max {
+        return Err(format!(
+            "database size ({size} bytes) exceeds maximum backup limit ({max} bytes)"
+        ));
+    }
+    let settings = match home {
+        Some(home) => backup_settings::read_for_backup(home)?,
+        None => None,
+    };
+
+    let id = uuid::Uuid::new_v4().simple();
+    let snapshot = data_dir.join(format!("{LIVE_DB_NAME}.export-{id}.tmp"));
+    let snapshot_guard = TmpFileGuard(snapshot.clone());
+    vacuum_into(&active_db, &snapshot).await?;
+
+    // Read before the paths in it are marked.
+    let pkgs = read_installed_pkgs(&snapshot).await.unwrap_or_default();
+    let home = home
+        .map(|h| h.to_string_lossy().into_owned())
+        .or_else(current_home_dir);
+    let warnings = match (path_mode, &home) {
+        (PathMode::Tokenized, Some(home)) => backup_paths::mark_home(&snapshot, home).await?,
+        (PathMode::Tokenized, None) => return Err("tokenized mode requires HOME".into()),
+        _ => Vec::new(),
+    };
+    let warnings_count = warnings.len() as u32;
+    let secrets_count = secrets.as_ref().map_or(0, |(_, n)| *n);
+    let manifest = BackupManifest::new(
+        path_mode,
+        home,
+        secrets.is_some(),
+        pkgs.len() as u32,
+        warnings,
+    );
+    let manifest_json =
+        serde_json::to_vec_pretty(&manifest).map_err(|e| format!("serialize manifest: {e}"))?;
+    let pkgs_json = serde_json::to_vec_pretty(&pkgs).map_err(|e| format!("serialize pkgs: {e}"))?;
+
+    let part = dest.with_extension(format!("{id}.part"));
+    let part_guard = TmpFileGuard(part.clone());
+    let write = || -> Result<(), String> {
+        let packed = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        let stored = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        let mut zip = zip::ZipWriter::new(create_private(&part)?);
+        let mut entry = |name: &str, options, from: &mut dyn Read| -> Result<(), String> {
+            zip.start_file::<_, ()>(name, options)
+                .map_err(|e| format!("write {name}: {e}"))?;
+            std::io::copy(from, &mut zip).map_err(|e| format!("write {name}: {e}"))?;
+            Ok(())
+        };
+        entry("manifest.json", packed, &mut manifest_json.as_slice())?;
+        let mut db = fs::File::open(&snapshot).map_err(|e| format!("read snapshot: {e}"))?;
+        entry("app.db", stored, &mut db)?;
+        entry("installed-pkgs.json", packed, &mut pkgs_json.as_slice())?;
+        if let Some(settings) = &settings {
+            entry(backup_settings::ENTRY, packed, &mut settings.as_slice())?;
+        }
+        if let Some((sealed, _)) = &secrets {
+            entry("secrets.age", stored, &mut sealed.as_slice())?;
+        }
+        let file = zip.finish().map_err(|e| format!("finish zip: {e}"))?;
+        file.sync_all().map_err(|e| format!("finish zip: {e}"))
+    };
+    write()?;
+    fs::rename(&part, dest).map_err(|e| format!("write {}: {e}", dest.display()))?;
+    drop(part_guard);
+    snapshot_guard.delete().await;
+
+    Ok(ExportResult {
+        path: dest.to_string_lossy().into_owned(),
+        size_bytes: fs::metadata(dest).map(|m| m.len()).unwrap_or(0),
+        secrets_count,
+        pkg_count: pkgs.len() as u32,
+        path_warnings_count: warnings_count,
+        bytes_base64: None,
+    })
+}
+
+/// Deletes a working copy, also when its owner is dropped half-way.
+struct TmpFileGuard(PathBuf);
+
+impl TmpFileGuard {
+    /// Delete it now. A database that was just closed is let go of a moment later, by a task
+    /// that needs its turn, and until then Windows won't delete the file.
+    async fn delete(self) {
+        for _ in 0..100 {
+            match fs::remove_file(&self.0) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                _ => return,
+            }
+        }
+        tracing::warn!("[backup] {} couldn't be deleted", self.0.display());
+    }
+}
+
+impl Drop for TmpFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Settings and conversations are in it: for its owner's eyes.
+fn create_private(path: &Path) -> Result<fs::File, String> {
+    let mut o = fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(path)
+        .map_err(|e| format!("create {}: {e}", path.display()))
+}
+
+/// Before a restore replaces anything: a backup of what is here now, among the others.
+pub async fn write_safety_copy(
+    data_dir: &Path,
+    home: Option<&Path>,
+    backups_dir: &Path,
+    max: u64,
+) -> Result<String, String> {
+    let stamp = chrono::Local::now().format("%Y-%m-%d-%H%M%S");
+    let dest = backups_dir.join(format!("{SAFETY_COPY}-{stamp}.ikbak"));
+    write_backup(data_dir, home, &dest, PathMode::Tokenized, None, max)
+        .await
+        .map(|made| made.path)
+        .map_err(|e| {
+            format!("a backup of what is here now couldn't be made, so nothing was changed: {e}")
+        })
+}
+
+/// What the name of such a copy begins with.
+pub const SAFETY_COPY: &str = "before-restore";
+
+/// [`write_backup`] for a server, with the file's contents if asked for.
 pub async fn export_backup_zip(
     data_dir: &Path,
+    home: Option<&Path>,
     dest: &Path,
     path_mode: PathMode,
     return_bytes: bool,
 ) -> Result<ExportResult, String> {
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("mkdir dest parent: {e}"))?;
-    }
-    let db_path = data_dir.join(LIVE_DB_NAME);
-    let legacy_db_path = data_dir.join("pa.db");
-    let active_db = if db_path.exists() {
-        db_path
-    } else if legacy_db_path.exists() {
-        legacy_db_path
-    } else {
-        return Err(format!("no database found at {}", db_path.display()));
-    };
-
-    let active_db_size = fs::metadata(&active_db).map(|m| m.len()).unwrap_or(0);
-    if active_db_size > MAX_BACKUP_SIZE_BYTES {
-        return Err(format!(
-            "database size ({active_db_size} bytes) exceeds maximum backup limit ({MAX_BACKUP_SIZE_BYTES} bytes)"
-        ));
-    }
-
-    let tmp_id = uuid::Uuid::new_v4().simple();
-    let snapshot = data_dir.join(format!("{LIVE_DB_NAME}.export-{tmp_id}.tmp"));
-    struct TmpFileGuard(PathBuf);
-    impl Drop for TmpFileGuard {
-        fn drop(&mut self) {
-            let _ = fs::remove_file(&self.0);
-        }
-    }
-    let _snapshot_guard = TmpFileGuard(snapshot.clone());
-
-    vacuum_into(&active_db, &snapshot).await?;
-
-    let pkgs = read_installed_pkgs(&snapshot).await.unwrap_or_default();
-    let home_dir_str = current_home_dir();
-    let (export_home, warnings) = match path_mode {
-        PathMode::Raw => (None, Vec::new()),
-        PathMode::Tokenized => {
-            let home = home_dir_str.clone().ok_or("tokenized mode requires HOME")?;
-            let warnings = super::backup_paths::mark_home(&snapshot, &home).await?;
-            (Some(home), warnings)
-        }
-        PathMode::Bundled => {
-            return Err("bundled path mode is not implemented".into());
-        }
-    };
-
-    let warnings_count = warnings.len() as u32;
-    let manifest = BackupManifest::new(path_mode, export_home, false, pkgs.len() as u32, warnings);
-    let manifest_json =
-        serde_json::to_vec_pretty(&manifest).map_err(|e| format!("serialize manifest: {e}"))?;
-    let pkgs_json = serde_json::to_vec_pretty(&pkgs).map_err(|e| format!("serialize pkgs: {e}"))?;
-    let db_bytes = fs::read(&snapshot).map_err(|e| format!("read snapshot: {e}"))?;
-
-    let file = fs::File::create(dest).map_err(|e| format!("create zip: {e}"))?;
-    let mut zip = zip::ZipWriter::new(file);
-    let opts_deflate = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    let opts_stored =
-        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-
-    zip.start_file("manifest.json", opts_deflate)
-        .map_err(|e| e.to_string())?;
-    zip.write_all(&manifest_json).map_err(|e| e.to_string())?;
-
-    zip.start_file("app.db", opts_stored)
-        .map_err(|e| e.to_string())?;
-    zip.write_all(&db_bytes).map_err(|e| e.to_string())?;
-
-    zip.start_file("installed-pkgs.json", opts_deflate)
-        .map_err(|e| e.to_string())?;
-    zip.write_all(&pkgs_json).map_err(|e| e.to_string())?;
-
-    zip.finish().map_err(|e| format!("finish zip: {e}"))?;
-
-    let size_bytes = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
-    let bytes_base64 = if return_bytes {
-        let zip_bytes = fs::read(dest).map_err(|e| format!("read created zip: {e}"))?;
+    let mut made =
+        write_backup(data_dir, home, dest, path_mode, None, MAX_BACKUP_SIZE_BYTES).await?;
+    if return_bytes {
+        let bytes = fs::read(dest).map_err(|e| format!("read created zip: {e}"))?;
         use base64::Engine as _;
-        Some(base64::engine::general_purpose::STANDARD.encode(&zip_bytes))
-    } else {
-        None
-    };
-
-    Ok(ExportResult {
-        path: dest.to_string_lossy().into_owned(),
-        size_bytes,
-        secrets_count: 0,
-        pkg_count: pkgs.len() as u32,
-        path_warnings_count: warnings_count,
-        bytes_base64,
-    })
+        made.bytes_base64 = Some(base64::engine::general_purpose::STANDARD.encode(&bytes));
+    }
+    Ok(made)
 }
 
 pub fn validate_backup_zip(
     zip_path: &Path,
+    max: u64,
 ) -> Result<(BackupManifest, SchemaAction, Vec<PkgEntry>), String> {
     let metadata = fs::metadata(zip_path).map_err(|e| format!("metadata: {e}"))?;
-    if metadata.len() > MAX_BACKUP_SIZE_BYTES {
+    if metadata.len() > max {
         return Err(format!(
             "backup file size ({} bytes) exceeds maximum allowed ({} bytes)",
             metadata.len(),
-            MAX_BACKUP_SIZE_BYTES
+            max
         ));
     }
 
@@ -429,6 +564,7 @@ pub fn validate_backup_zip(
         "ikenga.db",
         "installed-pkgs.json",
         "secrets.age",
+        backup_settings::ENTRY,
     ];
     let mut seen_entries = std::collections::HashSet::new();
 
@@ -457,24 +593,24 @@ pub fn validate_backup_zip(
 
         // 4. Zip bomb check - declared size
         let declared_size = entry.size();
-        if declared_size > MAX_BACKUP_SIZE_BYTES {
+        if declared_size > max {
             return Err(format!(
                 "zip entry `{name}` uncompressed size ({declared_size}) exceeds maximum"
             ));
         }
 
         // 5. Zip bomb check - stream with take(MAX+1) to verify actual decompressed bytes
-        let mut limited = (&mut entry).take(MAX_BACKUP_SIZE_BYTES + 1);
+        let mut limited = (&mut entry).take(max + 1);
         let actual_size = std::io::copy(&mut limited, &mut std::io::sink())
             .map_err(|e| format!("verify entry `{name}`: {e}"))?;
-        if actual_size > MAX_BACKUP_SIZE_BYTES {
+        if actual_size > max {
             return Err(format!(
-                "zip entry `{name}` decompressed size exceeds maximum ({MAX_BACKUP_SIZE_BYTES} bytes)"
+                "zip entry `{name}` decompressed size exceeds maximum ({max} bytes)"
             ));
         }
 
         total_uncompressed += actual_size;
-        if total_uncompressed > 2 * MAX_BACKUP_SIZE_BYTES {
+        if total_uncompressed > 2 * max {
             return Err("total uncompressed backup size exceeds maximum allowed".to_string());
         }
     }
@@ -503,7 +639,7 @@ pub fn validate_backup_zip(
     Ok((manifest, schema_action, pkgs))
 }
 
-pub fn extract_app_db(zip_path: &Path, dest: &Path) -> Result<(), String> {
+pub fn extract_app_db(zip_path: &Path, dest: &Path, max: u64) -> Result<(), String> {
     let file = fs::File::open(zip_path).map_err(|e| format!("open zip: {e}"))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("read zip: {e}"))?;
 
@@ -524,16 +660,178 @@ pub fn extract_app_db(zip_path: &Path, dest: &Path) -> Result<(), String> {
         let _ = fs::remove_file(dest);
     }
     let mut out = fs::File::create(dest).map_err(|e| format!("create staged db: {e}"))?;
-    let mut limited = (&mut entry).take(MAX_BACKUP_SIZE_BYTES + 1);
+    let mut limited = (&mut entry).take(max + 1);
     let copied =
         std::io::copy(&mut limited, &mut out).map_err(|e| format!("write staged db: {e}"))?;
-    if copied > MAX_BACKUP_SIZE_BYTES {
+    if copied > max {
         let _ = fs::remove_file(dest);
         return Err(format!(
-            "zip entry `{db_name}` decompressed size exceeds maximum allowed ({MAX_BACKUP_SIZE_BYTES} bytes)"
+            "zip entry `{db_name}` decompressed size exceeds maximum allowed ({max} bytes)"
         ));
     }
     Ok(())
+}
+
+/// The settings in the archive, as they are in there.
+fn archived_settings(zip_path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let file = fs::File::open(zip_path).map_err(|e| format!("open zip: {e}"))?;
+    let archive = zip::ZipArchive::new(file).map_err(|e| format!("read zip: {e}"))?;
+    let there = archive.file_names().any(|n| n == backup_settings::ENTRY);
+    drop(archive);
+    there
+        .then(|| {
+            read_zip_bytes_limited(zip_path, backup_settings::ENTRY, backup_settings::MAX_BYTES)
+        })
+        .transpose()
+}
+
+/// Whether the paths in this backup move, given what the person chose.
+fn moves(manifest: &BackupManifest, choice: ImportChoice) -> bool {
+    choice
+        .move_home
+        .unwrap_or(manifest.path_mode == PathMode::Tokenized)
+}
+
+/// Make the backup's database one for this computer: sound, and with its paths where they
+/// belong. `db` is a copy that nothing uses yet.
+pub async fn settle_db(
+    db: &Path,
+    manifest: &BackupManifest,
+    choice: ImportChoice,
+    to_home: Option<&str>,
+) -> Result<(), String> {
+    let pool = sqlx::SqlitePool::connect_with(db_at(db, true))
+        .await
+        .map_err(|e| format!("open the backup's database: {e}"))?;
+    let check: Result<String, _> = sqlx::query_scalar("PRAGMA quick_check(1)")
+        .fetch_one(&pool)
+        .await;
+    pool.close().await;
+    match check {
+        Ok(ok) if ok == "ok" => {}
+        Ok(what) => return Err(format!("the backup's database is damaged: {what}")),
+        Err(e) => return Err(format!("the backup's database is damaged: {e}")),
+    }
+    let from = manifest.home_dir.as_deref();
+    if moves(manifest, choice) {
+        let to =
+            to_home.ok_or("your home folder isn't known, so its paths can't be moved there")?;
+        backup_paths::move_home(db, from, to).await?;
+    } else if let (PathMode::Tokenized, Some(from)) = (manifest.path_mode, from) {
+        // Only the marks, back to what they stood for.
+        backup_paths::move_home(db, None, from).await?;
+    }
+    Ok(())
+}
+
+/// The settings a restore would leave. `db` as [`settle_db`] left it.
+pub async fn plan_settings(
+    zip_path: &Path,
+    db: &Path,
+    manifest: &BackupManifest,
+    choice: ImportChoice,
+    home: &Path,
+) -> Result<Option<backup_settings::Planned>, String> {
+    let archived = archived_settings(zip_path)?;
+    let here = tokio::task::spawn_blocking(backup_settings::Here::look)
+        .await
+        .map_err(|e| format!("look for shells: {e}"))?;
+    let to = home.to_string_lossy();
+    let moved =
+        moves(manifest, choice).then(|| Move::new(manifest.home_dir.as_deref(), to.as_ref()));
+    backup_settings::plan(archived.as_deref(), db, moved, home, &here).await
+}
+
+const PREVIEW: &str = "restore-preview-";
+
+/// What the backup would bring. Works on a copy of its database in `scratch`, which is gone
+/// afterwards.
+pub async fn look_into(
+    zip_path: &Path,
+    manifest: &BackupManifest,
+    choice: ImportChoice,
+    scratch: &Path,
+    live_db: &Path,
+    home: Option<&Path>,
+    max: u64,
+) -> Result<Brings, String> {
+    // One that a crash left behind holds everything the backup does.
+    for old in fs::read_dir(scratch).into_iter().flatten().flatten() {
+        if old.file_name().to_string_lossy().starts_with(PREVIEW) {
+            let _ = fs::remove_file(old.path());
+        }
+    }
+    let copy = scratch.join(format!("{PREVIEW}{}.tmp", uuid::Uuid::new_v4().simple()));
+    let guard = TmpFileGuard(copy.clone());
+    let brings = look_at_copy(zip_path, manifest, choice, &copy, live_db, home, max).await;
+    guard.delete().await;
+    brings
+}
+
+async fn look_at_copy(
+    zip_path: &Path,
+    manifest: &BackupManifest,
+    choice: ImportChoice,
+    copy: &Path,
+    live_db: &Path,
+    home: Option<&Path>,
+    max: u64,
+) -> Result<Brings, String> {
+    extract_app_db(zip_path, copy, max)?;
+    let to_home = home.map(|h| h.to_string_lossy().into_owned());
+    settle_db(copy, manifest, choice, to_home.as_deref()).await?;
+    let settings = match home {
+        Some(home) => plan_settings(zip_path, copy, manifest, choice, home)
+            .await?
+            .map(|planned| planned.preview),
+        None => None,
+    };
+    let other_home = match (&manifest.home_dir, &to_home) {
+        (Some(from), Some(to)) => backup_paths::is_other_home(from, to),
+        _ => false,
+    };
+    let now = allowed(live_db).await;
+    let allows = allowed(copy)
+        .await
+        .into_iter()
+        .filter(|a| !now.contains(a))
+        .collect();
+    Ok(Brings {
+        to_home,
+        other_home,
+        settings,
+        allows,
+    })
+}
+
+/// What is allowed in `db`. One without the tables allows nothing.
+async fn allowed(db: &Path) -> Vec<Allowed> {
+    let Ok(pool) = sqlx::SqlitePool::connect_with(db_at(db, true)).await else {
+        return Vec::new();
+    };
+    let mut all = Vec::new();
+    let answers: Result<Option<String>, _> =
+        sqlx::query_scalar("SELECT value FROM settings_kv WHERE key = ?")
+            .bind(super::hook_settings::ANSWER_KEY)
+            .fetch_optional(&pool)
+            .await;
+    if answers.ok().flatten().is_some_and(|v| v.trim() == "true") {
+        all.push(Allowed::Answers);
+    }
+    let packages: Result<Vec<String>, _> = sqlx::query_scalar(
+        "SELECT DISTINCT pkg_id FROM pkg_permissions_granted \
+         WHERE trust_state = 'granted' ORDER BY pkg_id",
+    )
+    .fetch_all(&pool)
+    .await;
+    all.extend(
+        packages
+            .unwrap_or_default()
+            .into_iter()
+            .map(|id| Allowed::Package { id }),
+    );
+    pool.close().await;
+    all
 }
 
 async fn validate_staged_schema(
@@ -580,24 +878,38 @@ async fn validate_staged_schema(
     Ok(())
 }
 
+/// Restore into a running server: the database at once and, only if asked for, the settings of
+/// the person at `home`. Nobody else's are touched: every account has a home and a data
+/// folder of its own.
 pub async fn import_backup_zip(
     data_dir: &Path,
+    home: Option<&Path>,
     db: &crate::db::PaDb,
     zip_path: &Path,
     dry_run: bool,
+    choice: ImportChoice,
 ) -> Result<serde_json::Value, String> {
     static RESTORE_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _lock = RESTORE_MUTEX.lock().await;
 
-    let (manifest, schema_action, pkgs) = validate_backup_zip(zip_path)?;
+    let (manifest, schema_action, pkgs) = validate_backup_zip(zip_path, MAX_BACKUP_SIZE_BYTES)?;
     let size_bytes = fs::metadata(zip_path).map(|m| m.len()).unwrap_or(0);
 
     if dry_run {
+        let brings = match schema_action {
+            SchemaAction::NewerThanApp { .. } => Brings::default(),
+            _ => {
+                let live = data_dir.join(LIVE_DB_NAME);
+                let max = MAX_BACKUP_SIZE_BYTES;
+                look_into(zip_path, &manifest, choice, data_dir, &live, home, max).await?
+            }
+        };
         let preview = ImportPreview {
             manifest,
             size_bytes,
             schema_action,
             pkgs,
+            brings,
         };
         return Ok(serde_json::to_value(preview).map_err(|e| e.to_string())?);
     }
@@ -621,7 +933,7 @@ pub async fn import_backup_zip(
     }
     let _staged_guard = StagedDirGuard(staged_dir.clone());
 
-    extract_app_db(zip_path, &staged_db)?;
+    extract_app_db(zip_path, &staged_db, MAX_BACKUP_SIZE_BYTES)?;
 
     // 1. Verify SQLite integrity & schema of staged db
     {
@@ -706,101 +1018,89 @@ pub async fn import_backup_zip(
         staged_pa_db.close().await;
     }
 
-    // 3. Atomic swap with rollback (Blocker 2)
+    let to_home = home
+        .map(|h| h.to_string_lossy().into_owned())
+        .or_else(current_home_dir);
+    settle_db(&staged_db, &manifest, choice, to_home.as_deref()).await?;
+    let settings = match home.filter(|_| choice.settings) {
+        Some(home) => plan_settings(zip_path, &staged_db, &manifest, choice, home)
+            .await?
+            .filter(|planned| planned.preview.problem.is_none())
+            .map(|planned| planned.document.to_bytes().map(|bytes| (home, bytes)))
+            .transpose()?,
+        None => None,
+    };
+    let settings_aside = settings
+        .as_ref()
+        .and_then(|(home, _)| backup_settings::aside(home));
+
     let live_db = data_dir.join(LIVE_DB_NAME);
-    let prev_db = data_dir.join(format!("{LIVE_DB_NAME}.prev"));
-
-    // Close live pool
-    db.close().await;
-
-    // Remove old .prev files if present
-    let _ = fs::remove_file(&prev_db);
-    for ext in ["-wal", "-shm", "-journal"] {
-        let _ = fs::remove_file(data_dir.join(format!("{LIVE_DB_NAME}.prev{ext}")));
-    }
-
-    // Move live_db -> prev_db
-    if live_db.exists() {
-        fs::rename(&live_db, &prev_db)
-            .map_err(|e| format!("backup live db to .prev failed: {e}"))?;
-    }
-    for ext in ["-wal", "-shm", "-journal"] {
-        let aux = data_dir.join(format!("{LIVE_DB_NAME}{ext}"));
-        let prev_aux = data_dir.join(format!("{LIVE_DB_NAME}.prev{ext}"));
-        if aux.exists() {
-            let _ = fs::rename(&aux, &prev_aux);
+    let safety_copy = match live_db.exists() {
+        true => {
+            let dir = data_dir.join(BACKUPS_DIR);
+            Some(write_safety_copy(data_dir, home, &dir, MAX_BACKUP_SIZE_BYTES).await?)
         }
-    }
+        false => None,
+    };
 
-    // Swap staged -> live
-    if let Err(e) = fs::rename(&staged_db, &live_db) {
-        // Roll back immediately
-        if prev_db.exists() {
-            let _ = fs::rename(&prev_db, &live_db);
-            for ext in ["-wal", "-shm", "-journal"] {
-                let prev_aux = data_dir.join(format!("{LIVE_DB_NAME}.prev{ext}"));
-                let aux = data_dir.join(format!("{LIVE_DB_NAME}{ext}"));
-                if prev_aux.exists() {
-                    let _ = fs::rename(&prev_aux, &aux);
-                }
+    // 3. The swap. Until it is over nobody else can open the database: they would make an empty
+    // one, or write into the one that is on its way out. The files move without an `await`: this
+    // ends at any of them when the one who asked goes away, and `shut` with it.
+    let mut shut = db.shut().await;
+    backup_swap::exchange(data_dir, &staged_db).map_err(|e| {
+            log::error!("[backup] restore: {e:?}");
+            match e {
+                Failed::Undone(e) => format!("Nothing was restored, all is as it was: {e}"),
+                Failed::Stuck(e) => format!(
+                    "Nothing was restored. The database is whole, but at {} until it can be put back: {e}",
+                    backup_swap::ASIDE
+                ),
             }
-        }
-        let _ = db.ensure_pool().await;
-        return Err(format!("swap db: {e}"));
-    }
+        })?;
 
-    // Post-swap: path rewrites and ensure live pool
-    let post_swap_res = async {
+    let opened = async {
         #[cfg(test)]
         if data_dir.join(TEST_POST_SWAP_FAULT_MARKER).exists() {
             return Err("injected post-swap fault".to_string());
         }
-
-        if matches!(manifest.path_mode, PathMode::Tokenized) {
-            if let Some(home) = current_home_dir() {
-                super::backup_paths::move_home(&live_db, manifest.home_dir.as_deref(), &home).await?;
-            }
+        shut.open().await?;
+        // Last: nothing after it can fail and leave the settings of one backup with the
+        // database of another.
+        if let Some((home, bytes)) = &settings {
+            backup_settings::replace(home, bytes, settings_aside.as_deref())?;
         }
-        db.ensure_pool()
-            .await
-            .map_err(|e| format!("reopen live pool: {e}"))?;
         Ok::<(), String>(())
     }
     .await;
 
-    if let Err(e) = post_swap_res {
-        // Roll back on any error after the swap!
-        db.close().await;
-        let _ = fs::remove_file(&live_db);
-        for ext in ["-wal", "-shm", "-journal"] {
-            let _ = fs::remove_file(data_dir.join(format!("{LIVE_DB_NAME}{ext}")));
-        }
-        if prev_db.exists() {
-            let _ = fs::rename(&prev_db, &live_db);
-            for ext in ["-wal", "-shm", "-journal"] {
-                let prev_aux = data_dir.join(format!("{LIVE_DB_NAME}.prev{ext}"));
-                let aux = data_dir.join(format!("{LIVE_DB_NAME}{ext}"));
-                if prev_aux.exists() {
-                    let _ = fs::rename(&prev_aux, &aux);
-                }
+    if let Err(e) = opened {
+        shut.close().await;
+        let off = backup_swap::call_off(data_dir, &staged_db);
+        log::error!("[backup] restore called off: {e}; {off:?}");
+        return Err(match off {
+            Off::AsBefore => {
+                format!("The backup couldn’t be used, so all is as it was before: {e}")
             }
-        }
-        let _ = db.ensure_pool().await;
-        return Err(format!(
-            "restore failed post-swap, rolled back to previous database: {e}"
-        ));
+            Off::NewStays(why) => format!(
+                "The backup is in place, but something went wrong: {e}. It couldn’t be taken out again ({why}). What was there before is kept as {}.",
+                backup_swap::BEFORE
+            ),
+            Off::Stuck(why) => format!(
+                "The backup couldn’t be used: {e}. The database from before is whole, but at {} until it can be put back: {why}",
+                backup_swap::ASIDE
+            ),
+        });
     }
-
-    // Prune .prev files after successful restore
-    let _ = fs::remove_file(&prev_db);
-    for ext in ["-wal", "-shm", "-journal"] {
-        let _ = fs::remove_file(data_dir.join(format!("{LIVE_DB_NAME}.prev{ext}")));
-    }
+    backup_swap::finish(data_dir);
+    drop(shut);
 
     let res = ImportResult {
         staged_at: live_db.to_string_lossy().into_owned(),
         requires_restart: false,
         secrets_staged: false,
+        settings_restored: settings.is_some(),
+        settings_aside: settings_aside.map(|p| p.to_string_lossy().into_owned()),
+        safety_copy,
     };
     Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)
 }

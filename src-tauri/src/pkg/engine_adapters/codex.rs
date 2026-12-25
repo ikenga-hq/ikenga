@@ -243,10 +243,7 @@ impl CodexAdapter {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "tmp".into()),
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
+            uuid::Uuid::new_v4().simple()
         );
         let tmp = parent.join(tmp_name);
         std::fs::write(&tmp, content).with_context(|| format!("write {}", tmp.display()))?;
