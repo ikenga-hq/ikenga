@@ -41,9 +41,13 @@ impl Fix {
     fn as_git_does(&self, args: &[&str]) -> String {
         let index = self.path(".git/index");
         let was = std::fs::read(&index).unwrap();
+        let time = index.metadata().unwrap().modified().unwrap();
         self.git(args);
         let staged = self.staged();
         std::fs::write(&index, was).unwrap();
+        // With its time: by that, git knows of a file changed in the same second as itself.
+        let back = std::fs::File::options().write(true).open(&index).unwrap();
+        back.set_modified(time).unwrap();
         staged
     }
 }
