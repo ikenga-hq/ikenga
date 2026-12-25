@@ -370,6 +370,7 @@ mod tests {
     fn git(at: &Path, args: &[&str]) -> Vec<u8> {
         let out = std::process::Command::new("git")
             .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
+            .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
             .args(args)
             .current_dir(at)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")

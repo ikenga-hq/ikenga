@@ -11,6 +11,7 @@ fn git(at: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
         .args(["-c", "core.autocrlf=false", "-c", "gc.auto=0"])
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(at)
         .output()

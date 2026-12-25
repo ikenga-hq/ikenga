@@ -14,6 +14,8 @@ fn git(at: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .args(["-c", "init.defaultBranch=main", "-c", "core.longpaths=true"])
         .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com"])
+        // Nothing of git's own accord, in a folder that is compared afterwards.
+        .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(crate::test_paths::real(at))
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
