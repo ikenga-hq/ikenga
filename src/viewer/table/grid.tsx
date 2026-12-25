@@ -33,7 +33,9 @@ interface Place {
 	col: number;
 }
 
-const widthOf = (c: Column) => Math.round(Math.max(64, Math.min(340, c.width * 7.5 + 22)));
+/** Of a digit, the widest of what stands in most columns; a day must not be cut. */
+const SIGN = 8;
+const widthOf = (c: Column) => Math.round(Math.max(64, Math.min(340, c.width * SIGN + 24)));
 /** More than fits in the widest column. */
 const DRAWN = 300;
 const oneLine = (text: string) => text.slice(0, DRAWN).replace(/\r?\n|\r/g, ' ↵ ');
@@ -218,7 +220,7 @@ export function Grid({ table, shown, label }: { table: OpenTable; shown: Shown; 
 	const cellId = (p: Place) => `${id}-${p.row}-${p.col}`;
 	const atDrawn = at && at.row >= first && at.row < end && cols.includes(at.col);
 	const text = at ? rowAt(at.row)?.cells[at.col] : undefined;
-	const cut = at && text && (/[\r\n]/.test(text) || text.length * 7 + 20 > widthOf(columns[at.col]));
+	const cut = at && text && (/[\r\n]/.test(text) || text.length * SIGN + 20 > widthOf(columns[at.col]));
 
 	return (
 		<div className="flex min-h-0 flex-1 flex-col">

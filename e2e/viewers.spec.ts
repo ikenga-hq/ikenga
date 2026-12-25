@@ -2,6 +2,7 @@
 
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import { crc32, deflateSync } from 'node:zlib';
 import { expect, type Page, type TestInfo, test } from '@playwright/test';
 import * as XLSX from 'xlsx';
@@ -550,6 +551,17 @@ test('a table is sorted, filtered, looked through by keyboard and copied', async
 	await grid.press('Control+c');
 	const both = 'Release 0\tOkoro, A.\nRelease 1\tOkoro, A.';
 	await expect.poll(copied).toMatchObject({ text: both });
+});
+
+test('a day is not cut off in its column', async ({ page }) => {
+	const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+	await open(page, 'real.xlsx', readFileSync('src/viewer/table/fixtures/real.xlsx'), mime);
+	for (const day of ['2025-12-24', '2025-12-24 18:30', '2024-02-29 00:00', '-1,234.50']) {
+		const cell = page.getByRole('gridcell', { name: day, exact: true });
+		await expect(cell).toBeVisible();
+		expect(await cell.evaluate((e) => e.scrollWidth <= e.clientWidth), day).toBe(true);
+	}
+	await expect(page.getByRole('gridcell', { name: '=D2*2' })).toBeVisible();
 });
 
 test('a table taller than a page can be is reached to its last row', async ({ page }) => {
