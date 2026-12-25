@@ -1679,7 +1679,7 @@ mod tests {
         let e = err(
             &d.router,
             "fs_trash",
-            json!({ "path": format!("{}/../outside/file.txt", s(&d.allowed)) }),
+            json!({ "path": format!("{}/../outside/file.txt", crate::test_paths::typed(&d.allowed)) }),
         )
         .await;
         assert!(e.contains("may not contain `..`"), "{e}");
@@ -3041,7 +3041,12 @@ mod tests {
                 };
                 for e in entries.flatten() {
                     let p = e.path();
-                    out.push(p.strip_prefix(dir).unwrap().to_string_lossy().into_owned());
+                    out.push(
+                        p.strip_prefix(dir)
+                            .unwrap()
+                            .to_string_lossy()
+                            .replace('\\', "/"),
+                    );
                     if e.file_type().unwrap().is_dir() {
                         stack.push(p);
                     }
@@ -4273,6 +4278,8 @@ mod tests {
             }
         }
 
+        // Git status and changes are read in a sandbox that is made for Unix only.
+        #[cfg(unix)]
         #[tokio::test]
         async fn git_status_returns_matching_shape_for_valid_repo() {
             let d = daemon();
@@ -4437,7 +4444,15 @@ mod tests {
 
         std::fs::create_dir_all(d.allowed.join("folder")).unwrap();
         let (status, _, _) = download(&d.router, &s(&d.allowed.join("folder")), false).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // Windows won't open a folder at all, so there it is one that isn't found.
+        assert_eq!(
+            status,
+            if cfg!(windows) {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            }
+        );
 
         let (status, _, _) = download(&d.router, "", false).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);

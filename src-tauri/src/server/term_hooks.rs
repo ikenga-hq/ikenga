@@ -221,7 +221,7 @@ impl TermHooks {
         let hold = Duration::from_secs(GATE_HOLD_SECS);
         // A test builds its router on its own thread, so a thread-local is a
         // per-test knob that cannot leak into a neighbour.
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         let hold = tests::TEST_HOLD.with(|h| h.get()).unwrap_or(hold);
         let dir = data_dir.map(|d| d.join(DIR_NAME));
         // Files from an earlier run carry secrets nothing recognises any more.
@@ -951,6 +951,7 @@ pub(super) fn snapshot_arm(state: &AppState) -> RpcResponse {
     }
 }
 
-#[cfg(test)]
+// The daemon's hooks are `curl` lines for a shell; `pty_spawn` refuses them elsewhere.
+#[cfg(all(test, unix))]
 #[path = "term_hooks_tests.rs"]
 mod tests;

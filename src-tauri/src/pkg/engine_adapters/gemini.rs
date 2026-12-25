@@ -659,8 +659,10 @@ mod tests {
         let path = GeminiAdapter::settings_path().unwrap();
         // Settings file must live under `~/.gemini/`.
         let home_str = std::env::var("HOME").unwrap();
-        let expected_prefix = format!("{home_str}/.gemini/settings.json");
-        assert_eq!(path.display().to_string(), expected_prefix);
+        assert_eq!(
+            path,
+            Path::new(&home_str).join(".gemini").join("settings.json")
+        );
 
         let raw = std::fs::read_to_string(&path).unwrap();
         let v: Value = serde_json::from_str(&raw).unwrap();

@@ -1815,8 +1815,9 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.txt
         };
         assert_eq!(get("GIT_DIR").as_deref(), Some("/sb"));
         assert_eq!(get("GIT_COMMON_DIR").as_deref(), Some("/sb"));
-        assert_eq!(get("GIT_OBJECT_DIRECTORY").as_deref(), Some("/sb/objects"));
-        assert_eq!(get("GIT_INDEX_FILE").as_deref(), Some("/sb/index"));
+        let in_sandbox = |n: &str| Some(Path::new("/sb").join(n).to_string_lossy().into_owned());
+        assert_eq!(get("GIT_OBJECT_DIRECTORY"), in_sandbox("objects"));
+        assert_eq!(get("GIT_INDEX_FILE"), in_sandbox("index"));
         assert_eq!(get("GIT_ALTERNATE_OBJECT_DIRECTORIES").as_deref(), Some(""));
         assert_eq!(get("GIT_CONFIG_COUNT").as_deref(), Some("0"));
         assert_eq!(get("LC_ALL").as_deref(), Some("C"));

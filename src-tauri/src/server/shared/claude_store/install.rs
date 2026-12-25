@@ -3502,7 +3502,10 @@ mod tests {
         // a registry.json written before Phase 3 — no fromCatalog / autoUpdate keys
         let raw = format!(
             r#"{{"schemaVersion":1,"entries":[{{"kind":"skill","name":"x","storePath":"{p}","description":null,"modifiedMs":0,"enabledIn":[],"source":"git","url":"u","ref":null,"version":"sha","canonicalPath":"{p}","managed":true,"installedAt":"t","updatedAt":"t"}}]}}"#,
-            p = store.join("skills/x").to_string_lossy()
+            p = store
+                .join("skills/x")
+                .to_string_lossy()
+                .replace('\\', "\\\\")
         );
         std::fs::write(registry::registry_path(&store), raw).unwrap();
         let rf = registry::load(&store);

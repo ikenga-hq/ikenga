@@ -100,6 +100,8 @@ mod iyke;
 pub mod notifications;
 #[cfg(feature = "desktop")]
 mod pkg_content;
+#[cfg(test)]
+mod test_paths;
 #[cfg(feature = "desktop")]
 mod viewer_server;
 // Multi-window substrate (plans/multi-window): the G-WINDOW-MODEL contract
