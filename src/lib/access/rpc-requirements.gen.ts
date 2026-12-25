@@ -89,6 +89,7 @@ export const RPC_REQUIREMENTS: Readonly<Record<string, ArmRequirement>> = {
 	changes_file: { caps: ['files'], class: 'shared' },
 	changes_history: { caps: ['files'], class: 'shared' },
 	changes_last_by: { caps: ['files'], class: 'shared' },
+	changes_leave_interrupted: { caps: ['files', 'dispatch'], class: 'shared' },
 	changes_restore: { caps: ['files', 'dispatch'], class: 'shared' },
 	changes_restore_version: { caps: ['files', 'dispatch'], class: 'shared' },
 	changes_revert: { caps: ['files', 'dispatch'], class: 'shared' },

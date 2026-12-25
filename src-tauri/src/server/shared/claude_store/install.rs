@@ -190,7 +190,11 @@ fn desktop_limit(class: SpawnClass) -> Option<std::time::Duration> {
 }
 
 fn run(cmd: &str, args: &[&str], cwd: Option<&Path>) -> Result<std::process::Output, String> {
-    let mut c = SpawnSpec::new(cmd);
+    let program = match cmd {
+        "git" => super::super::git::program_anywhere(),
+        _ => cmd.into(),
+    };
+    let mut c = SpawnSpec::new(program);
     // Daemon policy: the principal's environment minus the host's, before any
     // other `.env()` (a no-op on the desktop).
     remote::apply_env(&mut c);

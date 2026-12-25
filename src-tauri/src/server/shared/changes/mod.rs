@@ -58,6 +58,8 @@ pub mod commit;
 pub mod copies;
 pub mod page_copy;
 mod disk;
+#[cfg(windows)]
+mod held;
 mod parts;
 pub mod history;
 pub mod member_commit;
@@ -67,6 +69,14 @@ mod write;
 
 #[cfg(test)]
 mod seeing_tests;
+#[cfg(test)]
+mod staging_tests;
+#[cfg(test)]
+mod commit_tests;
+#[cfg(test)]
+mod revert_tests;
+#[cfg(all(test, windows))]
+mod undo_tests;
 #[cfg(all(test, unix))]
 mod tests;
 
@@ -77,7 +87,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use serde::{Deserialize, Serialize};
 
 pub use read::{commits_since, file, show, view};
-pub use write::{restore, revert, stage, start_tracking};
+pub use write::{leave_interrupted, restore, revert, stage, start_tracking};
 
 /// A path check: `Ok` when the path may be touched.
 pub type Check = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
@@ -138,20 +148,6 @@ pub(super) fn refuse_path(code: &'static str, path: &str, message: impl Into<Str
     })
 }
 
-/// Why nothing can be changed from here, only looked at. The window says it in words.
-pub const LOOK_ONLY: Option<&str> = if cfg!(windows) { Some("windows") } else { None };
-
-/// Before anything that writes to a repository or puts a version back.
-pub(super) fn may_write() -> Result<(), Fail> {
-    match LOOK_ONLY {
-        None => Ok(()),
-        Some(_) => Err(refuse(
-            "lookOnly",
-            "Ikenga can only show changes on Windows so far. Use git in a terminal for this.",
-        )),
-    }
-}
-
 /// Who a change is known to be by: a session whose hooks reported it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "camelCase")]
@@ -210,7 +206,7 @@ pub struct ChangedFile {
     pub opaque: Option<&'static str>,
     /// Why nothing can be done to it here: `filter` | `submodule` |
     /// `repository` | `conflict` | `name` | `changing` (being written right now) |
-    /// `held` (another program lets nobody read it).
+    /// `held` (another program lets nobody read it) | `link` (on Windows).
     pub lock: Option<&'static str>,
     /// Single parts can be ticked and reverted.
     pub by_part: bool,
@@ -223,9 +219,6 @@ pub struct ChangesView {
     /// `ready` | `untracked` (no git here) | `inside` (part of a larger one) |
     /// `unsupported` (Windows: a network folder, or WSL's) | `noGit` (not installed).
     pub state: &'static str,
-    /// [`LOOK_ONLY`].
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub look_only: Option<&'static str>,
     pub branch: Option<String>,
     pub detached: bool,
     /// `None` before the first commit.
@@ -234,11 +227,16 @@ pub struct ChangesView {
     pub blocked: Option<&'static str>,
     /// Git knows a name and an email to commit with.
     pub identity: bool,
+    /// A commit runs something of the project's or the person's.
+    pub hooks: bool,
     /// Another git command holds the index.
     pub locked: bool,
     pub files: Vec<ChangedFile>,
     /// Fingerprint of everything staged. A commit must name it.
     pub staged: String,
+    /// A revert broke off in the middle of a file (on Windows).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interrupted: Option<copies::Interrupted>,
     /// A commit is running, or the last one's outcome was not collected yet.
     pub committing: Option<String>,
 }
@@ -329,6 +327,12 @@ pub(super) async fn hold(root: &Path) -> tokio::sync::OwnedMutexGuard<()> {
         .or_default()
         .clone();
     m.lock_owned().await
+}
+
+/// Whether something is being written to this project right now, by this Ikenga.
+pub(super) fn is_busy(root: &Path) -> bool {
+    let all = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
+    all.get(root).is_some_and(|m| m.try_lock().is_err())
 }
 
 /// Turn the outcome of a write into a reply that carries the present state, so

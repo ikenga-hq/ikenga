@@ -6428,7 +6428,17 @@ export interface ChangedFile {
 	opaque: 'binary' | 'large' | null;
 	/** `changing`: it is being written right now. `held`: another program lets
 	 *  nobody read it. */
-	lock: 'filter' | 'submodule' | 'repository' | 'conflict' | 'name' | 'changing' | 'held' | null;
+	lock:
+		| 'filter'
+		| 'submodule'
+		| 'repository'
+		| 'conflict'
+		| 'name'
+		| 'changing'
+		| 'held'
+		/** On Windows. */
+		| 'link'
+		| null;
 	byPart: boolean;
 	parts: ChangePart[];
 }
@@ -6436,13 +6446,15 @@ export interface ChangedFile {
 export interface ChangesView {
 	/** `unsupported`: in a network folder or WSL, on Windows. */
 	state: 'ready' | 'untracked' | 'inside' | 'unsupported' | 'noGit';
-	/** Why nothing can be changed from here. */
-	lookOnly?: 'windows';
+	/** A revert broke off in the middle of a file: its copy, to put back. */
+	interrupted?: { id: string; at: number; files: string[] };
 	branch: string | null;
 	detached: boolean;
 	head: string | null;
 	blocked: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'conflict' | null;
 	identity: boolean;
+	/** A commit runs something of the project's or the person's. */
+	hooks?: boolean;
 	locked: boolean;
 	files: ChangedFile[];
 	staged: string;
@@ -6485,10 +6497,14 @@ export interface CommitRequest {
 export interface CommitProgress {
 	id: string;
 	state: 'running' | 'committed' | 'failed' | 'stopped' | 'timedOut';
-	/** `unsure`: it may have been made after all. */
-	reason: 'check' | 'signing' | 'moved' | 'git' | 'unsure' | null;
+	/** `unsure`: it may have been made after all. `locked`: see `lock`. */
+	reason: 'check' | 'signing' | 'moved' | 'git' | 'locked' | 'unsure' | null;
+	/** A lock of git's that is there after a commit that wasn't made. */
+	lock: string | null;
 	output: string;
 	seconds: number;
+	/** Seconds since something was last printed, while it runs. */
+	quiet: number;
 	oid: string | null;
 	files: number;
 	changedByHook: string[];
@@ -6523,7 +6539,7 @@ export interface SavedCopy {
 	at: number;
 	/** `overtaken`: it was written while a revert was replacing it. `swapped`: a
 	 *  page that was in use, from the studio. */
-	why: 'revert' | 'staged' | 'overtaken' | 'swapped' | 'restored';
+	why: 'revert' | 'staged' | 'overtaken' | 'swapped' | 'restored' | 'undo' | 'interrupted';
 	who: ChangeWho[];
 	files: string[];
 	/** Space it takes on disk. */
@@ -6557,8 +6573,6 @@ export interface FileVersion {
 export interface FileHistory {
 	/** `inside`: the project is a folder of a larger repository. */
 	repo: 'yes' | 'none' | 'inside';
-	/** Why no version can be put back. */
-	lookOnly?: 'windows';
 	/** Newest first. */
 	versions: FileVersion[];
 	more: boolean;
@@ -6616,6 +6630,9 @@ export const changesRevert = (root: string, items: ChangeItem[]) =>
 	invoke<ChangesReply>('changes_revert', { root, items });
 export const changesRestore = (root: string, copy: string) =>
 	invoke<ChangesReply>('changes_restore', { root, copy });
+/** Keep the files as a revert that broke off left them, and don't ask again. */
+export const changesLeaveInterrupted = (root: string, copy: string) =>
+	invoke<ChangesReply>('changes_leave_interrupted', { root, copy });
 export const changesStartTracking = (root: string) =>
 	invoke<ChangesReply>('changes_start_tracking', { root });
 /** Who a commit in a shared project says made it. `email` may be empty. */

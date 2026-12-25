@@ -5,8 +5,10 @@
 //! arm (WP-19 slice 6, which admits only paths inside its fs allowlist and
 //! outside its own state).
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -304,6 +306,71 @@ pub(crate) struct GitOut {
     pub(crate) stderr: String,
 }
 
+/// Which git is started for something in the project `within` is in. On Windows by its whole path, from the folders
+/// of `PATH`: none that depends on where one is, none on another computer, and none that is
+/// really in the project, however it is written. If there is none, a place that can't have one,
+/// so that nobody looks for it by name: it is then said that git isn't installed.
+pub(crate) fn program(within: &Path) -> PathBuf {
+    if !cfg!(windows) {
+        return "git".into();
+    }
+    let has_git = |d: &&Path| std::fs::symlink_metadata(d.join(".git")).is_ok();
+    let root = within.ancestors().find(has_git).unwrap_or(within);
+    static FOUND: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> = LazyLock::new(Default::default);
+    let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(git) = found.get(root).filter(|p| p.is_file()) {
+        return git.clone();
+    }
+    let git = program_in(
+        path_dirs(),
+        Some(root),
+        crate::platform::home_dir().as_deref(),
+    );
+    match git {
+        Some(git) => {
+            found.insert(root.to_path_buf(), git.clone());
+            git
+        }
+        None => no_program(),
+    }
+}
+
+/// [`program`] for what isn't done in a project.
+pub(crate) fn program_anywhere() -> PathBuf {
+    match cfg!(windows) {
+        true => program_in(path_dirs(), None, None).unwrap_or_else(no_program),
+        false => "git".into(),
+    }
+}
+
+fn path_dirs() -> impl Iterator<Item = PathBuf> {
+    std::env::split_paths(crate::runtime::augmented_path())
+}
+
+fn no_program() -> PathBuf {
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    Path::new(&windows).join("no git found").join("git.exe")
+}
+
+fn program_in(
+    dirs: impl Iterator<Item = PathBuf>,
+    root: Option<&Path>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    // Windows takes any case for the same, so all is compared in one.
+    let real = |p: &Path| {
+        let p = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        PathBuf::from(p.to_string_lossy().to_lowercase())
+    };
+    // Who opens their whole home as a project has their own programs in it.
+    let root = root.map(real);
+    let root = root.filter(|r| !home.is_some_and(|h| real(h).starts_with(r)));
+    dirs.filter(|d| d.is_absolute())
+        .map(|d| d.join("git.exe"))
+        .filter(|p| !leads_away(p, Path::new("")) && p.is_file())
+        .find(|p| !root.as_ref().is_some_and(|r| real(p).starts_with(r)))
+}
+
 /// The `-c` pairs and env every hardened invocation shares. `git_dir` is the
 /// private sandbox git directory (see [`GitSandbox`]), never the repository's
 /// own: the repo's config is not read at all.
@@ -314,7 +381,7 @@ pub(crate) fn hardened_spec(
 ) -> crate::executor::SpawnSpec {
     use crate::executor::SpawnSpec;
     let (root, git_dir) = (&win_path::for_git(root), &win_path::for_git(git_dir));
-    let mut spec = SpawnSpec::new("git");
+    let mut spec = SpawnSpec::new(program(root));
     spec.current_dir(root);
     spec.env("GIT_CONFIG_NOSYSTEM", "1");
     spec.env("GIT_CONFIG_GLOBAL", "/dev/null");
@@ -1174,7 +1241,7 @@ pub(crate) async fn open_sandbox(
     // git parse that one file and nothing else, and parsing runs no program.
     let raw_config = match &paths.config {
         Some(cfg) => {
-            let mut spec = crate::executor::SpawnSpec::new("git");
+            let mut spec = crate::executor::SpawnSpec::new(program(&paths.objects));
             spec.current_dir(&sandbox.dir);
             spec.env("GIT_CONFIG_NOSYSTEM", "1");
             spec.env("GIT_CONFIG_GLOBAL", "/dev/null");
@@ -1627,7 +1694,7 @@ pub async fn ignores(dir: &Path, path: &Path) -> Result<Option<bool>, String> {
             .await
             .map_err(|e| e.to_string())??;
     }
-    let mut spec = crate::executor::SpawnSpec::new("git");
+    let mut spec = crate::executor::SpawnSpec::new(program(dir));
     spec.current_dir(dir);
     spec.env("GIT_OPTIONAL_LOCKS", "0");
     spec.env("GIT_TERMINAL_PROMPT", "0");

@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::read::{is_oid, Repo, Snapshot};
-use super::write::{blocked_words, IndexLock};
+use super::write::{blocked_words, in_use_by_git, lock_name, IndexLock};
+use super::super::win_path;
 use super::*;
 use crate::executor::{PipedOpts, SpawnSpec, StdioMode};
 
@@ -58,11 +59,16 @@ pub struct Progress {
     /// `running` | `committed` | `failed` | `stopped` | `timedOut`.
     pub state: &'static str,
     /// For `failed`: `check` (a hook said no) | `signing` | `moved` | `git` |
-    /// `unsure` (it may have been made after all).
+    /// `locked` ([`Self::lock`]) | `unsure` (it may have been made after all).
     pub reason: Option<&'static str>,
+    /// A lock of git's that is there after a commit that wasn't made: another git is at it, or
+    /// this one was ended just then. Named, never deleted.
+    pub lock: Option<String>,
     /// What the hooks and git printed.
     pub output: String,
     pub seconds: u64,
+    /// Seconds since something was last printed, while it runs.
+    pub quiet: u64,
     pub oid: Option<String>,
     pub files: u32,
     /// Files a hook changed in the commit.
@@ -78,6 +84,8 @@ struct Run {
     files: u32,
     started: Instant,
     output: Mutex<Vec<u8>>,
+    /// When something was last printed.
+    heard: Mutex<Instant>,
     stop: tokio::sync::Notify,
     stopping: AtomicBool,
     end: Mutex<Option<End>>,
@@ -91,6 +99,7 @@ struct End {
     changed_by_hook: Vec<String>,
     seconds: u64,
     note: Option<String>,
+    lock: Option<String>,
 }
 
 impl Run {
@@ -113,10 +122,17 @@ impl Run {
             id: self.id.clone(),
             state: end.as_ref().map_or("running", |e| e.state),
             reason: end.as_ref().and_then(|e| e.reason),
+            lock: end.as_ref().and_then(|e| e.lock.clone()),
             output,
             seconds: end
                 .as_ref()
                 .map_or(self.started.elapsed().as_secs(), |e| e.seconds),
+            quiet: match end {
+                Some(_) => 0,
+                None => (self.heard.lock().unwrap_or_else(|e| e.into_inner()))
+                    .elapsed()
+                    .as_secs(),
+            },
             oid: end.as_ref().and_then(|e| e.oid.clone()),
             files: self.files,
             changed_by_hook: end.map(|e| e.changed_by_hook).unwrap_or_default(),
@@ -148,6 +164,7 @@ pub(super) fn known(root: &Path, member: &str, message: &str, files: u32, oid: S
         files,
         started: Instant::now(),
         output: Default::default(),
+        heard: Mutex::new(Instant::now()),
         stop: tokio::sync::Notify::new(),
         stopping: AtomicBool::new(false),
         end: Mutex::new(Some(End {
@@ -157,6 +174,7 @@ pub(super) fn known(root: &Path, member: &str, message: &str, files: u32, oid: S
             changed_by_hook: Vec::new(),
             seconds: 0,
             note: None,
+            lock: None,
         })),
     });
     RUNS.lock()
@@ -296,6 +314,7 @@ async fn start_inner(place: &Place, req: &CommitRequest, limit: Duration) -> Res
         files,
         started: Instant::now(),
         output: Default::default(),
+        heard: Mutex::new(Instant::now()),
         stop: tokio::sync::Notify::new(),
         stopping: AtomicBool::new(false),
         end: Mutex::new(None),
@@ -357,6 +376,7 @@ fn failed(reason: &'static str) -> End {
         changed_by_hook: Vec::new(),
         seconds: 0,
         note: None,
+        lock: None,
     }
 }
 
@@ -371,12 +391,68 @@ struct Job {
     limit: Duration,
 }
 
+/// What git holds for the instant it moves `branch`, if that is there.
+fn lock_of_the_branch(git_dir: &Path, branch: &str) -> Option<PathBuf> {
+    // A second work tree has its own `HEAD`, and the branches with the first.
+    let common = std::fs::read_to_string(git_dir.join("commondir"));
+    let common = git_dir.join(common.unwrap_or_default().trim());
+    let locks = [
+        git_dir.join("HEAD.lock"),
+        common.join("refs/heads").join(format!("{branch}.lock")),
+    ];
+    (locks.into_iter()).find(|l| std::fs::symlink_metadata(l).is_ok())
+}
+
+/// What asks for the passphrase of a key. Git's own shell on Windows sets it, but here there is
+/// none, and `ssh-keygen` would ask in a console nobody sees. `has`: whether the person has a
+/// variable set; what they have is left as it is.
+pub(super) fn asking(has: impl Fn(&str) -> bool, gits_own: Option<PathBuf>) -> Vec<(&'static str, PathBuf)> {
+    let mut set = Vec::new();
+    if !has("SSH_ASKPASS") {
+        match gits_own {
+            Some(ask) => set.push(("SSH_ASKPASS", ask)),
+            None => return set,
+        }
+    }
+    // Without a terminal and without this it isn't used, theirs neither.
+    if !has("SSH_ASKPASS_REQUIRE") && !has("DISPLAY") {
+        set.push(("SSH_ASKPASS_REQUIRE", "force".into()));
+    }
+    set
+}
+
+/// The window for a passphrase that comes with git for Windows.
+pub(super) async fn gits_own_asking(root: &Path) -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(ask) = ASKS.lock().unwrap().get(root) {
+        return Some(ask.clone());
+    }
+    let mut spec = persons_git(root);
+    spec.arg("--exec-path");
+    let out = super::super::git::run_fed(spec, None, 4096, 5).await.ok()?;
+    let core = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim_end());
+    let program = core.parent()?.parent()?.join("bin/git-askpass.exe");
+    // The script needs git's own ssh, the program doesn't.
+    [program, core.join("git-gui--askpass")]
+        .into_iter()
+        .find(|p| p.is_absolute() && p.is_file())
+}
+
+/// What asks instead in a test, where nobody can answer a window.
+#[cfg(test)]
+pub(super) static ASKS: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> =
+    LazyLock::new(Default::default);
+
 /// Git's own variables would point it at another repository or index.
 pub(super) fn persons_git(root: &Path) -> SpawnSpec {
-    let mut spec = SpawnSpec::new("git");
-    spec.env_clear().current_dir(root);
+    let mut spec = SpawnSpec::new(super::super::git::program(root));
+    spec.env_clear().current_dir(win_path::for_git(root));
     for (k, v) in super::super::chi_exec::scrubbed_env(std::env::vars_os()) {
-        let name = k.to_string_lossy();
+        // Windows takes a name in any case for the same.
+        let name = match cfg!(windows) {
+            true => k.to_string_lossy().to_uppercase(),
+            false => k.to_string_lossy().into_owned(),
+        };
         let who = name.starts_with("GIT_AUTHOR_")
             || name.starts_with("GIT_COMMITTER_")
             || name.starts_with("GIT_CONFIG_")
@@ -388,7 +464,7 @@ pub(super) fn persons_git(root: &Path) -> SpawnSpec {
     spec.env("PATH", crate::runtime::augmented_path())
         .env("GIT_TERMINAL_PROMPT", "0");
     if let Some(up) = root.parent() {
-        spec.env("GIT_CEILING_DIRECTORIES", up);
+        spec.env("GIT_CEILING_DIRECTORIES", win_path::for_git(up));
     }
     spec
 }
@@ -400,21 +476,12 @@ async fn keep_tail(from: Option<impl AsyncRead + Unpin>, run: Arc<Run>) {
         if n == 0 {
             break;
         }
+        *run.heard.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         let mut out = run.output.lock().unwrap_or_else(|e| e.into_inner());
         out.extend_from_slice(&buf[..n]);
         if out.len() > OUTPUT_KEEP * 2 {
             let cut = out.len() - OUTPUT_KEEP;
             out.drain(..cut);
-        }
-    }
-}
-
-#[cfg(unix)]
-fn signal(pid: Option<u32>, sig: libc::c_int) {
-    if let Some(pid) = pid {
-        // It leads its own group: its hooks end with it.
-        unsafe {
-            libc::kill(-(pid as libc::pid_t), sig);
         }
     }
 }
@@ -440,7 +507,13 @@ impl Job {
         }
         let index = self.repo.index_path();
         let mut spec = persons_git(&self.place.root);
-        spec.env("GIT_INDEX_FILE", &index);
+        spec.env("GIT_INDEX_FILE", win_path::for_git(&index));
+        if cfg!(windows) {
+            let has = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+            for (k, v) in asking(has, gits_own_asking(&self.place.root).await) {
+                spec.env(k, v);
+            }
+        }
         // Nothing of ours should start a clean-up in the background.
         spec.args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
             .args(["commit", "--quiet", "--no-status", "--file=-"]);
@@ -453,11 +526,9 @@ impl Job {
             detached: false,
             new_process_group: true,
         };
-        let mut child = crate::executor::current()
-            .spawn_piped(spec, opts)
+        let (mut child, tree) = crate::executor::current()
+            .spawn_tree(spec, opts)
             .map_err(|e| format!("git could not be started: {e}"))?;
-        #[cfg(unix)]
-        let pid = child.id();
         if let Some(mut to) = child.stdin.take() {
             let _ = to.write_all(self.run.message.as_bytes()).await;
             let _ = to.write_all(b"\n").await;
@@ -476,18 +547,24 @@ impl Job {
         let status = match status {
             Some(s) => s,
             None => {
-                #[cfg(unix)]
-                signal(pid, libc::SIGTERM);
-                let asked = tokio::time::timeout(STOP_GRACE, child.wait()).await;
-                #[cfg(unix)]
-                signal(pid, libc::SIGKILL);
-                match asked {
-                    Ok(s) => s,
-                    Err(_) => {
+                let asked = match tree.ask() {
+                    true => tokio::time::timeout(STOP_GRACE, child.wait()).await.ok(),
+                    false => None,
+                };
+                tree.end();
+                let status = match asked {
+                    Some(s) => s,
+                    None => {
                         let _ = child.start_kill();
                         child.wait().await
                     }
+                };
+                // Its hooks are gone as well before anything is said or looked at.
+                let until = Instant::now() + DRAIN_GRACE;
+                while !tree.is_empty() && Instant::now() < until {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
                 }
+                status
             }
         }
         .map_err(|e| format!("waiting for git: {e}"))?;
@@ -515,10 +592,13 @@ impl Job {
             let output =
                 String::from_utf8_lossy(&self.run.output.lock().unwrap_or_else(|e| e.into_inner()))
                     .into_owned();
+            let lock = lock_of_the_branch(&self.repo.git_dir, &self.branch)
+                .map(|l| lock_name(&self.repo.git_dir, &l));
             if self.run.stopping.load(Ordering::SeqCst) {
                 return Ok(End {
                     state: "stopped",
                     reason: None,
+                    lock,
                     ..failed("git")
                 });
             }
@@ -526,11 +606,18 @@ impl Job {
                 return Ok(End {
                     state: "timedOut",
                     reason: None,
+                    lock,
                     ..failed("git")
                 });
             }
             if status.success() {
                 return Err("git said it committed, but the commit can’t be found".into());
+            }
+            if lock.is_some() {
+                return Ok(End {
+                    lock,
+                    ..failed("locked")
+                });
             }
             return Ok(failed(self.why(&output).await));
         };
@@ -554,6 +641,7 @@ impl Job {
             changed_by_hook,
             seconds: 0,
             note,
+            lock: None,
         })
     }
 
@@ -629,27 +717,21 @@ impl Job {
             "gpg failed",
             "Couldn't sign",
             "Couldn't load public key",
+            // Of `ssh-keygen`, whose words git passes on.
+            "Load key ",
         ]) {
             return "signing";
         }
-        if self.has_hooks().await {
+        let asked = self.repo.asked().await;
+        // Said once the hooks are through, for a signature as for a disk that is full.
+        if says(&["failed to write commit object"]) && asked.as_ref().is_ok_and(|a| a.signs) {
+            return "signing";
+        }
+        if asked.is_ok_and(|a| a.hooks) {
             "check"
         } else {
             "git"
         }
-    }
-
-    async fn has_hooks(&self) -> bool {
-        let mut spec = persons_git(&self.place.root);
-        spec.args(["rev-parse", "--git-path", "hooks"]);
-        let Ok(out) = super::super::git::run_fed(spec, None, 4096, 5).await else {
-            return false;
-        };
-        let dir = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
-        let dir = self.place.root.join(dir);
-        ["pre-commit", "prepare-commit-msg", "commit-msg"]
-            .iter()
-            .any(|h| dir.join(h).exists())
     }
 
     /// What hooks staged in the commit's index, staged in the real one too,
@@ -852,7 +934,12 @@ async fn undo_inner(place: &Place, oid: &str) -> Result<Reply, Fail> {
         ],
         _ => return Err(refuse("merge", "It’s a merge, so it can’t be undone here.")),
     };
-    real(args).await?.ok_or_else(moved_since)?;
+    if real(args).await?.is_none() {
+        return Err(match lock_of_the_branch(&git_dir, &branch) {
+            Some(l) => refuse("locked", in_use_by_git(&git_dir, &l)),
+            None => moved_since(),
+        });
+    }
     Ok(Reply {
         message: Some(message),
         ..Default::default()

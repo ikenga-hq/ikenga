@@ -34,9 +34,6 @@ pub struct FileVersion {
 pub struct FileHistory {
     /// `yes`, `none`, or `inside`: a folder of a larger repository.
     pub repo: &'static str,
-    /// Why no version can be put back ([`LOOK_ONLY`]).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub look_only: Option<&'static str>,
     /// Newest first.
     pub versions: Vec<FileVersion>,
     pub more: bool,
@@ -132,7 +129,6 @@ pub async fn of(place: &Place, path: &str, skip: usize) -> Result<FileHistory, S
 async fn commits(place: &Place, path: &str, skip: usize) -> Result<FileHistory, String> {
     let mut h = FileHistory {
         repo: "yes",
-        look_only: LOOK_ONLY,
         versions: Vec::new(),
         more: false,
         uncommitted: false,

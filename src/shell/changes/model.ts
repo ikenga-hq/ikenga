@@ -41,6 +41,7 @@ function factOf(file: ChangedFile, parts: ChangePart[] | null): string {
 	if (file.kind === 'conflict') return 'conflict';
 	if (file.lock === 'changing') return 'being written';
 	if (file.lock === 'held') return 'in use';
+	if (file.lock === 'link') return 'link';
 	const of = parts ?? file.parts;
 	const lines = file.opaque
 		? file.opaque
@@ -104,9 +105,10 @@ export function groupsOf(
 	});
 }
 
-/** Where the host can read changes and not make any. */
-export const LOOK_ONLY =
-	'On Windows, Ikenga can only show changes for now. To stage, commit or revert, use git in a terminal.';
+/** A hook that prints nothing for so long may be waiting for the person. */
+export const QUIET_S = 20;
+export const QUIET =
+	'Nothing printed for a while. A program may be asking something in a window of its own.';
 
 /** Why a file can't be ticked or reverted here. */
 export function lockWords(file: ChangedFile): string | null {
@@ -123,6 +125,8 @@ export function lockWords(file: ChangedFile): string | null {
 			return 'Still being written. It can be ticked or reverted once that stops.';
 		case 'held':
 			return 'Open in another program, which lets nothing else read it. Close it there to see its lines.';
+		case 'link':
+			return 'A link. Stage or revert it in a terminal.';
 		case 'name':
 			return 'Its name can’t be handled here.';
 		default:
@@ -214,11 +218,15 @@ export function blockedWords(why: NonNullable<ChangesView['blocked']>): string {
 /** What a commit that didn't happen says. */
 export function failureWords(p: CommitProgress): { title: string; body: string } {
 	const kept = 'Your ticks and message are kept.';
-	if (p.state === 'stopped') return { title: 'Stopped. Nothing was committed', body: kept };
+	const lock = p.lock ? ` If no other git is running, delete the file ${p.lock}.` : '';
+	if (p.state === 'stopped') {
+		const during = lock && ` It was stopped while git was writing.${lock}`;
+		return { title: 'Stopped. Nothing was committed', body: `${kept}${during}` };
+	}
 	if (p.state === 'timedOut') {
 		return {
 			title: 'Nothing was committed',
-			body: `The project’s own check took more than 30 minutes, so it was stopped. ${kept}`,
+			body: `The project’s own check took more than 30 minutes, so it was stopped. ${kept}${lock}`,
 		};
 	}
 	if (p.reason === 'unsure') {
@@ -229,8 +237,10 @@ export function failureWords(p: CommitProgress): { title: string; body: string }
 	}
 	const why = {
 		check: 'The project’s own check failed.',
-		signing: 'Git couldn’t sign the commit.',
+		signing:
+			'Git couldn’t sign the commit. If your key has a passphrase and nothing asked for it, add the key to your agent or commit in a terminal.',
 		moved: 'Someone else committed at the same moment. Look at what’s left, then commit again.',
+		locked: `Another git command is using this project, or one was cut short.${lock}`,
 		git: 'Git couldn’t make the commit.',
 	}[p.reason ?? 'git'];
 	return { title: 'Nothing was committed', body: `${why} ${kept}` };

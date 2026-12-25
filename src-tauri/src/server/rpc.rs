@@ -1054,6 +1054,9 @@ async fn serve(
         "changes_stage" => rpc_changes::stage(&state, ctx.as_ref(), &payload.args).await,
         "changes_revert" => rpc_changes::revert(&state, ctx.as_ref(), &payload.args).await,
         "changes_restore" => rpc_changes::restore(&state, ctx.as_ref(), &payload.args).await,
+        "changes_leave_interrupted" => {
+            rpc_changes::leave_interrupted(&state, &payload.args).await
+        }
         "changes_restore_version" => {
             rpc_changes::restore_version(&state, ctx.as_ref(), &payload.args).await
         }

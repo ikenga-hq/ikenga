@@ -263,6 +263,8 @@ const COPY_WHY: Record<SavedCopy['why'], string> = {
 	overtaken: 'Saved when something newer replaced it',
 	swapped: 'Saved before another version took its place',
 	restored: 'Saved before an earlier version was restored',
+	undo: 'Saved during an undo that didn’t finish',
+	interrupted: 'Left by a revert that was interrupted',
 };
 
 const ICON = { now: HardDrive, edit: Save, commit: GitCommitHorizontal, copy: Archive };
@@ -583,7 +585,6 @@ function Detail({
 				file={file}
 				path={path}
 				print={disk.data?.print ?? null}
-				lookOnly={latest.lookOnly !== undefined}
 				onTold={onTold}
 			>
 				{!only && row.kind !== 'now' ? (

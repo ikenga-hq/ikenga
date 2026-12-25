@@ -10,7 +10,7 @@ use super::history::{Contents, Which};
 use super::*;
 
 /// The person's git, in `at`.
-fn git(at: &Path, args: &[&str]) -> String {
+pub(super) fn git(at: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .args(["-c", "init.defaultBranch=main", "-c", "core.longpaths=true"])
         .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com"])
@@ -30,13 +30,13 @@ fn git(at: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim_end().to_string()
 }
 
-struct Fix {
-    tmp: tempfile::TempDir,
-    place: Place,
+pub(super) struct Fix {
+    pub tmp: tempfile::TempDir,
+    pub place: Place,
 }
 
 impl Fix {
-    fn new(files: &[(&str, &str)]) -> Fix {
+    pub fn new(files: &[(&str, &str)]) -> Fix {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         // As the app hands it over: on Windows in its long form.
@@ -53,6 +53,9 @@ impl Fix {
             },
         };
         f.git(&["init", "-q"]);
+        // The test's own git doesn't read this computer's settings, and Ikenga does: so the
+        // project says itself what most tests go by.
+        f.git(&["config", "core.autocrlf", "false"]);
         for (p, t) in files {
             f.write(p, t);
         }
@@ -61,22 +64,22 @@ impl Fix {
         f
     }
 
-    fn git(&self, args: &[&str]) -> String {
+    pub fn git(&self, args: &[&str]) -> String {
         git(&self.place.root, args)
     }
-    fn path(&self, p: &str) -> PathBuf {
+    pub fn path(&self, p: &str) -> PathBuf {
         self.place.root.join(p)
     }
-    fn write(&self, p: &str, t: &str) {
+    pub fn write(&self, p: &str, t: &str) {
         let at = self.path(p);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, t).unwrap();
     }
-    async fn view(&self) -> ChangesView {
+    pub async fn view(&self) -> ChangesView {
         view(&self.place).await.unwrap()
     }
     /// Each file with what is said of it.
-    async fn seen(&self) -> Vec<(String, &'static str, Option<u32>, Option<u32>)> {
+    pub async fn seen(&self) -> Vec<(String, &'static str, Option<u32>, Option<u32>)> {
         let v = self.view().await;
         assert_eq!((v.state, v.branch.as_deref()), ("ready", Some("main")));
         v.files
@@ -121,7 +124,6 @@ async fn what_changed_is_listed_with_its_lines() {
     let a = &v.files[0];
     assert_eq!((a.path.as_str(), a.tick), ("a.txt", "in"));
     assert!(a.parts.iter().all(|p| p.kind == "lines"));
-    assert_eq!(v.look_only.is_some(), cfg!(windows));
 }
 
 #[tokio::test]
@@ -199,6 +201,39 @@ async fn looking_starts_nothing_and_changes_nothing() {
     assert_eq!(std::fs::read(f.path(".git/index")).unwrap(), index);
 }
 
+/// Commits, and git tidying up after them, while the list is read again and again. It is always
+/// a true one: on this branch, with a commit, and nothing changed that wasn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn reading_while_git_commits_and_packs_is_never_wrong() {
+    let f = Fix::new(&[("a.txt", "a\n"), ("mine.txt", "m\n")]);
+    f.write("mine.txt", "changed\n");
+    let (root, stop) = (f.place.root.clone(), Arc::new(AtomicBool::new(false)));
+    let over = stop.clone();
+    let busy = tokio::task::spawn_blocking(move || {
+        let mut n = 0;
+        while !over.load(Ordering::SeqCst) {
+            n += 1;
+            std::fs::write(root.join("a.txt"), format!("{n}\n")).unwrap();
+            git(&root, &["commit", "-qm", "more", "a.txt"]);
+            git(&root, &["pack-refs", "--all"]);
+            if n % 4 == 0 {
+                git(&root, &["repack", "-adq"]);
+            }
+        }
+        n
+    });
+    for _ in 0..15 {
+        let v = f.view().await;
+        assert_eq!((v.state, v.branch.as_deref()), ("ready", Some("main")));
+        assert!(v.head.is_some(), "a branch without a commit");
+        let mine = v.files.iter().find(|f| f.path == "mine.txt").unwrap();
+        assert_eq!((mine.kind, mine.added), ("edited", Some(1)));
+        assert!(v.files.iter().all(|f| f.kind == "edited"), "{:?}", v.files);
+    }
+    stop.store(true, Ordering::SeqCst);
+    assert!(busy.await.unwrap() > 1, "nothing went on meanwhile");
+}
+
 /// As long as before and written in the same second as the commit: only the time of the index
 /// says that git has to look into the file, and what git is given here is a copy of it.
 #[tokio::test]
@@ -238,39 +273,6 @@ async fn an_index_that_is_just_being_replaced_is_never_taken_for_none() {
     }
     stop.store(true, Ordering::SeqCst);
     assert!(busy.await.unwrap() > 20, "nothing went on meanwhile");
-}
-
-/// Commits, and git tidying up after them, while the list is read again and again. It is always
-/// a true one: on this branch, with a commit, and nothing changed that wasn't.
-#[tokio::test(flavor = "multi_thread")]
-async fn reading_while_git_commits_and_packs_is_never_wrong() {
-    let f = Fix::new(&[("a.txt", "a\n"), ("mine.txt", "m\n")]);
-    f.write("mine.txt", "changed\n");
-    let (root, stop) = (f.place.root.clone(), Arc::new(AtomicBool::new(false)));
-    let over = stop.clone();
-    let busy = tokio::task::spawn_blocking(move || {
-        let mut n = 0;
-        while !over.load(Ordering::SeqCst) {
-            n += 1;
-            std::fs::write(root.join("a.txt"), format!("{n}\n")).unwrap();
-            git(&root, &["commit", "-qm", "more", "a.txt"]);
-            git(&root, &["pack-refs", "--all"]);
-            if n % 4 == 0 {
-                git(&root, &["repack", "-adq"]);
-            }
-        }
-        n
-    });
-    for _ in 0..15 {
-        let v = f.view().await;
-        assert_eq!((v.state, v.branch.as_deref()), ("ready", Some("main")));
-        assert!(v.head.is_some(), "a branch without a commit");
-        let mine = v.files.iter().find(|f| f.path == "mine.txt").unwrap();
-        assert_eq!((mine.kind, mine.added), ("edited", Some(1)));
-        assert!(v.files.iter().all(|f| f.kind == "edited"), "{:?}", v.files);
-    }
-    stop.store(true, Ordering::SeqCst);
-    assert!(busy.await.unwrap() > 1, "nothing went on meanwhile");
 }
 
 /// Until now each branch was a file of its own. When git packs them for the first time, it does
@@ -423,7 +425,7 @@ mod windows {
         let link = |at: &str| super::super::super::junction::create(&away, &f.path(at)).unwrap();
         link("link");
         let v = f.view().await;
-        assert_eq!(f.seen().await, [("link".into(), "new", Some(1), Some(0))]);
+        assert_eq!(f.seen().await, [("link".into(), "new", None, None)]);
         assert!(!format!("{v:?}").contains("secret"));
         let one = file(&f.place, "link").await.unwrap();
         assert!(!format!("{one:?}").contains("hidden words"));
@@ -454,58 +456,14 @@ mod windows {
         std::fs::remove_file(f.path("inner/.git")).unwrap();
         f.write("inner/.git/HEAD", "ref: refs/heads/x\n");
         f.write("inner/.git/commondir", "//127.0.0.1/none/x\n");
-        assert_eq!(f.seen().await, [("inner/".into(), "repository", None, None)]);
+        assert_eq!(
+            f.seen().await,
+            [("inner/".into(), "repository", None, None)]
+        );
         std::fs::remove_file(f.path("was-file")).unwrap();
         f.write("was-file/.git", "gitdir: //127.0.0.1/none/x\n");
         let e = view(&f.place).await.unwrap_err();
         assert!(e.contains("`was-file` leads out"), "{e}");
-    }
-
-    /// Until undo has been tried here: whatever is asked, nothing is written.
-    #[tokio::test]
-    async fn nothing_can_be_written_yet() {
-        let f = Fix::new(&[("a.txt", "a\n")]);
-        let first = f.git(&["rev-parse", "HEAD"]);
-        f.write("a.txt", "b\n");
-        let v = f.view().await;
-        let item = Item {
-            path: "a.txt".into(),
-            seen: v.files[0].seen.clone(),
-            parts: None,
-        };
-        let request = commit::CommitRequest {
-            message: "m".into(),
-            head: v.head.clone(),
-            branch: v.branch.clone(),
-            staged: v.staged.clone(),
-            files: vec![],
-        };
-        let which = Which::Commit {
-            oid: first.clone(),
-            was: None,
-        };
-        let index = std::fs::read(f.path(".git/index")).unwrap();
-        let said = [
-            stage(&f.place, &[item.clone()], true).await,
-            revert(&f.place, &[item]).await,
-            commit::start(&f.place, &request).await,
-            commit::undo(&f.place, &first).await,
-            start_tracking(&f.place).await,
-            put_version::restore(&f.place, "a.txt", "a.txt", &which, "x").await,
-        ];
-        for (i, r) in said.into_iter().enumerate() {
-            let code = r.unwrap().refused.map(|r| r.code);
-            assert!(
-                matches!(code, Some("lookOnly" | "nothing")),
-                "{i}: {code:?}"
-            );
-        }
-        let beside = put_version::beside(&f.place, "a.txt", "a.txt", &which, "b.txt").await;
-        assert!(beside.is_err() && !f.path("b.txt").exists());
-        assert_eq!(std::fs::read_to_string(f.path("a.txt")).unwrap(), "b\n");
-        assert_eq!(std::fs::read(f.path(".git/index")).unwrap(), index);
-        assert_eq!(f.git(&["rev-parse", "HEAD"]), first);
-        assert!(!f.path(".git/index.lock").exists());
     }
 
     #[tokio::test]

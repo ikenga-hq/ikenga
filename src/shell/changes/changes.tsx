@@ -19,6 +19,7 @@ import {
 	type CommitProgress,
 	changesCommit,
 	changesCommitStop,
+	changesLeaveInterrupted,
 	changesRestore,
 	type SavedCopy,
 	changesRevert,
@@ -46,7 +47,8 @@ import {
 	type Group,
 	groupsOf,
 	itemsOf,
-	LOOK_ONLY,
+	QUIET,
+	QUIET_S,
 	partName,
 	requestOf,
 	type Row,
@@ -115,9 +117,7 @@ function Page({ info, end, children }: { info: ReactNode; end?: ReactNode; child
 function ChangesPage({ root }: { root: string }) {
 	const query = useChanges(root);
 	const view = query.data;
-	const access = useMay();
-	const lookOnly = view?.lookOnly !== undefined;
-	const may = lookOnly ? { ...access, write: false, commit: false, why: LOOK_ONLY } : access;
+	const may = useMay();
 	const { author, set: setAuthor } = useAuthor(may.member);
 	const who = useWho();
 	const { run, busy, refused, setRefused } = useRun(root);
@@ -343,7 +343,6 @@ function ChangesPage({ root }: { root: string }) {
 						}
 					>
 						Ikenga can’t show or undo changes.
-						{lookOnly && ' To track it, run “git init” here in a terminal.'}
 					</Empty>
 				)}
 			</Page>
@@ -357,7 +356,7 @@ function ChangesPage({ root }: { root: string }) {
 	const notices = (
 		<Notices
 			view={view}
-			nameless={author !== null || lookOnly}
+			nameless={author !== null}
 			stale={query.isError ? { why: errorText(query.error), at: query.dataUpdatedAt } : null}
 			retry={() => void query.refetch()}
 		>
@@ -367,6 +366,18 @@ function ChangesPage({ root }: { root: string }) {
 					onAgain={commitBlock(view, message, may, author) || stuck ? null : commit}
 					ask={whoToAsk(view, who, failure.output)}
 					onClose={clearProgress}
+				/>
+			)}
+			{view.interrupted && may.write && (
+				<Interrupted
+					it={view.interrupted}
+					disabled={busy}
+					onBack={() => view.interrupted && void restore(view.interrupted.id)}
+					onLeave={() =>
+						void run((at) => changesLeaveInterrupted(at, view.interrupted?.id ?? '')).then(
+							(r) => r && toast({ label: 'Left as it is. The copy is in Saved copies.' })
+						)
+					}
 				/>
 			)}
 			{refused && (
@@ -488,7 +499,7 @@ function ChangesPage({ root }: { root: string }) {
 					) : (
 						<div className="flex shrink-0 items-center gap-2 border-t border-border px-3 py-2">
 							<span className="flex-1 text-muted-foreground">{may.why}</span>
-							{!lookOnly && <SmallButton aria-disabled="true">Commit</SmallButton>}
+							<SmallButton aria-disabled="true">Commit</SmallButton>
 						</div>
 					)}
 				</div>
@@ -506,7 +517,7 @@ function ChangesPage({ root }: { root: string }) {
 							who={who}
 							disabled={stuck}
 							onRestore={
-								access.write
+								may.write
 									? (c) => void (c.why === 'swapped' ? putPageBack(c) : restore(c.id))
 									: null
 							}
@@ -642,6 +653,49 @@ function Failure({
 	);
 }
 
+/** A file was half written when Ikenga or the computer stopped. */
+function Interrupted({
+	it,
+	disabled,
+	onBack,
+	onLeave,
+}: {
+	it: NonNullable<ChangesView['interrupted']>;
+	disabled: boolean;
+	onBack: () => void;
+	onLeave: () => void;
+}) {
+	const [one] = it.files;
+	return (
+		<Notice
+			kind="danger"
+			title="A revert was interrupted"
+			actions={
+				<>
+					<SmallButton {...personOnly} disabled={disabled} onClick={onBack}>
+						Put back
+					</SmallButton>
+					<SmallButton quiet disabled={disabled} onClick={onLeave}>
+						Leave as it is
+					</SmallButton>
+				</>
+			}
+		>
+			{it.files.length === 1 && one ? (
+				<>
+					<span className="font-mono">{splitPath(one)[1]}</span> may be half written.
+				</>
+			) : (
+				`One of these ${filesWord(it.files.length)} may be half written: ${it.files
+					.slice(0, 5)
+					.map((p) => splitPath(p)[1])
+					.join(', ')}${it.files.length > 5 ? ` and ${it.files.length - 5} more` : ''}.`
+			)}{' '}
+			The copy from before is there. If you put it back, what is there now is kept as well.
+		</Notice>
+	);
+}
+
 function AuthorField({
 	label,
 	value,
@@ -706,6 +760,10 @@ function CommitBox({
 							Stop
 						</PanelButton>
 					</div>
+					{/* Always there, so that a screen reader says it when it comes. */}
+					<p role="status" className="text-xs text-muted-foreground empty:hidden">
+						{progress && progress.quiet >= QUIET_S && QUIET}
+					</p>
 					{progress?.output.trim() && <Output text={progress.output.trimEnd()} />}
 				</>
 			) : (
@@ -756,7 +814,7 @@ function CommitBox({
 							{block ??
 								(author
 									? `To ${view.branch}, on the owner’s computer. Nothing is pushed.`
-									: `To ${view.branch}, on this computer. Nothing is pushed.`)}
+									: `To ${view.branch}, on this computer. Nothing is pushed.${view.hooks ? ' This project has hooks that run at a commit.' : ''}`)}
 						</span>
 						<PanelButton
 							kind="primary"

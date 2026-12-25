@@ -36,7 +36,7 @@ pub struct Repo {
     objects: PathBuf,
     /// The index as it was copied from.
     copied: String,
-    knows_who: tokio::sync::OnceCell<bool>,
+    asked: tokio::sync::OnceCell<Asked>,
     /// The person's own attributes file.
     attributes: Option<PathBuf>,
 }
@@ -88,6 +88,7 @@ pub struct Snapshot {
     pub head: Option<String>,
     pub blocked: Option<&'static str>,
     pub identity: bool,
+    pub hooks: bool,
     pub files: Vec<State>,
     pub staged: String,
 }
@@ -98,8 +99,9 @@ struct Prefs {
     attributes: Option<PathBuf>,
 }
 
-fn plain_git(cwd: &Path) -> crate::executor::SpawnSpec {
-    let mut spec = crate::executor::SpawnSpec::new("git");
+/// `of`: something in the project it is asked for.
+fn plain_git(cwd: &Path, of: &Path) -> crate::executor::SpawnSpec {
+    let mut spec = crate::executor::SpawnSpec::new(git::program(of));
     super::super::chi_exec::inherit_scrubbed_env(&mut spec);
     spec.current_dir(win_path::for_git(cwd))
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -111,7 +113,7 @@ async fn prefs(paths: &GitPaths) -> Result<Prefs, String> {
     // Outside any repository, so only the system's and the person's own config
     // is read. `git config` runs no program.
     let ask = |args: Vec<String>| async move {
-        let mut spec = plain_git(&std::env::temp_dir());
+        let mut spec = plain_git(&std::env::temp_dir(), &paths.objects);
         spec.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
         spec.env("GIT_DIR", "/dev/null");
         spec.args(args);
@@ -209,7 +211,7 @@ impl Repo {
             sandbox: git::open_sandbox(paths, prefs.extras).await?,
             attributes: prefs.attributes,
             copied,
-            knows_who: Default::default(),
+            asked: Default::default(),
             root,
             git_dir,
             objects,
@@ -230,7 +232,6 @@ impl Repo {
 
     /// Open it for a write: anything but a repository is a refusal.
     pub async fn need(place: &Place) -> Result<Repo, Fail> {
-        may_write()?;
         match Repo::open(place).await? {
             Found::Repo(r) => Ok(r),
             _ => Err(no_repo()),
@@ -426,27 +427,39 @@ impl Repo {
         std::fs::symlink_metadata(self.git_dir.join("index.lock")).is_ok()
     }
 
-    /// Whether git knows who commits. It would make a name up otherwise.
-    async fn identity(&self) -> Result<bool, String> {
-        self.knows_who
-            .get_or_try_init(|| self.ask_who())
-            .await
-            .copied()
+    /// What the settings say about committing.
+    pub(super) async fn asked(&self) -> Result<Asked, String> {
+        self.asked.get_or_try_init(|| self.ask()).await.copied()
     }
 
-    async fn ask_who(&self) -> Result<bool, String> {
-        if std::env::var_os("GIT_AUTHOR_EMAIL").is_some() {
-            return Ok(true);
-        }
-        let mut spec = plain_git(&self.root);
+    async fn ask(&self) -> Result<Asked, String> {
+        let mut spec = plain_git(&self.root, &self.root);
         spec.env("GIT_DIR", win_path::for_git(&self.git_dir)).args([
             "config",
-            "--name-only",
+            "-z",
             "--get-regexp",
-            r"^(user|author|committer)\.(name|email)$",
+            r"^((user|author|committer)\.(name|email)|commit\.gpgsign|core\.hookspath|hook\..*\.event)$",
         ]);
-        let out = git::run_fed(spec, None, 64 * 1024, 5).await?;
-        Ok(knows_who(&String::from_utf8_lossy(&out.stdout)))
+        let out = git::run_fed(spec, None, 256 * 1024, 5).await?;
+        let set = String::from_utf8_lossy(&out.stdout).into_owned();
+        let set: Vec<(String, String)> = (set.split('\0').filter(|e| !e.is_empty()))
+            .map(|e| e.split_once('\n').unwrap_or((e, "")))
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        let names: Vec<&str> = set.iter().map(|(k, _)| k.as_str()).collect();
+        let identity =
+            std::env::var_os("GIT_AUTHOR_EMAIL").is_some() || knows_who(&names.join("\n"));
+        // Alone in its line a setting means yes, and then it has no value.
+        let no = ["false", "no", "off", "0"];
+        let signs = set.iter().rev().find(|(k, _)| k == "commit.gpgsign");
+        let signs = signs.is_some_and(|(_, v)| !no.contains(&v.to_lowercase().as_str()));
+        let (root, git_dir) = (self.root.clone(), self.git_dir.clone());
+        let hooks = blocking(move || has_hooks(&root, &git_dir, &set)).await?;
+        Ok(Asked {
+            identity,
+            hooks,
+            signs,
+        })
     }
 
     /// The files git doesn't know, where it isn't left to look for them itself. They are
@@ -565,12 +578,12 @@ impl Repo {
         let mut disk = vec!["diff", "--ignore-submodules=all"];
         disk.extend(DIFF);
         disk.extend([base.as_str(), "--"]);
-        let (status, cached, disk, filtered, identity) = tokio::join!(
+        let (status, cached, disk, filtered, asked) = tokio::join!(
             self.status(&new),
             self.ok(&cached, None, DIFF_CAP),
             self.ok(&disk, None, DIFF_CAP),
             self.filtered(paths.iter()),
-            self.identity()
+            self.asked()
         );
         let mut st = parse_status(&status?)?;
         (st.head, st.branch, st.detached) = (listed.head, listed.branch, listed.detached);
@@ -641,10 +654,12 @@ impl Repo {
         for f in files.iter().filter(|f| f.index != f.head) {
             token.update(format!("{}\0{:?}\0", f.path, f.index));
         }
+        let asked = asked?;
         Ok(Snapshot {
             apart,
             blocked: self.under_way().or(conflict.then_some("conflict")),
-            identity: identity?,
+            identity: asked.identity,
+            hooks: asked.hooks,
             branch: st.branch,
             detached: st.detached,
             head: st.head,
@@ -678,6 +693,64 @@ impl Repo {
             .filter(|c| c[2] != b"unspecified" && c[2] != b"unset")
             .map(|c| c[0].to_vec())
             .collect())
+    }
+}
+
+/// See [`Repo::asked`].
+#[derive(Clone, Copy)]
+pub struct Asked {
+    /// Whether git knows who commits. It would make a name up otherwise.
+    pub identity: bool,
+    pub hooks: bool,
+    /// Whether commits are signed.
+    pub signs: bool,
+}
+
+/// What git runs at a commit, by the names it has.
+const HOOKS: [&str; 4] = [
+    "pre-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+];
+
+/// Whether a commit here runs something of the project's or the person's. `set`: the settings
+/// that say so, the last one of a name being the one that counts.
+fn has_hooks(root: &Path, git_dir: &Path, set: &[(String, String)]) -> bool {
+    // Newer versions of git take a program from the settings as well.
+    let named = |(k, v): &(String, String)| k.starts_with("hook.") && HOOKS.contains(&v.as_str());
+    if set.iter().any(named) {
+        return true;
+    }
+    let own = set.iter().rev().find(|(k, _)| k == "core.hookspath");
+    let dir = match own.map(|(_, v)| v.as_str()) {
+        Some(v) if !v.is_empty() => match (v.strip_prefix("~/"), crate::platform::home_dir()) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => root.join(v),
+        },
+        _ => {
+            // Those of a second work tree are with the first.
+            let common = std::fs::read_to_string(git_dir.join("commondir"));
+            git_dir.join(common.unwrap_or_default().trim()).join("hooks")
+        }
+    };
+    // Not looked at on another computer. That it is set is enough to say so.
+    if win_path::leads_away(&dir, root) {
+        return true;
+    }
+    HOOKS.iter().any(|h| runs(&dir.join(h)))
+}
+
+fn runs(hook: &Path) -> bool {
+    let is = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        is(hook) && std::fs::metadata(hook).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        is(hook) || is(&hook.with_extension("exe"))
     }
 }
 
@@ -972,6 +1045,8 @@ fn state_of(
         "repository" => Some("repository"),
         _ if odd_name => Some("name"),
         _ if held => Some("held"),
+        // Where it leads is written down there as a place on this computer.
+        _ if cfg!(windows) && matches!(node, Node::Link(_)) => Some("link"),
         _ if filtered => Some("filter"),
         _ => None,
     };
@@ -1203,8 +1278,16 @@ pub async fn view(place: &Place) -> Result<ChangesView, String> {
         Err(e) if e.contains(git::refusal::NO_GIT) => state("noGit"),
         r => r?,
     };
+    let p = place.clone();
+    let interrupted = blocking(move || {
+        // One that is under way says "begun" as well.
+        (cfg!(windows) && !is_busy(&p.root))
+            .then(|| copies::interrupted(&p))
+            .flatten()
+    })
+    .await?;
     Ok(ChangesView {
-        look_only: LOOK_ONLY,
+        interrupted,
         ..view
     })
 }
@@ -1229,12 +1312,13 @@ async fn view_ready(place: &Place) -> Result<ChangesView, String> {
     }
     Ok(ChangesView {
         state: "ready",
-        look_only: None,
+        interrupted: None,
         branch: s.branch,
         detached: s.detached,
         head: s.head,
         blocked: s.blocked,
         identity: s.identity,
+        hooks: s.hooks,
         locked: repo.locked(),
         files,
         staged: s.staged,

@@ -25,6 +25,8 @@ pub enum Kept {
         size: u64,
         sha: String,
         blob: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        own: Option<disk::Own>,
     },
     Link {
         target: Vec<u8>,
@@ -59,11 +61,18 @@ pub struct SavedCopy {
     /// ms.
     pub at: i64,
     /// `revert` | `staged` | `overtaken` (written while a revert was replacing it)
+    /// | `undo` (only while one is under way) | `interrupted` (what a revert that
+    /// broke off had left, when it was put back)
     /// | `swapped` ([`super::page_copy`]) | `restored` ([`super::put_version`]).
     pub why: String,
     /// Whose changes they were, where known.
     pub who: Vec<Who>,
     pub files: Vec<FileCopy>,
+    /// Said on disk before the first of the files is changed, and taken back when it is known
+    /// what was left. Still there later: it broke off, and a file may be half written. Only on
+    /// Windows, where a file is changed and not replaced.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub begun: bool,
     /// When it was put back.
     pub restored_at: Option<i64>,
 }
@@ -71,6 +80,15 @@ pub struct SavedCopy {
 /// How long a copy is kept. Then [`sweep`] deletes it.
 pub const KEEP_DAYS: i64 = 60;
 const KEEP_MS: i64 = KEEP_DAYS * 24 * 3600 * 1000;
+
+/// Offered in Changes: put it back, or leave it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Interrupted {
+    pub id: String,
+    pub at: i64,
+    pub files: Vec<String>,
+}
 
 /// A copy as a list shows it.
 #[derive(Debug, Clone, Serialize)]
@@ -126,7 +144,10 @@ pub fn save(
     who: Vec<Who>,
     files: Vec<Before>,
 ) -> Result<SavedCopy, String> {
-    let fail = |e: std::io::Error| format!("the copy could not be saved: {e}");
+    let fail = |e: std::io::Error| match disk::is_held(&e) {
+        true => "it is open in another program that lets nobody else read it".to_string(),
+        false => format!("the copy could not be saved: {e}"),
+    };
     let id = uuid::Uuid::now_v7().simple().to_string();
     let home = dir(place);
     if home.starts_with(&place.root) {
@@ -160,6 +181,7 @@ pub fn save(
                                 size: *size,
                                 sha,
                                 blob: Some(blob),
+                                own: disk::Own::of(&path),
                             }
                         }
                     };
@@ -196,10 +218,11 @@ pub fn save(
             why: why.into(),
             who,
             files: all,
+            begun: false,
             restored_at: None,
         };
         write_json(&tmp, &copy)?;
-        std::fs::rename(&tmp, home.join(&id)).map_err(fail)?;
+        disk::patient(|| std::fs::rename(&tmp, home.join(&id))).map_err(fail)?;
         #[cfg(unix)]
         std::fs::File::open(&home)
             .and_then(|d| d.sync_all())
@@ -217,7 +240,12 @@ pub const CHANGED: &str = "the file changed while it was copied";
 
 /// Record what the write left behind, which is what an undo must still find.
 pub fn seal(place: &Place, copy: &SavedCopy) -> Result<(), String> {
-    write_json(&dir(place).join(&copy.id), copy)
+    disk::trouble("seal").map_err(|e| format!("the copy could not be saved: {e}"))?;
+    write_json(&dir(place).join(&copy.id), copy)?;
+    if !copy.begun {
+        ended(place, &copy.id);
+    }
+    Ok(())
 }
 
 fn write_json(d: &Path, copy: &SavedCopy) -> Result<(), String> {
@@ -229,12 +257,74 @@ fn write_json(d: &Path, copy: &SavedCopy) -> Result<(), String> {
     f.write_all(&bytes)
         .and_then(|_| f.sync_all())
         .map_err(fail)?;
-    std::fs::rename(&tmp, d.join("copy.json")).map_err(fail)
+    disk::patient(|| std::fs::rename(&tmp, d.join("copy.json"))).map_err(fail)
+}
+
+/// Beside the copies while a revert is at its files: which one. It is looked for at each look at
+/// the project, so that needn't read all of them.
+const BEGUN: &str = ".begun-";
+
+/// Say on disk that the first file is changed next.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn begin(place: &Place, copy: &mut SavedCopy) -> Result<(), String> {
+    copy.begun = true;
+    // Flushed by itself: without its name nobody would look at the copy.
+    std::fs::File::create(dir(place).join(format!("{BEGUN}{}", copy.id)))
+        .and_then(|f| f.sync_all())
+        .map_err(|e| format!("the copy could not be saved: {e}"))?;
+    seal(place, copy)
+}
+
+/// It isn't under way any more, however it ended.
+fn ended(place: &Place, id: &str) {
+    if cfg!(windows) {
+        let at = dir(place).join(format!("{BEGUN}{id}"));
+        let _ = disk::patient(|| std::fs::remove_file(&at));
+    }
+}
+
+/// Nothing is asked about this one any more.
+pub fn settle(place: &Place, copy: &mut SavedCopy) -> Result<(), String> {
+    copy.begun = false;
+    seal(place, copy)
+}
+
+/// A revert that broke off in the middle of its files, and wasn't dealt with since. One that
+/// hadn't changed any yet is over: at most a file wasn't read-only any more, and is again.
+pub fn interrupted(place: &Place) -> Option<Interrupted> {
+    let all = std::fs::read_dir(dir(place)).ok()?;
+    let ids = all.flatten().filter_map(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        name.strip_prefix(BEGUN).map(String::from)
+    });
+    // One whose copy was deleted has nothing to put back any more.
+    ids.filter_map(|id| load(place, &id).map_err(|_| ended(place, &id)).ok())
+        .filter(|(c, _)| c.begun && c.restored_at.is_none())
+        .find_map(|(mut c, d)| {
+            let as_it_was = |f: &FileCopy| {
+                let was = f.disk.as_ref().map(|d| &d.0);
+                let at = disk::inside(&place.root, &f.path);
+                was.map_or(true, |was| at.is_ok_and(|at| write::is_as_it_was(&at, was)))
+            };
+            // All of them, so that each has its marks again.
+            let changed = c.files.iter().filter(|f| !as_it_was(f)).count();
+            if changed == 0 && settle(place, &mut c).is_ok() {
+                discard(place, &c.id);
+                return None;
+            }
+            Some((c, d))
+        })
+        .map(|(c, _)| Interrupted {
+            id: c.id,
+            at: c.at,
+            files: c.files.into_iter().map(|f| f.path).collect(),
+        })
 }
 
 /// Drop a copy nothing was changed for.
 pub fn discard(place: &Place, id: &str) {
     let _ = std::fs::remove_dir_all(dir(place).join(id));
+    ended(place, id);
 }
 
 pub fn load(place: &Place, id: &str) -> Result<(SavedCopy, PathBuf), Fail> {
