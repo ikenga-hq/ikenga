@@ -287,7 +287,8 @@ pub fn settle(place: &Place, copy: &mut SavedCopy) -> Result<(), String> {
     seal(place, copy)
 }
 
-/// A revert that broke off in the middle of its files, and wasn't dealt with since.
+/// A revert that broke off in the middle of its files, and wasn't dealt with since. One that
+/// hadn't changed any yet is over: at most a file wasn't read-only any more, and is again.
 pub fn interrupted(place: &Place) -> Option<Interrupted> {
     let all = std::fs::read_dir(dir(place)).ok()?;
     let ids = all.flatten().filter_map(|e| {
@@ -296,7 +297,21 @@ pub fn interrupted(place: &Place) -> Option<Interrupted> {
     });
     // One whose copy was deleted has nothing to put back any more.
     ids.filter_map(|id| load(place, &id).map_err(|_| ended(place, &id)).ok())
-        .find(|(c, _)| c.begun && c.restored_at.is_none())
+        .filter(|(c, _)| c.begun && c.restored_at.is_none())
+        .find_map(|(mut c, d)| {
+            let as_it_was = |f: &FileCopy| {
+                let was = f.disk.as_ref().map(|d| &d.0);
+                let at = disk::inside(&place.root, &f.path);
+                was.map_or(true, |was| at.is_ok_and(|at| write::is_as_it_was(&at, was)))
+            };
+            // All of them, so that each has its marks again.
+            let changed = c.files.iter().filter(|f| !as_it_was(f)).count();
+            if changed == 0 && settle(place, &mut c).is_ok() {
+                discard(place, &c.id);
+                return None;
+            }
+            Some((c, d))
+        })
         .map(|(c, _)| Interrupted {
             id: c.id,
             at: c.at,

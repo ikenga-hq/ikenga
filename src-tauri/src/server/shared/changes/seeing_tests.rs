@@ -232,6 +232,32 @@ async fn reading_while_git_commits_and_packs_is_never_wrong() {
     assert!(busy.await.unwrap() > 1, "nothing went on meanwhile");
 }
 
+/// The index is replaced again and again: at no look is a file of the project new or deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_index_that_is_just_being_replaced_is_never_taken_for_none() {
+    let f = Fix::new(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let (root, stop) = (f.place.root.clone(), Arc::new(AtomicBool::new(false)));
+    let over = stop.clone();
+    let busy = tokio::task::spawn_blocking(move || {
+        let mut n = 0;
+        while !over.load(Ordering::SeqCst) {
+            n += 1;
+            // As quick as git can: it writes the index and does nothing else.
+            git(&root, &["update-index", "--force-write-index"]);
+        }
+        n
+    });
+    for i in 0..40 {
+        let status = super::super::git::read_git_status(&f.place.root, |_| true).await;
+        let s = status
+            .unwrap()
+            .unwrap_or_else(|| panic!("{i}: no repository"));
+        assert_eq!(s.modified, 0, "{i}: {s:?}");
+    }
+    stop.store(true, Ordering::SeqCst);
+    assert!(busy.await.unwrap() > 20, "nothing went on meanwhile");
+}
+
 /// Until now each branch was a file of its own. When git packs them for the first time, it does
 /// so between finding the repository and reading it.
 #[cfg(unix)]
@@ -382,7 +408,7 @@ mod windows {
         let link = |at: &str| super::super::super::junction::create(&away, &f.path(at)).unwrap();
         link("link");
         let v = f.view().await;
-        assert_eq!(f.seen().await, [("link".into(), "new", Some(1), Some(0))]);
+        assert_eq!(f.seen().await, [("link".into(), "new", None, None)]);
         assert!(!format!("{v:?}").contains("secret"));
         let one = file(&f.place, "link").await.unwrap();
         assert!(!format!("{one:?}").contains("hidden words"));
@@ -413,7 +439,10 @@ mod windows {
         std::fs::remove_file(f.path("inner/.git")).unwrap();
         f.write("inner/.git/HEAD", "ref: refs/heads/x\n");
         f.write("inner/.git/commondir", "//127.0.0.1/none/x\n");
-        assert_eq!(f.seen().await, [("inner/".into(), "repository", None, None)]);
+        assert_eq!(
+            f.seen().await,
+            [("inner/".into(), "repository", None, None)]
+        );
         std::fs::remove_file(f.path("was-file")).unwrap();
         f.write("was-file/.git", "gitdir: //127.0.0.1/none/x\n");
         let e = view(&f.place).await.unwrap_err();

@@ -570,22 +570,21 @@ fn apply_steps(
 ) -> Result<(), Fail> {
     let mut done: Vec<(PathBuf, usize)> = Vec::new();
     let mut failed = None;
-    // One that is open elsewhere is known before the first is changed.
+    // One that is open elsewhere is known before the first is changed. "Begun" is said before
+    // that: to be held, one that is read-only is made writable.
     #[cfg(windows)]
     let mut held = {
+        failed = copies::begin(place, copy).err().map(Fail::Error);
         let until = std::time::Instant::now() + super::held::PATIENCE;
         let mut held = std::collections::VecDeque::new();
         for s in &steps {
+            if failed.is_some() {
+                break;
+            }
             match super::held::hold(&s.path, &s.from, s.full.as_deref(), &s.new, until) {
                 Ok(h) => held.push_back(h),
-                Err(e) => {
-                    failed = Some(step_failed(what, &copy.files[s.copy_at].path, e));
-                    break;
-                }
+                Err(e) => failed = Some(step_failed(what, &copy.files[s.copy_at].path, e)),
             }
-        }
-        if failed.is_none() {
-            failed = copies::begin(place, copy).err().map(Fail::Error);
         }
         held
     };
@@ -1037,6 +1036,16 @@ fn put_all_back(
     Ok(())
 }
 
+/// Whether `was` is what is at `path`, or is again: it can have lost its marks only.
+pub(super) fn is_as_it_was(path: &Path, was: &Kept) -> bool {
+    let same = keep_of(path).is_ok_and(|now| is_there(&now, was));
+    #[cfg(windows)]
+    if let (true, Kept::File { own, .. }) = (same, was) {
+        own.clone().unwrap_or_default().mark_again(path);
+    }
+    same
+}
+
 /// Put back what a revert was in the middle of when it broke off. What is there now is neither
 /// the one nor the other, or was mended by hand since: it is kept as a copy of its own. The
 /// index is the last thing a revert changes, so that is as it was.
@@ -1052,7 +1061,7 @@ async fn after_a_break(place: &Place, id: &str) -> Result<Reply, Fail> {
         (place.check)(&path)?;
         let Some((was, _)) = &f.disk else { continue };
         let (p, was) = (path.clone(), was.clone());
-        let already = blocking(move || keep_of(&p).is_ok_and(|now| is_there(&now, &was))).await?;
+        let already = blocking(move || is_as_it_was(&p, &was)).await?;
         if !already {
             todo.push((path, f.clone()));
         }

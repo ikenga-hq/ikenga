@@ -927,6 +927,15 @@ fn checked_file(p: &Path, may_read: &dyn Fn(&Path) -> bool) -> Result<Option<Pat
     let mut tries = 0;
     loop {
         let Some(c) = checked(p, may_read)? else {
+            // These two are in every repository that isn't quite new. Without the one it would
+            // be none, without the other nothing in it would be known: so on Windows, where the
+            // moment between the old one and the new can show, that is asked more than once.
+            let told = p.file_name().is_some_and(|n| n == "HEAD" || n == "index");
+            if cfg!(windows) && told && tries < 5 {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
             return Ok(None);
         };
         match std::fs::metadata(&c) {
