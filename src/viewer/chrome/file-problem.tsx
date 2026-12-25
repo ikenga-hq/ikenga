@@ -55,6 +55,11 @@ function words(path: string, p: Problem): { title: string; text: ReactNode } {
 				title: p.drive ? `${p.drive} isn’t connected` : 'The drive isn’t connected',
 				text: 'The file is on a drive or a server that can’t be reached right now.',
 			};
+		case 'link-away':
+			return {
+				title: 'This is a link to another computer',
+				text: `${p.to ? `It leads to ${p.to}. ` : ''}Ikenga doesn’t follow it. To work there, add that folder as a project.`,
+			};
 		case 'gone':
 			return { title: 'This file isn’t there', text: 'It may have been moved, renamed or deleted.' };
 		case 'no-answer':
@@ -99,6 +104,7 @@ const NOT_ELSEWHERE: ReadonlySet<Problem['kind']> = new Set([
 	'online-only',
 	'cloud-away',
 	'drive-away',
+	'link-away',
 	'gone',
 	'no-answer',
 	'empty',

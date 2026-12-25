@@ -213,6 +213,10 @@ fn windows_reason(code: i32) -> Option<&'static str> {
 /// its drive isn't there: `Z:` that isn't connected, a disk under `/Volumes`
 /// that was taken out. Without it the file reads as deleted.
 fn no_drive(path: &str, error: String) -> String {
+    // Refused because it is on someone else's computer: that isn't asked now either.
+    if crate::path_allow::stays(Path::new(path)).is_err() {
+        return error;
+    }
     match drive_of(path) {
         Some(root) if !Path::new(&root).exists() => format!("drive_away: {root}: {error}"),
         _ => error,
@@ -376,6 +380,9 @@ pub fn leads_nowhere(e: &std::io::Error) -> bool {
 /// Whether the link `p` leads nowhere. `false` also when it would have led out of what
 /// `resolve` accepts: such a link is only ever listed as itself.
 async fn is_broken(resolve: Resolve<'_>, p: &Path) -> bool {
+    if crate::path_allow::stays(p).is_err() {
+        return false;
+    }
     if !matches!(tokio::fs::metadata(p).await, Err(e) if leads_nowhere(&e)) {
         return false;
     }

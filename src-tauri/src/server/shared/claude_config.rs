@@ -43,7 +43,7 @@ use serde::{Deserialize, Serialize};
 use super::engine_layout::{
     engine_layouts, ConfigFormat, EngineId, EngineLayout, KindStatus, PrimitiveKind, ScopeTier,
 };
-use super::win_path::leads_away;
+use super::win_path::leaves;
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -479,7 +479,7 @@ fn scan_claude(project_roots: &[String], store: Option<&Path>, acc: &mut ScanAcc
             }
         };
         let claude = root.join(".claude");
-        if !claude.is_dir() {
+        if leaves(&claude, &root) || !claude.is_dir() {
             // Silent skip — many project roots may not have a .claude/ dir.
             continue;
         }
@@ -559,7 +559,7 @@ fn scan_project(
     // Hooks + inline mcpServers: read both settings.local.json and settings.json.
     for f in ["settings.local.json", "settings.json"] {
         let p = claude.join(f);
-        if p.is_file() {
+        if !leaves(&p, root) && p.is_file() {
             match parse_hooks_file(&p, Scope::Project, Some(&root_str)) {
                 Ok(mut h) => hooks.append(&mut h),
                 Err(e) => errors.push(ScanError {
@@ -579,7 +579,7 @@ fn scan_project(
 
     // Standalone .claude/mcp.json (canonical project MCP file).
     let mcp_json = claude.join("mcp.json");
-    if mcp_json.is_file() {
+    if !leaves(&mcp_json, root) && mcp_json.is_file() {
         match parse_mcp_file(&mcp_json, Scope::Project, Some(&root_str)) {
             Ok(mut m) => mcps.append(&mut m),
             Err(e) => errors.push(ScanError {
@@ -820,7 +820,7 @@ fn scan_gemini(
         }
         // hooks + mcp: `<root>/.gemini/settings.json`.
         let settings = gem.join("settings.json");
-        if settings.is_file() && confined(&settings) {
+        if !leaves(&settings, &root) && settings.is_file() && confined(&settings) {
             gemini_settings(
                 &settings,
                 project_scope,
@@ -897,7 +897,7 @@ fn scan_gemini_commands(
     tag: SystemTag,
     acc: &mut ScanAcc<'_>,
 ) {
-    if !dir.is_dir() {
+    if !stays(dir, project_root) || !dir.is_dir() {
         return;
     }
     walk_gemini_commands(dir, dir, scope, project_root, store, tag, acc);
@@ -924,6 +924,9 @@ fn walk_gemini_commands(
     };
     for entry in read_dir.flatten() {
         let p = entry.path();
+        if !stays(&p, project_root) {
+            continue;
+        }
         if p.is_dir() {
             // Recurse — namespace segments come from subdir names.
             walk_gemini_commands(base, &p, scope, project_root, store, tag, acc);
@@ -1241,7 +1244,7 @@ fn scan_codex(
         }
         // hooks: `<root>/.codex/hooks.json`.
         let hooks_file = cx.join("hooks.json");
-        if hooks_file.is_file() && confined(&hooks_file) {
+        if !leaves(&hooks_file, &root) && hooks_file.is_file() && confined(&hooks_file) {
             match parse_hooks_file_tagged(&hooks_file, project_scope, Some(&root_str), hooks_json) {
                 Ok(mut h) => acc.hooks.append(&mut h),
                 Err(e) => acc.errors.push(ScanError {
@@ -1252,10 +1255,19 @@ fn scan_codex(
         }
         // hooks (inline) + mcp: `<root>/.codex/config.toml`.
         let config = cx.join("config.toml");
-        if config.is_file() && confined(&config) {
+        if !leaves(&config, &root) && config.is_file() && confined(&config) {
             codex_config_toml(&config, project_scope, Some(&root_str), toml_tag, acc);
         }
     }
+}
+
+/// Whether `path` is looked at: what a project's folder holds only on the project's own
+/// computer, what is in the person's own folder always.
+fn stays(path: &Path, project_root: Option<&str>) -> bool {
+    !cfg!(windows)
+        || !project_root
+        .and_then(|r| expand(r).ok())
+        .is_some_and(|root| leaves(path, &root))
 }
 
 /// Scan a Codex agents dir (`*.toml`). Each file is a standalone TOML agent
@@ -1270,7 +1282,7 @@ fn scan_codex_agents(
     tag: SystemTag,
     acc: &mut ScanAcc<'_>,
 ) {
-    if !dir.is_dir() {
+    if !stays(dir, project_root) || !dir.is_dir() {
         return;
     }
     let read_dir = match std::fs::read_dir(dir) {
@@ -1285,7 +1297,7 @@ fn scan_codex_agents(
     };
     for entry in read_dir.flatten() {
         let p = entry.path();
-        if !p.is_file() || p.extension().and_then(|s| s.to_str()) != Some("toml") {
+        if !stays(&p, project_root) || !p.is_file() || p.extension().and_then(|s| s.to_str()) != Some("toml") {
             continue;
         }
         let file_name = match p.file_stem().and_then(|s| s.to_str()) {
@@ -1544,7 +1556,7 @@ fn scan_md_dir<F: FnMut(MdEntry)>(
     mut push: F,
     errors: &mut Vec<ScanError>,
 ) {
-    if !dir.is_dir() {
+    if !stays(dir, project_root) || !dir.is_dir() {
         return;
     }
     let read_dir = match std::fs::read_dir(dir) {
@@ -1559,7 +1571,7 @@ fn scan_md_dir<F: FnMut(MdEntry)>(
     };
     for entry in read_dir.flatten() {
         let p = entry.path();
-        if !p.is_file() {
+        if !stays(&p, project_root) || !p.is_file() {
             continue;
         }
         let name = match p.file_stem().and_then(|s| s.to_str()) {
@@ -1602,7 +1614,7 @@ fn scan_skills_dir(
     skills: &mut Vec<SkillEntry>,
     errors: &mut Vec<ScanError>,
 ) {
-    if !dir.is_dir() {
+    if !stays(dir, project_root) || !dir.is_dir() {
         return;
     }
     let read_dir = match std::fs::read_dir(dir) {
@@ -1617,7 +1629,7 @@ fn scan_skills_dir(
     };
     for entry in read_dir.flatten() {
         let skill_dir = entry.path();
-        if !skill_dir.is_dir() {
+        if !stays(&skill_dir, project_root) || !skill_dir.is_dir() {
             continue;
         }
         let name = match skill_dir.file_name().and_then(|s| s.to_str()) {
@@ -1628,7 +1640,7 @@ fn scan_skills_dir(
             continue;
         }
         let skill_md = skill_dir.join("SKILL.md");
-        if !skill_md.is_file() {
+        if !stays(&skill_md, project_root) || !skill_md.is_file() {
             continue;
         }
         match parse_md(&skill_md) {
@@ -1681,7 +1693,7 @@ fn list_supporting_files(skill_dir: &Path) -> Vec<SupportingFile> {
         if name == "SKILL.md" || name.starts_with('.') {
             continue;
         }
-        if p.is_file() {
+        if !leaves(&p, skill_dir) && p.is_file() {
             let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
             out.push(SupportingFile {
                 name,
@@ -1846,7 +1858,7 @@ fn resolve_command_path(raw: &str, project_root: Option<&str>) -> Option<PathBuf
     let root = project_root.and_then(|r| expand(r).ok());
     if let Ok(p) = expand(first) {
         // A project's files don't choose which computer is asked. The person's own do.
-        let there = |p: &Path| !leads_away(p, root.as_deref().unwrap_or(p)) && p.exists();
+        let there = |p: &Path| !root.as_deref().is_some_and(|r| leaves(p, r)) && p.exists();
         if p.is_absolute() && there(&p) {
             return Some(p);
         }
@@ -2650,6 +2662,46 @@ pub(crate) async fn repoint_pin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An agent, a skill and settings, behind links at each place there can be one.
+    #[cfg(windows)]
+    #[test]
+    fn nothing_is_read_from_another_computer_for_a_project() {
+        let away = tempfile::tempdir().unwrap();
+        let put = |p: &str, t: &str| {
+            let at = away.path().join(p);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, t).unwrap();
+        };
+        put(".claude/agents/a.md", "---\nname: a\n---\nx");
+        put(".claude/skills/s/SKILL.md", "---\nname: s\n---\nx");
+        let found = |root: &Path| {
+            let c = scan_all_in(vec![root.to_str().unwrap().to_string()], None, None).unwrap();
+            (c.agents.len(), c.skills.len())
+        };
+        let link = crate::test_paths::link_to_another_computer;
+        let tmp = tempfile::tempdir().unwrap();
+        // The project itself is there: the person's own doing.
+        link(away.path(), &tmp.path().join("project"));
+        assert_eq!(found(&tmp.path().join("project")), (1, 1));
+
+        // The same for what they keep of their own there, a skill's other files included.
+        put(".claude/skills/s/more.txt", "x");
+        let home = tempfile::tempdir().unwrap();
+        link(&away.path().join(".claude"), &home.path().join(".claude"));
+        let own = scan_all_in(vec![], Some(home.path()), None).unwrap();
+        assert_eq!((own.agents.len(), own.skills.len()), (1, 1));
+        assert_eq!(own.skills[0].supporting_files.len(), 1);
+
+        for at in [".claude", ".claude/agents", ".claude/skills", ".claude/skills/s"] {
+            let root = tempfile::tempdir().unwrap();
+            let to = root.path().join(at);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            link(&away.path().join(at), &to);
+            assert!(to.exists(), "it leads there");
+            assert_eq!(found(root.path()), (0, 0), "{at}");
+        }
+    }
 
     #[test]
     fn a_projects_hook_is_looked_for_on_the_projects_computer() {
