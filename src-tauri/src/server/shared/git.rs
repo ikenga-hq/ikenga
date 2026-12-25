@@ -501,7 +501,7 @@ pub(crate) async fn run_fed(
 }
 
 /// Only on Windows, see [`GitSandbox::outdated`].
-const PACKED: &str = "bad object: the branches were packed meanwhile";
+pub(crate) const PACKED: &str = "bad object: the branches were packed meanwhile";
 const ENDED_BY: &str = "git was ended by signal ";
 
 /// The work tree or the object store changed while git read it.
@@ -512,7 +512,10 @@ const ENDED_BY: &str = "git was ended by signal ";
 /// instead. A commit made meanwhile can put its objects where the sandbox
 /// hasn't looked. Each is a reason to read again, never an answer.
 pub(crate) fn moved_under_us(e: &str) -> bool {
-    e.contains(ENDED_BY) || cut_short(e) || {
+    // Windows, of a file or folder that git is just replacing or deleting.
+    let in_use = ["(os error 5)", "(os error 32)", "(os error 33)", "(os error 303)"];
+    let in_use = cfg!(windows) && in_use.iter().any(|w| e.contains(w));
+    in_use || e.contains(ENDED_BY) || cut_short(e) || {
         [
             "bad object",
             "unable to read",
@@ -1123,7 +1126,7 @@ pub(crate) struct GitSandbox {
     pub(crate) dir: PathBuf,
     /// `packed-refs`, and what it was when it was copied.
     #[cfg(windows)]
-    packed: Option<(PathBuf, String)>,
+    packed: std::sync::Mutex<Option<(PathBuf, String)>>,
     #[cfg(windows)]
     _links: Option<std::sync::Arc<super::git_private::Links>>,
 }
@@ -1242,7 +1245,7 @@ impl GitSandbox {
     fn create() -> Result<Self, String> {
         Ok(Self {
             dir: super::git_private::look().map_err(|e| format!("create sandbox: {e}"))?,
-            packed: None,
+            packed: Default::default(),
             _links: None,
         })
     }
@@ -1254,7 +1257,24 @@ impl GitSandbox {
             .map_err(|e| format!("pin HEAD: {e}"))?;
         #[cfg(windows)]
         {
-            self.packed = None;
+            *self.packed() = None;
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn packed(&self) -> std::sync::MutexGuard<'_, Option<(PathBuf, String)>> {
+        self.packed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Before git is asked about a branch, after something that took a while.
+    pub(crate) fn renew(&self) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let of = self.packed().as_ref().map(|(of, _)| of.clone());
+            if let Some(of) = of {
+                copy_packed(self, &of)?;
+            }
         }
         Ok(())
     }
@@ -1263,7 +1283,7 @@ impl GitSandbox {
     /// What git said in between isn't to be believed.
     pub(crate) fn outdated(&self) -> Result<(), String> {
         #[cfg(windows)]
-        if let Some((at, was)) = &self.packed {
+        if let Some((at, was)) = &*self.packed() {
             if file_print(at) != *was {
                 return Err(PACKED.into());
             }
@@ -1309,7 +1329,7 @@ fn populate_sandbox(dir: &Path, paths: &GitPaths, config: &str) -> Result<(), St
 /// links, or settings that can wait.
 pub(crate) fn refresh_sandbox(sandbox: &mut GitSandbox, paths: &GitPaths) -> Result<(), String> {
     #[cfg(windows)]
-    copy_packed(sandbox, paths)?;
+    copy_packed(sandbox, &paths.objects.with_file_name("packed-refs"))?;
     match std::fs::remove_file(sandbox.dir.join("index")) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("index: {e}")),
         _ => copy_files(&sandbox.dir, paths),
@@ -1369,16 +1389,15 @@ fn populate_sandbox(
         std::fs::write(&at, bytes).map_err(|e| format!("write {name}: {e}"))?;
     }
     sandbox._links = Some(links);
-    copy_packed(sandbox, paths)
+    copy_packed(sandbox, &paths.objects.with_file_name("packed-refs"))
 }
 
 /// The branches git keeps in one file, as they are now.
 #[cfg(windows)]
-fn copy_packed(sandbox: &mut GitSandbox, paths: &GitPaths) -> Result<(), String> {
-    let of = paths.objects.with_file_name("packed-refs");
+fn copy_packed(sandbox: &GitSandbox, of: &Path) -> Result<(), String> {
     let at = sandbox.dir.join("packed-refs");
-    let was = file_print(&of);
-    match read_regular_capped(&of, MAX_INDEX_BYTES) {
+    let was = file_print(of);
+    match read_regular_capped(of, MAX_INDEX_BYTES) {
         Ok(bytes) => {
             std::fs::write(&at, bytes).map_err(|e| format!("write packed-refs: {e}"))?;
         }
@@ -1389,7 +1408,7 @@ fn copy_packed(sandbox: &mut GitSandbox, paths: &GitPaths) -> Result<(), String>
         }
         Err(e) => return Err(format!("read packed-refs: {e}")),
     }
-    sandbox.packed = Some((of, was));
+    *sandbox.packed() = Some((of.to_path_buf(), was));
     Ok(())
 }
 
@@ -1644,23 +1663,27 @@ pub async fn run_hardened_git_status(
     // each submodule, under that submodule's own (hostile) config. The cost: a
     // dirty submodule is not shown (only a moved submodule commit would be, and
     // not even that is reported as a file change here).
-    let spec = hardened_spec(
-        root,
-        &sandbox.dir,
-        &[
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "--ignore-submodules=all",
-            if cfg!(windows) {
-                "--untracked-files=no"
-            } else {
-                "--untracked-files=normal"
-            },
-        ],
-    );
-    let out = run_capped(spec, GIT_STATUS_OUTPUT_CAP).await?;
-    sandbox.outdated()?;
+    let args = [
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--ignore-submodules=all",
+        if cfg!(windows) {
+            "--untracked-files=no"
+        } else {
+            "--untracked-files=normal"
+        },
+    ];
+    let mut tries = 0;
+    let out = loop {
+        sandbox.renew()?;
+        let spec = hardened_spec(root, &sandbox.dir, &args);
+        let out = run_capped(spec, GIT_STATUS_OUTPUT_CAP).await?;
+        match sandbox.outdated() {
+            Err(_) if tries < 5 => tries += 1,
+            r => break r.map(|()| out)?,
+        }
+    };
     if !out.success {
         if is_not_a_repo(&out) {
             return Ok(None);

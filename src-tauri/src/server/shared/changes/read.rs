@@ -472,7 +472,14 @@ impl Repo {
             // `none` would run git inside each submodule, under its config.
             "--ignore-submodules=all",
         ];
-        let mut out = self.ok(&args, None, LIST_CAP).await.map_err(too_many)?;
+        let mut tries = 0;
+        let mut out = loop {
+            self.sandbox.renew()?;
+            match self.ok(&args, None, LIST_CAP).await {
+                Err(e) if e == git::PACKED && tries < 5 => tries += 1,
+                r => break r.map_err(too_many)?,
+            }
+        };
         for path in new {
             out.extend_from_slice(format!("? {path}\0").as_bytes());
         }
