@@ -71,6 +71,8 @@ mod write;
 mod seeing_tests;
 #[cfg(test)]
 mod staging_tests;
+#[cfg(test)]
+mod revert_tests;
 #[cfg(all(test, windows))]
 mod undo_tests;
 #[cfg(all(test, unix))]
@@ -83,7 +85,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use serde::{Deserialize, Serialize};
 
 pub use read::{commits_since, file, show, view};
-pub use write::{restore, revert, stage, start_tracking};
+pub use write::{leave_interrupted, restore, revert, stage, start_tracking};
 
 /// A path check: `Ok` when the path may be touched.
 pub type Check = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
@@ -255,6 +257,9 @@ pub struct ChangesView {
     pub files: Vec<ChangedFile>,
     /// Fingerprint of everything staged. A commit must name it.
     pub staged: String,
+    /// A revert broke off in the middle of a file (on Windows).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interrupted: Option<copies::Interrupted>,
     /// A commit is running, or the last one's outcome was not collected yet.
     pub committing: Option<String>,
 }
@@ -345,6 +350,12 @@ pub(super) async fn hold(root: &Path) -> tokio::sync::OwnedMutexGuard<()> {
         .or_default()
         .clone();
     m.lock_owned().await
+}
+
+/// Whether something is being written to this project right now, by this Ikenga.
+pub(super) fn is_busy(root: &Path) -> bool {
+    let all = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
+    all.get(root).is_some_and(|m| m.try_lock().is_err())
 }
 
 /// Turn the outcome of a write into a reply that carries the present state, so

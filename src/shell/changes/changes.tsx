@@ -19,6 +19,7 @@ import {
 	type CommitProgress,
 	changesCommit,
 	changesCommitStop,
+	changesLeaveInterrupted,
 	changesRestore,
 	type SavedCopy,
 	changesRevert,
@@ -369,6 +370,18 @@ function ChangesPage({ root }: { root: string }) {
 					onClose={clearProgress}
 				/>
 			)}
+			{view.interrupted && may.write && (
+				<Interrupted
+					it={view.interrupted}
+					disabled={busy}
+					onBack={() => view.interrupted && void restore(view.interrupted.id)}
+					onLeave={() =>
+						void run((at) => changesLeaveInterrupted(at, view.interrupted?.id ?? '')).then(
+							(r) => r && toast({ label: 'Left as it is. The copy is in Saved copies.' })
+						)
+					}
+				/>
+			)}
 			{refused && (
 				<Notice
 					kind={refused.code === 'error' || refused.code === 'copyFailed' ? 'danger' : 'warn'}
@@ -639,6 +652,49 @@ function Failure({
 			</Notice>
 			{p.output.trim() && <Output text={p.output.trimEnd()} />}
 		</>
+	);
+}
+
+/** A file was half written when Ikenga or the computer stopped. */
+function Interrupted({
+	it,
+	disabled,
+	onBack,
+	onLeave,
+}: {
+	it: NonNullable<ChangesView['interrupted']>;
+	disabled: boolean;
+	onBack: () => void;
+	onLeave: () => void;
+}) {
+	const [one] = it.files;
+	return (
+		<Notice
+			kind="danger"
+			title="A revert was interrupted"
+			actions={
+				<>
+					<SmallButton {...personOnly} disabled={disabled} onClick={onBack}>
+						Put back
+					</SmallButton>
+					<SmallButton quiet disabled={disabled} onClick={onLeave}>
+						Leave as it is
+					</SmallButton>
+				</>
+			}
+		>
+			{it.files.length === 1 && one ? (
+				<>
+					<span className="font-mono">{splitPath(one)[1]}</span> may be half written.
+				</>
+			) : (
+				`One of these ${filesWord(it.files.length)} may be half written: ${it.files
+					.slice(0, 5)
+					.map((p) => splitPath(p)[1])
+					.join(', ')}${it.files.length > 5 ? ` and ${it.files.length - 5} more` : ''}.`
+			)}{' '}
+			The copy from before is there. If you put it back, what is there now is kept as well.
+		</Notice>
 	);
 }
 

@@ -48,6 +48,9 @@ pub struct Own {
     /// What Windows wrote on it when it came from the internet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark: Option<String>,
+    /// Who may open it (a security descriptor), where that isn't only what its folder says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<Vec<u32>>,
 }
 
 impl Own {

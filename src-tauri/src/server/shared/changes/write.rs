@@ -465,6 +465,11 @@ async fn revert_inner(place: &Place, items: &[Item]) -> Result<Reply, Fail> {
         if let Some(no) = locked_out(f) {
             return Err(no);
         }
+        // Before anything is touched: one can't be made there.
+        if cfg!(windows) && [f.head.0, f.index.0].contains(&0o120000) {
+            let why = format!("{} is a link. Revert it in a terminal.", f.path);
+            return Err(refuse_path("lockedFile", &f.path, why));
+        }
         let path =
             disk::inside(&place.root, &f.path).map_err(|e| refuse_path("inWay", &f.path, e))?;
         (place.check)(&path)?;
@@ -543,7 +548,7 @@ async fn revert_inner(place: &Place, items: &[Item]) -> Result<Reply, Fail> {
     };
     let p = place.clone();
     let (copy, done) = blocking(move || {
-        let done = apply_steps(&p, &mut copy, steps, &to, lock, &new_index);
+        let done = apply_steps("revert", &p, &mut copy, steps, &to, Some((lock, &new_index)));
         (copy, done)
     })
     .await?;
@@ -556,12 +561,12 @@ async fn revert_inner(place: &Place, items: &[Item]) -> Result<Reply, Fail> {
 
 /// Every file, then the index; all of it or none of it.
 fn apply_steps(
+    what: &str,
     place: &Place,
     copy: &mut SavedCopy,
     steps: Vec<Step>,
     to: &[(String, (u32, String))],
-    lock: IndexLock,
-    new_index: &Path,
+    index: Option<(IndexLock, &Path)>,
 ) -> Result<(), Fail> {
     let mut done: Vec<(PathBuf, usize)> = Vec::new();
     let mut failed = None;
@@ -574,14 +579,13 @@ fn apply_steps(
             match super::held::hold(&s.path, &s.from, s.full.as_deref(), &s.new, until) {
                 Ok(h) => held.push_back(h),
                 Err(e) => {
-                    failed = Some(step_failed("revert", &copy.files[s.copy_at].path, e));
+                    failed = Some(step_failed(what, &copy.files[s.copy_at].path, e));
                     break;
                 }
             }
         }
         if failed.is_none() {
-            copy.begun = true;
-            failed = copies::seal(place, copy).err().map(Fail::Error);
+            failed = copies::begin(place, copy).err().map(Fail::Error);
         }
         held
     };
@@ -608,7 +612,7 @@ fn apply_steps(
             // Half of it is taken back like all of it.
             Ok(()) | Err(SwapErr::Half(_)) => {
                 if let Err(e) = done_it {
-                    failed = Some(step_failed("revert", &file.path, e));
+                    failed = Some(step_failed(what, &file.path, e));
                 }
                 let left = keep_of(&s.path);
                 done.push((s.path.clone(), s.copy_at));
@@ -621,7 +625,7 @@ fn apply_steps(
                     Err(e) => failed = Some(Fail::Error(format!("read {}: {e}", file.path))),
                 }
             }
-            Err(e) => failed = Some(step_failed("revert", &file.path, e)),
+            Err(e) => failed = Some(step_failed(what, &file.path, e)),
         }
     }
     // None may be in the way of what follows.
@@ -636,11 +640,15 @@ fn apply_steps(
             };
         }
     }
+    // Its last word replaces "begun", or it goes, or it says so again below.
     let begun = std::mem::take(&mut copy.begun);
     let result = match failed {
         Some(e) => Err(e),
         None => copies::seal(place, copy)
-            .and_then(|_| lock.commit(new_index))
+            .and_then(|_| match index {
+                Some((lock, new)) => lock.commit(new),
+                None => Ok(()),
+            })
             .map_err(Fail::Error),
     };
     let Err(e) = result else { return Ok(()) };
@@ -783,24 +791,9 @@ fn keep_overtaken(place: &Place, rel: &str, path: &Path, aside: &Path) -> Result
     std::fs::remove_file(aside).map_err(|e| e.to_string())
 }
 
-/// `was` again at `path`, only if `left` is what is there.
-fn put_back(
-    place: &Place,
-    rel: &str,
-    path: &Path,
-    was: &Kept,
-    left: &Kept,
-    dir: &Path,
-) -> Result<(), SwapErr> {
-    let (node, _) = disk::read(path, 0)?;
-    if !is_there(&keep_of(path)?, left) {
-        return Err(SwapErr::Changed);
-    }
-    let full = match left {
-        Kept::File { sha, .. } => Some(sha.as_str()),
-        _ => None,
-    };
-    let new = match was {
+/// What to make of a file to have `was` again, from the copy in `dir`.
+fn new_from(was: &Kept, dir: &Path) -> Result<New, SwapErr> {
+    Ok(match was {
         Kept::Nothing => New::Nothing,
         Kept::Link { target } => New::Link(target.clone()),
         Kept::File {
@@ -822,16 +815,38 @@ fn put_back(
                 own: own.clone(),
             }
         }
+    })
+}
+
+/// `was` again at `path`, only if `left` is what is there.
+fn put_back(
+    place: &Place,
+    rel: &str,
+    path: &Path,
+    was: &Kept,
+    left: &Kept,
+    dir: &Path,
+) -> Result<(), SwapErr> {
+    let (node, _) = disk::read(path, 0)?;
+    if !is_there(&keep_of(path)?, left) {
+        return Err(SwapErr::Changed);
+    }
+    let full = match left {
+        Kept::File { sha, .. } => Some(sha.as_str()),
+        _ => None,
     };
+    let new = new_from(was, dir)?;
     swap(place, rel, path, &node, full, &new)
 }
 
 /// Put a saved copy back, where nothing has changed since.
 pub async fn restore(place: &Place, id: &str) -> Result<Reply, String> {
     // Replacing it touched one file and no index: the way back needs no git.
-    let restored = copies::load(place, id).is_ok_and(|(c, _)| c.why == put_version::WHY);
-    let r = if restored {
+    let copy = copies::load(place, id).ok();
+    let r = if copy.as_ref().is_some_and(|(c, _)| c.why == put_version::WHY) {
         put_version::undo(place, id).await
+    } else if copy.is_some_and(|(c, _)| c.begun && c.restored_at.is_none()) {
+        after_a_break(place, id).await
     } else {
         restore_inner(place, id).await
     };
@@ -917,7 +932,18 @@ async fn restore_inner(place: &Place, id: &str) -> Result<Reply, Fail> {
     } else {
         Some(repo.write_index(index_lines(&to, oid_width(&snap))).await?)
     };
+    #[cfg(windows)]
+    {
+        let p = place.clone();
+        let index = new_index.map(|n| (lock, n));
+        blocking(move || put_all_back(&p, "undo", &todo, &dir, &to, index)).await??;
+        copy.restored_at = Some(now_ms());
+        copies::seal(place, &copy)?;
+        return Ok(Reply::default());
+    }
+    #[cfg(not(windows))]
     let p = place.clone();
+    #[cfg(not(windows))]
     let done = blocking(move || {
         let mut done: Vec<&(PathBuf, FileCopy)> = Vec::new();
         let mut failed = None;
@@ -954,10 +980,102 @@ async fn restore_inner(place: &Place, id: &str) -> Result<Reply, Fail> {
         }
     })
     .await?;
-    done?;
+    #[cfg(not(windows))]
+    {
+        done?;
+        copy.restored_at = Some(now_ms());
+        copies::seal(place, &copy)?;
+        Ok(Reply::default())
+    }
+}
+
+/// Undo as a revert of its own: what is there now is copied first, all files are held before
+/// the first is changed, and one that fails takes the others back. That copy goes when it is
+/// done; it is only of what the revert had made.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn put_all_back(
+    place: &Place,
+    why: &str,
+    todo: &[(PathBuf, FileCopy)],
+    dir: &Path,
+    to: &[(String, (u32, String))],
+    index: Option<(IndexLock, PathBuf)>,
+) -> Result<(), Fail> {
+    let mut before = Vec::new();
+    let mut steps = Vec::new();
+    for (path, f) in todo {
+        let Some((was, _)) = &f.disk else { continue };
+        let failed = |e: SwapErr| step_failed("put back", &f.path, e);
+        let (node, _) = disk::read(path, 0).map_err(|e| failed(e.into()))?;
+        steps.push(Step {
+            path: path.clone(),
+            from: node.clone(),
+            full: None,
+            new: new_from(was, dir).map_err(failed)?,
+            copy_at: before.len(),
+        });
+        before.push(Before {
+            path: f.path.clone(),
+            disk: Some((path.clone(), node)),
+            index: (f.index.1.mode, f.index.1.oid.clone()),
+            staged: None,
+        });
+    }
+    let mut now = copies::save(place, why, Vec::new(), before).map_err(copy_failed)?;
+    for s in &mut steps {
+        if let Some((Kept::File { sha, .. }, _)) = &now.files[s.copy_at].disk {
+            s.full = Some(sha.clone());
+        }
+    }
+    match index {
+        Some((lock, new)) => apply_steps("put back", place, &mut now, steps, to, Some((lock, &new))),
+        None => apply_steps("put back", place, &mut now, steps, to, None),
+    }?;
+    if why == "undo" {
+        copies::discard(place, &now.id);
+    }
+    Ok(())
+}
+
+/// Put back what a revert was in the middle of when it broke off. What is there now is neither
+/// the one nor the other, or was mended by hand since: it is kept as a copy of its own. The
+/// index is the last thing a revert changes, so that is as it was.
+async fn after_a_break(place: &Place, id: &str) -> Result<Reply, Fail> {
+    may_write(place)?;
+    let _one = hold(&place.root).await;
+    not_while_committing(place)?;
+    let (mut copy, dir) = copies::load(place, id)?;
+    let mut todo = Vec::new();
+    for f in &copy.files {
+        let path =
+            disk::inside(&place.root, &f.path).map_err(|e| refuse_path("inWay", &f.path, e))?;
+        (place.check)(&path)?;
+        let Some((was, _)) = &f.disk else { continue };
+        let (p, was) = (path.clone(), was.clone());
+        let already = blocking(move || keep_of(&p).is_ok_and(|now| is_there(&now, &was))).await?;
+        if !already {
+            todo.push((path, f.clone()));
+        }
+    }
+    if !todo.is_empty() {
+        let p = place.clone();
+        blocking(move || put_all_back(&p, "interrupted", &todo, &dir, &[], None)).await??;
+    }
     copy.restored_at = Some(now_ms());
-    copies::seal(place, &copy)?;
+    copies::settle(place, &mut copy)?;
     Ok(Reply::default())
+}
+
+/// Leave the files as a revert that broke off left them, and don't ask again. Its copy stays.
+pub async fn leave_interrupted(place: &Place, id: &str) -> Result<Reply, String> {
+    let r = async {
+        let _one = hold(&place.root).await;
+        let (mut copy, _) = copies::load(place, id)?;
+        copies::settle(place, &mut copy)?;
+        Ok(Reply::default())
+    }
+    .await;
+    settle(place, r).await
 }
 
 /// `git init` here. No template, so no hooks arrive with it.
@@ -1050,7 +1168,7 @@ pub(super) mod tests_support {
             }
         }
         let new_index = place.data.join("new-index");
-        apply_steps(place, &mut copy, steps, &[], lock, &new_index)?;
+        apply_steps("revert", place, &mut copy, steps, &[], Some((lock, &new_index)))?;
         Ok(copy)
     }
 
@@ -1058,13 +1176,15 @@ pub(super) mod tests_support {
     #[cfg(windows)]
     pub fn undo_now(place: &Place, copy: &SavedCopy) -> Result<(), Fail> {
         let (_, dir) = copies::load(place, &copy.id)?;
+        let mut todo = Vec::new();
         for f in &copy.files {
-            let (was, left) = f.disk.as_ref().unwrap();
             let at = disk::inside(&place.root, &f.path).unwrap();
-            put_back(place, &f.path, &at, was, left, &dir)
-                .map_err(|e| step_failed("put back", &f.path, e))?;
+            if !is_there(&keep_of(&at).unwrap(), &f.disk.as_ref().unwrap().1) {
+                return Err(changed(&f.path));
+            }
+            todo.push((at, f.clone()));
         }
-        Ok(())
+        put_all_back(place, "undo", &todo, &dir, &[], None)
     }
 
     #[cfg(unix)]
@@ -1114,7 +1234,8 @@ pub(super) mod tests_support {
             .map_err(|_| ())
             .unwrap();
         let missing = place.data.join("no-such-index");
-        assert!(apply_steps(place, &mut copy, steps, &[], lock, &missing).is_err());
+        let index = Some((lock, missing.as_path()));
+        assert!(apply_steps("revert", place, &mut copy, steps, &[], index).is_err());
         assert!(!place.root.join(".git/index.lock").exists());
         assert!(
             copies::load(place, &copy.id).is_err(),
