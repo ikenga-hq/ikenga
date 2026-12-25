@@ -19,11 +19,17 @@ import 'react-pdf/dist/Page/TextLayer.css';
 import { Button } from '@/components/ui/button';
 import { readViewerFile } from '../lib/read-file';
 import { isBrowserHost } from '@/lib/transport';
+import { addLinkAttributes, LinkOut, linkAt } from '../pdf/link-out';
 import { downloadLabel, useDownloadFile } from '../chrome/download-file';
 import { CannotPreviewPlate } from '../chrome/cannot-preview-plate';
 import { isPreviewTooLarge } from '../lib/preview-cap';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+
+type DocumentRef = React.ComponentRef<typeof Document>;
+function ownLinks(doc: DocumentRef | null) {
+	if (doc?.linkService.current) doc.linkService.current.addLinkAttributes = addLinkAttributes;
+}
 
 interface PdfViewProps {
 	path: string;
@@ -37,12 +43,14 @@ export function PdfView({ path }: PdfViewProps) {
 	const [numPages, setNumPages] = useState(0);
 	const [scale, setScale] = useState(1.0);
 	const [search, setSearch] = useState('');
+	const [link, setLink] = useState<HTMLElement | null>(null);
 	const download = useDownloadFile(path);
 
 	useEffect(() => {
 		let cancelled = false;
 		setState({ kind: 'loading' });
 		setPageNum(1);
+		setLink(null);
 		readViewerFile(path)
 			.then((res) => {
 				if (cancelled) return;
@@ -156,10 +164,25 @@ export function PdfView({ path }: PdfViewProps) {
 					{isBrowserHost() ? 'Download' : 'Open'}
 				</Button>
 			</div>
-			<div className="flex-1 overflow-auto bg-muted/40 px-4 py-4">
+			{/* biome-ignore lint/a11y/noStaticElementInteractions: for the links inside */}
+			<div
+				className="min-h-0 flex-1 overflow-auto bg-muted/40 px-4 py-4"
+				onClick={(e) => {
+					const a = linkAt(e.target);
+					if (a) setLink(a);
+				}}
+				onKeyDown={(e) => {
+					const a = e.key === 'Enter' ? linkAt(e.target) : null;
+					if (!a) return;
+					e.preventDefault();
+					setLink(a);
+				}}
+			>
 				<div className="mx-auto flex flex-col items-center gap-4">
 					<Document
+						ref={ownLinks}
 						file={file}
+						onItemClick={({ pageNumber }) => setPageNum(pageNumber)}
 						onLoadSuccess={({ numPages: n }) => setNumPages(n)}
 						loading={
 							<div className="text-xs text-muted-foreground">
@@ -183,6 +206,15 @@ export function PdfView({ path }: PdfViewProps) {
 					</Document>
 				</div>
 			</div>
+			{link?.dataset.url && (
+				<LinkOut
+					url={link.dataset.url}
+					onDone={() => {
+						setLink(null);
+						link.focus();
+					}}
+				/>
+			)}
 		</div>
 	);
 }
