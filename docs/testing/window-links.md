@@ -5,7 +5,7 @@ pressed. The systems differ in what they tell an app about this, so it is tried 
 before a release. On Windows:
 
 1. **Help.** ≡, Help, Docs: the browser opens. Ikenga stays as it is.
-2. **A terminal.** Type `echo https://example.com` and Ctrl+click the address: the browser
+2. **A terminal.** Type `echo https://example.com` and click the address: the browser
    opens.
 3. **Markdown.** Make a file `links.md` with `[a link](https://example.com)` in it and open it
    in Ikenga. Press the link, then with Ctrl held down, then with the middle button: the browser

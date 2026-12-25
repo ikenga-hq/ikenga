@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const writeClipboardText = vi.fn();
+const openExternalUrl = vi.fn(async (_url: string) => {});
 vi.mock('@/lib/transport/shims', () => ({
 	writeClipboardText: (t: string) => writeClipboardText(t),
+	openExternalUrl: (url: string) => openExternalUrl(url),
 }));
 
 import { useToastStore } from '@/lib/toast';
@@ -83,10 +85,13 @@ describe('handleOsc52', () => {
 });
 
 describe('openTerminalUrl', () => {
-	it('opens with noopener,noreferrer', () => {
-		const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+	it('opens in the browser, and says so when it is no address for one', async () => {
 		openTerminalUrl('https://example.com/x');
-		expect(open).toHaveBeenCalledWith('https://example.com/x', '_blank', 'noopener,noreferrer');
-		open.mockRestore();
+		expect(openExternalUrl).toHaveBeenCalledWith('https://example.com/x');
+		openExternalUrl.mockRejectedValueOnce(new Error('no'));
+		openTerminalUrl('ssh://host');
+		await vi.waitFor(() =>
+			expect(useToastStore.getState().queue.at(-1)?.label).toMatch(/^Only web and mail/)
+		);
 	});
 });

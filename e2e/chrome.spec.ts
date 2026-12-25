@@ -9,6 +9,7 @@ import { expect, type Page, test, type TestInfo } from '@playwright/test';
 import path from 'node:path';
 import {
 	installTauriMock,
+	invokedCommands,
 	MOCK_PROJECTS,
 	MOCK_SETTINGS,
 	type MockResponses,
@@ -224,4 +225,14 @@ test.describe('frame chrome (WP-09)', () => {
 			.screenshot({ path: shotPath(testInfo, 'status-bar-light.png') });
 		await page.screenshot({ path: shotPath(testInfo, 'frame-light.png') });
 	});
+});
+
+test('Help opens the documentation in the browser', async ({ page }) => {
+	await boot(page);
+	await page.getByRole('button', { name: 'Application menu' }).click();
+	await page.getByRole('menuitem', { name: 'Help' }).press('ArrowRight');
+	await page.getByRole('menuitem', { name: 'Docs' }).click();
+	const opened = async () =>
+		(await invokedCommands(page)).filter((c) => c.cmd === 'plugin:shell|open').map((c) => c.args);
+	await expect.poll(opened).toMatchObject([{ path: 'https://royalti.io/docs' }]);
 });
