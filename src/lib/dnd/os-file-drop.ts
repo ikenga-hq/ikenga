@@ -129,6 +129,13 @@ function hasFiles(e: DragEvent): boolean {
 	return Array.from(e.dataTransfer?.types ?? []).includes('Files');
 }
 
+/** A link from elsewhere, over something that doesn't take text: dropped, it would be
+ *  gone to in this tab. */
+function strayLink(e: DragEvent): boolean {
+	if (!e.dataTransfer?.types.includes('text/uri-list')) return false;
+	return !(e.target instanceof Element && e.target.closest('input, textarea, [contenteditable]'));
+}
+
 export const BROWSER_DROP_NOTICE_ID = 'os-file-drop-notice';
 export const BROWSER_DROP_MESSAGE = "Dropping local files isn't supported in the browser yet.";
 const NOTICE_MS = 3500;
@@ -186,7 +193,10 @@ function showBrowserDropNotice(e: DragEvent): void {
  */
 export function installBrowserFileDropGuard(): () => void {
 	const onDragOver = (e: DragEvent) => {
-		if (!hasFiles(e)) return;
+		if (!hasFiles(e)) {
+			if (strayLink(e)) e.preventDefault();
+			return;
+		}
 		// preventDefault alone marks the surface a valid drop target so Chromium
 		// still fires `drop` (which is what shows the notice). Do NOT set
 		// dropEffect='none': that makes Chromium cancel the drag and never fire
@@ -194,7 +204,10 @@ export function installBrowserFileDropGuard(): () => void {
 		e.preventDefault();
 	};
 	const onDrop = (e: DragEvent) => {
-		if (!hasFiles(e)) return;
+		if (!hasFiles(e)) {
+			if (strayLink(e)) e.preventDefault();
+			return;
+		}
 		e.preventDefault();
 		// A surface that takes dropped files itself (the conversation composer).
 		if (e.target instanceof Element && e.target.closest('[data-os-drop-target]')) return;
