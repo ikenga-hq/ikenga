@@ -443,17 +443,26 @@ for (const mode of ['dark', 'light'] as const) {
 for (const mode of ['dark', 'light'] as const) {
 	test(`Claude terminals: work without asking, or ask first (${mode})`, async ({ page }, info) => {
 		const file = (asks: boolean) => ({
-			effective: { engines: { claudeTerminalsAsk: asks }, workspace: { onboarding: { version: 4, completedAt: 1 } } },
+			effective: {
+				engines: { claudeTerminalsAsk: asks },
+				workspace: { onboarding: { version: 4, completedAt: 1 } },
+			},
 			personal: {},
 			projectId: null,
 			overrides: [],
 		});
-		await boot(page, { settings_read_file: file(false), settings_write_field: file(true) }, { mode });
+		await boot(
+			page,
+			{ settings_read_file: file(false), settings_write_field: file(true) },
+			{ mode }
+		);
 		await open(page, '/settings/terminal');
 		const choice = page.getByRole('group', { name: 'Claude terminals' });
 		const without = choice.getByRole('radio', { name: 'Works without asking' });
 		await expect(without).toBeChecked({ timeout: MIN });
-		await expect(page.getByText(/without asking you\. For Claude terminals you start/)).toBeVisible();
+		await expect(
+			page.getByText(/without asking you\. For Claude terminals you start/)
+		).toBeVisible();
 
 		// The app may save other settings meanwhile.
 		const written = async () =>
@@ -474,5 +483,101 @@ for (const mode of ['dark', 'light'] as const) {
 		await expect(page.getByText(/What you have allowed there isn’t asked again/)).toBeVisible();
 		expect(await written()).toHaveLength(1);
 		await page.screenshot({ path: shotPath(info, `claude-asks-${mode}.png`) });
+	});
+}
+
+/** A backup of another person's computer, with everything a backup can bring. */
+const RESTORE = {
+	manifest: {
+		format_version: 3,
+		schema_version: 7,
+		created_at: new Date(NOW - 2 * 86_400_000).toISOString(),
+		hostname: 'studio-pc',
+		username: 'ada',
+		path_mode: 'tokenized',
+		home_dir: 'C:\\Users\\Ada',
+		has_secrets: false,
+		pkg_count: 2,
+		path_warnings: [
+			{ table: 'projects', column: 'root_path', value: 'D:\\Work\\shop', reason: 'outside $HOME' },
+		],
+	},
+	size_bytes: 4_200_000,
+	schema_action: { kind: 'match' },
+	pkgs: [
+		{ id: 'com.example.mail', version: '1.2.0', enabled: true },
+		{ id: 'com.example.notes', version: '0.4.1', enabled: true },
+	],
+	to_home: '/home/e2e',
+	other_home: true,
+	settings: {
+		source: 'file',
+		changes: [
+			{ field: 'appearance.mode', from: 'dark', to: 'light' },
+			{ field: 'engines.claudeTerminalsAsk', from: true, to: false },
+			{
+				field: 'engines.customShellProfiles',
+				from: [],
+				to: [{ id: 'nu', label: 'Nushell', cmd: ['nu', '--login'] }],
+			},
+			{ field: 'workspace.userName', from: '', to: 'Ada' },
+		],
+		kept: [{ field: 'engines.agentEnvironment', what: 'Ubuntu-24.04' }],
+		problem: null,
+	},
+	allows: [{ kind: 'answers' }, { kind: 'package', id: 'com.example.mail' }],
+};
+
+for (const [name, mode, width] of [
+	['dark', 'dark', 1280],
+	['light-narrow', 'light', 480],
+] as const) {
+	test(`a restore says what it changes before it changes it (${name})`, async ({
+		page,
+	}, testInfo) => {
+		await page.setViewportSize({ width, height: 800 });
+		const errors = await boot(page, { backup_import: RESTORE }, { mode });
+		await open(page, '/settings/storage');
+		await page.getByRole('button', { name: 'Restore…' }).click();
+		const box = page.getByRole('dialog', { name: 'Restore from a backup' });
+		await box.getByRole('button', { name: /Use the backup of/ }).click();
+		await expect(box.getByText('Ikenga is less careful with these')).toBeVisible();
+		expect(await calls(page, 'backup_import')).toEqual([
+			expect.objectContaining({ dryRun: true, moveHome: true }),
+		]);
+		await page.screenshot({ path: shotPath(testInfo, `restore-comes-back-${name}.png`) });
+		// Nothing runs over the side, and the last of it can be reached.
+		const pane = box.locator('[data-state="backup-restore-comes-back"]');
+		expect(await pane.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+		await box.getByText(/What these packages may do/).scrollIntoViewIfNeeded();
+		await expect(box.getByText(/What these packages may do/)).toBeInViewport();
+
+		await box.getByRole('switch', { name: 'Bring back the settings' }).press('Space');
+		await box.getByRole('button', { name: 'Continue' }).click();
+		await expect(box.getByText('Your settings', { exact: true })).toBeVisible();
+		await page.screenshot({ path: shotPath(testInfo, `restore-replaces-${name}.png`) });
+		await setMockResponse(page, 'backup_import', {
+			staged_at: '',
+			requires_restart: true,
+			secrets_staged: false,
+			settings_restored: false,
+			settings_aside: null,
+			safety_copy: '/home/e2e/backups/before-restore-2026-12-22-101500.ikbak',
+		});
+		// It can turn asking off, so it is a person's to press: a script's click does nothing.
+		const looks = (await calls(page, 'backup_import')).length;
+		await box
+			.getByRole('button', { name: 'Restore and replace' })
+			.evaluate((el) => (el as HTMLElement).click());
+		expect(await calls(page, 'backup_import')).toHaveLength(looks);
+		await box.getByRole('button', { name: 'Restore and replace' }).click();
+		await expect(box.getByRole('button', { name: 'Restart to finish' })).toBeVisible();
+		await page.screenshot({ path: shotPath(testInfo, `restore-done-${name}.png`) });
+		expect((await calls(page, 'backup_import')).at(-1)).toMatchObject({
+			dryRun: false,
+			moveHome: true,
+			restoreSettings: false,
+		});
+		expect(errors).toEqual([]);
 	});
 }

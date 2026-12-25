@@ -1,23 +1,13 @@
-// Restore wizard — WP-43 (D-07 `backup-restore`,
-// plans/shell-ux-rearchitecture/drafts/design-spec-D-03-07.md §D-07;
-// designs/system-flows.html?state=backup-restore).
+// Restore from a backup: which one, its passphrase, what comes back, what is replaced,
+// and the restart that finishes it. All over `backup_import`: a dry run says what would
+// happen, and nothing is touched until the last button.
 //
-// Pick a file → passphrase → schema check → what will be replaced → confirm
-// → progress → done, all over the existing `backup_import` command
-// (src-tauri/src/commands/backup.rs:369, dry_run toggles preview vs stage).
-// Frontend-only: the one gap was secret NAMES without unlocking the vault,
-// closed by the new `secrets_index_names` command (reads
-// `secrets-index.json` directly — never touches the live Stronghold store,
-// never returns a value).
-//
-// Replaces the "preview dialog + confirm" restore flow in
-// `routes/settings/-components/backup-body.tsx` with the missing step design
-// calls out: a screen that says plainly what is about to be replaced before
-// the user commits.
+// A backup may be from another computer or from someone else, so whatever it changes in the
+// settings, and whatever it allows, is listed before anyone agrees to it.
 
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, CheckCircle2, FileArchive, Lock } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, FileArchive, Loader2 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -29,7 +19,7 @@ import {
 	DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { Progress } from '@/components/ui/progress';
+import { Switch } from '@/components/ui/switch';
 import { cn } from '@/components/ui/utils';
 import { ErrorState } from '@/components/states';
 import { usePkgsDerived } from '@/lib/pkgs/use-derived';
@@ -40,29 +30,26 @@ import {
 	type BackupSummary,
 	type ImportPreview,
 	type ImportResult,
+	type SettingsChange,
+	type SettingsPreview,
 } from '@/lib/tauri-cmd';
 import { open as openFileDialog } from '@/lib/transport/dialog-shim';
 import { personOnly } from '@/lib/person-only';
 import { restart } from '@/lib/quit/quit';
+import { errorText } from '@/shell/settings/section';
+import { backupDate, formatBytes, isSafetyCopy } from './words';
+import { changeWords, isLessCareful, settingName } from './settings-words';
 
 const STEP_LABELS = [
-	'Pick a file',
+	'Choose a backup',
 	'Passphrase',
-	'Schema check',
+	'What comes back',
 	'What is replaced',
 	'Restore',
 	'Done',
 ] as const;
 
 type Step = 0 | 1 | 2 | 3 | 4 | 5;
-
-const RESTORE_STAGES = [
-	'Writing the safety copy…',
-	'Applying the schema…',
-	'Restoring the database…',
-	'Restoring the vault…',
-	'Queueing packages…',
-];
 
 export interface RestoreWizardProps {
 	open: boolean;
@@ -79,12 +66,15 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 	const [preview, setPreview] = useState<ImportPreview | null>(null);
 	const [passphrase, setPassphrase] = useState('');
 	const [skipSecrets, setSkipSecrets] = useState(false);
-	const [pathsOpen, setPathsOpen] = useState(false);
+	// Whether what lies in the backup's home folder moves to the one here, and whether the
+	// settings come back.
+	const [moveHome, setMoveHome] = useState(true);
+	const [bringSettings, setBringSettings] = useState(true);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [progressPct, setProgressPct] = useState(0);
 	const [result, setResult] = useState<ImportResult | null>(null);
-	const tickRef = useRef<number | null>(null);
+	// The preview asked for last: an answer to an earlier question is no use.
+	const asked = useRef(0);
 
 	const backups = useQuery({
 		queryKey: ['settings', 'backup', 'list'],
@@ -100,45 +90,54 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 
 	const pkgs = usePkgsDerived();
 
-	function stopTicker() {
-		if (tickRef.current !== null) {
-			window.clearInterval(tickRef.current);
-			tickRef.current = null;
-		}
-	}
-
 	// Reset on close so reopening always starts clean.
 	useEffect(() => {
 		if (open) return;
-		stopTicker();
+		asked.current++;
 		setStep(0);
 		setSrcPath(null);
 		setPreview(null);
 		setPassphrase('');
 		setSkipSecrets(false);
-		setPathsOpen(false);
+		setMoveHome(true);
+		setBringSettings(true);
 		setBusy(false);
 		setError(null);
-		setProgressPct(0);
 		setResult(null);
-		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [open]);
 
-	useEffect(() => stopTicker, []);
-
-	async function loadPreview(path: string) {
+	async function look(path: string, move: boolean): Promise<ImportPreview | null> {
+		const mine = ++asked.current;
 		setBusy(true);
 		setError(null);
 		try {
-			const res = (await backupImport(path, { dryRun: true })) as ImportPreview;
+			const res = (await backupImport(path, { dryRun: true, moveHome: move })) as ImportPreview;
+			if (mine !== asked.current) return null;
 			setPreview(res);
-			setSrcPath(path);
-			setStep(res.manifest.has_secrets ? 1 : 2);
+			return res;
 		} catch (e) {
-			setError(e instanceof Error ? e.message : String(e));
+			if (mine === asked.current) setError(errorText(e));
+			return null;
 		} finally {
-			setBusy(false);
+			if (mine === asked.current) setBusy(false);
 		}
+	}
+
+	async function loadPreview(path: string) {
+		const res = await look(path, true);
+		if (!res) return;
+		setSrcPath(path);
+		setMoveHome(true);
+		// An older backup's settings are a guess, so they are offered, not taken.
+		setBringSettings(res.settings?.source === 'file' && !res.settings.problem);
+		setStep(res.manifest.has_secrets ? 1 : 2);
+	}
+
+	async function changeMove(move: boolean) {
+		if (!srcPath) return;
+		setMoveHome(move);
+		// What is said about the settings depends on it. Not known: as it was.
+		if (!(await look(srcPath, move))) setMoveHome(!move);
 	}
 
 	async function pickFile() {
@@ -171,55 +170,48 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 	function confirmRestore() {
 		if (!srcPath) return;
 		setStep(4);
-		setProgressPct(0);
 		setError(null);
-		stopTicker();
-		tickRef.current = window.setInterval(() => {
-			setProgressPct((p) => Math.min(94, p + 6));
-		}, 220);
-
 		backupImport(srcPath, {
 			dryRun: false,
 			passphrase: skipSecrets ? undefined : passphrase || undefined,
+			// Without a home folder in it there is nothing to go by.
+			moveHome: preview?.manifest.home_dir ? moveHome : undefined,
+			restoreSettings: bringSettings,
 		})
 			.then((res) => {
-				stopTicker();
-				setProgressPct(100);
 				const r = res as ImportResult;
 				setResult(r);
 				onStaged?.(r);
-				window.setTimeout(() => setStep(5), 300);
+				setStep(5);
 			})
 			.catch((e) => {
-				stopTicker();
-				setError(e instanceof Error ? e.message : String(e));
+				setError(errorText(e));
 				setStep(3);
 			});
 	}
 
 	const schemaBlocked = preview?.schema_action.kind === 'newer_than_app';
-	const stageIndex = Math.min(
-		RESTORE_STAGES.length - 1,
-		Math.floor((progressPct / 100) * RESTORE_STAGES.length)
-	);
-
 	return (
-		<Dialog open={open} onOpenChange={onOpenChange}>
+		<Dialog
+			open={open}
+			// While it is being made ready nobody could tell how it ended.
+			onOpenChange={(next) => step !== 4 && onOpenChange(next)}
+		>
 			<DialogContent className="max-w-xl">
 				<DialogHeader>
 					<DialogTitle>Restore from a backup</DialogTitle>
 					<DialogDescription>
-						Step {step + 1} of {STEP_LABELS.length} · {STEP_LABELS[step]}
+						Step {step + 1} of {STEP_LABELS.length}: {STEP_LABELS[step]}
 					</DialogDescription>
 				</DialogHeader>
 
 				<WizardStepper step={step} />
 
-				<div className="min-h-[220px]">
+				<div className="-mr-3 max-h-[55vh] min-h-[220px] overflow-y-auto pr-3 text-[13px]">
 					{error && step !== 4 && (
 						<ErrorState
 							data-state="restore-wizard-error"
-							heading="Something went wrong"
+							heading="That didn’t work. Nothing was changed."
 							body={error}
 							fill={false}
 							className="mb-3 min-h-0 p-3"
@@ -228,13 +220,12 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 
 					{step === 0 && (
 						<div data-state="backup-restore-pick" className="space-y-3">
-							<p className="text-sm text-muted-foreground">
-								A backup is one file: the SQLite database, the package list with versions and
-								scopes, your settings, and — if you asked for it at export time — the Stronghold
-								vault, encrypted separately.
+							<p className="text-muted-foreground">
+								Restore only a backup that you made or trust. It can change what Ikenga allows and
+								starts.
 							</p>
 							{backups.isLoading ? (
-								<p className="text-xs text-muted-foreground">Loading local backups…</p>
+								<p className="text-xs text-muted-foreground">Reading your backups…</p>
 							) : (
 								(backups.data ?? []).map((b: BackupSummary) => (
 									<BackupPickRow
@@ -259,88 +250,42 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 
 					{step === 1 && preview && (
 						<div data-state="backup-restore-passphrase" className="space-y-3">
-							<p className="text-xs font-medium text-muted-foreground">
-								This bundle carries secrets
-							</p>
-							<label className="space-y-1 block">
-								<span className="text-xs text-muted-foreground">
-									Passphrase — leave it blank to skip the secrets
-								</span>
+							<div className="space-y-1">
+								<label htmlFor="restore-pass">Its secrets are locked with a passphrase</label>
 								<Input
+									id="restore-pass"
 									type="password"
 									autoFocus
 									value={passphrase}
 									onChange={(e) => setPassphrase(e.target.value)}
-									placeholder="••••••••••"
+									onKeyDown={(e) => e.key === 'Enter' && continuePassphrase()}
 									autoComplete="off"
 								/>
-							</label>
+							</div>
 							<p className="text-xs text-muted-foreground">
-								Skipping is a real option, not a failure. The database, your settings and the
-								package list restore without it; only the vault entries stay behind, and you can
-								re-enter those one at a time in Settings · Secrets.
-							</p>
-							<p className="flex items-start gap-1.5 text-xs text-muted-foreground">
-								<Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-								If the passphrase is lost the vault in this bundle is unrecoverable. Nothing else
-								is.
+								Without it everything else can still be restored. You would type the secrets in
+								again, in Settings, Secrets.
 							</p>
 						</div>
 					)}
 
 					{step === 2 && preview && (
-						<div data-state="backup-restore-schema-check" className="space-y-2 text-sm">
-							<KV k="Source" v={basename(srcPath ?? '')} />
-							<KV k="Created" v={preview.manifest.created_at} />
-							<KV k="From host" v={preview.manifest.hostname} />
-							<KV k="Size" v={formatBytes(preview.size_bytes)} />
-							<KV k="Schema" v={describeSchemaAction(preview.schema_action)} />
-							<KV k="Secrets" v={skipSecrets ? 'skipped' : 'yes · passphrase accepted'} />
-							<KV k="Packages" v={`${preview.pkgs.length}`} />
-							<KV
-								k="Path mode"
-								v={`${preview.manifest.path_mode}${
-									preview.manifest.home_dir ? ` (from ${preview.manifest.home_dir})` : ''
-								}`}
-							/>
-							{preview.manifest.path_warnings.length > 0 && (
-								<div className="space-y-1">
-									<button
-										type="button"
-										className="text-xs text-primary underline-offset-2 hover:underline"
-										onClick={() => setPathsOpen((v) => !v)}
-									>
-										{preview.manifest.path_warnings.length} path
-										{preview.manifest.path_warnings.length === 1 ? '' : 's'} outside $HOME, kept raw
-										— {pathsOpen ? 'hide' : 'show'}
-									</button>
-									{pathsOpen && (
-										<ul className="space-y-0.5 rounded border border-border p-2 font-mono text-[11px]">
-											{preview.manifest.path_warnings.slice(0, 50).map((w, i) => (
-												<li key={`${w.table}.${w.column}.${i}`}>
-													<span className="text-muted-foreground">
-														{w.table}.{w.column}:
-													</span>{' '}
-													{w.value}
-												</li>
-											))}
-										</ul>
-									)}
-								</div>
-							)}
-							{schemaBlocked && (
-								<p className="flex items-start gap-1.5 text-xs" style={{ color: 'var(--danger)' }}>
-									<AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />A backup newer than this
-									build is refused outright — upgrade first.
-								</p>
-							)}
-						</div>
+						<WhatComesBack
+							preview={preview}
+							skipSecrets={skipSecrets}
+							busy={busy}
+							moveHome={moveHome}
+							onMoveHome={(on) => void changeMove(on)}
+							bringSettings={bringSettings}
+							onBringSettings={setBringSettings}
+						/>
 					)}
 
 					{step === 3 && preview && (
 						<StepWhatIsReplaced
 							preview={preview}
 							skipSecrets={skipSecrets}
+							bringSettings={bringSettings}
 							currentSecretNames={currentSecrets.data ?? []}
 							currentPkgCount={pkgs.installed.length}
 							removedPkgCount={
@@ -350,31 +295,39 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 					)}
 
 					{step === 4 && (
-						<div data-state="backup-restore-progress" className="space-y-3 py-2">
-							<Progress value={progressPct} />
-							<p className="text-sm text-muted-foreground" aria-live="polite">
-								{RESTORE_STAGES[stageIndex]}
-							</p>
-						</div>
+						<p
+							role="status"
+							data-state="backup-restore-progress"
+							className="flex items-center gap-2 py-2 text-muted-foreground"
+						>
+							<Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden />
+							Backing up what is here now, then getting the restore ready…
+						</p>
 					)}
 
 					{step === 5 && result && (
-						<div data-state="backup-restore-done" className="space-y-2 text-sm">
-							<p className="flex items-center gap-1.5 font-medium" style={{ color: 'var(--live)' }}>
-								<CheckCircle2 className="h-4 w-4" />
-								Restore staged
-							</p>
-							<KV k="Database" v="restored" />
-							<KV
-								k="Packages"
-								v={`${preview?.pkgs.length ?? 0} queued to re-register on restart`}
-							/>
-							<KV k="Secrets" v={result.secrets_staged ? 'restored' : 'skipped'} />
-							<p className="text-xs text-muted-foreground">
+						<div data-state="backup-restore-done" role="status" className="space-y-2">
+							<p className="flex items-center gap-1.5 font-medium">
+								<CheckCircle2 className="h-4 w-4 text-[var(--live)]" aria-hidden />
 								{result.requires_restart
-									? 'Quit and reopen Ikenga to apply it. The running session is unchanged until then.'
-									: 'Applied.'}
+									? 'Ready. It comes back when Ikenga starts again.'
+									: 'Restored.'}
 							</p>
+							<p className="text-muted-foreground">
+								{result.requires_restart &&
+									'Until then nothing has changed. What you do before the restart isn’t kept. '}
+								{result.secrets_staged ? 'Your secrets come back too.' : 'No secrets come back.'}
+							</p>
+							{result.safety_copy && (
+								<p className="text-muted-foreground [overflow-wrap:anywhere]">
+									What is here now is in your backups, without its secrets: {result.safety_copy}
+								</p>
+							)}
+							{result.settings_restored && result.settings_aside && (
+								<p className="text-muted-foreground [overflow-wrap:anywhere]">
+									Your settings of today are kept as {result.settings_aside}
+								</p>
+							)}
 						</div>
 					)}
 				</div>
@@ -399,7 +352,7 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 					<div className="flex items-center gap-2">
 						{step === 1 && (
 							<Button variant="outline" className="h-11" onClick={skipSecretsStep}>
-								Skip the secrets
+								Leave the secrets out
 							</Button>
 						)}
 						{step === 1 && (
@@ -408,19 +361,24 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 							</Button>
 						)}
 						{step === 2 && (
-							<Button className="h-11" disabled={schemaBlocked} onClick={() => setStep(3)}>
+							<Button className="h-11" disabled={schemaBlocked || busy} onClick={() => setStep(3)}>
 								Continue
 							</Button>
 						)}
 						{step === 3 && (
-							<Button variant="destructive" className="h-11" onClick={confirmRestore}>
+							<Button
+								variant="destructive"
+								className="h-11"
+								{...personOnly}
+								onClick={confirmRestore}
+							>
 								Restore and replace
 							</Button>
 						)}
 						{step === 5 && (
 							<>
 								<Button variant="outline" className="h-11" onClick={() => onOpenChange(false)}>
-									I&rsquo;ll restart later
+									Later
 								</Button>
 								<Button className="h-11" {...personOnly} onClick={() => void restart()}>
 									Restart to finish
@@ -474,19 +432,23 @@ function BackupPickRow({
 	busy: boolean;
 	onPick: () => void;
 }) {
+	const date = backupDate(b.created_at) ?? basename(b.path);
 	return (
 		<div className="flex items-center justify-between gap-3 rounded-md border border-border p-2.5">
 			<div className="min-w-0">
-				<div className="truncate font-mono text-xs">{basename(b.path)}</div>
-				<div className="text-[11px] text-muted-foreground">
-					{formatBytes(b.size_bytes)} · schema v{b.schema_version}
-					{b.has_secrets ? ' · has secrets' : ''}
+				<div className="[overflow-wrap:anywhere]">
+					{date}
+					{isSafetyCopy(b.path) && ', made before a restore'}
+				</div>
+				<div className="text-xs text-muted-foreground">
+					{formatBytes(b.size_bytes)}, {b.has_secrets ? 'with secrets' : 'no secrets'}
 				</div>
 			</div>
 			<Button
 				size="sm"
 				variant="outline"
 				className="h-11 shrink-0"
+				aria-label={`Use the backup of ${date}`}
 				disabled={busy}
 				onClick={onPick}
 			>
@@ -496,82 +458,291 @@ function BackupPickRow({
 	);
 }
 
+function WhatComesBack({
+	preview,
+	skipSecrets,
+	busy,
+	moveHome,
+	onMoveHome,
+	bringSettings,
+	onBringSettings,
+}: {
+	preview: ImportPreview;
+	skipSecrets: boolean;
+	busy: boolean;
+	moveHome: boolean;
+	onMoveHome: (on: boolean) => void;
+	bringSettings: boolean;
+	onBringSettings: (on: boolean) => void;
+}) {
+	const { manifest, settings, allows } = preview;
+	const host = manifest.hostname === 'unknown' ? '' : ` on ${manifest.hostname}`;
+	const about = (
+		<p className="text-muted-foreground">
+			Made {backupDate(manifest.created_at) ?? 'at an unknown time'}
+			{host}, {formatBytes(preview.size_bytes)}, {preview.pkgs.length} packages,{' '}
+			{!manifest.has_secrets ? 'no secrets' : skipSecrets ? 'secrets left out' : 'with secrets'}.
+		</p>
+	);
+	if (preview.schema_action.kind === 'newer_than_app') {
+		return (
+			<div data-state="backup-restore-schema-check" className="space-y-3">
+				{about}
+				<p role="alert" className="flex items-start gap-1.5 text-[var(--danger-text)]">
+					<AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+					This backup is from a newer Ikenga. Update this one first.
+				</p>
+			</div>
+		);
+	}
+	const outside = [...new Set(manifest.path_warnings.map((w) => w.value))];
+	const packages = allows.flatMap((a) => (a.kind === 'package' ? [a.id] : []));
+	const answers = allows.some((a) => a.kind === 'answers');
+	return (
+		<div data-state="backup-restore-comes-back" className="space-y-4" aria-busy={busy}>
+			{about}
+			{manifest.home_dir === null && (
+				<p className="text-muted-foreground">
+					It doesn’t say which home folder it was made in, so its folders stay as they are written
+					there.
+				</p>
+			)}
+			{preview.other_home && (
+				<Part
+					title="Use your home folder here"
+					checked={moveHome}
+					disabled={busy}
+					onChange={onMoveHome}
+				>
+					<p>
+						It was made in <Path>{manifest.home_dir}</Path>. Projects, recent files and whatever
+						else lies in there will point to <Path>{preview.to_home}</Path>.
+					</p>
+					{outside.length > 0 && (
+						<details>
+							<summary className="cursor-pointer">
+								{outside.length === 1
+									? 'One folder or file lies'
+									: `${outside.length} folders and files lie`}{' '}
+								outside it and may not be here
+							</summary>
+							<ul className="mt-1 space-y-0.5">
+								{outside.slice(0, 50).map((path) => (
+									<li key={path}>
+										<Path>{path}</Path>
+									</li>
+								))}
+								{outside.length > 50 && <li>and {outside.length - 50} more</li>}
+							</ul>
+						</details>
+					)}
+				</Part>
+			)}
+			{settings?.problem ? (
+				<p className="text-muted-foreground [overflow-wrap:anywhere]">
+					Its settings can’t be read, so yours stay as they are. ({settings.problem})
+				</p>
+			) : settings ? (
+				<Settings settings={settings} on={bringSettings} busy={busy} onChange={onBringSettings} />
+			) : (
+				<p className="text-muted-foreground">It has no settings in it. Yours stay as they are.</p>
+			)}
+			{(answers || packages.length > 0) && (
+				<section className="space-y-1" data-part="allows">
+					<h3 className="font-medium">Allowed in the backup and not here</h3>
+					<ul className="list-disc space-y-0.5 pl-4 text-muted-foreground">
+						{answers && <li>Requests of agents can be answered from Ikenga.</li>}
+						{packages.length > 0 && (
+							<li className="[overflow-wrap:anywhere]">
+								What these packages may do: {packages.join(', ')}
+							</li>
+						)}
+					</ul>
+				</section>
+			)}
+		</div>
+	);
+}
+
+function Settings({
+	settings,
+	on,
+	busy,
+	onChange,
+}: {
+	settings: SettingsPreview;
+	on: boolean;
+	busy: boolean;
+	onChange: (on: boolean) => void;
+}) {
+	const careful = settings.changes.filter(isLessCareful);
+	const rest = settings.changes.filter((c) => !isLessCareful(c));
+	return (
+		<Part title="Bring back the settings" checked={on} disabled={busy} onChange={onChange}>
+			{settings.source === 'older' && (
+				<p>
+					This backup is from before settings were part of it. These are what its database
+					remembers; some may belong to a project.
+				</p>
+			)}
+			{settings.changes.length === 0 ? (
+				<p>They are the same as yours.</p>
+			) : (
+				<>
+					{careful.length > 0 && (
+						<Changes title="Ikenga is less careful with these" changes={careful} />
+					)}
+					{rest.length > 0 && (
+						<Changes title={careful.length > 0 ? 'The others' : 'What changes'} changes={rest} />
+					)}
+				</>
+			)}
+			{settings.kept.length > 0 && (
+				<div>
+					<h4 className="text-foreground">Not on this computer, so your choice stays</h4>
+					<ul className="list-disc pl-4 [overflow-wrap:anywhere]">
+						{settings.kept.map((k) => (
+							<li key={`${k.field} ${k.what}`}>
+								{settingName(k.field)}: {k.what}
+							</li>
+						))}
+					</ul>
+				</div>
+			)}
+		</Part>
+	);
+}
+
+function Changes({ title, changes }: { title: string; changes: SettingsChange[] }) {
+	return (
+		<div>
+			<h4 className="text-foreground">{title}</h4>
+			<ul className="list-disc pl-4 [overflow-wrap:anywhere]">
+				{changes.map((c) => (
+					<li key={c.field}>
+						{settingName(c.field)}: {changeWords(c)}
+					</li>
+				))}
+			</ul>
+		</div>
+	);
+}
+
+/** Something to bring back or not, and what that means. */
+function Part({
+	title,
+	checked,
+	disabled,
+	onChange,
+	children,
+}: {
+	title: string;
+	checked: boolean;
+	disabled: boolean;
+	onChange: (on: boolean) => void;
+	children: ReactNode;
+}) {
+	const id = useId();
+	return (
+		<section className="space-y-1.5" aria-labelledby={id}>
+			<div className="flex items-center justify-between gap-4">
+				<h3 id={id} className="font-medium">
+					{title}
+				</h3>
+				<Switch
+					aria-labelledby={id}
+					checked={checked}
+					disabled={disabled}
+					onCheckedChange={onChange}
+				/>
+			</div>
+			<div className="space-y-1.5 pr-12 text-xs leading-relaxed text-muted-foreground">
+				{children}
+			</div>
+		</section>
+	);
+}
+
+function Path({ children }: { children: ReactNode }) {
+	return <span className="font-mono text-foreground [overflow-wrap:anywhere]">{children}</span>;
+}
+
 function StepWhatIsReplaced({
 	preview,
 	skipSecrets,
+	bringSettings,
 	currentSecretNames,
 	currentPkgCount,
 	removedPkgCount,
 }: {
 	preview: ImportPreview;
 	skipSecrets: boolean;
+	bringSettings: boolean;
 	currentSecretNames: string[];
 	currentPkgCount: number;
 	removedPkgCount: number;
 }) {
+	const keys = `${currentSecretNames.length} ${currentSecretNames.length === 1 ? 'key' : 'keys'}`;
+	const secrets = preview.manifest.has_secrets && !skipSecrets;
 	return (
-		<div data-state="backup-restore-replaces" className="space-y-2.5 text-sm">
+		<div data-state="backup-restore-replaces" className="space-y-2.5">
 			<ReplaceRow
 				tone="bad"
 				label="Replaced"
-				body="Shell database — panes, tabs, session rows, artifact recents, pkg kernel state"
+				body="Your projects’ list, conversations, work lists, open panes and recent files"
 			/>
 			<ReplaceRow
 				tone="bad"
 				label="Replaced"
 				body={
 					<>
-						Installed package list — {preview.pkgs.length} in the backup, {currentPkgCount}{' '}
-						currently installed
+						The list of packages: {preview.pkgs.length} in the backup, {currentPkgCount} here now
 						{removedPkgCount > 0 && (
 							<>
-								; <b>{removedPkgCount}</b> not in the backup and will be removed
+								. <b>{removedPkgCount}</b> of yours {removedPkgCount === 1 ? 'isn’t' : 'aren’t'} in
+								the backup and will be gone from it
 							</>
 						)}
 					</>
 				}
 			/>
 			<ReplaceRow
-				tone={skipSecrets ? 'ok' : 'bad'}
-				label={skipSecrets ? 'Kept' : 'Merged'}
+				tone={bringSettings ? 'bad' : 'ok'}
+				label={bringSettings ? 'Replaced' : 'Stays'}
 				body={
-					skipSecrets
-						? `Stronghold vault — yours is untouched (${currentSecretNames.length} key${currentSecretNames.length === 1 ? '' : 's'} today), the bundle's entries are ignored`
-						: `Stronghold vault — entries in the bundle overwrite yours by key name (${currentSecretNames.length} key${currentSecretNames.length === 1 ? '' : 's'} today)`
+					bringSettings
+						? 'Your settings. The ones of today are kept in a file beside them'
+						: 'Your settings'
+				}
+			/>
+			<ReplaceRow
+				tone={secrets ? 'bad' : 'ok'}
+				label={secrets ? 'Mixed' : 'Stays'}
+				body={
+					secrets
+						? `Your secrets, ${keys} now. One with the same name is replaced for good`
+						: `Your secrets, ${keys}`
 				}
 			/>
 			<ReplaceRow
 				tone="ok"
-				label="Untouched"
-				body="Everything on disk outside the app: your projects, your .claude/ folders, your artifacts"
-			/>
-			<ReplaceRow
-				tone="ok"
-				label="Untouched"
-				body="Project settings inside each repo <project>/.ikenga/"
+				label="Stays"
+				body="Every file and folder outside Ikenga: your projects, your artifacts, what Claude keeps"
 			/>
 			<p className="pt-1 text-xs text-muted-foreground">
-				A safety copy of the current database is written first, so this is reversible until you next
-				export.
+				First, Ikenga makes a backup of what is here now. You find it with the others, so you can go
+				back. Secrets aren’t in it.
 			</p>
 		</div>
 	);
 }
 
-function ReplaceRow({
-	tone,
-	label,
-	body,
-}: {
-	tone: 'bad' | 'ok';
-	label: string;
-	body: React.ReactNode;
-}) {
+function ReplaceRow({ tone, label, body }: { tone: 'bad' | 'ok'; label: string; body: ReactNode }) {
 	return (
 		<div className="flex items-start gap-3">
 			<span
 				className="w-20 shrink-0 text-xs font-medium"
-				style={{ color: tone === 'bad' ? 'var(--danger)' : 'var(--live)' }}
+				style={{ color: tone === 'bad' ? 'var(--danger-text)' : 'var(--text-2, inherit)' }}
 			>
 				{label}
 			</span>
@@ -580,33 +751,6 @@ function ReplaceRow({
 	);
 }
 
-function KV({ k, v }: { k: string; v: string }) {
-	return (
-		<div className="flex items-baseline justify-between gap-4">
-			<span className="text-muted-foreground">{k}</span>
-			<span className="truncate font-mono text-xs">{v}</span>
-		</div>
-	);
-}
-
-function describeSchemaAction(a: ImportPreview['schema_action']): string {
-	switch (a.kind) {
-		case 'match':
-			return 'match';
-		case 'forward':
-			return `migrate · backup is ${a.to - a.from} migration${a.to - a.from === 1 ? '' : 's'} behind, will be applied`;
-		case 'newer_than_app':
-			return `newer than app (v${a.backup} > v${a.app})`;
-	}
-}
-
-function formatBytes(n: number): string {
-	if (n < 1024) return `${n} B`;
-	if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-	return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 function basename(p: string): string {
-	const idx = p.lastIndexOf('/');
-	return idx >= 0 ? p.slice(idx + 1) : p;
+	return p.slice(Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')) + 1);
 }

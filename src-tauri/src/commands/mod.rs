@@ -14,6 +14,7 @@ pub mod agent_ops;
 // WP-72: app lock (D-05 `locked`) — idle / Lock now / PIN unlock.
 pub mod app_lock;
 pub mod backup;
+pub mod backup_swap;
 #[cfg(debug_assertions)]
 pub mod bg_spike;
 pub mod chi;

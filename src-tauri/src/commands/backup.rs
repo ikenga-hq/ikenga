@@ -5,23 +5,26 @@
 //!   - `secrets.age`         age-passphrase-encrypted JSON of vault kv pairs
 //!   - `installed-pkgs.json` informational list of installed pkgs (the actual
 //!                            row data already rides along inside pa.db)
-//! Phase 3 — adds path_mode picker:
-//!   - `raw`        absolute paths preserved (default — same-machine recovery)
-//!   - `tokenized`  what is in the home folder moves to the new one's at boot
-//!                  (`server::shared::backup_paths` has the columns and how).
-//!                  Paths outside $HOME are left raw and recorded in
-//!                  `path_warnings` for the UI to surface.
-//!   - `bundled`    not yet implemented (returns an error if requested).
+//!   - `settings.json`       the person's settings (`server::shared::backup_settings`)
+//!
+//! Every backup names the home folder it was made in. A restore into another one can move
+//! what lies in it (`server::shared::backup_paths` has the columns and how); what is outside
+//! stays and is listed in `path_warnings`. With `path_mode` `tokenized` some of it is marked,
+//! so that an older Ikenga moves it as well.
 //!
 //! Pkg restore stays list-only (the user re-installs from registry by hand).
 //!
 //! ## Restore is stage-and-swap-on-boot, not live
+//!
+//! Everything that can fail is done while staging, so an error leaves things as they are. A
+//! backup of what is here now comes first, among the others.
 //!
 //! `backup_import` validates the bundle and writes:
 //!
 //! ```text
 //! <app_data_dir>/staged-restore/pa.db.new
 //! <app_data_dir>/staged-restore/secrets-pending.json   (only if has_secrets and passphrase ok)
+//! <app_data_dir>/staged-restore/settings-pending.json  (only if the person wants them)
 //! <app_data_dir>/staged-restore/RESTORE_PENDING        (last write — atomic-ish marker)
 //! ```
 //!
@@ -47,27 +50,24 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
 use tauri::{AppHandle, Manager, State};
 
+use crate::commands::backup_swap::{self, Failed};
 use crate::commands::db::PaDb;
 use crate::commands::secrets::{self, SecretsLock};
 // List/delete and the bundle-manifest types are shared with the daemon's RPC
 // arms; re-exported so every existing `commands::backup::…` path still works.
-use crate::server::shared::backup_paths;
+use crate::server::shared::{backup_paths, backup_settings};
 use crate::server::shared::backups as shared;
-use crate::server::shared::backups::{read_manifest, read_zip_bytes};
+use crate::server::shared::backups::{read_zip_bytes, ImportChoice};
 pub use crate::server::shared::backups::{
-    BackupManifest, BackupSummary, ExportResult, ImportPreview, ImportResult, NdjsonExportResult,
+    BackupManifest, BackupSummary, Brings, ExportResult, ImportPreview, ImportResult, NdjsonExportResult,
     NdjsonLoadResult, NdjsonTableSummary, PathMode, PathWarning, PkgEntry, SchemaAction,
 };
-
-const BACKUP_FORMAT_VERSION: u32 = 3;
-const BACKUP_SCHEMA_VERSION: i64 = 7;
 
 const MARKER_NAME: &str = "RESTORE_PENDING";
 const STAGED_DIR: &str = "staged-restore";
@@ -76,10 +76,6 @@ const STAGED_SECRETS_NAME: &str = "secrets-pending.json";
 const STAGED_PATH_REWRITE_NAME: &str = "path-rewrite.json";
 const DB_NAME: &str = "ikenga.db";
 
-/// `${IKENGA_HOME}` is the export-time placeholder for the originating
-/// machine's `$HOME`. The tokenized export rewrites `$HOME/...` paths to
-/// this prefix; the boot-time reverse-apply rewrites it back to whatever
-/// `$HOME` resolves to on the restoring machine.
 // Manifest and result types are shared with the daemon and re-exported above.
 
 // ─── public commands ──────────────────────────────────────────────────────────
@@ -103,116 +99,19 @@ pub async fn backup_export<R: tauri::Runtime>(
         return Err("a passphrase is required to include secrets".into());
     }
 
-    let dest = PathBuf::from(&dest_path);
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("mkdir dest parent: {e}"))?;
-    }
-    let data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("app_data_dir: {e}"))?;
-    let db_path = data_dir.join(DB_NAME);
-    if !db_path.exists() {
-        return Err(format!("no database at {}", db_path.display()));
-    }
-
-    // SQLite snapshot via VACUUM INTO — the only safe way to copy a live db.
-    let snapshot = data_dir.join(format!("{DB_NAME}.export.tmp"));
-    if snapshot.exists() {
-        let _ = fs::remove_file(&snapshot);
-    }
-    vacuum_into(&db_path, &snapshot).await?;
-
-    // Read installed pkgs from the freshly snapshotted db so the json matches
-    // exactly what's inside app.db (no torn read against the live pool).
-    let pkgs = read_installed_pkgs(&snapshot).await.unwrap_or_else(|e| {
-        log::warn!("read_installed_pkgs failed (continuing): {e}");
-        Vec::new()
-    });
-
-    // Tokenize paths in the snapshot, in place. Done after pkg-list read so
-    // the json reflects original install_path values (the rewritten ones go
-    // into the bundled pa.db). Warnings are appended to the manifest.
-    let home_dir_str = current_home_dir();
-    let (export_home, warnings) = match path_mode {
-        PathMode::Raw => (None, Vec::new()),
-        PathMode::Tokenized => {
-            let home = home_dir_str
-                .clone()
-                .ok_or("tokenized path mode requires $HOME to be set")?;
-            let warnings = backup_paths::mark_home(&snapshot, &home).await?;
-            (Some(home), warnings)
-        }
-        PathMode::Bundled => unreachable!(),
-    };
-
     // Optional secrets: enumerate, JSON-encode, age-encrypt with passphrase.
-    let mut secrets_blob: Option<Vec<u8>> = None;
-    let mut secrets_count: u32 = 0;
+    let mut sealed = None;
     if include_secrets {
         let kvs = secrets::dump_all_kvs(&app, &lock)?;
-        secrets_count = kvs.len() as u32;
         let plaintext = serde_json::to_vec(&serde_json::json!({ "kvs": kvs }))
             .map_err(|e| format!("serialize secrets: {e}"))?;
-        let pp = passphrase.clone().unwrap_or_default();
-        secrets_blob = Some(age_encrypt(&plaintext, &pp)?);
+        let passphrase = passphrase.unwrap_or_default();
+        sealed = Some((age_encrypt(&plaintext, &passphrase)?, kvs.len() as u32));
     }
-
-    let warnings_count = warnings.len() as u32;
-    let manifest = BackupManifest::new(
-        path_mode,
-        export_home,
-        secrets_blob.is_some(),
-        pkgs.len() as u32,
-        warnings,
-    );
-    let manifest_json =
-        serde_json::to_vec_pretty(&manifest).map_err(|e| format!("serialize manifest: {e}"))?;
-    let pkgs_json = serde_json::to_vec_pretty(&pkgs).map_err(|e| format!("serialize pkgs: {e}"))?;
-
-    // Build the zip.
-    let file = fs::File::create(&dest).map_err(|e| format!("create dest: {e}"))?;
-    let mut zip = zip::ZipWriter::new(file);
-    let opts_deflate: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    let opts_stored: zip::write::SimpleFileOptions =
-        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-
-    zip.start_file("manifest.json", opts_deflate)
-        .map_err(|e| format!("zip start manifest: {e}"))?;
-    zip.write_all(&manifest_json)
-        .map_err(|e| format!("zip write manifest: {e}"))?;
-
-    zip.start_file("app.db", opts_stored)
-        .map_err(|e| format!("zip start app.db: {e}"))?;
-    let db_bytes = fs::read(&snapshot).map_err(|e| format!("read snapshot: {e}"))?;
-    zip.write_all(&db_bytes)
-        .map_err(|e| format!("zip write app.db: {e}"))?;
-
-    zip.start_file("installed-pkgs.json", opts_deflate)
-        .map_err(|e| format!("zip start pkgs: {e}"))?;
-    zip.write_all(&pkgs_json)
-        .map_err(|e| format!("zip write pkgs: {e}"))?;
-
-    if let Some(blob) = secrets_blob.as_ref() {
-        zip.start_file("secrets.age", opts_stored)
-            .map_err(|e| format!("zip start secrets: {e}"))?;
-        zip.write_all(blob)
-            .map_err(|e| format!("zip write secrets: {e}"))?;
-    }
-
-    zip.finish().map_err(|e| format!("zip finish: {e}"))?;
-    let _ = fs::remove_file(&snapshot);
-
-    let size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-    Ok(ExportResult {
-        path: dest.to_string_lossy().into_owned(),
-        size_bytes: size,
-        secrets_count,
-        pkg_count: pkgs.len() as u32,
-        path_warnings_count: warnings_count,
-        bytes_base64: None,
-    })
+    let home = crate::platform::home_dir();
+    let dest = PathBuf::from(&dest_path);
+    let max = shared::MAX_DESKTOP_BACKUP_BYTES;
+    shared::write_backup(&app_data_dir(&app)?, home.as_deref(), &dest, path_mode, sealed, max).await
 }
 
 #[tauri::command]
@@ -221,40 +120,38 @@ pub async fn backup_import<R: tauri::Runtime>(
     src_path: String,
     dry_run: bool,
     passphrase: Option<String>,
+    move_home: Option<bool>,
+    restore_settings: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     let src = PathBuf::from(&src_path);
     if !src.exists() {
         return Err(format!("no such file: {}", src.display()));
     }
     let size = fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
-
-    let manifest = read_manifest(&src)?;
-    if manifest.format_version > BACKUP_FORMAT_VERSION {
-        return Err(format!(
-            "unsupported backup format_version {} (this app supports up to {})",
-            manifest.format_version, BACKUP_FORMAT_VERSION
-        ));
-    }
-    let schema_action = match manifest.schema_version.cmp(&BACKUP_SCHEMA_VERSION) {
-        std::cmp::Ordering::Equal => SchemaAction::Match,
-        std::cmp::Ordering::Less => SchemaAction::Forward {
-            from: manifest.schema_version,
-            to: BACKUP_SCHEMA_VERSION,
-        },
-        std::cmp::Ordering::Greater => SchemaAction::NewerThanApp {
-            backup: manifest.schema_version,
-            app: BACKUP_SCHEMA_VERSION,
-        },
+    let max = shared::MAX_DESKTOP_BACKUP_BYTES;
+    let (manifest, schema_action, pkgs) = shared::validate_backup_zip(&src, max)?;
+    let choice = ImportChoice {
+        move_home,
+        settings: restore_settings.unwrap_or(false),
     };
-
-    let pkgs = read_pkgs_from_zip(&src).unwrap_or_default();
+    let data_dir = app_data_dir(&app)?;
+    let home = crate::platform::home_dir();
+    let newer = matches!(schema_action, SchemaAction::NewerThanApp { .. });
 
     if dry_run {
+        let brings = if newer {
+            Brings::default()
+        } else {
+            let live = data_dir.join(DB_NAME);
+            shared::look_into(&src, &manifest, choice, &data_dir, &live, home.as_deref(), max)
+                .await?
+        };
         let preview = ImportPreview {
             manifest,
             size_bytes: size,
             schema_action,
             pkgs,
+            brings,
         };
         return Ok(serde_json::to_value(preview).unwrap());
     }
@@ -266,35 +163,27 @@ pub async fn backup_import<R: tauri::Runtime>(
         ));
     }
 
-    // Stage pa.db.
-    let data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("app_data_dir: {e}"))?;
+    // Nothing of an earlier try that was never finished may go in with this one.
     let staged_dir = data_dir.join(STAGED_DIR);
+    if staged_dir.exists() {
+        fs::remove_dir_all(&staged_dir).map_err(|e| format!("clear an earlier restore: {e}"))?;
+    }
     fs::create_dir_all(&staged_dir).map_err(|e| format!("mkdir staged: {e}"))?;
     let staged_db = staged_dir.join(STAGED_DB_NAME);
-    extract_app_db(&src, &staged_db)?;
+    shared::extract_app_db(&src, &staged_db, max)?;
+    let to_home = home.as_ref().map(|h| h.to_string_lossy().into_owned());
+    shared::settle_db(&staged_db, &manifest, choice, to_home.as_deref()).await?;
 
-    // Stage path-rewrite plan if the bundle is tokenized. We can't apply it
-    // pre-pool (requires async sqlx) so leave a tiny json next to pa.db.new
-    // and let `apply_staged_path_rewrites` finish the job after the pool is
-    // up. If we can't resolve the current $HOME we refuse the restore — a
-    // tokenized bundle is unusable without a target home.
-    if matches!(manifest.path_mode, PathMode::Tokenized) {
-        let target_home = current_home_dir().ok_or(
-            "this bundle is tokenized but $HOME is not set on the running app — \
-             cannot determine where to restore paths to",
-        )?;
-        let rewrite = serde_json::json!({
-            "from_home": manifest.home_dir,
-            "to_home": target_home,
-        });
-        fs::write(
-            staged_dir.join(STAGED_PATH_REWRITE_NAME),
-            serde_json::to_vec_pretty(&rewrite).unwrap(),
-        )
-        .map_err(|e| format!("write path-rewrite plan: {e}"))?;
+    let mut settings_restored = false;
+    let mut settings_aside = None;
+    if let Some(home) = home.as_deref().filter(|_| choice.settings) {
+        let planned = shared::plan_settings(&src, &staged_db, &manifest, choice, home).await?;
+        if let Some(planned) = planned.filter(|p| p.preview.problem.is_none()) {
+            settings_aside = backup_settings::aside(home);
+            let staged = backup_settings::stage(&planned.document, settings_aside.as_deref())?;
+            write_chmod_600(&staged_dir.join(backup_settings::STAGED), &staged)?;
+            settings_restored = true;
+        }
     }
 
     // Stage secrets if present + passphrase ok.
@@ -319,6 +208,14 @@ pub async fn backup_import<R: tauri::Runtime>(
         }
     }
 
+    let safety_copy = match data_dir.join(DB_NAME).exists() {
+        true => {
+            let dir = local_backups_dir(&app)?;
+            Some(shared::write_safety_copy(&data_dir, home.as_deref(), &dir, max).await?)
+        }
+        false => None,
+    };
+
     // Marker is the last write — boot keys off its presence.
     let marker = staged_dir.join(MARKER_NAME);
     fs::write(&marker, marker_payload(&manifest, &src)?)
@@ -328,6 +225,9 @@ pub async fn backup_import<R: tauri::Runtime>(
         staged_at: staged_db.to_string_lossy().into_owned(),
         requires_restart: true,
         secrets_staged,
+        settings_restored,
+        settings_aside: settings_aside.map(|p| p.to_string_lossy().into_owned()),
+        safety_copy,
     })
     .unwrap())
 }
@@ -486,27 +386,111 @@ pub async fn migrate_legacy_db_names(data_dir: &Path) -> &'static str {
 
 // ─── boot-time apply (called from lib.rs setup) ───────────────────────────────
 
-/// Pre-pool stage: swap pa.db if a staged restore is present. Called BEFORE
-/// any SQLite pool opens. Returns Ok(true) if applied this boot. The
-/// secrets-pending.json (if any) is left in place; `apply_staged_secrets`
-/// finishes that part once `SecretsLock` is registered.
-pub fn apply_staged_restore_if_present(data_dir: &Path) -> Result<bool, String> {
+/// Before the database is opened: put in a restore that waits. `Ok`: what to tell the person,
+/// if anything. Secrets follow later, in [`apply_staged_secrets`].
+///
+/// One that fails is called off. If it stayed, it could go through at some later start, over
+/// whatever was done until then.
+pub fn apply_staged_restore_if_present(data_dir: &Path) -> Result<Option<Notice>, Failed> {
+    apply_staged_restore(data_dir, crate::platform::home_dir().as_deref())
+}
+
+/// For the person, once there is a window.
+#[derive(Debug, PartialEq)]
+pub struct Notice {
+    pub title: &'static str,
+    pub body: String,
+}
+
+pub async fn tell(db: &PaDb, notice: Notice) {
+    use crate::server::shared::notifications::{
+        record_with_db, Coalesce, NewNotification, NotificationKind,
+    };
+    let new = NewNotification {
+        kind: NotificationKind::System,
+        title: notice.title.into(),
+        body: Some(notice.body),
+        action: None,
+        source: "backup".into(),
+        dedupe_key: None,
+        coalesce: Coalesce::Never,
+    };
+    record_with_db(db, new).await;
+}
+
+/// There is no database at its place, only aside. Say so and end: Ikenga would make an empty
+/// one, and look as if everything were gone.
+///
+/// For the setup, which returns right after: under GTK a box needs the main loop, and that
+/// begins when the setup is over. There is no window yet, and there won't be one.
+pub fn end_without_database(data_dir: &Path, why: &Failed) {
+    log::error!("[backup] ending without a database: {why:?}");
+    let text = format!(
+        "Something else is holding Ikenga’s database, so a restore could be neither finished nor \
+         undone.\n\nNothing is lost: everything is in\n{}\n\nClose any other Ikenga, or restart \
+         the computer, then start Ikenga again.",
+        data_dir.display()
+    );
+    let told = rfd::AsyncMessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Ikenga can’t start right now")
+        .set_description(text)
+        .show();
+    tauri::async_runtime::spawn(async move {
+        told.await;
+        std::process::exit(1)
+    });
+}
+
+fn apply_staged_restore(data_dir: &Path, home: Option<&Path>) -> Result<Option<Notice>, Failed> {
     let staged_dir = data_dir.join(STAGED_DIR);
     let marker = staged_dir.join(MARKER_NAME);
     if !marker.exists() {
-        return Ok(false);
+        return Ok(None);
     }
     let staged_db = staged_dir.join(STAGED_DB_NAME);
-    if !staged_db.exists() {
-        let _ = fs::remove_file(&marker);
-        return Err("RESTORE_PENDING marker present but pa.db.new missing — cleared".into());
+    // Without it, the last start was cut short after the database: the rest is still to do.
+    if staged_db.exists() {
+        match backup_swap::put_in(data_dir, &staged_db) {
+            Ok(()) => log::info!("[backup] the restored database is in place"),
+            Err(Failed::Undone(why)) => {
+                log::error!("[backup] restore called off: {why}");
+                if let Err(e) = fs::remove_dir_all(&staged_dir) {
+                    // The marker first: without it nothing in there is used.
+                    let _ = fs::remove_file(&marker);
+                    log::error!("[backup] clear the restore: {e}");
+                }
+                return Ok(Some(Notice {
+                    title: "The backup wasn’t restored",
+                    body: format!(
+                        "Everything is as it was before. You can try it again in Settings, \
+                         Storage and backup. ({why})"
+                    ),
+                }));
+            }
+            Err(stuck) => return Err(stuck),
+        }
     }
-    let live_db = data_dir.join(DB_NAME);
-    for ext in ["-wal", "-shm", "-journal"] {
-        let aux = data_dir.join(format!("{DB_NAME}{ext}"));
-        let _ = fs::remove_file(&aux);
+    let mut notice = None;
+    // Before anything reads the settings. If it can't be done, today's stay.
+    let staged_settings = staged_dir.join(backup_settings::STAGED);
+    if let Ok(staged) = fs::read(&staged_settings) {
+        let done = match home {
+            Some(home) => backup_settings::put_staged(&staged, home),
+            None => Err("no home folder".into()),
+        };
+        match done {
+            Ok(()) => log::info!("[backup] settings restored"),
+            Err(e) => {
+                log::error!("[backup] settings not restored: {e}");
+                notice = Some(Notice {
+                    title: "The backup was restored without its settings",
+                    body: format!("Yours are as they were. ({e})"),
+                });
+            }
+        }
+        let _ = fs::remove_file(&staged_settings);
     }
-    fs::rename(&staged_db, &live_db).map_err(|e| format!("swap pa.db: {e}"))?;
     // Marker stays until ALL deferred apply steps complete (secrets +
     // path rewrites). Each post-step removes its own staging file and
     // checks if the marker should be cleared. With nothing else staged,
@@ -516,8 +500,7 @@ pub fn apply_staged_restore_if_present(data_dir: &Path) -> Result<bool, String> 
     if !secrets_pending && !rewrite_pending {
         let _ = fs::remove_file(&marker);
     }
-    log::info!("[backup] swapped pa.db ← {}", live_db.display());
-    Ok(true)
+    Ok(notice)
 }
 
 /// Post-Stronghold stage: if a `secrets-pending.json` is staged, replay it
@@ -922,75 +905,6 @@ pub async fn db_import_ndjson(
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
-async fn vacuum_into(src: &Path, dest: &Path) -> Result<(), String> {
-    let pool = sqlx::SqlitePool::connect_with(shared::db_at(src, true))
-        .await
-        .map_err(|e| format!("open source db: {e}"))?;
-    let stmt = format!(
-        "VACUUM INTO '{}'",
-        dest.display().to_string().replace('\'', "''")
-    );
-    sqlx::query(&stmt)
-        .execute(&pool)
-        .await
-        .map_err(|e| format!("VACUUM INTO failed: {e}"))?;
-    pool.close().await;
-    Ok(())
-}
-
-async fn read_installed_pkgs(db_path: &Path) -> Result<Vec<PkgEntry>, String> {
-    let pool = sqlx::SqlitePool::connect_with(shared::db_at(db_path, true))
-        .await
-        .map_err(|e| format!("open snapshot: {e}"))?;
-    // Tolerate missing table (older db that hasn't run 0007 yet).
-    let rows: Result<Vec<(String, String, i64)>, _> =
-        sqlx::query_as("SELECT id, version, enabled FROM pkg_installed ORDER BY id")
-            .fetch_all(&pool)
-            .await;
-    pool.close().await;
-    match rows {
-        Ok(rows) => Ok(rows
-            .into_iter()
-            .map(|(id, version, enabled)| PkgEntry {
-                id,
-                version,
-                enabled: enabled != 0,
-            })
-            .collect()),
-        Err(e) => {
-            log::warn!("pkg_installed query failed: {e}");
-            Ok(Vec::new())
-        }
-    }
-}
-
-fn read_pkgs_from_zip(zip_path: &Path) -> Result<Vec<PkgEntry>, String> {
-    match read_zip_bytes(zip_path, "installed-pkgs.json") {
-        Ok(bytes) => {
-            serde_json::from_slice::<Vec<PkgEntry>>(&bytes).map_err(|e| format!("parse pkgs: {e}"))
-        }
-        Err(_) => Ok(Vec::new()), // tolerate older bundles without the file
-    }
-}
-
-fn extract_app_db(zip_path: &Path, dest: &Path) -> Result<(), String> {
-    // The db member has always been stored as `app.db` (see `start_file`
-    // above), independent of the on-disk filename, so this is already
-    // version-agnostic for archives produced by this code. Back-compat
-    // fallback for any archive that named the member after the live file:
-    // try `app.db`, then the legacy `pa.db`, then the current `ikenga.db`.
-    // Whatever is found is staged as the current STAGED_DB_NAME
-    // (`ikenga.db.new`), so a legacy archive restores onto `ikenga.db`.
-    let bytes = read_zip_bytes(zip_path, "app.db")
-        .or_else(|_| read_zip_bytes(zip_path, "pa.db"))
-        .or_else(|_| read_zip_bytes(zip_path, "ikenga.db"))
-        .map_err(|_| "archive missing db member (app.db / pa.db / ikenga.db)".to_string())?;
-    if dest.exists() {
-        let _ = fs::remove_file(dest);
-    }
-    fs::write(dest, &bytes).map_err(|e| format!("write staged db: {e}"))
-}
-
 fn marker_payload(m: &BackupManifest, src: &Path) -> Result<Vec<u8>, String> {
     let out = serde_json::json!({
         "source": src.to_string_lossy(),
@@ -998,6 +912,12 @@ fn marker_payload(m: &BackupManifest, src: &Path) -> Result<Vec<u8>, String> {
         "staged_at": now_iso(),
     });
     Ok(serde_json::to_vec_pretty(&out).unwrap())
+}
+
+fn app_data_dir<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map_err(|e| format!("app_data_dir: {e}"))
 }
 
 fn local_backups_dir<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
@@ -1088,8 +1008,98 @@ fn age_decrypt(ciphertext: &[u8], passphrase: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::db::PaDb;
+    use crate::commands::backup_swap::{self, Failed};
+use crate::commands::db::PaDb;
     use std::collections::BTreeMap;
+
+    struct Waiting {
+        _tmp: tempfile::TempDir,
+        data: PathBuf,
+        home: PathBuf,
+        settings: PathBuf,
+        aside: PathBuf,
+    }
+
+    /// Today's things, and a restore that waits.
+    fn waiting() -> Waiting {
+        let tmp = tempfile::tempdir().unwrap();
+        let (data, home) = (tmp.path().join("data"), tmp.path().join("home"));
+        let staged = data.join(STAGED_DIR);
+        let settings = home.join(".ikenga/settings.json");
+        fs::create_dir_all(&staged).unwrap();
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        fs::write(&settings, r#"{"appearance":{"mode":"dark"}}"#).unwrap();
+        fs::write(data.join(DB_NAME), "today").unwrap();
+        fs::write(data.join("ikenga.db-wal"), "today's log").unwrap();
+        assert_eq!(apply_staged_restore(&data, Some(&home)), Ok(None));
+
+        let document = serde_json::from_str(r#"{"appearance":{"mode":"light"}}"#).unwrap();
+        let aside = backup_settings::aside(&home).unwrap();
+        fs::write(staged.join(STAGED_DB_NAME), "restored").unwrap();
+        fs::write(
+            staged.join(backup_settings::STAGED),
+            backup_settings::stage(&document, Some(&aside)).unwrap(),
+        )
+        .unwrap();
+        fs::write(staged.join(MARKER_NAME), "{}").unwrap();
+        Waiting {
+            _tmp: tmp,
+            data,
+            home,
+            settings,
+            aside,
+        }
+    }
+
+    fn read(p: &Path) -> String {
+        fs::read_to_string(p).unwrap()
+    }
+
+    /// What the next start does with a restore that waits: both in, and both of today's kept.
+    #[test]
+    fn a_waiting_restore_goes_in_and_keeps_what_was_there() {
+        let w = waiting();
+        assert_eq!(apply_staged_restore(&w.data, Some(&w.home)), Ok(None));
+        assert_eq!(read(&w.data.join(DB_NAME)), "restored");
+        assert!(!w.data.join("ikenga.db-wal").exists(), "the old log isn't the new one's");
+        assert_eq!(read(&w.data.join(backup_swap::BEFORE)), "today");
+        assert_eq!(read(&w.data.join("ikenga.db.before-restore-wal")), "today's log");
+        assert!(read(&w.settings).contains("light"));
+        assert!(read(&w.aside).contains("dark"));
+        // Once.
+        assert_eq!(fs::read_dir(w.data.join(STAGED_DIR)).unwrap().count(), 0);
+        assert_eq!(apply_staged_restore(&w.data, Some(&w.home)), Ok(None));
+        assert_eq!(read(&w.data.join(backup_swap::BEFORE)), "today");
+    }
+
+    /// Cut short between the database and the settings.
+    #[test]
+    fn what_is_left_of_a_restore_is_done_at_the_next_start() {
+        let w = waiting();
+        backup_swap::put_in(&w.data, &w.data.join(STAGED_DIR).join(STAGED_DB_NAME)).unwrap();
+        assert_eq!(apply_staged_restore(&w.data, Some(&w.home)), Ok(None));
+        assert!(read(&w.settings).contains("light"));
+        assert_eq!(read(&w.data.join(DB_NAME)), "restored");
+        assert_eq!(read(&w.data.join(backup_swap::BEFORE)), "today");
+    }
+
+    /// It must not go through days later, over what was done until then.
+    #[test]
+    fn a_restore_that_fails_is_called_off_and_said() {
+        let w = waiting();
+        // A folder with something in it can't be made way for.
+        let in_the_way = w.data.join("ikenga.db.before-restore");
+        fs::create_dir_all(in_the_way.join("x")).unwrap();
+        fs::write(w.data.join("ikenga.db.replacing"), "an earlier one").unwrap();
+        let told = apply_staged_restore(&w.data, Some(&w.home)).unwrap().unwrap();
+        assert_eq!(told.title, "The backup wasn’t restored");
+        assert_eq!(read(&w.data.join(DB_NAME)), "today");
+        assert_eq!(read(&w.data.join("ikenga.db-wal")), "today's log");
+        assert!(read(&w.settings).contains("dark"));
+        assert!(!w.data.join(STAGED_DIR).exists());
+        assert_eq!(apply_staged_restore(&w.data, Some(&w.home)), Ok(None));
+        assert_eq!(read(&w.data.join(DB_NAME)), "today");
+    }
 
     async fn fresh_db() -> (PaDb, tempfile::TempDir) {
         let tmp = tempfile::tempdir().expect("tempdir");
