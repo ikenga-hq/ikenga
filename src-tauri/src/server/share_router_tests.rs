@@ -819,6 +819,8 @@ async fn no_command_of_a_share_gets_into_the_git_folder() {
     let git = |args: &[&str]| {
         let out = std::process::Command::new("git")
             .args(["-c", "user.name=o", "-c", "user.email=o@example.com"])
+            // After a commit git tidies up by itself, a moment longer, with a file in there.
+            .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
             .args(args)
             .current_dir(&c.project)
             .output()
