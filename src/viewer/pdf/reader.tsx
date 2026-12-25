@@ -17,9 +17,9 @@ import { type Document, Page } from 'react-pdf';
 import { ChevronDown, ChevronUp, Download, Loader2, Minus, MoveHorizontal, Plus, Search, X } from 'lucide-react';
 import { IconButton } from '@/components/ui/icon-button';
 import { downloadLabel, useDownloadFile } from '../chrome/download-file';
-import { LinkOut } from './ask-first';
 import { type Match, MOST, markParts } from './find';
 import { EDGE, layOut, pageAt, type Size } from './layout';
+import { LinkOut, linkAt } from './link-out';
 import { type Find, type PdfFile, useFind } from './use-find';
 
 const STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
@@ -32,20 +32,16 @@ export function Reader({
 	path,
 	pdf,
 	goTo,
-	link,
-	onLink,
 }: {
 	path: string;
 	pdf: PdfFile;
 	/** Set here: links inside the file lead to it. */
 	goTo: RefObject<GoTo | undefined>;
-	link: string | null;
-	onLink: (url: string | null) => void;
 }) {
 	const pages = pdf.numPages;
 	const box = useRef<HTMLDivElement>(null);
 	const input = useRef<HTMLInputElement>(null);
-	const followed = useRef<HTMLElement | null>(null);
+	const [link, setLink] = useState<HTMLElement | null>(null);
 	const [view, setView] = useState({ width: 0, height: 0 });
 	const [sizes, setSizes] = useState<ReadonlyMap<number, Size>>(new Map());
 	/** `null`: as wide as there is room, but no larger than it is. */
@@ -215,11 +211,9 @@ export function Reader({
 	};
 
 	const follow = (target: EventTarget) => {
-		const a = target instanceof Element ? target.closest<HTMLElement>('a[data-url]') : null;
-		if (!a?.dataset.url) return false;
-		followed.current = a;
-		onLink(a.dataset.url);
-		return true;
+		const a = linkAt(target);
+		if (a) setLink(a);
+		return a !== null;
 	};
 
 	const list: number[] = [];
@@ -306,12 +300,12 @@ export function Reader({
 						})}
 				</div>
 			</div>
-			{link && (
+			{link?.dataset.url && (
 				<LinkOut
-					url={link}
+					url={link.dataset.url}
 					onDone={() => {
-						onLink(null);
-						(followed.current?.isConnected ? followed.current : box.current)?.focus();
+						setLink(null);
+						(link.isConnected ? link : box.current)?.focus();
 					}}
 				/>
 			)}

@@ -11,7 +11,8 @@ import { FileProblem } from '../chrome/file-problem';
 import { Opening } from '../chrome/opening';
 import type { FileProblem as Problem } from '../lib/file-problem';
 import { type LoadedFile, WithFile } from '../lib/with-file';
-import { Password } from '../pdf/ask-first';
+import { addLinkAttributes } from '../pdf/link-out';
+import { Password } from '../pdf/password';
 import { type GoTo, Reader } from '../pdf/reader';
 import type { PdfFile } from '../pdf/use-find';
 
@@ -35,7 +36,6 @@ function Pdf({ loaded }: { loaded: LoadedFile }) {
 	const [pdf, setPdf] = useState<PdfFile | null>(null);
 	const [problem, setProblem] = useState<Problem | null>(null);
 	const [ask, setAsk] = useState<{ wrong: boolean; say: (password: string) => void } | null>(null);
-	const [link, setLink] = useState<string | null>(null);
 	const goTo = useRef<GoTo>(undefined);
 
 	// react-pdf needs a stable reference for `file`, and pdf.js transfers what it is
@@ -58,7 +58,7 @@ function Pdf({ loaded }: { loaded: LoadedFile }) {
 			)}
 			<div className={ask ? 'hidden' : 'h-full'}>
 				<Document
-					ref={tameLinks}
+					ref={ownLinks}
 					className="h-full"
 					file={file}
 					options={OPTIONS}
@@ -73,7 +73,7 @@ function Pdf({ loaded }: { loaded: LoadedFile }) {
 					error={null}
 				>
 					{pdf && (
-						<Reader path={path} pdf={pdf} goTo={goTo} link={link} onLink={setLink} />
+						<Reader path={path} pdf={pdf} goTo={goTo} />
 					)}
 				</Document>
 			</div>
@@ -81,16 +81,6 @@ function Pdf({ loaded }: { loaded: LoadedFile }) {
 	);
 }
 
-/** A link only says where it leads; `Reader` asks, and opens it in the browser. */
-function tameLinks(doc: DocumentRef | null) {
-	const service = doc?.linkService.current;
-	if (!service) return;
-	service.addLinkAttributes = (a: HTMLAnchorElement, url: string) => {
-		if (!/^(https?|mailto):/i.test(url)) return;
-		a.dataset.url = url;
-		a.title = url;
-		a.tabIndex = 0;
-		a.setAttribute('role', 'link');
-		a.setAttribute('aria-label', url);
-	};
+function ownLinks(doc: DocumentRef | null) {
+	if (doc?.linkService.current) doc.linkService.current.addLinkAttributes = addLinkAttributes;
 }

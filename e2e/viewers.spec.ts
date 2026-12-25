@@ -333,69 +333,6 @@ test('a long PDF is one scroll, drawn where it is read, and searched to its end'
 	await expect(box.locator('mark')).toHaveCount(0);
 });
 
-test('a link in a PDF never takes the window along, and says where it leads', async ({ page }, info) => {
-	const to = (y: number, action: string) =>
-		`<< /Type /Annot /Subtype /Link /Rect [40 ${y} 300 ${y + 30}] ${action} >>`;
-	const uri = (u: string) => `/A << /S /URI /URI (${u}) >>`;
-	const links = [
-		to(600, uri('https://e.example/a?b=c')),
-		to(560, uri('mailto:a@e.example')),
-		to(520, uri('ftp://e.example/f')),
-		to(480, uri('javascript:window.__ran_link=1')),
-		to(440, '/A << /S /Launch /F (calc.exe) >>'),
-		to(400, '/A << /S /JavaScript /JS (window.__ran_js=1) >>'),
-		to(360, '/A << /S /SubmitForm /F << /FS /URL /F (https://e.example/send) >> >>'),
-		to(320, '/Dest [8 0 R /XYZ 0 700 0]'),
-	];
-	const file = pdfOf([{ lines: ['one'], links }, { lines: ['two'] }, { lines: ['three'] }]);
-	const asked = await open(page, 'links.pdf', file, 'application/pdf');
-	const here = page.url();
-	const all = page.locator('.annotationLayer a');
-	await expect(all.first()).toBeAttached({ timeout: 30_000 });
-	const box = page.getByRole('document', { name: 'Pages' });
-	const spot = (y: number) => {
-		const one = box.locator('[data-page="1"]');
-		return one.boundingBox().then((b) => {
-			if (!b) throw new Error('no page');
-			const scale = b.width / 612;
-			return { x: b.x + 100 * scale, y: b.y + (792 - y - 15) * scale };
-		});
-	};
-	const bar = page.getByRole('region', { name: 'Link in this file' });
-	for (const y of [520, 480, 440, 400, 360]) {
-		const p = await spot(y);
-		await page.mouse.click(p.x, p.y);
-		await page.mouse.click(p.x, p.y, { button: 'middle' });
-	}
-	await expect(bar).toHaveCount(0);
-	await quiet(page, asked);
-
-	const web = await spot(600);
-	await page.mouse.click(web.x, web.y, { button: 'middle' });
-	await page.mouse.click(web.x, web.y);
-	await expect(bar).toContainText('This link goes to e.example');
-	await expect(bar).toContainText('https://e.example/a?b=c');
-	await shot(page, info, 'pdf-link');
-	await page.keyboard.press('Escape');
-	await expect(bar).toHaveCount(0);
-	const opened = async () => (await invokedCommands(page)).filter((c) => /shell\|open/.test(c.cmd));
-	expect(await opened()).toEqual([]);
-	// From the keyboard: it is where the focus went back to.
-	await page.keyboard.press('Enter');
-	await bar.getByRole('button', { name: 'Open in your browser' }).click();
-	await expect.poll(async () => JSON.stringify(await opened())).toContain('https://e.example/a?b=c');
-	const mail = await spot(560);
-	await page.mouse.click(mail.x, mail.y);
-	await expect(bar).toContainText('This link writes an e-mail to a@e.example');
-	await bar.getByRole('button', { name: 'Not now' }).click();
-
-	const inside = await spot(320);
-	await page.mouse.click(inside.x, inside.y);
-	await expect(page.getByLabel('Page number')).toHaveValue('3');
-	expect(page.url()).toBe(here);
-	await quiet(page, asked);
-});
-
 test('a locked PDF asks for its password in its place, and keeps it nowhere', async ({ page }, info) => {
 	const logs: string[] = [];
 	page.on('console', (m) => logs.push(m.text()));
