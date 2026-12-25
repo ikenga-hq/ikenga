@@ -519,6 +519,12 @@ impl PtyManager {
         let resolved_cwd = shellexpand::full(&opts.cwd)
             .map(|c| c.into_owned())
             .unwrap_or(opts.cwd.clone());
+        // A tab can have been saved with a folder that something printed in it named.
+        crate::path_allow::stays(std::path::Path::new(&resolved_cwd)).map_err(|_| {
+            anyhow::anyhow!(
+                "{resolved_cwd} is on another computer, and none of your projects is there"
+            )
+        })?;
 
         #[cfg(windows)]
         let (exec_bin, exec_args) = resolve_windows_pty_command(&opts.cmd, &resolved_cwd);

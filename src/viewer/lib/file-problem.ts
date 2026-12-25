@@ -15,6 +15,8 @@ export type ProblemKind =
 	| 'in-use'
 	| 'denied'
 	| 'drive-away'
+	/** Behind a link to another computer, which isn't followed. */
+	| 'link-away'
 	| 'gone'
 	/** Nothing answered at all. */
 	| 'no-answer'
@@ -30,6 +32,8 @@ export interface FileProblem {
 	size?: number;
 	/** `Z:\`, where the drive isn't there. */
 	drive?: string;
+	/** Where such a link leads. */
+	to?: string;
 	/** What the system said, for a report. */
 	detail?: string;
 }
@@ -51,6 +55,9 @@ export function problemOf(e: unknown): FileProblem {
 	if (drive) {
 		return { kind: 'drive-away', drive: currentShare() ? undefined : drive[1], detail };
 	}
+	// `stays` in `src-tauri/src/path_allow.rs`.
+	const link = /This is a link to another computer \(`([^`]*)`\)/.exec(text);
+	if (link) return { kind: 'link-away', to: currentShare() ? undefined : link[1] };
 	if (text.includes('cloud_away:')) return { kind: 'cloud-away', detail };
 	if (text.includes('file_in_use:')) return { kind: 'in-use', detail };
 	if (text.includes('file_denied:')) return { kind: 'denied', detail };

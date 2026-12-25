@@ -387,6 +387,19 @@ for (const mode of ['dark', 'light']) {
 		await expect(page.locator('.textLayer')).toContainText('Lagos', { timeout: 30_000 });
 	});
 
+	test(`a link to another computer says where it leads (${mode})`, async ({ page }, info) => {
+		await theme(page, mode);
+		const said =
+			'This is a link to another computer (`\\\\nas\\work`). Ikenga doesn’t follow it. To work there, add that folder as a project.';
+		const host = { fs_read: { __error: said }, fs_stat: { __error: said } };
+		await open(page, 'work', Buffer.from(''), 'application/octet-stream', host);
+		const plate = page.getByRole('region', { name: 'work' });
+		await expect(plate).toContainText('This is a link to another computer');
+		await expect(plate).toContainText('It leads to \\\\nas\\work.');
+		await shot(page, info, `viewer-link-away-${mode}`);
+		await expect(plate.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+	});
+
 	test(`one that is kept online is downloaded only when asked (${mode})`, async ({ page }, info) => {
 		await theme(page, mode);
 		const host = { fs_read: fails(`file_online_only: ${12 * 1024 * 1024}`) };
