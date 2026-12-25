@@ -57,7 +57,8 @@ impl IndexLock {
         }
         f.sync_all().map_err(fail)?;
         drop(f);
-        std::fs::rename(&self.lock, &self.index).map_err(fail)?;
+        disk::trouble("index").map_err(fail)?;
+        disk::patient(|| std::fs::rename(&self.lock, &self.index)).map_err(fail)?;
         self.lock = PathBuf::new();
         Ok(())
     }
@@ -66,7 +67,7 @@ impl IndexLock {
 impl Drop for IndexLock {
     fn drop(&mut self) {
         if !self.lock.as_os_str().is_empty() {
-            let _ = std::fs::remove_file(&self.lock);
+            let _ = disk::patient(|| std::fs::remove_file(&self.lock));
         }
     }
 }
@@ -538,17 +539,51 @@ fn apply_steps(
 ) -> Result<(), Fail> {
     let mut done: Vec<(PathBuf, usize)> = Vec::new();
     let mut failed = None;
+    // One that is open elsewhere is known before the first is changed.
+    #[cfg(windows)]
+    let mut held = {
+        let until = std::time::Instant::now() + super::held::PATIENCE;
+        let mut held = std::collections::VecDeque::new();
+        for s in &steps {
+            match super::held::hold(&s.path, &s.from, s.full.as_deref(), &s.new, until) {
+                Ok(h) => held.push_back(h),
+                Err(e) => {
+                    failed = Some(step_failed("revert", &copy.files[s.copy_at].path, e));
+                    break;
+                }
+            }
+        }
+        if failed.is_none() {
+            copy.begun = true;
+            failed = copies::seal(place, copy).err().map(Fail::Error);
+        }
+        held
+    };
     for s in &steps {
+        if failed.is_some() {
+            break;
+        }
+        #[cfg(windows)]
+        let done_it = match held.pop_front() {
+            Some(h) => h.put(&s.new),
+            None => Err(SwapErr::Changed),
+        };
         let file = &mut copy.files[s.copy_at];
-        match swap(
+        #[cfg(not(windows))]
+        let done_it = swap(
             place,
             &file.path,
             &s.path,
             &s.from,
             s.full.as_deref(),
             &s.new,
-        ) {
-            Ok(()) => {
+        );
+        match done_it {
+            // Half of it is taken back like all of it.
+            Ok(()) | Err(SwapErr::Half(_)) => {
+                if let Err(e) = done_it {
+                    failed = Some(step_failed("revert", &file.path, e));
+                }
                 let left = keep_of(&s.path);
                 done.push((s.path.clone(), s.copy_at));
                 match left {
@@ -560,13 +595,12 @@ fn apply_steps(
                     Err(e) => failed = Some(Fail::Error(format!("read {}: {e}", file.path))),
                 }
             }
-            Err(SwapErr::Changed | SwapErr::Overtaken(_)) => failed = Some(changed(&file.path)),
-            Err(SwapErr::Io(e)) => failed = Some(Fail::Error(format!("revert {}: {e}", file.path))),
-        }
-        if failed.is_some() {
-            break;
+            Err(e) => failed = Some(step_failed("revert", &file.path, e)),
         }
     }
+    // None may be in the way of what follows.
+    #[cfg(windows)]
+    drop(held);
     for f in &mut copy.files {
         if let Some((_, (mode, oid))) = to.iter().find(|(p, _)| *p == f.path) {
             f.index.1 = Staged {
@@ -576,6 +610,7 @@ fn apply_steps(
             };
         }
     }
+    let begun = std::mem::take(&mut copy.begun);
     let result = match failed {
         Some(e) => Err(e),
         None => copies::seal(place, copy)
@@ -594,6 +629,13 @@ fn apply_steps(
         };
         if back.is_err() {
             stuck.push(f.path.clone());
+            // Trying to put it back can have changed it again.
+            if let (true, Some(d)) = (cfg!(windows), &mut copy.files[*i].disk) {
+                match keep_of(path) {
+                    Ok(now) => d.1 = now,
+                    Err(_) => copy.begun = begun,
+                }
+            }
         }
     }
     if stuck.is_empty() {
@@ -609,6 +651,19 @@ fn apply_steps(
             stuck.join(", ")
         ),
     ))
+}
+
+/// What a step that didn't go is told as.
+fn step_failed(what: &str, path: &str, e: SwapErr) -> Fail {
+    match e {
+        SwapErr::Changed | SwapErr::Overtaken(_) => changed(path),
+        SwapErr::Io(e) if disk::is_held(&e) => refuse_path(
+            "inUse",
+            path,
+            format!("{path} is open in another program. Close it there, then try again."),
+        ),
+        SwapErr::Io(e) | SwapErr::Half(e) => Fail::Error(format!("{what} {path}: {e}")),
+    }
 }
 
 async fn authors_of(place: &Place, f: &State, chosen: Option<&[bool]>) -> Vec<Who> {
@@ -643,6 +698,7 @@ fn keep_of(path: &Path) -> std::io::Result<Kept> {
                 print
             },
             blob: None,
+            own: disk::Own::of(path),
         },
     })
 }
@@ -722,7 +778,11 @@ fn put_back(
         Kept::Nothing => New::Nothing,
         Kept::Link { target } => New::Link(target.clone()),
         Kept::File {
-            exec, sha, blob, ..
+            exec,
+            sha,
+            blob,
+            own,
+            ..
         } => {
             let file = dir.join(blob.as_deref().unwrap_or("missing"));
             if disk::full_hash(&file)? != *sha {
@@ -730,7 +790,11 @@ fn put_back(
                     "the saved copy is damaged",
                 )));
             }
-            New::CopyOf { file, exec: *exec }
+            New::CopyOf {
+                file,
+                exec: *exec,
+                own: own.clone(),
+            }
         }
     };
     swap(place, rel, path, &node, full, &new)
@@ -837,10 +901,7 @@ async fn restore_inner(place: &Place, id: &str) -> Result<Reply, Fail> {
             };
             match put_back(&p, &t.1.path, &t.0, was, left, &dir) {
                 Ok(()) => done.push(t),
-                Err(SwapErr::Changed | SwapErr::Overtaken(_)) => failed = Some(changed(&t.1.path)),
-                Err(SwapErr::Io(e)) => {
-                    failed = Some(Fail::Error(format!("put {} back: {e}", t.1.path)))
-                }
+                Err(e) => failed = Some(step_failed("put back", &t.1.path, e)),
             }
             if failed.is_some() {
                 break;
@@ -904,10 +965,83 @@ pub async fn start_tracking(place: &Place) -> Result<Reply, String> {
     settle(place, r).await
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) mod tests_support {
     use super::*;
 
+    /// A revert without git: each file made `new`, `None` for deleted, and the index as well.
+    #[cfg(windows)]
+    pub fn revert_now(place: &Place, files: &[(&str, Option<&[u8]>)]) -> Result<SavedCopy, Fail> {
+        revert_shown(place, files, &shown(place, files))
+    }
+
+    /// What the person sees of them before they ask for it.
+    #[cfg(windows)]
+    pub fn shown(place: &Place, files: &[(&str, Option<&[u8]>)]) -> Vec<Node> {
+        let at = |rel: &str| disk::inside(&place.root, rel).unwrap();
+        let node = |rel: &str| disk::read(&at(rel), 0).unwrap().0;
+        files.iter().map(|(rel, _)| node(rel)).collect()
+    }
+
+    #[cfg(windows)]
+    pub fn revert_shown(
+        place: &Place,
+        files: &[(&str, Option<&[u8]>)],
+        shown: &[Node],
+    ) -> Result<SavedCopy, Fail> {
+        let lock = IndexLock::take(&place.root.join(".git"))?;
+        let at = |rel: &str| disk::inside(&place.root, rel).unwrap();
+        let before = files
+            .iter()
+            .zip(shown)
+            .map(|((rel, _), node)| Before {
+                path: rel.to_string(),
+                disk: Some((at(rel), node.clone())),
+                index: (0, String::new()),
+                staged: None,
+            })
+            .collect::<Vec<_>>();
+        let steps = before.iter().zip(files).enumerate();
+        let mut steps: Vec<Step> = steps
+            .map(|(i, (b, (_, new)))| Step {
+                path: b.disk.as_ref().unwrap().0.clone(),
+                from: b.disk.as_ref().unwrap().1.clone(),
+                full: None,
+                new: match new {
+                    None => New::Nothing,
+                    Some(bytes) => New::Bytes {
+                        bytes: bytes.to_vec(),
+                        exec: false,
+                    },
+                },
+                copy_at: i,
+            })
+            .collect();
+        let mut copy = copies::save(place, "revert", Vec::new(), before).map_err(copy_failed)?;
+        for s in &mut steps {
+            if let Some((Kept::File { sha, .. }, _)) = &copy.files[s.copy_at].disk {
+                s.full = Some(sha.clone());
+            }
+        }
+        let new_index = place.data.join("new-index");
+        apply_steps(place, &mut copy, steps, &[], lock, &new_index)?;
+        Ok(copy)
+    }
+
+    /// What undo does with the files.
+    #[cfg(windows)]
+    pub fn undo_now(place: &Place, copy: &SavedCopy) -> Result<(), Fail> {
+        let (_, dir) = copies::load(place, &copy.id)?;
+        for f in &copy.files {
+            let (was, left) = f.disk.as_ref().unwrap();
+            let at = disk::inside(&place.root, &f.path).unwrap();
+            put_back(place, &f.path, &at, was, left, &dir)
+                .map_err(|e| step_failed("put back", &f.path, e))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
     /// A swap of what is at `rel` now for `new`, as a revert makes it.
     pub fn swap_now(place: &Place, rel: &str, new: &str) -> Result<(), SwapErr> {
         let path = place.root.join(rel);
@@ -919,6 +1053,7 @@ pub(super) mod tests_support {
         swap(place, rel, &path, &shown, None, &new)
     }
 
+    #[cfg(unix)]
     /// A revert whose last step, replacing the index, fails.
     pub async fn fail_after_files(place: &Place, files: &[(PathBuf, Node)]) {
         let before = files

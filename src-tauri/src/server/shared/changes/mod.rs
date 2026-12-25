@@ -58,6 +58,8 @@ pub mod commit;
 pub mod copies;
 pub mod page_copy;
 mod disk;
+#[cfg(windows)]
+mod held;
 mod parts;
 pub mod history;
 pub mod member_commit;
@@ -67,6 +69,8 @@ mod write;
 
 #[cfg(test)]
 mod seeing_tests;
+#[cfg(all(test, windows))]
+mod undo_tests;
 #[cfg(all(test, unix))]
 mod tests;
 
