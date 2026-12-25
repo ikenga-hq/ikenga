@@ -27,6 +27,7 @@ use anyhow::{anyhow, Context, Result};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
+use crate::server::shared::links::remove_link;
 use super::symlink::symlink_dir;
 use super::transcoder::md_to_gemini_command_toml;
 use crate::pkg::engine_adapter::{EngineAdapter, InstallReport};
@@ -187,7 +188,7 @@ impl GeminiAdapter {
                         report.skipped.push(target.display().to_string());
                         return Ok(report);
                     }
-                    std::fs::remove_file(&target)
+                    remove_link(&target)
                         .with_context(|| format!("rm stale symlink {}", target.display()))?;
                     report
                         .warnings
@@ -213,7 +214,7 @@ impl GeminiAdapter {
         let target = Self::asset_target(kind, pkg_slug)?;
         match std::fs::symlink_metadata(&target) {
             Ok(meta) if meta.file_type().is_symlink() => {
-                if let Err(e) = std::fs::remove_file(&target) {
+                if let Err(e) = remove_link(&target) {
                     log::warn!("[engine.gemini] rm symlink {}: {e}", target.display());
                 }
             }
