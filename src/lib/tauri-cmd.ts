@@ -6450,6 +6450,8 @@ export interface ChangesView {
 	interrupted?: { id: string; at: number; files: string[] };
 	/** Why nothing can be changed from here. */
 	lookOnly?: 'windows';
+	/** Why nothing can be committed from here, though the rest can be done. */
+	noCommit?: 'windows';
 	branch: string | null;
 	detached: boolean;
 	head: string | null;

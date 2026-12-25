@@ -281,6 +281,7 @@ async fn start_inner(place: &Place, req: &CommitRequest, limit: Duration) -> Res
         return Err(refuse("message", "That message can’t be used. Shorten it."));
     }
     let git_dir = Repo::need(place).await?.git_dir.clone();
+    may_commit()?;
     let lock = IndexLock::take(&git_dir)?;
     let (repo, snap) = Repo::look(place).await?;
     let files = check(&snap, req)?;
@@ -766,6 +767,7 @@ async fn undo_inner(place: &Place, oid: &str) -> Result<Reply, Fail> {
         return Err(refuse("busy", "A commit is running."));
     }
     let git_dir = Repo::need(place).await?.git_dir.clone();
+    may_commit()?;
     let _lock = IndexLock::take(&git_dir)?;
     let (repo, snap) = Repo::look(place).await?;
     if let Some(b) = snap.blocked {

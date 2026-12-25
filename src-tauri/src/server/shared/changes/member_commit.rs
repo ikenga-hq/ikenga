@@ -118,6 +118,7 @@ async fn commit_inner(
     not_the_owner(place, &author).await?;
 
     let git_dir = Repo::need(place).await?.git_dir.clone();
+    may_commit()?;
     // Held to the end: this takes a moment, and nothing slow runs in it.
     let _lock = IndexLock::take(&git_dir)?;
     let (repo, mut snap) = Repo::look(place).await?;

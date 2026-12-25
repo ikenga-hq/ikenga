@@ -170,6 +170,21 @@ pub(super) fn may_write(place: &Place) -> Result<(), Fail> {
     }
 }
 
+/// Why nothing can be committed from here, though the rest can be done. What is ticked is
+/// staged, so `git commit` in a terminal takes just that.
+pub const NO_COMMIT: Option<&str> = if cfg!(windows) { Some("windows") } else { None };
+
+/// Before a commit is made or undone.
+pub(super) fn may_commit() -> Result<(), Fail> {
+    match NO_COMMIT {
+        None => Ok(()),
+        Some(_) => Err(refuse(
+            "noCommit",
+            "Ikenga can’t commit on Windows yet. Use git in a terminal for this.",
+        )),
+    }
+}
+
 /// Who a change is known to be by: a session whose hooks reported it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "camelCase")]
@@ -244,6 +259,9 @@ pub struct ChangesView {
     /// [`LOOK_ONLY`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub look_only: Option<&'static str>,
+    /// [`NO_COMMIT`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_commit: Option<&'static str>,
     pub branch: Option<String>,
     pub detached: bool,
     /// `None` before the first commit.
