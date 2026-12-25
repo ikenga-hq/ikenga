@@ -23,8 +23,8 @@ export const useMissingFiles = create<{ paths: Record<string, true> }>(() => ({ 
 
 const isFile = (path: string) => !/^[a-z][a-z0-9+.-]+:\/\//i.test(path);
 /** What the host says of a file that isn't there. Anything else (not allowed, no
- *  answer) is no reason to say so. */
-const GONE = /os error [23]\b|does not exist/i;
+ *  answer, its drive isn't connected) is no reason to say so. */
+const GONE = /^(?!.*drive_away:).*(?:os error [23]\b|does not exist)/i;
 
 /** Whether `path` isn't there, asked when it is opened. A file that goes later
  *  is its viewer's to tell, and one with unsaved changes its editor's. */

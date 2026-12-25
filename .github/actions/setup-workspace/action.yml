@@ -68,7 +68,8 @@ runs:
     - name: Set up Node (for pnpm)
       uses: actions/setup-node@v6
       with:
-        node-version: 20
+        # Not 20: its TextDecoder reads windows-1252 as latin1, so `€` comes out wrong.
+        node-version: 22
 
     - name: pnpm install (workspace root)
       shell: bash

@@ -76,3 +76,14 @@ Text[^1].
 	// A heading is still found by its own name.
 	expect(draw('## Go to me').querySelector('h2')?.id).toBe('go-to-me');
 });
+
+it('a picture from the internet is only named, unless whoever draws it says otherwise', () => {
+	const text = '![a](https://e.example/?secret) ![b][r] ![c](here.png)\n\n[r]: //e.example/b';
+	for (const allowHtml of [false, true]) {
+		const { container, unmount } = render(<Markdown content={text} allowHtml={allowHtml} />);
+		expect([...container.querySelectorAll('img')].map((i) => i.alt)).toEqual(['c']);
+		expect(container.innerHTML).not.toContain('secret');
+		expect(container.querySelectorAll('[data-picture-from="e.example"]')).toHaveLength(2);
+		unmount();
+	}
+});

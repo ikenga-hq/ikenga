@@ -1107,9 +1107,16 @@ fn parse_artifact_row(path: &Path) -> Option<ArtifactRow> {
     // Read only up to MAX_PARSE_BYTES — anything bigger almost certainly
     // isn't a hand-authored artifact and we don't want to slurp it.
     let bytes_to_read = std::cmp::min(size_bytes, MAX_PARSE_BYTES) as usize;
-    let raw = match read_bounded(path, bytes_to_read) {
-        Ok(s) => s,
-        Err(_) => {
+    // One that OneDrive or iCloud keeps online is listed by its name: reading it
+    // would download it, and opening a project must not.
+    let read = if super::fs::is_online_only(&meta) {
+        None
+    } else {
+        read_bounded(path, bytes_to_read).ok()
+    };
+    let raw = match read {
+        Some(s) => s,
+        None => {
             return Some(ArtifactRow {
                 path: path_str,
                 name: basename,

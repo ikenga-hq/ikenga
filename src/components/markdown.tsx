@@ -31,6 +31,7 @@ import { isRemoteWebSession } from '@/lib/transport';
 import { looksLikePath, resolvePath } from '@/lib/paths/file-paths';
 import { cn } from '@/components/ui/utils';
 import { copyText } from '@/lib/clipboard';
+import { pictureHost } from '@/viewer/lib/markdown-assets';
 import { safeHtml } from './markdown-html';
 
 interface MarkdownProps {
@@ -55,10 +56,12 @@ interface MarkdownProps {
 	sourceLines?: boolean;
 	/**
 	 * Rewrites each `<img>` source (see viewer/lib/markdown-assets). Returns the
-	 * final src, `null` to refuse it, `undefined` while still pending. Omit to
-	 * leave images as written.
+	 * final src, `null` to refuse it, `undefined` while still pending, `from` for
+	 * one on that host that is only named. Omitted, pictures from the internet
+	 * are only named: whoever wrote the text (an agent, a cloned file) could have
+	 * the address carry something out the moment it is drawn.
 	 */
-	resolveImageSrc?: (src: string) => string | null | undefined;
+	resolveImageSrc?: (src: string) => string | null | undefined | { from: string };
 	/** Turn file paths into buttons that open the viewer pane (default). Set
 	 *  `false` where there is no pane to open into: paths stay plain text. */
 	linkPaths?: boolean;
@@ -95,6 +98,11 @@ function rehypeSourceLines() {
 	};
 }
 
+const onlyNamed = (src: string) => {
+	const from = pictureHost(src.trim());
+	return from === null ? src : { from };
+};
+
 export function Markdown({
 	content,
 	className,
@@ -102,7 +110,7 @@ export function Markdown({
 	allowHtml = false,
 	density = 'comfortable',
 	sourceLines = false,
-	resolveImageSrc,
+	resolveImageSrc = onlyNamed,
 	linkPaths = true,
 	blockImages = false,
 	overrides,
@@ -201,7 +209,7 @@ export function Markdown({
 
 function buildComponents(
 	cwd?: string,
-	resolveImageSrc?: MarkdownProps['resolveImageSrc'],
+	resolveImageSrc: NonNullable<MarkdownProps['resolveImageSrc']> = onlyNamed,
 	linkPaths = true,
 	blockImages = false
 ) {
@@ -215,7 +223,7 @@ function buildComponents(
 					</span>
 				);
 			}
-			if (!resolveImageSrc || typeof src !== 'string') return <img src={src} alt={alt} {...rest} />;
+			if (typeof src !== 'string') return null;
 			const resolved = resolveImageSrc(src);
 			if (resolved === null) {
 				return (
@@ -224,7 +232,26 @@ function buildComponents(
 					</span>
 				);
 			}
+			if (typeof resolved === 'object') {
+				return (
+					<span
+						data-picture-from={resolved.from}
+						title={`From ${resolved.from}`}
+						className="inline-block rounded-[var(--radius-sm)] border border-dashed border-[var(--edge)] px-1.5 text-xs text-muted-foreground"
+					>
+						{alt || 'picture'}
+					</span>
+				);
+			}
 			return <img src={resolved} alt={alt} {...rest} />;
+		},
+		/** Another picture in place of the `<img>` beside it: under the same rule. */
+		source(props: { srcSet?: string }) {
+			const { srcSet, node: _node, ...rest } = props as typeof props & { node?: unknown };
+			const urls = (srcSet ?? '').split(',').map((s) => s.trim().split(/\s+/, 1)[0] ?? '');
+			if (blockImages) return null;
+			if (urls.some((u) => resolveImageSrc(u) !== u)) return null;
+			return <source srcSet={srcSet} {...rest} />;
 		},
 		code(
 			props: {
