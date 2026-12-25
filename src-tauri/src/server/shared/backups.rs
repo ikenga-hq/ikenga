@@ -17,7 +17,6 @@ pub const MAX_BACKUP_SIZE_BYTES: u64 = 100 * 1024 * 1024; // 100 MB
 pub const STAGED_DIR: &str = "staged-restore";
 pub const STAGED_DB_NAME: &str = "ikenga.db.new";
 pub const LIVE_DB_NAME: &str = "ikenga.db";
-pub const HOME_TOKEN: &str = "${IKENGA_HOME}";
 
 /// Test-only fault trigger: when this file exists in a data dir, the restore
 /// into that data dir fails right after the swap. Per data dir, so a test that
@@ -159,45 +158,6 @@ pub struct NdjsonLoadResult {
     pub table_count: usize,
     pub row_count: u64,
 }
-
-pub struct PathColumn {
-    pub table: &'static str,
-    pub column: &'static str,
-    pub where_clause: Option<&'static str>,
-}
-
-pub const PATH_COLUMNS: &[PathColumn] = &[
-    PathColumn {
-        table: "viewer_recents",
-        column: "path",
-        where_clause: None,
-    },
-    PathColumn {
-        table: "render_jobs",
-        column: "output_path",
-        where_clause: None,
-    },
-    PathColumn {
-        table: "storyboards",
-        column: "r1_still_path",
-        where_clause: None,
-    },
-    PathColumn {
-        table: "storyboards",
-        column: "r2_still_path",
-        where_clause: None,
-    },
-    PathColumn {
-        table: "pkg_installed",
-        column: "install_path",
-        where_clause: None,
-    },
-    PathColumn {
-        table: "pkg_permissions_granted",
-        column: "scope_value",
-        where_clause: Some("scope_kind IN ('fs.read', 'fs.write')"),
-    },
-];
 
 pub fn read_manifest(zip_path: &Path) -> Result<BackupManifest, String> {
     let bytes = read_zip_bytes_limited(zip_path, "manifest.json", 1024 * 1024)?;
@@ -341,155 +301,8 @@ pub fn read_pkgs_from_zip(zip_path: &Path) -> Result<Vec<PkgEntry>, String> {
     }
 }
 
-/// `C:\Users\ada`, or a share: a home on Windows.
-fn on_windows(home: &str) -> bool {
-    home.as_bytes().get(1) == Some(&b':') || home.starts_with("\\\\")
-}
-
-/// What comes after `home` in `value`, beginning with `/`, whichever sign the system it is
-/// from uses: a backup can go to another one. `None` when it isn't under `home`.
-pub(crate) fn under_home(value: &str, home: &str) -> Option<String> {
-    let windows = on_windows(home);
-    let home = home.trim_end_matches(|c| c == '/' || (windows && c == '\\'));
-    let start = value.get(..home.len())?;
-    // There `c:\users` is `C:\Users`.
-    if start != home && !(windows && start.eq_ignore_ascii_case(home)) {
-        return None;
-    }
-    let rest = &value[home.len()..];
-    match rest.chars().next() {
-        // `home` itself, or something in it: not `home_other`.
-        None | Some('/') => {}
-        Some('\\') if windows => {}
-        _ => return None,
-    }
-    Some(if windows {
-        rest.replace('\\', "/")
-    } else {
-        rest.to_string()
-    })
-}
-
-/// The SQL for what comes after the token in `column`, as `home`'s system writes it.
-pub(crate) fn after_token(column: &str, token: &str, home: &str) -> String {
-    let rest = format!("substr(\"{column}\", {})", token.len() + 1);
-    if on_windows(home) {
-        format!("replace({rest}, '/', '\\')")
-    } else {
-        rest
-    }
-}
-
 pub fn current_home_dir() -> Option<String> {
     crate::platform::home_dir().map(|p| p.to_string_lossy().into_owned())
-}
-
-pub async fn tokenize_snapshot_paths(
-    snapshot: &Path,
-    home: &str,
-) -> Result<Vec<PathWarning>, String> {
-    let pool = sqlx::SqlitePool::connect_with(db_at(snapshot, false))
-        .await
-        .map_err(|e| format!("open snapshot for tokenize: {e}"))?;
-
-    let mut warnings = Vec::new();
-    for col in PATH_COLUMNS {
-        let where_filter = col.where_clause.unwrap_or("1=1");
-        let select_sql = format!(
-            "SELECT rowid, \"{c}\" FROM \"{t}\" \
-             WHERE \"{c}\" IS NOT NULL AND \"{c}\" <> '' \
-             AND substr(\"{c}\", 1, {n}) != ? AND ({w})",
-            c = col.column,
-            t = col.table,
-            n = HOME_TOKEN.len(),
-            w = where_filter,
-        );
-        let rows: Result<Vec<(i64, String)>, _> = sqlx::query_as(&select_sql)
-            .bind(HOME_TOKEN)
-            .fetch_all(&pool)
-            .await;
-        let rows = match rows {
-            Ok(r) => r,
-            Err(e) => {
-                let m = e.to_string();
-                if m.contains("no such table") {
-                    continue;
-                }
-                pool.close().await;
-                return Err(format!("tokenize select {}.{}: {e}", col.table, col.column));
-            }
-        };
-
-        for (rowid, value) in rows {
-            if let Some(rest) = under_home(&value, home) {
-                let new_value = format!("{HOME_TOKEN}{rest}");
-                let upd_sql = format!(
-                    "UPDATE \"{t}\" SET \"{c}\" = ? WHERE rowid = ?",
-                    t = col.table,
-                    c = col.column,
-                );
-                sqlx::query(&upd_sql)
-                    .bind(&new_value)
-                    .bind(rowid)
-                    .execute(&pool)
-                    .await
-                    .map_err(|e| {
-                        format!(
-                            "tokenize update {}.{} rowid={rowid}: {e}",
-                            col.table, col.column
-                        )
-                    })?;
-            } else {
-                warnings.push(PathWarning {
-                    table: col.table.into(),
-                    column: col.column.into(),
-                    value,
-                    reason: "outside $HOME".into(),
-                });
-            }
-        }
-    }
-    pool.close().await;
-    Ok(warnings)
-}
-
-pub async fn apply_path_rewrites_to_db(
-    db_path: &Path,
-    from_token: &str,
-    to_home: &str,
-) -> Result<usize, String> {
-    let pool = sqlx::SqlitePool::connect_with(db_at(db_path, false))
-        .await
-        .map_err(|e| format!("open db for path rewrite: {e}"))?;
-    let mut total: usize = 0;
-    for col in PATH_COLUMNS {
-        let where_filter = col.where_clause.unwrap_or("1=1");
-        let upd_sql = format!(
-            "UPDATE \"{t}\" SET \"{c}\" = ? || {rest} \
-             WHERE substr(\"{c}\", 1, {n}-1) = ? AND ({w})",
-            t = col.table,
-            c = col.column,
-            n = from_token.len() + 1,
-            rest = after_token(col.column, from_token, to_home),
-            w = where_filter,
-        );
-        match sqlx::query(&upd_sql)
-            .bind(to_home)
-            .bind(from_token)
-            .execute(&pool)
-            .await
-        {
-            Ok(r) => total += r.rows_affected() as usize,
-            Err(e) => {
-                let m = e.to_string();
-                if !m.contains("no such table") {
-                    tracing::warn!("path rewrite {}.{}: {e}", col.table, col.column);
-                }
-            }
-        }
-    }
-    pool.close().await;
-    Ok(total)
 }
 
 // ─── Export & Import Archive ─────────────────────────────────────────────────
@@ -538,7 +351,7 @@ pub async fn export_backup_zip(
         PathMode::Raw => (None, Vec::new()),
         PathMode::Tokenized => {
             let home = home_dir_str.clone().ok_or("tokenized mode requires HOME")?;
-            let warnings = tokenize_snapshot_paths(&snapshot, &home).await?;
+            let warnings = super::backup_paths::mark_home(&snapshot, &home).await?;
             (Some(home), warnings)
         }
         PathMode::Bundled => {
@@ -945,7 +758,7 @@ pub async fn import_backup_zip(
 
         if matches!(manifest.path_mode, PathMode::Tokenized) {
             if let Some(home) = current_home_dir() {
-                apply_path_rewrites_to_db(&live_db, HOME_TOKEN, &home).await?;
+                super::backup_paths::move_home(&live_db, manifest.home_dir.as_deref(), &home).await?;
             }
         }
         db.ensure_pool()
@@ -1273,83 +1086,4 @@ pub async fn import_ndjson_from_dir(
         table_count,
         row_count: total_rows,
     })
-}
-
-#[cfg(test)]
-mod home_tests {
-    use super::*;
-
-    #[test]
-    fn a_path_under_home_is_found_as_each_system_writes_it() {
-        for (value, home, rest) in [
-            ("/home/ada/p/x", "/home/ada", Some("/p/x")),
-            ("/home/ada", "/home/ada/", Some("")),
-            ("/home/ada2/x", "/home/ada", None),
-            (r"/home/ada\x", "/home/ada", None),
-            ("/Home/ada/x", "/home/ada", None),
-            (r"C:\Users\Ada\p\x", r"C:\Users\Ada", Some("/p/x")),
-            (r"c:\users\ada\p/x", r"C:\Users\Ada\", Some("/p/x")),
-            (r"C:\Users\Ada2\x", r"C:\Users\Ada", None),
-            (r"D:\Work\x", r"C:\Users\Ada", None),
-            (r"\\srv\home\ada\x", r"\\srv\home\ada", Some("/x")),
-            ("C:/ü", r"C:\Users\Ada", None),
-        ] {
-            assert_eq!(
-                under_home(value, home).as_deref(),
-                rest,
-                "{value} under {home}"
-            );
-        }
-    }
-
-    /// From one computer to another, and in a folder whose name means something in an address.
-    #[tokio::test]
-    async fn a_backup_finds_its_folders_on_another_computer() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("50% of #1");
-        fs::create_dir(&dir).unwrap();
-        let homes = [r"C:\Users\Ada", r"D:\People\Bo", "/home/ada", "/Users/bo"];
-        for (i, from) in homes.iter().enumerate() {
-            for (j, to) in homes.iter().enumerate() {
-                let sign = |home: &str| if on_windows(home) { "\\" } else { "/" };
-                let path = |home: &str| [home, "pkgs", "a b"].join(sign(home));
-                let db = dir.join(format!("{i}{j}.db"));
-                let pool = sqlx::SqlitePool::connect_with(db_at(&db, false))
-                    .await
-                    .unwrap();
-                sqlx::query("CREATE TABLE pkg_installed (id TEXT, version TEXT, enabled INTEGER, install_path TEXT)")
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-                sqlx::query("INSERT INTO pkg_installed VALUES ('x', '1', 1, ?)")
-                    .bind(path(from))
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-                pool.close().await;
-                let copy = dir.join(format!("{i}{j}-copy.db"));
-                vacuum_into(&db, &copy).await.unwrap();
-                assert!(tokenize_snapshot_paths(&copy, from)
-                    .await
-                    .unwrap()
-                    .is_empty());
-                assert_eq!(read_installed_pkgs(&copy).await.unwrap().len(), 1);
-                assert_eq!(
-                    apply_path_rewrites_to_db(&copy, HOME_TOKEN, to)
-                        .await
-                        .unwrap(),
-                    1
-                );
-                let pool = sqlx::SqlitePool::connect_with(db_at(&copy, true))
-                    .await
-                    .unwrap();
-                let got: String = sqlx::query_scalar("SELECT install_path FROM pkg_installed")
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
-                pool.close().await;
-                assert_eq!(got, path(to), "{from} to {to}");
-            }
-        }
-    }
 }

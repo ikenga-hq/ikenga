@@ -7,9 +7,9 @@
 //!                            row data already rides along inside pa.db)
 //! Phase 3 — adds path_mode picker:
 //!   - `raw`        absolute paths preserved (default — same-machine recovery)
-//!   - `tokenized`  rewrite `$HOME/...` → `${IKENGA_HOME}/...` in 8 explicit
-//!                  path columns; reversed at boot against the new user's
-//!                  $HOME. Paths outside $HOME are left raw and recorded in
+//!   - `tokenized`  what is in the home folder moves to the new one's at boot
+//!                  (`server::shared::backup_paths` has the columns and how).
+//!                  Paths outside $HOME are left raw and recorded in
 //!                  `path_warnings` for the UI to surface.
 //!   - `bundled`    not yet implemented (returns an error if requested).
 //!
@@ -58,6 +58,7 @@ use crate::commands::db::PaDb;
 use crate::commands::secrets::{self, SecretsLock};
 // List/delete and the bundle-manifest types are shared with the daemon's RPC
 // arms; re-exported so every existing `commands::backup::…` path still works.
+use crate::server::shared::backup_paths;
 use crate::server::shared::backups as shared;
 use crate::server::shared::backups::{read_manifest, read_zip_bytes};
 pub use crate::server::shared::backups::{
@@ -79,51 +80,6 @@ const DB_NAME: &str = "ikenga.db";
 /// machine's `$HOME`. The tokenized export rewrites `$HOME/...` paths to
 /// this prefix; the boot-time reverse-apply rewrites it back to whatever
 /// `$HOME` resolves to on the restoring machine.
-const HOME_TOKEN: &str = "${IKENGA_HOME}";
-
-/// Path-bearing columns that get rewritten in tokenized mode. The optional
-/// `where_clause` filters rows (used for `pkg_permissions_granted` where
-/// only fs.* scopes are paths). Tables that don't exist on older snapshots
-/// are tolerated — the UPDATE just no-ops.
-struct PathColumn {
-    table: &'static str,
-    column: &'static str,
-    where_clause: Option<&'static str>,
-}
-
-const PATH_COLUMNS: &[PathColumn] = &[
-    PathColumn {
-        table: "viewer_recents",
-        column: "path",
-        where_clause: None,
-    },
-    PathColumn {
-        table: "render_jobs",
-        column: "output_path",
-        where_clause: None,
-    },
-    PathColumn {
-        table: "storyboards",
-        column: "r1_still_path",
-        where_clause: None,
-    },
-    PathColumn {
-        table: "storyboards",
-        column: "r2_still_path",
-        where_clause: None,
-    },
-    PathColumn {
-        table: "pkg_installed",
-        column: "install_path",
-        where_clause: None,
-    },
-    PathColumn {
-        table: "pkg_permissions_granted",
-        column: "scope_value",
-        where_clause: Some("scope_kind IN ('fs.read', 'fs.write')"),
-    },
-];
-
 // Manifest and result types are shared with the daemon and re-exported above.
 
 // ─── public commands ──────────────────────────────────────────────────────────
@@ -184,7 +140,7 @@ pub async fn backup_export<R: tauri::Runtime>(
             let home = home_dir_str
                 .clone()
                 .ok_or("tokenized path mode requires $HOME to be set")?;
-            let warnings = tokenize_snapshot_paths(&snapshot, &home).await?;
+            let warnings = backup_paths::mark_home(&snapshot, &home).await?;
             (Some(home), warnings)
         }
         PathMode::Bundled => unreachable!(),
@@ -331,7 +287,7 @@ pub async fn backup_import<R: tauri::Runtime>(
              cannot determine where to restore paths to",
         )?;
         let rewrite = serde_json::json!({
-            "from_token": HOME_TOKEN,
+            "from_home": manifest.home_dir,
             "to_home": target_home,
         });
         fs::write(
@@ -603,80 +559,6 @@ pub fn apply_staged_secrets<R: tauri::Runtime>(app: &AppHandle<R>) {
 
 // ─── path tokenize / detokenize ──────────────────────────────────────────────
 
-/// Walk `PATH_COLUMNS` in the snapshot, rewriting `<home>/...` → `${IKENGA_HOME}/...`
-/// in place. Returns a list of `PathWarning`s for paths outside `<home>`
-/// (left untouched). `home` is canonical (no trailing slash).
-async fn tokenize_snapshot_paths(snapshot: &Path, home: &str) -> Result<Vec<PathWarning>, String> {
-    let pool = sqlx::SqlitePool::connect_with(shared::db_at(snapshot, false))
-        .await
-        .map_err(|e| format!("open snapshot for tokenize: {e}"))?;
-
-    let mut warnings = Vec::new();
-    for col in PATH_COLUMNS {
-        let where_filter = col.where_clause.unwrap_or("1=1");
-        // Find candidates: non-null, non-empty values that don't already
-        // start with the token (idempotent in case a tokenized snapshot is
-        // re-tokenized by mistake).
-        let select_sql = format!(
-            "SELECT rowid, \"{c}\" FROM \"{t}\" \
-             WHERE \"{c}\" IS NOT NULL AND \"{c}\" <> '' \
-             AND substr(\"{c}\", 1, {n}) != ? AND ({w})",
-            c = col.column,
-            t = col.table,
-            n = HOME_TOKEN.len(),
-            w = where_filter,
-        );
-        let rows: Result<Vec<(i64, String)>, _> = sqlx::query_as(&select_sql)
-            .bind(HOME_TOKEN)
-            .fetch_all(&pool)
-            .await;
-        let rows = match rows {
-            Ok(r) => r,
-            Err(e) => {
-                // Table missing on older snapshots — skip silently.
-                let m = e.to_string();
-                if m.contains("no such table") {
-                    log::debug!("tokenize: skipping missing table {}", col.table);
-                    continue;
-                }
-                pool.close().await;
-                return Err(format!("tokenize select {}.{}: {e}", col.table, col.column));
-            }
-        };
-
-        for (rowid, value) in rows {
-            if let Some(rest) = shared::under_home(&value, home) {
-                let new_value = format!("{HOME_TOKEN}{rest}");
-                let upd_sql = format!(
-                    "UPDATE \"{t}\" SET \"{c}\" = ? WHERE rowid = ?",
-                    t = col.table,
-                    c = col.column,
-                );
-                sqlx::query(&upd_sql)
-                    .bind(&new_value)
-                    .bind(rowid)
-                    .execute(&pool)
-                    .await
-                    .map_err(|e| {
-                        format!(
-                            "tokenize update {}.{} rowid={rowid}: {e}",
-                            col.table, col.column
-                        )
-                    })?;
-            } else {
-                warnings.push(PathWarning {
-                    table: col.table.into(),
-                    column: col.column.into(),
-                    value,
-                    reason: "outside $HOME".into(),
-                });
-            }
-        }
-    }
-    pool.close().await;
-    Ok(warnings)
-}
-
 /// Apply a staged path-rewrite plan against the live `pa.db`. Called from
 /// setup AFTER `apply_staged_restore_if_present`, AFTER the PaDb pool is
 /// available. Spins up a small async runtime via tauri's runtime helper.
@@ -707,13 +589,10 @@ pub fn apply_staged_path_rewrites<R: tauri::Runtime>(app: &AppHandle<R>) {
             return;
         }
     };
-    let from_token = plan
-        .get("from_token")
-        .and_then(|v| v.as_str())
-        .unwrap_or(HOME_TOKEN)
-        .to_string();
+    // Not in a plan that a version before this one left.
+    let from_home = plan.get("from_home").and_then(|v| v.as_str());
     let to_home = match plan.get("to_home").and_then(|v| v.as_str()) {
-        Some(s) => s.trim_end_matches('/').to_string(),
+        Some(s) => s,
         None => {
             log::error!("[backup] path-rewrite plan missing to_home");
             return;
@@ -721,47 +600,11 @@ pub fn apply_staged_path_rewrites<R: tauri::Runtime>(app: &AppHandle<R>) {
     };
 
     let live_db = data_dir.join(DB_NAME);
-    let from_token_log = from_token.clone();
-    let to_home_log = to_home.clone();
-    let result: Result<usize, String> = tauri::async_runtime::block_on(async move {
-        let pool = sqlx::SqlitePool::connect_with(shared::db_at(&live_db, false))
-            .await
-            .map_err(|e| format!("open live db: {e}"))?;
-        let mut total: usize = 0;
-        for col in PATH_COLUMNS {
-            let where_filter = col.where_clause.unwrap_or("1=1");
-            // REPLACE only at the start of the string, since SQLite's REPLACE
-            // is global — guard with a substr prefix match.
-            let upd_sql = format!(
-                "UPDATE \"{t}\" SET \"{c}\" = ? || {rest} \
-                 WHERE substr(\"{c}\", 1, {n}-1) = ? AND ({w})",
-                t = col.table,
-                c = col.column,
-                n = from_token.len() + 1,
-                rest = shared::after_token(col.column, &from_token, &to_home),
-                w = where_filter,
-            );
-            match sqlx::query(&upd_sql)
-                .bind(&to_home)
-                .bind(&from_token)
-                .execute(&pool)
-                .await
-            {
-                Ok(r) => total += r.rows_affected() as usize,
-                Err(e) => {
-                    let m = e.to_string();
-                    if !m.contains("no such table") {
-                        log::warn!("path rewrite {}.{}: {e}", col.table, col.column);
-                    }
-                }
-            }
-        }
-        pool.close().await;
-        Ok(total)
-    });
+    let result =
+        tauri::async_runtime::block_on(backup_paths::move_home(&live_db, from_home, to_home));
     match result {
         Ok(n) => {
-            log::info!("[backup] rewrote {n} path-bearing rows ({from_token_log} → {to_home_log})");
+            log::info!("[backup] moved {n} paths into this home folder");
             let _ = fs::remove_file(&plan_path);
             let _ = fs::remove_file(staged_dir.join(MARKER_NAME));
         }
