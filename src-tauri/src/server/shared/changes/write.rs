@@ -876,6 +876,7 @@ async fn restore_inner(place: &Place, id: &str) -> Result<Reply, Fail> {
 /// `git init` here. No template, so no hooks arrive with it.
 pub async fn start_tracking(place: &Place) -> Result<Reply, String> {
     let r = async {
+        may_write()?;
         let _one = hold(&place.root).await;
         if std::fs::symlink_metadata(place.root.join(".git")).is_ok() {
             return Err(refuse("changed", "This folder is already tracked by git."));

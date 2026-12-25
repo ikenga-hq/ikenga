@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::win_path::leads_away;
+use super::untracked;
+use super::win_path::{self, leads_away};
 
 /// The branch checked out at `root`, read from `.git/HEAD` (no subprocess).
 /// `None` when `root` is not a git work tree or HEAD is detached.
@@ -238,7 +239,9 @@ pub fn parse_porcelain_v2(stdout: &str) -> GitStatusResult {
 /// by their words: `src/lib/shell/git-refusals.json` has them too, and a test
 /// below holds the two together.
 pub(crate) mod refusal {
-    pub const PLATFORM: &str = "git status is not available on this platform";
+    /// Windows only: the private folder needs links, and none there leads off this computer.
+    pub const NETWORK: &str = "Ikenga can’t read git in a network folder or in WSL yet";
+    pub const NO_GIT: &str = "Git isn’t installed on this computer";
     pub const ALTERNATES: &str =
         "this repository uses alternate object stores, which are not supported here";
     pub const REF_STORAGE: &str = "this repository's ref storage is not supported here";
@@ -310,6 +313,7 @@ pub(crate) fn hardened_spec(
     tail: &[&str],
 ) -> crate::executor::SpawnSpec {
     use crate::executor::SpawnSpec;
+    let (root, git_dir) = (&win_path::for_git(root), &win_path::for_git(git_dir));
     let mut spec = SpawnSpec::new("git");
     spec.current_dir(root);
     spec.env("GIT_CONFIG_NOSYSTEM", "1");
@@ -356,9 +360,46 @@ pub(crate) fn hardened_spec(
         "-c".into(),
         format!("safe.directory={}", root.to_string_lossy()),
     ];
+    if cfg!(windows) {
+        // Else a file whose path has more than 260 letters is missing for git.
+        args.extend(["-c".into(), "core.longpaths=true".into()]);
+    }
     args.extend(tail.iter().map(|s| s.to_string()));
     spec.args(args);
     spec
+}
+
+pub(crate) fn spawn_words(e: &std::io::Error, cwd: Option<&Path>) -> String {
+    // The same is said of a folder that isn't there.
+    if e.kind() == std::io::ErrorKind::NotFound && cwd.map_or(true, Path::is_dir) {
+        refusal::NO_GIT.to_string()
+    } else {
+        format!("spawn git: {e}")
+    }
+}
+
+/// What git knows in `root`, mode and path, and what is new there and not ignored. For Windows,
+/// where git can't be left to look for new files itself (see [`untracked`]).
+pub(crate) async fn known_and_new(
+    root: &Path,
+    git_dir: &Path,
+) -> Result<(Vec<(u32, String)>, Vec<String>), String> {
+    let list = hardened_spec(root, git_dir, &["ls-files", "-s", "-z"]);
+    let out = run_fed(list, None, MAX_INDEX_BYTES, GIT_STATUS_TIMEOUT_SECS).await?;
+    if !out.success {
+        return Err(format!("git ls-files failed: {}", out.stderr.trim()));
+    }
+    let known: Vec<(u32, String)> = String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter_map(|r| {
+            let (head, path) = r.split_once('\t')?;
+            let mode = u32::from_str_radix(head.split(' ').next()?, 8).ok()?;
+            Some((mode, path.to_string()))
+        })
+        .collect();
+    let ask = hardened_spec(root, git_dir, &untracked::ASK);
+    let new = untracked::find(root, known.clone(), ask).await?;
+    Ok((known, new))
 }
 
 /// Run `spec` with a timeout and a stdout cap. Output past `cap` kills git and
@@ -396,9 +437,10 @@ pub(crate) async fn run_fed(
         detached: false,
         new_process_group: false,
     };
+    let cwd = spec.cwd.clone();
     let mut child = crate::executor::current()
         .spawn_piped(spec, opts)
-        .map_err(|e| format!("spawn git: {e}"))?;
+        .map_err(|e| spawn_words(&e, cwd.as_deref()))?;
 
     let mut stdout_bytes = Vec::new();
     let mut stderr_bytes = Vec::new();
@@ -458,6 +500,8 @@ pub(crate) async fn run_fed(
     })
 }
 
+/// Only on Windows, see [`GitSandbox::outdated`].
+pub(crate) const PACKED: &str = "bad object: the branches were packed meanwhile";
 const ENDED_BY: &str = "git was ended by signal ";
 
 /// The work tree or the object store changed while git read it.
@@ -468,7 +512,10 @@ const ENDED_BY: &str = "git was ended by signal ";
 /// instead. A commit made meanwhile can put its objects where the sandbox
 /// hasn't looked. Each is a reason to read again, never an answer.
 pub(crate) fn moved_under_us(e: &str) -> bool {
-    e.contains(ENDED_BY) || cut_short(e) || {
+    // Windows, of a file or folder that git is just replacing or deleting.
+    let in_use = ["(os error 5)", "(os error 32)", "(os error 33)", "(os error 303)"];
+    let in_use = cfg!(windows) && in_use.iter().any(|w| e.contains(w));
+    in_use || e.contains(ENDED_BY) || cut_short(e) || {
         [
             "bad object",
             "unable to read",
@@ -504,7 +551,7 @@ fn cut_short(e: &str) -> bool {
 
 /// What to say when reading again didn't help.
 pub(crate) fn gave_up(e: String) -> String {
-    if cut_short(&e) {
+    if cut_short(&e) || e == PACKED {
         "The files here keep changing. Try again in a moment.".into()
     } else {
         e
@@ -663,7 +710,12 @@ fn scan_no_symlinks(dir: &Path, budget: &mut usize, depth: u8) -> Result<(), Str
     if depth > 64 {
         return Err("repository directories are nested too deeply to verify".to_string());
     }
-    let rd = std::fs::read_dir(dir).map_err(|e| format!("read repository directory: {e}"))?;
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        // Git tidied up just now (`git gc`): no link is in what is gone.
+        Err(e) if depth > 0 && e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("read repository directory: {e}")),
+    };
     for entry in rd {
         let entry = entry.map_err(|e| format!("read repository directory: {e}"))?;
         *budget = budget
@@ -707,6 +759,9 @@ fn names_alternates(body: &str) -> bool {
 
 /// A path git must never be told to `lstat`: absolute, or climbing out with `..`.
 pub(crate) fn escapes_root(path: &[u8]) -> bool {
+    if cfg!(windows) && win_path::escapes(&String::from_utf8_lossy(path)) {
+        return true;
+    }
     path.first() == Some(&b'/') || path.split(|b| *b == b'/').any(|c| c == b"..")
 }
 
@@ -843,7 +898,7 @@ pub struct GitPaths {
     files: Vec<(String, Vec<u8>, Option<std::time::SystemTime>)>,
     /// `(name inside the sandbox, target)` symlinks to data git only reads:
     /// refs, packed-refs, shallow, info/exclude, objects/pack and the loose
-    /// fan-out directories.
+    /// fan-out directories. `packed-refs` and the fan-out ones may lead nowhere yet.
     links: Vec<(String, PathBuf)>,
     /// The repository's real object store, for the one writer of blobs
     /// (`changes`); a sandbox itself never sees it whole.
@@ -914,6 +969,9 @@ pub fn resolve_git_paths(
     ) else {
         return Ok(None);
     };
+    if win_path::is_elsewhere(&objects) || win_path::is_elsewhere(&refs) {
+        return Err(refusal::NETWORK.to_string());
+    }
     let head_bytes = read_regular_capped(&head, 4096).map_err(|e| format!("read HEAD: {e}"))?;
 
     let mut budget = MAX_SCAN_ENTRIES;
@@ -952,7 +1010,7 @@ pub fn resolve_git_paths(
             ));
         }
         if ft.is_dir() && (name == "pack" || is_fanout_dir(&name)) {
-            scan_no_symlinks(&entry.path(), &mut budget, 0)?;
+            scan_no_symlinks(&entry.path(), &mut budget, 1)?;
             links.push((format!("objects/{name}"), entry.path()));
         }
     }
@@ -972,8 +1030,12 @@ pub fn resolve_git_paths(
         ("info/exclude", common.join("info").join("exclude")),
         ("shallow", common.join("shallow")),
     ] {
-        if let Some(c) = checked_file(&p, may_read)? {
-            links.push((name.to_string(), c));
+        match checked_file(&p, may_read)? {
+            Some(c) => links.push((name.to_string(), c)),
+            // Git may pack the branches for the first time while it is read. Without
+            // this they would be gone, and the project without a commit.
+            None if name == "packed-refs" => links.push((name.to_string(), p)),
+            None => {}
         }
     }
 
@@ -1056,8 +1118,17 @@ pub async fn prepare_git_paths(
 /// [`sanitize_config`]). With no driver defined anywhere, a `filter=x`
 /// attribute is inert, and there is no second run for the repo to change
 /// underneath.
+///
+/// On Windows only folders can be linked, so `packed-refs`, `shallow` and
+/// `info/exclude` are copies there, and one that has been overtaken is told by
+/// [`GitSandbox::outdated`].
 pub(crate) struct GitSandbox {
     pub(crate) dir: PathBuf,
+    /// `packed-refs`, and what it was when it was copied.
+    #[cfg(windows)]
+    packed: std::sync::Mutex<Option<(PathBuf, String)>>,
+    #[cfg(windows)]
+    _links: Option<std::sync::Arc<super::git_private::Links>>,
 }
 
 /// The person's own settings that change what git reports, all data: what
@@ -1079,12 +1150,8 @@ pub(crate) async fn open_sandbox(
     paths: GitPaths,
     extras: SandboxExtras,
 ) -> Result<GitSandbox, String> {
-    // First of all: what fails before the end would be told as something that went
-    // wrong, and git was started for nothing.
-    if cfg!(not(unix)) {
-        return Err(refusal::PLATFORM.to_string());
-    }
-    let sandbox = GitSandbox::create()?;
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut sandbox = GitSandbox::create()?;
 
     // Read the repo's config once, as data only: `--file` + `--no-includes` has
     // git parse that one file and nothing else, and parsing runs no program.
@@ -1100,7 +1167,7 @@ pub(crate) async fn open_sandbox(
             spec.args([
                 OsStr::new("config"),
                 OsStr::new("--file"),
-                cfg.as_os_str(),
+                win_path::for_git(cfg).as_os_str(),
                 OsStr::new("--no-includes"),
                 OsStr::new("--list"),
                 OsStr::new("-z"),
@@ -1119,14 +1186,16 @@ pub(crate) async fn open_sandbox(
     }
     raw.extend_from_slice(&raw_config);
     let config = sanitize_config(&raw)?;
-    let dir = sandbox.dir.clone();
     tokio::task::spawn_blocking(move || {
-        populate_sandbox(&dir, &paths, &config)?;
-        add_extras(&dir, &extras)
+        #[cfg(unix)]
+        populate_sandbox(&sandbox.dir, &paths, &config)?;
+        #[cfg(windows)]
+        populate_sandbox(&mut sandbox, &paths, &config)?;
+        add_extras(&sandbox.dir, &extras)?;
+        Ok(sandbox)
     })
     .await
-    .map_err(|e| format!("sandbox setup failed: {e}"))??;
-    Ok(sandbox)
+    .map_err(|e| format!("sandbox setup failed: {e}"))?
 }
 
 fn add_extras(dir: &Path, extras: &SandboxExtras) -> Result<(), String> {
@@ -1159,19 +1228,77 @@ fn read_linked(link: &Path) -> Result<Vec<u8>, String> {
 }
 
 impl GitSandbox {
+    #[cfg(unix)]
     fn create() -> Result<Self, String> {
         let dir = std::env::temp_dir().join(format!("ikenga-gitstatus-{}", uuid::Uuid::new_v4()));
         // Not `create_dir_all`: fail if the name exists, and owner-only.
         let mut b = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt as _;
-            b.mode(0o700);
-        }
+        use std::os::unix::fs::DirBuilderExt as _;
+        b.mode(0o700);
         b.create(&dir).map_err(|e| format!("create sandbox: {e}"))?;
         // Drop removes `dir`, also on the early returns below.
         Ok(Self { dir })
     }
+
+    /// In the person's own folder for temporary files, which others can't read.
+    #[cfg(windows)]
+    fn create() -> Result<Self, String> {
+        Ok(Self {
+            dir: super::git_private::look().map_err(|e| format!("create sandbox: {e}"))?,
+            packed: Default::default(),
+            _links: None,
+        })
+    }
+
+    /// `HEAD` is a commit from here on, wherever the branch goes meanwhile. The
+    /// branches don't matter to this sandbox any more, until it is refreshed.
+    pub(crate) fn pin(&mut self, commit: &str) -> Result<(), String> {
+        std::fs::write(self.dir.join("HEAD"), format!("{commit}\n"))
+            .map_err(|e| format!("pin HEAD: {e}"))?;
+        #[cfg(windows)]
+        {
+            *self.packed() = None;
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn packed(&self) -> std::sync::MutexGuard<'_, Option<(PathBuf, String)>> {
+        self.packed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Before git is asked about a branch, after something that took a while.
+    pub(crate) fn renew(&self) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let of = self.packed().as_ref().map(|(of, _)| of.clone());
+            if let Some(of) = of {
+                copy_packed(self, &of)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The branches were packed anew since they were copied, so one may be missing here.
+    /// What git said in between isn't to be believed.
+    pub(crate) fn outdated(&self) -> Result<(), String> {
+        #[cfg(windows)]
+        if let Some((at, was)) = &*self.packed() {
+            if file_print(at) != *was {
+                return Err(PACKED.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Which file is at `at`. Git replaces those it is asked about whole.
+#[cfg(windows)]
+fn file_print(at: &Path) -> String {
+    use std::os::windows::fs::MetadataExt as _;
+    std::fs::symlink_metadata(at).map_or(String::new(), |m| {
+        format!("{}-{}", m.file_size(), m.last_write_time())
+    })
 }
 
 impl Drop for GitSandbox {
@@ -1198,21 +1325,17 @@ fn populate_sandbox(dir: &Path, paths: &GitPaths, config: &str) -> Result<(), St
 }
 
 /// Bring an open sandbox up to where the repository is now: its `HEAD` and its
-/// index. The rest of a sandbox is links, or settings that can wait.
-#[cfg(unix)]
-pub(crate) fn refresh_sandbox(sandbox: &GitSandbox, paths: &GitPaths) -> Result<(), String> {
+/// index, and the packed branches where they are a copy. The rest of a sandbox is
+/// links, or settings that can wait.
+pub(crate) fn refresh_sandbox(sandbox: &mut GitSandbox, paths: &GitPaths) -> Result<(), String> {
+    #[cfg(windows)]
+    copy_packed(sandbox, &paths.objects.with_file_name("packed-refs"))?;
     match std::fs::remove_file(sandbox.dir.join("index")) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("index: {e}")),
         _ => copy_files(&sandbox.dir, paths),
     }
 }
 
-#[cfg(not(unix))]
-pub(crate) fn refresh_sandbox(_: &GitSandbox, _: &GitPaths) -> Result<(), String> {
-    Err("not supported here".into())
-}
-
-#[cfg(unix)]
 fn copy_files(dir: &Path, paths: &GitPaths) -> Result<(), String> {
     for (name, bytes, mtime) in &paths.files {
         let path = dir.join(name);
@@ -1232,9 +1355,61 @@ fn copy_files(dir: &Path, paths: &GitPaths) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn populate_sandbox(_dir: &Path, _paths: &GitPaths, _config: &str) -> Result<(), String> {
-    Err(refusal::PLATFORM.to_string())
+/// The same with what anyone may make on Windows: folders by junction, files as copies.
+#[cfg(windows)]
+fn populate_sandbox(
+    sandbox: &mut GitSandbox,
+    paths: &GitPaths,
+    config: &str,
+) -> Result<(), String> {
+    let dir = sandbox.dir.as_path();
+    std::fs::write(dir.join("config"), config).map_err(|e| format!("write config: {e}"))?;
+    copy_files(dir, paths)?;
+    let link = |target: &Path, name: &str| {
+        super::junction::create(target, &dir.join(name))
+            .map_err(|e| format!("sandbox link `{name}`: {e}"))
+    };
+    let links = super::git_private::links(&paths.objects)
+        .map_err(|e| format!("sandbox links: {e}"))?;
+    link(&links.dir, "objects")?;
+    for (name, target) in &paths.links {
+        if name.starts_with("objects/") || name == "packed-refs" {
+            continue;
+        }
+        if name == "refs" {
+            link(target, name)?;
+            continue;
+        }
+        let bytes = read_regular_capped(target, MAX_INDEX_BYTES)
+            .map_err(|e| format!("read {name}: {e}"))?;
+        let at = dir.join(name);
+        if let Some(parent) = at.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("sandbox dir: {e}"))?;
+        }
+        std::fs::write(&at, bytes).map_err(|e| format!("write {name}: {e}"))?;
+    }
+    sandbox._links = Some(links);
+    copy_packed(sandbox, &paths.objects.with_file_name("packed-refs"))
+}
+
+/// The branches git keeps in one file, as they are now.
+#[cfg(windows)]
+fn copy_packed(sandbox: &GitSandbox, of: &Path) -> Result<(), String> {
+    let at = sandbox.dir.join("packed-refs");
+    let was = file_print(of);
+    match read_regular_capped(of, MAX_INDEX_BYTES) {
+        Ok(bytes) => {
+            std::fs::write(&at, bytes).map_err(|e| format!("write packed-refs: {e}"))?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if at.exists() {
+                std::fs::remove_file(&at).map_err(|e| format!("packed-refs: {e}"))?;
+            }
+        }
+        Err(e) => return Err(format!("read packed-refs: {e}")),
+    }
+    *sandbox.packed() = Some((of.to_path_buf(), was));
+    Ok(())
 }
 
 /// Author the sandbox `config` from the raw `git config --list -z` output of
@@ -1477,21 +1652,38 @@ pub async fn run_hardened_git_status(
 ) -> Result<Option<GitStatusResult>, String> {
     let sandbox = open_sandbox(paths, SandboxExtras::default()).await?;
 
+    let new = if cfg!(windows) {
+        let (known, new) = known_and_new(root, &sandbox.dir).await?;
+        untracked::folded(new, &known)
+    } else {
+        Vec::new()
+    };
+
     // `--ignore-submodules=all`: status would otherwise run `git status` inside
     // each submodule, under that submodule's own (hostile) config. The cost: a
     // dirty submodule is not shown (only a moved submodule commit would be, and
     // not even that is reported as a file change here).
-    let spec = hardened_spec(
-        root,
-        &sandbox.dir,
-        &[
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "--ignore-submodules=all",
-        ],
-    );
-    let out = run_capped(spec, GIT_STATUS_OUTPUT_CAP).await?;
+    let args = [
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--ignore-submodules=all",
+        if cfg!(windows) {
+            "--untracked-files=no"
+        } else {
+            "--untracked-files=normal"
+        },
+    ];
+    let mut tries = 0;
+    let out = loop {
+        sandbox.renew()?;
+        let spec = hardened_spec(root, &sandbox.dir, &args);
+        let out = run_capped(spec, GIT_STATUS_OUTPUT_CAP).await?;
+        match sandbox.outdated() {
+            Err(_) if tries < 5 => tries += 1,
+            r => break r.map(|()| out)?,
+        }
+    };
     if !out.success {
         if is_not_a_repo(&out) {
             return Ok(None);
@@ -1500,7 +1692,10 @@ pub async fn run_hardened_git_status(
         let msg: String = msg.chars().take(300).collect();
         return Err(format!("git status failed: {msg}"));
     }
-    let stdout_text = String::from_utf8_lossy(&out.stdout);
+    let mut stdout_text = String::from_utf8_lossy(&out.stdout).into_owned();
+    for path in new {
+        stdout_text.push_str(&format!("? {path}\n"));
+    }
     // `--branch` always emits a `# branch.oid` header; its absence means this
     // was not git's status output.
     if !stdout_text.lines().any(|l| l.starts_with("# branch.oid ")) {
@@ -1628,7 +1823,8 @@ mod tests {
         assert_eq!(
             theirs,
             serde_json::json!({
-                "platform": refusal::PLATFORM,
+                "network": refusal::NETWORK,
+                "noGit": refusal::NO_GIT,
                 "alternates": refusal::ALTERNATES,
                 "refStorage": refusal::REF_STORAGE,
                 "gitIsALink": refusal::GIT_IS_A_LINK,
@@ -2171,3 +2367,7 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.txt
         }
     }
 }
+
+#[cfg(all(test, windows))]
+#[path = "git_windows_tests.rs"]
+mod windows_tests;

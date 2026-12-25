@@ -116,8 +116,7 @@ describe('useGitStatus — on the desktop, when Ikenga’s own reading fails', (
 	};
 	beforeEach(() => isRemoteWebSessionMock.mockReturnValue(false));
 
-	// Windows first, then a repository read by design by nobody but git itself.
-	it.each([sentences.platform, sentences.alternates, 'git status timed out'])(
+	it.each([sentences.network, sentences.alternates, 'git status timed out'])(
 		'the git package’s reading is the answer: %s',
 		async (said) => {
 			gitStatusMock.mockRejectedValue(said);
@@ -132,14 +131,8 @@ describe('useGitStatus — on the desktop, when Ikenga’s own reading fails', (
 		['not installed', () => Promise.reject(new Error('no such package'))],
 		['no use', () => Promise.resolve({ ok: true, stdout: 'not json' })],
 		['refused', () => Promise.resolve({ ok: false, stdout: '' })],
-	])('with a package that is %s: quiet on Windows, told elsewhere', async (_, answer) => {
+	])('with a package that is %s: the failure is told', async (_, answer) => {
 		sidecarMock.mockImplementation(answer);
-		gitStatusMock.mockRejectedValueOnce(sentences.platform);
-		const windows = renderHook(() => useGitStatus(), { wrapper });
-		await waitFor(() => expect(windows.result.current.isSuccess).toBe(true));
-		expect(windows.result.current.data?.files.size).toBe(0);
-		cleanup();
-
 		gitStatusMock.mockRejectedValueOnce(sentences.refStorage);
 		const other = renderHook(() => useGitStatus(), { wrapper });
 		await waitFor(() => expect(other.result.current.isError).toBe(true));
@@ -159,7 +152,7 @@ it('asks no package to look for a git folder that is somewhere else', async () =
 it('finds the marks of a Windows project, however its paths are spelled', async () => {
 	isRemoteWebSessionMock.mockReturnValue(false);
 	useShellStore.setState({ projects: [{ ...PROJECT, root_path: 'c:/p' } as Project] });
-	gitStatusMock.mockRejectedValue(sentences.platform);
+	gitStatusMock.mockRejectedValue(sentences.network);
 	sidecarMock.mockResolvedValue({
 		ok: true,
 		stdout: JSON.stringify({
@@ -175,9 +168,10 @@ it('finds the marks of a Windows project, however its paths are spelled', async 
 });
 
 it('tells what never works from what may work the next time', () => {
-	expect(gitTrouble(sentences.platform).kind).toBe('quiet');
 	expect(gitTrouble('path outside allowlist: /x').kind).toBe('quiet');
 	for (const s of [
+		sentences.network,
+		sentences.noGit,
 		sentences.alternates,
 		sentences.refStorage,
 		sentences.gitIsALink,
