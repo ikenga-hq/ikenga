@@ -41,6 +41,7 @@ function factOf(file: ChangedFile, parts: ChangePart[] | null): string {
 	if (file.kind === 'conflict') return 'conflict';
 	if (file.lock === 'changing') return 'being written';
 	if (file.lock === 'held') return 'in use';
+	if (file.lock === 'link') return 'link';
 	const of = parts ?? file.parts;
 	const lines = file.opaque
 		? file.opaque
@@ -123,6 +124,8 @@ export function lockWords(file: ChangedFile): string | null {
 			return 'Still being written. It can be ticked or reverted once that stops.';
 		case 'held':
 			return 'Open in another program, which lets nothing else read it. Close it there to see its lines.';
+		case 'link':
+			return 'A link. Stage or revert it in a terminal.';
 		case 'name':
 			return 'Its name can’t be handled here.';
 		default:

@@ -69,6 +69,8 @@ mod write;
 
 #[cfg(test)]
 mod seeing_tests;
+#[cfg(test)]
+mod staging_tests;
 #[cfg(all(test, windows))]
 mod undo_tests;
 #[cfg(all(test, unix))]
@@ -145,8 +147,18 @@ pub(super) fn refuse_path(code: &'static str, path: &str, message: impl Into<Str
 /// Why nothing can be changed from here, only looked at. The window says it in words.
 pub const LOOK_ONLY: Option<&str> = if cfg!(windows) { Some("windows") } else { None };
 
+/// Folders of the tests in which all of it is tried before it is switched on.
+#[cfg(test)]
+pub(super) static ON_TRIAL: LazyLock<Mutex<std::collections::HashSet<PathBuf>>> =
+    LazyLock::new(Default::default);
+
 /// Before anything that writes to a repository or puts a version back.
-pub(super) fn may_write() -> Result<(), Fail> {
+pub(super) fn may_write(place: &Place) -> Result<(), Fail> {
+    #[cfg(test)]
+    if ON_TRIAL.lock().unwrap().contains(&place.root) {
+        return Ok(());
+    }
+    let _ = place;
     match LOOK_ONLY {
         None => Ok(()),
         Some(_) => Err(refuse(
@@ -214,7 +226,7 @@ pub struct ChangedFile {
     pub opaque: Option<&'static str>,
     /// Why nothing can be done to it here: `filter` | `submodule` |
     /// `repository` | `conflict` | `name` | `changing` (being written right now) |
-    /// `held` (another program lets nobody read it).
+    /// `held` (another program lets nobody read it) | `link` (on Windows).
     pub lock: Option<&'static str>,
     /// Single parts can be ticked and reverted.
     pub by_part: bool,

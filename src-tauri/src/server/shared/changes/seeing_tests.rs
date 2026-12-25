@@ -10,7 +10,7 @@ use super::history::{Contents, Which};
 use super::*;
 
 /// The person's git, in `at`.
-fn git(at: &Path, args: &[&str]) -> String {
+pub(super) fn git(at: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .args(["-c", "init.defaultBranch=main", "-c", "core.longpaths=true"])
         .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com"])
@@ -30,13 +30,13 @@ fn git(at: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim_end().to_string()
 }
 
-struct Fix {
-    tmp: tempfile::TempDir,
-    place: Place,
+pub(super) struct Fix {
+    pub tmp: tempfile::TempDir,
+    pub place: Place,
 }
 
 impl Fix {
-    fn new(files: &[(&str, &str)]) -> Fix {
+    pub fn new(files: &[(&str, &str)]) -> Fix {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         // As the app hands it over: on Windows in its long form.
@@ -61,22 +61,22 @@ impl Fix {
         f
     }
 
-    fn git(&self, args: &[&str]) -> String {
+    pub fn git(&self, args: &[&str]) -> String {
         git(&self.place.root, args)
     }
-    fn path(&self, p: &str) -> PathBuf {
+    pub fn path(&self, p: &str) -> PathBuf {
         self.place.root.join(p)
     }
-    fn write(&self, p: &str, t: &str) {
+    pub fn write(&self, p: &str, t: &str) {
         let at = self.path(p);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, t).unwrap();
     }
-    async fn view(&self) -> ChangesView {
+    pub async fn view(&self) -> ChangesView {
         view(&self.place).await.unwrap()
     }
     /// Each file with what is said of it.
-    async fn seen(&self) -> Vec<(String, &'static str, Option<u32>, Option<u32>)> {
+    pub async fn seen(&self) -> Vec<(String, &'static str, Option<u32>, Option<u32>)> {
         let v = self.view().await;
         assert_eq!((v.state, v.branch.as_deref()), ("ready", Some("main")));
         v.files

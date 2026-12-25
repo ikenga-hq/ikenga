@@ -39,7 +39,7 @@ async fn restore_inner(
 ) -> Result<Reply, Fail> {
     let at = disk::inside(&place.root, path)?;
     (place.check)(&at)?;
-    may_write()?;
+    may_write(place)?;
     let _one = hold(&place.root).await;
     write::not_while_committing(place)?;
     let bytes = bytes_of(place, path, from, which).await?;
@@ -136,7 +136,7 @@ fn sha_of(f: &FileCopy) -> Option<&str> {
 
 /// Put back what [`restore`] replaced, if the file is still as that left it.
 pub(super) async fn undo(place: &Place, id: &str) -> Result<Reply, Fail> {
-    may_write()?;
+    may_write(place)?;
     let _one = hold(&place.root).await;
     write::not_while_committing(place)?;
     let (mut copy, _) = copies::load(place, id)?;
@@ -195,7 +195,7 @@ pub async fn beside(
     };
     let to = disk::inside(&place.root, &rel)?;
     (place.check)(&to)?;
-    may_write().map_err(words)?;
+    may_write(place).map_err(words)?;
     let _one = hold(&place.root).await;
     let bytes = bytes_of(place, path, from, which)
         .await
