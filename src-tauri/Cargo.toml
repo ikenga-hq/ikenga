@@ -242,6 +242,8 @@ objc2 = "0.5"
 objc2-foundation = { version = "0.2", features = ["NSProcessInfo", "NSString"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The one wry already links: `window/stay.rs` asks it where the window is going.
+webkit2gtk = { version = "=2.0.2", optional = true }
 keyring = { version = "=3.6.3", default-features = false, features = ["sync-secret-service", "linux-native", "crypto-rust", "vendored"], optional = true }
 
 # Unix-wide libc. Two consumers:
@@ -297,7 +299,7 @@ default = ["desktop"]
 # The webview runtime and its GTK/WebKit stack. Everything the DESKTOP app
 # needs and the headless daemon does not — `ikenga-server` builds with
 # --no-default-features so it links no browser engine.
-desktop = ["tauri/wry", "tauri/x11", "tauri/dbus", "tauri/common-controls-v6", "dep:keyring", "dep:rfd", "dep:tauri-plugin-stronghold"]
+desktop = ["tauri/wry", "tauri/x11", "tauri/dbus", "tauri/common-controls-v6", "dep:keyring", "dep:rfd", "dep:tauri-plugin-stronghold", "dep:webkit2gtk"]
 # this feature is used for production builds or when a dev server is not specified, DO NOT REMOVE!!
 custom-protocol = ["tauri/custom-protocol"]
 unstable_message_id = []
