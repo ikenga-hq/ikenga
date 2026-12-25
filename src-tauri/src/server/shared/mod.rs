@@ -49,6 +49,7 @@ pub mod git;
 pub mod hook_settings;
 pub mod identity;
 pub mod known;
+pub(crate) mod links;
 pub mod model_catalog;
 pub mod ngwa;
 pub mod notifications;

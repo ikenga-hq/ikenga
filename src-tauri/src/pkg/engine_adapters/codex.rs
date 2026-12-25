@@ -51,6 +51,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, Context, Result};
 use regex::Regex;
 
+use crate::server::shared::links::remove_link;
 use crate::pkg::engine_adapter::{EngineAdapter, InstallReport};
 use crate::pkg::engine_adapters::transcoder::md_to_codex_toml;
 use crate::pkg::manifest::McpServer;
@@ -539,7 +540,7 @@ impl CodexAdapter {
         match std::fs::symlink_metadata(target) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() {
-                    if let Err(e) = std::fs::remove_file(target) {
+                    if let Err(e) = remove_link(target) {
                         log::warn!("[engine.codex] rm symlink {}: {e}", target.display());
                     }
                 } else if let Err(e) = std::fs::remove_dir_all(target) {
@@ -685,7 +686,7 @@ impl EngineAdapter for CodexAdapter {
                         report.skipped.push(target.display().to_string());
                         return Ok(report);
                     }
-                    std::fs::remove_file(&target)
+                    remove_link(&target)
                         .with_context(|| format!("rm stale symlink {}", target.display()))?;
                     report
                         .warnings
