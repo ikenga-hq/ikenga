@@ -78,5 +78,6 @@ pub mod terminal_say;
 pub mod transcoder;
 pub mod transcript_usage;
 pub mod type_line;
+pub mod win_path;
 pub mod wsl;
 pub mod wsl_health;

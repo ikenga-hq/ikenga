@@ -30,3 +30,7 @@ export function gitTrouble(said: string): GitTrouble {
 	}
 	return kind ? { kind: 'never', why: WORDS[kind] } : { kind: 'failed' };
 }
+
+/** What its git folder leads to isn't to be looked for by anyone: the git package would. */
+export const isNotToBeLookedFor = (said: string) =>
+	said.includes(sentences.outside) || said.includes(sentences.linkInside);
