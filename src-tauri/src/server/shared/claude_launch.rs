@@ -47,6 +47,10 @@ pub fn plugin_dirs_env(dirs: &[String]) -> Result<Option<(&'static str, OsString
     if dirs.is_empty() {
         return Ok(None);
     }
+    // Windows' own way is to put such a path in quotes, which Claude Code doesn't take off.
+    if let Some(bad) = dirs.iter().find(|d| cfg!(windows) && d.contains(';')) {
+        return Err(format!("{PLUGIN_DIRS_ENV}: {bad} has a ; in it"));
+    }
     let joined = std::env::join_paths(&dirs).map_err(|e| format!("{PLUGIN_DIRS_ENV}: {e}"))?;
     Ok(Some((PLUGIN_DIRS_ENV, joined)))
 }
