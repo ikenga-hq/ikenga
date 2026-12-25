@@ -6499,10 +6499,14 @@ export interface CommitRequest {
 export interface CommitProgress {
 	id: string;
 	state: 'running' | 'committed' | 'failed' | 'stopped' | 'timedOut';
-	/** `unsure`: it may have been made after all. */
-	reason: 'check' | 'signing' | 'moved' | 'git' | 'unsure' | null;
+	/** `unsure`: it may have been made after all. `locked`: see `lock`. */
+	reason: 'check' | 'signing' | 'moved' | 'git' | 'locked' | 'unsure' | null;
+	/** A lock of git's that is there after a commit that wasn't made. */
+	lock: string | null;
 	output: string;
 	seconds: number;
+	/** Seconds since something was last printed, while it runs. */
+	quiet: number;
 	oid: string | null;
 	files: number;
 	changedByHook: string[];

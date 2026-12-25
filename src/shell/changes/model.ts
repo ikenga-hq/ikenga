@@ -113,6 +113,11 @@ export const LOOK_ONLY =
 export const NO_COMMIT =
 	'On Windows, commit in a terminal for now. “git commit” there takes what’s ticked here.';
 
+/** A hook that prints nothing for so long may be waiting for the person. */
+export const QUIET_S = 20;
+export const QUIET =
+	'Nothing printed for a while. A program may be asking something in a window of its own.';
+
 /** Why a file can't be ticked or reverted here. */
 export function lockWords(file: ChangedFile): string | null {
 	switch (file.lock) {
@@ -221,11 +226,15 @@ export function blockedWords(why: NonNullable<ChangesView['blocked']>): string {
 /** What a commit that didn't happen says. */
 export function failureWords(p: CommitProgress): { title: string; body: string } {
 	const kept = 'Your ticks and message are kept.';
-	if (p.state === 'stopped') return { title: 'Stopped. Nothing was committed', body: kept };
+	const lock = p.lock ? ` If no other git is running, delete the file ${p.lock}.` : '';
+	if (p.state === 'stopped') {
+		const during = lock && ` It was stopped while git was writing.${lock}`;
+		return { title: 'Stopped. Nothing was committed', body: `${kept}${during}` };
+	}
 	if (p.state === 'timedOut') {
 		return {
 			title: 'Nothing was committed',
-			body: `The project’s own check took more than 30 minutes, so it was stopped. ${kept}`,
+			body: `The project’s own check took more than 30 minutes, so it was stopped. ${kept}${lock}`,
 		};
 	}
 	if (p.reason === 'unsure') {
@@ -238,6 +247,7 @@ export function failureWords(p: CommitProgress): { title: string; body: string }
 		check: 'The project’s own check failed.',
 		signing: 'Git couldn’t sign the commit.',
 		moved: 'Someone else committed at the same moment. Look at what’s left, then commit again.',
+		locked: `Another git command is using this project, or one was cut short.${lock}`,
 		git: 'Git couldn’t make the commit.',
 	}[p.reason ?? 'git'];
 	return { title: 'Nothing was committed', body: `${why} ${kept}` };

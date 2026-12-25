@@ -7,6 +7,7 @@ use super::copies::{Before, FileCopy, Kept, SavedCopy, Staged};
 use super::disk::{self, New, Node, SwapErr};
 use super::parts::{self, Hunk, MODE};
 use super::read::{Repo, Snapshot, State};
+use super::super::win_path;
 use super::*;
 
 /// Whole files up to here can be staged.
@@ -21,15 +22,28 @@ pub struct IndexLock {
     file: Option<std::fs::File>,
 }
 
+/// A lock of git's as the person finds it: from the project where it is in there.
+pub(super) fn lock_name(git_dir: &Path, lock: &Path) -> String {
+    match lock.strip_prefix(git_dir) {
+        Ok(rest) if git_dir.file_name().is_some_and(|n| n == ".git") => {
+            format!(".git/{}", rest.to_string_lossy().replace('\\', "/"))
+        }
+        _ => win_path::for_git(lock).to_string_lossy().into_owned(),
+    }
+}
+
 /// A git that was ended hard leaves its lock. Whether that is so only the person can tell, so
 /// it is never deleted here.
-fn in_use_by_git(lock: &Path) -> String {
+pub(super) fn in_use_by_git(git_dir: &Path, lock: &Path) -> String {
     let age = std::fs::symlink_metadata(lock)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|m| m.elapsed().ok());
     if age.is_some_and(|a| a > std::time::Duration::from_secs(60)) {
-        return "Another git command is using this project, or one was cut short. If none is running, delete the file .git/index.lock, then try again.".into();
+        return format!(
+            "Another git command is using this project, or one was cut short. If no other git is running, delete the file {}, then try again.",
+            lock_name(git_dir, lock)
+        );
     }
     "Another git command is using this project. Try again when it’s done.".into()
 }
@@ -52,7 +66,7 @@ impl IndexLock {
                 file: Some(f),
             }),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                Err(refuse("locked", in_use_by_git(&lock)))
+                Err(refuse("locked", in_use_by_git(git_dir, &lock)))
             }
             Err(e) => Err(Fail::Error(format!("lock the index: {e}"))),
         }

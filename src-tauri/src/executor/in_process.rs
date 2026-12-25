@@ -66,6 +66,32 @@ impl SessionExecutor for InProcessExecutor {
         cmd.spawn()
     }
 
+    #[cfg(windows)]
+    fn spawn_tree(
+        &self,
+        spec: SpawnSpec,
+        opts: PipedOpts,
+    ) -> std::io::Result<(tokio::process::Child, super::Tree)> {
+        use crate::platform::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+        let mut cmd = Command::from(std_command(&spec, &opts));
+        // Instead of the flag set before, so with it.
+        let window = if opts.no_console_window {
+            CREATE_NO_WINDOW
+        } else {
+            0
+        };
+        cmd.creation_flags(CREATE_SUSPENDED | window);
+        cmd.kill_on_drop(opts.kill_on_drop);
+        let mut child = cmd.spawn()?;
+        match super::Tree::of(&child) {
+            Ok(tree) => Ok((child, tree)),
+            Err(e) => {
+                let _ = child.start_kill();
+                Err(e)
+            }
+        }
+    }
+
     fn spawn_output_blocking(
         &self,
         spec: SpawnSpec,

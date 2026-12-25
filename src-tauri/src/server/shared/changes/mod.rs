@@ -72,6 +72,8 @@ mod seeing_tests;
 #[cfg(test)]
 mod staging_tests;
 #[cfg(test)]
+mod commit_tests;
+#[cfg(test)]
 mod revert_tests;
 #[cfg(all(test, windows))]
 mod undo_tests;
@@ -174,8 +176,18 @@ pub(super) fn may_write(place: &Place) -> Result<(), Fail> {
 /// staged, so `git commit` in a terminal takes just that.
 pub const NO_COMMIT: Option<&str> = if cfg!(windows) { Some("windows") } else { None };
 
+/// As [`ON_TRIAL`], for committing.
+#[cfg(test)]
+pub(super) static COMMIT_ON_TRIAL: LazyLock<Mutex<std::collections::HashSet<PathBuf>>> =
+    LazyLock::new(Default::default);
+
 /// Before a commit is made or undone.
-pub(super) fn may_commit() -> Result<(), Fail> {
+pub(super) fn may_commit(place: &Place) -> Result<(), Fail> {
+    #[cfg(test)]
+    if COMMIT_ON_TRIAL.lock().unwrap().contains(&place.root) {
+        return Ok(());
+    }
+    let _ = place;
     match NO_COMMIT {
         None => Ok(()),
         Some(_) => Err(refuse(

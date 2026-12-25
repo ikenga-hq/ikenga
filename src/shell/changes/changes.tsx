@@ -49,6 +49,8 @@ import {
 	itemsOf,
 	LOOK_ONLY,
 	NO_COMMIT,
+	QUIET,
+	QUIET_S,
 	partName,
 	requestOf,
 	type Row,
@@ -767,6 +769,10 @@ function CommitBox({
 							Stop
 						</PanelButton>
 					</div>
+					{/* Always there, so that a screen reader says it when it comes. */}
+					<p role="status" className="text-xs text-muted-foreground empty:hidden">
+						{progress && progress.quiet >= QUIET_S && QUIET}
+					</p>
 					{progress?.output.trim() && <Output text={progress.output.trimEnd()} />}
 				</>
 			) : (

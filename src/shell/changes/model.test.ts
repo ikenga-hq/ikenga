@@ -182,6 +182,19 @@ describe('words', () => {
 		expect(failureWords(p).title).toBe('Couldn’t tell whether it was committed');
 	});
 
+	it('names a lock that is left, and says to look before deleting it', () => {
+		const lock = '.git/HEAD.lock';
+		for (const p of [
+			{ state: 'stopped', reason: null, lock },
+			{ state: 'timedOut', reason: null, lock },
+			{ state: 'failed', reason: 'locked', lock },
+		] as CommitProgress[]) {
+			expect(failureWords(p).body).toContain(
+				'If no other git is running, delete the file .git/HEAD.lock.'
+			);
+		}
+	});
+
 	it('a file being written says so, and can’t be ticked yet', () => {
 		const f = file('a.log', { lock: 'changing', byPart: false, parts: [] });
 		expect(shape([f])).toEqual([['Not known', 'a.log out being written']]);

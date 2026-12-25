@@ -185,6 +185,8 @@ test('committed: names what was seen, says what happened, and can be undone', as
 		reason: null,
 		output: 'bun run lint\n',
 		seconds: 3,
+		quiet: 0,
+		lock: null,
 		oid: null,
 		files: 4,
 		changedByHook: [],
@@ -206,6 +208,13 @@ test('committed: names what was seen, says what happened, and can be undone', as
 		staged: FULL.staged,
 		files: [MIGRATION, ROUND, LONG, TEST].map((f) => ({ path: f.path, seen: f.seen })),
 	});
+	const asking = tab(page).getByText('A program may be asking something');
+	await expect(asking).toHaveCount(0);
+	await setMockResponse(page, 'changes_commit_progress', { ...progress, quiet: 24, seconds: 27 });
+	await expect(asking).toBeVisible();
+	await shot(page, testInfo, 'changes-commit-quiet.png');
+	await setMockResponse(page, 'changes_commit_progress', progress);
+	await expect(asking).toHaveCount(0);
 	await page.getByRole('button', { name: 'Stop', exact: true }).click();
 	await expect.poll(() => sent(page, 'changes_commit_stop')).toHaveLength(1);
 
