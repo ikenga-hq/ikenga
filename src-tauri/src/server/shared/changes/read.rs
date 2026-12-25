@@ -230,7 +230,7 @@ impl Repo {
 
     /// Open it for a write: anything but a repository is a refusal.
     pub async fn need(place: &Place) -> Result<Repo, Fail> {
-        may_write()?;
+        may_write(place)?;
         match Repo::open(place).await? {
             Found::Repo(r) => Ok(r),
             _ => Err(no_repo()),
@@ -972,6 +972,8 @@ fn state_of(
         "repository" => Some("repository"),
         _ if odd_name => Some("name"),
         _ if held => Some("held"),
+        // Where it leads is written down there as a place on this computer.
+        _ if cfg!(windows) && matches!(node, Node::Link(_)) => Some("link"),
         _ if filtered => Some("filter"),
         _ => None,
     };

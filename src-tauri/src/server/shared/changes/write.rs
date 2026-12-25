@@ -21,6 +21,19 @@ pub struct IndexLock {
     file: Option<std::fs::File>,
 }
 
+/// A git that was ended hard leaves its lock. Whether that is so only the person can tell, so
+/// it is never deleted here.
+fn in_use_by_git(lock: &Path) -> String {
+    let age = std::fs::symlink_metadata(lock)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|m| m.elapsed().ok());
+    if age.is_some_and(|a| a > std::time::Duration::from_secs(60)) {
+        return "Another git command is using this project, or one was cut short. If none is running, delete the file .git/index.lock, then try again.".into();
+    }
+    "Another git command is using this project. Try again when it’s done.".into()
+}
+
 impl IndexLock {
     pub fn take(git_dir: &Path) -> Result<IndexLock, Fail> {
         let index = git_dir.join("index");
@@ -38,10 +51,9 @@ impl IndexLock {
                 index,
                 file: Some(f),
             }),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(refuse(
-                "locked",
-                "Another git command is using this project. Try again when it’s done.",
-            )),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(refuse("locked", in_use_by_git(&lock)))
+            }
             Err(e) => Err(Fail::Error(format!("lock the index: {e}"))),
         }
     }
@@ -166,6 +178,10 @@ fn pick<'a>(
     Ok(out)
 }
 
+fn open_elsewhere(path: &str) -> String {
+    format!("{path} is open in another program. Close it there, then try again.")
+}
+
 fn locked_out(f: &State) -> Option<Fail> {
     let why = match f.lock? {
         "filter" => format!(
@@ -181,6 +197,8 @@ fn locked_out(f: &State) -> Option<Fail> {
             format!("{} is still being written. Try again in a moment.", f.path)
         }
         "name" => format!("{} has a name that can’t be handled here.", f.path),
+        "link" => format!("{} is a link. Stage or revert it in a terminal.", f.path),
+        "held" => open_elsewhere(&f.path),
         _ => format!(
             "{} has conflicts. Resolve them in a terminal first.",
             f.path
@@ -251,11 +269,19 @@ async fn staged_whole(place: &Place, repo: &Repo, f: &State) -> Result<(u32, Str
                 Ok((now == node && same).then_some(b))
             })
             .await?
-            .map_err(|e| format!("read {}: {e}", f.path))?
+            .map_err(|e| step_failed("read", &f.path, e.into()))?
             .ok_or_else(|| changed(&f.path))?;
+            // What git has of it, the last commit's if its removal is staged.
+            let known = if f.index.0 != 0 { f.index.0 } else { f.head.0 };
+            if cfg!(windows) && known == 0o120000 {
+                // A link that git keeps as a file with its target in it.
+                return Ok((known, repo.store(bytes, None).await?));
+            }
             let oid = repo.store(bytes, Some(&f.path)).await?;
             // Where the disk can't say who may run a file, keep what git knows.
-            let mode = if repo.ignores_mode().await? && f.index.0 & 0o170000 == 0o100000 {
+            let mode = if cfg!(windows) && known & 0o170000 == 0o100000 {
+                known
+            } else if repo.ignores_mode().await? && f.index.0 & 0o170000 == 0o100000 {
                 f.index.0
             } else if *exec {
                 0o100755
@@ -660,7 +686,7 @@ fn step_failed(what: &str, path: &str, e: SwapErr) -> Fail {
         SwapErr::Io(e) if disk::is_held(&e) => refuse_path(
             "inUse",
             path,
-            format!("{path} is open in another program. Close it there, then try again."),
+            open_elsewhere(path),
         ),
         SwapErr::Io(e) | SwapErr::Half(e) => Fail::Error(format!("{what} {path}: {e}")),
     }
@@ -937,7 +963,7 @@ async fn restore_inner(place: &Place, id: &str) -> Result<Reply, Fail> {
 /// `git init` here. No template, so no hooks arrive with it.
 pub async fn start_tracking(place: &Place) -> Result<Reply, String> {
     let r = async {
-        may_write()?;
+        may_write(place)?;
         let _one = hold(&place.root).await;
         if std::fs::symlink_metadata(place.root.join(".git")).is_ok() {
             return Err(refuse("changed", "This folder is already tracked by git."));

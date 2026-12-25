@@ -6428,7 +6428,17 @@ export interface ChangedFile {
 	opaque: 'binary' | 'large' | null;
 	/** `changing`: it is being written right now. `held`: another program lets
 	 *  nobody read it. */
-	lock: 'filter' | 'submodule' | 'repository' | 'conflict' | 'name' | 'changing' | 'held' | null;
+	lock:
+		| 'filter'
+		| 'submodule'
+		| 'repository'
+		| 'conflict'
+		| 'name'
+		| 'changing'
+		| 'held'
+		/** On Windows. */
+		| 'link'
+		| null;
 	byPart: boolean;
 	parts: ChangePart[];
 }
