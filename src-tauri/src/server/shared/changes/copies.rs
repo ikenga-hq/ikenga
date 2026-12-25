@@ -25,6 +25,8 @@ pub enum Kept {
         size: u64,
         sha: String,
         blob: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        own: Option<disk::Own>,
     },
     Link {
         target: Vec<u8>,
@@ -64,6 +66,11 @@ pub struct SavedCopy {
     /// Whose changes they were, where known.
     pub who: Vec<Who>,
     pub files: Vec<FileCopy>,
+    /// Said on disk before the first of the files is changed, and taken back when it is known
+    /// what was left. Still there later: it broke off, and a file may be half written. Only on
+    /// Windows, where a file is changed and not replaced.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub begun: bool,
     /// When it was put back.
     pub restored_at: Option<i64>,
 }
@@ -126,7 +133,10 @@ pub fn save(
     who: Vec<Who>,
     files: Vec<Before>,
 ) -> Result<SavedCopy, String> {
-    let fail = |e: std::io::Error| format!("the copy could not be saved: {e}");
+    let fail = |e: std::io::Error| match disk::is_held(&e) {
+        true => "it is open in another program that lets nobody else read it".to_string(),
+        false => format!("the copy could not be saved: {e}"),
+    };
     let id = uuid::Uuid::now_v7().simple().to_string();
     let home = dir(place);
     if home.starts_with(&place.root) {
@@ -160,6 +170,7 @@ pub fn save(
                                 size: *size,
                                 sha,
                                 blob: Some(blob),
+                                own: disk::Own::of(&path),
                             }
                         }
                     };
@@ -196,10 +207,11 @@ pub fn save(
             why: why.into(),
             who,
             files: all,
+            begun: false,
             restored_at: None,
         };
         write_json(&tmp, &copy)?;
-        std::fs::rename(&tmp, home.join(&id)).map_err(fail)?;
+        disk::patient(|| std::fs::rename(&tmp, home.join(&id))).map_err(fail)?;
         #[cfg(unix)]
         std::fs::File::open(&home)
             .and_then(|d| d.sync_all())
@@ -217,6 +229,7 @@ pub const CHANGED: &str = "the file changed while it was copied";
 
 /// Record what the write left behind, which is what an undo must still find.
 pub fn seal(place: &Place, copy: &SavedCopy) -> Result<(), String> {
+    disk::trouble("seal").map_err(|e| format!("the copy could not be saved: {e}"))?;
     write_json(&dir(place).join(&copy.id), copy)
 }
 
@@ -229,7 +242,7 @@ fn write_json(d: &Path, copy: &SavedCopy) -> Result<(), String> {
     f.write_all(&bytes)
         .and_then(|_| f.sync_all())
         .map_err(fail)?;
-    std::fs::rename(&tmp, d.join("copy.json")).map_err(fail)
+    disk::patient(|| std::fs::rename(&tmp, d.join("copy.json"))).map_err(fail)
 }
 
 /// Drop a copy nothing was changed for.

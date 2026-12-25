@@ -4,6 +4,7 @@
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::super::git::is_git_name;
@@ -40,7 +41,30 @@ impl Node {
     }
 }
 
+/// What a file on Windows has beside its contents and loses when it is deleted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Own {
+    pub attributes: u32,
+    /// What Windows wrote on it when it came from the internet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
+}
+
+impl Own {
+    pub fn of(path: &Path) -> Option<Own> {
+        #[cfg(windows)]
+        return Own::read(path);
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            None
+        }
+    }
+}
+
 /// What to put at a path.
+// Windows doesn’t know what may be run and makes no links; `own` is for Windows alone.
+#[allow(dead_code)]
 pub enum New {
     Nothing,
     Bytes {
@@ -51,6 +75,8 @@ pub enum New {
     CopyOf {
         file: PathBuf,
         exec: bool,
+        /// Put on the file when it has to be made anew.
+        own: Option<Own>,
     },
     Link(Vec<u8>),
 }
@@ -61,7 +87,12 @@ pub enum SwapErr {
     Changed,
     /// The same, and what was moved aside could not go back: something new is
     /// there already. It is at this path, beside the file.
+    #[cfg_attr(windows, allow(dead_code))]
     Overtaken(PathBuf),
+    /// It broke off in the middle of the file. Only on Windows, where a file is
+    /// changed and not replaced. What it was is in the saved copy.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Half(io::Error),
     Io(io::Error),
 }
 
@@ -170,6 +201,20 @@ pub fn is_held(e: &io::Error) -> bool {
     cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))
 }
 
+/// Another program can hold a file for a moment on Windows, a scanner above all.
+pub fn patient(mut f: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match f() {
+            Err(e) if cfg!(windows) && (is_held(&e) || e.raw_os_error() == Some(5)) && tries < 40 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
+}
+
 /// What is at `path`, with its contents when they are at most `keep` bytes.
 pub fn read(path: &Path, keep: u64) -> io::Result<(Node, Option<Vec<u8>>)> {
     let m = match std::fs::symlink_metadata(path) {
@@ -257,13 +302,14 @@ pub fn private_file(path: &Path) -> io::Result<std::fs::File> {
     o.open(path)
 }
 
-fn beside(path: &Path, what: &str) -> io::Result<PathBuf> {
+pub(super) fn beside(path: &Path, what: &str) -> io::Result<PathBuf> {
     let dir = path.parent().ok_or_else(|| io::Error::other("no folder"))?;
     // Short: a long file name plus a suffix could pass the 255-byte limit.
     Ok(dir.join(format!(".ikenga-{what}-{}", uuid::Uuid::new_v4().simple())))
 }
 
 /// Put `from` at `to` only if nothing is there.
+#[cfg(not(windows))]
 fn place(from: &Path, to: &Path) -> io::Result<()> {
     match std::fs::hard_link(from, to) {
         Ok(()) => std::fs::remove_file(from),
@@ -276,6 +322,7 @@ fn place(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+#[cfg(not(windows))]
 fn same(path: &Path, expect: &Node, full: Option<&str>) -> io::Result<bool> {
     let (now, _) = read(path, 0)?;
     Ok(match (&now, expect, full) {
@@ -292,12 +339,60 @@ fn same(path: &Path, expect: &Node, full: Option<&str>) -> io::Result<bool> {
     })
 }
 
+/// What a revert is told in the tests when it comes to a step: nothing, or that it fails there.
 #[cfg(test)]
+pub mod troubles {
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        /// Steps to go until it fails, and whether everything fails from then on.
+        static PLAN: Cell<Option<(usize, bool)>> = const { Cell::new(None) };
+        static SEEN: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn plan(at: Option<(usize, bool)>) -> Vec<&'static str> {
+        PLAN.set(at);
+        SEEN.take()
+    }
+
+    pub fn at(step: &'static str) -> std::io::Result<()> {
+        SEEN.with_borrow_mut(|s| s.push(step));
+        match PLAN.get() {
+            Some((0, on)) => {
+                PLAN.set(on.then_some((0, true)));
+                Err(std::io::Error::other(format!("trouble at: {step}")))
+            }
+            Some((n, on)) => {
+                PLAN.set(Some((n - 1, on)));
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+}
+
+/// A step of a revert at which the tests can make it fail.
+pub(super) fn trouble(step: &'static str) -> io::Result<()> {
+    #[cfg(test)]
+    troubles::at(step)?;
+    let _ = step;
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
 type Then = Box<dyn FnOnce(&Path)>;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 thread_local! {
     /// Run on this thread's next swap, once the old file is out of the way.
     pub static AFTER_ASIDE: std::cell::RefCell<Option<Then>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The same on Windows: see [`super::held`].
+#[cfg(windows)]
+pub fn swap(path: &Path, expect: &Node, full: Option<&str>, new: &New) -> Result<(), SwapErr> {
+    let until = std::time::Instant::now() + super::held::PATIENCE;
+    super::held::hold(path, expect, full, new, until)?.put(new)
 }
 
 /// Replace what is at `path`, only if it is `expect` (`full`: the hash of a
@@ -306,6 +401,7 @@ thread_local! {
 /// The old file is moved aside first and compared there, so a write that lands
 /// after the check is noticed and put back, never overwritten. The new one is
 /// placed only where nothing is.
+#[cfg(not(windows))]
 pub fn swap(path: &Path, expect: &Node, full: Option<&str>, new: &New) -> Result<(), SwapErr> {
     let mode = std::fs::symlink_metadata(path)
         .ok()
@@ -377,6 +473,7 @@ pub fn swap(path: &Path, expect: &Node, full: Option<&str>, new: &New) -> Result
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn prepare(
     path: &Path,
     new: &New,
