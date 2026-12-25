@@ -157,7 +157,9 @@ test('says why there is nothing to see', async ({ page }, info) => {
 	await shot(page, info, 'history-none.png');
 });
 test('a version that isn’t text', async ({ page }) => {
-	await open(page, { changes_version: { after: { kind: 'binary', size: 2048 }, before: text('') } });
+	await open(page, {
+		changes_version: { after: { kind: 'binary', size: 2048 }, before: text('') },
+	});
 	await expect(history(page)).toContainText('This version isn’t text (2 KB)');
 });
 
@@ -214,6 +216,16 @@ test('stays on the version that is picked when a newer one comes in', async ({ p
 	await expect(rows.nth(1)).toContainText('Saved before an earlier version was restored');
 	await expect(rows.nth(2)).toHaveAttribute('aria-selected', 'true');
 	await expect(rows.nth(2)).toContainText('Round by largest remainder');
+});
+
+test('a version is only shown where none can be put back yet', async ({ page }) => {
+	await open(page, { changes_history: { ...HISTORY, lookOnly: 'windows' } });
+	await expect(
+		page.getByText('A version can’t be restored from here on Windows yet.')
+	).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Restore this version' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Copy to a new file' })).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Compare with now' })).toBeVisible();
 });
 
 test('says why it wasn’t restored', async ({ page }) => {

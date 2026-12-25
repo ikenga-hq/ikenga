@@ -82,6 +82,7 @@ export function VersionActs({
 	file,
 	path,
 	print,
+	lookOnly,
 	onTold,
 	children,
 }: {
@@ -92,10 +93,13 @@ export function VersionActs({
 	path: string;
 	/** Of the file as it is shown here. `null`: not read yet, or it can't be. */
 	print: string | null;
+	/** The host can only show versions. */
+	lookOnly: boolean;
 	onTold: (told: Told | null) => void;
 	children?: ReactNode;
 }) {
 	const may = useMay();
+	const canPut = may.write && !lookOnly;
 	const readAgain = useReadAgain(root);
 	const [busy, setBusy] = useState(false);
 	const [asked, setAsked] = useState(false);
@@ -104,7 +108,7 @@ export function VersionActs({
 		Object.values(s.sessions).some((e) => e.path === path && !e.discarded && (e.dirty || e.stash))
 	);
 	const v = versionOf(row, file);
-	const copy = useCopyPaths(path, v && may.write ? v.tag : null, `${tries} ${print}`);
+	const copy = useCopyPaths(path, v && canPut ? v.tag : null, `${tries} ${print}`);
 
 	const run = async (what: string, act: () => Promise<Told>) => {
 		if (busy) return;
@@ -141,7 +145,12 @@ export function VersionActs({
 		<div className="shrink-0 border-t border-border bg-[var(--bg-surface)] px-3 py-2">
 			{v && copy && <ExposedWarning path={path} copies={[copy]} />}
 			<div className="flex flex-wrap items-center gap-1">
-				{v && may.write && (
+				{v && lookOnly && (
+					<p className="text-xs text-muted-foreground">
+						A version can’t be restored from here on Windows yet.
+					</p>
+				)}
+				{v && canPut && (
 					<>
 						<SmallButton
 							{...personOnly}
