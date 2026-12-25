@@ -1045,6 +1045,12 @@ fn is_enabled_in(scope_claude: &Path, store: &Path, kind: Kind, name: &str) -> b
     let Ok(p) = scope_path_for(scope_claude, kind, name) else {
         return false;
     };
+    // The store is the person's own, and no project's link to another computer leads into it.
+    // Before the first look: that follows every link on the way but the last.
+    let own = scope_claude.parent().unwrap_or(scope_claude);
+    if super::win_path::leaves_project(&p, own) {
+        return false;
+    }
     // Must exist as a symlink pointing into the store.
     let Ok(meta) = std::fs::symlink_metadata(&p) else {
         return false;

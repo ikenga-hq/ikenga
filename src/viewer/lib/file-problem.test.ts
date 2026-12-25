@@ -17,6 +17,10 @@ it.each([
 	['read failed: file_denied: Permission denied (os error 13)', { kind: 'denied' }],
 	['read failed: cloud_away: … (os error 362)', { kind: 'cloud-away' }],
 	['drive_away: Z:\\: path does not exist: Z:\\a.pdf', { kind: 'drive-away', drive: 'Z:\\' }],
+	[
+		'This is a link to another computer (`\\\\nas\\work\\a.pdf`). Ikenga doesn’t follow it. To work there, add that folder as a project.',
+		{ kind: 'link-away', to: '\\\\nas\\work\\a.pdf' },
+	],
 	['read failed: drive_away: … (os error 53)', { kind: 'drive-away', drive: undefined }],
 	['read failed: No such file or directory (os error 2)', { kind: 'gone' }],
 	['path does not exist: /w/a.pdf', { kind: 'gone' }],
