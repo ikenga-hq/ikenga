@@ -62,3 +62,13 @@ with a few files of your own.
 17. **Copy.** Drag over some cells (or Shift and the arrows), Ctrl+C, and paste into Excel:
     each value is in its own cell.
 18. **Unchanged.** After all that, the file's date and size in Explorer are what they were.
+
+## PDF
+
+19. **A long one.** Open your longest PDF. All pages are in one scroll. Type a page number and
+    press Enter. Change the size with + and −: you stay at the same place.
+20. **Find.** Ctrl+F in the PDF, then a word that is on a late page. It counts while it looks,
+    and Stop ends it. Enter goes to the next one, Shift+Enter back.
+21. **A locked one.** Save a PDF with a password (Word: Save as, PDF, Options, Encrypt). It asks
+    in its place, says when the word is wrong, and asks again the next time you open it.
+22. **A scan.** Open a scanned document. The pages show; searching says that they are pictures.
