@@ -595,12 +595,6 @@ pub fn apply_staged_path_rewrites<R: tauri::Runtime>(app: &AppHandle<R>) {
     }
 }
 
-fn current_home_dir() -> Option<String> {
-    // $HOME is unset on Windows; go through the platform resolver and
-    // convert back to the String this callsite's callers expect.
-    crate::platform::home_dir().map(|p| p.to_string_lossy().into_owned())
-}
-
 // ─── NDJSON text-export + loader (WP-06, G-03 / decision 7) ─────────────────
 //
 // Deterministic per-table NDJSON export: one JSON object per row, keys in
@@ -1008,8 +1002,7 @@ fn age_decrypt(ciphertext: &[u8], passphrase: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::shared::backup_swap::{self, Failed};
-use crate::commands::db::PaDb;
+    use crate::commands::db::PaDb;
     use std::collections::BTreeMap;
 
     struct Waiting {

@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
 
+use crate::server::shared::win_path::way_out;
+
 /// Resolve `~/...` and env vars, then enforce the user-configurable allowlist
 /// (see `crate::fs_roots`). Returns the canonical absolute path.
 ///
@@ -82,6 +84,28 @@ pub fn check_allowlisted(path: &Path) -> Result<PathBuf> {
     Ok(canonical)
 }
 
+/// Whether `abs` stays on this computer, or on one that a folder on the list is on. Before
+/// anything that follows links: a link in a project can lead to someone else's computer, and
+/// asking whether a file is there is already a call to it. Only on Windows can one do that.
+///
+/// The link can be changed between this and the use of the path. That takes someone who already
+/// writes in the folder, and they can do more than that.
+pub(crate) fn stays(abs: &Path) -> Result<()> {
+    // Most paths have no way out at all, so the list needn't be read.
+    if way_out(abs, &[]).is_none() {
+        return Ok(());
+    }
+    let listed = crate::fs_roots::current().map_or_else(Vec::new, |r| r.reached());
+    match way_out(abs, &listed) {
+        None => Ok(()),
+        Some(out) if out.by_link => Err(anyhow!(
+            "This is a link to another computer (`{}`). Ikenga doesn’t follow it. To work there, add that folder as a project.",
+            out.shown()
+        )),
+        Some(_) => Err(anyhow!("path outside allowlist: {}", abs.display())),
+    }
+}
+
 /// The canonicalisation half of [`check_allowlisted`], split out so it can be
 /// tested without touching the process-global root set (a `OnceLock`, so a
 /// test that installed one would fix it for the whole test binary).
@@ -92,6 +116,7 @@ pub fn check_allowlisted(path: &Path) -> Result<PathBuf> {
 /// check still works. Note that this resolves symlinks: that is the entire
 /// point, since a symlink is how an in-root path reaches out-of-root content.
 pub(crate) fn canonical_for_check(abs: &Path) -> Result<PathBuf> {
+    stays(abs)?;
     if abs.exists() {
         return Ok(abs.canonicalize()?);
     }
@@ -128,6 +153,8 @@ pub(crate) fn link_at(abs: &Path) -> Result<Option<PathBuf>> {
     if !std::fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink()) {
         return Ok(None);
     }
+    // The link itself may lead anywhere. The way to it may not.
+    stays(parent)?;
     let parent = parent.canonicalize()?;
     let name = own_name(&parent, name)?;
     Ok(Some(parent.join(name)))
@@ -373,5 +400,32 @@ mod tests {
         assert!(!on("loop") && !on("real"));
         // It ends.
         assert!(is_on_the_way(&root.join("loop"), &[root.join("loop/x")]));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn nothing_is_asked_of_another_computer_that_a_link_leads_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("far");
+        let away = tempfile::tempdir().unwrap();
+        std::fs::write(away.path().join("a.txt"), "x").unwrap();
+        crate::test_paths::link_to_another_computer(away.path(), &link);
+        for path in [link.clone(), link.join("a.txt"), link.join("not there")] {
+            let said = canonical_for_check(&path).unwrap_err().to_string();
+            assert!(
+                said.starts_with(r"This is a link to another computer (`\\127.0.0.1\"),
+                "{said}"
+            );
+        }
+        // The link itself can be renamed or deleted; what is behind it can't be reached so.
+        assert!(link_at(&link).unwrap().is_some());
+        assert!(link_at(&link.join("a.txt")).is_err());
+        let there = crate::test_paths::on_another_computer(away.path());
+        let said = canonical_for_check(&there).unwrap_err();
+        assert!(said.to_string().starts_with("path outside allowlist"), "{said}");
     }
 }

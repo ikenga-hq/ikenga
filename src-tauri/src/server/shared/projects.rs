@@ -503,19 +503,29 @@ pub enum FsReach {
 /// `Some(canonical dir)` when confined. A `dir` that does not canonicalize
 /// (missing) confines to nothing, so everything under it reads as absent —
 /// which is also what the unconfined read of a missing dir finds.
-type Fence = Option<Option<PathBuf>>;
+struct Fence {
+    dir: PathBuf,
+    inside: Option<Option<PathBuf>>,
+}
 
 fn boundary(reach: FsReach, dir: &Path) -> Fence {
-    match reach {
-        FsReach::Follow => None,
-        FsReach::Confined => Some(dir.canonicalize().ok()),
+    Fence {
+        dir: dir.to_path_buf(),
+        inside: match reach {
+            FsReach::Follow => None,
+            FsReach::Confined => Some(dir.canonicalize().ok()),
+        },
     }
 }
 
 /// May `path` be read under `fence`? Always, when unconfined; otherwise
-/// only if it exists and canonicalizes inside the boundary.
+/// only if it exists and canonicalizes inside the boundary. Never on another
+/// computer than the folder is on.
 fn admits(fence: &Fence, path: &Path) -> bool {
-    match fence {
+    if super::win_path::leaves(path, &fence.dir) {
+        return false;
+    }
+    match &fence.inside {
         None => true,
         Some(None) => false,
         Some(Some(base)) => path
@@ -1198,6 +1208,25 @@ fn extract_manifest_json(html: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_projects_count_leaves_out_what_is_on_another_computer() {
+        let away = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(away.path().join(".claude/skills/s")).unwrap();
+        std::fs::write(away.path().join(".claude/skills/s/SKILL.md"), "x").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let link = crate::test_paths::link_to_another_computer;
+        link(&away.path().join(".claude"), &tmp.path().join(".claude"));
+        link(away.path(), &tmp.path().join("project"));
+        let count = |root: &Path| {
+            let root = Some(root.to_str().unwrap().to_string());
+            let i = inventory(root, FsReach::Follow).unwrap();
+            (i.has_claude_dir, i.skills)
+        };
+        assert_eq!(count(tmp.path()), (false, 0));
+        assert_eq!(count(&tmp.path().join("project")), (true, 1), "their own");
+    }
     use sqlx::sqlite::SqlitePoolOptions;
 
     fn page(root: &Path, path: &str) {
