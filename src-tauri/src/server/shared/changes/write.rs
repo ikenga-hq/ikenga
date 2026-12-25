@@ -1103,7 +1103,6 @@ pub async fn leave_interrupted(place: &Place, id: &str) -> Result<Reply, String>
 /// `git init` here. No template, so no hooks arrive with it.
 pub async fn start_tracking(place: &Place) -> Result<Reply, String> {
     let r = async {
-        may_commit(place)?;
         let _one = hold(&place.root).await;
         if std::fs::symlink_metadata(place.root.join(".git")).is_ok() {
             return Err(refuse("changed", "This folder is already tracked by git."));

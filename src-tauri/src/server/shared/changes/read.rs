@@ -438,7 +438,7 @@ impl Repo {
             "config",
             "-z",
             "--get-regexp",
-            r"^((user|author|committer)\.(name|email)|core\.hookspath|hook\..*\.event)$",
+            r"^((user|author|committer)\.(name|email)|commit\.gpgsign|core\.hookspath|hook\..*\.event)$",
         ]);
         let out = git::run_fed(spec, None, 256 * 1024, 5).await?;
         let set = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -449,9 +449,17 @@ impl Repo {
         let names: Vec<&str> = set.iter().map(|(k, _)| k.as_str()).collect();
         let identity =
             std::env::var_os("GIT_AUTHOR_EMAIL").is_some() || knows_who(&names.join("\n"));
+        // Alone in its line a setting means yes, and then it has no value.
+        let no = ["false", "no", "off", "0"];
+        let signs = set.iter().rev().find(|(k, _)| k == "commit.gpgsign");
+        let signs = signs.is_some_and(|(_, v)| !no.contains(&v.to_lowercase().as_str()));
         let (root, git_dir) = (self.root.clone(), self.git_dir.clone());
         let hooks = blocking(move || has_hooks(&root, &git_dir, &set)).await?;
-        Ok(Asked { identity, hooks })
+        Ok(Asked {
+            identity,
+            hooks,
+            signs,
+        })
     }
 
     /// The files git doesn't know, where it isn't left to look for them itself. They are
@@ -694,6 +702,8 @@ pub struct Asked {
     /// Whether git knows who commits. It would make a name up otherwise.
     pub identity: bool,
     pub hooks: bool,
+    /// Whether commits are signed.
+    pub signs: bool,
 }
 
 /// What git runs at a commit, by the names it has.
@@ -1277,7 +1287,6 @@ pub async fn view(place: &Place) -> Result<ChangesView, String> {
     })
     .await?;
     Ok(ChangesView {
-        no_commit: NO_COMMIT,
         interrupted,
         ..view
     })
@@ -1303,7 +1312,6 @@ async fn view_ready(place: &Place) -> Result<ChangesView, String> {
     }
     Ok(ChangesView {
         state: "ready",
-        no_commit: None,
         interrupted: None,
         branch: s.branch,
         detached: s.detached,

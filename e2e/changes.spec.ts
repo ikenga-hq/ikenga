@@ -486,17 +486,15 @@ test('a project that is never read says why, and offers no second try', async ({
 });
 
 for (const mode of ['dark', 'light'] as const) {
-	test(`on Windows all but committing can be done (${mode})`, async ({ page }, testInfo) => {
+	test(`a link, and a file that another program has open, are said (${mode})`, async ({
+		page,
+	}, testInfo) => {
 		const files = FULL.files.map((f) => ({ ...f }));
 		const link = files.find((f) => f.path.endsWith('STATUS.md'));
 		if (link)
 			Object.assign(link, { lock: 'link', byPart: false, parts: [], added: null, removed: null });
-		const view = { ...FULL, files, noCommit: 'windows', identity: false };
+		const view = { ...FULL, files };
 		await boot(page, { changes_view: view }, mode);
-		await expect(tab(page)).toContainText('On Windows, commit in a terminal for now.');
-		await expect(tab(page)).not.toContainText('Git doesn’t know your name');
-		await expect(tab(page).getByRole('button', { name: /^Commit/ })).toHaveCount(0);
-		await expect(tab(page).getByRole('textbox', { name: 'Message' })).toHaveCount(0);
 		await row(page, 'STATUS.md').locator('[data-row-main]').first().click();
 		await expect(tab(page)).toContainText('A link. Stage or revert it in a terminal.');
 		await shot(page, testInfo, `changes-windows-link-${mode}.png`);
@@ -518,15 +516,6 @@ for (const mode of ['dark', 'light'] as const) {
 		await expect(ask).toHaveCount(0);
 		await expect(tab(page)).toContainText('is open in another program. Close it there');
 		await shot(page, testInfo, `changes-windows-open-${mode}.png`);
-
-		await setMockResponse(page, 'changes_view', {
-			...changes([]),
-			state: 'untracked',
-			branch: null,
-			noCommit: 'windows',
-		});
-		await expect(tab(page)).toContainText('run “git init” here in a terminal');
-		await expect(page.getByRole('button', { name: 'Start tracking it' })).toHaveCount(0);
 	});
 }
 

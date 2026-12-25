@@ -47,7 +47,6 @@ import {
 	type Group,
 	groupsOf,
 	itemsOf,
-	NO_COMMIT,
 	QUIET,
 	QUIET_S,
 	partName,
@@ -332,8 +331,7 @@ function ChangesPage({ root }: { root: string }) {
 					<Empty
 						title="This folder isn’t tracked by git"
 						action={
-							may.write &&
-							!view.noCommit && (
+							may.write && (
 								<PanelButton
 									kind="outline"
 									disabled={busy}
@@ -345,7 +343,6 @@ function ChangesPage({ root }: { root: string }) {
 						}
 					>
 						Ikenga can’t show or undo changes.
-						{view.noCommit && ' To track it, run “git init” here in a terminal.'}
 					</Empty>
 				)}
 			</Page>
@@ -359,7 +356,7 @@ function ChangesPage({ root }: { root: string }) {
 	const notices = (
 		<Notices
 			view={view}
-			nameless={author !== null || view.noCommit !== undefined}
+			nameless={author !== null}
 			stale={query.isError ? { why: errorText(query.error), at: query.dataUpdatedAt } : null}
 			retry={() => void query.refetch()}
 		>
@@ -408,7 +405,7 @@ function ChangesPage({ root }: { root: string }) {
 					At {formatClock(new Date(taken.at))}, as{' '}
 					<span className="font-mono">{taken.oid.slice(0, 7)}</span>
 					{taken.commits > 1 && ` and ${taken.commits - 1} more`}. Not from this tab.
-					{may.write && !view.noCommit && ' Check your message still fits.'}
+					{may.write && ' Check your message still fits.'}
 				</Notice>
 			)}
 		</Notices>
@@ -485,11 +482,7 @@ function ChangesPage({ root }: { root: string }) {
 							</>
 						)}
 					</div>
-					{may.write && view.noCommit ? (
-						<p className="shrink-0 border-t border-border px-3 py-2.5 text-muted-foreground">
-							{NO_COMMIT}
-						</p>
-					) : may.write ? (
+					{may.write ? (
 						<CommitBox
 							view={view}
 							committing={committing}

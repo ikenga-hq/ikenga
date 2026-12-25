@@ -192,38 +192,6 @@ mod windows {
 
     use super::*;
 
-    /// Its own switch: the rest can go on before this does.
-    #[tokio::test]
-    async fn what_is_staged_can_not_be_committed_from_here_yet() {
-        let f = Fix::new(&[("a.txt", "a\n")]);
-        f.write("a.txt", "b\n");
-        ok(f.tick(&["a.txt"], true).await);
-        let v = f.view().await;
-        assert_eq!(v.no_commit, Some("windows"));
-        let first = v.head.clone().unwrap();
-        let request = commit::CommitRequest {
-            message: "m".into(),
-            head: v.head.clone(),
-            branch: v.branch.clone(),
-            staged: v.staged.clone(),
-            files: vec![f.item("a.txt").await],
-        };
-        for r in [
-            commit::start(&f.place, &request).await,
-            commit::undo(&f.place, &first).await,
-        ] {
-            assert_eq!(r.unwrap().refused.unwrap().code, "noCommit");
-        }
-        assert_eq!(f.git(&["rev-parse", "HEAD"]), first);
-        // As the window says: git takes just what is ticked.
-        f.write("other.txt", "not ticked\n");
-        f.git(&["commit", "-qm", "from a terminal"]);
-        assert_eq!(
-            f.git(&["show", "--name-only", "--format=", "HEAD"]),
-            "a.txt"
-        );
-    }
-
     #[tokio::test]
     async fn one_that_nobody_else_may_read_is_named() {
         let f = Fix::new(&[("a.txt", "a\n")]);

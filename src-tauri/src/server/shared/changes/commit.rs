@@ -299,7 +299,6 @@ async fn start_inner(place: &Place, req: &CommitRequest, limit: Duration) -> Res
         return Err(refuse("message", "That message can’t be used. Shorten it."));
     }
     let git_dir = Repo::need(place).await?.git_dir.clone();
-    may_commit(place)?;
     let lock = IndexLock::take(&git_dir)?;
     let (repo, snap) = Repo::look(place).await?;
     let files = check(&snap, req)?;
@@ -718,10 +717,17 @@ impl Job {
             "gpg failed",
             "Couldn't sign",
             "Couldn't load public key",
+            // Of `ssh-keygen`, whose words git passes on.
+            "Load key ",
         ]) {
             return "signing";
         }
-        if self.repo.asked().await.is_ok_and(|a| a.hooks) {
+        let asked = self.repo.asked().await;
+        // Said once the hooks are through, for a signature as for a disk that is full.
+        if says(&["failed to write commit object"]) && asked.as_ref().is_ok_and(|a| a.signs) {
+            return "signing";
+        }
+        if asked.is_ok_and(|a| a.hooks) {
             "check"
         } else {
             "git"
@@ -842,7 +848,6 @@ async fn undo_inner(place: &Place, oid: &str) -> Result<Reply, Fail> {
         return Err(refuse("busy", "A commit is running."));
     }
     let git_dir = Repo::need(place).await?.git_dir.clone();
-    may_commit(place)?;
     let _lock = IndexLock::take(&git_dir)?;
     let (repo, snap) = Repo::look(place).await?;
     if let Some(b) = snap.blocked {

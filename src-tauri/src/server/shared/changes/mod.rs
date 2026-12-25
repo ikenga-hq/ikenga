@@ -148,31 +148,6 @@ pub(super) fn refuse_path(code: &'static str, path: &str, message: impl Into<Str
     })
 }
 
-/// Why nothing can be committed from here, though the rest can be done. What is ticked is
-/// staged, so `git commit` in a terminal takes just that.
-pub const NO_COMMIT: Option<&str> = if cfg!(windows) { Some("windows") } else { None };
-
-/// Folders of the tests in which it is tried before it is switched on.
-#[cfg(test)]
-pub(super) static COMMIT_ON_TRIAL: LazyLock<Mutex<std::collections::HashSet<PathBuf>>> =
-    LazyLock::new(Default::default);
-
-/// Before a commit is made or undone, or a folder begins to be tracked.
-pub(super) fn may_commit(place: &Place) -> Result<(), Fail> {
-    #[cfg(test)]
-    if COMMIT_ON_TRIAL.lock().unwrap().contains(&place.root) {
-        return Ok(());
-    }
-    let _ = place;
-    match NO_COMMIT {
-        None => Ok(()),
-        Some(_) => Err(refuse(
-            "noCommit",
-            "Ikenga can’t commit on Windows yet. Use git in a terminal for this.",
-        )),
-    }
-}
-
 /// Who a change is known to be by: a session whose hooks reported it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "camelCase")]
@@ -244,9 +219,6 @@ pub struct ChangesView {
     /// `ready` | `untracked` (no git here) | `inside` (part of a larger one) |
     /// `unsupported` (Windows: a network folder, or WSL's) | `noGit` (not installed).
     pub state: &'static str,
-    /// [`NO_COMMIT`].
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub no_commit: Option<&'static str>,
     pub branch: Option<String>,
     pub detached: bool,
     /// `None` before the first commit.

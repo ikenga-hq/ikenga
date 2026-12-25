@@ -90,7 +90,7 @@ export function ChangedFiles({ root }: { root: string }) {
 			)}
 			<div className="px-2 pb-2 pt-1">
 				<PanelButton kind="outline" onClick={openChanges}>
-					{may.write && !view.noCommit ? 'Review and commit' : 'Open Changes'}
+					{may.write ? 'Review and commit' : 'Open Changes'}
 				</PanelButton>
 			</div>
 		</div>

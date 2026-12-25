@@ -105,10 +105,6 @@ export function groupsOf(
 	});
 }
 
-/** Where the host can do all but commit. */
-export const NO_COMMIT =
-	'On Windows, commit in a terminal for now. “git commit” there takes what’s ticked here.';
-
 /** A hook that prints nothing for so long may be waiting for the person. */
 export const QUIET_S = 20;
 export const QUIET =

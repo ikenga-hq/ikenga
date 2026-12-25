@@ -6,9 +6,8 @@ use super::commit::{progress, start, start_within, stop, CommitRequest, Progress
 use super::seeing_tests::Fix;
 use super::*;
 
-fn may_commit_in(files: &[(&str, &str)]) -> Fix {
+fn project(files: &[(&str, &str)]) -> Fix {
     let f = Fix::new(files);
-    COMMIT_ON_TRIAL.lock().unwrap().insert(f.place.root.clone());
     f.git(&["config", "user.name", "Ada"]);
     f.git(&["config", "user.email", "ada@example.com"]);
     f
@@ -94,7 +93,7 @@ impl Fix {
 
 #[tokio::test]
 async fn what_is_ticked_is_committed_and_the_hooks_run() {
-    let f = may_commit_in(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let f = project(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
     f.hook("pre-commit", "echo from the hook; echo and an error >&2");
     f.write("a.txt", "A\n");
     let request = f.staged_all().await;
@@ -115,7 +114,7 @@ async fn what_is_ticked_is_committed_and_the_hooks_run() {
 
 #[tokio::test]
 async fn a_hook_can_refuse_and_all_stays_ticked() {
-    let f = may_commit_in(&[("a.txt", "a\n")]);
+    let f = project(&[("a.txt", "a\n")]);
     f.hook("pre-commit", "echo line 3 is wrong >&2; exit 1");
     f.write("a.txt", "A\n");
     let head = f.head();
@@ -129,7 +128,7 @@ async fn a_hook_can_refuse_and_all_stays_ticked() {
 /// In a folder of their own, as many projects have them.
 #[tokio::test]
 async fn hooks_kept_elsewhere_are_used_and_what_one_stages_goes_along() {
-    let f = may_commit_in(&[("a.txt", "a\n")]);
+    let f = project(&[("a.txt", "a\n")]);
     let dir = f.tmp.path().join("my own hüte");
     f.hook_in(&dir, "pre-commit", "echo tidied > a.txt; git add a.txt");
     f.git(&["config", "core.hooksPath", &dir.to_string_lossy()]);
@@ -148,7 +147,7 @@ async fn hooks_kept_elsewhere_are_used_and_what_one_stages_goes_along() {
 /// A stop, and the end of the time: what the hook started goes with it, also what that started.
 #[tokio::test]
 async fn all_that_a_commit_started_ends_with_it() {
-    let f = may_commit_in(&[("a.txt", "a\n")]);
+    let f = project(&[("a.txt", "a\n")]);
     f.hook(
         "pre-commit",
         "(sleep 4; echo late > ../survived) &\necho started\nsh -c 'sleep 4; echo late > ../survived'",
@@ -184,7 +183,7 @@ async fn all_that_a_commit_started_ends_with_it() {
 /// isn't waited for.
 #[tokio::test]
 async fn what_a_hook_leaves_running_goes_on() {
-    let f = may_commit_in(&[("a.txt", "a\n")]);
+    let f = project(&[("a.txt", "a\n")]);
     f.hook("post-commit", "(sleep 5; echo done > ../left) &");
     f.write("a.txt", "A\n");
     let request = f.staged_all().await;
@@ -200,7 +199,7 @@ async fn what_a_hook_leaves_running_goes_on() {
 /// asking.
 #[tokio::test]
 async fn a_quiet_hook_is_told_apart_from_one_that_speaks() {
-    let f = may_commit_in(&[("a.txt", "a\n")]);
+    let f = project(&[("a.txt", "a\n")]);
     f.hook("pre-commit", "sleep 3; echo now; sleep 2");
     f.write("a.txt", "A\n");
     let request = f.staged_all().await;
@@ -215,7 +214,7 @@ async fn a_quiet_hook_is_told_apart_from_one_that_speaks() {
 /// A git that was ended in the instant it moved the branch leaves this. It is named and stays.
 #[tokio::test]
 async fn a_lock_on_the_branch_is_named_and_left() {
-    let f = may_commit_in(&[("a.txt", "a\n")]);
+    let f = project(&[("a.txt", "a\n")]);
     f.write("a.txt", "A\n");
     assert_eq!(f.commit().await.state, "committed");
     let made = f.head();
@@ -254,7 +253,7 @@ async fn a_lock_on_the_branch_is_named_and_left() {
 /// Said before the button is used, wherever they are kept.
 #[tokio::test]
 async fn a_project_with_hooks_is_told() {
-    let f = may_commit_in(&[("a.txt", "a\n")]);
+    let f = project(&[("a.txt", "a\n")]);
     let told = || async { f.view().await.hooks };
     assert!(!told().await, "only examples come with git");
     f.hook("post-commit", "true");
@@ -279,12 +278,6 @@ async fn a_folder_begins_to_be_tracked() {
     let f = Fix::new(&[("a.txt", "a\n")]);
     std::fs::rename(f.path(".git"), f.tmp.path().join("away")).unwrap();
     assert_eq!(f.view().await.state, "untracked");
-    if cfg!(windows) {
-        let r = start_tracking(&f.place).await.unwrap();
-        assert_eq!(r.refused.unwrap().code, "noCommit");
-        assert!(!f.path(".git").exists());
-    }
-    COMMIT_ON_TRIAL.lock().unwrap().insert(f.place.root.clone());
     let v = start_tracking(&f.place).await.unwrap();
     assert_eq!(v.refused, None);
     let v = f.view().await;
@@ -309,7 +302,7 @@ mod signing {
 
     /// A project whose commits are signed with a new ssh key.
     fn signed(passphrase: &str) -> Fix {
-        let f = may_commit_in(&[("a.txt", "a\n")]);
+        let f = project(&[("a.txt", "a\n")]);
         let key = f.tmp.path().canonicalize().unwrap().join("key");
         let key = super::super::super::win_path::for_git(&key);
         // The one git itself takes, from its own shell.
@@ -355,10 +348,13 @@ mod signing {
     #[tokio::test]
     async fn a_passphrase_is_asked_for() {
         let f = signed("open sesame");
-        answered_by(&f, "echo asked: \"$1\" >&2; echo open sesame");
+        let asked = f.tmp.path().join("asked");
+        let to = asked.to_string_lossy().replace('\\', "/");
+        answered_by(&f, &format!("echo \"$1\" > '{to}'; echo open sesame"));
         let p = f.commit().await;
         assert_eq!(p.state, "committed", "{}", p.output);
-        assert!(p.output.contains("asked: "), "{}", p.output);
+        let said = std::fs::read_to_string(&asked).unwrap();
+        assert!(said.contains("passphrase"), "{said}");
         assert!(is_signed(&f));
     }
 
@@ -374,7 +370,7 @@ mod signing {
             assert_eq!(
                 (p.state, p.reason),
                 ("failed", Some("signing")),
-                "{}",
+                "{answer}: {}",
                 p.output
             );
             assert!(began.elapsed() < Duration::from_secs(40));
@@ -413,4 +409,46 @@ fn a_persons_own_way_to_ask_is_kept() {
     assert_eq!(set(&["SSH_ASKPASS", "SSH_ASKPASS_REQUIRE"], ours()), []);
     assert_eq!(set(&["SSH_ASKPASS", "DISPLAY"], ours()), []);
     assert_eq!(set(&[], None), []);
+}
+
+/// A member of a share, under their own name. No hook runs, nothing is signed, and only they can
+/// undo it.
+#[tokio::test]
+async fn a_member_commits_and_undoes_it() {
+    let f = project(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    f.hook("pre-commit", "exit 1");
+    let first = f.head();
+    f.write("a.txt", "A\r\n");
+    let request = f.staged_all().await;
+    f.write("b.txt", "not ticked\n");
+    let by = |name: &str| member_commit::Author {
+        name: name.into(),
+        email: "".into(),
+    };
+    let r = member_commit::commit(&f.place, &request, &by("Ada"), "bo").await;
+    assert_eq!(
+        r.unwrap().refused.unwrap().code,
+        "author",
+        "the owner's name"
+    );
+    let r = member_commit::commit(&f.place, &request, &by("Bo Ü"), "bo").await;
+    let r = r.unwrap();
+    assert_eq!(r.refused, None);
+    let made = r.committed.unwrap().oid.unwrap();
+    assert_eq!(made, f.head());
+    let told = f.git(&["log", "-1", "--format=%an|%P|%B", "--name-only", "HEAD"]);
+    assert!(
+        told.starts_with(&format!("Bo Ü|{first}|A message, with “ü”")),
+        "{told}"
+    );
+    assert!(told.ends_with("a.txt") && !told.contains("b.txt"), "{told}");
+    assert_eq!(f.git(&["status", "--porcelain"]).trim(), "M b.txt");
+    f.git(&["fsck", "--strict"]);
+
+    let r = commit::undo_for(&f.place, &made, "cy").await.unwrap();
+    assert_eq!(r.refused.unwrap().code, "notYours");
+    let r = commit::undo_for(&f.place, &made, "bo").await.unwrap();
+    assert_eq!(r.refused, None);
+    assert_eq!(f.head(), first);
+    assert_eq!(f.git(&["diff", "--cached", "--name-only"]), "a.txt");
 }

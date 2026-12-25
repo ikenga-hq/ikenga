@@ -6448,8 +6448,6 @@ export interface ChangesView {
 	state: 'ready' | 'untracked' | 'inside' | 'unsupported' | 'noGit';
 	/** A revert broke off in the middle of a file: its copy, to put back. */
 	interrupted?: { id: string; at: number; files: string[] };
-	/** Why nothing can be committed from here, nor a folder tracked, though the rest can be done. */
-	noCommit?: 'windows';
 	branch: string | null;
 	detached: boolean;
 	head: string | null;
