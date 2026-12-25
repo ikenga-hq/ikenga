@@ -78,6 +78,66 @@ async fn all_kinds_of_changes_are_reverted_and_come_back() {
     assert!(f.view().await.interrupted.is_none());
 }
 
+/// The person's git with all the settings of this computer.
+fn their_git(f: &Fix, args: &[&str]) -> String {
+    let mut git = std::process::Command::new("git");
+    git.args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"]);
+    git.args(["-c", "core.longpaths=true"]).args(args);
+    let out = git.current_dir(crate::test_paths::real(&f.place.root));
+    let out = out.output().unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+}
+
+/// To the byte: a revert leaves what `git checkout` would, however the person has line endings
+/// set, and undo what was there, however that ended its lines.
+#[tokio::test]
+async fn a_revert_is_what_checkout_does_and_undo_what_was_there() {
+    let names = [
+        "unix.txt",
+        "windows.txt",
+        "mixed.txt",
+        "gone.txt",
+        "kept.txt",
+        "as-is.bat",
+    ];
+    // `None`: as this computer has it, which only their git and Ikenga know.
+    for set in [Some("true"), Some("false"), Some("input"), None] {
+        let f = on_trial(&[(".gitattributes", "kept.txt -text\nas-is.bat eol=crlf\n")]);
+        for n in names {
+            f.write(n, "one\ntwo\nthree\n");
+        }
+        f.write("kept.txt", "one\r\ntwo\r\n");
+        f.git(&["add", "-A"]);
+        f.git(&["commit", "-qm", "all"]);
+        match set {
+            Some(v) => f.git(&["config", "core.autocrlf", v]),
+            None => f.git(&["config", "--unset", "core.autocrlf"]),
+        };
+        // `\n` on disk although the setting may say otherwise, and the other way round.
+        f.write("unix.txt", "one\n2\nthree\n");
+        f.write("windows.txt", "one\r\n2\r\nthree\r\n");
+        f.write("mixed.txt", "one\r\n2\nthree");
+        f.write("kept.txt", "one\r\n2\n");
+        f.write("as-is.bat", "one\n2\r\n");
+        std::fs::remove_file(f.path("gone.txt")).unwrap();
+        let all = || names.map(|n| std::fs::read(f.path(n)).ok());
+        let mine = all();
+
+        let copy = done(revert(&f.place, &items(&f).await).await.unwrap());
+        let reverted = all();
+        assert_eq!(their_git(&f, &["status", "--porcelain"]), "", "{set:?}");
+        done(restore(&f.place, &copy).await.unwrap());
+        assert_eq!(all(), mine, "{set:?}: undone");
+        // Files that are there and unchanged for git aren't written again by it.
+        for n in names {
+            let _ = std::fs::remove_file(f.path(n));
+        }
+        their_git(&f, &["checkout", "HEAD", "--", "."]);
+        assert_eq!(reverted, all(), "{set:?}: as checkout does");
+    }
+}
+
 #[tokio::test]
 async fn one_part_is_reverted_with_windows_line_endings() {
     let f = on_trial(&[("a.txt", TEN)]);

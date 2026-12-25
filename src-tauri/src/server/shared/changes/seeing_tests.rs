@@ -53,6 +53,9 @@ impl Fix {
             },
         };
         f.git(&["init", "-q"]);
+        // The test's own git doesn't read this computer's settings, and Ikenga does: so the
+        // project says itself what most tests go by.
+        f.git(&["config", "core.autocrlf", "false"]);
         for (p, t) in files {
             f.write(p, t);
         }

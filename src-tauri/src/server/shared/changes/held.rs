@@ -25,7 +25,7 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FileDispositionInfo, FileDispositionInfoEx, GetFinalPathNameByHandleW, SetFileAttributesW,
-    SetFileInformationByHandle, DELETE, FILE_DISPOSITION_FLAG_DELETE,
+    SetFileInformationByHandle, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE,
     FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
     FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
@@ -172,6 +172,10 @@ fn whereabouts(of: &std::fs::File) -> io::Result<PathBuf> {
     }
 }
 
+fn by_a_link() -> io::Error {
+    io::Error::other("a folder it is in is a link by now")
+}
+
 /// `of` was opened as `path`, which begins with the project's real folder. If it is somewhere
 /// else, one of the folders in between has become a link.
 fn is_at(of: &std::fs::File, path: &Path) -> io::Result<()> {
@@ -179,7 +183,7 @@ fn is_at(of: &std::fs::File, path: &Path) -> io::Result<()> {
     let told = |p: &Path| p.to_string_lossy().to_lowercase();
     match told(&whereabouts(of)?) == told(path) {
         true => Ok(()),
-        false => Err(io::Error::other("a folder it is in is a link by now")),
+        false => Err(by_a_link()),
     }
 }
 
@@ -206,7 +210,11 @@ fn hold_folder(dir: &Path) -> io::Result<Vec<std::fs::File>> {
         f => (Vec::new(), f?),
     };
     is_at(&held, dir)?;
-    if !held.metadata()?.is_dir() {
+    let what = held.metadata()?;
+    if what.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 && !what.is_dir() {
+        return Err(by_a_link());
+    }
+    if !what.is_dir() {
         return Err(io::Error::other("something else is where its folder was"));
     }
     above.push(held);
