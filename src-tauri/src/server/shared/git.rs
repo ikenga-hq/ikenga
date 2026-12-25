@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::win_path::leads_away;
+
 /// The branch checked out at `root`, read from `.git/HEAD` (no subprocess).
 /// `None` when `root` is not a git work tree or HEAD is detached.
 pub fn git_branch_at(root: &Path) -> Option<String> {
@@ -46,7 +48,7 @@ pub fn is_git_name(name: &std::ffi::OsStr) -> bool {
 /// caller did not name). A path `may_read` refuses reads as `None`: no branch.
 pub fn git_branch_at_with(root: &Path, may_read: &dyn Fn(&Path) -> bool) -> Option<String> {
     let dot_git = root.join(".git");
-    if !may_read(&dot_git) {
+    if leads_away(&dot_git, root) || !may_read(&dot_git) {
         return None;
     }
     let git_dir = if dot_git.is_dir() {
@@ -66,7 +68,7 @@ pub fn git_branch_at_with(root: &Path, may_read: &dyn Fn(&Path) -> bool) -> Opti
         }
     };
     let head_path = git_dir.join("HEAD");
-    if !may_read(&head_path) {
+    if leads_away(&head_path, root) || !may_read(&head_path) {
         return None;
     }
     let head = std::fs::read_to_string(head_path).ok()?;
@@ -280,6 +282,9 @@ pub fn resolve_git_dir(
     } else {
         root.join(path)
     };
+    if leads_away(&path, root) {
+        return Err(refusal::OUTSIDE.to_string());
+    }
     let canon = path
         .canonicalize()
         .map_err(|e| format!("`.git` gitdir target is unreadable: {e}"))?;
@@ -608,6 +613,9 @@ fn read_regular_capped_mtime(
     max: u64,
 ) -> std::io::Result<(Vec<u8>, Option<std::time::SystemTime>)> {
     use std::io::Read as _;
+    if leads_away(path, path) {
+        return Err(std::io::Error::other("not a file on this computer"));
+    }
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -845,6 +853,10 @@ pub struct GitPaths {
 }
 
 fn checked(p: &Path, may_read: &dyn Fn(&Path) -> bool) -> Result<Option<PathBuf>, String> {
+    // By the drive: a project on another computer is refused further on.
+    if leads_away(p, p) {
+        return Err(refusal::OUTSIDE.to_string());
+    }
     match p.canonicalize() {
         Ok(c) if may_read(&c) => Ok(Some(c)),
         Ok(_) => Err(refusal::OUTSIDE.to_string()),
@@ -885,6 +897,9 @@ pub fn resolve_git_paths(
         Ok(t) => {
             let p = PathBuf::from(t.trim());
             let p = if p.is_absolute() { p } else { git_dir.join(p) };
+            if leads_away(&p, git_dir) {
+                return Err(refusal::OUTSIDE.to_string());
+            }
             checked(&p, may_read)?.ok_or_else(|| "`commondir` target is missing".to_string())?
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir.to_path_buf(),
@@ -1008,6 +1023,11 @@ pub async fn prepare_git_paths(
     may_read: impl Fn(&Path) -> bool + Send + 'static,
 ) -> Result<Option<GitPaths>, String> {
     let work = tokio::task::spawn_blocking(move || {
+        // Said first of all: where this answers anything else, the window may have the git
+        // package look, which is git by itself.
+        if cfg!(windows) && std::fs::symlink_metadata(root.join(".git")).is_ok() {
+            stays_here(&root)?;
+        }
         let Some(git_dir) = resolve_git_dir(&root, &may_read)? else {
             return Ok(None);
         };
@@ -1310,6 +1330,98 @@ fn sanitize_config(raw: &[u8]) -> Result<String, String> {
     Ok(out)
 }
 
+/// Whether git, started in `dir`, finds everything on the computer `dir` is on. It looks for
+/// the repository and reads its settings by itself, and goes wherever those say.
+fn stays_here(dir: &Path) -> Result<(), String> {
+    let away = || Err(refusal::OUTSIDE.to_string());
+    let Some(root) = dir
+        .ancestors()
+        .find(|a| std::fs::symlink_metadata(a.join(".git")).is_ok())
+    else {
+        return Ok(());
+    };
+    if leads_away(&root.join(".git"), root) {
+        return away();
+    }
+    let git_dir = resolve_git_dir(root, &|_| true)?.unwrap_or_else(|| root.join(".git"));
+    let common = git_dir.join(small_or_empty(&git_dir.join("commondir"))?.trim());
+    let opened = ["", "objects", "refs", "packed-refs", "info/exclude", "info/attributes"];
+    if opened.iter().any(|n| leads_away(&common.join(n), root)) {
+        return away();
+    }
+    for config in [common.join("config"), git_dir.join("config.worktree")] {
+        if config_leads_away(&config, root, 0)? {
+            return away();
+        }
+    }
+    if others_lead_away(&common.join("objects"), root, 0)? {
+        return away();
+    }
+    Ok(())
+}
+
+/// Whether the history in `objects` goes on, by its own list of further folders, on another
+/// computer. Each of those can have such a list too; git follows five.
+fn others_lead_away(objects: &Path, root: &Path, deep: u8) -> Result<bool, String> {
+    let list = objects.join("info/alternates");
+    if deep > 5 || leads_away(&list, root) {
+        return Ok(true);
+    }
+    for line in small_or_empty(&list)?.lines() {
+        // In quotes git takes signs by their number: not told apart here, so not trusted.
+        if line.starts_with('"') {
+            return Ok(true);
+        }
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let next = objects.join(line);
+        if leads_away(&next, root) || others_lead_away(&next, root, deep + 1)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn small_or_empty(p: &Path) -> Result<String, String> {
+    match read_small_text(p, 1024 * 1024) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        r => r.map_err(|e| format!("read {}: {e}", p.display())),
+    }
+}
+
+/// Whether the settings in `config`, or in a file they include, name a place on another
+/// computer than `root`'s.
+fn config_leads_away(config: &Path, root: &Path, deep: u8) -> Result<bool, String> {
+    if deep > 10 || leads_away(config, root) {
+        return Ok(true);
+    }
+    let text = small_or_empty(config)?
+        .replace("\\\r\n", "")
+        .replace("\\\n", "")
+        .replace('"', "");
+    let includes = text.to_lowercase().contains("[include");
+    for line in text.lines() {
+        let mut key = "";
+        for part in line.split('=') {
+            let value = part.trim();
+            if value.starts_with(['/', '\\']) && value[1..].starts_with(['/', '\\', '?']) {
+                return Ok(true);
+            }
+            // The person's own folder is theirs to fill.
+            let more = includes && key.to_lowercase().ends_with("path") && !value.starts_with('~');
+            if more && !value.is_empty() {
+                let next = config.with_file_name(value.replace(r"\\", r"\"));
+                if config_leads_away(&next, root, deep + 1)? {
+                    return Ok(true);
+                }
+            }
+            key = value;
+        }
+    }
+    Ok(false)
+}
+
 /// Whether git leaves `path` out of what it would commit. `Ok(None)`: `dir` is
 /// in no repository. A tracked file counts as not ignored, as git has it.
 ///
@@ -1317,6 +1429,12 @@ fn sanitize_config(raw: &[u8]) -> Result<String, String> {
 /// (`core.excludesFile`), so it reads the real config; the two settings that
 /// could start a program are turned off.
 pub async fn ignores(dir: &Path, path: &Path) -> Result<Option<bool>, String> {
+    if cfg!(windows) {
+        let dir = dir.to_path_buf();
+        tokio::task::spawn_blocking(move || stays_here(&dir))
+            .await
+            .map_err(|e| e.to_string())??;
+    }
     let mut spec = crate::executor::SpawnSpec::new("git");
     spec.current_dir(dir);
     spec.env("GIT_OPTIONAL_LOCKS", "0");
@@ -1405,6 +1523,102 @@ pub async fn run_hardened_git_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where a project's own files say its git folder is. Another computer isn't even asked.
+    #[test]
+    fn a_git_folder_on_another_computer_is_not_looked_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let may = |p: &Path| {
+            asked.borrow_mut().push(p.to_path_buf());
+            true
+        };
+        let far = [
+            "//127.0.0.1/none/x",
+            r"\\127.0.0.1\none\x",
+            r"\\?\UNC\127.0.0.1\none",
+        ];
+        for far in far {
+            std::fs::write(root.join(".git"), format!("gitdir: {far}\n")).unwrap();
+            let said = resolve_git_dir(&root, &may).unwrap_err();
+            assert_eq!(said == refusal::OUTSIDE, cfg!(windows), "{far}: {said}");
+            assert_eq!(git_branch_at_with(&root, &may), None);
+            assert!(stays_here(&root).is_err());
+        }
+        if cfg!(windows) {
+            assert!(asked.borrow().iter().all(|p| p.ends_with(".git")), "{asked:?}");
+        }
+        std::fs::remove_file(root.join(".git")).unwrap();
+        for dir in ["objects", "refs", "info"] {
+            std::fs::create_dir_all(root.join(".git").join(dir)).unwrap();
+        }
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/x\n").unwrap();
+        assert_eq!(stays_here(&root), Ok(()));
+        assert_eq!(git_branch_at(&root).as_deref(), Some("x"));
+        for far in far {
+            std::fs::write(root.join(".git/commondir"), format!("{far}\n")).unwrap();
+            let said = resolve_git_paths(&root.join(".git"), &|_| true).unwrap_err();
+            assert_eq!(said == refusal::OUTSIDE, cfg!(windows), "{far}: {said}");
+        }
+        std::fs::remove_file(root.join(".git/commondir")).unwrap();
+        std::fs::write(root.join(".git/config"), "[core]\n\tworktree = //x/y\n").unwrap();
+        assert!(stays_here(&root).is_err());
+        std::fs::remove_file(root.join(".git/config")).unwrap();
+        assert_eq!(stays_here(&root), Ok(()));
+        let list = |of: &str, line: &str| {
+            std::fs::create_dir_all(root.join(of).join("info")).unwrap();
+            std::fs::write(root.join(of).join("info/alternates"), format!("{line}\n")).unwrap();
+        };
+        list(".git/objects", "../../other");
+        list("other", "# none");
+        assert_eq!(stays_here(&root), Ok(()), "one on this computer");
+        // As git takes them: in quotes, and by way of another folder or round in a circle.
+        for (of, line) in [
+            ("other", "\"//x/y\""),
+            ("other", "\"\\057\\057x/y\""),
+            ("other", "../.git/objects"),
+            (".git/objects", "\"//x/y\""),
+        ] {
+            list(of, line);
+            assert_eq!(stays_here(&root), Err(refusal::OUTSIDE.to_string()), "{of}: {line}");
+        }
+        list(".git/objects", "//x/y");
+        assert_eq!(stays_here(&root).is_err(), cfg!(windows));
+    }
+
+    #[test]
+    fn settings_that_name_another_computer_are_known() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let says = |text: &str| {
+            std::fs::write(&config, text).unwrap();
+            config_leads_away(&config, tmp.path(), 0).unwrap()
+        };
+        std::fs::write(tmp.path().join("far"), "[core]\n\tworktree = //srv/x\n").unwrap();
+        std::fs::write(tmp.path().join("near"), "[user]\n\tname = Ada\n").unwrap();
+        for bad in [
+            "[core]\n\tworktree = //srv/x\n",
+            "[core] excludesFile=\"\\\\\\\\srv\\\\x\"\n",
+            "[core]\n\texcludesfile = \\\n//srv/x\n",
+            "[core]\n\tattributesfile = /\"/srv/x\"\n",
+            "[core]\n\tworktree = /??/UNC/srv/x\n",
+            "[Include]\n\tpath = far\n",
+            "[includeIf \"gitdir:x\"] path = far\n",
+            // In a circle.
+            "[include]\n\tpath = config\n",
+        ] {
+            assert!(says(bad), "{bad}");
+        }
+        for ok in [
+            "[core]\n\tbare = false\n\texcludesfile = ~/.ignore\n[remote \"origin\"]\n\turl = \
+             https://example.com/a//b.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
+            "[include]\n\tpath = near\n\tpath = ~/more\n\tpath = missing\n",
+            "",
+        ] {
+            assert!(!says(ok), "{ok}");
+        }
+    }
 
     #[test]
     fn the_window_knows_each_refusal_by_the_same_words() {

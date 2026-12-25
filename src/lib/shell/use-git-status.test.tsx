@@ -147,6 +147,15 @@ describe('useGitStatus — on the desktop, when Ikenga’s own reading fails', (
 	});
 });
 
+it('asks no package to look for a git folder that is somewhere else', async () => {
+	isRemoteWebSessionMock.mockReturnValue(false);
+	sidecarMock.mockClear();
+	gitStatusMock.mockRejectedValue(sentences.outside);
+	const { result } = renderHook(() => useGitStatus(), { wrapper });
+	await waitFor(() => expect(result.current.isError).toBe(true));
+	expect(sidecarMock).not.toHaveBeenCalled();
+});
+
 it('finds the marks of a Windows project, however its paths are spelled', async () => {
 	isRemoteWebSessionMock.mockReturnValue(false);
 	useShellStore.setState({ projects: [{ ...PROJECT, root_path: 'c:/p' } as Project] });
