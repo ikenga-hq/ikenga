@@ -224,7 +224,10 @@ mod windows {
         // As the window says: git takes just what is ticked.
         f.write("other.txt", "not ticked\n");
         f.git(&["commit", "-qm", "from a terminal"]);
-        assert_eq!(f.git(&["show", "--name-only", "--format=", "HEAD"]), "a.txt");
+        assert_eq!(
+            f.git(&["show", "--name-only", "--format=", "HEAD"]),
+            "a.txt"
+        );
     }
 
     #[tokio::test]

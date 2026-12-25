@@ -517,7 +517,7 @@ test('a project that is never read says why, and offers no second try', async ({
 	await expect(tab(page)).toContainText(why);
 	await expect(tab(page).getByRole('button', { name: 'Try again' })).toHaveCount(0);
 	// The same in the sidebar.
-		await page.getByRole('tab', { name: 'Changed' }).click();
+	await page.getByRole('tab', { name: 'Changed' }).click();
 	const files = page.locator('[data-changed-files-why]');
 	await expect(files).toContainText(why);
 	await shot(page, testInfo, 'changes-never.png');
@@ -528,7 +528,8 @@ for (const mode of ['dark', 'light'] as const) {
 	test(`on Windows all but committing can be done (${mode})`, async ({ page }, testInfo) => {
 		const files = FULL.files.map((f) => ({ ...f }));
 		const link = files.find((f) => f.path.endsWith('STATUS.md'));
-		if (link) Object.assign(link, { lock: 'link', byPart: false, parts: [], added: null, removed: null });
+		if (link)
+			Object.assign(link, { lock: 'link', byPart: false, parts: [], added: null, removed: null });
 		const view = { ...FULL, files, noCommit: 'windows', identity: false };
 		await boot(page, { changes_view: view }, mode);
 		await expect(tab(page)).toContainText('On Windows, commit in a terminal for now.');
@@ -560,7 +561,9 @@ for (const mode of ['dark', 'light'] as const) {
 }
 
 for (const mode of ['dark', 'light'] as const) {
-	test(`a revert that broke off is offered to be put back (${mode})`, async ({ page }, testInfo) => {
+	test(`a revert that broke off is offered to be put back (${mode})`, async ({
+		page,
+	}, testInfo) => {
 		const interrupted = { id: 'e'.repeat(32), at: Date.now() - 60_000, files: ['src/round.ts'] };
 		await boot(page, { changes_view: { ...FULL, interrupted } }, mode);
 		const told = tab(page).getByRole('alert').filter({ hasText: 'A revert was interrupted' });
