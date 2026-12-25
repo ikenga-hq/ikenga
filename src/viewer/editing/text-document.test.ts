@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	classifyReread,
 	decodeForEdit,
+	decodeForView,
 	encodeForSave,
 	formatBytes,
 	isConflict,
@@ -81,7 +82,7 @@ describe('classifyReread', () => {
 		expect(r.kind).toBe('refused');
 		if (r.kind !== 'refused') return;
 		expect(r.reason).toMatch(/not valid UTF-8/);
-		expect(r.viewText).toBe('caf�\n');
+		expect(r.viewText).toBe('café\n');
 	});
 
 	it('refuses a file that became binary', () => {
@@ -136,5 +137,18 @@ describe('helpers', () => {
 		expect(formatBytes(10)).toBe('10 B');
 		expect(formatBytes(1536)).toBe('1.5 KB');
 		expect(formatBytes(3 * 1024 * 1024)).toBe('3.0 MB');
+	});
+});
+
+describe('decodeForView', () => {
+	const cp = (...b: number[]) => Uint8Array.from(b);
+	it('reads what Windows wrote before UTF-8, to look at only', () => {
+		const old = cp(0x4d, 0xfc, 0x6e, 0x3b, 0x80, 0x35); // "Mün;€5"
+		expect(decodeForView(old)).toBe('Mün;€5');
+		expect(decodeForEdit(old).ok).toBe(false);
+	});
+	it('one broken sign in UTF-8 is only that', () => {
+		const good = new TextEncoder().encode('ü ö ä');
+		expect(decodeForView(cp(...good, 0xff))).toBe('ü ö ä\uFFFD');
 	});
 });

@@ -55,10 +55,21 @@ export function looksBinary(bytes: number[] | Uint8Array): boolean {
 	return utf16Of(u8) === null && u8.indexOf(0) !== -1;
 }
 
-/** Lossy decode for *viewing* only — never for a buffer that will be saved. */
+/** Lossy decode for *viewing* only — never for a buffer that will be saved. Text that
+ *  isn't UTF-8 is most likely what Windows wrote before it (Excel still does): read as
+ *  UTF-8 it would have `�` for every `ü`. One broken sign among good ones is only that. */
 export function decodeForView(bytes: number[] | Uint8Array): string {
 	const u8 = toU8(bytes);
-	return new TextDecoder(utf16Of(u8) ?? 'utf-8', { fatal: false }).decode(u8);
+	const text = new TextDecoder(utf16Of(u8) ?? 'utf-8', { fatal: false }).decode(u8);
+	if (utf16Of(u8) || !text.includes('\uFFFD')) return text;
+	let broken = 0;
+	let good = 0;
+	for (let i = 0; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		if (c === 0xfffd) broken++;
+		else if (c > 0x7f) good++;
+	}
+	return broken > good ? new TextDecoder('windows-1252').decode(u8) : text;
 }
 
 /** Why a file that is no text can't be edited; the viewer goes by it as well. */

@@ -147,7 +147,7 @@ test('code and drawings are shown, not run', async ({ page }) => {
 
 	const csv = `Name,Note\n<img src="https://e.example/csv">,"<iframe srcdoc=""x""></iframe>"\n`;
 	asked = await open(page, 'a.csv', Buffer.from(csv), 'text/csv');
-	await expect(page.getByRole('cell', { name: /e\.example\/csv/ })).toBeVisible();
+	await expect(page.getByRole('gridcell', { name: /e\.example\/csv/ })).toBeVisible();
 	await quiet(page, asked);
 });
 
@@ -364,19 +364,106 @@ test('long code is all there to copy, and is coloured where it is looked at', as
 test('a workbook opens a sheet at a time, and all of its rows can be reached', async ({ page }) => {
 	const book = XLSX.utils.book_new();
 	const rows = (name: string, n: number) => Array.from({ length: n }, (_, i) => [`${name} ${i}`]);
-	XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows('May', 2500)), 'May');
-	XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows('June', 3)), 'June');
+	XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Name'], ...rows('May', 2500)]), 'May');
+	XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Name'], ...rows('June', 3)]), 'June');
 	const bytes = Buffer.from(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }));
 	const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 	await open(page, 'splits.xlsx', bytes, mime);
 	const main = page.getByRole('main');
-	await expect(main.getByText('First 2,000 of 2,500 rows')).toBeVisible();
-	await main.getByRole('button', { name: 'Show more' }).click();
-	await expect(main.getByRole('cell', { name: 'May 2499' })).toBeAttached();
-	await expect(main.getByText(/^First /)).toHaveCount(0);
+	await expect(main.getByText('2,500 rows, 1 column')).toBeVisible();
+	await main.getByRole('grid', { name: 'May' }).press('Control+End');
+	await expect(main.getByRole('gridcell', { name: 'May 2499' })).toBeInViewport();
 	await main.getByRole('button', { name: 'June' }).click();
-	await expect(main.getByRole('cell', { name: 'June 2' })).toBeVisible();
-	await expect(main.getByRole('cell', { name: 'May 1', exact: true })).toHaveCount(0);
+	await expect(main.getByRole('gridcell', { name: 'June 2' })).toBeVisible();
+	await expect(main.getByRole('gridcell', { name: /May/ })).toHaveCount(0);
+});
+
+test('a table is sorted, filtered, looked through by keyboard and copied', async ({ page }, info) => {
+	const copied = () =>
+		page.evaluate(() => {
+			const all = (window as any).__IKENGA_E2E__.calls as { cmd: string; args: any }[];
+			return all.filter((c) => c.cmd.includes('clipboard')).at(-1)?.args;
+		});
+	const n = 60_000;
+	const line = (i: number) => `Release ${i % 40};"Okoro, A.";${((((i * 7919) % n) + 1) * 10 + 0.5).toLocaleString('de-DE')};;x;y`;
+	const text = `Release;Payee;Share;Note\r\n${Array.from({ length: n }, (_, i) => line(i)).join('\r\n')}\r\nMünze;"two\nlines";;;;`;
+	await open(page, 'royalties.csv', Buffer.from(text, 'latin1'), 'text/csv');
+	const grid = page.getByRole('grid');
+	const cell = (row: number, col: number) =>
+		grid.locator(`[aria-rowindex="${row + 1}"] [role=gridcell][aria-colindex="${col + 1}"]`);
+	// All six columns, though the heading names four.
+	await expect(page.getByText('60,001 rows, 6 columns')).toBeVisible();
+	await expect(cell(1, 6)).toHaveText('y');
+	expect(await grid.getByRole('row').count()).toBeLessThan(80);
+
+	const share = grid.getByRole('columnheader', { name: 'Share' });
+	await share.getByRole('button').click();
+	await expect(share).toHaveAttribute('aria-sort', 'ascending');
+	await expect(cell(1, 3)).toHaveText('10,5');
+	await share.getByRole('button').click();
+	await expect(cell(1, 3)).toHaveText('600.000,5');
+	// The one with nothing in it is last this way round too.
+	await grid.press('Control+End');
+	await expect(cell(60_001, 1)).toHaveText('Münze');
+	await grid.press('Home');
+	await grid.press('ArrowRight');
+	await expect(page.locator('[data-state="whole-cell"]')).toHaveText('two\nlines');
+	await expect(cell(60_001, 2)).toBeInViewport({ ratio: 1 });
+	await grid.press('Control+c');
+	await expect.poll(copied).toMatchObject({ text: 'two\nlines' });
+	await shot(page, info, 'table');
+	await page.getByRole('button', { name: 'Back to the file’s order' }).click();
+	await expect(cell(1, 1)).toHaveText('Release 0');
+
+	await grid.press('Control+f');
+	await page.keyboard.type('münze');
+	await expect(page.getByText('1 of 60,001 rows')).toBeVisible();
+	await expect(cell(1, 1)).toHaveText('Münze');
+	await page.keyboard.type('x');
+	await expect(page.getByText('No row has “münzex”.')).toBeVisible();
+	await page.getByRole('button', { name: 'Clear the filter' }).click();
+	await expect(cell(1, 1)).toHaveText('Release 0');
+
+	await cell(1, 1).click();
+	await cell(2, 2).click({ modifiers: ['Shift'] });
+	await grid.press('Control+c');
+	const both = 'Release 0\tOkoro, A.\nRelease 1\tOkoro, A.';
+	await expect.poll(copied).toMatchObject({ text: both });
+});
+
+test('a table taller than a page can be is reached to its last row', async ({ page }) => {
+	const n = 900_000;
+	await open(page, 'long.csv', Buffer.from(`N\n${Array.from({ length: n }, (_, i) => i).join('\n')}`), 'text/csv');
+	const grid = page.getByRole('grid');
+	await expect(page.getByText('900,000 rows, 1 column')).toBeVisible();
+	const cell = (v: number) => grid.getByRole('gridcell', { name: String(v), exact: true });
+	await grid.press('Control+End');
+	await expect(cell(n - 1)).toBeInViewport({ ratio: 1 });
+	for (let i = 0; i < 40; i++) await grid.press('ArrowUp');
+	await expect(cell(n - 41)).toBeInViewport({ ratio: 1 });
+	await grid.evaluate((el) => {
+		el.scrollTop = el.scrollHeight / 2;
+	});
+	// Row after row, none left out.
+	await expect
+		.poll(async () => {
+			const there = (await grid.getByRole('gridcell').allTextContents()).map(Number);
+			const middle = Math.abs(there[0] - n / 2) < 1000;
+			return middle && there.every((v, i) => v === there[0] + i);
+		})
+		.toBe(true);
+});
+
+test('a number that could be two is said, and turned round with a word', async ({ page }, info) => {
+	await open(page, 'a.csv', Buffer.from('Name,Share\nA,1.234\nB,900\nC,2\n'), 'text/csv');
+	const names = page.getByRole('grid').locator('[role=gridcell][aria-colindex="2"]');
+	await page.getByRole('columnheader', { name: 'Share' }).getByRole('button').click();
+	await expect(names).toHaveText(['A', 'C', 'B']);
+	await expect(page.getByText('“1.234” could be 1 point 234 or 1234. Sorted as 1 point 234.')).toBeVisible();
+	await shot(page, info, 'table-doubt');
+	await page.getByRole('button', { name: 'Sort as 1234' }).click();
+	await expect(names).toHaveText(['C', 'B', 'A']);
+	await expect(page.getByRole('button', { name: 'Sort as 1 point 234' })).toBeVisible();
 });
 
 test('a list of a hundred thousand is drawn in parts', async ({ page }) => {

@@ -48,4 +48,17 @@ with a few files of your own.
     window answers all the time. Jump to its end with End. Select everything with Ctrl+A
     in the text and copy it into an editor: nothing is missing.
 13. **Excel.** Open your largest workbook. While it opens you can go on working in another
-    pane. Look at another sheet, and at "Show more" when a sheet has over 2,000 rows.
+    pane.
+
+## Tables
+
+14. **From Excel.** In Excel, save a sheet with some `ü` or `é` in it as "CSV (Comma
+    delimited)", not the UTF-8 one, and open it here. The letters are right, and each value is
+    in a column of its own, also where your Windows writes `;` between them.
+15. **Order.** Press the heading of a column of amounts: once for the smallest first, again for
+    the largest. Empty cells are last both times. "Back to the file's order" undoes it. If it
+    says that a number could be two, turn it round with the button beside it.
+16. **Filter.** Ctrl+F in the table, then a name. Two words find rows that have both.
+17. **Copy.** Drag over some cells (or Shift and the arrows), Ctrl+C, and paste into Excel:
+    each value is in its own cell.
+18. **Unchanged.** After all that, the file's date and size in Explorer are what they were.

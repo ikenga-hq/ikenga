@@ -684,7 +684,7 @@ describe('EditableTextFrame — bytes that turn uneditable while open', () => {
 		// Back in View, showing the lossy text for display only.
 		await waitFor(() => expect(screen.queryByLabelText('File source')).toBeNull());
 		expect(ed.isConnected).toBe(false);
-		expect(screen.getByTestId('view').textContent).toBe('caf�\n');
+		expect(screen.getByTestId('view').textContent).toBe('café\n');
 		const edit = screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement;
 		expect(edit.disabled).toBe(true);
 		expect(screen.getByText(/not valid UTF-8/)).toBeTruthy();
@@ -1045,7 +1045,7 @@ describe('EditableTextFrame — Cancel / Discard reload the file', () => {
 		fireEvent.click(button('Cancel'));
 		await waitFor(() => expect(button('Edit').disabled).toBe(true));
 		expect(screen.getByText(/not valid UTF-8/)).toBeTruthy();
-		expect(screen.getByTestId('view').textContent).toBe('caf�\n');
+		expect(screen.getByTestId('view').textContent).toBe('café\n');
 		expect(fsWriteText).not.toHaveBeenCalled();
 		expect(Array.from(h.disk.get('/w/c.txt') ?? [])).toEqual(Array.from(LATIN1));
 	});
