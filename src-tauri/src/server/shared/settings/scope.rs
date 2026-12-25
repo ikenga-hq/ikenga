@@ -387,11 +387,12 @@ fn recovery_path(path: &Path) -> Option<PathBuf> {
     Some(parent.join(format!(".{name}.recovery")))
 }
 
-/// Whether `path`, a file or folder `up` steps below a project's or the person's own folder,
-/// is on another computer than that. Nothing of it is asked for then.
+/// Whether `path`, a file or folder `up` steps below a project's folder, is on another
+/// computer than that. Nothing of it is asked for then. In the person's home it is
+/// [`reject_link_path`] that has the say, as on every system.
 pub(crate) fn is_elsewhere(path: &Path, up: usize) -> bool {
     let own = path.ancestors().nth(up);
-    own.is_some_and(|own| crate::server::shared::win_path::leaves(path, own))
+    own.is_some_and(|own| crate::server::shared::win_path::leaves_project(path, own))
 }
 
 fn recover_orphan_backup(path: &Path, kind: IkengaDocument) -> Result<(), String> {

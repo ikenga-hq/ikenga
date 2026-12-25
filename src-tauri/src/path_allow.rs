@@ -150,11 +150,11 @@ pub(crate) fn link_at(abs: &Path) -> Result<Option<PathBuf>> {
     let (Some(parent), Some(name)) = (abs.parent(), abs.file_name()) else {
         return Ok(None);
     };
+    // The link itself may lead anywhere. The way to it may not, and looking goes that way.
+    stays(parent)?;
     if !std::fs::symlink_metadata(&abs).is_ok_and(|m| m.file_type().is_symlink()) {
         return Ok(None);
     }
-    // The link itself may lead anywhere. The way to it may not.
-    stays(parent)?;
     let parent = parent.canonicalize()?;
     let name = own_name(&parent, name)?;
     Ok(Some(parent.join(name)))
