@@ -56,13 +56,22 @@ fn repository_of(at: &Path) -> Option<Option<PathBuf>> {
     if leads_away(&git, at) {
         return Some(None);
     }
-    if m.is_dir() {
-        return Some(Some(git));
-    }
-    let text = super::git::read_regular_capped(&git, 8192).ok()?;
-    let text = String::from_utf8_lossy(&text);
-    let to = at.join(text.strip_prefix("gitdir:")?.trim());
-    Some((!leads_away(&to, at)).then_some(to))
+    let to = if m.is_dir() {
+        git
+    } else {
+        let text = super::git::read_regular_capped(&git, 8192).ok()?;
+        let text = String::from_utf8_lossy(&text);
+        at.join(text.strip_prefix("gitdir:")?.trim())
+    };
+    // For a submodule git reads its branch as well, which can be in a third place.
+    let away = |p: &Path| leads_away(p, at);
+    let common = |to: &Path| {
+        super::git::read_regular_capped(&to.join("commondir"), 8192)
+            .is_ok_and(|c| away(&to.join(String::from_utf8_lossy(&c).trim())))
+    };
+    let parts = ["HEAD", "commondir", "refs", "packed-refs", "objects"];
+    let all_here = !away(&to) && !parts.iter().any(|p| away(&to.join(p))) && !common(&to);
+    Some(all_here.then_some(to))
 }
 
 fn is_repository(at: &Path) -> bool {

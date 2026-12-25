@@ -408,6 +408,10 @@ mod windows {
             f.seen().await,
             [("inner/".into(), "repository", None, None)]
         );
+        std::fs::remove_file(f.path("inner/.git")).unwrap();
+        f.write("inner/.git/HEAD", "ref: refs/heads/x\n");
+        f.write("inner/.git/commondir", "//127.0.0.1/none/x\n");
+        assert_eq!(f.seen().await, [("inner/".into(), "repository", None, None)]);
         std::fs::remove_file(f.path("was-file")).unwrap();
         f.write("was-file/.git", "gitdir: //127.0.0.1/none/x\n");
         let e = view(&f.place).await.unwrap_err();
