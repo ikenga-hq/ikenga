@@ -152,7 +152,7 @@ impl WindowRegistry {
         }
 
         let builder =
-            WebviewWindowBuilder::new(app, &desc.label, WebviewUrl::External(url.clone()))
+            WebviewWindowBuilder::new(app, &desc.label, WebviewUrl::External(super::messages::made_with(&url)))
                 .title("Ikenga")
                 .inner_size(960.0, 700.0)
                 .min_inner_size(480.0, 360.0)
@@ -162,6 +162,8 @@ impl WindowRegistry {
             .build()
             .map_err(|e| anyhow!("build window '{}': {e}", desc.label))?;
         super::stay::stays_built(&window, &url);
+        super::messages::shows(&window, &url)
+            .map_err(|e| anyhow!("show window '{}': {e}", desc.label))?;
 
         self.inner
             .write()

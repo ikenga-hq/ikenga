@@ -12,6 +12,7 @@
 
 pub mod descriptor;
 pub mod events;
+pub mod messages;
 pub mod own_port;
 pub mod registry;
 pub mod stay;

@@ -759,7 +759,7 @@ pub fn run() {
             let builder = tauri::WebviewWindowBuilder::new(
                 app.handle(),
                 "main",
-                tauri::WebviewUrl::External(url.clone()),
+                tauri::WebviewUrl::External(window::messages::made_with(&url)),
             )
             .title("Ikenga")
             .inner_size(1280.0, 800.0)
@@ -800,6 +800,7 @@ pub fn run() {
                 .hidden_title(true);
             let main_win = window::stay::stays(builder, app.handle(), &url).build()?;
             window::stay::stays_built(&main_win, &url);
+            window::messages::shows(&main_win, &url)?;
             let _ = main_win.show();
             let _ = main_win.set_focus();
             let kernel = Arc::new(pkg::Kernel::new(
