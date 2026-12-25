@@ -28,5 +28,10 @@ before a release. On Windows:
     `python -m http.server 47821 --bind 127.0.0.1` (or keep an older Ikenga open), then start
     Ikenga. It takes another port and works: the file tree fills, a terminal answers, and a pane
     can be moved to a new window.
+12. **Pages inside Ikenga.** Open `docs/testing/frame-check/dist/frame-check.html` in Ikenga (type
+    its whole path into a pane's address bar) and wait ten seconds. It says "Good: refused". If it says "Not
+    good", or Ikenga's window becomes small by itself, copy its lines and stop there.
+13. **The same as a package.** In Ngwa, install from the folder `docs/testing/frame-check`, open
+    the package "Frame check", and look for the same answer. Then remove the package.
 
 If Ikenga's window ever shows a web page, note what you pressed and the web address.
