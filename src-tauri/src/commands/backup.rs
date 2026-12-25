@@ -607,9 +607,7 @@ pub fn apply_staged_secrets<R: tauri::Runtime>(app: &AppHandle<R>) {
 /// in place. Returns a list of `PathWarning`s for paths outside `<home>`
 /// (left untouched). `home` is canonical (no trailing slash).
 async fn tokenize_snapshot_paths(snapshot: &Path, home: &str) -> Result<Vec<PathWarning>, String> {
-    let home = home.trim_end_matches('/').to_string();
-    let url = format!("sqlite://{}?mode=rwc", snapshot.display());
-    let pool = sqlx::SqlitePool::connect(&url)
+    let pool = sqlx::SqlitePool::connect_with(shared::db_at(snapshot, false))
         .await
         .map_err(|e| format!("open snapshot for tokenize: {e}"))?;
 
@@ -647,7 +645,7 @@ async fn tokenize_snapshot_paths(snapshot: &Path, home: &str) -> Result<Vec<Path
         };
 
         for (rowid, value) in rows {
-            if let Some(rest) = strip_home_prefix(&value, &home) {
+            if let Some(rest) = shared::under_home(&value, home) {
                 let new_value = format!("{HOME_TOKEN}{rest}");
                 let upd_sql = format!(
                     "UPDATE \"{t}\" SET \"{c}\" = ? WHERE rowid = ?",
@@ -726,8 +724,7 @@ pub fn apply_staged_path_rewrites<R: tauri::Runtime>(app: &AppHandle<R>) {
     let from_token_log = from_token.clone();
     let to_home_log = to_home.clone();
     let result: Result<usize, String> = tauri::async_runtime::block_on(async move {
-        let url = format!("sqlite://{}?mode=rwc", live_db.display());
-        let pool = sqlx::SqlitePool::connect(&url)
+        let pool = sqlx::SqlitePool::connect_with(shared::db_at(&live_db, false))
             .await
             .map_err(|e| format!("open live db: {e}"))?;
         let mut total: usize = 0;
@@ -736,11 +733,12 @@ pub fn apply_staged_path_rewrites<R: tauri::Runtime>(app: &AppHandle<R>) {
             // REPLACE only at the start of the string, since SQLite's REPLACE
             // is global — guard with a substr prefix match.
             let upd_sql = format!(
-                "UPDATE \"{t}\" SET \"{c}\" = ? || substr(\"{c}\", {n}) \
+                "UPDATE \"{t}\" SET \"{c}\" = ? || {rest} \
                  WHERE substr(\"{c}\", 1, {n}-1) = ? AND ({w})",
                 t = col.table,
                 c = col.column,
                 n = from_token.len() + 1,
+                rest = shared::after_token(col.column, &from_token, &to_home),
                 w = where_filter,
             );
             match sqlx::query(&upd_sql)
@@ -768,20 +766,6 @@ pub fn apply_staged_path_rewrites<R: tauri::Runtime>(app: &AppHandle<R>) {
             let _ = fs::remove_file(staged_dir.join(MARKER_NAME));
         }
         Err(e) => log::error!("[backup] path rewrite failed: {e}"),
-    }
-}
-
-fn strip_home_prefix<'a>(value: &'a str, home: &str) -> Option<&'a str> {
-    let bytes = value.as_bytes();
-    let hb = home.as_bytes();
-    if bytes.len() < hb.len() || &bytes[..hb.len()] != hb {
-        return None;
-    }
-    // Match `home` itself, or `home/...` — not `home_other_dir`.
-    match bytes.get(hb.len()) {
-        None => Some(""),
-        Some(&b'/') => Some(&value[hb.len()..]),
-        _ => None,
     }
 }
 
@@ -1096,8 +1080,7 @@ pub async fn db_import_ndjson(
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
 async fn vacuum_into(src: &Path, dest: &Path) -> Result<(), String> {
-    let url = format!("sqlite://{}?mode=ro", src.display());
-    let pool = sqlx::SqlitePool::connect(&url)
+    let pool = sqlx::SqlitePool::connect_with(shared::db_at(src, true))
         .await
         .map_err(|e| format!("open source db: {e}"))?;
     let stmt = format!(
@@ -1113,8 +1096,7 @@ async fn vacuum_into(src: &Path, dest: &Path) -> Result<(), String> {
 }
 
 async fn read_installed_pkgs(db_path: &Path) -> Result<Vec<PkgEntry>, String> {
-    let url = format!("sqlite://{}?mode=ro", db_path.display());
-    let pool = sqlx::SqlitePool::connect(&url)
+    let pool = sqlx::SqlitePool::connect_with(shared::db_at(db_path, true))
         .await
         .map_err(|e| format!("open snapshot: {e}"))?;
     // Tolerate missing table (older db that hasn't run 0007 yet).
