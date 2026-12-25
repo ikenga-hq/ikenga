@@ -72,3 +72,13 @@ with a few files of your own.
 21. **A locked one.** Save a PDF with a password (Word: Save as, PDF, Options, Encrypt). It asks
     in its place, says when the word is wrong, and asks again the next time you open it.
 22. **A scan.** Open a scanned document. The pages show; searching says that they are pictures.
+
+## JSON, pictures and Word
+
+23. **JSON.** Edit a `.json` file, take out a comma at the end of a line and save. It isn't saved, and
+    it says which line needs the comma. "Go to line" goes there. Put it back: it saves.
+24. **A Windows path in JSON.** Write `"C:\Work"` as a value and save: it says that JSON needs two backslashes there.
+25. **Settings.** Edit a `tsconfig.json` with a comment in it and save: that works.
+26. **A picture.** Open a large photo: all of it shows. Ctrl and the wheel make it larger where the
+    pointer is, and Ikenga itself keeps its size. Drag it to each corner. A double click shows all of it again.
+27. **Word.** Open a document with a table of contents and press an entry: it goes to that heading.

@@ -5,7 +5,7 @@
 import { useEditingStore } from '@/lib/editing/editing-store';
 import { fsRead, fsWriteText } from '@/lib/tauri-cmd';
 import { classifyReread, encodeForSave } from './text-document';
-import type { Validator } from './validate';
+import { asSentence, type Validator } from './validate';
 
 export const CHANGED_ON_DISK = 'It changed on disk since. Open it to choose which version to keep.';
 
@@ -49,7 +49,7 @@ export async function saveSession(key: string): Promise<string | null> {
 	const stash = s.stash;
 	if (!stash) return null;
 	const checked = await validators.get(key)?.(stash.draft);
-	if (checked && !checked.ok) return checked.message;
+	if (checked && !checked.ok) return asSentence(checked.message);
 	let bytes: Uint8Array;
 	let print: string | undefined;
 	try {

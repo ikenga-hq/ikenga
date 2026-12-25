@@ -2,7 +2,7 @@
 
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { crc32 } from 'node:zlib';
+import { crc32, deflateSync } from 'node:zlib';
 import { expect, type Page, type TestInfo, test } from '@playwright/test';
 import * as XLSX from 'xlsx';
 import {
@@ -428,8 +428,12 @@ test('settings with comments are shown as text, and a JSON tree isn’t made up'
 	const file = '{\n  // for the tests\n  "strict": true,\n}\n';
 	await open(page, 'tsconfig.json', Buffer.from(file), 'application/json');
 	const doc = page.getByRole('main');
-	await expect(doc).toContainText('Shown as text: it isn’t plain JSON.');
+	await expect(doc).toContainText('Shown as text: it has comments, or a comma after the last one.');
 	await expect(doc).toContainText('// for the tests');
+	await open(page, 'broken.json', Buffer.from('{\n  "a": 1\n  "b": 2\n}\n'), 'application/json');
+	await expect(doc).toContainText('Shown as text: line 2 needs a comma at its end.');
+	await doc.getByRole('button', { name: 'Go to line 2' }).click();
+	await expect(doc.locator('[data-line="2"]')).toBeVisible();
 });
 
 test('text drawn anywhere else fetches no picture either', async ({ page }) => {
@@ -671,4 +675,137 @@ test('a scan in JPEG 2000 shows; what can’t be shown is said', async ({ page }
 	await expect(page.locator('.textLayer')).toContainText('plain', { timeout: 30_000 });
 	await expect(lost).toHaveCount(0);
 	await expect(page.getByText('Some characters may be wrong.')).toHaveCount(0);
+});
+
+test('JSON that isn’t right is not saved, and says which line needs what', async ({ page }, info) => {
+	const file = '{\n  "name": "royalti-co",\n  "id": 12345678901234567890\n}\n';
+	await open(page, 'package.json', Buffer.from(file), 'application/json');
+	const main = page.getByRole('main');
+	// Every digit of it, though a browser's numbers have fewer.
+	await expect(main.getByText('12345678901234567890')).toBeVisible();
+	await main.getByRole('button', { name: 'Edit', exact: true }).click();
+	const editor = page.locator('.cm-content');
+	await editor.click();
+	await page.keyboard.press('Control+a');
+	await page.keyboard.insertText('{\n  "name": "royalti-co"\n  "private": true\n}\n');
+	await page.keyboard.press('Control+s');
+	const banner = main.getByRole('alert').filter({ hasText: 'Not saved' });
+	await expect(banner).toContainText('Not saved: line 2 needs a comma at its end');
+	await expect(banner).toContainText('This file has to be valid JSON.');
+	await shot(page, info, 'json-not-saved');
+	await banner.getByRole('button', { name: 'Go to line 2' }).click();
+	await page.keyboard.press('End');
+	await page.keyboard.type(',');
+	await page.keyboard.press('Control+s');
+	await expect(banner).toHaveCount(0);
+	const written = async () => (await invokedCommands(page)).filter((c) => c.cmd.startsWith('fs_write'));
+	await expect.poll(written).toHaveLength(1);
+	const { bytes } = (await written())[0].args as { bytes: number[] };
+	expect(JSON.parse(Buffer.from(bytes).toString())).toEqual({ name: 'royalti-co', private: true });
+});
+
+/** Black, with a white dot at `dot`. */
+function png(w: number, h: number, dot: [number, number]): Buffer {
+	const raw = Buffer.alloc((w * 3 + 1) * h);
+	for (let y = -2; y <= 2; y++) {
+		for (let x = -2; x <= 2; x++) raw.fill(255, (dot[1] + y) * (w * 3 + 1) + 1 + (dot[0] + x) * 3, (dot[1] + y) * (w * 3 + 1) + 4 + (dot[0] + x) * 3);
+	}
+	const chunk = (type: string, data: Buffer) => {
+		const body = Buffer.concat([Buffer.from(type), data]);
+		const out = Buffer.alloc(body.length + 8);
+		out.writeUInt32BE(data.length, 0);
+		body.copy(out, 4);
+		out.writeUInt32BE(crc32(body), body.length + 4);
+		return out;
+	};
+	const head = Buffer.alloc(13);
+	head.writeUInt32BE(w, 0);
+	head.writeUInt32BE(h, 4);
+	head.set([8, 2, 0, 0, 0], 8);
+	return Buffer.concat([
+		Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+		chunk('IHDR', head),
+		chunk('IDAT', deflateSync(raw)),
+		chunk('IEND', Buffer.alloc(0)),
+	]);
+}
+
+test('a picture fits, grows at the pointer, and is moved to its edges', async ({ page }, info) => {
+	const bytes = png(3000, 2000, [2990, 1990]);
+	await open(page, 'chart.png', bytes, 'image/png');
+	const box = page.getByRole('region', { name: 'Picture' });
+	const img = box.getByRole('img', { name: 'chart.png' });
+	const main = page.getByRole('main');
+	await expect(main.getByText(/^PNG, 3000 × 2000, \d/)).toBeVisible();
+	const room = async () => {
+		const [b, i] = [await box.boundingBox(), await img.boundingBox()];
+		if (!b || !i) throw new Error('not there');
+		return { left: i.x - b.x, top: i.y - b.y, right: b.x + b.width - i.x - i.width, bottom: b.y + b.height - i.y - i.height, w: i.width, b };
+	};
+	// All of it, in the middle.
+	const all = await room();
+	for (const side of [all.left, all.top, all.right, all.bottom]) expect(side).toBeGreaterThan(20);
+	expect(Math.abs(all.left - all.right)).toBeLessThan(2);
+	await shot(page, info, 'picture');
+
+	await box.press('1');
+	await expect(main.getByText('100%')).toBeVisible();
+	expect((await room()).w).toBeCloseTo(3000, 0);
+	// To its last corner, and no further.
+	await box.evaluate((el) => el.scrollTo(1e6, 1e6));
+	const end = await room();
+	for (const side of [end.right, end.bottom]) {
+		expect(side).toBeGreaterThanOrEqual(0);
+		expect(side).toBeLessThan(60);
+	}
+	const { x, y } = all.b;
+	await page.mouse.move(x + 200, y + 200);
+	await page.mouse.down();
+	await page.mouse.move(x + 260, y + 230, { steps: 4 });
+	await page.mouse.up();
+	const moved = await room();
+	expect(moved.left - end.left).toBeCloseTo(60, 0);
+	expect(moved.top - end.top).toBeCloseTo(30, 0);
+
+	// The spot under the pointer stays under it.
+	const under = async () => {
+		const i = await img.boundingBox();
+		return i ? (x + 200 - i.x) / i.width : 0;
+	};
+	const before = await under();
+	await page.mouse.move(x + 200, y + 200);
+	await page.keyboard.down('Control');
+	await page.mouse.wheel(0, -120);
+	await page.keyboard.up('Control');
+	await expect(main.getByText('150%')).toBeVisible();
+	expect(await under()).toBeCloseTo(before, 2);
+	await main.getByRole('button', { name: 'Show all of it' }).click();
+	expect((await room()).w).toBeCloseTo(all.w, 0);
+});
+
+test('a jump inside a Word document goes there, and Ikenga stays where it is', async ({ page }) => {
+	const pkg = 'http://schemas.openxmlformats.org/package/2006';
+	const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+	const word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+	const p = (t: string) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`;
+	const doc = zip({
+		'[Content_Types].xml': `<Types xmlns="${pkg}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+		'_rels/.rels': `<Relationships xmlns="${pkg}/relationships"><Relationship Id="r" Type="${rel}/officeDocument" Target="word/document.xml"/></Relationships>`,
+		'word/document.xml': `<w:document xmlns:w="${word}"><w:body><w:p><w:hyperlink w:anchor="terms"><w:r><w:t>To the terms</w:t></w:r></w:hyperlink></w:p>${p('filler').repeat(80)}<w:p><w:bookmarkStart w:id="1" w:name="terms"/><w:r><w:t>The terms</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>${p('filler').repeat(80)}</w:body></w:document>`,
+	});
+	await open(page, 'a.docx', doc, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+	const here = page.url();
+	const link = page.getByRole('link', { name: 'To the terms' });
+	await expect(link).toBeVisible({ timeout: 30_000 });
+	const terms = page.getByText('The terms', { exact: true });
+	await expect(terms).not.toBeInViewport();
+	await link.press('Enter');
+	await expect(terms).toBeInViewport();
+	await page.locator('[data-state="docx-ready"]').evaluate((el) => el.scrollTo(0, 0));
+	await link.click({ button: 'middle' });
+	await expect(terms).not.toBeInViewport();
+	await link.click();
+	await expect(terms).toBeInViewport();
+	expect(page.url()).toBe(here);
+	expect(page.context().pages()).toHaveLength(1);
 });

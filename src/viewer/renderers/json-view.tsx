@@ -9,6 +9,7 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { EditableTextFrame } from '../editing/editable-text-frame';
+import { type JsonProblem, jsonProblem, LongNumber, parseJson } from '../lib/json-problem';
 import { WithText } from '../lib/with-text';
 
 interface JsonViewProps {
@@ -32,49 +33,77 @@ export function JsonView({ path, editable = false, paneId, line, col }: JsonView
 				paneId={paneId}
 				line={line}
 				col={col}
-				renderView={(text) => <JsonTree path={path} text={text} />}
+				renderView={(text) => <JsonTree key={line} path={path} text={text} line={line} />}
 			/>
 		);
 	}
-	return <JsonReadOnly path={path} />;
+	return (
+		<WithText path={path}>
+			{(text) => <JsonTree key={line} path={path} text={text} line={line} />}
+		</WithText>
+	);
 }
 
-function JsonReadOnly({ path }: { path: string }) {
-	return <WithText path={path}>{(text) => <JsonTree path={path} text={text} />}</WithText>;
-}
-
-/** The collapsible tree for a JSON document's text. */
-export function JsonTree({ path, text }: { path: string; text: string }) {
-	const parsed = useMemo((): { ok: true; value: unknown } | { ok: false; message: string } => {
+/** The collapsible tree for a JSON document's text; the text itself where a line of it
+ *  is asked for (from a search), and where it is no JSON. */
+export function JsonTree({ path, text, line }: { path: string; text: string; line?: number }) {
+	const [asText, setAsText] = useState(line !== undefined);
+	const [at, setAt] = useState(line);
+	const parsed = useMemo((): { value: unknown } | { problem: JsonProblem | null; settings: boolean } => {
 		try {
-			return { ok: true, value: JSON.parse(text) };
-		} catch (err) {
-			return { ok: false, message: err instanceof Error ? err.message : String(err) };
+			return { value: parseJson(text) };
+		} catch {
+			// Comments and a last comma are fine in many a settings file; only a tree has no
+			// place for them.
+			return { problem: jsonProblem(text), settings: jsonProblem(text, { relaxed: true }) === null };
 		}
 	}, [text]);
 
-	if (!parsed.ok) {
-		// Comments, a comma too many: many a settings file. There is still its text.
+	if ('value' in parsed && !asText) {
 		return (
-			<div className="flex h-full flex-col">
-				<p
-					role="status"
-					className="shrink-0 border-b border-border bg-[var(--bg-surface)] px-4 py-1.5 text-[13px] text-foreground [overflow-wrap:anywhere]"
-				>
-					Shown as text: it isn’t plain JSON.{' '}
-					<span className="text-muted-foreground">{parsed.message}</span>
-				</p>
-				<div className="min-h-0 flex-1">
-					<Suspense fallback={null}>
-						<CodeBody path={path} text={text} />
-					</Suspense>
-				</div>
+			<div className="h-full overflow-auto px-2 py-2 font-mono text-xs">
+				<JsonNode label={null} value={parsed.value} depth={0} />
 			</div>
 		);
 	}
+	const settings = 'settings' in parsed && parsed.settings;
+	const problem = 'problem' in parsed && !settings ? parsed.problem : null;
+	const quiet =
+		'rounded-[var(--radius-sm)] text-foreground underline underline-offset-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring';
 	return (
-		<div className="h-full overflow-auto px-2 py-2 font-mono text-xs">
-			<JsonNode label={null} value={parsed.value} depth={0} />
+		<div className="flex h-full flex-col">
+			<p
+				role="status"
+				className="flex shrink-0 flex-wrap items-baseline gap-x-3 border-b border-border bg-[var(--bg-surface)] px-4 py-1.5 text-[13px] text-foreground [overflow-wrap:anywhere]"
+			>
+				{'value' in parsed ? (
+					<>
+						Shown as text.
+						<button type="button" className={quiet} onClick={() => setAsText(false)}>
+							Show as a tree
+						</button>
+					</>
+				) : (
+					<>
+						<span>
+							Shown as text:{' '}
+							{problem?.says ??
+								(settings ? 'it has comments, or a comma after the last one' : 'it isn’t plain JSON')}
+							.
+						</span>
+						{problem && (
+							<button type="button" className={quiet} onClick={() => setAt(problem.line)}>
+								Go to line {problem.line}
+							</button>
+						)}
+					</>
+				)}
+			</p>
+			<div className="min-h-0 flex-1">
+				<Suspense fallback={null}>
+					<CodeBody path={path} text={text} line={at} />
+				</Suspense>
+			</div>
 		</div>
 	);
 }
@@ -101,7 +130,8 @@ function JsonNode({
 	depth: number;
 }) {
 	const isArr = Array.isArray(value);
-	const isObj = !isArr && value !== null && typeof value === 'object';
+	const isObj =
+		!isArr && value !== null && typeof value === 'object' && !(value instanceof LongNumber);
 	const [open, setOpen] = useState(depth < 1);
 	const [shown, setShown] = useState(AT_ONCE);
 
@@ -171,6 +201,7 @@ function Leaf({ value }: { value: unknown }) {
 	if (value === null) return <span style={BOOL_COLOR}>null</span>;
 	if (typeof value === 'string') return <span style={STRING_COLOR}>"{value}"</span>;
 	if (typeof value === 'number') return <span style={NUMBER_COLOR}>{value}</span>;
+	if (value instanceof LongNumber) return <span style={NUMBER_COLOR}>{value.text}</span>;
 	if (typeof value === 'boolean') return <span style={BOOL_COLOR}>{String(value)}</span>;
 	return <span>{String(value)}</span>;
 }

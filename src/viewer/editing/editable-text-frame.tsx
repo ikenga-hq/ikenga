@@ -22,6 +22,7 @@ import { AlertCircle, Lock } from 'lucide-react';
 import { CodeEditor, type CodeEditorHandle } from '@ikenga/ui-lib';
 import { focusMarkerProps } from '@/lib/keymap/context-keys';
 import { useCommands } from '@/lib/keymap/dispatcher';
+import { PanelButton } from '@/components/ui/panel-button';
 import { allowFetch } from '@/lib/tauri-cmd';
 import { FileProblem } from '../chrome/file-problem';
 import { Opening } from '../chrome/opening';
@@ -182,19 +183,26 @@ export function TextDocumentFrame({
 				<div
 					role="alert"
 					data-state="editor-invalid"
-					className="flex items-start gap-2 border-b border-destructive/40 bg-destructive/10 px-4 py-1.5 text-[11px] text-destructive"
+					className="flex shrink-0 items-start gap-3 border-b border-destructive/40 bg-destructive/10 px-4 py-2.5 text-[13px]"
 				>
-					<AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
-					<span className="min-w-0 break-words">{doc.validation.message} Not saved.</span>
-					{doc.validation.line !== undefined && (
-						<button
-							type="button"
-							onClick={() => jumpTo(doc.validation?.line ?? 1, doc.validation?.col)}
-							className="shrink-0 rounded px-1.5 font-medium underline-offset-2 hover:underline"
-						>
-							Go to line {doc.validation.line}
-						</button>
-					)}
+					<AlertCircle aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+					<div className="flex min-w-0 flex-col items-start gap-1">
+						<p className="font-medium text-foreground [overflow-wrap:anywhere]">
+							Not saved: {doc.validation.message}
+						</p>
+						<p className="text-muted-foreground [overflow-wrap:anywhere]">
+							This file has to be valid {doc.validation.format}.
+							{doc.validation.detail && ` The check says: ${doc.validation.detail}`}
+						</p>
+						{doc.validation.line !== undefined && (
+							<PanelButton
+								kind="outline"
+								onClick={() => jumpTo(doc.validation?.line ?? 1, doc.validation?.col)}
+							>
+								Go to line {doc.validation.line}
+							</PanelButton>
+						)}
+					</div>
 				</div>
 			)}
 			{doc.saveState.kind === 'error' && (

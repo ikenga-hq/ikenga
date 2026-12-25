@@ -463,13 +463,13 @@ describe('EditableTextFrame — validation (F1)', () => {
 		const ed = await startEditing();
 		type(ed, '{"a": 1,}');
 		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		await screen.findByText(/Invalid JSON/);
+		await screen.findByText(/Not saved: line/);
 		expect(fsWriteText).not.toHaveBeenCalled();
 		// Fixing it lets the save through.
 		type(ed, '{"a": 2}');
 		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 		await waitFor(() => expect(fsWriteText).toHaveBeenCalledTimes(1));
-		expect(screen.queryByText(/Invalid JSON/)).toBeNull();
+		expect(screen.queryByText(/Not saved: line/)).toBeNull();
 	});
 
 	it('invalid YAML blocks the save and offers Go to line', async () => {
@@ -478,7 +478,7 @@ describe('EditableTextFrame — validation (F1)', () => {
 		const ed = await startEditing();
 		type(ed, 'a: 1\nb: [1, 2\nc: 3\n');
 		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		await screen.findByText(/Invalid YAML/);
+		await screen.findByText(/has to be valid YAML/);
 		expect(screen.getByRole('button', { name: /Go to line/ })).toBeTruthy();
 		expect(fsWriteText).not.toHaveBeenCalled();
 	});
@@ -489,7 +489,7 @@ describe('EditableTextFrame — validation (F1)', () => {
 		const ed = await startEditing();
 		type(ed, 'a = 1\nb = [1,\nc');
 		fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		await screen.findByText(/Invalid TOML/);
+		await screen.findByText(/has to be valid TOML/);
 		expect(fsWriteText).not.toHaveBeenCalled();
 	});
 

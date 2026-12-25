@@ -26,6 +26,15 @@ function ensureHook() {
 			if (!DATA_IMAGE.test(src)) node.remove();
 		}
 		if (node.tagName === 'A') {
+			const href = node.getAttribute('href') ?? '';
+			if (href.startsWith('#')) {
+				// A place in the document. As a link it would be one in Ikenga's own page.
+				node.removeAttribute('href');
+				node.setAttribute('data-jump', href.slice(1));
+				node.setAttribute('role', 'link');
+				node.setAttribute('tabindex', '0');
+				return;
+			}
 			node.setAttribute('rel', 'noopener noreferrer');
 			node.setAttribute('target', '_blank');
 		}
@@ -62,7 +71,7 @@ export async function docxToHtml(bytes: Uint8Array): Promise<string> {
 		bytes.byteOffset,
 		bytes.byteOffset + bytes.byteLength
 	) as ArrayBuffer;
-	const res = await mammoth.convertToHtml({ arrayBuffer: buf });
+	const res = await mammoth.convertToHtml({ arrayBuffer: buf }, { idPrefix: 'word-' });
 	return sanitizeDocxHtml(res.value);
 }
 
@@ -89,10 +98,30 @@ function Converted({ file }: { file: LoadedFile }) {
 	if (typeof html !== 'string') {
 		return <FileProblem path={file.path} problem={{ kind: 'broken', detail: html.why }} />;
 	}
+	/** To the heading, the note or the bookmark a link inside the document names. */
+	const jump = (from: EventTarget, page: HTMLElement): boolean => {
+		const link = from instanceof Element ? from.closest<HTMLElement>('a[data-jump]') : null;
+		if (!link) return false;
+		const to = page.querySelector<HTMLElement>(`#${CSS.escape(link.dataset.jump ?? '')}`);
+		if (to) {
+			to.scrollIntoView({ block: 'start' });
+			to.tabIndex = -1;
+			to.focus({ preventScroll: true });
+		}
+		return true;
+	};
 	return (
-		<div className="h-full overflow-auto" data-state="docx-ready">
+		// biome-ignore lint/a11y/noStaticElementInteractions: for the links inside
+		<div
+			className="h-full overflow-auto"
+			data-state="docx-ready"
+			onClick={(e) => jump(e.target, e.currentTarget)}
+			onKeyDown={(e) => {
+				if (e.key === 'Enter' && jump(e.target, e.currentTarget)) e.preventDefault();
+			}}
+		>
 			<div
-				className="mx-auto w-full max-w-[72ch] px-8 py-8 text-sm leading-relaxed text-foreground [&_a]:text-primary [&_a]:underline [&_h1]:mb-3 [&_h1]:mt-6 [&_h1]:text-2xl [&_h1]:font-semibold [&_h2]:mb-2 [&_h2]:mt-5 [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:mb-2 [&_h3]:mt-4 [&_h3]:text-lg [&_h3]:font-semibold [&_img]:my-3 [&_img]:max-w-full [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:my-3 [&_table]:my-4 [&_table]:border-collapse [&_td]:border [&_td]:border-border [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-border [&_th]:px-2 [&_th]:py-1 [&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-6"
+				className="mx-auto w-full max-w-[72ch] px-8 py-8 text-sm leading-relaxed text-foreground [&_a]:cursor-pointer [&_a]:text-primary [&_a]:underline [&_a:not([href]):not([data-jump])]:cursor-auto [&_a:not([href]):not([data-jump])]:text-inherit [&_a:not([href]):not([data-jump])]:no-underline [&_:focus]:outline-none [&_a:focus-visible]:outline [&_a:focus-visible]:outline-1 [&_h1]:mb-3 [&_h1]:mt-6 [&_h1]:text-2xl [&_h1]:font-semibold [&_h2]:mb-2 [&_h2]:mt-5 [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:mb-2 [&_h3]:mt-4 [&_h3]:text-lg [&_h3]:font-semibold [&_img]:my-3 [&_img]:max-w-full [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:my-3 [&_table]:my-4 [&_table]:border-collapse [&_td]:border [&_td]:border-border [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-border [&_th]:px-2 [&_th]:py-1 [&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-6"
 				// biome-ignore lint/security/noDangerouslySetInnerHtml: sanitised by DOMPurify above
 				dangerouslySetInnerHTML={{ __html: html }}
 			/>
