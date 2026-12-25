@@ -4675,7 +4675,7 @@ export interface BackupManifest {
 	hostname: string;
 	username: string;
 	path_mode: PathMode;
-	/** Export-time $HOME, present iff path_mode === "tokenized". */
+	/** The home folder it was made in. Older backups name it only with "tokenized". */
 	home_dir: string | null;
 	has_secrets: boolean;
 	pkg_count: number;
@@ -4710,12 +4710,41 @@ export interface ImportPreview {
 	size_bytes: number;
 	schema_action: SchemaAction;
 	pkgs: PkgEntry[];
+	/** The home folder here. */
+	to_home: string | null;
+	/** It names a home folder, and that is another one. */
+	other_home: boolean;
+	/** Null: the backup holds none. */
+	settings: SettingsPreview | null;
+	/** Allowed in the backup and not here. In the database, so it always comes back. */
+	allows: ({ kind: 'answers' } | { kind: 'package'; id: string })[];
+}
+
+export interface SettingsChange {
+	field: string;
+	from: unknown;
+	to: unknown;
+}
+
+export interface SettingsPreview {
+	/** `older`: read from the database of a backup without a settings file. */
+	source: 'file' | 'older';
+	changes: SettingsChange[];
+	/** In the backup and not on this computer (`what`), so today's choice stays. */
+	kept: { field: string; what: string }[];
+	/** They can't be read, so none come back. */
+	problem: string | null;
 }
 
 export interface ImportResult {
 	staged_at: string;
 	requires_restart: boolean;
 	secrets_staged: boolean;
+	settings_restored: boolean;
+	/** Where today's settings go. */
+	settings_aside: string | null;
+	/** The backup of what was here before. */
+	safety_copy: string | null;
 }
 
 export interface BackupExportOpts {
@@ -4741,12 +4770,20 @@ export async function backupExport(
 
 export async function backupImport(
 	srcPath: string,
-	opts: { dryRun: boolean; passphrase?: string }
+	opts: {
+		dryRun: boolean;
+		passphrase?: string;
+		/** Move what is in the backup's home folder to the one here. Unset: if it was made for that. */
+		moveHome?: boolean;
+		restoreSettings?: boolean;
+	}
 ): Promise<ImportPreview | ImportResult> {
 	return invoke('backup_import', {
 		srcPath,
 		dryRun: opts.dryRun,
 		passphrase: opts.passphrase ?? null,
+		moveHome: opts.moveHome ?? null,
+		restoreSettings: opts.restoreSettings ?? null,
 	});
 }
 
