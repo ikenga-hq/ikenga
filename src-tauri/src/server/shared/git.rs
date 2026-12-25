@@ -474,6 +474,8 @@ pub(crate) async fn run_fed(
     })
 }
 
+/// Only on Windows, see [`GitSandbox::outdated`].
+const PACKED: &str = "bad object: the branches were packed meanwhile";
 const ENDED_BY: &str = "git was ended by signal ";
 
 /// The work tree or the object store changed while git read it.
@@ -520,7 +522,7 @@ fn cut_short(e: &str) -> bool {
 
 /// What to say when reading again didn't help.
 pub(crate) fn gave_up(e: String) -> String {
-    if cut_short(&e) {
+    if cut_short(&e) || e == PACKED {
         "The files here keep changing. Try again in a moment.".into()
     } else {
         e
@@ -864,7 +866,7 @@ pub struct GitPaths {
     files: Vec<(String, Vec<u8>, Option<std::time::SystemTime>)>,
     /// `(name inside the sandbox, target)` symlinks to data git only reads:
     /// refs, packed-refs, shallow, info/exclude, objects/pack and the loose
-    /// fan-out directories.
+    /// fan-out directories. `packed-refs` and the fan-out ones may lead nowhere yet.
     links: Vec<(String, PathBuf)>,
     /// The repository's real object store, for the one writer of blobs
     /// (`changes`); a sandbox itself never sees it whole.
@@ -1003,8 +1005,12 @@ pub fn resolve_git_paths(
         ("info/exclude", common.join("info").join("exclude")),
         ("shallow", common.join("shallow")),
     ] {
-        if let Some(c) = checked_file(&p, may_read)? {
-            links.push((name.to_string(), c));
+        match checked_file(&p, may_read)? {
+            Some(c) => links.push((name.to_string(), c)),
+            // Git may pack the branches for the first time while it is read. Without
+            // this they would be gone, and the project without a commit.
+            None if name == "packed-refs" => links.push((name.to_string(), p)),
+            None => {}
         }
     }
 
@@ -1214,13 +1220,25 @@ impl GitSandbox {
         })
     }
 
+    /// `HEAD` is a commit from here on, wherever the branch goes meanwhile. The
+    /// branches don't matter to this sandbox any more, until it is refreshed.
+    pub(crate) fn pin(&mut self, commit: &str) -> Result<(), String> {
+        std::fs::write(self.dir.join("HEAD"), format!("{commit}\n"))
+            .map_err(|e| format!("pin HEAD: {e}"))?;
+        #[cfg(windows)]
+        {
+            self.packed = None;
+        }
+        Ok(())
+    }
+
     /// The branches were packed anew since they were copied, so one may be missing here.
     /// What git said in between isn't to be believed.
     pub(crate) fn outdated(&self) -> Result<(), String> {
         #[cfg(windows)]
         if let Some((at, was)) = &self.packed {
             if file_print(at) != *was {
-                return Err("bad object: the branches were packed meanwhile".into());
+                return Err(PACKED.into());
             }
         }
         Ok(())
@@ -1260,9 +1278,11 @@ fn populate_sandbox(dir: &Path, paths: &GitPaths, config: &str) -> Result<(), St
 }
 
 /// Bring an open sandbox up to where the repository is now: its `HEAD` and its
-/// index. The rest of a sandbox is links, settings that can wait, or told by
-/// [`GitSandbox::outdated`].
-pub(crate) fn refresh_sandbox(sandbox: &GitSandbox, paths: &GitPaths) -> Result<(), String> {
+/// index, and the packed branches where they are a copy. The rest of a sandbox is
+/// links, or settings that can wait.
+pub(crate) fn refresh_sandbox(sandbox: &mut GitSandbox, paths: &GitPaths) -> Result<(), String> {
+    #[cfg(windows)]
+    copy_packed(sandbox, paths)?;
     match std::fs::remove_file(sandbox.dir.join("index")) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("index: {e}")),
         _ => copy_files(&sandbox.dir, paths),
@@ -1305,18 +1325,13 @@ fn populate_sandbox(
     let links = super::git_private::links(&paths.objects)
         .map_err(|e| format!("sandbox links: {e}"))?;
     link(&links.dir, "objects")?;
-    let packed = paths.objects.with_file_name("packed-refs");
-    let mut was = String::new();
     for (name, target) in &paths.links {
-        if name.starts_with("objects/") {
+        if name.starts_with("objects/") || name == "packed-refs" {
             continue;
         }
         if name == "refs" {
             link(target, name)?;
             continue;
-        }
-        if name == "packed-refs" {
-            was = file_print(&packed);
         }
         let bytes = read_regular_capped(target, MAX_INDEX_BYTES)
             .map_err(|e| format!("read {name}: {e}"))?;
@@ -1326,8 +1341,28 @@ fn populate_sandbox(
         }
         std::fs::write(&at, bytes).map_err(|e| format!("write {name}: {e}"))?;
     }
-    sandbox.packed = Some((packed, was));
     sandbox._links = Some(links);
+    copy_packed(sandbox, paths)
+}
+
+/// The branches git keeps in one file, as they are now.
+#[cfg(windows)]
+fn copy_packed(sandbox: &mut GitSandbox, paths: &GitPaths) -> Result<(), String> {
+    let of = paths.objects.with_file_name("packed-refs");
+    let at = sandbox.dir.join("packed-refs");
+    let was = file_print(&of);
+    match read_regular_capped(&of, MAX_INDEX_BYTES) {
+        Ok(bytes) => {
+            std::fs::write(&at, bytes).map_err(|e| format!("write packed-refs: {e}"))?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if at.exists() {
+                std::fs::remove_file(&at).map_err(|e| format!("packed-refs: {e}"))?;
+            }
+        }
+        Err(e) => return Err(format!("read packed-refs: {e}")),
+    }
+    sandbox.packed = Some((of, was));
     Ok(())
 }
 

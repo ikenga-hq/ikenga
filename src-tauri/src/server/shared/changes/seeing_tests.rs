@@ -230,6 +230,21 @@ async fn reading_while_git_commits_and_packs_is_never_wrong() {
     assert!(busy.await.unwrap() > 1, "nothing went on meanwhile");
 }
 
+/// Until now each branch was a file of its own. When git packs them for the first time, it does
+/// so between finding the repository and reading it.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_first_packing_of_the_branches_loses_no_commit() {
+    let f = Fix::new(&[("a.txt", "a\n")]);
+    assert!(!f.path(".git/packed-refs").exists());
+    let pack = "GIT_DIR=.git GIT_COMMON_DIR=.git GIT_OBJECT_DIRECTORY=.git/objects \
+                git pack-refs --all && exec \"$@\"";
+    super::super::git::killed::around(&f.place.root, "status", pack, 1);
+    let v = f.view().await;
+    assert!(f.path(".git/packed-refs").exists() && !f.path(".git/refs/heads/main").exists());
+    assert!(v.head.is_some() && v.files.is_empty(), "{v:?}");
+}
+
 #[tokio::test]
 async fn a_files_history_and_a_commit_can_be_read() {
     let f = Fix::new(&[("old name.txt", TEN)]);
@@ -356,12 +371,12 @@ mod windows {
         let f = Fix::new(&[("a.txt", "a\n")]);
         let away = f.tmp.path().canonicalize().unwrap().join("away");
         std::fs::create_dir(&away).unwrap();
-        std::fs::write(away.join("secret.txt"), "secret\n").unwrap();
+        std::fs::write(away.join("secret.txt"), "hidden words\n").unwrap();
         super::super::super::junction::create(&away, &f.path("link")).unwrap();
+        // Git may or may not list what is in there. Its lines are never shown.
         for file in f.view().await.files {
-            assert!(file.parts.is_empty(), "{file:?}");
             let one = super::super::file(&f.place, &file.path).await.unwrap();
-            assert!(!format!("{one:?}").contains("secret\\n"));
+            assert!(!format!("{one:?}").contains("hidden"), "{one:?}");
         }
         assert!(away.join("secret.txt").exists());
     }
