@@ -20,6 +20,9 @@
 //! `manifest.json` to [`TOMBSTONE`] (the manifest is read-and-closed, never
 //! held open). A folder without `manifest.json` is invisible to discovery, so
 //! the pkg still does not resurrect; [`sweep`] finishes the move at next boot.
+//!
+//! **A folder that is a link** (someone keeps the package elsewhere and linked it in) is
+//! never written into: its files are theirs. The link is moved or taken away, no more.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -27,6 +30,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, Result};
 
 use super::source::InstallSource;
+use crate::server::shared::links::{is_link, remove_link};
 
 /// Prefix of the backup folder an uninstalled pkg is moved to.
 pub(crate) const BACKUP_PREFIX: &str = ".uninstalled-";
@@ -80,6 +84,8 @@ pub(crate) enum Retired {
     /// Folder couldn't be moved; `manifest.json` renamed to [`TOMBSTONE`]
     /// inside it. [`sweep`] retries the move at boot.
     Tombstoned,
+    /// It was a link, which is gone. What it led to is as it was.
+    Unlinked,
 }
 
 /// The discovery predicate shared by `Kernel::install_from_pkgs_dir`: a
@@ -163,6 +169,17 @@ pub(crate) fn retire(
     }
     let move_err = last_err.map(|e| e.to_string()).unwrap_or_default();
 
+    if is_link(install_path) {
+        return remove_link(install_path)
+            .map(|()| Retired::Unlinked)
+            .map_err(|e| {
+                anyhow!(
+                    "move the link {} to backup failed ({move_err}) and so did taking it away: {e}",
+                    install_path.display()
+                )
+            });
+    }
+
     let manifest = install_path.join("manifest.json");
     if !manifest.exists() {
         // Nothing discovery could pick up — already inert.
@@ -231,10 +248,19 @@ pub(crate) fn sweep(pkgs_dir: &Path, retention: Duration) {
         }
         let dest = backup_path(pkgs_dir, &name, now);
         match std::fs::rename(&path, &dest) {
-            Ok(()) => log::info!(
-                "[pkg_kernel] finished retiring uninstalled pkg dir {name} → {}",
-                dest.display()
-            ),
+            Ok(()) => {
+                log::info!(
+                    "[pkg_kernel] finished retiring uninstalled pkg dir {name} → {}",
+                    dest.display()
+                );
+                // An earlier version renamed the manifest inside what a link leads to.
+                if is_link(&dest) {
+                    match std::fs::rename(dest.join(TOMBSTONE), dest.join("manifest.json")) {
+                        Ok(()) => log::info!("[pkg_kernel] gave {name} its manifest back"),
+                        Err(e) => log::warn!("[pkg_kernel] manifest of {name}: {e}"),
+                    }
+                }
+            }
             Err(e) => log::warn!(
                 "[pkg_kernel] retiring tombstoned {} still failing (stays inert): {e}",
                 path.display()
@@ -398,6 +424,59 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let pkg = write_pkg(tmp.path(), "com.test.reg");
         assert_eq!(discovered(tmp.path()), vec![pkg]);
+    }
+
+    /// A package someone keeps elsewhere and linked in: `(pkgs, link, elsewhere)`.
+    #[cfg(unix)]
+    fn linked(tmp: &Path, name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let pkgs = tmp.join("pkgs");
+        std::fs::create_dir_all(&pkgs).unwrap();
+        let elsewhere = write_pkg(&tmp.join("work"), "com.test.mine");
+        let link = pkgs.join(name);
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        (pkgs, link, elsewhere)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_pkg_loses_its_link_and_nothing_else() {
+        let tmp = tempfile::tempdir().unwrap();
+        // So long that no backup of it can be named: the move fails every time.
+        let name = "n".repeat(245);
+        let (pkgs, link, elsewhere) = linked(tmp.path(), &name);
+        assert_eq!(retire(&pkgs, &link, &registry()).unwrap(), Retired::Unlinked);
+        assert!(!is_link(&link));
+        assert!(elsewhere.join("manifest.json").exists());
+        assert!(!elsewhere.join(TOMBSTONE).exists());
+        assert!(discovered(&pkgs).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_pkg_s_backup_is_the_link_and_goes_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (pkgs, link, elsewhere) = linked(tmp.path(), "com.test.mine");
+        let Retired::BackedUp(backup) = retire(&pkgs, &link, &registry()).unwrap() else {
+            panic!("expected BackedUp");
+        };
+        assert!(is_link(&backup));
+        std::thread::sleep(Duration::from_millis(5));
+        sweep(&pkgs, Duration::ZERO);
+        assert!(!is_link(&backup));
+        assert!(elsewhere.join("manifest.json").exists() && elsewhere.join("index.js").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_manifest_renamed_inside_a_linked_pkg_is_given_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (pkgs, link, elsewhere) = linked(tmp.path(), "com.test.mine");
+        std::fs::rename(elsewhere.join("manifest.json"), elsewhere.join(TOMBSTONE)).unwrap();
+        sweep(&pkgs, BACKUP_RETENTION);
+        assert!(!is_link(&link));
+        assert!(elsewhere.join("manifest.json").exists());
+        assert!(!elsewhere.join(TOMBSTONE).exists());
+        assert!(discovered(&pkgs).is_empty());
     }
 
     #[test]
