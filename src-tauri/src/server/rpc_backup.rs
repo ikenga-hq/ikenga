@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use super::rpc::RpcResponse;
 use super::rpc_local::{req_str, respond};
 use super::rpc_shell::targ;
-use super::shared::backups::{self, PathMode, MAX_BACKUP_SIZE_BYTES};
+use super::shared::backups::{self, ImportChoice, PathMode, MAX_BACKUP_SIZE_BYTES};
 use super::AppState;
 
 /// Helper to get the active database for the current daemon account.
@@ -159,8 +159,9 @@ pub(super) async fn backup_export(state: &AppState, args: &Value) -> RpcResponse
             &default_name,
         )?;
 
-        backups::export_backup_zip(data_dir, &dest, path_mode.unwrap_or_default(), return_bytes)
-            .await
+        let home = state.home.as_deref();
+        let mode = path_mode.unwrap_or_default();
+        backups::export_backup_zip(data_dir, home, &dest, mode, return_bytes).await
     }
     .await;
     respond("backup_export", r)
@@ -175,6 +176,12 @@ pub(super) async fn backup_import(state: &AppState, args: &Value) -> RpcResponse
         let dry_run: bool = targ::<Option<bool>>(args, &["dryRun", "dry_run"])?.unwrap_or(false);
         let src_path_raw: Option<String> = targ(args, &["srcPath", "src_path"])?;
         let bytes_base64: Option<String> = targ(args, &["bytesBase64", "bytes_base64"])?;
+        // Nobody looks at a list of changes here first, so the settings stay unless asked for.
+        let choice = ImportChoice {
+            move_home: targ(args, &["moveHome", "move_home"])?,
+            settings: targ::<Option<bool>>(args, &["restoreSettings", "restore_settings"])?
+                .unwrap_or(false),
+        };
 
         let zip_path = if let Some(ref b64) = bytes_base64 {
             use base64::Engine as _;
@@ -225,7 +232,15 @@ pub(super) async fn backup_import(state: &AppState, args: &Value) -> RpcResponse
             return Err("either `bytesBase64` or `srcPath` must be provided".to_string());
         };
 
-        let result = backups::import_backup_zip(data_dir, db, &zip_path, dry_run).await;
+        let result = backups::import_backup_zip(
+            data_dir,
+            state.home.as_deref(),
+            db,
+            &zip_path,
+            dry_run,
+            choice,
+        )
+        .await;
         // Clean up temporary upload file if it was written
         let staged_base = data_dir.join(backups::STAGED_DIR);
         if zip_path.starts_with(&staged_base) && zip_path.exists() {
@@ -330,7 +345,14 @@ pub(crate) async fn http_backup_export(
         .join(backups::BACKUPS_DIR)
         .join(format!("stream-{}.ikbak", uuid::Uuid::new_v4()));
 
-    if let Err(e) = backups::export_backup_zip(data_dir, &temp_dest, PathMode::Raw, false).await {
+    if let Err(e) = backups::export_backup_zip(
+        data_dir,
+        state.home.as_deref(),
+        &temp_dest,
+        PathMode::Raw,
+        false,
+    )
+    .await {
         return Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("export failed: {e}"),
@@ -406,7 +428,15 @@ pub(crate) async fn http_backup_import(
         ));
     }
 
-    let res = backups::import_backup_zip(data_dir, db, &temp_zip, false).await;
+    let res = backups::import_backup_zip(
+        data_dir,
+        state.home.as_deref(),
+        db,
+        &temp_zip,
+        false,
+        ImportChoice::default(),
+    )
+    .await;
     let _ = std::fs::remove_file(&temp_zip);
     let _ = std::fs::remove_dir(&staged_dir);
 
@@ -433,6 +463,7 @@ mod tests {
     struct TestDaemon {
         _tmp: tempfile::TempDir,
         data: PathBuf,
+        home: PathBuf,
         db: Arc<PaDb>,
         router: axum::Router,
     }
@@ -469,6 +500,7 @@ mod tests {
         TestDaemon {
             _tmp: tmp,
             data,
+            home,
             db,
             router,
         }
@@ -509,14 +541,14 @@ mod tests {
         res["error"].as_str().unwrap().to_string()
     }
 
-    /// Names in `data` that a finished import must not leave: the previous
-    /// db (`ikenga.db.prev*`) and any `staged-restore*` folder.
+    /// Names in `data` that a finished import must not leave: a database that is
+    /// still aside (`ikenga.db.replacing*`) and any `staged-restore*` folder.
     fn data_dir_leftovers(data: &Path) -> Vec<String> {
         let mut out: Vec<String> = std::fs::read_dir(data)
             .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with("ikenga.db.prev") || n.starts_with("staged-restore"))
+            .filter(|n| n.starts_with("ikenga.db.replacing") || n.starts_with("staged-restore"))
             .collect();
         out.sort();
         out
@@ -961,7 +993,7 @@ mod tests {
         )
         .await;
         assert!(
-            e.contains("rolled back to previous database"),
+            e.contains("all is as it was before") && e.contains("injected"),
             "expected rollback error message, got: {e}"
         );
 
@@ -1250,6 +1282,173 @@ mod tests {
         );
     }
 
+    fn write_settings(d: &TestDaemon, mode: &str) {
+        let dir = d.home.join(".ikenga");
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = json!({ "appearance": { "mode": mode } }).to_string();
+        std::fs::write(dir.join("settings.json"), text).unwrap();
+    }
+
+    fn settings(d: &TestDaemon) -> String {
+        std::fs::read_to_string(d.home.join(".ikenga/settings.json")).unwrap()
+    }
+
+    /// A restore on a server leaves the settings alone unless it is asked for them, keeps
+    /// what was there, and is no other account's business.
+    #[tokio::test]
+    async fn a_restore_brings_settings_only_if_asked_and_only_to_its_own_home() {
+        let (d, other) = (test_daemon(), test_daemon());
+        d.db.ensure_pool().await.unwrap();
+        other.db.ensure_pool().await.unwrap();
+        write_settings(&d, "light");
+        write_settings(&other, "dark");
+        let made = ok(&d.router, "backup_export", json!({})).await;
+        let file = made["bytesBase64"].as_str().or(made["bytes_base64"].as_str()).unwrap();
+        write_settings(&d, "system");
+
+        let look = json!({ "bytesBase64": file, "dryRun": true });
+        let look = ok(&d.router, "backup_import", look).await;
+        assert_eq!(look["settings"]["source"], "file");
+        assert_eq!(look["settings"]["changes"][0]["to"], "light", "{look}");
+        assert_eq!(look["other_home"], false);
+        assert!(settings(&d).contains("system"), "looking changes nothing");
+
+        let done = ok(&d.router, "backup_import", json!({ "bytesBase64": file })).await;
+        assert_eq!(done["settings_restored"], false);
+        assert!(settings(&d).contains("system"));
+        assert!(std::path::Path::new(done["safety_copy"].as_str().unwrap()).exists());
+
+        let args = json!({ "bytesBase64": file, "restoreSettings": true });
+        let done = ok(&d.router, "backup_import", args).await;
+        assert!(settings(&d).contains("light"));
+        let aside = done["settings_aside"].as_str().unwrap();
+        assert!(std::fs::read_to_string(aside).unwrap().contains("system"));
+        assert!(settings(&other).contains("dark"));
+
+        // Made in another home: said, and nothing left behind by looking.
+        let look = ok(
+            &other.router,
+            "backup_import",
+            json!({ "bytesBase64": file, "dryRun": true }),
+        )
+        .await;
+        assert_eq!(look["other_home"], true);
+        assert_eq!(data_dir_leftovers(&other.data), Vec::<String>::new());
+        let left: Vec<_> = std::fs::read_dir(&other.data)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.contains("preview") || n.contains(".tmp"))
+            .collect();
+        assert_eq!(left, Vec::<String>::new());
+    }
+
+    /// What is allowed in the database comes back with it, so it is said.
+    #[tokio::test]
+    async fn what_a_backup_allows_is_named() {
+        let (from, to) = (test_daemon(), test_daemon());
+        to.db.ensure_pool().await.unwrap();
+        let pool = from.db.ensure_pool().await.unwrap();
+        for sql in [
+            "INSERT INTO settings_kv (key, value, updated_at) VALUES ('permissions.answer_from_ikenga', 'true', 0)",
+            "INSERT INTO pkg_installed (id, version, ikenga_api, manifest_json, install_path, installed_at, enabled) VALUES ('com.x', '1', '1', '{}', '/x', 0, 1)",
+            "INSERT INTO pkg_permissions_granted (pkg_id, scope_kind, scope_value, granted_at, version, trust_state) VALUES ('com.x', 'trust', 'h', 0, '1', 'granted')",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        let made = ok(&from.router, "backup_export", json!({})).await;
+        let look = json!({ "bytesBase64": made["bytes_base64"], "dryRun": true });
+        let told = ok(&to.router, "backup_import", look.clone()).await;
+        assert_eq!(
+            told["allows"],
+            json!([{ "kind": "answers" }, { "kind": "package", "id": "com.x" }])
+        );
+        assert_eq!(ok(&from.router, "backup_import", look).await["allows"], json!([]));
+    }
+
+    /// Hooks and sessions go on writing while a restore is under way. Whoever is told "written"
+    /// has it in the database afterwards, and nobody finds an empty one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn whoever_writes_while_a_restore_fails_loses_nothing() {
+        let d = test_daemon();
+        d.db.ensure_pool().await.unwrap();
+        let _ = ok(&d.router, "backup_export", json!({ "destPath": "b.ikbak" })).await;
+        let fault = d
+            .data
+            .join(crate::server::shared::backups::TEST_POST_SWAP_FAULT_MARKER);
+        std::fs::write(&fault, b"").unwrap();
+        let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let so_far = Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let writers: Vec<_> = (0..4)
+            .map(|w| {
+                let (db, over, so_far) = (d.db.clone(), over.clone(), so_far.clone());
+                tokio::spawn(async move {
+                    let mut written = Vec::new();
+                    let mut n = 0;
+                    while !over.load(std::sync::atomic::Ordering::SeqCst) {
+                        n += 1;
+                        let id = format!("w{w}-{n}");
+                        let pool = db.ensure_pool().await.unwrap();
+                        let done = sqlx::query(
+                            "INSERT INTO projects (id, display_name, root_path, position, is_default, created_at) \
+                             VALUES (?, 'x', '/x', 1, 0, 1)",
+                        )
+                        .bind(&id)
+                        .execute(&pool)
+                        .await;
+                        match done {
+                            Ok(_) => {
+                                written.push(id);
+                                so_far.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            }
+                            // It was open a moment ago: a refusal, and the next try works.
+                            Err(sqlx::Error::PoolClosed) => {}
+                            Err(e) => panic!("{e}"),
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                    written
+                })
+            })
+            .collect();
+        // However busy the computer is: some were written between the restores.
+        for i in 1..=3 {
+            err(&d.router, "backup_import", json!({ "srcPath": "b.ikbak" })).await;
+            while so_far.load(std::sync::atomic::Ordering::SeqCst) < i * 5 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
+        over.store(true, std::sync::atomic::Ordering::SeqCst);
+        let pool = d.db.ensure_pool().await.unwrap();
+        let mut n = 0;
+        for w in writers {
+            for id in w.await.unwrap() {
+                n += 1;
+                let there: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id = ?")
+                    .bind(&id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                assert_eq!(there, 1, "{id} was written and is gone");
+            }
+        }
+        assert!(n >= 15, "only {n}");
+        assert_eq!(data_dir_leftovers(&d.data), Vec::<String>::new());
+
+        // And one that goes through keeps what was there.
+        std::fs::remove_file(&fault).unwrap();
+        let _ = ok(&d.router, "backup_import", json!({ "srcPath": "b.ikbak" })).await;
+        let before = d.data.join(crate::server::shared::backup_swap::BEFORE);
+        let opts = sqlx::sqlite::SqliteConnectOptions::new().filename(before);
+        let kept = sqlx::SqlitePool::connect_with(opts).await.unwrap();
+        let there: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id LIKE 'w%'")
+            .fetch_one(&kept)
+            .await
+            .unwrap();
+        assert_eq!(there, n);
+        kept.close().await;
+        assert_eq!(data_dir_leftovers(&d.data), Vec::<String>::new());
+    }
+
     #[tokio::test]
     async fn arm_level_successful_restore_leaves_no_prev_or_staged_dirs() {
         let d = test_daemon();
@@ -1270,7 +1469,7 @@ mod tests {
         .await;
         let b64 = export["bytes_base64"].as_str().unwrap().to_string();
 
-        // srcPath import: no upload folder, but the previous db must be pruned.
+        // srcPath import: no upload folder, but the previous db must be put away.
         let _ = ok(r, "backup_import", json!({ "srcPath": "keep.ikbak" })).await;
         assert_eq!(
             data_dir_leftovers(&d.data),

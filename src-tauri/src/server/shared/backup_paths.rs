@@ -119,7 +119,11 @@ const COLUMNS: &[Column] = &[
 ];
 
 /// The settings whose name ends in a folder.
-const KEYS: [&str; 2] = ["artifact-grid.folder.", "artifact-grid:show-resolved:"];
+const KEYS: [&str; 3] = [
+    "artifact-grid.folder.",
+    "artifact-grid:show-resolved:",
+    "artifact-studio.sink.",
+];
 
 // ─── one path ────────────────────────────────────────────────────────────────
 
@@ -203,11 +207,30 @@ fn is_whole(path: &str) -> bool {
     path.starts_with('/') || on_windows(path)
 }
 
+/// Whether opening `path` would ask another computer.
+pub(crate) fn is_network(path: &str) -> bool {
+    let path = plain(path).replace('/', "\\");
+    path.starts_with(r"\\")
+}
+
+/// Whether these are two home folders, not one spelled in two ways.
+pub fn is_other_home(from: &str, to: &str) -> bool {
+    under_home(from, to).as_deref() != Some("")
+}
+
 /// From one home folder to another.
-struct Move<'a> {
+pub struct Move<'a> {
     /// `None`: nothing but marks.
     from: Option<&'a str>,
     to: &'a str,
+}
+
+impl<'a> Move<'a> {
+    pub fn new(from: Option<&'a str>, to: &'a str) -> Self {
+        // Every path is in a home of `/`, and so is every page's address.
+        let from = from.filter(|h| !trimmed(&plain(h)).is_empty());
+        Move { from, to }
+    }
 }
 
 impl Move<'_> {
@@ -254,7 +277,7 @@ impl Move<'_> {
     }
 
     /// Whether anything moved.
-    fn json(&self, value: &mut Value) -> bool {
+    pub fn json(&self, value: &mut Value) -> bool {
         match value {
             Value::String(s) => match self.text(s) {
                 Some(moved) if moved != *s => {
@@ -392,9 +415,7 @@ pub async fn move_home(db: &Path, from: Option<&str>, to: &str) -> Result<usize,
         .await
         .map_err(|e| format!("open db for its paths: {e}"))?;
     let done = async {
-        // Every path is in a home of `/`, and so is every page's address.
-        let from = from.filter(|h| !trimmed(&plain(h)).is_empty());
-        let to = Move { from, to };
+        let to = Move::new(from, to);
         let mut tx = pool
             .begin_with("BEGIN IMMEDIATE")
             .await

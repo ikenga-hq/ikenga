@@ -200,10 +200,7 @@ impl ClaudeCodeAdapter {
         let tmp_name = format!(
             ".settings.json.{}.{}.tmp",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
+            uuid::Uuid::new_v4().simple()
         );
         let tmp = parent.join(tmp_name);
         std::fs::write(&tmp, pretty).with_context(|| format!("write {}", tmp.display()))?;

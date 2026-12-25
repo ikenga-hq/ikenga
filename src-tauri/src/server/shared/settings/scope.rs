@@ -351,10 +351,7 @@ pub fn write_document_bytes_atomic(
         .ok_or_else(|| format!("{label} path has no file name: {}", path.display()))?;
     let temp = parent.join(format!(
         ".{name}.{}.tmp",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|value| value.as_nanos())
-            .unwrap_or(0)
+        uuid::Uuid::new_v4().simple()
     ));
     let write_result = (|| -> Result<(), String> {
         let mut file = std::fs::OpenOptions::new()

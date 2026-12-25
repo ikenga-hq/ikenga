@@ -60,10 +60,7 @@ pub fn save(store: &Path, rf: &RegistryFile) -> Result<(), String> {
     std::fs::create_dir_all(store).map_err(|e| format!("create store dir: {e}"))?;
     let path = registry_path(store);
     let json = serde_json::to_string_pretty(rf).map_err(|e| format!("serialize registry: {e}"))?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nonce = uuid::Uuid::new_v4().simple();
     let tmp = store.join(format!(".registry.json.tmp.{nonce}"));
     std::fs::write(&tmp, json.as_bytes()).map_err(|e| format!("write temp registry: {e}"))?;
     std::fs::rename(&tmp, &path).map_err(|e| {

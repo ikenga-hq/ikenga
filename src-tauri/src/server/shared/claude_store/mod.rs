@@ -567,10 +567,7 @@ fn write_then_sync(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// A uniquely-named sibling temp path for atomic rename staging.
 fn temp_sibling(dst: &Path) -> PathBuf {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nonce = uuid::Uuid::new_v4().simple();
     let name = dst
         .file_name()
         .map(|n| n.to_string_lossy().to_string())

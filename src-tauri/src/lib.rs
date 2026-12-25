@@ -403,6 +403,13 @@ pub fn run() {
                 Err(e) => log::error!("[fs_roots] load failed: {e:#}"),
             }
 
+            // A restore that was cut short is finished or undone first. If that can't be
+            // done there is no database at its place, and going on would make an empty one.
+            if let Err(e) = server::shared::backup_swap::settle(&data_dir) {
+                commands::backup::end_without_database(&data_dir, &e);
+                return Ok(());
+            }
+
             // One-time rename of the legacy local stores (pa.db → ikenga.db,
             // pa.sqlite → ikenga-terminal.sqlite) BEFORE any pool opens and
             // before the staged-restore swap (which targets ikenga.db).
@@ -415,14 +422,15 @@ pub fn run() {
             );
 
             // If the user staged a backup restore last session, swap pa.db
-            // now — before any pool opens. apply_staged_restore_if_present
-            // also wipes -wal/-shm sidecars so SQLite re-derives them
-            // against the restored snapshot.
-            match commands::backup::apply_staged_restore_if_present(&data_dir) {
-                Ok(true) => log::info!("[backup] staged restore applied this boot"),
-                Ok(false) => {}
-                Err(e) => log::error!("[backup] staged restore failed: {e}"),
-            }
+            // now — before any pool opens.
+            let restore_notice =
+                match commands::backup::apply_staged_restore_if_present(&data_dir) {
+                    Ok(notice) => notice,
+                    Err(e) => {
+                        commands::backup::end_without_database(&data_dir, &e);
+                        return Ok(());
+                    }
+                };
 
             // Db wrapper points at the same file the plugin manages. Normally
             // "ikenga.db"; falls back to the legacy "pa.db" if the boot-time
@@ -430,6 +438,12 @@ pub fn run() {
             let db_path = data_dir.join(main_db_name);
             let pa_db = Arc::new(PaDb::new(db_path));
             app.manage(pa_db.clone());
+            if let Some(notice) = restore_notice {
+                let db = pa_db.clone();
+                tauri::async_runtime::spawn(async move {
+                    commands::backup::tell(&db, notice).await;
+                });
+            }
 
             // On the boot that first seeds the fs allowlist, project folders
             // outside home are added too (the WP-05 gap, `commands::projects`).
