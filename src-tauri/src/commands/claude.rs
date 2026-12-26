@@ -17,6 +17,7 @@
 //!  - `claude_list_sessions` — scans `~/.claude/projects/**` and summarizes
 //!    every `.jsonl` it finds.
 
+use crate::server::shared::claude_sessions::replay;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -86,6 +87,44 @@ pub async fn claude_read_jsonl(
         }
         None => events,
     })
+}
+
+// ─── what a session did (`claude_sessions::replay`) ──────────────────────────
+
+#[tauri::command]
+pub async fn session_replay_page(session_id: String, from: u64) -> Result<replay::Page, String> {
+    replay_in(move |root| replay::page(root, &session_id, from)).await
+}
+
+#[tauri::command]
+pub async fn session_replay_step(
+    session_id: String,
+    off: u64,
+    part: u32,
+    result: Option<u64>,
+    from: Option<usize>,
+) -> Result<replay::Detail, String> {
+    let from = from.unwrap_or(0);
+    replay_in(move |root| replay::detail(root, &session_id, off, part, result, from)).await
+}
+
+#[tauri::command]
+pub async fn session_replay_search(
+    session_id: String,
+    text: String,
+    from: u64,
+) -> Result<replay::FoundIn, String> {
+    replay_in(move |root| replay::search(root, &session_id, &text, from)).await
+}
+
+/// On a thread of its own: a record can be hundreds of megabytes.
+async fn replay_in<T: Send + 'static>(
+    f: impl FnOnce(&std::path::Path) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let root = projects_root().ok_or("your home folder isn't known")?;
+    tauri::async_runtime::spawn_blocking(move || f(&root))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 // ─── Session-as-object commands ──────────────────────────────────────────────

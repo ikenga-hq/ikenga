@@ -29,6 +29,7 @@
 
 pub mod event;
 pub mod jsonl_reader;
+pub mod replay;
 pub mod stream_parser;
 pub mod transcript_parser;
 

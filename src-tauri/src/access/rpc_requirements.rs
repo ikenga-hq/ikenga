@@ -252,6 +252,10 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("claude_list_sessions", req!(shared[Sessions])),
     ("claude_read_jsonl", req!(shared[Sessions])),
     ("claude_session_list", req!(shared[Sessions])),
+    // Everything a session did, with what its commands printed: never in a share.
+    ("session_replay_page", req!(owner[Sessions])),
+    ("session_replay_step", req!(owner[Sessions])),
+    ("session_replay_search", req!(owner[Sessions])),
     // ── Ngwa vault ──
     ("claude_store_list", req!(shared[Files])),
     ("oba_dependents", req!(shared[Files])),

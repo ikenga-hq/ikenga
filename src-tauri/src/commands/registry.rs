@@ -44,6 +44,9 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         // claude sessions
         claude::claude_list_sessions,
         claude::claude_read_jsonl,
+        claude::session_replay_page,
+        claude::session_replay_step,
+        claude::session_replay_search,
         claude::session_ensure,
         claude::session_send,
         claude::session_tool_result,

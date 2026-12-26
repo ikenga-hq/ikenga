@@ -268,6 +268,32 @@ async fn the_share_prehook_end_to_end() {
     );
 }
 
+/// What a session did isn't for those a project is shared with, whatever they may do in it.
+#[tokio::test]
+async fn nobody_in_a_share_sees_what_a_session_did() {
+    let c = child().await;
+    let calls = [
+        ("session_replay_page", json!({ "sessionId": SESSION, "from": 0 })),
+        (
+            "session_replay_step",
+            json!({ "sessionId": SESSION, "off": 0, "part": 0 }),
+        ),
+        (
+            "session_replay_search",
+            json!({ "sessionId": SESSION, "text": "a", "from": 0 }),
+        ),
+    ];
+    for (name, args) in calls {
+        for role in ["operator", "reviewer"] {
+            let r = call(&c, Some(role), name, args.clone()).await;
+            assert_eq!(r["ok"], false, "{role} {name}: {r}");
+            assert!(r.get("data").map_or(true, Value::is_null), "{r}");
+        }
+        let owner = call(&c, None, name, args).await;
+        assert_eq!(owner["ok"], true, "{name}: {owner}");
+    }
+}
+
 /// A member previews a page in the shared project. The mount is confined to
 /// the share: the project root (and below) works, anything above it, though
 /// the Owner's own allowlist admits it, is refused, and so is a page outside

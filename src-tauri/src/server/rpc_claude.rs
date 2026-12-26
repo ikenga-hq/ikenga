@@ -56,7 +56,7 @@ use super::rpc::RpcResponse;
 use super::rpc_local::{pa_db, respond};
 use super::rpc_shell::targ;
 use super::shared::claude_config::{self, ClaudeConfig, ScanError};
-use super::shared::claude_sessions::{self, projects_root_in};
+use super::shared::claude_sessions::{self, projects_root_in, replay};
 use super::shared::claude_store::{self, DaemonChecks, Vault};
 use super::shared::ngwa::{self, NotServed, PkgInput, SnapshotInputs};
 use super::shared::projects::{self, FsReach};
@@ -331,6 +331,55 @@ pub(super) async fn claude_read_jsonl(state: &AppState, args: &Value) -> RpcResp
     }
     .await;
     respond("claude_read_jsonl", r)
+}
+
+// What a session did, step by step (`claude_sessions::replay`): the router home's own records,
+// never in a share.
+
+pub(super) async fn session_replay_page(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let session_id: String = targ(args, &["sessionId", "session_id"])?;
+        let from: u64 = targ(args, &["from"])?;
+        let root = projects_root(state)?;
+        replay_apart(move || replay::page(&root, &session_id, from)).await
+    }
+    .await;
+    respond("session_replay_page", r)
+}
+
+pub(super) async fn session_replay_step(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let session_id: String = targ(args, &["sessionId", "session_id"])?;
+        let off: u64 = targ(args, &["off"])?;
+        let part: u32 = targ(args, &["part"])?;
+        let result: Option<u64> = targ(args, &["result"])?;
+        let from: Option<usize> = targ(args, &["from"])?;
+        let root = projects_root(state)?;
+        let from = from.unwrap_or(0);
+        replay_apart(move || replay::detail(&root, &session_id, off, part, result, from)).await
+    }
+    .await;
+    respond("session_replay_step", r)
+}
+
+pub(super) async fn session_replay_search(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let session_id: String = targ(args, &["sessionId", "session_id"])?;
+        let text: String = targ(args, &["text"])?;
+        let from: u64 = targ(args, &["from"])?;
+        let root = projects_root(state)?;
+        replay_apart(move || replay::search(&root, &session_id, &text, from)).await
+    }
+    .await;
+    respond("session_replay_search", r)
+}
+
+async fn replay_apart<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("join failed: {e}"))?
 }
 
 /// The session browser's enumeration. Without a home the desktop's scan finds
