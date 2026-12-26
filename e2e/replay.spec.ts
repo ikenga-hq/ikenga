@@ -343,6 +343,7 @@ test('one that isn’t saved any more says so', async ({ page }, info) => {
 	const replay = await open(page, saved({}, { session_replay_page: gone }));
 	await expect(replay.getByText('This session’s steps aren’t saved any more')).toBeVisible();
 	await expect(replay.getByText(/deletes its records after 30 days/)).toBeVisible();
+	await expect(replay.getByRole('button', { name: 'Resume' })).toHaveCount(0);
 	await shot(page, info, 'replay-gone-dark.png');
 });
 
