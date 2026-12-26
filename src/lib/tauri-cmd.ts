@@ -6128,6 +6128,91 @@ export async function claudeReadJsonl(sessionId: string, tail?: number): Promise
 	});
 }
 
+// ─── What a Claude session did (`server/shared/claude_sessions/replay.rs`) ────
+
+export type ReplayAct = 'read' | 'edit' | 'run' | 'search' | 'web' | 'agent' | 'other';
+
+/** Where a thing stands in the record, and when it was. */
+interface ReplayAt {
+	off: number;
+	part: number;
+	at: string | null;
+}
+
+export type ReplayEntry = ReplayAt &
+	(
+		| { kind: 'you'; text: string; pictures: number }
+		| { kind: 'command'; text: string }
+		| { kind: 'said'; text: string; done: boolean }
+		| { kind: 'tool'; id: string; name: string; act: ReplayAct; target: string; note: string }
+		| {
+				kind: 'result';
+				id: string;
+				ok: boolean;
+				denied: boolean;
+				exit: number | null;
+				added: number;
+				removed: number;
+				files: number;
+				why: string;
+		  }
+		| { kind: 'mark'; what: 'compacted' | 'interrupted' | 'task' }
+		| { kind: 'other'; name: string }
+	);
+
+export interface ReplayPage {
+	/** `gone`: there is no record. `elsewhere`: it leads out of Claude's own folder. */
+	status: 'ok' | 'gone' | 'elsewhere';
+	entries: ReplayEntry[];
+	next: number;
+	size: number;
+	/** It isn't the record that was read before: what came with it is all of it. */
+	restarted: boolean;
+	beginsLater: boolean;
+	keptDays: number;
+}
+
+/** A piece of a text, and how long all of it is. */
+export interface ReplayText {
+	text: string;
+	from: number;
+	all: number;
+}
+
+export interface ReplayDetail {
+	text: ReplayText;
+	input: ReplayText;
+	output: ReplayText;
+	errors: ReplayText;
+	firstLine: number | null;
+	files: {
+		path: string;
+		hunks: { oldStart: number; newStart: number; lines: string[] }[];
+		clipped: boolean;
+	}[];
+	moreFiles: number;
+	pictures: number;
+}
+
+/** The next entries of a session's record. A long one comes in pieces, up to `size`. */
+export const sessionReplayPage = (sessionId: string, from: number) =>
+	invoke<ReplayPage>('session_replay_page', { sessionId, from });
+
+/** One step, with what came of it at `result`. `from`: where in its long text to begin. */
+export const sessionReplayStep = (
+	sessionId: string,
+	step: { off: number; part: number; result: number | null },
+	from = 0
+) => invoke<ReplayDetail>('session_replay_step', { sessionId, ...step, from });
+
+/** The lines of the record in which `text` stands, piece by piece. */
+export const sessionReplaySearch = (sessionId: string, text: string, from: number) =>
+	invoke<{ lines: number[]; next: number; size: number }>('session_replay_search', {
+		sessionId,
+		text,
+		from,
+	});
+
 // ─── Chi seats (G-SEATS §9.2, WP-65) ──────────────────────────────────────────
 // A seat is a named, per-project slot (`seat:<project>/<name>`) that points at
 // one session: a Chi run or an agent terminal. Rust: `src-tauri/src/iyke/seats.rs`.

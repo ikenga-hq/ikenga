@@ -11,6 +11,10 @@
 
 export const queryKeys = {
 	// The Changes tab: one view per project folder, details under it.
+	replay: {
+		step: (session: string, off: number, part: number, result: number | null) =>
+			['replay', session, off, part, result] as const,
+	},
 	changes: {
 		view: (root: string) => ['changes', 'view', root] as const,
 		details: (root: string) => ['changes', 'details', root] as const,

@@ -1,0 +1,574 @@
+// What Claude did in a session: the steps with their times, and the one picked in full. It only
+// reads the record Claude Code keeps, and runs nothing again.
+
+import {
+	Bot,
+	ChevronLeft,
+	ChevronRight,
+	CircleCheck,
+	CircleHelp,
+	CircleX,
+	FileText,
+	Globe,
+	type LucideIcon,
+	MessageSquare,
+	Pencil,
+	Play,
+	Scissors,
+	Search,
+	SquareTerminal,
+	User,
+	Wrench,
+} from 'lucide-react';
+import {
+	type KeyboardEvent,
+	type ReactNode,
+	type RefObject,
+	useEffect,
+	useId,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from 'react';
+
+import '@/shell/changes/changes.css';
+import { Segmented } from '@/components/ui/segmented';
+import { cn } from '@/components/ui/utils';
+import { formatClock } from '@/lib/relative-time';
+import type { ReplayAct } from '@/lib/tauri-cmd';
+import { Notice, SmallButton } from '@/shell/changes/bits';
+
+import { type Filter, FILTERS, isIn, passes, type Step, wordsOf } from './model';
+import { StepDetail } from './step-detail';
+import { useFound, useReplay } from './use-replay';
+
+const ROW = 48;
+
+export interface ReplayProps {
+	/** What Claude's own hooks said. `null`: they haven't yet. */
+	sessionId: string | null;
+	/** What the pane is called. */
+	name: string;
+	cwd: string | null;
+	/** Claude is running there now. */
+	live: boolean;
+	/** It runs in WSL, and its record is kept in there. */
+	inWsl: boolean;
+	onTerminal: () => void;
+	/** Absent when it can't be gone on with. */
+	onResume?: () => void;
+}
+
+export function Replay(props: ReplayProps) {
+	const { sessionId, inWsl, live, name } = props;
+	if (inWsl || !sessionId) {
+		return (
+			<Frame {...props} title={name}>
+				<Nothing title={inWsl ? 'Claude keeps this session’s record in WSL' : 'Nothing yet'}>
+					{inWsl
+						? 'Ikenga can only show the records on this side of Windows for now.'
+						: live
+							? 'The steps appear here once Claude has begun.'
+							: 'Claude didn’t say which session this was, so there is no record to show.'}
+				</Nothing>
+			</Frame>
+		);
+	}
+	// Another session, after `/clear` for one, begins with nothing of the last one.
+	return <Steps key={sessionId} {...props} sessionId={sessionId} />;
+}
+
+function Steps(props: ReplayProps & { sessionId: string }) {
+	const { sessionId, name, cwd, live } = props;
+	const replay = useReplay(sessionId, live);
+	const { steps, reading, status } = replay;
+	const [filter, setFilter] = useState<Filter>('all');
+	const [text, setText] = useState('');
+	const found = useFound(sessionId, text, replay.read);
+	const shown = useMemo(
+		() => steps.filter((s) => passes(s, filter) && (found.lines === null || isIn(s, found.lines))),
+		[steps, filter, found.lines]
+	);
+	const [picked, setPicked] = useState<string | null>(null);
+	/** Narrow panes show the list or the step, not both. */
+	const [inDetail, setInDetail] = useState(false);
+	const list = useRef<HTMLDivElement>(null);
+	const detail = useRef<HTMLDivElement>(null);
+	// What had the focus is gone from sight: on opening, and in a narrow pane between the two.
+	useEffect(() => {
+		const to = inDetail ? detail.current : list.current;
+		if (inDetail && list.current?.offsetParent) return;
+		to?.focus({ preventScroll: true });
+	}, [inDetail]);
+	/** How many there were when the person last was at the end. */
+	const [known, setKnown] = useState<number | null>(null);
+
+	const whole = reading === null && status === 'ok';
+	// The newest one, once: from then on what is being read stays, whatever comes.
+	useEffect(() => {
+		if (whole && picked === null && steps.length > 0) {
+			setPicked(steps[steps.length - 1]?.key ?? null);
+			setKnown(steps.length);
+		}
+	}, [whole, picked, steps]);
+
+	const at = shown.findIndex((s) => s.key === picked);
+	const step = shown[at] ?? null;
+	const pick = (i: number, open = false) => {
+		const to = shown[Math.max(0, Math.min(i, shown.length - 1))];
+		if (!to) return;
+		setPicked(to.key);
+		if (to.key === steps[steps.length - 1]?.key) setKnown(steps.length);
+		if (open) setInDetail(true);
+	};
+	const fresh = known !== null && whole ? steps.length - known : 0;
+	const [from, to] = [steps.find((s) => s.raw.at), steps.findLast((s) => s.raw.at)];
+	const days = from && to && dayOf(from) !== dayOf(to);
+	const clock = (s?: Step) =>
+		s?.raw.at ? [days && dayOf(s), formatClock(new Date(s.raw.at))].filter(Boolean).join(', ') : '';
+	const title = from ? `${name}, ${clock(from)} to ${live ? 'now' : clock(to)}` : name;
+
+	if (status !== 'ok') {
+		return (
+			<Frame {...props} title={name}>
+				{status === 'elsewhere' ? (
+					<Nothing title="This session’s record isn’t in Claude’s own folder">
+						It is a link to somewhere else, and those aren’t followed here.
+					</Nothing>
+				) : live ? (
+					<Nothing title="Nothing yet">
+						The steps appear here once you have asked something.
+					</Nothing>
+				) : (
+					<Nothing title="This session’s steps aren’t saved any more">
+						{replay.keptDays > 0
+							? `Claude Code deletes its records after ${replay.keptDays} days. This one is gone, or it was never written.`
+							: 'Claude Code is set to keep no records.'}
+					</Nothing>
+				)}
+			</Frame>
+		);
+	}
+
+	return (
+		<Frame {...props} title={title}>
+			<div className="flex min-h-0 flex-1">
+				<div
+					className={cn(
+						'w-full shrink-0 flex-col border-border bg-[var(--bg-surface)] @min-[44rem]/replay:flex @min-[44rem]/replay:w-[min(380px,45%)] @min-[44rem]/replay:border-r',
+						inDetail ? 'hidden' : 'flex'
+					)}
+				>
+					<div className="flex shrink-0 items-center gap-2 border-b border-border p-2">
+						<select
+							aria-label="Which steps"
+							value={filter}
+							onChange={(e) => setFilter(e.target.value as Filter)}
+							className="h-[28px] rounded-[var(--radius-sm)] border border-[var(--edge)] bg-[var(--bg-raised)] px-1.5 text-[13px] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+						>
+							{FILTERS.map((f) => (
+								<option key={f.id} value={f.id}>
+									{f.label}
+								</option>
+							))}
+						</select>
+						<input
+							type="search"
+							aria-label="Find in this session"
+							placeholder="Find"
+							value={text}
+							onChange={(e) => setText(e.target.value)}
+							className="h-[28px] w-full min-w-0 flex-1 rounded-[var(--radius-sm)] border border-[var(--edge)] bg-[var(--bg-sunken)] px-2 text-[13px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+						/>
+					</div>
+					{replay.error && (
+						<div className="p-2">
+							<Notice
+								kind="danger"
+								title="Couldn’t read this session’s record"
+								actions={<SmallButton onClick={replay.retry}>Try again</SmallButton>}
+							>
+								{replay.error}
+							</Notice>
+						</div>
+					)}
+					{replay.beginsLater && steps.length > 0 && (
+						<p className="m-0 shrink-0 px-3 pt-2 text-xs text-muted-foreground">
+							Steps before {clock(from)} weren’t saved on this computer.
+						</p>
+					)}
+					<List
+						box={list}
+						steps={shown}
+						at={at}
+						cwd={cwd}
+						onPick={pick}
+						empty={
+							reading !== null || found.looking
+								? null
+								: steps.length === 0
+									? 'There is nothing in it yet.'
+									: 'No step fits.'
+						}
+					/>
+					<p
+						role="status"
+						className="m-0 flex min-h-9 shrink-0 items-center gap-2 border-t border-border px-3 text-xs text-muted-foreground"
+					>
+						{reading !== null ? (
+							`Reading the record, ${Math.round(reading * 100)} %`
+						) : found.looking ? (
+							'Looking…'
+						) : fresh > 0 ? (
+							<SmallButton
+								onClick={() => {
+									setFilter('all');
+									setText('');
+									setPicked(steps[steps.length - 1]?.key ?? null);
+									setKnown(steps.length);
+								}}
+							>
+								{fresh === 1 ? '1 new step' : `${fresh} new steps`}
+							</SmallButton>
+						) : shown.length === steps.length ? (
+							`${steps.length} ${steps.length === 1 ? 'step' : 'steps'}`
+						) : (
+							`${shown.length} of ${steps.length} steps`
+						)}
+					</p>
+				</div>
+				<div
+					ref={detail}
+					tabIndex={-1}
+					className={cn(
+						'min-w-0 flex-1 flex-col bg-background outline-none @min-[44rem]/replay:flex',
+						inDetail ? 'flex' : 'hidden'
+					)}
+				>
+					<div className="min-h-0 flex-1">
+						{step ? (
+							<StepDetail
+								key={step.key}
+								sessionId={sessionId}
+								step={step}
+								cwd={cwd}
+								live={live}
+								onBack={() => setInDetail(false)}
+							/>
+						) : (
+							<p className="m-0 p-4 text-muted-foreground">
+								{reading === null && steps.length > 0 && 'Pick a step to see it in full.'}
+							</p>
+						)}
+					</div>
+					{shown.length > 0 && (
+						<nav
+							aria-label="Steps"
+							className="flex shrink-0 items-center gap-2 border-t border-border bg-[var(--bg-surface)] px-3 py-1.5"
+						>
+							<SmallButton disabled={at <= 0} onClick={() => pick(at - 1)}>
+								<ChevronLeft aria-hidden className="h-3.5 w-3.5" />
+								Previous
+							</SmallButton>
+							<SmallButton disabled={at < 0 || at >= shown.length - 1} onClick={() => pick(at + 1)}>
+								Next
+								<ChevronRight aria-hidden className="h-3.5 w-3.5" />
+							</SmallButton>
+							{at >= 0 && (
+								<span className="ml-auto text-xs tabular-nums text-muted-foreground">
+									Step {at + 1} of {shown.length}
+								</span>
+							)}
+						</nav>
+					)}
+				</div>
+			</div>
+		</Frame>
+	);
+}
+
+/** `Dec 25`, for sessions that go on over more than one. */
+function dayOf({ raw }: Step): string {
+	return raw.at
+		? new Date(raw.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+		: '';
+}
+
+function Frame({
+	title,
+	live,
+	sessionId,
+	onTerminal,
+	onResume,
+	children,
+}: ReplayProps & { title: string; children: ReactNode }) {
+	return (
+		<section
+			aria-label="Replay"
+			data-replay={sessionId ?? ''}
+			className="@container/replay flex h-full min-h-0 flex-col bg-background text-[13px] text-foreground"
+		>
+			<header className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-[var(--bg-surface)] px-3 py-1">
+				<span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+					<span
+						aria-hidden
+						className={cn(
+							'h-2 w-2 rounded-full',
+							live ? 'bg-[var(--live)]' : 'bg-[var(--fg-faint)]'
+						)}
+					/>
+					{live ? 'Running' : 'Ended'}
+				</span>
+				<h1
+					className="order-last m-0 min-w-0 basis-full truncate text-[13px] font-medium @min-[34rem]/replay:order-none @min-[34rem]/replay:flex-1 @min-[34rem]/replay:basis-0"
+					title={title}
+				>
+					{title}
+				</h1>
+				<Segmented
+					className="ml-auto"
+					ariaLabel="What this pane shows"
+					items={[
+						{ id: 'terminal', label: 'Terminal' },
+						{ id: 'replay', label: 'Replay' },
+					]}
+					value="replay"
+					onValueChange={(id) => id === 'terminal' && onTerminal()}
+				/>
+				{onResume && <SmallButton onClick={onResume}>Resume</SmallButton>}
+			</header>
+			{children}
+		</section>
+	);
+}
+
+function Nothing({ title, children }: { title: string; children: ReactNode }) {
+	return (
+		<div
+			className="flex flex-1 flex-col items-center justify-center gap-1.5 p-6 text-center"
+			role="status"
+		>
+			<h2 className="m-0 text-sm font-semibold">{title}</h2>
+			<p className="m-0 max-w-[46ch] text-muted-foreground">{children}</p>
+		</div>
+	);
+}
+
+// ─── the list ────────────────────────────────────────────────────────────────
+
+const ACTS: Record<ReplayAct, LucideIcon> = {
+	read: FileText,
+	edit: Pencil,
+	run: SquareTerminal,
+	search: Search,
+	web: Globe,
+	agent: Bot,
+	other: Wrench,
+};
+
+function iconOf({ raw }: Step): LucideIcon {
+	switch (raw.kind) {
+		case 'you':
+			return User;
+		case 'command':
+			return Play;
+		case 'said':
+			return raw.done ? CircleCheck : MessageSquare;
+		case 'mark':
+			return raw.what === 'compacted' ? Scissors : raw.what === 'task' ? Bot : CircleX;
+		case 'other':
+			return CircleHelp;
+		case 'tool':
+			return raw.result && !raw.result.ok ? CircleX : ACTS[raw.act];
+	}
+}
+
+/** Only the rows in sight are there: a session can have ten thousand steps. */
+function List({
+	box,
+	steps,
+	at,
+	cwd,
+	onPick,
+	empty,
+}: {
+	box: RefObject<HTMLDivElement | null>;
+	steps: Step[];
+	at: number;
+	cwd: string | null;
+	onPick: (i: number, open?: boolean) => void;
+	empty: string | null;
+}) {
+	const id = useId();
+	const [view, setView] = useState({ top: 0, height: 600 });
+	const picked = steps[at]?.key;
+	const onClick = (i: number) => {
+		box.current?.focus({ preventScroll: true });
+		onPick(i, true);
+	};
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `box` is a ref
+	useLayoutEffect(() => {
+		const el = box.current;
+		if (!el || typeof ResizeObserver === 'undefined') return;
+		const seen = new ResizeObserver(() =>
+			setView((v) => (el.clientHeight === v.height ? v : { ...v, height: el.clientHeight }))
+		);
+		seen.observe(el);
+		return () => seen.disconnect();
+	}, []);
+
+	// The picked one is in sight when it is another: not each time a step is added.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `picked` stands for `at`; `box` is a ref
+	useLayoutEffect(() => {
+		const el = box.current;
+		if (!el || at < 0) return;
+		const y = at * ROW;
+		if (y < el.scrollTop) el.scrollTop = y;
+		else if (y + ROW > el.scrollTop + el.clientHeight) el.scrollTop = y + ROW - el.clientHeight;
+	}, [picked]);
+
+	const page = Math.max(1, Math.floor(view.height / ROW) - 1);
+	const onKey = (e: KeyboardEvent) => {
+		const to = {
+			ArrowDown: at + 1,
+			ArrowUp: at < 0 ? steps.length - 1 : at - 1,
+			PageDown: at + page,
+			PageUp: at - page,
+			Home: 0,
+			End: steps.length - 1,
+		}[e.key];
+		if (e.key === 'Enter') onPick(at, true);
+		else if (to === undefined) return;
+		else onPick(to);
+		e.preventDefault();
+	};
+
+	const first = Math.max(0, Math.floor(view.top / ROW) - 6);
+	const last = Math.min(steps.length, Math.ceil((view.top + view.height) / ROW) + 6);
+	const rows = steps.slice(first, last).map((s, i) => ({ s, i: first + i }));
+	/** The day, where another one begins. */
+	const newDay = (i: number) => {
+		const [now, before] = [steps[i], steps[i - 1]];
+		return now && before && dayOf(now) !== dayOf(before) ? dayOf(now) : '';
+	};
+	// What a screen reader is on has to be there, wherever one has scrolled to.
+	const there = at >= first && at < last;
+	return (
+		<div
+			ref={box}
+			role="listbox"
+			aria-label="Steps of this session"
+			tabIndex={0}
+			aria-activedescendant={at >= 0 ? `${id}-${at}` : undefined}
+			onKeyDown={onKey}
+			onScroll={(e) => {
+				const top = e.currentTarget.scrollTop;
+				setView((v) => ({ ...v, top }));
+			}}
+			className="min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+		>
+			{steps.length === 0 && empty && <p className="m-0 p-4 text-muted-foreground">{empty}</p>}
+			<div className="relative" style={{ height: steps.length * ROW }} role="presentation">
+				{rows.map(({ s, i }) => (
+					<Row
+						key={s.key}
+						id={`${id}-${i}`}
+						step={s}
+						i={i}
+						of={steps.length}
+						picked={i === at}
+						cwd={cwd}
+						day={newDay(i)}
+						onPick={onClick}
+					/>
+				))}
+				{!there && steps[at] && (
+					<Row
+						id={`${id}-${at}`}
+						step={steps[at]}
+						i={at}
+						of={steps.length}
+						picked
+						cwd={cwd}
+						day={newDay(at)}
+						onPick={onClick}
+					/>
+				)}
+			</div>
+		</div>
+	);
+}
+
+function Row({
+	id,
+	step,
+	i,
+	of,
+	picked,
+	cwd,
+	day,
+	onPick,
+}: {
+	id: string;
+	step: Step;
+	i: number;
+	of: number;
+	picked: boolean;
+	cwd: string | null;
+	day: string;
+	onPick: (i: number) => void;
+}) {
+	const w = wordsOf(step, cwd);
+	const Icon = iconOf(step);
+	const time = step.raw.at ? new Date(step.raw.at) : null;
+	return (
+		// biome-ignore lint/a11y/useKeyWithClickEvents lint/a11y/useFocusableInteractive: the list has the focus and takes the keys; a row can leave the page any time
+		<div
+			id={id}
+			role="option"
+			aria-selected={picked}
+			aria-setsize={of}
+			aria-posinset={i + 1}
+			onMouseDown={(e) => e.preventDefault()}
+			onClick={() => onPick(i)}
+			data-step={step.raw.kind}
+			style={{ top: i * ROW, height: ROW }}
+			className={cn(
+				'absolute inset-x-0 flex cursor-pointer items-center gap-2.5 px-3',
+				picked ? 'bg-[var(--bg-raised)]' : 'hover:bg-[var(--bg-raised)]'
+			)}
+		>
+			<span className="w-[4.25rem] shrink-0 text-xs tabular-nums text-muted-foreground">
+				{day && <span className="block font-medium text-foreground">{day}</span>}
+				{time ? formatClock(time) : ''}
+			</span>
+			<Icon
+				aria-hidden
+				strokeWidth={1.75}
+				className={cn(
+					'h-4 w-4 shrink-0',
+					w.bad ? 'text-[var(--danger-text)]' : 'text-muted-foreground'
+				)}
+			/>
+			<span className="min-w-0 flex-1">
+				<span className="block truncate text-foreground">{w.title}</span>
+				{w.sub && <span className="block truncate text-xs text-muted-foreground">{w.sub}</span>}
+			</span>
+			{w.added + w.removed > 0 && (
+				<span className="shrink-0 text-xs tabular-nums">
+					<span className="sr-only">
+						{w.added} lines added, {w.removed} removed
+					</span>
+					<span aria-hidden className="text-[var(--live-text,var(--live))]">
+						{w.added > 0 && `+${w.added}`}
+					</span>{' '}
+					<span aria-hidden className="text-[var(--danger-text)]">
+						{w.removed > 0 && `−${w.removed}`}
+					</span>
+				</span>
+			)}
+		</div>
+	);
+}

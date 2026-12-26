@@ -1,0 +1,154 @@
+// Reads a session’s record into steps: all of it once, piece by piece, and then what is added
+// while the session goes on. Reading never starts or changes anything.
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+
+import { sessionReplayPage, sessionReplaySearch } from '@/lib/tauri-cmd';
+import { errorText } from '@/shell/settings/section';
+
+import { Entries, type Step, stepsOf } from './model';
+
+const POLL_MS = 1500;
+
+export interface Replay {
+	steps: Step[];
+	/** Not all of it has been read yet: how much, from 0 to 1. */
+	reading: number | null;
+	/** How far into the record. */
+	read: number;
+	status: 'ok' | 'gone' | 'elsewhere';
+	keptDays: number;
+	beginsLater: boolean;
+	error: string | null;
+	retry: () => void;
+}
+
+export function useReplay(sessionId: string, live: boolean): Replay {
+	const [tries, setTries] = useState(0);
+	const [state, setState] = useState<Omit<Replay, 'steps' | 'retry'> & { entries: Entries }>(start);
+	const liveNow = useRef(live);
+	liveNow.current = live;
+	/** How far it has been read, which outlives the end of the session. */
+	const read = useRef({ of: sessionId, next: 0, entries: new Entries() });
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `live`: what was written last is read when it ends; `tries`: again
+	useEffect(() => {
+		let over = false;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		if (read.current.of !== sessionId) {
+			read.current = { of: sessionId, next: 0, entries: new Entries() };
+		}
+		const go = async () => {
+			const at = read.current;
+			try {
+				for (;;) {
+					const page = await sessionReplayPage(sessionId, at.next);
+					if (over) return;
+					if (page.restarted) at.entries = new Entries();
+					at.entries.add(page.entries);
+					const began = at.next === 0 || page.restarted;
+					const stuck = page.next === at.next && !page.restarted;
+					at.next = page.next;
+					const more = !stuck && page.next < page.size;
+					const now = at.entries;
+					setState((s) =>
+						stuck && s.entries === now && s.reading === null && s.status === page.status && !s.error
+							? s
+							: {
+									entries: now,
+									reading: more ? page.next / page.size : null,
+									read: page.next,
+									status: page.status,
+									keptDays: page.keptDays,
+									beginsLater: began ? page.beginsLater : s.beginsLater,
+									error: null,
+								}
+					);
+					if (!more) break;
+				}
+			} catch (e) {
+				if (over) return;
+				setState((s) => ({ ...s, reading: null, error: errorText(e) }));
+			}
+			if (!over && liveNow.current) timer = setTimeout(again, POLL_MS);
+		};
+		const again = () => {
+			if (document.visibilityState === 'hidden') timer = setTimeout(again, POLL_MS);
+			else void go();
+		};
+		void go();
+		return () => {
+			over = true;
+			clearTimeout(timer);
+		};
+	}, [sessionId, live, tries]);
+
+	// Another session begins with nothing of the last one.
+	const [of, setOf] = useState(sessionId);
+	if (of !== sessionId) {
+		setOf(sessionId);
+		setState(start());
+	}
+
+	const { entries, ...rest } = state;
+	// The same object goes on being filled, so what is in it is asked by how much that is.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: see above
+	const steps = useMemo(() => stepsOf(entries.all), [entries, state]);
+	return { ...rest, steps, retry: () => setTries((n) => n + 1) };
+}
+
+function start() {
+	return {
+		entries: new Entries(),
+		reading: 0,
+		read: 0,
+		status: 'ok' as const,
+		keptDays: 30,
+		beginsLater: false,
+		error: null,
+	};
+}
+
+/** The lines in which `text` stands. `null`: nothing is looked for. `size`: grows with the record,
+ *  and then what came since is looked through. */
+export function useFound(
+	sessionId: string,
+	text: string,
+	size: number
+): { lines: ReadonlySet<number> | null; looking: boolean } {
+	const wanted = text.trim();
+	const [found, setFound] = useState<{ of: string; lines: ReadonlySet<number> } | null>(null);
+	const at = useRef({ of: '', next: 0, lines: new Set<number>() });
+	const of = `${sessionId} ${wanted}`;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `size`: see above
+	useEffect(() => {
+		if (!wanted) return;
+		// Shorter than before: it is another record now.
+		if (at.current.of !== of || size < at.current.next)
+			at.current = { of, next: 0, lines: new Set() };
+		const mine = at.current;
+		let over = false;
+		const timer = setTimeout(async () => {
+			try {
+				for (;;) {
+					const r = await sessionReplaySearch(sessionId, wanted, mine.next);
+					if (over) return;
+					for (const l of r.lines) mine.lines.add(l);
+					const done = r.next >= r.size || r.next === mine.next;
+					mine.next = r.next;
+					if (done) break;
+				}
+			} catch {
+				// The record is gone meanwhile; the list says so itself.
+			}
+			if (!over) setFound({ of, lines: new Set(mine.lines) });
+		}, 250);
+		return () => {
+			over = true;
+			clearTimeout(timer);
+		};
+	}, [of, size]);
+	if (!wanted) return { lines: null, looking: false };
+	const known = found?.of === of;
+	return { lines: known ? found.lines : null, looking: !known };
+}

@@ -946,8 +946,8 @@ pub fn search(root: &Path, session_id: &str, text: &str, from: u64) -> Result<Fo
     let mut read = opened(&path, from).map_err(words)?;
     let mut bytes = Vec::new();
     while found.next - from < PIECE {
+        // Half a line at the end is for the next time.
         let Some(n) = next_line(&mut read, &mut bytes).map_err(words)? else {
-            found.next = size;
             break;
         };
         if line_of(&bytes).is_some_and(|line| says(&line, &text)) {
