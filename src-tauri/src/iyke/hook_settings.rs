@@ -93,8 +93,10 @@ fn header_file_name(terminal_id: &str) -> String {
 /// The header with the distribution's name.
 pub const WSL_HEADER: &str = "x-ikenga-wsl";
 
-/// Claude Code waits this long for the two hooks below; without it a session's end is cut short.
-const WSL_HOOK_TIMEOUT_SECS: u32 = 12;
+/// For how long Claude Code waits for each of the two, and curl for an answer. Claude's first
+/// message waits for the one and leaving it for the other, so a `curl.exe` that hangs must not
+/// hold them up for long. Without a timeout of its own the end would have 1.5 seconds for all.
+const WSL_HOOKS: [(&str, u32, u32); 2] = [("SessionStart", 6, 5), ("SessionEnd", 3, 2)];
 
 /// How a session in WSL says that it began or ended, and where its record is.
 ///
@@ -102,10 +104,10 @@ const WSL_HOOK_TIMEOUT_SECS: u32 = 12;
 /// this asks Windows' `curl.exe`, by its full path wherever the drive is mounted. It says so with
 /// `from=wsl`, and the receiver takes nothing else from it ([`super::hooks::SessionPlace`]): that
 /// one got through doesn't mean that a permission request does.
-fn wsl_command(url: &str, curl_exe: &str, header: &str) -> String {
+fn wsl_command(url: &str, curl_exe: &str, header: &str, max_time: u32) -> String {
     let q = shared::sh_quote;
     format!(
-        "c=$(wslpath -u {}) && \"$c\" -s --max-time 5 -X POST -H {} \
+        "c=$(wslpath -u {}) && \"$c\" -s --max-time {max_time} -X POST -H {} \
 -H \"{WSL_HEADER}: $WSL_DISTRO_NAME\" -H 'Content-Type: application/json' --data-binary @- {}",
         q(curl_exe),
         q(&format!("@{header}")),
@@ -125,14 +127,14 @@ fn build_for_wsl(
 ) -> serde_json::Value {
     let mut doc = build_for_terminal(port, token, Some(terminal_id));
     let url = format!("http://127.0.0.1:{port}/iyke/hooks/event?terminal={terminal_id}&from=wsl");
-    let hook = serde_json::json!({
-        "type": "command",
-        "command": wsl_command(&url, curl_exe, header),
-        "timeout": WSL_HOOK_TIMEOUT_SECS,
-    });
-    for event in ["SessionStart", "SessionEnd"] {
+    for (event, timeout, max_time) in WSL_HOOKS {
+        let hook = serde_json::json!({
+            "type": "command",
+            "command": wsl_command(&url, curl_exe, header, max_time),
+            "timeout": timeout,
+        });
         if let Some(all) = doc["hooks"][event][0]["hooks"].as_array_mut() {
-            all.push(hook.clone());
+            all.push(hook);
         }
     }
     doc
@@ -390,8 +392,16 @@ mod tests {
         }
         assert_eq!(doc["statusLine"], plain["statusLine"]);
         let hook = &doc["hooks"]["SessionStart"][0]["hooks"][1];
-        assert_eq!(hook, &doc["hooks"]["SessionEnd"][0]["hooks"][1]);
-        assert_eq!(hook["timeout"], WSL_HOOK_TIMEOUT_SECS);
+        for (event, timeout, max_time) in WSL_HOOKS {
+            let hook = &doc["hooks"][event][0]["hooks"][1];
+            assert_eq!(hook["timeout"], timeout);
+            assert!(max_time < timeout);
+            let command = hook["command"].as_str().unwrap();
+            assert!(
+                command.contains(&format!("--max-time {max_time} ")),
+                "{command}"
+            );
+        }
         let command = hook["command"].as_str().unwrap();
         assert!(!command.contains("tok"), "{command}");
 
