@@ -1,7 +1,6 @@
 use super::super::replay::{self, Place};
 use super::*;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const ID: &str = "11111111-2222-4333-8444-555555555555";
 const TRUE_ONE: &str = include_str!("../testdata/claude-record.jsonl");
@@ -203,7 +202,7 @@ fn a_link_out_of_claudes_folder_is_not_followed() {
     assert_eq!(w.look().unwrap().1, 5);
     // Not a file: nothing waits for it.
     std::fs::remove_file(w.file()).unwrap();
-    assert!(Command::new("mkfifo")
+    assert!(std::process::Command::new("mkfifo")
         .arg(w.file())
         .status()
         .unwrap()
