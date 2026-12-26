@@ -432,8 +432,11 @@ fn a_folder_on_another_computer_is_not_asked() {
     std::fs::remove_file(h.file()).unwrap();
     // Nobody answers there; asking would take seconds.
     let to = Path::new(r"\\192.0.2.1\share\x");
-    if std::os::windows::fs::symlink_dir(to, h.root().join("-far")).is_err() {
-        return; // Only with the right to make links.
+    let link = h.root().join("-far");
+    // Only with the right to make links. Wine says it made one, and there is none.
+    if std::os::windows::fs::symlink_dir(to, &link).is_err() || link.symlink_metadata().is_err() {
+        eprintln!("no link could be made, so nothing was tested");
+        return;
     }
     let began = std::time::Instant::now();
     assert_eq!(h.page(0).status, "elsewhere");
