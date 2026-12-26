@@ -25,6 +25,7 @@ import { attachCapture } from './pty-output-buffer';
 import { acquirePty, disposePty, getPty } from './pty-registry';
 import { buildSpawnOpts } from './spawn-opts';
 import { createNetworkErrnoScanner } from '@/lib/wsl-health/errno';
+import { isWindows } from '@/lib/platform';
 import { isWslTab, scansForNetworkErrno, wslTabDistro } from '@/lib/wsl-health/tabs';
 import type { HookEventPayload } from './tool-call-feed';
 
@@ -67,6 +68,8 @@ export interface TerminalTab {
 	/** The last conversation this tab had. Unlike `claudeSessionId` it outlives
 	 *  the agent and the PTY, so an exited tab can still offer Resume. */
 	lastClaudeSessionId?: string | null;
+	/** Where Claude keeps the record of the last session here, as its hooks said. */
+	claudeRecord?: ClaudeRecord;
 	/** True between this tab's Claude `SessionStart` and its `SessionEnd` /
 	 *  PTY exit (the store-level hooks listener below). In memory only —
 	 *  never persisted, so a restored tab reads not-live until a fresh
@@ -144,6 +147,7 @@ interface TerminalState {
 	/** A string id marks the agent live (`SessionStart`); `null` marks it
 	 *  ended (`SessionEnd`, PTY exit, restart). */
 	setClaudeSessionId: (id: string, sessionId: string | null) => void;
+	setClaudeRecord: (id: string, record: ClaudeRecord) => void;
 	/** Respawn an exited tab into its last conversation (`canResumeTab`). */
 	resumeConversation: (id: string) => void;
 	updateCwd: (id: string, cwd: string) => void;
@@ -170,12 +174,26 @@ interface TerminalState {
 
 // --- persistence helpers ---------------------------------------------------
 
+export interface ClaudeRecord {
+	session: string;
+	/** Its path, as the system says it on which Claude runs. */
+	path: string;
+	/** The folder Claude works in, likewise. */
+	cwd: string | null;
+	/** It runs in WSL. What Ikenga hears of such a session can be this alone. */
+	wsl: boolean;
+	/** `null`: the hook didn't say. */
+	distro: string | null;
+	ended: boolean;
+}
+
 interface SerializedTab {
 	id: string;
 	title: string;
 	spec: TerminalTab['spec'];
 	claudeSessionId?: string | null;
 	lastClaudeSessionId?: string | null;
+	claudeRecord?: ClaudeRecord;
 	ptyId?: string | null;
 	mode?: 'persistent' | 'ephemeral';
 	status: TerminalTab['status'];
@@ -236,6 +254,7 @@ function serialize(tabs: TerminalTab[]): SerializedTab[] {
 			spec,
 			claudeSessionId,
 			lastClaudeSessionId,
+			claudeRecord,
 			ptyId,
 			mode,
 			status,
@@ -262,6 +281,7 @@ function serialize(tabs: TerminalTab[]): SerializedTab[] {
 				spec: { ...spec, env: stripSecretEnv(spec.env), wrap },
 				claudeSessionId,
 				lastClaudeSessionId,
+				claudeRecord,
 				ptyId: isPersistent ? ptyId : null,
 				mode: isPersistent ? 'persistent' : 'ephemeral',
 				status: isCurrentlyRunning ? (isPersistent && ptyId ? 'running' : 'exited') : status,
@@ -655,6 +675,7 @@ function toRestoredTab(
 
 	return {
 		...p,
+		claudeRecord: p.claudeRecord && { ...p.claudeRecord, ended: true },
 		// Saved with its prompt, by an older version or a quit mid-start: whether
 		// the agent got it is unknown, and doing the work twice is the worse
 		// mistake.
@@ -947,7 +968,13 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 								// PTY exit ends the agent and any prompt; a (re)spawn
 								// starts from neither until its own hooks say so.
 								...(status === 'exited' || status === 'error' || status === 'spawning'
-									? { agentLive: false, permissionPending: false }
+									? {
+											agentLive: false,
+											permissionPending: false,
+											...(t.claudeRecord
+												? { claudeRecord: { ...t.claudeRecord, ended: true } }
+												: {}),
+										}
 									: {}),
 								wasRunning:
 									status === 'running' || status === 'spawning'
@@ -980,6 +1007,11 @@ export const useTerminalStore = create<TerminalState>((set, get) => {
 						: t
 				),
 			}));
+			persistDebounced();
+		},
+
+		setClaudeRecord: (id, claudeRecord) => {
+			set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, claudeRecord } : t)) }));
 			persistDebounced();
 		},
 
@@ -1202,8 +1234,22 @@ export function applyAgentHook(p: AgentHookPayload | null | undefined): void {
 	recordEvent(tabId, p);
 
 	if (event === 'SessionStart' && p.session_id) {
-		if (tab.status === 'running') store.setClaudeSessionId(tabId, p.session_id);
+		if (tab.status === 'running') {
+			store.setClaudeSessionId(tabId, p.session_id);
+			// One in WSL may have said more already (`applySessionPlace`).
+			if (p.transcript_path && !(tab.claudeRecord?.wsl && tab.claudeRecord.session === p.session_id)) {
+				store.setClaudeRecord(tabId, {
+					session: p.session_id,
+					path: p.transcript_path,
+					cwd: p.cwd ?? null,
+					wsl: isWindows && p.transcript_path.startsWith('/'),
+					distro: null,
+					ended: false,
+				});
+			}
+		}
 	} else if (event === 'SessionEnd') {
+		endClaudeRecord(tabId, p.session_id);
 		// The claude session ended; the PTY may keep going (the wrap's
 		// fallback shell) but there is no agent in it.
 		store.setClaudeSessionId(tabId, null);
@@ -1224,6 +1270,43 @@ export function applyAgentHook(p: AgentHookPayload | null | undefined): void {
 		if (list.length === 0) setPermissionPending(tabId, false);
 	} else if (ENDS_PROMPTS.has(event)) {
 		if (tab.permissionPending) setPermissionPending(tabId, false);
+	}
+}
+
+function endClaudeRecord(tabId: string, session: string | null | undefined): void {
+	const record = useTerminalStore.getState().tabs.find((t) => t.id === tabId)?.claudeRecord;
+	if (record && !record.ended && (!session || record.session === session)) {
+		useTerminalStore.getState().setClaudeRecord(tabId, { ...record, ended: true });
+	}
+}
+
+/** Which session began or ended in WSL, or in a terminal of `ikenga-server`, and where its record
+ *  is (`SessionPlace`, `iyke/hooks.rs`; `server/term_hooks.rs`).
+ *  Only that: not `claudeSessionId`, which would say that Ikenga hears all of this session. Its
+ *  requests for permission may never get here, and then nothing may type into it or take it for
+ *  one that Claude has left. */
+export function applySessionPlace(p: {
+	terminal?: string | null;
+	event?: string | null;
+	session?: string | null;
+	record?: string | null;
+	cwd?: string | null;
+	distro?: string | null;
+	wsl?: boolean;
+}): void {
+	const { terminal, session, record } = p;
+	const tab = useTerminalStore.getState().tabs.find((t) => t.id === terminal);
+	if (!tab) return;
+	if (p.event === 'SessionEnd') endClaudeRecord(tab.id, session);
+	else if (p.event === 'SessionStart' && session && record && tab.status === 'running') {
+		useTerminalStore.getState().setClaudeRecord(tab.id, {
+			session,
+			path: record,
+			cwd: p.cwd ?? null,
+			wsl: p.wsl ?? true,
+			distro: p.distro ?? null,
+			ended: false,
+		});
 	}
 }
 
@@ -1250,6 +1333,9 @@ export function installAgentHookListener(): void {
 	).catch(() => {
 		agentHookListener = null;
 	});
+	void listen<Parameters<typeof applySessionPlace>[0]>('hooks://place', (event) =>
+		applySessionPlace(event.payload)
+	).catch(() => {});
 	void listen<{ requestId?: string; decision?: string }>('hooks://decision', (event) =>
 		agentHookDecided(event.payload?.requestId, event.payload?.decision)
 	).catch(() => {});

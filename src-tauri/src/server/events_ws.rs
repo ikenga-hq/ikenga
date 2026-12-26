@@ -437,6 +437,9 @@ mod tests {
         // Live events never reach a share, whatever a topic's gating arm allows
         // (`pa_actions_list` is share-class for Operators).
         assert!(p.is_empty());
+        // Nor would which session a terminal has, by its own requirement.
+        let need = crate::access::rpc_requirements::requirement(Topic::HooksPlace.gate());
+        assert!(crate::access::check(&c, need).is_err());
     }
 
     #[test]

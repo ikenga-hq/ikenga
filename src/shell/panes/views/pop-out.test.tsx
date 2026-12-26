@@ -57,7 +57,6 @@ vi.mock('@/shell/wsl-health/wsl-health-banner', () => ({ WslHealthBanner: () => 
 vi.mock('@/terminal/git-ledger', () => ({ GitLedger: () => null }));
 vi.mock('@/terminal/permission-inbox', () => ({ PermissionInbox: () => null }));
 vi.mock('@/terminal/tool-call-feed', () => ({ ToolCallFeed: () => null }));
-vi.mock('@/terminal/transcript-replay', () => ({ TranscriptReplay: () => null }));
 vi.mock('@/viewer/auto-router', () => ({ ViewerRouter: () => <div data-testid="viewer" /> }));
 vi.mock('@/viewer/chrome/artifact-info-strip', () => ({ ArtifactInfoStrip: () => null }));
 vi.mock('@/viewer/chrome/artifact-stopped-plate', () => ({ ArtifactStoppedPlate: () => null }));

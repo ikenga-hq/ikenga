@@ -11,6 +11,7 @@
 
 import { resolveClaudeModel, type ModelRole } from '@/lib/model-catalog';
 import { isWindows } from '@/lib/platform';
+import { isRemoteWebSession } from '@/lib/transport';
 import { getClaudeSettingsPathSync } from './claude-settings';
 
 export type AgentEngineKind = 'claude' | 'antigravity' | 'codex' | 'gemini';
@@ -151,7 +152,7 @@ export function buildAgentArgs(
 			// view than one wired to a port that isn't listening.
 			const settingsPath = getClaudeSettingsPathSync(opts.terminalId ?? undefined);
 			if (settingsPath) {
-				args.push('--settings', pathStyle === 'wsl' ? toWslPath(settingsPath) : settingsPath);
+				args.push('--settings', pathStyle === 'wsl' ? wslSettings(settingsPath) : settingsPath);
 			}
 			if (opts.resumeSessionId) args.push('--resume', opts.resumeSessionId);
 			if (opts.permissionMode) args.push('--permission-mode', opts.permissionMode);
@@ -165,6 +166,13 @@ export function buildAgentArgs(
 			return args;
 		}
 	}
+}
+
+/** The settings for a claude in WSL, as it is called there: on Windows Ikenga writes a file of its
+ *  own for that beside the other (`wsl_file_name`, `iyke/hook_settings.rs`). */
+function wslSettings(path: string): string {
+	const own = isWindows && /[\\/]claude-hooks-[^\\/]+\.json$/.test(path) && !isRemoteWebSession();
+	return toWslPath(own ? path.replace(/\.json$/, '.wsl.json') : path);
 }
 
 /** Env var Claude Code reads plugin folders from when no `--plugin-dir` flag

@@ -14,7 +14,7 @@ import {
 	ShieldAlert,
 	Undo2,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { FeedbackState } from '@/components/ui/feedback-state';
 import { IconButton } from '@/components/ui/icon-button';
@@ -32,12 +32,14 @@ import { ContinueHere } from '@/shell/conversations/continue-here';
 import { CostHud } from '@/terminal/cost-hud';
 import { GitLedger } from '@/terminal/git-ledger';
 import { PermissionInbox } from '@/terminal/permission-inbox';
-import { type TerminalTab, useTerminalStore } from '@/terminal/session-store';
+import { canResumeTab, type TerminalTab, useTerminalStore } from '@/terminal/session-store';
 import { SingleTerminal } from '@/terminal/single-terminal';
 import { LostConnection, ViewOnlyBar } from '@/terminal/terminal-link';
 import { nameInWords } from '@/terminal/terminal-over';
 import { ToolCallFeed } from '@/terminal/tool-call-feed';
-import { TranscriptReplay } from '@/terminal/transcript-replay';
+import { currentShare } from '@/lib/transport';
+import { Replay } from '@/shell/replay/replay';
+import { replayOf } from '@/shell/replay/of-tab';
 import { WslHealthBanner } from '@/shell/wsl-health/wsl-health-banner';
 import { DetachedSurfacePlaceholder } from './detached-placeholder';
 
@@ -72,6 +74,20 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 			?.name ?? null;
 	const surfaceId = ptyId ? `terminal:${ptyId}` : null;
 	const isDetached = useIsSurfaceDetached(surfaceId);
+
+	const [sidePaneMode, setSidePaneMode] = useState<'none' | 'feed' | 'ledger' | 'permissions'>(
+		'none'
+	);
+	const [replaying, setReplaying] = useState(false);
+	const replay = currentShare() === null ? replayOf(tab) : null;
+	const replayButton = useRef<HTMLButtonElement>(null);
+	const closeReplay = () => {
+		setReplaying(false);
+		// A running terminal takes the focus itself.
+		requestAnimationFrame(() => {
+			if (document.activeElement === document.body) replayButton.current?.focus();
+		});
+	};
 
 	// T-3a (reclaim half of T-2, plans/multi-window "corruption 2 (reflow)"):
 	// a reclaim (detached window closes, this pane remounts the live
@@ -144,17 +160,13 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 		);
 	}
 
-	const [sidePaneMode, setSidePaneMode] = useState<
-		'none' | 'replay' | 'feed' | 'ledger' | 'permissions'
-	>('none');
-
 	// Popped out into its own window — render the reclaim placeholder, not the
 	// live duplicate (both windows would otherwise drive the same core PTY).
 	if (isDetached && surfaceId) {
 		return <DetachedSurfacePlaceholder surfaceId={surfaceId} noun="terminal" />;
 	}
 
-	const togglePane = (mode: 'replay' | 'feed' | 'ledger' | 'permissions') => {
+	const togglePane = (mode: 'feed' | 'ledger' | 'permissions') => {
 		setSidePaneMode((prev) => (prev === mode ? 'none' : mode));
 	};
 
@@ -176,19 +188,38 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 			)}
 
 			<div className="relative flex-1 flex h-full w-full overflow-hidden">
-				<div className="absolute right-1.5 top-1.5 z-50 flex items-center gap-1">
-					<IconButton
-						onClick={() => togglePane('replay')}
-						title={sidePaneMode === 'replay' ? 'Hide Replay' : 'Show Transcript Replay (WP-05)'}
-						aria-label="Toggle Replay"
-						className={
-							sidePaneMode === 'replay'
-								? 'bg-purple-950/80 text-purple-300 border border-purple-700/50'
-								: ''
-						}
-					>
-						<History className="h-3.5 w-3.5" />
-					</IconButton>
+				{/* The terminal stays as it is below, and as large. */}
+				{replaying && replay && (
+					<div className="absolute inset-0 z-[60]">
+						<Replay
+							{...replay}
+							name={seatName ? `@${seatName}` : (tab?.title ?? 'Claude')}
+							onTerminal={closeReplay}
+							onResume={
+								tab?.status === 'exited' && canResumeTab(tab)
+									? () => {
+											closeReplay();
+											useTerminalStore.getState().resumeConversation(sessionId);
+										}
+									: undefined
+							}
+						/>
+					</div>
+				)}
+				<div
+					className="absolute right-1.5 top-1.5 z-50 flex items-center gap-1"
+					inert={replaying && replay !== null}
+				>
+					{replay && (
+						<IconButton
+							ref={replayButton}
+							onClick={() => setReplaying(true)}
+							title="Replay: what Claude did, step by step"
+							aria-label="Replay"
+						>
+							<History className="h-3.5 w-3.5" />
+						</IconButton>
+					)}
 
 					<IconButton
 						onClick={() => togglePane('feed')}
@@ -246,10 +277,10 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 					)}
 				</div>
 
-				<div className="flex-1 h-full relative">
+				<div className="flex-1 h-full relative" inert={replaying && replay !== null}>
 					<SingleTerminal
 						sessionId={sessionId}
-						isFocused={isFocused}
+						isFocused={isFocused && !replaying}
 						nudgeOnAttach={nudgeOnAttach}
 						seatName={seatName}
 					/>
@@ -257,8 +288,10 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 
 				{/* Telemetry & Control Side Panes */}
 				{sidePaneMode !== 'none' && (
-					<div className="w-1/2 h-full border-l border-border/50 bg-zinc-950">
-						{sidePaneMode === 'replay' && <TranscriptReplay sessionId={sessionId} />}
+					<div
+						className="w-1/2 h-full border-l border-border/50 bg-zinc-950"
+						inert={replaying && replay !== null}
+					>
 						{sidePaneMode === 'feed' && <ToolCallFeed sessionId={sessionId} />}
 						{sidePaneMode === 'ledger' && <GitLedger sessionId={sessionId} />}
 						{sidePaneMode === 'permissions' && <PermissionInbox sessionId={sessionId} />}

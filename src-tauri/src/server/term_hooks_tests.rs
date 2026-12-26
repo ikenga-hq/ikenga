@@ -226,7 +226,7 @@ async fn connect_as(addr: SocketAddr, headers: &[(&'static str, String)]) -> Cli
     ws.send(tungstenite::Message::Text(
         json!({
             "type": "subscribe",
-            "events": ["hooks://event", "hooks://decision", "statusline://snapshot"],
+            "events": ["hooks://event", "hooks://place", "hooks://decision", "statusline://snapshot"],
         })
         .to_string(),
     ))
@@ -648,6 +648,38 @@ async fn an_edit_reported_by_hooks_names_its_session() {
     .await
     .unwrap();
     assert_eq!(view.files[0].parts[0].who[0].id, "t-edit");
+}
+
+/// Replay has to know which session a terminal has. It hears that, and nothing else of it.
+#[tokio::test]
+async fn a_sessions_beginning_and_end_say_which_it_is_and_no_more() {
+    let d = daemon().await;
+    let secret = live(&d, "t-place", 30).await;
+    let mut ws = connect(d.addr).await;
+    for name in ["SessionStart", "SessionEnd"] {
+        let said = json!({
+            "hook_event_name": name,
+            "session_id": "s1",
+            "transcript_path": "/home/ada/.claude/projects/p/s1.jsonl",
+            "cwd": "/home/ada/secret-project",
+            "source": "startup",
+            "prompt": "SECRET",
+        });
+        post_json(&d.router, EVENT_PATH, "t-place", &secret, said).await;
+        assert_eq!(
+            event(&mut ws, "hooks://place").await,
+            json!({
+                "terminal": "t-place",
+                "event": name,
+                "session": "s1",
+                "record": "/home/ada/.claude/projects/p/s1.jsonl",
+                "wsl": false,
+            })
+        );
+    }
+    let other = json!({ "hook_event_name": "UserPromptSubmit", "session_id": "s1" });
+    post_json(&d.router, EVENT_PATH, "t-place", &secret, other).await;
+    no_event(&mut ws, "hooks://place").await;
 }
 
 // ─── hook events ─────────────────────────────────────────────────────────────
