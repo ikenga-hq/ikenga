@@ -435,7 +435,9 @@ fn a_folder_on_another_computer_is_not_asked() {
     let link = h.root().join("-far");
     // Only with the right to make links. Wine says it made one, and there is none.
     if std::os::windows::fs::symlink_dir(to, &link).is_err() || link.symlink_metadata().is_err() {
-        eprintln!("no link could be made, so nothing was tested");
+        // Not on the runner, where that right is given: green there means tested.
+        let runner = std::env::var_os("GITHUB_ACTIONS").is_some();
+        assert!(!runner, "no link could be made, so nothing was tested");
         return;
     }
     let began = std::time::Instant::now();
