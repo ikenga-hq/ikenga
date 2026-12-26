@@ -340,6 +340,7 @@ pub(super) async fn session_replay_page(state: &AppState, args: &Value) -> RpcRe
     let r = async {
         let session_id: String = targ(args, &["sessionId", "session_id"])?;
         let from: u64 = targ(args, &["from"])?;
+        not_in_wsl(args)?;
         let root = projects_root(state)?;
         replay_apart(move || replay::page(&root, &session_id, from)).await
     }
@@ -354,6 +355,7 @@ pub(super) async fn session_replay_step(state: &AppState, args: &Value) -> RpcRe
         let part: u32 = targ(args, &["part"])?;
         let result: Option<u64> = targ(args, &["result"])?;
         let from: Option<usize> = targ(args, &["from"])?;
+        not_in_wsl(args)?;
         let root = projects_root(state)?;
         let from = from.unwrap_or(0);
         replay_apart(move || replay::detail(&root, &session_id, off, part, result, from)).await
@@ -367,11 +369,20 @@ pub(super) async fn session_replay_search(state: &AppState, args: &Value) -> Rpc
         let session_id: String = targ(args, &["sessionId", "session_id"])?;
         let text: String = targ(args, &["text"])?;
         let from: u64 = targ(args, &["from"])?;
+        not_in_wsl(args)?;
         let root = projects_root(state)?;
         replay_apart(move || replay::search(&root, &session_id, &text, from)).await
     }
     .await;
     respond("session_replay_search", r)
+}
+
+/// This server starts nothing in WSL for a page, whoever's it is.
+fn not_in_wsl(args: &Value) -> Result<(), String> {
+    match args.get("wsl") {
+        None | Some(Value::Null) => Ok(()),
+        Some(_) => Err("A session in WSL is only shown in the app on that computer.".into()),
+    }
 }
 
 async fn replay_apart<T: Send + 'static>(

@@ -193,7 +193,7 @@ fn a_long_record_comes_in_pieces() {
     let h = Home::new(&many);
     let (mut from, mut ids, mut calls) = (0, Vec::new(), 0);
     loop {
-        let p = page_of(&h.root(), ID, from, 10_000).unwrap();
+        let p = page_of((&h.root()).into(), ID, from, 10_000).unwrap();
         calls += 1;
         ids.extend(p.entries.iter().map(|e| e.off));
         from = p.next;

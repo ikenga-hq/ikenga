@@ -23,6 +23,7 @@ use serde_json::value::RawValue;
 use serde_json::Value;
 
 use super::check_session_id;
+use super::wsl_record::{self, InWsl, WslRecord};
 use crate::server::shared::win_path::leads_away;
 
 /// So much of a record is gone through in one call.
@@ -43,7 +44,8 @@ const KEPT_DAYS: u64 = 30;
 #[serde(rename_all = "camelCase")]
 pub struct Page {
     /// `ok` | `gone`: there is no record of it | `elsewhere`: it leads out of Claude's folder |
-    /// `unusual`: there is none, and Claude was told to keep them in another folder.
+    /// `unusual`: there is none, and Claude was told to keep them in another folder | what
+    /// [`wsl_record::Not::status`] says for a session in WSL.
     pub status: &'static str,
     pub entries: Vec<Entry>,
     /// Where to go on, and how long the record is now.
@@ -536,6 +538,89 @@ fn said(text: Cow<'_, str>) -> Block<'_> {
 
 // ─── reading ─────────────────────────────────────────────────────────────────
 
+/// Where Claude keeps the records.
+#[derive(Clone, Copy)]
+pub enum Place<'a> {
+    /// `<home>/.claude/projects` on this computer.
+    Here(&'a Path),
+    Wsl(&'a InWsl),
+}
+
+impl<'a, T: AsRef<Path> + ?Sized> From<&'a T> for Place<'a> {
+    fn from(root: &'a T) -> Self {
+        Place::Here(root.as_ref())
+    }
+}
+
+enum Record {
+    File(PathBuf),
+    Wsl(WslRecord),
+}
+
+impl Record {
+    fn opened(&self, at: u64) -> std::io::Result<Box<dyn BufRead + '_>> {
+        Ok(match self {
+            Record::File(path) => {
+                let mut file = File::open(path)?;
+                file.seek(SeekFrom::Start(at))?;
+                Box::new(BufReader::with_capacity(1024 * 1024, file))
+            }
+            Record::Wsl(record) => Box::new(record.opened(at)),
+        })
+    }
+
+    /// Whether a line begins at `at`.
+    fn has_line_at(&self, at: u64) -> bool {
+        let before = || -> std::io::Result<u8> {
+            let mut one = [0];
+            self.opened(at - 1)?.read_exact(&mut one)?;
+            Ok(one[0])
+        };
+        at == 0 || before().is_ok_and(|b| b == b'\n')
+    }
+}
+
+enum Looked {
+    /// And how long it is.
+    At(Record, u64),
+    /// Why not, and for how long they are kept.
+    Not(&'static str, u64),
+}
+
+const NOT_THERE: &str = "This session's record isn't there any more.";
+
+fn look(place: Place<'_>, session_id: &str) -> Result<Looked, String> {
+    let root = match place {
+        Place::Here(root) => root,
+        Place::Wsl(at) => {
+            return Ok(match wsl_record::find(at, session_id)? {
+                Ok((record, size)) => Looked::At(Record::Wsl(record), size),
+                Err(not) => {
+                    let days = match not {
+                        wsl_record::Not::Gone(days) => days,
+                        _ => None,
+                    };
+                    Looked::Not(not.status(), days.unwrap_or(KEPT_DAYS))
+                }
+            })
+        }
+    };
+    let status = match find(root, session_id)? {
+        Found::At(path) => {
+            let size = std::fs::metadata(&path).map_err(words)?.len();
+            return Ok(Looked::At(Record::File(path), size));
+        }
+        Found::Elsewhere => "elsewhere",
+        Found::Gone if set_elsewhere(root, std::env::var_os("CLAUDE_CONFIG_DIR")) => "unusual",
+        Found::Gone => "gone",
+    };
+    Ok(Looked::Not(status, kept_days(root)))
+}
+
+fn words(e: std::io::Error) -> String {
+    format!("read this session's record: {e}")
+}
+
 /// Where the record of a session is. It has to lie in Claude's own folder, whatever links lead
 /// there; and none is followed to another computer to find that out.
 enum Found {
@@ -601,22 +686,6 @@ fn next_line(from: &mut impl BufRead, into: &mut Vec<u8>) -> std::io::Result<Opt
     }
 }
 
-fn opened(path: &Path, at: u64) -> std::io::Result<BufReader<File>> {
-    let mut file = File::open(path)?;
-    file.seek(SeekFrom::Start(at))?;
-    Ok(BufReader::with_capacity(1024 * 1024, file))
-}
-
-/// Whether a line begins at `at`.
-fn is_a_beginning(path: &Path, at: u64) -> bool {
-    let before = || -> std::io::Result<u8> {
-        let mut one = [0];
-        opened(path, at - 1)?.read_exact(&mut one)?;
-        Ok(one[0])
-    };
-    at == 0 || before().is_ok_and(|b| b == b'\n')
-}
-
 /// How long Claude Code keeps records: what the person set, or its own.
 fn kept_days(root: &Path) -> u64 {
     let settings = root.parent().map(|p| p.join("settings.json"));
@@ -635,12 +704,12 @@ fn set_elsewhere(root: &Path, config: Option<std::ffi::OsString>) -> bool {
         .is_some_and(|c| Some(Path::new(&c)) != root.parent())
 }
 
-/// The next entries of a session's record, from `from` on. `root`: `<home>/.claude/projects`.
-pub fn page(root: &Path, session_id: &str, from: u64) -> Result<Page, String> {
-    page_of(root, session_id, from, PIECE)
+/// The next entries of a session's record, from `from` on.
+pub fn page<'a>(place: impl Into<Place<'a>>, session_id: &str, from: u64) -> Result<Page, String> {
+    page_of(place.into(), session_id, from, PIECE)
 }
 
-fn page_of(root: &Path, session_id: &str, from: u64, piece: u64) -> Result<Page, String> {
+fn page_of(place: Place<'_>, session_id: &str, from: u64, piece: u64) -> Result<Page, String> {
     let mut page = Page {
         status: "ok",
         entries: Vec::new(),
@@ -648,24 +717,22 @@ fn page_of(root: &Path, session_id: &str, from: u64, piece: u64) -> Result<Page,
         size: 0,
         restarted: false,
         begins_later: false,
-        kept_days: kept_days(root),
+        kept_days: KEPT_DAYS,
     };
-    let path = match find(root, session_id)? {
-        Found::At(path) => path,
-        not => {
-            page.status = match not {
-                Found::Elsewhere => "elsewhere",
-                _ if set_elsewhere(root, std::env::var_os("CLAUDE_CONFIG_DIR")) => "unusual",
-                _ => "gone",
-            };
+    let record = match look(place, session_id)? {
+        Looked::At(record, size) => {
+            page.size = size;
+            record
+        }
+        Looked::Not(status, days) => {
+            page.status = status;
+            page.kept_days = days;
             return Ok(page);
         }
     };
-    let words = |e: std::io::Error| format!("read this session's record: {e}");
-    page.size = std::fs::metadata(&path).map_err(words)?.len();
-    page.restarted = from > page.size || !is_a_beginning(&path, from);
+    page.restarted = from > page.size || !record.has_line_at(from);
     page.next = if page.restarted { 0 } else { from };
-    let mut read = opened(&path, page.next).map_err(words)?;
+    let mut read = record.opened(page.next).map_err(words)?;
     let begun = page.next;
     let mut first = begun == 0;
     let mut bytes = Vec::new();
@@ -757,26 +824,26 @@ pub struct HunkOut {
 
 /// The step at `off`, `part`; and what came of it at `result`, if that is known. `from`: where in
 /// its longest text to begin.
-pub fn detail(
-    root: &Path,
+pub fn detail<'a>(
+    place: impl Into<Place<'a>>,
     session_id: &str,
     off: u64,
     part: u32,
     result: Option<u64>,
     from: usize,
 ) -> Result<Detail, String> {
-    let Found::At(path) = find(root, session_id)? else {
-        return Err("This session's record isn't there any more.".into());
+    let Looked::At(record, _) = look(place.into(), session_id)? else {
+        return Err(NOT_THERE.into());
     };
     let read = |at: u64| -> Result<Vec<u8>, String> {
         let gone = || "This session's record is another now.".to_string();
-        if !is_a_beginning(&path, at) {
+        if !record.has_line_at(at) {
             return Err(gone());
         }
         let mut bytes = Vec::new();
-        let mut from = opened(&path, at).map_err(|e| e.to_string())?;
+        let mut from = record.opened(at).map_err(words)?;
         next_line(&mut from, &mut bytes)
-            .map_err(|e| format!("read this session's record: {e}"))?
+            .map_err(words)?
             .ok_or_else(gone)?;
         Ok(bytes)
     };
@@ -937,23 +1004,26 @@ pub struct FoundIn {
 
 /// In which lines of the record `text` stands, in what was said, asked or answered, whatever the
 /// case. Goes through the next piece from `from` on.
-pub fn search(root: &Path, session_id: &str, text: &str, from: u64) -> Result<FoundIn, String> {
-    let Found::At(path) = find(root, session_id)? else {
-        return Err("This session's record isn't there any more.".into());
+pub fn search<'a>(
+    place: impl Into<Place<'a>>,
+    session_id: &str,
+    text: &str,
+    from: u64,
+) -> Result<FoundIn, String> {
+    let Looked::At(record, size) = look(place.into(), session_id)? else {
+        return Err(NOT_THERE.into());
     };
-    let words = |e: std::io::Error| format!("read this session's record: {e}");
-    let size = std::fs::metadata(&path).map_err(words)?.len();
     let mut found = FoundIn {
         lines: Vec::new(),
         next: from,
         size,
     };
     let text = text.trim().to_lowercase();
-    if text.is_empty() || !is_a_beginning(&path, from) {
+    if text.is_empty() || !record.has_line_at(from) {
         found.next = size;
         return Ok(found);
     }
-    let mut read = opened(&path, from).map_err(words)?;
+    let mut read = record.opened(from).map_err(words)?;
     let mut bytes = Vec::new();
     while found.next - from < PIECE {
         // Half a line at the end is for the next time.

@@ -32,6 +32,7 @@ pub mod jsonl_reader;
 pub mod replay;
 pub mod stream_parser;
 pub mod transcript_parser;
+pub mod wsl_record;
 
 use std::fs;
 use std::io::{BufRead, BufReader};
