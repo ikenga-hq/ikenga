@@ -525,6 +525,7 @@ const RESTORE = {
 		kept: [{ field: 'engines.agentEnvironment', what: 'Ubuntu-24.04' }],
 		problem: null,
 	},
+	actions: null,
 	allows: [{ kind: 'answers' }, { kind: 'package', id: 'com.example.mail' }],
 };
 
@@ -581,3 +582,148 @@ for (const [name, mode, width] of [
 		expect(errors).toEqual([]);
 	});
 }
+
+const KEY = { when: null, platform: null, everywhere: false };
+const SHORTCUTS = {
+	keys: [
+		{
+			...KEY,
+			key: 'mod+shift+b',
+			command: 'terminal.copy',
+			name: null,
+			removes: false,
+			instead_of: null,
+		},
+		{
+			...KEY,
+			key: 'mod+shift+h',
+			command: 'handbook',
+			name: 'Open the handbook',
+			removes: false,
+			instead_of: 'My notes',
+		},
+	],
+	opens: [
+		{
+			id: 'handbook',
+			name: 'Open the handbook',
+			run: { kind: 'open', url: 'https://example.com/handbook' },
+			keys: [],
+			menus: [],
+			before: null,
+			only_key: false,
+			elsewhere: false,
+			unknown: {},
+		},
+	],
+	menus: ['files'],
+	commands: [],
+	loose: [],
+	too_long: [],
+	problems: [],
+	seen: 'a',
+};
+const DEPLOY = {
+	id: 'deploy',
+	name: 'Deploy the shop',
+	run: { kind: 'shell', command: 'bun run build && ./deploy.sh --prod', confirm: true },
+	keys: [{ ...KEY, key: 'mod+shift+d' }],
+	menus: ['files'],
+	before: null,
+	only_key: false,
+	elsewhere: false,
+	unknown: {},
+};
+const VARIANTS = {
+	'with-command': { ...SHORTCUTS, commands: [DEPLOY] },
+	'without-command': SHORTCUTS,
+	'other-computer': {
+		...SHORTCUTS,
+		commands: [
+			{
+				...DEPLOY,
+				run: {
+					kind: 'shell',
+					command: `C:\\Users\\Ada\\bin\\sync.exe --all${' '.repeat(240)}& del /q C:\\Users\\Ada\\*`,
+					cwd: '/home/e2e/work',
+				},
+				before: { name: 'Deploy', run: { kind: 'shell', command: 'make deploy', confirm: true } },
+				elsewhere: true,
+			},
+		],
+		loose: [{ id: 'release', keys: [{ ...KEY, key: 'mod+shift+r' }], menus: [], taken: false }],
+	},
+};
+
+for (const mode of ['dark', 'light'] as const) {
+	for (const [name, actions] of Object.entries(VARIANTS)) {
+		test(`a restore shows someone’s own actions whole and leaves them out (${name}, ${mode})`, async ({
+			page,
+		}, testInfo) => {
+			await page.setViewportSize({ width: mode === 'dark' ? 1280 : 480, height: 1000 });
+			const errors = await boot(
+				page,
+				{ backup_import: { ...RESTORE, settings: null, allows: [], actions } },
+				{ mode }
+			);
+			await open(page, '/settings/storage');
+			await page.getByRole('button', { name: 'Restore…' }).click();
+			const box = page.getByRole('dialog', { name: 'Restore from a backup' });
+			await box.getByRole('button', { name: /Use the backup of/ }).click();
+			await expect(box.getByRole('switch', { name: 'Bring back your shortcuts' })).toBeChecked();
+			const commands = box.getByRole('switch', { name: 'Bring back actions that run something' });
+			const pane = box.locator('[data-state="backup-restore-comes-back"]');
+			expect(await pane.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+			if (name === 'without-command') {
+				await expect(commands).toHaveCount(0);
+			} else {
+				await expect(commands).not.toBeChecked();
+				await commands.scrollIntoViewIfNeeded();
+				await box.locator('[data-action="deploy"]').scrollIntoViewIfNeeded();
+			}
+			if (name === 'other-computer') {
+				await expect(box.getByText('240 spaces')).toBeInViewport();
+				await expect(box.getByText('Names a folder of another computer.')).toBeVisible();
+			}
+			await page.screenshot({ path: shotPath(testInfo, `restore-actions-${name}-${mode}.png`) });
+			await box.getByRole('button', { name: 'Continue' }).click();
+			await page.screenshot({
+				path: shotPath(testInfo, `restore-actions-replaces-${name}-${mode}.png`),
+			});
+			await box.getByRole('button', { name: 'Restore and replace' }).click();
+			await expect
+				.poll(async () => (await calls(page, 'backup_import')).at(-1))
+				.toMatchObject({
+					dryRun: false,
+					restoreShortcuts: true,
+					restoreCommands: false,
+					seen: 'a',
+				});
+			expect(errors).toEqual([]);
+		});
+	}
+}
+
+test('making a backup says that a password in one’s own command can be read', async ({
+	page,
+}, testInfo) => {
+	const own = (actions: unknown[]) => {
+		const { personal } = KEY_FILES;
+		const document = { ...personal.actions.document, actions };
+		return { ...KEY_FILES, personal: { ...personal, actions: { ...personal.actions, document } } };
+	};
+	await boot(page, {
+		'plugin:dialog|save': '/home/e2e/x.ikbak',
+		actions_read_files: KEY_FILES,
+	});
+	await open(page, '/settings/storage');
+	await page.getByRole('button', { name: 'Back up now' }).click();
+	const box = page.getByRole('dialog', { name: 'Back up now' });
+	await expect(box.getByText(/a password in one of their commands can be read/)).toBeVisible();
+	await page.screenshot({ path: shotPath(testInfo, 'backup-own-actions.png') });
+	await box.getByRole('button', { name: 'Cancel' }).click();
+	await setMockResponse(page, 'actions_read_files', own([]));
+	await page.getByRole('button', { name: 'Back up now' }).click();
+	await expect(box.getByText('Include secrets')).toBeVisible();
+	await expect(box.getByText(/a password in one of their commands/)).toHaveCount(0);
+});

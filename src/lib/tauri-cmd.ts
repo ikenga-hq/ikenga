@@ -4728,6 +4728,8 @@ export interface ExportResult {
 	secrets_count: number;
 	pkg_count: number;
 	path_warnings_count: number;
+	/** What isn't in it although the person has it, each in a sentence. */
+	left_out?: string[];
 }
 
 export type SchemaAction =
@@ -4746,6 +4748,8 @@ export interface ImportPreview {
 	other_home: boolean;
 	/** Null: the backup holds none. */
 	settings: SettingsPreview | null;
+	/** The person's own shortcuts and actions. Null: the backup holds none. */
+	actions: ActionsPreview | null;
 	/** Allowed in the backup and not here. In the database, so it always comes back. */
 	allows: ({ kind: 'answers' } | { kind: 'package'; id: string })[];
 }
@@ -4766,6 +4770,56 @@ export interface SettingsPreview {
 	problem: string | null;
 }
 
+export interface RestoredKey {
+	key: string;
+	when: string | null;
+	platform: 'mac' | 'other' | null;
+	/** Also while Ikenga isn't in front. */
+	everywhere: boolean;
+}
+
+export interface RestoredKeyChange extends RestoredKey {
+	/** An id; and the name, if it is one of the person's own actions. */
+	command: string;
+	name: string | null;
+	/** The key stops doing that. */
+	removes: boolean;
+	/** What the key does here now. */
+	instead_of: string | null;
+}
+
+export interface RestoredAction {
+	id: string;
+	name: string;
+	run: Record<string, unknown>;
+	/** The keys that start it afterwards, if the shortcuts come back too. */
+	keys: RestoredKey[];
+	menus: string[];
+	/** Another one of the same name is here. */
+	before: { name: string; run: Record<string, unknown> } | null;
+	/** It is here just so, and only a key for it is new. */
+	only_key: boolean;
+	/** It names a folder of another computer. */
+	elsewhere: boolean;
+	/** Parts that this Ikenga doesn't know. */
+	unknown: Record<string, unknown>;
+}
+
+export interface ActionsPreview {
+	keys: RestoredKeyChange[];
+	/** Actions that only open something. They come with the shortcuts. */
+	opens: RestoredAction[];
+	menus: string[];
+	/** Every action that runs something and isn't here just so. */
+	commands: RestoredAction[];
+	/** Keys and menu entries for names that no action of the backup has. */
+	loose: { id: string; keys: RestoredKey[]; menus: string[]; taken: boolean }[];
+	too_long: string[];
+	problems: { here: boolean; file: string; why: string }[];
+	/** Stands for all of this. A restore has to name it. */
+	seen: string;
+}
+
 export interface ImportResult {
 	staged_at: string;
 	requires_restart: boolean;
@@ -4773,6 +4827,10 @@ export interface ImportResult {
 	settings_restored: boolean;
 	/** Where today's settings go. */
 	settings_aside: string | null;
+	shortcuts_restored?: boolean;
+	commands_restored?: boolean;
+	/** Where today's shortcuts and actions go. */
+	actions_aside?: string[];
 	/** The backup of what was here before. */
 	safety_copy: string | null;
 }
@@ -4806,6 +4864,11 @@ export async function backupImport(
 		/** Move what is in the backup's home folder to the one here. Unset: if it was made for that. */
 		moveHome?: boolean;
 		restoreSettings?: boolean;
+		restoreShortcuts?: boolean;
+		/** Actions that run something. */
+		restoreCommands?: boolean;
+		/** `ActionsPreview.seen` of what was shown. */
+		seen?: string;
 	}
 ): Promise<ImportPreview | ImportResult> {
 	return invoke('backup_import', {
@@ -4814,6 +4877,9 @@ export async function backupImport(
 		passphrase: opts.passphrase ?? null,
 		moveHome: opts.moveHome ?? null,
 		restoreSettings: opts.restoreSettings ?? null,
+		restoreShortcuts: opts.restoreShortcuts ?? null,
+		restoreCommands: opts.restoreCommands ?? null,
+		seen: opts.seen ?? null,
 	});
 }
 

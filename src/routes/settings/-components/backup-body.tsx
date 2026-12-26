@@ -24,6 +24,7 @@ import {
 } from '@/lib/tauri-cmd';
 import { confirm as confirmDialog, save as saveDialog } from '@/lib/transport/dialog-shim';
 import { NOT_AVAILABLE_ON_SERVER_YET } from '@/lib/transport/unavailable';
+import { readActionsFiles } from '@/lib/actions/client';
 import { RestoreWizard } from '@/shell/backup/restore-wizard';
 import { backupDate, formatBytes, isSafetyCopy } from '@/shell/backup/words';
 import {
@@ -59,6 +60,17 @@ export function BackupSectionBody() {
 	const [error, setError] = useState<string | null>(null);
 	const [done, setDone] = useState<string | null>(null);
 	const [restoreOpen, setRestoreOpen] = useState(false);
+	// A password in a command of one's own can be read in the file, so that is said.
+	const own = useQuery({
+		queryKey: ['settings', 'backup', 'own-actions'],
+		queryFn: async () => {
+			const all = (await readActionsFiles()).personal.actions;
+			// One that can't be read goes along as it is.
+			return all.present && (all.document === null || (all.document.actions ?? []).length > 0);
+		},
+		enabled: draft !== null,
+		staleTime: 0,
+	});
 	const rows = byNewest(backups.data ?? []);
 	const refresh = () => qc.invalidateQueries({ queryKey: BACKUPS_QUERY_KEY });
 
@@ -103,7 +115,7 @@ export function BackupSectionBody() {
 					? ` ${res.path_warnings_count} folder path${res.path_warnings_count === 1 ? ' is' : 's are'} outside your home folder and may not work on another computer.`
 					: '';
 			setDone(
-				`Backed up ${formatBytes(res.size_bytes)} to ${res.path}, with ${res.pkg_count} packages and ${res.secrets_count} secrets.${outside}`
+				`Backed up ${formatBytes(res.size_bytes)} to ${res.path}, with ${res.pkg_count} packages and ${res.secrets_count} secrets.${outside}${(res.left_out ?? []).map((l) => ` ${l}`).join('')}`
 			);
 			void refresh();
 		} catch (e) {
@@ -217,7 +229,7 @@ export function BackupSectionBody() {
 					<DialogHeader>
 						<DialogTitle>Back up now</DialogTitle>
 						<DialogDescription className="[overflow-wrap:anywhere]">
-							Settings, packages, layout and lists, in one file: {draft?.dest}
+							Settings, shortcuts, packages, layout and lists, in one file: {draft?.dest}
 						</DialogDescription>
 					</DialogHeader>
 					{draft && (
@@ -262,6 +274,13 @@ export function BackupSectionBody() {
 										/>
 									</label>
 								</div>
+							)}
+							{/* Not known counts as yes: better said once too often. */}
+							{(own.data || own.isError) && (
+								<p className="m-0 text-xs text-muted-foreground" data-own-actions>
+									Your own actions go along. The file isn’t locked, so a password in one of their
+									commands can be read in it.
+								</p>
 							)}
 							{(error || (draft.again && draftProblem)) && (
 								<p role="alert" className="m-0 text-xs text-[var(--danger-text)]">
