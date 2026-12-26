@@ -294,6 +294,39 @@ async fn nobody_in_a_share_sees_what_a_session_did() {
     }
 }
 
+/// Nor which one runs in a terminal (`hooks://place`): a member's page gets no live events at all.
+#[tokio::test]
+async fn a_members_page_isnt_told_which_session_runs() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let c = child().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = c.router.clone();
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    let open = |role: Option<&str>| {
+        let mut req = format!("ws://{addr}/ws/events").into_client_request().unwrap();
+        let mut set = |k: &'static str, v: String| req.headers_mut().insert(k, v.parse().unwrap());
+        set("authorization", format!("Bearer {TOKEN}"));
+        set("x-ikenga-principal", PrincipalId::new_v7().to_string());
+        set("x-ikenga-caps", "files,sessions".into());
+        if let Some(role) = role {
+            set("x-ikenga-share-project", PROJECT.into());
+            set("x-ikenga-share-principal", PrincipalId::new_v7().to_string());
+            set("x-ikenga-share-device", "-".into());
+            set("x-ikenga-share-role", role.into());
+        }
+        tokio_tungstenite::connect_async(req)
+    };
+    for role in ["operator", "reviewer"] {
+        assert!(open(Some(role)).await.is_err(), "{role}");
+    }
+    let (mut owner, _) = open(None).await.unwrap();
+    let ready = futures_util::StreamExt::next(&mut owner).await.unwrap().unwrap();
+    let ready: Value = serde_json::from_str(ready.to_text().unwrap()).unwrap();
+    let all = ready["events"].as_array().unwrap();
+    assert!(all.contains(&json!("hooks://place")), "{ready}");
+}
+
 /// A member previews a page in the shared project. The mount is confined to
 /// the share: the project root (and below) works, anything above it, though
 /// the Owner's own allowlist admits it, is refused, and so is a page outside

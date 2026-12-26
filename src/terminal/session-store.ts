@@ -1280,7 +1280,8 @@ function endClaudeRecord(tabId: string, session: string | null | undefined): voi
 	}
 }
 
-/** Which session began or ended in WSL and where its record is (`SessionPlace`, `iyke/hooks.rs`).
+/** Which session began or ended in WSL, or in a terminal of `ikenga-server`, and where its record
+ *  is (`SessionPlace`, `iyke/hooks.rs`; `server/term_hooks.rs`).
  *  Only that: not `claudeSessionId`, which would say that Ikenga hears all of this session. Its
  *  requests for permission may never get here, and then nothing may type into it or take it for
  *  one that Claude has left. */
@@ -1291,6 +1292,7 @@ export function applySessionPlace(p: {
 	record?: string | null;
 	cwd?: string | null;
 	distro?: string | null;
+	wsl?: boolean;
 }): void {
 	const { terminal, session, record } = p;
 	const tab = useTerminalStore.getState().tabs.find((t) => t.id === terminal);
@@ -1301,7 +1303,7 @@ export function applySessionPlace(p: {
 			session,
 			path: record,
 			cwd: p.cwd ?? null,
-			wsl: true,
+			wsl: p.wsl ?? true,
 			distro: p.distro ?? null,
 			ended: false,
 		});

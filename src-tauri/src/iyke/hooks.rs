@@ -86,6 +86,8 @@ pub struct SessionPlace {
     pub record: Option<String>,
     pub cwd: Option<String>,
     pub distro: Option<String>,
+    /// `false` only from the daemon, for its own terminals.
+    pub wsl: bool,
 }
 
 impl SessionPlace {
@@ -97,6 +99,7 @@ impl SessionPlace {
             record: p.transcript_path.clone(),
             cwd: p.cwd.clone(),
             distro,
+            wsl: true,
         }
     }
 }

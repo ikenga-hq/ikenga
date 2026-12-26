@@ -19,7 +19,9 @@
 //! needs ([`published`]) — an ask (`PermissionRequest`, held or not),
 //! what resolves it (`PostToolUse`, `PostToolUseFailure`, `Stop`,
 //! `SessionEnd`, `UserPromptSubmit`) and `Notification` — and those carry no
-//! `tool_output`. Every other event is accepted and dropped.
+//! `tool_output`. A session's beginning and end go out as `hooks://place`, with
+//! its id and its record's path only, so that Replay knows which session a
+//! terminal has. Every other event is accepted and dropped.
 //!
 //! # Authentication
 //!
@@ -754,6 +756,7 @@ struct HookIn {
     prompt: Option<String>,
     /// The session's working directory: the project the ask belongs to.
     cwd: Option<String>,
+    transcript_path: Option<String>,
 }
 
 /// Whether `hooks://event` carries this event (see the module doc).
@@ -892,6 +895,16 @@ async fn hook_event(
 
     if event == "PermissionRequest" {
         hooks.prompted(&terminal, &h);
+    }
+    if matches!(event, "SessionStart" | "SessionEnd") {
+        let place = json!({
+            "terminal": terminal,
+            "event": event,
+            "session": h.session_id,
+            "record": h.transcript_path,
+            "wsl": false,
+        });
+        hooks.events.publish(Topic::HooksPlace, place);
     }
     if published(event) {
         hooks

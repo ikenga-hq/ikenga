@@ -4,6 +4,7 @@
 import path from 'node:path';
 import { expect, type Page, type TestInfo, test } from '@playwright/test';
 import {
+	emitHostEvent,
 	installTauriMock,
 	invokedCommands,
 	MOCK_SEAT_PROJECT,
@@ -458,6 +459,33 @@ test('one in WSL is asked for there, and where it can’t be the reason is said'
 		await page.getByRole('button', { name: 'Replay', exact: true }).click();
 		await expect(replay.getByRole('heading', { name: words })).toBeVisible();
 	}
+});
+
+test('a session that begins in WSL is known as soon as its hook says so', async ({ page }) => {
+	const running = {
+		...IN_WSL,
+		claudeRecord: undefined,
+		status: 'running',
+		wasRunning: true,
+		mode: 'persistent',
+		ptyId: 'pty-e2e-1',
+		exitCode: null,
+	};
+	const replay = await open(page, saved(running));
+	await expect(replay.getByRole('heading', { name: 'Nothing yet' })).toBeVisible();
+	const place = {
+		terminal: 'e2e-term-1',
+		session: SESSION,
+		record: RECORD,
+		cwd: ROOT,
+		distro: 'Ubuntu',
+		wsl: true,
+	};
+	await emitHostEvent(page, 'hooks://place', { ...place, event: 'SessionStart' });
+	await expect(replay.getByRole('listbox').getByRole('option')).toHaveCount(7);
+	await expect(replay.getByText('Running')).toBeVisible();
+	await emitHostEvent(page, 'hooks://place', { ...place, event: 'SessionEnd' });
+	await expect(replay.getByText('Ended')).toBeVisible();
 });
 
 test('it says that WSL starts', async ({ page }, info) => {

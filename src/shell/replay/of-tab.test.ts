@@ -106,6 +106,19 @@ describe('a session in WSL', () => {
 });
 
 describe('a session here', () => {
+	it('on ikenga-server is known by the same message, without its folder', () => {
+		const id = open({ wrap: { engine: 'claude' } });
+		place(id, 'SessionStart', { wsl: false, cwd: undefined, distro: undefined });
+		expect(replayOf(tab(), true)).toEqual({
+			sessionId: ID,
+			cwd: 'C:\\work\\site',
+			live: true,
+			wsl: null,
+			unsure: false,
+		});
+		expect(isAgentLive(id)).toBe(false);
+	});
+
 	it('is looked for in the usual folder', () => {
 		const id = open({ wrap: { engine: 'claude' } });
 		store().setClaudeSessionId(id, ID);
