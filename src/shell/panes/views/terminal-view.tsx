@@ -37,9 +37,9 @@ import { SingleTerminal } from '@/terminal/single-terminal';
 import { LostConnection, ViewOnlyBar } from '@/terminal/terminal-link';
 import { nameInWords } from '@/terminal/terminal-over';
 import { ToolCallFeed } from '@/terminal/tool-call-feed';
-import { isWslTab } from '@/lib/wsl-health/tabs';
 import { currentShare } from '@/lib/transport';
 import { Replay } from '@/shell/replay/replay';
+import { replayOf } from '@/shell/replay/of-tab';
 import { WslHealthBanner } from '@/shell/wsl-health/wsl-health-banner';
 import { DetachedSurfacePlaceholder } from './detached-placeholder';
 
@@ -79,7 +79,7 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 		'none'
 	);
 	const [replaying, setReplaying] = useState(false);
-	const replay = replayOf(tab);
+	const replay = currentShare() === null ? replayOf(tab) : null;
 	const replayButton = useRef<HTMLButtonElement>(null);
 	const closeReplay = () => {
 		setReplaying(false);
@@ -301,23 +301,6 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 			{tab?.status === 'running' && <ViewOnlyBar />}
 		</div>
 	);
-}
-
-/** What Replay needs to know of a terminal. `null`: it isn't one of Claude's, or it is somebody
- *  else's, in a project they share. */
-function replayOf(tab: TerminalTab | undefined) {
-	if (!tab || currentShare() !== null) return null;
-	// Only what Claude's own hooks said; never a guess by the folder.
-	const sessionId = tab.claudeSessionId ?? tab.lastClaudeSessionId ?? null;
-	const { wrap } = tab.spec;
-	const claude = wrap ? (wrap.engine ?? 'claude') === 'claude' : sessionId !== null;
-	if (!claude) return null;
-	return {
-		sessionId,
-		cwd: tab.spec.cwd ?? null,
-		live: tab.status === 'running' && Boolean(tab.claudeSessionId || (wrap && !sessionId)),
-		inWsl: isWslTab(tab),
-	};
 }
 
 interface StudioOwnedPlaceholderProps {

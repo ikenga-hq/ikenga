@@ -101,6 +101,23 @@ describe('reading a record', () => {
 	});
 });
 
+it('doesn’t start WSL again by itself when that failed', async () => {
+	const wsl = { distro: 'Ubuntu', record: '/r' };
+	m.page.mockResolvedValue(page({ status: 'slow' }));
+	const { result } = renderHook(() => useReplay('s', true, wsl));
+	await waitFor(() => expect(result.current.status).toBe('slow'));
+	await act(() => vi.advanceTimersByTimeAsync(20_000));
+	expect(m.page.mock.calls).toEqual([['s', 0, wsl]]);
+	m.page.mockResolvedValue(page({ entries: [said(0)], next: 9, size: 9 }));
+	act(() => result.current.retry());
+	expect(result.current.reading).toBe(0);
+	await waitFor(() => expect(keys(result)).toEqual(['0:0']));
+	// One that isn't written yet is asked for on and on: that starts nothing.
+	m.page.mockResolvedValue(page({ status: 'gone' }));
+	await act(() => vi.advanceTimersByTimeAsync(4000));
+	expect(m.page.mock.calls.length).toBeGreaterThan(3);
+});
+
 it('looks through what came since, not through all of it again', async () => {
 	m.search.mockResolvedValueOnce({ lines: [3], next: 10, size: 10 });
 	m.search.mockResolvedValueOnce({ lines: [12], next: 20, size: 20 });

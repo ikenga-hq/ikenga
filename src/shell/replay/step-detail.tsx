@@ -10,6 +10,7 @@ import { formatClock } from '@/lib/relative-time';
 import {
 	type ChangeRow,
 	type ReplayDetail,
+	type ReplayInWsl,
 	type ReplayText,
 	sessionReplayStep,
 } from '@/lib/tauri-cmd';
@@ -24,12 +25,14 @@ export function StepDetail({
 	step,
 	cwd,
 	live,
+	wsl = null,
 	onBack,
 }: {
 	sessionId: string;
 	step: Step;
 	cwd: string | null;
 	live: boolean;
+	wsl?: ReplayInWsl | null;
 	onBack: () => void;
 }) {
 	const words = wordsOf(step, cwd);
@@ -67,6 +70,7 @@ export function StepDetail({
 						raw={raw}
 						cwd={cwd}
 						live={live}
+						wsl={wsl}
 						many={all.length > 1}
 					/>
 				))}
@@ -81,12 +85,14 @@ function Part({
 	raw,
 	cwd,
 	live,
+	wsl,
 	many,
 }: {
 	sessionId: string;
 	raw: Raw;
 	cwd: string | null;
 	live: boolean;
+	wsl: ReplayInWsl | null;
 	many: boolean;
 }) {
 	const [open, setOpen] = useState(!many);
@@ -94,7 +100,7 @@ function Part({
 	const step = { off: raw.off, part: raw.part, result };
 	const detail = useQuery({
 		queryKey: queryKeys.replay.step(sessionId, raw.off, raw.part, result),
-		queryFn: () => sessionReplayStep(sessionId, step),
+		queryFn: () => sessionReplayStep(sessionId, step, 0, wsl),
 		enabled: open && raw.kind !== 'mark' && raw.kind !== 'other',
 		// A line of a record is never written again.
 		staleTime: Number.POSITIVE_INFINITY,
@@ -106,7 +112,11 @@ function Part({
 		return <p className="m-0 text-muted-foreground">{sub || 'There is nothing more about it.'}</p>;
 	}
 	const body = detail.error ? (
-		<Notice kind="danger" title="Couldn’t read this step">
+		<Notice
+			kind="danger"
+			title="Couldn’t read this step"
+			actions={<SmallButton onClick={() => void detail.refetch()}>Try again</SmallButton>}
+		>
 			{errorText(detail.error)}
 		</Notice>
 	) : !detail.data ? (
@@ -121,6 +131,7 @@ function Part({
 			d={detail.data}
 			cwd={cwd}
 			live={live}
+			wsl={wsl}
 			many={many}
 		/>
 	);
@@ -146,6 +157,7 @@ function Shown({
 	d,
 	cwd,
 	live,
+	wsl,
 	many,
 }: {
 	sessionId: string;
@@ -154,10 +166,11 @@ function Shown({
 	d: ReplayDetail;
 	cwd: string | null;
 	live: boolean;
+	wsl: ReplayInWsl | null;
 	many: boolean;
 }) {
 	const more = (from: number, of: 'text' | 'output') =>
-		sessionReplayStep(sessionId, step, from).then((r) => r[of]);
+		sessionReplayStep(sessionId, step, from, wsl).then((r) => r[of]);
 	const tool = raw.kind === 'tool' ? raw : null;
 	const run = tool?.act === 'run';
 	const took = secondsOf(raw);

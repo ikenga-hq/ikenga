@@ -3,12 +3,25 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { type ReplayPage, sessionReplayPage, sessionReplaySearch } from '@/lib/tauri-cmd';
+import {
+	type ReplayInWsl,
+	type ReplayPage,
+	sessionReplayPage,
+	sessionReplaySearch,
+} from '@/lib/tauri-cmd';
 import { errorText } from '@/shell/settings/section';
 
 import { Entries, type Step, stepsOf } from './model';
 
 const POLL_MS = 1500;
+/** Looking again would start WSL again: that is for the person to say. */
+const GIVES_UP: ReadonlySet<ReplayPage['status']> = new Set([
+	'noFolder',
+	'noWsl',
+	'noDistro',
+	'slow',
+	'wslFailed',
+]);
 
 export interface Replay {
 	steps: Step[];
@@ -23,11 +36,17 @@ export interface Replay {
 	retry: () => void;
 }
 
-export function useReplay(sessionId: string, live: boolean): Replay {
+export function useReplay(
+	sessionId: string,
+	live: boolean,
+	wsl: ReplayInWsl | null = null
+): Replay {
 	const [tries, setTries] = useState(0);
 	const [state, setState] = useState<Omit<Replay, 'steps' | 'retry'> & { entries: Entries }>(start);
 	const liveNow = useRef(live);
 	liveNow.current = live;
+	const where = useRef(wsl);
+	where.current = wsl;
 	/** How far it has been read, which outlives the end of the session. */
 	const read = useRef({ of: sessionId, next: 0, entries: new Entries() });
 
@@ -40,9 +59,10 @@ export function useReplay(sessionId: string, live: boolean): Replay {
 		}
 		const go = async () => {
 			const at = read.current;
+			let givesUp = false;
 			try {
 				for (;;) {
-					const page = await sessionReplayPage(sessionId, at.next);
+					const page = await sessionReplayPage(sessionId, at.next, where.current);
 					if (over) return;
 					if (page.restarted) at.entries = new Entries();
 					at.entries.add(page.entries);
@@ -64,13 +84,15 @@ export function useReplay(sessionId: string, live: boolean): Replay {
 									error: null,
 								}
 					);
+					givesUp = GIVES_UP.has(page.status);
 					if (!more) break;
 				}
 			} catch (e) {
 				if (over) return;
+				givesUp = where.current !== null;
 				setState((s) => ({ ...s, reading: null, error: errorText(e) }));
 			}
-			if (!over && liveNow.current) timer = setTimeout(again, POLL_MS);
+			if (!over && liveNow.current && !givesUp) timer = setTimeout(again, POLL_MS);
 		};
 		const again = () => {
 			if (document.visibilityState === 'hidden') timer = setTimeout(again, POLL_MS);
@@ -94,7 +116,11 @@ export function useReplay(sessionId: string, live: boolean): Replay {
 	// The same object goes on being filled, so what is in it is asked by how much that is.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: see above
 	const steps = useMemo(() => stepsOf(entries.all), [entries, state]);
-	return { ...rest, steps, retry: () => setTries((n) => n + 1) };
+	const retry = () => {
+		setState((s) => (s.status === 'ok' ? s : start()));
+		setTries((n) => n + 1);
+	};
+	return { ...rest, steps, retry };
 }
 
 function start() {
@@ -114,11 +140,14 @@ function start() {
 export function useFound(
 	sessionId: string,
 	text: string,
-	size: number
+	size: number,
+	wsl: ReplayInWsl | null = null
 ): { lines: ReadonlySet<number> | null; looking: boolean } {
 	const wanted = text.trim();
 	const [found, setFound] = useState<{ of: string; lines: ReadonlySet<number> } | null>(null);
 	const at = useRef({ of: '', next: 0, lines: new Set<number>() });
+	const where = useRef(wsl);
+	where.current = wsl;
 	const of = `${sessionId} ${wanted}`;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `size`: see above
 	useEffect(() => {
@@ -131,7 +160,7 @@ export function useFound(
 		const timer = setTimeout(async () => {
 			try {
 				for (;;) {
-					const r = await sessionReplaySearch(sessionId, wanted, mine.next);
+					const r = await sessionReplaySearch(sessionId, wanted, mine.next, where.current);
 					if (over) return;
 					for (const l of r.lines) mine.lines.add(l);
 					const done = r.next >= r.size || r.next === mine.next;

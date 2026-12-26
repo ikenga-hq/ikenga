@@ -36,7 +36,7 @@ import '@/shell/changes/changes.css';
 import { Segmented } from '@/components/ui/segmented';
 import { cn } from '@/components/ui/utils';
 import { formatClock } from '@/lib/relative-time';
-import type { ReplayAct } from '@/lib/tauri-cmd';
+import type { ReplayAct, ReplayInWsl } from '@/lib/tauri-cmd';
 import { Notice, SmallButton } from '@/shell/changes/bits';
 
 import { type Filter, FILTERS, isIn, passes, type Step, wordsOf } from './model';
@@ -53,39 +53,41 @@ export interface ReplayProps {
 	cwd: string | null;
 	/** Claude is running there now. */
 	live: boolean;
-	/** It runs in WSL, and its record is kept in there. */
-	inWsl: boolean;
+	/** Where in WSL its record is. `unknown`: it runs there and nobody said. */
+	wsl: ReplayInWsl | 'unknown' | null;
+	/** On Windows, one that began before Ikenga asked where its record is: it may be in WSL. */
+	unsure: boolean;
 	onTerminal: () => void;
 	/** Absent when it can't be gone on with. */
 	onResume?: () => void;
 }
 
 export function Replay(props: ReplayProps) {
-	const { sessionId, inWsl, live, name } = props;
-	if (inWsl || !sessionId) {
+	const { sessionId, wsl, live, name } = props;
+	if (wsl === 'unknown' || !sessionId) {
+		const title = live ? 'Nothing yet' : 'Claude didn’t say which session this was';
 		return (
 			<Frame {...props} title={name}>
-				<Nothing title={inWsl ? 'Claude keeps this session’s record in WSL' : 'Nothing yet'}>
-					{inWsl
-						? 'Ikenga can only show the records on this side of Windows for now.'
-						: live
-							? 'The steps appear here once Claude has begun.'
-							: 'Claude didn’t say which session this was, so there is no record to show.'}
+				<Nothing title={title}>
+					{live && 'The steps appear here once Claude has begun. '}
+					{wsl === 'unknown'
+						? 'Sessions in WSL that began before this version of Ikenga can’t be shown.'
+						: !live && 'So there is no record to show.'}
 				</Nothing>
 			</Frame>
 		);
 	}
 	// Another session, after `/clear` for one, begins with nothing of the last one.
-	return <Steps key={sessionId} {...props} sessionId={sessionId} />;
+	return <Steps key={sessionId} {...props} sessionId={sessionId} wsl={wsl} />;
 }
 
-function Steps(props: ReplayProps & { sessionId: string }) {
-	const { sessionId, name, cwd, live } = props;
-	const replay = useReplay(sessionId, live);
+function Steps(props: ReplayProps & { sessionId: string; wsl: ReplayInWsl | null }) {
+	const { sessionId, name, cwd, live, wsl } = props;
+	const replay = useReplay(sessionId, live, wsl);
 	const { steps, reading, status } = replay;
 	const [filter, setFilter] = useState<Filter>('all');
 	const [text, setText] = useState('');
-	const found = useFound(sessionId, text, replay.read);
+	const found = useFound(sessionId, text, replay.read, wsl);
 	const shown = useMemo(
 		() => steps.filter((s) => passes(s, filter) && (found.lines === null || isIn(s, found.lines))),
 		[steps, filter, found.lines]
@@ -104,6 +106,7 @@ function Steps(props: ReplayProps & { sessionId: string }) {
 	/** How many there were when the person last was at the end. */
 	const [known, setKnown] = useState<number | null>(null);
 
+	const starting = wsl !== null && reading !== null && replay.read === 0;
 	const whole = reading === null && status === 'ok';
 	// The newest one, once: from then on what is being read stays, whatever comes.
 	useEffect(() => {
@@ -132,27 +135,12 @@ function Steps(props: ReplayProps & { sessionId: string }) {
 	if (status !== 'ok') {
 		return (
 			// Claude goes on from the same record, so without it there is no resuming.
-			<Frame {...props} title={name} onResume={status === 'unusual' ? props.onResume : undefined}>
-				{status === 'elsewhere' ? (
-					<Nothing title="This session’s record isn’t in Claude’s own folder">
-						It is a link to somewhere else, and those aren’t followed here.
-					</Nothing>
-				) : status === 'unusual' ? (
-					<Nothing title="This session’s record isn’t in Claude’s usual folder">
-						Claude Code is set to keep its records somewhere else (CLAUDE_CONFIG_DIR), and Ikenga
-						only looks in the usual one.
-					</Nothing>
-				) : live ? (
-					<Nothing title="Nothing yet">
-						The steps appear here once you have asked something.
-					</Nothing>
-				) : (
-					<Nothing title="This session’s steps aren’t saved any more">
-						{replay.keptDays > 0
-							? `Claude Code deletes its records after ${replay.keptDays} days. This one is gone, or it was never written.`
-							: 'Claude Code is set to keep no records.'}
-					</Nothing>
-				)}
+			<Frame
+				{...props}
+				title={name}
+				onResume={status === 'gone' && !props.unsure ? undefined : props.onResume}
+			>
+				<Why {...props} replay={replay} />
 			</Frame>
 		);
 	}
@@ -211,11 +199,13 @@ function Steps(props: ReplayProps & { sessionId: string }) {
 						cwd={cwd}
 						onPick={pick}
 						empty={
-							reading !== null || found.looking
-								? null
-								: steps.length === 0
-									? 'There is nothing in it yet.'
-									: 'No step fits.'
+							starting
+								? 'Claude ran in WSL here. If WSL isn’t running, it takes a moment to start.'
+								: reading !== null || found.looking
+									? null
+									: steps.length === 0
+										? 'There is nothing in it yet.'
+										: 'No step fits.'
 						}
 					/>
 					<p
@@ -223,7 +213,11 @@ function Steps(props: ReplayProps & { sessionId: string }) {
 						className="m-0 flex min-h-9 shrink-0 items-center gap-2 border-t border-border px-3 text-xs text-muted-foreground"
 					>
 						{reading !== null ? (
-							`Reading the record, ${Math.round(reading * 100)} %`
+							starting ? (
+								'Starting WSL…'
+							) : (
+								`Reading the record, ${Math.round(reading * 100)} %`
+							)
 						) : found.looking ? (
 							'Looking…'
 						) : fresh > 0 ? (
@@ -260,6 +254,7 @@ function Steps(props: ReplayProps & { sessionId: string }) {
 								step={step}
 								cwd={cwd}
 								live={live}
+								wsl={wsl}
 								onBack={() => setInDetail(false)}
 							/>
 						) : (
@@ -349,7 +344,95 @@ function Frame({
 	);
 }
 
-function Nothing({ title, children }: { title: string; children: ReactNode }) {
+/** Why there are no steps. */
+function Why({
+	replay,
+	live,
+	wsl,
+	unsure,
+}: ReplayProps & { wsl: ReplayInWsl | null; replay: ReturnType<typeof useReplay> }) {
+	const again = <SmallButton onClick={replay.retry}>Try again</SmallButton>;
+	const there = wsl?.distro ? `“${wsl.distro}”` : 'WSL';
+	switch (replay.status) {
+		case 'elsewhere':
+			return (
+				<Nothing title="This session’s record isn’t in Claude’s own folder">
+					It is a link to somewhere else, and those aren’t followed here.
+				</Nothing>
+			);
+		case 'unusual':
+			return (
+				<Nothing title="This session’s record isn’t in Claude’s usual folder">
+					Claude Code is set to keep its records somewhere else (CLAUDE_CONFIG_DIR), and Ikenga only
+					looks in the usual one.
+				</Nothing>
+			);
+		case 'noWsl':
+			return (
+				<Nothing title="WSL isn’t there any more">
+					This session ran in WSL, and its record is in there.
+				</Nothing>
+			);
+		case 'noDistro':
+			return (
+				<Nothing title={`${there} isn’t in WSL any more`}>
+					This session ran there, and its record was in it.
+				</Nothing>
+			);
+		case 'noFolder':
+			return (
+				<Nothing title="Claude’s folder isn’t there any more" action={again}>
+					This session’s record was in it, in {there}.
+				</Nothing>
+			);
+		case 'slow':
+			return (
+				<Nothing title="WSL didn’t answer in time" action={again}>
+					This session’s record is in there.
+				</Nothing>
+			);
+		case 'wslFailed':
+			return (
+				<Nothing title="WSL couldn’t be asked" action={again}>
+					This session’s record is in {there}. Maybe it doesn’t start at the moment.
+				</Nothing>
+			);
+	}
+	if (live) {
+		return (
+			<Nothing title="Nothing yet">The steps appear here once you have asked something.</Nothing>
+		);
+	}
+	if (replay.keptDays === 0) {
+		return (
+			<Nothing title="This session’s steps aren’t saved">
+				Claude Code is set to keep no records.
+			</Nothing>
+		);
+	}
+	const after = `Claude Code deletes its records after ${replay.keptDays} days.`;
+	// Nobody said where it was, so this doesn't say that it's gone.
+	return unsure ? (
+		<Nothing title="This session’s record wasn’t found">
+			{after} If Claude ran in WSL, its record is in there: sessions that began before this version
+			of Ikenga can’t be found then.
+		</Nothing>
+	) : (
+		<Nothing title="This session’s steps aren’t saved any more">
+			{after} This one is gone, or it was never written.
+		</Nothing>
+	);
+}
+
+function Nothing({
+	title,
+	children,
+	action,
+}: {
+	title: string;
+	children: ReactNode;
+	action?: ReactNode;
+}) {
 	return (
 		<div
 			className="flex flex-1 flex-col items-center justify-center gap-1.5 p-6 text-center"
@@ -357,6 +440,7 @@ function Nothing({ title, children }: { title: string; children: ReactNode }) {
 		>
 			<h2 className="m-0 text-sm font-semibold">{title}</h2>
 			<p className="m-0 max-w-[46ch] text-muted-foreground">{children}</p>
+			{action}
 		</div>
 	);
 }

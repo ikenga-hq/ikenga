@@ -413,18 +413,73 @@ test('a terminal that isn’t Claude’s has no replay', async ({ page }) => {
 	await expect(page.getByRole('button', { name: 'Replay', exact: true })).toHaveCount(0);
 });
 
-test('one in WSL, and one whose session isn’t known, say so', async ({ page }) => {
-	const wsl = {
-		spec: { cwd: ROOT, cmd: ['claude'], wrap: { engine: 'claude', shellTarget: 'wsl' } },
-	};
-	let replay = await open(page, saved(wsl));
-	await expect(replay.getByText('Claude keeps this session’s record in WSL')).toBeVisible();
-	await page.evaluate(() => localStorage.clear());
-	replay = await open(page, saved({ lastClaudeSessionId: null }));
-	await expect(replay.getByText(/didn’t say which session this was/)).toBeVisible();
+const RECORD = `/home/ada/.claude/projects/-home-ada-site/${SESSION}.jsonl`;
+const IN_WSL = {
+	spec: {
+		cwd: ROOT,
+		cmd: ['claude'],
+		wrap: { engine: 'claude', shellTarget: 'wsl', wslDistro: 'Ubuntu' },
+	},
+	lastClaudeSessionId: null,
+	claudeRecord: {
+		session: SESSION,
+		path: RECORD,
+		cwd: ROOT,
+		wsl: true,
+		distro: 'Ubuntu',
+		ended: true,
+	},
+};
+
+test('one in WSL is asked for there, and where it can’t be the reason is said', async ({
+	page,
+}, info) => {
+	const slow = { ...NONE, status: 'slow', next: 0, size: 0 };
+	const replay = await open(page, saved(IN_WSL, { session_replay_page: slow }));
+	await expect(replay.getByText('WSL didn’t answer in time')).toBeVisible();
+	await shot(page, info, 'replay-wsl-slow-dark.png');
+	await setMockResponse(page, 'session_replay_page', pages());
+	await replay.getByRole('button', { name: 'Try again' }).click();
+	await expect(replay.getByRole('listbox').getByRole('option')).toHaveCount(7);
+	await expect(replay.getByRole('heading', { level: 1 })).toContainText('10:59 AM to 11:40 AM');
 	const asked = (await invokedCommands(page)).filter((c) => c.cmd.startsWith('session_replay'));
-	expect(asked).toEqual([]);
+	expect(asked.length).toBeGreaterThan(2);
+	for (const c of asked) expect(c.args.wsl).toEqual({ distro: 'Ubuntu', record: RECORD });
+	for (const [status, words] of [
+		['noDistro', '“Ubuntu” isn’t in WSL any more'],
+		['noWsl', 'WSL isn’t there any more'],
+		['noFolder', 'Claude’s folder isn’t there any more'],
+		['wslFailed', 'WSL couldn’t be asked'],
+	] as const) {
+		await replay.getByRole('tab', { name: 'Terminal' }).click();
+		await setMockResponse(page, 'session_replay_page', { ...slow, status });
+		await page.getByRole('button', { name: 'Replay', exact: true }).click();
+		await expect(replay.getByRole('heading', { name: words })).toBeVisible();
+	}
 });
+
+test('it says that WSL starts', async ({ page }, info) => {
+	const never = { __pending: true };
+	const replay = await open(page, saved(IN_WSL, { session_replay_page: never }));
+	await expect(replay.getByText('Starting WSL…')).toBeVisible();
+	await shot(page, info, 'replay-wsl-starting-dark.png');
+});
+
+for (const [what, tab, words] of [
+	[
+		'in WSL that nobody knows the place of',
+		{ ...IN_WSL, claudeRecord: undefined },
+		/Sessions in WSL that began before/,
+	],
+	['whose session isn’t known', { lastClaudeSessionId: null }, /there is no record to show/],
+] as const) {
+	test(`one ${what} says so, and nothing is asked`, async ({ page }) => {
+		const replay = await open(page, saved(tab));
+		await expect(replay.getByText(words)).toBeVisible();
+		const asked = (await invokedCommands(page)).filter((c) => c.cmd.startsWith('session_replay'));
+		expect(asked).toEqual([]);
+	});
+}
 
 test('resuming goes back to the terminal', async ({ page }) => {
 	const replay = await open(page, saved({}));

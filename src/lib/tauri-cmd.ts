@@ -6162,8 +6162,18 @@ export type ReplayEntry = ReplayAt &
 
 export interface ReplayPage {
 	/** `gone`: there is no record. `elsewhere`: it leads out of Claude's own folder.
-	 *  `unusual`: there is none, and Claude was told to keep them somewhere else. */
-	status: 'ok' | 'gone' | 'elsewhere' | 'unusual';
+	 *  `unusual`: there is none, and Claude was told to keep them somewhere else. Then those of a
+	 *  session in WSL (`wsl_record.rs`): `slow`: it didn't answer in time. */
+	status:
+		| 'ok'
+		| 'gone'
+		| 'elsewhere'
+		| 'unusual'
+		| 'noFolder'
+		| 'noWsl'
+		| 'noDistro'
+		| 'slow'
+		| 'wslFailed';
 	entries: ReplayEntry[];
 	next: number;
 	size: number;
@@ -6195,23 +6205,37 @@ export interface ReplayDetail {
 	pictures: number;
 }
 
+/** Where the record of a session in WSL is. Looking at it starts WSL. */
+export interface ReplayInWsl {
+	/** `null`: the one that is the default. */
+	distro: string | null;
+	record: string;
+}
+
 /** The next entries of a session's record. A long one comes in pieces, up to `size`. */
-export const sessionReplayPage = (sessionId: string, from: number) =>
-	invoke<ReplayPage>('session_replay_page', { sessionId, from });
+export const sessionReplayPage = (sessionId: string, from: number, wsl: ReplayInWsl | null = null) =>
+	invoke<ReplayPage>('session_replay_page', { sessionId, from, wsl });
 
 /** One step, with what came of it at `result`. `from`: where in its long text to begin. */
 export const sessionReplayStep = (
 	sessionId: string,
 	step: { off: number; part: number; result: number | null },
-	from = 0
-) => invoke<ReplayDetail>('session_replay_step', { sessionId, ...step, from });
+	from = 0,
+	wsl: ReplayInWsl | null = null
+) => invoke<ReplayDetail>('session_replay_step', { sessionId, ...step, from, wsl });
 
 /** The lines of the record in which `text` stands, piece by piece. */
-export const sessionReplaySearch = (sessionId: string, text: string, from: number) =>
+export const sessionReplaySearch = (
+	sessionId: string,
+	text: string,
+	from: number,
+	wsl: ReplayInWsl | null = null
+) =>
 	invoke<{ lines: number[]; next: number; size: number }>('session_replay_search', {
 		sessionId,
 		text,
 		from,
+		wsl,
 	});
 
 // ─── Chi seats (G-SEATS §9.2, WP-65) ──────────────────────────────────────────
