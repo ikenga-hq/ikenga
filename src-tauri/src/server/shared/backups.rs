@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::backup_paths::{self, Move};
+use super::backup_actions::{self, Ticked};
+use super::backup_files::{self, File, Kind};
 use super::backup_settings::{self, SettingsPreview};
 use super::backup_swap::{self, Failed, Off};
 
@@ -122,6 +124,8 @@ pub struct ExportResult {
     pub path_warnings_count: u32,
     #[serde(alias = "bytesBase64", skip_serializing_if = "Option::is_none")]
     pub bytes_base64: Option<String>,
+    /// What isn't in it although the person has it, each in a sentence.
+    pub left_out: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -151,6 +155,8 @@ pub struct Brings {
     pub other_home: bool,
     /// `None`: the backup holds none.
     pub settings: Option<SettingsPreview>,
+    /// The person's own shortcuts and actions. `None`: the backup holds none.
+    pub actions: Option<backup_actions::Preview>,
     pub allows: Vec<Allowed>,
 }
 
@@ -172,6 +178,18 @@ pub struct ImportChoice {
     /// moved.
     pub move_home: Option<bool>,
     pub settings: bool,
+    /// The parts of [`backup_actions`]. Nothing of them comes without [`Self::seen`].
+    pub ticked: Ticked,
+    /// [`backup_actions::Preview::seen`] of what the person was shown.
+    pub seen: Option<[u8; 32]>,
+}
+
+/// `seen`, as the window has it. One that can't be read is one that doesn't fit.
+pub fn seen(text: Option<&str>) -> Option<[u8; 32]> {
+    text.map(|t| {
+        let bytes = hex::decode(t).unwrap_or_default();
+        bytes.try_into().unwrap_or([0; 32])
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -184,6 +202,11 @@ pub struct ImportResult {
     /// Where the settings of before are, or will be after the restart.
     #[serde(default)]
     pub settings_aside: Option<String>,
+    /// The parts of the shortcuts and actions that come back.
+    pub shortcuts_restored: bool,
+    pub commands_restored: bool,
+    /// Where today's shortcuts and actions are, or will be.
+    pub actions_aside: Vec<String>,
     /// A backup of what was here before, made first.
     #[serde(default)]
     pub safety_copy: Option<String>,
@@ -396,6 +419,9 @@ pub async fn write_backup(
         Some(home) => backup_settings::read_for_backup(home)?,
         None => None,
     };
+    let (own, left_out) = home
+        .map(backup_actions::read_for_backup)
+        .unwrap_or_default();
 
     let id = uuid::Uuid::new_v4().simple();
     let snapshot = data_dir.join(format!("{LIVE_DB_NAME}.export-{id}.tmp"));
@@ -446,6 +472,14 @@ pub async fn write_backup(
         if let Some(settings) = &settings {
             entry(backup_settings::ENTRY, packed, &mut settings.as_slice())?;
         }
+        for (name, bytes) in [
+            (backup_actions::ACTIONS_ENTRY, &own.actions),
+            (backup_actions::KEYS_ENTRY, &own.keys),
+        ] {
+            if let Some(bytes) = bytes {
+                entry(name, packed, &mut bytes.as_slice())?;
+            }
+        }
         if let Some((sealed, _)) = &secrets {
             entry("secrets.age", stored, &mut sealed.as_slice())?;
         }
@@ -464,6 +498,7 @@ pub async fn write_backup(
         pkg_count: pkgs.len() as u32,
         path_warnings_count: warnings_count,
         bytes_base64: None,
+        left_out,
     })
 }
 
@@ -565,6 +600,8 @@ pub fn validate_backup_zip(
         "installed-pkgs.json",
         "secrets.age",
         backup_settings::ENTRY,
+        backup_actions::ACTIONS_ENTRY,
+        backup_actions::KEYS_ENTRY,
     ];
     let mut seen_entries = std::collections::HashSet::new();
 
@@ -672,16 +709,14 @@ pub fn extract_app_db(zip_path: &Path, dest: &Path, max: u64) -> Result<(), Stri
     Ok(())
 }
 
-/// The settings in the archive, as they are in there.
-fn archived_settings(zip_path: &Path) -> Result<Option<Vec<u8>>, String> {
+/// An entry of the archive, if it has that.
+fn archived(zip_path: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
     let file = fs::File::open(zip_path).map_err(|e| format!("open zip: {e}"))?;
     let archive = zip::ZipArchive::new(file).map_err(|e| format!("read zip: {e}"))?;
-    let there = archive.file_names().any(|n| n == backup_settings::ENTRY);
+    let there = archive.file_names().any(|n| n == name);
     drop(archive);
     there
-        .then(|| {
-            read_zip_bytes_limited(zip_path, backup_settings::ENTRY, backup_settings::MAX_BYTES)
-        })
+        .then(|| read_zip_bytes_limited(zip_path, name, limit))
         .transpose()
 }
 
@@ -732,7 +767,7 @@ pub async fn plan_settings(
     choice: ImportChoice,
     home: &Path,
 ) -> Result<Option<backup_settings::Planned>, String> {
-    let archived = archived_settings(zip_path)?;
+    let archived = archived(zip_path, backup_settings::ENTRY, backup_settings::MAX_BYTES)?;
     let here = tokio::task::spawn_blocking(backup_settings::Here::look)
         .await
         .map_err(|e| format!("look for shells: {e}"))?;
@@ -741,6 +776,85 @@ pub async fn plan_settings(
         moves(manifest, choice).then(|| Move::new(manifest.home_dir.as_deref(), to.as_ref()));
     backup_settings::plan(archived.as_deref(), db, moved, home, &here).await
 }
+
+/// The shortcuts and actions a restore would leave.
+pub fn plan_actions(
+    zip_path: &Path,
+    manifest: &BackupManifest,
+    choice: ImportChoice,
+    home: &Path,
+) -> Result<Option<backup_actions::Planned>, String> {
+    let read = |name| archived(zip_path, name, backup_actions::MAX_BYTES);
+    let archived = backup_actions::Archived {
+        actions: read(backup_actions::ACTIONS_ENTRY)?,
+        keys: read(backup_actions::KEYS_ENTRY)?,
+    };
+    let (from, to) = (manifest.home_dir.as_deref(), home.to_string_lossy());
+    let moved = moves(manifest, choice).then(|| Move::new(from, to.as_ref()));
+    backup_actions::plan(&archived, from, moved, home)
+}
+
+/// What of the person's files the restore puts in place, as they chose. `db` as [`settle_db`]
+/// left it.
+pub struct FilesToPut {
+    pub files: Vec<File>,
+    pub settings: bool,
+    pub ticked: Ticked,
+}
+
+impl FilesToPut {
+    pub async fn plan(
+        zip_path: &Path,
+        db: &Path,
+        manifest: &BackupManifest,
+        choice: ImportChoice,
+        home: Option<&Path>,
+    ) -> Result<Self, String> {
+        let mut all = FilesToPut {
+            files: Vec::new(),
+            settings: false,
+            ticked: Ticked::default(),
+        };
+        let Some(home) = home else { return Ok(all) };
+        if choice.settings {
+            let planned = plan_settings(zip_path, db, manifest, choice, home).await?;
+            if let Some(planned) = planned.filter(|p| p.preview.problem.is_none()) {
+                let bytes = planned.document.to_bytes()?;
+                all.files.push(File::new(Kind::Settings, bytes, home));
+                all.settings = true;
+            }
+        }
+        if choice.ticked != Ticked::default() {
+            if let Some(planned) = plan_actions(zip_path, manifest, choice, home)? {
+                if choice.seen.map(hex::encode).as_ref() != Some(&planned.preview.seen) {
+                    return Err(NOT_AS_SHOWN.into());
+                }
+                let made = planned.outcome(choice.ticked);
+                let files = [(Kind::Actions, made.actions), (Kind::Keybindings, made.keys)];
+                for (kind, bytes) in files {
+                    all.files.extend(bytes.map(|b| File::new(kind, b, home)));
+                }
+                all.ticked = choice.ticked;
+            }
+        }
+        backup_files::can_replace(home, all.files.iter().map(|f| f.kind))?;
+        Ok(all)
+    }
+
+    /// Where today's go: the settings, and the others.
+    pub fn asides(&self) -> (Option<String>, Vec<String>) {
+        let of = |settings: bool| {
+            let all = self.files.iter();
+            all.filter(move |f| (f.kind == Kind::Settings) == settings)
+                .filter_map(|f| f.aside.as_ref())
+                .map(|p| p.to_string_lossy().into_owned())
+        };
+        (of(true).next(), of(false).collect())
+    }
+}
+
+const NOT_AS_SHOWN: &str = "The shortcuts and actions are no longer as they were shown, in the \
+     backup or here. Nothing was changed. Look at them again.";
 
 const PREVIEW: &str = "restore-preview-";
 
@@ -786,6 +900,10 @@ async fn look_at_copy(
             .map(|planned| planned.preview),
         None => None,
     };
+    let actions = match home {
+        Some(home) => plan_actions(zip_path, manifest, choice, home)?.map(|p| p.preview),
+        None => None,
+    };
     let other_home = match (&manifest.home_dir, &to_home) {
         (Some(from), Some(to)) => backup_paths::is_other_home(from, to),
         _ => false,
@@ -800,6 +918,7 @@ async fn look_at_copy(
         to_home,
         other_home,
         settings,
+        actions,
         allows,
     })
 }
@@ -1022,17 +1141,9 @@ pub async fn import_backup_zip(
         .map(|h| h.to_string_lossy().into_owned())
         .or_else(current_home_dir);
     settle_db(&staged_db, &manifest, choice, to_home.as_deref()).await?;
-    let settings = match home.filter(|_| choice.settings) {
-        Some(home) => plan_settings(zip_path, &staged_db, &manifest, choice, home)
-            .await?
-            .filter(|planned| planned.preview.problem.is_none())
-            .map(|planned| planned.document.to_bytes().map(|bytes| (home, bytes)))
-            .transpose()?,
-        None => None,
-    };
-    let settings_aside = settings
-        .as_ref()
-        .and_then(|(home, _)| backup_settings::aside(home));
+    let put = FilesToPut::plan(zip_path, &staged_db, &manifest, choice, home).await?;
+    let (settings_aside, actions_aside) = put.asides();
+    let (settings_restored, ticked) = (put.settings, put.ticked);
 
     let live_db = data_dir.join(LIVE_DB_NAME);
     let safety_copy = match live_db.exists() {
@@ -1047,7 +1158,21 @@ pub async fn import_backup_zip(
     // one, or write into the one that is on its way out. The files move without an `await`: this
     // ends at any of them when the one who asked goes away, and `shut` with it.
     let mut shut = db.shut().await;
-    backup_swap::exchange(data_dir, &staged_db).map_err(|e| {
+    let begin = || -> Result<Option<backup_files::Plan>, Failed> {
+        backup_swap::ready(data_dir)?;
+        let plan = match home.filter(|_| !put.files.is_empty()) {
+            Some(home) => {
+                let plan = backup_files::Plan::new(home, put.files).map_err(Failed::Undone)?;
+                plan.write(data_dir).map_err(Failed::Undone)?;
+                Some(plan)
+            }
+            None => None,
+        };
+        backup_swap::exchange(data_dir, &staged_db)?;
+        Ok(plan)
+    };
+    let plan = begin().map_err(|e| {
+            backup_files::forget(data_dir);
             log::error!("[backup] restore: {e:?}");
             match e {
                 Failed::Undone(e) => format!("Nothing was restored, all is as it was: {e}"),
@@ -1064,10 +1189,10 @@ pub async fn import_backup_zip(
             return Err("injected post-swap fault".to_string());
         }
         shut.open().await?;
-        // Last: nothing after it can fail and leave the settings of one backup with the
-        // database of another.
-        if let Some((home, bytes)) = &settings {
-            backup_settings::replace(home, bytes, settings_aside.as_deref())?;
+        // Last: nothing after it can fail and leave the files of one backup with the database
+        // of another.
+        if let Some(plan) = &plan {
+            plan.apply().map_err(backup_files::NotPut::words)?;
         }
         Ok::<(), String>(())
     }
@@ -1076,6 +1201,7 @@ pub async fn import_backup_zip(
     if let Err(e) = opened {
         shut.close().await;
         let off = backup_swap::call_off(data_dir, &staged_db);
+        backup_files::forget(data_dir);
         log::error!("[backup] restore called off: {e}; {off:?}");
         return Err(match off {
             Off::AsBefore => {
@@ -1091,6 +1217,7 @@ pub async fn import_backup_zip(
             ),
         });
     }
+    backup_files::forget(data_dir);
     backup_swap::finish(data_dir);
     drop(shut);
 
@@ -1098,8 +1225,11 @@ pub async fn import_backup_zip(
         staged_at: live_db.to_string_lossy().into_owned(),
         requires_restart: false,
         secrets_staged: false,
-        settings_restored: settings.is_some(),
-        settings_aside: settings_aside.map(|p| p.to_string_lossy().into_owned()),
+        settings_restored,
+        settings_aside,
+        shortcuts_restored: ticked.shortcuts,
+        commands_restored: ticked.commands,
+        actions_aside,
         safety_copy,
     };
     Ok(serde_json::to_value(res).map_err(|e| e.to_string())?)

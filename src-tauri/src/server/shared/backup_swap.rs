@@ -127,7 +127,8 @@ impl Swap<'_> {
         Ok(())
     }
 
-    fn exchange(&self, new: &Path) -> Result<(), Failed> {
+    /// Whether the present one could be put aside: what the last restore replaced isn't there.
+    fn ready(&self) -> Result<(), Failed> {
         self.settle()?;
         let held = std::iter::once(&"")
             .chain(&LOGS)
@@ -137,6 +138,11 @@ impl Swap<'_> {
                 "what the last restore replaced couldn't be put away from {ASIDE}"
             )));
         }
+        Ok(())
+    }
+
+    fn exchange(&self, new: &Path) -> Result<(), Failed> {
+        self.ready()?;
         self.aside()
             .map_err(|e| self.undo(format!("the present database couldn't be put aside: {e}")))?;
         (self.rename)(new, &self.at(LIVE, "")).map_err(|e| {
@@ -194,6 +200,16 @@ pub fn put_in(dir: &Path, new: &Path) -> Result<(), Failed> {
         rename: &patient,
     }
     .put_in(new)
+}
+
+/// Before anything is written down that counts while there is one aside. [`exchange`] asks this
+/// as well.
+pub fn ready(dir: &Path) -> Result<(), Failed> {
+    Swap {
+        dir,
+        rename: &patient,
+    }
+    .ready()
 }
 
 /// [`put_in`], but what was there stays aside, until [`finish`] or [`call_off`].

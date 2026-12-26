@@ -173,6 +173,8 @@ impl PaDb {
         if self.db_path.file_name() != Some(backup_swap::LIVE.as_ref()) {
             return Ok(());
         }
+        // The person's files go with it.
+        crate::server::shared::backup_files::go_on(dir);
         // Not on another thread: this can be given up while one waits, and that one goes on.
         backup_swap::settle(dir).map_err(|failed| {
             let (Failed::Undone(e) | Failed::Stuck(e)) = failed;

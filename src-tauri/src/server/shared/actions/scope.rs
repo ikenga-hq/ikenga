@@ -105,6 +105,11 @@ pub fn read_raw(path: &Path, ctx: ValidateContext<'_>) -> RawRead {
     }
 }
 
+/// The file as it is, after the substrate's link check. `None`: there is none.
+pub fn read_document_bytes_of(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    read_document_bytes(path, ACTIONS_DOCUMENT)
+}
+
 /// Only the parsed documents that validated — used to collect the user
 /// action ids a keybindings file may name.
 pub fn valid_document(read: &RawRead) -> Option<&Value> {
