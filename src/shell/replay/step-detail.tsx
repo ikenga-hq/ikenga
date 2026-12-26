@@ -314,7 +314,8 @@ function Changed({
 			)}
 			{file.hunks.map((h, i) => (
 				<Lines
-					key={`${h.oldStart} ${h.newStart}`}
+					// biome-ignore lint/suspicious/noArrayIndexKey: a step never changes, and two may begin at the same line
+					key={i}
 					rows={rowsOf(h)}
 					label={`Change ${i + 1} of ${file.hunks.length} in ${path}`}
 				/>
