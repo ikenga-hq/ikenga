@@ -38,6 +38,7 @@ import { personOnly } from '@/lib/person-only';
 import { restart } from '@/lib/quit/quit';
 import { errorText } from '@/shell/settings/section';
 import { backupDate, formatBytes, isSafetyCopy } from './words';
+import { Commands, partsOf, ShortcutChanges, StaysOut } from './restore-actions';
 import { changeWords, isLessCareful, settingName } from './settings-words';
 
 const STEP_LABELS = [
@@ -70,11 +71,15 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 	// settings come back.
 	const [moveHome, setMoveHome] = useState(true);
 	const [bringSettings, setBringSettings] = useState(true);
+	const [bringShortcuts, setBringShortcuts] = useState(true);
+	// Never ticked by itself: these run something.
+	const [bringCommands, setBringCommands] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [result, setResult] = useState<ImportResult | null>(null);
 	// The preview asked for last: an answer to an earlier question is no use.
 	const asked = useRef(0);
+	const shown = useRef<string | undefined>(undefined);
 
 	const backups = useQuery({
 		queryKey: ['settings', 'backup', 'list'],
@@ -94,6 +99,7 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 	useEffect(() => {
 		if (open) return;
 		asked.current++;
+		shown.current = undefined;
 		setStep(0);
 		setSrcPath(null);
 		setPreview(null);
@@ -101,6 +107,8 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 		setSkipSecrets(false);
 		setMoveHome(true);
 		setBringSettings(true);
+		setBringShortcuts(true);
+		setBringCommands(false);
 		setBusy(false);
 		setError(null);
 		setResult(null);
@@ -113,6 +121,9 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 		try {
 			const res = (await backupImport(path, { dryRun: true, moveHome: move })) as ImportPreview;
 			if (mine !== asked.current) return null;
+			// Agreed to is what was shown, not what is shown now.
+			if (res.actions?.seen !== shown.current) setBringCommands(false);
+			shown.current = res.actions?.seen;
 			setPreview(res);
 			return res;
 		} catch (e) {
@@ -128,6 +139,7 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 		if (!res) return;
 		setSrcPath(path);
 		setMoveHome(true);
+		setBringShortcuts(true);
 		// An older backup's settings are a guess, so they are offered, not taken.
 		setBringSettings(res.settings?.source === 'file' && !res.settings.problem);
 		setStep(res.manifest.has_secrets ? 1 : 2);
@@ -169,6 +181,7 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 
 	function confirmRestore() {
 		if (!srcPath) return;
+		const parts = partsOf(preview?.actions ?? null);
 		setStep(4);
 		setError(null);
 		backupImport(srcPath, {
@@ -177,6 +190,9 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 			// Without a home folder in it there is nothing to go by.
 			moveHome: preview?.manifest.home_dir ? moveHome : undefined,
 			restoreSettings: bringSettings,
+			restoreShortcuts: parts.shortcuts && bringShortcuts,
+			restoreCommands: parts.commands && bringCommands,
+			seen: preview?.actions?.seen,
 		})
 			.then((res) => {
 				const r = res as ImportResult;
@@ -184,9 +200,12 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 				onStaged?.(r);
 				setStep(5);
 			})
-			.catch((e) => {
+			.catch(async (e) => {
+				// It may have failed because something is no longer as it was shown.
+				const before = shown.current;
+				const again = await look(srcPath, moveHome);
+				setStep(again && again.actions?.seen !== before ? 2 : 3);
 				setError(errorText(e));
-				setStep(3);
 			});
 	}
 
@@ -278,6 +297,10 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 							onMoveHome={(on) => void changeMove(on)}
 							bringSettings={bringSettings}
 							onBringSettings={setBringSettings}
+							bringShortcuts={bringShortcuts}
+							onBringShortcuts={setBringShortcuts}
+							bringCommands={bringCommands}
+							onBringCommands={setBringCommands}
 						/>
 					)}
 
@@ -286,6 +309,8 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 							preview={preview}
 							skipSecrets={skipSecrets}
 							bringSettings={bringSettings}
+							bringShortcuts={bringShortcuts}
+							bringCommands={bringCommands}
 							currentSecretNames={currentSecrets.data ?? []}
 							currentPkgCount={pkgs.installed.length}
 							removedPkgCount={
@@ -326,6 +351,12 @@ export function RestoreWizard({ open, onOpenChange, onStaged }: RestoreWizardPro
 							{result.settings_restored && result.settings_aside && (
 								<p className="text-muted-foreground [overflow-wrap:anywhere]">
 									Your settings of today are kept as {result.settings_aside}
+								</p>
+							)}
+							{(result.actions_aside ?? []).length > 0 && (
+								<p className="text-muted-foreground [overflow-wrap:anywhere]">
+									Your shortcuts and actions of today are kept as{' '}
+									{result.actions_aside?.join(' and ')}
 								</p>
 							)}
 						</div>
@@ -466,6 +497,10 @@ function WhatComesBack({
 	onMoveHome,
 	bringSettings,
 	onBringSettings,
+	bringShortcuts,
+	onBringShortcuts,
+	bringCommands,
+	onBringCommands,
 }: {
 	preview: ImportPreview;
 	skipSecrets: boolean;
@@ -474,8 +509,13 @@ function WhatComesBack({
 	onMoveHome: (on: boolean) => void;
 	bringSettings: boolean;
 	onBringSettings: (on: boolean) => void;
+	bringShortcuts: boolean;
+	onBringShortcuts: (on: boolean) => void;
+	bringCommands: boolean;
+	onBringCommands: (on: boolean) => void;
 }) {
-	const { manifest, settings, allows } = preview;
+	const { manifest, settings, actions, allows } = preview;
+	const parts = partsOf(actions);
 	const host = manifest.hostname === 'unknown' ? '' : ` on ${manifest.hostname}`;
 	const about = (
 		<p className="text-muted-foreground">
@@ -547,6 +587,33 @@ function WhatComesBack({
 			) : (
 				<p className="text-muted-foreground">It has no settings in it. Yours stay as they are.</p>
 			)}
+			{actions && parts.shortcuts && (
+				<Part
+					title="Bring back your shortcuts"
+					checked={bringShortcuts}
+					disabled={busy}
+					onChange={onBringShortcuts}
+				>
+					<ShortcutChanges actions={actions} />
+				</Part>
+			)}
+			{actions && parts.commands && (
+				<Part
+					title="Bring back actions that run something"
+					checked={bringCommands}
+					disabled={busy}
+					onChange={onBringCommands}
+				>
+					<Commands actions={actions} on={bringCommands} shortcuts={bringShortcuts} />
+				</Part>
+			)}
+			{actions && <StaysOut actions={actions} />}
+			{actions &&
+				!parts.shortcuts &&
+				!parts.commands &&
+				actions.problems.length + actions.too_long.length === 0 && (
+					<p className="text-muted-foreground">Its shortcuts and actions are the same as yours.</p>
+				)}
 			{(answers || packages.length > 0) && (
 				<section className="space-y-1" data-part="allows">
 					<h3 className="font-medium">Allowed in the backup and not here</h3>
@@ -671,6 +738,8 @@ function StepWhatIsReplaced({
 	preview,
 	skipSecrets,
 	bringSettings,
+	bringShortcuts,
+	bringCommands,
 	currentSecretNames,
 	currentPkgCount,
 	removedPkgCount,
@@ -678,12 +747,23 @@ function StepWhatIsReplaced({
 	preview: ImportPreview;
 	skipSecrets: boolean;
 	bringSettings: boolean;
+	bringShortcuts: boolean;
+	bringCommands: boolean;
 	currentSecretNames: string[];
 	currentPkgCount: number;
 	removedPkgCount: number;
 }) {
 	const keys = `${currentSecretNames.length} ${currentSecretNames.length === 1 ? 'key' : 'keys'}`;
 	const secrets = preview.manifest.has_secrets && !skipSecrets;
+	const parts = partsOf(preview.actions);
+	const shortcuts = parts.shortcuts && bringShortcuts;
+	const commands = parts.commands && bringCommands;
+	const own =
+		shortcuts && commands
+			? 'Your shortcuts and actions'
+			: shortcuts
+				? 'Your shortcuts'
+				: 'Your actions';
 	return (
 		<div data-state="backup-restore-replaces" className="space-y-2.5">
 			<ReplaceRow
@@ -713,6 +793,15 @@ function StepWhatIsReplaced({
 					bringSettings
 						? 'Your settings. The ones of today are kept in a file beside them'
 						: 'Your settings'
+				}
+			/>
+			<ReplaceRow
+				tone={shortcuts || commands ? 'bad' : 'ok'}
+				label={shortcuts || commands ? 'Mixed' : 'Stays'}
+				body={
+					shortcuts || commands
+						? `${own}, with the backup’s. The ones only you have stay. Those of today are kept in a file beside them${commands ? '' : '. No action that runs something comes back'}`
+						: 'Your shortcuts and actions'
 				}
 			/>
 			<ReplaceRow

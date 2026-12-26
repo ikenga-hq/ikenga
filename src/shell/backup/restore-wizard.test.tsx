@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ImportPreview } from '@/lib/tauri-cmd';
+import type { ActionsPreview, ImportPreview } from '@/lib/tauri-cmd';
 
 const h = vi.hoisted(() => ({ backupImport: vi.fn(), restart: vi.fn() }));
 
@@ -58,6 +58,7 @@ function preview(over: Partial<ImportPreview> = {}): ImportPreview {
 			kept: [{ field: 'engines.defaultShellId', what: 'nu' }],
 			problem: null,
 		},
+		actions: null,
 		allows: [],
 		...over,
 	};
@@ -208,5 +209,111 @@ describe('RestoreWizard', () => {
 		expect(
 			screen.getByRole('button', { name: 'Restore and replace' }).hasAttribute('disabled')
 		).toBe(false);
+	});
+
+	const OWN: ActionsPreview = {
+		keys: [
+			{
+				key: 'mod+b',
+				when: null,
+				platform: null,
+				everywhere: false,
+				command: 'terminal.copy',
+				name: null,
+				removes: false,
+				instead_of: 'Notes',
+			},
+		],
+		opens: [],
+		menus: [],
+		commands: [
+			{
+				id: 'deploy',
+				name: 'Deploy',
+				run: { kind: 'shell', command: 'make\u202E deploy', confirm: false },
+				keys: [{ key: 'mod+s', when: 'filesFocus', platform: null, everywhere: false }],
+				menus: ['files'],
+				before: { name: 'Deploy', run: { kind: 'shell', command: 'make', confirm: true } },
+				only_key: false,
+				elsewhere: true,
+				unknown: {},
+			},
+		],
+		loose: [],
+		too_long: [],
+		problems: [],
+		seen: 'one',
+	};
+	const COMMANDS = 'Bring back actions that run something';
+	const ticked = (name: string) =>
+		screen.getByRole('switch', { name }).getAttribute('aria-checked') === 'true';
+
+	it('shows a command whole and leaves it out unless told to', async () => {
+		answer(() => preview({ actions: OWN }));
+		await openAtWhatComesBack();
+		expect(ticked('Bring back your shortcuts')).toBe(true);
+		expect(ticked(COMMANDS)).toBe(false);
+		const part = screen.getByRole('region', { name: COMMANDS });
+		expect(part.querySelector('pre')?.textContent).toBe('makeU+202E deploy');
+		expect(part.textContent).toMatch(/Key: (Ctrl\+|⌘)S, only when filesFocus/);
+		expect(part.textContent).toContain('Asks first here, and not in the backup.');
+		expect(part.textContent).toContain('Names a folder of another computer.');
+		go('Continue');
+		expect(screen.getByText(/No action that runs something comes back/)).toBeTruthy();
+		go('Restore and replace');
+		await screen.findByText(/It comes back when/);
+		expect(asked()).toMatchObject({
+			restoreShortcuts: true,
+			restoreCommands: false,
+			seen: 'one',
+		});
+	});
+
+	it('asks for the commands only as they were shown', async () => {
+		let actions = OWN;
+		answer(
+			() => preview({ actions }),
+			() => {
+				actions = { ...OWN, seen: 'two' };
+				return Promise.reject('no longer as they were shown');
+			}
+		);
+		await openAtWhatComesBack();
+		fireEvent.click(screen.getByRole('switch', { name: COMMANDS }));
+		go('Continue');
+		go('Restore and replace');
+		expect(await screen.findByText('no longer as they were shown')).toBeTruthy();
+		// Back where they are listed, and not ticked any more.
+		expect(ticked(COMMANDS)).toBe(false);
+		expect(h.backupImport.mock.calls.filter((c) => !c[1].dryRun)[0]?.[1]).toMatchObject({
+			restoreCommands: true,
+			seen: 'one',
+		});
+	});
+
+	it('unticks them when moving the folders changes what they do', async () => {
+		answer(({ moveHome }) => preview({ actions: { ...OWN, seen: moveHome ? 'one' : 'two' } }));
+		await openAtWhatComesBack();
+		fireEvent.click(screen.getByRole('switch', { name: COMMANDS }));
+		expect(ticked(COMMANDS)).toBe(true);
+		fireEvent.click(screen.getByRole('switch', { name: 'Use your home folder here' }));
+		await waitFor(() => expect(ticked(COMMANDS)).toBe(false));
+	});
+
+	it('has no line for commands when there are none, and says what can’t be read', async () => {
+		answer(() =>
+			preview({
+				actions: {
+					...OWN,
+					commands: [],
+					too_long: ['Huge'],
+					problems: [{ here: false, file: 'keybindings.json', why: 'at 3' }],
+				},
+			})
+		);
+		await openAtWhatComesBack();
+		expect(screen.queryByRole('switch', { name: COMMANDS })).toBeNull();
+		expect(screen.getByText(/Its shortcuts can’t be read, so yours stay/)).toBeTruthy();
+		expect(screen.getByText('Huge')).toBeTruthy();
 	});
 });

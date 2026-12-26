@@ -14,16 +14,17 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::backup_files::{File, Kind};
 use super::backup_paths::{is_network, Move};
 use super::backups::db_at;
 use super::settings::schema::{self, SettingsDocument};
-use super::settings::scope::{personal_path, read_document, write_bytes_atomic};
+use super::settings::scope::{personal_path, read_document};
 use super::shell_detect::ShellProfile;
 
 /// The entry's name in the archive.
 pub const ENTRY: &str = "settings.json";
 pub const MAX_BYTES: u64 = 4 * 1024 * 1024;
-/// In the folder of a restore that waits for the next start.
+/// In the folder of a restore that waits for the next start, from an Ikenga before this one.
 pub const STAGED: &str = "settings-pending.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -365,42 +366,14 @@ pub fn read_for_backup(home: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-/// Where the settings that are there now go when a restore replaces them; `None` when there
-/// are none.
-pub fn aside(home: &Path) -> Option<PathBuf> {
-    let path = personal_path(home);
-    let stamp = chrono::Local::now().format("%Y-%m-%d-%H%M%S");
-    path.exists()
-        .then(|| path.with_file_name(format!("settings.before-restore-{stamp}.json")))
-}
-
-/// Replace the settings at `home`, after putting the ones that are there at `aside`.
-pub fn replace(home: &Path, document: &[u8], aside: Option<&Path>) -> Result<(), String> {
-    let path = personal_path(home);
-    SettingsDocument::parse(document)?;
-    if let Some(aside) = aside {
-        match std::fs::copy(&path, aside) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("keep your settings as {}: {e}", aside.display()))
-            }
-            _ => {}
-        }
-    }
-    write_bytes_atomic(&path, document)
-}
-
-/// For the next start: what [`put_staged`] is to do.
-pub fn stage(document: &SettingsDocument, aside: Option<&Path>) -> Result<Vec<u8>, String> {
-    let settings: Value =
-        serde_json::from_slice(&document.to_bytes()?).map_err(|e| e.to_string())?;
-    serde_json::to_vec(&json!({ "settings": settings, "aside": aside })).map_err(|e| e.to_string())
-}
-
-pub fn put_staged(staged: &[u8], home: &Path) -> Result<(), String> {
+/// What an Ikenga before this one left for the next start.
+pub fn staged_before(staged: &[u8]) -> Result<File, String> {
     let staged: Value =
         serde_json::from_slice(staged).map_err(|e| format!("read the staged settings: {e}"))?;
     let document = serde_json::to_vec_pretty(&staged["settings"]).map_err(|e| e.to_string())?;
-    replace(home, &document, staged["aside"].as_str().map(Path::new))
+    SettingsDocument::parse(&document)?;
+    let aside = staged["aside"].as_str().map(PathBuf::from);
+    Ok(File::placed(Kind::Settings, document, aside))
 }
 
 #[cfg(test)]

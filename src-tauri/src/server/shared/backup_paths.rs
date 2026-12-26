@@ -162,11 +162,8 @@ fn trimmed(home: &str) -> &str {
     }
 }
 
-/// What comes after `home` in `value`, beginning with `/`, whichever sign the system it is
-/// from uses. `None` when it isn't in there.
-fn under_home(value: &str, home: &str) -> Option<String> {
-    let (value, home) = (plain(value), plain(home));
-    let home = trimmed(&home);
+/// What comes after `home` at the beginning of `value`, whatever that is.
+fn after<'v>(value: &'v str, home: &str) -> Option<&'v str> {
     let windows = on_windows(home);
     let mut rest = value.chars();
     for h in home.chars() {
@@ -178,7 +175,16 @@ fn under_home(value: &str, home: &str) -> Option<String> {
             return None;
         }
     }
-    let rest = rest.as_str();
+    Some(rest.as_str())
+}
+
+/// What comes after `home` in `value`, beginning with `/`, whichever sign the system it is
+/// from uses. `None` when it isn't in there.
+fn under_home(value: &str, home: &str) -> Option<String> {
+    let (value, home) = (plain(value), plain(home));
+    let home = trimmed(&home);
+    let windows = on_windows(home);
+    let rest = after(&value, home)?;
     match rest.chars().next() {
         // `home` itself, or something in it: not `home_other`.
         None | Some('/') => {}
@@ -211,6 +217,20 @@ fn is_whole(path: &str) -> bool {
 pub(crate) fn is_network(path: &str) -> bool {
     let path = plain(path).replace('/', "\\");
     path.starts_with(r"\\")
+}
+
+/// Whether `home` is named anywhere in `text`, in the middle of a command too.
+pub(crate) fn names_home(text: &str, home: &str) -> bool {
+    let home = plain(home);
+    let home = trimmed(&home);
+    let goes_on = |rest: &str| {
+        let next = rest.chars().next();
+        next.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    };
+    !home.is_empty()
+        && text
+            .char_indices()
+            .any(|(i, _)| after(&text[i..], home).is_some_and(|rest| !goes_on(rest)))
 }
 
 /// Whether these are two home folders, not one spelled in two ways.

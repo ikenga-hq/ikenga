@@ -70,7 +70,7 @@ fn validate_settings_bytes(bytes: &[u8]) -> Result<(), String> {
     SettingsDocument::parse(bytes).map(|_| ())
 }
 
-const SETTINGS_DOCUMENT: IkengaDocument = IkengaDocument {
+pub const SETTINGS_DOCUMENT: IkengaDocument = IkengaDocument {
     label: "settings",
     validate: validate_settings_bytes,
 };

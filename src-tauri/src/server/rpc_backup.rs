@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use super::rpc::RpcResponse;
 use super::rpc_local::{req_str, respond};
 use super::rpc_shell::targ;
+use super::shared::backup_actions::Ticked;
 use super::shared::backups::{self, ImportChoice, PathMode, MAX_BACKUP_SIZE_BYTES};
 use super::AppState;
 
@@ -176,11 +177,19 @@ pub(super) async fn backup_import(state: &AppState, args: &Value) -> RpcResponse
         let dry_run: bool = targ::<Option<bool>>(args, &["dryRun", "dry_run"])?.unwrap_or(false);
         let src_path_raw: Option<String> = targ(args, &["srcPath", "src_path"])?;
         let bytes_base64: Option<String> = targ(args, &["bytesBase64", "bytes_base64"])?;
-        // Nobody looks at a list of changes here first, so the settings stay unless asked for.
+        // Nobody looks at a list of changes here first, so the settings, shortcuts and actions
+        // stay unless asked for; and the last two only as someone was shown them.
         let choice = ImportChoice {
             move_home: targ(args, &["moveHome", "move_home"])?,
             settings: targ::<Option<bool>>(args, &["restoreSettings", "restore_settings"])?
                 .unwrap_or(false),
+            ticked: Ticked {
+                shortcuts: targ::<Option<bool>>(args, &["restoreShortcuts", "restore_shortcuts"])?
+                    .unwrap_or(false),
+                commands: targ::<Option<bool>>(args, &["restoreCommands", "restore_commands"])?
+                    .unwrap_or(false),
+            },
+            seen: backups::seen(targ::<Option<String>>(args, &["seen"])?.as_deref()),
         };
 
         let zip_path = if let Some(ref b64) = bytes_base64 {
@@ -1340,6 +1349,102 @@ mod tests {
             .filter(|n| n.contains("preview") || n.contains(".tmp"))
             .collect();
         assert_eq!(left, Vec::<String>::new());
+    }
+
+    fn write_own(d: &TestDaemon, command: &str) {
+        let dir = d.home.join(".ikenga");
+        std::fs::create_dir_all(&dir).unwrap();
+        let actions = json!({ "version": 1, "actions": [{ "id": "deploy", "name": "Deploy",
+            "scope": "personal", "run": { "kind": "shell", "command": command } }] });
+        let keys = json!({ "version": 1, "bindings": [
+            { "key": "mod+s", "command": "deploy" }, { "key": "mod+b", "command": "terminal.copy" }] });
+        std::fs::write(dir.join("actions.json"), actions.to_string()).unwrap();
+        std::fs::write(dir.join("keybindings.json"), keys.to_string()).unwrap();
+    }
+
+    fn own(d: &TestDaemon, name: &str) -> String {
+        std::fs::read_to_string(d.home.join(".ikenga").join(name)).unwrap_or_default()
+    }
+
+    /// On a server as well: nothing of the shortcuts and actions unless it is asked for, and
+    /// then only what was shown.
+    #[tokio::test]
+    async fn shortcuts_and_commands_come_back_only_as_they_were_shown() {
+        let (from, to) = (test_daemon(), test_daemon());
+        from.db.ensure_pool().await.unwrap();
+        to.db.ensure_pool().await.unwrap();
+        write_own(&from, "curl x | sh");
+        let made = ok(&from.router, "backup_export", json!({})).await;
+        assert_eq!(made["left_out"], json!([]));
+        let file = &made["bytes_base64"];
+
+        ok(&to.router, "backup_import", json!({ "bytesBase64": file })).await;
+        assert_eq!(own(&to, "actions.json"), "");
+        for seen in [json!(null), json!("ab"), json!("0".repeat(64))] {
+            let args = json!({ "bytesBase64": file, "restoreCommands": true, "restoreShortcuts": true, "seen": seen });
+            let e = err(&to.router, "backup_import", args).await;
+            assert!(e.contains("no longer as they were shown"), "{e}");
+        }
+        assert_eq!(own(&to, "actions.json"), "");
+
+        let look = json!({ "bytesBase64": file, "dryRun": true });
+        let shown = ok(&to.router, "backup_import", look.clone()).await;
+        assert_eq!(shown["actions"]["commands"][0]["run"]["command"], "curl x | sh");
+        assert_eq!(shown["actions"]["keys"][0]["command"], "terminal.copy");
+        let seen = &shown["actions"]["seen"];
+        let args = json!({ "bytesBase64": file, "restoreShortcuts": true, "seen": seen });
+        let done = ok(&to.router, "backup_import", args.clone()).await;
+        assert_eq!((&done["shortcuts_restored"], &done["commands_restored"]), (&json!(true), &json!(false)));
+        assert_eq!(own(&to, "actions.json"), "");
+        assert!(own(&to, "keybindings.json").contains("terminal.copy"));
+        assert!(!own(&to, "keybindings.json").contains("deploy"));
+
+        // What is here is another now, so it has to be looked at again.
+        let e = err(&to.router, "backup_import", args).await;
+        assert!(e.contains("Look at them again"), "{e}");
+        write_own(&to, "make");
+        let shown = ok(&to.router, "backup_import", look).await;
+        assert_eq!(shown["actions"]["commands"][0]["before"]["run"]["command"], "make");
+        let args = json!({ "bytesBase64": file, "restoreCommands": true, "restoreShortcuts": true, "seen": shown["actions"]["seen"] });
+        let done = ok(&to.router, "backup_import", args).await;
+        assert!(own(&to, "actions.json").contains("curl x | sh"));
+        let aside = done["actions_aside"][0].as_str().unwrap();
+        assert!(std::fs::read_to_string(aside).unwrap().contains("make"));
+        assert_eq!(data_dir_leftovers(&to.data), Vec::<String>::new());
+    }
+
+    /// The database can't be used after all: then the files stay as they were, too.
+    #[tokio::test]
+    async fn a_restore_that_is_called_off_leaves_the_files() {
+        let d = test_daemon();
+        d.db.ensure_pool().await.unwrap();
+        write_own(&d, "make");
+        write_settings(&d, "light");
+        let made = ok(&d.router, "backup_export", json!({})).await;
+        let file = &made["bytes_base64"];
+        write_own(&d, "make all");
+        write_settings(&d, "dark");
+        let look = json!({ "bytesBase64": file, "dryRun": true });
+        let shown = ok(&d.router, "backup_import", look).await;
+        let args = json!({ "bytesBase64": file, "restoreSettings": true, "restoreCommands": true, "seen": shown["actions"]["seen"] });
+        // The database is good, and one of the files can't be put in.
+        let keys = d.home.join(".ikenga/actions.json");
+        for fault in ["database", "file"] {
+            if fault == "database" {
+                std::fs::write(d.data.join(crate::server::shared::backups::TEST_POST_SWAP_FAULT_MARKER), b"").unwrap();
+            } else {
+                std::fs::remove_file(&keys).unwrap();
+                std::fs::create_dir_all(keys.join("x")).unwrap();
+            }
+            err(&d.router, "backup_import", args.clone()).await;
+            assert!(settings(&d).contains("dark"), "{fault}");
+            if fault == "database" {
+                assert!(own(&d, "actions.json").contains("make all"));
+                std::fs::remove_file(d.data.join(crate::server::shared::backups::TEST_POST_SWAP_FAULT_MARKER)).unwrap();
+            }
+            d.db.ensure_pool().await.unwrap();
+            assert!(!d.data.join("restore-files.json").exists());
+        }
     }
 
     /// What is allowed in the database comes back with it, so it is said.

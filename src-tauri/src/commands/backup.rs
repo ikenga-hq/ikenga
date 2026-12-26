@@ -6,6 +6,9 @@
 //!   - `installed-pkgs.json` informational list of installed pkgs (the actual
 //!                            row data already rides along inside pa.db)
 //!   - `settings.json`       the person's settings (`server::shared::backup_settings`)
+//!   - `actions.json`, `keybindings.json`
+//!                            the person's own actions and shortcuts, if they have any
+//!                            (`server::shared::backup_actions`)
 //!
 //! Every backup names the home folder it was made in. A restore into another one can move
 //! what lies in it (`server::shared::backup_paths` has the columns and how); what is outside
@@ -24,7 +27,7 @@
 //! ```text
 //! <app_data_dir>/staged-restore/pa.db.new
 //! <app_data_dir>/staged-restore/secrets-pending.json   (only if has_secrets and passphrase ok)
-//! <app_data_dir>/staged-restore/settings-pending.json  (only if the person wants them)
+//! <app_data_dir>/staged-restore/files-pending.json     (settings, shortcuts, actions: what the person wants)
 //! <app_data_dir>/staged-restore/RESTORE_PENDING        (last write — atomic-ish marker)
 //! ```
 //!
@@ -61,7 +64,9 @@ use crate::commands::db::PaDb;
 use crate::commands::secrets::{self, SecretsLock};
 // List/delete and the bundle-manifest types are shared with the daemon's RPC
 // arms; re-exported so every existing `commands::backup::…` path still works.
-use crate::server::shared::{backup_paths, backup_settings};
+use crate::server::shared::backup_actions::Ticked;
+use crate::server::shared::backup_files::CalledOff;
+use crate::server::shared::{backup_files, backup_paths, backup_settings};
 use crate::server::shared::backups as shared;
 use crate::server::shared::backups::{read_zip_bytes, ImportChoice};
 pub use crate::server::shared::backups::{
@@ -122,6 +127,9 @@ pub async fn backup_import<R: tauri::Runtime>(
     passphrase: Option<String>,
     move_home: Option<bool>,
     restore_settings: Option<bool>,
+    restore_shortcuts: Option<bool>,
+    restore_commands: Option<bool>,
+    seen: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let src = PathBuf::from(&src_path);
     if !src.exists() {
@@ -133,6 +141,11 @@ pub async fn backup_import<R: tauri::Runtime>(
     let choice = ImportChoice {
         move_home,
         settings: restore_settings.unwrap_or(false),
+        ticked: Ticked {
+            shortcuts: restore_shortcuts.unwrap_or(false),
+            commands: restore_commands.unwrap_or(false),
+        },
+        seen: shared::seen(seen.as_deref()),
     };
     let data_dir = app_data_dir(&app)?;
     let home = crate::platform::home_dir();
@@ -174,17 +187,13 @@ pub async fn backup_import<R: tauri::Runtime>(
     let to_home = home.as_ref().map(|h| h.to_string_lossy().into_owned());
     shared::settle_db(&staged_db, &manifest, choice, to_home.as_deref()).await?;
 
-    let mut settings_restored = false;
-    let mut settings_aside = None;
-    if let Some(home) = home.as_deref().filter(|_| choice.settings) {
-        let planned = shared::plan_settings(&src, &staged_db, &manifest, choice, home).await?;
-        if let Some(planned) = planned.filter(|p| p.preview.problem.is_none()) {
-            settings_aside = backup_settings::aside(home);
-            let staged = backup_settings::stage(&planned.document, settings_aside.as_deref())?;
-            write_chmod_600(&staged_dir.join(backup_settings::STAGED), &staged)?;
-            settings_restored = true;
-        }
+    let put =
+        shared::FilesToPut::plan(&src, &staged_db, &manifest, choice, home.as_deref()).await?;
+    if !put.files.is_empty() {
+        let staged = backup_files::stage(&put.files)?;
+        write_chmod_600(&staged_dir.join(backup_files::STAGED), &staged)?;
     }
+    let (settings_aside, actions_aside) = put.asides();
 
     // Stage secrets if present + passphrase ok.
     let mut secrets_staged = false;
@@ -225,8 +234,11 @@ pub async fn backup_import<R: tauri::Runtime>(
         staged_at: staged_db.to_string_lossy().into_owned(),
         requires_restart: true,
         secrets_staged,
-        settings_restored,
-        settings_aside: settings_aside.map(|p| p.to_string_lossy().into_owned()),
+        settings_restored: put.settings,
+        settings_aside,
+        shortcuts_restored: put.ticked.shortcuts,
+        commands_restored: put.ticked.commands,
+        actions_aside,
         safety_copy,
     })
     .unwrap())
@@ -391,8 +403,56 @@ pub async fn migrate_legacy_db_names(data_dir: &Path) -> &'static str {
 ///
 /// One that fails is called off. If it stayed, it could go through at some later start, over
 /// whatever was done until then.
-pub fn apply_staged_restore_if_present(data_dir: &Path) -> Result<Option<Notice>, Failed> {
+///
+/// `called_off`: what [`backup_files::go_on`] said of one that the last start didn't finish.
+pub fn apply_staged_restore_if_present(
+    data_dir: &Path,
+    called_off: Option<CalledOff>,
+) -> Result<Option<Notice>, Failed> {
+    if let Some(off) = called_off {
+        return Ok(Some(not_restored(data_dir, &off)));
+    }
     apply_staged_restore(data_dir, crate::platform::home_dir().as_deref())
+}
+
+/// Nothing of it may go in at a later start.
+fn not_restored(data_dir: &Path, off: &CalledOff) -> Notice {
+    log::error!("[backup] not restored: {off:?}");
+    let staged_dir = data_dir.join(STAGED_DIR);
+    if let Err(e) = fs::remove_dir_all(&staged_dir) {
+        // The marker first: without it nothing in there is used.
+        let _ = fs::remove_file(staged_dir.join(MARKER_NAME));
+        log::error!("[backup] clear the restore: {e}");
+    }
+    let why = &off.why;
+    let mut stays = off.stay.clone();
+    if off.database_stays {
+        stays.push(format!("the database (before: {})", backup_swap::BEFORE));
+    }
+    if !stays.is_empty() {
+        return Notice {
+            title: "Only part of the backup was restored",
+            body: format!(
+                "It was to be taken back, and this couldn’t be: {}. ({why})",
+                stays.join(", ")
+            ),
+        };
+    }
+    Notice {
+        title: "The backup wasn’t restored",
+        body: format!(
+            "Everything is as it was before. You can try it again in Settings, \
+             Storage and backup. ({why})"
+        ),
+    }
+}
+
+fn undone(why: String) -> CalledOff {
+    CalledOff {
+        why,
+        database_stays: false,
+        stay: Vec::new(),
+    }
 }
 
 /// For the person, once there is a window.
@@ -449,47 +509,40 @@ fn apply_staged_restore(data_dir: &Path, home: Option<&Path>) -> Result<Option<N
         return Ok(None);
     }
     let staged_db = staged_dir.join(STAGED_DB_NAME);
-    // Without it, the last start was cut short after the database: the rest is still to do.
+    let files = match staged_files(&staged_dir) {
+        Ok(files) => files,
+        Err(why) if staged_db.exists() => return Ok(Some(not_restored(data_dir, &undone(why)))),
+        Err(why) => {
+            log::error!("[backup] the rest of a restore can't be read: {why}");
+            Vec::new()
+        }
+    };
+    let mut notice = None;
+    // Before anything reads the settings, the shortcuts or the actions.
     if staged_db.exists() {
-        match backup_swap::put_in(data_dir, &staged_db) {
-            Ok(()) => log::info!("[backup] the restored database is in place"),
+        match put_in(data_dir, &staged_db, home, files) {
+            Ok(None) => log::info!("[backup] the restored database and files are in place"),
+            Ok(Some(off)) => return Ok(Some(not_restored(data_dir, &off))),
             Err(Failed::Undone(why)) => {
-                log::error!("[backup] restore called off: {why}");
-                if let Err(e) = fs::remove_dir_all(&staged_dir) {
-                    // The marker first: without it nothing in there is used.
-                    let _ = fs::remove_file(&marker);
-                    log::error!("[backup] clear the restore: {e}");
-                }
-                return Ok(Some(Notice {
-                    title: "The backup wasn’t restored",
-                    body: format!(
-                        "Everything is as it was before. You can try it again in Settings, \
-                         Storage and backup. ({why})"
-                    ),
-                }));
+                return Ok(Some(not_restored(data_dir, &undone(why))));
             }
             Err(stuck) => return Err(stuck),
         }
-    }
-    let mut notice = None;
-    // Before anything reads the settings. If it can't be done, today's stay.
-    let staged_settings = staged_dir.join(backup_settings::STAGED);
-    if let Ok(staged) = fs::read(&staged_settings) {
-        let done = match home {
-            Some(home) => backup_settings::put_staged(&staged, home),
-            None => Err("no home folder".into()),
-        };
-        match done {
-            Ok(()) => log::info!("[backup] settings restored"),
-            Err(e) => {
-                log::error!("[backup] settings not restored: {e}");
-                notice = Some(Notice {
-                    title: "The backup was restored without its settings",
-                    body: format!("Yours are as they were. ({e})"),
-                });
-            }
+    } else if let Some(home) = home.filter(|_| !files.is_empty()) {
+        // An Ikenga before this one was cut short after the database. (This one has been through
+        // `go_on`, and what it finds here is in place: done again, it changes nothing.)
+        let done = backup_files::Plan::new(home, files)
+            .and_then(|plan| plan.apply().map_err(backup_files::NotPut::words));
+        if let Err(e) = done {
+            log::error!("[backup] settings not restored: {e}");
+            notice = Some(Notice {
+                title: "The backup was restored without its settings",
+                body: format!("Yours are as they were. ({e})"),
+            });
         }
-        let _ = fs::remove_file(&staged_settings);
+    }
+    for name in [backup_files::STAGED, backup_settings::STAGED] {
+        let _ = fs::remove_file(staged_dir.join(name));
     }
     // Marker stays until ALL deferred apply steps complete (secrets +
     // path rewrites). Each post-step removes its own staging file and
@@ -501,6 +554,43 @@ fn apply_staged_restore(data_dir: &Path, home: Option<&Path>) -> Result<Option<N
         let _ = fs::remove_file(&marker);
     }
     Ok(notice)
+}
+
+/// The files of the person that wait in there.
+fn staged_files(staged_dir: &Path) -> Result<Vec<backup_files::File>, String> {
+    if let Ok(staged) = fs::read(staged_dir.join(backup_files::STAGED)) {
+        return backup_files::staged(&staged);
+    }
+    match fs::read(staged_dir.join(backup_settings::STAGED)) {
+        Ok(staged) => Ok(vec![backup_settings::staged_before(&staged)?]),
+        Err(_) => Ok(Vec::new()),
+    }
+}
+
+/// The database and the files, or neither. `Some`: it was called off again.
+fn put_in(
+    data_dir: &Path,
+    staged_db: &Path,
+    home: Option<&Path>,
+    files: Vec<backup_files::File>,
+) -> Result<Option<CalledOff>, Failed> {
+    if files.is_empty() {
+        return backup_swap::put_in(data_dir, staged_db).map(|()| None);
+    }
+    let home = home.ok_or_else(|| Failed::Undone("your home folder isn’t known".into()))?;
+    backup_swap::ready(data_dir)?;
+    let plan = backup_files::Plan::new(home, files).map_err(Failed::Undone)?;
+    let begun = plan.write(data_dir).map_err(Failed::Undone);
+    if let Err(e) = begun.and_then(|()| backup_swap::exchange(data_dir, staged_db)) {
+        backup_files::forget(data_dir);
+        return Err(e);
+    }
+    if let Err(why) = plan.apply() {
+        return backup_files::call_off(data_dir, staged_db, why).map(Some);
+    }
+    backup_files::forget(data_dir);
+    backup_swap::finish(data_dir);
+    Ok(None)
 }
 
 /// Post-Stronghold stage: if a `secrets-pending.json` is staged, replay it
@@ -1003,6 +1093,7 @@ fn age_decrypt(ciphertext: &[u8], passphrase: &str) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
     use crate::commands::db::PaDb;
+    use crate::server::shared::backup_files::{File, Kind};
     use std::collections::BTreeMap;
 
     struct Waiting {
@@ -1011,6 +1102,7 @@ mod tests {
         home: PathBuf,
         settings: PathBuf,
         aside: PathBuf,
+        actions: PathBuf,
     }
 
     /// Today's things, and a restore that waits.
@@ -1026,18 +1118,23 @@ mod tests {
         fs::write(data.join("ikenga.db-wal"), "today's log").unwrap();
         assert_eq!(apply_staged_restore(&data, Some(&home)), Ok(None));
 
-        let document = serde_json::from_str(r#"{"appearance":{"mode":"light"}}"#).unwrap();
-        let aside = backup_settings::aside(&home).unwrap();
+        let file = |kind, text: &str| File::new(kind, text.into(), &home);
+        let files = [
+            file(Kind::Settings, r#"{"appearance":{"mode":"light"}}"#),
+            file(Kind::Actions, r#"{"version":1,"actions":[]}"#),
+        ];
+        let aside = files[0].aside.clone().unwrap();
         fs::write(staged.join(STAGED_DB_NAME), "restored").unwrap();
         fs::write(
-            staged.join(backup_settings::STAGED),
-            backup_settings::stage(&document, Some(&aside)).unwrap(),
+            staged.join(backup_files::STAGED),
+            backup_files::stage(&files).unwrap(),
         )
         .unwrap();
         fs::write(staged.join(MARKER_NAME), "{}").unwrap();
         Waiting {
             _tmp: tmp,
             data,
+            actions: home.join(".ikenga/actions.json"),
             home,
             settings,
             aside,
@@ -1059,21 +1156,70 @@ mod tests {
         assert_eq!(read(&w.data.join("ikenga.db.before-restore-wal")), "today's log");
         assert!(read(&w.settings).contains("light"));
         assert!(read(&w.aside).contains("dark"));
+        assert!(w.actions.exists());
         // Once.
         assert_eq!(fs::read_dir(w.data.join(STAGED_DIR)).unwrap().count(), 0);
         assert_eq!(apply_staged_restore(&w.data, Some(&w.home)), Ok(None));
         assert_eq!(read(&w.data.join(backup_swap::BEFORE)), "today");
     }
 
-    /// Cut short between the database and the settings.
+    /// An Ikenga before this one was cut short between the database and the settings.
     #[test]
     fn what_is_left_of_a_restore_is_done_at_the_next_start() {
         let w = waiting();
-        backup_swap::put_in(&w.data, &w.data.join(STAGED_DIR).join(STAGED_DB_NAME)).unwrap();
+        let staged = w.data.join(STAGED_DIR);
+        fs::remove_file(staged.join(backup_files::STAGED)).unwrap();
+        let before = serde_json::json!({
+            "settings": { "appearance": { "mode": "light" } },
+            "aside": &w.aside,
+        });
+        fs::write(staged.join(backup_settings::STAGED), before.to_string()).unwrap();
+        backup_swap::put_in(&w.data, &staged.join(STAGED_DB_NAME)).unwrap();
         assert_eq!(apply_staged_restore(&w.data, Some(&w.home)), Ok(None));
         assert!(read(&w.settings).contains("light"));
+        assert!(read(&w.aside).contains("dark"));
         assert_eq!(read(&w.data.join(DB_NAME)), "restored");
         assert_eq!(read(&w.data.join(backup_swap::BEFORE)), "today");
+        assert_eq!(fs::read_dir(staged).unwrap().count(), 0);
+    }
+
+    /// One of the files can't be put in: then nothing is, the database neither.
+    #[test]
+    fn a_restore_whose_files_do_not_go_in_is_called_off_whole() {
+        for name in ["actions.json", "settings.json"] {
+            let w = waiting();
+            let path = w.home.join(".ikenga").join(name);
+            // A folder with something in it can't be replaced by a file.
+            let _ = fs::remove_file(&path);
+            fs::create_dir_all(path.join("x")).unwrap();
+            let there = fs::read(&w.settings).ok();
+            let told = apply_staged_restore(&w.data, Some(&w.home)).unwrap().unwrap();
+            assert_eq!(told.title, "The backup wasn’t restored", "{name}");
+            assert_eq!(read(&w.data.join(DB_NAME)), "today", "{name}");
+            assert_eq!(read(&w.data.join("ikenga.db-wal")), "today's log");
+            assert_eq!(fs::read(&w.settings).ok(), there, "{name}");
+            assert!(!w.data.join(STAGED_DIR).exists());
+            assert_eq!(apply_staged_restore(&w.data, Some(&w.home)), Ok(None));
+        }
+    }
+
+    /// The last start was cut short in the middle of the files, and this one can't finish it.
+    #[test]
+    fn one_that_the_last_start_left_and_this_one_takes_back_is_said() {
+        let w = waiting();
+        let staged = w.data.join(STAGED_DIR);
+        let files = staged_files(&staged).unwrap();
+        let plan = backup_files::Plan::new(&w.home, files).unwrap();
+        plan.write(&w.data).unwrap();
+        backup_swap::exchange(&w.data, &staged.join(STAGED_DB_NAME)).unwrap();
+        fs::create_dir_all(w.actions.join("x")).unwrap();
+        let off = backup_files::go_on(&w.data);
+        assert!(off.is_some());
+        let told = apply_staged_restore_if_present(&w.data, off).unwrap().unwrap();
+        assert_eq!(told.title, "The backup wasn’t restored");
+        assert_eq!(read(&w.data.join(DB_NAME)), "today");
+        assert!(read(&w.settings).contains("dark"));
+        assert!(!staged.exists());
     }
 
     /// It must not go through days later, over what was done until then.

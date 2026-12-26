@@ -361,13 +361,20 @@ async fn settings_that_cant_be_read_change_nothing() {
     }
 }
 
+/// As a restore does it.
+fn put(document: &SettingsDocument, home: &Path) -> Option<std::path::PathBuf> {
+    let file = File::new(Kind::Settings, document.to_bytes().unwrap(), home);
+    let aside = file.aside.clone();
+    let plan = super::super::backup_files::Plan::new(home, vec![file]).unwrap();
+    plan.apply().unwrap();
+    aside
+}
+
 #[test]
 fn todays_settings_are_kept_beside_the_restored_ones() {
     let home = Home::new(Some("today's, even if they can't be read"));
-    let aside = aside(home.0.path()).unwrap();
     let document = doc(json!({ "appearance": { "mode": "light" } }));
-    let staged = stage(&document, Some(&aside)).unwrap();
-    put_staged(&staged, home.0.path()).unwrap();
+    let aside = put(&document, home.0.path()).unwrap();
     assert_eq!(
         std::fs::read_to_string(&aside).unwrap(),
         "today's, even if they can't be read"
@@ -380,9 +387,8 @@ fn todays_settings_are_kept_beside_the_restored_ones() {
 
     // Nothing there yet, nothing to keep.
     let new = Home::new(None);
-    assert_eq!(super::aside(new.0.path()), None);
     std::fs::create_dir_all(new.0.path().join(".ikenga")).unwrap();
-    put_staged(&stage(&document, None).unwrap(), new.0.path()).unwrap();
+    assert_eq!(put(&document, new.0.path()), None);
     assert_eq!(new.files(), ["settings.json"]);
 }
 
@@ -394,8 +400,8 @@ fn both_stay_private() {
     let home = Home::new(Some("{}"));
     let path = personal_path(home.0.path());
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let aside = aside(home.0.path()).unwrap();
-    replace(home.0.path(), b"{}", Some(&aside)).unwrap();
+    let document = doc(json!({ "appearance": { "mode": "light" } }));
+    let aside = put(&document, home.0.path()).unwrap();
     for p in [path, aside] {
         assert_eq!(
             std::fs::metadata(p).unwrap().permissions().mode() & 0o777,

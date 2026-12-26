@@ -32,6 +32,22 @@ it on another disk or in a folder outside Ikenga. Everything below can be undone
     this computer*, and your own choice is still set afterwards.
 12. **An older backup** (made before this version): the settings are offered, but switched off.
 
+## Your own shortcuts and actions
+
+13. In Settings, Keys and actions, make an action that runs a command (say `echo hi`, called "Hello")
+    and give it a key. Change the key of something of Ikenga's too. *Back up now* says that a password
+    in a command can be read in the file.
+14. Delete the action and both keys, then restore. *Bring back your shortcuts* is on and names the
+    key of Ikenga's. *Bring back actions that run something* is **off** and shows "Hello" with its
+    command and its key. Restore without switching it on: Ikenga's key is back, "Hello" isn't, and
+    its key does nothing.
+15. Restore once more, with it on: "Hello" is back, and its key runs it.
+16. Make another action called "Hello" with another command and restore again: it says *Changed* and
+    shows both commands. Leave it off: yours stays.
+17. Make a new action and a key for it that no backup knows, then restore: both are still there. In
+    `C:\Users\<you>\.ikenga` there are `actions.before-restore-…json` and
+    `keybindings.before-restore-…json`.
+
 If Ikenga says "The backup wasn’t restored" under *Needs you*, all is as it was; note the reason in
 brackets. If something is missing after a restore, note what, and keep `ikenga.db.before-restore` from
 `C:\Users\<you>\AppData\Roaming\app.ikenga`. It is the database of before, exactly as it was. The

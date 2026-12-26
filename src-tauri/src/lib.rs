@@ -405,6 +405,7 @@ pub fn run() {
 
             // A restore that was cut short is finished or undone first. If that can't be
             // done there is no database at its place, and going on would make an empty one.
+            let called_off = server::shared::backup_files::go_on(&data_dir);
             if let Err(e) = server::shared::backup_swap::settle(&data_dir) {
                 commands::backup::end_without_database(&data_dir, &e);
                 return Ok(());
@@ -424,7 +425,7 @@ pub fn run() {
             // If the user staged a backup restore last session, swap pa.db
             // now — before any pool opens.
             let restore_notice =
-                match commands::backup::apply_staged_restore_if_present(&data_dir) {
+                match commands::backup::apply_staged_restore_if_present(&data_dir, called_off) {
                     Ok(notice) => notice,
                     Err(e) => {
                         commands::backup::end_without_database(&data_dir, &e);
