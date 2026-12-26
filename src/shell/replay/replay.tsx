@@ -197,6 +197,7 @@ function Steps(props: ReplayProps & { sessionId: string; wsl: ReplayInWsl | null
 						steps={shown}
 						at={at}
 						cwd={cwd}
+						live={live}
 						onPick={pick}
 						empty={
 							starting
@@ -480,6 +481,7 @@ function List({
 	steps,
 	at,
 	cwd,
+	live,
 	onPick,
 	empty,
 }: {
@@ -487,6 +489,7 @@ function List({
 	steps: Step[];
 	at: number;
 	cwd: string | null;
+	live: boolean;
 	onPick: (i: number, open?: boolean) => void;
 	empty: string | null;
 }) {
@@ -570,6 +573,7 @@ function List({
 						of={steps.length}
 						picked={i === at}
 						cwd={cwd}
+						live={live}
 						day={newDay(i)}
 						onPick={onClick}
 					/>
@@ -582,6 +586,7 @@ function List({
 						of={steps.length}
 						picked
 						cwd={cwd}
+						live={live}
 						day={newDay(at)}
 						onPick={onClick}
 					/>
@@ -598,6 +603,7 @@ function Row({
 	of,
 	picked,
 	cwd,
+	live,
 	day,
 	onPick,
 }: {
@@ -607,10 +613,11 @@ function Row({
 	of: number;
 	picked: boolean;
 	cwd: string | null;
+	live: boolean;
 	day: string;
 	onPick: (i: number) => void;
 }) {
-	const w = wordsOf(step, cwd);
+	const w = wordsOf(step, cwd, live);
 	const Icon = iconOf(step);
 	const time = step.raw.at ? new Date(step.raw.at) : null;
 	return (

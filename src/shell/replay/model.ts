@@ -162,7 +162,7 @@ function toolWords(r: Raw & { kind: 'tool' }, cwd: string | null): { title: stri
 	}
 }
 
-export function wordsOf(s: Step, cwd: string | null): Words {
+export function wordsOf(s: Step, cwd: string | null, live = false): Words {
 	const none = { added: 0, removed: 0, bad: false };
 	const r = s.raw;
 	if (s.reads) {
@@ -197,7 +197,7 @@ export function wordsOf(s: Step, cwd: string | null): Words {
 		case 'tool': {
 			const { title, sub } = toolWords(r, cwd);
 			const { result } = r;
-			if (!result) return { ...none, title, sub };
+			if (!result) return { ...none, title, sub: live ? 'Still running' : sub };
 			const change = { added: result.added, removed: result.removed };
 			if (result.denied) return { ...change, title: `Not allowed: ${title}`, sub, bad: true };
 			if (!result.ok) {

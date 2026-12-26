@@ -254,6 +254,7 @@ for (const mode of ['dark', 'light'] as const) {
 		await list.getByRole('option', { name: /bun run build failed/ }).click();
 		const detail = replay.getByRole('region', { name: 'The step you picked' });
 		await expect(detail.getByText('It failed with exit code 1')).toBeVisible();
+		await expect(detail.getByText('Exit code 1', { exact: false })).toHaveCount(1);
 		// Somebody's text: nothing in it is drawn, opened or fetched.
 		await expect(detail.locator('pre').last()).toContainText('error: unclosed section tag');
 		await expect(detail.locator('pre').last()).toContainText('<img src="https://tracker.example');
@@ -335,6 +336,7 @@ test('a running one goes on without moving what is read', async ({ page }, info)
 	await shot(page, info, 'replay-running-dark.png');
 	await replay.getByRole('button', { name: '1 new step' }).click();
 	await expect(replay.getByText('Still running.')).toBeVisible();
+	await expect(list.getByRole('option').last()).toContainText('Still running');
 	await expect(list.getByRole('option', { selected: true })).toContainText('bun run preview');
 });
 

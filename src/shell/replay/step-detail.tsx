@@ -175,6 +175,8 @@ function Shown({
 	const run = tool?.act === 'run';
 	const took = secondsOf(raw);
 	const { result } = raw;
+	// The output of a command that failed begins with what the notice says already.
+	const exit = result?.exit == null || result.ok ? '' : `Exit code ${result.exit}`;
 	const empty = d.output.all + d.errors.all + d.files.length + d.pictures === 0;
 	return (
 		<>
@@ -214,7 +216,7 @@ function Shown({
 				</p>
 			)}
 			{d.input.all > 0 && <Block label="What it was given" mono text={d.input} />}
-			{d.output.all > 0 && (
+			{d.output.all > 0 && d.output.text.trim() !== exit && (
 				<Block
 					label={
 						tool?.act === 'read'
@@ -225,6 +227,7 @@ function Shown({
 					}
 					mono
 					text={d.output}
+					without={exit ? `${exit}\n` : undefined}
 					more={(from) => more(from, 'output')}
 				/>
 			)}
@@ -255,17 +258,23 @@ function Block({
 	label,
 	text,
 	mono = false,
+	without,
 	more,
 }: {
 	label: string;
 	text: ReplayText;
 	mono?: boolean;
+	/** Left out where it is the beginning. */
+	without?: string;
 	more?: (from: number) => Promise<ReplayText>;
 }) {
 	const [rest, setRest] = useState<ReplayText[]>([]);
 	const [state, setState] = useState<'' | 'reading' | 'failed'>('');
 	const whole = useMemo(() => [text, ...rest].map((t) => t.text).join(''), [text, rest]);
-	const shown = useMemo(() => (mono ? printed(whole, stripAnsi) : whole), [mono, whole]);
+	const shown = useMemo(() => {
+		const all = mono ? printed(whole, stripAnsi) : whole;
+		return without && all.startsWith(without) ? all.slice(without.length) : all;
+	}, [mono, whole, without]);
 	const last = rest[rest.length - 1] ?? text;
 	const next = last.from + [...last.text].length;
 	const left = text.all - next;
