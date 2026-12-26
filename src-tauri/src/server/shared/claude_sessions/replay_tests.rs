@@ -387,6 +387,18 @@ fn a_record_that_is_gone_says_how_long_they_are_kept() {
 }
 
 #[test]
+fn a_folder_that_was_set_for_claude_is_told_from_the_usual_one() {
+    let h = Home::new("");
+    let usual = h.root().parent().unwrap().to_path_buf();
+    let set = |d: &Path| set_elsewhere(&h.root(), Some(d.as_os_str().to_owned()));
+    assert!(set(&h.0.path().join("work")));
+    assert!(!set(&usual));
+    assert!(!set(&usual.join("")));
+    assert!(!set(Path::new("")));
+    assert!(!set_elsewhere(&h.root(), None));
+}
+
+#[test]
 fn only_an_id_is_looked_up() {
     let h = Home::new(TRUE_ONE);
     for bad in ["../x", "", "a/b", r"a\b", "/etc/passwd", "a.jsonl"] {

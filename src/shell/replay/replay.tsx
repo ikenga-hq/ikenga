@@ -132,10 +132,15 @@ function Steps(props: ReplayProps & { sessionId: string }) {
 	if (status !== 'ok') {
 		return (
 			// Claude goes on from the same record, so without it there is no resuming.
-			<Frame {...props} title={name} onResume={undefined}>
+			<Frame {...props} title={name} onResume={status === 'unusual' ? props.onResume : undefined}>
 				{status === 'elsewhere' ? (
 					<Nothing title="This session’s record isn’t in Claude’s own folder">
 						It is a link to somewhere else, and those aren’t followed here.
+					</Nothing>
+				) : status === 'unusual' ? (
+					<Nothing title="This session’s record isn’t in Claude’s usual folder">
+						Claude Code is set to keep its records somewhere else (CLAUDE_CONFIG_DIR), and Ikenga
+						only looks in the usual one.
 					</Nothing>
 				) : live ? (
 					<Nothing title="Nothing yet">

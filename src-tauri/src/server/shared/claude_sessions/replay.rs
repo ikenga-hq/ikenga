@@ -42,7 +42,8 @@ const KEPT_DAYS: u64 = 30;
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
-    /// `ok` | `gone`: there is no record of it | `elsewhere`: it leads out of Claude's folder.
+    /// `ok` | `gone`: there is no record of it | `elsewhere`: it leads out of Claude's folder |
+    /// `unusual`: there is none, and Claude was told to keep them in another folder.
     pub status: &'static str,
     pub entries: Vec<Entry>,
     /// Where to go on, and how long the record is now.
@@ -626,6 +627,14 @@ fn kept_days(root: &Path) -> u64 {
     set.map_or(KEPT_DAYS, |days| days.max(0.0) as u64)
 }
 
+/// Whether `config`, which terminals get from this app's own surroundings, is another folder than
+/// the one looked in. What a person sets in a terminal itself isn't known here.
+fn set_elsewhere(root: &Path, config: Option<std::ffi::OsString>) -> bool {
+    config
+        .filter(|c| !c.is_empty())
+        .is_some_and(|c| Some(Path::new(&c)) != root.parent())
+}
+
 /// The next entries of a session's record, from `from` on. `root`: `<home>/.claude/projects`.
 pub fn page(root: &Path, session_id: &str, from: u64) -> Result<Page, String> {
     page_of(root, session_id, from, PIECE)
@@ -646,6 +655,7 @@ fn page_of(root: &Path, session_id: &str, from: u64, piece: u64) -> Result<Page,
         not => {
             page.status = match not {
                 Found::Elsewhere => "elsewhere",
+                _ if set_elsewhere(root, std::env::var_os("CLAUDE_CONFIG_DIR")) => "unusual",
                 _ => "gone",
             };
             return Ok(page);

@@ -3,7 +3,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { sessionReplayPage, sessionReplaySearch } from '@/lib/tauri-cmd';
+import { type ReplayPage, sessionReplayPage, sessionReplaySearch } from '@/lib/tauri-cmd';
 import { errorText } from '@/shell/settings/section';
 
 import { Entries, type Step, stepsOf } from './model';
@@ -16,7 +16,7 @@ export interface Replay {
 	reading: number | null;
 	/** How far into the record. */
 	read: number;
-	status: 'ok' | 'gone' | 'elsewhere';
+	status: ReplayPage['status'];
 	keptDays: number;
 	beginsLater: boolean;
 	error: string | null;
@@ -102,7 +102,7 @@ function start() {
 		entries: new Entries(),
 		reading: 0,
 		read: 0,
-		status: 'ok' as const,
+		status: 'ok' as ReplayPage['status'],
 		keptDays: 30,
 		beginsLater: false,
 		error: null,

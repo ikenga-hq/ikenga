@@ -6161,8 +6161,9 @@ export type ReplayEntry = ReplayAt &
 	);
 
 export interface ReplayPage {
-	/** `gone`: there is no record. `elsewhere`: it leads out of Claude's own folder. */
-	status: 'ok' | 'gone' | 'elsewhere';
+	/** `gone`: there is no record. `elsewhere`: it leads out of Claude's own folder.
+	 *  `unusual`: there is none, and Claude was told to keep them somewhere else. */
+	status: 'ok' | 'gone' | 'elsewhere' | 'unusual';
 	entries: ReplayEntry[];
 	next: number;
 	size: number;

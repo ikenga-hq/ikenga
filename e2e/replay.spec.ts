@@ -347,6 +347,15 @@ test('one that isn’t saved any more says so', async ({ page }, info) => {
 	await shot(page, info, 'replay-gone-dark.png');
 });
 
+test('one whose records are kept in another folder says that', async ({ page }) => {
+	const unusual = { ...NONE, status: 'unusual', next: 0, size: 0 };
+	const replay = await open(page, saved({}, { session_replay_page: unusual }));
+	await expect(
+		replay.getByText('This session’s record isn’t in Claude’s usual folder')
+	).toBeVisible();
+	await expect(replay.getByRole('button', { name: 'Resume' })).toBeVisible();
+});
+
 test('in a narrow pane it is the list or the step', async ({ page }, info) => {
 	await page.setViewportSize({ width: 480, height: 900 });
 	const replay = await open(page, saved({}), 'light');
