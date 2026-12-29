@@ -115,8 +115,22 @@ describe('the words of the audit log', () => {
 		expect(say('person.access_ended', { subjectName: 'tobi' })).toBe(
 			'Ended tobi’s access to this server'
 		);
-		expect(say('person.access_restored', { subjectName: 'tobi' })).toBe(
-			'Turned tobi’s access to this server back on'
+		expect(
+			say('person.access_restored', { subjectName: 'tobi', detail: { new_password: true } })
+		).toBe('Brought tobi back to this server, with a new password');
+	});
+
+	it('counts what an ending took away, and names no key', () => {
+		const removed = (detail: AuditRow['detail']) =>
+			say('person.keys_removed', { subjectName: 'tobi', detail });
+		expect(removed({ savedKeys: 2, givenKeys: 1, signIns: ['Claude', 'Codex'] })).toBe(
+			'Removed 3 keys and the sign-ins to Claude and Codex of tobi from this server'
+		);
+		expect(removed({ savedKeys: 1, givenKeys: 0, signIns: [] })).toBe(
+			'Removed 1 key of tobi from this server'
+		);
+		expect(say('person.agents_off', { subjectName: 'tobi', detail: { agents: 2 } })).toBe(
+			'Switched off 2 scheduled agents of tobi'
 		);
 	});
 

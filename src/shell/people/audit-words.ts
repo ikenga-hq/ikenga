@@ -11,6 +11,7 @@ import { CAP_WORDS, ROLE_NAMES, TIER_WORDS } from '@/lib/access/words';
 import { amount } from '@/lib/spending';
 
 import type { AuditRow } from './audit-model';
+import { removedWords } from './removed-words';
 import { clock } from './when';
 
 /** What happened, and the name, path or request it was about. */
@@ -234,6 +235,23 @@ function limitChanged(r: AuditRow): string {
 	}
 }
 
+function keysRemoved(r: AuditRow): string {
+	const signIns = r.detail?.signIns;
+	const what = removedWords({
+		savedKeys: num(r, 'savedKeys') ?? 0,
+		givenKeys: num(r, 'givenKeys') ?? 0,
+		signIns: Array.isArray(signIns) ? signIns.filter((s) => typeof s === 'string') : [],
+	});
+	return `Removed ${what ?? 'the keys and AI sign-ins'} of ${account(r)} from this server`;
+}
+
+function agentsOff(r: AuditRow): string {
+	const n = num(r, 'agents');
+	const which =
+		n === null ? 'the scheduled agents' : n === 1 ? 'a scheduled agent' : `${n} scheduled agents`;
+	return `Switched off ${which} of ${account(r)}`;
+}
+
 function spendingAnswered(r: AuditRow): string {
 	const usd = num(r, 'extra_usd');
 	if (text(r, 'answer') === 'stays') return `Kept ${spender(r)} stopped at the spending limit`;
@@ -270,7 +288,10 @@ const WORDS: Readonly<Record<string, Say>> = {
 	'member.restored': (r) => `Gave ${person(r)} access again${asA(role(r, 'role'))}`,
 	'member.expired': (r) => `${starts(r)}’s access ran out`,
 	'person.access_ended': (r) => `Ended ${account(r)}’s access to this server`,
-	'person.access_restored': (r) => `Turned ${account(r)}’s access to this server back on`,
+	'person.keys_removed': keysRemoved,
+	'person.agents_off': agentsOff,
+	'person.access_restored': (r) =>
+		`Brought ${account(r)} back to this server${r.detail?.new_password === true ? ', with a new password' : ''}`,
 	'invite.issued': inviteMade,
 	'invite.revoked': inviteEnded,
 	'invite.accepted': (r) =>

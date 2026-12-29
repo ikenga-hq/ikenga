@@ -409,6 +409,7 @@ export function ConfirmDialog({
 	state,
 	title,
 	children,
+	fields,
 	keep,
 	act,
 	acting,
@@ -424,6 +425,8 @@ export function ConfirmDialog({
 	state: string;
 	title: string;
 	children: ReactNode;
+	/** What has to be filled in first. */
+	fields?: ReactNode;
 	keep: string;
 	act: string;
 	acting: string;
@@ -451,6 +454,7 @@ export function ConfirmDialog({
 				<DialogDescription asChild>
 					<div className={cn(DIALOG_BODY, 'gap-2 pt-2 text-foreground')}>{children}</div>
 				</DialogDescription>
+				{fields && <div className={cn(DIALOG_BODY, 'pt-0')}>{fields}</div>}
 				{error && (
 					<p role="alert" className={cn(FIELD_ERROR, 'px-5 pb-4')}>
 						{error}

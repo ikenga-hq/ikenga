@@ -24,7 +24,7 @@ import type { AccessStatus, ServerPerson } from '@/lib/access/client';
 import { setShareMode } from '@/lib/transport';
 
 import { MembersTab } from './members';
-import { readersLine, whatEnds } from './server-people';
+import { notFinished, readersLine, whatEnds } from './server-people';
 
 const NED = '01890a5d-ac96-774b-bcce-b302099a8057';
 const TOBI = '01890a5d-ac96-774b-bcce-b302099a8001';
@@ -38,9 +38,14 @@ const person = (over: Partial<ServerPerson>): ServerPerson => ({
 	endedAt: null,
 	endedBy: null,
 	workStopped: false,
+	keysRemoved: false,
+	removed: { savedKeys: 0, givenKeys: 0, signIns: [] },
+	agentsOff: false,
+	agents: 0,
 	devices: 2,
 	pendingInvites: 1,
 	outsideLinks: 3,
+	pausedLinks: 0,
 	sharedProjects: [
 		{ projectId: 'a', name: 'site', people: ['nkem'] },
 		{ projectId: 'b', name: 'mail', people: ['nkem', 'ada'] },
@@ -60,8 +65,14 @@ const ended = (over: Partial<ServerPerson> = {}) =>
 		endedAt: Date.now(),
 		endedBy: 'ned',
 		workStopped: true,
+		keysRemoved: true,
+		removed: { savedKeys: 2, givenKeys: 0, signIns: ['Claude'] },
+		agentsOff: true,
+		agents: 1,
 		devices: 0,
 		pendingInvites: 0,
+		outsideLinks: 0,
+		pausedLinks: 3,
 		...over,
 	});
 
@@ -167,10 +178,14 @@ describe('ending somebody’s access', () => {
 		for (const line of [
 			'tobi is signed out everywhere',
 			'Everything running for tobi stops',
+			'Their scheduled agents are switched off',
+			'Their saved keys and AI sign-ins are removed from the server',
+			'Everything others shared with tobi ends',
+			'Their spending limit counts as zero',
 			'Their invite is cancelled',
 			'Their 3 outside links are paused',
 			'nkem and ada keep reading the 2 projects tobi shares',
-			'Nothing is deleted.',
+			'Their projects, conversations and files stay.',
 		])
 			expect(d.getByText(line)).toBeTruthy();
 		expect(document.activeElement).toBe(d.getByRole('button', { name: 'Cancel' }));
@@ -184,7 +199,13 @@ describe('ending somebody’s access', () => {
 		expect(whatEnds(p).map((l) => l.what)).toEqual([
 			'tobi is signed out everywhere',
 			'Everything running for tobi stops',
+			'Their scheduled agents are switched off',
+			'Their saved keys and AI sign-ins are removed from the server',
+			'Everything others shared with tobi ends',
+			'Their spending limit counts as zero',
 		]);
+		const owner = whatEnds(person({ isAdmin: true })).map((l) => l.more);
+		expect(owner.some((m) => /no longer an owner of this server/.test(m))).toBe(true);
 		const one = [{ projectId: 'a', name: 'site', people: ['nkem'] }];
 		expect(readersLine(person({ sharedProjects: one }), 'keep')).toBe(
 			'nkem keeps reading site, which tobi shares'
@@ -197,45 +218,60 @@ describe('ending somebody’s access', () => {
 		expect(go.hasAttribute('data-person-only')).toBe(true);
 	});
 
-	it('ends it, says so, and can turn it back on', async () => {
+	it('ends it, and says what it did', async () => {
 		const d = await ask();
 		mocks.accessPeopleEnd.mockImplementation(() => nowIs(ended()));
 		fireEvent.click(d.getByRole('button', { name: 'End access now' }));
 		expect(
-			await screen.findByText('tobi no longer has access. Everything of theirs has stopped.')
+			await screen.findByText(/^tobi no longer has access\. Everything of theirs has stopped/)
 		).toBeTruthy();
 		expect(mocks.accessPeopleEnd).toHaveBeenCalledWith(TOBI);
+		const tobi = await row('tobi');
 		expect(
-			(await row('tobi')).getByText(
+			tobi.getByText(
 				'Access ended just now by ned. nkem and ada can still read the 2 projects tobi shares.'
 			)
 		).toBeTruthy();
-
-		fireEvent.click(screen.getByRole('button', { name: 'Turn tobi’s access back on' }));
-		const back = within(await screen.findByRole('dialog'));
-		expect(back.getByText(/devices have to be paired again/)).toBeTruthy();
-		mocks.accessPeopleRestore.mockImplementation(() => nowIs(person({ devices: 0 })));
-		const on = back.getByRole('button', { name: 'Turn back on' });
-		expect(on.hasAttribute('data-person-only')).toBe(true);
-		fireEvent.click(on);
-		expect(await screen.findByText('tobi has access again.')).toBeTruthy();
-		expect(mocks.accessPeopleRestore).toHaveBeenCalledWith(TOBI);
-		expect(screen.getByRole('button', { name: 'End tobi’s access' })).toBeTruthy();
+		expect(
+			tobi.getByText(
+				'Removed 2 keys and the sign-in to Claude. Switched off 1 scheduled agent. Paused 3 outside links.'
+			)
+		).toBeTruthy();
+		expect(screen.queryByText(/isn’t finished/)).toBeNull();
 	});
 
-	it('says what didn’t stop, and tries it again', async () => {
+	it('names each part that didn’t work, and tries it again', async () => {
 		const d = await ask();
-		mocks.accessPeopleEnd.mockImplementationOnce(() => nowIs(ended({ workStopped: false })));
+		const none = { savedKeys: 0, givenKeys: 0, signIns: [] };
+		mocks.accessPeopleEnd.mockImplementationOnce(() =>
+			nowIs(ended({ keysRemoved: false, removed: none, agentsOff: false, agents: 0 }))
+		);
 		fireEvent.click(d.getByRole('button', { name: 'End access now' }));
-		expect(await screen.findByText('Some of tobi’s work may still be running')).toBeTruthy();
+		expect(await screen.findByText('Ending tobi’s access isn’t finished')).toBeTruthy();
+		expect(
+			screen.getByText('Some of their saved keys and AI sign-ins may still be on the server.')
+		).toBeTruthy();
+		expect(
+			screen.getByText('Some of their scheduled agents may still be switched on.')
+		).toBeTruthy();
+		expect(screen.queryByText('Some of their work may still be running.')).toBeNull();
 		expect(screen.queryByText(/Everything of theirs has stopped/)).toBeNull();
+		expect(screen.queryByText(/Removed|Switched off/)).toBeNull();
 		mocks.accessPeopleEnd.mockImplementationOnce(() => nowIs(ended()));
 		const again = screen.getByRole('button', { name: 'Try again' });
 		await waitFor(() => expect(again.hasAttribute('disabled')).toBe(false));
 		fireEvent.click(again);
 		expect(await screen.findByText(/Everything of theirs has stopped/)).toBeTruthy();
-		expect(screen.queryByText('Some of tobi’s work may still be running')).toBeNull();
+		expect(screen.queryByText(/isn’t finished/)).toBeNull();
 		expect(mocks.accessPeopleEnd).toHaveBeenCalledTimes(2);
+	});
+
+	it('counts work that may still run as not finished', () => {
+		expect(notFinished(ended({ workStopped: false }))).toEqual([
+			'Some of their work may still be running.',
+		]);
+		expect(notFinished(ended())).toEqual([]);
+		expect(notFinished(person({}))).toEqual([]);
 	});
 
 	it('never says it ended when the server refused or didn’t answer', async () => {
@@ -249,12 +285,83 @@ describe('ending somebody’s access', () => {
 		expect(screen.queryByText(/no longer has access/)).toBeNull();
 	});
 
+	it('doesn’t know how far it got when the server failed inside', async () => {
+		const d = await ask();
+		mocks.accessPeopleEnd.mockRejectedValueOnce(new Error('internal: something broke'));
+		fireEvent.click(d.getByRole('button', { name: 'End access now' }));
+		expect((await d.findByRole('alert')).textContent).toMatch(/^Couldn’t confirm this/);
+	});
+
 	it('leaves an account that was turned off on the server alone', async () => {
 		people = [ned, person({ state: 'off' })];
 		render(<MembersTab />);
 		const tobi = await row('tobi');
 		expect(tobi.getByText(/Turned off on the server itself/)).toBeTruthy();
 		expect(tobi.queryByRole('button')).toBeNull();
+	});
+});
+
+describe('bringing somebody back', () => {
+	const open = async (p = ended()) => {
+		people = [ned, p];
+		render(<MembersTab />);
+		fireEvent.click(await screen.findByRole('button', { name: 'Bring tobi back' }));
+		return within(await screen.findByRole('dialog'));
+	};
+	const type = (d: Awaited<ReturnType<typeof open>>, password: string, again = password) => {
+		fireEvent.change(d.getByLabelText('New password for tobi'), { target: { value: password } });
+		fireEvent.change(d.getByLabelText('New password again'), { target: { value: again } });
+		fireEvent.click(d.getByRole('button', { name: 'Bring back' }));
+	};
+
+	it('says what doesn’t come back by itself', async () => {
+		const d = await open();
+		expect(d.getByText(/signs in with a new password and pairs their devices again/)).toBeTruthy();
+		const rest = d.getByText(/The rest doesn’t come back by itself/).textContent;
+		for (const part of [
+			/own keys and AI sign-ins/,
+			/scheduled agents/,
+			/new invites/,
+			/outside links stay paused/,
+		])
+			expect(rest).toMatch(part);
+	});
+
+	it('needs a new password, typed twice', async () => {
+		const d = await open();
+		type(d, 'too short');
+		expect(await d.findByText('Use 12 characters or more.')).toBeTruthy();
+		type(d, 'made-up-password-1', 'made-up-password-2');
+		expect(await d.findByText(/These don’t match/)).toBeTruthy();
+		expect(mocks.accessPeopleRestore).not.toHaveBeenCalled();
+		expect(d.getByRole('button', { name: 'Bring back' }).hasAttribute('data-person-only')).toBe(
+			true
+		);
+
+		mocks.accessPeopleRestore.mockImplementation(() => nowIs(person({ devices: 0 })));
+		type(d, 'made-up-password-1');
+		expect(await screen.findByText('tobi has access again, with the new password.')).toBeTruthy();
+		expect(mocks.accessPeopleRestore).toHaveBeenCalledWith(TOBI, 'made-up-password-1');
+		expect(screen.getByRole('button', { name: 'End tobi’s access' })).toBeTruthy();
+	});
+
+	it('forgets a typed password when it is closed', async () => {
+		const d = await open();
+		fireEvent.change(d.getByLabelText('New password for tobi'), {
+			target: { value: 'made-up-password-1' },
+		});
+		fireEvent.click(d.getByRole('button', { name: 'Cancel' }));
+		await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+		fireEvent.click(screen.getByRole('button', { name: 'Bring tobi back' }));
+		const field = within(await screen.findByRole('dialog')).getByLabelText('New password for tobi');
+		expect((field as HTMLInputElement).value).toBe('');
+	});
+
+	it('says so when the server refuses', async () => {
+		const d = await open();
+		mocks.accessPeopleRestore.mockRejectedValueOnce(new Error('forbidden: only the owner can'));
+		type(d, 'made-up-password-1');
+		expect((await d.findByRole('alert')).textContent).toMatch(/^tobi still has no access\./);
 	});
 });
 
