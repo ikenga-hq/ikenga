@@ -269,12 +269,14 @@ pub fn install_t1(
     provisioner: crate::server::operator::provision::Provisioner,
     children: Arc<crate::server::broker::children::Children>,
     reaper: Arc<dyn crate::server::operator::provision::UidReaper>,
+    places: crate::server::operator::leaving::Places,
 ) -> Arc<super::invites::InviteHost> {
     let people = Arc::new(super::people::People {
         store: t1.store.clone(),
         provisioner: provisioner.clone(),
         children,
         reaper,
+        places,
         calls: calls.clone(),
         pairing: t1.pairing.clone(),
         turn: Default::default(),

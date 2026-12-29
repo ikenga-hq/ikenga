@@ -1100,7 +1100,8 @@ fn running_as(uid: u32) -> Vec<String> {
 /// Ending somebody's access from the People page, with real accounts and real
 /// processes: they are out everywhere, what they left running stops, the
 /// person they share a project with goes on reading it and can't change it,
-/// and turning them back on gives everything back.
+/// their own keys and sign-ins are gone from the disk, and they come back to
+/// their project with a new password and their scheduled agents off.
 #[test]
 #[ignore = "t1-root"]
 fn t1_root_broker_ending_access_stops_everything_and_keeps_shared_projects_readable() {
@@ -1172,11 +1173,34 @@ fn t1_root_broker_ending_access_stops_everything_and_keeps_shared_projects_reada
         let left = running_as(tobi_uid);
         assert!(left.iter().any(|c| c.contains("sleep 987")), "{left:?}");
 
+        // What an engine and the schedule keep in their home, as they do.
+        let kept = home.join(".claude/projects/site/talk.jsonl");
+        let sign_in = home.join(".claude/.credentials.json");
+        let jobs = home.join(".atelier/skill-agent-ops/jobs.json");
+        let script = "mkdir -p $HOME/.claude/projects/site $HOME/.atelier/skill-agent-ops && \
+            echo made-up > $HOME/.claude/.credentials.json && \
+            echo hello > $HOME/.claude/projects/site/talk.jsonl && \
+            echo '[{\"id\":\"nightly\",\"command\":\"go\"}]' > $HOME/.atelier/skill-agent-ops/jobs.json";
+        let made = rpc(&broker, &tobi, "pty_spawn", json!({ "cmd": ["/bin/sh", "-c", script] })).await;
+        assert_eq!(made["ok"], true, "{made}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::fs::read_to_string(&jobs).unwrap_or_default().is_empty() {
+            assert!(Instant::now() < deadline, "the files were never made");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let saved = root.join("principals").join(&tobi_id).join("data/secrets/envelope.json");
+        assert!(saved.exists(), "their part of the server keeps a store for keys");
+
         // Out, everywhere, with everything stopped.
         let end = json!({ "principalId": tobi_id });
         let done = rpc(&broker, &ned, "access_people_end", end.clone()).await;
         assert_eq!(done["data"]["state"], "ended", "{done}\n{}", broker.log());
         assert_eq!(done["data"]["workStopped"], true, "{done}\n{}", broker.log());
+        assert_eq!(done["data"]["keysRemoved"], true, "{done}\n{}", broker.log());
+        assert_eq!(done["data"]["removed"]["signIns"], json!(["Claude"]), "{done}");
+        assert_eq!(done["data"]["agents"], 1, "{done}\n{}", broker.log());
+        assert!(!sign_in.exists() && !saved.exists());
+        assert!(kept.exists() && note.exists());
         assert_eq!(running_as(tobi_uid), Vec::<String>::new());
         let (status, _) = get_json(&broker, "/auth/me", Some(&tobi)).await;
         assert_eq!(status, 401);
@@ -1200,10 +1224,17 @@ fn t1_root_broker_ending_access_stops_everything_and_keeps_shared_projects_reada
         }
         assert_eq!(std::fs::read_to_string(&note).unwrap(), "from nkem");
 
-        // Back, with everything where it was.
-        let back = rpc(&broker, &ned, "access_people_restore", end).await;
+        // Back with a new password, and everything where it was.
+        let new = "a made-up new one";
+        let back = json!({ "principalId": tobi_id, "password": new });
+        let back = rpc(&broker, &ned, "access_people_restore", back).await;
         assert_eq!(back["data"]["state"], "on", "{back}\n{}", broker.log());
-        let tobi = login(&broker, "t1end-tobi", PASSWORD).await;
+        let tobi = login(&broker, "t1end-tobi", new).await;
+        let listed = rpc(&broker, &tobi, "agent_ops_list_jobs", json!({})).await;
+        assert_eq!(listed["data"]["jobs"][0]["enabled"], false, "{listed}");
+        let owner = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&jobs).unwrap());
+        assert_eq!(owner, tobi_uid);
+        assert!(!broker.log().contains(new));
         let listed = rpc(&broker, &tobi, "project_list", json!({})).await;
         assert!(listed.to_string().contains("Client website"), "{listed}");
         let own = rpc(&broker, &tobi, "fs_write", write("back again")).await;

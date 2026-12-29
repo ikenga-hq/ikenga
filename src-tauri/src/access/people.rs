@@ -2,9 +2,20 @@
 //! page's `access_people_*` commands, served by the T1 broker as root.
 //!
 //! "End access" is the account's own off switch (`accounts.disabled_at`) plus
-//! what a person expects to go with it, in one transaction: every sign-in,
-//! every paired device, every invite that waits. After it, everything that
-//! runs as them is stopped. Nothing of theirs is deleted.
+//! what a person expects to go with it, in one transaction: the password,
+//! every sign-in, every paired device, every invite that waits, what others
+//! shared with them. After it, everything that runs as them is stopped, and
+//! then their own keys and AI sign-ins are taken off the server and their
+//! scheduled agents switched off (`server::operator::leaving`). Projects,
+//! conversations and files stay.
+//!
+//! The three parts after the transaction can each fail. Each is noted only
+//! once it was seen to be done ([`Person`] says which weren't), and tried
+//! again on the owner's word and at every start ([`People::finish`]).
+//!
+//! Coming back opens the account with a new password, and nothing that went
+//! comes back by itself. While they are away their spending limit counts as
+//! zero (`access::spending`).
 //!
 //! What it adds over `accounts disable` is an `ended_access` row. While it
 //! belongs to the account's present "off" ([`is_ended`]), the people they had
@@ -22,15 +33,18 @@ use std::sync::Arc;
 use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::{Connection, SqliteConnection};
+use zeroize::Zeroizing;
 
 use super::audit::{AuditVia, Event};
 use super::policy::audit_err;
 use super::share::{now_ms, OwnerCalls};
 use super::store::AccessStore;
-use super::{devices, pairing, AccessCtx, AccessError, Code, Via};
+use super::{devices, pairing, spending, AccessCtx, AccessError, Code, Via};
 use crate::executor::PrincipalId;
 use crate::server::broker::children::Children;
 use crate::server::operator::accounts::{self, Account};
+use crate::server::operator::leaving::{Places, Removed};
+use crate::server::operator::password;
 use crate::server::operator::provision::{ProvisionError, Provisioner, ReapOutcome, UidReaper};
 
 /// What the broker lends these commands.
@@ -39,6 +53,7 @@ pub struct People {
     pub provisioner: Provisioner,
     pub children: Arc<Children>,
     pub reaper: Arc<dyn UidReaper>,
+    pub places: Places,
     pub calls: Arc<dyn OwnerCalls>,
     pub pairing: Arc<pairing::Registry>,
     /// One ending or return at a time: stopping one person's work must never
@@ -75,11 +90,20 @@ pub struct Person {
     pub state: PersonState,
     pub ended_at: Option<i64>,
     pub ended_by: Option<String>,
-    /// Only with `ended`: whether everything of theirs was seen to stop.
+    /// The parts of an ending that can fail, only with `ended`: whether
+    /// everything of theirs was seen to stop,
     pub work_stopped: bool,
+    /// none of their own keys and AI sign-ins is left here,
+    pub keys_removed: bool,
+    pub removed: Removed,
+    /// and no scheduled agent of theirs is on. The number that were.
+    pub agents_off: bool,
+    pub agents: i64,
     pub devices: i64,
     pub pending_invites: i64,
+    /// That work now, and that stopped with an ending.
     pub outside_links: i64,
+    pub paused_links: i64,
     pub shared_projects: Vec<SharedProject>,
 }
 
@@ -167,7 +191,12 @@ pub async fn dispatch(
         }
         "access_people_restore" => {
             let (people, ctx, id) = (people.clone(), ctx.clone(), target()?);
-            joined(tokio::spawn(async move { people.restore(&ctx, id).await })).await
+            let new = args.get("password").and_then(Value::as_str);
+            let new = Zeroizing::new(new.unwrap_or_default().to_string());
+            joined(tokio::spawn(
+                async move { people.restore(&ctx, id, new).await },
+            ))
+            .await
         }
         other => Err(AccessError::new(
             Code::NotFound,
@@ -232,9 +261,10 @@ async fn person(
     .fetch_one(&mut *conn)
     .await
     .map_err(AccessError::internal)?;
-    let outside_links = count(
-        "SELECT COUNT(*) FROM file_links WHERE owner_principal_id = ? AND revoked_at IS NULL \
-         AND (expires_at IS NULL OR expires_at > ?)",
+    let (outside_links, paused_links): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*) - COUNT(paused_at), COUNT(paused_at) FROM file_links \
+         WHERE owner_principal_id = ? AND revoked_at IS NULL \
+           AND (expires_at IS NULL OR expires_at > ?)",
     )
     .bind(&id)
     .bind(now)
@@ -269,9 +299,10 @@ async fn person(
             p.people.push(member);
         }
     }
-    let row: Option<(i64, String, Option<i64>)> = sqlx::query_as(
+    let row: Option<Row> = sqlx::query_as(
         "SELECT ended_at, COALESCE((SELECT username FROM accounts a \
-           WHERE a.principal_id = e.ended_by), e.ended_by), stopped_at \
+           WHERE a.principal_id = e.ended_by), e.ended_by) AS by_whom, stopped_at, \
+           keys_removed_at, keys_removed, agents_off_at, agents_off \
          FROM ended_access e WHERE principal_id = ? AND disabled_at = ?",
     )
     .bind(&id)
@@ -285,20 +316,57 @@ async fn person(
         (None, true) => PersonState::Off,
     };
     let row = row.filter(|_| state == PersonState::Ended);
+    let r = row.as_ref();
     Ok(Person {
         principal_id: id,
         username: account.username.clone(),
         is_admin: account.is_admin,
         is_you: account.principal_id == ctx.principal_id,
         state,
-        ended_at: row.as_ref().map(|r| r.0),
-        ended_by: row.as_ref().map(|r| r.1.clone()),
-        work_stopped: row.as_ref().is_some_and(|r| r.2.is_some()),
+        ended_at: r.map(|r| r.ended_at),
+        ended_by: r.map(|r| r.by_whom.clone()),
+        work_stopped: r.is_some_and(|r| r.stopped_at.is_some()),
+        keys_removed: r.is_some_and(|r| r.keys_removed_at.is_some()),
+        removed: r.map(Row::removed).unwrap_or_default(),
+        agents_off: r.is_some_and(|r| r.agents_off_at.is_some()),
+        agents: r.map_or(0, |r| r.agents_off),
         devices,
         pending_invites,
         outside_links,
+        paused_links,
         shared_projects,
     })
+}
+
+/// An `ended_access` row, as [`person`] reads it.
+#[derive(sqlx::FromRow)]
+struct Row {
+    ended_at: i64,
+    by_whom: String,
+    stopped_at: Option<i64>,
+    keys_removed_at: Option<i64>,
+    keys_removed: Option<String>,
+    agents_off_at: Option<i64>,
+    agents_off: i64,
+}
+
+impl Row {
+    fn removed(&self) -> Removed {
+        removed(self.keys_removed.as_deref())
+    }
+}
+
+fn removed(text: Option<&str>) -> Removed {
+    text.and_then(|t| serde_json::from_str(t).ok())
+        .unwrap_or_default()
+}
+
+/// How much an ending took away.
+struct Gone {
+    devices: usize,
+    invites: usize,
+    shares: usize,
+    links: u64,
 }
 
 impl People {
@@ -332,8 +400,8 @@ impl People {
             .ok_or_else(not_found)
     }
 
-    /// End `id`'s access; for somebody whose access has ended, try again to
-    /// stop what was still running.
+    /// End `id`'s access; for somebody whose access has ended, try again what
+    /// wasn't done.
     async fn end(&self, ctx: &AccessCtx, id: PrincipalId) -> Result<Person, AccessError> {
         let _turn = self.turn.lock().await;
         let mut conn = acquire(&self.store).await?;
@@ -346,6 +414,7 @@ impl People {
             let (account, head) = self.close_account(&mut tx, ctx, &account).await?;
             tx.commit().await.map_err(AccessError::internal)?;
             self.store.chain().committed(head);
+            self.store.spending().bump();
             account
         } else if is_ended(&mut tx, &account)
             .await
@@ -359,12 +428,19 @@ impl People {
                 "this account was turned off on the server itself",
             ));
         };
+        // They are out. Nothing from here on says otherwise: a part that
+        // fails stays open in the row, and the answer says which.
         self.calls.close_principal(id);
         self.cancel_pairings(id);
-        self.stop_work(&mut conn, &account).await?;
+        if let Err(e) = self.finish_ending(&mut conn, &account, Some(ctx)).await {
+            tracing::warn!("ending the access of {id}: not noted: {e}");
+        }
         // Their next request reads the shared projects, and no more.
-        for member in teammates(&mut conn, id).await? {
-            self.calls.close_principal(member);
+        match teammates(&mut conn, id).await {
+            Ok(members) => members.into_iter().for_each(|m| {
+                self.calls.close_principal(m);
+            }),
+            Err(e) => tracing::warn!("ending the access of {id}: {e}"),
         }
         person(&mut conn, &account, ctx).await
     }
@@ -383,6 +459,64 @@ impl People {
             .disable_rows_in(tx, &account.username)
             .await
             .map_err(host_error)?;
+        accounts::strip_in(tx, account.principal_id)
+            .await
+            .map_err(AccessError::internal)?;
+        let gone = self.close_grants(tx, ctx, &account).await?;
+        spending::close_requests_of(&self.store, tx, &id)
+            .await
+            .map_err(AccessError::internal)?;
+        sqlx::query(
+            "INSERT OR REPLACE INTO ended_access (principal_id, disabled_at, ended_at, ended_by) \
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(account.disabled_at)
+        .bind(now)
+        .bind(ctx.principal_id.to_string())
+        .execute(&mut **tx)
+        .await
+        .map_err(AccessError::internal)?;
+        let ev = Event::by("person.access_ended", ctx)
+            .subject_principal(id)
+            .target(account.username.clone())
+            .detail(json!({
+                "devices": gone.devices,
+                "invites": gone.invites,
+                "shares": gone.shares,
+                "links": gone.links,
+            }))
+            .continue_when_degraded();
+        let head = self
+            .store
+            .chain()
+            .append(tx, &ev)
+            .await
+            .map_err(audit_err)?;
+        // Last: the one step outside the store.
+        self.provisioner
+            .lock_identity(&account)
+            .map_err(host_error)?;
+        // As it is now, without the password and the say over the server.
+        let account = accounts::by_id(tx, account.principal_id)
+            .await
+            .map_err(AccessError::internal)?
+            .ok_or_else(not_found)?;
+        Ok((account, head))
+    }
+
+    /// All that lets them in, or lets others in through them: devices, the
+    /// invites they made, what was shared with them, and their outside links
+    /// (paused, not gone). Also when they come back, for one that slipped in
+    /// at the very moment of the ending.
+    async fn close_grants(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        ctx: &AccessCtx,
+        account: &Account,
+    ) -> Result<Gone, AccessError> {
+        let id = account.principal_id.to_string();
+        let now = now_ms();
         let chain = self.store.chain();
         let devices =
             devices::revoke_all_for_sessions_revoked(tx, chain, &id, AuditVia::of(&ctx.via))
@@ -417,28 +551,49 @@ impl People {
             ev.project_key = Some(project_key.clone());
             chain.append(tx, &ev).await.map_err(audit_err)?;
         }
-        sqlx::query(
-            "INSERT OR REPLACE INTO ended_access (principal_id, disabled_at, ended_at, ended_by) \
-             VALUES (?, ?, ?, ?)",
+        let shares: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT id, project_key, role FROM project_members \
+             WHERE member_principal_id = ? AND removed_at IS NULL",
         )
         .bind(&id)
-        .bind(account.disabled_at)
-        .bind(now)
-        .bind(ctx.principal_id.to_string())
-        .execute(&mut **tx)
+        .fetch_all(&mut **tx)
         .await
         .map_err(AccessError::internal)?;
-        let ev = Event::by("person.access_ended", ctx)
-            .subject_principal(id)
-            .target(account.username.clone())
-            .detail(json!({ "devices": devices.len(), "invites": invites.len() }))
-            .continue_when_degraded();
-        let head = chain.append(tx, &ev).await.map_err(audit_err)?;
-        // Last: the one step outside the store.
-        self.provisioner
-            .lock_identity(&account)
-            .map_err(host_error)?;
-        Ok((account, head))
+        for (row, project_key, role) in &shares {
+            sqlx::query(
+                "UPDATE project_members SET removed_at = ?, removed_by = ?, \
+                   removed_reason = 'removed' WHERE id = ?",
+            )
+            .bind(now)
+            .bind(ctx.principal_id.to_string())
+            .bind(row)
+            .execute(&mut **tx)
+            .await
+            .map_err(AccessError::internal)?;
+            let mut ev = Event::by("member.removed", ctx)
+                .subject_principal(&id)
+                .target(account.username.clone())
+                .detail(json!({ "role": role }))
+                .continue_when_degraded();
+            ev.project_key = Some(project_key.clone());
+            chain.append(tx, &ev).await.map_err(audit_err)?;
+        }
+        let links = sqlx::query(
+            "UPDATE file_links SET paused_at = ? WHERE owner_principal_id = ? \
+             AND revoked_at IS NULL AND paused_at IS NULL",
+        )
+        .bind(now)
+        .bind(&id)
+        .execute(&mut **tx)
+        .await
+        .map_err(AccessError::internal)?
+        .rows_affected();
+        Ok(Gone {
+            devices: devices.len(),
+            invites: invites.len(),
+            shares: shares.len(),
+            links,
+        })
     }
 
     /// A phone or laptop halfway through pairing with them stops there.
@@ -446,58 +601,116 @@ impl People {
         self.pairing.cancel_all(&id.to_string());
     }
 
-    /// Stop everything that runs as them, and note it only once that is seen.
-    async fn stop_work(
+    /// The parts of an ending outside the store: stop everything that runs as
+    /// them, and only once that is seen, take their keys and sign-ins away and
+    /// switch their agents off. What was done is noted, and nothing else.
+    async fn finish_ending(
         &self,
         conn: &mut SqliteConnection,
         account: &Account,
+        by: Option<&AccessCtx>,
     ) -> Result<(), AccessError> {
-        let (reaper, principal) = (self.reaper.clone(), account.principal());
-        let outcome = self
+        let id = account.principal_id;
+        let (reaper, places, theirs) = (self.reaper.clone(), self.places.clone(), account.clone());
+        // No new child of theirs starts before the last of it is done.
+        let done = self
             .children
-            .stop_then(account.principal_id, async move {
-                tokio::task::spawn_blocking(move || {
-                    reaper
-                        .kill_all(&principal)
-                        .unwrap_or_else(|e| ReapOutcome::Failed(format!("{e:#}")))
+            .stop_then(id, async move {
+                tokio::task::spawn_blocking(move || match reaper.kill_all(&theirs.principal()) {
+                    Ok(ReapOutcome::Killed) => Ok(places.clear(&theirs)),
+                    Ok(other) => Err(format!("{other:?}")),
+                    Err(e) => Err(format!("{e:#}")),
                 })
                 .await
-                .unwrap_or_else(|e| ReapOutcome::Failed(e.to_string()))
+                .unwrap_or_else(|e| Err(e.to_string()))
             })
             .await;
-        if outcome != ReapOutcome::Killed {
-            tracing::warn!(
-                "ending the access of {}: its processes were not seen to stop: {outcome:?}",
-                account.principal_id
-            );
-            return Ok(());
+        let cleared = match done {
+            Ok(cleared) => cleared,
+            Err(why) => {
+                tracing::warn!(
+                    "ending the access of {id}: its processes were not seen to stop: {why}"
+                );
+                return Ok(());
+            }
+        };
+        for left in &cleared.keys_left {
+            tracing::warn!("ending the access of {id}: not removed: {left}");
         }
-        sqlx::query("UPDATE ended_access SET stopped_at = ? WHERE principal_id = ?")
-            .bind(now_ms())
-            .bind(account.principal_id.to_string())
-            .execute(&mut *conn)
-            .await
-            .map_err(AccessError::internal)?;
-        Ok(())
-    }
+        if let Err(e) = &cleared.agents {
+            tracing::warn!("ending the access of {id}: scheduled agents not switched off: {e}");
+        }
+        let now = now_ms();
+        let keys_at = cleared.keys_left.is_empty().then_some(now);
+        let agents = cleared.agents.as_ref().copied().unwrap_or(0) as i64;
+        let agents_at = cleared.agents.is_ok().then_some(now);
 
-    /// Open the account again. What went with the ending stays gone: devices
-    /// are paired again, invites are sent again.
-    async fn restore(&self, ctx: &AccessCtx, id: PrincipalId) -> Result<Person, AccessError> {
-        let _turn = self.turn.lock().await;
-        let mut conn = acquire(&self.store).await?;
         let mut tx = conn
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(AccessError::internal)?;
-        let account = self.target(&mut tx, ctx, id).await?;
+        let before: Option<Option<String>> =
+            sqlx::query_scalar("SELECT keys_removed FROM ended_access WHERE principal_id = ?")
+                .bind(id.to_string())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(AccessError::internal)?;
+        let all = removed(before.flatten().as_deref()).and(cleared.removed.clone());
+        sqlx::query(
+            "UPDATE ended_access SET stopped_at = ?, keys_removed_at = ?, keys_removed = ?, \
+               agents_off_at = ?, agents_off = agents_off + ? WHERE principal_id = ?",
+        )
+        .bind(now)
+        .bind(keys_at)
+        .bind(serde_json::to_string(&all).map_err(AccessError::internal)?)
+        .bind(agents_at)
+        .bind(agents)
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(AccessError::internal)?;
+        let mut events = Vec::new();
+        if !cleared.removed.is_empty() {
+            let what = serde_json::to_value(&cleared.removed).map_err(AccessError::internal)?;
+            events.push(("person.keys_removed", what));
+        }
+        if agents > 0 {
+            events.push(("person.agents_off", json!({ "agents": agents })));
+        }
+        let mut head = None;
+        for (kind, detail) in events {
+            let ev = match by {
+                Some(ctx) => Event::by(kind, ctx),
+                None => Event::new(kind, AuditVia::System),
+            }
+            .subject_principal(id.to_string())
+            .target(account.username.clone())
+            .detail(detail);
+            let new = self.store.chain().append(&mut tx, &ev).await;
+            head = Some(new.map_err(audit_err)?);
+        }
+        tx.commit().await.map_err(AccessError::internal)?;
+        if let Some(head) = head {
+            self.store.chain().committed(head);
+        }
+        Ok(())
+    }
+
+    /// The account `id`, if its access was ended from here.
+    async fn ended(
+        &self,
+        conn: &mut SqliteConnection,
+        ctx: &AccessCtx,
+        id: PrincipalId,
+    ) -> Result<Account, AccessError> {
+        let account = self.target(conn, ctx, id).await?;
         if !account.is_disabled() {
             return Err(AccessError::new(
                 Code::Conflict,
                 "this person already has access",
             ));
         }
-        if !is_ended(&mut tx, &account)
+        if !is_ended(conn, &account)
             .await
             .map_err(AccessError::internal)?
         {
@@ -506,20 +719,58 @@ impl People {
                 "this account was turned off on the server itself, and is turned on there",
             ));
         }
+        Ok(account)
+    }
+
+    /// Open the account again, with a new password. What went with the ending
+    /// stays gone: they pair their devices, are invited, sign in to AI
+    /// engines and turn their scheduled agents on again themselves.
+    async fn restore(
+        &self,
+        ctx: &AccessCtx,
+        id: PrincipalId,
+        new: Zeroizing<String>,
+    ) -> Result<Person, AccessError> {
+        password::validate_new_password(&new)
+            .map_err(|e| AccessError::new(Code::InvalidRequest, format!("the new {e}")))?;
+        let _turn = self.turn.lock().await;
+        let mut conn = acquire(&self.store).await?;
+        let account = self.ended(&mut conn, ctx, id).await?;
+        // What is left of the ending comes first: an agent that is still on
+        // would start by itself, and a process would find its account open.
+        let open = |p: &Person| !(p.work_stopped && p.keys_removed && p.agents_off);
+        let mut now = person(&mut conn, &account, ctx).await?;
+        if open(&now) {
+            self.finish_ending(&mut conn, &account, Some(ctx)).await?;
+            now = person(&mut conn, &account, ctx).await?;
+        }
+        // A key that couldn't be removed is their own, and stays theirs.
+        let missing = if !now.work_stopped {
+            Some("not everything of theirs has stopped running yet")
+        } else if !now.agents_off {
+            Some("their scheduled agents couldn't be switched off, and would start again")
+        } else {
+            None
+        };
+        if let Some(why) = missing {
+            return Err(AccessError::new(Code::InvalidRequest, why));
+        }
+        let phc = password::hash(new).await.map_err(AccessError::internal)?;
+
+        let mut tx = conn
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(AccessError::internal)?;
+        let account = self.ended(&mut tx, ctx, id).await?;
+        self.close_grants(&mut tx, ctx, &account).await?;
         sqlx::query("DELETE FROM ended_access WHERE principal_id = ?")
             .bind(id.to_string())
             .execute(&mut *tx)
             .await
             .map_err(AccessError::internal)?;
-        // One let in at the very moment of the ending.
-        devices::revoke_all_for_sessions_revoked(
-            &mut tx,
-            self.store.chain(),
-            &id.to_string(),
-            AuditVia::of(&ctx.via),
-        )
-        .await
-        .map_err(AccessError::internal)?;
+        accounts::give_password_in(&mut tx, id, &phc)
+            .await
+            .map_err(AccessError::internal)?;
         let (account, undo) = self
             .provisioner
             .enable_in(&mut tx, &account.username)
@@ -527,7 +778,8 @@ impl People {
             .map_err(host_error)?;
         let ev = Event::by("person.access_restored", ctx)
             .subject_principal(id.to_string())
-            .target(account.username.clone());
+            .target(account.username.clone())
+            .detail(json!({ "new_password": true }));
         let head = match self.store.chain().append(&mut tx, &ev).await {
             Ok(head) => head,
             Err(e) => {
@@ -540,6 +792,7 @@ impl People {
             return Err(AccessError::internal(e));
         }
         self.store.chain().committed(head);
+        self.store.spending().bump();
         // The read-only child makes way for their own.
         self.children.stop(id).await;
         for member in teammates(&mut conn, id).await? {
@@ -551,11 +804,13 @@ impl People {
     /// At boot: an ending the server was stopped in the middle of.
     pub async fn finish(&self) -> Result<(), AccessError> {
         let mut conn = acquire(&self.store).await?;
-        let waiting: Vec<String> =
-            sqlx::query_scalar("SELECT principal_id FROM ended_access WHERE stopped_at IS NULL")
-                .fetch_all(&mut *conn)
-                .await
-                .map_err(AccessError::internal)?;
+        let waiting: Vec<String> = sqlx::query_scalar(
+            "SELECT principal_id FROM ended_access WHERE stopped_at IS NULL \
+               OR keys_removed_at IS NULL OR agents_off_at IS NULL",
+        )
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(AccessError::internal)?;
         for id in waiting.iter().filter_map(|id| id.parse().ok()) {
             let _turn = self.turn.lock().await;
             let Some(account) = accounts::by_id(&mut conn, id)
@@ -568,7 +823,7 @@ impl People {
                 .await
                 .map_err(AccessError::internal)?
             {
-                self.stop_work(&mut conn, &account).await?;
+                self.finish_ending(&mut conn, &account, None).await?;
             }
         }
         Ok(())

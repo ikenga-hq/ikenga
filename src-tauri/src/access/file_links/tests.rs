@@ -282,11 +282,14 @@ fn create_args_are_validated() {
 
 #[test]
 fn states() {
-    assert_eq!(link_state(None, None, None, 10), "live");
-    assert_eq!(link_state(Some(5), None, None, 10), "revoked");
-    assert_eq!(link_state(None, Some(10), None, 10), "expired");
-    assert_eq!(link_state(None, Some(20), Some(15), 10), "locked");
-    assert_eq!(link_state(None, Some(20), Some(5), 10), "live");
+    assert_eq!(link_state(None, None, None, None, 10), "live");
+    assert_eq!(link_state(Some(5), None, None, None, 10), "revoked");
+    assert_eq!(link_state(None, None, Some(10), None, 10), "expired");
+    assert_eq!(link_state(None, Some(5), Some(20), Some(15), 10), "paused");
+    assert_eq!(link_state(None, Some(5), Some(10), None, 10), "expired");
+    assert_eq!(link_state(Some(5), Some(5), None, None, 10), "revoked");
+    assert_eq!(link_state(None, None, Some(20), Some(15), 10), "locked");
+    assert_eq!(link_state(None, None, Some(20), Some(5), 10), "live");
 }
 
 #[test]

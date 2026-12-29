@@ -417,6 +417,7 @@ mod tests {
 
     /// `0006_ended_access`, as a store from before it was.
     const UNDO_ENDED: &str = "DROP TABLE ended_access; \
+         ALTER TABLE file_links DROP COLUMN paused_at; \
          DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 6";
 
     #[tokio::test]
@@ -432,6 +433,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(n, 0);
+        sqlx::raw_sql("SELECT paused_at FROM file_links")
+            .execute(&mut conn)
+            .await
+            .unwrap();
         assert_eq!(latest(), 6);
     }
 

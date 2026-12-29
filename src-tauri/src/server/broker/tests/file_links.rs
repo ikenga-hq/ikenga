@@ -439,7 +439,7 @@ async fn ls01_the_request_bucket_limits_a_fast_address() {
     assert!(throttled);
 }
 
-/// LS-02: unknown, revoked, expired, owner-disabled, file-deleted and
+/// LS-02: unknown, revoked, paused, expired, owner-disabled, file-deleted and
 /// setting-off answer identical status, headers and bytes.
 #[tokio::test]
 async fn ls02_every_unavailable_reason_answers_the_same_bytes() {
@@ -456,6 +456,12 @@ async fn ls02_every_unavailable_reason_answers_the_same_bytes() {
     .execute(&h.pool)
     .await
     .unwrap();
+    let (paused, paused_id) = pdf_link(&h).await;
+    sqlx::query("UPDATE file_links SET paused_at = 1 WHERE link_id = ?")
+        .bind(&paused_id)
+        .execute(&h.pool)
+        .await
+        .unwrap();
     let p = h.home.join("e.pdf");
     std::fs::write(&p, b"%PDF e").unwrap();
     let mut spec = Spec::of(&p, "e.pdf", "pdf", "application/pdf");
@@ -485,7 +491,10 @@ async fn ls02_every_unavailable_reason_answers_the_same_bytes() {
     let (off_valid, _) = pdf_link(&off).await;
 
     let mut answers = Vec::new();
-    for (i, t) in [&unknown, &revoked, &expired, &disabled].iter().enumerate() {
+    for (i, t) in [&unknown, &revoked, &paused, &expired, &disabled]
+        .iter()
+        .enumerate()
+    {
         for suffix in ["", "/view", "/download"] {
             answers.push(get_from(&h, &format!("/s/{t}{suffix}"), ip(100 + i as u32), None).await);
         }

@@ -3,6 +3,7 @@
 //! the server, Tobi shares "site" with Nkem, and Tobi leaves. The children
 //! are fakes; `server/tests/broker_t1.rs` does the same with real processes.
 
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use super::*;
@@ -10,7 +11,10 @@ use crate::access::people::People;
 use crate::access::share::OwnerCalls;
 use crate::access::t1::{install, T1Access};
 use crate::access::{AccessOptions, AccessStore};
+use crate::server::operator::leaving::{Owners, Places};
 use crate::server::operator::provision::{ReapOutcome, UidReaper};
+
+const NEW_PASSWORD: &str = "a made-up new one";
 
 /// Above any real host's ids.
 const RANGE: (u32, u32) = (3_900_000_000, 3_900_000_050);
@@ -41,6 +45,8 @@ struct Town {
     launcher: Arc<FakeLauncher>,
     reaper: Arc<FakeReaper>,
     prov: Provisioner,
+    people: Arc<People>,
+    given_keys: PathBuf,
     ned: PrincipalId,
     tobi: PrincipalId,
     nkem: PrincipalId,
@@ -72,16 +78,23 @@ impl Town {
         state.hooks = BrokerHooks::access(&install(&access, state.ws.clone()));
         let reaper = Arc::new(FakeReaper::default());
         let calls: Arc<dyn OwnerCalls> = Arc::new(proxy::ShareChildCalls::new(&state));
-        let people = People {
+        let given_keys = tmp.path().join("given");
+        std::fs::create_dir(&given_keys).unwrap();
+        let people = Arc::new(People {
             store,
             provisioner: prov.clone(),
             children: state.children.clone(),
             reaper: reaper.clone(),
             calls,
             pairing: access.pairing.clone(),
+            places: Places {
+                root: root.clone(),
+                given_keys: given_keys.clone(),
+                owners: Owners::Any,
+            },
             turn: Default::default(),
-        };
-        assert!(access.people.set(Arc::new(people)).is_ok());
+        });
+        assert!(access.people.set(people.clone()).is_ok());
         let sessions = backend::open_session_store(&root).await.unwrap();
         let state = Arc::new(state);
         let app = router(
@@ -102,6 +115,8 @@ impl Town {
             launcher,
             reaper,
             prov,
+            people,
+            given_keys,
             ned: ids[0],
             tobi: ids[1],
             nkem: ids[2],
@@ -133,6 +148,24 @@ impl Town {
 
     fn who(id: PrincipalId) -> Value {
         json!({ "principalId": id.to_string() })
+    }
+
+    async fn end(&self, cookie: &str) -> Value {
+        self.call(cookie, "access_people_end", Self::who(self.tobi))
+            .await
+    }
+
+    async fn restore(&self, cookie: &str, password: &str) -> Value {
+        let args = json!({ "principalId": self.tobi.to_string(), "password": password });
+        self.call(cookie, "access_people_restore", args).await
+    }
+
+    /// A file in Tobi's home folder.
+    fn put(&self, path: &str, text: &str) -> PathBuf {
+        let path = self.root.principal_home(self.tobi).join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
     }
 
     /// The same, with Tobi's project open.
@@ -172,6 +205,12 @@ impl Town {
             .cloned()
             .unwrap()
     }
+}
+
+async fn signed_in(t: &Town, password: &str) -> String {
+    let (status, headers) = login(&t.app, "tobi", password).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    session_cookie(&headers).unwrap()
 }
 
 #[tokio::test]
@@ -220,6 +259,8 @@ async fn ending_access_closes_everything_of_theirs_and_deletes_nothing() {
     assert_eq!(done["data"]["endedBy"], "ned");
     assert_eq!(done["data"]["devices"], 0);
     assert_eq!(done["data"]["pendingInvites"], 0);
+    assert_eq!(done["data"]["outsideLinks"], 0);
+    assert_eq!(done["data"]["pausedLinks"], 1);
 
     // Out of both, and no way back in.
     for cookie in [&phone, &laptop] {
@@ -242,7 +283,7 @@ async fn ending_access_closes_everything_of_theirs_and_deletes_nothing() {
         ),
         ("SELECT COUNT(*) FROM shared_projects", 1),
         (
-            "SELECT COUNT(*) FROM file_links WHERE revoked_at IS NULL",
+            "SELECT COUNT(*) FROM file_links WHERE revoked_at IS NULL AND paused_at IS NOT NULL",
             1,
         ),
         ("SELECT COUNT(*) FROM invites", 2),
@@ -270,7 +311,7 @@ async fn teammates_go_on_reading_and_nothing_else() {
     let shares = t.call(&nkem, "access_shares_list", json!({})).await;
     assert_eq!(shares["data"][0]["readOnly"], false, "{shares}");
 
-    let done = t.call(&ned, "access_people_end", Town::who(t.tobi)).await;
+    let done = t.end(&ned).await;
     assert_eq!(done["ok"], true, "{done}");
     let shares = t.call(&nkem, "access_shares_list", json!({})).await;
     assert_eq!(shares["data"][0]["readOnly"], true, "{shares}");
@@ -331,8 +372,7 @@ async fn teammates_go_on_reading_and_nothing_else() {
     let (_, got) = t.in_site(&nkem, "fs_list", json!({})).await;
     assert_ne!(got["ok"], true, "{got}");
     assert_eq!(t.person(&ned, "tobi").await["state"], "off");
-    for cmd in ["access_people_end", "access_people_restore"] {
-        let got = t.call(&ned, cmd, Town::who(t.tobi)).await;
+    for got in [t.end(&ned).await, t.restore(&ned, NEW_PASSWORD).await] {
         assert!(got["error"].as_str().unwrap().starts_with("conflict"));
     }
 }
@@ -348,7 +388,7 @@ async fn open_sockets_close_and_a_teammate_comes_back_to_read() {
     let mut terminal = ws_connect(addr, "/ws/pty/p1", &tobi).await.unwrap();
     let mut reading = ws_connect(addr, &site, &nkem).await.unwrap();
 
-    let done = t.call(&ned, "access_people_end", Town::who(t.tobi)).await;
+    let done = t.end(&ned).await;
     assert_eq!(done["ok"], true, "{done}");
     let soon = Duration::from_secs(5);
     assert!(close_code(&mut terminal, soon).await.is_some());
@@ -431,13 +471,13 @@ async fn what_would_not_stop_is_said_and_tried_again() {
     let t = Town::new().await;
     let ned = login_cookie(&t.app, "ned").await;
     t.reaper.fails.store(true, Ordering::SeqCst);
-    let done = t.call(&ned, "access_people_end", Town::who(t.tobi)).await;
+    let done = t.end(&ned).await;
     assert_eq!(done["data"]["state"], "ended", "{done}");
     assert_eq!(done["data"]["workStopped"], false);
     assert_eq!(t.person(&ned, "tobi").await["workStopped"], false);
 
     t.reaper.fails.store(false, Ordering::SeqCst);
-    let again = t.call(&ned, "access_people_end", Town::who(t.tobi)).await;
+    let again = t.end(&ned).await;
     assert_eq!(again["data"]["workStopped"], true, "{again}");
     let ended = "SELECT COUNT(*) FROM audit_events WHERE kind = 'person.access_ended'";
     assert_eq!(t.count(ended).await, 1, "one ending");
@@ -449,13 +489,19 @@ async fn coming_back_opens_the_account_again() {
     let ned = login_cookie(&t.app, "ned").await;
     let nkem = login_cookie(&t.app, "nkem").await;
     let old = login_cookie(&t.app, "tobi").await;
-    t.call(&ned, "access_people_end", Town::who(t.tobi)).await;
+    t.end(&ned).await;
     t.in_site(&nkem, "fs_list", json!({})).await;
     assert!(t.state.children.running().await.contains(&t.tobi));
 
-    let back = t
-        .call(&ned, "access_people_restore", Town::who(t.tobi))
-        .await;
+    // Only with a password that is good enough, and nothing changes without.
+    for bad in ["", "short"] {
+        let got = t.restore(&ned, bad).await;
+        let why = got["error"].as_str().unwrap();
+        assert!(why.starts_with("invalid_request"), "{got}");
+        assert!(why.contains("at least 12 characters"), "{got}");
+        assert_eq!(t.person(&ned, "tobi").await["state"], "ended");
+    }
+    let back = t.restore(&ned, NEW_PASSWORD).await;
     assert_eq!(back["ok"], true, "{back}");
     assert_eq!(back["data"]["state"], "on");
     assert!(
@@ -463,14 +509,21 @@ async fn coming_back_opens_the_account_again() {
         "the reading child made way"
     );
     assert_eq!(me(&t.app, &old).await.0, StatusCode::UNAUTHORIZED);
-    let cookie = login_cookie(&t.app, "tobi").await;
+    // The old password is gone for good; the new one is nowhere to be read.
+    let (status, _) = login(&t.app, "tobi", PASSWORD).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let cookie = signed_in(&t, NEW_PASSWORD).await;
+    let logged: Vec<String> = sqlx::query_scalar("SELECT detail FROM audit_events")
+        .fetch_all(&t.pool)
+        .await
+        .unwrap();
+    assert!(!back.to_string().contains(NEW_PASSWORD));
+    assert!(logged.iter().all(|d| !d.contains(NEW_PASSWORD)));
     let own = t.call(&cookie, "fs_write", json!({})).await;
     assert_eq!(own["ok"], true, "{own}");
     let (_, got) = t.in_site(&nkem, "fs_write", json!({})).await;
     assert_eq!(got["ok"], true, "{got}");
-    let twice = t
-        .call(&ned, "access_people_restore", Town::who(t.tobi))
-        .await;
+    let twice = t.restore(&ned, NEW_PASSWORD).await;
     assert!(twice["error"].as_str().unwrap().starts_with("conflict"));
 
     // Turned off on the server later: that is not an ending from here.
@@ -486,9 +539,209 @@ async fn a_child_is_kept_only_while_it_fits_its_account() {
     let mut conn = t.pool.acquire().await.unwrap();
     assert!(child_fits(&mut conn, t.tobi, false).await.unwrap());
     assert!(!child_fits(&mut conn, t.tobi, true).await.unwrap());
-    t.call(&ned, "access_people_end", Town::who(t.tobi)).await;
+    t.end(&ned).await;
     assert!(!child_fits(&mut conn, t.tobi, false).await.unwrap());
     assert!(child_fits(&mut conn, t.tobi, true).await.unwrap());
     t.sql("DELETE FROM ended_access").await;
     assert!(!child_fits(&mut conn, t.tobi, true).await.unwrap());
+}
+
+/// Even if the account is turned on again on the server itself.
+#[tokio::test]
+async fn the_old_password_is_gone_with_the_ending() {
+    let t = Town::new().await;
+    let ned = login_cookie(&t.app, "ned").await;
+    t.end(&ned).await;
+    let kept = "SELECT COUNT(*) FROM accounts WHERE username = 'tobi' AND password_phc IS NOT NULL";
+    assert_eq!(t.count(kept).await, 0);
+    t.prov.enable(&t.pool, "tobi").await.unwrap();
+    let (status, _) = login(&t.app, "tobi", PASSWORD).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn their_keys_and_sign_ins_go_once_everything_has_stopped() {
+    let t = Town::new().await;
+    let ned = login_cookie(&t.app, "ned").await;
+    let sign_in = t.put(".claude/.credentials.json", "made-up");
+    let talk = t.put(".claude/projects/site/talk.jsonl", "hello");
+    let secrets = t.root.principal_data(t.tobi).join("secrets");
+    std::fs::create_dir_all(&secrets).unwrap();
+    std::fs::write(secrets.join("values.json"), r#"{"entries":{"A":"x"}}"#).unwrap();
+    std::fs::write(secrets.join("envelope.json"), "{}").unwrap();
+    let given = |name: &str| t.given_keys.join(format!("{name}.env"));
+    std::fs::write(given("ik-tobi"), "ONE=made-up\nTWO=made-up\n").unwrap();
+    std::fs::write(given("ik-nkem"), "ONE=made-up\n").unwrap();
+
+    // While something of theirs may still run, it could write them again.
+    t.reaper.fails.store(true, Ordering::SeqCst);
+    let done = t.end(&ned).await;
+    assert_eq!(done["data"]["keysRemoved"], false, "{done}");
+    assert_eq!(done["data"]["agentsOff"], false, "{done}");
+    assert!(sign_in.exists() && given("ik-tobi").exists());
+
+    t.reaper.fails.store(false, Ordering::SeqCst);
+    let done = t.end(&ned).await;
+    assert_eq!(done["data"]["keysRemoved"], true, "{done}");
+    let removed = json!({ "savedKeys": 1, "givenKeys": 2, "signIns": ["Claude"] });
+    assert_eq!(done["data"]["removed"], removed);
+    assert!(!sign_in.exists() && !given("ik-tobi").exists());
+    assert_eq!(std::fs::read_dir(&secrets).unwrap().count(), 0);
+    assert!(talk.exists() && given("ik-nkem").exists());
+    let said: String =
+        sqlx::query_scalar("SELECT detail FROM audit_events WHERE kind = 'person.keys_removed'")
+            .fetch_one(&t.pool)
+            .await
+            .unwrap();
+    assert!(
+        said.contains("\"givenKeys\":2") && !said.contains("made-up"),
+        "{said}"
+    );
+}
+
+/// Each part is told on its own, and only what is left is still open.
+#[tokio::test]
+async fn a_part_that_failed_is_named_and_tried_again() {
+    let t = Town::new().await;
+    let ned = login_cookie(&t.app, "ned").await;
+    let away = t.root.root().join("away");
+    std::fs::create_dir(&away).unwrap();
+    std::fs::write(away.join("auth.json"), "not theirs").unwrap();
+    let home = t.root.principal_home(t.tobi);
+    std::os::unix::fs::symlink(&away, home.join(".codex")).unwrap();
+    t.put(".claude/.credentials.json", "made-up");
+    let jobs = t.put(".atelier/skill-agent-ops/jobs.json", "not a list");
+
+    let done = t.end(&ned).await;
+    let d = &done["data"];
+    assert_eq!(d["state"], "ended", "{done}");
+    assert_eq!(d["workStopped"], true);
+    assert_eq!(d["keysRemoved"], false);
+    assert_eq!(d["removed"]["signIns"], json!(["Claude"]));
+    assert_eq!(d["agentsOff"], false);
+    assert_eq!(
+        std::fs::read_to_string(away.join("auth.json")).unwrap(),
+        "not theirs"
+    );
+
+    // Not back before their agents are sure to stay off.
+    let got = t.restore(&ned, NEW_PASSWORD).await;
+    assert!(got["error"].as_str().unwrap().contains("scheduled agents"));
+    assert_eq!(t.person(&ned, "tobi").await["state"], "ended");
+
+    // The next start tries what is left.
+    std::fs::write(&jobs, r#"[{"id":"nightly","command":"go"}]"#).unwrap();
+    t.people.finish().await.unwrap();
+    let now = t.person(&ned, "tobi").await;
+    assert_eq!(
+        (&now["agentsOff"], &now["agents"]),
+        (&json!(true), &json!(1))
+    );
+    assert_eq!(now["keysRemoved"], false);
+    std::fs::remove_file(home.join(".codex")).unwrap();
+    t.put(".codex/auth.json", "made-up");
+    let now = t.end(&ned).await;
+    assert_eq!(now["data"]["keysRemoved"], true, "{now}");
+    assert_eq!(
+        now["data"]["removed"]["signIns"],
+        json!(["Claude", "Codex"])
+    );
+    assert_eq!(now["data"]["agents"], 1);
+
+    // Back, and still off.
+    assert_eq!(t.restore(&ned, NEW_PASSWORD).await["data"]["state"], "on");
+    let jobs: Value = serde_json::from_slice(&std::fs::read(&jobs).unwrap()).unwrap();
+    assert_eq!(jobs[0]["enabled"], false);
+}
+
+#[tokio::test]
+async fn what_was_shared_with_them_and_their_say_over_the_server_do_not_come_back() {
+    let t = Town::new().await;
+    let ned = login_cookie(&t.app, "ned").await;
+    t.sql(&format!(
+        "INSERT INTO project_members (project_key, member_principal_id, role, scope_kind, \
+           added_by, added_at) VALUES ('{0}/mail', '{1}', 'operator', 'project', '{0}', 1); \
+         UPDATE accounts SET is_admin = 1 WHERE principal_id = '{1}'",
+        t.nkem, t.tobi
+    ))
+    .await;
+    let tobi = login_cookie(&t.app, "tobi").await;
+    let shares = t.call(&tobi, "access_shares_list", json!({})).await;
+    assert_eq!(shares["data"].as_array().unwrap().len(), 1, "{shares}");
+
+    t.end(&ned).await;
+    let theirs = format!(
+        "SELECT COUNT(*) FROM project_members WHERE member_principal_id = '{}' \
+         AND removed_at IS NULL",
+        t.tobi
+    );
+    assert_eq!(t.count(&theirs).await, 0);
+    let said = "SELECT COUNT(*) FROM audit_events WHERE kind = 'member.removed'";
+    assert_eq!(t.count(said).await, 1);
+
+    let back = t.restore(&ned, NEW_PASSWORD).await;
+    assert_eq!(back["data"]["isAdmin"], false, "{back}");
+    let tobi = signed_in(&t, NEW_PASSWORD).await;
+    let shares = t.call(&tobi, "access_shares_list", json!({})).await;
+    assert_eq!(shares["data"], json!([]));
+    let got = t.call(&tobi, "access_people_list", json!({})).await;
+    assert_ne!(got["ok"], true, "{got}");
+}
+
+#[tokio::test]
+async fn nothing_can_be_spent_for_them_while_they_are_away() {
+    let t = Town::new().await;
+    let ned = login_cookie(&t.app, "ned").await;
+    let limit = json!({ "scope": "person", "subject_id": t.tobi.to_string(),
+        "limit": { "kind": "amount", "usd": 25.0 } });
+    let set = t.call(&ned, "spending_set_limit", limit).await;
+    assert_eq!(set["ok"], true, "{set}");
+    t.sql(&format!(
+        "INSERT INTO spending_requests (request_id, scope, subject_id, subject_name, \
+           principal_id, month, allowed, limit_amount, session_id, asked_at) VALUES \
+           ('r1', 'person', '{0}', 'tobi', '{0}', '2026-01', 1, 1, 's', 1); \
+         INSERT INTO spending_runs (principal_id, run_id, month, billing, agent_id, engine, \
+           provider, session_id, amount, basis, at_ms) VALUES \
+           ('{0}', 'r', strftime('%Y-%m', 'now', 'localtime'), 'key', '', 'claude-code', \
+            'anthropic', 's', 5000000, 'reported', 1)",
+        t.tobi
+    ))
+    .await;
+    let line = |all: Value| {
+        let people = all["data"]["people"].as_array().unwrap().clone();
+        let mut lines = people.into_iter().filter(|p| p["name"] == "tobi");
+        lines.next().unwrap_or_else(|| panic!("{all}"))
+    };
+    let reserve = || async {
+        let batch = json!({ "from": "p", "shown": 0, "messages": [
+            { "id": 1, "say": "reserve", "run": "x", "session": "s", "agent": null }] });
+        let batch = serde_json::from_value(batch).unwrap();
+        let reader = crate::access::spending::Reader::Server;
+        let who = t.tobi.to_string();
+        let out = crate::access::spending::handle(&t.people.store, &who, reader, &batch).await;
+        serde_json::to_value(out.unwrap()).unwrap()
+    };
+
+    t.end(&ned).await;
+    let all = t.call(&ned, "spending_overview", json!({})).await;
+    assert_eq!(all["data"]["requests"], json!([]), "nobody is waiting");
+    let tobi = line(all);
+    assert_eq!(
+        (&tobi["limit_usd"], &tobi["state"]),
+        (&json!(0.0), &json!("reached"))
+    );
+    assert_eq!(tobi["limit_source"], "ended");
+    let said = reserve().await.to_string();
+    assert!(said.contains("has ended"), "{said}");
+    let asked = "SELECT COUNT(*) FROM spending_requests WHERE answered_at IS NULL";
+    assert_eq!(t.count(asked).await, 0, "and nobody is asked for more");
+
+    // The limit they had is still theirs.
+    t.restore(&ned, NEW_PASSWORD).await;
+    let tobi = line(t.call(&ned, "spending_overview", json!({})).await);
+    assert_eq!(
+        (&tobi["limit_usd"], &tobi["state"]),
+        (&json!(25.0), &json!("ok"))
+    );
+    assert!(!reserve().await.to_string().contains("has ended"));
 }

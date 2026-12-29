@@ -57,6 +57,7 @@ use self::ws_registry::{AccountEpochs, StillValid, WsRegistry};
 use super::auth::backend::{self, AccountsBackend, BrokerSessionStore, SessionCookieResolver};
 use super::auth::{self as auth_mod, json_error, PublicRoutes, Resolvers};
 use super::operator::accounts::{self, Actor};
+use super::operator::leaving::{Owners, Places};
 use super::operator::password::LoginVerifier;
 use super::operator::provision::{BootstrapAdmin, Provisioner, ProvisioningMode, UidRange};
 use super::operator::reaper::{HelperCommand, T1Reaper};
@@ -476,15 +477,15 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
         .idle_timeout_secs
         .map(Duration::from_secs)
         .unwrap_or(children::DEFAULT_IDLE_TIMEOUT);
+    let given_keys =
+        crate::executor::t1_account_env::dir_or_default(account_secrets_dir.as_deref());
     let launcher = Arc::new(T1Launcher {
         executor,
         exe: child_exe()?,
         root: root.clone(),
         pkgs_dir: config.pkgs_dir.clone(),
         idle_timeout,
-        account_secrets_dir: crate::executor::t1_account_env::dir_or_default(
-            account_secrets_dir.as_deref(),
-        ),
+        account_secrets_dir: given_keys.clone(),
     });
     let mut broker_state = BrokerState::new(pool.clone(), verifier, launcher)?;
     // G-ACCESS R-3 / R-4 / R-5: the device-grant resolver, authorize_rpc, the
@@ -535,6 +536,11 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
             .with_max_accounts(max_accounts),
         state.children.clone(),
         Arc::new(T1Reaper::new(&root, HelperCommand::current_exe()?)),
+        Places {
+            root: root.clone(),
+            given_keys,
+            owners: Owners::Checked,
+        },
     );
     let mut extensions = BrokerExtensions::default();
     extensions.resolvers.push(installed.resolver.clone());
