@@ -514,7 +514,14 @@ async fn a_principal_child_takes_caps_only_from_the_broker_header() {
         Some(""),
         Some("files,sessions,dispatch,approve,manage"),
     ] {
-        for cmd in ["share_project_info", "notifications_record_access"] {
+        for cmd in [
+                "share_project_info",
+                "handover_projects",
+                "handover_export",
+                "handover_import",
+                "handover_forget",
+                "notifications_record_access",
+            ] {
             assert_eq!(call(caps, cmd).await["error"], "forbidden: class=internal");
         }
         assert_eq!(

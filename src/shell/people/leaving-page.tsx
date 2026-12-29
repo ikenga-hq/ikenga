@@ -7,15 +7,17 @@
 
 import { Link } from '@tanstack/react-router';
 import { ChevronLeft } from 'lucide-react';
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 
 import { Field } from '@/components/ui/outside-page';
 import { PanelButton } from '@/components/ui/panel-button';
 import {
+	accessPeopleHandover,
 	accessPeopleLeaving,
 	accessPeopleLeavingAdd,
 	accessPeopleLeavingAnswer,
 	accessPeopleLeavingRemove,
+	type Handover,
 	type LeavingAnswer,
 	type LeavingItem,
 	type LeavingPerson,
@@ -27,10 +29,11 @@ import { useNow } from '@/lib/use-now';
 import { SettingsBody, SettingsCard } from '@/shell/settings/section';
 
 import { D05_FOCUS } from './focus';
+import { isSettled, LeavingProjects } from './leaving-projects';
 import { FIELD_ERROR, HINT, ListLoading, LoadFailed, Note, notDone, PersonRow } from './parts';
 import { removedWords } from './removed-words';
 import { count, notFinished, readersLine } from './server-people-words';
-import { useLoaded } from './use-loaded';
+import { type Loaded, useLoaded } from './use-loaded';
 import { ago } from './when';
 
 const SERVICES: Readonly<Record<string, { name: string; what: string }>> = {
@@ -40,11 +43,23 @@ const SERVICES: Readonly<Record<string, { name: string; what: string }>> = {
 	openrouter: { name: 'OpenRouter', what: 'Remove them from your organization.' },
 };
 
-const isKey = (i: LeavingItem) => i.kind === 'everyone' || i.kind === 'account';
+const isKey = (i: LeavingItem) =>
+	i.kind === 'everyone' || i.kind === 'account' || i.kind === 'file';
+/** What the two answers are called on their buttons, and the second one after. */
+const ANSWERS: Readonly<Record<LeavingItem['kind'], [done: string, not: string, kept: string]>> = {
+	everyone: ['Replaced', 'Keep it', 'Kept as it is'],
+	account: ['Ended', 'Keep it', 'Kept as it is'],
+	file: ['Replaced', 'No key in it', 'No key in it'],
+	service: ['Removed', 'Wasn’t there', 'Wasn’t there'],
+	own: ['Removed', 'Wasn’t there', 'Wasn’t there'],
+};
 const idOf = (i: LeavingItem) => `${i.kind}/${i.name}`;
 
 /** What an item is called, and what there is to do about it. */
-function words(i: LeavingItem, { username: who, keysRemoved }: ServerPerson): { name: string; what: string } {
+function words(
+	i: LeavingItem,
+	{ username: who, keysRemoved }: ServerPerson
+): { name: string; what: string } {
 	switch (i.kind) {
 		case 'everyone':
 			return {
@@ -55,6 +70,11 @@ function words(i: LeavingItem, { username: who, keysRemoved }: ServerPerson): { 
 			return {
 				name: i.name,
 				what: `Was set for ${who}’s account. ${keysRemoved ? 'It’s off this server, but it' : 'It'} works until you end it where it came from.`,
+			};
+		case 'file':
+			return {
+				name: i.name,
+				what: `May hold a key that ${who} knew, and went to the new owner with the project. Make new keys for what is in it, and end the old ones.`,
 			};
 		case 'service':
 			return SERVICES[i.name] ?? { name: i.name, what: 'Remove them there.' };
@@ -87,9 +107,24 @@ export function doneLines(p: ServerPerson): string[] {
 	];
 }
 
-export function LeavingPage({ principalId }: { principalId: string }) {
+export function LeavingPage({ principalId, me }: { principalId: string; me?: string }) {
 	const read = useLoaded(`leaving/${principalId}`, () => accessPeopleLeaving(principalId));
 	const got = read.data;
+	const [copying, setCopying] = useState(false);
+	const projects = useLoaded(
+		got ? `handover/${principalId}` : null,
+		() => accessPeopleHandover(principalId),
+		copying ? 1_500 : 60_000
+	);
+	const now = projects.data?.projects;
+	const moving = now?.some((p) => p.state === 'copying') ?? false;
+	useEffect(() => setCopying(moving), [moving]);
+	// A project that has moved can put files on the list of keys.
+	const moved = now?.filter((p) => p.state === 'done').length ?? 0;
+	const { reload } = read;
+	useEffect(() => {
+		if (moved > 0) void reload();
+	}, [moved, reload]);
 	const gone = !got && read.error?.code === 'conflict';
 	return (
 		<div data-state="leaving" className={D05_FOCUS}>
@@ -113,6 +148,8 @@ export function LeavingPage({ principalId }: { principalId: string }) {
 					<Leaving
 						got={got}
 						stale={read.error !== null}
+						projects={projects}
+						me={me}
 						onChanged={(next) => read.patch(() => next)}
 						onFailed={() => void read.reload()}
 					/>
@@ -125,11 +162,15 @@ export function LeavingPage({ principalId }: { principalId: string }) {
 function Leaving({
 	got: { person: p, list },
 	stale,
+	projects,
+	me,
 	onChanged,
 	onFailed,
 }: {
 	got: LeavingPerson;
 	stale: boolean;
+	projects: Loaded<Handover>;
+	me: string | undefined;
 	onChanged: (next: LeavingPerson) => void;
 	onFailed: () => void;
 }) {
@@ -144,7 +185,13 @@ function Leaving({
 		const n = of.filter((i) => i.answer === null).length;
 		return n === 0 ? 'All settled' : `${n} left`;
 	};
-	const all = items.filter((i) => i.answer === null).length;
+	const open = items.filter((i) => i.answer === null).length;
+	// Until the projects are read, the server's own count says how many are left.
+	const all =
+		open +
+		(projects.data
+			? projects.data.projects.filter((x) => !isSettled(x)).length
+			: Math.max(0, (p.leaving?.left ?? 0) - open));
 	const unfinished = notFinished(p);
 
 	/** `true` when it worked. */
@@ -265,11 +312,12 @@ function Leaving({
 							}
 						/>
 					</SettingsCard>
+					<LeavingProjects principalId={p.principalId} who={who} me={me} list={projects} />
 				</>
 			)}
-			<Note tone="info" title={`${who}’s projects, conversations and files are still here`}>
-				Nothing of them was deleted. Giving them to somebody else can’t be done from here yet.
-				Copies on {who}’s own computer are out of Ikenga’s reach.
+			<Note tone="info" title={`Nothing of ${who}’s was deleted`}>
+				Their projects, conversations and other files are still on this server, also after a project
+				has a new owner. Copies on {who}’s own computer are out of Ikenga’s reach.
 			</Note>
 		</>
 	);
@@ -294,8 +342,7 @@ function ItemRow({
 }) {
 	const { name, what } = words(i, person);
 	const key = isKey(i);
-	const done = key ? (i.kind === 'everyone' ? 'Replaced' : 'Ended') : 'Removed';
-	const not = key ? 'Keep it' : 'Wasn’t there';
+	const [done, not, kept] = ANSWERS[i.kind];
 	return (
 		<PersonRow
 			data-leaving-item={i.answer ?? 'open'}
@@ -349,7 +396,7 @@ function ItemRow({
 		>
 			{i.answer === null
 				? what
-				: `${i.answer === 'done' ? done : key ? 'Kept as it is' : not}${i.answeredBy ? `, says ${i.answeredBy}` : ''}${i.answeredAt === null ? '' : `, ${ago(i.answeredAt, now)}`}.`}
+				: `${i.answer === 'done' ? done : kept}${i.answeredBy ? `, says ${i.answeredBy}` : ''}${i.answeredAt === null ? '' : `, ${ago(i.answeredAt, now)}`}.`}
 			{error && (
 				<p role="alert" className={FIELD_ERROR}>
 					{error}

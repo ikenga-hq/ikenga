@@ -956,7 +956,14 @@ mod tests {
             (&device, &device_parts),
             (&gone, &bare),
         ] {
-            for cmd in ["share_project_info", "notifications_record_access"] {
+            for cmd in [
+                "share_project_info",
+                "handover_projects",
+                "handover_export",
+                "handover_import",
+                "handover_forget",
+                "notifications_record_access",
+            ] {
                 match authz.authorize_rpc(ctx, parts, cmd, &Value::Null).await {
                     Decision::Deny { message, .. } => {
                         assert_eq!(message, "forbidden: class=internal", "{cmd} {:?}", ctx.via)

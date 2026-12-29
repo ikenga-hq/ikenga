@@ -500,6 +500,8 @@ async function bootT1(
 			access_members_list: MEMBERS,
 			access_policy_get: POLICY,
 			access_shares_list: [],
+			access_people_offers: { offers: [] },
+			access_people_handover: { projects: [], known: true, candidates: [] },
 			access_devices_list: [DEVICES[0]],
 			access_routing_get: { mode: 'any_approve', deviceId: null, deviceName: null },
 			access_pair_pending: [],
@@ -1180,6 +1182,135 @@ for (const mode of ['dark', 'light'] as const) {
 			]);
 			await left.getByRole('link', { name: 'People' }).click();
 			await expect(tobi).toBeVisible();
+			expect(pageErrors).toEqual([]);
+		});
+
+		test(`the projects of somebody who left get a new owner (${mode})`, async ({
+			page,
+		}, testInfo) => {
+			const site = {
+				projectId: 'site',
+				name: 'Client website',
+				state: 'open',
+				to: null as { principalId: string; username: string } | null,
+				toProject: null as string | null,
+				offeredAt: null as number | null,
+				doneAt: null as number | null,
+				declinedBy: null,
+				problem: null,
+				copied: null as number | null,
+				total: null as number | null,
+				goingOn: null as number | null,
+				readOnly: null as number | null,
+				people: [{ principalId: 'p-nkem', username: 'nkem' }],
+			};
+			const notes = { ...site, projectId: 'notes', name: 'Notes', people: [] };
+			const ned = { principalId: ME.principal_id, username: 'ned' };
+			const list = (...projects: object[]) => ({
+				projects,
+				known: true,
+				candidates: [ned, ...site.people, { principalId: 'p-ada', username: 'ada' }],
+			});
+			const { pageErrors, mock } = await bootT1(page, mode, {
+				responses: {
+					access_people_list: { people: [NED, ENDED] },
+					access_people_leaving: { person: ENDED, list: { items: [], keysKnown: true } },
+					access_people_handover: list(site, notes),
+					access_people_handover_look: {
+						bytes: 48_234_496,
+						files: 1_204,
+						keyFiles: ['.env', 'deploy/id_ed25519'],
+						moreKeyFiles: false,
+						wholeGit: true,
+					},
+				},
+			});
+			await expect(page.getByRole('main')).toBeVisible({ timeout: MIN });
+			await go(page, '/settings/members?leaving=p-tobi');
+			const left = page.locator('[data-state="leaving"]');
+			const row = left.locator('[data-leaving-project]').filter({ hasText: 'Client website' });
+			await expect(row).toContainText('nkem worked in it too');
+			await row.getByRole('button', { name: 'Client website: choose a new owner' }).click();
+
+			const dialog = page.locator('[data-state="new-owner"]');
+			await expect(dialog).toContainText('1204 files, 46.0 MB');
+			await expect(dialog).toContainText('deploy/id_ed25519');
+			await expect(dialog.getByRole('button', { name: 'Offer it' })).toBeDisabled();
+			await dialog.getByRole('radio', { name: 'You' }).check();
+			await page.screenshot({ path: shotPath(testInfo, `new-owner-${mode}.png`) });
+			const take = dialog.getByRole('button', { name: 'Take it over' });
+			await take.evaluate((b: HTMLButtonElement) => b.click());
+			const starts = () =>
+				mock.calls.filter((c) => c.cmd === 'access_people_handover_start').map((c) => c.args);
+			expect(starts()).toEqual([]);
+
+			const copying = { ...site, state: 'copying', to: ned, copied: 12_058_624, total: 48_234_496 };
+			const kept = { ...notes, state: 'kept' };
+			mock.respond('access_people_handover_start', list(copying, notes));
+			mock.respond('access_people_handover', list(copying, notes));
+			await take.click();
+			await expect(row).toContainText('Being copied to you. 11.5 MB of 46.0 MB.');
+			expect(starts()).toEqual([{ principalId: 'p-tobi', projectId: 'site', to: ME.principal_id }]);
+			mock.respond('access_people_handover_keep', list(copying, kept));
+			mock.respond('access_people_handover', list(copying, kept));
+			await left.getByRole('button', { name: 'Notes: keep it, but closed' }).click();
+			await expect(left.locator('[data-leaving-project="kept"]')).toContainText('Notes');
+			await row.scrollIntoViewIfNeeded();
+			await page.screenshot({ path: shotPath(testInfo, `handover-${mode}.png`) });
+			const done = {
+				...copying,
+				state: 'done',
+				doneAt: NOW,
+				toProject: 'site-2',
+				goingOn: 3,
+				readOnly: 1,
+				people: [],
+			};
+			mock.respond('access_people_handover', list(done, kept));
+			await expect(row).toContainText('Yours now');
+			await expect(row.getByRole('button', { name: 'Open Client website' })).toBeVisible();
+			await page.screenshot({ path: shotPath(testInfo, `handover-done-${mode}.png`) });
+			expect(pageErrors).toEqual([]);
+		});
+
+		test(`a project that is offered to you waits for your answer (${mode})`, async ({
+			page,
+		}, testInfo) => {
+			const offer = {
+				id: 'h1',
+				name: 'Client website',
+				from: 'tobi',
+				offeredBy: 'ada',
+				offeredAt: NOW,
+				state: 'offered',
+				projectId: null as string | null,
+				copied: null as number | null,
+				total: null as number | null,
+			};
+			const { pageErrors, mock } = await bootT1(page, mode, {
+				responses: {
+					access_people_list: { people: [NED] },
+					access_people_offers: { offers: [offer] },
+				},
+			});
+			await expect(page.getByRole('main')).toBeVisible({ timeout: MIN });
+			await go(page, '/settings/members');
+			const card = page.locator('[data-state="offers-to-you"]');
+			await expect(card).toContainText('It was tobi’s, who no longer has access. ada asked you');
+			await card.scrollIntoViewIfNeeded();
+			await page.screenshot({ path: shotPath(testInfo, `offered-${mode}.png`) });
+			const coming = { offers: [{ ...offer, state: 'copying', copied: 0, total: 0 }] };
+			mock.respond('access_people_offer_answer', coming);
+			mock.respond('access_people_offers', coming);
+			await card.getByRole('button', { name: 'Client website: take it over' }).click();
+			await expect(card).toContainText('On its way to you');
+			mock.respond('access_people_offers', {
+				offers: [{ ...offer, state: 'done', projectId: 'site-2' }],
+			});
+			await expect(card.getByRole('button', { name: 'Open Client website' })).toBeVisible();
+			expect(
+				mock.calls.filter((c) => c.cmd === 'access_people_offer_answer').map((c) => c.args)
+			).toEqual([{ id: 'h1', take: true }]);
 			expect(pageErrors).toEqual([]);
 		});
 

@@ -35,25 +35,25 @@ impl UidReaper for FakeReaper {
     }
 }
 
-struct Town {
-    _tmp: tempfile::TempDir,
-    _etc: tempfile::TempDir,
-    root: OperatorRoot,
-    pool: SqlitePool,
-    app: Router,
-    state: Arc<BrokerState>,
-    launcher: Arc<FakeLauncher>,
-    reaper: Arc<FakeReaper>,
-    prov: Provisioner,
-    people: Arc<People>,
-    given_keys: PathBuf,
-    ned: PrincipalId,
-    tobi: PrincipalId,
-    nkem: PrincipalId,
+pub(super) struct Town {
+    pub(super) _tmp: tempfile::TempDir,
+    pub(super) _etc: tempfile::TempDir,
+    pub(super) root: OperatorRoot,
+    pub(super) pool: SqlitePool,
+    pub(super) app: Router,
+    pub(super) state: Arc<BrokerState>,
+    pub(super) launcher: Arc<FakeLauncher>,
+    pub(super) reaper: Arc<FakeReaper>,
+    pub(super) prov: Provisioner,
+    pub(super) people: Arc<People>,
+    pub(super) given_keys: PathBuf,
+    pub(super) ned: PrincipalId,
+    pub(super) tobi: PrincipalId,
+    pub(super) nkem: PrincipalId,
 }
 
 impl Town {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let (tmp, root) = test_support::temp_root();
         let (etc, _) = test_support::fake_etc(true);
         let pool = open_accounts(&root, Opener::Broker).await.unwrap();
@@ -94,6 +94,7 @@ impl Town {
             },
             everyone_keys: || vec!["RESEND_API_KEY".into(), "ANTHROPIC_API_KEY".into()],
             turn: Default::default(),
+            desk: Default::default(),
         });
         assert!(access.people.set(people.clone()).is_ok());
         let sessions = backend::open_session_store(&root).await.unwrap();
@@ -134,35 +135,35 @@ impl Town {
         t
     }
 
-    async fn sql(&self, sql: &str) {
+    pub(super) async fn sql(&self, sql: &str) {
         sqlx::raw_sql(sql).execute(&self.pool).await.unwrap();
     }
 
-    async fn count(&self, sql: &str) -> i64 {
+    pub(super) async fn count(&self, sql: &str) -> i64 {
         sqlx::query_scalar(sql).fetch_one(&self.pool).await.unwrap()
     }
 
-    async fn call(&self, cookie: &str, cmd: &str, args: Value) -> Value {
+    pub(super) async fn call(&self, cookie: &str, cmd: &str, args: Value) -> Value {
         let body = json!({ "cmd": cmd, "args": args });
         rpc(&self.app, Some(cookie), body).await.1
     }
 
-    fn who(id: PrincipalId) -> Value {
+    pub(super) fn who(id: PrincipalId) -> Value {
         json!({ "principalId": id.to_string() })
     }
 
-    async fn end(&self, cookie: &str) -> Value {
+    pub(super) async fn end(&self, cookie: &str) -> Value {
         self.call(cookie, "access_people_end", Self::who(self.tobi))
             .await
     }
 
-    async fn restore(&self, cookie: &str, password: &str) -> Value {
+    pub(super) async fn restore(&self, cookie: &str, password: &str) -> Value {
         let args = json!({ "principalId": self.tobi.to_string(), "password": password });
         self.call(cookie, "access_people_restore", args).await
     }
 
     /// A file in Tobi's home folder.
-    fn put(&self, path: &str, text: &str) -> PathBuf {
+    pub(super) fn put(&self, path: &str, text: &str) -> PathBuf {
         let path = self.root.principal_home(self.tobi).join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, text).unwrap();
@@ -170,7 +171,7 @@ impl Town {
     }
 
     /// The same, with Tobi's project open.
-    async fn in_site(&self, cookie: &str, cmd: &str, args: Value) -> (StatusCode, Value) {
+    pub(super) async fn in_site(&self, cookie: &str, cmd: &str, args: Value) -> (StatusCode, Value) {
         let req = request("POST", "/api/rpc")
             .header("content-type", "application/json")
             .header("cookie", cookie)
@@ -182,7 +183,7 @@ impl Town {
     }
 
     /// The commands that reached a child of Tobi's.
-    fn asked_of_tobi(&self) -> Vec<String> {
+    pub(super) fn asked_of_tobi(&self) -> Vec<String> {
         let seen = self.launcher.seen.lock().unwrap();
         seen.iter()
             .filter(|s| s.principal == self.tobi)
@@ -195,7 +196,7 @@ impl Town {
             .collect()
     }
 
-    async fn person(&self, cookie: &str, name: &str) -> Value {
+    pub(super) async fn person(&self, cookie: &str, name: &str) -> Value {
         let all = self.call(cookie, "access_people_list", json!({})).await;
         assert_eq!(all["ok"], true, "{all}");
         all["data"]["people"]
@@ -418,6 +419,11 @@ async fn only_the_owner_and_never_for_themselves() {
         "access_people_list",
         "access_people_end",
         "access_people_leaving",
+        "access_people_handover",
+        "access_people_handover_cancel",
+        "access_people_handover_keep",
+        "access_people_handover_look",
+        "access_people_handover_start",
         "access_people_leaving_add",
         "access_people_leaving_answer",
         "access_people_leaving_remove",

@@ -1739,3 +1739,171 @@ async fn an_artifact_guest_in_a_sub_folder_reads_that_folder_only() {
         assert!(refused_quietly(&r), "{p}: {r}");
     }
 }
+
+/// A project that goes to a new owner (`access::handover_child`): what the
+/// old owner's child lists, put in its place by the new owner's, twice as if
+/// it was once, taken back whole, and beside what was there already.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_project_arrives_with_its_conversations_and_can_be_taken_back() {
+    use crate::server::operator::handover::{claude_folder, CLAUDE, EVENTS, PARCEL, PROJECT as FILES};
+    const HANDOVER: &str = "33333333-3333-4333-8333-333333333333";
+    const TALK: &str = "44444444-4444-4444-8444-444444444444";
+    async fn pool(c: &Child) -> sqlx::SqlitePool {
+        let db = crate::db::PaDb::new(c.data.join("ikenga.db"));
+        db.ensure_pool().await.unwrap()
+    }
+    async fn count(p: &sqlx::SqlitePool, table: &str) -> i64 {
+        let sql = format!("SELECT COUNT(*) FROM {table}");
+        sqlx::query_scalar(&sql).fetch_one(p).await.unwrap()
+    }
+
+    let old = child().await;
+    let p = pool(&old).await;
+    let root = old.project.to_string_lossy().into_owned();
+    for (id, project, cwd, external) in [
+        (TALK, Some(PROJECT), format!("{root}/docs"), Some(SESSION)),
+        // Without a project of its own, but in its folder.
+        ("talk-two", None, root.clone(), Some("made-up-codex")),
+        // Somewhere else, and in a folder that only begins the same.
+        ("talk-other", None, format!("{root}-more"), None),
+    ] {
+        sqlx::query(
+            "INSERT INTO chi_cache (run_id, engine_id, external_id, title, cwd, mode, status, \
+               output_path, output_truncated, owner, started_at, last_seen_at, session_mode, \
+               live_state, project_id) VALUES (?, 'claude-code', ?, 'A talk', ?, \
+               'bypassPermissions', 'done', '/old', 0, 'conversation', '2026-10-01', \
+               '2026-10-02', 'live', 'parked', ?)",
+        )
+        .bind(id)
+        .bind(external)
+        .bind(cwd)
+        .bind(project)
+        .execute(&p)
+        .await
+        .unwrap();
+    }
+    let tobi = PrincipalId::new_v7().to_string();
+    let me = PrincipalId::new_v7().to_string();
+    for (path, author) in [
+        (format!("{root}/docs/brief.md"), None),
+        (format!("{root}/docs/brief.md"), Some(me.as_str())),
+        ("/elsewhere/a.md".to_string(), None),
+    ] {
+        sqlx::query(
+            "INSERT INTO artifact_comments (artifact_path, selector, text, status, created_at, \
+               author_principal_id) VALUES (?, 'body', 'hm', 'open', 1, ?)",
+        )
+        .bind(path)
+        .bind(author)
+        .execute(&p)
+        .await
+        .unwrap();
+    }
+    sqlx::raw_sql(&format!(
+        "INSERT INTO studio_threads (id, folder_path, created_at, last_message_at) \
+           VALUES ('th', '{root}/docs', 1, 2); \
+         INSERT INTO studio_messages (thread_id, role, content_md, created_at) \
+           VALUES ('th', 'user', 'hello', 1)"
+    ))
+    .execute(&p)
+    .await
+    .unwrap();
+
+    let list = broker_call(&old, "handover_projects", json!({})).await;
+    assert_eq!(list["data"]["projects"][0]["id"], PROJECT, "{list}");
+    let rows = broker_call(&old, "handover_export", json!({ "projectId": PROJECT })).await;
+    assert_eq!(rows["ok"], true, "{rows}");
+    let rows = &rows["data"];
+    let talks = rows["conversations"].as_array().unwrap().iter();
+    let mut talks: Vec<_> = talks.map(|c| c["run_id"].as_str().unwrap()).collect();
+    talks.sort_unstable();
+    assert_eq!(talks, [TALK, "talk-two"]);
+    assert_eq!(rows["comments"].as_array().unwrap().len(), 2);
+    // Nobody but the broker asks for it.
+    let args = json!({ "projectId": PROJECT });
+    let got = call(&old, None, "handover_export", args).await;
+    assert_ne!(got["ok"], true, "{got}");
+
+    let new = child().await;
+    let q = pool(&new).await;
+    let home = new.home.clone();
+    let to = home.join("proj");
+    let parcel = home.join(format!("{PARCEL}{HANDOVER}"));
+    let slug = claude_folder(&to);
+    let talk = home.join(".claude/projects").join(&slug).join(format!("{SESSION}.jsonl"));
+    let pack = || {
+        write(&parcel.join(FILES).join("docs/brief.md"), "the brief");
+        write(&parcel.join("rows.json"), &rows.to_string());
+        write(&parcel.join(CLAUDE).join(&slug).join(format!("{SESSION}.jsonl")), "{}\n");
+        write(
+            &parcel.join(EVENTS).join(format!("{TALK}.events.ndjson")),
+            &format!("{{\"session\":\"{TALK}\"}}\n{{\"path\":\"/x/session-files/{TALK}/a\"}}\n"),
+        );
+    };
+    pack();
+    let args = json!({ "id": HANDOVER, "root": to, "from": tobi, "me": me });
+    for _ in 0..2 {
+        let made = broker_call(&new, "handover_import", args.clone()).await;
+        assert_eq!(made["ok"], true, "{made}");
+        // It had a project of that id.
+        assert_eq!(made["data"]["projectId"], format!("{PROJECT}-2"));
+        assert_eq!((&made["data"]["goingOn"], &made["data"]["readOnly"]), (&json!(1), &json!(1)));
+    }
+    assert_eq!(count(&q, "projects WHERE id LIKE 'shared-proj%'").await, 2);
+    assert_eq!(count(&q, "chi_cache").await, 2);
+    assert!(to.join("docs/brief.md").is_file() && talk.is_file());
+    let events = new.data.join(format!("chi-cache/{TALK}.events.ndjson"));
+    assert!(events.is_file());
+    let docs = to.join("docs").to_string_lossy().into_owned();
+    let (cwd, mode, external): (String, String, Option<String>) =
+        sqlx::query_as("SELECT cwd, mode, external_id FROM chi_cache WHERE run_id = ?")
+            .bind(TALK)
+            .fetch_one(&q)
+            .await
+            .unwrap();
+    assert_eq!((cwd, mode.as_str(), external.as_deref()), (docs, "default", Some(SESSION)));
+    // Whose comment it is, seen from here.
+    let authors: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT author_principal_id FROM artifact_comments ORDER BY id")
+            .fetch_all(&q)
+            .await
+            .unwrap();
+    assert_eq!(authors, [Some(tobi.clone()), None]);
+    let list = call(&new, None, "session_list", json!({})).await;
+    assert!(list.to_string().contains(TALK), "{list}");
+
+    let gone = broker_call(&new, "handover_forget", args.clone()).await;
+    assert_eq!(gone["ok"], true, "{gone}");
+    for table in ["chi_cache", "artifact_comments", "studio_threads", "studio_messages"] {
+        assert_eq!(count(&q, table).await, 0, "{table}");
+    }
+    assert!(!to.exists() && !talk.exists() && !events.exists());
+    assert!(parcel.join(FILES).join("docs/brief.md").is_file());
+
+    // The same conversation is here already: it gets an id of its own.
+    write(&events, "mine\n");
+    std::fs::remove_dir_all(&parcel).unwrap();
+    pack();
+    let made = broker_call(&new, "handover_import", args.clone()).await;
+    assert_eq!(made["ok"], true, "{made}");
+    assert_eq!(std::fs::read_to_string(&events).unwrap(), "mine\n");
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT run_id FROM chi_cache WHERE external_id = ?")
+            .bind(SESSION)
+            .fetch_all(&q)
+            .await
+            .unwrap();
+    assert!(ids.len() == 1 && ids[0] != TALK, "{ids:?}");
+    let log = new.data.join(format!("chi-cache/{}.events.ndjson", ids[0]));
+    let log = std::fs::read_to_string(log).unwrap();
+    assert!(!log.contains(TALK) && log.matches(&ids[0]).count() == 2, "{log}");
+
+    // A folder that is in the way is theirs, and stays.
+    broker_call(&new, "handover_forget", args.clone()).await;
+    write(&to.join("mine.txt"), "mine");
+    let refused = broker_call(&new, "handover_import", args).await;
+    assert!(refused["error"].as_str().unwrap().starts_with("conflict"), "{refused}");
+    assert!(to.join("mine.txt").is_file());
+    assert_eq!(count(&q, "chi_cache").await, 0);
+}

@@ -378,8 +378,11 @@ const WORDS: Readonly<Record<string, Say>> = {
 		r.detail?.required === true
 			? 'Sensitive requests now come only to the owner'
 			: 'Sensitive requests, except those about secrets, no longer come only to the owner',
-	'ownership.offered': (r) => `Offered the project to ${person(r)}`,
-	'ownership.accepted': () => 'Took over the project',
+	'ownership.offered': (r) =>
+		`Offered ${r.target ?? 'the project'} to ${r.subjectName ?? 'someone'}`,
+	'ownership.accepted': (r) =>
+		`Took over ${r.target ?? 'the project'}${text(r, 'from') ? ` from ${text(r, 'from')}` : ''}`,
+	'ownership.declined': (r) => `Didn’t take over ${r.target ?? 'the project'}`,
 	'link.created': (r) =>
 		`Made a link to ${file(r)}${r.detail?.passcode === true ? ', with a passcode' : ''}`,
 	'link.revoked': (r) =>

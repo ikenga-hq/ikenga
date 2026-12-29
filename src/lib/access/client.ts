@@ -281,9 +281,10 @@ export type LeavingAnswer = 'done' | 'not_needed';
 
 /** One thing the owner does after somebody's access has ended. */
 export interface LeavingItem {
-	/** A key set for everyone, a key that was set for their account, a service
-	 *  Ikenga knows by name, or a place the owner wrote down. */
-	kind: 'everyone' | 'account' | 'service' | 'own';
+	/** A key set for everyone, a key that was set for their account, a file that
+	 *  may hold a key and went to a new owner, a service Ikenga knows by name,
+	 *  or a place the owner wrote down. */
+	kind: 'everyone' | 'account' | 'file' | 'service' | 'own';
 	name: string;
 	/** `null`: still to do. */
 	answer: LeavingAnswer | null;
@@ -318,6 +319,85 @@ export const accessPeopleLeavingAdd = (principalId: string, name: string) =>
 	invoke<LeavingPerson>('access_people_leaving_add', { principalId, name });
 export const accessPeopleLeavingRemove = (principalId: string, name: string) =>
 	invoke<LeavingPerson>('access_people_leaving_remove', { principalId, name });
+
+export interface PersonName {
+	principalId: string;
+	username: string;
+}
+
+/** A project of somebody whose access has ended. */
+export interface HandoverProject {
+	projectId: string;
+	name: string;
+	/** `kept`: it stays where it is, closed. `done`: somebody else has it now. */
+	state: 'open' | 'kept' | 'offered' | 'copying' | 'done';
+	/** Who it is offered to, being copied to, or with now. */
+	to: PersonName | null;
+	/** Its id among the new owner's projects. */
+	toProject: string | null;
+	offeredAt: number | null;
+	doneAt: number | null;
+	/** Said no to the last offer. */
+	declinedBy: string | null;
+	/** Why the last copy didn't work. */
+	problem: string | null;
+	copied: number | null;
+	/** 0 until it has been measured. */
+	total: number | null;
+	/** Conversations that can go on with the new owner, and that can't. */
+	goingOn: number | null;
+	readOnly: number | null;
+	/** Who works in it, besides the one who left. */
+	people: PersonName[];
+}
+
+export interface Handover {
+	projects: HandoverProject[];
+	/** `false`: the list couldn't be read just now, so some may be missing. */
+	known: boolean;
+	/** Everybody with access to this server. */
+	candidates: PersonName[];
+}
+
+export interface HandoverLook {
+	bytes: number;
+	files: number;
+	/** Files that may hold a key, by name. Never what is in them. */
+	keyFiles: string[];
+	moreKeyFiles: boolean;
+	/** `false`: part of its Git history is kept outside the project. */
+	wholeGit: boolean | null;
+}
+
+/** A project that somebody asks you to take over. */
+export interface ProjectOffer {
+	id: string;
+	name: string;
+	from: string;
+	offeredBy: string;
+	offeredAt: number;
+	/** `done` for a day after it has arrived. */
+	state: 'offered' | 'copying' | 'done';
+	projectId: string | null;
+	copied: number | null;
+	total: number | null;
+}
+
+export const accessPeopleHandover = (principalId: string) =>
+	invoke<Handover>('access_people_handover', { principalId });
+export const accessPeopleHandoverLook = (principalId: string, projectId: string) =>
+	invoke<HandoverLook>('access_people_handover_look', { principalId, projectId });
+/** Offers it to `to`, or starts to copy it when that is you. */
+export const accessPeopleHandoverStart = (principalId: string, projectId: string, to: string) =>
+	invoke<Handover>('access_people_handover_start', { principalId, projectId, to });
+export const accessPeopleHandoverCancel = (principalId: string, projectId: string) =>
+	invoke<Handover>('access_people_handover_cancel', { principalId, projectId });
+export const accessPeopleHandoverKeep = (principalId: string, projectId: string, keep: boolean) =>
+	invoke<Handover>('access_people_handover_keep', { principalId, projectId, keep });
+export const accessPeopleOffers = () =>
+	invoke<{ offers: ProjectOffer[] }>('access_people_offers', {});
+export const accessPeopleOfferAnswer = (id: string, take: boolean) =>
+	invoke<{ offers: ProjectOffer[] }>('access_people_offer_answer', { id, take });
 
 // ── outside file links (box-files WP-15 / WP-17) ─────────────────────────────
 

@@ -38,6 +38,10 @@ pub mod fingerprint;
 pub mod http;
 pub mod invites;
 #[cfg(target_os = "linux")]
+pub mod handover;
+#[cfg(target_os = "linux")]
+pub mod handover_child;
+#[cfg(target_os = "linux")]
 pub mod leaving;
 pub mod members;
 pub mod migrations;
@@ -629,11 +633,18 @@ const OWNER_OFF_CLOSED: &[&str] = &[
     "access_member_restore",
     "access_member_set_role",
     "access_people_end",
+    "access_people_handover",
+    "access_people_handover_cancel",
+    "access_people_handover_keep",
+    "access_people_handover_look",
+    "access_people_handover_start",
     "access_people_leaving",
     "access_people_leaving_add",
     "access_people_leaving_answer",
     "access_people_leaving_remove",
     "access_people_list",
+    "access_people_offer_answer",
+    "access_people_offers",
     "access_people_restore",
     "access_policy_set_cell",
     "access_policy_set_owner_approval",
@@ -1112,6 +1123,10 @@ mod tests {
             assert_eq!(c.via, Via::Relayed, "{headers:?}");
             for cmd in [
                 "share_project_info",
+                "handover_projects",
+                "handover_export",
+                "handover_import",
+                "handover_forget",
                 "notifications_record_access",
                 "server_open_terminals",
                 "file_link_resolve",

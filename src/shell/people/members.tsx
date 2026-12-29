@@ -12,6 +12,7 @@ import { useId, useRef, useState } from 'react';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { FloatingToastChip } from '@/components/ui/floating-toast-chip';
+import { PanelButton } from '@/components/ui/panel-button';
 import { cn } from '@/components/ui/utils';
 import {
 	type AccessStatus,
@@ -26,7 +27,6 @@ import { ROLE_NAMES, TIER_WORDS } from '@/lib/access/words';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { currentShare, openExternalUrl } from '@/lib/transport';
 import { useNow } from '@/lib/use-now';
-import { PanelButton } from '@/components/ui/panel-button';
 import { PageAction } from '@/shell/settings/header';
 import { SELECT, SettingsBody, SettingsCard } from '@/shell/settings/section';
 
@@ -46,9 +46,9 @@ import {
 	type MemberView,
 	oneFileExtras,
 	personName,
+	type Roles,
 	reach,
 	roleChoices,
-	type Roles,
 	roleSentence,
 	roleTrust,
 	shareDisabledReason,
@@ -57,6 +57,7 @@ import {
 	useRoles,
 	useTabProject,
 } from './members-model';
+import { OffersToYou } from './offers-to-you';
 import {
 	CELL,
 	CELL_ACT,
@@ -107,7 +108,8 @@ export function MembersTab() {
 		);
 	}
 	if (tier === 't0') return <JustYou />;
-	if (leaving && !currentShare()) return <LeavingPage key={leaving} principalId={leaving} />;
+	if (leaving && !currentShare())
+		return <LeavingPage key={leaving} principalId={leaving} me={status?.principal.principalId} />;
 	return person && !currentShare() ? (
 		<PersonPage principalId={person} status={read} />
 	) : (
@@ -323,6 +325,7 @@ function ProjectPeople({
 						)}
 					</>
 				)}
+				{!share && status?.adminStrength && <OffersToYou />}
 				{!share && <SharedWithYou />}
 				{!share && status?.principal.isAdmin && <ServerPeople may={status.adminStrength} />}
 			</SettingsBody>

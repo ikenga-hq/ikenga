@@ -29,6 +29,8 @@ pub enum Kind {
     /// One of [`SERVICES`], and a place the owner wrote down.
     Service,
     Own,
+    /// In a project that was handed over: it may hold a key they know.
+    File,
 }
 
 impl Kind {
@@ -38,11 +40,12 @@ impl Kind {
             Kind::Account => "account",
             Kind::Service => "service",
             Kind::Own => "own",
+            Kind::File => "file",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        [Kind::Everyone, Kind::Account, Kind::Service, Kind::Own]
+        [Kind::Everyone, Kind::Account, Kind::Service, Kind::Own, Kind::File]
             .into_iter()
             .find(|k| k.as_str() == s)
     }
@@ -153,6 +156,24 @@ async fn add(
     Ok(())
 }
 
+/// A file of a project that changed hands. Nothing to do when there is no
+/// list (they came back, or left before there was one).
+pub async fn add_file(
+    conn: &mut SqliteConnection,
+    id: &str,
+    name: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO leaving_items (principal_id, kind, name) \
+         SELECT principal_id, 'file', ? FROM leaving WHERE principal_id = ?",
+    )
+    .bind(name)
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 pub async fn forget(conn: &mut SqliteConnection, id: PrincipalId) -> Result<(), sqlx::Error> {
     for sql in [
         "DELETE FROM leaving_items WHERE principal_id = ?",
@@ -205,8 +226,9 @@ pub async fn read(
     .await?;
     items.sort_by_key(|i| match Kind::parse(&i.kind) {
         Some(Kind::Everyone | Kind::Account) => urgency(&i.name),
-        Some(Kind::Service) => 3,
-        _ => 4,
+        Some(Kind::File) => 3,
+        Some(Kind::Service) => 4,
+        _ => 5,
     });
     Ok(Some(List { items, keys_known }))
 }
@@ -366,7 +388,13 @@ mod tests {
 
     #[test]
     fn kinds_go_both_ways() {
-        for k in [Kind::Everyone, Kind::Account, Kind::Service, Kind::Own] {
+        for k in [
+            Kind::Everyone,
+            Kind::Account,
+            Kind::Service,
+            Kind::Own,
+            Kind::File,
+        ] {
             assert_eq!(Kind::parse(k.as_str()), Some(k));
         }
         assert_eq!(Kind::parse("other"), None);

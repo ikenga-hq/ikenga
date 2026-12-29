@@ -39,13 +39,16 @@ use super::audit::{AuditVia, Event};
 use super::policy::audit_err;
 use super::share::{now_ms, OwnerCalls};
 use super::store::AccessStore;
-use super::{devices, leaving, pairing, spending, AccessCtx, AccessError, Code, Via};
+use super::{devices, handover, leaving, pairing, spending, AccessCtx, AccessError, Code, Via};
 use crate::executor::PrincipalId;
 use crate::server::broker::children::Children;
 use crate::server::operator::accounts::{self, Account};
 use crate::server::operator::leaving::{Places, Removed};
 use crate::server::operator::password;
 use crate::server::operator::provision::{ProvisionError, Provisioner, ReapOutcome, UidReaper};
+
+/// How long an ending waits for the names of somebody's projects.
+const ASK_FOR: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// What the broker lends these commands.
 pub struct People {
@@ -61,6 +64,7 @@ pub struct People {
     /// One ending or return at a time: stopping one person's work must never
     /// meet the start of it.
     pub turn: tokio::sync::Mutex<()>,
+    pub desk: handover::Desk,
 }
 
 /// A project somebody shares, and who reads it.
@@ -111,7 +115,7 @@ pub struct Person {
     pub leaving: Option<leaving::Count>,
 }
 
-fn not_found() -> AccessError {
+pub(super) fn not_found() -> AccessError {
     AccessError::new(Code::NotFound, "no such person on this server")
 }
 
@@ -167,6 +171,9 @@ pub async fn dispatch(
     cmd: &str,
     args: &Value,
 ) -> Result<Value, AccessError> {
+    if let Some(res) = handover::offers(people, ctx, cmd, args).await {
+        return res;
+    }
     authorize(ctx)?;
     let target = || {
         args.get("principalId")
@@ -226,6 +233,9 @@ pub async fn dispatch(
                 .change_leaving(ctx, target()?, text(args, "name")?, Change::Remove)
                 .await
         }
+        cmd if cmd.starts_with("access_people_handover") => {
+            handover::dispatch(people, ctx, target()?, cmd, args).await
+        }
         other => Err(AccessError::new(
             Code::NotFound,
             format!("no access command `{other}`"),
@@ -240,7 +250,7 @@ enum Change<'a> {
     Remove,
 }
 
-fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str, AccessError> {
+pub(super) fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str, AccessError> {
     args.get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| AccessError::new(Code::InvalidRequest, format!("`{key}` is required")))
@@ -253,7 +263,7 @@ async fn joined(
     serde_json::to_value(person).map_err(AccessError::internal)
 }
 
-async fn acquire(
+pub(super) async fn acquire(
     store: &AccessStore,
 ) -> Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, AccessError> {
     store.pool().acquire().await.map_err(AccessError::internal)
@@ -359,9 +369,16 @@ async fn person(
     let row = row.filter(|_| state == PersonState::Ended);
     let r = row.as_ref();
     let leaving = match r {
-        Some(_) => leaving::count(conn, &id)
-            .await
-            .map_err(AccessError::internal)?,
+        Some(_) => {
+            let list = leaving::count(conn, &id).await;
+            let (total, left) = handover::count(conn, &id)
+                .await
+                .map_err(AccessError::internal)?;
+            (list.map_err(AccessError::internal)?).map(|c| leaving::Count {
+                total: c.total + total,
+                left: c.left + left,
+            })
+        }
         None => None,
     };
     Ok(Person {
@@ -451,8 +468,16 @@ impl People {
     /// End `id`'s access; for somebody whose access has ended, try again what
     /// wasn't done.
     async fn end(&self, ctx: &AccessCtx, id: PrincipalId) -> Result<Person, AccessError> {
-        let _turn = self.turn.lock().await;
         let mut conn = acquire(&self.store).await?;
+        // What there is to hand over, asked while their part of the server
+        // may still run. It doesn't hold the ending up: the list asks again.
+        let projects = match self.target(&mut conn, ctx, id).await?.is_disabled() {
+            true => None,
+            false => tokio::time::timeout(ASK_FOR, self.ask_projects(id))
+                .await
+                .unwrap_or_default(),
+        };
+        let _turn = self.turn.lock().await;
         let mut tx = conn
             .begin_with("BEGIN IMMEDIATE")
             .await
@@ -464,6 +489,17 @@ impl People {
             leaving::start(&mut tx, id, &seen)
                 .await
                 .map_err(AccessError::internal)?;
+            for res in [
+                handover::forget(&mut tx, id).await,
+                handover::withdraw_from(&mut tx, id).await,
+            ] {
+                res.map_err(AccessError::internal)?;
+            }
+            if let Some(projects) = &projects {
+                handover::note(&mut tx, id, projects)
+                    .await
+                    .map_err(AccessError::internal)?;
+            }
             let (account, head) = self.close_account(&mut tx, ctx, &account).await?;
             tx.commit().await.map_err(AccessError::internal)?;
             self.store.chain().committed(head);
@@ -485,6 +521,7 @@ impl People {
         // fails stays open in the row, and the answer says which.
         self.calls.close_principal(id);
         self.cancel_pairings(id);
+        self.desk.stop_for(id);
         if let Err(e) = self.finish_ending(&mut conn, &account, Some(ctx)).await {
             tracing::warn!("ending the access of {id}: not noted: {e}");
         }
@@ -820,7 +857,7 @@ impl People {
     }
 
     /// The account `id`, if its access was ended from here.
-    async fn ended(
+    pub(super) async fn ended(
         &self,
         conn: &mut SqliteConnection,
         ctx: &AccessCtx,
@@ -885,6 +922,18 @@ impl People {
             .await
             .map_err(AccessError::internal)?;
         let account = self.ended(&mut tx, ctx, id).await?;
+        if handover::is_copying(&mut tx, id)
+            .await
+            .map_err(AccessError::internal)?
+        {
+            return Err(AccessError::new(
+                Code::InvalidRequest,
+                "one of their projects is being copied to its new owner. Wait for it, or stop it",
+            ));
+        }
+        handover::forget(&mut tx, id)
+            .await
+            .map_err(AccessError::internal)?;
         self.close_grants(&mut tx, ctx, &account).await?;
         sqlx::query("DELETE FROM ended_access WHERE principal_id = ?")
             .bind(id.to_string())

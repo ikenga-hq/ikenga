@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
 	accessMembersList: vi.fn(),
 	accessPolicyGet: vi.fn(),
 	accessSharesList: vi.fn(),
+	accessPeopleOffers: vi.fn(),
 	accessPeopleList: vi.fn(),
 	accessPeopleEnd: vi.fn(),
 	accessPeopleRestore: vi.fn(),
@@ -110,6 +111,7 @@ beforeEach(() => {
 	});
 	mocks.accessPolicyGet.mockRejectedValue(new Error('not here'));
 	mocks.accessSharesList.mockResolvedValue([]);
+	mocks.accessPeopleOffers.mockResolvedValue({ offers: [] });
 	mocks.accessPeopleList.mockImplementation(async () => ({ people }));
 });
 afterEach(() => {

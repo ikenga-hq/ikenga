@@ -101,7 +101,7 @@ pub struct Cleared {
     pub agents: io::Result<u64>,
 }
 
-fn refuse(why: &str) -> io::Error {
+pub(super) fn refuse(why: &str) -> io::Error {
     io::Error::other(why.to_string())
 }
 
@@ -211,7 +211,7 @@ impl Places {
         }
     }
 
-    fn own_folder(&self, account: &Account, path: &[&str]) -> io::Result<Option<Dir>> {
+    pub(super) fn own_folder(&self, account: &Account, path: &[&str]) -> io::Result<Option<Dir>> {
         let principals = std::fs::canonicalize(self.root.principals_dir())?;
         let id = account.principal_id.to_string();
         let path: Vec<&str> = std::iter::once(id.as_str())
@@ -220,7 +220,7 @@ impl Places {
         folder(&Dir::open_no_symlinks(&principals)?, &path)
     }
 
-    fn home(&self, account: &Account) -> io::Result<Option<Dir>> {
+    pub(super) fn home(&self, account: &Account) -> io::Result<Option<Dir>> {
         let home = if account.home == self.root.principal_home(account.principal_id) {
             self.own_folder(account, &["home"])?
         } else {

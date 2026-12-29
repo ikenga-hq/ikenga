@@ -95,6 +95,12 @@ pub const STEPS: &[Step] = &[
         name: "0009_leaving",
         body: Body::Sql(include_str!("0009_leaving.sql")),
     },
+    // Their projects, and who has them now (`access::handover`).
+    Step {
+        version: 10,
+        name: "0010_handovers",
+        body: Body::Sql(include_str!("0010_handovers.sql")),
+    },
 ];
 
 /// Every store has these in order. The ones after may arrive in any order:
@@ -484,10 +490,11 @@ mod tests {
         assert!(revoked_with_secret.is_err());
     }
 
-    /// `0008_agent_lists` and `0009_leaving`, as a store from before both.
+    /// `0008_agent_lists` and what came after it, as a store from before them.
     const UNDO_LISTS: &str = "DROP TABLE agent_lists; DROP TABLE key_lists; \
          DROP TABLE leaving_items; DROP TABLE leaving; DROP TABLE leaving_places; \
-         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version IN (8, 9)";
+         DROP TABLE handovers; \
+         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version IN (8, 9, 10)";
 
     /// `0006_ended_access`, as a store from before it was.
     const UNDO_ENDED: &str = "DROP TABLE ended_access; \
