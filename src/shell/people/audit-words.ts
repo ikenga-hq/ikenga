@@ -303,6 +303,31 @@ function agentsOff(r: AuditRow): string {
 	return `Switched off ${which} of ${account(r)}`;
 }
 
+function leavingAnswered(r: AuditRow): string {
+	const item = text(r, 'item');
+	const services: Record<string, string> = {
+		github: 'GitHub',
+		claude: 'Claude',
+		openai: 'OpenAI',
+		openrouter: 'OpenRouter',
+	};
+	const what = (item === 'service' ? services[r.target ?? ''] : r.target) ?? 'something';
+	const after = `after ${r.subjectName ?? 'somebody'} left`;
+	const key = item === 'everyone' || item === 'account';
+	switch (text(r, 'answer')) {
+		case 'done':
+			return key
+				? `Said that the key ${what} was ${item === 'everyone' ? 'replaced' : 'ended'} ${after}`
+				: `Said that ${r.subjectName ?? 'somebody'} was removed from ${what}`;
+		case 'not_needed':
+			return key
+				? `Chose to keep the key ${what} ${after}`
+				: `Said that ${r.subjectName ?? 'somebody'} had no access to ${what}`;
+		default:
+			return `Opened ${key ? `the key ${what}` : what} again on the list for ${r.subjectName ?? 'somebody'}`;
+	}
+}
+
 function spendingAnswered(r: AuditRow): string {
 	const usd = num(r, 'extra_usd');
 	if (text(r, 'answer') === 'stays') return `Kept ${spender(r)} stopped at the spending limit`;
@@ -341,6 +366,7 @@ const WORDS: Readonly<Record<string, Say>> = {
 	'person.access_ended': (r) => `Ended ${account(r)}’s access to this server`,
 	'person.keys_removed': keysRemoved,
 	'person.agents_off': agentsOff,
+	'person.leaving_answered': leavingAnswered,
 	'person.access_restored': (r) =>
 		`Brought ${account(r)} back to this server${r.detail?.new_password === true ? ', with a new password' : ''}`,
 	'invite.issued': inviteMade,

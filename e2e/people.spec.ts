@@ -447,6 +447,7 @@ const NED = {
 	removed: { savedKeys: 0, givenKeys: 0, signIns: [] as string[] },
 	agentsOff: false,
 	agents: 0,
+	leaving: null as { total: number; left: number } | null,
 	devices: 1,
 	pendingInvites: 1,
 	outsideLinks: 0,
@@ -476,6 +477,7 @@ const ENDED = {
 	removed: { savedKeys: 2, givenKeys: 1, signIns: ['Claude', 'Codex'] },
 	agentsOff: true,
 	agents: 2,
+	leaving: { total: 6, left: 6 },
 	devices: 0,
 	pendingInvites: 0,
 	outsideLinks: 0,
@@ -1114,6 +1116,70 @@ for (const mode of ['dark', 'light'] as const) {
 				['access_people_end', { principalId: 'p-tobi' }],
 				['access_people_restore', { principalId: 'p-tobi', password: 'made-up-password-1' }],
 			]);
+			expect(pageErrors).toEqual([]);
+		});
+
+		test(`what is left to do for somebody who left (${mode})`, async ({ page }, testInfo) => {
+			const open = { answer: null, answeredAt: null, answeredBy: null };
+			const items = [
+				{ kind: 'everyone', name: 'OPENROUTER_API_KEY', ...open },
+				{ kind: 'account', name: 'GITHUB_TOKEN', ...open },
+				{ kind: 'service', name: 'github', ...open },
+				{ kind: 'service', name: 'claude', ...open },
+				{ kind: 'service', name: 'openai', ...open },
+				{ kind: 'service', name: 'openrouter', ...open },
+			];
+			const { pageErrors, mock } = await bootT1(page, mode, {
+				responses: {
+					access_people_list: { people: [NED, ENDED] },
+					access_people_leaving: { person: ENDED, list: { items, keysKnown: true } },
+				},
+			});
+			await expect(page.getByRole('main')).toBeVisible({ timeout: MIN });
+			await go(page, '/settings/members');
+			const tobi = page.locator('[data-server-person="ended"]');
+			await expect(tobi).toContainText('6 of 6 things left for you');
+			await tobi.scrollIntoViewIfNeeded();
+			await page.screenshot({ path: shotPath(testInfo, `leaving-row-${mode}.png`) });
+			await tobi.getByRole('link', { name: 'What is left to do for tobi' }).click();
+
+			const left = page.locator('[data-state="leaving"]');
+			await expect(left.getByRole('heading', { name: 'tobi is leaving' })).toBeVisible();
+			await expect(left.locator('[data-leaving-item="open"]')).toHaveCount(6);
+			await page.screenshot({ path: shotPath(testInfo, `leaving-${mode}.png`) });
+
+			// A script's click does nothing; a person's does.
+			const done = left.getByRole('button', { name: 'OPENROUTER_API_KEY: replaced' });
+			await expectFocusRing(page, done);
+			await done.evaluate((b: HTMLButtonElement) => b.click());
+			expect(mock.calls.filter((c) => c.cmd === 'access_people_leaving_answer')).toEqual([]);
+			mock.respond('access_people_leaving_answer', {
+				person: ENDED,
+				list: {
+					items: [
+						{ ...items[0], answer: 'done', answeredAt: NOW, answeredBy: 'ned' },
+						...items.slice(1),
+					],
+					keysKnown: true,
+				},
+			});
+			await done.click();
+			await expect(left.locator('[data-leaving-item="done"]')).toContainText('Replaced, says ned');
+			await expect(left.getByRole('status')).toContainText('5 things are left for you');
+			await left.getByLabel('Another place').scrollIntoViewIfNeeded();
+			await page.screenshot({ path: shotPath(testInfo, `leaving-places-${mode}.png`) });
+			expect(
+				mock.calls.filter((c) => c.cmd === 'access_people_leaving_answer').map((c) => c.args)
+			).toEqual([
+				{
+					principalId: 'p-tobi',
+					kind: 'everyone',
+					name: 'OPENROUTER_API_KEY',
+					answer: 'done',
+				},
+			]);
+			await left.getByRole('link', { name: 'People' }).click();
+			await expect(tobi).toBeVisible();
 			expect(pageErrors).toEqual([]);
 		});
 

@@ -125,6 +125,7 @@ const KINDS: &[(&str, Category, bool)] = &[
     ("person.access_ended", Category::People, false),
     ("person.keys_removed", Category::People, false),
     ("person.agents_off", Category::People, false),
+    ("person.leaving_answered", Category::People, false),
     ("person.access_restored", Category::People, true),
     // box-files WP-15 (06-file-links §8.1): outside file links. Creating one
     // is a new grant (gated); revoking must work while degraded (P-35).

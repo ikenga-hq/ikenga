@@ -277,6 +277,7 @@ pub fn install_t1(
         children,
         reaper,
         places,
+        everyone_keys: crate::secrets_env::list_keys,
         calls: calls.clone(),
         pairing: t1.pairing.clone(),
         turn: Default::default(),

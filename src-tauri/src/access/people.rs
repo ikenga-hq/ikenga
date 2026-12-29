@@ -39,7 +39,7 @@ use super::audit::{AuditVia, Event};
 use super::policy::audit_err;
 use super::share::{now_ms, OwnerCalls};
 use super::store::AccessStore;
-use super::{devices, pairing, spending, AccessCtx, AccessError, Code, Via};
+use super::{devices, leaving, pairing, spending, AccessCtx, AccessError, Code, Via};
 use crate::executor::PrincipalId;
 use crate::server::broker::children::Children;
 use crate::server::operator::accounts::{self, Account};
@@ -54,6 +54,8 @@ pub struct People {
     pub children: Arc<Children>,
     pub reaper: Arc<dyn UidReaper>,
     pub places: Places,
+    /// Names of the keys that are set for everyone.
+    pub everyone_keys: fn() -> Vec<String>,
     pub calls: Arc<dyn OwnerCalls>,
     pub pairing: Arc<pairing::Registry>,
     /// One ending or return at a time: stopping one person's work must never
@@ -105,6 +107,8 @@ pub struct Person {
     pub outside_links: i64,
     pub paused_links: i64,
     pub shared_projects: Vec<SharedProject>,
+    /// With `ended`: what is left for the owner to do.
+    pub leaving: Option<leaving::Count>,
 }
 
 fn not_found() -> AccessError {
@@ -156,7 +160,7 @@ fn authorize(ctx: &AccessCtx) -> Result<(), AccessError> {
     Ok(())
 }
 
-/// `access_people_list`, `access_people_end`, `access_people_restore`.
+/// The `access_people_*` commands.
 pub async fn dispatch(
     people: &Arc<People>,
     ctx: &AccessCtx,
@@ -198,11 +202,48 @@ pub async fn dispatch(
             ))
             .await
         }
+        "access_people_leaving" => {
+            let mut conn = acquire(&people.store).await?;
+            people.leaving(&mut conn, ctx, target()?).await
+        }
+        "access_people_leaving_answer" => {
+            let kind = args.get("kind").and_then(Value::as_str);
+            let kind = kind
+                .and_then(leaving::Kind::parse)
+                .ok_or_else(|| AccessError::new(Code::InvalidRequest, "`kind` is required"))?;
+            let change = Change::Answer(kind, args.get("answer").and_then(Value::as_str));
+            people
+                .change_leaving(ctx, target()?, text(args, "name")?, change)
+                .await
+        }
+        "access_people_leaving_add" => {
+            people
+                .change_leaving(ctx, target()?, text(args, "name")?, Change::Add)
+                .await
+        }
+        "access_people_leaving_remove" => {
+            people
+                .change_leaving(ctx, target()?, text(args, "name")?, Change::Remove)
+                .await
+        }
         other => Err(AccessError::new(
             Code::NotFound,
             format!("no access command `{other}`"),
         )),
     }
+}
+
+/// What the owner does to one line of somebody's list.
+enum Change<'a> {
+    Answer(leaving::Kind, Option<&'a str>),
+    Add,
+    Remove,
+}
+
+fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str, AccessError> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| AccessError::new(Code::InvalidRequest, format!("`{key}` is required")))
 }
 
 async fn joined(
@@ -317,6 +358,12 @@ async fn person(
     };
     let row = row.filter(|_| state == PersonState::Ended);
     let r = row.as_ref();
+    let leaving = match r {
+        Some(_) => leaving::count(conn, &id)
+            .await
+            .map_err(AccessError::internal)?,
+        None => None,
+    };
     Ok(Person {
         principal_id: id,
         username: account.username.clone(),
@@ -335,6 +382,7 @@ async fn person(
         outside_links,
         paused_links,
         shared_projects,
+        leaving,
     })
 }
 
@@ -411,6 +459,11 @@ impl People {
             .map_err(AccessError::internal)?;
         let account = self.target(&mut tx, ctx, id).await?;
         let account = if !account.is_disabled() {
+            // Before anything of theirs goes: the names go with it.
+            let seen = self.keys_seen(&account).await;
+            leaving::start(&mut tx, id, &seen)
+                .await
+                .map_err(AccessError::internal)?;
             let (account, head) = self.close_account(&mut tx, ctx, &account).await?;
             tx.commit().await.map_err(AccessError::internal)?;
             self.store.chain().committed(head);
@@ -443,6 +496,76 @@ impl People {
             Err(e) => tracing::warn!("ending the access of {id}: {e}"),
         }
         person(&mut conn, &account, ctx).await
+    }
+
+    /// The names of the keys `account` could have seen until now.
+    async fn keys_seen(&self, account: &Account) -> leaving::Seen {
+        let (places, everyone, account) =
+            (self.places.clone(), self.everyone_keys, account.clone());
+        let read = move || leaving::Seen {
+            everyone: everyone(),
+            account: match places.given_names(&account) {
+                Ok(names) => Some(names),
+                Err(e) => {
+                    tracing::warn!("the keys given to {}: {e}", account.principal_id);
+                    None
+                }
+            },
+        };
+        tokio::task::spawn_blocking(read).await.unwrap_or_default()
+    }
+
+    /// Somebody whose access has ended, with what is left to do.
+    async fn leaving(
+        &self,
+        conn: &mut SqliteConnection,
+        ctx: &AccessCtx,
+        id: PrincipalId,
+    ) -> Result<Value, AccessError> {
+        let account = self.ended(conn, ctx, id).await?;
+        let list = leaving::read(conn, id)
+            .await
+            .map_err(AccessError::internal)?;
+        let person = person(conn, &account, ctx).await?;
+        Ok(json!({ "person": person, "list": list }))
+    }
+
+    async fn change_leaving(
+        &self,
+        ctx: &AccessCtx,
+        id: PrincipalId,
+        name: &str,
+        change: Change<'_>,
+    ) -> Result<Value, AccessError> {
+        let mut conn = acquire(&self.store).await?;
+        let mut tx = conn
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(AccessError::internal)?;
+        self.ended(&mut tx, ctx, id).await?;
+        let ev = match change {
+            Change::Answer(kind, answer) => {
+                leaving::answer(&mut tx, ctx, id, kind, name, answer).await?
+            }
+            Change::Add => {
+                leaving::add_place(&mut tx, id, name).await?;
+                None
+            }
+            Change::Remove => {
+                leaving::remove_place(&mut tx, id, name).await?;
+                None
+            }
+        };
+        let mut head = None;
+        if let Some(ev) = ev {
+            let new = self.store.chain().append(&mut tx, &ev).await;
+            head = Some(new.map_err(audit_err)?);
+        }
+        tx.commit().await.map_err(AccessError::internal)?;
+        if let Some(head) = head {
+            self.store.chain().committed(head);
+        }
+        self.leaving(&mut conn, ctx, id).await
     }
 
     /// Everything that is a record: all of it, or none.
@@ -766,6 +889,9 @@ impl People {
         sqlx::query("DELETE FROM ended_access WHERE principal_id = ?")
             .bind(id.to_string())
             .execute(&mut *tx)
+            .await
+            .map_err(AccessError::internal)?;
+        leaving::forget(&mut tx, id)
             .await
             .map_err(AccessError::internal)?;
         accounts::give_password_in(&mut tx, id, &phc)

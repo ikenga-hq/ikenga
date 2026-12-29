@@ -35,6 +35,7 @@ import { PairSheet } from './devices-pair-sheet';
 import { D05_FOCUS } from './focus';
 import { PeopleTabs } from './frame';
 import { InviteDialog } from './invite-dialog';
+import { LeavingPage } from './leaving-page';
 import {
 	DAY_MS,
 	ENDS_CHOICES,
@@ -97,6 +98,7 @@ export const SERVER_GUIDE =
 export function MembersTab() {
 	const { status, tier, loaded, read } = useAccessStatus();
 	const person = useSearch({ strict: false, select: (s) => (s as { person?: string }).person });
+	const leaving = useSearch({ strict: false, select: (s) => (s as { leaving?: string }).leaving });
 	if (!loaded) {
 		return (
 			<SettingsBody>
@@ -105,6 +107,7 @@ export function MembersTab() {
 		);
 	}
 	if (tier === 't0') return <JustYou />;
+	if (leaving && !currentShare()) return <LeavingPage key={leaving} principalId={leaving} />;
 	return person && !currentShare() ? (
 		<PersonPage principalId={person} status={read} />
 	) : (

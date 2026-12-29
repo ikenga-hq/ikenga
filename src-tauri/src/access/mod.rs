@@ -37,6 +37,8 @@ pub mod file_links;
 pub mod fingerprint;
 pub mod http;
 pub mod invites;
+#[cfg(target_os = "linux")]
+pub mod leaving;
 pub mod members;
 pub mod migrations;
 pub mod org;
@@ -627,6 +629,10 @@ const OWNER_OFF_CLOSED: &[&str] = &[
     "access_member_restore",
     "access_member_set_role",
     "access_people_end",
+    "access_people_leaving",
+    "access_people_leaving_add",
+    "access_people_leaving_answer",
+    "access_people_leaving_remove",
     "access_people_list",
     "access_people_restore",
     "access_policy_set_cell",

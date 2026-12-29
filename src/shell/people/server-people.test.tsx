@@ -24,7 +24,7 @@ import type { AccessStatus, ServerPerson } from '@/lib/access/client';
 import { setShareMode } from '@/lib/transport';
 
 import { MembersTab } from './members';
-import { notFinished, readersLine, whatEnds } from './server-people';
+import { notFinished, readersLine, whatEnds } from './server-people-words';
 
 const NED = '01890a5d-ac96-774b-bcce-b302099a8057';
 const TOBI = '01890a5d-ac96-774b-bcce-b302099a8001';
@@ -42,6 +42,7 @@ const person = (over: Partial<ServerPerson>): ServerPerson => ({
 	removed: { savedKeys: 0, givenKeys: 0, signIns: [] },
 	agentsOff: false,
 	agents: 0,
+	leaving: null,
 	devices: 2,
 	pendingInvites: 1,
 	outsideLinks: 3,
@@ -69,6 +70,7 @@ const ended = (over: Partial<ServerPerson> = {}) =>
 		removed: { savedKeys: 2, givenKeys: 0, signIns: ['Claude'] },
 		agentsOff: true,
 		agents: 1,
+		leaving: { total: 8, left: 5 },
 		devices: 0,
 		pendingInvites: 0,
 		outsideLinks: 0,
@@ -388,5 +390,25 @@ describe('a teammate of theirs', () => {
 			await screen.findByText(/You can only read it for now: tobi no longer has access/)
 		).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Open site' })).toBeTruthy();
+	});
+});
+
+describe('what is left once an access has ended', () => {
+	it('says how much is left, and opens the list', async () => {
+		people = [ned, ended()];
+		render(<MembersTab />);
+		const tobi = await row('tobi');
+		expect(tobi.getByText(/^5 of 8 things left for you/)).toBeTruthy();
+		expect(
+			tobi.getByRole('link', { name: 'What is left to do for tobi' }).getAttribute('href')
+		).toBe(`/settings/members?leaving=${TOBI}`);
+	});
+
+	it('says so once all of it is settled', async () => {
+		people = [ned, ended({ leaving: { total: 8, left: 0 } })];
+		render(<MembersTab />);
+		const tobi = await row('tobi');
+		expect(tobi.getByText('Everything that was left for you is settled.')).toBeTruthy();
+		expect(tobi.getByRole('link').textContent).toBe('See the list');
 	});
 });

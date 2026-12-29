@@ -89,6 +89,12 @@ pub const STEPS: &[Step] = &[
         name: "0008_agent_lists",
         body: Body::Sql(include_str!("0008_agent_lists.sql")),
     },
+    // What is left to do once somebody's access has ended (`access::leaving`).
+    Step {
+        version: 9,
+        name: "0009_leaving",
+        body: Body::Sql(include_str!("0009_leaving.sql")),
+    },
 ];
 
 /// Every store has these in order. The ones after may arrive in any order:
@@ -478,8 +484,10 @@ mod tests {
         assert!(revoked_with_secret.is_err());
     }
 
-    const UNDO_AGENT_LISTS: &str = "DROP TABLE agent_lists; DROP TABLE key_lists; \
-         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 8";
+    /// `0008_agent_lists` and `0009_leaving`, as a store from before both.
+    const UNDO_LISTS: &str = "DROP TABLE agent_lists; DROP TABLE key_lists; \
+         DROP TABLE leaving_items; DROP TABLE leaving; DROP TABLE leaving_places; \
+         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version IN (8, 9)";
 
     /// `0006_ended_access`, as a store from before it was.
     const UNDO_ENDED: &str = "DROP TABLE ended_access; \
@@ -515,10 +523,7 @@ mod tests {
     async fn a_v4_store_reaches_the_latest_with_spending() {
         let mut conn = mem().await;
         migrate(&mut conn, &t0()).await.unwrap();
-        sqlx::raw_sql(UNDO_AGENT_LISTS)
-            .execute(&mut conn)
-            .await
-            .unwrap();
+        sqlx::raw_sql(UNDO_LISTS).execute(&mut conn).await.unwrap();
         sqlx::raw_sql(UNDO_ENDED).execute(&mut conn).await.unwrap();
         sqlx::raw_sql(UNDO_SPENDING)
             .execute(&mut conn)
@@ -544,10 +549,7 @@ mod tests {
         let mut conn = mem().await;
         migrate(&mut conn, &t0()).await.unwrap();
         // Roll the store back to how a v3 binary left it.
-        sqlx::raw_sql(UNDO_AGENT_LISTS)
-            .execute(&mut conn)
-            .await
-            .unwrap();
+        sqlx::raw_sql(UNDO_LISTS).execute(&mut conn).await.unwrap();
         sqlx::raw_sql(UNDO_ENDED).execute(&mut conn).await.unwrap();
         sqlx::raw_sql(UNDO_SPENDING)
             .execute(&mut conn)
