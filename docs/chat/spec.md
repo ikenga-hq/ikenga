@@ -362,7 +362,7 @@ Content uses ACP `SessionUpdate` shapes, already the project's cross-engine form
 
 An unknown event shows as a collapsed "unsupported event" row. It is never dropped silently.
 
-**Replay** reads the same log (`conversation_replay_page`, `_step`, `_search`; `claude_sessions/replay/conversation.rs`): steps, one step in full, and finding a word. It opens the file itself and only to read, so it never repairs or creates a log. It is the owner's alone, although a share may read the conversation, and works whatever `workspace.conversations` says.
+**Replay** reads the same log (`conversation_replay_page`, `_step`, `_after`, `_search`; `claude_sessions/replay/conversation.rs`): steps, one step in full, and finding a word. It opens the file itself and only to read, so it never repairs or creates a log. It is the owner's alone, although a share may read the conversation, and works whatever `workspace.conversations` says. What another agent did is told apart by `parentToolUseId`, which is the call that began it. `_after` gives what an edit made of a file, as far as the log has it: all of a new one, else the part that changed.
 
 ### 6.4 Catching up
 

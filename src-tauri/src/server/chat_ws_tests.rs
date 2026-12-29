@@ -715,7 +715,8 @@ async fn nobody_in_a_share_replays_a_conversation() {
     let step = json!({ "sessionId": id, "off": wrote["off"] });
     let calls = [
         ("conversation_replay_page", json!({ "sessionId": id, "from": 0 })),
-        ("conversation_replay_step", step),
+        ("conversation_replay_step", step.clone()),
+        ("conversation_replay_after", step),
         ("conversation_replay_search", json!({ "sessionId": id, "text": "hello", "from": 0 })),
     ];
     for (cmd, args) in calls {

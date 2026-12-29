@@ -1433,6 +1433,11 @@ async fn serve_single_tenant(mut config: ServerConfig, mode: SingleTenant) -> an
         if chi_cache.is_dir() {
             shared::chi_exec::ensure_detached_sweep(db.clone(), chi_cache);
         }
+        // Nothing to tidy where there is no database yet, and none is made for that.
+        if data_dir.join("ikenga.db").is_file() {
+            let costs = db.clone();
+            tokio::spawn(async move { shared::session_costs::tidy(&costs).await });
+        }
         pa_db = Some(db);
     } else {
         warn!(

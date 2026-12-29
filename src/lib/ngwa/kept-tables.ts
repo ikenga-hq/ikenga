@@ -50,6 +50,7 @@ const KEPT: ReadonlySet<string> = new Set([
 	'project_settings',
 	'projects',
 	'render_jobs',
+	'session_costs',
 	'settings_kv',
 	'shell_notifications',
 	'storyboard_beats',

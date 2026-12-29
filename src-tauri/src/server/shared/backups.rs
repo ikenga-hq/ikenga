@@ -427,6 +427,7 @@ pub async fn write_backup(
     let snapshot = data_dir.join(format!("{LIVE_DB_NAME}.export-{id}.tmp"));
     let snapshot_guard = TmpFileGuard(snapshot.clone());
     vacuum_into(&active_db, &snapshot).await?;
+    super::session_costs::leave_out(&snapshot).await?;
 
     // Read before the paths in it are marked.
     let pkgs = read_installed_pkgs(&snapshot).await.unwrap_or_default();
