@@ -24,6 +24,7 @@ pub mod codex;
 pub mod driver;
 pub mod files;
 pub mod find;
+mod handover;
 pub mod log;
 pub mod opencode;
 pub mod search;
@@ -226,6 +227,9 @@ pub struct Status {
     /// share may not see it: [`socket`] says it to those who may.
     #[serde(skip)]
     pub terminal: Option<TerminalInfo>,
+    /// What the engine that has the conversation now can do.
+    #[serde(skip)]
+    pub capabilities: DriverCaps,
 }
 
 impl Status {
@@ -735,7 +739,6 @@ pub struct SessionHandle {
     pub id: String,
     /// Fixed for the life of the session: what a share is checked against.
     pub cwd: String,
-    pub capabilities: DriverCaps,
     pub log: Arc<EventLog>,
     /// Changes after each append; the value is the last sequence number.
     pub head: watch::Receiver<u64>,
@@ -772,7 +775,7 @@ impl SessionHandle {
         out["controller"] = json!(status.controller());
         out["epoch"] = json!(self.log.epoch());
         out["lastSeq"] = json!(self.log.last_seq());
-        out["capabilities"] = json!(self.capabilities);
+        out["capabilities"] = json!(status.capabilities);
         out
     }
 
@@ -885,8 +888,28 @@ impl SessionHandle {
         self.call(|reply| Command::SetModel { model, reply }).await
     }
 
+    /// Go on with another engine (docs/chat/spec.md §5.5). Between turns
+    /// only. `model`: `None` for the one it starts with by itself.
+    pub async fn switch_engine(
+        &self,
+        engine: &str,
+        model: Option<&str>,
+        by: Actor,
+    ) -> Result<(), HostError> {
+        let engine = engine.to_string();
+        let model = model.map(check_model).transpose()?;
+        self.call(|reply| Command::SwitchEngine {
+            engine,
+            model,
+            by,
+            reply,
+        })
+        .await
+    }
+
     pub async fn set_mode(&self, mode: &str) -> Result<(), HostError> {
-        let mode = parse_mode(mode, self.capabilities.modes)?;
+        let offered = self.status.borrow().capabilities.modes;
+        let mode = parse_mode(mode, offered)?;
         self.call(|reply| Command::SetMode { mode, reply }).await
     }
 

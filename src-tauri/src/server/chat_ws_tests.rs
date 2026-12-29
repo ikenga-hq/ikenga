@@ -587,6 +587,7 @@ async fn a_view_only_device_watches_and_nothing_else() {
         json!({"type":"release_queue"}),
         json!({"type":"answer_question","request_id":"r","answers":{"q":"a"}}),
         json!({"type":"set_model","model":"m"}),
+        json!({"type":"switch_engine","engine":"codex","model":"m"}),
         json!({"type":"set_mode","mode":"auto"}),
         json!({"type":"from_the_future"}),
         json!({}),

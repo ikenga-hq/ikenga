@@ -350,6 +350,10 @@ fn what(e: &Event) -> Option<What> {
             code: line("code"),
             text: line("message"),
         },
+        "engine_changed" => What::Notice {
+            code: "engine_changed".into(),
+            text: line("message"),
+        },
         "plan" => What::Notice {
             code: "plan".into(),
             text: String::new(),

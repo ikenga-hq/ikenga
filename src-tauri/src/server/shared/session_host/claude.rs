@@ -1010,6 +1010,10 @@ impl LiveEngine for ClaudeProcess {
         self.pid
     }
 
+    fn path(&self, path: &Path) -> String {
+        engine_path(path, self.in_wsl)
+    }
+
     fn prompt<'a>(
         &'a self,
         text: &'a str,

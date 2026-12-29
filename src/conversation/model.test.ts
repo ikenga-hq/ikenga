@@ -394,3 +394,40 @@ describe('pages', () => {
 		expect(m.turns()).toHaveLength(3);
 	});
 });
+
+describe('another engine', () => {
+	const by = (id: string, engine: string) => ({ ...started(id), engine }) as SessionEvent;
+	const change = (from: string, to: string): SessionEvent => ({
+		type: 'engine_changed',
+		engine: to,
+		name: to,
+		model: null,
+		previous: { engine: from, name: from, model: null },
+		message: `${to} answers from here.`,
+	});
+	const who = (t: Turn[]) => t.filter((x) => x.prompt).map((x) => x.engine);
+
+	it('leaves each turn with whoever had it, and says where it changed', () => {
+		const all = turns([
+			started('a'),
+			said('one'),
+			ended('a'),
+			change('claude-code', 'codex'),
+			by('b', 'codex'),
+			said('two'),
+			ended('b'),
+			change('codex', 'opencode'),
+			by('c', 'opencode'),
+			said('three'),
+			ended('c'),
+		]);
+		expect(who(all)).toEqual(['claude-code', 'codex', 'opencode']);
+		const notes = all.flatMap((t) => t.items).filter((i) => i.type === 'notice');
+		expect(notes).toHaveLength(2);
+	});
+
+	it('knows it from a part that doesn’t hold the change', () => {
+		const events = log([by('b', 'codex'), said('two'), ended('b')], 40);
+		expect(who(turnsFromEvents(events, 'claude-code'))).toEqual(['codex']);
+	});
+});

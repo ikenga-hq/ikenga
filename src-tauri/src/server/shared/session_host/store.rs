@@ -255,12 +255,13 @@ pub async fn engine_pid(db: &PaDb, id: &str) -> Result<Option<u32>, String> {
 pub async fn update(db: &PaDb, row: &SessionRow) -> Result<(), String> {
     let pool = db.ensure_pool().await?;
     sqlx::query(
-        "UPDATE chi_cache SET external_id = ?, title = ?, brief = ?, model = ?, mode = ?, \
+        "UPDATE chi_cache SET engine_id = ?, external_id = ?, title = ?, brief = ?, model = ?, mode = ?, \
              live_state = ?, status = ?, error = ?, archived_at = ?, log_epoch = ?, \
              last_seen_at = ?, \
              ended_at = CASE WHEN ? THEN NULL ELSE ? END \
          WHERE run_id = ? AND session_mode = 'live'",
     )
+    .bind(&row.engine_id)
     .bind(&row.external_id)
     .bind(&row.title)
     .bind(&row.title)

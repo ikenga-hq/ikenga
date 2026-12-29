@@ -11,12 +11,13 @@
 //! the owner-only `chi-cache`, which no file arm can reach
 //! (`server::reserved`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// One event as logged.
@@ -60,20 +61,111 @@ pub struct Scan {
     pub last_end: Option<String>,
     /// The conversation was in a terminal: the `terminal_opened` event.
     pub terminal: Option<Value>,
-    /// The engine's last reported running total, for the next turn's cost.
+    /// What the conversation has cost, whoever answered.
     pub total_cost_usd: Option<f64>,
+    /// The engine's last reported running total, for the next turn's cost.
+    pub engine_cost_usd: Option<f64>,
+    pub engines: Engines,
+}
+
+/// Who has had the conversation. All of it empty until the first switch
+/// (docs/chat/spec.md §5.5).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Engines {
+    /// Who has it since the last switch: engine and model.
+    pub current: Option<(String, Option<String>)>,
+    /// Who it began with.
+    pub first: Option<String>,
+    /// What is kept of each engine since it was last left.
+    pub kept: HashMap<String, Kept>,
+    /// The current engine hasn't been told what comes after this event.
+    pub behind: Option<u64>,
+    /// The running turn tells it. It counts once the engine answers.
+    pub telling: bool,
+    /// A turn has finished since the last switch, or before it was left.
+    pub established: bool,
+}
+
+/// An engine that another took over from, for when it is asked again.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    /// Its own id for the conversation.
+    pub external_id: Option<String>,
+    /// The last event it knows of.
+    pub seen: u64,
+    /// Its running total.
+    pub cost_usd: Option<f64>,
+    pub established: bool,
+}
+
+impl Engines {
+    /// Hand the conversation to `engine`, and note what is `kept` of
+    /// `previous`. Says what is known of `engine` from an earlier time.
+    pub fn switch(
+        &mut self,
+        previous: &str,
+        kept: Kept,
+        engine: &str,
+        model: Option<String>,
+    ) -> Kept {
+        self.first.get_or_insert_with(|| previous.to_string());
+        self.kept.insert(previous.to_string(), kept);
+        let known = self.kept.get(engine).cloned().unwrap_or_default();
+        self.current = Some((engine.to_string(), model));
+        self.behind = Some(known.seen);
+        self.telling = false;
+        self.established = known.established;
+        known
+    }
+
+    /// The engine answers, so it has read what it was sent.
+    pub fn answered(&mut self) {
+        if std::mem::take(&mut self.telling) {
+            self.behind = None;
+        }
+    }
+}
+
+/// Whether the engine says or does something in this update.
+pub fn is_answer(update: &Value) -> bool {
+    matches!(
+        update["sessionUpdate"].as_str(),
+        Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call")
+    )
 }
 
 impl Scan {
     fn apply(&mut self, event: &Value) {
         let text = |k: &str| event.get(k).and_then(Value::as_str).map(str::to_string);
+        if is_answer(event) {
+            self.engines.answered();
+        }
         match event.get("type").and_then(Value::as_str) {
             Some("turn_started") => self.open_turn = text("turn_id"),
             Some("turn_ended") => {
                 self.open_turn = None;
                 self.last_end = text("reason");
-                if let Some(total) = event.get("cost_total_usd").and_then(Value::as_f64) {
+                match self.last_end.as_deref() {
+                    Some("end_turn") => {
+                        self.engines.answered();
+                        self.engines.established = true;
+                    }
+                    Some("cancelled") => self.engines.established = true,
+                    _ => {}
+                }
+                self.engines.telling = false;
+                let cost = |k: &str| event.get(k).and_then(Value::as_f64);
+                if let Some(total) = cost("cost_total_usd") {
                     self.total_cost_usd = Some(total);
+                    self.engine_cost_usd = cost("cost_engine_usd").or(Some(total));
+                }
+            }
+            Some("engine_changed") => {
+                let previous = event["previous"]["engine"].as_str();
+                if let (Some(previous), Some(engine)) = (previous, text("engine")) {
+                    let kept = serde_json::from_value(event["kept"].clone()).unwrap_or_default();
+                    let known = self.engines.switch(previous, kept, &engine, text("model"));
+                    self.engine_cost_usd = known.cost_usd;
                 }
             }
             Some("prompt_queued") => {
@@ -92,6 +184,7 @@ impl Scan {
                     self.queued.retain(|q| q["client_id"] != id.as_str());
                     self.client_ids.insert(id);
                 }
+                self.engines.telling = event["told"] == true;
                 let blocks = event["content"].as_array().into_iter().flatten();
                 self.attachments.extend(
                     blocks

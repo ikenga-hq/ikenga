@@ -8,6 +8,7 @@ vi.mock('./session-files', () => ({
 vi.mock('@/lib/tauri-cmd', async (original) => ({
 	...(await original<typeof import('@/lib/tauri-cmd')>()),
 	fsSearch: vi.fn(),
+	detectAgents: vi.fn(async () => []),
 }));
 
 import { fsSearch } from '@/lib/tauri-cmd';
@@ -42,6 +43,7 @@ const actions = () =>
 		releaseQueue: vi.fn(),
 		stop: vi.fn(),
 		setModel: vi.fn(),
+		switchEngine: vi.fn(),
 		setMode: vi.fn(),
 		archive: vi.fn(async () => {}),
 	}) as unknown as SessionActions;
@@ -242,6 +244,16 @@ describe('who can write', () => {
 		expect(v.actions.setModel).toHaveBeenCalledWith(expect.stringContaining('opus'));
 		again({ ...v, capabilities: { ...v.capabilities!, set_model: false, modes: [] } });
 		await waitFor(() => expect(screen.queryByRole('button', { name: /Model/ })).toBeNull());
+	});
+
+	it('offers another engine between turns, and says so while one runs', async () => {
+		const v = view({ state: 'running' });
+		const again = show(v);
+		fireEvent.keyDown(button(/Model Sonnet/), { key: 'Enter' });
+		const codex = await screen.findByRole('menuitem', { name: /Codex/ });
+		expect(codex.textContent).toContain('Once Claude has finished, or when you stop it.');
+		again(view());
+		await waitFor(() => expect(codex.textContent).toContain('Not installed'));
 	});
 });
 
