@@ -525,12 +525,16 @@ async function folderOf(tab: TerminalTab): Promise<StartError['folder']> {
 }
 
 /** `tab` as it starts now: a Claude one asks first or not by the setting of this moment,
- *  and so for its mode and effort. Its model is the one it was made or first started with.
+ *  and so for its mode and effort. Its model is the one it was made or first started with,
+ *  and a past session opened in it keeps its own.
  *  Kept on the tab, which says from then on how it was started. */
 async function withTodaysAnswer(tab: TerminalTab): Promise<TerminalTab> {
 	const { wrap } = tab.spec;
 	if (!wrap || (wrap.engine ?? 'claude') !== 'claude') return tab;
 	const { terminalsAsk: asks, terminalMode, effort, model } = await claudeTerminalStart();
+	// A role that needs a stronger model, and a past session (`resumePast`: resumed, no role).
+	const keepsItsOwn = ({ wrap: w }: TerminalTab['spec']) =>
+		w?.role === 'plan' || (!w?.role && Boolean(tab.claudeSessionId));
 	// `cmd` too: it was made with the tab, before this was known, and what lists the
 	// terminals shows it.
 	const today = (spec: TerminalTab['spec']): TerminalTab['spec'] => {
@@ -539,8 +543,7 @@ async function withTodaysAnswer(tab: TerminalTab): Promise<TerminalTab> {
 			asks,
 			permissionMode: asks ? terminalMode : null,
 			effort,
-			// A role that needs a stronger model keeps its own.
-			model: spec.wrap?.model || (spec.wrap?.role === 'plan' ? null : model),
+			model: spec.wrap?.model || (keepsItsOwn(spec) ? null : model),
 		};
 		return { ...spec, wrap: now, cmd: buildClaudeWrappedCmd(now) };
 	};

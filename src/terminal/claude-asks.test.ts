@@ -19,6 +19,7 @@ vi.mock('./pty-bridge', async (o) => ({
 		attach: vi.fn(),
 	},
 }));
+vi.mock('@/shell/companion/seat-actions', () => ({ openSessionInPane: vi.fn() }));
 vi.mock('@/lib/transport', async (o) => ({ ...(await o<object>()), currentShare: () => h.share }));
 vi.mock('@/lib/tauri-cmd', async (o) => ({
 	...(await o<object>()),
@@ -33,6 +34,9 @@ vi.mock('@/lib/tauri-cmd', async (o) => ({
 }));
 
 import { findModel } from '@/lib/model-catalog';
+import type { PastSession } from '@/lib/tauri-cmd';
+import type { Item } from '@/shell/past-sessions/model';
+import { resumePast } from '@/shell/past-sessions/resume';
 import { bringBack, openTabPty, type TerminalTab, useTerminalStore } from './session-store';
 import { createClaudeTerminalSession } from './single-terminal';
 
@@ -94,6 +98,20 @@ it('starts with the mode, model and effort that are set, and keeps its model', a
 	expect(last()).not.toContain('--permission-mode');
 	expect(last()).toContain(`--model ${opus}`);
 	expect(last()).not.toContain('--effort');
+});
+
+it('names no model for a past session, which goes on with its own', async () => {
+	h.asks = true;
+	h.more = { claudeTerminalMode: 'plan', claudeModel: 'opus', claudeEffort: 'high' };
+	resumePast(
+		{ name: 'Past', path: '/w', project: null } as Item,
+		{ session: 'past', folder: '/w', there: true, away: false, wsl: null } as PastSession
+	);
+	await start(tabs()[0]?.id as string);
+	expect(last()).toContain('--resume past');
+	expect(last()).not.toContain('--model');
+	expect(last()).toContain('--permission-mode plan');
+	expect(last()).toContain('--effort high');
 });
 
 it('takes no odd word from the file', async () => {

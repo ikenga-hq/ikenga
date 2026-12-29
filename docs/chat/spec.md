@@ -294,7 +294,7 @@ Added 2026-12-29 at the owner's request. Settings › Engines, "How Claude Code 
 
 | Setting | For | Goes in as |
 |---|---|---|
-| `claudeModel` | conversations and Claude terminals where none is chosen | `--model`. An alias becomes the model it stands for when the conversation is made, which it then keeps |
+| `claudeModel` | conversations and Claude terminals where none is chosen | `--model`. An alias becomes the model it stands for when the conversation is made, which it then keeps. A past session resumed in a terminal keeps its own |
 | `claudeEffort` | the same | `--effort`, read at each start |
 | `claudeConversationMode` | the New conversation screen | the mode it is opened with, by Claude's own names (`acceptEdits` is our `auto`, `auto` our `autoReview`) |
 | `claudeTerminalsAsk`, `claudeTerminalMode` | Claude terminals | `--dangerously-skip-permissions`, or `--permission-mode` if one is set |
