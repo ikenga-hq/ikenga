@@ -315,7 +315,7 @@ describe('the queue', () => {
 				<Composer view={v} touch={false} />
 			</ShowSpending>
 		);
-		expect(screen.getByText('Held because a spending limit is reached')).toBeTruthy();
+		expect(screen.getByText('Held by a spending limit')).toBeTruthy();
 		expect(screen.getByRole('alert').textContent).toContain('This agent reached its limit.');
 		fireEvent.click(button('See spending'));
 		expect(seeSpending).toHaveBeenCalledTimes(1);

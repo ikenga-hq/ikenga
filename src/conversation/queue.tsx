@@ -55,7 +55,7 @@ export function Queue({
 				<li className="held">
 					<p>
 						{atSpendingLimit(view)
-							? 'Held because a spending limit is reached'
+							? 'Held by a spending limit'
 							: heldBecause(held, engineName(view.session?.engine_id))}
 					</p>
 					{editable && (

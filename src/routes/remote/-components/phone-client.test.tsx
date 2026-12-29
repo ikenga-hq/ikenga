@@ -175,19 +175,24 @@ describe('the phone with conversations on', () => {
 	it('answers a request to spend more, by an amount', async () => {
 		const spend = {
 			...ask,
+			kind: 'system',
 			title: '@nightly reached its $25 limit',
 			body: null,
 			action: { kind: 'spending.decide', requestId: 'sp-1', limitUsd: 25 },
 			dedupeKey: 'spending:sp-1',
 		};
-		cmd.notificationsList.mockResolvedValue([spend]);
+		const serve = (row: object) =>
+			cmd.notificationsList.mockImplementation(async ({ kinds }: { kinds: string[] }) =>
+				kinds.includes('system') ? [row] : []
+			);
+		serve(spend);
 		const { unmount } = render(<RemoteClient />);
 		expect(await screen.findByText('@nightly reached its $25 limit')).toBeTruthy();
 		await userEvent.click(screen.getByRole('button', { name: 'Allow $5 more this month' }));
 		expect(cmd.spendingAnswer).toHaveBeenCalledWith('sp-1', { kind: 'allow', extra_usd: 5 });
 		expect(access.permissionDecide).not.toHaveBeenCalled();
 		unmount();
-		cmd.notificationsList.mockResolvedValue([{ ...spend, can_decide: false }]);
+		serve({ ...spend, can_decide: false });
 		render(<RemoteClient />);
 		expect(await screen.findByText('Waiting for the owner to answer.')).toBeTruthy();
 		expect(screen.queryByRole('button', { name: /Allow|Keep it/ })).toBeNull();

@@ -35,7 +35,7 @@ function RequestAnnouncer({
 	const [text, setText] = useState('');
 	useEffect(() => {
 		if (!ready) return;
-		const asks = rows.filter((r) => r.kind === 'permission');
+		const asks = rows.filter((r) => r.kind === 'permission' || spendAskOf(r));
 		const before = known.current;
 		known.current = new Set([...(before ?? []), ...asks.map(occurrence)]);
 		if (!before) return;
@@ -44,8 +44,7 @@ function RequestAnnouncer({
 			const row = fresh[0]!;
 			// Its title names who it is about, which needn't be a session.
 			setText(spendAskOf(row) ? row.title : `${nameOf(row)} ${requestSentence(row)}`);
-		}
-		else if (fresh.length > 1) setText(`${fresh.length} new requests need you`);
+		} else if (fresh.length > 1) setText(`${fresh.length} new requests need you`);
 	}, [rows, ready, nameOf]);
 	return (
 		<span role="status" aria-live="polite" className="sr-only" data-testid="needs-you-announcer">

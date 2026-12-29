@@ -547,11 +547,16 @@ function Request({
 	const you = request.scope === 'person' && request.subject_id === data.me;
 	const whose = you ? 'your' : request.scope === 'agent' ? 'its' : 'their';
 	const who = you ? 'You' : request.subject_name;
+	// With what was allowed on top already, when it was reached once before.
+	const line = (request.scope === 'person' ? data.people : data.agents).find(
+		(l) => l.id === request.subject_id
+	);
+	const limit = (line && allowed(line)) ?? request.limit_usd;
 	return (
 		<Note
 			tone="warn"
 			data-spend-request={request.id}
-			title={`${who} reached ${whose} ${amount(request.limit_usd)} limit`}
+			title={`${who} reached ${whose} ${amount(limit)} limit`}
 		>
 			<p className="m-0">
 				{spent(request.spent_usd)} spent in {month}. Claude conversations start nothing new until{' '}

@@ -346,6 +346,7 @@ describe('an answer that was refused', () => {
 describe('a request to spend more', () => {
 	const SPEND = row({
 		id: 14,
+		kind: 'system',
 		title: '@nightly reached its $25 limit',
 		body: '$25.10 spent in December.',
 		action: { kind: 'spending.decide', requestId: 'sp-1', limitUsd: 25 } as never,
