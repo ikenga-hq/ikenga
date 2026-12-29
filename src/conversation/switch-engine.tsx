@@ -1,5 +1,5 @@
 // Going on with a model of another company, mid-conversation
-// (docs/chat/spec.md §5.5).
+// (docs/chat/spec.md §5.6).
 import { ChevronDown } from 'lucide-react';
 import { Fragment } from 'react';
 

@@ -1,5 +1,5 @@
 //! What an engine is told when it takes over a conversation that another one
-//! had (docs/chat/spec.md §5.5).
+//! had (docs/chat/spec.md §5.6).
 //!
 //! No engine can read another's record, so it is written from the only one
 //! both sides share: the session's own log. What people and engines said goes

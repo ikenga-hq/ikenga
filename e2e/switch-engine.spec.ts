@@ -1,4 +1,4 @@
-// Going on with another engine inside a conversation (docs/chat/spec.md §5.5):
+// Going on with another engine inside a conversation (docs/chat/spec.md §5.6):
 // the menu, what is said before anything goes to another company, the switch
 // and the way back. The host is mocked, so no engine runs. What the new one is
 // told is checked in `session_host/tests.rs`.

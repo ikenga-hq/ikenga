@@ -1,5 +1,5 @@
 // What can hold a conversation, whether it can right now, and who is behind
-// it (docs/chat/spec.md §5.5).
+// it (docs/chat/spec.md §5.6).
 import { useEffect, useState } from 'react';
 
 import { agentUnavailableText } from '@/lib/agent-unavailable';

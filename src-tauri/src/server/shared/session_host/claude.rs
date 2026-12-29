@@ -18,6 +18,7 @@ use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, watch};
 
+use super::claude_start;
 use super::driver::{
     Driver, DriverCaps, DriverEvent, EventSink, Found, LiveEngine, StartSpec, TerminalStart,
     TurnEnd,
@@ -674,6 +675,7 @@ impl Driver for ClaudeDriver {
             if let Some(m) = chi_exec::chi_claude_model(spec.model.as_deref()) {
                 args.extend(["--model".to_string(), m]);
             }
+            args.extend(claude_start::effort_args(env));
             let cmd = chi_exec::engine_command(&launch, &args, &spec.cwd, true);
             // Its own process group, so stopping it reaches the commands it
             // started; killed with this process if that is ever dropped.
@@ -728,6 +730,7 @@ impl Driver for ClaudeDriver {
             if let Some(m) = chi_exec::chi_claude_model(start.model) {
                 args.extend(["--model".to_string(), m]);
             }
+            args.extend(claude_start::effort_args(env));
             if let Some(path) = start.settings {
                 args.extend(["--settings".to_string(), engine_path(path, in_wsl)]);
             }
