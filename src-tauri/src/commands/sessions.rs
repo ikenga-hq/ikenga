@@ -33,6 +33,7 @@ use crate::commands::iyke::IykeRuntimeState;
 use crate::iyke::hook_settings;
 use crate::notifications::{host_side, RelayMirror};
 use crate::pty::PtyManager;
+use crate::server::shared::ai_account::Account;
 use crate::server::shared::claude_sessions::replay;
 use crate::server::shared::app_lock::{AppLockState, LOCKED_ERROR};
 use crate::server::shared::notifications::routing::HostSide;
@@ -114,7 +115,10 @@ pub async fn session_create(
     title: Option<String>,
     model: Option<String>,
     mode: Option<String>,
+    account: Option<String>,
 ) -> Result<SessionRow, String> {
+    let account = Account::option(account.as_deref())
+        .map_err(|e| format!("session_create: invalid_request: {e}"))?;
     let new = NewSession {
         engine_id: engine_id.unwrap_or_else(|| "claude-code".to_string()),
         cwd,
@@ -122,6 +126,7 @@ pub async fn session_create(
         title,
         model,
         mode,
+        account,
     };
     said(
         "session_create",

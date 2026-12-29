@@ -12,6 +12,7 @@ use super::{
 };
 use crate::db::PaDb;
 use crate::executor::PipedOpts;
+use crate::server::shared::ai_account::{self, Account, Gateway, SharedRun};
 use crate::server::shared::spending::{
     self, claude_goes_elsewhere, Agent, Allowance, Amount, Billing, Cost, Spending, LIMIT_CODE,
 };
@@ -21,6 +22,11 @@ use crate::server::shared::spending::{
 pub(super) const LIMIT_NOT_DETACHABLE_WARNING: &str =
     "persistent run fell back to in-process: a spending limit applies, and the detached \
      chi-runner cannot be told how much it may spend, so it will not survive a restart";
+
+/// A persistent run on the shared Claude key: its pass ends with this process.
+pub(super) const SHARED_KEY_NOT_DETACHABLE_WARNING: &str =
+    "persistent run fell back to in-process: it uses the shared Claude key, which a detached \
+     chi-runner cannot, so it will not survive a restart";
 
 /// What a run that used up its amount ends with.
 pub(super) const OUT_OF_BUDGET: &str = "Claude stopped because the spending limit is close";
@@ -38,6 +44,9 @@ pub(super) struct Spent {
     allowance: Option<Allowance>,
     cwd: String,
     resumed: bool,
+    account: Option<Account>,
+    /// Its leave to use the shared key. The server counts what it asks for.
+    shared: Option<SharedRun>,
 }
 
 /// What starts now.
@@ -71,9 +80,15 @@ impl Spent {
             allowance: None,
             cwd: run.cwd.into(),
             resumed: run.resumes.is_some(),
+            account: None,
+            shared: None,
         };
         if run.engine != "claude-code" {
             return Ok(Some(spent));
+        }
+        spent.choose_account(env, run.resumes).await?;
+        if spent.account == Some(Account::Shared) {
+            return spent.on_the_shared_key().await.map(Some);
         }
         // A person's own sign-in is in no limit. Only asked now if that
         // matters.
@@ -90,6 +105,35 @@ impl Spent {
         Ok(Some(spent))
     }
 
+    async fn choose_account(&mut self, env: &ChiEnv, resumes: Option<&str>) -> Result<(), String> {
+        let (spending, agent) = (Some(&self.spending), self.agent.clone());
+        let account = match resumes {
+            Some(id) => {
+                ai_account::resolve_going_on(spending, &env.db, id, &self.run_id, agent).await
+            }
+            None => ai_account::resolve(spending, &self.run_id, agent, None).await,
+        };
+        self.account = account.map_err(refused)?;
+        Ok(())
+    }
+
+    async fn on_the_shared_key(mut self) -> Result<Self, String> {
+        let (run, agent) = (&self.run_id, self.agent.clone());
+        let look = self.spending.allow_as(&self.turn, run, agent, true).await;
+        self.allowance = Some(look.map_err(|why| format!("{LIMIT_CODE}: {why}"))?);
+        let shared = SharedRun::begin(Some(&self.spending), run, self.agent.clone()).await;
+        self.shared = Some(shared.map_err(refused)?);
+        Ok(self)
+    }
+
+    pub(super) fn account(&self) -> Option<Account> {
+        self.account
+    }
+
+    pub(super) fn gateway(&self) -> Option<Gateway> {
+        self.shared.as_ref().map(SharedRun::gateway)
+    }
+
     pub(super) fn budget(&self) -> Option<f64> {
         self.allowance.as_ref().and_then(|a| a.budget_usd)
     }
@@ -101,6 +145,9 @@ impl Spent {
 
     /// The run is over. `total`: Claude's session and what that has cost.
     pub(super) async fn finish(mut self, env: &ChiEnv, total: Option<(String, f64)>) {
+        if self.shared.is_some() {
+            return;
+        }
         if self.engine == "claude-code" && self.billing.is_none() {
             self.who_pays(env).await;
         }
@@ -130,6 +177,10 @@ impl Spent {
         // Only now: what it spent must be known before its share is free.
         drop(self.allowance.take());
     }
+}
+
+fn refused(why: String) -> String {
+    format!("{}: {why}", ai_account::CODE)
 }
 
 fn provider(engine: &str, model: Option<&str>) -> String {

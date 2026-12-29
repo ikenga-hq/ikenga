@@ -17,6 +17,7 @@ use serde::Serialize;
 
 use super::Actor;
 use crate::pty::{PtyManager, SpawnOpts};
+use crate::server::shared::ai_account::Gateway;
 
 /// The terminal that holds a conversation, as the owner's devices see it. A
 /// share is told only that there is one.
@@ -39,6 +40,8 @@ pub struct TerminalSpec {
     pub cmd: Vec<String>,
     pub rows: u16,
     pub cols: u16,
+    /// For Claude on the shared key.
+    pub gateway: Option<Gateway>,
 }
 
 pub struct Opened {
@@ -74,6 +77,7 @@ pub(crate) fn opts(spec: TerminalSpec) -> SpawnOpts {
         env: HashMap::new(),
         rows: spec.rows,
         cols: spec.cols,
+        gateway: spec.gateway,
     }
 }
 

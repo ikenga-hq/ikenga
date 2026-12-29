@@ -2905,3 +2905,87 @@ async fn a_headless_run_keeps_to_the_spending_limit() {
     assert!(seen);
     assert!(wait_for(|| async { !spending.holds_shares() }).await);
 }
+
+/// On the shared key a run goes through the server, which counts it: not what
+/// Claude says it cost, and with no amount to keep to.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_headless_run_on_the_shared_key_goes_through_the_server() {
+    use crate::access::ai_key::tests::Server;
+    use crate::server::shared::ai_account::{began_with, Account};
+    use crate::server::shared::spending;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let claude = root.join("claude");
+    let script = r#"#!/bin/sh
+printf '%s %s %s\n' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN" "$*" >> "$(dirname "$0")/starts"
+cat > /dev/null
+echo '{"type":"system","subtype":"init","session_id":"sess-1"}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","total_cost_usd":7.5}'
+"#;
+    std::fs::write(&claude, script).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut env = stub_env(&root);
+    env.resolver = Arc::new(StubResolver(claude));
+
+    let server = Server::new().await;
+    server.share_with_everyone().await;
+    let part = server.bos_part();
+    let starts = || {
+        let all = std::fs::read_to_string(root.join("starts")).unwrap_or_default();
+        // It is also asked who is signed in.
+        let runs = all.lines().filter(|l| l.contains(" --print "));
+        runs.map(str::to_string).collect::<Vec<_>>()
+    };
+    let start = |persistent: bool| {
+        let mut o = opts("claude-code", "hello", None);
+        o.persistent = persistent;
+        let run = spawn_run(&env, &NoInProcessEngines, o, "cli");
+        spending::IN_TEST.scope(part.clone(), run)
+    };
+    let done = |id: String| {
+        let db = env.db.clone();
+        async move { assert!(wait_for(|| async { row_status(&db, &id).await == "done" }).await) }
+    };
+
+    let run = start(true).await.unwrap();
+    let warning = run.error.as_deref();
+    assert_eq!(warning, Some(spent::SHARED_KEY_NOT_DETACHABLE_WARNING));
+    done(run.run_id.clone()).await;
+    assert!(starts()[0].starts_with("http://127.0.0.1:"), "{:?}", starts());
+    assert!(!starts()[0].contains("--max-budget-usd"));
+    assert_eq!(began_with(&env.db, "sess-1").await, Ok(Some(Account::Shared)));
+    assert!(wait_for(|| async { !part.holds_shares() }).await);
+    assert_eq!(server.spent().await, 0.0, "Claude's own word isn't counted");
+    // The pass ends with the run.
+    let first = starts()[0].clone();
+    let mut words = first.split(' ');
+    let (url, pass) = (words.next().unwrap(), words.next().unwrap());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let over = wait_for(|| async {
+        let asked = client.get(format!("{url}/v1/models")).bearer_auth(pass);
+        asked.send().await.unwrap().status() == 403
+    });
+    assert!(over.await);
+
+    // It goes on with the same account, whatever the default is by then.
+    server.default_of_bo("own").await;
+    let resume = || {
+        let id = run.run_id.clone();
+        let resumed = resume_run(&env, &NoInProcessEngines, id, "more".into());
+        spending::IN_TEST.scope(part.clone(), resumed)
+    };
+    resume().await.unwrap();
+    done(run.run_id.clone()).await;
+    assert!(starts()[1].starts_with("http://127.0.0.1:"));
+    let own = start(false).await.unwrap();
+    done(own.run_id).await;
+    assert!(!starts()[2].contains("ikr_"), "nothing of the server's");
+
+    server.owner("ai_key_stop", serde_json::json!({})).await;
+    let e = resume().await.err().unwrap();
+    assert!(e.starts_with("shared_key: No Claude key is shared"), "{e}");
+    assert_eq!(starts().len(), 3, "{:?}", starts());
+}

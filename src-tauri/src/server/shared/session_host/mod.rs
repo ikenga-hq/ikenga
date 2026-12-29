@@ -51,9 +51,10 @@ use self::session::Command;
 use self::store::SessionRow;
 use self::terminal::{TerminalInfo, Terminals};
 use super::acp_mode::{AcpSessionMode, MODE_BYPASS};
+use super::ai_account::{self, Account};
 use super::chi_exec::ChiEnv;
 use super::settings::SettingsManager;
-use super::spending::Spending;
+use super::spending::{self, Spending};
 use crate::access::AccessCtx;
 
 // ─── vocabulary ─────────────────────────────────────────────────────────────
@@ -387,6 +388,8 @@ pub struct NewSession {
     pub title: Option<String>,
     pub model: Option<String>,
     pub mode: Option<String>,
+    /// `None`: the person's default.
+    pub account: Option<Account>,
 }
 
 impl NewSession {
@@ -401,6 +404,8 @@ impl NewSession {
         self.mode.as_deref().is_some_and(skips_everything)
     }
 }
+
+const CLAUDE: &str = "claude-code";
 
 pub struct SessionHost {
     shared: Arc<Shared>,
@@ -523,8 +528,9 @@ impl SessionHost {
             Some(p) => Some(p),
             None => asks::project_of(&env.db, &cwd).await.map(|(id, _)| id),
         };
-        env.ensure_cache_dir().map_err(HostError::internal)?;
         let id = uuid::Uuid::new_v4().to_string();
+        let account = self.account(&new.engine_id, &id, new.account).await?;
+        env.ensure_cache_dir().map_err(HostError::internal)?;
         let (log, _, _) = EventLog::open(&env.cache_dir, &id).map_err(HostError::internal)?;
         if external_id.is_some() {
             let name = self.shared.driver(&new.engine_id)?.name();
@@ -555,6 +561,7 @@ impl SessionHost {
             started_at: Some(now.clone()),
             last_seen_at: Some(now),
             archived_at: None,
+            account,
             external_id,
             log_epoch: Some(log.epoch().to_string()),
         };
@@ -567,6 +574,44 @@ impl SessionHost {
             session.set_mode(MODE_BYPASS).await?;
         }
         Ok(session)
+    }
+
+    /// The account a new conversation uses, or why it can't use `wanted`.
+    async fn account(
+        &self,
+        engine_id: &str,
+        id: &str,
+        wanted: Option<Account>,
+    ) -> Result<Option<Account>, HostError> {
+        if engine_id != CLAUDE {
+            return match wanted {
+                Some(Account::Shared) => {
+                    Err(HostError::new(ai_account::CODE, ai_account::ONLY_CLAUDE))
+                }
+                _ => Ok(None),
+            };
+        }
+        let spending = self.shared.spending.as_ref();
+        ai_account::resolve(spending, id, spending::seat(), wanted)
+            .await
+            .map_err(|e| HostError::new(ai_account::CODE, e))
+    }
+
+    /// The account a conversation from a terminal began with.
+    async fn began_with(
+        &self,
+        engine_id: &str,
+        external_id: &str,
+    ) -> Result<Option<Account>, HostError> {
+        let spending = self.shared.spending.as_ref();
+        if engine_id != CLAUDE || !spending.is_some_and(|s| s.has_accounts()) {
+            return Ok(None);
+        }
+        let began = ai_account::began_with(&self.shared.env.db, external_id).await;
+        // One from before there was a choice.
+        Ok(Some(
+            began.map_err(HostError::internal)?.unwrap_or(Account::Own),
+        ))
     }
 
     /// Continue here what began in a terminal: the conversation with the
@@ -612,6 +657,7 @@ impl SessionHost {
             title: found.title.map(|t| t.chars().take(200).collect()),
             model: None,
             mode: None,
+            account: self.began_with(engine_id, external_id).await?,
         };
         self.create_with(new, Some(external_id.to_string())).await
     }
