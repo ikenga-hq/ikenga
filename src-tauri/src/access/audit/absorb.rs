@@ -330,7 +330,8 @@ mod tests {
                 .await
                 .unwrap();
         // plans/pwa added `0003_push` after the absorb; box-files WP-15
-        // added `0004_file_links`; spending added `0005_spending`.
+        // added `0004_file_links`; spending added `0005_spending`; the
+        // shared Claude key added `0007_shared_ai_key`.
         assert_eq!(
             applied,
             [
@@ -338,7 +339,8 @@ mod tests {
                 "0002_absorb_auth_events",
                 "0003_push",
                 "0004_file_links",
-                "0005_spending"
+                "0005_spending",
+                "0007_shared_ai_key"
             ]
         );
 
