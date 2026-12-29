@@ -10,6 +10,7 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	sessionReplayStep: m.step,
 }));
 
+import { recordOf } from './source';
 import { StepDetail } from './step-detail';
 
 afterEach(cleanup);
@@ -32,7 +33,8 @@ it('shows every change that was asked for, though all of them begin at line 1', 
 	render(
 		<QueryClientProvider client={new QueryClient()}>
 			<StepDetail
-				sessionId="s"
+				source={recordOf('s')}
+				engine="Claude"
 				step={{
 					key: '0:0',
 					raw: {

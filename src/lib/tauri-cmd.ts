@@ -6158,7 +6158,40 @@ export type ReplayEntry = ReplayAt &
 		  }
 		| { kind: 'mark'; what: 'compacted' | 'interrupted' | 'task' }
 		| { kind: 'other'; name: string }
+		// From here on only in the log of a conversation.
+		| { kind: 'turn'; mode: string | null }
+		| { kind: 'ended'; reason: string; text: string }
+		| { kind: 'wrote'; text: string; files: number; by: ReplayBy | null }
+		/** Those of one message follow each other. */
+		| { kind: 'piece'; text: string; message: string | null }
+		| {
+				kind: 'call';
+				id: string;
+				name: string;
+				act: ReplayAct;
+				target: string;
+				note: string;
+				added: number;
+				removed: number;
+				/** The call of the agent that does it. */
+				parent: string | null;
+		  }
+		| { kind: 'given'; id: string; target: string }
+		| { kind: 'asked'; id: string; call: string; name: string }
+		| { kind: 'question'; id: string; text: string }
+		| { kind: 'answered'; id: string; outcome: string; by: ReplayBy | null }
+		| { kind: 'terminal'; by: ReplayBy | null }
+		| { kind: 'back'; reason: string }
+		| { kind: 'mode'; mode: string }
+		| { kind: 'notice'; code: string; text: string }
 	);
+
+/** `owner`: the one whose conversation it is, or somebody it is shared with. `null`: the log
+ *  doesn't say. `name`: of the device. */
+export interface ReplayBy {
+	name: string | null;
+	owner: boolean | null;
+}
 
 export interface ReplayPage {
 	/** `gone`: there is no record. `elsewhere`: it leads out of Claude's own folder.
@@ -6181,6 +6214,8 @@ export interface ReplayPage {
 	restarted: boolean;
 	beginsLater: boolean;
 	keptDays: number;
+	/** Which log it is, for a conversation. */
+	epoch?: string;
 }
 
 /** A piece of a text, and how long all of it is. */
@@ -6200,9 +6235,16 @@ export interface ReplayDetail {
 		path: string;
 		hunks: { oldStart: number; newStart: number; lines: string[] }[];
 		clipped: boolean;
+		/** Instead of `hunks`: what was replaced, if it isn't a new file, and what with. */
+		was?: string;
+		is?: string;
 	}[];
 	moreFiles: number;
 	pictures: number;
+	/** The names of what was sent along. */
+	sent?: string[];
+	/** Only the beginning of what came of it was kept. */
+	cut?: boolean;
 }
 
 /** Where the record of a session in WSL is. Looking at it starts WSL. */
@@ -6236,6 +6278,29 @@ export const sessionReplaySearch = (
 		text,
 		from,
 		wsl,
+	});
+
+/** The same for a conversation, from Ikenga's own log. */
+export const conversationReplayPage = (sessionId: string, from: number) =>
+	invoke<ReplayPage>('conversation_replay_page', { sessionId, from });
+
+export const conversationReplayStep = (
+	sessionId: string,
+	step: { off: number; result: number | null },
+	from = 0
+) =>
+	invoke<ReplayDetail>('conversation_replay_step', {
+		sessionId,
+		off: step.off,
+		result: step.result,
+		from,
+	});
+
+export const conversationReplaySearch = (sessionId: string, text: string, from: number) =>
+	invoke<{ lines: number[]; next: number; size: number }>('conversation_replay_search', {
+		sessionId,
+		text,
+		from,
 	});
 
 // ─── Chi seats (G-SEATS §9.2, WP-65) ──────────────────────────────────────────

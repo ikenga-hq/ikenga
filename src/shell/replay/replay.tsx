@@ -1,5 +1,5 @@
-// What Claude did in a session: the steps with their times, and the one picked in full. It only
-// reads the record Claude Code keeps, and runs nothing again.
+// What was done in a session or a conversation: the steps with their times, and the one picked in
+// full. It only reads what was kept of it, and runs nothing again.
 
 import {
 	Bot,
@@ -10,12 +10,16 @@ import {
 	CircleX,
 	FileText,
 	Globe,
+	Info,
+	ListTodo,
 	type LucideIcon,
 	MessageSquare,
 	Pencil,
 	Play,
 	Scissors,
 	Search,
+	ShieldCheck,
+	ShieldX,
 	SquareTerminal,
 	User,
 	Wrench,
@@ -39,16 +43,34 @@ import { formatClock } from '@/lib/relative-time';
 import type { ReplayAct, ReplayInWsl } from '@/lib/tauri-cmd';
 import { Notice, SmallButton } from '@/shell/changes/bits';
 
-import { type Filter, FILTERS, isIn, passes, type Step, wordsOf } from './model';
+import { ASKED, type Filter, FILTERS, isIn, passes, type Step, wordsOf } from './model';
+import { logOf, recordOf, type Source } from './source';
 import { StepDetail } from './step-detail';
 import { useFound, useReplay } from './use-replay';
 
 const ROW = 48;
 
+/** The other ways this pane can show it. */
+export interface OtherView {
+	label: string;
+	go: () => void;
+}
+
+interface Shared {
+	/** What the pane is called. */
+	name: string;
+	/** `Running` */
+	state: string;
+	/** Something is being done there now. */
+	live: boolean;
+	views: OtherView[];
+	/** Absent when it can't be gone on with. */
+	onResume?: () => void;
+}
+
 export interface ReplayProps {
 	/** What Claude's own hooks said. `null`: they haven't yet. */
 	sessionId: string | null;
-	/** What the pane is called. */
 	name: string;
 	cwd: string | null;
 	/** Claude is running there now. */
@@ -58,16 +80,25 @@ export interface ReplayProps {
 	/** On Windows, one that began before Ikenga asked where its record is: it may be in WSL. */
 	unsure: boolean;
 	onTerminal: () => void;
-	/** Absent when it can't be gone on with. */
 	onResume?: () => void;
 }
 
-export function Replay(props: ReplayProps) {
-	const { sessionId, wsl, live, name } = props;
-	if (wsl === 'unknown' || !sessionId) {
+/** Of a Claude session in a terminal, from the record Claude Code keeps. */
+export function Replay({ sessionId, wsl, unsure, cwd, onTerminal, ...rest }: ReplayProps) {
+	const { live, name } = rest;
+	const shared: Shared = {
+		...rest,
+		state: live ? 'Running' : 'Ended',
+		views: [{ label: 'Terminal', go: onTerminal }],
+	};
+	const source = useMemo(
+		() => (sessionId && wsl !== 'unknown' ? recordOf(sessionId, wsl) : null),
+		[sessionId, wsl]
+	);
+	if (!source) {
 		const title = live ? 'Nothing yet' : 'Claude didn’t say which session this was';
 		return (
-			<Frame {...props} title={name}>
+			<Frame {...shared} title={name} of="">
 				<Nothing title={title}>
 					{live && 'The steps appear here once Claude has begun. '}
 					{wsl === 'unknown'
@@ -78,16 +109,55 @@ export function Replay(props: ReplayProps) {
 		);
 	}
 	// Another session, after `/clear` for one, begins with nothing of the last one.
-	return <Steps key={sessionId} {...props} sessionId={sessionId} wsl={wsl} />;
+	return (
+		<Steps
+			key={source.key}
+			{...shared}
+			source={source}
+			cwd={cwd}
+			engine="Claude"
+			follow={live}
+			unsure={unsure}
+		/>
+	);
 }
 
-function Steps(props: ReplayProps & { sessionId: string; wsl: ReplayInWsl | null }) {
-	const { sessionId, name, cwd, live, wsl } = props;
-	const replay = useReplay(sessionId, live, wsl);
+export interface ConversationReplayProps {
+	conversation: string;
+	name: string;
+	cwd: string | null;
+	/** `Codex` */
+	engine: string;
+	state: string;
+	live: boolean;
+	/** More can come: also while nothing is being done. */
+	follow: boolean;
+	views: OtherView[];
+}
+
+/** Of one of Ikenga's own conversations, from the log it keeps. */
+export function ConversationReplay({ conversation, ...rest }: ConversationReplayProps) {
+	const source = useMemo(() => logOf(conversation), [conversation]);
+	return <Steps key={source.key} {...rest} source={source} unsure={false} />;
+}
+
+interface StepsProps extends Shared {
+	source: Source;
+	cwd: string | null;
+	engine: string;
+	follow: boolean;
+	unsure: boolean;
+}
+
+function Steps(props: StepsProps) {
+	const { source, name, cwd, live, follow, engine } = props;
+	const { wsl } = source;
+	const filters = source.kind === 'log' ? [...FILTERS, ASKED] : FILTERS;
+	const replay = useReplay(source, follow);
 	const { steps, reading, status } = replay;
 	const [filter, setFilter] = useState<Filter>('all');
 	const [text, setText] = useState('');
-	const found = useFound(sessionId, text, replay.read, wsl);
+	const found = useFound(source, text, replay.read);
 	const shown = useMemo(
 		() => steps.filter((s) => passes(s, filter) && (found.lines === null || isIn(s, found.lines))),
 		[steps, filter, found.lines]
@@ -137,16 +207,17 @@ function Steps(props: ReplayProps & { sessionId: string; wsl: ReplayInWsl | null
 			// Claude goes on from the same record, so without it there is no resuming.
 			<Frame
 				{...props}
+				of={source.key}
 				title={name}
 				onResume={status === 'gone' && !props.unsure ? undefined : props.onResume}
 			>
-				<Why {...props} replay={replay} />
+				<Why live={live} source={source} unsure={props.unsure} replay={replay} />
 			</Frame>
 		);
 	}
 
 	return (
-		<Frame {...props} title={title}>
+		<Frame {...props} of={source.key} title={title}>
 			<div className="flex min-h-0 flex-1">
 				<div
 					className={cn(
@@ -161,7 +232,7 @@ function Steps(props: ReplayProps & { sessionId: string; wsl: ReplayInWsl | null
 							onChange={(e) => setFilter(e.target.value as Filter)}
 							className="h-[28px] rounded-[var(--radius-sm)] border border-[var(--edge)] bg-[var(--bg-raised)] px-1.5 text-[13px] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
 						>
-							{FILTERS.map((f) => (
+							{filters.map((f) => (
 								<option key={f.id} value={f.id}>
 									{f.label}
 								</option>
@@ -169,7 +240,9 @@ function Steps(props: ReplayProps & { sessionId: string; wsl: ReplayInWsl | null
 						</select>
 						<input
 							type="search"
-							aria-label="Find in this session"
+							aria-label={
+								source.kind === 'log' ? 'Find in this conversation' : 'Find in this session'
+							}
 							placeholder="Find"
 							value={text}
 							onChange={(e) => setText(e.target.value)}
@@ -180,7 +253,11 @@ function Steps(props: ReplayProps & { sessionId: string; wsl: ReplayInWsl | null
 						<div className="p-2">
 							<Notice
 								kind="danger"
-								title="Couldn’t read this session’s record"
+								title={
+									source.kind === 'log'
+										? 'Couldn’t read this conversation’s log'
+										: 'Couldn’t read this session’s record'
+								}
 								actions={<SmallButton onClick={replay.retry}>Try again</SmallButton>}
 							>
 								{replay.error}
@@ -193,11 +270,13 @@ function Steps(props: ReplayProps & { sessionId: string; wsl: ReplayInWsl | null
 						</p>
 					)}
 					<List
+						label={source.kind === 'log' ? 'Steps of this conversation' : 'Steps of this session'}
 						box={list}
 						steps={shown}
 						at={at}
 						cwd={cwd}
 						live={live}
+						engine={engine}
 						onPick={pick}
 						empty={
 							starting
@@ -251,11 +330,11 @@ function Steps(props: ReplayProps & { sessionId: string; wsl: ReplayInWsl | null
 						{step ? (
 							<StepDetail
 								key={step.key}
-								sessionId={sessionId}
+								source={source}
+								engine={engine}
 								step={step}
 								cwd={cwd}
 								live={live}
-								wsl={wsl}
 								onBack={() => setInDetail(false)}
 							/>
 						) : (
@@ -299,16 +378,17 @@ function dayOf({ raw }: Step): string {
 
 function Frame({
 	title,
+	of,
+	state,
 	live,
-	sessionId,
-	onTerminal,
+	views,
 	onResume,
 	children,
-}: ReplayProps & { title: string; children: ReactNode }) {
+}: Shared & { title: string; of: string; children: ReactNode }) {
 	return (
 		<section
 			aria-label="Replay"
-			data-replay={sessionId ?? ''}
+			data-replay={of}
 			className="@container/replay flex h-full min-h-0 flex-col bg-background text-[13px] text-foreground"
 		>
 			<header className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-[var(--bg-surface)] px-3 py-1">
@@ -320,7 +400,7 @@ function Frame({
 							live ? 'bg-[var(--live)]' : 'bg-[var(--fg-faint)]'
 						)}
 					/>
-					{live ? 'Running' : 'Ended'}
+					{state}
 				</span>
 				<h1
 					className="order-last m-0 min-w-0 basis-full truncate text-[13px] font-medium @min-[34rem]/replay:order-none @min-[34rem]/replay:flex-1 @min-[34rem]/replay:basis-0"
@@ -331,12 +411,9 @@ function Frame({
 				<Segmented
 					className="ml-auto"
 					ariaLabel="What this pane shows"
-					items={[
-						{ id: 'terminal', label: 'Terminal' },
-						{ id: 'replay', label: 'Replay' },
-					]}
-					value="replay"
-					onValueChange={(id) => id === 'terminal' && onTerminal()}
+					items={[...views, { label: 'Replay' }].map(({ label }) => ({ id: label, label }))}
+					value="Replay"
+					onValueChange={(id) => views.find((v) => v.label === id)?.go()}
 				/>
 				{onResume && <SmallButton onClick={onResume}>Resume</SmallButton>}
 			</header>
@@ -348,10 +425,11 @@ function Frame({
 /** Why there are no steps. */
 function Why({
 	replay,
+	source,
 	live,
-	wsl,
 	unsure,
-}: ReplayProps & { wsl: ReplayInWsl | null; replay: ReturnType<typeof useReplay> }) {
+}: Pick<StepsProps, 'source' | 'live' | 'unsure'> & { replay: ReturnType<typeof useReplay> }) {
+	const { wsl } = source;
 	const again = <SmallButton onClick={replay.retry}>Try again</SmallButton>;
 	const there = wsl?.distro ? `“${wsl.distro}”` : 'WSL';
 	switch (replay.status) {
@@ -398,6 +476,13 @@ function Why({
 					This session’s record is in {there}. Maybe it doesn’t start at the moment.
 				</Nothing>
 			);
+	}
+	if (source.kind === 'log') {
+		return (
+			<Nothing title="This conversation’s log isn’t here any more">
+				It was deleted, or nothing was ever written in it. The engine may still have what was said.
+			</Nothing>
+		);
 	}
 	if (live) {
 		return (
@@ -468,6 +553,18 @@ function iconOf({ raw }: Step): LucideIcon {
 			return raw.done ? CircleCheck : MessageSquare;
 		case 'mark':
 			return raw.what === 'compacted' ? Scissors : raw.what === 'task' ? Bot : CircleX;
+		case 'asked':
+			return raw.answer && raw.answer.outcome !== 'allowed' ? ShieldX : ShieldCheck;
+		case 'question':
+			return CircleHelp;
+		case 'terminal':
+			return SquareTerminal;
+		case 'mode':
+			return ShieldCheck;
+		case 'notice':
+			return raw.code === 'plan' ? ListTodo : Info;
+		case 'ended':
+			return CircleX;
 		case 'other':
 			return CircleHelp;
 		case 'tool':
@@ -477,19 +574,23 @@ function iconOf({ raw }: Step): LucideIcon {
 
 /** Only the rows in sight are there: a session can have ten thousand steps. */
 function List({
+	label,
 	box,
 	steps,
 	at,
 	cwd,
 	live,
+	engine,
 	onPick,
 	empty,
 }: {
+	label: string;
 	box: RefObject<HTMLDivElement | null>;
 	steps: Step[];
 	at: number;
 	cwd: string | null;
 	live: boolean;
+	engine: string;
 	onPick: (i: number, open?: boolean) => void;
 	empty: string | null;
 }) {
@@ -552,7 +653,7 @@ function List({
 		<div
 			ref={box}
 			role="listbox"
-			aria-label="Steps of this session"
+			aria-label={label}
 			tabIndex={0}
 			aria-activedescendant={at >= 0 ? `${id}-${at}` : undefined}
 			onKeyDown={onKey}
@@ -574,6 +675,7 @@ function List({
 						picked={i === at}
 						cwd={cwd}
 						live={live}
+						engine={engine}
 						day={newDay(i)}
 						onPick={onClick}
 					/>
@@ -587,6 +689,7 @@ function List({
 						picked
 						cwd={cwd}
 						live={live}
+						engine={engine}
 						day={newDay(at)}
 						onPick={onClick}
 					/>
@@ -604,6 +707,7 @@ function Row({
 	picked,
 	cwd,
 	live,
+	engine,
 	day,
 	onPick,
 }: {
@@ -614,10 +718,11 @@ function Row({
 	picked: boolean;
 	cwd: string | null;
 	live: boolean;
+	engine: string;
 	day: string;
 	onPick: (i: number) => void;
 }) {
-	const w = wordsOf(step, cwd, live);
+	const w = wordsOf(step, cwd, live, engine);
 	const Icon = iconOf(step);
 	const time = step.raw.at ? new Date(step.raw.at) : null;
 	return (

@@ -8,6 +8,9 @@ const CLAUDE: &str = include_str!("../../testdata/conversation-logs/claude-code.
 const OPENCODE: &str = include_str!("../../testdata/conversation-logs/opencode.ndjson");
 const CODEX: &str = include_str!("../../testdata/conversation-logs/codex.ndjson");
 
+/// Made up, in the same form: one to look at.
+const STORY: &str = include_str!("../../testdata/conversation-logs/story.ndjson");
+
 struct Of(tempfile::TempDir);
 
 impl Of {
@@ -425,4 +428,49 @@ fn the_lines_of_a_change_are_counted_by_the_shortest_way() {
     }
     let many = |c: char| (0..3_000).map(|i| format!("{c}{i}\n")).collect::<String>();
     assert_eq!(changed(&many('a'), &many('b')), None);
+}
+
+/// What this answers for the true logs, for the tests of the window (`src/shell/replay`,
+/// `e2e/replay-conversation.spec.ts`). Written anew with `IKENGA_UPDATE_GENERATED=1`.
+#[test]
+fn the_windows_tests_have_what_this_answers() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = dir.join("src/server/shared/testdata/conversation-logs");
+    for (name, log) in [
+        ("claude-code", CLAUDE),
+        ("opencode", OPENCODE),
+        ("codex", CODEX),
+        ("story", STORY),
+    ] {
+        let of = Of::new(log);
+        let page = page(&of.path(), 0).unwrap();
+        let end = |id: &str| {
+            let is_end = |e: &&Entry| matches!(&e.what, What::Answered { id: i, .. } if i == id);
+            page.entries.iter().find(is_end).map(|e| e.off)
+        };
+        let steps: serde_json::Map<String, Value> = page
+            .entries
+            .iter()
+            .map(|e| {
+                let result = match &e.what {
+                    What::Question { id, .. } => end(id),
+                    _ => None,
+                };
+                let d = detail(&of.path(), e.off, result, 0).unwrap();
+                (e.off.to_string(), json!(d))
+            })
+            .collect();
+        let now = format!(
+            "{}\n",
+            serde_json::to_string(&json!({ "page": page, "steps": steps })).unwrap()
+        );
+        let file = dir.join(format!("{name}.answers.json"));
+        if std::env::var_os("IKENGA_UPDATE_GENERATED").is_some() {
+            std::fs::write(&file, &now).unwrap();
+        }
+        let kept = std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("\r\n", "\n");
+        assert!(kept == now, "{name}: write it anew");
+    }
 }
