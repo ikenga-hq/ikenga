@@ -897,7 +897,9 @@ impl Session {
             text: String::new(),
             _keep: KeepAlive::hold(),
         };
-        self.emit(json!({ "type": "turn_started", "turn_id": turn.id, "origin": origin }));
+        self.emit(json!({
+            "type": "turn_started", "turn_id": turn.id, "origin": origin, "mode": self.row.mode,
+        }));
         self.turn = Some(turn);
         self.idle_since = None;
         self.row.state = LiveState::Running;

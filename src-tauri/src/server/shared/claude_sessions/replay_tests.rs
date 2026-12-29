@@ -90,6 +90,7 @@ fn words(page: &Page) -> Vec<String> {
         } => format!("  ok={ok} denied={denied} exit={exit:?} +{added} -{removed} {why}"),
         What::Mark { what } => format!("mark: {what}"),
         What::Other { name } => format!("other: {name}"),
+        other => panic!("not of a record: {other:?}"),
     };
     page.entries.iter().map(one).collect()
 }

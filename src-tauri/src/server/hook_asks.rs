@@ -716,6 +716,7 @@ async fn decide_row(
     let sessions = SessionResolvers {
         host: state.chi.sessions.get(),
         device: ctx.meta.device_name.clone(),
+        owner: Some(ctx.share.is_none()),
     };
     let own = Either(&hook, Some(&sessions));
     let relay_resolvers = relay.map(|rt| RelayResolvers(rt.relay.clone()));

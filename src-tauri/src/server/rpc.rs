@@ -785,6 +785,9 @@ async fn serve(
             rpc_sessions::take_back(&state, ctx.as_ref(), &payload.args).await
         }
         "session_continue" => rpc_sessions::continue_here(&state, &payload.args).await,
+        "conversation_replay_page" => rpc_sessions::replay_page(&state, &payload.args).await,
+        "conversation_replay_step" => rpc_sessions::replay_step(&state, &payload.args).await,
+        "conversation_replay_search" => rpc_sessions::replay_search(&state, &payload.args).await,
         "session_events" => rpc_sessions::events(&state, ctx.as_ref(), &payload.args).await,
         "agent_ops_list_jobs" => rpc_local::agent_ops_list_jobs(&state).await,
         "agent_ops_tail_run" => rpc_local::agent_ops_tail_run(&state, &payload.args).await,
