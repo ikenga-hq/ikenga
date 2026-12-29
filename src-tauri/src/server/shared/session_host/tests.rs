@@ -1981,6 +1981,9 @@ mod spent {
         assert_eq!(sent, Ok(PromptOutcome::Queued));
         assert_eq!(held(&two), Some("spending_limit"));
         assert_eq!(limit_notices(&two), 1);
+        // The engine writes this down once it is up, which can take a while.
+        let ok = wait_for(|| async { !b.lines("starts").is_empty() }).await;
+        assert!(ok, "the first one started");
         assert_eq!(b.lines("starts").len(), 1);
         assert!(
             b.lines("starts")[0].contains("--max-budget-usd 0.1350"),
