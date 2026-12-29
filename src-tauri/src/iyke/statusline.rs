@@ -16,6 +16,8 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
+use crate::server::shared::session_costs;
+
 static SNAPSHOT_STORE: OnceLock<Arc<Mutex<HashMap<String, StatuslineSnapshot>>>> = OnceLock::new();
 
 fn get_store() -> &'static Arc<Mutex<HashMap<String, StatuslineSnapshot>>> {
@@ -217,6 +219,14 @@ pub async fn post_statusline_event(
     }
 
     let _ = app.emit("statusline://snapshot", &snapshot);
+
+    // Claude waits for this answer to draw its line, so not here.
+    if let Some(db) = super::hooks::app_db(&app) {
+        tokio::spawn(async move {
+            let usd = snapshot.cost.as_ref().and_then(|c| c.total_cost_usd);
+            session_costs::hear(&db, snapshot.session_id.as_deref(), usd).await;
+        });
+    }
 
     (StatusCode::OK, Json(serde_json::json!({ "status": "ok" })))
 }

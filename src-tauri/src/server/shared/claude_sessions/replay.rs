@@ -40,7 +40,7 @@ const LONG: usize = 200_000;
 const DIFF_LINES: usize = 5_000;
 
 /// Claude Code's own, if nobody set another.
-const KEPT_DAYS: u64 = 30;
+pub(super) const KEPT_DAYS: u64 = 30;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,6 +62,13 @@ pub struct Page {
     /// Of a conversation's log: another one is another log, wherever one is in it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub epoch: Option<String>,
+    /// The model that was last at work in this piece, by its own name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// What all of it had cost by then, in dollars. Newer versions of Claude Code note that now
+    /// and then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -113,6 +120,9 @@ pub enum What {
         files: u32,
         /// The first words of what went wrong.
         why: String,
+        /// The agent that was at work, by what Claude Code calls it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     /// `compacted` | `interrupted` | `task`: something in the background reported.
     Mark {
@@ -129,9 +139,12 @@ pub enum What {
         mode: Option<String>,
     },
     /// `end_turn` | `cancelled` | `error` | `interrupted` | `expired`
+    /// `cost`: of the whole conversation up to there, in dollars, if the engine said.
     Ended {
         reason: String,
         text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cost: Option<f64>,
     },
     /// What the person wrote, and how many files came with it.
     Wrote {
@@ -143,6 +156,9 @@ pub enum What {
     Piece {
         text: String,
         message: Option<String>,
+        /// The call of the agent that says it, if it isn't the conversation's own.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
     },
     /// Like `Tool`, with the lines an edit is about. `parent`: the call of the agent that does it.
     Call {
@@ -242,6 +258,9 @@ struct Line<'a> {
     parent_uuid: Option<Cow<'a, str>>,
     #[serde(default)]
     is_sidechain: bool,
+    /// In a `cost-state` line: of all of it so far.
+    #[serde(rename = "totalCostUSD")]
+    total_cost_usd: Option<f64>,
     #[serde(default)]
     is_meta: bool,
     #[serde(default)]
@@ -260,6 +279,8 @@ struct Message<'a> {
     content: Option<&'a RawValue>,
     #[serde(borrow)]
     stop_reason: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    model: Option<Cow<'a, str>>,
 }
 
 #[derive(Deserialize)]
@@ -303,6 +324,15 @@ struct Told<'a> {
     content: Option<&'a RawValue>,
     #[serde(borrow)]
     structured_patch: Option<Vec<Hunk<'a>>>,
+    #[serde(borrow)]
+    original_file: Option<&'a RawValue>,
+    #[serde(borrow)]
+    old_string: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    new_string: Option<Cow<'a, str>>,
+    replace_all: bool,
+    #[serde(borrow)]
+    agent_id: Option<Cow<'a, str>>,
     #[serde(borrow)]
     stdout: Option<Cow<'a, str>>,
     #[serde(borrow)]
@@ -537,6 +567,10 @@ fn result(line: &Line<'_>, b: &Block<'_>) -> What {
         removed,
         files,
         why: why(&said, exit),
+        agent: told
+            .agent_id
+            .filter(|id| is_agent_id(id))
+            .map(Cow::into_owned),
     }
 }
 
@@ -631,6 +665,15 @@ fn entries(line: &Line<'_>, off: u64) -> Vec<Entry> {
     all
 }
 
+/// Not the name Claude Code gives to what it says itself (`<synthetic>`).
+fn model_of(line: &Line<'_>) -> Option<String> {
+    if line.is_sidechain || line.kind.as_deref() != Some("assistant") {
+        return None;
+    }
+    let model = as_::<Message>(line.message)?.model?;
+    (!model.is_empty() && !model.starts_with('<')).then(|| clip(&model, 120))
+}
+
 fn said(text: Cow<'_, str>) -> Block<'_> {
     Block {
         kind: Some("text".into()),
@@ -652,6 +695,66 @@ pub enum Place<'a> {
     /// `<home>/.claude/projects` on this computer.
     Here(&'a Path),
     Wsl(&'a InWsl),
+    /// Of an agent that the session there had at work: it has a record of its own.
+    Agent(&'a Place<'a>, &'a Agent),
+}
+
+/// An agent that Claude had at work, by the call that began it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+pub struct Agent {
+    pub call: String,
+    /// What Claude Code calls it. Known once the call has been answered.
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
+/// `a1b2c3`: it becomes a part of a file's name.
+fn is_agent_id(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl Agent {
+    /// Somebody's text, so it has to have the form of what it says it is.
+    pub(super) fn check(&self) -> Result<(), String> {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
+        let call = (1..=200).contains(&self.call.len()) && self.call.bytes().all(plain);
+        if !call || self.id.as_deref().is_some_and(|id| !is_agent_id(id)) {
+            return Err("This isn't the name of an agent.".into());
+        }
+        Ok(())
+    }
+
+    /// Its record, which lies beside the one of its session. No link is followed.
+    fn beside(&self, record: &Path) -> Option<PathBuf> {
+        let is = |p: &Path, dir: bool| {
+            std::fs::symlink_metadata(p).is_ok_and(|m| if dir { m.is_dir() } else { m.is_file() })
+        };
+        let session = record.with_extension("");
+        let all = session.join("subagents");
+        if !is(&session, true) || !is(&all, true) {
+            return None;
+        }
+        let of = |id: &str| Some(all.join(format!("agent-{id}.jsonl"))).filter(|p| is(p, false));
+        if let Some(found) = self.id.as_deref().and_then(of) {
+            return Some(found);
+        }
+        std::fs::read_dir(&all)
+            .ok()?
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name();
+                let id = name
+                    .to_str()?
+                    .strip_prefix("agent-")?
+                    .strip_suffix(".meta.json")?;
+                let small = e.metadata().is_ok_and(|m| m.is_file() && m.len() < 64 * 1024);
+                (is_agent_id(id) && small).then(|| (e.path(), id.to_string()))
+            })
+            .find_map(|(about, id)| {
+                let about: Value = serde_json::from_slice(&std::fs::read(about).ok()?).ok()?;
+                (about["toolUseId"] == self.call.as_str()).then(|| of(&id))?
+            })
+    }
 }
 
 impl<'a, T: AsRef<Path> + ?Sized> From<&'a T> for Place<'a> {
@@ -698,10 +801,18 @@ enum Looked {
 const NOT_THERE: &str = "This session's record isn't there any more.";
 
 fn look(place: Place<'_>, session_id: &str) -> Result<Looked, String> {
+    let (place, agent) = match place {
+        Place::Agent(of, agent) => (*of, Some(agent)),
+        of => (of, None),
+    };
+    if let Some(agent) = agent {
+        agent.check()?;
+    }
     let root = match place {
         Place::Here(root) => root,
+        Place::Agent(..) => return Err("An agent's agent is asked for by its own call.".into()),
         Place::Wsl(at) => {
-            return Ok(match wsl_record::find(at, session_id)? {
+            return Ok(match wsl_record::find(at, session_id, agent)? {
                 Ok((record, size)) => Looked::At(Record::Wsl(record), size),
                 Err(not) => {
                     let days = match not {
@@ -715,6 +826,13 @@ fn look(place: Place<'_>, session_id: &str) -> Result<Looked, String> {
     };
     let status = match find(root, session_id)? {
         Found::At(path) => {
+            let path = match agent {
+                None => path,
+                Some(agent) => match agent.beside(&path) {
+                    Some(own) => own,
+                    None => return Ok(Looked::Not("noAgent", kept_days(root))),
+                },
+            };
             let size = std::fs::metadata(&path).map_err(words)?.len();
             return Ok(Looked::At(Record::File(path), size));
         }
@@ -795,7 +913,7 @@ fn next_line(from: &mut impl BufRead, into: &mut Vec<u8>) -> std::io::Result<Opt
 }
 
 /// How long Claude Code keeps records: what the person set, or its own.
-fn kept_days(root: &Path) -> u64 {
+pub(super) fn kept_days(root: &Path) -> u64 {
     let settings = root.parent().map(|p| p.join("settings.json"));
     let set = settings
         .and_then(|p| std::fs::read(p).ok())
@@ -810,6 +928,28 @@ fn set_elsewhere(root: &Path, config: Option<std::ffi::OsString>) -> bool {
     config
         .filter(|c| !c.is_empty())
         .is_some_and(|c| Some(Path::new(&c)) != root.parent())
+}
+
+/// When something was last written to the record. `None`: there is none.
+pub(super) fn written_at(
+    root: &Path,
+    session_id: &str,
+) -> Result<Option<std::time::SystemTime>, String> {
+    Ok(match find(root, session_id)? {
+        Found::At(path) => std::fs::metadata(path).and_then(|m| m.modified()).ok(),
+        _ => None,
+    })
+}
+
+/// What there is to see in one line of a record.
+pub(super) fn seen_in(line: &[u8]) -> impl Iterator<Item = What> {
+    let all = line_of(line).map(|l| entries(&l, 0)).unwrap_or_default();
+    all.into_iter().map(|e| e.what)
+}
+
+/// The model at work in a line, and what all had cost by then.
+pub(super) fn model_and_cost(line: &[u8]) -> (Option<String>, Option<f64>) {
+    line_of(line).map_or((None, None), |l| (model_of(&l), l.total_cost_usd))
 }
 
 /// The next entries of a session's record, from `from` on.
@@ -827,7 +967,10 @@ fn page_of(place: Place<'_>, session_id: &str, from: u64, piece: u64) -> Result<
         begins_later: false,
         kept_days: KEPT_DAYS,
         epoch: None,
+        model: None,
+        cost: None,
     };
+    let of_agent = matches!(place, Place::Agent(..));
     let record = match look(place, session_id)? {
         Looked::At(record, size) => {
             page.size = size;
@@ -849,7 +992,11 @@ fn page_of(place: Place<'_>, session_id: &str, from: u64, piece: u64) -> Result<
         let Some(n) = next_line(&mut read, &mut bytes).map_err(words)? else {
             break;
         };
-        if let Some(line) = line_of(&bytes) {
+        if let Some(mut line) = line_of(&bytes) {
+            // In its own record all of it is its own.
+            line.is_sidechain &= !of_agent;
+            page.model = model_of(&line).or(page.model);
+            page.cost = line.total_cost_usd.or(page.cost);
             let mut found = entries(&line, page.next);
             if first && !found.is_empty() {
                 first = false;
@@ -1115,6 +1262,130 @@ fn as_asked(input: &Value) -> Vec<Hunk<'static>> {
     one.into_iter().filter(|h| !h.lines.is_empty()).collect()
 }
 
+// ─── a file after a step ─────────────────────────────────────────────────────
+
+/// More of a file than this isn't compared.
+const FILE: usize = 2 * 1024 * 1024;
+
+/// A file as an edit left it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct After {
+    pub path: String,
+    /// All of it, if that is known.
+    pub whole: Option<String>,
+    /// Else what was changed. The places of one patch can be joined in one of these.
+    pub parts: Vec<Part>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Part {
+    pub was: String,
+    pub is: String,
+}
+
+/// What the edit at `off`, `part` made of a file, by its `result`. The file itself isn't looked
+/// at.
+///
+/// Not from the patch in the record: Claude Code writes tabs as spaces there. What was replaced,
+/// what with, and the file before are as they were, but for the ends of lines.
+pub fn after<'a>(
+    place: impl Into<Place<'a>>,
+    session_id: &str,
+    off: u64,
+    part: u32,
+    result: u64,
+) -> Result<Vec<After>, String> {
+    let Looked::At(record, _) = look(place.into(), session_id)? else {
+        return Err(NOT_THERE.into());
+    };
+    let read = |at: u64| -> Result<Vec<u8>, String> {
+        let gone = || "This session's record is another now.".to_string();
+        if !record.has_line_at(at) {
+            return Err(gone());
+        }
+        let mut bytes = Vec::new();
+        let mut from = record.opened(at).map_err(words)?;
+        next_line(&mut from, &mut bytes)
+            .map_err(words)?
+            .ok_or_else(gone)?;
+        Ok(bytes)
+    };
+    let asked = read(off)?;
+    let line = line_of(&asked).ok_or("This step can't be read.")?;
+    let message: Option<Message> = as_(line.message);
+    let Content::Blocks(blocks) = content(message.and_then(|m| m.content)) else {
+        return Ok(Vec::new());
+    };
+    let Some(call) = blocks
+        .get(part as usize)
+        .filter(|b| act(b.name.as_deref().unwrap_or_default()) == Act::Edit)
+    else {
+        return Ok(Vec::new());
+    };
+    let input: Value = as_(call.input).unwrap_or_default();
+    let bytes = read(result)?;
+    let line = line_of(&bytes).ok_or("This step can't be read.")?;
+    let told = told(&line);
+    let Some(path) = &told.file_path else {
+        return Ok(Vec::new());
+    };
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let edits: Vec<(Part, bool)> = match (input["edits"].as_array(), &told.old_string) {
+        (Some(all), _) => all
+            .iter()
+            .map(|e| {
+                let (was, is) = (text(&e["old_string"]), text(&e["new_string"]));
+                (Part { was, is }, e["replace_all"] == true)
+            })
+            .collect(),
+        (None, Some(was)) => {
+            let is = told.new_string.as_deref().unwrap_or_default().to_string();
+            let was = was.to_string();
+            vec![(Part { was, is }, told.replace_all)]
+        }
+        (None, None) => Vec::new(),
+    };
+    let before: Option<Cow<'_, str>> = as_(told.original_file);
+    let whole = match as_::<Cow<'_, str>>(told.content) {
+        Some(all) => Some(all.into_owned()),
+        None => replaced(before.as_deref(), &edits),
+    };
+    Ok(vec![After {
+        path: path.to_string(),
+        whole: whole.filter(|w| w.len() <= FILE),
+        parts: edits.into_iter().map(|(p, _)| p).collect(),
+    }])
+}
+
+/// `before` with all of `edits` made. `None` if one of them doesn't fit, or it would grow too
+/// large: then it isn't guessed.
+fn replaced(before: Option<&str>, edits: &[(Part, bool)]) -> Option<String> {
+    if edits.is_empty() {
+        return None;
+    }
+    let mut text = before.unwrap_or_default().to_string();
+    for (Part { was, is }, all) in edits {
+        if was.is_empty() {
+            // Only into a file that is new or empty.
+            if !text.is_empty() {
+                return None;
+            }
+            text = is.clone();
+            continue;
+        }
+        let times = match text.matches(was.as_str()).count() {
+            0 => return None,
+            n if *all => n,
+            _ => 1,
+        };
+        if text.len() + times * is.len() > 2 * FILE {
+            return None;
+        }
+        text = text.replacen(was.as_str(), is, times);
+    }
+    Some(text)
+}
+
 // ─── finding ─────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1133,7 +1404,9 @@ pub fn search<'a>(
     text: &str,
     from: u64,
 ) -> Result<FoundIn, String> {
-    let Looked::At(record, size) = look(place.into(), session_id)? else {
+    let place = place.into();
+    let of_agent = matches!(place, Place::Agent(..));
+    let Looked::At(record, size) = look(place, session_id)? else {
         return Err(NOT_THERE.into());
     };
     let mut found = FoundIn {
@@ -1153,7 +1426,10 @@ pub fn search<'a>(
         let Some(n) = next_line(&mut read, &mut bytes).map_err(words)? else {
             break;
         };
-        if line_of(&bytes).is_some_and(|line| says(&line, &text)) {
+        if line_of(&bytes).is_some_and(|mut line| {
+            line.is_sidechain &= !of_agent;
+            says(&line, &text)
+        }) {
             found.lines.push(found.next);
         }
         found.next += n;

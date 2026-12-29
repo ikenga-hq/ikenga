@@ -63,7 +63,8 @@ describe('Sessions with conversations on', () => {
 		const [first, second, ...rest] = screen.getAllByRole('button').map((b) => b.textContent);
 		expect(first).toMatch(/Fix login.*needs you/);
 		expect(second).toMatch(/Tidy up.*ready/);
-		expect(rest).toEqual([]);
+		// The last one leads to those that are over.
+		expect(rest).toEqual(['Past sessions']);
 		await userEvent.click(screen.getByText('Fix login'));
 		expect(usePaneStore.getState().focusedView()).toEqual({
 			kind: 'conversation',

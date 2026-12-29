@@ -11,10 +11,15 @@
 
 export const queryKeys = {
 	// The Changes tab: one view per project folder, details under it.
+	pastConversations: () => ['past-sessions', 'conversations'] as const,
 	replay: {
 		step: (source: string, off: number, part: number, result: number | null) =>
 			['replay', source, off, part, result] as const,
 		conversation: (id: string) => ['replay', 'conversation', id] as const,
+		cost: (source: string) => ['replay', source, 'cost'] as const,
+		/** Under `fs`: allowing a folder asks again. */
+		now: (source: string, off: number, part: number, path: string) =>
+			['fs', 'replay', source, off, part, path] as const,
 	},
 	changes: {
 		view: (root: string) => ['changes', 'view', root] as const,

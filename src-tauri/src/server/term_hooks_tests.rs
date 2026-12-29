@@ -603,6 +603,27 @@ async fn a_statusline_posts_a_snapshot_the_hud_can_read_back() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "a snapshot is an object");
 }
 
+/// Replay says what a session cost, also once it is over.
+#[tokio::test]
+async fn what_a_session_cost_is_kept_from_its_statusline() {
+    let d = daemon().await;
+    let secret = live(&d, "t-cost", 32).await;
+    let session = "11111111-2222-4333-8444-555555555555";
+    let asked = json!({ "sessionId": session });
+    let before = ok(&d.router, "session_replay_cost", asked.clone()).await;
+    assert_eq!(before, Value::Null);
+    let said = json!({ "session_id": session, "cost": { "total_cost_usd": 1.12 } });
+    post_json(&d.router, STATUSLINE_PATH, "t-cost", &secret, said).await;
+    // It is kept after the terminal got its answer.
+    for _ in 0..100 {
+        if ok(&d.router, "session_replay_cost", asked.clone()).await == json!(1.12) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the cost wasn't kept");
+}
+
 /// Changes tab: the two reports around an edit name the session for the lines
 /// it wrote, through the same endpoint Claude Code posts to.
 #[tokio::test]

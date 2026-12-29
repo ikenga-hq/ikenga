@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::{
-    act, clip, in_texts, is_denied_text, next_line, words, Act, By, Detail, Entry, FileChange,
-    FoundIn, Page, Record, Text, What, ENTRIES, KEPT_DAYS, NOT_THERE, PIECE, SHORT,
+    act, clip, in_texts, is_denied_text, next_line, words, Act, After, By, Detail, Entry,
+    FileChange, FoundIn, Page, Part, Record, Text, What, ENTRIES, KEPT_DAYS, NOT_THERE, PIECE,
+    SHORT,
 };
 
 /// Nothing of these is a step: the queue and what the engine offers.
@@ -249,6 +250,7 @@ fn what(e: &Event) -> Option<What> {
         "turn_ended" => What::Ended {
             reason: line("reason"),
             text: line("error"),
+            cost: e.of["cost_total_usd"].as_f64(),
         },
         "user_message" => {
             let (text, files) = e.written();
@@ -258,11 +260,10 @@ fn what(e: &Event) -> Option<What> {
                 by: by(&e.of["from"]),
             }
         }
-        // What an agent of its own says is that one's.
-        "agent_message_chunk" if parent.is_some() => return None,
         "agent_message_chunk" => What::Piece {
             text: clip(e.said(), SHORT),
             message: e.of["messageId"].as_str().map(|m| clip(m, 200)),
+            parent,
         },
         "tool_call" => {
             let name = e.of["_meta"]["ikenga"]["toolName"]
@@ -310,6 +311,7 @@ fn what(e: &Event) -> Option<What> {
                 removed: 0,
                 files: 0,
                 why: super::why(&said, exit),
+                agent: None,
             }
         }
         // More of what it was given, for one that began without.
@@ -400,6 +402,8 @@ pub(super) fn page_of(path: &Path, from: u64, piece: u64) -> Result<Page, String
         begins_later: false,
         kept_days: KEPT_DAYS,
         epoch: None,
+        model: None,
+        cost: None,
     };
     let Some(log) = look(path)? else {
         return Ok(page);
@@ -408,8 +412,11 @@ pub(super) fn page_of(path: &Path, from: u64, piece: u64) -> Result<Page, String
     page.restarted = from > log.size || (from > 0 && !log.record.has_line_at(from));
     let from = if page.restarted { 0 } else { from };
     let begin = from.max(log.first);
-    let entries = &mut page.entries;
+    let (entries, model) = (&mut page.entries, &mut page.model);
     page.next = through(&log, begin, |off, e| {
+        if let Some(name) = e.of["model"].as_str().filter(|_| e.parent().is_none()) {
+            *model = Some(clip(name, 120));
+        }
         if let Some(what) = what(&e) {
             let at = e.at;
             entries.push(Entry {
@@ -426,20 +433,18 @@ pub(super) fn page_of(path: &Path, from: u64, piece: u64) -> Result<Page, String
     Ok(page)
 }
 
-/// Whether what is said goes on after this: see `Entries` in `src/shell/replay/model.ts`, which
-/// puts the pieces together by the same rule.
-fn stands_between(what: &What) -> bool {
-    !matches!(
-        what,
+/// Whether this ends a message that `speaker` was saying: an agent, by the call that began it, or
+/// the conversation's own engine. See `Entries` in `src/shell/replay/model.ts`, which puts the
+/// pieces together by the same rule.
+fn ends(what: &What, speaker: Option<&str>) -> bool {
+    match what {
         What::Result { .. }
-            | What::Given { .. }
-            | What::Answered { .. }
-            | What::Back { .. }
-            | What::Call {
-                parent: Some(_),
-                ..
-            }
-    )
+        | What::Given { .. }
+        | What::Answered { .. }
+        | What::Back { .. } => false,
+        What::Call { parent, .. } | What::Piece { parent, .. } => parent.as_deref() == speaker,
+        _ => speaker.is_none(),
+    }
 }
 
 /// The step at `off`. `result`: where the last of it is, if that is known. `from`: where in its
@@ -464,12 +469,16 @@ pub fn detail(path: &Path, off: u64, result: Option<u64>, from: usize) -> Result
         }
         "agent_message_chunk" => {
             let (mut text, message) = (String::new(), e.of["messageId"].clone());
+            let speaker = e.parent().map(String::from);
+            let speaker = speaker.as_deref();
             through(&log, off, |_, e| match what(&e) {
-                Some(What::Piece { .. }) if e.of["messageId"] == message => {
+                Some(What::Piece { .. })
+                    if e.of["messageId"] == message && e.parent() == speaker =>
+                {
                     text.push_str(e.said());
                     true
                 }
-                Some(other) => !stands_between(&other),
+                Some(other) => !ends(&other, speaker),
                 None => true,
             })?;
             out.text = Text::new(text.trim(), from);
@@ -567,6 +576,53 @@ fn call(
     Ok(())
 }
 
+/// The host cuts each text to this, and doesn't always say so.
+const CUT: usize = crate::server::shared::session_host::claude::MAX_FIELD_BYTES - 4;
+
+/// The files as the edit at `off` left them. Of a file that was there before, the log has only
+/// what changed. A text that may have been cut isn't given out as all of a file.
+pub fn after(path: &Path, off: u64) -> Result<Vec<After>, String> {
+    let log = look(path)?.ok_or("This conversation's log isn't there any more.")?;
+    if off < log.first || !log.record.has_line_at(off) {
+        return Err("This conversation's log is another now.".into());
+    }
+    let mut files = Vec::new();
+    let mut id = None;
+    // As `call` does: an engine can name the change after the call.
+    through(&log, off, |at, e| {
+        if id.is_none() && e.kind() != "tool_call" {
+            return false;
+        }
+        if id.get_or_insert_with(|| e.call().to_string()).as_str() == e.call() {
+            let named: Vec<After> = e.diffs().map(left).collect();
+            if !named.is_empty() {
+                files = named;
+            }
+            if e.is_over() {
+                return false;
+            }
+        }
+        at - off < PIECE
+    })?;
+    Ok(files)
+}
+
+fn left(d: &Value) -> After {
+    let text = |f: &str| d[f].as_str().map(String::from);
+    let (was, is) = (text("oldText"), text("newText").unwrap_or_default());
+    let cut = is.len() >= CUT || was.as_ref().is_some_and(|w| w.len() >= CUT);
+    let mut after = After {
+        path: text("path").unwrap_or_default(),
+        ..After::default()
+    };
+    match was {
+        _ if cut => {}
+        None => after.whole = Some(is),
+        Some(was) => after.parts.push(Part { was, is }),
+    }
+    after
+}
+
 fn target_whole(input: &Value) -> String {
     match &input["command"] {
         Value::Array(all) => all
@@ -604,27 +660,35 @@ pub fn search(path: &Path, text: &str, from: u64) -> Result<FoundIn, String> {
     }
     let has = |t: &str| t.to_lowercase().contains(&text);
     let begin = from.max(log.first);
-    // The message that goes on: which, where it begins and what of it there is.
-    let mut piece: Option<(Value, u64, String)> = None;
+    // The message that goes on, of each that speaks: which, where it begins and what of it there
+    // is.
+    type Said = (Value, u64, String);
+    let mut open: Vec<(Option<String>, Said)> = Vec::new();
     let lines = &mut found.lines;
     // Once for each message, when all of it is there: it can have tens of thousands of pieces.
-    let whole = |piece: Option<(Value, u64, String)>, lines: &mut Vec<u64>| {
-        lines.extend(piece.filter(|(_, _, said)| has(said)).map(|(_, at, _)| at));
+    let whole = |(_, at, said): Said, lines: &mut Vec<u64>| {
+        if has(&said) {
+            lines.push(at);
+        }
     };
     found.next = through(&log, begin, |off, e| {
         let what = what(&e);
-        if let Some(What::Piece { .. }) = what {
+        if let Some(What::Piece { parent, .. }) = &what {
             let message = &e.of["messageId"];
-            match &mut piece {
-                Some((of, _, said)) if of == message => said.push_str(e.said()),
-                _ => {
+            match open.iter_mut().find(|(speaker, _)| speaker == parent) {
+                Some((_, (of, _, said))) if of == message => said.push_str(e.said()),
+                Some((_, last)) => {
                     let new = (message.clone(), off, e.said().to_string());
-                    whole(piece.replace(new), lines);
+                    whole(std::mem::replace(last, new), lines);
+                }
+                None => {
+                    let new = (message.clone(), off, e.said().to_string());
+                    open.push((parent.clone(), new));
                 }
             }
-        } else {
-            if what.as_ref().is_some_and(stands_between) {
-                whole(piece.take(), lines);
+        } else if let Some(what) = &what {
+            while let Some(i) = open.iter().position(|(s, _)| ends(what, s.as_deref())) {
+                whole(open.swap_remove(i).1, lines);
             }
             let of = [
                 "content",
@@ -634,14 +698,15 @@ pub fn search(path: &Path, text: &str, from: u64) -> Result<FoundIn, String> {
                 "message",
                 "error",
             ];
-            let inside = e.parent().is_some();
-            if !inside && what.is_some() && of.iter().any(|f| in_texts(&e.of[*f], &has)) {
+            if of.iter().any(|f| in_texts(&e.of[*f], &has)) {
                 lines.push(off);
             }
         }
         off - begin < PIECE
     })?;
-    whole(piece, lines);
+    for (_, said) in open {
+        whole(said, lines);
+    }
     lines.sort_unstable();
     found.size = found.size.max(found.next);
     Ok(found)

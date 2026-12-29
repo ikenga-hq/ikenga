@@ -124,7 +124,7 @@ it('doesn’t start WSL again by itself when that failed', async () => {
 	const { result } = renderHook(() => useReplay(recordOf('s', wsl), true));
 	await waitFor(() => expect(result.current.status).toBe('slow'));
 	await act(() => vi.advanceTimersByTimeAsync(20_000));
-	expect(m.page.mock.calls).toEqual([['s', 0, wsl]]);
+	expect(m.page.mock.calls).toEqual([['s', 0, wsl, null]]);
 	m.page.mockResolvedValue(page({ entries: [said(0)], next: 9, size: 9 }));
 	act(() => result.current.retry());
 	expect(result.current.reading).toBe(0);

@@ -250,14 +250,19 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("claude_asset_pin", req!(owner[Settings])),
     ("claude_asset_unpin", req!(owner[Settings])),
     // ── transcripts (a share is confined to the project's cwd) ──
-    ("claude_list_sessions", req!(shared[Sessions])),
     ("claude_read_jsonl", req!(shared[Sessions])),
-    ("claude_session_list", req!(shared[Sessions])),
     // Everything a session did, with what its commands printed: never in a share.
     ("conversation_replay_page", req!(owner[Sessions])),
+    ("conversation_replay_after", req!(owner[Sessions])),
     ("conversation_replay_step", req!(owner[Sessions])),
     ("conversation_replay_search", req!(owner[Sessions])),
     ("session_replay_page", req!(owner[Sessions])),
+    ("past_sessions_look_in_wsl", req!(owner[Sessions])),
+    ("past_sessions_page", req!(owner[Sessions])),
+    ("past_sessions_wsl", req!(owner[Sessions])),
+    ("past_session_touched", req!(owner[Sessions])),
+    ("session_replay_after", req!(owner[Sessions])),
+    ("session_replay_cost", req!(owner[Sessions])),
     ("session_replay_step", req!(owner[Sessions])),
     ("session_replay_search", req!(owner[Sessions])),
     // ── Ngwa vault ──

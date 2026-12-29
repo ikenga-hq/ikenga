@@ -6171,15 +6171,17 @@ export type ReplayEntry = ReplayAt &
 				removed: number;
 				files: number;
 				why: string;
+				/** The agent that was at work, by what Claude Code calls it. */
+				agent?: string;
 		  }
 		| { kind: 'mark'; what: 'compacted' | 'interrupted' | 'task' }
 		| { kind: 'other'; name: string }
 		// From here on only in the log of a conversation.
 		| { kind: 'turn'; mode: string | null }
-		| { kind: 'ended'; reason: string; text: string }
+		| { kind: 'ended'; reason: string; text: string; cost?: number }
 		| { kind: 'wrote'; text: string; files: number; by: ReplayBy | null }
 		/** Those of one message follow each other. */
-		| { kind: 'piece'; text: string; message: string | null }
+		| { kind: 'piece'; text: string; message: string | null; parent?: string }
 		| {
 				kind: 'call';
 				id: string;
@@ -6222,7 +6224,9 @@ export interface ReplayPage {
 		| 'noWsl'
 		| 'noDistro'
 		| 'slow'
-		| 'wslFailed';
+		| 'wslFailed'
+		/** The session's is there, but none of this agent. */
+		| 'noAgent';
 	entries: ReplayEntry[];
 	next: number;
 	size: number;
@@ -6232,6 +6236,10 @@ export interface ReplayPage {
 	keptDays: number;
 	/** Which log it is, for a conversation. */
 	epoch?: string;
+	/** What was last at work in this piece, by its own name. */
+	model?: string;
+	/** What all of it had cost by then, if Claude noted that in this piece. */
+	cost?: number;
 }
 
 /** A piece of a text, and how long all of it is. */
@@ -6270,31 +6278,114 @@ export interface ReplayInWsl {
 	record: string;
 }
 
+/** An agent that the session had at work, by the call that began it. */
+export interface ReplayAgent {
+	call: string;
+	/** What Claude Code calls it, once it has said so. */
+	id: string | null;
+}
+
 /** The next entries of a session's record. A long one comes in pieces, up to `size`. */
-export const sessionReplayPage = (sessionId: string, from: number, wsl: ReplayInWsl | null = null) =>
-	invoke<ReplayPage>('session_replay_page', { sessionId, from, wsl });
+export const sessionReplayPage = (
+	sessionId: string,
+	from: number,
+	wsl: ReplayInWsl | null = null,
+	agent: ReplayAgent | null = null
+) => invoke<ReplayPage>('session_replay_page', { sessionId, from, wsl, agent });
 
 /** One step, with what came of it at `result`. `from`: where in its long text to begin. */
 export const sessionReplayStep = (
 	sessionId: string,
 	step: { off: number; part: number; result: number | null },
 	from = 0,
-	wsl: ReplayInWsl | null = null
-) => invoke<ReplayDetail>('session_replay_step', { sessionId, ...step, from, wsl });
+	wsl: ReplayInWsl | null = null,
+	agent: ReplayAgent | null = null
+) => invoke<ReplayDetail>('session_replay_step', { sessionId, ...step, from, wsl, agent });
+
+/** A file as an edit left it. */
+export interface ReplayAfter {
+	path: string;
+	/** All of it, if that is known. */
+	whole: string | null;
+	/** Else what was changed. The places of one patch can be joined in one of these. */
+	parts: { was: string; is: string }[];
+}
+
+/** What a session in a terminal has cost so far, in dollars. `null`: not known. */
+export const sessionReplayCost = (sessionId: string) =>
+	invoke<number | null>('session_replay_cost', { sessionId });
+
+/** The files as an edit left them. The files themselves aren't looked at. */
+export const sessionReplayAfter = (
+	sessionId: string,
+	step: { off: number; part: number; result: number },
+	wsl: ReplayInWsl | null = null,
+	agent: ReplayAgent | null = null
+) => invoke<ReplayAfter[]>('session_replay_after', { sessionId, ...step, wsl, agent });
 
 /** The lines of the record in which `text` stands, piece by piece. */
 export const sessionReplaySearch = (
 	sessionId: string,
 	text: string,
 	from: number,
-	wsl: ReplayInWsl | null = null
+	wsl: ReplayInWsl | null = null,
+	agent: ReplayAgent | null = null
 ) =>
 	invoke<{ lines: number[]; next: number; size: number }>('session_replay_search', {
 		sessionId,
 		text,
 		from,
 		wsl,
+		agent,
 	});
+
+/** A session of Claude that Claude Code keeps a record of, whoever began it. */
+export interface PastSession {
+	session: string;
+	/** A title or how it began. `null`: only a hook told of it. */
+	name: string | null;
+	/** As the system spells it on which Claude ran. */
+	folder: string | null;
+	/** `null`: that wasn't asked, as it is in WSL or on another computer. */
+	there: boolean | null;
+	/** The folder is on another computer. */
+	away: boolean;
+	began: string | null;
+	ended: string | null;
+	/** ms: when something was last written to the record, as far as that is known. */
+	touched: number | null;
+	model: string | null;
+	cost: number | null;
+	wsl: ReplayInWsl | null;
+}
+
+export interface PastSessionsPage {
+	list: number;
+	/** It is another list than was asked for: what came before isn't of it. */
+	restarted: boolean;
+	rows: PastSession[];
+	next: number;
+	total: number;
+	keptDays: number;
+}
+
+/** The next piece of the list, newest first. Without `list` it is made anew. */
+export const pastSessionsPage = (list: number | null, from: number) =>
+	invoke<PastSessionsPage>('past_sessions_page', { list, from });
+
+/** The WSL distributions there are. Asking starts none. */
+export const pastSessionsWsl = () =>
+	invoke<{ running: string[]; asleep: string[] }>('past_sessions_wsl');
+
+/** Look for sessions in one of them, which starts it if it doesn't run. `true`: the list is another
+ *  now. */
+export const pastSessionsLookInWsl = (distro: string) =>
+	invoke<boolean>('past_sessions_look_in_wsl', { distro });
+
+/** When something was last written to a session's record, in ms. In WSL what was last heard of it:
+ *  this starts nothing. */
+export const pastSessionTouched = (sessionId: string, wsl: ReplayInWsl | null) =>
+	invoke<number | null>('past_session_touched', { sessionId, wsl });
 
 /** The same for a conversation, from Ikenga's own log. */
 export const conversationReplayPage = (sessionId: string, from: number) =>
@@ -6311,6 +6402,9 @@ export const conversationReplayStep = (
 		result: step.result,
 		from,
 	});
+
+export const conversationReplayAfter = (sessionId: string, off: number) =>
+	invoke<ReplayAfter[]>('conversation_replay_after', { sessionId, off });
 
 export const conversationReplaySearch = (sessionId: string, text: string, from: number) =>
 	invoke<{ lines: number[]; next: number; size: number }>('conversation_replay_search', {

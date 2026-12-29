@@ -29,6 +29,7 @@ import { canPopOut } from '@/lib/window/window-two';
 import { useSeatRoster } from '@/shell/companion/seat-roster';
 import { popOutTerminal, terminalToastName } from '@/shell/companion/seat-menu';
 import { ContinueHere } from '@/shell/conversations/continue-here';
+import { openFileBeside } from '@/shell/conversations/open';
 import { CostHud } from '@/terminal/cost-hud';
 import { GitLedger } from '@/terminal/git-ledger';
 import { PermissionInbox } from '@/terminal/permission-inbox';
@@ -43,6 +44,7 @@ import { LostConnection, ViewOnlyBar } from '@/terminal/terminal-link';
 import { nameInWords } from '@/terminal/terminal-over';
 import { ToolCallFeed } from '@/terminal/tool-call-feed';
 import { currentShare } from '@/lib/transport';
+import { closeReplay, openReplay, useReplayOpen } from '@/shell/replay/kept';
 import { Replay } from '@/shell/replay/replay';
 import { replayOf } from '@/shell/replay/of-tab';
 import { WslHealthBanner } from '@/shell/wsl-health/wsl-health-banner';
@@ -83,15 +85,15 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 	const [sidePaneMode, setSidePaneMode] = useState<'none' | 'feed' | 'ledger' | 'permissions'>(
 		'none'
 	);
-	const [replaying, setReplaying] = useState(false);
+	const replaying = useReplayOpen(`terminal ${sessionId}`);
 	const replay = currentShare() === null ? replayOf(tab) : null;
 	const running = tab?.status === 'running';
 	useEffect(() => {
 		if (running) void askSessionPlace(sessionId);
 	}, [running, sessionId]);
 	const replayButton = useRef<HTMLButtonElement>(null);
-	const closeReplay = () => {
-		setReplaying(false);
+	const leaveReplay = () => {
+		closeReplay(`terminal ${sessionId}`);
 		// A running terminal takes the focus itself.
 		requestAnimationFrame(() => {
 			if (document.activeElement === document.body) replayButton.current?.focus();
@@ -203,11 +205,12 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 						<Replay
 							{...replay}
 							name={seatName ? `@${seatName}` : (tab?.title ?? 'Claude')}
-							onTerminal={closeReplay}
+							back={{ label: 'Terminal', go: leaveReplay }}
+							onOpenFile={(path) => openFileBeside(usePaneStore.getState().focusedId, path)}
 							onResume={
 								tab?.status === 'exited' && canResumeTab(tab)
 									? () => {
-											closeReplay();
+											leaveReplay();
 											useTerminalStore.getState().resumeConversation(sessionId);
 										}
 									: undefined
@@ -222,7 +225,7 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 					{replay && (
 						<IconButton
 							ref={replayButton}
-							onClick={() => setReplaying(true)}
+							onClick={() => openReplay(`terminal ${sessionId}`)}
 							title="Replay: what Claude did, step by step"
 							aria-label="Replay"
 						>

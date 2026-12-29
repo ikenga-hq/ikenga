@@ -4,6 +4,7 @@ import {
 	FolderKanban,
 	FolderOpen,
 	Globe,
+	History,
 	Layers,
 	LogOut,
 	type LucideIcon,
@@ -24,6 +25,8 @@ import { useCommands } from '@/lib/keymap/dispatcher';
 import { labelFor } from '@/lib/keymap/registry';
 import { eventMatchesCombo, isMacPlatform } from '@/lib/keymap/platform';
 import { findLeaf } from '@/lib/panes/pane-reducer';
+import { currentShare } from '@/lib/transport';
+import { PAST_SESSIONS } from '@/shell/past-sessions/store';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import type { PaneNode, PaneView } from '@/lib/panes/types';
 import { fuzzyMatchSection, slugifySectionId, usePinsStore } from '@/lib/shell/pins-store';
@@ -260,6 +263,13 @@ export function CommandPalette({ open, mode, onOpenChange }: CommandPaletteProps
 												label="New Claude Terminal"
 												shortcut={labelFor('pane.new-claude-terminal')}
 											/>
+											{!currentShare() && (
+												<PaletteItem
+													onSelect={() => addToFocused(() => PAST_SESSIONS)}
+													Icon={History}
+													label="Past sessions"
+												/>
+											)}
 											<PaletteItem
 												onSelect={() => go('/projects/new-artifact')}
 												Icon={Sparkles}

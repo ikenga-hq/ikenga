@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
 	ChevronDown,
 	ChevronRight,
+	History,
 	LayoutGrid,
 	Plus,
 	ShieldOff,
@@ -32,6 +33,7 @@ import {
 	useConversations,
 	useConversationsEnabled,
 } from '@/shell/conversations/store';
+import { openPastSessions } from '@/shell/past-sessions/store';
 import { boardIsShowing, openBoard } from '@/shell/chi-board/board-store';
 import type { ExplorerSectionContext } from '../section-registry';
 import { SectionErrorRow } from '../section-error-row';
@@ -333,7 +335,29 @@ function SessionLine({ item, gone }: { item: SessionItem; gone: boolean }) {
 	);
 }
 
-export function SessionsSection({ projectId }: ExplorerSectionContext) {
+/** This project's sessions, and the way to those that are over and have no tab any more. */
+export function SessionsSection(ctx: ExplorerSectionContext) {
+	return (
+		<>
+			<ProjectSessions {...ctx} />
+			{/* The owner's alone, as Replay is. */}
+			{!currentShare() && (
+				<ListRow
+					size="sm"
+					onActivate={openPastSessions}
+					className="mb-1 gap-2 px-2.5 py-[5px] text-[13px]"
+				>
+					<span aria-hidden className="flex w-3 shrink-0 justify-center">
+						<History className="size-3" />
+					</span>
+					<span className="flex-1 truncate">Past sessions</span>
+				</ListRow>
+			)}
+		</>
+	);
+}
+
+function ProjectSessions({ projectId }: ExplorerSectionContext) {
 	const { own, loose } = useProjectConversations(projectId);
 	const { error: listError, loaded } = useConversations();
 	const { mine, elsewhere } = useProjectSessions(projectId);

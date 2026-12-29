@@ -11,7 +11,7 @@
 // (rail ⌘3; its key's context menu opens Installed / Store / Health); it
 // isn't a concern of this menu.
 
-import { Activity, CheckSquare, Clock, FileDiff, FileText, Home } from 'lucide-react';
+import { Activity, CheckSquare, Clock, FileDiff, FileText, History, Home } from 'lucide-react';
 
 export interface NavItem {
 	to: string;
@@ -36,6 +36,7 @@ export const NAV_GROUPS: NavGroup[] = [
 		label: 'Project',
 		items: [
 			{ to: '/changes', label: 'Changes', Icon: FileDiff },
+			{ to: '/past-sessions', label: 'Past sessions', Icon: History },
 			{ to: '/scratchpads', label: 'Scratchpads', Icon: FileText },
 			{ to: '/todos', label: 'To-dos', Icon: CheckSquare },
 		],

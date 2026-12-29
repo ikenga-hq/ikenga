@@ -245,6 +245,16 @@ pub async fn conversation_replay_step(
 }
 
 #[tauri::command]
+pub async fn conversation_replay_after(
+    host: Host<'_>,
+    session_id: String,
+    off: u64,
+) -> Result<Vec<replay::After>, String> {
+    let after = move |log: &Path| replay::conversation::after(log, off);
+    replay_in(&host, &session_id, after).await
+}
+
+#[tauri::command]
 pub async fn conversation_replay_search(
     host: Host<'_>,
     session_id: String,
