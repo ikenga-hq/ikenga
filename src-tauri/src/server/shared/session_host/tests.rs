@@ -2206,6 +2206,69 @@ async fn a_restart_between_the_switch_and_the_message_loses_nothing() {
     assert!(b.told()[3].contains("heron") && !b.told()[3].contains("walrus"));
 }
 
+/// The usual model is for where none is chosen. A conversation that goes to
+/// another engine and back, or is opened again, goes on with its own.
+#[tokio::test]
+async fn a_switched_conversation_keeps_its_model_whatever_is_usual() {
+    let b = Bench::new();
+    let usual = |model: &str| {
+        let file = crate::server::shared::settings::scope::personal_path(&b.work);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            file,
+            json!({ "engines": { "claudeModel": model } }).to_string(),
+        )
+        .unwrap();
+    };
+    let full = |alias: &str| {
+        let known = crate::server::shared::model_catalog::find_model(alias);
+        known.unwrap().id.clone()
+    };
+    let (opus, sonnet) = (full("opus"), full("sonnet"));
+    let started = |model: &str| {
+        let start = b.lines("starts").pop().unwrap();
+        assert!(start.contains(&format!("--model {model}")), "{start}");
+    };
+    usual("opus");
+    let host = with_second(b.host(quick()));
+    let mut new = new_session();
+    new.engine_id = "codex".into();
+    let s = host.create(new).await.unwrap();
+    let id = s.id.clone();
+    let model = |s: &SessionHandle| s.status.borrow().session.model.clone();
+    assert_eq!(model(&s), None, "that is for Claude alone");
+    says(&s, "a", "Look at the walrus").await;
+    // The first time that Claude has it, and nobody named a model.
+    switch(&s, "claude-code").await;
+    assert_eq!(model(&s), Some(opus));
+    says(&s, "b", "And the heron").await;
+
+    let to = Some(sonnet.as_str());
+    s.set_model(&sonnet).await.unwrap();
+    says(&s, "c", "And the otter").await;
+    usual("haiku");
+    switch(&s, "codex").await;
+    assert_eq!(model(&s), None);
+    says(&s, "d", "And the newt").await;
+    host.shutdown().await;
+    drop((s, host));
+
+    let host = with_second(b.host(quick()));
+    let s = host.get(&id).await.unwrap();
+    switch(&s, "claude-code").await;
+    assert_eq!(model(&s).as_deref(), to);
+    says(&s, "e", "And the badger").await;
+    started(&sonnet);
+    host.shutdown().await;
+    drop((s, host));
+
+    let host = with_second(b.host(quick()));
+    let s = host.get(&id).await.unwrap();
+    assert_eq!(model(&s).as_deref(), to);
+    says(&s, "f", "And the mole").await;
+    started(&sonnet);
+}
+
 /// What Claude keeps from before the switch is this conversation's, so it is no
 /// session of its own in the lists, unless somebody goes on with it elsewhere.
 #[tokio::test]

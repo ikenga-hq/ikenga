@@ -358,7 +358,7 @@ The path stays `/ws/chat/:id`. The current messages are replaced outright, becau
 | `cancel` | | `dispatch` |
 | `answer_question` | `request_id`, `answers` | `dispatch` |
 | `set_model` | `model` | `dispatch` |
-| `switch_engine` | `engine`, `model?` (without: its default) | `dispatch` |
+| `switch_engine` | `engine`, `model?` (without: its default; for Claude the model it had in this conversation, else the usual one, §5.5) | `dispatch` |
 | `set_mode` | `mode` | `approve` |
 
 `client_id` makes a retry safe: a phone that reconnects and resends gets the first result, not a second turn.

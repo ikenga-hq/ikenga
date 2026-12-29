@@ -14,6 +14,7 @@ use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
+use super::claude_start;
 use super::driver::{
     Driver, DriverCaps, DriverEvent, EventSink, LiveEngine, StartSpec, TerminalStart, TurnEnd,
 };
@@ -2043,6 +2044,13 @@ impl Session {
                 format!("Wait until {left} has finished, or stop it first."),
             ));
         }
+        // Where none is named, Claude goes on with the one it had in this
+        // conversation, or begins with the person's usual one.
+        let model = match self.engines.kept.get(&engine) {
+            _ if model.is_some() || engine != "claude-code" => model,
+            Some(before) => before.model.clone(),
+            None => claude_start::model(&self.shared.env),
+        };
         // At no point are there two.
         self.stop_engine(false).await;
         self.flush();
@@ -2060,6 +2068,7 @@ impl Session {
             external_id,
             cost_usd: self.engine_cost,
             established: self.established,
+            model: self.row.model.clone(),
         };
         let previous = json!({
             "engine": self.row.engine_id, "name": left, "model": self.row.model,

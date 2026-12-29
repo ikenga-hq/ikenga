@@ -69,7 +69,7 @@ pub struct Scan {
 }
 
 /// Who has had the conversation. All of it empty until the first switch
-/// (docs/chat/spec.md §5.5).
+/// (docs/chat/spec.md §5.6).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Engines {
     /// Who has it since the last switch: engine and model.
@@ -96,6 +96,7 @@ pub struct Kept {
     /// Its running total.
     pub cost_usd: Option<f64>,
     pub established: bool,
+    pub model: Option<String>,
 }
 
 impl Engines {
