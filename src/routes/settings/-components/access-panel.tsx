@@ -26,10 +26,12 @@ import {
 export interface Opened {
 	row: AccessRow;
 	service: AccessService;
+	/** The square it was opened from, which gets the focus back. */
+	from: HTMLElement;
 }
 
 export function AccessPanel({
-	opened: { row, service },
+	opened: { row, service, from },
 	last,
 	locked,
 	names,
@@ -45,7 +47,14 @@ export function AccessPanel({
 	const value = can(row, service);
 	return (
 		<Dialog open onOpenChange={(open) => !open && onClose()}>
-			<DialogContent className={DIALOG} data-state="access-panel" data-can={value}>
+			<DialogContent
+				className={DIALOG}
+				data-access-panel={value}
+				onCloseAutoFocus={(e) => {
+					e.preventDefault();
+					from.focus();
+				}}
+			>
 				<DialogHead title={`${row.name} and ${service.name}`}>
 					{CAN_WORDS[value]}
 					{value === 'can' &&

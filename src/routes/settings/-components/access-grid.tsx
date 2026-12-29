@@ -133,7 +133,7 @@ function Grid({ view, onOpen }: { view: AccessView; onOpen: (o: Opened) => void 
 											data-can={value}
 											tabIndex={here.row === r && here.col === c ? 0 : -1}
 											onFocus={() => setAt({ row: r, col: c })}
-											onClick={() => onOpen({ row, service })}
+											onClick={(e) => onOpen({ row, service, from: e.currentTarget })}
 											aria-label={label(row, service, value)}
 											className={SQUARE}
 										>
@@ -170,7 +170,7 @@ function ByService({ view, onOpen }: { view: AccessView; onOpen: (o: Opened) => 
 									<li key={row.id}>
 										<button
 											type="button"
-											onClick={() => onOpen({ row, service })}
+											onClick={(e) => onOpen({ row, service, from: e.currentTarget })}
 											className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2 text-left text-[13px] outline-none hover:bg-[var(--bg-raised)]"
 										>
 											<span className="min-w-0">
