@@ -83,6 +83,7 @@ import { Route as SettingsProfileRouteImport } from './routes/settings/profile'
 import { Route as SettingsProjectsRouteImport } from './routes/settings/projects'
 import { Route as SettingsSecretsRouteImport } from './routes/settings/secrets'
 import { Route as SettingsServicesRouteImport } from './routes/settings/services'
+import { Route as SettingsSpendingRouteImport } from './routes/settings/spending'
 import { Route as SettingsStorageRouteImport } from './routes/settings/storage'
 import { Route as SettingsTerminalRouteImport } from './routes/settings/terminal'
 import { Route as SettingsWorkspaceRouteImport } from './routes/settings/workspace'
@@ -462,6 +463,11 @@ const SettingsServicesRoute = SettingsServicesRouteImport.update({
   path: '/services',
   getParentRoute: () => SettingsRouteRoute,
 } as any)
+const SettingsSpendingRoute = SettingsSpendingRouteImport.update({
+  id: '/spending',
+  path: '/spending',
+  getParentRoute: () => SettingsRouteRoute,
+} as any)
 const SettingsStorageRoute = SettingsStorageRouteImport.update({
   id: '/storage',
   path: '/storage',
@@ -572,6 +578,7 @@ export interface FileRoutesByFullPath {
   '/settings/projects': typeof SettingsProjectsRoute
   '/settings/secrets': typeof SettingsSecretsRoute
   '/settings/services': typeof SettingsServicesRoute
+  '/settings/spending': typeof SettingsSpendingRoute
   '/settings/storage': typeof SettingsStorageRoute
   '/settings/terminal': typeof SettingsTerminalRoute
   '/settings/workspace': typeof SettingsWorkspaceRoute
@@ -653,6 +660,7 @@ export interface FileRoutesByTo {
   '/settings/projects': typeof SettingsProjectsRoute
   '/settings/secrets': typeof SettingsSecretsRoute
   '/settings/services': typeof SettingsServicesRoute
+  '/settings/spending': typeof SettingsSpendingRoute
   '/settings/storage': typeof SettingsStorageRoute
   '/settings/terminal': typeof SettingsTerminalRoute
   '/settings/workspace': typeof SettingsWorkspaceRoute
@@ -738,6 +746,7 @@ export interface FileRoutesById {
   '/settings/projects': typeof SettingsProjectsRoute
   '/settings/secrets': typeof SettingsSecretsRoute
   '/settings/services': typeof SettingsServicesRoute
+  '/settings/spending': typeof SettingsSpendingRoute
   '/settings/storage': typeof SettingsStorageRoute
   '/settings/terminal': typeof SettingsTerminalRoute
   '/settings/workspace': typeof SettingsWorkspaceRoute
@@ -824,6 +833,7 @@ export interface FileRouteTypes {
     | '/settings/projects'
     | '/settings/secrets'
     | '/settings/services'
+    | '/settings/spending'
     | '/settings/storage'
     | '/settings/terminal'
     | '/settings/workspace'
@@ -905,6 +915,7 @@ export interface FileRouteTypes {
     | '/settings/projects'
     | '/settings/secrets'
     | '/settings/services'
+    | '/settings/spending'
     | '/settings/storage'
     | '/settings/terminal'
     | '/settings/workspace'
@@ -989,6 +1000,7 @@ export interface FileRouteTypes {
     | '/settings/projects'
     | '/settings/secrets'
     | '/settings/services'
+    | '/settings/spending'
     | '/settings/storage'
     | '/settings/terminal'
     | '/settings/workspace'
@@ -1569,6 +1581,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsServicesRouteImport
       parentRoute: typeof SettingsRouteRoute
     }
+    '/settings/spending': {
+      id: '/settings/spending'
+      path: '/spending'
+      fullPath: '/settings/spending'
+      preLoaderRoute: typeof SettingsSpendingRouteImport
+      parentRoute: typeof SettingsRouteRoute
+    }
     '/settings/storage': {
       id: '/settings/storage'
       path: '/storage'
@@ -1702,6 +1721,7 @@ interface SettingsRouteRouteChildren {
   SettingsProjectsRoute: typeof SettingsProjectsRoute
   SettingsSecretsRoute: typeof SettingsSecretsRoute
   SettingsServicesRoute: typeof SettingsServicesRoute
+  SettingsSpendingRoute: typeof SettingsSpendingRoute
   SettingsStorageRoute: typeof SettingsStorageRoute
   SettingsTerminalRoute: typeof SettingsTerminalRoute
   SettingsWorkspaceRoute: typeof SettingsWorkspaceRoute
@@ -1736,6 +1756,7 @@ const SettingsRouteRouteChildren: SettingsRouteRouteChildren = {
   SettingsProjectsRoute: SettingsProjectsRoute,
   SettingsSecretsRoute: SettingsSecretsRoute,
   SettingsServicesRoute: SettingsServicesRoute,
+  SettingsSpendingRoute: SettingsSpendingRoute,
   SettingsStorageRoute: SettingsStorageRoute,
   SettingsTerminalRoute: SettingsTerminalRoute,
   SettingsWorkspaceRoute: SettingsWorkspaceRoute,
