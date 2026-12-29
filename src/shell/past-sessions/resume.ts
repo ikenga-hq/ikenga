@@ -89,8 +89,8 @@ export function resumePast(item: Item, record: PastSession): void {
 	if (whyNot(item, record) !== null) return;
 	const id = makeTerminalId();
 	const wrap: AgentWrapOpts = {
+		// No role, so no model is named: Claude goes on with the one the session had.
 		engine: 'claude',
-		role: 'pane',
 		terminalId: id,
 		resumeSessionId: null,
 		// As it is spelled inside, so WSL needs no other name for it.

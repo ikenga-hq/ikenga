@@ -201,6 +201,8 @@ test('resuming one starts Claude in its folder, and only on a click', async ({ p
 	const args = JSON.stringify(spawn?.args);
 	expect(args).toContain(`--resume' '${id(2)}`.replace(/'/g, "'"));
 	expect(args).toContain(`${ROOT}/apps/site`);
+	// It goes on with its own model.
+	expect(args).not.toContain('--model');
 });
 
 test('one that may be open in another program is asked about first', async ({ page }, info) => {
