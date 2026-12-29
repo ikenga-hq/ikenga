@@ -25,6 +25,7 @@ export const RPC_REQUIREMENTS: Readonly<Record<string, ArmRequirement>> = {
 	access_member_restore: { caps: [], class: 'access' },
 	access_member_set_role: { caps: [], class: 'access' },
 	access_members_list: { caps: [], class: 'access' },
+	access_overview: { caps: [], class: 'access' },
 	access_pair_begin: { caps: [], class: 'access' },
 	access_pair_cancel: { caps: [], class: 'access' },
 	access_pair_decide: { caps: [], class: 'access' },

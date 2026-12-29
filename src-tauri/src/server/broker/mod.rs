@@ -475,15 +475,17 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
         .idle_timeout_secs
         .map(Duration::from_secs)
         .unwrap_or(children::DEFAULT_IDLE_TIMEOUT);
+    let account_secrets_dir =
+        crate::executor::t1_account_env::dir_or_default(account_secrets_dir.as_deref());
+    let started = Arc::new(children::StartKeys::default());
     let launcher = Arc::new(T1Launcher {
         executor,
         exe: child_exe()?,
         root: root.clone(),
         pkgs_dir: config.pkgs_dir.clone(),
         idle_timeout,
-        account_secrets_dir: crate::executor::t1_account_env::dir_or_default(
-            account_secrets_dir.as_deref(),
-        ),
+        account_secrets_dir: account_secrets_dir.clone(),
+        started: started.clone(),
     });
     let mut broker_state = BrokerState::new(pool.clone(), verifier, launcher)?;
     // G-ACCESS R-3 / R-4 / R-5: the device-grant resolver, authorize_rpc, the
@@ -523,6 +525,17 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
     // the store's one writer (`access::audit::child`).
     crate::access::audit::child::spawn(state.children.clone(), access_t1.store.clone());
     crate::server::spending_channel::spawn(state.children.clone(), access_t1.store.clone());
+    // The Access page and the log of keys set for everyone or for an account.
+    crate::server::access_part::spawn(
+        crate::server::access_part::Broker {
+            children: state.children.clone(),
+            http: state.http.clone(),
+            pool: pool.clone(),
+            account_secrets_dir,
+            started,
+        },
+        access_t1.store.clone(),
+    );
     // G-ACCESS §4.5 / §7 (WP-76): the broker's handle on owner children
     // (share validation, the `invite` notification, member socket closes),
     // the membership expiry sweeper, and the invite-accept host (the §7.2

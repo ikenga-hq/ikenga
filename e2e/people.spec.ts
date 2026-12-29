@@ -1355,3 +1355,141 @@ for (const mode of ['dark', 'light'] as const) {
 		expect(pageErrors).toEqual([]);
 	});
 }
+
+const ownPart = { agentsSeenAt: NOW - 2 * MIN, restartNeeded: false, disabled: false };
+const SERVER_ACCESS = {
+	access_overview: {
+		server: true,
+		view: 'all',
+		keys: [
+			{ name: 'OPENAI_API_KEY', reach: 'everyone', personId: null },
+			{ name: 'GITHUB_TOKEN', reach: 'account', personId: 'p-ada' },
+			{ name: 'GITHUB_TOKEN', reach: 'account', personId: ME.principal_id },
+		],
+		ownKeys: [{ name: 'RESEND_API_KEY', scope: 'workspace', scopeId: null }],
+		people: [
+			{
+				...ownPart,
+				id: ME.principal_id,
+				name: 'ned',
+				me: true,
+				agents: [{ name: 'lead', projects: 2 }],
+				packages: [
+					{
+						id: 'com.e2e.pay',
+						name: 'Payments',
+						projectId: null,
+						asks: [{ key: 'STRIPE_SECRET_KEY', way: 'start', state: 'missing', from: null }],
+						mentions: [],
+					},
+				],
+			},
+			{
+				...ownPart,
+				id: 'p-ada',
+				name: 'ada',
+				me: false,
+				agents: [
+					{ name: 'writer', projects: 1 },
+					{ name: 'nightly', projects: 3 },
+				],
+				agentsSeenAt: NOW - 3 * 24 * 60 * MIN,
+				restartNeeded: true,
+				packages: null,
+			},
+			{
+				...ownPart,
+				id: 'p-tunde',
+				name: 'tunde',
+				me: false,
+				agents: [],
+				agentsSeenAt: null,
+				packages: null,
+			},
+		],
+		unreadable: [],
+	},
+	access_key_log: {
+		rows: [
+			{
+				seq: 4,
+				atMs: NOW - 12 * MIN,
+				kind: 'key.used',
+				category: 'access',
+				via: 'operator',
+				subject: 'p-ada',
+				subjectName: 'ada',
+				target: 'GITHUB_TOKEN',
+				detail: { scope: 'account', how: 'start' },
+			},
+			{
+				seq: 3,
+				atMs: NOW - 13 * MIN,
+				kind: 'key.list_changed',
+				category: 'access',
+				via: 'operator',
+				target: 'OPENAI_API_KEY',
+				detail: { scope: 'everyone', how: 'added' },
+			},
+		],
+		nextBefore: null,
+		last: [
+			{
+				key: 'GITHUB_TOKEN',
+				scope: 'account',
+				scopeId: null,
+				package: null,
+				personId: 'p-ada',
+				atMs: NOW - 12 * MIN,
+			},
+		],
+	},
+} as MockResponses;
+
+for (const mode of ['dark', 'light'] as const) {
+	test(`access on a server: people, their agents, and why (${mode})`, async ({
+		page,
+	}, testInfo) => {
+		const { pageErrors } = await bootT1(page, mode, { responses: SERVER_ACCESS });
+		await go(page, '/settings/access');
+		const grid = page.getByRole('grid', { name: 'Who can use what' });
+		await expect(grid).toBeVisible({ timeout: MIN });
+		await page.screenshot({ path: shotPath(testInfo, `access-server-${mode}.png`) });
+
+		// Set for everyone works inside the app, so no agent has it.
+		await expect(grid.getByRole('button', { name: 'ada, OpenAI: Can use' })).toBeVisible();
+		await expect(grid.getByRole('button', { name: '@writer, OpenAI: No key' })).toBeVisible();
+		const square = grid.getByRole('button', { name: '@writer, GitHub: Can use' });
+		await square.focus();
+		await page.screenshot({ path: shotPath(testInfo, `access-server-grid-${mode}.png`) });
+		await page.keyboard.press('Enter');
+		const panel = page.getByRole('dialog', { name: '@writer and GitHub' });
+		await expect(panel).toContainText('Set for ada on the server');
+		await expect(panel).toContainText('Last given out 12 minutes ago');
+		await page.screenshot({ path: shotPath(testInfo, `access-server-panel-${mode}.png`) });
+		await page.keyboard.press('Escape');
+		await expect(panel).toHaveCount(0);
+		await expect(square).toBeFocused();
+
+		const log = page.locator('[data-setting="access-log"]');
+		await log.scrollIntoViewIfNeeded();
+		await expect(log).toContainText('OPENAI_API_KEY is now set for everyone');
+		await page.screenshot({ path: shotPath(testInfo, `access-server-log-${mode}.png`) });
+
+		// Phone width: a list by service, and nothing runs off the side.
+		await page.setViewportSize({ width: 390, height: 844 });
+		const list = page.getByTestId('access-by-service');
+		await expect(list).toBeVisible();
+		for (const anchor of ['access-services', 'access-grid', 'access-log']) {
+			const wide = await page
+				.locator(`[data-setting="${anchor}"]`)
+				.evaluate((el) => el.scrollWidth - el.clientWidth);
+			expect(wide, anchor).toBeLessThanOrEqual(0);
+		}
+		await page.locator('[data-setting="access-services"]').scrollIntoViewIfNeeded();
+		await page.screenshot({ path: shotPath(testInfo, `access-server-phone-${mode}.png`) });
+		await list.scrollIntoViewIfNeeded();
+		await page.screenshot({ path: shotPath(testInfo, `access-server-phone-list-${mode}.png`) });
+		expect(pageErrors).toEqual([]);
+	});
+}

@@ -224,6 +224,9 @@ function keyUsed(r: AuditRow): Said {
 		case 'page':
 			return { what: `Gave ${key} to a package’s page`, about };
 		case 'start':
+			if (text(r, 'scope') === 'account') {
+				return { what: `Gave ${key} to ${r.subjectName ?? 'someone'}’s Ikenga when it started` };
+			}
 			return { what: `Gave ${key} to a package when it started`, about };
 		case 'conversation':
 			return { what: `Used ${key} for a conversation`, about };
@@ -245,6 +248,13 @@ function keyChanged(r: AuditRow, verb: 'Saved' | 'Removed'): Said {
 		what: `${verb} ${keyName(r)}${by}`,
 		about: text(r, 'scope') === 'package' ? (text(r, 'scope_id') ?? undefined) : undefined,
 	};
+}
+
+/** Noticed when Ikenga started, so it says how it is now. */
+function keyListChanged(r: AuditRow): Said {
+	const whom = text(r, 'scope') === 'everyone' ? 'everyone' : (r.subjectName ?? 'someone');
+	const is = text(r, 'how') === 'removed' ? 'is no longer' : 'is now';
+	return { what: `${r.target ?? 'A key'} ${is} set for ${whom}` };
 }
 
 const at = (r: AuditRow, key: string) => {
@@ -364,6 +374,7 @@ const WORDS: Readonly<Record<string, Say>> = {
 	'key.used': keyUsed,
 	'key.saved': (r) => keyChanged(r, 'Saved'),
 	'key.removed': (r) => keyChanged(r, 'Removed'),
+	'key.list_changed': keyListChanged,
 	'store.created': () => 'This log started',
 	'audit.verified': (r) =>
 		r.detail?.ok === false

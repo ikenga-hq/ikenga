@@ -336,6 +336,44 @@ pub struct T1Launcher {
     /// `IKENGA_ACCOUNT_SECRETS_DIR` on the broker, never a child's or an
     /// account's to set. [`t1_account_env::DEFAULT_DIR`] when unset.
     pub account_secrets_dir: PathBuf,
+    /// Told which of those each child started with: names only.
+    pub started: Arc<StartKeys>,
+}
+
+/// The names of the account keys each running child started with, for the
+/// Access page and the key log (`server::access_part`).
+#[derive(Default)]
+pub struct StartKeys(Mutex<HashMap<PrincipalId, (t1_account_env::Names, bool)>>);
+
+impl StartKeys {
+    pub fn note(&self, id: PrincipalId, names: t1_account_env::Names) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, (names, false));
+    }
+
+    pub fn of(&self, id: PrincipalId) -> Option<t1_account_env::Names> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .map(|(names, _)| names.clone())
+    }
+
+    /// The starts since this was last asked.
+    pub fn take_new(&self) -> Vec<(PrincipalId, Vec<String>)> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter_mut()
+            .filter(|(_, (_, taken))| !*taken)
+            .map(|(id, (names, taken))| {
+                *taken = true;
+                (*id, names.names.clone())
+            })
+            .collect()
+    }
 }
 
 impl T1Launcher {
@@ -438,7 +476,7 @@ impl ChildLauncher for T1Launcher {
             let secrets_key = self.secrets_key(principal).await?;
             // The account's own granted secrets, from its root-owned file. A
             // small bounded read, off the runtime threads like any file I/O.
-            let account_env = {
+            let (account_env, account_keys) = {
                 let (dir, p) = (self.account_secrets_dir.clone(), principal.clone());
                 tokio::task::spawn_blocking(move || t1_account_env::for_principal(&dir, &p))
                     .await
@@ -455,10 +493,13 @@ impl ChildLauncher for T1Launcher {
                 .ok_or_else(|| anyhow::anyhow!("the principal child exited at once"))?;
             let mut process = TokioChild(child);
             match wait_for_port(&data, pid, principal.uid, &mut process, READY_TIMEOUT).await {
-                Ok(addr) => Ok(LaunchedChild {
-                    addr,
-                    process: Box::new(process),
-                }),
+                Ok(addr) => {
+                    self.started.note(principal.id, account_keys);
+                    Ok(LaunchedChild {
+                        addr,
+                        process: Box::new(process),
+                    })
+                }
                 Err(e) => {
                     process.kill_and_reap(KILL_WAIT).await;
                     Err(e)
@@ -759,6 +800,7 @@ pub(crate) mod tests {
             pkgs_dir: Some("/opt/ikenga/pkgs".into()),
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             account_secrets_dir: t1_account_env::DEFAULT_DIR.into(),
+            started: Default::default(),
         };
         let args: Vec<String> = launcher
             .args(&p)

@@ -10,8 +10,9 @@
 //!   `app.unlocked`, `vault.locked`, `vault.unlocked`, `permission.decided`,
 //!   `permission.refused` and the three `key.*` kinds ([`super::keys`]);
 //! * `access_key_log {before?, limit?}` → `{rows, nextBefore, last}`: only
-//!   the key entries, and only the caller's own. `last` is when each key was
-//!   last given out, on the first page.
+//!   the key entries, and only the caller's own. On a server the owner also
+//!   gets the ones about keys set for everyone or for an account. `last` is
+//!   when each key was last given out, on the first page.
 //!
 //! **Visibility (§6.7).** Reading needs effective `settings` in your own
 //! workspace (a `full` device or a session; P-14) — never through a share.
@@ -59,6 +60,9 @@ pub enum Visibility {
     /// T1: rows this principal acted in or is the subject of, and rows of
     /// projects it owns.
     Principal(String),
+    /// T1's administrator in the key log: their own rows, and every row about
+    /// a key that is set for everyone or for an account.
+    OrgKeys(String),
 }
 
 /// `access_audit_list`'s / `_export`'s `filter` (§9.1).
@@ -232,6 +236,15 @@ pub(crate) fn where_clause(
         binds.push(Bind::S(p.clone()));
         binds.push(Bind::I(prefix.chars().count() as i64));
         binds.push(Bind::S(prefix));
+    }
+    if let Visibility::OrgKeys(p) = vis {
+        parts.push(
+            "(principal_id = ? OR subject_principal_id = ? OR \
+             json_extract(detail, '$.scope') IN ('everyone', 'account'))"
+                .into(),
+        );
+        binds.push(Bind::S(p.clone()));
+        binds.push(Bind::S(p.clone()));
     }
     if let Some(who) = &filter.who {
         parts.push("(principal_id = ? OR subject_principal_id = ?)".into());
@@ -464,12 +477,17 @@ fn page_args(args: &Value) -> Result<(Option<i64>, i64), AccessError> {
 
 /// `access_key_log`: the caller's own key entries, newest first. The person
 /// is asked for on top of what they may read, so on a server with accounts
-/// nobody gets an entry about someone else's key.
+/// nobody gets an entry about a key that someone else saved.
 pub async fn key_log(env: &Env<'_>, ctx: &AccessCtx, args: &Value) -> Result<Value, AccessError> {
     let vis = may_read(env, ctx)?;
     let store = store(env)?;
     let (before, limit) = page_args(args)?;
-    let who = Some(ctx.principal_id.to_string());
+    let me = ctx.principal_id.to_string();
+    let (vis, who) = if env.tier == StoreTier::T1 && crate::access::org::sees_all(env, ctx) {
+        (Visibility::OrgKeys(me), None)
+    } else {
+        (vis, Some(me))
+    };
     let mut conn = store
         .pool()
         .acquire()

@@ -172,6 +172,8 @@ const KINDS: &[(&str, Category, bool)] = &[
     ("key.used", Category::Access, false),
     ("key.saved", Category::Access, false),
     ("key.removed", Category::Access, false),
+    // On a server: the keys set for everyone or for one account changed.
+    ("key.list_changed", Category::Access, false),
     // spending
     ("spending.limit_changed", Category::Access, false),
     ("spending.answered", Category::Access, false),

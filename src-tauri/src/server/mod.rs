@@ -13,6 +13,7 @@
 
 /// What keeps a daemon active for its idle timeout: PTYs, open WebSockets,
 /// recent requests (§5 row 13).
+pub mod access_part;
 pub mod activity;
 /// T1 request → principal: `PrincipalCtx`, the resolver list, sessions,
 /// `/auth/*` (G-PRINCIPAL §2; WP-20 slice 3). Linux-only, like T1.
@@ -721,6 +722,7 @@ async fn auth_middleware(
             | crate::access::audit::child::ACK_PATH
             | spending_channel::EVENTS_PATH
             | spending_channel::OUTCOME_PATH
+            | access_part::PART_PATH
     ) {
         next.run(req).await
     } else {
@@ -1220,6 +1222,7 @@ fn build_router(
                 spending_channel::OUTCOME_PATH,
                 post(spending_channel::outcome_handler),
             )
+            .route(access_part::PART_PATH, get(access_part::handler))
             // box-files WP-16: the bytes of one outside link, for the
             // broker's `/s/<token>/{view,download}` only (`internal`
             // class). Outside the app-lock gate (a link is revoked, not

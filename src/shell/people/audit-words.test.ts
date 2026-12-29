@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import type { AuditRow } from './audit-model';
-import { inWords, from, hasWords, who } from './audit-words';
+import { from, hasWords, inWords, who } from './audit-words';
 
 const ME = '01890a5d-ac96-774b-bcce-b302099a8057';
 
@@ -244,6 +244,15 @@ describe('the words of the audit log', () => {
 		expect(key('key.removed', { how: 'program' }).what).toBe(
 			'Removed RESEND_API_KEY, as a program asked'
 		);
+	});
+
+	it('says whose Ikenga a key set on the server went to, and what changed there', () => {
+		const on = (kind: string, how: string, scope = 'account') =>
+			say(kind, { target: 'FAL_KEY', subjectName: 'maya', detail: { scope, how } });
+		expect(on('key.used', 'start')).toBe('Gave FAL_KEY to maya’s Ikenga when it started');
+		expect(on('key.list_changed', 'added')).toBe('FAL_KEY is now set for maya');
+		expect(on('key.list_changed', 'removed')).toBe('FAL_KEY is no longer set for maya');
+		expect(on('key.list_changed', 'added', 'everyone')).toBe('FAL_KEY is now set for everyone');
 	});
 
 	it('has words for every way Rust can say a key was used or changed', () => {
