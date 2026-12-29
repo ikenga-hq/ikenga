@@ -303,6 +303,7 @@ describe('a key that is shared', () => {
 		expect(screen.getByText(/Anthropic turned this key down, so nothing can run/)).toBeTruthy();
 		await userEvent.click(button('Replace the key'));
 		expect(button('Replace the key').hasAttribute('disabled')).toBe(true);
+		expect(screen.getByText(/that run on the old key stop/)).toBeTruthy();
 		await paste(KEY);
 		await userEvent.click(button('Replace the key'));
 		expect(cmd.aiKeyShare).toHaveBeenCalledWith({ name: 'Claude, Kola Studio', key: KEY, use });

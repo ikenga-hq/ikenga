@@ -252,6 +252,10 @@ function Replace({ shared, onClose, onDone, onSignIn }: Props) {
 		>
 			<KeyField held={held} disabled={busy} onWorks={setWorks} onSignIn={onSignIn} />
 			<p className="m-0 text-muted-foreground">
+				Claude conversations and terminals that run on the old key stop. Send the message again, or
+				open the terminal again, to go on with the new one.
+			</p>
+			<p className="m-0 text-muted-foreground">
 				Ikenga erases the old key here. Delete it in the Claude Console too, if nothing else uses
 				it.
 			</p>
