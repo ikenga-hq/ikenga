@@ -529,6 +529,34 @@ async fn a_device_that_cannot_approve_cannot_loosen_the_mode() {
     assert_eq!(dev.until_type("error").await["code"], "forbidden");
 }
 
+/// Nor may it be made the usual from a phone, whatever that may change otherwise.
+#[tokio::test]
+async fn only_somebody_signed_in_can_make_skipping_the_usual() {
+    let d = daemon().await;
+    let field = "engines.claudeConversationMode";
+    let set = |mode: &str| json!({ "scope": "personal", "field": field, "value": mode });
+    let saved = || async {
+        let read = json!({ "scope": "personal" });
+        let file = d.ok(PHONE, "settings_read_file", read).await;
+        file["effective"]["engines"]["claudeConversationMode"].clone()
+    };
+    let skip = "bypassPermissions";
+    let res = d.rpc(PHONE, "settings_write_field", set(skip)).await;
+    assert_eq!(res["ok"], false, "{res}");
+    assert_eq!(saved().await, "default");
+    d.ok(PHONE, "settings_write_field", set("plan")).await;
+    d.ok(SIGNED_IN, "settings_write_field", set(skip)).await;
+    assert_eq!(saved().await, skip);
+    // It is what a person is offered. One that names no mode asks first.
+    d.enable().await;
+    let args = json!({ "cwd": d.project.to_string_lossy() });
+    let row = d.ok(SIGNED_IN, "session_create", args).await;
+    let mut desk = d.attach(SIGNED_IN, row["id"].as_str().unwrap(), None).await;
+    assert_eq!(desk.until_type("hello").await["session"]["mode"], "default");
+    // Back to asking, for whoever may change settings.
+    d.ok(PHONE, "settings_write_field", set("default")).await;
+}
+
 /// Whoever finds a phone can't switch off what protects from that.
 #[tokio::test]
 async fn only_somebody_signed_in_can_skip_everything() {
@@ -587,6 +615,7 @@ async fn a_view_only_device_watches_and_nothing_else() {
         json!({"type":"release_queue"}),
         json!({"type":"answer_question","request_id":"r","answers":{"q":"a"}}),
         json!({"type":"set_model","model":"m"}),
+        json!({"type":"switch_engine","engine":"codex","model":"m"}),
         json!({"type":"set_mode","mode":"auto"}),
         json!({"type":"from_the_future"}),
         json!({}),

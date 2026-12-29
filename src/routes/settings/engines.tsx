@@ -45,6 +45,7 @@ import {
 } from '@/shell/settings/section';
 import { type AgentEngineKind, buildAgentWrappedCmd } from '@/terminal/claude-wrap';
 import { createClaudeTerminalSession, createTerminalSession } from '@/terminal/single-terminal';
+import { ClaudeStartCard } from './-components/claude-start-card';
 
 const OFFLINE_AGENT_ID = 'engine-noop';
 
@@ -139,6 +140,8 @@ export function EngineSectionBody() {
 			</SettingsCard>
 
 			<ConversationsSwitch />
+
+			<ClaudeStartCard />
 
 			<SettingsCard
 				title="On this computer"

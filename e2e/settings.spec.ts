@@ -498,10 +498,12 @@ for (const mode of ['dark', 'light'] as const) {
 }
 
 for (const mode of ['dark', 'light'] as const) {
-	test(`Claude terminals: work without asking, or ask first (${mode})`, async ({ page }, info) => {
+	test(`Claude Code starts as set: terminals ask, and skipping is confirmed (${mode})`, async ({
+		page,
+	}, info) => {
 		const file = (asks: boolean) => ({
 			effective: {
-				engines: { claudeTerminalsAsk: asks },
+				engines: { claudeTerminalsAsk: asks, claudeConversationMode: 'default' },
 				workspace: { onboarding: { version: 4, completedAt: 1 } },
 			},
 			personal: {},
@@ -513,33 +515,37 @@ for (const mode of ['dark', 'light'] as const) {
 			{ settings_read_file: file(false), settings_write_field: file(true) },
 			{ mode }
 		);
-		await open(page, '/settings/terminal');
-		const choice = page.getByRole('group', { name: 'Claude terminals' });
-		const without = choice.getByRole('radio', { name: 'Works without asking' });
-		await expect(without).toBeChecked({ timeout: MIN });
-		await expect(
-			page.getByText(/without asking you\. For Claude terminals you start/)
-		).toBeVisible();
+		await open(page, '/settings/engines');
+		const terminals = page.getByRole('button', { name: /^Claude terminals:/ });
+		await expect(terminals).toHaveText('Skip all permissions', { timeout: MIN });
 
 		// The app may save other settings meanwhile.
-		const written = async () =>
-			(await calls(page, 'settings_write_field')).filter((a) =>
-				JSON.stringify(a).includes('claudeTerminalsAsk')
-			);
+		const written = async (field: string) =>
+			(await calls(page, 'settings_write_field')).filter((a) => JSON.stringify(a).includes(field));
+
+		await terminals.click();
 		// A script's click does nothing: it is a person's to say.
 		await page.evaluate(() => {
-			for (const el of document.querySelectorAll('label')) {
-				if (el.textContent === 'Asks first') el.click();
+			for (const el of document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')) {
+				if (el.textContent?.startsWith('Plan only')) el.click();
 			}
 		});
-		expect(await written()).toEqual([]);
-
+		expect(await written('claudeTerminal')).toEqual([]);
 		await setMockResponse(page, 'settings_read_file', file(true));
-		await choice.getByText('Asks first').click();
-		await expect(choice.getByRole('radio', { name: 'Asks first' })).toBeChecked();
-		await expect(page.getByText(/What you have allowed there isn’t asked again/)).toBeVisible();
-		expect(await written()).toHaveLength(1);
-		await page.screenshot({ path: shotPath(info, `claude-asks-${mode}.png`) });
+		await page.getByRole('menuitemradio', { name: /^As Claude is set up/ }).click();
+		await expect(terminals).toHaveText('As Claude is set up');
+		expect(await written('claudeTerminal')).toHaveLength(2);
+		await page.screenshot({ path: shotPath(info, `claude-start-${mode}.png`) });
+
+		// Skipping everything takes a yes to what it means.
+		await page.getByRole('button', { name: /^New conversations:/ }).click();
+		await page.getByRole('menuitemradio', { name: /^Skip all permissions/ }).click();
+		const sure = page.getByRole('dialog', { name: 'Skip all permissions in new conversations?' });
+		await expect(sure).toBeVisible();
+		expect(await written('claudeConversationMode')).toEqual([]);
+		await page.screenshot({ path: shotPath(info, `claude-start-sure-${mode}.png`) });
+		await sure.getByRole('button', { name: 'Skip all permissions' }).click();
+		expect(await written('claudeConversationMode')).toHaveLength(1);
 	});
 }
 

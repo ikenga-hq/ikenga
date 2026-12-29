@@ -1211,6 +1211,10 @@ mod tests {
                     "defaultShellId": "theirs",
                     "customShellProfiles": shell("theirs"),
                     "claudeTerminalsAsk": true,
+                    "claudeModel": "theirs",
+                    "claudeEffort": "max",
+                    "claudeConversationMode": "bypassPermissions",
+                    "claudeTerminalMode": "auto",
                 },
             })
             .to_string(),
@@ -1251,6 +1255,18 @@ mod tests {
             Some(&serde_json::json!("theirs"))
         );
         assert!(!theirs(&shells().await), "{:?}", shells().await);
+        // Nor how Claude Code starts, skipping everything above all.
+        for (field, own) in [
+            ("engines.claudeModel", Value::Null),
+            ("engines.claudeEffort", Value::Null),
+            (
+                "engines.claudeConversationMode",
+                serde_json::json!("default"),
+            ),
+            ("engines.claudeTerminalMode", Value::Null),
+        ] {
+            assert_eq!(read.effective.get_field(field), Some(&own), "{field}");
+        }
         // Whether Claude terminals ask is no project's to say, either way.
         let asks = "engines.claudeTerminalsAsk";
         assert_eq!(read.effective.get_field(asks), Some(&serde_json::json!(false)));
@@ -1263,6 +1279,13 @@ mod tests {
             ("engines.defaultShellId", serde_json::json!("x")),
             ("engines.customShellProfiles", shell("x")),
             ("engines.claudeTerminalsAsk", serde_json::json!(false)),
+            ("engines.claudeModel", serde_json::json!("opus")),
+            ("engines.claudeEffort", serde_json::json!("max")),
+            (
+                "engines.claudeConversationMode",
+                serde_json::json!("bypassPermissions"),
+            ),
+            ("engines.claudeTerminalMode", serde_json::json!("auto")),
         ] {
             let e = m
                 .write_field(SettingsScope::Project, None, field, value, false)

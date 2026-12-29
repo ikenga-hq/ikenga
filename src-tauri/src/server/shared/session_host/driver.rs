@@ -205,6 +205,10 @@ pub trait LiveEngine: Send + Sync {
         text: &'a str,
         attachments: &'a [Attachment],
     ) -> BoxFuture<'a, Result<(), String>>;
+    /// `path` as this engine finds it.
+    fn path(&self, path: &Path) -> String {
+        path.display().to_string()
+    }
     fn interrupt(&self) -> Result<(), String>;
     fn answer_ask(&self, request_id: &str, allow: bool, reason: &str) -> Result<(), String>;
     fn answer_question(&self, request_id: &str, answers: &Map<String, Value>)

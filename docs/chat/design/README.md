@@ -36,6 +36,9 @@ Two other directions were drawn and rejected. `#directions` shows all three.
     The logos come from `@lobehub/icons`, which the app already uses (`src/shell/claude-config/engine-glyph.tsx`). That component draws coloured logos and has no OpenCode, so it needs a one-colour version and OpenCode.
 16. **One main button on screen.** While a request is open, it is "Allow once" or "Send answer", and "Send" is plain. After a failure, "Send it again" goes plain once you have typed a message.
 17. **A proposed edit wraps inside its request card,** so nothing you are asked to allow is hidden sideways. Elsewhere, code scrolls.
+18. **Another engine is chosen in the same menu as the model,** in a part of its own called "Continue with another engine". Each unfolds to its models only when pressed, because asking for them starts that engine's own command. One that can't be used stays, with what to do about it.
+19. **Before a conversation goes to a company that hasn't had it, a dialog says who gets what.** "Continue with GPT-5.5" and "Stay with Claude" name the outcome. Nothing is asked before the first message, or between two models of one company.
+20. **A switch is a line in the conversation, where it happened.** It says who answers from there and how much was passed on. Names, logos and errors above it stay with the engine that had the conversation then.
 
 ## Shared design system
 
