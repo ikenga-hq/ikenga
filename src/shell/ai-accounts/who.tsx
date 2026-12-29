@@ -3,7 +3,7 @@
 import { useId, useRef } from 'react';
 
 import { cn } from '@/components/ui/utils';
-import { howMany, NEEDS_A_LIMIT } from '@/lib/ai-accounts';
+import { everyoneNow, NEEDS_A_LIMIT } from '@/lib/ai-accounts';
 import { amount, NOT_AN_AMOUNT, readAmount } from '@/lib/spending';
 import {
 	type AiAccounts,
@@ -53,7 +53,7 @@ export function WhoFields({
 					{
 						id: 'everyone',
 						label: 'Everyone',
-						sub: `${howMany(names.people.length, names.agents.length)}, and anyone who joins later`,
+						sub: everyoneNow(names.people.length),
 					},
 					{
 						id: 'chosen',
@@ -66,7 +66,7 @@ export function WhoFields({
 			{chosen && (
 				<fieldset
 					disabled={disabled}
-					aria-describedby={wrong ? `${id}-why` : undefined}
+					aria-describedby={wrong ? `${id}-about ${id}-why` : `${id}-about`}
 					className="m-0 min-w-0 border-0 p-0"
 				>
 					<legend className={cn(LABEL, 'mb-1.5 p-0')}>People and agents</legend>
@@ -93,6 +93,9 @@ export function WhoFields({
 							</li>
 						))}
 					</ul>
+					<p id={`${id}-about`} className="m-0 pt-1.5 text-xs text-muted-foreground">
+						Choosing a person doesn’t choose their agents. An agent is listed once it has run.
+					</p>
 					{wrong && (
 						<p id={`${id}-why`} role="alert" className={cn(FIELD_ERROR, 'pt-1.5')}>
 							{NOBODY}

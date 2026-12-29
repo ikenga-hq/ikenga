@@ -57,15 +57,9 @@ export function whyRefused(e: unknown): string {
 	return known(code) ? KEY_REFUSED[code] : message;
 }
 
-const count = (n: number, one: string, many: string) =>
-	`${n.toLocaleString()} ${n === 1 ? one : many}`;
-
-/** "3 people and their 4 agents". */
-export function howMany(people: number, agents: number): string {
-	const who = count(people, 'person', 'people');
-	if (agents === 0) return who;
-	return `${who} and ${people === 1 ? '' : 'their '}${count(agents, 'agent', 'agents')}`;
-}
+/** Agents aren't counted: the server only knows those that have run. */
+export const everyoneNow = (people: number): string =>
+	`${people.toLocaleString()} ${people === 1 ? 'person' : 'people'} and their agents, and anyone who joins later`;
 
 /** Who may use the key. Only the owner has the names; anyone else reads less. */
 export function whoUses(use: SharedKeyUse, data: Pick<AiAccounts, 'people' | 'agents'>): string {

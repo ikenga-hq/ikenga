@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { howMany, readPasted, refusal, whoUses, whyRefused } from './ai-accounts';
+import { everyoneNow, readPasted, refusal, whoUses, whyRefused } from './ai-accounts';
 
 // Made up, like every key in these tests.
 const KEY = 'sk-ant-api03-made-up-for-a-test-0000000000-4Q7A';
@@ -66,8 +66,7 @@ describe('who may use it', () => {
 		).toBe('Only people and agents the owner chose');
 	});
 	it('counts', () => {
-		expect(howMany(3, 4)).toBe('3 people and their 4 agents');
-		expect(howMany(1, 1)).toBe('1 person and 1 agent');
-		expect(howMany(2, 0)).toBe('2 people');
+		expect(everyoneNow(3)).toBe('3 people and their agents, and anyone who joins later');
+		expect(everyoneNow(1)).toMatch(/^1 person and their agents/);
 	});
 });
