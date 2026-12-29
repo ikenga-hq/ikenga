@@ -663,8 +663,8 @@ function Gaps() {
 					most once every 10 minutes for each key.
 				</li>
 				<li>
-					Saved keys used, saved or removed in a browser or on a server, and keys that programs
-					read by themselves. Only the desktop app records keys.
+					Saved keys used, saved or removed in a browser or on a server, and keys that programs read
+					by themselves. Only the desktop app records keys.
 				</li>
 				<li>
 					Your own changes to files, commits and packages, most settings, and closing terminals.

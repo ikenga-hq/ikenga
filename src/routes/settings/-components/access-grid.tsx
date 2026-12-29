@@ -49,13 +49,7 @@ function Answer({ value }: { value: Can }) {
 const SQUARE =
 	'flex min-h-9 w-full items-center rounded-[var(--radius-sm)] px-2 text-left outline-none hover:bg-[var(--bg-raised)]';
 
-export function AccessGrid({
-	view,
-	onOpen,
-}: {
-	view: AccessView;
-	onOpen: (o: Opened) => void;
-}) {
+export function AccessGrid({ view, onOpen }: { view: AccessView; onOpen: (o: Opened) => void }) {
 	return (
 		<div className={cn('@container', D05_FOCUS)}>
 			<Grid view={view} onOpen={onOpen} />
@@ -128,7 +122,11 @@ function Grid({ view, onOpen }: { view: AccessView; onOpen: (o: Opened) => void 
 							{services.map((service, c) => {
 								const value = can(row, service);
 								return (
-									<td key={service.id} role="gridcell" className="whitespace-nowrap px-1 py-1 last:pr-2">
+									<td
+										key={service.id}
+										role="gridcell"
+										className="whitespace-nowrap px-1 py-1 last:pr-2"
+									>
 										<button
 											type="button"
 											data-at={`${r}:${c}`}

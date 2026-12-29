@@ -1,4 +1,4 @@
-// The settings pages: seventeen of them, in four sidebar groups. This list is
+// The settings pages: eighteen of them, in four sidebar groups. This list is
 // the one source for the sidebar, the page headers and settings search, so a
 // page or a setting that isn't here can't be found, and `anchor` ties every
 // search result to a control on the page (`e2e/settings.spec.ts` opens each).
@@ -396,7 +396,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 				field: 'workspace.explorerSections',
 				label: 'In the Project sidebar',
 				help: 'Show, hide and reorder its sections',
-				keywords: 'explorer sections files sessions artifacts to-dos scratchpads automations equipment ngwa views',
+				keywords:
+					'explorer sections files sessions artifacts to-dos scratchpads automations equipment ngwa views',
 			},
 			{
 				field: 'workspace.artifact.defaultSink',

@@ -153,9 +153,7 @@ export function serviceViews(
 		let complete: boolean;
 		let saved: boolean;
 		let missing: string[] = [];
-		const savedKeys = def.fields.flatMap((f) =>
-			keyNames(f).filter((k) => facts.keys?.includes(k))
-		);
+		const savedKeys = def.fields.flatMap((f) => keyNames(f).filter((k) => facts.keys?.includes(k)));
 		let why: string | null = null;
 
 		if (def.id === 'supabase') {

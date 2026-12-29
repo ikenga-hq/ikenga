@@ -17,12 +17,7 @@ const FIRST = ['github', 'anthropic', 'openai', 'openrouter', 'aimlapi'];
 
 /** Names a service's keys go by that Services doesn't save them under. */
 const MORE_NAMES: Readonly<Record<string, readonly string[]>> = {
-	supabase: [
-		'SUPABASE_URL',
-		'SUPABASE_ANON_KEY',
-		'VITE_SUPABASE_URL',
-		'VITE_SUPABASE_ANON_KEY',
-	],
+	supabase: ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'VITE_SUPABASE_URL', 'VITE_SUPABASE_ANON_KEY'],
 };
 
 /** Keys of no service this list knows. */
@@ -95,11 +90,7 @@ export const sameKey = (a: SavedKey, b: { name: string; scope: string; scopeId: 
 	a.name === b.name && a.scope === b.scope && a.scopeId === b.scopeId;
 
 /** When a key was last given out, to `pkg` only when one is named. */
-export function lastUse(
-	last: readonly KeyLastUse[],
-	key: SavedKey,
-	pkg?: string
-): number | null {
+export function lastUse(last: readonly KeyLastUse[], key: SavedKey, pkg?: string): number | null {
 	let at: number | null = null;
 	for (const u of last) {
 		if (!sameKey(key, { name: u.key, scope: u.scope, scopeId: u.scopeId })) continue;
@@ -209,10 +200,7 @@ export interface Names {
 }
 
 /** Where a key is kept. */
-export function placeWords(
-	key: Pick<SavedKey, 'scope' | 'scopeId'>,
-	nameOf: Names
-): string {
+export function placeWords(key: Pick<SavedKey, 'scope' | 'scopeId'>, nameOf: Names): string {
 	const id = key.scopeId ?? '';
 	switch (key.scope) {
 		case 'project':

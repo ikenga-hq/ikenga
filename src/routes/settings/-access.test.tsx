@@ -132,9 +132,9 @@ it('shows what each one can use, and why, with the package’s last use', async 
 	]);
 	await userEvent.click(within(table).getByRole('button', { name: 'Mail, Resend: Can use' }));
 	const panel = await screen.findByRole('dialog', { name: 'Mail and Resend' });
-	expect(panel).toHaveTextContent('RESEND_API_KEY');
-	expect(panel).toHaveTextContent('Ikenga adds it to the package’s web requests');
-	expect(panel).toHaveTextContent('For every project');
+	expect(panel.textContent).toContain('RESEND_API_KEY');
+	expect(panel.textContent).toContain('Ikenga adds it to the package’s web requests');
+	expect(panel.textContent).toContain('For every project');
 	expect(await within(panel).findByText('By this package: Last used 5 minutes ago')).toBeTruthy();
 	expect(screen.getByText(/Packages that ask for no key: Clock/)).toBeTruthy();
 });
@@ -144,7 +144,11 @@ it('is worked from the keyboard, and Escape goes back to the square', async () =
 	const table = await grid();
 	const at = (name: string) => within(table).getByRole('button', { name });
 	// One stop for Tab.
-	expect(within(table).getAllByRole('button').filter((b) => b.tabIndex === 0)).toHaveLength(1);
+	expect(
+		within(table)
+			.getAllByRole('button')
+			.filter((b) => b.tabIndex === 0)
+	).toHaveLength(1);
 	at('You, Resend: Can use').focus();
 	await userEvent.keyboard('{ArrowUp}{ArrowLeft}');
 	expect(document.activeElement).toBe(at('You, Resend: Can use'));
@@ -153,7 +157,7 @@ it('is worked from the keyboard, and Escape goes back to the square', async () =
 	expect(document.activeElement).toBe(square);
 	expect(square.tabIndex).toBe(0);
 	await userEvent.keyboard('{Enter}');
-	expect(await screen.findByRole('dialog', { name: 'Pay and Stripe' })).toHaveTextContent(
+	expect((await screen.findByRole('dialog', { name: 'Pay and Stripe' })).textContent).toContain(
 		'No key is saved where Ikenga looks for it.'
 	);
 	await userEvent.keyboard('{Escape}');
@@ -188,9 +192,8 @@ it('keeps the names while the secrets are locked, and offers to unlock', async (
 it('names the package in the log, and leads to all key entries', async () => {
 	mount();
 	const what = await screen.findByText('Added RESEND_API_KEY to a request to api.example.com');
-	await waitFor(() => expect(what.parentElement).toHaveTextContent('Mail'));
-	expect(screen.getByRole('link', { name: 'See all in the audit log' })).toHaveAttribute(
-		'href',
+	await waitFor(() => expect(what.parentElement?.textContent).toContain('Mail'));
+	expect(screen.getByRole('link', { name: 'See all in the audit log' }).getAttribute('href')).toBe(
 		'/settings/audit?kind=keys'
 	);
 });
@@ -218,8 +221,7 @@ it('starts with a way to Services when nothing is saved', async () => {
 	h.overview.mockResolvedValue({ ...FACTS, keys: [], packages: [], agents: [] });
 	mount();
 	expect(await screen.findByText('No keys yet')).toBeTruthy();
-	expect(screen.getByRole('link', { name: 'Set up a service' })).toHaveAttribute(
-		'href',
+	expect(screen.getByRole('link', { name: 'Set up a service' }).getAttribute('href')).toBe(
 		'/settings/services'
 	);
 });

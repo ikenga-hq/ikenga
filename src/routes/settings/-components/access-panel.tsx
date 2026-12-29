@@ -7,13 +7,7 @@ import type { ReactNode } from 'react';
 import { PanelButton } from '@/components/ui/panel-button';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import type { KeyLastUse, SavedKey } from '@/lib/access/client';
-import {
-	DIALOG,
-	DIALOG_BODY,
-	DialogFoot,
-	DialogHead,
-	LINK_BUTTON,
-} from '@/shell/people/parts';
+import { DIALOG, DIALOG_BODY, DialogFoot, DialogHead, LINK_BUTTON } from '@/shell/people/parts';
 import { ago } from '@/shell/people/when';
 import {
 	type AccessRow,
@@ -54,7 +48,10 @@ export function AccessPanel({
 			<DialogContent className={DIALOG} data-state="access-panel" data-can={value}>
 				<DialogHead title={`${row.name} and ${service.name}`}>
 					{CAN_WORDS[value]}
-					{value === 'can' && locked && service.keys.length > 0 && ', once your secrets are unlocked'}
+					{value === 'can' &&
+						locked &&
+						service.keys.length > 0 &&
+						', once your secrets are unlocked'}
 				</DialogHead>
 				<div className={DIALOG_BODY}>
 					<Why row={row} service={service} last={last} names={names} />
@@ -139,7 +136,9 @@ function Why({
 				<Key key={`${a.key}:${a.way}`} name={a.key}>
 					<span>{whyNot(a) ?? WAY_WORDS[a.way]}</span>
 					{a.from && <span>{place(a.from)}</span>}
-					{a.from && last && <span>By this package: {usedWords(lastUse(last, a.from, pkg.id))}</span>}
+					{a.from && last && (
+						<span>By this package: {usedWords(lastUse(last, a.from, pkg.id))}</span>
+					)}
 				</Key>
 			))}
 			{mentions.length > 0 && (
