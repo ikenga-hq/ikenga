@@ -334,6 +334,13 @@ function spendingAnswered(r: AuditRow): string {
 	return `Let ${spender(r)} spend ${usd === null ? '' : `${amount(usd)} `}more for the month`;
 }
 
+/** "Claude, Kola Studio, which ends in 4Q7A". Its last four, never the key. */
+function aiKey(r: AuditRow): string {
+	const last4 = text(r, 'last4');
+	const name = text(r, 'name') ?? r.target ?? 'a Claude key';
+	return last4 ? `${name}, which ends in ${last4}` : name;
+}
+
 const WORDS: Readonly<Record<string, Say>> = {
 	'pair.started': () => 'Started pairing a device',
 	'pair.failed': pairingFailed,
@@ -395,6 +402,11 @@ const WORDS: Readonly<Record<string, Say>> = {
 
 	'spending.limit_changed': limitChanged,
 	'spending.answered': spendingAnswered,
+
+	'ai_key.shared': (r) => ({ what: 'Shared a Claude key', about: aiKey(r) }),
+	'ai_key.replaced': (r) => ({ what: 'Replaced the shared Claude key', about: aiKey(r) }),
+	'ai_key.changed': (r) => ({ what: 'Changed the shared Claude key', about: aiKey(r) }),
+	'ai_key.stopped': (r) => ({ what: 'Stopped sharing a Claude key', about: aiKey(r) }),
 
 	'auth.login_ok': () => 'Signed in',
 	'auth.login_fail': wrongSignIn,

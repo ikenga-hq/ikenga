@@ -137,6 +137,7 @@ impl Desk {
             title: None,
             model: None,
             mode: mode.map(str::to_string),
+            account: None,
         };
         create(&self.host, &self.settings, &side, new).await
     }

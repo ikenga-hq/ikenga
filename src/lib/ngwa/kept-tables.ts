@@ -17,6 +17,7 @@ const KEPT: ReadonlySet<string> = new Set([
 	'chat_user_turns',
 	'chi_cache',
 	'chrome_profiles',
+	'claude_accounts',
 	'claude_asset_preferences',
 	'claude_sessions',
 	'email_ingest_cursor',

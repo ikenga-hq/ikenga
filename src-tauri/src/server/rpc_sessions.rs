@@ -15,6 +15,7 @@ use super::shared::session_host::{self, Actor, HostError, NewSession, SessionHan
 use super::shared::claude_sessions::replay::conversation;
 use super::AppState;
 use crate::access::{AccessCtx, Cap};
+use crate::server::shared::ai_account::Account;
 use crate::server::shared::notifications::routing::Decider;
 
 pub(super) fn host(state: &AppState) -> Result<&Arc<SessionHost>, HostError> {
@@ -103,7 +104,8 @@ fn check_cwd(state: &AppState, cwd: Option<&str>) -> Result<(), HostError> {
 
 const ID: &[&str] = &["sessionId", "session_id"];
 
-/// `{engineId?, cwd?, projectId?, title?, model?, mode?}` → the session row.
+/// `{engineId?, cwd?, projectId?, title?, model?, mode?, account?}` → the
+/// session row.
 /// Starts no engine: the first prompt does.
 pub(super) async fn create(state: &AppState, ctx: Option<&AccessCtx>, args: &Value) -> RpcResponse {
     let r = async {
@@ -117,6 +119,7 @@ pub(super) async fn create(state: &AppState, ctx: Option<&AccessCtx>, args: &Val
             title: get(&["title"])?,
             model: get(&["model"])?,
             mode: get(&["mode"])?,
+            account: Account::option(get(&["account"])?.as_deref()).map_err(bad)?,
         };
         // As for `set_mode` on the socket (`access::ws::frame_needs`): a
         // looser mode answers later asks in advance.

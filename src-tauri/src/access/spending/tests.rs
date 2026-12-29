@@ -71,6 +71,7 @@ impl Bench {
                     run: run.into(),
                     session: format!("s-{run}"),
                     agent,
+                    look_only: false,
                 },
             )
             .await;
@@ -652,6 +653,7 @@ async fn only_the_owner_can_set_a_limit_or_answer() {
                 run: "t2".into(),
                 session: "s".into(),
                 agent: None,
+                look_only: false,
             },
         ]),
     )
@@ -710,6 +712,7 @@ async fn only_the_owner_can_set_a_limit_or_answer() {
             run: "t2".into(),
             session: "s".into(),
             agent: None,
+            look_only: false,
         }]),
     )
     .await

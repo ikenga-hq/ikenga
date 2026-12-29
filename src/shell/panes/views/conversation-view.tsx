@@ -4,10 +4,12 @@
 
 import { MessageSquareOff } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
+import { useAccountChoice } from '@/components/ai-accounts/use-account-choice';
 import { Button } from '@/components/ui/button';
 import { FeedbackState } from '@/components/ui/feedback-state';
+import { cn } from '@/components/ui/utils';
 import { Conversation } from '@/conversation/conversation';
 import { engineName } from '@/conversation/engine-logo';
 import { NewConversation } from '@/conversation/new-conversation';
@@ -16,7 +18,7 @@ import { usePaneStore } from '@/lib/panes/pane-store';
 import { queryKeys } from '@/lib/query-keys';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { SPENDING_ROUTE } from '@/lib/spending';
-import { sessionList } from '@/lib/tauri-cmd';
+import { type AiAccount, sessionList } from '@/lib/tauri-cmd';
 import { currentShare } from '@/lib/transport';
 import { useIsSurfaceDetached } from '@/lib/window/detached-surfaces';
 import {
@@ -40,6 +42,7 @@ import { useConversationSync } from '@/shell/conversations/sync';
 import { showConversationTerminal } from '@/shell/conversations/terminal';
 import { closeReplay, openReplay, useReplayOpen } from '@/shell/replay/kept';
 import { ConversationReplay } from '@/shell/replay/replay';
+import { SELECT } from '@/shell/settings/section';
 import { createClaudeTerminalSession } from '@/terminal/single-terminal';
 
 import { DetachedSurfacePlaceholder } from './detached-placeholder';
@@ -266,23 +269,57 @@ function NewSession() {
 						onShowSpending={showSpending}
 					/>
 				) : (
-					<div className="mx-auto flex max-w-[560px] flex-col items-start gap-3 px-4 py-8">
-						<h2 className="m-0 font-[family-name:var(--font-display)] text-[length:var(--text-h1)] font-medium leading-tight">
-							Claude in a terminal
-						</h2>
-						<p className="m-0 max-w-[52ch] text-sm text-muted-foreground">
-							Opens Claude's own screen in this tab, in the current project's folder.
-						</p>
-						<Button
-							onClick={() =>
-								replaceNewSession({ kind: 'terminal', sessionId: createClaudeTerminalSession() })
-							}
-						>
-							Open terminal
-						</Button>
-					</div>
+					<NewTerminal />
 				)}
 			</div>
+		</div>
+	);
+}
+
+function NewTerminal() {
+	const id = useId();
+	const paid = useAccountChoice(true);
+	return (
+		<div className="mx-auto flex max-w-[560px] flex-col items-start gap-3 px-4 py-8">
+			<h2 className="m-0 font-[family-name:var(--font-display)] text-[length:var(--text-h1)] font-medium leading-tight">
+				Claude in a terminal
+			</h2>
+			<p className="m-0 max-w-[52ch] text-sm text-muted-foreground">
+				Opens Claude's own screen in this tab, in the current project's folder.
+			</p>
+			{paid.offered && (
+				<div className="flex w-full min-w-0 flex-col gap-1">
+					<label htmlFor={id} className="text-xs font-medium text-foreground">
+						Runs on
+					</label>
+					<select
+						id={id}
+						value={paid.account ?? undefined}
+						aria-describedby={`${id}-about`}
+						onChange={(e) => paid.choose(e.target.value as AiAccount)}
+						className={cn(SELECT, 'w-full')}
+					>
+						{paid.options.map((o) => (
+							<option key={o.value} value={o.value}>
+								{o.label}
+							</option>
+						))}
+					</select>
+					<p id={`${id}-about`} role="status" className="m-0 text-xs text-muted-foreground">
+						{paid.about}
+					</p>
+				</div>
+			)}
+			<Button
+				onClick={() =>
+					replaceNewSession({
+						kind: 'terminal',
+						sessionId: createClaudeTerminalSession(paid.account ? { account: paid.account } : {}),
+					})
+				}
+			>
+				Open terminal
+			</Button>
 		</div>
 	);
 }

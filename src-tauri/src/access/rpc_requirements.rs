@@ -477,6 +477,12 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("spending_set_limit", req!(access)),
     ("spending_answer", req!(access)),
     ("spending_sync", req!(operator)),
+    ("ai_accounts", req!(access)),
+    ("ai_key_test", req!(access)),
+    ("ai_key_share", req!(access)),
+    ("ai_key_change", req!(access)),
+    ("ai_key_stop", req!(access)),
+    ("ai_account_default", req!(access)),
     // WP-P9: the broker's cross-principal open-terminal count.
     ("server_open_terminals", req!(internal)),
     // box-files WP-15: the broker asks the creator's own child to resolve a

@@ -47,10 +47,13 @@ pub use tool_policy::{policy_from_args, ToolPolicy, CAPABILITIES, CAPABILITY_TOO
 pub(crate) use spent::claude_billing;
 #[cfg_attr(not(feature = "desktop"), allow(unused_imports))]
 pub(crate) use spent::record_not_known;
-use spent::{Spent, Starting, LIMIT_NOT_DETACHABLE_WARNING, OUT_OF_BUDGET};
+use spent::{
+    Spent, Starting, LIMIT_NOT_DETACHABLE_WARNING, OUT_OF_BUDGET, SHARED_KEY_NOT_DETACHABLE_WARNING,
+};
 use tool_policy::POLICY_ENGINE;
 
 use super::acp_mode::AcpSessionMode;
+use super::ai_account;
 use super::agents::WslLookup;
 use super::chi::{
     cache_get, pid_alive, read_output_file, resolve_output_path, ChiCacheRow, ChiRunResult,
@@ -2319,6 +2322,14 @@ async fn refuse_hosted(db: &PaDb, what: &str, id: &str) -> Result<(), String> {
     }
 }
 
+/// For Claude on the shared key: `cmd` through the server's gateway.
+fn through(gateway: Option<ai_account::Gateway>, mut cmd: SpawnSpec) -> SpawnSpec {
+    if let Some(gateway) = gateway {
+        gateway.set(&mut cmd);
+    }
+    cmd
+}
+
 /// `chi_run`: insert the row, then start the engine — in-process engine,
 /// detached chi-runner (`persistent`), or an in-process child — and return
 /// the run id immediately. `owner` tags the row (`cli`, `comment`, a seat).
@@ -2360,9 +2371,19 @@ pub(crate) async fn spawn_run(
         Spent::ask(env, run).await?
     };
     let budget = spent.as_ref().and_then(Spent::budget);
+    let gateway = spent.as_ref().and_then(Spent::gateway);
 
     // Initial one-off TTL is 1 hour; long-lived sessions will refresh this.
     cache_insert(&env.db, &run_id, &opts, &output_path, owner).await?;
+    if let Some(account) = spent.as_ref().and_then(Spent::account) {
+        // A resume goes on with it, so it doesn't start without this.
+        if let Err(e) = ai_account::keep(&env.db, &run_id, account).await {
+            cache_update_done(&env.db, &run_id, "failed", Some(&e), false, None)
+                .await
+                .ok();
+            return Err(e);
+        }
+    }
     if let Some(policy) = &opts.tool_policy {
         // Stored before anything can start, so a resume always finds it. If it
         // cannot be stored the run does not start.
@@ -2404,6 +2425,12 @@ pub(crate) async fn spawn_run(
             "chi run {run_id}: {LIMIT_NOT_DETACHABLE_WARNING}"
         );
         fallback_warning = Some(LIMIT_NOT_DETACHABLE_WARNING.to_string());
+    } else if opts.persistent && gateway.is_some() {
+        tracing::warn!(
+            target: "ikenga::chi",
+            "chi run {run_id}: {SHARED_KEY_NOT_DETACHABLE_WARNING}"
+        );
+        fallback_warning = Some(SHARED_KEY_NOT_DETACHABLE_WARNING.to_string());
     } else if opts.persistent && !RUNNER_STDIN_ENGINES.contains(&opts.engine_id.as_str()) {
         let warning = not_detachable_warning(&opts.engine_id);
         tracing::warn!(target: "ikenga::chi", "chi run {run_id}: {warning}");
@@ -2491,7 +2518,8 @@ pub(crate) async fn spawn_run(
         opts.tool_policy.as_ref(),
         budget,
     )
-    .await;
+    .await
+    .map(|cmd| through(gateway, cmd));
     let engine = spawn_engine_or_fail(&env.db, &run_id, cmd).await?;
     cache_update_status(&env.db, &run_id, "running", None).await?;
     start_reader(
@@ -2602,7 +2630,8 @@ pub(crate) async fn resume_run(
         policy.as_ref(),
         spent.as_ref().and_then(Spent::budget),
     )
-    .await;
+    .await
+    .map(|cmd| through(spent.as_ref().and_then(Spent::gateway), cmd));
     let engine = spawn_engine_or_fail(&env.db, &run_id, cmd).await?;
     start_reader(
         env,

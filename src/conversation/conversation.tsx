@@ -233,6 +233,8 @@ function Opened({
 
 // ─── header ──────────────────────────────────────────────────────────────────
 
+const RUNS_ON = { shared: 'shared key', own: 'own sign-in' } as const;
+
 function Header({
 	view,
 	touch,
@@ -281,7 +283,13 @@ function Header({
 				) : (
 					<h2 title={session?.title ?? undefined}>{session ? titleOf(view) : ' '}</h2>
 				)}
-				<p>{session ? [engineName(session.engine_id), folder].filter(Boolean).join(', ') : ' '}</p>
+				<p>
+					{session
+						? [engineName(session.engine_id), session.account && RUNS_ON[session.account], folder]
+								.filter(Boolean)
+								.join(', ')
+						: ' '}
+				</p>
 			</div>
 			{state && problem?.kind !== 'gone' && problem?.kind !== 'refused' && (
 				<StateMark state={markOf(state, problem)} word />

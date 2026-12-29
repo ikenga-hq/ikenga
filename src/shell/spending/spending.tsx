@@ -619,8 +619,9 @@ function HowItWorks() {
 					that is running finishes, so a figure can end a little over.
 				</li>
 				<li>
-					Terminals and other tools, such as Codex and OpenCode, only get the warning. For a stop
-					that covers everything, set a monthly limit at your provider too.
+					Claude in a terminal stops too when it runs on a shared key. Other terminals, and tools
+					such as Codex and OpenCode, only get the warning. For a stop that covers everything, set a
+					monthly limit at your provider too.
 				</li>
 			</ul>
 		</section>

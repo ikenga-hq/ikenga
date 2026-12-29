@@ -7,6 +7,8 @@ const cmd = vi.hoisted(() => ({
 	projectGetActive: vi.fn(),
 	sessionCreate: vi.fn(),
 	sessionDelete: vi.fn(),
+	aiAccounts: vi.fn(),
+	spendingOverview: vi.fn(),
 }));
 const outside = vi.hoisted(() => ({ settings: vi.fn(), access: vi.fn() }));
 vi.mock('@/lib/tauri-cmd', async (original) => ({
@@ -51,6 +53,8 @@ vi.mock('@/lib/transport/chat-client', () => ({
 	},
 }));
 
+import { queryClient } from '@/lib/query-client';
+
 import { clearDraft, getDraft, NEW } from './drafts';
 import { NewConversation } from './new-conversation';
 
@@ -61,7 +65,32 @@ const access = (caps: string[], tier = 'full') => ({
 	credential: { via: 'device', tier },
 });
 
+const accounts = (me: object = {}, key: object = {}) => ({
+	available: true,
+	can_manage: false,
+	shared: {
+		name: 'Kola Studio',
+		last4: '4Q7A',
+		use: { kind: 'everyone' },
+		state: 'working',
+		...key,
+	},
+	me: { default: 'shared', may_use_shared: true, ...me },
+	people: [],
+	agents: [],
+});
+
 beforeEach(() => {
+	queryClient.clear();
+	cmd.aiAccounts.mockReset().mockResolvedValue({
+		...accounts({ default: 'own', may_use_shared: false }),
+		available: false,
+		shared: null,
+	});
+	cmd.spendingOverview.mockReset().mockResolvedValue({
+		me: 'nkem',
+		people: [{ id: 'nkem', limit_usd: 80, extra_usd: 0, spent_usd: 12.05 }],
+	});
 	wire.sent = [];
 	wire.reply = { type: 'ack' };
 	cmd.detectAgents.mockResolvedValue([claude, { ...claude, id: 'codex' }]);
@@ -215,5 +244,63 @@ describe('NewConversation', () => {
 		await open();
 		expect(screen.getByText(/This device is set to Watch/)).toBeTruthy();
 		expect(screen.queryByRole('button', { name: 'Start' })).toBeNull();
+	});
+
+	it('says nothing of accounts where there is no shared key', async () => {
+		await open();
+		expect(screen.queryByLabelText('Runs on', { exact: false })).toBeNull();
+		write('Hi');
+		await start();
+		expect(cmd.sessionCreate.mock.calls[0][0]).not.toHaveProperty('account');
+	});
+
+	it('starts on the person’s default, and on the other one when they choose it', async () => {
+		cmd.aiAccounts.mockResolvedValue(accounts());
+		await open();
+		await screen.findByLabelText('Runs on', { exact: false });
+		expect(select('Runs on').value).toBe('shared');
+		expect(await screen.findByText('You have $67.95 left of your limit this month.')).toBeTruthy();
+		fireEvent.change(select('Runs on'), { target: { value: 'own' } });
+		expect(screen.getByText(/isn’t counted towards a limit here/)).toBeTruthy();
+		write('Hi');
+		await start();
+		expect(cmd.sessionCreate).toHaveBeenCalledWith(expect.objectContaining({ account: 'own' }));
+	});
+
+	it('asks only for Claude', async () => {
+		cmd.aiAccounts.mockResolvedValue(accounts());
+		await open();
+		fireEvent.change(select('Engine'), { target: { value: 'codex' } });
+		expect(screen.queryByLabelText('Runs on', { exact: false })).toBeNull();
+		write('Hi');
+		await start();
+		expect(cmd.sessionCreate.mock.calls[0][0]).not.toHaveProperty('account');
+	});
+
+	it('lets someone without a sign-in of their own start on the shared key, not on their own', async () => {
+		cmd.detectAgents.mockResolvedValue([{ ...claude, authed: false }]);
+		cmd.aiAccounts.mockResolvedValue(accounts());
+		await open();
+		await screen.findByLabelText('Runs on', { exact: false });
+		write('Hi');
+		fireEvent.change(select('Runs on'), { target: { value: 'own' } });
+		expect(screen.getAllByText(/You’re not signed in to Claude here/).length).toBeGreaterThan(0);
+		await start();
+		expect(cmd.sessionCreate).not.toHaveBeenCalled();
+		fireEvent.change(select('Runs on'), { target: { value: 'shared' } });
+		await start();
+		expect(cmd.sessionCreate).toHaveBeenCalledWith(expect.objectContaining({ account: 'shared' }));
+	});
+
+	it('says when the shared key was turned down, and keeps a refusal in view', async () => {
+		cmd.aiAccounts.mockResolvedValue(accounts({}, { state: 'refused' }));
+		cmd.sessionCreate.mockRejectedValue(
+			new Error('session_create: shared_key: The shared key can’t be used now.')
+		);
+		await open();
+		expect(await screen.findByText(/The owner has to replace it/)).toBeTruthy();
+		write('Hi');
+		await start();
+		expect(screen.getByText('The shared key can’t be used now.')).toBeTruthy();
 	});
 });

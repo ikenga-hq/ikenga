@@ -58,6 +58,7 @@ describe('settings search', () => {
 		expect(ids('push')).toContain('notifications');
 		expect(ids('shortcuts')).toContain('actions');
 		expect(ids('budget')).toContain('spending');
+		expect(ids('api key')).toContain('ai-accounts');
 	});
 
 	it('matches every word, in any order', () => {

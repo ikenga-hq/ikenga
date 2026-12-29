@@ -37,6 +37,8 @@ export interface SessionRow {
 	started_at: string | null;
 	last_seen_at: string | null;
 	archived_at: number | null;
+	/** What its Claude runs on. Absent where there is nothing to choose. */
+	account?: 'shared' | 'own' | null;
 }
 
 /** What the engine can do. Leave out a control it can't honour. */

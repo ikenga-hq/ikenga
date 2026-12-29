@@ -823,6 +823,12 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0080_past_sessions",
         include_str!("../migrations/0080_past_sessions.sql"),
     ),
+    // which Claude account a conversation goes on with
+    (
+        81,
+        "0081_claude_account",
+        include_str!("../migrations/0081_claude_account.sql"),
+    ),
 ];
 
 /// Embedded migration set, kept in lockstep with `migrations/*.sql`. Tracked

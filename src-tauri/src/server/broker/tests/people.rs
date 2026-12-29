@@ -757,6 +757,26 @@ async fn nothing_can_be_spent_for_them_while_they_are_away() {
     assert!(!reserve().await.to_string().contains("has ended"));
 }
 
+#[tokio::test]
+async fn the_shared_claude_key_is_not_theirs_again_when_they_come_back() {
+    let t = Town::new().await;
+    let ned = login_cookie(&t.app, "ned").await;
+    // One whose id only begins the same is somebody else.
+    t.sql(&format!(
+        "INSERT INTO ai_key_users (scope, subject_id) VALUES \
+           ('person', '{0}'), ('agent', '{0}/seat-1'), ('person', '{0}x'), \
+           ('agent', '{0}x/seat-1')",
+        t.tobi
+    ))
+    .await;
+    t.end(&ned).await;
+    t.restore(&ned, NEW_PASSWORD).await;
+    let left = "SELECT COUNT(*) FROM ai_key_users";
+    assert_eq!(t.count(left).await, 2);
+    let theirs = format!("{left} WHERE subject_id IN ('{0}', '{0}/seat-1')", t.tobi);
+    assert_eq!(t.count(&theirs).await, 0);
+}
+
 // ─── what is left to do ─────────────────────────────────────────────────────
 
 /// `kind`, `name` and `answer` of every line.

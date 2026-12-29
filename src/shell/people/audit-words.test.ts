@@ -185,6 +185,15 @@ describe('the words of the audit log', () => {
 		);
 	});
 
+	it('names the shared key by its name and last four', () => {
+		const key = { detail: { name: 'Claude, Kola Studio', last4: '4Q7A' } as never };
+		expect(inWords(row({ kind: 'ai_key.shared', ...key }))).toEqual({
+			what: 'Shared a Claude key',
+			about: 'Claude, Kola Studio, which ends in 4Q7A',
+		});
+		expect(inWords(row({ kind: 'ai_key.stopped', target: 'Team key' })).about).toBe('Team key');
+	});
+
 	it('says people, roles and invites without inventing the file', () => {
 		expect(
 			say('member.role_changed', {

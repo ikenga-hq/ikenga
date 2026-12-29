@@ -12,6 +12,7 @@ import {
 	Info,
 	Keyboard,
 	KeyRound,
+	KeySquare,
 	type LucideIcon,
 	Palette,
 	PanelsTopLeft,
@@ -36,6 +37,7 @@ export type SettingsSectionId =
 	| 'actions'
 	| 'notifications'
 	| 'engines'
+	| 'ai-accounts'
 	| 'spending'
 	| 'permissions'
 	| 'terminal'
@@ -193,6 +195,28 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 			row('Agent files', 'agent-files', {
 				help: 'Skills, agents, commands and hooks',
 				keywords: 'claude config mcp',
+			}),
+		],
+	},
+	{
+		id: 'ai-accounts',
+		label: 'AI accounts',
+		Icon: KeySquare,
+		description: 'What your agents run on: one Claude key for everyone, or your own sign-in.',
+		fields: [
+			row('Shared Claude key', 'shared-key', {
+				help: 'One key for everyone, with limits',
+				keywords: 'api key share organization team console anthropic billing',
+				only: 'server',
+			}),
+			row('Your own sign-in', 'own-claude', {
+				help: 'Your own Claude plan',
+				keywords: 'claude login subscription account pro max',
+			}),
+			row('What your new work starts with', 'account-default', {
+				help: 'The shared key, or your own sign-in',
+				keywords: 'default account paid by',
+				only: 'server',
 			}),
 		],
 	},
@@ -485,7 +509,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
 	ids: readonly SettingsSectionId[];
 }> = [
 	{ label: 'You', ids: ['profile', 'appearance', 'actions', 'notifications'] },
-	{ label: 'Agents', ids: ['engines', 'spending', 'permissions', 'terminal'] },
+	{ label: 'Agents', ids: ['engines', 'ai-accounts', 'spending', 'permissions', 'terminal'] },
 	{ label: 'Connections', ids: ['services', 'secrets', 'access', 'devices', 'people'] },
 	{ label: 'Ikenga', ids: ['projects', 'layout', 'audit', 'storage', 'about'] },
 ];

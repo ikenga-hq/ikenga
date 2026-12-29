@@ -83,6 +83,12 @@ pub const STEPS: &[Step] = &[
         name: "0006_ended_access",
         body: Body::Sql(include_str!("0006_ended_access.sql")),
     },
+    // One Claude key for everyone.
+    Step {
+        version: 7,
+        name: "0007_shared_ai_key",
+        body: Body::Sql(include_str!("0007_shared_ai_key.sql")),
+    },
     // The Access page on a server: agents and names of keys, as last seen.
     Step {
         version: 8,
@@ -329,11 +335,8 @@ mod tests {
 
     #[test]
     fn steps_are_gap_free_from_one() {
-        // 6 and 7 are there once the changes that have them are.
         let versions: Vec<i64> = STEPS.iter().map(|s| s.version).collect();
-        let all: Vec<i64> = (1..=latest())
-            .filter(|v| !matches!(v, 6 | 7) || versions.contains(v))
-            .collect();
+        let all: Vec<i64> = (1..=latest()).collect();
         assert_eq!(versions, all);
         for s in STEPS {
             assert!(s.name.starts_with(&format!("{:04}_", s.version)));
@@ -520,6 +523,10 @@ mod tests {
             .unwrap();
     }
 
+    const UNDO_SHARED_KEY: &str = "DROP TABLE ai_key; DROP TABLE ai_key_users; \
+         DROP TABLE ai_account_defaults; DROP TABLE ai_key_open; \
+         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 7";
+
     /// Everything `0005_spending` creates, as a store from before it was.
     const UNDO_SPENDING: &str = "DROP TABLE spending_runs; DROP TABLE spending_meters; \
          DROP TABLE spending_limits; DROP TABLE spending_months; \
@@ -532,6 +539,10 @@ mod tests {
         migrate(&mut conn, &t0()).await.unwrap();
         sqlx::raw_sql(UNDO_LISTS).execute(&mut conn).await.unwrap();
         sqlx::raw_sql(UNDO_ENDED).execute(&mut conn).await.unwrap();
+        sqlx::raw_sql(UNDO_SHARED_KEY)
+            .execute(&mut conn)
+            .await
+            .unwrap();
         sqlx::raw_sql(UNDO_SPENDING)
             .execute(&mut conn)
             .await
@@ -558,6 +569,10 @@ mod tests {
         // Roll the store back to how a v3 binary left it.
         sqlx::raw_sql(UNDO_LISTS).execute(&mut conn).await.unwrap();
         sqlx::raw_sql(UNDO_ENDED).execute(&mut conn).await.unwrap();
+        sqlx::raw_sql(UNDO_SHARED_KEY)
+            .execute(&mut conn)
+            .await
+            .unwrap();
         sqlx::raw_sql(UNDO_SPENDING)
             .execute(&mut conn)
             .await

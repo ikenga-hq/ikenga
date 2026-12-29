@@ -699,7 +699,10 @@ impl Driver for ClaudeDriver {
             if let Some(usd) = spec.max_budget_usd {
                 args.extend(["--max-budget-usd".to_string(), format!("{usd:.4}")]);
             }
-            let cmd = chi_exec::engine_command(&launch, &args, &spec.cwd, true);
+            let mut cmd = chi_exec::engine_command(&launch, &args, &spec.cwd, true);
+            if let Some(gateway) = &spec.gateway {
+                gateway.set(&mut cmd);
+            }
             // Its own process group, so stopping it reaches the commands it
             // started; killed with this process if that is ever dropped.
             let opts = PipedOpts {

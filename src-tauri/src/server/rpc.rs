@@ -19,6 +19,10 @@ use super::term_hooks;
 use super::AppState;
 use super::{rpc_seats, rpc_sessions};
 use crate::pty::SpawnOpts;
+use crate::server::shared::{
+    ai_account::{self, Account, SharedRun},
+    spending,
+};
 
 /// Resolve a caller-supplied path against the user's FS allowlist — the same
 /// `fs_roots` boundary `commands::fs` enforces for the desktop app, so a
@@ -39,6 +43,27 @@ fn resolve_path(state: &AppState, input: &str) -> Result<std::path::PathBuf, Str
 /// command", which would read as unimplemented.
 pub(super) const NO_DB: &str =
     "no database: the daemon was started without --data-dir, so there is no ikenga.db to open";
+
+/// The account a terminal's Claude uses: `account`, or what it goes on with,
+/// or the person's default. `Some`: the shared key.
+async fn pty_account(
+    state: &AppState,
+    terminal_id: &mut Option<String>,
+    cmd: &[String],
+    args: &Value,
+) -> Result<Option<SharedRun>, String> {
+    let wanted = match args.get("account") {
+        None | Some(Value::Null) => None,
+        Some(v) => Account::option(Some(v.as_str().unwrap_or_default()))?,
+    };
+    if terminal_id.is_none() && cmd.first().is_some_and(|c| ai_account::is_claude(c)) {
+        // Known by its id later on, so it needs one now.
+        *terminal_id = Some(uuid::Uuid::new_v4().to_string());
+    }
+    let id = terminal_id.as_deref().unwrap_or_default();
+    let here = spending::here();
+    ai_account::for_terminal(here.as_ref(), state.pa_db.as_deref(), id, cmd, wanted).await
+}
 
 /// Pull `(sql, params)` out of an RPC payload, accepting **both** spellings the
 /// frontend uses.
@@ -157,7 +182,10 @@ pub async fn rpc_handler(
     }
     // On a task of its own: a phone that goes away while a message is being
     // sent neither cuts the message short nor leaves it out of the audit log.
-    tokio::spawn(serve(state, access, ctx, payload))
+    let work = serve(state, access, ctx, payload);
+    #[cfg(test)]
+    let work = spending::in_this_test(work);
+    tokio::spawn(work)
         .await
         .unwrap_or_else(|e| {
             tracing::error!("rpc: {e}");
@@ -198,7 +226,7 @@ async fn serve(
             // on the desktop; nothing does it here). `terminal_id` is kept for older callers.
             // Reading only the snake spelling dropped the id, so a browser terminal got a random
             // one and could not be found again after a reload.
-            let terminal_id = payload
+            let mut terminal_id = payload
                 .args
                 .get("terminalId")
                 .or_else(|| payload.args.get("terminal_id"))
@@ -265,6 +293,16 @@ async fn serve(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
+            let run = match pty_account(&state, &mut terminal_id, &cmd, &payload.args).await {
+                Ok(run) => run,
+                Err(e) => {
+                    return Json(crate::access::postfilter(
+                        ctx.as_ref(),
+                        &payload.cmd,
+                        RpcResponse::error(format!("pty_spawn: {e}")),
+                    ))
+                }
+            };
             // Resuming by hand a conversation that is open here: never both.
             if let Some(sessions) = state.chi.sessions.get() {
                 if let Err(e) = sessions.let_go_for(&cmd).await {
@@ -301,10 +339,19 @@ async fn serve(
                     env,
                     rows,
                     cols,
+                    gateway: run.as_ref().map(|r| r.gateway()),
                 })
                 .await
             {
                 Ok(pty_id) => {
+                    if let Some(run) = run {
+                        // As does its leave to use the shared key.
+                        let (pty, id) = (state.pty_manager.clone(), pty_id.clone());
+                        tokio::spawn(async move {
+                            pty.wait_for_exit(&id).await;
+                            drop(run);
+                        });
+                    }
                     if let Some(grant) = grant {
                         // The secret dies with the terminal.
                         let hooks = state.term_hooks.clone();
@@ -1247,6 +1294,12 @@ async fn serve(
         | "spending_set_limit"
         | "spending_answer"
         | "spending_sync"
+        | "ai_accounts"
+        | "ai_key_test"
+        | "ai_key_share"
+        | "ai_key_change"
+        | "ai_key_stop"
+        | "ai_account_default"
         | "permission_relay_put"
         | "permission_relay_take"
         | "permission_relay_resolve"

@@ -417,6 +417,7 @@ async fn real_claude() {
                     env: env.into_iter().collect(),
                     rows: 40,
                     cols: 110,
+                    gateway: None,
                 })
                 .await
                 .unwrap();

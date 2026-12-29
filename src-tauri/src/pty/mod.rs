@@ -42,6 +42,7 @@ use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
 use crate::executor::SpawnSpec;
+use crate::server::shared::ai_account::Gateway;
 
 const CHUNK_SIZE: usize = 8 * 1024;
 const FLUSH_INTERVAL_MS: u64 = 8; // ≈120 Hz
@@ -255,6 +256,8 @@ pub struct SpawnOpts {
     pub env: HashMap<String, String>,
     pub rows: u16,
     pub cols: u16,
+    /// For Claude on the shared key (`server::shared::ai_account`).
+    pub gateway: Option<Gateway>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -609,6 +612,9 @@ impl PtyManager {
 
         // Shell integration hooks (OSC 133 semantic prompts, WP-08 / T-10)
         shell_integration::inject_shell_integration(&mut builder, &exec_bin, &opts.env);
+        if let Some(gateway) = &opts.gateway {
+            gateway.set(&mut builder);
+        }
 
         // `openpty` + `slave.spawn_command`, via the executor. `pair` is bound
         // whole so the slave handle lives to the end of this function exactly
@@ -1594,6 +1600,7 @@ mod tests {
                 env: HashMap::new(),
                 rows: 24,
                 cols: 80,
+                gateway: None,
             })
             .await
             .expect("spawn");
@@ -1648,6 +1655,7 @@ mod tests {
                     env: HashMap::new(),
                     rows: 24,
                     cols: 80,
+                    gateway: None,
                 },
                 data,
                 exit,
@@ -1785,6 +1793,7 @@ mod tests {
                     env: HashMap::new(),
                     rows: 24,
                     cols: 80,
+                    gateway: None,
                 },
                 data,
                 Box::new(|_| {}),

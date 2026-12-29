@@ -53,6 +53,7 @@ pub mod reaper;
 pub mod rotate_kek;
 mod safe_fs;
 pub mod secrets_kek;
+pub mod shared_key;
 pub(crate) mod sys;
 
 use std::fs;

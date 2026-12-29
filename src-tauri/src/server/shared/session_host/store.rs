@@ -9,6 +9,7 @@ use sqlx::Row;
 
 use super::LiveState;
 use crate::db::PaDb;
+use crate::server::shared::ai_account::Account;
 use crate::server::shared::chi_exec::now_iso;
 
 /// A session as `session_get` / `session_list` and the socket's `hello`
@@ -28,6 +29,8 @@ pub struct SessionRow {
     pub started_at: Option<String>,
     pub last_seen_at: Option<String>,
     pub archived_at: Option<i64>,
+    /// Which Claude account it goes on with. `None`: nothing to choose here.
+    pub account: Option<Account>,
     /// The engine's own id for the conversation. Not sent to devices: it is
     /// what a second process would resume with.
     #[serde(skip)]
@@ -37,7 +40,8 @@ pub struct SessionRow {
 }
 
 const COLUMNS: &str = "run_id, engine_id, external_id, title, cwd, project_id, model, mode, \
-                       live_state, error, started_at, last_seen_at, archived_at, log_epoch";
+                       live_state, error, started_at, last_seen_at, archived_at, log_epoch, \
+                       account";
 
 fn from_row(r: &sqlx::sqlite::SqliteRow) -> SessionRow {
     SessionRow {
@@ -58,6 +62,9 @@ fn from_row(r: &sqlx::sqlite::SqliteRow) -> SessionRow {
         started_at: r.get("started_at"),
         last_seen_at: r.get("last_seen_at"),
         archived_at: r.get("archived_at"),
+        account: r
+            .get::<Option<String>, _>("account")
+            .and_then(|a| Account::parse(&a)),
         external_id: r.get("external_id"),
         log_epoch: r.get("log_epoch"),
     }
@@ -69,8 +76,9 @@ pub async fn insert(db: &PaDb, row: &SessionRow, output_path: &str) -> Result<()
     sqlx::query(
         "INSERT INTO chi_cache (run_id, engine_id, brief, cwd, model, mode, status, output_path, \
              output_truncated, owner, started_at, last_seen_at, \
-             session_mode, live_state, title, project_id, log_epoch, external_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'conversation', ?, ?, 'live', ?, ?, ?, ?, ?)",
+             session_mode, live_state, title, project_id, log_epoch, external_id, \
+             account) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'conversation', ?, ?, 'live', ?, ?, ?, ?, ?, ?)",
     )
     .bind(&row.id)
     .bind(&row.engine_id)
@@ -87,6 +95,7 @@ pub async fn insert(db: &PaDb, row: &SessionRow, output_path: &str) -> Result<()
     .bind(&row.project_id)
     .bind(&row.log_epoch)
     .bind(&row.external_id)
+    .bind(row.account.map(Account::as_str))
     .execute(&pool)
     .await
     .map_err(|e| format!("session insert: {e}"))?;

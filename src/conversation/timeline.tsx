@@ -230,6 +230,7 @@ export function Timeline({
 	const past = view.past ?? null;
 	const { turns, hasEarlier } = past ?? view;
 	const engine = view.session?.engine_id ?? '';
+	const sharedKey = view.session?.account === 'shared';
 	const cwd = view.session?.cwd ?? null;
 	const sessionId = view.session?.id ?? '';
 	const waiting = waitingFor(view, engine);
@@ -238,12 +239,13 @@ export function Timeline({
 		() => ({
 			sessionId,
 			engine,
+			sharedKey,
 			cwd,
 			openFiles: (files, index) => open.current(files, index),
 			kept: new Map(),
 			hold: () => list.current?.hold(),
 		}),
-		[sessionId, engine, cwd]
+		[sessionId, engine, sharedKey, cwd]
 	);
 
 	const rows = useMemo<TimelineRow[]>(() => {

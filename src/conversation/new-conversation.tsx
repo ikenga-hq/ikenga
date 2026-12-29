@@ -3,11 +3,12 @@
 import { ArrowLeft, ChevronDown, Info, Lock } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react';
 
+import { useAccountChoice } from '@/components/ai-accounts/use-account-choice';
 import { cn } from '@/components/ui/utils';
 import { type AccessStatus, accessStatus } from '@/lib/access/client';
 import { TIER_WORDS } from '@/lib/access/words';
 import { agentUnavailableText } from '@/lib/agent-unavailable';
-import { type DetectedAgent, detectAgents } from '@/lib/tauri-cmd';
+import { type AiAccount, type DetectedAgent, detectAgents } from '@/lib/tauri-cmd';
 import type { NewConversationProps } from './contract';
 import {
 	clearDraft,
@@ -44,12 +45,18 @@ const ENGINES: Record<string, { modes: string[]; setModel: boolean }> = {
 /** What to run in a terminal to sign in. */
 const SIGN_IN: Record<string, string> = { opencode: 'opencode auth login', codex: 'codex login' };
 
+const NOT_SIGNED_IN =
+	'You’re not signed in to Claude here. Choose the shared key, or sign in from Settings, AI accounts.';
+
 type Projects = Awaited<ReturnType<typeof startProjects>>['projects'];
 
 /** Why no engine can be used, from what detection found. */
-function noEngine(found: DetectedAgent[]): { title: string; detail: string } | null {
+function noEngine(
+	found: DetectedAgent[],
+	canUse: (a: DetectedAgent) => boolean
+): { title: string; detail: string } | null {
 	const known = found.filter((a) => a.id in ENGINES);
-	if (known.some((a) => a.authed !== false && !a.unavailable)) return null;
+	if (known.some(canUse)) return null;
 	const unchecked = known.find((a) => a.unavailable);
 	if (unchecked) {
 		return {
@@ -150,11 +157,18 @@ export function NewConversation({
 	}, [check, projectId]);
 
 	const where = projects.find((p) => p.id === project);
-	const usable = (found ?? []).filter(
-		(a) => a.id in ENGINES && a.authed !== false && !a.unavailable
-	);
+	const paid = useAccountChoice((found ?? []).some((a) => a.id === 'claude-code'));
+	// The shared key needs no sign-in of one's own.
+	const canUse = (a: DetectedAgent) =>
+		!a.unavailable && (a.authed !== false || (a.id === 'claude-code' && paid.offered));
+	const usable = (found ?? []).filter((a) => a.id in ENGINES && canUse(a));
 	const engine = (usable.find((a) => a.id === picked) ?? usable[0])?.id ?? 'claude-code';
 	const who = engineName(engine);
+	const asksAccount = engine === 'claude-code' && paid.offered;
+	const signedOut =
+		asksAccount &&
+		paid.account === 'own' &&
+		found?.find((a) => a.id === 'claude-code')?.authed === false;
 
 	const start = async (text: string) => {
 		setBusy(true);
@@ -165,6 +179,7 @@ export function NewConversation({
 			cwd: where?.root ?? null,
 			model,
 			mode,
+			account: asksAccount ? paid.account : null,
 		};
 		const made = JSON.stringify(options);
 		try {
@@ -215,7 +230,7 @@ export function NewConversation({
 	};
 
 	const denied = cannotStart(status);
-	const missing = found ? noEngine(found) : null;
+	const missing = found && !paid.pending ? noEngine(found, canUse) : null;
 	const stopped: { title: string; detail: string; again?: boolean; icon?: ReactNode } | null =
 		on === false
 			? {
@@ -311,6 +326,29 @@ export function NewConversation({
 							</span>
 							<small id={`${id}e`}>Stays the same for the whole conversation.</small>
 						</label>
+						{asksAccount && (
+							<label>
+								<span>Runs on</span>
+								<span className="pick">
+									<select
+										value={paid.account ?? undefined}
+										disabled={busy}
+										aria-describedby={`${id}a`}
+										onChange={(e) => paid.choose(e.target.value as AiAccount)}
+									>
+										{paid.options.map((o) => (
+											<option key={o.value} value={o.value}>
+												{o.label}
+											</option>
+										))}
+									</select>
+									<ChevronDown aria-hidden="true" />
+								</span>
+								<small id={`${id}a`} role="status">
+									{signedOut ? NOT_SIGNED_IN : paid.about}
+								</small>
+							</label>
+						)}
 					</div>
 				)}
 			</div>
@@ -349,7 +387,13 @@ export function NewConversation({
 							}
 							send="Start"
 							main
-							blocked={found && on !== null ? null : 'Still checking which engines are here.'}
+							blocked={
+								!found || on === null
+									? 'Still checking which engines are here.'
+									: signedOut
+										? NOT_SIGNED_IN
+										: null
+							}
 							busy={busy}
 							keys="Enter to start, Shift+Enter for a new line"
 							onSend={(text) => void start(text)}

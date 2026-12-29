@@ -28,6 +28,7 @@
 //! and the public endpoint bodies), [`spake`] (SPAKE2, key confirmation)
 //! and [`fingerprint`] (the 4-word phrase).
 
+pub mod ai_key;
 pub mod audit;
 pub mod caps;
 pub mod caps_ts;
@@ -95,6 +96,14 @@ pub enum Code {
     AuditUnavailable,
     StoreUnavailable,
     Internal,
+    /// Sharing a key with everyone needs a spending limit first.
+    LimitNeeded,
+    // Why a Claude key isn't taken (`ai_key`).
+    SubscriptionToken,
+    AdminKey,
+    NotAKey,
+    Refused,
+    Unreachable,
 }
 
 impl Code {
@@ -116,6 +125,12 @@ impl Code {
             Code::AuditUnavailable => "audit_unavailable",
             Code::StoreUnavailable => "store_unavailable",
             Code::Internal => "internal",
+            Code::LimitNeeded => "limit_needed",
+            Code::SubscriptionToken => "subscription_token",
+            Code::AdminKey => "admin_key",
+            Code::NotAKey => "not_a_key",
+            Code::Refused => "refused",
+            Code::Unreachable => "unreachable",
         }
     }
 
@@ -129,10 +144,15 @@ impl Code {
             | Code::OwnerApprovalRequired
             | Code::RequiresT1 => S::FORBIDDEN,
             Code::NotFound | Code::ServedByBroker => S::NOT_FOUND,
-            Code::Conflict | Code::AnswerInTerminal => S::CONFLICT,
+            Code::Conflict | Code::AnswerInTerminal | Code::LimitNeeded => S::CONFLICT,
             Code::Gone => S::GONE,
             Code::Throttled => S::TOO_MANY_REQUESTS,
-            Code::InvalidRequest => S::BAD_REQUEST,
+            Code::InvalidRequest
+            | Code::SubscriptionToken
+            | Code::AdminKey
+            | Code::NotAKey
+            | Code::Refused => S::BAD_REQUEST,
+            Code::Unreachable => S::BAD_GATEWAY,
             Code::AuditUnavailable | Code::StoreUnavailable => S::SERVICE_UNAVAILABLE,
             Code::Internal => S::INTERNAL_SERVER_ERROR,
         }
@@ -729,6 +749,12 @@ pub fn is_broker_arm(cmd: &str) -> bool {
                 | "spending_overview"
                 | "spending_set_limit"
                 | "spending_answer"
+                | "ai_accounts"
+                | "ai_key_test"
+                | "ai_key_share"
+                | "ai_key_change"
+                | "ai_key_stop"
+                | "ai_account_default"
         )
 }
 

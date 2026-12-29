@@ -8,7 +8,8 @@
 //! it; there is nothing here that sets a limit or answers a request.
 //!
 //! The broker also says when something changed that this part didn't cause: a
-//! limit was raised, or a request answered. If it can't be reached, see
+//! limit was raised, or a request answered. Passes for the shared Claude key
+//! come the same way, and end with the part (`access::ai_key`). If it can't be reached, see
 //! `server::shared::spending`.
 
 use std::sync::Arc;
@@ -62,7 +63,13 @@ pub async fn outcome_handler(
         return StatusCode::NOT_FOUND;
     };
     let changed = outcome.changed;
+    let accounts_changed = outcome.accounts_changed;
     let notices = spending.deliver(outcome);
+    if accounts_changed {
+        state
+            .events
+            .publish(Topic::AiAccountsChanged, serde_json::json!({}));
+    }
     if changed {
         state
             .events
@@ -143,16 +150,22 @@ struct Part {
 #[cfg(target_os = "linux")]
 impl Drop for Part {
     fn drop(&mut self) {
-        self.store.spending().gone(&self.who, &self.from);
+        self.gone();
     }
 }
 
 #[cfg(target_os = "linux")]
 impl Part {
+    fn gone(&self) {
+        self.store.spending().gone(&self.who, &self.from);
+        self.store.ai_key().gone(&self.who, &self.from);
+    }
+
     async fn carry(mut self) {
         use crate::access::spending::{handle, Reader};
         use spending::Batch;
         let mut news = self.store.spending().changes();
+        let mut accounts = self.store.ai_key().changes();
         let mut failures = 0u32;
         let mut shown = 0;
         // The first look comes back at once, to tell it where it stands.
@@ -160,10 +173,16 @@ impl Part {
         loop {
             let got = tokio::select! {
                 got = self.fetch(wait) => got,
-                _ = news.changed(), if !self.from.is_empty() => {
+                _ = async {
+                    tokio::select! {
+                        _ = news.changed() => {}
+                        _ = accounts.changed() => {}
+                    }
+                }, if !self.from.is_empty() => {
                     // Several changes in a row are told once.
                     tokio::time::sleep(Duration::from_millis(300)).await;
                     news.borrow_and_update();
+                    accounts.borrow_and_update();
                     Ok(Some(Batch { from: self.from.clone(), messages: Vec::new(), shown }))
                 }
             };
@@ -182,7 +201,7 @@ impl Part {
             };
             let first = self.from != batch.from;
             if first {
-                self.store.spending().gone(&self.who, &self.from);
+                self.gone();
                 self.from = batch.from.clone();
             }
             shown = batch.shown;
@@ -198,6 +217,7 @@ impl Part {
             let stuck = outcome.done.len() < batch.messages.len();
             let worth_it = first
                 || outcome.changed
+                || outcome.accounts_changed
                 || !outcome.done.is_empty()
                 || outcome.notices.iter().any(|(id, _)| *id > shown);
             if worth_it {

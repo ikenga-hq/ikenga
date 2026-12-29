@@ -1528,7 +1528,11 @@ async fn serve_single_tenant(mut config: ServerConfig, mode: SingleTenant) -> an
     }
     // Somebody has to have the limits: without a data folder there are none.
     if mode.principal_child || access.store().is_some() {
-        shared::spending::install(Arc::default());
+        let mut spending = shared::spending::Spending::default();
+        if mode.principal_child {
+            spending = spending.with_accounts();
+        }
+        shared::spending::install(Arc::new(spending));
     }
     // Bound before the router is built so the router's config carries the REAL
     // port (a principal child asks for 0): the terminals' claude hooks are
