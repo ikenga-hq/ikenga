@@ -4,6 +4,8 @@ import type { ReplayAct, ReplayBy, ReplayEntry } from '@/lib/tauri-cmd';
 import { modeName, SKIP } from '@/conversation/modes';
 import { exactText, plainOutput } from '@/conversation/text';
 
+import { fileKey } from './place';
+
 type Of<K extends ReplayEntry['kind']> = Extract<ReplayEntry, { kind: K }>;
 export type Result = Of<'result'>;
 
@@ -187,6 +189,24 @@ export function stepsOf(all: readonly Raw[]): Step[] {
 		}
 	}
 	return steps;
+}
+
+/** How many steps after `raw` changed the file `path` as well. */
+export function laterChanges(
+	steps: readonly Step[],
+	raw: Raw,
+	path: string,
+	cwd: string | null
+): number {
+	const key = fileKey(path, cwd);
+	const from = steps.findIndex((s) => s.raw.off === raw.off && s.raw.part === raw.part);
+	if (from < 0) return 0;
+	return steps
+		.slice(from + 1)
+		.filter(
+			({ raw: r }) =>
+				r.kind === 'tool' && r.act === 'edit' && r.result?.ok && fileKey(r.target, cwd) === key
+		).length;
 }
 
 export const isFailed = (s: Step) => s.raw.result?.ok === false && !s.raw.result.denied;

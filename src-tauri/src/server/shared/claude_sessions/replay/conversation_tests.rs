@@ -449,6 +449,43 @@ fn the_lines_of_a_change_are_counted_by_the_shortest_way() {
     assert_eq!(changed(&many('a'), &many('b')), None);
 }
 
+/// Only a new file is known as a whole. Of others the log has what changed.
+#[test]
+fn a_file_after_an_edit() {
+    for (log, was, is) in [
+        (CLAUDE, "two", "2"),
+        (OPENCODE, "two", "2"),
+        (CODEX, "one\ntwo\nthree\n", "one\n2\nthree\n"),
+    ] {
+        let of = Of::new(log);
+        let edit = |w: &What| matches!(w, What::Call { act: Act::Edit, .. });
+        let after = |nth| after(&of.path(), of.off(edit, nth)).unwrap().remove(0);
+        assert_eq!(after(0).whole.as_deref(), Some("one\ntwo\nthree\n"));
+        let (was, is) = (was.into(), is.into());
+        assert_eq!(
+            (after(1).whole, after(1).parts),
+            (None, vec![Part { was, is }])
+        );
+    }
+    let diff = |was: Option<String>, is: String| json!([{ "type": "diff", "path": "/w/a", "oldText": was, "newText": is }]);
+    let of = |content: Value| {
+        let of = Of::events(&[
+            json!({ "sessionUpdate": "tool_call", "toolCallId": "c", "kind": "edit" }),
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "d", "content": diff(None, "x".into()) }),
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "completed", "content": content }),
+        ]);
+        let all = after(&of.path(), of.entries()[0].off).unwrap();
+        assert!(after(&of.path(), 5).is_err());
+        all
+    };
+    let late = of(diff(None, "all".into()));
+    assert_eq!(late[0].whole.as_deref(), Some("all"));
+    // The host cuts at 64 KB, which isn't all of it.
+    let cut = of(diff(None, "é".repeat(32 * 1024)));
+    assert_eq!((&cut[0].whole, cut[0].parts.len()), (&None, 0));
+    assert_eq!(of(json!([])), []);
+}
+
 /// What this answers for the true logs, for the tests of the window (`src/shell/replay`,
 /// `e2e/replay-conversation.spec.ts`). Written anew with `IKENGA_UPDATE_GENERATED=1`.
 #[test]

@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::{
-    act, clip, in_texts, is_denied_text, next_line, words, Act, By, Detail, Entry, FileChange,
-    FoundIn, Page, Record, Text, What, ENTRIES, KEPT_DAYS, NOT_THERE, PIECE, SHORT,
+    act, clip, in_texts, is_denied_text, next_line, words, Act, After, By, Detail, Entry,
+    FileChange, FoundIn, Page, Part, Record, Text, What, ENTRIES, KEPT_DAYS, NOT_THERE, PIECE,
+    SHORT,
 };
 
 /// Nothing of these is a step: the queue and what the engine offers.
@@ -249,6 +250,7 @@ fn what(e: &Event) -> Option<What> {
         "turn_ended" => What::Ended {
             reason: line("reason"),
             text: line("error"),
+            cost: e.of["cost_total_usd"].as_f64(),
         },
         "user_message" => {
             let (text, files) = e.written();
@@ -396,6 +398,7 @@ pub(super) fn page_of(path: &Path, from: u64, piece: u64) -> Result<Page, String
         begins_later: false,
         kept_days: KEPT_DAYS,
         epoch: None,
+        model: None,
     };
     let Some(log) = look(path)? else {
         return Ok(page);
@@ -404,8 +407,11 @@ pub(super) fn page_of(path: &Path, from: u64, piece: u64) -> Result<Page, String
     page.restarted = from > log.size || (from > 0 && !log.record.has_line_at(from));
     let from = if page.restarted { 0 } else { from };
     let begin = from.max(log.first);
-    let entries = &mut page.entries;
+    let (entries, model) = (&mut page.entries, &mut page.model);
     page.next = through(&log, begin, |off, e| {
+        if let Some(name) = e.of["model"].as_str().filter(|_| e.parent().is_none()) {
+            *model = Some(clip(name, 120));
+        }
         if let Some(what) = what(&e) {
             let at = e.at;
             entries.push(Entry {
@@ -561,6 +567,53 @@ fn call(
     out.files = files;
     out.cut = cut;
     Ok(())
+}
+
+/// The host cuts each text to this, and doesn't always say so.
+const CUT: usize = crate::server::shared::session_host::claude::MAX_FIELD_BYTES - 4;
+
+/// The files as the edit at `off` left them. Of a file that was there before, the log has only
+/// what changed. A text that may have been cut isn't given out as all of a file.
+pub fn after(path: &Path, off: u64) -> Result<Vec<After>, String> {
+    let log = look(path)?.ok_or("This conversation's log isn't there any more.")?;
+    if off < log.first || !log.record.has_line_at(off) {
+        return Err("This conversation's log is another now.".into());
+    }
+    let mut files = Vec::new();
+    let mut id = None;
+    // As `call` does: an engine can name the change after the call.
+    through(&log, off, |at, e| {
+        if id.is_none() && e.kind() != "tool_call" {
+            return false;
+        }
+        if id.get_or_insert_with(|| e.call().to_string()).as_str() == e.call() {
+            let named: Vec<After> = e.diffs().map(left).collect();
+            if !named.is_empty() {
+                files = named;
+            }
+            if e.is_over() {
+                return false;
+            }
+        }
+        at - off < PIECE
+    })?;
+    Ok(files)
+}
+
+fn left(d: &Value) -> After {
+    let text = |f: &str| d[f].as_str().map(String::from);
+    let (was, is) = (text("oldText"), text("newText").unwrap_or_default());
+    let cut = is.len() >= CUT || was.as_ref().is_some_and(|w| w.len() >= CUT);
+    let mut after = After {
+        path: text("path").unwrap_or_default(),
+        ..After::default()
+    };
+    match was {
+        _ if cut => {}
+        None => after.whole = Some(is),
+        Some(was) => after.parts.push(Part { was, is }),
+    }
+    after
 }
 
 fn target_whole(input: &Value) -> String {

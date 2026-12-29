@@ -495,3 +495,122 @@ fn a_text_is_found_wherever_it_was_said_and_nowhere_else() {
     assert_eq!(found("parentUuid"), Vec::<u64>::new());
     assert_eq!(found("  "), Vec::<u64>::new());
 }
+
+// ─── a file after a step ─────────────────────────────────────────────────────
+
+impl Home {
+    fn after(&self, name: &str, nth: usize) -> Vec<After> {
+        let (e, result) = self.tool(name, nth);
+        after(&self.root(), ID, e.off, e.part, result.unwrap()).unwrap()
+    }
+}
+
+/// What Claude Code 2.1.358 writes of an edit in a file with tabs. In its patch they are spaces.
+#[test]
+fn a_file_after_an_edit_is_as_it_was_written() {
+    let file = "/home/ada/site/tab.ts";
+    let (was, is) = ("\t\ty();", "\t\tz();\n\t\tw();");
+    let told = |over: Value| {
+        let mut all = json!({ "filePath": file, "oldString": was, "newString": is,
+            "originalFile": "a\n\tif (x) {\n\t\ty();\n\t}\nend", "replaceAll": false,
+            "structuredPatch": [{ "oldStart": 1, "newStart": 1,
+                "lines": [" a", "   if (x) {", "-    y();", "+    z();", "+    w();", "   }"] }] });
+        all.as_object_mut()
+            .unwrap()
+            .extend(over.as_object().unwrap().clone());
+        all
+    };
+    let edit = |over: Value| {
+        let h = Home::new(
+            &(asked(
+                "t",
+                "Edit",
+                json!({ "file_path": file, "old_string": was, "new_string": is }),
+            ) + &told_by("t", json!("done"), false, told(over))),
+        );
+        h.after("Edit", 0).remove(0)
+    };
+    let part = Part {
+        was: was.into(),
+        is: is.into(),
+    };
+    let one = edit(json!({}));
+    assert_eq!(one.path, file);
+    assert_eq!(
+        one.whole.as_deref(),
+        Some("a\n\tif (x) {\n\t\tz();\n\t\tw();\n\t}\nend")
+    );
+    assert_eq!(one.parts, std::slice::from_ref(&part));
+    // Without the file before, or with one that doesn't fit, only the place is known.
+    for over in [
+        json!({ "originalFile": null }),
+        json!({ "originalFile": "something else" }),
+    ] {
+        let one = edit(over);
+        assert_eq!((one.whole, one.parts), (None, vec![part.clone()]));
+    }
+    let all = edit(
+        json!({ "oldString": "a", "newString": "$1", "originalFile": "a a", "replaceAll": true }),
+    );
+    assert_eq!(all.whole.as_deref(), Some("$1 $1"));
+    // One edit can't make gigabytes of a few lines.
+    let grows = json!({ "oldString": "a", "newString": "b".repeat(100_000),
+        "originalFile": "a".repeat(100_000), "replaceAll": true });
+    assert_eq!(edit(grows).whole, None);
+}
+
+#[test]
+fn a_file_after_other_steps() {
+    let file = "/home/ada/site/a.txt";
+    let edits = json!([{ "old_string": "one", "new_string": "1" }, { "old_string": "two", "new_string": "2" }]);
+    let h = Home::new(
+        &(asked(
+            "w",
+            "Write",
+            json!({ "file_path": file, "content": "one two\n" }),
+        ) + &told_by(
+            "w",
+            json!("done"),
+            false,
+            json!({ "type": "create", "filePath": file,
+                "content": "one two\n", "structuredPatch": [], "originalFile": null }),
+        ) + &asked(
+            "m",
+            "MultiEdit",
+            json!({ "file_path": file, "edits": edits }),
+        ) + &told_by(
+            "m",
+            json!("done"),
+            false,
+            json!({ "filePath": file, "originalFile": "one two\n" }),
+        ) + &asked("r", "Bash", json!({ "command": "ls" }))
+            + &told_by(
+                "r",
+                json!("a.txt"),
+                false,
+                json!({ "stdout": "a.txt", "filePath": file, "content": "x" }),
+            )),
+    );
+    assert_eq!(h.after("Write", 0)[0].whole.as_deref(), Some("one two\n"));
+    assert_eq!(h.after("MultiEdit", 0)[0].whole.as_deref(), Some("1 2\n"));
+    assert_eq!(h.after("Bash", 0), []);
+    // Not in the middle of a line, and not of another record.
+    let (e, result) = h.tool("Write", 0);
+    assert!(after(&h.root(), ID, e.off + 1, 0, result.unwrap()).is_err());
+    assert!(after(&h.root(), ID, e.off, 0, 7).is_err());
+    let none = "99999999-2222-4333-8444-555555555555";
+    assert!(after(&h.root(), none, e.off, 0, result.unwrap()).is_err());
+}
+
+#[test]
+fn a_page_says_which_model_was_at_work() {
+    let said = |model: &str, side: bool| {
+        line(json!({ "type": "assistant", "isSidechain": side,
+            "message": { "model": model, "content": [{ "type": "text", "text": "x" }] } }))
+    };
+    let h = Home::new(
+        &(said("claude-one", false) + &said("claude-two", true) + &said("<synthetic>", false)),
+    );
+    assert_eq!(h.page(0).model.as_deref(), Some("claude-one"));
+    assert_eq!(Home::new("").page(0).model, None);
+}

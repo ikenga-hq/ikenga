@@ -2,12 +2,15 @@
 // a conversation. The window is the same for both.
 
 import {
+	conversationReplayAfter,
 	conversationReplayPage,
 	conversationReplaySearch,
 	conversationReplayStep,
+	type ReplayAfter,
 	type ReplayDetail,
 	type ReplayInWsl,
 	type ReplayPage,
+	sessionReplayAfter,
 	sessionReplayPage,
 	sessionReplaySearch,
 	sessionReplayStep,
@@ -28,6 +31,8 @@ export interface Source {
 	wsl: ReplayInWsl | null;
 	page: (from: number) => Promise<ReplayPage>;
 	step: (at: StepAt, from?: number) => Promise<ReplayDetail>;
+	/** The files as an edit left them. */
+	after: (at: StepAt) => Promise<ReplayAfter[]>;
 	search: (text: string, from: number) => Promise<{ lines: number[]; next: number; size: number }>;
 }
 
@@ -37,6 +42,8 @@ export const recordOf = (session: string, wsl: ReplayInWsl | null = null): Sourc
 	wsl,
 	page: (from) => sessionReplayPage(session, from, wsl),
 	step: (at, from = 0) => sessionReplayStep(session, at, from, wsl),
+	after: ({ off, part, result }) =>
+		result === null ? Promise.resolve([]) : sessionReplayAfter(session, { off, part, result }, wsl),
 	search: (text, from) => sessionReplaySearch(session, text, from, wsl),
 });
 
@@ -46,5 +53,6 @@ export const logOf = (conversation: string): Source => ({
 	wsl: null,
 	page: (from) => conversationReplayPage(conversation, from),
 	step: (at, from = 0) => conversationReplayStep(conversation, at, from),
+	after: ({ off }) => conversationReplayAfter(conversation, off),
 	search: (text, from) => conversationReplaySearch(conversation, text, from),
 });

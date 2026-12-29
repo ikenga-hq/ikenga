@@ -29,6 +29,8 @@ import {
 	whyNot,
 	wordsOf,
 } from './model';
+import { CompareNow } from './compare-now';
+import { placeOf } from './place';
 import type { Source, StepAt } from './source';
 
 /** What a step is shown with. */
@@ -38,6 +40,16 @@ interface About {
 	live: boolean;
 	/** `Claude` */
 	engine: string;
+	files: Files;
+}
+
+/** What can be done with a file that a step names. */
+export interface Files {
+	/** The folders of the person's projects. */
+	roots: readonly string[];
+	open: (path: string) => void;
+	/** How many steps after `raw` changed `path` too. */
+	later: (raw: Raw, path: string) => number;
 }
 
 export function StepDetail({
@@ -146,6 +158,7 @@ function Shown({
 	cwd,
 	live,
 	engine,
+	files,
 }: About & { at: StepAt; raw: Raw; d: ReplayDetail; many: boolean }) {
 	const more = (from: number, of: 'text' | 'output') => source.step(at, from).then((r) => r[of]);
 	const log = source.kind === 'log';
@@ -186,6 +199,15 @@ function Shown({
 	const waits = request !== null && !request.answer && !result;
 	// The output of a command that failed begins with what the notice says already.
 	const exit = result?.exit == null || result.ok ? '' : `Exit code ${result.exit}`;
+	const did = result?.ok === true;
+	const acts = (path: string) => (
+		<FileActs
+			key={path}
+			named={path}
+			{...{ source, cwd, files, at, raw }}
+			compares={tool?.act === 'edit' && did}
+		/>
+	);
 	const empty = d.output.all + d.errors.all + d.files.length + d.pictures === 0;
 	return (
 		<>
@@ -232,8 +254,14 @@ function Shown({
 			)}
 			{d.files.map((f, i) => (
 				// biome-ignore lint/suspicious/noArrayIndexKey: a step never changes
-				<Changed key={i} file={f} cwd={cwd} named={tool?.act !== 'edit'} />
+				<div key={i} className="flex flex-col gap-2">
+					<Changed file={f} cwd={cwd} named={tool?.act !== 'edit' || d.files.length > 1} />
+					{did && acts(f.path)}
+				</div>
 			))}
+			{tool && ['read', 'edit'].includes(tool.act) && did && d.files.length === 0 && (
+				<>{tool.target && acts(tool.target)}</>
+			)}
 			{d.moreFiles > 0 && (
 				<p className="m-0 text-muted-foreground">
 					It changed {d.moreFiles} more {d.moreFiles === 1 ? 'file' : 'files'} that the record
@@ -275,6 +303,41 @@ function Shown({
 			{unasked(raw) && <Quiet>{unasked(raw)}</Quiet>}
 			{result && run && took !== null && took >= 1 && (
 				<p className="m-0 text-xs text-muted-foreground">It took {timeWords(took)}.</p>
+			)}
+		</>
+	);
+}
+
+function FileActs({
+	named,
+	source,
+	cwd,
+	files,
+	at,
+	raw,
+	compares,
+}: Pick<About, 'source' | 'cwd' | 'files'> & {
+	named: string;
+	at: StepAt;
+	raw: Raw;
+	compares: boolean;
+}) {
+	const [comparing, setComparing] = useState(false);
+	const place = placeOf(named, { cwd, wsl: source.wsl, roots: files.roots });
+	if (place.path === null) return <Quiet>It can’t be opened from here. {place.why}</Quiet>;
+	const { path, inWsl } = place;
+	return (
+		<>
+			<div className="flex flex-wrap gap-2">
+				<SmallButton onClick={() => files.open(path)}>Open the file</SmallButton>
+				{compares && (
+					<SmallButton aria-expanded={comparing} onClick={() => setComparing(!comparing)}>
+						Compare with now
+					</SmallButton>
+				)}
+			</div>
+			{comparing && (
+				<CompareNow {...{ source, at, named, path, inWsl, cwd }} later={files.later(raw, named)} />
 			)}
 		</>
 	);

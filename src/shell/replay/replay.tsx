@@ -40,12 +40,23 @@ import '@/shell/changes/changes.css';
 import { Segmented } from '@/components/ui/segmented';
 import { cn } from '@/components/ui/utils';
 import { formatClock } from '@/lib/relative-time';
+import { useShellStore } from '@/lib/shell/shell-store';
 import type { ReplayAct, ReplayInWsl } from '@/lib/tauri-cmd';
 import { Notice, SmallButton } from '@/shell/changes/bits';
 
-import { ASKED, type Filter, FILTERS, isIn, passes, type Step, wordsOf } from './model';
+import { forget, useKept } from './kept';
+import {
+	ASKED,
+	type Filter,
+	FILTERS,
+	isIn,
+	laterChanges,
+	passes,
+	type Step,
+	wordsOf,
+} from './model';
 import { logOf, recordOf, type Source } from './source';
-import { StepDetail } from './step-detail';
+import { type Files, StepDetail } from './step-detail';
 import { useFound, useReplay } from './use-replay';
 
 const ROW = 48;
@@ -66,6 +77,8 @@ interface Shared {
 	views: OtherView[];
 	/** Absent when it can't be gone on with. */
 	onResume?: () => void;
+	/** Show a file beside this. */
+	onOpenFile: (path: string) => void;
 }
 
 export interface ReplayProps {
@@ -81,6 +94,7 @@ export interface ReplayProps {
 	unsure: boolean;
 	onTerminal: () => void;
 	onResume?: () => void;
+	onOpenFile: (path: string) => void;
 }
 
 /** Of a Claude session in a terminal, from the record Claude Code keeps. */
@@ -133,6 +147,7 @@ export interface ConversationReplayProps {
 	/** More can come: also while nothing is being done. */
 	follow: boolean;
 	views: OtherView[];
+	onOpenFile: (path: string) => void;
 }
 
 /** Of one of Ikenga's own conversations, from the log it keeps. */
@@ -149,51 +164,75 @@ interface StepsProps extends Shared {
 	unsure: boolean;
 }
 
-function Steps(props: StepsProps) {
+function Steps(given: StepsProps) {
+	const leaving = (go: () => void) => () => {
+		forget(given.source.key);
+		go();
+	};
+	const props: StepsProps = {
+		...given,
+		views: given.views.map((v) => ({ ...v, go: leaving(v.go) })),
+		onResume: given.onResume && leaving(given.onResume),
+	};
 	const { source, name, cwd, live, follow, engine } = props;
 	const { wsl } = source;
 	const filters = source.kind === 'log' ? [...FILTERS, ASKED] : FILTERS;
 	const replay = useReplay(source, follow);
 	const { steps, reading, status } = replay;
-	const [filter, setFilter] = useState<Filter>('all');
-	const [text, setText] = useState('');
+	const [kept, keep] = useKept(source.key);
+	const { filter, text, picked, inDetail, known } = kept;
+	const setInDetail = (on: boolean) => keep({ inDetail: on });
 	const found = useFound(source, text, replay.read);
 	const shown = useMemo(
 		() => steps.filter((s) => passes(s, filter) && (found.lines === null || isIn(s, found.lines))),
 		[steps, filter, found.lines]
 	);
-	const [picked, setPicked] = useState<string | null>(null);
-	/** Narrow panes show the list or the step, not both. */
-	const [inDetail, setInDetail] = useState(false);
 	const list = useRef<HTMLDivElement>(null);
 	const detail = useRef<HTMLDivElement>(null);
-	// What had the focus is gone from sight: on opening, and in a narrow pane between the two.
+	// What had the focus is gone from sight: on opening, and in a narrow pane between the two. Not
+	// when the pane is only drawn anew.
+	const anew = useRef(picked !== null);
 	useEffect(() => {
+		if (anew.current) {
+			anew.current = false;
+			return;
+		}
 		const to = inDetail ? detail.current : list.current;
 		if (inDetail && list.current?.offsetParent) return;
 		to?.focus({ preventScroll: true });
 	}, [inDetail]);
-	/** How many there were when the person last was at the end. */
-	const [known, setKnown] = useState<number | null>(null);
 
 	const starting = wsl !== null && reading !== null && replay.read === 0;
 	const whole = reading === null && status === 'ok';
 	// The newest one, once: from then on what is being read stays, whatever comes.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `keep` is always the same one
 	useEffect(() => {
 		if (whole && picked === null && steps.length > 0) {
-			setPicked(steps[steps.length - 1]?.key ?? null);
-			setKnown(steps.length);
+			keep({ picked: steps[steps.length - 1]?.key ?? null, known: steps.length });
 		}
 	}, [whole, picked, steps]);
+
+	const projects = useShellStore((s) => s.projects);
+	const files: Files = {
+		roots: projects.flatMap((p) => (p.root_path ? [p.root_path] : [])),
+		open: (path) => {
+			// The pane can become narrow by it, and the step is what is being read.
+			keep({ inDetail: true });
+			props.onOpenFile(path);
+		},
+		later: (raw, path) => laterChanges(steps, raw, path, cwd),
+	};
 
 	const at = shown.findIndex((s) => s.key === picked);
 	const step = shown[at] ?? null;
 	const pick = (i: number, open = false) => {
 		const to = shown[Math.max(0, Math.min(i, shown.length - 1))];
 		if (!to) return;
-		setPicked(to.key);
-		if (to.key === steps[steps.length - 1]?.key) setKnown(steps.length);
-		if (open) setInDetail(true);
+		keep({
+			picked: to.key,
+			...(to.key === steps[steps.length - 1]?.key && { known: steps.length }),
+			...(open && { inDetail: true }),
+		});
 	};
 	const fresh = known !== null && whole ? steps.length - known : 0;
 	const [from, to] = [steps.find((s) => s.raw.at), steps.findLast((s) => s.raw.at)];
@@ -229,7 +268,7 @@ function Steps(props: StepsProps) {
 						<select
 							aria-label="Which steps"
 							value={filter}
-							onChange={(e) => setFilter(e.target.value as Filter)}
+							onChange={(e) => keep({ filter: e.target.value as Filter })}
 							className="h-[28px] rounded-[var(--radius-sm)] border border-[var(--edge)] bg-[var(--bg-raised)] px-1.5 text-[13px] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
 						>
 							{filters.map((f) => (
@@ -245,7 +284,7 @@ function Steps(props: StepsProps) {
 							}
 							placeholder="Find"
 							value={text}
-							onChange={(e) => setText(e.target.value)}
+							onChange={(e) => keep({ text: e.target.value })}
 							className="h-[28px] w-full min-w-0 flex-1 rounded-[var(--radius-sm)] border border-[var(--edge)] bg-[var(--bg-sunken)] px-2 text-[13px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
 						/>
 					</div>
@@ -303,10 +342,12 @@ function Steps(props: StepsProps) {
 						) : fresh > 0 ? (
 							<SmallButton
 								onClick={() => {
-									setFilter('all');
-									setText('');
-									setPicked(steps[steps.length - 1]?.key ?? null);
-									setKnown(steps.length);
+									keep({
+										filter: 'all',
+										text: '',
+										picked: steps[steps.length - 1]?.key ?? null,
+										known: steps.length,
+									});
 								}}
 							>
 								{fresh === 1 ? '1 new step' : `${fresh} new steps`}
@@ -335,6 +376,7 @@ function Steps(props: StepsProps) {
 								step={step}
 								cwd={cwd}
 								live={live}
+								files={files}
 								onBack={() => setInDetail(false)}
 							/>
 						) : (

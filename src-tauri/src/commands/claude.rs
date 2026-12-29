@@ -116,6 +116,18 @@ pub async fn session_replay_step(
 }
 
 #[tauri::command]
+pub async fn session_replay_after(
+    session_id: String,
+    off: u64,
+    part: u32,
+    result: u64,
+    wsl: Option<InWsl>,
+) -> Result<Vec<replay::After>, String> {
+    let after = move |place: Place<'_>| replay::after(place, &session_id, off, part, result);
+    replay_in(wsl, after).await
+}
+
+#[tauri::command]
 pub async fn session_replay_search(
     session_id: String,
     text: String,

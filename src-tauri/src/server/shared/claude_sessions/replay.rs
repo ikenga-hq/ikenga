@@ -62,6 +62,9 @@ pub struct Page {
     /// Of a conversation's log: another one is another log, wherever one is in it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub epoch: Option<String>,
+    /// The model that was last at work in this piece, by its own name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -129,9 +132,12 @@ pub enum What {
         mode: Option<String>,
     },
     /// `end_turn` | `cancelled` | `error` | `interrupted` | `expired`
+    /// `cost`: of the whole conversation up to there, in dollars, if the engine said.
     Ended {
         reason: String,
         text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cost: Option<f64>,
     },
     /// What the person wrote, and how many files came with it.
     Wrote {
@@ -260,6 +266,8 @@ struct Message<'a> {
     content: Option<&'a RawValue>,
     #[serde(borrow)]
     stop_reason: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    model: Option<Cow<'a, str>>,
 }
 
 #[derive(Deserialize)]
@@ -303,6 +311,13 @@ struct Told<'a> {
     content: Option<&'a RawValue>,
     #[serde(borrow)]
     structured_patch: Option<Vec<Hunk<'a>>>,
+    #[serde(borrow)]
+    original_file: Option<&'a RawValue>,
+    #[serde(borrow)]
+    old_string: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    new_string: Option<Cow<'a, str>>,
+    replace_all: bool,
     #[serde(borrow)]
     stdout: Option<Cow<'a, str>>,
     #[serde(borrow)]
@@ -631,6 +646,15 @@ fn entries(line: &Line<'_>, off: u64) -> Vec<Entry> {
     all
 }
 
+/// Not the name Claude Code gives to what it says itself (`<synthetic>`).
+fn model_of(line: &Line<'_>) -> Option<String> {
+    if line.is_sidechain || line.kind.as_deref() != Some("assistant") {
+        return None;
+    }
+    let model = as_::<Message>(line.message)?.model?;
+    (!model.is_empty() && !model.starts_with('<')).then(|| clip(&model, 120))
+}
+
 fn said(text: Cow<'_, str>) -> Block<'_> {
     Block {
         kind: Some("text".into()),
@@ -827,6 +851,7 @@ fn page_of(place: Place<'_>, session_id: &str, from: u64, piece: u64) -> Result<
         begins_later: false,
         kept_days: KEPT_DAYS,
         epoch: None,
+        model: None,
     };
     let record = match look(place, session_id)? {
         Looked::At(record, size) => {
@@ -850,6 +875,7 @@ fn page_of(place: Place<'_>, session_id: &str, from: u64, piece: u64) -> Result<
             break;
         };
         if let Some(line) = line_of(&bytes) {
+            page.model = model_of(&line).or(page.model);
             let mut found = entries(&line, page.next);
             if first && !found.is_empty() {
                 first = false;
@@ -1113,6 +1139,130 @@ fn as_asked(input: &Value) -> Vec<Hunk<'static>> {
         None => vec![hunk(&input["old_string"], &input["new_string"])],
     };
     one.into_iter().filter(|h| !h.lines.is_empty()).collect()
+}
+
+// ─── a file after a step ─────────────────────────────────────────────────────
+
+/// More of a file than this isn't compared.
+const FILE: usize = 2 * 1024 * 1024;
+
+/// A file as an edit left it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct After {
+    pub path: String,
+    /// All of it, if that is known.
+    pub whole: Option<String>,
+    /// Else what was changed. The places of one patch can be joined in one of these.
+    pub parts: Vec<Part>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Part {
+    pub was: String,
+    pub is: String,
+}
+
+/// What the edit at `off`, `part` made of a file, by its `result`. The file itself isn't looked
+/// at.
+///
+/// Not from the patch in the record: Claude Code writes tabs as spaces there. What was replaced,
+/// what with, and the file before are as they were, but for the ends of lines.
+pub fn after<'a>(
+    place: impl Into<Place<'a>>,
+    session_id: &str,
+    off: u64,
+    part: u32,
+    result: u64,
+) -> Result<Vec<After>, String> {
+    let Looked::At(record, _) = look(place.into(), session_id)? else {
+        return Err(NOT_THERE.into());
+    };
+    let read = |at: u64| -> Result<Vec<u8>, String> {
+        let gone = || "This session's record is another now.".to_string();
+        if !record.has_line_at(at) {
+            return Err(gone());
+        }
+        let mut bytes = Vec::new();
+        let mut from = record.opened(at).map_err(words)?;
+        next_line(&mut from, &mut bytes)
+            .map_err(words)?
+            .ok_or_else(gone)?;
+        Ok(bytes)
+    };
+    let asked = read(off)?;
+    let line = line_of(&asked).ok_or("This step can't be read.")?;
+    let message: Option<Message> = as_(line.message);
+    let Content::Blocks(blocks) = content(message.and_then(|m| m.content)) else {
+        return Ok(Vec::new());
+    };
+    let Some(call) = blocks
+        .get(part as usize)
+        .filter(|b| act(b.name.as_deref().unwrap_or_default()) == Act::Edit)
+    else {
+        return Ok(Vec::new());
+    };
+    let input: Value = as_(call.input).unwrap_or_default();
+    let bytes = read(result)?;
+    let line = line_of(&bytes).ok_or("This step can't be read.")?;
+    let told = told(&line);
+    let Some(path) = &told.file_path else {
+        return Ok(Vec::new());
+    };
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let edits: Vec<(Part, bool)> = match (input["edits"].as_array(), &told.old_string) {
+        (Some(all), _) => all
+            .iter()
+            .map(|e| {
+                let (was, is) = (text(&e["old_string"]), text(&e["new_string"]));
+                (Part { was, is }, e["replace_all"] == true)
+            })
+            .collect(),
+        (None, Some(was)) => {
+            let is = told.new_string.as_deref().unwrap_or_default().to_string();
+            let was = was.to_string();
+            vec![(Part { was, is }, told.replace_all)]
+        }
+        (None, None) => Vec::new(),
+    };
+    let before: Option<Cow<'_, str>> = as_(told.original_file);
+    let whole = match as_::<Cow<'_, str>>(told.content) {
+        Some(all) => Some(all.into_owned()),
+        None => replaced(before.as_deref(), &edits),
+    };
+    Ok(vec![After {
+        path: path.to_string(),
+        whole: whole.filter(|w| w.len() <= FILE),
+        parts: edits.into_iter().map(|(p, _)| p).collect(),
+    }])
+}
+
+/// `before` with all of `edits` made. `None` if one of them doesn't fit, or it would grow too
+/// large: then it isn't guessed.
+fn replaced(before: Option<&str>, edits: &[(Part, bool)]) -> Option<String> {
+    if edits.is_empty() {
+        return None;
+    }
+    let mut text = before.unwrap_or_default().to_string();
+    for (Part { was, is }, all) in edits {
+        if was.is_empty() {
+            // Only into a file that is new or empty.
+            if !text.is_empty() {
+                return None;
+            }
+            text = is.clone();
+            continue;
+        }
+        let times = match text.matches(was.as_str()).count() {
+            0 => return None,
+            n if *all => n,
+            _ => 1,
+        };
+        if text.len() + times * is.len() > 2 * FILE {
+            return None;
+        }
+        text = text.replacen(was.as_str(), is, times);
+    }
+    Some(text)
 }
 
 // ─── finding ─────────────────────────────────────────────────────────────────

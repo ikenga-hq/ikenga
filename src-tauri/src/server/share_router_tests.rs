@@ -275,6 +275,10 @@ async fn nobody_in_a_share_sees_what_a_session_did() {
     let calls = [
         ("session_replay_page", json!({ "sessionId": SESSION, "from": 0 })),
         (
+            "session_replay_after",
+            json!({ "sessionId": SESSION, "off": 0, "part": 0, "result": 0 }),
+        ),
+        (
             "session_replay_step",
             json!({ "sessionId": SESSION, "off": 0, "part": 0 }),
         ),

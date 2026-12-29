@@ -787,6 +787,9 @@ async fn serve(
         }
         "session_continue" => rpc_sessions::continue_here(&state, &payload.args).await,
         "conversation_replay_page" => rpc_sessions::replay_page(&state, &payload.args).await,
+        "conversation_replay_after" => {
+            rpc_sessions::replay_after(&state, &payload.args).await
+        }
         "conversation_replay_step" => rpc_sessions::replay_step(&state, &payload.args).await,
         "conversation_replay_search" => rpc_sessions::replay_search(&state, &payload.args).await,
         "session_events" => rpc_sessions::events(&state, ctx.as_ref(), &payload.args).await,
@@ -896,6 +899,9 @@ async fn serve(
         "claude_list_sessions" => rpc_claude::claude_list_sessions(&state, &payload.args).await,
         "claude_read_jsonl" => rpc_claude::claude_read_jsonl(&state, &payload.args).await,
         "session_replay_page" => rpc_claude::session_replay_page(&state, &payload.args).await,
+        "session_replay_after" => {
+            rpc_claude::session_replay_after(&state, &payload.args).await
+        }
         "session_replay_step" => rpc_claude::session_replay_step(&state, &payload.args).await,
         "session_replay_search" => rpc_claude::session_replay_search(&state, &payload.args).await,
         "claude_session_list" => rpc_claude::claude_session_list(&state, &payload.args).await,

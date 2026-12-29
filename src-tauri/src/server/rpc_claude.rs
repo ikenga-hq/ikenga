@@ -364,6 +364,20 @@ pub(super) async fn session_replay_step(state: &AppState, args: &Value) -> RpcRe
     respond("session_replay_step", r)
 }
 
+pub(super) async fn session_replay_after(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let session_id: String = targ(args, &["sessionId", "session_id"])?;
+        let off: u64 = targ(args, &["off"])?;
+        let part: u32 = targ(args, &["part"])?;
+        let result: u64 = targ(args, &["result"])?;
+        not_in_wsl(args)?;
+        let root = projects_root(state)?;
+        replay_apart(move || replay::after(&root, &session_id, off, part, result)).await
+    }
+    .await;
+    respond("session_replay_after", r)
+}
+
 pub(super) async fn session_replay_search(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let session_id: String = targ(args, &["sessionId", "session_id"])?;

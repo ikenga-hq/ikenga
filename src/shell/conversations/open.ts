@@ -50,6 +50,9 @@ function tabsOf(root: PaneNode, sessionId: string): { leafId: PaneId; tabIdx: nu
 	);
 }
 
+export const hasConversationTab = (sessionId: string): boolean =>
+	tabsOf(usePaneStore.getState().root, sessionId).length > 0;
+
 /** Turn the "New session" tab into what was started from it. If it was closed
  *  meanwhile, open that beside whatever is there now. */
 export function replaceNewSession(view: PaneView): void {

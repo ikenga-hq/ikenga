@@ -6176,7 +6176,7 @@ export type ReplayEntry = ReplayAt &
 		| { kind: 'other'; name: string }
 		// From here on only in the log of a conversation.
 		| { kind: 'turn'; mode: string | null }
-		| { kind: 'ended'; reason: string; text: string }
+		| { kind: 'ended'; reason: string; text: string; cost?: number }
 		| { kind: 'wrote'; text: string; files: number; by: ReplayBy | null }
 		/** Those of one message follow each other. */
 		| { kind: 'piece'; text: string; message: string | null }
@@ -6232,6 +6232,8 @@ export interface ReplayPage {
 	keptDays: number;
 	/** Which log it is, for a conversation. */
 	epoch?: string;
+	/** What was last at work in this piece, by its own name. */
+	model?: string;
 }
 
 /** A piece of a text, and how long all of it is. */
@@ -6282,6 +6284,22 @@ export const sessionReplayStep = (
 	wsl: ReplayInWsl | null = null
 ) => invoke<ReplayDetail>('session_replay_step', { sessionId, ...step, from, wsl });
 
+/** A file as an edit left it. */
+export interface ReplayAfter {
+	path: string;
+	/** All of it, if that is known. */
+	whole: string | null;
+	/** Else what was changed. The places of one patch can be joined in one of these. */
+	parts: { was: string; is: string }[];
+}
+
+/** The files as an edit left them. The files themselves aren't looked at. */
+export const sessionReplayAfter = (
+	sessionId: string,
+	step: { off: number; part: number; result: number },
+	wsl: ReplayInWsl | null = null
+) => invoke<ReplayAfter[]>('session_replay_after', { sessionId, ...step, wsl });
+
 /** The lines of the record in which `text` stands, piece by piece. */
 export const sessionReplaySearch = (
 	sessionId: string,
@@ -6311,6 +6329,9 @@ export const conversationReplayStep = (
 		result: step.result,
 		from,
 	});
+
+export const conversationReplayAfter = (sessionId: string, off: number) =>
+	invoke<ReplayAfter[]>('conversation_replay_after', { sessionId, off });
 
 export const conversationReplaySearch = (sessionId: string, text: string, from: number) =>
 	invoke<{ lines: number[]; next: number; size: number }>('conversation_replay_search', {
