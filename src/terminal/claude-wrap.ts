@@ -11,6 +11,7 @@
 
 import { resolveClaudeModel, type ModelRole } from '@/lib/model-catalog';
 import { isWindows } from '@/lib/platform';
+import type { AiAccount } from '@/lib/tauri-cmd';
 import { isRemoteWebSession } from '@/lib/transport';
 import { getClaudeSettingsPathSync } from './claude-settings';
 
@@ -50,6 +51,9 @@ export interface AgentWrapOpts {
 	 *  start, and so says how the one that runs was started, whatever the setting says
 	 *  now. Missing: by a version that knew no other way. */
 	asks?: boolean;
+	/** Claude only: chosen for this terminal, and kept when it is started again.
+	 *  Missing: the person's default. */
+	account?: AiAccount | null;
 }
 
 export type ClaudeWrapOpts = AgentWrapOpts;

@@ -413,6 +413,7 @@ export class Pty {
 			rows: opts.rows,
 			cols: opts.cols,
 			settingsPath: opts.settingsPath,
+			account: opts.account,
 		});
 		const pty = new Pty(id, opts.label ?? opts.cmd.join(' '), opts.cwd, 'ephemeral');
 		try {

@@ -61,6 +61,7 @@ import { Route as SettingsAboutRouteImport } from './routes/settings/about'
 import { Route as SettingsActionsRouteImport } from './routes/settings/actions'
 import { Route as SettingsActivityBarRouteImport } from './routes/settings/activity-bar'
 import { Route as SettingsAgentRouteImport } from './routes/settings/agent'
+import { Route as SettingsAiAccountsRouteImport } from './routes/settings/ai-accounts'
 import { Route as SettingsAppearanceRouteImport } from './routes/settings/appearance'
 import { Route as SettingsArtifactGridRouteImport } from './routes/settings/artifact-grid'
 import { Route as SettingsAuditRouteImport } from './routes/settings/audit'
@@ -354,6 +355,11 @@ const SettingsAgentRoute = SettingsAgentRouteImport.update({
   path: '/agent',
   getParentRoute: () => SettingsRouteRoute,
 } as any)
+const SettingsAiAccountsRoute = SettingsAiAccountsRouteImport.update({
+  id: '/ai-accounts',
+  path: '/ai-accounts',
+  getParentRoute: () => SettingsRouteRoute,
+} as any)
 const SettingsAppearanceRoute = SettingsAppearanceRouteImport.update({
   id: '/appearance',
   path: '/appearance',
@@ -562,6 +568,7 @@ export interface FileRoutesByFullPath {
   '/settings/actions': typeof SettingsActionsRouteWithChildren
   '/settings/activity-bar': typeof SettingsActivityBarRoute
   '/settings/agent': typeof SettingsAgentRoute
+  '/settings/ai-accounts': typeof SettingsAiAccountsRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
   '/settings/artifact-grid': typeof SettingsArtifactGridRoute
   '/settings/audit': typeof SettingsAuditRoute
@@ -645,6 +652,7 @@ export interface FileRoutesByTo {
   '/settings/actions': typeof SettingsActionsRouteWithChildren
   '/settings/activity-bar': typeof SettingsActivityBarRoute
   '/settings/agent': typeof SettingsAgentRoute
+  '/settings/ai-accounts': typeof SettingsAiAccountsRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
   '/settings/artifact-grid': typeof SettingsArtifactGridRoute
   '/settings/audit': typeof SettingsAuditRoute
@@ -732,6 +740,7 @@ export interface FileRoutesById {
   '/settings/actions': typeof SettingsActionsRouteWithChildren
   '/settings/activity-bar': typeof SettingsActivityBarRoute
   '/settings/agent': typeof SettingsAgentRoute
+  '/settings/ai-accounts': typeof SettingsAiAccountsRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
   '/settings/artifact-grid': typeof SettingsArtifactGridRoute
   '/settings/audit': typeof SettingsAuditRoute
@@ -820,6 +829,7 @@ export interface FileRouteTypes {
     | '/settings/actions'
     | '/settings/activity-bar'
     | '/settings/agent'
+    | '/settings/ai-accounts'
     | '/settings/appearance'
     | '/settings/artifact-grid'
     | '/settings/audit'
@@ -903,6 +913,7 @@ export interface FileRouteTypes {
     | '/settings/actions'
     | '/settings/activity-bar'
     | '/settings/agent'
+    | '/settings/ai-accounts'
     | '/settings/appearance'
     | '/settings/artifact-grid'
     | '/settings/audit'
@@ -989,6 +1000,7 @@ export interface FileRouteTypes {
     | '/settings/actions'
     | '/settings/activity-bar'
     | '/settings/agent'
+    | '/settings/ai-accounts'
     | '/settings/appearance'
     | '/settings/artifact-grid'
     | '/settings/audit'
@@ -1440,6 +1452,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsAgentRouteImport
       parentRoute: typeof SettingsRouteRoute
     }
+    '/settings/ai-accounts': {
+      id: '/settings/ai-accounts'
+      path: '/ai-accounts'
+      fullPath: '/settings/ai-accounts'
+      preLoaderRoute: typeof SettingsAiAccountsRouteImport
+      parentRoute: typeof SettingsRouteRoute
+    }
     '/settings/appearance': {
       id: '/settings/appearance'
       path: '/appearance'
@@ -1718,6 +1737,7 @@ interface SettingsRouteRouteChildren {
   SettingsActionsRoute: typeof SettingsActionsRouteWithChildren
   SettingsActivityBarRoute: typeof SettingsActivityBarRoute
   SettingsAgentRoute: typeof SettingsAgentRoute
+  SettingsAiAccountsRoute: typeof SettingsAiAccountsRoute
   SettingsAppearanceRoute: typeof SettingsAppearanceRoute
   SettingsArtifactGridRoute: typeof SettingsArtifactGridRoute
   SettingsAuditRoute: typeof SettingsAuditRoute
@@ -1753,6 +1773,7 @@ const SettingsRouteRouteChildren: SettingsRouteRouteChildren = {
   SettingsActionsRoute: SettingsActionsRouteWithChildren,
   SettingsActivityBarRoute: SettingsActivityBarRoute,
   SettingsAgentRoute: SettingsAgentRoute,
+  SettingsAiAccountsRoute: SettingsAiAccountsRoute,
   SettingsAppearanceRoute: SettingsAppearanceRoute,
   SettingsArtifactGridRoute: SettingsArtifactGridRoute,
   SettingsAuditRoute: SettingsAuditRoute,
