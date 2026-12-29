@@ -6339,6 +6339,50 @@ export const sessionReplaySearch = (
 		agent,
 	});
 
+/** A session of Claude that Claude Code keeps a record of, whoever began it. */
+export interface PastSession {
+	session: string;
+	/** A title or how it began. `null`: only a hook told of it. */
+	name: string | null;
+	/** As the system spells it on which Claude ran. */
+	folder: string | null;
+	/** `null`: that wasn't asked, as it is in WSL or on another computer. */
+	there: boolean | null;
+	/** The folder is on another computer. */
+	away: boolean;
+	began: string | null;
+	ended: string | null;
+	model: string | null;
+	cost: number | null;
+	wsl: ReplayInWsl | null;
+}
+
+export interface PastSessionsPage {
+	list: number;
+	/** It is another list than was asked for: what came before isn't of it. */
+	restarted: boolean;
+	rows: PastSession[];
+	next: number;
+	total: number;
+	keptDays: number;
+}
+
+/** The next piece of the list, newest first. Without `list` it is made anew. */
+export const pastSessionsPage = (list: number | null, from: number) =>
+	invoke<PastSessionsPage>('past_sessions_page', { list, from });
+
+export interface PastSessionsLook {
+	/** Something in the list is another now. */
+	changed: boolean;
+	/** The distributions that weren't looked into, as they don't run. */
+	asleep: string[];
+	failed: string[];
+}
+
+/** Look for sessions in the WSL distributions that run. `wake`: in all of them, which starts them. */
+export const pastSessionsLookInWsl = (wake: boolean) =>
+	invoke<PastSessionsLook>('past_sessions_look_in_wsl', { wake });
+
 /** The same for a conversation, from Ikenga's own log. */
 export const conversationReplayPage = (sessionId: string, from: number) =>
 	invoke<ReplayPage>('conversation_replay_page', { sessionId, from });

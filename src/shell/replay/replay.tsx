@@ -102,18 +102,19 @@ export interface ReplayProps {
 	wsl: ReplayInWsl | 'unknown' | null;
 	/** On Windows, one that began before Ikenga asked where its record is: it may be in WSL. */
 	unsure: boolean;
-	onTerminal: () => void;
+	/** Where one came from. */
+	back: OtherView;
 	onResume?: () => void;
 	onOpenFile: (path: string) => void;
 }
 
 /** Of a Claude session in a terminal, from the record Claude Code keeps. */
-export function Replay({ sessionId, wsl, unsure, cwd, onTerminal, ...rest }: ReplayProps) {
+export function Replay({ sessionId, wsl, unsure, cwd, back, ...rest }: ReplayProps) {
 	const { live, name } = rest;
 	const shared: Shared = {
 		...rest,
 		state: live ? 'Running' : 'Ended',
-		views: [{ label: 'Terminal', go: onTerminal }],
+		views: [back],
 	};
 	const source = useMemo(
 		() => (sessionId && wsl !== 'unknown' ? recordOf(sessionId, wsl) : null),

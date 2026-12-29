@@ -89,16 +89,19 @@ const show = () =>
 	);
 /** Name and word of each row, from the top. */
 const rows = () =>
-	[...document.querySelectorAll<HTMLElement>('[data-list-row]')].map((r) => {
-		const parts = [...r.children].filter(
-			// Not the marks, nor the engine's logo.
-			(c) => !c.hasAttribute('aria-hidden') && !/^(Claude|Codex)$/.test(c.textContent ?? '')
-		);
-		return parts
-			.map((c) => c.textContent)
-			.filter(Boolean)
-			.join(' · ');
-	});
+	// The way to the past ones is no session.
+	[...document.querySelectorAll<HTMLElement>('[data-list-row]')]
+		.filter((r) => r.textContent !== 'Past sessions')
+		.map((r) => {
+			const parts = [...r.children].filter(
+				// Not the marks, nor the engine's logo.
+				(c) => !c.hasAttribute('aria-hidden') && !/^(Claude|Codex)$/.test(c.textContent ?? '')
+			);
+			return parts
+				.map((c) => c.textContent)
+				.filter(Boolean)
+				.join(' · ');
+		});
 
 beforeEach(() => {
 	h.needs = [];
@@ -241,7 +244,8 @@ describe('the order', () => {
 			screen.getByRole('button', { name: new RegExp(`\\b${name}\\b`) }).textContent;
 		expect(says('ours')).toMatch(/Runs everything without asking/);
 		expect(says('ours')).not.toMatch(/Skip all/);
-		for (const other of ['codex', 'asker', 'typed', 'over']) expect(says(other)).not.toMatch(/asking/);
+		for (const other of ['codex', 'asker', 'typed', 'over'])
+			expect(says(other)).not.toMatch(/asking/);
 	});
 });
 
