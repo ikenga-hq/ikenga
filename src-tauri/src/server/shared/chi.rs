@@ -225,7 +225,7 @@ pub(crate) async fn list(
 /// debug and leaves the cache rows as the answer — as the desktop always has.
 ///
 /// The desktop passes its process home's root and `FsReach::Follow`; the
-/// daemon (since WP-19 slice 5b, which serves `claude_list_sessions`) its
+/// daemon its
 /// router home's root and `FsReach::Confined`. `cache_dir` says which
 /// conversations were deleted.
 pub(crate) async fn list_merged(
@@ -264,7 +264,7 @@ pub(crate) async fn list_merged(
                 merge_claude_sessions(&mut rows, sessions)
             }
             Err(e) => {
-                tracing::debug!(target: "ikenga::chi", "claude_list_sessions failed: {e}");
+                tracing::debug!(target: "ikenga::chi", "listing Claude's sessions failed: {e}");
             }
         }
     }

@@ -11,6 +11,7 @@
 
 export const queryKeys = {
 	// The Changes tab: one view per project folder, details under it.
+	pastConversations: () => ['past-sessions', 'conversations'] as const,
 	replay: {
 		step: (source: string, off: number, part: number, result: number | null) =>
 			['replay', source, off, part, result] as const,

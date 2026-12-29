@@ -340,7 +340,7 @@ for (const mode of ['dark', 'light']) {
 		const sessions = bar.locator('[data-explorer-section="sessions"]');
 		await expect(sessions.getByText('2 sessions didn’t come back')).toBeVisible();
 		const rows = sessions.locator('[data-list-row]');
-		await expect(rows).toHaveCount(9);
+		await expect(rows).toHaveCount(10);
 		for (const [i, words] of [
 			/Fix login redirect.*needs you/,
 			/Nightly import.*failed/,
@@ -350,7 +350,8 @@ for (const mode of ['dark', 'light']) {
 		].entries()) {
 			await expect(rows.nth(i)).toHaveText(words);
 		}
-		await expect(rows.last()).toHaveText('4 earlier');
+		await expect(rows.nth(8)).toHaveText('4 earlier');
+		await expect(rows.last()).toHaveText('Past sessions');
 		await sessions.scrollIntoViewIfNeeded();
 		await shot(page, `sidebar-sessions-${mode}.png`, info.outputPath('h.png'));
 	});

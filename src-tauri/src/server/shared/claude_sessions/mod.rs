@@ -1,6 +1,6 @@
 //! Claude Code on-disk session logs (`~/.claude/projects/<slug>/<uuid>.jsonl`):
-//! the listing, the transcript read and the session browser, shared by the
-//! desktop `#[tauri::command]`s (`commands::claude`, `claude::session_browser`,
+//! the list of past ones, the transcript read and Replay, shared by the
+//! desktop `#[tauri::command]`s (`commands::claude`, 
 //! `commands::chi`'s merge) and the daemon's `/api/rpc` arms (WP-19 slice 5b).
 //!
 //! The parsers moved here from the desktop-gated `crate::claude` /
@@ -13,7 +13,7 @@
 //!   compiled here because [`jsonl_reader`] dispatches through it).
 //! * [`jsonl_reader`] — `read_jsonl` / `summarize` over an on-disk log.
 //! * [`transcript_parser`] — the typed `TranscriptRecord` line parser the
-//!   session browser summarizes with.
+//!   usage index reads with.
 //!
 //! **Roots and reach.** Every entry point takes the `projects/` root it scans
 //! and an [`FsReach`]. The desktop passes its process home's root and
@@ -29,21 +29,19 @@
 
 pub mod event;
 pub mod jsonl_reader;
+pub mod past;
 pub mod replay;
 pub mod stream_parser;
 pub mod transcript_parser;
 pub mod wsl_record;
 
-use std::fs;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::projects::FsReach;
 use event::ChatEvent;
 use jsonl_reader::{read_jsonl, summarize, SessionSummary as JsonlSessionSummary};
-use transcript_parser::{parse_line, TranscriptRecord};
 
 // ─── slugs ───────────────────────────────────────────────────────────────────
 
@@ -99,9 +97,9 @@ impl Fence {
     }
 }
 
-// ─── claude_list_sessions ────────────────────────────────────────────────────
+// ─── what `chi_list` adds ────────────────────────────────────────────────────
 
-/// `claude_list_sessions`' wire type (camelCase — the FE's `SessionSummary`).
+/// A session's log, summed up from all of it. The list a person sees is [`past`].
 #[derive(Serialize)]
 pub struct SessionSummary {
     #[serde(rename = "sessionId")]
@@ -275,148 +273,4 @@ pub(crate) fn read_session(root: &Path, session_id: &str) -> Result<Vec<ChatEven
         ));
     }
     read_jsonl(&path).map_err(|e| format!("read_jsonl: {e}"))
-}
-
-// ─── claude_session_list (session browser, WP-04) ────────────────────────────
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct ClaudeSessionSummary {
-    pub session_id: String,
-    pub project_slug: String,
-    pub transcript_path: String,
-    #[serde(default)]
-    pub title: Option<String>,
-    #[serde(default)]
-    pub updated_at: Option<String>,
-    pub record_count: usize,
-    #[serde(default)]
-    pub last_model: Option<String>,
-}
-
-/// Scans a single transcript `.jsonl` file to extract session summary metadata.
-pub fn summarize_session_file(path: &Path, project_slug: &str) -> Option<ClaudeSessionSummary> {
-    if !path.is_file() {
-        return None;
-    }
-
-    let file_stem = path.file_stem()?.to_string_lossy().to_string();
-    let file = fs::File::open(path).ok()?;
-    let reader = BufReader::new(file);
-
-    let mut record_count = 0usize;
-    let mut title: Option<String> = None;
-    let mut last_model: Option<String> = None;
-    let mut updated_at: Option<String> = None;
-
-    for line in reader.lines().flatten() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        record_count += 1;
-
-        if let Some(record) = parse_line(&line) {
-            match record {
-                TranscriptRecord::AiTitle { ai_title, .. } => {
-                    if ai_title.is_some() {
-                        title = ai_title;
-                    }
-                }
-                TranscriptRecord::Assistant {
-                    message, timestamp, ..
-                } => {
-                    if let Some(ts) = timestamp {
-                        updated_at = Some(ts);
-                    }
-                    if let Some(msg) = message {
-                        if msg.model.is_some() {
-                            last_model = msg.model;
-                        }
-                    }
-                }
-                TranscriptRecord::User { timestamp, .. } => {
-                    if let Some(ts) = timestamp {
-                        updated_at = Some(ts);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    // Fallback updated_at to file modified time if absent
-    if updated_at.is_none() {
-        if let Ok(meta) = fs::metadata(path) {
-            if let Ok(mtime) = meta.modified() {
-                if let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH) {
-                    updated_at = Some(format!("{}", dur.as_secs()));
-                }
-            }
-        }
-    }
-
-    Some(ClaudeSessionSummary {
-        session_id: file_stem,
-        project_slug: project_slug.to_string(),
-        transcript_path: path.to_string_lossy().to_string(),
-        title,
-        updated_at,
-        record_count,
-        last_model,
-    })
-}
-
-/// Enumerates all sessions under `projects_dir` (`<home>/.claude/projects`),
-/// or within one project slug directory.
-pub(crate) fn enumerate_sessions(
-    projects_dir: &Path,
-    project_slug_filter: Option<&str>,
-    reach: FsReach,
-) -> Vec<ClaudeSessionSummary> {
-    let mut summaries = Vec::new();
-
-    if !projects_dir.is_dir() {
-        return summaries;
-    }
-    let fence = Fence::new(reach, projects_dir);
-
-    let entries = match fs::read_dir(projects_dir) {
-        Ok(e) => e,
-        Err(_) => return summaries,
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-
-        let slug = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
-
-        if let Some(filter) = project_slug_filter {
-            if slug != filter {
-                continue;
-            }
-        }
-
-        if let Ok(files) = fs::read_dir(&path) {
-            for f_entry in files.flatten() {
-                let f_path = f_entry.path();
-                if f_path.extension().and_then(|e| e.to_str()) == Some("jsonl")
-                    && fence.admits(&f_path)
-                {
-                    if let Some(summary) = summarize_session_file(&f_path, &slug) {
-                        summaries.push(summary);
-                    }
-                }
-            }
-        }
-    }
-
-    // Sort by updated_at descending
-    summaries.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    summaries
 }

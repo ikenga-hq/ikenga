@@ -96,7 +96,7 @@ pub use backup::{
 pub use bg_spike::{bg_spike_reply, bg_spike_run, new_state as new_bg_spike_state};
 pub use chi::{chi_cancel, chi_list, chi_resume, chi_run, chi_status, ChiCache, ChiRuntime};
 pub use claude::{
-    claude_list_sessions, claude_read_jsonl, session_cancel, session_destroy, session_destroy_all,
+    claude_read_jsonl, session_cancel, session_destroy, session_destroy_all,
     session_ensure, session_send, session_tool_result,
 };
 pub use claude_config::{

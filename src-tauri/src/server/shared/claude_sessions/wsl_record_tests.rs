@@ -26,7 +26,7 @@ struct Wsl {
 }
 
 /// The shell that Git brings to Windows. `None`: not here, which on the runner is a failure.
-fn shell() -> Option<PathBuf> {
+pub(in super::super) fn shell() -> Option<PathBuf> {
     if cfg!(unix) {
         return Some("sh".into());
     }

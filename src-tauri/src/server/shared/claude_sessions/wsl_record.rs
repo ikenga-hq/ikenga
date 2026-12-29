@@ -68,7 +68,7 @@ done
 "#;
 
 /// Where a session in WSL has its record, as Claude's hook there said.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize, serde::Serialize)]
 pub struct InWsl {
     /// `None`: the one that is the default.
     pub distro: Option<String>,
@@ -120,6 +120,11 @@ impl Asked {
     }
 }
 
+/// Whether `at` has the form of the path of this session's record.
+pub(super) fn is_record(at: &InWsl, session_id: &str) -> bool {
+    Asked::of(at, session_id, None).is_ok()
+}
+
 /// Why there is nothing to read.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Not {
@@ -169,7 +174,7 @@ impl std::fmt::Display for Not {
 
 /// How to get inside: `program`, then `before`, then what [`Way::args`] adds.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct Way {
+pub(super) struct Way {
     program: OsString,
     before: Vec<OsString>,
     to_start: Duration,
@@ -178,7 +183,7 @@ struct Way {
 
 impl Way {
     /// Windows' own, by its full path: no other of that name is ever started.
-    fn windows() -> Result<Self, Not> {
+    pub(super) fn windows() -> Result<Self, Not> {
         let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
         let exe = std::path::Path::new(&root).join(r"System32\wsl.exe");
         if !cfg!(windows) || !exe.is_file() {
@@ -192,21 +197,48 @@ impl Way {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn of(program: OsString, before: Vec<OsString>) -> Self {
+        let wait = Duration::from_secs(20);
+        Way {
+            program,
+            before,
+            to_start: wait,
+            unused: wait,
+        }
+    }
+
     fn args(&self, asked: &Asked) -> Vec<OsString> {
-        let mut all = self.before.clone();
-        all.extend(
-            distro_args(asked.distro.as_deref())
-                .into_iter()
-                .map(OsString::from),
-        );
-        // `-e`: no shell of the person's, and nothing of their profile.
-        let inside = ["--cd", "/", "-e", "sh", "-c", SCRIPT, "sh"];
-        all.extend(inside.map(OsString::from));
-        all.extend([&asked.projects, &asked.project, &asked.session].map(OsString::from));
+        let record = [&asked.projects, &asked.project, &asked.session].map(OsString::from);
+        let mut all = self.inside(asked.distro.as_deref(), SCRIPT, record);
         if let Some(Agent { call, id }) = &asked.agent {
             all.push(call.into());
             all.push(id.as_deref().unwrap_or_default().into());
         }
+        all
+    }
+
+    pub(super) fn program(&self) -> &OsString {
+        &self.program
+    }
+
+    pub(super) fn to_start(&self) -> Duration {
+        self.to_start
+    }
+
+    /// To run `script` in there with `args`, which are nothing but its arguments.
+    pub(super) fn inside(
+        &self,
+        distro: Option<&str>,
+        script: &str,
+        args: impl IntoIterator<Item = OsString>,
+    ) -> Vec<OsString> {
+        let mut all = self.before.clone();
+        all.extend(distro_args(distro).into_iter().map(OsString::from));
+        // `-e`: no shell of the person's, and nothing of their profile.
+        let run = ["--cd", "/", "-e", "sh", "-c", script, "sh"];
+        all.extend(run.map(OsString::from));
+        all.extend(args);
         all
     }
 }
@@ -228,7 +260,7 @@ struct Asking {
 type Key = (Way, Asked);
 static ALL: LazyLock<Mutex<HashMap<Key, Arc<Asking>>>> = LazyLock::new(Default::default);
 
-const OPTS: PipedOpts = PipedOpts {
+pub(super) const OPTS: PipedOpts = PipedOpts {
     stdin: StdioMode::Piped,
     stdout: StdioMode::Piped,
     stderr: StdioMode::Null,
@@ -458,4 +490,4 @@ impl Read for Pieces<'_> {
 
 #[cfg(test)]
 #[path = "wsl_record_tests.rs"]
-mod tests;
+pub(super) mod tests;
