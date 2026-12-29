@@ -24,6 +24,7 @@ const cmd = vi.hoisted(() => ({
 	paActionsList: vi.fn(async (): Promise<unknown[]> => []),
 	projectList: vi.fn(async (): Promise<unknown[]> => []),
 	projectArtifactsWalk: vi.fn(async (): Promise<unknown[]> => []),
+	spendingAnswer: vi.fn(async () => {}),
 }));
 const access = vi.hoisted(() => ({ accessStatus: vi.fn(), permissionDecide: vi.fn() }));
 vi.mock('@/lib/tauri-cmd', async (importOriginal) => ({
@@ -169,6 +170,27 @@ describe('the phone with conversations on', () => {
 		expect((await tab(/Needs you/)).textContent).toContain('1');
 		await userEvent.click(within(card).getByRole('button', { name: 'Allow once' }));
 		expect(access.permissionDecide).toHaveBeenCalledWith(41, 'allow_once');
+	});
+
+	it('answers a request to spend more, by an amount', async () => {
+		const spend = {
+			...ask,
+			title: '@nightly reached its $25 limit',
+			body: null,
+			action: { kind: 'spending.decide', requestId: 'sp-1', limitUsd: 25 },
+			dedupeKey: 'spending:sp-1',
+		};
+		cmd.notificationsList.mockResolvedValue([spend]);
+		const { unmount } = render(<RemoteClient />);
+		expect(await screen.findByText('@nightly reached its $25 limit')).toBeTruthy();
+		await userEvent.click(screen.getByRole('button', { name: 'Allow $5 more this month' }));
+		expect(cmd.spendingAnswer).toHaveBeenCalledWith('sp-1', { kind: 'allow', extra_usd: 5 });
+		expect(access.permissionDecide).not.toHaveBeenCalled();
+		unmount();
+		cmd.notificationsList.mockResolvedValue([{ ...spend, can_decide: false }]);
+		render(<RemoteClient />);
+		expect(await screen.findByText('Waiting for the owner to answer.')).toBeTruthy();
+		expect(screen.queryByRole('button', { name: /Allow|Keep it/ })).toBeNull();
 	});
 
 	it('says why when this device may not answer', async () => {
