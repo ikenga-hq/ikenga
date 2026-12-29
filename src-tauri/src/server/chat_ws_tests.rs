@@ -715,13 +715,18 @@ async fn the_log_tells_a_members_answer_from_the_owners() {
     let id = d.session(&d.project).await;
     let mut phone = d.attach(PHONE, &id, None).await;
     let member = Who { share: Some("operator"), ..REVIEWER };
-    for (n, (who, owner)) in [(member, false), (LAPTOP, true)].into_iter().enumerate() {
+    let signed_in = Who { linked: false, ..member };
+    let all = [(member, false), (signed_in, false), (LAPTOP, true)];
+    for (n, (who, owner)) in all.into_iter().enumerate() {
         phone.prompt(&format!("p{n}"), "ask").await;
         let ask = phone.until_event("ask_opened").await;
         let decide = json!({ "notificationId": ask["notification_id"], "decision": "allow_once" });
         d.ok(who, "permission_decide", decide).await;
         let done = phone.until_event("ask_resolved").await;
         assert_eq!(done["by"]["owner"], owner, "{done}");
+        // Only the server's own token is `operator`, and that has no share. Replay takes it for the
+        // owner in logs from before `owner` was written, so a member must never be that.
+        assert_ne!(done["by"]["via"], "operator", "{done}");
         phone.until("idle", state_is("idle")).await;
     }
     let started = phone.events().into_iter().map(|(_, e)| e);
