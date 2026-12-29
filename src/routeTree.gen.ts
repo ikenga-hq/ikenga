@@ -19,6 +19,7 @@ import { Route as InstallRouteImport } from './routes/install'
 import { Route as OnboardingRouteRouteImport } from './routes/onboarding/route'
 import { Route as OutboxRouteRouteImport } from './routes/outbox/route'
 import { Route as PackagesRouteImport } from './routes/packages'
+import { Route as PastSessionsRouteImport } from './routes/past-sessions'
 import { Route as PkgKernelStatusRouteImport } from './routes/pkg-kernel-status'
 import { Route as ScratchpadsRouteImport } from './routes/scratchpads'
 import { Route as SettingsRouteRouteImport } from './routes/settings/route'
@@ -142,6 +143,11 @@ const OutboxRouteRoute = OutboxRouteRouteImport.update({
 const PackagesRoute = PackagesRouteImport.update({
   id: '/packages',
   path: '/packages',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PastSessionsRoute = PastSessionsRouteImport.update({
+  id: '/past-sessions',
+  path: '/past-sessions',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PkgKernelStatusRoute = PkgKernelStatusRouteImport.update({
@@ -527,6 +533,7 @@ export interface FileRoutesByFullPath {
   '/cron': typeof CronRoute
   '/install': typeof InstallRoute
   '/packages': typeof PackagesRoute
+  '/past-sessions': typeof PastSessionsRoute
   '/pkg-kernel-status': typeof PkgKernelStatusRoute
   '/scratchpads': typeof ScratchpadsRoute
   '/todos': typeof TodosRoute
@@ -611,6 +618,7 @@ export interface FileRoutesByTo {
   '/cron': typeof CronRoute
   '/install': typeof InstallRoute
   '/packages': typeof PackagesRoute
+  '/past-sessions': typeof PastSessionsRoute
   '/pkg-kernel-status': typeof PkgKernelStatusRoute
   '/scratchpads': typeof ScratchpadsRoute
   '/todos': typeof TodosRoute
@@ -697,6 +705,7 @@ export interface FileRoutesById {
   '/cron': typeof CronRoute
   '/install': typeof InstallRoute
   '/packages': typeof PackagesRoute
+  '/past-sessions': typeof PastSessionsRoute
   '/pkg-kernel-status': typeof PkgKernelStatusRoute
   '/scratchpads': typeof ScratchpadsRoute
   '/todos': typeof TodosRoute
@@ -785,6 +794,7 @@ export interface FileRouteTypes {
     | '/cron'
     | '/install'
     | '/packages'
+    | '/past-sessions'
     | '/pkg-kernel-status'
     | '/scratchpads'
     | '/todos'
@@ -869,6 +879,7 @@ export interface FileRouteTypes {
     | '/cron'
     | '/install'
     | '/packages'
+    | '/past-sessions'
     | '/pkg-kernel-status'
     | '/scratchpads'
     | '/todos'
@@ -954,6 +965,7 @@ export interface FileRouteTypes {
     | '/cron'
     | '/install'
     | '/packages'
+    | '/past-sessions'
     | '/pkg-kernel-status'
     | '/scratchpads'
     | '/todos'
@@ -1041,6 +1053,7 @@ export interface RootRouteChildren {
   CronRoute: typeof CronRoute
   InstallRoute: typeof InstallRoute
   PackagesRoute: typeof PackagesRoute
+  PastSessionsRoute: typeof PastSessionsRoute
   PkgKernelStatusRoute: typeof PkgKernelStatusRoute
   ScratchpadsRoute: typeof ScratchpadsRoute
   TodosRoute: typeof TodosRoute
@@ -1143,6 +1156,13 @@ declare module '@tanstack/react-router' {
       path: '/packages'
       fullPath: '/packages'
       preLoaderRoute: typeof PackagesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/past-sessions': {
+      id: '/past-sessions'
+      path: '/past-sessions'
+      fullPath: '/past-sessions'
+      preLoaderRoute: typeof PastSessionsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/pkg-kernel-status': {
@@ -1814,6 +1834,7 @@ const rootRouteChildren: RootRouteChildren = {
   CronRoute: CronRoute,
   InstallRoute: InstallRoute,
   PackagesRoute: PackagesRoute,
+  PastSessionsRoute: PastSessionsRoute,
   PkgKernelStatusRoute: PkgKernelStatusRoute,
   ScratchpadsRoute: ScratchpadsRoute,
   TodosRoute: TodosRoute,

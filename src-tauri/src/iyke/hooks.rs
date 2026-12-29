@@ -19,6 +19,7 @@ use tokio::sync::oneshot;
 use tokio::time::{timeout, Duration};
 
 use crate::commands::db::PaDb;
+use crate::server::shared::claude_sessions::{past, wsl_record::InWsl};
 use crate::iyke::hook_settings::GATE_HOLD_SECS;
 use crate::server::shared::hook_settings as hook_doc;
 use crate::server::shared::notifications::hook_ask;
@@ -352,7 +353,17 @@ pub async fn post_hook_event(
         payload.ikenga_terminal_id = query.terminal.clone();
     }
     if query.from.as_deref() == Some("wsl") {
-        let _ = app.emit("hooks://place", SessionPlace::of(&payload, distro_in(&headers)));
+        let place = SessionPlace::of(&payload, distro_in(&headers));
+        let _ = app.emit("hooks://place", &place);
+        if let (Some(db), Some(record), Some(session)) =
+            (app_db(&app), place.record, place.session)
+        {
+            let at = InWsl { distro: place.distro, record };
+            tokio::spawn(async move {
+                let event = place.event.unwrap_or_default();
+                past::hear(&db, at, &session, place.cwd.as_deref(), &event).await;
+            });
+        }
         return (StatusCode::OK, Json(serde_json::json!({ "continue": true })));
     }
 

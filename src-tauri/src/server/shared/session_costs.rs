@@ -84,32 +84,6 @@ pub async fn of(db: &crate::db::PaDb, session: &str) -> Result<Option<f64>, Stri
         .map_err(|e| e.to_string())
 }
 
-/// Take them out of the copy of the database that goes into a backup.
-pub async fn leave_out(snapshot: &std::path::Path) -> Result<(), String> {
-    let pool = SqlitePool::connect_with(super::backups::db_at(snapshot, false))
-        .await
-        .map_err(|e| format!("open snapshot: {e}"))?;
-    let done = async {
-        let mut db = pool.acquire().await?;
-        let there: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = 'session_costs'")
-                .fetch_one(&mut *db)
-                .await?;
-        if there > 0 {
-            sqlx::query("PRAGMA secure_delete = ON")
-                .execute(&mut *db)
-                .await?;
-            sqlx::query("DELETE FROM session_costs")
-                .execute(&mut *db)
-                .await?;
-        }
-        Ok::<_, sqlx::Error>(())
-    }
-    .await;
-    pool.close().await;
-    done.map_err(|e| format!("leave the costs of sessions out: {e}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,21 +135,5 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(left, [OTHER]);
-        pool.close().await;
-
-        leave_out(&tmp.path().join("ikenga.db")).await.unwrap();
-        let after = crate::db::PaDb::new(tmp.path().join("ikenga.db"));
-        assert_eq!(of(&after, OTHER).await, Ok(None));
-        // One made before there was such a table.
-        let old = tmp.path().join("old.db");
-        let pool = SqlitePool::connect_with(crate::server::shared::backups::db_at(&old, false))
-            .await
-            .unwrap();
-        sqlx::query("CREATE TABLE a (b)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        pool.close().await;
-        leave_out(&old).await.unwrap();
     }
 }
