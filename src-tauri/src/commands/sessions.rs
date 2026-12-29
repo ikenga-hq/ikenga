@@ -13,7 +13,7 @@
 //! another device, a looser permission mode can't be chosen here either.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
@@ -33,6 +33,7 @@ use crate::commands::iyke::IykeRuntimeState;
 use crate::iyke::hook_settings;
 use crate::notifications::{host_side, RelayMirror};
 use crate::pty::PtyManager;
+use crate::server::shared::claude_sessions::replay;
 use crate::server::shared::app_lock::{AppLockState, LOCKED_ERROR};
 use crate::server::shared::notifications::routing::HostSide;
 use crate::server::shared::session_host::socket::{self, Incoming, Surroundings, Wire};
@@ -217,6 +218,54 @@ pub async fn session_events(
     }
     .await;
     said("session_events", r)
+}
+
+// ─── what was done in a conversation (`claude_sessions::replay::conversation`) ────────────────
+
+#[tauri::command]
+pub async fn conversation_replay_page(
+    host: Host<'_>,
+    session_id: String,
+    from: u64,
+) -> Result<replay::Page, String> {
+    replay_in(&host, &session_id, move |log| replay::conversation::page(log, from)).await
+}
+
+#[tauri::command]
+pub async fn conversation_replay_step(
+    host: Host<'_>,
+    session_id: String,
+    off: u64,
+    result: Option<u64>,
+    from: Option<usize>,
+) -> Result<replay::Detail, String> {
+    let from = from.unwrap_or(0);
+    let step = move |log: &Path| replay::conversation::detail(log, off, result, from);
+    replay_in(&host, &session_id, step).await
+}
+
+#[tauri::command]
+pub async fn conversation_replay_search(
+    host: Host<'_>,
+    session_id: String,
+    text: String,
+    from: u64,
+) -> Result<replay::FoundIn, String> {
+    let find = move |log: &Path| replay::conversation::search(log, &text, from);
+    replay_in(&host, &session_id, find).await
+}
+
+async fn replay_in<T: Send + 'static>(
+    host: &SessionHost,
+    session_id: &str,
+    f: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let path = host.log_path(session_id).await.map_err(|e| e.to_string())?;
+    // One that isn't there reads as one whose log is gone.
+    let path = path.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || f(&path))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// A moment's search through every conversation, archived ones too:
@@ -573,6 +622,7 @@ fn this_computer() -> Actor {
         via: "operator".to_string(),
         device_id: None,
         name: Some(HostIdentity::detect().device_name()),
+        owner: Some(true),
     }
 }
 

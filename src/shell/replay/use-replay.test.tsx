@@ -3,13 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ReplayEntry, ReplayPage } from '@/lib/tauri-cmd';
 
-const m = vi.hoisted(() => ({ page: vi.fn(), search: vi.fn() }));
+const m = vi.hoisted(() => ({ page: vi.fn(), search: vi.fn(), log: vi.fn() }));
 vi.mock('@/lib/tauri-cmd', async (orig) => ({
 	...(await orig<typeof import('@/lib/tauri-cmd')>()),
 	sessionReplayPage: m.page,
 	sessionReplaySearch: m.search,
+	conversationReplayPage: m.log,
 }));
 
+import { logOf, recordOf } from './source';
 import { useFound, useReplay } from './use-replay';
 
 const said = (off: number): ReplayEntry => ({
@@ -48,7 +50,7 @@ describe('reading a record', () => {
 					? page({ entries: [said(10)], next: 20, size: 20 })
 					: page({ next: from, size: 20 })
 		);
-		const { result, rerender } = renderHook(({ live }) => useReplay('s', live), {
+		const { result, rerender } = renderHook(({ live }) => useReplay(recordOf('s'), live), {
 			initialProps: { live: true },
 		});
 		await waitFor(() => expect(result.current.reading).toBeNull());
@@ -71,7 +73,7 @@ describe('reading a record', () => {
 
 	it('takes half a line at the end for what it is', async () => {
 		m.page.mockResolvedValue(page({ next: 0, size: 50 }));
-		const { result } = renderHook(() => useReplay('s', false));
+		const { result } = renderHook(() => useReplay(recordOf('s'), false));
 		await waitFor(() => expect(result.current.reading).toBeNull());
 		expect(result.current.error).toBeNull();
 		expect(m.page.mock.calls.length).toBe(1);
@@ -80,7 +82,7 @@ describe('reading a record', () => {
 	it('begins anew when it is another record', async () => {
 		m.page.mockResolvedValueOnce(page({ entries: [said(0), said(5)], next: 10, size: 10 }));
 		m.page.mockResolvedValue(page({ entries: [said(1)], next: 4, size: 4, restarted: true }));
-		const { result, rerender } = renderHook(({ live }) => useReplay('s', live), {
+		const { result, rerender } = renderHook(({ live }) => useReplay(recordOf('s'), live), {
 			initialProps: { live: true },
 		});
 		await waitFor(() => expect(keys(result)).toHaveLength(2));
@@ -88,11 +90,26 @@ describe('reading a record', () => {
 		await waitFor(() => expect(keys(result)).toEqual(['1:0']));
 	});
 
+	it('begins anew when the log of a conversation is another one', async () => {
+		const from: number[] = [];
+		let epoch = 'one';
+		m.log.mockImplementation(async (_: string, at: number) => {
+			from.push(at);
+			const entries = at > 0 ? [] : [said(epoch === 'one' ? 0 : 7)];
+			return page({ entries, next: 10, size: 10, epoch });
+		});
+		const { result } = renderHook(() => useReplay(logOf('c'), true));
+		await waitFor(() => expect(keys(result)).toEqual(['0:0']));
+		epoch = 'two';
+		await waitFor(() => expect(keys(result)).toEqual(['7:0']), { timeout: 4000 });
+		expect(from.slice(0, 3)).toEqual([0, 10, 0]);
+	});
+
 	it('keeps what it has when it can’t be read, and tries again', async () => {
 		m.page.mockResolvedValueOnce(page({ entries: [said(0)], next: 10, size: 20 }));
 		m.page.mockRejectedValueOnce(new Error('in use'));
 		m.page.mockResolvedValue(page({ entries: [said(10)], next: 20, size: 20 }));
-		const { result } = renderHook(() => useReplay('s', false));
+		const { result } = renderHook(() => useReplay(recordOf('s'), false));
 		await waitFor(() => expect(result.current.error).toBe('in use'));
 		expect(keys(result)).toEqual(['0:0']);
 		act(() => result.current.retry());
@@ -104,7 +121,7 @@ describe('reading a record', () => {
 it('doesn’t start WSL again by itself when that failed', async () => {
 	const wsl = { distro: 'Ubuntu', record: '/r' };
 	m.page.mockResolvedValue(page({ status: 'slow' }));
-	const { result } = renderHook(() => useReplay('s', true, wsl));
+	const { result } = renderHook(() => useReplay(recordOf('s', wsl), true));
 	await waitFor(() => expect(result.current.status).toBe('slow'));
 	await act(() => vi.advanceTimersByTimeAsync(20_000));
 	expect(m.page.mock.calls).toEqual([['s', 0, wsl]]);
@@ -121,7 +138,7 @@ it('doesn’t start WSL again by itself when that failed', async () => {
 it('looks through what came since, not through all of it again', async () => {
 	m.search.mockResolvedValueOnce({ lines: [3], next: 10, size: 10 });
 	m.search.mockResolvedValueOnce({ lines: [12], next: 20, size: 20 });
-	const { result, rerender } = renderHook(({ size }) => useFound('s', 'word', size), {
+	const { result, rerender } = renderHook(({ size }) => useFound(recordOf('s'), 'word', size), {
 		initialProps: { size: 10 },
 	});
 	expect(result.current.looking).toBe(true);

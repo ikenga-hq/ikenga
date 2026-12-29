@@ -278,6 +278,7 @@ async fn nobody_in_a_share_sees_what_a_session_did() {
             "session_replay_step",
             json!({ "sessionId": SESSION, "off": 0, "part": 0 }),
         ),
+        ("term_hooks_places", json!({})),
         (
             "session_replay_search",
             json!({ "sessionId": SESSION, "text": "a", "from": 0 }),

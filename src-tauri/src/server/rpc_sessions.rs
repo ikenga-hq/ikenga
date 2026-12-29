@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use super::rpc::RpcResponse;
 use super::rpc_local::{opt_bool, opt_i64, opt_str, req_str, respond, settings};
 use super::shared::session_host::{self, Actor, HostError, NewSession, SessionHandle, SessionHost};
+use super::shared::claude_sessions::replay::conversation;
 use super::AppState;
 use crate::access::{AccessCtx, Cap};
 use crate::server::shared::notifications::routing::Decider;
@@ -46,6 +47,7 @@ pub(super) fn actor(ctx: Option<&AccessCtx>) -> Actor {
                 .to_string(),
                 device_id: d.by.device_id,
                 name,
+                owner: Some(d.share.is_none()),
             }
         }
         None => Actor::default(),
@@ -188,6 +190,58 @@ pub(super) async fn search(state: &AppState, ctx: Option<&AccessCtx>, args: &Val
     }
     .await;
     answer("session_search", r)
+}
+
+// What was done in a conversation, step by step. Its owner's alone: a share may read the
+// conversation, and this is refused there before it gets here.
+
+pub(super) async fn replay_page(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let from = number(args, "from")?.unwrap_or(0);
+        replay_in(state, args, move |log| conversation::page(log, from)).await
+    }
+    .await;
+    answer("conversation_replay_page", r)
+}
+
+pub(super) async fn replay_step(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let off = number(args, "off")?.ok_or_else(|| bad("missing `off`".into()))?;
+        let result = number(args, "result")?;
+        let from = number(args, "from")?.unwrap_or(0) as usize;
+        replay_in(state, args, move |log| conversation::detail(log, off, result, from)).await
+    }
+    .await;
+    answer("conversation_replay_step", r)
+}
+
+pub(super) async fn replay_search(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let text = req_str(args, &["text"]).map_err(bad)?;
+        let from = number(args, "from")?.unwrap_or(0);
+        replay_in(state, args, move |log| conversation::search(log, &text, from)).await
+    }
+    .await;
+    answer("conversation_replay_search", r)
+}
+
+fn number(args: &Value, name: &str) -> Result<Option<u64>, HostError> {
+    let n = opt_i64(args, &[name]).map_err(bad)?;
+    n.map(|n| u64::try_from(n).map_err(|_| bad(format!("`{name}` is below 0"))))
+        .transpose()
+}
+
+async fn replay_in<T: serde::Serialize + Send + 'static>(
+    state: &AppState,
+    args: &Value,
+    f: impl FnOnce(&std::path::Path) -> Result<T, String> + Send + 'static,
+) -> Result<Value, HostError> {
+    let id = req_str(args, ID).map_err(bad)?;
+    // One that isn't there reads as one whose log is gone.
+    let path = host(state)?.log_path(&id).await?.unwrap_or_default();
+    let done = tokio::task::spawn_blocking(move || f(&path)).await;
+    let found = done.map_err(|e| HostError::new("internal", e.to_string()))?;
+    Ok(json!(found.map_err(|e| HostError::new("unreadable", e))?))
 }
 
 pub(super) async fn rename(state: &AppState, args: &Value) -> RpcResponse {

@@ -22,6 +22,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::Value;
 
+pub mod conversation;
+
 use super::check_session_id;
 use super::wsl_record::{self, InWsl, WslRecord};
 use crate::server::shared::win_path::leads_away;
@@ -57,6 +59,9 @@ pub struct Page {
     pub begins_later: bool,
     /// For so many days Claude Code keeps a record.
     pub kept_days: u64,
+    /// Of a conversation's log: another one is another log, wherever one is in it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -74,11 +79,19 @@ pub struct Entry {
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum What {
     /// What the person wrote.
-    You { text: String, pictures: u32 },
+    You {
+        text: String,
+        pictures: u32,
+    },
     /// `/compact` and the like.
-    Command { text: String },
+    Command {
+        text: String,
+    },
     /// What Claude said. `done`: with that it stopped.
-    Said { text: String, done: bool },
+    Said {
+        text: String,
+        done: bool,
+    },
     Tool {
         id: String,
         name: String,
@@ -102,9 +115,92 @@ pub enum What {
         why: String,
     },
     /// `compacted` | `interrupted` | `task`: something in the background reported.
-    Mark { what: &'static str },
+    Mark {
+        what: &'static str,
+    },
     /// A part of a message that this Ikenga doesn't know.
-    Other { name: String },
+    Other {
+        name: String,
+    },
+
+    // From here on only in a conversation's log.
+    /// The engine began to work. `mode`: how much it may do without asking.
+    Turn {
+        mode: Option<String>,
+    },
+    /// `end_turn` | `cancelled` | `error` | `interrupted` | `expired`
+    Ended {
+        reason: String,
+        text: String,
+    },
+    /// What the person wrote, and how many files came with it.
+    Wrote {
+        text: String,
+        files: u32,
+        by: Option<By>,
+    },
+    /// A piece of what the engine said. Those of one message follow each other.
+    Piece {
+        text: String,
+        message: Option<String>,
+    },
+    /// Like `Tool`, with the lines an edit is about. `parent`: the call of the agent that does it.
+    Call {
+        id: String,
+        name: String,
+        act: Act,
+        target: String,
+        note: String,
+        added: u32,
+        removed: u32,
+        parent: Option<String>,
+    },
+    /// What a call is about, said later.
+    Given {
+        id: String,
+        target: String,
+    },
+    /// Somebody has to allow the call `call`.
+    Asked {
+        id: String,
+        call: String,
+        name: String,
+    },
+    Question {
+        id: String,
+        text: String,
+    },
+    /// `allowed` | `denied` | `answered`, or why nobody did: `cancelled` | `interrupted` |
+    /// `expired`.
+    Answered {
+        id: String,
+        outcome: String,
+        by: Option<By>,
+    },
+    /// It went on in a terminal, and came back. What was said there isn't in the log.
+    Terminal {
+        by: Option<By>,
+    },
+    Back {
+        reason: String,
+    },
+    Mode {
+        mode: String,
+    },
+    /// A sentence of Ikenga's own.
+    Notice {
+        code: String,
+        text: String,
+    },
+}
+
+/// Who did something. `owner`: the one whose conversation it is, or somebody it is shared with;
+/// `None`: the log doesn't say.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct By {
+    /// Of the device.
+    pub name: Option<String>,
+    pub owner: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -391,7 +487,26 @@ fn changed_lines<'a>(hunks: impl IntoIterator<Item = &'a Hunk<'a>>) -> (u32, u32
 }
 
 fn is_denied(line: &Line<'_>, said: &str) -> bool {
-    line.tool_denial_kind.is_some() || said.starts_with("The user doesn't want to")
+    line.tool_denial_kind.is_some() || is_denied_text(said)
+}
+
+fn is_denied_text(said: &str) -> bool {
+    said.starts_with("The user doesn't want to")
+}
+
+fn exit_code(said: &str) -> Option<i64> {
+    let rest = said.strip_prefix("Exit code ")?;
+    rest.split_whitespace().next()?.parse().ok()
+}
+
+/// The first words of what went wrong.
+fn why(said: &str, exit: Option<i64>) -> String {
+    let mut words = said.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = match exit {
+        Some(_) => words.nth(1),
+        None => words.next(),
+    };
+    clip(first.unwrap_or_default(), SHORT)
 }
 
 fn result(line: &Line<'_>, b: &Block<'_>) -> What {
@@ -402,9 +517,7 @@ fn result(line: &Line<'_>, b: &Block<'_>) -> What {
         true => text_of(b.content).0,
         false => String::new(),
     };
-    let exit = said
-        .strip_prefix("Exit code ")
-        .and_then(|rest| rest.split_whitespace().next()?.parse().ok());
+    let exit = exit_code(&said);
     let (mut added, mut removed) =
         changed_lines(told.structured_patch.as_deref().unwrap_or_default());
     let mut files = 0;
@@ -415,11 +528,6 @@ fn result(line: &Line<'_>, b: &Block<'_>) -> What {
         let all: Cow<'_, str> = as_(told.content).unwrap_or_default();
         added = all.lines().count() as u32;
     }
-    let mut words = said.lines().map(str::trim).filter(|l| !l.is_empty());
-    let why = match exit {
-        Some(_) => words.nth(1),
-        None => words.next(),
-    };
     What::Result {
         id: b.tool_use_id.as_deref().unwrap_or_default().into(),
         ok: !failed,
@@ -428,7 +536,7 @@ fn result(line: &Line<'_>, b: &Block<'_>) -> What {
         added,
         removed,
         files,
-        why: clip(why.unwrap_or_default(), SHORT),
+        why: why(&said, exit),
     }
 }
 
@@ -718,6 +826,7 @@ fn page_of(place: Place<'_>, session_id: &str, from: u64, piece: u64) -> Result<
         restarted: false,
         begins_later: false,
         kept_days: KEPT_DAYS,
+        epoch: None,
     };
     let record = match look(place, session_id)? {
         Looked::At(record, size) => {
@@ -784,6 +893,12 @@ pub struct Detail {
     /// Files that a command changed and the record doesn't show.
     pub more_files: u32,
     pub pictures: u32,
+    /// The names of what was sent with a message.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sent: Vec<String>,
+    /// The log has only the beginning of what came of it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 /// A piece of a text, and how long all of it is, in characters.
@@ -811,6 +926,12 @@ pub struct FileChange {
     pub hunks: Vec<HunkOut>,
     /// There is more than can be shown.
     pub clipped: bool,
+    /// Instead of hunks, what is said of a change in a conversation: the part of the file that was
+    /// replaced (`None`: it is a new one), and what with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -962,6 +1083,8 @@ fn file_change(path: &str, hunks: &[Hunk<'_>], left: &mut usize) -> FileChange {
         path: clip(path, SHORT * 10),
         hunks: all,
         clipped,
+        was: None,
+        is: None,
     }
 }
 

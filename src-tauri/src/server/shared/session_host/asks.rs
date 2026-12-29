@@ -52,6 +52,8 @@ pub(crate) struct SessionResolvers<'h> {
     pub host: Option<&'h Arc<SessionHost>>,
     /// The decider's device, by name.
     pub device: Option<String>,
+    /// [`Actor::owner`]
+    pub owner: Option<bool>,
 }
 
 impl AskResolvers for SessionResolvers<'_> {
@@ -69,7 +71,7 @@ impl AskResolvers for SessionResolvers<'_> {
             return None;
         };
         let host = self.host?;
-        let name = self.device.clone();
+        let (name, owner) = (self.device.clone(), self.owner);
         Some(Box::pin(async move {
             let over = |e: HostError| AccessError::new(Code::Conflict, e.message);
             let session = host.get(session_id).await.map_err(over)?;
@@ -77,6 +79,7 @@ impl AskResolvers for SessionResolvers<'_> {
                 via: by.via.to_string(),
                 device_id: by.device_id.clone(),
                 name: name.clone(),
+                owner,
             };
             session
                 .answer_ask(request_id.clone(), decision.allows(), by)

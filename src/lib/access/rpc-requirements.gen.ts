@@ -134,6 +134,9 @@ export const RPC_REQUIREMENTS: Readonly<Record<string, ArmRequirement>> = {
 	comment_record_routing: { caps: ['dispatch'], class: 'shared' },
 	comment_route: { caps: ['dispatch'], class: 'owner' },
 	comment_set_status: { caps: ['files'], class: 'shared' },
+	conversation_replay_page: { caps: ['sessions'], class: 'owner' },
+	conversation_replay_search: { caps: ['sessions'], class: 'owner' },
+	conversation_replay_step: { caps: ['sessions'], class: 'owner' },
 	data_health_db_size: { caps: ['settings'], class: 'owner' },
 	data_health_scan: { caps: ['settings'], class: 'owner' },
 	db_exec: {
@@ -322,6 +325,7 @@ export const RPC_REQUIREMENTS: Readonly<Record<string, ArmRequirement>> = {
 	supabase_config_set: { caps: ['settings', 'secrets'], class: 'owner' },
 	term_hooks_decide: { caps: ['approve'], class: 'owner' },
 	term_hooks_info: { caps: ['sessions'], class: 'owner' },
+	term_hooks_places: { caps: ['sessions'], class: 'owner' },
 	term_hooks_statusline_snapshot: { caps: ['sessions'], class: 'owner' },
 	terminal_detect_shells: { caps: [], class: 'owner' },
 	terminal_say: { caps: ['dispatch'], class: 'owner' },

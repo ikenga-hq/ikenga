@@ -10,9 +10,9 @@
  */
 
 import { create } from 'zustand';
-import { currentShare, listen } from '@/lib/transport';
+import { currentShare, isRemoteWebSession, listen } from '@/lib/transport';
 import {
-	fsStat, ptyTerminalList, settingsGet, type TerminalDescriptor } from '@/lib/tauri-cmd';
+	fsStat, ptyTerminalList, type SessionPlace, settingsGet, termHooksPlaces, type TerminalDescriptor } from '@/lib/tauri-cmd';
 import { forgetActivity, recordActivity } from '@/terminal/agent-activity';
 import { recordEvent } from '@/terminal/session-log';
 import { RESUME_TERMINALS_KEY } from '@/lib/shell-profiles';
@@ -1285,15 +1285,7 @@ function endClaudeRecord(tabId: string, session: string | null | undefined): voi
  *  Only that: not `claudeSessionId`, which would say that Ikenga hears all of this session. Its
  *  requests for permission may never get here, and then nothing may type into it or take it for
  *  one that Claude has left. */
-export function applySessionPlace(p: {
-	terminal?: string | null;
-	event?: string | null;
-	session?: string | null;
-	record?: string | null;
-	cwd?: string | null;
-	distro?: string | null;
-	wsl?: boolean;
-}): void {
+export function applySessionPlace(p: SessionPlace): void {
 	const { terminal, session, record } = p;
 	const tab = useTerminalStore.getState().tabs.find((t) => t.id === terminal);
 	if (!tab) return;
@@ -1308,6 +1300,19 @@ export function applySessionPlace(p: {
 			ended: false,
 		});
 	}
+}
+
+/** Ask `ikenga-server` which session a terminal has. This page wasn't there when it began: it was
+ *  opened later, or on another device. */
+export async function askSessionPlace(tabId: string): Promise<void> {
+	const known = () => useTerminalStore.getState().tabs.find((t) => t.id === tabId)?.claudeRecord;
+	if (!isRemoteWebSession() || currentShare() !== null || known()) return;
+	const places = await termHooksPlaces().catch(() => null);
+	const place = places?.[tabId];
+	// It may have been heard meanwhile.
+	if (!place || known()) return;
+	applySessionPlace({ ...place, event: 'SessionStart' });
+	if (place.event === 'SessionEnd') applySessionPlace(place);
 }
 
 /** A request answered in the app is no longer up in its tab. One that merely

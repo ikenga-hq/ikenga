@@ -329,10 +329,10 @@ Field names are snake_case. `hello` also says what this device may do (`can`). A
 
 Content uses ACP `SessionUpdate` shapes, already the project's cross-engine format: message text, reasoning, tool calls and their updates, plans, commands and usage. Ikenga adds:
 
-- `turn_started`, `turn_ended` (reason, duration, cost if known)
+- `turn_started` (`mode`: the permission mode it started in), `turn_ended` (reason, duration, cost if known)
 - `prompt_queued`, `prompt_unqueued` (with why)
 - `user_message` (text and attachments, with `client_id` and which device sent it)
-- `ask_opened`, `ask_resolved` (the notification id, never a second copy of the ask; and who answered, by device name)
+- `ask_opened`, `ask_resolved` (the notification id, never a second copy of the ask; and who answered, by device name; `by.owner` is false when it was somebody the project is shared with). Logs from before 0.44 have neither `mode` nor `owner`
 - `question_opened`, `question_resolved`
 - `file` (§6.6)
 - `terminal_opened`, `terminal_closed` (§8; a sentence, who did it, and `reason`: `exited`, `ended` from here, or `lost` when Ikenga stopped)
@@ -340,6 +340,8 @@ Content uses ACP `SessionUpdate` shapes, already the project's cross-engine form
 - `unsupported` (something the engine sent that the host doesn't know)
 
 An unknown event shows as a collapsed "unsupported event" row. It is never dropped silently.
+
+**Replay** reads the same log (`conversation_replay_page`, `_step`, `_search`; `claude_sessions/replay/conversation.rs`): steps, one step in full, and finding a word. It opens the file itself and only to read, so it never repairs or creates a log. It is the owner's alone, although a share may read the conversation, and works whatever `workspace.conversations` says.
 
 ### 6.4 Catching up
 

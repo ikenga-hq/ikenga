@@ -311,6 +311,7 @@ async fn a_turn_finishes_with_nobody_attached_and_replays_whole() {
 
     let e = events(&s);
     assert_eq!(e[0]["type"], "turn_started");
+    assert_eq!(e[0]["mode"], "default");
     assert_eq!(e[1]["type"], "user_message");
     assert_eq!(e[1]["client_id"], "c1");
     assert_eq!(said(&e), "Hello there.", "streamed and whole text, once");
@@ -1287,6 +1288,7 @@ async fn an_approval_is_mirrored_and_a_relayed_answer_reaches_the_engine() {
     let resolvers = asks::SessionResolvers {
         host: Some(&host),
         device: Some("Ned's phone".into()),
+        owner: Some(true),
     };
     let apply = || routing::apply_relayed(&pool, &resolvers, None, &phone);
     assert!(apply().await.unwrap());
@@ -1297,7 +1299,7 @@ async fn an_approval_is_mirrored_and_a_relayed_answer_reaches_the_engine() {
     let by = &of_type(&e, "ask_resolved")[0]["by"];
     assert_eq!(
         by,
-        &json!({ "via": "device", "device_id": "phone", "name": "Ned's phone" })
+        &json!({ "via": "device", "device_id": "phone", "name": "Ned's phone", "owner": true })
     );
     mirror.take();
 
@@ -1322,6 +1324,7 @@ fn who(name: &str) -> Actor {
         via: "device".into(),
         device_id: None,
         name: Some(name.into()),
+        owner: None,
     }
 }
 

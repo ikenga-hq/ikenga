@@ -91,6 +91,7 @@ const DAEMON_ONLY_VERBS: &[&str] = &[
     "share_project_info",
     "term_hooks_decide",
     "term_hooks_info",
+    "term_hooks_places",
     "term_hooks_statusline_snapshot",
 ];
 

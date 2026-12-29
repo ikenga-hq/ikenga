@@ -181,6 +181,10 @@ pub struct Actor {
     /// What people call the device ("Ned's phone").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The one whose conversation it is; `false`: somebody the project is shared with. Missing
+    /// where that isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -636,6 +640,18 @@ impl SessionHost {
             .map_err(HostError::internal)?;
         open.insert(id.to_string(), handle.clone());
         Ok(handle)
+    }
+
+    /// Where the log of a conversation is, for looking at it (`claude_sessions::replay`). Without
+    /// opening it: that would put right what an engine left, or begin a new one. `None`: there is
+    /// no such conversation.
+    pub async fn log_path(&self, id: &str) -> Result<Option<std::path::PathBuf>, HostError> {
+        if !log::safe_id(id) {
+            return Err(HostError::not_found());
+        }
+        let row = store::get(&self.shared.env.db, id).await;
+        let there = row.map_err(HostError::internal)?.is_some();
+        Ok(there.then(|| log::path_in(&self.shared.env.cache_dir, id)))
     }
 
     /// Remove a session for good: its attachments, log, output and

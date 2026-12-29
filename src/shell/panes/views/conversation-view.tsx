@@ -3,15 +3,20 @@
 // leaving when it was deleted, and the screen a session is started from.
 
 import { MessageSquareOff } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { FeedbackState } from '@/components/ui/feedback-state';
 import { Conversation } from '@/conversation/conversation';
+import { engineName } from '@/conversation/engine-logo';
 import { NewConversation } from '@/conversation/new-conversation';
 import { focusMarkerProps } from '@/lib/keymap/context-keys';
 import { usePaneStore } from '@/lib/panes/pane-store';
+import { queryKeys } from '@/lib/query-keys';
 import { useShellStore } from '@/lib/shell/shell-store';
+import { sessionList } from '@/lib/tauri-cmd';
+import { currentShare } from '@/lib/transport';
 import { useIsSurfaceDetached } from '@/lib/window/detached-surfaces';
 import {
 	closeConversation,
@@ -21,14 +26,17 @@ import {
 	replaceNewSession,
 } from '@/shell/conversations/open';
 import {
+	conversationTitle,
 	lastSessionKind,
 	NEW_CONVERSATION,
 	rememberSessionKind,
+	STATE_WORD,
 	type SessionKind,
 	useConversationsEnabled,
 } from '@/shell/conversations/store';
 import { useConversationSync } from '@/shell/conversations/sync';
 import { showConversationTerminal } from '@/shell/conversations/terminal';
+import { ConversationReplay } from '@/shell/replay/replay';
 import { createClaudeTerminalSession } from '@/terminal/single-terminal';
 
 import { DetachedSurfacePlaceholder } from './detached-placeholder';
@@ -44,44 +52,129 @@ export default function ConversationPaneView({
 	const surfaceId = conversationSurfaceId(sessionId);
 	const detached = useIsSurfaceDetached(surfaceId);
 	useConversationSync(enabled && !detached ? sessionId : null);
+	const [replaying, setReplaying] = useState(false);
+	const pane = useRef<HTMLDivElement>(null);
+	const isOne = sessionId !== NEW_CONVERSATION && !detached;
+	// The owner's alone: whom it is shared with can read it, not replay it.
+	const mayReplay = isOne && currentShare() === null;
+	const replay = replaying && mayReplay && (
+		<PaneReplay
+			sessionId={sessionId}
+			onBack={() => {
+				setReplaying(false);
+				requestAnimationFrame(() => {
+					const back = pane.current?.querySelector<HTMLElement>(
+						'[data-replay-from], .tl-head button'
+					);
+					back?.focus({ preventScroll: true });
+				});
+			}}
+			backTo={enabled ? 'Conversation' : 'Back'}
+		/>
+	);
 
 	if (!enabled) {
-		return (
-			<FeedbackState
-				variant="empty"
-				fill
-				icon={MessageSquareOff}
-				heading="Conversations are off"
-				body="Nothing was deleted. Turn them on again in Settings to read this one."
-				action={
-					<Button
-						size="sm"
-						onClick={() =>
-							usePaneStore.getState().addTab(paneId, { kind: 'route', path: '/settings/engines?show=workspace.conversations' })
-						}
-					>
-						Open Settings
-					</Button>
-				}
-			/>
+		return replay ? (
+			<div ref={pane} className="h-full min-h-0">
+				{replay}
+			</div>
+		) : (
+			<div ref={pane} className="h-full min-h-0">
+				<FeedbackState
+					variant="empty"
+					fill
+					icon={MessageSquareOff}
+					heading="Conversations are off"
+					body="Nothing was deleted. Turn them on again in Settings to read this one."
+					action={
+						<div className="flex flex-wrap justify-center gap-2">
+							<Button
+								size="sm"
+								onClick={() =>
+									usePaneStore.getState().addTab(paneId, {
+										kind: 'route',
+										path: '/settings/engines?show=workspace.conversations',
+									})
+								}
+							>
+								Open Settings
+							</Button>
+							{mayReplay && (
+								<Button
+									size="sm"
+									variant="outline"
+									data-replay-from
+									onClick={() => setReplaying(true)}
+								>
+									Replay
+								</Button>
+							)}
+						</div>
+					}
+				/>
+			</div>
 		);
 	}
 	if (sessionId === NEW_CONVERSATION) return <NewSession />;
 	if (detached) return <DetachedSurfacePlaceholder surfaceId={surfaceId} noun="conversation" />;
 	return (
-		<div {...focusMarkerProps('conversation')} className="h-full min-h-0">
-			<Conversation
-				sessionId={sessionId}
-				onOpenFiles={(files, index) => {
-					const file = files[index];
-					// Attachments open over the conversation: the file routes, and so
-					// the viewer pane, can't read them.
-					if (file && file.attachmentId === null) openFileBeside(paneId, file.path);
-				}}
-				onShowTerminal={(terminal, session) => showConversationTerminal(terminal, session, paneId)}
-				onGone={() => closeConversation(sessionId)}
-			/>
+		<div ref={pane} {...focusMarkerProps('conversation')} className="relative h-full min-h-0">
+			{/* The conversation stays as it is below, with what is being written. */}
+			{replay && <div className="absolute inset-0 z-[60]">{replay}</div>}
+			<div className="h-full min-h-0" inert={Boolean(replay)}>
+				<Conversation
+					sessionId={sessionId}
+					onReplay={mayReplay ? () => setReplaying(true) : undefined}
+					onOpenFiles={(files, index) => {
+						const file = files[index];
+						// Attachments open over the conversation: the file routes, and so
+						// the viewer pane, can't read them.
+						if (file && file.attachmentId === null) openFileBeside(paneId, file.path);
+					}}
+					onShowTerminal={(terminal, session) =>
+						showConversationTerminal(terminal, session, paneId)
+					}
+					onGone={() => closeConversation(sessionId)}
+				/>
+			</div>
 		</div>
+	);
+}
+
+/** What is known of a conversation comes from the list of them: opening it would do more than look. */
+function PaneReplay({
+	sessionId,
+	onBack,
+	backTo,
+}: {
+	sessionId: string;
+	onBack: () => void;
+	backTo: string;
+}) {
+	const rows = useQuery({
+		queryKey: queryKeys.replay.conversation(sessionId),
+		queryFn: async () => {
+			const all = await Promise.all(
+				[false, true].map((archived) => sessionList({ archived, limit: 500 }))
+			);
+			return all.flat().find((r) => r.id === sessionId) ?? null;
+		},
+		refetchInterval: 4000,
+	});
+	const row = rows.data ?? null;
+	const live = row !== null && ['starting', 'running', 'needs_you'].includes(row.state);
+	const word = row ? (row.archived_at === null ? STATE_WORD[row.state] : 'archived') : '';
+	return (
+		<ConversationReplay
+			conversation={sessionId}
+			name={row ? conversationTitle(row) : 'Conversation'}
+			cwd={row?.cwd ?? null}
+			engine={row ? engineName(row.engine_id) : 'The engine'}
+			state={word.charAt(0).toUpperCase() + word.slice(1)}
+			live={live}
+			follow={row?.archived_at === null}
+			views={[{ label: backTo, go: onBack }]}
+		/>
 	);
 }
 

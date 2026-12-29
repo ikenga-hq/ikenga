@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	applyAgentHook,
 	applySessionPlace,
+	askSessionPlace,
 	type TerminalTab,
 	useTerminalStore,
 } from '@/terminal/session-store';
@@ -10,6 +11,15 @@ import { isAgentLive } from '@/lib/actions/runner/chi';
 
 import { replayOf } from './of-tab';
 
+const m = vi.hoisted(() => ({ remote: true, places: vi.fn() }));
+vi.mock('@/lib/transport', async (orig) => ({
+	...(await orig<typeof import('@/lib/transport')>()),
+	isRemoteWebSession: () => m.remote,
+}));
+vi.mock('@/lib/tauri-cmd', async (orig) => ({
+	...(await orig<typeof import('@/lib/tauri-cmd')>()),
+	termHooksPlaces: m.places,
+}));
 vi.mock('@/lib/transport/sql-shim', () => ({
 	default: { load: async () => Promise.reject(new Error('none')) },
 }));
@@ -117,6 +127,34 @@ describe('a session here', () => {
 			unsure: false,
 		});
 		expect(isAgentLive(id)).toBe(false);
+	});
+
+	it('is asked for by a page that wasn’t there when it began', async () => {
+		const id = open({ wrap: undefined });
+		const there = { terminal: id, session: ID, record: '/x', wsl: false };
+		m.places.mockResolvedValue({ [id]: { ...there, event: 'SessionStart' } });
+		expect(replayOf(tab(), false)).toBeNull();
+		await askSessionPlace(id);
+		expect(replayOf(tab(), false)).toMatchObject({ sessionId: ID, live: true, wsl: null });
+		// It is known now.
+		await askSessionPlace(id);
+		expect(m.places).toHaveBeenCalledTimes(1);
+
+		const over = open({ wrap: undefined });
+		m.places.mockResolvedValue({ [over]: { ...there, terminal: over, event: 'SessionEnd' } });
+		await askSessionPlace(over);
+		expect(replayOf(tab(), false)).toMatchObject({ sessionId: ID, live: false });
+
+		// The desktop hears all of its own, and an older server knows no such question.
+		const third = open({ wrap: undefined });
+		m.places.mockRejectedValue(new Error('unknown command'));
+		await askSessionPlace(third);
+		m.places.mockClear();
+		m.remote = false;
+		await askSessionPlace(third);
+		m.remote = true;
+		expect(m.places).not.toHaveBeenCalled();
+		expect(replayOf(tab(), false)).toBeNull();
 	});
 
 	it('is looked for in the usual folder', () => {

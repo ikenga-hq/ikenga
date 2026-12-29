@@ -173,9 +173,12 @@ mod routing_desktop {
                     let host = self.app.try_state::<Arc<SessionHost>>()?;
                     let host = host.inner().clone();
                     Some(Box::pin(async move {
+                        let device = device_name(&self.app, by).await;
                         let resolvers = SessionResolvers {
                             host: Some(&host),
-                            device: device_name(&self.app, by).await,
+                            // Only one's own devices are found by name.
+                            owner: device.is_some().then_some(true),
+                            device,
                         };
                         let answered = resolvers.resolve(key, decision, by);
                         match answered {

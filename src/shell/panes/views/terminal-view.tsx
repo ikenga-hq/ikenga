@@ -32,7 +32,12 @@ import { ContinueHere } from '@/shell/conversations/continue-here';
 import { CostHud } from '@/terminal/cost-hud';
 import { GitLedger } from '@/terminal/git-ledger';
 import { PermissionInbox } from '@/terminal/permission-inbox';
-import { canResumeTab, type TerminalTab, useTerminalStore } from '@/terminal/session-store';
+import {
+	askSessionPlace,
+	canResumeTab,
+	type TerminalTab,
+	useTerminalStore,
+} from '@/terminal/session-store';
 import { SingleTerminal } from '@/terminal/single-terminal';
 import { LostConnection, ViewOnlyBar } from '@/terminal/terminal-link';
 import { nameInWords } from '@/terminal/terminal-over';
@@ -80,6 +85,10 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 	);
 	const [replaying, setReplaying] = useState(false);
 	const replay = currentShare() === null ? replayOf(tab) : null;
+	const running = tab?.status === 'running';
+	useEffect(() => {
+		if (running) void askSessionPlace(sessionId);
+	}, [running, sessionId]);
 	const replayButton = useRef<HTMLButtonElement>(null);
 	const closeReplay = () => {
 		setReplaying(false);

@@ -3,15 +3,11 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import {
-	type ReplayInWsl,
-	type ReplayPage,
-	sessionReplayPage,
-	sessionReplaySearch,
-} from '@/lib/tauri-cmd';
+import type { ReplayPage } from '@/lib/tauri-cmd';
 import { errorText } from '@/shell/settings/section';
 
 import { Entries, type Step, stepsOf } from './model';
+import type { Source } from './source';
 
 const POLL_MS = 1500;
 /** Looking again would start WSL again: that is for the person to say. */
@@ -36,34 +32,39 @@ export interface Replay {
 	retry: () => void;
 }
 
-export function useReplay(
-	sessionId: string,
-	live: boolean,
-	wsl: ReplayInWsl | null = null
-): Replay {
+/** `live`: more can come. */
+export function useReplay(source: Source, live: boolean): Replay {
+	const sessionId = source.key;
 	const [tries, setTries] = useState(0);
 	const [state, setState] = useState<Omit<Replay, 'steps' | 'retry'> & { entries: Entries }>(start);
 	const liveNow = useRef(live);
 	liveNow.current = live;
-	const where = useRef(wsl);
-	where.current = wsl;
+	const where = useRef(source);
+	where.current = source;
 	/** How far it has been read, which outlives the end of the session. */
-	const read = useRef({ of: sessionId, next: 0, entries: new Entries() });
+	const read = useRef(unread(sessionId));
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `live`: what was written last is read when it ends; `tries`: again
 	useEffect(() => {
 		let over = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		if (read.current.of !== sessionId) {
-			read.current = { of: sessionId, next: 0, entries: new Entries() };
+			read.current = unread(sessionId);
 		}
 		const go = async () => {
 			const at = read.current;
 			let givesUp = false;
 			try {
 				for (;;) {
-					const page = await sessionReplayPage(sessionId, at.next, where.current);
+					const page = await where.current.page(at.next);
 					if (over) return;
+					const { epoch = null } = page;
+					if (at.next > 0 && epoch !== at.epoch) {
+						// Another log: nothing of the one before is in it.
+						Object.assign(at, unread(sessionId), { epoch });
+						continue;
+					}
+					at.epoch = epoch;
 					if (page.restarted) at.entries = new Entries();
 					at.entries.add(page.entries);
 					const began = at.next === 0 || page.restarted;
@@ -89,7 +90,7 @@ export function useReplay(
 				}
 			} catch (e) {
 				if (over) return;
-				givesUp = where.current !== null;
+				givesUp = where.current.wsl !== null;
 				setState((s) => ({ ...s, reading: null, error: errorText(e) }));
 			}
 			if (!over && liveNow.current && !givesUp) timer = setTimeout(again, POLL_MS);
@@ -123,6 +124,13 @@ export function useReplay(
 	return { ...rest, steps, retry };
 }
 
+const unread = (of: string) => ({
+	of,
+	next: 0,
+	epoch: null as string | null,
+	entries: new Entries(),
+});
+
 function start() {
 	return {
 		entries: new Entries(),
@@ -138,17 +146,16 @@ function start() {
 /** The lines in which `text` stands. `null`: nothing is looked for. `size`: grows with the record,
  *  and then what came since is looked through. */
 export function useFound(
-	sessionId: string,
+	source: Source,
 	text: string,
-	size: number,
-	wsl: ReplayInWsl | null = null
+	size: number
 ): { lines: ReadonlySet<number> | null; looking: boolean } {
 	const wanted = text.trim();
 	const [found, setFound] = useState<{ of: string; lines: ReadonlySet<number> } | null>(null);
 	const at = useRef({ of: '', next: 0, lines: new Set<number>() });
-	const where = useRef(wsl);
-	where.current = wsl;
-	const of = `${sessionId} ${wanted}`;
+	const where = useRef(source);
+	where.current = source;
+	const of = `${source.key} ${wanted}`;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `size`: see above
 	useEffect(() => {
 		if (!wanted) return;
@@ -160,7 +167,7 @@ export function useFound(
 		const timer = setTimeout(async () => {
 			try {
 				for (;;) {
-					const r = await sessionReplaySearch(sessionId, wanted, mine.next, where.current);
+					const r = await where.current.search(wanted, mine.next);
 					if (over) return;
 					for (const l of r.lines) mine.lines.add(l);
 					const done = r.next >= r.size || r.next === mine.next;

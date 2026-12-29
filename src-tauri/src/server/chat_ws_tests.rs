@@ -667,6 +667,73 @@ async fn a_share_reads_its_project_and_learns_nothing_else() {
     assert_eq!(answers[0].0.last().unwrap()["code"], super::CLOSE_NOT_FOUND);
 }
 
+/// Replay is the owner's alone, also for those who may read the conversation. And it works with
+/// conversations switched off, as reading does.
+#[tokio::test]
+async fn nobody_in_a_share_replays_a_conversation() {
+    let d = daemon().await;
+    d.enable().await;
+    let id = d.talk(&d.project, "hello").await;
+    d.ok(REVIEWER, "session_events", json!({ "sessionId": id })).await;
+    let off = json!({ "scope": "personal", "field": "workspace.conversations", "value": false });
+    d.ok(PHONE, "settings_write_field", off).await;
+    let page = d
+        .ok(PHONE, "conversation_replay_page", json!({ "sessionId": id, "from": 0 }))
+        .await;
+    assert_eq!(page["status"], "ok", "{page}");
+    let wrote = page["entries"].as_array().unwrap();
+    let wrote = wrote.iter().find(|e| e["kind"] == "wrote").unwrap();
+    assert_eq!(wrote["by"], json!({ "name": "Ned's phone", "owner": true }));
+    let step = json!({ "sessionId": id, "off": wrote["off"] });
+    let calls = [
+        ("conversation_replay_page", json!({ "sessionId": id, "from": 0 })),
+        ("conversation_replay_step", step),
+        ("conversation_replay_search", json!({ "sessionId": id, "text": "hello", "from": 0 })),
+    ];
+    for (cmd, args) in calls {
+        for role in ["reviewer", "operator"] {
+            let member = Who { share: Some(role), ..REVIEWER };
+            let r = d.rpc(member, cmd, args.clone()).await;
+            assert_eq!(r["ok"], false, "{role} {cmd}: {r}");
+            assert!(!r.to_string().contains("hello"), "{r}");
+        }
+        d.ok(PHONE, cmd, args).await;
+    }
+    // One that was never there reads as one whose log is gone, and no log is made for it.
+    let none = json!({ "sessionId": uuid::Uuid::new_v4().to_string(), "from": 0 });
+    let r = d.ok(PHONE, "conversation_replay_page", none).await;
+    assert_eq!(r["status"], "gone");
+    let bad = json!({ "sessionId": "../../x", "from": 0 });
+    assert_eq!(d.rpc(PHONE, "conversation_replay_page", bad).await["ok"], false);
+}
+
+/// A member may answer a request in the shared project. The log says that it wasn't the owner.
+#[tokio::test]
+async fn the_log_tells_a_members_answer_from_the_owners() {
+    let d = daemon().await;
+    d.enable().await;
+    let id = d.session(&d.project).await;
+    let mut phone = d.attach(PHONE, &id, None).await;
+    let member = Who { share: Some("operator"), ..REVIEWER };
+    let signed_in = Who { linked: false, ..member };
+    let all = [(member, false), (signed_in, false), (LAPTOP, true)];
+    for (n, (who, owner)) in all.into_iter().enumerate() {
+        phone.prompt(&format!("p{n}"), "ask").await;
+        let ask = phone.until_event("ask_opened").await;
+        let decide = json!({ "notificationId": ask["notification_id"], "decision": "allow_once" });
+        d.ok(who, "permission_decide", decide).await;
+        let done = phone.until_event("ask_resolved").await;
+        assert_eq!(done["by"]["owner"], owner, "{done}");
+        // Only the server's own token is `operator`, and that has no share. Replay takes it for the
+        // owner in logs from before `owner` was written, so a member must never be that.
+        assert_ne!(done["by"]["via"], "operator", "{done}");
+        phone.until("idle", state_is("idle")).await;
+    }
+    let started = phone.events().into_iter().map(|(_, e)| e);
+    let started = started.filter(|e| e["type"] == "turn_started");
+    assert!(started.into_iter().all(|e| e["mode"] == "default"));
+}
+
 impl Daemon {
     /// Every answer of a whole search.
     async fn search(&self, who: Who, query: &str) -> Vec<Value> {

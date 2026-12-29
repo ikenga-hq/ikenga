@@ -7,6 +7,7 @@ import {
 	ArrowLeft,
 	Clock,
 	EllipsisVertical,
+	History,
 	Info,
 	Pencil,
 	RefreshCw,
@@ -72,6 +73,7 @@ function Opened({
 	onBack,
 	onOpenFiles,
 	onShowTerminal,
+	onReplay,
 	onGone,
 }: ConversationProps) {
 	const view = useSession(sessionId);
@@ -174,6 +176,7 @@ function Opened({
 					touch={touch}
 					onBack={onBack}
 					onTerminal={onShowTerminal && (() => setMoving(true))}
+					onReplay={onReplay}
 					onDelete={() => {
 						deleting.current = true;
 						void view.actions.remove();
@@ -229,6 +232,7 @@ function Header({
 	touch,
 	onBack,
 	onTerminal,
+	onReplay,
 	onDelete,
 }: {
 	view: SessionView;
@@ -236,6 +240,7 @@ function Header({
 	onBack?: () => void;
 	/** Absent where there are no terminals. */
 	onTerminal?: () => void;
+	onReplay?: () => void;
 	onDelete: () => void;
 }) {
 	const { session, state, problem } = view;
@@ -286,6 +291,17 @@ function Header({
 					Open in terminal
 				</button>
 			)}
+			{session && onReplay && problem?.kind !== 'gone' && (
+				<button
+					type="button"
+					className="tl-btn tl-term"
+					title="What was done, step by step"
+					onClick={onReplay}
+				>
+					<History size={14} aria-hidden />
+					Replay
+				</button>
+			)}
 			{session && problem?.kind !== 'gone' && (
 				<Menu
 					trigger={menu}
@@ -295,6 +311,7 @@ function Header({
 					onRename={() => setRenaming(true)}
 					offer={offer}
 					onTerminal={onTerminal}
+					onReplay={onReplay}
 					onDelete={onDelete}
 				/>
 			)}
@@ -343,6 +360,7 @@ function Menu({
 	onRename,
 	offer,
 	onTerminal,
+	onReplay,
 	onDelete,
 }: {
 	trigger: React.RefObject<HTMLButtonElement | null>;
@@ -352,6 +370,7 @@ function Menu({
 	onRename: () => void;
 	offer: ReturnType<typeof terminalOffer>;
 	onTerminal?: () => void;
+	onReplay?: () => void;
 	onDelete: () => void;
 }) {
 	const [asking, setAsking] = useState(false);
@@ -415,6 +434,15 @@ function Menu({
 							<span>
 								Open in terminal
 								<small>{offer.blocked ?? `Continue in ${name}’s own screen.`}</small>
+							</span>
+						</DropdownMenuItem>
+					)}
+					{onReplay && (
+						<DropdownMenuItem onSelect={onReplay}>
+							<History size={size} aria-hidden />
+							<span>
+								Replay
+								<small>What was done, step by step</small>
 							</span>
 						</DropdownMenuItem>
 					)}

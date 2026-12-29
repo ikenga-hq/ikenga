@@ -48,6 +48,7 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     // `approve`, so the routing preference (§5.1) withholds it as it does
     // `permission_decide`.
     ("term_hooks_info", req!(owner[Sessions])),
+    ("term_hooks_places", req!(owner[Sessions])),
     ("term_hooks_statusline_snapshot", req!(owner[Sessions])),
     ("term_hooks_decide", req!(owner[Approve])),
     // ── fs read ──
@@ -253,6 +254,9 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("claude_read_jsonl", req!(shared[Sessions])),
     ("claude_session_list", req!(shared[Sessions])),
     // Everything a session did, with what its commands printed: never in a share.
+    ("conversation_replay_page", req!(owner[Sessions])),
+    ("conversation_replay_step", req!(owner[Sessions])),
+    ("conversation_replay_search", req!(owner[Sessions])),
     ("session_replay_page", req!(owner[Sessions])),
     ("session_replay_step", req!(owner[Sessions])),
     ("session_replay_search", req!(owner[Sessions])),

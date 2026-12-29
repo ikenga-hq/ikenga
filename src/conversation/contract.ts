@@ -219,6 +219,8 @@ export interface ConversationProps {
 	/** Show the terminal a conversation is in. Without it, this device has no
 	 *  terminals, and moving to one isn't offered. */
 	onShowTerminal?: (terminal: SessionTerminal, session: SessionRow) => void;
+	/** Show what was done in it, step by step. Without it that isn't offered. */
+	onReplay?: () => void;
 	/** It was deleted, or is not there: leave. */
 	onGone?: () => void;
 }

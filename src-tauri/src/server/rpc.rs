@@ -331,6 +331,7 @@ async fn serve(
         // Tauri commands — the desktop reaches these through the iyke bridge.
         "term_hooks_info" => term_hooks::info_arm(&state),
         "term_hooks_statusline_snapshot" => term_hooks::snapshot_arm(&state),
+        "term_hooks_places" => RpcResponse::success(state.term_hooks.places()),
         "term_hooks_decide" => {
             hook_asks::term_hooks_decide(&state, access.as_deref(), ctx.as_ref(), &payload.args)
                 .await
@@ -785,6 +786,9 @@ async fn serve(
             rpc_sessions::take_back(&state, ctx.as_ref(), &payload.args).await
         }
         "session_continue" => rpc_sessions::continue_here(&state, &payload.args).await,
+        "conversation_replay_page" => rpc_sessions::replay_page(&state, &payload.args).await,
+        "conversation_replay_step" => rpc_sessions::replay_step(&state, &payload.args).await,
+        "conversation_replay_search" => rpc_sessions::replay_search(&state, &payload.args).await,
         "session_events" => rpc_sessions::events(&state, ctx.as_ref(), &payload.args).await,
         "agent_ops_list_jobs" => rpc_local::agent_ops_list_jobs(&state).await,
         "agent_ops_tail_run" => rpc_local::agent_ops_tail_run(&state, &payload.args).await,
