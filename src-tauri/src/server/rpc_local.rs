@@ -418,6 +418,8 @@ impl DaemonChi {
         home: Option<PathBuf>,
         limits: super::shared::session_host::Limits,
         terminals: Arc<dyn super::shared::session_host::terminal::Terminals>,
+        // Off where nothing of the account's may be cleared away.
+        tidy: bool,
     ) {
         let env = self.env(db, data_dir, home);
         let seen_before = env.cache_dir.is_dir();
@@ -425,7 +427,9 @@ impl DaemonChi {
         let host = host.spending(super::shared::spending::here());
         let host = Arc::new(host.opening(terminals));
         if self.sessions.set(host.clone()).is_ok() {
-            host.keep_tidy();
+            if tidy {
+                host.keep_tidy();
+            }
             if seen_before {
                 tokio::spawn(async move { host.recover().await });
             }

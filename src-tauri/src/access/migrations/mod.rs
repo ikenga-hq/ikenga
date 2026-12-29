@@ -77,6 +77,12 @@ pub const STEPS: &[Step] = &[
         name: "0005_spending",
         body: Body::Sql(include_str!("0005_spending.sql")),
     },
+    // People whose access the owner ended (`access::people`).
+    Step {
+        version: 6,
+        name: "0006_ended_access",
+        body: Body::Sql(include_str!("0006_ended_access.sql")),
+    },
 ];
 
 pub fn latest() -> i64 {
@@ -295,7 +301,7 @@ mod tests {
     #[tokio::test]
     async fn t0_migrates_once_and_seeds_owner_host_and_genesis() {
         let mut conn = mem().await;
-        assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 5);
+        assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 6);
         assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 0);
         assert_eq!(state(&mut conn).await.unwrap(), SetState::Current);
         let tier: String = sqlx::query_scalar("SELECT v FROM store_meta WHERE k = 'tier'")
@@ -362,11 +368,11 @@ mod tests {
     async fn a_newer_set_is_refused_untouched() {
         let mut conn = mem().await;
         migrate(&mut conn, &t0()).await.unwrap();
-        sqlx::query("INSERT INTO _operator_migrations VALUES ('access', 6, '0006_future', 0)")
+        sqlx::query("INSERT INTO _operator_migrations VALUES ('access', 7, '0007_future', 0)")
             .execute(&mut conn)
             .await
             .unwrap();
-        assert_eq!(state(&mut conn).await.unwrap(), SetState::Ahead(6));
+        assert_eq!(state(&mut conn).await.unwrap(), SetState::Ahead(7));
         assert!(migrate(&mut conn, &t0()).await.is_err());
     }
 
@@ -409,6 +415,26 @@ mod tests {
         assert!(revoked_with_secret.is_err());
     }
 
+    /// `0006_ended_access`, as a store from before it was.
+    const UNDO_ENDED: &str = "DROP TABLE ended_access; \
+         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 6";
+
+    #[tokio::test]
+    async fn a_v5_store_reaches_v6_with_ended_access() {
+        let mut conn = mem().await;
+        migrate(&mut conn, &t0()).await.unwrap();
+        sqlx::raw_sql(UNDO_ENDED).execute(&mut conn).await.unwrap();
+        assert_eq!(state(&mut conn).await.unwrap(), SetState::Behind(5));
+        assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 1);
+        assert_eq!(state(&mut conn).await.unwrap(), SetState::Current);
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ended_access")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
+        assert_eq!(latest(), 6);
+    }
+
     /// Everything `0005_spending` creates, as a store from before it was.
     const UNDO_SPENDING: &str = "DROP TABLE spending_runs; DROP TABLE spending_meters; \
          DROP TABLE spending_limits; DROP TABLE spending_months; \
@@ -416,22 +442,22 @@ mod tests {
          DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 5";
 
     #[tokio::test]
-    async fn a_v4_store_reaches_v5_with_spending() {
+    async fn a_v4_store_reaches_the_latest_with_spending() {
         let mut conn = mem().await;
         migrate(&mut conn, &t0()).await.unwrap();
+        sqlx::raw_sql(UNDO_ENDED).execute(&mut conn).await.unwrap();
         sqlx::raw_sql(UNDO_SPENDING)
             .execute(&mut conn)
             .await
             .unwrap();
         assert_eq!(state(&mut conn).await.unwrap(), SetState::Behind(4));
-        assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 1);
+        assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 2);
         assert_eq!(state(&mut conn).await.unwrap(), SetState::Current);
         let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM spending_runs")
             .fetch_one(&mut conn)
             .await
             .unwrap();
         assert_eq!(n, 0);
-        assert_eq!(latest(), 5);
     }
 
     /// box-files WP-15: a v3 store (before `0004_file_links`) gets the table,
@@ -441,6 +467,7 @@ mod tests {
         let mut conn = mem().await;
         migrate(&mut conn, &t0()).await.unwrap();
         // Roll the store back to how a v3 binary left it.
+        sqlx::raw_sql(UNDO_ENDED).execute(&mut conn).await.unwrap();
         sqlx::raw_sql(UNDO_SPENDING)
             .execute(&mut conn)
             .await
@@ -453,7 +480,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(state(&mut conn).await.unwrap(), SetState::Behind(3));
-        assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 2);
+        assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 3);
         assert_eq!(state(&mut conn).await.unwrap(), SetState::Current);
         let n: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'file_links'",

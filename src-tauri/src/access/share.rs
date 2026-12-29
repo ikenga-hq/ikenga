@@ -267,7 +267,25 @@ pub fn install_t1(
     t1: &Arc<super::t1::T1Access>,
     calls: Arc<dyn OwnerCalls>,
     provisioner: crate::server::operator::provision::Provisioner,
+    children: Arc<crate::server::broker::children::Children>,
+    reaper: Arc<dyn crate::server::operator::provision::UidReaper>,
 ) -> Arc<super::invites::InviteHost> {
+    let people = Arc::new(super::people::People {
+        store: t1.store.clone(),
+        provisioner: provisioner.clone(),
+        children,
+        reaper,
+        calls: calls.clone(),
+        pairing: t1.pairing.clone(),
+        turn: Default::default(),
+    });
+    if t1.people.set(people.clone()).is_ok() {
+        tokio::spawn(async move {
+            if let Err(e) = people.finish().await {
+                tracing::warn!("people: finishing an ending: {e}");
+            }
+        });
+    }
     install_broker_host(BrokerHost {
         options: t1.options.clone(),
         calls: calls.clone(),
@@ -330,6 +348,8 @@ pub struct BrokerShare {
     pub context: RoleContext,
     /// §1.4 `share_ceiling` (all seven unless the share narrows further).
     pub ceiling: CapSet,
+    /// The Owner's access has ended (`access::people`): reading only.
+    pub owner_off: bool,
     /// The project's Owner: the request is routed into **their** child.
     pub owner: crate::executor::Principal,
 }
@@ -344,7 +364,9 @@ pub const LAST_ACTIVE_EVERY_MS: i64 = 60_000;
 ///
 /// * a malformed selector, an unknown project, no active membership, or an
 ///   Owner whose account is gone or disabled → `not_found` (the same answer
-///   for each, so membership is no existence oracle);
+///   for each, so membership is no existence oracle). An Owner whose access
+///   was ended from the People page is the exception: the project stays, for
+///   reading only (`access::people`);
 /// * an expired membership → `forbidden` with an `expired:` message (§4.2:
 ///   "the membership is refused (`403 expired`)" — `Code::Expired` would be
 ///   a 401, which a browser reads as "sign in again");
@@ -427,7 +449,12 @@ pub async fn select_membership(
     else {
         return Err(not_found());
     };
-    if owner.is_disabled() {
+    let owner_off = owner.is_disabled();
+    if owner_off
+        && !super::people::is_ended(&mut conn, &owner)
+            .await
+            .map_err(AccessError::internal)?
+    {
         return Err(not_found());
     }
     let role = Role::parse(&role)
@@ -459,7 +486,12 @@ pub async fn select_membership(
             row: row_caps,
             artifact_scope,
         },
-        ceiling: CapSet::ALL,
+        ceiling: if owner_off {
+            CapSet::of(&[super::Cap::Files, super::Cap::Sessions])
+        } else {
+            CapSet::ALL
+        },
+        owner_off,
         owner: owner.principal(),
     })
 }

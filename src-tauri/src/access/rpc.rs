@@ -161,6 +161,11 @@ pub async fn dispatch(
         | "access_file_link_revoke"
         | "access_file_links_admin_list"
         | "access_file_link_admin_revoke" => super::file_links::dispatch(env, ctx, cmd, args).await,
+        // Ending somebody's access: a server with accounts answers these before
+        // it gets here (`access::people`).
+        "access_people_list" | "access_people_end" | "access_people_restore" => {
+            Err(super::policy::requires_t1())
+        }
         "notifications_record_access" => super::share::record_access(ctx, args),
         "share_project_info" => super::share::project_info(ctx, args),
         // Audit — WP-77.

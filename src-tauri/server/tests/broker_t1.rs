@@ -1068,3 +1068,149 @@ printf '%s\n' '{"type":"result","subtype":"success","stop_reason":"end_turn"}'
     drop(broker);
     drop(users);
 }
+
+/// [`rpc`] with a shared project open, refusals included.
+async fn rpc_in(broker: &Broker, cookie: &str, share: &str, cmd: &str, args: Value) -> Value {
+    let res = http()
+        .post(broker.url("/api/rpc"))
+        .header("cookie", cookie)
+        .header("x-ikenga-share", share)
+        .header("content-type", "application/json")
+        .body(json!({ "cmd": cmd, "args": args }).to_string())
+        .send()
+        .await
+        .unwrap();
+    serde_json::from_str(&res.text().await.unwrap()).unwrap()
+}
+
+/// The command lines of `uid`'s processes.
+fn running_as(uid: u32) -> Vec<String> {
+    let entries = std::fs::read_dir("/proc").unwrap().flatten();
+    entries
+        .filter(|e| {
+            let numeric = e.file_name().to_string_lossy().parse::<u32>().is_ok();
+            numeric && std::fs::metadata(e.path()).is_ok_and(|m| m.uid() == uid)
+        })
+        .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
+        .map(|c| String::from_utf8_lossy(&c).replace('\0', " "))
+        .filter(|c| !c.is_empty())
+        .collect()
+}
+
+/// Ending somebody's access from the People page, with real accounts and real
+/// processes: they are out everywhere, what they left running stops, the
+/// person they share a project with goes on reading it and can't change it,
+/// and turning them back on gives everything back.
+#[test]
+#[ignore = "t1-root"]
+fn t1_root_broker_ending_access_stops_everything_and_keeps_shared_projects_readable() {
+    assert!(is_root(), "t1-root tests run as root");
+    let users = HostUsers(vec![
+        "ik-t1end-ned".into(),
+        "ik-t1end-tobi".into(),
+        "ik-t1end-nkem".into(),
+    ]);
+    let tmp = TempDir::new("end");
+    let root = tmp.0.join("root");
+    let range = "28240-28250";
+    let password = format!("{PASSWORD}\n");
+    for args in [
+        &["create", "t1end-ned", "--admin", "--password-stdin"][..],
+        &["create", "t1end-tobi", "--password-stdin"],
+        &["create", "t1end-nkem", "--password-stdin"],
+    ] {
+        accounts(&root, range, args, &password);
+    }
+    let broker = start_broker(&tmp.0, &root, range);
+    let tobi_id = account_id(&root, range, "t1end-tobi");
+    let tobi_uid = 28_241;
+    let home = root.join("principals").join(&tobi_id).join("home");
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let ned = login(&broker, "t1end-ned", PASSWORD).await;
+        let tobi = login(&broker, "t1end-tobi", PASSWORD).await;
+        let nkem = login(&broker, "t1end-nkem", PASSWORD).await;
+
+        // Tobi shares a folder with Nkem, who may change things in it.
+        let site = home.join("site");
+        let note = site.join("note.txt");
+        // The folder has to be Tobi's own: their terminal makes it.
+        let made = rpc(
+            &broker,
+            &tobi,
+            "pty_spawn",
+            json!({ "cmd": ["/bin/sh", "-c", "mkdir -p $HOME/site && echo hello > $HOME/site/note.txt && setsid sleep 987 & sleep 986"] }),
+        )
+        .await;
+        assert_eq!(made["ok"], true, "{made}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::fs::read_to_string(&note).unwrap_or_default().is_empty() {
+            assert!(Instant::now() < deadline, "the folder was never made");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let project = json!({ "id": "site", "displayName": "Client website", "rootPath": site });
+        let made = rpc(&broker, &tobi, "project_create", project).await;
+        assert_eq!(made["ok"], true, "{made}");
+        let invite = json!({ "projectId": "site", "mode": "link", "role": "operator" });
+        let invite = rpc(&broker, &tobi, "access_invite_issue", invite).await;
+        let url = invite["data"]["url"].as_str().unwrap_or_else(|| panic!("{invite}"));
+        let token = url.rsplit(['/', '#', '=']).next().unwrap();
+        let joined = http()
+            .post(broker.url("/access/invite/accept"))
+            .header("cookie", &nkem)
+            .header("content-type", "application/json")
+            .body(json!({ "token": token, "existing": true }).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(joined.status(), 200, "{}", joined.text().await.unwrap());
+        let share = format!("{tobi_id}/site");
+        let write = |text: &str| json!({ "path": note, "content": text });
+        let wrote = rpc_in(&broker, &nkem, &share, "fs_write", write("from nkem")).await;
+        assert_eq!(wrote["ok"], true, "{wrote}");
+        let left = running_as(tobi_uid);
+        assert!(left.iter().any(|c| c.contains("sleep 987")), "{left:?}");
+
+        // Out, everywhere, with everything stopped.
+        let end = json!({ "principalId": tobi_id });
+        let done = rpc(&broker, &ned, "access_people_end", end.clone()).await;
+        assert_eq!(done["data"]["state"], "ended", "{done}\n{}", broker.log());
+        assert_eq!(done["data"]["workStopped"], true, "{done}\n{}", broker.log());
+        assert_eq!(running_as(tobi_uid), Vec::<String>::new());
+        let (status, _) = get_json(&broker, "/auth/me", Some(&tobi)).await;
+        assert_eq!(status, 401);
+
+        // Nkem reads, through a process that can do nothing else.
+        let read = rpc_in(&broker, &nkem, &share, "fs_read", json!({ "path": note })).await;
+        assert_eq!(read["ok"], true, "{read}\n{}", broker.log());
+        let listed = rpc_in(&broker, &nkem, &share, "session_list", json!({})).await;
+        assert_eq!(listed["ok"], true, "{listed}");
+        let now = running_as(tobi_uid);
+        assert_eq!(now.len(), 1, "{now:?}");
+        assert!(now[0].contains("--read-only"), "{now:?}");
+        for (cmd, args) in [
+            ("fs_write", write("too late")),
+            ("pty_spawn", json!({ "cmd": ["/bin/true"] })),
+            ("comment_create", json!({ "projectId": "site", "body": "hi" })),
+            ("access_invite_issue", json!({ "projectId": "site", "mode": "link", "role": "reviewer" })),
+        ] {
+            let got = rpc_in(&broker, &nkem, &share, cmd, args).await;
+            assert_ne!(got["ok"], true, "{cmd}: {got}");
+        }
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "from nkem");
+
+        // Back, with everything where it was.
+        let back = rpc(&broker, &ned, "access_people_restore", end).await;
+        assert_eq!(back["data"]["state"], "on", "{back}\n{}", broker.log());
+        let tobi = login(&broker, "t1end-tobi", PASSWORD).await;
+        let listed = rpc(&broker, &tobi, "project_list", json!({})).await;
+        assert!(listed.to_string().contains("Client website"), "{listed}");
+        let own = rpc(&broker, &tobi, "fs_write", write("back again")).await;
+        assert_eq!(own["ok"], true, "{own}");
+        let now = running_as(tobi_uid);
+        assert!(now.iter().all(|c| !c.contains("--read-only")), "{now:?}");
+    });
+    drop(broker);
+    drop(users);
+}

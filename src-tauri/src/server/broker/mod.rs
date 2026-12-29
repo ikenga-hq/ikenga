@@ -59,6 +59,7 @@ use super::auth::{self as auth_mod, json_error, PublicRoutes, Resolvers};
 use super::operator::accounts::{self, Actor};
 use super::operator::password::LoginVerifier;
 use super::operator::provision::{BootstrapAdmin, Provisioner, ProvisioningMode, UidRange};
+use super::operator::reaper::{HelperCommand, T1Reaper};
 use super::operator::{open_accounts, Opener, OperatorRoot};
 use super::{discovery, health, static_files::SpaStaticService, ServerConfig};
 use crate::executor::t1::T1Executor;
@@ -532,6 +533,8 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
         Arc::new(proxy::ShareChildCalls::new(&state)),
         Provisioner::new(root.clone(), uid_range, provisioning, Actor::Broker)
             .with_max_accounts(max_accounts),
+        state.children.clone(),
+        Arc::new(T1Reaper::new(&root, HelperCommand::current_exe()?)),
     );
     let mut extensions = BrokerExtensions::default();
     extensions.resolvers.push(installed.resolver.clone());
@@ -580,7 +583,9 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
         shutdown_tx.subscribe(),
     ));
 
-    // §7.3: a disabled principal's child is stopped. (OD-13 idle reap is
+    // §7.3: a disabled principal's child is stopped, unless it is the
+    // read-only one that shows an ended account's shared projects; that one
+    // goes when the account is back on. (OD-13 idle reap is
     // the child's own watcher, which counts PTYs; `running()` forgets the
     // children that exited.)
     {
@@ -589,15 +594,14 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
             let mut tick = tokio::time::interval(Duration::from_secs(15));
             loop {
                 tick.tick().await;
-                for id in state.children.running().await {
-                    let disabled = async {
+                for (id, read_only) in state.children.running_kinds().await {
+                    let fits = async {
                         let mut conn = state.pool.acquire().await?;
-                        accounts::by_id(&mut conn, id).await
+                        child_fits(&mut conn, id, read_only).await
                     }
-                    .await
-                    .map(|a| a.map_or(true, |a| a.is_disabled()));
-                    if matches!(disabled, Ok(true)) && state.children.stop(id).await {
-                        tracing::info!("stopped the child of disabled principal {id}");
+                    .await;
+                    if matches!(fits, Ok(false)) && state.children.stop(id).await {
+                        tracing::info!("stopped the child of principal {id}: its account changed");
                     }
                 }
             }
@@ -643,6 +647,21 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
     let _ = std::fs::remove_file(&meta_path);
     pool.close().await;
     Ok(())
+}
+
+/// Whether a running child is still the one its account should have: its own
+/// while it is on, the read-only one while its access has ended, none
+/// otherwise.
+async fn child_fits(
+    conn: &mut SqliteConnection,
+    id: crate::executor::PrincipalId,
+    read_only: bool,
+) -> Result<bool, sqlx::Error> {
+    Ok(match accounts::by_id(conn, id).await? {
+        None => false,
+        Some(a) if !a.is_disabled() => !read_only,
+        Some(a) => read_only && crate::access::people::is_ended(conn, &a).await?,
+    })
 }
 
 #[cfg(test)]

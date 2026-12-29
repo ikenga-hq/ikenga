@@ -138,6 +138,7 @@ impl ChildLauncher for LinkLauncher {
             self.in_flight.fetch_sub(1, Ordering::SeqCst);
             Ok(LaunchedChild {
                 addr,
+                read_only: false,
                 process: Box::new(FakeProcess::default()),
             })
         })

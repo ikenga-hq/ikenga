@@ -377,6 +377,8 @@ pub(crate) mod test_support {
     use super::*;
 
     /// A fresh operator root in a temp dir, prepared without owner checks.
+    pub(crate) use super::etc_files::tests::fake_etc;
+
     pub(crate) fn temp_root() -> (tempfile::TempDir, OperatorRoot) {
         let tmp = tempfile::tempdir().unwrap();
         let root = OperatorRoot::new(tmp.path().join("root")).unwrap();
