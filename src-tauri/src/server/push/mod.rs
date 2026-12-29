@@ -54,12 +54,15 @@ pub enum PushKind {
     Invite,
     Pairing,
     Update,
+    /// A spending limit is near, or somebody asks to go past one. Goes to the
+    /// phones that get asks; there is no switch of its own.
+    Spending,
     /// `access_push_test`: never user-selectable, always delivered.
     Test,
 }
 
 impl PushKind {
-    pub const ALL: [PushKind; 8] = [
+    pub const ALL: [PushKind; 9] = [
         PushKind::Permission,
         PushKind::RunFinished,
         PushKind::RunFailed,
@@ -67,10 +70,12 @@ impl PushKind {
         PushKind::Invite,
         PushKind::Pairing,
         PushKind::Update,
+        PushKind::Spending,
         PushKind::Test,
     ];
 
-    /// The kinds a subscription may select (everything but `test`).
+    /// The kinds a subscription may select (everything but `spending` and
+    /// `test`).
     pub const SELECTABLE: [PushKind; 7] = [
         PushKind::Permission,
         PushKind::RunFinished,
@@ -90,6 +95,7 @@ impl PushKind {
             PushKind::Invite => "invite",
             PushKind::Pairing => "pairing",
             PushKind::Update => "update",
+            PushKind::Spending => "spending",
             PushKind::Test => "test",
         }
     }
@@ -104,7 +110,10 @@ impl PushKind {
     pub const fn ttl_secs(self) -> u32 {
         match self {
             PushKind::Permission | PushKind::Pairing => 600,
-            PushKind::RunFinished | PushKind::RunFailed | PushKind::RunCancelled => 86_400,
+            PushKind::RunFinished
+            | PushKind::RunFailed
+            | PushKind::RunCancelled
+            | PushKind::Spending => 86_400,
             PushKind::Invite => 259_200,
             PushKind::Update => 604_800,
             PushKind::Test => 300,

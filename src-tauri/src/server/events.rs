@@ -43,6 +43,7 @@
 //! | `hooks://event` | a daemon terminal's claude hooks, the inbox's subset only (`server::term_hooks`) | the desktop's `HookPayload`, minus `tool_output` |
 //! | `hooks://place` | a daemon terminal's claude session began or ended | the desktop's `SessionPlace`: its id and its record's path only |
 //! | `hooks://decision` | `term_hooks_decide`, or a held gate timing out as a deny | `{ requestId, decision }` |
+//! | `spending://changed` | an amount, a limit or a request changed (`server::spending_channel`) | `{}` |
 //! | `statusline://snapshot` | a daemon terminal's claude statusline (`server::term_hooks`) | the statusline JSON + `ikenga_terminal_id` |
 //!
 //! What the daemon does **not** do that the desktop does: it starts no file
@@ -97,7 +98,7 @@ pub enum Topic {
 }
 
 impl Topic {
-    pub const ALL: [Topic; 15] = [
+    pub const ALL: [Topic; 16] = [
         Topic::SettingsChanged,
         Topic::ProjectsActiveChanged,
         Topic::ProjectsListChanged,
@@ -113,6 +114,7 @@ impl Topic {
         Topic::HooksDecision,
         Topic::StatuslineSnapshot,
         Topic::AppLockChanged,
+        Topic::SpendingChanged,
     ];
 
     /// The wire name — exactly the desktop's `app.emit` name.
@@ -133,6 +135,7 @@ impl Topic {
             Topic::HooksDecision => "hooks://decision",
             Topic::StatuslineSnapshot => "statusline://snapshot",
             Topic::AppLockChanged => "app-lock://changed",
+            Topic::SpendingChanged => super::shared::spending::CHANGED_EVENT,
         }
     }
 
@@ -164,6 +167,7 @@ impl Topic {
             // Only for what reads that record: the owner's own, never a share's.
             Topic::HooksPlace => "session_replay_page",
             Topic::AppLockChanged => "app_lock_unlock",
+            Topic::SpendingChanged => "spending_overview",
         }
     }
 

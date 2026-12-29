@@ -166,6 +166,9 @@ const KINDS: &[(&str, Category, bool)] = &[
     ("changes.unstaged", Category::Access, false),
     ("changes.reverted", Category::Access, false),
     ("changes.put_back", Category::Access, false),
+    // spending
+    ("spending.limit_changed", Category::Access, false),
+    ("spending.answered", Category::Access, false),
 ];
 
 /// `kind` as the list's `'static` spelling, or `None` outside §6.5.

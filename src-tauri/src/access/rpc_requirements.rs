@@ -448,6 +448,10 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     // admin rule (T1 admin / T0 owner, admin strength, never a share).
     ("server_health", req!(access)),
     ("outbox_approvals_status", req!(access)),
+    ("spending_overview", req!(access)),
+    ("spending_set_limit", req!(access)),
+    ("spending_answer", req!(access)),
+    ("spending_sync", req!(operator)),
     // WP-P9: the broker's cross-principal open-terminal count.
     ("server_open_terminals", req!(internal)),
     // box-files WP-15: the broker asks the creator's own child to resolve a

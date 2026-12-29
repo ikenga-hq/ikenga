@@ -70,6 +70,7 @@ mod rpc_sessions;
 mod session_files;
 mod rpc_shell;
 pub mod shared;
+pub mod spending_channel;
 pub mod static_files;
 /// `ikenga-server supervise`: a minimal init that keeps detached runs alive
 /// across server restarts where there is no systemd (containers). Linux-only.
@@ -718,6 +719,8 @@ async fn auth_middleware(
         push::outbox::EVENTS_PATH
             | crate::access::audit::child::EVENTS_PATH
             | crate::access::audit::child::ACK_PATH
+            | spending_channel::EVENTS_PATH
+            | spending_channel::OUTCOME_PATH
     ) {
         next.run(req).await
     } else {
@@ -1058,6 +1061,7 @@ fn build_router(
         asks.sweep_orphans();
         term_hooks.attach_asks(asks);
     }
+    spending_channel::serve_here(&access, pa_db.clone(), events.clone());
     let app_lock = Arc::new(shared::app_lock::AppLockState::new());
     if let Some(ref data_dir) = config.data_dir {
         tokio::spawn(shared::changes::copies::sweep_daily(data_dir.clone()));
@@ -1207,6 +1211,14 @@ fn build_router(
             .route(
                 crate::access::audit::child::ACK_PATH,
                 post(crate::access::audit::child::ack_handler),
+            )
+            .route(
+                spending_channel::EVENTS_PATH,
+                get(spending_channel::events_handler),
+            )
+            .route(
+                spending_channel::OUTCOME_PATH,
+                post(spending_channel::outcome_handler),
             )
             // box-files WP-16: the bytes of one outside link, for the
             // broker's `/s/<token>/{view,download}` only (`internal`
@@ -1489,6 +1501,10 @@ async fn serve_single_tenant(mut config: ServerConfig, mode: SingleTenant) -> an
             push::install_hub(hub);
             push::events::spawn_bridge();
         }
+    }
+    // Somebody has to have the limits: without a data folder there are none.
+    if mode.principal_child || access.store().is_some() {
+        shared::spending::install(Arc::default());
     }
     // Bound before the router is built so the router's config carries the REAL
     // port (a principal child asks for 0): the terminals' claude hooks are
