@@ -249,4 +249,16 @@ describe('words', () => {
 		expect(why('interrupted', null)).toBe('Codex stopped unexpectedly');
 		expect(why('end_turn', null)).toBeUndefined();
 	});
+
+	it('says of the shared key what its owner has to do, not to sign in', () => {
+		const why = (error: string, shared: boolean) =>
+			failureOf({ reason: 'error', error, durationMs: null }, 'claude-code', shared);
+		const limit = why('API Error: 400 You reached the spending limit.', true);
+		expect(limit?.title).toBe('A spending limit stopped this');
+		expect(limit?.code).toBe('spending_limit');
+		expect(why('API Error: 401 authentication_error', true)?.title).toBe(
+			'The shared key can’t be used here now'
+		);
+		expect(why('API Error: 401 authentication_error', false)?.title).toBe('Claude isn’t signed in');
+	});
 });

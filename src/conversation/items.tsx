@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { type ComponentType, memo, type ReactNode, useId } from 'react';
 
+import { SPENDING_LIMIT_CODE } from '@/lib/spending';
 import type { Step, Turn, TurnItem } from './contract';
 import { DiffBody, diffLines } from './diff';
 import { engineName } from './engine-logo';
@@ -551,11 +552,20 @@ interface Failure {
 	calm?: boolean;
 	icon: IconType;
 	action?: 'again' | 'continue';
+	/** Leads to Spending, as a notice with this code does. */
+	code?: string;
 }
+
+const BAD_ACCOUNT = /log ?in|sign ?in|authenticat|unauthorized|api key|\b401\b/i;
 
 /** What went wrong and what to do, in plain words. The engine's own message
  *  is one press away. */
-export function failureOf(end: NonNullable<Turn['end']>, engine: string): Failure | null {
+export function failureOf(
+	end: NonNullable<Turn['end']>,
+	engine: string,
+	/** It runs on the shared key: a limit and a bad key are the owner's then. */
+	sharedKey = false
+): Failure | null {
 	const name = engineName(engine);
 	const raw = end.error ?? '';
 	switch (end.reason) {
@@ -576,6 +586,16 @@ export function failureOf(end: NonNullable<Turn['end']>, engine: string): Failur
 				action: 'continue',
 			};
 		case 'error':
+			if (sharedKey && /spending[ _]limit/i.test(raw)) {
+				return {
+					title: 'A spending limit stopped this',
+					body: 'The owner was asked, under Needs you. Once they allow more, send the message again. Nothing above was lost.',
+					calm: true,
+					icon: Wallet,
+					action: 'again',
+					code: SPENDING_LIMIT_CODE,
+				};
+			}
 			if (/usage limit|rate.?limit|hit your limit|quota/i.test(raw)) {
 				return {
 					title: `${name} reached its usage limit`,
@@ -584,7 +604,15 @@ export function failureOf(end: NonNullable<Turn['end']>, engine: string): Failur
 					action: 'again',
 				};
 			}
-			if (/log ?in|sign ?in|authenticat|unauthorized|api key|\b401\b/i.test(raw)) {
+			if (sharedKey && BAD_ACCOUNT.test(raw)) {
+				return {
+					title: 'The shared key can’t be used here now',
+					body: 'It may have been stopped or changed, or Anthropic turned it down. Ask the owner, or start a new conversation on your own Claude sign-in. This one stays on the shared key.',
+					icon: AlertTriangle,
+					action: 'again',
+				};
+			}
+			if (BAD_ACCOUNT.test(raw)) {
 				return {
 					title: `${name} isn’t signed in`,
 					body: `Sign in to ${name} in a terminal on the computer it runs on, then send the message again.`,
@@ -611,10 +639,10 @@ export const Ending = memo(function Ending({
 	/** Given only for the newest turn, to someone who may send. */
 	onSend: ((text: string, files: NonNullable<Turn['prompt']>['attachments']) => void) | null;
 }) {
-	const { engine } = useTimeline();
+	const { engine, sharedKey } = useTimeline();
 	const [raw, showRaw] = useKept(`raw:${turn.id}`, false);
 	const end = turn.end!;
-	const failure = failureOf(end, engine);
+	const failure = failureOf(end, engine, sharedKey);
 	if (!failure) return <TurnEnd end={end} />;
 	const { prompt } = turn;
 	const Icon = failure.icon;
@@ -628,7 +656,7 @@ export const Ending = memo(function Ending({
 			</h3>
 			<p>{failure.body}</p>
 			{raw && end.error && <pre className="tl-plain">{exactText(end.error)}</pre>}
-			{(again || go || (end.error && !failure.calm)) && (
+			{(again || go || failure.code || (end.error && !failure.calm)) && (
 				<div className="tl-acts">
 					{again && (
 						<button
@@ -648,6 +676,7 @@ export const Ending = memo(function Ending({
 							Continue
 						</button>
 					)}
+					<SeeSpending code={failure.code} className="tl-btn" />
 					{end.error && !failure.calm && (
 						<button
 							type="button"
