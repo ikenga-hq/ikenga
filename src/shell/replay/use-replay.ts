@@ -28,6 +28,10 @@ export interface Replay {
 	status: ReplayPage['status'];
 	keptDays: number;
 	beginsLater: boolean;
+	/** What was last at work, by its own name. */
+	model: string | null;
+	/** In dollars, if what was kept of it says so. */
+	cost: number | null;
 	error: string | null;
 	retry: () => void;
 }
@@ -36,20 +40,22 @@ export interface Replay {
 export function useReplay(source: Source, live: boolean): Replay {
 	const sessionId = source.key;
 	const [tries, setTries] = useState(0);
-	const [state, setState] = useState<Omit<Replay, 'steps' | 'retry'> & { entries: Entries }>(start);
+	const [state, setState] = useState<
+		Omit<Replay, 'steps' | 'cost' | 'retry'> & { entries: Entries; noted: number | null }
+	>(() => start(source));
 	const liveNow = useRef(live);
 	liveNow.current = live;
 	const where = useRef(source);
 	where.current = source;
 	/** How far it has been read, which outlives the end of the session. */
-	const read = useRef(unread(sessionId));
+	const read = useRef(unread(source));
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `live`: what was written last is read when it ends; `tries`: again
 	useEffect(() => {
 		let over = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		if (read.current.of !== sessionId) {
-			read.current = unread(sessionId);
+			read.current = unread(source);
 		}
 		const go = async () => {
 			const at = read.current;
@@ -61,11 +67,11 @@ export function useReplay(source: Source, live: boolean): Replay {
 					const { epoch = null } = page;
 					if (at.next > 0 && epoch !== at.epoch) {
 						// Another log: nothing of the one before is in it.
-						Object.assign(at, unread(sessionId), { epoch });
+						Object.assign(at, unread(source), { epoch });
 						continue;
 					}
 					at.epoch = epoch;
-					if (page.restarted) at.entries = new Entries();
+					if (page.restarted) at.entries = new Entries(source.agent);
 					at.entries.add(page.entries);
 					const began = at.next === 0 || page.restarted;
 					const stuck = page.next === at.next && !page.restarted;
@@ -82,6 +88,8 @@ export function useReplay(source: Source, live: boolean): Replay {
 									status: page.status,
 									keptDays: page.keptDays,
 									beginsLater: began ? page.beginsLater : s.beginsLater,
+									model: page.model ?? (began ? null : s.model),
+									noted: page.cost ?? (began ? null : s.noted),
 									error: null,
 								}
 					);
@@ -110,35 +118,37 @@ export function useReplay(source: Source, live: boolean): Replay {
 	const [of, setOf] = useState(sessionId);
 	if (of !== sessionId) {
 		setOf(sessionId);
-		setState(start());
+		setState(start(source));
 	}
 
-	const { entries, ...rest } = state;
+	const { entries, noted, ...rest } = state;
 	// The same object goes on being filled, so what is in it is asked by how much that is.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: see above
 	const steps = useMemo(() => stepsOf(entries.all), [entries, state]);
 	const retry = () => {
-		setState((s) => (s.status === 'ok' ? s : start()));
+		setState((s) => (s.status === 'ok' ? s : start(source)));
 		setTries((n) => n + 1);
 	};
-	return { ...rest, steps, retry };
+	return { ...rest, steps, cost: entries.cost ?? noted, retry };
 }
 
-const unread = (of: string) => ({
-	of,
+const unread = (source: Source) => ({
+	of: source.key,
 	next: 0,
 	epoch: null as string | null,
-	entries: new Entries(),
+	entries: new Entries(source.agent),
 });
 
-function start() {
+function start(source: Source) {
 	return {
-		entries: new Entries(),
+		entries: new Entries(source.agent),
 		reading: 0,
 		read: 0,
 		status: 'ok' as ReplayPage['status'],
 		keptDays: 30,
 		beginsLater: false,
+		model: null,
+		noted: null as number | null,
 		error: null,
 	};
 }

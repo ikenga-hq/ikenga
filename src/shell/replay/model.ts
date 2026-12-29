@@ -4,6 +4,8 @@ import type { ReplayAct, ReplayBy, ReplayEntry } from '@/lib/tauri-cmd';
 import { modeName, SKIP } from '@/conversation/modes';
 import { exactText, plainOutput } from '@/conversation/text';
 
+import { fileKey } from './place';
+
 type Of<K extends ReplayEntry['kind']> = Extract<ReplayEntry, { kind: K }>;
 export type Result = Of<'result'>;
 
@@ -45,6 +47,8 @@ export interface Step {
 /** A session's entries, as they come in. */
 export class Entries {
 	all: Raw[] = [];
+	/** Of all of it, as the last turn that said so has it. */
+	cost: number | null = null;
 	/** Where each tool is in `all`; those of other agents aren't in there. */
 	private tools = new Map<string, number>();
 	private others = new Map<string, Tool>();
@@ -52,6 +56,9 @@ export class Entries {
 	private mode: string | null = null;
 	/** The message that goes on with its next piece. */
 	private open = -1;
+
+	/** `agent`: only what that one did, by the call that began it. */
+	constructor(private readonly agent: string | null = null) {}
 
 	add(entries: readonly ReplayEntry[]): void {
 		for (const e of entries) this.one(e);
@@ -67,7 +74,17 @@ export class Entries {
 		if (at !== undefined && raw) this.all[at] = how(raw as T);
 	}
 
+	/** Of what an agent did, only that: the log has the rest between it. */
+	private isOthers(e: ReplayEntry): boolean {
+		if (e.kind === 'piece') return (e.parent ?? null) !== this.agent;
+		if (this.agent === null) return false;
+		if (e.kind === 'call') return e.parent !== this.agent;
+		if (e.kind === 'asked') return !this.tools.has(e.call);
+		return !['turn', 'mode', 'given', 'result', 'answered'].includes(e.kind);
+	}
+
 	private one(e: ReplayEntry): void {
+		if (this.isOthers(e)) return;
 		switch (e.kind) {
 			case 'tool':
 				if (e.id) this.tools.set(e.id, this.put(e));
@@ -78,8 +95,9 @@ export class Entries {
 				this.change<Tool>(this.tools.get(e.id), (tool) => settled({ ...tool, result: e }));
 				return;
 			case 'call': {
-				const tool: Tool = { ...e, kind: 'tool', mode: this.mode, asked: 'nobody' };
-				if (e.parent) this.others.set(e.id, tool);
+				const parent = this.agent ? null : e.parent;
+				const tool: Tool = { ...e, parent, kind: 'tool', mode: this.mode, asked: 'nobody' };
+				if (parent) this.others.set(e.id, tool);
 				else this.tools.set(e.id, this.put(tool));
 				return;
 			}
@@ -92,15 +110,15 @@ export class Entries {
 				this.put({ ...e, kind: 'you', pictures: 0 });
 				return;
 			case 'turn':
-				this.open = -1;
+				if (!this.agent) this.open = -1;
 				if (e.mode) this.mode = e.mode;
 				return;
 			case 'mode':
 				this.mode = e.mode;
-				this.put(e);
+				if (!this.agent) this.put(e);
 				return;
 			case 'piece': {
-				const { kind: _, ...piece } = e;
+				const { kind: _, parent: __, ...piece } = e;
 				const last = this.all[this.open];
 				if (last?.kind === 'said' && last.message === e.message) {
 					// One list for all of it: an answer can have tens of thousands.
@@ -122,7 +140,10 @@ export class Entries {
 				const at = this.tools.get(call);
 				const tool = at === undefined ? this.others.get(call) : (this.all[at] as Tool);
 				const asked: Asked = { ...rest, tool: tool ?? null };
+				const saying = this.open;
 				this.requests.set(id, this.put(asked));
+				// The log doesn’t say whose request it is, so an agent’s message goes on after it.
+				if (this.agent) this.open = saying;
 				this.change<Tool>(at, (raw) => ({ ...raw, asked }));
 				return;
 			}
@@ -153,6 +174,7 @@ export class Entries {
 	}
 
 	private ended(e: Of<'ended'>): void {
+		this.cost = e.cost ?? this.cost;
 		if (e.reason !== 'end_turn') {
 			this.put(e);
 			return;
@@ -187,6 +209,24 @@ export function stepsOf(all: readonly Raw[]): Step[] {
 		}
 	}
 	return steps;
+}
+
+/** How many steps after `raw` changed the file `path` as well. */
+export function laterChanges(
+	steps: readonly Step[],
+	raw: Raw,
+	path: string,
+	cwd: string | null
+): number {
+	const key = fileKey(path, cwd);
+	const from = steps.findIndex((s) => s.raw.off === raw.off && s.raw.part === raw.part);
+	if (from < 0) return 0;
+	return steps
+		.slice(from + 1)
+		.filter(
+			({ raw: r }) =>
+				r.kind === 'tool' && r.act === 'edit' && r.result?.ok && fileKey(r.target, cwd) === key
+		).length;
 }
 
 export const isFailed = (s: Step) => s.raw.result?.ok === false && !s.raw.result.denied;
@@ -354,6 +394,15 @@ const sentWords = (pictures: number, files: number) =>
 			? 'A file'
 			: `${files} files`;
 
+/** What another agent is called in its own steps, in the place of `Claude`. */
+export const AGENT = 'The agent';
+
+/** The call that began the agent whose steps these can be, if it is one. */
+export const agentOf = (r: Raw): { call: string; id: string | null; name: string } | null =>
+	r.kind === 'tool' && r.act === 'agent' && r.id
+		? { call: r.id, id: r.result?.agent ?? null, name: firstLine(r.target) || 'Another agent' }
+		: null;
+
 export interface Words {
 	title: string;
 	/** Below it. */
@@ -403,7 +452,7 @@ export function wordsOf(s: Step, cwd: string | null, live = false, engine = 'Cla
 		case 'you':
 			return {
 				...none,
-				title: 'You',
+				title: engine === AGENT ? 'What it was told' : 'You',
 				sub: firstLine(r.text) || sentWords(r.pictures, r.files ?? 0),
 			};
 		case 'command':

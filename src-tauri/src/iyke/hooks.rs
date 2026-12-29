@@ -318,7 +318,7 @@ fn record_terminal_prompt(app: &AppHandle, payload: &HookPayload) {
 }
 
 /// The app's `PaDb`, if managed yet.
-fn app_db(app: &AppHandle) -> Option<Arc<PaDb>> {
+pub(super) fn app_db(app: &AppHandle) -> Option<Arc<PaDb>> {
     app.try_state::<Arc<PaDb>>().map(|db| db.inner().clone())
 }
 

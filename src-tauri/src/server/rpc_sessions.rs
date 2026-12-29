@@ -215,6 +215,15 @@ pub(super) async fn replay_step(state: &AppState, args: &Value) -> RpcResponse {
     answer("conversation_replay_step", r)
 }
 
+pub(super) async fn replay_after(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let off = number(args, "off")?.ok_or_else(|| bad("missing `off`".into()))?;
+        replay_in(state, args, move |log| conversation::after(log, off)).await
+    }
+    .await;
+    answer("conversation_replay_after", r)
+}
+
 pub(super) async fn replay_search(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let text = req_str(args, &["text"]).map_err(bad)?;
