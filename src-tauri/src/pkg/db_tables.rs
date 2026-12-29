@@ -139,6 +139,7 @@ pub const KEPT: &[&str] = &[
     "notification_mutes",
     "outbound_email_approvals",
     "pa_actions_cursor",
+    "past_sessions",
     "pkg_capability_snapshots",
     "pkg_installed",
     "pkg_local_storage",
