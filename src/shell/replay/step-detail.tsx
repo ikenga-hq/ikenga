@@ -14,7 +14,10 @@ import { Lines, Notice, SmallButton } from '@/shell/changes/bits';
 import { errorText } from '@/shell/settings/section';
 import { stripAnsi } from '@/terminal/pty-output-buffer';
 
+import type { AgentAt } from './kept';
 import {
+	AGENT,
+	agentOf,
 	type Answer,
 	type Asked,
 	fromHere,
@@ -29,6 +32,8 @@ import {
 	whyNot,
 	wordsOf,
 } from './model';
+import { CompareNow } from './compare-now';
+import { placeOf } from './place';
 import type { Source, StepAt } from './source';
 
 /** What a step is shown with. */
@@ -38,6 +43,17 @@ interface About {
 	live: boolean;
 	/** `Claude` */
 	engine: string;
+	files: Files;
+	onAgent: (agent: AgentAt) => void;
+}
+
+/** What can be done with a file that a step names. */
+export interface Files {
+	/** The folders of the person's projects. */
+	roots: readonly string[];
+	open: (path: string) => void;
+	/** How many steps after `raw` changed `path` too. */
+	later: (raw: Raw, path: string) => number;
 }
 
 export function StepDetail({
@@ -146,6 +162,8 @@ function Shown({
 	cwd,
 	live,
 	engine,
+	files,
+	onAgent,
 }: About & { at: StepAt; raw: Raw; d: ReplayDetail; many: boolean }) {
 	const more = (from: number, of: 'text' | 'output') => source.step(at, from).then((r) => r[of]);
 	const log = source.kind === 'log';
@@ -172,7 +190,7 @@ function Shown({
 		);
 	}
 	const label = {
-		you: 'What you wrote',
+		you: engine === AGENT ? 'What it was told' : 'What you wrote',
 		said: `What ${engine} said`,
 		tool: 'The command',
 		ended: 'Why',
@@ -186,9 +204,24 @@ function Shown({
 	const waits = request !== null && !request.answer && !result;
 	// The output of a command that failed begins with what the notice says already.
 	const exit = result?.exit == null || result.ok ? '' : `Exit code ${result.exit}`;
+	const agent = agentOf(raw);
+	const did = result?.ok === true;
+	const acts = (path: string) => (
+		<FileActs
+			key={path}
+			named={path}
+			{...{ source, cwd, files, at, raw }}
+			compares={tool?.act === 'edit' && did}
+		/>
+	);
 	const empty = d.output.all + d.errors.all + d.files.length + d.pictures === 0;
 	return (
 		<>
+			{agent && (
+				<div>
+					<SmallButton onClick={() => onAgent(agent)}>What it did, step by step</SmallButton>
+				</div>
+			)}
 			{tool && !many && tool.act !== 'run' && /[\\/]/.test(tool.target) && (
 				<p className="m-0 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
 					{fromHere(tool.target, cwd)}
@@ -232,8 +265,14 @@ function Shown({
 			)}
 			{d.files.map((f, i) => (
 				// biome-ignore lint/suspicious/noArrayIndexKey: a step never changes
-				<Changed key={i} file={f} cwd={cwd} named={tool?.act !== 'edit'} />
+				<div key={i} className="flex flex-col gap-2">
+					<Changed file={f} cwd={cwd} named={tool?.act !== 'edit' || d.files.length > 1} />
+					{did && acts(f.path)}
+				</div>
 			))}
+			{tool && ['read', 'edit'].includes(tool.act) && did && d.files.length === 0 && (
+				<>{tool.target && acts(tool.target)}</>
+			)}
 			{d.moreFiles > 0 && (
 				<p className="m-0 text-muted-foreground">
 					It changed {d.moreFiles} more {d.moreFiles === 1 ? 'file' : 'files'} that the record
@@ -264,17 +303,47 @@ function Shown({
 					aren’t shown here.
 				</p>
 			)}
-			{tool?.act === 'agent' && (
-				<p className="m-0 text-muted-foreground">
-					What the other agent did, step by step, isn’t shown here.
-				</p>
-			)}
 			{result?.ok && run && empty && (
 				<p className="m-0 text-muted-foreground">It printed nothing.</p>
 			)}
 			{unasked(raw) && <Quiet>{unasked(raw)}</Quiet>}
 			{result && run && took !== null && took >= 1 && (
 				<p className="m-0 text-xs text-muted-foreground">It took {timeWords(took)}.</p>
+			)}
+		</>
+	);
+}
+
+function FileActs({
+	named,
+	source,
+	cwd,
+	files,
+	at,
+	raw,
+	compares,
+}: Pick<About, 'source' | 'cwd' | 'files'> & {
+	named: string;
+	at: StepAt;
+	raw: Raw;
+	compares: boolean;
+}) {
+	const [comparing, setComparing] = useState(false);
+	const place = placeOf(named, { cwd, wsl: source.wsl, roots: files.roots });
+	if (place.path === null) return <Quiet>It can’t be opened from here. {place.why}</Quiet>;
+	const { path, inWsl } = place;
+	return (
+		<>
+			<div className="flex flex-wrap gap-2">
+				<SmallButton onClick={() => files.open(path)}>Open the file</SmallButton>
+				{compares && (
+					<SmallButton aria-expanded={comparing} onClick={() => setComparing(!comparing)}>
+						Compare with now
+					</SmallButton>
+				)}
+			</div>
+			{comparing && (
+				<CompareNow {...{ source, at, named, path, inWsl, cwd }} later={files.later(raw, named)} />
 			)}
 		</>
 	);

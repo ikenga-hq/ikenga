@@ -1,4 +1,5 @@
-use super::super::replay::{self, Place};
+use super::super::replay::{self, Agent, Place};
+use serde_json::json;
 use super::*;
 use std::path::{Path, PathBuf};
 
@@ -87,7 +88,7 @@ impl Wsl {
 
     fn find(&self, way: Way) -> Result<(WslRecord, u64), Not> {
         let _on = self.on.enter();
-        find_by(way, Asked::of(&self.at(), ID).unwrap())
+        find_by(way, Asked::of(&self.at(), ID, None).unwrap())
     }
 
     fn look(&self) -> Result<(WslRecord, u64), Not> {
@@ -217,7 +218,7 @@ fn only_the_path_of_a_record_is_taken() {
             distro: distro.map(Into::into),
             record: record.into(),
         };
-        Asked::of(&at, ID)
+        Asked::of(&at, ID, None)
     };
     let good = format!("/home/ada/.claude/projects/-home-ada-site/{ID}.jsonl");
     let asked = of(Some("Ubuntu-24.04"), &good).unwrap();
@@ -308,4 +309,92 @@ fn it_ends_when_nobody_asks_any_more() {
     // And is started again when somebody does.
     assert_eq!(w.find(way).unwrap().1, 2);
     assert_eq!(w.started().iter().filter(|l| l.contains(" -d ")).count(), 2);
+}
+
+/// What an agent did is in a file beside, and the program answers for that one as well: the same
+/// as here, and for no other file.
+#[test]
+fn an_agents_record_is_found_by_its_call() {
+    let Some(w) = Wsl::new("{}\n") else { return };
+    let _on = w.on.enter();
+    let all = w.file().with_extension("").join("subagents");
+    std::fs::create_dir_all(&all).unwrap();
+    for (id, call) in [("a1", "toolu_1"), ("b2", "toolu_2"), ("c3", "toolu_12"), ("XY", "toolu_3")] {
+        let said = json!({ "type": "assistant", "isSidechain": true,
+            "message": { "content": [{ "type": "text", "text": id }] } });
+        std::fs::write(all.join(format!("agent-{id}.jsonl")), format!("{said}\n")).unwrap();
+        let about = json!({ "description": "x", "toolUseId": call }).to_string();
+        std::fs::write(all.join(format!("agent-{id}.meta.json")), about).unwrap();
+    }
+    let (here, there) = (w.root(), w.at());
+    WAY.set(Some(w.way(STAND_IN)));
+    for (call, id, said) in [
+        ("toolu_1", Some("a1"), Some("a1")),
+        ("toolu_1", None, Some("a1")),
+        ("toolu_2", None, Some("b2")),
+        ("toolu_2", Some("d4"), Some("b2")),
+        ("toolu_12", None, Some("c3")),
+        ("toolu_3", None, None),
+        ("toolu_4", None, None),
+        ("toolu_4", Some("d4"), None),
+        ("oolu_1", None, None),
+    ] {
+        let agent = Agent {
+            call: call.into(),
+            id: id.map(Into::into),
+        };
+        let page = |p: Place<'_>| replay::page(Place::Agent(&p, &agent), ID, 0).unwrap();
+        let (a, b) = (page(Place::Wsl(&there)), page(Place::Here(&here)));
+        assert_eq!(a, b, "{agent:?}");
+        assert_eq!(a.status, if said.is_some() { "ok" } else { "noAgent" }, "{agent:?}");
+        assert_eq!(said.is_some(), a.entries.len() == 1);
+        assert!(said.is_none_or(|s| format!("{:?}", a.entries).contains(s)));
+    }
+    let bad = Agent {
+        call: "x\"; id".into(),
+        id: None,
+    };
+    assert!(replay::page(Place::Agent(&Place::Wsl(&there), &bad), ID, 0).is_err());
+    // The session's own is asked for as before.
+    assert_eq!(replay::page(Place::Wsl(&there), ID, 0).unwrap().status, "ok");
+}
+
+#[cfg(unix)]
+#[test]
+fn no_link_to_an_agents_record_is_followed() {
+    use std::os::unix::fs::symlink;
+    let Some(w) = Wsl::new("{}\n") else { return };
+    let _on = w.on.enter();
+    WAY.set(Some(w.way(STAND_IN)));
+    let there = w.at();
+    let agent = Agent {
+        call: "toolu_1".into(),
+        id: Some("a1".into()),
+    };
+    let status = || {
+        let place = Place::Wsl(&there);
+        replay::page(Place::Agent(&place, &agent), ID, 0).unwrap().status
+    };
+    let session = w.file().with_extension("");
+    let all = session.join("subagents");
+    let file = all.join("agent-a1.jsonl");
+    std::fs::create_dir_all(&all).unwrap();
+    std::fs::write(&file, "{}\n").unwrap();
+    assert_eq!(status(), "ok");
+    let away = w.home.path().join("away");
+    for at in [&file, &all, &session] {
+        std::fs::rename(at, &away).unwrap();
+        symlink(&away, at).unwrap();
+        assert_eq!(status(), "noAgent", "{at:?}");
+        std::fs::remove_file(at).unwrap();
+        std::fs::rename(&away, at).unwrap();
+        assert_eq!(status(), "ok");
+    }
+    // Neither is waited for.
+    for name in ["agent-a1.jsonl", "agent-b2.meta.json"] {
+        let _ = std::fs::remove_file(all.join(name));
+        let made = std::process::Command::new("mkfifo").arg(all.join(name)).status();
+        assert!(made.unwrap().success());
+    }
+    assert_eq!(status(), "noAgent");
 }

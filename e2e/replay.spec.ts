@@ -96,6 +96,7 @@ const PAGE = {
 	restarted: false,
 	beginsLater: false,
 	keptDays: 30,
+	model: 'claude-opus-5-6',
 };
 const NONE = { ...PAGE, entries: [] };
 const text = (t = '') => ({ text: t, from: 0, all: t.length });
@@ -206,6 +207,7 @@ function saved(tab: object, more: MockResponses = {}): MockResponses {
 		},
 		session_replay_page: pages(),
 		session_replay_step: byOff(),
+		session_replay_cost: 1.12,
 		session_replay_search: { lines: [], next: SIZE, size: SIZE },
 		...more,
 	};
@@ -248,8 +250,15 @@ for (const mode of ['dark', 'light'] as const) {
 		const list = replay.getByRole('listbox', { name: 'Steps of this session' });
 		await expect(list.getByRole('option')).toHaveCount(7);
 		await expect(list.getByRole('option').nth(1)).toContainText('Read 4 files');
-		// The newest is the one that is open.
-		await expect(replay.getByText('Step 7 of 7')).toBeVisible();
+		// What all of it came to is what one sees first.
+		const summary = replay.getByRole('region', { name: 'Summary' });
+		await expect(summary).toContainText('41 min, from the first step to the last');
+		await expect(summary).toContainText('$1.12');
+		await expect(summary).toContainText('Opus');
+		await expect(summary.getByRole('button', { name: /site\/index\.html/ })).toContainText(
+			'+21 −20'
+		);
+		await expect(summary).toContainText('8 in all, 1 failed');
 		await shot(page, info, `replay-ended-${mode}.png`);
 
 		await list.getByRole('option', { name: /bun run build failed/ }).click();
@@ -363,6 +372,9 @@ test('in a narrow pane it is the list or the step', async ({ page }, info) => {
 	await page.setViewportSize({ width: 480, height: 900 });
 	const replay = await open(page, saved({}), 'light');
 	const list = replay.getByRole('listbox');
+	await expect(replay.getByRole('region', { name: 'Summary' })).toBeVisible();
+	await expect(list).toBeHidden();
+	await replay.getByRole('button', { name: 'Back to the steps' }).click();
 	await expect(list).toBeVisible();
 	await shot(page, info, 'replay-narrow-list-light.png');
 	await list
@@ -387,8 +399,10 @@ test('ten thousand steps stay quick', async ({ page }) => {
 		page,
 		saved({}, { session_replay_page: pages({ ...PAGE, entries: many }) })
 	);
-	await expect(replay.getByText('Step 10000 of 10000')).toBeVisible();
+	await expect(replay.getByText('10000 in all')).toBeVisible();
 	const list = replay.getByRole('listbox');
+	await list.press('End');
+	await expect(replay.getByText('Step 10000 of 10000')).toBeVisible();
 	expect(await list.getByRole('option').count()).toBeLessThan(60);
 	// The row that was clicked leaves the page, and the keys still work.
 	await list.getByRole('option', { name: 'echo 9995' }).click();
@@ -405,6 +419,22 @@ test('ten thousand steps stay quick', async ({ page }) => {
 		return performance.now() - began;
 	});
 	expect(took).toBeLessThan(4000);
+});
+
+test('the cost is what Claude noted where Ikenga heard none, and the higher one of two', async ({
+	page,
+}) => {
+	const noted = pages({ ...PAGE, cost: 2.4 });
+	const replay = await open(
+		page,
+		saved({}, { session_replay_page: noted, session_replay_cost: null })
+	);
+	const summary = replay.getByRole('region', { name: 'Summary' });
+	await expect(summary).toContainText('$2.40');
+	await replay.getByRole('tab', { name: 'Terminal' }).click();
+	await setMockResponse(page, 'session_replay_cost', 3.1);
+	await page.getByRole('button', { name: 'Replay', exact: true }).click();
+	await expect(summary).toContainText('$3.10');
 });
 
 test('a terminal that isn’t Claude’s has no replay', async ({ page }) => {
@@ -445,8 +475,10 @@ test('one in WSL is asked for there, and where it can’t be the reason is said'
 	await replay.getByRole('button', { name: 'Try again' }).click();
 	await expect(replay.getByRole('listbox').getByRole('option')).toHaveCount(7);
 	await expect(replay.getByRole('heading', { level: 1 })).toContainText('10:59 AM to 11:40 AM');
-	const asked = (await invokedCommands(page)).filter((c) => c.cmd.startsWith('session_replay'));
-	expect(asked.length).toBeGreaterThan(2);
+	const asked = (await invokedCommands(page)).filter((c) =>
+		['session_replay_page', 'session_replay_step'].includes(c.cmd)
+	);
+	expect(asked.length).toBeGreaterThan(1);
 	for (const c of asked) expect(c.args.wsl).toEqual({ distro: 'Ubuntu', record: RECORD });
 	for (const [status, words] of [
 		['noDistro', '“Ubuntu” isn’t in WSL any more'],

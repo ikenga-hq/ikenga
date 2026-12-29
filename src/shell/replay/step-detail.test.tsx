@@ -52,6 +52,8 @@ it('shows every change that was asked for, though all of them begin at line 1', 
 				}}
 				cwd="/w"
 				live={false}
+				onAgent={() => {}}
+				files={{ roots: [], open: () => {}, later: () => 0 }}
 				onBack={() => {}}
 			/>
 		</QueryClientProvider>

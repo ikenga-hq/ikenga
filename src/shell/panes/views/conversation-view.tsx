@@ -4,7 +4,7 @@
 
 import { MessageSquareOff } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { FeedbackState } from '@/components/ui/feedback-state';
@@ -22,6 +22,7 @@ import {
 	closeConversation,
 	conversationStarted,
 	conversationSurfaceId,
+	hasConversationTab,
 	openFileBeside,
 	replaceNewSession,
 } from '@/shell/conversations/open';
@@ -36,6 +37,7 @@ import {
 } from '@/shell/conversations/store';
 import { useConversationSync } from '@/shell/conversations/sync';
 import { showConversationTerminal } from '@/shell/conversations/terminal';
+import { closeReplay, openReplay, useReplayOpen } from '@/shell/replay/kept';
 import { ConversationReplay } from '@/shell/replay/replay';
 import { createClaudeTerminalSession } from '@/terminal/single-terminal';
 
@@ -52,7 +54,16 @@ export default function ConversationPaneView({
 	const surfaceId = conversationSurfaceId(sessionId);
 	const detached = useIsSurfaceDetached(surfaceId);
 	useConversationSync(enabled && !detached ? sessionId : null);
-	const [replaying, setReplaying] = useState(false);
+	const replaying = useReplayOpen(surfaceId);
+	// Opened again after its tab was closed, it is the conversation.
+	useEffect(
+		() => () => {
+			setTimeout(() => {
+				if (!hasConversationTab(sessionId)) closeReplay(surfaceId);
+			});
+		},
+		[sessionId, surfaceId]
+	);
 	const pane = useRef<HTMLDivElement>(null);
 	const isOne = sessionId !== NEW_CONVERSATION && !detached;
 	// The owner's alone: whom it is shared with can read it, not replay it.
@@ -60,8 +71,9 @@ export default function ConversationPaneView({
 	const replay = replaying && mayReplay && (
 		<PaneReplay
 			sessionId={sessionId}
+			onOpenFile={(path) => openFileBeside(paneId, path)}
 			onBack={() => {
-				setReplaying(false);
+				closeReplay(surfaceId);
 				requestAnimationFrame(() => {
 					const back = pane.current?.querySelector<HTMLElement>(
 						'[data-replay-from], .tl-head button'
@@ -104,7 +116,7 @@ export default function ConversationPaneView({
 									size="sm"
 									variant="outline"
 									data-replay-from
-									onClick={() => setReplaying(true)}
+									onClick={() => openReplay(surfaceId)}
 								>
 									Replay
 								</Button>
@@ -124,7 +136,7 @@ export default function ConversationPaneView({
 			<div className="h-full min-h-0" inert={Boolean(replay)}>
 				<Conversation
 					sessionId={sessionId}
-					onReplay={mayReplay ? () => setReplaying(true) : undefined}
+					onReplay={mayReplay ? () => openReplay(surfaceId) : undefined}
 					onOpenFiles={(files, index) => {
 						const file = files[index];
 						// Attachments open over the conversation: the file routes, and so
@@ -144,10 +156,12 @@ export default function ConversationPaneView({
 /** What is known of a conversation comes from the list of them: opening it would do more than look. */
 function PaneReplay({
 	sessionId,
+	onOpenFile,
 	onBack,
 	backTo,
 }: {
 	sessionId: string;
+	onOpenFile: (path: string) => void;
 	onBack: () => void;
 	backTo: string;
 }) {
@@ -169,10 +183,12 @@ function PaneReplay({
 			conversation={sessionId}
 			name={row ? conversationTitle(row) : 'Conversation'}
 			cwd={row?.cwd ?? null}
+			model={row?.model ?? null}
 			engine={row ? engineName(row.engine_id) : 'The engine'}
 			state={word.charAt(0).toUpperCase() + word.slice(1)}
 			live={live}
 			follow={row?.archived_at === null}
+			onOpenFile={onOpenFile}
 			views={[{ label: backTo, go: onBack }]}
 		/>
 	);
