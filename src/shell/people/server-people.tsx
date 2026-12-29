@@ -193,24 +193,25 @@ export function ServerPeople({ may }: { may: boolean }) {
 					>
 						{stateLine(p, now)}
 						{p.state === 'ended' && !p.workStopped && (
-							<Note
-								tone="warn"
-								className="mt-2"
-								title={`Some of ${p.username}’s work may still be running`}
-								action={
-									<PanelButton
-										{...personOnly}
-										kind="outline"
-										disabled={off}
-										onClick={() => void end(p)}
-									>
-										{busy === p.principalId ? 'Stopping…' : 'Try again'}
-									</PanelButton>
-								}
-							>
-								They’re signed out and can’t come back in, but Ikenga couldn’t see everything of
-								theirs stop.
-							</Note>
+							<div className="pt-2">
+								<Note
+									tone="warn"
+									title={`Some of ${p.username}’s work may still be running`}
+									action={
+										<PanelButton
+											{...personOnly}
+											kind="outline"
+											disabled={off}
+											onClick={() => void end(p)}
+										>
+											{busy === p.principalId ? 'Stopping…' : 'Try again'}
+										</PanelButton>
+									}
+								>
+									They’re signed out and can’t come back in, but Ikenga couldn’t see everything of
+									theirs stop.
+								</Note>
+							</div>
 						)}
 					</PersonRow>
 				))}
