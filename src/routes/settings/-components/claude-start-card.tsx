@@ -175,6 +175,8 @@ export function ClaudeStartCard() {
 					{ field: 'engines.claudeTerminalsAsk', value: true }
 				);
 
+	// The rows stay when they can't be read, so a search still leads to them: only empty.
+	const known = setting.isError ? undefined : setting.data;
 	const row = (
 		id: string,
 		field: string,
@@ -187,7 +189,7 @@ export function ClaudeStartCard() {
 			label={label}
 			desc={
 				<>
-					{setting.data && desc(setting.data)}
+					{known && desc(known)}
 					{failed?.row === id && (
 						<span role="alert" className="block text-[var(--danger-text)]">
 							Couldn’t save that: {failed.why}
@@ -196,7 +198,7 @@ export function ClaudeStartCard() {
 				</>
 			}
 		>
-			{setting.data && control(setting.data)}
+			{known && control(known)}
 		</SettingsRow>
 	);
 
@@ -216,7 +218,7 @@ export function ClaudeStartCard() {
 			title="How Claude Code starts"
 			desc="For conversations and Claude terminals you start from now on, in every project. Running ones stay as they are, and you can still choose differently for one conversation."
 		>
-			{setting.isError ? (
+			{setting.isError && (
 				<div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
 					<span role="alert" className="text-xs text-[var(--danger-text)]">
 						Couldn’t read these settings. Until they can be read, Claude asks first.
@@ -225,103 +227,95 @@ export function ClaudeStartCard() {
 						Try again
 					</Button>
 				</div>
-			) : (
-				<>
-					{row(
-						'model',
-						'engines.claudeModel',
-						'Model',
-						() => 'Used where you don’t choose one.',
-						(now) => (
-							<select
-								aria-label="Model"
-								className={SELECT}
-								disabled={saving}
-								value={now.model ?? ''}
-								onChange={(e) => {
-									const known = findModel(e.target.value);
-									void save('model', {
-										field: 'engines.claudeModel',
-										// By its short name, so a newer one of the same kind takes over.
-										value: known?.alias ?? (e.target.value || null),
-									});
-								}}
-							>
-								<option value="">
-									Ikenga’s choice ({modelName(defaultModelForRole('chi'))})
-								</option>
-								{now.model && !findModel(now.model) && (
-									<option value={now.model}>{now.model}</option>
-								)}
-								{MODEL_CATALOG.models.map((m) => (
-									<option key={m.id} value={m.id}>
-										{modelName(m.id)}
-									</option>
-								))}
-							</select>
-						)
-					)}
-					{row(
-						'effort',
-						'engines.claudeEffort',
-						'Effort',
-						() => 'How long Claude thinks. More takes longer and costs more.',
-						(now) => (
-							<select
-								aria-label="Effort"
-								className={SELECT}
-								disabled={saving}
-								value={now.effort ?? ''}
-								onChange={(e) =>
-									void save('effort', {
-										field: 'engines.claudeEffort',
-										value: (e.target.value || null) as never,
-									})
-								}
-							>
-								<option value="">The model’s own</option>
-								{CLAUDE_EFFORTS.map((e) => (
-									<option key={e} value={e}>
-										{EFFORTS[e]}
-									</option>
-								))}
-							</select>
-						)
-					)}
-					{row(
-						'conversations',
-						'engines.claudeConversationMode',
-						'New conversations',
-						(now) => ofMode(now.conversationMode).detail,
-						(now) => (
-							<ModeMenu
-								label="New conversations"
-								value={now.conversationMode}
-								options={[...modes, { ...skip, blocked: linked ? NOT_FROM_HERE : null }]}
-								disabled={saving}
-								onChange={(m) =>
-									m === CLAUDE_SKIP ? setSure('conversations') : void saveConversations(m)
-								}
-							/>
-						)
-					)}
-					{row(
-						'terminals',
-						'engines.claudeTerminalsAsk',
-						'Claude terminals',
-						(now) =>
-							[asClaude, ...modes, skip].find((o) => o.value === terminalMode(now))?.detail,
-						(now) => (
-							<ModeMenu
-								label="Claude terminals"
-								value={terminalMode(now)}
-								options={[asClaude, ...modes, skip]}
-								disabled={saving}
-								onChange={(m) => (m === CLAUDE_SKIP ? setSure('terminals') : void saveTerminals(m))}
-							/>
-						)
-					)}
-				</>
+			)}
+			{row(
+				'model',
+				'engines.claudeModel',
+				'Model',
+				() => 'Used where you don’t choose one.',
+				(now) => (
+					<select
+						aria-label="Model"
+						className={SELECT}
+						disabled={saving}
+						value={now.model ?? ''}
+						onChange={(e) => {
+							const listed = findModel(e.target.value);
+							void save('model', {
+								field: 'engines.claudeModel',
+								// By its short name, so a newer one of the same kind takes over.
+								value: listed?.alias ?? (e.target.value || null),
+							});
+						}}
+					>
+						<option value="">Ikenga’s choice ({modelName(defaultModelForRole('chi'))})</option>
+						{now.model && !findModel(now.model) && <option value={now.model}>{now.model}</option>}
+						{MODEL_CATALOG.models.map((m) => (
+							<option key={m.id} value={m.id}>
+								{modelName(m.id)}
+							</option>
+						))}
+					</select>
+				)
+			)}
+			{row(
+				'effort',
+				'engines.claudeEffort',
+				'Effort',
+				() => 'How long Claude thinks. More takes longer and costs more.',
+				(now) => (
+					<select
+						aria-label="Effort"
+						className={SELECT}
+						disabled={saving}
+						value={now.effort ?? ''}
+						onChange={(e) =>
+							void save('effort', {
+								field: 'engines.claudeEffort',
+								value: (e.target.value || null) as never,
+							})
+						}
+					>
+						<option value="">The model’s own</option>
+						{CLAUDE_EFFORTS.map((e) => (
+							<option key={e} value={e}>
+								{EFFORTS[e]}
+							</option>
+						))}
+					</select>
+				)
+			)}
+			{row(
+				'conversations',
+				'engines.claudeConversationMode',
+				'New conversations',
+				(now) => ofMode(now.conversationMode).detail,
+				(now) => (
+					<ModeMenu
+						label="New conversations"
+						value={now.conversationMode}
+						options={[...modes, { ...skip, blocked: linked ? NOT_FROM_HERE : null }]}
+						disabled={saving}
+						onChange={(m) =>
+							m === CLAUDE_SKIP ? setSure('conversations') : void saveConversations(m)
+						}
+					/>
+				)
+			)}
+			{row(
+				'terminals',
+				'engines.claudeTerminalsAsk',
+				'Claude terminals',
+				(now) => [asClaude, ...modes, skip].find((o) => o.value === terminalMode(now))?.detail,
+				(now) => (
+					<ModeMenu
+						label="Claude terminals"
+						value={terminalMode(now)}
+						options={[asClaude, ...modes, skip]}
+						disabled={saving}
+						onChange={(m) => (m === CLAUDE_SKIP ? setSure('terminals') : void saveTerminals(m))}
+					/>
+				)
 			)}
 			<Dialog open={sure !== null} onOpenChange={(open) => !open && setSure(null)}>
 				<DialogContent className="sm:max-w-md" showCloseButton={false}>

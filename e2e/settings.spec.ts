@@ -441,7 +441,9 @@ for (const mode of ['dark', 'light'] as const) {
 }
 
 for (const mode of ['dark', 'light'] as const) {
-	test(`Claude Code starts as set: terminals ask, and skipping is confirmed (${mode})`, async ({ page }, info) => {
+	test(`Claude Code starts as set: terminals ask, and skipping is confirmed (${mode})`, async ({
+		page,
+	}, info) => {
 		const file = (asks: boolean) => ({
 			effective: {
 				engines: { claudeTerminalsAsk: asks, claudeConversationMode: 'default' },

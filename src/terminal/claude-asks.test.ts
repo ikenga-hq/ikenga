@@ -37,7 +37,8 @@ import { bringBack, openTabPty, type TerminalTab, useTerminalStore } from './ses
 import { createClaudeTerminalSession } from './single-terminal';
 
 const FLAG = '--dangerously-skip-permissions';
-const last = () => h.spawned.at(-1)?.cmd.join(' ') ?? '';
+/** The last command, without the shell's quotes. */
+const last = () => (h.spawned.at(-1)?.cmd.join(' ') ?? '').replaceAll("'", '');
 const tabs = () => useTerminalStore.getState().tabs;
 const wrapOf = (id: string) => tabs().find((t) => t.id === id)?.spec.wrap;
 const start = async (id: string) => {

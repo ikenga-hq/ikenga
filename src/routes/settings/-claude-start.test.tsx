@@ -54,7 +54,9 @@ it('shows what is so when nothing was set', async () => {
 	expect(screen.getByLabelText<HTMLSelectElement>('Effort').value).toBe('');
 	expect(screen.getByRole('button', { name: 'New conversations: Ask first' })).toBeTruthy();
 	// As terminals have always started.
-	expect(screen.getByRole('button', { name: 'Claude terminals: Skip all permissions' })).toBeTruthy();
+	expect(
+		screen.getByRole('button', { name: 'Claude terminals: Skip all permissions' })
+	).toBeTruthy();
 });
 
 it('keeps the model by its short name, and the effort, for oneself', async () => {
@@ -110,7 +112,9 @@ it('a terminal’s mode is saved before it asks, and says when it wasn’t', asy
 		['personal', 'engines.claudeTerminalMode', 'plan'],
 		['personal', 'engines.claudeTerminalsAsk', true],
 	]);
-	expect(screen.getByRole('button', { name: 'Claude terminals: Skip all permissions' })).toBeTruthy();
+	expect(
+		screen.getByRole('button', { name: 'Claude terminals: Skip all permissions' })
+	).toBeTruthy();
 });
 
 it('that couldn’t be read says what happens then', async () => {

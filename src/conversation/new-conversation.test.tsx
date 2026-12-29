@@ -234,8 +234,7 @@ describe('NewConversation', () => {
 			write('Fix it');
 			// A script's key press.
 			await act(
-				async () =>
-					void fireEvent.keyDown(screen.getByLabelText(/First message/), { key: 'Enter' })
+				async () => void fireEvent.keyDown(screen.getByLabelText(/First message/), { key: 'Enter' })
 			);
 			expect(sent()).toBeUndefined();
 			fireEvent.click(screen.getByRole('button', { name: 'Ask first' }));

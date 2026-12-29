@@ -387,7 +387,8 @@ export function NewConversation({
 							<p className="cvw-hint" role="note">
 								<Lock aria-hidden="true" />
 								<span>
-									Asks first here. Your setting “{modeName(usual.mode)}” isn’t used: {lower(notHere)}
+									Asks first here. Your setting “{modeName(usual.mode)}” isn’t used:{' '}
+									{lower(notHere)}
 								</span>
 							</p>
 						)}
