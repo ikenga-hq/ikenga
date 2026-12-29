@@ -11,6 +11,7 @@ pub mod changes;
 pub mod actions;
 pub mod activity_bar;
 pub mod agent_ops;
+pub mod ai_accounts;
 // WP-72: app lock (D-05 `locked`) — idle / Lock now / PIN unlock.
 pub mod app_lock;
 pub mod backup;

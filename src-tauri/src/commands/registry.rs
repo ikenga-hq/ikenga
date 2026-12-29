@@ -521,5 +521,12 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         spending::spending_overview,
         spending::spending_set_limit,
         spending::spending_answer,
+        // ── ai accounts ─────────────────────────────────────────────────────
+        ai_accounts::ai_accounts,
+        ai_accounts::ai_key_test,
+        ai_accounts::ai_key_share,
+        ai_accounts::ai_key_change,
+        ai_accounts::ai_key_stop,
+        ai_accounts::ai_account_default,
     ]
 }

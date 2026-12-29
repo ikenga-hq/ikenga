@@ -169,6 +169,11 @@ const KINDS: &[(&str, Category, bool)] = &[
     // spending
     ("spending.limit_changed", Category::Access, false),
     ("spending.answered", Category::Access, false),
+    // the shared Claude key: its name and last four characters only
+    ("ai_key.shared", Category::Access, false),
+    ("ai_key.replaced", Category::Access, false),
+    ("ai_key.changed", Category::Access, false),
+    ("ai_key.stopped", Category::Access, false),
 ];
 
 /// `kind` as the list's `'static` spelling, or `None` outside §6.5.
