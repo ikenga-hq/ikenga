@@ -28,6 +28,9 @@ use crate::access::KeepAlive;
 use crate::server::shared::acp_mode::{AcpSessionMode, MODE_DEFAULT};
 use crate::server::shared::chi_exec::{self, now_iso};
 use crate::server::shared::chi_runner;
+use crate::server::shared::spending::{
+    self, Agent, Allowance, Amount, Billing, Cost, LIMIT_CODE,
+};
 
 type Reply<T> = oneshot::Sender<Result<T, HostError>>;
 
@@ -130,6 +133,9 @@ struct Turn {
     cancelled: Option<Instant>,
     /// The reply so far, for the run's output file.
     text: String,
+    agent: Option<Agent>,
+    /// What it may spend; given back when the turn is dropped.
+    allowance: Option<Allowance>,
     _keep: KeepAlive,
 }
 
@@ -142,6 +148,8 @@ enum End {
     Interrupted,
     /// Nobody answered in time.
     Expired,
+    /// Nothing ended: a spending limit is in the way of the next one.
+    Limit,
 }
 
 impl End {
@@ -152,6 +160,7 @@ impl End {
             End::Failed => "error",
             End::Interrupted => "interrupted",
             End::Expired => "expired",
+            End::Limit => LIMIT_CODE,
         }
     }
 }
@@ -206,6 +215,9 @@ const TERMINAL_GRACE: Duration = Duration::from_secs(3);
 /// A terminal that failed this soon never really opened.
 const FAILED_AT_ONCE_MS: i64 = 5_000;
 
+const WITH_A_KEY: &str = "Claude is paid for with a key here, so the spending limit \
+applies after all. Send the message again to go on.";
+
 const RESTARTED: &str = "The server stopped during this turn.";
 
 struct Session {
@@ -249,6 +261,22 @@ struct Session {
     carried: HashSet<String>,
     idle_since: Option<Instant>,
     total_cost: Option<f64>,
+
+    // What is spent (`shared::spending`).
+    billing: Option<Billing>,
+    /// It had cost something before it came here, and nobody knows how much.
+    began_elsewhere: bool,
+    /// What the running process was told it may spend, and where the total
+    /// stood when it started.
+    budget: Option<f64>,
+    total_at_start: Option<f64>,
+    /// Moves when what is held at a limit might be able to go on.
+    spending_moved: Option<watch::Receiver<u64>>,
+    /// While it is held at a limit: when to try again anyway.
+    try_again: Option<Instant>,
+    /// The last thing said about the limit, so it isn't said twice.
+    limit_said: Option<String>,
+
     /// A turn has finished in this conversation, so the engine has it.
     established: bool,
     /// What to go back to if the engine refuses a change.
@@ -331,6 +359,13 @@ pub(super) async fn open(
         carried: HashSet::new(),
         idle_since: None,
         total_cost: None,
+        billing: None,
+        began_elsewhere: false,
+        budget: None,
+        total_at_start: None,
+        spending_moved: shared.spending.as_ref().map(|s| s.changes()),
+        try_again: None,
+        limit_said: None,
         established: false,
         before_model: None,
         before_mode: None,
@@ -372,6 +407,7 @@ impl Session {
             && self.row.log_epoch.as_deref() != Some(self.log.epoch());
         self.row.log_epoch = Some(self.log.epoch().to_string());
         self.total_cost = scan.total_cost_usd;
+        self.began_elsewhere = self.row.external_id.is_some() && self.total_cost.is_none();
         self.established = self.log.last_seq() > 0 && scan.open_turn.is_none();
         if history_missing {
             self.emit(notice(
@@ -411,6 +447,7 @@ impl Session {
             })
             .collect();
         self.hold_queue(match scan.last_end.as_deref() {
+            _ if scan.at_limit && scan.open_turn.is_none() => End::Limit,
             Some("cancelled") if scan.open_turn.is_none() => End::Cancelled,
             Some("error") if scan.open_turn.is_none() => End::Failed,
             Some("expired") if scan.open_turn.is_none() => End::Expired,
@@ -496,8 +533,12 @@ impl Session {
                         self.engine_event(event).await;
                     }
                 }
+                _ = moved(&mut self.spending_moved), if self.held == Some(End::Limit) => {
+                    self.try_again = Some(Instant::now());
+                }
                 _ = timer => self.on_timer().await,
             }
+            self.look_at_limit();
             if let Some(e) = self.log_error.take() {
                 self.log_failed(e).await;
             }
@@ -520,6 +561,7 @@ impl Session {
                 .filter(|_| self.engine.is_some())
                 .map(|t| t + limits.park_after),
             self.terminal.as_ref().and_then(|t| t.look),
+            self.try_again,
         ]
         .into_iter()
         .flatten()
@@ -716,6 +758,9 @@ impl Session {
     // ── the engine process ──────────────────────────────────────────────
 
     async fn start_engine(&mut self) -> Result<(), String> {
+        let budget = self.turn.as_ref().and_then(|t| t.allowance.as_ref());
+        self.budget = budget.and_then(|a| a.budget_usd);
+        self.total_at_start = self.total_cost;
         self.generation += 1;
         self.named = false;
         let spec = StartSpec {
@@ -724,6 +769,7 @@ impl Session {
             mode: self.mode(),
             resume: self.row.external_id.clone(),
             attachments_dir: self.files.readable_dir(),
+            max_budget_usd: self.budget,
         };
         let sink = EventSink {
             generation: self.generation,
@@ -835,7 +881,12 @@ impl Session {
         // too, whoever calls.
         self.not_in_terminal()?;
         self.alone().await?;
-        if self.engine.is_none() || !self.shared.slots.busy(&self.row.id) {
+        let id = uuid::Uuid::new_v4().to_string();
+        let agent = self.agent().await;
+        let allowance = self.allow(&id, agent.clone()).await?;
+        // It can't be told a new amount while it runs.
+        let refill = self.engine.is_some() && self.needs_refill(allowance.as_ref());
+        if self.engine.is_none() || refill || !self.shared.slots.busy(&self.row.id) {
             // Its place was given away: that process must be gone before
             // another one resumes the same conversation.
             self.stop_engine(false).await;
@@ -855,7 +906,7 @@ impl Session {
         if !prompt.text.is_empty() {
             content.push(json!({ "type": "text", "text": prompt.text }));
         }
-        self.open_turn("prompt");
+        self.open_turn(id, "prompt", agent, allowance);
         self.emit(json!({
             "type": "user_message",
             "client_id": prompt.client_id,
@@ -873,7 +924,7 @@ impl Session {
                 self.end_turn(End::Failed, Some(e), None, None).await;
                 return Ok(());
             }
-            if resuming {
+            if resuming && !refill {
                 self.emit(notice("resumed", "The conversation was picked up again."));
             }
             self.row.state = LiveState::Running;
@@ -888,13 +939,22 @@ impl Session {
         Ok(())
     }
 
-    fn open_turn(&mut self, origin: &str) {
+    fn open_turn(
+        &mut self,
+        id: String,
+        origin: &str,
+        agent: Option<Agent>,
+        allowance: Option<Allowance>,
+    ) {
+        self.limit_said = None;
         let turn = Turn {
-            id: uuid::Uuid::new_v4().to_string(),
+            id,
             started: Instant::now(),
             started_at: now_ms(),
             cancelled: None,
             text: String::new(),
+            agent,
+            allowance,
             _keep: KeepAlive::hold(),
         };
         self.emit(json!({
@@ -912,7 +972,10 @@ impl Session {
     async fn ensure_turn(&mut self) {
         if self.turn.is_none() {
             self.shared.slots.busy(&self.row.id);
-            self.open_turn("engine");
+            let agent = self.agent().await;
+            // Nobody started it, so nobody is refused. What its process may
+            // spend still holds.
+            self.open_turn(uuid::Uuid::new_v4().to_string(), "engine", agent, None);
             self.changed().await;
         }
     }
@@ -940,6 +1003,7 @@ impl Session {
         if let Some(e) = &error {
             event["error"] = json!(e);
         }
+        self.record_cost(&turn, end, total_cost, usage.as_ref());
         if let Some(total) = total_cost {
             // The engine counts up over the whole conversation.
             let before = self.total_cost.filter(|b| *b <= total).unwrap_or(0.0);
@@ -957,7 +1021,7 @@ impl Session {
         self.row.state = match end {
             End::Failed => LiveState::Failed,
             End::Interrupted => LiveState::Interrupted,
-            End::Expired => LiveState::Parked,
+            End::Expired | End::Limit => LiveState::Parked,
             End::Done | End::Cancelled if self.engine.is_some() => LiveState::Idle,
             End::Done | End::Cancelled => LiveState::Parked,
         };
@@ -977,7 +1041,7 @@ impl Session {
         match end {
             End::Done if self.queue.is_empty() => self.notify("done").await,
             End::Failed | End::Interrupted | End::Expired => self.notify("failed").await,
-            End::Done | End::Cancelled => {}
+            End::Done | End::Cancelled | End::Limit => {}
         }
     }
 
@@ -1013,13 +1077,41 @@ impl Session {
 
     fn hold_queue(&mut self, end: End) {
         self.held = (!self.queue.is_empty()).then_some(end);
+        self.try_again =
+            (self.held == Some(End::Limit)).then(|| Instant::now() + spending::LOOK_AGAIN);
+    }
+
+    /// What is held at a limit doesn't wait for a person here, but for more
+    /// to spend: another go at it when that may have come.
+    fn look_at_limit(&mut self) {
+        if self.held != Some(End::Limit) {
+            self.try_again = None;
+        } else if self.try_again.is_none_or(|t| t <= Instant::now()) {
+            if self.turn.is_none() && self.may_start().is_ok() {
+                // `start_queued` is next.
+                self.held = None;
+            } else {
+                self.try_again = Some(Instant::now() + spending::LOOK_AGAIN);
+            }
+        }
+    }
+
+    /// Say why it didn't start, unless that was said already.
+    fn refused(&mut self, e: &HostError) {
+        if e.code == LIMIT_CODE {
+            if self.limit_said.as_ref() == Some(&e.message) {
+                return;
+            }
+            self.limit_said = Some(e.message.clone());
+        }
+        self.emit(notice(e.code, &e.message));
     }
 
     async fn start_queued(&mut self) {
         while self.turn.is_none() && self.held.is_none() && !self.queue.is_empty() {
             if let Err(e) = self.start_next().await {
                 // It keeps its place; a person can try again.
-                self.emit(notice(e.code, &e.message));
+                self.refused(&e);
                 self.changed().await;
             }
         }
@@ -1031,9 +1123,13 @@ impl Session {
             return Ok(());
         };
         let started = self.begin(next.clone()).await;
-        if started.is_err() {
+        if let Err(e) = &started {
             self.queue.push_front(next);
-            self.hold_queue(End::Failed);
+            self.hold_queue(if e.code == LIMIT_CODE {
+                End::Limit
+            } else {
+                End::Failed
+            });
         }
         started
     }
@@ -1069,6 +1165,126 @@ impl Session {
             "in_terminal",
             "This conversation is open in a terminal. Take it back first.",
         ))
+    }
+
+    // ── what is spent ───────────────────────────────────────────────────
+
+    async fn agent(&self) -> Option<Agent> {
+        self.shared.spending.as_ref()?;
+        let (db, engine) = (&self.shared.env.db, &self.row.engine_id);
+        spending::agent_of(db, &self.row.id, engine, self.row.external_id.as_deref()).await
+    }
+
+    /// Leave to spend on one turn. `None`: no limit can apply to it.
+    async fn allow(
+        &mut self,
+        turn: &str,
+        agent: Option<Agent>,
+    ) -> Result<Option<Allowance>, HostError> {
+        let spending = self.shared.spending.clone();
+        let Some(spending) = spending.filter(|_| self.driver.has_budget()) else {
+            return Ok(None);
+        };
+        // A person's own sign-in is in no limit. Only asked if that matters.
+        if self.billing.is_none() && spending.limited() != Some(false) {
+            let billing = self.shared.who_pays(&*self.driver, &self.row.cwd).await;
+            self.billing = Some(billing).filter(|b| *b != Billing::Unknown);
+        }
+        if self.billing == Some(Billing::OwnSignIn) {
+            return Ok(None);
+        }
+        let allowed = spending.allow(turn, &self.row.id, agent).await;
+        allowed
+            .map(Some)
+            .map_err(|message| HostError::new(LIMIT_CODE, message))
+    }
+
+    /// Whether the running process was told an amount that no longer fits: it
+    /// could spend too much, or would stop much too early.
+    fn needs_refill(&self, allowance: Option<&Allowance>) -> bool {
+        match (self.budget, allowance.and_then(|a| a.budget_usd)) {
+            (None, None) => false,
+            (Some(had), Some(may)) => {
+                let spent = match (self.total_cost, self.total_at_start) {
+                    (Some(now), Some(then)) => now - then,
+                    (Some(now), None) if !self.began_elsewhere => now,
+                    (None, _) => 0.0,
+                    _ => return true,
+                };
+                !(may / 2.0..=may).contains(&(had - spent))
+            }
+            _ => true,
+        }
+    }
+
+    /// The engine said who pays. That can be news in the middle of a turn
+    /// that was let through because the person's own sign-in would.
+    async fn paid_by(&mut self, billing: Billing) {
+        let before = self.billing.replace(billing);
+        if self.driver.has_budget() {
+            self.shared.now_paid_by(billing);
+        }
+        if before == Some(billing) {
+            return;
+        }
+        let Some(turn) = &mut self.turn else { return };
+        if billing == Billing::OwnSignIn {
+            turn.allowance = None;
+            return;
+        }
+        if turn.allowance.is_some() || before != Some(Billing::OwnSignIn) {
+            return;
+        }
+        let (id, agent) = (turn.id.clone(), turn.agent.clone());
+        let stop = match self.allow(&id, agent).await {
+            Ok(None) => return,
+            Ok(Some(a)) if a.budget_usd.is_none() => {
+                if let Some(turn) = &mut self.turn {
+                    turn.allowance = Some(a);
+                }
+                return;
+            }
+            // It was started without an amount.
+            Ok(Some(_)) => WITH_A_KEY.to_string(),
+            Err(e) => e.message,
+        };
+        self.stop_engine(true).await;
+        self.end_turn(End::Failed, Some(stop), None, None).await;
+    }
+
+    fn record_cost(&self, turn: &Turn, end: End, total: Option<f64>, usage: Option<&Value>) {
+        let Some(spending) = &self.shared.spending else {
+            return;
+        };
+        let engine = &self.row.engine_id;
+        let amount = match (total, &self.row.external_id) {
+            (Some(usd), Some(id)) => Amount::Total {
+                meter: format!("{engine}:{id}"),
+                usd,
+                before: match self.total_cost {
+                    Some(before) => Some(before),
+                    None => (!self.began_elsewhere).then_some(0.0),
+                },
+            },
+            _ if matches!(end, End::Done | End::Cancelled) && usage.is_some() => {
+                Amount::NotKnown {
+                    usage: usage.cloned(),
+                }
+            }
+            // Cut short: Claude's next total has it.
+            _ => return,
+        };
+        spending.record(Cost {
+            run: turn.id.clone(),
+            session: self.row.id.clone(),
+            agent: turn.agent.clone(),
+            engine: engine.clone(),
+            provider: self.driver.provider(self.row.model.as_deref()),
+            billing: self.billing.unwrap_or(Billing::Unknown),
+            at: now_ms(),
+            seq: 0,
+            amount,
+        });
     }
 
     // ── the terminal ────────────────────────────────────────────────────
@@ -1425,6 +1641,7 @@ impl Session {
                     self.changed().await;
                 }
             }
+            DriverEvent::Billing(billing) => self.paid_by(billing).await,
             DriverEvent::Event(update) => self.content(update).await,
             DriverEvent::Mode(mode) => {
                 if self.row.mode != mode.as_acp_id() {
@@ -1953,7 +2170,9 @@ impl Session {
                 format!("Messages can be up to {} KB.", limits.prompt_bytes / 1024),
             ));
         }
-        if self.turn.is_some() && self.queue.len() >= limits.queue {
+        // Behind the ones that wait for more to spend.
+        let behind = self.held == Some(End::Limit);
+        if (self.turn.is_some() || behind) && self.queue.len() >= limits.queue {
             return Err(HostError::new(
                 "queue_full",
                 format!("{} messages are already waiting.", limits.queue),
@@ -1969,19 +2188,25 @@ impl Session {
         // never the other way round.
         self.files
             .set_sent(content.attachments.iter().map(String::as_str), true)?;
-        if self.turn.is_none() {
-            let attachments = prompt.attachments.clone();
-            if let Err(e) = self.begin(prompt).await {
-                self.release_attachments(&attachments);
-                return Err(e);
+        let mut limit = None;
+        if self.turn.is_none() && !behind {
+            match self.begin(prompt.clone()).await {
+                Ok(()) => {
+                    // Carrying on says the rest may follow, once this turn is
+                    // done. Unless it is over already: then it didn't start.
+                    if self.turn.is_some() {
+                        self.held = None;
+                        self.changed().await;
+                    }
+                    return Ok(PromptOutcome::Running);
+                }
+                // It is kept, and starts by itself once it may.
+                Err(e) if e.code == LIMIT_CODE => limit = Some(e),
+                Err(e) => {
+                    self.release_attachments(&prompt.attachments);
+                    return Err(e);
+                }
             }
-            // Carrying on says the rest may follow, once this turn is done.
-            // Unless it is over already: then it didn't start.
-            if self.turn.is_some() {
-                self.held = None;
-                self.changed().await;
-            }
-            return Ok(PromptOutcome::Running);
         }
         self.accepted.insert(prompt.client_id.clone());
         let mut event = json!({
@@ -1993,8 +2218,16 @@ impl Session {
             event["attachments"] = json!(blocks);
         }
         self.emit(event);
-        self.held = None;
         self.queue.push_back(prompt);
+        if let Some(e) = limit {
+            self.hold_queue(End::Limit);
+            self.refused(&e);
+        } else if behind {
+            // Somebody is here: look again now.
+            self.try_again = Some(Instant::now());
+        } else {
+            self.held = None;
+        }
         self.changed().await;
         Ok(PromptOutcome::Queued)
     }
@@ -2118,6 +2351,13 @@ fn check_answers(
         out.insert(question, Value::String(text));
     }
     Ok(out)
+}
+
+async fn moved(changes: &mut Option<watch::Receiver<u64>>) {
+    match changes {
+        Some(rx) if rx.changed().await.is_ok() => {}
+        _ => std::future::pending().await,
+    }
 }
 
 fn notice(code: &str, message: &str) -> Value {

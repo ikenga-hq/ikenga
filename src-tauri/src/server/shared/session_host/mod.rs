@@ -53,6 +53,7 @@ use self::terminal::{TerminalInfo, Terminals};
 use super::acp_mode::{AcpSessionMode, MODE_BYPASS};
 use super::chi_exec::ChiEnv;
 use super::settings::SettingsManager;
+use super::spending::{Billing, Spending};
 use crate::access::AccessCtx;
 
 // ─── vocabulary ─────────────────────────────────────────────────────────────
@@ -218,7 +219,9 @@ pub struct Status {
     pub session: SessionRow,
     pub queue: Vec<QueuedPrompt>,
     /// Why the queue waits for a person instead of the turn: how the last
-    /// turn ended (`cancelled`, `error`, `interrupted`, `expired`).
+    /// turn ended (`cancelled`, `error`, `interrupted`, `expired`). Or
+    /// `spending_limit`: it goes on by itself once there is something left to
+    /// spend.
     pub held: Option<&'static str>,
     /// ms; the running turn's start.
     pub turn_started_at: Option<i64>,
@@ -362,9 +365,31 @@ struct Shared {
     mirror: Option<Arc<dyn asks::AskMirror>>,
     /// `None`: nothing here can open a terminal.
     terminals: Option<Arc<dyn Terminals>>,
+    /// `None`: nothing here keeps track of what is spent.
+    spending: Option<Arc<Spending>>,
+    /// Who pays for Claude here, as far as it was asked, and when.
+    paid_by: Mutex<Option<(Instant, Billing)>>,
 }
 
+/// How long an engine's word on who pays is good for in other conversations.
+const PAID_BY_FOR: Duration = Duration::from_secs(300);
+
 impl Shared {
+    /// Asks the engine at most once in [`PAID_BY_FOR`].
+    async fn who_pays(&self, driver: &dyn Driver, cwd: &str) -> Billing {
+        let known = *self.paid_by.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, billing)) = known.filter(|(t, _)| t.elapsed() < PAID_BY_FOR) {
+            return billing;
+        }
+        let billing = driver.billing(&self.env, cwd).await;
+        self.now_paid_by(billing);
+        billing
+    }
+
+    fn now_paid_by(&self, billing: Billing) {
+        *self.paid_by.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), billing));
+    }
+
     fn driver(&self, engine_id: &str) -> Result<Arc<dyn Driver>, HostError> {
         self.drivers.get(engine_id).cloned().ok_or_else(|| {
             HostError::new(
@@ -421,6 +446,16 @@ impl SessionHost {
         self
     }
 
+    /// Keep track of what is spent, and hold what is over a limit. Before the
+    /// first session.
+    pub(crate) fn spending(mut self, spending: Option<Arc<Spending>>) -> Self {
+        match Arc::get_mut(&mut self.shared) {
+            Some(shared) => shared.spending = spending,
+            None => debug_assert!(false, "the host is already in use"),
+        }
+        self
+    }
+
     pub(crate) fn with_mirror(
         env: ChiEnv,
         limits: Limits,
@@ -438,6 +473,8 @@ impl SessionHost {
                 drivers,
                 mirror,
                 terminals: None,
+                spending: None,
+                paid_by: Mutex::default(),
             }),
             open: Default::default(),
             closing: AtomicBool::new(false),

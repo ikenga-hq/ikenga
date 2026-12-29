@@ -15,7 +15,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use futures_util::future::BoxFuture;
 use serde_json::{json, Map, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, watch};
 
 use super::driver::{
@@ -30,6 +30,7 @@ use crate::server::shared::chi_exec::{self, ChiEnv, ENGINE_PIPED_OPTS};
 use crate::server::shared::chi_liveness::{probe_pid, PidProbe};
 use crate::server::shared::chi_runner;
 use crate::server::shared::claude_sessions;
+use crate::server::shared::spending::{claude_goes_elsewhere, Billing};
 
 /// Most of one text field kept in an event. The whole output is in Claude's
 /// own transcript.
@@ -246,6 +247,10 @@ impl Translator {
                             external_id: id.to_string(),
                         });
                     }
+                }
+                if let Some(source) = v.get("apiKeySource").and_then(Value::as_str) {
+                    let billing = Billing::of_claude(source, claude_goes_elsewhere());
+                    out.push(DriverEvent::Billing(billing));
                 }
             }
             Some("compact_boundary") => out.push(DriverEvent::Event(json!({
@@ -551,6 +556,9 @@ fn control_response(v: &Value) -> Vec<DriverEvent> {
     }]
 }
 
+const OUT_OF_BUDGET: &str = "Claude stopped here because the spending limit is close. \
+Send a message to go on with what is left.";
+
 fn turn_ended(v: &Value) -> DriverEvent {
     let subtype = v["subtype"].as_str().unwrap_or_default();
     let failed = v["is_error"].as_bool().unwrap_or(false) || subtype.starts_with("error");
@@ -561,6 +569,8 @@ fn turn_ended(v: &Value) -> DriverEvent {
         .is_some_and(|r| r.starts_with("aborted"));
     let end = if aborted {
         TurnEnd::Interrupted
+    } else if subtype == "error_max_budget_usd" {
+        TurnEnd::Failed(OUT_OF_BUDGET.to_string())
     } else if failed {
         let message = v["result"]
             .as_str()
@@ -634,6 +644,25 @@ impl Driver for ClaudeDriver {
         }
     }
 
+    fn has_budget(&self) -> bool {
+        true
+    }
+
+    fn provider(&self, _model: Option<&str>) -> String {
+        "anthropic".into()
+    }
+
+    /// Claude's own word for how it is signed in. No key or token is in it.
+    fn billing<'a>(&'a self, env: &'a ChiEnv, cwd: &'a str) -> BoxFuture<'a, Billing> {
+        Box::pin(async move {
+            let asked = tokio::time::timeout(Duration::from_secs(10), auth_status(env, cwd));
+            match asked.await {
+                Ok(Ok(status)) => billing_of(&status),
+                _ => Billing::Unknown,
+            }
+        })
+    }
+
     fn start<'a>(
         &'a self,
         env: &'a ChiEnv,
@@ -673,6 +702,9 @@ impl Driver for ClaudeDriver {
             }
             if let Some(m) = chi_exec::chi_claude_model(spec.model.as_deref()) {
                 args.extend(["--model".to_string(), m]);
+            }
+            if let Some(usd) = spec.max_budget_usd {
+                args.extend(["--max-budget-usd".to_string(), format!("{usd:.4}")]);
             }
             let cmd = chi_exec::engine_command(&launch, &args, &spec.cwd, true);
             // Its own process group, so stopping it reaches the commands it
@@ -767,6 +799,40 @@ impl Driver for ClaudeDriver {
             });
             found.await.map_err(|e| format!("read the transcript: {e}"))
         })
+    }
+}
+
+async fn auth_status(env: &ChiEnv, cwd: &str) -> Result<Value, String> {
+    chi_exec::guard_identity()?;
+    let launch = chi_exec::resolve_engine("claude", &env.reporting_resolver(), cwd).await?;
+    let args = ["auth", "status", "--json"].map(str::to_string);
+    let cmd = chi_exec::engine_command(&launch, &args, cwd, true);
+    let opts = PipedOpts {
+        kill_on_drop: true,
+        ..ENGINE_PIPED_OPTS
+    };
+    let (_child, stdin, stdout, stderr) = chi_exec::spawn_engine_child_with(cmd, opts)?;
+    drop((stdin, stderr));
+    let mut said = String::new();
+    let mut stdout = stdout.take(64 * 1024);
+    stdout
+        .read_to_string(&mut said)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::from_str(&said).map_err(|e| e.to_string())
+}
+
+fn billing_of(status: &Value) -> Billing {
+    let text = |k: &str| status[k].as_str().unwrap_or_default();
+    match text("authMethod") {
+        _ if status["apiKeySource"].is_string() => Billing::Key,
+        "claude.ai" | "oauth_token"
+            if text("apiProvider") == "firstParty" && !claude_goes_elsewhere() =>
+        {
+            Billing::OwnSignIn
+        }
+        "api_key" | "api_key_helper" => Billing::Key,
+        _ => Billing::Unknown,
     }
 }
 
