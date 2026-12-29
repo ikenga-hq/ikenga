@@ -16,11 +16,30 @@ fn write_script(path: &Path, text: &str) -> std::io::Result<()> {
         return Ok(());
     }
     let part = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let written = std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, path));
+    let written = std::fs::write(&part, text).and_then(|()| replace(&part, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&part);
     }
     written
+}
+
+/// Windows refuses to replace a file for the moment another terminal has it
+/// open or is replacing it too, so it is tried again for a short while there.
+fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 40;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e)
+                if cfg!(windows)
+                    && e.kind() == std::io::ErrorKind::PermissionDenied
+                    && tries > 0 =>
+            {
+                tries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            done => return done,
+        }
+    }
 }
 
 /// Writes shell integration scripts to a deterministic directory on disk and

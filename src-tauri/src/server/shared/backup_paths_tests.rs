@@ -341,6 +341,9 @@ async fn every_column_that_sounds_like_a_path_is_decided() {
         ("email_index", "folder"),
         ("email_ingest_cursor", "folder"),
         ("email_triage_cursor", "folder"),
+        // Never in a backup (`backups::NOT_IN_BACKUPS`).
+        ("past_sessions", "path"),
+        ("past_sessions", "folder"),
     ];
     let schema = crate::db::reference_schema().await.unwrap();
     for c in COLUMNS {

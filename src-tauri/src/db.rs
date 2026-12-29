@@ -817,11 +817,17 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0079_session_costs",
         include_str!("../migrations/0079_session_costs.sql"),
     ),
-    // which Claude account a conversation goes on with
+    // the list of past Claude sessions: what the edges of their records say
     (
         80,
-        "0080_claude_account",
-        include_str!("../migrations/0080_claude_account.sql"),
+        "0080_past_sessions",
+        include_str!("../migrations/0080_past_sessions.sql"),
+    ),
+    // which Claude account a conversation goes on with
+    (
+        81,
+        "0081_claude_account",
+        include_str!("../migrations/0081_claude_account.sql"),
     ),
 ];
 

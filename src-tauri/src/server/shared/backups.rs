@@ -324,6 +324,33 @@ pub(crate) fn db_at(path: &Path, read_only: bool) -> sqlx::sqlite::SqliteConnect
     }
 }
 
+/// Of this computer alone, and found or heard again where they are gone.
+const NOT_IN_BACKUPS: [&str; 2] = ["session_costs", "past_sessions"];
+
+/// Take them out of the copy of the database that goes into a backup.
+async fn leave_out(snapshot: &Path) -> Result<(), String> {
+    let pool = sqlx::SqlitePool::connect_with(db_at(snapshot, false))
+        .await
+        .map_err(|e| format!("open snapshot: {e}"))?;
+    let done = async {
+        let mut db = pool.acquire().await?;
+        sqlx::query("PRAGMA secure_delete = ON").execute(&mut *db).await?;
+        for table in NOT_IN_BACKUPS {
+            let there: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = ?")
+                .bind(table)
+                .fetch_one(&mut *db)
+                .await?;
+            if there > 0 {
+                sqlx::query(&format!("DELETE FROM {table}")).execute(&mut *db).await?;
+            }
+        }
+        Ok::<_, sqlx::Error>(())
+    }
+    .await;
+    pool.close().await;
+    done.map_err(|e| format!("leave out what isn't for a backup: {e}"))
+}
+
 pub async fn vacuum_into(src: &Path, dest: &Path) -> Result<(), String> {
     let pool = sqlx::SqlitePool::connect_with(db_at(src, true))
         .await
@@ -427,7 +454,7 @@ pub async fn write_backup(
     let snapshot = data_dir.join(format!("{LIVE_DB_NAME}.export-{id}.tmp"));
     let snapshot_guard = TmpFileGuard(snapshot.clone());
     vacuum_into(&active_db, &snapshot).await?;
-    super::session_costs::leave_out(&snapshot).await?;
+    leave_out(&snapshot).await?;
 
     // Read before the paths in it are marked.
     let pkgs = read_installed_pkgs(&snapshot).await.unwrap_or_default();
