@@ -433,6 +433,44 @@ const LINKS = [
 	},
 ];
 
+/** Everyone on the server, as its owner sees them. */
+const NED = {
+	principalId: ME.principal_id,
+	username: 'ned',
+	isAdmin: true,
+	isYou: true,
+	state: 'on',
+	endedAt: null,
+	endedBy: null,
+	workStopped: false,
+	devices: 1,
+	pendingInvites: 1,
+	outsideLinks: 0,
+	sharedProjects: [],
+};
+const TOBI = {
+	...NED,
+	principalId: 'p-tobi',
+	username: 'tobi',
+	isAdmin: false,
+	isYou: false,
+	devices: 2,
+	outsideLinks: 3,
+	sharedProjects: [
+		{ projectId: 'site', name: 'site', people: ['nkem'] },
+		{ projectId: 'mail', name: 'mail', people: ['nkem'] },
+	],
+};
+const ENDED = {
+	...TOBI,
+	state: 'ended',
+	endedAt: NOW,
+	endedBy: 'ned',
+	workStopped: true,
+	devices: 0,
+	pendingInvites: 0,
+};
+
 async function bootT1(
 	page: Page,
 	mode: Mode,
@@ -988,6 +1026,95 @@ for (const mode of ['dark', 'light'] as const) {
 			await expect
 				.poll(() => mock.calls.filter((c) => c.cmd === 'access_invite_revoke').map((c) => c.args))
 				.toEqual([{ inviteId: 'inv-1' }]);
+			expect(pageErrors).toEqual([]);
+		});
+
+		test(`ending somebody’s access, and turning it back on (${mode})`, async ({
+			page,
+		}, testInfo) => {
+			const { pageErrors, mock } = await bootT1(page, mode, {
+				responses: { access_people_list: { people: [NED, TOBI] } },
+			});
+			await expect(page.getByRole('main')).toBeVisible({ timeout: MIN });
+			await go(page, '/settings/members');
+			const people = page.locator('[data-state="server-people"]');
+			await expect(people.locator('[data-server-person]')).toHaveCount(2);
+			await expect(people.getByRole('button', { name: /access/ })).toHaveCount(1);
+			await people.scrollIntoViewIfNeeded();
+			await page.screenshot({ path: shotPath(testInfo, `end-access-people-${mode}.png`) });
+
+			const end = people.getByRole('button', { name: 'End tobi’s access' });
+			await expectFocusRing(page, end);
+			await end.click();
+			const ask = page.locator('[data-state="people-end"]');
+			await expect(ask.getByText('nkem keeps reading the 2 projects tobi shares')).toBeVisible();
+			await expect(ask.getByText('Nothing is deleted.')).toBeVisible();
+			await expect(ask.getByRole('button', { name: 'Cancel' })).toBeFocused();
+			await page.screenshot({ path: shotPath(testInfo, `end-access-question-${mode}.png`) });
+
+			// A script's click does nothing; a person's does.
+			const now = ask.getByRole('button', { name: 'End access now' });
+			await now.evaluate((b: HTMLButtonElement) => b.click());
+			expect(mock.calls.filter((c) => c.cmd === 'access_people_end')).toEqual([]);
+			const half = { ...ENDED, workStopped: false };
+			mock.respond('access_people_end', half);
+			mock.respond('access_people_list', { people: [NED, half] });
+			await now.click();
+			await expect(people.getByText('Some of tobi’s work may still be running')).toBeVisible();
+			await people.getByRole('button', { name: 'Try again' }).scrollIntoViewIfNeeded();
+			await page.screenshot({ path: shotPath(testInfo, `end-access-not-stopped-${mode}.png`) });
+
+			mock.respond('access_people_end', ENDED);
+			mock.respond('access_people_list', { people: [NED, ENDED] });
+			await people.getByRole('button', { name: 'Try again' }).click();
+			await expect(people.getByRole('status')).toHaveText(
+				'tobi no longer has access. Everything of theirs has stopped.'
+			);
+			await expect(people.locator('[data-server-person="ended"]')).toContainText(
+				'nkem can still read the 2 projects tobi shares.'
+			);
+			await page.screenshot({ path: shotPath(testInfo, `end-access-ended-${mode}.png`) });
+
+			await people.getByRole('button', { name: 'Turn tobi’s access back on' }).click();
+			const back = page.locator('[data-state="people-restore"]');
+			await expect(back.getByText(/devices have to be paired again/)).toBeVisible();
+			await page.screenshot({ path: shotPath(testInfo, `end-access-back-on-${mode}.png`) });
+			const again = { ...TOBI, devices: 0, pendingInvites: 0 };
+			mock.respond('access_people_restore', again);
+			mock.respond('access_people_list', { people: [NED, again] });
+			await back.getByRole('button', { name: 'Turn back on' }).click();
+			await expect(people.getByRole('status')).toHaveText('tobi has access again.');
+			expect(
+				mock.calls
+					.filter((c) => /^access_people_(end|restore)$/.test(c.cmd))
+					.map((c) => [c.cmd, c.args])
+			).toEqual([
+				['access_people_end', { principalId: 'p-tobi' }],
+				['access_people_end', { principalId: 'p-tobi' }],
+				['access_people_restore', { principalId: 'p-tobi' }],
+			]);
+			expect(pageErrors).toEqual([]);
+		});
+
+		test(`a shared project whose owner has no access can be read only (${mode})`, async ({
+			page,
+		}, testInfo) => {
+			const { pageErrors } = await bootT1(page, mode, {
+				responses: {
+					access_people_list: { people: [NED] },
+					access_shares_list: [{ ...SHARES[0], ownerUsername: 'tobi', readOnly: true }],
+				},
+			});
+			await expect(page.getByRole('main')).toBeVisible({ timeout: MIN });
+			await go(page, '/settings/members');
+			const shared = page.locator('[data-state="shared-with-you"]');
+			await expect(shared).toContainText('You can only read it for now');
+			await shared.getByRole('button', { name: /^Open/ }).click();
+			await expect(page.locator('[data-state="share-mode"]')).toContainText(
+				'tobi no longer has access to this server.',
+				{ timeout: MIN }
+			);
+			await page.screenshot({ path: shotPath(testInfo, `end-access-teammate-${mode}.png`) });
 			expect(pageErrors).toEqual([]);
 		});
 

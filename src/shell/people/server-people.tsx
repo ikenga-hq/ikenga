@@ -65,7 +65,7 @@ export function whatEnds(p: ServerPerson): { what: string; more: string }[] {
 	if (invites > 0)
 		lines.push({
 			what: invites === 1 ? 'Their invite is cancelled' : `Their ${invites} invites are cancelled`,
-			more: 'Nobody who hasn’t used one yet can join with it.',
+			more: 'Nobody can join with one any more.',
 		});
 	if (links > 0)
 		lines.push({
