@@ -253,9 +253,25 @@ describe('words', () => {
 	it('says of the shared key what its owner has to do, not to sign in', () => {
 		const why = (error: string, shared: boolean) =>
 			failureOf({ reason: 'error', error, durationMs: null }, 'claude-code', shared);
-		const limit = why('API Error: 400 You reached the spending limit.', true);
+		const reached =
+			'API Error: 402 @nightly has reached its spending limit for this month ($25.00).';
+		const limit = why(`${reached} The owner has been asked for more.`, true);
 		expect(limit?.title).toBe('A spending limit stopped this');
 		expect(limit?.code).toBe('spending_limit');
+		expect(limit?.body).toMatch(/^The owner was asked/);
+		expect(why(`${reached} The owner is keeping the limit until next month.`, true)?.body).toMatch(
+			/^The owner is keeping the limit/
+		);
+		expect(why('What is left of the spending limit is set aside for answers.', true)?.title).toBe(
+			'The rest of a spending limit is in use'
+		);
+		// Not being able to check a limit isn't a limit that was reached.
+		expect(why("Ikenga couldn't check the spending limit.", true)?.title).toBe(
+			'Claude stopped with an error'
+		);
+		expect(why("This can't use the shared Claude key any more.", true)?.title).toBe(
+			'The shared key can’t be used here now'
+		);
 		expect(why('API Error: 401 authentication_error', true)?.title).toBe(
 			'The shared key can’t be used here now'
 		);

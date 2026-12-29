@@ -343,7 +343,8 @@ test('a conversation says which one it runs on, and stops at the limit', async (
 			type: 'turn_ended',
 			turn_id: 't1',
 			reason: 'error',
-			error: 'API Error: 429 This key reached its spending limit in Ikenga.',
+			error:
+				"API Error: 402 You've reached the spending limit for this month ($80.00). The owner has been asked for more.",
 		},
 	];
 	await boot(page, { ai_accounts: SHARED, session_list: [SESSION] });

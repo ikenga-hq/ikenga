@@ -586,10 +586,22 @@ export function failureOf(
 				action: 'continue',
 			};
 		case 'error':
-			if (sharedKey && /spending[ _]limit/i.test(raw)) {
+			if (sharedKey && /spending limit is set aside/i.test(raw)) {
+				return {
+					title: 'The rest of a spending limit is in use',
+					body: 'It is set aside for answers that are still being written. Send the message again when they have finished.',
+					calm: true,
+					icon: Wallet,
+					action: 'again',
+					code: SPENDING_LIMIT_CODE,
+				};
+			}
+			if (sharedKey && /reached (?:its|the|your) spending limit/i.test(raw)) {
 				return {
 					title: 'A spending limit stopped this',
-					body: 'The owner was asked, under Needs you. Once they allow more, send the message again. Nothing above was lost.',
+					body: /keeping the limit/i.test(raw)
+						? 'The owner is keeping the limit until next month. Nothing above was lost.'
+						: 'The owner was asked, under Needs you. Once they allow more, send the message again. Nothing above was lost.',
 					calm: true,
 					icon: Wallet,
 					action: 'again',
@@ -604,7 +616,7 @@ export function failureOf(
 					action: 'again',
 				};
 			}
-			if (sharedKey && BAD_ACCOUNT.test(raw)) {
+			if (sharedKey && (BAD_ACCOUNT.test(raw) || /shared claude key/i.test(raw))) {
 				return {
 					title: 'The shared key can’t be used here now',
 					body: 'It may have been stopped or changed, or Anthropic turned it down. Ask the owner, or start a new conversation on your own Claude sign-in. This one stays on the shared key.',
