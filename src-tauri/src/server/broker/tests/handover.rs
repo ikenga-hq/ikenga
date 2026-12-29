@@ -110,6 +110,15 @@ impl Left {
         hidden(&self.t.root.principal_home(who))
     }
 
+    /// The project is theirs before the folder it came in is gone.
+    async fn unpacked(&self, who: PrincipalId) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !self.parcels(who).is_empty() {
+            assert!(std::time::Instant::now() < deadline, "{:?}", self.parcels(who));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     async fn members(&self, key: &str) -> i64 {
         let sql = format!(
             "SELECT COUNT(*) FROM project_members WHERE project_key = '{key}' \
@@ -153,7 +162,7 @@ async fn a_project_goes_to_the_owner_and_everybody_keeps_what_they_had() {
     assert_eq!(put.len(), 1);
     assert_eq!(put[0]["root"], json!(home.join("site")));
     assert_eq!(put[0]["from"], tobi.to_string());
-    assert!(l.parcels(ned).is_empty());
+    l.unpacked(ned).await;
     assert!(l.site.join("index.html").exists(), "the original stays");
 
     // The teammate has it under its new name, with what they could do.
