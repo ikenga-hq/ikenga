@@ -1,5 +1,6 @@
 import { buildAgentEnv, buildClaudeWrappedCmd, type AgentWrapOpts } from './claude-wrap';
 import { getClaudeSettingsPathSync } from './claude-settings';
+import type { AiAccount } from '@/lib/tauri-cmd';
 import type { TerminalTab } from './session-store';
 
 /**
@@ -21,6 +22,7 @@ export function buildSpawnOpts(
 	env?: Record<string, string>;
 	label: string;
 	settingsPath?: string;
+	account?: AiAccount;
 } {
 	const base = {
 		terminalId,
@@ -45,7 +47,14 @@ export function buildSpawnOpts(
 			cmd.some((s) => s.includes('--settings')) &&
 			(tab.spec.wrap.engine ?? 'claude') === 'claude' &&
 			getClaudeSettingsPathSync(terminalId);
-		return { ...base, env, cmd, settingsPath: settingsPath || undefined };
+		const { account, engine = 'claude' } = tab.spec.wrap;
+		return {
+			...base,
+			env,
+			cmd,
+			settingsPath: settingsPath || undefined,
+			...(account && engine === 'claude' ? { account } : {}),
+		};
 	}
 
 	return { ...base, cmd: tab.spec.cmd };

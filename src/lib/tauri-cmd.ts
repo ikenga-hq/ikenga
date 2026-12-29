@@ -50,6 +50,8 @@ export interface PtySpawnOpts {
 	/** Absolute path to the per-terminal `claude --settings` file. Rust will
 	 *  write the live hook + statusline wiring here before exec. */
 	settingsPath?: string;
+	/** What Claude runs on in this terminal. Absent: the person's default. */
+	account?: AiAccount;
 }
 
 export async function ptySpawn(opts: PtySpawnOpts): Promise<string> {
@@ -65,6 +67,7 @@ export async function ptySpawn(opts: PtySpawnOpts): Promise<string> {
 		rows: opts.rows ?? 24,
 		cols: opts.cols ?? 80,
 		settingsPath: opts.settingsPath ?? null,
+		...(opts.account ? { account: opts.account } : {}),
 	});
 	return typeof res === 'string' ? res : res.pty_id;
 }
@@ -5959,6 +5962,8 @@ export async function sessionCreate(opts: {
 	title?: string;
 	model?: string;
 	mode?: string;
+	/** Claude only. Absent: the person's default. */
+	account?: AiAccount;
 }): Promise<SessionRow> {
 	return invoke<SessionRow>('session_create', { ...opts });
 }
@@ -7046,3 +7051,55 @@ export const spendingSetLimit = (
 ) => invoke<void>('spending_set_limit', { scope, subject_id: subjectId, limit });
 export const spendingAnswer = (requestId: string, decision: SpendDecision) =>
 	invoke<void>('spending_answer', { request_id: requestId, decision });
+
+// ─── AI accounts ──────────────────────────────────────────────────────────────
+// One Claude key for everyone on a server with accounts, and which account each
+// person's Claude runs on. The key goes in and never comes back: what is read
+// is a name and its last four characters. `ai-accounts://changed` says that any
+// of it changed.
+
+/** The shared key, or the person's own Claude sign-in. */
+export type AiAccount = 'shared' | 'own';
+export type SharedKeyUse =
+	| { kind: 'everyone' }
+	/** People, and agents as `<person>/<seat>`. */
+	| { kind: 'chosen'; people: string[]; agents: string[] };
+export interface SharedKey {
+	name: string;
+	last4: string;
+	added_at: number;
+	tested_at: number;
+	use: SharedKeyUse;
+	/** `refused`: Anthropic turned the key down. */
+	state: 'working' | 'refused' | 'unreachable';
+	state_at: number;
+}
+export interface AiAccounts {
+	/** This kind of server can share a key. */
+	available: boolean;
+	can_manage: boolean;
+	/** `null`: none is shared, or none the caller may use. */
+	shared: SharedKey | null;
+	me: { default: AiAccount; may_use_shared: boolean };
+	/** To choose from. Empty for anyone but the owner. */
+	people: { id: string; name: string }[];
+	agents: { id: string; name: string; person_id: string }[];
+}
+export type AiKeyRefusal =
+	'subscription_token' | 'admin_key' | 'not_a_key' | 'refused' | 'unreachable';
+export type AiKeyTested =
+	{ ok: true; last4: string } | { ok: false; reason: AiKeyRefusal; message: string };
+
+export const aiAccounts = () => invoke<AiAccounts>('ai_accounts');
+/** Tries it once with a free call. Nothing is kept. */
+export const aiKeyTest = (key: string) => invoke<AiKeyTested>('ai_key_test', { key });
+/** Also replaces the key when one is shared already. */
+export const aiKeyShare = (input: { name: string; key: string; use: SharedKeyUse }) =>
+	invoke<AiAccounts>('ai_key_share', { ...input });
+export const aiKeyChange = (input: { name?: string; use?: SharedKeyUse }) =>
+	invoke<AiAccounts>('ai_key_change', { ...input });
+/** Ends the requests that use it, and erases the key. */
+export const aiKeyStop = () => invoke<AiAccounts>('ai_key_stop');
+/** The caller's own default. */
+export const aiAccountDefault = (account: AiAccount) =>
+	invoke<AiAccounts>('ai_account_default', { account });

@@ -64,6 +64,7 @@ export const queryKeys = {
 		all: ['spending'] as const,
 		month: (month: string | null) => ['spending', month ?? 'current'] as const,
 	},
+	aiAccounts: ['ai-accounts'] as const,
 	secrets: {
 		all: ['secrets'] as const,
 		vaultStatus: () => ['secrets', 'vault-status'] as const,
