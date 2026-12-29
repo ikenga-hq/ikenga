@@ -182,7 +182,10 @@ pub async fn rpc_handler(
     }
     // On a task of its own: a phone that goes away while a message is being
     // sent neither cuts the message short nor leaves it out of the audit log.
-    tokio::spawn(serve(state, access, ctx, payload))
+    let work = serve(state, access, ctx, payload);
+    #[cfg(test)]
+    let work = spending::in_this_test(work);
+    tokio::spawn(work)
         .await
         .unwrap_or_else(|e| {
             tracing::error!("rpc: {e}");

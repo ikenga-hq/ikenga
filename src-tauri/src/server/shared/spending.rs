@@ -664,6 +664,20 @@ tokio::task_local! {
     pub(crate) static IN_TEST: Arc<Spending>;
 }
 
+/// `work` for a task of its own, with [`IN_TEST`] as it is here.
+#[cfg(test)]
+pub(crate) fn in_this_test<F: std::future::Future>(
+    work: F,
+) -> impl std::future::Future<Output = F::Output> {
+    let here = IN_TEST.try_with(Clone::clone).ok();
+    async move {
+        match here {
+            Some(spending) => IN_TEST.scope(spending, work).await,
+            None => work.await,
+        }
+    }
+}
+
 tokio::task_local! {
     static SEAT: Agent;
 }
