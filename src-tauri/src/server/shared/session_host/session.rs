@@ -2356,8 +2356,12 @@ fn check_answers(
 
 async fn moved(changes: &mut Option<watch::Receiver<u64>>) {
     match changes {
-        Some(rx) if rx.changed().await.is_ok() => {}
-        _ => std::future::pending().await,
+        Some(rx) => {
+            if rx.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+        None => std::future::pending().await,
     }
 }
 
