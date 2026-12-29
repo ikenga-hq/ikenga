@@ -1167,9 +1167,7 @@ pub fn filter(_ctx: &AccessCtx, share: &ShareCtx, cmd: &str, data: &mut Value) {
                         .map_or(true, |p| p == share.project_id)
             })
         }
-        "claude_list_sessions"
-        | "claude_session_list"
-        | "chi_list"
+        "chi_list"
         | "session_list"
         | "studio_thread_list_recent"
         | "comment_list" => retain(data, keep),
@@ -1873,7 +1871,7 @@ mod tests {
             {"sessionId": "b", "projectDir": "/elsewhere"},
             {"sessionId": "c"}
         ]);
-        filter(&ctx, &share, "claude_list_sessions", &mut sessions);
+        filter(&ctx, &share, "chi_list", &mut sessions);
         assert_eq!(sessions, json!([{"sessionId": "a", "projectDir": inside}]));
         let mut notes = json!([{"id": 7, "kind": "permission"}, {"id": 8, "kind": "update"}]);
         PERMISSION_IDS
@@ -1884,7 +1882,7 @@ mod tests {
         assert_eq!(notes, json!([{"id": 7, "kind": "permission"}]));
         forget_root(&id);
         let mut gone = json!([{"sessionId": "a", "projectDir": inside}]);
-        filter(&ctx, &share, "claude_list_sessions", &mut gone);
+        filter(&ctx, &share, "chi_list", &mut gone);
         assert_eq!(gone, json!([]), "no resolved root: fail closed");
     }
 

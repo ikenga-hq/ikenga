@@ -19,7 +19,6 @@
 pub mod artifact_watcher;
 pub mod discovery;
 pub mod session;
-pub mod session_browser;
 
 // The parsers and the slug / session-log helpers are AppHandle-free and live
 // in the ungated `server::shared::claude_sessions` (WP-19 slice 5b), so the

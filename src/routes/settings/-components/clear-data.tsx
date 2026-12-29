@@ -45,6 +45,8 @@ export function ClearDataSectionBody() {
 					'layout_state',
 					'viewer_recents',
 					'claude_sessions',
+					'past_sessions',
+					'session_costs',
 					'render_queue',
 					'mbox_sync_state',
 					'storyboards',

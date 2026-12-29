@@ -562,8 +562,7 @@ pub(super) async fn chi_status(state: &AppState, args: &Value) -> RpcResponse {
 }
 
 /// The desktop's `chi_list`: the daemon's `chi_cache` rows merged with
-/// Claude's JSONL sessions (served since WP-19 slice 5b as
-/// `claude_list_sessions`) — `shared::chi::list_merged`, the same core the
+/// Claude's JSONL sessions — `shared::chi::list_merged`, the same core the
 /// desktop command calls. The sessions are read from the router home's
 /// `~/.claude/projects` (the daemon PROCESS's home: single-user seam,
 /// G-PRINCIPAL / WP-20) with `FsReach::Confined`, so a log symlinked out of
