@@ -270,7 +270,9 @@ function ServiceRow({
 						const at = last ? lastUse(last, k) : null;
 						return (
 							<li key={`${k.scope}:${k.scopeId}:${k.name}`}>
-								<span className="font-mono text-foreground">{k.name}</span> {placeWords(k, names)}
+								<span className="font-mono text-foreground">{k.name}</span>
+								{' · '}
+								{placeWords(k, names)}
 								{keys.length > 1 && at !== null && `, last used ${ago(at, Date.now())}`}
 							</li>
 						);

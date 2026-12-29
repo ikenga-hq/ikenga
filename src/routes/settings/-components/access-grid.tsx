@@ -87,9 +87,9 @@ function Grid({ view, onOpen }: { view: AccessView; onOpen: (o: Opened) => void 
 
 	return (
 		<div className={cn(CARD, 'hidden overflow-x-auto @2xl:block')}>
-			{/* biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: a table worked with the arrow keys is a grid */}
 			<table
 				ref={table}
+				// biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: worked with the arrow keys, so it is a grid
 				role="grid"
 				aria-label="Who can use what"
 				className="w-full border-collapse text-left text-[13px]"
