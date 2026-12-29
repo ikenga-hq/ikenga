@@ -226,17 +226,20 @@ fn a_message_in_pieces_is_one() {
     let says = |off| detail(&of.path(), off, None, 0).unwrap().text.text;
     assert_eq!(says(first), "The new headline is in.");
     assert_eq!(
-        says(of.off(|w| matches!(w, What::Piece { .. }), 2)),
+        says(of.off(|w| matches!(w, What::Piece { .. }), 3)),
         "Another"
     );
     assert_eq!(
-        says(of.off(|w| matches!(w, What::Piece { .. }), 3)),
+        says(of.off(|w| matches!(w, What::Piece { .. }), 4)),
         "and after"
     );
     // Found where it begins, though no piece has the word.
     let found = search(&of.path(), "HEADLINE", 0).unwrap();
     assert_eq!(found.lines, [first]);
-    assert_eq!(search(&of.path(), "not mine", 0).unwrap().lines, [0u64; 0]);
+    // An agent's words are its own, and the message around them isn't cut by them.
+    let theirs = of.off(|w| matches!(w, What::Piece { parent: Some(_), .. }), 0);
+    assert_eq!(says(theirs), "not mine");
+    assert_eq!(search(&of.path(), "not mine", 0).unwrap().lines, [theirs]);
 }
 
 /// The work must grow with the answer, not with its square: that would be many times the limit.
@@ -484,6 +487,48 @@ fn a_file_after_an_edit() {
     let cut = of(diff(None, "é".repeat(32 * 1024)));
     assert_eq!((&cut[0].whole, cut[0].parts.len()), (&None, 0));
     assert_eq!(of(json!([])), []);
+}
+
+/// Two agents and the engine speak at once. Each one's message is whole, and says whose it is.
+#[test]
+fn what_agents_say_is_told_apart() {
+    let said = |parent: Option<&str>, message: &str, text: &str| {
+        let mut e = piece(text, message);
+        if let Some(p) = parent {
+            e["_meta"] = json!({ "ikenga": { "parentToolUseId": p } });
+        }
+        e
+    };
+    let of = Of::events(&[
+        said(Some("a"), "m1", "first "),
+        said(Some("b"), "m2", "second "),
+        said(None, "m3", "own "),
+        said(Some("a"), "m1", "half"),
+        json!({ "sessionUpdate": "tool_call", "toolCallId": "c", "kind": "execute",
+            "_meta": { "ikenga": { "parentToolUseId": "b" } }, "rawInput": { "command": "ls secret" } }),
+        said(None, "m3", "words"),
+        said(Some("b"), "m2", "half"),
+    ]);
+    let all = of.entries();
+    let parents: Vec<Option<&str>> = all
+        .iter()
+        .map(|e| match &e.what {
+            What::Piece { parent, .. } | What::Call { parent, .. } => parent.as_deref(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let want = [Some("a"), Some("b"), None, Some("a"), Some("b"), None, Some("b")];
+    assert_eq!(parents, want);
+    let text = |i: usize| detail(&of.path(), all[i].off, None, 0).unwrap().text.text;
+    assert_eq!(text(0), "first half");
+    // A call of its own ends what it said; one of another doesn't.
+    assert_eq!(text(1), "second");
+    assert_eq!(text(2), "own words");
+    let found = |t: &str| search(&of.path(), t, 0).unwrap().lines;
+    assert_eq!(found("first half"), [all[0].off]);
+    assert_eq!(found("own words"), [all[2].off]);
+    assert!(found("second half").is_empty());
+    assert_eq!(found("secret"), [all[4].off]);
 }
 
 /// What this answers for the true logs, for the tests of the window (`src/shell/replay`,

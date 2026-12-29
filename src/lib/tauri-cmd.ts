@@ -6171,6 +6171,8 @@ export type ReplayEntry = ReplayAt &
 				removed: number;
 				files: number;
 				why: string;
+				/** The agent that was at work, by what Claude Code calls it. */
+				agent?: string;
 		  }
 		| { kind: 'mark'; what: 'compacted' | 'interrupted' | 'task' }
 		| { kind: 'other'; name: string }
@@ -6179,7 +6181,7 @@ export type ReplayEntry = ReplayAt &
 		| { kind: 'ended'; reason: string; text: string; cost?: number }
 		| { kind: 'wrote'; text: string; files: number; by: ReplayBy | null }
 		/** Those of one message follow each other. */
-		| { kind: 'piece'; text: string; message: string | null }
+		| { kind: 'piece'; text: string; message: string | null; parent?: string }
 		| {
 				kind: 'call';
 				id: string;
@@ -6222,7 +6224,9 @@ export interface ReplayPage {
 		| 'noWsl'
 		| 'noDistro'
 		| 'slow'
-		| 'wslFailed';
+		| 'wslFailed'
+		/** The session's is there, but none of this agent. */
+		| 'noAgent';
 	entries: ReplayEntry[];
 	next: number;
 	size: number;
@@ -6272,17 +6276,29 @@ export interface ReplayInWsl {
 	record: string;
 }
 
+/** An agent that the session had at work, by the call that began it. */
+export interface ReplayAgent {
+	call: string;
+	/** What Claude Code calls it, once it has said so. */
+	id: string | null;
+}
+
 /** The next entries of a session's record. A long one comes in pieces, up to `size`. */
-export const sessionReplayPage = (sessionId: string, from: number, wsl: ReplayInWsl | null = null) =>
-	invoke<ReplayPage>('session_replay_page', { sessionId, from, wsl });
+export const sessionReplayPage = (
+	sessionId: string,
+	from: number,
+	wsl: ReplayInWsl | null = null,
+	agent: ReplayAgent | null = null
+) => invoke<ReplayPage>('session_replay_page', { sessionId, from, wsl, agent });
 
 /** One step, with what came of it at `result`. `from`: where in its long text to begin. */
 export const sessionReplayStep = (
 	sessionId: string,
 	step: { off: number; part: number; result: number | null },
 	from = 0,
-	wsl: ReplayInWsl | null = null
-) => invoke<ReplayDetail>('session_replay_step', { sessionId, ...step, from, wsl });
+	wsl: ReplayInWsl | null = null,
+	agent: ReplayAgent | null = null
+) => invoke<ReplayDetail>('session_replay_step', { sessionId, ...step, from, wsl, agent });
 
 /** A file as an edit left it. */
 export interface ReplayAfter {
@@ -6301,21 +6317,24 @@ export const sessionReplayCost = (sessionId: string) =>
 export const sessionReplayAfter = (
 	sessionId: string,
 	step: { off: number; part: number; result: number },
-	wsl: ReplayInWsl | null = null
-) => invoke<ReplayAfter[]>('session_replay_after', { sessionId, ...step, wsl });
+	wsl: ReplayInWsl | null = null,
+	agent: ReplayAgent | null = null
+) => invoke<ReplayAfter[]>('session_replay_after', { sessionId, ...step, wsl, agent });
 
 /** The lines of the record in which `text` stands, piece by piece. */
 export const sessionReplaySearch = (
 	sessionId: string,
 	text: string,
 	from: number,
-	wsl: ReplayInWsl | null = null
+	wsl: ReplayInWsl | null = null,
+	agent: ReplayAgent | null = null
 ) =>
 	invoke<{ lines: number[]; next: number; size: number }>('session_replay_search', {
 		sessionId,
 		text,
 		from,
 		wsl,
+		agent,
 	});
 
 /** The same for a conversation, from Ikenga's own log. */

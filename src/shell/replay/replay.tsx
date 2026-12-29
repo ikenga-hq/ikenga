@@ -2,6 +2,7 @@
 // full. It only reads what was kept of it, and runs nothing again.
 
 import {
+	ArrowLeft,
 	Bot,
 	ChevronLeft,
 	ChevronRight,
@@ -48,8 +49,9 @@ import type { ReplayAct, ReplayInWsl } from '@/lib/tauri-cmd';
 import { Notice, SmallButton } from '@/shell/changes/bits';
 import { openChanges } from '@/shell/explorer/sections/changed-files';
 
-import { forget, SUMMARY, useKept } from './kept';
+import { type AgentAt, forget, SUMMARY, useKept } from './kept';
 import {
+	AGENT,
 	ASKED,
 	type Filter,
 	FILTERS,
@@ -132,7 +134,7 @@ export function Replay({ sessionId, wsl, unsure, cwd, onTerminal, ...rest }: Rep
 	}
 	// Another session, after `/clear` for one, begins with nothing of the last one.
 	return (
-		<Steps
+		<WithAgents
 			key={source.key}
 			{...shared}
 			source={source}
@@ -141,6 +143,9 @@ export function Replay({ sessionId, wsl, unsure, cwd, onTerminal, ...rest }: Rep
 			model={null}
 			follow={live}
 			unsure={unsure}
+			inside={({ call, id }) =>
+				recordOf(sessionId ?? '', wsl === 'unknown' ? null : wsl, { call, id })
+			}
 		/>
 	);
 }
@@ -164,7 +169,15 @@ export interface ConversationReplayProps {
 /** Of one of Ikenga's own conversations, from the log it keeps. */
 export function ConversationReplay({ conversation, ...rest }: ConversationReplayProps) {
 	const source = useMemo(() => logOf(conversation), [conversation]);
-	return <Steps key={source.key} {...rest} source={source} unsure={false} />;
+	return (
+		<WithAgents
+			key={source.key}
+			{...rest}
+			source={source}
+			unsure={false}
+			inside={(a) => logOf(conversation, a.call)}
+		/>
+	);
 }
 
 interface StepsProps extends Shared {
@@ -174,18 +187,56 @@ interface StepsProps extends Shared {
 	model: string | null;
 	follow: boolean;
 	unsure: boolean;
+	/** The agent whose steps these are, and the way back to the one that had it at work. */
+	agent?: { name: string; back: () => void };
+	/** One came here from an agent’s steps or went into them. */
+	moved?: boolean;
+	onAgent: (agent: AgentAt) => void;
 }
 
-function Steps(given: StepsProps) {
-	const leaving = (go: () => void) => () => {
-		forget(given.source.key);
-		go();
+/** The steps, or those of an agent that was at work, and of one that this one had at work. */
+function WithAgents({
+	inside,
+	...given
+}: Omit<StepsProps, 'agent' | 'moved' | 'onAgent'> & {
+	/** What such an agent did. */
+	inside: (agent: AgentAt) => Source;
+}) {
+	const [{ agents }, keep] = useKept(given.source.key);
+	const moved = useRef(false);
+	const go = (to: readonly AgentAt[]) => {
+		moved.current = true;
+		keep({ agents: to });
 	};
-	const props: StepsProps = {
+	const leaving = (leave: () => void) => () => {
+		forget(given.source.key);
+		leave();
+	};
+	const props = {
+		...given,
+		moved: moved.current,
+		onAgent: (a: AgentAt) => go([...agents, a]),
 		...given,
 		views: given.views.map((v) => ({ ...v, go: leaving(v.go) })),
 		onResume: given.onResume && leaving(given.onResume),
 	};
+	const last = agents.at(-1);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `inside` is made anew each time, for the same session
+	const source = useMemo(() => (last ? inside(last) : null), [last]);
+	if (!last || !source) return <Steps key={given.source.key} {...props} />;
+	return (
+		<Steps
+			key={source.key}
+			{...props}
+			source={source}
+			engine={AGENT}
+			model={null}
+			agent={{ name: last.name, back: () => go(agents.slice(0, -1)) }}
+		/>
+	);
+}
+
+function Steps(props: StepsProps) {
 	const { source, name, cwd, live, follow, engine } = props;
 	const { wsl } = source;
 	const filters = source.kind === 'log' ? [...FILTERS, ASKED] : FILTERS;
@@ -209,15 +260,16 @@ function Steps(given: StepsProps) {
 	const detail = useRef<HTMLDivElement>(null);
 	// What had the focus is gone from sight: on opening, and in a narrow pane between the two. Not
 	// when the pane is only drawn anew.
-	const anew = useRef(picked !== null);
+	const anew = useRef(picked !== null && !props.moved);
+	const began = useRef(true);
 	useEffect(() => {
-		if (anew.current) {
-			anew.current = false;
-			return;
-		}
-		const to = inDetail ? detail.current : list.current;
-		if (inDetail && list.current?.offsetParent) return;
-		to?.focus({ preventScroll: true });
+		const first = began.current;
+		began.current = false;
+		if (first && anew.current) return;
+		// In a wide pane both are in sight, and the keys are for the list.
+		const wide = Boolean(list.current?.offsetParent);
+		if (wide && inDetail && !first) return;
+		(wide ? list.current : detail.current)?.focus({ preventScroll: true });
 	}, [inDetail]);
 
 	const starting = wsl !== null && reading !== null && replay.read === 0;
@@ -271,7 +323,8 @@ function Steps(given: StepsProps) {
 	const days = from && to && dayOf(from) !== dayOf(to);
 	const clock = (s?: Step) =>
 		s?.raw.at ? [days && dayOf(s), formatClock(new Date(s.raw.at))].filter(Boolean).join(', ') : '';
-	const title = from ? `${name}, ${clock(from)} to ${live ? 'now' : clock(to)}` : name;
+	const title =
+		from && !props.agent ? `${name}, ${clock(from)} to ${live ? 'now' : clock(to)}` : name;
 
 	if (status !== 'ok') {
 		return (
@@ -378,7 +431,11 @@ function Steps(given: StepsProps) {
 								: reading !== null || found.looking
 									? null
 									: steps.length === 0
-										? 'There is nothing in it yet.'
+										? props.agent
+											? source.kind === 'log'
+												? 'What it did isn’t in Ikenga’s log.'
+												: 'It hasn’t done anything yet.'
+											: 'There is nothing in it yet.'
 										: 'No step fits.'
 						}
 					/>
@@ -433,6 +490,7 @@ function Steps(given: StepsProps) {
 								engine={engine}
 								model={replay.model ?? props.model}
 								cost={replay.cost}
+								ofAgent={props.agent !== undefined}
 								onStep={(s) =>
 									keep({ file: null, filter: 'all', text: '', picked: s.key, inDetail: true })
 								}
@@ -451,6 +509,7 @@ function Steps(given: StepsProps) {
 								cwd={cwd}
 								live={live}
 								files={files}
+								onAgent={props.onAgent}
 								onBack={() => setInDetail(false)}
 							/>
 						) : (
@@ -502,8 +561,9 @@ function Frame({
 	live,
 	views,
 	onResume,
+	agent,
 	children,
-}: Shared & { title: string; of: string; children: ReactNode }) {
+}: Shared & Pick<StepsProps, 'agent'> & { title: string; of: string; children: ReactNode }) {
 	return (
 		<section
 			aria-label="Replay"
@@ -536,6 +596,17 @@ function Frame({
 				/>
 				{onResume && <SmallButton onClick={onResume}>Resume</SmallButton>}
 			</header>
+			{agent && (
+				<div className="flex min-h-9 shrink-0 items-center gap-2 border-b border-border px-2 py-1">
+					<SmallButton quiet onClick={agent.back} aria-label="Back to where this agent was started">
+						<ArrowLeft aria-hidden className="h-4 w-4" />
+						Back
+					</SmallButton>
+					<p className="m-0 min-w-0 truncate" title={agent.name}>
+						<span className="text-muted-foreground">Another agent:</span> {agent.name}
+					</p>
+				</div>
+			)}
 			{children}
 		</section>
 	);
@@ -552,6 +623,13 @@ function Why({
 	const again = <SmallButton onClick={replay.retry}>Try again</SmallButton>;
 	const there = wsl?.distro ? `“${wsl.distro}”` : 'WSL';
 	switch (replay.status) {
+		case 'noAgent':
+			return (
+				<Nothing title="What this agent did isn’t here">
+					Claude Code keeps it beside the session’s record, and there is nothing of it on this
+					computer.
+				</Nothing>
+			);
 		case 'elsewhere':
 			return (
 				<Nothing title="This session’s record isn’t in Claude’s own folder">

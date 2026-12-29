@@ -260,11 +260,10 @@ fn what(e: &Event) -> Option<What> {
                 by: by(&e.of["from"]),
             }
         }
-        // What an agent of its own says is that one's.
-        "agent_message_chunk" if parent.is_some() => return None,
         "agent_message_chunk" => What::Piece {
             text: clip(e.said(), SHORT),
             message: e.of["messageId"].as_str().map(|m| clip(m, 200)),
+            parent,
         },
         "tool_call" => {
             let name = e.of["_meta"]["ikenga"]["toolName"]
@@ -312,6 +311,7 @@ fn what(e: &Event) -> Option<What> {
                 removed: 0,
                 files: 0,
                 why: super::why(&said, exit),
+                agent: None,
             }
         }
         // More of what it was given, for one that began without.
@@ -428,20 +428,18 @@ pub(super) fn page_of(path: &Path, from: u64, piece: u64) -> Result<Page, String
     Ok(page)
 }
 
-/// Whether what is said goes on after this: see `Entries` in `src/shell/replay/model.ts`, which
-/// puts the pieces together by the same rule.
-fn stands_between(what: &What) -> bool {
-    !matches!(
-        what,
+/// Whether this ends a message that `speaker` was saying: an agent, by the call that began it, or
+/// the conversation's own engine. See `Entries` in `src/shell/replay/model.ts`, which puts the
+/// pieces together by the same rule.
+fn ends(what: &What, speaker: Option<&str>) -> bool {
+    match what {
         What::Result { .. }
-            | What::Given { .. }
-            | What::Answered { .. }
-            | What::Back { .. }
-            | What::Call {
-                parent: Some(_),
-                ..
-            }
-    )
+        | What::Given { .. }
+        | What::Answered { .. }
+        | What::Back { .. } => false,
+        What::Call { parent, .. } | What::Piece { parent, .. } => parent.as_deref() == speaker,
+        _ => speaker.is_none(),
+    }
 }
 
 /// The step at `off`. `result`: where the last of it is, if that is known. `from`: where in its
@@ -466,12 +464,16 @@ pub fn detail(path: &Path, off: u64, result: Option<u64>, from: usize) -> Result
         }
         "agent_message_chunk" => {
             let (mut text, message) = (String::new(), e.of["messageId"].clone());
+            let speaker = e.parent().map(String::from);
+            let speaker = speaker.as_deref();
             through(&log, off, |_, e| match what(&e) {
-                Some(What::Piece { .. }) if e.of["messageId"] == message => {
+                Some(What::Piece { .. })
+                    if e.of["messageId"] == message && e.parent() == speaker =>
+                {
                     text.push_str(e.said());
                     true
                 }
-                Some(other) => !stands_between(&other),
+                Some(other) => !ends(&other, speaker),
                 None => true,
             })?;
             out.text = Text::new(text.trim(), from);
@@ -653,27 +655,35 @@ pub fn search(path: &Path, text: &str, from: u64) -> Result<FoundIn, String> {
     }
     let has = |t: &str| t.to_lowercase().contains(&text);
     let begin = from.max(log.first);
-    // The message that goes on: which, where it begins and what of it there is.
-    let mut piece: Option<(Value, u64, String)> = None;
+    // The message that goes on, of each that speaks: which, where it begins and what of it there
+    // is.
+    type Said = (Value, u64, String);
+    let mut open: Vec<(Option<String>, Said)> = Vec::new();
     let lines = &mut found.lines;
     // Once for each message, when all of it is there: it can have tens of thousands of pieces.
-    let whole = |piece: Option<(Value, u64, String)>, lines: &mut Vec<u64>| {
-        lines.extend(piece.filter(|(_, _, said)| has(said)).map(|(_, at, _)| at));
+    let whole = |(_, at, said): Said, lines: &mut Vec<u64>| {
+        if has(&said) {
+            lines.push(at);
+        }
     };
     found.next = through(&log, begin, |off, e| {
         let what = what(&e);
-        if let Some(What::Piece { .. }) = what {
+        if let Some(What::Piece { parent, .. }) = &what {
             let message = &e.of["messageId"];
-            match &mut piece {
-                Some((of, _, said)) if of == message => said.push_str(e.said()),
-                _ => {
+            match open.iter_mut().find(|(speaker, _)| speaker == parent) {
+                Some((_, (of, _, said))) if of == message => said.push_str(e.said()),
+                Some((_, last)) => {
                     let new = (message.clone(), off, e.said().to_string());
-                    whole(piece.replace(new), lines);
+                    whole(std::mem::replace(last, new), lines);
+                }
+                None => {
+                    let new = (message.clone(), off, e.said().to_string());
+                    open.push((parent.clone(), new));
                 }
             }
-        } else {
-            if what.as_ref().is_some_and(stands_between) {
-                whole(piece.take(), lines);
+        } else if let Some(what) = &what {
+            while let Some(i) = open.iter().position(|(s, _)| ends(what, s.as_deref())) {
+                whole(open.swap_remove(i).1, lines);
             }
             let of = [
                 "content",
@@ -683,14 +693,15 @@ pub fn search(path: &Path, text: &str, from: u64) -> Result<FoundIn, String> {
                 "message",
                 "error",
             ];
-            let inside = e.parent().is_some();
-            if !inside && what.is_some() && of.iter().any(|f| in_texts(&e.of[*f], &has)) {
+            if of.iter().any(|f| in_texts(&e.of[*f], &has)) {
                 lines.push(off);
             }
         }
         off - begin < PIECE
     })?;
-    whole(piece, lines);
+    for (_, said) in open {
+        whole(said, lines);
+    }
     lines.sort_unstable();
     found.size = found.size.max(found.next);
     Ok(found)

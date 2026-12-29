@@ -33,6 +33,18 @@ describe('where a file of a record is', () => {
 		expect(at('/home/ada/a.ts', conversation)).toBe('\\\\wsl.localhost\\Debian\\home\\ada\\a.ts');
 	});
 
+	// The person began it there. What may be opened, the list of folders says as always.
+	it('is anywhere on the disk for a session that works in all of it', () => {
+		expect(at('/etc/hosts', { ...linux, cwd: '/' })).toBe('/etc/hosts');
+		const all = { ...windows, cwd: 'C:\\' };
+		expect(at('C:\\Windows\\win.ini', all)).toBe('C:\\Windows\\win.ini');
+		expect(at('D:\\a.txt', all)).toBeNull();
+		expect(at('\\\\evil\\share\\a.ts', all)).toBeNull();
+		expect(at('/etc/hosts', { ...wsl('Ubuntu'), cwd: '/' })).toBe(
+			'\\\\wsl.localhost\\Ubuntu\\etc\\hosts'
+		);
+	});
+
 	it('is nowhere for what lies elsewhere or is odd', () => {
 		for (const [path, here] of [
 			['/etc/passwd', linux],

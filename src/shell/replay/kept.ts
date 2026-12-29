@@ -5,6 +5,13 @@ import { create } from 'zustand';
 
 import type { Filter } from './model';
 
+export interface AgentAt {
+	/** The call that began it. */
+	call: string;
+	id: string | null;
+	name: string;
+}
+
 export interface Kept {
 	/** The step that is looked at, or `SUMMARY`. */
 	picked: string | null;
@@ -14,6 +21,8 @@ export interface Kept {
 	text: string;
 	/** Narrow panes show the list or the step, not both. */
 	inDetail: boolean;
+	/** The agents one has gone into, each at work for the one before. */
+	agents: readonly AgentAt[];
 	/** How many steps there were when the person last was at the end. */
 	known: number | null;
 }
@@ -21,6 +30,7 @@ export interface Kept {
 export const SUMMARY = 'summary';
 
 const NEW: Kept = {
+	agents: [],
 	file: null,
 	picked: null,
 	filter: 'all',

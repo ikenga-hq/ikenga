@@ -7,6 +7,8 @@ import { describe, expect, it } from 'vitest';
 import type { ReplayBy, ReplayEntry, ReplayPage } from '@/lib/tauri-cmd';
 
 import {
+	AGENT,
+	agentOf,
 	Entries,
 	isFailed,
 	isIn,
@@ -61,6 +63,8 @@ const done = (id: string, ok = true) =>
 const asked = (id: string, of: string) => e({ kind: 'asked', id, call: of, name: 'Bash' });
 const answered = (id: string, outcome: string, by: ReplayBy | null = null) =>
 	e({ kind: 'answered', id, outcome, by });
+
+const piece = (text: string, message = 'm') => e({ kind: 'piece', text, message });
 
 describe('the true logs', () => {
 	for (const [engine, name] of [
@@ -192,8 +196,6 @@ describe('who allowed what', () => {
 });
 
 describe('a message in pieces', () => {
-	const piece = (text: string, message = 'm') => e({ kind: 'piece', text, message });
-
 	it('is one step, and a later piece doesn’t give it another name', () => {
 		const all = new Entries();
 		const first = piece('The new ');
@@ -226,5 +228,54 @@ describe('a message in pieces', () => {
 	it('ends where something else begins', () => {
 		const all = steps([piece('a'), call('t'), piece('b'), piece('c', 'n')]);
 		expect(words(all)).toEqual(['Claude said | a', 'ls', 'Claude said | b', 'Claude said | c']);
+	});
+});
+
+describe('what another agent did', () => {
+	const inside = (entries: readonly ReplayEntry[], agent: string) => {
+		const all = new Entries(agent);
+		all.add(entries);
+		return stepsOf(all.all);
+	};
+
+	it.each(['claude-code', 'opencode'])('is in the log of the conversation: %s', (engine) => {
+		const { entries } = answers(engine).page;
+		const began = steps(entries).flatMap((s) => agentOf(s.raw) ?? []);
+		expect(began).toHaveLength(1);
+		const all = words(inside(entries, began[0]?.call ?? ''), AGENT);
+		expect(all.some((w) => w.includes('touch by-agent.txt'))).toBe(true);
+		if (engine === 'opencode') expect(all.at(-1)).toContain('The agent said');
+		// It isn’t among the steps of the conversation itself.
+		expect(words(steps(entries)).some((w) => /^(Not allowed: )?touch by-agent/.test(w))).toBe(
+			false
+		);
+	});
+
+	it('is told apart from what others do at the same time', () => {
+		const of = (parent: string, entry: ReplayEntry) => ({ ...entry, parent }) as ReplayEntry;
+		const asked = e({ kind: 'asked', id: 'q', call: 'a1', name: 'Bash' });
+		const log = [
+			of('A', piece('half ', 'x')),
+			piece('mine', 'y'),
+			of('B', piece('other', 'z')),
+			e({ kind: 'turn', mode: 'auto' }),
+			call('t'),
+			of('A', piece('and half', 'x')),
+			of('A', call('a1')),
+			asked,
+			of('B', call('b1')),
+			done('a1'),
+		];
+		expect(words(inside(log, 'A'), AGENT)).toEqual([
+			'The agent said | half and half',
+			'ls',
+			'The agent asks to allow a command | ls',
+		]);
+		expect(words(inside(log, 'B'), AGENT)).toEqual(['The agent said | other', 'ls']);
+		expect(words(steps(log))).toEqual([
+			'Claude said | mine',
+			'ls',
+			'Claude asks to allow a command | ls, asked by another agent',
+		]);
 	});
 });

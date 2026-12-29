@@ -236,6 +236,7 @@ test('one inside WSL is read through its own share', async ({ page }) => {
 		part: 0,
 		result: 150,
 		wsl: { distro: 'Ubuntu', record },
+		agent: null,
 	});
 });
 
@@ -274,4 +275,13 @@ test('a file in the summary leads to its steps, and Show all back to all of them
 	// Its tab is still there, and so is where one was.
 	await page.getByRole('tab', { name: /@review/ }).click();
 	await expect(summary).toBeVisible();
+});
+
+test('a very large file is not read to be compared', async ({ page }) => {
+	const size = 3_000_000_000;
+	const large = { size, isDir: false, modifiedMs: 0, mime: 'text/plain' };
+	const replay = await open(page, saved(HTML, { fs_stat: large }));
+	await replay.getByRole('button', { name: 'Compare with now' }).click();
+	await expect(replay.getByRole('heading', { name: 'It can’t be compared' })).toBeVisible();
+	expect(await readsOf(page)).toEqual([]);
 });

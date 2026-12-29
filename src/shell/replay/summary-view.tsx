@@ -26,6 +26,7 @@ export function SummaryView({
 	engine,
 	model,
 	cost,
+	ofAgent,
 	onStep,
 	onFile,
 	onChanges,
@@ -39,6 +40,8 @@ export function SummaryView({
 	model: string | null;
 	/** What the log says; a record doesn't. */
 	cost: number | null;
+	/** One that it had at work: what that cost by itself nobody says. */
+	ofAgent: boolean;
 	onStep: (step: Step) => void;
 	onFile: (file: ChangedFile) => void;
 	onChanges?: () => void;
@@ -78,11 +81,15 @@ export function SummaryView({
 							? 'Not known'
 							: `${timeWords(summary.seconds)}, from the first step to the last`}
 					</Fact>
-					<Fact name="Cost">
-						{usd === null || usd <= 0 ? 'Not known' : money(usd)}
-						{usd !== null && usd > 0 && live && ' so far'}
-					</Fact>
-					<Fact name="Agent">{engine}</Fact>
+					{!ofAgent && (
+						<>
+							<Fact name="Cost">
+								{usd === null || usd <= 0 ? 'Not known' : money(usd)}
+								{usd !== null && usd > 0 && live && ' so far'}
+							</Fact>
+							<Fact name="Agent">{engine}</Fact>
+						</>
+					)}
 					<Fact name="Model">{model ? modelName(model) : 'Not known'}</Fact>
 				</dl>
 

@@ -14,7 +14,10 @@ import { Lines, Notice, SmallButton } from '@/shell/changes/bits';
 import { errorText } from '@/shell/settings/section';
 import { stripAnsi } from '@/terminal/pty-output-buffer';
 
+import type { AgentAt } from './kept';
 import {
+	AGENT,
+	agentOf,
 	type Answer,
 	type Asked,
 	fromHere,
@@ -41,6 +44,7 @@ interface About {
 	/** `Claude` */
 	engine: string;
 	files: Files;
+	onAgent: (agent: AgentAt) => void;
 }
 
 /** What can be done with a file that a step names. */
@@ -159,6 +163,7 @@ function Shown({
 	live,
 	engine,
 	files,
+	onAgent,
 }: About & { at: StepAt; raw: Raw; d: ReplayDetail; many: boolean }) {
 	const more = (from: number, of: 'text' | 'output') => source.step(at, from).then((r) => r[of]);
 	const log = source.kind === 'log';
@@ -185,7 +190,7 @@ function Shown({
 		);
 	}
 	const label = {
-		you: 'What you wrote',
+		you: engine === AGENT ? 'What it was told' : 'What you wrote',
 		said: `What ${engine} said`,
 		tool: 'The command',
 		ended: 'Why',
@@ -199,6 +204,7 @@ function Shown({
 	const waits = request !== null && !request.answer && !result;
 	// The output of a command that failed begins with what the notice says already.
 	const exit = result?.exit == null || result.ok ? '' : `Exit code ${result.exit}`;
+	const agent = agentOf(raw);
 	const did = result?.ok === true;
 	const acts = (path: string) => (
 		<FileActs
@@ -292,10 +298,10 @@ function Shown({
 					aren’t shown here.
 				</p>
 			)}
-			{tool?.act === 'agent' && (
-				<p className="m-0 text-muted-foreground">
-					What the other agent did, step by step, isn’t shown here.
-				</p>
+			{agent && (
+				<div>
+					<SmallButton onClick={() => onAgent(agent)}>What it did, step by step</SmallButton>
+				</div>
 			)}
 			{result?.ok && run && empty && (
 				<p className="m-0 text-muted-foreground">It printed nothing.</p>

@@ -33,7 +33,7 @@ pub async fn hear(db: &crate::db::PaDb, session: Option<&str>, usd: Option<f64>)
 }
 
 async fn keep(pool: &SqlitePool, session: &str, usd: f64, at: i64) -> sqlx::Result<()> {
-    if read(pool, session).await?.is_some_and(|had| had >= usd) {
+    if read(pool, session, at).await?.is_some_and(|had| had >= usd) {
         return Ok(());
     }
     sqlx::query(
@@ -46,25 +46,41 @@ async fn keep(pool: &SqlitePool, session: &str, usd: f64, at: i64) -> sqlx::Resu
     .bind(at)
     .execute(pool)
     .await?;
-    sqlx::query("DELETE FROM session_costs WHERE updated_at < ?")
-        .bind(at - KEEP_MS)
-        .execute(pool)
-        .await?;
-    Ok(())
+    drop_old(pool, at).await
 }
 
-async fn read(pool: &SqlitePool, session: &str) -> sqlx::Result<Option<f64>> {
-    sqlx::query_scalar("SELECT usd FROM session_costs WHERE session_id = ?")
+async fn drop_old(pool: &SqlitePool, now: i64) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM session_costs WHERE updated_at < ?")
+        .bind(now - KEEP_MS)
+        .execute(pool)
+        .await
+        .map(|_| ())
+}
+
+async fn read(pool: &SqlitePool, session: &str, now: i64) -> sqlx::Result<Option<f64>> {
+    sqlx::query_scalar("SELECT usd FROM session_costs WHERE session_id = ? AND updated_at >= ?")
         .bind(session)
+        .bind(now - KEEP_MS)
         .fetch_optional(pool)
         .await
+}
+
+/// Once at start: somebody who uses Claude in no terminal any more writes nothing new.
+pub async fn tidy(db: &crate::db::PaDb) {
+    if let Ok(pool) = db.ensure_pool().await {
+        if let Err(e) = drop_old(&pool, now_ms()).await {
+            tracing::debug!("old costs of sessions weren't dropped: {e}");
+        }
+    }
 }
 
 /// `None`: not known. Never 0 for that.
 pub async fn of(db: &crate::db::PaDb, session: &str) -> Result<Option<f64>, String> {
     check_session_id(session)?;
     let pool = db.ensure_pool().await.map_err(|e| e.to_string())?;
-    read(&pool, session).await.map_err(|e| e.to_string())
+    read(&pool, session, now_ms())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Take them out of the copy of the database that goes into a backup.
@@ -129,6 +145,21 @@ mod tests {
             .unwrap();
         assert_eq!(of(&db, ONE).await, Ok(None));
         assert_eq!(of(&db, OTHER).await, Ok(Some(1.0)));
+
+        // Nothing new is written, and what is too old is neither told nor kept.
+        sqlx::query("INSERT INTO session_costs VALUES (?, 2.0, ?)")
+            .bind(ONE)
+            .bind(now_ms() - KEEP_MS - 1000)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(of(&db, ONE).await, Ok(None));
+        tidy(&db).await;
+        let left: Vec<String> = sqlx::query_scalar("SELECT session_id FROM session_costs")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, [OTHER]);
         pool.close().await;
 
         leave_out(&tmp.path().join("ikenga.db")).await.unwrap();

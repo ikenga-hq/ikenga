@@ -7,6 +7,7 @@ import {
 	conversationReplaySearch,
 	conversationReplayStep,
 	type ReplayAfter,
+	type ReplayAgent,
 	type ReplayDetail,
 	type ReplayInWsl,
 	type ReplayPage,
@@ -28,6 +29,8 @@ export interface Source {
 	/** One and the same as long as this is. */
 	key: string;
 	kind: 'record' | 'log';
+	/** The log has what everybody did: of this agent only, by the call that began it. */
+	agent?: string | null;
 	/** Asking it can start WSL: `null` where it can't. */
 	wsl: ReplayInWsl | null;
 	page: (from: number) => Promise<ReplayPage>;
@@ -39,20 +42,27 @@ export interface Source {
 	search: (text: string, from: number) => Promise<{ lines: number[]; next: number; size: number }>;
 }
 
-export const recordOf = (session: string, wsl: ReplayInWsl | null = null): Source => ({
-	key: `record ${session}`,
+export const recordOf = (
+	session: string,
+	wsl: ReplayInWsl | null = null,
+	agent: ReplayAgent | null = null
+): Source => ({
+	key: `record ${session}${agent ? ` agent ${agent.call}` : ''}`,
 	kind: 'record',
 	wsl,
-	page: (from) => sessionReplayPage(session, from, wsl),
-	step: (at, from = 0) => sessionReplayStep(session, at, from, wsl),
+	page: (from) => sessionReplayPage(session, from, wsl, agent),
+	step: (at, from = 0) => sessionReplayStep(session, at, from, wsl, agent),
 	after: ({ off, part, result }) =>
-		result === null ? Promise.resolve([]) : sessionReplayAfter(session, { off, part, result }, wsl),
-	cost: () => sessionReplayCost(session),
-	search: (text, from) => sessionReplaySearch(session, text, from, wsl),
+		result === null
+			? Promise.resolve([])
+			: sessionReplayAfter(session, { off, part, result }, wsl, agent),
+	...(!agent && { cost: () => sessionReplayCost(session) }),
+	search: (text, from) => sessionReplaySearch(session, text, from, wsl, agent),
 });
 
-export const logOf = (conversation: string): Source => ({
-	key: `log ${conversation}`,
+export const logOf = (conversation: string, agent: string | null = null): Source => ({
+	key: `log ${conversation}${agent ? ` agent ${agent}` : ''}`,
+	agent,
 	kind: 'log',
 	wsl: null,
 	page: (from) => conversationReplayPage(conversation, from),

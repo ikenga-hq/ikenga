@@ -6,10 +6,11 @@ import { useQuery } from '@tanstack/react-query';
 import { FolderRefused, isFolderRefusal } from '@/components/folder-refused';
 import { splitPath } from '@/lib/paths/spelling';
 import { queryKeys } from '@/lib/query-keys';
-import type { ReplayAfter } from '@/lib/tauri-cmd';
+import { fsStat, type ReplayAfter } from '@/lib/tauri-cmd';
 import { sizeText } from '@/lib/work-lists/words';
 import { Lines, Notice, SmallButton } from '@/shell/changes/bits';
 import { errorText } from '@/shell/settings/section';
+import { MAX_EDITABLE_BYTES } from '@/viewer/editing/text-document';
 import { compare, type Compared } from '@/viewer/history/compare';
 import { onDisk } from '@/viewer/history/disk';
 
@@ -90,6 +91,12 @@ export function CompareNow({
 	const q = useQuery({
 		queryKey: queryKeys.replay.now(source.key, at.off, at.part, path),
 		queryFn: async (): Promise<Now> => {
+			// Before it is read: how large it can be nobody knows.
+			const size = await fsStat(path).then(
+				(s) => s.size,
+				() => 0
+			);
+			if (size > MAX_EDITABLE_BYTES) return { kind: 'not text', size };
 			const [files, disk] = await Promise.all([source.after(at), onDisk(path)]);
 			const { contents } = disk;
 			if (contents.kind !== 'text' && contents.kind !== 'nothing') {

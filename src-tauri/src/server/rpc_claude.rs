@@ -56,6 +56,7 @@ use super::rpc::RpcResponse;
 use super::rpc_local::{pa_db, respond};
 use super::rpc_shell::targ;
 use super::shared::claude_config::{self, ClaudeConfig, ScanError};
+use super::shared::claude_sessions::replay::Place;
 use super::shared::claude_sessions::{self, projects_root_in, replay};
 use super::shared::claude_store::{self, DaemonChecks, Vault};
 use super::shared::ngwa::{self, NotServed, PkgInput, SnapshotInputs};
@@ -341,8 +342,9 @@ pub(super) async fn session_replay_page(state: &AppState, args: &Value) -> RpcRe
         let session_id: String = targ(args, &["sessionId", "session_id"])?;
         let from: u64 = targ(args, &["from"])?;
         not_in_wsl(args)?;
+        let agent: Option<replay::Agent> = targ(args, &["agent"])?;
         let root = projects_root(state)?;
-        replay_apart(move || replay::page(&root, &session_id, from)).await
+        replay_apart(root, agent, move |place| replay::page(place, &session_id, from)).await
     }
     .await;
     respond("session_replay_page", r)
@@ -356,9 +358,10 @@ pub(super) async fn session_replay_step(state: &AppState, args: &Value) -> RpcRe
         let result: Option<u64> = targ(args, &["result"])?;
         let from: Option<usize> = targ(args, &["from"])?;
         not_in_wsl(args)?;
+        let agent: Option<replay::Agent> = targ(args, &["agent"])?;
         let root = projects_root(state)?;
         let from = from.unwrap_or(0);
-        replay_apart(move || replay::detail(&root, &session_id, off, part, result, from)).await
+        replay_apart(root, agent, move |place| replay::detail(place, &session_id, off, part, result, from)).await
     }
     .await;
     respond("session_replay_step", r)
@@ -371,8 +374,9 @@ pub(super) async fn session_replay_after(state: &AppState, args: &Value) -> RpcR
         let part: u32 = targ(args, &["part"])?;
         let result: u64 = targ(args, &["result"])?;
         not_in_wsl(args)?;
+        let agent: Option<replay::Agent> = targ(args, &["agent"])?;
         let root = projects_root(state)?;
-        replay_apart(move || replay::after(&root, &session_id, off, part, result)).await
+        replay_apart(root, agent, move |place| replay::after(place, &session_id, off, part, result)).await
     }
     .await;
     respond("session_replay_after", r)
@@ -394,8 +398,9 @@ pub(super) async fn session_replay_search(state: &AppState, args: &Value) -> Rpc
         let text: String = targ(args, &["text"])?;
         let from: u64 = targ(args, &["from"])?;
         not_in_wsl(args)?;
+        let agent: Option<replay::Agent> = targ(args, &["agent"])?;
         let root = projects_root(state)?;
-        replay_apart(move || replay::search(&root, &session_id, &text, from)).await
+        replay_apart(root, agent, move |place| replay::search(place, &session_id, &text, from)).await
     }
     .await;
     respond("session_replay_search", r)
@@ -410,9 +415,14 @@ fn not_in_wsl(args: &Value) -> Result<(), String> {
 }
 
 async fn replay_apart<T: Send + 'static>(
-    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+    root: PathBuf,
+    agent: Option<replay::Agent>,
+    f: impl FnOnce(Place<'_>) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    tokio::task::spawn_blocking(f)
+    tokio::task::spawn_blocking(move || {
+        let place = Place::Here(&root);
+        f(agent.as_ref().map_or(place, |a| Place::Agent(&place, a)))
+    })
         .await
         .map_err(|e| format!("join failed: {e}"))?
 }

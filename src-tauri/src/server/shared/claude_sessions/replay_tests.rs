@@ -614,3 +614,139 @@ fn a_page_says_which_model_was_at_work() {
     assert_eq!(h.page(0).model.as_deref(), Some("claude-one"));
     assert_eq!(Home::new("").page(0).model, None);
 }
+
+// ─── what an agent did ───────────────────────────────────────────────────────
+
+const HELPER: &str = "a50e9b6a9ff63af28";
+const INNER: &str = "a93515049f31353ff";
+
+fn agent(call: &str, id: Option<&str>) -> Agent {
+    Agent {
+        call: call.into(),
+        id: id.map(Into::into),
+    }
+}
+
+/// As Claude Code 2.1.358 keeps them: each beside the session, an agent's own agent too, and in
+/// another file which call began it.
+fn with_agents() -> Home {
+    let own = |what: &str, text: &str| {
+        line(json!({ "type": what, "isSidechain": true, "message": { "model": "small",
+            "content": [{ "type": "text", "text": text }] } }))
+    };
+    let h = Home::new(
+        &(asked("toolu_1", "Agent", json!({ "description": "Look", "prompt": "Look at a.txt" }))
+            + &told_by("toolu_1", json!("launched"), false,
+                json!({ "status": "async_launched", "agentId": HELPER }))
+            + &asked("toolu_9", "Agent", json!({ "description": "Not one that is kept" }))
+            + &told_by("toolu_9", json!("done"), false, json!({ "agentId": "../../x" }))),
+    );
+    let all = h.agents();
+    std::fs::create_dir_all(&all).unwrap();
+    for (id, call, said) in [(HELPER, "toolu_1", "outer"), (INNER, "toolu_2", "inner")] {
+        let text = own("user", &format!("task of {said}")) + &own("assistant", said);
+        std::fs::write(all.join(format!("agent-{id}.jsonl")), text).unwrap();
+        let about = json!({ "agentType": "general-purpose", "toolUseId": call }).to_string();
+        std::fs::write(all.join(format!("agent-{id}.meta.json")), about).unwrap();
+    }
+    h
+}
+
+impl Home {
+    fn agents(&self) -> PathBuf {
+        self.file().with_extension("").join("subagents")
+    }
+
+    fn of(&self, agent: &Agent) -> Page {
+        let root = self.root();
+        page(Place::Agent(&Place::Here(&root), agent), ID, 0).unwrap()
+    }
+}
+
+#[test]
+fn an_agents_own_steps_are_read_from_its_own_record() {
+    let h = with_agents();
+    let ids: Vec<Option<String>> = h
+        .page(0)
+        .entries
+        .into_iter()
+        .filter_map(|e| match e.what {
+            What::Result { agent, .. } => Some(agent),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, [Some(HELPER.to_string()), None]);
+
+    let outer = ["you: task of outer", "said: outer"];
+    let inner = ["you: task of inner", "said: inner"];
+    for (call, id, want) in [
+        ("toolu_1", Some(HELPER), outer),
+        // While it works, only the call is known.
+        ("toolu_1", None, outer),
+        ("toolu_2", None, inner),
+        ("toolu_2", Some("abc"), inner),
+    ] {
+        let page = h.of(&agent(call, id));
+        assert_eq!((page.status, page.model.as_deref()), ("ok", Some("small")));
+        assert_eq!(words(&page), want);
+    }
+    let root = h.root();
+    let (here, one) = (Place::Here(&root), agent("toolu_2", None));
+    let place = Place::Agent(&here, &one);
+    let second = h.of(&one).entries[1].off;
+    assert_eq!(detail(place, ID, second, 0, None, 0).unwrap().text.text, "inner");
+    assert_eq!(search(place, ID, "INNER", 0).unwrap().lines, [0, second]);
+    // The session's own don't get longer by it.
+    assert_eq!(h.page(0).entries.len(), 4);
+    assert!(search(&h.root(), ID, "inner", 0).unwrap().lines.is_empty());
+}
+
+#[test]
+fn an_agent_without_a_record_says_so() {
+    let h = with_agents();
+    assert_eq!(h.of(&agent("toolu_7", None)).status, "noAgent");
+    assert_eq!(h.of(&agent("toolu_7", Some("abc"))).status, "noAgent");
+    let root = h.root();
+    let here = Place::Here(&root);
+    for bad in [
+        agent("", None),
+        agent("a/b", None),
+        agent("a\"b", None),
+        agent("toolu_1", Some("")),
+        agent("toolu_1", Some("../../x")),
+        agent("toolu_1", Some("ABC")),
+        agent("toolu_1", Some("a.b")),
+    ] {
+        assert!(page(Place::Agent(&here, &bad), ID, 0).is_err(), "{bad:?}");
+    }
+    let one = agent("toolu_1", None);
+    let twice = Place::Agent(&here, &one);
+    assert!(page(Place::Agent(&twice, &one), ID, 0).is_err());
+    std::fs::remove_file(h.file()).unwrap();
+    assert_eq!(h.of(&one).status, "gone");
+}
+
+#[cfg(unix)]
+#[test]
+fn no_link_to_an_agents_record_is_followed() {
+    use std::os::unix::fs::symlink;
+    let one = agent("toolu_1", Some(HELPER));
+    let elsewhere = tempfile::tempdir().unwrap();
+    let h = with_agents();
+    let file = h.agents().join(format!("agent-{HELPER}.jsonl"));
+    let moved = elsewhere.path().join("x.jsonl");
+    std::fs::rename(&file, &moved).unwrap();
+    symlink(&moved, &file).unwrap();
+    assert_eq!(h.of(&one).status, "noAgent");
+    for whole in [false, true] {
+        let h = with_agents();
+        let folder = match whole {
+            true => h.file().with_extension(""),
+            false => h.agents(),
+        };
+        let moved = elsewhere.path().join(format!("{whole}"));
+        std::fs::rename(&folder, &moved).unwrap();
+        symlink(&moved, &folder).unwrap();
+        assert_eq!(h.of(&one).status, "noAgent");
+    }
+}

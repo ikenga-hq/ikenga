@@ -116,6 +116,9 @@ pub enum What {
         files: u32,
         /// The first words of what went wrong.
         why: String,
+        /// The agent that was at work, by what Claude Code calls it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     /// `compacted` | `interrupted` | `task`: something in the background reported.
     Mark {
@@ -149,6 +152,9 @@ pub enum What {
     Piece {
         text: String,
         message: Option<String>,
+        /// The call of the agent that says it, if it isn't the conversation's own.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
     },
     /// Like `Tool`, with the lines an edit is about. `parent`: the call of the agent that does it.
     Call {
@@ -318,6 +324,8 @@ struct Told<'a> {
     #[serde(borrow)]
     new_string: Option<Cow<'a, str>>,
     replace_all: bool,
+    #[serde(borrow)]
+    agent_id: Option<Cow<'a, str>>,
     #[serde(borrow)]
     stdout: Option<Cow<'a, str>>,
     #[serde(borrow)]
@@ -552,6 +560,10 @@ fn result(line: &Line<'_>, b: &Block<'_>) -> What {
         removed,
         files,
         why: why(&said, exit),
+        agent: told
+            .agent_id
+            .filter(|id| is_agent_id(id))
+            .map(Cow::into_owned),
     }
 }
 
@@ -676,6 +688,66 @@ pub enum Place<'a> {
     /// `<home>/.claude/projects` on this computer.
     Here(&'a Path),
     Wsl(&'a InWsl),
+    /// Of an agent that the session there had at work: it has a record of its own.
+    Agent(&'a Place<'a>, &'a Agent),
+}
+
+/// An agent that Claude had at work, by the call that began it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+pub struct Agent {
+    pub call: String,
+    /// What Claude Code calls it. Known once the call has been answered.
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
+/// `a1b2c3`: it becomes a part of a file's name.
+fn is_agent_id(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl Agent {
+    /// Somebody's text, so it has to have the form of what it says it is.
+    pub(super) fn check(&self) -> Result<(), String> {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
+        let call = (1..=200).contains(&self.call.len()) && self.call.bytes().all(plain);
+        if !call || self.id.as_deref().is_some_and(|id| !is_agent_id(id)) {
+            return Err("This isn't the name of an agent.".into());
+        }
+        Ok(())
+    }
+
+    /// Its record, which lies beside the one of its session. No link is followed.
+    fn beside(&self, record: &Path) -> Option<PathBuf> {
+        let is = |p: &Path, dir: bool| {
+            std::fs::symlink_metadata(p).is_ok_and(|m| if dir { m.is_dir() } else { m.is_file() })
+        };
+        let session = record.with_extension("");
+        let all = session.join("subagents");
+        if !is(&session, true) || !is(&all, true) {
+            return None;
+        }
+        let of = |id: &str| Some(all.join(format!("agent-{id}.jsonl"))).filter(|p| is(p, false));
+        if let Some(found) = self.id.as_deref().and_then(of) {
+            return Some(found);
+        }
+        std::fs::read_dir(&all)
+            .ok()?
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name();
+                let id = name
+                    .to_str()?
+                    .strip_prefix("agent-")?
+                    .strip_suffix(".meta.json")?;
+                let small = e.metadata().is_ok_and(|m| m.is_file() && m.len() < 64 * 1024);
+                (is_agent_id(id) && small).then(|| (e.path(), id.to_string()))
+            })
+            .find_map(|(about, id)| {
+                let about: Value = serde_json::from_slice(&std::fs::read(about).ok()?).ok()?;
+                (about["toolUseId"] == self.call.as_str()).then(|| of(&id))?
+            })
+    }
 }
 
 impl<'a, T: AsRef<Path> + ?Sized> From<&'a T> for Place<'a> {
@@ -722,10 +794,18 @@ enum Looked {
 const NOT_THERE: &str = "This session's record isn't there any more.";
 
 fn look(place: Place<'_>, session_id: &str) -> Result<Looked, String> {
+    let (place, agent) = match place {
+        Place::Agent(of, agent) => (*of, Some(agent)),
+        of => (of, None),
+    };
+    if let Some(agent) = agent {
+        agent.check()?;
+    }
     let root = match place {
         Place::Here(root) => root,
+        Place::Agent(..) => return Err("An agent's agent is asked for by its own call.".into()),
         Place::Wsl(at) => {
-            return Ok(match wsl_record::find(at, session_id)? {
+            return Ok(match wsl_record::find(at, session_id, agent)? {
                 Ok((record, size)) => Looked::At(Record::Wsl(record), size),
                 Err(not) => {
                     let days = match not {
@@ -739,6 +819,13 @@ fn look(place: Place<'_>, session_id: &str) -> Result<Looked, String> {
     };
     let status = match find(root, session_id)? {
         Found::At(path) => {
+            let path = match agent {
+                None => path,
+                Some(agent) => match agent.beside(&path) {
+                    Some(own) => own,
+                    None => return Ok(Looked::Not("noAgent", kept_days(root))),
+                },
+            };
             let size = std::fs::metadata(&path).map_err(words)?.len();
             return Ok(Looked::At(Record::File(path), size));
         }
@@ -853,6 +940,7 @@ fn page_of(place: Place<'_>, session_id: &str, from: u64, piece: u64) -> Result<
         epoch: None,
         model: None,
     };
+    let of_agent = matches!(place, Place::Agent(..));
     let record = match look(place, session_id)? {
         Looked::At(record, size) => {
             page.size = size;
@@ -874,7 +962,9 @@ fn page_of(place: Place<'_>, session_id: &str, from: u64, piece: u64) -> Result<
         let Some(n) = next_line(&mut read, &mut bytes).map_err(words)? else {
             break;
         };
-        if let Some(line) = line_of(&bytes) {
+        if let Some(mut line) = line_of(&bytes) {
+            // In its own record all of it is its own.
+            line.is_sidechain &= !of_agent;
             page.model = model_of(&line).or(page.model);
             let mut found = entries(&line, page.next);
             if first && !found.is_empty() {
@@ -1283,7 +1373,9 @@ pub fn search<'a>(
     text: &str,
     from: u64,
 ) -> Result<FoundIn, String> {
-    let Looked::At(record, size) = look(place.into(), session_id)? else {
+    let place = place.into();
+    let of_agent = matches!(place, Place::Agent(..));
+    let Looked::At(record, size) = look(place, session_id)? else {
         return Err(NOT_THERE.into());
     };
     let mut found = FoundIn {
@@ -1303,7 +1395,10 @@ pub fn search<'a>(
         let Some(n) = next_line(&mut read, &mut bytes).map_err(words)? else {
             break;
         };
-        if line_of(&bytes).is_some_and(|line| says(&line, &text)) {
+        if line_of(&bytes).is_some_and(|mut line| {
+            line.is_sidechain &= !of_agent;
+            says(&line, &text)
+        }) {
             found.lines.push(found.next);
         }
         found.next += n;
