@@ -277,6 +277,35 @@ test('inbox: A and D answer the card that has focus, and only it', async ({ page
 	expect(decided()[1]).toEqual({ notificationId: 6, decision: 'deny' });
 });
 
+test('phone: a request to spend more is answered by an amount, and fits', async ({
+	page,
+}, testInfo) => {
+	const mock = await phone(page);
+	const spend = note(7, {
+		kind: 'system',
+		title: '@nightly reached the spending limit',
+		body: '$25.10 of $25.00 spent this month. New turns wait until you answer.',
+		source: 'spending',
+		action: { kind: 'spending.decide', requestId: 'sp-1', limitUsd: 25 },
+	});
+	mock.respond('notifications_list', {
+		__byArg: { key: 'needsYou', values: { true: [spend] }, fallback: [] },
+	});
+	await page.goto('/remote', { waitUntil: 'domcontentloaded' });
+	const allow = page.getByRole('button', { name: 'Allow $5 more this month' });
+	await expect(allow).toBeVisible({ timeout: 60_000 });
+	await expect(page.getByText('@nightly reached the spending limit')).toHaveCount(1);
+	await page.screenshot({ path: testInfo.outputPath('spending-request-phone.png') });
+	const wide = await page.evaluate(
+		() => document.documentElement.scrollWidth - document.documentElement.clientWidth
+	);
+	expect(wide).toBeLessThanOrEqual(0);
+	await allow.click();
+	await expect
+		.poll(() => mock.calls.filter((c) => c.cmd === 'spending_answer').map((c) => c.args))
+		.toEqual([{ request_id: 'sp-1', decision: { kind: 'allow', extra_usd: 5 } }]);
+});
+
 test('phone: a new conversation with OpenCode, and one of its many models', async ({ page }) => {
 	const host = await phone(page);
 	const agent = (id: string) => ({ id, display: id, authed: true, unavailable: null });

@@ -66,6 +66,17 @@ const FAILED = row({
 	updatedAt: NOW - 200 * MIN,
 	action: { kind: 'open.chi_run', runId: 'run-1', status: 'failed' },
 });
+const SPEND = row({
+	id: 6,
+	kind: 'system',
+	title: '@nightly reached the spending limit',
+	body: '$25.10 of $25.00 spent this month. New turns wait until you answer.',
+	source: 'spending',
+	projectId: null,
+	createdAt: NOW - 5 * MIN,
+	updatedAt: NOW - 5 * MIN,
+	action: { kind: 'spending.decide', requestId: 'sp-1', limitUsd: 25 },
+});
 const NEWS = [
 	row({ id: 4, kind: 'run_finished', title: 'docs finished: weekly status page' }),
 	row({ id: 5, kind: 'update', title: 'Git has an update' }),
@@ -94,6 +105,7 @@ async function boot(page: Page, rows: unknown[], mode: 'dark' | 'light' = 'dark'
 			permission_decide: {},
 			notifications_mark_read: 1,
 			seats_list: [],
+			spending_answer: null,
 		},
 	});
 	await page.goto('/', { waitUntil: 'domcontentloaded' });
@@ -152,6 +164,31 @@ test('a request answered in its terminal leaves the button and the panel by itse
 	await hostNowHas(page, []);
 	await expect(button).toHaveText('Nothing waiting');
 	await expect(page.getByText('Nothing is waiting on you.')).toBeVisible();
+});
+
+test('a request to spend more waits here and on Home, and is answered by an amount', async ({
+	page,
+}, testInfo) => {
+	await boot(page, [SPEND]);
+	const button = page.getByTestId('needs-you-button');
+	await expect(button).toHaveText('1 needs you');
+	await expect(page.getByRole('button', { name: 'Keep it stopped' })).toBeVisible();
+	await page.screenshot({ path: shotPath(testInfo, 'spending-request-home.png') });
+	await button.click();
+	const request = page.locator('[data-needs-you-row="6"]');
+	await expect(request).toContainText('@nightly reached the spending limit');
+	await page.screenshot({ path: shotPath(testInfo, 'spending-request-panel.png') });
+	await request.getByLabel('More this month, in dollars').fill('10');
+	await request.getByRole('button', { name: 'Allow $10 more this month' }).click();
+	await expect(request).toContainText('Allowed $10 more this month');
+	const answers = await page.evaluate(() =>
+		(
+			window as never as { __IKENGA_E2E__: { calls: { cmd: string; args: unknown }[] } }
+		).__IKENGA_E2E__.calls.filter((c) => c.cmd === 'spending_answer')
+	);
+	expect(answers.map((c) => c.args)).toEqual([
+		{ request_id: 'sp-1', decision: { kind: 'allow', extra_usd: 10 } },
+	]);
 });
 
 test('the title row fits a narrow window: search gives way, the button never does', async ({

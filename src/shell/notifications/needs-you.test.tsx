@@ -145,12 +145,12 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-async function open() {
+async function open(says = '3 need you') {
 	const user = userEvent.setup();
 	mount();
-	await waitFor(() => expect(button().textContent).toBe('3 need you'));
+	await waitFor(() => expect(button().textContent).toBe(says));
 	await user.click(button());
-	await waitFor(() => expect(rowEl(12)).toBeTruthy());
+	await waitFor(() => expect(rowEl(served[0]!.id)).toBeTruthy());
 	return user;
 }
 
@@ -165,11 +165,13 @@ describe('the count', () => {
 	});
 
 	it('tells nothing waiting, still reading and unreadable apart', async () => {
-		let settle: (rows: NotificationRow[]) => void = () => {};
-		mocks.notificationsList.mockImplementation(() => new Promise((r) => (settle = r)));
+		const settle: ((rows: NotificationRow[]) => void)[] = [];
+		mocks.notificationsList.mockImplementation(() => new Promise((r) => settle.push(r)));
 		mount();
 		expect(button().textContent).toBe('Checking…');
-		await act(async () => settle([]));
+		await act(async () => {
+			for (const answer of settle) answer([]);
+		});
 		await waitFor(() => expect(button().textContent).toBe('Nothing waiting'));
 		cleanup();
 		mocks.notificationsList.mockRejectedValue(new Error('database is locked'));
@@ -360,7 +362,7 @@ describe('a request to spend more', () => {
 	});
 
 	it('is answered with an amount, and leaves the list', async () => {
-		const user = await open();
+		const user = await open('1 needs you');
 		expect(rowEl(14).textContent).toContain('@nightly reached its $25 limit');
 		expect(within(rowEl(14)).queryByRole('button', { name: 'Allow once' })).toBeNull();
 		const box = within(rowEl(14)).getByLabelText('More this month, in dollars');
@@ -373,7 +375,7 @@ describe('a request to spend more', () => {
 	});
 
 	it('has no one-key answer', async () => {
-		const user = await open();
+		const user = await open('1 needs you');
 		act(() => rowEl(14).focus());
 		await user.keyboard('ad');
 		expect(mocks.spendingAnswer).not.toHaveBeenCalled();
@@ -382,10 +384,21 @@ describe('a request to spend more', () => {
 
 	it('leads to the page, and isn’t offered to someone who can’t answer', async () => {
 		served = [{ ...SPEND, can_decide: false } as NotificationRow];
-		const user = await open();
+		const user = await open('1 needs you');
 		expect(within(rowEl(14)).queryByRole('button', { name: /Allow|Keep it/ })).toBeNull();
 		await user.click(within(rowEl(14)).getByRole('button', { name: 'See spending' }));
 		expect(mocks.navigateFocused).toHaveBeenCalledWith('/settings/spending');
+	});
+
+	it('is listed when its kind is muted', async () => {
+		const muted = row({ id: 15, kind: 'system', title: 'No network' });
+		mocks.notificationsList.mockImplementation(
+			async (o: { needsYou?: boolean; includeMuted?: boolean }) =>
+				o.needsYou && o.includeMuted ? [SPEND, muted] : []
+		);
+		await open('1 needs you');
+		expect(rowEl(14).textContent).toContain('@nightly reached its $25 limit');
+		expect(rowEl(15)).toBeNull();
 	});
 });
 
