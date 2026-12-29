@@ -337,8 +337,12 @@ export function NeedsYouPanel({ onClose }: { onClose: (restoreFocus: boolean) =>
 				{rows.length > 0 && (
 					<>
 						<KeyHint keys="↑ ↓" does="Move" />
-						<KeyHint keys="A" does="Allow" />
-						<KeyHint keys="D" does="Deny" />
+						{rows.some((r) => buttonsFor(r).some((b) => b.id === 'allow')) && (
+							<>
+								<KeyHint keys="A" does="Allow" />
+								<KeyHint keys="D" does="Deny" />
+							</>
+						)}
 						<KeyHint keys="↵" does="Open" />
 					</>
 				)}

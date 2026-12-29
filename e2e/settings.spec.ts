@@ -803,8 +803,19 @@ test('spending: a limit is changed in place, and a request answered with an amou
 	await page.screenshot({ path: shotPath(testInfo, 'spending-desktop.png') });
 
 	await line.getByRole('button', { name: 'Change the limit for @lead' }).press('Enter');
-	await line.getByRole('radio', { name: 'Own amount' }).check();
+	await line.getByText('Own amount').click();
 	await line.getByLabel('Dollars a month').fill('40');
+	// Only the settings scroll: a hidden radio button outside that part would
+	// drag the whole pane up when it takes focus.
+	const dragged = await line.evaluate((el) => {
+		const moved: string[] = [];
+		for (let up = el.parentElement; up; up = up.parentElement) {
+			const scrolls = /auto|scroll/.test(getComputedStyle(up).overflowY);
+			if (!scrolls && up.scrollTop > 0) moved.push(up.className);
+		}
+		return moved;
+	});
+	expect(dragged).toEqual([]);
 	await page.screenshot({ path: shotPath(testInfo, 'spending-limit-desktop.png') });
 	await line.getByLabel('Dollars a month').press('Enter');
 	await expect(line.getByLabel('Dollars a month')).toHaveCount(0);
@@ -816,6 +827,8 @@ test('spending: a limit is changed in place, and a request answered with an amou
 	await request.getByLabel('More this month, in dollars').fill('12.50');
 	await request.getByRole('button', { name: 'Allow $12.50 more this month' }).click();
 	await expect(request).toContainText('Allowed $12.50 more this month');
+	await page.getByRole('heading', { name: 'How far to trust this' }).scrollIntoViewIfNeeded();
+	await page.screenshot({ path: shotPath(testInfo, 'spending-end-desktop.png') });
 	expect(await calls(page, 'spending_answer')).toEqual([
 		{ request_id: 'sp-1', decision: { kind: 'allow', extra_usd: 12.5 } },
 	]);
@@ -832,6 +845,9 @@ test('spending: nothing runs off the side at phone width', async ({ page }, test
 	await page.screenshot({ path: shotPath(testInfo, 'spending-phone.png') });
 	await line.scrollIntoViewIfNeeded();
 	await page.screenshot({ path: shotPath(testInfo, 'spending-phone-lines.png') });
+	await line.getByRole('button', { name: 'Change the limit for @nightly' }).press('Enter');
+	await line.getByText('Own amount').click();
+	await page.screenshot({ path: shotPath(testInfo, 'spending-phone-limit.png') });
 	const wide = await page
 		.locator('[data-spending]')
 		.evaluate((el) => el.scrollWidth - el.clientWidth);

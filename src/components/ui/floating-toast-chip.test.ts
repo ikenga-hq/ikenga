@@ -37,6 +37,11 @@ describe('isToastWorthy', () => {
 		);
 	});
 
+	it('toasts a request to spend more even when its kind is muted', () => {
+		const action = { kind: 'spending.decide', requestId: 'sp-1', limitUsd: 25 } as never;
+		expect(isToastWorthy(ev({ muted: true, notification: { ...ROW, action } }))).toBe(true);
+	});
+
 	it('does not toast muted kinds, read-state changes or row-less events', () => {
 		expect(isToastWorthy(ev({ muted: true }))).toBe(false);
 		expect(isToastWorthy(ev({ reason: 'read', notification: null }))).toBe(false);
