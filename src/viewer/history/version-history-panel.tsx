@@ -20,7 +20,6 @@ import {
 	changesLastBy,
 	changesVersion,
 	type FileHistory,
-	fsRead,
 	type SavedCopy,
 	type VersionContents,
 } from '@/lib/tauri-cmd';
@@ -28,9 +27,9 @@ import { dayAndTime, sizeText } from '@/lib/work-lists/words';
 import { Empty, Lines, SmallButton } from '@/shell/changes/bits';
 import { Failed, Reading } from '@/shell/changes/detail';
 import { useWho } from '@/shell/changes/use-changes';
-import { decodeForEdit, MAX_EDITABLE_BYTES, NO_FILE } from '@/viewer/editing/text-document';
 import '@/shell/changes/changes.css';
 import { compare } from './compare';
+import { NOTHING, type OnDisk, onDisk } from './disk';
 import { useFileProject } from './file-project';
 import { type Told, ToldNotice, VersionActs } from './put-version';
 import { authorsOf, type HistoryRow, notText, rowsOf } from './versions';
@@ -402,36 +401,6 @@ function Versions({
 			{children}
 		</div>
 	);
-}
-
-const NOTHING: VersionContents = { kind: 'nothing' };
-
-interface OnDisk {
-	contents: VersionContents;
-	/** To write over that and nothing else. */
-	print: string | null;
-}
-
-/** What is on disk now, told like any other version. */
-async function onDisk(path: string): Promise<OnDisk> {
-	let bytes: Uint8Array;
-	let print: string | undefined;
-	try {
-		({ bytes, print } = await fsRead(path));
-	} catch (e) {
-		const why = e instanceof Error ? e.message : String(e);
-		if (/not found|no such file|os error [23]\b/i.test(why)) {
-			return { contents: NOTHING, print: NO_FILE };
-		}
-		throw e;
-	}
-	const text = decodeForEdit(bytes);
-	return {
-		contents: text.ok
-			? { kind: 'text', text: text.text }
-			: { kind: bytes.length > MAX_EDITABLE_BYTES ? 'large' : 'binary', size: bytes.length },
-		print: print ?? null,
-	};
 }
 
 const textOf = (c: VersionContents) => (c.kind === 'text' ? c.text.replace(/\r\n/g, '\n') : '');

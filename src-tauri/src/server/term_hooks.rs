@@ -958,6 +958,12 @@ async fn statusline_event(
     state.term_hooks.store_snapshot(&terminal, &snapshot);
     state.events.publish(Topic::StatuslineSnapshot, &snapshot);
     spending::on_statusline(state.pa_db.clone(), &terminal, &snapshot);
+    if let Some(db) = state.pa_db.clone() {
+        tokio::spawn(async move {
+            let usd = snapshot["cost"]["total_cost_usd"].as_f64();
+            super::shared::session_costs::hear(&db, snapshot["session_id"].as_str(), usd).await;
+        });
+    }
     // The statusline command's stdout IS the status text claude draws, so
     // answer with nothing (the desktop's `{"status":"ok"}` shows up there).
     Response::builder()
