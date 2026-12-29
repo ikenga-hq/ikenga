@@ -46,6 +46,8 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         claude::session_replay_page,
         claude::past_sessions_look_in_wsl,
         claude::past_sessions_page,
+        claude::past_sessions_wsl,
+        claude::past_session_touched,
         claude::session_replay_after,
         claude::session_replay_cost,
         claude::session_replay_step,

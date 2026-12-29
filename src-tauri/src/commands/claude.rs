@@ -148,11 +148,28 @@ pub async fn past_sessions_page(
     past::page(&db, &root, Some(&cache.cache_dir()), list, from.unwrap_or(0)).await
 }
 
-/// Look for sessions in the WSL distributions that run, or in all of them if `wake`. What is found
-/// is in the next list.
+/// The WSL distributions there are, and which of them run. This starts none.
 #[tauri::command]
-pub async fn past_sessions_look_in_wsl(db: Db<'_>, wake: bool) -> Result<past::wsl::Look, String> {
-    past::wsl::look(&db, wake).await
+pub async fn past_sessions_wsl() -> Result<past::wsl::Distros, String> {
+    Ok(past::wsl::distros().await)
+}
+
+/// Look for sessions in one of them, which starts it if it doesn't run. `true`: another list is
+/// to be had now.
+#[tauri::command]
+pub async fn past_sessions_look_in_wsl(db: Db<'_>, distro: String) -> Result<bool, String> {
+    past::wsl::look(&db, &distro).await
+}
+
+/// When something was last written to a session's record, in ms.
+#[tauri::command]
+pub async fn past_session_touched(
+    db: Db<'_>,
+    session_id: String,
+    wsl: Option<InWsl>,
+) -> Result<Option<i64>, String> {
+    let root = projects_root().ok_or("your home folder isn't known")?;
+    past::touched(&db, &root, &session_id, wsl).await
 }
 
 /// On a thread of its own: a record can be hundreds of megabytes, and WSL may have to start.

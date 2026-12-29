@@ -158,6 +158,8 @@ commands.allow = [
   "session_replay_page",
   "past_sessions_look_in_wsl",
   "past_sessions_page",
+  "past_sessions_wsl",
+  "past_session_touched",
   "session_replay_after",
   "session_replay_cost",
   "session_replay_step",

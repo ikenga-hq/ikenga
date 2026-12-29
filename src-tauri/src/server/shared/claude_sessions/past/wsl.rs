@@ -51,39 +51,35 @@ while IFS= read -r f; do
 done
 "#;
 
+/// The distributions there are. Asking for them starts none.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Look {
-    /// Something in the list is another now.
-    pub changed: bool,
-    /// Those that weren't looked into, as they don't run.
+pub struct Distros {
+    pub running: Vec<String>,
     pub asleep: Vec<String>,
-    /// Those where it didn't work.
-    pub failed: Vec<String>,
 }
 
-/// Look into the distributions that run, or into all of them if `wake`.
-pub async fn look(db: &PaDb, wake: bool) -> Result<Look, String> {
-    let mut out = Look::default();
+/// No WSL is none.
+pub async fn distros() -> Distros {
     let Ok(way) = Way::windows() else {
-        return Ok(out);
+        return Distros::default();
     };
     let all = names(&way, &["-l", "-q"]).await;
-    let running = names(&way, &["-l", "--running", "-q"]).await;
-    for distro in all.into_iter().filter(|d| valid_distro_name(d)) {
-        if !wake && !running.contains(&distro) {
-            out.asleep.push(distro);
-            continue;
-        }
-        match look_in(db, &way, &distro).await {
-            Ok(changed) => out.changed |= changed,
-            Err(e) => {
-                tracing::warn!(target: "ikenga::wsl", "past sessions in {distro}: {e}");
-                out.failed.push(distro);
-            }
-        }
+    let on = names(&way, &["-l", "--running", "-q"]).await;
+    let all = all.into_iter().filter(|d| valid_distro_name(d));
+    let (running, asleep) = all.partition(|d| on.contains(d));
+    Distros { running, asleep }
+}
+
+/// Look into one, which starts it if it doesn't run. Whether something in the list is another now.
+pub async fn look(db: &PaDb, distro: &str) -> Result<bool, String> {
+    if !valid_distro_name(distro) {
+        return Err("This isn't the name of a WSL distribution.".into());
     }
-    Ok(out)
+    let way = Way::windows().map_err(|not| not.to_string())?;
+    look_in(db, &way, distro).await.map_err(|e| {
+        tracing::warn!(target: "ikenga::wsl", "past sessions in {distro}: {e}");
+        e
+    })
 }
 
 /// None running is an error to `wsl.exe`, with a sentence for a person. That isn't a name.

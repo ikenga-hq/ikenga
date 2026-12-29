@@ -200,3 +200,20 @@ async fn the_program_gives_out_nothing_else() {
         .unwrap();
     assert_eq!(inside.line(limit).await.unwrap().unwrap(), "3 0");
 }
+
+#[tokio::test]
+#[ignore = "measures"]
+async fn measured() {
+    let w = Wsl::new().unwrap();
+    let filler = json!({ "type": "attachment", "x": "y".repeat(2_000) }).to_string() + "\n";
+    let text = lines(&[wrote("A first message", "x")]) + &filler.repeat(400);
+    for i in 0..2_000 {
+        let id = format!("{i:08}-2222-4333-8444-555555555555");
+        w.record(&format!("-home-ada-{}", i % 60), &id, &text);
+    }
+    for round in ["first time", "again"] {
+        let began = std::time::Instant::now();
+        w.look().await;
+        println!("2,000 in WSL, {round}: {:?}", began.elapsed());
+    }
+}

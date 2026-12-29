@@ -405,9 +405,24 @@ pub(super) async fn past_sessions_page(state: &AppState, args: &Value) -> RpcRes
     respond("past_sessions_page", r)
 }
 
-/// This server starts nothing in WSL for a page, so there it finds nothing.
-pub(super) async fn past_sessions_look_in_wsl() -> RpcResponse {
-    RpcResponse::success(past::wsl::Look::default())
+pub(super) async fn past_session_touched(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let session_id: String = targ(args, &["sessionId", "session_id"])?;
+        not_in_wsl(args)?;
+        let db = state.pa_db.as_deref().ok_or("no database")?;
+        past::touched(db, &projects_root(state)?, &session_id, None).await
+    }
+    .await;
+    respond("past_session_touched", r)
+}
+
+/// This server starts nothing in WSL for a page, so there is none for it.
+pub(super) fn past_sessions_wsl() -> RpcResponse {
+    RpcResponse::success(past::wsl::Distros::default())
+}
+
+pub(super) fn past_sessions_look_in_wsl() -> RpcResponse {
+    RpcResponse::error("WSL is only looked into in the app on that computer.".to_string())
 }
 
 /// This server starts nothing in WSL for a page, whoever's it is.

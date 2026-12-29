@@ -3,7 +3,12 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { type PastSession, pastSessionsLookInWsl, pastSessionsPage } from '@/lib/tauri-cmd';
+import {
+	type PastSession,
+	pastSessionsLookInWsl,
+	pastSessionsPage,
+	pastSessionsWsl,
+} from '@/lib/tauri-cmd';
 import { errorText } from '@/shell/settings/section';
 
 export interface PastList {
@@ -15,7 +20,8 @@ export interface PastList {
 	/** Distributions that don't run, so nobody looked. */
 	asleep: readonly string[];
 	failed: readonly string[];
-	looking: boolean;
+	/** The distribution that is being looked into. */
+	looking: string | null;
 	/** Look in those too, which starts them. */
 	wake: () => void;
 	retry: () => void;
@@ -35,7 +41,12 @@ export function usePast(): PastList {
 		keptDays: 30,
 		error: null,
 	});
-	const [wsl, setWsl] = useState({ asleep: [] as string[], failed: [] as string[], looking: true });
+	const [wsl, setWsl] = useState<Pick<PastList, 'asleep' | 'failed' | 'looking'>>({
+		asleep: [],
+		failed: [],
+		looking: null,
+	});
+	const over = useRef(false);
 	/** Another reading makes the one before it nothing. */
 	const turn = useRef(0);
 
@@ -70,23 +81,39 @@ export function usePast(): PastList {
 	}, []);
 
 	const look = useCallback(
-		async (wake: boolean) => {
-			setWsl((s) => ({ ...s, looking: true }));
-			try {
-				const { changed, asleep, failed } = await pastSessionsLookInWsl(wake);
-				setWsl({ asleep, failed, looking: false });
-				if (changed) void read(true);
-			} catch {
-				setWsl((s) => ({ ...s, looking: false }));
+		async (distros: readonly string[]) => {
+			for (const looking of distros) {
+				if (over.current) return;
+				setWsl((s) => ({
+					...s,
+					looking,
+					failed: s.failed.filter((d) => d !== looking),
+				}));
+				try {
+					const changed = await pastSessionsLookInWsl(looking);
+					setWsl((s) => ({ ...s, asleep: s.asleep.filter((d) => d !== looking) }));
+					if (changed && !over.current) await read(true);
+				} catch {
+					setWsl((s) => ({ ...s, failed: [...s.failed, looking] }));
+				}
 			}
+			setWsl((s) => ({ ...s, looking: null }));
 		},
 		[read]
 	);
 
 	useEffect(() => {
+		over.current = false;
 		void read(false);
-		void look(false);
+		void pastSessionsWsl()
+			.then(({ running, asleep }) => {
+				setWsl((s) => ({ ...s, asleep }));
+				return look(running);
+			})
+			// No WSL here, or it doesn't say.
+			.catch(() => {});
 		return () => {
+			over.current = true;
 			turn.current += 1;
 		};
 	}, [read, look]);
@@ -94,7 +121,7 @@ export function usePast(): PastList {
 	return {
 		...state,
 		...wsl,
-		wake: () => void look(true),
+		wake: () => void look([...new Set([...wsl.asleep, ...wsl.failed])]),
 		retry: () => void read(false),
 	};
 }

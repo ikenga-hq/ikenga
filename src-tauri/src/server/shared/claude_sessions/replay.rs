@@ -930,6 +930,17 @@ fn set_elsewhere(root: &Path, config: Option<std::ffi::OsString>) -> bool {
         .is_some_and(|c| Some(Path::new(&c)) != root.parent())
 }
 
+/// When something was last written to the record. `None`: there is none.
+pub(super) fn written_at(
+    root: &Path,
+    session_id: &str,
+) -> Result<Option<std::time::SystemTime>, String> {
+    Ok(match find(root, session_id)? {
+        Found::At(path) => std::fs::metadata(path).and_then(|m| m.modified()).ok(),
+        _ => None,
+    })
+}
+
 /// What there is to see in one line of a record.
 pub(super) fn seen_in(line: &[u8]) -> impl Iterator<Item = What> {
     let all = line_of(line).map(|l| entries(&l, 0)).unwrap_or_default();

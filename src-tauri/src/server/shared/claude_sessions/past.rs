@@ -357,6 +357,30 @@ pub async fn hear(db: &PaDb, at: InWsl, session: &str, folder: Option<&str>, eve
     }
 }
 
+/// When something was last written to a session's record. In WSL that is what was last seen or
+/// heard of it: nobody looks for this, and nothing is started.
+pub async fn touched(
+    db: &PaDb,
+    root: &Path,
+    session: &str,
+    wsl: Option<InWsl>,
+) -> Result<Option<i64>, String> {
+    let Some(at) = wsl else {
+        let (root, session) = (root.to_path_buf(), session.to_string());
+        let read = move || replay::written_at(&root, &session).map(|t| t.map(ms_of));
+        return tokio::task::spawn_blocking(read)
+            .await
+            .map_err(|e| e.to_string())?;
+    };
+    let pool = db.ensure_pool().await.map_err(|e| e.to_string())?;
+    sqlx::query_scalar("SELECT seen_at FROM past_sessions WHERE place = ? AND path = ?")
+        .bind(place_in(at.distro.as_deref()))
+        .bind(at.record)
+        .fetch_optional(&pool)
+        .await
+        .map_err(|e| format!("past sessions: {e}"))
+}
+
 // ─── the list ────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -373,6 +397,8 @@ pub struct Past {
     pub away: bool,
     pub began: Option<String>,
     pub ended: Option<String>,
+    /// ms: when something was last written to the record, as far as that is known.
+    pub touched: Option<i64>,
     pub model: Option<String>,
     pub cost: Option<f64>,
     pub wsl: Option<InWsl>,
@@ -591,6 +617,7 @@ impl List {
                 let at = chrono::DateTime::from_timestamp_millis(f.mtime?)?;
                 Some(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
             }),
+            touched: f.mtime,
             model: e.model.clone(),
             cost: cost.filter(|c| *c > 0.0),
             wsl,

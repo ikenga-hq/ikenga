@@ -259,6 +259,8 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("session_replay_page", req!(owner[Sessions])),
     ("past_sessions_look_in_wsl", req!(owner[Sessions])),
     ("past_sessions_page", req!(owner[Sessions])),
+    ("past_sessions_wsl", req!(owner[Sessions])),
+    ("past_session_touched", req!(owner[Sessions])),
     ("session_replay_after", req!(owner[Sessions])),
     ("session_replay_cost", req!(owner[Sessions])),
     ("session_replay_step", req!(owner[Sessions])),

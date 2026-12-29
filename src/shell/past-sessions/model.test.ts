@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { PastSession } from '@/lib/tauri-cmd';
+import type { TerminalTab } from '@/terminal/session-store';
 
 import {
 	dayWords,
@@ -11,7 +12,7 @@ import {
 	newestFirst,
 	shortFolder,
 } from './model';
-import { whyNot } from './resume';
+import { maybeElsewhere, whyNot } from './resume';
 
 const record = (over: Partial<PastSession> = {}): PastSession => ({
 	session: 's1',
@@ -21,6 +22,7 @@ const record = (over: Partial<PastSession> = {}): PastSession => ({
 	away: false,
 	began: '2026-12-29T10:00:00Z',
 	ended: '2026-12-29T11:05:00Z',
+	touched: null,
 	model: null,
 	cost: null,
 	wsl: null,
@@ -61,7 +63,18 @@ describe('a past session', () => {
 		expect(longWords(item({ began: null }))).toBe('');
 	});
 
-	it('can’t be gone on with everywhere', () => {
+	it('may still be open where Ikenga hears nothing', () => {
+		const now = 1_000_000_000;
+		const of = (touched: number | null, tabs: object[] = []) =>
+			maybeElsewhere({ session: 's1', touched }, tabs as TerminalTab[], now);
+		expect(of(now - 60_000)).toBe(true);
+		expect(of(now - 11 * 60_000)).toBe(false);
+		expect(of(null)).toBe(false);
+		expect(of(now - 60_000, [{ lastClaudeSessionId: 's1', closed: true }])).toBe(false);
+		expect(of(now - 60_000, [{ lastClaudeSessionId: 's2' }])).toBe(true);
+	});
+
+	it('can’t be resumed everywhere', () => {
 		const no = (over: Partial<PastSession>) => whyNot(item(over), record(over));
 		expect(no({})).toBeNull();
 		expect(no({ there: null, wsl })).toBeNull();

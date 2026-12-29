@@ -1,5 +1,5 @@
 // Every past session: those Claude Code keeps a record of, whoever began them, and Ikenga's own
-// conversations. One can be looked at step by step and gone on with. Nothing is deleted here, and
+// conversations. One can be looked at step by step and resumed. Nothing is deleted here, and
 // nothing is kept longer than it would be.
 
 import { useQuery } from '@tanstack/react-query';
@@ -14,9 +14,10 @@ import { usePaneStore } from '@/lib/panes/pane-store';
 import { queryKeys } from '@/lib/query-keys';
 import { formatClock } from '@/lib/relative-time';
 import { useShellStore } from '@/lib/shell/shell-store';
-import { sessionList } from '@/lib/tauri-cmd';
+import { type PastSession, sessionList } from '@/lib/tauri-cmd';
 import { currentShare } from '@/lib/transport';
 import { loadHome } from '@/lib/home';
+import { AskDialog } from '@/shell/changes/ask-dialog';
 import { Empty, Notice, SmallButton } from '@/shell/changes/bits';
 import { openConversation, openFileBeside } from '@/shell/conversations/open';
 import {
@@ -37,7 +38,14 @@ import {
 	longWords,
 	newestFirst,
 } from './model';
-import { goOnWith, isOpen, tabsBySession, whyNot } from './resume';
+import {
+	isMaybeElsewhere,
+	isOpen,
+	maybeElsewhere,
+	resumePast,
+	tabsBySession,
+	whyNot,
+} from './resume';
 import { usePlace } from './store';
 import { usePast } from './use-past';
 
@@ -55,7 +63,34 @@ export function PastSessions() {
 	return <All />;
 }
 
+/** A person's word before two of Claude could write to one record. */
+function useResume() {
+	const [ask, setAsk] = useState<{ item: Item; record: PastSession } | null>(null);
+	const resume = async (item: Item, record: PastSession) => {
+		if (await isMaybeElsewhere(record)) setAsk({ item, record });
+		else resumePast(item, record);
+	};
+	const dialog = (
+		<AskDialog
+			title={ask ? 'This session may still be open somewhere else' : null}
+			act="Resume anyway"
+			onCancel={() => setAsk(null)}
+			onAct={() => {
+				if (ask) resumePast(ask.item, ask.record);
+				setAsk(null);
+			}}
+		>
+			<p className="m-0">
+				Claude wrote to it a few minutes ago, and not in a terminal of Ikenga’s. Close it there
+				first: two at once would mix up what was said.
+			</p>
+		</AskDialog>
+	);
+	return { resume, dialog };
+}
+
 function All() {
+	const { resume, dialog } = useResume();
 	const past = usePast();
 	const enabled = useConversationsEnabled();
 	const conversations = useQuery({
@@ -121,17 +156,20 @@ function All() {
 		}
 		const { record } = of;
 		return (
-			<Replay
-				sessionId={record.session}
-				name={picked.name}
-				cwd={record.folder}
-				live={isOpen(open.get(record.session))}
-				wsl={record.wsl}
-				unsure={false}
-				back={back}
-				onResume={whyNot(picked, record) === null ? () => goOnWith(picked, record) : undefined}
-				onOpenFile={onOpenFile}
-			/>
+			<>
+				<Replay
+					sessionId={record.session}
+					name={picked.name}
+					cwd={record.folder}
+					live={isOpen(open.get(record.session))}
+					wsl={record.wsl}
+					unsure={false}
+					back={back}
+					onResume={whyNot(picked, record) === null ? () => void resume(picked, record) : undefined}
+					onOpenFile={onOpenFile}
+				/>
+				{dialog}
+			</>
 		);
 	}
 
@@ -193,7 +231,7 @@ function All() {
 				</div>
 			)}
 			{shown.length > 0 ? (
-				<List items={shown} open={open} mayOpen={enabled} />
+				<List items={shown} open={open} mayOpen={enabled} onResume={resume} />
 			) : reading ? (
 				<div className="flex-1" />
 			) : text.trim() ? (
@@ -219,6 +257,7 @@ function All() {
 				</span>
 				<Wsl {...past} />
 			</footer>
+			{dialog}
 		</section>
 	);
 }
@@ -232,17 +271,17 @@ function Wsl({
 	const names = (all: readonly string[]) => all.join(', ');
 	return (
 		<>
+			{looking !== null && <span role="status">Looking in {looking}…</span>}
 			{asleep.length > 0 && (
 				<span className="ml-auto flex flex-wrap items-center gap-2">
-					{looking
-						? 'Looking in WSL. It takes a moment to start.'
-						: `${names(asleep)} ${asleep.length === 1 ? 'isn’t' : 'aren’t'} running, so there can be more.`}
-					<SmallButton disabled={looking} onClick={wake}>
+					{looking === null &&
+						`${names(asleep)} ${asleep.length === 1 ? 'isn’t' : 'aren’t'} running, so there can be more.`}
+					<SmallButton disabled={looking !== null} onClick={wake}>
 						Look in WSL too
 					</SmallButton>
 				</span>
 			)}
-			{failed.length > 0 && !looking && (
+			{failed.length > 0 && looking === null && (
 				<span role="alert" className="flex items-center gap-2">
 					Couldn’t look in {names(failed)}.<SmallButton onClick={wake}>Try again</SmallButton>
 				</span>
@@ -255,12 +294,16 @@ function List({
 	items,
 	open,
 	mayOpen,
+	onResume,
 }: {
 	items: readonly Item[];
 	open: ReturnType<typeof tabsBySession>;
 	/** Conversations are switched on. */
 	mayOpen: boolean;
+	onResume: (item: Item, record: PastSession) => void;
 }) {
+	const tabs = useTerminalStore((s) => s.tabs);
+	const now = Date.now();
 	const { top, key, set } = usePlace();
 	const box = useRef<HTMLDivElement>(null);
 	const [height, setHeight] = useState(600);
@@ -347,6 +390,8 @@ function List({
 							last={l.item.key === key}
 							tab={open.get(l.item.key)}
 							mayOpen={mayOpen}
+							elsewhere={'record' in l.item.of && maybeElsewhere(l.item.of.record, tabs, now)}
+							onResume={onResume}
 							onMove={(to) =>
 								move(
 									l.n,
@@ -383,6 +428,8 @@ function Row({
 	last,
 	tab,
 	mayOpen,
+	elsewhere,
+	onResume,
 	onMove,
 }: {
 	item: Item;
@@ -393,6 +440,9 @@ function Row({
 	last: boolean;
 	tab: ReturnType<ReturnType<typeof tabsBySession>['get']>;
 	mayOpen: boolean;
+	/** Claude may be in it in another program. */
+	elsewhere: boolean;
+	onResume: (item: Item, record: PastSession) => void;
 	onMove: (to: (typeof MOVES)[number]) => void;
 }) {
 	const set = usePlace((s) => s.set);
@@ -402,15 +452,18 @@ function Row({
 	const no = record && !running ? whyNot(item, record) : null;
 	const go = () => {
 		set({ key: item.key });
-		if (record) goOnWith(item, record);
+		if (record && running) resumePast(item, record);
+		else if (record) onResume(item, record);
 		else if (conversation) openConversation(conversation.id);
 	};
+	const act = running ? 'Go to its tab' : record ? 'Resume' : 'Open';
 	const about = [
 		item.folder,
 		item.wsl !== null && (item.wsl ? `WSL, ${item.wsl}` : 'WSL'),
 		longWords(item),
 		conversation?.archived_at != null && 'archived',
 		record?.there === false && 'folder is gone',
+		elsewhere && 'maybe still open elsewhere',
 	].filter(Boolean);
 	const cost = item.cost === null ? '' : money(item.cost);
 	return (
@@ -459,12 +512,8 @@ function Row({
 			{/* As wide on every row, so that the times are one below the other. */}
 			<span className="hidden w-[7.5rem] shrink-0 justify-end @min-[34rem]/past:flex">
 				{(record ? no === null : mayOpen) && (
-					<SmallButton
-						quiet
-						onClick={go}
-						aria-label={`${running ? 'Go to its tab' : 'Go on with it'}: ${item.name}`}
-					>
-						{running ? 'Go to its tab' : 'Go on with it'}
+					<SmallButton quiet onClick={go} aria-label={`${act}: ${item.name}`}>
+						{act}
 					</SmallButton>
 				)}
 			</span>

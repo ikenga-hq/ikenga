@@ -23,6 +23,7 @@ const past = (n: number, name: string | null, hours: number, over: object = {}) 
 	away: false,
 	began: ago(hours + 1.1),
 	ended: ago(hours),
+	touched: Date.now() - hours * 3_600_000,
 	model: 'claude-opus-5-6',
 	cost: 1.12,
 	wsl: null,
@@ -93,7 +94,9 @@ const saved = (more: MockResponses = {}): MockResponses => ({
 	},
 	session_list: { __byArg: { key: 'archived', values: { true: [conversation] }, fallback: [] } },
 	past_sessions_page: list(ROWS),
-	past_sessions_look_in_wsl: { changed: false, asleep: [], failed: [] },
+	past_sessions_wsl: { running: [], asleep: [] },
+	past_sessions_look_in_wsl: false,
+	past_session_touched: null,
 	session_replay_page: {
 		status: 'ok',
 		entries: [
@@ -186,15 +189,13 @@ test('one in WSL is asked for in WSL', async ({ page }) => {
 	expect(asked?.args.wsl).toEqual(inWsl(4));
 });
 
-test('going on with one starts Claude in its folder, and only on a click', async ({ page }) => {
+test('resuming one starts Claude in its folder, and only on a click', async ({ page }) => {
 	const past = await open(page, saved());
 	// Its folder is gone: there is no button.
 	await expect(past.getByText('folder is gone')).toBeVisible();
-	await expect(past.getByRole('button', { name: 'Go on with it: Try the new build' })).toHaveCount(
-		0
-	);
+	await expect(past.getByRole('button', { name: 'Resume: Try the new build' })).toHaveCount(0);
 	expect(await cmds(page)).not.toContain('pty_spawn');
-	await past.getByRole('button', { name: /^Go on with it: Fix the rounding/ }).click();
+	await past.getByRole('button', { name: /^Resume: Fix the rounding/ }).click();
 	await expect.poll(async () => (await cmds(page)).includes('pty_spawn')).toBe(true);
 	const spawn = (await invokedCommands(page)).find((c) => c.cmd === 'pty_spawn');
 	const args = JSON.stringify(spawn?.args);
@@ -202,29 +203,39 @@ test('going on with one starts Claude in its folder, and only on a click', async
 	expect(args).toContain(`${ROOT}/apps/site`);
 });
 
+test('one that may be open in another program is asked about first', async ({ page }, info) => {
+	const past = await open(page, saved({ past_session_touched: Date.now() - 60_000 }));
+	await expect(past.getByText('maybe still open elsewhere')).toHaveCount(1);
+	const resume = past.getByRole('button', { name: /^Resume: Fix the rounding/ });
+	// It was quiet when the list was read, and isn't now.
+	await resume.click();
+	const ask = page.getByRole('dialog', { name: 'This session may still be open somewhere else' });
+	await expect(ask.getByRole('button', { name: 'Cancel' })).toBeFocused();
+	await shot(page, info, 'past-ask-dark.png');
+	await ask.getByRole('button', { name: 'Cancel' }).click();
+	expect(await cmds(page)).not.toContain('pty_spawn');
+	await resume.click();
+	await ask.getByRole('button', { name: 'Resume anyway' }).click();
+	await expect.poll(async () => (await cmds(page)).includes('pty_spawn')).toBe(true);
+});
+
 test('what is in WSL is looked for where it runs, and elsewhere only when asked', async ({
 	page,
 }, info) => {
-	const sleeping = { changed: false, asleep: ['Ubuntu'], failed: [] };
-	const past = await open(
-		page,
-		saved({ past_sessions_page: list(ROWS.slice(0, 3)), past_sessions_look_in_wsl: sleeping })
-	);
+	const some = { past_sessions_page: list(ROWS.slice(0, 3)) };
+	const distros = { running: ['Debian'], asleep: ['Ubuntu'] };
+	const past = await open(page, saved({ ...some, past_sessions_wsl: distros }));
 	await past.getByRole('tab', { name: 'All projects' }).click();
 	await expect(rowsOf(past)).toHaveCount(4);
 	await expect(past.getByText('Ubuntu isn’t running, so there can be more.')).toBeVisible();
 	await shot(page, info, 'past-wsl-dark.png');
 	await setMockResponse(page, 'past_sessions_page', list(ROWS));
-	await setMockResponse(page, 'past_sessions_look_in_wsl', {
-		changed: true,
-		asleep: [],
-		failed: [],
-	});
+	await setMockResponse(page, 'past_sessions_look_in_wsl', true);
 	await past.getByRole('button', { name: 'Look in WSL too' }).click();
 	await expect(rowsOf(past)).toHaveCount(7);
 	await expect(past.getByRole('button', { name: 'Look in WSL too' })).toHaveCount(0);
 	const looks = (await invokedCommands(page)).filter((c) => c.cmd === 'past_sessions_look_in_wsl');
-	expect(looks.map((c) => c.args.wake)).toEqual([false, true]);
+	expect(looks.map((c) => c.args.distro)).toEqual(['Debian', 'Ubuntu']);
 });
 
 test('five thousand come in pieces and stay quick', async ({ page }) => {

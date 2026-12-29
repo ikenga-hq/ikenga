@@ -6352,6 +6352,8 @@ export interface PastSession {
 	away: boolean;
 	began: string | null;
 	ended: string | null;
+	/** ms: when something was last written to the record, as far as that is known. */
+	touched: number | null;
 	model: string | null;
 	cost: number | null;
 	wsl: ReplayInWsl | null;
@@ -6371,17 +6373,19 @@ export interface PastSessionsPage {
 export const pastSessionsPage = (list: number | null, from: number) =>
 	invoke<PastSessionsPage>('past_sessions_page', { list, from });
 
-export interface PastSessionsLook {
-	/** Something in the list is another now. */
-	changed: boolean;
-	/** The distributions that weren't looked into, as they don't run. */
-	asleep: string[];
-	failed: string[];
-}
+/** The WSL distributions there are. Asking starts none. */
+export const pastSessionsWsl = () =>
+	invoke<{ running: string[]; asleep: string[] }>('past_sessions_wsl');
 
-/** Look for sessions in the WSL distributions that run. `wake`: in all of them, which starts them. */
-export const pastSessionsLookInWsl = (wake: boolean) =>
-	invoke<PastSessionsLook>('past_sessions_look_in_wsl', { wake });
+/** Look for sessions in one of them, which starts it if it doesn't run. `true`: the list is another
+ *  now. */
+export const pastSessionsLookInWsl = (distro: string) =>
+	invoke<boolean>('past_sessions_look_in_wsl', { distro });
+
+/** When something was last written to a session's record, in ms. In WSL what was last heard of it:
+ *  this starts nothing. */
+export const pastSessionTouched = (sessionId: string, wsl: ReplayInWsl | null) =>
+	invoke<number | null>('past_session_touched', { sessionId, wsl });
 
 /** The same for a conversation, from Ikenga's own log. */
 export const conversationReplayPage = (sessionId: string, from: number) =>

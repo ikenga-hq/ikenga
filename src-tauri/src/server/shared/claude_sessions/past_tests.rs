@@ -330,6 +330,40 @@ async fn no_link_is_followed() {
     assert!(h.all().await.rows.is_empty());
 }
 
+#[tokio::test]
+async fn when_a_record_was_last_written_to() {
+    let h = Home::new();
+    h.record("-home-ada-site", ONE, &lines(&[wrote("x", "y")]), 5);
+    let listed = h.all().await.rows[0].touched.unwrap();
+    let age = now_ms() - listed;
+    assert!((4 * 60_000..7 * 60_000).contains(&age), "{age}");
+    // Somebody writes to it after it was listed.
+    h.record(
+        "-home-ada-site",
+        ONE,
+        &lines(&[wrote("x", "y"), wrote("z", "y")]),
+        0,
+    );
+    let now = touched(&h.db, &h.root(), ONE, None).await.unwrap().unwrap();
+    assert!(now > listed && now_ms() - now < 60_000);
+    assert_eq!(touched(&h.db, &h.root(), TWO, None).await, Ok(None));
+    assert!(touched(&h.db, &h.root(), "../x", None).await.is_err());
+    let at = InWsl {
+        distro: Some("Ubuntu".into()),
+        record: format!("/home/ada/.claude/projects/-home-ada-site/{ONE}.jsonl"),
+    };
+    assert_eq!(
+        touched(&h.db, &h.root(), ONE, Some(at.clone())).await,
+        Ok(None)
+    );
+    hear(&h.db, at.clone(), ONE, None, "SessionStart").await;
+    let heard = touched(&h.db, &h.root(), ONE, Some(at))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(now_ms() - heard < 60_000);
+}
+
 /// `cargo test --release past::tests::measured -- --ignored --nocapture`
 #[tokio::test]
 #[ignore = "measures"]
