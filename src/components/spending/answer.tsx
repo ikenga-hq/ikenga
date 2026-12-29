@@ -94,10 +94,7 @@ export function SpendAnswer({
 				</p>
 			)}
 			{state.words && (
-				<p
-					role="alert"
-					className="m-0 text-xs text-[var(--danger-text)] [overflow-wrap:anywhere]"
-				>
+				<p role="alert" className="m-0 text-xs text-[var(--danger-text)] [overflow-wrap:anywhere]">
 					{state.words}
 				</p>
 			)}

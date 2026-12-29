@@ -244,7 +244,11 @@ function NewSession() {
 			    own title is only for screen readers here. */}
 			<div className="min-h-0 flex-1 [&_.cvw-new>header]:sr-only">
 				{kind === 'conversation' ? (
-					<NewConversation projectId={projectId} onCreated={conversationStarted} onShowSpending={showSpending} />
+					<NewConversation
+						projectId={projectId}
+						onCreated={conversationStarted}
+						onShowSpending={showSpending}
+					/>
 				) : (
 					<div className="mx-auto flex max-w-[560px] flex-col items-start gap-3 px-4 py-8">
 						<h2 className="m-0 font-[family-name:var(--font-display)] text-[length:var(--text-h1)] font-medium leading-tight">

@@ -171,13 +171,7 @@ function Month({
 						: 'A cost shows here once an agent has done something.'}
 				</EmptyCard>
 			)}
-			<Lines
-				data={data}
-				alone={alone}
-				month={name}
-				canChange={canChange}
-				onChanged={onChanged}
-			/>
+			<Lines data={data} alone={alone} month={name} canChange={canChange} onChanged={onChanged} />
 			{canChange && <Defaults data={data} alone={alone} onChanged={onChanged} />}
 			{data.providers.length > 0 && <Providers data={data} />}
 			<SettingsCard title="Your own sign-in" anchor="own-sign-in">
@@ -387,7 +381,10 @@ function Lines({
 			<div className={CARD}>
 				<div
 					aria-hidden
-					className={cn(GRID, 'hidden py-2.5 text-xs font-medium text-muted-foreground @min-[42rem]/spend:grid')}
+					className={cn(
+						GRID,
+						'hidden py-2.5 text-xs font-medium text-muted-foreground @min-[42rem]/spend:grid'
+					)}
 				>
 					<span>Who</span>
 					<span>{month}</span>

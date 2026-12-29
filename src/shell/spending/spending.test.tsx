@@ -326,9 +326,7 @@ describe('a request to go past a limit', () => {
 		expect(screen.getByRole('button', { name: 'Allow $5 more this month' })).toBeTruthy();
 		await userEvent.clear(box);
 		expect(
-			screen
-				.getByRole('button', { name: 'Allow more this month' })
-				.getAttribute('aria-disabled')
+			screen.getByRole('button', { name: 'Allow more this month' }).getAttribute('aria-disabled')
 		).toBe('true');
 		await userEvent.type(box, '12.50{Enter}');
 		expect(mocks.spendingAnswer).not.toHaveBeenCalled();

@@ -114,7 +114,8 @@ function LimitForm({
 	const wrong = tried && kind === 'amount' && usd === null;
 
 	const next = kind === 'amount' ? usd : kind === 'default' ? (of.defaultUsd ?? null) : null;
-	const passed = next !== null && of.spentUsd !== undefined && of.spentUsd >= next + (of.extraUsd ?? 0);
+	const passed =
+		next !== null && of.spentUsd !== undefined && of.spentUsd >= next + (of.extraUsd ?? 0);
 
 	async function save() {
 		if (busy) return;

@@ -366,9 +366,7 @@ describe('a request to spend more', () => {
 		const box = within(rowEl(14)).getByLabelText('More this month, in dollars');
 		await user.clear(box);
 		await user.type(box, '10');
-		await user.click(
-			within(rowEl(14)).getByRole('button', { name: 'Allow $10 more this month' })
-		);
+		await user.click(within(rowEl(14)).getByRole('button', { name: 'Allow $10 more this month' }));
 		expect(mocks.spendingAnswer).toHaveBeenCalledWith('sp-1', { kind: 'allow', extra_usd: 10 });
 		expect(mocks.permissionDecide).not.toHaveBeenCalled();
 		await waitFor(() => expect(rowEl(14)).toBeNull());
