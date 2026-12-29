@@ -1679,7 +1679,8 @@ for (const mode of ['dark', 'light'] as const) {
 		await page.keyboard.press('Enter');
 		const panel = page.getByRole('dialog', { name: '@writer and GitHub' });
 		await expect(panel).toContainText('Set for ada on the server');
-		await expect(panel).toContainText('Last given out 12 minutes ago');
+		// Counted from when this file was loaded, which can be minutes ago by now.
+		await expect(panel).toContainText(/Last given out \d+ minutes ago/);
 		await page.screenshot({ path: shotPath(testInfo, `access-server-panel-${mode}.png`) });
 		await page.keyboard.press('Escape');
 		await expect(panel).toHaveCount(0);
