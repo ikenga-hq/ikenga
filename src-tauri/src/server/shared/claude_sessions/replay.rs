@@ -40,7 +40,7 @@ const LONG: usize = 200_000;
 const DIFF_LINES: usize = 5_000;
 
 /// Claude Code's own, if nobody set another.
-const KEPT_DAYS: u64 = 30;
+pub(super) const KEPT_DAYS: u64 = 30;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -913,7 +913,7 @@ fn next_line(from: &mut impl BufRead, into: &mut Vec<u8>) -> std::io::Result<Opt
 }
 
 /// How long Claude Code keeps records: what the person set, or its own.
-fn kept_days(root: &Path) -> u64 {
+pub(super) fn kept_days(root: &Path) -> u64 {
     let settings = root.parent().map(|p| p.join("settings.json"));
     let set = settings
         .and_then(|p| std::fs::read(p).ok())
@@ -928,6 +928,17 @@ fn set_elsewhere(root: &Path, config: Option<std::ffi::OsString>) -> bool {
     config
         .filter(|c| !c.is_empty())
         .is_some_and(|c| Some(Path::new(&c)) != root.parent())
+}
+
+/// What there is to see in one line of a record.
+pub(super) fn seen_in(line: &[u8]) -> impl Iterator<Item = What> {
+    let all = line_of(line).map(|l| entries(&l, 0)).unwrap_or_default();
+    all.into_iter().map(|e| e.what)
+}
+
+/// The model at work in a line, and what all had cost by then.
+pub(super) fn model_and_cost(line: &[u8]) -> (Option<String>, Option<f64>) {
+    line_of(line).map_or((None, None), |l| (model_of(&l), l.total_cost_usd))
 }
 
 /// The next entries of a session's record, from `from` on.

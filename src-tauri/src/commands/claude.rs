@@ -17,6 +17,7 @@
 //!  - `claude_list_sessions` — scans `~/.claude/projects/**` and summarizes
 //!    every `.jsonl` it finds.
 
+use crate::server::shared::claude_sessions::past;
 use crate::server::shared::claude_sessions::replay::{self, Place};
 use crate::server::shared::claude_sessions::wsl_record::InWsl;
 use std::path::PathBuf;
@@ -148,6 +149,29 @@ pub async fn session_replay_search(
     agent: Option<replay::Agent>,
 ) -> Result<replay::FoundIn, String> {
     replay_in(wsl, agent, move |place| replay::search(place, &session_id, &text, from)).await
+}
+
+// ─── the list of past sessions (`claude_sessions::past`) ─────────────────────
+
+type Db<'a> = tauri::State<'a, std::sync::Arc<crate::db::PaDb>>;
+
+/// The next piece of the list. Without `list` it is made anew.
+#[tauri::command]
+pub async fn past_sessions_page(
+    db: Db<'_>,
+    cache: State<'_, super::chi::ChiCache>,
+    list: Option<u64>,
+    from: Option<usize>,
+) -> Result<past::Page, String> {
+    let root = projects_root().ok_or("your home folder isn't known")?;
+    past::page(&db, &root, Some(&cache.cache_dir()), list, from.unwrap_or(0)).await
+}
+
+/// Look for sessions in the WSL distributions that run, or in all of them if `wake`. What is found
+/// is in the next list.
+#[tauri::command]
+pub async fn past_sessions_look_in_wsl(db: Db<'_>, wake: bool) -> Result<past::wsl::Look, String> {
+    past::wsl::look(&db, wake).await
 }
 
 /// On a thread of its own: a record can be hundreds of megabytes, and WSL may have to start.

@@ -283,6 +283,8 @@ async fn nobody_in_a_share_sees_what_a_session_did() {
             json!({ "sessionId": SESSION, "off": 0, "part": 0 }),
         ),
         ("session_replay_cost", json!({ "sessionId": SESSION })),
+        ("past_sessions_page", json!({})),
+        ("past_sessions_look_in_wsl", json!({ "wake": true })),
         ("term_hooks_places", json!({})),
         (
             "session_replay_search",

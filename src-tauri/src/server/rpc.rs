@@ -899,6 +899,8 @@ async fn serve(
         "claude_list_sessions" => rpc_claude::claude_list_sessions(&state, &payload.args).await,
         "claude_read_jsonl" => rpc_claude::claude_read_jsonl(&state, &payload.args).await,
         "session_replay_page" => rpc_claude::session_replay_page(&state, &payload.args).await,
+        "past_sessions_page" => rpc_claude::past_sessions_page(&state, &payload.args).await,
+        "past_sessions_look_in_wsl" => rpc_claude::past_sessions_look_in_wsl().await,
         "session_replay_cost" => rpc_claude::session_replay_cost(&state, &payload.args).await,
         "session_replay_after" => {
             rpc_claude::session_replay_after(&state, &payload.args).await

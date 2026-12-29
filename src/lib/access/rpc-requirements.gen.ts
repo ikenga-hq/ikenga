@@ -211,6 +211,8 @@ export const RPC_REQUIREMENTS: Readonly<Record<string, ArmRequirement>> = {
 	pa_actions_update: { caps: ['approve'], class: 'shared' },
 	page_copy_keep: { caps: ['files', 'dispatch'], class: 'shared' },
 	page_copy_put_back: { caps: ['files', 'dispatch'], class: 'shared' },
+	past_sessions_look_in_wsl: { caps: ['sessions'], class: 'owner' },
+	past_sessions_page: { caps: ['sessions'], class: 'owner' },
 	permission_decide: { caps: ['approve'], class: 'shared' },
 	permission_relay_put: { caps: [], class: 'operator' },
 	permission_relay_resolve: { caps: [], class: 'operator' },

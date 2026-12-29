@@ -56,6 +56,7 @@ use super::rpc::RpcResponse;
 use super::rpc_local::{pa_db, respond};
 use super::rpc_shell::targ;
 use super::shared::claude_config::{self, ClaudeConfig, ScanError};
+use super::shared::claude_sessions::past;
 use super::shared::claude_sessions::replay::Place;
 use super::shared::claude_sessions::{self, projects_root_in, replay};
 use super::shared::claude_store::{self, DaemonChecks, Vault};
@@ -404,6 +405,27 @@ pub(super) async fn session_replay_search(state: &AppState, args: &Value) -> Rpc
     }
     .await;
     respond("session_replay_search", r)
+}
+
+// The list of past sessions (`claude_sessions::past`), likewise.
+
+pub(super) async fn past_sessions_page(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let list: Option<u64> = targ(args, &["list"])?;
+        let from: Option<usize> = targ(args, &["from"])?;
+        let db = state.pa_db.as_deref().ok_or("no database")?;
+        let root = projects_root(state)?;
+        let cache = state.config.data_dir.as_ref();
+        let cache = cache.map(|d| d.join(super::shared::chi::CACHE_DIR));
+        past::page(db, &root, cache.as_deref(), list, from.unwrap_or(0)).await
+    }
+    .await;
+    respond("past_sessions_page", r)
+}
+
+/// This server starts nothing in WSL for a page, so there it finds nothing.
+pub(super) async fn past_sessions_look_in_wsl() -> RpcResponse {
+    RpcResponse::success(past::wsl::Look::default())
 }
 
 /// This server starts nothing in WSL for a page, whoever's it is.
