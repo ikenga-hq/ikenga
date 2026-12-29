@@ -37,7 +37,7 @@ export interface Source {
 	step: (at: StepAt, from?: number) => Promise<ReplayDetail>;
 	/** The files as an edit left them. */
 	after: (at: StepAt) => Promise<ReplayAfter[]>;
-	/** What it has cost, where the steps don't say. `null`: not known. */
+	/** What Ikenga itself heard that it cost. `null`: not known. */
 	cost?: () => Promise<number | null>;
 	search: (text: string, from: number) => Promise<{ lines: number[]; next: number; size: number }>;
 }

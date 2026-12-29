@@ -750,3 +750,15 @@ fn no_link_to_an_agents_record_is_followed() {
         assert_eq!(h.of(&one).status, "noAgent");
     }
 }
+
+#[test]
+fn a_page_says_what_it_had_cost() {
+    let cost = |usd: f64| {
+        line(json!({ "type": "cost-state", "sessionId": ID, "totalCostUSD": usd,
+            "totalAPIDuration": 15, "modelUsage": {}, "hasUnknownModelCost": false }))
+    };
+    let h = Home::new(&(cost(0.5) + &asked("t", "Bash", json!({ "command": "ls" })) + &cost(1.12)));
+    let page = h.page(0);
+    assert_eq!((page.cost, page.entries.len()), (Some(1.12), 1));
+    assert_eq!(h.page(page.next).cost, None);
+}

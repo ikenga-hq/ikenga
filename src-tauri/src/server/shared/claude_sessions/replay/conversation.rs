@@ -399,6 +399,7 @@ pub(super) fn page_of(path: &Path, from: u64, piece: u64) -> Result<Page, String
         kept_days: KEPT_DAYS,
         epoch: None,
         model: None,
+        cost: None,
     };
     let Some(log) = look(path)? else {
         return Ok(page);

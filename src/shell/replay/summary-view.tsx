@@ -38,7 +38,7 @@ export function SummaryView({
 	live: boolean;
 	engine: string;
 	model: string | null;
-	/** What the log says; a record doesn't. */
+	/** What the log or the record says. */
 	cost: number | null;
 	/** One that it had at work: what that cost by itself nobody says. */
 	ofAgent: boolean;
@@ -55,7 +55,8 @@ export function SummaryView({
 		refetchInterval: live ? 5000 : false,
 		retry: false,
 	});
-	const usd = source.cost ? (kept.data ?? null) : cost;
+	// Each can be behind the other, and it only grows.
+	const usd = Math.max(kept.data ?? 0, cost ?? 0);
 	const { files, requests, tools, byCommands, failed } = summary;
 	const words = (s: Step) => wordsOf(s, cwd, live, engine);
 	const waiting = requests.filter(
@@ -84,8 +85,8 @@ export function SummaryView({
 					{!ofAgent && (
 						<>
 							<Fact name="Cost">
-								{usd === null || usd <= 0 ? 'Not known' : money(usd)}
-								{usd !== null && usd > 0 && live && ' so far'}
+								{usd > 0 ? money(usd) : 'Not known'}
+								{usd > 0 && live && ' so far'}
 							</Fact>
 							<Fact name="Agent">{engine}</Fact>
 						</>

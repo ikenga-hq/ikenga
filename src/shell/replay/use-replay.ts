@@ -30,7 +30,7 @@ export interface Replay {
 	beginsLater: boolean;
 	/** What was last at work, by its own name. */
 	model: string | null;
-	/** In dollars, if the steps say so. */
+	/** In dollars, if what was kept of it says so. */
 	cost: number | null;
 	error: string | null;
 	retry: () => void;
@@ -41,7 +41,7 @@ export function useReplay(source: Source, live: boolean): Replay {
 	const sessionId = source.key;
 	const [tries, setTries] = useState(0);
 	const [state, setState] = useState<
-		Omit<Replay, 'steps' | 'cost' | 'retry'> & { entries: Entries }
+		Omit<Replay, 'steps' | 'cost' | 'retry'> & { entries: Entries; noted: number | null }
 	>(() => start(source));
 	const liveNow = useRef(live);
 	liveNow.current = live;
@@ -89,6 +89,7 @@ export function useReplay(source: Source, live: boolean): Replay {
 									keptDays: page.keptDays,
 									beginsLater: began ? page.beginsLater : s.beginsLater,
 									model: page.model ?? (began ? null : s.model),
+									noted: page.cost ?? (began ? null : s.noted),
 									error: null,
 								}
 					);
@@ -120,7 +121,7 @@ export function useReplay(source: Source, live: boolean): Replay {
 		setState(start(source));
 	}
 
-	const { entries, ...rest } = state;
+	const { entries, noted, ...rest } = state;
 	// The same object goes on being filled, so what is in it is asked by how much that is.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: see above
 	const steps = useMemo(() => stepsOf(entries.all), [entries, state]);
@@ -128,7 +129,7 @@ export function useReplay(source: Source, live: boolean): Replay {
 		setState((s) => (s.status === 'ok' ? s : start(source)));
 		setTries((n) => n + 1);
 	};
-	return { ...rest, steps, cost: entries.cost, retry };
+	return { ...rest, steps, cost: entries.cost ?? noted, retry };
 }
 
 const unread = (source: Source) => ({
@@ -147,6 +148,7 @@ function start(source: Source) {
 		keptDays: 30,
 		beginsLater: false,
 		model: null,
+		noted: null as number | null,
 		error: null,
 	};
 }

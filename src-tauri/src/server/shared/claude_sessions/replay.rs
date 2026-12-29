@@ -65,6 +65,10 @@ pub struct Page {
     /// The model that was last at work in this piece, by its own name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// What all of it had cost by then, in dollars. Newer versions of Claude Code note that now
+    /// and then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -254,6 +258,9 @@ struct Line<'a> {
     parent_uuid: Option<Cow<'a, str>>,
     #[serde(default)]
     is_sidechain: bool,
+    /// In a `cost-state` line: of all of it so far.
+    #[serde(rename = "totalCostUSD")]
+    total_cost_usd: Option<f64>,
     #[serde(default)]
     is_meta: bool,
     #[serde(default)]
@@ -939,6 +946,7 @@ fn page_of(place: Place<'_>, session_id: &str, from: u64, piece: u64) -> Result<
         kept_days: KEPT_DAYS,
         epoch: None,
         model: None,
+        cost: None,
     };
     let of_agent = matches!(place, Place::Agent(..));
     let record = match look(place, session_id)? {
@@ -966,6 +974,7 @@ fn page_of(place: Place<'_>, session_id: &str, from: u64, piece: u64) -> Result<
             // In its own record all of it is its own.
             line.is_sidechain &= !of_agent;
             page.model = model_of(&line).or(page.model);
+            page.cost = line.total_cost_usd.or(page.cost);
             let mut found = entries(&line, page.next);
             if first && !found.is_empty() {
                 first = false;

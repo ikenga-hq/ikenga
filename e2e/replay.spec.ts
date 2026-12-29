@@ -421,6 +421,22 @@ test('ten thousand steps stay quick', async ({ page }) => {
 	expect(took).toBeLessThan(4000);
 });
 
+test('the cost is what Claude noted where Ikenga heard none, and the higher one of two', async ({
+	page,
+}) => {
+	const noted = pages({ ...PAGE, cost: 2.4 });
+	const replay = await open(
+		page,
+		saved({}, { session_replay_page: noted, session_replay_cost: null })
+	);
+	const summary = replay.getByRole('region', { name: 'Summary' });
+	await expect(summary).toContainText('$2.40');
+	await replay.getByRole('tab', { name: 'Terminal' }).click();
+	await setMockResponse(page, 'session_replay_cost', 3.1);
+	await page.getByRole('button', { name: 'Replay', exact: true }).click();
+	await expect(summary).toContainText('$3.10');
+});
+
 test('a terminal that isn’t Claude’s has no replay', async ({ page }) => {
 	const codex = { spec: { cwd: ROOT, cmd: ['codex'], wrap: { engine: 'codex' } } };
 	await page.emulateMedia({ colorScheme: 'dark' });

@@ -217,6 +217,11 @@ function Shown({
 	const empty = d.output.all + d.errors.all + d.files.length + d.pictures === 0;
 	return (
 		<>
+			{agent && (
+				<div>
+					<SmallButton onClick={() => onAgent(agent)}>What it did, step by step</SmallButton>
+				</div>
+			)}
 			{tool && !many && tool.act !== 'run' && /[\\/]/.test(tool.target) && (
 				<p className="m-0 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
 					{fromHere(tool.target, cwd)}
@@ -297,11 +302,6 @@ function Shown({
 					{d.pictures === 1 ? 'A picture belongs' : `${d.pictures} pictures belong`} to it. Pictures
 					aren’t shown here.
 				</p>
-			)}
-			{agent && (
-				<div>
-					<SmallButton onClick={() => onAgent(agent)}>What it did, step by step</SmallButton>
-				</div>
 			)}
 			{result?.ok && run && empty && (
 				<p className="m-0 text-muted-foreground">It printed nothing.</p>

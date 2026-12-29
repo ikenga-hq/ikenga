@@ -1,5 +1,6 @@
-//! What a Claude session in a terminal has cost. Its statusline says so while it runs and its
-//! record doesn't, so the last figure is kept here for Replay.
+//! What a Claude session in a terminal has cost. Its statusline says so while it runs, and the
+//! last figure is kept here for Replay: newer versions of Claude Code write it into the record as
+//! well, but only now and then, and not for one that was ended from outside.
 //!
 //! Claude counts per session and goes on counting when it is resumed; `/clear` begins another
 //! session. So the highest figure is all of it.

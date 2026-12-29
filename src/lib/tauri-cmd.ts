@@ -6238,6 +6238,8 @@ export interface ReplayPage {
 	epoch?: string;
 	/** What was last at work in this piece, by its own name. */
 	model?: string;
+	/** What all of it had cost by then, if Claude noted that in this piece. */
+	cost?: number;
 }
 
 /** A piece of a text, and how long all of it is. */
