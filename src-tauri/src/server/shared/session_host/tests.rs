@@ -2169,6 +2169,33 @@ async fn a_restart_between_the_switch_and_the_message_loses_nothing() {
     assert!(b.told()[3].contains("heron") && !b.told()[3].contains("walrus"));
 }
 
+/// What Claude keeps from before the switch is this conversation's, so it is no
+/// session of its own in the lists, unless somebody goes on with it elsewhere.
+#[tokio::test]
+async fn claudes_record_is_not_listed_besides_once_another_engine_goes_on() {
+    let b = Bench::new();
+    let host = with_second(b.host(quick()));
+    let s = host.create(new_session()).await.unwrap();
+    says(&s, "a", "Look at the walrus").await;
+    let claude = s.status.borrow().session.external_id.clone().unwrap();
+    let hidden = |id: &str, later: i64| {
+        let at = chrono::Utc::now() + chrono::Duration::seconds(later);
+        let left = store::DeletedClaude::read(&b.root.join("chi-cache"));
+        left.hides(id, Some(&at.to_rfc3339()))
+    };
+    assert!(!hidden(&claude, 0), "Claude has it");
+    switch(&s, "codex").await;
+    assert!(hidden(&claude, 0));
+    assert!(!hidden(&claude, 60), "somebody went on with it");
+    says(&s, "b", "And the heron").await;
+    let codex = s.status.borrow().session.external_id.clone().unwrap();
+
+    // Claude has it again, and the row says so. Only Claude's are noted.
+    switch(&s, "claude-code").await;
+    assert_eq!(s.status.borrow().session.external_id, Some(claude));
+    assert!(!hidden(&codex, 0));
+}
+
 /// It died before it said a word: the next message tells it again.
 #[tokio::test]
 async fn an_engine_that_never_answered_is_told_again() {

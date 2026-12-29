@@ -850,7 +850,7 @@ impl Session {
         // The log, one set aside as unreadable, and the output file.
         let erased = tokio::task::spawn_blocking(move || {
             if let Some(id) = claude {
-                store::note_deleted(&dir, &id, now_ms())?;
+                store::note_hidden(&dir, &id, now_ms())?;
             }
             files.remove_all()?;
             for entry in std::fs::read_dir(dir)? {
@@ -2048,6 +2048,9 @@ impl Session {
         self.flush();
         let last = self.log.last_seq();
         let external_id = self.row.external_id.take();
+        if let (true, Some(id)) = (self.row.engine_id == "claude-code", &external_id) {
+            self.hide_claudes_record(id).await;
+        }
         let kept = Kept {
             // Without a record of its own it knows nothing.
             seen: match external_id {
@@ -2122,6 +2125,18 @@ impl Session {
         self.row.last_seen_at = Some(now_iso());
         self.changed().await;
         Ok(())
+    }
+
+    /// Claude's record of what was said before the switch is part of this
+    /// conversation, not a session to go on with besides. While Claude has the
+    /// conversation, the row says so; from here on this does.
+    async fn hide_claudes_record(&self, id: &str) {
+        let (dir, id) = (self.shared.env.cache_dir.clone(), id.to_string());
+        let noted = tokio::task::spawn_blocking(move || store::note_hidden(&dir, &id, now_ms()));
+        // It is listed twice then, which is no reason not to switch.
+        if let Ok(Err(e)) = noted.await {
+            tracing::warn!("session {}: Claude's record stays listed: {e}", self.row.id);
+        }
     }
 
     /// An engine without a record of its own has to be told everything, once

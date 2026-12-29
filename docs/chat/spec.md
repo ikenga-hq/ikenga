@@ -305,7 +305,7 @@ Added 2026-12-29. Inside OpenCode a model of another provider was always one `se
 
 It goes in front of the person's next message, never by itself: a switch starts nothing and costs nothing. A command for the engine (`/compact`) has to stand first, so then it waits for the message after. The log keeps only what the person wrote, with `told` on that message. The handover counts as delivered once the engine answers. If it never does, it goes along again.
 
-**The engine that is left keeps its own record**, and Ikenga keeps its id, up to where it knows the conversation, and its running cost. Asked again, it resumes that record and is told only what it missed.
+**The engine that is left keeps its own record**, and Ikenga keeps its id, up to where it knows the conversation, and its running cost. Asked again, it resumes that record and is told only what it missed. Claude's record is not listed as a session of its own meanwhile, neither under Past sessions nor in the list of Claude's sessions, unless somebody goes on with it outside Ikenga.
 
 **When.** Between turns. Not during one (`busy`), in a terminal, or in the archive. The engine's process ends first, so there are never two. Waiting messages stay and go to the new engine.
 
@@ -320,7 +320,6 @@ It goes in front of the person's next message, never by itself: a switch starts 
 **Limits**
 
 - What an engine learned from long output isn't passed on. It has to look again.
-- Claude's record from before a switch can also show in the list of Claude's own sessions, as an entry of its own. Deleting the conversation keeps it from being listed again there.
 - Whether somebody has the conversation open elsewhere (§8) is looked up for the engine that has it now, not for those that were left.
 
 ## 6. Protocol

@@ -167,10 +167,11 @@ pub(super) const DELETED: &str = "deleted-claude-sessions";
 const DELETED_MARGIN_MS: i64 = 5_000;
 
 /// Note that the conversation Claude calls `external_id` was deleted here,
-/// `now`. Claude's own transcript stays, and has its name in it: whoever
-/// lists those leaves this one out ([`DeletedClaude`]). Only the id and the
-/// time are kept, for the owner alone to read. Its engine must have stopped.
-pub fn note_deleted(cache_dir: &Path, external_id: &str, now: i64) -> std::io::Result<()> {
+/// `now`, or goes on with another engine. Claude's own transcript stays, and
+/// has its name in it: whoever lists those leaves this one out
+/// ([`DeletedClaude`]). Only the id and the time are kept, for the owner alone
+/// to read. Its engine must have stopped.
+pub fn note_hidden(cache_dir: &Path, external_id: &str, now: i64) -> std::io::Result<()> {
     use std::io::Write;
     let mut opts = std::fs::OpenOptions::new();
     opts.append(true).create(true);
@@ -184,7 +185,8 @@ pub fn note_deleted(cache_dir: &Path, external_id: &str, now: i64) -> std::io::R
         .write_all(line.as_bytes())
 }
 
-/// Claude's ids of conversations that were deleted here, and when (ms).
+/// Claude's ids of conversations that were deleted here or left to another
+/// engine, and when (ms).
 pub struct DeletedClaude(HashMap<String, i64>);
 
 impl DeletedClaude {
