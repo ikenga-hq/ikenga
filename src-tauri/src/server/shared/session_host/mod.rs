@@ -20,6 +20,7 @@
 
 pub mod asks;
 pub mod claude;
+mod claude_start;
 pub mod codex;
 pub mod driver;
 pub mod files;
@@ -52,7 +53,7 @@ use self::store::SessionRow;
 use self::terminal::{TerminalInfo, Terminals};
 use super::acp_mode::{AcpSessionMode, MODE_BYPASS};
 use super::chi_exec::ChiEnv;
-use super::settings::SettingsManager;
+use super::settings::{schema, SettingsManager};
 use crate::access::AccessCtx;
 
 // ─── vocabulary ─────────────────────────────────────────────────────────────
@@ -479,7 +480,11 @@ impl SessionHost {
     }
 
     /// Create a session. No engine is started until the first prompt.
-    pub async fn create(&self, new: NewSession) -> Result<Arc<SessionHandle>, HostError> {
+    /// One of Claude's that names no model gets the one the person set for it.
+    pub async fn create(&self, mut new: NewSession) -> Result<Arc<SessionHandle>, HostError> {
+        if new.engine_id == "claude-code" && new.model.is_none() {
+            new.model = claude_start::model(&self.shared.env);
+        }
         self.create_with(new, None).await
     }
 
@@ -969,13 +974,7 @@ pub fn not_from_here() -> HostError {
 
 /// A model name, never something the engine could read as a flag.
 fn check_model(model: &str) -> Result<String, HostError> {
-    let ok = !model.is_empty()
-        && model.len() <= 128
-        && !model.starts_with('-')
-        && model
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._:/@[]-".contains(&b));
-    if ok {
+    if schema::is_model_name(model) {
         Ok(model.to_string())
     } else {
         Err(HostError::new("invalid_model", "That isn't a model name."))

@@ -26,9 +26,12 @@ export interface AgentWrapOpts {
 	/** Initial prompt — passed as a positional arg so the agent starts an
 	 *  interactive session seeded with it. */
 	prompt?: string | null;
-	/** Permission mode (e.g. `default` | `acceptEdits` | `plan` for Claude). */
+	/** Permission mode (e.g. `default` | `acceptEdits` | `plan` for Claude). A Claude
+	 *  terminal's is set at each start, from the settings (`claude-asks.ts`). */
 	permissionMode?: string | null;
 	model?: string | null;
+	/** Claude only: `--effort`. Set at each start, from the settings. */
+	effort?: string | null;
 	/** Target execution environment. 'native' | 'wsl' | 'bash' | 'posix' | 'powershell' | 'pwsh'. */
 	shellTarget?: 'native' | 'wsl' | 'bash' | 'posix' | 'powershell' | 'pwsh';
 	/** Target WSL distribution name (e.g. 'Ubuntu', 'Debian') when shellTarget === 'wsl'. */
@@ -158,6 +161,7 @@ export function buildAgentArgs(
 			if (opts.permissionMode) args.push('--permission-mode', opts.permissionMode);
 			const model = resolveClaudeModel(opts.model, opts.role);
 			if (model) args.push('--model', model);
+			if (opts.effort) args.push('--effort', opts.effort);
 			if (opts.teammateMode) args.push('--teammate-mode', opts.teammateMode);
 			if (opts.appendSystemPrompt) args.push('--append-system-prompt', opts.appendSystemPrompt);
 			// Positional, last — seeds an interactive session. `-p` would force

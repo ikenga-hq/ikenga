@@ -1352,6 +1352,43 @@ async fn in_screen(b: &Bench, n: usize) {
     assert!(wait_for(|| async { b.lines("terminals").len() == n }).await);
 }
 
+/// The model is settled when it is made, the effort at each start, here and in a terminal.
+#[tokio::test]
+async fn claude_starts_as_the_person_set() {
+    let b = Bench::new();
+    let set = |engines: Value| {
+        let file = crate::server::shared::settings::scope::personal_path(&b.work);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, json!({ "engines": engines }).to_string()).unwrap();
+    };
+    set(json!({ "claudeModel": "opus", "claudeEffort": "high",
+                "claudeConversationMode": "bypassPermissions" }));
+    let (host, _pty) = b.host_with_terminals();
+    let s = spoken(&host).await;
+    let opus = crate::server::shared::model_catalog::find_model("opus").unwrap();
+    let start = b.lines("starts")[0].clone();
+    assert!(start.contains(&format!("--model {}", opus.id)), "{start}");
+    assert!(start.contains("--effort high"), "{start}");
+    // The mode is for the screen to offer: whoever names none asks first.
+    assert_eq!(s.status.borrow().session.mode, "default");
+
+    // A model that was chosen stays chosen, whatever is usual.
+    let mut chosen = new_session();
+    chosen.model = Some("haiku".into());
+    let other = host.create(chosen).await.unwrap();
+    assert_eq!(
+        other.status.borrow().session.model.as_deref(),
+        Some("haiku")
+    );
+
+    set(json!({ "claudeModel": "haiku", "claudeEffort": "low" }));
+    open(&s).await;
+    in_screen(&b, 1).await;
+    let there = b.lines("terminals")[0].clone();
+    assert!(there.contains(&format!("--model {}", opus.id)), "{there}");
+    assert!(there.contains("--effort low"), "{there}");
+}
+
 #[tokio::test]
 async fn a_conversation_goes_to_a_terminal_and_comes_back() {
     let b = Bench::new();
