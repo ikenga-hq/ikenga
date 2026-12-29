@@ -53,6 +53,27 @@ const responses = {
 	session_models: ['gpt-5.5', 'gpt-5.5-mini'],
 };
 
+/** The phone's own screen shows nothing before it knows what it may do. */
+const onPhone = {
+	...responses,
+	access_status: {
+		tier: 't0',
+		store: 'ok',
+		principal: { principalId: 'p', username: 'ada', isAdmin: false },
+		credential: { via: 'device', deviceId: 'd', tier: 'approve' },
+		caps: ['files', 'sessions', 'dispatch', 'approve'],
+		adminStrength: false,
+		publicUrl: null,
+		sharingEnabled: false,
+		share: null,
+	},
+	notifications_list: [],
+	pty_terminal_list: [],
+	chi_list: [],
+	pa_actions_list: [],
+	project_artifacts_walk: [],
+};
+
 /** A server that has the conversation, and answers a switch as the real one
  *  does: the event, then the state. Returns what it was asked. */
 async function hosted(page: Page, over: Partial<typeof SESSION> = {}) {
@@ -126,6 +147,8 @@ test('desktop: from Claude to Codex and back, after saying who gets it', async (
 		.click({ timeout: 60_000 });
 	const main = page.getByRole('main');
 	const menu = main.getByRole('button', { name: /, mode Ask first$/ });
+	// A screen reader is told as well, outside the log.
+	const log = main.getByRole('log', { name: 'Messages' });
 	await expect(menu).toHaveAccessibleName('Model Sonnet 5.6, mode Ask first');
 
 	await menu.click();
@@ -159,14 +182,16 @@ test('desktop: from Claude to Codex and back, after saying who gets it', async (
 	await expect
 		.poll(() => asked)
 		.toEqual([{ type: 'switch_engine', engine: 'codex', model: 'gpt-5.5' }]);
-	await expect(main.getByText('Codex answers from here.')).toBeVisible();
+	await expect(log.getByText('Codex answers from here.')).toBeVisible();
 	await expect(menu).toHaveAccessibleName('Model GPT-5.5, mode Ask first');
 	await expect(main.getByRole('combobox', { name: 'Message Codex' })).toBeVisible();
 	await shot(page, 'switched');
 
 	// And back.
 	await menu.click();
-	await page.getByRole('menuitem', { name: /^Claude/ }).click();
+	const claude = page.getByRole('menuitem', { name: /^Claude/ });
+	await expect(claude).toContainText('Models from Anthropic');
+	await claude.click();
 	await page.getByRole('menuitem', { name: 'Sonnet 5.6', exact: true }).click();
 	await dialog.getByRole('button', { name: 'Continue with Sonnet 5.6' }).click();
 	await expect
@@ -176,7 +201,7 @@ test('desktop: from Claude to Codex and back, after saying who gets it', async (
 			engine: 'claude-code',
 			model: SONNET,
 		});
-	await expect(main.getByText('Claude answers from here.')).toBeVisible();
+	await expect(log.getByText('Claude answers from here.')).toBeVisible();
 	await expect(menu).toHaveAccessibleName('Model Sonnet 5.6, mode Ask first');
 	expect(errors).toEqual([]);
 });
@@ -185,11 +210,13 @@ test('phone: what is said before a switch fits, and Skip all permissions stays b
 	page,
 }) => {
 	await page.setViewportSize({ width: 390, height: 844 });
-	await installRemoteMock(page, { tier: 't0', responses });
+	await installRemoteMock(page, { tier: 't0', responses: onPhone });
 	const asked = await hosted(page, { mode: 'bypassPermissions' });
 	await page.goto('/remote?session=s1', { waitUntil: 'domcontentloaded' });
 	await page.getByRole('button', { name: /^Model Sonnet 5\.6/ }).click({ timeout: 60_000 });
-	await page.getByRole('menuitem', { name: /^Codex/ }).click();
+	const codex = page.getByRole('menuitem', { name: /^Codex/ });
+	await expect(codex).toContainText('Models from OpenAI');
+	await codex.click();
 	await page.getByRole('menuitem', { name: 'Default model' }).click();
 	const dialog = page.getByRole('dialog');
 	await expect(dialog).toContainText('Codex asks first');
