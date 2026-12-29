@@ -294,6 +294,9 @@ pub(crate) async fn set_enabled(
             if job.get("id").and_then(|v| v.as_str()) == Some(job_id.as_str()) {
                 if let Some(obj) = job.as_object_mut() {
                     obj.insert("enabled".into(), Value::Bool(enabled));
+                    if enabled {
+                        obj.remove("_disabledReason");
+                    }
                     hit = true;
                 }
             }

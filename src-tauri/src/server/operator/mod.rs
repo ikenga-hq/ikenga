@@ -43,6 +43,7 @@ pub mod adopt_t0;
 pub mod auth_events;
 pub mod cli;
 mod etc_files;
+pub mod leaving;
 pub mod migrations;
 pub mod password;
 pub mod probe;
