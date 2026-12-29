@@ -6293,6 +6293,10 @@ export interface ReplayAfter {
 	parts: { was: string; is: string }[];
 }
 
+/** What a session in a terminal has cost so far, in dollars. `null`: not known. */
+export const sessionReplayCost = (sessionId: string) =>
+	invoke<number | null>('session_replay_cost', { sessionId });
+
 /** The files as an edit left them. The files themselves aren't looked at. */
 export const sessionReplayAfter = (
 	sessionId: string,

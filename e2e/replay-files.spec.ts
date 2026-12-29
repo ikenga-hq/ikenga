@@ -34,7 +34,7 @@ const edit = (id: string, off: number, target: string) => [
 		at,
 	},
 ];
-const page = (entries: object[]) => ({
+const steps = (entries: object[]) => ({
 	status: 'ok',
 	entries,
 	next: 1000,
@@ -117,8 +117,8 @@ function saved(file: string, more: MockResponses = {}, tab: object = {}): MockRe
 		session_replay_page: {
 			__byArg: {
 				key: 'from',
-				values: { '0': page([...edit('a', 100, file), ...edit('b', 200, file)]) },
-				fallback: page([]),
+				values: { '0': steps([...edit('a', 100, file), ...edit('b', 200, file)]) },
+				fallback: steps([]),
 			},
 		},
 		session_replay_step: detail(file),
@@ -199,11 +199,7 @@ test('opens the file beside it', async ({ page }) => {
 	await expect(replay.getByText('Step 1 of 2')).toBeVisible();
 	await replay.getByRole('tab', { name: 'Terminal' }).click();
 	await page.getByRole('button', { name: 'Replay', exact: true }).click();
-	await expect(replay.getByText('2 steps', { exact: true })).toBeVisible();
-	await expect(replay.getByRole('listbox').getByRole('option', { selected: true })).toHaveAttribute(
-		'aria-posinset',
-		'2'
-	);
+	await expect(replay.getByRole('region', { name: 'Summary' })).toBeVisible();
 });
 
 test('a file elsewhere has no button, and nothing asks for it', async ({ page }) => {
@@ -241,4 +237,41 @@ test('one inside WSL is read through its own share', async ({ page }) => {
 		result: 150,
 		wsl: { distro: 'Ubuntu', record },
 	});
+});
+
+test('a file in the summary leads to its steps, and Show all back to all of them', async ({
+	page,
+}, info) => {
+	const other = `${ROOT}/site/proof.css`;
+	const entries = [...edit('a', 100, HTML), ...edit('b', 200, other), ...edit('c', 300, HTML)];
+	const replay = await open(
+		page,
+		saved(HTML, {
+			session_replay_page: {
+				__byArg: { key: 'from', values: { '0': steps(entries) }, fallback: steps([]) },
+			},
+			session_replay_cost: null,
+		})
+	);
+	const list = replay.getByRole('listbox').getByRole('option');
+	await replay.getByRole('button', { name: 'Summary', exact: true }).click();
+	const summary = replay.getByRole('region', { name: 'Summary' });
+	// Not known is never shown as nothing.
+	await expect(summary).toContainText('Not known');
+	await expect(summary).not.toContainText('$0');
+	await summary.getByRole('button', { name: 'site/proof.css' }).click();
+	await expect(list).toHaveCount(1);
+	await expect(replay.getByText('Only steps about site/proof.css')).toBeVisible();
+	await shot(page, info, 'replay-one-file-dark.png');
+	await replay.getByRole('button', { name: 'Show all' }).click();
+	await expect(list).toHaveCount(3);
+	await summary.getByRole('button', { name: /Edited proof\.css/ }).click();
+	await expect(replay.getByText('Step 2 of 3')).toBeVisible();
+	await replay.getByRole('button', { name: 'Summary', exact: true }).click();
+	await summary.getByRole('button', { name: 'See all changes' }).click();
+	await expect(replay).toHaveCount(0);
+	await expect(page.getByRole('tab', { selected: true, name: /@review/ })).toHaveCount(0);
+	// Its tab is still there, and so is where one was.
+	await page.getByRole('tab', { name: /@review/ }).click();
+	await expect(summary).toBeVisible();
 });

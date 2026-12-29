@@ -6,8 +6,10 @@ import { create } from 'zustand';
 import type { Filter } from './model';
 
 export interface Kept {
-	/** The step that is looked at. */
+	/** The step that is looked at, or `SUMMARY`. */
 	picked: string | null;
+	/** Only the steps about this file. */
+	file: { key: string; path: string } | null;
 	filter: Filter;
 	text: string;
 	/** Narrow panes show the list or the step, not both. */
@@ -16,7 +18,16 @@ export interface Kept {
 	known: number | null;
 }
 
-const NEW: Kept = { picked: null, filter: 'all', text: '', inDetail: false, known: null };
+export const SUMMARY = 'summary';
+
+const NEW: Kept = {
+	file: null,
+	picked: null,
+	filter: 'all',
+	text: '',
+	inDetail: false,
+	known: null,
+};
 
 interface State {
 	/** By the terminal or conversation. */

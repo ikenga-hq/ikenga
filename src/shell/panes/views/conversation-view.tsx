@@ -183,6 +183,7 @@ function PaneReplay({
 			conversation={sessionId}
 			name={row ? conversationTitle(row) : 'Conversation'}
 			cwd={row?.cwd ?? null}
+			model={row?.model ?? null}
 			engine={row ? engineName(row.engine_id) : 'The engine'}
 			state={word.charAt(0).toUpperCase() + word.slice(1)}
 			live={live}

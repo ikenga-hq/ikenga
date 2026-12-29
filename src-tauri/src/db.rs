@@ -811,6 +811,12 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0078_pkg_local_storage",
         include_str!("../migrations/0078_pkg_local_storage.sql"),
     ),
+    // what a Claude session in a terminal has cost, for Replay
+    (
+        79,
+        "0079_session_costs",
+        include_str!("../migrations/0079_session_costs.sql"),
+    ),
 ];
 
 /// Embedded migration set, kept in lockstep with `migrations/*.sql`. Tracked

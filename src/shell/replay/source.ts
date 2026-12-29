@@ -11,6 +11,7 @@ import {
 	type ReplayInWsl,
 	type ReplayPage,
 	sessionReplayAfter,
+	sessionReplayCost,
 	sessionReplayPage,
 	sessionReplaySearch,
 	sessionReplayStep,
@@ -33,6 +34,8 @@ export interface Source {
 	step: (at: StepAt, from?: number) => Promise<ReplayDetail>;
 	/** The files as an edit left them. */
 	after: (at: StepAt) => Promise<ReplayAfter[]>;
+	/** What it has cost, where the steps don't say. `null`: not known. */
+	cost?: () => Promise<number | null>;
 	search: (text: string, from: number) => Promise<{ lines: number[]; next: number; size: number }>;
 }
 
@@ -44,6 +47,7 @@ export const recordOf = (session: string, wsl: ReplayInWsl | null = null): Sourc
 	step: (at, from = 0) => sessionReplayStep(session, at, from, wsl),
 	after: ({ off, part, result }) =>
 		result === null ? Promise.resolve([]) : sessionReplayAfter(session, { off, part, result }, wsl),
+	cost: () => sessionReplayCost(session),
 	search: (text, from) => sessionReplaySearch(session, text, from, wsl),
 });
 

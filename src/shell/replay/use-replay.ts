@@ -28,6 +28,10 @@ export interface Replay {
 	status: ReplayPage['status'];
 	keptDays: number;
 	beginsLater: boolean;
+	/** What was last at work, by its own name. */
+	model: string | null;
+	/** In dollars, if the steps say so. */
+	cost: number | null;
 	error: string | null;
 	retry: () => void;
 }
@@ -36,7 +40,9 @@ export interface Replay {
 export function useReplay(source: Source, live: boolean): Replay {
 	const sessionId = source.key;
 	const [tries, setTries] = useState(0);
-	const [state, setState] = useState<Omit<Replay, 'steps' | 'retry'> & { entries: Entries }>(start);
+	const [state, setState] = useState<
+		Omit<Replay, 'steps' | 'cost' | 'retry'> & { entries: Entries }
+	>(start);
 	const liveNow = useRef(live);
 	liveNow.current = live;
 	const where = useRef(source);
@@ -82,6 +88,7 @@ export function useReplay(source: Source, live: boolean): Replay {
 									status: page.status,
 									keptDays: page.keptDays,
 									beginsLater: began ? page.beginsLater : s.beginsLater,
+									model: page.model ?? (began ? null : s.model),
 									error: null,
 								}
 					);
@@ -121,7 +128,7 @@ export function useReplay(source: Source, live: boolean): Replay {
 		setState((s) => (s.status === 'ok' ? s : start()));
 		setTries((n) => n + 1);
 	};
-	return { ...rest, steps, retry };
+	return { ...rest, steps, cost: entries.cost, retry };
 }
 
 const unread = (of: string) => ({
@@ -139,6 +146,7 @@ function start() {
 		status: 'ok' as ReplayPage['status'],
 		keptDays: 30,
 		beginsLater: false,
+		model: null,
 		error: null,
 	};
 }

@@ -378,6 +378,16 @@ pub(super) async fn session_replay_after(state: &AppState, args: &Value) -> RpcR
     respond("session_replay_after", r)
 }
 
+pub(super) async fn session_replay_cost(state: &AppState, args: &Value) -> RpcResponse {
+    let r = async {
+        let session_id: String = targ(args, &["sessionId", "session_id"])?;
+        let db = state.pa_db.as_deref().ok_or("no database")?;
+        super::shared::session_costs::of(db, &session_id).await
+    }
+    .await;
+    respond("session_replay_cost", r)
+}
+
 pub(super) async fn session_replay_search(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         let session_id: String = targ(args, &["sessionId", "session_id"])?;

@@ -127,6 +127,15 @@ pub async fn session_replay_after(
     replay_in(wsl, after).await
 }
 
+/// What the session has cost so far, if its statusline ever said so.
+#[tauri::command]
+pub async fn session_replay_cost(
+    db: tauri::State<'_, std::sync::Arc<crate::db::PaDb>>,
+    session_id: String,
+) -> Result<Option<f64>, String> {
+    crate::server::shared::session_costs::of(&db, &session_id).await
+}
+
 #[tauri::command]
 pub async fn session_replay_search(
     session_id: String,

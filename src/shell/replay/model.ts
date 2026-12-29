@@ -47,6 +47,8 @@ export interface Step {
 /** A session's entries, as they come in. */
 export class Entries {
 	all: Raw[] = [];
+	/** Of all of it, as the last turn that said so has it. */
+	cost: number | null = null;
 	/** Where each tool is in `all`; those of other agents aren't in there. */
 	private tools = new Map<string, number>();
 	private others = new Map<string, Tool>();
@@ -155,6 +157,7 @@ export class Entries {
 	}
 
 	private ended(e: Of<'ended'>): void {
+		this.cost = e.cost ?? this.cost;
 		if (e.reason !== 'end_turn') {
 			this.put(e);
 			return;

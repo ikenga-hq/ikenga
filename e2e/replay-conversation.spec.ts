@@ -185,7 +185,10 @@ for (const [log, engine_id, name] of [
 		const errors: string[] = [];
 		page.on('pageerror', (e) => errors.push(e.message));
 		const { replay, list, detail } = await open(page, off(answers(log), {}, { engine_id }));
-		await expect(replay.getByText(/^Step (\d+) of \1$/)).toBeVisible();
+		await expect(replay.getByRole('region', { name: 'Summary' })).toBeVisible();
+		await expect(replay.getByRole('region', { name: 'Summary' })).not.toContainText(
+			/undefined|NaN/
+		);
 		await list.focus();
 		await page.keyboard.press('Home');
 		const n = Number(await list.getByRole('option').first().getAttribute('aria-setsize'));
@@ -255,6 +258,11 @@ test('an archived one says that it is', async ({ page }) => {
 test('in a narrow pane it is the list or the step', async ({ page }, info) => {
 	await page.setViewportSize({ width: 480, height: 900 });
 	const { replay, list, detail } = await open(page, off(STORY), 'light');
+	await expect(replay.getByRole('region', { name: 'Summary' })).toBeVisible();
+	await expect(list).toBeHidden();
+	expect(await replay.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(false);
+	await shot(page, info, 'conversation-narrow-summary-light.png');
+	await replay.getByRole('button', { name: 'Back to the steps' }).click();
 	await expect(list).toBeVisible();
 	await shot(page, info, 'conversation-narrow-list-light.png');
 	await list.getByRole('option', { name: /You allowed a command/ }).click();

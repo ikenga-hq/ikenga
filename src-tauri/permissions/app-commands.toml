@@ -158,6 +158,7 @@ commands.allow = [
   "conversation_replay_search",
   "session_replay_page",
   "session_replay_after",
+  "session_replay_cost",
   "session_replay_step",
   "session_replay_search",
   "claude_session_list",

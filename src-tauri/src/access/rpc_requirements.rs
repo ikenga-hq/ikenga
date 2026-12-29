@@ -260,6 +260,7 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("conversation_replay_search", req!(owner[Sessions])),
     ("session_replay_page", req!(owner[Sessions])),
     ("session_replay_after", req!(owner[Sessions])),
+    ("session_replay_cost", req!(owner[Sessions])),
     ("session_replay_step", req!(owner[Sessions])),
     ("session_replay_search", req!(owner[Sessions])),
     // ── Ngwa vault ──
