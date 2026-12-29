@@ -78,6 +78,7 @@ const KEPT = [
 	'/settings/actions/import',
 	'/settings/actions/keys',
 	'/settings/actions/menus',
+	'/settings/ai-accounts',
 	'/settings/appearance',
 	'/settings/audit',
 	'/settings/devices',
