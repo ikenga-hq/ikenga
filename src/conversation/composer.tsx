@@ -22,6 +22,7 @@ import { MessageBox, useAboveKeyboard } from './message-box';
 import { NOT_FROM_HERE, SKIP } from './modes';
 import { Btn, EngineMark, engineName, openRequests } from './parts';
 import { Queue } from './queue';
+import { SeeSpending } from './spending';
 import { InTerminal } from './terminal';
 
 /** Instead of a composer: why there is none, and the way on. */
@@ -197,6 +198,7 @@ export function Composer({ view, touch }: ComposerProps) {
 					<p className="cvw-hint bad" role="alert">
 						<Info aria-hidden="true" />
 						<span>{view.refused.message}</span>
+						<SeeSpending code={view.refused.code} />
 					</p>
 				)}
 			</div>

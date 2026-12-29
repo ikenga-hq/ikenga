@@ -442,6 +442,8 @@ async fn openrouter_one_off_task(
         std::mem::take(&mut buf.text)
     };
 
+    chi_exec::record_not_known(&db, &run_id, "openrouter").await;
+
     // Determine final status. `cancelled` is set by `chi_cancel` before it
     // calls `handle_cancel`; the adapter's own Cancelled stop reason is the
     // authoritative signal that the abort landed.

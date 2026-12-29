@@ -14,6 +14,8 @@ function heldBecause(held: NonNullable<SessionView['held']>, engine: string): st
 			return 'Held because the turn failed';
 		case 'interrupted':
 			return `Held because ${engine} was interrupted`;
+		case 'spending_limit':
+			return 'Held by a spending limit';
 		default:
 			return 'Held because nobody answered';
 	}

@@ -48,6 +48,7 @@ pub mod rpc_requirements;
 pub mod share;
 pub mod sockets;
 pub mod spake;
+pub mod spending;
 pub mod store;
 #[cfg(test)]
 mod t0_tests;
@@ -586,7 +587,15 @@ pub fn authorize(ctx: &AccessCtx, cmd: &str) -> Result<(), AccessError> {
 /// describes the whole box and is only meaningful where the whole box is
 /// visible.
 pub fn is_broker_arm(cmd: &str) -> bool {
-    cmd.starts_with("access_") || cmd == "server_health" || cmd == "outbox_approvals_status"
+    cmd.starts_with("access_")
+        || matches!(
+            cmd,
+            "server_health"
+                | "outbox_approvals_status"
+                | "spending_overview"
+                | "spending_set_limit"
+                | "spending_answer"
+        )
 }
 
 /// The requirement of a non-RPC protected route (§1.6 "Non-RPC routes");
@@ -630,6 +639,8 @@ pub fn route_requirement(path: &str) -> Option<Requirement> {
         || path == audit::child::EVENTS_PATH
         || path == audit::child::ACK_PATH
         || path == crate::server::file_link_read::READ_PATH
+        || path == crate::server::spending_channel::EVENTS_PATH
+        || path == crate::server::spending_channel::OUTCOME_PATH
     {
         // plans/pwa S2 §10: the broker's push long-poll, broker → child only.
         // box-files WP-16: an outside link's bytes, broker → child only.

@@ -64,6 +64,7 @@ pub struct AccessStore {
     pool: SqlitePool,
     meta: StoreMeta,
     chain: Arc<Chain>,
+    spending: Arc<super::spending::Runtime>,
 }
 
 impl std::fmt::Debug for AccessStore {
@@ -85,6 +86,10 @@ impl AccessStore {
 
     pub fn chain(&self) -> &Arc<Chain> {
         &self.chain
+    }
+
+    pub fn spending(&self) -> &Arc<super::spending::Runtime> {
+        &self.spending
     }
 
     /// `'ok' | 'degraded'` for `AccessStatus.store`.
@@ -195,7 +200,12 @@ impl AccessStore {
         drop(conn);
         let chain = Arc::new(Chain::new(meta.store_id.clone()));
         chain.attach(pool.clone());
-        Ok(Self { pool, meta, chain })
+        Ok(Self {
+            pool,
+            meta,
+            chain,
+            spending: Arc::default(),
+        })
     }
 
     /// The same store with a fresh chain view: a second writer in tests.
@@ -205,6 +215,7 @@ impl AccessStore {
             pool: self.pool.clone(),
             meta: self.meta.clone(),
             chain: Arc::new(Chain::new(self.meta.store_id.clone())),
+            spending: Arc::default(),
         }
     }
 
@@ -230,7 +241,12 @@ impl AccessStore {
             );
         }
         drop(conn);
-        Ok(Self { pool, meta, chain })
+        Ok(Self {
+            pool,
+            meta,
+            chain,
+            spending: Arc::default(),
+        })
     }
 }
 

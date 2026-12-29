@@ -71,6 +71,12 @@ pub const STEPS: &[Step] = &[
         name: "0004_file_links",
         body: Body::Sql(include_str!("0004_file_links.sql")),
     },
+    // Spending: costs, limits and requests to go past one.
+    Step {
+        version: 5,
+        name: "0005_spending",
+        body: Body::Sql(include_str!("0005_spending.sql")),
+    },
 ];
 
 pub fn latest() -> i64 {
@@ -289,7 +295,7 @@ mod tests {
     #[tokio::test]
     async fn t0_migrates_once_and_seeds_owner_host_and_genesis() {
         let mut conn = mem().await;
-        assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 4);
+        assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 5);
         assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 0);
         assert_eq!(state(&mut conn).await.unwrap(), SetState::Current);
         let tier: String = sqlx::query_scalar("SELECT v FROM store_meta WHERE k = 'tier'")
@@ -356,11 +362,11 @@ mod tests {
     async fn a_newer_set_is_refused_untouched() {
         let mut conn = mem().await;
         migrate(&mut conn, &t0()).await.unwrap();
-        sqlx::query("INSERT INTO _operator_migrations VALUES ('access', 5, '0005_future', 0)")
+        sqlx::query("INSERT INTO _operator_migrations VALUES ('access', 6, '0006_future', 0)")
             .execute(&mut conn)
             .await
             .unwrap();
-        assert_eq!(state(&mut conn).await.unwrap(), SetState::Ahead(5));
+        assert_eq!(state(&mut conn).await.unwrap(), SetState::Ahead(6));
         assert!(migrate(&mut conn, &t0()).await.is_err());
     }
 
@@ -403,13 +409,42 @@ mod tests {
         assert!(revoked_with_secret.is_err());
     }
 
-    /// box-files WP-15: a v3 store (before `0004_file_links`) reaches v4,
-    /// and a fresh one is born with the table.
+    /// Everything `0005_spending` creates, as a store from before it was.
+    const UNDO_SPENDING: &str = "DROP TABLE spending_runs; DROP TABLE spending_meters; \
+         DROP TABLE spending_limits; DROP TABLE spending_months; \
+         DROP TABLE spending_requests; DROP TABLE spending_notices; \
+         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 5";
+
     #[tokio::test]
-    async fn a_v3_store_reaches_v4_with_file_links() {
+    async fn a_v4_store_reaches_v5_with_spending() {
+        let mut conn = mem().await;
+        migrate(&mut conn, &t0()).await.unwrap();
+        sqlx::raw_sql(UNDO_SPENDING)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(state(&mut conn).await.unwrap(), SetState::Behind(4));
+        assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 1);
+        assert_eq!(state(&mut conn).await.unwrap(), SetState::Current);
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM spending_runs")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
+        assert_eq!(latest(), 5);
+    }
+
+    /// box-files WP-15: a v3 store (before `0004_file_links`) gets the table,
+    /// and everything after it; a fresh one is born with it.
+    #[tokio::test]
+    async fn a_v3_store_reaches_the_latest_with_file_links() {
         let mut conn = mem().await;
         migrate(&mut conn, &t0()).await.unwrap();
         // Roll the store back to how a v3 binary left it.
+        sqlx::raw_sql(UNDO_SPENDING)
+            .execute(&mut conn)
+            .await
+            .unwrap();
         sqlx::raw_sql(
             "DROP TABLE file_links; \
              DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 4",
@@ -418,7 +453,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(state(&mut conn).await.unwrap(), SetState::Behind(3));
-        assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 1);
+        assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 2);
         assert_eq!(state(&mut conn).await.unwrap(), SetState::Current);
         let n: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'file_links'",
@@ -427,7 +462,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(n, 1);
-        assert_eq!(latest(), 4);
     }
 
     /// 06-file-links-security §3: the CHECKs refuse `text/html`, a relative

@@ -53,6 +53,7 @@ use self::terminal::{TerminalInfo, Terminals};
 use super::acp_mode::{AcpSessionMode, MODE_BYPASS};
 use super::chi_exec::ChiEnv;
 use super::settings::SettingsManager;
+use super::spending::Spending;
 use crate::access::AccessCtx;
 
 // ─── vocabulary ─────────────────────────────────────────────────────────────
@@ -218,7 +219,9 @@ pub struct Status {
     pub session: SessionRow,
     pub queue: Vec<QueuedPrompt>,
     /// Why the queue waits for a person instead of the turn: how the last
-    /// turn ended (`cancelled`, `error`, `interrupted`, `expired`).
+    /// turn ended (`cancelled`, `error`, `interrupted`, `expired`). Or
+    /// `spending_limit`: it goes on by itself once there is something left to
+    /// spend.
     pub held: Option<&'static str>,
     /// ms; the running turn's start.
     pub turn_started_at: Option<i64>,
@@ -362,6 +365,8 @@ struct Shared {
     mirror: Option<Arc<dyn asks::AskMirror>>,
     /// `None`: nothing here can open a terminal.
     terminals: Option<Arc<dyn Terminals>>,
+    /// `None`: nothing here keeps track of what is spent.
+    spending: Option<Arc<Spending>>,
 }
 
 impl Shared {
@@ -421,6 +426,16 @@ impl SessionHost {
         self
     }
 
+    /// Keep track of what is spent, and hold what is over a limit. Before the
+    /// first session.
+    pub(crate) fn spending(mut self, spending: Option<Arc<Spending>>) -> Self {
+        match Arc::get_mut(&mut self.shared) {
+            Some(shared) => shared.spending = spending,
+            None => debug_assert!(false, "the host is already in use"),
+        }
+        self
+    }
+
     pub(crate) fn with_mirror(
         env: ChiEnv,
         limits: Limits,
@@ -438,6 +453,7 @@ impl SessionHost {
                 drivers,
                 mirror,
                 terminals: None,
+                spending: None,
             }),
             open: Default::default(),
             closing: AtomicBool::new(false),

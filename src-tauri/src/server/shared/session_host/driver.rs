@@ -14,6 +14,7 @@ use super::files::Attachment;
 use super::terminal::Procs;
 use crate::server::shared::acp_mode::AcpSessionMode;
 use crate::server::shared::chi_exec::ChiEnv;
+use crate::server::shared::spending::Billing;
 
 /// What an engine can do. The view leaves out a control the engine can't
 /// honour, rather than showing it disabled.
@@ -40,6 +41,9 @@ pub struct StartSpec {
     /// The session's own attachments: readable without asking, and nothing
     /// else outside its folder is.
     pub attachments_dir: Option<PathBuf>,
+    /// What the process may spend before it has to stop. Only for an engine
+    /// that [`Driver::has_budget`].
+    pub max_budget_usd: Option<f64>,
 }
 
 /// The engine's own screen, continuing a conversation.
@@ -71,6 +75,8 @@ pub enum TurnEnd {
 pub enum DriverEvent {
     /// The engine named its session (the id a resume needs).
     Session { external_id: String },
+    /// Who pays for what it does.
+    Billing(Billing),
     /// Conversation content: an ACP `SessionUpdate`, or an Ikenga event.
     Event(Value),
     /// The engine changed its own permission mode (leaving plan mode).
@@ -138,6 +144,17 @@ pub(crate) trait Driver: Send + Sync {
         _cwd: &'a str,
     ) -> BoxFuture<'a, Result<Vec<String>, String>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+    /// Whether it can be told what it may spend. Only such an engine is held
+    /// at a spending limit; the others are only warned about.
+    fn has_budget(&self) -> bool {
+        false
+    }
+    /// Whose models `model` is one of: `anthropic`, `openai`, …
+    fn provider(&self, model: Option<&str>) -> String;
+    /// Who will pay in `cwd`, before it has run there.
+    fn billing<'a>(&'a self, _env: &'a ChiEnv, _cwd: &'a str) -> BoxFuture<'a, Billing> {
+        Box::pin(async { Billing::Unknown })
     }
     /// End a process of an earlier server, by its recorded pid. It may be
     /// long gone and the pid another program's, so only one that is

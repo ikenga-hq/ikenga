@@ -79,6 +79,7 @@ pub mod settings_cascade;
 pub mod shell_detect;
 pub mod social_draft;
 pub mod sidecar_call;
+pub mod spending;
 pub mod studio_threads;
 pub mod supabase_config;
 pub mod terminal_asks;

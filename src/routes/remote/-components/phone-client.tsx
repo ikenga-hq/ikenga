@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
+import { SpendAnswer } from '@/components/spending/answer';
 import { AskCard } from '@/conversation/ask-card';
 import { Conversation } from '@/conversation/conversation';
 import { NewConversation } from '@/conversation/new-conversation';
@@ -35,6 +36,7 @@ import {
 	type Project,
 } from '@/lib/tauri-cmd';
 import { formatRelativeTime } from '@/lib/relative-time';
+import { spendAskOf } from '@/lib/spending';
 import type { SessionRow } from '@/lib/transport/chat-client';
 import { EngineLogo, engineName } from '@/conversation/engine-logo';
 import { sessionStore } from '@/conversation/session-store';
@@ -636,6 +638,7 @@ function AskItem({
 	onSession: (id: string) => void;
 	onChanged: () => void;
 }) {
+	const spend = spendAskOf(row);
 	const sessionId = rowSessionId(row);
 	const isQuestion = asKnownNotificationAction(row.action)?.kind === 'open.session';
 	const parts = row.body?.split(' · ') ?? [];
@@ -657,6 +660,25 @@ function AskItem({
 	);
 	const open = sessionId ? () => onSession(sessionId) : undefined;
 
+	if (spend) {
+		return (
+			<Item title="Spending">
+				<Line>{row.title}</Line>
+				{row.body && <Line>{row.body}</Line>}
+				{row.can_decide === false ? (
+					<Line>Waiting for the owner to answer.</Line>
+				) : (
+					<SpendAnswer
+						touch
+						requestId={spend.requestId}
+						limitUsd={spend.limitUsd}
+						about={row.title}
+						onAnswered={onChanged}
+					/>
+				)}
+			</Item>
+		);
+	}
 	if (isQuestion) {
 		return frame(
 			<>

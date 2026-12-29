@@ -89,6 +89,7 @@ const KEPT = [
 	'/settings/profile',
 	'/settings/projects',
 	'/settings/secrets',
+	'/settings/spending',
 	'/settings/storage',
 	'/settings/terminal',
 ];

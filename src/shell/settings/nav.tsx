@@ -22,6 +22,7 @@ import {
 	SquareTerminal,
 	UserRound,
 	Users,
+	Wallet,
 } from 'lucide-react';
 import { useId, type KeyboardEvent } from 'react';
 
@@ -35,6 +36,7 @@ export type SettingsSectionId =
 	| 'actions'
 	| 'notifications'
 	| 'engines'
+	| 'spending'
 	| 'permissions'
 	| 'terminal'
 	| 'services'
@@ -191,6 +193,26 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 			row('Agent files', 'agent-files', {
 				help: 'Skills, agents, commands and hooks',
 				keywords: 'claude config mcp',
+			}),
+		],
+	},
+	{
+		id: 'spending',
+		label: 'Spending',
+		Icon: Wallet,
+		description: 'What agents cost this month, and where they stop. The figures are estimates.',
+		fields: [
+			row('Spent this month', 'spending', {
+				help: 'By person, agent and provider',
+				keywords: 'spending cost costs money usage bill billing budget tokens price dollars',
+			}),
+			row('Default limits', 'spending-limits', {
+				help: 'For each person and each agent',
+				keywords: 'spending limit budget cap maximum stop monthly',
+			}),
+			row('Your own sign-in', 'own-sign-in', {
+				help: 'What runs on your own plan would cost',
+				keywords: 'spending subscription plan not counted private',
 			}),
 		],
 	},
@@ -462,7 +484,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
 	ids: readonly SettingsSectionId[];
 }> = [
 	{ label: 'You', ids: ['profile', 'appearance', 'actions', 'notifications'] },
-	{ label: 'Agents', ids: ['engines', 'permissions', 'terminal'] },
+	{ label: 'Agents', ids: ['engines', 'spending', 'permissions', 'terminal'] },
 	{ label: 'Connections', ids: ['services', 'secrets', 'access', 'devices', 'people'] },
 	{ label: 'Ikenga', ids: ['projects', 'layout', 'audit', 'storage', 'about'] },
 ];

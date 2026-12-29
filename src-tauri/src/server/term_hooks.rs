@@ -104,6 +104,7 @@ use super::shared::notifications::terminal_prompt::{
     permission_from_hook_request, terminal_permission_key, terminal_permission_keys,
     TerminalPrompts,
 };
+use super::shared::spending;
 use super::shared::terminal_asks;
 use super::{ct_eq, AppState, ServerConfig};
 
@@ -956,6 +957,7 @@ async fn statusline_event(
     }
     state.term_hooks.store_snapshot(&terminal, &snapshot);
     state.events.publish(Topic::StatuslineSnapshot, &snapshot);
+    spending::on_statusline(state.pa_db.clone(), &terminal, &snapshot);
     // The statusline command's stdout IS the status text claude draws, so
     // answer with nothing (the desktop's `{"status":"ok"}` shows up there).
     Response::builder()

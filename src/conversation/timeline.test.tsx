@@ -13,6 +13,7 @@ import type { SessionView, Turn } from './contract';
 import { failureOf } from './items';
 import { turnsFromEvents } from './model';
 import { blocksOf } from './reply';
+import { ShowSpending } from './spending';
 import { Timeline } from './timeline';
 
 const turnsOf = (events: SessionEvent[]) =>
@@ -220,6 +221,23 @@ describe('words', () => {
 
 	it('does not spell out code', () => {
 		expect(spoken('Do `x`:\n```ts\nlet a;\n```\n[here](http://y)')).toBe('Do x: Code block. here');
+	});
+
+	it('says that a spending limit stopped it, with the way to Spending', () => {
+		const seeSpending = vi.fn();
+		const stopped = turnsOf([
+			started,
+			{ type: 'turn_ended', turn_id: 't', reason: 'end_turn', duration_ms: 1 },
+			{ type: 'notice', code: 'spending_limit', message: 'This agent reached its limit.' },
+		]);
+		render(
+			<ShowSpending value={seeSpending}>
+				<Timeline view={view(stopped)} touch={false} onOpenFiles={() => {}} />
+			</ShowSpending>
+		);
+		expect(screen.getByText('This agent reached its limit.')).toBeTruthy();
+		fireEvent.click(screen.getByRole('button', { name: 'See spending' }));
+		expect(seeSpending).toHaveBeenCalledTimes(1);
 	});
 
 	it('names what went wrong', () => {

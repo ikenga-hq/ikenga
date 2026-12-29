@@ -62,6 +62,7 @@ pub fn install(app: &AppHandle) {
         pty: app.state::<Arc<PtyManager>>().inner().clone(),
     });
     let host = SessionHost::with_mirror(env, Default::default(), Some(mirror));
+    let host = host.spending(crate::server::shared::spending::here());
     let host = Arc::new(host.opening(terminals));
     app.manage(host.clone());
     app.manage(Sockets::default());

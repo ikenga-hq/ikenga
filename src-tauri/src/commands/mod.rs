@@ -65,6 +65,7 @@ pub mod secrets;
 pub mod sessions;
 pub mod settings_kv;
 pub mod skill_roster;
+pub mod spending;
 pub mod studio_threads;
 pub mod supabase_config;
 pub mod trust;

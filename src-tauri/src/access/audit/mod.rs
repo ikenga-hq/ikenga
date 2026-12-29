@@ -172,6 +172,9 @@ const KINDS: &[(&str, Category, bool)] = &[
     ("key.used", Category::Access, false),
     ("key.saved", Category::Access, false),
     ("key.removed", Category::Access, false),
+    // spending
+    ("spending.limit_changed", Category::Access, false),
+    ("spending.answered", Category::Access, false),
 ];
 
 /// `kind` as the list's `'static` spelling, or `None` outside §6.5.

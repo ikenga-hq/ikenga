@@ -6937,3 +6937,66 @@ export const pageCopyPutBack = (root: string, id: string, name: string) =>
 	invoke<string>('page_copy_put_back', { root, id, name });
 export const changesUndoCommit = (root: string, oid: string) =>
 	invoke<ChangesReply>('changes_undo_commit', { root, oid });
+
+// ─── Spending ─────────────────────────────────────────────────────────────────
+// What people and agents spend on AI in a calendar month, and the limits on it.
+// Amounts are US dollars, times epoch ms, months `YYYY-MM` where the host is.
+// `spending://changed` says that any of it changed.
+
+export type SpendState = 'ok' | 'near' | 'reached';
+export interface SpendLine {
+	id: string;
+	name: string;
+	spent_usd: number;
+	/** Runs whose cost isn't known; not in `spent_usd`. */
+	unpriced_runs: number;
+	/** `null`: no limit. */
+	limit_usd: number | null;
+	limit_source: 'default' | 'own' | null;
+	/** Allowed on top of the limit, this month only. */
+	extra_usd: number;
+	state: SpendState;
+}
+export interface SpendRequest {
+	id: string;
+	scope: 'person' | 'agent';
+	subject_id: string;
+	subject_name: string;
+	person_id: string;
+	spent_usd: number;
+	limit_usd: number;
+	month: string;
+	session_id: string | null;
+	asked_at: number;
+}
+export interface SpendingOverview {
+	month: string;
+	month_ends_at: number;
+	now: number;
+	can_manage: boolean;
+	me: string;
+	defaults: { person_usd: number | null; agent_usd: number | null };
+	total_usd: number;
+	/** The owner sees everyone; anyone else only themselves. */
+	people: SpendLine[];
+	agents: (SpendLine & { person_id: string })[];
+	providers: { provider: string; spent_usd: number; basis: 'reported' | 'worked_out' | 'mixed' }[];
+	/** The caller's own only, and in no other figure. */
+	own_sign_in_usd: number;
+	/** The owner sees all open ones; anyone else their own, to read. */
+	requests: SpendRequest[];
+}
+export type SpendLimit = { kind: 'amount'; usd: number } | { kind: 'none' } | { kind: 'default' };
+export type SpendDecision = { kind: 'allow'; extra_usd: number } | { kind: 'stay' };
+
+/** Without `month`, the current one. */
+export const spendingOverview = (month?: string) =>
+	invoke<SpendingOverview>('spending_overview', { month });
+/** `subjectId` null: the default of that scope. */
+export const spendingSetLimit = (
+	scope: 'person' | 'agent',
+	subjectId: string | null,
+	limit: SpendLimit
+) => invoke<void>('spending_set_limit', { scope, subject_id: subjectId, limit });
+export const spendingAnswer = (requestId: string, decision: SpendDecision) =>
+	invoke<void>('spending_answer', { request_id: requestId, decision });
