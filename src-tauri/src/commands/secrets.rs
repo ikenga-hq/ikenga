@@ -184,8 +184,8 @@ struct Change {
     by: By,
 }
 
-/// Every save and removal of a single key ends here, so each one is in the
-/// log. `change` is `None` when there was nothing to remove.
+/// Writes a save or a removal of a single key to the log. `change` is `None`
+/// when there was nothing to remove.
 fn finish_mutation<R: Runtime>(
     app: &AppHandle<R>,
     state: &SharedSecretStoreSlot,
