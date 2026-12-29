@@ -2,6 +2,7 @@
 // full. It only reads what was kept of it, and runs nothing again.
 
 import {
+	ArrowLeft,
 	Bot,
 	ChevronLeft,
 	ChevronRight,
@@ -11,6 +12,7 @@ import {
 	FileText,
 	Globe,
 	Info,
+	ListChecks,
 	ListTodo,
 	type LucideIcon,
 	MessageSquare,
@@ -40,12 +42,31 @@ import '@/shell/changes/changes.css';
 import { Segmented } from '@/components/ui/segmented';
 import { cn } from '@/components/ui/utils';
 import { formatClock } from '@/lib/relative-time';
+import { isUnderProjectRoot } from '@/lib/paths/project-root';
+import { pathKey } from '@/lib/paths/spelling';
+import { useShellStore } from '@/lib/shell/shell-store';
 import type { ReplayAct, ReplayInWsl } from '@/lib/tauri-cmd';
 import { Notice, SmallButton } from '@/shell/changes/bits';
+import { openChanges } from '@/shell/explorer/sections/changed-files';
 
-import { ASKED, type Filter, FILTERS, isIn, passes, type Step, wordsOf } from './model';
+import { type AgentAt, forget, SUMMARY, useKept } from './kept';
+import {
+	AGENT,
+	ASKED,
+	type Filter,
+	FILTERS,
+	fromHere,
+	isIn,
+	laterChanges,
+	passes,
+	type Step,
+	wordsOf,
+} from './model';
+import { placeOf } from './place';
 import { logOf, recordOf, type Source } from './source';
-import { StepDetail } from './step-detail';
+import { type Files, StepDetail } from './step-detail';
+import { isAbout, summaryOf } from './summary';
+import { SummaryView } from './summary-view';
 import { useFound, useReplay } from './use-replay';
 
 const ROW = 48;
@@ -66,6 +87,8 @@ interface Shared {
 	views: OtherView[];
 	/** Absent when it can't be gone on with. */
 	onResume?: () => void;
+	/** Show a file beside this. */
+	onOpenFile: (path: string) => void;
 }
 
 export interface ReplayProps {
@@ -81,6 +104,7 @@ export interface ReplayProps {
 	unsure: boolean;
 	onTerminal: () => void;
 	onResume?: () => void;
+	onOpenFile: (path: string) => void;
 }
 
 /** Of a Claude session in a terminal, from the record Claude Code keeps. */
@@ -110,14 +134,18 @@ export function Replay({ sessionId, wsl, unsure, cwd, onTerminal, ...rest }: Rep
 	}
 	// Another session, after `/clear` for one, begins with nothing of the last one.
 	return (
-		<Steps
+		<WithAgents
 			key={source.key}
 			{...shared}
 			source={source}
 			cwd={cwd}
 			engine="Claude"
+			model={null}
 			follow={live}
 			unsure={unsure}
+			inside={({ call, id }) =>
+				recordOf(sessionId ?? '', wsl === 'unknown' ? null : wsl, { call, id })
+			}
 		/>
 	);
 }
@@ -128,25 +156,84 @@ export interface ConversationReplayProps {
 	cwd: string | null;
 	/** `Codex` */
 	engine: string;
+	/** It was started with this one. */
+	model: string | null;
 	state: string;
 	live: boolean;
 	/** More can come: also while nothing is being done. */
 	follow: boolean;
 	views: OtherView[];
+	onOpenFile: (path: string) => void;
 }
 
 /** Of one of Ikenga's own conversations, from the log it keeps. */
 export function ConversationReplay({ conversation, ...rest }: ConversationReplayProps) {
 	const source = useMemo(() => logOf(conversation), [conversation]);
-	return <Steps key={source.key} {...rest} source={source} unsure={false} />;
+	return (
+		<WithAgents
+			key={source.key}
+			{...rest}
+			source={source}
+			unsure={false}
+			inside={(a) => logOf(conversation, a.call)}
+		/>
+	);
 }
 
 interface StepsProps extends Shared {
 	source: Source;
 	cwd: string | null;
 	engine: string;
+	model: string | null;
 	follow: boolean;
 	unsure: boolean;
+	/** The agent whose steps these are, and the way back to the one that had it at work. */
+	agent?: { name: string; back: () => void };
+	/** One came here from an agent’s steps or went into them. */
+	moved?: boolean;
+	onAgent: (agent: AgentAt) => void;
+}
+
+/** The steps, or those of an agent that was at work, and of one that this one had at work. */
+function WithAgents({
+	inside,
+	...given
+}: Omit<StepsProps, 'agent' | 'moved' | 'onAgent'> & {
+	/** What such an agent did. */
+	inside: (agent: AgentAt) => Source;
+}) {
+	const [{ agents }, keep] = useKept(given.source.key);
+	const moved = useRef(false);
+	const go = (to: readonly AgentAt[]) => {
+		moved.current = true;
+		keep({ agents: to });
+	};
+	const leaving = (leave: () => void) => () => {
+		forget(given.source.key);
+		leave();
+	};
+	const props = {
+		...given,
+		moved: moved.current,
+		onAgent: (a: AgentAt) => go([...agents, a]),
+		...given,
+		views: given.views.map((v) => ({ ...v, go: leaving(v.go) })),
+		onResume: given.onResume && leaving(given.onResume),
+	};
+	const last = agents.at(-1);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `inside` is made anew each time, for the same session
+	const source = useMemo(() => (last ? inside(last) : null), [last]);
+	if (!last || !source) return <Steps key={given.source.key} {...props} />;
+	return (
+		<Steps
+			key={source.key}
+			{...props}
+			source={source}
+			engine={AGENT}
+			model={null}
+			agent={{ name: last.name, back: () => go(agents.slice(0, -1)) }}
+		/>
+	);
 }
 
 function Steps(props: StepsProps) {
@@ -155,52 +242,89 @@ function Steps(props: StepsProps) {
 	const filters = source.kind === 'log' ? [...FILTERS, ASKED] : FILTERS;
 	const replay = useReplay(source, follow);
 	const { steps, reading, status } = replay;
-	const [filter, setFilter] = useState<Filter>('all');
-	const [text, setText] = useState('');
+	const [kept, keep] = useKept(source.key);
+	const { filter, text, file, picked, inDetail, known } = kept;
+	const setInDetail = (on: boolean) => keep({ inDetail: on });
 	const found = useFound(source, text, replay.read);
 	const shown = useMemo(
-		() => steps.filter((s) => passes(s, filter) && (found.lines === null || isIn(s, found.lines))),
-		[steps, filter, found.lines]
+		() =>
+			steps.filter(
+				(s) =>
+					passes(s, filter) &&
+					(found.lines === null || isIn(s, found.lines)) &&
+					(file === null || isAbout(s, file.key, cwd))
+			),
+		[steps, filter, found.lines, file, cwd]
 	);
-	const [picked, setPicked] = useState<string | null>(null);
-	/** Narrow panes show the list or the step, not both. */
-	const [inDetail, setInDetail] = useState(false);
 	const list = useRef<HTMLDivElement>(null);
 	const detail = useRef<HTMLDivElement>(null);
-	// What had the focus is gone from sight: on opening, and in a narrow pane between the two.
+	// What had the focus is gone from sight: on opening, and in a narrow pane between the two. Not
+	// when the pane is only drawn anew.
+	const anew = useRef(picked !== null && !props.moved);
+	const began = useRef(true);
 	useEffect(() => {
-		const to = inDetail ? detail.current : list.current;
-		if (inDetail && list.current?.offsetParent) return;
-		to?.focus({ preventScroll: true });
+		const first = began.current;
+		began.current = false;
+		if (first && anew.current) return;
+		// In a wide pane both are in sight, and the keys are for the list.
+		const wide = Boolean(list.current?.offsetParent);
+		if (wide && inDetail && !first) return;
+		(wide ? list.current : detail.current)?.focus({ preventScroll: true });
 	}, [inDetail]);
-	/** How many there were when the person last was at the end. */
-	const [known, setKnown] = useState<number | null>(null);
 
 	const starting = wsl !== null && reading !== null && replay.read === 0;
 	const whole = reading === null && status === 'ok';
-	// The newest one, once: from then on what is being read stays, whatever comes.
+	// The newest one while it goes on, else what all of it came to. Once: from then on what is being
+	// read stays, whatever comes.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `keep` is always the same one
 	useEffect(() => {
 		if (whole && picked === null && steps.length > 0) {
-			setPicked(steps[steps.length - 1]?.key ?? null);
-			setKnown(steps.length);
+			keep({
+				...(live
+					? { picked: steps[steps.length - 1]?.key ?? null }
+					: { picked: SUMMARY, inDetail: true }),
+				known: steps.length,
+			});
 		}
-	}, [whole, picked, steps]);
+	}, [whole, picked, steps, live]);
+	const summing = picked === SUMMARY;
+	const summary = useMemo(() => (summing ? summaryOf(steps, cwd) : null), [summing, steps, cwd]);
+
+	const projects = useShellStore((s) => s.projects);
+	const active = useShellStore((s) => s.activeProject?.root_path ?? null);
+	const roots = projects.flatMap((p) => (p.root_path ? [p.root_path] : []));
+	// Changes shows the project that is open.
+	const folder = cwd ? placeOf(cwd, { cwd, wsl: source.wsl, roots }).path : null;
+	const here =
+		folder !== null && active !== null && isUnderProjectRoot(pathKey(folder), pathKey(active));
+	const files: Files = {
+		roots,
+		open: (path) => {
+			// The pane can become narrow by it, and the step is what is being read.
+			keep({ inDetail: true });
+			props.onOpenFile(path);
+		},
+		later: (raw, path) => laterChanges(steps, raw, path, cwd),
+	};
 
 	const at = shown.findIndex((s) => s.key === picked);
 	const step = shown[at] ?? null;
 	const pick = (i: number, open = false) => {
 		const to = shown[Math.max(0, Math.min(i, shown.length - 1))];
 		if (!to) return;
-		setPicked(to.key);
-		if (to.key === steps[steps.length - 1]?.key) setKnown(steps.length);
-		if (open) setInDetail(true);
+		keep({
+			picked: to.key,
+			...(to.key === steps[steps.length - 1]?.key && { known: steps.length }),
+			...(open && { inDetail: true }),
+		});
 	};
 	const fresh = known !== null && whole ? steps.length - known : 0;
 	const [from, to] = [steps.find((s) => s.raw.at), steps.findLast((s) => s.raw.at)];
 	const days = from && to && dayOf(from) !== dayOf(to);
 	const clock = (s?: Step) =>
 		s?.raw.at ? [days && dayOf(s), formatClock(new Date(s.raw.at))].filter(Boolean).join(', ') : '';
-	const title = from ? `${name}, ${clock(from)} to ${live ? 'now' : clock(to)}` : name;
+	const title =
+		from && !props.agent ? `${name}, ${clock(from)} to ${live ? 'now' : clock(to)}` : name;
 
 	if (status !== 'ok') {
 		return (
@@ -229,7 +353,7 @@ function Steps(props: StepsProps) {
 						<select
 							aria-label="Which steps"
 							value={filter}
-							onChange={(e) => setFilter(e.target.value as Filter)}
+							onChange={(e) => keep({ filter: e.target.value as Filter })}
 							className="h-[28px] rounded-[var(--radius-sm)] border border-[var(--edge)] bg-[var(--bg-raised)] px-1.5 text-[13px] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
 						>
 							{filters.map((f) => (
@@ -245,7 +369,7 @@ function Steps(props: StepsProps) {
 							}
 							placeholder="Find"
 							value={text}
-							onChange={(e) => setText(e.target.value)}
+							onChange={(e) => keep({ text: e.target.value })}
 							className="h-[28px] w-full min-w-0 flex-1 rounded-[var(--radius-sm)] border border-[var(--edge)] bg-[var(--bg-sunken)] px-2 text-[13px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
 						/>
 					</div>
@@ -269,6 +393,29 @@ function Steps(props: StepsProps) {
 							Steps before {clock(from)} weren’t saved on this computer.
 						</p>
 					)}
+					{steps.length > 0 && (
+						<button
+							type="button"
+							aria-pressed={summing}
+							onClick={() => keep({ picked: SUMMARY, inDetail: true })}
+							className={cn(
+								'flex min-h-9 shrink-0 items-center gap-2.5 border-b border-border px-3 text-left text-[13px] font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+								summing ? 'bg-[var(--bg-raised)]' : 'hover:bg-[var(--bg-raised)]'
+							)}
+						>
+							<ListChecks aria-hidden className="h-4 w-4 text-muted-foreground" />
+							Summary
+						</button>
+					)}
+					{file && (
+						<p className="m-0 flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
+							<span className="min-w-0 flex-1 truncate" title={fromHere(file.path, cwd)}>
+								Only steps about{' '}
+								<span className="font-mono text-foreground">{fromHere(file.path, cwd)}</span>
+							</span>
+							<SmallButton onClick={() => keep({ file: null })}>Show all</SmallButton>
+						</p>
+					)}
 					<List
 						label={source.kind === 'log' ? 'Steps of this conversation' : 'Steps of this session'}
 						box={list}
@@ -284,7 +431,11 @@ function Steps(props: StepsProps) {
 								: reading !== null || found.looking
 									? null
 									: steps.length === 0
-										? 'There is nothing in it yet.'
+										? props.agent
+											? source.kind === 'log'
+												? 'What it did isn’t in Ikenga’s log.'
+												: 'It hasn’t done anything yet.'
+											: 'There is nothing in it yet.'
 										: 'No step fits.'
 						}
 					/>
@@ -303,10 +454,13 @@ function Steps(props: StepsProps) {
 						) : fresh > 0 ? (
 							<SmallButton
 								onClick={() => {
-									setFilter('all');
-									setText('');
-									setPicked(steps[steps.length - 1]?.key ?? null);
-									setKnown(steps.length);
+									keep({
+										file: null,
+										filter: 'all',
+										text: '',
+										picked: steps[steps.length - 1]?.key ?? null,
+										known: steps.length,
+									});
 								}}
 							>
 								{fresh === 1 ? '1 new step' : `${fresh} new steps`}
@@ -327,7 +481,26 @@ function Steps(props: StepsProps) {
 					)}
 				>
 					<div className="min-h-0 flex-1">
-						{step ? (
+						{summary ? (
+							<SummaryView
+								summary={summary}
+								source={source}
+								cwd={cwd}
+								live={live}
+								engine={engine}
+								model={replay.model ?? props.model}
+								cost={replay.cost}
+								ofAgent={props.agent !== undefined}
+								onStep={(s) =>
+									keep({ file: null, filter: 'all', text: '', picked: s.key, inDetail: true })
+								}
+								onFile={({ key, path }) =>
+									keep({ file: { key, path }, filter: 'all', text: '', inDetail: false })
+								}
+								onChanges={here ? openChanges : undefined}
+								onBack={() => setInDetail(false)}
+							/>
+						) : step ? (
 							<StepDetail
 								key={step.key}
 								source={source}
@@ -335,6 +508,8 @@ function Steps(props: StepsProps) {
 								step={step}
 								cwd={cwd}
 								live={live}
+								files={files}
+								onAgent={props.onAgent}
 								onBack={() => setInDetail(false)}
 							/>
 						) : (
@@ -352,7 +527,10 @@ function Steps(props: StepsProps) {
 								<ChevronLeft aria-hidden className="h-3.5 w-3.5" />
 								Previous
 							</SmallButton>
-							<SmallButton disabled={at < 0 || at >= shown.length - 1} onClick={() => pick(at + 1)}>
+							<SmallButton
+								disabled={(at < 0 && !summing) || at >= shown.length - 1}
+								onClick={() => pick(at + 1)}
+							>
 								Next
 								<ChevronRight aria-hidden className="h-3.5 w-3.5" />
 							</SmallButton>
@@ -383,8 +561,9 @@ function Frame({
 	live,
 	views,
 	onResume,
+	agent,
 	children,
-}: Shared & { title: string; of: string; children: ReactNode }) {
+}: Shared & Pick<StepsProps, 'agent'> & { title: string; of: string; children: ReactNode }) {
 	return (
 		<section
 			aria-label="Replay"
@@ -417,6 +596,17 @@ function Frame({
 				/>
 				{onResume && <SmallButton onClick={onResume}>Resume</SmallButton>}
 			</header>
+			{agent && (
+				<div className="flex min-h-9 shrink-0 items-center gap-2 border-b border-border px-2 py-1">
+					<SmallButton quiet onClick={agent.back} aria-label="Back to where this agent was started">
+						<ArrowLeft aria-hidden className="h-4 w-4" />
+						Back
+					</SmallButton>
+					<p className="m-0 min-w-0 truncate" title={agent.name}>
+						<span className="text-muted-foreground">Another agent:</span> {agent.name}
+					</p>
+				</div>
+			)}
 			{children}
 		</section>
 	);
@@ -433,6 +623,13 @@ function Why({
 	const again = <SmallButton onClick={replay.retry}>Try again</SmallButton>;
 	const there = wsl?.distro ? `“${wsl.distro}”` : 'WSL';
 	switch (replay.status) {
+		case 'noAgent':
+			return (
+				<Nothing title="What this agent did isn’t here">
+					Claude Code keeps it beside the session’s record, and there is nothing of it on this
+					computer.
+				</Nothing>
+			);
 		case 'elsewhere':
 			return (
 				<Nothing title="This session’s record isn’t in Claude’s own folder">

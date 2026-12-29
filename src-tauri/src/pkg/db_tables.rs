@@ -149,6 +149,7 @@ pub const KEPT: &[&str] = &[
     "project_settings",
     "projects",
     "render_jobs",
+    "session_costs",
     "settings_kv",
     "shell_notifications",
     "storyboard_beats",

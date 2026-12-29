@@ -532,6 +532,11 @@ pub fn run() {
                 data_dir.clone(),
             ));
 
+            let costs = pa_db.clone();
+            tauri::async_runtime::spawn(async move {
+                server::shared::session_costs::tidy(&costs).await
+            });
+
             // Phase 1 (projects-first-class): expire-and-delete sweeper for
             // iyke_locks. 30s cadence; cheap.
             iyke::memory::spawn_lock_sweeper(pa_db.clone());

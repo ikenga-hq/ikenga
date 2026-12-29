@@ -20,6 +20,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::Handle;
 
 use super::check_session_id;
+use super::replay::Agent;
 use crate::executor::{PipedOpts, SpawnSpec, StdioMode};
 use crate::server::shared::wsl::{decode_wsl_output, distro_args, normalise_distro};
 use crate::server::shared::wsl_health::valid_distro_name;
@@ -34,6 +35,9 @@ const MOST: usize = 4 * 1024 * 1024;
 
 /// For each `<from> <how many>` on its input: `<size> <how many follow>` and the bytes, or one
 /// word for why not. The links are followed anew each time, so none can be put there later.
+/// With a fourth argument it is the record of the agent which that call began: beside the
+/// session's own, by the name in the fifth or by what Claude Code noted about each. No link there.
+///
 /// `stat` first, as not every `wc -c` knows a file's size without reading it.
 const SCRIPT: &str = r#"
 while read -r from len; do
@@ -42,6 +46,18 @@ while read -r from len; do
     k=$(grep -o '"cleanupPeriodDays"[[:space:]]*:[[:space:]]*[0-9]*' "${1%/*}/settings.json" 2>/dev/null | head -n 1 | tr -dc 0-9)
     echo "gone $k"; continue; }
   case "$f" in "$b"/*) ;; *) echo elsewhere; continue;; esac
+  if [ -n "$4" ]; then
+    d="${f%.jsonl}"
+    [ -d "$d" ] && [ ! -L "$d" ] && [ -d "$d/subagents" ] && [ ! -L "$d/subagents" ] || { echo agent; continue; }
+    d="$d/subagents"; a="$d/agent-$5.jsonl"
+    [ -n "$5" ] && [ -f "$a" ] || {
+      m=$(find "$d/" -type f -name 'agent-*.meta.json' -exec grep -l "\"toolUseId\"[[:space:]]*:[[:space:]]*\"$4\"" {} + 2>/dev/null | head -n 1)
+      a="${m%.meta.json}.jsonl"; }
+    n="${a##*/agent-}"; n="${n%.jsonl}"
+    case "$n" in ''|*[!0-9a-f]*) echo agent; continue;; esac
+    [ -f "$a" ] && [ ! -L "$a" ] || { echo agent; continue; }
+    f="$a"
+  fi
   s=$(stat -c %s "$f" 2>/dev/null || wc -c < "$f") || exit 1
   n=$((s - from))
   [ "$n" -gt "$len" ] && n=$len
@@ -67,11 +83,15 @@ struct Asked {
     projects: String,
     project: String,
     session: String,
+    agent: Option<Agent>,
 }
 
 impl Asked {
-    fn of(at: &InWsl, session_id: &str) -> Result<Self, String> {
+    fn of(at: &InWsl, session_id: &str, agent: Option<&Agent>) -> Result<Self, String> {
         check_session_id(session_id)?;
+        if let Some(agent) = agent {
+            agent.check()?;
+        }
         let not = || "This isn't the path of a Claude record.".to_string();
         let distro = normalise_distro(at.distro.as_deref());
         if distro.as_deref().is_some_and(|d| !valid_distro_name(d)) {
@@ -94,6 +114,7 @@ impl Asked {
             projects: projects.into(),
             project: project.into(),
             session: session_id.into(),
+            agent: agent.cloned(),
         })
         .ok_or_else(not)
     }
@@ -107,6 +128,8 @@ pub enum Not {
     Elsewhere,
     /// Claude's folder isn't there.
     Folder,
+    /// The session's is there, but none of this agent.
+    Agent,
     NoWsl,
     NoDistro,
     /// It didn't answer in time.
@@ -120,6 +143,7 @@ impl Not {
             Not::Gone(_) => "gone",
             Not::Elsewhere => "elsewhere",
             Not::Folder => "noFolder",
+            Not::Agent => "noAgent",
             Not::NoWsl => "noWsl",
             Not::NoDistro => "noDistro",
             Not::Slow => "slow",
@@ -134,6 +158,7 @@ impl std::fmt::Display for Not {
             Not::Gone(_) | Not::Elsewhere | Not::Folder => {
                 "This session's record isn't there any more."
             }
+            Not::Agent => "This agent's record isn't there any more.",
             Not::NoWsl => "WSL isn't there any more.",
             Not::NoDistro => "This WSL distribution isn't there any more.",
             Not::Slow => "WSL didn't answer in time.",
@@ -178,6 +203,10 @@ impl Way {
         let inside = ["--cd", "/", "-e", "sh", "-c", SCRIPT, "sh"];
         all.extend(inside.map(OsString::from));
         all.extend([&asked.projects, &asked.project, &asked.session].map(OsString::from));
+        if let Some(Agent { call, id }) = &asked.agent {
+            all.push(call.into());
+            all.push(id.as_deref().unwrap_or_default().into());
+        }
         all
     }
 }
@@ -247,6 +276,7 @@ impl Running {
             (Some("gone"), days) => return Err(Not::Gone(days.and_then(Result::ok))),
             (Some("elsewhere"), _) => return Err(Not::Elsewhere),
             (Some("folder"), _) => return Err(Not::Folder),
+            (Some("agent"), _) => return Err(Not::Agent),
             (Some(size), Some(Ok(n))) if sent.is_ok() && n <= len as u64 => {
                 if let Ok(size) = size.parse() {
                     let mut bytes = vec![0; n as usize];
@@ -347,8 +377,12 @@ pub struct WslRecord {
 }
 
 /// The record and how long it is.
-pub fn find(at: &InWsl, session_id: &str) -> Result<Result<(WslRecord, u64), Not>, String> {
-    let asked = Asked::of(at, session_id)?;
+pub fn find(
+    at: &InWsl,
+    session_id: &str,
+    agent: Option<&Agent>,
+) -> Result<Result<(WslRecord, u64), Not>, String> {
+    let asked = Asked::of(at, session_id, agent)?;
     #[cfg(test)]
     if let Some(way) = tests::WAY.with_borrow(Clone::clone) {
         return Ok(find_by(way, asked));
