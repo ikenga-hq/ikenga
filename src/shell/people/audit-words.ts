@@ -269,6 +269,8 @@ const WORDS: Readonly<Record<string, Say>> = {
 	'member.removed': (r) => `Removed ${person(r)} from the project`,
 	'member.restored': (r) => `Gave ${person(r)} access again${asA(role(r, 'role'))}`,
 	'member.expired': (r) => `${starts(r)}’s access ran out`,
+	'person.access_ended': (r) => `Ended ${account(r)}’s access to this server`,
+	'person.access_restored': (r) => `Turned ${account(r)}’s access to this server back on`,
 	'invite.issued': inviteMade,
 	'invite.revoked': inviteEnded,
 	'invite.accepted': (r) =>

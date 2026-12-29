@@ -111,6 +111,15 @@ describe('the words of the audit log', () => {
 		expect(from(r).name).toBe('The server’s terminal');
 	});
 
+	it('names whose access was ended or given back', () => {
+		expect(say('person.access_ended', { subjectName: 'tobi' })).toBe(
+			'Ended tobi’s access to this server'
+		);
+		expect(say('person.access_restored', { subjectName: 'tobi' })).toBe(
+			'Turned tobi’s access to this server back on'
+		);
+	});
+
 	it('says what a pairing gave, from the level that is stored', () => {
 		expect(say('pair.allowed', { target: 'Pixel 9', detail: { tier: 'approve' } })).toBe(
 			'Paired Pixel 9. It may watch, instruct and answer'

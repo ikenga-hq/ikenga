@@ -402,7 +402,8 @@ export function DialogFoot({ children }: { children: ReactNode }) {
 	);
 }
 
-/** Asks before something that takes access away. Focus starts on keeping. */
+/** Asks before something that takes access away, or gives it back. Focus
+ *  starts on keeping. */
 export function ConfirmDialog({
 	open,
 	state,
@@ -414,6 +415,7 @@ export function ConfirmDialog({
 	busy,
 	error,
 	byPerson = false,
+	kind = 'danger',
 	onClose,
 	onConfirm,
 }: {
@@ -427,8 +429,9 @@ export function ConfirmDialog({
 	acting: string;
 	busy: boolean;
 	error: string | null;
-	/** Can't be undone: a click by an agent or a package does nothing. */
+	/** A person's to press: a click by an agent or a package does nothing. */
 	byPerson?: boolean;
+	kind?: 'danger' | 'primary';
 	onClose: () => void;
 	onConfirm: () => void;
 }) {
@@ -459,7 +462,7 @@ export function ConfirmDialog({
 					</PanelButton>
 					<PanelButton
 						{...(byPerson ? personOnly : {})}
-						kind="danger"
+						kind={kind}
 						disabled={busy}
 						onClick={onConfirm}
 					>

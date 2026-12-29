@@ -139,6 +139,8 @@ export interface ShareSelection {
 	role: 'operator' | 'reviewer' | 'guest';
 	scope: 'project' | 'artifact';
 	artifactPath?: string | null;
+	/** Its owner's access was ended: it can be read for now, and no more. */
+	readOnly?: boolean;
 }
 
 const SHARE_KEY = 'ikenga_share';
@@ -175,10 +177,11 @@ export function currentShare(): ShareSelection | null {
 
 /** True when this tab is a share whose role cannot write files. Only an
  *  Operator share holds the cap for `fs_write` (Files + Dispatch), so for a
- *  Reviewer or Guest the viewer offers no Edit at all. */
+ *  Reviewer or Guest the viewer offers no Edit at all, and for nobody while
+ *  the owner's access is ended. */
 export function isReadOnlyShare(): boolean {
 	const s = currentShare();
-	return s !== null && s.role !== 'operator';
+	return s !== null && (s.role !== 'operator' || s.readOnly === true);
 }
 
 /** Switch this tab into (or, with `null`, out of) share mode. */

@@ -242,6 +242,33 @@ export const accessInviteRevoke = (inviteId: string) =>
 	invoke<Record<string, never>>('access_invite_revoke', { inviteId });
 export const accessSharesList = () => invoke<unknown[]>('access_shares_list', {});
 
+// ── everyone on the server (its owner only) ──────────────────────────────────
+
+/** `ended` from the People page; `off` on the server itself, which only
+ *  whoever runs it can undo. */
+export interface ServerPerson {
+	principalId: string;
+	username: string;
+	isAdmin: boolean;
+	isYou: boolean;
+	state: 'on' | 'ended' | 'off';
+	endedAt: number | null;
+	endedBy: string | null;
+	/** With `ended`: everything of theirs was seen to stop. */
+	workStopped: boolean;
+	devices: number;
+	pendingInvites: number;
+	outsideLinks: number;
+	sharedProjects: { projectId: string; name: string; people: string[] }[];
+}
+
+export const accessPeopleList = () => invoke<{ people: ServerPerson[] }>('access_people_list', {});
+/** For somebody whose access has ended, stops again what was still running. */
+export const accessPeopleEnd = (principalId: string) =>
+	invoke<ServerPerson>('access_people_end', { principalId });
+export const accessPeopleRestore = (principalId: string) =>
+	invoke<ServerPerson>('access_people_restore', { principalId });
+
 // ── outside file links (box-files WP-15 / WP-17) ─────────────────────────────
 
 export type FileLinkPreviewKind = 'pdf' | 'image' | 'text' | 'none';
