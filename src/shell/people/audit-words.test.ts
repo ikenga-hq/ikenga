@@ -194,6 +194,35 @@ describe('the words of the audit log', () => {
 		expect(inWords(row({ kind: 'ai_key.stopped', target: 'Team key' })).about).toBe('Team key');
 	});
 
+	it('says what somebody can do on GitHub, before and after', () => {
+		const look = { level: 'look', repos: ['kola-studio/kola-web'], ends_at: null };
+		const use = { level: 'use', repos: null, ends_at: null, ask_before_deleting: true };
+		const of = (kind: string, detail: object, target: string | null = '@scout') =>
+			inWords(row({ kind, target, detail: detail as never }));
+		expect(of('service.access_given', { before: null, after: look })).toEqual({
+			what: 'Gave @scout access to GitHub',
+			about: 'Look, in kola-studio/kola-web',
+		});
+		expect(of('service.access_changed', { before: look, after: use }).about).toBe(
+			'Now: Use, in every project, asks before deleting. Was: Look, in kola-studio/kola-web'
+		);
+		expect(
+			of('service.access_ended', { always: 'merge pull requests', repo: 'kola-studio/kola-web' })
+		).toEqual({
+			what: '@scout has to ask again on GitHub',
+			about: 'To merge pull requests, in kola-studio/kola-web',
+		});
+		expect(
+			of('service.answered', { kind: 'use', answer: 'once', action: 'merge pull request #212' })
+				.what
+		).toBe('Let @scout merge pull request #212, once');
+		expect(of('service.answered', { kind: 'access', answer: 'deny' }).what).toBe(
+			'Didn’t give @scout the access they asked for on GitHub'
+		);
+		// Details that aren't what they should be are left out, not guessed at.
+		expect(of('service.access_given', { after: { level: 'admin' } }).about).toBeUndefined();
+	});
+
 	it('says people, roles and invites without inventing the file', () => {
 		expect(
 			say('member.role_changed', {

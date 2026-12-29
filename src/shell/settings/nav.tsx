@@ -25,7 +25,7 @@ import {
 	Users,
 	Wallet,
 } from 'lucide-react';
-import { useId, type KeyboardEvent } from 'react';
+import { type KeyboardEvent, useId } from 'react';
 
 import { Input } from '@/components/ui/input';
 import { cn } from '@/components/ui/utils';
@@ -352,6 +352,11 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 			row('Services and AI accounts', 'access-services', {
 				help: 'Which keys are saved, and what can use them',
 				keywords: 'access keys tokens github claude openai openrouter',
+			}),
+			row('GitHub for your team', 'access-github', {
+				help: 'Who can use it, and what asks first',
+				keywords: 'github give access agents token key requests approve',
+				only: 'server',
 			}),
 			row('Who can use what', 'access-grid', {
 				help: 'Your agents and packages, against each service',

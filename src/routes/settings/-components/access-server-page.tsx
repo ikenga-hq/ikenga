@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import type { KeyLastUse, ServerAccess } from '@/lib/access/client';
 import { Note } from '@/shell/people/parts';
 import { ago } from '@/shell/people/when';
+import { GithubCard } from '@/shell/services/card';
 import {
 	SettingsBody,
 	SettingsCard,
@@ -70,6 +71,7 @@ export function ServerAccessPage({ facts }: { facts: ServerAccess }) {
 						: `${listNames(waiting.map((p) => (p.me ? 'You' : p.name)))} will have them when their Ikenga restarts. Until then it runs with the ones from before.`}
 				</Note>
 			)}
+			<GithubCard />
 			<div data-setting="access-services" data-access={facts.view} className="flex flex-col gap-6">
 				<Services view={view} facts={facts} last={last} />
 				<Accounts here="on this server" />

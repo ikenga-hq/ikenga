@@ -39,6 +39,7 @@ export type PushOpenOutcome =
 	| { kind: 'invite'; row: NotificationRow | null }
 	| { kind: 'pairing-pending' }
 	| { kind: 'pairing-gone' }
+	| { kind: 'needs-you' }
 	| { kind: 'route' };
 
 export interface ResolveDeps {
@@ -80,6 +81,9 @@ export async function resolvePushOpen(
 				? { kind: 'pairing-pending' }
 				: { kind: 'pairing-gone' };
 		}
+		// Its card says itself when it was answered in the meantime.
+		case 'service_ask':
+			return { kind: 'needs-you' };
 		default:
 			return { kind: 'route' };
 	}
@@ -150,7 +154,7 @@ export async function handlePushOpen(
 		return outcome;
 	}
 	usePushOpenStore.getState().setNotice(pushOpenNotice(outcome));
-	if (outcome.kind === 'ask-open' || outcome.kind === 'invite') {
+	if (['ask-open', 'invite', 'needs-you'].includes(outcome.kind)) {
 		window.dispatchEvent(new CustomEvent(OPEN_NOTIFICATIONS_EVENT));
 	}
 	const runId = pushRunId(msg);

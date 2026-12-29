@@ -12,6 +12,7 @@ import {
 	spendingSetLimit,
 } from '@/lib/tauri-cmd';
 import { FIELD, FIELD_ERROR, HINT, LABEL, RadioCards } from '@/shell/people/parts';
+import { swap, Tick } from '@/shell/people/sheet';
 
 type Names = Pick<AiAccounts, 'people' | 'agents'>;
 type Defaults = SpendingOverview['defaults'];
@@ -19,9 +20,6 @@ type Defaults = SpendingOverview['defaults'];
 export const NOBODY = 'Choose at least one person or agent.';
 export const nobody = (use: SharedKeyUse) =>
 	use.kind === 'chosen' && use.people.length + use.agents.length === 0;
-
-const swap = (list: string[], id: string) =>
-	list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
 
 export function WhoFields({
 	use,
@@ -104,39 +102,6 @@ export function WhoFields({
 				</fieldset>
 			)}
 		</div>
-	);
-}
-
-function Tick({
-	label,
-	of,
-	inner,
-	checked,
-	onChange,
-}: {
-	label: string;
-	/** Whose agent it is, for a screen reader. */
-	of?: string;
-	inner?: boolean;
-	checked: boolean;
-	onChange: () => void;
-}) {
-	return (
-		<label
-			className={cn(
-				'flex min-h-8 cursor-pointer items-center gap-2.5 px-3 text-[13px] text-foreground has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ring has-[:focus-visible]:outline-solid',
-				inner && 'pl-9'
-			)}
-		>
-			<input
-				type="checkbox"
-				aria-label={of && `${label}, ${of}’s agent`}
-				checked={checked}
-				onChange={onChange}
-				className="h-4 w-4 shrink-0 accent-[var(--fg)] outline-none"
-			/>
-			<span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
-		</label>
 	);
 }
 

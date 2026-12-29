@@ -246,6 +246,9 @@ describe('deep link lookups', () => {
 		expect((await resolvePushOpen({ k: 'pairing', r: 'pair:p2' }, deps as never)).kind).toBe(
 			'pairing-gone'
 		);
+		expect(await resolvePushOpen({ k: 'service_ask', r: 'n:1' }, deps as never)).toEqual({
+			kind: 'needs-you',
+		});
 		const navigate = vi.fn();
 		await handlePushOpen({ k: 'pairing', r: 'pair:p1' }, { navigate }, deps as never);
 		expect(navigate).toHaveBeenCalledWith('/settings/devices');

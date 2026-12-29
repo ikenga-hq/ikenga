@@ -38,7 +38,10 @@ export const KEY_REFUSED: Record<Exclude<AiKeyRefusal, 'subscription_token'>, st
 
 /** A refusal, as a sentence. Nothing that looks like a key is ever repeated. */
 export function refusal(e: unknown): { code: string | null; message: string } {
-	const text = (e instanceof Error ? e.message : String(e)).replace(/sk-ant-[\w-]+/g, 'the key');
+	const text = (e instanceof Error ? e.message : String(e)).replace(
+		/(?:sk-ant-|github_pat_|gh[a-z]_)[\w-]+/g,
+		'the key'
+	);
 	const m = /^(?:\w+: )?([a-z][a-z_]*): ([\s\S]+)$/.exec(text);
 	const said = (m ? m[2] : text).trim();
 	return {
