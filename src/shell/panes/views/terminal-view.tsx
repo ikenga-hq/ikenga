@@ -205,7 +205,7 @@ export function TerminalView({ sessionId }: TerminalViewProps) {
 						<Replay
 							{...replay}
 							name={seatName ? `@${seatName}` : (tab?.title ?? 'Claude')}
-							onTerminal={leaveReplay}
+							back={{ label: 'Terminal', go: leaveReplay }}
 							onOpenFile={(path) => openFileBeside(usePaneStore.getState().focusedId, path)}
 							onResume={
 								tab?.status === 'exited' && canResumeTab(tab)

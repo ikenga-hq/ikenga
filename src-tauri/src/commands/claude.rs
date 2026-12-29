@@ -14,9 +14,8 @@
 //!  - `session_ensure` / `session_send` / `session_tool_result` /
 //!    `session_cancel` / `session_destroy` / `session_destroy_all` — chat
 //!    lifecycle.
-//!  - `claude_list_sessions` — scans `~/.claude/projects/**` and summarizes
-//!    every `.jsonl` it finds.
 
+use crate::server::shared::claude_sessions::past;
 use crate::server::shared::claude_sessions::replay::{self, Place};
 use crate::server::shared::claude_sessions::wsl_record::InWsl;
 use std::path::PathBuf;
@@ -30,12 +29,7 @@ use crate::claude::{
     projects_root,
     session::{cancel_streaming, send_tool_result, send_user_message, SessionOpts, SessionsState},
 };
-/// `claude_list_sessions`' wire type. Lives in the ungated
-/// `server::shared::claude_sessions` (WP-19 slice 5b) with the scan, so the
-/// daemon arm serializes the same shape.
-pub use crate::server::shared::claude_sessions::SessionSummary;
-use crate::server::shared::claude_sessions::{list_sessions, locate_jsonl_in_roots};
-use crate::server::shared::projects::FsReach;
+use crate::server::shared::claude_sessions::locate_jsonl_in_roots;
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -59,18 +53,6 @@ pub struct ClaudeOpts {
     /// WP-11: launch role (`chi` | `pane` | `plan`). Picks the catalog
     /// default model when `model` is unset.
     pub role: Option<String>,
-}
-
-#[tauri::command]
-pub async fn claude_list_sessions(
-    #[allow(non_snake_case)] projectDir: Option<String>,
-    limit: Option<usize>,
-) -> Result<Vec<SessionSummary>, String> {
-    let root = projects_root().ok_or_else(|| "HOME unset".to_string())?;
-    // The scan (two-phase: mtime sort, then summarize the newest `limit`) is
-    // the shared core the daemon arm also calls; the desktop follows paths as
-    // it always has.
-    list_sessions(&root, projectDir.as_deref(), limit, FsReach::Follow)
 }
 
 #[tauri::command]
@@ -148,6 +130,46 @@ pub async fn session_replay_search(
     agent: Option<replay::Agent>,
 ) -> Result<replay::FoundIn, String> {
     replay_in(wsl, agent, move |place| replay::search(place, &session_id, &text, from)).await
+}
+
+// ─── the list of past sessions (`claude_sessions::past`) ─────────────────────
+
+type Db<'a> = tauri::State<'a, std::sync::Arc<crate::db::PaDb>>;
+
+/// The next piece of the list. Without `list` it is made anew.
+#[tauri::command]
+pub async fn past_sessions_page(
+    db: Db<'_>,
+    cache: State<'_, super::chi::ChiCache>,
+    list: Option<u64>,
+    from: Option<usize>,
+) -> Result<past::Page, String> {
+    let root = projects_root().ok_or("your home folder isn't known")?;
+    past::page(&db, &root, Some(&cache.cache_dir()), list, from.unwrap_or(0)).await
+}
+
+/// The WSL distributions there are, and which of them run. This starts none.
+#[tauri::command]
+pub async fn past_sessions_wsl() -> Result<past::wsl::Distros, String> {
+    Ok(past::wsl::distros().await)
+}
+
+/// Look for sessions in one of them, which starts it if it doesn't run. `true`: another list is
+/// to be had now.
+#[tauri::command]
+pub async fn past_sessions_look_in_wsl(db: Db<'_>, distro: String) -> Result<bool, String> {
+    past::wsl::look(&db, &distro).await
+}
+
+/// When something was last written to a session's record, in ms.
+#[tauri::command]
+pub async fn past_session_touched(
+    db: Db<'_>,
+    session_id: String,
+    wsl: Option<InWsl>,
+) -> Result<Option<i64>, String> {
+    let root = projects_root().ok_or("your home folder isn't known")?;
+    past::touched(&db, &root, &session_id, wsl).await
 }
 
 /// On a thread of its own: a record can be hundreds of megabytes, and WSL may have to start.
