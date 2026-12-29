@@ -42,6 +42,7 @@ import { EngineLogo, engineName } from './engine-logo';
 import type { SessionFile } from './files';
 import { useConversationKeys } from './keys';
 import { sessionStore } from './session-store';
+import { ShowSpending } from './spending';
 import { markOf, StateMark } from './state-mark';
 import { OpenTerminalDialog, ShowTerminal, terminalOffer } from './terminal';
 import { money, shortPath } from './text';
@@ -73,6 +74,7 @@ function Opened({
 	onBack,
 	onOpenFiles,
 	onShowTerminal,
+	onShowSpending,
 	onReplay,
 	onGone,
 }: ConversationProps) {
@@ -222,7 +224,11 @@ function Opened({
 			)}
 		</section>
 	);
-	return <ShowTerminal value={onShowTerminal ?? null}>{conversation}</ShowTerminal>;
+	return (
+		<ShowTerminal value={onShowTerminal ?? null}>
+			<ShowSpending value={onShowSpending ?? null}>{conversation}</ShowSpending>
+		</ShowTerminal>
+	);
 }
 
 // ─── header ──────────────────────────────────────────────────────────────────

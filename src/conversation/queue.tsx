@@ -5,6 +5,7 @@ import { useEffect, useRef } from 'react';
 
 import type { SessionView } from './contract';
 import { Btn, engineName } from './parts';
+import { atSpendingLimit } from './spending';
 
 function heldBecause(held: NonNullable<SessionView['held']>, engine: string): string {
 	switch (held) {
@@ -52,7 +53,11 @@ export function Queue({
 		<ul ref={list} className="cvw-queue" aria-label="Queued messages">
 			{held && (
 				<li className="held">
-					<p>{heldBecause(held, engineName(view.session?.engine_id))}</p>
+					<p>
+						{atSpendingLimit(view)
+							? 'Held because a spending limit is reached'
+							: heldBecause(held, engineName(view.session?.engine_id))}
+					</p>
 					{editable && (
 						<Btn
 							look="ghost"
