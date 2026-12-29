@@ -143,7 +143,8 @@ impl Event {
 fn by(v: &Value) -> Option<By> {
     v.is_object().then(|| By {
         name: v["name"].as_str().map(|n| clip(n, 120)),
-        // What was written before Ikenga noted that. At the computer itself it is its owner.
+        // What was written before Ikenga noted that. `operator` is the server's own token, at the
+        // computer itself: what is relayed for a member never is (`DaemonAccess::child_ctx`).
         owner: v["owner"]
             .as_bool()
             .or((v["via"] == "operator").then_some(true)),
@@ -599,24 +600,27 @@ pub fn search(path: &Path, text: &str, from: u64) -> Result<FoundIn, String> {
     }
     let has = |t: &str| t.to_lowercase().contains(&text);
     let begin = from.max(log.first);
+    // The message that goes on: which, where it begins and what of it there is.
     let mut piece: Option<(Value, u64, String)> = None;
     let lines = &mut found.lines;
+    // Once for each message, when all of it is there: it can have tens of thousands of pieces.
+    let whole = |piece: Option<(Value, u64, String)>, lines: &mut Vec<u64>| {
+        lines.extend(piece.filter(|(_, _, said)| has(said)).map(|(_, at, _)| at));
+    };
     found.next = through(&log, begin, |off, e| {
         let what = what(&e);
         if let Some(What::Piece { .. }) = what {
-            let message = e.of["messageId"].clone();
+            let message = &e.of["messageId"];
             match &mut piece {
-                Some((of, _, said)) if *of == message => said.push_str(e.said()),
-                _ => piece = Some((message, off, e.said().to_string())),
-            }
-            if let Some((_, at, said)) = &piece {
-                if lines.last() != Some(at) && has(said) {
-                    lines.push(*at);
+                Some((of, _, said)) if of == message => said.push_str(e.said()),
+                _ => {
+                    let new = (message.clone(), off, e.said().to_string());
+                    whole(piece.replace(new), lines);
                 }
             }
         } else {
             if what.as_ref().is_some_and(stands_between) {
-                piece = None;
+                whole(piece.take(), lines);
             }
             let of = [
                 "content",
@@ -633,6 +637,8 @@ pub fn search(path: &Path, text: &str, from: u64) -> Result<FoundIn, String> {
         }
         off - begin < PIECE
     })?;
+    whole(piece, lines);
+    lines.sort_unstable();
     found.size = found.size.max(found.next);
     Ok(found)
 }

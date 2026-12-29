@@ -103,7 +103,9 @@ export class Entries {
 				const { kind: _, ...piece } = e;
 				const last = this.all[this.open];
 				if (last?.kind === 'said' && last.message === e.message) {
-					const pieces = [...(last.pieces ?? []), e.off];
+					// One list for all of it: an answer can have tens of thousands.
+					const pieces = last.pieces ?? [];
+					pieces.push(e.off);
 					// Only the beginning is shown in the list.
 					const text = last.text.length < 300 ? last.text + e.text : last.text;
 					this.all[this.open] = { ...last, text, pieces };
@@ -221,10 +223,13 @@ export function passes(s: Step, filter: Filter): boolean {
 
 /** Whether one of `lines` of the record is this step’s. */
 export function isIn(s: Step, lines: ReadonlySet<number>): boolean {
-	return (s.reads ?? [s.raw]).some((r) =>
-		[r.off, r.result?.off, lastOf(r), ...(r.kind === 'said' ? (r.pieces ?? []) : [])].some(
-			(at) => at != null && lines.has(at)
-		)
+	const has = (at: number | null | undefined) => at != null && lines.has(at);
+	return (s.reads ?? [s.raw]).some(
+		(r) =>
+			has(r.off) ||
+			has(r.result?.off) ||
+			has(lastOf(r)) ||
+			(r.kind === 'said' && r.pieces?.some(has) === true)
 	);
 }
 

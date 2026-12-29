@@ -239,6 +239,25 @@ fn a_message_in_pieces_is_one() {
     assert_eq!(search(&of.path(), "not mine", 0).unwrap().lines, [0u64; 0]);
 }
 
+/// The work must grow with the answer, not with its square: that would be many times the limit.
+#[test]
+fn an_answer_in_very_many_pieces_is_looked_through_once() {
+    let mut all: Vec<Value> = (0..40_000)
+        .map(|i| piece(&format!("word{i} "), "m"))
+        .collect();
+    all.push(json!({ "sessionUpdate": "tool_call", "toolCallId": "t", "kind": "read" }));
+    let of = Of::events(&all);
+    let first = of.entries()[0].off;
+    let began = std::time::Instant::now();
+    let found = |text: &str| search(&of.path(), text, 0).unwrap().lines;
+    assert_eq!(found("word39998 word39999"), [first]);
+    assert_eq!(found("no such word"), [0u64; 0]);
+    let all = detail(&of.path(), first, None, 0).unwrap().text.all;
+    assert!(all > 300_000);
+    let took = began.elapsed();
+    assert!(took.as_secs() < 8, "it took {took:?}");
+}
+
 #[test]
 fn a_call_is_put_together_from_its_events() {
     let update = |more: Value| {

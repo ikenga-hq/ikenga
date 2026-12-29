@@ -210,6 +210,19 @@ describe('a message in pieces', () => {
 		expect(words(stepsOf(all.all))[1]).toBe('Finished | The new headline');
 	});
 
+	it('is put together in one go, however many there are', () => {
+		const many = Array.from({ length: 40_000 }, () => piece('word '));
+		const began = performance.now();
+		const all = steps(many);
+		const last = many.at(-1)?.off ?? 0;
+		expect(all).toHaveLength(1);
+		expect(lastOf(all[0]?.raw as Raw)).toBe(last);
+		expect(isIn(all[0] as Step, new Set([many[20_000]?.off ?? 0]))).toBe(true);
+		expect(isIn(all[0] as Step, new Set([last + 1]))).toBe(false);
+		// Some milliseconds; with the list copied for each piece it was ten seconds.
+		expect(performance.now() - began).toBeLessThan(1500);
+	});
+
 	it('ends where something else begins', () => {
 		const all = steps([piece('a'), call('t'), piece('b'), piece('c', 'n')]);
 		expect(words(all)).toEqual(['Claude said | a', 'ls', 'Claude said | b', 'Claude said | c']);
