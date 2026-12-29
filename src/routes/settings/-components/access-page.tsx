@@ -259,10 +259,8 @@ function ServiceRow({
 	const using = packages.filter((r) => can(r, service) === 'can').map((r) => r.name);
 	const waiting = packages.filter((r) => can(r, service) === 'missing').map((r) => r.name);
 	const has = keys.length > 0 || inSettings;
-	const who = [
-		keys.length > 0 && facts.agents.length > 0 ? 'your agents, if they ask' : null,
-		...using,
-	].filter((n) => n !== null);
+	const agents = keys.length > 0 && facts.agents.length > 0 ? 'your agents if they ask' : null;
+	const who = using.length > 0 && agents ? `${using.join(', ')}, and ${agents}` : agents;
 	return (
 		<SettingsRow
 			label={service.name}
@@ -278,7 +276,7 @@ function ServiceRow({
 						);
 					})}
 					{inSettings && <li>Address and public key, kept with the settings</li>}
-					{who.length > 0 && <li>Can use it: {listNames(who)}</li>}
+					{(who || using.length > 0) && <li>Can use it: {who ?? listNames(using)}</li>}
 					{waiting.length > 0 && <li>Waiting for a key: {listNames(waiting)}</li>}
 				</ul>
 			}

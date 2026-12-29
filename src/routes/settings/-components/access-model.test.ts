@@ -95,7 +95,7 @@ describe('who can use what', () => {
 		});
 		expect(grid(f)).toEqual({
 			You: { GitHub: 'can', Resend: 'can', Stripe: 'none' },
-			lead: { GitHub: 'can', Resend: 'can', Stripe: 'none' },
+			'@lead': { GitHub: 'can', Resend: 'can', Stripe: 'none' },
 			Mail: { GitHub: 'none', Resend: 'can', Stripe: 'none' },
 			Pay: { GitHub: 'none', Resend: 'none', Stripe: 'missing' },
 			Fork: { GitHub: 'held', Resend: 'none', Stripe: 'none' },
@@ -120,7 +120,7 @@ describe('who can use what', () => {
 
 	it('counts Supabase’s settings as yours, not as a saved key agents can ask for', () => {
 		const f = facts({ agents: [{ name: 'lead', projects: 1 }] });
-		expect(grid(f, true)).toEqual({ You: { Supabase: 'can' }, lead: { Supabase: 'none' } });
+		expect(grid(f, true)).toEqual({ You: { Supabase: 'can' }, '@lead': { Supabase: 'none' } });
 	});
 
 	it('a pattern alone brings no service in', () => {

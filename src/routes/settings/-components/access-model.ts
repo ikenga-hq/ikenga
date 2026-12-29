@@ -160,7 +160,7 @@ export function accessView(
 				(a): AccessRow => ({
 					kind: 'agent',
 					id: `agent:${a.name}`,
-					name: a.name,
+					name: `@${a.name}`,
 					projects: a.projects,
 				})
 			),

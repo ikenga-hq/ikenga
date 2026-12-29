@@ -87,6 +87,7 @@ function Grid({ view, onOpen }: { view: AccessView; onOpen: (o: Opened) => void 
 
 	return (
 		<div className={cn(CARD, 'hidden overflow-x-auto @2xl:block')}>
+			{/* biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: a table worked with the arrow keys is a grid */}
 			<table
 				ref={table}
 				role="grid"
@@ -122,11 +123,7 @@ function Grid({ view, onOpen }: { view: AccessView; onOpen: (o: Opened) => void 
 							{services.map((service, c) => {
 								const value = can(row, service);
 								return (
-									<td
-										key={service.id}
-										role="gridcell"
-										className="whitespace-nowrap px-1 py-1 last:pr-2"
-									>
+									<td key={service.id} className="whitespace-nowrap px-1 py-1 last:pr-2">
 										<button
 											type="button"
 											data-at={`${r}:${c}`}

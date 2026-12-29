@@ -123,8 +123,8 @@ it('shows what each one can use, and why, with the package’s last use', async 
 	expect(cells).toEqual([
 		'You, Resend: Can use',
 		'You, Stripe: No',
-		'lead, Resend: Can use',
-		'lead, Stripe: No',
+		'@lead, Resend: Can use',
+		'@lead, Stripe: No',
 		'Mail, Resend: Can use',
 		'Mail, Stripe: No',
 		'Pay, Resend: No',
@@ -135,7 +135,7 @@ it('shows what each one can use, and why, with the package’s last use', async 
 	expect(panel.textContent).toContain('RESEND_API_KEY');
 	expect(panel.textContent).toContain('Ikenga adds it to the package’s web requests');
 	expect(panel.textContent).toContain('For every project');
-	expect(await within(panel).findByText('By this package: Last used 5 minutes ago')).toBeTruthy();
+	expect(await within(panel).findByText('Last used by this package 5 minutes ago')).toBeTruthy();
 	expect(screen.getByText(/Packages that ask for no key: Clock/)).toBeTruthy();
 });
 

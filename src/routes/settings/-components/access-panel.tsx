@@ -93,8 +93,8 @@ function Key({ name, children }: { name: string; children: ReactNode }) {
 	);
 }
 
-const usedWords = (at: number | null) =>
-	at === null ? 'No use recorded yet' : `Last used ${ago(at, Date.now())}`;
+const usedWords = (at: number | null, by = '') =>
+	at === null ? `No use${by} recorded yet` : `Last used${by} ${ago(at, Date.now())}`;
 
 function Why({
 	row,
@@ -146,7 +146,7 @@ function Why({
 					<span>{whyNot(a) ?? WAY_WORDS[a.way]}</span>
 					{a.from && <span>{place(a.from)}</span>}
 					{a.from && last && (
-						<span>By this package: {usedWords(lastUse(last, a.from, pkg.id))}</span>
+						<span>{usedWords(lastUse(last, a.from, pkg.id), ' by this package')}</span>
 					)}
 				</Key>
 			))}
