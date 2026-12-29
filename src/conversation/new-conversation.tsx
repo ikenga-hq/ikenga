@@ -19,6 +19,7 @@ import {
 	uploadHeld,
 } from './drafts';
 import { EngineMenu } from './engine-menu';
+import { ENGINES, SIGN_IN } from './engines';
 import { MessageBox, useAboveKeyboard } from './message-box';
 import { loosens, modeName, NOT_FROM_HERE, SKIP } from './modes';
 import { Btn, EngineMark, engineName } from './parts';
@@ -32,17 +33,6 @@ import {
 	startSettings,
 	toStartError,
 } from './start';
-
-/** What the server can hold a conversation with, and the modes each offers
- *  before one exists to ask (each driver's `capabilities` in
- *  `session_host`). */
-const ENGINES: Record<string, { modes: string[]; setModel: boolean }> = {
-	'claude-code': { modes: ['default', 'plan', 'auto', 'autoReview', SKIP], setModel: true },
-	opencode: { modes: ['default', 'plan', 'auto', SKIP], setModel: true },
-	codex: { modes: ['default', 'plan', 'auto', SKIP], setModel: true },
-};
-/** What to run in a terminal to sign in. */
-const SIGN_IN: Record<string, string> = { opencode: 'opencode auth login', codex: 'codex login' };
 
 const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 
@@ -61,7 +51,7 @@ function noEngine(found: DetectedAgent[]): { title: string; detail: string } | n
 	}
 	if (known.length > 0) {
 		const { id, auth_hint } = known[0];
-		const command = SIGN_IN[id] ?? 'claude';
+		const command = SIGN_IN[id];
 		return {
 			title: `${engineName(id)} isn’t signed in`,
 			detail:
@@ -331,7 +321,7 @@ export function NewConversation({
 								</select>
 								<ChevronDown aria-hidden="true" />
 							</span>
-							<small id={`${id}e`}>Stays the same for the whole conversation.</small>
+							<small id={`${id}e`}>You can continue with another one later.</small>
 						</label>
 					</div>
 				)}
