@@ -2001,7 +2001,8 @@ mod spent {
         assert_eq!(b.lines("starts").len(), 2, "nothing new was started");
         let asked = spent(&store).await["requests"].clone();
         assert_eq!(asked.as_array().unwrap().len(), 1, "{asked}");
-        assert_eq!(b.open_rows("spending").await.len(), 1);
+        let ok = wait_for(|| async { b.open_rows("spending").await.len() == 1 }).await;
+        assert!(ok, "the owner is asked once");
 
         owner(
             &store,

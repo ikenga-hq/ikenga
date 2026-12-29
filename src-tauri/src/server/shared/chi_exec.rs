@@ -44,7 +44,9 @@ use tokio::sync::Mutex;
 mod spent;
 mod tool_policy;
 pub use tool_policy::{policy_from_args, ToolPolicy, CAPABILITIES, CAPABILITY_TOOL_POLICY};
-pub(crate) use spent::{claude_billing, record_not_known};
+pub(crate) use spent::claude_billing;
+#[cfg_attr(not(feature = "desktop"), allow(unused_imports))]
+pub(crate) use spent::record_not_known;
 use spent::{Spent, Starting, LIMIT_NOT_DETACHABLE_WARNING, OUT_OF_BUDGET};
 use tool_policy::POLICY_ENGINE;
 

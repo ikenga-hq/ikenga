@@ -2846,7 +2846,7 @@ async fn a_run_that_asks_for_permission_says_so() {
 #[tokio::test]
 async fn a_headless_run_keeps_to_the_spending_limit() {
     use crate::access::spending::tests::{connected, owner, person_limit};
-    use crate::server::shared::spending::{self, Agent, Billing};
+    use crate::server::shared::spending::{self, Agent, Amount, Billing, Cost};
 
     let tmp = tempfile::tempdir().unwrap();
     let env = stub_env(&tmp.path().canonicalize().unwrap());
@@ -2863,7 +2863,22 @@ async fn a_headless_run_keeps_to_the_spending_limit() {
         spending::IN_TEST.scope(spending.clone(), spending::for_seat(seat, run))
     };
 
-    person_limit(&store, 0.0).await;
+    spending.record(Cost {
+        run: "earlier".into(),
+        session: "earlier".into(),
+        agent: None,
+        engine: "claude-code".into(),
+        provider: "anthropic".into(),
+        billing: Billing::Key,
+        at: chrono::Utc::now().timestamp_millis(),
+        seq: 0,
+        amount: Amount::Total {
+            meter: "claude-code:earlier".into(),
+            usd: 1.0,
+            before: Some(0.0),
+        },
+    });
+    person_limit(&store, 1.0).await;
     let refused = start(false).await.err().unwrap();
     assert!(refused.starts_with("spending_limit: "), "{refused}");
     let pool = env.db.ensure_pool().await.unwrap();
@@ -2873,7 +2888,7 @@ async fn a_headless_run_keeps_to_the_spending_limit() {
         .unwrap();
     assert_eq!(rows, 0);
 
-    person_limit(&store, 1.0).await;
+    person_limit(&store, 2.0).await;
     let run = start(true).await.unwrap();
     assert_eq!(run.error.as_deref(), Some(spent::LIMIT_NOT_DETACHABLE_WARNING));
     assert!(wait_for(|| async { row_status(&env.db, &run.run_id).await == "done" }).await);
