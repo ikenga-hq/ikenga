@@ -54,7 +54,7 @@ pub const OPENROUTER_ENGINE_ID: &str = "openrouter";
 /// Vault key name used when the pkg is not installed (so the shell can still be
 /// pointed at OpenRouter by setting the secret alone). When the pkg IS
 /// installed, its `engine.onboarding.requiredVaultKeys[0]` wins.
-pub const DEFAULT_VAULT_KEY: &str = "OPENROUTER_API_KEY";
+pub use crate::access::overview::OPENROUTER_KEY as DEFAULT_VAULT_KEY;
 
 /// Public API root. Not a secret; overridden by the `base_url` pkg setting
 /// (within the bounds of [`resolve_net_allowlist`]).

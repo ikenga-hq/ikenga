@@ -17,6 +17,8 @@ use crate::secrets::scope::{glob_match, vault_key, Scope};
 
 /// The package whose conversations Ikenga runs itself, with a saved key.
 pub const OPENROUTER_PKG_ID: &str = "com.ikenga.engine-openrouter";
+/// The key it uses when its manifest doesn't name one.
+pub const OPENROUTER_KEY: &str = "OPENROUTER_API_KEY";
 
 /// A saved key: its name and where it is kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -203,10 +205,9 @@ pub fn package_access<S: AsRef<str>>(
         let key = m
             .engine
             .as_ref()
-            .and_then(|e| e.onboarding.required_vault_keys.first());
-        if let Some(key) = key {
-            ask(key, Way::Conversation, &shared_first, None);
-        }
+            .and_then(|e| e.onboarding.required_vault_keys.first())
+            .map_or(OPENROUTER_KEY, String::as_str);
+        ask(key, Way::Conversation, &shared_first, None);
     }
 
     let mentions = globs

@@ -91,7 +91,10 @@ export type AuditLocalKind =
 	| 'vault.locked'
 	| 'vault.unlocked'
 	| 'permission.decided'
-	| 'permission.refused';
+	| 'permission.refused'
+	| 'key.used'
+	| 'key.saved'
+	| 'key.removed';
 
 /** The closed error-code set (§9.1). RPC errors read `<code>: <message>`. */
 export const ACCESS_ERROR_CODES = [
@@ -308,6 +311,8 @@ export interface AuditFilter {
 	who?: string;
 	device?: string;
 	category?: 'permission' | 'dispatch' | 'access' | 'pairing' | 'people';
+	/** One kind, or every kind about saved keys. */
+	kind?: 'key.*' | (string & {});
 	q?: string;
 	projectKey?: string;
 }
@@ -336,6 +341,69 @@ export const accessAuditRecordLocal = (kind: AuditLocalKind, target: string, det
 	});
 export const accessAuditReseal = (ackSeq: number) =>
 	invoke<Record<string, never>>('access_audit_reseal', { ackSeq });
+
+// ── keys: the Access page ────────────────────────────────────────────────────
+
+/** Where a saved key is kept. `none`: saved before keys had a place. */
+export type KeyPlace = 'workspace' | 'project' | 'package' | 'none';
+
+export interface SavedKey {
+	name: string;
+	scope: KeyPlace;
+	/** The project's or the package's id. */
+	scopeId: string | null;
+}
+
+/** How a package gets a key: on its web requests, on its page, when its
+ *  program starts, or for conversations that Ikenga runs. */
+export type KeyWay = 'call' | 'page' | 'start' | 'conversation';
+
+export interface KeyAsk {
+	key: string;
+	way: KeyWay;
+	/** `untrusted`: only packages that are built in or signed get keys this
+	 *  way. `undeclared`: its own permissions leave the key out. */
+	state: 'can' | 'missing' | 'untrusted' | 'undeclared';
+	from: SavedKey | null;
+}
+
+export interface PackageAccess {
+	id: string;
+	name: string;
+	projectId: string | null;
+	asks: KeyAsk[];
+	/** Key names or patterns it lists, with no way to get them. */
+	mentions: string[];
+}
+
+export interface AccessOverview {
+	keys: SavedKey[];
+	/** The secrets are locked, so nothing can use a key until they aren't. */
+	locked: boolean;
+	packages: PackageAccess[];
+	/** Ids of installed packages that couldn't be read. */
+	unread: string[];
+	agents: Array<{ name: string; projects: number }>;
+}
+
+/** When a key was last given out, for each package that got it (`null`: not
+ *  a package). */
+export interface KeyLastUse {
+	key: string;
+	scope: KeyPlace;
+	scopeId: string | null;
+	package: string | null;
+	atMs: number;
+}
+
+/** Desktop only: names of keys and who can use them, never a value. */
+export const accessOverview = () => invoke<AccessOverview>('access_overview', {});
+/** Your own key entries, newest first. `last` comes with the first page. */
+export const accessKeyLog = (before?: number, limit?: number) =>
+	invoke<{ rows: unknown[]; nextBefore: number | null; last: KeyLastUse[] }>('access_key_log', {
+		...(before !== undefined ? { before } : {}),
+		...(limit !== undefined ? { limit } : {}),
+	});
 
 // ── push (plans/pwa S2 §7) ───────────────────────────────────────────────────
 //

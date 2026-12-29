@@ -1,4 +1,4 @@
-// Settings, end to end against the mocked host: sixteen pages in four groups,
+// Settings, end to end against the mocked host: seventeen pages in four groups,
 // old addresses, search that leads to a control, and the pages that change
 // something: permissions, services, keys, layout and notifications.
 
@@ -182,6 +182,14 @@ const HOST: MockResponses = {
 		last_activity_unix_ms: null,
 	},
 	secrets_list_keys: ['STRIPE_SECRET_KEY'],
+	access_overview: {
+		keys: [{ name: 'STRIPE_SECRET_KEY', scope: 'none', scopeId: null }],
+		locked: false,
+		packages: [],
+		unread: [],
+		agents: [{ name: 'lead', projects: 1 }],
+	},
+	access_key_log: { rows: [], nextBefore: null, last: [] },
 	secrets_list_keys_scoped: ['STRIPE_SECRET_KEY'],
 	secrets_index_names: ['STRIPE_SECRET_KEY'],
 	secrets_default_names: [],
@@ -248,7 +256,7 @@ const calls = async (page: Page, cmd: string) =>
 const nav = (page: Page) => page.getByRole('navigation', { name: 'Settings sections' });
 const setting = (page: Page, anchor: string) => page.locator(`[data-setting="${anchor}"]`);
 
-test('sixteen pages in four groups, each with its own page', async ({ page }) => {
+test('seventeen pages in four groups, each with its own page', async ({ page }) => {
 	const errors = await boot(page);
 	await open(page, '/settings');
 	await expect(nav(page).getByRole('heading')).toHaveText([
@@ -257,7 +265,7 @@ test('sixteen pages in four groups, each with its own page', async ({ page }) =>
 		'Connections',
 		'Ikenga',
 	]);
-	await expect(nav(page).getByRole('button')).toHaveCount(16);
+	await expect(nav(page).getByRole('button')).toHaveCount(17);
 	for (const section of SETTINGS_SECTIONS) {
 		await nav(page).getByRole('button', { name: section.label, exact: true }).click();
 		await expect(nav(page).locator('[aria-current="page"]')).toHaveText(section.label);

@@ -9,7 +9,7 @@ import { AuditTab } from '@/shell/people/audit';
 export const Route = createFileRoute('/settings/audit')({
 	validateSearch: z.object({
 		kind: z
-			.enum(['permission', 'dispatch', 'access', 'pairing', 'people'])
+			.enum(['permission', 'dispatch', 'access', 'pairing', 'people', 'keys'])
 			.optional()
 			.catch(undefined),
 	}),

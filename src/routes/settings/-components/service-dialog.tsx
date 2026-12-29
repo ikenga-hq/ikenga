@@ -17,7 +17,7 @@ import type { ConnectorTestResult } from '@/lib/onboarding/connectors';
 import { secretsDelete, secretsSet } from '@/lib/tauri-cmd';
 import { confirm as confirmDialog } from '@/lib/transport/dialog-shim';
 import { errorText } from '@/shell/settings/section';
-import { listNames, type ServiceView } from './services-model';
+import { listNames, type ServiceView, saveAs } from './services-model';
 
 export function ServiceDialog({
 	view,
@@ -59,7 +59,8 @@ export function ServiceDialog({
 			}
 			for (const f of def.fields) {
 				const value = values[f.id]?.trim();
-				if (f.key && value) await secretsSet(f.key, value);
+				const key = saveAs(f, view.savedKeys);
+				if (key && value) await secretsSet(key, value);
 			}
 		});
 

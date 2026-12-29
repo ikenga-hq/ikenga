@@ -163,6 +163,11 @@ describe('the entries', () => {
 		expect(matches(about, { ...NO_FILTER, who: 'x' })).toBe(false);
 		expect(matches(ROWS[2], { ...NO_FILTER, device: 'pixel' })).toBe(true);
 		expect(matches(ROWS[1], { ...NO_FILTER, kind: 'pairing' })).toBe(false);
+		const used = row({ kind: 'key.used', target: 'K', detail: { how: 'app' } });
+		expect(matches(used, { ...NO_FILTER, kind: 'keys' })).toBe(true);
+		expect(matches(used, { ...NO_FILTER, kind: 'access' })).toBe(true);
+		expect(matches(ROWS[3], { ...NO_FILTER, kind: 'keys' })).toBe(false);
+		expect(exportFilter({}, { ...NO_FILTER, kind: 'keys' })).toEqual({ kind: 'key.*' });
 		expect(matches(ROWS[0], { ...NO_FILTER, q: 'let claude' })).toBe(true);
 		expect(matches(ROWS[0], { ...NO_FILTER, q: 'allow_once' })).toBe(false);
 		expect(new Set(peopleIn([about]).map((o) => o.id))).toEqual(new Set([ADA, OWNER]));
