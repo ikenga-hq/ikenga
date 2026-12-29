@@ -8,6 +8,7 @@
 
 import type { Cap, Tier } from '@/lib/access/caps.gen';
 import { CAP_WORDS, ROLE_NAMES, TIER_WORDS } from '@/lib/access/words';
+import { amount } from '@/lib/spending';
 
 import type { AuditRow } from './audit-model';
 import { clock } from './when';
@@ -210,6 +211,35 @@ const at = (r: AuditRow, key: string) => {
 	return n === null ? '' : ` at entry ${n}`;
 };
 
+/** Whose limit: an agent is the entry's `target`, a person its subject. */
+const spender = (r: AuditRow) =>
+	text(r, 'scope') === 'agent' ? (r.target ?? 'an agent') : person(r);
+
+function limitChanged(r: AuditRow): string {
+	const whose =
+		r.detail?.everyone === true
+			? text(r, 'scope') === 'agent'
+				? 'each agent'
+				: 'each person'
+			: spender(r);
+	const usd = num(r, 'to');
+	if (usd !== null) return `Set the spending limit for ${whose} to ${amount(usd)} a month`;
+	switch (text(r, 'to')) {
+		case 'none':
+			return `Took away the spending limit for ${whose}`;
+		case 'default':
+			return `Put ${whose} back on the default spending limit`;
+		default:
+			return `Changed the spending limit for ${whose}`;
+	}
+}
+
+function spendingAnswered(r: AuditRow): string {
+	const usd = num(r, 'extra_usd');
+	if (text(r, 'answer') === 'stays') return `Kept ${spender(r)} stopped at the spending limit`;
+	return `Let ${spender(r)} spend ${usd === null ? '' : `${amount(usd)} `}more for the month`;
+}
+
 const WORDS: Readonly<Record<string, Say>> = {
 	'pair.started': () => 'Started pairing a device',
 	'pair.failed': pairingFailed,
@@ -259,6 +289,9 @@ const WORDS: Readonly<Record<string, Say>> = {
 	'permission.refused': unanswered,
 
 	'dispatch.sent': sent,
+
+	'spending.limit_changed': limitChanged,
+	'spending.answered': spendingAnswered,
 
 	'auth.login_ok': () => 'Signed in',
 	'auth.login_fail': wrongSignIn,

@@ -309,7 +309,7 @@ describe('the queue', () => {
 	it('says that a limit holds it, and leads to Spending', () => {
 		const seeSpending = vi.fn();
 		const refused = { code: 'spending_limit', message: 'This agent reached its limit.' };
-		const v = view({ queue, held: 'error', refused });
+		const v = view({ queue, held: 'spending_limit', refused });
 		render(
 			<ShowSpending value={seeSpending}>
 				<Composer view={v} touch={false} />

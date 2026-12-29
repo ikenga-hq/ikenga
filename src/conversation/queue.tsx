@@ -5,7 +5,6 @@ import { useEffect, useRef } from 'react';
 
 import type { SessionView } from './contract';
 import { Btn, engineName } from './parts';
-import { atSpendingLimit } from './spending';
 
 function heldBecause(held: NonNullable<SessionView['held']>, engine: string): string {
 	switch (held) {
@@ -15,6 +14,8 @@ function heldBecause(held: NonNullable<SessionView['held']>, engine: string): st
 			return 'Held because the turn failed';
 		case 'interrupted':
 			return `Held because ${engine} was interrupted`;
+		case 'spending_limit':
+			return 'Held by a spending limit';
 		default:
 			return 'Held because nobody answered';
 	}
@@ -53,11 +54,7 @@ export function Queue({
 		<ul ref={list} className="cvw-queue" aria-label="Queued messages">
 			{held && (
 				<li className="held">
-					<p>
-						{atSpendingLimit(view)
-							? 'Held by a spending limit'
-							: heldBecause(held, engineName(view.session?.engine_id))}
-					</p>
+					<p>{heldBecause(held, engineName(view.session?.engine_id))}</p>
 					{editable && (
 						<Btn
 							look="ghost"

@@ -4,7 +4,6 @@
 import { createContext, useContext } from 'react';
 
 import { SPENDING_LIMIT_CODE } from '@/lib/spending';
-import type { SessionView } from './contract';
 
 /** Opens the Spending page. `null` where this device has none, as on a phone:
  *  the words alone are shown there. */
@@ -24,11 +23,4 @@ export function SeeSpending({
 			See spending
 		</button>
 	);
-}
-
-/** The last thing that happened here is that a limit stopped it. */
-export function atSpendingLimit(view: Pick<SessionView, 'turns' | 'refused'>): boolean {
-	if (view.refused?.code === SPENDING_LIMIT_CODE) return true;
-	const last = view.turns.at(-1)?.items.at(-1);
-	return last?.type === 'notice' && last.code === SPENDING_LIMIT_CODE;
 }
