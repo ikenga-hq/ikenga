@@ -29,6 +29,7 @@ import { fetchStatuslineSnapshots } from '@/lib/iyke/terminal-hooks';
 import { closeResolvedNotifications, OPEN_NOTIFICATIONS_EVENT } from '@/lib/pwa/deeplink';
 import type { ConversationSource } from '@/lib/conversation/use-conversation';
 import { useOnline } from '@/lib/pwa/use-online';
+import { spendAskOf } from '@/lib/spending';
 import {
 	chiList,
 	chiResume,
@@ -82,15 +83,16 @@ export function useRemoteData() {
 			const st = await accessStatus();
 			setStatus(st);
 			setConnected(true);
-			const [terms, runs, rows, foreground, reports] = await Promise.all([
+			const [terms, runs, rows, spending, foreground, reports] = await Promise.all([
 				ptyTerminalList().catch(() => []),
 				chiList(null, 20).catch(() => []),
 				notificationsList({ kinds: ['permission'], limit: 20 }).catch(() => []),
+				notificationsList({ kinds: ['system'], needsYou: true, limit: 20 }).catch(() => []),
 				ptyForegroundSnapshot().catch(() => ({})),
 				fetchStatuslineSnapshots<SessionReport>().catch(() => null),
 			]);
 			setSessions(sessionRows(terms, runs, foreground, reports));
-			setAsks(rows as AnnotatedRow[]);
+			setAsks([...rows, ...spending.filter(spendAskOf)] as AnnotatedRow[]);
 			// plans/pwa S4 §7: drop "Approval needed" notifications for asks
 			// already answered (here or on another device).
 			void closeResolvedNotifications(rows).catch(() => 0);

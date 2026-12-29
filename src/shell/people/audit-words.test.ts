@@ -123,6 +123,28 @@ describe('the words of the audit log', () => {
 		);
 	});
 
+	it('says whose spending limit changed, and what a request got', () => {
+		const limit = (detail: object, more = {}) =>
+			say('spending.limit_changed', { detail: detail as never, ...more });
+		expect(limit({ scope: 'agent', everyone: true, from: 'default', to: 25 })).toBe(
+			'Set the spending limit for each agent to $25 a month'
+		);
+		expect(limit({ scope: 'agent', to: 'none' }, { target: 'nightly', subjectName: 'ada' })).toBe(
+			'Took away the spending limit for nightly'
+		);
+		expect(limit({ scope: 'person', to: 'default' }, { subjectName: 'ada' })).toBe(
+			'Put ada back on the default spending limit'
+		);
+		const answer = (detail: object) =>
+			say('spending.answered', { target: 'nightly', detail: detail as never });
+		expect(answer({ scope: 'agent', answer: 'allowed', extra_usd: 12.5 })).toBe(
+			'Let nightly spend $12.50 more for the month'
+		);
+		expect(answer({ scope: 'agent', answer: 'stays', extra_usd: null })).toBe(
+			'Kept nightly stopped at the spending limit'
+		);
+	});
+
 	it('says people, roles and invites without inventing the file', () => {
 		expect(
 			say('member.role_changed', {

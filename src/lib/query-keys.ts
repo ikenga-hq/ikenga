@@ -56,6 +56,10 @@ export const queryKeys = {
 		unreadCount: () => ['notifications', 'unread-count'] as const,
 		muteState: () => ['notifications', 'mute-state'] as const,
 	},
+	spending: {
+		all: ['spending'] as const,
+		month: (month: string | null) => ['spending', month ?? 'current'] as const,
+	},
 	secrets: {
 		all: ['secrets'] as const,
 		vaultStatus: () => ['secrets', 'vault-status'] as const,
