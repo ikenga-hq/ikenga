@@ -2056,6 +2056,7 @@ mod spent {
         assert_eq!(prompt(&s, "c2", "more").await, Ok(PromptOutcome::Queued));
         let id = s.id.clone();
         host.shutdown().await;
+        drop((s, host));
 
         let host = b.host(quick()).spending(Some(spending));
         let s = host.get(&id).await.unwrap();
