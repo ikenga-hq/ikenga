@@ -521,6 +521,9 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         access::access_audit_reseal,
         // ── keys: the Access page ───────────────────────────────────────────
         access::access_overview,
+        access::access_agents,
+        access::access_agent_stop,
+        access::access_agent_allow,
         access::access_key_log,
         // ── spending ────────────────────────────────────────────────────────
         spending::spending_overview,

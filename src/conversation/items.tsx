@@ -587,6 +587,15 @@ export function failureOf(
 				action: 'continue',
 			};
 		case 'error':
+			if (/access is stopped, so it can.t start/i.test(raw)) {
+				return {
+					title: 'All of this agent’s access is stopped',
+					body: 'It can’t start anything until it is allowed again, under Settings, Access. Nothing above was lost.',
+					calm: true,
+					icon: Pause,
+					action: 'again',
+				};
+			}
 			if (sharedKey && /spending limit is set aside/i.test(raw)) {
 				return {
 					title: 'The rest of a spending limit is in use',

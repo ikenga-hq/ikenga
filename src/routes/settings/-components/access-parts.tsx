@@ -9,7 +9,7 @@ import { accessKeyLog, parseAccessError } from '@/lib/access/client';
 import { type DetectedAgent, detectAgents } from '@/lib/tauri-cmd';
 import { type AuditRow, whenLabel } from '@/shell/people/audit-model';
 import { inWords } from '@/shell/people/audit-words';
-import { whyFailed } from '@/shell/people/parts';
+import { LINK_BUTTON, whyFailed } from '@/shell/people/parts';
 import {
 	errorText,
 	SettingsCard,
@@ -76,6 +76,18 @@ function accountWords(e: DetectedAgent): string {
 	if (e.unavailable) return `Couldn’t be checked: ${e.unavailable.reason}`;
 	if (e.authed === true) return 'Every agent on this engine uses this sign-in.';
 	return e.auth_hint ?? 'Ikenga can’t see whether anyone is signed in.';
+}
+
+/** On a page about one service, where the newest few entries may be about
+ *  others. */
+export function LogLink() {
+	return (
+		<div>
+			<Link to="/settings/audit" search={{ kind: 'keys' }} className={LINK_BUTTON}>
+				See when keys were used, in the audit log
+			</Link>
+		</div>
+	);
 }
 
 export function KeyLog({

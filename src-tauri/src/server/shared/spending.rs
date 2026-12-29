@@ -51,6 +51,11 @@ const PAID_BY_FOR: Duration = Duration::from_secs(300);
 /// More unsent costs than this, and the oldest are dropped.
 const CAPACITY: usize = 4096;
 
+/// The code of a refusal to start an agent whose access was stopped.
+pub const STOPPED_CODE: &str = "agent_stopped";
+const NOT_TOLD: &str =
+    "Ikenga can't check right now whether this agent may start, so nothing was started. Try again \
+     in a moment.";
 const NOT_CHECKED: &str =
     "Ikenga can't check the spending limit right now, so this waits. It is tried again by itself.";
 
@@ -156,6 +161,11 @@ pub enum Say {
         /// is counted by itself.
         #[serde(default)]
         look_only: bool,
+    },
+    /// May this agent start anything? Asked before each of its runs, also one
+    /// that no limit counts (`access::agents`).
+    Stopped {
+        agent: Agent,
     },
     Cost(Cost),
     /// The run is over: what it left of its share is free again.
@@ -427,6 +437,19 @@ impl Spending {
         }
     }
 
+    /// Before anything of `agent`'s starts. `Err`: its access was stopped, or
+    /// nobody could say whether it was.
+    pub async fn not_stopped(&self, agent: Option<&Agent>) -> Result<(), String> {
+        let Some(agent) = agent.filter(|_| self.accounts).cloned() else {
+            return Ok(());
+        };
+        match self.ask(Say::Stopped { agent }).await {
+            Some(Answer::Go { .. }) => Ok(()),
+            Some(Answer::Wait { message }) => Err(message),
+            _ => Err(NOT_TOLD.into()),
+        }
+    }
+
     /// Ask for something and wait for the answer. `None`: there was none in
     /// time, and the question is taken back.
     pub(super) async fn ask(&self, say: Say) -> Option<Answer> {
@@ -565,7 +588,7 @@ impl Spending {
         let done = {
             let state = self.lock();
             let answer = |m: &Message| match m.say {
-                Say::Reserve { .. } => Some(Answer::Go { budget_usd: None }),
+                Say::Reserve { .. } | Say::Stopped { .. } => Some(Answer::Go { budget_usd: None }),
                 Say::Account { .. } => Some(Answer::OwnAccount),
                 Say::Services { .. } => Some(Answer::Services { gateway: None }),
                 _ => None,

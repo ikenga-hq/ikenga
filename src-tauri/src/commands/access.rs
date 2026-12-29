@@ -447,6 +447,23 @@ pub async fn access_audit_reseal(
 
 // ── keys: the Access page ──────────────────────────────────────────────────
 
+/// Agents are stopped on a server with accounts, which answers these three
+/// itself (`access::agents`). Here they exist so that the same screens work.
+#[tauri::command]
+pub fn access_agents() -> serde_json::Value {
+    crate::access::agents::not_here()
+}
+
+#[tauri::command]
+pub fn access_agent_stop() -> Result<(), String> {
+    Err(crate::access::agents::ONLY_ON_A_SERVER.into())
+}
+
+#[tauri::command]
+pub fn access_agent_allow() -> Result<(), String> {
+    Err(crate::access::agents::ONLY_ON_A_SERVER.into())
+}
+
 /// Which saved keys there are, and which packages and agents can use which.
 /// Served in-process: the saved secrets' names, the installed packages and
 /// the agents are all the desktop's own. Never a value, so it also answers

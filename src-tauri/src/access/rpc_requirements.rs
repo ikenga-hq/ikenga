@@ -454,6 +454,9 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("access_audit_reseal", req!(access)),
     ("access_key_log", req!(access)),
     ("access_overview", req!(access)),
+    ("access_agents", req!(access)),
+    ("access_agent_stop", req!(access)),
+    ("access_agent_allow", req!(access)),
     // ── push (plans/pwa S2 §7) ──
     ("access_push_config", req!(access)),
     ("access_push_subscribe", req!(access)),

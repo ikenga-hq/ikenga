@@ -8,6 +8,7 @@
 //   line is the total.
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { type ReactNode, useId, useRef, useState } from 'react';
 
 import { SpendAnswer } from '@/components/spending/answer';
@@ -46,7 +47,7 @@ import {
 import { EditableLimit, type LimitOf } from './limit';
 
 /** An agent that ran without a name of its own. */
-const NO_NAME = 'Agent with no name';
+export const NO_NAME = 'Agent with no name';
 
 const why = (e: unknown) => parseAccessError(e).message;
 
@@ -192,7 +193,11 @@ function Month({
 	);
 }
 
-function limitOf(line: SpendLine, scope: 'person' | 'agent', data: SpendingOverview): LimitOf {
+export function limitOf(
+	line: SpendLine,
+	scope: 'person' | 'agent',
+	data: SpendingOverview
+): LimitOf {
 	const own = scope === 'person' && line.id === data.me;
 	return {
 		scope,
@@ -284,7 +289,7 @@ function Total({
 	);
 }
 
-function Bar({ line }: { line: SpendLine }) {
+export function Bar({ line }: { line: SpendLine }) {
 	const part = share(line);
 	if (part === null) return null;
 	return (
@@ -306,7 +311,7 @@ function Bar({ line }: { line: SpendLine }) {
 	);
 }
 
-function HowClose({ line }: { line: SpendLine }) {
+export function HowClose({ line }: { line: SpendLine }) {
 	if (allowed(line) === null) return null;
 	if (line.limit_source === 'ended') return <State tone="quiet">Access ended</State>;
 	switch (line.state) {
@@ -445,8 +450,20 @@ function Line({
 			>
 				{person && <Initial name={line.name} />}
 				<span className="min-w-0 [overflow-wrap:anywhere]">
-					{line.name || NO_NAME}
-					{person && line.id === me && ', you'}
+					{person ? (
+						<>
+							{line.name}
+							{line.id === me && ', you'}
+						</>
+					) : (
+						<Link
+							to="/settings/access"
+							search={{ agent: line.id }}
+							className="underline decoration-[var(--edge)] underline-offset-2 hover:decoration-current"
+						>
+							{line.name || NO_NAME}
+						</Link>
+					)}
 				</span>
 			</div>
 			<div className={cn(AT.spent, 'tabular-nums text-foreground')}>

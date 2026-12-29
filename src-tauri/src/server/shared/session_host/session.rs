@@ -897,6 +897,7 @@ impl Session {
         self.alone().await?;
         let id = uuid::Uuid::new_v4().to_string();
         let agent = self.agent().await;
+        self.not_stopped(agent.as_ref()).await?;
         let allowance = self.allow(&id, agent.clone()).await?;
         let mut renewed = self.renew_pass(agent.as_ref()).await?;
         renewed |= self.renew_github(agent.as_ref()).await;
@@ -1236,6 +1237,14 @@ impl Session {
         self.shared.spending.as_ref()?;
         let (db, engine) = (&self.shared.env.db, &self.row.engine_id);
         spending::agent_of(db, &self.row.id, engine, self.row.external_id.as_deref()).await
+    }
+
+    async fn not_stopped(&self, agent: Option<&Agent>) -> Result<(), HostError> {
+        let Some(spending) = &self.shared.spending else {
+            return Ok(());
+        };
+        let may = spending.not_stopped(agent).await;
+        may.map_err(|why| HostError::new(spending::STOPPED_CODE, why))
     }
 
     /// Leave to spend on one turn. `None`: no limit can apply to it.

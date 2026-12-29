@@ -509,6 +509,7 @@ pub async fn handle(
             } => reserve(store, who, from, run, session, agent.as_ref(), *look_only)
                 .await
                 .map(Some),
+            Say::Stopped { agent } => stopped(store, who, agent).await.map(Some),
             Say::Release { run } => {
                 let share = rt.live().shares.remove(&(who.to_string(), run.clone()));
                 if share.is_some_and(|s| s.amount.is_some()) {
@@ -924,6 +925,16 @@ async fn room(
     Ok(Room::Left(lefts))
 }
 
+/// Whether an agent may start anything, whoever pays for it.
+async fn stopped(store: &AccessStore, who: &str, agent: &shared::Agent) -> Sql<Answer> {
+    let mut conn = store.pool().acquire().await?;
+    let why = super::agents::why_stopped(store, &mut conn, who, Some(agent)).await?;
+    Ok(match why {
+        None => Answer::Go { budget_usd: None },
+        Some(message) => Answer::Wait { message },
+    })
+}
+
 /// Whether a run may start, and with how much. `look_only`: what it costs is
 /// counted elsewhere, request by request, so nothing is set aside for it.
 async fn reserve(
@@ -996,6 +1007,13 @@ pub(super) struct For {
     pub run: String,
     pub session: String,
     pub agent: Option<shared::Agent>,
+}
+
+impl For {
+    /// Whether it is this agent of this person's.
+    pub fn is(&self, who: &str, seat: &str) -> bool {
+        self.who == who && self.agent.as_ref().is_some_and(|a| a.id == seat)
+    }
 }
 
 /// Whether a request may be sent.

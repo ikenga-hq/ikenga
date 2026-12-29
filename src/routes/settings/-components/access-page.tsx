@@ -1,7 +1,7 @@
 // Settings › Access, on a person's own computer: which services have a key,
 // which AI accounts are signed in, what each agent and package can use, and
 // when keys were used. A server with accounts has its own page
-// (`access-server-page`).
+// (`access-server-page`). With a `service`, only what is about that one.
 //
 // - It only shows. The buttons lead to the pages that change things.
 // - Names, never values: nothing here reads a key.
@@ -21,6 +21,7 @@ import {
 import { findConnector } from '@/lib/onboarding/connectors';
 import { useShellStore } from '@/lib/shell/shell-store';
 import { isBrowserHost } from '@/lib/transport';
+import { AgentsCard } from '@/shell/agents/card';
 import { Note, whyFailed } from '@/shell/people/parts';
 import { ago } from '@/shell/people/when';
 import { useUnlockSheet } from '@/shell/secrets/unlock-sheet';
@@ -48,30 +49,34 @@ import {
 	placeWords,
 } from './access-model';
 import { AccessPanel, type Opened } from './access-panel';
-import { Accounts, KeyLog, useKeyLog } from './access-parts';
+import { Accounts, KeyLog, LogLink, useKeyLog } from './access-parts';
 import { ServerAccessPage } from './access-server-page';
+import { OpenService, ServiceHead } from './access-service';
 import { listNames } from './services-model';
 
 /** Also what `iyke query-cache` reads the state from. */
 const OVERVIEW_KEY = ['settings', 'access', 'overview'] as const;
 
-export function AccessPage() {
-	return isBrowserHost() ? <InBrowser /> : <OwnComputer />;
+export function AccessPage({ service }: { service?: string }) {
+	return isBrowserHost() ? <InBrowser service={service} /> : <OwnComputer service={service} />;
 }
 
 /** A server with accounts answers for itself; a computer of one's own only in
  *  its app. */
-function InBrowser() {
+function InBrowser({ service }: { service?: string }) {
 	const overview = useQuery({
 		queryKey: OVERVIEW_KEY,
 		queryFn: accessOverview,
 		staleTime: 15_000,
 		retry: (n, e) => n < 1 && !onlyInApp(e),
 	});
-	if (overview.data && isServer(overview.data)) return <ServerAccessPage facts={overview.data} />;
+	if (overview.data && isServer(overview.data)) {
+		return <ServerAccessPage facts={overview.data} service={service} />;
+	}
 	if (overview.isError && onlyInApp(overview.error)) return <NotHereYet />;
 	return (
 		<SettingsBody>
+			{service && <ServiceHead service={service} />}
 			<SettingsCard title="Services" anchor="access-services">
 				{overview.isError ? (
 					<SettingsFailed
@@ -102,7 +107,7 @@ function NotHereYet() {
 	);
 }
 
-function OwnComputer() {
+function OwnComputer({ service }: { service?: string }) {
 	const overview = useQuery({
 		queryKey: OVERVIEW_KEY,
 		queryFn: async () => {
@@ -128,10 +133,12 @@ function OwnComputer() {
 	const projects = useShellStore((s) => s.projects);
 	const facts = overview.data?.facts;
 	const supabase = overview.data?.supabase;
-	const view = useMemo(
-		() => (facts ? accessView(facts, last ?? [], supabase === true) : null),
-		[facts, last, supabase]
-	);
+	const view = useMemo(() => {
+		const all = facts ? accessView(facts, last ?? [], supabase === true) : null;
+		return all && service
+			? { ...all, services: all.services.filter((s) => s.id === service), unused: [] }
+			: all;
+	}, [facts, last, supabase, service]);
 	const names = useMemo<Names>(
 		() => ({
 			project: (id) => projects.find((p) => p.id === id)?.display_name ?? null,
@@ -143,10 +150,11 @@ function OwnComputer() {
 
 	return (
 		<SettingsBody>
+			{service && <ServiceHead service={service} />}
 			{facts?.locked && <Locked />}
 			<div data-setting="access-services" className="flex flex-col gap-6">
 				{facts && view ? (
-					<Services view={view} facts={facts} names={names} last={last ?? null} />
+					<Services view={view} facts={facts} names={names} last={last ?? null} service={service} />
 				) : (
 					<SettingsCard title="Services">
 						{overview.isError ? (
@@ -160,13 +168,14 @@ function OwnComputer() {
 						)}
 					</SettingsCard>
 				)}
-				{supabase === null && facts && (
+				{supabase === null && facts && (!service || service === 'supabase') && (
 					<p className="m-0 text-xs text-muted-foreground">
 						Couldn’t check whether Supabase is set up. Services says why.
 					</p>
 				)}
-				<Accounts />
+				{!service && <Accounts />}
 			</div>
+			{!service && <AgentsCard />}
 			<SettingsCard
 				title="Who can use what"
 				anchor="access-grid"
@@ -183,7 +192,9 @@ function OwnComputer() {
 						/>
 					) : (
 						<SettingsEmpty title="Nothing to show yet">
-							Once a key is saved, or a package asks for one, it shows here.
+							{service
+								? 'No key of this is saved here, and no package asks for one.'
+								: 'Once a key is saved, or a package asks for one, it shows here.'}
 						</SettingsEmpty>
 					)
 				) : overview.isError ? (
@@ -193,7 +204,7 @@ function OwnComputer() {
 				)}
 			</SettingsCard>
 			{view && facts && <Fine view={view} facts={facts} />}
-			<KeyLog log={log} names={names} />
+			{service ? <LogLink /> : <KeyLog log={log} names={names} />}
 			{open && view && (
 				<AccessPanel
 					opened={open}
@@ -238,16 +249,18 @@ function Services({
 	facts,
 	names,
 	last,
+	service,
 }: {
 	view: AccessView;
 	facts: AccessOverview;
 	names: Names;
 	last: readonly KeyLastUse[] | null;
+	service?: string;
 }) {
-	const saved = facts.keys.length;
+	const saved = service ? view.services.reduce((n, s) => n + s.keys.length, 0) : facts.keys.length;
 	return (
 		<SettingsCard
-			title="Services"
+			title={service ? 'Keys' : 'Services'}
 			desc={
 				saved > 0
 					? `${saved} saved ${saved === 1 ? 'key' : 'keys'}. Whether each one still works isn’t checked.`
@@ -265,7 +278,15 @@ function Services({
 			}
 		>
 			{view.services.map((s) => (
-				<ServiceRow key={s.id} service={s} view={view} facts={facts} names={names} last={last} />
+				<ServiceRow
+					key={s.id}
+					service={s}
+					view={view}
+					facts={facts}
+					names={names}
+					last={last}
+					alone={service !== undefined}
+				/>
 			))}
 			{view.services.length === 0 && (
 				<SettingsRow label="No keys yet" desc="Save one in Services, and see here what can use it.">
@@ -290,12 +311,15 @@ function ServiceRow({
 	facts,
 	names,
 	last,
+	alone,
 }: {
 	service: AccessService;
 	view: AccessView;
 	facts: AccessOverview;
 	names: Names;
 	last: readonly KeyLastUse[] | null;
+	/** On the page of this service. */
+	alone: boolean;
 }) {
 	const { keys, inSettings, lastUsed } = service;
 	const packages = view.rows.filter((r) => r.kind === 'package');
@@ -326,23 +350,26 @@ function ServiceRow({
 				</ul>
 			}
 		>
-			<div className="flex flex-col items-start gap-1 sm:items-end">
-				{!has ? (
-					waiting.length > 0 ? (
-						<State tone="needs">Key missing</State>
+			<div className="flex items-center gap-3">
+				<div className="flex flex-col items-start gap-1 sm:items-end">
+					{!has ? (
+						waiting.length > 0 ? (
+							<State tone="needs">Key missing</State>
+						) : (
+							<State tone="quiet">No key saved</State>
+						)
+					) : facts.locked && keys.length > 0 ? (
+						<State tone="quiet">Locked</State>
 					) : (
-						<State tone="quiet">No key saved</State>
-					)
-				) : facts.locked && keys.length > 0 ? (
-					<State tone="quiet">Locked</State>
-				) : (
-					<State tone="live">Saved</State>
-				)}
-				{keys.length > 0 && last && (
-					<span className="text-xs text-muted-foreground">
-						{lastUsed === null ? 'No use recorded yet' : `Last used ${ago(lastUsed, Date.now())}`}
-					</span>
-				)}
+						<State tone="live">Saved</State>
+					)}
+					{keys.length > 0 && last && (
+						<span className="text-xs text-muted-foreground">
+							{lastUsed === null ? 'No use recorded yet' : `Last used ${ago(lastUsed, Date.now())}`}
+						</span>
+					)}
+				</div>
+				{!alone && <OpenService id={service.id} name={service.name} />}
 			</div>
 		</SettingsRow>
 	);

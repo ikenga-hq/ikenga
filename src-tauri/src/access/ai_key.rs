@@ -136,7 +136,7 @@ impl Default for Runtime {
 }
 
 impl Runtime {
-    fn bump(&self) {
+    pub(super) fn bump(&self) {
         self.changed.send_modify(|n| *n += 1);
     }
 
@@ -240,6 +240,9 @@ async fn may_use(
         Some(seat) => (AGENT, format!("{who}/{seat}")),
         None => (PERSON, who.to_string()),
     };
+    if agent.is_some() && super::agents::is_stopped(conn, &subject).await? {
+        return Ok(None);
+    }
     sqlx::query_scalar(
         "SELECT key_id FROM ai_key WHERE provider = ?4 AND \
            EXISTS (SELECT 1 FROM accounts WHERE principal_id = ?1 AND disabled_at IS NULL) \
@@ -304,6 +307,13 @@ pub(super) async fn account(
             "Ikenga couldn't tell which {} account this uses.",
             provider.program()
         ));
+    }
+    {
+        let mut conn = store.pool().acquire().await?;
+        let agent = whose.agent.as_ref();
+        if let Some(why) = super::agents::why_stopped(store, &mut conn, &whose.who, agent).await? {
+            return no(why);
+        }
     }
     if wanted == Some(Account::Own) {
         return Ok(Answer::OwnAccount);
@@ -405,6 +415,11 @@ pub(super) fn let_go(store: &AccessStore, who: &str) {
     let rt = store.ai_key();
     rt.end_where(|p| p.whose.who == who);
     rt.bump();
+}
+
+/// Nothing this agent runs goes on with a pass it has.
+pub(super) fn stop_agent(store: &AccessStore, who: &str, seat: &str) {
+    store.ai_key().end_where(|p| p.whose.is(who, seat));
 }
 
 // ─── the commands ───────────────────────────────────────────────────────────
@@ -1005,14 +1020,7 @@ async fn look(store: &AccessStore, ctx: &AccessCtx, can_manage: bool) -> Sql<Val
             let name = username(store, conn, id).await?.unwrap_or_default();
             people.push(json!({ "id": id, "name": name }));
         }
-        // Those that have run, which is all the server knows of them.
-        let ran: Vec<String> = sqlx::query_scalar(
-            "SELECT agent_id FROM spending_runs WHERE agent_id <> '' \
-             UNION SELECT subject_id FROM ai_key_users WHERE scope = 'agent' ORDER BY 1",
-        )
-        .fetch_all(&mut *conn)
-        .await?;
-        for id in ran {
+        for id in super::agents::known(conn).await? {
             let person = id.split('/').next().unwrap_or_default().to_string();
             if all.contains(&person) {
                 let name = agent_name(conn, &id).await?.unwrap_or_default();

@@ -67,7 +67,7 @@ type Open =
 	| { is: 'give'; start: Giving }
 	| { is: 'end'; grant: ServiceGranted };
 /** Opens a dialog; closing it gives the focus back to what was pressed. */
-type Opener = (what: Open) => (e: MouseEvent<HTMLElement>) => void;
+export type Opener = (what: Open) => (e: MouseEvent<HTMLElement>) => void;
 
 export function GithubPage() {
 	const services = useServices();
@@ -277,7 +277,7 @@ function Mine({ data, opener }: { data: Services; opener: Opener }) {
 
 // ─── who can use it ──────────────────────────────────────────────────────────
 
-const usedWords = ({ week }: ServiceGranted): string => {
+export const usedWords = ({ week }: ServiceGranted): string => {
 	const parts = [
 		week.used && `${week.used.toLocaleString()} used`,
 		week.asked && `${week.asked.toLocaleString()} asked`,
@@ -339,7 +339,17 @@ function Who({ data, opener }: { data: Services; opener: Opener }) {
 					{grants.map((g) => (
 						<tr key={`${g.scope}:${g.subject_id}`} className={ROW} data-grant={g.subject_id}>
 							<th scope="row" className={`${CELL} text-left font-medium`}>
-								<span className="block min-w-28">{g.name}</span>
+								{g.scope === 'agent' ? (
+									<Link
+										to="/settings/access"
+										search={{ agent: g.subject_id }}
+										className="block min-w-28 underline decoration-[var(--edge)] underline-offset-2 hover:decoration-current"
+									>
+										{g.name}
+									</Link>
+								) : (
+									<span className="block min-w-28">{g.name}</span>
+								)}
 								<span className="block text-xs font-normal text-muted-foreground">
 									{g.scope === 'person' ? 'Person' : `Agent of ${personOf(data, g)}`}
 								</span>
@@ -424,7 +434,7 @@ function Who({ data, opener }: { data: Services; opener: Opener }) {
 const personOf = (data: Services, g: ServiceGranted): string =>
 	data.people.find((p) => p.id === g.person_id)?.name ?? (data.can_manage ? 'someone' : 'yours');
 
-const startOf = (g: ServiceGranted): Giving => ({
+export const startOf = (g: ServiceGranted): Giving => ({
 	to: { scope: g.scope, subject_id: g.subject_id, name: g.name },
 	grant: g.ended
 		? undefined
@@ -436,7 +446,7 @@ const startOf = (g: ServiceGranted): Giving => ({
 			},
 });
 
-function End({
+export function End({
 	grant,
 	onClose,
 	onDone,
@@ -477,7 +487,7 @@ function End({
 
 // ─── what needs no more asking ───────────────────────────────────────────────
 
-function NoMoreAsking({
+export function NoMoreAsking({
 	data,
 	onDone,
 }: {
@@ -544,7 +554,7 @@ const about = (a: ServiceAsk): string =>
 		.join(', ')
 		.replace(/^./, (c) => c.toUpperCase());
 
-function Requests({ data, opener }: { data: Services; opener: Opener }) {
+export function Requests({ data, opener }: { data: Services; opener: Opener }) {
 	const waiting = data.asks.filter((a) => a.state === 'waiting');
 	const past = data.asks.filter((a) => a.state !== 'waiting');
 	if (data.asks.length === 0) return null;

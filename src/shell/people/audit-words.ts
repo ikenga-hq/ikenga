@@ -468,6 +468,8 @@ const WORDS: Readonly<Record<string, Say>> = {
 		about: aiKey(r),
 	}),
 	'ai_key.stopped': (r) => ({ what: `Stopped sharing ${aiService(r).aKey}`, about: aiKey(r) }),
+	'agent.stopped': (r) => `Stopped all of ${r.target ?? 'an agent'}’s access`,
+	'agent.allowed': (r) => `Allowed ${r.target ?? 'an agent'} again`,
 	'service.connected': (r) => ({ what: 'Connected GitHub', about: githubKey(r) }),
 	'service.replaced': (r) => ({ what: 'Replaced the GitHub key', about: githubKey(r) }),
 	'service.disconnected': (r) => ({ what: 'Disconnected GitHub', about: githubKey(r) }),

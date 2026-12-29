@@ -7290,3 +7290,33 @@ export const serviceAsk = (repo: string | null, level: ServiceLevel, reason: str
 export const serviceRequest = (id: string) => invoke<ServiceRequest>('service_request', { id });
 export const serviceAnswer = (id: string, answer: ServiceAnswer) =>
 	invoke<Services>('service_answer', { id, answer });
+
+// ─── Agents ───────────────────────────────────────────────────────────────────
+// The agents a server with accounts knows of, and stopping one: everything it
+// can use goes at once, and comes back when it is allowed again. Changes arrive
+// as `ai-accounts://changed`.
+
+export interface AccessAgent {
+	/** `<person>/<seat>`, as everywhere else. */
+	id: string;
+	name: string;
+	person_id: string;
+	person: string;
+	mine: boolean;
+	stopped: {
+		at: number;
+		by: string | null;
+		by_me: boolean;
+		/** Whether the caller may allow it again. */
+		can_allow: boolean;
+	} | null;
+}
+export interface AccessAgents {
+	/** This kind of server can stop an agent. */
+	available: boolean;
+	/** The owner sees everybody's; anyone else their own. */
+	agents: AccessAgent[];
+}
+export const accessAgents = () => invoke<AccessAgents>('access_agents');
+export const accessAgentStop = (id: string) => invoke<AccessAgents>('access_agent_stop', { id });
+export const accessAgentAllow = (id: string) => invoke<AccessAgents>('access_agent_allow', { id });

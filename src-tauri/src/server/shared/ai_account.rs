@@ -154,6 +154,8 @@ pub async fn resolve(
         };
     };
     if wanted == Some(Account::Own) {
+        // Nobody has to be asked for it, but whether the agent may start at all.
+        spending.not_stopped(agent.as_ref()).await?;
         return Ok(Some(Account::Own));
     }
     let answer = spending

@@ -24,6 +24,7 @@ vi.mock('@/lib/tauri-cmd', async (orig) => ({
 		return () => mocks.listeners.delete(event);
 	},
 }));
+vi.mock('@tanstack/react-router', async () => (await import('../people/test-router')).linkOnly);
 
 import { installPersonOnly } from '@/lib/person-only';
 import { SpendingPage } from './spending';
