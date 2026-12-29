@@ -190,6 +190,18 @@ const KINDS: &[(&str, Category, bool)] = &[
     ("ai_key.replaced", Category::Access, false),
     ("ai_key.changed", Category::Access, false),
     ("ai_key.stopped", Category::Access, false),
+    // GitHub's key (its account and last four characters only), who may use
+    // it, and what was done with it. Giving access is a new grant.
+    ("service.connected", Category::Access, false),
+    ("service.replaced", Category::Access, false),
+    ("service.disconnected", Category::Access, false),
+    ("service.access_given", Category::Access, true),
+    ("service.access_changed", Category::Access, true),
+    ("service.access_ended", Category::Access, false),
+    ("service.used", Category::Access, false),
+    ("service.refused", Category::Access, false),
+    ("service.asked", Category::Access, false),
+    ("service.answered", Category::Access, false),
 ];
 
 /// `kind` as the list's `'static` spelling, or `None` outside §6.5.

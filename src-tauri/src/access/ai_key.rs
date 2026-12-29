@@ -5,11 +5,9 @@
 //!   other secrets ([`Vault`]) and added to a request by [`gateway`], on its
 //!   way out. No answer, error, log line or audit entry has more of it than
 //!   the last four characters, and no person's process gets any of it.
-//! * **A pass** is what a run gets instead: a long random number that the
-//!   gateway takes for one run of one person or agent ([`account`]). Every
-//!   program on the computer can reach the gateway, so the pass is all that
-//!   tells one from another. It ends with the run, with the process that
-//!   started it, and when the key or who may use it changes.
+//! * **A pass** is what a run gets instead ([`account`], `super::passes`). It
+//!   ends with the run, with the process that started it, and when the key or
+//!   who may use it changes.
 //! * **Who may change any of this.** The owner, at admin strength, exactly
 //!   as for spending limits ([`authorize`]). Everybody chooses for
 //!   themselves what their own runs use.
@@ -21,20 +19,18 @@ pub mod gateway;
 mod meter;
 pub mod prices;
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use futures_util::future::BoxFuture;
-use rand::RngCore;
 use serde::Serialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use sqlx::{Connection, SqliteConnection};
 use tokio::sync::watch;
 use zeroize::Zeroizing;
 
 use super::audit::Event;
 use super::devices::audit_err;
+use super::passes::{lock, random, Pass, Passes};
 use super::rpc::Env;
 use super::spending::{
     agent_name, agent_ok, has_default_limit, now_ms, text_ok, username, For, Sql, AGENT, PERSON,
@@ -45,8 +41,6 @@ use crate::server::shared::ai_account::{Account, Gateway, Need};
 use crate::server::shared::spending::Answer;
 
 const NAME_MAX: usize = 80;
-/// More runs than anybody has at once.
-const PASSES_EACH: usize = 1_000;
 
 // ─── the key ────────────────────────────────────────────────────────────────
 
@@ -98,7 +92,7 @@ impl Key {
     }
 
     /// One that was taken before.
-    fn saved(text: String) -> Self {
+    pub(super) fn saved(text: String) -> Self {
         Self(Arc::new(Zeroizing::new(text)))
     }
 
@@ -153,7 +147,7 @@ pub struct Runtime {
     home: OnceLock<Home>,
     /// One change at a time.
     one: tokio::sync::Mutex<()>,
-    passes: Mutex<HashMap<String, Arc<Pass>>>,
+    passes: Passes,
     /// The key in use and the state it was last seen in, by `key_id`.
     key: Mutex<Option<(String, Key)>>,
     seen: Mutex<Option<(String, State)>>,
@@ -165,38 +159,12 @@ impl Default for Runtime {
         Self {
             home: OnceLock::new(),
             one: tokio::sync::Mutex::new(()),
-            passes: Mutex::default(),
+            passes: Passes::new("ikr"),
             key: Mutex::default(),
             seen: Mutex::default(),
             changed: watch::channel(0).0,
         }
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Leave for one run to use the shared key.
-struct Pass {
-    id: String,
-    /// Only the hash: the pass itself is with the run.
-    hash: String,
-    whose: For,
-    /// The process it was given to.
-    from: String,
-    key_id: String,
-    ended: watch::Sender<bool>,
-}
-
-fn hash(secret: &str) -> String {
-    hex::encode(Sha256::digest(secret.as_bytes()))
-}
-
-fn random(bytes: usize) -> String {
-    let mut b = vec![0u8; bytes];
-    rand::rngs::OsRng.fill_bytes(&mut b);
-    hex::encode(b)
 }
 
 impl Runtime {
@@ -214,57 +182,16 @@ impl Runtime {
     }
 
     fn end_where(&self, over: impl Fn(&Pass) -> bool) {
-        lock(&self.passes).retain(|_, p| {
-            let over = over(p);
-            if over {
-                p.ended.send_replace(true);
-            }
-            !over
-        });
+        self.passes.end_where(over);
     }
 
     pub fn run_over(&self, who: &str, run: &str) {
-        self.end_where(|p| p.whose.who == who && p.whose.run == run);
+        self.passes.run_over(who, run);
     }
 
     /// A process ended: nothing it started is still running.
     pub fn gone(&self, who: &str, from: &str) {
-        self.end_where(|p| p.whose.who == who && p.from == from);
-    }
-
-    /// A new pass for a run, in place of any it had.
-    fn give(&self, whose: For, from: &str, key_id: String) -> Option<String> {
-        self.run_over(&whose.who, &whose.run);
-        let mut passes = lock(&self.passes);
-        let has = passes.values().filter(|p| p.whose.who == whose.who).count();
-        if has >= PASSES_EACH {
-            return None;
-        }
-        let (id, secret) = (random(8), random(32));
-        let text = format!("ikr_{id}_{secret}");
-        let pass = Pass {
-            id: id.clone(),
-            hash: hash(&secret),
-            whose,
-            from: from.to_string(),
-            key_id,
-            ended: watch::channel(false).0,
-        };
-        passes.insert(id, Arc::new(pass));
-        Some(text)
-    }
-
-    /// Whose pass this is, while it is good.
-    fn pass(&self, text: &str) -> Option<Arc<Pass>> {
-        let (id, secret) = text.strip_prefix("ikr_")?.split_once('_')?;
-        let pass = lock(&self.passes).get(id).cloned()?;
-        super::http::ct_eq(&hash(secret), &pass.hash).then_some(pass)
-    }
-
-    fn has_pass(&self, whose: &For, key_id: &str) -> bool {
-        lock(&self.passes)
-            .values()
-            .any(|p| p.whose == *whose && p.key_id == key_id)
+        self.passes.gone(who, from);
     }
 
     async fn key(&self, id: &str) -> anyhow::Result<Key> {
@@ -419,10 +346,10 @@ pub(super) async fn account(
                 .into(),
         });
     };
-    if need == Need::Answer || (need == Need::Kept && rt.has_pass(&whose, &key)) {
+    if need == Need::Answer || (need == Need::Kept && rt.passes.has(&whose, &key)) {
         return Ok(Answer::SharedKey { gateway: None });
     }
-    match rt.give(whose, from, key) {
+    match rt.passes.give(whose, from, key) {
         Some(pass) => Ok(Answer::SharedKey {
             gateway: Some(Gateway {
                 base_url: home.base_url.clone(),
@@ -443,8 +370,7 @@ async fn still_may(store: &AccessStore, pass: &Pass) -> Sql<bool> {
 
 /// End the passes of everybody who may not use the key any more.
 async fn look_again(store: &AccessStore) {
-    let passes: Vec<Arc<Pass>> = lock(&store.ai_key().passes).values().cloned().collect();
-    for pass in passes {
+    for pass in store.ai_key().passes.all() {
         // Not being able to tell is no leave to go on.
         if !still_may(store, &pass).await.unwrap_or(false) {
             store.ai_key().end_where(|p| p.id == pass.id);

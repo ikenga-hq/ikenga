@@ -526,21 +526,29 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
     // Daemon asks, gap 2: a child's held-hook decisions are chained here, by
     // the store's one writer (`access::audit::child`).
     crate::access::audit::child::spawn(state.children.clone(), access_t1.store.clone());
-    // The shared Claude key, before anybody's part can ask for it. Without a
-    // gateway nothing can be shared, and everything else works.
+    // The keys that are everybody's, before anybody's part can ask for them.
+    // Without a gateway nothing can be shared, and everything else works.
+    let vault = crate::server::operator::shared_key::SharedKeyVault::new(
+        root.clone(),
+        crate::server::operator::secrets_kek::KekOwner::Root,
+        pool.clone(),
+    );
+    let services = async {
+        use crate::access::services::gateway::{start, Upstream};
+        let vault = Arc::new(vault.for_services());
+        start(access_t1.store.clone(), vault, Upstream::github()?).await
+    };
+    let services = match services.await {
+        Ok(g) => Some(g),
+        Err(e) => {
+            tracing::error!("services: no gateway, so nobody can be given access: {e:#}");
+            None
+        }
+    };
     let gateway = async {
         use crate::access::ai_key::gateway::{start, Upstream};
-        let vault = crate::server::operator::shared_key::SharedKeyVault::new(
-            root.clone(),
-            crate::server::operator::secrets_kek::KekOwner::Root,
-            pool.clone(),
-        );
-        start(
-            access_t1.store.clone(),
-            Arc::new(vault),
-            Upstream::anthropic()?,
-        )
-        .await
+        let store = access_t1.store.clone();
+        start(store, Arc::new(vault), Upstream::anthropic()?).await
     };
     let gateway = match gateway.await {
         Ok(g) => Some(g),
@@ -687,6 +695,9 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
     let _ = shutdown_tx.send(());
     if let Some(gateway) = gateway {
         gateway.stop().await;
+    }
+    if let Some(services) = services {
+        services.stop().await;
     }
     state.children.stop_all().await;
     let _ = std::fs::remove_file(&meta_path);

@@ -616,7 +616,7 @@ pub fn entitled(
     }
     let selected = match kind {
         PushKind::Test => true,
-        PushKind::Spending => s.kinds.contains(&PushKind::Permission),
+        PushKind::Spending | PushKind::ServiceAsk => s.kinds.contains(&PushKind::Permission),
         _ => s.kinds.contains(&kind),
     };
     if !selected {
@@ -670,6 +670,7 @@ pub fn entitled(
         | PushKind::RunCancelled
         | PushKind::Invite
         | PushKind::Spending
+        | PushKind::ServiceAsk
         | PushKind::Test => true,
     }
 }

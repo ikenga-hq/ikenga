@@ -9,8 +9,8 @@
 //!
 //! The broker also says when something changed that this part didn't cause: a
 //! limit was raised, or a request answered. Passes for the shared Claude key
-//! come the same way, and end with the part (`access::ai_key`). If it can't be reached, see
-//! `server::shared::spending`.
+//! and for GitHub come the same way, and end with the part (`access::ai_key`,
+//! `access::services`). If it can't be reached, see `server::shared::spending`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -159,6 +159,7 @@ impl Part {
     fn gone(&self) {
         self.store.spending().gone(&self.who, &self.from);
         self.store.ai_key().gone(&self.who, &self.from);
+        self.store.services().gone(&self.who, &self.from);
     }
 
     async fn carry(mut self) {
@@ -166,6 +167,7 @@ impl Part {
         use spending::Batch;
         let mut news = self.store.spending().changes();
         let mut accounts = self.store.ai_key().changes();
+        let mut services = self.store.services().changes();
         let mut failures = 0u32;
         let mut shown = 0;
         // The first look comes back at once, to tell it where it stands.
@@ -177,12 +179,14 @@ impl Part {
                     tokio::select! {
                         _ = news.changed() => {}
                         _ = accounts.changed() => {}
+                        _ = services.changed() => {}
                     }
                 }, if !self.from.is_empty() => {
                     // Several changes in a row are told once.
                     tokio::time::sleep(Duration::from_millis(300)).await;
                     news.borrow_and_update();
                     accounts.borrow_and_update();
+                    services.borrow_and_update();
                     Ok(Some(Batch { from: self.from.clone(), messages: Vec::new(), shown }))
                 }
             };

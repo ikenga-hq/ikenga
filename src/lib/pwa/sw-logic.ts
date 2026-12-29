@@ -145,6 +145,7 @@ export const PUSH_KINDS = [
 	'invite',
 	'pairing',
 	'update',
+	'service_ask',
 	'test',
 ] as const;
 
@@ -163,6 +164,7 @@ const PUSH_TITLES: Record<PushWireKind, string> = {
 	invite: 'Someone joined from your invite',
 	pairing: 'A device is asking to pair',
 	update: 'Server update available',
+	service_ask: 'Approval needed in Ikenga',
 	test: 'Notifications are on',
 };
 

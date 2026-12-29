@@ -1,6 +1,7 @@
 //! From a run to a stand-in for Anthropic on this computer, and back. No key
 //! here is a real one.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::time::Duration;
 
@@ -883,17 +884,11 @@ async fn a_person_ends_only_their_own_runs() {
     s.share_with_everyone().await;
     let part = s.bos_part();
     let mut run = begin_run(&part, "c", None).await;
-    let id = lock(&s.store.ai_key().passes)
-        .values()
-        .next()
-        .unwrap()
+    let id = s.store.ai_key().passes.all()[0]
         .whose
         .run
         .clone();
-    let from = lock(&s.store.ai_key().passes)
-        .values()
-        .next()
-        .unwrap()
+    let from = s.store.ai_key().passes.all()[0]
         .from
         .clone();
     s.store.ai_key().run_over(&s.ada.to_string(), &id);
@@ -1193,7 +1188,7 @@ async fn when_the_server_stops_every_pass_is_over() {
     let part = s.bos_part();
     let run = begin_run(&part, "c", None).await;
     s.running.take().unwrap().stop().await;
-    assert!(lock(&s.store.ai_key().passes).is_empty());
+    assert!(s.store.ai_key().passes.all().is_empty());
     let g = run.gateway();
     let r = client()
         .get(format!("{}/v1/models", g.base_url))

@@ -66,6 +66,7 @@ pub struct AccessStore {
     chain: Arc<Chain>,
     spending: Arc<super::spending::Runtime>,
     ai_key: Arc<super::ai_key::Runtime>,
+    services: Arc<super::services::Runtime>,
 }
 
 impl std::fmt::Debug for AccessStore {
@@ -95,6 +96,15 @@ impl AccessStore {
 
     pub fn ai_key(&self) -> &Arc<super::ai_key::Runtime> {
         &self.ai_key
+    }
+
+    /// Moves when a key of the server's, or who may use one, changed.
+    pub fn keys_version(&self) -> u64 {
+        self.ai_key.version() + self.services.version()
+    }
+
+    pub fn services(&self) -> &Arc<super::services::Runtime> {
+        &self.services
     }
 
     /// `'ok' | 'degraded'` for `AccessStatus.store`.
@@ -211,6 +221,7 @@ impl AccessStore {
             chain,
             spending: Arc::default(),
             ai_key: Arc::default(),
+            services: Arc::default(),
         })
     }
 
@@ -223,6 +234,7 @@ impl AccessStore {
             chain: Arc::new(Chain::new(self.meta.store_id.clone())),
             spending: Arc::default(),
             ai_key: Arc::default(),
+            services: Arc::default(),
         }
     }
 
@@ -254,6 +266,7 @@ impl AccessStore {
             chain,
             spending: Arc::default(),
             ai_key: Arc::default(),
+            services: Arc::default(),
         })
     }
 }

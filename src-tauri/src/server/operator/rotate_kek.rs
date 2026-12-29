@@ -838,15 +838,15 @@ mod tests {
             let (root, pool) = (fx.root.clone(), fx.pool.clone());
             shared_key::SharedKeyVault::new(root, KekOwner::Any, pool)
         };
-        assert_eq!(vault().get("k1").await.unwrap(), None);
+        assert_eq!(vault().get("key-1").await.unwrap(), None);
         assert!(!fx.root.operator_dir().join(shared_key::DIR).exists());
 
         let key = Key::read(SHARED).unwrap();
-        vault().put("k0", &key).await.unwrap();
-        vault().put("k1", &key).await.unwrap();
-        vault().keep_only(Some("k1")).await.unwrap();
-        assert_eq!(vault().get("k0").await.unwrap(), None);
-        assert_eq!(vault().get("k1").await.unwrap().as_deref(), Some(SHARED));
+        vault().put("key-0", &key).await.unwrap();
+        vault().put("key-1", &key).await.unwrap();
+        vault().keep_only(Some("key-1")).await.unwrap();
+        assert_eq!(vault().get("key-0").await.unwrap(), None);
+        assert_eq!(vault().get("key-1").await.unwrap().as_deref(), Some(SHARED));
         fx.create_store("p-ada", &[("API_KEY", "ada-secret-123")]);
 
         let half = CrashSimulation::DuringRewrapAfter(1);
@@ -856,7 +856,7 @@ mod tests {
             .await
             .unwrap();
         assert!(summary.was_resumed);
-        assert_eq!(vault().get("k1").await.unwrap().as_deref(), Some(SHARED));
+        assert_eq!(vault().get("key-1").await.unwrap().as_deref(), Some(SHARED));
         assert!(fx.get_secret("p-ada", "API_KEY").is_some());
 
         // Sealed on disk, and nobody else gets as far as the files.
@@ -882,7 +882,7 @@ mod tests {
         // Without its lock there is no new one: the old key would be lost.
         fs::remove_file(SecretsKek::path(&fx.root.operator_dir())).unwrap();
         fs::remove_dir_all(fx.root.principals_dir().join("p-ada")).unwrap();
-        assert!(vault().get("k1").await.is_err());
+        assert!(vault().get("key-1").await.is_err());
         assert!(vault().put("k2", &key).await.is_err());
     }
 

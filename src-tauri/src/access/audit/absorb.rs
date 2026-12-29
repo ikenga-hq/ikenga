@@ -333,7 +333,8 @@ mod tests {
         // added `0004_file_links`; spending added `0005_spending`, ending access
         // `0006_ended_access`, the shared Claude key `0007_shared_ai_key`, the
         // Access page on a server `0008_agent_lists`, the list for somebody who
-        // left `0009_leaving`, their projects `0010_handovers`.
+        // left `0009_leaving`, their projects `0010_handovers`,
+        // access to GitHub `0011_services`.
         assert_eq!(
             applied,
             [
@@ -346,7 +347,8 @@ mod tests {
                 "0007_shared_ai_key",
                 "0008_agent_lists",
                 "0009_leaving",
-                "0010_handovers"
+                "0010_handovers",
+                "0011_services"
             ]
         );
 

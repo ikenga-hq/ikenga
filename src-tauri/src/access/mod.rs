@@ -49,6 +49,8 @@ pub mod migrations;
 pub mod org;
 pub mod overview;
 pub mod pairing;
+mod passes;
+pub mod services;
 #[cfg(target_os = "linux")]
 pub mod people;
 pub mod policy;
@@ -755,6 +757,16 @@ pub fn is_broker_arm(cmd: &str) -> bool {
                 | "ai_key_change"
                 | "ai_key_stop"
                 | "ai_account_default"
+                | "services"
+                | "service_key_test"
+                | "service_connect"
+                | "service_disconnect"
+                | "service_repos"
+                | "service_give"
+                | "service_end"
+                | "service_ask"
+                | "service_request"
+                | "service_answer"
         )
 }
 

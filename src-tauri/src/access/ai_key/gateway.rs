@@ -19,8 +19,7 @@
 //! | the pass has ended, or the key is turned down | 403 | no |
 //! | what is left is set aside for answers being made | 429 | after a while |
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
@@ -29,10 +28,11 @@ use axum::http::header::{HeaderMap, HeaderName, HeaderValue};
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::meter::{Asked, Counted, Meter};
-use super::{key_is, lock, still_may, Home, Key, Pass, State, Vault};
+use super::{key_is, still_may, Home, Key, State, Vault};
+use crate::access::passes::{Pass, Place, Places};
 use crate::access::spending::{after_request, before_request, May};
 use crate::access::AccessStore;
 
@@ -56,7 +56,7 @@ const MAX_ERROR: usize = 64 * 1024;
 /// and at the latest after ten minutes without one.
 const SILENT_FOR: Duration = Duration::from_secs(15 * 60);
 const EACH_AT_ONCE: usize = 32;
-const ALL_AT_ONCE: usize = 512;
+const ALL_AT_ONCE: u32 = 512;
 /// How long the server waits, when it stops, for requests to be settled.
 const SETTLE_WITHIN: Duration = Duration::from_secs(5);
 
@@ -128,8 +128,7 @@ impl Upstream {
 
 struct Gate {
     store: AccessStore,
-    at_once: Mutex<HashMap<String, usize>>,
-    all: Arc<Semaphore>,
+    places: Arc<Places>,
 }
 
 /// The gateway of this process. Requests are taken until [`Running::stop`].
@@ -148,8 +147,7 @@ pub async fn start(
     let base_url = format!("http://{}", listener.local_addr()?);
     let gate = Arc::new(Gate {
         store: store.clone(),
-        at_once: Mutex::default(),
-        all: Arc::new(Semaphore::new(ALL_AT_ONCE)),
+        places: Places::new(ALL_AT_ONCE, EACH_AT_ONCE),
     });
     let home = Home {
         vault,
@@ -171,47 +169,10 @@ impl Running {
     /// settled. Those that aren't are counted at the next start.
     pub async fn stop(self) {
         self.gate.store.ai_key().end_where(|_| true);
-        let all = self.gate.all.acquire_many(ALL_AT_ONCE as u32);
-        if tokio::time::timeout(SETTLE_WITHIN, all).await.is_err() {
+        if !self.gate.places.empty_within(SETTLE_WITHIN).await {
             tracing::warn!("shared key: some requests are counted at the next start");
         }
         self.task.abort();
-    }
-}
-
-/// One of the requests a person has under way.
-struct Place {
-    gate: Arc<Gate>,
-    who: String,
-    _all: OwnedSemaphorePermit,
-}
-
-impl Place {
-    fn take(gate: &Arc<Gate>, who: &str) -> Option<Self> {
-        let all = gate.all.clone().try_acquire_owned().ok()?;
-        let mut at_once = lock(&gate.at_once);
-        let n = at_once.entry(who.to_string()).or_default();
-        if *n >= EACH_AT_ONCE {
-            return None;
-        }
-        *n += 1;
-        Some(Self {
-            gate: gate.clone(),
-            who: who.to_string(),
-            _all: all,
-        })
-    }
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        let mut at_once = lock(&self.gate.at_once);
-        if let Some(n) = at_once.get_mut(&self.who) {
-            *n -= 1;
-            if *n == 0 {
-                at_once.remove(&self.who);
-            }
-        }
     }
 }
 
@@ -312,7 +273,7 @@ async fn serve(Of(gate): Of<Arc<Gate>>, request: Request) -> Response {
 
     // Nothing is read, and nobody else hears anything, without a pass.
     let store = &gate.store;
-    let Some(pass) = bearer(&parts.headers).and_then(|t| store.ai_key().pass(t)) else {
+    let Some(pass) = bearer(&parts.headers).and_then(|t| store.ai_key().passes.get(t)) else {
         return ended();
     };
     match still_may(store, &pass).await {
@@ -326,7 +287,7 @@ async fn serve(Of(gate): Of<Arc<Gate>>, request: Request) -> Response {
             return trouble("Ikenga couldn't check who may use the shared Claude key.");
         }
     }
-    let Some(place) = Place::take(&gate, &pass.whose.who) else {
+    let Some(place) = gate.places.take(&pass.whose.who) else {
         return refuse(
             StatusCode::TOO_MANY_REQUESTS,
             "rate_limit_error",
