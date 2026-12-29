@@ -348,6 +348,15 @@ async fn may_use(
     .await
 }
 
+/// Whether everyone may use the key and no limit for everybody is left, which
+/// isn't let happen: whoever is new would spend without one.
+pub(super) async fn needs_default_limit(conn: &mut SqliteConnection) -> Sql<bool> {
+    let all: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_key WHERE use_kind = 'everyone'")
+        .fetch_one(&mut *conn)
+        .await?;
+    Ok(all > 0 && !has_default_limit(conn).await?)
+}
+
 async fn chosen_default(conn: &mut SqliteConnection, who: &str) -> Sql<Option<Account>> {
     let account: Option<String> =
         sqlx::query_scalar("SELECT account FROM ai_account_defaults WHERE principal_id = ?")

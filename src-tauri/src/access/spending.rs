@@ -1413,6 +1413,17 @@ async fn set_limit(
     .execute(&mut *tx)
     .await
     .map_err(AccessError::internal)?;
+    if subject.is_empty()
+        && super::ai_key::needs_default_limit(&mut tx)
+            .await
+            .map_err(AccessError::internal)?
+    {
+        return Err(AccessError::new(
+            Code::LimitNeeded,
+            "The Claude key is shared with everyone, so one limit for everybody has to stay. \
+             Change the amount, or choose who may use the key first.",
+        ));
+    }
 
     let word = |l: Option<Option<i64>>| match l {
         None => json!("default"),

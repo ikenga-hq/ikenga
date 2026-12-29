@@ -677,6 +677,34 @@ async fn what_makes_no_sense_is_refused() {
 }
 
 #[tokio::test]
+async fn the_last_limit_for_everybody_stays_while_everyone_has_the_key() {
+    let s = Server::new().await;
+    let without = |scope: &str, kind: &str| {
+        let args = json!({ "scope": scope, "subject_id": null, "limit": { "kind": kind } });
+        let ctx = s.ctx(s.ada);
+        let s = &s;
+        async move { s.call_as(&ctx, "spending_set_limit", args).await }
+    };
+    s.share_with_everyone().await;
+    for kind in ["none", "default"] {
+        let e = without("person", kind).await.unwrap_err();
+        assert_eq!(e.code, Code::LimitNeeded, "{kind}");
+    }
+    // Another amount is fine, and so is taking one of two away.
+    s.limit("person", 50.0).await;
+    s.limit("agent", 5.0).await;
+    without("person", "none").await.unwrap();
+    assert_eq!(
+        without("agent", "default").await.unwrap_err().code,
+        Code::LimitNeeded
+    );
+    // Not when only some may use the key.
+    let some = json!({ "use": s.chosen(&[s.bo], &[]) });
+    s.owner("ai_key_change", some).await;
+    without("agent", "none").await.unwrap();
+}
+
+#[tokio::test]
 async fn elsewhere_nothing_can_be_shared() {
     let store = AccessStore::memory_t0().await;
     let sockets = Registry::new();
