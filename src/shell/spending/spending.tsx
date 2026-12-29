@@ -45,6 +45,9 @@ import {
 
 import { EditableLimit, type LimitOf } from './limit';
 
+/** An agent that ran without a name of its own. */
+const NO_NAME = 'Agent with no name';
+
 const why = (e: unknown) => parseAccessError(e).message;
 
 export function SpendingPage() {
@@ -64,7 +67,8 @@ export function SpendingPage() {
 			ref={root}
 			tabIndex={-1}
 			data-spending={view.data ? 'ready' : view.isError ? 'failed' : 'loading'}
-			className="@container/spend outline-none"
+			// `relative`: words for a screen reader stay in the part that scrolls.
+			className="@container/spend relative outline-none"
 		>
 			{now && (
 				<PageAction near={root}>
@@ -193,7 +197,7 @@ function limitOf(line: SpendLine, scope: 'person' | 'agent', data: SpendingOverv
 	return {
 		scope,
 		subjectId: line.id,
-		name: own ? 'you' : line.name,
+		name: own ? 'you' : line.name || NO_NAME,
 		limitUsd: line.limit_usd,
 		source: line.limit_source,
 		defaultUsd: scope === 'person' ? data.defaults.person_usd : data.defaults.agent_usd,
@@ -383,7 +387,7 @@ function Lines({
 					aria-hidden
 					className={cn(
 						GRID,
-						'hidden py-2.5 text-xs font-medium text-muted-foreground @min-[42rem]/spend:grid'
+						'hidden border-b border-border-soft py-2.5 text-xs font-medium text-muted-foreground @min-[42rem]/spend:grid'
 					)}
 				>
 					<span>Who</span>
@@ -440,7 +444,7 @@ function Line({
 			>
 				{person && <Initial name={line.name} />}
 				<span className="min-w-0 [overflow-wrap:anywhere]">
-					{line.name}
+					{line.name || NO_NAME}
 					{person && line.id === me && ', you'}
 				</span>
 			</div>
@@ -543,11 +547,15 @@ function Request({
 }) {
 	const you = request.scope === 'person' && request.subject_id === data.me;
 	const whose = you ? 'your' : request.scope === 'agent' ? 'its' : 'their';
-	const who = you ? 'You' : request.subject_name;
-	// With what was allowed on top already, when it was reached once before.
-	const line = (request.scope === 'person' ? data.people : data.agents).find(
-		(l) => l.id === request.subject_id
-	);
+	const who = you ? 'You' : request.subject_name || NO_NAME;
+	// The request holds the limit alone. The line adds what was allowed on top
+	// already, for the month it is about.
+	const line =
+		request.month === data.month
+			? (request.scope === 'person' ? data.people : data.agents).find(
+					(l) => l.id === request.subject_id
+				)
+			: undefined;
 	const limit = (line && allowed(line)) ?? request.limit_usd;
 	return (
 		<Note
@@ -556,8 +564,9 @@ function Request({
 			title={`${who} reached ${whose} ${amount(limit)} limit`}
 		>
 			<p className="m-0">
-				{spent(request.spent_usd)} spent in {month}. Claude conversations start nothing new until{' '}
-				{data.can_manage ? 'you answer' : 'the owner answers'}. Messages already sent wait there.
+				{spent(request.spent_usd)} spent in {month}. Until {data.can_manage ? 'you' : 'the owner'}{' '}
+				{data.can_manage ? 'answer' : 'answers'}, Claude conversations start nothing new and
+				messages wait.
 			</p>
 			{data.can_manage && (
 				<div className="pt-3">

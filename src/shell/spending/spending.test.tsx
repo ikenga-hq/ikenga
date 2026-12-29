@@ -184,7 +184,7 @@ describe('what the page shows', () => {
 		expect(changeButtons()).toEqual([]);
 		expect(screen.queryByText('Default limits')).toBeNull();
 		expect(screen.getByText('@nightly reached its $25 limit')).toBeTruthy();
-		expect(screen.getByText(/until the owner answers/)).toBeTruthy();
+		expect(screen.getByText(/Until the owner answers/)).toBeTruthy();
 		expect(screen.queryByRole('button', { name: /Allow|Keep it stopped/ })).toBeNull();
 	});
 
@@ -333,6 +333,20 @@ describe('a request to go past a limit', () => {
 		await userEvent.click(screen.getByRole('button', { name: 'Allow $12.50 more this month' }));
 		expect(mocks.spendingAnswer).toHaveBeenCalledWith('r1', { kind: 'allow', extra_usd: 12.5 });
 		expect(await screen.findByText('Allowed $12.50 more this month')).toBeTruthy();
+	});
+
+	it('names the limit with what was allowed on top already', async () => {
+		const agents = TEAM.agents.map((a) => (a.id === 'nightly' ? { ...a, extra_usd: 5 } : a));
+		served = { ...TEAM, agents };
+		show();
+		expect(await screen.findByText('@nightly reached its $30 limit')).toBeTruthy();
+	});
+
+	it('about last month doesn’t borrow what was allowed this month', async () => {
+		const agents = TEAM.agents.map((a) => (a.id === 'nightly' ? { ...a, extra_usd: 5 } : a));
+		served = { ...TEAM, agents, requests: [{ ...TEAM.requests[0]!, month: '2026-11' }] };
+		show();
+		expect(await screen.findByText('@nightly reached its $25 limit')).toBeTruthy();
 	});
 
 	it('can stay stopped, and a refused answer can be given again', async () => {
