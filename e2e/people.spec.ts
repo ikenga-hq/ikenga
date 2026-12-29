@@ -443,9 +443,14 @@ const NED = {
 	endedAt: null,
 	endedBy: null,
 	workStopped: false,
+	keysRemoved: false,
+	removed: { savedKeys: 0, givenKeys: 0, signIns: [] as string[] },
+	agentsOff: false,
+	agents: 0,
 	devices: 1,
 	pendingInvites: 1,
 	outsideLinks: 0,
+	pausedLinks: 0,
 	sharedProjects: [],
 };
 const TOBI = {
@@ -467,8 +472,14 @@ const ENDED = {
 	endedAt: NOW,
 	endedBy: 'ned',
 	workStopped: true,
+	keysRemoved: true,
+	removed: { savedKeys: 2, givenKeys: 1, signIns: ['Claude', 'Codex'] },
+	agentsOff: true,
+	agents: 2,
 	devices: 0,
 	pendingInvites: 0,
+	outsideLinks: 0,
+	pausedLinks: 3,
 };
 
 async function bootT1(
@@ -1029,7 +1040,7 @@ for (const mode of ['dark', 'light'] as const) {
 			expect(pageErrors).toEqual([]);
 		});
 
-		test(`ending somebody’s access, and turning it back on (${mode})`, async ({
+		test(`ending somebody’s access, and bringing them back (${mode})`, async ({
 			page,
 		}, testInfo) => {
 			const { pageErrors, mock } = await bootT1(page, mode, {
@@ -1048,7 +1059,7 @@ for (const mode of ['dark', 'light'] as const) {
 			await end.click();
 			const ask = page.locator('[data-state="people-end"]');
 			await expect(ask.getByText('nkem keeps reading the 2 projects tobi shares')).toBeVisible();
-			await expect(ask.getByText('Nothing is deleted.')).toBeVisible();
+			await expect(ask.getByText('Their projects, conversations and files stay.')).toBeVisible();
 			await expect(ask.getByRole('button', { name: 'Cancel' })).toBeFocused();
 			await page.screenshot({ path: shotPath(testInfo, `end-access-question-${mode}.png`) });
 
@@ -1056,34 +1067,44 @@ for (const mode of ['dark', 'light'] as const) {
 			const now = ask.getByRole('button', { name: 'End access now' });
 			await now.evaluate((b: HTMLButtonElement) => b.click());
 			expect(mock.calls.filter((c) => c.cmd === 'access_people_end')).toEqual([]);
-			const half = { ...ENDED, workStopped: false };
+			const half = { ...ENDED, keysRemoved: false, removed: NED.removed };
 			mock.respond('access_people_end', half);
 			mock.respond('access_people_list', { people: [NED, half] });
 			await now.click();
-			await expect(people.getByText('Some of tobi’s work may still be running')).toBeVisible();
+			await expect(people.getByText('Ending tobi’s access isn’t finished')).toBeVisible();
+			await expect(
+				people.getByText('Some of their saved keys and AI sign-ins may still be on the server.')
+			).toBeVisible();
 			await people.getByRole('button', { name: 'Try again' }).scrollIntoViewIfNeeded();
-			await page.screenshot({ path: shotPath(testInfo, `end-access-not-stopped-${mode}.png`) });
+			await page.screenshot({ path: shotPath(testInfo, `end-access-not-finished-${mode}.png`) });
 
 			mock.respond('access_people_end', ENDED);
 			mock.respond('access_people_list', { people: [NED, ENDED] });
 			await people.getByRole('button', { name: 'Try again' }).click();
 			await expect(people.getByRole('status')).toHaveText(
-				'tobi no longer has access. Everything of theirs has stopped.'
+				'tobi no longer has access. Everything of theirs has stopped, and their saved keys and AI sign-ins are removed from the server.'
 			);
 			await expect(people.locator('[data-server-person="ended"]')).toContainText(
 				'nkem can still read the 2 projects tobi shares.'
 			);
+			await expect(people.locator('[data-server-person="ended"]')).toContainText(
+				'Removed 3 keys and the sign-ins to Claude and Codex.'
+			);
 			await page.screenshot({ path: shotPath(testInfo, `end-access-ended-${mode}.png`) });
 
-			await people.getByRole('button', { name: 'Turn tobi’s access back on' }).click();
+			await people.getByRole('button', { name: 'Bring tobi back' }).click();
 			const back = page.locator('[data-state="people-restore"]');
-			await expect(back.getByText(/devices have to be paired again/)).toBeVisible();
+			await expect(back.getByText(/signs in with a new password and pairs/)).toBeVisible();
+			await back.getByLabel('New password for tobi').fill('made-up-password-1');
+			await back.getByLabel('New password again').fill('made-up-password-1');
 			await page.screenshot({ path: shotPath(testInfo, `end-access-back-on-${mode}.png`) });
-			const again = { ...TOBI, devices: 0, pendingInvites: 0 };
+			const again = { ...TOBI, devices: 0, pendingInvites: 0, outsideLinks: 0, pausedLinks: 3 };
 			mock.respond('access_people_restore', again);
 			mock.respond('access_people_list', { people: [NED, again] });
-			await back.getByRole('button', { name: 'Turn back on' }).click();
-			await expect(people.getByRole('status')).toHaveText('tobi has access again.');
+			await back.getByRole('button', { name: 'Bring back' }).click();
+			await expect(people.getByRole('status')).toHaveText(
+				'tobi has access again, with the new password.'
+			);
 			expect(
 				mock.calls
 					.filter((c) => /^access_people_(end|restore)$/.test(c.cmd))
@@ -1091,7 +1112,7 @@ for (const mode of ['dark', 'light'] as const) {
 			).toEqual([
 				['access_people_end', { principalId: 'p-tobi' }],
 				['access_people_end', { principalId: 'p-tobi' }],
-				['access_people_restore', { principalId: 'p-tobi' }],
+				['access_people_restore', { principalId: 'p-tobi', password: 'made-up-password-1' }],
 			]);
 			expect(pageErrors).toEqual([]);
 		});
