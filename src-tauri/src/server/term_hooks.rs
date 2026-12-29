@@ -211,6 +211,8 @@ pub struct TermHooks {
     held: Mutex<HashMap<String, Held>>,
     /// terminal id → its latest statusline snapshot.
     snapshots: Mutex<HashMap<String, Value>>,
+    /// The last `hooks://place` of each terminal, for a page that wasn't there to hear it.
+    places: Mutex<HashMap<String, Value>>,
     /// Prompts that only their terminal can answer, still up.
     prompts: Mutex<TerminalPrompts>,
     /// The row-and-audit machinery for held asks, attached by the router once
@@ -237,6 +239,7 @@ impl TermHooks {
             terminals: Mutex::new(HashMap::new()),
             held: Mutex::new(HashMap::new()),
             snapshots: Mutex::new(HashMap::new()),
+            places: Mutex::new(HashMap::new()),
             prompts: Mutex::default(),
             asks: RwLock::new(None),
         })
@@ -364,6 +367,9 @@ impl TermHooks {
         if let Ok(mut s) = self.snapshots.lock() {
             s.remove(terminal_id);
         }
+        if let Ok(mut p) = self.places.lock() {
+            p.remove(terminal_id);
+        }
         Ok(Grant {
             terminal_id: terminal_id.to_string(),
             secret,
@@ -429,6 +435,12 @@ impl TermHooks {
     /// `term_hooks_statusline_snapshot`: every terminal's latest snapshot.
     pub fn snapshots(&self) -> Value {
         let map = self.snapshots.lock().map(|g| g.clone()).unwrap_or_default();
+        json!(map)
+    }
+
+    /// `term_hooks_places`: which session each terminal has or had last.
+    pub fn places(&self) -> Value {
+        let map = self.places.lock().map(|g| g.clone()).unwrap_or_default();
         json!(map)
     }
 
@@ -591,7 +603,12 @@ impl TermHooks {
     }
 
     fn store_snapshot(&self, terminal_id: &str, snapshot: &Value) {
-        let Ok(mut s) = self.snapshots.lock() else {
+        self.keep(&self.snapshots, terminal_id, snapshot);
+    }
+
+    /// The latest of a terminal. Past [`MAX_SNAPSHOTS`] one that is over makes room.
+    fn keep(&self, of: &Mutex<HashMap<String, Value>>, terminal_id: &str, latest: &Value) {
+        let Ok(mut s) = of.lock() else {
             return;
         };
         if s.len() >= MAX_SNAPSHOTS && !s.contains_key(terminal_id) {
@@ -604,7 +621,7 @@ impl TermHooks {
                 s.remove(&stale);
             }
         }
-        s.insert(terminal_id.to_string(), snapshot.clone());
+        s.insert(terminal_id.to_string(), latest.clone());
     }
 }
 
@@ -904,6 +921,7 @@ async fn hook_event(
             "record": h.transcript_path,
             "wsl": false,
         });
+        hooks.keep(&hooks.places, &terminal, &place);
         hooks.events.publish(Topic::HooksPlace, place);
     }
     if published(event) {

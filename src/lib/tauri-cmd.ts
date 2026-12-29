@@ -88,6 +88,22 @@ export async function termHooksInfo(): Promise<TermHooksInfo> {
 	return invoke<TermHooksInfo>('term_hooks_info');
 }
 
+/** Which Claude session a terminal has, as its hooks said (`SessionPlace`, `iyke/hooks.rs`). */
+export interface SessionPlace {
+	terminal?: string | null;
+	event?: string | null;
+	session?: string | null;
+	record?: string | null;
+	cwd?: string | null;
+	distro?: string | null;
+	wsl?: boolean;
+}
+
+/** The last of these of each terminal of `ikenga-server`, by the terminal's id. */
+export async function termHooksPlaces(): Promise<Record<string, SessionPlace>> {
+	return invoke<Record<string, SessionPlace>>('term_hooks_places');
+}
+
 /** Every terminal's latest claude statusline snapshot, keyed by terminal id. */
 export async function termHooksStatuslineSnapshot(): Promise<Record<string, unknown>> {
 	return invoke<Record<string, unknown>>('term_hooks_statusline_snapshot');

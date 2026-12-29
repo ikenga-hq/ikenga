@@ -331,6 +331,7 @@ async fn serve(
         // Tauri commands — the desktop reaches these through the iyke bridge.
         "term_hooks_info" => term_hooks::info_arm(&state),
         "term_hooks_statusline_snapshot" => term_hooks::snapshot_arm(&state),
+        "term_hooks_places" => RpcResponse::success(state.term_hooks.places()),
         "term_hooks_decide" => {
             hook_asks::term_hooks_decide(&state, access.as_deref(), ctx.as_ref(), &payload.args)
                 .await

@@ -677,6 +677,11 @@ async fn a_sessions_beginning_and_end_say_which_it_is_and_no_more() {
             })
         );
     }
+    // A page that comes later asks for it. What the terminal had is over once it is another.
+    let kept = ok(&d.router, "term_hooks_places", json!({})).await;
+    assert_eq!(kept["t-place"]["event"], "SessionEnd");
+    assert_eq!(kept["t-place"]["session"], "s1");
+    assert!(!kept.to_string().contains("secret-project"), "{kept}");
     let other = json!({ "hook_event_name": "UserPromptSubmit", "session_id": "s1" });
     post_json(&d.router, EVENT_PATH, "t-place", &secret, other).await;
     no_event(&mut ws, "hooks://place").await;
