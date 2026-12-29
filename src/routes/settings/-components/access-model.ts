@@ -166,7 +166,12 @@ export function accessView(
 		rows: [
 			{ kind: 'you', id: 'you', name: 'You' },
 			...facts.agents.map(
-				(a): AccessRow => ({ kind: 'agent', id: `agent:${a.name}`, name: a.name, projects: a.projects })
+				(a): AccessRow => ({
+					kind: 'agent',
+					id: `agent:${a.name}`,
+					name: a.name,
+					projects: a.projects,
+				})
 			),
 			...asking.map(
 				(pkg): AccessRow => ({ kind: 'package', id: `package:${pkg.id}`, name: pkg.name, pkg })

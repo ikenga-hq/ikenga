@@ -60,7 +60,13 @@ describe('which service a key belongs to', () => {
 	});
 
 	it('puts GitHub and the AI accounts first, and keys it doesn’t know last', () => {
-		const names = ['MADE_UP_KEY', 'RESEND_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GH_TOKEN'];
+		const names = [
+			'MADE_UP_KEY',
+			'RESEND_API_KEY',
+			'OPENAI_API_KEY',
+			'ANTHROPIC_API_KEY',
+			'GH_TOKEN',
+		];
 		const view = accessView(facts({ keys: names.map((n) => key(n)) }), [], false);
 		expect(view.services.map((s) => s.name)).toEqual([
 			'GitHub',
@@ -162,7 +168,9 @@ it('says where a key is kept and why a package doesn’t get one', () => {
 	expect(placeWords(key('K', { scope: 'project', scopeId: 'p1' }), nameOf)).toBe(
 		'Only for the project Kola'
 	);
-	expect(placeWords(key('K', { scope: 'package', scopeId: 'com.x' }), nameOf)).toBe('Only for com.x');
+	expect(placeWords(key('K', { scope: 'package', scopeId: 'com.x' }), nameOf)).toBe(
+		'Only for com.x'
+	);
 	expect(whyNot(ask('K'))).toBeNull();
 	expect(whyNot(ask('K', { state: 'untrusted' }))).toMatch(/isn’t built in or signed/);
 });
