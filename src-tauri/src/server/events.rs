@@ -95,6 +95,8 @@ pub enum Topic {
     StatuslineSnapshot,
     /// App lock state or config changed (lock, unlock, idle timeout, PIN set/cleared).
     AppLockChanged,
+    /// An amount, a limit or a request changed (no payload).
+    SpendingChanged,
 }
 
 impl Topic {
@@ -167,7 +169,9 @@ impl Topic {
             // Only for what reads that record: the owner's own, never a share's.
             Topic::HooksPlace => "session_replay_page",
             Topic::AppLockChanged => "app_lock_unlock",
-            Topic::SpendingChanged => "spending_overview",
+            // `spending_overview` needs no capability, and a socket without
+            // any gets nothing. A terminal's costs are behind this one.
+            Topic::SpendingChanged => "term_hooks_statusline_snapshot",
         }
     }
 
