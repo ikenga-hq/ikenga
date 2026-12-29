@@ -426,6 +426,9 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("access_policy_set_owner_approval", req!(access)),
     ("access_invite_issue", req!(access)),
     ("access_invite_revoke", req!(access)),
+    ("access_people_list", req!(access)),
+    ("access_people_end", req!(access)),
+    ("access_people_restore", req!(access)),
     // ── outside file links (box-files WP-15) ──
     ("access_file_link_create", req!(access)),
     ("access_file_links_list", req!(access)),

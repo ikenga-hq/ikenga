@@ -77,6 +77,12 @@ pub const STEPS: &[Step] = &[
         name: "0005_spending",
         body: Body::Sql(include_str!("0005_spending.sql")),
     },
+    // People whose access the owner ended (`access::people`).
+    Step {
+        version: 6,
+        name: "0006_ended_access",
+        body: Body::Sql(include_str!("0006_ended_access.sql")),
+    },
     // The Access page on a server: agents and names of keys, as last seen.
     Step {
         version: 8,
@@ -475,6 +481,30 @@ mod tests {
     const UNDO_AGENT_LISTS: &str = "DROP TABLE agent_lists; DROP TABLE key_lists; \
          DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 8";
 
+    /// `0006_ended_access`, as a store from before it was.
+    const UNDO_ENDED: &str = "DROP TABLE ended_access; \
+         ALTER TABLE file_links DROP COLUMN paused_at; \
+         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 6";
+
+    /// It was made beside `0008_agent_lists`, so a store can have that one first.
+    #[tokio::test]
+    async fn a_store_without_ended_access_gets_it() {
+        let mut conn = mem().await;
+        migrate(&mut conn, &t0()).await.unwrap();
+        sqlx::raw_sql(UNDO_ENDED).execute(&mut conn).await.unwrap();
+        assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 1);
+        assert_eq!(state(&mut conn).await.unwrap(), SetState::Current);
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ended_access")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
+        sqlx::raw_sql("SELECT paused_at FROM file_links")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+
     /// Everything `0005_spending` creates, as a store from before it was.
     const UNDO_SPENDING: &str = "DROP TABLE spending_runs; DROP TABLE spending_meters; \
          DROP TABLE spending_limits; DROP TABLE spending_months; \
@@ -482,13 +512,14 @@ mod tests {
          DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 5";
 
     #[tokio::test]
-    async fn a_v4_store_reaches_v5_with_spending() {
+    async fn a_v4_store_reaches_the_latest_with_spending() {
         let mut conn = mem().await;
         migrate(&mut conn, &t0()).await.unwrap();
         sqlx::raw_sql(UNDO_AGENT_LISTS)
             .execute(&mut conn)
             .await
             .unwrap();
+        sqlx::raw_sql(UNDO_ENDED).execute(&mut conn).await.unwrap();
         sqlx::raw_sql(UNDO_SPENDING)
             .execute(&mut conn)
             .await
@@ -517,6 +548,7 @@ mod tests {
             .execute(&mut conn)
             .await
             .unwrap();
+        sqlx::raw_sql(UNDO_ENDED).execute(&mut conn).await.unwrap();
         sqlx::raw_sql(UNDO_SPENDING)
             .execute(&mut conn)
             .await

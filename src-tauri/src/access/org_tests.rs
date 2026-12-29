@@ -67,10 +67,6 @@ struct Server {
 /// Ned is the administrator. Ned's and Maya's parts run; Tunde's doesn't.
 async fn server() -> Server {
     let store = t1_store().await;
-    sqlx::query("ALTER TABLE accounts ADD COLUMN disabled_at INTEGER")
-        .execute(store.pool())
-        .await
-        .unwrap();
     let mut ids = Vec::new();
     for name in ["ned", "maya", "tunde"] {
         let id = PrincipalId::new_v7();

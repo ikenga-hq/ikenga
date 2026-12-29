@@ -42,6 +42,8 @@ pub mod migrations;
 pub mod org;
 pub mod overview;
 pub mod pairing;
+#[cfg(target_os = "linux")]
+pub mod people;
 pub mod policy;
 pub mod routing;
 pub mod rpc;
@@ -214,6 +216,9 @@ pub struct AccessOptions {
     /// §7.1): outside links to one file. Off by default; it gates creating a
     /// link and (WP-16) every `/s/*` answer. T1 only.
     pub file_links: bool,
+    /// `--read-only`, a principal child only: its account's access has ended,
+    /// and it is here for the people a project was shared with.
+    pub read_only: bool,
 }
 
 impl Default for AccessOptions {
@@ -225,6 +230,7 @@ impl Default for AccessOptions {
             invite_ttl_days: DEFAULT_INVITE_TTL_DAYS,
             member_invites_create_accounts: false,
             file_links: false,
+            read_only: false,
         }
     }
 }
@@ -544,6 +550,7 @@ impl DaemonAccess {
                         .decode_utf8_lossy()
                         .into_owned()
                 }),
+                owner_off: self.options.read_only,
                 ..meta
             },
         }
@@ -552,6 +559,10 @@ impl DaemonAccess {
 
 /// §1.6 rules 2–4 for one requirement: the class first, then the caps.
 pub fn check(ctx: &AccessCtx, req: Requirement) -> Result<(), AccessError> {
+    // An ended account's own requests: there are none any more.
+    if ctx.meta.owner_off && ctx.share.is_none() && ctx.via != Via::ChildToken {
+        return Err(owner_off());
+    }
     match req.class {
         ArmClass::Operator if !ctx.is_operator() => return Err(AccessError::class(req.class)),
         ArmClass::Internal
@@ -580,8 +591,113 @@ pub fn check(ctx: &AccessCtx, req: Requirement) -> Result<(), AccessError> {
 /// Authorize one RPC `cmd` (§1.7): the same check on the T0 daemon, the T1
 /// broker (before proxying) and the T1 child (caps from the header).
 pub fn authorize(ctx: &AccessCtx, cmd: &str) -> Result<(), AccessError> {
+    if ctx.meta.owner_off && ctx.share.is_some() && !owner_off_allows(cmd) {
+        return Err(owner_off());
+    }
     check(ctx, rpc_requirements::requirement(cmd))
 }
+
+fn owner_off() -> AccessError {
+    AccessError::new(
+        Code::Forbidden,
+        "this project can only be read for now: its owner no longer has access to this server",
+    )
+}
+
+/// Whether somebody a project is shared with may still call `cmd` once its
+/// owner's access has ended (`access::people`): reading, by name. A command
+/// that isn't listed is refused, so a new one is closed until somebody has
+/// looked at it.
+pub fn owner_off_allows(cmd: &str) -> bool {
+    // The person's own arms, that a page sends with a project open. What
+    // changes the project's people, rules or links is not among them.
+    if rpc_requirements::requirement(cmd).class == ArmClass::Access {
+        return !OWNER_OFF_CLOSED.contains(&cmd);
+    }
+    OWNER_OFF_READS.contains(&cmd)
+}
+
+const OWNER_OFF_CLOSED: &[&str] = &[
+    "access_file_link_admin_revoke",
+    "access_file_link_create",
+    "access_file_link_revoke",
+    "access_invite_issue",
+    "access_invite_revoke",
+    "access_member_remove",
+    "access_member_restore",
+    "access_member_set_role",
+    "access_people_end",
+    "access_people_list",
+    "access_people_restore",
+    "access_policy_set_cell",
+    "access_policy_set_owner_approval",
+];
+
+const OWNER_OFF_READS: &[&str] = &[
+    "action_git_branch",
+    "actions_read_files",
+    "actions_trust_status",
+    "atelier_file_read",
+    "changes_commit_progress",
+    "changes_commits_since",
+    "changes_copies",
+    "changes_file",
+    "changes_history",
+    "changes_last_by",
+    "changes_show_commit",
+    "changes_version",
+    "changes_view",
+    "chi_list",
+    "chi_status",
+    "claude_list_sessions",
+    "claude_read_jsonl",
+    "claude_session_list",
+    "claude_store_list",
+    "comment_get",
+    "comment_list",
+    "fs_exists",
+    "fs_ignored",
+    "fs_kind",
+    "fs_list",
+    "fs_mime",
+    "fs_read",
+    "fs_search",
+    "fs_search_text",
+    "fs_stat",
+    "git_status",
+    "list_all_skill_actions",
+    "list_skill_actions",
+    "notifications_list",
+    "notifications_unread_count",
+    "oba_dependents",
+    "oba_missing_requires",
+    "pkg_content_html",
+    "pkg_content_revoke",
+    "pkg_health_scan",
+    "pkg_is_trusted_for_elevated",
+    "pkg_kernel_status",
+    "pkg_preview_manifest",
+    "pkg_settings_get",
+    "pkg_trust_list",
+    "pkg_trust_list_pending",
+    "project_artifacts_scan",
+    "project_artifacts_walk",
+    "project_get_active",
+    "project_inventory",
+    "project_list",
+    "project_skills_list",
+    "session_events",
+    "session_get",
+    "session_list",
+    "session_search",
+    "settings_get",
+    "settings_read_file",
+    "studio_message_list",
+    "studio_thread_get",
+    "studio_thread_list_recent",
+    "viewer_serve",
+    "viewer_stop",
+];
 
 /// The arms the T1 broker serves itself and a principal child refuses
 /// (`served_by_broker`): every `access_*` arm, and `server_health`, which
@@ -805,6 +921,70 @@ mod tests {
             Code::Forbidden
         );
         assert!(authorize(&device(Tier::Full), "brand_new_cmd").is_ok());
+    }
+
+    /// Everything a teammate reaches with only `files` and `sessions` is
+    /// either named as a read or known to be more than one; what the owner's
+    /// absence leaves open is exactly the first list.
+    #[test]
+    fn with_the_owner_off_only_the_named_reads_are_left() {
+        // They change something, or show what is the person's own to decide.
+        const NOT_READS: &[&str] = &[
+            "comment_create",
+            "comment_delete",
+            "comment_set_status",
+            "pa_actions_list",
+            "pin_screenshot_write",
+            "pkg_activity_bar_set_badge",
+        ];
+        let reading = CapSet::of(&[Cap::Files, Cap::Sessions]);
+        let mut teammate = AccessCtx {
+            share: Some(ShareCtx {
+                project_key: "o/p".into(),
+                project_id: "p".into(),
+                member_principal_id: Some("m".into()),
+                member_device_id: None,
+                role: Some(Role::Operator),
+                artifact_path: None,
+                owner_approval: false,
+            }),
+            // As if nothing had narrowed them.
+            caps: CapSet::ALL,
+            ..ctx(
+                Via::Session {
+                    session_id: "s".into(),
+                },
+                Tier::Full,
+            )
+        };
+        teammate.meta.owner_off = true;
+        for (cmd, req) in rpc_requirements::RPC_REQUIREMENTS {
+            let reads = req.class == ArmClass::Shared && reading.missing(req.caps).is_empty();
+            if reads {
+                assert_ne!(
+                    OWNER_OFF_READS.contains(cmd),
+                    NOT_READS.contains(cmd),
+                    "{cmd}: say whether it only reads"
+                );
+            } else {
+                assert!(!OWNER_OFF_READS.contains(cmd), "{cmd}");
+            }
+            let open = match req.class {
+                ArmClass::Access => !OWNER_OFF_CLOSED.contains(cmd),
+                _ => OWNER_OFF_READS.contains(cmd),
+            };
+            assert_eq!(authorize(&teammate, cmd).is_ok(), open, "{cmd}");
+        }
+        assert!(authorize(&teammate, "brand_new_cmd").is_err());
+
+        // The person's own requests, which their child would only see if
+        // something else had gone wrong: none.
+        let mut own = ctx(Via::Relayed, Tier::Full);
+        own.meta.owner_off = true;
+        for cmd in ["fs_read", "session_list", "pty_spawn", "app_lock_status"] {
+            assert!(authorize(&own, cmd).is_err(), "{cmd}");
+        }
+        assert!(check(&own, Requirement::shared(&[Cap::Files])).is_err());
     }
 
     /// WP-18b part c: the Ọba git / npx installers and updaters write into the

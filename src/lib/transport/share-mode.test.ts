@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
 	__resetShareModeForTests,
+	currentShare,
 	isReadOnlyShare,
 	setShareMode,
 	shareQueryParam,
@@ -51,6 +52,12 @@ describe('isReadOnlyShare', () => {
 		share('guest');
 		expect(isReadOnlyShare()).toBe(true);
 		share('reviewer');
+		expect(isReadOnlyShare()).toBe(true);
+	});
+
+	it('is true for an Operator while the owner’s access is ended', () => {
+		share('operator');
+		setShareMode({ ...currentShare()!, readOnly: true });
 		expect(isReadOnlyShare()).toBe(true);
 	});
 });
@@ -108,7 +115,6 @@ describe('share mode', () => {
 			artifactPath: 'plans/board.html',
 		});
 		__resetShareModeForTests();
-		const { currentShare } = await import('./index');
 		expect(currentShare()?.role).toBe('guest');
 	});
 });

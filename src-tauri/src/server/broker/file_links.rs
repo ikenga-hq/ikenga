@@ -610,13 +610,15 @@ struct LinkRow {
     passcode_phc: Option<String>,
     locked_until: Option<i64>,
     revoked_at: Option<i64>,
+    paused_at: Option<i64>,
 }
 
 async fn fetch_row(pool: &SqlitePool, token: &str) -> Option<LinkRow> {
     let hash = links::token_hash(token);
     let row = sqlx::query(
         "SELECT link_id, owner_principal_id, path, name, preview_kind, mime, size_at_create, \
-           expires_at, passcode_phc, passcode_locked_until, revoked_at \
+           expires_at, passcode_phc, passcode_locked_until, revoked_at, \
+           paused_at \
          FROM file_links WHERE token_sha256 = ?",
     )
     .bind(hash.as_slice())
@@ -641,6 +643,7 @@ async fn fetch_row(pool: &SqlitePool, token: &str) -> Option<LinkRow> {
         passcode_phc: row.try_get("passcode_phc").ok()?,
         locked_until: row.try_get("passcode_locked_until").ok()?,
         revoked_at: row.try_get("revoked_at").ok()?,
+        paused_at: row.try_get("paused_at").ok()?,
     })
 }
 
@@ -659,6 +662,7 @@ impl LinkRow {
             passcode_phc: None,
             locked_until: None,
             revoked_at: None,
+            paused_at: None,
         }
     }
 }
@@ -670,12 +674,15 @@ struct Live {
 }
 
 /// §1.3's order after the shape check and the throttle: row by hash → not
-/// revoked, not expired → setting on → owner exists and is enabled. Every
-/// failure is `None` (the uniform answer).
+/// revoked, paused or expired → setting on → owner exists and is enabled.
+/// Every failure is `None` (the uniform answer).
 async fn live_link(state: &BrokerState, gate: &LinkGate, token: &str, now: i64) -> Option<Live> {
     let store = gate.live_store()?;
     let row = fetch_row(store.pool(), token).await?;
-    if row.revoked_at.is_some() || row.expires_at.is_some_and(|e| e <= now) {
+    if row.revoked_at.is_some()
+        || row.paused_at.is_some()
+        || row.expires_at.is_some_and(|e| e <= now)
+    {
         return None;
     }
     let id: PrincipalId = row.owner.parse().ok()?;

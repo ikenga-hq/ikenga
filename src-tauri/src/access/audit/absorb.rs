@@ -330,8 +330,8 @@ mod tests {
                 .await
                 .unwrap();
         // plans/pwa added `0003_push` after the absorb; box-files WP-15
-        // added `0004_file_links`; spending added `0005_spending`; the
-        // Access page on a server added `0008_agent_lists`.
+        // added `0004_file_links`; spending added `0005_spending`, ending access
+        // `0006_ended_access`, the Access page on a server `0008_agent_lists`.
         assert_eq!(
             applied,
             [
@@ -340,6 +340,7 @@ mod tests {
                 "0003_push",
                 "0004_file_links",
                 "0005_spending",
+                "0006_ended_access",
                 "0008_agent_lists"
             ]
         );

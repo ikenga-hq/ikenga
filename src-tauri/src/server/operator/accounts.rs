@@ -450,6 +450,45 @@ pub async fn mark_enabled_in(
     Ok(account)
 }
 
+/// Take away the password and the say over this server: nothing `id` knew
+/// opens the account again, and it comes back as anybody's. With
+/// [`mark_disabled_in`], in the same transaction.
+pub async fn strip_in(
+    tx: &mut Transaction<'_, Sqlite>,
+    id: PrincipalId,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE accounts SET password_phc = NULL, is_admin = 0, updated_at = ? \
+         WHERE principal_id = ?",
+    )
+    .bind(now_secs())
+    .bind(id.to_string())
+    .execute(&mut **tx)
+    .await
+    .map(drop)
+}
+
+/// A password the owner of the server chose for `id`. Unlike
+/// [`set_password_in`] it leaves the note to the caller, who knows who did it.
+pub async fn give_password_in(
+    tx: &mut Transaction<'_, Sqlite>,
+    id: PrincipalId,
+    new_phc: &str,
+) -> Result<(), sqlx::Error> {
+    let now = now_secs();
+    sqlx::query(
+        "UPDATE accounts SET password_phc = ?, password_changed_at = ?, \
+         session_epoch = session_epoch + 1, updated_at = ? WHERE principal_id = ?",
+    )
+    .bind(new_phc)
+    .bind(now)
+    .bind(now)
+    .bind(id.to_string())
+    .execute(&mut **tx)
+    .await
+    .map(drop)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
