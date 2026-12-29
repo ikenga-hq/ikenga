@@ -42,7 +42,6 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         agent_ops::agent_ops_delete_job,
         agent_ops::agent_ops_tail_run,
         // claude sessions
-        claude::claude_list_sessions,
         claude::claude_read_jsonl,
         claude::session_replay_page,
         claude::past_sessions_look_in_wsl,
@@ -176,7 +175,6 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         claude_config::claude_config_unwatch,
         claude_config::claude_config_read_file,
         crate::settings_cascade::claude_config_resolve_cascade,
-        crate::claude::session_browser::claude_session_list,
         // claude config — Phase 4 (4-tier discovery + pin CRUD)
         claude_config::claude_assets_discover,
         claude_config::claude_asset_pin,

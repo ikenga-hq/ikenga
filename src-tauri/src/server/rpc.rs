@@ -896,7 +896,6 @@ async fn serve(
         "claude_asset_pin" => rpc_claude::claude_asset_pin(&state, &payload.args).await,
         "claude_asset_unpin" => rpc_claude::claude_asset_unpin(&state, &payload.args).await,
         "claude_asset_list_pins" => rpc_claude::claude_asset_list_pins(&state, &payload.args).await,
-        "claude_list_sessions" => rpc_claude::claude_list_sessions(&state, &payload.args).await,
         "claude_read_jsonl" => rpc_claude::claude_read_jsonl(&state, &payload.args).await,
         "session_replay_page" => rpc_claude::session_replay_page(&state, &payload.args).await,
         "past_sessions_page" => rpc_claude::past_sessions_page(&state, &payload.args).await,
@@ -907,7 +906,6 @@ async fn serve(
         }
         "session_replay_step" => rpc_claude::session_replay_step(&state, &payload.args).await,
         "session_replay_search" => rpc_claude::session_replay_search(&state, &payload.args).await,
-        "claude_session_list" => rpc_claude::claude_session_list(&state, &payload.args).await,
         "detect_agent" => rpc_claude::detect_agent(&payload.args).await,
         "detect_agents" => rpc_claude::detect_agents().await,
         "detect_agent_config" => rpc_claude::detect_agent_config(&state, &payload.args),

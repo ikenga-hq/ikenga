@@ -1,8 +1,8 @@
 //! `/api/rpc` bodies for the Claude config / session / detection reads served
 //! in WP-19 slice 5b: the `/claude` config browser (`claude_config_load`,
 //! `claude_config_read_file`, `claude_config_resolve_cascade`), the asset
-//! pins, the on-disk session logs (`claude_list_sessions`,
-//! `claude_read_jsonl`, `claude_session_list`), the wizard's project /
+//! pins, the on-disk session logs (`claude_read_jsonl`,
+//! `past_sessions_page`), the wizard's project /
 //! config listers, `engine_layout` and `terminal_detect_shells`.
 //!
 //! Same house pattern as `rpc_local` / `rpc_shell`: the arm *names* stay in
@@ -61,7 +61,7 @@ use super::shared::claude_sessions::replay::Place;
 use super::shared::claude_sessions::{self, projects_root_in, replay};
 use super::shared::claude_store::{self, DaemonChecks, Vault};
 use super::shared::ngwa::{self, NotServed, PkgInput, SnapshotInputs};
-use super::shared::projects::{self, FsReach};
+use super::shared::projects;
 use super::shared::transcript_usage;
 use super::shared::{
     agent_config, agent_projects, agents, engine_layout, settings_cascade, shell_detect,
@@ -294,24 +294,6 @@ pub(super) async fn claude_asset_list_pins(state: &AppState, args: &Value) -> Rp
 
 // ─── Session logs ────────────────────────────────────────────────────────────
 
-/// The desktop's two-phase listing over the router home's
-/// `~/.claude/projects`, confined to it. `projectDir` only ever selects a
-/// slug dir by name (it is never joined onto the root).
-pub(super) async fn claude_list_sessions(state: &AppState, args: &Value) -> RpcResponse {
-    let r = async {
-        let project_dir: Option<String> = targ(args, &["projectDir", "project_dir"])?;
-        let limit: Option<usize> = targ(args, &["limit"])?;
-        let root = projects_root(state)?;
-        tokio::task::spawn_blocking(move || {
-            claude_sessions::list_sessions(&root, project_dir.as_deref(), limit, FsReach::Confined)
-        })
-        .await
-        .map_err(|e| format!("join failed: {e}"))?
-    }
-    .await;
-    respond("claude_list_sessions", r)
-}
-
 /// One transcript, by session id, from inside `~/.claude/projects` only.
 /// `tail: n` answers only the last `n` conversation events, with heavy tool
 /// payloads clipped (`jsonl_reader::conversation_tail`); without it the whole
@@ -447,24 +429,6 @@ async fn replay_apart<T: Send + 'static>(
     })
         .await
         .map_err(|e| format!("join failed: {e}"))?
-}
-
-/// The session browser's enumeration. Without a home the desktop's scan finds
-/// no `~/.claude/projects` and answers `[]`; so does this.
-pub(super) async fn claude_session_list(state: &AppState, args: &Value) -> RpcResponse {
-    let r = async {
-        let project_slug: Option<String> = targ(args, &["projectSlug", "project_slug"])?;
-        let Some(root) = state.home.as_deref().map(projects_root_in) else {
-            return Ok(Vec::new());
-        };
-        tokio::task::spawn_blocking(move || {
-            claude_sessions::enumerate_sessions(&root, project_slug.as_deref(), FsReach::Confined)
-        })
-        .await
-        .map_err(|e| format!("join failed: {e}"))
-    }
-    .await;
-    respond("claude_session_list", r)
 }
 
 // ─── Wizard detection / layout ───────────────────────────────────────────────
@@ -1421,26 +1385,6 @@ mod tests {
         let r = &d.router;
         let root = d.projects();
 
-        // claude_list_sessions: both spellings, filter + limit.
-        let all = ok(r, "claude_list_sessions", json!({})).await;
-        let expect =
-            wire(claude_sessions::list_sessions(&root, None, None, FsReach::Follow).unwrap());
-        assert_eq!(all, expect);
-        assert_eq!(sorted_ids(&all, "sessionId"), vec![S1, S2]);
-        // Newest first, camelCase wire.
-        assert_eq!(all[0]["sessionId"], S2);
-        assert_eq!(all[0]["projectDir"], "/proj/two");
-        assert_eq!(all[0]["messageCount"], 2);
-        for args in [
-            json!({ "projectDir": "/proj/one" }),
-            json!({ "project_dir": "/proj/one" }),
-        ] {
-            let one = ok(r, "claude_list_sessions", args).await;
-            assert_eq!(sorted_ids(&one, "sessionId"), vec![S1]);
-        }
-        let limited = ok(r, "claude_list_sessions", json!({ "limit": 1 })).await;
-        assert_eq!(limited.as_array().unwrap().len(), 1);
-
         // claude_read_jsonl: both spellings, the desktop's reader.
         let path = root.join(format!("-proj-one/{S1}.jsonl"));
         let expect = wire(jsonl_reader::read_jsonl(&path).unwrap());
@@ -1461,25 +1405,6 @@ mod tests {
         let e = err(r, "claude_read_jsonl", json!({ "sessionId": EVIL_FILE })).await;
         assert!(e.contains("not found on disk"), "{e}");
 
-        // claude_session_list: both spellings.
-        let browser = ok(r, "claude_session_list", json!({})).await;
-        assert_eq!(
-            browser,
-            wire(claude_sessions::enumerate_sessions(
-                &root,
-                None,
-                FsReach::Follow
-            ))
-        );
-        assert_eq!(sorted_ids(&browser, "session_id"), vec![S1, S2]);
-        for args in [
-            json!({ "projectSlug": "-proj-two" }),
-            json!({ "project_slug": "-proj-two" }),
-        ] {
-            let two = ok(r, "claude_session_list", args).await;
-            assert_eq!(sorted_ids(&two, "session_id"), vec![S2]);
-            assert_eq!(two[0]["title"], format!("title {S2}"));
-        }
     }
 
     /// A session id is never a path, and a log that canonicalizes outside
@@ -1515,14 +1440,12 @@ mod tests {
             let follow =
                 claude_sessions::list_sessions(&root, None, None, FsReach::Follow).unwrap();
             assert_eq!(follow.len(), 4, "the fixture's escapes are real");
-            let listed = ok(r, "claude_list_sessions", json!({})).await;
-            assert_eq!(sorted_ids(&listed, "sessionId"), vec![S1, S2]);
-            let browsed = ok(r, "claude_session_list", json!({})).await;
-            assert_eq!(sorted_ids(&browsed, "session_id"), vec![S1, S2]);
-            assert_eq!(
-                claude_sessions::enumerate_sessions(&root, None, FsReach::Follow).len(),
-                4
-            );
+            let listed =
+                claude_sessions::list_sessions(&root, None, None, FsReach::Confined).unwrap();
+            assert_eq!(sorted_ids(&wire(listed), "sessionId"), vec![S1, S2]);
+            // And so does the list of past sessions.
+            let past = ok(r, "past_sessions_page", json!({})).await;
+            assert_eq!(sorted_ids(&past["rows"], "session"), vec![S1, S2]);
             let merged = ok(r, "chi_list", json!({})).await;
             assert!(!merged.to_string().contains("exfiltrate"), "{merged}");
         }
@@ -1982,13 +1905,12 @@ mod tests {
         let d = daemon_with(false, true);
         let r = &d.router;
         for (cmd, args) in [
-            ("claude_list_sessions", json!({})),
+            ("past_sessions_page", json!({})),
             ("claude_read_jsonl", json!({ "sessionId": S1 })),
         ] {
             let e = err(r, cmd, args).await;
             assert!(e.contains("HOME unset"), "{cmd}: {e}");
         }
-        assert_eq!(ok(r, "claude_session_list", json!({})).await, json!([]));
         assert_eq!(ok(r, "list_claude_projects", json!({})).await, json!([]));
         // The cache rows alone: the desktop's chi_list with no HOME.
         assert_eq!(ok(r, "chi_list", json!({})).await, json!([]));

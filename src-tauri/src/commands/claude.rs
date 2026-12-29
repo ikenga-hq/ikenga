@@ -14,8 +14,6 @@
 //!  - `session_ensure` / `session_send` / `session_tool_result` /
 //!    `session_cancel` / `session_destroy` / `session_destroy_all` — chat
 //!    lifecycle.
-//!  - `claude_list_sessions` — scans `~/.claude/projects/**` and summarizes
-//!    every `.jsonl` it finds.
 
 use crate::server::shared::claude_sessions::past;
 use crate::server::shared::claude_sessions::replay::{self, Place};
@@ -31,12 +29,7 @@ use crate::claude::{
     projects_root,
     session::{cancel_streaming, send_tool_result, send_user_message, SessionOpts, SessionsState},
 };
-/// `claude_list_sessions`' wire type. Lives in the ungated
-/// `server::shared::claude_sessions` (WP-19 slice 5b) with the scan, so the
-/// daemon arm serializes the same shape.
-pub use crate::server::shared::claude_sessions::SessionSummary;
-use crate::server::shared::claude_sessions::{list_sessions, locate_jsonl_in_roots};
-use crate::server::shared::projects::FsReach;
+use crate::server::shared::claude_sessions::locate_jsonl_in_roots;
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -60,18 +53,6 @@ pub struct ClaudeOpts {
     /// WP-11: launch role (`chi` | `pane` | `plan`). Picks the catalog
     /// default model when `model` is unset.
     pub role: Option<String>,
-}
-
-#[tauri::command]
-pub async fn claude_list_sessions(
-    #[allow(non_snake_case)] projectDir: Option<String>,
-    limit: Option<usize>,
-) -> Result<Vec<SessionSummary>, String> {
-    let root = projects_root().ok_or_else(|| "HOME unset".to_string())?;
-    // The scan (two-phase: mtime sort, then summarize the newest `limit`) is
-    // the shared core the daemon arm also calls; the desktop follows paths as
-    // it always has.
-    list_sessions(&root, projectDir.as_deref(), limit, FsReach::Follow)
 }
 
 #[tauri::command]
