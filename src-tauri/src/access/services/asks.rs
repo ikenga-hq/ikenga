@@ -518,7 +518,11 @@ pub(super) async fn for_access(
     let seat = whose.agent.as_ref().map(|a| a.id.as_str());
     let has = right(store, &mut tx, &whose.who, seat).await.map_err(bad)?;
     if has.level_in(ask.repo.as_deref()) >= Some(level) {
-        return Ok(Asked::Not(format!("{} has this access already.", speaker(whose))));
+        let has = if whose.agent.is_some() { "has" } else { "have" };
+        return Ok(Asked::Not(format!(
+            "{} {has} this access already.",
+            speaker(whose)
+        )));
     }
     if let Some(before) = same(&mut tx, &whose.who, &digest).await.map_err(bad)? {
         return Ok(if before.state == "denied" {

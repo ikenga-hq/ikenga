@@ -60,7 +60,9 @@ use super::chi::{
     OutputFiles, RunOutputFile,
 };
 use super::chi_runner::{self, RunLiveness};
+use super::service_access;
 use super::wsl_health::WslHealth;
+use super::claude_launch::append_system_prompt_args;
 use super::claude_sessions::event::ChatEvent;
 use super::claude_sessions::stream_parser::{StreamParser, MAX_BUDGET};
 use crate::db::PaDb;
@@ -2322,10 +2324,18 @@ async fn refuse_hosted(db: &PaDb, what: &str, id: &str) -> Result<(), String> {
     }
 }
 
-/// For Claude on the shared key: `cmd` through the server's gateway.
-fn through(gateway: Option<ai_account::Gateway>, mut cmd: SpawnSpec) -> SpawnSpec {
-    if let Some(gateway) = gateway {
+/// `cmd` with its ways through the server: for Claude on the shared key, and
+/// to GitHub.
+async fn through(spent: Option<&mut Spent>, engine_id: &str, mut cmd: SpawnSpec) -> SpawnSpec {
+    let Some(spent) = spent else { return cmd };
+    if let Some(gateway) = spent.gateway() {
         gateway.set(&mut cmd);
+    }
+    if let Some(github) = spent.to_github().await {
+        github.set(&mut cmd);
+        if engine_id == "claude-code" {
+            cmd.args(append_system_prompt_args(Some(service_access::NOTE)));
+        }
     }
     cmd
 }
@@ -2358,7 +2368,7 @@ pub(crate) async fn spawn_run(
     let output_path = env.run_output_path(&run_id);
     let cwd = env.run_cwd(opts.cwd.as_deref());
     // One that a spending limit is in the way of leaves no row either.
-    let spent = if engines.handles(&opts.engine_id) {
+    let mut spent = if engines.handles(&opts.engine_id) {
         None
     } else {
         let run = Starting {
@@ -2518,8 +2528,11 @@ pub(crate) async fn spawn_run(
         opts.tool_policy.as_ref(),
         budget,
     )
-    .await
-    .map(|cmd| through(gateway, cmd));
+    .await;
+    let cmd = match cmd {
+        Ok(cmd) => Ok(through(spent.as_mut(), &opts.engine_id, cmd).await),
+        Err(e) => Err(e),
+    };
     let engine = spawn_engine_or_fail(&env.db, &run_id, cmd).await?;
     cache_update_status(&env.db, &run_id, "running", None).await?;
     start_reader(
@@ -2616,7 +2629,7 @@ pub(crate) async fn resume_run(
         cwd: &cwd,
         resumes: Some(&resume_id),
     };
-    let spent = Spent::ask(env, run).await?;
+    let mut spent = Spent::ask(env, run).await?;
 
     cache_update_status(&env.db, &run_id, "running", None).await?;
 
@@ -2630,8 +2643,11 @@ pub(crate) async fn resume_run(
         policy.as_ref(),
         spent.as_ref().and_then(Spent::budget),
     )
-    .await
-    .map(|cmd| through(spent.as_ref().and_then(Spent::gateway), cmd));
+    .await;
+    let cmd = match cmd {
+        Ok(cmd) => Ok(through(spent.as_mut(), &row.engine_id, cmd).await),
+        Err(e) => Err(e),
+    };
     let engine = spawn_engine_or_fail(&env.db, &run_id, cmd).await?;
     start_reader(
         env,

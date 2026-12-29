@@ -18,6 +18,7 @@ use serde::Serialize;
 use super::Actor;
 use crate::pty::{PtyManager, SpawnOpts};
 use crate::server::shared::ai_account::Gateway;
+use crate::server::shared::service_access::GithubPass;
 
 /// The terminal that holds a conversation, as the owner's devices see it. A
 /// share is told only that there is one.
@@ -42,6 +43,8 @@ pub struct TerminalSpec {
     pub cols: u16,
     /// For Claude on the shared key.
     pub gateway: Option<Gateway>,
+    /// Its way to GitHub, when that is connected.
+    pub github: Option<GithubPass>,
 }
 
 pub struct Opened {
@@ -78,6 +81,7 @@ pub(crate) fn opts(spec: TerminalSpec) -> SpawnOpts {
         rows: spec.rows,
         cols: spec.cols,
         gateway: spec.gateway,
+        github: spec.github,
     }
 }
 

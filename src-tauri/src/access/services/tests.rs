@@ -18,7 +18,8 @@ use crate::access::rpc::PrincipalInfo;
 use crate::access::sockets::Registry;
 use crate::access::Tier;
 use crate::executor::PrincipalId;
-use crate::server::shared::spending::Agent;
+use crate::access::spending::{handle, Reader};
+use crate::server::shared::spending::{Agent, Spending};
 
 /// Made up.
 const KEY: &str = "github_pat_MADEUPFORATEST00000000000000000000000_WXYZ";
@@ -142,7 +143,7 @@ impl Vault for InMemory {
     }
 }
 
-struct Server {
+pub(crate) struct Server {
     store: AccessStore,
     hub: Arc<Hub>,
     vault: Arc<InMemory>,
@@ -162,6 +163,15 @@ fn mia() -> Option<Agent> {
 
 /// One run, and its way to GitHub.
 struct Run(Gateway);
+
+/// Ask as a program would, with the pass it was started with.
+pub(crate) async fn status(url: &str, pass: &str, path: &str) -> u16 {
+    let run = Run(Gateway {
+        base_url: url.into(),
+        pass: pass.into(),
+    });
+    run.send("GET", path, Value::Null).await.status
+}
 
 /// What came back: the status, Ikenga's own word for it, and what it says.
 #[derive(Debug)]
@@ -225,7 +235,7 @@ impl Run {
 
 impl Server {
     /// Ada is the owner; Bo isn't. GitHub isn't connected.
-    async fn empty() -> Self {
+    pub(crate) async fn empty() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let options = sqlx::sqlite::SqliteConnectOptions::new()
             .filename(dir.path().join("accounts.db"))
@@ -267,9 +277,9 @@ impl Server {
         }
     }
 
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let s = Self::empty().await;
-        s.owner("service_connect", json!({ "key": KEY })).await;
+        s.connect().await;
         s
     }
 
@@ -305,6 +315,24 @@ impl Server {
             insecure_cookie: false,
         };
         dispatch(&env, ctx, cmd, &args).await
+    }
+
+    /// This person's part of the server, connected to the broker's side.
+    pub(crate) fn bos_part(&self) -> Arc<Spending> {
+        let spending = Arc::new(Spending::default().with_accounts());
+        let (s, store, who) = (spending.clone(), self.store.clone(), self.bo.to_string());
+        tokio::spawn(async move {
+            loop {
+                let batch = s.take(Duration::from_secs(5)).await;
+                let outcome = handle(&store, &who, Reader::Server, &batch).await;
+                s.deliver(outcome.unwrap());
+            }
+        });
+        spending
+    }
+
+    pub(crate) async fn connect(&self) {
+        self.owner("service_connect", json!({ "key": KEY })).await;
     }
 
     async fn owner(&self, cmd: &str, args: Value) -> Value {

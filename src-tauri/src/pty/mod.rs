@@ -43,6 +43,7 @@ use uuid::Uuid;
 
 use crate::executor::SpawnSpec;
 use crate::server::shared::ai_account::Gateway;
+use crate::server::shared::service_access::GithubPass;
 
 const CHUNK_SIZE: usize = 8 * 1024;
 const FLUSH_INTERVAL_MS: u64 = 8; // ≈120 Hz
@@ -258,6 +259,8 @@ pub struct SpawnOpts {
     pub cols: u16,
     /// For Claude on the shared key (`server::shared::ai_account`).
     pub gateway: Option<Gateway>,
+    /// Its way to GitHub (`server::shared::service_access`).
+    pub github: Option<GithubPass>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -614,6 +617,9 @@ impl PtyManager {
         shell_integration::inject_shell_integration(&mut builder, &exec_bin, &opts.env);
         if let Some(gateway) = &opts.gateway {
             gateway.set(&mut builder);
+        }
+        if let Some(github) = &opts.github {
+            github.set(&mut builder);
         }
 
         // `openpty` + `slave.spawn_command`, via the executor. `pair` is bound
@@ -1601,6 +1607,7 @@ mod tests {
                 rows: 24,
                 cols: 80,
                 gateway: None,
+                github: None,
             })
             .await
             .expect("spawn");
@@ -1656,6 +1663,7 @@ mod tests {
                     rows: 24,
                     cols: 80,
                     gateway: None,
+                    github: None,
                 },
                 data,
                 exit,
@@ -1794,6 +1802,7 @@ mod tests {
                     rows: 24,
                     cols: 80,
                     gateway: None,
+                    github: None,
                 },
                 data,
                 Box::new(|_| {}),

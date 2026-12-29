@@ -732,9 +732,7 @@ async fn resume_if_interrupted_as(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::secrets::principal_store::{ENVELOPE_FILENAME, VALUES_FILENAME};
     use crate::server::operator::{open_accounts, Opener, Ownership};
-    use std::collections::BTreeMap;
 
     struct TestFixture {
         _tmp: tempfile::TempDir,

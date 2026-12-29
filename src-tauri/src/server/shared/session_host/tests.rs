@@ -53,6 +53,7 @@ const STUB_CLAUDE: &str = r#"#!/bin/sh
 sid="stub-$$"; prev=""
 for a in "$@"; do [ "$prev" = "--resume" ] && sid="$a"; prev="$a"; done
 printf '%s %s %s\n' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN" "$CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST" >> account
+printf '%s %s\n' "$IKENGA_GITHUB_URL" "$IKENGA_GITHUB_PASS" >> github
 case " $* " in *" --print "*) ;; *)
   if [ -e no-terminal ]; then echo "No conversation found"; exit 1; fi
   if [ -e stays ]; then trap '' HUP TERM; fi
@@ -2293,5 +2294,75 @@ mod shared_key {
             ..new_session()
         };
         assert_eq!(alone.create(wanted).await.err().unwrap().code, "shared_key");
+    }
+}
+
+// ─── to GitHub ──────────────────────────────────────────────────────────────
+
+mod github {
+    use super::*;
+    use crate::access::services::tests::{status, Server};
+
+    /// What the last Claude that started was told: the address and the pass.
+    fn told(b: &Bench) -> Option<(String, String)> {
+        let line = b.lines("github").pop().unwrap();
+        let (url, pass) = line.split_once(' ').unwrap();
+        (!pass.is_empty()).then(|| (url.to_string(), pass.to_string()))
+    }
+
+    async fn over((url, pass): &(String, String)) {
+        let ok = wait_for(|| async { status(url, pass, "/").await == 401 }).await;
+        assert!(ok, "the pass outlived its run");
+    }
+
+    async fn says(s: &SessionHandle, id: &str) {
+        assert_eq!(prompt(s, id, "hi").await, Ok(PromptOutcome::Running));
+        reaches(s, LiveState::Idle).await;
+    }
+
+    #[tokio::test]
+    async fn a_conversation_can_go_there_as_soon_as_it_is_connected() {
+        let b = Bench::new();
+        let server = Server::empty().await;
+        let host = b.host(quick()).spending(Some(server.bos_part()));
+        let s = host.create(new_session()).await.unwrap();
+        says(&s, "c1").await;
+        assert_eq!(told(&b), None);
+        assert!(!b.lines("starts")[0].contains("--append-system-prompt"));
+
+        server.connect().await;
+        says(&s, "c2").await;
+        let starts = b.lines("starts");
+        assert_eq!(starts.len(), 2);
+        assert!(starts[1].contains("--resume"), "{starts:?}");
+        assert!(starts[1].contains("--append-system-prompt"), "{starts:?}");
+        let (url, pass) = told(&b).unwrap();
+        assert_eq!(status(&url, &pass, "/").await, 200);
+        assert!(!starts[1].contains(&pass), "others can see a command line");
+        says(&s, "c3").await;
+        assert_eq!(b.lines("starts").len(), 2, "the pass is good for the next turn");
+        assert!(!json!(events(&s)).to_string().contains(&pass));
+        host.shutdown().await;
+        over(&(url, pass)).await;
+    }
+
+    #[tokio::test]
+    async fn a_terminal_it_moves_to_has_a_pass_of_its_own() {
+        let b = Bench::new();
+        let server = Server::new().await;
+        let (host, _pty) = b.host_with_terminals();
+        let host = host.spending(Some(server.bos_part()));
+        let s = host.create(new_session()).await.unwrap();
+        says(&s, "c1").await;
+        let here = told(&b).unwrap();
+        s.open_terminal(Actor::default(), 24, 80).await.unwrap();
+        assert!(wait_for(|| async { b.lines("terminals").len() == 1 }).await);
+        let there = told(&b).unwrap();
+        assert_ne!(here, there);
+        assert_eq!(status(&there.0, &there.1, "/").await, 200);
+        over(&here).await;
+        s.take_back(true, Actor::default()).await.unwrap();
+        over(&there).await;
+        host.shutdown().await;
     }
 }

@@ -34,6 +34,7 @@ use crate::server::shared::acp_mode::AcpSessionMode;
 use crate::server::shared::chi_exec::{self, ChiEnv, EngineLaunch, StderrTail, ENGINE_PIPED_OPTS};
 use crate::server::shared::chi_liveness::{probe_pid, PidProbe};
 use crate::server::shared::chi_runner;
+use crate::server::shared::service_access::GithubPass;
 
 const USER: &str = "opencode";
 /// How long it gets to come up: the first start in WSL boots the VM.
@@ -85,7 +86,7 @@ impl Driver for OpenCodeDriver {
             chi_exec::guard_identity()?;
             let resolver = env.reporting_resolver();
             let launch = chi_exec::resolve_engine("opencode", &resolver, &spec.cwd).await?;
-            let (server, rules) = asking_server(&launch, &spec.cwd).await?;
+            let (server, rules) = asking_server(&launch, &spec.cwd, spec.github.as_ref()).await?;
             let pgid = server.pid;
             match OpenCodeProcess::run(server, rules, spec, &launch, out).await {
                 Ok(engine) => Ok(Box::new(engine) as Box<dyn LiveEngine>),
@@ -278,10 +279,14 @@ struct Server {
 /// A server that asks before everything, and what the person's rules say.
 /// Agents with rules of their own only show once it runs, so it can take a
 /// second start to include them.
-async fn asking_server(launch: &EngineLaunch, cwd: &str) -> Result<(Server, Rules), String> {
+async fn asking_server(
+    launch: &EngineLaunch,
+    cwd: &str,
+    github: Option<&GithubPass>,
+) -> Result<(Server, Rules), String> {
     let mut agents = Vec::new();
     loop {
-        let server = Server::start(launch, cwd, &agents).await?;
+        let server = Server::start(launch, cwd, &agents, github).await?;
         let rules = async {
             let config = server.api.get("/config").await?;
             let list = server.api.get("/agent").await?;
@@ -318,7 +323,12 @@ impl Server {
         let _ = tokio::join!(end_group(self.pid), self.child.wait());
     }
 
-    async fn start(launch: &EngineLaunch, cwd: &str, agents: &[String]) -> Result<Self, String> {
+    async fn start(
+        launch: &EngineLaunch,
+        cwd: &str,
+        agents: &[String],
+        github: Option<&GithubPass>,
+    ) -> Result<Self, String> {
         let args = ["serve", LISTEN_ARG, "--port=0"].map(str::to_string);
         let in_wsl = matches!(launch, EngineLaunch::Wsl { .. });
         let mut cmd = match launch {
@@ -356,6 +366,9 @@ impl Server {
         }
         for (k, v) in vars {
             cmd.env(k, v);
+        }
+        if let Some(github) = github {
+            github.set(&mut cmd);
         }
         // Its own process group, so stopping it reaches the commands it
         // started; killed with this process if that is ever dropped.

@@ -29,7 +29,9 @@ use crate::server::shared::acp_mode::AcpSessionMode;
 use crate::server::shared::chi_exec::{self, ChiEnv, ENGINE_PIPED_OPTS};
 use crate::server::shared::chi_liveness::{probe_pid, PidProbe};
 use crate::server::shared::chi_runner;
+use crate::server::shared::claude_launch::append_system_prompt_args;
 use crate::server::shared::claude_sessions;
+use crate::server::shared::service_access;
 use crate::server::shared::spending::{claude_goes_elsewhere, Billing};
 
 /// Most of one text field kept in an event. The whole output is in Claude's
@@ -699,9 +701,14 @@ impl Driver for ClaudeDriver {
             if let Some(usd) = spec.max_budget_usd {
                 args.extend(["--max-budget-usd".to_string(), format!("{usd:.4}")]);
             }
+            let note = spec.github.as_ref().map(|_| service_access::NOTE);
+            args.extend(append_system_prompt_args(note));
             let mut cmd = chi_exec::engine_command(&launch, &args, &spec.cwd, true);
             if let Some(gateway) = &spec.gateway {
                 gateway.set(&mut cmd);
+            }
+            if let Some(github) = &spec.github {
+                github.set(&mut cmd);
             }
             // Its own process group, so stopping it reaches the commands it
             // started; killed with this process if that is ever dropped.

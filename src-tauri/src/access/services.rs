@@ -1326,4 +1326,4 @@ async fn look(store: &AccessStore, ctx: &AccessCtx, can_manage: bool) -> Sql<Val
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

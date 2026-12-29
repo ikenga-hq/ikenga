@@ -21,7 +21,7 @@ use super::{rpc_seats, rpc_sessions};
 use crate::pty::SpawnOpts;
 use crate::server::shared::{
     ai_account::{self, Account, SharedRun},
-    spending,
+    service_access, spending,
 };
 
 /// Resolve a caller-supplied path against the user's FS allowlist — the same
@@ -303,6 +303,10 @@ async fn serve(
                     ))
                 }
             };
+            let github = {
+                let (here, db) = (spending::here(), state.pa_db.as_deref());
+                service_access::for_terminal(here.as_ref(), db, terminal_id.as_deref(), &cmd).await
+            };
             // Resuming by hand a conversation that is open here: never both.
             if let Some(sessions) = state.chi.sessions.get() {
                 if let Err(e) = sessions.let_go_for(&cmd).await {
@@ -340,16 +344,17 @@ async fn serve(
                     rows,
                     cols,
                     gateway: run.as_ref().map(|r| r.gateway()),
+                    github: github.as_ref().and_then(|g| g.pass()),
                 })
                 .await
             {
                 Ok(pty_id) => {
-                    if let Some(run) = run {
-                        // As does its leave to use the shared key.
+                    if run.is_some() || github.is_some() {
+                        // As does its leave to use the shared key, or GitHub.
                         let (pty, id) = (state.pty_manager.clone(), pty_id.clone());
                         tokio::spawn(async move {
                             pty.wait_for_exit(&id).await;
-                            drop(run);
+                            drop((run, github));
                         });
                     }
                     if let Some(grant) = grant {

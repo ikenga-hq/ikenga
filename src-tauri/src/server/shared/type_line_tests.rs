@@ -418,6 +418,7 @@ async fn real_claude() {
                     rows: 40,
                     cols: 110,
                     gateway: None,
+                    github: None,
                 })
                 .await
                 .unwrap();

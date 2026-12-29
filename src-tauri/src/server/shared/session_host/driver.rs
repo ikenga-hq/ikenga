@@ -15,6 +15,7 @@ use super::terminal::Procs;
 use crate::server::shared::acp_mode::AcpSessionMode;
 use crate::server::shared::ai_account::Gateway;
 use crate::server::shared::chi_exec::ChiEnv;
+use crate::server::shared::service_access::GithubPass;
 use crate::server::shared::spending::Billing;
 
 /// What an engine can do. The view leaves out a control the engine can't
@@ -47,6 +48,8 @@ pub struct StartSpec {
     pub max_budget_usd: Option<f64>,
     /// For Claude on the shared key.
     pub gateway: Option<Gateway>,
+    /// Its way to GitHub, when that is connected.
+    pub github: Option<GithubPass>,
 }
 
 /// The engine's own screen, continuing a conversation.

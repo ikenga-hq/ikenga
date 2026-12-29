@@ -102,6 +102,7 @@ pub async fn pty_spawn(
         rows,
         cols,
         gateway: None,
+        github: None,
     };
 
     manager
