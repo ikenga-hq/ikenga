@@ -6,7 +6,7 @@ use crate::server::shared::spending::{Agent, Message};
 
 struct Bench {
     store: AccessStore,
-    sockets: Registry,
+    sockets: std::sync::Arc<Registry>,
     who: String,
     next: std::cell::Cell<u64>,
 }
