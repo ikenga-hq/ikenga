@@ -405,8 +405,6 @@ impl NewSession {
     }
 }
 
-const CLAUDE: &str = "claude-code";
-
 pub struct SessionHost {
     shared: Arc<Shared>,
     open: tokio::sync::Mutex<HashMap<String, Arc<SessionHandle>>>,
@@ -473,11 +471,14 @@ impl SessionHost {
         &self,
         engine_id: &str,
         cwd: Option<&str>,
+        account: Option<Account>,
     ) -> Result<Vec<String>, HostError> {
         let env = &self.shared.env;
         let driver = self.shared.driver(engine_id)?;
         let cwd = env.run_cwd(cwd);
-        let models = driver.models(env, &cwd).await;
+        let models = driver
+            .models(env, &cwd, account == Some(Account::Shared))
+            .await;
         models.map_err(|e| HostError::new("engine_failed", e))
     }
 
@@ -529,7 +530,9 @@ impl SessionHost {
             None => asks::project_of(&env.db, &cwd).await.map(|(id, _)| id),
         };
         let id = uuid::Uuid::new_v4().to_string();
-        let account = self.account(&new.engine_id, &id, new.account).await?;
+        let account = self
+            .account(&new.engine_id, model.as_deref(), &id, new.account)
+            .await?;
         env.ensure_cache_dir().map_err(HostError::internal)?;
         let (log, _, _) = EventLog::open(&env.cache_dir, &id).map_err(HostError::internal)?;
         if external_id.is_some() {
@@ -580,19 +583,21 @@ impl SessionHost {
     async fn account(
         &self,
         engine_id: &str,
+        model: Option<&str>,
         id: &str,
         wanted: Option<Account>,
     ) -> Result<Option<Account>, HostError> {
-        if engine_id != CLAUDE {
+        let Some(provider) = ai_account::provider_of(engine_id, model) else {
             return match wanted {
-                Some(Account::Shared) => {
-                    Err(HostError::new(ai_account::CODE, ai_account::ONLY_CLAUDE))
-                }
+                Some(Account::Shared) => Err(HostError::new(
+                    ai_account::CODE,
+                    ai_account::cant_share(engine_id),
+                )),
                 _ => Ok(None),
             };
-        }
+        };
         let spending = self.shared.spending.as_ref();
-        ai_account::resolve(spending, id, spending::seat(), wanted)
+        ai_account::resolve(spending, provider, id, spending::seat(), wanted)
             .await
             .map_err(|e| HostError::new(ai_account::CODE, e))
     }
@@ -604,14 +609,13 @@ impl SessionHost {
         external_id: &str,
     ) -> Result<Option<Account>, HostError> {
         let spending = self.shared.spending.as_ref();
-        if engine_id != CLAUDE || !spending.is_some_and(|s| s.has_accounts()) {
+        let provider = ai_account::provider_of(engine_id, None);
+        let Some(provider) = provider.filter(|_| spending.is_some_and(|s| s.has_accounts())) else {
             return Ok(None);
-        }
-        let began = ai_account::began_with(&self.shared.env.db, external_id).await;
-        // One from before there was a choice.
-        Ok(Some(
-            began.map_err(HostError::internal)?.unwrap_or(Account::Own),
-        ))
+        };
+        ai_account::goes_on_with(&self.shared.env.db, provider, external_id)
+            .await
+            .map_err(HostError::internal)
     }
 
     /// Continue here what began in a terminal: the conversation with the

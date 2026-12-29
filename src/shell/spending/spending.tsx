@@ -615,13 +615,14 @@ function HowItWorks() {
 				<li>These figures are estimates. Your provider’s bill is the final word.</li>
 				<li>At 80% of a limit, Ikenga warns the owner and the person it’s about.</li>
 				<li>
-					At the limit, Claude conversations start no new turn until the owner allows more. A turn
-					that is running finishes, so a figure can end a little over.
+					At the limit, Claude conversations start no new turn until the owner allows more. So do
+					Codex and OpenCode on a shared key. A turn that is running finishes, so a figure can end a
+					little over.
 				</li>
 				<li>
-					Claude in a terminal stops too when it runs on a shared key. Other terminals, and tools
-					such as Codex and OpenCode, only get the warning. For a stop that covers everything, set a
-					monthly limit at your provider too.
+					On a shared key they stop in a terminal too. On someone’s own sign-in, terminals, Codex
+					and OpenCode only get the warning. For a stop that covers everything, set a monthly limit
+					at your provider too.
 				</li>
 			</ul>
 		</section>

@@ -24,6 +24,7 @@ pub mod agent_projects;
 pub mod agent_scaffold;
 pub mod agents;
 pub mod ai_account;
+pub mod ai_provider;
 pub mod atelier;
 pub mod backup_actions;
 pub mod backup_files;

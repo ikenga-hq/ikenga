@@ -43,7 +43,7 @@
 //! | `hooks://event` | a daemon terminal's claude hooks, the inbox's subset only (`server::term_hooks`) | the desktop's `HookPayload`, minus `tool_output` |
 //! | `hooks://place` | a daemon terminal's claude session began or ended | the desktop's `SessionPlace`: its id and its record's path only |
 //! | `hooks://decision` | `term_hooks_decide`, or a held gate timing out as a deny | `{ requestId, decision }` |
-//! | `ai-accounts://changed` | the shared Claude key, or who may use it, changed (`server::spending_channel`) | `{}` |
+//! | `ai-accounts://changed` | a shared AI key, or who may use it, changed (`server::spending_channel`) | `{}` |
 //! | `spending://changed` | an amount, a limit or a request changed (`server::spending_channel`) | `{}` |
 //! | `statusline://snapshot` | a daemon terminal's claude statusline (`server::term_hooks`) | the statusline JSON + `ikenga_terminal_id` |
 //!
@@ -98,7 +98,7 @@ pub enum Topic {
     AppLockChanged,
     /// An amount, a limit or a request changed (no payload).
     SpendingChanged,
-    /// The shared Claude key, or who may use it, changed (no payload).
+    /// A shared AI key, or who may use it, changed (no payload).
     AiAccountsChanged,
 }
 

@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { type ComponentType, memo, type ReactNode, useId } from 'react';
 
+import { serviceOf } from '@/lib/ai-accounts';
 import { SPENDING_LIMIT_CODE } from '@/lib/spending';
 import type { Step, Turn, TurnItem } from './contract';
 import { DiffBody, diffLines } from './diff';
@@ -616,10 +617,13 @@ export function failureOf(
 					action: 'again',
 				};
 			}
-			if (sharedKey && (BAD_ACCOUNT.test(raw) || /shared claude key/i.test(raw))) {
+			if (
+				sharedKey &&
+				(BAD_ACCOUNT.test(raw) || /shared (?:claude|openai|openrouter) key/i.test(raw))
+			) {
 				return {
 					title: 'The shared key can’t be used here now',
-					body: 'It may have been stopped or changed, or Anthropic turned it down. Ask the owner, or start a new conversation on your own Claude sign-in. This one stays on the shared key.',
+					body: `It may have been stopped or changed, or ${serviceOf(engine)?.name ?? 'the service'} turned it down. Ask the owner, or start a new conversation on your own ${name} sign-in. This one stays on the shared key.`,
 					icon: AlertTriangle,
 					action: 'again',
 				};

@@ -33,6 +33,7 @@ use tokio::time::Instant;
 
 use crate::db::PaDb;
 use crate::server::shared::ai_account::{self, Account, Gateway, Need};
+use crate::server::shared::ai_provider::Provider;
 use crate::server::shared::notifications::{self, Coalesce, NewNotification, NotificationKind};
 
 /// The code of a refusal, and of the notice in the conversation.
@@ -161,12 +162,15 @@ pub enum Say {
     Release {
         run: String,
     },
-    /// Which Claude account does this run use, and what does it need for it
+    /// Which account does this run use, and what does it need for it
     /// (`server::shared::ai_account`)?
     Account {
         run: String,
         session: String,
         agent: Option<Agent>,
+        /// Whose key it would be.
+        #[serde(default)]
+        provider: Provider,
         /// `None`: the person's default.
         account: Option<Account>,
         need: Need,
@@ -293,7 +297,7 @@ pub struct Spending {
     patience: Duration,
     /// Who pays for Claude here, as far as it was asked, and when.
     paid_by: Mutex<Option<(Instant, Billing)>>,
-    /// This is a person's part of a server with accounts, where a Claude key
+    /// This is a person's part of a server with accounts, where an AI key
     /// can be shared.
     accounts: bool,
 }

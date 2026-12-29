@@ -23,6 +23,7 @@ import {
 import { cn } from '@/components/ui/utils';
 import { defaultModelForRole, findModel } from '@/lib/model-catalog';
 import { personOnly } from '@/lib/person-only';
+import type { AiAccount } from '@/lib/tauri-cmd';
 import { byProvider, modelName, useEngineModels } from './engine-models';
 import { loosens, MODES, modeName, SKIP } from './modes';
 import { Btn, engineName } from './parts';
@@ -33,6 +34,7 @@ const ORDER = Object.keys(MODES);
 export function EngineMenu({
 	engine,
 	cwd,
+	account,
 	model,
 	canSetModel,
 	onModel,
@@ -46,6 +48,8 @@ export function EngineMenu({
 	engine: string;
 	/** Where it works: a project can bring models of its own. */
 	cwd: string | null;
+	/** What it runs on, or `null` where there is no choice. */
+	account: AiAccount | null;
 	/** `null`: the default for conversations. */
 	model: string | null;
 	canSetModel: boolean;
@@ -61,7 +65,7 @@ export function EngineMenu({
 	const sheet = useSheet(touch);
 	const [asking, setAsking] = useState(false);
 	const claude = engine === 'claude-code';
-	const known = useEngineModels(engine, cwd, sheet.open && canSetModel);
+	const known = useEngineModels(engine, cwd, account, sheet.open && canSetModel);
 	const listed = canSetModel ? known.models : [];
 	const using =
 		(model && (findModel(model)?.id ?? model)) || (claude && defaultModelForRole('chi'));

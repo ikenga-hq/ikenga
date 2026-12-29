@@ -21,6 +21,7 @@ const menu = (props: Partial<Parameters<typeof EngineMenu>[0]> = {}) => {
 		<EngineMenu
 			engine="opencode"
 			cwd="/w/app"
+			account={null}
 			model={null}
 			canSetModel
 			onModel={onModel}
@@ -47,11 +48,23 @@ describe('models of an engine that brings its own', () => {
 		expect((await screen.findByRole('status')).textContent).toContain('Asking');
 		fireEvent.click(await screen.findByRole('menuitemradio', { name: 'llama/3' }));
 		expect(onModel).toHaveBeenCalledWith('local/llama/3');
-		expect(sessionModels.mock.calls).toEqual([['opencode', '/w/app']]);
+		expect(sessionModels.mock.calls).toEqual([['opencode', '/w/app', null]]);
 		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
 		open();
 		await screen.findByText('acme');
 		expect(sessionModels).toHaveBeenCalledTimes(1);
+	});
+
+	it('asks again for another account, which can have others', async () => {
+		sessionModels.mockImplementation(async (_engine, _cwd, account) => [`${account}-model`]);
+		menu({ cwd: '/w/both', account: 'own' });
+		open();
+		await screen.findByText('own-model');
+		cleanup();
+		menu({ cwd: '/w/both', account: 'shared' });
+		open();
+		await screen.findByText('shared-model');
+		expect(screen.queryByText('own-model')).toBeNull();
 	});
 
 	it('says why there are none, and still offers the modes', async () => {

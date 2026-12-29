@@ -8,9 +8,10 @@
 
 import type { Cap, Tier } from '@/lib/access/caps.gen';
 import { CAP_WORDS, ROLE_NAMES, TIER_WORDS } from '@/lib/access/words';
+import { AI_SERVICES, type AiService } from '@/lib/ai-accounts';
 import { grantWords } from '@/lib/services';
 import { amount } from '@/lib/spending';
-import type { ServiceGrant } from '@/lib/tauri-cmd';
+import type { AiProvider, ServiceGrant } from '@/lib/tauri-cmd';
 
 import type { AuditRow } from './audit-model';
 import { removedWords } from './removed-words';
@@ -382,10 +383,16 @@ function spendingAnswered(r: AuditRow): string {
 	return `Let ${spender(r)} spend ${usd === null ? '' : `${amount(usd)} `}more for the month`;
 }
 
+/** Whose key it was. Those written down before there were others say nothing. */
+function aiService(r: AuditRow): AiService {
+	const id = text(r, 'provider') ?? 'anthropic';
+	return AI_SERVICES[Object.hasOwn(AI_SERVICES, id) ? (id as AiProvider) : 'anthropic'];
+}
+
 /** "Claude, Kola Studio, which ends in 4Q7A". Its last four, never the key. */
 function aiKey(r: AuditRow): string {
 	const last4 = text(r, 'last4');
-	const name = text(r, 'name') ?? r.target ?? 'a Claude key';
+	const name = text(r, 'name') ?? r.target ?? aiService(r).aKey;
 	return last4 ? `${name}, which ends in ${last4}` : name;
 }
 
@@ -451,10 +458,16 @@ const WORDS: Readonly<Record<string, Say>> = {
 	'spending.limit_changed': limitChanged,
 	'spending.answered': spendingAnswered,
 
-	'ai_key.shared': (r) => ({ what: 'Shared a Claude key', about: aiKey(r) }),
-	'ai_key.replaced': (r) => ({ what: 'Replaced the shared Claude key', about: aiKey(r) }),
-	'ai_key.changed': (r) => ({ what: 'Changed the shared Claude key', about: aiKey(r) }),
-	'ai_key.stopped': (r) => ({ what: 'Stopped sharing a Claude key', about: aiKey(r) }),
+	'ai_key.shared': (r) => ({ what: `Shared ${aiService(r).aKey}`, about: aiKey(r) }),
+	'ai_key.replaced': (r) => ({
+		what: `Replaced the shared ${aiService(r).key} key`,
+		about: aiKey(r),
+	}),
+	'ai_key.changed': (r) => ({
+		what: `Changed the shared ${aiService(r).key} key`,
+		about: aiKey(r),
+	}),
+	'ai_key.stopped': (r) => ({ what: `Stopped sharing ${aiService(r).aKey}`, about: aiKey(r) }),
 	'service.connected': (r) => ({ what: 'Connected GitHub', about: githubKey(r) }),
 	'service.replaced': (r) => ({ what: 'Replaced the GitHub key', about: githubKey(r) }),
 	'service.disconnected': (r) => ({ what: 'Disconnected GitHub', about: githubKey(r) }),

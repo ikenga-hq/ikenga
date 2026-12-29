@@ -1,4 +1,4 @@
-//! Where the shared Claude key and GitHub's are kept (`access::ai_key`,
+//! Where the shared AI keys and GitHub's are kept (`access::ai_key`,
 //! `access::services`): a secret store of the server's own,
 //! `operator/shared-ai/secrets/`, sealed the way each person's is under
 //! `principals/`, and readable by root alone.
@@ -110,13 +110,13 @@ impl Vault for SharedKeyVault {
         })
     }
 
-    fn keep_only<'a>(&'a self, id: Option<&'a str>) -> BoxFuture<'a, anyhow::Result<()>> {
+    fn keep_only<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, anyhow::Result<()>> {
         Box::pin(async move {
             let Some(store) = self.inner.store(false).await? else {
                 return Ok(());
             };
             for meta in store.list_meta()? {
-                if meta.name.starts_with(self.prefix) && Some(meta.name.as_str()) != id {
+                if meta.name.starts_with(self.prefix) && !ids.contains(&meta.name) {
                     store.delete(&meta.name)?;
                 }
             }

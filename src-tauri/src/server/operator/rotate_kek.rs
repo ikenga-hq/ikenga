@@ -827,10 +827,9 @@ mod tests {
     /// along with everyone else's.
     #[tokio::test]
     async fn the_shared_key_goes_along() {
-        use crate::access::ai_key::{Key, Vault};
+        use crate::access::ai_key::{tests::KEY as SHARED, Vault};
         use std::os::unix::fs::PermissionsExt;
 
-        const SHARED: &str = "sk-ant-api03-made-up-for-this-test-0000000000";
         let fx = TestFixture::new().await;
         let vault = || {
             let (root, pool) = (fx.root.clone(), fx.pool.clone());
@@ -839,10 +838,10 @@ mod tests {
         assert_eq!(vault().get("key-1").await.unwrap(), None);
         assert!(!fx.root.operator_dir().join(shared_key::DIR).exists());
 
-        let key = Key::read(SHARED).unwrap();
+        let key = crate::access::ai_key::tests::key();
         vault().put("key-0", &key).await.unwrap();
         vault().put("key-1", &key).await.unwrap();
-        vault().keep_only(Some("key-1")).await.unwrap();
+        vault().keep_only(&["key-1".into()]).await.unwrap();
         assert_eq!(vault().get("key-0").await.unwrap(), None);
         assert_eq!(vault().get("key-1").await.unwrap().as_deref(), Some(SHARED));
         fx.create_store("p-ada", &[("API_KEY", "ada-secret-123")]);

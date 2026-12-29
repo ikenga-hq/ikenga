@@ -202,16 +202,16 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 		id: 'ai-accounts',
 		label: 'AI accounts',
 		Icon: KeySquare,
-		description: 'What your agents run on: one Claude key for everyone, or your own sign-in.',
+		description: 'What your agents run on: keys shared with everyone, or your own sign-ins.',
 		fields: [
-			row('Shared Claude key', 'shared-key', {
-				help: 'One key for everyone, with limits',
-				keywords: 'api key share organization team console anthropic billing',
+			row('Shared keys', 'shared-key', {
+				help: 'One Claude, OpenAI or OpenRouter key for everyone, with limits',
+				keywords: 'api key share organization team console anthropic openai openrouter billing',
 				only: 'server',
 			}),
-			row('Your own sign-in', 'own-claude', {
-				help: 'Your own Claude plan',
-				keywords: 'claude login subscription account pro max',
+			row('Your own sign-ins', 'own-claude', {
+				help: 'Your own Claude, Codex and OpenCode',
+				keywords: 'claude codex opencode chatgpt login subscription account pro max',
 			}),
 			row('What your new work starts with', 'account-default', {
 				help: 'The shared key, or your own sign-in',

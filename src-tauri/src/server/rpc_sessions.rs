@@ -141,14 +141,18 @@ pub(super) async fn create(state: &AppState, ctx: Option<&AccessCtx>, args: &Val
     answer("session_create", r)
 }
 
-/// `{engineId, cwd?}` → the models it offers there; empty when it can't say.
+/// `{engineId, cwd?, account?}` → the models it offers there; empty when it can't say.
 pub(super) async fn models(state: &AppState, args: &Value) -> RpcResponse {
     let r = async {
         require_enabled(state).await?;
         let engine = req_str(args, &["engineId", "engine_id"]).map_err(bad)?;
         let cwd = opt_str(args, &["cwd"]).map_err(bad)?;
         check_cwd(state, cwd.as_deref())?;
-        let models = host(state)?.models(&engine, cwd.as_deref()).await?;
+        let account = opt_str(args, &["account"]).map_err(bad)?;
+        let account = Account::option(account.as_deref()).map_err(bad)?;
+        let models = host(state)?
+            .models(&engine, cwd.as_deref(), account)
+            .await?;
         Ok(json!(models))
     }
     .await;

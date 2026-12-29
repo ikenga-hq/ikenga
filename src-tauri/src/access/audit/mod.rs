@@ -185,7 +185,7 @@ const KINDS: &[(&str, Category, bool)] = &[
     // spending
     ("spending.limit_changed", Category::Access, false),
     ("spending.answered", Category::Access, false),
-    // the shared Claude key: its name and last four characters only
+    // a shared AI key: whose it is, its name and last four characters only
     ("ai_key.shared", Category::Access, false),
     ("ai_key.replaced", Category::Access, false),
     ("ai_key.changed", Category::Access, false),

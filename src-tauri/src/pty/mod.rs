@@ -257,7 +257,7 @@ pub struct SpawnOpts {
     pub env: HashMap<String, String>,
     pub rows: u16,
     pub cols: u16,
-    /// For Claude on the shared key (`server::shared::ai_account`).
+    /// For a run on a shared key (`server::shared::ai_account`).
     pub gateway: Option<Gateway>,
     /// Its way to GitHub (`server::shared::service_access`).
     pub github: Option<GithubPass>,

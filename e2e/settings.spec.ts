@@ -207,8 +207,12 @@ const HOST: MockResponses = {
 	ai_accounts: {
 		available: false,
 		can_manage: false,
-		shared: null,
-		me: { default: 'own', may_use_shared: false },
+		providers: Object.fromEntries(
+			['anthropic', 'openai', 'openrouter'].map((id) => [
+				id,
+				{ shared: null, me: { default: 'own', may_use_shared: false } },
+			])
+		),
 		people: [],
 		agents: [],
 	},

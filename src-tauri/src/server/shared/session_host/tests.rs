@@ -2083,8 +2083,11 @@ mod spent {
 mod shared_key {
     use super::*;
     use crate::access::ai_key::tests::Server;
+    use crate::server::shared::agents::WslLookup;
     use crate::server::shared::ai_account::Account;
+    use crate::server::shared::ai_provider::Provider;
     use crate::server::shared::spending::Spending;
+    use futures_util::future::BoxFuture;
 
     async fn with_a_key(b: &Bench) -> (Server, Arc<Spending>, SessionHost) {
         let server = Server::new().await;
@@ -2270,30 +2273,136 @@ mod shared_key {
         host.shutdown().await;
     }
 
+    /// Codex and OpenCode have their own; Claude's does nothing for them.
     #[tokio::test]
-    async fn it_is_only_for_claude() {
+    async fn each_engine_has_the_key_of_its_own_service() {
         let b = Bench::new();
-        let (_server, _part, host) = with_a_key(&b).await;
-        let codex = |account| NewSession {
-            engine_id: "codex".into(),
+        let (server, _part, host) = with_a_key(&b).await;
+        let new = |engine: &str, model: Option<&str>, account| NewSession {
+            engine_id: engine.into(),
+            model: model.map(Into::into),
             account,
             ..new_session()
         };
-        let e = host
-            .create(codex(Some(Account::Shared)))
-            .await
-            .err()
-            .unwrap();
+        for engine in ["codex", "opencode"] {
+            let wanted = new(engine, None, Some(Account::Shared));
+            let e = host.create(wanted).await.err().unwrap();
+            assert_eq!(e.code, "shared_key");
+            assert!(e.message.contains("key is shared on this server"));
+            let usual = host.create(new(engine, None, None)).await.unwrap();
+            assert_eq!(account(&usual), Some(Account::Own));
+        }
+        for of in [Provider::OpenAi, Provider::OpenRouter] {
+            server.share_too(of).await;
+        }
+        for engine in ["codex", "opencode"] {
+            let usual = host.create(new(engine, None, None)).await.unwrap();
+            assert_eq!(account(&usual), Some(Account::Shared), "{engine}");
+        }
+
+        // OpenCode has other services' models as well.
+        let other = Some("anthropic/claude");
+        let usual = host.create(new("opencode", other, None)).await.unwrap();
+        assert_eq!(account(&usual), None);
+        let wanted = new("opencode", other, Some(Account::Shared));
+        let e = host.create(wanted).await.err().unwrap();
+        assert!(e.message.contains("openrouter/"), "{}", e.message);
+        let mine = new("opencode", Some("openrouter/a/b"), None);
+        let mine = host.create(mine).await.unwrap();
+        let e = mine.set_model("anthropic/claude").await.unwrap_err();
         assert_eq!(e.code, "shared_key");
-        assert_eq!(account(&host.create(codex(None)).await.unwrap()), None);
+        host.shutdown().await;
+
         // Where nobody else signs in there is nothing to choose.
         let alone = b.host(quick());
-        assert_eq!(account(&alone.create(new_session()).await.unwrap()), None);
-        let wanted = NewSession {
-            account: Some(Account::Shared),
-            ..new_session()
-        };
-        assert_eq!(alone.create(wanted).await.err().unwrap().code, "shared_key");
+        for engine in ["claude-code", "codex", "opencode"] {
+            let usual = alone.create(new(engine, None, None)).await.unwrap();
+            assert_eq!(account(&usual), None);
+            let wanted = new(engine, None, Some(Account::Shared));
+            assert_eq!(alone.create(wanted).await.err().unwrap().code, "shared_key");
+        }
+    }
+
+    /// The real programs, with made-up keys and a stand-in for the services:
+    /// `IKENGA_REAL_CODEX` and `IKENGA_REAL_OPENCODE` say where they are, and
+    /// `HOME` should be an empty folder.
+    #[tokio::test]
+    #[ignore = "needs codex and opencode"]
+    async fn real_programs() {
+        for (of, var, costs) in [
+            (Provider::OpenAi, "IKENGA_REAL_CODEX", 0.022),
+            (Provider::OpenRouter, "IKENGA_REAL_OPENCODE", 0.0123),
+        ] {
+            let program = PathBuf::from(std::env::var(var).expect(var));
+            let b = Bench::new();
+            let (server, part, _) = with_a_key(&b).await;
+            server.share_too(of).await;
+            let host = || {
+                let mut env = b.env(stub_claude());
+                env.resolver = Arc::new(Real(program.clone()));
+                SessionHost::new(env, quick()).spending(Some(part.clone()))
+            };
+            let first = host();
+            let models = first.models(of.engine(), None, Some(Account::Shared));
+            println!("{of:?}: {:?}", models.await.map(|m| m.len()));
+            let model = match of {
+                Provider::OpenAi => "gpt-6.2-sol",
+                _ => "openrouter/openrouter/auto",
+            };
+            let new = NewSession {
+                engine_id: of.engine().into(),
+                model: Some(model.into()),
+                ..new_session()
+            };
+            let s = first.create(new).await.unwrap();
+            assert_eq!(account(&s), Some(Account::Shared));
+            let id = s.id.clone();
+            let turn = |s: Arc<SessionHandle>, n: usize| async move {
+                let c = format!("c{n}");
+                assert_eq!(prompt(&s, &c, "hi").await, Ok(PromptOutcome::Running));
+                let over = || async { of_type(&events(&s), "turn_ended").len() == n };
+                let ok = wait_for_long(over).await;
+                let all = json!(events(&s)).to_string();
+                assert!(ok && all.contains("Hello"), "{all}");
+            };
+            turn(s, 1).await;
+            assert!(server.spent().await >= costs);
+            first.shutdown().await;
+            // Later, it goes on where it was.
+            let again = host();
+            turn(again.get(&id).await.unwrap(), 2).await;
+            let before = server.spent().await;
+            server.limit("person", 0.01).await;
+            let s = again.get(&id).await.unwrap();
+            assert_eq!(prompt(&s, "c3", "hi").await, Ok(PromptOutcome::Queued));
+            assert_eq!(server.spent().await, before);
+            again.shutdown().await;
+        }
+    }
+
+    struct Real(PathBuf);
+
+    impl chi_exec::EngineResolver for Real {
+        fn native(&self, binary: &str) -> Option<PathBuf> {
+            self.0.ends_with(binary).then(|| self.0.clone())
+        }
+        fn in_wsl<'a>(
+            &'a self,
+            _binary: &'a str,
+            _distro: Option<&'a str>,
+        ) -> BoxFuture<'a, WslLookup> {
+            Box::pin(std::future::ready(WslLookup::NotFound))
+        }
+    }
+
+    async fn wait_for_long<F: std::future::Future<Output = bool>>(f: impl Fn() -> F) -> bool {
+        for _ in 0..600 {
+            if f().await {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        false
     }
 }
 

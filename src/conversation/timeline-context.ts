@@ -6,7 +6,7 @@ import type { SessionFile } from './files';
 export interface TimelineShared {
 	sessionId: string;
 	engine: string;
-	/** It runs on the shared Claude key. */
+	/** It runs on a shared key. */
 	sharedKey: boolean;
 	cwd: string | null;
 	openFiles: (files: SessionFile[], index: number) => void;

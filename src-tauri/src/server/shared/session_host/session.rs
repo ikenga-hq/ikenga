@@ -185,7 +185,7 @@ struct Handed {
     look: Option<Instant>,
     /// Who ended it from here.
     ended_by: Option<Actor>,
-    /// Its leave to use the shared Claude key, which ends with it.
+    /// Its leave to use a shared key, which ends with it.
     _run: Option<SharedRun>,
     /// And to go to GitHub.
     _github: Option<ServiceRun>,
@@ -280,7 +280,7 @@ struct Session {
     try_again: Option<Instant>,
     /// The last thing said about the limit, so it isn't said twice.
     limit_said: Option<String>,
-    /// The running process's leave to use the shared Claude key.
+    /// The running process's leave to use a shared key.
     run: Option<SharedRun>,
     /// And to go to GitHub.
     github: Option<ServiceRun>,
@@ -1188,7 +1188,7 @@ impl Session {
 
     // ── what is spent ───────────────────────────────────────────────────
 
-    /// Claude runs on the shared key. The server counts each of its requests
+    /// It runs on a shared key. The server counts each of its requests
     /// then, so what it says itself about money is left out.
     fn is_shared(&self) -> bool {
         self.row.account == Some(Account::Shared)
@@ -1224,9 +1224,12 @@ impl Session {
     }
 
     async fn new_run(&self, agent: Option<Agent>) -> Result<SharedRun, HostError> {
-        SharedRun::begin(self.shared.spending.as_ref(), &self.row.id, agent)
+        let refused = |e| HostError::new(ai_account::CODE, e);
+        let provider = ai_account::provider_of(&self.row.engine_id, self.row.model.as_deref())
+            .ok_or_else(|| refused(ai_account::cant_share(&self.row.engine_id).to_string()))?;
+        SharedRun::begin(self.shared.spending.as_ref(), provider, &self.row.id, agent)
             .await
-            .map_err(|e| HostError::new(ai_account::CODE, e))
+            .map_err(refused)
     }
 
     async fn agent(&self) -> Option<Agent> {
@@ -1241,15 +1244,18 @@ impl Session {
         turn: &str,
         agent: Option<Agent>,
     ) -> Result<Option<Allowance>, HostError> {
-        let spending = self.shared.spending.clone();
-        let Some(spending) = spending.filter(|_| self.driver.has_budget()) else {
+        let Some(spending) = self.shared.spending.clone() else {
             return Ok(None);
         };
+        // The server holds these to a limit itself, whatever the engine can.
         if self.is_shared() {
             let look = spending.allow_as(turn, &self.row.id, agent, true).await;
             return look
                 .map(Some)
                 .map_err(|message| HostError::new(LIMIT_CODE, message));
+        }
+        if !self.driver.has_budget() {
+            return Ok(None);
         }
         // A person's own sign-in is in no limit. Only asked if that matters.
         if self.billing.is_none() && spending.limited() != Some(false) {
@@ -2145,6 +2151,13 @@ impl Session {
             Command::LetGo { reply } => {
                 let r = self.let_go().await;
                 let _ = reply.send(r);
+            }
+            Command::SetModel { model, reply }
+                if self.is_shared()
+                    && ai_account::provider_of(&self.row.engine_id, Some(&model)).is_none() =>
+            {
+                let why = ai_account::cant_share(&self.row.engine_id);
+                let _ = reply.send(Err(HostError::new(ai_account::CODE, why)));
             }
             Command::SetModel { model, reply } => {
                 if self.row.model.as_deref() != Some(&model) {

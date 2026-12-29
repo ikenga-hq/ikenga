@@ -2913,6 +2913,7 @@ async fn a_headless_run_keeps_to_the_spending_limit() {
 async fn a_headless_run_on_the_shared_key_goes_through_the_server() {
     use crate::access::ai_key::tests::Server;
     use crate::server::shared::ai_account::{began_with, Account};
+    use crate::server::shared::ai_provider::Provider::Anthropic;
     use crate::server::shared::spending;
     use std::os::unix::fs::PermissionsExt;
 
@@ -2956,7 +2957,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","total
     done(run.run_id.clone()).await;
     assert!(starts()[0].starts_with("http://127.0.0.1:"), "{:?}", starts());
     assert!(!starts()[0].contains("--max-budget-usd"));
-    assert_eq!(began_with(&env.db, "sess-1").await, Ok(Some(Account::Shared)));
+    assert_eq!(began_with(&env.db, Anthropic, "sess-1").await, Ok(Some(Account::Shared)));
     assert!(wait_for(|| async { !part.holds_shares() }).await);
     assert_eq!(server.spent().await, 0.0, "Claude's own word isn't counted");
     // The pass ends with the run.

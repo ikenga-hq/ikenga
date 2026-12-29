@@ -1,4 +1,4 @@
-// The shared Claude key and who runs on it. Anything that changes it arrives as
+// The shared keys and who runs on them. Anything that changes one arrives as
 // `ai-accounts://changed`, and everything is read again. A key is never part of
 // a query or a mutation: both keep what they were given.
 

@@ -758,14 +758,15 @@ async fn nothing_can_be_spent_for_them_while_they_are_away() {
 }
 
 #[tokio::test]
-async fn the_shared_claude_key_is_not_theirs_again_when_they_come_back() {
+async fn the_shared_ai_keys_are_not_theirs_again_when_they_come_back() {
     let t = Town::new().await;
     let ned = login_cookie(&t.app, "ned").await;
     // One whose id only begins the same is somebody else.
     t.sql(&format!(
-        "INSERT INTO ai_key_users (scope, subject_id) VALUES \
-           ('person', '{0}'), ('agent', '{0}/seat-1'), ('person', '{0}x'), \
-           ('agent', '{0}x/seat-1')",
+        "INSERT INTO ai_key_users (provider, scope, subject_id) VALUES \
+           ('anthropic', 'person', '{0}'), ('openai', 'person', '{0}'), \
+           ('openrouter', 'agent', '{0}/seat-1'), ('openai', 'person', '{0}x'), \
+           ('anthropic', 'agent', '{0}x/seat-1')",
         t.tobi
     ))
     .await;

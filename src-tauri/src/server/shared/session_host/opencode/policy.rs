@@ -36,15 +36,20 @@ pub fn general(own: Option<&str>) -> String {
 /// `OPENCODE_CONFIG_CONTENT` for `agents`, whose own rules come after the
 /// general ones, on top of the person's.
 pub fn for_agents(own: Option<&str>, agents: &[String]) -> String {
-    let mut config = own
-        .and_then(|own| serde_json::from_str::<Value>(own).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
     let ours: Map<String, Value> = agents
         .iter()
         .map(|name| (name.clone(), json!({ "permission": { EVERYTHING: "ask" } })))
         .collect();
-    merge(&mut config, json!({ "agent": ours }));
+    with(own, json!({ "agent": ours }))
+}
+
+/// `ours` on top of the person's own `OPENCODE_CONFIG_CONTENT`.
+pub fn with(own: Option<&str>, ours: Value) -> String {
+    let mut config = own
+        .and_then(|own| serde_json::from_str::<Value>(own).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    merge(&mut config, ours);
     ours_last(&config)
 }
 

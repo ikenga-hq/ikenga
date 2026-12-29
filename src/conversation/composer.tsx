@@ -259,6 +259,7 @@ export function Composer({ view, touch }: ComposerProps) {
 							<EngineMenu
 								engine={session.engine_id}
 								cwd={session.cwd}
+								account={session.account ?? null}
 								model={session.model}
 								canSetModel={capabilities.set_model}
 								onModel={actions.setModel}

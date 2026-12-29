@@ -36,7 +36,6 @@ use crate::server::shared::acp_mode::AcpSessionMode;
 use crate::server::shared::chi_exec::{self, ChiEnv, EngineLaunch, StderrTail, ENGINE_PIPED_OPTS};
 use crate::server::shared::chi_liveness::{probe_pid, PidProbe};
 use crate::server::shared::chi_runner;
-use crate::server::shared::service_access::GithubPass;
 
 /// How long it gets to come up: the first start in WSL boots the VM.
 const START_WAIT: Duration = Duration::from_secs(60);
@@ -104,7 +103,7 @@ impl Driver for CodexDriver {
             let launch = chi_exec::resolve_engine("codex", &resolver, &spec.cwd).await?;
             not_on_windows(&launch)?;
             let gate = Gate::new()?;
-            let server = asking_server(&launch, &spec.cwd, &gate, spec.github.as_ref()).await?;
+            let server = asking_server(&launch, &spec, &gate).await?;
             let pgid = server.pid;
             match CodexProcess::run(server, gate, spec, &launch, out).await {
                 Ok(engine) => Ok(Box::new(engine) as Box<dyn LiveEngine>),
@@ -120,11 +119,12 @@ impl Driver for CodexDriver {
         &'a self,
         env: &'a ChiEnv,
         cwd: &'a str,
+        _shared: bool,
     ) -> BoxFuture<'a, Result<Vec<String>, String>> {
         Box::pin(async move {
             chi_exec::guard_identity()?;
             let launch = chi_exec::resolve_engine("codex", &env.reporting_resolver(), cwd).await?;
-            let server = Server::start(&launch, cwd, None, None, &[]).await?;
+            let server = Server::start(&launch, cwd, None, &[]).await?;
             let models = models(&server.rpc, false).await;
             server.end().await;
             match models {
@@ -305,8 +305,7 @@ impl Server {
     async fn start(
         launch: &EngineLaunch,
         cwd: &str,
-        gate: Option<&Gate>,
-        github: Option<&GithubPass>,
+        run: Option<(&Gate, &StartSpec)>,
         settings: &[String],
     ) -> Result<Self, String> {
         let mut args = vec!["app-server".to_string()];
@@ -314,7 +313,7 @@ impl Server {
             args.extend(["-c".to_string(), s.clone()]);
         }
         let mut cmd = chi_exec::engine_command(launch, &args, cwd, true);
-        if let Some(gate) = gate {
+        if let Some((gate, spec)) = run {
             let in_wsl = matches!(launch, EngineLaunch::Wsl { .. });
             if in_wsl {
                 let mut names: Vec<String> = std::env::var("WSLENV").into_iter().collect();
@@ -322,9 +321,12 @@ impl Server {
                 cmd.env("WSLENV", names.join(":"));
             }
             cmd.env(gate::FOLDER, engine_path(gate.dir(), in_wsl));
-        }
-        if let Some(github) = github {
-            github.set(&mut cmd);
+            if let Some(gateway) = &spec.gateway {
+                gateway.set(&mut cmd);
+            }
+            if let Some(github) = &spec.github {
+                github.set(&mut cmd);
+            }
         }
         // Its own process group, so stopping it reaches the commands it
         // started; killed with this process if that is ever dropped.
@@ -413,17 +415,17 @@ static TRUSTED: Mutex<Option<(String, String)>> = Mutex::new(None);
 /// A Codex that asks Ikenga before every tool call, or none at all.
 async fn asking_server(
     launch: &EngineLaunch,
-    cwd: &str,
+    spec: &StartSpec,
     gate: &Gate,
-    github: Option<&GithubPass>,
 ) -> Result<Server, String> {
+    let cwd = spec.cwd.as_str();
     let mut trusted = lock(&TRUSTED).clone();
     let mut wanted = WANTED;
     let mut tried = HashSet::new();
     loop {
         let mut settings = vec![gate::config(trusted.as_ref())];
         settings.extend(REQUIRED.iter().chain(wanted).map(|s| s.to_string()));
-        let server = match Server::start(launch, cwd, Some(gate), github, &settings).await {
+        let server = match Server::start(launch, cwd, Some((gate, spec)), &settings).await {
             Ok(server) => server,
             Err(_) if !wanted.is_empty() => {
                 wanted = &[];

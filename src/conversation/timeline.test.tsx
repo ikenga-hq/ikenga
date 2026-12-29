@@ -276,5 +276,15 @@ describe('words', () => {
 			'The shared key can’t be used here now'
 		);
 		expect(why('API Error: 401 authentication_error', false)?.title).toBe('Claude isn’t signed in');
+		const codex = failureOf(
+			{
+				reason: 'error',
+				error: "This can't use the shared OpenAI key any more.",
+				durationMs: null,
+			},
+			'codex',
+			true
+		);
+		expect(codex?.body).toMatch(/OpenAI turned it down.* your own Codex sign-in/);
 	});
 });

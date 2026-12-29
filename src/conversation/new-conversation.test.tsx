@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const cmd = vi.hoisted(() => ({
@@ -8,6 +8,7 @@ const cmd = vi.hoisted(() => ({
 	sessionCreate: vi.fn(),
 	sessionDelete: vi.fn(),
 	aiAccounts: vi.fn(),
+	sessionModels: vi.fn(),
 	spendingOverview: vi.fn(),
 }));
 const outside = vi.hoisted(() => ({ settings: vi.fn(), access: vi.fn() }));
@@ -65,17 +66,26 @@ const access = (caps: string[], tier = 'full') => ({
 	credential: { via: 'device', tier },
 });
 
-const accounts = (me: object = {}, key: object = {}) => ({
+const none = { shared: null, me: { default: 'own', may_use_shared: false } };
+/** One shared key, for `provider`. */
+const accounts = (me: object = {}, key: object = {}, provider = 'anthropic') => ({
 	available: true,
 	can_manage: false,
-	shared: {
-		name: 'Kola Studio',
-		last4: '4Q7A',
-		use: { kind: 'everyone' },
-		state: 'working',
-		...key,
+	providers: {
+		anthropic: none,
+		openai: none,
+		openrouter: none,
+		[provider]: {
+			shared: {
+				name: 'Kola Studio',
+				last4: '4Q7A',
+				use: { kind: 'everyone' },
+				state: 'working',
+				...key,
+			},
+			me: { default: 'shared', may_use_shared: true, ...me },
+		},
 	},
-	me: { default: 'shared', may_use_shared: true, ...me },
 	people: [],
 	agents: [],
 });
@@ -83,9 +93,9 @@ const accounts = (me: object = {}, key: object = {}) => ({
 beforeEach(() => {
 	queryClient.clear();
 	cmd.aiAccounts.mockReset().mockResolvedValue({
-		...accounts({ default: 'own', may_use_shared: false }),
+		...accounts(),
 		available: false,
-		shared: null,
+		providers: { anthropic: none, openai: none, openrouter: none },
 	});
 	cmd.spendingOverview.mockReset().mockResolvedValue({
 		me: 'nkem',
@@ -267,7 +277,7 @@ describe('NewConversation', () => {
 		expect(cmd.sessionCreate).toHaveBeenCalledWith(expect.objectContaining({ account: 'own' }));
 	});
 
-	it('asks only for Claude', async () => {
+	it('asks only where that engine has a shared key', async () => {
 		cmd.aiAccounts.mockResolvedValue(accounts());
 		await open();
 		fireEvent.change(select('Engine'), { target: { value: 'codex' } });
@@ -275,6 +285,48 @@ describe('NewConversation', () => {
 		write('Hi');
 		await start();
 		expect(cmd.sessionCreate.mock.calls[0][0]).not.toHaveProperty('account');
+	});
+
+	it('runs Codex on the shared OpenAI key, without a sign-in there', async () => {
+		cmd.detectAgents.mockResolvedValue([claude, { ...claude, id: 'codex', authed: false }]);
+		cmd.aiAccounts.mockResolvedValue(accounts({}, {}, 'openai'));
+		await open();
+		await waitFor(() => expect(select('Engine').options).toHaveLength(2));
+		expect(screen.queryByLabelText('Runs on', { exact: false })).toBeNull();
+		fireEvent.change(select('Engine'), { target: { value: 'codex' } });
+		expect(select('Runs on').value).toBe('shared');
+		fireEvent.change(select('Runs on'), { target: { value: 'own' } });
+		expect(screen.getAllByText(/You’re not signed in to Codex here/).length).toBeGreaterThan(0);
+		fireEvent.change(select('Runs on'), { target: { value: 'shared' } });
+		write('Hi');
+		await start();
+		expect(cmd.sessionCreate).toHaveBeenCalledWith(
+			expect.objectContaining({ engineId: 'codex', account: 'shared' })
+		);
+	});
+
+	it('asks OpenCode for the models of the account it will run on, and keeps none of the other’s', async () => {
+		cmd.detectAgents.mockResolvedValue([{ ...claude, id: 'opencode' }]);
+		cmd.aiAccounts.mockResolvedValue(accounts({ default: 'own' }, {}, 'openrouter'));
+		cmd.sessionModels.mockImplementation(async (_engine: string, _cwd: string, account: string) =>
+			account === 'shared' ? ['openrouter/acme/big'] : ['acme/own']
+		);
+		await open();
+		await screen.findByLabelText('Runs on', { exact: false });
+		const models = () =>
+			fireEvent.keyDown(screen.getByRole('button', { name: /mode Ask first/ }), { key: 'Enter' });
+		models();
+		fireEvent.click(await screen.findByRole('menuitemradio', { name: 'own' }));
+		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+		fireEvent.change(select('Runs on'), { target: { value: 'shared' } });
+		expect(screen.getByRole('button', { name: /^Default model/ })).toBeTruthy();
+		models();
+		fireEvent.click(await screen.findByRole('menuitemradio', { name: 'acme/big' }));
+		write('Hi');
+		await start();
+		expect(cmd.sessionCreate).toHaveBeenCalledWith(
+			expect.objectContaining({ account: 'shared', model: 'openrouter/acme/big' })
+		);
 	});
 
 	it('lets someone without a sign-in of their own start on the shared key, not on their own', async () => {

@@ -1,7 +1,7 @@
 //! Who may use GitHub with the organization's own key, on a server with
 //! accounts.
 //!
-//! * **The key** is the broker's alone, like the shared Claude key
+//! * **The key** is the broker's alone, like the shared AI keys
 //!   (`super::ai_key`). It is added to a request by [`gateway`], on its way
 //!   out. Whoever uses it never sees it.
 //! * **What somebody may do** is one of three things ([`Level`]), in some
@@ -120,7 +120,7 @@ async fn open_home(store: &AccessStore, home: Home) -> anyhow::Result<()> {
         .bind(GITHUB)
         .fetch_optional(store.pool())
         .await?;
-    if let Err(e) = home.vault.keep_only(id.as_deref()).await {
+    if let Err(e) = home.vault.keep_only(id.as_slice()).await {
         tracing::warn!("services: couldn't look through the saved keys: {e:#}");
     }
     let _ = store.services().home.set(home);
@@ -145,6 +145,7 @@ pub(super) async fn leave(store: &AccessStore, from: &str, whose: For, need: Nee
     }
     Ok(Answer::Services {
         gateway: passes.give(whose, from, String::new()).map(|pass| Gateway {
+            provider: Default::default(),
             base_url: home.base_url.clone(),
             pass,
         }),
@@ -853,7 +854,7 @@ async fn connect(
     let erased = match connected(store).await {
         Ok(kept) => {
             let kept = kept.map(|c| c.key_id);
-            home.vault.keep_only(kept.as_deref()).await
+            home.vault.keep_only(kept.as_slice()).await
         }
         Err(e) => Err(e.into()),
     };
@@ -887,7 +888,7 @@ async fn disconnect(store: &AccessStore, home: &Home, ctx: &AccessCtx) -> Result
     rt.passes.end_where(|_| true);
     *lock(&rt.key) = None;
     rt.bump();
-    home.vault.keep_only(None).await.map_err(|e| {
+    home.vault.keep_only(&[]).await.map_err(|e| {
         tracing::error!("services: couldn't erase the key: {e:#}");
         AccessError::new(
             Code::Internal,

@@ -46,7 +46,7 @@ pub struct StartSpec {
     /// What the process may spend before it has to stop. Only for an engine
     /// that [`Driver::has_budget`].
     pub max_budget_usd: Option<f64>,
-    /// For Claude on the shared key.
+    /// For a run on a shared key.
     pub gateway: Option<Gateway>,
     /// Its way to GitHub, when that is connected.
     pub github: Option<GithubPass>,
@@ -143,11 +143,12 @@ pub(crate) trait Driver: Send + Sync {
         out: EventSink,
     ) -> BoxFuture<'a, Result<Box<dyn LiveEngine>, String>>;
     /// The models it can use in `cwd`, as `set_model` takes them. Empty for
-    /// an engine that can't say.
+    /// an engine that can't say. `shared`: with the key that is shared for it.
     fn models<'a>(
         &'a self,
         _env: &'a ChiEnv,
         _cwd: &'a str,
+        _shared: bool,
     ) -> BoxFuture<'a, Result<Vec<String>, String>> {
         Box::pin(async { Ok(Vec::new()) })
     }
