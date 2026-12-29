@@ -16,7 +16,7 @@ import {
 import { forgetActivity, recordActivity } from '@/terminal/agent-activity';
 import { recordEvent } from '@/terminal/session-log';
 import { RESUME_TERMINALS_KEY } from '@/lib/shell-profiles';
-import { claudeTerminalsAsk } from './claude-asks';
+import { claudeTerminalStart } from './claude-asks';
 import { buildClaudeWrappedCmd } from './claude-wrap';
 import type { AgentWrapOpts } from './claude-wrap';
 import { loadClaudeSettingsPath } from './claude-settings';
@@ -524,16 +524,24 @@ async function folderOf(tab: TerminalTab): Promise<StartError['folder']> {
 	}
 }
 
-/** `tab` as it starts now: a Claude one asks first or not by the setting of this moment.
+/** `tab` as it starts now: a Claude one asks first or not by the setting of this moment,
+ *  and so for its mode and effort. Its model is the one it was made or first started with.
  *  Kept on the tab, which says from then on how it was started. */
 async function withTodaysAnswer(tab: TerminalTab): Promise<TerminalTab> {
 	const { wrap } = tab.spec;
 	if (!wrap || (wrap.engine ?? 'claude') !== 'claude') return tab;
-	const asks = await claudeTerminalsAsk();
+	const { terminalsAsk: asks, terminalMode, effort, model } = await claudeTerminalStart();
 	// `cmd` too: it was made with the tab, before this was known, and what lists the
 	// terminals shows it.
 	const today = (spec: TerminalTab['spec']): TerminalTab['spec'] => {
-		const now = { ...spec.wrap, asks };
+		const now = {
+			...spec.wrap,
+			asks,
+			permissionMode: asks ? terminalMode : null,
+			effort,
+			// A role that needs a stronger model keeps its own.
+			model: spec.wrap?.model || (spec.wrap?.role === 'plan' ? null : model),
+		};
 		return { ...spec, wrap: now, cmd: buildClaudeWrappedCmd(now) };
 	};
 	useTerminalStore.setState((s) => ({

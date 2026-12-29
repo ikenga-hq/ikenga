@@ -282,10 +282,31 @@ Added 2026-12-23 at the owner's request; until then bypass was never offered her
 - With Claude these are still asked, as in its own bypass: what the person's rules say to ask about, a plan to approve, its questions, and a removal that Claude lets only a person allow. The request says which it is. OpenCode and Codex don't, so there only their questions are left.
 - In a terminal (§8) Claude gets its own bypass, except as root, where it asks.
 
-**Who may turn it on.** `approve`, and not from a linked device: the desktop app, or somebody signed in on the server (`Surroundings::may_skip_everything`, `can.skip_everything`). Whoever finds a phone must not be able to switch off what protects from that. A phone that is signed in with the password, not linked, counts as signed in. Turning it off needs only `approve`.
+**Who may turn it on.** In one conversation: `approve`, and not from a linked device: the desktop app, or somebody signed in on the server (`Surroundings::may_skip_everything`, `can.skip_everything`). Whoever finds a phone must not be able to switch off what protects from that. A phone that is signed in with the password, not linked, counts as signed in. Turning it off needs only `approve`.
 
 - The view asks before it turns it on, says so above the message box for as long as it lasts, and has the way back there. The buttons are `personOnly`: an agent can't press them over the bridge.
+- **It can be the usual** (§5.5), for conversations that a person starts at the computer.
 - **It ends with the process.** After a restart the conversation asks first and says so (`asks_again`). The mode in `chi_cache` can be written by `db_exec`, so it is never taken from there.
+
+### 5.5 How a new one starts: the settings
+
+Added 2026-12-29 at the owner's request. Settings › Engines, "How Claude Code starts" (`engines.claude*`). They are the person's own: a project's file has no say, and a share isn't told. They count from the next start.
+
+| Setting | For | Goes in as |
+|---|---|---|
+| `claudeModel` | conversations and Claude terminals where none is chosen | `--model`. An alias becomes the model it stands for when the conversation is made, which it then keeps |
+| `claudeEffort` | the same | `--effort`, read at each start |
+| `claudeConversationMode` | the New conversation screen | the mode it is opened with, by Claude's own names (`acceptEdits` is our `auto`, `auto` our `autoReview`) |
+| `claudeTerminalsAsk`, `claudeTerminalMode` | Claude terminals | `--dangerously-skip-permissions`, or `--permission-mode` if one is set |
+
+**The mode is offered, not applied by the server.** `session_create` without a `mode` asks first, whatever is set. So what a program, an agent or the Companion starts asks first, and a person sees the mode before they start one.
+
+**Skip all permissions as the usual** takes the confirmation of each conversation away, which §5.4 had. What is left in its place:
+
+- Saving it asks once, in full, and only a person can press it. The server refuses it from a linked device, as it does in one conversation.
+- The New conversation screen says so above the message box, with the way back beside it. Start, and Enter, are then a person's.
+- On a linked device, or without `approve`, the screen asks first and says that the setting isn't used.
+- It still ends with the process: after a restart an open conversation asks first.
 
 ## 6. Protocol
 
