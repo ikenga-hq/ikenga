@@ -25,6 +25,10 @@
 # `rpc.rs` arm AND deleting its table here in the same change. Adding a table
 # is only for a NEW Tauri command, with an honest tag and reason.
 
+[access_overview]
+tag = "desktop-only-forever"
+reason = "The Access page on a person's own computer: this app's saved secrets, installed packages and agents. A server with accounts needs its own answer for each person, not this one."
+
 [actions_open_file]
 tag = "desktop-only-forever"
 reason = "manager.open_file -> open_path spawns explorer.exe/open/xdg-open — native open-in-OS-app, same as settings_open_file."

@@ -39,6 +39,7 @@ pub mod http;
 pub mod invites;
 pub mod members;
 pub mod migrations;
+pub mod overview;
 pub mod pairing;
 pub mod policy;
 pub mod routing;

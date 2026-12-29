@@ -37,6 +37,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{Mutex as TokioMutex, Notify};
 
 use super::sse::{OpenRouterNormalizer, OrEvent};
+use crate::access::audit::keys::Reason;
 use crate::commands::secrets::{read_secret_scoped, Scope, SecretsLock};
 use crate::pkg::http_proxy::{
     net_allowlist_permits_http, parse_request_url, url_matches_net_allowlist, FetchRefusal,
@@ -45,7 +46,7 @@ use crate::pkg::http_proxy::{
 /// Pkg id of the OpenRouter engine package. The manifest that owns the
 /// `requiredVaultKeys` declaration and the `model` / `base_url` settings
 /// schema: `ikenga-pkgs/packages/engine/openrouter/manifest.json`.
-pub const OPENROUTER_PKG_ID: &str = "com.ikenga.engine-openrouter";
+pub use crate::access::overview::OPENROUTER_PKG_ID;
 
 /// Engine id the `EngineRegistry` is keyed by (matches `engine.agentId`).
 pub const OPENROUTER_ENGINE_ID: &str = "openrouter";
@@ -1214,12 +1215,16 @@ pub fn resolve_api_key(app: &AppHandle, key_name: &str) -> Result<String, String
     let Some(lock) = app.try_state::<SecretsLock>() else {
         return Err("secrets vault unavailable".to_string());
     };
-    let value = read_secret_scoped(app, lock.inner(), &Scope::Workspace, key_name)
+    let why = Reason::Conversation {
+        package: OPENROUTER_PKG_ID.to_string(),
+    };
+    let value = read_secret_scoped(app, lock.inner(), &Scope::Workspace, key_name, &why)
         .ok()
         .flatten()
         .filter(|v| !v.trim().is_empty())
         .or_else(|| {
-            read_secret_scoped(app, lock.inner(), &Scope::pkg(OPENROUTER_PKG_ID), key_name)
+            let own = Scope::pkg(OPENROUTER_PKG_ID);
+            read_secret_scoped(app, lock.inner(), &own, key_name, &why)
                 .ok()
                 .flatten()
                 .filter(|v| !v.trim().is_empty())

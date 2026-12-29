@@ -90,6 +90,38 @@ pub fn parse_scoped(fqk: &str) -> Option<(Scope, String)> {
     None
 }
 
+/// Minimal glob match — supports `*` (any sequence) and `?` (one char).
+/// `[]` character classes and `**` are intentionally out of scope; the
+/// vault key namespace is flat and short.
+pub fn glob_match(glob: &str, name: &str) -> bool {
+    let gb = glob.as_bytes();
+    let nb = name.as_bytes();
+    fn rec(g: &[u8], n: &[u8]) -> bool {
+        if g.is_empty() {
+            return n.is_empty();
+        }
+        match g[0] {
+            b'*' => {
+                // Greedy: try matching zero or more chars.
+                let rest = &g[1..];
+                let mut i = 0;
+                loop {
+                    if rec(rest, &n[i..]) {
+                        return true;
+                    }
+                    if i == n.len() {
+                        return false;
+                    }
+                    i += 1;
+                }
+            }
+            b'?' => !n.is_empty() && rec(&g[1..], &n[1..]),
+            c => !n.is_empty() && n[0] == c && rec(&g[1..], &n[1..]),
+        }
+    }
+    rec(gb, nb)
+}
+
 /// `true` when `name` starts with a scope prefix, whether or not the rest
 /// classifies under [`parse_scoped`].
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))] // commands::secrets only

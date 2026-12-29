@@ -514,5 +514,8 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         access::access_audit_export,
         access::access_audit_record_local,
         access::access_audit_reseal,
+        // ── keys: the Access page ───────────────────────────────────────────
+        access::access_overview,
+        access::access_key_log,
     ]
 }
