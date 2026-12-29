@@ -53,7 +53,7 @@ use self::terminal::{TerminalInfo, Terminals};
 use super::acp_mode::{AcpSessionMode, MODE_BYPASS};
 use super::chi_exec::ChiEnv;
 use super::settings::SettingsManager;
-use super::spending::{Billing, Spending};
+use super::spending::Spending;
 use crate::access::AccessCtx;
 
 // ─── vocabulary ─────────────────────────────────────────────────────────────
@@ -367,29 +367,9 @@ struct Shared {
     terminals: Option<Arc<dyn Terminals>>,
     /// `None`: nothing here keeps track of what is spent.
     spending: Option<Arc<Spending>>,
-    /// Who pays for Claude here, as far as it was asked, and when.
-    paid_by: Mutex<Option<(Instant, Billing)>>,
 }
 
-/// How long an engine's word on who pays is good for in other conversations.
-const PAID_BY_FOR: Duration = Duration::from_secs(300);
-
 impl Shared {
-    /// Asks the engine at most once in [`PAID_BY_FOR`].
-    async fn who_pays(&self, driver: &dyn Driver, cwd: &str) -> Billing {
-        let known = *self.paid_by.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, billing)) = known.filter(|(t, _)| t.elapsed() < PAID_BY_FOR) {
-            return billing;
-        }
-        let billing = driver.billing(&self.env, cwd).await;
-        self.now_paid_by(billing);
-        billing
-    }
-
-    fn now_paid_by(&self, billing: Billing) {
-        *self.paid_by.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), billing));
-    }
-
     fn driver(&self, engine_id: &str) -> Result<Arc<dyn Driver>, HostError> {
         self.drivers.get(engine_id).cloned().ok_or_else(|| {
             HostError::new(
@@ -474,7 +454,6 @@ impl SessionHost {
                 mirror,
                 terminals: None,
                 spending: None,
-                paid_by: Mutex::default(),
             }),
             open: Default::default(),
             closing: AtomicBool::new(false),

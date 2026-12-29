@@ -127,8 +127,7 @@ impl Runtime {
             let mut live = self.live();
             live.seen.remove(&(who.to_string(), from.to_string()));
             let before = live.shares.len();
-            live.shares
-                .retain(|(w, _), s| w != who || s.from != from);
+            live.shares.retain(|(w, _), s| w != who || s.from != from);
             live.shares.len() != before
         };
         if freed {
@@ -265,13 +264,12 @@ async fn limit_of(
     })
 }
 
-async fn stand(
-    conn: &mut SqliteConnection,
-    scope: &str,
-    subject: &str,
-    month: &str,
-) -> Sql<Stand> {
-    let column = if scope == AGENT { "agent_id" } else { "principal_id" };
+async fn stand(conn: &mut SqliteConnection, scope: &str, subject: &str, month: &str) -> Sql<Stand> {
+    let column = if scope == AGENT {
+        "agent_id"
+    } else {
+        "principal_id"
+    };
     let (spent, unpriced): (i64, i64) = sqlx::query_as(&format!(
         "SELECT COALESCE(SUM(amount), 0), COUNT(*) - COUNT(amount) FROM spending_runs \
          WHERE {column} = ? AND month = ? AND billing <> 'own_sign_in'"
@@ -478,12 +476,14 @@ pub async fn handle(
     }
     let rest = async {
         let mut conn = store.pool().acquire().await?;
-        sqlx::query("DELETE FROM spending_notices WHERE principal_id = ? AND reader = ? AND id <= ?")
-            .bind(who)
-            .bind(reader.as_str())
-            .bind(batch.shown)
-            .execute(&mut *conn)
-            .await?;
+        sqlx::query(
+            "DELETE FROM spending_notices WHERE principal_id = ? AND reader = ? AND id <= ?",
+        )
+        .bind(who)
+        .bind(reader.as_str())
+        .bind(batch.shown)
+        .execute(&mut *conn)
+        .await?;
         let rows: Vec<(i64, String)> = sqlx::query_as(
             "SELECT id, notice FROM spending_notices WHERE principal_id = ? AND reader = ? \
              ORDER BY id",
@@ -528,7 +528,10 @@ async fn cost(store: &AccessStore, who: &str, c: &Cost) -> Sql<bool> {
         || ![&c.engine, &c.provider].iter().all(|s| text_ok(s, 64))
         || usage.as_ref().is_some_and(|u| u.len() > 4096)
     {
-        tracing::warn!("spending: dropped a cost that makes no sense ({})", c.engine);
+        tracing::warn!(
+            "spending: dropped a cost that makes no sense ({})",
+            c.engine
+        );
         return Ok(false);
     }
     let now = now_ms();
@@ -978,9 +981,7 @@ fn authorize(env: &Env<'_>, ctx: &AccessCtx) -> Result<(), AccessError> {
 
 fn own_account(ctx: &AccessCtx) -> Result<(), AccessError> {
     use super::Via;
-    if ctx.share.is_some()
-        || ctx.share_headers
-        || matches!(ctx.via, Via::ChildToken | Via::Relayed)
+    if ctx.share.is_some() || ctx.share_headers || matches!(ctx.via, Via::ChildToken | Via::Relayed)
     {
         return Err(AccessError::new(
             Code::Forbidden,
@@ -1091,7 +1092,11 @@ async fn set_limit(
         _ => return Err(invalid("`limit.kind` must be amount, none or default")),
     };
     let _one = store.spending().one.lock().await;
-    let mut conn = store.pool().acquire().await.map_err(AccessError::internal)?;
+    let mut conn = store
+        .pool()
+        .acquire()
+        .await
+        .map_err(AccessError::internal)?;
     let mut tx = conn
         .begin_with("BEGIN IMMEDIATE")
         .await
@@ -1222,7 +1227,11 @@ async fn answer(store: &AccessStore, ctx: &AccessCtx, args: &Value) -> Result<Va
         _ => return Err(invalid("`decision.kind` must be allow or stay")),
     };
     let _one = store.spending().one.lock().await;
-    let mut conn = store.pool().acquire().await.map_err(AccessError::internal)?;
+    let mut conn = store
+        .pool()
+        .acquire()
+        .await
+        .map_err(AccessError::internal)?;
     let mut tx = conn
         .begin_with("BEGIN IMMEDIATE")
         .await
@@ -1259,15 +1268,9 @@ async fn answer(store: &AccessStore, ctx: &AccessCtx, args: &Value) -> Result<Va
         .map_err(AccessError::internal)?;
     }
     let said = if extra.is_some() { "allowed" } else { "stays" };
-    close(
-        store,
-        &mut tx,
-        id,
-        said,
-        Some(ctx.principal_id.to_string()),
-    )
-    .await
-    .map_err(AccessError::internal)?;
+    close(store, &mut tx, id, said, Some(ctx.principal_id.to_string()))
+        .await
+        .map_err(AccessError::internal)?;
     let mut ev = Event::by("spending.answered", ctx)
         .subject_principal(who)
         .detail(json!({
@@ -1393,8 +1396,8 @@ async fn look(
     for (id, person) in ids {
         let s = stand(conn, AGENT, &id, month).await?;
         let name = agent_name(conn, &id).await?.unwrap_or_default();
-        let mut line =
-            serde_json::to_value(Line::new(id, name, s)).map_err(|e| sqlx::Error::Encode(e.into()))?;
+        let mut line = serde_json::to_value(Line::new(id, name, s))
+            .map_err(|e| sqlx::Error::Encode(e.into()))?;
         line["person_id"] = json!(person);
         agents.push(line);
     }
@@ -1486,4 +1489,4 @@ async fn look(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -22,6 +22,7 @@
 //! have no limits, so nothing waits there.
 
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -43,10 +44,13 @@ pub const PATIENCE: Duration = Duration::from_secs(8);
 /// A conversation held at a limit looks again this often: a month ends
 /// without anybody saying so.
 pub const LOOK_AGAIN: Duration = Duration::from_secs(30);
+/// How long Claude's word on who pays is good for elsewhere.
+const PAID_BY_FOR: Duration = Duration::from_secs(300);
 /// More unsent costs than this, and the oldest are dropped.
 const CAPACITY: usize = 4096;
 
-const NOT_CHECKED: &str = "Ikenga can't check the spending limit right now, so this waits. It is tried again by itself.";
+const NOT_CHECKED: &str =
+    "Ikenga can't check the spending limit right now, so this waits. It is tried again by itself.";
 
 /// Who pays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -149,7 +153,9 @@ pub enum Say {
     },
     Cost(Cost),
     /// The run is over: what it left of its share is free again.
-    Release { run: String },
+    Release {
+        run: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -175,8 +181,12 @@ pub struct Batch {
 #[serde(tag = "answer", rename_all = "snake_case")]
 pub enum Answer {
     /// `None`: no limit applies.
-    Go { budget_usd: Option<f64> },
-    Wait { message: String },
+    Go {
+        budget_usd: Option<f64>,
+    },
+    Wait {
+        message: String,
+    },
 }
 
 /// Something to show in the person's notifications.
@@ -230,6 +240,8 @@ pub struct Spending {
     waiting: Notify,
     changed: watch::Sender<u64>,
     patience: Duration,
+    /// Who pays for Claude here, as far as it was asked, and when.
+    paid_by: Mutex<Option<(Instant, Billing)>>,
 }
 
 impl Default for Spending {
@@ -255,6 +267,7 @@ impl Spending {
             waiting: Notify::new(),
             changed: watch::channel(0).0,
             patience,
+            paid_by: Mutex::default(),
         }
     }
 
@@ -332,6 +345,22 @@ impl Spending {
                 }
             }
         }
+    }
+
+    /// Who pays for Claude here: `ask`, at most once in [`PAID_BY_FOR`].
+    pub async fn who_pays(&self, ask: impl Future<Output = Billing>) -> Billing {
+        let known = *self.paid_by.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, billing)) = known.filter(|(t, _)| t.elapsed() < PAID_BY_FOR) {
+            return billing;
+        }
+        let billing = ask.await;
+        self.now_paid_by(billing);
+        billing
+    }
+
+    /// Claude said so itself.
+    pub fn now_paid_by(&self, billing: Billing) {
+        *self.paid_by.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), billing));
     }
 
     /// The next [`Cost::seq`], for a report that isn't recorded at once.
@@ -473,7 +502,11 @@ fn supersede(out: &mut VecDeque<Message>, cost: &mut Cost) {
     if let Some(i) = earlier {
         if out.iter().skip(i).all(|m| matches!(m.say, Say::Cost(_))) {
             if let Some(Message {
-                say: Say::Cost(Cost { amount: Amount::Total { before: b, .. }, .. }),
+                say:
+                    Say::Cost(Cost {
+                        amount: Amount::Total { before: b, .. },
+                        ..
+                    }),
                 ..
             }) = out.remove(i)
             {
@@ -529,7 +562,32 @@ pub fn install(spending: Arc<Spending>) {
 /// `None`: nothing here keeps track (tests, and a daemon without a data
 /// folder).
 pub fn here() -> Option<Arc<Spending>> {
+    #[cfg(test)]
+    if let Ok(spending) = IN_TEST.try_with(Clone::clone) {
+        return Some(spending);
+    }
     HERE.get().cloned()
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    /// Stands in for [`HERE`], which every test in the process would share.
+    pub(crate) static IN_TEST: Arc<Spending>;
+}
+
+tokio::task_local! {
+    static SEAT: Agent;
+}
+
+/// Run `f`, which may start a run for this seat: the run is bound to the seat
+/// only once it has started.
+pub async fn for_seat<F: Future>(seat: Agent, f: F) -> F::Output {
+    SEAT.scope(seat, f).await
+}
+
+/// The seat [`for_seat`] is starting a run for.
+pub fn seat() -> Option<Agent> {
+    SEAT.try_with(Clone::clone).ok()
 }
 
 // ─── the person's own database ──────────────────────────────────────────────

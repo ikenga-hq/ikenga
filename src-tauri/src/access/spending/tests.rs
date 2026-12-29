@@ -97,6 +97,29 @@ fn env<'a>(store: &'a AccessStore, sockets: &'a Registry, name: &str, is_admin: 
     }
 }
 
+/// The owner calls one of the commands.
+pub(crate) async fn owner(store: &AccessStore, cmd: &str, args: Value) -> Value {
+    let sockets = Registry::new();
+    let env = env(store, &sockets, "ned", false);
+    let done = dispatch(&env, &operator_ctx(store), cmd, &args).await;
+    done.unwrap_or_else(|e| panic!("{cmd}: {e:?}"))
+}
+
+/// A store, and what an engine's side asks, connected.
+pub(crate) async fn connected(db: Option<Arc<PaDb>>) -> (AccessStore, Arc<Spending>) {
+    let store = AccessStore::memory_t0().await;
+    let spending = Arc::new(Spending::default());
+    serve_here(store.clone(), spending.clone(), db, || {});
+    (store, spending)
+}
+
+/// The owner gives every person this much a month.
+pub(crate) async fn person_limit(store: &AccessStore, usd: f64) {
+    let limit = json!({ "kind": "amount", "usd": usd });
+    let args = json!({ "scope": "person", "subject_id": null, "limit": limit });
+    owner(store, "spending_set_limit", args).await;
+}
+
 fn seq() -> i64 {
     static N: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
     N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
@@ -347,8 +370,10 @@ async fn the_warning_at_80_percent_comes_once_and_then_the_request() {
     assert_eq!(b.cost(at("c", "t1", 0.79)).await.notices, vec![]);
     let near = b.cost(at("c", "t2", 0.80)).await.notices;
     assert_eq!(near.len(), 1);
-    assert!(matches!(&near[0].1, Notice::Show { title, needs_you: false, .. }
-        if title == "You've used 80% of your spending limit"));
+    assert!(
+        matches!(&near[0].1, Notice::Show { title, needs_you: false, .. }
+        if title == "You've used 80% of your spending limit")
+    );
     assert_eq!(b.overview().await["people"][0]["state"], "near");
     // Kept until it is said to have been shown.
     let batch = |shown| Batch {
@@ -373,8 +398,10 @@ async fn the_warning_at_80_percent_comes_once_and_then_the_request() {
         .unwrap()
         .notices;
     assert_eq!(asked.len(), 1);
-    assert!(matches!(&asked[0].1, Notice::Show { needs_you: true, action, .. }
-        if action["kind"] == "spending.decide" && action["limitUsd"] == 1.0));
+    assert!(
+        matches!(&asked[0].1, Notice::Show { needs_you: true, action, .. }
+        if action["kind"] == "spending.decide" && action["limitUsd"] == 1.0)
+    );
     // The desktop app has its own copies.
     let desktop = handle(&b.store, &b.who, Reader::Desktop, &batch(0))
         .await
@@ -398,11 +425,13 @@ async fn a_request_stays_open_until_it_is_answered() {
     wait(&b.reserve("a", None).await);
     assert_eq!(b.overview().await["requests"][0]["id"], id);
 
-    let allow = |usd: f64| {
-        json!({ "request_id": id, "decision": { "kind": "allow", "extra_usd": usd } })
-    };
+    let allow =
+        |usd: f64| json!({ "request_id": id, "decision": { "kind": "allow", "extra_usd": usd } });
     assert_eq!(
-        b.call("spending_answer", allow(0.0)).await.unwrap_err().code,
+        b.call("spending_answer", allow(0.0))
+            .await
+            .unwrap_err()
+            .code,
         Code::InvalidRequest
     );
     b.call("spending_answer", allow(1.0)).await.unwrap();
@@ -412,7 +441,10 @@ async fn a_request_stays_open_until_it_is_answered() {
     assert_eq!(o["people"][0]["state"], "ok");
     assert_eq!(budget(&b.reserve("a", None).await), Some(0.45));
     assert_eq!(
-        b.call("spending_answer", allow(1.0)).await.unwrap_err().code,
+        b.call("spending_answer", allow(1.0))
+            .await
+            .unwrap_err()
+            .code,
         Code::Conflict
     );
     let kinds: Vec<String> = sqlx::query_scalar(
@@ -501,8 +533,16 @@ async fn limits_are_checked_before_they_are_saved() {
     let b = Bench::new().await;
     for (scope, subject, limit) in [
         ("team", Value::Null, json!({ "kind": "none" })),
-        ("person", Value::Null, json!({ "kind": "amount", "usd": -1 })),
-        ("person", Value::Null, json!({ "kind": "amount", "usd": 1e9 })),
+        (
+            "person",
+            Value::Null,
+            json!({ "kind": "amount", "usd": -1 }),
+        ),
+        (
+            "person",
+            Value::Null,
+            json!({ "kind": "amount", "usd": 1e9 }),
+        ),
         ("person", Value::Null, json!({ "kind": "amount" })),
         ("person", json!(""), json!({ "kind": "none" })),
         ("person", json!("nobody"), json!({ "kind": "none" })),
@@ -561,10 +601,17 @@ async fn only_the_owner_can_set_a_limit_or_answer() {
     let session = || Via::Session {
         session_id: "s".into(),
     };
-    let as_ada = (env(&store, &sockets, "ada", true), ctx(ada, true, session()));
-    let as_bo = (env(&store, &sockets, "bo", false), ctx(bo, false, session()));
+    let as_ada = (
+        env(&store, &sockets, "ada", true),
+        ctx(ada, true, session()),
+    );
+    let as_bo = (
+        env(&store, &sockets, "bo", false),
+        ctx(bo, false, session()),
+    );
 
-    let set = json!({ "scope": "person", "subject_id": null, "limit": { "kind": "amount", "usd": 1.0 } });
+    let set =
+        json!({ "scope": "person", "subject_id": null, "limit": { "kind": "amount", "usd": 1.0 } });
     let refused = dispatch(&as_bo.0, &as_bo.1, "spending_set_limit", &set)
         .await
         .unwrap_err();
@@ -626,24 +673,22 @@ async fn only_the_owner_can_set_a_limit_or_answer() {
     assert_eq!(all["requests"][0]["subject_name"], "bo");
 
     // The owner hears about both, by name.
-    let titles: Vec<String> = handle(
-        &store,
-        &ada.to_string(),
-        Reader::Server,
-        &messages(vec![]),
-    )
-    .await
-    .unwrap()
-    .notices
-    .into_iter()
-    .filter_map(|(_, n)| match n {
-        Notice::Show { title, .. } => Some(title),
-        _ => None,
-    })
-    .collect();
+    let titles: Vec<String> = handle(&store, &ada.to_string(), Reader::Server, &messages(vec![]))
+        .await
+        .unwrap()
+        .notices
+        .into_iter()
+        .filter_map(|(_, n)| match n {
+            Notice::Show { title, .. } => Some(title),
+            _ => None,
+        })
+        .collect();
     assert_eq!(
         titles,
-        ["bo has reached the spending limit", "bo reached the spending limit"]
+        [
+            "bo has reached the spending limit",
+            "bo reached the spending limit"
+        ]
     );
 
     let answer = json!({

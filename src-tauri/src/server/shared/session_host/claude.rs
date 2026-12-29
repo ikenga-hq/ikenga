@@ -15,7 +15,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use futures_util::future::BoxFuture;
 use serde_json::{json, Map, Value};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, watch};
 
 use super::driver::{
@@ -652,15 +652,8 @@ impl Driver for ClaudeDriver {
         "anthropic".into()
     }
 
-    /// Claude's own word for how it is signed in. No key or token is in it.
     fn billing<'a>(&'a self, env: &'a ChiEnv, cwd: &'a str) -> BoxFuture<'a, Billing> {
-        Box::pin(async move {
-            let asked = tokio::time::timeout(Duration::from_secs(10), auth_status(env, cwd));
-            match asked.await {
-                Ok(Ok(status)) => billing_of(&status),
-                _ => Billing::Unknown,
-            }
-        })
+        Box::pin(chi_exec::claude_billing(env, cwd))
     }
 
     fn start<'a>(
@@ -799,40 +792,6 @@ impl Driver for ClaudeDriver {
             });
             found.await.map_err(|e| format!("read the transcript: {e}"))
         })
-    }
-}
-
-async fn auth_status(env: &ChiEnv, cwd: &str) -> Result<Value, String> {
-    chi_exec::guard_identity()?;
-    let launch = chi_exec::resolve_engine("claude", &env.reporting_resolver(), cwd).await?;
-    let args = ["auth", "status", "--json"].map(str::to_string);
-    let cmd = chi_exec::engine_command(&launch, &args, cwd, true);
-    let opts = PipedOpts {
-        kill_on_drop: true,
-        ..ENGINE_PIPED_OPTS
-    };
-    let (_child, stdin, stdout, stderr) = chi_exec::spawn_engine_child_with(cmd, opts)?;
-    drop((stdin, stderr));
-    let mut said = String::new();
-    let mut stdout = stdout.take(64 * 1024);
-    stdout
-        .read_to_string(&mut said)
-        .await
-        .map_err(|e| e.to_string())?;
-    serde_json::from_str(&said).map_err(|e| e.to_string())
-}
-
-fn billing_of(status: &Value) -> Billing {
-    let text = |k: &str| status[k].as_str().unwrap_or_default();
-    match text("authMethod") {
-        _ if status["apiKeySource"].is_string() => Billing::Key,
-        "claude.ai" | "oauth_token"
-            if text("apiProvider") == "firstParty" && !claude_goes_elsewhere() =>
-        {
-            Billing::OwnSignIn
-        }
-        "api_key" | "api_key_helper" => Billing::Key,
-        _ => Billing::Unknown,
     }
 }
 

@@ -1187,7 +1187,8 @@ impl Session {
         };
         // A person's own sign-in is in no limit. Only asked if that matters.
         if self.billing.is_none() && spending.limited() != Some(false) {
-            let billing = self.shared.who_pays(&*self.driver, &self.row.cwd).await;
+            let ask = self.driver.billing(&self.shared.env, &self.row.cwd);
+            let billing = spending.who_pays(ask).await;
             self.billing = Some(billing).filter(|b| *b != Billing::Unknown);
         }
         if self.billing == Some(Billing::OwnSignIn) {
@@ -1221,8 +1222,8 @@ impl Session {
     /// that was let through because the person's own sign-in would.
     async fn paid_by(&mut self, billing: Billing) {
         let before = self.billing.replace(billing);
-        if self.driver.has_budget() {
-            self.shared.now_paid_by(billing);
+        if let Some(spending) = &self.shared.spending {
+            spending.now_paid_by(billing);
         }
         if before == Some(billing) {
             return;

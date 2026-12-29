@@ -31,7 +31,13 @@ pub async fn spending_overview(
     daemon: Daemon<'_>,
     month: Option<String>,
 ) -> Result<Value, String> {
-    proxy(&app, &daemon, "spending_overview", json!({ "month": month })).await
+    proxy(
+        &app,
+        &daemon,
+        "spending_overview",
+        json!({ "month": month }),
+    )
+    .await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -125,7 +131,9 @@ pub fn carry(app: &AppHandle) {
                         tokio::time::sleep(Duration::from_secs(2)).await;
                     }
                 }
-                Err(e) if e.starts_with("store_unavailable") && spending.limited() != Some(true) => {
+                Err(e)
+                    if e.starts_with("store_unavailable") && spending.limited() != Some(true) =>
+                {
                     spending.nothing_kept();
                 }
                 Err(e) => {
