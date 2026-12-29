@@ -23,7 +23,7 @@ use serde_json::Value;
 use super::event::ChatEvent;
 use super::stream_parser::dispatch_envelope;
 
-/// Lightweight summary used by `claude_list_sessions`. Cheap to build —
+/// Lightweight summary used by `chi_list`. Cheap to build —
 /// reads only what's needed.
 #[derive(Debug, Clone)]
 pub struct SessionSummary {

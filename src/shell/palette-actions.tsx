@@ -13,6 +13,7 @@ import {
 	FileText,
 	FolderOpen,
 	Globe,
+	History,
 	Keyboard,
 	LayoutGrid,
 	type LucideIcon,
@@ -326,6 +327,16 @@ export function usePaletteActions({
 			label: 'Attach a Chrome profile or tab…',
 			Icon: Globe,
 			run: attachChrome,
+		});
+	}
+	// The owner's alone, as Replay is.
+	if (!share) {
+		hits.push({
+			id: 'page:past-sessions',
+			label: 'Past sessions',
+			also: 'history earlier old claude resume replay',
+			Icon: History,
+			...page('/past-sessions'),
 		});
 	}
 	hits.push({
