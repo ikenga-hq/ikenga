@@ -19,12 +19,14 @@
 //!   [`sent`] for a command;
 //! * [`child`] — a T1 principal child's audit outbox, which the broker (the
 //!   chain's one writer) drains: the daemon's held-hook asks end inside a
-//!   child.
+//!   child;
+//! * [`keys`] — which saved key was given out, saved or removed.
 
 pub mod absorb;
 pub mod chain;
 pub mod child;
 pub mod export;
+pub mod keys;
 pub mod list;
 pub mod reseal;
 pub mod sent;
@@ -172,6 +174,10 @@ const KINDS: &[(&str, Category, bool)] = &[
     ("changes.unstaged", Category::Access, false),
     ("changes.reverted", Category::Access, false),
     ("changes.put_back", Category::Access, false),
+    // A saved key was given out, saved or removed (its name, never a value).
+    ("key.used", Category::Access, false),
+    ("key.saved", Category::Access, false),
+    ("key.removed", Category::Access, false),
     // spending
     ("spending.limit_changed", Category::Access, false),
     ("spending.answered", Category::Access, false),

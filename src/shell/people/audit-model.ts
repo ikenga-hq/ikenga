@@ -44,8 +44,16 @@ export const AUDIT_CATEGORIES: ReadonlyArray<{ id: AuditCategory; label: string 
 	{ id: 'dispatch', label: 'Messages, runs and actions' },
 	{ id: 'people', label: 'People, roles and links' },
 	{ id: 'pairing', label: 'Devices' },
-	{ id: 'access', label: 'Sign-ins, locks and files' },
+	{ id: 'access', label: 'Sign-ins, locks, keys and files' },
 ];
+
+/** What "What happened" offers: the categories, and keys on their own. */
+export const LOG_KINDS: ReadonlyArray<{ id: AuditCategory | 'keys'; label: string }> = [
+	...AUDIT_CATEGORIES,
+	{ id: 'keys', label: 'Saved keys only' },
+];
+
+const isKeyEntry = (row: AuditRow) => row.kind.startsWith('key.');
 
 /** The filters over the loaded entries. */
 export interface LogFilter {
@@ -53,7 +61,7 @@ export interface LogFilter {
 	who: string;
 	/** A device id, or `all`. */
 	device: string;
-	kind: AuditCategory | 'all';
+	kind: AuditCategory | 'keys' | 'all';
 	q: string;
 }
 
@@ -71,7 +79,9 @@ export function matches(row: AuditRow, f: LogFilter): boolean {
 	if (f.device !== 'all' && row.deviceId !== f.device && row.subjectDeviceId !== f.device) {
 		return false;
 	}
-	if (f.kind !== 'all' && row.category !== f.kind) return false;
+	if (f.kind === 'keys' ? !isKeyEntry(row) : f.kind !== 'all' && row.category !== f.kind) {
+		return false;
+	}
 	const q = f.q.trim().toLowerCase();
 	if (!q) return true;
 	const said = inWords(row);
@@ -187,7 +197,8 @@ export function exportFilter(base: AuditFilter, f: LogFilter): AuditFilter {
 	const out: AuditFilter = { ...base };
 	if (f.who !== 'all') out.who = f.who;
 	if (f.device !== 'all') out.device = f.device;
-	if (f.kind !== 'all') out.category = f.kind;
+	if (f.kind === 'keys') out.kind = 'key.*';
+	else if (f.kind !== 'all') out.category = f.kind;
 	if (f.q.trim()) out.q = f.q.trim();
 	return out;
 }

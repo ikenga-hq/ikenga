@@ -1,4 +1,4 @@
-// Settings, end to end against the mocked host: seventeen pages in four groups,
+// Settings, end to end against the mocked host: eighteen pages in four groups,
 // old addresses, search that leads to a control, and the pages that change
 // something: permissions, services, keys, layout and notifications.
 
@@ -239,6 +239,14 @@ const HOST: MockResponses = {
 		last_activity_unix_ms: null,
 	},
 	secrets_list_keys: ['STRIPE_SECRET_KEY'],
+	access_overview: {
+		keys: [{ name: 'STRIPE_SECRET_KEY', scope: 'none', scopeId: null }],
+		locked: false,
+		packages: [],
+		unread: [],
+		agents: [{ name: 'lead', projects: 1 }],
+	},
+	access_key_log: { rows: [], nextBefore: null, last: [] },
 	secrets_list_keys_scoped: ['STRIPE_SECRET_KEY'],
 	secrets_index_names: ['STRIPE_SECRET_KEY'],
 	secrets_default_names: [],
@@ -305,7 +313,7 @@ const calls = async (page: Page, cmd: string) =>
 const nav = (page: Page) => page.getByRole('navigation', { name: 'Settings sections' });
 const setting = (page: Page, anchor: string) => page.locator(`[data-setting="${anchor}"]`);
 
-test('seventeen pages in four groups, each with its own page', async ({ page }) => {
+test('eighteen pages in four groups, each with its own page', async ({ page }) => {
 	const errors = await boot(page);
 	await open(page, '/settings');
 	await expect(nav(page).getByRole('heading')).toHaveText([
@@ -314,7 +322,7 @@ test('seventeen pages in four groups, each with its own page', async ({ page }) 
 		'Connections',
 		'Ikenga',
 	]);
-	await expect(nav(page).getByRole('button')).toHaveCount(17);
+	await expect(nav(page).getByRole('button')).toHaveCount(18);
 	for (const section of SETTINGS_SECTIONS) {
 		await nav(page).getByRole('button', { name: section.label, exact: true }).click();
 		await expect(nav(page).locator('[aria-current="page"]')).toHaveText(section.label);
@@ -850,4 +858,146 @@ test('spending: nothing runs off the side at phone width', async ({ page }, test
 		.locator('[data-spending]')
 		.evaluate((el) => el.scrollWidth - el.clientWidth);
 	expect(wide).toBeLessThanOrEqual(0);
+});
+
+/** Made-up names: keys in three places, packages that ask in every way. */
+const KEYS = {
+	github: { name: 'GITHUB_TOKEN', scope: 'workspace', scopeId: null },
+	resend: { name: 'RESEND_API_KEY', scope: 'workspace', scopeId: null },
+	resendMail: { name: 'RESEND_API_KEY', scope: 'package', scopeId: 'com.e2e.mail' },
+	router: { name: 'OPENROUTER_API_KEY', scope: 'workspace', scopeId: null },
+};
+const keyEntry = (
+	seq: number,
+	minutes: number,
+	target: string,
+	detail: object,
+	kind = 'key.used'
+) => ({
+	seq,
+	atMs: NOW - minutes * 60_000,
+	kind,
+	category: 'access',
+	via: 'operator',
+	target,
+	detail: { scope: 'workspace', ...detail },
+});
+const ACCESS = {
+	access_overview: {
+		keys: Object.values(KEYS),
+		locked: false,
+		packages: [
+			{
+				id: 'com.e2e.mail',
+				name: 'Mail',
+				projectId: null,
+				asks: [{ key: 'RESEND_API_KEY', way: 'call', state: 'can', from: KEYS.resendMail }],
+				mentions: [],
+			},
+			{
+				id: 'com.e2e.pay',
+				name: 'Payments',
+				projectId: null,
+				asks: [{ key: 'STRIPE_SECRET_KEY', way: 'page', state: 'missing', from: null }],
+				mentions: [],
+			},
+			{
+				id: 'com.e2e.board',
+				name: 'Issue board',
+				projectId: null,
+				asks: [{ key: 'GITHUB_TOKEN', way: 'start', state: 'untrusted', from: null }],
+				mentions: [],
+			},
+			{ id: 'com.e2e.clock', name: 'Clock', projectId: null, asks: [], mentions: [] },
+		],
+		unread: [],
+		agents: [
+			{ name: 'lead', projects: 2 },
+			{ name: 'nightly', projects: 1 },
+		],
+	},
+	access_key_log: {
+		rows: [
+			keyEntry(9, 5, 'RESEND_API_KEY', {
+				scope: 'package',
+				scopeId: 'com.e2e.mail',
+				how: 'call',
+				package: 'com.e2e.mail',
+				site: 'api.example.com',
+			}),
+			keyEntry(8, 90, 'GITHUB_TOKEN', { how: 'program' }),
+			keyEntry(7, 60 * 26, 'OPENROUTER_API_KEY', { by: 'person' }, 'key.saved'),
+		],
+		nextBefore: null,
+		last: [
+			{
+				key: 'RESEND_API_KEY',
+				scope: 'package',
+				scopeId: 'com.e2e.mail',
+				package: 'com.e2e.mail',
+				atMs: NOW - 5 * 60_000,
+			},
+			{
+				key: 'GITHUB_TOKEN',
+				scope: 'workspace',
+				scopeId: null,
+				package: null,
+				atMs: NOW - 90 * 60_000,
+			},
+		],
+	},
+} as MockResponses;
+
+test('access: a square says why, and Escape goes back to it', async ({ page }, testInfo) => {
+	const errors = await boot(page, ACCESS);
+	await open(page, '/settings/access');
+	const grid = page.getByRole('grid', { name: 'Who can use what' });
+	await expect(grid).toBeVisible();
+	await page.screenshot({ path: shotPath(testInfo, 'access-desktop.png') });
+
+	const first = grid.getByRole('button', { name: /^You, GitHub/ });
+	await first.focus();
+	await page.keyboard.press('ArrowDown');
+	await expect(grid.getByRole('button', { name: /^@lead, GitHub/ })).toBeFocused();
+	await page.screenshot({ path: shotPath(testInfo, 'access-grid-desktop.png') });
+
+	const square = grid.getByRole('button', { name: 'Mail, Resend: Can use' });
+	await square.focus();
+	await page.keyboard.press('Enter');
+	const panel = page.getByRole('dialog', { name: 'Mail and Resend' });
+	await expect(panel).toContainText('Last used by this package');
+	await page.screenshot({ path: shotPath(testInfo, 'access-panel-desktop.png') });
+	await page.keyboard.press('Escape');
+	await expect(panel).toHaveCount(0);
+	await expect(square).toBeFocused();
+
+	const log = setting(page, 'access-log');
+	await log.scrollIntoViewIfNeeded();
+	await expect(log).toContainText('Added RESEND_API_KEY to a request to api.example.com');
+	await page.screenshot({ path: shotPath(testInfo, 'access-log-desktop.png') });
+	expect(errors).toEqual([]);
+});
+
+test('access: at phone width it is a list by service, and nothing runs off the side', async ({
+	page,
+}, testInfo) => {
+	await boot(page, ACCESS);
+	await open(page, '/settings/access');
+	await expect(page.getByRole('grid', { name: 'Who can use what' })).toBeVisible();
+	await page.setViewportSize({ width: 390, height: 844 });
+	const list = page.getByTestId('access-by-service');
+	await expect(list).toBeVisible();
+	await expect(page.getByRole('grid', { name: 'Who can use what' })).toHaveCount(0);
+	await page.screenshot({ path: shotPath(testInfo, 'access-phone.png') });
+	await setting(page, 'access-grid').scrollIntoViewIfNeeded();
+	await list.getByRole('region', { name: 'Stripe' }).scrollIntoViewIfNeeded();
+	await page.screenshot({ path: shotPath(testInfo, 'access-phone-list.png') });
+	for (const anchor of ['access-services', 'access-grid', 'access-log']) {
+		const wide = await setting(page, anchor).evaluate((el) => el.scrollWidth - el.clientWidth);
+		expect(wide, anchor).toBeLessThanOrEqual(0);
+	}
+	await list.getByRole('button', { name: /Payments/ }).click();
+	const panel = page.getByRole('dialog', { name: 'Payments and Stripe' });
+	await expect(panel).toContainText('No key is saved where Ikenga looks for it.');
+	await page.screenshot({ path: shotPath(testInfo, 'access-phone-panel.png') });
 });

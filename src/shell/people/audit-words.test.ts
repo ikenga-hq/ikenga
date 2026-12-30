@@ -241,6 +241,48 @@ describe('the words of the audit log', () => {
 		).toEqual({ what: 'Sent a message to a terminal', about: undefined });
 	});
 
+	it('says how a saved key was given out, and to which package', () => {
+		const key = (kind: string, detail: Record<string, unknown>, target = 'RESEND_API_KEY') =>
+			inWords(row({ kind, via: 'operator', target, detail }));
+		const pkg = 'com.example.mail';
+		expect(key('key.used', { how: 'call', package: pkg, site: 'api.example.com' })).toEqual({
+			what: 'Added RESEND_API_KEY to a request to api.example.com',
+			about: pkg,
+		});
+		expect(key('key.used', { how: 'start', package: pkg })).toEqual({
+			what: 'Gave RESEND_API_KEY to a package when it started',
+			about: pkg,
+		});
+		// Which agent it was isn't known, so it isn't said.
+		expect(key('key.used', { how: 'program' }).what).toBe(
+			'Gave RESEND_API_KEY to a program that asked for it'
+		);
+		expect(key('key.used', { how: 'backup', count: 1 }, 'backup').what).toBe(
+			'Put 1 saved key in a backup'
+		);
+		expect(key('key.saved', { how: 'app' }).what).toBe('Saved RESEND_API_KEY');
+		expect(key('key.saved', { how: 'restore', count: 3 }, 'backup').what).toBe(
+			'Brought back 3 saved keys from a backup'
+		);
+		expect(key('key.removed', { how: 'program' }).what).toBe(
+			'Removed RESEND_API_KEY, as a program asked'
+		);
+	});
+
+	it('has words for every way Rust can say a key was used or changed', () => {
+		const rs = readFileSync('src-tauri/src/access/audit/keys.rs', 'utf8');
+		const ways = (name: string) => {
+			const from = rs.indexOf(`const ${name}`);
+			return [...rs.slice(from, rs.indexOf('];', from)).matchAll(/"([a-z]+)"/g)].map((m) => m[1]);
+		};
+		const used = ways('USED_HOW');
+		expect(used.length).toBeGreaterThan(5);
+		const said = used.map((how) => say('key.used', { target: 'K', detail: { how } }));
+		expect(new Set(said).size).toBe(used.length);
+		expect(said).not.toContain('Used K');
+		expect(ways('CHANGED_HOW')).toEqual(['app', 'program', 'restore']);
+	});
+
 	it('says that a change to a sending key failed', () => {
 		const keys = (action: string, result: string) =>
 			say('sender.vault_changed', { detail: { action, result, group: 'buffer' } });

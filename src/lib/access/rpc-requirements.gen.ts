@@ -20,6 +20,7 @@ export const RPC_REQUIREMENTS: Readonly<Record<string, ArmRequirement>> = {
 	access_file_links_list: { caps: [], class: 'access' },
 	access_invite_issue: { caps: [], class: 'access' },
 	access_invite_revoke: { caps: [], class: 'access' },
+	access_key_log: { caps: [], class: 'access' },
 	access_member_remove: { caps: [], class: 'access' },
 	access_member_restore: { caps: [], class: 'access' },
 	access_member_set_role: { caps: [], class: 'access' },

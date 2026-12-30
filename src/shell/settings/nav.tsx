@@ -1,4 +1,4 @@
-// The settings pages: seventeen of them, in four sidebar groups. This list is
+// The settings pages: eighteen of them, in four sidebar groups. This list is
 // the one source for the sidebar, the page headers and settings search, so a
 // page or a setting that isn't here can't be found, and `anchor` ties every
 // search result to a control on the page (`e2e/settings.spec.ts` opens each).
@@ -8,6 +8,7 @@ import {
 	Bot,
 	Database,
 	FolderKanban,
+	Grid3x3,
 	Info,
 	Keyboard,
 	KeyRound,
@@ -40,6 +41,7 @@ export type SettingsSectionId =
 	| 'terminal'
 	| 'services'
 	| 'secrets'
+	| 'access'
 	| 'devices'
 	| 'people'
 	| 'projects'
@@ -336,6 +338,25 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 		],
 	},
 	{
+		id: 'access',
+		label: 'Access',
+		Icon: Grid3x3,
+		description: 'What your agents and packages can use, and when they last did.',
+		fields: [
+			row('Services and AI accounts', 'access-services', {
+				help: 'Which keys are saved, and what can use them',
+				keywords: 'access keys tokens github claude openai openrouter',
+			}),
+			row('Who can use what', 'access-grid', {
+				help: 'Your agents and packages, against each service',
+				keywords: 'access grid matrix permissions agents packages services',
+			}),
+			row('When keys were used', 'access-log', {
+				keywords: 'key log history last used saved removed',
+			}),
+		],
+	},
+	{
 		id: 'devices',
 		label: 'Phone and other devices',
 		Icon: Smartphone,
@@ -393,7 +414,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 				field: 'workspace.explorerSections',
 				label: 'In the Project sidebar',
 				help: 'Show, hide and reorder its sections',
-				keywords: 'explorer sections files sessions artifacts to-dos scratchpads automations equipment ngwa views',
+				keywords:
+					'explorer sections files sessions artifacts to-dos scratchpads automations equipment ngwa views',
 			},
 			{
 				field: 'workspace.artifact.defaultSink',
@@ -482,7 +504,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
 }> = [
 	{ label: 'You', ids: ['profile', 'appearance', 'actions', 'notifications'] },
 	{ label: 'Agents', ids: ['engines', 'spending', 'permissions', 'terminal'] },
-	{ label: 'Connections', ids: ['services', 'secrets', 'devices', 'people'] },
+	{ label: 'Connections', ids: ['services', 'secrets', 'access', 'devices', 'people'] },
 	{ label: 'Ikenga', ids: ['projects', 'layout', 'audit', 'storage', 'about'] },
 ];
 

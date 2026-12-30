@@ -18,6 +18,8 @@ use std::path::PathBuf;
 
 use tauri::{AppHandle, Manager, Runtime};
 
+use super::key_log;
+use crate::access::audit::keys;
 use crate::server::shared::supabase_config as shared;
 pub use crate::server::shared::supabase_config::SupabaseConfig;
 
@@ -39,10 +41,18 @@ pub async fn supabase_config_set(
     anon_key: String,
     service_role_key: Option<String>,
 ) -> Result<(), String> {
-    shared::set(&data_dir(&app)?, url, anon_key, service_role_key)
+    shared::set(&data_dir(&app)?, url, anon_key, service_role_key)?;
+    key_log::supabase_changed(&app, keys::SAVED);
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn supabase_config_clear(app: AppHandle) -> Result<(), String> {
-    shared::clear(&data_dir(&app)?)
+    let dir = data_dir(&app)?;
+    let was_there = !matches!(shared::get(&dir), Ok(None));
+    shared::clear(&dir)?;
+    if was_there {
+        key_log::supabase_changed(&app, keys::REMOVED);
+    }
+    Ok(())
 }

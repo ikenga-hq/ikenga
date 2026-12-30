@@ -21,8 +21,8 @@ afterEach(() => {
 });
 
 describe('the settings pages', () => {
-	it('are seventeen, each in exactly one of four groups', () => {
-		expect(SETTINGS_SECTIONS).toHaveLength(17);
+	it('are eighteen, each in exactly one of four groups', () => {
+		expect(SETTINGS_SECTIONS).toHaveLength(18);
 		expect(SETTINGS_NAV_GROUPS.map((g) => g.label)).toEqual([
 			'You',
 			'Agents',
@@ -31,7 +31,7 @@ describe('the settings pages', () => {
 		]);
 		const listed = SETTINGS_NAV_GROUPS.flatMap((g) => g.ids);
 		expect([...listed].sort()).toEqual(SETTINGS_SECTIONS.map((s) => s.id).sort());
-		expect(new Set(listed).size).toBe(17);
+		expect(new Set(listed).size).toBe(18);
 	});
 
 	it('each have a setting to find, and every setting names its control', () => {

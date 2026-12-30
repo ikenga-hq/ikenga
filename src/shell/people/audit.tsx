@@ -27,7 +27,6 @@ import { PageAction } from '@/shell/settings/header';
 import { Choice, SELECT, SettingsBody, SettingsCard } from '@/shell/settings/section';
 
 import {
-	AUDIT_CATEGORIES,
 	type AuditPage,
 	type AuditRow,
 	auditReadReason,
@@ -37,6 +36,7 @@ import {
 	exportFileName,
 	exportFilter,
 	isFiltered,
+	LOG_KINDS,
 	type LogFilter,
 	matches,
 	NO_FILTER,
@@ -416,7 +416,7 @@ function Filters({
 					label="What happened"
 					all="Everything"
 					value={filter.kind}
-					options={AUDIT_CATEGORIES}
+					options={LOG_KINDS}
 					onPick={(id) => onFilter({ ...filter, kind: id as LogFilter['kind'] })}
 				/>
 				<div className="sm:ml-auto">
@@ -659,8 +659,15 @@ function Gaps() {
 				</li>
 				<li>What agents do by themselves, and what they are allowed to do without asking.</li>
 				<li>
-					Your own changes to files, commits and packages, most settings and saved secrets, and
-					closing terminals.
+					Which agent asked for a saved key. An entry says that a program on this computer did, at
+					most once every 10 minutes for each key.
+				</li>
+				<li>
+					Saved keys used, saved or removed in a browser or on a server, and keys that programs read
+					by themselves. Only the desktop app records keys.
+				</li>
+				<li>
+					Your own changes to files, commits and packages, most settings, and closing terminals.
 				</li>
 			</ul>
 			<p className="m-0 max-w-[80ch] pt-2">

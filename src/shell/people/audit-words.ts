@@ -207,6 +207,47 @@ function sent(r: AuditRow): Said {
 	return { what, about: named ? r.target?.split(' · ')[1] : undefined };
 }
 
+const keyName = (r: AuditRow) => r.target ?? 'a key';
+const savedKeys = (r: AuditRow) => {
+	const n = num(r, 'count');
+	return n === null ? 'saved keys' : `${n} saved ${n === 1 ? 'key' : 'keys'}`;
+};
+
+/** How a key was given out. The package is under it, by its id: this page
+ *  doesn't know the names of packages. */
+function keyUsed(r: AuditRow): Said {
+	const key = keyName(r);
+	const about = text(r, 'package') ?? undefined;
+	const site = text(r, 'site');
+	switch (text(r, 'how')) {
+		case 'call':
+			return { what: `Added ${key} to a request${site ? ` to ${site}` : ''}`, about };
+		case 'page':
+			return { what: `Gave ${key} to a package’s page`, about };
+		case 'start':
+			return { what: `Gave ${key} to a package when it started`, about };
+		case 'conversation':
+			return { what: `Used ${key} for a conversation`, about };
+		case 'program':
+			return { what: `Gave ${key} to a program that asked for it` };
+		case 'app':
+			return { what: `Used ${key} in Ikenga’s own window` };
+		case 'backup':
+			return { what: `Put ${savedKeys(r)} in a backup` };
+		default:
+			return { what: `Used ${key}`, about };
+	}
+}
+
+function keyChanged(r: AuditRow, verb: 'Saved' | 'Removed'): Said {
+	if (text(r, 'how') === 'restore') return { what: `Brought back ${savedKeys(r)} from a backup` };
+	const by = text(r, 'how') === 'program' ? ', as a program asked' : '';
+	return {
+		what: `${verb} ${keyName(r)}${by}`,
+		about: text(r, 'scope') === 'package' ? (text(r, 'scope_id') ?? undefined) : undefined,
+	};
+}
+
 const at = (r: AuditRow, key: string) => {
 	const n = num(r, key);
 	return n === null ? '' : ` at entry ${n}`;
@@ -343,6 +384,9 @@ const WORDS: Readonly<Record<string, Say>> = {
 	'app.unlocked': () => 'Unlocked Ikenga',
 	'vault.locked': () => 'Locked the secrets',
 	'vault.unlocked': () => 'Unlocked the secrets',
+	'key.used': keyUsed,
+	'key.saved': (r) => keyChanged(r, 'Saved'),
+	'key.removed': (r) => keyChanged(r, 'Removed'),
 	'store.created': () => 'This log started',
 	'audit.verified': (r) =>
 		r.detail?.ok === false

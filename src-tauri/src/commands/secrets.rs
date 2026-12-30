@@ -33,6 +33,8 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, Runtime, State};
 use zeroize::Zeroizing;
 
+use super::key_log;
+use crate::access::audit::keys::{self, By, Reason};
 use crate::secrets::{
     index::{validate_key, validate_legacy_name, validate_scope_id, SecretIndex, INDEX_FILENAME},
     EncryptedStore, KeyringStore, LockState, SecretsStore, SharedSecretStore,
@@ -174,12 +176,30 @@ where
     f(store.as_ref())
 }
 
+/// A save or a removal, for the log: [`keys::SAVED`] or [`keys::REMOVED`],
+/// the full name, and who asked.
+struct Change {
+    kind: &'static str,
+    name: String,
+    by: By,
+}
+
+/// Writes a save or a removal of a single key to the log. `change` is `None`
+/// when there was nothing to remove.
 fn finish_mutation<R: Runtime>(
     app: &AppHandle<R>,
     state: &SharedSecretStoreSlot,
     unlock: &UnlockState,
     result: Result<(), StoreError>,
+    change: Option<Change>,
 ) -> Result<(), String> {
+    let done = match &result {
+        Ok(()) => true,
+        Err(error) => error.is_committed(),
+    };
+    if let Some(c) = change.filter(|_| done) {
+        key_log::changed(app, c.kind, &c.name, c.by);
+    }
     match result {
         Ok(()) => dump_to_runtime_file_locked(app, state, unlock).map(|_| ()),
         Err(error) if error.is_committed() => {
@@ -193,7 +213,7 @@ fn finish_mutation<R: Runtime>(
     }
 }
 
-pub use crate::secrets::scope::{checked_vault_key, parse_scoped, vault_key, Scope};
+pub use crate::secrets::scope::{checked_vault_key, glob_match, parse_scoped, vault_key, Scope};
 use crate::secrets::scope::{
     existing_scoped_name, has_scope_prefix, validate_existing_bare_name, validate_existing_scope,
 };
@@ -214,11 +234,15 @@ pub async fn secrets_get(
     let state = lock.store.clone();
     let unlock = lock.unlock.clone();
     tokio::task::spawn_blocking(move || {
-        with_store(&app, &state, unlock.as_ref(), |store| store.get(&key))
+        let lock = SecretsLock {
+            store: state,
+            unlock,
+            data_dir: Arc::new(Mutex::new(None)),
+        };
+        read_secret(&app, &lock, &key, &Reason::App)
     })
     .await
     .map_err(|error| format!("join: {error}"))?
-    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -238,7 +262,12 @@ pub async fn secrets_set(
         let result = with_store(&app, &state, unlock.as_ref(), |store| {
             store.set(&key, &value)
         });
-        finish_mutation(&app_for_dump, &state, unlock.as_ref(), result)
+        let change = Change {
+            kind: keys::SAVED,
+            name: key,
+            by: By::App,
+        };
+        finish_mutation(&app_for_dump, &state, unlock.as_ref(), result, Some(change))
     })
     .await
     .map_err(|error| format!("join: {error}"))?
@@ -259,8 +288,8 @@ pub async fn secrets_delete(
     let unlock = lock.unlock.clone();
     let app_for_dump = app.clone();
     tokio::task::spawn_blocking(move || {
-        let result = with_store(&app, &state, unlock.as_ref(), |store| store.delete(&key));
-        finish_mutation(&app_for_dump, &state, unlock.as_ref(), result)
+        let (result, change) = remove(&app, &state, unlock.as_ref(), key, By::App);
+        finish_mutation(&app_for_dump, &state, unlock.as_ref(), result, change)
     })
     .await
     .map_err(|error| format!("join: {error}"))?
@@ -576,19 +605,24 @@ pub async fn secrets_lock_state(
     Ok(lock.state())
 }
 
-#[allow(dead_code)]
+/// Read a secret by its bare name. `why` goes in the log, as for every read.
 pub fn read_secret(
     app: &AppHandle,
     lock: &SecretsLock,
     key: &str,
+    why: &Reason,
 ) -> Result<Option<String>, String> {
     if key.as_bytes() == MANIFEST_KEY || key.as_bytes() == MANIFEST_V2_KEY {
         return Ok(None);
     }
-    with_store(app, &lock.store, lock.unlock.as_ref(), |store| {
+    let value = with_store(app, &lock.store, lock.unlock.as_ref(), |store| {
         store.get(key)
     })
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+    if value.as_ref().is_some_and(|v| !v.is_empty()) {
+        key_log::used(app, key, why);
+    }
+    Ok(value)
 }
 
 pub fn resolve_settings_secret_env(
@@ -600,6 +634,9 @@ pub fn resolve_settings_secret_env(
         return Vec::new();
     };
     let scope = Scope::pkg(pkg_id);
+    let why = Reason::Start {
+        package: pkg_id.to_string(),
+    };
     let mut out = Vec::new();
     for field in settings_fields {
         if field.field_type != "secret" {
@@ -611,7 +648,7 @@ pub fn resolve_settings_secret_env(
         if env_name.is_empty() {
             continue;
         }
-        match read_secret_scoped(app, lock.inner(), &scope, env_name) {
+        match read_secret_scoped(app, lock.inner(), &scope, env_name, &why) {
             Ok(Some(value)) => out.push((env_name.to_string(), value)),
             Ok(None) => {}
             Err(e) => log::warn!(
@@ -629,11 +666,15 @@ pub fn resolve_settings_secret_env(
 ///   2. The literal `key` — legacy unscoped value, deprecation-warned on
 ///      first hit per process.
 /// Returns `None` only when neither exists.
+///
+/// `why` says who or what the key is for. A key that is found goes in the log
+/// under the name it was found by, with `why`, never with its value.
 pub fn read_secret_scoped(
     app: &AppHandle,
     lock: &SecretsLock,
     scope: &Scope,
     key: &str,
+    why: &Reason,
 ) -> Result<Option<String>, String> {
     if key.as_bytes() == MANIFEST_KEY || key.as_bytes() == MANIFEST_V2_KEY {
         return Ok(None);
@@ -644,9 +685,9 @@ pub fn read_secret_scoped(
     // The legacy unscoped fallback only for a name the bare commands can
     // address, so it never reads another scope's entry.
     let bare_fallback = validate_existing_bare_name(key).is_ok();
-    with_store(app, &lock.store, lock.unlock.as_ref(), |store| {
+    let found = with_store(app, &lock.store, lock.unlock.as_ref(), |store| {
         if let Some(value) = store.get(&scoped)? {
-            return Ok(Some(value));
+            return Ok(Some((scoped.as_str(), value)));
         }
         if !bare_fallback {
             return Ok(None);
@@ -655,11 +696,17 @@ pub fn read_secret_scoped(
             log::warn!(
                 "vault: legacy unscoped key `{key}` read (deprecation: migrate to `{scoped}`)"
             );
-            return Ok(Some(value));
+            return Ok(Some((key, value)));
         }
         Ok(None)
     })
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+    Ok(found.map(|(name, value)| {
+        if !value.is_empty() {
+            key_log::used(app, name, why);
+        }
+        value
+    }))
 }
 
 pub fn scoped_set_locked_pub(
@@ -668,9 +715,15 @@ pub fn scoped_set_locked_pub(
     scope: &Scope,
     key: &str,
     value: &str,
+    by: By,
 ) -> Result<(), String> {
     let result = scoped_set_locked(app, &lock.store, lock.unlock.as_ref(), scope, key, value);
-    finish_mutation(app, &lock.store, lock.unlock.as_ref(), result)
+    let change = Change {
+        kind: keys::SAVED,
+        name: vault_key(scope, key),
+        by,
+    };
+    finish_mutation(app, &lock.store, lock.unlock.as_ref(), result, Some(change))
 }
 
 pub fn scoped_delete_locked_pub(
@@ -678,9 +731,11 @@ pub fn scoped_delete_locked_pub(
     lock: &SecretsLock,
     scope: &Scope,
     key: &str,
+    by: By,
 ) -> Result<(), String> {
-    let result = scoped_delete_locked(app, &lock.store, lock.unlock.as_ref(), scope, key);
-    finish_mutation(app, &lock.store, lock.unlock.as_ref(), result)
+    let (result, change) =
+        scoped_delete_locked(app, &lock.store, lock.unlock.as_ref(), scope, key, by);
+    finish_mutation(app, &lock.store, lock.unlock.as_ref(), result, change)
 }
 
 // ─── Manifest vault.keys glob parsing (Phase 7) ─────────────────────────
@@ -739,38 +794,6 @@ pub fn parse_vault_key_pattern(pattern: &str) -> VaultKeyPattern {
     }
 }
 
-/// Minimal glob match — supports `*` (any sequence) and `?` (one char).
-/// `[]` character classes and `**` are intentionally out of scope; the
-/// vault key namespace is flat and short.
-pub fn glob_match(glob: &str, name: &str) -> bool {
-    let gb = glob.as_bytes();
-    let nb = name.as_bytes();
-    fn rec(g: &[u8], n: &[u8]) -> bool {
-        if g.is_empty() {
-            return n.is_empty();
-        }
-        match g[0] {
-            b'*' => {
-                // Greedy: try matching zero or more chars.
-                let rest = &g[1..];
-                let mut i = 0;
-                loop {
-                    if rec(rest, &n[i..]) {
-                        return true;
-                    }
-                    if i == n.len() {
-                        return false;
-                    }
-                    i += 1;
-                }
-            }
-            b'?' => !n.is_empty() && rec(&g[1..], &n[1..]),
-            c => !n.is_empty() && n[0] == c && rec(&g[1..], &n[1..]),
-        }
-    }
-    rec(gb, nb)
-}
-
 /// Read a secret on behalf of a pkg, enforcing its declared
 /// `permissions.vault.keys` globs. Returns `Err` when no declared
 /// pattern matches `key` in any allowed scope. Returns `Ok(None)` when
@@ -787,6 +810,7 @@ pub fn read_secret_for_pkg(
     declared: &[String],
     key: &str,
     active_project_id: &str,
+    why: &Reason,
 ) -> Result<Option<String>, String> {
     // Walk every declared pattern; the first whose glob matches `key`
     // gets to do the read against its resolved scope.
@@ -816,7 +840,7 @@ pub fn read_secret_for_pkg(
             VaultKeyPatternScope::Workspace => Scope::Workspace,
             VaultKeyPatternScope::Project => Scope::project(active_project_id),
         };
-        return read_secret_scoped(app, lock, &scope, key);
+        return read_secret_scoped(app, lock, &scope, key, why);
     }
     Err(format!(
         "pkg `{pkg_id}` not permitted to read vault key `{key}` (no matching vault.keys pattern)"
@@ -856,11 +880,38 @@ fn scoped_delete_locked(
     unlock: &UnlockState,
     scope: &Scope,
     key: &str,
-) -> Result<(), StoreError> {
+    by: By,
+) -> (Result<(), StoreError>, Option<Change>) {
     // Deletes address existing entries (possibly pre-WP-34 names, including
     // WP-33 scoped names such as `project::other::a::b`, whose key is `a::b`).
-    let name = existing_scoped_name(scope, key).map_err(StoreError::invalid)?;
-    with_store(app, state, unlock, |store| store.delete(&name))
+    match existing_scoped_name(scope, key) {
+        Ok(name) => remove(app, state, unlock, name, by),
+        Err(error) => (Err(StoreError::invalid(error)), None),
+    }
+}
+
+/// Delete one entry by its full name. The change is `None` when it wasn't
+/// there: a delete of nothing also succeeds.
+fn remove(
+    app: &AppHandle,
+    state: &SharedSecretStoreSlot,
+    unlock: &UnlockState,
+    name: String,
+    by: By,
+) -> (Result<(), StoreError>, Option<Change>) {
+    let mut was_there = false;
+    let result = with_store(app, state, unlock, |store| {
+        was_there = store
+            .list_meta()
+            .map_or(true, |metas| metas.iter().any(|m| m.name == name));
+        store.delete(&name)
+    });
+    let change = was_there.then_some(Change {
+        kind: keys::REMOVED,
+        name,
+        by,
+    });
+    (result, change)
 }
 
 fn scoped_list_locked(
@@ -899,7 +950,7 @@ pub async fn secrets_get_scoped(
             unlock,
             data_dir: Arc::new(Mutex::new(None)),
         };
-        read_secret_scoped(&app, &transient, &scope, &key)
+        read_secret_scoped(&app, &transient, &scope, &key, &Reason::App)
     })
     .await
     .map_err(|error| format!("join: {error}"))?
@@ -918,7 +969,12 @@ pub async fn secrets_set_scoped(
     let app_for_dump = app.clone();
     tokio::task::spawn_blocking(move || {
         let result = scoped_set_locked(&app, &state, unlock.as_ref(), &scope, &key, &value);
-        finish_mutation(&app_for_dump, &state, unlock.as_ref(), result)
+        let change = Change {
+            kind: keys::SAVED,
+            name: vault_key(&scope, &key),
+            by: By::App,
+        };
+        finish_mutation(&app_for_dump, &state, unlock.as_ref(), result, Some(change))
     })
     .await
     .map_err(|error| format!("join: {error}"))?
@@ -935,8 +991,9 @@ pub async fn secrets_delete_scoped(
     let unlock = lock.unlock.clone();
     let app_for_dump = app.clone();
     tokio::task::spawn_blocking(move || {
-        let result = scoped_delete_locked(&app, &state, unlock.as_ref(), &scope, &key);
-        finish_mutation(&app_for_dump, &state, unlock.as_ref(), result)
+        let (result, change) =
+            scoped_delete_locked(&app, &state, unlock.as_ref(), &scope, &key, By::App);
+        finish_mutation(&app_for_dump, &state, unlock.as_ref(), result, change)
     })
     .await
     .map_err(|error| format!("join: {error}"))?
@@ -958,6 +1015,8 @@ pub async fn secrets_list_keys_scoped(
 
 // ─── Backup helpers (phase 2) ────────────────────────────────────────────────
 
+/// Every saved secret, for a backup the person asked for: one entry in the
+/// log for all of them.
 pub fn dump_all_kvs<R: Runtime>(
     app: &AppHandle<R>,
     lock: &SecretsLock,
@@ -966,6 +1025,7 @@ pub fn dump_all_kvs<R: Runtime>(
         store.export_all()
     })
     .map_err(|error| error.to_string())
+    .inspect(|kvs| key_log::backup(app, keys::USED, kvs.len()))
 }
 
 pub fn bulk_set<R: Runtime>(
@@ -986,6 +1046,7 @@ pub fn bulk_set<R: Runtime>(
         store.import_all(&filtered)
     })
     .map_err(|error| error.to_string())
+    .inspect(|count| key_log::backup(app, keys::SAVED, *count))
 }
 
 // ─── Runtime env-vault file (for the actions sidecar) ────────────────────────
