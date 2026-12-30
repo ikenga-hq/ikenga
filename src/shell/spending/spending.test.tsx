@@ -226,6 +226,24 @@ describe('what the page shows', () => {
 		expect(await screen.findByText('$93.50 in December')).toBeTruthy();
 	});
 
+	it('says when somebody’s access has ended, and offers no limit to change', async () => {
+		served = {
+			...TEAM,
+			people: [
+				TEAM.people[0],
+				line('tobi', 'Tobi', {
+					spent_usd: 31.4,
+					limit_usd: 0,
+					limit_source: 'ended',
+					state: 'reached',
+				}),
+			],
+		};
+		show();
+		expect(await screen.findByText('Access ended')).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Change the limit for Tobi' })).toBeNull();
+	});
+
 	it('says that it is reading', () => {
 		mocks.spendingOverview.mockReturnValue(new Promise(() => {}));
 		show();

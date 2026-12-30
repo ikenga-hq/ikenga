@@ -672,6 +672,14 @@ pub async fn accept(
         .map_err(AccessError::internal)?;
     let inv = live_invite(&mut tx, token, now).await?;
     let (owner, project_id) = super::share::split_project_key(&inv.project_key).ok_or_else(gone)?;
+    // Nobody joins a project whose owner's account is off.
+    let owner_account = accounts::by_id(&mut tx, owner).await;
+    if owner_account
+        .map_err(AccessError::internal)?
+        .is_some_and(|a| a.is_disabled())
+    {
+        return Err(gone());
+    }
 
     let (principal, username, guard, new_account) = match &form {
         AcceptForm::Existing(id) => {

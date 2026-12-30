@@ -439,6 +439,13 @@ pub enum ReapOutcome {
     Failed(String),
 }
 
+/// What an enable that isn't committed has to take back.
+#[derive(Debug)]
+#[must_use]
+pub struct UndoEnable {
+    created_user: bool,
+}
+
 /// Kills every process of a principal's uid (§7.3): a helper spawned
 /// **through the T1 executor as that uid** calls `kill(-1, SIGKILL)`, which
 /// also reaches detached chi-runners in their own process groups. The real
@@ -1418,18 +1425,8 @@ impl Provisioner {
         reaper: &dyn UidReaper,
     ) -> Result<DisableReport, ProvisionError> {
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-        let account = Self::lookup(&mut tx, username).await?;
-        let account = accounts::mark_disabled_in(&mut tx, account.principal_id, self.actor).await?;
-        // plans/pwa S2: a disabled account's devices stop getting pushes now,
-        // not at their next send-time check.
-        crate::server::push::store::delete_for_principal(
-            &mut tx,
-            &account.principal_id.to_string(),
-        )
-        .await?;
-        self.backend
-            .lock(&account.unix_name, &self.nologin)
-            .map_err(ProvisionError::Host)?;
+        let account = self.disable_rows_in(&mut tx, username).await?;
+        self.lock_identity(&account)?;
         tx.commit().await?;
         // After COMMIT: the account is disabled whatever the kill does, and a
         // failed kill is reported rather than turned into a failed disable.
@@ -1437,6 +1434,30 @@ impl Provisioner {
             .kill_all(&account.principal())
             .unwrap_or_else(|e| ReapOutcome::Failed(format!("{e:#}")));
         Ok(DisableReport { account, reap })
+    }
+
+    /// [`disable`](Self::disable)'s rows, in the caller's transaction. The
+    /// caller calls [`lock_identity`](Self::lock_identity) right before it
+    /// commits, and stops the account's processes after.
+    pub async fn disable_rows_in(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        username: &str,
+    ) -> Result<Account, ProvisionError> {
+        let account = Self::lookup(tx, username).await?;
+        let account = accounts::mark_disabled_in(tx, account.principal_id, self.actor).await?;
+        // plans/pwa S2: a disabled account's devices stop getting pushes now,
+        // not at their next send-time check.
+        crate::server::push::store::delete_for_principal(tx, &account.principal_id.to_string())
+            .await?;
+        Ok(account)
+    }
+
+    /// Lock the account's passwd entry (`!` password, nologin shell).
+    pub fn lock_identity(&self, account: &Account) -> Result<(), ProvisionError> {
+        self.backend
+            .lock(&account.unix_name, &self.nologin)
+            .map_err(ProvisionError::Host)
     }
 
     /// §7.3 enable: clear `disabled_at` and restore the shell. The Unix
@@ -1449,8 +1470,23 @@ impl Provisioner {
         username: &str,
     ) -> Result<Account, ProvisionError> {
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-        let account = Self::lookup(&mut tx, username).await?;
-        let account = accounts::mark_enabled_in(&mut tx, account.principal_id, self.actor).await?;
+        let (account, undo) = self.enable_in(&mut tx, username).await?;
+        if let Err(e) = tx.commit().await {
+            self.undo_enable(&account, undo);
+            return Err(e.into());
+        }
+        Ok(account)
+    }
+
+    /// [`enable`](Self::enable) in the caller's transaction. If that is not
+    /// committed, the caller must [`undo_enable`](Self::undo_enable).
+    pub async fn enable_in(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        username: &str,
+    ) -> Result<(Account, UndoEnable), ProvisionError> {
+        let account = Self::lookup(tx, username).await?;
+        let account = accounts::mark_enabled_in(tx, account.principal_id, self.actor).await?;
         // Reconcile skips disabled rows, so a redeploy that reset /etc while
         // this account was disabled left it without an entry (review S2-5):
         // recreate it here, after the same checks reconcile makes.
@@ -1460,17 +1496,20 @@ impl Provisioner {
                 .unlock(&account.unix_name, &account.shell)
                 .map_err(ProvisionError::Host)?;
         }
-        if let Err(e) = tx.commit().await {
-            // Fail closed: the row is still disabled, so lock /etc again
-            // (or take back the entry this call created).
-            if fix.created_user {
-                let _ = self.backend.remove_identity(&account.unix_name);
-            } else {
-                let _ = self.backend.lock(&account.unix_name, &self.nologin);
-            }
-            return Err(e.into());
+        let undo = UndoEnable {
+            created_user: fix.created_user,
+        };
+        Ok((account, undo))
+    }
+
+    /// Fail closed: the row is still disabled, so lock /etc again (or take
+    /// back the entry [`enable_in`](Self::enable_in) created).
+    pub fn undo_enable(&self, account: &Account, undo: UndoEnable) {
+        if undo.created_user {
+            let _ = self.backend.remove_identity(&account.unix_name);
+        } else {
+            let _ = self.lock_identity(account);
         }
-        Ok(account)
     }
 
     /// The passwd entry named `name`, as the host (or, in a unit test, the

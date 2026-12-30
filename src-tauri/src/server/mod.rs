@@ -204,6 +204,10 @@ pub struct T1ServeOptions {
     /// `--expected-uid` (hidden, with `--principal-child`): the uid the
     /// child's probe requires it is running as.
     pub expected_uid: Option<u32>,
+    /// `--read-only` (hidden, with `--principal-child`): the account's access
+    /// has ended (`access::people`). This child only shows its shared
+    /// projects to the people they are shared with, and starts nothing.
+    pub read_only: bool,
     /// The captured first-admin bootstrap (§7.4).
     pub bootstrap_admin: Option<BootstrapCredentials>,
     /// `--public-url` / `IKENGA_PUBLIC_URL` (G-ACCESS §3.3 rule 1): the base
@@ -239,6 +243,7 @@ impl T1ServeOptions {
                 .clamp(1, crate::access::MAX_INVITE_TTL_DAYS),
             member_invites_create_accounts: self.member_invites_create_accounts,
             file_links: self.file_links,
+            read_only: self.read_only,
         }
     }
 }
@@ -1066,8 +1071,12 @@ fn build_router(
     spending_channel::serve_here(&access, pa_db.clone(), events.clone());
     let app_lock = Arc::new(shared::app_lock::AppLockState::new());
     if let Some(ref data_dir) = config.data_dir {
-        tokio::spawn(shared::changes::copies::sweep_daily(data_dir.clone()));
-        app_lock.configure(data_dir.join(shared::app_lock::CONFIG_FILENAME));
+        // A read-only child keeps everything as it was, and has nobody who
+        // could unlock it.
+        if !access.options.read_only {
+            tokio::spawn(shared::changes::copies::sweep_daily(data_dir.clone()));
+            app_lock.configure(data_dir.join(shared::app_lock::CONFIG_FILENAME));
+        }
         let ticker_lock = Arc::clone(&app_lock);
         let ticker_events = events.clone();
         tokio::spawn(async move {
@@ -1092,7 +1101,14 @@ fn build_router(
             grants: Default::default(),
         };
         let limits = Default::default();
-        chi.host_sessions(db.clone(), dir, home.clone(), limits, Arc::new(terminals));
+        chi.host_sessions(
+            db.clone(),
+            dir,
+            home.clone(),
+            limits,
+            Arc::new(terminals),
+            !access.options.read_only,
+        );
     }
 
     let state = Arc::new(AppState {

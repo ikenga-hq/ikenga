@@ -458,9 +458,9 @@ pub(crate) mod tests {
             .await
             .unwrap();
         // The T1 store sits beside WP-20's `accounts` (§2.5); these tests
-        // need only its two columns the access layer reads.
+        // need only the columns the access layer reads.
         sqlx::query(
-            "CREATE TABLE accounts (principal_id TEXT PRIMARY KEY, username TEXT NOT NULL)",
+            "CREATE TABLE accounts (principal_id TEXT PRIMARY KEY, username TEXT NOT NULL, disabled_at INTEGER)",
         )
         .execute(&pool)
         .await
