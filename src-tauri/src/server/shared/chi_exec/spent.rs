@@ -15,6 +15,7 @@ use crate::executor::PipedOpts;
 use crate::server::shared::ai_account::{self, Account, Gateway, SharedRun};
 use crate::server::shared::ai_provider::Provider;
 use crate::server::shared::service_access::{GithubPass, ServiceRun};
+use crate::server::shared::session_host::codex;
 use crate::server::shared::spending::{
     self, claude_goes_elsewhere, Agent, Allowance, Amount, Billing, Cost, Spending, LIMIT_CODE,
     STOPPED_CODE,
@@ -91,14 +92,12 @@ impl Spent {
             shared: None,
             github: None,
         };
+        // On a shared key the server keeps count. The others are asked below.
         if let Some(provider) = ai_account::provider_of(run.engine, run.model) {
             spent.choose_account(env, provider, run.resumes).await?;
             if spent.account == Some(Account::Shared) {
                 return spent.on_the_shared_key(provider).await.map(Some);
             }
-        }
-        if run.engine != "claude-code" {
-            return Ok(Some(spent));
         }
         // A person's own sign-in is in no limit. Only asked now if that
         // matters.
@@ -106,9 +105,12 @@ impl Spent {
             spent.who_pays(env).await;
         }
         if spent.billing != Some(Billing::OwnSignIn) {
+            // Only Claude can be told how much. The others aren't started
+            // once the limit is reached.
+            let look_only = run.engine != "claude-code";
             let allowed = spent
                 .spending
-                .allow(&spent.turn, &spent.run_id, spent.agent.clone())
+                .allow_as(&spent.turn, &spent.run_id, spent.agent.clone(), look_only)
                 .await;
             spent.allowance = Some(allowed.map_err(|why| format!("{LIMIT_CODE}: {why}"))?);
         }
@@ -163,8 +165,21 @@ impl Spent {
     }
 
     async fn who_pays(&mut self, env: &ChiEnv) {
-        let ask = claude_billing(env, &self.cwd);
-        self.billing = Some(self.spending.who_pays(ask).await);
+        let (engine, cwd) = (self.engine.as_str(), self.cwd.as_str());
+        let ask = async {
+            match engine {
+                "claude-code" => claude_billing(env, cwd).await,
+                "codex" => codex::billing(env, cwd).await,
+                _ => Billing::Unknown,
+            }
+        };
+        // `codex exec` takes this before any sign-in. Its server doesn't.
+        let with_a_key = std::env::var_os("CODEX_API_KEY").is_some_and(|v| !v.is_empty());
+        self.billing = Some(if engine == "codex" && with_a_key {
+            Billing::Key
+        } else {
+            self.spending.who_pays(engine, ask).await
+        });
     }
 
     /// The run is over. `total`: Claude's session and what that has cost.

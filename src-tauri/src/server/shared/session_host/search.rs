@@ -298,6 +298,7 @@ mod tests {
                 last_seen_at: None,
                 archived_at: None,
                 account: None,
+                shares: Vec::new(),
                 external_id: None,
                 log_epoch: Some(log.epoch().into()),
             };

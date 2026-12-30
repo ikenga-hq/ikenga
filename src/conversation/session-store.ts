@@ -227,6 +227,8 @@ export class SessionStore {
 					state: m.session.state,
 					turnStartedAt: m.turn_started_at,
 					terminal: m.terminal ?? null,
+					// Another engine can have it since the last one.
+					capabilities: m.capabilities ?? this.view.capabilities,
 				});
 				return;
 			case 'queued':
@@ -507,6 +509,9 @@ export class SessionStore {
 			},
 			setModel: (model) => {
 				if (this.ready()) this.went(this.client.setModel(model));
+			},
+			switchEngine: (engine, model) => {
+				if (this.ready()) this.went(this.client.switchEngine(engine, model));
 			},
 			setMode: (mode) => {
 				if (this.ready('set_mode')) this.went(this.client.setMode(mode));

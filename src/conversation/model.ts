@@ -296,6 +296,8 @@ export class ConversationModel {
 	/** A subagent's step → the step it works for. */
 	private parents = new Map<string, string>();
 	private drawn: Turn[] | null = [];
+	/** Who had it from which event on. */
+	private changes: { seq: number; from: string; to: string }[] = [];
 	/** The time of the event being applied. */
 	private now = 0;
 
@@ -334,6 +336,13 @@ export class ConversationModel {
 	/** Whether the prompt with this `client_id` is among the turns. */
 	hasPrompt(clientId: string): boolean {
 		return this.prompts.has(clientId);
+	}
+
+	/** Who had it at event `seq`. Without a change in what is held, it is who
+	 *  has it now. */
+	private engineAt(seq: number): string {
+		const last = this.changes.findLast((c) => c.seq <= seq);
+		return last?.to ?? this.changes[0]?.from ?? this.engine;
 	}
 
 	setSession(engine: string, cwd: string | null): void {
@@ -383,6 +392,7 @@ export class ConversationModel {
 		this.asks.clear();
 		this.questions.clear();
 		this.prompts.clear();
+		this.changes = [];
 		this.drawn = null;
 		for (const e of this.events) this.apply(e);
 	}
@@ -444,6 +454,11 @@ export class ConversationModel {
 				// One left open here never got its end: the log was cut.
 				if (this.open) this.close(this.open, m.time, 'interrupted', null);
 				this.open = this.start(str(e.turn_id) ?? `turn:${m.seq}`, m.seq, m.time);
+				// A part of a conversation may not hold the change itself.
+				const by = str(e.engine);
+				if (by && by !== this.changes.at(-1)?.to) {
+					this.changes.push({ seq: m.seq, from: by, to: by });
+				}
 				return;
 			}
 			case 'user_message':
@@ -480,6 +495,16 @@ export class ConversationModel {
 			case 'terminal_closed':
 				this.notice(m, type, str(e.message) ?? 'It was in a terminal.');
 				return;
+			case 'engine_changed': {
+				const from = str(obj(e.previous).engine);
+				const to = str(e.engine);
+				if (from && to) {
+					this.changes.push({ seq: m.seq, from, to });
+					this.engine = to;
+				}
+				this.notice(m, type, str(e.message) ?? 'Another engine answers from here.');
+				return;
+			}
 			case 'current_mode_update': {
 				const mode = str(e.currentModeId) ?? '';
 				this.notice(m, 'mode_changed', `Mode changed to ${modeName(mode)}.`);
@@ -906,6 +931,7 @@ export class ConversationModel {
 			id: t.id,
 			prompt: t.prompt,
 			items: this.drawItems(t.recs, t.end === null && !this.past),
+			engine: this.engineAt(t.first),
 			startedAt: t.startedAt,
 			end: t.end && { ...t.end },
 		};
@@ -972,7 +998,7 @@ export class ConversationModel {
 				rec.drawn = {
 					type: 'question',
 					key: `q:${rec.question.id}`,
-					question: { ...rec.question, engine: this.engine },
+					question: { ...rec.question, engine: this.engineAt(rec.seq) },
 				};
 				break;
 			case 'ask': {
@@ -982,7 +1008,7 @@ export class ConversationModel {
 					key: `a:${rec.ask.id}`,
 					ask: {
 						...rec.ask,
-						engine: this.engine,
+						engine: this.engineAt(rec.seq),
 						kind: step?.kind ?? 'other',
 						target: step ? wholeTarget(step) : null,
 						cwd: this.cwd,

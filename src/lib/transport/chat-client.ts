@@ -37,8 +37,11 @@ export interface SessionRow {
 	started_at: string | null;
 	last_seen_at: string | null;
 	archived_at: number | null;
-	/** What its Claude runs on. Absent where there is nothing to choose. */
+	/** What the engine that has it runs on. Absent where there is nothing to
+	 *  choose. */
 	account?: 'shared' | 'own' | null;
+	/** Who else had it on a shared key, and goes on with that. */
+	shares?: string[];
 }
 
 /** What the engine can do. Leave out a control it can't honour. */
@@ -89,6 +92,8 @@ export interface SessionTerminal {
 interface SessionStateFields {
 	session: SessionRow;
 	turn_started_at: number | null;
+	/** Of the engine that has it now. */
+	capabilities: SessionCapabilities;
 	controller: 'conversation' | 'terminal';
 	/** While `controller` is `terminal`. Not said in a share. */
 	terminal?: SessionTerminal | null;
@@ -103,7 +108,6 @@ export type ChatServerMessage =
 			/** Events follow from the next one. Above 0 for a device with nothing
 			 *  stored in a long conversation: page back with `sessionEvents`. */
 			after_seq: number;
-			capabilities: SessionCapabilities;
 			can: {
 				send: boolean;
 				set_mode: boolean;
@@ -388,6 +392,11 @@ export class ChatWebSocketClient {
 
 	setModel(model: string): boolean {
 		return this.send({ type: 'set_model', model });
+	}
+
+	/** Go on with another engine; `null`: its default model. */
+	switchEngine(engine: string, model: string | null): boolean {
+		return this.send({ type: 'switch_engine', engine, ...(model ? { model } : {}) });
 	}
 
 	setMode(mode: string): boolean {

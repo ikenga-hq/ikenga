@@ -171,7 +171,12 @@ impl Town {
     }
 
     /// The same, with Tobi's project open.
-    pub(super) async fn in_site(&self, cookie: &str, cmd: &str, args: Value) -> (StatusCode, Value) {
+    pub(super) async fn in_site(
+        &self,
+        cookie: &str,
+        cmd: &str,
+        args: Value,
+    ) -> (StatusCode, Value) {
         let req = request("POST", "/api/rpc")
             .header("content-type", "application/json")
             .header("cookie", cookie)
@@ -814,13 +819,16 @@ async fn the_list_has_the_keys_they_could_see_and_never_a_value() {
     let ned = login_cookie(&t.app, "ned").await;
     let early = t.left(&ned, "", json!({})).await;
     assert!(early["error"].as_str().unwrap().starts_with("conflict"));
-    let tobi: String =
-        sqlx::query_scalar("SELECT unix_name FROM accounts WHERE username = 'tobi'")
-            .fetch_one(&t.pool)
-            .await
-            .unwrap();
+    let tobi: String = sqlx::query_scalar("SELECT unix_name FROM accounts WHERE username = 'tobi'")
+        .fetch_one(&t.pool)
+        .await
+        .unwrap();
     let file = t.given_keys.join(format!("{tobi}.env"));
-    std::fs::write(&file, "GITHUB_TOKEN=made-up-value-1\nMAPS_KEY=made-up-value-2\n").unwrap();
+    std::fs::write(
+        &file,
+        "GITHUB_TOKEN=made-up-value-1\nMAPS_KEY=made-up-value-2\n",
+    )
+    .unwrap();
 
     let done = t.end(&ned).await;
     assert_eq!(done["data"]["removed"]["givenKeys"], 2, "{done}");
@@ -859,11 +867,15 @@ async fn an_answer_is_kept_with_who_gave_it_and_can_be_taken_back() {
     let t = Town::new().await;
     let ned = login_cookie(&t.app, "ned").await;
     t.end(&ned).await;
-    let key = |answer: Value| json!({ "kind": "everyone", "name": "RESEND_API_KEY", "answer": answer });
+    let key =
+        |answer: Value| json!({ "kind": "everyone", "name": "RESEND_API_KEY", "answer": answer });
     let got = t.left(&ned, "_answer", key(json!("done"))).await;
     assert_eq!(got["data"]["person"]["leaving"]["left"], 5, "{got}");
     let items = got["data"]["list"]["items"].as_array().unwrap();
-    let item = items.iter().find(|i| i["name"] == "RESEND_API_KEY").unwrap();
+    let item = items
+        .iter()
+        .find(|i| i["name"] == "RESEND_API_KEY")
+        .unwrap();
     assert_eq!(item["answer"], "done");
     assert_eq!(item["answeredBy"], "ned");
     assert!(item["answeredAt"].is_i64());
@@ -909,7 +921,9 @@ async fn a_place_of_the_owners_own_is_there_the_next_time() {
         let why = got["error"].as_str().unwrap();
         assert!(why.starts_with("invalid_request"), "{bad:?}: {got}");
     }
-    let got = t.left(&ned, "_remove", json!({ "name": "The office door" })).await;
+    let got = t
+        .left(&ned, "_remove", json!({ "name": "The office door" }))
+        .await;
     let own = |got: &Value| -> Vec<String> {
         let of = lines(got).into_iter().filter(|l| l.0 == "own");
         of.map(|l| l.1).collect()

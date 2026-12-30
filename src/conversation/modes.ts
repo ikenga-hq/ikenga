@@ -1,8 +1,8 @@
 // The permission modes, by the name the host has for them
 // (`server::shared::acp_mode`), in the order they are offered.
 
-/** Asks nothing. A person at the computer turns it on, one conversation at a
- *  time (docs/chat/spec.md §6.1). */
+/** Asks nothing. A person at the computer turns it on: in one conversation, or in
+ *  Settings for those they start from then on (docs/chat/spec.md §5.4). */
 export const SKIP = 'bypassPermissions';
 
 export const MODES: Record<
