@@ -53,8 +53,20 @@ function NoSessionEmpty() {
 	);
 }
 
+/** Claude draws its statusline as soon as it has started. After this long without one it
+ *  doesn't reach Ikenga, or it hasn't started yet. Its hooks say nothing of that themselves. */
+const SILENT_MS = 60_000;
+
 export function CostHud({ sessionId }: { sessionId?: string | null }) {
 	const [snapshot, setSnapshot] = useState<StatuslineSnapshot | null>(null);
+	const [silent, setSilent] = useState(false);
+	const heard = snapshot !== null;
+
+	useEffect(() => {
+		if (heard) return;
+		const late = setTimeout(() => setSilent(true), SILENT_MS);
+		return () => clearTimeout(late);
+	}, [heard]);
 	const unavailable = useClaudeHooksUnavailableReason();
 
 	useEffect(() => {
@@ -106,7 +118,9 @@ export function CostHud({ sessionId }: { sessionId?: string | null }) {
 					<span>
 						{isRemoteWebSession() && unavailable
 							? `Statusline telemetry: ${unavailable}`
-							: 'HUD: listening for statusline telemetry...'}
+							: silent
+								? 'Nothing heard from Claude here yet. Its cost and steps can’t be shown.'
+								: 'HUD: listening for statusline telemetry...'}
 					</span>
 				</div>
 			</div>

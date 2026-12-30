@@ -107,11 +107,13 @@ const WSL_HOOKS: [(&str, u32, u32); 2] = [("SessionStart", 6, 5), ("SessionEnd",
 fn wsl_command(url: &str, curl_exe: &str, header: &str, max_time: u32) -> String {
     let q = shared::sh_quote;
     format!(
-        "c=$(wslpath -u {}) && \"$c\" -s --max-time {max_time} -X POST -H {} \
--H \"{WSL_HEADER}: $WSL_DISTRO_NAME\" -H 'Content-Type: application/json' --data-binary @- {}",
+        "c=$(wslpath -u {}) && \"$c\" -s {} --max-time {max_time} -X POST -H {} \
+-H \"{WSL_HEADER}: $WSL_DISTRO_NAME\" -H 'Content-Type: application/json' --data-binary @- {} {}",
         q(curl_exe),
+        shared::straight_to("http://127.0.0.1:0"),
         q(&format!("@{header}")),
         q(url),
+        shared::NEVER_FAILS,
     )
 }
 
@@ -435,6 +437,7 @@ mod tests {
         let log = std::fs::read_to_string(at.join("log")).unwrap();
         for line in [
             r"@C:\Ann Lee\t1.hdr",
+            "--noproxy",
             "x-ikenga-wsl: Ubuntu-24.04",
             "http://127.0.0.1:4711/iyke/hooks/event?terminal=t1&from=wsl",
             input,
