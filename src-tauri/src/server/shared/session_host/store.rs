@@ -190,6 +190,10 @@ pub fn note_hidden(cache_dir: &Path, external_id: &str, now: i64) -> std::io::Re
 pub struct DeletedClaude(HashMap<String, i64>);
 
 impl DeletedClaude {
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
     pub fn read(cache_dir: &Path) -> Self {
         let text = std::fs::read_to_string(cache_dir.join(DELETED)).unwrap_or_default();
         let mut ids = HashMap::new();

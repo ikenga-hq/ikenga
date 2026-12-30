@@ -1216,6 +1216,13 @@ async fn serve(
         | "access_people_leaving_add"
         | "access_people_leaving_answer"
         | "access_people_leaving_remove"
+        | "access_people_handover"
+        | "access_people_handover_cancel"
+        | "access_people_handover_keep"
+        | "access_people_handover_look"
+        | "access_people_handover_start"
+        | "access_people_offer_answer"
+        | "access_people_offers"
         | "access_people_restore"
         | "access_file_link_create"
         | "access_file_links_list"
@@ -1246,6 +1253,10 @@ async fn serve(
         | "permission_relay_take"
         | "permission_relay_resolve"
         | "notifications_record_access"
+        | "handover_export"
+        | "handover_forget"
+        | "handover_import"
+        | "handover_projects"
         | "share_project_info") => {
             let resp = crate::access::rpc::serve_daemon(
                 access.as_deref(),

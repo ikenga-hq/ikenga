@@ -332,7 +332,7 @@ mod tests {
         // plans/pwa added `0003_push` after the absorb; box-files WP-15
         // added `0004_file_links`; spending added `0005_spending`, ending access
         // `0006_ended_access`, the Access page on a server `0008_agent_lists`,
-        // the list for somebody who left `0009_leaving`.
+        // the list for somebody who left `0009_leaving`, their projects `0010_handovers`.
         assert_eq!(
             applied,
             [
@@ -343,7 +343,8 @@ mod tests {
                 "0005_spending",
                 "0006_ended_access",
                 "0008_agent_lists",
-                "0009_leaving"
+                "0009_leaving",
+                "0010_handovers"
             ]
         );
 

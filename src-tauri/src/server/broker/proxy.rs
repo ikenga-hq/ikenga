@@ -582,7 +582,7 @@ impl ShareChildCalls {
             // Their projects are still read (`access::people`), so one can
             // still be looked up; nothing else is asked of them.
             Some(a)
-                if cmd == "share_project_info"
+                if ["share_project_info", "handover_projects", "handover_export"].contains(&cmd)
                     && crate::access::people::is_ended(&mut conn, &a)
                         .await
                         .map_err(AccessError::internal)? =>

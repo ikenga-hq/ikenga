@@ -17,11 +17,11 @@ import {
 	DropdownMenuRadioGroup,
 	DropdownMenuRadioItem,
 } from '@/components/ui/dropdown-menu';
+import { PanelButton } from '@/components/ui/panel-button';
 import { cn } from '@/components/ui/utils';
+import { personOnly } from '@/lib/person-only';
 import { isBrowserHost } from '@/lib/transport';
 import { CARD } from '@/shell/home/section';
-import { PanelButton } from '@/components/ui/panel-button';
-import { personOnly } from '@/lib/person-only';
 
 import { D05_FOCUS } from './focus';
 import type { Loaded } from './use-loaded';
@@ -33,7 +33,7 @@ export function serverName(): string {
 }
 
 /** The server's own words, as a sentence. */
-function sentence(words: string): string {
+export function sentence(words: string): string {
 	const s = words.trim();
 	return s && s.charAt(0).toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? '' : '.');
 }

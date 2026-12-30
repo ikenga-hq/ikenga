@@ -1245,3 +1245,210 @@ fn t1_root_broker_ending_access_stops_everything_and_keeps_shared_projects_reada
     drop(broker);
     drop(users);
 }
+
+/// Runs `script` as `who`, in a terminal of theirs, until `made` is there.
+async fn makes(broker: &Broker, who: &str, script: &str, made: &Path) {
+    let spawned = json!({ "cmd": ["/bin/sh", "-c", script] });
+    let spawned = rpc(broker, who, "pty_spawn", spawned).await;
+    assert_eq!(spawned["ok"], true, "{spawned}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !made.exists() {
+        assert!(Instant::now() < deadline, "{} was never made", made.display());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Every path under `dir`, with what it is, whose, and what is in it.
+fn everything(dir: &Path, uid: u32) -> Vec<(String, u32, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(next) = left.pop() {
+        for e in std::fs::read_dir(&next).unwrap().flatten() {
+            let (path, meta) = (e.path(), e.path().symlink_metadata().unwrap());
+            assert_eq!(meta.uid(), uid, "{}", path.display());
+            let what = if meta.is_dir() {
+                left.push(path.clone());
+                Vec::new()
+            } else if meta.is_symlink() {
+                let to = std::fs::read_link(&path).unwrap();
+                to.to_string_lossy().into_owned().into_bytes()
+            } else {
+                std::fs::read(&path).unwrap()
+            };
+            let name = path.strip_prefix(dir).unwrap().to_string_lossy();
+            out.push((name.into_owned(), meta.permissions().mode(), what));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The projects of somebody who left go to somebody else, with real accounts
+/// and real processes: every file arrives as it was and is the new owner's,
+/// the conversation is on their list with Claude's own record where Claude
+/// looks for it, whoever worked in the project still does, nothing of the old
+/// owner's own comes along, and the original isn't touched.
+#[test]
+#[ignore = "t1-root"]
+fn t1_root_broker_a_project_goes_to_a_new_owner() {
+    assert!(is_root(), "t1-root tests run as root");
+    let users = HostUsers(vec![
+        "ik-t1give-ned".into(),
+        "ik-t1give-tobi".into(),
+        "ik-t1give-nkem".into(),
+    ]);
+    let tmp = TempDir::new("give");
+    let root = tmp.0.join("root");
+    let range = "28260-28270";
+    let password = format!("{PASSWORD}\n");
+    for args in [
+        &["create", "t1give-ned", "--admin", "--password-stdin"][..],
+        &["create", "t1give-tobi", "--password-stdin"],
+        &["create", "t1give-nkem", "--password-stdin"],
+    ] {
+        accounts(&root, range, args, &password);
+    }
+    let broker = start_broker(&tmp.0, &root, range);
+    let [ned_id, tobi_id, nkem_id] =
+        ["ned", "tobi", "nkem"].map(|n| account_id(&root, range, &format!("t1give-{n}")));
+    let home_of = |id: &str| root.join("principals").join(id).join("home");
+    let (tobi_home, nkem_home) = (home_of(&tobi_id), home_of(&nkem_id));
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let ned = login(&broker, "t1give-ned", PASSWORD).await;
+        let tobi = login(&broker, "t1give-tobi", PASSWORD).await;
+        let nkem = login(&broker, "t1give-nkem", PASSWORD).await;
+
+        let site = tobi_home.join("site");
+        let talk = "55555555-5555-4555-8555-555555555555";
+        let slug: String = site
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let line = json!({ "type": "user", "sessionId": talk, "cwd": site,
+            "message": { "role": "user", "content": "hello" } });
+        let script = format!(
+            "cd $HOME && mkdir -p site/.git/objects site/empty notes .claude/projects/{slug} && \
+             echo 'KEY=made-up' > site/.env && echo '#!/bin/sh' > site/run.sh && \
+             chmod 755 site/run.sh && ln -s run.sh site/link && \
+             echo work > site/.git/objects/one && chmod 444 site/.git/objects/one && \
+             head -c 3000000 /dev/urandom > site/big.bin && echo hi > notes/a.md && \
+             echo made-up > .claude/.credentials.json && \
+             echo '{line}' > .claude/projects/{slug}/{talk}.jsonl && touch made"
+        );
+        makes(&broker, &tobi, &script, &tobi_home.join("made")).await;
+        for (id, name) in [("site", "Client website"), ("notes", "Notes")] {
+            let project =
+                json!({ "id": id, "displayName": name, "rootPath": tobi_home.join(id) });
+            let made = rpc(&broker, &tobi, "project_create", project).await;
+            assert_eq!(made["ok"], true, "{made}");
+        }
+        let on = json!({ "scope": "personal", "field": "workspace.conversations", "value": true });
+        let on = rpc(&broker, &tobi, "settings_write_field", on).await;
+        assert_eq!(on["ok"], true, "{on}");
+        let chat = json!({ "engineId": "claude-code", "cwd": site, "projectId": "site",
+            "title": "The new front page" });
+        let chat = rpc(&broker, &tobi, "session_create", chat).await;
+        assert_eq!(chat["ok"], true, "{chat}\n{}", broker.log());
+        let chat_id = chat["data"]["id"].as_str().unwrap_or_else(|| panic!("{chat}"));
+
+        let invite = json!({ "projectId": "site", "mode": "link", "role": "operator" });
+        let invite = rpc(&broker, &tobi, "access_invite_issue", invite).await;
+        let url = invite["data"]["url"].as_str().unwrap_or_else(|| panic!("{invite}"));
+        let token = url.rsplit(['/', '#', '=']).next().unwrap();
+        let joined = http()
+            .post(broker.url("/access/invite/accept"))
+            .header("cookie", &nkem)
+            .header("content-type", "application/json")
+            .body(json!({ "token": token, "existing": true }).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(joined.status(), 200);
+
+        let who = json!({ "principalId": tobi_id });
+        let done = rpc(&broker, &ned, "access_people_end", who.clone()).await;
+        assert_eq!(done["data"]["workStopped"], true, "{done}\n{}", broker.log());
+        let before = everything(&site, 28_261);
+        assert_eq!(before.len(), 8);
+
+        let settled = |project: &'static str| {
+            let (broker, ned, who) = (&broker, &ned, &who);
+            async move {
+                let deadline = Instant::now() + Duration::from_secs(60);
+                loop {
+                    let list = rpc(broker, ned, "access_people_handover", who.clone()).await;
+                    let all = list["data"]["projects"].as_array();
+                    let all = all.unwrap_or_else(|| panic!("{list}\n{}", broker.log()));
+                    let p = all.iter().find(|p| p["projectId"] == project).unwrap();
+                    if p["state"] != "copying" {
+                        return p.clone();
+                    }
+                    assert!(Instant::now() < deadline, "{p}");
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+        };
+
+        // To the owner of the server: at once.
+        let start = json!({ "principalId": tobi_id, "projectId": "site", "to": ned_id });
+        let started = rpc(&broker, &ned, "access_people_handover_start", start).await;
+        assert_eq!(started["ok"], true, "{started}\n{}", broker.log());
+        let p = settled("site").await;
+        assert_eq!(p["state"], "done", "{p}\n{}", broker.log());
+        let new = home_of(&ned_id).join("site");
+        assert!(everything(&site, 28_261) == before, "the original changed");
+        // A copy is for its owner's eyes, whoever could read the original.
+        let mut arrived = before;
+        for (_, mode, _) in arrived.iter_mut().filter(|(name, ..)| name != "link") {
+            *mode &= !0o077;
+        }
+        assert!(everything(&new, 28_260) == arrived, "the copy differs");
+
+        let list = rpc(&broker, &ned, "project_list", json!({})).await;
+        assert!(list.to_string().contains("Client website"), "{list}");
+        let list = rpc(&broker, &ned, "session_list", json!({})).await;
+        assert!(list.to_string().contains(chat_id), "{list}");
+        let theirs = home_of(&ned_id).join(".claude");
+        let slug = slug.replace(&tobi_id, &ned_id);
+        let record = theirs.join("projects").join(slug).join(format!("{talk}.jsonl"));
+        let record = std::fs::read_to_string(&record).unwrap();
+        assert!(record.contains(&*new.to_string_lossy()), "{record}");
+        assert!(!record.contains(&tobi_id), "{record}");
+        assert!(!theirs.join(".credentials.json").exists());
+        let mine = new.join("mine.txt");
+        let write = |path: &Path| json!({ "path": path, "content": "from nkem" });
+        let share = format!("{ned_id}/site");
+        let wrote = rpc_in(&broker, &nkem, &share, "fs_write", write(&mine)).await;
+        assert_eq!(wrote["ok"], true, "{wrote}\n{}", broker.log());
+        // The address an open page still has leads there too.
+        let share = format!("{tobi_id}/site");
+        let read = rpc_in(&broker, &nkem, &share, "fs_read", json!({ "path": mine })).await;
+        assert_eq!(read["ok"], true, "{read}");
+
+        // To somebody else: once they say yes.
+        let start = json!({ "principalId": tobi_id, "projectId": "notes", "to": nkem_id });
+        let started = rpc(&broker, &ned, "access_people_handover_start", start).await;
+        assert_eq!(started["ok"], true, "{started}");
+        assert_eq!(settled("notes").await["state"], "offered");
+        assert!(!nkem_home.join("notes").exists());
+        let offers = rpc(&broker, &nkem, "access_people_offers", json!({})).await;
+        let yes = json!({ "id": offers["data"]["offers"][0]["id"], "take": true });
+        let said = rpc(&broker, &nkem, "access_people_offer_answer", yes).await;
+        assert_eq!(said["ok"], true, "{said}");
+        assert_eq!(settled("notes").await["state"], "done", "{}", broker.log());
+        assert_eq!(std::fs::read_to_string(nkem_home.join("notes/a.md")).unwrap(), "hi\n");
+        for home in [home_of(&ned_id), nkem_home.clone()] {
+            let left = std::fs::read_dir(home).unwrap().flatten();
+            let left = left.map(|e| e.file_name().to_string_lossy().into_owned());
+            assert_eq!(left.filter(|n| n.starts_with(".ikenga-handover")).count(), 0);
+        }
+        // Everything of Tobi's is read by a process that can do nothing else.
+        let now = running_as(28_261);
+        assert!(now.iter().all(|c| c.contains("--read-only")), "{now:?}");
+    });
+    drop(broker);
+    drop(users);
+}

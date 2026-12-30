@@ -169,9 +169,17 @@ pub async fn dispatch(
         | "access_people_leaving_add"
         | "access_people_leaving_answer"
         | "access_people_leaving_remove"
+        | "access_people_handover"
+        | "access_people_handover_cancel"
+        | "access_people_handover_keep"
+        | "access_people_handover_look"
+        | "access_people_handover_start"
+        | "access_people_offer_answer"
+        | "access_people_offers"
         | "access_people_restore" => Err(super::policy::requires_t1()),
         "notifications_record_access" => super::share::record_access(ctx, args),
-        "share_project_info" => super::share::project_info(ctx, args),
+        "handover_projects" | "handover_export" | "handover_import" | "handover_forget"
+        | "share_project_info" => super::share::project_info(ctx, args),
         // Audit — WP-77.
         "access_audit_list" => super::audit::list::dispatch(env, ctx, args).await,
         "access_audit_verify" => super::audit::list::verify(env, ctx).await,

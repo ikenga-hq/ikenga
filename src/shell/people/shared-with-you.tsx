@@ -10,13 +10,11 @@
 // rather than owning any share-mode logic of its own.
 
 import { Folder } from 'lucide-react';
-
+import { PanelButton } from '@/components/ui/panel-button';
 import { accessSharesList } from '@/lib/access/client';
 import { ROLE_NAMES } from '@/lib/access/words';
 import { projectSetActive } from '@/lib/tauri-cmd';
 import { currentShare, type ShareSelection, setShareMode } from '@/lib/transport';
-
-import { PanelButton } from '@/components/ui/panel-button';
 import { SettingsCard } from '@/shell/settings/section';
 
 import { LoadFailed, PersonRow } from './parts';
@@ -82,10 +80,16 @@ export async function pickOwnProject(
 		return;
 	}
 	setShareMode(null);
+	await openOwnProject(id);
+}
+
+/** Open a project that this page's own list may not hold yet: the reload
+ *  reads everything anew. */
+export async function openOwnProject(id: string): Promise<void> {
 	try {
 		await projectSetActive(id);
 	} catch {
-		// Still leave the share; the reload lands on whatever is active.
+		// The reload lands on whatever is active.
 	}
 	if (typeof window !== 'undefined') window.location.assign('/');
 }

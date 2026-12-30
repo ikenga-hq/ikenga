@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 	accessPeopleLeavingAnswer: vi.fn(),
 	accessPeopleLeavingAdd: vi.fn(),
 	accessPeopleLeavingRemove: vi.fn(),
+	accessPeopleHandover: vi.fn(),
 }));
 
 vi.mock('@/lib/access/client', async (orig) => ({
@@ -39,7 +40,7 @@ const tobi = (over: Partial<ServerPerson> = {}): ServerPerson => ({
 	removed: { savedKeys: 2, givenKeys: 1, signIns: ['Claude'] },
 	agentsOff: true,
 	agents: 1,
-	leaving: { total: 7, left: 7 },
+	leaving: { total: 5, left: 5 },
 	devices: 0,
 	pendingInvites: 0,
 	outsideLinks: 0,
@@ -86,6 +87,7 @@ beforeEach(() => {
 		share: null,
 	});
 	mocks.accessPeopleLeaving.mockResolvedValue(list());
+	mocks.accessPeopleHandover.mockResolvedValue({ projects: [], known: true, candidates: [] });
 });
 afterEach(() => {
 	cleanup();
@@ -99,6 +101,8 @@ const row = async (name: string) =>
 			'[data-leaving-item]'
 		)!
 	);
+/** The line under the name. A list that is still being read has one too. */
+const said = () => screen.getAllByRole('status')[0];
 const press = async (name: string) => fireEvent.click(await screen.findByRole('button', { name }));
 
 describe('what was done', () => {
@@ -128,14 +132,12 @@ describe('what is left', () => {
 	it('names each key and place, and what to do about it', async () => {
 		render(<MembersTab />);
 		expect(await screen.findByRole('heading', { name: 'tobi is leaving' })).toBeTruthy();
-		expect(screen.getByRole('status').textContent).toContain('5 things are left for you');
+		expect(said().textContent).toContain('5 things are left for you');
 		expect((await row('OPENAI_API_KEY')).getByText(/^Set for everyone here/)).toBeTruthy();
 		expect((await row('GH_TOKEN')).getByText(/^Was set for tobi’s account. It’s off/)).toBeTruthy();
 		expect((await row('GitHub')).getByText(/from your organization/)).toBeTruthy();
 		expect(screen.getByText(/can’t find keys written inside files or projects/)).toBeTruthy();
-		expect(
-			screen.getByText(/Giving them to somebody else can’t be done from here yet/)
-		).toBeTruthy();
+		expect(await screen.findByText('tobi had no projects.')).toBeTruthy();
 	});
 
 	it('shows an answer only once the server has kept it, and takes it back', async () => {
@@ -156,7 +158,7 @@ describe('what is left', () => {
 		expect((await row('OPENAI_API_KEY')).queryByText(/^Replaced, says/)).toBeNull();
 		keep(list(answered('OPENAI_API_KEY', 'done')));
 		expect(await screen.findByText(/^Replaced, says ned/)).toBeTruthy();
-		expect(screen.getByRole('status').textContent).toContain('4 things are left for you');
+		expect(said().textContent).toContain('4 things are left for you');
 
 		mocks.accessPeopleLeavingAnswer.mockResolvedValue(list());
 		await press('OPENAI_API_KEY: undo');
@@ -167,6 +169,19 @@ describe('what is left', () => {
 			'OPENAI_API_KEY',
 			null
 		);
+	});
+
+	it('names a file that went to a new owner, and what to do about it', async () => {
+		mocks.accessPeopleLeaving.mockResolvedValue(
+			list([
+				item('file', 'site/.env'),
+				item('file', 'site/key.pem', { answer: 'not_needed', answeredBy: 'ned' }),
+			])
+		);
+		render(<MembersTab />);
+		expect((await row('site/.env')).getByText(/^May hold a key that tobi knew/)).toBeTruthy();
+		expect((await row('site/.env')).getByText('No key in it')).toBeTruthy();
+		expect((await row('site/key.pem')).getByText('No key in it, says ned.')).toBeTruthy();
 	});
 
 	it('says when an answer wasn’t kept, on the thing itself', async () => {
@@ -206,11 +221,13 @@ describe('what is left', () => {
 
 	it('says so when everything is settled', async () => {
 		mocks.accessPeopleLeaving.mockResolvedValue(
-			list([item('service', 'github', { answer: 'not_needed', answeredBy: 'ned' })])
+			list([item('service', 'github', { answer: 'not_needed', answeredBy: 'ned' })], {
+				leaving: { total: 1, left: 0 },
+			})
 		);
 		render(<MembersTab />);
 		expect(await screen.findByText('Wasn’t there, says ned.')).toBeTruthy();
-		expect(screen.getByRole('status').textContent).toContain('Everything on this list is settled');
+		expect(said().textContent).toContain('Everything on this list is settled');
 	});
 
 	it('is for a person to press', async () => {

@@ -120,6 +120,7 @@ const KINDS: &[(&str, Category, bool)] = &[
     ("policy.owner_approval_changed", Category::People, true),
     ("ownership.offered", Category::People, true),
     ("ownership.accepted", Category::People, true),
+    ("ownership.declined", Category::People, false),
     // The People page: ending somebody's access must work while degraded;
     // giving it back is a new grant.
     ("person.access_ended", Category::People, false),

@@ -59,6 +59,8 @@ struct FakeLauncher {
     dead: AtomicUsize,
     /// What each child says about itself for the Access page.
     part: Arc<Mutex<String>>,
+    /// What every child answers to a command, instead of the echo.
+    answers: Arc<Mutex<std::collections::HashMap<String, Value>>>,
 }
 
 impl FakeLauncher {
@@ -111,6 +113,7 @@ impl ChildLauncher for FakeLauncher {
             );
             let (open, open_delay) = (self.open_terminals.clone(), self.open_delay_ms.clone());
             let locked = self.locked.clone();
+            let answers = self.answers.clone();
             if self
                 .dead
                 .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
@@ -132,7 +135,7 @@ impl ChildLauncher for FakeLauncher {
                     "/api/rpc",
                     post(move |req: Request<Body>| {
                         let (r1, open, open_delay) = (r1.clone(), open.clone(), open_delay.clone());
-                        let locked = locked.clone();
+                        let (locked, answers) = (locked.clone(), answers.clone());
                         async move {
                             let (parts, body) = req.into_parts();
                             let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
@@ -153,9 +156,17 @@ impl ChildLauncher for FakeLauncher {
                             }
                             let asks_open = cmd == "server_open_terminals";
                             if !asks_open {
-                                return echo_http(r1, Request::from_parts(parts, Body::from(body)))
-                                    .await
-                                    .into_response();
+                                let set = cmd.as_str().and_then(|c| {
+                                    let answers = answers.lock().unwrap();
+                                    answers.get(c).cloned()
+                                });
+                                let echo =
+                                    echo_http(r1, Request::from_parts(parts, Body::from(body)))
+                                        .await;
+                                return match set {
+                                    Some(said) => Json(said).into_response(),
+                                    None => echo.into_response(),
+                                };
                             }
                             r1.lock().unwrap().push((
                                 parts.uri.to_string(),
@@ -2565,4 +2576,5 @@ mod file_links;
 mod sent;
 
 // Ending somebody's access, and giving it back.
+mod handover;
 mod people;
