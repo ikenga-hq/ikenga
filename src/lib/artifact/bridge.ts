@@ -218,7 +218,14 @@ function resolveArtifactRelative(path: string): string | null {
 // ── Theme mirroring ────────────────────────────────────────────────────────
 
 /**
- * Make the artifact follow the host theme.
+ * Whether the viewer server gave this page the design tokens, which it does for
+ * pages made for Ikenga only (`page_inject::made_for_ikenga`).
+ */
+const isThemed = () => document.getElementById('ikenga-tokens') !== null;
+
+/**
+ * Make the artifact follow the host theme. Any other page is shown as a browser
+ * shows it, so its `<html>` is left alone.
  *
  * The child iframe is sandboxed without `allow-same-origin`, so it cannot
  * read `window.parent.document`. The host posts a `theme` message whenever
@@ -235,16 +242,19 @@ function resolveArtifactRelative(path: string): string | null {
  * script), so the first paint is already themed — no flash.
  */
 function setupTheme(): ThemeHandle {
+	const themed = isThemed();
 	const subs: Array<(t: ThemeSnapshot) => void> = [];
 	let current: ThemeSnapshot = { mode: 'dark', theme: 'A', density: 'comfortable' };
 
 	function apply(next: ThemeSnapshot): void {
 		current = next;
-		const html = document.documentElement;
-		html.setAttribute('data-mode', next.mode);
-		html.setAttribute('data-theme', next.theme);
-		html.setAttribute('data-density', next.density);
-		html.classList.toggle('dark', next.mode === 'dark');
+		if (themed) {
+			const html = document.documentElement;
+			html.setAttribute('data-mode', next.mode);
+			html.setAttribute('data-theme', next.theme);
+			html.setAttribute('data-density', next.density);
+			html.classList.toggle('dark', next.mode === 'dark');
+		}
 		for (const fn of subs.slice()) {
 			try {
 				fn(next);
@@ -744,7 +754,7 @@ function setupHostBridge(themeHandle: ThemeHandle): void {
 	);
 
 	// Send ready so the host can forward its theme and any armed modes.
-	postToHost({ kind: 'ready' });
+	postToHost({ kind: 'ready', themed: isThemed() });
 }
 
 // ── Mount ────────────────────────────────────────────────────────────────

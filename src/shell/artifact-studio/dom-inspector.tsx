@@ -4,6 +4,7 @@
 import { RefreshCw } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { cn } from '@/components/ui/utils';
+import { splitPath } from '@/lib/paths/spelling';
 import {
 	fsListenWatch,
 	fsUnwatch,
@@ -76,9 +77,7 @@ export function DomInspector({ paneId, path }: { paneId: string; path: string })
 
 		void (async () => {
 			try {
-				const slash = path.lastIndexOf('/');
-				const parent = slash > 0 ? path.slice(0, slash) : path;
-				const id = await fsWatch(parent);
+				const id = await fsWatch(splitPath(path).dir);
 				if (cancelled) {
 					void fsUnwatch(id);
 					return;

@@ -18,6 +18,7 @@
 // Returns `{ root, file }` — the root to pass to `viewer_serve` and the
 // relative path (from that root) to append to the served URL.
 
+import { isWindowsPath, pathKey } from '@/lib/paths/spelling';
 import { dirname } from './path';
 
 export interface RelativeRoot {
@@ -56,13 +57,13 @@ export function pickViewerRoot(
 		return { root: fileDir, file: fileName };
 	}
 
-	const dirSegments = fileDir.split('/').filter((s) => s.length > 0);
+	const { start, names: dirSegments } = parts(fileDir);
 	// How many directories between the file and the project root; 0 without one.
 	const room = boundary === null ? 0 : ascentRoom(fileDir, boundary);
 	const ascent = Math.min(maxAscent, dirSegments.length, room);
 	if (ascent === 0) return { root: fileDir, file: fileName };
 	const rootSegments = dirSegments.slice(0, dirSegments.length - ascent);
-	const root = '/' + rootSegments.join('/');
+	const root = start + rootSegments.join('/');
 	const fileSegments = dirSegments.slice(dirSegments.length - ascent).concat(fileName);
 	const file = fileSegments.join('/');
 	return { root, file };
@@ -80,11 +81,32 @@ function countLeadingAscent(value: string): number {
 
 /** Directories from `fileDir` up to `boundary` (0 if `fileDir` is not inside it). */
 function ascentRoom(fileDir: string, boundary: string): number {
-	const dir = fileDir.split('/').filter((s) => s.length > 0);
-	const top = boundary.split('/').filter((s) => s.length > 0);
-	if (top.length > dir.length) return 0;
-	for (let i = 0; i < top.length; i++) if (dir[i] !== top[i]) return 0;
-	return dir.length - top.length;
+	const dir = parts(fileDir);
+	const top = parts(boundary);
+	return within(dir, top) ? dir.names.length - top.names.length : 0;
+}
+
+interface Parts {
+	/** What stands before the first name: `/`, nothing before a drive, `//`
+	 *  before a computer's name. */
+	start: string;
+	names: string[];
+}
+
+function parts(path: string): Parts {
+	const key = pathKey(path);
+	const start = !isWindowsPath(path) ? '/' : key.startsWith('/') ? '//' : '';
+	return { start, names: key.split('/').filter((s) => s.length > 0) };
+}
+
+/** `inner` is `outer`, or in it. Windows doesn't tell upper case from lower. */
+function within(inner: Parts, outer: Parts): boolean {
+	const as = (s: string) => (outer.start === '/' ? s : s.toLowerCase());
+	return (
+		inner.start === outer.start &&
+		outer.names.length <= inner.names.length &&
+		outer.names.every((s, i) => as(inner.names[i]) === as(s))
+	);
 }
 
 /**
@@ -97,17 +119,14 @@ export function projectRootOf(
 	path: string,
 	roots: ReadonlyArray<string | null | undefined>
 ): string | null {
-	const segs = (p: string) => p.split('/').filter((s) => s.length > 0);
-	const file = segs(path);
-	const within = (inner: string[], outer: string[]) =>
-		outer.length <= inner.length && outer.every((s, i) => inner[i] === s);
-	let best: string[] | null = null;
+	const folder = parts(path);
+	folder.names.pop();
+	let best: Parts | null = null;
 	for (const r of roots) {
 		if (!r?.trim()) continue;
-		const root = segs(r);
-		if (root.length === 0) continue;
-		if (!within(file.slice(0, -1), root)) continue;
-		if (!best || root.length > best.length) best = root;
+		const root = parts(r);
+		if (root.names.length === 0 || !within(folder, root)) continue;
+		if (!best || root.names.length > best.names.length) best = root;
 	}
-	return best ? `/${best.join('/')}` : null;
+	return best ? best.start + best.names.join('/') : null;
 }

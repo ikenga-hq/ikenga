@@ -45,6 +45,18 @@ pub fn place_for_scripts(html: &str) -> usize {
     }
 }
 
+/// Whether `html` was made to be shown in Ikenga, and so gets its colours and
+/// fonts: it has a manifest, uses what the host offers, or uses a colour that
+/// only Ikenga has without saying what it is.
+///
+/// Any other page is shown as a browser shows it. The tokens have names that
+/// pages use themselves (`--primary`, `--border`, `--fg`), and win over theirs.
+pub fn made_for_ikenga(html: &str) -> bool {
+    html.contains("ikenga-manifest")
+        || html.contains("__ikenga")
+        || (html.contains("var(--bg-base") && !html.contains("--bg-base:"))
+}
+
 /// The length of the opening tag `name` that `html` starts with.
 fn tag(html: &str, name: &str) -> Option<usize> {
     let bytes = html.as_bytes();
@@ -72,7 +84,25 @@ fn tag(html: &str, name: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::place_for_scripts;
+    use super::{made_for_ikenga, place_for_scripts};
+
+    #[test]
+    fn only_pages_made_for_ikenga_get_its_looks() {
+        for yes in [
+            "<script type=\"application/json\" id='ikenga-manifest'>{}</script>",
+            "<script>window.__ikenga_bridge_polyfill__</script>",
+            "<style>body{background:var(--bg-base, #000)}</style>",
+        ] {
+            assert!(made_for_ikenga(yes), "{yes}");
+        }
+        for no in [
+            "<p>Hi</p>",
+            "<style>:root{--primary:red;--border:#eee}a{color:var(--primary)}</style>",
+            "<style>:root{--bg-base:#fff}body{background:var(--bg-base)}</style>",
+        ] {
+            assert!(!made_for_ikenga(no), "{no}");
+        }
+    }
 
     #[test]
     fn scripts_go_first_in_the_head_written_down_or_not() {

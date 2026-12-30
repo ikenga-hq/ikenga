@@ -83,7 +83,8 @@ export type HostToChildMessage =
 
 /** Messages sent from the child iframe to the host. */
 export type ChildToHostMessage =
-	| { kind: 'ready' }
+	/** `themed`: made for Ikenga, so it follows the app's looks. */
+	| { kind: 'ready'; themed?: boolean }
 	| { kind: 'pong' }
 	/** Where the page is scrolled to now. */
 	| { kind: 'scrolled'; x: number; y: number }
