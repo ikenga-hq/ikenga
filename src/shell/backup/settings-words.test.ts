@@ -30,6 +30,10 @@ describe('settings in words', () => {
 		for (const [field, from, to, less] of [
 			['engines.claudeTerminalsAsk', true, false, true],
 			['engines.claudeTerminalsAsk', false, true, false],
+			['engines.claudeConversationMode', 'default', 'bypassPermissions', true],
+			['engines.claudeConversationMode', 'auto', 'plan', false],
+			['engines.claudeTerminalMode', null, 'auto', true],
+			['engines.claudeTerminalMode', 'auto', null, false],
 			['engines.resumeTerminals', false, true, true],
 			['about.updates.autoCheck', true, false, true],
 			['about.updates.autoInstallApp', false, true, true],

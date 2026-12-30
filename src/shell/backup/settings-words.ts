@@ -8,6 +8,7 @@ const NAMES: Record<string, string> = {
 		SETTINGS_SECTIONS.flatMap((s) => s.fields).flatMap((f) => (f.field ? [[f.field, f.label]] : []))
 	),
 	// These are changed where they are used, or under another name there.
+	'engines.claudeTerminalMode': 'Mode of Claude terminals that ask',
 	'workspace.userName': 'Your name',
 	'workspace.claudeBrowserMode': 'How Ngwa lists what Claude has',
 	'workspace.claudeWatchEnabled': 'Notice new Claude sessions',
@@ -20,8 +21,29 @@ const NAMES: Record<string, string> = {
 	'workspace.dailyAddress': 'The day’s greeting',
 };
 
+const MODE_WORDS = {
+	default: 'Ask first',
+	acceptEdits: 'Accept edits',
+	auto: 'Auto',
+	plan: 'Plan only',
+	bypassPermissions: 'Skip all permissions',
+};
+
+/** Modes that ask about less than the one before them. */
+const LOOSER = ['plan', 'default', 'acceptEdits', 'auto', 'bypassPermissions'];
+
 const VALUES: Record<string, Record<string, string>> = {
-	'engines.claudeTerminalsAsk': { true: 'Asks first', false: 'Works without asking' },
+	'engines.claudeTerminalsAsk': { true: 'Asks', false: 'Skip all permissions' },
+	'engines.claudeTerminalMode': { ...MODE_WORDS, null: 'As Claude is set up' },
+	'engines.claudeConversationMode': MODE_WORDS,
+	'engines.claudeEffort': {
+		null: 'The model’s own',
+		low: 'Low',
+		medium: 'Medium',
+		high: 'High',
+		xhigh: 'Extra high',
+		max: 'Max',
+	},
 	'appearance.theme': { A: 'Dusk Wood', B: 'Kola Daylight', C: 'Bronze Shrine' },
 	'appearance.mode': { dark: 'Dark', light: 'Light', system: 'Match this computer' },
 	'engines.agentEnvironment': { native: 'Windows', wsl: 'WSL' },
@@ -90,6 +112,10 @@ export function isLessCareful({ field, from, to }: SettingsChange): boolean {
 		case 'engines.claudeTerminalsAsk':
 		case 'about.updates.autoCheck':
 			return to === false;
+		case 'engines.claudeConversationMode':
+		case 'engines.claudeTerminalMode':
+			// Unset counts as asking first: what Claude's own settings say isn't known here.
+			return LOOSER.indexOf(String(to ?? 'default')) > LOOSER.indexOf(String(from ?? 'default'));
 		case 'engines.resumeTerminals':
 		case 'about.updates.autoInstallApp':
 		case 'about.updates.autoInstallPkgs':

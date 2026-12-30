@@ -17,6 +17,7 @@ vi.mock('@/lib/tauri-cmd', () => ({
 	detectAgents: () => detectAgents(),
 	settingsGet: vi.fn(),
 	settingsSet: vi.fn(),
+	settingsReadFile: async () => ({ effective: {} }),
 }));
 vi.mock('@tanstack/react-router', async (orig) => ({
 	...(await orig<typeof import('@tanstack/react-router')>()),
@@ -47,6 +48,7 @@ vi.mock('@/lib/settings/client', () => ({ writeSettingsField: vi.fn() }));
 vi.mock('@/terminal/single-terminal', () => ({}));
 vi.mock('@/terminal/claude-wrap', () => ({ buildAgentWrappedCmd: vi.fn() }));
 vi.mock('@/lib/transport', () => ({
+	currentShare: () => null,
 	openExternalUrl: vi.fn(),
 	listen: vi.fn(() => Promise.resolve(() => {})),
 }));
