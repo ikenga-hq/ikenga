@@ -570,6 +570,7 @@ impl ShareChildCalls {
     async fn owner(
         &self,
         id: crate::executor::PrincipalId,
+        cmd: &str,
     ) -> Result<Principal, crate::access::AccessError> {
         use crate::access::{AccessError, Code};
         let mut conn = self.pool.acquire().await.map_err(AccessError::internal)?;
@@ -578,6 +579,16 @@ impl ShareChildCalls {
             .map_err(AccessError::internal)?
         {
             Some(a) if !a.is_disabled() => Ok(a.principal()),
+            // Their projects are still read (`access::people`), so one can
+            // still be looked up; nothing else is asked of them.
+            Some(a)
+                if ["share_project_info", "handover_projects", "handover_export"].contains(&cmd)
+                    && crate::access::people::is_ended(&mut conn, &a)
+                        .await
+                        .map_err(AccessError::internal)? =>
+            {
+                Ok(a.principal())
+            }
             _ => Err(AccessError::new(Code::NotFound, "no such project")),
         }
     }
@@ -607,7 +618,7 @@ impl crate::access::share::OwnerCalls for ShareChildCalls {
     ) -> crate::access::share::BoxFuture<'a, Result<Value, crate::access::AccessError>> {
         Box::pin(async move {
             use crate::access::{AccessError, Code};
-            let principal = self.owner(owner).await?;
+            let principal = self.owner(owner, cmd).await?;
             let body = serde_json::json!({ "cmd": cmd, "args": args });
             for attempt in 0..2 {
                 let endpoint = self.children.endpoint(&principal).await.map_err(|e| {

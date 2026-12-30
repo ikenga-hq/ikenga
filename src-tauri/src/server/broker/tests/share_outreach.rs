@@ -175,6 +175,7 @@ impl ChildLauncher for OutreachLauncher {
             });
             Ok(LaunchedChild {
                 addr,
+                read_only: false,
                 process: Box::new(FakeProcess::default()),
             })
         })

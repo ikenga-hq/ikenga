@@ -51,6 +51,9 @@ pub(crate) struct Stat {
     pub dev: u64,
     pub ino: u64,
     pub nlink: u64,
+    pub size: u64,
+    /// Last change of the content: seconds and nanoseconds.
+    pub mtime: (i64, i64),
 }
 
 impl Stat {
@@ -70,6 +73,8 @@ impl Stat {
             ino: st.st_ino as u64,
             #[allow(clippy::unnecessary_cast)] // u32 on some targets
             nlink: st.st_nlink as u64,
+            size: st.st_size as u64,
+            mtime: (st.st_mtime as i64, st.st_mtime_nsec as i64),
         }
     }
 
@@ -139,6 +144,32 @@ pub(crate) fn chmod_fd(fd: RawFd, mode: u32) -> io::Result<()> {
     cvt(unsafe { libc::chmod(path.as_ptr(), mode as libc::mode_t) })
         .map(drop)
         .map_err(|e| io::Error::new(e.kind(), format!("chmod through /proc/self/fd: {e}")))
+}
+
+/// Set when the content of `fd` last changed. Not for `O_PATH` fds.
+pub(crate) fn set_mtime(fd: RawFd, (sec, nsec): (i64, i64)) -> io::Result<()> {
+    let time = libc::timespec {
+        tv_sec: sec as libc::time_t,
+        tv_nsec: nsec as _,
+    };
+    // SAFETY: two valid timespecs, access and modification.
+    cvt(unsafe { libc::futimens(fd, [time, time].as_ptr()) }).map(drop)
+}
+
+/// Bytes that are free for ordinary use where `fd` is.
+pub(crate) fn free_space(fd: RawFd) -> io::Result<u64> {
+    // SAFETY: all-zero is a valid `statvfs`; the kernel fills it.
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid out-pointer.
+    cvt(unsafe { libc::fstatvfs(fd, &mut st) })?;
+    #[allow(clippy::unnecessary_cast)] // u32 on some targets
+    Ok((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+}
+
+/// Write everything of the file system `fd` is on to the disk.
+pub(crate) fn sync_all_of(fd: RawFd) -> io::Result<()> {
+    // SAFETY: a valid fd.
+    cvt(unsafe { libc::syncfs(fd) }).map(drop)
 }
 
 /// A held directory. Every method resolves exactly one name inside it and

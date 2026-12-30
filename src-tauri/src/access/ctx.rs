@@ -102,6 +102,11 @@ pub struct RequestMeta {
     /// refusal is `routing_refused` only when routing caused it (review
     /// WP75-R5). `false` where caps arrive precomputed (a T1 child).
     pub routing_withheld_approve: bool,
+    /// The account whose project this reads no longer has access to the
+    /// server (`access::people`): reading, and nothing else
+    /// ([`super::authorize`]). On a T1 child, true for every request once it
+    /// was started read only.
+    pub owner_off: bool,
 }
 
 /// Whether routing (and only routing) removed `approve` from

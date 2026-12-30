@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
+use crate::access::audit::keys::{By, Reason};
 use crate::commands::db::PaDb;
 use crate::commands::projects::get_active_project_id;
 use crate::commands::secrets::{
@@ -105,7 +106,7 @@ pub async fn get_secret(
         let app = app.clone();
         let scope = scope.clone();
         let key = q.key.clone();
-        move || read_secret_scoped(&app, &lock, &scope, &key)
+        move || read_secret_scoped(&app, &lock, &scope, &key, &Reason::Program)
     })
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("join: {e}")))?
@@ -141,7 +142,7 @@ pub async fn post_secret_set(
         let scope = scope.clone();
         let key = body.key.clone();
         let value = body.value.clone();
-        move || scoped_set_locked_pub(&app, &lock, &scope, &key, &value)
+        move || scoped_set_locked_pub(&app, &lock, &scope, &key, &value, By::Program)
     })
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("join: {e}")))?
@@ -171,7 +172,7 @@ pub async fn post_secret_delete(
         let app = app.clone();
         let scope = scope.clone();
         let key = body.key.clone();
-        move || scoped_delete_locked_pub(&app, &lock, &scope, &key)
+        move || scoped_delete_locked_pub(&app, &lock, &scope, &key, By::Program)
     })
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("join: {e}")))?

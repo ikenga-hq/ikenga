@@ -267,7 +267,32 @@ pub fn install_t1(
     t1: &Arc<super::t1::T1Access>,
     calls: Arc<dyn OwnerCalls>,
     provisioner: crate::server::operator::provision::Provisioner,
+    children: Arc<crate::server::broker::children::Children>,
+    reaper: Arc<dyn crate::server::operator::provision::UidReaper>,
+    places: crate::server::operator::leaving::Places,
 ) -> Arc<super::invites::InviteHost> {
+    let people = Arc::new(super::people::People {
+        store: t1.store.clone(),
+        provisioner: provisioner.clone(),
+        children,
+        reaper,
+        places,
+        everyone_keys: crate::secrets_env::list_keys,
+        calls: calls.clone(),
+        pairing: t1.pairing.clone(),
+        turn: Default::default(),
+        desk: Default::default(),
+    });
+    if t1.people.set(people.clone()).is_ok() {
+        tokio::spawn(async move {
+            if let Err(e) = people.finish().await {
+                tracing::warn!("people: finishing an ending: {e}");
+            }
+            if let Err(e) = people.finish_handovers().await {
+                tracing::warn!("people: finishing a hand-over: {e}");
+            }
+        });
+    }
     install_broker_host(BrokerHost {
         options: t1.options.clone(),
         calls: calls.clone(),
@@ -330,6 +355,8 @@ pub struct BrokerShare {
     pub context: RoleContext,
     /// §1.4 `share_ceiling` (all seven unless the share narrows further).
     pub ceiling: CapSet,
+    /// The Owner's access has ended (`access::people`): reading only.
+    pub owner_off: bool,
     /// The project's Owner: the request is routed into **their** child.
     pub owner: crate::executor::Principal,
 }
@@ -344,7 +371,9 @@ pub const LAST_ACTIVE_EVERY_MS: i64 = 60_000;
 ///
 /// * a malformed selector, an unknown project, no active membership, or an
 ///   Owner whose account is gone or disabled → `not_found` (the same answer
-///   for each, so membership is no existence oracle);
+///   for each, so membership is no existence oracle). An Owner whose access
+///   was ended from the People page is the exception: the project stays, for
+///   reading only (`access::people`);
 /// * an expired membership → `forbidden` with an `expired:` message (§4.2:
 ///   "the membership is refused (`403 expired`)" — `Code::Expired` would be
 ///   a 401, which a browser reads as "sign in again");
@@ -378,6 +407,35 @@ pub async fn broker_select(
     Ok(Some(share))
 }
 
+/// `(id, role, scope_kind, artifact_path, expires_at, last_active_at)`.
+#[cfg(target_os = "linux")]
+type Membership = (
+    i64,
+    String,
+    String,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+);
+
+#[cfg(target_os = "linux")]
+async fn membership(
+    conn: &mut sqlx::SqliteConnection,
+    project_key: &str,
+    member: PrincipalId,
+) -> Result<Option<Membership>, AccessError> {
+    sqlx::query_as(
+        "SELECT id, role, scope_kind, artifact_path, expires_at, last_active_at \
+             FROM project_members \
+             WHERE project_key = ? AND member_principal_id = ? AND removed_at IS NULL",
+    )
+    .bind(project_key)
+    .bind(member.to_string())
+    .fetch_optional(conn)
+    .await
+    .map_err(AccessError::internal)
+}
+
 /// [`broker_select`]'s store half (testable without a request).
 #[cfg(target_os = "linux")]
 pub async fn select_membership(
@@ -389,29 +447,24 @@ pub async fn select_membership(
 ) -> Result<BrokerShare, AccessError> {
     use crate::server::operator::accounts;
     let not_found = || AccessError::new(Code::NotFound, "no such shared project");
-    let (owner_id, project_id) = split_project_key(selector).ok_or_else(not_found)?;
+    let (mut owner_id, mut project_id) = split_project_key(selector).ok_or_else(not_found)?;
     if owner_id == member {
         return Err(not_found());
     }
-    let project_key = format!("{owner_id}/{project_id}");
+    let mut project_key = format!("{owner_id}/{project_id}");
     let mut conn = pool.acquire().await.map_err(AccessError::internal)?;
-    let row: Option<(
-        i64,
-        String,
-        String,
-        Option<String>,
-        Option<i64>,
-        Option<i64>,
-    )> = sqlx::query_as(
-        "SELECT id, role, scope_kind, artifact_path, expires_at, last_active_at \
-             FROM project_members \
-             WHERE project_key = ? AND member_principal_id = ? AND removed_at IS NULL",
-    )
-    .bind(&project_key)
-    .bind(member.to_string())
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(AccessError::internal)?;
+    let mut row = membership(&mut conn, &project_key, member).await?;
+    if row.is_none() {
+        // What they have open may still say the old owner's name.
+        let moved = super::handover::moved_to(&mut conn, owner_id, &project_id)
+            .await
+            .map_err(AccessError::internal)?;
+        if let Some((owner, project)) = moved {
+            (owner_id, project_id) = (owner, project);
+            project_key = format!("{owner_id}/{project_id}");
+            row = membership(&mut conn, &project_key, member).await?;
+        }
+    }
     let Some((id, role, scope_kind, artifact_path, expires_at, last_active)) = row else {
         return Err(not_found());
     };
@@ -427,7 +480,12 @@ pub async fn select_membership(
     else {
         return Err(not_found());
     };
-    if owner.is_disabled() {
+    let owner_off = owner.is_disabled();
+    if owner_off
+        && !super::people::is_ended(&mut conn, &owner)
+            .await
+            .map_err(AccessError::internal)?
+    {
         return Err(not_found());
     }
     let role = Role::parse(&role)
@@ -459,7 +517,12 @@ pub async fn select_membership(
             row: row_caps,
             artifact_scope,
         },
-        ceiling: CapSet::ALL,
+        ceiling: if owner_off {
+            CapSet::of(&[super::Cap::Files, super::Cap::Sessions])
+        } else {
+            CapSet::ALL
+        },
+        owner_off,
         owner: owner.principal(),
     })
 }
@@ -1333,6 +1396,9 @@ pub async fn internal(
     let r = match cmd {
         "share_project_info" => internal_project_info(state, args).await,
         "notifications_record_access" => internal_record_access(state, ctx, args).await,
+        #[cfg(target_os = "linux")]
+        _ => super::handover_child::answer(state, cmd, args).await?,
+        #[cfg(not(target_os = "linux"))]
         _ => return None,
     };
     Some(match r {

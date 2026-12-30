@@ -79,13 +79,17 @@ fn a_restore_brings_the_settings_back_and_says_what_changes() {
 #[test]
 fn nothing_less_careful_comes_back_unsaid() {
     let p = restore(
-        json!({ "engines": { "claudeTerminalsAsk": false, "resumeTerminals": true },
+        json!({ "engines": { "claudeTerminalsAsk": false, "resumeTerminals": true,
+                             "claudeConversationMode": "bypassPermissions",
+                             "claudeTerminalMode": "auto" },
                 "workspace": { "notifications": { "mutedKinds": ["permission"] } },
                 "about": { "updates": { "autoInstallApp": true } } }),
         json!({ "engines": { "claudeTerminalsAsk": true, "resumeTerminals": false } }),
     );
     for field in [
         "engines.claudeTerminalsAsk",
+        "engines.claudeConversationMode",
+        "engines.claudeTerminalMode",
         "engines.resumeTerminals",
         "workspace.notifications.mutedKinds",
         "about.updates.autoInstallApp",

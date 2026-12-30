@@ -73,7 +73,7 @@ export function whatToSay(
 			} else if (item.type === 'notice') once(item.key, 'said', item.text);
 		}
 		if (turn.end && !turn.id.startsWith('between:')) {
-			const failure = failureOf(turn.end, engine, sharedKey);
+			const failure = failureOf(turn.end, engine, sharedKey && turn.engine === 'claude-code');
 			const took = turn.end.durationMs === null ? '' : ` in ${duration(turn.end.durationMs)}`;
 			once(
 				`end:${turn.id}`,

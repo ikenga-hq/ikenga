@@ -452,6 +452,28 @@ async fn look_again(store: &AccessStore) {
     }
 }
 
+/// `who`'s access ended. They and their agents are chosen no more, also when
+/// they come back: whether they may use the key then is asked anew.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(super) async fn forget(conn: &mut SqliteConnection, who: &str) -> Sql<()> {
+    sqlx::query(
+        "DELETE FROM ai_key_users WHERE (scope = 'person' AND subject_id = ?1) \
+           OR (scope = 'agent' AND substr(subject_id, 1, length(?1) + 1) = ?1 || '/')",
+    )
+    .bind(who)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Once that is so: nothing of theirs goes on with a pass it has.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(super) fn let_go(store: &AccessStore, who: &str) {
+    let rt = store.ai_key();
+    rt.end_where(|p| p.whose.who == who);
+    rt.bump();
+}
+
 // ─── the commands ───────────────────────────────────────────────────────────
 
 fn own_account(ctx: &AccessCtx) -> Result<(), AccessError> {

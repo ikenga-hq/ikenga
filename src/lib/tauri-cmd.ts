@@ -7051,7 +7051,8 @@ export interface SpendLine {
 	unpriced_runs: number;
 	/** `null`: no limit. */
 	limit_usd: number | null;
-	limit_source: 'default' | 'own' | null;
+	/** `ended`: their access to the server has ended, so it counts as zero. */
+	limit_source: 'default' | 'own' | 'ended' | null;
 	/** Allowed on top of the limit, this month only. */
 	extra_usd: number;
 	state: SpendState;

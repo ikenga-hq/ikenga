@@ -22,9 +22,12 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, Runtime, State};
 
+use crate::access::overview::{self, Overview};
+use crate::pkg::manifest::Package;
 use crate::pty::daemon_client::{DaemonInfo, DaemonState};
+use crate::secrets::index::{SecretIndex, INDEX_FILENAME};
 
 type Daemon<'a> = State<'a, Arc<DaemonState>>;
 
@@ -88,8 +91,8 @@ async fn post(info: &DaemonInfo, cmd: &str, args: &Value) -> Sent {
 
 /// The one generic proxy (P-20). `pub(crate)` for the desktop's permission
 /// routing (WP-75: the relay task and the host's routing / audit calls).
-pub(crate) async fn proxy(
-    app: &AppHandle,
+pub(crate) async fn proxy<R: Runtime>(
+    app: &AppHandle<R>,
     daemon: &DaemonState,
     cmd: &str,
     args: Value,
@@ -440,6 +443,71 @@ pub async fn access_audit_reseal(
 ) -> Result<Value, String> {
     let a = args(vec![("ackSeq", Some(json!(ack_seq)))]);
     proxy(&app, &daemon, "access_audit_reseal", a).await
+}
+
+// ── keys: the Access page ──────────────────────────────────────────────────
+
+/// Which saved keys there are, and which packages and agents can use which.
+/// Served in-process: the saved secrets' names, the installed packages and
+/// the agents are all the desktop's own. Never a value, so it also answers
+/// while the secrets are locked.
+#[tauri::command]
+pub async fn access_overview(
+    app: AppHandle,
+    lock: State<'_, super::SecretsLock>,
+    kernel: State<'_, super::KernelState>,
+    db: State<'_, Arc<crate::db::PaDb>>,
+) -> Result<Overview, String> {
+    let app_data = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("app_data_dir: {e}"))?;
+    let names = SecretIndex::load(app_data.join(INDEX_FILENAME))?.names();
+    let pool = db.ensure_pool().await.map_err(|e| e.to_string())?;
+    let seats: Vec<(String, String)> = sqlx::query_as("SELECT name, project_id FROM iyke_seats")
+        .fetch_all(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut packages = Vec::new();
+    let mut unread = Vec::new();
+    for p in kernel.0.list_installed().into_iter().filter(|p| p.enabled) {
+        match Package::load(std::path::Path::new(&p.install_path)) {
+            Ok(pkg) => {
+                let trusted =
+                    crate::pkg::trust::resolve_elevated_trust(&pool, &kernel.0, &app_data, &p.id)
+                        .await;
+                packages.push(overview::package_access(
+                    &pkg.manifest,
+                    p.project_id,
+                    trusted,
+                    &names,
+                ));
+            }
+            Err(e) => {
+                log::warn!("[access] manifest of `{}` unreadable: {e:#}", p.id);
+                unread.push(p.id);
+            }
+        }
+    }
+    packages.sort_by_key(|p| p.name.to_lowercase());
+    Ok(Overview {
+        keys: overview::saved_keys(&names),
+        locked: lock.state().locked,
+        packages,
+        unread,
+        agents: overview::agents(&seats),
+    })
+}
+
+#[tauri::command]
+pub async fn access_key_log(
+    app: AppHandle,
+    daemon: Daemon<'_>,
+    before: Option<i64>,
+    limit: Option<i64>,
+) -> Result<Value, String> {
+    let a = args(vec![("before", opt(before)), ("limit", opt(limit))]);
+    proxy(&app, &daemon, "access_key_log", a).await
 }
 
 #[cfg(test)]

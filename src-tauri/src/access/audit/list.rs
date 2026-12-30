@@ -7,8 +7,12 @@
 //!   reseal-aware full walk (§6.4), recorded as `audit.verified`;
 //! * `access_audit_record_local {kind, target, detail?}` → `{}`: the T0
 //!   operator bearer only (the desktop), and only `app.locked`,
-//!   `app.unlocked`, `vault.locked`, `vault.unlocked`, `permission.decided`
-//!   and `permission.refused`.
+//!   `app.unlocked`, `vault.locked`, `vault.unlocked`, `permission.decided`,
+//!   `permission.refused` and the three `key.*` kinds ([`super::keys`]);
+//! * `access_key_log {before?, limit?}` → `{rows, nextBefore, last}`: only
+//!   the key entries, and only the caller's own. On a server the owner also
+//!   gets the ones about keys set for everyone or for an account. `last` is
+//!   when each key was last given out, on the first page.
 //!
 //! **Visibility (§6.7).** Reading needs effective `settings` in your own
 //! workspace (a `full` device or a session; P-14) — never through a share.
@@ -21,21 +25,24 @@ use serde_json::{json, Map, Value};
 use sqlx::{Row, SqliteConnection};
 
 use super::chain::{AppendError, StoredRow, COLUMNS};
-use super::{record, static_kind, Category, Event};
+use super::{keys, record, static_kind, Category, Event};
 use crate::access::caps::{Cap, CapSet};
 use crate::access::ctx::AccessCtx;
 use crate::access::rpc::Env;
 use crate::access::store::{AccessStore, StoreTier};
 use crate::access::{AccessError, Code};
 
-/// The six kinds `access_audit_record_local` accepts (§6.5, §9.1).
-pub const LOCAL_KINDS: [&str; 6] = [
+/// The kinds `access_audit_record_local` accepts (§6.5, §9.1).
+pub const LOCAL_KINDS: [&str; 9] = [
     "app.locked",
     "app.unlocked",
     "vault.locked",
     "vault.unlocked",
     "permission.decided",
     "permission.refused",
+    keys::USED,
+    keys::SAVED,
+    keys::REMOVED,
 ];
 
 pub const DEFAULT_LIMIT: i64 = 100;
@@ -53,6 +60,9 @@ pub enum Visibility {
     /// T1: rows this principal acted in or is the subject of, and rows of
     /// projects it owns.
     Principal(String),
+    /// T1's administrator in the key log: their own rows, and every row about
+    /// a key that is set for everyone or for an account.
+    OrgKeys(String),
 }
 
 /// `access_audit_list`'s / `_export`'s `filter` (§9.1).
@@ -63,6 +73,8 @@ pub struct Filter {
     /// A device: the actor's device **or** the subject device.
     pub device: Option<String>,
     pub category: Option<Category>,
+    /// One kind, or a family of them written `key.*`.
+    pub kind: Option<String>,
     /// Free text over kind, target, detail, principal and device ids.
     pub q: Option<String>,
     pub project_key: Option<String>,
@@ -124,10 +136,20 @@ impl Filter {
                 )
             })?),
         };
+        let kind = text("kind")?;
+        if let Some(k) = kind.as_deref() {
+            if k != keys::FAMILY && static_kind(k).is_none() {
+                return Err(AccessError::new(
+                    Code::InvalidRequest,
+                    "`filter.kind` is not a kind of entry",
+                ));
+            }
+        }
         Ok(Self {
             who: text("who")?,
             device: text("device")?,
             category,
+            kind,
             q: text("q")?,
             project_key: text("projectKey")?,
         })
@@ -160,6 +182,7 @@ impl Filter {
         };
         put("who", &self.who);
         put("device", &self.device);
+        put("kind", &self.kind);
         put("q", &self.q);
         put("projectKey", &self.project_key);
         if let Some(c) = self.category {
@@ -214,6 +237,15 @@ pub(crate) fn where_clause(
         binds.push(Bind::I(prefix.chars().count() as i64));
         binds.push(Bind::S(prefix));
     }
+    if let Visibility::OrgKeys(p) = vis {
+        parts.push(
+            "(principal_id = ? OR subject_principal_id = ? OR \
+             json_extract(detail, '$.scope') IN ('everyone', 'account'))"
+                .into(),
+        );
+        binds.push(Bind::S(p.clone()));
+        binds.push(Bind::S(p.clone()));
+    }
     if let Some(who) = &filter.who {
         parts.push("(principal_id = ? OR subject_principal_id = ?)".into());
         binds.push(Bind::S(who.clone()));
@@ -227,6 +259,19 @@ pub(crate) fn where_clause(
     if let Some(c) = filter.category {
         parts.push("category = ?".into());
         binds.push(Bind::S(c.as_str().into()));
+    }
+    if let Some(k) = &filter.kind {
+        match k.strip_suffix('*') {
+            Some(family) => {
+                parts.push("substr(kind, 1, ?) = ?".into());
+                binds.push(Bind::I(family.chars().count() as i64));
+                binds.push(Bind::S(family.into()));
+            }
+            None => {
+                parts.push("kind = ?".into());
+                binds.push(Bind::S(k.clone()));
+            }
+        }
     }
     if let Some(pk) = &filter.project_key {
         parts.push("project_key = ?".into());
@@ -399,6 +444,20 @@ pub async fn dispatch(env: &Env<'_>, ctx: &AccessCtx, args: &Value) -> Result<Va
     let vis = may_read(env, ctx)?;
     let store = store(env)?;
     let filter = Filter::parse(args.get("filter"))?;
+    let (before, limit) = page_args(args)?;
+    let mut conn = store
+        .pool()
+        .acquire()
+        .await
+        .map_err(AccessError::internal)?;
+    let rows = select_rows(&mut conn, &filter, &vis, before, true, Some(limit))
+        .await
+        .map_err(AccessError::internal)?;
+    page_view(&mut conn, env, &rows, limit).await
+}
+
+/// `before` and `limit`, as every paged read takes them.
+fn page_args(args: &Value) -> Result<(Option<i64>, i64), AccessError> {
     let before = match args.get("before") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_i64().filter(|b| *b > 0).ok_or_else(|| {
@@ -413,15 +472,49 @@ pub async fn dispatch(env: &Env<'_>, ctx: &AccessCtx, args: &Value) -> Result<Va
             .ok_or_else(|| AccessError::new(Code::InvalidRequest, "`limit` must be positive"))?
             .min(MAX_LIMIT),
     };
+    Ok((before, limit))
+}
+
+/// `access_key_log`: the caller's own key entries, newest first. The person
+/// is asked for on top of what they may read, so on a server with accounts
+/// nobody gets an entry about a key that someone else saved.
+pub async fn key_log(env: &Env<'_>, ctx: &AccessCtx, args: &Value) -> Result<Value, AccessError> {
+    let vis = may_read(env, ctx)?;
+    let store = store(env)?;
+    let (before, limit) = page_args(args)?;
+    let me = ctx.principal_id.to_string();
+    let (vis, who) = if env.tier == StoreTier::T1 && crate::access::org::sees_all(env, ctx) {
+        (Visibility::OrgKeys(me), None)
+    } else {
+        (vis, Some(me))
+    };
     let mut conn = store
         .pool()
         .acquire()
         .await
         .map_err(AccessError::internal)?;
-    let rows = select_rows(&mut conn, &filter, &vis, before, true, Some(limit))
+    let rows = keys::newest(&mut conn, &vis, who.clone(), before, limit)
         .await
         .map_err(AccessError::internal)?;
-    let (devices, people) = names(&mut conn, env, &rows)
+    let last = match before {
+        None => keys::last_used(&mut conn, &vis, who)
+            .await
+            .map_err(AccessError::internal)?,
+        Some(_) => Vec::new(),
+    };
+    let mut out = page_view(&mut conn, env, &rows, limit).await?;
+    out["last"] = json!(last);
+    Ok(out)
+}
+
+/// `{rows, nextBefore}`.
+async fn page_view(
+    conn: &mut SqliteConnection,
+    env: &Env<'_>,
+    rows: &[StoredRow],
+    limit: i64,
+) -> Result<Value, AccessError> {
+    let (devices, people) = names(conn, env, rows)
         .await
         .map_err(AccessError::internal)?;
     let next_before = (rows.len() as i64 == limit)
@@ -521,10 +614,33 @@ pub async fn record_local(
             ))
         }
     };
+    if keys::is_key_kind(kind) {
+        let fields = detail.as_object().cloned().unwrap_or_default();
+        keys::check(kind, &fields).map_err(|m| AccessError::new(Code::InvalidRequest, m))?;
+        if target.is_empty() {
+            return Err(AccessError::new(
+                Code::InvalidRequest,
+                "`target` is required",
+            ));
+        }
+    }
     let store = store(env)?;
     let mut ev = Event::by(kind, ctx).detail(detail);
     if !target.is_empty() {
         ev = ev.target(target);
+    }
+    if keys::is_key_kind(kind) {
+        let mut conn = store
+            .pool()
+            .acquire()
+            .await
+            .map_err(AccessError::internal)?;
+        if keys::already_said(&mut conn, &ev, super::chain::now_ms())
+            .await
+            .map_err(AccessError::internal)?
+        {
+            return Ok(json!({}));
+        }
     }
     record(store, &ev).await.map_err(audit_err)?;
     Ok(json!({}))
@@ -572,12 +688,12 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn record_local_takes_the_six_kinds_from_the_operator_only() {
+    async fn record_local_takes_its_own_kinds_from_the_operator_only() {
         let store = AccessStore::memory_t0().await;
         let reg = Registry::new();
         let e = env(&store, &reg);
         let op = operator_ctx(&store);
-        for kind in LOCAL_KINDS {
+        for kind in LOCAL_KINDS.iter().filter(|k| !keys::is_key_kind(k)) {
             rpc(
                 &e,
                 &op,
@@ -634,6 +750,138 @@ pub(crate) mod tests {
         assert_eq!(rows[0]["deviceName"], "test-host");
         assert_eq!(rows[0]["detail"]["reason"], "idle");
         assert_eq!(rows[0]["target"], "workspace");
+    }
+
+    /// Three uses of a made-up key, one of them a repeat, and what comes back.
+    #[tokio::test]
+    async fn the_key_log_holds_names_and_ways_and_never_a_value() {
+        let store = AccessStore::memory_t0().await;
+        let reg = Registry::new();
+        let e = env(&store, &reg);
+        let op = operator_ctx(&store);
+        let put = |kind: &'static str, target: &'static str, detail: Value| {
+            let args = json!({ "kind": kind, "target": target, "detail": detail });
+            let (e, op) = (&e, &op);
+            async move { rpc(e, op, "access_audit_record_local", &args).await }
+        };
+        let call = json!({ "scope": "workspace", "how": "call",
+                           "package": "com.example.mail", "site": "api.example.com" });
+        put(
+            "key.saved",
+            "RESEND_API_KEY",
+            json!({ "scope": "workspace", "how": "app" }),
+        )
+        .await
+        .unwrap();
+        put("key.used", "RESEND_API_KEY", call.clone())
+            .await
+            .unwrap();
+        // The app started again and says the same within ten minutes.
+        put("key.used", "RESEND_API_KEY", call.clone())
+            .await
+            .unwrap();
+        put(
+            "key.used",
+            "RESEND_API_KEY",
+            json!({ "scope": "workspace", "how": "program" }),
+        )
+        .await
+        .unwrap();
+        // A field that could carry a value is refused, and nothing is written.
+        let mut leaky = call.clone();
+        leaky["value"] = json!("made-up-value-1234");
+        let err = put("key.used", "RESEND_API_KEY", leaky).await.unwrap_err();
+        assert_eq!(err.code, Code::InvalidRequest);
+        assert!(!err.to_string().contains("made-up-value"));
+        assert!(put("key.used", " ", call).await.is_err(), "no name");
+        put("app.locked", "x", json!({ "reason": "idle" }))
+            .await
+            .unwrap();
+
+        let log = rpc(&e, &op, "access_key_log", &json!({ "limit": 2 }))
+            .await
+            .unwrap();
+        let kinds = |v: &Value| -> Vec<String> {
+            v["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| {
+                    format!(
+                        "{} {}",
+                        r["kind"].as_str().unwrap(),
+                        r["detail"]["how"].as_str().unwrap()
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(kinds(&log), ["key.used program", "key.used call"]);
+        let last = log["last"].as_array().unwrap();
+        assert_eq!(last.len(), 2, "one for each package that got it: {last:?}");
+        assert!(last
+            .iter()
+            .all(|l| l["key"] == "RESEND_API_KEY" && l["scope"] == "workspace"));
+        assert!(last.iter().any(|l| l["package"] == "com.example.mail"));
+        assert!(!log.to_string().contains("made-up-value"));
+        let older = rpc(
+            &e,
+            &op,
+            "access_key_log",
+            &json!({ "before": log["nextBefore"] }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(kinds(&older), ["key.saved app"]);
+        assert_eq!(older["last"], json!([]));
+
+        // The whole log can be narrowed to the same entries.
+        for (kind, n) in [("key.*", 3), ("key.saved", 1), ("app.locked", 1)] {
+            let l = rpc(
+                &e,
+                &op,
+                "access_audit_list",
+                &json!({ "filter": { "kind": kind } }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(l["rows"].as_array().unwrap().len(), n, "{kind}");
+        }
+        assert!(Filter::parse(Some(&json!({ "kind": "nope.*" }))).is_err());
+    }
+
+    /// On a server with accounts: your own entries, even in a project you own
+    /// where someone else's would show in the whole log.
+    #[tokio::test]
+    async fn the_key_log_is_only_ever_your_own() {
+        let store = AccessStore::memory_t0().await;
+        let reg = Registry::new();
+        let mut e = env(&store, &reg);
+        let op = operator_ctx(&store);
+        let mine = op.principal_id.to_string();
+        for (who, name) in [(mine.as_str(), "MY_KEY"), ("someone-else", "THEIR_KEY")] {
+            let mut ev = Event::by(keys::USED, &op)
+                .target(name)
+                .detail(json!({ "scope": "workspace", "how": "app" }));
+            ev.principal_id = Some(who.into());
+            ev.project_key = Some(format!("{mine}/p1"));
+            record(&store, &ev).await.unwrap();
+        }
+        let all = rpc(&e, &op, "access_key_log", &json!({})).await.unwrap();
+        assert_eq!(
+            all["rows"].as_array().unwrap().len(),
+            1,
+            "own computer: {all}"
+        );
+        e.tier = StoreTier::T1;
+        let vis = may_read(&e, &op).unwrap();
+        let mut conn = store.pool().acquire().await.unwrap();
+        let rows = keys::newest(&mut conn, &vis, Some(mine.clone()), None, 10)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].target.as_deref(), Some("MY_KEY"));
+        let last = keys::last_used(&mut conn, &vis, Some(mine)).await.unwrap();
+        assert_eq!(last.len(), 1);
     }
 
     #[tokio::test]

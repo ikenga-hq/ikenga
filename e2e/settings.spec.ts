@@ -1,4 +1,4 @@
-// Settings, end to end against the mocked host: eighteen pages in four groups,
+// Settings, end to end against the mocked host: nineteen pages in four groups,
 // old addresses, search that leads to a control, and the pages that change
 // something: permissions, services, keys, layout and notifications.
 
@@ -247,6 +247,14 @@ const HOST: MockResponses = {
 		last_activity_unix_ms: null,
 	},
 	secrets_list_keys: ['STRIPE_SECRET_KEY'],
+	access_overview: {
+		keys: [{ name: 'STRIPE_SECRET_KEY', scope: 'none', scopeId: null }],
+		locked: false,
+		packages: [],
+		unread: [],
+		agents: [{ name: 'lead', projects: 1 }],
+	},
+	access_key_log: { rows: [], nextBefore: null, last: [] },
 	secrets_list_keys_scoped: ['STRIPE_SECRET_KEY'],
 	secrets_index_names: ['STRIPE_SECRET_KEY'],
 	secrets_default_names: [],
@@ -313,7 +321,7 @@ const calls = async (page: Page, cmd: string) =>
 const nav = (page: Page) => page.getByRole('navigation', { name: 'Settings sections' });
 const setting = (page: Page, anchor: string) => page.locator(`[data-setting="${anchor}"]`);
 
-test('eighteen pages in four groups, each with its own page', async ({ page }) => {
+test('nineteen pages in four groups, each with its own page', async ({ page }) => {
 	const errors = await boot(page);
 	await open(page, '/settings');
 	await expect(nav(page).getByRole('heading')).toHaveText([
@@ -322,7 +330,7 @@ test('eighteen pages in four groups, each with its own page', async ({ page }) =
 		'Connections',
 		'Ikenga',
 	]);
-	await expect(nav(page).getByRole('button')).toHaveCount(18);
+	await expect(nav(page).getByRole('button')).toHaveCount(19);
 	for (const section of SETTINGS_SECTIONS) {
 		await nav(page).getByRole('button', { name: section.label, exact: true }).click();
 		await expect(nav(page).locator('[aria-current="page"]')).toHaveText(section.label);
@@ -506,10 +514,12 @@ for (const mode of ['dark', 'light'] as const) {
 }
 
 for (const mode of ['dark', 'light'] as const) {
-	test(`Claude terminals: work without asking, or ask first (${mode})`, async ({ page }, info) => {
+	test(`Claude Code starts as set: terminals ask, and skipping is confirmed (${mode})`, async ({
+		page,
+	}, info) => {
 		const file = (asks: boolean) => ({
 			effective: {
-				engines: { claudeTerminalsAsk: asks },
+				engines: { claudeTerminalsAsk: asks, claudeConversationMode: 'default' },
 				workspace: { onboarding: { version: 4, completedAt: 1 } },
 			},
 			personal: {},
@@ -521,33 +531,37 @@ for (const mode of ['dark', 'light'] as const) {
 			{ settings_read_file: file(false), settings_write_field: file(true) },
 			{ mode }
 		);
-		await open(page, '/settings/terminal');
-		const choice = page.getByRole('group', { name: 'Claude terminals' });
-		const without = choice.getByRole('radio', { name: 'Works without asking' });
-		await expect(without).toBeChecked({ timeout: MIN });
-		await expect(
-			page.getByText(/without asking you\. For Claude terminals you start/)
-		).toBeVisible();
+		await open(page, '/settings/engines');
+		const terminals = page.getByRole('button', { name: /^Claude terminals:/ });
+		await expect(terminals).toHaveText('Skip all permissions', { timeout: MIN });
 
 		// The app may save other settings meanwhile.
-		const written = async () =>
-			(await calls(page, 'settings_write_field')).filter((a) =>
-				JSON.stringify(a).includes('claudeTerminalsAsk')
-			);
+		const written = async (field: string) =>
+			(await calls(page, 'settings_write_field')).filter((a) => JSON.stringify(a).includes(field));
+
+		await terminals.click();
 		// A script's click does nothing: it is a person's to say.
 		await page.evaluate(() => {
-			for (const el of document.querySelectorAll('label')) {
-				if (el.textContent === 'Asks first') el.click();
+			for (const el of document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')) {
+				if (el.textContent?.startsWith('Plan only')) el.click();
 			}
 		});
-		expect(await written()).toEqual([]);
-
+		expect(await written('claudeTerminal')).toEqual([]);
 		await setMockResponse(page, 'settings_read_file', file(true));
-		await choice.getByText('Asks first').click();
-		await expect(choice.getByRole('radio', { name: 'Asks first' })).toBeChecked();
-		await expect(page.getByText(/What you have allowed there isn’t asked again/)).toBeVisible();
-		expect(await written()).toHaveLength(1);
-		await page.screenshot({ path: shotPath(info, `claude-asks-${mode}.png`) });
+		await page.getByRole('menuitemradio', { name: /^As Claude is set up/ }).click();
+		await expect(terminals).toHaveText('As Claude is set up');
+		expect(await written('claudeTerminal')).toHaveLength(2);
+		await page.screenshot({ path: shotPath(info, `claude-start-${mode}.png`) });
+
+		// Skipping everything takes a yes to what it means.
+		await page.getByRole('button', { name: /^New conversations:/ }).click();
+		await page.getByRole('menuitemradio', { name: /^Skip all permissions/ }).click();
+		const sure = page.getByRole('dialog', { name: 'Skip all permissions in new conversations?' });
+		await expect(sure).toBeVisible();
+		expect(await written('claudeConversationMode')).toEqual([]);
+		await page.screenshot({ path: shotPath(info, `claude-start-sure-${mode}.png`) });
+		await sure.getByRole('button', { name: 'Skip all permissions' }).click();
+		expect(await written('claudeConversationMode')).toHaveLength(1);
 	});
 }
 
@@ -852,4 +866,146 @@ test('spending: nothing runs off the side at phone width', async ({ page }, test
 		.locator('[data-spending]')
 		.evaluate((el) => el.scrollWidth - el.clientWidth);
 	expect(wide).toBeLessThanOrEqual(0);
+});
+
+/** Made-up names: keys in three places, packages that ask in every way. */
+const KEYS = {
+	github: { name: 'GITHUB_TOKEN', scope: 'workspace', scopeId: null },
+	resend: { name: 'RESEND_API_KEY', scope: 'workspace', scopeId: null },
+	resendMail: { name: 'RESEND_API_KEY', scope: 'package', scopeId: 'com.e2e.mail' },
+	router: { name: 'OPENROUTER_API_KEY', scope: 'workspace', scopeId: null },
+};
+const keyEntry = (
+	seq: number,
+	minutes: number,
+	target: string,
+	detail: object,
+	kind = 'key.used'
+) => ({
+	seq,
+	atMs: NOW - minutes * 60_000,
+	kind,
+	category: 'access',
+	via: 'operator',
+	target,
+	detail: { scope: 'workspace', ...detail },
+});
+const ACCESS = {
+	access_overview: {
+		keys: Object.values(KEYS),
+		locked: false,
+		packages: [
+			{
+				id: 'com.e2e.mail',
+				name: 'Mail',
+				projectId: null,
+				asks: [{ key: 'RESEND_API_KEY', way: 'call', state: 'can', from: KEYS.resendMail }],
+				mentions: [],
+			},
+			{
+				id: 'com.e2e.pay',
+				name: 'Payments',
+				projectId: null,
+				asks: [{ key: 'STRIPE_SECRET_KEY', way: 'page', state: 'missing', from: null }],
+				mentions: [],
+			},
+			{
+				id: 'com.e2e.board',
+				name: 'Issue board',
+				projectId: null,
+				asks: [{ key: 'GITHUB_TOKEN', way: 'start', state: 'untrusted', from: null }],
+				mentions: [],
+			},
+			{ id: 'com.e2e.clock', name: 'Clock', projectId: null, asks: [], mentions: [] },
+		],
+		unread: [],
+		agents: [
+			{ name: 'lead', projects: 2 },
+			{ name: 'nightly', projects: 1 },
+		],
+	},
+	access_key_log: {
+		rows: [
+			keyEntry(9, 5, 'RESEND_API_KEY', {
+				scope: 'package',
+				scopeId: 'com.e2e.mail',
+				how: 'call',
+				package: 'com.e2e.mail',
+				site: 'api.example.com',
+			}),
+			keyEntry(8, 90, 'GITHUB_TOKEN', { how: 'program' }),
+			keyEntry(7, 60 * 26, 'OPENROUTER_API_KEY', { by: 'person' }, 'key.saved'),
+		],
+		nextBefore: null,
+		last: [
+			{
+				key: 'RESEND_API_KEY',
+				scope: 'package',
+				scopeId: 'com.e2e.mail',
+				package: 'com.e2e.mail',
+				atMs: NOW - 5 * 60_000,
+			},
+			{
+				key: 'GITHUB_TOKEN',
+				scope: 'workspace',
+				scopeId: null,
+				package: null,
+				atMs: NOW - 90 * 60_000,
+			},
+		],
+	},
+} as MockResponses;
+
+test('access: a square says why, and Escape goes back to it', async ({ page }, testInfo) => {
+	const errors = await boot(page, ACCESS);
+	await open(page, '/settings/access');
+	const grid = page.getByRole('grid', { name: 'Who can use what' });
+	await expect(grid).toBeVisible();
+	await page.screenshot({ path: shotPath(testInfo, 'access-desktop.png') });
+
+	const first = grid.getByRole('button', { name: /^You, GitHub/ });
+	await first.focus();
+	await page.keyboard.press('ArrowDown');
+	await expect(grid.getByRole('button', { name: /^@lead, GitHub/ })).toBeFocused();
+	await page.screenshot({ path: shotPath(testInfo, 'access-grid-desktop.png') });
+
+	const square = grid.getByRole('button', { name: 'Mail, Resend: Can use' });
+	await square.focus();
+	await page.keyboard.press('Enter');
+	const panel = page.getByRole('dialog', { name: 'Mail and Resend' });
+	await expect(panel).toContainText('Last used by this package');
+	await page.screenshot({ path: shotPath(testInfo, 'access-panel-desktop.png') });
+	await page.keyboard.press('Escape');
+	await expect(panel).toHaveCount(0);
+	await expect(square).toBeFocused();
+
+	const log = setting(page, 'access-log');
+	await log.scrollIntoViewIfNeeded();
+	await expect(log).toContainText('Added RESEND_API_KEY to a request to api.example.com');
+	await page.screenshot({ path: shotPath(testInfo, 'access-log-desktop.png') });
+	expect(errors).toEqual([]);
+});
+
+test('access: at phone width it is a list by service, and nothing runs off the side', async ({
+	page,
+}, testInfo) => {
+	await boot(page, ACCESS);
+	await open(page, '/settings/access');
+	await expect(page.getByRole('grid', { name: 'Who can use what' })).toBeVisible();
+	await page.setViewportSize({ width: 390, height: 844 });
+	const list = page.getByTestId('access-by-service');
+	await expect(list).toBeVisible();
+	await expect(page.getByRole('grid', { name: 'Who can use what' })).toHaveCount(0);
+	await page.screenshot({ path: shotPath(testInfo, 'access-phone.png') });
+	await setting(page, 'access-grid').scrollIntoViewIfNeeded();
+	await list.getByRole('region', { name: 'Stripe' }).scrollIntoViewIfNeeded();
+	await page.screenshot({ path: shotPath(testInfo, 'access-phone-list.png') });
+	for (const anchor of ['access-services', 'access-grid', 'access-log']) {
+		const wide = await setting(page, anchor).evaluate((el) => el.scrollWidth - el.clientWidth);
+		expect(wide, anchor).toBeLessThanOrEqual(0);
+	}
+	await list.getByRole('button', { name: /Payments/ }).click();
+	const panel = page.getByRole('dialog', { name: 'Payments and Stripe' });
+	await expect(panel).toContainText('No key is saved where Ikenga looks for it.');
+	await page.screenshot({ path: shotPath(testInfo, 'access-phone-panel.png') });
 });

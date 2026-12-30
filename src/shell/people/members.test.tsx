@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 	accessPolicySetCell: vi.fn(),
 	accessPolicySetOwnerApproval: vi.fn(),
 	accessSharesList: vi.fn(),
+	accessPeopleOffers: vi.fn(),
 	accessDevicesList: vi.fn(),
 	accessRoutingGet: vi.fn(),
 	accessFileLinksAdminList: vi.fn(),
@@ -115,6 +116,7 @@ beforeEach(() => {
 	mocks.accessStatus.mockResolvedValue(t1Status());
 	mocks.accessMembersList.mockResolvedValue(LIST);
 	mocks.accessSharesList.mockResolvedValue([]);
+	mocks.accessPeopleOffers.mockResolvedValue({ offers: [] });
 	mocks.accessPolicyGet.mockResolvedValue({
 		matrix: defaultMatrix(),
 		ownerApprovalRequired: true,

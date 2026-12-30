@@ -58,6 +58,7 @@ import { Route as RemoteInviteRouteImport } from './routes/remote/invite'
 import { Route as RemotePairRouteImport } from './routes/remote/pair'
 import { Route as SettingsIndexRouteImport } from './routes/settings/index'
 import { Route as SettingsAboutRouteImport } from './routes/settings/about'
+import { Route as SettingsAccessRouteImport } from './routes/settings/access'
 import { Route as SettingsActionsRouteImport } from './routes/settings/actions'
 import { Route as SettingsActivityBarRouteImport } from './routes/settings/activity-bar'
 import { Route as SettingsAgentRouteImport } from './routes/settings/agent'
@@ -340,6 +341,11 @@ const SettingsAboutRoute = SettingsAboutRouteImport.update({
   path: '/about',
   getParentRoute: () => SettingsRouteRoute,
 } as any)
+const SettingsAccessRoute = SettingsAccessRouteImport.update({
+  id: '/access',
+  path: '/access',
+  getParentRoute: () => SettingsRouteRoute,
+} as any)
 const SettingsActionsRoute = SettingsActionsRouteImport.update({
   id: '/actions',
   path: '/actions',
@@ -565,6 +571,7 @@ export interface FileRoutesByFullPath {
   '/remote/invite': typeof RemoteInviteRoute
   '/remote/pair': typeof RemotePairRoute
   '/settings/about': typeof SettingsAboutRoute
+  '/settings/access': typeof SettingsAccessRoute
   '/settings/actions': typeof SettingsActionsRouteWithChildren
   '/settings/activity-bar': typeof SettingsActivityBarRoute
   '/settings/agent': typeof SettingsAgentRoute
@@ -649,6 +656,7 @@ export interface FileRoutesByTo {
   '/remote/invite': typeof RemoteInviteRoute
   '/remote/pair': typeof RemotePairRoute
   '/settings/about': typeof SettingsAboutRoute
+  '/settings/access': typeof SettingsAccessRoute
   '/settings/actions': typeof SettingsActionsRouteWithChildren
   '/settings/activity-bar': typeof SettingsActivityBarRoute
   '/settings/agent': typeof SettingsAgentRoute
@@ -737,6 +745,7 @@ export interface FileRoutesById {
   '/remote/invite': typeof RemoteInviteRoute
   '/remote/pair': typeof RemotePairRoute
   '/settings/about': typeof SettingsAboutRoute
+  '/settings/access': typeof SettingsAccessRoute
   '/settings/actions': typeof SettingsActionsRouteWithChildren
   '/settings/activity-bar': typeof SettingsActivityBarRoute
   '/settings/agent': typeof SettingsAgentRoute
@@ -826,6 +835,7 @@ export interface FileRouteTypes {
     | '/remote/invite'
     | '/remote/pair'
     | '/settings/about'
+    | '/settings/access'
     | '/settings/actions'
     | '/settings/activity-bar'
     | '/settings/agent'
@@ -910,6 +920,7 @@ export interface FileRouteTypes {
     | '/remote/invite'
     | '/remote/pair'
     | '/settings/about'
+    | '/settings/access'
     | '/settings/actions'
     | '/settings/activity-bar'
     | '/settings/agent'
@@ -997,6 +1008,7 @@ export interface FileRouteTypes {
     | '/remote/invite'
     | '/remote/pair'
     | '/settings/about'
+    | '/settings/access'
     | '/settings/actions'
     | '/settings/activity-bar'
     | '/settings/agent'
@@ -1431,6 +1443,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsAboutRouteImport
       parentRoute: typeof SettingsRouteRoute
     }
+    '/settings/access': {
+      id: '/settings/access'
+      path: '/access'
+      fullPath: '/settings/access'
+      preLoaderRoute: typeof SettingsAccessRouteImport
+      parentRoute: typeof SettingsRouteRoute
+    }
     '/settings/actions': {
       id: '/settings/actions'
       path: '/actions'
@@ -1734,6 +1753,7 @@ const SettingsActionsRouteWithChildren = SettingsActionsRoute._addFileChildren(
 
 interface SettingsRouteRouteChildren {
   SettingsAboutRoute: typeof SettingsAboutRoute
+  SettingsAccessRoute: typeof SettingsAccessRoute
   SettingsActionsRoute: typeof SettingsActionsRouteWithChildren
   SettingsActivityBarRoute: typeof SettingsActivityBarRoute
   SettingsAgentRoute: typeof SettingsAgentRoute
@@ -1770,6 +1790,7 @@ interface SettingsRouteRouteChildren {
 
 const SettingsRouteRouteChildren: SettingsRouteRouteChildren = {
   SettingsAboutRoute: SettingsAboutRoute,
+  SettingsAccessRoute: SettingsAccessRoute,
   SettingsActionsRoute: SettingsActionsRouteWithChildren,
   SettingsActivityBarRoute: SettingsActivityBarRoute,
   SettingsAgentRoute: SettingsAgentRoute,

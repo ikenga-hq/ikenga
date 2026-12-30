@@ -251,7 +251,7 @@ export function Composer({ view, touch }: ComposerProps) {
 				}
 				tools={
 					<>
-						<span className="cvw-with" title="The engine is fixed when a conversation starts">
+						<span className="cvw-with">
 							<EngineMark engine={session.engine_id} />
 							{engine}
 						</span>
@@ -269,6 +269,12 @@ export function Composer({ view, touch }: ComposerProps) {
 									return m === SKIP && !can.skip_everything ? NOT_FROM_HERE : null;
 								}}
 								onMode={actions.setMode}
+								others={{
+									onEngine: actions.switchEngine,
+									sharedKey: session.account === 'shared',
+									blocked: busy ? `Once ${engine} has finished, or when you stop it.` : null,
+									fresh: view.turns.length === 0 && !view.hasEarlier,
+								}}
 								touch={touch}
 								disabled={!connected}
 							/>

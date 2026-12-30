@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { listNames, type ServiceFacts, serviceViews } from './services-model';
+import { listNames, type ServiceFacts, saveAs, serviceViews } from './services-model';
 
 const pkg = (display: string, keys: string[], supabase = false) => ({
 	pkgId: display,
@@ -33,7 +33,25 @@ describe('the state of each service', () => {
 			stripe: 'not_used',
 			anthropic: 'not_used',
 			openai: 'not_used',
+			openrouter: 'not_used',
+			aimlapi: 'not_used',
+			github: 'not_used',
+			linear: 'not_used',
 		});
+	});
+
+	it('knows a key by the other names teams give it', () => {
+		const f = facts({ installed: [pkg('Issues', ['GH_TOKEN'])], keys: ['GITHUB_PAT'] });
+		const github = serviceViews(f).find((v) => v.def.id === 'github')!;
+		expect(github).toMatchObject({
+			state: 'set_up',
+			usedBy: ['Issues'],
+			savedKeys: ['GITHUB_PAT'],
+		});
+		// A new value replaces the saved one instead of adding a second.
+		const [field] = github.def.fields;
+		expect(saveAs(field, github.savedKeys)).toBe('GITHUB_PAT');
+		expect(saveAs(field, [])).toBe('GITHUB_TOKEN');
 	});
 
 	it('needs a key when something installed asks for it', () => {

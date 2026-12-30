@@ -24,6 +24,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
+use crate::access::audit::keys::Reason;
 use crate::commands::db::PaDb;
 use crate::commands::pkg::KernelState;
 use crate::commands::secrets::{read_secret_scoped, Scope, SecretsLock};
@@ -207,6 +208,9 @@ pub async fn pkg_content_html(
     pkg_id: String,
     source: String,
 ) -> Result<PkgContentHtmlHandle, String> {
+    let why = Reason::Page {
+        package: pkg_id.clone(),
+    };
     let supabase = match server.0.supabase_capability(&pkg_id) {
         None => None,
         Some(required) => {
@@ -214,17 +218,23 @@ pub async fn pkg_content_html(
             // read_secret_scoped falls through to the legacy unscoped key
             // when the scoped row is missing — so user vaults populated
             // before Phase 7 keep working.
-            let url =
-                read_secret_scoped(&app, &secrets_lock, &Scope::Workspace, "VITE_SUPABASE_URL")
-                    .unwrap_or_else(|e| {
-                        log::warn!("[pkg_content] vault read VITE_SUPABASE_URL failed: {e}");
-                        None
-                    });
+            let url = read_secret_scoped(
+                &app,
+                &secrets_lock,
+                &Scope::Workspace,
+                "VITE_SUPABASE_URL",
+                &why,
+            )
+            .unwrap_or_else(|e| {
+                log::warn!("[pkg_content] vault read VITE_SUPABASE_URL failed: {e}");
+                None
+            });
             let anon = read_secret_scoped(
                 &app,
                 &secrets_lock,
                 &Scope::Workspace,
                 "VITE_SUPABASE_ANON_KEY",
+                &why,
             )
             .unwrap_or_else(|e| {
                 log::warn!("[pkg_content] vault read VITE_SUPABASE_ANON_KEY failed: {e}");
@@ -286,7 +296,7 @@ pub async fn pkg_content_html(
                 // value/missing/required split, and format validation; we only
                 // do the async vault read + audit here.
                 match resolve_named_secrets(&cap, |vault_key| {
-                    read_secret_scoped(&app, &secrets_lock, &Scope::Workspace, vault_key)
+                    read_secret_scoped(&app, &secrets_lock, &Scope::Workspace, vault_key, &why)
                         .unwrap_or_else(|e| {
                             tracing::warn!(
                                 "[pkg_content] pkg `{pkg_id}` vault read `{vault_key}` failed: {e}"

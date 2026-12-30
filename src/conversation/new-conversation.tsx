@@ -1,6 +1,6 @@
 // Start a conversation: where, with what, and the first message
 // (docs/chat/design, `#create`). It exists once that message is sent.
-import { ArrowLeft, ChevronDown, Info, Lock } from 'lucide-react';
+import { ArrowLeft, ChevronDown, Info, Lock, ShieldOff } from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react';
 
 import { useAccountChoice } from '@/components/ai-accounts/use-account-choice';
@@ -20,30 +20,23 @@ import {
 	uploadHeld,
 } from './drafts';
 import { EngineMenu } from './engine-menu';
+import { ENGINES, SIGN_IN } from './engines';
 import { MessageBox, useAboveKeyboard } from './message-box';
-import { loosens, NOT_FROM_HERE, SKIP } from './modes';
+import { loosens, modeName, NOT_FROM_HERE, SKIP } from './modes';
 import { Btn, EngineMark, engineName } from './parts';
 import { SeeSpending, ShowSpending } from './spending';
 import {
-	conversationsOn,
 	create,
 	discardEmpty,
 	type StartOptions,
+	type StartSettings,
 	sendFirst,
 	startProjects,
+	startSettings,
 	toStartError,
 } from './start';
 
-/** What the server can hold a conversation with, and the modes each offers
- *  before one exists to ask (each driver's `capabilities` in
- *  `session_host`). */
-const ENGINES: Record<string, { modes: string[]; setModel: boolean }> = {
-	'claude-code': { modes: ['default', 'plan', 'auto', 'autoReview', SKIP], setModel: true },
-	opencode: { modes: ['default', 'plan', 'auto', SKIP], setModel: true },
-	codex: { modes: ['default', 'plan', 'auto', SKIP], setModel: true },
-};
-/** What to run in a terminal to sign in. */
-const SIGN_IN: Record<string, string> = { opencode: 'opencode auth login', codex: 'codex login' };
+const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 
 const NOT_SIGNED_IN =
 	'You’re not signed in to Claude here. Choose the shared key, or sign in from Settings, AI accounts.';
@@ -66,7 +59,7 @@ function noEngine(
 	}
 	if (known.length > 0) {
 		const { id, auth_hint } = known[0];
-		const command = SIGN_IN[id] ?? 'claude';
+		const command = SIGN_IN[id];
 		return {
 			title: `${engineName(id)} isn’t signed in`,
 			detail:
@@ -102,14 +95,18 @@ export function NewConversation({
 	const foot = useRef<HTMLElement>(null);
 	const input = useRef<HTMLTextAreaElement>(null);
 	const [on, setOn] = useState<boolean | null>(null);
+	const [set, setSet] = useState<StartSettings['claude'] | null>(null);
 	const [found, setFound] = useState<DetectedAgent[] | null>(null);
 	const [checkFailed, setCheckFailed] = useState<string | null>(null);
 	const [status, setStatus] = useState<AccessStatus | null>(null);
+	/** Who this is has been asked, whatever came of it. */
+	const [asked, setAsked] = useState(false);
 	const [projects, setProjects] = useState<Projects>([]);
 	const [project, setProject] = useState<string | null>(null);
 	const [picked, setPicked] = useState<string | null>(null);
-	const [model, setModel] = useState<string | null>(null);
-	const [mode, setMode] = useState('default');
+	/** Chosen here. `null`: as the settings say. */
+	const [ownModel, setModel] = useState<string | null>(null);
+	const [ownMode, setMode] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<{ code: string; message: string } | null>(null);
 	useAboveKeyboard(foot, touch);
@@ -132,7 +129,11 @@ export function NewConversation({
 	const check = useCallback(() => {
 		setFound(null);
 		setCheckFailed(null);
-		conversationsOn().then((x) => mounted.current && setOn(x));
+		startSettings().then((x) => {
+			if (!mounted.current) return;
+			setSet(x.claude);
+			setOn(x.on);
+		});
 		detectAgents().then(
 			(x) => mounted.current && setFound(x),
 			(e) => mounted.current && setCheckFailed(toStartError(e).message)
@@ -140,11 +141,13 @@ export function NewConversation({
 	}, []);
 	useEffect(() => {
 		check();
-		accessStatus().then(
-			(s) => mounted.current && setStatus(s),
-			// The server decides; this only explains.
-			() => {}
-		);
+		accessStatus()
+			.then(
+				(s) => mounted.current && setStatus(s),
+				// The server decides; this only explains.
+				() => {}
+			)
+			.finally(() => mounted.current && setAsked(true));
 		startProjects().then(
 			(p) => {
 				if (!mounted.current) return;
@@ -169,6 +172,22 @@ export function NewConversation({
 		asksAccount &&
 		paid.account === 'own' &&
 		found?.find((a) => a.id === 'claude-code')?.authed === false;
+
+	const mayLoosen = !status || status.caps.includes('approve');
+	const modeBlocked = (m: string) => {
+		if (loosens(m) && !mayLoosen) {
+			return 'Needs permission to approve, which you don’t have here.';
+		}
+		const linked = status?.credential.via === 'device';
+		return m === SKIP && linked ? NOT_FROM_HERE : null;
+	};
+	// The settings are the owner's, for Claude. A mode this device may not choose isn't
+	// chosen for it either.
+	const usual = engine === 'claude-code' ? set : null;
+	const notHere = usual && ownMode === null ? modeBlocked(usual.mode) : null;
+	const model = ownModel ?? usual?.model ?? null;
+	const mode = ownMode ?? (usual && !notHere ? usual.mode : 'default');
+	const ready = found && on !== null && (asked || !usual || !loosens(usual.mode));
 
 	const start = async (text: string) => {
 		setBusy(true);
@@ -250,8 +269,6 @@ export function NewConversation({
 						? { ...missing, again: true }
 						: null;
 
-	const mayLoosen = !status || status.caps.includes('approve');
-
 	return (
 		<section
 			className={cn('cvw-new', touch && 'cvw-touch')}
@@ -312,7 +329,7 @@ export function NewConversation({
 									onChange={(e) => {
 										setPicked(e.target.value);
 										setModel(null);
-										setMode('default');
+										setMode(null);
 									}}
 								>
 									{!found && <option value="">Checking…</option>}
@@ -324,7 +341,7 @@ export function NewConversation({
 								</select>
 								<ChevronDown aria-hidden="true" />
 							</span>
-							<small id={`${id}e`}>Stays the same for the whole conversation.</small>
+							<small id={`${id}e`}>You can continue with another one later.</small>
 						</label>
 						{asksAccount && (
 							<label>
@@ -355,6 +372,18 @@ export function NewConversation({
 			{!stopped && (
 				<footer ref={foot} className={cn('cvw-foot', touch && 'cvw-touch')}>
 					<div className="in">
+						{mode === SKIP && (
+							<div className="cvw-skips" role="note">
+								<ShieldOff aria-hidden="true" />
+								<span>
+									{who} will run everything here without asking
+									{ownMode === null && ', as you set in Settings'}.
+								</span>
+								<Btn off={busy} onClick={() => setMode('default')}>
+									Ask first
+								</Btn>
+							</div>
+						)}
 						<MessageBox
 							draftId={NEW}
 							sessionId={null}
@@ -373,13 +402,7 @@ export function NewConversation({
 									onModel={setModel}
 									mode={mode}
 									modes={ENGINES[engine]?.modes ?? []}
-									modeBlocked={(m) => {
-										if (loosens(m) && !mayLoosen) {
-											return 'Needs permission to approve, which you don’t have here.';
-										}
-										const linked = status?.credential.via === 'device';
-										return m === SKIP && linked ? NOT_FROM_HERE : null;
-									}}
+									modeBlocked={modeBlocked}
 									onMode={setMode}
 									touch={touch}
 									disabled={busy}
@@ -387,17 +410,23 @@ export function NewConversation({
 							}
 							send="Start"
 							main
+							personOnly={mode === SKIP}
 							blocked={
-								!found || on === null
-									? 'Still checking which engines are here.'
-									: signedOut
-										? NOT_SIGNED_IN
-										: null
+								!ready ? 'Still checking which engines are here.' : signedOut ? NOT_SIGNED_IN : null
 							}
 							busy={busy}
 							keys="Enter to start, Shift+Enter for a new line"
 							onSend={(text) => void start(text)}
 						/>
+						{notHere && usual && (
+							<p className="cvw-hint" role="note">
+								<Lock aria-hidden="true" />
+								<span>
+									Asks first here. Your setting “{modeName(usual.mode)}” isn’t used:{' '}
+									{lower(notHere)}
+								</span>
+							</p>
+						)}
 						{error && (
 							<p className="cvw-hint bad" role="alert">
 								<Info aria-hidden="true" />

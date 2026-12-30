@@ -426,6 +426,20 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("access_policy_set_owner_approval", req!(access)),
     ("access_invite_issue", req!(access)),
     ("access_invite_revoke", req!(access)),
+    ("access_people_list", req!(access)),
+    ("access_people_end", req!(access)),
+    ("access_people_leaving", req!(access)),
+    ("access_people_leaving_add", req!(access)),
+    ("access_people_leaving_answer", req!(access)),
+    ("access_people_leaving_remove", req!(access)),
+    ("access_people_handover", req!(access)),
+    ("access_people_handover_cancel", req!(access)),
+    ("access_people_handover_keep", req!(access)),
+    ("access_people_handover_look", req!(access)),
+    ("access_people_handover_start", req!(access)),
+    ("access_people_offer_answer", req!(access)),
+    ("access_people_offers", req!(access)),
+    ("access_people_restore", req!(access)),
     // ── outside file links (box-files WP-15) ──
     ("access_file_link_create", req!(access)),
     ("access_file_links_list", req!(access)),
@@ -438,6 +452,8 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("access_audit_export", req!(access)),
     ("access_audit_record_local", req!(access)),
     ("access_audit_reseal", req!(access)),
+    ("access_key_log", req!(access)),
+    ("access_overview", req!(access)),
     // ── push (plans/pwa S2 §7) ──
     ("access_push_config", req!(access)),
     ("access_push_subscribe", req!(access)),
@@ -448,6 +464,10 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("permission_decide", req!(shared[Approve])),
     ("notifications_record_access", req!(internal)),
     ("share_project_info", req!(internal)),
+    ("handover_export", req!(internal)),
+    ("handover_forget", req!(internal)),
+    ("handover_import", req!(internal)),
+    ("handover_projects", req!(internal)),
     // Admin Server card. `access` class: the T1 broker serves it itself
     // (`access::is_broker_arm`) and `server::host_health::authorize` is the
     // admin rule (T1 admin / T0 owner, admin strength, never a share).

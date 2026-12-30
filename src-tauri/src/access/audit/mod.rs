@@ -19,12 +19,14 @@
 //!   [`sent`] for a command;
 //! * [`child`] — a T1 principal child's audit outbox, which the broker (the
 //!   chain's one writer) drains: the daemon's held-hook asks end inside a
-//!   child.
+//!   child;
+//! * [`keys`] — which saved key was given out, saved or removed.
 
 pub mod absorb;
 pub mod chain;
 pub mod child;
 pub mod export;
+pub mod keys;
 pub mod list;
 pub mod reseal;
 pub mod sent;
@@ -118,6 +120,14 @@ const KINDS: &[(&str, Category, bool)] = &[
     ("policy.owner_approval_changed", Category::People, true),
     ("ownership.offered", Category::People, true),
     ("ownership.accepted", Category::People, true),
+    ("ownership.declined", Category::People, false),
+    // The People page: ending somebody's access must work while degraded;
+    // giving it back is a new grant.
+    ("person.access_ended", Category::People, false),
+    ("person.keys_removed", Category::People, false),
+    ("person.agents_off", Category::People, false),
+    ("person.leaving_answered", Category::People, false),
+    ("person.access_restored", Category::People, true),
     // box-files WP-15 (06-file-links §8.1): outside file links. Creating one
     // is a new grant (gated); revoking must work while degraded (P-35).
     ("link.created", Category::People, true),
@@ -166,6 +176,12 @@ const KINDS: &[(&str, Category, bool)] = &[
     ("changes.unstaged", Category::Access, false),
     ("changes.reverted", Category::Access, false),
     ("changes.put_back", Category::Access, false),
+    // A saved key was given out, saved or removed (its name, never a value).
+    ("key.used", Category::Access, false),
+    ("key.saved", Category::Access, false),
+    ("key.removed", Category::Access, false),
+    // On a server: the keys set for everyone or for one account changed.
+    ("key.list_changed", Category::Access, false),
     // spending
     ("spending.limit_changed", Category::Access, false),
     ("spending.answered", Category::Access, false),

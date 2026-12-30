@@ -790,7 +790,9 @@ async fn serve(
         "settings_get_all" => rpc_local::settings_get_all(&state).await,
         "settings_clear_all" => rpc_local::settings_clear_all(&state).await,
         "settings_read_file" => rpc_local::settings_read_file(&state, &payload.args).await,
-        "settings_write_field" => rpc_local::settings_write_field(&state, &payload.args).await,
+        "settings_write_field" => {
+            rpc_local::settings_write_field(&state, ctx.as_ref(), &payload.args).await
+        }
         "data_health_scan" => rpc_local::data_health_scan(&state).await,
         "data_health_db_size" => rpc_local::data_health_db_size(&state),
         "backup_list" => rpc_local::backup_list(&state),
@@ -1255,6 +1257,20 @@ async fn serve(
         | "access_policy_set_owner_approval"
         | "access_invite_issue"
         | "access_invite_revoke"
+        | "access_people_list"
+        | "access_people_end"
+        | "access_people_leaving"
+        | "access_people_leaving_add"
+        | "access_people_leaving_answer"
+        | "access_people_leaving_remove"
+        | "access_people_handover"
+        | "access_people_handover_cancel"
+        | "access_people_handover_keep"
+        | "access_people_handover_look"
+        | "access_people_handover_start"
+        | "access_people_offer_answer"
+        | "access_people_offers"
+        | "access_people_restore"
         | "access_file_link_create"
         | "access_file_links_list"
         | "access_file_link_revoke"
@@ -1266,6 +1282,8 @@ async fn serve(
         | "access_audit_export"
         | "access_audit_record_local"
         | "access_audit_reseal"
+        | "access_key_log"
+        | "access_overview"
         | "access_push_config"
         | "access_push_subscribe"
         | "access_push_update"
@@ -1288,6 +1306,10 @@ async fn serve(
         | "permission_relay_take"
         | "permission_relay_resolve"
         | "notifications_record_access"
+        | "handover_export"
+        | "handover_forget"
+        | "handover_import"
+        | "handover_projects"
         | "share_project_info") => {
             let resp = crate::access::rpc::serve_daemon(
                 access.as_deref(),

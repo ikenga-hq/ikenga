@@ -283,7 +283,17 @@ pub(super) async fn settings_read_file(state: &AppState, args: &Value) -> RpcRes
     respond("settings_read_file", r)
 }
 
-pub(super) async fn settings_write_field(state: &AppState, args: &Value) -> RpcResponse {
+/// Whether this makes new conversations skip every permission. Whoever may not turn that on
+/// in one (docs/chat/spec.md §5.4) may not make it the usual either.
+fn makes_skipping_usual(field: &str, value: &Value, remove: bool) -> bool {
+    !remove && field == "engines.claudeConversationMode" && value == "bypassPermissions"
+}
+
+pub(super) async fn settings_write_field(
+    state: &AppState,
+    ctx: Option<&crate::access::AccessCtx>,
+    args: &Value,
+) -> RpcResponse {
     let r = async {
         let scope = SettingsScope::parse(&req_str(args, &["scope"])?)?;
         let field = req_str(args, &["field"])?;
@@ -295,6 +305,11 @@ pub(super) async fn settings_write_field(state: &AppState, args: &Value) -> RpcR
             .ok_or_else(|| "`value` is required".to_string())?;
         let project_id = opt_str(args, &["projectId", "project_id"])?;
         let remove = opt_bool(args, &["remove"])?.unwrap_or(false);
+        if makes_skipping_usual(&field, &value, remove)
+            && !super::rpc_sessions::may_skip_everything(ctx)
+        {
+            return Err(super::shared::session_host::not_from_here().to_string());
+        }
         if state.path_guard.is_share() {
             let project = shared_project(project_id.as_deref())?;
             return settings(state)
@@ -418,6 +433,8 @@ impl DaemonChi {
         home: Option<PathBuf>,
         limits: super::shared::session_host::Limits,
         terminals: Arc<dyn super::shared::session_host::terminal::Terminals>,
+        // Off where nothing of the account's may be cleared away.
+        tidy: bool,
     ) {
         let env = self.env(db, data_dir, home);
         let seen_before = env.cache_dir.is_dir();
@@ -425,7 +442,9 @@ impl DaemonChi {
         let host = host.spending(super::shared::spending::here());
         let host = Arc::new(host.opening(terminals));
         if self.sessions.set(host.clone()).is_ok() {
-            host.keep_tidy();
+            if tidy {
+                host.keep_tidy();
+            }
             if seen_before {
                 tokio::spawn(async move { host.recover().await });
             }

@@ -71,6 +71,8 @@ export interface Turn {
 		clientId: string | null;
 	} | null;
 	items: TurnItem[];
+	/** Who had the conversation then. */
+	engine: string;
 	startedAt: number;
 	/** `null` while it runs. */
 	end: {
@@ -193,6 +195,8 @@ export interface SessionActions {
 	decide(ask: Ask, allow: boolean): Promise<void>;
 	answer(question: Question, answers: Answers): void;
 	setModel(model: string): void;
+	/** Go on with another engine; `null`: its default model. */
+	switchEngine(engine: string, model: string | null): void;
 	setMode(mode: string): void;
 	rename(title: string): Promise<void>;
 	archive(archived: boolean): Promise<void>;

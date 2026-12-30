@@ -149,7 +149,7 @@ fn is_valid_name(name: &[u8]) -> bool {
 
 /// Is `name` something we would use as a path component under the secrets
 /// directory? (`unix_name`s are `ik-<login>`; adopted accounts may differ.)
-fn is_plain_component(name: &str) -> bool {
+pub(crate) fn is_plain_component(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && !name.starts_with('.')
@@ -240,6 +240,44 @@ pub enum Skipped {
 pub struct Parsed {
     pub vars: Vec<(OsString, OsString)>,
     pub skipped: Vec<Skipped>,
+    /// Which file this was read from ([`parse`] alone leaves it out).
+    pub stamp: Option<Stamp>,
+}
+
+/// Tells one version of an account's file from another without its content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    inode: u64,
+    len: u64,
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        Self {
+            inode: meta.ino(),
+            len: meta.len(),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+}
+
+/// The names in an account's file and which version of it they are from. What
+/// a running part of the server started with, or what is there now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Names {
+    pub names: Vec<String>,
+    /// `None`: there is no file, or none that is used.
+    pub stamp: Option<Stamp>,
+}
+
+impl Names {
+    fn of(parsed: &Parsed) -> Self {
+        Self {
+            names: parsed.names(),
+            stamp: parsed.stamp,
+        }
+    }
 }
 
 impl Parsed {
@@ -401,16 +439,33 @@ pub fn read(dir: &Path, unix_name: &str, expect: Expect) -> Result<Option<Parsed
             } else {
                 parse(&bytes)
             }
+        })
+        .map(|mut parsed| {
+            parsed.stamp = Some(Stamp::of(&meta));
+            parsed
         });
     bytes.zeroize();
     result.map(Some)
+}
+
+/// The names in an account's file as it is now, read with every check that a
+/// launch makes. The values are wiped before this returns.
+pub fn names(dir: &Path, unix_name: &str, gid: u32) -> Result<Names, Refusal> {
+    names_as(dir, unix_name, Expect { owner_uid: 0, gid })
+}
+
+pub(crate) fn names_as(dir: &Path, unix_name: &str, expect: Expect) -> Result<Names, Refusal> {
+    Ok(read(dir, unix_name, expect)?
+        .as_ref()
+        .map(Names::of)
+        .unwrap_or_default())
 }
 
 /// The environment to add to `principal`'s child: its own file, validated as
 /// root would, or nothing. Logs by name only; never a value. Never an error:
 /// a bad file must not stop the account from logging in, it just gets no
 /// secrets (and the operator gets a warning).
-pub fn for_principal(dir: &Path, principal: &Principal) -> Vec<(OsString, OsString)> {
+pub fn for_principal(dir: &Path, principal: &Principal) -> (Vec<(OsString, OsString)>, Names) {
     for_principal_as(
         dir,
         principal,
@@ -426,10 +481,10 @@ pub(crate) fn for_principal_as(
     dir: &Path,
     principal: &Principal,
     expect: Expect,
-) -> Vec<(OsString, OsString)> {
+) -> (Vec<(OsString, OsString)>, Names) {
     let account = principal.unix_name.as_str();
     match read(dir, account, expect) {
-        Ok(None) => Vec::new(),
+        Ok(None) => Default::default(),
         Ok(Some(parsed)) => {
             for s in &parsed.skipped {
                 match s {
@@ -450,7 +505,8 @@ pub(crate) fn for_principal_as(
                 "account secrets: {} variable(s) added to the child's environment",
                 parsed.vars.len()
             );
-            parsed.into_vars()
+            let names = Names::of(&parsed);
+            (parsed.into_vars(), names)
         }
         Err(refusal) => {
             tracing::warn!(
@@ -458,7 +514,7 @@ pub(crate) fn for_principal_as(
                 dir = %dir.display(),
                 "account secrets file not used: {refusal}"
             );
-            Vec::new()
+            Default::default()
         }
     }
 }
@@ -998,9 +1054,9 @@ mod tests {
             0o640,
         );
         let e = expect();
-        let ada = for_principal_as(tmp.path(), &principal("ik-ada"), e);
-        let grace = for_principal_as(tmp.path(), &principal("ik-grace"), e);
-        let none = for_principal_as(tmp.path(), &principal("ik-nobody"), e);
+        let ada = for_principal_as(tmp.path(), &principal("ik-ada"), e).0;
+        let grace = for_principal_as(tmp.path(), &principal("ik-grace"), e).0;
+        let none = for_principal_as(tmp.path(), &principal("ik-nobody"), e).0;
         let names = |v: &[(OsString, OsString)]| -> Vec<String> {
             v.iter()
                 .map(|(k, _)| k.to_string_lossy().into_owned())
@@ -1013,9 +1069,13 @@ mod tests {
         assert_eq!(grace[1].1, OsString::from("grace"));
         // A principal whose own file is bad gets nothing, not a neighbour's.
         put(tmp.path(), "ik-ada", b"ADA_ONLY=fake-ada\n", 0o644);
-        assert!(for_principal_as(tmp.path(), &principal("ik-ada"), e).is_empty());
+        assert!(for_principal_as(tmp.path(), &principal("ik-ada"), e)
+            .0
+            .is_empty());
         assert_eq!(
-            for_principal_as(tmp.path(), &principal("ik-grace"), e).len(),
+            for_principal_as(tmp.path(), &principal("ik-grace"), e)
+                .0
+                .len(),
             2
         );
     }
@@ -1026,7 +1086,7 @@ mod tests {
         // principal's gid; unless we are root, our own file does not pass.
         let tmp = setup(b"A=1\n");
         let (uid, _) = me();
-        let got = for_principal(tmp.path(), &principal("ik-ada"));
+        let got = for_principal(tmp.path(), &principal("ik-ada")).0;
         if uid == 0 {
             assert_eq!(got.len(), 1);
         } else {
@@ -1041,5 +1101,34 @@ mod tests {
             dir_or_default(Some(Path::new("/srv/s"))),
             PathBuf::from("/srv/s")
         );
+    }
+
+    #[test]
+    fn the_names_come_without_the_values_and_say_which_version_they_are_from() {
+        let e = expect();
+        let tmp = setup(b"RESEND_API_KEY=made-up-value-1\nFAL_KEY=made-up-value-2\n");
+        let (_, start) = for_principal_as(tmp.path(), &principal("ik-ada"), e);
+        let now = names_as(tmp.path(), "ik-ada", e).unwrap();
+        assert_eq!(now.names, ["RESEND_API_KEY", "FAL_KEY"]);
+        assert_eq!(start, now, "nothing changed since the start");
+        assert!(!format!("{now:?}").contains("made-up"));
+
+        // The same names with another value, put there the way the
+        // provisioner does it: a new file renamed over the old one.
+        put(
+            tmp.path(),
+            "new",
+            b"RESEND_API_KEY=made-up-value-3\nFAL_KEY=made-up-value-2\n",
+            0o640,
+        );
+        std::fs::rename(tmp.path().join("new.env"), tmp.path().join("ik-ada.env")).unwrap();
+        let later = names_as(tmp.path(), "ik-ada", e).unwrap();
+        assert_eq!(later.names, now.names);
+        assert_ne!(later.stamp, start.stamp);
+
+        // No file is an answer; a file that isn't used is not.
+        assert_eq!(names_as(tmp.path(), "ik-grace", e), Ok(Names::default()));
+        put(tmp.path(), "ik-grace", b"A=made-up\n", 0o644);
+        assert!(names_as(tmp.path(), "ik-grace", e).is_err());
     }
 }

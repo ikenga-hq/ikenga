@@ -2358,18 +2358,17 @@ pub(crate) async fn spawn_run(
     let output_path = env.run_output_path(&run_id);
     let cwd = env.run_cwd(opts.cwd.as_deref());
     // One that a spending limit is in the way of leaves no row either.
-    let spent = if engines.handles(&opts.engine_id) {
-        None
-    } else {
-        let run = Starting {
-            run_id: &run_id,
-            engine: &opts.engine_id,
-            model: opts.model.as_deref(),
-            cwd: &cwd,
-            resumes: opts.resume_session_id.as_deref(),
-        };
-        Spent::ask(env, run).await?
+    let run = Starting {
+        run_id: &run_id,
+        engine: &opts.engine_id,
+        model: opts.model.as_deref(),
+        cwd: &cwd,
+        resumes: opts.resume_session_id.as_deref(),
     };
+    // An engine in this process says itself that it ran.
+    let spent = Spent::ask(env, run)
+        .await?
+        .filter(|_| !engines.handles(&opts.engine_id));
     let budget = spent.as_ref().and_then(Spent::budget);
     let gateway = spent.as_ref().and_then(Spent::gateway);
 
@@ -2599,6 +2598,14 @@ pub(crate) async fn resume_run(
 
     // ── CLI-less (in-process) engine path ────────────────────────────────────
     if engines.handles(&row.engine_id) {
+        let run = Starting {
+            run_id: &run_id,
+            engine: &row.engine_id,
+            model: row.model.as_deref(),
+            cwd: &env.run_cwd(row.cwd.as_deref()),
+            resumes: row.external_id.as_deref(),
+        };
+        Spent::ask(env, run).await?;
         return engines.resume(env, row, output_path, prompt).await;
     }
 

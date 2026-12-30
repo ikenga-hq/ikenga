@@ -37,6 +37,8 @@ use crate::server::shared::notifications::{self, Coalesce, NewNotification, Noti
 
 /// The code of a refusal, and of the notice in the conversation.
 pub const LIMIT_CODE: &str = "spending_limit";
+/// The code of the notice that an engine's costs are in no figure.
+pub const NOT_COUNTED: &str = "cost_not_counted";
 /// Emitted, without a payload, when anything about spending changed.
 pub const CHANGED_EVENT: &str = "spending://changed";
 
@@ -45,7 +47,7 @@ pub const PATIENCE: Duration = Duration::from_secs(8);
 /// A conversation held at a limit looks again this often: a month ends
 /// without anybody saying so.
 pub const LOOK_AGAIN: Duration = Duration::from_secs(30);
-/// How long Claude's word on who pays is good for elsewhere.
+/// How long an engine's word on who pays is good for elsewhere.
 const PAID_BY_FOR: Duration = Duration::from_secs(300);
 /// More unsent costs than this, and the oldest are dropped.
 const CAPACITY: usize = 4096;
@@ -151,8 +153,9 @@ pub enum Say {
         run: String,
         session: String,
         agent: Option<Agent>,
-        /// Only whether the limit is reached: on the shared key each request
-        /// is counted by itself.
+        /// Only whether a limit is reached, so nothing is set aside: for an
+        /// engine that can't be told what it may spend, and on the shared key,
+        /// where each request is counted by itself.
         #[serde(default)]
         look_only: bool,
     },
@@ -273,8 +276,8 @@ pub struct Spending {
     waiting: Notify,
     changed: watch::Sender<u64>,
     patience: Duration,
-    /// Who pays for Claude here, as far as it was asked, and when.
-    paid_by: Mutex<Option<(Instant, Billing)>>,
+    /// Who pays for each engine here, as far as it was asked, and when.
+    paid_by: Mutex<HashMap<String, (Instant, Billing)>>,
     /// This is a person's part of a server with accounts, where a Claude key
     /// can be shared.
     accounts: bool,
@@ -435,20 +438,24 @@ impl Spending {
         self.waiting.notify_one();
     }
 
-    /// Who pays for Claude here: `ask`, at most once in [`PAID_BY_FOR`].
-    pub async fn who_pays(&self, ask: impl Future<Output = Billing>) -> Billing {
-        let known = *self.paid_by.lock().unwrap_or_else(|e| e.into_inner());
+    /// Who pays for `engine` here: `ask`, at most once in [`PAID_BY_FOR`].
+    pub async fn who_pays(&self, engine: &str, ask: impl Future<Output = Billing>) -> Billing {
+        let known = {
+            let paid_by = self.paid_by.lock().unwrap_or_else(|e| e.into_inner());
+            paid_by.get(engine).copied()
+        };
         if let Some((_, billing)) = known.filter(|(t, _)| t.elapsed() < PAID_BY_FOR) {
             return billing;
         }
         let billing = ask.await;
-        self.now_paid_by(billing);
+        self.now_paid_by(engine, billing);
         billing
     }
 
-    /// Claude said so itself.
-    pub fn now_paid_by(&self, billing: Billing) {
-        *self.paid_by.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), billing));
+    /// The engine said so itself.
+    pub fn now_paid_by(&self, engine: &str, billing: Billing) {
+        let mut paid_by = self.paid_by.lock().unwrap_or_else(|e| e.into_inner());
+        paid_by.insert(engine.to_string(), (Instant::now(), billing));
     }
 
     /// The next [`Cost::seq`], for a report that isn't recorded at once.

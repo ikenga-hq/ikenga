@@ -17,11 +17,11 @@ import {
 	DropdownMenuRadioGroup,
 	DropdownMenuRadioItem,
 } from '@/components/ui/dropdown-menu';
+import { PanelButton } from '@/components/ui/panel-button';
 import { cn } from '@/components/ui/utils';
+import { personOnly } from '@/lib/person-only';
 import { isBrowserHost } from '@/lib/transport';
 import { CARD } from '@/shell/home/section';
-import { PanelButton } from '@/components/ui/panel-button';
-import { personOnly } from '@/lib/person-only';
 
 import { D05_FOCUS } from './focus';
 import type { Loaded } from './use-loaded';
@@ -33,7 +33,7 @@ export function serverName(): string {
 }
 
 /** The server's own words, as a sentence. */
-function sentence(words: string): string {
+export function sentence(words: string): string {
 	const s = words.trim();
 	return s && s.charAt(0).toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? '' : '.');
 }
@@ -402,18 +402,21 @@ export function DialogFoot({ children }: { children: ReactNode }) {
 	);
 }
 
-/** Asks before something that takes access away. Focus starts on keeping. */
+/** Asks before something that takes access away, or gives it back. Focus
+ *  starts on keeping. */
 export function ConfirmDialog({
 	open,
 	state,
 	title,
 	children,
+	fields,
 	keep,
 	act,
 	acting,
 	busy,
 	error,
 	byPerson = false,
+	kind = 'danger',
 	onClose,
 	onConfirm,
 }: {
@@ -422,13 +425,16 @@ export function ConfirmDialog({
 	state: string;
 	title: string;
 	children: ReactNode;
+	/** What has to be filled in first. */
+	fields?: ReactNode;
 	keep: string;
 	act: string;
 	acting: string;
 	busy: boolean;
 	error: string | null;
-	/** Can't be undone: a click by an agent or a package does nothing. */
+	/** A person's to press: a click by an agent or a package does nothing. */
 	byPerson?: boolean;
+	kind?: 'danger' | 'primary';
 	onClose: () => void;
 	onConfirm: () => void;
 }) {
@@ -448,6 +454,7 @@ export function ConfirmDialog({
 				<DialogDescription asChild>
 					<div className={cn(DIALOG_BODY, 'gap-2 pt-2 text-foreground')}>{children}</div>
 				</DialogDescription>
+				{fields && <div className={cn(DIALOG_BODY, 'pt-0')}>{fields}</div>}
 				{error && (
 					<p role="alert" className={cn(FIELD_ERROR, 'px-5 pb-4')}>
 						{error}
@@ -459,7 +466,7 @@ export function ConfirmDialog({
 					</PanelButton>
 					<PanelButton
 						{...(byPerson ? personOnly : {})}
-						kind="danger"
+						kind={kind}
 						disabled={busy}
 						onClick={onConfirm}
 					>

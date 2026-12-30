@@ -57,6 +57,10 @@ struct FakeLauncher {
     uploaded: Arc<AtomicU64>,
     /// How many of the next launches give a child that is already gone.
     dead: AtomicUsize,
+    /// What each child says about itself for the Access page.
+    part: Arc<Mutex<String>>,
+    /// What every child answers to a command, instead of the echo.
+    answers: Arc<Mutex<std::collections::HashMap<String, Value>>>,
 }
 
 impl FakeLauncher {
@@ -109,6 +113,7 @@ impl ChildLauncher for FakeLauncher {
             );
             let (open, open_delay) = (self.open_terminals.clone(), self.open_delay_ms.clone());
             let locked = self.locked.clone();
+            let answers = self.answers.clone();
             if self
                 .dead
                 .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
@@ -119,16 +124,18 @@ impl ChildLauncher for FakeLauncher {
                     .local_addr()?;
                 return Ok(LaunchedChild {
                     addr,
+                    read_only: false,
                     process: Box::new(FakeProcess::default()),
                 });
             }
             let (uploaded, r7) = (self.uploaded.clone(), requests.clone());
+            let (part, r8) = (self.part.clone(), requests.clone());
             let app = Router::new()
                 .route(
                     "/api/rpc",
                     post(move |req: Request<Body>| {
                         let (r1, open, open_delay) = (r1.clone(), open.clone(), open_delay.clone());
-                        let locked = locked.clone();
+                        let (locked, answers) = (locked.clone(), answers.clone());
                         async move {
                             let (parts, body) = req.into_parts();
                             let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
@@ -149,9 +156,17 @@ impl ChildLauncher for FakeLauncher {
                             }
                             let asks_open = cmd == "server_open_terminals";
                             if !asks_open {
-                                return echo_http(r1, Request::from_parts(parts, Body::from(body)))
-                                    .await
-                                    .into_response();
+                                let set = cmd.as_str().and_then(|c| {
+                                    let answers = answers.lock().unwrap();
+                                    answers.get(c).cloned()
+                                });
+                                let echo =
+                                    echo_http(r1, Request::from_parts(parts, Body::from(body)))
+                                        .await;
+                                return match set {
+                                    Some(said) => Json(said).into_response(),
+                                    None => echo.into_response(),
+                                };
                             }
                             r1.lock().unwrap().push((
                                 parts.uri.to_string(),
@@ -173,6 +188,13 @@ impl ChildLauncher for FakeLauncher {
                 .route(
                     "/pkgs/*rest",
                     get(move |req: Request<Body>| echo_http(r2.clone(), req)),
+                )
+                .route(
+                    crate::server::access_part::PART_PATH,
+                    get(move |req: Request<Body>| async move {
+                        echo_http(r8.clone(), req).await;
+                        part.lock().unwrap().clone()
+                    }),
                 )
                 .route(
                     "/api/backup/export",
@@ -238,6 +260,7 @@ impl ChildLauncher for FakeLauncher {
             });
             Ok(LaunchedChild {
                 addr,
+                read_only: false,
                 process: Box::new(FakeProcess::default()),
             })
         })
@@ -1964,6 +1987,60 @@ async fn running_endpoints_never_launches() {
     assert_eq!(h.launcher.launches.load(Ordering::SeqCst), 1);
 }
 
+/// The Access page asks the parts that run, each as its own person, and only
+/// the caller's for what is their own. It starts nobody's, and an answer that
+/// is far too long counts as none.
+#[tokio::test]
+async fn the_access_page_asks_only_the_parts_that_run() {
+    use crate::access::org::Facts;
+
+    let h = harness().await;
+    let ada = insert_account(&h.pool, "ada", 20_001, false).await;
+    let bo = insert_account(&h.pool, "bo", 20_002, false).await;
+    let away = insert_account(&h.pool, "away", 20_003, false).await;
+    for name in ["ada", "bo"] {
+        let cookie = login_cookie(&h.app, name).await;
+        let (status, _) = rpc(&h.app, Some(&cookie), json!({"cmd":"pty_list"})).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    *h.launcher.part.lock().unwrap() =
+        json!({ "agents": [{ "name": "Writer", "projects": 1 }] }).to_string();
+    let broker = crate::server::access_part::Broker {
+        children: h.state.children.clone(),
+        http: h.state.http.clone(),
+        pool: h.pool.clone(),
+        account_secrets_dir: h._tmp.path().join("no-account-keys"),
+        started: Default::default(),
+    };
+    let all: Vec<String> = [ada, bo, away].iter().map(|p| p.to_string()).collect();
+    let mut said = broker.parts(all.clone(), Some(ada.to_string())).await;
+    said.sort_by_key(|(id, _)| *id != ada.to_string());
+    let who: Vec<&str> = said.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(who, [ada.to_string(), bo.to_string()]);
+    assert_eq!(said[0].1.agents.as_ref().unwrap()[0].name, "Writer");
+    assert_eq!(h.launcher.launches.load(Ordering::SeqCst), 2);
+
+    let path = crate::server::access_part::PART_PATH;
+    for (id, own) in [(ada, true), (bo, false)] {
+        let seen = h.launcher.seen_for(id);
+        let asked = seen.requests.lock().unwrap();
+        let (uri, headers, _) = asked.iter().find(|(u, ..)| u.starts_with(path)).unwrap();
+        assert_eq!(*uri, format!("{path}?own={own}"));
+        assert_eq!(headers["authorization"], format!("Bearer {}", seen.token));
+        assert_eq!(headers["x-ikenga-principal"], id.to_string());
+    }
+
+    // Away: its keys are known not to be in use, and nobody was started.
+    let keys = broker.accounts(Some(away.to_string())).await;
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0].restart_needed, Some(false));
+
+    let long = format!("{{\"agents\":[],\"x\":\"{}\"}}", "x".repeat(300 * 1024));
+    *h.launcher.part.lock().unwrap() = long;
+    assert!(broker.parts(all, None).await.is_empty());
+    assert_eq!(h.launcher.launches.load(Ordering::SeqCst), 2);
+}
+
 // ─── /__viewer/* (capability-token previews) ──────────────────────────────
 
 /// What a principal's child mints: `<uuid, simple form>_<random hex>`.
@@ -2497,3 +2574,7 @@ mod file_links;
 
 /// `dispatch.sent` for commands: written here, once, for what a child accepted.
 mod sent;
+
+// Ending somebody's access, and giving it back.
+mod handover;
+mod people;

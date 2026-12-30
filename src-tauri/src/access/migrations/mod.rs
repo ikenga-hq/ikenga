@@ -77,15 +77,39 @@ pub const STEPS: &[Step] = &[
         name: "0005_spending",
         body: Body::Sql(include_str!("0005_spending.sql")),
     },
+    // People whose access the owner ended (`access::people`).
+    Step {
+        version: 6,
+        name: "0006_ended_access",
+        body: Body::Sql(include_str!("0006_ended_access.sql")),
+    },
     // One Claude key for everyone.
     Step {
         version: 7,
         name: "0007_shared_ai_key",
         body: Body::Sql(include_str!("0007_shared_ai_key.sql")),
     },
+    // The Access page on a server: agents and names of keys, as last seen.
+    Step {
+        version: 8,
+        name: "0008_agent_lists",
+        body: Body::Sql(include_str!("0008_agent_lists.sql")),
+    },
+    // What is left to do once somebody's access has ended (`access::leaving`).
+    Step {
+        version: 9,
+        name: "0009_leaving",
+        body: Body::Sql(include_str!("0009_leaving.sql")),
+    },
+    // Their projects, and who has them now (`access::handover`).
+    Step {
+        version: 10,
+        name: "0010_handovers",
+        body: Body::Sql(include_str!("0010_handovers.sql")),
+    },
 ];
 
-/// Every store has these in order. The ones after may arrive in either order:
+/// Every store has these in order. The ones after may arrive in any order:
 /// they were made side by side, and each stands on its own.
 const IN_ORDER: i64 = 5;
 
@@ -311,11 +335,8 @@ mod tests {
 
     #[test]
     fn steps_are_gap_free_from_one() {
-        // 6 is there once the change that has it is.
         let versions: Vec<i64> = STEPS.iter().map(|s| s.version).collect();
-        let all: Vec<i64> = (1..=latest())
-            .filter(|v| *v != 6 || versions.contains(v))
-            .collect();
+        let all: Vec<i64> = (1..=latest()).collect();
         assert_eq!(versions, all);
         for s in STEPS {
             assert!(s.name.starts_with(&format!("{:04}_", s.version)));
@@ -472,6 +493,37 @@ mod tests {
         assert!(revoked_with_secret.is_err());
     }
 
+    /// `0008_agent_lists` and what came after it, as a store from before them.
+    const UNDO_LISTS: &str = "DROP TABLE agent_lists; DROP TABLE key_lists; \
+         DROP TABLE leaving_items; DROP TABLE leaving; DROP TABLE leaving_places; \
+         DROP TABLE handovers; \
+         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version IN (8, 9, 10)";
+
+    /// `0006_ended_access`, as a store from before it was.
+    const UNDO_ENDED: &str = "DROP TABLE ended_access; \
+         ALTER TABLE file_links DROP COLUMN paused_at; \
+         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 6";
+
+    /// It was made beside `0008_agent_lists`, so a store can have that one first.
+    #[tokio::test]
+    async fn a_store_without_ended_access_gets_it() {
+        let mut conn = mem().await;
+        migrate(&mut conn, &t0()).await.unwrap();
+        sqlx::raw_sql(UNDO_ENDED).execute(&mut conn).await.unwrap();
+        assert_eq!(migrate(&mut conn, &t0()).await.unwrap(), 1);
+        assert_eq!(state(&mut conn).await.unwrap(), SetState::Current);
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ended_access")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
+        sqlx::raw_sql("SELECT paused_at FROM file_links")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+
+    /// `0007_shared_ai_key`, as a store from before it was.
     const UNDO_SHARED_KEY: &str = "DROP TABLE ai_key; DROP TABLE ai_key_users; \
          DROP TABLE ai_account_defaults; DROP TABLE ai_key_open; \
          DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 7";
@@ -483,9 +535,11 @@ mod tests {
          DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 5";
 
     #[tokio::test]
-    async fn a_v4_store_reaches_v5_with_spending() {
+    async fn a_v4_store_reaches_the_latest_with_spending() {
         let mut conn = mem().await;
         migrate(&mut conn, &t0()).await.unwrap();
+        sqlx::raw_sql(UNDO_LISTS).execute(&mut conn).await.unwrap();
+        sqlx::raw_sql(UNDO_ENDED).execute(&mut conn).await.unwrap();
         sqlx::raw_sql(UNDO_SHARED_KEY)
             .execute(&mut conn)
             .await
@@ -514,6 +568,8 @@ mod tests {
         let mut conn = mem().await;
         migrate(&mut conn, &t0()).await.unwrap();
         // Roll the store back to how a v3 binary left it.
+        sqlx::raw_sql(UNDO_LISTS).execute(&mut conn).await.unwrap();
+        sqlx::raw_sql(UNDO_ENDED).execute(&mut conn).await.unwrap();
         sqlx::raw_sql(UNDO_SHARED_KEY)
             .execute(&mut conn)
             .await

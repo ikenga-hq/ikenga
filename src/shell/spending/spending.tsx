@@ -199,7 +199,7 @@ function limitOf(line: SpendLine, scope: 'person' | 'agent', data: SpendingOverv
 		subjectId: line.id,
 		name: own ? 'you' : line.name || NO_NAME,
 		limitUsd: line.limit_usd,
-		source: line.limit_source,
+		source: line.limit_source === 'ended' ? null : line.limit_source,
 		defaultUsd: scope === 'person' ? data.defaults.person_usd : data.defaults.agent_usd,
 		spentUsd: line.spent_usd,
 		extraUsd: line.extra_usd,
@@ -308,6 +308,7 @@ function Bar({ line }: { line: SpendLine }) {
 
 function HowClose({ line }: { line: SpendLine }) {
 	if (allowed(line) === null) return null;
+	if (line.limit_source === 'ended') return <State tone="quiet">Access ended</State>;
 	switch (line.state) {
 		case 'reached':
 			return <State tone="failed">Limit reached</State>;
@@ -399,7 +400,7 @@ function Lines({
 				<ul aria-label={title} className="divide-y divide-border-soft">
 					{rows.map(({ line, scope }) => (
 						<li key={`${scope}:${line.id}`} data-spend-line={`${scope}:${line.id}`}>
-							{canChange ? (
+							{canChange && line.limit_source !== 'ended' ? (
 								<EditableLimit of={limitOf(line, scope, data)} onSaved={onChanged}>
 									{(button) => (
 										<Line line={line} scope={scope} me={data.me} alone={alone} button={button} />
@@ -614,13 +615,17 @@ function HowItWorks() {
 				<li>These figures are estimates. Your provider’s bill is the final word.</li>
 				<li>At 80% of a limit, Ikenga warns the owner and the person it’s about.</li>
 				<li>
-					At the limit, Claude conversations start no new turn until the owner allows more. A turn
-					that is running finishes, so a figure can end a little over.
+					At the limit, conversations and runs start nothing new until the owner allows more. That
+					goes for Claude, Codex and OpenCode, and for a conversation that is switched between them.
+					A turn that is running finishes, so a figure can end a little over.
 				</li>
 				<li>
-					Claude in a terminal stops too when it runs on a shared key. Other terminals, and tools
-					such as Codex and OpenCode, only get the warning. For a stop that covers everything, set a
-					monthly limit at your provider too.
+					Only Claude can be told how much is left. A turn of another tool can go further over.
+					Codex doesn’t say what it costs, so its use isn’t in these figures.
+				</li>
+				<li>
+					Claude in a terminal stops too when it runs on a shared key. Other terminals only get the
+					warning. For a stop that covers everything, set a monthly limit at your provider too.
 				</li>
 			</ul>
 		</section>

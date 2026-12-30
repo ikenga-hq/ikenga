@@ -32,6 +32,7 @@ pub mod fs;
 pub mod fs_roots;
 pub mod identity;
 pub mod iyke;
+pub(crate) mod key_log;
 pub mod ngwa;
 pub mod notifications;
 // WP-54 OS-wide shortcuts (G-ACTIONS §6): the global-shortcut plugin, its

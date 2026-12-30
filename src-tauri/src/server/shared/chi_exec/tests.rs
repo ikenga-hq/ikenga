@@ -2851,9 +2851,10 @@ async fn a_headless_run_keeps_to_the_spending_limit() {
     let tmp = tempfile::tempdir().unwrap();
     let env = stub_env(&tmp.path().canonicalize().unwrap());
     let (store, spending) = connected(None).await;
-    spending.now_paid_by(Billing::Key);
-    let start = |persistent: bool| {
-        let mut o = opts("claude-code", "hello", None);
+    spending.now_paid_by("claude-code", Billing::Key);
+    spending.now_paid_by("codex", Billing::Key);
+    let start_with = |engine: &str, persistent: bool| {
+        let mut o = opts(engine, "hello", None);
         o.persistent = persistent;
         let run = spawn_run(&env, &NoInProcessEngines, o, "cli");
         let seat = Agent {
@@ -2878,9 +2879,16 @@ async fn a_headless_run_keeps_to_the_spending_limit() {
             before: Some(0.0),
         },
     });
+    let start = |persistent: bool| start_with("claude-code", persistent);
     person_limit(&store, 1.0).await;
-    let refused = start(false).await.err().unwrap();
-    assert!(refused.starts_with("spending_limit: "), "{refused}");
+    // Another engine is no way around it.
+    for engine in ["claude-code", "codex", "opencode"] {
+        let refused = start_with(engine, false).await.err().unwrap();
+        assert!(
+            refused.starts_with("spending_limit: "),
+            "{engine}: {refused}"
+        );
+    }
     let pool = env.db.ensure_pool().await.unwrap();
     let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chi_cache")
         .fetch_one(&pool)

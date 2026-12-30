@@ -36,6 +36,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
+use crate::access::audit::keys::Reason;
 use crate::commands::db::PaDb;
 use crate::commands::pkg::KernelState;
 use crate::commands::secrets::{read_secret_scoped, Scope, SecretsLock};
@@ -286,12 +287,16 @@ pub async fn pkg_fetch(
     let auth_header_value: Option<(String, String)> = match &cap.auth {
         None => None,
         Some((vault_key, auth_header)) => {
-            let value = read_secret_scoped(&app, &secrets_lock, &Scope::Workspace, vault_key)
+            let why = Reason::Call {
+                package: pkg_id.clone(),
+                site: host.clone(),
+            };
+            let value = read_secret_scoped(&app, &secrets_lock, &Scope::Workspace, vault_key, &why)
                 .ok()
                 .flatten()
                 .filter(|v| !v.is_empty())
                 .or_else(|| {
-                    read_secret_scoped(&app, &secrets_lock, &Scope::pkg(&pkg_id), vault_key)
+                    read_secret_scoped(&app, &secrets_lock, &Scope::pkg(&pkg_id), vault_key, &why)
                         .ok()
                         .flatten()
                         .filter(|v| !v.is_empty())
