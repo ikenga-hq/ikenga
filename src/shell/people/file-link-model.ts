@@ -63,6 +63,8 @@ export function linkState(l: FileLinkView): string {
 			return 'On';
 		case 'locked':
 			return l.lockedUntil ? `Locked until ${clock(l.lockedUntil)}` : 'Locked for a while';
+		case 'paused':
+			return 'Paused';
 		case 'expired':
 			return 'Expired';
 		case 'revoked':
@@ -72,6 +74,7 @@ export function linkState(l: FileLinkView): string {
 
 /** When it stops working, or when it did. */
 export function stopsWorking(l: FileLinkView, now: number): string {
+	if (l.state === 'paused') return 'Doesn’t work now';
 	const end = l.revokedAt ?? l.expiresAt;
 	if (end === null) return 'Never';
 	return capital(end > now ? until(end, now) : ago(end, now));
@@ -91,9 +94,9 @@ export function linkSubLine(l: Pick<FileLinkView, 'path' | 'hasPasscode'>): stri
 	return `${folder}, ${l.hasPasscode ? 'with a passcode' : 'no passcode'}`;
 }
 
-/** Only a live or locked link can still be turned off. */
+/** Only a live, locked or paused link can still be turned off. */
 export function canRevoke(link: Pick<FileLinkView, 'state' | 'revokedAt'>): boolean {
-	return link.revokedAt === null && (link.state === 'live' || link.state === 'locked');
+	return link.revokedAt === null && ['live', 'locked', 'paused'].includes(link.state);
 }
 
 /** Distinct owners of the rows, for the filter menu, by username. */

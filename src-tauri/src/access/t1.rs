@@ -74,6 +74,9 @@ pub struct T1Access {
     pub options: AccessOptions,
     /// The broker's pairing sessions (§3.1, WP-74b): in memory only.
     pub pairing: Arc<super::pairing::Registry>,
+    /// Ending access and giving it back; set once the broker's children and
+    /// provisioner exist (`share::install_t1`).
+    pub people: std::sync::OnceLock<Arc<super::people::People>>,
 }
 
 impl T1Access {
@@ -87,6 +90,7 @@ impl T1Access {
             seen: SeenGate::default(),
             options,
             pairing,
+            people: Default::default(),
         })
     }
 
@@ -156,6 +160,7 @@ impl T1Access {
             Some(s) => (s.context, s.ceiling),
             None => (RoleContext::OwnWorkspace, CapSet::ALL),
         };
+        let owner_off = selected.as_ref().is_some_and(|s| s.owner_off);
         let (caps, routing_withheld_approve) = if matches!(via, Via::Operator) {
             (CapSet::EMPTY, false)
         } else {
@@ -177,6 +182,7 @@ impl T1Access {
                 .map(str::to_string),
             routing_withheld_approve,
             device_name,
+            owner_off,
             ..Default::default()
         }
         .with_host_from(&parts.headers);
@@ -483,6 +489,17 @@ impl AccessHandler for BrokerAccess {
                     .flatten(),
                 Err(_) => None,
             };
+            if cmd.starts_with("access_people_") {
+                let res = match self.t1.people.get() {
+                    Some(people) => super::people::dispatch(people, &actx, cmd, args).await,
+                    None => Err(AccessError::store_unavailable()),
+                };
+                let res = match res {
+                    Ok(v) => crate::server::rpc::RpcResponse::success(v),
+                    Err(e) => access_rpc::error_response(&e),
+                };
+                return Json(res).into_response();
+            }
             let sockets = BrokerSockets(&self.ws);
             let env = Env {
                 tier: StoreTier::T1,
