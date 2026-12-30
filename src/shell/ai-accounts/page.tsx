@@ -8,7 +8,7 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 import { PanelButton } from '@/components/ui/panel-button';
 import {
@@ -83,11 +83,17 @@ export function AiAccountsPage() {
 		if (!agent && service.id !== 'anthropic') return null;
 		return () => signIn(service, agent, data?.available ?? false);
 	};
+	const backTo = useRef<AiProvider | null>(null);
 	const back = () => {
-		const at = `[data-service="${sharing}"] button`;
+		backTo.current = sharing;
 		setSharing(null);
-		requestAnimationFrame(() => card.current?.querySelector<HTMLElement>(at)?.focus());
 	};
+	// Once the card is drawn again: a frame can come before that.
+	useEffect(() => {
+		if (sharing || !backTo.current) return;
+		card.current?.querySelector<HTMLElement>(`[data-service="${backTo.current}"] button`)?.focus();
+		backTo.current = null;
+	}, [sharing]);
 	const changed = (next: AiAccounts, words: string) => {
 		keepAiAccounts(next);
 		setSaid(words);
