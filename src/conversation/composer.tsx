@@ -259,6 +259,7 @@ export function Composer({ view, touch }: ComposerProps) {
 							<EngineMenu
 								engine={session.engine_id}
 								cwd={session.cwd}
+								account={session.account ?? null}
 								model={session.model}
 								canSetModel={capabilities.set_model}
 								onModel={actions.setModel}
@@ -271,7 +272,7 @@ export function Composer({ view, touch }: ComposerProps) {
 								onMode={actions.setMode}
 								others={{
 									onEngine: actions.switchEngine,
-									sharedKey: session.account === 'shared',
+									shares: session.shares,
 									blocked: busy ? `Once ${engine} has finished, or when you stop it.` : null,
 									fresh: view.turns.length === 0 && !view.hasEarlier,
 								}}

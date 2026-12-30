@@ -195,7 +195,7 @@ struct Handed {
     look: Option<Instant>,
     /// Who ended it from here.
     ended_by: Option<Actor>,
-    /// Its leave to use the shared Claude key, which ends with it.
+    /// Its leave to use a shared key, which ends with it.
     _run: Option<SharedRun>,
     /// And to go to GitHub.
     _github: Option<ServiceRun>,
@@ -299,7 +299,7 @@ struct Session {
     try_again: Option<Instant>,
     /// The last thing said about the limit, so it isn't said twice.
     limit_said: Option<String>,
-    /// The running process's leave to use the shared Claude key.
+    /// The running process's leave to use a shared key.
     run: Option<SharedRun>,
     /// And to go to GitHub.
     github: Option<ServiceRun>,
@@ -315,6 +315,21 @@ struct Session {
     before_model: Option<Option<String>>,
     before_mode: Option<String>,
     log_error: Option<String>,
+}
+
+/// The account of an engine that goes on with what another began: the person's
+/// own sign-in. `None` where there is nothing to choose.
+fn new_here(shared: &Shared, engine: &str, model: Option<&str>) -> Option<Account> {
+    let accounts = shared.spending.as_ref().is_some_and(|s| s.has_accounts());
+    let choice = accounts && ai_account::provider_of(engine, model).is_some();
+    choice.then_some(Account::Own)
+}
+
+/// The engines that go on with a shared key when they are asked again.
+fn shares(engines: &Engines, now: &str) -> Vec<String> {
+    let kept = engines.kept.iter().filter(|(engine, _)| *engine != now);
+    let shared = kept.filter(|(_, k)| k.account == Some(Account::Shared));
+    shared.map(|(engine, _)| engine.clone()).collect()
 }
 
 /// Load a session and start its task, first closing whatever a previous
@@ -338,8 +353,13 @@ pub(super) async fn open(
             row.external_id = known.and_then(|k| k.external_id.clone());
             row.engine_id = engine.clone();
             row.model = model.clone();
+            row.account = match known {
+                Some(k) => k.account,
+                None => new_here(&shared, engine, model.as_deref()),
+            };
         }
     }
+    row.shares = shares(&scan.engines, &row.engine_id);
     let driver = shared.driver(&row.engine_id).map_err(|e| e.message)?;
     // The row can be written by `db_exec`: that must not be a way to skip
     // everything, so nobody's choice of that outlives this process.
@@ -1295,12 +1315,11 @@ impl Session {
 
     // ── what is spent ───────────────────────────────────────────────────
 
-    /// Claude runs on the shared key. The server counts each of its requests
-    /// then, so what it says itself about money is left out. Another engine that
-    /// has the conversation now never does: the account is only Claude's, for
-    /// when it goes on here.
+    /// The engine that has the conversation now runs on a shared key. The server
+    /// counts each of its requests then, so what it says itself about money is
+    /// left out.
     fn is_shared(&self) -> bool {
-        self.row.engine_id == "claude-code" && self.row.account == Some(Account::Shared)
+        self.row.account == Some(Account::Shared)
     }
 
     /// Before the shared key is used. `true`: there is a new pass, which a
@@ -1333,9 +1352,12 @@ impl Session {
     }
 
     async fn new_run(&self, agent: Option<Agent>) -> Result<SharedRun, HostError> {
-        SharedRun::begin(self.shared.spending.as_ref(), &self.row.id, agent)
+        let refused = |e| HostError::new(ai_account::CODE, e);
+        let provider = ai_account::provider_of(&self.row.engine_id, self.row.model.as_deref())
+            .ok_or_else(|| refused(ai_account::cant_share(&self.row.engine_id).to_string()))?;
+        SharedRun::begin(self.shared.spending.as_ref(), provider, &self.row.id, agent)
             .await
-            .map_err(|e| HostError::new(ai_account::CODE, e))
+            .map_err(refused)
     }
 
     async fn agent(&self) -> Option<Agent> {
@@ -1364,10 +1386,10 @@ impl Session {
         turn: &str,
         agent: Option<Agent>,
     ) -> Result<Option<Allowance>, HostError> {
-        let spending = self.shared.spending.clone();
-        let Some(spending) = spending else {
+        let Some(spending) = self.shared.spending.clone() else {
             return Ok(None);
         };
+        // The server holds these to a limit itself, whatever the engine can.
         if self.is_shared() {
             let look = spending.allow_as(turn, &self.row.id, agent, true).await;
             return look
@@ -1654,8 +1676,7 @@ impl Session {
         self.park().await;
 
         let id = uuid::Uuid::new_v4().to_string();
-        let claude = self.row.engine_id == "claude-code";
-        if let Some(account) = self.row.account.filter(|_| claude) {
+        if let Some(account) = self.row.account {
             ai_account::now_uses(&id, account);
         }
         let gateway = run.as_ref().map(SharedRun::gateway);
@@ -2322,8 +2343,11 @@ impl Session {
                 let _ = reply.send(r);
             }
             Command::SetModel { model, reply } => {
-                self.set_model(model).await;
-                let _ = reply.send(Ok(()));
+                let r = self.may_use(&self.row.engine_id, Some(&model), self.row.account);
+                if r.is_ok() {
+                    self.set_model(model).await;
+                }
+                let _ = reply.send(r);
             }
             Command::SwitchEngine {
                 engine,
@@ -2384,6 +2408,21 @@ impl Session {
         }
     }
 
+    /// Whether `engine` can use `model` on this account.
+    fn may_use(
+        &self,
+        engine: &str,
+        model: Option<&str>,
+        account: Option<Account>,
+    ) -> Result<(), HostError> {
+        let shared = account == Some(Account::Shared);
+        if shared && ai_account::provider_of(engine, model).is_none() {
+            let why = ai_account::cant_share(engine);
+            return Err(HostError::new(ai_account::CODE, why));
+        }
+        Ok(())
+    }
+
     async fn set_model(&mut self, model: String) {
         if self.row.model.as_deref() == Some(&model) {
             return;
@@ -2414,6 +2453,7 @@ impl Session {
         if engine == self.row.engine_id {
             // Two devices at once, or only another model of the same one.
             if let Some(model) = model {
+                self.may_use(&engine, Some(&model), self.row.account)?;
                 self.set_model(model).await;
             }
             return Ok(());
@@ -2432,14 +2472,23 @@ impl Session {
             Some(before) => before.model.clone(),
             None => claude_start::model(&self.shared.env),
         };
+        // Each has an account of its own here. One that is new goes by the
+        // person's own sign-in: a shared key is only used where it was chosen.
+        let account = match self.engines.kept.get(&engine) {
+            Some(before) => before.account,
+            None => new_here(&self.shared, &engine, model.as_deref()),
+        };
+        self.may_use(&engine, model.as_deref(), account)?;
         // At no point are there two.
         self.stop_engine(false).await;
         self.flush();
         let last = self.log.last_seq();
         let external_id = self.row.external_id.take();
-        if let (true, Some(id)) = (self.row.engine_id == "claude-code", &external_id) {
-            self.hide_claudes_record(id).await;
-            // While Claude has the conversation, the row says this too.
+        if let Some(id) = &external_id {
+            if self.row.engine_id == "claude-code" {
+                self.hide_claudes_record(id).await;
+            }
+            // While it has the conversation, the row says this.
             if let Some(account) = self.row.account {
                 let db = &self.shared.env.db;
                 if let Err(e) = ai_account::keep_session(db, id, account).await {
@@ -2457,6 +2506,7 @@ impl Session {
             cost_usd: self.engine_cost,
             established: self.established,
             model: self.row.model.clone(),
+            account: self.row.account,
         };
         let previous = json!({
             "engine": self.row.engine_id, "name": left, "model": self.row.model,
@@ -2469,6 +2519,8 @@ impl Session {
         self.row.engine_id = engine;
         self.row.model = model;
         self.row.external_id = known.external_id;
+        self.row.account = account;
+        self.row.shares = shares(&self.engines, &self.row.engine_id);
         self.established = known.established;
         self.engine_cost = known.cost_usd;
         // Who paid for the other one says nothing about this one.

@@ -158,7 +158,7 @@ pub async fn session_models(
     cwd: Option<String>,
 ) -> Result<Vec<String>, String> {
     let r = match session_host::require_enabled(&settings) {
-        Ok(()) => host.models(&engine_id, cwd.as_deref()).await,
+        Ok(()) => host.models(&engine_id, cwd.as_deref(), None).await,
         Err(e) => Err(e),
     };
     said("session_models", r)

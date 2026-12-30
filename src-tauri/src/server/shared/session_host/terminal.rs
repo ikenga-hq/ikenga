@@ -41,7 +41,7 @@ pub struct TerminalSpec {
     pub cmd: Vec<String>,
     pub rows: u16,
     pub cols: u16,
-    /// For Claude on the shared key.
+    /// For a run on a shared key.
     pub gateway: Option<Gateway>,
     /// Its way to GitHub, when that is connected.
     pub github: Option<GithubPass>,

@@ -1,9 +1,11 @@
-//! The way from a run to Anthropic, for runs on the shared key.
+//! The way from a run to Anthropic, OpenAI or OpenRouter, for runs on a
+//! shared key.
 //!
-//! A run's Claude Code sends its requests here, on this computer only, with
-//! its pass. What may go on ([`ROUTES`]) is sent to one fixed address with
-//! the key in place of the pass, and the answer comes back as it is made.
-//! Nothing a request says can change where it goes.
+//! A run's Claude Code, Codex or OpenCode sends its requests here, on this
+//! computer only, with its pass. What may go on (`super::provider::ROUTES`)
+//! is sent to one fixed address of the pass's own service with the key in
+//! place of the pass, and the answer comes back as it is made. Nothing a
+//! request says can change where it goes.
 //!
 //! Before each message the spending limits are looked at, and afterwards what
 //! it cost is worked out from the answer (`super::meter`). A request is
@@ -18,7 +20,10 @@
 //! | a limit is reached | 402 | no |
 //! | the pass has ended, or the key is turned down | 403 | no |
 //! | what is left is set aside for answers being made | 429 | after a while |
+//!
+//! What the other two do is in `super::provider`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -27,64 +32,90 @@ use axum::extract::{Request, State as Of};
 use axum::http::header::{HeaderMap, HeaderName, HeaderValue};
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
-use serde_json::{json, Value};
+use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::meter::{Asked, Counted, Meter};
+use super::meter::{Asked, Counted, Listed, Meter};
+use super::provider::{
+    self, comes_back, goes_on, last_words, of_path, only_what_is_counted, Again, Tried, ROUTES,
+};
 use super::{key_is, still_may, Home, Key, State, Vault};
 use crate::access::passes::{Pass, Place, Places};
 use crate::access::spending::{after_request, before_request, May};
 use crate::access::AccessStore;
+use crate::server::shared::ai_provider::Provider::{self, Anthropic, OpenAi, OpenRouter};
 
-const ANTHROPIC: &str = "https://api.anthropic.com";
 const VERSION: &str = "2023-06-01";
 
-/// All that is sent on, and whether it costs anything.
-const ROUTES: [(Method, &str, bool); 3] = [
-    (Method::POST, "/v1/messages", true),
-    (Method::POST, "/v1/messages/count_tokens", false),
-    (Method::GET, "/v1/models", false),
-];
+/// Where each one's requests go.
+const fn base(of: Provider) -> &'static str {
+    match of {
+        Anthropic => "https://api.anthropic.com",
+        OpenAi => "https://api.openai.com",
+        OpenRouter => "https://openrouter.ai",
+    }
+}
 
-/// What Anthropic takes at most.
+/// What Anthropic takes at most. The others name no figure.
 const MAX_BODY: usize = 32 * 1024 * 1024;
 const BODY_WITHIN: Duration = Duration::from_secs(120);
 /// An answer that isn't streamed is kept until it is counted, up to this.
 const MAX_WHOLE: usize = 32 * 1024 * 1024;
 const MAX_ERROR: usize = 64 * 1024;
-/// Anthropic sends something every few seconds while it works on a stream,
-/// and at the latest after ten minutes without one.
+/// They send something every few seconds while they work on a stream, and
+/// Anthropic at the latest after ten minutes without one.
 const SILENT_FOR: Duration = Duration::from_secs(15 * 60);
 const EACH_AT_ONCE: usize = 32;
 const ALL_AT_ONCE: u32 = 512;
 /// How long the server waits, when it stops, for requests to be settled.
 const SETTLE_WITHIN: Duration = Duration::from_secs(5);
 
-const ENDED: &str =
-    "This can't use the shared Claude key any more. The key or who may use it has changed, or \
-     this was started before the server was. Start it again to go on.";
+/// How long OpenRouter's list of prices is good for, and how long a request
+/// waits for it at most.
+const LIST_FOR: Duration = Duration::from_secs(6 * 60 * 60);
+const LIST_WITHIN: Duration = Duration::from_secs(10);
+/// After one that didn't come, until it is asked for again.
+const LIST_AGAIN: Duration = Duration::from_secs(5 * 60);
 
-// ─── Anthropic ──────────────────────────────────────────────────────────────
+fn ended_says(of: Provider) -> String {
+    format!(
+        "This can't use the shared {} key any more. The key or who may use it has changed, or \
+         this was started before the server was. Start it again to go on.",
+        of.key()
+    )
+}
+
+// ─── the services ───────────────────────────────────────────────────────────
 
 /// Where requests go. Only a test can say anywhere else.
 pub struct Upstream {
     client: reqwest::Client,
-    base: String,
+    /// `None`: each at its own ([`base`]).
+    stand_in: Option<String>,
+    /// What OpenRouter's models cost, by their ids, and when that was asked.
+    list: tokio::sync::Mutex<Option<(Instant, HashMap<String, Listed>)>>,
 }
 
 impl Upstream {
-    pub fn anthropic() -> anyhow::Result<Self> {
+    pub fn new() -> anyhow::Result<Self> {
         Ok(Self {
             client: Self::client().https_only(true).build()?,
-            base: ANTHROPIC.into(),
+            stand_in: None,
+            list: Default::default(),
         })
     }
 
+    fn base(&self, of: Provider) -> &str {
+        self.stand_in.as_deref().unwrap_or(base(of))
+    }
+
+    /// All of them at one address.
     #[cfg(test)]
     pub(super) fn stand_in(base: String) -> Self {
         Self {
             client: Self::client().no_proxy().build().unwrap(),
-            base,
+            stand_in: Some(base),
+            list: Default::default(),
         }
     }
 
@@ -95,33 +126,119 @@ impl Upstream {
             .read_timeout(SILENT_FOR)
     }
 
-    fn request(&self, method: Method, path: &str, key: &Key) -> Option<reqwest::RequestBuilder> {
-        let mut secret = HeaderValue::from_str(key.expose()).ok()?;
+    fn request(
+        &self,
+        of: Provider,
+        method: Method,
+        path: &str,
+        key: &Key,
+    ) -> Option<reqwest::RequestBuilder> {
+        let (name, secret) = match of {
+            Anthropic => ("x-api-key", HeaderValue::from_str(key.expose())),
+            OpenAi | OpenRouter => (
+                "authorization",
+                HeaderValue::from_str(&zeroize::Zeroizing::new(format!("Bearer {}", key.expose()))),
+            ),
+        };
+        let mut secret = secret.ok()?;
         secret.set_sensitive(true);
         Some(
             self.client
-                .request(method, format!("{}{path}", self.base))
-                .header("x-api-key", secret)
+                .request(method, format!("{}{path}", self.base(of)))
+                .header(name, secret)
                 .header("accept-encoding", "identity"),
         )
     }
 
-    /// The list of models: it is free, and needs a key that works.
-    pub(super) async fn try_key(&self, key: &Key) -> State {
-        let Some(request) = self.request(Method::GET, "/v1/models?limit=1", key) else {
-            return State::Refused;
+    /// Ask for something that is free, and needs a key that works.
+    pub(super) async fn try_key(&self, of: Provider, key: &Key) -> Tried {
+        let path = match of {
+            Anthropic => "/v1/models?limit=1",
+            OpenAi => "/v1/models",
+            OpenRouter => "/api/v1/key",
         };
-        let answer = request
-            .header("anthropic-version", VERSION)
-            .timeout(Duration::from_secs(20))
-            .send()
-            .await;
-        match answer.map(|a| a.status().as_u16()) {
-            Ok(200) => State::Working,
-            Ok(401 | 403) => State::Refused,
-            _ => State::Unreachable,
+        let Some(mut request) = self.request(of, Method::GET, path, key) else {
+            return Tried::Refused;
+        };
+        if of == Anthropic {
+            request = request.header("anthropic-version", VERSION);
+        }
+        let answer = request.timeout(Duration::from_secs(20)).send().await;
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(_) => return Tried::Unreachable,
+        };
+        match answer.status().as_u16() {
+            200 if of == OpenRouter => match read_json(answer).await {
+                Ok(v) if manages(&v["data"]) => Tried::Manages,
+                Ok(v) if v["data"].is_object() => Tried::Works,
+                _ => Tried::Unreachable,
+            },
+            200 => Tried::Works,
+            401 | 403 => Tried::Refused,
+            _ => Tried::Unreachable,
         }
     }
+
+    /// What OpenRouter's public list says of a model, for what is set aside.
+    async fn listed(&self, model: &str) -> Option<Listed> {
+        let mut list = self.list.lock().await;
+        let good_for = |all: &HashMap<_, _>| if all.is_empty() { LIST_AGAIN } else { LIST_FOR };
+        if !list
+            .as_ref()
+            .is_some_and(|(at, all)| at.elapsed() < good_for(all))
+        {
+            let asked = self
+                .client
+                .get(format!("{}/api/v1/models", self.base(OpenRouter)))
+                .timeout(LIST_WITHIN)
+                .send();
+            let new = match asked.await.and_then(|a| a.error_for_status()) {
+                Ok(answer) => read_json(answer).await.map(|v| read_list(&v)),
+                Err(e) => Err(e),
+            };
+            let new = new.unwrap_or_else(|e| {
+                tracing::warn!("shared key: no price list: {}", e.without_url());
+                // The old one is better than none.
+                list.take().map(|(_, all)| all).unwrap_or_default()
+            });
+            *list = Some((Instant::now(), new));
+        }
+        let (_, all) = list.as_ref()?;
+        // `maker/model:nitro` costs what `maker/model` does, or near it.
+        let plain = model.split_once(':').map_or(model, |(m, _)| m);
+        all.get(model).or_else(|| all.get(plain)).copied()
+    }
+}
+
+/// `Null` for what isn't JSON.
+async fn read_json(answer: reqwest::Response) -> reqwest::Result<Value> {
+    let all = answer.bytes().await?;
+    Ok(serde_json::from_slice(&all).unwrap_or_default())
+}
+
+/// A key of OpenRouter's that is for making other keys.
+fn manages(key: &Value) -> bool {
+    key["is_management_key"] == true || key["is_provisioning_key"] == true
+}
+
+/// Dollars for a token, as text. One that varies has a figure below nothing.
+fn read_list(v: &Value) -> HashMap<String, Listed> {
+    let price = |v: &Value| {
+        let dollars: f64 = v.as_str()?.parse().ok()?;
+        (0.0..0.01)
+            .contains(&dollars)
+            .then(|| (dollars * 1e9).ceil() as i64)
+    };
+    let all = v["data"].as_array().into_iter().flatten();
+    all.filter_map(|m| {
+        let listed = Listed {
+            input: price(&m["pricing"]["prompt"])?,
+            output: price(&m["pricing"]["completion"])?,
+        };
+        Some((m["id"].as_str()?.to_string(), listed))
+    })
+    .collect()
 }
 
 // ─── the gateway ────────────────────────────────────────────────────────────
@@ -176,35 +293,45 @@ impl Running {
     }
 }
 
-enum Again {
-    No,
-    After(u32),
-}
+/// Says no in the way that suits the program which asked.
+#[derive(Clone, Copy)]
+struct Says(Provider);
 
-fn refuse(status: StatusCode, kind: &str, message: &str, again: Again) -> Response {
-    let body = json!({ "type": "error", "error": { "type": kind, "message": message } });
-    let mut r = Response::new(Body::from(body.to_string()));
-    *r.status_mut() = status;
-    let h = r.headers_mut();
-    h.insert("content-type", HeaderValue::from_static("application/json"));
-    match again {
-        Again::No => {
-            h.insert("x-should-retry", HeaderValue::from_static("false"));
-        }
-        Again::After(seconds) => {
-            h.insert("x-should-retry", HeaderValue::from_static("true"));
-            h.insert("retry-after", HeaderValue::from(seconds));
-        }
+impl Says {
+    fn no(self, status: StatusCode, kind: &str, message: &str, again: Again) -> Response {
+        provider::refuse(self.0, status, kind, message, again)
     }
-    r
-}
 
-fn ended() -> Response {
-    refuse(StatusCode::FORBIDDEN, "permission_error", ENDED, Again::No)
-}
+    fn ended(self) -> Response {
+        self.no(
+            StatusCode::FORBIDDEN,
+            "permission_error",
+            &ended_says(self.0),
+            Again::No,
+        )
+    }
 
-fn trouble(message: &str) -> Response {
-    refuse(StatusCode::BAD_GATEWAY, "api_error", message, Again::No)
+    fn trouble(self, message: &str) -> Response {
+        self.no(StatusCode::BAD_GATEWAY, "api_error", message, Again::No)
+    }
+
+    fn bad(self, message: &str) -> Response {
+        self.no(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            message,
+            Again::No,
+        )
+    }
+
+    /// As in "the shared Claude key".
+    fn key(self) -> &'static str {
+        self.0.key()
+    }
+
+    fn name(self) -> &'static str {
+        self.0.name()
+    }
 }
 
 /// `?beta=true` and the like. Anything else has no business here.
@@ -214,32 +341,10 @@ fn plain_query(q: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"=&_-.".contains(&b))
 }
 
-/// A header of Claude Code's that Anthropic should see. Never one that says
-/// who is asking: that is the key's to say.
-fn goes_on(name: &str) -> bool {
-    matches!(name, "content-type" | "accept" | "user-agent" | "x-app")
-        || (name.starts_with("anthropic-") && name != "anthropic-workspace-id")
-        || name.starts_with("x-claude-code-")
-        || name.starts_with("x-stainless-")
-}
-
-/// A header of Anthropic's that Claude Code should see.
-fn comes_back(name: &str) -> bool {
-    matches!(
-        name,
-        "content-type"
-            | "request-id"
-            | "retry-after"
-            | "retry-after-ms"
-            | "x-should-retry"
-            | "cache-control"
-    ) || (name.starts_with("anthropic-") && name != "anthropic-organization-id")
-}
-
-fn only(headers: &HeaderMap, which: fn(&str) -> bool) -> HeaderMap {
+fn only(headers: &HeaderMap, of: Provider, which: fn(Provider, &str) -> bool) -> HeaderMap {
     let mut out = HeaderMap::new();
     for (k, v) in headers {
-        if which(k.as_str()) {
+        if which(of, k.as_str()) {
             out.append(k, v.clone());
         }
     }
@@ -253,86 +358,110 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 
 async fn serve(Of(gate): Of<Arc<Gate>>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
-    let path = parts.uri.path();
+    let path = parts.uri.path().to_string();
+    let path = path.as_str();
+    let says = Says(of_path(path));
     let route = ROUTES
         .iter()
-        .find(|(method, p, _)| *method == parts.method && *p == path);
-    let Some((method, path, costs)) = route.cloned() else {
-        return refuse(
+        .find(|r| r.method == parts.method && r.here == path)
+        .cloned();
+    let Some(route) = route else {
+        return says.no(
             StatusCode::NOT_FOUND,
             "not_found_error",
-            "The shared Claude key can't be used for this.",
+            &format!("The shared {} key can't be used for this.", says.key()),
             Again::No,
         );
     };
+    let of = route.provider;
     let path = match parts.uri.query() {
-        None => path.to_string(),
-        Some(q) if plain_query(q) => format!("{path}?{q}"),
-        Some(_) => return bad("This address isn't understood."),
+        None => route.there.to_string(),
+        Some(q) if plain_query(q) => format!("{}?{q}", route.there),
+        Some(_) => return says.bad("This address isn't understood."),
     };
 
     // Nothing is read, and nobody else hears anything, without a pass.
     let store = &gate.store;
     let Some(pass) = bearer(&parts.headers).and_then(|t| store.ai_key().passes.get(t)) else {
-        return ended();
+        return says.ended();
     };
     match still_may(store, &pass).await {
-        Ok(true) => {}
-        Ok(false) => {
+        // A pass is for one service's key, and opens nothing of another's.
+        Ok(Some(its)) if its == of => {}
+        Ok(Some(_)) => return says.ended(),
+        Ok(None) => {
             store.ai_key().end_where(|p| p.id == pass.id);
-            return ended();
+            return says.ended();
         }
         Err(e) => {
             tracing::warn!("shared key: {e}");
-            return trouble("Ikenga couldn't check who may use the shared Claude key.");
+            return says.trouble(&format!(
+                "Ikenga couldn't check who may use the shared {} key.",
+                says.key()
+            ));
         }
     }
     let Some(place) = gate.places.take(&pass.whose.who) else {
-        return refuse(
+        return says.no(
             StatusCode::TOO_MANY_REQUESTS,
             "rate_limit_error",
-            "Too many requests on the shared Claude key at once.",
+            &format!(
+                "Too many requests on the shared {} key at once.",
+                says.key()
+            ),
             Again::After(3),
         );
     };
     let body = match tokio::time::timeout(BODY_WITHIN, axum::body::to_bytes(body, MAX_BODY)).await {
         Ok(Ok(body)) => body,
         Ok(Err(_)) => {
-            return refuse(
+            return says.no(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "request_too_large",
                 "This request is too large.",
                 Again::No,
             )
         }
-        Err(_) => return bad("This request didn't arrive."),
-    };
-    let asked = if costs {
-        match serde_json::from_slice::<Value>(&body) {
-            Ok(v) if v["model"].is_string() => Some(Asked::read(&v)),
-            _ => return bad("This request isn't understood."),
-        }
-    } else {
-        None
+        Err(_) => return says.bad("This request didn't arrive."),
     };
 
     let key = match store.ai_key().key(&pass.key_id).await {
         Ok(key) => key,
         Err(e) => {
             tracing::error!("shared key: {e:#}");
-            return trouble(
-                "The shared Claude key couldn't be opened on this server. The owner can share \
-                 it again in Settings.",
-            );
+            return says.trouble(&format!(
+                "The shared {} key couldn't be opened on this server. The owner can share it \
+                 again in Settings.",
+                says.key()
+            ));
         }
     };
     let Some(home) = store.ai_key().home.get() else {
-        return ended();
+        return says.ended();
     };
-    let Some(request) = home.upstream.request(method, &path, &key) else {
-        return trouble("The shared Claude key can't be used.");
+    let (body, asked) = if route.costs {
+        let mut v = match serde_json::from_slice::<Value>(&body) {
+            Ok(v) if v["model"].is_string() => v,
+            _ => return says.bad("This request isn't understood."),
+        };
+        let body = match only_what_is_counted(of, body, &mut v) {
+            Ok(body) => body,
+            Err(why) => return says.bad(why),
+        };
+        let mut asked = Asked::read(of, &v);
+        if of == OpenRouter {
+            asked.listed = home.upstream.listed(&asked.model).await;
+        }
+        (body, Some(asked))
+    } else {
+        (body, None)
     };
-    let request = request.headers(only(&parts.headers, goes_on)).body(body);
+    let Some(request) = home.upstream.request(of, route.method, &path, &key) else {
+        return says.trouble(&format!("The shared {} key can't be used.", says.key()));
+    };
+    let request = request
+        .headers(only(&parts.headers, of, goes_on))
+        .body(body);
 
     // From here on the request may cost something, so it isn't this one's to
     // give up when whoever asked goes away.
@@ -340,6 +469,7 @@ async fn serve(Of(gate): Of<Arc<Gate>>, request: Request) -> Response {
     tokio::spawn(async move {
         let work = Work {
             gate,
+            says,
             pass,
             key,
             head: Some(head),
@@ -347,23 +477,18 @@ async fn serve(Of(gate): Of<Arc<Gate>>, request: Request) -> Response {
         };
         work.run(request, asked).await;
     });
-    answer
-        .await
-        .unwrap_or_else(|_| trouble("Something went wrong on the way to Anthropic."))
-}
-
-fn bad(message: &str) -> Response {
-    refuse(
-        StatusCode::BAD_REQUEST,
-        "invalid_request_error",
-        message,
-        Again::No,
-    )
+    answer.await.unwrap_or_else(|_| {
+        says.trouble(&format!(
+            "Something went wrong on the way to {}.",
+            says.name()
+        ))
+    })
 }
 
 /// One request, from the look at the limits until it is settled.
 struct Work {
     gate: Arc<Gate>,
+    says: Says,
     pass: Arc<Pass>,
     key: Key,
     head: Option<oneshot::Sender<Response>>,
@@ -390,9 +515,11 @@ impl Work {
     }
 
     async fn run(mut self, request: reqwest::RequestBuilder, asked: Option<Asked>) {
+        let says = self.says;
         let mut open = None;
         if let Some(asked) = asked {
-            match before_request(&self.gate.store, &self.pass.whose, asked.at_most()).await {
+            let most = asked.at_most();
+            match before_request(&self.gate.store, &self.pass.whose, says.0, most).await {
                 Ok(May::Go(id)) => {
                     open = Some(Open {
                         id,
@@ -401,7 +528,7 @@ impl Work {
                     });
                 }
                 Ok(May::Reached(message)) => {
-                    return self.say(refuse(
+                    return self.say(says.no(
                         StatusCode::PAYMENT_REQUIRED,
                         "billing_error",
                         &message,
@@ -409,7 +536,7 @@ impl Work {
                     ));
                 }
                 Ok(May::Later(message)) => {
-                    return self.say(refuse(
+                    return self.say(says.no(
                         StatusCode::TOO_MANY_REQUESTS,
                         "rate_limit_error",
                         &message,
@@ -418,7 +545,7 @@ impl Work {
                 }
                 Err(e) => {
                     tracing::warn!("shared key: {e}");
-                    return self.say(trouble("Ikenga couldn't check the spending limit."));
+                    return self.say(says.trouble("Ikenga couldn't check the spending limit."));
                 }
             }
         }
@@ -443,13 +570,13 @@ impl Work {
         let answer = match answer {
             None => {
                 self.settle(open, Outcome::CutShort).await;
-                return self.say(ended());
+                return self.say(says.ended());
             }
             Some(Ok(answer)) => answer,
             Some(Err(e)) => {
                 // Without the address, which is of no use to anybody.
                 let e = e.without_url();
-                tracing::warn!("shared key: no answer from Anthropic: {e}");
+                tracing::warn!("shared key: no answer from {}: {e}", says.name());
                 let never_sent = e.is_connect() || e.is_builder();
                 if never_sent {
                     self.key_is(State::Unreachable).await;
@@ -457,10 +584,10 @@ impl Work {
                 } else {
                     self.settle(open, Outcome::CutShort).await;
                 }
-                return self.say(refuse(
+                return self.say(says.no(
                     StatusCode::BAD_GATEWAY,
                     "api_error",
-                    "This server couldn't reach Anthropic.",
+                    &format!("This server couldn't reach {}.", says.name()),
                     Again::After(5),
                 ));
             }
@@ -470,11 +597,15 @@ impl Work {
         if status == StatusCode::UNAUTHORIZED {
             self.key_is(State::Refused).await;
             self.settle(open, Outcome::Nothing).await;
-            return self.say(refuse(
+            return self.say(says.no(
                 StatusCode::FORBIDDEN,
                 "permission_error",
-                "Anthropic doesn't accept the shared Claude key any more. The owner can see this \
-                 in Settings and share another one.",
+                &format!(
+                    "{} doesn't accept the shared {} key any more. The owner can see this in \
+                     Settings and share another one.",
+                    says.name(),
+                    says.key()
+                ),
                 Again::No,
             ));
         }
@@ -487,12 +618,15 @@ impl Work {
         self.pass_on(answer, open, ended_now).await;
     }
 
-    /// Anthropic's own refusal, in its own words.
+    /// The service's own refusal, in its own words.
     async fn failed(&self, status: StatusCode, mut answer: reqwest::Response) -> Response {
         if status.is_redirection() || status.is_informational() {
-            return trouble("Anthropic gave an answer that isn't understood.");
+            return self.says.trouble(&format!(
+                "{} gave an answer that isn't understood.",
+                self.says.name()
+            ));
         }
-        let headers = only(answer.headers(), comes_back);
+        let headers = only(answer.headers(), self.says.0, comes_back);
         let mut body = Vec::new();
         while let Ok(Some(piece)) = answer.chunk().await {
             body.extend_from_slice(&piece);
@@ -515,7 +649,7 @@ impl Work {
         mut open: Option<Open>,
         mut ended_now: watch::Receiver<bool>,
     ) {
-        let headers = only(answer.headers(), comes_back);
+        let headers = only(answer.headers(), self.says.0, comes_back);
         let stream = headers
             .get("content-type")
             .and_then(|v| v.to_str().ok())
@@ -575,10 +709,7 @@ impl Work {
         self.settle(open, how).await;
         if how == Outcome::CutShort && *ended_now.borrow() {
             let last = if stream {
-                let e = json!({ "type": "error", "error": {
-                    "type": "permission_error", "message": ENDED,
-                }});
-                Ok(Bytes::from(format!("event: error\ndata: {e}\n\n")))
+                Ok(last_words(self.says.0, &ended_says(self.says.0)))
             } else {
                 Err(std::io::Error::other("the pass has ended"))
             };

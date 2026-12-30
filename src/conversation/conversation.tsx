@@ -234,9 +234,8 @@ function Opened({
 // ─── header ──────────────────────────────────────────────────────────────────
 
 const RUNS_ON = { shared: 'shared key', own: 'own sign-in' } as const;
-/** Which Claude account it is on. Another engine that has it now uses neither. */
-const runsOn = (s: { engine_id: string; account?: keyof typeof RUNS_ON | null }) =>
-	s.engine_id === 'claude-code' && s.account && RUNS_ON[s.account];
+/** Which account the engine that has it is on. */
+const runsOn = (s: { account?: keyof typeof RUNS_ON | null }) => s.account && RUNS_ON[s.account];
 
 function Header({
 	view,

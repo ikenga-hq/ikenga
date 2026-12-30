@@ -1,5 +1,5 @@
 //! From a run to a stand-in for Anthropic on this computer, and back. No key
-//! here is a real one.
+//! here is a real one. [`more`] is about OpenAI and OpenRouter.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -21,8 +21,13 @@ use crate::executor::PrincipalId;
 use crate::server::shared::ai_account::{resolve, SharedRun};
 use crate::server::shared::spending::{Agent, Spending};
 
+mod more;
+
 /// Made up.
 pub(crate) const KEY: &str = "sk-ant-api03-MADE-UP-for-a-test-0000000000000000-WXYZ";
+pub(crate) fn key() -> Key {
+    Key::saved(KEY.into())
+}
 const OTHER_KEY: &str = "sk-ant-api03-ANOTHER-made-up-one-000000000000000-QRST";
 
 // ─── a stand-in for Anthropic ───────────────────────────────────────────────
@@ -91,6 +96,9 @@ impl Anthropic {
                 .body(Body::from(body.to_string()))
                 .unwrap()
         };
+        if let Some(answer) = more::answer(&it, &parts, &body) {
+            return answer;
+        }
         let sent = parts.headers.get("x-api-key").map(|v| v.to_str().unwrap());
         if it.turned_off.load(Ordering::SeqCst) || !matches!(sent, Some(KEY | OTHER_KEY)) {
             let message = format!("invalid x-api-key {}", sent.unwrap_or_default());
@@ -183,8 +191,8 @@ impl Vault for InMemory {
         Box::pin(async move { Ok(found) })
     }
 
-    fn keep_only<'a>(&'a self, id: Option<&'a str>) -> BoxFuture<'a, anyhow::Result<()>> {
-        lock(&self.0).retain(|k, _| Some(k.as_str()) == id);
+    fn keep_only<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, anyhow::Result<()>> {
+        lock(&self.0).retain(|k, _| ids.contains(k));
         Box::pin(async { Ok(()) })
     }
 }
@@ -365,6 +373,11 @@ impl Server {
     }
 }
 
+/// What `ai_accounts` says of Claude's.
+fn claude(seen: &Value) -> &Value {
+    &seen["providers"]["anthropic"]
+}
+
 fn message(model: &str, stream: bool) -> Value {
     json!({ "model": model, "max_tokens": 4000, "stream": stream,
         "messages": [{ "role": "user", "content": "hi" }] })
@@ -410,7 +423,9 @@ async fn refusal(r: reqwest::Response) -> (u16, String, String) {
 }
 
 async fn begin_run(s: &Arc<Spending>, session: &str, agent: Option<Agent>) -> SharedRun {
-    SharedRun::begin(Some(s), session, agent).await.unwrap()
+    SharedRun::begin(Some(s), Provider::Anthropic, session, agent)
+        .await
+        .unwrap()
 }
 
 // ─── the key ────────────────────────────────────────────────────────────────
@@ -485,7 +500,7 @@ async fn the_key_is_in_no_answer_file_log_or_audit_entry() {
     for (_, _, detail) in &entries {
         let detail: Value = serde_json::from_str(detail.as_ref().unwrap()).unwrap();
         let keys: Vec<_> = detail.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["last4", "name", "session_ref"]);
+        assert_eq!(keys, ["last4", "name", "provider", "session_ref"]);
     }
 
     let log = String::from_utf8_lossy(&lock(&log.0)).into_owned();
@@ -547,7 +562,7 @@ async fn only_a_console_key_is_sent_or_kept() {
     let e = s.call_as(&s.ctx(s.ada), "ai_key_share", args).await;
     assert_eq!(e.unwrap_err().code, Code::Unreachable);
     assert!(lock(&s.vault.0).is_empty());
-    assert!(s.owner("ai_accounts", json!({})).await["shared"].is_null());
+    assert!(claude(&s.owner("ai_accounts", json!({})).await)["shared"].is_null());
     // The test is the free list, and only that.
     assert!(s
         .anthropic
@@ -614,17 +629,21 @@ async fn others_see_only_what_is_theirs() {
     );
     assert_eq!(all["people"].as_array().unwrap().len(), 2);
     assert_eq!(all["agents"][0]["id"], json!(agent));
-    assert_eq!(all["shared"]["use"], s.chosen(&[s.ada], &[&agent]));
-    assert_eq!(all["shared"]["state"], "working");
+    assert_eq!(claude(&all)["shared"]["use"], s.chosen(&[s.ada], &[&agent]));
+    assert_eq!(claude(&all)["shared"]["state"], "working");
     assert_eq!(
-        all["me"],
+        claude(&all)["me"],
         json!({ "default": "shared", "may_use_shared": true })
     );
 
     let bo = s.bo("ai_accounts", json!({})).await.unwrap();
-    assert_eq!(bo["shared"], Value::Null, "his agent may, he may not");
     assert_eq!(
-        bo["me"],
+        claude(&bo)["shared"],
+        Value::Null,
+        "his agent may, he may not"
+    );
+    assert_eq!(
+        claude(&bo)["me"],
         json!({ "default": "own", "may_use_shared": false })
     );
     assert_eq!((&bo["people"], &bo["agents"]), (&json!([]), &json!([])));
@@ -640,11 +659,15 @@ async fn others_see_only_what_is_theirs() {
     )
     .await;
     let bo = s.bo("ai_accounts", json!({})).await.unwrap();
-    assert_eq!(bo["shared"]["use"], s.chosen(&[s.bo], &[]), "not who else");
+    assert_eq!(
+        claude(&bo)["shared"]["use"],
+        s.chosen(&[s.bo], &[]),
+        "not who else"
+    );
     let bo = s
         .bo("ai_account_default", json!({ "account": "own" }))
         .await;
-    assert_eq!(bo.unwrap()["me"]["default"], "own");
+    assert_eq!(claude(&bo.unwrap())["me"]["default"], "own");
 }
 
 #[tokio::test]
@@ -1046,7 +1069,8 @@ async fn what_was_under_way_when_the_server_died_counts_at_its_next_start() {
         session: "c".into(),
         agent: None,
     };
-    let go = crate::access::spending::before_request(&s.store, &whose, 70_000).await;
+    let go =
+        crate::access::spending::before_request(&s.store, &whose, Provider::OpenAi, 70_000).await;
     assert!(matches!(go, Ok(crate::access::spending::May::Go(_))));
     assert_eq!(s.spent().await, 0.0);
     crate::access::spending::count_cut_off(&s.store)
@@ -1081,7 +1105,7 @@ async fn an_answer_that_was_refused_costs_nothing() {
     assert!(message.contains("doesn't accept"), "{message}");
     assert_eq!(s.spent().await, 0.0);
     let seen = s.owner("ai_accounts", json!({})).await;
-    assert_eq!(seen["shared"]["state"], "refused");
+    assert_eq!(claude(&seen)["shared"]["state"], "refused");
 }
 
 // ─── when it may not be used any more ───────────────────────────────────────
@@ -1120,6 +1144,7 @@ async fn whoever_loses_access_loses_it_in_the_middle_of_an_answer() {
     assert_eq!(r.status(), 200, "Mia still may");
     let e = SharedRun::begin(
         Some(&part),
+        Provider::Anthropic,
         "e",
         Some(Agent {
             id: "seat-2".into(),
@@ -1146,7 +1171,7 @@ async fn a_new_key_or_none_ends_every_pass() {
     let mut run = begin_run(&part, "c", None).await;
     let args = json!({ "name": "New", "key": OTHER_KEY, "use": { "kind": "everyone" } });
     let now = s.owner("ai_key_share", args).await;
-    assert_eq!(now["shared"]["last4"], "QRST");
+    assert_eq!(claude(&now)["shared"]["last4"], "QRST");
     let kept: Vec<String> = lock(&s.vault.0).values().cloned().collect();
     assert_eq!(kept, [OTHER_KEY], "the old one is erased");
     let r = ask(&run, "/v1/messages", message(OPUS, false)).await;
@@ -1161,7 +1186,7 @@ async fn a_new_key_or_none_ends_every_pass() {
     );
 
     let now = s.owner("ai_key_stop", json!({})).await;
-    assert_eq!(now["shared"], Value::Null);
+    assert_eq!(claude(&now)["shared"], Value::Null);
     assert!(lock(&s.vault.0).is_empty());
     let r = ask(&run, "/v1/messages", message(OPUS, false)).await;
     assert_eq!(r.status(), 403);
@@ -1204,7 +1229,7 @@ async fn a_run_uses_what_was_asked_for_or_the_persons_default() {
     let part = s.bos_part();
     let which = |wanted: Option<Account>, agent: Option<Agent>| {
         let part = part.clone();
-        async move { resolve(Some(&part), "c", agent, wanted).await }
+        async move { resolve(Some(&part), Provider::Anthropic, "c", agent, wanted).await }
     };
     use Account::{Own, Shared};
     assert_eq!(which(None, None).await, Ok(Some(Own)), "nothing is shared");

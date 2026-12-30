@@ -137,8 +137,8 @@ impl Vault for InMemory {
         Box::pin(async move { Ok(found) })
     }
 
-    fn keep_only<'a>(&'a self, id: Option<&'a str>) -> BoxFuture<'a, anyhow::Result<()>> {
-        lock(&self.0).retain(|k, _| Some(k.as_str()) == id);
+    fn keep_only<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, anyhow::Result<()>> {
+        lock(&self.0).retain(|k, _| ids.contains(k));
         Box::pin(async { Ok(()) })
     }
 }
@@ -167,6 +167,7 @@ struct Run(Gateway);
 /// Ask as a program would, with the pass it was started with.
 pub(crate) async fn status(url: &str, pass: &str, path: &str) -> u16 {
     let run = Run(Gateway {
+        provider: Default::default(),
         base_url: url.into(),
         pass: pass.into(),
     });

@@ -9,7 +9,7 @@
  * mode, /claude route, and New Tab / Dock terminal affordances.
  */
 
-import { resolveClaudeModel, type ModelRole } from '@/lib/model-catalog';
+import { type ModelRole, resolveClaudeModel } from '@/lib/model-catalog';
 import { isWindows } from '@/lib/platform';
 import type { AiAccount } from '@/lib/tauri-cmd';
 import { isRemoteWebSession } from '@/lib/transport';
@@ -257,9 +257,13 @@ export function buildEngineCmd(
 	return [executablePath, ...args];
 }
 
-/** `<cli> login`. */
-export function buildLoginCmd(executablePath: string, wslDistro?: string | null): string[] {
-	return buildEngineCmd(executablePath, ['login'], { wslDistro });
+/** `<cli> login`, or what else it is called there. */
+export function buildLoginCmd(
+	executablePath: string,
+	wslDistro?: string | null,
+	args: readonly string[] = ['login']
+): string[] {
+	return buildEngineCmd(executablePath, args, { wslDistro });
 }
 
 export function buildAgentWrappedCmd(opts: AgentWrapOpts = {}): string[] {

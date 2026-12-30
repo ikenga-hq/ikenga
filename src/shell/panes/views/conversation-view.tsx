@@ -2,8 +2,8 @@
 // `src/conversation`; this gives it a place: files beside it, popping out,
 // leaving when it was deleted, and the screen a session is started from.
 
-import { MessageSquareOff } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
+import { MessageSquareOff } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 
 import { useAccountChoice } from '@/components/ai-accounts/use-account-choice';
@@ -34,8 +34,8 @@ import {
 	lastSessionKind,
 	NEW_CONVERSATION,
 	rememberSessionKind,
-	STATE_WORD,
 	type SessionKind,
+	STATE_WORD,
 	useConversationsEnabled,
 } from '@/shell/conversations/store';
 import { useConversationSync } from '@/shell/conversations/sync';
@@ -278,7 +278,7 @@ function NewSession() {
 
 function NewTerminal() {
 	const id = useId();
-	const paid = useAccountChoice(true);
+	const paid = useAccountChoice('anthropic');
 	return (
 		<div className="mx-auto flex max-w-[560px] flex-col items-start gap-3 px-4 py-8">
 			<h2 className="m-0 font-[family-name:var(--font-display)] text-[length:var(--text-h1)] font-medium leading-tight">

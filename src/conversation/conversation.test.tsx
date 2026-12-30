@@ -112,6 +112,5 @@ it('says what it runs on, by the engine’s name, and nothing where nobody was a
 	expect(on('own')).toBe('Claude, own sign-in, p');
 	expect(on(null)).toBe('Claude, p');
 	expect(on()).toBe('Claude, p');
-	// Another engine that has it now uses neither account.
-	expect(on('shared', 'codex')).toBe('Codex, p');
+	expect(on('own', 'codex')).toBe('Codex, own sign-in, p');
 });

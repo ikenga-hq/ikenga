@@ -55,6 +55,7 @@ impl GithubPass {
     #[cfg(test)]
     pub(crate) fn made_up() -> Self {
         Self(Gateway {
+            provider: Default::default(),
             base_url: "http://127.0.0.1:1".into(),
             pass: "ikg_made_up".into(),
         })
@@ -174,6 +175,7 @@ mod tests {
         spec.env("GITHUB_TOKEN", "their own")
             .env("no_proxy", "intranet.example");
         let shared = Gateway {
+            provider: Default::default(),
             base_url: "http://127.0.0.1:2".into(),
             pass: "ikr_made_up".into(),
         };

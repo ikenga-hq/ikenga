@@ -21,6 +21,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, watch, Notify};
 
+pub use self::policy::with as config_with;
 use self::policy::{Place, Rules, Verdict};
 use self::wire::{Out, Permission, Translator};
 use super::claude::{engine_path, lock, CLOSE_GRACE, KILL_GRACE, MAX_PICTURE_BYTES};
@@ -31,10 +32,11 @@ use super::files::{self, Attachment};
 use super::terminal::Procs;
 use crate::executor::PipedOpts;
 use crate::server::shared::acp_mode::AcpSessionMode;
+use crate::server::shared::ai_account::Gateway;
+use crate::server::shared::ai_provider::Provider;
 use crate::server::shared::chi_exec::{self, ChiEnv, EngineLaunch, StderrTail, ENGINE_PIPED_OPTS};
 use crate::server::shared::chi_liveness::{probe_pid, PidProbe};
 use crate::server::shared::chi_runner;
-use crate::server::shared::service_access::GithubPass;
 
 const USER: &str = "opencode";
 /// How long it gets to come up: the first start in WSL boots the VM.
@@ -45,7 +47,7 @@ const CALL_WAIT: Duration = Duration::from_secs(30);
 const LISTEN_ARG: &str = "--hostname=127.0.0.1";
 
 const PERMISSION: &str = "OPENCODE_PERMISSION";
-const CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
+pub const CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
 
 const NOT_WAITING: &str = "OpenCode is no longer waiting for this answer";
 const NOT_RUNNING: &str = "OpenCode is no longer running";
@@ -86,7 +88,7 @@ impl Driver for OpenCodeDriver {
             chi_exec::guard_identity()?;
             let resolver = env.reporting_resolver();
             let launch = chi_exec::resolve_engine("opencode", &resolver, &spec.cwd).await?;
-            let (server, rules) = asking_server(&launch, &spec.cwd, spec.github.as_ref()).await?;
+            let (server, rules) = asking_server(&launch, &spec).await?;
             let pgid = server.pid;
             match OpenCodeProcess::run(server, rules, spec, &launch, out).await {
                 Ok(engine) => Ok(Box::new(engine) as Box<dyn LiveEngine>),
@@ -102,12 +104,17 @@ impl Driver for OpenCodeDriver {
         &'a self,
         env: &'a ChiEnv,
         cwd: &'a str,
+        shared: bool,
     ) -> BoxFuture<'a, Result<Vec<String>, String>> {
         Box::pin(async move {
             chi_exec::guard_identity()?;
             let launch =
                 chi_exec::resolve_engine("opencode", &env.reporting_resolver(), cwd).await?;
-            let cmd = chi_exec::engine_command(&launch, &["models".to_string()], cwd, true);
+            let mut cmd = chi_exec::engine_command(&launch, &["models".to_string()], cwd, true);
+            if shared {
+                // Those of OpenRouter, which it lists without asking there.
+                Gateway::nowhere(Provider::OpenRouter).set(&mut cmd);
+            }
             let opts = PipedOpts {
                 kill_on_drop: true,
                 ..ENGINE_PIPED_OPTS
@@ -279,14 +286,10 @@ struct Server {
 /// A server that asks before everything, and what the person's rules say.
 /// Agents with rules of their own only show once it runs, so it can take a
 /// second start to include them.
-async fn asking_server(
-    launch: &EngineLaunch,
-    cwd: &str,
-    github: Option<&GithubPass>,
-) -> Result<(Server, Rules), String> {
+async fn asking_server(launch: &EngineLaunch, spec: &StartSpec) -> Result<(Server, Rules), String> {
     let mut agents = Vec::new();
     loop {
-        let server = Server::start(launch, cwd, &agents, github).await?;
+        let server = Server::start(launch, spec, &agents).await?;
         let rules = async {
             let config = server.api.get("/config").await?;
             let list = server.api.get("/agent").await?;
@@ -325,10 +328,10 @@ impl Server {
 
     async fn start(
         launch: &EngineLaunch,
-        cwd: &str,
+        spec: &StartSpec,
         agents: &[String],
-        github: Option<&GithubPass>,
     ) -> Result<Self, String> {
+        let cwd = spec.cwd.as_str();
         let args = ["serve", LISTEN_ARG, "--port=0"].map(str::to_string);
         let in_wsl = matches!(launch, EngineLaunch::Wsl { .. });
         let mut cmd = match launch {
@@ -367,7 +370,10 @@ impl Server {
         for (k, v) in vars {
             cmd.env(k, v);
         }
-        if let Some(github) = github {
+        if let Some(gateway) = &spec.gateway {
+            gateway.set(&mut cmd);
+        }
+        if let Some(github) = &spec.github {
             github.set(&mut cmd);
         }
         // Its own process group, so stopping it reaches the commands it

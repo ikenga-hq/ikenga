@@ -5947,16 +5947,25 @@ export async function sessionCreate(opts: {
 	title?: string;
 	model?: string;
 	mode?: string;
-	/** Claude only. Absent: the person's default. */
+	/** Claude, Codex and OpenCode. Absent: the person's default. */
 	account?: AiAccount;
 }): Promise<SessionRow> {
 	return invoke<SessionRow>('session_create', { ...opts });
 }
 
 /** The models an engine offers in `cwd`, as `sessionCreate` takes them. Empty
- *  when it can't say. Runs the engine's own command, so only when needed. */
-export async function sessionModels(engineId: string, cwd?: string | null): Promise<string[]> {
-	return invoke<string[]>('session_models', { engineId, ...(cwd ? { cwd } : {}) });
+ *  when it can't say. Runs the engine's own command, so only when needed.
+ *  `account`: which one it would run on; left out, the person's default. */
+export async function sessionModels(
+	engineId: string,
+	cwd?: string | null,
+	account?: AiAccount | null
+): Promise<string[]> {
+	return invoke<string[]>('session_models', {
+		engineId,
+		...(cwd ? { cwd } : {}),
+		...(account ? { account } : {}),
+	});
 }
 
 export async function sessionGet(sessionId: string): Promise<
@@ -7086,12 +7095,14 @@ export const spendingAnswer = (requestId: string, decision: SpendDecision) =>
 	invoke<void>('spending_answer', { request_id: requestId, decision });
 
 // ─── AI accounts ──────────────────────────────────────────────────────────────
-// One Claude key for everyone on a server with accounts, and which account each
-// person's Claude runs on. The key goes in and never comes back: what is read
-// is a name and its last four characters. `ai-accounts://changed` says that any
-// of it changed.
+// One key per service for everyone on a server with accounts, and which account
+// each person's Claude, Codex and OpenCode run on. A key goes in and never comes
+// back: what is read is a name and its last four characters.
+// `ai-accounts://changed` says that any of it changed.
 
-/** The shared key, or the person's own Claude sign-in. */
+/** Who a key is from. Each is for one program: Claude, Codex, OpenCode. */
+export type AiProvider = 'anthropic' | 'openai' | 'openrouter';
+/** The shared key, or the person's own sign-in. */
 export type AiAccount = 'shared' | 'own';
 export type SharedKeyUse =
 	| { kind: 'everyone' }
@@ -7103,17 +7114,20 @@ export interface SharedKey {
 	added_at: number;
 	tested_at: number;
 	use: SharedKeyUse;
-	/** `refused`: Anthropic turned the key down. */
+	/** `refused`: the service turned the key down. */
 	state: 'working' | 'refused' | 'unreachable';
 	state_at: number;
+}
+export interface AiProviderAccount {
+	/** `null`: none is shared, or none the caller may use. */
+	shared: SharedKey | null;
+	me: { default: AiAccount; may_use_shared: boolean };
 }
 export interface AiAccounts {
 	/** This kind of server can share a key. */
 	available: boolean;
 	can_manage: boolean;
-	/** `null`: none is shared, or none the caller may use. */
-	shared: SharedKey | null;
-	me: { default: AiAccount; may_use_shared: boolean };
+	providers: Record<AiProvider, AiProviderAccount>;
 	/** To choose from. Empty for anyone but the owner. */
 	people: { id: string; name: string }[];
 	agents: { id: string; name: string; person_id: string }[];
@@ -7125,17 +7139,20 @@ export type AiKeyTested =
 
 export const aiAccounts = () => invoke<AiAccounts>('ai_accounts');
 /** Tries it once with a free call. Nothing is kept. */
-export const aiKeyTest = (key: string) => invoke<AiKeyTested>('ai_key_test', { key });
+export const aiKeyTest = (provider: AiProvider, key: string) =>
+	invoke<AiKeyTested>('ai_key_test', { provider, key });
 /** Also replaces the key when one is shared already. */
-export const aiKeyShare = (input: { name: string; key: string; use: SharedKeyUse }) =>
-	invoke<AiAccounts>('ai_key_share', { ...input });
-export const aiKeyChange = (input: { name?: string; use?: SharedKeyUse }) =>
-	invoke<AiAccounts>('ai_key_change', { ...input });
+export const aiKeyShare = (
+	provider: AiProvider,
+	input: { name: string; key: string; use: SharedKeyUse }
+) => invoke<AiAccounts>('ai_key_share', { provider, ...input });
+export const aiKeyChange = (provider: AiProvider, input: { name?: string; use?: SharedKeyUse }) =>
+	invoke<AiAccounts>('ai_key_change', { provider, ...input });
 /** Ends the requests that use it, and erases the key. */
-export const aiKeyStop = () => invoke<AiAccounts>('ai_key_stop');
+export const aiKeyStop = (provider: AiProvider) => invoke<AiAccounts>('ai_key_stop', { provider });
 /** The caller's own default. */
-export const aiAccountDefault = (account: AiAccount) =>
-	invoke<AiAccounts>('ai_account_default', { account });
+export const aiAccountDefault = (provider: AiProvider, account: AiAccount) =>
+	invoke<AiAccounts>('ai_account_default', { provider, account });
 
 // ─── Services: GitHub ─────────────────────────────────────────────────────────
 // One key for GitHub on a server with accounts, and what each person and agent

@@ -20,6 +20,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::server::shared::ai_account::Account;
 use crate::server::shared::spending::{LIMIT_CODE, NOT_COUNTED};
 
 /// One event as logged.
@@ -103,6 +104,9 @@ pub struct Kept {
     pub cost_usd: Option<f64>,
     pub established: bool,
     pub model: Option<String>,
+    /// What it runs on.
+    #[serde(default)]
+    pub account: Option<Account>,
 }
 
 impl Engines {

@@ -59,6 +59,8 @@ describe('settings search', () => {
 		expect(ids('shortcuts')).toContain('actions');
 		expect(ids('budget')).toContain('spending');
 		expect(ids('api key')).toContain('ai-accounts');
+		expect(ids('openrouter')).toContain('ai-accounts');
+		expect(ids('codex login')).toContain('ai-accounts');
 	});
 
 	it('matches every word, in any order', () => {

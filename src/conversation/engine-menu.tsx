@@ -23,6 +23,7 @@ import {
 import { cn } from '@/components/ui/utils';
 import { defaultModelForRole, findModel } from '@/lib/model-catalog';
 import { personOnly } from '@/lib/person-only';
+import type { AiAccount } from '@/lib/tauri-cmd';
 import { byProvider, modelName, useEngineModels } from './engine-models';
 import { companyOf, ENGINES, useEngines, whyNot } from './engines';
 import { loosens, MODES, modeName, SKIP } from './modes';
@@ -35,6 +36,7 @@ const ORDER = Object.keys(MODES);
 export function EngineMenu({
 	engine,
 	cwd,
+	account,
 	model,
 	canSetModel,
 	onModel,
@@ -49,6 +51,8 @@ export function EngineMenu({
 	engine: string;
 	/** Where it works: a project can bring models of its own. */
 	cwd: string | null;
+	/** What it runs on, or `null` where there is no choice. */
+	account: AiAccount | null;
 	/** `null`: the default for conversations. */
 	model: string | null;
 	canSetModel: boolean;
@@ -65,8 +69,8 @@ export function EngineMenu({
 		blocked: string | null;
 		/** Nothing has been said, so nothing would be passed on. */
 		fresh: boolean;
-		/** Claude has it on the shared key. */
-		sharedKey?: boolean;
+		/** Who had it on a shared key, and goes on with that. */
+		shares?: readonly string[];
 	};
 	touch: boolean;
 	disabled: boolean;
@@ -77,7 +81,7 @@ export function EngineMenu({
 	const [unfolded, setUnfolded] = useState<string | null>(null);
 	const engines = useEngines(sheet.open && !!others && !others.blocked);
 	const claude = engine === 'claude-code';
-	const known = useEngineModels(engine, cwd, sheet.open && canSetModel);
+	const known = useEngineModels(engine, cwd, account, sheet.open && canSetModel);
 	const listed = canSetModel ? known.models : [];
 	const using =
 		(model && (findModel(model)?.id ?? model)) || (claude && defaultModelForRole('chi'));
@@ -172,10 +176,11 @@ export function EngineMenu({
 						key={id}
 						engine={id}
 						cwd={cwd}
+						account={others.shares?.includes(id) ? 'shared' : null}
 						blocked={
 							others.blocked ??
 							(engines.found
-								? whyNot(id, engines.found, others.sharedKey)
+								? whyNot(id, engines.found, others.shares)
 								: engines.failed
 									? 'Couldn’t check whether it is here. Open this menu again.'
 									: null)

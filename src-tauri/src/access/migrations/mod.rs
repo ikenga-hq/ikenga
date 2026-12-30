@@ -113,10 +113,17 @@ pub const STEPS: &[Step] = &[
         name: "0011_services",
         body: Body::Sql(include_str!("0011_services.sql")),
     },
+    // One key for each AI service, where there was one for Claude.
+    Step {
+        version: 12,
+        name: "0012_more_shared_keys",
+        body: Body::Sql(include_str!("0012_more_shared_keys.sql")),
+    },
 ];
 
 /// Every store has these in order. The ones after may arrive in any order:
-/// they were made side by side, and each stands on its own.
+/// they were made side by side, and each stands on its own, but for 12, which
+/// changes what 7 made.
 const IN_ORDER: i64 = 5;
 
 pub fn latest() -> i64 {
@@ -534,7 +541,7 @@ mod tests {
     /// `0007_shared_ai_key`, as a store from before it was.
     const UNDO_SHARED_KEY: &str = "DROP TABLE ai_key; DROP TABLE ai_key_users; \
          DROP TABLE ai_account_defaults; DROP TABLE ai_key_open; \
-         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 7";
+         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version IN (7, 12)";
 
     /// Everything `0005_spending` creates, as a store from before it was.
     const UNDO_SPENDING: &str = "DROP TABLE spending_runs; DROP TABLE spending_meters; \

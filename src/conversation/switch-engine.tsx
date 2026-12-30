@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/dialog';
 import { DropdownMenuItem, DropdownMenuLabel } from '@/components/ui/dropdown-menu';
 import { cn } from '@/components/ui/utils';
+import type { AiAccount } from '@/lib/tauri-cmd';
 import { byProvider, modelName, useEngineModels } from './engine-models';
 import { companyOf, GOES_ALONG } from './engines';
 import { modeName } from './modes';
@@ -34,6 +35,7 @@ const BRINGS: Record<string, string> = {
 export function OtherEngine({
 	engine,
 	cwd,
+	account,
 	blocked,
 	checking,
 	open,
@@ -42,6 +44,8 @@ export function OtherEngine({
 }: {
 	engine: string;
 	cwd: string | null;
+	/** What it would go on with, where that is known. */
+	account: AiAccount | null;
 	/** Why it can't be chosen, or `null`. */
 	blocked: string | null;
 	checking: boolean;
@@ -50,7 +54,7 @@ export function OtherEngine({
 	onChoose: (choice: Choice) => void;
 }) {
 	const shown = open && !blocked && !checking;
-	const { models, note } = useEngineModels(engine, cwd, shown);
+	const { models, note } = useEngineModels(engine, cwd, account, shown);
 	return (
 		<>
 			{/* Not `disabled`: the keyboard would skip it, and its reason. */}

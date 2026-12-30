@@ -30,6 +30,7 @@ use super::store::{AccessStore, StoreTier};
 use super::{AccessCtx, AccessError, Code};
 use crate::db::PaDb;
 use crate::server::push::{self, PushEvent, PushKind};
+use crate::server::shared::ai_provider::Provider;
 use crate::server::shared::spending::{
     self as shared, month_of, Amount, Answer, Batch, Billing, Cost, Notice, Outcome, Say, Spending,
 };
@@ -519,6 +520,7 @@ pub async fn handle(
                 run,
                 session,
                 agent,
+                provider,
                 account,
                 need,
             } => {
@@ -528,7 +530,7 @@ pub async fn handle(
                     session: session.clone(),
                     agent: agent.clone(),
                 };
-                super::ai_key::account(store, from, f, *account, *need)
+                super::ai_key::account(store, from, f, *provider, *account, *need)
                     .await
                     .map(Some)
             }
@@ -1016,7 +1018,12 @@ pub(super) enum May {
 /// Before a request is sent. `most`: what it can cost, which is set aside
 /// until it is known. One that costs more than what is left still goes, so a
 /// limit is passed by the answers that were already running, and no more.
-pub(super) async fn before_request(store: &AccessStore, f: &For, most: i64) -> Sql<May> {
+pub(super) async fn before_request(
+    store: &AccessStore,
+    f: &For,
+    provider: Provider,
+    most: i64,
+) -> Sql<May> {
     let rt = store.spending().clone();
     let _one = rt.one.lock().await;
     let mut conn = store.pool().acquire().await?;
@@ -1042,7 +1049,7 @@ pub(super) async fn before_request(store: &AccessStore, f: &For, most: i64) -> S
     let id = format!("request:{}", uuid::Uuid::new_v4());
     sqlx::query(
         "INSERT INTO ai_key_open (request_id, principal_id, run_id, session_id, agent_id, \
-           agent_name, amount, at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+           agent_name, amount, at_ms, provider) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&f.who)
@@ -1052,6 +1059,7 @@ pub(super) async fn before_request(store: &AccessStore, f: &For, most: i64) -> S
     .bind(f.agent.as_ref().map(|a| a.name.as_str()))
     .bind(most.max(0))
     .bind(now_ms())
+    .bind(provider.as_str())
     .execute(&mut *conn)
     .await?;
     rt.live().shares.insert(
@@ -1095,18 +1103,21 @@ async fn settle(
     let month = month_of(now);
     let mut conn = store.pool().acquire().await?;
     let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
-    let open = sqlx::query("DELETE FROM ai_key_open WHERE request_id = ?")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-    if open == 0 || amount <= 0 {
+    let open: Option<String> =
+        sqlx::query_scalar("DELETE FROM ai_key_open WHERE request_id = ? RETURNING provider")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(provider) = open.as_deref().and_then(Provider::parse) else {
+        return tx.commit().await;
+    };
+    if amount <= 0 {
         return tx.commit().await;
     }
     sqlx::query(
         "INSERT INTO spending_runs (principal_id, run_id, month, billing, agent_id, agent_name, \
            engine, provider, session_id, amount, basis, usage, at_ms) \
-         VALUES (?, ?, ?, 'key', ?, ?, 'claude-code', 'anthropic', ?, ?, 'worked_out', ?, ?) \
+         VALUES (?, ?, ?, 'key', ?, ?, ?, ?, ?, ?, 'worked_out', ?, ?) \
          ON CONFLICT (principal_id, run_id, month, billing, agent_id) DO UPDATE SET \
            amount = COALESCE(amount, 0) + excluded.amount, \
            basis = COALESCE(basis, excluded.basis), \
@@ -1121,6 +1132,8 @@ async fn settle(
     .bind(&month)
     .bind(agent_subject(&f.who, f.agent.as_ref()).unwrap_or_default())
     .bind(f.agent.as_ref().map(|a| a.name.as_str()))
+    .bind(provider.engine())
+    .bind(provider.as_str())
     .bind(&f.session)
     .bind(amount)
     .bind(mark.map(Value::to_string))
@@ -1495,7 +1508,7 @@ async fn set_limit(
     {
         return Err(AccessError::new(
             Code::LimitNeeded,
-            "The Claude key is shared with everyone, so one limit for everybody has to stay. \
+            "An AI key is shared with everyone, so one limit for everybody has to stay. \
              Change the amount, or choose who may use the key first.",
         ));
     }

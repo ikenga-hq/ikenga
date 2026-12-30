@@ -8,6 +8,8 @@ import { cn } from '@/components/ui/utils';
 import { type AccessStatus, accessStatus } from '@/lib/access/client';
 import { TIER_WORDS } from '@/lib/access/words';
 import { agentUnavailableText } from '@/lib/agent-unavailable';
+import { serviceOf, usableKey } from '@/lib/ai-accounts';
+import { useAiAccounts } from '@/lib/queries/ai-accounts';
 import { type AiAccount, type DetectedAgent, detectAgents } from '@/lib/tauri-cmd';
 import type { NewConversationProps } from './contract';
 import {
@@ -38,15 +40,15 @@ import {
 
 const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 
-const NOT_SIGNED_IN =
-	'You’re not signed in to Claude here. Choose the shared key, or sign in from Settings, AI accounts.';
+const notSignedIn = (program: string) =>
+	`You’re not signed in to ${program} here. Choose the shared key, or sign in from Settings, AI accounts.`;
 
 type Projects = Awaited<ReturnType<typeof startProjects>>['projects'];
 
 /** Why no engine can be used, from what detection found. */
 function noEngine(
 	found: DetectedAgent[],
-	canUse: (a: DetectedAgent) => boolean
+	canUse: (a: DetectedAgent) => unknown
 ): { title: string; detail: string } | null {
 	const known = found.filter((a) => a.id in ENGINES);
 	if (known.some(canUse)) return null;
@@ -160,18 +162,22 @@ export function NewConversation({
 	}, [check, projectId]);
 
 	const where = projects.find((p) => p.id === project);
-	const paid = useAccountChoice((found ?? []).some((a) => a.id === 'claude-code'));
-	// The shared key needs no sign-in of one's own.
-	const canUse = (a: DetectedAgent) =>
-		!a.unavailable && (a.authed !== false || (a.id === 'claude-code' && paid.offered));
+	const accounts = useAiAccounts((found ?? []).some((a) => serviceOf(a.id)));
+	const keyFor = (id: string) => {
+		const service = serviceOf(id);
+		return service && usableKey(accounts.data, service.id);
+	};
+	// A shared key needs no sign-in of one's own.
+	const canUse = (a: DetectedAgent) => !a.unavailable && (a.authed !== false || keyFor(a.id));
 	const usable = (found ?? []).filter((a) => a.id in ENGINES && canUse(a));
 	const engine = (usable.find((a) => a.id === picked) ?? usable[0])?.id ?? 'claude-code';
 	const who = engineName(engine);
-	const asksAccount = engine === 'claude-code' && paid.offered;
+	const service = serviceOf(engine);
+	const paid = useAccountChoice(service?.id ?? null);
 	const signedOut =
-		asksAccount &&
-		paid.account === 'own' &&
-		found?.find((a) => a.id === 'claude-code')?.authed === false;
+		paid.account === 'own' && found?.find((a) => a.id === engine)?.authed === false
+			? notSignedIn(who)
+			: null;
 
 	const mayLoosen = !status || status.caps.includes('approve');
 	const modeBlocked = (m: string) => {
@@ -198,7 +204,7 @@ export function NewConversation({
 			cwd: where?.root ?? null,
 			model,
 			mode,
-			account: asksAccount ? paid.account : null,
+			account: paid.account,
 		};
 		const made = JSON.stringify(options);
 		try {
@@ -249,7 +255,7 @@ export function NewConversation({
 	};
 
 	const denied = cannotStart(status);
-	const missing = found && !paid.pending ? noEngine(found, canUse) : null;
+	const missing = found && !accounts.isLoading ? noEngine(found, canUse) : null;
 	const stopped: { title: string; detail: string; again?: boolean; icon?: ReactNode } | null =
 		on === false
 			? {
@@ -343,7 +349,7 @@ export function NewConversation({
 							</span>
 							<small id={`${id}e`}>You can continue with another one later.</small>
 						</label>
-						{asksAccount && (
+						{paid.offered && (
 							<label>
 								<span>Runs on</span>
 								<span className="pick">
@@ -351,7 +357,11 @@ export function NewConversation({
 										value={paid.account ?? undefined}
 										disabled={busy}
 										aria-describedby={`${id}a`}
-										onChange={(e) => paid.choose(e.target.value as AiAccount)}
+										onChange={(e) => {
+											paid.choose(e.target.value as AiAccount);
+											// OpenCode has other models on each.
+											if (service?.id === 'openrouter') setModel(null);
+										}}
 									>
 										{paid.options.map((o) => (
 											<option key={o.value} value={o.value}>
@@ -362,7 +372,7 @@ export function NewConversation({
 									<ChevronDown aria-hidden="true" />
 								</span>
 								<small id={`${id}a`} role="status">
-									{signedOut ? NOT_SIGNED_IN : paid.about}
+									{signedOut ?? paid.about}
 								</small>
 							</label>
 						)}
@@ -397,6 +407,7 @@ export function NewConversation({
 								<EngineMenu
 									engine={engine}
 									cwd={where?.root ?? null}
+									account={paid.account}
 									model={model}
 									canSetModel={ENGINES[engine]?.setModel ?? false}
 									onModel={setModel}
@@ -411,9 +422,7 @@ export function NewConversation({
 							send="Start"
 							main
 							personOnly={mode === SKIP}
-							blocked={
-								!ready ? 'Still checking which engines are here.' : signedOut ? NOT_SIGNED_IN : null
-							}
+							blocked={!ready ? 'Still checking which engines are here.' : signedOut}
 							busy={busy}
 							keys="Enter to start, Shift+Enter for a new line"
 							onSend={(text) => void start(text)}

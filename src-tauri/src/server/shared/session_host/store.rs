@@ -29,8 +29,13 @@ pub struct SessionRow {
     pub started_at: Option<String>,
     pub last_seen_at: Option<String>,
     pub archived_at: Option<i64>,
-    /// Which Claude account it goes on with. `None`: nothing to choose here.
+    /// Which account the engine that has it now goes on with. `None`: nothing to
+    /// choose here.
     pub account: Option<Account>,
+    /// Who else had it on a shared key, and goes on with that. Not stored: the
+    /// log says it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<String>,
     /// The engine's own id for the conversation. Not sent to devices: it is
     /// what a second process would resume with.
     #[serde(skip)]
@@ -65,6 +70,7 @@ fn from_row(r: &sqlx::sqlite::SqliteRow) -> SessionRow {
         account: r
             .get::<Option<String>, _>("account")
             .and_then(|a| Account::parse(&a)),
+        shares: Vec::new(),
         external_id: r.get("external_id"),
         log_epoch: r.get("log_epoch"),
     }
@@ -272,7 +278,7 @@ pub async fn update(db: &PaDb, row: &SessionRow) -> Result<(), String> {
     sqlx::query(
         "UPDATE chi_cache SET engine_id = ?, external_id = ?, title = ?, brief = ?, model = ?, mode = ?, \
              live_state = ?, status = ?, error = ?, archived_at = ?, log_epoch = ?, \
-             last_seen_at = ?, \
+             last_seen_at = ?, account = ?, \
              ended_at = CASE WHEN ? THEN NULL ELSE ? END \
          WHERE run_id = ? AND session_mode = 'live'",
     )
@@ -288,6 +294,7 @@ pub async fn update(db: &PaDb, row: &SessionRow) -> Result<(), String> {
     .bind(row.archived_at)
     .bind(&row.log_epoch)
     .bind(&row.last_seen_at)
+    .bind(row.account.map(Account::as_str))
     .bind(row.state.is_busy())
     .bind(&row.last_seen_at)
     .bind(&row.id)

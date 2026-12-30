@@ -46,7 +46,8 @@ pub async fn pty_spawn(
     }
     // There is only the person's own sign-in on a computer of their own.
     let account = Account::option(account.as_deref())?;
-    ai_account::resolve(None, "", None, account).await?;
+    let provider = ai_account::provider_of_command(&cmd).unwrap_or_default();
+    ai_account::resolve(None, provider, "", None, account).await?;
 
     // Resuming by hand a conversation that is open here: never both. Only for
     // terminals of this process; the daemon's are not seen from here.

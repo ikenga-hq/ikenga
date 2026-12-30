@@ -44,8 +44,8 @@ fn resolve_path(state: &AppState, input: &str) -> Result<std::path::PathBuf, Str
 pub(super) const NO_DB: &str =
     "no database: the daemon was started without --data-dir, so there is no ikenga.db to open";
 
-/// The account a terminal's Claude uses: `account`, or what it goes on with,
-/// or the person's default. `Some`: the shared key.
+/// The account a terminal's Claude, Codex or OpenCode uses: `account`, or what it goes on with,
+/// or the person's default. `Some`: a shared key.
 async fn pty_account(
     state: &AppState,
     terminal_id: &mut Option<String>,
@@ -56,7 +56,7 @@ async fn pty_account(
         None | Some(Value::Null) => None,
         Some(v) => Account::option(Some(v.as_str().unwrap_or_default()))?,
     };
-    if terminal_id.is_none() && cmd.first().is_some_and(|c| ai_account::is_claude(c)) {
+    if terminal_id.is_none() && ai_account::provider_of_command(cmd).is_some() {
         // Known by its id later on, so it needs one now.
         *terminal_id = Some(uuid::Uuid::new_v4().to_string());
     }

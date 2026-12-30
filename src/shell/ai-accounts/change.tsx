@@ -4,6 +4,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useId, useRef, useState } from 'react';
 
+import { type AiService, whyRefused } from '@/lib/ai-accounts';
 import { invalidateSpending, spendingQueryOptions } from '@/lib/queries/spending';
 import { queryClient } from '@/lib/query-client';
 import {
@@ -32,11 +33,12 @@ import {
 export type Changing = 'name' | 'who' | 'key' | 'stop';
 
 interface Props {
+	service: AiService;
 	shared: SharedKey;
 	data: AiAccounts;
 	onClose: () => void;
 	onDone: (data: AiAccounts, said: string) => void;
-	onSignIn: () => void;
+	onSignIn: (() => void) | null;
 }
 
 export function ChangeKey({ what, ...props }: Props & { what: Changing }) {
@@ -52,14 +54,16 @@ export function ChangeKey({ what, ...props }: Props & { what: Changing }) {
 	}
 }
 
-function Rename({ shared, onClose, onDone }: Props) {
+function Rename({ service, shared, onClose, onDone }: Props) {
 	const id = useId();
 	const [name, setName] = useState(shared.name);
-	const { busy, error, run } = useChange(onDone, 'The name wasn’t changed.');
+	const { busy, error, run } = useChange(onDone, 'The name wasn’t changed.', (e) =>
+		whyRefused(service.id, e)
+	);
 	return (
 		<Sheet
 			state="ai-key-name"
-			title="Rename the shared key"
+			title={`Rename the shared ${service.key} key`}
 			about="Everyone who can use it sees this name."
 			act="Rename"
 			acting="Renaming…"
@@ -67,7 +71,9 @@ function Rename({ shared, onClose, onDone }: Props) {
 			error={error}
 			ready={name.trim() !== ''}
 			onClose={onClose}
-			onSubmit={() => name.trim() && void run(() => aiKeyChange({ name: name.trim() }), 'Renamed.')}
+			onSubmit={() =>
+				name.trim() && void run(() => aiKeyChange(service.id, { name: name.trim() }), 'Renamed.')
+			}
 		>
 			<div className="flex flex-col gap-1.5">
 				<label htmlFor={id} className={LABEL}>
@@ -87,7 +93,7 @@ function Rename({ shared, onClose, onDone }: Props) {
 	);
 }
 
-function ChangeWho({ shared, data, onClose, onDone }: Props) {
+function ChangeWho({ service, shared, data, onClose, onDone }: Props) {
 	const spending = useQuery(spendingQueryOptions(null), queryClient);
 	const defaults = spending.data?.defaults ?? null;
 	const [use, setUse] = useState<SharedKeyUse>(() =>
@@ -102,7 +108,9 @@ function ChangeWho({ shared, data, onClose, onDone }: Props) {
 	);
 	const [tried, setTried] = useState(false);
 	const [written, setWritten] = useState<LimitTexts | null>(null);
-	const { busy, error, run } = useChange(onDone, 'Who can use it wasn’t changed.');
+	const { busy, error, run } = useChange(onDone, 'Who can use it wasn’t changed.', (e) =>
+		whyRefused(service.id, e)
+	);
 	const everyone = use.kind === 'everyone';
 	// Only asked for where there is none: they are changed on the Spending page.
 	const asks = everyone && defaults !== null && noLimits(limitTexts(defaults));
@@ -110,7 +118,7 @@ function ChangeWho({ shared, data, onClose, onDone }: Props) {
 	return (
 		<Sheet
 			state="ai-key-who"
-			title="Who can use the shared key"
+			title={`Who can use the shared ${service.key} key`}
 			about="Someone you take out can’t use it from then on, also in what is running now. Nothing moves to another account by itself."
 			act="Save"
 			acting="Saving…"
@@ -125,7 +133,7 @@ function ChangeWho({ shared, data, onClose, onDone }: Props) {
 						await saveLimits(limits, defaults);
 						void invalidateSpending(queryClient);
 					}
-					return aiKeyChange({ use });
+					return aiKeyChange(service.id, { use });
 				}, 'Changed who can use it.');
 			}}
 		>
@@ -137,14 +145,16 @@ function ChangeWho({ shared, data, onClose, onDone }: Props) {
 	);
 }
 
-function Replace({ shared, onClose, onDone, onSignIn }: Props) {
+function Replace({ service, shared, onClose, onDone, onSignIn }: Props) {
 	const held = useRef<string | null>(null);
 	const [works, setWorks] = useState(false);
-	const { busy, error, run } = useChange(onDone, 'The key wasn’t replaced.');
+	const { busy, error, run } = useChange(onDone, 'The key wasn’t replaced.', (e) =>
+		whyRefused(service.id, e)
+	);
 	return (
 		<Sheet
 			state="ai-key-replace"
-			title="Replace the shared key"
+			title={`Replace the shared ${service.key} key`}
 			about={`The new key takes the place of the one that ends in ${shared.last4}. The name, who can use it and the limits stay the same.`}
 			act="Replace the key"
 			acting="Replacing…"
@@ -156,27 +166,38 @@ function Replace({ shared, onClose, onDone, onSignIn }: Props) {
 				const key = held.current;
 				if (!key || !works) return;
 				void run(async () => {
-					const next = await aiKeyShare({ name: shared.name, key, use: shared.use });
+					const next = await aiKeyShare(service.id, {
+						name: shared.name,
+						key,
+						use: shared.use,
+					});
 					held.current = null;
 					return next;
 				}, 'The key was replaced.');
 			}}
 		>
-			<KeyField held={held} disabled={busy} onWorks={setWorks} onSignIn={onSignIn} />
+			<KeyField
+				service={service}
+				held={held}
+				disabled={busy}
+				onWorks={setWorks}
+				onSignIn={onSignIn}
+			/>
 			<p className="m-0 text-muted-foreground">
-				Claude conversations and terminals that run on the old key stop. Send the message again, or
-				open the terminal again, to go on with the new one.
+				{service.program} conversations and terminals that run on the old key stop. Send the message
+				again, or open the terminal again, to go on with the new one.
 			</p>
 			<p className="m-0 text-muted-foreground">
-				Ikenga erases the old key here. Delete it in the Claude Console too, if nothing else uses
-				it.
+				Ikenga erases the old key here. Delete it {service.at} too, if nothing else uses it.
 			</p>
 		</Sheet>
 	);
 }
 
-function Stop({ shared, onClose, onDone }: Props) {
-	const { busy, error, run } = useChange(onDone, 'It’s still shared.');
+function Stop({ service, shared, onClose, onDone }: Props) {
+	const { busy, error, run } = useChange(onDone, 'It’s still shared.', (e) =>
+		whyRefused(service.id, e)
+	);
 	return (
 		<ConfirmDialog
 			open
@@ -189,19 +210,19 @@ function Stop({ shared, onClose, onDone }: Props) {
 			error={error}
 			byPerson
 			onClose={onClose}
-			onConfirm={() => void run(aiKeyStop, 'The key is no longer shared.')}
+			onConfirm={() => void run(() => aiKeyStop(service.id), 'The key is no longer shared.')}
 		>
 			<p className="m-0">
-				Claude conversations and terminals that run on it stop at once, also in the middle of an
-				answer. Files they changed stay changed, and the conversations stay.
+				{service.program} conversations and terminals that run on it stop at once, also in the
+				middle of an answer. Files they changed stay changed, and the conversations stay.
 			</p>
 			<p className="m-0 text-muted-foreground">
-				Nothing moves to another account by itself. People can start again on their own Claude
-				sign-in.
+				Nothing moves to another account by itself. People can start again on their own{' '}
+				{service.program} sign-in.
 			</p>
 			<p className="m-0 text-muted-foreground">
-				Ikenga erases the key here. It still works at Anthropic until you delete it in the Claude
-				Console.
+				Ikenga erases the key here. It still works at {service.name} until you delete it{' '}
+				{service.id === 'openrouter' ? 'there' : service.at}.
 			</p>
 		</ConfirmDialog>
 	);

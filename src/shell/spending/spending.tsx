@@ -620,12 +620,13 @@ function HowItWorks() {
 					A turn that is running finishes, so a figure can end a little over.
 				</li>
 				<li>
-					Only Claude can be told how much is left. A turn of another tool can go further over.
-					Codex doesn’t say what it costs, so its use isn’t in these figures.
+					Only Claude can be told how much is left. A turn of another tool can go further over. Off
+					the shared key, Codex doesn’t say what it costs, so that use isn’t in these figures.
 				</li>
 				<li>
-					Claude in a terminal stops too when it runs on a shared key. Other terminals only get the
-					warning. For a stop that covers everything, set a monthly limit at your provider too.
+					On a shared key, Claude, Codex and OpenCode in a terminal stop too. Other terminals only
+					get the warning. For a stop that covers everything, set a monthly limit at your provider
+					too.
 				</li>
 			</ul>
 		</section>

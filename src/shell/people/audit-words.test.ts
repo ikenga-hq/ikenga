@@ -192,6 +192,13 @@ describe('the words of the audit log', () => {
 			about: 'Claude, Kola Studio, which ends in 4Q7A',
 		});
 		expect(inWords(row({ kind: 'ai_key.stopped', target: 'Team key' })).about).toBe('Team key');
+		const of = (provider: string) => ({ detail: { provider, last4: '7TXD' } as never });
+		expect(inWords(row({ kind: 'ai_key.shared', ...of('openai') })).what).toBe(
+			'Shared an OpenAI key'
+		);
+		expect(inWords(row({ kind: 'ai_key.replaced', ...of('openrouter') })).what).toBe(
+			'Replaced the shared OpenRouter key'
+		);
 	});
 
 	it('says what somebody can do on GitHub, before and after', () => {

@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { type ComponentType, memo, type ReactNode, useId } from 'react';
 
+import { serviceOf } from '@/lib/ai-accounts';
 import { SPENDING_LIMIT_CODE } from '@/lib/spending';
 import type { Step, Turn, TurnItem } from './contract';
 import { DiffBody, diffLines } from './diff';
@@ -619,10 +620,13 @@ export function failureOf(
 					action: 'again',
 				};
 			}
-			if (sharedKey && (BAD_ACCOUNT.test(raw) || /shared claude key/i.test(raw))) {
+			if (
+				sharedKey &&
+				(BAD_ACCOUNT.test(raw) || /shared (?:claude|openai|openrouter) key/i.test(raw))
+			) {
 				return {
 					title: 'The shared key can’t be used here now',
-					body: 'It may have been stopped or changed, or Anthropic turned it down. Ask the owner, or start a new conversation on your own Claude sign-in. This one stays on the shared key.',
+					body: `It may have been stopped or changed, or ${serviceOf(engine)?.name ?? 'the service'} turned it down. Ask the owner, or start a new conversation on your own ${name} sign-in. This one stays on the shared key.`,
 					icon: AlertTriangle,
 					action: 'again',
 				};
@@ -654,10 +658,10 @@ export const Ending = memo(function Ending({
 	/** Given only for the newest turn, to someone who may send. */
 	onSend: ((text: string, files: NonNullable<Turn['prompt']>['attachments']) => void) | null;
 }) {
-	const { sharedKey } = useTimeline();
+	const { sharedKey, engine } = useTimeline();
 	const [raw, showRaw] = useKept(`raw:${turn.id}`, false);
 	const end = turn.end!;
-	const failure = failureOf(end, turn.engine, sharedKey && turn.engine === 'claude-code');
+	const failure = failureOf(end, turn.engine, sharedKey && turn.engine === engine);
 	if (!failure) return <TurnEnd end={end} />;
 	const { prompt } = turn;
 	const Icon = failure.icon;

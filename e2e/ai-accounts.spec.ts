@@ -1,4 +1,4 @@
-// One Claude key for everyone, in a browser on a server with accounts: sharing
+// Keys for everyone, in a browser on a server with accounts: sharing
 // it, what never leaves the page or stays in it, and what new work runs on.
 //
 // Screenshots go to `$AI_ACCOUNTS_SCREENSHOT_DIR` when set, else to the test
@@ -13,15 +13,16 @@ import { MOCK_SEAT_PROJECT, type MockResponses, seatResponses } from './fixtures
 const NOW = Date.now();
 const MIN = 60_000;
 const ME = { principal_id: 'p-1', username: 'ada', is_admin: true };
-// Both made up.
+// All made up.
 const KEY = 'sk-ant-api03-made-up-for-a-test-0000000000-4Q7A';
+const OPENAI = 'sk-proj-made-up-for-a-test-00000000000000000000-7TXD';
 const TOKEN = 'sk-ant-oat01-made-up-for-a-test-0000000000';
 
+const none = { shared: null, me: { default: 'own', may_use_shared: false } };
 const NONE = {
 	available: true,
 	can_manage: true,
-	shared: null,
-	me: { default: 'own', may_use_shared: false },
+	providers: { anthropic: none, openai: none, openrouter: none },
 	people: [
 		{ id: 'p-1', name: 'Ada' },
 		{ id: 'p-2', name: 'Tobi' },
@@ -32,17 +33,30 @@ const NONE = {
 		{ id: 'p-2/scout', name: '@scout', person_id: 'p-2' },
 	],
 };
-const SHARED = {
-	...NONE,
+const one = (name: string, last4: string, use: object = { kind: 'everyone' }) => ({
 	me: { default: 'shared', may_use_shared: true },
 	shared: {
-		name: 'Claude, Kola Studio',
-		last4: '4Q7A',
+		name,
+		last4,
 		added_at: NOW - 3 * 86_400_000,
 		tested_at: NOW - 12 * MIN,
-		use: { kind: 'everyone' },
+		use,
 		state: 'working',
 		state_at: NOW - 12 * MIN,
+	},
+});
+const CLAUDE = one('Claude, Kola Studio', '4Q7A');
+const SHARED = { ...NONE, providers: { ...NONE.providers, anthropic: CLAUDE } };
+const ALL = {
+	...NONE,
+	providers: {
+		anthropic: CLAUDE,
+		openai: one('OpenAI, Kola Studio', '7TXD'),
+		openrouter: one('OpenRouter, shared key', '9KLM', {
+			kind: 'chosen',
+			people: ['p-2'],
+			agents: [],
+		}),
 	},
 };
 const line = (id: string, name: string, over: object = {}) => ({
@@ -138,7 +152,7 @@ async function boot(
 				share: null,
 			},
 			settings_read_file: { effective: conversations, personal: conversations },
-			detect_agents: [agent('claude-code', true), agent('codex', true)],
+			detect_agents: [agent('claude-code', true), agent('codex', true), agent('opencode', false)],
 			session_list: [],
 			spending_overview: SPENDING,
 			spending_set_limit: null,
@@ -165,7 +179,7 @@ async function openAccounts(page: Page) {
 	await open(page, '/settings/ai-accounts');
 	await expect(page.locator('[data-ai-accounts="ready"]')).toBeVisible();
 }
-const keyBox = (page: Page) => page.getByLabel('Key from the Claude Console');
+const keyBox = (page: Page) => page.getByLabel(/^Key from /);
 /** A real paste, from the keyboard. The clipboard is emptied after it. */
 async function paste(page: Page, text: string) {
 	await page.evaluate((t) => navigator.clipboard.writeText(t), text);
@@ -222,13 +236,12 @@ test('the owner shares one key, and nothing of it stays in the page', async ({
 }, testInfo) => {
 	const { host, heard, errors, sent } = await boot(page);
 	await openAccounts(page);
-	await expect(page.getByText('No key is shared yet')).toBeVisible();
-	await page.getByRole('button', { name: 'Share a key with everyone' }).click();
+	await page.getByRole('button', { name: 'Share a Claude key' }).click();
 	await page.getByLabel('Name', { exact: true }).fill('Claude, Kola Studio');
 	await expect(keyBox(page)).toHaveAttribute('type', 'password');
 	await paste(page, KEY);
 	await expect(page.getByText('Tested just now, and it works')).toBeVisible();
-	expect(sent('ai_key_test')).toEqual([{ key: KEY }]);
+	expect(sent('ai_key_test')).toEqual([{ provider: 'anthropic', key: KEY }]);
 	expect(await leftBehind(page)).not.toContain('made-up-for-a-test');
 
 	// The limits that are set, and one of them changed.
@@ -243,7 +256,12 @@ test('the owner shares one key, and nothing of it stays in the page', async ({
 		{ scope: 'agent', subject_id: null, limit: { kind: 'amount', usd: 20 } },
 	]);
 	expect(sent('ai_key_share')).toEqual([
-		{ name: 'Claude, Kola Studio', key: KEY, use: { kind: 'everyone' } },
+		{
+			provider: 'anthropic',
+			name: 'Claude, Kola Studio',
+			key: KEY,
+			use: { kind: 'everyone' },
+		},
 	]);
 
 	expect(await leftBehind(page)).not.toContain('made-up-for-a-test');
@@ -256,7 +274,7 @@ test('the owner shares one key, and nothing of it stays in the page', async ({
 test('a subscription token is refused before anything is sent', async ({ page }, testInfo) => {
 	const { host, heard } = await boot(page);
 	await openAccounts(page);
-	await page.getByRole('button', { name: 'Share a key with everyone' }).click();
+	await page.getByRole('button', { name: 'Share a Claude key' }).click();
 	await paste(page, TOKEN);
 	const why = page.getByRole('alert').filter({ hasText: 'This one can’t be shared' });
 	await expect(why).toBeVisible();
@@ -274,7 +292,10 @@ test('who can use it is changed, and sharing stops after a question, from the ke
 	const chosen = { kind: 'chosen', people: ['p-2'], agents: ['p-1/nightly'] };
 	const { sent } = await boot(page, {
 		ai_accounts: SHARED,
-		ai_key_change: { ...SHARED, shared: { ...SHARED.shared, use: chosen } },
+		ai_key_change: {
+			...NONE,
+			providers: { ...NONE.providers, anthropic: one('Claude, Kola Studio', '4Q7A', chosen) },
+		},
 		ai_key_stop: NONE,
 	});
 	await openAccounts(page);
@@ -286,7 +307,7 @@ test('who can use it is changed, and sharing stops after a question, from the ke
 	await page.screenshot({ path: shotPath(testInfo, 'who-desktop-dark.png') });
 	await dialog.getByRole('button', { name: 'Save' }).press('Enter');
 	await expect(dialog).toHaveCount(0);
-	expect(sent('ai_key_change')).toEqual([{ use: chosen }]);
+	expect(sent('ai_key_change')).toEqual([{ provider: 'anthropic', use: chosen }]);
 
 	await page.getByRole('button', { name: 'Stop sharing' }).press('Enter');
 	await expect(dialog).toContainText('in the middle of an answer');
@@ -295,8 +316,47 @@ test('who can use it is changed, and sharing stops after a question, from the ke
 	await page.screenshot({ path: shotPath(testInfo, 'stop-desktop-dark.png') });
 	expect(sent('ai_key_stop')).toEqual([]);
 	await dialog.getByRole('button', { name: 'Stop sharing' }).press('Enter');
-	await expect(page.getByText('No key is shared yet')).toBeVisible();
-	expect(sent('ai_key_stop')).toHaveLength(1);
+	await expect(page.getByRole('button', { name: 'Share a Claude key' })).toBeVisible();
+	expect(sent('ai_key_stop')).toEqual([{ provider: 'anthropic' }]);
+});
+
+test('a key for Codex is shared next to the one for Claude, and Codex runs on it', async ({
+	page,
+}, testInfo) => {
+	const { host, sent, errors } = await boot(page, {
+		ai_accounts: SHARED,
+		ai_key_test: { ok: true, last4: '7TXD' },
+		ai_key_share: ALL,
+		detect_agents: [agent('claude-code', true), agent('codex', false), agent('opencode', false)],
+		session_create: { ...SESSION, id: 's2', engine_id: 'codex' },
+	});
+	await openAccounts(page);
+	await page.screenshot({ path: shotPath(testInfo, 'one-desktop-dark.png') });
+	await page.getByRole('button', { name: 'Share an OpenAI key' }).click();
+	await expect(page.getByText('An alert alone stops nothing', { exact: false })).toBeVisible();
+	await paste(page, OPENAI);
+	await expect(page.getByText('Tested just now, and it works')).toBeVisible();
+	await page.screenshot({ path: shotPath(testInfo, 'share-openai-desktop-dark.png') });
+	host.respond('ai_accounts', ALL);
+	await page.getByRole('button', { name: 'Share with everyone' }).click();
+	const openai = page.getByRole('region', { name: 'OpenAI, Kola Studio' });
+	await expect(openai).toContainText('7TXD');
+	expect(sent('ai_key_share')).toMatchObject([{ provider: 'openai', key: OPENAI }]);
+	expect(await leftBehind(page)).not.toContain('made-up-for-a-test');
+	await page.screenshot({ path: shotPath(testInfo, 'all-desktop-dark.png') });
+	await page.getByRole('heading', { name: 'How shared keys work' }).scrollIntoViewIfNeeded();
+	await page.screenshot({ path: shotPath(testInfo, 'all-end-desktop-dark.png') });
+
+	const explorer = page.getByRole('navigation', { name: 'Explorer sidebar' });
+	await explorer.getByTitle('New session: a conversation or a terminal').click();
+	const main = page.getByRole('main');
+	await main.getByLabel('Engine').selectOption({ label: 'Codex' });
+	await expect(main.getByLabel('Runs on')).toHaveValue('shared');
+	await main.getByRole('combobox', { name: /message/i }).fill('Look at this');
+	await page.keyboard.press('Enter');
+	await expect.poll(() => sent('session_create')).toHaveLength(1);
+	expect(sent('session_create')[0]).toMatchObject({ engineId: 'codex', account: 'shared' });
+	expect(errors).toEqual([]);
 });
 
 test('a new conversation and a new terminal say what they run on', async ({ page }, testInfo) => {
@@ -311,7 +371,7 @@ test('a new conversation and a new terminal say what they run on', async ({ page
 	await expect(runsOn).toHaveValue('shared');
 	await expect(page.getByText('You have $67.95 left of your limit this month.')).toBeVisible();
 	await page.screenshot({ path: shotPath(testInfo, 'new-conversation-desktop-dark.png') });
-	// Another engine has no such choice.
+	// No key for Codex is shared, so there it has no such choice.
 	await page.getByLabel('Engine').selectOption({ label: 'Codex' });
 	await expect(runsOn).toHaveCount(0);
 	await page.getByLabel('Engine').selectOption('claude-code');
@@ -422,7 +482,7 @@ for (const mode of ['light', 'dark'] as const) {
 		await page.setViewportSize({ width: 390, height: 844 });
 		await fits();
 		await shot('none-390');
-		await page.getByRole('button', { name: 'Share a key with everyone' }).click();
+		await page.getByRole('button', { name: 'Share a Claude key' }).click();
 		await paste(page, KEY);
 		await expect(page.getByText('Tested just now, and it works')).toBeVisible();
 		await fits();
@@ -442,7 +502,13 @@ for (const mode of ['light', 'dark'] as const) {
 		await fits('[role="dialog"]');
 		await shot('stop-390');
 		await page.getByRole('button', { name: 'Keep sharing' }).click();
+		host.respond('ai_accounts', ALL);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await openAccounts(page);
+		await expect(page.getByRole('region', { name: 'OpenRouter, shared key' })).toBeVisible();
+		await fits();
+		await shot('all-390');
 		await page.setViewportSize({ width: 1440, height: 900 });
-		await shot('shared-desktop');
+		await shot('all-desktop');
 	});
 }

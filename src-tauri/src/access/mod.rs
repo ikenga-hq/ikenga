@@ -100,7 +100,7 @@ pub enum Code {
     Internal,
     /// Sharing a key with everyone needs a spending limit first.
     LimitNeeded,
-    // Why a Claude key isn't taken (`ai_key`).
+    // Why an AI key isn't taken (`ai_key`).
     SubscriptionToken,
     AdminKey,
     NotAKey,

@@ -548,7 +548,7 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
     let gateway = async {
         use crate::access::ai_key::gateway::{start, Upstream};
         let store = access_t1.store.clone();
-        start(store, Arc::new(vault), Upstream::anthropic()?).await
+        start(store, Arc::new(vault), Upstream::new()?).await
     };
     let gateway = match gateway.await {
         Ok(g) => Some(g),

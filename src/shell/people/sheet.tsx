@@ -6,13 +6,17 @@ import { type ReactNode, useState } from 'react';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { PanelButton } from '@/components/ui/panel-button';
 import { cn } from '@/components/ui/utils';
-import { whyRefused } from '@/lib/ai-accounts';
+import { refusal } from '@/lib/ai-accounts';
 import { personOnly } from '@/lib/person-only';
 
 import { DIALOG, DIALOG_BODY, DialogFoot, DialogHead, FIELD_ERROR } from './parts';
 
 /** One change at a time: what is asked for, and its button. */
-export function useChange<T>(onDone: (data: T, said: string) => void, failed: string) {
+export function useChange<T>(
+	onDone: (data: T, said: string) => void,
+	failed: string,
+	why: (e: unknown) => string = (e) => refusal(e).message
+) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const run = async (change: () => Promise<T>, said: string) => {
@@ -22,7 +26,7 @@ export function useChange<T>(onDone: (data: T, said: string) => void, failed: st
 		try {
 			onDone(await change(), said);
 		} catch (e) {
-			setError(`${failed} ${whyRefused(e)}`);
+			setError(`${failed} ${why(e)}`);
 			setBusy(false);
 		}
 	};

@@ -199,7 +199,7 @@ pub async fn dispatch(
             super::spending::dispatch(env, ctx, cmd, args).await
         }
         "access_overview" => super::org::overview(env, ctx).await,
-        // A Claude key for everybody on a server with accounts.
+        // AI keys for everybody on a server with accounts.
         "ai_accounts" | "ai_key_test" | "ai_key_share" | "ai_key_change" | "ai_key_stop"
         | "ai_account_default" => super::ai_key::dispatch(env, ctx, cmd, args).await,
         // Who may use GitHub with the organization's key, and what waits.

@@ -8,7 +8,7 @@
 //! it; there is nothing here that sets a limit or answers a request.
 //!
 //! The broker also says when something changed that this part didn't cause: a
-//! limit was raised, or a request answered. Passes for the shared Claude key
+//! limit was raised, or a request answered. Passes for the shared AI keys
 //! and for GitHub come the same way, and end with the part (`access::ai_key`,
 //! `access::services`). If it can't be reached, see `server::shared::spending`.
 

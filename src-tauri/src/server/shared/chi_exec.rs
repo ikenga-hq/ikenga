@@ -2324,7 +2324,7 @@ async fn refuse_hosted(db: &PaDb, what: &str, id: &str) -> Result<(), String> {
     }
 }
 
-/// `cmd` with its ways through the server: for Claude on the shared key, and
+/// `cmd` with its ways through the server: for one on a shared key, and
 /// to GitHub.
 async fn through(spent: Option<&mut Spent>, engine_id: &str, mut cmd: SpawnSpec) -> SpawnSpec {
     let Some(spent) = spent else { return cmd };
