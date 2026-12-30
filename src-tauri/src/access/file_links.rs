@@ -906,5 +906,36 @@ pub async fn admin_revoke(
     Ok(json!({ "revoked": targets.len() }))
 }
 
+/// Every link of `owner`, also the paused ones, ends for good: the files
+/// behind them are given up (`access::kept_files`).
+#[cfg(target_os = "linux")]
+pub(super) async fn end_all_of(
+    store: &AccessStore,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    ctx: &AccessCtx,
+    owner: PrincipalId,
+    now: i64,
+) -> Result<(), AccessError> {
+    let owner = owner.to_string();
+    let links: Vec<(String, String)> = sqlx::query_as(
+        "UPDATE file_links SET revoked_at = ?, revoked_by = ?, revoked_reason = 'admin' \
+         WHERE owner_principal_id = ? AND revoked_at IS NULL RETURNING link_id, name",
+    )
+    .bind(now)
+    .bind(ctx.principal_id.to_string())
+    .bind(&owner)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AccessError::internal)?;
+    for (id, name) in &links {
+        store
+            .chain()
+            .append(tx, &revoked_event(ctx, &owner, id, name, "admin"))
+            .await
+            .map_err(audit_err)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;

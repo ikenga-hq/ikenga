@@ -12,10 +12,11 @@ import { AI_SERVICES, type AiService } from '@/lib/ai-accounts';
 import { grantWords } from '@/lib/services';
 import { amount } from '@/lib/spending';
 import type { AiProvider, ServiceGrant } from '@/lib/tauri-cmd';
+import { formatBytes } from '@/shell/backup/words';
 
 import type { AuditRow } from './audit-model';
 import { removedWords } from './removed-words';
-import { clock } from './when';
+import { clock, day } from './when';
 
 /** What happened, and the name, path or request it was about. */
 export interface Said {
@@ -345,6 +346,17 @@ function serviceAnswered(r: AuditRow): Said {
 	}
 }
 
+function filesDeleted(r: AuditRow): Said {
+	const [n, bytes] = [num(r, 'files'), num(r, 'bytes')];
+	return {
+		what: `Had ${account(r)}’s files deleted for good`,
+		about:
+			n === null || bytes === null
+				? undefined
+				: `${n} ${n === 1 ? 'file' : 'files'}, ${formatBytes(bytes)}`,
+	};
+}
+
 function agentsOff(r: AuditRow): string {
 	const n = num(r, 'agents');
 	const which =
@@ -429,6 +441,11 @@ const WORDS: Readonly<Record<string, Say>> = {
 	'person.keys_removed': keysRemoved,
 	'person.agents_off': agentsOff,
 	'person.leaving_answered': leavingAnswered,
+	'person.files_kept': (r) => {
+		const until = num(r, 'until');
+		return `Chose to keep ${account(r)}’s files ${until === null ? 'until somebody decides' : `until ${day(until, r.atMs)}`}`;
+	},
+	'person.files_deleted': filesDeleted,
 	'person.access_restored': (r) =>
 		`Brought ${account(r)} back to this server${r.detail?.new_password === true ? ', with a new password' : ''}`,
 	'invite.issued': inviteMade,

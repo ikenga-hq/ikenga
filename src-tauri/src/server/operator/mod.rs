@@ -44,6 +44,7 @@ pub mod auth_events;
 pub mod cli;
 mod etc_files;
 pub mod handover;
+pub mod kept_files;
 pub mod leaving;
 pub mod migrations;
 pub mod password;

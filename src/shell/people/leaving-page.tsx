@@ -12,12 +12,14 @@ import { type FormEvent, useEffect, useState } from 'react';
 import { Field } from '@/components/ui/outside-page';
 import { PanelButton } from '@/components/ui/panel-button';
 import {
+	accessPeopleFiles,
 	accessPeopleHandover,
 	accessPeopleLeaving,
 	accessPeopleLeavingAdd,
 	accessPeopleLeavingAnswer,
 	accessPeopleLeavingRemove,
 	type Handover,
+	type KeptFiles,
 	type LeavingAnswer,
 	type LeavingItem,
 	type LeavingPerson,
@@ -29,6 +31,7 @@ import { useNow } from '@/lib/use-now';
 import { SettingsBody, SettingsCard } from '@/shell/settings/section';
 
 import { D05_FOCUS } from './focus';
+import { filesLeft, LeavingFiles } from './leaving-files';
 import { isSettled, LeavingProjects } from './leaving-projects';
 import { FIELD_ERROR, HINT, ListLoading, LoadFailed, Note, notDone, PersonRow } from './parts';
 import { removedWords } from './removed-words';
@@ -125,6 +128,15 @@ export function LeavingPage({ principalId, me }: { principalId: string; me?: str
 	useEffect(() => {
 		if (moved > 0) void reload();
 	}, [moved, reload]);
+	const [deleting, setDeleting] = useState(false);
+	const files = useLoaded(
+		got?.list ? `files/${principalId}` : null,
+		() => accessPeopleFiles(principalId),
+		deleting ? 1_500 : 60_000
+	);
+	const f = files.data;
+	const going = f !== null && f.deletingAt !== null && f.deletedAt === null && f.problem === null;
+	useEffect(() => setDeleting(going), [going]);
 	const gone = !got && read.error?.code === 'conflict';
 	return (
 		<div data-state="leaving" className={D05_FOCUS}>
@@ -149,9 +161,10 @@ export function LeavingPage({ principalId, me }: { principalId: string; me?: str
 						got={got}
 						stale={read.error !== null}
 						projects={projects}
+						files={files}
 						me={me}
 						onChanged={(next) => read.patch(() => next)}
-						onFailed={() => void read.reload()}
+						onReload={() => void read.reload()}
 					/>
 				)}
 			</SettingsBody>
@@ -163,16 +176,18 @@ function Leaving({
 	got: { person: p, list },
 	stale,
 	projects,
+	files,
 	me,
 	onChanged,
-	onFailed,
+	onReload,
 }: {
 	got: LeavingPerson;
 	stale: boolean;
 	projects: Loaded<Handover>;
+	files: Loaded<KeptFiles>;
 	me: string | undefined;
 	onChanged: (next: LeavingPerson) => void;
-	onFailed: () => void;
+	onReload: () => void;
 }) {
 	const now = useNow(30_000);
 	const [busy, setBusy] = useState<string | null>(null);
@@ -186,12 +201,14 @@ function Leaving({
 		return n === 0 ? 'All settled' : `${n} left`;
 	};
 	const open = items.filter((i) => i.answer === null).length;
-	// Until the projects are read, the server's own count says how many are left.
+	// Until the rest is read, the server's own count says how many are left.
 	const all =
-		open +
-		(projects.data
-			? projects.data.projects.filter((x) => !isSettled(x)).length
-			: Math.max(0, (p.leaving?.left ?? 0) - open));
+		projects.data && files.data
+			? open +
+				projects.data.projects.filter((x) => !isSettled(x)).length +
+				(filesLeft(files.data) ? 1 : 0)
+			: Math.max(open, p.leaving?.left ?? 0);
+	const deleted = p.filesDeleted || (files.data !== null && files.data.deletingAt !== null);
 	const unfinished = notFinished(p);
 
 	/** `true` when it worked. */
@@ -203,7 +220,7 @@ function Leaving({
 			return true;
 		} catch (e) {
 			setError({ at, text: notDone(still, parseAccessError(e)) });
-			onFailed();
+			onReload();
 			return false;
 		} finally {
 			setBusy(null);
@@ -312,13 +329,36 @@ function Leaving({
 							}
 						/>
 					</SettingsCard>
-					<LeavingProjects principalId={p.principalId} who={who} me={me} list={projects} />
+					<LeavingProjects
+						principalId={p.principalId}
+						who={who}
+						me={me}
+						list={projects}
+						deleted={deleted}
+					/>
+					<LeavingFiles
+						principalId={p.principalId}
+						who={who}
+						files={files}
+						projects={projects}
+						onChanged={() => {
+							onReload();
+							void projects.reload();
+						}}
+					/>
 				</>
 			)}
-			<Note tone="info" title={`Nothing of ${who}’s was deleted`}>
-				Their projects, conversations and other files are still on this server, also after a project
-				has a new owner. Copies on {who}’s own computer are out of Ikenga’s reach.
-			</Note>
+			{deleted ? (
+				<Note tone="info" title="What Ikenga can’t delete">
+					Copies on {who}’s own computer, and in backups from before, are out of Ikenga’s reach.
+					Projects that have a new owner stay with them.
+				</Note>
+			) : (
+				<Note tone="info" title={`Nothing of ${who}’s was deleted`}>
+					Their projects, conversations and other files are still on this server, also after a
+					project has a new owner. Copies on {who}’s own computer are out of Ikenga’s reach.
+				</Note>
+			)}
 		</>
 	);
 }

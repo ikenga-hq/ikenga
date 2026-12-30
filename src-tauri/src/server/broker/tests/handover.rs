@@ -9,15 +9,15 @@ use std::path::{Path, PathBuf};
 use super::people::Town;
 use super::*;
 
-struct Left {
-    t: Town,
-    ned: String,
-    nkem: String,
+pub(super) struct Left {
+    pub(super) t: Town,
+    pub(super) ned: String,
+    pub(super) nkem: String,
     site: PathBuf,
 }
 
 impl Left {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let t = Town::new().await;
         let ned = login_cookie(&t.app, "ned").await;
         let nkem = login_cookie(&t.app, "nkem").await;
@@ -51,12 +51,12 @@ impl Left {
         me
     }
 
-    fn says(&self, cmd: &str, data: Value) {
+    pub(super) fn says(&self, cmd: &str, data: Value) {
         let mut answers = self.t.launcher.answers.lock().unwrap();
         answers.insert(cmd.into(), json!({ "ok": true, "data": data }));
     }
 
-    async fn ask(&self, cookie: &str, what: &str, more: Value) -> Value {
+    pub(super) async fn ask(&self, cookie: &str, what: &str, more: Value) -> Value {
         let mut args = json!({ "principalId": self.t.tobi.to_string(), "projectId": "site" });
         for (k, v) in more.as_object().unwrap() {
             args[k] = v.clone();
@@ -65,7 +65,7 @@ impl Left {
         self.t.call(cookie, &cmd, args).await
     }
 
-    async fn start(&self, to: PrincipalId) -> Value {
+    pub(super) async fn start(&self, to: PrincipalId) -> Value {
         self.ask(&self.ned, "_start", json!({ "to": to.to_string() }))
             .await
     }
@@ -96,7 +96,7 @@ impl Left {
         self.t.call(cookie, "access_people_offer_answer", args).await
     }
 
-    fn asked(&self, who: PrincipalId, cmd: &str) -> Vec<Value> {
+    pub(super) fn asked(&self, who: PrincipalId, cmd: &str) -> Vec<Value> {
         let seen = self.t.launcher.seen.lock().unwrap();
         let of = seen.iter().filter(|s| s.principal == who);
         of.flat_map(|s| s.requests.lock().unwrap().clone())
@@ -119,7 +119,7 @@ impl Left {
         }
     }
 
-    async fn members(&self, key: &str) -> i64 {
+    pub(super) async fn members(&self, key: &str) -> i64 {
         let sql = format!(
             "SELECT COUNT(*) FROM project_members WHERE project_key = '{key}' \
                AND removed_at IS NULL"

@@ -275,6 +275,8 @@ export interface ServerPerson {
 	sharedProjects: { projectId: string; name: string; people: string[] }[];
 	/** With `ended`: what is left for the owner to do. */
 	leaving: { total: number; left: number } | null;
+	/** With `ended`: the owner had their files deleted. */
+	filesDeleted: boolean;
 }
 
 export type LeavingAnswer = 'done' | 'not_needed';
@@ -394,6 +396,52 @@ export const accessPeopleHandoverCancel = (principalId: string, projectId: strin
 	invoke<Handover>('access_people_handover_cancel', { principalId, projectId });
 export const accessPeopleHandoverKeep = (principalId: string, projectId: string, keep: boolean) =>
 	invoke<Handover>('access_people_handover_keep', { principalId, projectId, keep });
+
+export interface Amount {
+	files: number;
+	bytes: number;
+}
+
+/** What somebody who left still has on the server, by how much, never what. */
+export interface KeptFiles {
+	endedAt: number;
+	/** When Ikenga asks what to do with them. `null`: the owner decides when. */
+	askAt: number | null;
+	/** It is time to decide. */
+	due: boolean;
+	/** They can't be deleted before this. */
+	deleteFrom: number;
+	/** Who chose how long they are kept, when somebody did. */
+	keptBy: string | null;
+	/** `null` once they are given up, or when they couldn't be read. */
+	there: {
+		projects: Amount;
+		outside: Amount;
+		/** Conversations and settings, which Ikenga keeps for them. */
+		records: Amount;
+		/** Projects in a folder somewhere else on the server: never touched. */
+		elsewhere: number;
+	} | null;
+	/** Why they can't be deleted from here, whatever the owner says. */
+	trouble: string | null;
+	deletingAt: number | null;
+	deletedBy: string | null;
+	deletedAt: number | null;
+	/** What was given up. */
+	gone: Amount | null;
+	/** Why deleting them didn't finish. */
+	problem: string | null;
+}
+
+export const accessPeopleFiles = (principalId: string) =>
+	invoke<KeptFiles>('access_people_files', { principalId });
+/** Ikenga asks again after `days`, or never with `null`. */
+export const accessPeopleFilesKeep = (principalId: string, days: 30 | 90 | null) =>
+	invoke<KeptFiles>('access_people_files_keep', { principalId, days });
+/** Deletes them for good, or tries again when that didn't finish. */
+export const accessPeopleFilesDelete = (principalId: string) =>
+	invoke<KeptFiles>('access_people_files_delete', { principalId });
+
 export const accessPeopleOffers = () =>
 	invoke<{ offers: ProjectOffer[] }>('access_people_offers', {});
 export const accessPeopleOfferAnswer = (id: string, take: boolean) =>

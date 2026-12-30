@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
 	accessPeopleLeaving: vi.fn(),
 	accessPeopleHandover: vi.fn(),
+	accessPeopleFiles: vi.fn(),
 	accessPeopleHandoverLook: vi.fn(),
 	accessPeopleHandoverStart: vi.fn(),
 	accessPeopleHandoverCancel: vi.fn(),
@@ -77,6 +78,7 @@ beforeEach(() => {
 			pendingInvites: 0,
 			outsideLinks: 0,
 			pausedLinks: 0,
+			filesDeleted: false,
 			sharedProjects: [],
 		},
 		list: {
@@ -87,6 +89,20 @@ beforeEach(() => {
 		},
 	});
 	mocks.accessPeopleHandover.mockResolvedValue(handover(project()));
+	mocks.accessPeopleFiles.mockResolvedValue({
+		endedAt: 1,
+		askAt: null,
+		due: false,
+		deleteFrom: 1,
+		keptBy: null,
+		there: null,
+		trouble: null,
+		deletingAt: null,
+		deletedBy: null,
+		deletedAt: null,
+		gone: null,
+		problem: null,
+	});
 	mocks.accessPeopleHandoverLook.mockResolvedValue({
 		bytes: 3_145_728,
 		files: 142,

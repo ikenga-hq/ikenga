@@ -58,8 +58,13 @@ export function copiedWords(p: { copied: number | null; total: number | null }):
 		: 'Measuring it first';
 }
 
-/** How a project stands, in words. */
-export function projectWords(p: HandoverProject, me: string | undefined, now: number): string {
+/** How a project stands, in words. `deleted`: what was theirs is gone. */
+export function projectWords(
+	p: HandoverProject,
+	me: string | undefined,
+	now: number,
+	deleted = false
+): string {
 	const to = p.to?.principalId === me ? 'you' : (p.to?.username ?? 'somebody');
 	const others = p.people.map((x) => (x.principalId === me ? 'you' : x.username));
 	const works =
@@ -74,7 +79,9 @@ export function projectWords(p: HandoverProject, me: string | undefined, now: nu
 					: `${works === 'you' ? 'You' : works} worked in it too, and can still read it.`,
 			].join(' ');
 		case 'kept':
-			return 'Stays here, closed and unchanged, without a new owner.';
+			return deleted
+				? 'Had no new owner, and was deleted with their other files.'
+				: 'Stays here, closed and unchanged, without a new owner.';
 		case 'offered':
 			return `Offered to ${to}${p.offeredAt === null ? '' : ` ${ago(p.offeredAt, now)}`}. Nothing is copied until they say yes.`;
 		case 'copying':
@@ -87,7 +94,7 @@ export function projectWords(p: HandoverProject, me: string | undefined, now: nu
 			return [
 				`${to === 'you' ? 'Yours' : `${to}’s`} now${p.doneAt === null ? '' : `, since ${ago(p.doneAt, now)}`}. Every file was compared.`,
 				...(talks.length > 0 ? [`${listed.format(talks)}.`] : []),
-				'The original is still here, closed and unchanged.',
+				deleted ? 'The original was deleted.' : 'The original is still here, closed and unchanged.',
 			].join(' ');
 		}
 	}
@@ -98,11 +105,14 @@ export function LeavingProjects({
 	who,
 	me,
 	list,
+	deleted,
 }: {
 	principalId: string;
 	who: string;
 	me: string | undefined;
 	list: Loaded<Handover>;
+	/** What was theirs is gone, so nothing can be decided any more. */
+	deleted: boolean;
 }) {
 	const now = useNow(30_000);
 	const [giving, setGiving] = useState<string | null>(null);
@@ -168,7 +178,7 @@ export function LeavingProjects({
 					</>
 				);
 			case 'kept':
-				return (
+				return deleted ? null : (
 					<PanelButton
 						{...personOnly}
 						kind="quiet"
@@ -240,7 +250,7 @@ export function LeavingProjects({
 						title={p.name}
 						action={buttons(p)}
 					>
-						{projectWords(p, me, now)}
+						{projectWords(p, me, now, deleted)}
 						{error?.at === p.projectId && giving === null && (
 							<p role="alert" className={FIELD_ERROR}>
 								{error.text}

@@ -37,7 +37,7 @@ use super::handover_child::Rows;
 use super::people::{acquire, not_found, text, People};
 use super::policy::audit_err;
 use super::share::now_ms;
-use super::{AccessCtx, AccessError, Code, Via};
+use super::{kept_files, AccessCtx, AccessError, Code, Via};
 use crate::executor::PrincipalId;
 use crate::server::operator::accounts::{self, Account};
 use crate::server::operator::handover::{Packed, Progress, Talks, Way};
@@ -50,6 +50,9 @@ pub struct Desk {
     /// One at a time: each reads and writes a whole project.
     one: tokio::sync::Mutex<()>,
     now: Mutex<HashMap<String, Arc<Copying>>>,
+    /// One at a time too: the files somebody left are deleted
+    /// (`access::kept_files`).
+    pub(super) emptying: tokio::sync::Mutex<()>,
 }
 
 struct Copying {
@@ -433,7 +436,12 @@ impl People {
     async fn handover(&self, ctx: &AccessCtx, from: PrincipalId) -> Result<Value, AccessError> {
         let mut conn = acquire(&self.store).await?;
         self.ended(&mut conn, ctx, from).await?;
-        let found = self.ask_projects(from).await;
+        // With their files the list went too, and the rows stay as they were.
+        let gone = kept_files::given_up(&mut conn, from).await?.0;
+        let found = match gone {
+            true => None,
+            false => self.ask_projects(from).await,
+        };
         if let Some(found) = &found {
             let mut tx = conn
                 .begin_with("BEGIN IMMEDIATE")
@@ -469,7 +477,9 @@ impl People {
                 });
             }
         }
-        Ok(json!({ "projects": projects, "known": found.is_some(), "candidates": candidates }))
+        Ok(
+            json!({ "projects": projects, "known": gone || found.is_some(), "candidates": candidates }),
+        )
     }
 
     async fn show(&self, conn: &mut SqliteConnection, r: Row) -> Result<Project, AccessError> {
@@ -570,6 +580,7 @@ impl People {
             .await
             .map_err(AccessError::internal)?;
         let leaver = self.ended(&mut tx, ctx, from).await?;
+        kept_files::still_there(&mut tx, from).await?;
         let stopped: bool = sqlx::query_scalar(
             "SELECT stopped_at IS NOT NULL FROM ended_access WHERE principal_id = ?",
         )
@@ -632,15 +643,17 @@ impl People {
             .await;
     }
 
-    async fn notice(&self, to: PrincipalId, title: &str, body: &str) {
+    /// Whether it got there.
+    pub(super) async fn notice(&self, to: PrincipalId, title: &str, body: &str) -> bool {
         let args = json!({ "kind": "invite", "title": title, "body": body });
-        if let Err(e) = self
+        let told = self
             .calls
             .call(to, "notifications_record_access", args)
-            .await
-        {
-            tracing::warn!("an offered project: {to} wasn't told: {e}");
+            .await;
+        if let Err(e) = &told {
+            tracing::warn!("people: {to} wasn't told: {e}");
         }
+        told.is_ok()
     }
 
     async fn cancel(
@@ -683,6 +696,7 @@ impl People {
     ) -> Result<(), AccessError> {
         let mut conn = acquire(&self.store).await?;
         self.ended(&mut conn, ctx, from).await?;
+        kept_files::still_there(&mut conn, from).await?;
         let r = undecided(&mut conn, from, project).await?;
         let (was, new) = match keep {
             true => ("open", "kept"),
@@ -690,7 +704,8 @@ impl People {
         };
         let done = sqlx::query(
             "UPDATE handovers SET state = ?, problem = NULL, declined_by = NULL \
-             WHERE id = ? AND state = ?",
+             WHERE id = ? AND state = ? AND NOT EXISTS (SELECT 1 FROM kept_files \
+               WHERE principal_id = from_principal AND deleting_at IS NOT NULL)",
         )
         .bind(new)
         .bind(&r.id)

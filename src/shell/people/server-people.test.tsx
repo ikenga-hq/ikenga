@@ -48,6 +48,7 @@ const person = (over: Partial<ServerPerson>): ServerPerson => ({
 	pendingInvites: 1,
 	outsideLinks: 3,
 	pausedLinks: 0,
+	filesDeleted: false,
 	sharedProjects: [
 		{ projectId: 'a', name: 'site', people: ['nkem'] },
 		{ projectId: 'b', name: 'mail', people: ['nkem', 'ada'] },
@@ -76,6 +77,7 @@ const ended = (over: Partial<ServerPerson> = {}) =>
 		pendingInvites: 0,
 		outsideLinks: 0,
 		pausedLinks: 3,
+		filesDeleted: false,
 		...over,
 	});
 
