@@ -39,7 +39,10 @@ use super::audit::{AuditVia, Event};
 use super::policy::audit_err;
 use super::share::{now_ms, OwnerCalls};
 use super::store::AccessStore;
-use super::{ai_key, devices, handover, leaving, pairing, services, spending, AccessCtx, AccessError, Code, Via};
+use super::{
+    ai_key, devices, handover, leaving, pairing, services, spending, AccessCtx, AccessError, Code,
+    Via,
+};
 use crate::executor::PrincipalId;
 use crate::server::broker::children::Children;
 use crate::server::operator::accounts::{self, Account};

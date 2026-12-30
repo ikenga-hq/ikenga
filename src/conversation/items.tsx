@@ -3,6 +3,7 @@
 import {
 	AlertTriangle,
 	Archive,
+	ArrowRightLeft,
 	Bot,
 	Brain,
 	ChevronRight,
@@ -379,10 +380,12 @@ const CommandCard = memo(function CommandCard({ step }: { step: Step }) {
 const NOTICE_ICONS: Record<string, IconType> = {
 	model_changed: Cpu,
 	mode_changed: SlidersHorizontal,
+	engine_changed: ArrowRightLeft,
 	resumed: RefreshCw,
 	compacted: Archive,
 	rate_limit: AlertTriangle,
 	spending_limit: Wallet,
+	cost_not_counted: Wallet,
 	ask_failed: AlertTriangle,
 	from_terminal: SquareTerminal,
 	terminal_opened: SquareTerminal,
@@ -612,7 +615,7 @@ export function failureOf(
 			if (/usage limit|rate.?limit|hit your limit|quota/i.test(raw)) {
 				return {
 					title: `${name} reached its usage limit`,
-					body: 'Nothing above was lost. Send the message again once the limit resets.',
+					body: 'Nothing above was lost. Send the message again once the limit resets, or continue with another engine from the menu below.',
 					icon: AlertTriangle,
 					action: 'again',
 				};
@@ -655,10 +658,10 @@ export const Ending = memo(function Ending({
 	/** Given only for the newest turn, to someone who may send. */
 	onSend: ((text: string, files: NonNullable<Turn['prompt']>['attachments']) => void) | null;
 }) {
-	const { engine, sharedKey } = useTimeline();
+	const { sharedKey, engine } = useTimeline();
 	const [raw, showRaw] = useKept(`raw:${turn.id}`, false);
 	const end = turn.end!;
-	const failure = failureOf(end, engine, sharedKey);
+	const failure = failureOf(end, turn.engine, sharedKey && turn.engine === engine);
 	if (!failure) return <TurnEnd end={end} />;
 	const { prompt } = turn;
 	const Icon = failure.icon;

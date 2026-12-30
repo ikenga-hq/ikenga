@@ -795,7 +795,9 @@ async fn serve(
         "settings_get_all" => rpc_local::settings_get_all(&state).await,
         "settings_clear_all" => rpc_local::settings_clear_all(&state).await,
         "settings_read_file" => rpc_local::settings_read_file(&state, &payload.args).await,
-        "settings_write_field" => rpc_local::settings_write_field(&state, &payload.args).await,
+        "settings_write_field" => {
+            rpc_local::settings_write_field(&state, ctx.as_ref(), &payload.args).await
+        }
         "data_health_scan" => rpc_local::data_health_scan(&state).await,
         "data_health_db_size" => rpc_local::data_health_db_size(&state),
         "backup_list" => rpc_local::backup_list(&state),

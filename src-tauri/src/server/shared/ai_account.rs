@@ -440,7 +440,7 @@ pub async fn began_with(
               WHERE engine_id = ?2 AND external_id = ?1 AND account IS NOT NULL \
              UNION ALL \
              SELECT account, 1 AS n FROM claude_accounts \
-              WHERE external_id = ?1 AND ?2 = 'claude-code' \
+              WHERE external_id = ?1 \
          ) ORDER BY n LIMIT 1",
     )
     .bind(external_id)
@@ -601,7 +601,11 @@ pub fn keep_for_terminal(db: Option<Arc<PaDb>>, id: &str, external_id: &str) {
     });
 }
 
-async fn keep_session(db: &PaDb, external_id: &str, account: Account) -> Result<(), String> {
+pub(super) async fn keep_session(
+    db: &PaDb,
+    external_id: &str,
+    account: Account,
+) -> Result<(), String> {
     let pool = db.ensure_pool().await?;
     sqlx::query(
         "INSERT INTO claude_accounts (external_id, account, at) VALUES (?, ?, ?) \

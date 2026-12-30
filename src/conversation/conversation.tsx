@@ -234,6 +234,8 @@ function Opened({
 // ─── header ──────────────────────────────────────────────────────────────────
 
 const RUNS_ON = { shared: 'shared key', own: 'own sign-in' } as const;
+/** Which account the engine that has it is on. */
+const runsOn = (s: { account?: keyof typeof RUNS_ON | null }) => s.account && RUNS_ON[s.account];
 
 function Header({
 	view,
@@ -285,9 +287,7 @@ function Header({
 				)}
 				<p>
 					{session
-						? [engineName(session.engine_id), session.account && RUNS_ON[session.account], folder]
-								.filter(Boolean)
-								.join(', ')
+						? [engineName(session.engine_id), runsOn(session), folder].filter(Boolean).join(', ')
 						: ' '}
 				</p>
 			</div>
