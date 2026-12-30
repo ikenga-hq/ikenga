@@ -383,6 +383,7 @@ const NOTICE_ICONS: Record<string, IconType> = {
 	compacted: Archive,
 	rate_limit: AlertTriangle,
 	spending_limit: Wallet,
+	cost_not_counted: Wallet,
 	ask_failed: AlertTriangle,
 	from_terminal: SquareTerminal,
 	terminal_opened: SquareTerminal,

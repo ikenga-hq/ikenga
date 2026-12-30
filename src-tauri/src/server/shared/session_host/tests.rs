@@ -102,6 +102,7 @@ while IFS= read -r line; do
           call t3 Write '{"file_path":"'"$PWD"'/notes.rs","content":"x"}'; echo x > notes.rs; done_ t3 "ok"
           whole "Drew it."; finish ;;
         *die*) delta "Hello "; exit 3 ;;
+        *unpriced*) whole "Done."; out '{"type":"result","subtype":"success","is_error":false,"result":"x","usage":{"output_tokens":5}}' ;;
         *) delta "Hello "; delta "there."; whole "Hello there."; finish ;;
       esac ;;
   esac
@@ -1974,7 +1975,7 @@ mod spent {
 
     async fn kept(b: &Bench, paid_by: Billing) -> (AccessStore, Arc<Spending>, SessionHost) {
         let (store, spending) = connected(Some(b.db.clone())).await;
-        spending.now_paid_by(paid_by);
+        spending.now_paid_by("claude-code", paid_by);
         let host = b.host(quick()).spending(Some(spending.clone()));
         (store, spending, host)
     }
@@ -2163,9 +2164,14 @@ mod spent {
         assert_eq!(held(&s), Some("spending_limit"));
         assert_eq!(b.lines("starts").len(), 3);
 
-        // The other engine has no amount it can be held to: what waits goes
-        // to it, and counts.
+        // The other engine has no amount it can be told, and waits as well.
         switch(&s, "codex").await;
+        assert_eq!(prompt(&s, "f2", "and").await, Ok(PromptOutcome::Queued));
+        assert_eq!(held(&s), Some("spending_limit"));
+        assert_eq!(b.lines("starts").len(), 3, "a switch is no way around it");
+        s.unqueue("f2".into()).await.unwrap();
+        // With more allowed, what waits goes to it, and counts.
+        person_limit(&store, 0.55).await;
         spent_is(&store, 0.6).await;
         reaches(&s, LiveState::Idle).await;
         assert_eq!(held(&s), None);
@@ -2185,6 +2191,93 @@ mod spent {
         host.shutdown().await;
     }
 
+    /// Codex and OpenCode can't be told what they may spend. They start as
+    /// always while something is left, and wait for the owner after that.
+    #[tokio::test]
+    async fn an_engine_without_a_budget_waits_at_the_limit_too() {
+        let b = Bench::new();
+        let (store, spending, host) = kept(&b, Billing::Key).await;
+        let host = with_second(host);
+        let on_codex = || NewSession {
+            engine_id: "codex".into(),
+            ..new_session()
+        };
+        // Without a limit nothing is in its way.
+        let s = host.create(on_codex()).await.unwrap();
+        says(&s, "a", "one").await;
+        says(&s, "b", "two").await;
+        spent_is(&store, 0.2).await;
+        person_limit(&store, 0.25).await;
+        says(&s, "c", "three").await;
+        spent_is(&store, 0.3).await;
+        assert_eq!(b.lines("starts").len(), 1, "one process for all of them");
+        assert!(!b.lines("starts")[0].contains("--max-budget-usd"));
+
+        assert_eq!(prompt(&s, "d", "four").await, Ok(PromptOutcome::Queued));
+        assert_eq!(held(&s), Some("spending_limit"));
+        assert_eq!(limit_notices(&s), 1);
+        let asked = spent(&store).await["requests"].clone();
+        assert_eq!(asked.as_array().unwrap().len(), 1, "{asked}");
+        owner(
+            &store,
+            "spending_answer",
+            json!({
+                "request_id": asked[0]["id"],
+                "decision": { "kind": "allow", "extra_usd": 5.0 },
+            }),
+        )
+        .await;
+        let ok = wait_for(|| async { of_type(&events(&s), "turn_ended").len() == 4 }).await;
+        assert!(ok, "{:?}", s.status.borrow());
+
+        // One's own plan is in no limit, whichever engine it is for.
+        person_limit(&store, 0.05).await;
+        spending.now_paid_by("codex", Billing::OwnSignIn);
+        let own = host.create(on_codex()).await.unwrap();
+        says(&own, "e", "five").await;
+        says(&own, "f", "six").await;
+        host.shutdown().await;
+    }
+
+    /// What no engine says can't be counted, so the person is told, once.
+    #[tokio::test]
+    async fn a_cost_nobody_knows_is_said_once_where_a_limit_is_set() {
+        let b = Bench::new();
+        let (store, spending, host) = kept(&b, Billing::Key).await;
+        let host = with_second(host);
+        let told = |s: &SessionHandle| {
+            let e = events(s);
+            let notices = of_type(&e, "notice").into_iter();
+            let of = notices.filter(|n| n["code"] == "cost_not_counted");
+            of.map(|n| n["message"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        let s = host.create(new_session()).await.unwrap();
+        switch(&s, "codex").await;
+        says(&s, "a", "unpriced").await;
+        assert!(told(&s).is_empty(), "there is no limit to count for");
+        person_limit(&store, 5.0).await;
+        says(&s, "b", "unpriced").await;
+        says(&s, "c", "unpriced").await;
+        assert_eq!(told(&s).len(), 1);
+        assert!(told(&s)[0].starts_with("Codex doesn't say what this costs"));
+        let id = s.id.clone();
+        host.shutdown().await;
+        drop((s, host));
+
+        let host = with_second(b.host(quick()).spending(Some(spending.clone())));
+        let s = host.get(&id).await.unwrap();
+        says(&s, "d", "unpriced").await;
+        assert_eq!(told(&s).len(), 1, "not again after a restart");
+
+        spending.now_paid_by("codex", Billing::OwnSignIn);
+        let own = host.create(new_session()).await.unwrap();
+        switch(&own, "codex").await;
+        says(&own, "e", "unpriced").await;
+        assert!(told(&own).is_empty(), "it is in no limit");
+        host.shutdown().await;
+    }
+
     /// One person pays with a key for one engine, and with a sign-in of
     /// their own for another.
     #[tokio::test]
@@ -2199,7 +2292,7 @@ mod spent {
         says(&s, "b", "two").await;
         spent_is(&store, 0.1).await;
         assert_eq!(spent(&store).await["own_sign_in_usd"], 0.1);
-        spending.now_paid_by(Billing::Key);
+        spending.now_paid_by("claude-code", Billing::Key);
         switch(&s, "claude-code").await;
         says(&s, "c", "three").await;
         let start = b.lines("starts").pop().unwrap();
