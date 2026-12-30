@@ -2839,3 +2839,69 @@ async fn a_run_that_asks_for_permission_says_so() {
         .unwrap();
     assert!(wait_for(|| async { row_status(&env.db, &run_id).await == "cancelled" }).await);
 }
+
+/// A run that a spending limit is in the way of never was; one with something
+/// left is told how much, and can't be handed to a runner that can't be.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_headless_run_keeps_to_the_spending_limit() {
+    use crate::access::spending::tests::{connected, owner, person_limit};
+    use crate::server::shared::spending::{self, Agent, Amount, Billing, Cost};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let env = stub_env(&tmp.path().canonicalize().unwrap());
+    let (store, spending) = connected(None).await;
+    spending.now_paid_by(Billing::Key);
+    let start = |persistent: bool| {
+        let mut o = opts("claude-code", "hello", None);
+        o.persistent = persistent;
+        let run = spawn_run(&env, &NoInProcessEngines, o, "cli");
+        let seat = Agent {
+            id: "seat-1".into(),
+            name: "Mia".into(),
+        };
+        spending::IN_TEST.scope(spending.clone(), spending::for_seat(seat, run))
+    };
+
+    spending.record(Cost {
+        run: "earlier".into(),
+        session: "earlier".into(),
+        agent: None,
+        engine: "claude-code".into(),
+        provider: "anthropic".into(),
+        billing: Billing::Key,
+        at: chrono::Utc::now().timestamp_millis(),
+        seq: 0,
+        amount: Amount::Total {
+            meter: "claude-code:earlier".into(),
+            usd: 1.0,
+            before: Some(0.0),
+        },
+    });
+    person_limit(&store, 1.0).await;
+    let refused = start(false).await.err().unwrap();
+    assert!(refused.starts_with("spending_limit: "), "{refused}");
+    let pool = env.db.ensure_pool().await.unwrap();
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chi_cache")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+
+    person_limit(&store, 2.0).await;
+    let run = start(true).await.unwrap();
+    assert_eq!(run.error.as_deref(), Some(spent::LIMIT_NOT_DETACHABLE_WARNING));
+    assert!(wait_for(|| async { row_status(&env.db, &run.run_id).await == "done" }).await);
+    let out = tokio::fs::read_to_string(env.run_output_path(&run.run_id))
+        .await
+        .unwrap();
+    assert!(out.contains("--max-budget-usd 0.9000"), "{out}");
+    // This Claude doesn't say what it cost.
+    let seen = wait_for(|| async {
+        let o = owner(&store, "spending_overview", serde_json::json!({})).await;
+        o["agents"][0]["name"] == "Mia" && o["agents"][0]["unpriced_runs"] == 1
+    })
+    .await;
+    assert!(seen);
+    assert!(wait_for(|| async { !spending.holds_shares() }).await);
+}

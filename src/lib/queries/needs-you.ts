@@ -5,18 +5,43 @@
 // or invite until it is dismissed. This hook reads that list and derives the
 // count from the very rows it returns, so a badge can't say three while the
 // panel shows two. Don't filter or count notifications anywhere else.
+//
+// A request to spend more is a `system` row, a kind that can be muted. A
+// conversation is stopped until somebody answers it, so it is read on its own,
+// muted or not.
 
 import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { notificationsListQueryOptions } from '@/lib/queries/notifications';
-import type { NotificationAsk, NotificationKind, NotificationRow } from '@/lib/tauri-cmd';
+import { spendAskOf } from '@/lib/spending';
+import {
+	type NotificationAsk,
+	type NotificationKind,
+	type NotificationRow,
+	notificationsList,
+} from '@/lib/tauri-cmd';
 
 /** Far above what one person can have waiting; the badge says "99+" long before. */
 const NEEDS_YOU_LIMIT = 500;
 
+const FILTER = { needsYou: true, limit: NEEDS_YOU_LIMIT };
+
+/** Open requests to spend more, whatever is muted. */
+export async function openSpendRequests(): Promise<NotificationRow[]> {
+	const rows = await notificationsList({ ...FILTER, kinds: ['system'], includeMuted: true });
+	return rows.filter((r) => spendAskOf(r) !== null);
+}
+
+async function readNeedsYou(): Promise<NotificationRow[]> {
+	const [rows, spending] = await Promise.all([notificationsList(FILTER), openSpendRequests()]);
+	const listed = new Set(rows.map((r) => r.id));
+	return [...rows, ...spending.filter((r) => !listed.has(r.id))];
+}
+
 export function needsYouQueryOptions() {
 	return {
-		...notificationsListQueryOptions({ needsYou: true, limit: NEEDS_YOU_LIMIT }),
+		...notificationsListQueryOptions(FILTER),
+		queryFn: readNeedsYou,
 		// Every change arrives as an event; this only heals a missed one.
 		refetchInterval: 60_000,
 	};

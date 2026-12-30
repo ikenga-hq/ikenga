@@ -19,6 +19,7 @@ import { clearDraft, getDraft, mentionInDraft } from './drafts';
 import type { SessionFile } from './files';
 import { rankFiles } from './message-box';
 import { removeAttachment, uploadAttachment } from './session-files';
+import { ShowSpending } from './spending';
 
 const upload = vi.mocked(uploadAttachment);
 const row = (over: Partial<SessionRow> = {}): SessionRow => ({
@@ -316,6 +317,26 @@ describe('the queue', () => {
 		expect(screen.getByText('Held because you stopped')).toBeTruthy();
 		fireEvent.click(button('Send now'));
 		expect(v.actions.releaseQueue).toHaveBeenCalled();
+	});
+	it('says that a limit holds it, and leads to Spending', () => {
+		const seeSpending = vi.fn();
+		const refused = { code: 'spending_limit', message: 'This agent reached its limit.' };
+		const v = view({ queue, held: 'spending_limit', refused });
+		render(
+			<ShowSpending value={seeSpending}>
+				<Composer view={v} touch={false} />
+			</ShowSpending>
+		);
+		expect(screen.getByText('Held by a spending limit')).toBeTruthy();
+		expect(screen.getByRole('alert').textContent).toContain('This agent reached its limit.');
+		fireEvent.click(button('See spending'));
+		expect(seeSpending).toHaveBeenCalledTimes(1);
+	});
+	it('says only the words where there is no Spending page', () => {
+		const refused = { code: 'spending_limit', message: 'This agent reached its limit.' };
+		show(view({ refused }));
+		expect(screen.getByText('This agent reached its limit.')).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'See spending' })).toBeNull();
 	});
 	it('names the files a message carries', () => {
 		const attachments = ['a.png', 'b.pdf'].map((name) => ({ id: name, name, mime: '', size: 1 }));

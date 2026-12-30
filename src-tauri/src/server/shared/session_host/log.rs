@@ -20,6 +20,8 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::server::shared::spending::LIMIT_CODE;
+
 /// One event as logged.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Logged {
@@ -59,6 +61,8 @@ pub struct Scan {
     pub queued: Vec<Value>,
     /// How the last turn that ended did.
     pub last_end: Option<String>,
+    /// The last thing that happened was that a spending limit held it.
+    pub at_limit: bool,
     /// The conversation was in a terminal: the `terminal_opened` event.
     pub terminal: Option<Value>,
     /// What the conversation has cost, whoever answered.
@@ -142,7 +146,11 @@ impl Scan {
             self.engines.answered();
         }
         match event.get("type").and_then(Value::as_str) {
-            Some("turn_started") => self.open_turn = text("turn_id"),
+            Some("turn_started") => {
+                self.open_turn = text("turn_id");
+                self.at_limit = false;
+            }
+            Some("notice") if event["code"] == LIMIT_CODE => self.at_limit = true,
             Some("turn_ended") => {
                 self.open_turn = None;
                 self.last_end = text("reason");

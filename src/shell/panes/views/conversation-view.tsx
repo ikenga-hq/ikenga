@@ -15,6 +15,7 @@ import { focusMarkerProps } from '@/lib/keymap/context-keys';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { queryKeys } from '@/lib/query-keys';
 import { useShellStore } from '@/lib/shell/shell-store';
+import { SPENDING_ROUTE } from '@/lib/spending';
 import { sessionList } from '@/lib/tauri-cmd';
 import { currentShare } from '@/lib/transport';
 import { useIsSurfaceDetached } from '@/lib/window/detached-surfaces';
@@ -42,6 +43,12 @@ import { ConversationReplay } from '@/shell/replay/replay';
 import { createClaudeTerminalSession } from '@/terminal/single-terminal';
 
 import { DetachedSurfacePlaceholder } from './detached-placeholder';
+
+/** Beside the conversation, which stays open. */
+const showSpending = () => {
+	const { focusedId, addTab } = usePaneStore.getState();
+	addTab(focusedId, { kind: 'route', path: SPENDING_ROUTE });
+};
 
 export default function ConversationPaneView({
 	paneId,
@@ -146,6 +153,7 @@ export default function ConversationPaneView({
 					onShowTerminal={(terminal, session) =>
 						showConversationTerminal(terminal, session, paneId)
 					}
+					onShowSpending={showSpending}
 					onGone={() => closeConversation(sessionId)}
 				/>
 			</div>
@@ -252,7 +260,11 @@ function NewSession() {
 			    own title is only for screen readers here. */}
 			<div className="min-h-0 flex-1 [&_.cvw-new>header]:sr-only">
 				{kind === 'conversation' ? (
-					<NewConversation projectId={projectId} onCreated={conversationStarted} />
+					<NewConversation
+						projectId={projectId}
+						onCreated={conversationStarted}
+						onShowSpending={showSpending}
+					/>
 				) : (
 					<div className="mx-auto flex max-w-[560px] flex-col items-start gap-3 px-4 py-8">
 						<h2 className="m-0 font-[family-name:var(--font-display)] text-[length:var(--text-h1)] font-medium leading-tight">

@@ -11,6 +11,7 @@ import { useCommands } from '@/lib/keymap/dispatcher';
 import { labelFor } from '@/lib/keymap/registry';
 import { OPEN_NOTIFICATIONS_EVENT } from '@/lib/pwa/deeplink';
 import { needsYouLabel, requestSentence, useNeedsYou } from '@/lib/queries/needs-you';
+import { spendAskOf } from '@/lib/spending';
 import type { NotificationRow } from '@/lib/tauri-cmd';
 import { WslFixDialogHost } from '@/shell/wsl-health/wsl-fix-dialog';
 import { type AskerOf, useAskerNames } from './asker';
@@ -34,13 +35,16 @@ function RequestAnnouncer({
 	const [text, setText] = useState('');
 	useEffect(() => {
 		if (!ready) return;
-		const asks = rows.filter((r) => r.kind === 'permission');
+		const asks = rows.filter((r) => r.kind === 'permission' || spendAskOf(r));
 		const before = known.current;
 		known.current = new Set([...(before ?? []), ...asks.map(occurrence)]);
 		if (!before) return;
 		const fresh = asks.filter((r) => !before.has(occurrence(r)));
-		if (fresh.length === 1) setText(`${nameOf(fresh[0]!)} ${requestSentence(fresh[0]!)}`);
-		else if (fresh.length > 1) setText(`${fresh.length} new requests need you`);
+		if (fresh.length === 1) {
+			const row = fresh[0]!;
+			// Its title names who it is about, which needn't be a session.
+			setText(spendAskOf(row) ? row.title : `${nameOf(row)} ${requestSentence(row)}`);
+		} else if (fresh.length > 1) setText(`${fresh.length} new requests need you`);
 	}, [rows, ready, nameOf]);
 	return (
 		<span role="status" aria-live="polite" className="sr-only" data-testid="needs-you-announcer">

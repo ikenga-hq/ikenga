@@ -38,6 +38,7 @@ import { decideHookGateRemote } from '@/lib/iyke/terminal-hooks';
 import { asKnownNotificationAction } from '@/lib/notifications/action-kind';
 import { usePaneStore } from '@/lib/panes/pane-store';
 import { type NotificationRow, notificationsList } from '@/lib/tauri-cmd';
+import { leadsToSpending, SPENDING_ROUTE } from '@/lib/spending';
 import { isRemoteWebSession } from '@/lib/transport';
 import { openConversation, openRunConversation } from '@/shell/conversations/open';
 import { conversationsEnabled } from '@/shell/conversations/store';
@@ -387,6 +388,18 @@ export function notificationActionButtons(
 	now: number = Date.now(),
 	hostReason: string | null = hostDecideBlock()
 ): NotificationActionButton[] {
+	// A request to spend more is answered by `SpendAnswer`, with an amount: a
+	// plain Allow would not say how much.
+	if (leadsToSpending(row)) {
+		return [
+			{
+				id: 'open',
+				label: 'See spending',
+				variant: 'ghost',
+				run: () => navigate(SPENDING_ROUTE),
+			},
+		];
+	}
 	const block = viewerBlock(row, hostReason) ?? hostReason;
 	const action = asKnownNotificationAction(row.action);
 	const invite: NotificationActionButton[] =

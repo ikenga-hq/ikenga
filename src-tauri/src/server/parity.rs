@@ -56,6 +56,8 @@ const VALID_TAGS: &[&str] = &["WP-19", "WP-18b", "WP-20", "desktop-only-forever"
 ///   shows no server card (it is the machine the person is sitting at).
 /// * `outbox_approvals_status` — whether the box's sender approvals socket is
 ///   live; the shell's Outbox entry asks it. The desktop has no sender socket.
+/// * `spending_sync`: `operator`, called only by the desktop's own Rust task
+///   that carries what its engines cost, never from the front end.
 /// * `server_open_terminals` (WP-P9) — `internal`: the T1 broker asks each
 ///   running child how many terminals an update restart would end.
 /// * `term_hooks_*` (gap audit rank 11) — a daemon terminal's claude hook
@@ -89,6 +91,7 @@ const DAEMON_ONLY_VERBS: &[&str] = &[
     "server_health",
     "server_open_terminals",
     "share_project_info",
+    "spending_sync",
     "term_hooks_decide",
     "term_hooks_info",
     "term_hooks_places",

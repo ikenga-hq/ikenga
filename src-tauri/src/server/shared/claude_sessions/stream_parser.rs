@@ -88,6 +88,10 @@ fn strip_cr(mut buf: Vec<u8>) -> Vec<u8> {
     buf
 }
 
+/// The result of a run that used up its `--max-budget-usd`. It says nothing
+/// useful in `stop_reason`, so it stands there itself.
+pub(crate) const MAX_BUDGET: &str = "error_max_budget_usd";
+
 /// Dispatch a single parsed envelope. Shared with the on-disk jsonl reader,
 /// which builds the same event vector by feeding lines one at a time.
 pub(crate) fn dispatch_envelope(value: &Value, out: &mut Vec<ChatEvent>) {
@@ -101,6 +105,8 @@ pub(crate) fn dispatch_envelope(value: &Value, out: &mut Vec<ChatEvent>) {
             total_cost_usd: value.get("total_cost_usd").and_then(Value::as_f64),
             stop_reason: value
                 .get("stop_reason")
+                .filter(|_| value["subtype"] != MAX_BUDGET)
+                .or_else(|| value.get("subtype").filter(|s| **s == *MAX_BUDGET))
                 .and_then(Value::as_str)
                 .map(str::to_string),
             duration_ms: value.get("duration_ms").and_then(Value::as_u64),

@@ -486,7 +486,7 @@ async fn mark_revoked_row(
     .rows_affected())
 }
 
-fn audit_err(e: super::audit::chain::AppendError) -> AccessError {
+pub(super) fn audit_err(e: super::audit::chain::AppendError) -> AccessError {
     match e {
         super::audit::chain::AppendError::AuditUnavailable(b) => AccessError::new(
             Code::AuditUnavailable,

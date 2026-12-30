@@ -1964,6 +1964,277 @@ async fn what_began_in_a_terminal_is_out_of_the_lists_once_deleted_until_used_ag
     assert_eq!((listed().await, found().await), (vec![false], 1));
 }
 
+// ─── what is spent ──────────────────────────────────────────────────────────
+
+mod spent {
+    use super::*;
+    use crate::access::spending::tests::{connected, owner, person_limit};
+    use crate::access::store::AccessStore;
+    use crate::server::shared::spending::{Billing, Spending};
+
+    async fn kept(b: &Bench, paid_by: Billing) -> (AccessStore, Arc<Spending>, SessionHost) {
+        let (store, spending) = connected(Some(b.db.clone())).await;
+        spending.now_paid_by(paid_by);
+        let host = b.host(quick()).spending(Some(spending.clone()));
+        (store, spending, host)
+    }
+
+    fn held(s: &SessionHandle) -> Option<&'static str> {
+        s.status.borrow().held
+    }
+
+    fn limit_notices(s: &SessionHandle) -> usize {
+        let e = events(s);
+        let notices = of_type(&e, "notice");
+        notices
+            .iter()
+            .filter(|n| n["code"] == "spending_limit")
+            .count()
+    }
+
+    async fn spent(store: &AccessStore) -> Value {
+        owner(store, "spending_overview", json!({})).await
+    }
+
+    async fn spent_is(store: &AccessStore, usd: f64) {
+        let ok = wait_for(|| async { spent(store).await["total_usd"] == usd }).await;
+        assert!(ok, "{}", spent(store).await);
+    }
+
+    /// Two conversations can't spend the same money, and what waits goes on
+    /// by itself once the owner allows more.
+    #[tokio::test]
+    async fn at_the_limit_a_prompt_waits_until_more_is_allowed() {
+        let b = Bench::new();
+        let (store, _spending, host) = kept(&b, Billing::Key).await;
+        person_limit(&store, 0.15).await;
+        let one = host.create(new_session()).await.unwrap();
+        let two = host.create(new_session()).await.unwrap();
+
+        let sent = prompt(&one, "a1", "hold").await;
+        assert_eq!(sent, Ok(PromptOutcome::Running));
+        // All that is left is set aside for the first one.
+        let sent = prompt(&two, "b1", "hi").await;
+        assert_eq!(sent, Ok(PromptOutcome::Queued));
+        assert_eq!(held(&two), Some("spending_limit"));
+        assert_eq!(limit_notices(&two), 1);
+        // The engine writes this down once it is up, which can take a while.
+        let ok = wait_for(|| async { !b.lines("starts").is_empty() }).await;
+        assert!(ok, "the first one started");
+        assert_eq!(b.lines("starts").len(), 1);
+        assert!(
+            b.lines("starts")[0].contains("--max-budget-usd 0.1350"),
+            "{:?}",
+            b.lines("starts")
+        );
+
+        // The first leaves 5 cents, so the second starts, and uses them up.
+        std::fs::write(b.work.join("gate"), "").unwrap();
+        spent_is(&store, 0.2).await;
+        reaches(&two, LiveState::Idle).await;
+        assert_eq!(held(&two), None);
+
+        let sent = prompt(&one, "a2", "more").await;
+        assert_eq!(sent, Ok(PromptOutcome::Queued));
+        let sent = prompt(&two, "b2", "more").await;
+        assert_eq!(sent, Ok(PromptOutcome::Queued));
+        assert_eq!(b.lines("starts").len(), 2, "nothing new was started");
+        let asked = spent(&store).await["requests"].clone();
+        assert_eq!(asked.as_array().unwrap().len(), 1, "{asked}");
+        let ok = wait_for(|| async { b.open_rows("spending").await.len() == 1 }).await;
+        assert!(ok, "the owner is asked once");
+
+        owner(
+            &store,
+            "spending_answer",
+            json!({
+                "request_id": asked[0]["id"],
+                "decision": { "kind": "allow", "extra_usd": 5.0 },
+            }),
+        )
+        .await;
+        for s in [&one, &two] {
+            let ok = wait_for(|| async {
+                of_type(&events(s), "turn_ended").len() == 2 && held(s).is_none()
+            })
+            .await;
+            assert!(ok, "{:?}", s.status.borrow());
+        }
+        let ok = wait_for(|| async { b.open_rows("spending").await.is_empty() }).await;
+        assert!(ok, "the request is answered");
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_persons_own_sign_in_is_in_no_limit() {
+        let b = Bench::new();
+        let (store, _spending, host) = kept(&b, Billing::OwnSignIn).await;
+        person_limit(&store, 0.05).await;
+        let s = host.create(new_session()).await.unwrap();
+        for id in ["c1", "c2", "c3"] {
+            assert_eq!(prompt(&s, id, "hi").await, Ok(PromptOutcome::Running));
+            reaches(&s, LiveState::Idle).await;
+        }
+        assert!(!b.lines("starts")[0].contains("--max-budget-usd"));
+        let ok = wait_for(|| async { spent(&store).await["own_sign_in_usd"] == 0.3 }).await;
+        assert!(ok, "{}", spent(&store).await);
+        assert_eq!(spent(&store).await["total_usd"], 0.0);
+        host.shutdown().await;
+    }
+
+    /// Held over a restart, and counted once: the engine's total goes on from
+    /// where it was.
+    #[tokio::test]
+    async fn what_waits_at_the_limit_still_waits_after_a_restart() {
+        let b = Bench::new();
+        let (store, spending, host) = kept(&b, Billing::Key).await;
+        person_limit(&store, 0.1).await;
+        let s = host.create(new_session()).await.unwrap();
+        assert_eq!(prompt(&s, "c1", "hi").await, Ok(PromptOutcome::Running));
+        spent_is(&store, 0.1).await;
+        reaches(&s, LiveState::Idle).await;
+        assert_eq!(prompt(&s, "c2", "more").await, Ok(PromptOutcome::Queued));
+        let id = s.id.clone();
+        host.shutdown().await;
+        drop((s, host));
+
+        let host = b.host(quick()).spending(Some(spending));
+        let s = host.get(&id).await.unwrap();
+        assert_eq!(held(&s), Some("spending_limit"));
+        assert_eq!(s.status.borrow().queue.len(), 1);
+        assert_eq!(b.lines("starts").len(), 1);
+        person_limit(&store, 5.0).await;
+        let ok = wait_for(|| async { of_type(&events(&s), "turn_ended").len() == 2 }).await;
+        assert!(ok, "{:?}", s.status.borrow());
+        assert_eq!(limit_notices(&s), 1, "said once");
+        host.shutdown().await;
+    }
+
+    /// Every engine of a conversation spends the same person's money, and
+    /// each one's count is its own. What was spent before a switch still
+    /// counts, for the agent whose conversation it is.
+    #[tokio::test]
+    async fn the_limit_holds_over_a_change_of_engine() {
+        let b = Bench::new();
+        let (store, spending, host) = kept(&b, Billing::Key).await;
+        let host = with_second(host);
+        person_limit(&store, 0.45).await;
+        let s = host.create(new_session()).await.unwrap();
+        says(&s, "a", "one").await;
+        // The agent is known by what Claude calls the conversation.
+        let claude = s.status.borrow().session.external_id.clone().unwrap();
+        let pool = b.db.ensure_pool().await.unwrap();
+        sqlx::query(
+            "INSERT INTO iyke_seats \
+             (id, project_id, name, engine_id, external_id, created_at, last_active_at) \
+             VALUES ('seat', 'p', 'wren', 'claude-code', ?, 0, 0)",
+        )
+        .bind(&claude)
+        .execute(&pool)
+        .await
+        .unwrap();
+        says(&s, "b", "two").await;
+        switch(&s, "codex").await;
+        says(&s, "c", "three").await;
+        says(&s, "d", "four").await;
+        spent_is(&store, 0.4).await;
+
+        // Claude has what is left, and not what it had before.
+        switch(&s, "claude-code").await;
+        says(&s, "e", "five").await;
+        let start = b.lines("starts").pop().unwrap();
+        assert!(start.contains(&format!("--resume {claude}")), "{start}");
+        assert!(start.contains("--max-budget-usd 0.0450"), "{start}");
+        spent_is(&store, 0.5).await;
+        let of_agent = || async {
+            let agents = spent(&store).await["agents"].clone();
+            let agents = agents.as_array().unwrap().clone();
+            agents.into_iter().find(|a| a["name"] == "wren").unwrap()
+        };
+        assert_eq!(of_agent().await["spent_usd"], 0.4, "all but the first");
+
+        assert_eq!(prompt(&s, "f", "six").await, Ok(PromptOutcome::Queued));
+        assert_eq!(held(&s), Some("spending_limit"));
+        let id = s.id.clone();
+        host.shutdown().await;
+        drop((s, host));
+        let host = with_second(b.host(quick()).spending(Some(spending)));
+        let s = host.get(&id).await.unwrap();
+        assert_eq!(held(&s), Some("spending_limit"));
+        assert_eq!(b.lines("starts").len(), 3);
+
+        // The other engine has no amount it can be held to: what waits goes
+        // to it, and counts.
+        switch(&s, "codex").await;
+        spent_is(&store, 0.6).await;
+        reaches(&s, LiveState::Idle).await;
+        assert_eq!(held(&s), None);
+        let e = events(&s);
+        let total = of_type(&e, "turn_ended").pop().unwrap()["cost_total_usd"].clone();
+        assert!((total.as_f64().unwrap() - 0.6).abs() < 1e-9, "{total}");
+        assert_eq!(of_agent().await["spent_usd"], 0.5);
+
+        // Back with Claude, nothing starts until more is allowed.
+        switch(&s, "claude-code").await;
+        assert_eq!(prompt(&s, "g", "seven").await, Ok(PromptOutcome::Queued));
+        assert_eq!(held(&s), Some("spending_limit"));
+        assert_eq!(b.lines("starts").len(), 4);
+        person_limit(&store, 5.0).await;
+        let ok = wait_for(|| async { of_type(&events(&s), "turn_ended").len() == 7 }).await;
+        assert!(ok, "{:?}", s.status.borrow());
+        host.shutdown().await;
+    }
+
+    /// One person pays with a key for one engine, and with a sign-in of
+    /// their own for another.
+    #[tokio::test]
+    async fn who_pays_is_asked_again_after_a_change_of_engine() {
+        let b = Bench::new();
+        let (store, spending, host) = kept(&b, Billing::OwnSignIn).await;
+        let host = with_second(host);
+        person_limit(&store, 5.0).await;
+        let s = host.create(new_session()).await.unwrap();
+        says(&s, "a", "one").await;
+        switch(&s, "codex").await;
+        says(&s, "b", "two").await;
+        spent_is(&store, 0.1).await;
+        assert_eq!(spent(&store).await["own_sign_in_usd"], 0.1);
+        spending.now_paid_by(Billing::Key);
+        switch(&s, "claude-code").await;
+        says(&s, "c", "three").await;
+        let start = b.lines("starts").pop().unwrap();
+        assert!(start.contains("--max-budget-usd"), "{start}");
+        host.shutdown().await;
+    }
+
+    /// The model a person set for every start changes nothing about what may
+    /// be spent.
+    #[tokio::test]
+    async fn the_usual_model_starts_within_the_limit() {
+        let b = Bench::new();
+        let file = crate::server::shared::settings::scope::personal_path(&b.work);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let usual = json!({ "engines": { "claudeModel": "opus", "claudeEffort": "high" } });
+        std::fs::write(file, usual.to_string()).unwrap();
+        let (store, _spending, host) = kept(&b, Billing::Key).await;
+        person_limit(&store, 0.1).await;
+        let s = host.create(new_session()).await.unwrap();
+        says(&s, "a", "one").await;
+        let start = b.lines("starts").pop().unwrap();
+        for part in [
+            "--model claude-opus",
+            "--effort high",
+            "--max-budget-usd 0.0900",
+        ] {
+            assert!(start.contains(part), "{part}: {start}");
+        }
+        spent_is(&store, 0.1).await;
+        assert_eq!(prompt(&s, "b", "two").await, Ok(PromptOutcome::Queued));
+        assert_eq!(held(&s), Some("spending_limit"));
+        host.shutdown().await;
+    }
+}
+
 // ─── going on with another engine ───────────────────────────────────────────
 
 /// A second engine that works like the first, so that what is tried is the
@@ -1977,6 +2248,10 @@ impl Driver for Second {
 
     fn capabilities(&self) -> DriverCaps {
         claude::ClaudeDriver.capabilities()
+    }
+
+    fn provider(&self, _model: Option<&str>) -> String {
+        "openai".into()
     }
 
     fn start<'a>(

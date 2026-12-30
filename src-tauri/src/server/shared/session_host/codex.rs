@@ -68,6 +68,10 @@ const REFUSED: &str = "The person refused this.";
 pub(crate) struct CodexDriver;
 
 impl Driver for CodexDriver {
+    fn provider(&self, _model: Option<&str>) -> String {
+        "openai".into()
+    }
+
     fn name(&self) -> &'static str {
         "Codex"
     }

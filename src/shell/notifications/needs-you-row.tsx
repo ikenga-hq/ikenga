@@ -2,10 +2,12 @@
 // keys, and what happened to a decision.
 
 import type { Ref } from 'react';
+import { SpendAnswer } from '@/components/spending/answer';
 import { PanelButton } from '@/components/ui/panel-button';
 import { cn } from '@/components/ui/utils';
 import { askOf, requestSentence } from '@/lib/queries/needs-you';
 import { formatRelativeTime } from '@/lib/relative-time';
+import { spendAskOf } from '@/lib/spending';
 import type { NotificationRow } from '@/lib/tauri-cmd';
 import {
 	ASK_HOLD_MS,
@@ -148,6 +150,7 @@ export function NeedsYouRow({
 	outcome,
 	over,
 	onAct,
+	onAnswered,
 	onFocus,
 	rowRef,
 }: {
@@ -165,16 +168,29 @@ export function NeedsYouRow({
 	/** It left the list while a refusal was being read: kept, with no answer. */
 	over: boolean;
 	onAct: (id: RowButton['id']) => void;
+	/** Answered with more than a button: read the list again. */
+	onAnswered: () => void;
 	onFocus: () => void;
 	rowRef: Ref<HTMLLIElement>;
 }) {
-	const isAsk = row.kind === 'permission';
+	const spend = row.resolvedAt == null && row.can_decide !== false ? spendAskOf(row) : null;
+	const isAsk = row.kind === 'permission' && !spendAskOf(row);
 	const ask = askOf(row);
 	const failed = row.kind === 'run_failed' || row.kind === 'violation';
 	const text = isAsk ? ask?.text || row.body : null;
 	const labelId = `needs-you-${row.id}`;
 	const settled = outcome?.state === 'done';
 	const where = [projectName, isAsk ? ask?.cwd : null].filter(Boolean).join(' · ');
+	const actions = buttons.map((b, i) => (
+		<PanelButton
+			key={b.id}
+			data-needs-you-act={b.id}
+			kind={spend ? 'quiet' : buttonKind(b, i, buttons)}
+			onClick={() => onAct(b.id)}
+		>
+			{b.label}
+		</PanelButton>
+	));
 	return (
 		<li
 			ref={rowRef}
@@ -247,20 +263,19 @@ export function NeedsYouRow({
 					{outcome.state === 'sending' ? SENDING[outcome.decision] : DONE[outcome.decision]}
 				</p>
 			) : (
-				buttons.length > 0 && (
-					<div className="flex flex-wrap items-center gap-2">
-						{buttons.map((b, i) => (
-							<PanelButton
-								key={b.id}
-								data-needs-you-act={b.id}
-								kind={buttonKind(b, i, buttons)}
-								onClick={() => onAct(b.id)}
-							>
-								{b.label}
-							</PanelButton>
-						))}
-					</div>
-				)
+				(spend || buttons.length > 0) &&
+				(spend && !over ? (
+					<SpendAnswer
+						requestId={spend.requestId}
+						limitUsd={spend.limitUsd}
+						about={row.title}
+						onAnswered={onAnswered}
+					>
+						{actions}
+					</SpendAnswer>
+				) : (
+					<div className="flex flex-wrap items-center gap-2">{actions}</div>
+				))
 			)}
 		</li>
 	);

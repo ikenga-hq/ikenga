@@ -52,6 +52,11 @@ const NOT_RUNNING: &str = "OpenCode is no longer running";
 pub(crate) struct OpenCodeDriver;
 
 impl Driver for OpenCodeDriver {
+    fn provider(&self, model: Option<&str>) -> String {
+        let named = model.and_then(|m| m.split_once('/'));
+        named.map_or("unknown", |(provider, _)| provider).to_string()
+    }
+
     fn name(&self) -> &'static str {
         "OpenCode"
     }

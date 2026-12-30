@@ -23,6 +23,7 @@ import { ENGINES, SIGN_IN } from './engines';
 import { MessageBox, useAboveKeyboard } from './message-box';
 import { loosens, modeName, NOT_FROM_HERE, SKIP } from './modes';
 import { Btn, EngineMark, engineName } from './parts';
+import { SeeSpending, ShowSpending } from './spending';
 import {
 	create,
 	discardEmpty,
@@ -81,6 +82,7 @@ export function NewConversation({
 	projectId,
 	onCreated,
 	onCancel,
+	onShowSpending,
 }: NewConversationProps) {
 	const id = useId();
 	const foot = useRef<HTMLElement>(null);
@@ -99,7 +101,7 @@ export function NewConversation({
 	const [ownModel, setModel] = useState<string | null>(null);
 	const [ownMode, setMode] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState<string | null>(null);
+	const [error, setError] = useState<{ code: string; message: string } | null>(null);
 	useAboveKeyboard(foot, touch);
 
 	const mounted = useRef(true);
@@ -198,7 +200,10 @@ export function NewConversation({
 			};
 			if (!(await uploadHeld(NEW, sessionId))) {
 				keep();
-				setError('Some files couldn’t be attached. Press Start to go on without them.');
+				setError({
+					code: 'files',
+					message: 'Some files couldn’t be attached. Press Start to go on without them.',
+				});
 				return;
 			}
 			const files = readyFiles(getDraft(NEW));
@@ -222,7 +227,7 @@ export function NewConversation({
 		} catch (e) {
 			const refused = toStartError(e);
 			if (refused.code === 'disabled') setOn(false);
-			setError(refused.message);
+			setError({ code: refused.code, message: refused.message });
 		} finally {
 			if (mounted.current) setBusy(false);
 		}
@@ -385,7 +390,10 @@ export function NewConversation({
 						{error && (
 							<p className="cvw-hint bad" role="alert">
 								<Info aria-hidden="true" />
-								<span>{error}</span>
+								<span>{error.message}</span>
+								<ShowSpending value={onShowSpending ?? null}>
+									<SeeSpending code={error.code} />
+								</ShowSpending>
 							</p>
 						)}
 					</div>

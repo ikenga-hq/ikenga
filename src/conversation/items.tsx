@@ -19,6 +19,7 @@ import {
 	SlidersHorizontal,
 	SquarePen,
 	SquareTerminal,
+	Wallet,
 	Wrench,
 } from 'lucide-react';
 import { type ComponentType, memo, type ReactNode, useId } from 'react';
@@ -28,6 +29,7 @@ import { DiffBody, diffLines } from './diff';
 import { engineName } from './engine-logo';
 import { FileGroup, MiddleCut, SentFiles } from './media';
 import { ReplyText } from './reply';
+import { SeeSpending } from './spending';
 import { clock, duration, exactText, money, shortPath } from './text';
 import { useKept, useTimeline } from './timeline-context';
 
@@ -380,6 +382,7 @@ const NOTICE_ICONS: Record<string, IconType> = {
 	resumed: RefreshCw,
 	compacted: Archive,
 	rate_limit: AlertTriangle,
+	spending_limit: Wallet,
 	ask_failed: AlertTriangle,
 	from_terminal: SquareTerminal,
 	terminal_opened: SquareTerminal,
@@ -430,6 +433,7 @@ export const Item = memo(function Item({ item }: { item: TurnItem }) {
 				<div className="tl-say">
 					<Hung icon={Icon} />
 					<span>{item.text}</span>
+					<SeeSpending code={item.code} className="tl-btn ghost" />
 				</div>
 			);
 		}

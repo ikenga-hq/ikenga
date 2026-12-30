@@ -334,6 +334,8 @@ It goes in front of the person's next message, never by itself: a switch starts 
 
 **Cost.** Each engine counts its own. `cost_usd` is the turn's, `cost_total_usd` the conversation's, whoever answered, and `cost_engine_usd` the engine's own where that differs.
 
+**Monthly limits.** The meter follows the engine's own total, so a switch counts nothing twice and drops nothing, and all of it is the same person's and agent's. A limit stops only an engine that takes a budget (`Driver::has_budget`), which today is Claude. What waits at Claude's limit goes to an engine without one, as other waiting messages do, and going back to Claude meets the limit again. Who pays is asked again after a switch.
+
 **Who.** `dispatch`, like a prompt and a change of model. The view says which company gets the conversation, and what of it, before it goes to one that hasn't had it. That is the company the model's name stands for: an engine's own settings can send it elsewhere, so it says "normally".
 
 **Opening a terminal** (§8) needs an engine that is up to date, as its own screen can't be told anything: after a switch, one message has to go first (`nothing_to_resume`).

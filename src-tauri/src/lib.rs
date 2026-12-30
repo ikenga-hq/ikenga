@@ -514,6 +514,9 @@ pub fn run() {
             // WP-02: runtime state for live Chi children.
             app.manage(Arc::new(ChiRuntime::new()));
 
+            // Before the first thing that can run an engine.
+            commands::spending::install(app.handle());
+
             // Conversations (docs/chat/spec.md): the session host on this
             // app's database and data folder.
             commands::sessions::install(app.handle());
@@ -522,6 +525,7 @@ pub fn run() {
             let daemon_info = pty::daemon_client::init_daemon(Some(data_dir.clone()));
             let daemon_state = Arc::new(pty::daemon_client::DaemonState::new(daemon_info));
             app.manage(daemon_state);
+            commands::spending::carry(app.handle());
 
             // Saved copies of what was reverted or restored are kept 60 days.
             tauri::async_runtime::spawn(server::shared::changes::copies::sweep_daily(

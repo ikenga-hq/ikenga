@@ -120,7 +120,7 @@ export type ChatServerMessage =
 			prompts: QueuedPrompt[];
 			/** Set when they wait for a person (`releaseQueue`), not for the turn:
 			 *  how the last turn ended. */
-			held: 'cancelled' | 'error' | 'interrupted' | 'expired' | null;
+			held: 'cancelled' | 'error' | 'interrupted' | 'expired' | 'spending_limit' | null;
 	  }
 	| {
 			type: 'ack';

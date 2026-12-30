@@ -104,6 +104,7 @@ use super::shared::notifications::terminal_prompt::{
     permission_from_hook_request, terminal_permission_key, terminal_permission_keys,
     TerminalPrompts,
 };
+use super::shared::spending;
 use super::shared::terminal_asks;
 use super::{ct_eq, AppState, ServerConfig};
 
@@ -956,6 +957,7 @@ async fn statusline_event(
     }
     state.term_hooks.store_snapshot(&terminal, &snapshot);
     state.events.publish(Topic::StatuslineSnapshot, &snapshot);
+    spending::on_statusline(state.pa_db.clone(), &terminal, &snapshot);
     if let Some(db) = state.pa_db.clone() {
         tokio::spawn(async move {
             let usd = snapshot["cost"]["total_cost_usd"].as_f64();

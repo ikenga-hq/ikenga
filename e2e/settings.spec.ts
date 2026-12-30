@@ -1,4 +1,4 @@
-// Settings, end to end against the mocked host: sixteen pages in four groups,
+// Settings, end to end against the mocked host: seventeen pages in four groups,
 // old addresses, search that leads to a control, and the pages that change
 // something: permissions, services, keys, layout and notifications.
 
@@ -114,6 +114,62 @@ const agent = (id: string, display: string, version: string, authed: boolean) =>
 	capabilities: {},
 });
 
+const spend = (id: string, name: string, over: object = {}) => ({
+	id,
+	name,
+	spent_usd: 0,
+	unpriced_runs: 0,
+	limit_usd: null,
+	limit_source: null,
+	extra_usd: 0,
+	state: 'ok',
+	...over,
+});
+const own = (limit_usd: number) => ({ limit_usd, limit_source: 'own' });
+const usual = (limit_usd: number) => ({ limit_usd, limit_source: 'default' });
+const SPENDING = {
+	month: '2026-12',
+	month_ends_at: new Date(2027, 0, 1).getTime(),
+	now: NOW,
+	can_manage: true,
+	me: 'p-1',
+	defaults: { person_usd: 80, agent_usd: 25 },
+	total_usd: 93.5,
+	people: [
+		spend('p-1', 'Ada', { spent_usd: 62.1, ...usual(80) }),
+		spend('p-2', 'Tobi', { spent_usd: 31.4, ...own(40) }),
+	],
+	agents: [
+		spend('lead', '@lead', { person_id: 'p-1', spent_usd: 21.3, state: 'near', ...usual(25) }),
+		spend('nightly', '@nightly', {
+			person_id: 'p-1',
+			spent_usd: 25.1,
+			state: 'reached',
+			...usual(25),
+		}),
+		spend('scout', '@scout', { person_id: 'p-2', unpriced_runs: 3 }),
+	],
+	providers: [
+		{ provider: 'anthropic', spent_usd: 90, basis: 'reported' },
+		{ provider: 'openai', spent_usd: 3.5, basis: 'worked_out' },
+	],
+	own_sign_in_usd: 12.3,
+	requests: [
+		{
+			id: 'sp-1',
+			scope: 'agent',
+			subject_id: 'nightly',
+			subject_name: '@nightly',
+			person_id: 'p-1',
+			spent_usd: 25.1,
+			limit_usd: 25,
+			month: '2026-12',
+			session_id: null,
+			asked_at: NOW - 5 * MIN,
+		},
+	],
+};
+
 const HOST: MockResponses = {
 	...seatResponses(),
 	access_status: {
@@ -147,6 +203,7 @@ const HOST: MockResponses = {
 		nextBefore: null,
 	},
 	claude_permission_rules_read: rules(['Bash(bun test:*)']),
+	spending_overview: SPENDING,
 	claude_permission_rule_edit: rules(['Bash(bun test:*)', 'Bash(bun run lint:*)']),
 	actions_read_files: KEY_FILES,
 	os_shortcuts_apply: [],
@@ -248,7 +305,7 @@ const calls = async (page: Page, cmd: string) =>
 const nav = (page: Page) => page.getByRole('navigation', { name: 'Settings sections' });
 const setting = (page: Page, anchor: string) => page.locator(`[data-setting="${anchor}"]`);
 
-test('sixteen pages in four groups, each with its own page', async ({ page }) => {
+test('seventeen pages in four groups, each with its own page', async ({ page }) => {
 	const errors = await boot(page);
 	await open(page, '/settings');
 	await expect(nav(page).getByRole('heading')).toHaveText([
@@ -257,7 +314,7 @@ test('sixteen pages in four groups, each with its own page', async ({ page }) =>
 		'Connections',
 		'Ikenga',
 	]);
-	await expect(nav(page).getByRole('button')).toHaveCount(16);
+	await expect(nav(page).getByRole('button')).toHaveCount(17);
 	for (const section of SETTINGS_SECTIONS) {
 		await nav(page).getByRole('button', { name: section.label, exact: true }).click();
 		await expect(nav(page).locator('[aria-current="page"]')).toHaveText(section.label);
@@ -732,4 +789,65 @@ test('making a backup says that a password in one’s own command can be read', 
 	await page.getByRole('button', { name: 'Back up now' }).click();
 	await expect(box.getByText('Include secrets')).toBeVisible();
 	await expect(box.getByText(/a password in one of their commands/)).toHaveCount(0);
+});
+
+test('spending: a limit is changed in place, and a request answered with an amount', async ({
+	page,
+}, testInfo) => {
+	const errors = await boot(page, { spending_set_limit: null, spending_answer: null });
+	await open(page, '/settings/spending');
+	const line = page.locator('[data-spend-line="agent:lead"]');
+	await expect(line).toContainText('Near the limit');
+	await page.screenshot({ path: shotPath(testInfo, 'spending-desktop.png') });
+
+	await line.getByRole('button', { name: 'Change the limit for @lead' }).press('Enter');
+	await line.getByText('Own amount').click();
+	await line.getByLabel('Dollars a month').fill('40');
+	// Only the settings scroll: a hidden radio button outside that part would
+	// drag the whole pane up when it takes focus.
+	const dragged = await line.evaluate((el) => {
+		const moved: string[] = [];
+		for (let up = el.parentElement; up; up = up.parentElement) {
+			const scrolls = /auto|scroll/.test(getComputedStyle(up).overflowY);
+			if (!scrolls && up.scrollTop > 0) moved.push(up.className);
+		}
+		return moved;
+	});
+	expect(dragged).toEqual([]);
+	await page.screenshot({ path: shotPath(testInfo, 'spending-limit-desktop.png') });
+	await line.getByLabel('Dollars a month').press('Enter');
+	await expect(line.getByLabel('Dollars a month')).toHaveCount(0);
+	expect(await calls(page, 'spending_set_limit')).toEqual([
+		{ scope: 'agent', subject_id: 'lead', limit: { kind: 'amount', usd: 40 } },
+	]);
+
+	const request = page.locator('[data-spend-request="sp-1"]');
+	await request.getByLabel('More this month, in dollars').fill('12.50');
+	await request.getByRole('button', { name: 'Allow $12.50 more this month' }).click();
+	await expect(request).toContainText('Allowed $12.50 more this month');
+	await page.getByRole('heading', { name: 'How far to trust this' }).scrollIntoViewIfNeeded();
+	await page.screenshot({ path: shotPath(testInfo, 'spending-end-desktop.png') });
+	expect(await calls(page, 'spending_answer')).toEqual([
+		{ request_id: 'sp-1', decision: { kind: 'allow', extra_usd: 12.5 } },
+	]);
+	expect(errors).toEqual([]);
+});
+
+test('spending: nothing runs off the side at phone width', async ({ page }, testInfo) => {
+	await boot(page);
+	await open(page, '/settings/spending');
+	await expect(page.locator('[data-spending="ready"]')).toBeVisible();
+	await page.setViewportSize({ width: 390, height: 844 });
+	const line = page.locator('[data-spend-line="agent:nightly"]');
+	await expect(line).toContainText('Limit reached');
+	await page.screenshot({ path: shotPath(testInfo, 'spending-phone.png') });
+	await line.scrollIntoViewIfNeeded();
+	await page.screenshot({ path: shotPath(testInfo, 'spending-phone-lines.png') });
+	await line.getByRole('button', { name: 'Change the limit for @nightly' }).press('Enter');
+	await line.getByText('Own amount').click();
+	await page.screenshot({ path: shotPath(testInfo, 'spending-phone-limit.png') });
+	const wide = await page
+		.locator('[data-spending]')
+		.evaluate((el) => el.scrollWidth - el.clientWidth);
+	expect(wide).toBeLessThanOrEqual(0);
 });
