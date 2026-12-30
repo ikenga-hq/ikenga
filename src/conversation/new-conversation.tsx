@@ -223,8 +223,8 @@ export function NewConversation({
 	};
 
 	const denied = cannotStart(status);
-	// Claude answers only once all its tools have started, so that begins while
-	// the message is written. On a shared key it is told how much with it.
+	// Claude is slow to start, and so are its tools, so that begins while the
+	// message is written. On a shared key it is told how much with it.
 	const early =
 		wrote > 0 &&
 		engine === 'claude-code' &&

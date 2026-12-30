@@ -651,8 +651,8 @@ impl Driver for ClaudeDriver {
         true
     }
 
-    /// It answers nothing until each of its tool servers has started, or
-    /// failed to. In its own screen it does.
+    /// It is slow to start, and gives its tool servers up to two seconds
+    /// before its first answer.
     fn starts_ahead(&self) -> bool {
         true
     }
