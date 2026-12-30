@@ -105,6 +105,18 @@ afterEach(async () => {
 });
 
 describe('useSession', () => {
+	it('takes on what another engine can do when it gets the conversation', () => {
+		const { view } = open();
+		act(() => socket().say(hello({ capabilities: { modes: ['autoReview'] } })));
+		act(() => view().actions.switchEngine('codex', null));
+		expect(socket().sent.at(-1)).toEqual({ type: 'switch_engine', engine: 'codex' });
+		const session = row({ engine_id: 'codex' });
+		const state = { type: 'state', controller: 'conversation', turn_started_at: null, session };
+		act(() => socket().say({ ...state, capabilities: { modes: ['plan'] } }));
+		expect(view().session?.engine_id).toBe('codex');
+		expect(view().capabilities?.modes).toEqual(['plan']);
+	});
+
 	it('shares one connection, and keeps it when a view is replaced', async () => {
 		const a = open();
 		const b = renderHook(() => useSession(a.id));

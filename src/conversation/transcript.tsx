@@ -139,6 +139,7 @@ const NO_ACTIONS: SessionActions = {
 	decide: never,
 	answer: nothing,
 	setModel: nothing,
+	switchEngine: nothing,
 	setMode: nothing,
 	rename: never,
 	archive: never,

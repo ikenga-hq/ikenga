@@ -802,6 +802,10 @@ impl LiveEngine for OpenCodeProcess {
         self.pid
     }
 
+    fn path(&self, path: &std::path::Path) -> String {
+        engine_path(path, self.in_wsl)
+    }
+
     fn prompt<'a>(
         &'a self,
         text: &'a str,

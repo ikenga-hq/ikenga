@@ -37,12 +37,16 @@ use crate::server::shared::chi_exec::{self, ChiEnv, EngineLaunch, StderrTail, EN
 use crate::server::shared::chi_liveness::{probe_pid, PidProbe};
 use crate::server::shared::chi_runner;
 use crate::server::shared::service_access::GithubPass;
+use crate::server::shared::spending::Billing;
 
 /// How long it gets to come up: the first start in WSL boots the VM.
 const START_WAIT: Duration = Duration::from_secs(60);
 const CALL_WAIT: Duration = Duration::from_secs(30);
 /// Its list can come from the network. Without it any model is taken.
 const MODELS_WAIT: Duration = Duration::from_secs(5);
+/// Who pays is asked before a turn may start. Without an answer it counts as
+/// not known.
+const BILLING_WAIT: Duration = Duration::from_secs(10);
 /// How long ending what a stopped turn left running may hold up its end.
 const CLEAN_WAIT: Duration = Duration::from_secs(2);
 
@@ -133,6 +137,10 @@ impl Driver for CodexDriver {
                 Err(e) => Err(format!("Codex didn't list its models: {e}")),
             }
         })
+    }
+
+    fn billing<'a>(&'a self, env: &'a ChiEnv, cwd: &'a str) -> BoxFuture<'a, Billing> {
+        Box::pin(billing(env, cwd))
     }
 
     fn end_leftover(&self, pid: u32) -> BoxFuture<'_, ()> {
@@ -506,6 +514,48 @@ async fn models(rpc: &Rpc, hidden: bool) -> Result<Vec<String>, String> {
     Ok(names.map(str::to_string).collect())
 }
 
+/// Codex's own word for how it is signed in. No key or token is in it.
+pub(crate) async fn billing(env: &ChiEnv, cwd: &str) -> Billing {
+    let ask = async {
+        chi_exec::guard_identity().ok()?;
+        let launch = chi_exec::resolve_engine("codex", &env.reporting_resolver(), cwd).await;
+        let server = Server::start(&launch.ok()?, cwd, None, None, &[])
+            .await
+            .ok()?;
+        let billing = account(&server.rpc).await;
+        server.end().await;
+        Some(billing)
+    };
+    let said = tokio::time::timeout(BILLING_WAIT, ask).await;
+    said.ok().flatten().unwrap_or(Billing::Unknown)
+}
+
+async fn account(rpc: &Rpc) -> Billing {
+    match rpc
+        .call_within(MODELS_WAIT, "account/read", json!({}))
+        .await
+    {
+        Ok(said) => billing_of(&said),
+        Err(_) => Billing::Unknown,
+    }
+}
+
+/// Only a plan that one person has for themselves is their own. A company's
+/// can be charged by use, and so can whatever has a name we don't know.
+fn billing_of(said: &Value) -> Billing {
+    let account = &said["account"];
+    match account["type"].as_str() {
+        Some("apiKey") => Billing::Key,
+        Some("chatgpt") if said["requiresOpenaiAuth"] == true => {
+            match account["planType"].as_str() {
+                Some("free" | "go" | "plus" | "pro" | "prolite" | "promax") => Billing::OwnSignIn,
+                _ => Billing::Unknown,
+            }
+        }
+        _ => Billing::Unknown,
+    }
+}
+
 // ─── a conversation ─────────────────────────────────────────────────────────
 
 /// What waits for a person, and how it is answered.
@@ -612,7 +662,7 @@ impl CodexProcess {
                 }
             }
         };
-        let (begun, known) = tokio::join!(begun, models(&rpc, true));
+        let (begun, known, billing) = tokio::join!(begun, models(&rpc, true), account(&rpc));
         let begun = begun?;
         let thread = begun
             .as_ref()
@@ -694,6 +744,7 @@ impl CodexProcess {
                     external_id: thread,
                 })
                 .await
+                && out.send(DriverEvent::Billing(billing)).await
             {
                 cause = conversation.hold(said, queue, &mut child, &stopping).await;
             }
@@ -1052,6 +1103,10 @@ impl LiveEngine for CodexProcess {
         self.pid
     }
 
+    fn path(&self, path: &std::path::Path) -> String {
+        engine_path(path, self.in_wsl)
+    }
+
     fn prompt<'a>(
         &'a self,
         text: &'a str,
@@ -1182,6 +1237,33 @@ impl LiveEngine for CodexProcess {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_says_who_pays() {
+        let plan = |plan: &str| {
+            json!({
+                "account": { "type": "chatgpt", "email": "ada@example.com", "planType": plan },
+                "requiresOpenaiAuth": true,
+            })
+        };
+        assert_eq!(billing_of(&plan("plus")), Billing::OwnSignIn);
+        let key = json!({ "account": { "type": "apiKey" }, "requiresOpenaiAuth": true });
+        assert_eq!(billing_of(&key), Billing::Key);
+        // The model comes from somewhere else, whatever the sign-in is.
+        let mut elsewhere = plan("plus");
+        elsewhere["requiresOpenaiAuth"] = json!(false);
+        for unclear in [
+            elsewhere,
+            plan("team"),
+            plan("self_serve_business_usage_based"),
+            plan("a_new_one"),
+            json!({ "account": { "type": "amazonBedrock" }, "requiresOpenaiAuth": false }),
+            json!({ "account": null, "requiresOpenaiAuth": true }),
+            json!({}),
+        ] {
+            assert_eq!(billing_of(&unclear), Billing::Unknown, "{unclear}");
+        }
+    }
 
     /// Never looser than the conversation was, as far as Codex lets us say:
     /// its settings may allow anything, and these come before them.

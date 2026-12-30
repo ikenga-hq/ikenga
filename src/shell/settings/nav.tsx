@@ -1,4 +1,4 @@
-// The settings pages: eighteen of them, in four sidebar groups. This list is
+// The settings pages: nineteen of them, in four sidebar groups. This list is
 // the one source for the sidebar, the page headers and settings search, so a
 // page or a setting that isn't here can't be found, and `anchor` ties every
 // search result to a control on the page (`e2e/settings.spec.ts` opens each).
@@ -188,6 +188,30 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 				help: 'Instead of a terminal, here and on your phone',
 				keywords: 'conversations chat messages phone',
 			},
+			{
+				field: 'engines.claudeModel',
+				label: 'Claude’s model',
+				help: 'For new conversations and Claude terminals',
+				keywords: 'default model opus sonnet haiku fable start new sessions',
+			},
+			{
+				field: 'engines.claudeEffort',
+				label: 'Claude’s effort',
+				help: 'How long it thinks',
+				keywords: 'thinking reasoning low medium high max start',
+			},
+			{
+				field: 'engines.claudeConversationMode',
+				label: 'New conversations with Claude',
+				help: 'Ask first, plan, auto, or skip all permissions',
+				keywords: 'permissions skip dangerously approve allow ask yolo mode bypass start',
+			},
+			{
+				field: 'engines.claudeTerminalsAsk',
+				label: 'Claude terminals',
+				help: 'Ask first, plan, auto, or skip all permissions',
+				keywords: 'permissions skip dangerously approve allow ask yolo mode bypass terminal start',
+			},
 			row('Engines on this computer', 'engine-list', {
 				help: 'Version, sign-in and where each one is',
 				keywords: 'installed version path binary sign in auth',
@@ -272,12 +296,6 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
 		description: 'The shell new terminals use, and what happens to them when you close Ikenga.',
 		fields: [
 			{ field: 'engines.defaultShellId', label: 'Shell', keywords: 'default interactive bash zsh' },
-			{
-				field: 'engines.claudeTerminalsAsk',
-				label: 'Claude terminals',
-				help: 'Ask first, or work without asking',
-				keywords: 'permissions skip dangerously approve allow ask yolo',
-			},
 			{
 				field: 'engines.resumeTerminals',
 				label: 'Open terminals again after a restart',

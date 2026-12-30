@@ -389,7 +389,11 @@ pub fn keep_for_terminal(db: Option<Arc<PaDb>>, id: &str, external_id: &str) {
     });
 }
 
-async fn keep_session(db: &PaDb, external_id: &str, account: Account) -> Result<(), String> {
+pub(super) async fn keep_session(
+    db: &PaDb,
+    external_id: &str,
+    account: Account,
+) -> Result<(), String> {
     let pool = db.ensure_pool().await?;
     sqlx::query(
         "INSERT INTO claude_accounts (external_id, account, at) VALUES (?, ?, ?) \
