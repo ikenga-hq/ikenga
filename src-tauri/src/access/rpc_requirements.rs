@@ -428,6 +428,10 @@ pub const RPC_REQUIREMENTS: &[(&str, Requirement)] = &[
     ("access_invite_revoke", req!(access)),
     ("access_people_list", req!(access)),
     ("access_people_end", req!(access)),
+    ("access_people_leaving", req!(access)),
+    ("access_people_leaving_add", req!(access)),
+    ("access_people_leaving_answer", req!(access)),
+    ("access_people_leaving_remove", req!(access)),
     ("access_people_restore", req!(access)),
     // ── outside file links (box-files WP-15) ──
     ("access_file_link_create", req!(access)),

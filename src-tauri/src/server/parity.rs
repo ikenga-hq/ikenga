@@ -67,8 +67,8 @@ const VALID_TAGS: &[&str] = &["WP-19", "WP-18b", "WP-20", "desktop-only-forever"
 /// * box-files WP-15: the five `access_file_link*` arms manage outside links,
 ///   which exist only on a T1 server (the desktop shows nothing), and
 ///   `file_link_resolve` is `internal` (broker → the creator's own child).
-/// * the three `access_people_*` arms end somebody's access to a server and
-///   give it back. A desktop has nobody else on it, so it has no such command.
+/// * the `access_people_*` arms end somebody's access to a server, keep what
+///   is left to do after it, and give it back. A desktop has nobody else on it, so it has no such command.
 const DAEMON_ONLY_VERBS: &[&str] = &[
     "access_file_link_admin_revoke",
     "access_file_link_create",
@@ -76,6 +76,10 @@ const DAEMON_ONLY_VERBS: &[&str] = &[
     "access_file_links_admin_list",
     "access_file_links_list",
     "access_people_end",
+    "access_people_leaving",
+    "access_people_leaving_add",
+    "access_people_leaving_answer",
+    "access_people_leaving_remove",
     "access_people_list",
     "access_people_restore",
     "access_push_config",

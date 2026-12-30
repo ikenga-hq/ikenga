@@ -134,6 +134,23 @@ describe('the words of the audit log', () => {
 		);
 	});
 
+	it('says what was answered about somebody who left', () => {
+		const said = (target: string, item: string, answer: string) =>
+			say('person.leaving_answered', { subjectName: 'tobi', target, detail: { item, answer } });
+		expect(said('OPENAI_API_KEY', 'everyone', 'done')).toBe(
+			'Said that the key OPENAI_API_KEY was replaced after tobi left'
+		);
+		expect(said('GH_TOKEN', 'account', 'done')).toBe(
+			'Said that the key GH_TOKEN was ended after tobi left'
+		);
+		expect(said('GH_TOKEN', 'everyone', 'not_needed')).toBe(
+			'Chose to keep the key GH_TOKEN after tobi left'
+		);
+		expect(said('github', 'service', 'done')).toBe('Said that tobi was removed from GitHub');
+		expect(said('Figma', 'own', 'not_needed')).toBe('Said that tobi had no access to Figma');
+		expect(said('Figma', 'own', 'open')).toBe('Opened Figma again on the list for tobi');
+	});
+
 	it('says what a pairing gave, from the level that is stored', () => {
 		expect(say('pair.allowed', { target: 'Pixel 9', detail: { tier: 'approve' } })).toBe(
 			'Paired Pixel 9. It may watch, instruct and answer'

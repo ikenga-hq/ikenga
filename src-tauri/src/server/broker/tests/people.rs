@@ -92,6 +92,7 @@ impl Town {
                 given_keys: given_keys.clone(),
                 owners: Owners::Any,
             },
+            everyone_keys: || vec!["RESEND_API_KEY".into(), "ANTHROPIC_API_KEY".into()],
             turn: Default::default(),
         });
         assert!(access.people.set(people.clone()).is_ok());
@@ -416,6 +417,10 @@ async fn only_the_owner_and_never_for_themselves() {
     for cmd in [
         "access_people_list",
         "access_people_end",
+        "access_people_leaving",
+        "access_people_leaving_add",
+        "access_people_leaving_answer",
+        "access_people_leaving_remove",
         "access_people_restore",
     ] {
         let got = t.call(&nkem, cmd, Town::who(t.tobi)).await;
@@ -744,4 +749,179 @@ async fn nothing_can_be_spent_for_them_while_they_are_away() {
         (&json!(25.0), &json!("ok"))
     );
     assert!(!reserve().await.to_string().contains("has ended"));
+}
+
+// ─── what is left to do ─────────────────────────────────────────────────────
+
+/// `kind`, `name` and `answer` of every line.
+fn lines(got: &Value) -> Vec<(String, String, Option<String>)> {
+    let text = |v: &Value| v.as_str().map(str::to_string);
+    let items = got["data"]["list"]["items"].as_array();
+    items
+        .unwrap_or_else(|| panic!("{got}"))
+        .iter()
+        .map(|i| {
+            let (kind, name) = (text(&i["kind"]).unwrap(), text(&i["name"]).unwrap());
+            (kind, name, text(&i["answer"]))
+        })
+        .collect()
+}
+
+impl Town {
+    async fn left(&self, cookie: &str, cmd: &str, more: Value) -> Value {
+        let mut args = Self::who(self.tobi);
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        self.call(cookie, &format!("access_people_leaving{cmd}"), args)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn the_list_has_the_keys_they_could_see_and_never_a_value() {
+    let t = Town::new().await;
+    let ned = login_cookie(&t.app, "ned").await;
+    let early = t.left(&ned, "", json!({})).await;
+    assert!(early["error"].as_str().unwrap().starts_with("conflict"));
+    let tobi: String =
+        sqlx::query_scalar("SELECT unix_name FROM accounts WHERE username = 'tobi'")
+            .fetch_one(&t.pool)
+            .await
+            .unwrap();
+    let file = t.given_keys.join(format!("{tobi}.env"));
+    std::fs::write(&file, "GITHUB_TOKEN=made-up-value-1\nMAPS_KEY=made-up-value-2\n").unwrap();
+
+    let done = t.end(&ned).await;
+    assert_eq!(done["data"]["removed"]["givenKeys"], 2, "{done}");
+    assert!(!file.exists());
+    let count = json!({ "total": 8, "left": 8 });
+    assert_eq!(done["data"]["leaving"], count);
+    assert_eq!(t.person(&ned, "tobi").await["leaving"], count);
+    assert_eq!(t.person(&ned, "nkem").await["leaving"], Value::Null);
+
+    let got = t.left(&ned, "", json!({})).await;
+    assert_eq!(got["data"]["person"]["username"], "tobi");
+    assert_eq!(got["data"]["list"]["keysKnown"], true);
+    let line = |kind: &str, name: &str| (kind.to_string(), name.to_string(), None);
+    assert_eq!(
+        lines(&got),
+        [
+            line("everyone", "ANTHROPIC_API_KEY"),
+            line("account", "GITHUB_TOKEN"),
+            line("everyone", "RESEND_API_KEY"),
+            line("account", "MAPS_KEY"),
+            line("service", "github"),
+            line("service", "claude"),
+            line("service", "openai"),
+            line("service", "openrouter"),
+        ]
+    );
+    assert!(!got.to_string().contains("made-up-value"));
+
+    // Trying the ending again changes nothing on it.
+    t.end(&ned).await;
+    assert_eq!(lines(&t.left(&ned, "", json!({})).await).len(), 8);
+}
+
+#[tokio::test]
+async fn an_answer_is_kept_with_who_gave_it_and_can_be_taken_back() {
+    let t = Town::new().await;
+    let ned = login_cookie(&t.app, "ned").await;
+    t.end(&ned).await;
+    let key = |answer: Value| json!({ "kind": "everyone", "name": "RESEND_API_KEY", "answer": answer });
+    let got = t.left(&ned, "_answer", key(json!("done"))).await;
+    assert_eq!(got["data"]["person"]["leaving"]["left"], 5, "{got}");
+    let items = got["data"]["list"]["items"].as_array().unwrap();
+    let item = items.iter().find(|i| i["name"] == "RESEND_API_KEY").unwrap();
+    assert_eq!(item["answer"], "done");
+    assert_eq!(item["answeredBy"], "ned");
+    assert!(item["answeredAt"].is_i64());
+    // The same again is not another entry in the log.
+    t.left(&ned, "_answer", key(json!("done"))).await;
+    let got = t.left(&ned, "_answer", key(Value::Null)).await;
+    assert_eq!(got["data"]["person"]["leaving"]["left"], 6, "{got}");
+    let said: Vec<(String, String)> = sqlx::query_as(
+        "SELECT target, json_extract(detail, '$.answer') FROM audit_events \
+         WHERE kind = 'person.leaving_answered' ORDER BY seq",
+    )
+    .fetch_all(&t.pool)
+    .await
+    .unwrap();
+    let line = |answer: &str| ("RESEND_API_KEY".to_string(), answer.to_string());
+    assert_eq!(said, [line("done"), line("open")]);
+
+    for bad in [
+        json!({ "kind": "everyone", "name": "RESEND_API_KEY", "answer": "maybe" }),
+        json!({ "kind": "other", "name": "RESEND_API_KEY", "answer": "done" }),
+        json!({ "kind": "everyone", "name": "NOT_THERE", "answer": "done" }),
+        json!({ "kind": "everyone", "answer": "done" }),
+    ] {
+        let got = t.left(&ned, "_answer", bad.clone()).await;
+        assert_eq!(got["ok"], false, "{bad}");
+    }
+    assert_eq!(t.person(&ned, "tobi").await["leaving"]["left"], 6);
+}
+
+#[tokio::test]
+async fn a_place_of_the_owners_own_is_there_the_next_time() {
+    let t = Town::new().await;
+    let ned = login_cookie(&t.app, "ned").await;
+    t.end(&ned).await;
+    for name in ["  Figma  ", "The office door"] {
+        let got = t.left(&ned, "_add", json!({ "name": name })).await;
+        assert_eq!(got["ok"], true, "{got}");
+    }
+    let twice = t.left(&ned, "_add", json!({ "name": "figma" })).await;
+    assert!(twice["error"].as_str().unwrap().starts_with("conflict"));
+    for bad in ["", "  ", "two\nlines", &"x".repeat(81)] {
+        let got = t.left(&ned, "_add", json!({ "name": bad })).await;
+        let why = got["error"].as_str().unwrap();
+        assert!(why.starts_with("invalid_request"), "{bad:?}: {got}");
+    }
+    let got = t.left(&ned, "_remove", json!({ "name": "The office door" })).await;
+    let own = |got: &Value| -> Vec<String> {
+        let of = lines(got).into_iter().filter(|l| l.0 == "own");
+        of.map(|l| l.1).collect()
+    };
+    assert_eq!(own(&got), ["Figma"]);
+    // Only a place of their own can go.
+    let got = t.left(&ned, "_remove", json!({ "name": "github" })).await;
+    assert!(got["error"].as_str().unwrap().starts_with("not_found"));
+
+    // The next one who leaves.
+    let nkem = Town::who(t.nkem);
+    t.call(&ned, "access_people_end", nkem.clone()).await;
+    let got = t.call(&ned, "access_people_leaving", nkem).await;
+    assert_eq!(own(&got), ["Figma"]);
+}
+
+#[tokio::test]
+async fn coming_back_takes_the_list_away_and_leaving_again_starts_over() {
+    let t = Town::new().await;
+    let ned = login_cookie(&t.app, "ned").await;
+    t.end(&ned).await;
+    let github = json!({ "kind": "service", "name": "github", "answer": "done" });
+    t.left(&ned, "_answer", github.clone()).await;
+    let back = t.restore(&ned, NEW_PASSWORD).await;
+    assert_eq!(back["data"]["leaving"], Value::Null, "{back}");
+    let n = "SELECT COUNT(*) FROM leaving_items";
+    assert_eq!(t.count(n).await, 0);
+    let got = t.left(&ned, "_answer", github).await;
+    assert!(got["error"].as_str().unwrap().starts_with("conflict"));
+
+    let again = t.end(&ned).await;
+    assert_eq!(again["data"]["leaving"], json!({ "total": 6, "left": 6 }));
+}
+
+/// A file of keys that can't be read is said, not passed over.
+#[tokio::test]
+async fn keys_that_cannot_be_read_are_said_to_be_unknown() {
+    let t = Town::new().await;
+    let ned = login_cookie(&t.app, "ned").await;
+    std::fs::remove_dir(&t.given_keys).unwrap();
+    std::os::unix::fs::symlink(t.root.principal_home(t.nkem), &t.given_keys).unwrap();
+    t.end(&ned).await;
+    let got = t.left(&ned, "", json!({})).await;
+    assert_eq!(got["data"]["list"]["keysKnown"], false, "{got}");
 }

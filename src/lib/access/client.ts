@@ -273,6 +273,28 @@ export interface ServerPerson {
 	/** That stopped with an ending, and stay so. */
 	pausedLinks: number;
 	sharedProjects: { projectId: string; name: string; people: string[] }[];
+	/** With `ended`: what is left for the owner to do. */
+	leaving: { total: number; left: number } | null;
+}
+
+export type LeavingAnswer = 'done' | 'not_needed';
+
+/** One thing the owner does after somebody's access has ended. */
+export interface LeavingItem {
+	/** A key set for everyone, a key that was set for their account, a service
+	 *  Ikenga knows by name, or a place the owner wrote down. */
+	kind: 'everyone' | 'account' | 'service' | 'own';
+	name: string;
+	/** `null`: still to do. */
+	answer: LeavingAnswer | null;
+	answeredAt: number | null;
+	answeredBy: string | null;
+}
+
+export interface LeavingPerson {
+	person: ServerPerson;
+	/** `keysKnown`: the names of the keys set for their account could be read. */
+	list: { items: LeavingItem[]; keysKnown: boolean } | null;
 }
 
 export const accessPeopleList = () => invoke<{ people: ServerPerson[] }>('access_people_list', {});
@@ -282,6 +304,20 @@ export const accessPeopleEnd = (principalId: string) =>
 /** The password they had is gone: they sign in with this one. */
 export const accessPeopleRestore = (principalId: string, password: string) =>
 	invoke<ServerPerson>('access_people_restore', { principalId, password });
+export const accessPeopleLeaving = (principalId: string) =>
+	invoke<LeavingPerson>('access_people_leaving', { principalId });
+/** `null` opens it again. */
+export const accessPeopleLeavingAnswer = (
+	principalId: string,
+	kind: LeavingItem['kind'],
+	name: string,
+	answer: LeavingAnswer | null
+) => invoke<LeavingPerson>('access_people_leaving_answer', { principalId, kind, name, answer });
+/** A place of the owner's own: on this list, and on the next person's. */
+export const accessPeopleLeavingAdd = (principalId: string, name: string) =>
+	invoke<LeavingPerson>('access_people_leaving_add', { principalId, name });
+export const accessPeopleLeavingRemove = (principalId: string, name: string) =>
+	invoke<LeavingPerson>('access_people_leaving_remove', { principalId, name });
 
 // ── outside file links (box-files WP-15 / WP-17) ─────────────────────────────
 

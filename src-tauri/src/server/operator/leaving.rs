@@ -263,8 +263,32 @@ impl Places {
         Ok(count)
     }
 
-    /// `/etc/ikenga/secrets/<account>.env`.
+    /// The names in `/etc/ikenga/secrets/<account>.env`, never a value.
+    /// Blocking.
+    pub fn given_names(&self, account: &Account) -> io::Result<Vec<String>> {
+        let Some((dir, file)) = self.given_file(account)? else {
+            return Ok(Vec::new());
+        };
+        given::parse(&read(&dir, OsStr::new(&file))?)
+            .map(|p| p.names())
+            .map_err(|_| refuse("the file can't be read as a list of keys"))
+    }
+
     fn given_keys(&self, account: &Account) -> io::Result<u64> {
+        let Some((dir, file)) = self.given_file(account)? else {
+            return Ok(0);
+        };
+        let file = OsStr::new(&file);
+        let count = read(&dir, file)
+            .ok()
+            .and_then(|b| given::parse(&b).ok())
+            .map_or(0, |p| p.vars.len() as u64);
+        remove(&dir, file)?;
+        Ok(count)
+    }
+
+    /// `/etc/ikenga/secrets/<account>.env`: its folder and its name.
+    fn given_file(&self, account: &Account) -> io::Result<Option<(Dir, String)>> {
         if !given::is_plain_component(&account.unix_name) {
             return Err(refuse("the account's name can't be a file name"));
         }
@@ -274,12 +298,12 @@ impl Places {
         };
         let parent = match std::fs::canonicalize(parent) {
             Ok(p) => p,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
         let parent = Dir::open_no_symlinks(&parent)?;
         if parent.try_stat_at(name)?.is_none() {
-            return Ok(0);
+            return Ok(None);
         }
         let dir = parent.open_dir(name)?;
         let stat = dir.stat()?;
@@ -287,16 +311,10 @@ impl Places {
             return Err(refuse("the folder isn't root's alone"));
         }
         let file = format!("{}.env", account.unix_name);
-        let file = OsStr::new(&file);
-        if !is_plain(&dir, file)? {
-            return Ok(0);
+        if !is_plain(&dir, OsStr::new(&file))? {
+            return Ok(None);
         }
-        let count = read(&dir, file)
-            .ok()
-            .and_then(|b| given::parse(&b).ok())
-            .map_or(0, |p| p.vars.len() as u64);
-        remove(&dir, file)?;
-        Ok(count)
+        Ok(Some((dir, file)))
     }
 }
 
@@ -497,7 +515,10 @@ mod tests {
         fs::write(given.join("ik-tobi.env"), "ONE=1\nTWO=2\nTHREE=3\n").unwrap();
         fs::write(given.join("ik-tobias.env"), "ONE=1\n").unwrap();
 
+        let names = d.places.given_names(&d.account).unwrap();
+        assert_eq!(names, ["ONE", "TWO", "THREE"]);
         let done = d.clear();
+        assert_eq!(d.places.given_names(&d.account).unwrap().len(), 0);
         assert_eq!(done.keys_left, Vec::<String>::new());
         assert_eq!(done.agents.unwrap(), 0);
         let removed = Removed {
