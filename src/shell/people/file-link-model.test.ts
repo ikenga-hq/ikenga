@@ -53,6 +53,7 @@ describe('what a link says about itself', () => {
 	it('its state, and who turned it off', () => {
 		expect(linkState(link())).toBe('On');
 		expect(linkState(link({ state: 'locked', lockedUntil: now }))).toMatch(/^Locked until /);
+		expect(linkState(link({ state: 'paused' }))).toBe('Paused');
 		expect(linkState(link({ state: 'expired' }))).toBe('Expired');
 		expect(linkState(link({ state: 'revoked', revokedReason: 'owner' }))).toBe('Turned off');
 		expect(linkState(link({ state: 'revoked', revokedReason: 'admin' }))).toBe(
@@ -63,6 +64,7 @@ describe('what a link says about itself', () => {
 		expect(stopsWorking(link(), now)).toBe('Never');
 		expect(stopsWorking(link({ expiresAt: now + 6 * 86_400_000 }), now)).toBe('In 6 days');
 		expect(stopsWorking(link({ expiresAt: now - 5 * 86_400_000 }), now)).toBe('5 days ago');
+		expect(stopsWorking(link({ state: 'paused' }), now)).toBe('Doesn’t work now');
 		// Turned off before its end date: the day it was turned off.
 		expect(
 			stopsWorking(link({ expiresAt: now + 86_400_000, revokedAt: now - 3 * 86_400_000 }), now)
@@ -139,9 +141,10 @@ describe('visibility', () => {
 });
 
 describe('list helpers', () => {
-	it('revokes only live or locked links', () => {
+	it('revokes only live, locked or paused links', () => {
 		expect(canRevoke({ state: 'live', revokedAt: null })).toBe(true);
 		expect(canRevoke({ state: 'locked', revokedAt: null })).toBe(true);
+		expect(canRevoke({ state: 'paused', revokedAt: null })).toBe(true);
 		expect(canRevoke({ state: 'expired', revokedAt: null })).toBe(false);
 		expect(canRevoke({ state: 'revoked', revokedAt: 5 })).toBe(false);
 	});

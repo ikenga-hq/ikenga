@@ -149,7 +149,7 @@ fn is_valid_name(name: &[u8]) -> bool {
 
 /// Is `name` something we would use as a path component under the secrets
 /// directory? (`unix_name`s are `ik-<login>`; adopted accounts may differ.)
-fn is_plain_component(name: &str) -> bool {
+pub(crate) fn is_plain_component(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && !name.starts_with('.')

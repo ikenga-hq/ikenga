@@ -21,6 +21,7 @@ import { SettingsCard } from '@/shell/settings/section';
 
 import { LoadFailed, PersonRow } from './parts';
 import { markShareLanding } from './share-landing';
+import { readOnlyLine } from './share-session';
 import { useLoaded } from './use-loaded';
 import { day } from './when';
 
@@ -38,6 +39,8 @@ export interface ShareView {
 	artifactPath: string | null;
 	expiresAt: number | null;
 	addedAt: number;
+	/** The owner's access was ended. Absent on older servers. */
+	readOnly?: boolean;
 }
 
 /** The transport's selection for a share. */
@@ -50,6 +53,7 @@ export function selectionOf(v: ShareView): ShareSelection {
 		role: v.role,
 		scope: v.scope,
 		artifactPath: v.artifactPath,
+		readOnly: v.readOnly === true,
 	};
 }
 
@@ -114,6 +118,7 @@ export function SharedWithYou() {
 						{s.role === 'operator' ? 'an' : 'a'} {ROLE_NAMES[s.role]}
 						{s.scope === 'artifact' && s.artifactPath ? ` on ${s.artifactPath}` : ''}
 						{s.expiresAt ? `, until ${day(s.expiresAt, now)}` : ''}.
+						{s.readOnly && ` ${readOnlyLine(s.ownerUsername)}`}
 					</PersonRow>
 				))}
 			</SettingsCard>

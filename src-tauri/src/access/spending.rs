@@ -112,7 +112,8 @@ impl Runtime {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn bump(&self) {
+    /// Something here changed: whoever watches looks again.
+    pub fn bump(&self) {
         self.changed.send_modify(|n| *n += 1);
     }
 
@@ -264,7 +265,30 @@ async fn limit_of(
     })
 }
 
-async fn stand(conn: &mut SqliteConnection, scope: &str, subject: &str, month: &str) -> Sql<Stand> {
+/// Whether nothing can be spent for this person: their account is off.
+async fn is_off(store: &AccessStore, conn: &mut SqliteConnection, who: &str) -> Sql<bool> {
+    if store.meta().tier == StoreTier::T0 {
+        return Ok(false);
+    }
+    let on: Option<bool> =
+        sqlx::query_scalar("SELECT disabled_at IS NULL FROM accounts WHERE principal_id = ?")
+            .bind(who)
+            .fetch_optional(conn)
+            .await?;
+    Ok(on == Some(false))
+}
+
+/// Where somebody whose account is off stands: their limit counts as zero, and
+/// their agents' too. The limits that were set stay stored.
+const ENDED: &str = "ended";
+
+async fn stand(
+    store: &AccessStore,
+    conn: &mut SqliteConnection,
+    scope: &str,
+    subject: &str,
+    month: &str,
+) -> Sql<Stand> {
     let column = if scope == AGENT {
         "agent_id"
     } else {
@@ -278,6 +302,16 @@ async fn stand(conn: &mut SqliteConnection, scope: &str, subject: &str, month: &
     .bind(month)
     .fetch_one(&mut *conn)
     .await?;
+    let who = subject.split('/').next().unwrap_or(subject);
+    if is_off(store, conn, who).await? {
+        return Ok(Stand {
+            spent,
+            unpriced,
+            limit: Some(0),
+            source: Some(ENDED),
+            extra: 0,
+        });
+    }
     let extra: Option<i64> = sqlx::query_scalar(
         "SELECT extra FROM spending_months WHERE scope = ? AND subject_id = ? AND month = ?",
     )
@@ -337,8 +371,8 @@ async fn agent_name(conn: &mut SqliteConnection, agent: &str) -> Sql<Option<Stri
 }
 
 /// Whether any limit can apply to this person or their agents.
-async fn limited(conn: &mut SqliteConnection, who: &str) -> Sql<bool> {
-    if limit_of(conn, PERSON, who).await?.0.is_some() {
+async fn limited(store: &AccessStore, conn: &mut SqliteConnection, who: &str) -> Sql<bool> {
+    if is_off(store, conn, who).await? || limit_of(conn, PERSON, who).await?.0.is_some() {
         return Ok(true);
     }
     let agents: i64 = sqlx::query_scalar(
@@ -493,7 +527,7 @@ pub async fn handle(
         .bind(reader.as_str())
         .fetch_all(&mut *conn)
         .await?;
-        Sql::Ok((rows, limited(&mut conn, who).await?))
+        Sql::Ok((rows, limited(store, &mut conn, who).await?))
     };
     match rest.await {
         Ok((rows, any)) => {
@@ -704,10 +738,13 @@ async fn warn_if_near(
     }
     for (scope, subject) in [(PERSON, Some(who)), (AGENT, agent)] {
         let Some(subject) = subject else { continue };
-        let s = stand(conn, scope, subject, month).await?;
+        let s = stand(store, conn, scope, subject, month).await?;
         let (Some(allowed), "near" | "reached") = (s.allowed(), s.state()) else {
             continue;
         };
+        if s.source == Some(ENDED) {
+            continue;
+        }
         let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
         let first = sqlx::query(
             "INSERT INTO spending_months (scope, subject_id, month, warned_at) \
@@ -784,10 +821,18 @@ async fn reserve(
     let month = month_of(now_ms());
     let subject = agent_subject(who, agent);
     let mut conn = store.pool().acquire().await?;
+    if is_off(store, &mut conn, who).await? {
+        // Nobody is asked for more: there is no limit to raise.
+        return Ok(Answer::Wait {
+            message: "Access to this server has ended for this account, so nothing can be \
+                      spent for it."
+                .into(),
+        });
+    }
     let mut share: Option<i64> = None;
     for (scope, id) in [(PERSON, Some(who)), (AGENT, subject.as_deref())] {
         let Some(id) = id else { continue };
-        let s = stand(&mut conn, scope, id, &month).await?;
+        let s = stand(store, &mut conn, scope, id, &month).await?;
         let (Some(allowed), Some(limit)) = (s.allowed(), s.limit) else {
             continue;
         };
@@ -1190,9 +1235,28 @@ async fn close_not_needed(store: &AccessStore, conn: &mut SqliteConnection) -> S
     .fetch_all(&mut *conn)
     .await?;
     for (id, scope, subject) in open {
-        if stand(conn, &scope, &subject, &month).await?.state() == "reached" {
+        if stand(store, conn, &scope, &subject, &month).await?.state() == "reached" {
             continue;
         }
+        close(store, conn, &id, "not_needed", None).await?;
+    }
+    Ok(())
+}
+
+/// `who`'s access ended: what they asked for isn't waited for any more.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(super) async fn close_requests_of(
+    store: &AccessStore,
+    conn: &mut SqliteConnection,
+    who: &str,
+) -> Sql<()> {
+    let open: Vec<String> = sqlx::query_scalar(
+        "SELECT request_id FROM spending_requests WHERE answered_at IS NULL AND principal_id = ?",
+    )
+    .bind(who)
+    .fetch_all(&mut *conn)
+    .await?;
+    for id in open {
         close(store, conn, &id, "not_needed", None).await?;
     }
     Ok(())
@@ -1386,7 +1450,7 @@ async fn look(
     names.dedup();
     let mut people = Vec::new();
     for (id, name) in names.iter().cloned() {
-        let s = stand(conn, PERSON, &id, month).await?;
+        let s = stand(store, conn, PERSON, &id, month).await?;
         people.push(Line::new(id, name, s));
     }
 
@@ -1404,7 +1468,7 @@ async fn look(
     .await?;
     let mut agents = Vec::new();
     for (id, person) in ids {
-        let s = stand(conn, AGENT, &id, month).await?;
+        let s = stand(store, conn, AGENT, &id, month).await?;
         let name = agent_name(conn, &id).await?.unwrap_or_default();
         let mut line = serde_json::to_value(Line::new(id, name, s))
             .map_err(|e| sqlx::Error::Encode(e.into()))?;
@@ -1453,7 +1517,7 @@ async fn look(
     .await?;
     let mut requests = Vec::new();
     for (id, scope, subject, name, person, limit, asked_in, session, asked_at) in open {
-        let s = stand(conn, &scope, &subject, &asked_in).await?;
+        let s = stand(store, conn, &scope, &subject, &asked_in).await?;
         let name = if name.is_empty() && scope == PERSON {
             env.principal.username.clone()
         } else {
