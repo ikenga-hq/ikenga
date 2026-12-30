@@ -29,7 +29,7 @@ use dashmap::DashMap;
 use tower::util::ServiceExt;
 use tower_http::services::ServeFile;
 
-use crate::server::shared::page_inject::place_for_scripts;
+use crate::server::shared::page_inject::{made_for_ikenga, place_for_scripts};
 use crate::viewer_draft::{Draft, Drafts};
 use crate::viewer_guard::{self, MountScope, HTML_INJECT_MAX_BYTES};
 
@@ -60,7 +60,7 @@ const ARTIFACT_INJECT_MARKER: &str = "<!-- ikenga-artifact-bridge-injected -->";
 /// `@ikenga/tokens` design tokens, copied from `tokens/tokens.css` into
 /// `resources/ikenga-tokens.css` by the `tokens:copy` npm script (chained from
 /// `bun run dev` / `build`). Injected as an inline `<style>` into every served
-/// artifact so the shell palette's CSS custom properties resolve in-frame —
+/// page that was made for Ikenga ([`made_for_ikenga`]) so the shell palette's CSS custom properties resolve in-frame —
 /// the tokens key off `:root[data-mode='…']` / `[data-theme='…'][data-mode='…']`
 /// attributes, which the artifact bridge mirrors from the shell's `<html>`.
 /// Inline (not a `<link>`) so there's no extra fetch and no flash; `<style>`
@@ -428,8 +428,8 @@ fn over_inject_limit(resp: &Response) -> bool {
         .is_some_and(|len| len > HTML_INJECT_MAX_BYTES)
 }
 
-/// Inject the Ikenga artifact bridge (and the design-token stylesheet) into
-/// every `text/html` response so host-aware artifacts (per the artifact-studio
+/// Inject the Ikenga artifact bridge (and, for a page made for Ikenga, the
+/// design-token stylesheet) into every `text/html` response so host-aware artifacts (per the artifact-studio
 /// format defined in the 2026-05-14 Phase 0 plan) can detect they're inside
 /// the shell and swap their inline polyfill for the host-resolved runtime (data
 /// sources, secret resolution, structured logging). The injected block is, in
@@ -488,9 +488,13 @@ async fn inject_artifact_bridge(req: Request<Body>, next: Next) -> Response {
     // *synchronous* execution before the inline polyfill in <head> sees the
     // document, so plain `<script>` (no `type="module"`). The bundle is an
     // IIFE so it's safe to drop into a classic script tag.
-    let script = format!(
-        "{ARTIFACT_INJECT_MARKER}\n<style id=\"ikenga-tokens\">\n{IKENGA_TOKENS_CSS}\n</style>\n<script>\n{ARTIFACT_BRIDGE_JS}\n</script>\n"
-    );
+    let tokens = if made_for_ikenga(html) {
+        format!("<style id=\"ikenga-tokens\">\n{IKENGA_TOKENS_CSS}\n</style>\n")
+    } else {
+        String::new()
+    };
+    let script =
+        format!("{ARTIFACT_INJECT_MARKER}\n{tokens}<script>\n{ARTIFACT_BRIDGE_JS}\n</script>\n");
     let mut out = html.to_string();
     out.insert_str(place_for_scripts(html), &script);
     let new_bytes = out.into_bytes();
@@ -756,9 +760,21 @@ mod tests {
     async fn tokens_style_injected_into_html() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.html"), TINY_ARTIFACT).unwrap();
+        fs::write(dir.path().join("plain.html"), "<p>Hi</p>").unwrap();
 
         let token = "tok_t";
         let app = router_for(token, dir.path().to_path_buf());
+
+        // A page that isn't for Ikenga keeps its own looks.
+        let req = Request::builder()
+            .uri(format!("/__viewer/{token}/plain.html"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let body = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let html = std::str::from_utf8(&body).unwrap();
+        assert!(html.contains(ARTIFACT_INJECT_MARKER));
+        assert!(!html.contains("<style id=\"ikenga-tokens\""));
 
         let req = Request::builder()
             .method(Method::GET)

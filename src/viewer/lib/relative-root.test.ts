@@ -23,6 +23,21 @@ describe('pickViewerRoot', () => {
 		});
 	});
 
+	it('does the same with the ways Windows writes a path', () => {
+		const css = '<link href="../css/a.css">';
+		for (const [file, project, root] of [
+			['B:\\co\\site\\pages\\a.html', 'b:\\Co', 'B:/co/site'],
+			['B:/co\\site\\pages\\a.html', 'B:/co', 'B:/co/site'],
+			['\\\\?\\B:\\co\\pages\\a.html', 'B:\\co', 'B:/co'],
+			['\\\\srv\\share\\co\\pages\\a.html', '\\\\srv\\share\\co', '//srv/share/co'],
+		]) {
+			const boundary = projectRootOf(file, [project, 'C:\\other']);
+			expect(pickViewerRoot(file, css, boundary)).toEqual({ root, file: 'pages/a.html' });
+			const far = '<img src="../../../../../x.png">';
+			expect(pickViewerRoot(file, far, boundary).root.toLowerCase()).toBe(boundary?.toLowerCase());
+		}
+	});
+
 	it('never goes above the project root', () => {
 		const hostile =
 			'<img src="../../../../.ssh/id_rsa"><img src="../../../../../../../etc/passwd">';

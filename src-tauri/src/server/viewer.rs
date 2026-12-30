@@ -24,7 +24,7 @@ use dashmap::DashMap;
 use tower::util::ServiceExt;
 use tower_http::services::ServeFile;
 
-use super::shared::page_inject::place_for_scripts;
+use super::shared::page_inject::{made_for_ikenga, place_for_scripts};
 use super::shared::win_path::leads_away;
 use super::AppState;
 use crate::viewer_draft::{Draft, Drafts};
@@ -269,14 +269,19 @@ fn refuse_service_worker(headers: &HeaderMap) -> bool {
     super::static_files::is_service_worker_fetch(headers)
 }
 
-/// Inject the Ikenga artifact bridge and tokens stylesheet into HTML.
+/// Inject the Ikenga artifact bridge into HTML, and the tokens stylesheet if
+/// the page was made for Ikenga.
 fn inject_artifact_bridge(html: &str) -> String {
     if html.contains(ARTIFACT_INJECT_MARKER) {
         return html.to_string();
     }
-    let script = format!(
-        "{ARTIFACT_INJECT_MARKER}\n<style id=\"ikenga-tokens\">\n{IKENGA_TOKENS_CSS}\n</style>\n<script>\n{ARTIFACT_BRIDGE_JS}\n</script>\n"
-    );
+    let tokens = if made_for_ikenga(html) {
+        format!("<style id=\"ikenga-tokens\">\n{IKENGA_TOKENS_CSS}\n</style>\n")
+    } else {
+        String::new()
+    };
+    let script =
+        format!("{ARTIFACT_INJECT_MARKER}\n{tokens}<script>\n{ARTIFACT_BRIDGE_JS}\n</script>\n");
     let mut out = html.to_string();
     out.insert_str(place_for_scripts(html), &script);
     out
@@ -640,7 +645,10 @@ mod tests {
             "<!doctype html><html><head><title>Test</title></head><body><h1>Hi</h1></body></html>";
         let injected = inject_artifact_bridge(sample);
         assert!(injected.contains(ARTIFACT_INJECT_MARKER));
-        assert!(injected.contains("ikenga-tokens"));
+        let tokens = "<style id=\"ikenga-tokens\"";
+        assert!(!injected.contains(tokens), "it isn't for Ikenga");
+        let manifest = r#"<script type="application/json" id="ikenga-manifest">{}</script>"#;
+        assert!(inject_artifact_bridge(manifest).contains(tokens));
         assert!(injected.contains("window.__ikenga_host__"));
 
         let iyke = inject_iyke_bridge(&injected);
