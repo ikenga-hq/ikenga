@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::server::shared::spending::LIMIT_CODE;
+use crate::server::shared::spending::{LIMIT_CODE, NOT_COUNTED};
 
 /// One event as logged.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,6 +63,8 @@ pub struct Scan {
     pub last_end: Option<String>,
     /// The last thing that happened was that a spending limit held it.
     pub at_limit: bool,
+    /// The engines that were said to spend without being counted.
+    pub not_counted: HashSet<String>,
     /// The conversation was in a terminal: the `terminal_opened` event.
     pub terminal: Option<Value>,
     /// What the conversation has cost, whoever answered.
@@ -151,6 +153,9 @@ impl Scan {
                 self.at_limit = false;
             }
             Some("notice") if event["code"] == LIMIT_CODE => self.at_limit = true,
+            Some("notice") if event["code"] == NOT_COUNTED => {
+                self.not_counted.extend(text("engine"));
+            }
             Some("turn_ended") => {
                 self.open_turn = None;
                 self.last_end = text("reason");

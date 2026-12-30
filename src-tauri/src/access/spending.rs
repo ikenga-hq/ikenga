@@ -489,7 +489,8 @@ pub async fn handle(
                 run,
                 session,
                 agent,
-            } => reserve(store, who, from, run, session, agent.as_ref())
+                look_only,
+            } => reserve(store, who, from, run, session, agent.as_ref(), *look_only)
                 .await
                 .map(Some),
             Say::Release { run } => {
@@ -799,7 +800,9 @@ async fn warn_if_near(
     Ok(())
 }
 
-/// Whether a run may start, and with how much.
+/// Whether a run may start, and with how much. `look_only`: its engine can't
+/// be told how much, so nothing is set aside for it.
+#[allow(clippy::too_many_arguments)]
 async fn reserve(
     store: &AccessStore,
     who: &str,
@@ -807,6 +810,7 @@ async fn reserve(
     run: &str,
     session: &str,
     agent: Option<&shared::Agent>,
+    look_only: bool,
 ) -> Sql<Answer> {
     if !text_ok(run, 256) || !text_ok(session, 256) || !agent_ok(agent) {
         return Ok(Answer::Wait {
@@ -864,6 +868,9 @@ async fn reserve(
         // Something is left for a second one, while there is enough.
         let part = if left > DOLLAR { left / 2 } else { left };
         share = Some(share.map_or(part, |s| s.min(part)));
+    }
+    if look_only {
+        return Ok(Answer::Go { budget_usd: None });
     }
     rt.live().shares.insert(
         (who.to_string(), run.to_string()),

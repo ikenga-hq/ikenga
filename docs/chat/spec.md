@@ -334,7 +334,7 @@ It goes in front of the person's next message, never by itself: a switch starts 
 
 **Cost.** Each engine counts its own. `cost_usd` is the turn's, `cost_total_usd` the conversation's, whoever answered, and `cost_engine_usd` the engine's own where that differs.
 
-**Monthly limits.** The meter follows the engine's own total, so a switch counts nothing twice and drops nothing, and all of it is the same person's and agent's. A limit stops only an engine that takes a budget (`Driver::has_budget`), which today is Claude. What waits at Claude's limit goes to an engine without one, as other waiting messages do, and going back to Claude meets the limit again. Who pays is asked again after a switch.
+**Monthly limits.** The meter follows the engine's own total, so a switch counts nothing twice and drops nothing, and all of it is the same person's and agent's. At a limit no engine starts a turn, so a switch is no way around it. An engine that takes a budget (`Driver::has_budget`, today only Claude) is also told what is left, and a share is set aside for it. For any other one the host only looks whether the limit is reached (`Say::Reserve`, `look_only`), so a turn of its can end past it. Who pays is asked again after a switch: Claude and Codex say so themselves, and a plan of one's own is in no limit. Anything unclear counts as charged. When a turn's cost isn't known and a limit is set, the conversation says so once for each engine (`cost_not_counted`).
 
 **Who.** `dispatch`, like a prompt and a change of model. The view says which company gets the conversation, and what of it, before it goes to one that hasn't had it. That is the company the model's name stands for: an engine's own settings can send it elsewhere, so it says "normally".
 

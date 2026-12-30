@@ -145,8 +145,8 @@ pub(crate) trait Driver: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<String>, String>> {
         Box::pin(async { Ok(Vec::new()) })
     }
-    /// Whether it can be told what it may spend. Only such an engine is held
-    /// at a spending limit; the others are only warned about.
+    /// Whether it can be told what it may spend. Any other engine is only
+    /// held between turns: a turn of its can end past the limit.
     fn has_budget(&self) -> bool {
         false
     }

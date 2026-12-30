@@ -31,7 +31,7 @@ use crate::server::shared::acp_mode::{AcpSessionMode, MODE_AUTO, MODE_DEFAULT, M
 use crate::server::shared::chi_exec::{self, now_iso};
 use crate::server::shared::chi_runner;
 use crate::server::shared::spending::{
-    self, Agent, Allowance, Amount, Billing, Cost, LIMIT_CODE,
+    self, Agent, Allowance, Amount, Billing, Cost, LIMIT_CODE, NOT_COUNTED,
 };
 
 type Reply<T> = oneshot::Sender<Result<T, HostError>>;
@@ -293,6 +293,8 @@ struct Session {
     try_again: Option<Instant>,
     /// The last thing said about the limit, so it isn't said twice.
     limit_said: Option<String>,
+    /// The engines that were said to spend without being counted.
+    not_counted_said: HashSet<String>,
     /// A turn has finished in this conversation, so the engine has it.
     established: bool,
     /// Who else has had it. `current` and `established` are only for the
@@ -394,6 +396,7 @@ pub(super) async fn open(
         spending_moved: shared.spending.as_ref().map(|s| s.changes()),
         try_again: None,
         limit_said: None,
+        not_counted_said: HashSet::new(),
         established: false,
         engines: Engines::default(),
         before_model: None,
@@ -444,6 +447,7 @@ impl Session {
         self.row.log_epoch = Some(self.log.epoch().to_string());
         self.total_cost = scan.total_cost_usd;
         self.engine_cost = scan.engine_cost_usd;
+        self.not_counted_said = scan.not_counted;
         self.engines = scan.engines;
         self.established = if self.engines.kept.is_empty() {
             self.log.last_seq() > 0 && scan.open_turn.is_none()
@@ -1086,7 +1090,7 @@ impl Session {
         if let Some(e) = &error {
             event["error"] = json!(e);
         }
-        self.record_cost(&turn, end, total_cost, usage.as_ref());
+        let not_known = self.record_cost(&turn, end, total_cost, usage.as_ref());
         if let Some(total) = total_cost {
             // The engine counts up over the whole conversation, or over its
             // own part of one that had others.
@@ -1108,6 +1112,9 @@ impl Session {
             event["usage"] = u;
         }
         self.emit(event);
+        if not_known {
+            self.say_not_counted();
+        }
         if matches!(end, End::Done | End::Cancelled) {
             self.established = true;
         }
@@ -1293,19 +1300,24 @@ impl Session {
         agent: Option<Agent>,
     ) -> Result<Option<Allowance>, HostError> {
         let spending = self.shared.spending.clone();
-        let Some(spending) = spending.filter(|_| self.driver.has_budget()) else {
+        let Some(spending) = spending else {
             return Ok(None);
         };
         // A person's own sign-in is in no limit. Only asked if that matters.
         if self.billing.is_none() && spending.limited() != Some(false) {
             let ask = self.driver.billing(&self.shared.env, &self.row.cwd);
-            let billing = spending.who_pays(ask).await;
+            let billing = spending.who_pays(&self.row.engine_id, ask).await;
             self.billing = Some(billing).filter(|b| *b != Billing::Unknown);
         }
         if self.billing == Some(Billing::OwnSignIn) {
             return Ok(None);
         }
-        let allowed = spending.allow(turn, &self.row.id, agent).await;
+        // One that can't be told how much only has to find that something is
+        // left.
+        let look_only = !self.driver.has_budget();
+        let allowed = spending
+            .allow_as(turn, &self.row.id, agent, look_only)
+            .await;
         allowed
             .map(Some)
             .map_err(|message| HostError::new(LIMIT_CODE, message))
@@ -1334,7 +1346,7 @@ impl Session {
     async fn paid_by(&mut self, billing: Billing) {
         let before = self.billing.replace(billing);
         if let Some(spending) = &self.shared.spending {
-            spending.now_paid_by(billing);
+            spending.now_paid_by(&self.row.engine_id, billing);
         }
         if before == Some(billing) {
             return;
@@ -1364,9 +1376,39 @@ impl Session {
         self.end_turn(End::Failed, Some(stop), None, None).await;
     }
 
-    fn record_cost(&self, turn: &Turn, end: End, total: Option<f64>, usage: Option<&Value>) {
-        let Some(spending) = &self.shared.spending else {
+    /// Once for each engine: what it costs can't be counted, so a limit is
+    /// looser than it seems.
+    fn say_not_counted(&mut self) {
+        let limited = self.shared.spending.as_ref().and_then(|s| s.limited());
+        if limited != Some(true) || self.billing == Some(Billing::OwnSignIn) {
             return;
+        }
+        let engine = self.row.engine_id.clone();
+        if !self.not_counted_said.insert(engine.clone()) {
+            return;
+        }
+        let name = self.driver.name();
+        let mut said = notice(
+            NOT_COUNTED,
+            &format!(
+                "{name} doesn't say what this costs, so the spending limit doesn't count it. \
+                 Once the limit is reached, {name} waits for the owner too."
+            ),
+        );
+        said["engine"] = json!(engine);
+        self.emit(said);
+    }
+
+    /// `true`: it cost something, and nobody knows how much.
+    fn record_cost(
+        &self,
+        turn: &Turn,
+        end: End,
+        total: Option<f64>,
+        usage: Option<&Value>,
+    ) -> bool {
+        let Some(spending) = &self.shared.spending else {
+            return false;
         };
         let engine = &self.row.engine_id;
         let amount = match (total, &self.row.external_id) {
@@ -1385,8 +1427,9 @@ impl Session {
                 }
             }
             // Cut short: Claude's next total has it.
-            _ => return,
+            _ => return false,
         };
+        let not_known = matches!(amount, Amount::NotKnown { .. });
         spending.record(Cost {
             run: turn.id.clone(),
             session: self.row.id.clone(),
@@ -1398,6 +1441,7 @@ impl Session {
             seq: 0,
             amount,
         });
+        not_known
     }
 
     // ── the terminal ────────────────────────────────────────────────────
