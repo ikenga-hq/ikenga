@@ -517,6 +517,9 @@ pub(super) async fn for_access(
     let mut tx = begin(&mut conn).await?;
     let seat = whose.agent.as_ref().map(|a| a.id.as_str());
     let has = right(store, &mut tx, &whose.who, seat).await.map_err(bad)?;
+    if has.stopped {
+        return Ok(Asked::Not(why_not(&has, whose, None)));
+    }
     if has.level_in(ask.repo.as_deref()) >= Some(level) {
         let has = if whose.agent.is_some() { "has" } else { "have" };
         return Ok(Asked::Not(format!(

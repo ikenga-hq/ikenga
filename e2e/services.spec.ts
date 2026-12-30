@@ -218,6 +218,7 @@ async function boot(
 			service_request: WHOLE,
 			access_overview: ACCESS,
 			access_key_log: { rows: [], nextBefore: null, last: [] },
+			access_agents: { available: true, agents: [] },
 			...responses,
 		},
 	});
@@ -377,4 +378,181 @@ test('Access leads to it, and the page is whole in light and at phone width', as
 	await expect(card).toContainText('You, 2 other people and 1 agent can use it.');
 	expect(await sideways(page, '[data-setting="access-github"]')).toBeLessThanOrEqual(0);
 	await page.screenshot({ path: shotPath(testInfo, 'access-phone-light.png') });
+});
+
+// ─── one agent, and one service ─────────────────────────────────────────────
+
+const KNOWN = {
+	available: true,
+	agents: [
+		{
+			id: 'p-1/nightly',
+			name: '@nightly',
+			person_id: 'p-1',
+			person: 'Ada',
+			mine: true,
+			stopped: null,
+		},
+		{
+			id: 'p-2/scout',
+			name: '@scout',
+			person_id: 'p-2',
+			person: 'Tobi',
+			mine: false,
+			stopped: null,
+		},
+	],
+};
+const SCOUT_STOPPED = {
+	...KNOWN,
+	agents: [
+		KNOWN.agents[0],
+		{
+			...KNOWN.agents[1],
+			stopped: { at: NOW - 2 * MIN, by: 'Ada', by_me: true, can_allow: true },
+		},
+	],
+};
+const aiKey = (name: string, last4: string, use: object) => ({
+	name,
+	last4,
+	added_at: NOW - 3 * DAY,
+	tested_at: NOW - 5 * MIN,
+	use,
+	state: 'working',
+	state_at: NOW - 5 * MIN,
+});
+const own = { default: 'own', may_use_shared: true };
+const ONE = {
+	services: BUSY,
+	access_agents: KNOWN,
+	access_overview: {
+		...ACCESS,
+		keys: [...ACCESS.keys, { name: 'RESEND_API_KEY', reach: 'account', personId: 'p-2' }],
+		people: [
+			...ACCESS.people,
+			{ ...ACCESS.people[0], id: 'p-2', name: 'tobi', me: false, agents: [] },
+		],
+	},
+	ai_accounts: {
+		available: true,
+		can_manage: true,
+		providers: {
+			anthropic: { shared: aiKey('Studio key', '4kQ2', { kind: 'everyone' }), me: own },
+			openai: {
+				shared: aiKey('Codex key', '9aB1', {
+					kind: 'chosen',
+					people: ['p-3'],
+					agents: ['p-1/nightly'],
+				}),
+				me: own,
+			},
+			openrouter: { shared: null, me: own },
+		},
+		people: [],
+		agents: [],
+	},
+	spending_overview: {
+		month: '2026-12',
+		month_ends_at: NOW + 2 * DAY,
+		now: NOW,
+		can_manage: true,
+		me: 'p-1',
+		defaults: { person_usd: 80, agent_usd: 25 },
+		total_usd: 21.3,
+		people: [],
+		agents: [
+			{
+				id: 'p-2/scout',
+				name: '@scout',
+				person_id: 'p-2',
+				spent_usd: 21.3,
+				unpriced_runs: 2,
+				limit_usd: 25,
+				limit_source: 'default',
+				extra_usd: 0,
+				state: 'near',
+			},
+		],
+		providers: [],
+		own_sign_in_usd: 0,
+		requests: [],
+	},
+};
+
+async function go(page: Page, to: string) {
+	const box = page.getByRole('textbox', { name: 'Address' });
+	await box.fill(to);
+	await box.press('Enter');
+}
+
+test('one agent has a page of its own, where all its access is stopped at once', async ({
+	page,
+}, testInfo) => {
+	const { host, errors, sent } = await boot(page, {
+		...ONE,
+		access_agent_stop: SCOUT_STOPPED,
+		access_agent_allow: KNOWN,
+	});
+	await go(page, '/settings/access');
+	const list = page.locator('[data-setting="access-agents"]');
+	await list.scrollIntoViewIfNeeded();
+	await page.screenshot({ path: shotPath(testInfo, 'agents-list-dark.png') });
+	await list.getByRole('link', { name: 'Open @scout of Tobi' }).click();
+	const agent = page.locator('[data-agent="ready"]');
+	await expect(agent.getByRole('heading', { name: '@scout', level: 2 })).toBeVisible();
+	await expect(agent).toContainText('RESEND_API_KEY');
+	await expect(agent).toContainText('$21.30 of $25');
+	expect(await sideways(page, '[data-agent]')).toBeLessThanOrEqual(0);
+	await page.screenshot({ path: shotPath(testInfo, 'agent-dark.png') });
+	await agent.getByRole('button', { name: 'Stop all access' }).press('Enter');
+	const dialog = page.getByRole('dialog', { name: 'Stop all of @scout’s access?' });
+	await expect(dialog).toContainText('Only you can allow it again.');
+	await page.screenshot({ path: shotPath(testInfo, 'agent-stop-dark.png') });
+	host.respond('access_agents', SCOUT_STOPPED);
+	await dialog.getByRole('button', { name: 'Stop all access' }).click();
+	await expect(agent.getByText('All of @scout’s access is stopped', { exact: true })).toBeVisible();
+	await expect(dialog).toHaveCount(0);
+	expect(sent('access_agent_stop')).toEqual([{ id: 'p-2/scout' }]);
+	await page.screenshot({ path: shotPath(testInfo, 'agent-stopped-dark.png') });
+
+	host.respond('access_agents', KNOWN);
+	await agent.getByRole('button', { name: 'Allow it again' }).click();
+	await expect(agent.getByRole('button', { name: 'Stop all access' })).toBeVisible();
+	await agent.getByRole('link', { name: 'All of Access' }).click();
+	await expect(page.getByRole('grid', { name: 'Who can use what' })).toBeVisible();
+	expect(errors).toEqual([]);
+});
+
+test('an agent’s page fits a phone', async ({ page }, testInfo) => {
+	await boot(page, { ...ONE, access_agents: SCOUT_STOPPED }, 'light');
+	await go(page, '/settings/access?agent=p-2%2Fscout');
+	const agent = page.locator('[data-agent="ready"]');
+	await expect(agent).toContainText('RESEND_API_KEY');
+	await page.screenshot({ path: shotPath(testInfo, 'agent-light.png') });
+	await page.setViewportSize({ width: 390, height: 844 });
+	expect(await sideways(page, '[data-agent]')).toBeLessThanOrEqual(0);
+	await page.screenshot({ path: shotPath(testInfo, 'agent-phone.png') });
+	await page.locator('[data-setting="agent-spending"]').scrollIntoViewIfNeeded();
+	await page.screenshot({ path: shotPath(testInfo, 'agent-phone-lower.png') });
+});
+
+test('one service has a page of its own, with the key that is shared for it', async ({
+	page,
+}, testInfo) => {
+	const { errors } = await boot(page, ONE);
+	await go(page, '/settings/access');
+	await page.getByRole('link', { name: 'Open OpenAI' }).click();
+	const head = page.locator('[data-access-service="openai"]');
+	await expect(head.getByRole('heading', { name: 'OpenAI' })).toBeVisible();
+	await expect(page.locator('[data-setting="service-shared"]')).toContainText(
+		'Chosen for 1 person and 1 agent.'
+	);
+	await expect(page.locator('[data-setting="access-services"]')).toContainText('OPENAI_API_KEY');
+	await expect(page.getByText('RESEND_API_KEY')).toHaveCount(0);
+	await expect(page.locator('[data-setting="access-log"]')).toHaveCount(0);
+	await page.screenshot({ path: shotPath(testInfo, 'service-openai-dark.png') });
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.screenshot({ path: shotPath(testInfo, 'service-openai-phone.png') });
+	expect(errors).toEqual([]);
 });

@@ -18,6 +18,7 @@ use crate::server::shared::service_access::{GithubPass, ServiceRun};
 use crate::server::shared::session_host::codex;
 use crate::server::shared::spending::{
     self, claude_goes_elsewhere, Agent, Allowance, Amount, Billing, Cost, Spending, LIMIT_CODE,
+    STOPPED_CODE,
 };
 
 /// A persistent run with an amount to keep to: the detached runner builds its
@@ -74,6 +75,8 @@ impl Spent {
             Some(seat) => Some(seat),
             None => spending::agent_of(&env.db, run.run_id, run.engine, run.resumes).await,
         };
+        let may = spending.not_stopped(agent.as_ref()).await;
+        may.map_err(|why| format!("{STOPPED_CODE}: {why}"))?;
         let mut spent = Self {
             spending,
             turn: uuid::Uuid::new_v4().to_string(),

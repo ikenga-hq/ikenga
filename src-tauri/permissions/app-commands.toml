@@ -36,6 +36,9 @@ frontend from the trusted local viewer-server. Deliberately NOT granted to
 `pkg-*` webviews, which mount arbitrary third-party partner portals.
 """
 commands.allow = [
+  "access_agent_allow",
+  "access_agent_stop",
+  "access_agents",
   "access_audit_export",
   "access_audit_list",
   "access_audit_record_local",

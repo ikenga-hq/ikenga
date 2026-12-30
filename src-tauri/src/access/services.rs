@@ -29,6 +29,7 @@ use serde_json::{json, Value};
 use sqlx::{Connection, SqliteConnection};
 use tokio::sync::watch;
 
+use super::agents::{is_stopped, known};
 use super::ai_key::{Key, Vault};
 use super::audit::{AuditVia, Event};
 use super::devices::audit_err;
@@ -79,7 +80,7 @@ impl Default for Runtime {
 }
 
 impl Runtime {
-    fn bump(&self) {
+    pub(super) fn bump(&self) {
         self.changed.send_modify(|n| *n += 1);
     }
 
@@ -269,6 +270,8 @@ struct Right {
     person: Option<Grant>,
     /// The agent the run is, and what it was given itself.
     agent: Option<Option<Grant>>,
+    /// Everything the agent may do was stopped (`super::agents`).
+    stopped: bool,
 }
 
 impl Right {
@@ -376,14 +379,21 @@ async fn right(
     } else {
         grant_of(conn, PERSON, who).await?
     };
+    let mut stopped = false;
     let agent = match agent {
         None => None,
         Some(seat) => {
             let (scope, id) = subject(who, Some(seat));
-            Some(grant_of(conn, scope, &id).await?)
+            stopped = is_stopped(conn, &id).await?;
+            let grant = grant_of(conn, scope, &id).await?;
+            Some(grant.filter(|_| !stopped))
         }
     };
-    Ok(Right { person, agent })
+    Ok(Right {
+        person,
+        agent,
+        stopped,
+    })
 }
 
 /// Whether this kind of change was let go by from now on, in this project.
@@ -450,6 +460,9 @@ const HOW_TO_ASK: &str =
     "To ask for it, POST /ask to this address with {\"repo\": \"owner/name\", \"level\": \
      \"look\", \"ask\" or \"use\", \"reason\": \"…\"}. A person answers.";
 
+/// To a stopped agent. There is nothing for it to ask for.
+const ALLOW_AGAIN: &str = "A person can allow it again there.";
+
 fn speaker(whose: &For) -> String {
     match &whose.agent {
         Some(a) if !a.name.trim().is_empty() => plain(&a.name, 80),
@@ -460,6 +473,9 @@ fn speaker(whose: &For) -> String {
 
 fn why_not(right: &Right, whose: &For, repo: Option<&str>) -> String {
     let name = speaker(whose);
+    if right.stopped {
+        return format!("All of {name}'s access is stopped in Ikenga. {ALLOW_AGAIN}");
+    }
     let has = |g: &Option<Grant>| g.is_some();
     let person_may = right
         .person
@@ -761,13 +777,13 @@ impl Home {
     }
 }
 
-async fn acquire(
+pub(super) async fn acquire(
     store: &AccessStore,
 ) -> Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, AccessError> {
     store.pool().acquire().await.map_err(AccessError::internal)
 }
 
-async fn begin(
+pub(super) async fn begin(
     conn: &mut SqliteConnection,
 ) -> Result<sqlx::Transaction<'_, sqlx::Sqlite>, AccessError> {
     conn.begin_with("BEGIN IMMEDIATE")
@@ -776,7 +792,7 @@ async fn begin(
 }
 
 /// Write down what was done, and make everything in `tx` so.
-async fn commit(
+pub(super) async fn commit(
     store: &AccessStore,
     mut tx: sqlx::Transaction<'_, sqlx::Sqlite>,
     events: &[&Event],
@@ -949,6 +965,24 @@ fn subject_arg(args: &Value) -> Result<(&'static str, String, String), AccessErr
 fn level_arg(args: &Value) -> Result<Level, AccessError> {
     let level = args["level"].as_str().and_then(Level::parse);
     level.ok_or_else(|| invalid("`level` must be look, ask or use"))
+}
+
+/// Somebody else's name, to be shown. `None`: there is nothing to see in it.
+pub(super) fn shown(name: &str) -> Option<String> {
+    Some(plain(name, 80)).filter(|n| !n.is_empty())
+}
+
+pub(super) async fn agent_called(
+    store: &AccessStore,
+    conn: &mut SqliteConnection,
+    id: &str,
+) -> Sql<String> {
+    name_of(store, conn, AGENT, id).await
+}
+
+/// Nothing this agent runs goes on with a pass it has.
+pub(super) fn stop_agent(store: &AccessStore, who: &str, seat: &str) {
+    store.services().passes.end_where(|p| p.whose.is(who, seat));
 }
 
 /// What a subject is called now, or was when something was given to it.
@@ -1291,16 +1325,7 @@ async fn look(store: &AccessStore, ctx: &AccessCtx, can_manage: bool) -> Sql<Val
         )
         .fetch_all(&mut *conn)
         .await?;
-        // Those that have run or asked, which is all the server knows of them.
-        let known: Vec<String> = sqlx::query_scalar(
-            "SELECT agent_id FROM spending_runs WHERE agent_id <> '' \
-             UNION SELECT subject_id FROM service_grants WHERE scope = 'agent' \
-             UNION SELECT principal_id || '/' || agent_id FROM service_asks \
-               WHERE agent_id IS NOT NULL ORDER BY 1",
-        )
-        .fetch_all(&mut *conn)
-        .await?;
-        for id in known {
+        for id in known(conn).await? {
             let person = id.split('/').next().unwrap_or_default().to_string();
             if all.iter().any(|(p, _)| *p == person) {
                 let name = name_of(store, conn, AGENT, &id).await?;

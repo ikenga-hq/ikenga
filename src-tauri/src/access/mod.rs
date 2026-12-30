@@ -28,6 +28,7 @@
 //! and the public endpoint bodies), [`spake`] (SPAKE2, key confirmation)
 //! and [`fingerprint`] (the 4-word phrase).
 
+pub mod agents;
 pub mod ai_key;
 pub mod audit;
 pub mod caps;

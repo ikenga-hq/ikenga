@@ -199,6 +199,10 @@ pub async fn dispatch(
             super::spending::dispatch(env, ctx, cmd, args).await
         }
         "access_overview" => super::org::overview(env, ctx).await,
+        // The agents a server with accounts knows of, and stopping one.
+        "access_agents" | "access_agent_stop" | "access_agent_allow" => {
+            super::agents::dispatch(env, ctx, cmd, args).await
+        }
         // AI keys for everybody on a server with accounts.
         "ai_accounts" | "ai_key_test" | "ai_key_share" | "ai_key_change" | "ai_key_stop"
         | "ai_account_default" => super::ai_key::dispatch(env, ctx, cmd, args).await,

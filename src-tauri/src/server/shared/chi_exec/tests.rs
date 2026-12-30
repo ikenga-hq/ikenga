@@ -3039,3 +3039,39 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
     assert!(wait_for(|| async { row_status(&env.db, &run.run_id).await == "done" }).await);
     assert!(wait_for(|| async { status(url, pass, "/").await == 401 }).await);
 }
+
+/// An agent whose access is stopped starts nothing, and nothing is written
+/// down for it, until it is allowed again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_headless_run_of_a_stopped_agent_doesnt_start() {
+    use crate::access::services::tests::{mia, Server};
+    use crate::server::shared::spending;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let env = stub_env(&tmp.path().canonicalize().unwrap());
+    let server = Server::new().await;
+    let part = server.bos_part();
+    let start = || {
+        let run = spawn_run(
+            &env,
+            &NoInProcessEngines,
+            opts("claude-code", "hello", None),
+            "cli",
+        );
+        spending::IN_TEST.scope(part.clone(), spending::for_seat(mia().unwrap(), run))
+    };
+    server.stop_mia().await;
+    let refused = start().await.err().unwrap();
+    assert!(refused.starts_with("agent_stopped: "), "{refused}");
+    let pool = env.db.ensure_pool().await.unwrap();
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chi_cache")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+
+    server.allow_mia().await;
+    let run = start().await.unwrap();
+    assert!(wait_for(|| async { row_status(&env.db, &run.run_id).await == "done" }).await);
+}

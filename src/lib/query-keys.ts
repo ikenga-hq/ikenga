@@ -69,6 +69,7 @@ export const queryKeys = {
 	},
 	aiAccounts: ['ai-accounts'] as const,
 	services: ['services'] as const,
+	accessAgents: ['access-agents'] as const,
 	serviceRequest: (id: string) => ['services', 'request', id] as const,
 	secrets: {
 		all: ['secrets'] as const,

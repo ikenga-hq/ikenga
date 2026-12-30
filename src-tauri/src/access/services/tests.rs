@@ -11,6 +11,8 @@ use axum::extract::{Request, State as Of};
 use axum::response::Response;
 use futures_util::future::BoxFuture;
 
+mod agents;
+
 use super::*;
 use crate::access::caps::CapSet;
 use crate::access::ctx::{RequestMeta, Via};
@@ -154,7 +156,7 @@ pub(crate) struct Server {
     dir: tempfile::TempDir,
 }
 
-fn mia() -> Option<Agent> {
+pub(crate) fn mia() -> Option<Agent> {
     Some(Agent {
         id: "seat-1".into(),
         name: "Mia".into(),

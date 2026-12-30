@@ -119,6 +119,12 @@ pub const STEPS: &[Step] = &[
         name: "0012_more_shared_keys",
         body: Body::Sql(include_str!("0012_more_shared_keys.sql")),
     },
+    // Agents whose access was stopped (`access::agents`).
+    Step {
+        version: 13,
+        name: "0013_stopped_agents",
+        body: Body::Sql(include_str!("0013_stopped_agents.sql")),
+    },
 ];
 
 /// Every store has these in order. The ones after may arrive in any order:
@@ -543,6 +549,9 @@ mod tests {
          DROP TABLE ai_account_defaults; DROP TABLE ai_key_open; \
          DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version IN (7, 12)";
 
+    const UNDO_STOPPED: &str = "DROP TABLE stopped_agents; \
+         DELETE FROM _operator_migrations WHERE \"set\" = 'access' AND version = 13";
+
     /// Everything `0005_spending` creates, as a store from before it was.
     const UNDO_SPENDING: &str = "DROP TABLE spending_runs; DROP TABLE spending_meters; \
          DROP TABLE spending_limits; DROP TABLE spending_months; \
@@ -553,6 +562,10 @@ mod tests {
     async fn a_v4_store_reaches_the_latest_with_spending() {
         let mut conn = mem().await;
         migrate(&mut conn, &t0()).await.unwrap();
+        sqlx::raw_sql(UNDO_STOPPED)
+            .execute(&mut conn)
+            .await
+            .unwrap();
         sqlx::raw_sql(UNDO_LISTS).execute(&mut conn).await.unwrap();
         sqlx::raw_sql(UNDO_ENDED).execute(&mut conn).await.unwrap();
         sqlx::raw_sql(UNDO_SHARED_KEY)
@@ -583,6 +596,10 @@ mod tests {
         let mut conn = mem().await;
         migrate(&mut conn, &t0()).await.unwrap();
         // Roll the store back to how a v3 binary left it.
+        sqlx::raw_sql(UNDO_STOPPED)
+            .execute(&mut conn)
+            .await
+            .unwrap();
         sqlx::raw_sql(UNDO_LISTS).execute(&mut conn).await.unwrap();
         sqlx::raw_sql(UNDO_ENDED).execute(&mut conn).await.unwrap();
         sqlx::raw_sql(UNDO_SHARED_KEY)

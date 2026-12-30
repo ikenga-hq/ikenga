@@ -202,6 +202,9 @@ const KINDS: &[(&str, Category, bool)] = &[
     ("service.refused", Category::Access, false),
     ("service.asked", Category::Access, false),
     ("service.answered", Category::Access, false),
+    // All of an agent's access was stopped, or counts again.
+    ("agent.stopped", Category::Access, false),
+    ("agent.allowed", Category::Access, false),
 ];
 
 /// `kind` as the list's `'static` spelling, or `None` outside §6.5.

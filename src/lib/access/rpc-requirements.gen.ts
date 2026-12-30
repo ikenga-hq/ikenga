@@ -5,6 +5,9 @@ import type { ArmClass, Cap } from './caps.gen';
 type ArmRequirement = { caps: readonly Cap[]; class: ArmClass };
 
 export const RPC_REQUIREMENTS: Readonly<Record<string, ArmRequirement>> = {
+	access_agent_allow: { caps: [], class: 'access' },
+	access_agent_stop: { caps: [], class: 'access' },
+	access_agents: { caps: [], class: 'access' },
 	access_audit_export: { caps: [], class: 'access' },
 	access_audit_list: { caps: [], class: 'access' },
 	access_audit_record_local: { caps: [], class: 'access' },

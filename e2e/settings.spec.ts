@@ -204,6 +204,7 @@ const HOST: MockResponses = {
 	},
 	claude_permission_rules_read: rules(['Bash(bun test:*)']),
 	spending_overview: SPENDING,
+	access_agents: { available: false, agents: [] },
 	ai_accounts: {
 		available: false,
 		can_manage: false,
@@ -928,6 +929,7 @@ const ACCESS = {
 			{ name: 'nightly', projects: 1 },
 		],
 	},
+	access_agents: { available: false, agents: [] },
 	access_key_log: {
 		rows: [
 			keyEntry(9, 5, 'RESEND_API_KEY', {
@@ -1012,4 +1014,27 @@ test('access: at phone width it is a list by service, and nothing runs off the s
 	const panel = page.getByRole('dialog', { name: 'Payments and Stripe' });
 	await expect(panel).toContainText('No key is saved where Ikenga looks for it.');
 	await page.screenshot({ path: shotPath(testInfo, 'access-phone-panel.png') });
+});
+
+test('access: a service and an agent each have a page of their own', async ({ page }, testInfo) => {
+	const errors = await boot(page, ACCESS);
+	await open(page, '/settings/access');
+	await page.getByRole('link', { name: 'Open GitHub' }).click();
+	await expect(page.locator('[data-access-service="github"]')).toContainText('GitHub');
+	const grid = page.getByRole('grid', { name: 'Who can use what' });
+	await expect(grid.getByRole('button', { name: /^You, GitHub/ })).toBeVisible();
+	await expect(grid.getByRole('button', { name: /Resend/ })).toHaveCount(0);
+	await expect(page.getByText('RESEND_API_KEY')).toHaveCount(0);
+	await page.screenshot({ path: shotPath(testInfo, 'access-service-desktop.png') });
+	await page.getByRole('link', { name: 'All of Access' }).click();
+
+	const agents = setting(page, 'access-agents');
+	await agents.scrollIntoViewIfNeeded();
+	await page.screenshot({ path: shotPath(testInfo, 'access-agents-desktop.png') });
+	await agents.getByRole('link', { name: 'Open @nightly' }).click();
+	const agent = page.locator('[data-agent="ready"]');
+	await expect(agent).toContainText('It runs as you');
+	await expect(agent.getByRole('button', { name: 'Stop all access' })).toHaveCount(0);
+	await page.screenshot({ path: shotPath(testInfo, 'access-agent-desktop.png') });
+	expect(errors).toEqual([]);
 });

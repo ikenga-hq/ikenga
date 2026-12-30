@@ -3,13 +3,14 @@
 // sees their own part of it. It only shows.
 //
 // Nobody's own keys are on anyone else's page, and nothing here says that
-// somebody has some.
+// somebody has some. With a `service`, only what is about that one.
 
 import { Link } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import type { KeyLastUse, ServerAccess } from '@/lib/access/client';
+import { AgentsCard } from '@/shell/agents/card';
 import { Note } from '@/shell/people/parts';
 import { ago } from '@/shell/people/when';
 import { GithubCard } from '@/shell/services/card';
@@ -23,7 +24,7 @@ import {
 import { AccessGrid } from './access-grid';
 import { CAN_WORDS, type Names, packageCan } from './access-model';
 import { Key, PanelFrame, WhyPackage } from './access-panel';
-import { Accounts, KeyLog, useKeyLog } from './access-parts';
+import { Accounts, KeyLog, LogLink, useKeyLog } from './access-parts';
 import {
 	keysFor,
 	keysForEveryone,
@@ -37,6 +38,7 @@ import {
 	unreadable,
 	waitingForRestart,
 } from './access-server-model';
+import { OpenService, ServiceHead, SharedKeyCard } from './access-service';
 import { listNames } from './services-model';
 
 const NO_KEY = 'No key';
@@ -47,10 +49,13 @@ interface Opened {
 	from: HTMLElement;
 }
 
-export function ServerAccessPage({ facts }: { facts: ServerAccess }) {
+export function ServerAccessPage({ facts, service }: { facts: ServerAccess; service?: string }) {
 	const log = useKeyLog();
 	const last = log.data?.last ?? null;
-	const view = useMemo(() => serverView(facts, Date.now()), [facts]);
+	const view = useMemo(() => {
+		const all = serverView(facts, Date.now());
+		return service ? { ...all, services: all.services.filter((s) => s.id === service) } : all;
+	}, [facts, service]);
 	const names = useMemo<Names>(() => {
 		const packages = facts.people.find((p) => p.me)?.packages ?? [];
 		return {
@@ -64,6 +69,7 @@ export function ServerAccessPage({ facts }: { facts: ServerAccess }) {
 
 	return (
 		<SettingsBody>
+			{service && <ServiceHead service={service} />}
 			{waiting.length > 0 && (
 				<Note tone="info" title="Some keys changed on the server">
 					{waiting.length === 1 && waiting[0].me
@@ -71,11 +77,12 @@ export function ServerAccessPage({ facts }: { facts: ServerAccess }) {
 						: `${listNames(waiting.map((p) => (p.me ? 'You' : p.name)))} will have them when their Ikenga restarts. Until then it runs with the ones from before.`}
 				</Note>
 			)}
-			<GithubCard />
+			{service ? <SharedKeyCard service={service} /> : <GithubCard />}
 			<div data-setting="access-services" data-access={facts.view} className="flex flex-col gap-6">
-				<Services view={view} facts={facts} last={last} />
-				<Accounts here="on this server" />
+				<Services view={view} facts={facts} last={last} service={service} />
+				{!service && <Accounts here="on this server" />}
 			</div>
+			{!service && <AgentsCard />}
 			<SettingsCard
 				title="Who can use what"
 				anchor="access-grid"
@@ -92,16 +99,22 @@ export function ServerAccessPage({ facts }: { facts: ServerAccess }) {
 					/>
 				) : (
 					<SettingsEmpty title="Nothing to show yet">
-						Once a key is set on the server, or saved in your Secrets, it shows here.
+						{service
+							? 'No key of this is set on the server or saved in your Secrets.'
+							: 'Once a key is set on the server, or saved in your Secrets, it shows here.'}
 					</SettingsEmpty>
 				)}
 			</SettingsCard>
 			<Fine view={view} facts={facts} unread={unread.map((p) => (p.me ? 'you' : p.name))} />
-			<KeyLog
-				log={log}
-				names={names}
-				empty="When someone’s Ikenga starts with a key, or a key is set or taken away, it shows here."
-			/>
+			{service ? (
+				<LogLink />
+			) : (
+				<KeyLog
+					log={log}
+					names={names}
+					empty="When someone’s Ikenga starts with a key, or a key is set or taken away, it shows here."
+				/>
+			)}
 			{open && (
 				<PanelFrame
 					title={`${open.row.name} and ${open.service.name}`}
@@ -128,14 +141,16 @@ function Services({
 	view,
 	facts,
 	last,
+	service,
 }: {
 	view: ServerView;
 	facts: ServerAccess;
 	last: readonly KeyLastUse[] | null;
+	service?: string;
 }) {
 	return (
 		<SettingsCard
-			title="Services"
+			title={service ? 'Keys' : 'Services'}
 			desc="Whether each key still works isn’t checked."
 			aside={
 				<Button asChild variant="ghost" size="sm">
@@ -167,17 +182,20 @@ function Services({
 							</ul>
 						}
 					>
-						<div className="flex flex-col items-start gap-1 sm:items-end">
-							{s.keys.length > 0 ? (
-								<State tone="live">Saved</State>
-							) : (
-								<State tone="needs">Key missing</State>
-							)}
-							{given.length > 0 && (
-								<span className="text-xs text-muted-foreground">
-									Last given out {ago(Math.max(...given), Date.now())}
-								</span>
-							)}
+						<div className="flex items-center gap-3">
+							<div className="flex flex-col items-start gap-1 sm:items-end">
+								{s.keys.length > 0 ? (
+									<State tone="live">Saved</State>
+								) : (
+									<State tone="needs">Key missing</State>
+								)}
+								{given.length > 0 && (
+									<span className="text-xs text-muted-foreground">
+										Last given out {ago(Math.max(...given), Date.now())}
+									</span>
+								)}
+							</div>
+							{!service && <OpenService id={s.id} name={s.name} />}
 						</div>
 					</SettingsRow>
 				);
