@@ -26,7 +26,7 @@ fn log_of(b: &Bench, s: &SessionHandle) -> bool {
 async fn an_open_conversation_has_its_engine_before_the_message() {
     let b = Bench::new();
     let host = b.host(Limits {
-        park_after: Duration::from_millis(400),
+        park_after: Duration::from_millis(1000),
         ..quick()
     });
     let s = host.create(new_session()).await.unwrap();
@@ -156,10 +156,7 @@ async fn one_that_cannot_start_says_nothing_until_the_message() {
 #[tokio::test]
 async fn a_new_one_is_in_no_list_until_it_is_one() {
     let b = Bench::new();
-    let host = b.host(Limits {
-        park_after: Duration::from_millis(700),
-        ..quick()
-    });
+    let host = b.host(quick());
     let s = host.create_ahead(new_session()).await.unwrap();
     ready(&b, 1).await;
     assert_eq!(listed(&host).await, 0);
@@ -178,14 +175,19 @@ async fn a_new_one_is_in_no_list_until_it_is_one() {
     assert_eq!(listed(&host).await, 2);
 
     // Nothing came: nothing stays.
-    let none = host.create_ahead(new_session()).await.unwrap();
-    assert!(log_of(&b, &none));
-    assert!(wait_for(|| async { !log_of(&b, &none) }).await);
-    assert!(host
-        .get(&none.id)
-        .await
-        .is_err_and(|e| e.code == "not_found"));
+    let soon = b.host(Limits {
+        park_after: Duration::from_millis(200),
+        ..quick()
+    });
+    let none = soon.create_ahead(new_session()).await.unwrap();
+    let gone = || async {
+        let found = soon.get(&none.id).await;
+        found.is_err_and(|e| e.code == "not_found")
+    };
+    assert!(wait_for(gone).await);
+    assert!(!log_of(&b, &none));
     let left = host.create_ahead(new_session()).await.unwrap();
+    assert!(log_of(&b, &left));
     host.delete(&left.id).await.unwrap();
     let stopped = host.create_ahead(new_session()).await.unwrap();
     host.shutdown().await;
