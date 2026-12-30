@@ -65,6 +65,8 @@ export function EngineMenu({
 		blocked: string | null;
 		/** Nothing has been said, so nothing would be passed on. */
 		fresh: boolean;
+		/** Claude has it on the shared key. */
+		sharedKey?: boolean;
 	};
 	touch: boolean;
 	disabled: boolean;
@@ -173,7 +175,7 @@ export function EngineMenu({
 						blocked={
 							others.blocked ??
 							(engines.found
-								? whyNot(id, engines.found)
+								? whyNot(id, engines.found, others.sharedKey)
 								: engines.failed
 									? 'Couldn’t check whether it is here. Open this menu again.'
 									: null)

@@ -26,12 +26,18 @@ export const SIGN_IN: Record<string, string> = {
  *  (`GO_ALONG` in `session_host/session.rs`). */
 export const GOES_ALONG: readonly string[] = ['default', 'auto', 'plan'];
 
-/** Why an engine can't be used now, from what detection found, or `null`. */
-export function whyNot(engine: string, found: readonly DetectedAgent[]): string | null {
+/** Why an engine can't be used now, from what detection found, or `null`.
+ *  `sharedKey`: Claude has this conversation on the shared key, which needs no
+ *  sign-in of one's own. */
+export function whyNot(
+	engine: string,
+	found: readonly DetectedAgent[],
+	sharedKey = false
+): string | null {
 	const agent = found.find((a) => a.id === engine);
 	if (!agent) return 'Not installed on the computer that runs Ikenga.';
 	if (agent.unavailable) return agentUnavailableText(agent);
-	if (agent.authed === false) {
+	if (agent.authed === false && !(sharedKey && engine === 'claude-code')) {
 		return `Not signed in. Run ${SIGN_IN[engine]} in a terminal on the computer that runs Ikenga.`;
 	}
 	return null;

@@ -2791,3 +2791,57 @@ async fn an_ask_swept_with_no_audit_sink_is_closed_not_retried_forever() {
             .await;
     assert!(again.is_empty(), "{again:?}");
 }
+
+/// Which Claude a terminal gets is said beside its command, or is the
+/// person's default.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_terminal_is_started_on_the_account_that_was_asked_for() {
+    use crate::access::ai_key::tests::Server;
+    use crate::server::shared::spending;
+    use std::os::unix::fs::PermissionsExt;
+
+    let d = daemon().await;
+    let claude = d.data.join("claude");
+    let script = "#!/bin/sh\necho \"pass $ANTHROPIC_AUTH_TOKEN\" > \"$(dirname \"$0\")/$1\"\n";
+    std::fs::write(&claude, script).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let start = |name: &str, account: Value| {
+        let args = json!({
+            "cwd": "/", "cmd": [&claude, name], "rows": 24, "cols": 80, "account": account,
+        });
+        rpc(&d.router, "pty_spawn", args)
+    };
+    let on_the_key = |name: &'static str| {
+        let file = d.data.join(name);
+        async move {
+            for _ in 0..500 {
+                match std::fs::read_to_string(&file) {
+                    Ok(said) if said.ends_with('\n') => return said.starts_with("pass ikr_"),
+                    _ => tokio::time::sleep(Duration::from_millis(10)).await,
+                }
+            }
+            panic!("{name} never started");
+        }
+    };
+
+    // Where nobody else signs in, there is no key to share.
+    let res = start("alone", json!("shared")).await;
+    assert_eq!(res["ok"], false, "{res}");
+    assert!(res["error"].as_str().unwrap().starts_with("pty_spawn: "));
+    assert_eq!(start("today", Value::Null).await["ok"], true);
+    assert!(!on_the_key("today").await);
+
+    let server = Server::new().await;
+    server.share_with_everyone().await;
+    let part = server.bos_part();
+    let started = async {
+        assert_eq!(start("default", Value::Null).await["ok"], true);
+        assert_eq!(start("own", json!("own")).await["ok"], true);
+        assert_eq!(start("wrong", json!("mine")).await["ok"], false);
+    };
+    spending::IN_TEST.scope(part, started).await;
+    assert!(on_the_key("default").await);
+    assert!(!on_the_key("own").await);
+    assert!(!d.data.join("alone").exists() && !d.data.join("wrong").exists());
+}

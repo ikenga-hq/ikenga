@@ -624,8 +624,8 @@ function HowItWorks() {
 					Codex doesn’t say what it costs, so its use isn’t in these figures.
 				</li>
 				<li>
-					Terminals only get the warning. For a stop that covers everything, set a monthly limit at
-					your provider too.
+					Claude in a terminal stops too when it runs on a shared key. Other terminals only get the
+					warning. For a stop that covers everything, set a monthly limit at your provider too.
 				</li>
 			</ul>
 		</section>

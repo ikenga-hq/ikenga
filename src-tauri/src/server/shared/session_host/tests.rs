@@ -18,8 +18,9 @@ use crate::server::shared::notifications::routing::{self, Attribution};
 use crate::server::shared::notifications::Notification;
 
 /// A `claude` driven by words in the prompt. It works in the session's
-/// folder and leaves there `starts` (one line per process: pid and args) and
-/// `input` (every line it was sent).
+/// folder and leaves there `starts` (one line per process: pid and args),
+/// `account` (one per process: whose Claude it was told to use) and `input`
+/// (every line it was sent).
 ///
 /// * `hold` — starts answering, then waits for the file `gate`.
 /// * `slow` — starts answering, then waits to be interrupted.
@@ -51,6 +52,7 @@ pub(crate) fn stub_claude() -> PathBuf {
 const STUB_CLAUDE: &str = r#"#!/bin/sh
 sid="stub-$$"; prev=""
 for a in "$@"; do [ "$prev" = "--resume" ] && sid="$a"; prev="$a"; done
+printf '%s %s %s\n' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN" "$CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST" >> account
 case " $* " in *" --print "*) ;; *)
   if [ -e no-terminal ]; then echo "No conversation found"; exit 1; fi
   if [ -e stays ]; then trap '' HUP TERM; fi
@@ -246,6 +248,7 @@ fn new_session() -> NewSession {
         title: None,
         model: None,
         mode: None,
+        account: None,
     }
 }
 
@@ -2726,4 +2729,247 @@ async fn what_is_kept_of_an_engine_is_shown_to_nobody_and_forgotten_with_it() {
     host.delete(&s.id).await.unwrap();
     let note = b.root.join("chi-cache").join(store::DELETED);
     assert!(std::fs::read_to_string(note).unwrap().starts_with(&claude));
+}
+
+// ─── on the shared key ──────────────────────────────────────────────────────
+
+mod shared_key {
+    use super::*;
+    use crate::access::ai_key::tests::Server;
+    use crate::server::shared::ai_account::Account;
+    use crate::server::shared::spending::Spending;
+
+    async fn with_a_key(b: &Bench) -> (Server, Arc<Spending>, SessionHost) {
+        let server = Server::new().await;
+        server.share_with_everyone().await;
+        let part = server.bos_part();
+        let host = b.host(quick()).spending(Some(part.clone()));
+        (server, part, host)
+    }
+
+    fn account(s: &SessionHandle) -> Option<Account> {
+        s.status.borrow().session.account
+    }
+
+    /// What the last Claude that started was told: the address and the pass.
+    fn told(b: &Bench) -> Option<(String, String)> {
+        let line = b.lines("account").pop().unwrap();
+        let mut words = line.split(' ');
+        let (url, pass, managed) = (words.next()?, words.next()?, words.next()?);
+        if !pass.starts_with("ikr_") {
+            return None;
+        }
+        assert_eq!(managed, "1");
+        Some((url.to_string(), pass.to_string()))
+    }
+
+    /// Ask as that Claude would.
+    async fn ask((url, pass): &(String, String)) -> u16 {
+        let body = json!({ "model": "claude-opus-5-6", "max_tokens": 9, "messages": [] });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let sent = client
+            .post(format!("{url}/v1/messages"))
+            .bearer_auth(pass)
+            .body(body.to_string());
+        let answer = sent.send().await.unwrap();
+        let status = answer.status().as_u16();
+        answer.text().await.unwrap();
+        status
+    }
+
+    async fn over(told: &(String, String)) {
+        let ok = wait_for(|| async { ask(told).await == 403 }).await;
+        assert!(ok, "the pass outlived its run");
+    }
+
+    #[tokio::test]
+    async fn a_conversation_runs_through_the_server_and_is_counted_once() {
+        let b = Bench::new();
+        let (server, _part, host) = with_a_key(&b).await;
+        let s = host.create(new_session()).await.unwrap();
+        assert_eq!(account(&s), Some(Account::Shared), "the default");
+        assert_eq!(json!(s.status.borrow().session)["account"], "shared");
+        for id in ["c1", "c2"] {
+            assert_eq!(prompt(&s, id, "hi").await, Ok(PromptOutcome::Running));
+            reaches(&s, LiveState::Idle).await;
+        }
+        let starts = b.lines("starts");
+        assert_eq!(starts.len(), 1, "the pass is good for the next turn");
+        assert!(!starts[0].contains("--max-budget-usd"), "{starts:?}");
+        let told = told(&b).unwrap();
+        assert!(
+            !starts[0].contains(&told.1),
+            "others can see a command line"
+        );
+        // Claude said it cost 20 cents by now. The server saw nothing.
+        assert_eq!(ask(&told).await, 200);
+        let ok = wait_for(|| async { server.spent().await > 0.0 }).await;
+        assert!(ok);
+        assert_eq!(server.spent().await, 0.044);
+
+        let logged = json!(events(&s)).to_string();
+        assert!(!logged.contains(&told.1), "the pass isn't written down");
+        host.shutdown().await;
+        over(&told).await;
+    }
+
+    #[tokio::test]
+    async fn a_conversation_keeps_the_account_it_began_with() {
+        let b = Bench::new();
+        let (server, part, host) = with_a_key(&b).await;
+        let one = host.create(new_session()).await.unwrap();
+        let own = NewSession {
+            account: Some(Account::Own),
+            ..new_session()
+        };
+        let two = host.create(own).await.unwrap();
+        assert_eq!(account(&two), Some(Account::Own));
+        assert_eq!(prompt(&two, "c", "hi").await, Ok(PromptOutcome::Running));
+        reaches(&two, LiveState::Idle).await;
+        assert_eq!(told(&b), None, "nothing of the server's");
+        let (one_id, two_id) = (one.id.clone(), two.id.clone());
+        host.shutdown().await;
+        drop((one, two, host));
+
+        // Whatever the default is by now.
+        server.default_of_bo("own").await;
+        let host = b.host(quick()).spending(Some(part));
+        let one = host.get(&one_id).await.unwrap();
+        assert_eq!(prompt(&one, "c", "hi").await, Ok(PromptOutcome::Running));
+        reaches(&one, LiveState::Idle).await;
+        assert!(told(&b).is_some());
+        assert_eq!(
+            account(&host.get(&two_id).await.unwrap()),
+            Some(Account::Own)
+        );
+        let new = host.create(new_session()).await.unwrap();
+        assert_eq!(account(&new), Some(Account::Own));
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn when_the_key_changes_it_starts_again_and_when_it_is_gone_it_says_so() {
+        let b = Bench::new();
+        let (server, _part, host) = with_a_key(&b).await;
+        let s = host.create(new_session()).await.unwrap();
+        assert_eq!(prompt(&s, "c1", "hi").await, Ok(PromptOutcome::Running));
+        reaches(&s, LiveState::Idle).await;
+        let first = told(&b).unwrap();
+
+        server.share_with_everyone().await;
+        assert_eq!(ask(&first).await, 403);
+        assert_eq!(prompt(&s, "c2", "hi").await, Ok(PromptOutcome::Running));
+        reaches(&s, LiveState::Idle).await;
+        assert_eq!(b.lines("starts").len(), 2);
+        assert!(b.lines("starts")[1].contains("--resume"));
+        assert_eq!(ask(&told(&b).unwrap()).await, 200);
+
+        server.owner("ai_key_stop", json!({})).await;
+        let e = prompt(&s, "c3", "hi").await.unwrap_err();
+        assert_eq!(e.code, "shared_key");
+        assert!(
+            e.message.contains("No Claude key is shared"),
+            "{}",
+            e.message
+        );
+        assert_eq!(b.lines("starts").len(), 2, "not with another account");
+        let wanted = NewSession {
+            account: Some(Account::Shared),
+            ..new_session()
+        };
+        let e = host.create(wanted).await.err().unwrap();
+        assert_eq!(e.code, "shared_key");
+        host.shutdown().await;
+    }
+
+    /// The key is only for Claude. The conversation keeps its account for when
+    /// Claude goes on in it.
+    #[tokio::test]
+    async fn another_engine_that_goes_on_gets_nothing_of_the_key() {
+        let b = Bench::new();
+        let (_server, _part, host) = with_a_key(&b).await;
+        let host = with_second(host);
+        let s = host.create(new_session()).await.unwrap();
+        says(&s, "c1", "hi").await;
+        let first = told(&b).unwrap();
+
+        switch(&s, "codex").await;
+        says(&s, "c2", "And the heron").await;
+        assert_eq!(b.lines("starts").len(), 2);
+        assert_eq!(told(&b), None, "no pass for another engine");
+        over(&first).await;
+
+        switch(&s, "claude-code").await;
+        assert_eq!(account(&s), Some(Account::Shared));
+        says(&s, "c3", "And the otter").await;
+        assert_eq!(ask(&told(&b).unwrap()).await, 200);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn at_the_limit_a_message_waits_for_the_owner() {
+        let b = Bench::new();
+        let (server, _part, host) = with_a_key(&b).await;
+        server.limit("person", 0.04).await;
+        let s = host.create(new_session()).await.unwrap();
+        assert_eq!(prompt(&s, "c1", "hi").await, Ok(PromptOutcome::Running));
+        reaches(&s, LiveState::Idle).await;
+        let told = told(&b).unwrap();
+        assert_eq!(ask(&told).await, 200);
+        assert_eq!(ask(&told).await, 402);
+        assert_eq!(prompt(&s, "c2", "hi").await, Ok(PromptOutcome::Queued));
+        assert_eq!(s.status.borrow().held, Some("spending_limit"));
+        server.limit("person", 5.0).await;
+        let ok = wait_for(|| async { of_type(&events(&s), "turn_ended").len() == 2 }).await;
+        assert!(ok, "{:?}", s.status.borrow());
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn in_a_terminal_it_has_a_pass_of_its_own() {
+        let b = Bench::new();
+        let (_server, part, _) = with_a_key(&b).await;
+        let (host, _pty) = b.host_with_terminals();
+        let host = host.spending(Some(part));
+        let s = host.create(new_session()).await.unwrap();
+        assert_eq!(prompt(&s, "c1", "hi").await, Ok(PromptOutcome::Running));
+        reaches(&s, LiveState::Idle).await;
+        let here = told(&b).unwrap();
+        s.open_terminal(Actor::default(), 24, 80).await.unwrap();
+        let ok = wait_for(|| async { b.lines("terminals").len() == 1 }).await;
+        assert!(ok);
+        let there = told(&b).unwrap();
+        assert_ne!(here, there);
+        assert_eq!(ask(&there).await, 200);
+        over(&here).await;
+        s.take_back(true, Actor::default()).await.unwrap();
+        over(&there).await;
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn it_is_only_for_claude() {
+        let b = Bench::new();
+        let (_server, _part, host) = with_a_key(&b).await;
+        let codex = |account| NewSession {
+            engine_id: "codex".into(),
+            account,
+            ..new_session()
+        };
+        let e = host
+            .create(codex(Some(Account::Shared)))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(e.code, "shared_key");
+        assert_eq!(account(&host.create(codex(None)).await.unwrap()), None);
+        // Where nobody else signs in there is nothing to choose.
+        let alone = b.host(quick());
+        assert_eq!(account(&alone.create(new_session()).await.unwrap()), None);
+        let wanted = NewSession {
+            account: Some(Account::Shared),
+            ..new_session()
+        };
+        assert_eq!(alone.create(wanted).await.err().unwrap().code, "shared_key");
+    }
 }

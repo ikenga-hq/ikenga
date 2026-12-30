@@ -43,6 +43,7 @@
 //! | `hooks://event` | a daemon terminal's claude hooks, the inbox's subset only (`server::term_hooks`) | the desktop's `HookPayload`, minus `tool_output` |
 //! | `hooks://place` | a daemon terminal's claude session began or ended | the desktop's `SessionPlace`: its id and its record's path only |
 //! | `hooks://decision` | `term_hooks_decide`, or a held gate timing out as a deny | `{ requestId, decision }` |
+//! | `ai-accounts://changed` | the shared Claude key, or who may use it, changed (`server::spending_channel`) | `{}` |
 //! | `spending://changed` | an amount, a limit or a request changed (`server::spending_channel`) | `{}` |
 //! | `statusline://snapshot` | a daemon terminal's claude statusline (`server::term_hooks`) | the statusline JSON + `ikenga_terminal_id` |
 //!
@@ -97,10 +98,12 @@ pub enum Topic {
     AppLockChanged,
     /// An amount, a limit or a request changed (no payload).
     SpendingChanged,
+    /// The shared Claude key, or who may use it, changed (no payload).
+    AiAccountsChanged,
 }
 
 impl Topic {
-    pub const ALL: [Topic; 16] = [
+    pub const ALL: [Topic; 17] = [
         Topic::SettingsChanged,
         Topic::ProjectsActiveChanged,
         Topic::ProjectsListChanged,
@@ -117,6 +120,7 @@ impl Topic {
         Topic::StatuslineSnapshot,
         Topic::AppLockChanged,
         Topic::SpendingChanged,
+        Topic::AiAccountsChanged,
     ];
 
     /// The wire name — exactly the desktop's `app.emit` name.
@@ -138,6 +142,7 @@ impl Topic {
             Topic::StatuslineSnapshot => "statusline://snapshot",
             Topic::AppLockChanged => "app-lock://changed",
             Topic::SpendingChanged => super::shared::spending::CHANGED_EVENT,
+            Topic::AiAccountsChanged => super::shared::ai_account::CHANGED_EVENT,
         }
     }
 
@@ -169,9 +174,10 @@ impl Topic {
             // Only for what reads that record: the owner's own, never a share's.
             Topic::HooksPlace => "session_replay_page",
             Topic::AppLockChanged => "app_lock_unlock",
-            // `spending_overview` needs no capability, and a socket without
-            // any gets nothing. A terminal's costs are behind this one.
-            Topic::SpendingChanged => "term_hooks_statusline_snapshot",
+            // `spending_overview` and `ai_accounts` need no capability, and a
+            // socket without any gets nothing. A terminal's costs are behind
+            // this one.
+            Topic::SpendingChanged | Topic::AiAccountsChanged => "term_hooks_statusline_snapshot",
         }
     }
 

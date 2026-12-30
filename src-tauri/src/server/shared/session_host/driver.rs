@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 use super::files::Attachment;
 use super::terminal::Procs;
 use crate::server::shared::acp_mode::AcpSessionMode;
+use crate::server::shared::ai_account::Gateway;
 use crate::server::shared::chi_exec::ChiEnv;
 use crate::server::shared::spending::Billing;
 
@@ -44,6 +45,8 @@ pub struct StartSpec {
     /// What the process may spend before it has to stop. Only for an engine
     /// that [`Driver::has_budget`].
     pub max_budget_usd: Option<f64>,
+    /// For Claude on the shared key.
+    pub gateway: Option<Gateway>,
 }
 
 /// The engine's own screen, continuing a conversation.

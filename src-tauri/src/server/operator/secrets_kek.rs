@@ -82,7 +82,8 @@ impl std::fmt::Display for KekLost {
 
 impl std::error::Error for KekLost {}
 
-/// Every `principals/<id>/data/secrets/envelope.json` under `root`, as root.
+/// Every `principals/<id>/data/secrets/envelope.json` under `root`, as root,
+/// and the server's own store for a shared AI key (`super::shared_key`).
 ///
 /// Walked fd-relative ([`super::safe_fs`]) without following a symlink at
 /// any level: the trees below `principals/<id>/` are the principals'. A
@@ -90,10 +91,18 @@ impl std::error::Error for KekLost {}
 /// skipped; any other error (`EACCES`, `EIO`) is returned, so the caller
 /// fails closed rather than minting over a store it could not see.
 pub fn existing_stores(root: &OperatorRoot) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let shared = root
+        .operator_dir()
+        .join(super::shared_key::DIR)
+        .join("secrets/envelope.json");
+    if shared.try_exists()? {
+        found.push(shared);
+    }
     let principals = root.principals_dir();
     let canonical = match fs::canonicalize(&principals) {
         Ok(p) => p,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(found),
         Err(e) => return Err(e),
     };
     let dir = Dir::open_no_symlinks(&canonical)?;
@@ -101,7 +110,6 @@ pub fn existing_stores(root: &OperatorRoot) -> io::Result<Vec<PathBuf>> {
         e.kind() == io::ErrorKind::NotFound
             || matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
     };
-    let mut found = Vec::new();
     for id in dir.entries()? {
         let mut cur = match dir.open_dir(&id) {
             Ok(d) => d,

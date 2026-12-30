@@ -46,10 +46,10 @@ const NOTICES_KEPT: i64 = 50;
 /// of its own.
 const LISTED_FOR_MS: i64 = 92 * 24 * 60 * 60 * 1000;
 
-const PERSON: &str = "person";
-const AGENT: &str = "agent";
+pub(super) const PERSON: &str = "person";
+pub(super) const AGENT: &str = "agent";
 
-type Sql<T> = Result<T, sqlx::Error>;
+pub(super) type Sql<T> = Result<T, sqlx::Error>;
 
 /// Where a person's notifications are kept. The desktop app and its daemon
 /// each have their own.
@@ -71,7 +71,9 @@ impl Reader {
 // ─── in memory ──────────────────────────────────────────────────────────────
 
 struct Share {
-    from: String,
+    /// `None`: a request on the shared key, which ends by itself whatever
+    /// becomes of the process that sent it.
+    from: Option<String>,
     agent: Option<String>,
     /// `None`: no limit applied when it started.
     amount: Option<i64>,
@@ -80,6 +82,8 @@ struct Share {
 struct Seen {
     at: Instant,
     told: u64,
+    /// The same for the shared key ([`super::ai_key`]).
+    told_accounts: u64,
 }
 
 #[derive(Default)]
@@ -128,7 +132,8 @@ impl Runtime {
             let mut live = self.live();
             live.seen.remove(&(who.to_string(), from.to_string()));
             let before = live.shares.len();
-            live.shares.retain(|(w, _), s| w != who || s.from != from);
+            live.shares
+                .retain(|(w, _), s| w != who || s.from.as_deref() != Some(from));
             live.shares.len() != before
         };
         if freed {
@@ -136,7 +141,7 @@ impl Runtime {
         }
     }
 
-    fn heard(&self, who: &str, from: &str) {
+    fn heard(&self, who: &str, from: &str, accounts: u64) {
         let mut live = self.live();
         let version = *self.changed.borrow();
         live.seen
@@ -145,10 +150,14 @@ impl Runtime {
             .or_insert(Seen {
                 at: Instant::now(),
                 told: version,
+                told_accounts: accounts,
             });
         live.seen.retain(|_, s| s.at.elapsed() < QUIET);
         let Live { shares, seen } = &mut *live;
-        shares.retain(|(w, _), s| seen.contains_key(&(w.clone(), s.from.clone())));
+        shares.retain(|(w, _), s| match &s.from {
+            Some(from) => seen.contains_key(&(w.clone(), from.clone())),
+            None => true,
+        });
     }
 
     /// Whether anything changed since `from` was last told.
@@ -162,6 +171,12 @@ impl Runtime {
             Some(s) => std::mem::replace(&mut s.told, version) != version,
             None => false,
         }
+    }
+
+    fn accounts_news(&self, who: &str, from: &str, version: u64) -> bool {
+        let mut live = self.live();
+        let seen = live.seen.get_mut(&(who.to_string(), from.to_string()));
+        seen.is_some_and(|s| std::mem::replace(&mut s.told_accounts, version) != version)
     }
 
     /// What other runs of this person, or of this agent, have set aside.
@@ -214,7 +229,7 @@ fn bounds(month: &str) -> Option<(i64, i64)> {
     Some((start(y, m)?, start(next.0, next.1)?))
 }
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
@@ -346,7 +361,7 @@ async fn owners(store: &AccessStore, conn: &mut SqliteConnection) -> Sql<Vec<Str
 }
 
 /// `None` where there is only one person.
-async fn username(
+pub(super) async fn username(
     store: &AccessStore,
     conn: &mut SqliteConnection,
     who: &str,
@@ -360,7 +375,7 @@ async fn username(
         .await
 }
 
-async fn agent_name(conn: &mut SqliteConnection, agent: &str) -> Sql<Option<String>> {
+pub(super) async fn agent_name(conn: &mut SqliteConnection, agent: &str) -> Sql<Option<String>> {
     sqlx::query_scalar(
         "SELECT agent_name FROM spending_runs WHERE agent_id = ? AND agent_name IS NOT NULL \
          ORDER BY at_ms DESC LIMIT 1",
@@ -449,11 +464,11 @@ fn subject_name(scope: &str, who: &str, name: &str, reader: &str) -> String {
 
 // ─── what the engines say ───────────────────────────────────────────────────
 
-fn text_ok(s: &str, max: usize) -> bool {
+pub(super) fn text_ok(s: &str, max: usize) -> bool {
     !s.is_empty() && s.len() <= max && !s.chars().any(char::is_control)
 }
 
-fn agent_ok(agent: Option<&shared::Agent>) -> bool {
+pub(super) fn agent_ok(agent: Option<&shared::Agent>) -> bool {
     agent.is_none_or(|a| text_ok(&a.id, 128) && a.name.len() <= 512)
 }
 
@@ -475,7 +490,7 @@ pub async fn handle(
         return Err(AccessError::new(Code::InvalidRequest, "`from` is required"));
     }
     let _one = rt.one.lock().await;
-    rt.heard(who, from);
+    rt.heard(who, from, store.ai_key().version());
     let mut out = Outcome::default();
     for m in &batch.messages {
         let answer = match &m.say {
@@ -498,6 +513,27 @@ pub async fn handle(
                 if share.is_some_and(|s| s.amount.is_some()) {
                     rt.bump();
                 }
+                Ok(None)
+            }
+            Say::Account {
+                run,
+                session,
+                agent,
+                account,
+                need,
+            } => {
+                let f = For {
+                    who: who.to_string(),
+                    run: run.clone(),
+                    session: session.clone(),
+                    agent: agent.clone(),
+                };
+                super::ai_key::account(store, from, f, *account, *need)
+                    .await
+                    .map(Some)
+            }
+            Say::AccountOver { run } => {
+                store.ai_key().run_over(who, run);
                 Ok(None)
             }
         };
@@ -540,6 +576,7 @@ pub async fn handle(
         Err(e) => tracing::warn!("spending: {e}"),
     }
     out.changed = rt.news(who, from);
+    out.accounts_changed = rt.accounts_news(who, from, store.ai_key().version());
     Ok(out)
 }
 
@@ -621,7 +658,8 @@ async fn cost(store: &AccessStore, who: &str, c: &Cost) -> Sql<bool> {
                 Moved::By(0) => {
                     tx.commit().await?;
                     if settled > 0 {
-                        warn_if_near(store, &mut conn, who, c, agent.as_deref(), &month).await?;
+                        warn_if_near(store, &mut conn, who, c.agent.as_ref(), c.billing, &month)
+                            .await?;
                     }
                     return Ok(settled > 0);
                 }
@@ -658,7 +696,7 @@ async fn cost(store: &AccessStore, who: &str, c: &Cost) -> Sql<bool> {
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    warn_if_near(store, &mut conn, who, c, agent.as_deref(), &month).await?;
+    warn_if_near(store, &mut conn, who, c.agent.as_ref(), c.billing, &month).await?;
     Ok(true)
 }
 
@@ -729,14 +767,15 @@ async fn warn_if_near(
     store: &AccessStore,
     conn: &mut SqliteConnection,
     who: &str,
-    c: &Cost,
-    agent: Option<&str>,
+    agent: Option<&shared::Agent>,
+    billing: Billing,
     month: &str,
 ) -> Sql<()> {
-    if c.billing == Billing::OwnSignIn || month != month_of(now_ms()) {
+    if billing == Billing::OwnSignIn || month != month_of(now_ms()) {
         return Ok(());
     }
-    for (scope, subject) in [(PERSON, Some(who)), (AGENT, agent)] {
+    let agent_id = agent_subject(who, agent);
+    for (scope, subject) in [(PERSON, Some(who)), (AGENT, agent_id.as_deref())] {
         let Some(subject) = subject else { continue };
         let s = stand(store, conn, scope, subject, month).await?;
         let (Some(allowed), "near" | "reached") = (s.allowed(), s.state()) else {
@@ -762,7 +801,7 @@ async fn warn_if_near(
         if !first {
             continue;
         }
-        let name = match (&c.agent, scope) {
+        let name = match (agent, scope) {
             (Some(a), AGENT) => a.name.clone(),
             _ => username(store, &mut tx, who).await?.unwrap_or_default(),
         };
@@ -800,8 +839,77 @@ async fn warn_if_near(
     Ok(())
 }
 
-/// Whether a run may start, and with how much. `look_only`: its engine can't
-/// be told how much, so nothing is set aside for it.
+/// What a limit leaves for one more run.
+enum Room {
+    /// For the person and for the agent, as far as each has a limit.
+    Left(Vec<i64>),
+    Reached {
+        /// Whose limit, and how much it is.
+        is: String,
+        /// `false`: the owner has said that it stays.
+        asked: bool,
+    },
+    /// The rest is set aside for what is running.
+    Busy,
+    /// Their access to the server has ended. Nobody is asked for more: there is
+    /// no limit to raise.
+    Ended,
+}
+
+const ENDED_SAYS: &str = "Access to this server has ended for this account, so nothing can be \
+                          spent for it.";
+
+async fn room(
+    store: &AccessStore,
+    conn: &mut SqliteConnection,
+    who: &str,
+    run: &str,
+    session: &str,
+    agent: Option<&shared::Agent>,
+) -> Sql<Room> {
+    let month = month_of(now_ms());
+    let subject = agent_subject(who, agent);
+    if is_off(store, conn, who).await? {
+        return Ok(Room::Ended);
+    }
+    let mut lefts = Vec::new();
+    for (scope, id) in [(PERSON, Some(who)), (AGENT, subject.as_deref())] {
+        let Some(id) = id else { continue };
+        let s = stand(store, conn, scope, id, &month).await?;
+        let (Some(allowed), Some(limit)) = (s.allowed(), s.limit) else {
+            continue;
+        };
+        let name = agent.map(|a| a.name.as_str()).unwrap_or_default();
+        if s.state() == "reached" {
+            let asked = ask(
+                store, conn, who, scope, id, name, &month, allowed, limit, s.spent, session,
+            )
+            .await?;
+            let is = if scope == AGENT {
+                format!("{name} has reached its spending limit")
+            } else {
+                "You've reached the spending limit".to_string()
+            };
+            return Ok(Room::Reached {
+                is: format!("{is} for this month ({}).", dollars(allowed)),
+                asked,
+            });
+        }
+        let others = store
+            .spending()
+            .set_aside(who, run, (scope == AGENT).then_some(id));
+        let left = allowed - s.spent - others;
+        if left < CENT {
+            return Ok(Room::Busy);
+        }
+        lefts.push(left);
+    }
+    Ok(Room::Left(lefts))
+}
+
+/// Whether a run may start, and with how much. `look_only`: nothing is set
+/// aside for it, as its engine can't be told how much, or each of its requests
+/// is counted by itself.
 #[allow(clippy::too_many_arguments)]
 async fn reserve(
     store: &AccessStore,
@@ -817,66 +925,44 @@ async fn reserve(
             message: "Ikenga couldn't check the spending limit for this.".into(),
         });
     }
-    let rt = store.spending();
-    let month = month_of(now_ms());
-    let subject = agent_subject(who, agent);
     let mut conn = store.pool().acquire().await?;
-    if is_off(store, &mut conn, who).await? {
-        // Nobody is asked for more: there is no limit to raise.
-        return Ok(Answer::Wait {
-            message: "Access to this server has ended for this account, so nothing can be \
-                      spent for it."
-                .into(),
-        });
-    }
-    let mut share: Option<i64> = None;
-    for (scope, id) in [(PERSON, Some(who)), (AGENT, subject.as_deref())] {
-        let Some(id) = id else { continue };
-        let s = stand(store, &mut conn, scope, id, &month).await?;
-        let (Some(allowed), Some(limit)) = (s.allowed(), s.limit) else {
-            continue;
-        };
-        let name = agent.map(|a| a.name.as_str()).unwrap_or_default();
-        if s.state() == "reached" {
-            let asked = ask(
-                store, &mut conn, who, scope, id, name, &month, allowed, limit, s.spent, session,
-            )
-            .await?;
-            let is = if scope == AGENT {
-                format!("{name} has reached its spending limit")
-            } else {
-                "You've reached the spending limit".to_string()
-            };
+    let share = match room(store, &mut conn, who, run, session, agent).await? {
+        Room::Reached { is, asked } => {
             let next = if asked {
                 "The owner has been asked for more. This waits until they answer."
             } else {
                 "The owner is keeping the limit. This waits until next month or until more is allowed."
             };
             return Ok(Answer::Wait {
-                message: format!("{is} for this month ({}). {next}", dollars(allowed)),
+                message: format!("{is} {next}"),
             });
         }
-        let others = rt.set_aside(who, run, (scope == AGENT).then_some(id));
-        let left = allowed - s.spent - others;
-        if left < CENT {
+        Room::Busy => {
             return Ok(Answer::Wait {
                 message: "What is left of the spending limit is set aside for turns that are \
                           still running. This starts when one of them ends."
                     .into(),
             });
         }
+        Room::Ended => {
+            return Ok(Answer::Wait {
+                message: ENDED_SAYS.into(),
+            });
+        }
         // Something is left for a second one, while there is enough.
-        let part = if left > DOLLAR { left / 2 } else { left };
-        share = Some(share.map_or(part, |s| s.min(part)));
-    }
+        Room::Left(lefts) => lefts
+            .into_iter()
+            .map(|left| if left > DOLLAR { left / 2 } else { left })
+            .min(),
+    };
     if look_only {
         return Ok(Answer::Go { budget_usd: None });
     }
-    rt.live().shares.insert(
+    store.spending().live().shares.insert(
         (who.to_string(), run.to_string()),
         Share {
-            from: from.to_string(),
-            agent: subject,
+            from: Some(from.to_string()),
+            agent: agent_subject(who, agent),
             amount: share,
         },
     );
@@ -884,6 +970,198 @@ async fn reserve(
         // An engine looks after it has spent, so it is told to stop earlier.
         budget_usd: share.map(|s| usd(s / 10 * 9)),
     })
+}
+
+// ─── requests on the shared key ─────────────────────────────────────────────
+
+/// Whose a request on the shared key is (`access::ai_key`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct For {
+    pub who: String,
+    pub run: String,
+    pub session: String,
+    pub agent: Option<shared::Agent>,
+}
+
+/// Whether a request may be sent.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum May {
+    /// It has this name until [`after_request`].
+    Go(String),
+    /// The limit is reached. Asking again doesn't help until a person has
+    /// answered.
+    Reached(String),
+    /// Once another one has ended.
+    Later(String),
+}
+
+/// Before a request is sent. `most`: what it can cost, which is set aside
+/// until it is known. One that costs more than what is left still goes, so a
+/// limit is passed by the answers that were already running, and no more.
+pub(super) async fn before_request(store: &AccessStore, f: &For, most: i64) -> Sql<May> {
+    let rt = store.spending().clone();
+    let _one = rt.one.lock().await;
+    let mut conn = store.pool().acquire().await?;
+    let lefts = match room(store, &mut conn, &f.who, "", &f.session, f.agent.as_ref()).await? {
+        Room::Left(lefts) => lefts,
+        Room::Reached { is, asked } => {
+            let next = if asked {
+                "The owner has been asked for more. Try again once they have answered."
+            } else {
+                "The owner is keeping the limit until next month."
+            };
+            return Ok(May::Reached(format!("{is} {next}")));
+        }
+        Room::Ended => return Ok(May::Reached(ENDED_SAYS.into())),
+        Room::Busy => {
+            return Ok(May::Later(
+                "What is left of the spending limit is set aside for answers that are still \
+                 being written."
+                    .into(),
+            ));
+        }
+    };
+    let id = format!("request:{}", uuid::Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO ai_key_open (request_id, principal_id, run_id, session_id, agent_id, \
+           agent_name, amount, at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&f.who)
+    .bind(&f.run)
+    .bind(&f.session)
+    .bind(f.agent.as_ref().map(|a| a.id.as_str()))
+    .bind(f.agent.as_ref().map(|a| a.name.as_str()))
+    .bind(most.max(0))
+    .bind(now_ms())
+    .execute(&mut *conn)
+    .await?;
+    rt.live().shares.insert(
+        (f.who.clone(), id.clone()),
+        Share {
+            from: None,
+            agent: agent_subject(&f.who, f.agent.as_ref()),
+            amount: lefts.into_iter().min().map(|left| left.min(most)),
+        },
+    );
+    Ok(May::Go(id))
+}
+
+/// What a request cost, once it is over. `mark`: what there is to say about
+/// the figure, kept beside it.
+pub(super) async fn after_request(
+    store: &AccessStore,
+    id: &str,
+    f: &For,
+    amount: i64,
+    mark: Option<&Value>,
+) -> Sql<()> {
+    let rt = store.spending().clone();
+    let _one = rt.one.lock().await;
+    let done = settle(store, id, f, amount, mark).await;
+    // Also when it couldn't be written: then it is counted from what was kept
+    // before it went, at the next start.
+    rt.live().shares.remove(&(f.who.clone(), id.to_string()));
+    rt.bump();
+    done
+}
+
+async fn settle(
+    store: &AccessStore,
+    id: &str,
+    f: &For,
+    amount: i64,
+    mark: Option<&Value>,
+) -> Sql<()> {
+    let now = now_ms();
+    let month = month_of(now);
+    let mut conn = store.pool().acquire().await?;
+    let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+    let open = sqlx::query("DELETE FROM ai_key_open WHERE request_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if open == 0 || amount <= 0 {
+        return tx.commit().await;
+    }
+    sqlx::query(
+        "INSERT INTO spending_runs (principal_id, run_id, month, billing, agent_id, agent_name, \
+           engine, provider, session_id, amount, basis, usage, at_ms) \
+         VALUES (?, ?, ?, 'key', ?, ?, 'claude-code', 'anthropic', ?, ?, 'worked_out', ?, ?) \
+         ON CONFLICT (principal_id, run_id, month, billing, agent_id) DO UPDATE SET \
+           amount = COALESCE(amount, 0) + excluded.amount, \
+           basis = COALESCE(basis, excluded.basis), \
+           usage = CASE WHEN excluded.usage IS NULL THEN usage \
+             ELSE json_patch(COALESCE(usage, '{}'), excluded.usage) END, \
+           agent_name = COALESCE(excluded.agent_name, agent_name), \
+           at_ms = MAX(at_ms, excluded.at_ms)",
+    )
+    .bind(&f.who)
+    // Never a name that the person's own part of the server gives a run.
+    .bind(format!("shared-key:{}", f.run))
+    .bind(&month)
+    .bind(agent_subject(&f.who, f.agent.as_ref()).unwrap_or_default())
+    .bind(f.agent.as_ref().map(|a| a.name.as_str()))
+    .bind(&f.session)
+    .bind(amount)
+    .bind(mark.map(Value::to_string))
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    warn_if_near(
+        store,
+        &mut conn,
+        &f.who,
+        f.agent.as_ref(),
+        Billing::Key,
+        &month,
+    )
+    .await
+}
+
+/// Requests that were cut off with the server. What they cost will never be
+/// known, so they count for the most they could have.
+pub(super) async fn count_cut_off(store: &AccessStore) -> Sql<()> {
+    type Row = (
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        i64,
+    );
+    let open: Vec<Row> = sqlx::query_as(
+        "SELECT request_id, principal_id, run_id, session_id, agent_id, agent_name, amount \
+         FROM ai_key_open",
+    )
+    .fetch_all(store.pool())
+    .await?;
+    for (id, who, run, session, agent, name, amount) in open {
+        let f = For {
+            who,
+            run,
+            session,
+            agent: agent.map(|id| shared::Agent {
+                id,
+                name: name.unwrap_or_default(),
+            }),
+        };
+        after_request(store, &id, &f, amount, Some(&json!({ "estimated": true }))).await?;
+    }
+    Ok(())
+}
+
+/// Whether there is a default limit, for people or for agents.
+pub(super) async fn has_default_limit(conn: &mut SqliteConnection) -> Sql<bool> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM spending_limits WHERE subject_id = '' AND amount IS NOT NULL",
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok(n > 0)
 }
 
 /// Ask the owner for more, once. `false`: they have said that this limit
@@ -1034,7 +1312,7 @@ fn authorize(env: &Env<'_>, ctx: &AccessCtx) -> Result<(), AccessError> {
     }
 }
 
-fn own_account(ctx: &AccessCtx) -> Result<(), AccessError> {
+pub(super) fn own_account(ctx: &AccessCtx) -> Result<(), AccessError> {
     use super::Via;
     if ctx.share.is_some() || ctx.share_headers || matches!(ctx.via, Via::ChildToken | Via::Relayed)
     {
@@ -1046,7 +1324,7 @@ fn own_account(ctx: &AccessCtx) -> Result<(), AccessError> {
     Ok(())
 }
 
-fn invalid(message: &str) -> AccessError {
+pub(super) fn invalid(message: &str) -> AccessError {
     AccessError::new(Code::InvalidRequest, message)
 }
 
@@ -1192,6 +1470,17 @@ async fn set_limit(
     .execute(&mut *tx)
     .await
     .map_err(AccessError::internal)?;
+    if subject.is_empty()
+        && super::ai_key::needs_default_limit(&mut tx)
+            .await
+            .map_err(AccessError::internal)?
+    {
+        return Err(AccessError::new(
+            Code::LimitNeeded,
+            "The Claude key is shared with everyone, so one limit for everybody has to stay. \
+             Change the amount, or choose who may use the key first.",
+        ));
+    }
 
     let word = |l: Option<Option<i64>>| match l {
         None => json!("default"),

@@ -526,6 +526,29 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
     // Daemon asks, gap 2: a child's held-hook decisions are chained here, by
     // the store's one writer (`access::audit::child`).
     crate::access::audit::child::spawn(state.children.clone(), access_t1.store.clone());
+    // The shared Claude key, before anybody's part can ask for it. Without a
+    // gateway nothing can be shared, and everything else works.
+    let gateway = async {
+        use crate::access::ai_key::gateway::{start, Upstream};
+        let vault = crate::server::operator::shared_key::SharedKeyVault::new(
+            root.clone(),
+            crate::server::operator::secrets_kek::KekOwner::Root,
+            pool.clone(),
+        );
+        start(
+            access_t1.store.clone(),
+            Arc::new(vault),
+            Upstream::anthropic()?,
+        )
+        .await
+    };
+    let gateway = match gateway.await {
+        Ok(g) => Some(g),
+        Err(e) => {
+            tracing::error!("shared key: no gateway, so no key can be shared: {e:#}");
+            None
+        }
+    };
     crate::server::spending_channel::spawn(state.children.clone(), access_t1.store.clone());
     // The Access page and the log of keys set for everyone or for an account.
     crate::server::access_part::spawn(
@@ -662,6 +685,9 @@ pub async fn serve(boot: BrokerBoot) -> anyhow::Result<()> {
 
     tracing::info!("t1 broker shutting down: stopping principal children");
     let _ = shutdown_tx.send(());
+    if let Some(gateway) = gateway {
+        gateway.stop().await;
+    }
     state.children.stop_all().await;
     let _ = std::fs::remove_file(&meta_path);
     pool.close().await;

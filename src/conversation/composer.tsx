@@ -271,6 +271,7 @@ export function Composer({ view, touch }: ComposerProps) {
 								onMode={actions.setMode}
 								others={{
 									onEngine: actions.switchEngine,
+									sharedKey: session.account === 'shared',
 									blocked: busy ? `Once ${engine} has finished, or when you stop it.` : null,
 									fresh: view.turns.length === 0 && !view.hasEarlier,
 								}}

@@ -28,6 +28,7 @@ use super::{
 };
 use crate::access::KeepAlive;
 use crate::server::shared::acp_mode::{AcpSessionMode, MODE_AUTO, MODE_DEFAULT, MODE_PLAN};
+use crate::server::shared::ai_account::{self, Account, SharedRun};
 use crate::server::shared::chi_exec::{self, now_iso};
 use crate::server::shared::chi_runner;
 use crate::server::shared::spending::{
@@ -193,6 +194,8 @@ struct Handed {
     look: Option<Instant>,
     /// Who ended it from here.
     ended_by: Option<Actor>,
+    /// Its leave to use the shared Claude key, which ends with it.
+    _run: Option<SharedRun>,
     /// It closed because this process is stopping.
     lost: bool,
 }
@@ -293,6 +296,8 @@ struct Session {
     try_again: Option<Instant>,
     /// The last thing said about the limit, so it isn't said twice.
     limit_said: Option<String>,
+    /// The running process's leave to use the shared Claude key.
+    run: Option<SharedRun>,
     /// The engines that were said to spend without being counted.
     not_counted_said: HashSet<String>,
     /// A turn has finished in this conversation, so the engine has it.
@@ -396,6 +401,7 @@ pub(super) async fn open(
         spending_moved: shared.spending.as_ref().map(|s| s.changes()),
         try_again: None,
         limit_said: None,
+        run: None,
         not_counted_said: HashSet::new(),
         established: false,
         engines: Engines::default(),
@@ -828,6 +834,7 @@ impl Session {
             resume: self.row.external_id.clone(),
             attachments_dir: self.files.readable_dir(),
             max_budget_usd: self.budget,
+            gateway: self.run.as_ref().map(SharedRun::gateway),
         };
         let sink = EventSink {
             generation: self.generation,
@@ -861,6 +868,7 @@ impl Session {
             }
             self.record_pid(None).await;
         }
+        self.run = None;
         self.idle_since = None;
         self.shared.slots.release(&self.row.id);
     }
@@ -947,17 +955,20 @@ impl Session {
         let id = uuid::Uuid::new_v4().to_string();
         let agent = self.agent().await;
         let allowance = self.allow(&id, agent.clone()).await?;
-        // It can't be told a new amount while it runs.
-        let refill = self.engine.is_some() && self.needs_refill(allowance.as_ref());
+        let renewed = self.renew_pass(agent.as_ref()).await?;
+        // It can't be told a new amount, or given a new pass, while it runs.
+        let refill = self.engine.is_some() && (renewed || self.needs_refill(allowance.as_ref()));
         if self.engine.is_none() || refill || !self.shared.slots.busy(&self.row.id) {
             // Its place was given away: that process must be gone before
             // another one resumes the same conversation.
+            let run = self.run.take();
             self.stop_engine(false).await;
             self.shared.slots.acquire(
                 &self.row.id,
                 self.shared.limits.processes,
                 self.me.clone(),
             )?;
+            self.run = run;
         }
         self.accepted.insert(prompt.client_id.clone());
         if self.row.title.is_none() {
@@ -1273,6 +1284,35 @@ impl Session {
 
     // ── what is spent ───────────────────────────────────────────────────
 
+    /// Claude runs on the shared key. The server counts each of its requests
+    /// then, so what it says itself about money is left out. Another engine that
+    /// has the conversation now never does: the account is only Claude's, for
+    /// when it goes on here.
+    fn is_shared(&self) -> bool {
+        self.row.engine_id == "claude-code" && self.row.account == Some(Account::Shared)
+    }
+
+    /// Before the shared key is used. `true`: there is a new pass, which a
+    /// process that runs already doesn't have. `Err`: it can't be used any
+    /// more. That is said, and nothing else is used instead.
+    async fn renew_pass(&mut self, agent: Option<&Agent>) -> Result<bool, HostError> {
+        if !self.is_shared() {
+            return Ok(false);
+        }
+        let refused = |e| HostError::new(ai_account::CODE, e);
+        if let Some(run) = self.run.as_mut().filter(|r| r.is_for(agent)) {
+            return run.still_good().await.map(|good| !good).map_err(refused);
+        }
+        self.run = Some(self.new_run(agent.cloned()).await?);
+        Ok(true)
+    }
+
+    async fn new_run(&self, agent: Option<Agent>) -> Result<SharedRun, HostError> {
+        SharedRun::begin(self.shared.spending.as_ref(), &self.row.id, agent)
+            .await
+            .map_err(|e| HostError::new(ai_account::CODE, e))
+    }
+
     async fn agent(&self) -> Option<Agent> {
         self.shared.spending.as_ref()?;
         let (db, id) = (&self.shared.env.db, &self.row.id);
@@ -1303,6 +1343,12 @@ impl Session {
         let Some(spending) = spending else {
             return Ok(None);
         };
+        if self.is_shared() {
+            let look = spending.allow_as(turn, &self.row.id, agent, true).await;
+            return look
+                .map(Some)
+                .map_err(|message| HostError::new(LIMIT_CODE, message));
+        }
         // A person's own sign-in is in no limit. Only asked if that matters.
         if self.billing.is_none() && spending.limited() != Some(false) {
             let ask = self.driver.billing(&self.shared.env, &self.row.cwd);
@@ -1407,7 +1453,7 @@ impl Session {
         total: Option<f64>,
         usage: Option<&Value>,
     ) -> bool {
-        let Some(spending) = &self.shared.spending else {
+        let Some(spending) = self.shared.spending.as_ref().filter(|_| !self.is_shared()) else {
             return false;
         };
         let engine = &self.row.engine_id;
@@ -1520,6 +1566,7 @@ impl Session {
             exit: Some(None),
             look: Some(Instant::now() + LOOK_AGAIN),
             ended_by: None,
+            _run: None,
             lost: false,
         });
     }
@@ -1571,11 +1618,21 @@ impl Session {
             ));
         }
         self.alone().await?;
+        let run = if self.is_shared() {
+            Some(self.new_run(self.agent().await).await?)
+        } else {
+            None
+        };
         self.park().await;
 
         let id = uuid::Uuid::new_v4().to_string();
+        let claude = self.row.engine_id == "claude-code";
+        if let Some(account) = self.row.account.filter(|_| claude) {
+            ai_account::now_uses(&id, account);
+        }
+        let gateway = run.as_ref().map(SharedRun::gateway);
         let opened = self
-            .hand_over(&*terminals, &id, &external_id, rows, cols)
+            .hand_over(&*terminals, &id, &external_id, (rows, cols), gateway)
             .await;
         let (info, pid) = match opened {
             Ok(opened) => (
@@ -1601,6 +1658,7 @@ impl Session {
             exit: None,
             look: None,
             ended_by: None,
+            _run: run,
             lost: false,
         });
         if let Some(pty_id) = info.pty_id.clone() {
@@ -1628,8 +1686,8 @@ impl Session {
         terminals: &dyn Terminals,
         id: &str,
         external_id: &str,
-        rows: u16,
-        cols: u16,
+        (rows, cols): (u16, u16),
+        gateway: Option<ai_account::Gateway>,
     ) -> Result<super::terminal::Opened, String> {
         let settings = if self.driver.reports_to_ikenga() {
             terminals.claude_settings(id).await
@@ -1662,6 +1720,7 @@ impl Session {
             cmd,
             rows,
             cols,
+            gateway,
         };
         terminals.open(spec).await
     }
@@ -1806,6 +1865,7 @@ impl Session {
                     self.changed().await;
                 }
             }
+            DriverEvent::Billing(_) if self.is_shared() => {}
             DriverEvent::Billing(billing) => self.paid_by(billing).await,
             DriverEvent::Event(update) => self.content(update).await,
             DriverEvent::Mode(mode) => {
@@ -2087,6 +2147,7 @@ impl Session {
 
     async fn exited(&mut self, cause: Option<String>) {
         self.engine = None;
+        self.run = None;
         self.record_pid(None).await;
         self.idle_since = None;
         self.shared.slots.release(&self.row.id);
@@ -2346,6 +2407,13 @@ impl Session {
         let external_id = self.row.external_id.take();
         if let (true, Some(id)) = (self.row.engine_id == "claude-code", &external_id) {
             self.hide_claudes_record(id).await;
+            // While Claude has the conversation, the row says this too.
+            if let Some(account) = self.row.account {
+                let db = &self.shared.env.db;
+                if let Err(e) = ai_account::keep_session(db, id, account).await {
+                    tracing::warn!("session {}: {e}", self.row.id);
+                }
+            }
         }
         let kept = Kept {
             // Without a record of its own it knows nothing.

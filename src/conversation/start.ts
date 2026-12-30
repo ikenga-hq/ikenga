@@ -1,6 +1,12 @@
 // Starting a conversation: create it, upload what was attached, and send the
 // first message, so the person lands in one that is already running.
-import { projectGetActive, projectList, sessionCreate, sessionDelete } from '@/lib/tauri-cmd';
+import {
+	type AiAccount,
+	projectGetActive,
+	projectList,
+	sessionCreate,
+	sessionDelete,
+} from '@/lib/tauri-cmd';
 import { ChatWebSocketClient } from '@/lib/transport/chat-client';
 import { type ClaudeStart, claudeStartOf, hostMode } from '@/lib/settings/claude-start';
 import { readSettingsFile } from '@/lib/settings/client';
@@ -102,6 +108,8 @@ export interface StartOptions {
 	cwd: string | null;
 	model: string | null;
 	mode: string;
+	/** `null`: not asked, so the person's default. */
+	account: AiAccount | null;
 }
 
 export async function create(o: StartOptions): Promise<string> {
@@ -111,6 +119,7 @@ export async function create(o: StartOptions): Promise<string> {
 		...(o.projectId ? { projectId: o.projectId } : {}),
 		...(o.cwd ? { cwd: o.cwd } : {}),
 		...(o.model ? { model: o.model } : {}),
+		...(o.account ? { account: o.account } : {}),
 	});
 	return session.id;
 }

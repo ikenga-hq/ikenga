@@ -65,6 +65,7 @@ pub struct AccessStore {
     meta: StoreMeta,
     chain: Arc<Chain>,
     spending: Arc<super::spending::Runtime>,
+    ai_key: Arc<super::ai_key::Runtime>,
 }
 
 impl std::fmt::Debug for AccessStore {
@@ -90,6 +91,10 @@ impl AccessStore {
 
     pub fn spending(&self) -> &Arc<super::spending::Runtime> {
         &self.spending
+    }
+
+    pub fn ai_key(&self) -> &Arc<super::ai_key::Runtime> {
+        &self.ai_key
     }
 
     /// `'ok' | 'degraded'` for `AccessStatus.store`.
@@ -205,6 +210,7 @@ impl AccessStore {
             meta,
             chain,
             spending: Arc::default(),
+            ai_key: Arc::default(),
         })
     }
 
@@ -216,6 +222,7 @@ impl AccessStore {
             meta: self.meta.clone(),
             chain: Arc::new(Chain::new(self.meta.store_id.clone())),
             spending: Arc::default(),
+            ai_key: Arc::default(),
         }
     }
 
@@ -246,6 +253,7 @@ impl AccessStore {
             meta,
             chain,
             spending: Arc::default(),
+            ai_key: Arc::default(),
         })
     }
 }

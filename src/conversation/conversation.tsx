@@ -233,6 +233,11 @@ function Opened({
 
 // ─── header ──────────────────────────────────────────────────────────────────
 
+const RUNS_ON = { shared: 'shared key', own: 'own sign-in' } as const;
+/** Which Claude account it is on. Another engine that has it now uses neither. */
+const runsOn = (s: { engine_id: string; account?: keyof typeof RUNS_ON | null }) =>
+	s.engine_id === 'claude-code' && s.account && RUNS_ON[s.account];
+
 function Header({
 	view,
 	touch,
@@ -281,7 +286,11 @@ function Header({
 				) : (
 					<h2 title={session?.title ?? undefined}>{session ? titleOf(view) : ' '}</h2>
 				)}
-				<p>{session ? [engineName(session.engine_id), folder].filter(Boolean).join(', ') : ' '}</p>
+				<p>
+					{session
+						? [engineName(session.engine_id), runsOn(session), folder].filter(Boolean).join(', ')
+						: ' '}
+				</p>
 			</div>
 			{state && problem?.kind !== 'gone' && problem?.kind !== 'refused' && (
 				<StateMark state={markOf(state, problem)} word />

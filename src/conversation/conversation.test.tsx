@@ -98,3 +98,20 @@ it('says when it is gone, with a way out and nothing left of it to use', () => {
 	fireEvent.click(screen.getByRole('button', { name: 'Close' }));
 	expect(leave).toHaveBeenCalledTimes(1);
 });
+
+it('says what it runs on, by the engine’s name, and nothing where nobody was asked', () => {
+	const on = (account?: 'shared' | 'own' | null, engine_id = 'claude-code') => {
+		const v = view();
+		mocks.view = { ...v, session: { ...v.session, account, engine_id } };
+		const { container, unmount } = render(<Conversation sessionId="s" />);
+		const words = container.querySelector('.tl-ti p')?.textContent;
+		unmount();
+		return words;
+	};
+	expect(on('shared')).toBe('Claude, shared key, p');
+	expect(on('own')).toBe('Claude, own sign-in, p');
+	expect(on(null)).toBe('Claude, p');
+	expect(on()).toBe('Claude, p');
+	// Another engine that has it now uses neither account.
+	expect(on('shared', 'codex')).toBe('Codex, p');
+});

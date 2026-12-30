@@ -39,7 +39,9 @@ use super::audit::{AuditVia, Event};
 use super::policy::audit_err;
 use super::share::{now_ms, OwnerCalls};
 use super::store::AccessStore;
-use super::{devices, handover, leaving, pairing, spending, AccessCtx, AccessError, Code, Via};
+use super::{
+    ai_key, devices, handover, leaving, pairing, spending, AccessCtx, AccessError, Code, Via,
+};
 use crate::executor::PrincipalId;
 use crate::server::broker::children::Children;
 use crate::server::operator::accounts::{self, Account};
@@ -504,6 +506,7 @@ impl People {
             tx.commit().await.map_err(AccessError::internal)?;
             self.store.chain().committed(head);
             self.store.spending().bump();
+            ai_key::let_go(&self.store, &id.to_string());
             account
         } else if is_ended(&mut tx, &account)
             .await
@@ -624,6 +627,9 @@ impl People {
             .map_err(AccessError::internal)?;
         let gone = self.close_grants(tx, ctx, &account).await?;
         spending::close_requests_of(&self.store, tx, &id)
+            .await
+            .map_err(AccessError::internal)?;
+        ai_key::forget(tx, &id)
             .await
             .map_err(AccessError::internal)?;
         sqlx::query(

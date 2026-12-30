@@ -173,6 +173,21 @@ describe('going on with another engine', () => {
 		expect(screen.queryByRole('group', { name: 'Models of Codex' })).toBeNull();
 	});
 
+	it('needs no sign-in for Claude where the conversation is on the shared key', async () => {
+		detectAgents.mockResolvedValue([here('claude-code', { authed: false })]);
+		menu({ others: others({ sharedKey: true }) });
+		open();
+		await ready('Claude');
+	});
+
+	it('asks for the sign-in where it is not', async () => {
+		detectAgents.mockResolvedValue([here('claude-code', { authed: false })]);
+		menu({ others: others() });
+		open();
+		const item = await other('Claude');
+		await waitFor(() => expect(item.textContent).toContain('Not signed in'));
+	});
+
 	it('names the company behind a model', () => {
 		expect(companyOf('claude-code', null)).toBe('Anthropic');
 		expect(companyOf('opencode', 'openrouter/x/y')).toBe('OpenRouter');

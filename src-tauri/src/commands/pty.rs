@@ -8,6 +8,7 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::commands::IykeRuntimeState;
 use crate::iyke::hook_settings;
+use crate::server::shared::ai_account::{self, Account};
 use crate::server::shared::session_host::SessionHost;
 use crate::pty::{foreground::ForegroundProcess, PtyManager, SpawnOpts, TerminalDescriptor};
 
@@ -38,10 +39,14 @@ pub async fn pty_spawn(
     rows: u16,
     cols: u16,
     settings_path: Option<String>,
+    account: Option<String>,
 ) -> Result<String, String> {
     if cmd.is_empty() {
         return Err("cmd must contain at least one element".into());
     }
+    // There is only the person's own sign-in on a computer of their own.
+    let account = Account::option(account.as_deref())?;
+    ai_account::resolve(None, "", None, account).await?;
 
     // Resuming by hand a conversation that is open here: never both. Only for
     // terminals of this process; the daemon's are not seen from here.
@@ -96,6 +101,7 @@ pub async fn pty_spawn(
         env: env.unwrap_or_default(),
         rows,
         cols,
+        gateway: None,
     };
 
     manager

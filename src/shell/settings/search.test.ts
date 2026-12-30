@@ -21,8 +21,8 @@ afterEach(() => {
 });
 
 describe('the settings pages', () => {
-	it('are eighteen, each in exactly one of four groups', () => {
-		expect(SETTINGS_SECTIONS).toHaveLength(18);
+	it('are nineteen, each in exactly one of four groups', () => {
+		expect(SETTINGS_SECTIONS).toHaveLength(19);
 		expect(SETTINGS_NAV_GROUPS.map((g) => g.label)).toEqual([
 			'You',
 			'Agents',
@@ -31,7 +31,7 @@ describe('the settings pages', () => {
 		]);
 		const listed = SETTINGS_NAV_GROUPS.flatMap((g) => g.ids);
 		expect([...listed].sort()).toEqual(SETTINGS_SECTIONS.map((s) => s.id).sort());
-		expect(new Set(listed).size).toBe(18);
+		expect(new Set(listed).size).toBe(19);
 	});
 
 	it('each have a setting to find, and every setting names its control', () => {
@@ -58,6 +58,7 @@ describe('settings search', () => {
 		expect(ids('push')).toContain('notifications');
 		expect(ids('shortcuts')).toContain('actions');
 		expect(ids('budget')).toContain('spending');
+		expect(ids('api key')).toContain('ai-accounts');
 	});
 
 	it('matches every word, in any order', () => {

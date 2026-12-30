@@ -1,4 +1,4 @@
-// Settings, end to end against the mocked host: eighteen pages in four groups,
+// Settings, end to end against the mocked host: nineteen pages in four groups,
 // old addresses, search that leads to a control, and the pages that change
 // something: permissions, services, keys, layout and notifications.
 
@@ -204,6 +204,14 @@ const HOST: MockResponses = {
 	},
 	claude_permission_rules_read: rules(['Bash(bun test:*)']),
 	spending_overview: SPENDING,
+	ai_accounts: {
+		available: false,
+		can_manage: false,
+		shared: null,
+		me: { default: 'own', may_use_shared: false },
+		people: [],
+		agents: [],
+	},
 	claude_permission_rule_edit: rules(['Bash(bun test:*)', 'Bash(bun run lint:*)']),
 	actions_read_files: KEY_FILES,
 	os_shortcuts_apply: [],
@@ -313,7 +321,7 @@ const calls = async (page: Page, cmd: string) =>
 const nav = (page: Page) => page.getByRole('navigation', { name: 'Settings sections' });
 const setting = (page: Page, anchor: string) => page.locator(`[data-setting="${anchor}"]`);
 
-test('eighteen pages in four groups, each with its own page', async ({ page }) => {
+test('nineteen pages in four groups, each with its own page', async ({ page }) => {
 	const errors = await boot(page);
 	await open(page, '/settings');
 	await expect(nav(page).getByRole('heading')).toHaveText([
@@ -322,7 +330,7 @@ test('eighteen pages in four groups, each with its own page', async ({ page }) =
 		'Connections',
 		'Ikenga',
 	]);
-	await expect(nav(page).getByRole('button')).toHaveCount(18);
+	await expect(nav(page).getByRole('button')).toHaveCount(19);
 	for (const section of SETTINGS_SECTIONS) {
 		await nav(page).getByRole('button', { name: section.label, exact: true }).click();
 		await expect(nav(page).locator('[aria-current="page"]')).toHaveText(section.label);

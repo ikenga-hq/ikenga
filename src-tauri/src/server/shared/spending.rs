@@ -32,6 +32,7 @@ use tokio::sync::{oneshot, watch, Notify};
 use tokio::time::Instant;
 
 use crate::db::PaDb;
+use crate::server::shared::ai_account::{self, Account, Gateway, Need};
 use crate::server::shared::notifications::{self, Coalesce, NewNotification, NotificationKind};
 
 /// The code of a refusal, and of the notice in the conversation.
@@ -152,14 +153,29 @@ pub enum Say {
         run: String,
         session: String,
         agent: Option<Agent>,
-        /// Only whether a limit is reached: for an engine that can't be told
-        /// what it may spend, so nothing is set aside.
+        /// Only whether a limit is reached, so nothing is set aside: for an
+        /// engine that can't be told what it may spend, and on the shared key,
+        /// where each request is counted by itself.
         #[serde(default)]
         look_only: bool,
     },
     Cost(Cost),
     /// The run is over: what it left of its share is free again.
     Release {
+        run: String,
+    },
+    /// Which Claude account does this run use, and what does it need for it
+    /// (`server::shared::ai_account`)?
+    Account {
+        run: String,
+        session: String,
+        agent: Option<Agent>,
+        /// `None`: the person's default.
+        account: Option<Account>,
+        need: Need,
+    },
+    /// The run is over, and its pass with it.
+    AccountOver {
         run: String,
     },
 }
@@ -191,6 +207,17 @@ pub enum Answer {
         budget_usd: Option<f64>,
     },
     Wait {
+        message: String,
+    },
+    /// The person's own sign-in.
+    OwnAccount,
+    /// The shared key. `None`: the pass this run has is still good, or
+    /// none was asked for.
+    SharedKey {
+        gateway: Option<Gateway>,
+    },
+    /// Not with the account that was asked for, and why.
+    NoAccount {
         message: String,
     },
 }
@@ -226,6 +253,9 @@ pub struct Outcome {
     /// not looked at.
     #[serde(default)]
     pub limited: Option<bool>,
+    /// The shared key, or who may use it, changed since the last outcome.
+    #[serde(default)]
+    pub accounts_changed: bool,
 }
 
 struct State {
@@ -248,6 +278,9 @@ pub struct Spending {
     patience: Duration,
     /// Who pays for each engine here, as far as it was asked, and when.
     paid_by: Mutex<HashMap<String, (Instant, Billing)>>,
+    /// This is a person's part of a server with accounts, where a Claude key
+    /// can be shared.
+    accounts: bool,
 }
 
 impl Default for Spending {
@@ -274,7 +307,17 @@ impl Spending {
             changed: watch::channel(0).0,
             patience,
             paid_by: Mutex::default(),
+            accounts: false,
         }
+    }
+
+    pub fn with_accounts(mut self) -> Self {
+        self.accounts = true;
+        self
+    }
+
+    pub fn has_accounts(&self) -> bool {
+        self.accounts
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -363,6 +406,36 @@ impl Spending {
                 }
             }
         }
+    }
+
+    /// Ask for something and wait for the answer. `None`: there was none in
+    /// time, and the question is taken back.
+    pub(super) async fn ask(&self, say: Say) -> Option<Answer> {
+        /// Also when nobody waits for it any more.
+        struct TakeBack<'a>(&'a Spending, u64);
+        impl Drop for TakeBack<'_> {
+            fn drop(&mut self) {
+                let mut state = self.0.lock();
+                state.asked.remove(&self.1);
+                state.out.retain(|m| m.id != self.1);
+            }
+        }
+        let (tx, rx) = oneshot::channel();
+        let question = {
+            let mut state = self.lock();
+            let id = Self::push(&mut state, say);
+            state.asked.insert(id, tx);
+            TakeBack(self, id)
+        };
+        self.waiting.notify_one();
+        let answer = tokio::time::timeout(self.patience, rx).await;
+        drop(question);
+        answer.ok()?.ok()
+    }
+
+    pub(super) fn say(&self, say: Say) {
+        Self::push(&mut self.lock(), say);
+        self.waiting.notify_one();
     }
 
     /// Who pays for `engine` here: `ask`, at most once in [`PAID_BY_FOR`].
@@ -478,6 +551,7 @@ impl Spending {
             let state = self.lock();
             let answer = |m: &Message| match m.say {
                 Say::Reserve { .. } => Some(Answer::Go { budget_usd: None }),
+                Say::Account { .. } => Some(Answer::OwnAccount),
                 _ => None,
             };
             state.out.iter().map(|m| (m.id, answer(m))).collect()
@@ -595,6 +669,20 @@ pub fn here() -> Option<Arc<Spending>> {
 tokio::task_local! {
     /// Stands in for [`HERE`], which every test in the process would share.
     pub(crate) static IN_TEST: Arc<Spending>;
+}
+
+/// `work` for a task of its own, with [`IN_TEST`] as it is here.
+#[cfg(test)]
+pub(crate) fn in_this_test<F: std::future::Future>(
+    work: F,
+) -> impl std::future::Future<Output = F::Output> {
+    let here = IN_TEST.try_with(Clone::clone).ok();
+    async move {
+        match here {
+            Some(spending) => IN_TEST.scope(spending, work).await,
+            None => work.await,
+        }
+    }
 }
 
 tokio::task_local! {
@@ -721,6 +809,14 @@ pub fn terminal_cost(terminal: &str, line: &Value, now: i64) -> Option<Cost> {
 pub fn on_statusline(db: Option<Arc<PaDb>>, terminal: &str, line: &Value) {
     static LAST: OnceLock<Mutex<HashMap<String, (u64, Billing)>>> = OnceLock::new();
     let Some(spending) = here() else { return };
+    if let Some(session) = line["session_id"].as_str().filter(|s| !s.is_empty()) {
+        ai_account::keep_for_terminal(db.clone(), terminal, session);
+    }
+    if ai_account::of_terminal(terminal) == Some(Account::Shared) {
+        // The server counts each request then. What Claude says would come
+        // on top.
+        return;
+    }
     let Some(mut cost) = terminal_cost(terminal, line, chrono::Utc::now().timestamp_millis())
     else {
         return;
