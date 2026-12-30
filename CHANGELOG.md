@@ -1,5 +1,110 @@
 # ikenga-desktop
 
+## 0.45.0
+
+### Minor Changes
+
+- d348f13: Settings has a new page, Access. It shows which services have a saved key, which AI accounts are signed in, and what each of your agents and packages can use. Pick any of them to see why: which key, where it is kept, how it reaches them and when it was last used. The page only shows. Services, Secrets and Engines still change things.
+
+  The audit log now records when a saved key is used, saved or removed in the desktop app: the key's name, and which package or site it was for. It never holds the key itself, or any part of it. Uses close together are one entry. "Saved keys only" under "What happened" shows just these.
+
+  Services also lists GitHub, Linear, OpenRouter and AI/ML API, and knows the other names that teams save a GitHub or Linear key under.
+
+  In a browser connected to one person's own computer, Access isn't here yet. The log can't say yet which agent asked for a key, only that a program on your computer did.
+- f080949: Open an agent or a service under Settings, Access to see everything about that one.
+  - An agent's page shows whose it is, what it can do on GitHub, which shared AI keys it may use, the keys set for its person, what it spent and its limit. The owner changes these there.
+  - On a server with accounts, one button stops all of an agent's access. It can't start a conversation or a terminal, go to GitHub through Ikenga, or use a shared key until it is allowed again. What it was given is kept. Work that is already running on its person's own sign-in isn't cut off.
+  - People can stop their own agents, and the owner anyone's. What the owner stopped, only the owner allows again. Both are in the audit log.
+  - A service's page shows its keys, the key that is shared for it, and who can use them.
+  - On your own computer an agent runs as you, and its page says what that means.
+- 679f4da: The Access page now also works on a server with accounts. An administrator sees which keys are set for everyone and which are set for one person, everyone's agents under their names, and what each of them can use. Anyone else sees their own part. Pick any of them to see why: where the key is set, how it reaches them and when the server last gave it out.
+
+  The page never lists the keys that other people saved for themselves, and says so. It tells you when someone's Ikenga has to restart before it runs with changed keys. Opening it starts nobody's Ikenga. Someone's agents show from the last time their Ikenga ran, with how long ago that was.
+
+  The server's audit log now records when a person's Ikenga starts with a key that is set for them, once a day for each key, and when a key is set or taken away: the key's name, never its value.
+- 01412d6: On a server with accounts, its owner can now end somebody's access from Settings › People, and bring them back.
+  - Before anything happens, Ikenga says what will: they are signed out everywhere, everything running for them stops, their scheduled agents are switched off, what others shared with them ends, their invites are cancelled, their outside links are paused, and nothing more can be spent for them.
+  - The keys they saved and their AI sign-ins are removed from the server, so nobody inherits them. Keys that everyone uses stay, and so do their projects, conversations and files.
+  - The people they shared projects with can still read those projects. Nobody can change anything or run agents there while the access is off, and the project says so.
+  - If a part of it couldn't be done, Ikenga says which part and can try again.
+  - Whoever brings them back sets a new password for them; the old one no longer works. They pair their devices again. Scheduled agents stay off until somebody turns them on, outside links stay paused, and what others shared with them needs a new invite.
+  - Nobody can end their own access, and agents and packages can't end anybody's or bring anybody back. All of it is in the audit log.
+- 2c63de9: On a server with accounts, the owner can connect GitHub once and choose which people and agents may use it, in Settings › Access.
+  - The owner pastes one GitHub token. Ikenga checks it, keeps it encrypted on the server, and adds it to a request only as the request leaves for GitHub. No person and no agent gets to see it.
+  - Everybody else starts with nothing. The owner gives a person or an agent one of three levels: look, use but ask first, or use. It counts in the projects they choose, or in all of them, with an end date if they want one.
+  - An agent never has more than the person it works for.
+  - When something has to be asked first, like merging a pull request, it waits. The exact request shows under Needs you, on a phone too, with "Allow once", "Deny", and "Always for this project". Only a person can answer.
+  - Somebody without access can ask for it. Only an owner can give it, and can change what was asked for first.
+  - Deleting for good doesn't ask unless the owner turns that on for a person or an agent.
+  - Ending access, disconnecting GitHub and ending somebody's access to the server take effect at once, also in what is running.
+  - Agents reach it through two settings in their environment, `IKENGA_GITHUB_URL` and `IKENGA_GITHUB_TOKEN`. Pushing and cloning with git, and the `gh` command, don't go through it yet.
+  - Who was given what, and every answer, is in the audit log.
+- 769cc47: The projects of somebody whose access to a server has ended can now go to a new owner, from their page in Settings › People.
+  - For each project the owner of the server chooses one new owner: themselves, somebody who works in it already, or anybody else with access. Before that, the page shows how big it is, and which files may hold keys, by name only.
+  - Somebody else is asked first, on their own People page and with a notice. Nothing is copied until they say yes. If they say no, the page says so.
+  - The new owner gets a copy of every file, hidden ones and Git history too, with the project's conversations. Claude conversations can go on; those of other engines can be read. Every file is compared before anything changes hands, and if one differs nothing does.
+  - Whoever worked in the project keeps the access they had, and links into it lead to the new place.
+  - The original stays where it was, closed and unchanged. A project can also stay without a new owner.
+  - Files that may hold a key join the list of keys to replace. Scheduled agents, costs and Claude's own notes about the project stay behind.
+  - Only a person can press these buttons. Each offer and answer is in the audit log.
+- daa71b8: You can set how Claude Code starts. In Settings, Engines, "How Claude Code starts" has the model, the effort, and the mode of new conversations and of Claude terminals.
+  - They count for what you start from then on. In a conversation you can still choose differently.
+  - "Skip all permissions" can be the usual for new conversations too. Ikenga asks before it saves that, and says so each time before you press Start. A linked phone can't turn it on, and conversations started there ask first.
+  - "Claude terminals" moved here from Settings, Terminal, and can now also start in a mode of your choice.
+- 3d1d767: When somebody's access to a server has ended, Settings › People now keeps a list of what is left for its owner to do.
+  - It says what Ikenga did: signed them out, stopped their work, removed their keys and AI sign-ins, switched off their scheduled agents and paused their outside links.
+  - It names the keys that were set for everyone or for their account, AI keys first, so that each one can be replaced or ended where it came from. It shows names only, never a key.
+  - It lists the places Ikenga can't reach: GitHub, Claude, OpenAI and OpenRouter, and any place the owner adds. A place that is added is on the next list too.
+  - The owner answers each one, in any order and over as many days as it takes, and can take an answer back. Each answer is in the audit log. Agents and packages can't answer.
+  - Bringing the person back removes the list.
+- b0b6989: What somebody whose access has ended still has on a server is kept for 30 days. Then Ikenga asks the owner of the server what to do with it, on that person's page in Settings › People.
+  - The page shows how much there is: in their projects, outside any project, and in the conversations and settings that Ikenga keeps for them. Sizes and numbers of files only, never what the files are.
+  - The owner chooses how long it is kept: 30 days, 90 days, or until they decide. On the day itself they get a notice, once, and it is one more thing on their list.
+  - Ikenga deletes nothing by itself. Before the first 30 days are over nothing can be deleted, and after that only once every project has a new owner or was kept closed on purpose.
+  - Deleting is for good. It takes the originals of projects that were handed over, but never a new owner's copy, and never a project folder somewhere else on the server. Whoever could still read a kept project no longer can.
+  - If deleting is interrupted, it goes on when the server starts again, and the page says what is in the way.
+  - Somebody who comes back after it starts with an empty account.
+  - Only a person can press these buttons. Each choice is in the audit log.
+- 262b715: "Past sessions" lists every session Claude keeps a record of on this computer, also those you began outside Ikenga, and Ikenga's own conversations with Claude, OpenCode and Codex. It's the last row of Sessions in the sidebar, and in Ctrl+K. Look through one project or all of them, and find a session by its name or folder.
+
+  Pick one to see in Replay what was done. "Resume" opens Claude in a new terminal in the same folder, with the conversation as it was. If the session is open already, you go to its tab. If it may still be open in another program, Ikenga asks first.
+
+  On Windows, sessions in WSL are in the list as well. Ikenga looks for them only in distributions that are running. "Look in WSL too" starts the others.
+
+  Claude still deletes its records after 30 days, unless you changed that. Nobody you share a project with can see this list.
+- db11b13: Replay shows what another agent did that Claude had at work. Pick the step where it was started, then "What it did, step by step". It works for an agent inside an agent too, and "Back" returns to the step you came from. In conversations this also works with OpenCode.
+
+  Where nothing of the agent was kept, Replay says so.
+- db11b13: Replay does more with the files a session worked on. Under a step that read or changed a file, "Open the file" shows it beside Replay. Under a step that changed one, "Compare with now" shows what is different on disk since then. Files of a session in WSL open too.
+
+  Nothing is looked up before you press one of these. Only files in the session's folder or in one of your projects can be opened.
+- db11b13: Replay has a summary: how long a session took, what it cost, which model worked, the files it changed, what it asked for and the last tools it used. An ended session opens on it. Pick a file there to see only the steps about it.
+
+  The cost of a Claude session in a terminal comes from Claude's own record, where newer versions note it, and Ikenga now keeps the last figure itself too, for 30 days. If neither has it, it says "Not known". The figures aren't in backups, and people you share a project with can't see them.
+- e128cd5: Share one Claude key with everyone on a server with accounts. Settings has a new page, AI accounts.
+  - The owner pastes a key from the Claude Console once. It is tested right away, and only its last 4 characters are shown after that. A token from a Claude subscription is refused before anything is sent, with what to do instead.
+  - It can be for everyone and their agents, also people who join later, or for chosen people and agents.
+  - It needs a monthly limit before it is shared with everyone. At a limit, conversations and terminals on the shared key stop, and the owner is asked. An answer that is already running finishes, so the total can end a little over.
+  - Everyone can use their own Claude sign-in instead. Each person chooses what new work starts with, and can choose again when they start a conversation or a Claude terminal. A conversation says which one it runs on.
+  - The owner can replace the key, rename it, change who can use it, or stop sharing it. Nothing moves from one account to another by itself.
+  - Changes to the shared key are in the audit log.
+- cf9e671: Share an OpenAI or an OpenRouter key with everyone too, on a server with accounts. Codex runs on the OpenAI key, and OpenCode on the OpenRouter key.
+  - Each key has its own name, its own people and agents, and its own place under Settings, AI accounts. The monthly limits count what is spent on all of them together.
+  - At a limit, Codex and OpenCode conversations and terminals on a shared key stop, as Claude's do, and the owner is asked. An answer that is already running finishes.
+  - Costs are worked out from OpenAI's list prices. OpenRouter says what each answer cost.
+  - What a ChatGPT sign-in leaves behind is refused before anything is sent, and so is a key for another service.
+  - Everyone can use their own Codex or OpenCode sign-in instead, and sign in from the same page. Each person chooses what new work starts with, for each of the three.
+- b336f60: See what AI use costs, and set monthly limits so a bill can't surprise you. Settings has a new page, Spending.
+  - It shows what each person and each agent spent this month and in earlier months, by provider. Costs come from conversations, one-off runs and Claude terminals, and stay after a restart. A cost that isn't known is shown as not known.
+  - The owner can set one limit for everybody, one for every agent, or a different one for anybody. Nothing is limited until a limit is set.
+  - At 80% of a limit, the owner and the person get a notification.
+  - At the limit, a conversation with Claude, Codex or OpenCode starts nothing new, and neither does a run in the background. Its waiting messages stay where they are, and it says why. The owner gets a request under Needs you, on Home, on the phone and on the Spending page: allow more this month, or keep it stopped.
+  - What you spend with your own Claude sign-in is shown only to you and counts towards no limit. A ChatGPT plan of your own counts towards no limit either.
+  - Codex doesn't say what it costs. Where a limit is set, the conversation says once that this isn't counted.
+  - Terminals only get the warning for now.
+  - Going on with another tool in the same conversation keeps what was spent before, under the same person and agent. A message that waits at the limit still waits after the switch.
+- 67df473: Continue a conversation with another engine. The model menu now also lists the models of Claude, Codex and OpenCode, and the one you choose is told what was said so far with your next message.
+
 ## 0.44.0
 
 ### Minor Changes
